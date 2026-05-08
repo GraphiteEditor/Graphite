@@ -143,6 +143,7 @@ deps.crane.lib.buildPackage (
       app_id=art.graphite.Graphite
       icons="$out/share/icons/hicolor"
       install -Dm644 "$src/desktop/assets/$app_id.desktop" "$out/share/applications/$app_id.desktop"
+      install -Dm644 "$src/desktop/assets/$app_id.xml" "$out/share/mime/packages/$app_id.xml"
       install -Dm644 "${branding}/app-icons/graphite-linux.svg" "$icons/scalable/apps/$app_id.svg"
       install -Dm644 "${branding}/file-icons/graphite-document.svg" "$icons/scalable/mimetypes/$app_id.document.svg"
 
