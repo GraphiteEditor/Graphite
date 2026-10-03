@@ -3792,8 +3792,21 @@ impl NodeGraphMessageHandler {
 		let reordering_import_export = self.is_reordering_import_export() && self.end_index.is_some();
 
 		// Cancel the ongoing action
-		if wiring || dragging_nodes || dragging_box_selection || reordering_import_export {
+		if wiring || dragging_nodes || reordering_import_export {
 			HintData(vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])]).send_layout(responses);
+			return;
+		}
+
+		if dragging_box_selection {
+			HintData(vec![
+				HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]),
+				HintGroup(vec![
+					HintInfo::keys([Key::Shift], "Extend"),
+					HintInfo::keys([Key::Alt], "Subtract"),
+					HintInfo::keys([Key::Control], "Exclude Layers"),
+				]),
+			])
+			.send_layout(responses);
 			return;
 		}
 
