@@ -472,11 +472,11 @@ impl NodeGraphExecutor {
 		};
 
 		// Calculate the bounding box of the region to be exported (artboard bounds always contribute).
-		// `AllArtwork` and `Selection` expand vector layer bounds by the rendered stroke width so strokes
-		// drawn at render-time (without a `Solidify Stroke`) aren't clipped at the export canvas edge.
+		// `AllArtwork` and `Selection` expand layer bounds by the rendered stroke width and effects reach so strokes
+		// and shadows drawn at render-time (without a `Solidify Stroke`) aren't clipped at the export canvas edge.
 		let bounds = match export_config.bounds {
-			ExportBounds::AllArtwork => document.network_interface.document_bounds_document_space_with_stroke(true),
-			ExportBounds::Selection => document.network_interface.selected_bounds_document_space_with_stroke(true, &[]),
+			ExportBounds::AllArtwork => document.network_interface.document_bounds_document_space_with_stroke_and_effects(true),
+			ExportBounds::Selection => document.network_interface.selected_bounds_document_space_with_stroke_and_effects(true, &[]),
 			ExportBounds::Artboard(id) => document.metadata().bounding_box_document(id),
 		}
 		.ok_or_else(|| "No bounding box".to_string())?;
@@ -1054,6 +1054,7 @@ impl NodeGraphExecutor {
 			clip_targets,
 			vector_data,
 			appearance_attributes,
+			effects_reach,
 			backgrounds: _,
 		} = render_output.metadata;
 
@@ -1074,6 +1075,7 @@ impl NodeGraphExecutor {
 		responses.add(DocumentMessage::UpdateClipTargets { clip_targets });
 		responses.add(DocumentMessage::UpdateVectorData { vector_data });
 		responses.add(DocumentMessage::UpdateAppearanceAttributes { appearance_attributes });
+		responses.add(DocumentMessage::UpdateEffectsReach { effects_reach });
 		responses.add(DocumentMessage::RenderScrollbars);
 		responses.add(DocumentMessage::RenderRulers);
 		responses.add(OverlaysMessage::Draw);
@@ -1271,7 +1273,7 @@ fn copied_layers(interface: &NodeNetworkInterface, layers: &[LayerNodeIdentifier
 			true => metadata.downstream_transform_to_document(layer).inverse(),
 			false => DAffine2::IDENTITY,
 		};
-		let in_document = metadata.bounding_box_document_with_stroke(layer);
+		let in_document = metadata.bounding_box_document_with_stroke_and_effects(layer);
 		let own = in_document.map(|bounds| (from_document * Quad::from_box(bounds)).bounding_box());
 		bounds = [bounds, own].into_iter().flatten().reduce(Quad::combine_bounds);
 	}
