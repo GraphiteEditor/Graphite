@@ -25,12 +25,24 @@ impl PipelineCache {
 		self.pipeline.get_or_init(|| Box::new(P::create(executor)));
 	}
 
-	pub fn run<P: Pipeline>(&self, args: &P::Args<'_>) -> Result<P::Out, PipelineError> {
-		let (Some(executor), Some(entry)) = (self.executor.get(), self.pipeline.get()) else {
-			return Err(PipelineError::NotInitialized);
+	/// A cache running this one's pipeline on `executor`, creating the pipeline if this one has none yet.
+	/// Unlike [`Self::init`], this leaves `self` unbound, so an executor can keep it without keeping itself alive.
+	pub(super) fn bound_to<P: Pipeline>(&self, executor: &WgpuExecutor) -> Self {
+		let bound = Self {
+			pipeline: self.pipeline.clone(),
+			executor: Arc::default(),
 		};
-		let pipeline = (**entry).downcast_ref::<P>().ok_or(PipelineError::TypeMismatch { expected: std::any::type_name::<P>() })?;
-		Ok(pipeline.run(executor, args))
+		bound.init::<P>(executor);
+		bound
+	}
+
+	pub fn run<P: Pipeline>(&self, args: &P::Args<'_>) -> P::Out {
+		let executor = self.executor.get().expect("PipelineCache not initialized");
+		let entry = self.pipeline.get().expect("PipelineCache not initialized");
+		let pipeline = (**entry)
+			.downcast_ref::<P>()
+			.unwrap_or_else(|| panic!("PipelineCache type mismatch: run::<{}>() but init used a different pipeline type", std::any::type_name::<P>(),));
+		pipeline.run(executor, args)
 	}
 
 	/// The executor the cache was initialized with, or `None` when no GPU is available.

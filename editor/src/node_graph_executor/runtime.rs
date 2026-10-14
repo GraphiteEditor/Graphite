@@ -1468,7 +1468,7 @@ mod tests {
 		let artboard = layer.parent(metadata).expect("the rectangle should be in the artboard");
 		assert!(document.network_interface.is_artboard(&artboard.to_node(), &[]));
 		let [artboard_min, _] = metadata.bounding_box_document(artboard).expect("the artboard has bounds");
-		let [min, max] = metadata.bounding_box_document_with_stroke(layer).expect("the rectangle has bounds");
+		let [min, max] = metadata.bounding_box_document_with_stroke_and_effects(layer).expect("the rectangle has bounds");
 		assert!(artboard_min.length() > 1., "the artboard should be away from the origin");
 
 		let (_, [framed_min, framed_max]) = copied_layers(&document.network_interface, &[layer]).expect("the rectangle should be copied");
