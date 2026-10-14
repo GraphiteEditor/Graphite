@@ -1,6 +1,7 @@
 #[macro_use]
 extern crate log;
 
+pub mod dial_gradient;
 pub mod gradient;
 pub mod math;
 pub mod vector;

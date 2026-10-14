@@ -346,7 +346,7 @@ pub fn replaceable_paint_chain(layer: LayerNodeIdentifier, network_interface: &N
 	// A generator discards its primary input, so the chain ends at whichever one is reached
 	let generators = [graphene_std::math_nodes::color_value::IDENTIFIER, graphene_std::math_nodes::gradient_value::IDENTIFIER];
 	let setters = [
-		graphene_std::math_nodes::gradient_form::IDENTIFIER,
+		graphene_std::math_nodes::gradient_curvature::IDENTIFIER,
 		graphene_std::math_nodes::gradient_spread::IDENTIFIER,
 		graphene_std::math_nodes::gradient_positions::IDENTIFIER,
 		graphene_std::math_nodes::gradient_midpoints::IDENTIFIER,
@@ -426,6 +426,17 @@ fn get_chain_source_gradient_ramp(layer: LayerNodeIdentifier, network_interface:
 /// The whole-ramp settings baked into the 'Gradient Value' node feeding a layer's chain.
 pub fn get_chain_source_gradient_settings(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<GradientSettings> {
 	Some(get_chain_source_gradient_ramp(layer, network_interface)?.into())
+}
+
+/// The start and end curvatures a 'Gradient Curvature' node holds as values, or `None` when either is fed from the graph or exposed.
+pub fn gradient_curvature_values(node: &DocumentNode) -> Option<[f64; 2]> {
+	use graphene_std::math_nodes::gradient_curvature::{EndCurvatureInput, StartCurvatureInput};
+
+	let value = |input: Option<&NodeInput>| match input?.as_non_exposed_value()? {
+		&TaggedValue::Number(value) => Some(value),
+		_ => None,
+	};
+	Some([value(node.input(StartCurvatureInput))?, value(node.input(EndCurvatureInput))?])
 }
 
 /// Get the gradient stops of a layer, if any.

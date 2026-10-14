@@ -13,7 +13,7 @@ use crate::warp_kernels::WarpRasterizer;
 use core_types::FallibleVec2Operations;
 use core_types::blending::BlendMode;
 use core_types::color::{linear_to_srgb, srgb_to_linear};
-use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_FORM, Item, List};
+use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_FORM, ATTR_GRADIENT_START_CURVATURE, Item, List};
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_BLEND_MODE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color};
 use glam::{DAffine2, DMat2, DVec2};
@@ -33,6 +33,7 @@ use raster_types::parallel_rows::fill_rows;
 use raster_types::{CPU, Image, Raster};
 use std::collections::HashMap;
 use std::ops::Range;
+use vector_types::dial_gradient::PencilParameters;
 use vector_types::gradient::{Gradient, GradientForm, GradientSettings, GradientSpread};
 
 mod styles;
@@ -1229,7 +1230,7 @@ fn drawn_paint_colors(operation: &EffectOperation, transform: DAffine2, size: DV
 	Some(colors)
 }
 
-/// Samples the paint's color at points in the space its placement maps into, faded by its opacity, for the paints the CPU can draw: colors, images, generators, linear or radial gradients, and those nested in a placement of their own.
+/// Samples the paint's color at points in the space its placement maps into, faded by its opacity, for the paints the CPU can draw: colors, images, generators, gradients, and those nested in a placement of their own.
 /// The paint's own adjustments are carried out first, and an image's own effects too.
 fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + '_>> {
 	let inverse = |placement: DAffine2| (placement.matrix2.determinant() != 0.).then(|| placement.inverse());
@@ -1498,18 +1499,26 @@ fn drawn_gradient_color(samples: &[(f64, Color, Option<f64>)], spread: GradientS
 /// How far along the gradient each point lies, or `None` where its placement collapses it.
 fn gradient_position(item: &Item<Gradient>) -> Option<Box<dyn Fn(DVec2) -> f64 + Sync>> {
 	let placement: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let form = item.attribute_cloned_or_default::<GradientForm>(ATTR_GRADIENT_FORM);
+	let dials = form.drawn_dials(item.attribute(ATTR_GRADIENT_START_CURVATURE).copied(), item.attribute(ATTR_GRADIENT_END_CURVATURE).copied());
+	let to_unit = (placement.matrix2.determinant() != 0.).then(|| placement.inverse());
 
-	match item.attribute_cloned_or_default::<GradientForm>(ATTR_GRADIENT_FORM) {
+	match GradientForm::from_dials(dials) {
 		// Measured along the line across the bands, which stay parallel to the placement's sheared y axis as the renderers draw them
-		GradientForm::Linear => {
+		Some(GradientForm::Linear) => {
 			let axis = placement.matrix2.x_axis;
 			let line = axis.try_project_onto(placement.matrix2.y_axis.perp()).unwrap_or(axis);
 			let origin = placement.translation;
 			(line.length_squared() > 0.).then(|| Box::new(move |point: DVec2| (point - origin).dot(line) / line.length_squared()) as Box<dyn Fn(DVec2) -> f64 + Sync>)
 		}
-		GradientForm::Radial => {
-			let to_unit = (placement.matrix2.determinant() != 0.).then(|| placement.inverse())?;
+		Some(GradientForm::Radial) => {
+			let to_unit = to_unit?;
 			Some(Box::new(move |point| to_unit.transform_point2(point).length()))
+		}
+		// Any other dials span a pencil of circles in the gradient space the full placement maps from
+		None => {
+			let (to_unit, parameters) = (to_unit?, PencilParameters::new(dials[0], dials[1]));
+			Some(Box::new(move |point| parameters.t(to_unit.transform_point2(point))))
 		}
 	}
 }

@@ -1,5 +1,6 @@
 pub mod convert_usvg_path;
 pub mod deferred_image;
+pub mod dial_gradient;
 pub mod render_ext;
 mod renderer;
 mod svg_backdrop;

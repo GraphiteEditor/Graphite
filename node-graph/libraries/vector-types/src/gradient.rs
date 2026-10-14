@@ -17,6 +17,44 @@ pub enum GradientForm {
 	Radial,
 }
 
+/// The curvature dials of the linear form: both ends are lines.
+pub const LINEAR_DIALS: [f64; 2] = [0., 0.];
+/// The curvature dials of the radial form: the start is a point at the center, and the end is the circle around it through the end point.
+pub const RADIAL_DIALS: [f64; 2] = [1., 0.5];
+
+impl GradientForm {
+	/// The curvature dials of the start and end contours that make this form.
+	pub fn dials(self) -> [f64; 2] {
+		match self {
+			Self::Linear => LINEAR_DIALS,
+			Self::Radial => RADIAL_DIALS,
+		}
+	}
+
+	/// The form these curvature dials make, if either, once wrapped like [`wrapped_dial`].
+	pub fn from_dials(dials: [f64; 2]) -> Option<Self> {
+		match dials.map(|dial| wrapped_dial(dial, f64::NAN)) {
+			LINEAR_DIALS => Some(Self::Linear),
+			RADIAL_DIALS => Some(Self::Radial),
+			_ => None,
+		}
+	}
+
+	/// The dials a gradient of this form is drawn with, each wrapped like [`wrapped_dial`], taking the form's own where its curvature attribute is absent.
+	pub fn drawn_dials(self, start_curvature: Option<f64>, end_curvature: Option<f64>) -> [f64; 2] {
+		let [start_preset, end_preset] = self.dials();
+		[
+			wrapped_dial(start_curvature.unwrap_or(start_preset), start_preset),
+			wrapped_dial(end_curvature.unwrap_or(end_preset), end_preset),
+		]
+	}
+}
+
+/// A curvature dial wrapped into the range ending at 1, since -1 and 1 are both the end's own point, or `preset` if it isn't finite.
+pub fn wrapped_dial(dial: f64, preset: f64) -> f64 {
+	if dial.is_finite() { 1. - (1. - dial).rem_euclid(2.) } else { preset }
+}
+
 /// A gradient's stops: a list of colors (linear, unassociated alpha) whose optional `position` and `midpoint`
 /// attributes place each stop along the 0 to 1 range. Stops lacking the `position` attribute distribute evenly,
 /// and stops lacking the `midpoint` attribute interpolate linearly (`0.5`).
@@ -2062,6 +2100,24 @@ impl core_types::bounds::BoundingBox for Gradient {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn dials_make_a_form_only_at_its_presets_once_wrapped() {
+		assert_eq!(GradientForm::from_dials([0., 0.]), Some(GradientForm::Linear));
+		assert_eq!(GradientForm::from_dials([1., 0.5]), Some(GradientForm::Radial));
+		assert_eq!(GradientForm::from_dials([-1., 0.5]), Some(GradientForm::Radial));
+		assert_eq!(GradientForm::from_dials([3., 0.5]), Some(GradientForm::Radial));
+		assert_eq!(GradientForm::from_dials([2., -2.]), Some(GradientForm::Linear));
+
+		assert_eq!(GradientForm::from_dials([0.5, 0.25]), None);
+		assert_eq!(GradientForm::from_dials([f64::NAN, 0.]), None);
+		assert_eq!(GradientForm::from_dials([f64::INFINITY, 0.5]), None);
+
+		// Absent curvatures take the form's own, and present ones override it
+		assert_eq!(GradientForm::Radial.drawn_dials(None, None), RADIAL_DIALS);
+		assert_eq!(GradientForm::Radial.drawn_dials(Some(-1.), Some(0.)), [1., 0.]);
+		assert_eq!(GradientForm::Linear.drawn_dials(Some(f64::NAN), Some(0.25)), [0., 0.25]);
+	}
 
 	#[test]
 	fn default_is_empty_and_black_to_white_is_the_artist_starting_gradient() {

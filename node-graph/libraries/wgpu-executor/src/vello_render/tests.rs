@@ -369,6 +369,54 @@ fn degenerate_strokes_render() {
 	let Some(_) = render(size, draw) else { return };
 }
 
+#[test]
+fn dial_gradients_match_their_cpu_evaluation() {
+	use rendering::dial_gradient::{PencilParameters, PencilParametersExt};
+
+	let size = UVec2::new(200, 200);
+	// Gradient space spans 4 units across the render, with the gradient line from (60, 100) to (110, 100)
+	let gradient_to_pixels = Affine::new([50., 0., 0., 50., 60., 100.]);
+
+	for dials in [
+		(1., 0.6),
+		(0.6, 0.6),
+		(-0.5, 0.2952),
+		(1., 1.),
+		(0.5, 0.25),
+		(0.3, -0.3),
+		(0.8, 1.),
+		(0.9, 0.2),
+		(0.9, 0.9),
+		(0.001, 0.8),
+		// The outer arc through infinity, with the band offset from the start and with the wrap's t negative
+		(0.9, 0.6),
+		(0.6, 1.),
+	] {
+		let parameters = PencilParameters::new(dials.0, dials.1);
+		let ramp = peniko::Gradient::new_linear((0., 0.), (1., 0.)).with_stops([Color::from_rgb8(0, 0, 0), Color::from_rgb8(255, 255, 255)]);
+		let gradient = vello_gpu::PencilGradient {
+			ramp,
+			geometry: parameters.to_vello(),
+		};
+
+		let draw = |scene: &mut VelloSceneBuilder| scene.fill_viewport(gradient.clone(), Some(gradient_to_pixels));
+
+		let Some(pixels) = render(size, draw) else { return };
+
+		let mut worst = 0_i32;
+		for y in (5..195).step_by(10) {
+			for x in (5..195).step_by(10) {
+				let point = gradient_to_pixels.inverse() * vello_gpu::kurbo::Point::new(x as f64 + 0.5, y as f64 + 0.5);
+				let t = parameters.t(glam::DVec2::new(point.x, point.y)).clamp(0., 1.);
+				let expected = (t * 255.).round() as i32;
+				let actual = pixel(&pixels, size, x, y)[0] as i32;
+				worst = worst.max((expected - actual).abs());
+			}
+		}
+		assert!(worst <= 3, "dials {dials:?} differ from the CPU evaluation by up to {worst} levels");
+	}
+}
+
 /// Renders an opaque white square from (`min`, `min`) to (`max`, `max`) through `effects` with `fill`.
 fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill: f32, min: f64, max: f64, size: UVec2) -> Option<Vec<[u8; 4]>> {
 	render_square_with_effects_in(effects, DAffine2::IDENTITY, fill, min, max, size)
@@ -3448,8 +3496,8 @@ fn captured_box_blurs_hold_their_results_for_svg_however_slight() {
 fn cpu_evaluated_effects_match_the_gpu_passes() {
 	use core_types::Color as GraphicColor;
 	use core_types::blending::BlendMode;
-	use core_types::list::ATTR_GRADIENT_FORM;
 	use core_types::list::Item;
+	use core_types::list::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_FORM, ATTR_GRADIENT_START_CURVATURE};
 	use core_types::transfer_curve::TransferCurve;
 	use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM};
 	use glam::DVec2;
@@ -3759,17 +3807,20 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		blend_mode: BlendMode::Normal,
 		opacity: 100.,
 	});
-	let gradient = |form: GradientForm, transform: DAffine2| {
+	let gradient_item = |transform: DAffine2| {
 		let stops = [(0., [0.9, 0.1, 0.4, 1.]), (0.5, [0.2, 0.3, 0.9, 0.5]), (1., [1., 0.9, 0.7, 1.])].map(|(position, [red, green, blue, alpha])| GradientStop {
 			position,
 			midpoint: 0.5,
 			color: GraphicColor::from_rgbaf32_unchecked(red, green, blue, alpha),
 		});
-		let item = Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_TRANSFORM, transform);
-		Graphic::from(item.with_attribute(ATTR_GRADIENT_FORM, form))
+		Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_TRANSFORM, transform)
 	};
+	let gradient = |form: GradientForm, transform: DAffine2| Graphic::from(gradient_item(transform).with_attribute(ATTR_GRADIENT_FORM, form));
 	let linear = gradient(GradientForm::Linear, DAffine2::from_translation(DVec2::new(45., 60.)) * DAffine2::from_scale(DVec2::splat(60.)));
 	let radial = gradient(GradientForm::Radial, DAffine2::from_translation(DVec2::splat(75.)) * DAffine2::from_scale(DVec2::splat(30.)));
+	// Curvature dials between the two forms, with contours filling in as a pencil of circles
+	let dialed = gradient_item(DAffine2::from_translation(DVec2::new(55., 70.)) * DAffine2::from_scale(DVec2::splat(30.)));
+	let dialed = Graphic::from(dialed.with_attribute(ATTR_GRADIENT_START_CURVATURE, 0.5).with_attribute(ATTR_GRADIENT_END_CURVATURE, 0.25));
 
 	// A checkerboard spanning the render from `start` to `end` with a pixel for each of the render's, so sampling it needs no interpolation
 	let checkerboard = |start: u32, end: u32| {
@@ -3810,11 +3861,13 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		overlay(&linear, BlendMode::Normal, 40.),
 		overlay(&radial, BlendMode::Multiply, 100.),
 		overlay(&checker, BlendMode::Screen, 100.),
+		overlay(&dialed, BlendMode::Normal, 100.),
 	]);
 	// Outlines drawn with paints placed on their own, the image covering the outline as well as the content
 	paint_cases.extend([
 		vec![outline(linear.clone(), 6., StrokeAlign::Outside, false)],
 		vec![outline(radial.clone(), 8., StrokeAlign::Center, false)],
+		vec![outline(dialed.clone(), 8., StrokeAlign::Center, false)],
 		vec![outline(checkerboard(min - 10, max + 10), 9., StrokeAlign::Center, false)],
 	]);
 	// Bevels with gloss contours, contours, and textures
@@ -3935,6 +3988,7 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		vec![mask(&mask_image, MaskMode::Alpha, 70., 3., true)],
 		vec![mask(&linear, MaskMode::Luminance, 100., 6., false)],
 		vec![mask(&radial, MaskMode::Alpha, 100., 0., false)],
+		vec![mask(&dialed, MaskMode::Luminance, 100., 0., false)],
 		vec![mask(&mask_image, MaskMode::Luminance, 100., 2., false), mask_shadow.clone()],
 		vec![mask_shadow.clone(), mask(&linear, MaskMode::Luminance, 80., 0., true)],
 		vec![blur(2., false, false), mask(&radial, MaskMode::Luminance, 100., 1.5, false), mask_shadow.clone()],
