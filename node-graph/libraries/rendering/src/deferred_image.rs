@@ -1,7 +1,7 @@
 //! What SVG can't express, which the GPU renders as images for an SVG to take, once the SVG is drawn.
 //! An effect whose coverage SVG filters can't work out, like the shadows and glows shaped for PSD interop, goes in its filter as a map of that coverage, while the content keeps its own markup.
-//! Content with an effect no filter can carry out, and a backdrop whose copy in markup would nest, are drawn as images in place of markup.
-//! Placeholders stand in for each until it's resolved, leaving an SVG that never is short of those effects.
+//! Content with an effect no filter can carry out or a paint SVG only approximates (like a gradient of Apollonian circles), and a backdrop whose copy in markup would nest,
+//! are drawn as images in place of markup. Placeholders stand in for each until it's resolved, leaving an SVG that never is short of those effects.
 
 use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, format_transform_matrix, render_raster_cpu_image_svg};
 use crate::vello_scene_builder::{MAX_EFFECTS_AREA_PER_VIEWPORT_AREA, VelloSceneBuilder};
@@ -209,7 +209,7 @@ pub struct DeferredImage {
 /// What the GPU renders an image of for an SVG.
 #[derive(Clone)]
 pub enum DeferredContent {
-	/// An item with effects SVG filters can't carry out, but without its opacity and blend mode, which the image takes instead.
+	/// An item with effects SVG filters can't carry out or a paint SVG only approximates, but without its opacity and blend mode, which the image takes instead.
 	Item(Graphic),
 	/// What lies beneath content reading its backdrop, drawn in order, for which the markers stand around no markup.
 	/// The outline of the backdrop root's `clip`, a path in the document filled by the nonzero rule, cuts it as it's drawn, as it cuts what a copy of it would hold.
