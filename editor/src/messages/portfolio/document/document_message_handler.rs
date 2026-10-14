@@ -1235,31 +1235,25 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				};
 
 				let layer_node_id = NodeId::new();
-				let layer_id = LayerNodeIdentifier::new_unchecked(layer_node_id);
 
-				responses.add(DocumentMessage::AddTransaction);
+				responses.add(DocumentMessage::StartTransaction);
 				responses.add(DocumentMessage::NameInteraction { action: "Added an SVG".into() });
-
-				let layer = graph_modification_utils::new_svg_layer(svg, transform, !place_at_origin, layer_node_id, layer_parent, responses);
-
-				if let Some(name) = name {
-					responses.add(NodeGraphMessage::SetDisplayName {
-						node_id: layer.to_node(),
-						network_path: Vec::new(),
-						alias: name,
-						// Fold the name into the paste's single transaction so the whole paste is one undo step.
-						skip_adding_history_step: true,
-					});
+				let layer = graph_modification_utils::new_svg_layer(svg, name, transform, !place_at_origin, layer_node_id, layer_parent, responses);
+				responses.add(DocumentMessage::InsertedSvg { layer, parent_and_insert_index });
+			}
+			DocumentMessage::InsertedSvg { layer, parent_and_insert_index } => {
+				// An SVG that failed to parse made no layer, and leaves no undo step behind
+				if !self.document_network().nodes.contains_key(&layer.to_node()) {
+					responses.add(DocumentMessage::EndTransaction);
+					return;
 				}
+
 				if let Some((parent, insert_index)) = parent_and_insert_index {
-					responses.add(NodeGraphMessage::MoveLayerToStack {
-						layer: layer_id,
-						parent,
-						insert_index,
-					});
+					responses.add(NodeGraphMessage::MoveLayerToStack { layer, parent, insert_index });
 				}
-
 				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] });
+				responses.add(DocumentMessage::EndTransaction);
+
 				responses.add(ToolMessage::ActivateTool { tool_type: ToolType::Select });
 			}
 			DocumentMessage::Redo => {
@@ -6035,5 +6029,80 @@ mod document_message_handler_tests {
 		document.pending_remote.rebuilt = true;
 		document.apply_remote_changes(&mut VecDeque::new());
 		assert!(document.pending_remote.rebuilt, "the changes should be kept when the interface could not be rebuilt");
+	}
+
+	/// Inserts an SVG the way a paste or an import does.
+	fn insert_svg(svg: &str, name: Option<&str>) -> DocumentMessage {
+		DocumentMessage::InsertSvg {
+			name: name.map(String::from),
+			svg: svg.to_string(),
+			mouse: None,
+			parent_and_insert_index: None,
+			place_at_origin: false,
+		}
+	}
+
+	#[tokio::test]
+	async fn an_svg_that_fails_to_parse_leaves_the_history_alone() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 0);
+
+		let broken_svg = insert_svg(r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"></svg>"#, Some("broken"));
+		let (_, errors) = crate::test_utils::capture_logged_errors(|| editor.editor.handle_message(broken_svg));
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 0, "nothing should be imported");
+		assert!(
+			errors.is_empty(),
+			"the failed import should touch nothing, such as by naming the layer it didn't make, but logged: {errors:#?}"
+		);
+
+		editor.handle_message(DocumentMessage::Redo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 1, "redo should still bring back the rectangle");
+	}
+
+	#[tokio::test]
+	async fn an_svg_that_fails_to_parse_between_two_layers_leaves_them_alone() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		for x in [0., 200., 400.] {
+			editor.draw_rect(x, 0., x + 100., 100.).await;
+		}
+		editor.handle_message(DocumentMessage::Undo).await;
+		let network_before = editor.active_document().document_network().clone();
+
+		editor
+			.handle_message(DocumentMessage::InsertSvg {
+				name: None,
+				svg: "<svg".to_string(),
+				mouse: None,
+				parent_and_insert_index: Some((LayerNodeIdentifier::ROOT_PARENT, 1)),
+				place_at_origin: false,
+			})
+			.await;
+		assert_eq!(editor.active_document().document_network(), &network_before);
+
+		editor.handle_message(DocumentMessage::Redo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 3, "redo should still bring back the rectangle");
+	}
+
+	#[tokio::test]
+	async fn an_imported_svg_is_named_and_undone_in_one_step() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		editor
+			.handle_message(insert_svg(r#"<svg xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="40" /></svg>"#, Some("circle")))
+			.await;
+		let layers: Vec<_> = editor.active_document().metadata().all_layers().collect();
+		assert!(
+			layers.iter().any(|layer| editor.active_document().network_interface.display_name(&layer.to_node(), &[]) == "circle"),
+			"the imported SVG should be named after its file"
+		);
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 1, "one undo should remove the whole import");
 	}
 }

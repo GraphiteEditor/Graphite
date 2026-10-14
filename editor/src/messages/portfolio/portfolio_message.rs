@@ -186,6 +186,7 @@ pub enum PortfolioMessage {
 	},
 	NextDocument,
 	PrevDocument,
+	/// Moves layers that are entirely out of view into the middle of it, within the undo step of the paste that added them.
 	CenterLayers {
 		layers: Vec<LayerNodeIdentifier>,
 	},

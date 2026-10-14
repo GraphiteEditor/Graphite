@@ -519,6 +519,7 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 			GraphOperationMessage::NewSvg {
 				id,
 				svg,
+				name,
 				transform,
 				parent,
 				insert_index,
@@ -566,6 +567,10 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 				// After import, `layer_node` is set to the root group. Apply the placement transform to it
 				// (skipped automatically when identity, so file-open with content at origin creates no Transform node).
 				modify_inputs.transform_set(placement_transform, TransformIn::Local, false);
+
+				if let Some(name) = name {
+					network_interface.set_display_name(&id, name, &[]);
+				}
 			}
 		}
 	}

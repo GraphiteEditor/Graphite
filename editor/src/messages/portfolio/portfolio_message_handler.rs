@@ -1018,8 +1018,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						return;
 					}
 
-					responses.add(DocumentMessage::AddTransaction);
-
 					for &item_id in &top_level_items_to_center {
 						if document.network_interface.is_artboard(&item_id.to_node(), &document.node_graph_handler.network) {
 							if let Some(bounds_doc) = document.metadata().bounding_box_document(item_id) {

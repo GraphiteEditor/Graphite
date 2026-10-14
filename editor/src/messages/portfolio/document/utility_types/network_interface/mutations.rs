@@ -3,6 +3,7 @@ use graphene_std::graphic::variadic_extend;
 
 // Public mutable methods
 impl NodeNetworkInterface {
+	/// Copy the navigation metadata (pan/zoom) from `other_interface` onto each network it also has.
 	pub fn copy_all_navigation_metadata(&mut self, other_interface: &NodeNetworkInterface) {
 		self.for_each_network_view_state_mut(|path, view| {
 			if let Some(other_network_metadata) = other_interface.nested_metadata(path) {
@@ -16,7 +17,7 @@ impl NodeNetworkInterface {
 	/// an interface rebuilt from storage keep the user's current view rather than reset it.
 	pub fn copy_all_transient_view_state(&mut self, other_interface: &NodeNetworkInterface) {
 		self.for_each_network_view_state_mut(|path, view| {
-			if let Some(other_network_metadata) = other_interface.network_metadata(path) {
+			if let Some(other_network_metadata) = other_interface.nested_metadata(path) {
 				let other_persistent = &other_network_metadata.persistent_metadata;
 				*view.navigation = other_persistent.navigation_metadata.clone();
 

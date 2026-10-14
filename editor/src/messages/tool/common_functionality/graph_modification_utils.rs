@@ -225,12 +225,13 @@ pub fn new_image_layer(data: Arc<[u8]>, id: NodeId, parent: LayerNodeIdentifier,
 	LayerNodeIdentifier::new_unchecked(id)
 }
 
-/// Create a new group layer from an SVG string.
-pub fn new_svg_layer(svg: String, transform: glam::DAffine2, center: bool, id: NodeId, parent: LayerNodeIdentifier, responses: &mut VecDeque<Message>) -> LayerNodeIdentifier {
+/// Create a new group layer from an SVG string, optionally naming it.
+pub fn new_svg_layer(svg: String, name: Option<String>, transform: glam::DAffine2, center: bool, id: NodeId, parent: LayerNodeIdentifier, responses: &mut VecDeque<Message>) -> LayerNodeIdentifier {
 	let insert_index = 0;
 	responses.add(GraphOperationMessage::NewSvg {
 		id,
 		svg,
+		name,
 		transform,
 		parent,
 		insert_index,

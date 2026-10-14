@@ -169,6 +169,11 @@ pub enum DocumentMessage {
 		/// can wrap it without a content Transform node. When false, place at the cursor or viewport center.
 		place_at_origin: bool,
 	},
+	/// Places and selects the layer made by [`Self::InsertSvg`], if its SVG parsed, then ends the transaction.
+	InsertedSvg {
+		layer: LayerNodeIdentifier,
+		parent_and_insert_index: Option<(LayerNodeIdentifier, usize)>,
+	},
 	Redo,
 	RenameDocument {
 		new_name: String,
