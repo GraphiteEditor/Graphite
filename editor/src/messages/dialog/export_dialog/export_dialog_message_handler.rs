@@ -202,7 +202,7 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				}),
 			_ => NumberInput::new(Some(self.scale_factor))
 				.unit("")
-				.min(0.)
+				.min(0.01)
 				.increment_step(0.5)
 				.disabled(self.file_type == FileType::Svg)
 				.on_update(|number_input: &NumberInput| ExportDialogMessage::ScaleFactor { factor: number_input.value.unwrap() }.into()),

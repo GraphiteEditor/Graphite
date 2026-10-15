@@ -580,7 +580,8 @@ impl NodeGraphExecutor {
 
 		let resolution_in_document_space = bounds[1] - bounds[0];
 		let export_resolution = resolution_in_document_space * export_config.scale_factor;
-		let resolution = export_resolution.round().as_uvec2();
+		// At least one pixel each way, since an empty image can't be encoded
+		let resolution = export_resolution.round().max(DVec2::ONE).as_uvec2();
 		let transform = DAffine2::from_translation(bounds[0]).inverse();
 		let viewport = Footprint {
 			resolution,
