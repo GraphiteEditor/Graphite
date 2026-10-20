@@ -40,7 +40,7 @@ use crate::messages::tool::tool_messages::tool_prelude::Key;
 use crate::messages::tool::utility_types::ToolType;
 use crate::node_graph_executor::NodeGraphExecutor;
 use document_container::AnyContainer;
-use document_graph_storage::{Declarations, Rev};
+use document_graph_storage::{Declarations, Registry, Rev};
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{ResourceHash, ResourceId, ResourceStorage};
 use graph_craft::document::value::{TaggedValue, deserialize_replacing_null_floats_with_zero};
@@ -191,6 +191,13 @@ pub struct DocumentMessageHandler {
 	/// Hash of the document snapshot that was most recently saved to disk by the user.
 	#[serde(skip)]
 	saved_hash: Option<u64>,
+	/// The save underway, at most one at a time so an older save can't overwrite the file of a newer one.
+	#[serde(skip)]
+	#[derivative(Debug = "ignore")]
+	save_underway: Option<SaveUnderway>,
+	/// The save requests that wait for the save underway, each saving the document as it is by its turn.
+	#[serde(skip)]
+	waiting_saves: VecDeque<DocumentMessage>,
 	/// Hash of the document snapshot that was most recently auto-saved to the IndexedDB storage that will reopen when the editor is reloaded.
 	#[serde(skip)]
 	auto_saved_hash: Option<u64>,
@@ -219,6 +226,16 @@ pub struct DocumentMessageHandler {
 	/// Whether or not the editor has executed the network to render the document yet. If this is opened as an inactive tab, it won't be loaded initially because the active tab is prioritized.
 	#[serde(skip)]
 	pub is_loaded: bool,
+}
+
+/// What a save's file holds, to tell whether the document was edited since.
+#[derive(Clone)]
+struct SaveUnderway {
+	registry: Option<Registry>,
+	/// Compared for a document without storage, though it misses some edits, like layer names.
+	hash: u64,
+	name: String,
+	then_close: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -270,6 +287,8 @@ impl Default for DocumentMessageHandler {
 			container: None,
 			pending_remote: Default::default(),
 			saved_hash: None,
+			save_underway: None,
+			waiting_saves: VecDeque::new(),
 			auto_saved_hash: None,
 			layer_range_selection_reference: None,
 			chain_node_range_selection_reference: None,
@@ -1343,7 +1362,15 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					multiplier: scrollbar_multiplier.into(),
 				});
 			}
-			DocumentMessage::SaveDocument | DocumentMessage::SaveDocumentAs => {
+			DocumentMessage::SaveDocument | DocumentMessage::SaveDocumentAs | DocumentMessage::SaveDocumentThenClose => {
+				// A save is exported from the document's storage, so it also waits for that to open
+				if self.save_underway.is_some() || self.container.is_none() {
+					if !self.waiting_saves.contains(&message) {
+						self.waiting_saves.push_back(message);
+					}
+					return;
+				}
+
 				self.end_history_preview(viewport, responses);
 
 				let include_history = preferences.save_with_history;
@@ -1356,16 +1383,22 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					DocumentMessage::SaveDocumentAs => None,
 					_ => self.path.clone().map(|path| path.with_extension(FILE_EXTENSION)),
 				};
-				if path.is_some() || environment.is_web() {
-					responses.add(DocumentMessage::MarkAsSaved);
-				} else {
-					responses.add(PortfolioMessage::AutoSaveActiveDocument);
-				}
+
 				let folder = self.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
 
-				// The clone shares the working-copy container (Arc), so it reads the state the queued
-				// AutoSaveActiveDocument just committed.
+				// The clone exports its own copy of the history, so the latest edits must be in it first
+				self.commit_storage_snapshot(&resource_storage.resources_mut());
 				let mut document = self.clone();
+
+				self.save_underway = Some(SaveUnderway {
+					registry: self.storage().map(|gdd| gdd.registry().clone()),
+					hash: self.current_hash(),
+					name: self.name.clone(),
+					then_close: matches!(message, DocumentMessage::SaveDocumentThenClose),
+				});
+				responses.add(PortfolioMessage::AutoSaveDocument { document_id });
+
+				let is_web = environment.is_web();
 				let resources_load_handle = resource_storage.resources();
 				let export_load_handle = resource_storage.resources();
 
@@ -1379,6 +1412,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 					// Export the working copy with the legacy blob embedded, falling back to the bare
 					// blob when there is no working copy or the export fails.
+					let mut is_whole = true;
 					let content = match document.history.storage() {
 						Some(storage) => storage
 							.export_to_bytes(
@@ -1393,6 +1427,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 							.await
 							.unwrap_or_else(|error| {
 								log::error!("Save: building .gdd export failed, falling back to legacy .graphite: {error}");
+								is_whole = false;
 								legacy_document
 							}),
 						None => {
@@ -1401,7 +1436,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 						}
 					};
 
-					Message::Frontend(FrontendMessage::TriggerSaveDocument {
+					let save = Message::Frontend(FrontendMessage::TriggerSaveDocument {
 						document_id,
 						name,
 						path,
@@ -1412,28 +1447,74 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 							mime_types: Vec::new(),
 						}],
 						content: content.into(),
-					})
-				});
-			}
-			DocumentMessage::SavedDocument { path } => {
-				self.path = path;
+					});
 
-				responses.add(DocumentMessage::MarkAsSaved);
-
-				// Update the name to match the file stem
-				let document_name_from_path = self.path.as_ref().and_then(|path| {
-					if path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == GDD_FILE_EXTENSION) {
-						path.file_stem().map(|stem| stem.to_string_lossy().to_string())
-					} else {
-						None
+					let to_document = |message| Message::from(PortfolioMessage::DocumentPassMessage { document_id, message });
+					let keep_open = (!is_whole).then(|| to_document(DocumentMessage::KeepOpenAfterSave));
+					// The desktop reports back once the file is written, but the web isn't told how its download went
+					let saved = is_web.then(|| to_document(DocumentMessage::SavedDocument { path: None }));
+					Message::Batched {
+						messages: keep_open.into_iter().chain([save]).chain(saved).collect(),
 					}
 				});
-				if let Some(name) = document_name_from_path {
-					self.name = name;
-
-					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
-					responses.add(NodeGraphMessage::UpdateNewNodeGraph);
+			}
+			DocumentMessage::KeepOpenAfterSave => {
+				if let Some(save) = &mut self.save_underway {
+					save.then_close = false;
 				}
+			}
+			DocumentMessage::SavedDocument { path } => {
+				let Some(save) = self.save_underway.take() else { return };
+				let file_written = path.is_some();
+
+				// The file lacks edits made since the save began, so those leave the document unsaved
+				self.with_current_state(|document| {
+					let unchanged = document.is_unchanged_since(&save, &resource_storage.resources_mut());
+					document.set_save_state(unchanged);
+				});
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+
+				// A document renamed since the save began is no longer the one in that file
+				if let Some(path) = path
+					&& self.name == save.name
+				{
+					// Update the name to match the file stem
+					let has_document_extension = path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == GDD_FILE_EXTENSION);
+					if has_document_extension && let Some(stem) = path.file_stem() {
+						self.name = stem.to_string_lossy().to_string();
+						responses.add(NodeGraphMessage::UpdateNewNodeGraph);
+					}
+
+					self.path = Some(path);
+				}
+				responses.add(PortfolioMessage::AutoSaveDocument { document_id });
+
+				// A save that was waiting starts first, which keeps the document open for it
+				self.start_waiting_save(document_id, responses);
+
+				// Without storage, some edits made since the save began can't be told apart, so the document stays open
+				if save.then_close && file_written && save.registry.is_some() {
+					responses.add(PortfolioMessage::CloseSavedDocument { document_id, tool_finished: false });
+				}
+			}
+			DocumentMessage::SaveEndedWithoutFile { error } => {
+				let Some(save) = self.save_underway.take() else { return };
+
+				// A failed write may have damaged the previous file, and the saved hash misses some edits, like layer names
+				if error.is_some() || !self.with_current_state(|document| document.is_unchanged_since(&save, &resource_storage.resources_mut())) {
+					self.set_save_state(false);
+				}
+
+				if let Some(error) = error {
+					responses.add(DialogMessage::DisplayDialogError {
+						title: "Failed to save document".to_string(),
+						description: format!("The file could not be written.\n\n{error}"),
+					});
+				}
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				responses.add(PortfolioMessage::AutoSaveDocument { document_id });
+
+				self.start_waiting_save(document_id, responses);
 			}
 			DocumentMessage::MarkAsSaved => {
 				self.set_save_state(true);
@@ -3422,8 +3503,26 @@ impl DocumentMessageHandler {
 		hasher.0.finalize().to_hex().to_string()
 	}
 
+	/// Whether the document's file holds its current state, which isn't known while a save is underway.
 	pub fn is_saved(&self) -> bool {
-		Some(self.current_hash()) == self.saved_hash
+		self.save_underway.is_none() && Some(self.current_hash()) == self.saved_hash
+	}
+
+	/// The name is compared too, since taking a file's name leaves the stored one behind.
+	fn is_unchanged_since(&mut self, save: &SaveUnderway, byte_store: &dyn ResourceStorage) -> bool {
+		self.commit_storage_snapshot(byte_store);
+		self.name == save.name
+			&& match (self.storage(), &save.registry) {
+				(Some(gdd), Some(registry)) => gdd.registry() == registry,
+				_ => self.current_hash() == save.hash,
+			}
+	}
+
+	/// Starts the next save request that was waiting, once the messages already queued are handled.
+	pub fn start_waiting_save(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		if let Some(message) = self.waiting_saves.pop_front() {
+			responses.add(PortfolioMessage::DocumentPassMessage { document_id, message });
+		}
 	}
 
 	pub fn is_graph_overlay_open(&self) -> bool {

@@ -339,15 +339,21 @@ impl App {
 
 					let show_dialog = async move { dialog.save_file().await.map(|f| f.path().to_path_buf()) };
 
-					if let Some(path) = futures::executor::block_on(show_dialog) {
-						let message = DesktopWrapperMessage::SaveFileDialogResult { path, context };
-						app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
-					}
+					let path = futures::executor::block_on(show_dialog);
+					let message = DesktopWrapperMessage::SaveFileDialogResult { path, context };
+					app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
 				});
 			}
-			DesktopFrontendMessage::WriteFile { path, content } => {
-				if let Err(e) = fs::write(&path, content) {
+			DesktopFrontendMessage::WriteFile { path, content, document_id } => {
+				let result = fs::write(&path, content);
+				if let Err(e) = &result {
 					tracing::error!("Failed to write file {}: {}", path.display(), e);
+				}
+
+				if let Some(document_id) = document_id {
+					let result = result.map(|()| path).map_err(|e| e.to_string());
+					let message = DesktopWrapperMessage::DocumentWriteResult { document_id, result };
+					self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(message));
 				}
 			}
 			DesktopFrontendMessage::OpenUrl(url) => {

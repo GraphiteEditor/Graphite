@@ -22,18 +22,28 @@ pub(super) fn handle_desktop_wrapper_message(dispatcher: &mut DesktopWrapperMess
 		DesktopWrapperMessage::Ingest { content, action } => {
 			dispatcher.queue_editor_message(IngestMessage::Ingest { content, action });
 		}
-		DesktopWrapperMessage::SaveFileDialogResult { path, context } => match context {
-			SaveFileDialogContext::Document { document_id, content } => {
-				dispatcher.respond(DesktopFrontendMessage::WriteFile { path: path.clone(), content });
-				dispatcher.queue_editor_message(EditorMessage::Portfolio(PortfolioMessage::DocumentPassMessage {
-					document_id,
-					message: DocumentMessage::SavedDocument { path: Some(path) },
-				}));
+		DesktopWrapperMessage::SaveFileDialogResult { path, context } => match (path, context) {
+			(Some(path), SaveFileDialogContext::Document { document_id, content }) => {
+				let document_id = Some(document_id);
+				dispatcher.respond(DesktopFrontendMessage::WriteFile { path, content, document_id });
 			}
-			SaveFileDialogContext::File { content } => {
-				dispatcher.respond(DesktopFrontendMessage::WriteFile { path, content });
+			(None, SaveFileDialogContext::Document { document_id, .. }) => {
+				let message = DocumentMessage::SaveEndedWithoutFile { error: None };
+				dispatcher.queue_editor_message(PortfolioMessage::DocumentPassMessage { document_id, message });
 			}
+			(Some(path), SaveFileDialogContext::File { content }) => {
+				let document_id = None;
+				dispatcher.respond(DesktopFrontendMessage::WriteFile { path, content, document_id });
+			}
+			(None, SaveFileDialogContext::File { .. }) => {}
 		},
+		DesktopWrapperMessage::DocumentWriteResult { document_id, result } => {
+			let message = match result {
+				Ok(path) => DocumentMessage::SavedDocument { path: Some(path) },
+				Err(error) => DocumentMessage::SaveEndedWithoutFile { error: Some(error) },
+			};
+			dispatcher.queue_editor_message(PortfolioMessage::DocumentPassMessage { document_id, message });
+		}
 		DesktopWrapperMessage::UpdateMaximized { maximized } => {
 			let message = FrontendMessage::UpdateMaximized { maximized };
 			dispatcher.queue_editor_message(message);

@@ -625,6 +625,59 @@ async fn closing_a_loading_document_closes_it_for_a_waiting_window() {
 	assert!(!locks.holders().contains_key(&document_id), "a window still holds the closed document");
 }
 
+/// Saves the document from its closing dialog, with its file reported as written.
+fn save_then_close(window: &mut Window, document_id: DocumentId) {
+	let messages = [DocumentMessage::SaveDocumentThenClose, DocumentMessage::SavedDocument { path: Some("Saved.graphite".into()) }];
+	for message in messages {
+		window.editor.dispatch(PortfolioMessage::DocumentPassMessage { document_id, message });
+		while window.editor.run_queued_task(&window.spawner).is_some() {}
+	}
+}
+
+#[tokio::test]
+async fn saving_from_the_closing_dialog_keeps_a_document_open_in_another_window() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let document_id = state.documents[0].id;
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id });
+	settle(&mut windows);
+
+	for index in 0..2 {
+		save_then_close(&mut windows[index], document_id);
+		settle(&mut windows);
+		for window in &windows {
+			assert_eq!(tabs(window), [document_id], "closing would lose what the other window hasn't sent, such as text being typed");
+		}
+	}
+}
+
+#[tokio::test]
+async fn saving_from_the_closing_dialog_while_joining_keeps_the_document_open() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let document_id = state.documents[0].id;
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+
+	// The writer's window hasn't answered yet, so this one holds an empty document
+	let guest = &mut windows[1];
+	guest.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	while guest.editor.run_queued_task(&guest.spawner).is_some() {}
+	assert!(guest.portfolio().documents.contains_key(&document_id), "the window did not try to join");
+
+	save_then_close(guest, document_id);
+	settle(&mut windows);
+	for window in &windows {
+		assert_eq!(tabs(window), [document_id], "saving an empty document closed the original");
+	}
+}
+
 #[tokio::test]
 async fn saving_or_editing_in_one_window_updates_the_saved_flag_in_every_window() {
 	let (store, state) = previous_session(&["A", "B"]);

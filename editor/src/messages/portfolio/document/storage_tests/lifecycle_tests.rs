@@ -288,3 +288,267 @@ async fn unreadable_document_is_reported_and_kept_until_discarded() {
 	dispatch(&mut editor, FailedDocumentsMessage::DiscardFailedToLoadDocuments);
 	assert!(stored_ids(&editor).await.is_empty());
 }
+
+/// Sends a message to the document, returning the file if a save handed one over to be written.
+fn send(editor: &mut EditorTestUtils, document_id: DocumentId, message: DocumentMessage) -> Option<Vec<u8>> {
+	let responses = dispatch(editor, PortfolioMessage::DocumentPassMessage { document_id, message });
+	saved_file(responses)
+}
+
+fn saved_file(responses: Vec<FrontendMessage>) -> Option<Vec<u8>> {
+	responses.into_iter().find_map(|message| match message {
+		FrontendMessage::TriggerSaveDocument { content, .. } => Some(content.to_vec()),
+		_ => None,
+	})
+}
+
+/// Reports the save underway as written, the way the desktop does.
+fn finish_save(editor: &mut EditorTestUtils, document_id: DocumentId) -> Option<Vec<u8>> {
+	send(editor, document_id, DocumentMessage::SavedDocument { path: Some("Saved.graphite".into()) })
+}
+
+fn rename_first_layer(editor: &mut EditorTestUtils) {
+	let layer = editor.active_document().metadata().all_layers().next().unwrap();
+	let message = NodeGraphMessage::SetDisplayName {
+		node_id: layer.to_node(),
+		network_path: Vec::new(),
+		alias: "Renamed".into(),
+		skip_adding_history_step: false,
+	};
+	dispatch(editor, message);
+}
+
+fn open_file(editor: &mut EditorTestUtils, content: Vec<u8>) {
+	let message = PortfolioMessage::OpenDocumentFile {
+		document_name: Some("Opened".into()),
+		document_path: None,
+		content,
+		fresh_identity: true,
+	};
+	dispatch(editor, message);
+}
+
+#[tokio::test]
+async fn saving_from_the_closing_dialog_closes_only_once_the_file_is_written() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	editor.draw_rect(0., 0., 100., 100.).await;
+
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose).is_some());
+	assert!(!portfolio(&editor).document(document_id).unwrap().is_saved(), "the file isn't written yet");
+
+	// Moving the edits into history during the save isn't an edit
+	editor.active_document_mut().retire_storage_interaction();
+
+	finish_save(&mut editor, document_id);
+	assert!(portfolio(&editor).document(document_id).is_none());
+}
+
+#[tokio::test]
+async fn saving_from_the_closing_dialog_as_a_download_keeps_the_document_open() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	editor.draw_rect(0., 0., 100., 100.).await;
+
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose).is_some());
+
+	// The web reports a download as saved without a path
+	send(&mut editor, document_id, DocumentMessage::SavedDocument { path: None });
+	let document = portfolio(&editor).document(document_id).expect("closing would lose the work if the download is canceled");
+	assert!(document.is_saved());
+}
+
+#[tokio::test]
+async fn saving_only_part_of_a_document_from_the_closing_dialog_keeps_it_open() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+
+	send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose);
+	send(&mut editor, document_id, DocumentMessage::KeepOpenAfterSave);
+	finish_save(&mut editor, document_id);
+	assert!(portfolio(&editor).document(document_id).is_some());
+}
+
+#[tokio::test]
+async fn a_save_requested_during_the_one_that_closes_keeps_the_document_open_for_it() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+
+	send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose);
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocumentAs).is_none(), "the earlier save isn't done");
+	assert!(finish_save(&mut editor, document_id).is_some(), "the second file is still made");
+	assert!(portfolio(&editor).document(document_id).is_some());
+}
+
+#[tokio::test]
+async fn saving_a_background_tab_from_its_closing_dialog_keeps_the_active_one() {
+	let mut editor = EditorTestUtils::create();
+	let background = new_document(&mut editor, "Background");
+	editor.draw_rect(0., 0., 100., 100.).await;
+	let active = new_document(&mut editor, "Active");
+
+	assert!(send(&mut editor, background, DocumentMessage::SaveDocumentThenClose).is_some());
+	assert!(portfolio(&editor).document(background).is_some(), "the file isn't written yet");
+
+	finish_save(&mut editor, background);
+	assert!(portfolio(&editor).document(background).is_none());
+	assert_eq!(portfolio(&editor).active_document_id, Some(active));
+}
+
+#[tokio::test]
+async fn edits_made_during_a_save_stay_unsaved() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	editor.draw_rect(0., 0., 100., 100.).await;
+
+	send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose);
+	editor.draw_rect(200., 0., 300., 100.).await;
+
+	finish_save(&mut editor, document_id);
+	let document = portfolio(&editor).document(document_id).expect("closing would lose the later edit");
+	assert!(!document.is_saved());
+}
+
+#[tokio::test]
+async fn a_layer_renamed_during_a_save_stays_unsaved_after_undoing_a_later_edit() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	editor.draw_rect(0., 0., 100., 100.).await;
+
+	send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose);
+	rename_first_layer(&mut editor);
+	editor.draw_rect(200., 0., 300., 100.).await;
+
+	finish_save(&mut editor, document_id);
+	editor.handle_message(DocumentMessage::Undo).await;
+	let document = portfolio(&editor).document(document_id).expect("closing would lose the layer's new name");
+	assert!(!document.is_saved());
+}
+
+#[tokio::test]
+async fn a_document_renamed_during_a_save_stays_open_under_its_new_name() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+
+	send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose);
+	send(&mut editor, document_id, DocumentMessage::RenameDocument { new_name: "Renamed".into() });
+
+	finish_save(&mut editor, document_id);
+	let document = portfolio(&editor).document(document_id).expect("closing would lose the new name");
+	assert!(!document.is_saved());
+	assert_eq!(document.name, "Renamed");
+	assert_eq!(document.path, None);
+}
+
+#[tokio::test]
+async fn a_document_renamed_back_to_its_stored_name_during_a_save_stays_open() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	let rename = DocumentMessage::RenameDocument { new_name: "Stored".into() };
+	send(&mut editor, document_id, rename.clone());
+
+	// The document takes the file's name while its storage keeps the one it had
+	send(&mut editor, document_id, DocumentMessage::SaveDocumentAs);
+	finish_save(&mut editor, document_id);
+	assert_eq!(editor.active_document().name, "Saved");
+
+	send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose);
+	send(&mut editor, document_id, rename);
+	finish_save(&mut editor, document_id);
+	let document = portfolio(&editor).document(document_id).expect("closing would lose the new name");
+	assert!(!document.is_saved());
+}
+
+#[tokio::test]
+async fn canceling_a_save_keeps_a_layer_renamed_meanwhile_unsaved() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	editor.draw_rect(0., 0., 100., 100.).await;
+	send(&mut editor, document_id, DocumentMessage::SaveDocument);
+	finish_save(&mut editor, document_id);
+
+	send(&mut editor, document_id, DocumentMessage::SaveDocumentAs);
+	rename_first_layer(&mut editor);
+	send(&mut editor, document_id, DocumentMessage::SaveEndedWithoutFile { error: None });
+	assert!(!editor.active_document().is_saved());
+}
+
+#[tokio::test]
+async fn a_save_requested_during_another_waits_and_holds_the_latest_edits() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	editor.draw_rect(0., 0., 100., 100.).await;
+
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocumentAs).is_some());
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose).is_none(), "the earlier save isn't done");
+	editor.draw_rect(200., 0., 300., 100.).await;
+	let layers = editor.active_document().metadata().all_layers().count();
+
+	let latest = finish_save(&mut editor, document_id).expect("the waiting save starts once the earlier one is done");
+	assert!(portfolio(&editor).document(document_id).is_some(), "only the save that closes should close");
+
+	finish_save(&mut editor, document_id);
+	assert!(portfolio(&editor).document(document_id).is_none());
+
+	open_file(&mut editor, latest);
+	assert_eq!(editor.active_document().metadata().all_layers().count(), layers);
+}
+
+#[tokio::test]
+async fn a_canceled_or_failed_save_keeps_the_document_and_lets_it_be_saved_again() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	editor.draw_rect(0., 0., 100., 100.).await;
+	send(&mut editor, document_id, DocumentMessage::SaveDocument);
+	finish_save(&mut editor, document_id);
+	assert!(portfolio(&editor).document(document_id).unwrap().is_saved());
+
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocumentAs).is_some());
+	send(&mut editor, document_id, DocumentMessage::SaveEndedWithoutFile { error: None });
+	assert!(portfolio(&editor).document(document_id).unwrap().is_saved(), "canceling leaves the file it was saved to alone");
+
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose).is_some());
+	send(
+		&mut editor,
+		document_id,
+		DocumentMessage::SaveEndedWithoutFile {
+			error: Some("The disk is full".into()),
+		},
+	);
+	let document = portfolio(&editor).document(document_id).expect("a failed save shouldn't close the document");
+	assert!(!document.is_saved());
+
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocument).is_some());
+}
+
+#[tokio::test]
+async fn saving_a_document_before_its_storage_opens_waits_for_it() {
+	let (mut editor, spawner) = EditorTestUtils::create_with_queued_tasks(Default::default());
+	let document_id = new_document(&mut editor, "Unsaved");
+	assert!(send(&mut editor, document_id, DocumentMessage::SaveDocumentThenClose).is_none());
+
+	let mut file = None;
+	while let Some(responses) = editor.run_queued_task(&spawner) {
+		file = file.or(saved_file(responses));
+	}
+	assert!(file.is_some());
+
+	finish_save(&mut editor, document_id);
+	assert!(portfolio(&editor).document(document_id).is_none());
+}
+
+#[tokio::test]
+async fn saving_includes_an_edit_that_was_not_autosaved_yet() {
+	let mut editor = EditorTestUtils::create();
+	let document_id = new_document(&mut editor, "Unsaved");
+	editor.draw_rect(0., 0., 100., 100.).await;
+	let layer = editor.active_document().metadata().all_layers().next().unwrap().to_node();
+
+	// Edits made after their transaction finished wait for the next commit
+	editor.active_document_mut().network_interface.set_display_name(&layer, "Renamed".into(), &[]);
+	let content = send(&mut editor, document_id, DocumentMessage::SaveDocumentAs).unwrap();
+
+	open_file(&mut editor, content);
+	assert_ne!(portfolio(&editor).active_document_id, Some(document_id));
+	assert_eq!(editor.active_document().network_interface.display_name(&layer, &[]), "Renamed");
+}

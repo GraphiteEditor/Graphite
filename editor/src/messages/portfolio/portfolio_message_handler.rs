@@ -360,6 +360,27 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.broadcast_tabs(&TabPacket::Closed(document_id));
 				self.close_document(document_id, responses);
 			}
+			PortfolioMessage::CloseSavedDocument { document_id, tool_finished } => {
+				let Some(document) = self.documents.get_mut(&document_id) else { return };
+				if !document.with_current_state(|document| document.is_saved()) {
+					return;
+				}
+
+				// Another window or person may hold work that hasn't arrived here, such as text being typed
+				let is_ours_alone = document.storage().is_some_and(|gdd| !gdd.is_shared() && gdd.role().is_none());
+				if !is_ours_alone {
+					return;
+				}
+
+				// The tool may still write its work into the document, such as typed text, which then keeps it open
+				if self.active_document_id == Some(document_id) && !tool_finished {
+					responses.add(EventMessage::ToolAbort);
+					responses.add(PortfolioMessage::CloseSavedDocument { document_id, tool_finished: true });
+					return;
+				}
+
+				responses.add(PortfolioMessage::CloseDocument { document_id });
+			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
 				// The details also cover a document that's still loading, so its unsaved changes are asked about too
 				let Some(details) = self.document_details(document_id) else { return };
@@ -904,6 +925,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				document.container = Some(container);
 				self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
 				self.save_if_needed(document_id, responses);
+
+				if let Some(document) = self.documents.get_mut(&document_id) {
+					document.start_waiting_save(document_id, responses);
+				}
 			}
 			PortfolioMessage::NextDocument => {
 				if let Some(active_document_id) = self.active_document_id {

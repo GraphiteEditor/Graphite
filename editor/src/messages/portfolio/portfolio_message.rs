@@ -55,6 +55,12 @@ pub enum PortfolioMessage {
 	CloseDocumentWithConfirmation {
 		document_id: DocumentId,
 	},
+	/// Closes the document if it's saved and nobody else is in it, without asking otherwise.
+	CloseSavedDocument {
+		document_id: DocumentId,
+		/// Whether the tool was already told to finish its work in the document.
+		tool_finished: bool,
+	},
 	/// Closes every document but this one, discarding unsaved changes.
 	CloseOtherDocuments {
 		document_id: DocumentId,
