@@ -203,7 +203,10 @@ impl Dispatcher {
 					if let AnimationMessage::IncrementFrameCounter = &message {
 						self.message_queues[0].extend(self.frontend_update_messages.drain(..));
 					}
-					self.message_handlers.animation_message_handler.process_message(message, &mut queue, ());
+					let context = AnimationMessageContext {
+						portfolio: &self.message_handlers.portfolio_message_handler,
+					};
+					self.message_handlers.animation_message_handler.process_message(message, &mut queue, context);
 				}
 				Message::AppWindow(message) => {
 					self.message_handlers.app_window_message_handler.process_message(message, &mut queue, ());
@@ -298,7 +301,10 @@ impl Dispatcher {
 							current_tool: &self.message_handlers.tool_message_handler.tool_state.tool_data.active_tool_type,
 							tool_edit_target: &self.message_handlers.tool_message_handler.edit_target,
 							tools: &self.message_handlers.tool_message_handler,
-							timing_information: self.message_handlers.animation_message_handler.timing_information(),
+							timing_information: self
+								.message_handlers
+								.animation_message_handler
+								.timing_information(self.message_handlers.portfolio_message_handler.active_document_id),
 							animation: &self.message_handlers.animation_message_handler,
 							viewport: &self.message_handlers.viewport_message_handler,
 							resource_storage: &self.message_handlers.resource_storage_message_handler,
