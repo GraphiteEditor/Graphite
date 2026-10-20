@@ -58,6 +58,10 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 				}
 
 				if !files.is_empty() {
+					// With no document open, each file opens as its own, rather than the first opening one the rest are placed in
+					let opens_each = !context.document_open && matches!(action, IngestAction::Import | IngestAction::Paste);
+					let action = if opens_each { IngestAction::Open } else { action };
+
 					for item in files {
 						responses.add(IngestMessage::Item { item, action: action.clone() });
 					}
@@ -321,6 +325,28 @@ mod tests {
 		let content = [DataTransferItem::from(TransferData::Svg("<svg/>".to_string())), file("a.png"), file("b.svg")].into_iter().collect();
 		let paths = ingest_content(content).into_iter().map(|item| item.path).collect::<Vec<_>>();
 		assert_eq!(paths, [Some("a.png".into()), Some("b.svg".into())]);
+	}
+
+	#[test]
+	fn files_ingested_with_no_document_open_each_open_their_own() {
+		let actions = |document_open: bool| {
+			let file = |name: &str| DataTransferItem::from_file(name.into(), None, Vec::new());
+			let message = IngestMessage::Ingest {
+				content: [file("a.png"), file("b.svg")].into_iter().collect(),
+				action: IngestAction::Import,
+			};
+			let mut responses = VecDeque::new();
+			IngestMessageHandler::default().process_message(message, &mut responses, IngestMessageContext { document_open });
+
+			let actions = responses.into_iter().filter_map(|message| match message {
+				Message::Portfolio(PortfolioMessage::Ingest(IngestMessage::Item { action, .. })) => Some(action),
+				_ => None,
+			});
+			actions.collect::<Vec<_>>()
+		};
+
+		assert_eq!(actions(false), [IngestAction::Open, IngestAction::Open]);
+		assert_eq!(actions(true), [IngestAction::Import, IngestAction::Import]);
 	}
 
 	#[test]
