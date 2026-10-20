@@ -82,6 +82,11 @@ impl DataType {
 				Self::Unknown => path.map_or(Self::Unknown, Self::from_path),
 				data_type => data_type,
 			},
+			// Many other formats are also JSON or zip, so a file extension naming something else rules out a Graphite document
+			document @ (Self::GraphiteLegacy | Self::Gdd) => {
+				let named_otherwise = path.is_some_and(|path| path.extension().is_some() && !matches!(Self::from_path(path), Self::GraphiteLegacy | Self::Gdd));
+				if named_otherwise { Self::Unknown } else { document }
+			}
 			data_type => data_type,
 		}
 	}
@@ -452,6 +457,22 @@ mod tests {
 
 		let png = PixelGrid::new(1, 1, Color::WHITE).to_png();
 		assert_eq!(DataType::detect(&png, Some("image/svg+xml"), Some(Path::new("drawing.svg"))), DataType::Raster(ImageFormat::Png));
+	}
+
+	#[test]
+	fn data_type_detect_needs_a_graphite_name_for_json_and_archives() {
+		let json = b"{\"theme\":\"dark\"}";
+		let zip = b"PK\x03\x04";
+
+		assert_eq!(DataType::detect(json, Some("application/json"), Some(Path::new("settings.json"))), DataType::Unknown);
+		assert_eq!(DataType::detect(zip, Some("application/zip"), Some(Path::new("archive.zip"))), DataType::Unknown);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("report.docx"))), DataType::Unknown);
+
+		assert_eq!(DataType::detect(json, None, Some(Path::new("drawing.graphite"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.gdd"))), DataType::Gdd);
+		assert_eq!(DataType::detect(zip, None, Some(Path::new("drawing.graphite"))), DataType::Gdd);
+		assert_eq!(DataType::detect(json, None, Some(Path::new("drawing"))), DataType::GraphiteLegacy);
+		assert_eq!(DataType::detect(zip, None, None), DataType::Gdd);
 	}
 
 	#[test]
