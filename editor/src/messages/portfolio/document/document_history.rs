@@ -59,6 +59,40 @@ impl DocumentHistory {
 		self.undo_notes.clear();
 	}
 
+	/// Whether there's a step to undo, found the way [`undo`](Self::undo) finds one.
+	pub fn can_undo(&self, in_session: bool) -> bool {
+		let Some(storage) = self.storage.as_ref() else { return false };
+
+		// This peer's edits still hot are taken back, and otherwise a History panel change or a retired step is undone
+		let retired_step = if in_session {
+			storage.can_change_line() && storage.session().latest_own_interaction().is_some()
+		} else {
+			storage.can_undo()
+		};
+
+		self.has_hot_edits() || self.latest_line_move().is_some() || retired_step
+	}
+
+	/// Whether there's an undone step to redo, found the way [`redo`](Self::redo) finds one.
+	pub fn can_redo(&self) -> bool {
+		match self.undo_notes.back() {
+			// Hot edits retire before the cursor moves, which leaves storage nothing to redo
+			Some(UndoNote::Cursor) => self.storage.as_ref().is_some_and(|storage| storage.can_redo()) && !self.has_hot_edits(),
+			Some(_) => true,
+			None => false,
+		}
+	}
+
+	/// Whether this peer has edits that haven't retired into history yet.
+	fn has_hot_edits(&self) -> bool {
+		let Some(session) = self.storage.as_ref().map(|storage| storage.session()) else { return false };
+
+		session
+			.hot_log()
+			.iter()
+			.any(|hot_op| hot_op.timestamp.peer == session.peer() && !matches!(hot_op.op, document_graph_storage::RegistryDelta::Meta))
+	}
+
 	// ===== Gdd working-copy cursor =====
 
 	/// The `Gdd` working copy, `None` until the mount future resolves.
@@ -231,13 +265,18 @@ impl DocumentHistory {
 		true
 	}
 
+	/// The newest History panel change, if the head is still where that change left it.
+	fn latest_line_move(&self) -> Option<LineMove> {
+		let storage = self.storage.as_ref().filter(|storage| storage.can_change_line())?;
+		let line_move = *self.line_undo.last()?;
+
+		(storage.session().head_rev() == Some(line_move.to)).then_some(line_move)
+	}
+
 	/// Moves the head back over the newest History panel change, if the head is still where that change left it.
 	fn undo_line_move(&mut self) -> Option<LineMove> {
-		let storage = self.storage.as_mut().filter(|storage| storage.can_change_line())?;
-		let line_move = *self.line_undo.last()?;
-		if storage.session().head_rev() != Some(line_move.to) {
-			return None;
-		}
+		let line_move = self.latest_line_move()?;
+		let storage = self.storage.as_mut()?;
 		if let Err(error) = storage.move_head(line_move.from) {
 			log::error!("Taking the History panel change back failed: {error}");
 			return None;

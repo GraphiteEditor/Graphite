@@ -2,6 +2,7 @@
 
 use crate::messages::frontend::utility_types::PersistedState;
 use crate::messages::portfolio::document_storage_io::document_key;
+use crate::messages::portfolio::history::utility_types::LineChange;
 use crate::messages::prelude::*;
 use crate::test_utils::EditorTestUtils;
 use document_container::archive::ArchiveFormat;
@@ -258,6 +259,41 @@ async fn unchanged_content_keeps_cursor_and_redo_across_restart() {
 	let storage = editor.active_document().storage().expect("storage attached");
 	assert!(storage.can_redo(), "reopening identical content must not stage a new interaction");
 	assert!(!storage.can_undo());
+}
+
+#[tokio::test]
+async fn undo_and_redo_availability_follows_the_history() {
+	let mut editor = EditorTestUtils::create();
+	new_document(&mut editor, "History");
+	let availability = |editor: &EditorTestUtils| (editor.active_document().can_undo(), editor.active_document().can_redo());
+	assert_eq!(availability(&editor), (false, false), "a new document has nothing to undo or redo");
+
+	editor.draw_rect(0., 0., 100., 100.).await;
+	assert_eq!(availability(&editor), (true, false), "drawing makes a step to undo");
+
+	editor.handle_message(DocumentMessage::Undo).await;
+	assert_eq!(availability(&editor), (false, true), "undoing the only step leaves just a step to redo");
+
+	editor.handle_message(DocumentMessage::RenameDocument { new_name: "Renamed".into() }).await;
+	assert_eq!(availability(&editor), (true, false), "renaming makes a step to undo in place of the one to redo");
+}
+
+#[tokio::test]
+async fn renaming_after_undoing_a_history_panel_move_leaves_nothing_to_redo() {
+	let mut editor = EditorTestUtils::create();
+	new_document(&mut editor, "History");
+	editor.draw_rect(0., 0., 100., 100.).await;
+	editor.active_document_mut().retire_storage_interaction();
+	let first_step = editor.active_document().storage().unwrap().session().head_rev().unwrap();
+	editor.draw_rect(200., 0., 300., 100.).await;
+
+	let change = LineChange::MoveHead;
+	editor.handle_message(DocumentMessage::ChangeHistoryLine { rev: first_step, change }).await;
+	editor.handle_message(DocumentMessage::Undo).await;
+	assert!(editor.active_document().can_redo(), "the move can be made again");
+
+	editor.handle_message(DocumentMessage::RenameDocument { new_name: "Renamed".into() }).await;
+	assert!(!editor.active_document().can_redo());
 }
 
 #[tokio::test]

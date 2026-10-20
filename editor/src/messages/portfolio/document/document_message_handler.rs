@@ -1295,6 +1295,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.set_auto_save_state(false);
 				self.stage_name_attribute();
 
+				// Renaming is a step to undo, and leaves nothing to redo
+				self.history.clear_redo();
+				responses.add(MenuBarMessage::SendLayout);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				responses.add(NodeGraphMessage::UpdateNewNodeGraph);
 			}
@@ -1907,6 +1910,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			},
 			DocumentMessage::CancelTransaction => {
 				self.network_interface.finish_transaction();
+
+				// Update whether the Edit menu's Undo and Redo are enabled
+				responses.add(MenuBarMessage::SendLayout);
 			}
 			DocumentMessage::CommitTransaction => {
 				if self.network_interface.transaction_status() == TransactionStatus::Finished {
@@ -1918,6 +1924,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.commit_storage_snapshot(&resource_storage.resources_mut());
 
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				// Update whether the Edit menu's Undo and Redo are enabled
+				responses.add(MenuBarMessage::SendLayout);
 			}
 			DocumentMessage::AbortTransaction => match self.network_interface.transaction_status() {
 				TransactionStatus::Started => {
@@ -3470,6 +3478,16 @@ impl DocumentMessageHandler {
 
 	pub(crate) fn is_in_session(&self) -> bool {
 		self.storage().is_some_and(|gdd| gdd.role().is_some())
+	}
+
+	pub fn can_undo(&self) -> bool {
+		// Edits made outside a transaction are staged by the undo itself, then taken back
+		let unstaged_edits = self.network_interface.transaction_status() == TransactionStatus::Finished && self.network_interface.has_deltas();
+		unstaged_edits || self.history.can_undo(self.is_in_session())
+	}
+
+	pub fn can_redo(&self) -> bool {
+		self.history.can_redo()
 	}
 
 	/// What saving compares to tell whether the document changed since it was saved: its graph and its guides.
