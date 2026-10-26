@@ -1,4 +1,4 @@
-use crate::raster_kernel::{Adjust as MapColorAdjust, MapColor, Wgsl, raster_kernel_pipeline};
+use crate::raster_kernel::{Adjust, MapColor, Wgsl, raster_kernel_pipeline};
 use crate::{gpu_param_enum, gpu_params};
 use core_types::Interrupt;
 use core_types::Ctx;
@@ -34,7 +34,7 @@ fn mix_colors(
 
 // TODO: Rename to "Paint Overlay" and take a `Graphic` paint like the `Fill` node, enabling this to serve the cases of Color Overlay, Gradient Overlay, and Pattern Overlay.
 #[node_macro::node(category("Raster: Effect"), icon("NodeColorOverlay"))]
-fn color_overlay<T: MapColorAdjust>(
+fn color_overlay<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(
 		Raster<CPU>,
