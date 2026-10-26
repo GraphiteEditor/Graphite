@@ -28,8 +28,11 @@ fn read_vector(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Vector>, ReadConte
 }
 
 #[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
-fn read_raster(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Raster<CPU>>, ReadContextError> {
-	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("raster"))
+fn read_raster(ctx: impl Ctx + ExtractVarArgs) -> Item<Raster<GPU>> {
+	let Ok(var_arg) = ctx.vararg(0) else { return Default::default() };
+	let var_arg = var_arg as &dyn std::any::Any;
+
+	var_arg.downcast_ref().cloned().unwrap_or_default()
 }
 
 #[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
