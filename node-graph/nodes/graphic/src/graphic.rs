@@ -27,8 +27,8 @@ fn remove_at_index<T: graphic_types::graphic::OmitIndex + Clone + Default>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Artboard>,
@@ -61,6 +61,7 @@ fn item_at_index<T: Clone + Default + Send + Sync + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
+		List<Raster<GPU>>,
 		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -98,8 +99,8 @@ fn filter<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Artboard>,
@@ -131,8 +132,8 @@ fn reverse<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Artboard>,
@@ -156,8 +157,8 @@ fn shift<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Artboard>,
@@ -201,8 +202,8 @@ fn shuffle<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Artboard>,
@@ -273,8 +274,8 @@ fn slice<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Artboard>,
@@ -347,9 +348,9 @@ fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send 
 	_: impl Ctx,
 	/// The list of data to reorder.
 	#[implementations(
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<GPU>>, List<Raster<CPU>>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<GPU>>, List<Raster<CPU>>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<GPU>>, List<Raster<CPU>>, List<Color>, List<Gradient>, List<Artboard>,
 	)]
 	list: List<T>,
 	/// The optional list of orderable values, corresponding item-to-item with the input list, to sort by instead of the items' own values.
@@ -412,6 +413,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
+		List<Raster<GPU>>,
 		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -428,6 +430,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		Context -> List<DAffine2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
+		Context -> List<Raster<GPU>>,
 		Context -> List<Raster<CPU>>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
@@ -530,8 +533,8 @@ fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	#[implementations(
 		Graphic,
 		Vector,
-		Raster<CPU>,
 		Raster<GPU>,
+		Raster<CPU>,
 		Color,
 		Gradient,
 		String,
@@ -647,6 +650,7 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
+		List<Raster<GPU>>,
 		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -681,7 +685,7 @@ fn read_attribute<T: Clone + Send + Sync + 'static>(
 	#[constant]
 	name: Item<String>,
 	/// The type of value the attribute holds. Number also reads Integer attributes.
-	#[implementations(f64, i64, bool, String, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Color, Gradient, Artboard)]
+	#[implementations(f64, i64, bool, String, DVec2, DAffine2, Vector, Graphic, Raster<GPU>, Color, Gradient, Artboard)]
 	#[widget(ParsedWidgetOverride::Custom = "type_choice")]
 	#[name("Output Type")]
 	output_type: Item<T>,
@@ -720,8 +724,8 @@ fn extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Artboard>,
@@ -739,8 +743,8 @@ fn extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Artboard>,
@@ -760,9 +764,9 @@ fn extend<T: Send + Clone>(
 #[node_macro::node(category(""))]
 fn legacy_layer_extend<T: Send + Clone>(
 	_: impl Ctx,
-	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>)] base: List<T>,
+	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Raster<GPU>>, List<Raster<CPU>>, List<Color>, List<Gradient>)] base: List<T>,
 	#[expose]
-	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>)]
+	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Raster<GPU>>, List<Raster<CPU>>, List<Color>, List<Gradient>)]
 	new: List<T>,
 	nested_node_path: Item<NodeIdPath>,
 ) -> List<T> {
@@ -791,8 +795,8 @@ fn into_group<T: Into<Graphic>>(
 	#[implementations(
 		List<Graphic>,
 		List<Vector>,
-		List<Raster<CPU>>,
 		List<Raster<GPU>>,
+		List<Raster<CPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<String>,
@@ -924,16 +928,10 @@ fn has_gpu_raster(graphic: &Graphic) -> bool {
 #[node_macro::node(category("Graphic"), icon("NodeFlattenRaster"))]
 fn flatten_raster(
 	_: impl Ctx,
-	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Known issue: brush strokes and other GPU rasters are left out with a warning.
+	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
 	content: List<Graphic>,
-) -> Result<List<Raster<CPU>>, (List<Raster<CPU>>, FlattenRasterError)> {
-	let has_gpu_rasters = content.iter_element_values().any(has_gpu_raster);
-	let rasters = content.into_flattened_list();
-
-	if has_gpu_rasters {
-		return Err((rasters, FlattenRasterError::GpuRasters));
-	}
-	Ok(rasters)
+) -> List<Raster<GPU>> {
+	content.into_flattened_list()
 }
 
 /// Converts a `Graphic[]` into a `Color[]` by deeply flattening any color content it contains, and discarding any non-color content.

@@ -24,7 +24,7 @@ fn read_item<T: Clone + Send + Sync + 'static>(
 	ctx: impl Ctx + ExtractVarArgs,
 	_primary: (),
 	/// The type of the item being read, which is the type of the loop's items.
-	#[implementations(f64, i64, bool, DVec2, DAffine2, Graphic, Vector, Raster<CPU>, Color, Gradient, Artboard, String)]
+	#[implementations(f64, i64, bool, DVec2, DAffine2, Graphic, Vector, Raster<GPU>, Color, Gradient, Artboard, String)]
 	#[widget(ParsedWidgetOverride::Custom = "type_choice")]
 	#[name("Output Type")]
 	output_type: Item<T>,
