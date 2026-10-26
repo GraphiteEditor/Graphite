@@ -1,7 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::color_lookup_table::{Lut, LutCache};
-use crate::raster_kernel::{Adjust as MapColorAdjust, Lut1d, Lut3d, MapColor, ToGpuParams, Wgsl, raster_kernel_pipeline};
+use crate::raster_kernel::{Adjust, Lut1d, Lut3d, MapColor, ToGpuParams, Wgsl, raster_kernel_pipeline};
 use crate::{gpu_param_enum, gpu_params};
 use core::fmt::Debug;
 use core_types::Interrupt;
@@ -21,6 +21,7 @@ use wgpu_executor::WgpuPipelineCache;
 
 /// Conversion from a color to grayscale.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, dyn_any::DynAny, node_macro::ChoiceType, bytemuck::NoUninit, FromPrimitive, IntoPrimitive)]
 #[widget(Dropdown)]
@@ -67,7 +68,7 @@ pub enum DesaturateMethod {
 gpu_param_enum!(u32: DesaturateMethod);
 
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeDesaturate"))]
-fn desaturate<T: MapColorAdjust>(
+fn desaturate<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] input: Item<T>,
 	method: Item<DesaturateMethod>,
@@ -122,7 +123,7 @@ impl MapColor for Desaturate {
 }
 
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeGammaCorrection"))]
-fn gamma_correction<T: MapColorAdjust>(
+fn gamma_correction<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] input: Item<T>,
 	#[default(2.2)]
@@ -208,7 +209,7 @@ impl MapColor for ExtractChannel {
 }
 
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"))]
-fn make_opaque<T: MapColorAdjust>(
+fn make_opaque<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] input: Item<T>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
@@ -337,7 +338,7 @@ impl BrightnessCurve {
 //
 // TODO: A Lab-only mode once Graphite supports the CIE Lab color space.
 #[node_macro::node(name("Brightness/Contrast"), category("Raster: Adjustment"), icon("NodeBrightnessContrast"), inspector("brightness_contrast_inspector"))]
-fn brightness_contrast<T: MapColorAdjust>(
+fn brightness_contrast<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] input: Item<T>,
 	#[unit("%")]
@@ -418,6 +419,7 @@ impl MapColor for BrightnessContrast {
 
 #[repr(u32)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType, FromPrimitive, IntoPrimitive)]
 #[widget(Dropdown)]
@@ -526,7 +528,7 @@ impl LevelsChain {
 // Some further analysis available at:
 // https://geraldbakker.nl/psnumbers/levels.html
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeLevels"), inspector("levels_inspector"))]
-fn levels<T: MapColorAdjust>(
+fn levels<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 	#[unit("%")]
@@ -755,7 +757,7 @@ impl MapColor for Levels {
 // points, and the per-channel curves apply before the composite one, like Levels. The value between those two stages
 // stays exact rather than rounding through an 8-bit table, which can leave results a level away from 8-bit pipelines.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeCurves"), inspector("transfer_curves_inspector"))]
-fn curves<T: MapColorAdjust>(
+fn curves<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 	curve: Item<TransferCurve>,
@@ -858,7 +860,7 @@ fn points_to_transfer_curve(
 // https://stackoverflow.com/a/55233732/775283
 // Works the same for gamma and linear color
 #[node_macro::node(name("Black & White"), category("Raster: Adjustment"), icon("NodeBlackAndWhite"), inspector("black_and_white_inspector"))]
-fn black_and_white<T: MapColorAdjust>(
+fn black_and_white<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 	use_tint: Item<bool>,
@@ -975,6 +977,7 @@ impl MapColor for BlackAndWhite {
 
 #[repr(u32)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType, FromPrimitive, IntoPrimitive)]
 #[widget(Dropdown)]
@@ -1171,7 +1174,7 @@ fn lightness_toward_max_or_min(rgb: [f32; 3], amount: f32) -> [f32; 3] {
 //
 // TODO: Residuals in 8-bit PSD interop: the byte-hue colorize table, the colorize lightness slider (up to 2.5 levels), and the range edges (a few tenths of a degree)
 #[node_macro::node(name("Hue/Saturation"), category("Raster: Adjustment"), icon("NodeHueSaturation"), inspector("hue_saturation_inspector"))]
-fn hue_saturation<T: MapColorAdjust>(
+fn hue_saturation<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] input: Item<T>,
 	#[unit("°")]
@@ -1594,7 +1597,7 @@ impl MapColor for HueSaturation {
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27%20%3D%20Color%20Lookup-,%27nvrt%27%20%3D%20Invert,-%27post%27%20%3D%20Posterize
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeInvert"))]
-fn invert<T: MapColorAdjust>(
+fn invert<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] input: Item<T>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
@@ -1625,7 +1628,7 @@ impl MapColor for Invert {
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=post%27%20%3D%20Posterize-,%27thrs%27%20%3D%20Threshold,-%27grdm%27%20%3D%20Gradient
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeThreshold"), inspector("threshold_inspector"))]
-fn threshold<T: MapColorAdjust>(
+fn threshold<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 	#[unit("%")]
@@ -1695,7 +1698,7 @@ impl MapColor for Threshold {
 // TODO:   `(c[i + 1] - c[i - 1]) / 2`, the end stops repeated past the ends, so two stops give `0.5 p + 1.5 p^2 - p^3`.
 // TODO: - The ramp is `(1 - s) * linear + s * smooth` for smoothness s, clamped per interval to its two stop colors.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeGradientMap"))]
-fn gradient_map<T: MapColorAdjust>(
+fn gradient_map<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 	#[default(Color::BLACK, Color::WHITE)] gradient: Item<Gradient>,
@@ -1769,7 +1772,7 @@ impl MapColor for GradientMap {
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27-,vibA%27%20%3D%20Vibrance,-%27hue%20%27%20%3D%20Old
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=Vibrance%20(Photoshop%20CS3)
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeVibrance"), inspector("vibrance_inspector"))]
-fn vibrance<T: MapColorAdjust>(
+fn vibrance<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 	#[unit("%")]
@@ -1867,6 +1870,7 @@ fn skin_tone_window(hue: f32) -> f32 {
 
 #[repr(u32)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType, FromPrimitive, IntoPrimitive)]
 #[widget(Radio)]
@@ -1878,6 +1882,7 @@ pub enum RedGreenBlue {
 }
 
 // Kept only to deserialize the channel input of old Extract Channel nodes for document migration
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny)]
 pub enum RedGreenBlueAlpha {
@@ -1890,6 +1895,7 @@ pub enum RedGreenBlueAlpha {
 
 /// Style of noise pattern.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType)]
 #[widget(Dropdown)]
@@ -1908,6 +1914,7 @@ pub enum NoiseType {
 
 /// Style of layered levels of the noise pattern.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType)]
 pub enum FractalType {
@@ -1925,6 +1932,7 @@ pub enum FractalType {
 
 /// Distance function used by the cellular noise.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType)]
 pub enum CellularDistanceFunction {
@@ -1937,6 +1945,7 @@ pub enum CellularDistanceFunction {
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType)]
 pub enum CellularReturnType {
@@ -1957,6 +1966,7 @@ pub enum CellularReturnType {
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType)]
 #[widget(Dropdown)]
@@ -1976,7 +1986,7 @@ pub enum DomainWarpType {
 //
 // TODO: CMYK source channels once Graphite supports the CMYK color space.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeChannelMixer"), inspector("channel_mixer_inspector"))]
-fn channel_mixer<T: MapColorAdjust>(
+fn channel_mixer<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 
@@ -2176,6 +2186,7 @@ impl MapColor for ChannelMixer {
 
 #[repr(u32)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType, FromPrimitive, IntoPrimitive)]
 #[widget(Radio)]
@@ -2189,6 +2200,7 @@ gpu_param_enum!(u32: RelativeAbsolute);
 
 #[repr(u32)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType, FromPrimitive, IntoPrimitive)]
 pub enum SelectiveColorChoice {
@@ -2215,7 +2227,7 @@ gpu_param_enum!(u32: SelectiveColorChoice);
 // Algorithm based on:
 // https://blog.pkh.me/p/22-understanding-selective-coloring-in-adobe-photoshop.html
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeSelectiveColor"), inspector("selective_color_inspector"))]
-fn selective_color<T: MapColorAdjust>(
+fn selective_color<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 
@@ -2555,7 +2567,7 @@ impl MapColor for SelectiveColor {
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=nvrt%27%20%3D%20Invert-,%27post%27%20%3D%20Posterize,-%27thrs%27%20%3D%20Threshold
 #[node_macro::node(category("Raster: Adjustment"), icon("NodePosterize"))]
-fn posterize<T: MapColorAdjust>(
+fn posterize<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] input: Item<T>,
 	#[default(4)]
@@ -2607,7 +2619,7 @@ impl MapColor for Posterize {
 // The exposure, offset, and gamma operations follow:
 // https://geraldbakker.nl/psnumbers/exposure.html
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeExposure"), inspector("exposure_inspector"))]
-fn exposure<T: MapColorAdjust>(
+fn exposure<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] input: Item<T>,
 	#[range]
@@ -2663,6 +2675,7 @@ impl MapColor for Exposure {
 
 #[repr(u32)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(dyn_any::DynAny)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, dyn_any::DynAny, node_macro::ChoiceType, FromPrimitive, IntoPrimitive)]
 #[widget(Dropdown)]
@@ -2759,7 +2772,7 @@ fn color_balance_curve(s: i32, m: i32, h: i32, s_max: i32, m_max: i32, m_min: i3
 // Every channel is a Levels curve whose black point, white point, and two-decimal gamma are derived from
 // the nine sliders, see `color_balance_curve`.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeColorBalance"), inspector("color_balance_inspector"))]
-fn color_balance<T: MapColorAdjust>(
+fn color_balance<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 
@@ -2874,7 +2887,7 @@ impl MapColor for ColorBalance {
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27phfl%27%20%3D%20Photo%20Filter
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=of%20the%20file.-,Photo%20Filter,-Key%20is%20%27phfl
 #[node_macro::node(category("Raster: Adjustment"), icon("NodePhotoFilter"))]
-fn photo_filter<T: MapColorAdjust>(
+fn photo_filter<T: Adjust>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)] image: Item<T>,
 	#[default("#ec8a00")] color: Item<Color>,
@@ -2959,7 +2972,7 @@ fn luma_rec_601_fixed_point(r: f32, g: f32, b: f32) -> f32 {
 // TODO: Support dither, which needs the pixel position that a per-color adjustment never sees.
 // TODO: Verify the tetrahedral interpolation, which is unconfirmed against other implementations.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeColorLookup"))]
-fn color_lookup<T: MapColorAdjust>(
+fn color_lookup<T: Adjust>(
 	_: impl Ctx,
 	/// The image whose colors are remapped by the LUT (lookup table).
 	#[implementations(Raster<CPU>, Raster<GPU>, Color, Gradient)]
