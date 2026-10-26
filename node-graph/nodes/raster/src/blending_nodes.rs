@@ -1,10 +1,9 @@
 use crate::raster_kernel::{Adjust, MapColor, Wgsl, raster_kernel_pipeline};
 use crate::{gpu_param_enum, gpu_params};
-use core_types::Interrupt;
-use core_types::Ctx;
 use core_types::blending::BlendMode;
 use core_types::color::Color;
 use core_types::list::Item;
+use core_types::{Ctx, Interrupt};
 use raster_types::{GPU, Raster};
 use vector_types::Gradient;
 use wgpu_executor::WgpuPipelineCache;
