@@ -5271,6 +5271,28 @@ mod tests {
 	}
 
 	#[test]
+	fn upload_texture_becomes_passthrough() {
+		let node_id = NodeId(1);
+		let mut document = DocumentMessageHandler::default();
+		let mut template = resolve_proto_node_type(graphene_std::ops::passthrough::IDENTIFIER)
+			.expect("the definition should exist")
+			.default_node_template();
+		template.implementation = NodeTemplateImplementation::ProtoNode(ProtoNodeIdentifier::new("graphene_std::platform_application_io::UploadTextureNode"));
+		template.inputs = vec![
+			NodeInput::type_default(item!(Raster<GPU>), true),
+			NodeInput::scope("graphene_std::platform_application_io::WgpuExecutorNode"),
+		];
+		document.network_interface.insert_node(node_id, template, &[]);
+
+		migrate(&mut document);
+
+		let node = &document.network_interface.document_network().nodes[&node_id];
+		assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER));
+		assert_eq!(node.inputs.len(), 1, "the executor scope input should be dropped");
+		assert_eq!(node.inputs[0].as_value(), Some(&TaggedValue::TypeDefault(item!(Raster<GPU>))), "the content should be kept");
+	}
+
+	#[test]
 	fn test_no_duplicate_node_replacements() {
 		let mut hashmap = HashMap::<ProtoNodeIdentifier, u32>::new();
 		NODE_REPLACEMENTS.iter().for_each(|node| {

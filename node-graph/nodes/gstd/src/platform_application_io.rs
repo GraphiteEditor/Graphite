@@ -14,10 +14,11 @@ pub use graph_craft::document::value::RenderOutputType;
 pub use graphene_canvas_utils as canvas_utils;
 use graphene_core::context::RecordFootprintArea;
 use graphic_types::Graphic;
-use graphic_types::raster_types::{CPU, GPU, Raster, Storage};
+use graphic_types::raster_types::{GPU, Raster, Storage};
 use graphic_types::raster_types::{Image, ImageError};
 use rendering::{Render, RenderParams};
 use raster_nodes::raster_kernel::raster_kernel_pipeline;
+use rendering::{Render, RenderParams};
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
@@ -338,6 +339,7 @@ mod tests {
 	use super::*;
 	use core_types::Color;
 	use glam::DVec2;
+	use graphic_types::raster_types::CPU;
 
 	#[tokio::test]
 	async fn rasterize_renders_the_footprint_area_at_its_resolution() {
@@ -351,9 +353,11 @@ mod tests {
 			..Default::default()
 		};
 
-		let output = rasterize_with_vello(data, footprint, executor).await.expect("Rasterize should render");
+		let output = rasterize_with_vello(data, footprint, executor.clone()).await.expect("Rasterize should render");
 
-		let image = output.iter_element_values().next().expect("Rasterize should output one image").data();
+		let raster = output.iter_element_values().next().expect("Rasterize should output one image").clone();
+		let raster: Raster<CPU> = raster.convert(Footprint::DEFAULT, executor).await;
+		let image = raster.data();
 		assert_eq!((image.width, image.height), (4, 4));
 		for x in 0..4 {
 			let pixel = image.data[(4 + x) as usize];
