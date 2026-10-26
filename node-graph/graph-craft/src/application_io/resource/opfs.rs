@@ -160,8 +160,16 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 }
 
 async fn open_resource_directory(directory_name: &str) -> Result<FileSystemDirectoryHandle, JsValue> {
-	let storage = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?.navigator().storage();
-	let root: FileSystemDirectoryHandle = JsFuture::from(storage.get_directory()).await?.dyn_into()?;
+	let navigator = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?.navigator();
+
+	// Looked up by reflection, since an API the browser lacks (OPFS, or `navigator.storage` in an insecure context) throws past every error handler when called through its binding
+	let storage = js_sys::Reflect::get(&navigator, &JsValue::from_str("storage"))?;
+	let get_directory = js_sys::Reflect::get(&storage, &JsValue::from_str("getDirectory"))
+		.ok()
+		.and_then(|get_directory| get_directory.dyn_into::<js_sys::Function>().ok())
+		.ok_or_else(|| JsValue::from_str("This browser has no origin private file system"))?;
+	let promise: js_sys::Promise = get_directory.call0(&storage)?.dyn_into()?;
+	let root: FileSystemDirectoryHandle = JsFuture::from(promise).await?.dyn_into()?;
 
 	let options = FileSystemGetDirectoryOptions::new();
 	options.set_create(true);
