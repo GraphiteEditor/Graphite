@@ -82,7 +82,7 @@ impl VelloRenderer {
 		}
 	}
 
-	/// Renders the scene `draw` draws on `canvas`, with its content placed by `view`, into `target` (an `Rgba8Unorm` texture of `size` with straight alpha).
+	/// Renders the scene `draw` draws on `canvas`, with its content placed by `view`, into `target`, a texture of `size` with straight alpha that is either `Rgba8Unorm` holding sRGB values or [`crate::RASTER_FORMAT`] holding linear-light values.
 	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into.
 	pub(crate) fn render(
 		&self,
@@ -153,6 +153,7 @@ impl VelloRenderer {
 			[(UVec2::ZERO, UVec2::new(size.x, top)), (UVec2::new(0, top), UVec2::new(size.x, size.y - top))]
 		};
 		let halves = halves.map(|(offset, half_size)| {
+			// In the target's own format, so the half can be copied into it
 			let half_target = executor.request_texture_with_format(half_size, target.format());
 			let half_view = Affine::translate((-(offset.x as f64), -(offset.y as f64))) * view;
 			let rendered = self.render_once(executor, canvas, draw, half_view, half_size, &half_target);
@@ -284,7 +285,7 @@ impl VelloRenderer {
 
 		if rendered.is_ok() {
 			let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-			self.alpha_conversion.unpremultiply(device, &mut encoder, &premultiplied_view, &target_view);
+			self.alpha_conversion.unpremultiply(device, &mut encoder, &premultiplied_view, &target_view, target.format());
 		}
 
 		// Submitted even after a failure, since it also prepares the textures of the scene's images
@@ -525,6 +526,8 @@ fn clear_texture(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
 struct AlphaConversion {
 	bind_group_layout: wgpu::BindGroupLayout,
 	unpremultiply_pipeline: wgpu::RenderPipeline,
+	/// Unpremultiplies into a linear-light [`crate::RASTER_FORMAT`] target.
+	unpremultiply_to_linear_pipeline: wgpu::RenderPipeline,
 	premultiply_pipeline: wgpu::RenderPipeline,
 	/// The parameters for a source whose format stores linear values.
 	linear_source_parameters: wgpu::Buffer,
@@ -569,7 +572,7 @@ impl AlphaConversion {
 			immediate_size: 0,
 		});
 
-		let create_pipeline = |label: &str, entry_point: &str| {
+		let create_pipeline = |label: &str, entry_point: &str, format: wgpu::TextureFormat| {
 			device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 				label: Some(label),
 				layout: Some(&pipeline_layout),
@@ -584,7 +587,7 @@ impl AlphaConversion {
 					entry_point: Some(entry_point),
 					compilation_options: Default::default(),
 					targets: &[Some(wgpu::ColorTargetState {
-						format: TEXTURE_FORMAT,
+						format,
 						blend: None,
 						write_mask: wgpu::ColorWrites::ALL,
 					})],
@@ -609,16 +612,22 @@ impl AlphaConversion {
 		};
 
 		Self {
-			unpremultiply_pipeline: create_pipeline("vello_unpremultiply_pipeline", "unpremultiply"),
-			premultiply_pipeline: create_pipeline("vello_premultiply_pipeline", "premultiply"),
+			unpremultiply_pipeline: create_pipeline("vello_unpremultiply_pipeline", "unpremultiply", TEXTURE_FORMAT),
+			unpremultiply_to_linear_pipeline: create_pipeline("vello_unpremultiply_to_linear_pipeline", "unpremultiply_to_linear", crate::RASTER_FORMAT),
+			premultiply_pipeline: create_pipeline("vello_premultiply_pipeline", "premultiply", TEXTURE_FORMAT),
 			linear_source_parameters: create_parameters("vello_alpha_linear_source", 0),
 			srgb_source_parameters: create_parameters("vello_alpha_srgb_source", 1),
 			bind_group_layout,
 		}
 	}
 
-	fn unpremultiply(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, source: &wgpu::TextureView, target: &wgpu::TextureView) {
-		self.run(device, encoder, &self.unpremultiply_pipeline, &self.linear_source_parameters, source, target);
+	fn unpremultiply(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, source: &wgpu::TextureView, target: &wgpu::TextureView, target_format: wgpu::TextureFormat) {
+		let pipeline = if target_format == crate::RASTER_FORMAT {
+			&self.unpremultiply_to_linear_pipeline
+		} else {
+			&self.unpremultiply_pipeline
+		};
+		self.run(device, encoder, pipeline, &self.linear_source_parameters, source, target);
 	}
 
 	fn premultiply(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, source: &wgpu::TextureView, source_is_srgb: bool, target: &wgpu::TextureView) {
