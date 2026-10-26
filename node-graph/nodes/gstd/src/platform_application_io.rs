@@ -6,6 +6,7 @@ use core_types::ops::ConvertAsync;
 use core_types::transform::Footprint;
 use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, NodeError};
 use glam::{DAffine2, UVec2};
+use core_types::{Interrupt, NodeError};
 pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId};
 pub use graph_craft::application_io::*;
 pub use graph_craft::document::value::RenderOutputType;
@@ -16,6 +17,7 @@ use graphic_types::Graphic;
 use graphic_types::raster_types::{CPU, Raster};
 use graphic_types::raster_types::{Image, ImageError};
 use rendering::{Render, RenderParams};
+use raster_nodes::raster_kernel::raster_kernel_pipeline;
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
@@ -208,15 +210,13 @@ fn pending_resource(_primary: &(), _url: &Item<String>) -> Item<Resource> {
 /// Converts the raw byte data of an image file to a raster image.
 ///
 /// Supports the formats: PNG, JPG, GIF, WEBP, TIFF, BMP, TGA, ICO, HDR, EXR.
-#[node_macro::node(category("Data: I/O"), icon("NodeBytesToImage"), name("Bytes to Image"))]
-fn bytes_to_image(_: impl Ctx, data: Item<Resource>) -> Result<Item<Raster<CPU>>, ImageError> {
+#[node_macro::node(category("Data: I/O"), icon("NodeBytesToImage"), name("Bytes to Image"), memoize)]
+fn bytes_to_image(_: impl Ctx, data: Item<Resource>, #[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<::wgpu_executor::WgpuPipelineCache>) -> Result<Item<Raster<GPU>>, Interrupt> {
 	let data = data.into_element();
-	if data.is_empty() {
-		return Ok(Item::default());
-	}
-	let image = Image::from_encoded(data.as_ref())?;
+	let Some(image) = Image::from_encoded(data.as_ref()) else { return Ok(Item::default()) };
 
-	Ok(Item::new_from_element(Raster::new_cpu(image)))
+	let executor = pipeline.element().executor().cloned().ok_or_else(|| NodeError::new("A GPU is required to load an image"))?;
+	Ok(Item::new_from_element(Raster::new_cpu(image).convert(Footprint::DEFAULT, executor)))
 }
 
 /// Renders a view of the input graphics within an area defined by the *Footprint*, producing a raster image.
@@ -228,17 +228,21 @@ async fn rasterize(
 	/// The area of the document to render, and the resolution to render it at.
 	#[default(0., 0., 1000., 1000.)]
 	footprint: Item<Footprint>,
-	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
+	#[scope(try_wgpu_executor::IDENTIFIER)] executor: Item<Option<::wgpu_executor::WgpuExecutor>>,
 	#[node_path] node_path: Item<NodeIdPath>,
-) -> Result<List<Raster<CPU>>, NodeError> {
+) -> Result<List<Raster<GPU>>, NodeError> {
 	let footprint = footprint.into_element();
-	let mut raster = rasterize_with_vello(data, footprint, executor.into_element()).await?;
+	let Some(executor) = executor.into_element() else {
+		log::error!("Rasterizing requires a GPU executor");
+		return Ok(List::new());
+	};
+	let mut raster = rasterize_with_vello(data, footprint, executor).await?;
 
 	raster.record_footprint_area(node_path.element(), footprint.transform);
 	Ok(raster)
 }
 
-async fn rasterize_with_vello(data: List<Graphic>, footprint: Footprint, executor: ::wgpu_executor::WgpuExecutor) -> Result<List<Raster<CPU>>, NodeError> {
+async fn rasterize_with_vello(data: List<Graphic>, footprint: Footprint, executor: ::wgpu_executor::WgpuExecutor) -> Result<List<Raster<GPU>>, NodeError> {
 	let resolution = footprint.resolution;
 	if footprint.transform.matrix2.determinant() == 0. || resolution.cmpeq(UVec2::ZERO).any() {
 		log::trace!("Invalid footprint received for rasterization");
@@ -255,7 +259,9 @@ async fn rasterize_with_vello(data: List<Graphic>, footprint: Footprint, executo
 	let texture = executor
 		.render_vello(resolution, view, &mut |scene| data.render_to_vello(scene, DAffine2::IDENTITY, &render_params))
 		.map_err(NodeError::new)?;
-	let raster = ConvertAsync::<Raster<CPU>, _>::convert(Raster::new_gpu(texture), Footprint::DEFAULT, executor).await;
+	// Downloaded and uploaded again since Vello renders the texture in an 8-bit format rather than the format of GPU rasters
+	let raster = ConvertAsync::<Raster<CPU>, _>::convert(Raster::new_gpu(texture), Footprint::DEFAULT, executor.clone()).await;
+	let raster = raster.convert(Footprint::DEFAULT, executor);
 
 	// The input's layers stay reachable so the renderer can expose their click targets to the editor's tools
 	Ok(List::new_from_item(
@@ -265,7 +271,7 @@ async fn rasterize_with_vello(data: List<Graphic>, footprint: Footprint, executo
 	))
 }
 
-fn pending_raster(_data: &List<Graphic>, _footprint: &Item<Footprint>, _executor: &Item<::wgpu_executor::WgpuExecutor>, _node_path: &Item<NodeIdPath>) -> List<Raster<CPU>> {
+fn pending_raster(_data: &List<Graphic>, _footprint: &Item<Footprint>, _executor: &Item<Option<::wgpu_executor::WgpuExecutor>>, _node_path: &Item<NodeIdPath>) -> List<Raster<GPU>> {
 	List::new()
 }
 
