@@ -115,7 +115,7 @@ pub struct DocumentMessageHandler {
 	// Fields that are saved in the document format
 	// ============================================
 	//
-	// Contains the NodeNetwork and acts an an interface to manipulate the NodeNetwork with custom setters in order to keep NetworkMetadata in sync
+	// Contains the NodeNetwork and acts as an interface to manipulate the NodeNetwork with custom setters in order to keep NetworkMetadata in sync
 	pub network_interface: NodeNetworkInterface,
 	/// Resources embedded in the document.
 	#[serde(default, skip_serializing_if = "ResourceMessageHandler::is_empty")]
@@ -3006,6 +3006,18 @@ impl DocumentMessageHandler {
 	}
 
 	pub fn deserialize_document(serialized_content: &str) -> Result<Self, EditorError> {
+		// Every field has a default, so any JSON object would deserialize, and only one holding a node network is taken for a document
+		#[derive(serde::Deserialize)]
+		struct NetworkPresence {
+			network_interface: Option<serde::de::IgnoredAny>,
+			// TODO: Eventually remove this document upgrade code
+			network: Option<serde::de::IgnoredAny>,
+		}
+		let presence = serde_json::from_str::<NetworkPresence>(serialized_content).map_err(|e| EditorError::DocumentDeserialization(e.to_string()))?;
+		if presence.network_interface.is_none() && presence.network.is_none() {
+			return Err(EditorError::DocumentDeserialization("The file holds no node network, so it isn't a Graphite document".into()));
+		}
+
 		let mut document_message_handler = deserialize_replacing_null_floats_with_zero::<DocumentMessageHandler>(serialized_content)
 			.or_else(|e| {
 				log::warn!("Failed to directly load document with the following error: {e}. Trying old DocumentMessageHandler.");
@@ -5391,6 +5403,13 @@ mod document_message_handler_tests {
 		// A document saved with the setting keeps the grid hidden
 		let deserialized = DocumentMessageHandler::deserialize_document(&serialized).expect("the document should deserialize");
 		assert!(!deserialized.snapping_state.grid_visible);
+	}
+
+	#[test]
+	fn json_without_a_node_network_is_not_a_document() {
+		assert!(DocumentMessageHandler::deserialize_document(r#"{"theme": "dark", "fontSize": 14}"#).is_err());
+		assert!(DocumentMessageHandler::deserialize_document("{}").is_err());
+		assert!(DocumentMessageHandler::deserialize_document(&DocumentMessageHandler::default().serialize_document()).is_ok());
 	}
 
 	#[tokio::test]
