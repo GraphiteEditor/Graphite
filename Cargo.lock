@@ -5787,8 +5787,6 @@ dependencies = [
  "ndarray",
  "node-macro",
  "num_enum",
- "rand",
- "rand_chacha",
  "raster-types",
  "serde",
  "thiserror 2.0.21",
@@ -5796,6 +5794,7 @@ dependencies = [
  "tsify",
  "vector-types",
  "wasm-bindgen",
+ "wgpu-executor",
 ]
 
 [[package]]

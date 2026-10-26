@@ -248,7 +248,8 @@ impl VelloRenderer {
 					let premultiplied = executor.request_texture(UVec2::new(source.width(), source.height()));
 					let view = premultiplied.create_view(&wgpu::TextureViewDescriptor::default());
 					let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
-					self.alpha_conversion.premultiply(device, &mut encoder, &source_view, source.format().is_srgb(), &view);
+					let loads_linear_light = source.format().is_srgb() || source.format() == crate::RASTER_FORMAT;
+					self.alpha_conversion.premultiply(device, &mut encoder, &source_view, loads_linear_light, &view);
 					held.push(premultiplied);
 					Some(view)
 				}

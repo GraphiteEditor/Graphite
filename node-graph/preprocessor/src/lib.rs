@@ -882,13 +882,18 @@ mod tests {
 			inputs: vec![
 				NodeInput::value(TaggedValue::Color(Color::RED), false),
 				NodeInput::value(TaggedValue::Resource(ResourceId::from(1)), false),
+				NodeInput::scope(graphene_std::raster_nodes::raster_kernel::raster_kernel_pipeline::IDENTIFIER),
 			],
 			implementation: DocumentNodeImplementation::ProtoNode(graphene_std::raster_nodes::adjustments::color_lookup::IDENTIFIER),
 			..Default::default()
 		};
-		// Stub of the "editor-api" scope injection, which preprocessing requires and `wrap_network_in_scope` normally provides
+		// Stub of the "editor-api" scope injection, which preprocessing requires and `wrap_network_in_scope` normally provides, with the application IO the raster kernel pipeline reads
+		let editor_api = graph_craft::application_io::PlatformEditorApi {
+			application_io: Some(graph_craft::application_io::PlatformApplicationIo::default().into()),
+			..Default::default()
+		};
 		let editor_api = DocumentNode {
-			inputs: vec![NodeInput::value(TaggedValue::EditorApi(std::sync::Arc::default()), false)],
+			inputs: vec![NodeInput::value(TaggedValue::EditorApi(editor_api.into()), false)],
 			implementation: DocumentNodeImplementation::ProtoNode(ops::passthrough::IDENTIFIER),
 			..Default::default()
 		};
