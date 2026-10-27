@@ -5,6 +5,7 @@ pub mod blob;
 pub mod crdt;
 pub mod delta;
 pub mod document;
+pub mod finite_floats;
 pub mod history;
 mod history_metadata;
 pub mod ids;
@@ -29,6 +30,7 @@ pub mod to_runtime;
 
 pub use attributes::*;
 pub use document::*;
+pub use finite_floats::FiniteFloats;
 pub use history::{History, rehash_deltas};
 pub use history_metadata::{HistoryMetadata, MetadataFact, Subject, WallStamp, rev_attr, user_attr};
 pub use ids::*;

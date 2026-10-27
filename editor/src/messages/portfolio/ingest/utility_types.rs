@@ -326,7 +326,7 @@ impl DataTransferItem {
 	pub fn into_raw(self) -> Option<(DataType, RawData)> {
 		match self.data {
 			TransferData::Text(text) => Some((DataType::Text, RawData::Text(text))),
-			TransferData::ApplicationData(items) => match serde_json::to_string(&items) {
+			TransferData::ApplicationData(items) => match serde_json::to_string(&document_graph_storage::FiniteFloats(&items)) {
 				Ok(json) => Some((DataType::Text, RawData::Text(format!("{GRAPHITE_PREFIX}{json}")))),
 				Err(error) => {
 					log::error!("Failed to serialize application data: {error}");

@@ -3000,7 +3000,7 @@ impl DocumentMessageHandler {
 	}
 
 	pub fn serialize_document(&self) -> String {
-		let val = serde_json::to_string(self);
+		let val = serde_json::to_string(&document_graph_storage::FiniteFloats(self));
 		// We fully expect the serialization to succeed
 		val.unwrap()
 	}

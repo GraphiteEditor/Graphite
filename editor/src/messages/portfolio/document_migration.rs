@@ -5311,6 +5311,68 @@ mod tests {
 		assert_eq!(ptz.zoom(), crate::consts::VIEWPORT_ZOOM_SCALE_MIN);
 	}
 
+	// Values with several stored shapes try each in turn, so a failure inside one has no position to find the `null` at
+	#[test]
+	fn null_floats_in_values_with_several_stored_shapes_load_as_zero() {
+		let load = |json: &str| serde_json::from_str::<NodeInput>(json).ok().and_then(|input| input.as_value().cloned());
+		let color = |red: f32| format!(r#"{{"red":{red},"green":0.5,"blue":0.25,"alpha":1.0,"linear":true}}"#);
+
+		let loaded = load(r#"{"Value":{"tagged_value":{"Color":{"red":null,"green":0.5,"blue":0.25,"alpha":1.0,"linear":true}},"exposed":false}}"#);
+		assert_eq!(loaded, Some(TaggedValue::Color(Color::from_rgbaf32_unchecked(0., 0.5, 0.25, 1.))), "a color");
+
+		let loaded = load(r#"{"Value":{"tagged_value":{"Numbers":[1.5,null]},"exposed":false}}"#);
+		assert_eq!(loaded, Some(TaggedValue::Numbers(vec![1.5, 0.])), "a list of numbers");
+
+		let loaded = load(r#"{"Value":{"tagged_value":{"FillChoice":{"Solid":{"red":null,"green":0.5,"blue":0.25,"alpha":1.0,"linear":true}}},"exposed":false}}"#);
+		assert_eq!(
+			loaded,
+			Some(TaggedValue::Color(Color::from_rgbaf32_unchecked(0., 0.5, 0.25, 1.))),
+			"a solid color of the removed fill choice"
+		);
+
+		let gradient = format!(r#"{{"Value":{{"tagged_value":{{"Gradient":[[0.0,{}],[null,{}]]}},"exposed":false}}}}"#, color(1.), color(0.));
+		assert!(matches!(load(&gradient), Some(TaggedValue::GradientRamp(_))), "a gradient stored as a list of positions and colors");
+	}
+
+	#[tokio::test]
+	async fn null_floats_in_node_metadata_load_as_zero() {
+		use crate::test_utils::EditorTestUtils;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+		let serialized = editor.active_document().serialize_document();
+
+		// The first view transform belongs to a network nested in a node, whose stored metadata has several shapes
+		let nested_view = r#""node_graph_to_viewport":[1.0,"#;
+		assert!(serialized.find(nested_view) < serialized.rfind(nested_view), "the document should have a nested network");
+		let corrupted = serialized.replacen(nested_view, r#""node_graph_to_viewport":[null,"#, 1);
+
+		assert!(DocumentMessageHandler::deserialize_document(&corrupted).is_ok(), "a `null` in a nested network's view should load");
+	}
+
+	#[tokio::test]
+	async fn non_finite_numbers_save_as_finite_ones() {
+		use crate::test_utils::EditorTestUtils;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let rectangle = editor
+			.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::vector::generator_nodes::rectangle::IDENTIFIER))
+			.await;
+
+		let network_interface = &mut editor.active_document_mut().network_interface;
+		network_interface.set_input(&InputConnector::node_at_index(rectangle, 1), NodeInput::value(TaggedValue::Number(f64::NAN), false), &[]);
+		network_interface.set_input(&InputConnector::node_at_index(rectangle, 2), NodeInput::value(TaggedValue::Number(f64::NEG_INFINITY), false), &[]);
+
+		// NaN has no finite stand-in, while an infinity keeps its sign at the largest finite size
+		let reopened = DocumentMessageHandler::deserialize_document(&editor.active_document().serialize_document()).expect("the document should reopen");
+		let network = reopened.network_interface.document_network();
+		let input = |index: usize| network.nodes.get(&rectangle).and_then(|node| node.inputs.get(index)).and_then(|input| input.as_value().cloned());
+		assert_eq!(input(1), Some(TaggedValue::Number(0.)));
+		assert_eq!(input(2), Some(TaggedValue::Number(f64::MIN)));
+	}
+
 	// The removed-definition blocks above abort silently via `?` if their swap target ever leaves the catalog
 	#[test]
 	fn removed_definition_swap_targets_resolve() {
