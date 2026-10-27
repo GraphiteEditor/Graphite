@@ -946,7 +946,7 @@ impl PenToolData {
 				}
 				_ => None,
 			} {
-			let colinear = is_almost_colinear(next_point, handle1_pos, handle_end);
+			let colinear = handles_are_smooth(next_point, handle1_pos, handle_end);
 			responses.add(GraphOperationMessage::Vector {
 				layer,
 				modification_type: VectorModificationType::SetG1Continuous { handles, enabled: colinear },
@@ -969,7 +969,7 @@ impl PenToolData {
 			};
 
 			if let Some(h1) = vector.position_of(handles[0].to_manipulator_point()) {
-				let colinear = is_almost_colinear(last_point.pos, h1, last_point.handle_start);
+				let colinear = handles_are_smooth(last_point.pos, h1, last_point.handle_start);
 				responses.add(GraphOperationMessage::Vector {
 					layer,
 					modification_type: VectorModificationType::SetG1Continuous { handles, enabled: colinear },
@@ -2498,6 +2498,12 @@ impl Fsm for PenToolFsmState {
 	}
 }
 
+/// Whether an anchor's two handles both reach out from it, in line through it, making it smooth. A retracted handle leaves the anchor sharp.
+fn handles_are_smooth(anchor: DVec2, handle1: DVec2, handle2: DVec2) -> bool {
+	let reaches_out = |handle: DVec2| handle.distance_squared(anchor) > f64::EPSILON;
+	reaches_out(handle1) && reaches_out(handle2) && is_almost_colinear(anchor, handle1, handle2)
+}
+
 #[cfg(test)]
 mod test_pen_tool {
 	use super::is_almost_colinear;
@@ -3635,6 +3641,29 @@ mod test_pen_tool {
 			colinear_pairs.iter().any(|handles| *handles == pair || *handles == [pair[1], pair[0]]),
 			"C's handles aren't colinear: {colinear_pairs:?}"
 		);
+	}
+
+	#[tokio::test]
+	async fn clicked_anchors_are_sharp_rather_than_colinear() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// B is clicked, leaving it sharp, and C is dragged out smooth before the path closes on A with a click
+		click_pen(&mut editor, A).await;
+		click_pen(&mut editor, B).await;
+		press_and_drag(&mut editor, C, C + DVec2::new(40., 0.)).await;
+		editor.left_mouseup(C.x + 40., C.y, ModifierKeys::empty()).await;
+		click_pen(&mut editor, D).await;
+		click_pen(&mut editor, A).await;
+		assert_path_shape(&editor, 4, 4);
+
+		// Only C's pair of handles is colinear
+		let (_, vector) = drawn_path(&editor).expect("Expected a drawn path");
+		let [_, into_c, out_of_c, _] = vector.segment_ids()[..] else { panic!("Expected four segments") };
+		let pair = [HandleId::end(into_c), HandleId::primary(out_of_c)];
+		let colinear_pairs = vector.colinear_pairs();
+		assert_eq!(colinear_pairs.len(), 1, "Only C should be smooth, but the colinear pairs are {colinear_pairs:?}");
+		assert!(colinear_pairs[0] == pair || colinear_pairs[0] == [pair[1], pair[0]], "C's handles aren't colinear: {colinear_pairs:?}");
 	}
 
 	#[tokio::test]
