@@ -162,6 +162,8 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 		document_name: Option<String>,
 		document_path: Option<PathBuf>,
+		/// False when the store couldn't hold the document, which then lives only in memory.
+		is_stored: bool,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
 		document: Option<Box<DocumentMessageHandler>>,
@@ -174,6 +176,8 @@ pub enum PortfolioMessage {
 	},
 	StorageAttached {
 		document_id: DocumentId,
+		/// False when the store couldn't hold the document, which then lives only in memory.
+		is_stored: bool,
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
 		container: Option<AnyContainer>,

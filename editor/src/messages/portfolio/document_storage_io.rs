@@ -147,26 +147,21 @@ pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id
 	.into()
 }
 
-/// Opens the container for a document created in this session.
+/// Opens the container for a document created in this session, or one in memory when the store can't, since undo needs it.
 pub(super) async fn attach_container(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
 	store.locks().claim(document_id).await;
-	let container = match store.open(document_key(document_id)).await {
-		Ok(container) => container,
+	let (container, is_stored) = match store.open(document_key(document_id)).await {
+		Ok(container) => (container, true),
 		Err(error) => {
 			log::error!("Opening storage for {document_id:?} failed: {error}");
-			return PortfolioMessage::StorageAttached {
-				document_id,
-				container: None,
-				gdd: None,
-				declarations: Declarations::new(),
-			}
-			.into();
+			(AnyContainer::Memory(MemoryBackend::new()), false)
 		}
 	};
 	let gdd = open_storage_or_fallback_to_legacy(container.clone(), document_id, &resources).await;
 	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
 	PortfolioMessage::StorageAttached {
 		document_id,
+		is_stored,
 		container: Some(container),
 		gdd: gdd.map(Box::new),
 		declarations,
@@ -282,7 +277,7 @@ pub(super) async fn wait_for_held_document(store: DocumentStoreHandle, document_
 }
 
 /// Materializes a `.gdd` archive in memory, loads and migrates it there, then moves it into a fresh store container.
-/// Each store write costs a round trip on OPFS, so the loading never waits on them.
+/// Each store write costs a round trip on OPFS, so the loading never waits on them. It stays in memory when the store can't hold it.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn open_document_file(
 	store: DocumentStoreHandle,
@@ -324,10 +319,16 @@ pub(super) async fn open_document_file(
 		(document, gdd) = (None, None);
 	}
 
+	let mut is_stored = true;
 	if document.is_some() {
 		let moved = async {
 			let stored = store.open(document_key(document_id)).await?;
-			queue_copy_with_manifest_last(&in_memory, &stored).await?;
+			if let Err(error) = queue_copy_with_manifest_last(&in_memory, &stored).await {
+				// A partial copy would be listed as a document that can't be read
+				stored.flush().await;
+				store.remove(document_key(document_id)).await?;
+				return Err(error);
+			}
 			Ok::<_, document_container::ContainerError>(stored)
 		}
 		.await;
@@ -343,7 +344,7 @@ pub(super) async fn open_document_file(
 			}
 			Err(error) => {
 				log::error!("Storing the opened document {document_id:?} failed: {error}");
-				(document, gdd) = (None, None);
+				is_stored = false;
 			}
 		}
 	}
@@ -353,6 +354,7 @@ pub(super) async fn open_document_file(
 		document_id,
 		document_name,
 		document_path,
+		is_stored,
 		document: document.map(Box::new),
 		gdd: gdd.map(Box::new),
 		declarations,

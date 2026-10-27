@@ -4,9 +4,10 @@ use crate::messages::frontend::utility_types::PersistedState;
 use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::portfolio::history::utility_types::LineChange;
 use crate::messages::prelude::*;
-use crate::test_utils::EditorTestUtils;
+use crate::test_utils::{EditorTestUtils, UnavailableStore};
 use document_container::archive::ArchiveFormat;
 use document_container::{AnyContainer, AsyncContainer};
+use std::sync::Arc;
 
 fn dispatch(editor: &mut EditorTestUtils, message: impl Into<Message>) -> Vec<FrontendMessage> {
 	editor.dispatch(message)
@@ -571,6 +572,30 @@ async fn saving_a_document_before_its_storage_opens_waits_for_it() {
 
 	finish_save(&mut editor, document_id);
 	assert!(portfolio(&editor).document(document_id).is_none());
+}
+
+#[tokio::test]
+async fn documents_work_from_memory_when_the_store_is_unavailable() {
+	let mut editor = EditorTestUtils::create_with_store(Arc::new(UnavailableStore));
+	let dialogs = |responses: &[FrontendMessage]| responses.iter().filter(|message| matches!(message, FrontendMessage::DisplayDialog { .. })).count();
+	let started = dispatch(&mut editor, PersistentStateMessage::LoadState { state: PersistedState::default() });
+	assert_eq!(dialogs(&started), 1, "one notice says documents won't be kept");
+
+	let created = dispatch(&mut editor, PortfolioMessage::NewDocumentWithName { name: "Unstored".into() });
+	assert_eq!(dialogs(&created), 0);
+	let document_id = portfolio(&editor).active_document_id.unwrap();
+	editor.draw_rect(0., 0., 100., 100.).await;
+	let layers = |editor: &EditorTestUtils| editor.active_document().metadata().all_layers().count();
+
+	editor.handle_message(DocumentMessage::Undo).await;
+	assert_eq!(layers(&editor), 0, "undo needs no store");
+	editor.handle_message(DocumentMessage::Redo).await;
+	assert_eq!(layers(&editor), 1, "neither does redo");
+
+	let content = send(&mut editor, document_id, DocumentMessage::SaveDocumentAs).unwrap();
+	open_file(&mut editor, content);
+	assert_ne!(portfolio(&editor).active_document_id, Some(document_id), "a file opens even if it can't be stored");
+	assert_eq!(layers(&editor), 1);
 }
 
 #[tokio::test]

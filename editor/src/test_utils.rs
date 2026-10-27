@@ -16,8 +16,8 @@ use crate::node_graph_executor::Instrumented;
 use crate::node_graph_executor::{EvaluationErrors, NodeRuntime};
 use crate::task::{Spawn, Task};
 use crate::test_utils::test_prelude::LayerNodeIdentifier;
-use document_container::AnyContainer;
 use document_container::store::{DocumentKey, DocumentStore, MemoryStore, StoreFuture};
+use document_container::{AnyContainer, ContainerError};
 use glam::{DVec2, UVec2};
 use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::application_io::{ApplicationIo, PlatformApplicationIo};
@@ -62,7 +62,7 @@ impl EditorTestUtils {
 
 	/// An editor whose async work runs inline, over a document store other test editors may use too. Its locks are its own, so it
 	/// doesn't coordinate with them, which [`Self::create_window`] does.
-	pub fn create_with_store(document_store: Arc<MemoryStore>) -> Self {
+	pub fn create_with_store(document_store: Arc<dyn DocumentStore>) -> Self {
 		Self::create_with_store_and_spawner(document_store, BlockingSpawner)
 	}
 
@@ -814,6 +814,41 @@ impl DocumentStore for SteppedStore {
 			YieldOnce::default().await;
 			self.0.list_removing().await
 		})
+	}
+}
+
+/// A document store whose every operation fails, like a browser that won't store files.
+pub struct UnavailableStore;
+
+impl UnavailableStore {
+	fn refuse<T: Send + 'static>() -> StoreFuture<'static, T> {
+		Box::pin(async { Err(ContainerError::Backend("unavailable".into())) })
+	}
+}
+
+impl DocumentStore for UnavailableStore {
+	fn list(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Self::refuse()
+	}
+
+	fn open(&self, _key: DocumentKey) -> StoreFuture<'_, AnyContainer> {
+		Self::refuse()
+	}
+
+	fn open_existing(&self, _key: DocumentKey) -> StoreFuture<'_, Option<AnyContainer>> {
+		Self::refuse()
+	}
+
+	fn begin_removal(&self, _key: DocumentKey) -> StoreFuture<'_, ()> {
+		Self::refuse()
+	}
+
+	fn remove(&self, _key: DocumentKey) -> StoreFuture<'_, ()> {
+		Self::refuse()
+	}
+
+	fn list_removing(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Self::refuse()
 	}
 }
 

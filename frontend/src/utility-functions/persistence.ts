@@ -39,7 +39,13 @@ export async function writePersistedState(state: PersistedState, writtenDocument
 
 export async function readPersistedState(editor: EditorWrapper) {
 	await migrateToNewFormat();
-	await migrateDocumentsToStore();
+	try {
+		await migrateDocumentsToStore();
+	} catch (error) {
+		// Those not moved yet stay in the database for the next start
+		// eslint-disable-next-line no-console
+		console.error("Moving documents to the browser's file storage failed:", error);
+	}
 
 	const state = await databaseGet<PersistedState>("state");
 	editor.loadPersistedState(state ?? emptyPersistedState());

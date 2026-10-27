@@ -552,7 +552,27 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Without a listing this tab can't know its documents, so it keeps the session from being written
 				let Some(stored) = document_ids else {
 					self.store_unavailable = true;
-					Self::storage_error("The stored documents could not be listed, so they cannot be opened.".to_string(), responses);
+					let unopened = match self.restoring_documents.as_deref() {
+						Some([_, ..]) => "The documents left open last time couldn't be opened, though they may still be stored.\n\n",
+						_ => "",
+					};
+					let (title, reason, closing) = if environment.is_web() {
+						(
+							"Documents won't be kept in this browser",
+							"This browser isn't letting Graphite store files (as happens in a private window)",
+							"the page is closed or reloaded",
+						)
+					} else {
+						(
+							"Documents won't be kept between sessions",
+							"Graphite can't read the folder where it keeps open documents",
+							"Graphite is closed",
+						)
+					};
+					responses.add(DialogMessage::DisplayDialogError {
+						title: title.to_string(),
+						description: format!("{unopened}{reason}, so documents and their images and fonts won't be there after {closing}.\n\nSave your work as a file to keep it."),
+					});
 					return;
 				};
 				let restoring = self.restoring_documents.take().unwrap_or_default();
@@ -886,6 +906,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				document_id,
 				document_name,
 				document_path,
+				is_stored,
 				document,
 				gdd,
 				declarations,
@@ -904,11 +925,15 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				document.path = document_path;
 
 				self.load_document(document, document_id, resource_storage.resources_mut(), responses);
+				if !is_stored {
+					self.keep_document_in_memory(document_id, responses);
+				}
 				self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
 				responses.add(PortfolioMessage::SelectDocument { document_id });
 			}
 			PortfolioMessage::StorageAttached {
 				document_id,
+				is_stored,
 				container,
 				gdd,
 				declarations,
@@ -918,11 +943,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(remove_stored_document(self.document_store.clone(), document_id));
 					return;
 				};
-				let Some(container) = container else {
-					Self::storage_error("The document's storage could not be opened, so it will not be autosaved.".to_string(), responses);
-					return;
-				};
+				let Some(container) = container else { return };
 				document.container = Some(container);
+				if !is_stored {
+					self.keep_document_in_memory(document_id, responses);
+				}
 				self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
 				self.save_if_needed(document_id, responses);
 
@@ -1912,6 +1937,16 @@ impl PortfolioMessageHandler {
 		self.decoding = Some(document_id);
 		self.pending_opens += 1;
 		responses.add(load_stored_document(self.document_store.clone(), document_id, resources));
+	}
+
+	/// Leaves a document the store couldn't hold out of other windows, which can't take it over, and says it won't be kept.
+	fn keep_document_in_memory(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		self.unannounced.remove(&document_id);
+
+		// When the stored documents couldn't be listed, the notice at startup already said documents won't be kept
+		if !self.store_unavailable {
+			Self::storage_error("The document's storage could not be opened, so it will not be autosaved.".to_string(), responses);
+		}
 	}
 
 	fn storage_error(description: String, responses: &mut VecDeque<Message>) {
