@@ -4129,15 +4129,22 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 			.set_input(&InputConnector::node_at_index(*node_id, 3), NodeInput::value(TaggedValue::Bool(false), false), network_path);
 	}
 
-	// SVG-import legacy Path nodes baked their geometry at non-exposed input 0; move it to input 1 (the modern slot for VectorModification).
-	// For exposed input 0, any baked value is unused at runtime, so just reset it.
+	// SVG-import legacy Path nodes baked their geometry at non-exposed input 0; move it to input 1 (the modern slot for VectorModification),
+	// joined with any edits already made on top of it there. For exposed input 0, any baked value is unused at runtime, so just reset it.
 	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER) {
 		let input_0 = node.inputs.first()?;
 		if let NodeInput::Value { tagged_value, exposed } = input_0
-			&& let TaggedValue::VectorModification(modification) = &**tagged_value
+			&& let TaggedValue::VectorModification(imported) = &**tagged_value
 		{
-			let modification = modification.clone();
 			let was_exposed = *exposed;
+			let edits = node.inputs.get(1).and_then(|input| match input.as_value() {
+				Some(TaggedValue::VectorModification(edits)) if !edits.is_empty() => Some(edits),
+				_ => None,
+			});
+			let modification = match edits {
+				Some(edits) => Box::new(join_imported_shape_and_edits(imported, edits)),
+				None => imported.clone(),
+			};
 
 			document.network_interface.set_input(
 				&InputConnector::node_at_index(*node_id, 0),
@@ -4238,6 +4245,24 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 	}
 
 	Some(())
+}
+
+// TODO: Eventually remove this document upgrade code
+/// One modification drawing a legacy SVG import's shape with the edits made to it, for a Path node that held the shape in input 0 and the edits in input 1.
+fn join_imported_shape_and_edits(imported: &graphene_std::vector::VectorModification, edits: &graphene_std::vector::VectorModification) -> graphene_std::vector::VectorModification {
+	use graphene_std::list::List;
+	use graphene_std::vector::{Vector, VectorModification};
+
+	// Edits naming a segment by side stay on the side they were made on, since the shape may have turned segments around as it loaded
+	let mut edits = edits.clone();
+	edits.follow_segments_turned_elsewhere(imported.segments_turned_on_load());
+
+	let (mut vector, mut paths) = (Vector::default(), List::new());
+	imported.apply(&mut vector, &mut paths);
+	edits.apply(&mut vector, &mut paths);
+
+	// The record of what turned stays, so edits in the Path nodes downstream follow it too
+	VectorModification::create_from_vector(&vector, &paths).with_segments_turned_on_load(imported.segments_turned_on_load().clone())
 }
 
 // TODO: Eventually remove this document upgrade code
@@ -6432,6 +6457,94 @@ mod tests {
 		if !duplicates.is_empty() {
 			panic!("Duplicate entries in `NODE_REPLACEMENTS`: {duplicates:?}");
 		}
+	}
+
+	// Before #4036, an imported SVG's Path node held the imported shape in input 0 and the edits made to it with the Path tool in input 1
+	#[test]
+	fn svg_import_path_nodes_keep_their_edits_when_the_imported_shape_moves_into_them() {
+		use graphene_std::list::List;
+		use graphene_std::vector::{PointId, SegmentId, Vector, VectorModification, VectorModificationType};
+
+		// The imported shape, two segments through three points, as a legacy vector value loads
+		let [start, corner, end] = [PointId::generate(), PointId::generate(), PointId::generate()];
+		let mut imported = VectorModification::default();
+		for (id, position) in [(start, DVec2::ZERO), (corner, DVec2::new(100., 0.)), (end, DVec2::new(100., 100.))] {
+			imported.modify(&VectorModificationType::InsertPoint { id, position });
+		}
+		for points in [[start, corner], [corner, end]] {
+			let id = SegmentId::generate();
+			imported.modify(&VectorModificationType::InsertSegment { id, points, handles: [None, None] });
+		}
+
+		let mut edits = VectorModification::default();
+		edits.modify(&VectorModificationType::ApplyPointDelta {
+			point: corner,
+			delta: DVec2::new(0., -50.),
+		});
+
+		let value = |modification: VectorModification| Some(NodeInput::value(TaggedValue::VectorModification(Box::new(modification)), false));
+		let path_node = NodeId(1);
+		let mut document = DocumentMessageHandler::default();
+		let template = resolve_proto_node_type(graphene_std::vector::path::IDENTIFIER)
+			.expect("the Path node should exist")
+			.node_template_input_override([value(imported), value(edits)]);
+		document.network_interface.insert_node(path_node, template, &[]);
+
+		migrate(&mut document);
+
+		let network = document.network_interface.document_network();
+		let migrated = network.nodes.get(&path_node).and_then(|node| node.inputs.get(1)).and_then(|input| input.as_value());
+		let Some(TaggedValue::VectorModification(migrated)) = migrated else {
+			panic!("the Path node's input 1 should hold its geometry, but holds {migrated:?}");
+		};
+		let (mut vector, mut paths) = (Vector::default(), List::new());
+		migrated.apply(&mut vector, &mut paths);
+		let position = |point: PointId| vector.index_of_point_id(point).and_then(|index| vector.position(index as usize));
+		assert_eq!(position(corner), Some(DVec2::new(100., -50.)), "the edit made to the imported shape should survive");
+		assert_eq!(position(end), Some(DVec2::new(100., 100.)), "the imported shape should survive");
+	}
+
+	// Loading an imported shape can turn its segments around, so a handle edit made before then lands on the side it was made on
+	#[test]
+	fn svg_import_path_node_edits_follow_segments_turned_on_load() {
+		use graphene_std::list::List;
+		use graphene_std::vector::misc::HandleId;
+		use graphene_std::vector::{PointId, SegmentId, Vector, VectorModification, VectorModificationType};
+
+		let [start, end] = [PointId::generate(), PointId::generate()];
+		let segment = SegmentId::generate();
+		let mut imported = VectorModification::default();
+		imported.modify(&VectorModificationType::InsertPoint { id: start, position: DVec2::ZERO });
+		imported.modify(&VectorModificationType::InsertPoint {
+			id: end,
+			position: DVec2::new(100., 0.),
+		});
+		imported.modify(&VectorModificationType::InsertSegment {
+			id: segment,
+			points: [start, end],
+			handles: [None, None],
+		});
+
+		let handle_edit = |handle: HandleId| {
+			let mut edits = VectorModification::default();
+			edits.modify(&VectorModificationType::SetHandlePosition {
+				handle,
+				relative_position: DVec2::new(20., 30.),
+			});
+			edits
+		};
+		let drawn = |modification: VectorModification| {
+			let (mut vector, mut paths) = (Vector::default(), List::new());
+			modification.apply(&mut vector, &mut paths);
+			(vector, paths)
+		};
+
+		// An edit to the primary handle of a segment turned on load is the same as one to its end handle on a shape that wasn't turned
+		let turned = imported.clone().with_segments_turned_on_load(HashSet::from([segment]));
+		let joined_after_turn = drawn(join_imported_shape_and_edits(&turned, &handle_edit(HandleId::primary(segment))));
+		let joined_unturned = drawn(join_imported_shape_and_edits(&imported, &handle_edit(HandleId::end(segment))));
+		assert_eq!(joined_after_turn, joined_unturned, "the edit should follow its segment's turn");
+		assert_ne!(joined_after_turn, drawn(imported), "the edit should change the shape");
 	}
 
 	// Segment IDs repeat across shapes, so a segment turned on load is followed only by the stored edits downstream of the node that turned it
