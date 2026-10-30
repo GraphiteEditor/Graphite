@@ -262,12 +262,28 @@ impl RenderContext<'_> {
 		for (id, image) in images.iter().enumerate() {
 			let view = match image {
 				// GPU textures are converted again at every render since the texture cache hands their textures out again with new contents
-				SceneImage::Texture(source) => {
-					let premultiplied = executor.request_texture(UVec2::new(source.width(), source.height()));
-					let view = premultiplied.create_view(&wgpu::TextureViewDescriptor::default());
+				SceneImage::Texture { texture: source, minified } => {
+					let level_count = if *minified { source.width().max(source.height()).ilog2() + 1 } else { 1 };
+					let premultiplied = executor.request_texture_with_mips(UVec2::new(source.width(), source.height()), TEXTURE_FORMAT, level_count);
+					let level_view = |level: u32| {
+						premultiplied.create_view(&wgpu::TextureViewDescriptor {
+							base_mip_level: level,
+							mip_level_count: Some(1),
+							..Default::default()
+						})
+					};
+
 					let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
 					let loads_linear_light = source.format().is_srgb() || matches!(source.format(), crate::RASTER_FORMAT | crate::FALLBACK_RASTER_FORMAT);
-					self.renderer.alpha_conversion.premultiply(device, &mut encoder, &source_view, loads_linear_light, &view);
+					let alpha_conversion = &self.renderer.alpha_conversion;
+					alpha_conversion.premultiply(device, &mut encoder, &source_view, loads_linear_light, &level_view(0));
+
+					// Each mipmap level halves the one before it, so a minified image averages its pixels rather than skipping over them
+					for level in 1..level_count {
+						alpha_conversion.halve(device, &mut encoder, &level_view(level - 1), &level_view(level));
+					}
+
+					let view = premultiplied.create_view(&wgpu::TextureViewDescriptor::default());
 					held.push(premultiplied);
 					Some(view)
 				}
@@ -376,7 +392,7 @@ impl ImageTextures {
 		let key = match image {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster(raster) => ImageKey::Raster(raster.buffer_id()),
-			SceneImage::Texture(_) => return None,
+			SceneImage::Texture { .. } => return None,
 		};
 
 		let texture = match self.textures.get(&key).and_then(|image_texture| image_texture.texture.upgrade()) {
@@ -395,11 +411,11 @@ impl ImageTextures {
 						let (pixels, width, height) = raster.to_flat_u8();
 						upload_pixels(executor, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?
 					}
-					SceneImage::Texture(_) => return None,
+					SceneImage::Texture { .. } => return None,
 				};
 				let raster = match image {
 					SceneImage::Raster(raster) => Some(raster.downgrade()),
-					SceneImage::Pixels(_) | SceneImage::Texture(_) => None,
+					SceneImage::Pixels(_) | SceneImage::Texture { .. } => None,
 				};
 				self.textures.insert(
 					key.clone(),
@@ -573,6 +589,8 @@ struct AlphaConversion {
 	/// Unpremultiplies into a linear-light target in the executor's raster format.
 	unpremultiply_to_linear_pipeline: wgpu::RenderPipeline,
 	premultiply_pipeline: wgpu::RenderPipeline,
+	/// Averages a mipmap level from the one above it.
+	halve_pipeline: wgpu::RenderPipeline,
 	/// The parameters for a source whose format stores linear values.
 	linear_source_parameters: wgpu::Buffer,
 	/// The parameters for a source whose format decodes sRGB on load.
@@ -659,6 +677,7 @@ impl AlphaConversion {
 			unpremultiply_pipeline: create_pipeline("vello_unpremultiply_pipeline", "unpremultiply", TEXTURE_FORMAT),
 			unpremultiply_to_linear_pipeline: create_pipeline("vello_unpremultiply_to_linear_pipeline", "unpremultiply_to_linear", raster_format),
 			premultiply_pipeline: create_pipeline("vello_premultiply_pipeline", "premultiply", TEXTURE_FORMAT),
+			halve_pipeline: create_pipeline("vello_halve_pipeline", "halve", TEXTURE_FORMAT),
 			linear_source_parameters: create_parameters("vello_alpha_linear_source", 0),
 			srgb_source_parameters: create_parameters("vello_alpha_srgb_source", 1),
 			bind_group_layout,
@@ -677,6 +696,10 @@ impl AlphaConversion {
 	fn premultiply(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, source: &wgpu::TextureView, source_is_srgb: bool, target: &wgpu::TextureView) {
 		let parameters = if source_is_srgb { &self.srgb_source_parameters } else { &self.linear_source_parameters };
 		self.run(device, encoder, &self.premultiply_pipeline, parameters, source, target);
+	}
+
+	fn halve(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, source: &wgpu::TextureView, target: &wgpu::TextureView) {
+		self.run(device, encoder, &self.halve_pipeline, &self.linear_source_parameters, source, target);
 	}
 
 	fn run(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, parameters: &wgpu::Buffer, source: &wgpu::TextureView, target: &wgpu::TextureView) {
