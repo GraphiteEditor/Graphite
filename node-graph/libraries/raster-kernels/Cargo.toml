@@ -23,3 +23,4 @@ vector-types = { workspace = true }
 
 # Workspace dependencies
 glam = { workspace = true }
+fastnoise-lite = { workspace = true, features = ["wgsl"] }
