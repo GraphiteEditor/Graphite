@@ -44,7 +44,6 @@ wgpu-executor = { workspace = true }
 bytemuck = { workspace = true }
 glam = { workspace = true }
 num_enum = { workspace = true }
-fastnoise-lite = { workspace = true, features = ["wgsl"] }
 serde = { workspace = true, optional = true }
 color = { workspace = true }
 thiserror = { workspace = true }
