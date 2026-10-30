@@ -1,7 +1,9 @@
 use brush_types::Stroke;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{AttributeValueDyn, Item, List, ListDyn, NodeIdPath};
-use core_types::{ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, AnyHash, BlendMode, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, OwnedContextImpl};
+use core_types::{
+	ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, AnyHash, BlendMode, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, ModifyFootprint, OwnedContextImpl,
+};
 use glam::{DAffine2, DVec2};
 use graphic_types::graphic::{Graphic, IntoGraphicList, is_lone_anonymous_leaf};
 use graphic_types::{Artboard, Vector};
@@ -515,19 +517,19 @@ impl HasText for Raster<GPU> {}
 impl HasText for Color {}
 impl HasText for Gradient {}
 
-#[node_macro::node(category("Graphic"), icon("NodeMirror"), footprint_invariant)]
-fn mirror<T: BoundingBox + HasText + Send + Clone>(
-	_: impl Ctx,
+#[node_macro::node(category("Graphic"), icon("NodeMirror"))]
+fn mirror<T: BoundingBox + HasText + Send + Clone + 'static>(
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	#[implementations(
-		Graphic,
-		Vector,
-		Raster<GPU>,
-		Raster<CPU>,
-		Color,
-		Gradient,
-		String,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
 	)]
-	content: Item<T>,
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	#[default(ReferencePoint::Center)] relative_to_bounds: Item<ReferencePoint>,
 	#[unit(" px")] offset: Item<f64>,
 	#[unit("°")]
@@ -535,20 +537,48 @@ fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	#[soft(-90..90)]
 	angle: Item<f64>,
 	#[default(true)] keep_original: Item<bool>,
-) -> Result<List<T>, MirrorError> {
+) -> Result<List<T>, Interrupt> {
 	let (relative_to_bounds, offset, angle, keep_original) = (relative_to_bounds.into_element(), offset.into_element(), angle.into_element(), keep_original.into_element());
 
+	let mut content_ctx = OwnedContextImpl::from(ctx.clone());
+	if ctx.try_footprint().is_some() {
+		let probe = content.eval(&OwnedContextImpl::from(ctx.clone()).with_probe_footprint().into_context())?;
+		if let Ok(Some(reflected_transform)) = mirror_reflection(&probe, relative_to_bounds, offset, angle) {
+			content_ctx = content_ctx.with_instances_footprint([DAffine2::IDENTITY, reflected_transform]);
+		}
+	}
+	let content = content.eval(&content_ctx.into_context())?;
+
+	let Some(reflected_transform) = mirror_reflection(&content, relative_to_bounds, offset, angle).map_err(NodeError::new)? else {
+		return Ok(std::iter::repeat_n(content, if keep_original { 2 } else { 1 }).collect());
+	};
+	let item_transform: DAffine2 = content.attribute_cloned_or_default(ATTR_TRANSFORM);
+
+	let mut result_list = List::new();
+
+	if keep_original {
+		result_list.push(content.clone());
+	}
+
+	// Add the mirrored copy with the reflection composed onto its transform
+	let mut mirrored = content;
+	mirrored.set_attribute(ATTR_TRANSFORM, reflected_transform * item_transform);
+	result_list.push(mirrored);
+
+	Ok(result_list)
+}
+
+/// The transform that reflects `content` across the mirror line, or `None` for empty content, which looks the same mirrored.
+fn mirror_reflection<T: BoundingBox + HasText>(content: &Item<T>, relative_to_bounds: ReferencePoint, offset: f64, angle: f64) -> Result<Option<DAffine2>, MirrorError> {
 	// Normalize the direction vector
 	let normal = DVec2::from_angle(angle.to_radians());
 
 	// The mirror reference may be based on the bounding box if an explicit reference point is chosen
-	let item_transform: DAffine2 = content.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let mirror_reference_point = match relative_to_bounds {
 		ReferencePoint::None => None,
 		reference_point => match content.bounding_box(DAffine2::IDENTITY, false) {
 			RenderBoundingBox::Rectangle(bounding_box) => reference_point.point_in_bounding_box((bounding_box[0], bounding_box[1]).into()).map(|point| point + normal * offset),
-			// Empty content looks the same mirrored
-			RenderBoundingBox::None if !content.element().has_text() => return Ok(std::iter::repeat_n(content, if keep_original { 2 } else { 1 }).collect()),
+			RenderBoundingBox::None if !content.element().has_text() => return Ok(None),
 			_ => return Err(MirrorError::NoBounds),
 		},
 	};
@@ -563,24 +593,11 @@ fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	);
 
 	// Apply reflection around the reference point
-	let reflected_transform = if let Some(mirror_reference_point) = mirror_reference_point {
+	Ok(Some(if let Some(mirror_reference_point) = mirror_reference_point {
 		DAffine2::from_translation(mirror_reference_point) * reflection * DAffine2::from_translation(-mirror_reference_point)
 	} else {
 		reflection * DAffine2::from_translation(DVec2::from_angle(angle.to_radians()) * DVec2::splat(-offset))
-	};
-
-	let mut result_list = List::new();
-
-	if keep_original {
-		result_list.push(content.clone());
-	}
-
-	// Add the mirrored copy with the reflection composed onto its transform
-	let mut mirrored = content;
-	mirrored.set_attribute(ATTR_TRANSFORM, reflected_transform * item_transform);
-	result_list.push(mirrored);
-
-	Ok(result_list)
+	}))
 }
 
 /// Returns this node's `node_path` without its own trailing entry, identifying the document node that holds its network at any nesting depth.
@@ -1274,8 +1291,12 @@ mod test {
 		assert_eq!(elements(&single), [DVec2::ONE], "a single item is already in order");
 	}
 
-	fn mirrored<T: BoundingBox + HasText + Send + Clone>(content: T, relative_to_bounds: ReferencePoint) -> Result<List<T>, MirrorError> {
-		mirror((), content.into(), relative_to_bounds.into(), 0.0.into(), 0.0.into(), true.into())
+	// The node reports a failed reflection as an interrupt, so the reflection is checked on its own first to keep the error's type
+	fn mirrored<T: BoundingBox + HasText + Send + Clone + 'static>(content: T, relative_to_bounds: ReferencePoint) -> Result<List<T>, MirrorError> {
+		let content = Item::new_from_element(content);
+		mirror_reflection(&content, relative_to_bounds, 0., 0.)?;
+		let context = OwnedContextImpl::default().into_context();
+		Ok(mirror(context, core_types::value::ClonedNode(content), relative_to_bounds.into(), 0.0.into(), 0.0.into(), true.into()).expect("Mirroring should succeed once its reflection does"))
 	}
 
 	#[test]
