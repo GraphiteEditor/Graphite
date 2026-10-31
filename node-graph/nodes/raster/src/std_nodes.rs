@@ -14,7 +14,7 @@ use raster_types::Image;
 use raster_types::{GPU, Raster, Storage};
 use wgpu_executor::WgpuPipelineCache;
 
-#[node_macro::node(category("Raster"), icon("NodeChannelsToImage"), name("Channels to Image"))]
+#[node_macro::node(category("Raster"), icon("NodeChannelsToImage"), name("Channels to Image"), memoize)]
 fn channels_to_image(
 	_: impl Ctx,
 	_primary: (),
@@ -30,7 +30,6 @@ fn channels_to_image(
 	if channels.iter().all(|channel| channel.element().is_empty()) {
 		return Ok(Item::default());
 	}
-	let (width, height) = (first_size.x, first_size.y);
 
 	let frame = union_frame(&channels.each_ref().map(raster_placement)).ok_or_else(|| NodeError::new("Every channel must be placed by an invertible transform"))?;
 	let raster = run_raster_kernel(&CombineChannels {}, frame.kernel_inputs(&channels.each_ref().map(Item::element)), frame.size, pipeline.element())?;
@@ -41,7 +40,7 @@ fn channels_to_image(
 	Ok(Item::from_parts(raster.with_coverage(red_transform.inverse() * frame.transform), attributes))
 }
 
-#[node_macro::node(category("Raster"), icon("NodeMask"))]
+#[node_macro::node(category("Raster"), icon("NodeMask"), memoize)]
 fn mask(
 	_: impl Ctx,
 	/// The image to be masked.
@@ -206,7 +205,10 @@ fn image(
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<Raster<GPU>>, Interrupt> {
 	let resource = resource.into_element();
-	let Some(image) = Image::from_encoded(resource.as_ref()) else { return Ok(Item::default()) };
+	if resource.is_empty() {
+		return Ok(Item::default());
+	}
+	let image = Image::from_encoded(resource.as_ref()).map_err(NodeError::from)?;
 
 	let executor = pipeline.element().executor().cloned().ok_or_else(|| NodeError::new("A GPU is required to load an image"))?;
 	Ok(Item::new_from_element(Raster::new_cpu(image).convert(Footprint::DEFAULT, executor)))

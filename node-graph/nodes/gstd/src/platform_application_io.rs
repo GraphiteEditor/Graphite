@@ -4,9 +4,8 @@ use core_types::list::{Item, List, NodeIdPath};
 use core_types::math::bbox::Bbox;
 use core_types::ops::ConvertAsync;
 use core_types::transform::Footprint;
-use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, NodeError};
+use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, Interrupt, NodeError};
 use glam::{DAffine2, UVec2};
-use core_types::{Interrupt, NodeError};
 pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId};
 pub use graph_craft::application_io::*;
 pub use graph_craft::document::value::RenderOutputType;
@@ -224,7 +223,10 @@ fn pending_resource(_primary: &(), _url: &Item<String>) -> Item<Resource> {
 #[node_macro::node(category("Data: I/O"), icon("NodeBytesToImage"), name("Bytes to Image"), memoize)]
 fn bytes_to_image(_: impl Ctx, data: Item<Resource>, #[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<::wgpu_executor::WgpuPipelineCache>) -> Result<Item<Raster<GPU>>, Interrupt> {
 	let data = data.into_element();
-	let Some(image) = Image::from_encoded(data.as_ref()) else { return Ok(Item::default()) };
+	if data.is_empty() {
+		return Ok(Item::default());
+	}
+	let image = Image::from_encoded(data.as_ref()).map_err(NodeError::from)?;
 
 	let executor = pipeline.element().executor().cloned().ok_or_else(|| NodeError::new("A GPU is required to load an image"))?;
 	Ok(Item::new_from_element(Raster::new_cpu(image).convert(Footprint::DEFAULT, executor)))
@@ -239,15 +241,11 @@ async fn rasterize(
 	/// The area of the document to render, and the resolution to render it at.
 	#[default(0., 0., 1000., 1000.)]
 	footprint: Item<Footprint>,
-	#[scope(try_wgpu_executor::IDENTIFIER)] executor: Item<Option<::wgpu_executor::WgpuExecutor>>,
+	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
 	#[node_path] node_path: Item<NodeIdPath>,
 ) -> Result<List<Raster<GPU>>, NodeError> {
 	let footprint = footprint.into_element();
-	let Some(executor) = executor.into_element() else {
-		log::error!("Rasterizing requires a GPU executor");
-		return Ok(List::new());
-	};
-	let mut raster = rasterize_with_vello(data, footprint, executor).await?;
+	let mut raster = rasterize_with_vello(data, footprint, executor.into_element()).await?;
 
 	raster.record_footprint_area(node_path.element(), footprint.transform);
 	Ok(raster)
@@ -280,7 +278,7 @@ async fn rasterize_with_vello(data: List<Graphic>, footprint: Footprint, executo
 	))
 }
 
-fn pending_raster(_data: &List<Graphic>, _footprint: &Item<Footprint>, _executor: &Item<Option<::wgpu_executor::WgpuExecutor>>, _node_path: &Item<NodeIdPath>) -> List<Raster<GPU>> {
+fn pending_raster(_data: &List<Graphic>, _footprint: &Item<Footprint>, _executor: &Item<::wgpu_executor::WgpuExecutor>, _node_path: &Item<NodeIdPath>) -> List<Raster<GPU>> {
 	List::new()
 }
 
@@ -332,6 +330,11 @@ fn missing_resource(_: impl Ctx, id: Item<ResourceId>) -> Result<Item<Resource>,
 #[node_macro::node(transient, inject_scope)]
 fn wgpu_executor(_: impl Ctx, #[scope(application_io::IDENTIFIER)] application_io: Item<Arc<PlatformApplicationIo>>) -> Result<Item<::wgpu_executor::WgpuExecutor>, ::wgpu_executor::NoGpuError> {
 	application_io.element().gpu_executor().cloned().map(Item::new_from_element).ok_or(::wgpu_executor::NoGpuError)
+}
+
+#[node_macro::node(category(""), inject_scope)]
+fn try_wgpu_executor(_: impl Ctx, #[scope(application_io::IDENTIFIER)] application_io: Item<Arc<PlatformApplicationIo>>) -> Item<Option<::wgpu_executor::WgpuExecutor>> {
+	Item::new_from_element(application_io.element().gpu_executor().cloned())
 }
 
 #[cfg(test)]

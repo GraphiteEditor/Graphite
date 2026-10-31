@@ -4,12 +4,12 @@ use crate::color_lookup_table::{Lut, LutCache};
 use crate::raster_kernel::{Adjust, Lut1d, Lut3d, MapColor, ToGpuParams, Wgsl, raster_kernel_pipeline};
 use crate::{gpu_param_enum, gpu_params};
 use core::fmt::Debug;
-use core_types::Interrupt;
 use core_types::color::Color;
 use core_types::color::{linear_to_srgb, set_luminosity, srgb_to_linear};
 use core_types::context::Ctx;
 use core_types::list::{Item, List};
 use core_types::transfer_curve::{TransferCurve, TransferCurveEvaluator};
+use core_types::{Interrupt, NodeError};
 use glam::DVec2;
 use glam::Vec3;
 use graphene_resource::Resource;
@@ -2545,9 +2545,9 @@ impl MapColor for SelectiveColor {
 				SelectiveColorChoice::Blacks => 1. - max(r, g, b) * 2.,
 			};
 
-			let offset_r = f32::clamp(ink_c * slope_r, -r, -r + 1.) * color_parameter_group_scale_factor;
-			let offset_g = f32::clamp(ink_m * slope_g, -g, -g + 1.) * color_parameter_group_scale_factor;
-			let offset_b = f32::clamp(ink_y * slope_b, -b, -b + 1.) * color_parameter_group_scale_factor;
+			let offset_r = (ink_c * slope_r).max(-r).min(-r + 1.) * color_parameter_group_scale_factor;
+			let offset_g = (ink_m * slope_g).max(-g).min(-g + 1.) * color_parameter_group_scale_factor;
+			let offset_b = (ink_y * slope_b).max(-b).min(-b + 1.) * color_parameter_group_scale_factor;
 
 			// An 8-bit PSD document sums the groups' 8-bit offsets, which this float node does not currently attempt to reproduce
 			sum += Vec3::new(offset_r, offset_g, offset_b);
@@ -2984,7 +2984,10 @@ fn color_lookup<T: Adjust>(
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 	#[data] lut_cache: LutCache,
 ) -> Result<Item<T>, Interrupt> {
-	let Ok(lut) = lut_cache.parse(lut_file.element()) else { return Ok(image) };
+	if lut_file.element().is_empty() {
+		return Ok(image);
+	}
+	let lut = lut_cache.parse(lut_file.element()).map_err(NodeError::from)?;
 	Ok(image.adjust(&ColorLookup { lut }, pipeline.element())?)
 }
 

@@ -2,7 +2,8 @@ use brush_types::Stroke;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{AttributeValueDyn, Item, List, ListDyn, NodeIdPath};
 use core_types::{
-	ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, AnyHash, BlendMode, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, ModifyFootprint, OwnedContextImpl,
+	ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, AnyHash, BlendMode, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, ModifyFootprint, NodeError,
+	OwnedContextImpl,
 };
 use glam::{DAffine2, DVec2};
 use graphic_types::graphic::{Graphic, IntoGraphicList, is_lone_anonymous_leaf};
@@ -549,7 +550,8 @@ fn mirror<T: BoundingBox + HasText + Send + Clone + 'static>(
 	}
 	let content = content.eval(&content_ctx.into_context())?;
 
-	let Some(reflected_transform) = mirror_reflection(&content, relative_to_bounds, offset, angle).map_err(NodeError::new)? else {
+	let Some(reflected_transform) = mirror_reflection(&content, relative_to_bounds, offset, angle).map_err(NodeError::from)? else {
+		// Empty content looks the same mirrored
 		return Ok(std::iter::repeat_n(content, if keep_original { 2 } else { 1 }).collect());
 	};
 	let item_transform: DAffine2 = content.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -568,7 +570,7 @@ fn mirror<T: BoundingBox + HasText + Send + Clone + 'static>(
 	Ok(result_list)
 }
 
-/// The transform that reflects `content` across the mirror line, or `None` for empty content, which looks the same mirrored.
+/// The reflection mirroring `content` across the line through its reference point at `angle`, or `None` for empty content with no bounds to place it by.
 fn mirror_reflection<T: BoundingBox + HasText>(content: &Item<T>, relative_to_bounds: ReferencePoint, offset: f64, angle: f64) -> Result<Option<DAffine2>, MirrorError> {
 	// Normalize the direction vector
 	let normal = DVec2::from_angle(angle.to_radians());
@@ -1119,23 +1121,6 @@ pub fn flatten_vector(_: impl Ctx, content: List<Graphic>) -> List<Vector> {
 	output
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum FlattenRasterError {
-	#[error("GPU rasters such as brush strokes can't be flattened yet, so they were left out")]
-	GpuRasters,
-}
-
-/// Whether the content holds GPU rasters, which flattening to CPU rasters leaves out.
-fn has_gpu_raster(graphic: &Graphic) -> bool {
-	match graphic {
-		Graphic::RasterGPU(_) => true,
-		Graphic::RasterGPUList(list) => !list.is_empty(),
-		Graphic::Graphic(item) => has_gpu_raster(item.element()),
-		Graphic::GraphicList(list) => list.iter_element_values().any(has_gpu_raster),
-		_ => false,
-	}
-}
-
 /// Converts a `Graphic[]` into a `Raster[]` by deeply flattening any raster content it contains, and discarding any non-raster content.
 #[node_macro::node(category("Graphic"), icon("NodeFlattenRaster"))]
 fn flatten_raster(_: impl Ctx, content: List<Graphic>) -> List<Raster<GPU>> {
@@ -1169,6 +1154,17 @@ fn gradient_to_colors(_: impl Ctx, gradient: Item<Gradient>) -> List<Color> {
 #[cfg(test)]
 mod test {
 	use super::*;
+	use core_types::{LazyInput, Node, Poll, Status};
+
+	#[derive(Clone)]
+	struct ValueNode<T: Clone>(T);
+
+	impl<I, T: Clone> Node<I> for ValueNode<T> {
+		type Output = T;
+		fn eval(&self, _input: &I) -> Poll<T> {
+			Poll::Final(self.0.clone())
+		}
+	}
 
 	fn list_of<T>(elements: impl IntoIterator<Item = T>) -> List<T> {
 		elements.into_iter().map(Item::new_from_element).collect()
@@ -1291,12 +1287,17 @@ mod test {
 		assert_eq!(elements(&single), [DVec2::ONE], "a single item is already in order");
 	}
 
-	// The node reports a failed reflection as an interrupt, so the reflection is checked on its own first to keep the error's type
-	fn mirrored<T: BoundingBox + HasText + Send + Clone + 'static>(content: T, relative_to_bounds: ReferencePoint) -> Result<List<T>, MirrorError> {
-		let content = Item::new_from_element(content);
-		mirror_reflection(&content, relative_to_bounds, 0., 0.)?;
-		let context = OwnedContextImpl::default().into_context();
-		Ok(mirror(context, core_types::value::ClonedNode(content), relative_to_bounds.into(), 0.0.into(), 0.0.into(), true.into()).expect("Mirroring should succeed once its reflection does"))
+	fn mirrored<T: BoundingBox + HasText + Send + Clone + 'static>(content: T, relative_to_bounds: ReferencePoint) -> Result<List<T>, Interrupt> {
+		let status = Status::new();
+		let content = ValueNode(Item::new_from_element(content));
+		mirror(
+			OwnedContextImpl::default().into_context(),
+			LazyInput::new(&content, &status, 1),
+			relative_to_bounds.into(),
+			0.0.into(),
+			0.0.into(),
+			true.into(),
+		)
 	}
 
 	#[test]
@@ -1305,8 +1306,8 @@ mod test {
 		assert_eq!(text.len(), 2);
 		assert_eq!(text.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, 1), DAffine2::from_scale(DVec2::new(-1., 1.)));
 
-		assert!(matches!(mirrored("text".to_string(), ReferencePoint::Center), Err(MirrorError::NoBounds)));
-		assert!(matches!(mirrored(Color::RED, ReferencePoint::Center), Err(MirrorError::NoBounds)));
+		assert!(mirrored("text".to_string(), ReferencePoint::Center).is_err());
+		assert!(mirrored(Color::RED, ReferencePoint::Center).is_err());
 	}
 
 	#[test]

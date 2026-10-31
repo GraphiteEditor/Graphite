@@ -64,15 +64,15 @@ fn basic_brush(
 		strokes: &strokes,
 		cache: &cache,
 	};
-	let Some((texture, transform)) = pipeline.run::<BasicBrushPipeline>(&args) else {
-		return if logical_bounds.is_some() {
+	let Some((texture, transform)) = pipeline.run::<BasicBrushPipeline>(&args)? else {
+		return Ok(if logical_bounds.is_some() {
 			List::new_from_item(Item::<Raster<GPU>>::default().with_attribute(ATTR_TRANSFORM, logical_transform))
 		} else {
 			List::new()
-		};
+		});
 	};
 	let raster = Raster::<GPU>::new_gpu(texture).with_coverage(logical_transform.inverse() * transform);
-	List::new_from_item(Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, logical_transform))
+	Ok(List::new_from_item(Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, logical_transform)))
 }
 
 #[node_macro::node(transient, inject_scope)]

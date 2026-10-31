@@ -218,6 +218,10 @@ impl WgpuExecutor {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("No GPU is available")]
+pub struct NoGpuError;
+
 fn choose_raster_format(adapter: &wgpu::Adapter) -> wgpu::TextureFormat {
 	if std::env::var("GRAPHITE_RASTER_FORMAT").is_ok_and(|format| format == "f16") {
 		return FALLBACK_RASTER_FORMAT;
