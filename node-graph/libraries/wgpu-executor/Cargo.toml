@@ -35,6 +35,7 @@ web-sys = { workspace = true }
 vello_gpu = { workspace = true }
 bytemuck = { workspace = true }
 half = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 graphene-resource = { workspace = true }

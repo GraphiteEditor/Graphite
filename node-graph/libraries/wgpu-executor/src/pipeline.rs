@@ -36,13 +36,12 @@ impl PipelineCache {
 		bound
 	}
 
-	pub fn run<P: Pipeline>(&self, args: &P::Args<'_>) -> P::Out {
-		let executor = self.executor.get().expect("PipelineCache not initialized");
-		let entry = self.pipeline.get().expect("PipelineCache not initialized");
-		let pipeline = (**entry)
-			.downcast_ref::<P>()
-			.unwrap_or_else(|| panic!("PipelineCache type mismatch: run::<{}>() but init used a different pipeline type", std::any::type_name::<P>(),));
-		pipeline.run(executor, args)
+	pub fn run<P: Pipeline>(&self, args: &P::Args<'_>) -> Result<P::Out, PipelineError> {
+		let (Some(executor), Some(entry)) = (self.executor.get(), self.pipeline.get()) else {
+			return Err(PipelineError::NotInitialized);
+		};
+		let pipeline = (**entry).downcast_ref::<P>().ok_or(PipelineError::TypeMismatch { expected: std::any::type_name::<P>() })?;
+		Ok(pipeline.run(executor, args))
 	}
 
 	/// The executor the cache was initialized with, or `None` when no GPU is available.

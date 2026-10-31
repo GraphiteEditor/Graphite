@@ -367,9 +367,9 @@ impl DocumentMetadata {
 
 	/// Get the bounding box of the specified layer in document space, expanded to include the actual rendered
 	/// stroke geometry when the layer is a vector with a stroke style, and how far its effects paint past it.
-	/// Falls back to the click-target-based bounds for non-vector layers (groups, raster, text, color, gradient).
+	/// Only the first item of a layer's vector data is recorded, so the others count through the click-target-based bounds, without their strokes.
 	pub fn bounding_box_document_with_stroke_and_effects(&self, layer: LayerNodeIdentifier) -> Option<[DVec2; 2]> {
-		let stroke_bounds = self.layer_vector_data.get(&layer).and_then(|item| {
+		let stroked = self.layer_vector_data.get(&layer).and_then(|item| {
 			let stroke = self
 				.layer_appearance_attributes
 				.get(&layer)
@@ -378,7 +378,7 @@ impl DocumentMetadata {
 			let paths = paths_from_item_attributes(item.as_ref()).unwrap_or_else(|| no_paths());
 			item.element().stroke_inclusive_bounding_box_with_transform(paths, self.transform_to_document(layer), stroke.as_ref())
 		});
-		let [min, max] = stroke_bounds.or_else(|| self.bounding_box_document(layer))?;
+		let [min, max] = [stroked, self.bounding_box_document(layer)].into_iter().flatten().reduce(Quad::combine_bounds)?;
 
 		let reach = self.layer_effects_reach.get(&layer).copied().unwrap_or_default();
 		Some([min - reach, max + reach])
@@ -753,7 +753,7 @@ mod tests {
 		let later_item = ClickTarget::new_with_path(line(100., 110.), 0.);
 		metadata.click_targets.insert(layer, vec![Arc::new(later_item)]);
 
-		let [min, max] = metadata.bounding_box_document_with_stroke(layer).unwrap();
+		let [min, max] = metadata.bounding_box_document_with_stroke_and_effects(layer).unwrap();
 		assert_eq!((min.x, max.x), (0., 110.));
 	}
 

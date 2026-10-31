@@ -8,6 +8,7 @@ use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::{Item, List};
 use core_types::transfer_curve::TransferCurve;
+use core_types::{Interrupt, NodeError};
 use glam::DVec2;
 use graphene_resource::Resource;
 use graphic_types::adjustment::{
@@ -18,6 +19,7 @@ pub use graphic_types::adjustment::{DesaturateMethod, RelativeAbsolute, Selectiv
 pub use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, NoiseType};
 use graphic_types::{Graphic, Vector};
 use num_enum::{FromPrimitive, IntoPrimitive};
+use raster_kernels::color_lookup_table::parse_cached;
 use raster_types::{CPU, GPU, Raster};
 use vector_types::Gradient;
 use wgpu_executor::WgpuPipelineCache;
@@ -1477,6 +1479,11 @@ fn color_lookup<T: ApplyEffect>(
 	lut_file: Item<Resource>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
+	if lut_file.element().is_empty() {
+		return Ok(image);
+	}
+	parse_cached(lut_file.element()).map_err(NodeError::from)?;
+
 	adjust(image, Adjustment::ColorLookup { lut_file: lut_file.into_element() }, pipeline)
 }
 
