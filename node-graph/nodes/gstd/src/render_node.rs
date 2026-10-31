@@ -133,7 +133,7 @@ fn render(
 				footprint: *footprint,
 				..render_params.clone()
 			};
-			let executor = executor.into_element().expect("GPU executor not available");
+			let executor = executor.eval(&Context::default())?.into_element();
 
 			let mut draw = |scene: &mut VelloSceneBuilder| content.render_to_vello(scene, Default::default(), &render_params);
 			let texture = match executor.render_vello(footprint.resolution, footprint.transform, &mut draw) {

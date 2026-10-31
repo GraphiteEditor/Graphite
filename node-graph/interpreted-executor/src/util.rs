@@ -58,7 +58,7 @@ pub fn wrap_network_with_render_node_in_scope(mut network: NodeNetwork, editor_a
 				},
 				DocumentNode {
 					call_argument: concrete!(Context),
-					inputs: vec![NodeInput::node(NodeId(1), 0), NodeInput::scope(graphene_std::platform_application_io::try_wgpu_executor::IDENTIFIER)],
+					inputs: vec![NodeInput::node(NodeId(1), 0), NodeInput::scope(graphene_std::platform_application_io::wgpu_executor::IDENTIFIER)],
 					implementation: DocumentNodeImplementation::ProtoNode(graphene_std::render_node::render::IDENTIFIER),
 					compile_metadata: Some(graphene_std::NodeCompileMetadata {
 						extract: ContextFeatures::FOOTPRINT | ContextFeatures::VARARGS,
@@ -69,7 +69,7 @@ pub fn wrap_network_with_render_node_in_scope(mut network: NodeNetwork, editor_a
 				},
 				DocumentNode {
 					call_argument: concrete!(Context),
-					inputs: vec![NodeInput::node(NodeId(2), 0), NodeInput::scope(graphene_std::platform_application_io::try_wgpu_executor::IDENTIFIER)],
+					inputs: vec![NodeInput::node(NodeId(2), 0), NodeInput::scope(graphene_std::platform_application_io::wgpu_executor::IDENTIFIER)],
 					implementation: DocumentNodeImplementation::ProtoNode(graphene_std::render_cache::render_output_cache::IDENTIFIER),
 					compile_metadata: Some(graphene_std::NodeCompileMetadata {
 						extract: ContextFeatures::FOOTPRINT | ContextFeatures::VARARGS,

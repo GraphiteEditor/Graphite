@@ -82,7 +82,7 @@ fn blur(
 }
 
 /// Applies a median filter to reduce noise while preserving edges.
-#[node_macro::node(category("Raster: Filter"), icon("NodeMedianFilter"))]
+#[node_macro::node(category("Raster: Filter"), icon("NodeMedianFilter"), memoize)]
 fn median_filter(
 	_: impl Ctx,
 	/// The image to be filtered.
