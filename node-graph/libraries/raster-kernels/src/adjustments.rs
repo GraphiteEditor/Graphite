@@ -1383,9 +1383,9 @@ impl MapColor for SelectiveColor {
 				SelectiveColorChoice::Blacks => 1. - max(r, g, b) * 2.,
 			};
 
-			let offset_r = f32::clamp(ink_c * slope_r, -r, -r + 1.) * color_parameter_group_scale_factor;
-			let offset_g = f32::clamp(ink_m * slope_g, -g, -g + 1.) * color_parameter_group_scale_factor;
-			let offset_b = f32::clamp(ink_y * slope_b, -b, -b + 1.) * color_parameter_group_scale_factor;
+			let offset_r = (ink_c * slope_r).max(-r).min(-r + 1.) * color_parameter_group_scale_factor;
+			let offset_g = (ink_m * slope_g).max(-g).min(-g + 1.) * color_parameter_group_scale_factor;
+			let offset_b = (ink_y * slope_b).max(-b).min(-b + 1.) * color_parameter_group_scale_factor;
 
 			// An 8-bit PSD document sums the groups' 8-bit offsets, which this float node does not currently attempt to reproduce
 			sum += Vec3::new(offset_r, offset_g, offset_b);

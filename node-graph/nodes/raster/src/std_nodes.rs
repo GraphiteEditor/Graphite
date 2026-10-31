@@ -10,8 +10,8 @@ use core_types::{Interrupt, NodeError};
 use glam::{DAffine2, DVec2, UVec2};
 use graphene_resource::Resource;
 use graphic_types::generator::{GeneratorPattern, NoiseSettings};
-use raster_types::Image;
 use raster_types::{CPU, GPU, Raster, Storage};
+use raster_types::{Image, ImageError};
 use wgpu_executor::WgpuPipelineCache;
 use wgpu_executor::raster_kernel::render_generator;
 
@@ -203,11 +203,14 @@ fn image(
 	/// The image file to display.
 	#[widget(ParsedWidgetOverride::Custom = "image_file")]
 	resource: Item<Resource>,
-) -> Item<Raster<CPU>> {
+) -> Result<Item<Raster<CPU>>, ImageError> {
 	let resource = resource.into_element();
-	let Some(image) = Image::from_encoded(resource.as_ref()) else { return Item::default() };
+	if resource.is_empty() {
+		return Ok(Item::default());
+	}
+	let image = Image::from_encoded(resource.as_ref())?;
 
-	Item::new_from_element(Raster::new_cpu(image))
+	Ok(Item::new_from_element(Raster::new_cpu(image)))
 }
 
 /// Generates customizable procedural noise patterns.
