@@ -307,16 +307,28 @@ impl PixelGrid<Color> {
 
 /// A TGA file has no signature to recognize it by, so a file of no recognized format is tried as one.
 fn decode(data: &[u8]) -> Result<::image::DynamicImage, ImageError> {
+	use ::image::ImageDecoder;
+
 	let format = ::image::guess_format(data).unwrap_or(::image::ImageFormat::Tga);
-	::image::load_from_memory_with_format(data, format).map_err(|error| {
+	let reader = || ::image::ImageReader::with_format(std::io::Cursor::new(data), format);
+	let error = |error| {
 		// The memory limit error carries no size, which the header gives
 		if let ::image::ImageError::Limits(_) = error
-			&& let Ok((width, height)) = ::image::ImageReader::with_format(std::io::Cursor::new(data), format).into_dimensions()
+			&& let Ok((width, height)) = reader().into_dimensions()
 		{
 			return ImageError::TooLarge { width, height };
 		}
 		ImageError::Undecodable(error)
-	})
+	};
+
+	let mut image = reader().decode().map_err(error)?;
+
+	// Cameras store a photo as their sensor faced, with an EXIF tag saying how to turn it upright
+	if let Ok(orientation) = reader().into_decoder().and_then(|mut decoder| decoder.orientation()) {
+		image.apply_orientation(orientation);
+	}
+
+	Ok(image)
 }
 
 use super::*;
@@ -463,6 +475,30 @@ mod test {
 		}
 
 		assert!(PixelGrid::from_encoded(b"not an image").is_err());
+	}
+
+	#[test]
+	fn a_photo_is_turned_upright_by_its_exif_orientation() {
+		use super::*;
+
+		// A 16 by 8 JPEG, red on the left and blue on the right, as a camera would store a portrait photo sideways
+		let pixels = ::image::RgbImage::from_fn(16, 8, |x, _| if x < 8 { ::image::Rgb([255, 0, 0]) } else { ::image::Rgb([0, 0, 255]) });
+		let mut jpeg = Vec::new();
+		pixels.write_to(&mut std::io::Cursor::new(&mut jpeg), ::image::ImageFormat::Jpeg).unwrap();
+
+		// An EXIF segment, placed after the start marker, with one entry: Orientation (0x0112) is 6, turn 90° clockwise to display
+		let tiff = [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0];
+		let length = (2 + 6 + tiff.len()) as u16;
+		let mut exif = vec![0xff, 0xe1];
+		exif.extend(length.to_be_bytes());
+		exif.extend(b"Exif\0\0");
+		exif.extend(tiff);
+		jpeg.splice(2..2, exif);
+
+		assert_eq!(PixelGrid::encoded_size(&jpeg), Some((8, 16)), "the sideways photo should be upright, tall rather than wide");
+		let image = PixelGrid::from_encoded(&jpeg).unwrap();
+		let [top, bottom] = [image.data[2 * 8 + 4], image.data[13 * 8 + 4]];
+		assert!(top.r() > top.b() && bottom.b() > bottom.r(), "turning clockwise should put what was on the left on top");
 	}
 
 	#[test]
