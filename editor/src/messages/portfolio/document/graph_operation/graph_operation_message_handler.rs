@@ -13,9 +13,13 @@ use glam::{DAffine2, DVec2, IVec2};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeInput};
 use graph_craft::list;
+use graphene_std::choice_type::choice_from_name;
+use graphene_std::raster::BlendMode;
 use graphene_std::renderer::convert_usvg_path::convert_usvg_path;
 use graphene_std::text::{Font, TypesettingConfig};
-use graphene_std::vector::style::{Gradient, GradientForm, GradientSettings, GradientSpace, GradientSpread, GradientStop, Stroke, StrokeAlign, StrokeCap, StrokeJoin};
+use graphene_std::vector::style::{
+	Gradient, GradientForm, GradientHueDirection, GradientInterpolation, GradientSettings, GradientSpace, GradientSpread, GradientStop, Stroke, StrokeAlign, StrokeCap, StrokeJoin,
+};
 use graphene_std::{Artboard, Color};
 use std::sync::Arc;
 
@@ -558,7 +562,7 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 				placement_transform.translation = placement_transform.translation.round();
 
 				let gradient_info = SvgGradientInfo {
-					graphite_stops: extract_graphite_gradient_stops(&svg),
+					graphite_gradients: extract_graphite_gradient_stops(&svg),
 					spaces: extract_gradient_spaces(&svg),
 				};
 
@@ -622,8 +626,8 @@ const GRAPHITE_NAMESPACE: &str = "https://graphite.art";
 
 /// Gradient information pre-parsed from the raw SVG XML, carrying what usvg's simplified tree drops.
 struct SvgGradientInfo {
-	/// Real stops, keyed by gradient element `id`, for gradients Graphite exported with midpoint curve data.
-	graphite_stops: HashMap<String, Gradient>,
+	/// Real stops and recorded settings, keyed by gradient element `id`, for gradients Graphite exported with midpoint curve data.
+	graphite_gradients: HashMap<String, GraphiteGradient>,
 	/// Gradient spaces, keyed by gradient element `id`, resolved from the `color-interpolation` property.
 	spaces: HashMap<String, GradientSpace>,
 }
@@ -745,11 +749,23 @@ impl simplecss::Element for CssElement<'_, '_> {
 	}
 }
 
+/// A gradient Graphite exported, recovered from its real stops and the settings it recorded in `graphite:` attributes.
+struct GraphiteGradient {
+	gradient: Gradient,
+	/// Absent in files exported before the settings were recorded.
+	space: Option<GradientSpace>,
+	interpolation: GradientInterpolation,
+	hue_direction: GradientHueDirection,
+	cyclic: bool,
+	/// Only `Clear` is recorded, as `spreadMethod` carries the other spreads.
+	clear_spread: bool,
+}
+
 /// Pre-parses the raw SVG XML to extract gradient stops that have `graphite:midpoint` attributes.
 /// Graphite exports gradients with midpoint curve data by writing interpolated approximation stops
 /// alongside the real stops. Real stops are tagged with `graphite:midpoint` attributes.
-/// Returns a map from gradient element `id` to `Gradient` containing only the real stops.
-fn extract_graphite_gradient_stops(svg: &str) -> HashMap<String, Gradient> {
+/// Returns a map from gradient element `id` to the gradient of only the real stops, with its recorded settings.
+fn extract_graphite_gradient_stops(svg: &str) -> HashMap<String, GraphiteGradient> {
 	let mut result = HashMap::new();
 
 	// Quick check: if the SVG doesn't reference `graphite:midpoint` at all, skip parsing
@@ -795,7 +811,16 @@ fn extract_graphite_gradient_stops(svg: &str) -> HashMap<String, Gradient> {
 		}
 
 		if has_any_midpoint && !real_stops.is_empty() {
-			result.insert(gradient_id, Gradient::new(real_stops));
+			let setting = |name: &str| node.attribute((GRAPHITE_NAMESPACE, name));
+			let graphite_gradient = GraphiteGradient {
+				gradient: Gradient::new(real_stops),
+				space: setting("space").and_then(choice_from_name),
+				interpolation: setting("interpolation").and_then(choice_from_name).unwrap_or_default(),
+				hue_direction: setting("hue-direction").and_then(choice_from_name).unwrap_or_default(),
+				cyclic: setting("cyclic") == Some("true"),
+				clear_spread: setting("spread") == Some("Clear"),
+			};
+			result.insert(gradient_id, graphite_gradient);
 		}
 	}
 
@@ -846,6 +871,7 @@ fn import_usvg_node(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 
 			modify_inputs.import = false;
 			modify_inputs.layer_node = Some(layer);
+			apply_usvg_group_compositing(modify_inputs, group);
 
 			// Rebuild the layer tree once now that all wiring is complete
 			modify_inputs.network_interface.load_structure();
@@ -900,6 +926,7 @@ fn import_usvg_node_inner(
 				}
 			}
 			modify_inputs.layer_node = Some(layer);
+			apply_usvg_group_compositing(modify_inputs, group);
 
 			let n = child_extents.len();
 			let total_extent = if n == 0 {
@@ -956,6 +983,38 @@ fn import_usvg_image(modify_inputs: &mut ModifyInputsContext, image: &usvg::Imag
 	}
 }
 
+/// Gives a group's layer the group's opacity and blend mode, which usvg moves from each element onto a group wrapping it.
+fn apply_usvg_group_compositing(modify_inputs: &mut ModifyInputsContext, group: &usvg::Group) {
+	let opacity = group.opacity().get() as f64;
+	if opacity < 1. {
+		modify_inputs.opacity_set(opacity);
+	}
+
+	let blend_mode = match group.blend_mode() {
+		usvg::BlendMode::Normal => BlendMode::Normal,
+		usvg::BlendMode::Multiply => BlendMode::Multiply,
+		usvg::BlendMode::Screen => BlendMode::Screen,
+		usvg::BlendMode::Overlay => BlendMode::Overlay,
+		usvg::BlendMode::Darken => BlendMode::Darken,
+		usvg::BlendMode::Lighten => BlendMode::Lighten,
+		usvg::BlendMode::ColorDodge => BlendMode::ColorDodge,
+		usvg::BlendMode::ColorBurn => BlendMode::ColorBurn,
+		usvg::BlendMode::HardLight => BlendMode::HardLight,
+		usvg::BlendMode::SoftLight => BlendMode::SoftLight,
+		usvg::BlendMode::Difference => BlendMode::Difference,
+		usvg::BlendMode::Exclusion => BlendMode::Exclusion,
+		usvg::BlendMode::Hue => BlendMode::Hue,
+		usvg::BlendMode::Saturation => BlendMode::Saturation,
+		usvg::BlendMode::Color => BlendMode::Color,
+		usvg::BlendMode::Luminosity => BlendMode::Luminosity,
+		// Adds the colors, like Linear Dodge, though it adds their coverage too
+		usvg::BlendMode::PlusLighter => BlendMode::LinearDodge,
+	};
+	if blend_mode != BlendMode::Normal {
+		modify_inputs.blend_mode_set(blend_mode);
+	}
+}
+
 fn insert_brush_strokes_chain(network_interface: &mut NodeNetworkInterface, layer: LayerNodeIdentifier, strokes_node_id: NodeId, color: Color, diameter: f64, hardness: f64, flow: f64) {
 	let Some(strokes_node_type) = resolve_proto_node_type(graphene_std::brush::brush_strokes::IDENTIFIER) else {
 		log::error!("Brush strokes node does not exist");
@@ -980,7 +1039,8 @@ fn import_usvg_path(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 	let node_transform = usvg_transform(node.abs_transform());
 	let has_transform = node_transform != DAffine2::IDENTITY;
 
-	modify_inputs.insert_vector(bezpath, layer, has_transform, path.fill().is_some(), path.stroke().is_some());
+	let stroke_below_fill = path.paint_order() == usvg::PaintOrder::StrokeAndFill;
+	modify_inputs.insert_vector(bezpath, layer, has_transform, path.fill().is_some(), path.stroke().is_some(), stroke_below_fill);
 
 	if has_transform && let Some(transform_node_id) = modify_inputs.existing_proto_node_id(graphene_std::transform_nodes::transform::IDENTIFIER, false) {
 		transform_utils::update_transform(modify_inputs.network_interface, &transform_node_id, node_transform);
@@ -990,7 +1050,7 @@ fn import_usvg_path(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 		apply_usvg_fill(fill, modify_inputs, gradient_info);
 	}
 	if let Some(stroke) = path.stroke() {
-		apply_usvg_stroke(stroke, modify_inputs, node_transform);
+		apply_usvg_stroke(stroke, modify_inputs, node_transform, gradient_info);
 	}
 }
 
@@ -1078,30 +1138,42 @@ fn set_import_child_positions(network_interface: &mut NodeNetworkInterface, grou
 	}
 }
 
-fn apply_usvg_stroke(stroke: &usvg::Stroke, modify_inputs: &mut ModifyInputsContext, transform: DAffine2) {
-	if let usvg::Paint::Color(color) = &stroke.paint() {
-		modify_inputs.stroke_set(
-			Some(usvg_color(*color, stroke.opacity().get())),
-			Stroke {
-				weight: stroke.width().get() as f64,
-				dash_lengths: stroke.dasharray().as_ref().map(|lengths| lengths.iter().map(|&length| length as f64).collect()).unwrap_or_default(),
-				dash_offset: stroke.dashoffset() as f64,
-				cap: match stroke.linecap() {
-					usvg::LineCap::Butt => StrokeCap::Butt,
-					usvg::LineCap::Round => StrokeCap::Round,
-					usvg::LineCap::Square => StrokeCap::Square,
-				},
-				join: match stroke.linejoin() {
-					usvg::LineJoin::Miter => StrokeJoin::Miter,
-					usvg::LineJoin::MiterClip => StrokeJoin::Miter,
-					usvg::LineJoin::Round => StrokeJoin::Round,
-					usvg::LineJoin::Bevel => StrokeJoin::Bevel,
-				},
-				join_miter_limit: stroke.miterlimit().get() as f64,
-				align: StrokeAlign::Center,
-				transform,
+fn apply_usvg_stroke(stroke: &usvg::Stroke, modify_inputs: &mut ModifyInputsContext, transform: DAffine2, gradient_info: &SvgGradientInfo) {
+	let color = match stroke.paint() {
+		usvg::Paint::Color(color) => Some(usvg_color(*color, stroke.opacity().get())),
+		// A gradient replaces this placeholder below, once the Stroke node has its other settings
+		usvg::Paint::LinearGradient(_) | usvg::Paint::RadialGradient(_) => None,
+		usvg::Paint::Pattern(_) => {
+			warn!("SVG patterns are not currently supported");
+			None
+		}
+	};
+
+	modify_inputs.stroke_set(
+		color,
+		Stroke {
+			weight: stroke.width().get() as f64,
+			dash_lengths: stroke.dasharray().as_ref().map(|lengths| lengths.iter().map(|&length| length as f64).collect()).unwrap_or_default(),
+			dash_offset: stroke.dashoffset() as f64,
+			cap: match stroke.linecap() {
+				usvg::LineCap::Butt => StrokeCap::Butt,
+				usvg::LineCap::Round => StrokeCap::Round,
+				usvg::LineCap::Square => StrokeCap::Square,
 			},
-		)
+			join: match stroke.linejoin() {
+				usvg::LineJoin::Miter => StrokeJoin::Miter,
+				usvg::LineJoin::MiterClip => StrokeJoin::Miter,
+				usvg::LineJoin::Round => StrokeJoin::Round,
+				usvg::LineJoin::Bevel => StrokeJoin::Bevel,
+			},
+			join_miter_limit: stroke.miterlimit().get() as f64,
+			align: StrokeAlign::Center,
+			transform,
+		},
+	);
+
+	if let Some(gradient) = usvg_gradient(stroke.paint(), stroke.opacity().get(), gradient_info) {
+		modify_inputs.stroke_gradient_set(gradient.gradient, gradient.form, gradient.settings, gradient.transform);
 	}
 }
 
@@ -1113,67 +1185,87 @@ fn convert_gradient_spread(spread_method: usvg::SpreadMethod) -> GradientSpread 
 	}
 }
 
-fn apply_usvg_fill(fill: &usvg::Fill, modify_inputs: &mut ModifyInputsContext, gradient_info: &SvgGradientInfo) {
-	match &fill.paint() {
-		usvg::Paint::Color(color) => modify_inputs.fill_color_set(Some(usvg_color(*color, fill.opacity().get()))),
+/// An SVG gradient paint as Graphite paints it, with the transform placing its unit span in the shape's space.
+struct ImportedGradient {
+	gradient: Gradient,
+	form: GradientForm,
+	settings: GradientSettings,
+	transform: DAffine2,
+}
+
+/// Converts a gradient paint, keeping all of its transform so a stretched or sheared gradient comes in as drawn.
+/// Each stop's opacity is multiplied by the fill's or stroke's `opacity`.
+fn usvg_gradient(paint: &usvg::Paint, opacity: f32, gradient_info: &SvgGradientInfo) -> Option<ImportedGradient> {
+	// The unit span from (0, 0) to (1, 0) maps to the gradient's line, or to its circle's radius, before its own transform
+	let (base, form, unit_span): (&usvg::BaseGradient, _, _) = match paint {
 		usvg::Paint::LinearGradient(linear) => {
-			let gradient_transform = usvg_transform(linear.transform());
-			let (start, end) = (DVec2::new(linear.x1() as f64, linear.y1() as f64), DVec2::new(linear.x2() as f64, linear.y2() as f64));
-			let (start, end) = (gradient_transform.transform_point2(start), gradient_transform.transform_point2(end));
-			let direction = end - start;
-			let transform = DAffine2::from_cols(direction, direction.perp(), start);
-
-			let gradient_form = GradientForm::Linear;
-
-			let gradient = match gradient_info.graphite_stops.get(linear.id()) {
-				Some(graphite_stops) => graphite_stops.clone(),
-				None => {
-					let stops = linear.stops().iter().map(|stop| GradientStop {
-						position: stop.offset().get() as f64,
-						midpoint: 0.5,
-						color: usvg_color(stop.color(), stop.opacity().get()),
-					});
-					Gradient::new(stops)
-				}
-			};
-			// SVG interpolates between stops in gamma sRGB unless `color-interpolation` opts into linearRGB, carried explicitly rather than as the linear default
-			let settings = GradientSettings {
-				spread: convert_gradient_spread(linear.spread_method()),
-				space: gradient_info.spaces.get(linear.id()).copied().unwrap_or(GradientSpace::RgbGamma),
-				..Default::default()
-			};
-			modify_inputs.fill_gradient_set(gradient, Some(gradient_form), settings, Some(transform));
+			let start = DVec2::new(linear.x1() as f64, linear.y1() as f64);
+			let direction = DVec2::new(linear.x2() as f64, linear.y2() as f64) - start;
+			(linear, GradientForm::Linear, DAffine2::from_cols(direction, direction.perp(), start))
 		}
 		usvg::Paint::RadialGradient(radial) => {
-			let gradient_transform = usvg_transform(radial.transform());
 			let center = DVec2::new(radial.cx() as f64, radial.cy() as f64);
-			let edge = center + DVec2::X * radial.r().get() as f64;
-			let (start, end) = (gradient_transform.transform_point2(center), gradient_transform.transform_point2(edge));
-			let direction = end - start;
-			let transform = DAffine2::from_cols(direction, direction.perp(), start);
-
-			let gradient_form = GradientForm::Radial;
-
-			let gradient = match gradient_info.graphite_stops.get(radial.id()) {
-				Some(graphite_stops) => graphite_stops.clone(),
-				None => {
-					let stops = radial.stops().iter().map(|stop| GradientStop {
-						position: stop.offset().get() as f64,
-						midpoint: 0.5,
-						color: usvg_color(stop.color(), stop.opacity().get()),
-					});
-					Gradient::new(stops)
-				}
-			};
-			let settings = GradientSettings {
-				spread: convert_gradient_spread(radial.spread_method()),
-				space: gradient_info.spaces.get(radial.id()).copied().unwrap_or(GradientSpace::RgbGamma),
-				..Default::default()
-			};
-			modify_inputs.fill_gradient_set(gradient, Some(gradient_form), settings, Some(transform));
+			(radial, GradientForm::Radial, DAffine2::from_scale_angle_translation(DVec2::splat(radial.r().get() as f64), 0., center))
 		}
-		usvg::Paint::Pattern(_) => warn!("SVG patterns are not currently supported"),
+		usvg::Paint::Color(_) | usvg::Paint::Pattern(_) => return None,
 	};
+
+	let spread = convert_gradient_spread(base.spread_method());
+	// SVG interpolates between stops in gamma sRGB unless `color-interpolation` opts into linearRGB, carried explicitly rather than as the linear default
+	let svg_space = gradient_info.spaces.get(base.id()).copied().unwrap_or(GradientSpace::RgbGamma);
+
+	let (mut gradient, settings) = match gradient_info.graphite_gradients.get(base.id()) {
+		Some(graphite) => (
+			graphite.gradient.clone(),
+			GradientSettings {
+				spread: if graphite.clear_spread { GradientSpread::Clear } else { spread },
+				cyclic: graphite.cyclic,
+				space: graphite.space.unwrap_or(svg_space),
+				hue_direction: graphite.hue_direction,
+				interpolation: graphite.interpolation,
+			},
+		),
+		None => {
+			let stops = base.stops().iter().map(|stop| GradientStop {
+				position: stop.offset().get() as f64,
+				midpoint: 0.5,
+				color: usvg_color(stop.color(), stop.opacity().get()),
+			});
+			(
+				Gradient::new(stops),
+				GradientSettings {
+					spread,
+					space: svg_space,
+					..Default::default()
+				},
+			)
+		}
+	};
+
+	for index in 0..gradient.len() {
+		if let Some(color) = gradient.color(index) {
+			gradient.set_color(index, color.with_alpha(color.a() * opacity));
+		}
+	}
+
+	Some(ImportedGradient {
+		gradient,
+		form,
+		settings,
+		transform: usvg_transform(base.transform()) * unit_span,
+	})
+}
+
+fn apply_usvg_fill(fill: &usvg::Fill, modify_inputs: &mut ModifyInputsContext, gradient_info: &SvgGradientInfo) {
+	match fill.paint() {
+		usvg::Paint::Color(color) => modify_inputs.fill_color_set(Some(usvg_color(*color, fill.opacity().get()))),
+		usvg::Paint::Pattern(_) => warn!("SVG patterns are not currently supported"),
+		paint => {
+			if let Some(gradient) = usvg_gradient(paint, fill.opacity().get(), gradient_info) {
+				modify_inputs.fill_gradient_set(gradient.gradient, Some(gradient.form), gradient.settings, Some(gradient.transform));
+			}
+		}
+	}
 }
 
 #[cfg(test)]
@@ -1440,6 +1532,146 @@ mod tests {
 		);
 	}
 
+	/// Imports an SVG into a new document and returns the editor with the imported layers that have no children.
+	async fn import_svg(svg: &str) -> (crate::test_utils::EditorTestUtils, Vec<LayerNodeIdentifier>) {
+		use crate::test_utils::test_prelude::*;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor
+			.handle_message(GraphOperationMessage::NewSvg {
+				id: NodeId::new(),
+				svg: svg.to_string(),
+				name: None,
+				transform: DAffine2::IDENTITY,
+				parent: LayerNodeIdentifier::ROOT_PARENT,
+				insert_index: 0,
+				center: false,
+			})
+			.await;
+
+		let metadata = editor.active_document().metadata();
+		let leaves = metadata.all_layers().filter(|layer| layer.children(metadata).next().is_none()).collect();
+		(editor, leaves)
+	}
+
+	#[tokio::test]
+	async fn svg_opacity_and_blend_modes_import_onto_layers() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::{get_blend_mode, get_opacity};
+
+		let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" opacity="0.5"/><rect width="10" height="10" style="mix-blend-mode: multiply"/></svg>"#;
+		let (editor, _) = import_svg(svg).await;
+		let network_interface = &editor.active_document().network_interface;
+		let layers = editor.active_document().metadata().all_layers().collect::<Vec<_>>();
+
+		assert!(layers.iter().any(|&layer| get_opacity(layer, network_interface) == Some(50.)), "a layer should be at 50% opacity");
+		assert!(
+			layers.iter().any(|&layer| get_blend_mode(layer, network_interface) == Some(BlendMode::Multiply)),
+			"a layer should be in Multiply"
+		);
+	}
+
+	#[tokio::test]
+	async fn svg_stroke_painted_first_imports_below_its_fill() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_stroke_paint_order;
+		use graphene_std::vector::style::PaintOrder;
+
+		let svg =
+			r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="red" stroke="blue" paint-order="stroke"/><rect width="10" height="10" fill="red" stroke="blue"/></svg>"#;
+		let (editor, leaves) = import_svg(svg).await;
+		let network_interface = &editor.active_document().network_interface;
+
+		let orders = leaves.iter().map(|&layer| get_stroke_paint_order(layer, network_interface)).collect::<Vec<_>>();
+		assert!(orders.contains(&PaintOrder::StrokeBelow), "the stroke painted first should be below its fill");
+		assert!(orders.contains(&PaintOrder::StrokeAbove), "an ordinary stroke should stay above its fill");
+	}
+
+	#[tokio::test]
+	async fn svg_gradients_import_with_their_whole_transform() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_fill_id;
+		use graphene_std::vector::fill;
+
+		// The radial gradient fills a 200 by 100 box, which stretches its circle into an ellipse
+		let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><radialGradient id="glow"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="blue"/></radialGradient><rect width="200" height="100" fill="url(#glow)"/></svg>"#;
+		let (editor, leaves) = import_svg(svg).await;
+		let network_interface = &editor.active_document().network_interface;
+
+		let fill_node_id = get_fill_id(leaves[0], network_interface).expect("the rectangle should have a Fill node");
+		let fill_node = network_interface.document_network().nodes.get(&fill_node_id).unwrap();
+		let Some(TaggedValue::DAffine2(transform)) = fill_node.input(fill::TransformInput).and_then(|input| input.as_value()) else {
+			panic!("the gradient should be placed by a transform value");
+		};
+		assert!(transform.matrix2.x_axis.abs_diff_eq(DVec2::new(100., 0.), 1e-6), "the ellipse should reach 100 across");
+		assert!(transform.matrix2.y_axis.abs_diff_eq(DVec2::new(0., 50.), 1e-6), "the ellipse should reach 50 down");
+		assert!(transform.translation.abs_diff_eq(DVec2::new(100., 50.), 1e-6), "the ellipse should be centered in the box");
+	}
+
+	#[tokio::test]
+	async fn svg_gradient_strokes_import_as_gradient_paint() {
+		use crate::messages::portfolio::document::utility_types::network_interface::FlowType;
+		use crate::messages::tool::common_functionality::graph_modification_utils::{get_stroke_id, get_stroke_width};
+		use graphene_std::vector::stroke;
+
+		let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="fade"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><rect width="200" height="100" fill="none" stroke="url(#fade)" stroke-width="16"/></svg>"#;
+		let (editor, leaves) = import_svg(svg).await;
+		let network_interface = &editor.active_document().network_interface;
+
+		assert_eq!(get_stroke_width(leaves[0], network_interface), Some(16.), "the stroke should keep its width");
+		let stroke_node_id = get_stroke_id(leaves[0], network_interface).expect("the rectangle should have a Stroke node");
+		let paint = network_interface.document_network().nodes.get(&stroke_node_id).unwrap().input(stroke::PaintInput).unwrap();
+		let paint_source = paint.as_node().expect("the stroke's paint should be wired from the gradient");
+
+		// The paint's source chain runs back from the 'Transform' node placing the gradient to the 'Gradient' node holding it
+		let gradient_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient::IDENTIFIER);
+		let feeds_gradient = network_interface
+			.upstream_flow_back_from_nodes(vec![paint_source], &[], FlowType::HorizontalFlow)
+			.any(|node_id| network_interface.reference(&node_id, &[]).as_ref() == Some(&gradient_reference));
+		assert!(feeds_gradient, "a 'Gradient' node should feed the stroke");
+	}
+
+	#[tokio::test]
+	async fn svg_fill_opacity_reaches_the_stops_of_any_gradient() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_gradient_stops;
+
+		// The same gradient twice, once tagged as exported by Graphite, each filling a shape at half opacity
+		let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:graphite="https://graphite.art">
+			<linearGradient id="graphite" graphite:space="OkLab"><stop stop-color="#ff0000" graphite:midpoint="0.5"/><stop offset="1" stop-color="#0000ff" graphite:midpoint="0.5"/></linearGradient>
+			<linearGradient id="plain"><stop stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient>
+			<rect width="10" height="10" fill="url(#graphite)" fill-opacity="0.5"/>
+			<rect width="10" height="10" fill="url(#plain)" fill-opacity="0.5"/>
+		</svg>"##;
+		let (editor, leaves) = import_svg(svg).await;
+		let network_interface = &editor.active_document().network_interface;
+
+		assert_eq!(leaves.len(), 2);
+		for layer in leaves {
+			let gradient = get_gradient_stops(layer, network_interface).expect("the shape should be filled with a gradient");
+			let alphas = (0..gradient.len()).filter_map(|index| gradient.color(index)).map(|color| color.a()).collect::<Vec<_>>();
+			assert_eq!(alphas, vec![0.5, 0.5], "each stop should be at the fill's opacity");
+		}
+	}
+
+	#[test]
+	fn graphite_gradient_settings_are_read_back() {
+		let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:graphite="https://graphite.art">
+			<linearGradient id="recorded" graphite:space="OkLab" graphite:interpolation="Smooth" graphite:spread="Clear">
+				<stop stop-color="#000000" graphite:midpoint="0.5" />
+				<stop offset="1" stop-color="#ffffff" graphite:midpoint="0.5" />
+			</linearGradient>
+			<linearGradient id="unrecorded">
+				<stop stop-color="#000000" graphite:midpoint="0.5" />
+			</linearGradient>
+		</svg>"##;
+
+		let gradients = extract_graphite_gradient_stops(svg);
+		let recorded = gradients.get("recorded").unwrap();
+		assert_eq!(recorded.space, Some(GradientSpace::OkLab));
+		assert_eq!(recorded.interpolation, GradientInterpolation::Smooth);
+		assert_eq!(recorded.hue_direction, GradientHueDirection::default());
+		assert!(recorded.clear_spread && !recorded.cyclic);
+		assert_eq!(gradients.get("unrecorded").unwrap().space, None, "an older export recorded no space");
+	}
+
 	#[test]
 	fn graphite_stop_extraction_keeps_real_stops_and_linearizes_their_colors() {
 		let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:graphite="https://graphite.art">
@@ -1453,8 +1685,8 @@ mod tests {
 			</defs>
 		</svg>"##;
 
-		let stops = extract_graphite_gradient_stops(svg);
-		let gradient = stops.get("ramp").expect("the tagged gradient should be recovered");
+		let gradients = extract_graphite_gradient_stops(svg);
+		let gradient = &gradients.get("ramp").expect("the tagged gradient should be recovered").gradient;
 
 		// The untagged stop is baked approximation residue, not authored data
 		assert_eq!(gradient.len(), 3, "only stops tagged with a midpoint should survive");

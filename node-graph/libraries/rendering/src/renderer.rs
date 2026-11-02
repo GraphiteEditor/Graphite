@@ -1,6 +1,6 @@
 use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GradientPaint, GroupBounds, Paint, PixelSurface, RenderBackend, StrokedPath};
 use crate::deferred_image::{self, DeferredContent, DeferredImage, EffectMap};
-use crate::render_ext::{PaintTarget, RenderExt};
+use crate::render_ext::{PaintTarget, RenderExt, graphite_gradient_settings_attributes};
 use crate::svg_backdrop::{self, OpenGroup, OpenGroups};
 use crate::svg_blend_if;
 use crate::svg_layer_blend::{self, SvgLayerBlend};
@@ -6918,7 +6918,8 @@ fn render_gradient_shape_svg(item: ItemRef<'_, Gradient>, gradient: &Gradient, s
 	// The unit gradient line is the +X unit vector in local space, before the item's transform is applied
 	let area = format!(r#"polyline points="{ENDLESS_EXTENT},{ENDLESS_EXTENT} -{ENDLESS_EXTENT},{ENDLESS_EXTENT} -{ENDLESS_EXTENT},-{ENDLESS_EXTENT} {ENDLESS_EXTENT},-{ENDLESS_EXTENT}""#);
 	let defs = &mut render.svg_defs;
-	let layers = write_svg_gradient_paint(defs, shape, &samples, &stop_string, &gradient_spread_attribute, gradient_transform, &area);
+	let gradient_attributes = format!("{gradient_spread_attribute}{}", graphite_gradient_settings_attributes(&samples, settings));
+	let layers = write_svg_gradient_paint(defs, shape, &samples, &stop_string, &gradient_attributes, gradient_transform, &area);
 
 	let emit = |render: &mut SvgRender, fill: u64, mask: Option<u64>, opacity: f32, blend_mode: BlendMode| {
 		render.leaf_tag("polyline", |attributes| {
@@ -8751,6 +8752,14 @@ mod tests {
 				assert_eq!(by_curvatures, expected_defs, "{form:?} curvatures, {model:?} model");
 			}
 		}
+	}
+
+	#[test]
+	fn endless_gradients_record_their_settings_in_svg_with_their_tagged_stops() {
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::OkLab);
+		let markup = gradient_svg(gradient);
+		assert!(markup.contains("graphite:midpoint="), "{markup}");
+		assert!(markup.contains(r#"graphite:space="OkLab""#), "{markup}");
 	}
 
 	#[test]
