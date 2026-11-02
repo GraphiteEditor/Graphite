@@ -6,6 +6,7 @@ use crate::messages::portfolio::document::node_graph::document_node_definitions:
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface, OutputConnector};
 use crate::messages::portfolio::document::utility_types::nodes::CollapsedLayers;
+use crate::messages::portfolio::fonts::FALLBACK_FONT_RESOURCE;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils::{get_clip_mode, new_background_layer};
 use glam::{DAffine2, DVec2, IVec2};
@@ -16,6 +17,7 @@ use graphene_std::renderer::convert_usvg_path::convert_usvg_path;
 use graphene_std::text::{Font, TypesettingConfig};
 use graphene_std::vector::style::{Gradient, GradientForm, GradientSettings, GradientSpace, GradientSpread, GradientStop, Stroke, StrokeAlign, StrokeCap, StrokeJoin};
 use graphene_std::{Artboard, Color};
+use std::sync::Arc;
 
 #[derive(ExtractField)]
 pub struct GraphOperationMessageContext<'a> {
@@ -525,7 +527,7 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 				insert_index,
 				center,
 			} => {
-				let tree = match usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default()) {
+				let tree = match parse_imported_svg(&svg) {
 					Ok(t) => t,
 					Err(e) => {
 						responses.add(DialogMessage::DisplayDialogError {
@@ -585,6 +587,26 @@ struct ArtboardInfo {
 	input_node: NodeInput,
 	output_nodes: Vec<InputConnector>,
 	merge_node: NodeId,
+}
+
+/// Parses an SVG to import, where the bundled fallback font stands in for every font family.
+/// usvg drops any `<text>` it has no font to lay out with, and it has none by default.
+pub fn parse_imported_svg(svg: &str) -> Result<usvg::Tree, usvg::Error> {
+	let fonts = usvg::FontdbResolver::new(|| {
+		let mut font_database = usvg::fontdb::Database::new();
+		font_database.load_font_data(FALLBACK_FONT_RESOURCE.to_vec());
+
+		// usvg falls back to the serif family when none of a text's families match
+		let fallback_family = font_database.faces().next().and_then(|face| face.families.first().cloned());
+		if let Some((family, _)) = fallback_family {
+			font_database.set_serif_family(family);
+		}
+
+		font_database
+	});
+
+	let resolvers = usvg::Resolvers { font: &fonts, ..Default::default() };
+	usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers)
 }
 
 fn usvg_color(c: usvg::Color, a: f32) -> Color {
@@ -817,8 +839,9 @@ fn import_usvg_node(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 			modify_inputs.import = true;
 
 			for child in group.children() {
-				let extent = import_usvg_node_inner(modify_inputs, child, NodeId::new(), layer, 0, gradient_info, &mut group_extents_map);
-				child_extents_svg_order.push(extent);
+				if let Some(extent) = import_usvg_node_inner(modify_inputs, child, NodeId::new(), layer, 0, gradient_info, &mut group_extents_map) {
+					child_extents_svg_order.push(extent);
+				}
 			}
 
 			modify_inputs.import = false;
@@ -836,19 +859,17 @@ fn import_usvg_node(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 		usvg::Node::Path(path) => {
 			import_usvg_path(modify_inputs, node, path, layer, gradient_info);
 		}
-		usvg::Node::Image(_image) => {
-			warn!("Skip image");
+		usvg::Node::Image(image) => {
+			import_usvg_image(modify_inputs, image, layer);
 		}
 		usvg::Node::Text(text) => {
-			let font = Font::new(graphene_std::consts::DEFAULT_FONT_FAMILY.to_string(), graphene_std::consts::DEFAULT_FONT_STYLE.to_string());
-			modify_inputs.insert_text(text.chunks().iter().map(|chunk| chunk.text()).collect(), font, TypesettingConfig::default(), layer);
-			modify_inputs.fill_color_set(Some(Color::BLACK));
+			import_usvg_text(modify_inputs, node, text, layer, gradient_info);
 		}
 	}
 }
 
 /// Recursively import a usvg node as a descendant of the root import layer.
-/// Uses lightweight wiring (no push/collision) and returns the subtree extent for position calculation.
+/// Uses lightweight wiring (no push/collision) and returns the subtree extent for position calculation, or `None` when the node makes no layer.
 ///
 /// The subtree extent represents the additional vertical grid units that this node's descendants
 /// occupy below the node's position. This is used to calculate correct y_offsets between siblings.
@@ -860,7 +881,12 @@ fn import_usvg_node_inner(
 	insert_index: usize,
 	gradient_info: &SvgGradientInfo,
 	group_extents_map: &mut HashMap<LayerNodeIdentifier, Vec<u32>>,
-) -> u32 {
+) -> Option<u32> {
+	if !usvg_node_makes_layer(node) {
+		warn!("An image that is hidden or holds an SVG of its own was left out of the import");
+		return None;
+	}
+
 	let layer = modify_inputs.create_layer(id);
 	modify_inputs.network_interface.move_layer_to_stack_for_import(layer, parent, insert_index, &[]);
 	modify_inputs.layer_node = Some(layer);
@@ -869,8 +895,9 @@ fn import_usvg_node_inner(
 		usvg::Node::Group(group) => {
 			let mut child_extents: Vec<u32> = Vec::new();
 			for child in group.children() {
-				let extent = import_usvg_node_inner(modify_inputs, child, NodeId::new(), layer, 0, gradient_info, group_extents_map);
-				child_extents.push(extent);
+				if let Some(extent) = import_usvg_node_inner(modify_inputs, child, NodeId::new(), layer, 0, gradient_info, group_extents_map) {
+					child_extents.push(extent);
+				}
 			}
 			modify_inputs.layer_node = Some(layer);
 
@@ -881,22 +908,51 @@ fn import_usvg_node_inner(
 				(2 * STACK_VERTICAL_GAP as u32) * n as u32 - STACK_VERTICAL_GAP as u32 + child_extents.iter().sum::<u32>()
 			};
 			group_extents_map.insert(layer, child_extents);
-			total_extent
+			Some(total_extent)
 		}
 		usvg::Node::Path(path) => {
 			import_usvg_path(modify_inputs, node, path, layer, gradient_info);
-			0
+			Some(0)
 		}
-		usvg::Node::Image(_image) => {
-			warn!("Skip image");
-			0
+		usvg::Node::Image(image) => {
+			import_usvg_image(modify_inputs, image, layer);
+			Some(0)
 		}
 		usvg::Node::Text(text) => {
-			let font = Font::new(graphene_std::consts::DEFAULT_FONT_FAMILY.to_string(), graphene_std::consts::DEFAULT_FONT_STYLE.to_string());
-			modify_inputs.insert_text(text.chunks().iter().map(|chunk| chunk.text()).collect(), font, TypesettingConfig::default(), layer);
-			modify_inputs.fill_color_set(Some(Color::BLACK));
-			0
+			import_usvg_text(modify_inputs, node, text, layer, gradient_info);
+			Some(0)
 		}
+	}
+}
+
+/// Whether importing a node gives it a layer, which an image that's hidden or holds an SVG doesn't get, nor a group of nothing else (as usvg wraps each image in one).
+/// O(1) for most groups, as the search ends at the first child that gets a layer.
+fn usvg_node_makes_layer(node: &usvg::Node) -> bool {
+	match node {
+		usvg::Node::Group(group) => group.children().iter().any(usvg_node_makes_layer),
+		usvg::Node::Image(image) => image.is_visible() && usvg_raster_image_data(image).is_some(),
+		usvg::Node::Path(_) | usvg::Node::Text(_) => true,
+	}
+}
+
+/// The encoded file of an image in a raster format, or `None` for an image holding an SVG.
+fn usvg_raster_image_data(image: &usvg::Image) -> Option<&Arc<Vec<u8>>> {
+	match image.kind() {
+		usvg::ImageKind::JPEG(data) | usvg::ImageKind::PNG(data) | usvg::ImageKind::GIF(data) | usvg::ImageKind::WEBP(data) => Some(data),
+		usvg::ImageKind::SVG(_) => None,
+	}
+}
+
+/// Helper to make a layer show a raster image, sized and placed as the SVG draws it.
+fn import_usvg_image(modify_inputs: &mut ModifyInputsContext, image: &usvg::Image, layer: LayerNodeIdentifier) {
+	let Some(data) = usvg_raster_image_data(image) else { return };
+	modify_inputs.insert_image_data(data.as_slice().into(), layer);
+
+	// An image layer draws its image across the unit square, which its transform stretches to the image's size
+	let size = DVec2::new(image.size().width() as f64, image.size().height() as f64);
+	let transform = usvg_transform(image.abs_transform()) * DAffine2::from_scale(size);
+	if let Some(transform_node_id) = modify_inputs.existing_proto_node_id(graphene_std::transform_nodes::transform::IDENTIFIER, false) {
+		transform_utils::update_transform(modify_inputs.network_interface, &transform_node_id, transform);
 	}
 }
 
@@ -935,6 +991,49 @@ fn import_usvg_path(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 	}
 	if let Some(stroke) = path.stroke() {
 		apply_usvg_stroke(stroke, modify_inputs, node_transform);
+	}
+}
+
+/// Helper to make a text layer in the default font from text, placed where its first chunk starts and sized and filled like its first span.
+fn import_usvg_text(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, text: &usvg::Text, layer: LayerNodeIdentifier, gradient_info: &SvgGradientInfo) {
+	let chunks = text.chunks();
+	let first_span = chunks.iter().find_map(|chunk| chunk.spans().first());
+
+	let font = Font::new(graphene_std::consts::DEFAULT_FONT_FAMILY.to_string(), graphene_std::consts::DEFAULT_FONT_STYLE.to_string());
+	let font_size = first_span.map_or(TypesettingConfig::default().font_size, |span| span.font_size().get() as f64);
+	let typesetting = TypesettingConfig { font_size, ..Default::default() };
+	modify_inputs.insert_text(chunks.iter().map(|chunk| chunk.text()).collect(), font, typesetting, layer);
+
+	// The SVG places the first baseline, which the default font puts about one em below the top of a text layer
+	let start = chunks
+		.first()
+		.map_or(DVec2::ZERO, |chunk| DVec2::new(chunk.x().unwrap_or_default() as f64, chunk.y().unwrap_or_default() as f64));
+	let text_placement = DAffine2::from_translation(start - DVec2::new(0., font_size));
+	let transform = usvg_transform(node.abs_transform()) * text_placement;
+	if let Some(transform_node_id) = modify_inputs.existing_proto_node_id(graphene_std::transform_nodes::transform::IDENTIFIER, false) {
+		transform_utils::update_transform(modify_inputs.network_interface, &transform_node_id, transform);
+	}
+
+	let Some(fill) = first_span.and_then(|span| span.fill()) else {
+		modify_inputs.fill_color_set(None);
+		return;
+	};
+	apply_usvg_fill(fill, modify_inputs, gradient_info);
+
+	// A gradient is placed in the SVG's space, which the text layer's own space is offset from by its placement
+	if !matches!(fill.paint(), usvg::Paint::Color(_))
+		&& let Some(fill_node_id) = modify_inputs.existing_proto_node_id(graphene_std::vector_nodes::fill::IDENTIFIER, false)
+		&& let Some(&TaggedValue::DAffine2(gradient_transform)) = modify_inputs
+			.network_interface
+			.document_network()
+			.nodes
+			.get(&fill_node_id)
+			.and_then(|fill_node| fill_node.input(graphene_std::vector::fill::TransformInput))
+			.and_then(|input| input.as_value())
+	{
+		let input_connector = InputConnector::node(fill_node_id, graphene_std::vector::fill::TransformInput);
+		let gradient_transform = text_placement.inverse() * gradient_transform;
+		modify_inputs.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::DAffine2(gradient_transform), false), false);
 	}
 }
 
@@ -1200,6 +1299,123 @@ mod tests {
 			!stroke_paint_order_applicable(layer, &editor.active_document().network_interface),
 			"a node between the pair should gray the order radio out"
 		);
+	}
+
+	#[tokio::test]
+	async fn svg_text_imports_as_a_text_layer_in_any_font_family() {
+		use crate::messages::portfolio::fonts::utility_types::FontCatalogFamily;
+		use crate::messages::tool::common_functionality::graph_modification_utils::{NodeGraphLayer, get_fill_color, get_fill_id};
+		use crate::test_utils::test_prelude::*;
+		use graph_craft::application_io::resource::ResourceHash;
+		use graphene_std::text::text;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// The default font's data, which the editor would otherwise fetch over the network that tests lack
+		let catalog = vec![FontCatalogFamily {
+			name: "Unused".into(),
+			styles: Vec::new(),
+		}];
+		editor.handle_message(FontsMessage::CatalogLoaded { catalog: catalog.into() }).await;
+		let data: Arc<[u8]> = Arc::from(FALLBACK_FONT_RESOURCE.as_ref());
+		let hash = ResourceHash::from(data.as_ref());
+		editor.handle_message(ResourceStorageMessage::Store { data }).await;
+		editor.handle_message(FontsMessage::ResourceResolved { font: Font::default(), hash }).await;
+
+		// The second text's gradient runs across where it's drawn, from (100, 200) to (300, 200) in the SVG's space
+		let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300">
+			<linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="100" y1="200" x2="300" y2="200"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+			<text x="24" y="66" font-family="Arial" font-size="48" fill="#ff0000">Hello</text>
+			<text x="100" y="200" font-size="40" fill="url(#fade)">Faded</text>
+		</svg>"##;
+		editor
+			.handle_message(GraphOperationMessage::NewSvg {
+				id: NodeId::new(),
+				svg: svg.to_string(),
+				name: None,
+				transform: DAffine2::IDENTITY,
+				parent: LayerNodeIdentifier::ROOT_PARENT,
+				insert_index: 0,
+				center: false,
+			})
+			.await;
+
+		let network_interface = &editor.active_document().network_interface;
+		let text_layer = |content: &str| {
+			network_interface
+				.document_metadata()
+				.all_layers()
+				.find(|&layer| {
+					let parameters = NodeGraphLayer::new(layer, network_interface).find_node_parameters(text::IDENTIFIER);
+					parameters.is_some_and(|parameters| parameters.value(text::TextInput) == Some(&TaggedValue::String(content.to_string())))
+				})
+				.unwrap_or_else(|| panic!("\"{content}\" should come in as a text layer, though no font named Arial is available"))
+		};
+
+		let hello = text_layer("Hello");
+		let parameters = NodeGraphLayer::new(hello, network_interface).find_node_parameters(text::IDENTIFIER).unwrap();
+		assert_eq!(parameters.value(text::SizeInput), Some(&TaggedValue::Number(48.)), "the text should keep its font size");
+		let red = Color::from_gamma_srgb_channels(1., 0., 0., 1.);
+		assert_eq!(get_fill_color(hello, network_interface), Some(red), "the text should keep its fill");
+
+		// The text layer's own space starts one em above the baseline at (100, 200), so the gradient starts at (0, 40) there
+		let fill_node_id = get_fill_id(text_layer("Faded"), network_interface).expect("the gradient text should have a Fill node");
+		let fill_node = network_interface.document_network().nodes.get(&fill_node_id).unwrap();
+		let Some(TaggedValue::DAffine2(gradient_transform)) = fill_node.input(graphene_std::vector::fill::TransformInput).and_then(|input| input.as_value()) else {
+			panic!("the gradient should be placed by a transform value");
+		};
+		assert!(
+			gradient_transform.translation.abs_diff_eq(DVec2::new(0., 40.), 1e-6),
+			"the gradient starts at {}",
+			gradient_transform.translation
+		);
+		assert!(
+			gradient_transform.matrix2.x_axis.abs_diff_eq(DVec2::new(200., 0.), 1e-6),
+			"the gradient runs {}",
+			gradient_transform.matrix2.x_axis
+		);
+	}
+
+	#[tokio::test]
+	async fn svg_images_import_as_image_layers() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::NodeGraphLayer;
+		use crate::test_utils::test_prelude::*;
+		use graphene_std::raster_nodes::std_nodes::image;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		// A 1 by 1 PNG, embedded once as a raster and once as a nested SVG, which can't become an image layer
+		let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+		let nested = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiPjxyZWN0IHdpZHRoPSIxIiBoZWlnaHQ9IjEiLz48L3N2Zz4=";
+		let svg = format!(
+			r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><image x="10" y="20" width="40" height="30" href="data:image/png;base64,{png}"/><image width="10" height="10" href="data:image/svg+xml;base64,{nested}"/></svg>"#
+		);
+		editor
+			.handle_message(GraphOperationMessage::NewSvg {
+				id: NodeId::new(),
+				svg,
+				name: None,
+				transform: DAffine2::IDENTITY,
+				parent: LayerNodeIdentifier::ROOT_PARENT,
+				insert_index: 0,
+				center: false,
+			})
+			.await;
+
+		let document = editor.active_document();
+		let network_interface = &document.network_interface;
+		let leaves = document
+			.metadata()
+			.all_layers()
+			.filter(|layer| layer.children(document.metadata()).next().is_none())
+			.collect::<Vec<_>>();
+		let image_layers = leaves
+			.iter()
+			.filter(|&&layer| NodeGraphLayer::new(layer, network_interface).find_node_parameters(image::IDENTIFIER).is_some())
+			.count();
+		assert_eq!(image_layers, 1, "the PNG should come in as an image layer");
+		assert_eq!(leaves.len(), 1, "the PNG's layer should be the only leaf, with no empty layer left for the nested SVG");
 	}
 
 	#[test]
