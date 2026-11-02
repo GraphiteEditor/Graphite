@@ -77,7 +77,10 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 					ExportBounds::Artboard(layer) => self.artboards.iter().find(|(artboard, _)| *artboard == layer).map(|(_, name)| name.clone()),
 					_ => None,
 				};
-				responses.add_front(PortfolioMessage::SubmitDocumentExport {
+
+				// The dialog closes before the export runs, so a dialog reporting that the export failed stays open
+				responses.add(DialogMessage::Close);
+				responses.add(PortfolioMessage::SubmitDocumentExport {
 					name: portfolio.active_document().map(|document| document.name.clone()).unwrap_or_default(),
 					file_type: self.file_type,
 					scale_factor: match self.file_type {
@@ -89,7 +92,8 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 					animation_time: self.animation_time,
 					artboard_name,
 					artboard_count: self.artboards.len(),
-				})
+				});
+				return;
 			}
 		}
 
@@ -123,15 +127,7 @@ impl DialogLayoutHolder for ExportDialogMessageHandler {
 
 	fn layout_buttons(&self) -> Layout {
 		let widgets = vec![
-			TextButton::new("Export")
-				.emphasized(true)
-				.on_update(|_| {
-					DialogMessage::CloseAndThen {
-						followups: vec![ExportDialogMessage::Submit.into()],
-					}
-					.into()
-				})
-				.widget_instance(),
+			TextButton::new("Export").emphasized(true).on_update(|_| ExportDialogMessage::Submit.into()).widget_instance(),
 			TextButton::new("Cancel").on_update(|_| DialogMessage::Close.into()).widget_instance(),
 		];
 
@@ -428,5 +424,38 @@ mod tests {
 		send(&mut dialog, ExportDialogMessage::ExportBounds { bounds: ExportBounds::AllArtboards });
 		dialog.artboards.clear();
 		assert_eq!(dialog.current_bounds(), ExportBounds::AllArtwork);
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+	use crate::test_utils::test_prelude::*;
+
+	#[tokio::test]
+	async fn exporting_nothing_leaves_the_message_saying_so_open() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// Click the dialog's Export button
+		let Layout(groups) = ExportDialogMessageHandler::default().layout_buttons();
+		let export_button = groups
+			.iter()
+			.find_map(|group| match group {
+				LayoutGroup::Row(row) => row.widgets.iter().find_map(|instance| match instance.widget.as_ref() {
+					Widget::TextButton(button) if button.label == "Export" => Some(button.clone()),
+					_ => None,
+				}),
+				_ => None,
+			})
+			.expect("the export dialog should have an Export button");
+		let messages = editor.handle_message((export_button.on_update.callback)(&export_button)).await;
+
+		let Some(error) = messages.iter().position(|message| format!("{message:?}").contains("Unable to export document")) else {
+			panic!("exporting an empty document should report it can't")
+		};
+		let displayed = messages[error..].iter().any(|message| matches!(message, FrontendMessage::DisplayDialog { .. }));
+		let closed = messages[error..].iter().any(|message| matches!(message, FrontendMessage::DialogClose));
+		assert!(displayed && !closed, "the error dialog should open after the export dialog closes, rather than being closed with it");
 	}
 }
