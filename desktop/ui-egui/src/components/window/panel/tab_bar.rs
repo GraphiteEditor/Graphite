@@ -29,6 +29,7 @@ struct TabBarState {
 
 #[derive(Clone)]
 struct Rename {
+	tab_id: Option<u64>,
 	tab_index: usize,
 	text: String,
 	focus: bool,
@@ -38,12 +39,20 @@ struct Rename {
 pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect, id: Id, props: &PanelProps, styles: &Styles, output: &mut PanelOutput) {
 	let state_id = id.with("tab_bar");
 	let mut state: TabBarState = take_state(ui, state_id).unwrap_or_default();
-	state.rename = state.rename.take().filter(|rename| rename.tab_index < props.tab_labels.len());
+	// The rename follows its tab when the order changes, and ends if the tab was closed, such as by another window
+	state.rename = state.rename.take().and_then(|rename| {
+		let tab_index = match rename.tab_id {
+			Some(id) => props.tab_labels.iter().position(|label| label.id == Some(id))?,
+			None => rename.tab_index,
+		};
+		(tab_index < props.tab_labels.len()).then_some(Rename { tab_index, ..rename })
+	});
 	if props.actions.rename
 		&& let Some(tab_index) = props.begin_rename
 		&& let Some(label) = props.tab_labels.get(tab_index)
 	{
 		state.rename = Some(Rename {
+			tab_id: label.id,
 			tab_index,
 			text: label.name.clone(),
 			focus: true,
@@ -154,9 +163,11 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 			let input = part(INPUT).expand2(vec2(input_padding, 0.));
 			rename_input = Some(input);
 			let inset = input_padding - field_input::FIELD_MARGIN;
+			// Kept with the tab rather than its place, so what's typed goes along when the order changes
+			let field_id = rename.tab_id.map_or(tab_id.with("rename"), |renamed_id| id.with(("rename", renamed_id)));
 			let field = place(&mut clipped, input, |ui| {
 				field_input::FieldInput::new(
-					tab_id.with("rename"),
+					field_id,
 					FieldInputProps {
 						value: &label.name,
 						rename: true,
@@ -179,6 +190,7 @@ pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect,
 			let text_box = part(TEXT);
 			if props.actions.rename && response.double_clicked() && response.interact_pointer_pos().is_some_and(|pointer| text_box.contains(pointer)) {
 				state.rename = Some(Rename {
+					tab_id: label.id,
 					tab_index: index,
 					text: label.name.clone(),
 					focus: true,

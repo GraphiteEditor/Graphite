@@ -569,7 +569,10 @@ async fn renaming_a_tab_renames_it_in_every_window() {
 	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: state.documents[1].id });
 	settle(&mut windows);
 
-	windows[0].editor.dispatch(PortfolioMessage::RenameDocument { new_name: "Renamed".into() });
+	windows[0].editor.dispatch(PortfolioMessage::RenameDocument {
+		document_id: renamed,
+		new_name: "Renamed".into(),
+	});
 	settle(&mut windows);
 	let name = |window: &Window| {
 		window

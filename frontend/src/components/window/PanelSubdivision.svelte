@@ -41,7 +41,7 @@
 	// Reactive array of resolved sizes (merging backend defaults with local overrides)
 	$: resolvedSizes = subdivision && "Split" in subdivision ? subdivision.Split.children.map((child, index) => sizeOverrides[index] ?? child.size) : [];
 	$: requestedTabIndex = $portfolio.documents.findIndex((doc) => doc.id === $portfolio.requestedDocumentId);
-	$: documentTabLabels = $portfolio.documents.map((doc: DocumentInfo) => ({ name: doc.name, unsaved: !doc.is_saved, session: doc.session ?? undefined }));
+	$: documentTabLabels = $portfolio.documents.map((doc: DocumentInfo) => ({ id: doc.id, name: doc.name, unsaved: !doc.is_saved, session: doc.session ?? undefined }));
 
 	$: if (documentPanel && $portfolio.documentToRename !== undefined) renameRequestedTab(documentPanel);
 
@@ -217,11 +217,7 @@
 				return document && { area: "DocumentTab", id: String(document.id) };
 			}}
 			reorderAction={(oldIndex, newIndex) => editor.reorderDocument($portfolio.documents[oldIndex].id, newIndex)}
-			renameAction={(tabIndex, newName) => {
-				// Ensure the target document is the active one before renaming, since `RenameDocument` operates on the active document
-				editor.selectDocument($portfolio.documents[tabIndex].id);
-				editor.renameDocument(newName);
-			}}
+			renameAction={(documentId, newName) => editor.renameDocument(documentId, newName)}
 			sessionAction={(tabIndex) => {
 				// The Collaboration panel shows the active document
 				editor.selectDocument($portfolio.documents[tabIndex].id);

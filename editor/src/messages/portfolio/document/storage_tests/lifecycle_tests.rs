@@ -298,6 +298,29 @@ async fn renaming_after_undoing_a_history_panel_move_leaves_nothing_to_redo() {
 }
 
 #[tokio::test]
+async fn renaming_a_document_before_it_is_decoded_also_renames_it_in_storage() {
+	let mut editor = EditorTestUtils::create();
+	let background = new_document(&mut editor, "Background");
+	editor.handle_message(DocumentMessage::RenameDocument { new_name: "Old".into() }).await;
+	editor.active_document_mut().retire_storage_interaction();
+	new_document(&mut editor, "Active");
+	let state = portfolio(&editor).persisted_state_snapshot();
+	restart(&mut editor, state);
+	assert!(portfolio(&editor).document(background).is_none(), "the background document is already decoded");
+
+	let rename = PortfolioMessage::RenameDocument {
+		document_id: background,
+		new_name: "New".into(),
+	};
+	editor.handle_message(rename).await;
+	editor.handle_message(PortfolioMessage::SelectDocument { document_id: background }).await;
+
+	assert_eq!(editor.active_document().name, "New");
+	let stored_name_differs = editor.active_document_mut().adopt_name_from_storage();
+	assert!(!stored_name_differs, "joining a session would bring the old name back");
+}
+
+#[tokio::test]
 async fn closing_removes_the_stored_document() {
 	let mut editor = EditorTestUtils::create();
 	let id = new_document(&mut editor, "Closed");

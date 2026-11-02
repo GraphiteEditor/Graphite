@@ -1293,7 +1293,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.history.clear_redo();
 				responses.add(MenuBarMessage::SendLayout);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
-				responses.add(NodeGraphMessage::UpdateNewNodeGraph);
 			}
 			DocumentMessage::RenderRulers => {
 				let document_to_viewport = self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), &self.document_ptz);
@@ -1479,7 +1478,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					let has_document_extension = path.extension().is_some_and(|extension| extension == FILE_EXTENSION || extension == GDD_FILE_EXTENSION);
 					if has_document_extension && let Some(stem) = path.file_stem() {
 						self.name = stem.to_string_lossy().to_string();
-						responses.add(NodeGraphMessage::UpdateNewNodeGraph);
 					}
 
 					self.path = Some(path);

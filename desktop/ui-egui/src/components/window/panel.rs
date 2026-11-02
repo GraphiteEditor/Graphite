@@ -36,6 +36,8 @@ const CLOSE: &str = "close";
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TabLabel {
+	/// Needed only for tabs that can be renamed, since their order may change while one is being renamed.
+	pub id: Option<u64>,
 	pub name: String,
 	pub unsaved: bool,
 	pub session: Option<SessionStatus>,

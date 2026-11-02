@@ -204,6 +204,7 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 	},
 	RenameDocument {
+		document_id: DocumentId,
 		new_name: String,
 	},
 	SubmitDocumentExport {

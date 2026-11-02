@@ -97,6 +97,8 @@ pub struct PortfolioMessageHandler {
 	shared_saved_flags: HashMap<DocumentId, bool>,
 	shared_session_tokens: HashMap<DocumentId, Option<String>>,
 	status_bar_info: StatusBarInfo,
+	/// Documents renamed before they were decoded, with a stored name that is still the old one.
+	renamed_while_loading: HashSet<DocumentId>,
 }
 
 #[message_handler_data]
@@ -430,6 +432,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.opening_document == Some(document_id) {
 					self.opening_document = None;
 				}
+				self.renamed_while_loading.remove(&document_id);
 				self.document_ids.remove(document_index);
 				if self.restore_select == Some(document_id) {
 					self.restore_select = None;
@@ -463,6 +466,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Empty the list of internal document data
 				self.documents.clear();
 				self.loading_documents.clear();
+				self.renamed_while_loading.clear();
 				self.written_elsewhere.clear();
 				self.document_ids.clear();
 				self.active_document_id = None;
@@ -674,6 +678,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						document.set_save_state(info.is_saved && saved_state.is_some_and(|saved_state| saved_state == document.saved_state_hash()));
 						self.load_document(document, document_id, resource_storage.resources_mut(), responses);
 						self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
+
+						if self.renamed_while_loading.remove(&document_id)
+							&& let Some(document) = self.documents.get_mut(&document_id)
+						{
+							document.stage_name_attribute();
+						}
 					}
 					None => {
 						self.document_ids.retain(|id| *id != document_id);
@@ -1120,6 +1130,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							} else if let Some(info) = self.loading_documents.get_mut(&document_id) {
 								info.name = name;
 								info.path = None;
+								self.renamed_while_loading.insert(document_id);
 							}
 						}
 					}
@@ -1300,15 +1311,26 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(InspectorMessage::Clear);
 				}
 			}
-			PortfolioMessage::RenameDocument { new_name } => {
-				let resolved_name = self.resolve_document_name(new_name, self.active_document_id);
-				if let Some(document_id) = self.active_document_id {
-					self.broadcast_tabs(&TabPacket::Renamed {
-						document_id,
-						name: resolved_name.trim().to_string(),
-					});
+			PortfolioMessage::RenameDocument { document_id, new_name } => {
+				let new_name = self.resolve_document_name(new_name, Some(document_id));
+				self.broadcast_tabs(&TabPacket::Renamed { document_id, name: new_name.clone() });
+
+				// A document that isn't decoded yet takes its name from its details once it is
+				if let Some(info) = self.loading_documents.get_mut(&document_id) {
+					if info.name != new_name {
+						info.name = new_name;
+						info.path = None;
+						info.is_saved = false;
+						self.renamed_while_loading.insert(document_id);
+						responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+					}
+					return;
 				}
-				responses.add(DocumentMessage::RenameDocument { new_name: resolved_name });
+
+				responses.add(PortfolioMessage::DocumentPassMessage {
+					document_id,
+					message: DocumentMessage::RenameDocument { new_name },
+				});
 			}
 			PortfolioMessage::SubmitDocumentExport {
 				name,
@@ -1591,6 +1613,7 @@ impl PortfolioMessageHandler {
 			shared_saved_flags: Default::default(),
 			shared_session_tokens: Default::default(),
 			status_bar_info: Default::default(),
+			renamed_while_loading: Default::default(),
 		}
 	}
 
@@ -2029,6 +2052,31 @@ mod tests {
 	use super::*;
 	use crate::messages::portfolio::document_storage_io::document_key;
 	use crate::test_utils::EditorTestUtils;
+
+	#[tokio::test]
+	async fn renaming_a_document_keeps_the_active_document_and_its_selection() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let background = editor.portfolio_message_handler().active_document_id().unwrap();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+		let active = editor.portfolio_message_handler().active_document_id().unwrap();
+		let selected = |editor: &EditorTestUtils| editor.active_document().network_interface.selected_nodes().selected_nodes().copied().collect::<Vec<_>>();
+		let selected_before = selected(&editor);
+		assert!(!selected_before.is_empty());
+
+		for (document_id, new_name) in [(background, "Background"), (active, "Active")] {
+			editor
+				.handle_message(PortfolioMessage::RenameDocument {
+					document_id,
+					new_name: new_name.into(),
+				})
+				.await;
+			assert_eq!(editor.portfolio_message_handler().document(document_id).unwrap().name, new_name);
+			assert_eq!(editor.portfolio_message_handler().active_document_id(), Some(active));
+			assert_eq!(selected(&editor), selected_before);
+		}
+	}
 
 	#[tokio::test]
 	async fn resources_stay_uncollected_while_a_stored_document_is_not_open() {
