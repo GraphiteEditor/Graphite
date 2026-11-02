@@ -91,7 +91,8 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 					text_as_outlines: self.text_as_outlines,
 					animation_time: self.animation_time,
 					artboard_name,
-					artboard_count: self.artboards.len(),
+					// Counting the artboards that aren't offered too, so which are hidden doesn't change the file's name
+					artboard_count: portfolio.active_document().map_or(0, |document| document.artboard_names().len()),
 				});
 				return;
 			}
