@@ -1031,7 +1031,7 @@ fn throw_error_node(inputs: [u64; 4], id: u64) -> ProtoNode {
 	node
 }
 
-fn handled_error_network(handler: ProtoNodeIdentifier, handler_inputs: &[u64], keep_value: bool) -> (DynamicExecutor, OutputHandle) {
+fn handled_error_network(handler: ProtoNodeIdentifier, handler_inputs: &[u64], handler_settings: Vec<(NodeId, ProtoNode)>, keep_value: bool) -> (DynamicExecutor, OutputHandle) {
 	let mut handler_node = ProtoNode::value(ConstructionArgs::Nodes(handler_inputs.iter().copied().map(NodeId).collect()), vec![NodeId(6)]);
 	handler_node.identifier = handler;
 
@@ -1044,8 +1044,9 @@ fn handled_error_network(handler: ProtoNodeIdentifier, handler_inputs: &[u64], k
 				value_node(3, TaggedValue::Bool(keep_value)),
 				(NodeId(4), throw_error_node([0, 1, 2, 3], 4)),
 				value_node(5, TaggedValue::Number(2.)),
-				(NodeId(6), handler_node),
 			],
+			handler_settings,
+			vec![(NodeId(6), handler_node)],
 		]
 		.concat(),
 	};
@@ -1054,30 +1055,39 @@ fn handled_error_network(handler: ProtoNodeIdentifier, handler_inputs: &[u64], k
 	(executor, output)
 }
 
+/// A 'Fallback' replacing the failed content, with or without its error suppressed.
+fn fallback_network(keep_value: bool, suppress_error: bool) -> (DynamicExecutor, OutputHandle) {
+	let settings = vec![
+		value_node(7, TaggedValue::FallbackTrigger(graphene_core::poll::FallbackTrigger::OnFailure)),
+		value_node(8, TaggedValue::Bool(suppress_error)),
+	];
+	handled_error_network(graphene_core::poll::fallback::IDENTIFIER, &[4, 5, 7, 8], settings, keep_value)
+}
+
 #[test]
-fn a_caught_error_does_not_reach_the_output() {
+fn a_suppressed_fallback_error_does_not_reach_the_output() {
 	let context: Context = None;
 	for keep_value in [false, true] {
-		let (executor, output) = handled_error_network(graphene_core::poll::catch::IDENTIFIER, &[4, 5], keep_value);
-		assert!(matches!(executor.execute(&output, context.clone()), Ok(Poll::Final(_))), "Catch should hide the error");
+		let (executor, output) = fallback_network(keep_value, true);
+		assert!(matches!(executor.execute(&output, context.clone()), Ok(Poll::Final(_))), "Suppressing should hide the error");
 	}
 }
 
 #[test]
 fn suppress_error_hides_only_an_error_with_a_value() {
 	let context: Context = None;
-	let (executor, output) = handled_error_network(graphene_core::poll::suppress_error::IDENTIFIER, &[4], true);
+	let (executor, output) = handled_error_network(graphene_core::poll::suppress_error::IDENTIFIER, &[4], Vec::new(), true);
 	assert!(
 		matches!(executor.execute(&output, context.clone()), Ok(Poll::Final(_))),
 		"Suppress Error should keep the value and hide the error"
 	);
-	let (executor, output) = handled_error_network(graphene_core::poll::suppress_error::IDENTIFIER, &[4], false);
+	let (executor, output) = handled_error_network(graphene_core::poll::suppress_error::IDENTIFIER, &[4], Vec::new(), false);
 	assert!(matches!(executor.execute(&output, context), Ok(Poll::Error(_))), "An error without a value should still stop the frame");
 }
 
 #[test]
 fn a_fallback_keeps_the_error_on_the_node_that_raised_it() {
-	let (executor, output) = handled_error_network(graphene_core::poll::fallback::IDENTIFIER, &[4, 5], false);
+	let (executor, output) = fallback_network(false, false);
 	let context: Context = None;
 	let Ok(Poll::Fallback(boxed)) = executor.execute(&output, context) else {
 		panic!("Fallback should keep the frame going with the error")

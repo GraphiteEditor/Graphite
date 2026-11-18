@@ -531,6 +531,7 @@ tagged_value! {
 	StringCapitalization(text_nodes::StringCapitalization),
 	RedGreenBlue(raster_nodes::adjustments::RedGreenBlue),
 	RealTimeMode(graphene_core::animation::RealTimeMode),
+	FallbackTrigger(graphene_core::poll::FallbackTrigger),
 	NoiseType(raster_nodes::adjustments::NoiseType),
 	FractalType(raster_nodes::adjustments::FractalType),
 	CellularDistanceFunction(raster_nodes::adjustments::CellularDistanceFunction),
