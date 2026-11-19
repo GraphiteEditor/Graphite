@@ -3,7 +3,7 @@
 //! Content with an effect no filter can carry out, and a backdrop whose copy in markup would nest, are drawn as images in place of markup.
 //! Placeholders stand in for each until it's resolved, leaving an SVG that never is short of those effects.
 
-use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, render_raster_cpu_image_svg};
+use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, format_transform_matrix, render_raster_cpu_image_svg};
 use crate::vello_scene_builder::{MAX_EFFECTS_AREA_PER_VIEWPORT_AREA, VelloSceneBuilder};
 use core_types::Color;
 use core_types::blending::BlendMode;
@@ -202,6 +202,8 @@ pub struct DeferredImage {
 	pub margin: f64,
 	pub opacity: f32,
 	pub blend_mode: BlendMode,
+	/// The reference for the mask fading the image by Blend If's ranges of what lies beneath, if any.
+	pub mask: Option<String>,
 }
 
 /// What the GPU renders an image of for an SVG.
@@ -276,6 +278,7 @@ pub struct DeferredImagePlacement {
 	pub user_to_document: DAffine2,
 	pub opacity: f32,
 	pub blend_mode: BlendMode,
+	pub mask: Option<String>,
 	/// Whether the image is drawn to a canvas rather than embedded in the SVG.
 	pub to_canvas: bool,
 	/// Screen pixels per document unit, which sizes an image drawn to a canvas.
@@ -289,14 +292,22 @@ pub struct DeferredImageLayout {
 	pub size: UVec2,
 }
 
+/// The starts of the markers around the markup standing in for an item of deferred content, which its ID and `-->` follow.
+pub(crate) const DEFERRED_IMAGE_OPENING: &str = "<!--deferred-image-";
+pub(crate) const DEFERRED_IMAGE_CLOSING: &str = "<!--/deferred-image-";
+
+/// The starts of the markers around a copy of that markup in a Blend If mask, which can't draw the canvas of its image, followed by its ID, a hyphen and the key color's hex (for the opening), and `-->`.
+pub(crate) const DEFERRED_COVER_OPENING: &str = "<!--deferred-cover-";
+pub(crate) const DEFERRED_COVER_CLOSING: &str = "<!--/deferred-cover-";
+
 /// The markers that open and close the markup standing in for the item of deferred content `id` names.
 pub(crate) fn image_markers(id: u64) -> (String, String) {
-	(format!("<!--deferred-image-{id}-->"), format!("<!--/deferred-image-{id}-->"))
+	(format!("{DEFERRED_IMAGE_OPENING}{id}-->"), format!("{DEFERRED_IMAGE_CLOSING}{id}-->"))
 }
 
 /// Whether the `markup` holds markers of markup standing in for an item of deferred content.
 pub(crate) fn holds_image_markers(markup: &str) -> bool {
-	markup.contains("<!--deferred-image-")
+	markup.contains(DEFERRED_IMAGE_OPENING)
 }
 
 impl DeferredImage {
@@ -311,6 +322,7 @@ impl DeferredImage {
 				user_to_document: self.user_to_document,
 				opacity: self.opacity,
 				blend_mode: self.blend_mode,
+				mask: self.mask.clone(),
 				to_canvas: self.render_params.to_canvas(),
 				canvas_image_scale: self.render_params.canvas_image_scale,
 			},
@@ -358,11 +370,41 @@ pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, Ca
 		canvas_image_scale: placement.canvas_image_scale,
 		..Default::default()
 	};
-	render_raster_cpu_image_svg(image, placement.transform, placement.opacity, placement.blend_mode, &mut render, &render_params);
+	let opacity = if placement.opacity < 1. { format!(r#" opacity="{}""#, placement.opacity) } else { String::new() };
+	let style = if placement.blend_mode != BlendMode::Normal {
+		format!(r#" style="{}""#, placement.blend_mode.render())
+	} else {
+		String::new()
+	};
 
-	let markup = render.svg.to_svg_string();
+	// A mask goes on a group taking the image's opacity and blend mode, which still blends with what lies beneath
+	let markup = match &placement.mask {
+		Some(mask) => {
+			render_raster_cpu_image_svg(image, placement.transform, 1., BlendMode::Normal, &mut render, &render_params);
+			format!(r#"<g mask="{mask}"{opacity}{style}>{}</g>"#, render.svg.to_svg_string())
+		}
+		None => {
+			render_raster_cpu_image_svg(image, placement.transform, placement.opacity, placement.blend_mode, &mut render, &render_params);
+			render.svg.to_svg_string()
+		}
+	};
 	while let Some(span) = marked_span(svg, &opening, &closing) {
 		svg.replace_range(span, &markup);
 	}
 	image_data.extend(render.image_data);
+
+	// A Blend If mask can't draw the canvas in its copy of what lies beneath, so a rectangle of the color its ranges show in full covers the image there
+	if placement.to_canvas {
+		let (opening, closing) = (format!("{DEFERRED_COVER_OPENING}{}-", placement.id), format!("{DEFERRED_COVER_CLOSING}{}-->", placement.id));
+		let transform = format_transform_matrix(placement.transform);
+		while let Some(start) = svg.find(&opening) {
+			let key_start = start + opening.len();
+			let Some(key_end) = svg[key_start..].find("-->").map(|offset| key_start + offset) else { break };
+			let Some(end) = svg[key_end..].find(&closing).map(|offset| key_end + offset + closing.len()) else {
+				break;
+			};
+			let cover = format!(r##"<rect width="1" height="1" transform="{transform}" fill="#{}"{opacity}{style} />"##, &svg[key_start..key_end]);
+			svg.replace_range(start..end, &cover);
+		}
+	}
 }

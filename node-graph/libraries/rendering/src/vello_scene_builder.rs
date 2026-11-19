@@ -613,7 +613,7 @@ impl<'a> VelloSceneBuilder<'a> {
 		// What lies beneath, for the effects that read it, where each of the effects texture's pixels lands in it.
 		// Content without bounds reads nothing, as in SVG, and content reading past the scene's edges asks for the scene to be rendered grown by as much.
 		let reads_backdrop = layers.reads_backdrop() && capture.is_none() && bounds.is_some() && self.backdrop_readable();
-		if reads_backdrop {
+		if reads_backdrop && layers.reads_around_backdrop() {
 			// A box reaches as far along each axis of the view as its square turned into it does, and a Gaussian as far every way as its widest stretch
 			let readers = (effects.operations()).filter(|operation| matches!(operation, graphic_types::EffectOperation::BackgroundBlur { .. }) && !operation.changes_nothing());
 			let linear = effect_to_device.matrix2;

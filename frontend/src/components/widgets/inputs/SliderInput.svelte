@@ -140,7 +140,9 @@
 		const reorder = allowReorder && allowSelect;
 		let held = position;
 
-		if (!reorder && !allowWrap) {
+		if (!reorder && !allowWrap && markers.some((marker) => marker.overlapNext !== "Never")) {
+			held = holdWithOverlaps(first, last, position);
+		} else if (!reorder && !allowWrap) {
 			const lower = neighborBound(first, -1) ?? 0;
 			const upper = (neighborBound(last, 1) ?? 1) - spacing;
 			held = Math.max(lower, Math.min(upper, position));
@@ -154,6 +156,33 @@
 
 		if (!allowWrap) return held;
 		return wrap ? held - Math.floor(held) : Math.max(0, Math.min(1 - spacing, held));
+	}
+
+	// Holds markers `first..=last` moving to `position` within the track and each member's bounds from the markers outside the run, as the backend's `overlap_bounds` gives them
+	function holdWithOverlaps(first: number, last: number, position: number): number {
+		const outsideRun = (i: number) => i >= 0 && i < markers.length && (i < first || i > last);
+		const overlap = (i: number) => (i >= 0 && i < markers.length ? markers[i].overlapNext : "Never");
+		const boundsBeyond = (near: number, far: number) => (overlap(near) === "NextOnly" || overlap(far) === "NextOnly") && overlap(near) !== "Freely" && overlap(far) !== "Freely";
+
+		let lower = 0;
+		let upper = 1;
+		for (let k = first; k <= last; k += 1) {
+			const offset = markers[k].position - markers[first].position;
+			lower = Math.max(lower, -offset);
+			upper = Math.min(upper, 1 - offset);
+
+			// A neighbor bounds the marker unless they overlap, and past a neighbor overlapping only its next, so does the marker beyond it
+			const lowerBounds = [overlap(k - 1) === "Never" ? k - 1 : -1, boundsBeyond(k - 1, k - 2) ? k - 2 : -1];
+			const upperBounds = [overlap(k) === "Never" ? k + 1 : -1, boundsBeyond(k, k + 1) ? k + 2 : -1];
+			lowerBounds.filter(outsideRun).forEach((i) => {
+				lower = Math.max(lower, markers[i].position - offset);
+			});
+			upperBounds.filter(outsideRun).forEach((i) => {
+				upper = Math.min(upper, markers[i].position - offset);
+			});
+		}
+
+		return Math.max(lower, Math.min(upper, position));
 	}
 
 	// The position of the nearest marker past `index` in the direction of `step` that bounds others, skipping any placed between its neighbors since those follow them instead
@@ -657,7 +686,10 @@
 	}
 	$: midpointPositions = diamondPositions(markers, showMidpoints, trackCyclic, trackInterpolation);
 	$: strips = markerSpans(markers, allowWrap, (marker) => marker.pairedWithNext);
-	$: dashes = markerSpans(markers, allowWrap, (marker) => marker.dashedToNext);
+	// A dashed link vanishes while the markers it joins have overlapped past each other, leaving no span between them
+	$: dashes = markerSpans(markers, allowWrap, (marker) => marker.dashedToNext).filter(
+		({ index }) => markers[index].overlapNext === "Never" || markers[index + 1].position >= markers[index].position,
+	);
 
 	onMount(() => {
 		document.addEventListener("keydown", deleteShortcut);
