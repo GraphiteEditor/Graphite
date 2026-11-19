@@ -481,7 +481,7 @@ fn unit_interval(hash: u32) -> f32 {
 }
 
 /// The three random values one field of the `seed` holds at a cell of the effect space.
-fn field_values(cell: IVec2, seed: u32) -> [f32; 3] {
+pub(crate) fn field_values(cell: IVec2, seed: u32) -> [f32; 3] {
 	pcg3d([cell.x as u32, cell.y as u32, seed]).map(unit_interval)
 }
 
