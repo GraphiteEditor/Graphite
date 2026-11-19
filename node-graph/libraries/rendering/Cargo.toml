@@ -34,6 +34,7 @@ log = { workspace = true }
 num-traits = { workspace = true }
 usvg = { workspace = true }
 kurbo = { workspace = true }
+linesweeper = { workspace = true }
 vector-types = { workspace = true }
 graphic-types = { workspace = true }
 raster-kernels = { workspace = true }

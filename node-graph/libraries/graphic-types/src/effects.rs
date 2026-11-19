@@ -91,6 +91,8 @@ pub enum EffectKind {
 	Pixelate,
 	/// Prints each color channel of the content as dots on its own turned screen, as a press prints ink.
 	ColorHalftone,
+	/// Blurs what lies beneath the content within its silhouette, as if seen through frosted glass.
+	BackgroundBlur,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -148,6 +150,7 @@ impl std::fmt::Display for EffectKind {
 			Self::Displace => "Displace",
 			Self::Pixelate => "Pixelate",
 			Self::ColorHalftone => "Color Halftone",
+			Self::BackgroundBlur => "Background Blur",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -452,7 +455,7 @@ impl Effects {
 		self.effects().skip(rows.start).take(rows.len()).map(Effect::operation)
 	}
 
-	/// How far past the content the effects together can paint, in the effect space of a run of them.
+	/// How far past the content the effects together can paint, or a background blur among them reads what lies beneath, in the effect space of a run of them.
 	/// It leaves out what [`Effects::reach_around`] adds from the content's bounds and what it paints past its frame, for the effects relative to its extent.
 	pub fn reach(&self) -> f64 {
 		self.operations().map(|operation| operation.painted_reach()).sum()
@@ -1228,6 +1231,15 @@ pub enum EffectOperation {
 		/// Percent of the spacing between dots that each screen's dots lie past the `offset` along both of its axes.
 		phase: f64,
 	},
+	/// Blurs the backdrop beneath the content within the content's silhouette, beneath the content and its effects.
+	BackgroundBlur {
+		/// The standard deviation of the Gaussian, or the half width of the box.
+		radius: f64,
+		/// Whether to average a box of pixels rather than weighting them by a Gaussian.
+		box_blur: bool,
+		/// Whether to blend the colors with their gamma encoding rather than in linear light.
+		gamma: bool,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -1285,6 +1297,7 @@ impl EffectOperation {
 			Self::Displace { .. } => EffectKind::Displace,
 			Self::Pixelate { .. } => EffectKind::Pixelate,
 			Self::ColorHalftone { .. } => EffectKind::ColorHalftone,
+			Self::BackgroundBlur { .. } => EffectKind::BackgroundBlur,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -1315,7 +1328,7 @@ impl EffectOperation {
 	/// Whether this operation leaves the content as it is, like a blur of no radius or a shadow of no opacity.
 	pub fn changes_nothing(&self) -> bool {
 		match self {
-			Self::Blur { radius, .. } => *radius <= 0.,
+			Self::Blur { radius, .. } | Self::BackgroundBlur { radius, .. } => *radius <= 0.,
 			Self::DropShadow { color, .. } | Self::InnerShadow { color, .. } | Self::Satin { color, .. } => color.a() <= 0.,
 			Self::OuterGlow { color, noise, .. } | Self::InnerGlow { color, noise, .. } => GlowFill::of(color).is_none_or(|fill| fill.is_invisible(*noise)),
 			Self::Outline { paint, weight, contour_gradient, .. } => *weight <= 0. || OutlineFill::of(paint, *contour_gradient).is_none_or(|fill| fill.is_invisible()),
@@ -1375,6 +1388,16 @@ impl EffectOperation {
 		matches!(self, Self::Blur { radius_mask, .. } if !radius_mask.draws_nothing())
 	}
 
+	/// Whether this operation paints nothing past the content, whatever it reads there, like an inner shadow finding the edges it casts from.
+	pub fn paints_only_within_content(&self) -> bool {
+		match self {
+			Self::InnerShadow { .. } | Self::InnerGlow { .. } | Self::Satin { .. } | Self::Mask { .. } | Self::Feather { .. } | Self::BackgroundBlur { .. } => true,
+			Self::Outline { align, .. } => *align == StrokeAlign::Inside,
+			Self::BevelAndEmboss { style, .. } => *style == BevelStyle::InnerBevel,
+			_ => false,
+		}
+	}
+
 	/// Whether this operation reads the pixels around each one of the image the effects before it leave, like a blur or a warp, rather than casting from the content's shape or changing each pixel alone.
 	pub fn reads_pixels_around(&self) -> bool {
 		match self {
@@ -1383,7 +1406,7 @@ impl EffectOperation {
 				true
 			}
 			Self::ConvolutionKernel { .. } | Self::Emboss { .. } | Self::FindEdges | Self::MinimumMaximum { .. } | Self::Sharpen { .. } | Self::HighPass { .. } => true,
-			// Cast from the content's shape, reading a mask's own image or a feather's map, or changing each pixel alone
+			// Cast from the content's shape, reading a mask's or the backdrop's own image or a feather's map, or changing each pixel alone
 			Self::DropShadow { .. }
 			| Self::InnerShadow { .. }
 			| Self::OuterGlow { .. }
@@ -1392,7 +1415,7 @@ impl EffectOperation {
 			| Self::Outline { .. }
 			| Self::BevelAndEmboss { .. }
 			| Self::Feather { .. } => false,
-			Self::PaintOverlay { .. } | Self::Mask { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => false,
+			Self::PaintOverlay { .. } | Self::Mask { .. } | Self::BackgroundBlur { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => false,
 		}
 	}
 
@@ -1429,8 +1452,9 @@ impl EffectOperation {
 	pub fn reach(&self) -> f64 {
 		match self {
 			// A box reaches its half width, and the pixel past it for a fractional one, while a Gaussian fades out over three standard deviations
-			Self::Blur { radius, box_blur: true, .. } => radius.max(0.) + 1.,
-			Self::Blur { radius, .. } => 3. * radius.max(0.),
+			Self::Blur { radius, box_blur: true, .. } | Self::BackgroundBlur { radius, box_blur: true, .. } => radius.max(0.) + 1.,
+			// A background blur reads as far past the content as its Gaussian reaches
+			Self::Blur { radius, .. } | Self::BackgroundBlur { radius, .. } => 3. * radius.max(0.),
 			// An inner shadow paints within the content but reads this far out to find the edges it casts from.
 			// Shadows and glows end within their size, past which a precise glow fades over one more unit.
 			Self::DropShadow { distance, size, .. } | Self::InnerShadow { distance, size, .. } => distance.abs() + size.max(0.) + 1.,
@@ -1516,7 +1540,7 @@ impl EffectOperation {
 		};
 
 		match &mut self {
-			Self::Blur { radius, .. } => finite(radius),
+			Self::Blur { radius, .. } | Self::BackgroundBlur { radius, .. } => finite(radius),
 			Self::DropShadow { angle, distance, spread, size, .. }
 			| Self::InnerShadow {
 				angle, distance, choke: spread, size, ..
@@ -1801,6 +1825,11 @@ impl EffectOperation {
 				offset: DVec2::ZERO,
 				phase: 0.,
 			},
+			EffectKind::BackgroundBlur => Self::BackgroundBlur {
+				radius: 0.,
+				box_blur: false,
+				gamma: false,
+			},
 			EffectKind::Desaturate => Self::Adjustment(Adjustment::Desaturate { method: Default::default() }),
 			EffectKind::GammaCorrection => Self::Adjustment(Adjustment::GammaCorrection { gamma: 0., inverse: false }),
 			EffectKind::MakeOpaque => Self::Adjustment(Adjustment::MakeOpaque { strength: 0. }),
@@ -1850,6 +1879,11 @@ impl EffectOperation {
 			Self::Blur { radius_mask, radius, box_blur, gamma } => {
 				visitor.parameter("radius", radius, 0.);
 				visitor.parameter("radius_mask", radius_mask, Graphic::default());
+				visitor.parameter("box_blur", box_blur, false);
+				visitor.parameter("gamma", gamma, false);
+			}
+			Self::BackgroundBlur { radius, box_blur, gamma } => {
+				visitor.parameter("radius", radius, 10.);
 				visitor.parameter("box_blur", box_blur, false);
 				visitor.parameter("gamma", gamma, false);
 			}
@@ -2192,6 +2226,23 @@ impl EffectOperation {
 mod tests {
 	use super::*;
 	use vector_types::{Gradient, GradientStop};
+
+	#[test]
+	fn box_blurs_reach_their_half_width_and_a_pixel_while_gaussians_reach_three_radii() {
+		let blur = |box_blur| EffectOperation::Blur {
+			radius_mask: Graphic::default(),
+			radius: 6.,
+			box_blur,
+			gamma: false,
+		};
+		let background_blur = |box_blur| EffectOperation::BackgroundBlur { radius: 6., box_blur, gamma: false };
+
+		// Whether it blurs the content or what lies beneath it, a blur reaches as far as its kernel reads
+		for (box_blur, reach) in [(true, 7.), (false, 18.)] {
+			assert_eq!(blur(box_blur).reach(), reach, "box: {box_blur}");
+			assert_eq!(background_blur(box_blur).reach(), reach, "box: {box_blur}");
+		}
+	}
 
 	#[test]
 	fn rows_round_trip_their_operations_eliding_defaults() {
@@ -2778,6 +2829,16 @@ mod tests {
 		};
 		let runs: Vec<_> = effects.runs().into_iter().map(|(_, rows)| rows).collect();
 		assert_eq!(runs, vec![0..3, 3..4]);
+	}
+
+	#[test]
+	fn effects_painting_only_within_the_content_paint_nothing_past_it() {
+		// An inner shadow reads past the content to find the edges it casts from, but paints only within it
+		let (inner_shadow, drop_shadow) = (EffectOperation::default_for(EffectKind::InnerShadow), EffectOperation::default_for(EffectKind::DropShadow));
+		let painted = |effects: Effects| effects.reach_around_by(DAffine2::IDENTITY, [DVec2::ZERO; 2], 0., |operation| !operation.paints_only_within_content());
+		assert!(Effects::from_operations([inner_shadow.clone()]).reach() > 0.);
+		assert_eq!(painted(Effects::from_operations([inner_shadow.clone()])), DVec2::ZERO);
+		assert_eq!(painted(Effects::from_operations([inner_shadow, drop_shadow.clone()])), DVec2::splat(drop_shadow.reach()));
 	}
 
 	#[test]

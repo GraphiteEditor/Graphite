@@ -511,6 +511,8 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				};
 				place_within(&mut pieces, piece(0), &mut full, &mut filled, painted, blend_mode);
 			}
+			// An image of its own has nothing beneath it to blur
+			EffectOperation::BackgroundBlur { .. } => {}
 			// A solid paint overlay paints within the content alone, like any other paint overlay
 			EffectOperation::Adjustment(Adjustment::ColorOverlay { color, blend_mode, opacity }) => {
 				let painted = premultiplied_gamma_channels(color.with_alpha(color.a() * (opacity / 100.) as f32));
@@ -955,7 +957,7 @@ fn composite_layers(
 			PiecePlace::Within => SharePart::Whole,
 			PiecePlace::IntoContent { over: false } => SharePart::IntoContent,
 			PiecePlace::IntoContent { over: true } => SharePart::IntoContentBeneathPartOver { opacity: OPACITY, fade },
-			PiecePlace::Beneath | PiecePlace::Through { .. } => continue,
+			PiecePlace::Beneath | PiecePlace::Through { .. } | PiecePlace::Backdrop => continue,
 		};
 		content = composite_in_share(&content, tinted, full_content, piece.blend_mode, part);
 	}
@@ -977,7 +979,8 @@ fn composite_layers(
 				PiecePlace::Beneath => tinted.clone(),
 				PiecePlace::Within if !holds_content => tinted.zip(full_content, |tinted, content| tinted.map(|channel| channel * content[3])),
 				PiecePlace::Through { .. } => tinted.zip(&through_shares(full_content, &content, OPACITY, fade), |tinted, share| tinted.map(|channel| channel * share)),
-				PiecePlace::Within | PiecePlace::IntoContent { .. } => continue,
+				// What lies beneath, for a backdrop the image doesn't have
+				PiecePlace::Within | PiecePlace::IntoContent { .. } | PiecePlace::Backdrop => continue,
 			};
 			stack = Some(stack_over(stack, upper));
 		}

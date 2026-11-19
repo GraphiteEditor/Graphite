@@ -162,7 +162,7 @@ impl VelloRenderer {
 			queue,
 		};
 		let (scene, images) = scene.finish();
-		if let Err(error) = context.submit(&scene, images, max_texture_size, target, TargetAlpha::Straight) {
+		if let Err(error) = context.submit(&scene, images, max_texture_size, target, TargetAlpha::Straight, true) {
 			log::error!("Vello GPU failed to render: {error}");
 			clear(device, queue, target);
 		}
@@ -254,24 +254,86 @@ impl RenderContext<'_> {
 
 	/// Renders the scene `draw` draws into `target`, a texture of `size`, in a single Vello GPU render.
 	fn render_once(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, target_alpha: TargetAlpha) -> Result<(), RenderError> {
-		let (width, height) = (size.x as u16, size.y as u16);
 		let max_texture_size = self.device.limits().max_texture_dimension_2d;
+		let max_size = max_texture_size.min(u16::MAX as u32);
+		let (mut scene, mut images, apron) = self.draw_scene(draw, view, size, max_texture_size, largest_apron(size, max_size));
 
-		// Draw the scene for this render's size and placement, which renders its effects groups as they're drawn
-		let mut scene = self.canvas.spare_scenes.pop().unwrap_or_else(|| vello_gpu::Scene::new(width, height));
-		scene.reset_and_resize(width, height);
-		let mut builder = VelloSceneBuilder::from_vello(scene, view, max_texture_size).with_effects_renderer(self);
-		draw(&mut builder);
-		let (scene, images) = builder.finish();
+		// Content reading what lies beneath it past the scene's edges stops its drawing for one grown by as much, of which the target takes the middle
+		if let Some(apron) = apron
+			&& let Some(grown_size) = grown_render_size(size, apron, max_size)
+		{
+			self.discard_scene(scene, images);
+			let grown_view = Affine::translate((apron as f64, apron as f64)) * view;
+			let (scene, images, _) = self.draw_scene(draw, grown_view, grown_size, max_texture_size, 0);
 
-		let rendered = self.submit(&scene, images, max_texture_size, target, target_alpha);
+			let grown_target = create_texture(
+				self.device,
+				"vello_gpu_grown_target",
+				grown_size,
+				target.format(),
+				wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+			);
+			let rendered = self.submit(&scene, images, max_texture_size, &grown_target, target_alpha, true);
+			self.canvas.spare_scenes.push(scene);
+
+			let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("vello_gpu_grown_copy") });
+			encoder.copy_texture_to_texture(
+				wgpu::TexelCopyTextureInfo {
+					origin: wgpu::Origin3d { x: apron, y: apron, z: 0 },
+					..grown_target.as_image_copy()
+				},
+				target.as_image_copy(),
+				wgpu::Extent3d {
+					width: size.x,
+					height: size.y,
+					depth_or_array_layers: 1,
+				},
+			);
+			self.queue.submit([encoder.finish()]);
+			return rendered;
+		}
+
+		// Later content reading farther past the edges than a grown render holds leaves the scene to draw again, reading only what it holds
+		if apron.is_some() {
+			self.discard_scene(scene, images);
+			(scene, images, _) = self.draw_scene(draw, view, size, max_texture_size, 0);
+		}
+
+		let rendered = self.submit(&scene, images, max_texture_size, target, target_alpha, true);
 		// Once the render that draws it is submitted, the scene is free to reuse
 		self.canvas.spare_scenes.push(scene);
 		rendered
 	}
 
+	/// Draws the scene `draw` draws for a render of `size` placed by `view`, which renders its effects groups as they're drawn.
+	/// It stops at the first content reading what lies beneath it past its edges by at most `largest_apron` pixels, then returns how far past them all of it reads.
+	fn draw_scene(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, max_texture_size: u32, largest_apron: u32) -> (vello_gpu::Scene, Vec<SceneImage>, Option<u32>) {
+		let (width, height) = (size.x as u16, size.y as u16);
+		let mut scene = self.canvas.spare_scenes.pop().unwrap_or_else(|| vello_gpu::Scene::new(width, height));
+		scene.reset_and_resize(width, height);
+
+		let mut builder = VelloSceneBuilder::from_vello(scene, view, max_texture_size)
+			.with_effects_renderer(self)
+			.stopping_for_an_apron_up_to(largest_apron);
+		draw(&mut builder);
+		let apron = (!builder.drew_everything()).then(|| builder.backdrop_apron());
+		let (scene, images) = builder.finish();
+		(scene, images, apron)
+	}
+
+	/// Sets aside a drawn scene without rendering it, freeing the effects results it draws for reuse.
+	fn discard_scene(&mut self, scene: vello_gpu::Scene, images: Vec<SceneImage>) {
+		for image in images {
+			if let SceneImage::Rendered(texture) = image {
+				self.canvas.effect_textures.release(texture);
+			}
+		}
+		self.canvas.spare_scenes.push(scene);
+	}
+
 	/// Renders a drawn scene, with the images it draws, into `target`, a texture of the scene's size, in a single Vello GPU render.
-	fn submit(&mut self, scene: &vello_gpu::Scene, images: Vec<SceneImage>, max_texture_size: u32, target: &wgpu::Texture, target_alpha: TargetAlpha) -> Result<(), RenderError> {
+	/// The effects results it draws are freed for reuse after it, even if it fails when `release_failed`.
+	fn submit(&mut self, scene: &vello_gpu::Scene, images: Vec<SceneImage>, max_texture_size: u32, target: &wgpu::Texture, target_alpha: TargetAlpha, release_failed: bool) -> Result<(), RenderError> {
 		let device = self.device;
 		let (width, height) = (scene.width(), scene.height());
 		let size = UVec2::new(width as u32, height as u32);
@@ -350,10 +412,12 @@ impl RenderContext<'_> {
 		queue.submit([encoder.finish()]);
 		drop((gpu, queue));
 
-		// Once the render that draws them is submitted, its effects results are free to reuse
-		for image in images {
-			if let SceneImage::Rendered(texture) = image {
-				self.canvas.effect_textures.release(texture);
+		// Once the render that draws them is submitted, its effects results are free to reuse, unless a failed render leaves them still to draw
+		if rendered.is_ok() || release_failed {
+			for image in images {
+				if let SceneImage::Rendered(texture) = image {
+					self.canvas.effect_textures.release(texture);
+				}
 			}
 		}
 
@@ -376,6 +440,7 @@ impl EffectsRenderer for RenderContext<'_> {
 		opacity: f32,
 		effect_to_pixels: DAffine2,
 		frame: Option<graphic_types::resampling::EffectFrame>,
+		backdrop: Option<(&wgpu::Texture, Affine)>,
 		capture: Option<EffectCapture>,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
@@ -408,6 +473,7 @@ impl EffectsRenderer for RenderContext<'_> {
 			effect_to_pixels,
 			frame,
 			&paint_textures,
+			backdrop,
 			capture,
 		);
 		effect_textures.release(content_texture);
@@ -415,6 +481,31 @@ impl EffectsRenderer for RenderContext<'_> {
 
 		results
 	}
+
+	fn render_backdrop(&mut self, scene: &vello_gpu::Scene, images: &[SceneImage], max_texture_size: u32) -> Option<wgpu::Texture> {
+		let size = UVec2::new(scene.width() as u32, scene.height() as u32);
+		let backdrop = self.canvas.effect_textures.acquire(self.device, size, self.renderer.precise_format);
+
+		// A failed render leaves the scene to go on drawing what it drew, so the results it draws stay in use
+		match self.submit(scene, images.to_vec(), max_texture_size, &backdrop, TargetAlpha::Premultiplied, false) {
+			Ok(()) => Some(backdrop),
+			Err(error) => {
+				log::error!("Vello GPU failed to render what lies beneath content reading it: {error}");
+				self.canvas.effect_textures.release(backdrop);
+				None
+			}
+		}
+	}
+}
+
+/// The widest apron of pixels past each edge that a render of `size` can grow by and still fit a texture of `max_size`.
+fn largest_apron(size: UVec2, max_size: u32) -> u32 {
+	max_size.saturating_sub(size.max_element()) / 2
+}
+
+/// The size of a render of `size` grown by an `apron` of pixels past each edge, or `None` without one or if it's too large for a texture of `max_size`.
+fn grown_render_size(size: UVec2, apron: u32, max_size: u32) -> Option<UVec2> {
+	(apron > 0 && apron <= largest_apron(size, max_size)).then(|| size + UVec2::splat(2 * apron))
 }
 
 /// Leaves `target` transparent.

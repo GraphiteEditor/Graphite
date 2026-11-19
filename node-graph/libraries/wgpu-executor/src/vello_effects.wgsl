@@ -3,9 +3,9 @@
 struct Parameters {
 	// Converts a target pixel's position into the normalized coordinates the inputs are sampled at
 	target_to_uv: vec2<f32>,
-	// One step along the axis a kernel runs, in normalized coordinates
+	// One step along the axis a kernel runs, in normalized coordinates, or values described where a pass reads them
 	step: vec2<f32>,
-	// How far a silhouette is cast, in normalized coordinates
+	// How far a silhouette is cast, in normalized coordinates, or values described where a pass reads them
 	offset: vec2<f32>,
 	// A pass's scalar setting, like a scale factor, fill, opacity, or knockout cover, described where it reads it
 	amount: f32,
@@ -678,6 +678,17 @@ fn linear_to_srgb(linear: vec3<f32>) -> vec3<f32> {
 @fragment
 fn flood(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	return parameters.color;
+}
+
+// Where a pixel at `position` lands in the scene's backdrop, in its pixels, placed by the linear map with the columns `step` and `offset`, then moved by `values.xy`
+fn backdrop_point(position: vec2<f32>) -> vec2<f32> {
+	return parameters.values.xy + mat2x2<f32>(parameters.step, parameters.offset) * position;
+}
+
+// What lies beneath the content, sampled from the scene's backdrop (`source`) where each pixel lands
+@fragment
+fn sample_backdrop(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	return textureSampleLevel(source, linear_sampler, backdrop_point(position.xy) / vec2<f32>(textureDimensions(source)), 0.);
 }
 
 // A tinted image cut to the full-strength `content`, for a piece within the content drawn in a layer of its own
