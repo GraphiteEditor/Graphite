@@ -135,6 +135,9 @@ fn field(value_source: RegistryValueSource, default_type: Option<Type>, constant
 		progression: false,
 		constant,
 		baked: false,
+		labels: None,
+		integer: false,
+		blank_assist: true,
 	}
 }
 
