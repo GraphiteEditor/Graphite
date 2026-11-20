@@ -131,7 +131,9 @@ pub fn visit_kernel<V: AdjustmentVisitor>(adjustment: &Adjustment, visitor: V) -
 			let exponent = if *inverse { 1. / gamma } else { gamma };
 			visitor.visit(GammaCorrection { exponent: exponent as f32 })
 		}
-		Adjustment::MakeOpaque => visitor.visit(MakeOpaque),
+		Adjustment::MakeOpaque { strength } => visitor.visit(MakeOpaque {
+			strength: (strength / 100.).clamp(0., 1.) as f32,
+		}),
 		Adjustment::BrightnessContrast {
 			brightness,
 			contrast,
@@ -438,15 +440,23 @@ impl MapColor for GammaCorrection {
 	}
 }
 
-struct MakeOpaque;
+struct MakeOpaque {
+	strength: f32,
+}
 
 impl MapColor for MakeOpaque {
 	fn map_cpu(&self, color: Color) -> Color {
-		color.with_alpha(1.)
+		// At full strength, even an alpha that isn't finite becomes opaque
+		if self.strength >= 1. {
+			return color.with_alpha(1.);
+		}
+
+		// Alpha moves toward 1 by the strength, in a form exact at both ends, keeping the straight color
+		color.with_alpha(color.a() * (1. - self.strength) + self.strength)
 	}
 
 	fn encode_step(&self, steps: &mut AdjustmentSteps) {
-		steps.push(StepKind::MakeOpaque, []);
+		steps.push(StepKind::MakeOpaque, [texel(&[self.strength])]);
 	}
 }
 
@@ -1976,6 +1986,25 @@ mod tests {
 		for spread in [GradientSpread::Repeat, GradientSpread::Clear] {
 			let ramp = map(vec![stop(0., 0.), stop(1., 1.)], GradientInterpolation::Linear, spread);
 			assert_eq!((mapped(&ramp, 0), mapped(&ramp, 255)), (0., 1.), "{spread:?}");
+		}
+	}
+
+	#[test]
+	fn making_opaque_lifts_alpha_by_its_strength_keeping_the_straight_color() {
+		let make_opaque = |strength| Adjustment::MakeOpaque { strength };
+
+		// Even a fully transparent pixel's hidden color shows, as the strength lifts its alpha
+		for color in [COLORS[1], Color::from_rgbaf32_unchecked(0.8, 0.4, 0.2, 0.), Color::from_rgbaf32_unchecked(0.3, 0.6, 0.1, 0.1)] {
+			assert_eq!(adjust_color(&make_opaque(0.), color), color);
+			assert_eq!(adjust_color(&make_opaque(100.), color), color.with_alpha(1.));
+
+			let half = adjust_color(&make_opaque(50.), color);
+			assert_eq!(half.with_alpha(color.a()), color);
+			assert!((half.a() - (color.a() + 1.) / 2.).abs() < 1e-6, "{half:?}");
+		}
+
+		for alpha in [f32::NAN, f32::INFINITY] {
+			assert_eq!(adjust_color(&make_opaque(100.), Color::from_rgbaf32_unchecked(0.8, 0.4, 0.2, alpha)).a(), 1.);
 		}
 	}
 }

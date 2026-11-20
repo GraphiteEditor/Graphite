@@ -1224,6 +1224,7 @@ impl EffectOperation {
 				DisplaceMode::XAndY => *offset == DVec2::ZERO,
 			},
 			Self::Adjustment(Adjustment::ColorOverlay { color, opacity, .. }) => color.a() <= 0. || *opacity <= 0.,
+			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Mask { density, .. } => *density <= 0.,
 			Self::Feather { distance } => *distance <= 0.,
 			Self::ConvolutionKernel { .. } => self.convolution().is_none(),
@@ -1636,7 +1637,7 @@ impl EffectOperation {
 			},
 			EffectKind::Desaturate => Self::Adjustment(Adjustment::Desaturate { method: Default::default() }),
 			EffectKind::GammaCorrection => Self::Adjustment(Adjustment::GammaCorrection { gamma: 0., inverse: false }),
-			EffectKind::MakeOpaque => Self::Adjustment(Adjustment::MakeOpaque),
+			EffectKind::MakeOpaque => Self::Adjustment(Adjustment::MakeOpaque { strength: 0. }),
 			EffectKind::BrightnessContrast => Self::Adjustment(Adjustment::BrightnessContrast {
 				brightness: 0.,
 				contrast: 0.,
