@@ -64,13 +64,21 @@ impl DynamicExecutor {
 	/// Adds the [`ProtoNetwork`] to the existing [`BorrowTree`], reusing nodes where possible.
 	#[cfg_attr(debug_assertions, inline(never))]
 	pub fn insert(&mut self, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
-		let output = self.insert_nodes(proto_network)?;
+		let output = self.insert_nodes(proto_network, true)?;
+		self.free_orphaned_nodes();
+		Ok(output)
+	}
+
+	/// Adds the [`ProtoNetwork`] like [`insert`](Self::insert), but leaves the source map and the type deltas to the other
+	/// outputs, so the document paths it shares with them keep naming their nodes.
+	pub fn insert_unnamed(&mut self, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
+		let output = self.insert_nodes(proto_network, false)?;
 		self.free_orphaned_nodes();
 		Ok(output)
 	}
 
 	pub fn replace(&mut self, output: OutputHandle, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
-		let inserted = self.insert_nodes(proto_network)?;
+		let inserted = self.insert_nodes(proto_network, true)?;
 		let Some(replaced) = Arc::into_inner(output.0) else { return Ok(inserted) };
 		let live: Vec<NodeId> = self.outputs.iter().filter_map(Weak::upgrade).map(|output| *output).collect();
 		let mut pending = vec![replaced];
@@ -92,8 +100,12 @@ impl DynamicExecutor {
 		self.type_deltas.take()
 	}
 
-	fn insert_nodes(&mut self, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
+	fn insert_nodes(&mut self, proto_network: ProtoNetwork, names_paths: bool) -> Result<OutputHandle, GraphErrors> {
 		self.typing_context.update(&proto_network).inspect_err(|_| {
+			if !names_paths {
+				return;
+			}
+
 			// If there is an error then get types that have been resolved before the error
 			let add = proto_network
 				.nodes
@@ -116,7 +128,7 @@ impl DynamicExecutor {
 
 		let output = proto_network.output;
 
-		let add = self.tree.update(proto_network, &self.typing_context)?;
+		let add = self.tree.update(proto_network, &self.typing_context, names_paths)?;
 
 		self.outputs.retain(|output| output.strong_count() > 0);
 		let held = self.outputs.iter().filter_map(Weak::upgrade).find(|held| **held == output);
@@ -311,12 +323,17 @@ impl BorrowTree {
 		Ok(nodes)
 	}
 
-	/// Pushes new nodes into the tree
-	pub fn update(&mut self, proto_network: ProtoNetwork, typing_context: &TypingContext) -> Result<Vec<Path>, GraphErrors> {
+	/// Pushes new nodes into the tree, naming each for its document path in the source map if `names_paths`. Returns the
+	/// paths whose node or types changed.
+	pub fn update(&mut self, proto_network: ProtoNetwork, typing_context: &TypingContext, names_paths: bool) -> Result<Vec<Path>, GraphErrors> {
 		let mut new_nodes: Vec<_> = Vec::new();
 		// TODO: Problem: When a passthrough node is connected directly to an export the first input to the passthrough node is not added to the proto network, while the second input is. This means the primary input does not have a type.
 		for (id, node) in proto_network.nodes {
-			if !self.nodes.contains_key(&id) {
+			if !names_paths {
+				if !self.nodes.contains_key(&id) {
+					self.construct_node(id, node, typing_context)?;
+				}
+			} else if !self.nodes.contains_key(&id) {
 				new_nodes.push(node.original_location.path.clone().unwrap_or_default().into());
 				self.push_node(id, node, typing_context)?;
 			} else if self.update_source_map(id, typing_context, &node) {
@@ -534,6 +551,11 @@ impl BorrowTree {
 	/// - Returns an error if no constructor is found for the given node ID.
 	fn push_node(&mut self, id: NodeId, proto_node: ProtoNode, typing_context: &TypingContext) -> Result<(), GraphErrors> {
 		self.update_source_map(id, typing_context, &proto_node);
+		self.construct_node(id, proto_node, typing_context)
+	}
+
+	/// Constructs the node and stores it in the tree, without naming it for its path in the source map.
+	fn construct_node(&mut self, id: NodeId, proto_node: ProtoNode, typing_context: &TypingContext) -> Result<(), GraphErrors> {
 		self.context_features.insert(id, proto_node.upstream_context_features);
 		let path = proto_node.original_location.path.clone().unwrap_or_default();
 

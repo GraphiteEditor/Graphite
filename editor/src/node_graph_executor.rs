@@ -125,6 +125,12 @@ pub enum NodeGraphUpdate {
 		id: u64,
 		result: Box<ExecutionResult>,
 	},
+	DocumentCapture {
+		document_id: DocumentId,
+		step: document_graph_storage::TimeStamp,
+		/// `None` when the capture couldn't be rendered, or a newer graph replaced the one the request was for, so it can be asked again.
+		capture: Option<Box<crate::messages::portfolio::history::utility_types::DocumentCapture>>,
+	},
 }
 
 #[derive(Debug)]
@@ -289,6 +295,41 @@ impl NodeGraphExecutor {
 			Ok(()) => Message::NoOp,
 			Err(_) => no_svg,
 		}
+	}
+
+	/// Asks for the document as rendered once what was submitted before has run, for the History panel's `step`, with the area `detail` close up.
+	/// Returns false when the runtime doesn't hold the document's graph as it is now, so nothing was asked.
+	pub fn submit_document_capture(&self, document: &DocumentMessageHandler, document_id: DocumentId, step: document_graph_storage::TimeStamp, detail: Option<[DVec2; 2]>) -> bool {
+		let graph_hash = document.network_interface.network_hash().wrapping_add(document.resources.resolved_hash());
+		if self.node_graph_document != Some(document_id) || self.node_graph_hash != graph_hash {
+			return false;
+		}
+
+		self.sender
+			.send(GraphRuntimeRequest::CaptureDocument { document_id, step, detail })
+			.expect("Failed to send the capture request");
+		true
+	}
+
+	/// Asks for a past state of the document, `network` with its `layers`, rendered for the History panel's `step` like
+	/// [`submit_document_capture`](Self::submit_document_capture) renders the current one. Returns false when the runtime
+	/// holds another document's graph, which the past state wouldn't share any nodes with.
+	pub fn submit_past_capture(&self, document_id: DocumentId, step: document_graph_storage::TimeStamp, mut network: NodeNetwork, layers: &[Vec<NodeId>], detail: Option<[DVec2; 2]>) -> bool {
+		if self.node_graph_document != Some(document_id) {
+			return false;
+		}
+
+		prepare_network(&mut network, &[], layers);
+		let thumbnails = thumbnail_sources(&network, layers);
+		let past = runtime::PastCapture {
+			document_id,
+			step,
+			network,
+			thumbnails,
+			detail,
+		};
+		self.sender.send(GraphRuntimeRequest::CapturePast(past)).expect("Failed to send the capture request");
+		true
 	}
 
 	pub fn submit_thumbnails_in_view(&self, document: &DocumentMessageHandler, document_id: DocumentId) {
@@ -780,6 +821,7 @@ impl NodeGraphExecutor {
 					}
 				}
 				NodeGraphUpdate::Export { id: export_id, result } => self.receive_export(export_id, *result, document, responses),
+				NodeGraphUpdate::DocumentCapture { document_id, step, capture } => responses.add(HistoryMessage::Captured { document_id, step, capture }),
 			}
 		}
 

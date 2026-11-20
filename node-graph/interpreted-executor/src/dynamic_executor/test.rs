@@ -1207,6 +1207,29 @@ fn networks_are_executed_side_by_side_by_their_handles() {
 }
 
 #[test]
+fn an_unnamed_output_leaves_its_paths_naming_the_other_outputs_nodes() {
+	let network = |node: u64| ProtoNetwork {
+		inputs: vec![],
+		output: NodeId(node),
+		nodes: vec![(NodeId(node), ProtoNode::value(ConstructionArgs::Value(TaggedValue::Number(node as f64).into()), vec![NodeId(0)]))],
+	};
+	let mut executor = DynamicExecutor::default();
+	let named = executor.insert(network(0)).unwrap();
+	let unnamed = executor.insert_unnamed(network(1)).unwrap();
+
+	let named_for_path = |executor: &DynamicExecutor| executor.tree().source_map().get([NodeId(0)].as_slice()).map(|(id, _)| *id);
+	assert_eq!(named_for_path(&executor), Some(NodeId(0)), "the path still names the first output's node");
+	let context: Context = None;
+	assert_eq!(executor.execute(&unnamed, context).unwrap(), Poll::Final(TaggedValue::Number(1.)));
+
+	drop(unnamed);
+	executor.insert(source_network(2)).unwrap();
+	assert!(executor.tree().get(NodeId(1)).is_none(), "the unnamed output's own node is freed with its handle");
+	assert_eq!(named_for_path(&executor), Some(NodeId(0)), "freeing it leaves the path naming the first output's node");
+	drop(named);
+}
+
+#[test]
 fn an_output_that_is_already_held_shares_its_handle() {
 	let mut executor = DynamicExecutor::default();
 	let first = executor.insert(source_network(0)).unwrap();
