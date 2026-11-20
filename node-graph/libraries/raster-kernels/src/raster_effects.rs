@@ -4,6 +4,7 @@
 use crate::adjustments::adjust_colors;
 use crate::blending::blend_gamma;
 use crate::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH, Plane};
+use crate::envelope_kernels::EnvelopeRasterizer;
 use crate::generators::pattern_sampler;
 use crate::layer_blending::blend_layer;
 use crate::masks::{feather_strength, mask_strength, masked, masked_box_blur_luminances, masked_radius_blur, masked_radius_blur_codes, variable_box_blur};
@@ -26,7 +27,7 @@ use graphic_types::effects::{
 use graphic_types::filters::sharpens_coverage;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::masks::masked_radius_blur_levels;
-use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, RadialBlur, map_displacement, warp_frame};
+use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, RadialBlur, envelope_of, map_displacement, warp_frame};
 use raster_types::parallel_rows::fill_rows;
 use raster_types::{CPU, Image, Raster};
 use std::collections::HashMap;
@@ -576,6 +577,21 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				// Where its square collapses, Polar Coordinates clears everything
 				let warped = |plane: &Plane<[f32; 4]>| match &square {
 					Some(square) => frame_warped(plane, &warp, square),
+					None => Plane::new(plane.width, plane.height),
+				};
+				full = warped(&full);
+				filled = filled.map(|filled| warped(&filled));
+			}
+			EffectOperation::EnvelopeWarp { .. } => {
+				// The square the warp's transform places from the content's origin, at the image's corner past the margin
+				let Some((envelope, transform)) = envelope_of(operation) else { continue };
+				let warp = warp_frame(transform, effect_to_plane).map(|square| EnvelopeRasterizer::new(&envelope.mesh(square.size), &square, full.width, full.height));
+
+				merge_beneath(&mut full, &mut filled, &mut beneath);
+
+				// Where its square collapses, it clears everything
+				let warped = |plane: &Plane<[f32; 4]>| match &warp {
+					Some(warp) => warp.warped(plane),
 					None => Plane::new(plane.width, plane.height),
 				};
 				full = warped(&full);
@@ -1501,6 +1517,65 @@ mod tests {
 		for radius_mask in [Graphic::default(), Graphic::GraphicList(core_types::list::List::new()), no_pixels] {
 			assert!(blurred(Some(radius_mask)) == plain, "a radius mask drawing nothing changes the blur");
 		}
+	}
+
+	fn envelope_warp(style: graphic_types::EnvelopeStyle, bend: f64, transform: DAffine2) -> EffectOperation {
+		EffectOperation::EnvelopeWarp {
+			style,
+			bend,
+			horizontal_distortion: 0.,
+			vertical_distortion: 0.,
+			vertical: false,
+			transform,
+		}
+	}
+
+	#[test]
+	fn envelope_warps_keep_the_edge_fade_their_patch_carries_past_their_square() {
+		use graphic_types::{Effect, EnvelopeStyle, stamp_effect};
+
+		// Styles that keep the sides of a square on the image in place but stretch across them, so only the fade of its edge lands past the square
+		for (style, bend) in [(EnvelopeStyle::Twist, 100.), (EnvelopeStyle::Twist, -100.), (EnvelopeStyle::Fisheye, -60.)] {
+			let mut item = Item::new_from_element(Raster::new_cpu(Image {
+				width: 40,
+				height: 20,
+				data: vec![Color::WHITE; 40 * 20],
+			}))
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(40., 20.)));
+			let on_image = DAffine2::from_translation(DVec2::new(20., 10.)) * DAffine2::from_scale(DVec2::new(40., 20.));
+			stamp_effect(&mut item, Effect::new(&envelope_warp(style, bend, on_image)));
+
+			// The image's outermost pixels are clear, so none of the fade is cut at its edge
+			let evaluated = evaluate_raster_effects(item);
+			let raster = evaluated.element();
+			let (width, height) = (raster.width as usize, raster.height as usize);
+			let outermost = (0..width * height).filter(|index| index % width == 0 || index % width == width - 1 || index / width == 0 || index / width == height - 1);
+			let worst = outermost.map(|index| raster.data[index].a()).fold(0., f32::max);
+			assert!(worst < 1e-3, "{style:?} at {bend} ends at a hard edge with alpha {worst} on a {width} by {height} image");
+		}
+	}
+
+	#[test]
+	fn envelope_warps_clear_what_earlier_warps_bent_past_their_square() {
+		use graphic_types::{Effect, EnvelopeStyle, stamp_effect};
+
+		// A square image bent into an arc within a square on it, its ends reaching 0.707 of its width past its sides, then stretched four times as wide
+		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(40, 40, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(40.)));
+		let on_square = DAffine2::from_translation(DVec2::splat(20.)) * DAffine2::from_scale(DVec2::splat(40.));
+		stamp_effect(&mut item, Effect::new(&envelope_warp(EnvelopeStyle::Arc, 50., on_square)));
+		let mut item = item.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(160., 40.)));
+
+		// A flag stamped after the stretch, in a run of its own within a square on the stretched image, only raises and lowers what lies within it, clearing the arc's ends past its sides
+		let on_stretched = DAffine2::from_translation(DVec2::new(80., 20.)) * DAffine2::from_scale(DVec2::new(160., 40.));
+		stamp_effect(&mut item, Effect::new(&envelope_warp(EnvelopeStyle::Flag, 30., on_stretched)));
+		let evaluated = evaluate_raster_effects(item);
+		let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
+		let raster = evaluated.element();
+
+		let across = |x: u32| placement.transform_point2(DVec2::new((x as f64 + 0.5) / raster.width as f64, 0.)).x;
+		let opaque_columns = (0..raster.width).filter(|&x| (0..raster.height).any(|y| raster.data[(y * raster.width + x) as usize].a() > 0.5));
+		let (left, right) = opaque_columns.fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), x| (left.min(across(x)), right.max(across(x))));
+		assert!((-1.0..10.).contains(&left) && (150.0..161.).contains(&right), "the arc spans {left} to {right}");
 	}
 
 	#[test]

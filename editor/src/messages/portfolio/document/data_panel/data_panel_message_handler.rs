@@ -7,6 +7,7 @@ use crate::messages::tool::tool_messages::tool_prelude::*;
 use crate::node_graph_executor::InspectedContext;
 use glam::{Affine2, DAffine2, Vec2};
 use graph_craft::document::NodeId;
+use graphene_std::EnvelopeStyle;
 use graphene_std::animation::RealTimeMode;
 use graphene_std::blending::BlendMode;
 use graphene_std::color::SRGBA8;
@@ -1274,6 +1275,7 @@ impl_table_item_layout_for_choice_enum!(
 	BevelStyle,
 	RadialBlurMethod,
 	SpherizeMode,
+	EnvelopeStyle,
 	WaveType,
 	DisplaceMode,
 	EffectKind,
@@ -1469,6 +1471,7 @@ macro_rules! known_item_types {
 			BevelTechnique,
 			RadialBlurMethod,
 			SpherizeMode,
+			EnvelopeStyle,
 			WaveType,
 			DisplaceMode,
 			DashPattern,

@@ -3,6 +3,7 @@ pub mod appearance;
 pub mod artboard;
 pub mod effect_layers;
 pub mod effects;
+pub mod envelope;
 pub mod filters;
 pub mod generator;
 pub mod graphic;
@@ -23,6 +24,7 @@ pub use effects::{
 	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowSource, GlowTechnique, MinimumMaximumMode, linked_to_content, paint_with_envelope_effects,
 	stamp_effect, stamped_transform,
 };
+pub use envelope::EnvelopeStyle;
 pub use filters::NoiseDistribution;
 pub use generator::Generator;
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};

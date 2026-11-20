@@ -9,7 +9,7 @@ use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::effect_layers::{EffectLayers, EffectPiece, LayerPart, PiecePlace, is_pixel_filter};
 use graphic_types::effects::{EffectCapture, GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill, OutlineFill, bevel_light, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset};
 use graphic_types::masks::{mask_feather_sigma, masked_radius_blur_levels};
-use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, RadialBlur, warp_frame};
+use graphic_types::resampling::{DisplacementField, EffectFrame, EnvelopeTessellation, FrameWarp, RadialBlur, envelope_of, warp_frame};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowSource, GlowTechnique};
 use raster_kernels::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH, chamfer_passes};
 use raster_kernels::resample_kernels::MotionBlurShear;
@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wgpu::util::DeviceExt;
 
+mod envelope;
 mod filters;
 mod masks;
 mod resample;
@@ -86,14 +87,22 @@ fn kernel_taps(kernel: BlurKernel, levels: u32) -> Vec<[f32; 4]> {
 	taps
 }
 
-/// A pipeline running the `entry_point` of `shader` over one triangle covering a target of `format`.
-pub(crate) fn full_target_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, entry_point: &'static str, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+/// A pipeline running the `vertex_entry_point` and then the fragment `entry_point` of `shader` into a target of `format`, blending by `blend` (or writing without it).
+pub(crate) fn pass_pipeline(
+	device: &wgpu::Device,
+	layout: &wgpu::PipelineLayout,
+	shader: &wgpu::ShaderModule,
+	vertex_entry_point: &'static str,
+	entry_point: &'static str,
+	format: wgpu::TextureFormat,
+	blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
 	device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 		label: Some(entry_point),
 		layout: Some(layout),
 		vertex: wgpu::VertexState {
 			module: shader,
-			entry_point: Some("vertex"),
+			entry_point: Some(vertex_entry_point),
 			compilation_options: Default::default(),
 			buffers: &[],
 		},
@@ -103,7 +112,7 @@ pub(crate) fn full_target_pipeline(device: &wgpu::Device, layout: &wgpu::Pipelin
 			compilation_options: Default::default(),
 			targets: &[Some(wgpu::ColorTargetState {
 				format,
-				blend: None,
+				blend,
 				write_mask: wgpu::ColorWrites::ALL,
 			})],
 		}),
@@ -148,6 +157,7 @@ impl EffectPasses {
 					include_str!("vello_hash.wgsl"),
 					include_str!("vello_effects/filters.wgsl"),
 					include_str!("vello_resample.wgsl"),
+					include_str!("vello_envelope.wgsl"),
 					include_str!("vello_styles.wgsl"),
 					include_str!("vello_masks.wgsl")
 				)
@@ -178,9 +188,10 @@ impl EffectPasses {
 					ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
 					count: None,
 				},
+				// The envelope warp's vertices read the parameters too
 				wgpu::BindGroupLayoutEntry {
 					binding: 4,
-					visibility: wgpu::ShaderStages::FRAGMENT,
+					visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
 					ty: wgpu::BindingType::Buffer {
 						ty: wgpu::BufferBindingType::Uniform,
 						has_dynamic_offset: false,
@@ -218,11 +229,17 @@ impl EffectPasses {
 	}
 
 	fn pipeline(&self, device: &wgpu::Device, entry_point: &'static str, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+		self.pipeline_with(device, "vertex", entry_point, format, None)
+	}
+
+	/// The pipeline running the fragment shader's `entry_point` into `format` after the `vertex_entry_point`, blending by `blend` (or writing without it).
+	/// It's cached by the fragment shader's entry point, so each takes one vertex shader and blend.
+	fn pipeline_with(&self, device: &wgpu::Device, vertex_entry_point: &'static str, entry_point: &'static str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
 		let mut pipelines = self.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
 
 		pipelines
 			.entry((entry_point, format))
-			.or_insert_with(|| full_target_pipeline(device, &self.pipeline_layout, &self.shader, entry_point, format))
+			.or_insert_with(|| pass_pipeline(device, &self.pipeline_layout, &self.shader, vertex_entry_point, entry_point, format, blend))
 			.clone()
 	}
 
@@ -763,6 +780,29 @@ impl EffectPasses {
 					full = Some(warped(&mut recorder, unwarped));
 					filled = filled.map(|filled| warped(&mut recorder, filled));
 				}
+				EffectOperation::EnvelopeWarp { .. } => {
+					// The square the warp's transform places in the effect space, measured from its origin (the content's)
+					let Some((envelope, transform)) = envelope_of(operation) else { continue };
+					let square = warp_frame(transform, effect_to_pixels);
+					let tessellation = square
+						.as_ref()
+						.and_then(|square| EnvelopeTessellation::new(&envelope.mesh(square.size), square, recorder.size.as_dvec2()));
+
+					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
+					let unwarped = full.take().unwrap_or_else(|| recorder.scale(content, 1.));
+
+					// Where its square collapses, or the patch reaches none of the image, it clears everything
+					let warped = |recorder: &mut PassRecorder, texture: wgpu::Texture| match (&square, &tessellation) {
+						(Some(square), Some(tessellation)) => recorder.envelope_warp(texture, square, tessellation),
+						_ => {
+							let cleared = recorder.scale(&texture, 0.);
+							recorder.textures.release(texture);
+							cleared
+						}
+					};
+					full = Some(warped(&mut recorder, unwarped));
+					filled = filled.map(|filled| warped(&mut recorder, filled));
+				}
 				EffectOperation::Ripple { .. } | EffectOperation::Wave { .. } => {
 					let (Some(frame), Some((field, edge_mode))) = (&frame, DisplacementField::of(operation)) else {
 						continue;
@@ -1092,6 +1132,21 @@ impl EffectPasses {
 		content: Option<&wgpu::TextureView>,
 		parameters: Parameters,
 	) {
+		let bind_group = self.bind_group(device, size, source, secondary, content, parameters);
+		let pipeline = self.pipeline(device, entry_point, format);
+		Self::draw(encoder, entry_point, target, &bind_group, &[(&pipeline, 3, 1)]);
+	}
+
+	/// The bind group of a pass into a target `size` texels across, reading the `source` view and optionally the `secondary` and `content` views.
+	fn bind_group(
+		&self,
+		device: &wgpu::Device,
+		size: UVec2,
+		source: &wgpu::TextureView,
+		secondary: Option<&wgpu::TextureView>,
+		content: Option<&wgpu::TextureView>,
+		parameters: Parameters,
+	) -> wgpu::BindGroup {
 		let parameters = Parameters {
 			target_to_uv: [1. / size.x as f32, 1. / size.y as f32],
 			..parameters
@@ -1103,7 +1158,7 @@ impl EffectPasses {
 			contents: bytemuck::bytes_of(&parameters),
 			usage: wgpu::BufferUsages::UNIFORM,
 		});
-		let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+		device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("vello_effects_bind_group"),
 			layout: &self.bind_group_layout,
 			entries: &[
@@ -1128,34 +1183,33 @@ impl EffectPasses {
 					resource: parameters_buffer.as_entire_binding(),
 				},
 			],
-		});
-
-		let pipeline = self.pipeline(device, entry_point, format);
-		draw_covering(encoder, entry_point, &pipeline, &bind_group, target);
+		})
 	}
-}
 
-/// Records a pass clearing `target` and drawing one triangle covering it with the `pipeline` reading the `bind_group`.
-fn draw_covering(encoder: &mut wgpu::CommandEncoder, label: &str, pipeline: &wgpu::RenderPipeline, bind_group: &wgpu::BindGroup, target: &wgpu::TextureView) {
-	let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-		label: Some(label),
-		color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-			view: target,
-			resolve_target: None,
-			ops: wgpu::Operations {
-				load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-				store: wgpu::StoreOp::Store,
-			},
-			depth_slice: None,
-		})],
-		depth_stencil_attachment: None,
-		timestamp_writes: None,
-		occlusion_query_set: None,
-		multiview_mask: None,
-	});
-	pass.set_pipeline(pipeline);
-	pass.set_bind_group(0, bind_group, &[]);
-	pass.draw(0..3, 0..1);
+	/// Records a render pass clearing `target` and then, for each of the `draws` in order, drawing its count of vertices through its pipeline its count of instances over.
+	fn draw(encoder: &mut wgpu::CommandEncoder, label: &str, target: &wgpu::TextureView, bind_group: &wgpu::BindGroup, draws: &[(&wgpu::RenderPipeline, u32, u32)]) {
+		let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+			label: Some(label),
+			color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+				view: target,
+				resolve_target: None,
+				ops: wgpu::Operations {
+					load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+					store: wgpu::StoreOp::Store,
+				},
+				depth_slice: None,
+			})],
+			depth_stencil_attachment: None,
+			timestamp_writes: None,
+			occlusion_query_set: None,
+			multiview_mask: None,
+		});
+		pass.set_bind_group(0, bind_group, &[]);
+		for &(pipeline, vertices, instances) in draws {
+			pass.set_pipeline(pipeline);
+			pass.draw(0..vertices, 0..instances);
+		}
+	}
 }
 
 /// Whether an operation leaves the content as it is, by its settings alone or as a blur or bevel too slight to see at this scale.
@@ -1685,7 +1739,7 @@ impl PassRecorder<'_> {
 		});
 
 		let pipeline = shaders.pipeline(self.device, prepared.shader, format);
-		draw_covering(&mut self.encoder, "adjust", &pipeline, &bind_group, target);
+		EffectPasses::draw(&mut self.encoder, "adjust", target, &bind_group, &[(&pipeline, 3, 1)]);
 
 		#[cfg(test)]
 		self.textures.drawn_passes.push("adjust");

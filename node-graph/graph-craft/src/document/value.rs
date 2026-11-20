@@ -549,6 +549,7 @@ tagged_value! {
 	NoiseDistribution(graphic_types::NoiseDistribution),
 	RadialBlurMethod(graphic_types::RadialBlurMethod),
 	SpherizeMode(graphic_types::SpherizeMode),
+	EnvelopeStyle(graphic_types::EnvelopeStyle),
 	WaveType(graphic_types::WaveType),
 	DisplaceMode(graphic_types::DisplaceMode),
 	GridType(vector::misc::GridType),
