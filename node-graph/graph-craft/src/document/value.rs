@@ -548,6 +548,7 @@ tagged_value! {
 	BevelTechnique(graphic_types::BevelTechnique),
 	NoiseDistribution(graphic_types::NoiseDistribution),
 	RadialBlurMethod(graphic_types::RadialBlurMethod),
+	WarpStyle(graphic_types::WarpStyle),
 	WaveType(graphic_types::WaveType),
 	DisplaceMode(graphic_types::DisplaceMode),
 	GridType(vector::misc::GridType),

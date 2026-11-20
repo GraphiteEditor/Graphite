@@ -9,6 +9,7 @@ pub mod graphic;
 pub mod masks;
 pub(crate) mod parameters;
 pub mod resampling;
+pub mod warp;
 
 // Re-export all transitive dependencies so downstream crates only need to depend on graphic-types
 pub use core_types;
@@ -28,6 +29,7 @@ pub use generator::Generator;
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};
 pub use masks::MaskMode;
 pub use resampling::{DisplaceMode, RadialBlurMethod, WaveType};
+pub use warp::WarpStyle;
 
 pub mod migrations {
 	use crate::Vector;
