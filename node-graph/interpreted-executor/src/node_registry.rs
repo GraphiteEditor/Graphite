@@ -2,9 +2,9 @@ use dyn_any::StaticType;
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::Resource;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
-use graph_craft::document::value::RenderOutput;
+use graph_craft::document::value::{AnimationHold, RenderOutput};
 use graph_craft::proto::{NodeConstructor, TypeErasedBox};
-use graphene_animation::AnimationCurve;
+use graphene_animation::{AnimationCurve, AnimationCurveVec2, IntegerAnimationCurve};
 use graphene_std::WarpStyle;
 use graphene_std::animation::RealTimeMode;
 use graphene_std::any::DynAnyNode;
@@ -338,6 +338,9 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 				RowsOrColumns,
 				Resource,
 				AnimationCurve,
+				AnimationCurveVec2,
+				IntegerAnimationCurve,
+				AnimationHold,
 			)
 		};
 	}
@@ -447,6 +450,77 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		}};
 	}
 	node_types.extend(ranked_value_types!(cache_chain_nodes));
+	// Each type of value without in-between states gets its own node for evaluating its held animations, named for that type,
+	// since the held animation stores its values as tagged values that don't say which type of value the node produces
+	macro_rules! held_value_nodes {
+		($($element:ty),* $(,)?) => {{
+			let entries: Vec<(ProtoNodeIdentifier, NodeConstructor, NodeIOTypes)> = vec![$(
+				(
+					AnimationHold::evaluation_node(std::any::type_name::<$element>()),
+					|mut args| {
+						let node = graphene_std::animation::EvaluateHeldNode::new(
+							graphene_std::any::downcast_node::<Context, Item<AnimationHold>>(args.pop().unwrap()),
+							graphene_std::value::ClonedNode::new(std::marker::PhantomData::<$element>),
+						);
+						let any: DynAnyNode<Context, Item<$element>, _> = graphene_std::any::DynAnyNode::new(node);
+						Box::new(any) as TypeErasedBox
+					},
+					{
+						let node = graphene_std::animation::EvaluateHeldNode::new(
+							graphene_std::any::PanicNode::<Context, Item<AnimationHold>>::new(),
+							graphene_std::value::ClonedNode::new(std::marker::PhantomData::<$element>),
+						);
+						NodeIO::<Context>::to_node_io(&node, vec![fn_type!(Context, Item<AnimationHold>)])
+					},
+				),
+			)*];
+			entries
+		}};
+	}
+	node_types.extend(held_value_nodes!(
+		bool,
+		String,
+		BlendMode,
+		StrokeJoin,
+		StrokeAlign,
+		StrokeCap,
+		GradientForm,
+		GradientSpread,
+		GradientSpace,
+		GradientHueDirection,
+		GradientInterpolation,
+		WeldMethod,
+		UnweldMethod,
+		ExtrudeJoiningAlgorithm,
+		PointSpacingType,
+		StringCapitalization,
+		TextDenomination,
+		DesaturateMethod,
+		RedGreenBlue,
+		RelativeAbsolute,
+		SelectiveColorChoice,
+		TonalRange,
+		AdjustmentChannel,
+		HueSaturationRange,
+		ScaleType,
+		ReferencePoint,
+		CentroidType,
+		BooleanOperation,
+		NoiseType,
+		FractalType,
+		CellularDistanceFunction,
+		CellularReturnType,
+		DomainWarpType,
+		RealTimeMode,
+		GridType,
+		GridTopology,
+		ArcType,
+		SpiralType,
+		TextAlign,
+		QRCodeErrorCorrectionLevel,
+		InterpolationDistribution,
+		RowsOrColumns,
+	));
 	// The direct counterpart to `Box<VectorModification>`'s promotion adapter above (see that note)
 	node_types.extend(cache_chain_nodes!(Box<VectorModification>));
 	// A position wire may feed a ranked vector connector, each position becoming a single-anchor vector
@@ -590,11 +664,12 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		// This might be caused by the stringify! macro
 		let mut new_name = id.as_str().replace('\n', " ");
 
-		// Remove struct generics for all nodes except the adapter identifiers, whose element suffix distinguishes their rows
+		// Remove struct generics for all nodes except the adapter and held value identifiers, whose element suffix distinguishes their rows
 		let element_suffixed_adapter = new_name.starts_with("input_adapter<")
 			|| new_name.starts_with("graphene_core::ops::ItemToListNode<")
 			|| new_name.starts_with("graphene_core::ops::BundleNode<")
-			|| new_name.starts_with("graphene_core::ops::UnbundleNode<");
+			|| new_name.starts_with("graphene_core::ops::UnbundleNode<")
+			|| new_name.starts_with("graphene_core::animation::EvaluateHeldNode<");
 		if !element_suffixed_adapter && let Some((path, _generics)) = new_name.split_once("<") {
 			new_name = path.to_string();
 		}

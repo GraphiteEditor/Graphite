@@ -8,7 +8,7 @@ use core_types::transfer_curve::TransferCurve;
 use core_types::{CacheHash, Color, ContextModification, MemoHash, Node, Poll, RuntimeHandle, SourceId, Type, TypeDescriptor};
 pub use dyn_any::StaticType;
 pub use glam::{DAffine2, DVec2, IVec2, UVec2};
-use graphene_animation::AnimationCurve;
+use graphene_animation::{AnimationCurve, AnimationCurveVec2, IntegerAnimationCurve};
 use graphene_application_io::resource::ResourceHash;
 use graphene_application_io::resource::ResourceId;
 use graphic_types::raster_types::{CPU, Image, Raster};
@@ -276,6 +276,14 @@ macro_rules! tagged_value {
 				}
 			}
 
+			/// The name `std::any::type_name` gives the type of the value inside the tagged value, for the variants generated from the list of value types.
+			pub fn value_type_name(&self) -> Option<&'static str> {
+				match self {
+					$( Self::$identifier(_) => Some(std::any::type_name::<$ty>()), )*
+					_ => None,
+				}
+			}
+
 			/// Creates the wire [`Type`] of the value inside the tagged value, with ranked types in their structural form.
 			pub fn ty(&self) -> Type {
 				let ty = match self {
@@ -516,6 +524,9 @@ tagged_value! {
 	ImageData(Image<Color>),
 	Resource(ResourceId),
 	AnimationCurve(AnimationCurve),
+	AnimationCurveVec2(AnimationCurveVec2),
+	IntegerAnimationCurve(IntegerAnimationCurve),
+	AnimationHold(AnimationHold),
 	// Legacy
 	#[serde(alias = "OptionalDAffine2")]
 	LegacyOptionalDAffine2(Option<DAffine2>),
@@ -980,6 +991,39 @@ impl Node<AnyInput> for UpcastNode {
 impl UpcastNode {
 	pub fn new(value: MemoHash<TaggedValue>) -> Self {
 		Self { value }
+	}
+}
+
+/// An animation of a value without in-between states, like a boolean or a choice, which holds each keyframe's value until the next.
+/// The values of its curve's keyframes are indices into its list of the distinct values it holds.
+#[derive(Clone, Debug, Default, PartialEq, CacheHash, serde::Serialize, serde::Deserialize)]
+pub struct AnimationHold {
+	pub curve: AnimationCurve,
+	pub values: Vec<TaggedValue>,
+}
+
+// SAFETY: The type has no lifetimes, so it is its own `'static` form
+unsafe impl dyn_any::StaticType for AnimationHold {
+	type Static = AnimationHold;
+}
+
+impl AnimationHold {
+	/// The node evaluating held animations of the type of value with the given name, as `std::any::type_name` gives it.
+	pub fn evaluation_node(value_type_name: &str) -> core_types::ProtoNodeIdentifier {
+		core_types::ProtoNodeIdentifier::with_owned_string(format!("graphene_core::animation::EvaluateHeldNode<{value_type_name}>"))
+	}
+
+	/// The value held at the given time.
+	pub fn value(&self, time: f64) -> Option<&TaggedValue> {
+		let index = self.curve.evaluate(time).round().max(0.) as usize;
+		self.values.get(index)
+	}
+}
+
+impl<T: Default + 'static> graphene_animation::HeldValue<T> for AnimationHold {
+	fn value_at(&self, time: f64) -> T {
+		let Some(value) = self.value(time) else { return T::default() };
+		value.clone().to_dynany().downcast::<Item<T>>().map(|item| item.into_element()).unwrap_or_default()
 	}
 }
 #[derive(Debug, Clone, PartialEq, dyn_any::DynAny, serde::Serialize, serde::Deserialize)]

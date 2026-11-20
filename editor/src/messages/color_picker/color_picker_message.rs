@@ -22,7 +22,13 @@ pub enum HsvChannel {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColorPickerMessage {
 	/// Initialize the picker state from an external color/gradient and announce its options. Called by the frontend when a `<ColorPicker />` opens.
-	Open { initial_value: FillChoice, allow_none: bool, disabled: bool },
+	/// An `opaque` picker keeps the color fully opaque, without a way to change its alpha.
+	Open {
+		initial_value: FillChoice,
+		allow_none: bool,
+		opaque: bool,
+		disabled: bool,
+	},
 	/// Clear the picker state. Called by the frontend when the popover closes.
 	Close,
 

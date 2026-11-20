@@ -38,6 +38,7 @@ pub enum WorkspaceMessage {
 	ToggleHistoryPanelOpen,
 	ToggleInspectorOpen,
 	ToggleLayersPanelOpen,
+	ToggleTimelinePanelOpen,
 	UpdatePanelsLayout,
 	ResetWorkspaceLayout,
 	SetPanelGroupSizes {

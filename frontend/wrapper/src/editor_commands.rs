@@ -514,10 +514,11 @@ mod editor_commands {
 	}
 
 	/// Initialize the Rust color picker handler with a starting value (used when the frontend `<ColorPicker />` opens).
-	fn open_color_picker(initial_value: Ts<FillChoiceSRGBA8>, allow_none: bool, disabled: bool) -> Message {
+	fn open_color_picker(initial_value: Ts<FillChoiceSRGBA8>, allow_none: bool, opaque: bool, disabled: bool) -> Message {
 		ColorPickerMessage::Open {
 			initial_value: FillChoice::from(&initial_value.0),
 			allow_none,
+			opaque,
 			disabled,
 		}
 		.into()
@@ -604,6 +605,215 @@ mod editor_commands {
 	/// Deselect all layers
 	fn deselect_all_layers() -> Message {
 		DocumentMessage::DeselectAllLayers.into()
+	}
+
+	/// Move the playhead to a time in seconds, only going outside the range if allowed.
+	fn timeline_set_playhead_time(time: f64, allow_outside_range: bool) -> Message {
+		AnimationMessage::SetPlayheadTime { time, allow_outside_range }.into()
+	}
+
+	/// Pause playback, if it's playing.
+	fn pause_playback() -> Message {
+		AnimationMessage::DisableLivePreview.into()
+	}
+
+	/// Hold playback still while the playhead is dragged, without showing it as paused.
+	fn timeline_hold_playback() -> Message {
+		AnimationMessage::HoldPlayback.into()
+	}
+
+	/// Carry on playback held while the playhead was dragged.
+	fn timeline_release_playback() -> Message {
+		AnimationMessage::ReleasePlayback.into()
+	}
+
+	/// Begin a history step for the color picker to change the colors of the Timeline panel's curves within.
+	fn timeline_start_curve_color_change() -> Message {
+		DocumentMessage::AddTransaction.into()
+	}
+
+	/// Give the Timeline panel's curves, by their indices among all its curves, a color.
+	fn timeline_set_curve_colors(curve_indices: Vec<u32>, color: Ts<SRGBA8>) -> Message {
+		TimelineMessage::SetCurveColors { curves: curve_indices, color }.into()
+	}
+
+	/// Select the Timeline panel's rows showing the curves, by their indices among all its curves, in place of those selected before.
+	fn timeline_select_tracks(curve_indices: Vec<u32>) -> Message {
+		TimelineMessage::SelectTracks { curves: curve_indices }.into()
+	}
+
+	/// Hide or show the rows of the parameters beneath a Timeline panel row naming a node, by its key.
+	fn timeline_toggle_node_collapsed(key: String) -> Message {
+		TimelineMessage::ToggleNodeCollapsed { key }.into()
+	}
+
+	/// Remember the height a Timeline panel row was resized to, by its key.
+	fn timeline_set_row_height(key: String, height: f64) -> Message {
+		TimelineMessage::SetRowHeight { key, height }.into()
+	}
+
+	/// Remember how far the Timeline panel is zoomed and scrolled.
+	fn timeline_set_views(views: Ts<TimelineViews>) -> Message {
+		TimelineMessage::SetViews { views }.into()
+	}
+
+	/// Move the start of the animation's range to a time in seconds.
+	fn timeline_set_range_start(time: f64) -> Message {
+		AnimationMessage::SetStartTime { start_time: time }.into()
+	}
+
+	/// Move the end of the animation's range to a time in seconds.
+	fn timeline_set_range_end(time: f64) -> Message {
+		AnimationMessage::SetEndTime { end_time: time }.into()
+	}
+
+	/// Select the Timeline panel's keyframes given by pairs of indices from the first two lists: each one's curve's index in the panel, and its own index along that curve.
+	/// Also select the handles given likewise by the next two lists, apart from their keyframes, with the last list holding 1 for each left handle and 0 for each right one.
+	fn timeline_select_keyframes(
+		curve_indices: Vec<u32>,
+		keyframe_indices: Vec<u32>,
+		handle_curve_indices: Vec<u32>,
+		handle_keyframe_indices: Vec<u32>,
+		handle_lefts: Vec<u8>,
+		extend: bool,
+	) -> Message {
+		use editor::messages::portfolio::document::timeline::utility_types::KeyframeHandleSide;
+
+		let sides = handle_lefts.into_iter().map(|left| if left != 0 { KeyframeHandleSide::Left } else { KeyframeHandleSide::Right });
+		TimelineMessage::SelectKeyframes {
+			keyframes: curve_indices.into_iter().zip(keyframe_indices).collect(),
+			handles: handle_curve_indices
+				.into_iter()
+				.zip(handle_keyframe_indices)
+				.zip(sides)
+				.map(|((curve, keyframe), side)| (curve, keyframe, side))
+				.collect(),
+			extend,
+		}
+		.into()
+	}
+
+	fn timeline_deselect_all_keyframes() -> Message {
+		TimelineMessage::DeselectAllKeyframes.into()
+	}
+
+	fn timeline_select_all_keyframes() -> Message {
+		TimelineMessage::SelectAllKeyframes.into()
+	}
+
+	/// Retract the handles of the keyframes given by pairs of indices from the two lists (each one's curve's index in the panel, and its own index along that curve), or give them smooth handles if none of theirs reach out.
+	fn timeline_toggle_keyframe_handles(curve_indices: Vec<u32>, keyframe_indices: Vec<u32>) -> Message {
+		TimelineMessage::ToggleKeyframeHandles {
+			keyframes: curve_indices.into_iter().zip(keyframe_indices).collect(),
+		}
+		.into()
+	}
+
+	/// Add keyframes to the curves, by their indices in the panel, at a time in seconds partway along their segments, keeping the curves' shapes.
+	fn timeline_insert_keyframes(curve_indices: Vec<u32>, time: f64) -> Message {
+		TimelineMessage::InsertKeyframes { curves: curve_indices, time }.into()
+	}
+
+	fn timeline_delete_selected() -> Message {
+		TimelineMessage::DeleteSelected.into()
+	}
+
+	/// Set the interpolation of the segments following the selected keyframes to "Bezier", "Linear", or "Hold".
+	fn timeline_set_selected_interpolation(interpolation: String) -> Message {
+		use editor::messages::portfolio::document::timeline::utility_types::TimelineInterpolation;
+
+		let interpolation = match interpolation.as_str() {
+			"Linear" => TimelineInterpolation::Linear,
+			"Hold" => TimelineInterpolation::Hold,
+			_ => TimelineInterpolation::Bezier,
+		};
+		TimelineMessage::SetSelectedInterpolation { interpolation }.into()
+	}
+
+	/// Begin dragging the selected keyframes, or copies of them if `duplicate` is set.
+	fn timeline_start_keyframe_drag(duplicate: bool) -> Message {
+		TimelineMessage::StartKeyframeDrag { duplicate }.into()
+	}
+
+	fn timeline_copy_selected_keyframes() -> Message {
+		TimelineMessage::CopySelectedKeyframes.into()
+	}
+
+	fn timeline_cut_selected_keyframes() -> Message {
+		TimelineMessage::CutSelectedKeyframes.into()
+	}
+
+	/// Paste the copied keyframes onto the curves they were copied from, starting at the playhead.
+	fn timeline_paste_keyframes() -> Message {
+		TimelineMessage::PasteKeyframes.into()
+	}
+
+	/// Move the selected keyframes from where they were when the drag started, by an offset in time (seconds), and in value for those on the given curves (by their indices).
+	fn timeline_drag_keyframes(time_offset: f64, curve_indices: Vec<u32>, value_offsets: Vec<f64>) -> Message {
+		TimelineMessage::DragKeyframes {
+			time_offset,
+			value_offsets: curve_indices.into_iter().zip(value_offsets).collect(),
+		}
+		.into()
+	}
+
+	/// Transform the selected keyframes and their handles from where they were when the drag started, each curve by the six numbers (in column order) of its affine transform of time (in seconds) and value.
+	fn timeline_transform_keyframes(curve_indices: Vec<u32>, matrices: Vec<f64>, snap: bool) -> Message {
+		let matrices = matrices.chunks_exact(6).map(|matrix| [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]]);
+		TimelineMessage::TransformKeyframes {
+			transforms: curve_indices.into_iter().zip(matrices).collect(),
+			snap,
+		}
+		.into()
+	}
+
+	/// Begin molding the segment of a curve after one of its keyframes.
+	fn timeline_start_segment_mold(curve_index: u32, keyframe_index: u32) -> Message {
+		TimelineMessage::StartSegmentMold { curve_index, keyframe_index }.into()
+	}
+
+	/// Move the handles of the segment being molded by an offset in time (in seconds) and value, keeping the smooth handles beyond it aligned unless `break_aligned` is set.
+	fn timeline_mold_segment(time_offset: f64, value_offset: f64, break_aligned: bool) -> Message {
+		TimelineMessage::MoldSegment {
+			offset: (time_offset, value_offset),
+			break_aligned,
+		}
+		.into()
+	}
+
+	/// Begin dragging a handle of a keyframe on the curve with the given index in the panel.
+	fn timeline_start_keyframe_handle_drag(curve_index: u32) -> Message {
+		TimelineMessage::StartKeyframeHandleDrag { curve_index }.into()
+	}
+
+	/// Place a keyframe at a time (in seconds) and value, with its left and right handles each at the time and value in its pair of numbers, if it has that handle.
+	/// The handle mode, "Auto", "Smooth", or "Sharp", is what the drag leaves the keyframe with.
+	fn timeline_shape_keyframe(curve_index: u32, keyframe_index: u32, time: f64, value: f64, left_handle: Option<Vec<f64>>, right_handle: Option<Vec<f64>>, handle_mode: String) -> Message {
+		use editor::messages::portfolio::document::timeline::utility_types::KeyframeHandleMode;
+
+		let pair = |handle: Option<Vec<f64>>| handle.and_then(|handle| Some((*handle.first()?, *handle.get(1)?)));
+		let handle_mode = match handle_mode.as_str() {
+			"Auto" => KeyframeHandleMode::Auto,
+			"Smooth" => KeyframeHandleMode::Smooth,
+			_ => KeyframeHandleMode::Sharp,
+		};
+		TimelineMessage::ShapeKeyframe {
+			curve_index,
+			keyframe_index,
+			knot: (time, value),
+			left_handle: pair(left_handle),
+			right_handle: pair(right_handle),
+			handle_mode,
+		}
+		.into()
+	}
+
+	fn timeline_end_keyframe_drag() -> Message {
+		TimelineMessage::EndKeyframeDrag.into()
+	}
+
+	fn timeline_abort_keyframe_drag() -> Message {
+		TimelineMessage::AbortKeyframeDrag.into()
 	}
 
 	/// Move a layer to within a folder and placed down at the given index.
@@ -954,4 +1164,5 @@ editor_proxy_types! {
 	DockingSplitDirection = editor::messages::portfolio::utility_types::DockingSplitDirection;
 	PanelType = editor::messages::portfolio::utility_types::PanelType;
 	SRGBA8 = graphene_std::color::SRGBA8;
+	TimelineViews = editor::messages::portfolio::document::timeline::utility_types::TimelineViews;
 }

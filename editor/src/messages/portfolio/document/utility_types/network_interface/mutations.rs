@@ -30,6 +30,8 @@ impl NodeNetworkInterface {
 		});
 
 		self.document_metadata.document_to_viewport = other_interface.document_metadata.document_to_viewport;
+		self.document_metadata.animation_time = other_interface.document_metadata.animation_time;
+		self.document_metadata.autokey = other_interface.document_metadata.autokey;
 	}
 
 	pub fn set_transform(&mut self, transform: DAffine2, network_path: &[NodeId]) {

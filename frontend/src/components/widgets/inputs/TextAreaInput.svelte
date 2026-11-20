@@ -63,6 +63,7 @@
 	{tooltipLabel}
 	{tooltipDescription}
 	{tooltipShortcut}
+	data-editable-value={disabled ? undefined : ""}
 	bind:this={self}
 />
 

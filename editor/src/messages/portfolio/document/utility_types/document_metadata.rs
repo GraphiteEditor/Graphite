@@ -59,6 +59,10 @@ pub struct DocumentMetadata {
 	pub document_to_viewport: DAffine2,
 	/// The transform from document space to viewport space that the latest render was made with, which is the one `upstream_footprints` include.
 	pub rendered_document_to_viewport: DAffine2,
+	/// The playhead's time in seconds, where edits to parameters animated in the Timeline panel place their keyframes.
+	pub animation_time: f64,
+	/// Whether editing a parameter that isn't yet animated starts animating it, with a keyframe at the playhead.
+	pub autokey: bool,
 	/// A number that is replaced whenever the layer structure, or the geometry and transforms a render reported, change.
 	/// Anything derived from them is up to date for as long as this is the number it was derived at.
 	pub generation: u64,
@@ -192,7 +196,9 @@ impl DocumentMetadata {
 		let transform = local_transform.unwrap_or_else(|| {
 			let transform_node_id = ModifyInputsContext::locate_node_in_layer_chain(&DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER), layer, network_interface);
 			let transform_node = transform_node_id.and_then(|id| network_interface.document_node(&id, &[]));
-			transform_node.map(|node| transform_utils::get_current_transform(node.inputs.as_slice())).unwrap_or_default()
+			transform_node
+				.map(|node| transform_utils::get_current_transform(node.inputs.as_slice(), self.animation_time))
+				.unwrap_or_default()
 		});
 
 		footprint * transform

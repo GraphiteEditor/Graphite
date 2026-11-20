@@ -25,7 +25,7 @@
 	}
 </script>
 
-<LayoutRow class="radio-input" classes={{ disabled, narrow, mixed }} styles={widgetSizingStyles(sizing)}>
+<LayoutRow class="radio-input" classes={{ disabled, narrow, mixed }} styles={widgetSizingStyles(sizing)} data-editable-value={disabled ? undefined : ""}>
 	{#each entries as entry, index}
 		<button
 			class:active={!mixed ? index === selectedIndex : undefined}

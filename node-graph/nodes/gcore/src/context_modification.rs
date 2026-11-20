@@ -3,7 +3,7 @@ use core_types::context::{CloneVarArgs, Context, ContextModification, Ctx, Extra
 use core_types::list::{AttributeValueDyn, Item, List, ListDyn, NodeIdPath};
 use core_types::{Color, Interrupt, OwnedContextImpl};
 use glam::{DAffine2, DVec2};
-use graphene_animation::AnimationCurve;
+use graphene_animation::{AnimationCurve, AnimationCurveVec2, IntegerAnimationCurve};
 use graphic_types::Generator;
 use graphic_types::vector_types::Gradient;
 use graphic_types::{Artboard, Graphic, Vector};
@@ -33,6 +33,8 @@ fn context_modification<T>(
 		Context -> Item<NodeIdPath>,
 		Context -> Item<AttributeValueDyn>,
 		Context -> Item<AnimationCurve>,
+		Context -> Item<AnimationCurveVec2>,
+		Context -> Item<IntegerAnimationCurve>,
 		Context -> List<String>,
 		Context -> List<f64>,
 		Context -> List<DVec2>,
@@ -45,6 +47,8 @@ fn context_modification<T>(
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
 		Context -> List<AnimationCurve>,
+		Context -> List<AnimationCurveVec2>,
+		Context -> List<IntegerAnimationCurve>,
 		Context -> ListDyn,
 	)]
 	value: impl Node<Context<'static>, Output = T>,

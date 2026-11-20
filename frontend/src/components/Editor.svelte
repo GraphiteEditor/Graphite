@@ -16,6 +16,7 @@
 	import { createMathExpressionStore, destroyMathExpressionStore } from "/src/stores/math-expression";
 	import { createNodeGraphStore, destroyNodeGraphStore } from "/src/stores/node-graph";
 	import { createPortfolioStore, destroyPortfolioStore } from "/src/stores/portfolio";
+	import { createTimelineStore, destroyTimelineStore } from "/src/stores/timeline";
 	import { createTooltipStore, destroyTooltipStore } from "/src/stores/tooltip";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
 	import type { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
@@ -34,6 +35,7 @@
 		nodeGraph: createNodeGraphStore(subscriptions),
 		history: createHistoryStore(subscriptions),
 		portfolio: createPortfolioStore(subscriptions, editor),
+		timeline: createTimelineStore(subscriptions),
 		appWindow: createAppWindowStore(subscriptions),
 		colorPicker: createColorPickerStore(subscriptions),
 		mathExpression: createMathExpressionStore(subscriptions),
@@ -65,6 +67,7 @@
 		destroyNodeGraphStore();
 		destroyHistoryStore();
 		destroyPortfolioStore();
+		destroyTimelineStore();
 		destroyAppWindowStore();
 		destroyColorPickerStore();
 		destroyMathExpressionStore();

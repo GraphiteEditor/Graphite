@@ -20,6 +20,7 @@
 	export let thumbPosition = 0.5;
 	export let thumbLength = 0.5;
 
+	let self: HTMLDivElement | undefined;
 	let scrollTrack: HTMLDivElement | undefined;
 	let dragging = false;
 	let pressingTrack = false;
@@ -186,6 +187,20 @@
 		if (e.key === "Escape") abortInteraction();
 	}
 
+	// Redirects the scroll wheel's vertical movement into scrolling along a horizontal scrollbar, which spans about as wide as its view
+	function onWheel(e: WheelEvent) {
+		if (direction !== "Horizontal") return;
+
+		const length = self?.clientWidth;
+		const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+		if (!length || delta === 0) return;
+
+		// Kept from also reaching the editor's own handling of the scroll wheel
+		e.preventDefault();
+		e.stopPropagation();
+		dispatch("trackShift", -delta / length);
+	}
+
 	onDestroy(() => {
 		removeEvents();
 	});
@@ -206,7 +221,7 @@
 	}
 </script>
 
-<div class={`scrollbar-input ${direction.toLowerCase()}`}>
+<div class={`scrollbar-input ${direction.toLowerCase()}`} on:wheel={onWheel} bind:this={self}>
 	<button class="arrow decrease" on:pointerdown={() => pressArrow(-1)} data-scrollbar-arrow></button>
 	<div class="scroll-track" on:pointerdown={pressTrack} bind:this={scrollTrack}>
 		<div class="scroll-thumb" on:pointerdown={dragThumb} class:dragging style:top={thumbTop} style:bottom={thumbBottom} style:left={thumbLeft} style:right={thumbRight}></div>

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::utility_types::misc::{GroupFolderType, SnappingState};
+use crate::messages::animation::{AnimationSettings, PlaybackState};
 use crate::messages::input_mapper::utility_types::keyboard::Key;
 use crate::messages::portfolio::document::data_panel::DataPanelMessage;
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, OverlaysType};
@@ -40,6 +41,8 @@ pub enum DocumentMessage {
 	DataPanel(DataPanelMessage),
 	#[child]
 	Resource(ResourceMessage),
+	#[child]
+	Timeline(TimelineMessage),
 
 	// Messages
 	AlignSelectedLayers {
@@ -204,6 +207,14 @@ pub enum DocumentMessage {
 	},
 	SetActivePanel {
 		active_panel: PanelType,
+	},
+	/// Keep the animation's frame rate, range, and time mode as changed while this is the active document.
+	SetAnimationSettings {
+		settings: AnimationSettings,
+	},
+	/// Keep the playhead and playback options as changed while this is the active document.
+	SetPlaybackState {
+		playback_state: PlaybackState,
 	},
 	SetBlendModeForSelectedLayers {
 		blend_mode: BlendMode,

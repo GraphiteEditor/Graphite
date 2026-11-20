@@ -40,7 +40,7 @@
 	}
 </script>
 
-<LayoutRow class="checkbox-input">
+<LayoutRow class="checkbox-input" data-editable-value={disabled ? undefined : ""}>
 	<input
 		type="checkbox"
 		id={`checkbox-input-${id}`}

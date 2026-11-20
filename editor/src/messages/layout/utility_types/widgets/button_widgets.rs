@@ -110,6 +110,11 @@ pub enum MenuDirection {
 pub struct ParameterExposeButton {
 	// Content
 	pub exposed: bool,
+	/// Whether the parameter is animated in the Timeline panel rather than given a value or exposed.
+	pub animated: bool,
+	/// Whether an animated parameter has a keyframe at the playhead, shown as a filled rather than hollow keyframe.
+	#[serde(rename = "keyframeAtPlayhead")]
+	pub keyframe_at_playhead: bool,
 	#[serde(rename = "dataType")]
 	pub data_type: FrontendGraphDataType,
 	pub disabled: bool,
@@ -126,6 +131,18 @@ pub struct ParameterExposeButton {
 	#[serde(skip)]
 	#[derivative(Debug = "ignore", PartialEq = "ignore")]
 	pub on_update: WidgetCallback<ParameterExposeButton>,
+	/// Called in place of `on_update` for a click with <kbd>Shift</kbd> held.
+	#[serde(skip)]
+	#[derivative(Debug = "ignore", PartialEq = "ignore")]
+	pub on_shift_click: WidgetCallback<ParameterExposeButton>,
+	/// Called by the arrow before an animated parameter's keyframe button.
+	#[serde(skip)]
+	#[derivative(Debug = "ignore", PartialEq = "ignore")]
+	pub on_previous_keyframe: WidgetCallback<ParameterExposeButton>,
+	/// Called by the arrow after an animated parameter's keyframe button.
+	#[serde(skip)]
+	#[derivative(Debug = "ignore", PartialEq = "ignore")]
+	pub on_next_keyframe: WidgetCallback<ParameterExposeButton>,
 	#[serde(skip)]
 	#[derivative(Debug = "ignore", PartialEq = "ignore")]
 	pub on_commit: WidgetCallback<()>,

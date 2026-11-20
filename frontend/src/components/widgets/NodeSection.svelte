@@ -546,6 +546,26 @@
 					+ .text-label {
 						--wire-indent: 20px;
 					}
+
+					// An animated parameter's keyframe button is centered where a connector is, with its arrows reaching to either side
+					&.animated {
+						margin-left: 6px;
+
+						// Covers the wire passing down through the indent, which appears to pass behind the arrow
+						> .icon-button:first-child {
+							position: relative;
+							z-index: 1;
+
+							&:not(:hover) {
+								background: var(--color-3-darkgray);
+							}
+						}
+
+						+ .text-label {
+							--wire-indent: 28px;
+							margin-left: 2px;
+						}
+					}
 				}
 
 				// A chain toggle is only as wide as its text, so the rest of the row isn't clickable, only shrinking once the row runs out

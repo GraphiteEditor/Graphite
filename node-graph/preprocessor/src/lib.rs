@@ -80,7 +80,7 @@ impl Preprocessor {
 		}
 	}
 
-	/// Replace every `TaggedValue::Resource(hash)` and `TaggedValue::AnimationCurve(curve)` input with a reference to a freshly inserted `resource` / `evaluate_curve` proto node.
+	/// Replace every `TaggedValue::Resource(hash)` and animation curve input with a reference to a freshly inserted `resource` or curve evaluation proto node.
 	fn replace_inputs_with_producer_nodes(&self, network: &mut NodeNetwork, resolve_resource: &dyn Fn(ResourceId) -> Option<ResourceHash>) {
 		let mut hash_to_node_id: HashMap<ResourceHash, NodeId> = HashMap::new();
 		let mut new_nodes: Vec<(NodeId, DocumentNode)> = Vec::new();
@@ -88,7 +88,6 @@ impl Preprocessor {
 		for (&consumer_id, node) in &mut network.nodes {
 			if let DocumentNodeImplementation::Network(nested) = &mut node.implementation {
 				self.replace_inputs_with_producer_nodes(nested, resolve_resource);
-				continue;
 			}
 
 			for (input_index, input) in node.inputs.iter_mut().enumerate() {
@@ -131,6 +130,39 @@ impl Preprocessor {
 							..Default::default()
 						};
 						new_nodes.push((id, curve_node));
+						id
+					}
+					TaggedValue::AnimationCurveVec2(curves) => {
+						let id = producer_node_id(&graphene_core::animation::evaluate_curve_vec_2::IDENTIFIER, (consumer_id, input_index));
+						let curve_node = DocumentNode {
+							inputs: vec![NodeInput::value(TaggedValue::None, false), NodeInput::value(TaggedValue::AnimationCurveVec2(curves.clone()), false)],
+							implementation: DocumentNodeImplementation::ProtoNode(graphene_core::animation::evaluate_curve_vec_2::IDENTIFIER),
+							..Default::default()
+						};
+						new_nodes.push((id, curve_node));
+						id
+					}
+					TaggedValue::IntegerAnimationCurve(curve) => {
+						let id = producer_node_id(&graphene_core::animation::evaluate_integer_curve::IDENTIFIER, (consumer_id, input_index));
+						let curve_node = DocumentNode {
+							inputs: vec![NodeInput::value(TaggedValue::None, false), NodeInput::value(TaggedValue::IntegerAnimationCurve(curve.clone()), false)],
+							implementation: DocumentNodeImplementation::ProtoNode(graphene_core::animation::evaluate_integer_curve::IDENTIFIER),
+							..Default::default()
+						};
+						new_nodes.push((id, curve_node));
+						id
+					}
+					// The node evaluating a held animation is the one for the type of the values it holds
+					TaggedValue::AnimationHold(hold) => {
+						let Some(type_name) = hold.values.first().and_then(TaggedValue::value_type_name) else { continue };
+						let identifier = AnimationHold::evaluation_node(type_name);
+						let id = producer_node_id(&identifier, (consumer_id, input_index));
+						let hold_node = DocumentNode {
+							inputs: vec![NodeInput::value(TaggedValue::AnimationHold(hold.clone()), false)],
+							implementation: DocumentNodeImplementation::ProtoNode(identifier),
+							..Default::default()
+						};
+						new_nodes.push((id, hold_node));
 						id
 					}
 					_ => continue,
@@ -604,6 +636,83 @@ mod destructure_tests {
 			assert_eq!(extractor.implementation, DocumentNodeImplementation::ProtoNode(field.extractor.clone()));
 			assert_eq!(extractor.inputs, vec![NodeInput::node(*struct_source_id, 0)], "Each extractor should share the memoized struct");
 		}
+	}
+
+	/// A network exporting a node that has the given value as its one input.
+	fn single_input_network(identifier: ProtoNodeIdentifier, value: TaggedValue) -> NodeNetwork {
+		let node = DocumentNode {
+			inputs: vec![NodeInput::value(value, false)],
+			implementation: DocumentNodeImplementation::ProtoNode(identifier),
+			..Default::default()
+		};
+		let editor_api = DocumentNode {
+			inputs: vec![NodeInput::value(TaggedValue::EditorApi(std::sync::Arc::default()), false)],
+			implementation: DocumentNodeImplementation::ProtoNode(ops::passthrough::IDENTIFIER),
+			..Default::default()
+		};
+		NodeNetwork {
+			exports: vec![NodeInput::node(NodeId(0), 0)],
+			nodes: [(NodeId(0), node), (NodeId(1), editor_api)].into_iter().collect(),
+			scope_injections: [("editor-api".to_string(), (NodeId(1), concrete!(&graph_craft::application_io::PlatformEditorApi)))]
+				.into_iter()
+				.collect(),
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn held_animation_compiles_and_executes() {
+		let mut curve = graphene_animation::AnimationCurve::new();
+		curve.insert_keyframe(graphene_animation::Keyframe::new_automatic(DVec2::new(0., 0.)));
+		let hold = AnimationHold {
+			curve,
+			values: vec![TaggedValue::Bool(true)],
+		};
+
+		let mut network = single_input_network(graphene_std::math_nodes::logical_not::IDENTIFIER, TaggedValue::AnimationHold(hold));
+		Preprocessor::new().preprocess(&mut network, &|_| None).expect("Preprocessing should succeed");
+
+		// The held value at the default animation time is true, which the Logical Not node inverts
+		assert_execution_result(network, TaggedValue::Bool(false));
+	}
+
+	#[test]
+	fn held_animation_feeds_a_nested_network() {
+		let mut curve = graphene_animation::AnimationCurve::new();
+		curve.insert_keyframe(graphene_animation::Keyframe::new_automatic(DVec2::new(0., 0.)));
+		let hold = AnimationHold {
+			curve,
+			values: vec![TaggedValue::Bool(true)],
+		};
+
+		// The held value feeds a network node, which passes it through an import to the Logical Not node inside
+		let mut network = single_input_network(graphene_std::math_nodes::logical_not::IDENTIFIER, TaggedValue::AnimationHold(hold));
+		let inner = DocumentNode {
+			inputs: vec![NodeInput::import(concrete!(Item<bool>), 0)],
+			implementation: DocumentNodeImplementation::ProtoNode(graphene_std::math_nodes::logical_not::IDENTIFIER),
+			..Default::default()
+		};
+		network.nodes.get_mut(&NodeId(0)).unwrap().implementation = DocumentNodeImplementation::Network(NodeNetwork {
+			exports: vec![NodeInput::node(NodeId(0), 0)],
+			nodes: [(NodeId(0), inner)].into_iter().collect(),
+			..Default::default()
+		});
+		Preprocessor::new().preprocess(&mut network, &|_| None).expect("Preprocessing should succeed");
+
+		assert_execution_result(network, TaggedValue::Bool(false));
+	}
+
+	#[test]
+	fn integer_animation_curve_compiles_and_executes() {
+		let mut curve = graphene_animation::AnimationCurve::new();
+		curve.insert_keyframe(graphene_animation::Keyframe::new_automatic(DVec2::new(0., 2.6)));
+		let curve = graphene_animation::IntegerAnimationCurve { curve };
+
+		let mut network = single_input_network(graphene_std::math_nodes::as_integer::IDENTIFIER, TaggedValue::IntegerAnimationCurve(curve));
+		Preprocessor::new().preprocess(&mut network, &|_| None).expect("Preprocessing should succeed");
+
+		// The curve's value at the default animation time rounds to the nearest integer
+		assert_execution_result(network, TaggedValue::Integer(3));
 	}
 
 	#[test]

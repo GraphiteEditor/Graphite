@@ -741,13 +741,14 @@ impl<'a> ModifyInputsContext<'a> {
 		};
 
 		// `composed_old` = T_n * T_{n-1} * ... * T_1, `prior_combined` = same product without T_n
+		let animation_time = self.network_interface.document_metadata().animation_time;
 		let compose = |ids: &[_]| {
 			ids.iter().fold(DAffine2::IDENTITY, |acc, transform_id| {
 				self.network_interface
 					.document_network()
 					.nodes
 					.get(transform_id)
-					.map_or(acc, |document_node| acc * transform_utils::get_current_transform(&document_node.inputs))
+					.map_or(acc, |document_node| acc * transform_utils::get_current_transform(&document_node.inputs, animation_time))
 			})
 		};
 		let prior_combined = compose(prior_transforms);
@@ -914,7 +915,8 @@ impl<'a> ModifyInputsContext<'a> {
 			.existing_proto_node_id(graphene_std::transform_nodes::transform::IDENTIFIER, false)
 			.and_then(|transform_node_id| {
 				let document_node = self.network_interface.document_network().nodes.get(&transform_node_id)?;
-				Some((transform_utils::get_current_transform(&document_node.inputs), transform_node_id))
+				let animation_time = self.network_interface.document_metadata().animation_time;
+				Some((transform_utils::get_current_transform(&document_node.inputs, animation_time), transform_node_id))
 			})
 			.unzip();
 		let layer_transform = layer_transform.unwrap_or_default();
@@ -952,7 +954,7 @@ impl<'a> ModifyInputsContext<'a> {
 					let local_transform = metadata.local_transforms.get(&layer.to_node()).copied().unwrap_or(DAffine2::IDENTITY);
 					let current_transform_node_value = transform_node_id
 						.and_then(|id| self.network_interface.document_network().nodes.get(&id))
-						.map(|node| transform_utils::get_current_transform(&node.inputs))
+						.map(|node| transform_utils::get_current_transform(&node.inputs, metadata.animation_time))
 						.unwrap_or(DAffine2::IDENTITY);
 					parent_inverse * transform * local_transform.inverse() * current_transform_node_value
 				} else {

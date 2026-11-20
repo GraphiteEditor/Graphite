@@ -20,7 +20,7 @@ graphene-hash = { workspace = true, features = ["derive"] }
 
 [features]
 default = ["serde"]
-serde = ["dep:serde"]
+serde = ["dep:serde", "glam/serde"]
 
 [lints]
 workspace = true

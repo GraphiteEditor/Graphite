@@ -1056,7 +1056,7 @@
 	}
 </script>
 
-<LayoutRow class="math-expression-input" classes={{ disabled }} {tooltipLabel} {tooltipDescription} {tooltipShortcut}>
+<LayoutRow class="math-expression-input" classes={{ disabled }} {tooltipLabel} {tooltipDescription} {tooltipShortcut} data-editable-value={disabled ? undefined : ""}>
 	<div
 		class="editor"
 		role="textbox"

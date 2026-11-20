@@ -38,6 +38,8 @@ pub struct ColorPickerMessageHandler {
 	active_marker_is_midpoint: bool,
 
 	allow_none: bool,
+	/// Whether the color stays fully opaque, with no alpha slider or field.
+	opaque: bool,
 	disabled: bool,
 }
 
@@ -63,6 +65,7 @@ impl Default for ColorPickerMessageHandler {
 			active_marker_index: None,
 			active_marker_is_midpoint: false,
 			allow_none: true,
+			opaque: false,
 			disabled: false,
 		}
 	}
@@ -72,8 +75,14 @@ impl Default for ColorPickerMessageHandler {
 impl MessageHandler<ColorPickerMessage, ()> for ColorPickerMessageHandler {
 	fn process_message(&mut self, message: ColorPickerMessage, responses: &mut VecDeque<Message>, _context: ()) {
 		match message {
-			ColorPickerMessage::Open { initial_value, allow_none, disabled } => {
+			ColorPickerMessage::Open {
+				initial_value,
+				allow_none,
+				opaque,
+				disabled,
+			} => {
 				self.allow_none = allow_none;
+				self.opaque = opaque;
 				self.disabled = disabled;
 
 				match initial_value {
@@ -128,7 +137,7 @@ impl MessageHandler<ColorPickerMessage, ()> for ColorPickerMessageHandler {
 				self.hue = update.hue;
 				self.saturation = update.saturation;
 				self.value = update.value;
-				self.alpha = update.alpha;
+				self.alpha = if self.opaque { 1. } else { update.alpha };
 				self.is_none = false;
 				self.emit_color(responses);
 				self.send_layouts(responses);
@@ -301,7 +310,7 @@ impl ColorPickerMessageHandler {
 		self.hue = h;
 		self.saturation = s;
 		self.value = v;
-		self.alpha = a;
+		self.alpha = if self.opaque { 1. } else { a };
 		self.is_none = is_none;
 	}
 
@@ -346,7 +355,7 @@ impl ColorPickerMessageHandler {
 			self.saturation = target_s;
 		}
 		self.value = target_v;
-		self.alpha = target_a;
+		self.alpha = if self.opaque { 1. } else { target_a };
 		self.is_none = false;
 	}
 
@@ -507,6 +516,7 @@ impl ColorPickerMessageHandler {
 				.saturation(self.saturation)
 				.value(self.value)
 				.alpha(self.alpha)
+				.opaque(self.opaque)
 				.is_none(self.is_none)
 				.disabled(self.disabled)
 				.on_update(|update: &VisualColorPickersInputUpdate| ColorPickerMessage::VisualUpdate { update: update.clone() }.into())
@@ -690,26 +700,28 @@ impl ColorPickerMessageHandler {
 		]));
 
 		// Alpha
-		groups.push(LayoutGroup::row(vec![
-			TextLabel::new("Alpha")
-				.disabled(self.disabled)
-				.tooltip_label("Alpha")
-				.tooltip_description(ALPHA_DESCRIPTION)
-				.widget_instance(),
-			Separator::new(SeparatorStyle::Related).widget_instance(),
-			NumberInput::new(if self.is_none { None } else { Some(self.alpha * 100.) })
-				.disabled(self.disabled)
-				.min(0.)
-				.max(100.)
-				.mode_range()
-				.unit("%")
-				.display_decimal_places(1)
-				.tooltip_label("Alpha")
-				.tooltip_description(ALPHA_DESCRIPTION)
-				.on_update(|widget: &NumberInput| ColorPickerMessage::SetAlphaPercent { value: widget.value }.into())
-				.on_commit(|_| ColorPickerMessage::StartTransaction.into())
-				.widget_instance(),
-		]));
+		if !self.opaque {
+			groups.push(LayoutGroup::row(vec![
+				TextLabel::new("Alpha")
+					.disabled(self.disabled)
+					.tooltip_label("Alpha")
+					.tooltip_description(ALPHA_DESCRIPTION)
+					.widget_instance(),
+				Separator::new(SeparatorStyle::Related).widget_instance(),
+				NumberInput::new(if self.is_none { None } else { Some(self.alpha * 100.) })
+					.disabled(self.disabled)
+					.min(0.)
+					.max(100.)
+					.mode_range()
+					.unit("%")
+					.display_decimal_places(1)
+					.tooltip_label("Alpha")
+					.tooltip_description(ALPHA_DESCRIPTION)
+					.on_update(|widget: &NumberInput| ColorPickerMessage::SetAlphaPercent { value: widget.value }.into())
+					.on_commit(|_| ColorPickerMessage::StartTransaction.into())
+					.widget_instance(),
+			]));
+		}
 
 		// Gradient spread, trailed by the cyclic wrap toggle (only present when the picker is in gradient mode)
 		if self.gradient.is_some() {

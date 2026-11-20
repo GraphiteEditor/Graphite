@@ -8,6 +8,7 @@ use crate::messages::portfolio::document::document_message_handler::navigation_c
 use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, NodeInspectorContext, resolve_document_node_type};
 use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, NodeEvaluationError};
+use crate::messages::portfolio::document::timeline;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
@@ -286,6 +287,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 				responses.add(NodeGraphMessage::UpdateLayerPanel);
 				responses.add(InspectorMessage::Refresh);
+				responses.add(TimelineMessage::Refresh);
 				responses.add(NodeGraphMessage::SendSelectedNodes);
 				responses.add(ArtboardToolMessage::UpdateSelectedArtboard);
 				responses.add(DocumentMessage::DocumentStructureChanged);
@@ -2111,6 +2113,16 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						.into_iter()
 						.any(|id| *r == DefinitionIdentifier::ProtoNode(id))
 				});
+
+				// A parameter animated in the Timeline panel, or one Autokey starts animating, takes the new value as a keyframe at the playhead
+				let input_connector = InputConnector::node_at_index(node_id, input_index);
+				let value = match network_interface.input_from_connector(&input_connector, selection_network_path) {
+					Some(NodeInput::Value { tagged_value, exposed: false }) => {
+						let metadata = network_interface.document_metadata();
+						timeline::utility_types::animated_edit(tagged_value, &value, metadata.animation_time, metadata.autokey).map_or(value, Box::new)
+					}
+					_ => value,
+				};
 
 				let input = NodeInput::value(*value, false);
 				responses.add(NodeGraphMessage::SetInput {

@@ -44,6 +44,7 @@
 	{tooltipLabel}
 	{tooltipDescription}
 	{tooltipShortcut}
+	data-editable-value={disabled ? undefined : ""}
 >
 	<button style:--outline-amount={outlineFactor} on:click={() => (open = true)} data-floating-menu-spawner>
 		{#if swatchSamples.length > 0}

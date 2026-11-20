@@ -82,6 +82,14 @@ define_layout_target!(
 	StatusBarHints,
 	/// The version information shown in the status bar at the bottom right of the window.
 	StatusBarInfo,
+	/// One row per track in the Timeline panel's column of animated parameters, beside the track it controls.
+	TimelinePanelChannels,
+	/// The search field and visibility, lock, and color toggles above the Timeline panel's column of animated parameters.
+	TimelinePanelChannelsBar,
+	/// The menu of interpolation, handle, and ease commands that right-clicking a keyframe in the Timeline panel opens.
+	TimelinePanelContextMenu,
+	/// The playhead time, playback buttons, and view options above the Timeline panel's tracks.
+	TimelinePanelControlBar,
 	/// The left side of the control bar directly above the canvas.
 	ToolOptions,
 	/// The vertical buttons for all of the tools on the left of the canvas.

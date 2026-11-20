@@ -715,6 +715,8 @@ impl NodeGraphExecutor {
 					} else {
 						responses.add(DataPanelMessage::ClearLayout);
 					}
+
+					responses.add(TimelineMessage::Refresh);
 				}
 				NodeGraphUpdate::CompilationResponse(execution_response) => {
 					let CompilationResponse {

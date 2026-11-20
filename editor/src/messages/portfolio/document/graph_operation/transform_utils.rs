@@ -1,3 +1,4 @@
+use crate::messages::portfolio::document::timeline::utility_types::{animated_edit, is_animated, value_at_time};
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface};
 use glam::{DAffine2, DVec2};
 use graph_craft::document::value::TaggedValue;
@@ -6,32 +7,37 @@ use graphene_std::transform::Transform;
 
 /// Update the inputs of the transform node to match a new transform
 pub fn update_transform(network_interface: &mut NodeNetworkInterface, node_id: &NodeId, transform: DAffine2) {
+	use graphene_std::transform_nodes::transform;
+
 	let (rotation, scale, skew) = transform.decompose_rotation_scale_skew();
 	let translation = transform.translation;
 
 	let rotation = rotation.to_degrees();
 	let skew = DVec2::new(skew.atan().to_degrees(), 0.);
 
-	network_interface.set_input(
-		&InputConnector::node(*node_id, graphene_std::transform_nodes::transform::TranslationInput),
-		NodeInput::value(TaggedValue::DVec2(translation), false),
-		&[],
-	);
-	network_interface.set_input(
-		&InputConnector::node(*node_id, graphene_std::transform_nodes::transform::RotationInput),
-		NodeInput::value(TaggedValue::Number(rotation), false),
-		&[],
-	);
-	network_interface.set_input(
-		&InputConnector::node(*node_id, graphene_std::transform_nodes::transform::ScaleInput),
-		NodeInput::value(TaggedValue::DVec2(scale), false),
-		&[],
-	);
-	network_interface.set_input(
-		&InputConnector::node(*node_id, graphene_std::transform_nodes::transform::SkewInput),
-		NodeInput::value(TaggedValue::DVec2(skew), false),
-		&[],
-	);
+	let new_values = [
+		(InputConnector::node(*node_id, transform::TranslationInput), TaggedValue::DVec2(translation)),
+		(InputConnector::node(*node_id, transform::RotationInput), TaggedValue::Number(rotation)),
+		(InputConnector::node(*node_id, transform::ScaleInput), TaggedValue::DVec2(scale)),
+		(InputConnector::node(*node_id, transform::SkewInput), TaggedValue::DVec2(skew)),
+	];
+	for (input_connector, value) in new_values {
+		// A parameter animated in the Timeline panel, or one Autokey starts animating, takes the new value as a keyframe at the playhead
+		let value = match network_interface.input_from_connector(&input_connector, &[]) {
+			Some(NodeInput::Value { tagged_value, .. }) if is_animated(tagged_value) || network_interface.document_metadata().autokey => {
+				let metadata = network_interface.document_metadata();
+				match animated_edit(tagged_value, &value, metadata.animation_time, metadata.autokey) {
+					Some(keyframed) if keyframed != **tagged_value => keyframed,
+					Some(_) => continue,
+					None if is_animated(tagged_value) => continue,
+					None => value,
+				}
+			}
+			_ => value,
+		};
+
+		network_interface.set_input(&input_connector, NodeInput::value(value, false), &[]);
+	}
 }
 
 // TODO: This should be extracted from the graph at the location of the transform node.
@@ -63,16 +69,14 @@ impl LayerBounds {
 	}
 }
 
-/// Get the current affine transform from the transform node's inputs
-pub fn get_current_transform(inputs: &[NodeInput]) -> DAffine2 {
-	let translation = if let Some(&TaggedValue::DVec2(translation)) = inputs[1].as_value() {
-		translation
-	} else {
-		DVec2::ZERO
-	};
-	let rotation = if let Some(&TaggedValue::Number(rotation)) = inputs[2].as_value() { rotation } else { 0. };
-	let scale = if let Some(&TaggedValue::DVec2(scale)) = inputs[3].as_value() { scale } else { DVec2::ONE };
-	let skew = if let Some(&TaggedValue::DVec2(skew)) = inputs[4].as_value() { skew } else { DVec2::ZERO };
+/// Get the current affine transform from the transform node's inputs, with any animated ones at the given animation time
+pub fn get_current_transform(inputs: &[NodeInput], animation_time: f64) -> DAffine2 {
+	let value = |index: usize| inputs.get(index).and_then(|input| input.as_value()).map(|value| value_at_time(value, animation_time));
+
+	let translation = if let Some(TaggedValue::DVec2(translation)) = value(1) { translation } else { DVec2::ZERO };
+	let rotation = if let Some(TaggedValue::Number(rotation)) = value(2) { rotation } else { 0. };
+	let scale = if let Some(TaggedValue::DVec2(scale)) = value(3) { scale } else { DVec2::ONE };
+	let skew = if let Some(TaggedValue::DVec2(skew)) = value(4) { skew } else { DVec2::ZERO };
 
 	let rotation = rotation.to_radians();
 	let skew = DVec2::new(skew.x.to_radians().tan(), skew.y.to_radians().tan());

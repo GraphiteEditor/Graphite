@@ -6,6 +6,7 @@
 	import type { DragToggleListener } from "/src/managers/drag-toggle";
 	import { inspectorLayout } from "/src/stores/portfolio";
 	import { createAutoScroller } from "/src/utility-functions/auto-scroll";
+	import { pressesValueWidget } from "/src/utility-functions/widgets";
 	import type { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const editor = getContext<EditorWrapper>("editor");
@@ -73,6 +74,9 @@
 	}
 
 	function sectionPointerDown(e: PointerEvent) {
+		// Pressing a value to edit it pauses playback, so an animated one isn't changing while it's edited
+		if (pressesValueWidget(e)) editor.pausePlayback();
+
 		// Only left click drags
 		if (e.button !== 0) return;
 

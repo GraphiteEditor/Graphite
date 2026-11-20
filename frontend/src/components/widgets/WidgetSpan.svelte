@@ -192,7 +192,9 @@
 			component: ParameterExposeButton,
 			getProps: (props, index) => ({
 				...props,
-				action: () => widgetValueCommitAndUpdate(index, undefined, true),
+				// Whether Shift was held picks between the button's two actions
+				action: (e?: MouseEvent) => widgetValueCommitAndUpdate(index, Boolean(e?.shiftKey), true),
+				actionKeyframeStep: (forward: boolean) => widgetValueCommitAndUpdate(index, forward ? "next" : "previous", true),
 			}),
 		},
 		IconButton: {
@@ -347,9 +349,13 @@
 		},
 		TextInput: {
 			component: TextInput,
-			getProps: (props, index) => ({
+			getProps: ({ live, ...props }, index) => ({
 				...props,
-				$$events: { commitText: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, true) },
+				$$events: {
+					commitText: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, true),
+					// A live field also sends each edit as it's typed
+					value: (e: CustomEvent) => live && e.detail !== props.value && widgetValueUpdate(index, e.detail, false),
+				},
 			}),
 		},
 		TextLabel: {

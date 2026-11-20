@@ -988,6 +988,7 @@
 	{sizing}
 	hideContextMenu={true}
 	spellcheck={false}
+	data-editable-value={disabled ? undefined : ""}
 	bind:this={self}
 >
 	{#if markedDigit !== undefined}

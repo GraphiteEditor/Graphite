@@ -7,13 +7,14 @@ use crate::messages::layout::utility_types::tooltip_markdown::{escape_markdown, 
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::data_panel::node_reference_button;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_document_node_type;
+use crate::messages::portfolio::document::timeline;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, LAYER_SECONDARY_INPUT_INDEX, NodeNetworkInterface, OutputConnector};
 use crate::messages::portfolio::fonts::utility_types::FontCatalogStyle;
 use crate::messages::portfolio::ingest::utility_types::{DataTransferItem, IngestAction, TypeFilter};
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils;
-use choice::enum_choice;
+use choice::{WidgetFactory, enum_choice};
 use dyn_any::DynAny;
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{DataSource, Resource, ResourceId};
@@ -92,9 +93,9 @@ pub fn expose_widget(node_id: NodeId, index: usize, data_type: FrontendGraphData
 		.tooltip_description(if exposed {
 			"Stop exposing this parameter as a node input in the graph."
 		} else {
-			"Expose this parameter as a node input in the graph."
+			"Expose this parameter as a node input in the graph.\n\nShift+click to animate it in the Timeline panel instead."
 		})
-		.on_update(move |_parameter| Message::Batched {
+		.on_update(move |_| Message::Batched {
 			messages: Box::new([NodeGraphMessage::ExposeInput {
 				input_connector: InputConnector::node_at_index(node_id, index),
 				set_to_exposed: !exposed,
@@ -102,7 +103,57 @@ pub fn expose_widget(node_id: NodeId, index: usize, data_type: FrontendGraphData
 			}
 			.into()]),
 		})
+		.on_shift_click(move |_| TimelineMessage::ToggleParameterAnimated { node_id, input_index: index }.into())
 		.widget_instance()
+}
+
+/// The expose button of an animated parameter, which keyframes it at the playhead like its row in the Timeline panel does.
+fn animated_expose_widget(parameter_widgets_info: &ParameterWidgetsInfo, animated_value: &TaggedValue) -> WidgetInstance {
+	let (node_id, input_index) = (parameter_widgets_info.node_id, parameter_widgets_info.index);
+	let time = parameter_widgets_info.network_interface.document_metadata().animation_time;
+
+	let animation_curves = timeline::utility_types::animation_curves(animated_value).unwrap_or_default();
+	let keyframe_at_playhead = animation_curves.iter().any(|curve| curve.keyframe_index_at(time).is_some());
+	let curves: Vec<_> = (0..animation_curves.len())
+		.map(|component| timeline::utility_types::AnimatedCurve {
+			parameter: animated_parameter(parameter_widgets_info),
+			component,
+		})
+		.collect();
+	let (previous_curves, toggle_curves, next_curves) = (curves.clone(), curves.clone(), curves);
+
+	ParameterExposeButton::new()
+		.animated(true)
+		.keyframe_at_playhead(keyframe_at_playhead)
+		.data_type(parameter_widgets_info.input_type)
+		.tooltip_label(if keyframe_at_playhead { "Remove Keyframe" } else { "Add Keyframe" })
+		.tooltip_description("At the playhead.\n\nShift+click to stop animating this parameter in the Timeline panel, keeping its value at the playhead.")
+		.on_update(move |_| TimelineMessage::ToggleKeyframesAtPlayhead { curves: toggle_curves.clone() }.into())
+		.on_shift_click(move |_| TimelineMessage::ToggleParameterAnimated { node_id, input_index }.into())
+		.on_previous_keyframe(move |_| {
+			TimelineMessage::JumpToKeyframe {
+				curves: previous_curves.clone(),
+				forward: false,
+			}
+			.into()
+		})
+		.on_next_keyframe(move |_| {
+			TimelineMessage::JumpToKeyframe {
+				curves: next_curves.clone(),
+				forward: true,
+			}
+			.into()
+		})
+		.widget_instance()
+}
+
+/// The animated parameter that an Inspector widget edits.
+fn animated_parameter(parameter_widgets_info: &ParameterWidgetsInfo) -> timeline::utility_types::AnimatedParameter {
+	timeline::utility_types::AnimatedParameter {
+		network_path: parameter_widgets_info.selection_network_path.to_vec(),
+		node_id: parameter_widgets_info.node_id,
+		input_index: parameter_widgets_info.index,
+	}
 }
 
 // TODO: Remove this when we have proper entry row formatting that includes room for Assists.
@@ -194,8 +245,12 @@ pub fn start_widgets(parameter_widgets_info: &ParameterWidgetsInfo) -> Vec<Widge
 		return vec![];
 	};
 
+	let animated_value = parameter_widgets_info.animated_value();
+
 	let mut widgets = Vec::with_capacity(6);
-	if parameter_widgets_info.exposable {
+	if let Some(animated_value) = animated_value {
+		widgets.push(animated_expose_widget(parameter_widgets_info, animated_value));
+	} else if parameter_widgets_info.exposable {
 		widgets.push(expose_widget(
 			parameter_widgets_info.node_id,
 			parameter_widgets_info.index,
@@ -236,7 +291,86 @@ pub fn start_widgets(parameter_widgets_info: &ParameterWidgetsInfo) -> Vec<Widge
 		widgets.push(disconnected_input_label());
 	}
 
+	// An animated parameter shows its value at the playhead, where editing it sets a keyframe
+	if let Some(animated_value) = animated_value {
+		widgets.extend(animated_value_widgets(parameter_widgets_info, animated_value));
+	}
+
 	widgets
+}
+
+/// The fields showing an animated parameter's value at the playhead, in place of the ones its node would give its static value.
+fn animated_value_widgets(parameter_widgets_info: &ParameterWidgetsInfo, animated_value: &TaggedValue) -> Vec<WidgetInstance> {
+	let network_interface = parameter_widgets_info.network_interface;
+	let time = network_interface.document_metadata().animation_time;
+	let (unit, labels) = timeline::utility_types::value_presentation(network_interface, &animated_parameter(parameter_widgets_info));
+
+	let mut widgets = vec![Separator::new(SeparatorStyle::Unrelated).widget_instance()];
+	match timeline::utility_types::evaluate_animated(animated_value, time) {
+		Some(TaggedValue::Number(value)) => widgets.push(
+			NumberInput::new(Some(value))
+				.unit(unit)
+				.on_update(parameter_widgets_info.update_value(|input: &NumberInput| TaggedValue::Number(input.value.unwrap_or_default())))
+				.on_commit(commit_value)
+				.widget_instance(),
+		),
+		Some(TaggedValue::DVec2(value)) => {
+			for (component, label) in labels.into_iter().enumerate() {
+				if component > 0 {
+					widgets.push(Separator::new(SeparatorStyle::Related).widget_instance());
+				}
+
+				widgets.push(
+					NumberInput::new(Some(value[component]))
+						.label(label)
+						.unit(unit.clone())
+						.on_update(parameter_widgets_info.update_value(move |input: &NumberInput| {
+							let mut new_value = value;
+							new_value[component] = input.value.unwrap_or_default();
+							TaggedValue::DVec2(new_value)
+						}))
+						.on_commit(commit_value)
+						.widget_instance(),
+				);
+			}
+		}
+		Some(TaggedValue::Integer(value)) => widgets.push(
+			NumberInput::new(Some(value as f64))
+				.int()
+				.unit(unit)
+				.on_update(parameter_widgets_info.update_value(|input: &NumberInput| TaggedValue::Integer(input.value.unwrap_or_default().round() as i64)))
+				.on_commit(commit_value)
+				.widget_instance(),
+		),
+		Some(TaggedValue::Bool(checked)) => widgets.push(
+			CheckboxInput::new(checked)
+				.on_update(parameter_widgets_info.update_value(|input: &CheckboxInput| TaggedValue::Bool(input.checked)))
+				.on_commit(commit_value)
+				.widget_instance(),
+		),
+		Some(held) => widgets.extend(held_choice_widget(parameter_widgets_info, &held)),
+		None => {}
+	}
+
+	widgets
+}
+
+/// The radio buttons or dropdown (whichever its type prefers, as when it isn't animated) choosing the held value of an animated choice parameter, for each type of choice that can be held.
+fn held_choice_widget(parameter_widgets_info: &ParameterWidgetsInfo, held: &TaggedValue) -> Option<WidgetInstance> {
+	fn choice_widget<E: graphene_std::choice_type::ChoiceTypeStatic + 'static>(parameter_widgets_info: &ParameterWidgetsInfo, current: &E, tagged: fn(E) -> TaggedValue) -> WidgetInstance {
+		let (node_id, input_index) = (parameter_widgets_info.node_id, parameter_widgets_info.index);
+		enum_choice::<E>().build(*current, || update_value_at_index(move |variant: &E| tagged(*variant), node_id, input_index), || commit_value)
+	}
+
+	macro_rules! held_choices {
+		($($choice:ident),* $(,)?) => {
+			match held {
+				$( TaggedValue::$choice(current) => Some(choice_widget(parameter_widgets_info, current, TaggedValue::$choice)), )*
+				_ => None,
+			}
+		};
+	}
+	timeline::utility_types::held_choice_types!(held_choices)
 }
 
 /// The presentation of a parameter's widget, sourced from the node's field metadata: numeric bounds, widget modes, and unit of measure.
@@ -371,10 +505,11 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 
 	// A type with no widget can only be supplied through the graph, labeled with a placeholder row
 	let unsupported_widgets = |default_info: ParameterWidgetsInfo, type_label: String| {
-		let is_exposed = default_info.is_exposed();
+		// An animation is typed as itself rather than the value it gives, so it lands here with its widgets already made by `start_widgets`
+		let has_widget = default_info.is_exposed() || default_info.animated_value().is_some();
 
 		let mut widgets = start_widgets(&default_info);
-		if !is_exposed {
+		if !has_widget {
 			widgets.extend_from_slice(&[
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				TextLabel::new("-")
@@ -4024,6 +4159,14 @@ impl<'a> ParameterWidgetsInfo<'a> {
 
 	pub fn is_exposed(&self) -> bool {
 		self.document_node.and_then(|node| node.inputs.get(self.index)).map(|input| input.is_exposed()).unwrap_or(false)
+	}
+
+	/// The parameter's animation, if it's animated in the Timeline panel.
+	pub fn animated_value(&self) -> Option<&'a TaggedValue> {
+		match self.input()? {
+			NodeInput::Value { tagged_value, exposed: false } if timeline::utility_types::is_animated(tagged_value) => Some(&**tagged_value),
+			_ => None,
+		}
 	}
 }
 

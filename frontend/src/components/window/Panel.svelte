@@ -8,6 +8,7 @@
 	import History from "/src/components/panels/History.svelte";
 	import Inspector from "/src/components/panels/Inspector.svelte";
 	import Layers from "/src/components/panels/Layers.svelte";
+	import Timeline from "/src/components/panels/Timeline.svelte";
 	import Welcome from "/src/components/panels/Welcome.svelte";
 	import IconButton from "/src/components/widgets/buttons/IconButton.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
@@ -23,6 +24,7 @@
 		Inspector,
 		Data,
 		Collaboration,
+		Timeline,
 	};
 	const BUTTON_LEFT = 0;
 	const BUTTON_MIDDLE = 1;

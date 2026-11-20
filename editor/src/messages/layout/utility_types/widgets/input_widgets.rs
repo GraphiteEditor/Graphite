@@ -468,6 +468,8 @@ pub struct TextInput {
 	pub label: Option<String>,
 	pub placeholder: Option<String>,
 	pub disabled: bool,
+	/// Whether the value updates with each edit while typing, rather than only once committed.
+	pub live: bool,
 
 	// Styling
 	pub narrow: bool,
@@ -647,6 +649,8 @@ pub struct VisualColorPickersInput {
 	pub saturation: f64,
 	pub value: f64,
 	pub alpha: f64,
+	/// Whether the alpha slider is left out, for a color that's always fully opaque.
+	pub opaque: bool,
 	#[serde(rename = "isNone")]
 	pub is_none: bool,
 	pub disabled: bool,

@@ -447,9 +447,13 @@ impl LayoutMessageHandler {
 				responses.add(callback_message);
 			}
 			Widget::ParameterExposeButton(parameter_expose_button) => {
-				let callback_message = match action {
-					WidgetValueAction::Commit => (parameter_expose_button.on_commit.callback)(&()),
-					WidgetValueAction::Update => (parameter_expose_button.on_update.callback)(parameter_expose_button),
+				// The frontend reports whether Shift was held for the click, or which keyframe arrow was clicked
+				let callback_message = match (action, value.as_str()) {
+					(WidgetValueAction::Commit, _) => (parameter_expose_button.on_commit.callback)(&()),
+					(WidgetValueAction::Update, Some("previous")) => (parameter_expose_button.on_previous_keyframe.callback)(parameter_expose_button),
+					(WidgetValueAction::Update, Some("next")) => (parameter_expose_button.on_next_keyframe.callback)(parameter_expose_button),
+					(WidgetValueAction::Update, _) if value.as_bool() == Some(true) => (parameter_expose_button.on_shift_click.callback)(parameter_expose_button),
+					(WidgetValueAction::Update, _) => (parameter_expose_button.on_update.callback)(parameter_expose_button),
 				};
 
 				responses.add(callback_message);

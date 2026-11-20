@@ -1,6 +1,9 @@
 // 12x12 UI general
 import Add from "/../branding/assets/12x12-ui-general/add.svg";
 import Checkmark from "/../branding/assets/12x12-ui-general/checkmark.svg";
+import ChevronDown from "/../branding/assets/12x12-ui-general/chevron-down.svg";
+import ChevronLeft from "/../branding/assets/12x12-ui-general/chevron-left.svg";
+import ChevronRight from "/../branding/assets/12x12-ui-general/chevron-right.svg";
 import Clipped from "/../branding/assets/12x12-ui-general/clipped.svg";
 import CloseX from "/../branding/assets/12x12-ui-general/close-x.svg";
 import Delay from "/../branding/assets/12x12-ui-general/delay.svg";
@@ -31,6 +34,8 @@ import KeyboardOption from "/../branding/assets/12x12-ui-general/keyboard-option
 import KeyboardShift from "/../branding/assets/12x12-ui-general/keyboard-shift.svg";
 import KeyboardSpace from "/../branding/assets/12x12-ui-general/keyboard-space.svg";
 import KeyboardTab from "/../branding/assets/12x12-ui-general/keyboard-tab.svg";
+import KeyframeFilled from "/../branding/assets/12x12-ui-general/keyframe-filled.svg";
+import KeyframeHollow from "/../branding/assets/12x12-ui-general/keyframe-hollow.svg";
 import License12px from "/../branding/assets/12x12-ui-general/license-12px.svg";
 import Link from "/../branding/assets/12x12-ui-general/link.svg";
 import Overlays from "/../branding/assets/12x12-ui-general/overlays.svg";
@@ -39,6 +44,7 @@ import RenderModeNormal from "/../branding/assets/12x12-ui-general/render-mode-n
 import RenderModeOutline from "/../branding/assets/12x12-ui-general/render-mode-outline.svg";
 import RenderModePixels from "/../branding/assets/12x12-ui-general/render-mode-pixels.svg";
 import RenderModeSvg from "/../branding/assets/12x12-ui-general/render-mode-svg.svg";
+import Search from "/../branding/assets/12x12-ui-general/search.svg";
 import Snapping from "/../branding/assets/12x12-ui-general/snapping.svg";
 import SwapHorizontal from "/../branding/assets/12x12-ui-general/swap-horizontal.svg";
 import SwapVertical from "/../branding/assets/12x12-ui-general/swap-vertical.svg";
@@ -53,6 +59,9 @@ import WorkingColors from "/../branding/assets/12x12-ui-general/working-colors.s
 const ICON_12X12_UI_GENERAL = {
 	Add: { svg: Add, size: 12 },
 	Checkmark: { svg: Checkmark, size: 12 },
+	ChevronDown: { svg: ChevronDown, size: 12 },
+	ChevronLeft: { svg: ChevronLeft, size: 12 },
+	ChevronRight: { svg: ChevronRight, size: 12 },
 	Clipped: { svg: Clipped, size: 12 },
 	CloseX: { svg: CloseX, size: 12 },
 	Delay: { svg: Delay, size: 12 },
@@ -83,6 +92,8 @@ const ICON_12X12_UI_GENERAL = {
 	KeyboardShift: { svg: KeyboardShift, size: 12 },
 	KeyboardSpace: { svg: KeyboardSpace, size: 12 },
 	KeyboardTab: { svg: KeyboardTab, size: 12 },
+	KeyframeFilled: { svg: KeyframeFilled, size: 12 },
+	KeyframeHollow: { svg: KeyframeHollow, size: 12 },
 	License12px: { svg: License12px, size: 12 },
 	Link: { svg: Link, size: 12 },
 	Overlays: { svg: Overlays, size: 12 },
@@ -91,6 +102,7 @@ const ICON_12X12_UI_GENERAL = {
 	RenderModeOutline: { svg: RenderModeOutline, size: 12 },
 	RenderModePixels: { svg: RenderModePixels, size: 12 },
 	RenderModeSvg: { svg: RenderModeSvg, size: 12 },
+	Search: { svg: Search, size: 12 },
 	Snapping: { svg: Snapping, size: 12 },
 	SwapHorizontal: { svg: SwapHorizontal, size: 12 },
 	SwapVertical: { svg: SwapVertical, size: 12 },
@@ -698,6 +710,7 @@ import AlignRight from "/../branding/assets/16x16-ui-general/align-right.svg";
 import AlignTop from "/../branding/assets/16x16-ui-general/align-top.svg";
 import AlignVerticalCenter from "/../branding/assets/16x16-ui-general/align-vertical-center.svg";
 import Artboard from "/../branding/assets/16x16-ui-general/artboard.svg";
+import Autokey from "/../branding/assets/16x16-ui-general/autokey.svg";
 import Blur from "/../branding/assets/16x16-ui-general/blur.svg";
 import BooleanDifference from "/../branding/assets/16x16-ui-general/boolean-difference.svg";
 import BooleanDivide from "/../branding/assets/16x16-ui-general/boolean-divide.svg";
@@ -709,12 +722,14 @@ import Brush from "/../branding/assets/16x16-ui-general/brush.svg";
 import Bug from "/../branding/assets/16x16-ui-general/bug.svg";
 import CheckboxChecked from "/../branding/assets/16x16-ui-general/checkbox-checked.svg";
 import CheckboxUnchecked from "/../branding/assets/16x16-ui-general/checkbox-unchecked.svg";
+import Clock from "/../branding/assets/16x16-ui-general/clock.svg";
 import CloseAll from "/../branding/assets/16x16-ui-general/close-all.svg";
 import Close from "/../branding/assets/16x16-ui-general/close.svg";
 import Code from "/../branding/assets/16x16-ui-general/code.svg";
 import ColorPalette from "/../branding/assets/16x16-ui-general/color-palette.svg";
 import Copy from "/../branding/assets/16x16-ui-general/copy.svg";
 import Credits from "/../branding/assets/16x16-ui-general/credits.svg";
+import CurveEditor from "/../branding/assets/16x16-ui-general/curve-editor.svg";
 import CustomColor from "/../branding/assets/16x16-ui-general/custom-color.svg";
 import Cut from "/../branding/assets/16x16-ui-general/cut.svg";
 import DeselectAll from "/../branding/assets/16x16-ui-general/deselect-all.svg";
@@ -760,8 +775,13 @@ import Paste from "/../branding/assets/16x16-ui-general/paste.svg";
 import Path from "/../branding/assets/16x16-ui-general/path.svg";
 import PinActive from "/../branding/assets/16x16-ui-general/pin-active.svg";
 import PinInactive from "/../branding/assets/16x16-ui-general/pin-inactive.svg";
+import PlaybackNextFrame from "/../branding/assets/16x16-ui-general/playback-next-frame.svg";
+import PlaybackNextKeyframe from "/../branding/assets/16x16-ui-general/playback-next-keyframe.svg";
 import PlaybackPause from "/../branding/assets/16x16-ui-general/playback-pause.svg";
 import PlaybackPlay from "/../branding/assets/16x16-ui-general/playback-play.svg";
+import PlaybackPreviousFrame from "/../branding/assets/16x16-ui-general/playback-previous-frame.svg";
+import PlaybackPreviousKeyframe from "/../branding/assets/16x16-ui-general/playback-previous-keyframe.svg";
+import PlaybackRepeat from "/../branding/assets/16x16-ui-general/playback-repeat.svg";
 import PlaybackToEnd from "/../branding/assets/16x16-ui-general/playback-to-end.svg";
 import PlaybackToStart from "/../branding/assets/16x16-ui-general/playback-to-start.svg";
 import Random from "/../branding/assets/16x16-ui-general/random.svg";
@@ -834,6 +854,7 @@ const ICON_16X16_UI_GENERAL = {
 	AlignTop: { svg: AlignTop, size: 16 },
 	AlignVerticalCenter: { svg: AlignVerticalCenter, size: 16 },
 	Artboard: { svg: Artboard, size: 16 },
+	Autokey: { svg: Autokey, size: 16 },
 	Blur: { svg: Blur, size: 16 },
 	BooleanDifference: { svg: BooleanDifference, size: 16 },
 	BooleanDivide: { svg: BooleanDivide, size: 16 },
@@ -845,12 +866,15 @@ const ICON_16X16_UI_GENERAL = {
 	Bug: { svg: Bug, size: 16 },
 	CheckboxChecked: { svg: CheckboxChecked, size: 16 },
 	CheckboxUnchecked: { svg: CheckboxUnchecked, size: 16 },
+	Clock: { svg: Clock, size: 16 },
 	Close: { svg: Close, size: 16 },
 	CloseAll: { svg: CloseAll, size: 16 },
 	Code: { svg: Code, size: 16 },
 	ColorPalette: { svg: ColorPalette, size: 16 },
 	Copy: { svg: Copy, size: 16 },
 	Credits: { svg: Credits, size: 16 },
+	CurveEditor: { svg: CurveEditor, size: 16 },
+	CurveEditorOpen: { svg: CurveEditorOpen, size: 16 },
 	CustomColor: { svg: CustomColor, size: 16 },
 	Cut: { svg: Cut, size: 16 },
 	DeselectAll: { svg: DeselectAll, size: 16 },
@@ -896,8 +920,13 @@ const ICON_16X16_UI_GENERAL = {
 	Path: { svg: Path, size: 16 },
 	PinActive: { svg: PinActive, size: 16 },
 	PinInactive: { svg: PinInactive, size: 16 },
+	PlaybackNextFrame: { svg: PlaybackNextFrame, size: 16 },
+	PlaybackNextKeyframe: { svg: PlaybackNextKeyframe, size: 16 },
 	PlaybackPause: { svg: PlaybackPause, size: 16 },
 	PlaybackPlay: { svg: PlaybackPlay, size: 16 },
+	PlaybackPreviousFrame: { svg: PlaybackPreviousFrame, size: 16 },
+	PlaybackPreviousKeyframe: { svg: PlaybackPreviousKeyframe, size: 16 },
+	PlaybackRepeat: { svg: PlaybackRepeat, size: 16 },
 	PlaybackToEnd: { svg: PlaybackToEnd, size: 16 },
 	PlaybackToStart: { svg: PlaybackToStart, size: 16 },
 	Random: { svg: Random, size: 16 },
@@ -1041,6 +1070,8 @@ const ICON_24X24_TOOLS = {
 
 // Other graphics
 import GraphiteLogotype from "/../branding/assets/graphite-logotype.svg";
+// TODO: Replace these placeholders with final icons in the branding assets
+import CurveEditorOpen from "/placeholder-icons/16x16-ui-general/curve-editor-open.svg?raw";
 
 // All icons
 const ICON_LIST = {
