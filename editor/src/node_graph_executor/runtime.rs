@@ -890,7 +890,7 @@ mod tests {
 			bounds: ExportBounds::AllArtwork,
 			..Default::default()
 		};
-		executor.submit_document_export(document, export_config).unwrap();
+		executor.submit_document_export(document, export_config, Default::default()).unwrap();
 	}
 
 	/// Whether the runtime evaluated the graph since this was last called.

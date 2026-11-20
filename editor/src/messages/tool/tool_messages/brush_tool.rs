@@ -6,6 +6,7 @@ use crate::messages::portfolio::document::node_graph::document_node_definitions:
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, OutputConnector};
 use crate::messages::tool::common_functionality::color_selector::{ToolColorOptions, selection_changed_since_last_sync, solid};
+use crate::messages::tool::common_functionality::graph_modification_utils::value_at_playhead;
 use crate::messages::tool::common_functionality::resize::viewport_zoom;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeInput};
@@ -294,20 +295,21 @@ impl BrushTool {
 		let Some(node) = document.network_interface.document_network().nodes.get(&strokes_node) else {
 			return;
 		};
-		let value = |index: usize| node.inputs.get(index).and_then(|input| input.as_value());
+		let value = |index: usize| value_at_playhead(node.inputs.get(index), &document.network_interface);
+
 		if let Some(TaggedValue::Number(diameter)) = value(brush_strokes::DiameterInput::INDEX) {
-			self.options.diameter = if self.options.scale_with_viewport { *diameter * viewport_zoom(document) } else { *diameter };
+			self.options.diameter = if self.options.scale_with_viewport { diameter * viewport_zoom(document) } else { diameter };
 		}
 		if let Some(TaggedValue::Number(hardness)) = value(brush_strokes::HardnessInput::INDEX) {
-			self.options.hardness = *hardness;
+			self.options.hardness = hardness;
 		}
 		if let Some(TaggedValue::Number(flow)) = value(brush_strokes::FlowInput::INDEX) {
-			self.options.flow = *flow;
+			self.options.flow = flow;
 		}
 		if let Some(TaggedValue::Color(color)) = value(brush_strokes::ColorInput::INDEX)
-			&& *color != self.options.active_color()
+			&& color != self.options.active_color()
 		{
-			responses.add(ToolMessage::SelectWorkingColor { color: *color, primary: true });
+			responses.add(ToolMessage::SelectWorkingColor { color, primary: true });
 		} else {
 			self.send_layout(responses, LayoutTarget::ToolOptions);
 		}
@@ -399,7 +401,7 @@ impl BrushToolData {
 			}
 
 			if reference == DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER) {
-				self.transform = get_current_transform(&node.inputs) * self.transform;
+				self.transform = get_current_transform(&node.inputs, document.metadata().animation_time) * self.transform;
 			}
 		}
 
@@ -411,14 +413,14 @@ impl BrushToolData {
 		let Some(node) = document.network_interface.document_network().nodes.get(&strokes_node) else {
 			return false;
 		};
-		let value = |index: usize| node.inputs.get(index).and_then(|input| input.as_value());
-		matches!(value(brush_strokes::ColorInput::INDEX), Some(TaggedValue::Color(color)) if *color == options.active_color())
+		let value = |index: usize| value_at_playhead(node.inputs.get(index), &document.network_interface);
+		matches!(value(brush_strokes::ColorInput::INDEX), Some(TaggedValue::Color(color)) if color == options.active_color())
 			&& matches!(value(brush_strokes::DiameterInput::INDEX), Some(TaggedValue::Number(diameter)) if {
 				let target = options.stroke_diameter(document);
-				(*diameter - target).abs() <= diameter.abs().max(target.abs()) * (f64::EPSILON * 8.)
+				(diameter - target).abs() <= diameter.abs().max(target.abs()) * (f64::EPSILON * 8.)
 			})
-			&& matches!(value(brush_strokes::HardnessInput::INDEX), Some(TaggedValue::Number(hardness)) if *hardness == options.hardness)
-			&& matches!(value(brush_strokes::FlowInput::INDEX), Some(TaggedValue::Number(flow)) if *flow == options.flow)
+			&& matches!(value(brush_strokes::HardnessInput::INDEX), Some(TaggedValue::Number(hardness)) if hardness == options.hardness)
+			&& matches!(value(brush_strokes::FlowInput::INDEX), Some(TaggedValue::Number(flow)) if flow == options.flow)
 	}
 
 	fn push_sample(&mut self, position: DVec2, pressure: Option<f64>, elapsed_milliseconds: f64) {

@@ -216,8 +216,9 @@ impl ArtboardToolData {
 		};
 		let slid = snap_session.snap_features(view, &slide.features, slide.lead, free, options);
 
+		// The size is left unrounded so moving doesn't change an animated size partway between its keyframes
 		let location = (slide.start_location + slid).round();
-		let dimensions = slide.size.round();
+		let dimensions = slide.size;
 		responses.add(GraphOperationMessage::ResizeArtboard {
 			layer: artboard,
 			location,
@@ -244,7 +245,7 @@ impl ArtboardToolData {
 	fn start_resizing(&mut self, _selected_edges: (bool, bool, bool, bool), _document: &DocumentMessageHandler, _input: &InputPreprocessorMessageHandler) {
 		if let Some(bounds) = &mut self.bounding_box_manager {
 			bounds.center_of_transformation = bounds.transform.transform_point2((bounds.bounds[0] + bounds.bounds[1]) / 2.);
-			self.dragging_current_artboard_location = bounds.bounds[0].round();
+			self.dragging_current_artboard_location = bounds.bounds[0];
 		}
 	}
 
@@ -303,18 +304,16 @@ impl ArtboardToolData {
 		let center = from_center.then_some(bounds.center_of_transformation);
 		let snap = Some(SizeSnapData { session: snap_session, view });
 		let (min, size) = movement.new_size(view.input.mouse.position, bounds.transform, center, constrain_square, snap);
-		let max = min + size;
-		let position = min.min(max);
-		let size = (max - min).abs();
+		let (location, dimensions) = resized_artboard_box(movement.bounds, [min, min + size]);
 
 		responses.add(GraphOperationMessage::ResizeArtboard {
 			layer: selected_artboard,
-			location: position.round(),
-			dimensions: size.round(),
+			location,
+			dimensions,
 		});
 
-		let translation = position.round() - self.dragging_current_artboard_location;
-		self.dragging_current_artboard_location = position.round();
+		let translation = location - self.dragging_current_artboard_location;
+		self.dragging_current_artboard_location = location;
 		for child in selected_artboard.children(document.metadata()) {
 			let local_translation = document.metadata().downstream_transform_to_document(child).inverse().transform_vector2(-translation);
 			responses.add(GraphOperationMessage::TransformChange {
@@ -617,7 +616,7 @@ impl Fsm for ArtboardToolFsmState {
 				let (location, dimensions) = if resize {
 					let resize_opposite = input.keyboard.key(resize_opposite);
 					let resized = nudge_resize_bounds(existing_top_left, existing_bottom_right, DVec2::new(delta_x, delta_y), tilt, resize_opposite);
-					(resized.min.round(), (resized.max - resized.min).round())
+					resized_artboard_box([existing_top_left, existing_bottom_right], [resized.min, resized.max])
 				} else {
 					let delta = nudge_translation(document, DVec2::new(delta_x, delta_y), Quad::from_box(bounds.bounds).0);
 
@@ -633,7 +632,7 @@ impl Fsm for ArtboardToolFsmState {
 					} else {
 						moved.round()
 					};
-					(location, (existing_bottom_right - existing_top_left).round())
+					(location, existing_bottom_right - existing_top_left)
 				};
 
 				responses.add(DocumentMessage::AddTransaction);
@@ -692,6 +691,15 @@ impl Fsm for ArtboardToolFsmState {
 			responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::Default });
 		}
 	}
+}
+
+/// The location and dimensions of an artboard resized from its original corners to new ones, each given in the same order.
+/// Sides a resize moves land on whole pixels, while those it leaves keep their exact places, as an animated artboard may have between whole pixels.
+fn resized_artboard_box(original: [DVec2; 2], resized: [DVec2; 2]) -> (DVec2, DVec2) {
+	let settle = |side: f64, original: f64| if (side - original).abs() < 1e-6 { original } else { side.round() };
+	let [first, second] = [0, 1].map(|corner| DVec2::new(settle(resized[corner].x, original[corner].x), settle(resized[corner].y, original[corner].y)));
+
+	(first.min(second), (second - first).abs())
 }
 
 #[cfg(test)]
@@ -1195,5 +1203,74 @@ mod test_artboard {
 
 		drag(&mut editor, DVec2::new(150., 160.), DVec2::new(150., 220.), ModifierKeys::empty()).await;
 		assert_bounds(&editor, artboard, [DVec2::new(100., 100.), DVec2::new(200., 160.)]);
+	}
+
+	#[tokio::test]
+	async fn an_artboard_moved_while_animating_its_size_leaves_that_animation_alone() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::ARTBOARD_DIMENSIONS_INPUT_INDEX;
+		use crate::messages::portfolio::document::timeline::utility_types::{animate, keyframe_static_value};
+		use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
+		use graph_craft::document::NodeInput;
+		use graph_craft::document::value::TaggedValue;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let artboard = draw_artboard(&mut editor, DVec2::new(100., 100.), DVec2::new(300., 250.)).await;
+
+		// Growing to 400 by 300 at 1 second from a size in fractional pixels at the playhead's 0 seconds, as between keyframes
+		let input_connector = InputConnector::node_at_index(artboard.to_node(), ARTBOARD_DIMENSIONS_INPUT_INDEX);
+		let growth = animate(&TaggedValue::DVec2(DVec2::new(200.4, 150.6)), 0.)
+			.and_then(|curves| keyframe_static_value(&curves, &TaggedValue::DVec2(DVec2::new(400., 300.)), 1.))
+			.unwrap();
+		let input = NodeInput::value(growth.clone(), false);
+		editor.handle_message(NodeGraphMessage::SetInput { input_connector, input }).await;
+
+		let [start, end] = bounds(&editor, artboard);
+		let grab = (start + end) / 2.;
+		drag(&mut editor, grab, grab + DVec2::new(50., 40.), ModifierKeys::empty()).await;
+
+		let dimensions = editor.active_document().network_interface.input_from_connector(&input_connector, &[]).and_then(NodeInput::as_value);
+		assert_eq!(dimensions, Some(&growth));
+		assert_bounds(&editor, artboard, [start + DVec2::new(50., 40.), end + DVec2::new(50., 40.)]);
+	}
+
+	#[tokio::test]
+	async fn an_artboard_resized_only_in_width_while_animating_its_size_leaves_its_height_animation_alone() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::{ARTBOARD_DIMENSIONS_INPUT_INDEX, ARTBOARD_LOCATION_INPUT_INDEX};
+		use crate::messages::portfolio::document::timeline::utility_types::{animate, keyframe_static_value};
+		use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
+		use graph_craft::document::NodeInput;
+		use graph_craft::document::value::TaggedValue;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let artboard = draw_artboard(&mut editor, DVec2::new(100., 100.), DVec2::new(300., 250.)).await;
+
+		// Growing to 400 by 300 at 1 second from a size in fractional pixels at the playhead's 0 seconds, as between keyframes
+		let input_connector = InputConnector::node_at_index(artboard.to_node(), ARTBOARD_DIMENSIONS_INPUT_INDEX);
+		let growth = animate(&TaggedValue::DVec2(DVec2::new(200.4, 150.6)), 0.)
+			.and_then(|curves| keyframe_static_value(&curves, &TaggedValue::DVec2(DVec2::new(400., 300.)), 1.))
+			.unwrap();
+		let input = NodeInput::value(growth.clone(), false);
+		editor.handle_message(NodeGraphMessage::SetInput { input_connector, input }).await;
+
+		// Its right edge is dragged 50 pixels farther right
+		editor.handle_message(ArtboardToolMessage::Overlays { context: OverlayContext::default() }).await;
+		let [start, end] = bounds(&editor, artboard);
+		let grab = DVec2::new(end.x, (start.y + end.y) / 2.);
+		editor.drag_path(&[grab, grab + DVec2::new(50., 0.)], ModifierKeys::empty()).await;
+
+		let network_interface = &editor.active_document().network_interface;
+		let value_at = |index: usize| {
+			network_interface
+				.input_from_connector(&InputConnector::node_at_index(artboard.to_node(), index), &[])
+				.and_then(NodeInput::as_value)
+		};
+		let (Some(TaggedValue::AnimationCurveVec2(resized)), TaggedValue::AnimationCurveVec2(grown)) = (value_at(ARTBOARD_DIMENSIONS_INPUT_INDEX), &growth) else {
+			panic!("the artboard's size should still be animated");
+		};
+		assert_eq!(resized.y, grown.y);
+		assert_eq!(resized.x.evaluate(0.), 250.);
+		assert_eq!(value_at(ARTBOARD_LOCATION_INPUT_INDEX), Some(&TaggedValue::DVec2(DVec2::new(100., 100.))));
 	}
 }

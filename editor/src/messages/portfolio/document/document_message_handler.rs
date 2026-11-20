@@ -14,6 +14,7 @@ use crate::consts::{
 	ASYMPTOTIC_EFFECT, BLEND_COUNT_PER_LAYER, COLOR_OVERLAY_GRAY, CURVATURE_COMB_DEFAULT_SCALE, CURVATURE_COMB_MAX_SCALE, CURVATURE_COMB_MIN_SCALE, DEFAULT_DOCUMENT_NAME, FILE_EXTENSION,
 	GDD_FILE_EXTENSION, LAYER_INDENT_OFFSET, NODE_CHAIN_WIDTH, SCALE_EFFECT, SCROLLBAR_SPACING,
 };
+use crate::messages::animation::{AnimationSettings, PlaybackState};
 use crate::messages::frontend::utility_types::FileFilter;
 use crate::messages::input_mapper::utility_types::macros::action_shortcut;
 use crate::messages::layout::utility_types::widget_prelude::*;
@@ -24,6 +25,8 @@ use crate::messages::portfolio::document::node_graph::NodeGraphMessageContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::overlays::grid_overlays::{grid_overlay, overlay_options};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlaysType, OverlaysVisibilitySettings, Pivot};
+use crate::messages::portfolio::document::timeline::utility_types::TimelineViewState;
+use crate::messages::portfolio::document::timeline::{TimelineMessageContext, TimelineMessageHandler};
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, PTZ};
 use crate::messages::portfolio::document::utility_types::network_interface::{ChainInsertionPoint, ChainNodeCopy, FlowType, InputConnector, NodeTemplate, OutputConnector, ReconcileError, Reconciled};
@@ -60,7 +63,6 @@ use kurbo::{Affine, BezPath, Line, PathSeg, Shape};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// The document attribute holding its name, shared so renames reach peers.
 pub const DOCUMENT_NAME_ATTRIBUTE: &str = "name";
@@ -77,6 +79,8 @@ pub struct DocumentMessageContext<'a> {
 	pub data_panel_open: bool,
 	pub layers_panel_open: bool,
 	pub inspector_open: bool,
+	pub timeline_open: bool,
+	pub animation: &'a AnimationMessageHandler,
 	pub viewport: &'a ViewportMessageHandler,
 	pub resource_storage: &'a ResourceStorageMessageHandler,
 	pub fonts: &'a FontsMessageHandler,
@@ -110,6 +114,8 @@ pub struct DocumentMessageHandler {
 	pub inspector_message_handler: InspectorMessageHandler,
 	#[serde(skip)]
 	pub data_panel_message_handler: DataPanelMessageHandler,
+	#[serde(skip)]
+	pub timeline_message_handler: TimelineMessageHandler,
 
 	// ============================================
 	// Fields that are saved in the document format
@@ -132,6 +138,15 @@ pub struct DocumentMessageHandler {
 	/// The layer node IDs whose chain is expanded into a row per node in the Layers panel.
 	#[serde(default)]
 	pub layers_panel_expanded_chains: Vec<NodeId>,
+	/// How the Timeline panel arranges and colors the animated parameters.
+	#[serde(default)]
+	pub timeline_view: TimelineViewState,
+	/// The animation's frame rate, range, and time mode, which the editor takes on while this is the active document.
+	#[serde(default)]
+	pub animation_settings: AnimationSettings,
+	/// The playhead and playback options, which the editor takes on while this is the active document.
+	#[serde(default)]
+	pub playback_state: PlaybackState,
 	/// The full Git commit hash of the Graphite repository that was used to build the editor.
 	/// We save this to provide a hint about which version of the editor was used to create the document.
 	#[serde(skip_deserializing, default)]
@@ -239,6 +254,7 @@ impl Default for DocumentMessageHandler {
 			overlays_message_handler: OverlaysMessageHandler::default(),
 			inspector_message_handler: InspectorMessageHandler::default(),
 			data_panel_message_handler: DataPanelMessageHandler::default(),
+			timeline_message_handler: TimelineMessageHandler::default(),
 			// ============================================
 			// Fields that are saved in the document format
 			// ============================================
@@ -248,6 +264,9 @@ impl Default for DocumentMessageHandler {
 			inspector_collapsed_sections: Vec::new(),
 			inspector_expanded_input_chains: Vec::new(),
 			layers_panel_expanded_chains: Vec::new(),
+			timeline_view: TimelineViewState::default(),
+			animation_settings: AnimationSettings::default(),
+			playback_state: PlaybackState::default(),
 			commit_hash: GRAPHITE_GIT_COMMIT_HASH.to_string(),
 			document_ptz: PTZ::default(),
 			render_mode: RenderMode::default(),
@@ -298,6 +317,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			data_panel_open,
 			layers_panel_open,
 			inspector_open,
+			timeline_open,
+			animation,
 			resource_storage,
 			fonts,
 		} = context;
@@ -391,6 +412,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 						layers_panel_open,
 						tool_edit_target,
 						viewport,
+						timeline_locked_curves: &self.timeline_view.locked_curves,
 					},
 				);
 			}
@@ -406,6 +428,23 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::Resource(message) => {
 				let context = ResourceMessageContext { document_id, fonts, resource_storage };
 				self.resources.process_message(message, responses, context);
+			}
+			DocumentMessage::Timeline(message) => {
+				let playback_changed = matches!(message, TimelineMessage::PlaybackChanged);
+
+				let context = TimelineMessageContext {
+					network_interface: &mut self.network_interface,
+					selection_network_path: &self.selection_network_path,
+					animation,
+					timeline_open,
+					view: &mut self.timeline_view,
+				};
+				self.timeline_message_handler.process_message(message, responses, context);
+
+				// The Layers panel's blending controls show their values at the playhead
+				if playback_changed {
+					self.update_layers_panel_control_bar_widgets(layers_panel_open, responses);
+				}
 			}
 			DocumentMessage::AlignSelectedLayers { axis, aggregate } => {
 				let axis = match axis {
@@ -1241,6 +1280,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				}
 				responses.add(SelectToolMessage::Abort);
 				responses.add(DocumentMessage::DocumentHistoryForward);
+				// The Timeline's keyframe selection refers to places along curves which the redone edit may have changed
+				responses.add(TimelineMessage::DeselectAllKeyframes);
 
 				// The Pen tool advances its in-progress drawing to match the re-applied document once the graph has re-evaluated
 				if *current_tool == ToolType::Pen {
@@ -1360,6 +1401,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::SaveDocument | DocumentMessage::SaveDocumentAs => {
 				self.end_history_preview(viewport, responses);
+
+				// The playhead is saved where ongoing playback has reached
+				self.playback_state = animation.playback_state();
 
 				let include_history = preferences.save_with_history;
 
@@ -1606,6 +1650,24 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					responses.add(NodeGraphMessage::SelectedNodesAdd { nodes: vec![node_id] });
 				}
 				self.chain_node_range_selection_reference = Some(node_id);
+			}
+			// Settings outside the node graph don't change the hash that saving is tracked by, so the document is marked as needing a save itself
+			DocumentMessage::SetAnimationSettings { settings } => {
+				let was_saved = self.is_saved();
+				self.animation_settings = settings;
+				self.set_save_state(false);
+				self.set_auto_save_state(false);
+
+				// The document's tab shows it's now unsaved
+				if was_saved {
+					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				}
+
+				// The Restart Animation button is disabled at the start of the range
+				responses.add(PortfolioMessage::UpdateDocumentWidgets);
+			}
+			DocumentMessage::SetPlaybackState { playback_state } => {
+				self.playback_state = playback_state;
 			}
 			DocumentMessage::SetActivePanel { active_panel } => {
 				let selection_network_path = self.selection_network_path.clone();
@@ -2059,6 +2121,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					responses.add(EventMessage::ToolAbort);
 					responses.add(DocumentMessage::DocumentHistoryBackward);
 				}
+				// The Timeline's keyframe selection refers to places along curves which the undone edit may have changed
+				responses.add(TimelineMessage::DeselectAllKeyframes);
 
 				responses.add(OverlaysMessage::Draw);
 				responses.add(EventMessage::SelectionChanged);
@@ -4197,14 +4261,17 @@ impl DocumentMessageHandler {
 		]
 	}
 
-	pub fn update_document_widgets(&self, responses: &mut VecDeque<Message>, animation_is_playing: bool, time: Duration) {
+	pub fn update_document_widgets(&self, responses: &mut VecDeque<Message>, animation: &AnimationMessageHandler) {
+		let animation_is_playing = animation.is_playing();
+		let at_range_start = (animation.playback_state().playhead - animation.start_time()).abs() < 1e-9;
+
 		let mut widgets = vec![
 			IconButton::new("PlaybackToStart", 24)
 				.tooltip_label("Restart Animation")
 				.tooltip_description("Rewinds to the start. Playback carries on from there if already running.")
 				.tooltip_shortcut(action_shortcut!(AnimationMessageDiscriminant::RestartAnimation))
 				.on_update(|_| AnimationMessage::RestartAnimation.into())
-				.disabled(time == Duration::ZERO)
+				.disabled(at_range_start)
 				.widget_instance(),
 			IconButton::new(if animation_is_playing { "PlaybackPause" } else { "PlaybackPlay" }, 24)
 				.tooltip_label(if animation_is_playing { "Pause Animation" } else { "Play Animation" })

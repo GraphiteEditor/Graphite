@@ -7,13 +7,14 @@ use crate::messages::layout::utility_types::tooltip_markdown::{escape_markdown, 
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::data_panel::node_reference_button;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_document_node_type;
+use crate::messages::portfolio::document::timeline;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, LAYER_SECONDARY_INPUT_INDEX, NodeNetworkInterface, OutputConnector};
 use crate::messages::portfolio::fonts::utility_types::FontCatalogStyle;
 use crate::messages::portfolio::ingest::utility_types::{DataTransferItem, IngestAction, TypeFilter};
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils;
-use choice::enum_choice;
+use choice::{WidgetFactory, enum_choice};
 use dyn_any::DynAny;
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{DataSource, Resource, ResourceId};
@@ -86,16 +87,17 @@ pub fn commit_value<T>(_: &T) -> Message {
 	DocumentMessage::AddTransaction.into()
 }
 
-pub fn expose_widget(node_id: NodeId, index: usize, data_type: FrontendGraphDataType, exposed: bool) -> WidgetInstance {
+/// The button exposing a parameter as a node input, which Shift+click instead animates if it's `animatable` (or else does nothing).
+pub fn expose_widget(node_id: NodeId, index: usize, data_type: FrontendGraphDataType, exposed: bool, animatable: bool) -> WidgetInstance {
 	ParameterExposeButton::new()
 		.exposed(exposed)
 		.data_type(data_type)
-		.tooltip_description(if exposed {
-			"Stop exposing this parameter as a node input in the graph."
-		} else {
-			"Expose this parameter as a node input in the graph."
+		.tooltip_description(match (exposed, animatable) {
+			(true, _) => "Stop exposing this parameter as a node input in the graph.",
+			(false, true) => "Expose this parameter as a node input in the graph.\n\nShift+click to animate it in the Timeline panel instead.",
+			(false, false) => "Expose this parameter as a node input in the graph.",
 		})
-		.on_update(move |_parameter| Message::Batched {
+		.on_update(move |_| Message::Batched {
 			messages: Box::new([NodeGraphMessage::ExposeInput {
 				input_connector: InputConnector::node_at_index(node_id, index),
 				set_to_exposed: !exposed,
@@ -103,7 +105,63 @@ pub fn expose_widget(node_id: NodeId, index: usize, data_type: FrontendGraphData
 			}
 			.into()]),
 		})
+		.on_shift_click(move |_| {
+			if animatable {
+				TimelineMessage::ToggleParameterAnimated { node_id, input_index: index }.into()
+			} else {
+				Message::NoOp
+			}
+		})
 		.widget_instance()
+}
+
+/// The expose button of an animated parameter, which keyframes it at the playhead like its row in the Timeline panel does.
+fn animated_expose_widget(parameter_widgets_info: &ParameterWidgetsInfo, animated_value: &TaggedValue) -> WidgetInstance {
+	let (node_id, input_index) = (parameter_widgets_info.node_id, parameter_widgets_info.index);
+	let time = parameter_widgets_info.network_interface.document_metadata().animation_time;
+
+	let animation_curves = timeline::utility_types::animation_curves(animated_value).unwrap_or_default();
+	let keyframe_at_playhead = animation_curves.iter().any(|curve| curve.keyframe_index_at(time).is_some());
+	let curves: Vec<_> = (0..animation_curves.len())
+		.map(|component| timeline::utility_types::AnimatedCurve {
+			parameter: animated_parameter(parameter_widgets_info),
+			component,
+		})
+		.collect();
+	let (previous_curves, toggle_curves, next_curves) = (curves.clone(), curves.clone(), curves);
+
+	ParameterExposeButton::new()
+		.animated(true)
+		.keyframe_at_playhead(keyframe_at_playhead)
+		.data_type(parameter_widgets_info.input_type)
+		.tooltip_label(if keyframe_at_playhead { "Remove Keyframe" } else { "Add Keyframe" })
+		.tooltip_description("At the playhead.\n\nShift+click to stop animating this parameter in the Timeline panel, keeping its value at the playhead.")
+		.on_update(move |_| TimelineMessage::ToggleKeyframesAtPlayhead { curves: toggle_curves.clone() }.into())
+		.on_shift_click(move |_| TimelineMessage::ToggleParameterAnimated { node_id, input_index }.into())
+		.on_previous_keyframe(move |_| {
+			TimelineMessage::JumpToKeyframe {
+				curves: previous_curves.clone(),
+				forward: false,
+			}
+			.into()
+		})
+		.on_next_keyframe(move |_| {
+			TimelineMessage::JumpToKeyframe {
+				curves: next_curves.clone(),
+				forward: true,
+			}
+			.into()
+		})
+		.widget_instance()
+}
+
+/// The animated parameter that an Inspector widget edits.
+fn animated_parameter(parameter_widgets_info: &ParameterWidgetsInfo) -> timeline::utility_types::AnimatedParameter {
+	timeline::utility_types::AnimatedParameter {
+		network_path: parameter_widgets_info.selection_network_path.to_vec(),
+		node_id: parameter_widgets_info.node_id,
+		input_index: parameter_widgets_info.index,
+	}
 }
 
 // TODO: Remove this when we have proper entry row formatting that includes room for Assists.
@@ -188,6 +246,23 @@ pub fn exposed_parameter_row(parameter_widgets_info: &ParameterWidgetsInfo) -> O
 }
 
 pub fn start_widgets(parameter_widgets_info: &ParameterWidgetsInfo) -> Vec<WidgetInstance> {
+	start_widgets_with_numbers_disabled(parameter_widgets_info, false)
+}
+
+/// Like [`start_widgets`], with the number fields of an animated parameter's value disabled if `disabled` is set, as for a number parameter that's turned off.
+fn start_widgets_with_numbers_disabled(parameter_widgets_info: &ParameterWidgetsInfo, disabled: bool) -> Vec<WidgetInstance> {
+	let mut widgets = start_widgets_without_animated_value(parameter_widgets_info);
+
+	// An animated parameter shows its value at the playhead, where editing it sets a keyframe
+	if let Some(animated_value) = parameter_widgets_info.animated_value() {
+		widgets.extend(animated_value_widgets(parameter_widgets_info, animated_value, disabled));
+	}
+
+	widgets
+}
+
+/// Like [`start_widgets`], but leaving an animated parameter's value at the playhead for the caller to give its own fields.
+fn start_widgets_without_animated_value(parameter_widgets_info: &ParameterWidgetsInfo) -> Vec<WidgetInstance> {
 	if parameter_widgets_info.document_node.is_none() {
 		log::warn!("A widget failed to be built because its document node is invalid.");
 		return vec![];
@@ -199,13 +274,18 @@ pub fn start_widgets(parameter_widgets_info: &ParameterWidgetsInfo) -> Vec<Widge
 	};
 
 	let mut widgets = Vec::with_capacity(6);
-	if parameter_widgets_info.exposable {
-		widgets.push(expose_widget(
-			parameter_widgets_info.node_id,
-			parameter_widgets_info.index,
-			parameter_widgets_info.input_type,
-			input.is_exposed(),
-		));
+	if let Some(animated_value) = parameter_widgets_info.animated_value() {
+		widgets.push(animated_expose_widget(parameter_widgets_info, animated_value));
+	} else if parameter_widgets_info.exposable {
+		let (node_id, index) = (parameter_widgets_info.node_id, parameter_widgets_info.index);
+
+		// Animatable by the same check that starts an animation, unless the node needs the value to be constant
+		let constant = parameter_widgets_info
+			.network_interface
+			.is_constant_input(&node_id, index, parameter_widgets_info.selection_network_path);
+		let animatable = !constant && input.as_value().is_some_and(|value| timeline::utility_types::animate(value, 0.).is_some());
+
+		widgets.push(expose_widget(node_id, index, parameter_widgets_info.input_type, input.is_exposed(), animatable));
 	}
 
 	// Fed by a node, the parameter's name shows or hides the sections of the chain feeding it within this one
@@ -241,6 +321,113 @@ pub fn start_widgets(parameter_widgets_info: &ParameterWidgetsInfo) -> Vec<Widge
 	}
 
 	widgets
+}
+
+/// The fields showing an animated parameter's value at the playhead, in place of the ones its node would give its static value.
+fn animated_value_widgets(parameter_widgets_info: &ParameterWidgetsInfo, animated_value: &TaggedValue, numbers_disabled: bool) -> Vec<WidgetInstance> {
+	let network_interface = parameter_widgets_info.network_interface;
+	let time = network_interface.document_metadata().animation_time;
+	let (unit, labels) = timeline::utility_types::value_presentation(network_interface, &animated_parameter(parameter_widgets_info));
+	let options = parameter_widgets_info.options();
+
+	// Typed numbers are clamped to the parameter's hard bounds, as they are when it isn't animated
+	let hard_bounded = |number_input: NumberInput| NumberInput {
+		min: options.hard_min,
+		max: options.hard_max,
+		..number_input
+	};
+
+	let mut widgets = Vec::new();
+	match timeline::utility_types::evaluate_animated(animated_value, time) {
+		Some(TaggedValue::Number(value)) => widgets.push(
+			hard_bounded(NumberInput::new(Some(value)))
+				.unit(unit)
+				.disabled(numbers_disabled)
+				.on_update(parameter_widgets_info.update_value(|input: &NumberInput| TaggedValue::Number(input.value.unwrap_or_default())))
+				.on_commit(commit_value)
+				.widget_instance(),
+		),
+		Some(TaggedValue::DVec2(value)) => {
+			for (component, label) in labels.into_iter().enumerate() {
+				if component > 0 {
+					widgets.push(Separator::new(SeparatorStyle::Related).widget_instance());
+				}
+
+				widgets.push(
+					NumberInput::new(Some(value[component]))
+						.label(label)
+						.unit(unit.clone())
+						.disabled(numbers_disabled)
+						.on_update(parameter_widgets_info.update_value(move |input: &NumberInput| {
+							let mut new_value = value;
+							new_value[component] = input.value.unwrap_or_default();
+							TaggedValue::DVec2(new_value)
+						}))
+						.on_commit(commit_value)
+						.widget_instance(),
+				);
+			}
+		}
+		Some(TaggedValue::Integer(value)) => widgets.push(
+			hard_bounded(NumberInput::new(Some(value as f64)))
+				.int()
+				.unit(unit)
+				.disabled(numbers_disabled)
+				.on_update(parameter_widgets_info.update_value(|input: &NumberInput| TaggedValue::Integer(input.value.unwrap_or_default().round() as i64)))
+				.on_commit(commit_value)
+				.widget_instance(),
+		),
+		Some(TaggedValue::Bool(checked)) => widgets.push(
+			CheckboxInput::new(checked)
+				.on_update(parameter_widgets_info.update_value(|input: &CheckboxInput| TaggedValue::Bool(input.checked)))
+				.on_commit(commit_value)
+				.widget_instance(),
+		),
+		Some(TaggedValue::String(text)) => {
+			// The same kind of text field as the parameter has when it isn't animated
+			let widget_override = network_interface
+				.persistent_input_metadata(&parameter_widgets_info.node_id, parameter_widgets_info.index, parameter_widgets_info.selection_network_path)
+				.and_then(|metadata| metadata.widget_override.as_deref());
+			widgets.push(if options.multiline || widget_override == Some("text_area") {
+				TextAreaInput::new(text)
+					.on_update(parameter_widgets_info.update_value(|input: &TextAreaInput| TaggedValue::String(input.value.clone())))
+					.on_commit(commit_value)
+					.widget_instance()
+			} else {
+				TextInput::new(text)
+					.on_update(parameter_widgets_info.update_value(|input: &TextInput| TaggedValue::String(input.value.clone())))
+					.on_commit(commit_value)
+					.widget_instance()
+			});
+		}
+		Some(TaggedValue::ReferencePoint(reference_point)) => widgets.extend(reference_point_widgets(parameter_widgets_info, reference_point, false)),
+		Some(TaggedValue::BlendMode(blend_mode)) => widgets.push(blend_mode_dropdown(parameter_widgets_info, blend_mode)),
+		Some(held) => widgets.extend(held_choice_widget(parameter_widgets_info, &held)),
+		None => {}
+	}
+
+	if !widgets.is_empty() {
+		widgets.insert(0, Separator::new(SeparatorStyle::Unrelated).widget_instance());
+	}
+	widgets
+}
+
+/// The radio buttons or dropdown (whichever its type prefers, as when it isn't animated) choosing the held value of an animated choice parameter, for each type of choice that can be held.
+fn held_choice_widget(parameter_widgets_info: &ParameterWidgetsInfo, held: &TaggedValue) -> Option<WidgetInstance> {
+	fn choice_widget<E: graphene_std::choice_type::ChoiceTypeStatic + 'static>(parameter_widgets_info: &ParameterWidgetsInfo, current: &E, tagged: fn(E) -> TaggedValue) -> WidgetInstance {
+		let (node_id, input_index) = (parameter_widgets_info.node_id, parameter_widgets_info.index);
+		enum_choice::<E>().build(*current, || update_value_at_index(move |variant: &E| tagged(*variant), node_id, input_index), || commit_value)
+	}
+
+	macro_rules! held_choices {
+		($($choice:ident),* $(,)?) => {
+			match held {
+				$( TaggedValue::$choice(current) => Some(choice_widget(parameter_widgets_info, current, TaggedValue::$choice)), )*
+				_ => None,
+			}
+		};
+	}
+	timeline::utility_types::held_choice_types!(held_choices)
 }
 
 /// The presentation of a parameter's widget, sourced from the node's field metadata: numeric bounds, widget modes, and unit of measure.
@@ -375,10 +562,11 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 
 	// A type with no widget can only be supplied through the graph, labeled with a placeholder row
 	let unsupported_widgets = |default_info: ParameterWidgetsInfo, type_label: String| {
-		let is_exposed = default_info.is_exposed();
+		// An animation is typed as itself rather than the value it gives, so it lands here with its widgets already made by `start_widgets`
+		let has_widget = default_info.is_exposed() || default_info.animated_value().is_some();
 
 		let mut widgets = start_widgets(&default_info);
-		if !is_exposed {
+		if !has_widget {
 			widgets.extend_from_slice(&[
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				TextLabel::new("-")
@@ -627,24 +815,31 @@ pub fn reference_point_widget(parameter_widgets_info: ParameterWidgetsInfo, disa
 		return vec![];
 	};
 	if let Some(&TaggedValue::ReferencePoint(reference_point)) = input.as_non_exposed_value() {
-		widgets.extend_from_slice(&[
-			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			CheckboxInput::new(reference_point != ReferencePoint::None)
-				.tooltip_label(parameter_widgets_info.name.clone())
-				.tooltip_description(parameter_widgets_info.description.clone())
-				.on_update(parameter_widgets_info.update_value(move |x: &CheckboxInput| TaggedValue::ReferencePoint(if x.checked { ReferencePoint::Center } else { ReferencePoint::None })))
-				.disabled(disabled)
-				.widget_instance(),
-			Separator::new(SeparatorStyle::Related).widget_instance(),
-			ReferencePointInput::new(reference_point)
-				.tooltip_label(parameter_widgets_info.name.clone())
-				.tooltip_description(parameter_widgets_info.description.clone())
-				.on_update(parameter_widgets_info.update_value(move |x: &ReferencePointInput| TaggedValue::ReferencePoint(x.value)))
-				.disabled(disabled)
-				.widget_instance(),
-		])
+		widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
+		widgets.extend(reference_point_widgets(&parameter_widgets_info, reference_point, disabled));
 	}
 	widgets
+}
+
+/// The checkbox enabling a reference point and the input choosing it.
+fn reference_point_widgets(parameter_widgets_info: &ParameterWidgetsInfo, reference_point: ReferencePoint, disabled: bool) -> [WidgetInstance; 3] {
+	[
+		CheckboxInput::new(reference_point != ReferencePoint::None)
+			.tooltip_label(parameter_widgets_info.name.clone())
+			.tooltip_description(parameter_widgets_info.description.clone())
+			.on_update(parameter_widgets_info.update_value(move |x: &CheckboxInput| TaggedValue::ReferencePoint(if x.checked { ReferencePoint::Center } else { ReferencePoint::None })))
+			.on_commit(commit_value)
+			.disabled(disabled)
+			.widget_instance(),
+		Separator::new(SeparatorStyle::Related).widget_instance(),
+		ReferencePointInput::new(reference_point)
+			.tooltip_label(parameter_widgets_info.name.clone())
+			.tooltip_description(parameter_widgets_info.description.clone())
+			.on_update(parameter_widgets_info.update_value(move |x: &ReferencePointInput| TaggedValue::ReferencePoint(x.value)))
+			.on_commit(commit_value)
+			.disabled(disabled)
+			.widget_instance(),
+	]
 }
 
 pub fn vector_modification_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Vec<WidgetInstance> {
@@ -813,14 +1008,26 @@ pub fn transform_widget(parameter_widgets_info: ParameterWidgetsInfo, size_unit:
 }
 
 pub fn vec2_widget(parameter_widgets_info: ParameterWidgetsInfo, x: &str, y: &str, unit: &str, min: Option<f64>, is_integer: bool, disabled: bool) -> LayoutGroup {
-	let mut widgets = start_widgets(&parameter_widgets_info);
-
 	let Some(input) = parameter_widgets_info.input() else {
 		log::warn!("A widget failed to be built because its node's input index is invalid.");
 		return LayoutGroup::row(vec![]);
 	};
-	match input.as_non_exposed_value() {
-		Some(&TaggedValue::DVec2(dvec2)) => {
+
+	// An animated vector keeps these fields, showing its value at the playhead where editing it sets a keyframe
+	let time = parameter_widgets_info.network_interface.document_metadata().animation_time;
+	let animated_vector = parameter_widgets_info
+		.animated_value()
+		.and_then(|animated_value| timeline::utility_types::evaluate_animated(animated_value, time))
+		.filter(|value| matches!(value, TaggedValue::DVec2(_)));
+
+	let mut widgets = if animated_vector.is_some() {
+		start_widgets_without_animated_value(&parameter_widgets_info)
+	} else {
+		start_widgets(&parameter_widgets_info)
+	};
+
+	match animated_vector.or_else(|| input.as_non_exposed_value().cloned()) {
+		Some(TaggedValue::DVec2(dvec2)) => {
 			widgets.extend_from_slice(&[
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				NumberInput::new(Some(dvec2.x))
@@ -850,7 +1057,7 @@ pub fn vec2_widget(parameter_widgets_info: ParameterWidgetsInfo, x: &str, y: &st
 					.widget_instance(),
 			]);
 		}
-		Some(&TaggedValue::Number(value)) => {
+		Some(TaggedValue::Number(value)) => {
 			widgets.extend_from_slice(&[
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				NumberInput::new(Some(value))
@@ -1136,12 +1343,8 @@ pub fn progression_widget(parameter_widgets_info: ParameterWidgetsInfo, number_p
 /// Opacity node's toggles, so the caller passes `blank_assist = false`. Given a `slider`, a range slider spanning it sits between them.
 pub fn optional_f64_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_input_index: usize, number_props: NumberInput, slider: Option<SliderRange>) -> Vec<WidgetInstance> {
 	let node_id = parameter_widgets_info.node_id;
-	let enabled = parameter_widgets_info
-		.document_node
-		.and_then(|document_node| document_node.inputs.get(bool_input_index))
-		.and_then(|input| input.as_non_exposed_value())
-		.and_then(|value| if let TaggedValue::Bool(enabled) = value { Some(*enabled) } else { None });
-	let label_count = start_widgets(&parameter_widgets_info).len();
+	let enabled = optional_parameter_enabled(&parameter_widgets_info, bool_input_index);
+	let label_count = start_widgets_without_animated_value(&parameter_widgets_info).len();
 	let exposed = parameter_widgets_info.is_exposed();
 
 	let number_props = number_props.disabled(enabled == Some(false));
@@ -1162,11 +1365,7 @@ pub fn optional_f64_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_in
 /// Opacity node's toggles, so the caller passes `blank_assist = false`. An exposed color shows neither, as in that node.
 pub fn optional_color_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_input_index: usize, color_button: ColorInput) -> LayoutGroup {
 	let node_id = parameter_widgets_info.node_id;
-	let enabled = parameter_widgets_info
-		.document_node
-		.and_then(|document_node| document_node.inputs.get(bool_input_index))
-		.and_then(|input| input.as_non_exposed_value())
-		.and_then(|value| if let TaggedValue::Bool(enabled) = value { Some(*enabled) } else { None });
+	let enabled = optional_parameter_enabled(&parameter_widgets_info, bool_input_index);
 	let label_count = start_widgets(&parameter_widgets_info).len();
 	let exposed = parameter_widgets_info.is_exposed();
 
@@ -1193,6 +1392,18 @@ pub fn optional_color_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_
 	LayoutGroup::Row(row)
 }
 
+/// Whether an optional parameter's gating bool input is enabled at the playhead, or `None` while it's exposed.
+fn optional_parameter_enabled(parameter_widgets_info: &ParameterWidgetsInfo, bool_input_index: usize) -> Option<bool> {
+	let time = parameter_widgets_info.network_interface.document_metadata().animation_time;
+	let value = parameter_widgets_info
+		.document_node
+		.and_then(|document_node| document_node.inputs.get(bool_input_index))
+		.and_then(|input| input.as_non_exposed_value())
+		.map(|value| timeline::utility_types::value_at_time(value, time));
+
+	if let Some(TaggedValue::Bool(enabled)) = value { Some(enabled) } else { None }
+}
+
 /// The assist slot of an optional parameter's row: the checkbox of its gating bool input, or a blank while that bool is exposed with a row of its own.
 fn optional_parameter_assist(enabled: Option<bool>, node_id: NodeId, bool_input_index: usize) -> Vec<WidgetInstance> {
 	let Some(enabled) = enabled else {
@@ -1214,7 +1425,7 @@ fn optional_parameter_assist(enabled: Option<bool>, node_id: NodeId, bool_input_
 }
 
 pub fn number_widget(parameter_widgets_info: ParameterWidgetsInfo, number_props: NumberInput) -> Vec<WidgetInstance> {
-	let mut widgets = start_widgets(&parameter_widgets_info);
+	let mut widgets = start_widgets_with_numbers_disabled(&parameter_widgets_info, number_props.disabled);
 
 	let Some(input) = parameter_widgets_info.input() else {
 		log::warn!("A widget failed to be built because its node's input index is invalid.");
@@ -1261,30 +1472,31 @@ pub fn blend_mode_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Layout
 		return LayoutGroup::row(vec![]);
 	};
 	if let Some(&TaggedValue::BlendMode(blend_mode)) = input.as_non_exposed_value() {
-		let entries = BlendMode::list()
-			.iter()
-			.map(|category| {
-				category
-					.iter()
-					.map(|blend_mode| {
-						MenuListEntry::new(format!("{blend_mode:?}"))
-							.label(blend_mode.to_string())
-							.on_update(parameter_widgets_info.update_value(move |_| TaggedValue::BlendMode(*blend_mode)))
-							.on_commit(commit_value)
-					})
-					.collect()
-			})
-			.collect();
-
-		widgets.extend_from_slice(&[
-			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			DropdownInput::new(entries)
-				.selected_index(blend_mode.index_in_list().map(|index| index as u32))
-				.tooltip_label(parameter_widgets_info.name.clone())
-				.widget_instance(),
-		]);
+		widgets.extend_from_slice(&[Separator::new(SeparatorStyle::Unrelated).widget_instance(), blend_mode_dropdown(&parameter_widgets_info, blend_mode)]);
 	}
 	LayoutGroup::row(widgets).with_tooltip_description("Formula used for blending.")
+}
+
+fn blend_mode_dropdown(parameter_widgets_info: &ParameterWidgetsInfo, blend_mode: BlendMode) -> WidgetInstance {
+	let entries = BlendMode::list()
+		.iter()
+		.map(|category| {
+			category
+				.iter()
+				.map(|blend_mode| {
+					MenuListEntry::new(format!("{blend_mode:?}"))
+						.label(blend_mode.to_string())
+						.on_update(parameter_widgets_info.update_value(move |_| TaggedValue::BlendMode(*blend_mode)))
+						.on_commit(commit_value)
+				})
+				.collect()
+		})
+		.collect();
+
+	DropdownInput::new(entries)
+		.selected_index(blend_mode.index_in_list().map(|index| index as u32))
+		.tooltip_label(parameter_widgets_info.name.clone())
+		.widget_instance()
 }
 
 /// A dropdown choosing among the types this input takes across the node's registered rows. The input is a type witness:
@@ -1594,6 +1806,12 @@ pub fn get_document_node<'a>(node_id: NodeId, context: &'a NodeInspectorContext<
 	network.nodes.get(&node_id).ok_or(format!("node {node_id} not found in get_document_node"))
 }
 
+/// A node's parameter value, evaluated at the playhead if it's animated in the Timeline panel.
+fn input_value_at_playhead<P: NodeParameter>(document_node: &DocumentNode, parameter: P, context: &NodeInspectorContext) -> Option<TaggedValue> {
+	let time = context.network_interface.document_metadata().animation_time;
+	document_node.input_value(parameter).map(|value| timeline::utility_types::value_at_time(value, time))
+}
+
 pub fn query_node_and_input_info<'a>(node_id: NodeId, input_index: usize, context: &'a mut NodeInspectorContext<'a>) -> Result<(&'a DocumentNode, String, String), String> {
 	let (name, description) = context.network_interface.displayed_input_name_and_description(&node_id, input_index, context.selection_network_path);
 	let document_node = get_document_node(node_id, context)?;
@@ -1623,30 +1841,29 @@ pub fn query_mandelbrot_tendrils_or_rays(node_id: NodeId, context: &NodeInspecto
 pub fn query_mandelbrot_to_julia(node_id: NodeId, context: &NodeInspectorContext) -> Result<Option<f64>, String> {
 	let document_node = get_document_node(node_id, context)?;
 	Ok(
-		match document_node
-			.input(graphene_std::raster_nodes::std_nodes::mandelbrot::MandelbrotToJuliaInput)
-			.and_then(|input| input.as_value())
-		{
-			Some(&TaggedValue::Number(percent)) => Some(percent),
+		match input_value_at_playhead(document_node, graphene_std::raster_nodes::std_nodes::mandelbrot::MandelbrotToJuliaInput, context) {
+			Some(TaggedValue::Number(percent)) => Some(percent),
 			_ => None,
 		},
 	)
 }
 
 pub fn query_noise_pattern_state(node_id: NodeId, context: &NodeInspectorContext) -> Result<(bool, bool, bool, bool, bool, bool), String> {
+	use graphene_std::raster_nodes::std_nodes::noise_pattern::{DomainWarpTypeInput, FractalTypeInput, NoiseTypeInput};
+
 	let document_node = get_document_node(node_id, context)?;
-	let current_noise_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
-		Some(&TaggedValue::NoiseType(noise_type)) => Some(noise_type),
+	let current_noise_type = match input_value_at_playhead(document_node, NoiseTypeInput, context) {
+		Some(TaggedValue::NoiseType(noise_type)) => Some(noise_type),
 		_ => None,
-	});
-	let current_fractal_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
-		Some(&TaggedValue::FractalType(fractal_type)) => Some(fractal_type),
+	};
+	let current_fractal_type = match input_value_at_playhead(document_node, FractalTypeInput, context) {
+		Some(TaggedValue::FractalType(fractal_type)) => Some(fractal_type),
 		_ => None,
-	});
-	let current_domain_warp_type = document_node.inputs.iter().find_map(|input| match input.as_value() {
-		Some(&TaggedValue::DomainWarpType(domain_warp_type)) => Some(domain_warp_type),
+	};
+	let current_domain_warp_type = match input_value_at_playhead(document_node, DomainWarpTypeInput, context) {
+		Some(TaggedValue::DomainWarpType(domain_warp_type)) => Some(domain_warp_type),
 		_ => None,
-	});
+	};
 	let fractal_active = current_fractal_type != Some(FractalType::None);
 	let coherent_noise_active = current_noise_type != Some(NoiseType::WhiteNoise);
 	let cellular_noise_active = current_noise_type == Some(NoiseType::Cellular);
@@ -1668,8 +1885,8 @@ pub fn query_noise_pattern_state(node_id: NodeId, context: &NodeInspectorContext
 fn query_vary_randomize(node_id: NodeId, context: &NodeInspectorContext, randomize: impl NodeParameter) -> Result<bool, String> {
 	let document_node = get_document_node(node_id, context)?;
 	// This is safe since the node is a proto node and the implementation cannot be changed.
-	Ok(match document_node.input(randomize).and_then(|input| input.as_value()) {
-		Some(TaggedValue::Bool(randomize_enabled)) => *randomize_enabled,
+	Ok(match input_value_at_playhead(document_node, randomize, context) {
+		Some(TaggedValue::Bool(randomize_enabled)) => randomize_enabled,
 		_ => false,
 	})
 }
@@ -1722,9 +1939,8 @@ pub(crate) fn brightness_contrast_inspector(node_id: NodeId, context: &mut NodeI
 	// Use Classic toggle changes the brightness range
 	let use_classic_value = get_document_node(node_id, context)
 		.ok()
-		.and_then(|document_node| document_node.input(UseClassicInput).and_then(|input| input.as_value()))
-		.and_then(|tagged| if let TaggedValue::Bool(value) = tagged { Some(*value) } else { None })
-		.unwrap_or(false);
+		.and_then(|document_node| input_value_at_playhead(document_node, UseClassicInput, context))
+		.is_some_and(|tagged| matches!(tagged, TaggedValue::Bool(true)));
 
 	let brightness_min = if use_classic_value { -100. } else { -150. };
 	let brightness_max = if use_classic_value { 100. } else { 150. };
@@ -1775,7 +1991,10 @@ pub(crate) fn transfer_curves_inspector(node_id: NodeId, context: &mut NodeInspe
 		.for_socket(ParameterWidgetsInfo::new(node_id, ChannelInput, true, context))
 		.inspector_row();
 
-	let channel_value = match get_document_node(node_id, context).ok().and_then(|document_node| document_node.input_value(ChannelInput).cloned()) {
+	let channel_value = match get_document_node(node_id, context)
+		.ok()
+		.and_then(|document_node| input_value_at_playhead(document_node, ChannelInput, context))
+	{
 		Some(TaggedValue::AdjustmentChannel(channel)) => channel,
 		_ => AdjustmentChannel::Rgb,
 	};
@@ -1798,7 +2017,10 @@ pub(crate) fn levels_inspector(node_id: NodeId, context: &mut NodeInspectorConte
 		.for_socket(ParameterWidgetsInfo::new(node_id, ChannelInput, true, context))
 		.inspector_row();
 
-	let channel_value = match get_document_node(node_id, context).ok().and_then(|document_node| document_node.input_value(ChannelInput).cloned()) {
+	let channel_value = match get_document_node(node_id, context)
+		.ok()
+		.and_then(|document_node| input_value_at_playhead(document_node, ChannelInput, context))
+	{
 		Some(TaggedValue::AdjustmentChannel(channel)) => channel,
 		_ => AdjustmentChannel::Rgb,
 	};
@@ -2001,16 +2223,17 @@ fn overlap_bounds(positions: &[f64], overlaps_next: &[MarkerOverlap], index: usi
 /// Marker positions are clamped to non-decreasing display order so they never visually cross even if the underlying values do, except where they may overlap.
 fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorContext, track: &Gradient, params: &[SliderSectionParam], layout: &mut Vec<LayoutGroup>) {
 	// Snapshot exposure and values before the mutable-borrow loop
+	let time = context.network_interface.document_metadata().animation_time;
 	let exposure_and_value: Vec<(bool, f64)> = match get_document_node(node_id, context) {
 		Ok(document_node) => params
 			.iter()
 			.map(|param| {
 				let input = document_node.inputs.get(param.parameter.input_index);
 				let exposed = input.is_some_and(|input| input.is_exposed());
-				let value = input
-					.and_then(|input| input.as_value())
-					.and_then(|tagged| if let TaggedValue::Number(value) = tagged { Some(*value) } else { None })
-					.unwrap_or(0.);
+				let value = match input.and_then(|input| input.as_value()).map(|value| timeline::utility_types::value_at_time(value, time)) {
+					Some(TaggedValue::Number(value)) => value,
+					_ => 0.,
+				};
 				(exposed, value)
 			})
 			.collect(),
@@ -2168,7 +2391,8 @@ fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorConte
 			let row = number_widget(ParameterWidgetsInfo::at_index(node_id, input_index, true, context), number_input.clone());
 			layout.push(LayoutGroup::row(row));
 		} else {
-			let mut row = start_widgets(&ParameterWidgetsInfo::at_index(node_id, input_index, true, context));
+			// An animated parameter gets this row's own fields for its value at the playhead
+			let mut row = start_widgets_without_animated_value(&ParameterWidgetsInfo::at_index(node_id, input_index, true, context));
 			row.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
 
 			if Some(input_index) == slider_owner
@@ -2202,14 +2426,18 @@ pub(crate) fn hue_saturation_inspector(node_id: NodeId, context: &mut NodeInspec
 			return Vec::new();
 		}
 	};
-	let colorize_value = matches!(document_node.input_value(ColorizeInput), Some(TaggedValue::Bool(true)));
-	let range_value = match document_node.input_value(RangeInput) {
-		Some(TaggedValue::HueSaturationRange(range)) => *range,
+	let colorize_value = matches!(input_value_at_playhead(document_node, ColorizeInput, context), Some(TaggedValue::Bool(true)));
+	let range_value = match input_value_at_playhead(document_node, RangeInput, context) {
+		Some(TaggedValue::HueSaturationRange(range)) => range,
 		_ => HueSaturationRange::Master,
 	};
-	let slider_value = |parameter: &ParameterRef| match document_node.inputs.get(parameter.input_index).and_then(|input| input.as_value()) {
-		Some(TaggedValue::Number(value)) => *value as f32,
-		_ => 0.,
+	let time = context.network_interface.document_metadata().animation_time;
+	let slider_value = |parameter: &ParameterRef| {
+		let input_value = document_node.inputs.get(parameter.input_index).and_then(|input| input.as_value());
+		match input_value.map(|value| timeline::utility_types::value_at_time(value, time)) {
+			Some(TaggedValue::Number(value)) => value as f32,
+			_ => 0.,
+		}
 	};
 
 	// The three sliders of the master, of the colorize mode, or of the selected range
@@ -2418,7 +2646,7 @@ fn slider_row(
 	value_at: impl Fn(f64) -> f64 + 'static + Send + Sync,
 	typed_value: impl Fn(f64) -> f64 + 'static + Send + Sync,
 ) -> Vec<WidgetInstance> {
-	let mut widgets = start_widgets(&parameter_widgets_info);
+	let mut widgets = start_widgets_with_numbers_disabled(&parameter_widgets_info, number_props.disabled);
 
 	let Some(input) = parameter_widgets_info.input() else {
 		log::warn!("A widget failed to be built because its node's input index is invalid.");
@@ -2561,7 +2789,10 @@ pub(crate) fn blend_if_inspector(node_id: NodeId, context: &mut NodeInspectorCon
 		.for_socket(ParameterWidgetsInfo::new(node_id, ChannelInput, true, context))
 		.inspector_row();
 
-	let channel_value = match get_document_node(node_id, context).ok().and_then(|document_node| document_node.input_value(ChannelInput).cloned()) {
+	let channel_value = match get_document_node(node_id, context)
+		.ok()
+		.and_then(|document_node| input_value_at_playhead(document_node, ChannelInput, context))
+	{
 		Some(TaggedValue::BlendIfChannel(channel)) => channel,
 		_ => BlendIfChannel::Gray,
 	};
@@ -2681,8 +2912,8 @@ pub(crate) fn color_balance_inspector(node_id: NodeId, context: &mut NodeInspect
 			return Vec::new();
 		}
 	};
-	let tone_choice = match document_node.input_value(ToneInput) {
-		Some(TaggedValue::TonalRange(choice)) => *choice,
+	let tone_choice = match input_value_at_playhead(document_node, ToneInput, context) {
+		Some(TaggedValue::TonalRange(choice)) => choice,
 		_ => {
 			warn!("Color Balance node Inspector could not be displayed.");
 			return vec![];
@@ -2764,12 +2995,12 @@ pub(crate) fn channel_mixer_inspector(node_id: NodeId, context: &mut NodeInspect
 		}
 	};
 	// Monochrome
-	let is_monochrome_value = match document_node.input_value(MonochromeInput) {
-		Some(TaggedValue::Bool(monochrome_choice)) => *monochrome_choice,
+	let is_monochrome_value = match input_value_at_playhead(document_node, MonochromeInput, context) {
+		Some(TaggedValue::Bool(monochrome_choice)) => monochrome_choice,
 		_ => false,
 	};
 	// Output channel choice
-	let output_channel_value = match &document_node.input_value(OutputChannelInput) {
+	let output_channel_value = match input_value_at_playhead(document_node, OutputChannelInput, context) {
 		Some(TaggedValue::RedGreenBlue(choice)) => choice,
 		_ => {
 			warn!("Channel Mixer node Inspector could not be displayed.");
@@ -2827,7 +3058,7 @@ pub(crate) fn selective_color_inspector(node_id: NodeId, context: &mut NodeInspe
 		}
 	};
 	// Colors choice
-	let colors_choice = match &document_node.input_value(ColorsInput) {
+	let colors_choice = match input_value_at_playhead(document_node, ColorsInput, context) {
 		Some(TaggedValue::SelectiveColorChoice(choice)) => choice,
 		_ => {
 			warn!("Selective Color node Inspector could not be displayed.");
@@ -2878,14 +3109,16 @@ pub(crate) fn grid_inspector(node_id: NodeId, context: &mut NodeInspectorContext
 		log::warn!("A widget failed to be built because its node's input index is invalid.");
 		return vec![];
 	};
-	let grid_type = match lattice_input.as_non_exposed_value() {
-		Some(&TaggedValue::GridType(grid_type)) => Some(grid_type),
+	let time = context.network_interface.document_metadata().animation_time;
+	let grid_type = match lattice_input.as_non_exposed_value().map(|value| timeline::utility_types::value_at_time(value, time)) {
+		Some(TaggedValue::GridType(grid_type)) => Some(grid_type),
 		_ => None,
 	};
 
 	// Staggered only changes some topologies
-	let staggered_applies = match document_node.input(TopologyInput).and_then(|input| input.as_non_exposed_value()) {
-		Some(&TaggedValue::GridTopology(topology)) => topology.supports_staggered(),
+	let topology = document_node.input(TopologyInput).and_then(|input| input.as_non_exposed_value());
+	let staggered_applies = match topology.map(|value| timeline::utility_types::value_at_time(value, time)) {
+		Some(TaggedValue::GridTopology(topology)) => topology.supports_staggered(),
 		_ => true,
 	};
 
@@ -2939,7 +3172,8 @@ pub(crate) fn spiral_inspector(node_id: NodeId, context: &mut NodeInspectorConte
 		log::warn!("A widget failed to be built because its node's input index is invalid.");
 		return vec![];
 	};
-	if let Some(&TaggedValue::SpiralType(spiral_type)) = spiral_type_input.as_non_exposed_value() {
+	let time = context.network_interface.document_metadata().animation_time;
+	if let Some(TaggedValue::SpiralType(spiral_type)) = spiral_type_input.as_non_exposed_value().map(|value| timeline::utility_types::value_at_time(value, time)) {
 		match spiral_type {
 			SpiralType::Archimedean => {
 				let inner_radius = LayoutGroup::row(number_widget(
@@ -2995,7 +3229,7 @@ pub(crate) fn sample_polyline_inspector(node_id: NodeId, context: &mut NodeInspe
 		}
 	};
 
-	let current_spacing = document_node.input(SpacingInput).and_then(|input| input.as_value()).cloned();
+	let current_spacing = input_value_at_playhead(document_node, SpacingInput, context);
 	let is_quantity = matches!(current_spacing, Some(TaggedValue::PointSpacingType(PointSpacingType::Quantity)));
 
 	let spacing = enum_choice::<PointSpacingType>()
@@ -3060,16 +3294,16 @@ pub(crate) fn format_number_inspector(node_id: NodeId, context: &mut NodeInspect
 	// Read current values before borrowing context mutably for widgets
 	let (no_decimals, decimal_sep_value, use_thousands, thousands_sep_value) = match get_document_node(node_id, context) {
 		Ok(document_node) => {
-			let decimal_places = match document_node.input(DecimalPlacesInput).and_then(|input| input.as_value()) {
-				Some(&TaggedValue::Integer(x)) => x,
+			let decimal_places = match input_value_at_playhead(document_node, DecimalPlacesInput, context) {
+				Some(TaggedValue::Integer(x)) => x,
 				_ => 2,
 			};
 			let decimal_sep = match document_node.input(DecimalSeparatorInput).and_then(|input| input.as_non_exposed_value()) {
 				Some(TaggedValue::String(x)) => Some(x.clone()),
 				_ => None,
 			};
-			let use_thousands = match document_node.input(UseThousandsSeparatorInput).and_then(|input| input.as_value()) {
-				Some(&TaggedValue::Bool(x)) => x,
+			let use_thousands = match input_value_at_playhead(document_node, UseThousandsSeparatorInput, context) {
+				Some(TaggedValue::Bool(x)) => x,
 				_ => false,
 			};
 			let use_thousands = use_thousands || document_node.input(ThousandsSeparatorInput).is_some_and(|input| input.is_exposed());
@@ -3156,11 +3390,11 @@ pub(crate) fn string_capitalization_inspector(node_id: NodeId, context: &mut Nod
 			// When exposed, the capitalization mode may change dynamically, so we can't assume it's a simple (joiner-inapplicable) mode
 			let is_simple = !capitalization_exposed
 				&& matches!(
-					capitalization_input.and_then(|input| input.as_value()),
+					input_value_at_playhead(document_node, CapitalizationInput, context),
 					Some(TaggedValue::StringCapitalization(StringCapitalization::LowerCase | StringCapitalization::UpperCase))
 				);
-			let use_joiner = match document_node.input(UseJoinerInput).and_then(|input| input.as_value()) {
-				Some(&TaggedValue::Bool(x)) => x,
+			let use_joiner = match input_value_at_playhead(document_node, UseJoinerInput, context) {
+				Some(TaggedValue::Bool(x)) => x,
 				_ => true,
 			};
 			let joiner = match document_node.input(JoinerInput).and_then(|input| input.as_non_exposed_value()) {
@@ -3349,7 +3583,8 @@ pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorCo
 		log::warn!("A widget failed to be built because its node's input index is invalid.");
 		return vec![];
 	};
-	if let Some(&TaggedValue::Bool(is_individual)) = input.as_non_exposed_value() {
+	let time = context.network_interface.document_metadata().animation_time;
+	if let Some(TaggedValue::Bool(is_individual)) = input.as_non_exposed_value().map(|value| timeline::utility_types::value_at_time(value, time)) {
 		// Values
 		let Some(input) = document_node.input(CornerRadiusInput) else {
 			log::warn!("A widget failed to be built because its node's input index is invalid.");
@@ -3924,16 +4159,16 @@ pub fn stroke_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> 
 			return Vec::new();
 		}
 	};
-	let join_value = match &document_node.input_value(JoinInput) {
+	let join_value = match input_value_at_playhead(document_node, JoinInput, context) {
 		Some(TaggedValue::StrokeJoin(x)) => x,
-		_ => &StrokeJoin::Miter,
+		_ => StrokeJoin::Miter,
 	};
 
 	let has_dash_lengths = match &document_node.input_value(DashPatternInput) {
 		Some(TaggedValue::DashPattern(lengths)) => lengths.is_empty(),
 		_ => true,
 	};
-	let miter_limit_disabled = join_value != &StrokeJoin::Miter;
+	let miter_limit_disabled = join_value != StrokeJoin::Miter;
 
 	let color = color_widget(
 		ParameterWidgetsInfo::new(node_id, PaintInput, true, context),
@@ -3981,11 +4216,11 @@ pub fn offset_path_inspector(node_id: NodeId, context: &mut NodeInspectorContext
 		}
 	};
 	let number_input = NumberInput::default().min(0.).disabled({
-		let join_value = match &document_node.input_value(JoinInput) {
+		let join_value = match input_value_at_playhead(document_node, JoinInput, context) {
 			Some(TaggedValue::StrokeJoin(x)) => x,
-			_ => &StrokeJoin::Miter,
+			_ => StrokeJoin::Miter,
 		};
-		join_value != &StrokeJoin::Miter
+		join_value != StrokeJoin::Miter
 	});
 	let miter_limit = number_widget(ParameterWidgetsInfo::new(node_id, MiterLimitInput, true, context), number_input);
 
@@ -3998,7 +4233,7 @@ pub(crate) fn sharpen_inspector(node_id: NodeId, context: &mut NodeInspectorCont
 	// Edges Only compares against the four nearest neighbors in place of the blur, so it doesn't read the radius
 	let edges_only = get_document_node(node_id, context)
 		.ok()
-		.and_then(|document_node| document_node.input(EdgesOnlyInput).and_then(|input| input.as_value()))
+		.and_then(|document_node| input_value_at_playhead(document_node, EdgesOnlyInput, context))
 		.is_some_and(|tagged| matches!(tagged, TaggedValue::Bool(true)));
 
 	let number_input = NumberInput::default().mode_range().unit("%").min(0.).range_max(Some(500.));
@@ -4117,6 +4352,30 @@ impl<'a> ParameterWidgetsInfo<'a> {
 
 	pub fn is_exposed(&self) -> bool {
 		self.document_node.and_then(|node| node.inputs.get(self.index)).map(|input| input.is_exposed()).unwrap_or(false)
+	}
+
+	/// The presentation its proto node's field metadata gives the parameter, or the defaults without any.
+	pub(crate) fn options(&self) -> ParameterOptions {
+		let Some(DocumentNodeImplementation::ProtoNode(identifier)) = self.network_interface.implementation(&self.node_id, self.selection_network_path) else {
+			return ParameterOptions::default();
+		};
+		let Ok(node_metadata) = graphene_std::registry::NODE_METADATA.lock() else {
+			return ParameterOptions::default();
+		};
+
+		node_metadata
+			.get(identifier)
+			.and_then(|metadata| metadata.fields.get(self.index))
+			.map(ParameterOptions::from)
+			.unwrap_or_default()
+	}
+
+	/// The parameter's animation, if it's animated in the Timeline panel.
+	pub fn animated_value(&self) -> Option<&'a TaggedValue> {
+		match self.input()? {
+			NodeInput::Value { tagged_value, exposed: false } if timeline::utility_types::is_animated(tagged_value) => Some(&**tagged_value),
+			_ => None,
+		}
 	}
 }
 
@@ -4354,5 +4613,16 @@ mod tests {
 		// Where something is missing at the end, the character before it is underlined, past any whitespace
 		assert_eq!(underlined("(1"), [(1, 2)]);
 		assert_eq!(underlined("2 +  "), [(2, 3)]);
+	}
+
+	#[test]
+	fn shift_clicking_the_expose_button_of_an_unanimatable_parameter_does_nothing() {
+		for exposed in [false, true] {
+			let widget = expose_widget(NodeId(0), 1, FrontendGraphDataType::General, exposed, false);
+			let Widget::ParameterExposeButton(button) = &*widget.widget else {
+				panic!("the expose widget should be a parameter expose button");
+			};
+			assert!(matches!((button.on_shift_click.callback)(button), Message::NoOp), "exposed: {exposed}");
+		}
 	}
 }

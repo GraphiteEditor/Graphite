@@ -69,6 +69,20 @@
 		editor.widgetValueCommitAndUpdate(layoutTarget, widgets[widgetIndex].widgetId, value, resendWidget);
 	}
 
+	// The text each live text field last sent, which the backend then holds without sending it back as the field's value
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- Only read while sending, so nothing reacts to it
+	const liveTextSent = new Map<WidgetInstance["widgetId"], string>();
+
+	// A live text field sends each edit as it's typed, unless it's the text the backend already holds
+	function liveTextUpdate(widgetIndex: number, text: string, given: string) {
+		const widgetId = widgets[widgetIndex].widgetId;
+		const held = liveTextSent.has(widgetId) ? liveTextSent.get(widgetId) : given;
+		if (text === held) return;
+
+		liveTextSent.set(widgetId, text);
+		widgetValueUpdate(widgetIndex, text, false);
+	}
+
 	function widgetValueDragDrop(widgetIndex: number) {
 		editor.widgetValueDragDrop(layoutTarget, widgets[widgetIndex].widgetId);
 	}
@@ -193,7 +207,9 @@
 			component: ParameterExposeButton,
 			getProps: (props, index) => ({
 				...props,
-				action: () => widgetValueCommitAndUpdate(index, undefined, true),
+				// Whether Shift was held picks between the button's two actions
+				action: (e?: MouseEvent) => widgetValueCommitAndUpdate(index, Boolean(e?.shiftKey), true),
+				actionKeyframeStep: (forward: boolean) => widgetValueCommitAndUpdate(index, forward ? "next" : "previous", true),
 			}),
 		},
 		IconButton: {
@@ -345,9 +361,12 @@
 		},
 		TextInput: {
 			component: TextInput,
-			getProps: (props, index) => ({
+			getProps: ({ live, ...props }, index) => ({
 				...props,
-				$$events: { commitText: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, true) },
+				$$events: {
+					commitText: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, true),
+					value: (e: CustomEvent) => live && liveTextUpdate(index, e.detail, props.value),
+				},
 			}),
 		},
 		TextLabel: {

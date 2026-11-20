@@ -9,6 +9,7 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::graph_ui::GraphNameField;
 use crate::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
 use crate::messages::portfolio::document::rulers::FrontendRuler;
+use crate::messages::portfolio::document::timeline::utility_types::{TimelinePlayback, TimelineTrack, TimelineViews};
 use crate::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry, LayerStructureEntry};
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction};
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
@@ -233,6 +234,15 @@ pub enum FrontendMessage {
 	UpdateDocumentLayerStructure {
 		#[serde(rename = "layerStructure")]
 		layer_structure: Vec<LayerStructureEntry>,
+	},
+	UpdateTimelinePlayback {
+		playback: TimelinePlayback,
+	},
+	UpdateTimelineTracks {
+		tracks: Vec<TimelineTrack>,
+	},
+	UpdateTimelineViews {
+		views: TimelineViews,
 	},
 	UpdateDocumentRulers {
 		/// The zero coordinate of the rulers, in viewport pixels.

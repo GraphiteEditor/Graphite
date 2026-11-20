@@ -17,6 +17,7 @@ pub mod node_graph;
 pub mod overlays;
 pub mod resource;
 pub mod rulers;
+pub mod timeline;
 pub mod utility_types;
 
 pub(crate) use document_history::DocumentHistory;

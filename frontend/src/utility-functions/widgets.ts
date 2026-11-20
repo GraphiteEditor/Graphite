@@ -20,6 +20,11 @@ export function styleText(styles: Record<string, string>): string | undefined {
 	);
 }
 
+// Whether the pointer pressed an enabled widget to edit its value, rather than a button or label
+export function pressesValueWidget(e: PointerEvent): boolean {
+	return e.button === 0 && e.target instanceof Element && Boolean(e.target.closest("[data-editable-value]"));
+}
+
 type UIItem = Layout | LayoutGroup | WidgetInstance[][] | WidgetInstance[] | WidgetInstance;
 
 // Updates a widget layout based on a list of updates, giving the new layout by mutating the `layout` argument

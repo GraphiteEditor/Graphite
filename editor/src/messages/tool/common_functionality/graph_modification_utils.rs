@@ -1,5 +1,6 @@
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{self, DefinitionIdentifier};
+use crate::messages::portfolio::document::timeline::utility_types::value_at_time;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, NodeNetworkInterface, NodeTemplate, OutputConnector};
 use crate::messages::prelude::*;
@@ -545,10 +546,15 @@ pub fn get_fill_color(layer: LayerNodeIdentifier, network_interface: &NodeNetwor
 /// Get the current blend mode of a layer from the closest upstream "Blend Mode" node.
 pub fn get_blend_mode(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<BlendMode> {
 	let inputs = NodeGraphLayer::new(layer, network_interface).find_node_inputs(&DefinitionIdentifier::ProtoNode(graphene_std::blending_nodes::blend_mode::IDENTIFIER))?;
-	let TaggedValue::BlendMode(blend_mode) = inputs.get(1)?.as_value()? else {
+	let Some(TaggedValue::BlendMode(blend_mode)) = value_at_playhead(inputs.get(1), network_interface) else {
 		return None;
 	};
-	Some(*blend_mode)
+	Some(blend_mode)
+}
+
+/// The value of an input at the playhead, evaluated if it's animated.
+pub fn value_at_playhead(input: Option<&NodeInput>, network_interface: &NodeNetworkInterface) -> Option<TaggedValue> {
+	Some(value_at_time(input?.as_value()?, network_interface.document_metadata().animation_time))
 }
 
 /// Get the current opacity of a layer from the closest upstream "Opacity" node, only when the node's `has_opacity` checkbox is enabled.
@@ -561,33 +567,33 @@ pub fn get_blend_mode(layer: LayerNodeIdentifier, network_interface: &NodeNetwor
 /// With those limitations in mind, the intention of this function is to show just the value already present in an upstream Opacity node so that value can be directly edited.
 pub fn get_opacity(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<f64> {
 	let inputs = NodeGraphLayer::new(layer, network_interface).find_node_inputs(&DefinitionIdentifier::ProtoNode(graphene_std::blending_nodes::opacity::IDENTIFIER))?;
-	let TaggedValue::Bool(true) = inputs.get(1)?.as_value()? else {
+	let Some(TaggedValue::Bool(true)) = value_at_playhead(inputs.get(1), network_interface) else {
 		return None;
 	};
-	let TaggedValue::Number(opacity) = inputs.get(2)?.as_value()? else {
+	let Some(TaggedValue::Number(opacity)) = value_at_playhead(inputs.get(2), network_interface) else {
 		return None;
 	};
-	Some(*opacity)
+	Some(opacity)
 }
 
 pub fn get_clip_mode(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<bool> {
 	let inputs = NodeGraphLayer::new(layer, network_interface).find_node_inputs(&DefinitionIdentifier::ProtoNode(graphene_std::blending_nodes::clipping_mask::IDENTIFIER))?;
-	let TaggedValue::Bool(clip) = inputs.get(1)?.as_value()? else {
+	let Some(TaggedValue::Bool(clip)) = value_at_playhead(inputs.get(1), network_interface) else {
 		return None;
 	};
-	Some(*clip)
+	Some(clip)
 }
 
 /// Get the current fill of a layer from the closest upstream "Opacity" node, only when the node's `has_fill` checkbox is enabled.
 pub fn get_fill(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<f64> {
 	let inputs = NodeGraphLayer::new(layer, network_interface).find_node_inputs(&DefinitionIdentifier::ProtoNode(graphene_std::blending_nodes::opacity::IDENTIFIER))?;
-	let TaggedValue::Bool(true) = inputs.get(3)?.as_value()? else {
+	let Some(TaggedValue::Bool(true)) = value_at_playhead(inputs.get(3), network_interface) else {
 		return None;
 	};
-	let TaggedValue::Number(fill) = inputs.get(4)?.as_value()? else {
+	let Some(TaggedValue::Number(fill)) = value_at_playhead(inputs.get(4), network_interface) else {
 		return None;
 	};
-	Some(*fill)
+	Some(fill)
 }
 
 pub fn get_fill_id(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<NodeId> {
@@ -652,34 +658,40 @@ pub fn get_text<'a>(
 	use graphene_std::text::text;
 	let parameters = NodeGraphLayer::new(layer, network_interface).find_node_parameters(text::IDENTIFIER)?;
 
+	// The text must be static to be edited in place, while the typesetting may be animated and is read at the playhead
 	let Some(TaggedValue::String(text)) = parameters.value(text::TextInput) else { return None };
 	let font = match parameters.value(text::FontInput) {
 		Some(TaggedValue::Resource(resource_id)) => fonts.id_font(resources, *resource_id).unwrap_or_default(),
 		_ => Font::default(),
 	};
-	let Some(&TaggedValue::Number(font_size)) = parameters.value(text::SizeInput) else { return None };
-	let Some(&TaggedValue::Number(line_height_ratio)) = parameters.value(text::LineHeightInput) else {
+	let typesetting_value = |parameter: ParameterRef| value_at_playhead(parameters.input(parameter), network_interface);
+	let Some(TaggedValue::Number(font_size)) = typesetting_value(text::SizeInput.into()) else {
 		return None;
 	};
-	let Some(&TaggedValue::Number(letter_spacing)) = parameters.value(text::LetterSpacingInput) else {
+	let Some(TaggedValue::Number(line_height_ratio)) = typesetting_value(text::LineHeightInput.into()) else {
 		return None;
 	};
-	let Some(&TaggedValue::Bool(has_max_width)) = parameters.value(text::HasMaxWidthInput) else {
+	let Some(TaggedValue::Number(letter_spacing)) = typesetting_value(text::LetterSpacingInput.into()) else {
 		return None;
 	};
-	let Some(&TaggedValue::Number(max_width)) = parameters.value(text::MaxWidthInput) else {
+	let Some(TaggedValue::Bool(has_max_width)) = typesetting_value(text::HasMaxWidthInput.into()) else {
 		return None;
 	};
-	let Some(&TaggedValue::Bool(has_max_height)) = parameters.value(text::HasMaxHeightInput) else {
+	let Some(TaggedValue::Number(max_width)) = typesetting_value(text::MaxWidthInput.into()) else {
 		return None;
 	};
-	let Some(&TaggedValue::Number(max_height)) = parameters.value(text::MaxHeightInput) else {
+	let Some(TaggedValue::Bool(has_max_height)) = typesetting_value(text::HasMaxHeightInput.into()) else {
 		return None;
 	};
-	let Some(&TaggedValue::Number(letter_tilt)) = parameters.value(text::LetterTiltInput) else {
+	let Some(TaggedValue::Number(max_height)) = typesetting_value(text::MaxHeightInput.into()) else {
 		return None;
 	};
-	let Some(&TaggedValue::TextAlign(align)) = parameters.value(text::AlignInput) else { return None };
+	let Some(TaggedValue::Number(letter_tilt)) = typesetting_value(text::LetterTiltInput.into()) else {
+		return None;
+	};
+	let Some(TaggedValue::TextAlign(align)) = typesetting_value(text::AlignInput.into()) else {
+		return None;
+	};
 
 	let typesetting = TypesettingConfig {
 		font_size,
@@ -694,11 +706,12 @@ pub fn get_text<'a>(
 }
 
 pub fn get_stroke_width(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<f64> {
-	if let TaggedValue::Number(width) = NodeGraphLayer::new(layer, network_interface).parameter_value(graphene_std::vector::stroke::WeightInput)? {
-		Some(*width)
-	} else {
-		None
-	}
+	use graphene_std::vector::stroke;
+	let parameters = NodeGraphLayer::new(layer, network_interface).find_node_parameters(stroke::IDENTIFIER)?;
+	let Some(TaggedValue::Number(width)) = value_at_playhead(parameters.input(stroke::WeightInput), network_interface) else {
+		return None;
+	};
+	Some(width)
 }
 
 /// Subset of Stroke node inputs read for the control bar's stroke options popover.

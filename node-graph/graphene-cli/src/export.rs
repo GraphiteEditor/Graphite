@@ -172,7 +172,7 @@ pub(crate) async fn render_frame(
 		for_export: true,
 		time: TimingInformation {
 			time: animation_time.as_secs_f64(),
-			animation_time,
+			animation_time: animation_time.as_secs_f64(),
 		},
 		..Default::default()
 	};

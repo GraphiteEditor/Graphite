@@ -1184,6 +1184,45 @@ mod tests {
 		);
 	}
 
+	#[tokio::test]
+	async fn toggling_animated_clipping_keyframes_it_at_the_playhead() {
+		use crate::messages::portfolio::document::timeline::utility_types::{animate, keyframe_static_value, value_at_time};
+		use crate::test_utils::test_prelude::*;
+		use graphene_std::blending_nodes::clipping_mask;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Rectangle, 0., 0., 100., 100., ModifierKeys::empty()).await;
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
+		editor.handle_message(GraphOperationMessage::ClipModeToggle { layer }).await;
+
+		// Clipped from 0 seconds and not from 1 second, with the playhead between
+		let clip_reference = DefinitionIdentifier::ProtoNode(clipping_mask::IDENTIFIER);
+		let clip_node_id = NodeGraphLayer::new(layer, &editor.active_document().network_interface)
+			.upstream_node_id_from_name(&clip_reference)
+			.unwrap();
+		let input_connector = InputConnector::node(clip_node_id, clipping_mask::ClipInput);
+		let clipping = animate(&TaggedValue::Bool(true), 0.)
+			.and_then(|hold| keyframe_static_value(&hold, &TaggedValue::Bool(false), 1.))
+			.unwrap();
+		let input = NodeInput::value(clipping, false);
+		editor.handle_message(NodeGraphMessage::SetInput { input_connector, input }).await;
+		editor.handle_message(AnimationMessage::SetPlayheadTime { time: 0.5, allow_outside_range: true }).await;
+		assert_eq!(get_clip_mode(layer, &editor.active_document().network_interface), Some(true));
+
+		// Toggling it off keyframes it at the playhead, leaving it clipped before then
+		editor.handle_message(GraphOperationMessage::ClipModeToggle { layer }).await;
+		let network_interface = &editor.active_document().network_interface;
+		let clip_at = |time: f64| {
+			network_interface
+				.input_from_connector(&input_connector, &[])
+				.and_then(NodeInput::as_value)
+				.map(|value| value_at_time(value, time))
+		};
+		assert_eq!(clip_at(0.), Some(TaggedValue::Bool(true)));
+		assert_eq!(clip_at(0.5), Some(TaggedValue::Bool(false)));
+	}
+
 	#[test]
 	fn color_interpolation_resolves_per_gradient_with_inheritance_and_style_priority() {
 		let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" color-interpolation="linearRGB">

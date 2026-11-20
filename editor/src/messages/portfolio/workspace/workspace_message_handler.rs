@@ -304,6 +304,14 @@ impl MessageHandler<WorkspaceMessage, WorkspaceMessageContext> for WorkspaceMess
 				let panel_type = PanelType::History;
 				self.toggle_dockable_panel(panel_type, has_active_document, has_no_documents, responses);
 			}
+			WorkspaceMessage::ToggleTimelinePanelOpen => {
+				if self.panel_layout.focus_document {
+					return;
+				}
+
+				let panel_type = PanelType::Timeline;
+				self.toggle_dockable_panel(panel_type, has_active_document, has_no_documents, responses);
+			}
 			WorkspaceMessage::UpdatePanelsLayout => {
 				let panel_layout = match self.panel_layout.focus_document {
 					true => self.panel_layout.document_only_layout(),
@@ -366,6 +374,7 @@ impl MessageHandler<WorkspaceMessage, WorkspaceMessageContext> for WorkspaceMess
 				ToggleInspectorOpen,
 				ToggleLayersPanelOpen,
 				ToggleDataPanelOpen,
+				ToggleTimelinePanelOpen,
 			));
 		}
 
@@ -420,6 +429,12 @@ impl WorkspaceMessageHandler {
 			PanelType::Layers => &[LayoutTarget::LayersPanelControlLeftBar, LayoutTarget::LayersPanelBottomLeftBar, LayoutTarget::LayersPanelBottomRightBar],
 			PanelType::Data => &[LayoutTarget::DataPanel, LayoutTarget::DataPanelContext, LayoutTarget::DataPanelPath],
 			PanelType::Collaboration => &[LayoutTarget::CollaborationPanel],
+			PanelType::Timeline => &[
+				LayoutTarget::TimelinePanelChannels,
+				LayoutTarget::TimelinePanelChannelsBar,
+				LayoutTarget::TimelinePanelContextMenu,
+				LayoutTarget::TimelinePanelControlBar,
+			],
 			PanelType::Document | PanelType::Welcome | PanelType::History => return,
 		};
 
@@ -451,6 +466,11 @@ impl WorkspaceMessageHandler {
 			}
 			PanelType::History => {
 				responses.add(HistoryMessage::Refresh);
+			}
+			PanelType::Timeline => {
+				if has_active_document {
+					responses.add(TimelineMessage::Refresh);
+				}
 			}
 			PanelType::Document | PanelType::Welcome => {
 				// Re-send the welcome screen buttons layout to repopulate after a remount
@@ -495,5 +515,67 @@ mod tests {
 		handler.process_message(split, &mut responses, context());
 
 		assert!(responses.contains(&InspectorMessage::Refresh.into()));
+	}
+
+	#[test]
+	fn the_timeline_and_data_panels_open_as_tabs_of_one_group() {
+		let context = || WorkspaceMessageContext {
+			has_active_document: true,
+			has_no_documents: false,
+		};
+		let shared_tabs = |handler: &WorkspaceMessageHandler| {
+			let group = handler.panel_layout.find_panel(PanelType::Timeline);
+			assert_eq!(group, handler.panel_layout.find_panel(PanelType::Data), "both panels are in one group");
+			group.and_then(|group| handler.panel_layout.panel_group(group)).map(|group| group.tabs.clone())
+		};
+
+		// Opened in either order, the Timeline's tab comes first, and closing both then opening them again brings them back together
+		for order in [
+			[WorkspaceMessage::ToggleTimelinePanelOpen, WorkspaceMessage::ToggleDataPanelOpen],
+			[WorkspaceMessage::ToggleDataPanelOpen, WorkspaceMessage::ToggleTimelinePanelOpen],
+		] {
+			let mut handler = WorkspaceMessageHandler::default();
+			let mut toggle_both = || {
+				for message in order.clone() {
+					handler.process_message(message, &mut VecDeque::new(), context());
+				}
+			};
+
+			toggle_both();
+			toggle_both();
+			toggle_both();
+			assert_eq!(shared_tabs(&handler), Some(vec![PanelType::Timeline, PanelType::Data]));
+		}
+	}
+
+	#[test]
+	fn a_panel_docked_apart_from_its_default_partner_reopens_where_it_was() {
+		let mut handler = WorkspaceMessageHandler::default();
+		let context = || WorkspaceMessageContext {
+			has_active_document: true,
+			has_no_documents: false,
+		};
+		let group_of = |handler: &WorkspaceMessageHandler, panel_type| handler.panel_layout.find_panel(panel_type);
+
+		// The Data panel opens beside the Timeline, then is docked below the Inspector
+		handler.process_message(WorkspaceMessage::ToggleTimelinePanelOpen, &mut VecDeque::new(), context());
+		handler.process_message(WorkspaceMessage::ToggleDataPanelOpen, &mut VecDeque::new(), context());
+		let dock_below_inspector = WorkspaceMessage::SplitPanelGroup {
+			target_group: group_of(&handler, PanelType::Inspector).expect("the default layout has the Inspector"),
+			direction: DockingSplitDirection::Bottom,
+			tabs: vec![PanelType::Data],
+			active_tab_index: 0,
+		};
+		handler.process_message(dock_below_inspector, &mut VecDeque::new(), context());
+
+		// Closed and reopened, it returns below the Inspector rather than joining the Timeline
+		handler.process_message(WorkspaceMessage::ToggleDataPanelOpen, &mut VecDeque::new(), context());
+		handler.process_message(WorkspaceMessage::ToggleDataPanelOpen, &mut VecDeque::new(), context());
+		let data_group = group_of(&handler, PanelType::Data).expect("the Data panel is open");
+		assert_ne!(Some(data_group), group_of(&handler, PanelType::Timeline));
+		assert_eq!(
+			handler.panel_layout.root.find_sibling_group(data_group).map(|(sibling, _)| sibling),
+			group_of(&handler, PanelType::Inspector)
+		);
 	}
 }

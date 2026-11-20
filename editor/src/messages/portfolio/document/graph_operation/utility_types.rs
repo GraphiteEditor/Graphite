@@ -2,6 +2,7 @@ use super::transform_utils;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{
 	ARTBOARD_DIMENSIONS_INPUT_INDEX, ARTBOARD_LOCATION_INPUT_INDEX, DefinitionIdentifier, resolve_document_node_type, resolve_network_node_type, resolve_proto_node_type,
 };
+use crate::messages::portfolio::document::timeline::utility_types::{animated_edit, is_animated};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{self, FlowType, InputConnector, NodeNetworkInterface, OutputConnector};
 use crate::messages::prelude::*;
@@ -535,7 +536,7 @@ impl<'a> ModifyInputsContext<'a> {
 			return;
 		};
 		let input_connector = InputConnector::node(blend_node_id, graphene_std::blending_nodes::blend_mode::BlendModeInput);
-		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::BlendMode(blend_mode), false), false);
+		self.set_value_with_refresh(input_connector, TaggedValue::BlendMode(blend_mode), false);
 	}
 
 	pub fn opacity_set(&mut self, opacity: f64) {
@@ -543,14 +544,10 @@ impl<'a> ModifyInputsContext<'a> {
 			return;
 		};
 		// Enable the `has_opacity` checkbox so the value is applied
-		self.set_input_with_refresh(
-			InputConnector::node(opacity_node_id, graphene_std::blending_nodes::opacity::HasOpacityInput),
-			NodeInput::value(TaggedValue::Bool(true), false),
-			false,
-		);
-		self.set_input_with_refresh(
+		self.enable_with_refresh(InputConnector::node(opacity_node_id, graphene_std::blending_nodes::opacity::HasOpacityInput), false);
+		self.set_value_with_refresh(
 			InputConnector::node(opacity_node_id, graphene_std::blending_nodes::opacity::OpacityInput),
-			NodeInput::value(TaggedValue::Number(opacity * 100.), false),
+			TaggedValue::Number(opacity * 100.),
 			false,
 		);
 	}
@@ -572,14 +569,10 @@ impl<'a> ModifyInputsContext<'a> {
 			);
 		}
 		// Enable the `has_fill` checkbox so the value is applied
-		self.set_input_with_refresh(
-			InputConnector::node(opacity_node_id, graphene_std::blending_nodes::opacity::HasFillInput),
-			NodeInput::value(TaggedValue::Bool(true), false),
-			false,
-		);
-		self.set_input_with_refresh(
+		self.enable_with_refresh(InputConnector::node(opacity_node_id, graphene_std::blending_nodes::opacity::HasFillInput), false);
+		self.set_value_with_refresh(
 			InputConnector::node(opacity_node_id, graphene_std::blending_nodes::opacity::FillInput),
-			NodeInput::value(TaggedValue::Number(fill * 100.), false),
+			TaggedValue::Number(fill * 100.),
 			false,
 		);
 	}
@@ -747,13 +740,14 @@ impl<'a> ModifyInputsContext<'a> {
 		};
 
 		// `composed_old` = T_n * T_{n-1} * ... * T_1, `prior_combined` = same product without T_n
+		let animation_time = self.network_interface.document_metadata().animation_time;
 		let compose = |ids: &[_]| {
 			ids.iter().fold(DAffine2::IDENTITY, |acc, transform_id| {
 				self.network_interface
 					.document_network()
 					.nodes
 					.get(transform_id)
-					.map_or(acc, |document_node| acc * transform_utils::get_current_transform(&document_node.inputs))
+					.map_or(acc, |document_node| acc * transform_utils::get_current_transform(&document_node.inputs, animation_time))
 			})
 		};
 		let prior_combined = compose(prior_transforms);
@@ -885,7 +879,7 @@ impl<'a> ModifyInputsContext<'a> {
 			return;
 		};
 		let input_connector = InputConnector::node(clip_node_id, graphene_std::blending_nodes::clipping_mask::ClipInput);
-		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::Bool(clip), false), false);
+		self.set_value_with_refresh(input_connector, TaggedValue::Bool(clip), false);
 	}
 
 	pub fn stroke_set(&mut self, color: Option<Color>, stroke: Stroke) {
@@ -919,7 +913,8 @@ impl<'a> ModifyInputsContext<'a> {
 			.existing_proto_node_id(graphene_std::transform_nodes::transform::IDENTIFIER, false)
 			.and_then(|transform_node_id| {
 				let document_node = self.network_interface.document_network().nodes.get(&transform_node_id)?;
-				Some((transform_utils::get_current_transform(&document_node.inputs), transform_node_id))
+				let animation_time = self.network_interface.document_metadata().animation_time;
+				Some((transform_utils::get_current_transform(&document_node.inputs, animation_time), transform_node_id))
 			})
 			.unzip();
 		let layer_transform = layer_transform.unwrap_or_default();
@@ -957,7 +952,7 @@ impl<'a> ModifyInputsContext<'a> {
 					let local_transform = metadata.local_transforms.get(&layer.to_node()).copied().unwrap_or(DAffine2::IDENTITY);
 					let current_transform_node_value = transform_node_id
 						.and_then(|id| self.network_interface.document_network().nodes.get(&id))
-						.map(|node| transform_utils::get_current_transform(&node.inputs))
+						.map(|node| transform_utils::get_current_transform(&node.inputs, metadata.animation_time))
 						.unwrap_or(DAffine2::IDENTITY);
 					parent_inverse * transform * local_transform.inverse() * current_transform_node_value
 				} else {
@@ -1045,16 +1040,8 @@ impl<'a> ModifyInputsContext<'a> {
 			dimensions.y = -dimensions.y;
 			location.y -= dimensions.y;
 		}
-		self.set_input_with_refresh(
-			InputConnector::node_at_index(artboard_node_id, ARTBOARD_LOCATION_INPUT_INDEX),
-			NodeInput::value(TaggedValue::DVec2(location), false),
-			false,
-		);
-		self.set_input_with_refresh(
-			InputConnector::node_at_index(artboard_node_id, ARTBOARD_DIMENSIONS_INPUT_INDEX),
-			NodeInput::value(TaggedValue::DVec2(dimensions), false),
-			false,
-		);
+		self.set_value_with_refresh(InputConnector::node_at_index(artboard_node_id, ARTBOARD_LOCATION_INPUT_INDEX), TaggedValue::DVec2(location), false);
+		self.set_value_with_refresh(InputConnector::node_at_index(artboard_node_id, ARTBOARD_DIMENSIONS_INPUT_INDEX), TaggedValue::DVec2(dimensions), false);
 	}
 
 	/// Set the input, refresh the Inspector, and run the document graph if skip_rerender is false
@@ -1064,6 +1051,42 @@ impl<'a> ModifyInputsContext<'a> {
 		if !skip_rerender {
 			self.responses.add(NodeGraphMessage::RunDocumentGraph);
 		}
+	}
+
+	/// Like `set_input_with_refresh`, but keyframing the value at the playhead if the input is animated or Autokey starts animating it.
+	pub fn set_value_with_refresh(&mut self, input_connector: InputConnector, value: TaggedValue, skip_rerender: bool) {
+		let autokey = self.network_interface.document_metadata().autokey;
+		let Some(value) = edited_input_value(self.network_interface, &input_connector, value, autokey) else {
+			return;
+		};
+		self.set_input_with_refresh(input_connector, NodeInput::value(value, false), skip_rerender);
+	}
+
+	/// Turns on a checkbox input that another edited input needs, keyframing it if it's animated, but not starting to animate it with Autokey.
+	fn enable_with_refresh(&mut self, input_connector: InputConnector, skip_rerender: bool) {
+		let Some(value) = edited_input_value(self.network_interface, &input_connector, TaggedValue::Bool(true), false) else {
+			return;
+		};
+		self.set_input_with_refresh(input_connector, NodeInput::value(value, false), skip_rerender);
+	}
+}
+
+/// The value an edit gives a document network input: keyframed at the playhead if the input is animated, or if `autokey` is set and the edit changes it, otherwise as given.
+/// Gives `None` where the edit leaves the input as it is.
+pub fn edited_input_value(network_interface: &NodeNetworkInterface, input_connector: &InputConnector, value: TaggedValue, autokey: bool) -> Option<TaggedValue> {
+	let Some(NodeInput::Value { tagged_value, .. }) = network_interface.input_from_connector(input_connector, &[]) else {
+		return Some(value);
+	};
+
+	let animated = is_animated(tagged_value);
+	if !animated && !autokey {
+		return Some(value);
+	}
+
+	match animated_edit(tagged_value, &value, network_interface.document_metadata().animation_time, autokey) {
+		Some(keyframed) => (keyframed != **tagged_value).then_some(keyframed),
+		// An animated input isn't replaced by a value of another type
+		None => (!animated).then_some(value),
 	}
 }
 

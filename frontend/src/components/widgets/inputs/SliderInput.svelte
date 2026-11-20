@@ -707,6 +707,7 @@
 		"--gradient-start": trackStartCSS,
 		"--gradient-end": trackEndCSS,
 	}}
+	data-editable-value={disabled ? undefined : ""}
 >
 	<LayoutRow class="gradient-strip" on:pointerdown={trackPointerDown}>
 		{#if !rangeSlider}

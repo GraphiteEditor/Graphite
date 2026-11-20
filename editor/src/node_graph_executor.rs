@@ -307,7 +307,7 @@ impl NodeGraphExecutor {
 			.expect("Failed to send the context overrides");
 	}
 
-	pub fn submit_clipboard_svg(&mut self, document: &DocumentMessageHandler, id: u64, layers: &[LayerNodeIdentifier]) -> Message {
+	pub fn submit_clipboard_svg(&mut self, document: &DocumentMessageHandler, id: u64, layers: &[LayerNodeIdentifier], time: TimingInformation) -> Message {
 		let no_svg = ClipboardMessage::Rendered { id, svg: None }.into();
 		let Some((network, [min, max])) = copied_layers(&document.network_interface, layers) else {
 			return no_svg;
@@ -321,6 +321,7 @@ impl NodeGraphExecutor {
 		let render_config = RenderConfig {
 			viewport,
 			scale: 1.,
+			time,
 			export_format: ExportFormat::Svg,
 			for_export: true,
 			..Default::default()
@@ -540,7 +541,7 @@ impl NodeGraphExecutor {
 	}
 
 	/// Evaluates a node graph for export
-	pub fn submit_document_export(&mut self, document: &mut DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
+	pub fn submit_document_export(&mut self, document: &mut DocumentMessageHandler, export_config: ExportConfig, time: TimingInformation) -> Result<(), String> {
 		let network = document.network_interface.document_network().clone();
 
 		let export_format = if export_config.file_type == FileType::Svg {
@@ -572,7 +573,7 @@ impl NodeGraphExecutor {
 		let render_config = RenderConfig {
 			viewport,
 			scale: export_config.scale_factor,
-			time: Default::default(),
+			time,
 			pointer: DVec2::ZERO,
 			export_format,
 			render_mode: graphene_std::vector::style::RenderMode::Normal,
@@ -789,6 +790,8 @@ impl NodeGraphExecutor {
 					} else {
 						responses.add(DataPanelMessage::ClearLayout);
 					}
+
+					responses.add(TimelineMessage::Refresh);
 				}
 				NodeGraphUpdate::CompilationResponse(execution_response) => {
 					let CompilationResponse {

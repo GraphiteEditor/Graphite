@@ -218,7 +218,7 @@ fn create_context(
 	let ctx = OwnedContextImpl::default()
 		.with_footprint(footprint)
 		.with_real_time(render_config.time.time)
-		.with_animation_time(render_config.time.animation_time.as_secs_f64())
+		.with_animation_time(render_config.time.animation_time)
 		.with_pointer_position(render_config.pointer)
 		.with_vararg(Box::new(render_params))
 		.with_generations(ctx.try_generations().cloned().unwrap_or_default())

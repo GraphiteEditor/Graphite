@@ -88,6 +88,7 @@
 	{sizing}
 	{holdsWidthWhileEditing}
 	data-text-input
+	data-editable-value={disabled ? undefined : ""}
 	bind:this={self}
 />
 

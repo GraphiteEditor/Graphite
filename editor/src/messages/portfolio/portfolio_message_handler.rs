@@ -106,6 +106,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			resource_storage,
 		} = context;
 
+		// Edits to animated parameters keyframe them at the playhead, so the active document follows its time
+		if let Some(document) = self.active_document_id.and_then(|document_id| self.documents.get_mut(&document_id)) {
+			document.network_interface.set_animation_state(animation.animation_time(), animation.autokey());
+		}
+
 		match message {
 			// Sub-messages
 			PortfolioMessage::Document(message) => {
@@ -126,6 +131,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						data_panel_open: self.workspace.panel_layout.is_panel_visible(PanelType::Data) && !self.workspace.panel_layout.focus_document,
 						layers_panel_open: self.workspace.panel_layout.is_panel_visible(PanelType::Layers) && !self.workspace.panel_layout.focus_document,
 						inspector_open: self.workspace.panel_layout.is_panel_visible(PanelType::Inspector) && !self.workspace.panel_layout.focus_document,
+						timeline_open: self.workspace.panel_layout.is_panel_visible(PanelType::Timeline) && !self.workspace.panel_layout.focus_document,
+						animation,
 					};
 					document.process_message(message, responses, document_inputs);
 					refresh_transaction_edited_nodes(document, true, responses);
@@ -266,6 +273,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						data_panel_open: self.workspace.panel_layout.is_panel_visible(PanelType::Data) && !self.workspace.panel_layout.focus_document,
 						layers_panel_open: self.workspace.panel_layout.is_panel_visible(PanelType::Layers) && !self.workspace.panel_layout.focus_document,
 						inspector_open: self.workspace.panel_layout.is_panel_visible(PanelType::Inspector) && !self.workspace.panel_layout.focus_document,
+						timeline_open: self.workspace.panel_layout.is_panel_visible(PanelType::Timeline) && !self.workspace.panel_layout.focus_document,
+						animation,
 					};
 					document.process_message(message, responses, document_inputs);
 					refresh_transaction_edited_nodes(document, self.active_document_id == Some(document_id), responses);
@@ -326,6 +335,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(InspectorMessage::Clear);
 					responses.add(DocumentMessage::ClearLayersPanel);
 					responses.add(DataPanelMessage::ClearLayout);
+					responses.add(TimelineMessage::Clear);
 					HintData::clear_layout(responses);
 				}
 
@@ -1115,6 +1125,17 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						responses.add(PortfolioMessage::SelectDocument { document_id });
 						return;
 					}
+
+					// Likewise for a drag in its Timeline
+					if document.timeline_message_handler.drag_in_progress() {
+						responses.add(DocumentMessage::Timeline(TimelineMessage::AbortKeyframeDrag));
+						responses.add(PortfolioMessage::SelectDocument { document_id });
+						return;
+					}
+
+					// It also keeps where playback has reached, which it isn't told of each moment
+					document.playback_state = animation.playback_state();
+
 					reveal = Some(document.node_graph_handler.graph_ui.take_reveal(responses));
 				}
 
@@ -1153,6 +1174,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
+				// Reselecting the active document leaves playback where it is, once the document's timing has been loaded
+				let timing_loaded = self.active_document_id == Some(document_id) && self.documents[&document_id].is_loaded;
+
 				// Set the new active document ID
 				self.active_document_id = Some(document_id);
 				self.restore_select = None;
@@ -1162,6 +1186,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(MenuBarMessage::SendLayout);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				responses.add(FrontendMessage::UpdateActiveDocument { document_id });
+				if !timing_loaded {
+					responses.add(AnimationMessage::LoadSettings {
+						settings: self.documents[&document_id].animation_settings,
+						playback_state: self.documents[&document_id].playback_state,
+					});
+				}
 				responses.add(ToolMessage::InitTools);
 				responses.add(SyncMessage::RefreshPanel);
 				responses.add(NodeGraphMessage::Init);
@@ -1170,6 +1200,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(EventMessage::SelectionChanged);
 				responses.add(NavigationMessage::CanvasPan { delta: (0., 0.).into() });
 				responses.add(NodeGraphMessage::RunDocumentGraph);
+				responses.add(TimelineMessage::Resend);
 				responses.add(DocumentMessage::GraphViewOverlay { open: node_graph_open });
 				if node_graph_open {
 					responses.add(NodeGraphMessage::UpdateGraphBarRight);
@@ -1219,7 +1250,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					artboard_name,
 					artboard_count,
 				};
-				let result = self.executor.submit_document_export(document, export_config);
+				let result = self.executor.submit_document_export(document, export_config, timing_information);
 
 				if let Err(description) = result {
 					responses.add(DialogMessage::DisplayDialogError {
@@ -1376,7 +1407,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				let selected = document.partition_selection().layers;
 				let mut layers = document.metadata().all_layers().filter(|layer| selected.contains(layer)).collect::<Vec<_>>();
 				layers.reverse();
-				responses.add(self.executor.submit_clipboard_svg(document, id, &layers));
+				responses.add(self.executor.submit_clipboard_svg(document, id, &layers, timing_information));
 			}
 			PortfolioMessage::ToggleRulers => {
 				if let Some(document) = self.active_document_mut() {
@@ -1388,7 +1419,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::UpdateDocumentWidgets => {
 				if let Some(document) = self.active_document() {
-					document.update_document_widgets(responses, animation.is_playing(), timing_information.animation_time);
+					document.update_document_widgets(responses, animation);
 				}
 			}
 			PortfolioMessage::UpdateOpenDocumentsList => {
@@ -1656,6 +1687,7 @@ impl PortfolioMessageHandler {
 			responses.add(InspectorMessage::Clear);
 			responses.add(DocumentMessage::ClearLayersPanel);
 			responses.add(DataPanelMessage::ClearLayout);
+			responses.add(TimelineMessage::Clear);
 			HintData::clear_layout(responses);
 		}
 

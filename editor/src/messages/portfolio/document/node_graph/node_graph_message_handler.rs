@@ -9,6 +9,7 @@ use crate::messages::portfolio::document::document_message_handler::navigation_c
 use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, NodeInspectorContext, resolve_document_node_type};
 use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, NodeEvaluationError};
+use crate::messages::portfolio::document::timeline;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
@@ -57,6 +58,8 @@ pub struct NodeGraphMessageContext<'a> {
 	pub layers_panel_open: bool,
 	pub tool_edit_target: &'a EditTarget,
 	pub viewport: &'a ViewportMessageHandler,
+	/// The curves locked in the Timeline panel, whose keyframes the Inspector's fields leave as they are.
+	pub timeline_locked_curves: &'a [timeline::utility_types::AnimatedCurve],
 }
 
 #[derive(Debug, Clone, ExtractField)]
@@ -161,6 +164,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			layers_panel_open,
 			tool_edit_target,
 			viewport,
+			timeline_locked_curves,
 		} = context;
 
 		self.in_read_only_network = network_interface.is_read_only(selection_network_path);
@@ -290,6 +294,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 				responses.add(NodeGraphMessage::UpdateLayerPanel);
 				responses.add(InspectorMessage::Refresh);
+				responses.add(TimelineMessage::Refresh);
 				responses.add(NodeGraphMessage::SendSelectedNodes);
 				responses.add(ArtboardToolMessage::UpdateSelectedArtboard);
 				responses.add(DocumentMessage::DocumentStructureChanged);
@@ -2117,12 +2122,41 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						.any(|id| *r == DefinitionIdentifier::ProtoNode(id))
 				});
 
+				// An animated parameter, or one Autokey animates, keyframes the value at the playhead unless its node needs it constant
+				let input_connector = InputConnector::node_at_index(node_id, input_index);
+				let value = match network_interface.input_from_connector(&input_connector, selection_network_path) {
+					Some(NodeInput::Value { tagged_value, exposed: false }) if !network_interface.is_constant_input(&node_id, input_index, selection_network_path) => {
+						let metadata = network_interface.document_metadata();
+						let parameter = timeline::utility_types::AnimatedParameter {
+							network_path: selection_network_path.to_vec(),
+							node_id,
+							input_index,
+						};
+						let locked = |component| {
+							let curve = timeline::utility_types::AnimatedCurve {
+								parameter: parameter.clone(),
+								component,
+							};
+							timeline_locked_curves.contains(&curve)
+						};
+
+						let edited = timeline::utility_types::animated_edit(tagged_value, &value, metadata.animation_time, metadata.autokey);
+						edited.map_or(value, |edited| Box::new(timeline::utility_types::keep_locked_curves(tagged_value, edited, locked)))
+					}
+					_ => value,
+				};
+				let animated = timeline::utility_types::is_animated(&value);
+
 				let input = NodeInput::value(*value, false);
 				responses.add(NodeGraphMessage::SetInput {
 					input_connector: InputConnector::node_at_index(node_id, input_index),
 					input,
 				});
 				responses.add(InspectorMessage::Refresh);
+				// The Timeline panel shows the new keyframe even where the graph doesn't run again
+				if animated {
+					responses.add(TimelineMessage::Refresh);
+				}
 				if is_fill_input {
 					responses.add(OverlaysMessage::Draw);
 				}
@@ -3960,5 +3994,42 @@ fn add_export_at(export_index: usize) -> NodeGraphMessage {
 		NodeGraphMessage::AddPrimaryExport
 	} else {
 		NodeGraphMessage::AddSecondaryExport
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use crate::messages::portfolio::document::timeline::utility_types::is_animated;
+	use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
+	use crate::test_utils::test_prelude::*;
+	use graph_craft::ProtoNodeIdentifier;
+	use graph_craft::document::NodeInput;
+	use graph_craft::document::value::TaggedValue;
+
+	/// Whether editing a node's string input with Autokey on leaves it animated.
+	async fn autokey_animates(identifier: ProtoNodeIdentifier, input_index: usize) -> bool {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.handle_message(AnimationMessage::SetAutokey { autokey: true }).await;
+
+		let node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(identifier)).await;
+		let value = TaggedValue::String("edited".into()).into();
+		editor.handle_message(NodeGraphMessage::SetInputValue { node_id, input_index, value }).await;
+
+		let input = editor
+			.active_document()
+			.network_interface
+			.input_from_connector(&InputConnector::node_at_index(node_id, input_index), &[]);
+		matches!(input, Some(NodeInput::Value { tagged_value, .. }) if is_animated(tagged_value))
+	}
+
+	#[tokio::test]
+	async fn autokey_leaves_an_input_its_node_needs_constant_unanimated() {
+		use graphene_std::NodeParameter;
+		use graphene_std::graphic::read_attribute;
+		use graphene_std::text_nodes::string;
+
+		assert!(autokey_animates(string::IDENTIFIER, string::StringInput::INDEX).await);
+		assert!(!autokey_animates(read_attribute::IDENTIFIER, read_attribute::NameInput::INDEX).await);
 	}
 }

@@ -299,7 +299,7 @@
 	onDestroy(removeEvents);
 </script>
 
-<LayoutCol class="transfer-curve-input" classes={{ disabled }}>
+<LayoutCol class="transfer-curve-input" classes={{ disabled }} data-editable-value={disabled ? undefined : ""}>
 	<div class="pointer-field" on:pointerdown={boxPointerDown} on:pointermove={boxPointerMove} on:pointerleave={boxPointerLeave} on:dblclick={boxDoubleClick}>
 		<div class="curve-box" bind:this={boxElement}>
 			<svg viewBox="0 0 1 1" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">

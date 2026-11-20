@@ -17,6 +17,7 @@
 	export let saturation: number;
 	export let value: number;
 	export let alpha: number;
+	export let opaque = false;
 	export let isNone: boolean;
 	export let disabled = false;
 
@@ -234,17 +235,19 @@
 			<div class="selection-needle" style:top={`${(1 - hue) * 100}%`}></div>
 		{/if}
 	</LayoutCol>
-	<LayoutCol
-		class="alpha-picker"
-		data-tooltip-label="Alpha"
-		data-tooltip-description={`The level of translucency.${disabled ? "\n\nDisabled (read-only)." : ""}`}
-		on:pointerdown={onPointerDown}
-		data-alpha-picker
-	>
-		{#if !isNone}
-			<div class="selection-needle" style:top={`${(1 - alpha) * 100}%`}></div>
-		{/if}
-	</LayoutCol>
+	{#if !opaque}
+		<LayoutCol
+			class="alpha-picker"
+			data-tooltip-label="Alpha"
+			data-tooltip-description={`The level of translucency.${disabled ? "\n\nDisabled (read-only)." : ""}`}
+			on:pointerdown={onPointerDown}
+			data-alpha-picker
+		>
+			{#if !isNone}
+				<div class="selection-needle" style:top={`${(1 - alpha) * 100}%`}></div>
+			{/if}
+		</LayoutCol>
+	{/if}
 </LayoutRow>
 
 <style lang="scss">

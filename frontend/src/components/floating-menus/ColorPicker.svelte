@@ -14,7 +14,8 @@
 
 	export let colorOrGradient: FillChoice<SRGBA8>;
 	export let allowNone = false;
-	// export let allowTransparency = false; // TODO: Implement
+	// Keeps the color fully opaque, without an alpha slider
+	export let opaque = false;
 	export let disabled = false;
 	export let direction: MenuDirection = "Bottom";
 	// TODO: See if this should be made to follow the pattern of DropdownInput.svelte so this could be removed
@@ -39,7 +40,7 @@
 				onCommitTransaction: () => dispatch("commitHistoryTransaction"),
 			};
 			colorPickerStore.setCallbacks(installedCallbacks);
-			editor.openColorPicker(colorOrGradient, allowNone, disabled);
+			editor.openColorPicker(colorOrGradient, allowNone, opaque, disabled);
 			// Auto-select the hex color code text input. Deferred so the layout has time to render after the picker opens.
 			setTimeout(() => {
 				const hexInput = self?.div()?.querySelector("[data-text-input] [data-input-element]");

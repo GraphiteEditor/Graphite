@@ -60,7 +60,7 @@
 	}
 </script>
 
-<LayoutRow class="color-presets-input" classes={{ disabled }}>
+<LayoutRow class="color-presets-input" classes={{ disabled }} data-editable-value={disabled ? undefined : ""}>
 	{#if showNoneOption}
 		<button class="preset-color none" {disabled} on:click={() => pickPreset("None")} data-tooltip-label="Set to No Color" data-tooltip-description={disabled ? "Disabled (read-only)." : ""}
 		></button>

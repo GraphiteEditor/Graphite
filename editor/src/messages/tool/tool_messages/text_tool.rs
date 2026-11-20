@@ -2,7 +2,7 @@
 
 use super::tool_prelude::*;
 use crate::consts::{COLOR_OVERLAY_BLUE_05, COLOR_OVERLAY_RED, DRAG_THRESHOLD};
-use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
+use crate::messages::portfolio::document::graph_operation::utility_types::{TransformIn, edited_input_value};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
@@ -540,10 +540,11 @@ impl TextToolData {
 		}
 	}
 
-	fn load_layer_text_node(&mut self, document: &DocumentMessageHandler, fonts: &FontsMessageHandler) -> Option<()> {
-		let transform = document.metadata().transform_to_viewport(self.layer);
-		let color = graph_modification_utils::get_fill_color(self.layer, &document.network_interface).unwrap_or(Color::BLACK);
-		let (text, font, typesetting) = graph_modification_utils::get_text(self.layer, &document.network_interface, fonts, &document.resources)?;
+	fn load_layer_text_node(&mut self, layer: LayerNodeIdentifier, document: &DocumentMessageHandler, fonts: &FontsMessageHandler) -> Option<()> {
+		let transform = document.metadata().transform_to_viewport(layer);
+		let color = graph_modification_utils::get_fill_color(layer, &document.network_interface).unwrap_or(Color::BLACK);
+		let (text, font, typesetting) = graph_modification_utils::get_text(layer, &document.network_interface, fonts, &document.resources)?;
+		self.layer = layer;
 		self.editing_text = Some(EditingText {
 			text: text.clone(),
 			font,
@@ -555,33 +556,44 @@ impl TextToolData {
 		Some(())
 	}
 
-	fn start_editing_layer(&mut self, layer: LayerNodeIdentifier, tool_state: TextToolFsmState, document: &DocumentMessageHandler, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
+	/// Starts editing the given layer's text, returning false if it can't be loaded, as when it's animated.
+	fn start_editing_layer(
+		&mut self,
+		layer: LayerNodeIdentifier,
+		tool_state: TextToolFsmState,
+		document: &DocumentMessageHandler,
+		fonts: &FontsMessageHandler,
+		responses: &mut VecDeque<Message>,
+	) -> bool {
 		if layer == LayerNodeIdentifier::ROOT_PARENT {
 			log::error!("Cannot edit ROOT_PARENT in TextTooLData")
+		}
+
+		if self.load_layer_text_node(layer, document, fonts).is_none() {
+			return false;
 		}
 
 		if tool_state == TextToolFsmState::Editing {
 			self.set_editing(false, fonts, responses);
 		}
 
-		self.layer = layer;
-		if self.load_layer_text_node(document, fonts).is_some() {
-			responses.add(DocumentMessage::AddTransaction);
-			responses.add(DocumentMessage::NameInteraction { action: "Edited Text".into() });
+		responses.add(DocumentMessage::AddTransaction);
+		responses.add(DocumentMessage::NameInteraction { action: "Edited Text".into() });
 
-			self.set_editing(true, fonts, responses);
+		self.set_editing(true, fonts, responses);
 
-			responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
-			// Make the rendered text invisible while editing
-			responses.add(NodeGraphMessage::SetInput {
-				input_connector: InputConnector::node(
-					graph_modification_utils::get_text_id(self.layer, &document.network_interface).unwrap(),
-					graphene_std::text::text::TextInput,
-				),
-				input: NodeInput::value(TaggedValue::String("".to_string()), false),
-			});
-			responses.add(NodeGraphMessage::RunDocumentGraph);
-		};
+		responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![self.layer.to_node()] });
+		// Make the rendered text invisible while editing
+		responses.add(NodeGraphMessage::SetInput {
+			input_connector: InputConnector::node(
+				graph_modification_utils::get_text_id(self.layer, &document.network_interface).unwrap(),
+				graphene_std::text::text::TextInput,
+			),
+			input: NodeInput::value(TaggedValue::String("".to_string()), false),
+		});
+		responses.add(NodeGraphMessage::RunDocumentGraph);
+
+		true
 	}
 
 	fn new_text(&mut self, document: &DocumentMessageHandler, editing_text: EditingText, fonts: &FontsMessageHandler, responses: &mut VecDeque<Message>) {
@@ -756,8 +768,9 @@ impl Fsm for TextToolFsmState {
 				self
 			}
 			(state, TextToolMessage::EditSelected) => {
-				if let Some(layer) = can_edit_selected(document) {
-					tool_data.start_editing_layer(layer, state, document, fonts, responses);
+				if let Some(layer) = can_edit_selected(document)
+					&& tool_data.start_editing_layer(layer, state, document, fonts, responses)
+				{
 					snap_session.forget();
 					return TextToolFsmState::Editing;
 				}
@@ -943,22 +956,23 @@ impl Fsm for TextToolFsmState {
 					let translation_viewport = bounds.original_bound_transform.transform_vector2(translation_bounds_space);
 
 					// TODO: Don't set both max_width and max_height to true at the same time, only do one based on which edge is being dragged (or both if a corner is being dragged)
-					responses.add(NodeGraphMessage::SetInput {
-						input_connector: InputConnector::node(node_id, graphene_std::text::text::HasMaxWidthInput),
-						input: NodeInput::value(TaggedValue::Bool(true), false),
-					});
-					responses.add(NodeGraphMessage::SetInput {
-						input_connector: InputConnector::node(node_id, graphene_std::text::text::MaxWidthInput),
-						input: NodeInput::value(TaggedValue::Number(size_layer.x), false),
-					});
-					responses.add(NodeGraphMessage::SetInput {
-						input_connector: InputConnector::node(node_id, graphene_std::text::text::HasMaxHeightInput),
-						input: NodeInput::value(TaggedValue::Bool(true), false),
-					});
-					responses.add(NodeGraphMessage::SetInput {
-						input_connector: InputConnector::node(node_id, graphene_std::text::text::MaxHeightInput),
-						input: NodeInput::value(TaggedValue::Number(size_layer.y), false),
-					});
+					let autokey = document.metadata().autokey;
+					let text_box_values = [
+						(InputConnector::node(node_id, graphene_std::text::text::HasMaxWidthInput), TaggedValue::Bool(true), false),
+						(InputConnector::node(node_id, graphene_std::text::text::MaxWidthInput), TaggedValue::Number(size_layer.x), autokey),
+						(InputConnector::node(node_id, graphene_std::text::text::HasMaxHeightInput), TaggedValue::Bool(true), false),
+						(InputConnector::node(node_id, graphene_std::text::text::MaxHeightInput), TaggedValue::Number(size_layer.y), autokey),
+					];
+
+					// Animated inputs take the new size as keyframes at the playhead, while Autokey animates only the size, not the checkboxes that turn it on
+					for (input_connector, value, autokey_applies) in text_box_values {
+						let Some(value) = edited_input_value(&document.network_interface, &input_connector, value, autokey_applies) else {
+							continue;
+						};
+						let input = NodeInput::value(value, false);
+						responses.add(NodeGraphMessage::SetInput { input_connector, input });
+					}
+
 					responses.add(GraphOperationMessage::TransformSet {
 						layer: dragging_layer.id,
 						transform: DAffine2::from_translation(translation_viewport) * document.metadata().document_to_viewport * dragging_layer.original_transform,
@@ -1026,8 +1040,8 @@ impl Fsm for TextToolFsmState {
 
 				// Check if the user has clicked (no dragging) on some existing text
 				if !has_dragged && let Some(clicked_text_layer_path) = TextToolData::check_click(document, input, fonts, responses) {
-					tool_data.start_editing_layer(clicked_text_layer_path, self, document, fonts, responses);
-					return TextToolFsmState::Editing;
+					let editing = tool_data.start_editing_layer(clicked_text_layer_path, self, document, fonts, responses);
+					return if editing { TextToolFsmState::Editing } else { TextToolFsmState::Ready };
 				}
 
 				// Otherwise create some new text. The window-aligned transform is in viewport space, so the editing overlay (a screen-space CSS matrix) carries the zoom.
@@ -1059,8 +1073,10 @@ impl Fsm for TextToolFsmState {
 					bounds.original_transforms.clear();
 				}
 
-				if drag_too_small && let Some(layer_info) = &tool_data.layer_dragging {
-					tool_data.start_editing_layer(layer_info.id, self, document, fonts, responses);
+				if drag_too_small
+					&& let Some(layer_info) = tool_data.layer_dragging
+					&& tool_data.start_editing_layer(layer_info.id, self, document, fonts, responses)
+				{
 					return TextToolFsmState::Editing;
 				}
 				tool_data.layer_dragging.take();
@@ -1187,12 +1203,16 @@ impl Fsm for TextToolFsmState {
 mod test_text_tool {
 	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 	use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
+	use crate::messages::portfolio::document::timeline::utility_types::{animate, keyframe_static_value, value_at_time};
+	use crate::messages::portfolio::document::utility_types::network_interface::InputConnector;
 	use crate::messages::portfolio::fonts::FALLBACK_FONT_RESOURCE;
 	use crate::messages::portfolio::fonts::utility_types::FontCatalogFamily;
+	use crate::messages::tool::common_functionality::graph_modification_utils;
 	use crate::test_utils::test_prelude::*;
 	use glam::DAffine2;
 	use graph_craft::application_io::resource::ResourceHash;
-	use graph_craft::document::NodeId;
+	use graph_craft::document::value::TaggedValue;
+	use graph_craft::document::{NodeId, NodeInput};
 	use graphene_std::renderer::Quad;
 	use graphene_std::text::{Font, TypesettingConfig};
 	use std::sync::Arc;
@@ -1370,5 +1390,102 @@ mod test_text_tool {
 			min.abs_diff_eq(DVec2::new(300., 300.), 1e-6) && max.abs_diff_eq(DVec2::new(500., 400.), 1e-6),
 			"the text box spans {min} to {max}"
 		);
+	}
+
+	/// Adds a text layer reading "Text" in a box a hundred wide and fifty tall, with its top left corner at (300, 300), and selects it.
+	async fn new_text_box(editor: &mut EditorTestUtils) -> (LayerNodeIdentifier, NodeId) {
+		let layer = LayerNodeIdentifier::new_unchecked(NodeId::new());
+		let typesetting = TypesettingConfig {
+			max_width: Some(100.),
+			max_height: Some(50.),
+			..Default::default()
+		};
+		editor
+			.handle_message(GraphOperationMessage::NewTextLayer {
+				id: layer.to_node(),
+				text: "Text".into(),
+				font: Font::default(),
+				typesetting,
+				parent: LayerNodeIdentifier::ROOT_PARENT,
+				insert_index: 0,
+			})
+			.await;
+		editor
+			.handle_message(GraphOperationMessage::TransformSet {
+				layer,
+				transform: DAffine2::from_translation(DVec2::new(300., 300.)),
+				transform_in: TransformIn::Viewport,
+				skip_rerender: false,
+			})
+			.await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+
+		let text_node = graph_modification_utils::get_text_id(layer, &editor.active_document().network_interface).expect("the layer should have a Text node");
+		(layer, text_node)
+	}
+
+	/// Gives an input of a Text node an animation from one value at 0 seconds to another at 1 second.
+	async fn animate_text_input(editor: &mut EditorTestUtils, input_connector: InputConnector, start: TaggedValue, end: TaggedValue) {
+		let animation = animate(&start, 0.)
+			.and_then(|animation| keyframe_static_value(&animation, &end, 1.))
+			.expect("the input should be animatable");
+		let input = NodeInput::value(animation, false);
+		editor.handle_message(NodeGraphMessage::SetInput { input_connector, input }).await;
+	}
+
+	fn input_value(editor: &EditorTestUtils, input_connector: InputConnector) -> Option<TaggedValue> {
+		editor
+			.active_document()
+			.network_interface
+			.input_from_connector(&input_connector, &[])
+			.and_then(NodeInput::as_value)
+			.cloned()
+	}
+
+	#[tokio::test]
+	async fn escape_after_trying_to_edit_animated_text_leaves_its_layer() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let (layer, text_node) = new_text_box(&mut editor).await;
+		let text_connector = InputConnector::node(text_node, graphene_std::text::text::TextInput);
+		animate_text_input(&mut editor, text_connector, TaggedValue::String("Text".into()), TaggedValue::String("More text".into())).await;
+
+		// Animated text can't be edited in place, so Enter leaves the tool where it was and Escape has no empty text to delete
+		editor.select_tool(ToolType::Text).await;
+		editor.handle_message(TextToolMessage::EditSelected).await;
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+
+		assert!(editor.active_document().network_interface.document_network().nodes.contains_key(&layer.to_node()));
+	}
+
+	#[tokio::test]
+	async fn a_text_box_resized_by_its_right_edge_keyframes_its_animated_width_and_leaves_its_animated_height() {
+		use graphene_std::text::text;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let (_, text_node) = new_text_box(&mut editor).await;
+		let width_connector = InputConnector::node(text_node, text::MaxWidthInput);
+		let height_connector = InputConnector::node(text_node, text::MaxHeightInput);
+		animate_text_input(&mut editor, width_connector, TaggedValue::Number(100.), TaggedValue::Number(200.)).await;
+		animate_text_input(&mut editor, height_connector, TaggedValue::Number(50.), TaggedValue::Number(80.)).await;
+		let height = input_value(&editor, height_connector);
+
+		// With the playhead at 0 seconds, the right edge is dragged 50 further
+		editor.select_tool(ToolType::Text).await;
+		editor.handle_message(TextToolMessage::Overlays { context: OverlayContext::default() }).await;
+		let (edge, pointer) = (DVec2::new(400., 325.), DVec2::new(450., 325.));
+		editor.move_mouse(edge.x, edge.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(edge.x, edge.y, ModifierKeys::empty()).await;
+		editor.move_mouse(pointer.x, pointer.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(pointer.x, pointer.y, ModifierKeys::empty()).await;
+
+		let width_at = |time: f64| input_value(&editor, width_connector).map(|value| value_at_time(&value, time));
+		let is_width = |value: Option<TaggedValue>, expected: f64| matches!(value, Some(TaggedValue::Number(width)) if (width - expected).abs() < 1e-6);
+		assert!(is_width(width_at(0.), 150.), "the width at 0 seconds is {:?}", width_at(0.));
+		assert!(is_width(width_at(1.), 200.), "the width at 1 second is {:?}", width_at(1.));
+		assert_eq!(input_value(&editor, height_connector), height);
 	}
 }

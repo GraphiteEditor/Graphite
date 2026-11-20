@@ -804,6 +804,19 @@ impl NodeNetworkInterface {
 			.is_some_and(|field| field.internal)
 	}
 
+	/// Whether the input of its proto node must be fed by a value known when the graph compiles, which rules out animating it.
+	pub fn is_constant_input(&self, node_id: &NodeId, index: usize, network_path: &[NodeId]) -> bool {
+		let Some(DocumentNodeImplementation::ProtoNode(proto_node_identifier)) = self.implementation(node_id, network_path) else {
+			return false;
+		};
+		let Ok(node_metadata) = graphene_std::registry::NODE_METADATA.lock() else { return false };
+
+		node_metadata
+			.get(proto_node_identifier)
+			.and_then(|metadata| metadata.fields.get(index))
+			.is_some_and(|field| field.constant)
+	}
+
 	/// The description stored for a node's output, or else for a proto node, the doc comment on its field in the struct a multi-output node returns.
 	pub fn output_description(&self, node_id: &NodeId, output_index: usize, network_path: &[NodeId]) -> String {
 		let stored_description = self

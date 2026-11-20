@@ -6,7 +6,6 @@ use graphene_hash::CacheHash;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::Duration;
 use vector_types::vector::style::RenderMode;
 
 pub use graphene_resource as resource;
@@ -49,7 +48,8 @@ pub enum ExportFormat {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TimingInformation {
 	pub time: f64,
-	pub animation_time: Duration,
+	/// The time in seconds the animation is evaluated at, which may be negative.
+	pub animation_time: f64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, DynAny, CacheHash)]

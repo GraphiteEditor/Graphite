@@ -29,6 +29,11 @@ impl NodeNetworkInterface {
 		self.document_metadata.document_to_viewport = transform;
 	}
 
+	pub fn set_animation_state(&mut self, animation_time: f64, autokey: bool) {
+		self.document_metadata.animation_time = animation_time;
+		self.document_metadata.autokey = autokey;
+	}
+
 	pub fn is_eligible_to_be_layer(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
 		self.query(network_path, "is_eligible_to_be_layer", |view| view.is_eligible_to_be_layer(node_id)).unwrap_or_default()
 	}

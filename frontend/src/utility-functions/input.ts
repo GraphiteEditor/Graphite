@@ -474,3 +474,8 @@ export function onFloatingMenuOpenChange(menuId: string, open: boolean, editor: 
 
 	updateDirectInput(editor);
 }
+
+// Whether a dialog, menu, or popover is open, not counting tooltips
+export function floatingMenuOpen(): boolean {
+	return openFloatingMenus.size > 0;
+}

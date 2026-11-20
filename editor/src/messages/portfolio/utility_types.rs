@@ -14,6 +14,7 @@ pub enum PanelType {
 	Data,
 	Collaboration,
 	History,
+	Timeline,
 }
 
 impl From<String> for PanelType {
@@ -26,6 +27,7 @@ impl From<String> for PanelType {
 			"Data" => PanelType::Data,
 			"Collaboration" => PanelType::Collaboration,
 			"History" => PanelType::History,
+			"Timeline" => PanelType::Timeline,
 			_ => panic!("Unknown panel type: {value}"),
 		}
 	}
@@ -33,7 +35,23 @@ impl From<String> for PanelType {
 
 impl PanelType {
 	pub fn non_document_panels() -> &'static [PanelType] {
-		&[PanelType::Layers, PanelType::Inspector, PanelType::Data, PanelType::Collaboration, PanelType::History]
+		&[
+			PanelType::Layers,
+			PanelType::Inspector,
+			PanelType::Data,
+			PanelType::Collaboration,
+			PanelType::History,
+			PanelType::Timeline,
+		]
+	}
+
+	/// The panel that shares a panel group with this one by default, as the Timeline and Data panels do.
+	fn default_group_partner(self) -> Option<PanelType> {
+		match self {
+			PanelType::Timeline => Some(PanelType::Data),
+			PanelType::Data => Some(PanelType::Timeline),
+			_ => None,
+		}
 	}
 }
 
@@ -114,6 +132,9 @@ struct SavedPanelPosition {
 	/// When the panel was the sole tab (so the group will be pruned), a neighboring group and
 	/// whether to insert before it (`true`) or after it (`false`) to recreate the original position.
 	sibling_fallback: Option<(PanelGroupId, bool)>,
+	/// Whether the group also held the panel it shares a group with by default, which it then rejoins wherever that is.
+	#[serde(default)]
+	grouped_with_partner: bool,
 }
 
 /// The complete workspace panel layout as a tree of nested rows and columns.
@@ -246,6 +267,12 @@ impl WorkspacePanelLayout {
 		let sibling_fallback = if is_sole_tab { self.root.find_sibling_group(group_id) } else { None };
 		let slot_size = if is_sole_tab { self.root.find_slot_size_by_group_id(group_id) } else { None };
 
+		// Whether its default partner is in the group too, or was when it was closed
+		let grouped_with_partner = panel_type.default_group_partner().is_some_and(|partner| match self.find_panel(partner) {
+			Some(partner_group_id) => partner_group_id == group_id,
+			None => self.saved_positions.iter().any(|saved| saved.panel_type == partner && saved.group_id == group_id),
+		});
+
 		self.saved_positions.retain(|s| s.panel_type != panel_type);
 		self.saved_positions.push(SavedPanelPosition {
 			panel_type,
@@ -253,6 +280,7 @@ impl WorkspacePanelLayout {
 			tab_index,
 			slot_size,
 			sibling_fallback,
+			grouped_with_partner,
 		});
 	}
 
@@ -271,6 +299,11 @@ impl WorkspacePanelLayout {
 			let insert_index = saved.tab_index.min(group.tabs.len());
 			group.tabs.insert(insert_index, panel_type);
 			group.active_tab_index = insert_index;
+			return;
+		}
+
+		// Secondary: rejoin the panel it shares a group with by default, if they were grouped and that's open
+		if saved.grouped_with_partner && self.join_shared_panel_group(panel_type) {
 			return;
 		}
 
@@ -301,12 +334,31 @@ impl WorkspacePanelLayout {
 		self.restore_panel_to_default_position(panel_type);
 	}
 
+	/// Adds the Timeline or Data panel as the active tab of the panel group holding the other, wherever that is, since the two share one by default with the Timeline's tab first.
+	/// Returns whether the other was open to join.
+	fn join_shared_panel_group(&mut self, panel_type: PanelType) -> bool {
+		let Some(partner) = panel_type.default_group_partner() else { return false };
+		let Some(group) = self.find_panel(partner).and_then(|group_id| self.panel_group_mut(group_id)) else {
+			return false;
+		};
+		let Some(partner_index) = group.tabs.iter().position(|&tab| tab == partner) else { return false };
+
+		let insert_index = if panel_type == PanelType::Timeline { partner_index } else { partner_index + 1 };
+		group.tabs.insert(insert_index, panel_type);
+		group.active_tab_index = insert_index;
+		true
+	}
+
 	/// Place a panel at its default structural position in the layout tree.
-	/// - Data: below the document in the left column (root child 0)
+	/// - Timeline and Data: below the document in the left column (root child 0), sharing one panel group
 	/// - Inspector: top of the right column (root child 1)
 	/// - Layers: bottom of the right column (root child 1)
 	/// - Collaboration, History: a tab beside the Inspector or Layers, otherwise placed like that panel
 	fn restore_panel_to_default_position(&mut self, panel_type: PanelType) {
+		if self.join_shared_panel_group(panel_type) {
+			return;
+		}
+
 		let beside = match panel_type {
 			PanelType::Collaboration => Some(PanelType::Inspector),
 			PanelType::History => Some(PanelType::Layers),
@@ -320,6 +372,7 @@ impl WorkspacePanelLayout {
 			group.active_tab_index = group.tabs.len() - 1;
 			return;
 		}
+
 		let new_id = self.next_id();
 		let new_group = SplitChild {
 			subdivision: PanelLayoutSubdivision::PanelGroup {
@@ -334,7 +387,7 @@ impl WorkspacePanelLayout {
 
 		// Determine which root child column to insert into and at which position
 		let (root_child_index, insert_at_end) = match panel_type {
-			PanelType::Data => (0, true),                                  // Left column, after document
+			PanelType::Data | PanelType::Timeline => (0, true),            // Left column, after document
 			PanelType::Inspector | PanelType::Collaboration => (1, false), // Right column, at top
 			PanelType::Layers | PanelType::History => (1, true),           // Right column, at bottom
 			_ => (1, true),

@@ -17,10 +17,14 @@ kurbo = { workspace = true }
 glam = { workspace = true }
 dyn-any = { workspace = true }
 graphene-hash = { workspace = true, features = ["derive"] }
+log = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [features]
 default = ["serde"]
-serde = ["dep:serde"]
+serde = ["dep:serde", "glam/serde"]
 
 [lints]
 workspace = true
