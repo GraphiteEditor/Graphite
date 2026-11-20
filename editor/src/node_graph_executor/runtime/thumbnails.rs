@@ -1,9 +1,10 @@
 use super::evaluated_output;
 use crate::messages::frontend::FrontendMessage;
+use crate::messages::portfolio::history::utility_types::{DocumentCapture, Pixels};
 use atlas::ThumbnailAtlasLayout;
 use glam::{DAffine2, DVec2, UVec2};
 use graph_craft::application_io::PlatformEditorApi;
-use graph_craft::document::NodeId;
+use graph_craft::document::{NodeId, NodeNetwork};
 use graphene_std::application_io::{ApplicationIo, Texture};
 use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::gradient::Gradient;
@@ -24,6 +25,14 @@ mod atlas;
 
 /// The time thumbnails are evaluated at, so they don't depend on the playhead.
 const THUMBNAIL_TIME: f64 = 0.;
+
+/// Finds the proto node compiled from the document node at a path.
+pub type SourceLookup<'a> = &'a dyn Fn(&[NodeId]) -> Option<NodeId>;
+
+/// Looks paths up in what `executor` last compiled.
+pub fn compiled_sources(executor: &DynamicExecutor) -> impl Fn(&[NodeId]) -> Option<NodeId> + '_ {
+	|path| executor.tree().source_map().get(path).map(|(id, _)| *id)
+}
 
 /// The size in pixels of a thumbnail rendered at this device pixel ratio.
 fn cell_size(scale: f64) -> UVec2 {
@@ -83,9 +92,8 @@ impl Thumbnails {
 	}
 
 	/// Finds the proto node giving each layer's content in the newly compiled graph, marking the layers whose proto node changed as stale.
-	pub fn update_sources(&mut self, layers: &[(NodeId, Vec<NodeId>)], executor: &DynamicExecutor) {
-		let source_map = executor.tree().source_map();
-		let sources: HashMap<NodeId, NodeId> = layers.iter().filter_map(|(layer, source)| Some((*layer, source_map.get(source.as_slice())?.0))).collect();
+	pub fn update_sources(&mut self, layers: &[(NodeId, Vec<NodeId>)], source_of: SourceLookup) {
+		let sources: HashMap<NodeId, NodeId> = layers.iter().filter_map(|(layer, source)| Some((*layer, source_of(source.as_slice())?))).collect();
 
 		// A proto node's ID hashes everything upstream of it, so a layer whose source kept its ID shows the same content
 		let changed = sources.iter().filter(|(layer, source)| self.sources.get(layer) != Some(source));
@@ -175,6 +183,64 @@ impl Thumbnails {
 				self.show_atlas(&layout, &shown, texture, executor, responses).await;
 			}
 		}
+	}
+
+	/// Renders the whole document, and optionally a close-up, the way layer thumbnails are rendered. None without the GPU.
+	pub async fn capture_document(
+		&self,
+		network: &NodeNetwork,
+		executor: &DynamicExecutor,
+		source_of: SourceLookup<'_>,
+		editor_api: &PlatformEditorApi,
+		close_up_frame: Option<[DVec2; 2]>,
+	) -> Option<DocumentCapture> {
+		let content = match network.exports.first().and_then(|export| network.input_source(&[], export)) {
+			Some(source) => ThumbnailContent::evaluate(executor, source_of(source.as_slice())?)?,
+			None => ThumbnailContent::Graphics(List::default()),
+		};
+
+		let frame = content.bounds();
+		let frames: Vec<[DVec2; 2]> = std::iter::once(frame).chain(close_up_frame).collect();
+		let mut images = self.render_frames_with_vello(&content, &frames, editor_api).await?;
+		let close_up = (images.len() > 1).then(|| images.pop()).flatten();
+
+		Some(DocumentCapture {
+			whole_image: images.pop()?,
+			frame,
+			close_up: close_up_frame.zip(close_up),
+			layer_content_nodes: self.sources.clone(),
+			layer_bounds: self.layer_bounds(executor),
+		})
+	}
+
+	pub fn scale(&self) -> f64 {
+		self.scale
+	}
+
+	fn layer_bounds(&self, executor: &DynamicExecutor) -> HashMap<NodeId, [DVec2; 2]> {
+		let bounds = |source: NodeId| match ThumbnailContent::evaluate(executor, source)?.content_bounds() {
+			RenderBoundingBox::Rectangle(bounds) if (bounds[1] - bounds[0]) != DVec2::ZERO => Some(bounds),
+			_ => None,
+		};
+		self.sources.iter().filter_map(|(&layer, &source)| Some((layer, bounds(source)?))).collect()
+	}
+
+	/// Renders each frame of the content into a cell the size of a layer thumbnail. None without the GPU.
+	async fn render_frames_with_vello(&self, content: &ThumbnailContent, frames: &[[DVec2; 2]], editor_api: &PlatformEditorApi) -> Option<Vec<Pixels>> {
+		let executor = editor_api.application_io.as_ref()?.gpu_executor()?;
+		let cell_size = cell_size(self.scale);
+		let size = UVec2::new(cell_size.x * frames.len() as u32, cell_size.y);
+
+		let texture = executor.render_vello(size, DAffine2::IDENTITY, &mut |scene| atlas::draw_frames(scene, cell_size, content, frames));
+		let texture = texture.inspect_err(|error| log::error!("Failed to render the document capture: {error}")).ok()?;
+		let raster = Raster::new_gpu(texture).convert(Footprint::BOUNDLESS, executor.clone()).await;
+		let (pixels, _, _) = raster.to_flat_u8();
+
+		let cell = |index: usize| Pixels {
+			size: cell_size,
+			rgba: atlas::cell_pixels(&pixels, size.x, cell_size, UVec2::new(index as u32 * cell_size.x, 0)),
+		};
+		Some((0..frames.len()).map(cell).collect())
 	}
 
 	/// Copies each layer's cell out of the atlas into a texture of its own for the node graph.
@@ -390,6 +456,26 @@ mod tests {
 
 	fn compiled_id(editor: &EditorTestUtils, path: &[NodeId]) -> Option<NodeId> {
 		editor.runtime.executor.tree().source_map().get(path).map(|(id, _)| *id)
+	}
+
+	#[tokio::test]
+	async fn a_document_capture_shows_the_document_and_what_each_layer_shows() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 10., 10.).await;
+		let layer = editor.get_selected_layer().await.expect("The drawn rectangle should be selected").to_node();
+
+		compile_and_run(&mut editor).await;
+		let runtime = &editor.runtime;
+		let network = runtime.old_graph.as_ref().expect("The document should have compiled");
+		let source_of = super::compiled_sources(&runtime.executor);
+		let capture = runtime.thumbnails.capture_document(network, &runtime.executor, &source_of, &runtime.editor_api, None).await;
+		let capture = capture.expect("The document should render");
+
+		assert!(capture.whole_image.rgba.chunks(4).any(|pixel| pixel[3] > 0), "The rectangle should be drawn");
+		assert!(capture.layer_content_nodes.contains_key(&layer), "The rectangle's layer should have its content");
+		let [min, max] = capture.frame;
+		assert!(min.cmple(DVec2::ZERO).all() && max.cmpge(DVec2::splat(10.)).all(), "The frame {min} to {max} should hold the rectangle");
 	}
 
 	#[tokio::test]

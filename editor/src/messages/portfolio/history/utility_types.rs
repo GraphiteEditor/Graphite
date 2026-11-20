@@ -1,5 +1,29 @@
 //! What the History panel shows, as the frontend receives it, and the changes it asks of the head's line.
 
+use glam::DVec2;
+use graph_craft::document::NodeId;
+use std::collections::HashMap;
+
+/// The document as rendered once a step is done, for the History panel to show and compare.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DocumentCapture {
+	/// Rendered like the layer thumbnails.
+	pub whole_image: Pixels,
+	/// The document area `whole_image` shows.
+	pub frame: [DVec2; 2],
+	pub close_up: Option<([DVec2; 2], Pixels)>,
+	/// Content-hashed, so a layer's node changes exactly when its content does.
+	pub layer_content_nodes: HashMap<NodeId, NodeId>,
+	/// Measured by the runtime alike for current and past states, since the editor has no layer metadata for past ones.
+	pub layer_bounds: HashMap<NodeId, [DVec2; 2]>,
+}
+/// Straight RGBA pixels, row by row.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pixels {
+	pub size: glam::UVec2,
+	pub rgba: Vec<u8>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LineChange {
 	/// Moves the shared head to an earlier interaction and keeps the later steps as a branch.
@@ -50,6 +74,18 @@ pub struct HistoryRow {
 	pub head: bool,
 	pub expanded: bool,
 	pub details: Vec<HistoryDeltaRow>,
+	/// How the document looked once this step was done, if the panel was open to capture it.
+	pub thumbnail: Option<HistoryThumbnail>,
+}
+
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HistoryThumbnail {
+	#[serde(rename = "wholeImageId")]
+	pub whole_image_id: String,
+	/// Present once the step before was captured too, to compare with.
+	#[serde(rename = "closeUpImageId")]
+	pub close_up_image_id: Option<String>,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -81,4 +117,5 @@ pub struct HistoryProgressRow {
 	pub ops: u32,
 	/// Still being made, not closed and waiting.
 	pub open: bool,
+	pub thumbnail: Option<HistoryThumbnail>,
 }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
+use crate::messages::portfolio::history::utility_types::DocumentCapture;
 use crate::task::{Spawn, Spawner, Task};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
@@ -55,6 +56,10 @@ pub struct NodeRuntime {
 	pending: Option<ExecutionRequest>,
 	pending_eyedropper: Option<ExecutionRequest>,
 	pending_thumbnails: Option<DocumentId>,
+	/// Captured once what is pending has run, so the document shows the step.
+	pending_capture: Option<(DocumentId, document_graph_storage::TimeStamp, Option<[DVec2; 2]>)>,
+	/// Captured once the viewport is idle.
+	pending_past: Option<PastCapture>,
 
 	viewport_artwork: Option<ViewportArtwork>,
 
@@ -129,6 +134,12 @@ pub enum GraphRuntimeRequest {
 		observation: Option<Observation>,
 	},
 	GraphUi(GraphUiSceneDelta),
+	CaptureDocument {
+		document_id: DocumentId,
+		step: document_graph_storage::TimeStamp,
+		close_up_frame: Option<[DVec2; 2]>,
+	},
+	CapturePast(PastCapture),
 }
 
 #[derive(Debug)]
@@ -138,6 +149,16 @@ pub struct GraphUpdate {
 	pub(super) thumbnails: Vec<(NodeId, Vec<NodeId>)>,
 	/// The connectors whose values are sent back after each evaluation, replacing those observed before.
 	pub(super) observations: HashMap<ObservationKey, Observation>,
+}
+
+/// A past state of a document to render like [`GraphRuntimeRequest::CaptureDocument`] renders the current one.
+#[derive(Debug)]
+pub struct PastCapture {
+	pub(super) document_id: DocumentId,
+	pub(super) step: document_graph_storage::TimeStamp,
+	pub(super) network: NodeNetwork,
+	pub(super) layer_content_paths: Vec<(NodeId, Vec<NodeId>)>,
+	pub(super) close_up_frame: Option<[DVec2; 2]>,
 }
 
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -167,6 +188,8 @@ impl NodeRuntime {
 			pending: None,
 			pending_eyedropper: None,
 			pending_thumbnails: None,
+			pending_capture: None,
+			pending_past: None,
 
 			viewport_artwork: None,
 
@@ -225,6 +248,13 @@ impl NodeRuntime {
 					if let Some(update) = &mut graph_update {
 						self.observer.replace_all(std::mem::take(&mut update.observations));
 					}
+
+					// The graph may be another document's, or show a later step than the one asked for
+					if let Some((document_id, step, _)) = self.pending_capture.take() {
+						self.sender
+							.send(NodeGraphUpdate::DocumentCapture { document_id, step, capture: None })
+							.expect("Failed to send response");
+					}
 				}
 				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_eyedropper => self.pending_eyedropper = Some(request),
 				GraphRuntimeRequest::ExecutionRequest(request) => {
@@ -263,6 +293,8 @@ impl NodeRuntime {
 					self.overlays_stale = true;
 				}
 				GraphRuntimeRequest::GraphUi(delta) => self.graph_ui_scene.apply(delta),
+				GraphRuntimeRequest::CaptureDocument { document_id, step, close_up_frame } => self.pending_capture = Some((document_id, step, close_up_frame)),
+				GraphRuntimeRequest::CapturePast(past) => self.pending_past = Some(past),
 			}
 		}
 
@@ -276,7 +308,7 @@ impl NodeRuntime {
 		self.node_graph_warnings.clear();
 		let result = self.update_network(network.clone());
 		if result.is_ok() {
-			self.thumbnails.update_sources(&thumbnails, &self.executor);
+			self.thumbnails.update_sources(&thumbnails, &thumbnails::compiled_sources(&self.executor));
 			self.old_graph = Some(network);
 		}
 
@@ -326,8 +358,27 @@ impl NodeRuntime {
 			self.run_eyedropper(eyedropper).await;
 		}
 
+		let viewport_rendered = viewport.is_some();
 		if let Some(viewport) = viewport {
 			self.run_viewport(viewport).await;
+		}
+
+		if let Some((document_id, step, close_up_frame)) = self.pending_capture.take() {
+			let capture = match &self.old_graph {
+				Some(network) => {
+					let source_of = thumbnails::compiled_sources(&self.executor);
+					self.thumbnails.capture_document(network, &self.executor, &source_of, &self.editor_api, close_up_frame).await
+				}
+				None => None,
+			};
+			let capture = capture.map(Box::new);
+			self.sender.send(NodeGraphUpdate::DocumentCapture { document_id, step, capture }).expect("Failed to send response");
+		}
+
+		if !viewport_rendered && let Some(past) = self.pending_past.take() {
+			let capture = self.capture_past(&past).await.map(Box::new);
+			let (document_id, step) = (past.document_id, past.step);
+			self.sender.send(NodeGraphUpdate::DocumentCapture { document_id, step, capture }).expect("Failed to send response");
 		}
 
 		if let Some(request) = self.pending.clone() {
@@ -657,6 +708,40 @@ impl NodeRuntime {
 		result
 	}
 
+	/// Renders a past state as an output of its own, sharing the current graph's nodes and caches wherever the two agree.
+	async fn capture_past(&mut self, past: &PastCapture) -> Option<DocumentCapture> {
+		let mut scoped_network = wrap_network_with_render_node_in_scope(past.network.clone(), self.editor_api.clone(), self.async_runtime().handle());
+		if let Err(error) = self.preprocessor.preprocess(&mut scoped_network, &|resource_id| self.resources.hash(&resource_id)) {
+			log::warn!("The History panel's past state didn't preprocess: {error}");
+			return None;
+		}
+		let compiled = Compiler {}
+			.compile_single(scoped_network)
+			.inspect_err(|error| log::warn!("The History panel's past state didn't compile: {error:?}"))
+			.ok()?
+			.network;
+
+		let past_sources: HashMap<Vec<NodeId>, NodeId> = compiled.nodes.iter().filter_map(|(id, node)| Some((node.original_location.path.clone()?, *id))).collect();
+		let output = self
+			.executor
+			.insert_unnamed(compiled)
+			.inspect_err(|error| log::warn!("The History panel's past state didn't compile alongside the document: {error:?}"))
+			.ok()?;
+		self.async_runtime().update_sources(self.executor.sources());
+
+		// Thumbnail content evaluates from the context it last ran in, so the past state runs once as the viewport does
+		let render_config = self.pending.as_ref()?.render_config;
+		if matches!(self.execute(&output, render_config), ExecutionResult::Error(_) | ExecutionResult::Panic(_)) {
+			return None;
+		}
+
+		let source_of = |path: &[NodeId]| past_sources.get(path).copied();
+		let mut thumbnails = Thumbnails::new();
+		thumbnails.set_scale(self.thumbnails.scale());
+		thumbnails.update_sources(&past.layer_content_paths, &source_of);
+		thumbnails.capture_document(&past.network, &self.executor, &source_of, &self.editor_api, past.close_up_frame).await
+	}
+
 	fn resolve_errors(&self, output: &OutputHandle, error: &NodeError) -> EvaluationErrors {
 		let source_map = self.executor.tree().source_map();
 		let paths = |node: NodeId| -> NodePaths {
@@ -691,6 +776,12 @@ impl NodeRuntime {
 		let mut observer = Observer::default();
 		observer.set((), Some(observation));
 		observer.evaluate(&self.executor, self.old_graph.as_ref()).remove(&())?.data
+	}
+
+	/// The proto node the executor names for each document path.
+	#[cfg(test)]
+	pub(crate) fn source_map_snapshot(&self) -> HashMap<Vec<NodeId>, NodeId> {
+		self.executor.tree().source_map().iter().map(|(path, (id, _))| (path.to_vec(), *id)).collect()
 	}
 }
 
