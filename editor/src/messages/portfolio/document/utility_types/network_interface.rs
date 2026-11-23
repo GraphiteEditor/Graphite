@@ -22,6 +22,7 @@ mod layout;
 mod layout_pass;
 mod memo_network;
 mod mutations;
+mod node_parts;
 mod queries;
 mod reconcile;
 mod resolved_types;
