@@ -1338,3 +1338,24 @@ fn images_reveal_the_colors_of_transparent_pixels_when_adjusted() {
 		}
 	}
 }
+
+#[test]
+fn outlines_place_antialiased_edges_by_their_coverage() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::EffectOperation;
+	use graphic_types::vector_types::vector::style::StrokeAlign;
+
+	// The square's left edge runs through the middle of a column of pixels, so an outline 5 pixels wide outside it ends through the middle of another
+	let size = UVec2::new(128, 128);
+	let outline = EffectOperation::Outline {
+		color: GraphicColor::BLACK,
+		weight: 5.,
+		align: StrokeAlign::Outside,
+	};
+	let Some(pixels) = render_square_with_effects(vec![outline], 1., 30.5, 80.5, size) else { return };
+
+	let alpha = |x| pixel(&pixels, size, x, 55)[3] as i32;
+	assert_eq!(alpha(26), 255, "within the outline");
+	assert!((alpha(25) - 128).abs() <= 8, "the outline's edge halves the pixel it runs through, not {}/255", alpha(25));
+	assert_eq!(alpha(24), 0, "past the outline");
+}

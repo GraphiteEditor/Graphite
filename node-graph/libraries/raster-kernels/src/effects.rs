@@ -154,7 +154,7 @@ impl RasterKernel for SatinShading {
 }
 
 gpu_params! {
-	/// Starts a jump flood from the texels inside the content's silhouette, or outside it if `inward`.
+	/// Starts a jump flood from the texels the content's silhouette covers at all, or leaves uncovered at all if `inward`, each placing the edge within it by its coverage.
 	#[derive(Clone)]
 	pub struct JumpFloodSeed {
 		pub inward: bool,
