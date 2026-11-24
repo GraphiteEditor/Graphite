@@ -107,10 +107,10 @@ impl<'a, T> ItemRef<'a, T> {
 			self.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32
 		};
 
-		// Outline mode shows only geometry
+		// Outline mode shows only geometry, and effects that change nothing draw the content as though it had none
 		let effects = self
 			.attribute::<Effects>(ATTR_EFFECTS)
-			.filter(|effects| !effects.is_empty() && render_params.render_mode != RenderMode::Outline);
+			.filter(|effects| !effects.changes_nothing() && render_params.render_mode != RenderMode::Outline);
 
 		let pixel_scale = render_params.viewport_zoom.unwrap_or(1.) * render_params.scale;
 		let pixel_scale = if pixel_scale.is_normal() && pixel_scale > 0. { pixel_scale } else { 1. };

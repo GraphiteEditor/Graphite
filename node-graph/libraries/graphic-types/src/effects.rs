@@ -246,7 +246,12 @@ impl Effects {
 
 	/// How far past the content the effects together can paint, in document pixels.
 	pub fn reach(&self) -> f64 {
-		self.operations().map(|operation| operation.reach()).sum()
+		self.operations().filter(|operation| !operation.changes_nothing()).map(|operation| operation.reach()).sum()
+	}
+
+	/// Whether every effect leaves the content as it is, so it draws as though it had none.
+	pub fn changes_nothing(&self) -> bool {
+		self.operations().all(|operation| operation.changes_nothing())
 	}
 
 	pub fn len(&self) -> usize {
@@ -364,6 +369,20 @@ impl EffectOperation {
 			Self::BevelAndEmboss { .. } => EffectKind::BevelAndEmboss,
 			Self::PaintOverlay { .. } => EffectKind::PaintOverlay,
 			Self::Adjustment(adjustment) => adjustment.kind(),
+		}
+	}
+
+	/// Whether this operation leaves the content as it is, like a blur of no radius or a shadow of no opacity.
+	pub fn changes_nothing(&self) -> bool {
+		match self {
+			Self::Blur { radius, .. } => *radius <= 0.,
+			Self::DropShadow { color, .. } | Self::InnerShadow { color, .. } | Self::OuterGlow { color, .. } | Self::InnerGlow { color, .. } | Self::Satin { color, .. } => color.a() <= 0.,
+			Self::Outline { color, weight, .. } => color.a() <= 0. || *weight <= 0.,
+			Self::BevelAndEmboss {
+				size, highlight_color, shadow_color, ..
+			} => *size <= 0. || (highlight_color.a() <= 0. && shadow_color.a() <= 0.),
+			Self::PaintOverlay { opacity, .. } => *opacity <= 0.,
+			Self::Adjustment(_) => false,
 		}
 	}
 
@@ -708,5 +727,28 @@ mod tests {
 		let row = Effect::new(&levels);
 		assert_eq!(row.0.attribute::<f64>("blue_midtones"), Some(&1.5));
 		assert_eq!(row.operation(), levels);
+	}
+
+	#[test]
+	fn effects_that_change_nothing_reach_nowhere() {
+		let shadow = EffectOperation::DropShadow {
+			color: Color::TRANSPARENT,
+			offset: DVec2::new(10., 0.),
+			blur: 5.,
+			spread: 2.,
+		};
+		let blur = EffectOperation::Blur {
+			radius: 4.,
+			box_blur: false,
+			gamma: false,
+		};
+
+		let invisible = Effects::from_operations([shadow.clone()]);
+		assert!(invisible.changes_nothing());
+		assert_eq!(invisible.reach(), 0., "an invisible shadow shouldn't grow the area its content renders across");
+
+		let blurred = Effects::from_operations([shadow, blur]);
+		assert!(!blurred.changes_nothing());
+		assert_eq!(blurred.reach(), 12., "only the blur reaches past the content");
 	}
 }
