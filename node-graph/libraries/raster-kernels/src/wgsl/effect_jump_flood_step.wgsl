@@ -1,4 +1,4 @@
-// Takes the nearest of the seeds that the texel and its eight neighbors `step` texels away have found so far
+// Takes the nearest of the seeds that the texel and its eight neighbors `step` texels away have found so far, by the distance to each seed's edge
 fn kernel(coord: vec2<i32>) -> vec4<f32> {
 	let step = params().step;
 
@@ -15,9 +15,9 @@ fn kernel(coord: vec2<i32>) -> vec4<f32> {
 				continue;
 			}
 
-			let candidate = found.xy + vec2<f32>(direction * step);
-			if best.z < 0.5 || dot(candidate, candidate) < dot(best.xy, best.xy) {
-				best = vec4<f32>(candidate, 1., 0.);
+			let candidate = vec4<f32>(found.xy + vec2<f32>(direction * step), 1., found.w);
+			if best.z < 0.5 || seed_edge_distance(candidate) < seed_edge_distance(best) {
+				best = candidate;
 			}
 		}
 	}

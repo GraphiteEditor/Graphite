@@ -84,3 +84,8 @@ fn set_saturation(channels: vec3<f32>, saturation: f32) -> vec3<f32> {
 	let scale = saturation / range;
 	return (channels - low) * scale;
 }
+
+// How far a texel lies from the edge of the seed a jump flood found nearest to it, which is its seed's coverage short of the seed texel's far side
+fn seed_edge_distance(nearest: vec4<f32>) -> f32 {
+	return length(nearest.xy) + nearest.w - 0.5;
+}
