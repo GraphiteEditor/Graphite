@@ -28,6 +28,7 @@ accelerated_paint = ["graphite-desktop-ui/accelerated_paint"]
 # Local dependencies
 graphite-desktop-wrapper = { path = "wrapper" }
 graphite-desktop-ui = { path = "ui" }
+graphite-wasm-wrapper = { path = "../frontend/wrapper", default-features = false, features = ["editor"] }
 
 wgpu = { workspace = true }
 winit = { workspace = true, features = [

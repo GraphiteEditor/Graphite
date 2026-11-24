@@ -17,7 +17,6 @@ workspace = true
 [dependencies]
 # Local dependencies
 graphite-editor = { workspace = true }
-graphite-wasm-wrapper = { path = "../../frontend/wrapper", default-features = false, features = ["editor"] }
 graph-craft = { workspace = true }
 wgpu-executor = { workspace = true }
 
