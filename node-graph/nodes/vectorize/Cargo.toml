@@ -20,6 +20,8 @@ core-types = { workspace = true }
 vector-types = { workspace = true }
 raster-types = { workspace = true }
 graphic-types = { workspace = true }
+raster-nodes = { workspace = true }
+wgpu-executor = { workspace = true }
 graphene-hash = { workspace = true }
 node-macro = { workspace = true }
 ollev = { workspace = true }
