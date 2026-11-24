@@ -1340,6 +1340,58 @@ fn images_reveal_the_colors_of_transparent_pixels_when_adjusted() {
 }
 
 #[test]
+fn effects_groups_hand_on_their_results_at_more_than_8_bits() {
+	use graphic_types::adjustment::{Adjustment, LevelsRecord, LevelsSettings};
+	use graphic_types::{EffectOperation, Effects};
+
+	// An inner group fades opaque white to 0.98% opacity, between the 8-bit levels 2/255 and 3/255, which an outer group's alpha then stretches fiftyfold
+	let size = UVec2::new(16, 16);
+	let levels = |alpha: LevelsRecord| {
+		let identity = LevelsRecord {
+			shadows: 0.,
+			midtones: 1.,
+			highlights: 100.,
+			output_minimums: 0.,
+			output_maximums: 100.,
+		};
+		let settings = LevelsSettings {
+			composite: identity,
+			red: identity,
+			green: identity,
+			blue: identity,
+			alpha,
+		};
+		Effects::from_operations([EffectOperation::Adjustment(Adjustment::Levels(Box::new(settings)))])
+	};
+	let fade = levels(LevelsRecord {
+		shadows: 0.,
+		midtones: 1.,
+		highlights: 100.,
+		output_minimums: 0.,
+		output_maximums: 0.98,
+	});
+	let stretch = levels(LevelsRecord {
+		shadows: 0.,
+		midtones: 1.,
+		highlights: 2.,
+		output_minimums: 0.,
+		output_maximums: 100.,
+	});
+	let bounds = Rect::new(0., 0., 16., 16.);
+	let draw = |scene: &mut VelloSceneBuilder| {
+		scene.draw_effects(&stretch, 1., Some(bounds), &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&fade, 1., Some(bounds), &mut |_, _| {}, &mut |scene| {
+				scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &bounds)
+			});
+		});
+	};
+
+	let Some(pixels) = render(size, draw) else { return };
+	let alpha = pixel(&pixels, size, 8, 8)[3] as i32;
+	assert!((alpha - 125).abs() <= 4, "0.98% opacity stretched fiftyfold should be 49% opaque, not {alpha}/255");
+}
+
+#[test]
 fn outlines_place_antialiased_edges_by_their_coverage() {
 	use core_types::Color as GraphicColor;
 	use graphic_types::EffectOperation;

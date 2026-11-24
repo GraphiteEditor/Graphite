@@ -37,7 +37,7 @@ pub trait EffectsRenderer: Send {
 	/// Whether the GPU can carry out effects, without which effects groups draw their content faded by their fill.
 	fn renders_effects(&self) -> bool;
 
-	/// Renders the content `draw` draws, and each paint overlay's paint `draw_paint` draws by index, placed by `view` in textures of `size`, returning a straight-alpha texture of the same size with `effects` carried out on it.
+	/// Renders the content `draw` draws, and each paint overlay's paint `draw_paint` draws by index, placed by `view` in textures of `size`, returning a texture of the same size with `effects` carried out on it, premultiplied and gamma-encoded for Vello GPU to sample as it is.
 	/// `lengths_to_pixels` maps the effects' lengths onto the texture's pixels, and `fill` fades the content but not the shadows and glows cast from it.
 	#[expect(clippy::too_many_arguments)]
 	fn render_effects(
@@ -104,6 +104,8 @@ pub enum SceneImage {
 	Raster(Raster<CPU>),
 	/// Straight-alpha pixels in a GPU texture, whose copy for sampling gets mipmaps if it's drawn `minified`.
 	Texture { texture: Texture, minified: bool },
+	/// Premultiplied gamma-encoded pixels in a GPU texture Vello GPU samples as it is, like an effects group's result.
+	Premultiplied(Texture),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -111,6 +113,7 @@ enum ImageKey {
 	Blob(u64),
 	Raster(u64),
 	Texture(Texture, bool),
+	Premultiplied(Texture),
 }
 
 #[derive(Debug)]
@@ -326,7 +329,7 @@ impl<'a> VelloSceneBuilder<'a> {
 		let result = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, draw_paint, draw);
 
 		// Draw the result where the content was
-		self.images.push(SceneImage::Texture { texture: result, minified: false });
+		self.images.push(SceneImage::Premultiplied(result));
 		let id = TextureId(self.images.len() as u64 - 1);
 		self.scene.set_transform(Affine::translate(origin) * Affine::scale(1. / resolution));
 		self.scene.set_paint(PaintType::Image(Image {
@@ -377,6 +380,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			SceneImage::Pixels(data) => (data.width, data.height),
 			SceneImage::Raster(raster) => (raster.width, raster.height),
 			SceneImage::Texture { texture, .. } => (texture.width(), texture.height()),
+			SceneImage::Premultiplied(texture) => (texture.width(), texture.height()),
 		};
 		if width == 0 || height == 0 {
 			return None;
@@ -386,6 +390,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster(raster) => ImageKey::Raster(raster.buffer_id()),
 			SceneImage::Texture { texture, minified } => ImageKey::Texture(texture.clone(), *minified),
+			SceneImage::Premultiplied(texture) => ImageKey::Premultiplied(texture.clone()),
 		};
 		let id = *self.image_ids.entry(key).or_insert_with(|| {
 			self.images.push(image);

@@ -27,6 +27,21 @@ impl RasterKernel for EffectEncode {
 }
 
 gpu_params! {
+	/// Content already in the channels the passes work with, as Vello GPU renders it, multiplied by `amount`.
+	#[derive(Clone)]
+	pub struct Fade {
+		pub amount: f32,
+	}
+}
+
+impl RasterKernel for Fade {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_fade.wgsl"))
+	}
+}
+
+gpu_params! {
 	/// The channels the passes work with, back into straight-alpha linear-light colors.
 	#[derive(Clone)]
 	pub struct EffectDecode {}
