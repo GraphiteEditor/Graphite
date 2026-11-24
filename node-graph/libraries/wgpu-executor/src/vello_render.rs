@@ -41,6 +41,8 @@ pub(crate) struct VelloRenderer {
 	/// Locked only while a scene is rendered and submitted, so one canvas drawing its scene on the CPU doesn't hold up another's render.
 	gpu: Mutex<(Renderer, Resources)>,
 	alpha_conversion: AlphaConversion,
+	/// The format effects groups render their content into and hand their results back in, premultiplied, so steep changes don't bring out 8-bit banding.
+	precise_format: wgpu::TextureFormat,
 }
 
 /// A stream of frames rendered through the shared Vello renderer, such as the document or the overlays, keeping what its frames reuse.
@@ -50,6 +52,15 @@ pub struct VelloCanvas {
 	spare_scenes: Vec<vello_gpu::Scene>,
 	images: ImageTextures,
 	adjusted_rasters: AdjustedRasters,
+}
+
+/// How a render's target holds what Vello GPU renders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetAlpha {
+	/// Converted to the straight alpha the rest of Graphite expects.
+	Straight,
+	/// Left premultiplied and gamma-encoded as Vello GPU renders it, for the effects kernels to work in, in a format it can render into.
+	Premultiplied,
 }
 
 /// A render in progress: the shared renderer and GPU, the canvas whose resources it draws with, and the raster kernels that carry out its effects groups' effects.
@@ -98,6 +109,7 @@ impl VelloRenderer {
 		Self {
 			gpu: Mutex::new(Renderer::new_with(device, &render_target_config, settings)),
 			alpha_conversion: AlphaConversion::new(device, raster_format),
+			precise_format,
 		}
 	}
 
@@ -125,7 +137,7 @@ impl VelloRenderer {
 			executor,
 			kernels,
 		};
-		context.render_area(draw, view, size, target);
+		context.render_area(draw, view, size, target, TargetAlpha::Straight);
 		canvas.images.free_unused();
 		canvas.adjusted_rasters.free_unused(canvas.images.render_count);
 
@@ -143,7 +155,7 @@ impl VelloRenderer {
 			executor,
 			kernels,
 		};
-		if let Err(error) = context.submit(scene.finish(), max_texture_size, target) {
+		if let Err(error) = context.submit(scene.finish(), max_texture_size, target, TargetAlpha::Straight) {
 			log::error!("Vello GPU failed to render: {error}");
 			clear(&executor.context().device, &executor.context().queue, target);
 		}
@@ -164,14 +176,16 @@ impl<'a> RenderContext<'a> {
 
 impl RenderContext<'_> {
 	/// Renders the scene `draw` draws into `target`, a texture of `size`, splitting its area into halves while it holds more content than one render can.
-	fn render_area(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture) {
-		if let Err(error) = self.render_once(draw, view, size, target) {
-			self.render_halves(draw, view, size, target, error, 1);
+	/// The target holds what Vello GPU renders with the `alpha` it asks for.
+	fn render_area(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, alpha: TargetAlpha) {
+		if let Err(error) = self.render_once(draw, view, size, target, alpha) {
+			self.render_halves(draw, view, size, target, alpha, error, 1);
 		}
 	}
 
 	/// Renders each half of the area of `target`, a texture of `size`, after rendering it whole failed with `error`, splitting again each half that still holds too much.
-	fn render_halves(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, error: RenderError, split_depth: u32) {
+	#[expect(clippy::too_many_arguments)]
+	fn render_halves(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, alpha: TargetAlpha, error: RenderError, split_depth: u32) {
 		let (device, queue) = (self.device(), self.queue());
 
 		// Each half covers less of the scene, so it has less content and smaller layers to hold
@@ -197,7 +211,7 @@ impl RenderContext<'_> {
 			// In the target's own format, so the half can be copied into it
 			let half_target = self.executor.request_texture_with_format(half_size, target.format());
 			let half_view = Affine::translate((-(offset.x as f64), -(offset.y as f64))) * view;
-			let rendered = self.render_once(draw, half_view, half_size, &half_target);
+			let rendered = self.render_once(draw, half_view, half_size, &half_target, alpha);
 			(offset, half_size, half_view, half_target, rendered)
 		});
 
@@ -221,7 +235,7 @@ impl RenderContext<'_> {
 
 		for (offset, half_size, half_view, half_target, rendered) in halves {
 			if let Err(half_error) = rendered {
-				self.render_halves(draw, half_view, half_size, &half_target, half_error, split_depth + 1);
+				self.render_halves(draw, half_view, half_size, &half_target, alpha, half_error, split_depth + 1);
 			}
 
 			let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("vello_gpu_split_copy") });
@@ -242,7 +256,7 @@ impl RenderContext<'_> {
 	}
 
 	/// Renders the scene `draw` draws into `target`, a texture of `size`, in a single Vello GPU render.
-	fn render_once(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture) -> Result<(), RenderError> {
+	fn render_once(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, alpha: TargetAlpha) -> Result<(), RenderError> {
 		let (width, height) = (size.x as u16, size.y as u16);
 		let max_texture_size = self.device().limits().max_texture_dimension_2d;
 
@@ -253,11 +267,11 @@ impl RenderContext<'_> {
 		draw(&mut builder);
 		let drawn = builder.finish();
 
-		self.submit(drawn, max_texture_size, target)
+		self.submit(drawn, max_texture_size, target, alpha)
 	}
 
 	/// Renders a drawn scene, with the images it draws, into `target`, a texture of the scene's size, in a single Vello GPU render.
-	fn submit(&mut self, (scene, images): (vello_gpu::Scene, Vec<SceneImage>), max_texture_size: u32, target: &wgpu::Texture) -> Result<(), RenderError> {
+	fn submit(&mut self, (scene, images): (vello_gpu::Scene, Vec<SceneImage>), max_texture_size: u32, target: &wgpu::Texture, alpha: TargetAlpha) -> Result<(), RenderError> {
 		let (device, executor) = (self.device(), self.executor);
 		let (width, height) = (scene.width(), scene.height());
 
@@ -306,9 +320,13 @@ impl RenderContext<'_> {
 			}
 		}
 
-		// Render premultiplied, then convert to the straight alpha the rest of Graphite expects
-		let premultiplied_target = executor.request_texture(UVec2::new(width as u32, height as u32));
-		let premultiplied_view = premultiplied_target.create_view(&wgpu::TextureViewDescriptor::default());
+		// Render premultiplied, then convert to the straight alpha the rest of Graphite expects unless the target wants it premultiplied
+		let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+		let premultiplied_target = (alpha == TargetAlpha::Straight).then(|| executor.request_texture(UVec2::new(width as u32, height as u32)));
+		let premultiplied_view = match &premultiplied_target {
+			Some(texture) => texture.create_view(&wgpu::TextureViewDescriptor::default()),
+			None => target_view.clone(),
+		};
 		let target_init = TargetInit::Clear(ClearSettings::Viewport { color: peniko::Color::TRANSPARENT });
 
 		// Vello GPU stages this render's uploads into resources every render shares, so another can't stage its own until this one is submitted
@@ -327,8 +345,7 @@ impl RenderContext<'_> {
 			target_init,
 		);
 
-		if rendered.is_ok() {
-			let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+		if rendered.is_ok() && alpha == TargetAlpha::Straight {
 			self.renderer.alpha_conversion.unpremultiply(device, &mut encoder, &premultiplied_view, &target_view, target.format());
 		}
 
@@ -358,21 +375,22 @@ impl EffectsRenderer for RenderContext<'_> {
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Texture {
-		// Rendered into a raster of the content, which the effects are carried out on with the same kernels as a raster's own effects
+		// Rendered premultiplied at more than 8 bits, the channels the same kernels as a raster's own effects carry them out in, and handed back that way for Vello GPU to sample
 		let kernels = self.kernels;
 		let executor = self.executor;
-		let content = executor.request_texture_with_format(size, executor.raster_format());
-		self.render_area(draw, view, size, &content);
+		let format = self.renderer.precise_format;
+		let content = executor.request_texture_with_format(size, format);
+		self.render_area(draw, view, size, &content, TargetAlpha::Premultiplied);
 		let content = Raster::<GPU>::new_gpu(content);
 
-		// The paint overlays' paints, each rendered over the same pixels as the content
+		// The paint overlays' paints, each rendered with straight alpha over the same pixels as the content
 		let mut render_paint = |index: usize, _: &Graphic| {
 			let paint = executor.request_texture_with_format(size, executor.raster_format());
-			self.render_area(&mut |scene| draw_paint(index, scene), view, size, &paint);
+			self.render_area(&mut |scene| draw_paint(index, scene), view, size, &paint, TargetAlpha::Straight);
 			Ok(Raster::<GPU>::new_gpu(paint))
 		};
 
-		match apply_effects(&content, effects.operations(), fill, lengths_to_pixels, &mut render_paint, kernels) {
+		match apply_effects(content.clone(), effects.operations(), fill, lengths_to_pixels, format, &mut render_paint, kernels) {
 			Ok(result) => result
 				.texture()
 				.cloned()
@@ -431,6 +449,8 @@ impl ImageTextures {
 		let key = match image {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster(raster) => ImageKey::Raster(raster.buffer_id()),
+			// Already premultiplied as Vello GPU samples it, so it needs no copy
+			SceneImage::Premultiplied(texture) => return Some(texture.create_view(&wgpu::TextureViewDescriptor::default())),
 			SceneImage::Texture { .. } => return None,
 		};
 
@@ -450,11 +470,11 @@ impl ImageTextures {
 						let (pixels, width, height) = raster.to_flat_u8();
 						upload_pixels(executor, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?
 					}
-					SceneImage::Texture { .. } => return None,
+					SceneImage::Texture { .. } | SceneImage::Premultiplied(_) => return None,
 				};
 				let raster = match image {
 					SceneImage::Raster(raster) => Some(raster.downgrade()),
-					SceneImage::Pixels(_) | SceneImage::Texture { .. } => None,
+					SceneImage::Pixels(_) | SceneImage::Texture { .. } | SceneImage::Premultiplied(_) => None,
 				};
 				self.textures.insert(
 					key.clone(),

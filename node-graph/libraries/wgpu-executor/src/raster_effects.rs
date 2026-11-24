@@ -2,7 +2,7 @@
 //! for the renderer drawing an effects group and for the nodes and the Eager node carrying out a raster's effects into its pixels.
 
 use crate::WgpuPipelineCache;
-use crate::raster_kernel::{MAX_FRAME_SIDE, adjust_raster, blur_raster, run_raster_kernel};
+use crate::raster_kernel::{MAX_FRAME_SIDE, adjust_raster, blur_raster, run_raster_kernel, run_raster_kernel_with_format};
 use crate::shader_runtime::raster_kernel_runtime::RasterKernelInput;
 use core_types::list::{ATTR_EFFECTS, Item};
 use core_types::math::quad::Quad;
@@ -29,7 +29,11 @@ const MAX_PIXELS_WITH_MARGIN: f64 = (1 << 24) as f64;
 /// The raster with its effects carried out into its pixels, its coverage grown to hold what they cast past its edges, and with the effects and the fill opacity they used removed.
 /// A raster without the effects attribute is returned as it is.
 pub fn evaluate_raster_effects(item: Item<Raster<GPU>>, pipeline: &WgpuPipelineCache) -> Result<Item<Raster<GPU>>, NodeError> {
-	let Some(operations) = item.attribute::<Effects>(ATTR_EFFECTS).map(|effects| effects.operations().collect::<Vec<_>>()) else {
+	// Effects that change nothing neither take a pass nor grow the raster
+	let Some(operations) = item
+		.attribute::<Effects>(ATTR_EFFECTS)
+		.map(|effects| effects.operations().filter(|operation| !operation.changes_nothing()).collect::<Vec<_>>())
+	else {
 		return Ok(item);
 	};
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -118,21 +122,23 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 	Ok(Some(result.with_coverage(grown_coverage)))
 }
 
-/// Carries out `operations` in order on `content`, a straight-alpha raster in the pixels `lengths_to_pixels` maps the effects' lengths onto, into a raster of its size.
+/// Carries out `operations` in order on `content`, premultiplied gamma-encoded as Vello GPU renders it, in the pixels `lengths_to_pixels` maps the effects' lengths onto,
+/// into a raster of its size and of `format` that is premultiplied and gamma-encoded too, for Vello GPU to sample as it is.
 /// `fill` fades the content but not the shadows and glows cast from it, and `render_paint` renders each paint overlay's paint, by its index among them, over the same pixels.
 pub fn apply_effects(
-	content: &Raster<GPU>,
+	content: Raster<GPU>,
 	operations: impl IntoIterator<Item = EffectOperation>,
 	fill: f32,
 	lengths_to_pixels: DMat2,
+	format: wgpu::TextureFormat,
 	render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>,
 	pipeline: &WgpuPipelineCache,
 ) -> Result<Raster<GPU>, NodeError> {
-	let mut pass = EffectsPass::new(content, content.size(), DAffine2::IDENTITY, fill, lengths_to_pixels, pipeline)?;
+	let mut pass = EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?;
 	for operation in operations {
 		pass.apply(&operation, render_paint)?;
 	}
-	Ok(pass.finish()?.with_coverage(content.coverage()))
+	pass.finish_premultiplied(format)
 }
 
 /// The images of an effects group, all of one size and in the premultiplied gamma-encoded channels the kernels work with, as its effects are carried out in turn.
@@ -146,6 +152,8 @@ pub struct EffectsPass<'a> {
 	filled: Option<Raster<GPU>>,
 	/// The shadows and glows stacked beneath the content.
 	beneath: Option<Raster<GPU>>,
+	/// The run of adjustments met since the last other effect, carried out together once that run ends.
+	adjustments: Vec<Adjustment>,
 	/// How many paint overlays have been carried out.
 	paint_overlays: usize,
 }
@@ -157,19 +165,52 @@ impl<'a> EffectsPass<'a> {
 		let full = encode(1.)?;
 		let filled = if fill < 1. { Some(encode(fill)?) } else { None };
 
-		Ok(Self {
+		Ok(Self::with_images(full, filled, size, lengths_to_pixels, pipeline))
+	}
+
+	/// Starts the effects of `content` already in the channels the kernels work with, as Vello GPU renders it, whose pixels `lengths_to_pixels` maps the effects' lengths onto.
+	pub fn from_premultiplied(content: Raster<GPU>, fill: f32, lengths_to_pixels: DMat2, pipeline: &'a WgpuPipelineCache) -> Result<Self, NodeError> {
+		let size = content.size();
+		let filled = match fill < 1. {
+			true => {
+				let input = RasterKernelInput {
+					raster: &content,
+					output_to_texel: DAffine2::IDENTITY,
+				};
+				Some(run_raster_kernel(&Fade { amount: fill }, vec![input], size, pipeline)?)
+			}
+			false => None,
+		};
+
+		Ok(Self::with_images(content, filled, size, lengths_to_pixels, pipeline))
+	}
+
+	fn with_images(full: Raster<GPU>, filled: Option<Raster<GPU>>, size: UVec2, lengths_to_pixels: DMat2, pipeline: &'a WgpuPipelineCache) -> Self {
+		Self {
 			pipeline,
 			lengths_to_pixels,
 			size,
 			full,
 			filled,
 			beneath: None,
+			adjustments: Vec::new(),
 			paint_overlays: 0,
-		})
+		}
 	}
 
 	/// Carries out the next effect, with `render_paint` rendering a paint overlay's paint, by its index among them, into a straight-alpha raster over the images' pixels.
 	pub fn apply(&mut self, operation: &EffectOperation, render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>) -> Result<(), NodeError> {
+		if operation.changes_nothing() {
+			return Ok(());
+		}
+
+		// A run of adjustments is carried out at once, decoding the images from the channels the other effects work with only at its start and encoding them at its end
+		if let EffectOperation::Adjustment(adjustment) = operation {
+			self.adjustments.push(adjustment.clone());
+			return Ok(());
+		}
+		self.adjust()?;
+
 		let lengths_to_pixels = self.lengths_to_pixels;
 		let length_scale = lengths_to_pixels.determinant().abs().sqrt();
 
@@ -291,19 +332,15 @@ impl<'a> EffectsPass<'a> {
 					self.filled = Some(self.run(&overlay, &[filled, &paint])?);
 				}
 			}
-			EffectOperation::Adjustment(ref adjustment) => {
-				self.full = self.adjust_image(&self.full, adjustment)?;
-				if let Some(filled) = &self.filled {
-					self.filled = Some(self.adjust_image(filled, adjustment)?);
-				}
-			}
+			EffectOperation::Adjustment(_) => unreachable!("adjustments are gathered into runs"),
 		}
 
 		Ok(())
 	}
 
 	/// The straight-alpha raster of the content with its effects carried out: the image shown, with the shadows and glows beneath it.
-	pub fn finish(self) -> Result<Raster<GPU>, NodeError> {
+	pub fn finish(mut self) -> Result<Raster<GPU>, NodeError> {
+		self.adjust()?;
 		let shown = self.filled.as_ref().unwrap_or(&self.full);
 		let result = match &self.beneath {
 			Some(beneath) => self.composite_beneath(shown, beneath, &self.full)?,
@@ -312,29 +349,64 @@ impl<'a> EffectsPass<'a> {
 		self.run(&EffectDecode {}, &[&result])
 	}
 
+	/// The content with its effects carried out like [`Self::finish`], but left in the channels the kernels work with, in a raster of `format`.
+	pub fn finish_premultiplied(mut self, format: wgpu::TextureFormat) -> Result<Raster<GPU>, NodeError> {
+		self.adjust()?;
+		let shown = self.filled.as_ref().unwrap_or(&self.full);
+		match &self.beneath {
+			Some(beneath) => self.run_into(&CompositeBeneath {}, &[shown, beneath, &self.full], format),
+			None if shown.texture().is_some_and(|texture| texture.format() == format) => Ok(shown.clone()),
+			None => self.run_into(&Fade { amount: 1. }, &[shown], format),
+		}
+	}
+
+	/// Carries out the run of adjustments gathered since the last other effect, if any, on the content at full strength and faded by the fill.
+	fn adjust(&mut self) -> Result<(), NodeError> {
+		if self.adjustments.is_empty() {
+			return Ok(());
+		}
+		let adjustments = std::mem::take(&mut self.adjustments);
+
+		self.full = self.adjust_image(&self.full, &adjustments)?;
+		if let Some(filled) = &self.filled {
+			self.filled = Some(self.adjust_image(filled, &adjustments)?);
+		}
+		Ok(())
+	}
+
 	/// Runs `kernel` on `inputs`, each at the images' own placement, into an image of the images' size.
 	fn run<K: RasterKernel>(&self, kernel: &K, inputs: &[&Raster<GPU>]) -> Result<Raster<GPU>, NodeError> {
-		let inputs = inputs
+		run_raster_kernel(kernel, Self::inputs(inputs), self.size, self.pipeline)
+	}
+
+	/// Runs `kernel` like [`Self::run`] into a raster of `format`.
+	fn run_into<K: RasterKernel>(&self, kernel: &K, inputs: &[&Raster<GPU>], format: wgpu::TextureFormat) -> Result<Raster<GPU>, NodeError> {
+		run_raster_kernel_with_format(kernel, Self::inputs(inputs), self.size, format, self.pipeline)
+	}
+
+	fn inputs<'r>(rasters: &[&'r Raster<GPU>]) -> Vec<RasterKernelInput<'r>> {
+		rasters
 			.iter()
 			.map(|raster| RasterKernelInput {
 				raster,
 				output_to_texel: DAffine2::IDENTITY,
 			})
-			.collect();
-		run_raster_kernel(kernel, inputs, self.size, self.pipeline)
+			.collect()
 	}
 
-	/// Carries out an adjustment on an image's straight colors, leaving its fully transparent pixels empty since they keep no color to adjust.
-	fn adjust_image(&self, image: &Raster<GPU>, adjustment: &Adjustment) -> Result<Raster<GPU>, NodeError> {
-		let decoded = self.run(&EffectDecode {}, &[image])?;
-		let adjusted = adjust_raster(adjustment, decoded, self.pipeline)?;
-		let encoded = self.run(&EffectEncode { amount: 1. }, &[&adjusted])?;
+	/// Carries out a run of adjustments in turn on an image's straight colors, leaving its fully transparent pixels empty since they keep no color to adjust.
+	fn adjust_image(&self, image: &Raster<GPU>, adjustments: &[Adjustment]) -> Result<Raster<GPU>, NodeError> {
+		let mut adjusted = self.run(&EffectDecode {}, &[image])?;
+		for adjustment in adjustments {
+			let before = adjusted.clone();
+			adjusted = adjust_raster(adjustment, adjusted, self.pipeline)?;
 
-		// Only an adjustment that changes alpha can put anything in them
-		if preserves_alpha(adjustment) {
-			return Ok(encoded);
+			// Only an adjustment that changes alpha can put anything in them
+			if !preserves_alpha(adjustment) {
+				adjusted = self.run(&KeepEmpty {}, &[&adjusted, &before])?;
+			}
 		}
-		self.run(&KeepEmpty {}, &[&encoded, image])
+		self.run(&EffectEncode { amount: 1. }, &[&adjusted])
 	}
 
 	/// Blurs an image by `radius` pixels, in linear light unless `gamma`.
