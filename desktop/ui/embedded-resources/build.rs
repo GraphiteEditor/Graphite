@@ -1,5 +1,5 @@
 const EMBEDDED_RESOURCES_ENV: &str = "EMBEDDED_RESOURCES";
-const DEFAULT_RESOURCES_DIR: &str = "../../frontend/dist";
+const DEFAULT_RESOURCES_DIR: &str = "../../../frontend/dist";
 
 fn main() {
 	let mut embedded_resources: Option<String> = None;

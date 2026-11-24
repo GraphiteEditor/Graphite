@@ -3,7 +3,7 @@ members = [
 	"desktop",
 	"desktop/wrapper",
 	"desktop/ui",
-	"desktop/embedded-resources",
+	"desktop/ui/embedded-resources",
 	"desktop/bundle",
 	"desktop/platform/linux",
 	"desktop/platform/mac",

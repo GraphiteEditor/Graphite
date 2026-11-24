@@ -1,5 +1,5 @@
 [package]
-name = "graphite-desktop-embedded-resources"
+name = "graphite-desktop-ui-cef-embedded-resources"
 description = "Graphite Desktop Embedded Resources"
 version.workspace = true
 license.workspace = true
