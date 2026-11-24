@@ -2,7 +2,7 @@ use super::{UiBackend, UiCommand, UiError, UiEvent};
 use crate::preferences::{Acceleration, DesktopPreferences};
 use crate::wrapper::WgpuContext;
 use crate::wrapper::messages::DesktopWrapperMessage;
-use graphite_desktop_ui as cef;
+use graphite_desktop_ui_cef as cef;
 use graphite_wasm_wrapper::native_communication::{decode_editor_command, encode_frontend_messages};
 use std::fs;
 use std::path::PathBuf;

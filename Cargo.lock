@@ -2746,7 +2746,7 @@ dependencies = [
  "fd-lock",
  "futures",
  "glam",
- "graphite-desktop-ui",
+ "graphite-desktop-ui-cef",
  "graphite-desktop-wrapper",
  "graphite-wasm-wrapper",
  "interprocess",
@@ -2780,13 +2780,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "graphite-desktop-embedded-resources"
-version = "0.0.0"
-dependencies = [
- "include_dir",
-]
-
-[[package]]
 name = "graphite-desktop-platform-linux"
 version = "0.0.0"
 dependencies = [
@@ -2798,7 +2791,7 @@ name = "graphite-desktop-platform-mac"
 version = "0.0.0"
 dependencies = [
  "graphite-desktop",
- "graphite-desktop-ui",
+ "graphite-desktop-ui-cef",
 ]
 
 [[package]]
@@ -2810,14 +2803,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "graphite-desktop-ui"
+name = "graphite-desktop-ui-cef"
 version = "0.0.0"
 dependencies = [
  "ash",
  "bytemuck",
  "cef",
  "dirs",
- "graphite-desktop-embedded-resources",
+ "graphite-desktop-ui-cef-embedded-resources",
  "ipc-channel",
  "libc",
  "mach2",
@@ -2835,6 +2828,13 @@ dependencies = [
  "wgpu-sync",
  "windows",
  "winit",
+]
+
+[[package]]
+name = "graphite-desktop-ui-cef-embedded-resources"
+version = "0.0.0"
+dependencies = [
+ "include_dir",
 ]
 
 [[package]]
