@@ -13,6 +13,10 @@ const SHAPE_TOLERANCE: f64 = 0.1;
 /// The texture size an effects group's area rounds up to a multiple of, so a group moving across renders keeps reusing the same pooled textures.
 const EFFECTS_SIZE_CLASS: u32 = 64;
 
+/// The most pixels an effects group renders across at full resolution, beyond which it renders coarser, bounding the memory a blur or shadow reaching far past the content takes.
+/// A fixed budget rather than one measured against the scene, so the parts of a view rendered as separate regions render their effects at the same resolution.
+const MAX_EFFECTS_PIXELS: f64 = (1 << 24) as f64;
+
 /// Builds a Vello GPU scene of a fixed size, recording the images it draws so the renderer can supply their textures at render time.
 pub struct VelloSceneBuilder<'a> {
 	scene: vello_gpu::Scene,
@@ -309,10 +313,10 @@ impl<'a> VelloSceneBuilder<'a> {
 			return;
 		}
 
-		// A region too large for one texture renders at a lower resolution, which the blurs and shadows that make it so large hide.
+		// A region too large for one texture, or with too many pixels, renders at a lower resolution, which the blurs and shadows that make it so large hide.
 		// Its size rounds up to a size class so a group that moves between renders keeps reusing the same textures.
 		let max_size = self.max_texture_size.min(u16::MAX as u32);
-		let resolution = (max_size as f64 / region.width().max(region.height())).min(1.);
+		let resolution = (max_size as f64 / region.width().max(region.height())).min((MAX_EFFECTS_PIXELS / region.area()).sqrt()).min(1.);
 		let size_along = |length: f64| ((length * resolution).ceil() as u32).next_multiple_of(EFFECTS_SIZE_CLASS).min(max_size);
 		let size = UVec2::new(size_along(region.width()), size_along(region.height()));
 		let origin = region.origin().to_vec2();
