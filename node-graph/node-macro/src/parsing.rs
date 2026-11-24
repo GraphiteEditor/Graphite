@@ -53,6 +53,8 @@ pub(crate) struct NodeFlags {
 	/// Whether the node refuses placeholder data.
 	pub(crate) no_partial: bool,
 	pub(crate) transient: bool,
+	/// Whether the node's latest landed output stands in while a newer evaluation is pending, before its placeholder.
+	pub(crate) keep_previous: bool,
 	/// Set on the `Destructure` derive's generated extractor nodes, which take the struct rather than an `Item` or `List`. Not parsed from source.
 	pub(crate) destructure_extractor: bool,
 	/// Whether type resolution may insert this node on an edge, and how it changes the wire.
@@ -633,13 +635,18 @@ impl Parse for NodeFnAttributes {
 				// Example usage:
 				// #[node_macro::node(transient, ...)]
 				"transient" => set_flag(&mut flags.transient, meta, "transient")?,
+				// Stands in the latest landed output while a newer evaluation is pending, for async nodes whose output should not blink.
+				//
+				// Example usage:
+				// #[node_macro::node(..., keep_previous, ...)]
+				"keep_previous" => set_flag(&mut flags.keep_previous, meta, "keep_previous")?,
 				_ => {
 					return Err(Error::new_spanned(
 						meta,
 						indoc!(
 							r#"
 							Unsupported attribute in `node`.
-							Supported attributes are 'category', 'name', 'icon', 'path', 'skip_impl', 'inspector', 'cfg', 'memoize', 'footprint_invariant', 'forwards_input', 'adapter', 'inject_scope', 'placeholder', 'no_partial', 'transient', and 'version'.
+							Supported attributes are 'category', 'name', 'icon', 'path', 'skip_impl', 'inspector', 'cfg', 'memoize', 'footprint_invariant', 'forwards_input', 'adapter', 'inject_scope', 'placeholder', 'no_partial', 'transient', 'keep_previous', and 'version'.
 							Example usage:
 							#[node_macro::node(..., name("Test Node"), ...)]
 							"#
