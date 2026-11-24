@@ -5,13 +5,18 @@ pub use convert::{ATTR_OLLEV_REPEAT, RepeatStructure};
 pub use slices::TraceSlot;
 
 use core_types::list::{Item, List};
+use core_types::ops::ConvertAsync;
 use core_types::runtime::Runtime;
+use core_types::transform::Footprint;
 use core_types::{ATTR_TRANSFORM, CacheHash, Ctx, Poll, RuntimeHandle, SourceId};
 use glam::{DAffine2, DVec2};
 use graphic_types::Graphic;
-use raster_types::{CPU, Raster};
+use raster_nodes::raster_kernel::raster_kernel_pipeline;
+use raster_types::{CPU, GPU, Raster, Storage};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use wgpu_executor::WgpuPipelineCache;
 
 /// The parts of ollev's model Graphite renders natively. ollev lowers the rest into these.
 pub const CAPABILITIES: ollev::Capabilities = ollev::Capabilities {
@@ -41,7 +46,7 @@ const BROWSER_MAX_MEGABYTES: f64 = 1000.;
 fn vectorize(
 	_: impl Ctx,
 	/// The image to trace.
-	image: Item<Raster<CPU>>,
+	image: Item<Raster<GPU>>,
 	/// How much detail to keep, as a multiple of the default level read from how busy the image is. Higher values spend more segments on smaller features.
 	#[default(1.)]
 	#[hard(0.01..)]
@@ -76,9 +81,56 @@ fn vectorize(
 	/// Allows a memory limit above 1000 MB, or none, in the browser, where the trace can run out of memory and crash the editor. The desktop app has no such limit.
 	#[default(false)]
 	exceed_browser_limit: Item<bool>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 	#[scope("runtime")] runtime: Item<RuntimeHandle>,
 	#[source_id] source: Item<SourceId>,
 	#[data] trace: TraceSlot,
+	#[data] download: DownloadSlot,
+) -> Poll<List<Graphic>> {
+	let image = match download.read(&image, &pipeline, runtime.element(), *source.element()) {
+		Ok(Some(image)) => image,
+		// The download's task re-evaluates the node once it finishes
+		Ok(None) => return Poll::Partial(List::new()),
+		Err(error) => {
+			trace.clear();
+			return Poll::error(error);
+		}
+	};
+	vectorize_pixels(
+		trace,
+		image,
+		detail,
+		tolerance,
+		translucency,
+		strokes,
+		primitives,
+		effects,
+		instancing,
+		path_gradients,
+		max_memory,
+		exceed_browser_limit,
+		runtime,
+		source,
+	)
+}
+
+/// One evaluation of the node holding `trace`, on pixels already on the CPU.
+#[allow(clippy::too_many_arguments)]
+fn vectorize_pixels(
+	trace: &TraceSlot,
+	image: Item<Raster<CPU>>,
+	detail: Item<f64>,
+	tolerance: Item<f64>,
+	translucency: Item<bool>,
+	strokes: Item<bool>,
+	primitives: Item<bool>,
+	effects: Item<bool>,
+	instancing: Item<bool>,
+	path_gradients: Item<bool>,
+	max_memory: Item<f64>,
+	exceed_browser_limit: Item<bool>,
+	runtime: Item<RuntimeHandle>,
+	source: Item<SourceId>,
 ) -> Poll<List<Graphic>> {
 	let stages = ollev::Stages {
 		translucency: *translucency.element(),
@@ -103,6 +155,72 @@ fn vectorize(
 		runtime.spawn(*source.element(), Box::pin(async {}));
 	}
 	state
+}
+
+/// The CPU copy of the GPU raster a node traces, kept so each slice of the trace reads it without downloading it again.
+#[derive(Clone, Default)]
+pub struct DownloadSlot(Arc<Mutex<Download>>);
+
+#[derive(Default)]
+enum Download {
+	#[default]
+	None,
+	/// The download of the raster with this hash is still running.
+	Running(u64),
+	Done(u64, Item<Raster<CPU>>),
+}
+
+impl std::fmt::Debug for DownloadSlot {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("DownloadSlot").finish_non_exhaustive()
+	}
+}
+
+impl DownloadSlot {
+	/// The pixels of `image` on the CPU, placed where the GPU raster's pixels cover. `None` while they're downloading, in a task
+	/// spawned for `source` so the node is evaluated again once they're here.
+	fn read(&self, image: &Item<Raster<GPU>>, pipeline: &Item<WgpuPipelineCache>, runtime: &RuntimeHandle, source: SourceId) -> Result<Option<Item<Raster<CPU>>>, &'static str> {
+		let mut hasher = DefaultHasher::new();
+		image.cache_hash(&mut hasher);
+		let key = hasher.finish();
+
+		let transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);
+		let raster = image.element();
+		let placed = |pixels: Raster<CPU>| Item::new_from_element(pixels).with_attribute(ATTR_TRANSFORM, transform * raster.coverage());
+		if raster.is_empty() {
+			return Ok(Some(placed(Raster::default())));
+		}
+
+		let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		match &*held {
+			Download::Done(held_key, pixels) if *held_key == key => return Ok(Some(pixels.clone())),
+			Download::Running(held_key) if *held_key == key => return Ok(None),
+			_ => {}
+		}
+
+		let executor = pipeline.element().executor().cloned().ok_or("A GPU is required to read a GPU raster")?;
+		*held = Download::Running(key);
+		// Unlocked before spawning, since a runtime may run the task right away, which locks the slot to store its pixels
+		drop(held);
+		let (slot, raster, coverage) = (self.0.clone(), raster.clone(), transform * raster.coverage());
+		runtime.spawn(
+			source,
+			Box::pin(async move {
+				let pixels: Raster<CPU> = raster.convert(Footprint::DEFAULT, executor).await;
+				let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+				// A newer image's download may have replaced this one while it ran
+				if matches!(*held, Download::Running(held_key) if held_key == key) {
+					*held = Download::Done(key, Item::new_from_element(pixels).with_attribute(ATTR_TRANSFORM, coverage));
+				}
+			}),
+		);
+
+		// A runtime that ran the task right away has the pixels already
+		match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+			Download::Done(held_key, pixels) if *held_key == key => Ok(Some(pixels.clone())),
+			_ => Ok(None),
+		}
+	}
 }
 
 /// Runs one slice of the trace held in `slot`, starting a new trace if `slot` holds none for these inputs.
@@ -350,8 +468,7 @@ mod test {
 	fn evaluate(slot: &TraceSlot, image: &Item<Raster<CPU>>, runtime: &AsyncRuntime) -> Poll<List<Graphic>> {
 		let one = || Item::new_from_element(1.);
 		let on = || Item::new_from_element(true);
-		vectorize(
-			(),
+		vectorize_pixels(
 			slot,
 			image.clone(),
 			one(),

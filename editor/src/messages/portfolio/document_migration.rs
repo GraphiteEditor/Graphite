@@ -3614,6 +3614,7 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 			graphene_std::raster_nodes::dehaze::dehaze::IDENTIFIER,
 			graphene_std::platform_application_io::image_to_bytes::IDENTIFIER,
 			graphene_std::platform_application_io::rasterize::IDENTIFIER,
+			graphene_std::vectorize_nodes::vectorize::IDENTIFIER,
 		]
 	};
 	if raster_kernel_nodes.iter().any(|identifier| reference == DefinitionIdentifier::ProtoNode(identifier.clone())) && !node.inputs.contains(&raster_kernel_pipeline) {
