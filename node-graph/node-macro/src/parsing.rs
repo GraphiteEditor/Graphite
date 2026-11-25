@@ -53,7 +53,7 @@ pub(crate) struct NodeFlags {
 	/// Whether the node refuses placeholder data.
 	pub(crate) no_partial: bool,
 	pub(crate) transient: bool,
-	/// Whether the node's latest landed output stands in while a newer evaluation is pending, before its placeholder.
+	/// Whether a pending evaluation returns the latest landed output instead of the placeholder.
 	pub(crate) keep_previous: bool,
 	/// Set on the `Destructure` derive's generated extractor nodes, which take the struct rather than an `Item` or `List`. Not parsed from source.
 	pub(crate) destructure_extractor: bool,
@@ -635,7 +635,7 @@ impl Parse for NodeFnAttributes {
 				// Example usage:
 				// #[node_macro::node(transient, ...)]
 				"transient" => set_flag(&mut flags.transient, meta, "transient")?,
-				// Stands in the latest landed output while a newer evaluation is pending, for async nodes whose output should not blink.
+				// Makes a pending evaluation return the latest landed output instead of the placeholder
 				//
 				// Example usage:
 				// #[node_macro::node(..., keep_previous, ...)]
