@@ -1,7 +1,6 @@
 use crate::WgpuExecutor;
 use crate::vello_adjustments::adjustment_run_hash;
 use crate::vello_effects::{EffectPasses, EffectTextures};
-use crate::vello_generators::GeneratorPasses;
 use glam::{DAffine2, UVec2};
 use graphic_types::effects::EffectCapture;
 use graphic_types::raster_types::{CPU, Image, Raster, Texture, TextureWeakRef, WeakCPU};
@@ -18,7 +17,7 @@ use vello_gpu::{
 use wgpu_sync::Queue;
 
 /// The format of the textures Vello GPU renders the canvas into, of the image textures it samples, and of the textures handed back.
-pub(crate) const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Formats for content processed further, by effects or by blending from a layer, of which the first the GPU supports is used so steep changes don't bring out 8-bit banding.
 /// 16-bit unorm comes first for holding every 8-bit level exactly, unlike half floats.
@@ -37,7 +36,6 @@ pub(crate) struct VelloRenderer {
 	gpu: Mutex<(Renderer, Resources)>,
 	alpha_conversion: AlphaConversion,
 	effect_passes: EffectPasses,
-	generator_passes: GeneratorPasses,
 	/// The format of content rendered for its effects and of the layers Vello GPU draws in, one of [`PRECISE_FORMATS`] or else [`TEXTURE_FORMAT`].
 	precise_format: wgpu::TextureFormat,
 }
@@ -104,7 +102,6 @@ impl VelloRenderer {
 			gpu: Mutex::new(Renderer::new_with(device, &render_target_config, settings)),
 			alpha_conversion: AlphaConversion::new(device),
 			effect_passes: EffectPasses::new(device, adapter),
-			generator_passes: GeneratorPasses::default(),
 			precise_format,
 		}
 	}
@@ -278,10 +275,7 @@ impl RenderContext<'_> {
 					held.push(premultiplied);
 					Some(view)
 				}
-				_ => self
-					.canvas
-					.images
-					.prepare(self.executor, &queue, &mut encoder, &mut self.canvas.effect_textures, self.renderer, image, max_texture_size, &mut held),
+				_ => self.canvas.images.prepare(self.executor, &queue, image, max_texture_size, &mut held),
 			};
 
 			// Adjustments draw a copy of the texture they're carried out on
@@ -413,19 +407,8 @@ struct ImageTextures {
 }
 
 impl ImageTextures {
-	/// A view of the premultiplied texture for `image`, uploading CPU pixels or rendering a generator's tile the first time they're drawn.
-	#[expect(clippy::too_many_arguments)]
-	fn prepare(
-		&mut self,
-		executor: &WgpuExecutor,
-		queue: &wgpu::Queue,
-		encoder: &mut wgpu::CommandEncoder,
-		effect_textures: &mut EffectTextures,
-		renderer: &VelloRenderer,
-		image: &SceneImage,
-		max_texture_size: u32,
-		held: &mut Vec<Texture>,
-	) -> Option<wgpu::TextureView> {
+	/// A view of the premultiplied texture for `image`, uploading CPU pixels or a generator's tile rendered on the CPU the first time they're drawn.
+	fn prepare(&mut self, executor: &WgpuExecutor, queue: &wgpu::Queue, image: &SceneImage, max_texture_size: u32, held: &mut Vec<Texture>) -> Option<wgpu::TextureView> {
 		let key = match image {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster { raster, .. } => ImageKey::Raster(raster.buffer_id()),
@@ -433,10 +416,8 @@ impl ImageTextures {
 				let texture = match self.generator_tiles.get(tile).and_then(TextureWeakRef::upgrade) {
 					Some(texture) => texture,
 					None => {
-						let texture = GeneratorPasses::tile_texture(executor, GeneratorTile::SAMPLES);
-						let (corner, texel) = tile.corner_and_texel();
-						renderer.generator_passes.render_tile(executor, queue, encoder, held, &texture, pattern, corner, texel);
-						renderer.effect_passes.record_mipmaps(executor, encoder, effect_textures, &texture);
+						let (pixels, width, height) = tile.render(pattern).ok()?.to_flat_u8();
+						let texture = upload_pixels(executor, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?;
 						self.generator_tiles.insert(*tile, texture.downgrade());
 						texture
 					}
