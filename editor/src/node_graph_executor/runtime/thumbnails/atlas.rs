@@ -78,9 +78,7 @@ pub fn draw_atlas(scene: &mut VelloSceneBuilder, layout: &ThumbnailAtlasLayout, 
 		// The clip also limits content filling the whole scene, like a background, to the cell
 		let cell = Rect::new(origin.x, origin.y, origin.x + cell_size.x, origin.y + cell_size.y);
 		scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &cell);
-		scene.draw_placed(Affine::new(transform.to_cols_array()), |scene| {
-			content.graphic().render_to_vello(scene, DAffine2::IDENTITY, &render_params)
-		});
+		content.graphic().render_to_vello(scene, transform, &render_params);
 		scene.pop_layer();
 	}
 }

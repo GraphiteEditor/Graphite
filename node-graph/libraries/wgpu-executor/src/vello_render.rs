@@ -1,10 +1,7 @@
 use crate::WgpuExecutor;
-use crate::vello_effects::{EffectPasses, EffectTextures};
-use glam::{DMat2, UVec2};
-use graphic_types::Effects;
-use graphic_types::effects::EffectCapture;
+use glam::UVec2;
 use raster_types::{Texture, TextureWeakRef, WeakCPU};
-use rendering::vello_scene_builder::{EffectsRenderer, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
+use rendering::vello_scene_builder::{SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use vello_gpu::kurbo::Affine;
@@ -34,32 +31,14 @@ pub(crate) struct VelloRenderer {
 	/// Locked only while a scene is rendered and submitted, so one canvas drawing its scene on the CPU doesn't hold up another's render.
 	gpu: Mutex<(Renderer, Resources)>,
 	alpha_conversion: AlphaConversion,
-	effect_passes: EffectPasses,
-	/// The format of content rendered for its effects and of the layers Vello GPU draws in, one of [`PRECISE_FORMATS`] or else [`TEXTURE_FORMAT`].
-	precise_format: wgpu::TextureFormat,
 }
 
 /// A stream of frames rendered through the shared Vello renderer, such as the document or the overlays, keeping what its frames reuse.
 #[derive(Default)]
 pub struct VelloCanvas {
-	/// Scenes to draw into, one for each depth of effects groups nested in a render, reused between renders to keep their allocations.
-	spare_scenes: Vec<vello_gpu::Scene>,
+	/// The Vello GPU scene of the last render, handed out again to keep its allocations.
+	spare_scene: Option<vello_gpu::Scene>,
 	images: ImageTextures,
-	effect_textures: EffectTextures,
-}
-
-/// Whether a render leaves its target with the straight alpha the rest of Graphite expects, or the premultiplied alpha the effect passes take.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TargetAlpha {
-	Straight,
-	Premultiplied,
-}
-
-/// A render in progress: the shared renderer and GPU, and the canvas whose resources it draws with.
-struct RenderContext<'a> {
-	renderer: &'a VelloRenderer,
-	canvas: &'a mut VelloCanvas,
-	executor: &'a WgpuExecutor,
 }
 
 impl VelloRenderer {
@@ -100,8 +79,6 @@ impl VelloRenderer {
 		Self {
 			gpu: Mutex::new(Renderer::new_with(device, &render_target_config, settings)),
 			alpha_conversion: AlphaConversion::new(device),
-			effect_passes: EffectPasses::new(device, adapter),
-			precise_format,
 		}
 	}
 
@@ -121,10 +98,10 @@ impl VelloRenderer {
 		}
 
 		canvas.images.render_count += 1;
-		let mut context = RenderContext { renderer: self, canvas, executor };
-		context.render_area(draw, view, size, target, TargetAlpha::Straight);
+		if let Err(error) = self.render_once(executor, canvas, draw, view, size, target) {
+			self.render_halves(executor, canvas, draw, view, size, target, error, 1);
+		}
 		canvas.images.free_unused();
-		canvas.effect_textures.finish_render();
 
 		Ok(())
 	}
@@ -134,39 +111,27 @@ impl VelloRenderer {
 	pub(crate) fn render_scene(&self, executor: &WgpuExecutor, canvas: &mut VelloCanvas, scene: VelloSceneBuilder, target: &wgpu::Texture) {
 		canvas.images.render_count += 1;
 		let max_texture_size = scene.max_texture_size();
-		let mut context = RenderContext { renderer: self, canvas, executor };
-		let (scene, images) = scene.finish();
-		if let Err(error) = context.submit(&scene, images, max_texture_size, target, TargetAlpha::Straight) {
+		if let Err(error) = self.submit(executor, canvas, scene.finish(), max_texture_size, target) {
 			log::error!("Vello GPU failed to render: {error}");
 			clear(&executor.context().device, &executor.context().queue, target);
 		}
 		canvas.images.free_unused();
-		canvas.effect_textures.finish_render();
-	}
-}
-
-impl<'a> RenderContext<'a> {
-	fn device(&self) -> &'a wgpu::Device {
-		&self.executor.context().device
-	}
-
-	fn queue(&self) -> &'a Queue {
-		&self.executor.context().queue
-	}
-}
-
-impl RenderContext<'_> {
-	/// Renders the scene `draw` draws into `target`, a texture of `size`, splitting its area into halves while it holds more content than one render can.
-	fn render_area(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, target_alpha: TargetAlpha) {
-		if let Err(error) = self.render_once(draw, view, size, target, target_alpha) {
-			self.render_halves(draw, view, size, target, target_alpha, error, 1);
-		}
 	}
 
 	/// Renders each half of the area of `target`, a texture of `size`, after rendering it whole failed with `error`, splitting again each half that still holds too much.
 	#[expect(clippy::too_many_arguments)]
-	fn render_halves(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, target_alpha: TargetAlpha, error: RenderError, split_depth: u32) {
-		let (device, queue) = (self.device(), self.queue());
+	fn render_halves(
+		&self,
+		executor: &WgpuExecutor,
+		canvas: &mut VelloCanvas,
+		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
+		view: Affine,
+		size: UVec2,
+		target: &wgpu::Texture,
+		error: RenderError,
+		split_depth: u32,
+	) {
+		let (device, queue) = (&executor.context().device, &executor.context().queue);
 
 		// Each half covers less of the scene, so it has less content and smaller layers to hold
 		let too_much_to_hold = matches!(
@@ -187,11 +152,10 @@ impl RenderContext<'_> {
 			let top = size.y / 2;
 			[(UVec2::ZERO, UVec2::new(size.x, top)), (UVec2::new(0, top), UVec2::new(size.x, size.y - top))]
 		};
-		let executor = self.executor;
 		let halves = halves.map(|(offset, half_size)| {
 			let half_target = executor.request_texture_with_format(half_size, target.format());
 			let half_view = Affine::translate((-(offset.x as f64), -(offset.y as f64))) * view;
-			let rendered = self.render_once(draw, half_view, half_size, &half_target, target_alpha);
+			let rendered = self.render_once(executor, canvas, draw, half_view, half_size, &half_target);
 			(offset, half_size, half_view, half_target, rendered)
 		});
 
@@ -215,7 +179,7 @@ impl RenderContext<'_> {
 
 		for (offset, half_size, half_view, half_target, rendered) in halves {
 			if let Err(half_error) = rendered {
-				self.render_halves(draw, half_view, half_size, &half_target, target_alpha, half_error, split_depth + 1);
+				self.render_halves(executor, canvas, draw, half_view, half_size, &half_target, half_error, split_depth + 1);
 			}
 
 			let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("vello_gpu_split_copy") });
@@ -225,56 +189,70 @@ impl RenderContext<'_> {
 					origin: wgpu::Origin3d { x: offset.x, y: offset.y, z: 0 },
 					..target.as_image_copy()
 				},
-				half_target.size(),
+				wgpu::Extent3d {
+					width: half_size.x,
+					height: half_size.y,
+					depth_or_array_layers: 1,
+				},
 			);
 			queue.submit([encoder.finish()]);
 		}
 	}
 
-	/// Renders the scene `draw` draws into `target`, a texture of `size`, in a single Vello GPU render.
-	fn render_once(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, target_alpha: TargetAlpha) -> Result<(), RenderError> {
+	/// Renders the scene `draw` draws, with its content placed by `view`, into `target`, a texture of `size`, in a single Vello GPU render.
+	fn render_once(
+		&self,
+		executor: &WgpuExecutor,
+		canvas: &mut VelloCanvas,
+		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
+		view: Affine,
+		size: UVec2,
+		target: &wgpu::Texture,
+	) -> Result<(), RenderError> {
 		let (width, height) = (size.x as u16, size.y as u16);
-		let max_texture_size = self.device().limits().max_texture_dimension_2d;
+		let max_texture_size = executor.context().device.limits().max_texture_dimension_2d;
 
-		// Draw the scene for this render's size and placement, which renders its effects groups as they're drawn
-		let mut scene = self.canvas.spare_scenes.pop().unwrap_or_else(|| vello_gpu::Scene::new(width, height));
+		let mut scene = canvas.spare_scene.take().unwrap_or_else(|| vello_gpu::Scene::new(width, height));
 		scene.reset_and_resize(width, height);
-		let mut builder = VelloSceneBuilder::from_vello(scene, view, max_texture_size).with_effects_renderer(self);
+		let mut builder = VelloSceneBuilder::from_vello(scene, view, max_texture_size);
 		draw(&mut builder);
-		let (scene, images) = builder.finish();
 
-		let rendered = self.submit(&scene, images, max_texture_size, target, target_alpha);
-		// Once the render that draws it is submitted, the scene is free to reuse
-		self.canvas.spare_scenes.push(scene);
-		rendered
+		self.submit(executor, canvas, builder.finish(), max_texture_size, target)
 	}
 
 	/// Renders a drawn scene, with the images it draws, into `target`, a texture of the scene's size, in a single Vello GPU render.
-	fn submit(&mut self, scene: &vello_gpu::Scene, images: Vec<SceneImage>, max_texture_size: u32, target: &wgpu::Texture, target_alpha: TargetAlpha) -> Result<(), RenderError> {
-		let device = self.device();
+	fn submit(
+		&self,
+		executor: &WgpuExecutor,
+		canvas: &mut VelloCanvas,
+		(scene, images): (vello_gpu::Scene, Vec<SceneImage>),
+		max_texture_size: u32,
+		target: &wgpu::Texture,
+	) -> Result<(), RenderError> {
+		let device = &executor.context().device;
 		let (width, height) = (scene.width(), scene.height());
-		let size = UVec2::new(width as u32, height as u32);
 
 		// Locked from here to the submission, so drawing a scene doesn't hold up other uses of the queue
-		let queue = self.queue().lock();
+		let queue = executor.context().queue.lock();
 
 		// Each render submits its own encoder, since Vello GPU stages its uploads for the next submission
 		let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("vello_gpu_render") });
 
-		// Supply the textures of the images the scene draws, under the IDs it drew them with
+		// Supply the textures of the images the scene draws, under the IDs it drew them with, holding each from the texture pool until the render is submitted
 		let mut texture_bindings = TextureBindings::new();
 		let mut held = Vec::new();
 		for (id, image) in images.iter().enumerate() {
 			let view = match image {
+				// GPU textures are converted again at every render since the texture cache hands their textures out again with new contents
 				SceneImage::Texture(source) => {
-					let premultiplied = self.executor.request_texture(UVec2::new(source.width(), source.height()));
+					let premultiplied = executor.request_texture(UVec2::new(source.width(), source.height()));
 					let view = premultiplied.create_view(&wgpu::TextureViewDescriptor::default());
 					let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
-					self.renderer.alpha_conversion.premultiply(device, &mut encoder, &source_view, source.format().is_srgb(), &view);
+					self.alpha_conversion.premultiply(device, &mut encoder, &source_view, source.format().is_srgb(), &view);
 					held.push(premultiplied);
 					Some(view)
 				}
-				_ => self.canvas.images.prepare(self.executor, &queue, image, max_texture_size, &mut held),
+				_ => canvas.images.prepare(executor, &queue, image, max_texture_size, &mut held),
 			};
 
 			if let Some(view) = view {
@@ -282,20 +260,16 @@ impl RenderContext<'_> {
 			}
 		}
 
-		// Vello GPU renders premultiplied, which is converted to straight alpha unless the target wants it premultiplied
-		let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-		let premultiplied_target = (target_alpha == TargetAlpha::Straight).then(|| self.executor.request_texture(size));
-		let premultiplied_view = match &premultiplied_target {
-			Some(texture) => texture.create_view(&wgpu::TextureViewDescriptor::default()),
-			None => target_view.clone(),
-		};
+		// Render premultiplied, then convert to the straight alpha the rest of Graphite expects
+		let premultiplied_target = executor.request_texture(UVec2::new(width as u32, height as u32));
+		let premultiplied_view = premultiplied_target.create_view(&wgpu::TextureViewDescriptor::default());
 		let target_init = TargetInit::Clear(ClearSettings::Viewport { color: peniko::Color::TRANSPARENT });
 
 		// Vello GPU stages this render's uploads into resources every render shares, so another can't stage its own until this one is submitted
-		let mut gpu = self.renderer.gpu.lock().unwrap_or_else(PoisonError::into_inner);
+		let mut gpu = self.gpu.lock().unwrap_or_else(PoisonError::into_inner);
 		let (renderer, resources) = &mut *gpu;
 		let rendered = renderer.render(
-			scene,
+			&scene,
 			resources,
 			device,
 			&queue,
@@ -307,49 +281,17 @@ impl RenderContext<'_> {
 			target_init,
 		);
 
-		if rendered.is_ok() && target_alpha == TargetAlpha::Straight {
-			self.renderer.alpha_conversion.unpremultiply(device, &mut encoder, &premultiplied_view, &target_view);
+		if rendered.is_ok() {
+			let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+			self.alpha_conversion.unpremultiply(device, &mut encoder, &premultiplied_view, &target_view);
 		}
 
 		// Submitted even after a failure, since it also prepares the textures of the scene's images
 		queue.submit([encoder.finish()]);
 		drop((gpu, queue));
-
-		// Once the render that draws them is submitted, its effects results are free to reuse
-		for image in images {
-			if let SceneImage::Rendered(texture) = image {
-				self.canvas.effect_textures.release(texture);
-			}
-		}
+		canvas.spare_scene = Some(scene);
 
 		rendered
-	}
-}
-
-impl EffectsRenderer for RenderContext<'_> {
-	fn renders_effects(&self) -> bool {
-		self.renderer.effect_passes.renders_working_formats
-	}
-
-	fn render_effects(
-		&mut self,
-		size: UVec2,
-		view: Affine,
-		effects: &Effects,
-		fill: f32,
-		lengths_to_pixels: DMat2,
-		capture: Option<EffectCapture>,
-		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
-	) -> wgpu::Texture {
-		let content_texture = self.canvas.effect_textures.acquire(self.executor, size, self.renderer.precise_format);
-		self.render_area(draw, view, size, &content_texture, TargetAlpha::Premultiplied);
-
-		let queue = self.queue().lock();
-		let effect_textures = &mut self.canvas.effect_textures;
-		let result = (self.renderer.effect_passes).apply(self.executor, &queue, effect_textures, &content_texture, effects, fill, lengths_to_pixels, capture);
-		effect_textures.release(content_texture);
-
-		result
 	}
 }
 
@@ -388,8 +330,6 @@ impl ImageTextures {
 		let key = match image {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster(raster) => ImageKey::Raster(raster.buffer_id()),
-			// Effects results are premultiplied already
-			SceneImage::Rendered(texture) => return Some(texture.create_view(&wgpu::TextureViewDescriptor::default())),
 			SceneImage::Texture(_) => return None,
 		};
 
@@ -409,11 +349,11 @@ impl ImageTextures {
 						let (pixels, width, height) = raster.to_flat_u8();
 						upload_pixels(executor, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?
 					}
-					SceneImage::Rendered(_) | SceneImage::Texture(_) => return None,
+					SceneImage::Texture(_) => return None,
 				};
 				let raster = match image {
 					SceneImage::Raster(raster) => Some(raster.downgrade()),
-					SceneImage::Pixels(_) | SceneImage::Texture(_) | SceneImage::Rendered(_) => None,
+					SceneImage::Pixels(_) | SceneImage::Texture(_) => None,
 				};
 				self.textures.insert(
 					key.clone(),

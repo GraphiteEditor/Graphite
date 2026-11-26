@@ -285,11 +285,11 @@ impl ThumbnailContent {
 		}
 	}
 
-	/// The area the content covers once rendered, counting the effects drawn through maps and images.
+	/// The area the content covers once rendered.
 	fn content_bounds(&self) -> RenderBoundingBox {
 		match self {
-			// Text-aware bounds, which the `BoundingBox` trait can't give `Graphic::TextList` content, with the effects' reach
-			Self::Graphics(graphics) => graphene_std::renderer::graphic_list_painted_bounds(graphics, true),
+			// Text-aware bounds, since the `BoundingBox` trait can't lay out `Graphic::TextList` content
+			Self::Graphics(graphics) => graphene_std::renderer::graphic_list_bounding_box(graphics, DAffine2::IDENTITY),
 			// The clipping rectangles rather than the content, since the renderer clips content to them
 			Self::Artboards(artboards) => artboard_clip_bounds(artboards),
 			Self::Text(text) => graphene_std::renderer::text_list_bounding_box(text, DAffine2::IDENTITY),
