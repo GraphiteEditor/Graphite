@@ -5,7 +5,7 @@ use glam::{DAffine2, UVec2};
 use graphic_types::effects::EffectCapture;
 use graphic_types::raster_types::{CPU, Image, Raster, Texture, TextureWeakRef, WeakCPU};
 use graphic_types::{Adjustment, Effects};
-use rendering::vello_scene_builder::{EffectsRenderer, GeneratorTile, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
+use rendering::vello_scene_builder::{EffectsRenderer, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use vello_gpu::kurbo::Affine;
@@ -402,30 +402,15 @@ struct AdjustedTexture {
 #[derive(Default)]
 struct ImageTextures {
 	textures: HashMap<ImageKey, ImageTexture>,
-	generator_tiles: HashMap<GeneratorTile, TextureWeakRef>,
 	render_count: u64,
 }
 
 impl ImageTextures {
-	/// A view of the premultiplied texture for `image`, uploading CPU pixels or a generator's tile rendered on the CPU the first time they're drawn.
+	/// A view of the premultiplied texture for `image`, uploading CPU pixels the first time they're drawn.
 	fn prepare(&mut self, executor: &WgpuExecutor, queue: &wgpu::Queue, image: &SceneImage, max_texture_size: u32, held: &mut Vec<Texture>) -> Option<wgpu::TextureView> {
 		let key = match image {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster { raster, .. } => ImageKey::Raster(raster.buffer_id()),
-			SceneImage::GeneratorTile { pattern, tile } => {
-				let texture = match self.generator_tiles.get(tile).and_then(TextureWeakRef::upgrade) {
-					Some(texture) => texture,
-					None => {
-						let (pixels, width, height) = tile.render(pattern).ok()?.to_flat_u8();
-						let texture = upload_pixels(executor, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?;
-						self.generator_tiles.insert(*tile, texture.downgrade());
-						texture
-					}
-				};
-				let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-				held.push(texture);
-				return Some(view);
-			}
 			// Effects results are premultiplied already
 			SceneImage::Rendered(texture) => return Some(texture.create_view(&wgpu::TextureViewDescriptor::default())),
 			SceneImage::Texture(_) => return None,
@@ -447,11 +432,11 @@ impl ImageTextures {
 						let (pixels, width, height) = raster.to_flat_u8();
 						upload_pixels(executor, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?
 					}
-					SceneImage::Rendered(_) | SceneImage::Texture(_) | SceneImage::GeneratorTile { .. } => return None,
+					SceneImage::Rendered(_) | SceneImage::Texture(_) => return None,
 				};
 				let raster = match image {
 					SceneImage::Raster { raster, .. } => Some(raster.downgrade()),
-					SceneImage::Pixels(_) | SceneImage::Texture(_) | SceneImage::Rendered(_) | SceneImage::GeneratorTile { .. } => None,
+					SceneImage::Pixels(_) | SceneImage::Texture(_) | SceneImage::Rendered(_) => None,
 				};
 				self.textures.insert(
 					key.clone(),
@@ -556,7 +541,6 @@ impl ImageTextures {
 		};
 
 		self.textures.retain(|key, image_texture| kept(key, image_texture) && image_texture.texture.upgrade().is_some());
-		self.generator_tiles.retain(|_, texture| texture.upgrade().is_some());
 
 		self.textures.values_mut().for_each(|image_texture| {
 			image_texture.adjusted.retain(|copy| copy.texture.upgrade().is_some());

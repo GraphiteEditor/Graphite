@@ -4,7 +4,7 @@ use core_types::{ATTR_EDITOR_FOOTPRINT_AREAS, ATTR_TRANSFORM, CloneVarArgs, Colo
 use core_types::{Ctx, ExtractIndex, ExtractPosition};
 use glam::{DAffine2, DVec2};
 use graphic_types::vector_types::Gradient;
-use graphic_types::{Artboard, Generator, Graphic, Vector};
+use graphic_types::{Artboard, Graphic, Vector};
 use raster_types::{CPU, GPU, Raster};
 
 #[derive(Debug, thiserror::Error)]
@@ -115,7 +115,6 @@ fn bake_footprint<T>(
 		Context -> Item<Raster<GPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
-		Context -> Item<Generator>,
 		Context -> Item<Artboard>,
 		Context -> List<String>,
 		Context -> List<f64>,
@@ -126,7 +125,6 @@ fn bake_footprint<T>(
 		Context -> List<Raster<GPU>>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
-		Context -> List<Generator>,
 		Context -> List<Artboard>,
 	)]
 	value: impl Node<Context<'static>, Output = T>,
