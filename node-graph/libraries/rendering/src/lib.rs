@@ -1,3 +1,4 @@
+pub mod backend;
 pub mod convert_usvg_path;
 pub mod deferred_image;
 pub mod render_ext;
