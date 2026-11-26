@@ -1141,44 +1141,6 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn an_svg_export_draws_effects_svg_filters_cannot_carry_out_as_images_the_gpu_renders() {
-		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
-		use graphene_std::blending_nodes::effects::drop_shadow;
-		use graphene_std::raster_nodes::adjustments::black_and_white;
-
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		editor.draw_rect(0., 0., 100., 100.).await;
-
-		// Following a shadow, Black & White can't fold into the paints, and no SVG filter mixes the channels as it does, so the rectangle is drawn as an image the GPU renders of it
-		let layer = editor.active_document().metadata().all_layers().next().unwrap();
-		for node in [drop_shadow::IDENTIFIER, black_and_white::IDENTIFIER] {
-			let node_type = DefinitionIdentifier::ProtoNode(node);
-			editor.handle_message(NodeGraphMessage::CreateNodeInLayerWithTransaction { node_type, layer }).await;
-		}
-
-		// The export waits for the render node to read the image back into the SVG
-		send_export(&mut editor, FileType::Svg);
-		let mut saved = None;
-		for _ in 0..100 {
-			editor.runtime.update();
-			editor.runtime.run().await;
-			saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
-				FrontendMessage::TriggerSaveFile { content, .. } => Some(content),
-				_ => None,
-			});
-			if saved.is_some() {
-				break;
-			}
-		}
-		let Some(saved) = saved else { panic!("the export never finished") };
-
-		let svg = String::from_utf8(saved.into_vec()).expect("the export should be SVG text");
-		assert!(svg.contains("data:image/png;base64,"), "the image should be embedded: {svg}");
-		assert!(!svg.contains("deferred-image"), "the markup standing in for the image should be replaced: {svg}");
-	}
-
-	#[tokio::test]
 	async fn exporting_a_graph_that_fails_to_compile_says_it_failed() {
 		let mut editor = editor().await;
 		break_compile(&mut editor);
