@@ -150,7 +150,7 @@ fn render(
 				Poll::Error(error) => return Poll::Error(error),
 			};
 
-			let mut draw = |scene: &mut VelloSceneBuilder| data.render_to_vello(scene, Default::default(), &render_params);
+			let mut draw = |scene: &mut VelloSceneBuilder| data.render_to(scene, Default::default(), &render_params);
 			let texture = match executor.render_vello(footprint.resolution, footprint.transform, &mut draw) {
 				Ok(texture) => texture,
 				// Leave the output transparent, at a size the GPU can hold, rather than taking down the editor

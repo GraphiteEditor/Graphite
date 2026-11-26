@@ -151,7 +151,7 @@ impl EffectMap {
 	pub fn draw(&self, scene: &mut VelloSceneBuilder, layout: &EffectMapLayout) {
 		scene.capture_next_effects(self.capture);
 		self.content
-			.render_to_vello(scene, self.content_to_document, &image_render_params(&self.render_params, layout.document_to_pixels, layout.size));
+			.render_to(scene, self.content_to_document, &image_render_params(&self.render_params, layout.document_to_pixels, layout.size));
 	}
 }
 
@@ -251,18 +251,18 @@ where
 {
 	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 		if count >= self.len() {
-			return self.render_to_vello(scene, transform, render_params);
+			return self.render_to(scene, transform, render_params);
 		}
 
 		let first: List<T> = (0..count).filter_map(|index| self.clone_item(index)).collect();
-		first.render_to_vello(scene, transform, render_params);
+		first.render_to(scene, transform, render_params);
 	}
 }
 
 impl DrawnItems for Graphic {
 	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 		if count > 0 {
-			self.render_to_vello(scene, transform, render_params);
+			self.render_to(scene, transform, render_params);
 		}
 	}
 }
@@ -336,7 +336,7 @@ impl DeferredImage {
 		let image_params = |render_params: &RenderParams| image_render_params(render_params, layout.document_to_pixels, layout.size);
 
 		match &self.content {
-			DeferredContent::Item(content) => content.render_to_vello(scene, self.user_to_document, &image_params(&self.render_params)),
+			DeferredContent::Item(content) => content.render_to(scene, self.user_to_document, &image_params(&self.render_params)),
 			DeferredContent::Beneath { clip, drawn } => {
 				// A clip rather than a layer, within which content reading what lies beneath it would find nothing
 				if let Some(clip) = clip {

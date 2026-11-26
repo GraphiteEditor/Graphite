@@ -391,7 +391,7 @@ async fn rasterize_with_vello(data: List<Graphic>, extent: DAffine2, resolution:
 		..Default::default()
 	};
 	let texture = executor
-		.render_vello(resolution, view, &mut |scene| data.render_to_vello(scene, DAffine2::IDENTITY, &render_params))
+		.render_vello(resolution, view, &mut |scene| data.render_to(scene, DAffine2::IDENTITY, &render_params))
 		.map_err(NodeError::new)?;
 	let raster = ConvertAsync::<Image, _>::convert(Brushwork::new(texture), executor).await;
 
