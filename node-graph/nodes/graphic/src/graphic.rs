@@ -1,14 +1,12 @@
 use brush_types::Stroke;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{AttributeValueDyn, Item, List, ListDyn, NodeIdPath};
-use core_types::{ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_EFFECTS, ATTR_TRANSFORM, AnyHash, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, OwnedContextImpl};
+use core_types::{ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, AnyHash, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, OwnedContextImpl};
 use glam::{DAffine2, DVec2};
 use graphic_types::graphic::{Graphic, IntoGraphicList, is_lone_anonymous_leaf};
-use graphic_types::{Artboard, Effects, Vector};
+use graphic_types::{Artboard, Vector};
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
-use raster_kernels::adjustments::PreparedAdjustment;
-use raster_kernels::value_effects;
 use raster_types::{CPU, GPU, Raster};
 use std::any::Any;
 use std::cmp::Ordering;
@@ -972,18 +970,10 @@ fn colors_to_gradient(
 #[node_macro::node(category("Gradient"), icon("NodeGradientToColors"), name("Gradient to Colors"))]
 fn gradient_to_colors(
 	_: impl Ctx,
-	/// The gradient whose stops become colors. Any adjustments applied to the gradient are baked into each stop's color.
+	/// The gradient whose stops become colors.
 	gradient: Item<Gradient>,
 ) -> List<Color> {
-	// The adjustments the gradient carries change each stop's color
-	let adjustments = gradient.attribute::<Effects>(ATTR_EFFECTS).map(value_effects::adjustments).unwrap_or_default();
-	let adjustments: Vec<PreparedAdjustment> = adjustments.iter().map(PreparedAdjustment::new).collect();
-
-	let mut colors = gradient.into_element().into_color_list();
-	for color in colors.iter_element_values_mut() {
-		*color = adjustments.iter().fold(*color, |color, adjustment| adjustment.adjust(color));
-	}
-	colors
+	gradient.into_element().into_color_list()
 }
 
 #[cfg(test)]

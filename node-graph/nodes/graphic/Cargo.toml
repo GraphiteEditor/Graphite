@@ -18,7 +18,6 @@ workspace = true
 core-types = { workspace = true }
 brush-types = { workspace = true }
 graphic-types = { workspace = true }
-raster-kernels = { workspace = true }
 vector-types = { workspace = true }
 raster-types = { workspace = true }
 
