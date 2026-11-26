@@ -63,7 +63,6 @@ vectorize-nodes = { workspace = true }
 
 # Workspace dependencies
 log = { workspace = true }
-futures = { workspace = true }
 glam = { workspace = true }
 node-macro = { workspace = true }
 reqwest = { workspace = true }
@@ -91,4 +90,5 @@ web-sys = { workspace = true, optional = true, features = [
 ] }
 
 [dev-dependencies]
+futures = { workspace = true }
 tokio = { workspace = true }
