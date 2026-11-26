@@ -5,7 +5,7 @@ use core_types::{Color, Ctx, OwnedContextImpl, num_traits};
 use core_types::{Context, Interrupt};
 use glam::{DAffine2, DMat2, DVec2};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::{Artboard, Generator, Graphic, Vector};
+use graphic_types::{Artboard, Graphic, Vector};
 use math_parser::ast;
 use math_parser::context::{EvalContext, NothingMap, ValueProvider};
 use math_parser::executer::EvalError;
@@ -1719,7 +1719,6 @@ fn switch<T: Send>(
 		Context -> Item<Raster<GPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
-		Context -> Item<Generator>,
 		Context -> Item<Artboard>,
 		Context -> Item<Bundle<String>>,
 		Context -> Item<Bundle<bool>>,
@@ -1733,7 +1732,6 @@ fn switch<T: Send>(
 		Context -> Item<Bundle<Raster<GPU>>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
-		Context -> Item<Bundle<Generator>>,
 		Context -> Item<Bundle<Artboard>>,
 	)]
 	if_true: impl Node<Context<'static>, Output = Item<T>>,
@@ -1751,7 +1749,6 @@ fn switch<T: Send>(
 		Context -> Item<Raster<GPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
-		Context -> Item<Generator>,
 		Context -> Item<Artboard>,
 		Context -> Item<Bundle<String>>,
 		Context -> Item<Bundle<bool>>,
@@ -1765,7 +1762,6 @@ fn switch<T: Send>(
 		Context -> Item<Bundle<Raster<GPU>>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
-		Context -> Item<Bundle<Generator>>,
 		Context -> Item<Bundle<Artboard>>,
 	)]
 	if_false: impl Node<Context<'static>, Output = Item<T>>,
