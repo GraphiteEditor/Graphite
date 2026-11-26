@@ -1,6 +1,6 @@
 use crate::WgpuExecutor;
 use crate::vello_effects::{EffectPasses, EffectTextures};
-use glam::{DAffine2, UVec2};
+use glam::{DMat2, UVec2};
 use graphic_types::Effects;
 use graphic_types::effects::EffectCapture;
 use raster_types::{Texture, TextureWeakRef, WeakCPU};
@@ -337,7 +337,7 @@ impl EffectsRenderer for RenderContext<'_> {
 		view: Affine,
 		effects: &Effects,
 		fill: f32,
-		effect_to_pixels: DAffine2,
+		lengths_to_pixels: DMat2,
 		capture: Option<EffectCapture>,
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> wgpu::Texture {
@@ -346,7 +346,7 @@ impl EffectsRenderer for RenderContext<'_> {
 
 		let queue = self.queue().lock();
 		let effect_textures = &mut self.canvas.effect_textures;
-		let result = (self.renderer.effect_passes).apply(self.executor, &queue, effect_textures, &content_texture, effects, fill, effect_to_pixels.matrix2, capture);
+		let result = (self.renderer.effect_passes).apply(self.executor, &queue, effect_textures, &content_texture, effects, fill, lengths_to_pixels, capture);
 		effect_textures.release(content_texture);
 
 		result
