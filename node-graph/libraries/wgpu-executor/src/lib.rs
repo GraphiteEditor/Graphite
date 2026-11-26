@@ -1,10 +1,8 @@
 mod buffer;
 mod context;
-mod deferred_svg_images;
 mod pipeline;
 mod texture_cache;
 pub mod texture_conversion;
-mod vello_effects;
 mod vello_render;
 
 use crate::texture_cache::TextureCache;

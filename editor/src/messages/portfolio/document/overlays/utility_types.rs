@@ -340,7 +340,7 @@ impl OverlayContext {
 	}
 
 	/// Draws the recorded overlays, resolving layers against `rendered`.
-	pub fn render(&self, rendered: &RenderedLayers) -> VelloSceneBuilder<'static> {
+	pub fn render(&self, rendered: &RenderedLayers) -> VelloSceneBuilder {
 		let mut overlays = OverlayContextInternal::new(self.viewport);
 		for command in self.commands().iter() {
 			command(&mut overlays, rendered);
@@ -625,12 +625,12 @@ pub enum DrawHandles {
 }
 
 struct OverlayContextInternal {
-	scene: VelloSceneBuilder<'static>,
+	scene: VelloSceneBuilder,
 	viewport: ViewportMessageHandler,
 }
 
 /// An empty scene covering the viewport's physical pixels, matching the resolution the viewport renders at.
-fn overlay_scene(viewport: &ViewportMessageHandler) -> VelloSceneBuilder<'static> {
+fn overlay_scene(viewport: &ViewportMessageHandler) -> VelloSceneBuilder {
 	// The smallest texture size limit WebGL2 guarantees, which only matters for the overlays' tiny pattern images
 	const MAX_TEXTURE_SIZE: u32 = 2048;
 
