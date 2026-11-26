@@ -2767,12 +2767,10 @@ dependencies = [
  "dyn-any",
  "glam",
  "graphene-hash",
- "graphene-resource",
  "node-macro",
  "raster-types",
  "serde",
  "serde_json",
- "tsify",
  "vector-types",
  "wasm-bindgen",
 ]
@@ -5794,20 +5792,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "raster-kernels"
-version = "0.0.0"
-dependencies = [
- "core-types",
- "fastnoise-lite",
- "glam",
- "graphene-resource",
- "graphic-types",
- "raster-types",
- "thiserror 2.0.21",
- "vector-types",
-]
-
-[[package]]
 name = "raster-nodes"
 version = "0.0.0"
 dependencies = [
@@ -5815,16 +5799,18 @@ dependencies = [
  "color",
  "core-types",
  "dyn-any",
+ "fastnoise-lite",
  "futures",
  "glam",
  "graphene-core",
  "graphene-hash",
  "graphene-resource",
- "graphic-types",
  "image",
  "ndarray",
  "node-macro",
- "raster-kernels",
+ "num_enum",
+ "rand",
+ "rand_chacha",
  "raster-types",
  "serde",
  "thiserror 2.0.21",

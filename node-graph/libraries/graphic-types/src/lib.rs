@@ -1,7 +1,5 @@
-pub mod adjustment;
 pub mod appearance;
 pub mod artboard;
-pub mod generator;
 pub mod graphic;
 
 // Re-export all transitive dependencies so downstream crates only need to depend on graphic-types
@@ -10,7 +8,6 @@ pub use raster_types;
 pub use vector_types;
 
 // Re-export commonly used types at the crate root
-pub use adjustment::Adjustment;
 pub use appearance::{Appearance, Cover, CoverPlacement, Coverage, FillAndStroke, stamp_coverage};
 pub use artboard::Artboard;
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};
