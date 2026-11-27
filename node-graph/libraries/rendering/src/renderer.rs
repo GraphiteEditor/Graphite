@@ -1,4 +1,4 @@
-use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GradientPaint, GroupBounds, Paint, PixelGrid, RenderBackend};
+use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GradientPaint, GroupBounds, Paint, PixelGrid, RenderBackend, StrokedPath};
 use crate::deferred_image::{self, DeferredContent, DeferredImage, EffectMap};
 use crate::render_ext::{PaintTarget, RenderExt};
 use crate::svg_backdrop::{self, OpenGroup, OpenGroups};
@@ -65,7 +65,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
 use vector_types::gradient::{GradientSettings, GradientSpread};
-use vello_gpu::peniko;
+use vello_gpu::peniko::{self, Fill};
 
 mod filters;
 mod masks;
@@ -2983,6 +2983,7 @@ pub enum RenderOutputType {
 	#[default]
 	Svg,
 	Vello,
+	Pdf,
 }
 
 /// Static state used while rendering
@@ -3000,8 +3001,12 @@ pub struct RenderParams {
 	pub render_output_type: RenderOutputType,
 	/// Are we exporting
 	pub for_export: bool,
-	/// Emits text as SVG `<text>` with its fonts embedded, for an SVG file, rather than as glyph outlines.
+	/// Keeps exported text as text with its fonts embedded, as SVG `<text>` or PDF glyphs, rather than as the outlines of its glyphs.
 	pub embed_fonts: bool,
+	/// Puts each artboard of an exported PDF on a page of its own.
+	pub artboards_as_pages: bool,
+	/// What an exported document records about itself.
+	pub export_metadata: Option<Arc<graphene_application_io::ExportMetadata>>,
 	/// Are we generating a mask in this render pass? Used to see if fill should be multiplied with alpha.
 	pub for_mask: bool,
 	/// Are we generating a mask for alignment? Used to prevent unnecessary transforms in masks
@@ -3133,7 +3138,7 @@ fn draw_raster_outline(backend: &mut dyn RenderBackend, outline_transform: &DAff
 	let mut outline_path = rectangle_path(DVec2::ZERO, DVec2::ONE);
 	outline_path.apply_affine(Affine::new(outline_transform.to_cols_array()));
 
-	backend.stroke(&outline_path, &outline_stroke, DAffine2::IDENTITY, &Paint::Solid(outline_color));
+	backend.stroke(&StrokedPath::Uncached(&outline_path), &outline_stroke, DAffine2::IDENTITY, &Paint::Solid(outline_color));
 }
 
 /// Emits an SVG `<path>` element for each outline in `outlines`, all filled by the `fill_paint` through one paint server, so the GPU renders a paint only it draws once for all of them.
@@ -3893,6 +3898,11 @@ pub trait Render: BoundingBox {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams);
 
 	fn render_to(&self, backend: &mut dyn RenderBackend, transform: DAffine2, _render_params: &RenderParams);
+
+	/// The content as artboards, which a PDF can put on pages of their own.
+	fn as_artboards(&self) -> Option<&List<Artboard>> {
+		None
+	}
 
 	/// The upstream click targets for each layer are collected during the render so that they do not have to be calculated for each click detection.
 	/// `inherited_appearance` is the nearest ancestor's appearance, cascading to items that lack their own, mirroring the render cascade.
@@ -4705,7 +4715,7 @@ impl Render for Graphic {
 }
 
 /// Reads the artboard metadata for the item at `index` from a `List<Artboard>`.
-fn read_artboard_attributes(list: &List<Artboard>, index: usize) -> (DVec2, DVec2, Color, bool) {
+pub(crate) fn read_artboard_attributes(list: &List<Artboard>, index: usize) -> (DVec2, DVec2, Color, bool) {
 	let location: DVec2 = list.attribute_cloned_or_default(ATTR_LOCATION, index);
 	let dimensions: DVec2 = list.attribute_cloned_or_default(ATTR_DIMENSIONS, index);
 	let background: Color = list.attribute_cloned_or_default(ATTR_BACKGROUND, index);
@@ -4714,6 +4724,10 @@ fn read_artboard_attributes(list: &List<Artboard>, index: usize) -> (DVec2, DVec
 }
 
 impl Render for List<Artboard> {
+	fn as_artboards(&self) -> Option<&List<Artboard>> {
+		Some(self)
+	}
+
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		let record = render.record_drawn(|| self.clone(), render.transform, render_params);
 
@@ -4811,7 +4825,7 @@ impl Render for List<Artboard> {
 			backend.pop();
 
 			if clip {
-				backend.push_clip(&rect, transform);
+				backend.push_clip(&rect, transform, Fill::NonZero);
 			}
 
 			// Since the content's transform is right multiplied in when rendering the content, we just need to right multiply by the artboard offset here.
@@ -5314,6 +5328,19 @@ fn overlaps_pixels(backend: &dyn RenderBackend, bounds: [DVec2; 2], transform: D
 	min.x - inflation < size.x as f64 && max.x + inflation > 0. && min.y - inflation < size.y as f64 && max.y + inflation > 0.
 }
 
+/// Clips what follows, until [`RenderBackend::pop`], to the inside or `outside` of the closed `path` given in the space of `transform`, for a stroke reaching `reach` past it.
+fn clip_to_stroke_side(backend: &mut dyn RenderBackend, path: &kurbo::BezPath, outside: bool, reach: f64, transform: DAffine2) {
+	if !outside {
+		return backend.push_clip(path, transform, Fill::NonZero);
+	}
+
+	// Everything but the path's interior, as the even-odd area between a rectangle around the stroke and the outline of what the path fills by the nonzero rule
+	let outline = svg_backdrop::united_outline(std::slice::from_ref(path)).unwrap_or_else(|| path.clone());
+	let mut outside_path = path.bounding_box().inflate(reach, reach).to_path(kurbo::DEFAULT_ACCURACY);
+	outside_path.extend(outline.iter());
+	backend.push_clip(&outside_path, transform, Fill::EvenOdd);
+}
+
 /// Draws one item of vector content into the render backend: fill and stroke paints, blend and opacity layering,
 /// stroke alignment compositing, and the sibling clipping run carried in `clip_masker` (inert for a lone item).
 #[allow(clippy::too_many_arguments)]
@@ -5488,10 +5515,7 @@ fn render_vector_item_to_backend(
 
 		match paint_brush(paint, multiplied_transform, render_params.for_mask) {
 			PaintBrush::Nothing => {}
-			PaintBrush::Paint(brush) => {
-				let outline = placed.stroke_outline(&stroke, backend.stroke_tolerance(element_transform));
-				backend.fill(&outline, element_transform, &brush);
-			}
+			PaintBrush::Paint(brush) => backend.stroke(&StrokedPath::Cached(&placed), &stroke, element_transform, &brush),
 			// Any other graphic content paints as a texture clipped to the stroked region
 			PaintBrush::Clipped => {
 				let stroked = placed.stroke_outline(&stroke, 0.01);
@@ -5508,8 +5532,7 @@ fn render_vector_item_to_backend(
 		RenderMode::Outline => {
 			let (outline_stroke, outline_color) = get_outline_styles(render_params);
 
-			let outline = placed.stroke_outline(&outline_stroke, backend.stroke_tolerance(element_transform));
-			backend.fill(&outline, element_transform, &Paint::Solid(outline_color));
+			backend.stroke(&StrokedPath::Cached(&placed), &outline_stroke, element_transform, &Paint::Solid(outline_color));
 		}
 		_ => {
 			// The shape's own bounds as placed, which SVG also fits a paint overlay to
@@ -5535,6 +5558,25 @@ fn render_vector_item_to_backend(
 					return;
 				}
 
+				let outside = stroke.is_some_and(|stroke| stroke.align == StrokeAlign::Outside);
+				if backend.clips_aligned_strokes() {
+					// Reaches past the stroke drawn at twice its width, so the clip around the path covers all of it
+					let reach = stroke.map_or(0., |stroke| stroke.max_aabb_inflation(true)) * 2. + 1.;
+					let draw_aligned_stroke = |backend: &mut dyn RenderBackend| {
+						clip_to_stroke_side(backend, path, outside, reach, element_transform);
+						do_stroke(backend, 2.);
+						backend.pop();
+					};
+					if wants_stroke_below {
+						draw_aligned_stroke(backend);
+						do_fill(backend);
+					} else {
+						do_fill(backend);
+						draw_aligned_stroke(backend);
+					}
+					return;
+				}
+
 				// The stroke is drawn at twice its width, masked to the half inside or outside the filled path.
 				// The mask must draw at full alpha so the inverted mask fully hides the path interior, while the outer opacity/blend layer (above) handles the user-set opacity.
 				let mut mask_item = Item::new_from_element(element.clone())
@@ -5552,7 +5594,6 @@ fn render_vector_item_to_backend(
 				let (largest_scale, _) = singular_values(applied_stroke_transform);
 				let [min, max] = Quad::from_box(bounds).inflate(inflation * largest_scale).bounding_box();
 				let mask_bounds = GroupBounds::in_document(kurbo::Rect::new(min.x, min.y, max.x, max.y));
-				let outside = stroke.is_some_and(|stroke| stroke.align == StrokeAlign::Outside);
 
 				let draw_aligned_stroke = |backend: &mut dyn RenderBackend| {
 					backend.masked(
@@ -7141,7 +7182,8 @@ fn synthesized_tilt_tan(run: &parley::Run<'_, ()>) -> f64 {
 
 /// Positions the glyphs of `glyph_run` where [`draw_glyph_run_to_bezpaths`] places their outlines, for drawing as a native glyph run.
 /// With a nonzero `space_extra`, blank glyphs advance by it for justified spacing, and they and glyphs missing from the font are left out.
-fn positioned_glyphs(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_extra: f32) -> Vec<glifo::Glyph> {
+/// Each glyph comes with its index among the glyph run's glyphs.
+fn positioned_glyphs(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_extra: f32) -> Vec<(usize, glifo::Glyph)> {
 	let mut run_x = glyph_run.offset() + x_offset;
 	let run_y = glyph_run.baseline();
 
@@ -7153,7 +7195,7 @@ fn positioned_glyphs(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_
 	let normalized_coords: Vec<NormalizedCoord> = run.normalized_coords().iter().map(|c| NormalizedCoord::from_bits(c.to_bits())).collect();
 
 	let mut glyphs = Vec::new();
-	for glyph in glyph_run.glyphs() {
+	for (index, glyph) in glyph_run.glyphs().enumerate() {
 		let position = glifo::Glyph {
 			id: glyph.id,
 			x: run_x + glyph.x,
@@ -7162,7 +7204,7 @@ fn positioned_glyphs(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_
 		run_x += glyph.advance;
 
 		let Some(outlines) = &outlines else {
-			glyphs.push(position);
+			glyphs.push((index, position));
 			continue;
 		};
 		let Some(outline) = outlines.get(GlyphId::from(glyph.id)) else { continue };
@@ -7170,7 +7212,7 @@ fn positioned_glyphs(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_
 		let settings = DrawSettings::unhinted(Size::new(run.font_size()), LocationRef::new(&normalized_coords));
 		let mut probe = GeometryProbe::default();
 		if outline.draw(settings, &mut probe).is_ok() && probe.has_geometry {
-			glyphs.push(position);
+			glyphs.push((index, position));
 		} else if glyph.advance > 0. {
 			run_x += space_extra;
 		}
@@ -7186,11 +7228,15 @@ struct NativeGlyphRun {
 	normalized_coords: Vec<i16>,
 	glyph_transform: DAffine2,
 	glyphs: Vec<glifo::Glyph>,
+	/// The range of the laid-out text each glyph shows, or empty if they can't be traced back to it.
+	text_ranges: Vec<Range<usize>>,
 }
 
 impl NativeGlyphRun {
 	fn new(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f32, space_extra: f32, tilt_tan: f64) -> Self {
 		let run = glyph_run.run();
+		let (indices, glyphs): (Vec<usize>, Vec<glifo::Glyph>) = positioned_glyphs(glyph_run, x_offset, space_extra).into_iter().unzip();
+		let text_ranges = glyph_text_ranges(glyph_run).map_or_else(Vec::new, |ranges| indices.iter().filter_map(|&index| ranges.get(index).cloned()).collect());
 
 		Self {
 			font: run.font().clone(),
@@ -7198,20 +7244,50 @@ impl NativeGlyphRun {
 			normalized_coords: run.normalized_coords().iter().map(|coord| coord.to_bits()).collect(),
 			// Glyph transforms apply in the layout's downward Y, which flips the sign of a skew leaning glyph tops to the right
 			glyph_transform: DAffine2::from_cols_array(&Affine::skew(-(tilt_tan + synthesized_tilt_tan(run)), 0.).as_coeffs()),
-			glyphs: positioned_glyphs(glyph_run, x_offset, space_extra),
+			glyphs,
+			text_ranges,
 		}
 	}
 
-	fn draw(&self, backend: &mut dyn RenderBackend, mode: GlyphPaintMode, transform: DAffine2, paint: &Paint) {
-		let run = GlyphRun {
+	/// The glyph run showing the laid-out `text`.
+	fn glyph_run<'a>(&'a self, text: &'a str) -> GlyphRun<'a> {
+		GlyphRun {
 			font: &self.font,
 			font_size: self.font_size,
 			normalized_coords: &self.normalized_coords,
 			glyph_transform: self.glyph_transform,
 			glyphs: &self.glyphs,
-		};
-		backend.glyphs(&run, mode, transform, paint);
+			text,
+			text_ranges: &self.text_ranges,
+		}
 	}
+}
+
+/// The range of the laid-out text each glyph of `glyph_run` shows, in the order of its glyphs.
+/// `None` if the glyph run draws only part of its run, whose clusters then don't line up with its glyphs.
+fn glyph_text_ranges(glyph_run: &parley::GlyphRun<'_, ()>) -> Option<Vec<Range<usize>>> {
+	let run = glyph_run.run();
+	if (glyph_run.advance() - run.advance()).abs() > 1e-3 {
+		return None;
+	}
+
+	let mut ranges: Vec<Range<usize>> = Vec::new();
+	for cluster in run.visual_clusters() {
+		let text_range = cluster.text_range();
+		match cluster.glyphs().count() {
+			// A cluster without glyphs (like the rest of a ligature) belongs to the text of the glyph before it
+			0 => {
+				if let Some(last) = ranges.last_mut()
+					&& last.end == text_range.start
+				{
+					last.end = text_range.end;
+				}
+			}
+			glyph_count => ranges.extend(std::iter::repeat_n(text_range, glyph_count)),
+		}
+	}
+
+	(ranges.len() == glyph_run.glyphs().count()).then_some(ranges)
 }
 
 /// The uniform scale of a transform that only rotates, reflects, and scales evenly, or `None` for one that stretches or skews.
@@ -8007,12 +8083,15 @@ fn render_text_item_to_backend(item: ItemRef<'_, String>, backend: &mut dyn Rend
 	let multiplied_transform = transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
 	let outline_mode = matches!(render_params.render_mode, RenderMode::Outline);
 
+	let draw_outlines = |backend: &mut dyn RenderBackend| {
+		if let Some(vectors) = text_item_as_vectors(item, render_params) {
+			vectors.render_to(backend, transform, render_params);
+		}
+	};
+
 	with_text_paints(item, render_params, multiplied_transform, |paints| {
-		if !backend.draws_glyphs() || !(outline_mode || paints.draw_natively()) {
-			if let Some(vectors) = text_item_as_vectors(item, render_params) {
-				vectors.render_to(backend, transform, render_params);
-			}
-			return;
+		if !(outline_mode || paints.draw_natively()) {
+			return draw_outlines(backend);
 		}
 
 		let (font, typesetting) = text_item_typesetting(item);
@@ -8030,6 +8109,9 @@ fn render_text_item_to_backend(item: ItemRef<'_, String>, backend: &mut dyn Rend
 		}) else {
 			return;
 		};
+		if !runs.iter().all(|run| backend.draws_glyphs(&run.glyph_run(text))) {
+			return draw_outlines(backend);
+		}
 
 		let affine = Affine::new(multiplied_transform.to_cols_array());
 		// Padded by the font size, since glyphs can overhang their layout box
@@ -8062,18 +8144,19 @@ fn render_text_item_to_backend(item: ItemRef<'_, String>, backend: &mut dyn Rend
 				if outline_mode {
 					let (outline_stroke, outline_color) = get_outline_styles(render_params);
 					runs.iter()
-						.for_each(|run| run.draw(backend, GlyphPaintMode::Stroke(&outline_stroke), multiplied_transform, &Paint::Solid(outline_color)));
+						.for_each(|run| backend.glyphs(&run.glyph_run(text), GlyphPaintMode::Stroke(&outline_stroke), multiplied_transform, &Paint::Solid(outline_color)));
 					return;
 				}
 
 				let draw_fill = |backend: &mut dyn RenderBackend| {
 					if let PaintBrush::Paint(paint) = &fill_brush {
-						runs.iter().for_each(|run| run.draw(backend, GlyphPaintMode::Fill, multiplied_transform, paint));
+						runs.iter().for_each(|run| backend.glyphs(&run.glyph_run(text), GlyphPaintMode::Fill, multiplied_transform, paint));
 					}
 				};
 				let draw_stroke = |backend: &mut dyn RenderBackend| {
 					if let (Some(local_stroke), PaintBrush::Paint(paint)) = (&local_stroke, &stroke_brush) {
-						runs.iter().for_each(|run| run.draw(backend, GlyphPaintMode::Stroke(local_stroke), multiplied_transform, paint));
+						runs.iter()
+							.for_each(|run| backend.glyphs(&run.glyph_run(text), GlyphPaintMode::Stroke(local_stroke), multiplied_transform, paint));
 					}
 				};
 

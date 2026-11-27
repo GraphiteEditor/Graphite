@@ -26,6 +26,7 @@ brush-types = { workspace = true }
 graphene-hash = { workspace = true }
 graphene-resource = { workspace = true }
 text-nodes = { workspace = true }
+graphene-application-io = { workspace = true }
 
 # Workspace dependencies
 glam = { workspace = true }
@@ -40,6 +41,7 @@ graphic-types = { workspace = true }
 raster-kernels = { workspace = true }
 vello_gpu = { workspace = true }
 glifo = { workspace = true }
+krilla = { workspace = true }
 wgpu = { workspace = true }
 parley = { workspace = true }
 skrifa = { workspace = true }

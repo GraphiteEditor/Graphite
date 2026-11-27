@@ -1,0 +1,877 @@
+//! Draws graphic content into a PDF document with krilla, keeping vector geometry, gradients, and text as such.
+
+use crate::backend::{EffectsGroup, GlyphPaintMode, GlyphRun, GroupBounds, Paint, PixelGrid, RenderBackend, StrokedPath};
+use crate::deferred_image::{MAX_DEFERRED_IMAGE_PIXELS, image_layout};
+use crate::renderer::{Render, RenderParams, gradient_placement, read_artboard_attributes, transform_is_invertible};
+use core_types::blending::BlendMode;
+use core_types::color::{Color, SRGBA8};
+use core_types::list::{ATTR_EDITOR_LAYER_PATH, Item, List, NodeIdPath};
+use core_types::math::quad::Quad;
+use glam::{DAffine2, DVec2, UVec2};
+use graphic_types::generator::GeneratorPattern;
+use graphic_types::raster_types::{CPU, Raster, Texture};
+use graphic_types::vector_types::gradient_standard::GradientShape;
+use graphic_types::{Adjustment, Artboard};
+use krilla::color::rgb;
+use krilla::geom::{PathBuilder, Point, Size, Transform};
+use krilla::mask::{Mask, MaskType};
+use krilla::num::NormalizedF32;
+use krilla::page::PageSettings;
+use krilla::paint::{FillRule, LineCap, LineJoin, LinearGradient, RadialGradient, SpreadMethod, Stop, StrokeDash};
+use krilla::surface::Surface;
+use krilla::text::{Font, KrillaGlyph};
+use kurbo::{Affine, BezPath, PathEl, Rect, Shape, Stroke};
+use raster_kernels::adjustments::adjusted_raster;
+use skrifa::MetadataProvider;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use vector_types::gradient::GradientSpread;
+use vello_gpu::peniko::{self, Fill};
+
+/// The resolution, in pixels per inch, of the images the GPU renders of content the PDF can't draw itself, at an export scale of 1.
+pub const DEFERRED_IMAGE_DPI: f64 = 300.;
+
+const POINTS_PER_INCH: f64 = 72.;
+
+/// How the content of a PDF goes onto its page.
+#[derive(Clone, Copy, Debug)]
+pub struct PdfPage {
+	/// The page's size in points.
+	pub size: DVec2,
+	/// Places the document on the page.
+	pub transform: DAffine2,
+	/// The pixels per point of the images the GPU renders of content the PDF can't draw itself, like effects.
+	pub raster_scale: f64,
+}
+
+impl PdfPage {
+	/// A page of `size` points with `transform` placing the document on it, whose images of content the PDF can't draw itself have [`DEFERRED_IMAGE_DPI`] times `export_scale` pixels per inch.
+	pub fn new(size: DVec2, transform: DAffine2, export_scale: f64) -> Self {
+		Self {
+			size,
+			transform,
+			raster_scale: export_scale * DEFERRED_IMAGE_DPI / POINTS_PER_INCH,
+		}
+	}
+
+	/// The page's area in the document's space.
+	fn area_in_document(&self) -> Quad {
+		self.transform.inverse() * Quad::from_box([DVec2::ZERO, self.size])
+	}
+}
+
+/// Supplies the images of content a PDF can't draw itself, like effects and generators, which the GPU renders.
+pub trait PdfImages {
+	/// The image of what `draw` draws onto `size` pixels that `view` maps the document into, or `None` if there is none.
+	/// The images are asked for in the same order each time a document is drawn.
+	fn image(&mut self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut dyn RenderBackend)) -> Option<Raster<CPU>>;
+}
+
+/// Leaves out the content a PDF can't draw itself.
+impl PdfImages for () {
+	fn image(&mut self, _size: UVec2, _view: DAffine2, _draw: &mut dyn FnMut(&mut dyn RenderBackend)) -> Option<Raster<CPU>> {
+		None
+	}
+}
+
+/// Renders `content` into a PDF document, on one page or with each artboard on its own, drawing the content it can't draw itself from `images`.
+pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, render_params: &RenderParams, images: &mut dyn PdfImages) -> Result<Vec<u8>, String> {
+	let artboards = content.as_artboards().filter(|artboards| render_params.artboards_as_pages && !artboards.is_empty());
+
+	// Each artboard on a page of its own sized to it, or all the content on the one page
+	let pages: Vec<(PdfPage, Option<usize>)> = match artboards {
+		Some(artboards) => (0..artboards.len())
+			.map(|index| {
+				let (location, dimensions, ..) = read_artboard_attributes(artboards, index);
+
+				// An artboard of negative dimensions spans back from its location, as it's drawn
+				let corner = location.min(location + dimensions);
+				let artboard_page = PdfPage {
+					size: dimensions.abs(),
+					transform: DAffine2::from_translation(-corner),
+					raster_scale: page.raster_scale,
+				};
+				(artboard_page, Some(index))
+			})
+			.collect(),
+		None => vec![(*page, None)],
+	};
+
+	let mut document = krilla::Document::new();
+	let mut state = DocumentState {
+		fonts: RefCell::new(HashMap::new()),
+		left_out: BTreeSet::new(),
+		images,
+		page: *page,
+		embeds_fonts: render_params.embed_fonts,
+	};
+
+	for (page, artboard_index) in &pages {
+		let Some(page_size) = Size::from_wh(page.size.x as f32, page.size.y as f32) else {
+			return Err(format!("A PDF page can't be {} by {} points", page.size.x, page.size.y));
+		};
+		if !page.transform.matrix2.determinant().is_normal() {
+			return Err("The PDF page's view of the document is degenerate".to_string());
+		}
+		state.page = *page;
+
+		let mut pdf_page = document.start_page_with(PageSettings::new(page_size));
+		let mut surface = pdf_page.surface();
+		surface.push_transform(&to_krilla_transform(page.transform));
+
+		let mut backend = PdfBackend {
+			surface: &mut surface,
+			document: &mut state,
+			pushed: Vec::new(),
+		};
+		match (artboards, artboard_index) {
+			(Some(artboards), Some(index)) => {
+				if let Some(artboard) = artboards.element(*index) {
+					let artboard = List::new_from_item(Item::from_parts(artboard.clone(), artboards.clone_item_attributes(*index)));
+					artboard.render_to(&mut backend, DAffine2::IDENTITY, render_params);
+				}
+			}
+			_ => content.render_to(&mut backend, DAffine2::IDENTITY, render_params),
+		}
+		backend.end_pushed();
+
+		surface.pop();
+		surface.finish();
+		pdf_page.finish();
+	}
+
+	if let Some(metadata) = &render_params.export_metadata {
+		document.set_metadata(krilla::metadata::Metadata::new().title(metadata.title.clone()).creator("Graphite".to_string()));
+
+		if let Some(artboards) = artboards {
+			document.set_outline(artboard_bookmarks(artboards, metadata));
+		}
+	}
+
+	if !state.left_out.is_empty() {
+		let left_out: Vec<_> = state.left_out.iter().copied().collect();
+		log::warn!("The PDF leaves out content it can't draw: {}", left_out.join(", "));
+	}
+
+	document.finish().map_err(|error| format!("The PDF could not be written: {error:?}"))
+}
+
+/// The bookmarks of the pages each artboard is on, named after the artboard.
+fn artboard_bookmarks(artboards: &List<Artboard>, metadata: &graphene_application_io::ExportMetadata) -> krilla::outline::Outline {
+	let mut outline = krilla::outline::Outline::new();
+
+	for index in 0..artboards.len() {
+		// An artboard's own layer ends the path of the layers it sits in
+		let layer = (artboards.attribute::<NodeIdPath>(ATTR_EDITOR_LAYER_PATH, index)).and_then(|path| path.0.element(path.0.len().checked_sub(1)?).copied());
+		let name = (metadata.artboard_names.iter())
+			.find(|(artboard_layer, _)| Some(*artboard_layer) == layer)
+			.map_or_else(|| format!("Artboard {}", index + 1), |(_, name)| name.clone());
+
+		let destination = krilla::destination::XyzDestination::new(index, Point::from_xy(0., 0.));
+		outline.push_child(krilla::outline::OutlineNode::new(name, destination));
+	}
+
+	outline
+}
+
+/// What drawing every part of a document shares, including the streams drawn for its masks.
+struct DocumentState<'a> {
+	/// The fonts the document embeds, by the IDs of their data and their index in it, or `None` for one krilla can't read.
+	fonts: RefCell<HashMap<(u64, u32), Option<Font>>>,
+	/// The kinds of content left out because the PDF can't draw them, reported once the document is done.
+	left_out: BTreeSet<&'static str>,
+	images: &'a mut dyn PdfImages,
+	/// The page being drawn.
+	page: PdfPage,
+	/// Whether text stays text with its fonts embedded, rather than the outlines of its glyphs.
+	embeds_fonts: bool,
+}
+
+impl DocumentState<'_> {
+	/// The font a glyph run draws with, embedding it the first time.
+	fn font(&self, font: &peniko::FontData) -> Option<Font> {
+		let mut fonts = self.fonts.borrow_mut();
+		let entry = fonts.entry((font.data.id(), font.index)).or_insert_with(|| {
+			let data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(font.data.clone());
+			Font::new(data.into(), font.index)
+		});
+		entry.clone()
+	}
+}
+
+/// Draws onto a PDF page, or a stream drawn for part of one like a mask, in the document's space.
+pub struct PdfBackend<'a, 'surface, 'images> {
+	surface: &'a mut Surface<'surface>,
+	document: &'a mut DocumentState<'images>,
+	/// How many surface states each push that [`RenderBackend::pop`] ends began.
+	pushed: Vec<usize>,
+}
+
+impl PdfBackend<'_, '_, '_> {
+	/// Ends whatever groups and clips were left open.
+	fn end_pushed(&mut self) {
+		if !self.pushed.is_empty() {
+			log::error!("A PDF leaves {} groups or clips unended", self.pushed.len());
+		}
+		while !self.pushed.is_empty() {
+			self.pop();
+		}
+	}
+
+	/// Notes that some kind of content is left out of the document.
+	fn leave_out(&mut self, kind: &'static str) {
+		self.document.left_out.insert(kind);
+	}
+
+	/// Calls `draw` with the surface placed by `transform` in the document's space.
+	fn draw_transformed(&mut self, transform: DAffine2, draw: impl FnOnce(&mut Surface)) {
+		self.surface.push_transform(&to_krilla_transform(transform));
+		draw(self.surface);
+		self.surface.pop();
+	}
+
+	/// Draws a path given in the space of `transform` with the current fill and stroke.
+	fn draw_path(&mut self, path: &BezPath, transform: DAffine2) {
+		let Some(path) = to_krilla_path(path) else { return };
+		self.draw_transformed(transform, |surface| surface.draw_path(&path));
+	}
+
+	/// Draws the image the GPU renders of what `draw` draws within `bounds` in the document's space, faded to `opacity` and blended by `blend_mode`.
+	fn draw_image_of(&mut self, bounds: Rect, opacity: f32, blend_mode: BlendMode, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		let page = self.document.page;
+		let document_to_view = DAffine2::from_scale(DVec2::splat(page.raster_scale)) * page.transform;
+		let view_size = page.size * page.raster_scale;
+		let bounds = [DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)];
+
+		let Some((placement, document_to_pixels, size)) = image_layout(DAffine2::IDENTITY, bounds, 0., document_to_view, view_size, MAX_DEFERRED_IMAGE_PIXELS) else {
+			return;
+		};
+		let Some(image) = self.document.images.image(size, document_to_pixels, draw) else {
+			self.leave_out("content without an image the GPU rendered");
+			return;
+		};
+
+		let Some(image) = to_krilla_image(&image) else { return };
+		let Some(unit_size) = Size::from_wh(1., 1.) else { return };
+		self.push_group(opacity, blend_mode, None);
+		self.draw_transformed(placement, |surface| surface.draw_image(image, unit_size));
+		self.pop();
+	}
+
+	/// Clips what follows to a path given in the space of `transform`, as one surface state.
+	fn push_clip_path(&mut self, path: &BezPath, transform: DAffine2, fill_rule: FillRule) {
+		// Placed in the path itself, since popping a transform would also end the clip pushed after it
+		match to_krilla_path(&(Affine::new(transform.to_cols_array()) * path.clone())) {
+			Some(path) => self.surface.push_clip_path(&path, &fill_rule),
+			// A path without an area to clip to hides everything, as a fully transparent group does
+			None => self.surface.push_opacity(NormalizedF32::ZERO),
+		}
+	}
+
+	/// Draws the image the GPU renders of a shape painted by a paint PDF can't describe, which `draw` draws, covering the shape's `bounds` in the space of `transform`.
+	fn draw_image_of_shape(&mut self, bounds: Rect, transform: DAffine2, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		let corners = Quad::from_box([DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)]);
+		let [min, max] = (transform * corners).bounding_box();
+		self.draw_image_of(Rect::new(min.x, min.y, max.x, max.y), 1., BlendMode::Normal, draw);
+	}
+
+	/// The page's area in the document's space, which content without bounds paints.
+	fn page_bounds(&self) -> Rect {
+		let [min, max] = self.document.page.area_in_document().bounding_box();
+		Rect::new(min.x, min.y, max.x, max.y)
+	}
+}
+
+impl RenderBackend for PdfBackend<'_, '_, '_> {
+	fn pixel_grid(&self) -> Option<PixelGrid> {
+		None
+	}
+
+	fn visible_area(&self) -> Option<[DVec2; 2]> {
+		Some(self.document.page.area_in_document().bounding_box())
+	}
+
+	fn clips_aligned_strokes(&self) -> bool {
+		true
+	}
+
+	fn fill(&mut self, path: &BezPath, transform: DAffine2, paint: &Paint) {
+		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform) else {
+			return self.draw_image_of_shape(path.bounding_box(), transform, &mut |backend| backend.fill(path, transform, paint));
+		};
+		self.surface.set_stroke(None);
+		self.surface.set_fill(Some(krilla::paint::Fill {
+			paint: krilla_paint,
+			opacity,
+			rule: FillRule::NonZero,
+		}));
+		self.draw_path(path, transform);
+	}
+
+	fn stroke(&mut self, path: &StrokedPath, stroke: &Stroke, transform: DAffine2, paint: &Paint) {
+		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform) else {
+			let outline = path.outline(stroke, self.stroke_tolerance(transform));
+			return self.draw_image_of_shape(outline.bounding_box(), transform, &mut |backend| backend.fill(&outline, transform, paint));
+		};
+		self.surface.set_fill(None);
+		self.surface.set_stroke(Some(to_krilla_stroke(stroke, krilla_paint, opacity)));
+		self.draw_path(path.path(), transform);
+	}
+
+	fn fill_everywhere(&mut self, paint: &Paint) {
+		let area = self.page_bounds().to_path(kurbo::DEFAULT_ACCURACY);
+		self.fill(&area, DAffine2::IDENTITY, paint);
+	}
+
+	fn draws_glyphs(&self, run: &GlyphRun) -> bool {
+		// Krilla embeds instances of variable fonts by their axes' user coordinates, which the normalized ones a run has don't map back to
+		self.document.embeds_fonts && run.normalized_coords.iter().all(|coord| *coord == 0) && self.document.font(run.font).is_some()
+	}
+
+	fn glyphs(&mut self, run: &GlyphRun, mode: GlyphPaintMode, transform: DAffine2, paint: &Paint) {
+		let (Some(font), Some(first)) = (self.document.font(run.font), run.glyphs.first()) else { return };
+		let font_size = run.font_size;
+
+		// The last glyph has no next one to advance to, so it advances by its own width
+		let font_ref = skrifa::FontRef::from_index(run.font.data.as_ref(), run.font.index).ok();
+		let metrics = font_ref
+			.as_ref()
+			.map(|font_ref| font_ref.glyph_metrics(skrifa::instance::Size::new(font_size), skrifa::instance::LocationRef::default()));
+		let own_advance = |id: u32| metrics.as_ref().and_then(|metrics| metrics.advance_width(skrifa::GlyphId::new(id))).unwrap_or(0.);
+
+		// The run is drawn in a space the glyph transform places around the baseline, while it applies around each glyph's own origin
+		let baseline = DAffine2::from_translation(DVec2::new(0., first.y as f64));
+		let glyph_space = baseline * run.glyph_transform * baseline.inverse();
+		let to_run_space = if transform_is_invertible(glyph_space) { glyph_space.inverse() } else { DAffine2::IDENTITY };
+
+		// Each glyph is offset to where that space places its origin, like one off the baseline such as an accent. Advances and offsets are measured in ems, with offsets pointing up.
+		let glyphs: Vec<KrillaGlyph> = (run.glyphs.iter().enumerate())
+			.map(|(index, glyph)| {
+				let advance = run.glyphs.get(index + 1).map_or_else(|| own_advance(glyph.id), |next| next.x - glyph.x);
+				let text_range = run.text_ranges.get(index).cloned().unwrap_or(0..0);
+
+				let origin = DVec2::new(glyph.x as f64, glyph.y as f64);
+				let offset = ((to_run_space.transform_point2(origin) - origin) / font_size as f64).as_vec2();
+				let y_offset = (first.y - glyph.y) / font_size - offset.y;
+				KrillaGlyph::new(krilla::text::GlyphId::new(glyph.id), advance / font_size, offset.x, y_offset, 0., text_range, None)
+			})
+			.collect();
+
+		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform * glyph_space) else {
+			// Padded by the font size around the glyphs' origins, since glyphs reach past them
+			let origins = run.glyphs.iter().map(|glyph| DVec2::new(glyph.x as f64, glyph.y as f64));
+			let (min, max) = origins.fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(min, max), origin| (min.min(origin), max.max(origin)));
+			let padding = font_size as f64;
+			let bounds = Rect::new(min.x - padding, min.y - padding, max.x + padding, max.y + padding);
+			return self.draw_image_of_shape(bounds, transform, &mut |backend| backend.glyphs(run, mode, transform, paint));
+		};
+		match mode {
+			GlyphPaintMode::Fill => {
+				self.surface.set_stroke(None);
+				self.surface.set_fill(Some(krilla::paint::Fill {
+					paint: krilla_paint,
+					opacity,
+					rule: FillRule::NonZero,
+				}));
+			}
+			GlyphPaintMode::Stroke(stroke) => {
+				self.surface.set_fill(None);
+				self.surface.set_stroke(Some(to_krilla_stroke(stroke, krilla_paint, opacity)));
+			}
+		}
+
+		let start = Point::from_xy(first.x, first.y);
+		self.draw_transformed(transform * glyph_space, |surface| surface.draw_glyphs(start, &glyphs, font, run.text, font_size, false));
+	}
+
+	fn raster(&mut self, raster: Raster<CPU>, adjustments: Vec<Adjustment>, transform: DAffine2) {
+		let raster = if adjustments.is_empty() { raster } else { adjusted_raster(&raster, &adjustments) };
+		let Some(size) = Size::from_wh(raster.width as f32, raster.height as f32) else { return };
+		let Some(image) = to_krilla_image(&raster) else { return };
+
+		self.draw_transformed(transform, |surface| surface.draw_image(image, size));
+	}
+
+	fn texture(&mut self, texture: Texture, transform: DAffine2) {
+		let corners = Quad::from_box([DVec2::ZERO, DVec2::new(texture.width() as f64, texture.height() as f64)]);
+		let [min, max] = (transform * corners).bounding_box();
+		let bounds = Rect::new(min.x, min.y, max.x, max.y);
+
+		self.draw_image_of(bounds, 1., BlendMode::Normal, &mut |backend| backend.texture(texture.clone(), transform));
+	}
+
+	fn generator(&mut self, pattern: &GeneratorPattern, transform: DAffine2) {
+		let bounds = self.page_bounds();
+		self.draw_image_of(bounds, 1., BlendMode::Normal, &mut |backend| backend.generator(pattern, transform));
+	}
+
+	fn push_group(&mut self, opacity: f32, blend_mode: BlendMode, bounds: Option<GroupBounds>) {
+		let mut pushes = 0;
+
+		// The group shows only within its bounds, as a layer clipped to them does
+		if let Some(bounds) = bounds {
+			self.push_clip_path(&bounds.area_path(), bounds.transform, FillRule::NonZero);
+			pushes += 1;
+		}
+
+		if blend_mode != BlendMode::Normal {
+			match to_krilla_blend_mode(blend_mode) {
+				Some(blend_mode) => {
+					self.surface.push_blend_mode(blend_mode);
+					pushes += 1;
+				}
+				None => self.leave_out("blend modes PDF lacks"),
+			}
+		}
+
+		// Isolated like a layer, so its parts blend with each other alone and the group blends with what lies beneath as a whole
+		self.surface.push_isolated();
+		pushes += 1;
+
+		if opacity < 1. {
+			self.surface.push_opacity(normalized(opacity));
+			pushes += 1;
+		}
+
+		self.pushed.push(pushes);
+	}
+
+	fn push_clip(&mut self, path: &BezPath, transform: DAffine2, fill_rule: Fill) {
+		let fill_rule = match fill_rule {
+			Fill::NonZero => FillRule::NonZero,
+			Fill::EvenOdd => FillRule::EvenOdd,
+		};
+		self.push_clip_path(path, transform, fill_rule);
+		self.pushed.push(1);
+	}
+
+	fn pop(&mut self) {
+		let Some(pushes) = self.pushed.pop() else {
+			log::error!("A PDF ends a group or clip it never began");
+			return;
+		};
+		for _ in 0..pushes {
+			self.surface.pop();
+		}
+	}
+
+	fn masked(&mut self, bounds: Option<GroupBounds>, inverted: bool, mask: &mut dyn FnMut(&mut dyn RenderBackend), content: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		// The mask and its content show only within the bounds, as a layer clipped to them does
+		if let Some(bounds) = bounds {
+			self.push_clip_path(&bounds.area_path(), bounds.transform, FillRule::NonZero);
+		}
+
+		// Soft masks in PDF only show content where the mask has alpha, and only aligned strokes, which this backend clips, are masked inverted
+		if inverted {
+			self.leave_out("inverted masks");
+			content(self);
+		} else {
+			let mut builder = self.surface.stream_builder();
+			let mut surface = builder.surface();
+			let mut mask_backend = PdfBackend {
+				surface: &mut surface,
+				document: &mut *self.document,
+				pushed: Vec::new(),
+			};
+			mask(&mut mask_backend);
+			mask_backend.end_pushed();
+			surface.finish();
+			let mask = builder.finish();
+
+			self.surface.push_mask(Mask::new(mask, MaskType::Alpha));
+			content(self);
+			self.surface.pop();
+		}
+
+		if bounds.is_some() {
+			self.surface.pop();
+		}
+	}
+
+	fn draw_placed(&mut self, placement: DAffine2, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		self.surface.push_transform(&to_krilla_transform(placement));
+		draw(self);
+		self.surface.pop();
+	}
+
+	fn effects(&mut self, group: &EffectsGroup, draw_paint: &mut dyn FnMut(usize, &mut dyn RenderBackend), content: &mut dyn FnMut(&mut dyn RenderBackend)) {
+		// The image covers what the effects paint past the content, reaching as far in the document as the effect space stretches
+		let stretch = group.effect_space.matrix2.x_axis.length().max(group.effect_space.matrix2.y_axis.length());
+		let overhang = group.frame.map_or(0., |(_, overhang)| overhang);
+		let bounds = match group.bounds {
+			Some(bounds) => {
+				// Effects painting anywhere in the content's frame paint across all of it
+				let bounds = match group.frame.filter(|_| group.effects.paint_across_frame()) {
+					Some((frame, _)) => {
+						let [min, max] = (frame * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box();
+						bounds.union(Rect::new(min.x, min.y, max.x, max.y))
+					}
+					None => bounds,
+				};
+				let corners = [DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)];
+				let reach = group.effects.run_reach_around(group.effect_space, corners, overhang) * stretch;
+				bounds.inflate(reach, reach)
+			}
+			None => self.page_bounds(),
+		};
+
+		// The image takes the group's opacity and blend mode, so the GPU renders the group onto transparency at full strength
+		let flattened = EffectsGroup {
+			effects: group.effects,
+			fill: group.fill,
+			opacity: 1.,
+			blend_mode: BlendMode::Normal,
+			layered: group.layered,
+			bounds: group.bounds,
+			effect_space: group.effect_space,
+			frame: group.frame,
+		};
+		self.draw_image_of(bounds, group.opacity, group.blend_mode, &mut |backend| backend.effects(&flattened, draw_paint, content));
+	}
+}
+
+fn normalized(value: f32) -> NormalizedF32 {
+	NormalizedF32::new(value.clamp(0., 1.)).unwrap_or(NormalizedF32::ONE)
+}
+
+fn to_krilla_transform(transform: DAffine2) -> Transform {
+	let [a, b, c, d, e, f] = transform.to_cols_array().map(|value| value as f32);
+	Transform::from_row(a, b, c, d, e, f)
+}
+
+fn to_krilla_color(color: Color) -> rgb::Color {
+	let SRGBA8 { red, green, blue, .. } = SRGBA8::from(color);
+	rgb::Color::new(red, green, blue)
+}
+
+/// The krilla paint for a paint drawn in the space `user_to_outer` maps into that of the paint's placement, and the opacity it draws with.
+/// `None` for a gradient shape PDF has no shading for, like curved contours.
+fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2) -> Option<(krilla::paint::Paint, NormalizedF32)> {
+	let gradient = match paint {
+		Paint::Solid(color) => return Some((to_krilla_color(*color).into(), normalized(color.a()))),
+		Paint::Gradient(gradient) => gradient,
+	};
+	if !matches!(gradient.shape, GradientShape::Linear | GradientShape::Radial) {
+		return None;
+	}
+	if gradient.samples.is_empty() {
+		return Some((to_krilla_color(Color::BLACK).into(), NormalizedF32::ONE));
+	}
+
+	let stops: Vec<Stop> = (gradient.samples.iter())
+		.map(|(position, color, _)| Stop {
+			offset: normalized(*position as f32),
+			color: to_krilla_color(*color).into(),
+			opacity: normalized(color.a()),
+		})
+		.collect();
+	let outer_to_user = if transform_is_invertible(user_to_outer) { user_to_outer.inverse() } else { DAffine2::IDENTITY };
+	let transform = to_krilla_transform(outer_to_user * gradient_placement(gradient.transform, gradient.shape));
+	let spread_method = match gradient.spread {
+		GradientSpread::Reflect => SpreadMethod::Reflect,
+		GradientSpread::Repeat => SpreadMethod::Repeat,
+		// A clearing spread arrives as transparent guard stops, which padding extends
+		_ => SpreadMethod::Pad,
+	};
+
+	let paint = match gradient.shape {
+		GradientShape::Linear => LinearGradient {
+			x1: 0.,
+			y1: 0.,
+			x2: 1.,
+			y2: 0.,
+			transform,
+			spread_method,
+			stops,
+			anti_alias: true,
+		}
+		.into(),
+		_ => RadialGradient {
+			fx: 0.,
+			fy: 0.,
+			fr: 0.,
+			cx: 0.,
+			cy: 0.,
+			cr: 1.,
+			transform,
+			spread_method,
+			stops,
+			anti_alias: true,
+		}
+		.into(),
+	};
+	Some((paint, NormalizedF32::ONE))
+}
+
+/// The krilla path for a kurbo path, or `None` for one without any segments.
+fn to_krilla_path(path: &BezPath) -> Option<krilla::geom::Path> {
+	let mut builder = PathBuilder::new();
+	for element in path.elements() {
+		match *element {
+			PathEl::MoveTo(point) => builder.move_to(point.x as f32, point.y as f32),
+			PathEl::LineTo(point) => builder.line_to(point.x as f32, point.y as f32),
+			PathEl::QuadTo(control, point) => builder.quad_to(control.x as f32, control.y as f32, point.x as f32, point.y as f32),
+			PathEl::CurveTo(control_1, control_2, point) => builder.cubic_to(control_1.x as f32, control_1.y as f32, control_2.x as f32, control_2.y as f32, point.x as f32, point.y as f32),
+			PathEl::ClosePath => builder.close(),
+		}
+	}
+	builder.finish()
+}
+
+fn to_krilla_stroke(stroke: &Stroke, paint: krilla::paint::Paint, opacity: NormalizedF32) -> krilla::paint::Stroke {
+	let line_cap = match stroke.start_cap {
+		kurbo::Cap::Butt => LineCap::Butt,
+		kurbo::Cap::Round => LineCap::Round,
+		kurbo::Cap::Square => LineCap::Square,
+	};
+	let line_join = match stroke.join {
+		kurbo::Join::Miter => LineJoin::Miter,
+		kurbo::Join::Bevel => LineJoin::Bevel,
+		kurbo::Join::Round => LineJoin::Round,
+	};
+	let dash = (!stroke.dash_pattern.is_empty()).then(|| StrokeDash {
+		array: stroke.dash_pattern.iter().map(|length| length.max(0.) as f32).collect(),
+		offset: stroke.dash_offset as f32,
+	});
+
+	krilla::paint::Stroke {
+		paint,
+		width: stroke.width as f32,
+		miter_limit: stroke.miter_limit as f32,
+		line_cap,
+		line_join,
+		opacity,
+		dash,
+	}
+}
+
+/// The krilla image of a raster's straight-alpha pixels, or `None` for one without any.
+fn to_krilla_image(raster: &Raster<CPU>) -> Option<krilla::image::Image> {
+	if raster.data.is_empty() {
+		return None;
+	}
+	let (pixels, width, height) = raster.to_flat_u8();
+	Some(krilla::image::Image::from_rgba8(pixels, width, height))
+}
+
+/// The PDF blend mode for a blend mode, or `None` for one the PDF format lacks.
+fn to_krilla_blend_mode(blend_mode: BlendMode) -> Option<krilla::blend::BlendMode> {
+	use krilla::blend::BlendMode as PdfBlendMode;
+
+	Some(match blend_mode {
+		BlendMode::Normal => PdfBlendMode::Normal,
+		BlendMode::Multiply => PdfBlendMode::Multiply,
+		BlendMode::Screen => PdfBlendMode::Screen,
+		BlendMode::Overlay => PdfBlendMode::Overlay,
+		BlendMode::Darken => PdfBlendMode::Darken,
+		BlendMode::Lighten => PdfBlendMode::Lighten,
+		BlendMode::ColorDodge => PdfBlendMode::ColorDodge,
+		BlendMode::ColorBurn => PdfBlendMode::ColorBurn,
+		BlendMode::HardLight => PdfBlendMode::HardLight,
+		BlendMode::SoftLight => PdfBlendMode::SoftLight,
+		BlendMode::Difference => PdfBlendMode::Difference,
+		BlendMode::Exclusion => PdfBlendMode::Exclusion,
+		BlendMode::Hue => PdfBlendMode::Hue,
+		BlendMode::Saturation => PdfBlendMode::Saturation,
+		BlendMode::Color => PdfBlendMode::Color,
+		BlendMode::Luminosity => PdfBlendMode::Luminosity,
+		_ => return None,
+	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use core_types::list::{ATTR_BACKGROUND, ATTR_CLIPPING_MASK, ATTR_DIMENSIONS, ATTR_FONT_SIZE, ATTR_LOCATION, ATTR_TRANSFORM};
+	use core_types::uuid::NodeId;
+	use graphic_types::appearance::{CoverPlacement, stamp_coverage};
+	use graphic_types::raster_types::Image;
+	use graphic_types::vector_types::gradient::Gradient;
+	use graphic_types::vector_types::vector::style::{Stroke as VectorStroke, StrokeAlign};
+	use graphic_types::{Coverage, Graphic, Vector};
+
+	fn solid(color: Color) -> Graphic {
+		Graphic::ColorList(List::new_from_element(color))
+	}
+
+	/// A vector item of `shape` filled with `paint`.
+	fn filled_vector(shape: impl Shape, paint: Graphic) -> Item<Vector> {
+		let mut item = Vector::item_from_bezpath(&shape.to_path(kurbo::DEFAULT_ACCURACY));
+		stamp_coverage(&mut item, Coverage::new_fill(), paint, CoverPlacement::Above);
+		item
+	}
+
+	fn vector_graphic(item: Item<Vector>) -> Item<Graphic> {
+		Item::new_from_element(Graphic::Vector(Box::new(item)))
+	}
+
+	/// A gradient-filled rectangle with a stroke aligned inside it, under a line of text with the given stroke.
+	fn text_and_shape(text_stroke: Option<VectorStroke>) -> List<Graphic> {
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::from_rgbaf32_unchecked(1., 0.5, 0., 1.), Color::from_rgbaf32_unchecked(0., 0.3, 1., 1.)]))
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(DVec2::new(180., 80.), 0., DVec2::new(10., 10.)));
+		let mut rectangle = filled_vector(Rect::new(10., 10., 190., 90.), Graphic::Gradient(gradient));
+		let outline = VectorStroke {
+			weight: 4.,
+			align: StrokeAlign::Inside,
+			..Default::default()
+		};
+		stamp_coverage(&mut rectangle, Coverage::new_stroke(&outline), solid(Color::BLACK), CoverPlacement::Above);
+
+		let mut text = Item::new_from_element("Hello PDF".to_string())
+			.with_attribute(ATTR_FONT_SIZE, 30.)
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(20., 30.)));
+		stamp_coverage(&mut text, Coverage::new_fill(), solid(Color::WHITE), CoverPlacement::Above);
+		if let Some(stroke) = text_stroke {
+			stamp_coverage(&mut text, Coverage::new_stroke(&stroke), solid(Color::BLACK), CoverPlacement::Above);
+		}
+
+		let mut content = List::new();
+		content.push(vector_graphic(rectangle));
+		content.push(Item::new_from_element(Graphic::Text(text)));
+		content
+	}
+
+	/// A red circle that the blue square drawn after it is clipped to.
+	fn clipped_square() -> List<Graphic> {
+		let masker = filled_vector(kurbo::Circle::new((100., 50.), 40.), solid(Color::from_rgbaf32_unchecked(1., 0., 0., 1.)));
+		let clipped = filled_vector(Rect::new(0., 0., 200., 100.), solid(Color::from_rgbaf32_unchecked(0., 0., 1., 1.))).with_attribute(ATTR_CLIPPING_MASK, true);
+
+		let mut content = List::new();
+		content.push(vector_graphic(masker));
+		content.push(vector_graphic(clipped));
+		content
+	}
+
+	fn render(content: &(impl Render + ?Sized), size: DVec2, render_params: &RenderParams) -> Vec<u8> {
+		let page = PdfPage::new(size, DAffine2::IDENTITY, 1.);
+		render_pdf_document(content, &page, render_params, &mut ()).expect("the PDF is written")
+	}
+
+	fn count(haystack: &[u8], needle: &[u8]) -> usize {
+		haystack.windows(needle.len()).filter(|window| *window == needle).count()
+	}
+
+	/// The render parameters of an export keeping its text as text.
+	fn keeping_text() -> RenderParams {
+		RenderParams {
+			embed_fonts: true,
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn text_stays_embedded_glyphs_unless_the_export_asks_for_outlines() {
+		let text = text_and_shape(Some(VectorStroke { weight: 1., ..Default::default() }));
+		let pdf = render(&text, DVec2::new(200., 100.), &keeping_text());
+
+		assert!(pdf.starts_with(b"%PDF-"), "the document is a PDF");
+		assert!(count(&pdf, b"/FontFile") > 0, "the text's font is embedded");
+		assert!(count(&pdf, b"/ToUnicode") > 0, "the text maps back to its characters, so it can be selected");
+
+		let outlined = render(&text, DVec2::new(200., 100.), &RenderParams::default());
+		assert_eq!(count(&outlined, b"/FontFile"), 0, "text exported as outlines embeds no font");
+	}
+
+	#[test]
+	fn text_it_cant_keep_as_glyphs_is_drawn_as_outlines() {
+		let dashed = VectorStroke {
+			weight: 1.,
+			dash_lengths: vec![2., 1.],
+			..Default::default()
+		};
+		let pdf = render(&text_and_shape(Some(dashed)), DVec2::new(200., 100.), &keeping_text());
+
+		assert_eq!(count(&pdf, b"/FontFile"), 0, "dashed text strokes are drawn as outlines, without embedding the font");
+	}
+
+	#[test]
+	fn aligned_strokes_are_clipped_rather_than_masked() {
+		let pdf = render(&text_and_shape(None), DVec2::new(200., 100.), &RenderParams::default());
+
+		assert_eq!(count(&pdf, b"/SMask"), 0, "the inside stroke is clipped to the rectangle, without a soft mask");
+	}
+
+	#[test]
+	fn content_is_clipped_to_the_masker_before_it() {
+		let pdf = render(&clipped_square(), DVec2::new(200., 100.), &RenderParams::default());
+
+		assert!(count(&pdf, b"/SMask") > 0, "the clipped square is drawn within a soft mask of the circle");
+	}
+
+	#[test]
+	fn shapes_are_filled_with_images() {
+		let image = Raster::new_cpu(Image::new(4, 4, Color::from_rgbaf32_unchecked(0., 1., 0., 1.)));
+		let paint = Graphic::RasterCPUList(List::new_from_item(
+			Item::new_from_element(image).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(100.))),
+		));
+		let content = List::new_from_item(vector_graphic(filled_vector(kurbo::Circle::new((50., 50.), 40.), paint)));
+
+		let pdf = render(&content, DVec2::new(100., 100.), &RenderParams::default());
+		assert!(count(&pdf, b"/Subtype/Image") > 0, "the image filling the circle is embedded");
+	}
+
+	#[test]
+	fn each_artboard_is_a_bookmarked_page() {
+		let artboard = |layer: u64, location: DVec2, dimensions: DVec2, content: List<Graphic>| {
+			Item::new_from_element(Artboard::new(content))
+				.with_attribute(ATTR_LOCATION, location)
+				.with_attribute(ATTR_DIMENSIONS, dimensions)
+				.with_attribute(ATTR_BACKGROUND, Color::WHITE)
+				.with_attribute(ATTR_EDITOR_LAYER_PATH, NodeIdPath::from(vec![NodeId(1), NodeId(layer)]))
+		};
+		let mut artboards = List::new();
+		artboards.push(artboard(10, DVec2::ZERO, DVec2::new(200., 100.), clipped_square()));
+		artboards.push(artboard(20, DVec2::new(300., 0.), DVec2::new(100., 300.), List::new()));
+
+		let render_params = RenderParams {
+			artboards_as_pages: true,
+			export_metadata: Some(Arc::new(graphene_application_io::ExportMetadata {
+				title: "Poster".to_string(),
+				artboard_names: vec![(NodeId(10), "Front".to_string()), (NodeId(20), "Back".to_string())],
+				..Default::default()
+			})),
+			..Default::default()
+		};
+		let pdf = render(&artboards, DVec2::new(400., 300.), &render_params);
+
+		assert_eq!(count(&pdf, b"/Type/Page") - count(&pdf, b"/Type/Pages"), 2, "each artboard is a page");
+		assert!(count(&pdf, b"Front") > 0 && count(&pdf, b"Back") > 0, "each page is bookmarked by its artboard's name");
+		assert!(count(&pdf, b"Poster") > 0, "the document is titled");
+	}
+
+	/// Gives a solid image for each one asked for, noting their sizes.
+	#[derive(Default)]
+	struct SolidImages(Vec<UVec2>);
+
+	impl PdfImages for SolidImages {
+		fn image(&mut self, size: UVec2, _view: DAffine2, _draw: &mut dyn FnMut(&mut dyn RenderBackend)) -> Option<Raster<CPU>> {
+			self.0.push(size);
+			Some(Raster::new_cpu(Image::new(size.x, size.y, Color::BLACK)))
+		}
+	}
+
+	#[test]
+	fn effects_are_drawn_as_images_at_the_export_resolution() {
+		let shadow = graphic_types::EffectOperation::DropShadow {
+			color: Color::BLACK,
+			blend_mode: BlendMode::default(),
+			angle: 180.,
+			distance: 4.,
+			spread: 0.,
+			size: 0.,
+			contour: Default::default(),
+			knockout: true,
+		};
+		let mut square = filled_vector(Rect::new(0., 0., 10., 10.), solid(Color::WHITE));
+		graphic_types::stamp_effect(&mut square, graphic_types::Effect::new(&shadow));
+
+		let mut images = SolidImages::default();
+		let page = PdfPage::new(DVec2::splat(72.), DAffine2::IDENTITY, 1.);
+		let pdf = render_pdf_document(&List::new_from_item(vector_graphic(square)), &page, &RenderParams::default(), &mut images).expect("the PDF is written");
+
+		assert_eq!(images.0.len(), 1, "the square with its shadow is one image");
+		assert!(images.0[0].x > 10 * 300 / 72, "the image has the resolution of 300 DPI: {:?}", images.0[0]);
+		assert!(count(&pdf, b"/Subtype/Image") > 0, "the image is embedded");
+	}
+}

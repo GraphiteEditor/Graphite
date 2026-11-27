@@ -31,7 +31,7 @@ pub(crate) fn budgeted_resolution(area: DVec2, view_area: f64, max_pixels: f64) 
 
 /// The image pixels covering the part of a user-space region in a view that `document_to_view` maps the document into, spanning `view_size` pixels grown by `margin` in document pixels, with at most `max_pixels` across or down and a budget of the view's area.
 /// Returns the transform placing the image's unit square in user space, the transform mapping the document into its pixels, and how many pixels it has, or `None` if none of it lies in view.
-fn image_layout(user_to_document: DAffine2, bounds: [DVec2; 2], margin: f64, document_to_view: DAffine2, view_size: DVec2, max_pixels: u32) -> Option<(DAffine2, DAffine2, UVec2)> {
+pub(crate) fn image_layout(user_to_document: DAffine2, bounds: [DVec2; 2], margin: f64, document_to_view: DAffine2, view_size: DVec2, max_pixels: u32) -> Option<(DAffine2, DAffine2, UVec2)> {
 	let user_to_view = document_to_view * user_to_document;
 	if !user_to_view.matrix2.determinant().is_normal() || !user_to_view.is_finite() {
 		return None;

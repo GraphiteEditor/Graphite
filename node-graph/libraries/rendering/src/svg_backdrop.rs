@@ -303,7 +303,7 @@ pub(crate) struct BackdropCopy {
 
 /// The outline of the union of the `shapes`, each filled by the nonzero rule, as one path filled by that rule, or `None` if their coordinates aren't finite or a sweep fails.
 /// Each shape's winding is resolved alone first, so the final sweep counts one winding rather than one per shape at every edge.
-fn united_outline(shapes: &[BezPath]) -> Option<BezPath> {
+pub(crate) fn united_outline(shapes: &[BezPath]) -> Option<BezPath> {
 	const EPSILON: f64 = 1e-5;
 
 	// A fill closes each subpath, which the sweep takes only explicitly

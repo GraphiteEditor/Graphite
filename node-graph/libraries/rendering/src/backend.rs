@@ -6,10 +6,14 @@ use graphic_types::effects::EffectCapture;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::raster_types::{CPU, Raster, Texture};
 use graphic_types::vector_types::gradient_standard::GradientShape;
+use graphic_types::vector_types::vector::PlacedContours;
 use graphic_types::{Adjustment, Effects};
-use kurbo::{BezPath, Rect, Stroke};
+use kurbo::{BezPath, Rect, Shape, Stroke, StrokeOpts};
+use std::borrow::Cow;
+use std::ops::Range;
+use std::sync::Arc;
 use vector_types::gradient::GradientSpread;
-use vello_gpu::peniko;
+use vello_gpu::peniko::{self, Fill};
 
 /// A target the render traversal draws into, with each operation naming what it draws rather than how a particular backend composites it.
 pub trait RenderBackend {
@@ -28,17 +32,25 @@ pub trait RenderBackend {
 		stroke_tolerance(view * transform)
 	}
 
+	/// Whether inside and outside aligned strokes are clipped to their side of the path, rather than masked by the fill.
+	fn clips_aligned_strokes(&self) -> bool {
+		false
+	}
+
 	/// Fills a path given in the space of `transform` by the nonzero rule.
 	fn fill(&mut self, path: &BezPath, transform: DAffine2, paint: &Paint);
 
-	/// Strokes a path given in the space of `transform`.
-	fn stroke(&mut self, path: &BezPath, stroke: &Stroke, transform: DAffine2, paint: &Paint);
+	/// Strokes a path given in the space of `transform`, by default by filling its outline expanded at [`Self::stroke_tolerance`].
+	fn stroke(&mut self, path: &StrokedPath, stroke: &Stroke, transform: DAffine2, paint: &Paint) {
+		let outline = path.outline(stroke, self.stroke_tolerance(transform));
+		self.fill(&outline, transform, paint);
+	}
 
 	/// Fills everything, as content without bounds (like a color or gradient layer) paints, with the paint placed in the space of the drawn content.
 	fn fill_everywhere(&mut self, paint: &Paint);
 
-	/// Whether [`Self::glyphs`] can draw.
-	fn draws_glyphs(&self) -> bool;
+	/// Whether [`Self::glyphs`] can draw `run`, without which its text is drawn as outlines.
+	fn draws_glyphs(&self, run: &GlyphRun) -> bool;
 
 	/// Draws a run of glyphs positioned in the space of `transform`.
 	fn glyphs(&mut self, run: &GlyphRun, mode: GlyphPaintMode, transform: DAffine2, paint: &Paint);
@@ -55,8 +67,8 @@ pub trait RenderBackend {
 	/// Begins an isolated group that blends onto what lies beneath once [`Self::pop`] ends it, clipped to `bounds`, or unbounded for `None`.
 	fn push_group(&mut self, opacity: f32, blend_mode: BlendMode, bounds: Option<GroupBounds>);
 
-	/// Clips what follows to a path given in the space of `transform`, until [`Self::pop`].
-	fn push_clip(&mut self, path: &BezPath, transform: DAffine2);
+	/// Clips what follows to a path given in the space of `transform`, filled by `fill_rule`, until [`Self::pop`].
+	fn push_clip(&mut self, path: &BezPath, transform: DAffine2, fill_rule: Fill);
 
 	/// Ends the most recent group or clip.
 	fn pop(&mut self);
@@ -84,6 +96,30 @@ pub trait RenderBackend {
 pub struct PixelGrid {
 	pub view: DAffine2,
 	pub size: UVec2,
+}
+
+/// A path to stroke, which reuses the stroke outlines cached with the geometry it comes from.
+#[derive(Clone, Copy)]
+pub enum StrokedPath<'a> {
+	Cached(&'a PlacedContours),
+	Uncached(&'a BezPath),
+}
+
+impl StrokedPath<'_> {
+	pub fn path(&self) -> &BezPath {
+		match self {
+			Self::Cached(contours) => contours.path(),
+			Self::Uncached(path) => path,
+		}
+	}
+
+	/// The filled outline of `stroke` around the path, expanded at `tolerance`.
+	pub fn outline(&self, stroke: &Stroke, tolerance: f64) -> Arc<BezPath> {
+		match self {
+			Self::Cached(contours) => contours.stroke_outline(stroke, tolerance),
+			Self::Uncached(path) => Arc::new(kurbo::stroke(path.iter(), stroke, &StrokeOpts::default(), tolerance)),
+		}
+	}
 }
 
 /// An area in the space `transform` maps from.
@@ -123,6 +159,14 @@ impl<'a> GroupBounds<'a> {
 			area: GroupArea::Path(path),
 		}
 	}
+
+	/// The area as a path in the space `transform` maps from.
+	pub fn area_path(&self) -> Cow<'a, BezPath> {
+		match self.area {
+			GroupArea::Rect(rect) => Cow::Owned(rect.to_path(kurbo::DEFAULT_ACCURACY)),
+			GroupArea::Path(path) => Cow::Borrowed(path),
+		}
+	}
 }
 
 /// What a shape is painted with, placed in the space the shape's transform maps into.
@@ -153,6 +197,10 @@ pub struct GlyphRun<'a> {
 	/// Places each glyph's outline relative to its origin, like a skew for faux italics.
 	pub glyph_transform: DAffine2,
 	pub glyphs: &'a [glifo::Glyph],
+	/// The text the glyphs show.
+	pub text: &'a str,
+	/// The range of `text` each glyph shows, or empty if the glyphs can't be traced back to it.
+	pub text_ranges: &'a [Range<usize>],
 }
 
 /// Whether a glyph run's outlines are filled or stroked.

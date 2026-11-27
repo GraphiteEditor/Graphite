@@ -911,18 +911,11 @@ impl RenderBackend for VelloSceneBuilder<'_> {
 		self.draw_paint(paint, transform, |scene, brush, brush_transform| scene.fill_path(Fill::NonZero, affine, brush, brush_transform, path));
 	}
 
-	fn stroke(&mut self, path: &BezPath, stroke: &Stroke, transform: DAffine2, paint: &Paint) {
-		let affine = to_affine(transform);
-		self.draw_paint(paint, transform, |scene, brush, brush_transform| {
-			VelloSceneBuilder::stroke(scene, stroke, affine, brush, brush_transform, path)
-		});
-	}
-
 	fn fill_everywhere(&mut self, paint: &Paint) {
 		self.draw_paint(paint, DAffine2::IDENTITY, |scene, brush, brush_transform| scene.fill_viewport(brush, brush_transform));
 	}
 
-	fn draws_glyphs(&self) -> bool {
+	fn draws_glyphs(&self, _run: &GlyphRun) -> bool {
 		self.can_draw_glyphs()
 	}
 
@@ -951,8 +944,8 @@ impl RenderBackend for VelloSceneBuilder<'_> {
 		}
 	}
 
-	fn push_clip(&mut self, path: &BezPath, transform: DAffine2) {
-		self.push_clip_layer(Fill::NonZero, to_affine(transform), path);
+	fn push_clip(&mut self, path: &BezPath, transform: DAffine2, fill_rule: Fill) {
+		self.push_clip_layer(fill_rule, to_affine(transform), path);
 	}
 
 	fn pop(&mut self) {
