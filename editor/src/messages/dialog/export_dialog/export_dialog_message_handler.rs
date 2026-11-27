@@ -99,9 +99,9 @@ impl DialogLayoutHolder for ExportDialogMessageHandler {
 
 impl LayoutHolder for ExportDialogMessageHandler {
 	fn layout(&self) -> Layout {
-		// The vector type, then the raster ones
+		// The vector types, then the raster ones
 		let file_types = [
-			vec![(FileType::Svg, "SVG")],
+			vec![(FileType::Svg, "SVG"), (FileType::Pdf, "PDF")],
 			vec![
 				(FileType::Png, "PNG"),
 				(FileType::Jpg, "JPG"),
@@ -128,7 +128,7 @@ impl LayoutHolder for ExportDialogMessageHandler {
 			.collect();
 
 		let file_type_description =
-			"SVG keeps vector shapes resolution independent, though any raster images are embedded at their own resolution. The other formats are raster images rendered at the scale factor.";
+			"SVG and PDF keep vector shapes resolution independent, though any raster images are embedded at their own resolution. The other formats are raster images rendered at the scale factor.";
 		let export_type = vec![
 			TextLabel::new("File Type")
 				.tooltip_label("File Type")
@@ -145,7 +145,10 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				.widget_instance(),
 		];
 
-		let scale_factor_description = "Multiplies the pixel width and height of a raster export, where 1 gives one pixel per document unit.";
+		let scale_factor_description = match self.file_type {
+			FileType::Pdf => "Resolution of the images of effects and other content a PDF can't draw itself, where 1 is 300 DPI.",
+			_ => "Multiplies the pixel width and height of a raster export, where 1 gives one pixel per document unit.",
+		};
 		let resolution = vec![
 			TextLabel::new("Scale Factor")
 				.tooltip_label("Scale Factor")
@@ -218,7 +221,7 @@ impl LayoutHolder for ExportDialogMessageHandler {
 		];
 
 		// Only vector formats keep text as text, which raster formats draw as pixels either way
-		let keeps_text = self.file_type == FileType::Svg;
+		let keeps_text = self.file_type.is_vector();
 		let text = vec![
 			TextLabel::new("Text").table_align(true).sizing(WidgetSizing::fixed(100)).widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
