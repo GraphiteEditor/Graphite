@@ -52,7 +52,7 @@ fn render_intermediate<T: 'static + Render + WasmNotSend + Send + Sync>(
 		.expect("Downcasting render params yielded invalid type");
 
 	let ctx = OwnedContextImpl::from(ctx.clone()).into_context();
-	let data = data.eval(ctx)?;
+	let data = data.eval(&ctx)?;
 
 	let footprint = Footprint::default();
 	let mut metadata = RenderMetadata::default();
@@ -222,7 +222,7 @@ fn create_context(
 		.with_generations(ctx.try_generations().cloned().unwrap_or_default())
 		.into_context();
 
-	let mut result = data.eval(ctx)?;
+	let mut result = data.eval(&ctx)?;
 
 	result.element_mut().metadata.apply_transform(glam::DAffine2::from_scale(glam::DVec2::splat(1. / render_config.scale)));
 	Ok(result)

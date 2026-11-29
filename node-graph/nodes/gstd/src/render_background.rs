@@ -36,7 +36,7 @@ fn render_background(
 		RenderOutputType::Texture(foreground_texture) => {
 			let doc_to_screen = render_params.footprint.transform.as_affine2();
 			let blended = pipeline
-				.eval(Context::default())?
+				.eval(&Context::default())?
 				.into_element()
 				.run::<CompositeBackground>(&CompositeBackgroundArgs {
 					foreground: foreground_texture.as_ref(),

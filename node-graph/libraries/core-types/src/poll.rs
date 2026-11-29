@@ -281,11 +281,11 @@ impl<'a, N> LazyInput<'a, N> {
 	}
 
 	#[inline(always)]
-	pub fn eval<Input>(&self, input: Input) -> Result<N::Output, Interrupt>
+	pub fn eval<Input>(&self, input: &Input) -> Result<N::Output, Interrupt>
 	where
 		N: Node<Input>,
 	{
-		self.status.record(self.index, self.node.eval(&input))
+		self.status.record(self.index, self.node.eval(input))
 	}
 }
 

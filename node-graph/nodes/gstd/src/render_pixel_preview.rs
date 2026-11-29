@@ -17,7 +17,7 @@ fn render_pixel_preview(
 	let Some(render_params) = ctx.vararg(0).ok().and_then(|v| v.downcast_ref::<RenderParams>()).cloned() else {
 		log::error!("invalid render params for pixel preview");
 		let context = OwnedContextImpl::from(ctx).into_context();
-		return data.eval(context);
+		return data.eval(&context);
 	};
 	let physical_scale = render_params.scale;
 
@@ -26,7 +26,7 @@ fn render_pixel_preview(
 
 	if render_params.render_mode != RenderMode::PixelPreview || !matches!(render_params.render_output_type, RenderOutputTypeRequest::Vello) || viewport_zoom <= 1. {
 		let context = OwnedContextImpl::from(ctx).into_context();
-		return data.eval(context);
+		return data.eval(&context);
 	}
 
 	let physical_resolution = footprint.resolution;
@@ -53,7 +53,7 @@ fn render_pixel_preview(
 	};
 
 	let new_ctx = OwnedContextImpl::from(ctx).with_footprint(upstream_footprint).with_vararg(Box::new(render_params)).into_context();
-	let mut result = data.eval(new_ctx)?.into_element();
+	let mut result = data.eval(&new_ctx)?.into_element();
 
 	let RenderOutputType::Texture(ref source_texture) = result.data else {
 		return Ok(Item::new_from_element(result));
@@ -63,7 +63,7 @@ fn render_pixel_preview(
 	let transform = DAffine2::from_translation(-upstream_min) * logical_transform.inverse() * DAffine2::from_scale(logical_resolution);
 
 	let resampled = pipeline
-		.eval(Context::default())?
+		.eval(&Context::default())?
 		.into_element()
 		.run::<PixelPreview>(&PixelPreviewArgs {
 			source: source_texture.as_ref(),
