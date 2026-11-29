@@ -7,6 +7,7 @@ use crate::adjustment::Adjustment;
 use crate::filters::{Convolution, NoiseDistribution};
 use crate::masks::{MaskMode, mask_feather_sigma};
 use crate::parameters::{ParameterVisitor, ReadParameters, WriteParameters};
+use crate::resampling::RadialBlurMethod;
 use core_types::ATTR_TRANSFORM;
 use core_types::Color;
 use core_types::blending::BlendMode;
@@ -65,6 +66,10 @@ pub enum EffectKind {
 	AddNoise,
 	/// Shows a random scattering of the content fully opaque and hides the rest, more where it's more opaque.
 	Dissolve,
+	/// Smears the content along a line, as if it moved while being captured.
+	MotionBlur,
+	/// Smears the content around a center or toward it.
+	RadialBlur,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -110,6 +115,8 @@ impl std::fmt::Display for EffectKind {
 			Self::HighPass => "High Pass",
 			Self::AddNoise => "Add Noise",
 			Self::Dissolve => "Dissolve",
+			Self::MotionBlur => "Motion Blur",
+			Self::RadialBlur => "Radial Blur",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -455,6 +462,7 @@ impl Effects {
 	}
 
 	/// How far past the content the effects together can paint, in the effect space of a run of them.
+	/// It leaves out what [`Effects::reach_around`] adds from the content's bounds and what it paints past its frame, for the effects relative to its extent.
 	pub fn reach(&self) -> f64 {
 		self.operations().map(|operation| operation.painted_reach()).sum()
 	}
@@ -495,7 +503,7 @@ impl Effects {
 		runs
 	}
 
-	/// Moves the transforms the effects were stamped at onto content whose `baked` transform went into its geometry, and the graphics that follow the content with them.
+	/// Moves the transforms the effects were stamped at onto content whose `baked` transform went into its geometry, and the graphics and radial blur centers that follow the content with them.
 	pub fn rebase_stamped_transforms(&mut self, baked: DAffine2) {
 		if let Some(transforms) = self.0.iter_attribute_values_mut::<DAffine2>(ATTR_TRANSFORM) {
 			transforms.for_each(|transform| *transform = rebased_stamped_transform(*transform, baked));
@@ -515,6 +523,16 @@ impl Effects {
 				&& !is_unplaced_paint(graphic)
 			{
 				*graphic = Graphic::Graphic(Box::new(Item::new_from_element(std::mem::take(graphic)).with_attribute(ATTR_TRANSFORM, baked)));
+			}
+		}
+
+		// A radial blur's center is a position measured from the effect space's origin, which moves by the translation `baked` took from the content
+		for index in 0..self.0.len() {
+			let stamped_transform = self.0.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
+			if let Some(effect) = self.0.element_mut(index)
+				&& matches!(effect.kind(), EffectKind::RadialBlur)
+			{
+				*effect.0.attribute_mut_or_insert_default::<DVec2>("center") += stamped_transform.matrix2 * baked.translation;
 			}
 		}
 	}
@@ -985,6 +1003,24 @@ pub enum EffectOperation {
 		opacity: f64,
 		seed: i64,
 	},
+	MotionBlur {
+		/// The direction of the line, in degrees counterclockwise from the right.
+		angle: f64,
+		/// How long the line each point is smeared along is.
+		distance: f64,
+		/// Whether to blend the colors with their gamma encoding rather than in linear light.
+		gamma: bool,
+	},
+	RadialBlur {
+		/// Whether the content spins around the center or zooms toward it.
+		method: RadialBlurMethod,
+		/// How far the blur smears, by the degrees of a spin or twice the percentage of the distance to the center of a zoom, up to 360.
+		amount: f64,
+		/// The point the blur spins around or zooms toward, measured from the effect space's origin (the content's).
+		center: DVec2,
+		/// Whether to blend the colors with their gamma encoding rather than in linear light.
+		gamma: bool,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -1030,6 +1066,8 @@ impl EffectOperation {
 			Self::HighPass { .. } => EffectKind::HighPass,
 			Self::AddNoise { .. } => EffectKind::AddNoise,
 			Self::Dissolve { .. } => EffectKind::Dissolve,
+			Self::MotionBlur { .. } => EffectKind::MotionBlur,
+			Self::RadialBlur { .. } => EffectKind::RadialBlur,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -1073,6 +1111,8 @@ impl EffectOperation {
 				..
 			} => (highlight_color.a() <= 0. && shadow_color.a() <= 0.) || (*size <= 0. && gloss_contour.is_identity()),
 			Self::PaintOverlay { opacity, .. } => *opacity <= 0.,
+			Self::MotionBlur { distance, .. } => *distance <= 0.,
+			Self::RadialBlur { amount, .. } => *amount <= 0.,
 			Self::Adjustment(Adjustment::ColorOverlay { color, opacity, .. }) => color.a() <= 0. || *opacity <= 0.,
 			Self::Mask { density, .. } => *density <= 0.,
 			Self::Feather { distance } => *distance <= 0.,
@@ -1093,7 +1133,7 @@ impl EffectOperation {
 	/// Whether this operation reads the pixels around each one of the image the effects before it leave, like a blur, rather than casting from the content's shape or changing each pixel alone.
 	pub fn reads_pixels_around(&self) -> bool {
 		match self {
-			Self::Blur { .. } => true,
+			Self::Blur { .. } | Self::MotionBlur { .. } | Self::RadialBlur { .. } => true,
 			Self::ConvolutionKernel { .. } | Self::Emboss { .. } | Self::FindEdges | Self::MinimumMaximum { .. } | Self::Sharpen { .. } | Self::HighPass { .. } => true,
 			// Cast from the content's shape, reading a mask's own image or a feather's map, or changing each pixel alone
 			Self::DropShadow { .. }
@@ -1162,6 +1202,10 @@ impl EffectOperation {
 			// The Sobel taps' diagonal, which a rotation can turn along an axis, plus two pixels for rounding and copies between pixels
 			Self::FindEdges => std::f64::consts::SQRT_2 + 2.,
 			Self::MinimumMaximum { radius, .. } => radius.max(0.).ceil() + 1.,
+			// The line reaches half its length each way, past which its box leans half a pixel and its shears interpolate two pixels
+			Self::MotionBlur { distance, .. } => distance.max(0.) / 2. + 3.,
+			// It reaches farther from content lying farther from its center, which `Effects::reach_around` measures
+			Self::RadialBlur { .. } => 0.,
 			Self::PaintOverlay { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -1246,6 +1290,8 @@ impl EffectOperation {
 			Self::Sharpen { amount, radius, threshold, .. } => [amount, radius, threshold].into_iter().for_each(finite),
 			Self::AddNoise { amount, .. } => finite(amount),
 			Self::Dissolve { opacity, .. } => finite(opacity),
+			Self::MotionBlur { angle, distance, .. } => [angle, distance].into_iter().for_each(finite),
+			Self::RadialBlur { amount, center, .. } => [amount, &mut center.x, &mut center.y].into_iter().for_each(finite),
 			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::Adjustment(_) => {}
 		}
 		self
@@ -1375,6 +1421,17 @@ impl EffectOperation {
 				seed: 0,
 			},
 			EffectKind::Dissolve => Self::Dissolve { opacity: 0., seed: 0 },
+			EffectKind::MotionBlur => Self::MotionBlur {
+				angle: 0.,
+				distance: 0.,
+				gamma: false,
+			},
+			EffectKind::RadialBlur => Self::RadialBlur {
+				method: RadialBlurMethod::default(),
+				amount: 0.,
+				center: DVec2::ZERO,
+				gamma: false,
+			},
 			EffectKind::Desaturate => Self::Adjustment(Adjustment::Desaturate { method: Default::default() }),
 			EffectKind::GammaCorrection => Self::Adjustment(Adjustment::GammaCorrection { gamma: 0., inverse: false }),
 			EffectKind::MakeOpaque => Self::Adjustment(Adjustment::MakeOpaque),
@@ -1634,6 +1691,17 @@ impl EffectOperation {
 				visitor.parameter("opacity", opacity, 50.);
 				visitor.parameter("seed", seed, 0);
 			}
+			Self::MotionBlur { angle, distance, gamma } => {
+				visitor.parameter("angle", angle, 0.);
+				visitor.parameter("distance", distance, 10.);
+				visitor.parameter("gamma", gamma, false);
+			}
+			Self::RadialBlur { method, amount, center, gamma } => {
+				visitor.parameter("method", method, RadialBlurMethod::default());
+				visitor.parameter("amount", amount, 10.);
+				visitor.parameter("center", center, DVec2::ZERO);
+				visitor.parameter("gamma", gamma, false);
+			}
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1795,6 +1863,18 @@ mod tests {
 				seed: 7,
 			},
 			EffectOperation::Dissolve { opacity: 25., seed: 3 },
+			EffectOperation::MotionBlur {
+				angle: -30.,
+				distance: 25.5,
+				gamma: true,
+			},
+			EffectOperation::RadialBlur {
+				method: RadialBlurMethod::Zoom,
+				amount: 40.,
+				center: DVec2::new(10., -25.),
+				gamma: false,
+			},
+			EffectOperation::default_for(EffectKind::RadialBlur),
 		];
 
 		for operation in operations {
@@ -2211,5 +2291,33 @@ mod tests {
 		let mut effects = masked_by(unplaced.clone());
 		effects.rebase_stamped_transforms(placement);
 		assert_eq!(mask_of(&effects), unplaced);
+	}
+
+	#[test]
+	fn baking_the_content_placement_into_its_geometry_keeps_radial_blur_centers_in_place() {
+		// Stamped on stretched and turned content, which `placement` then moves before going into the content's geometry
+		let stamped = DAffine2::from_scale_angle_translation(DVec2::new(1.5, 0.5), 0.1, DVec2::ZERO);
+		let placement = DAffine2::from_scale_angle_translation(DVec2::new(2., 3.), 0.5, DVec2::new(200., 100.));
+
+		for method in [RadialBlurMethod::Spin, RadialBlurMethod::Zoom] {
+			let mut effects = Effects::from_operations([EffectOperation::RadialBlur {
+				method,
+				amount: 10.,
+				center: DVec2::new(5., 7.),
+				gamma: false,
+			}]);
+			effects.0.set_attribute(ATTR_TRANSFORM, 0, stamped);
+			let pivot = |effects: &Effects, content_transform: DAffine2| {
+				let Some(EffectOperation::RadialBlur { center, .. }) = effects.operations().next() else {
+					panic!("the row should stay a radial blur")
+				};
+				effect_space(content_transform, effects.0.attribute_cloned_or_default(ATTR_TRANSFORM, 0)).transform_point2(center)
+			};
+
+			let before = pivot(&effects, placement);
+			effects.rebase_stamped_transforms(placement);
+			let after = pivot(&effects, DAffine2::IDENTITY);
+			assert!(after.abs_diff_eq(before, 1e-9), "{method:?}: {before} moved to {after}");
+		}
 	}
 }

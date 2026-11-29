@@ -7,6 +7,8 @@ on:
   push:
     branches:
       - master
+  # Runs the checks on a pushed branch that has no PR yet, such as each branch of a stack
+  workflow_dispatch: {}
 
 # Cancel a PR's in-progress checks once a newer commit is pushed to it (other runs are keyed by their commit, so those never cancel each other)
 concurrency:
@@ -245,7 +247,8 @@ jobs:
     permissions:
       contents: read
     env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      # A manual run has no base commit of its own, so it compares against master
+      BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || 'master' }}
     steps:
       - name: 📥 Clone repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -259,7 +262,9 @@ jobs:
           rustflags: ""
 
       - name: 📥 Fetch the base commit
-        run: git fetch --depth=1 origin "$BASE_SHA"
+        run: |
+          git fetch --depth=1 origin "$BASE_REF"
+          echo "BASE_SHA=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
 
       - name: 🔬 Check migrations against the base commit
         run: cargo run --locked --package migration-snapshot -- check --baseline "$BASE_SHA"
