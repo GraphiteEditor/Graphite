@@ -489,23 +489,22 @@ impl EffectPasses {
 					invert,
 					ref contour,
 				} => {
-					// The difference between the silhouette cast both ways along the offset, softened by the size
+					// For PSD interop, the difference between the silhouette cast both ways, each softened and reshaped first
 					let offset = lengths_to_pixels * shadow_offset(angle, distance);
 					let full_content = full.as_ref().unwrap_or(content);
 					let cast_toward = |recorder: &mut PassRecorder, offset: DVec2| {
 						let silhouette = recorder.silhouette(full_content, offset, false);
-						recorder.cast(silhouette, size, 0., GlowTechnique::Softer, 100., &TransferCurve::default(), length_scale)
+						recorder.cast(silhouette, size, 0., GlowTechnique::Softer, 100., contour, length_scale)
 					};
 					let (forward, backward) = (cast_toward(&mut recorder, offset), cast_toward(&mut recorder, -offset));
 					let parameters = Parameters {
 						amount: if invert { 1. } else { 0. },
 						..Default::default()
 					};
-					let difference = recorder.run("satin", COVERAGE_FORMAT, recorder.size, &forward, Some(&backward), None, parameters);
+					let strength = recorder.run("satin", COVERAGE_FORMAT, recorder.size, &forward, Some(&backward), None, parameters);
 					recorder.textures.release(forward);
 					recorder.textures.release(backward);
 
-					let strength = recorder.shape(difference, 100., contour);
 					capture_plane(&mut recorder, 0, &strength, false);
 					recorder.place_within(layered.then_some((&mut pieces, piece(0))), content, &mut full, &mut filled, strength, Some(color), blend_mode);
 				}

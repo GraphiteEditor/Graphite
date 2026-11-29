@@ -786,6 +786,90 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 }
 
 #[test]
+fn satins_reshape_each_cast_by_the_contour_before_comparing_them_on_the_cpu_gpu_and_svg() {
+	use core_types::list::{Item, List};
+	use core_types::transfer_curve::TransferCurve;
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use glam::DVec2;
+	use graphic_types::effects::EffectCapture;
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::{Effect, EffectOperation, stamp_effect};
+	use rendering::{Render, RenderParams, SvgRender};
+
+	fn render_raster(item: Item<Raster<graphic_types::raster_types::CPU>>, size: UVec2) -> Option<Vec<[u8; 4]>> {
+		let graphic = graphic_types::Graphic::RasterCPU(Box::new(item));
+		render_in_view(size, DAffine2::IDENTITY, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+	}
+
+	// Columns of white content at these alphas, unsoftened, so the casts a pixel to each side of the opaque columns 1, 3, 4, 5, and 7
+	// take the alphas 0.25 and 0.5, 0.5 and 1, 1 and 1, 1 and 0, and 0 and 0.25
+	let alphas = [0.25, 1., 0.5, 1., 1., 1., 0., 1., 0.25];
+	let opaque_columns = [1, 3, 4, 5, 7];
+	let (width, height) = (alphas.len() as u32, 3);
+	let data: Vec<GraphicColor> = (0..width * height).map(|index| GraphicColor::WHITE.with_alpha(alphas[(index % width) as usize])).collect();
+	let corner = UVec2::new(12, 6);
+	let size = UVec2::new(32, 16);
+
+	// An arch from nothing up to full at the middle and back, 3x - 4x³ over its first half, which takes 0.25 to 0.6875 and both 0 and 1 to 0
+	let arch = TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::X]);
+
+	for (invert, strengths) in [(false, [0.3125, 1., 0., 0., 0.6875]), (true, [0.6875, 0., 1., 1., 0.3125])] {
+		let satin = EffectOperation::Satin {
+			color: GraphicColor::BLACK,
+			blend_mode: BlendMode::Normal,
+			angle: 0.,
+			distance: 1.,
+			size: 0.,
+			invert,
+			contour: arch.clone(),
+		};
+		let placement = DAffine2::from_translation(corner.as_dvec2()) * DAffine2::from_scale(DVec2::new(width as f64, height as f64));
+		let mut item = Item::new_from_element(Raster::new_cpu(Image { width, height, data: data.clone() })).with_attribute(ATTR_TRANSFORM, placement);
+		stamp_effect(&mut item, Effect::new(&satin));
+
+		let Some(worst) = gpu_and_cpu_difference(item.clone(), size) else { return };
+		assert!(worst <= 2, "with invert {invert}, the CPU and GPU differ by up to {worst} levels");
+
+		// Black shading over opaque white leaves 1 minus its strength
+		let Some(gpu) = render_raster(item.clone(), size) else { return };
+		for (column, strength) in opaque_columns.into_iter().zip(strengths) {
+			let shaded = pixel(&gpu, size, corner.x + column, corner.y + 1);
+			let expected = ((1. - strength) * 255_f64).round() as u8;
+			assert!(
+				shaded[0].abs_diff(expected) <= 2 && shaded[3] == 255,
+				"with invert {invert}, the GPU shades column {column} to {shaded:?} rather than {expected}"
+			);
+		}
+
+		// SVG shades by the GPU's map of the strength, captured in black
+		let mut svg = SvgRender::new();
+		let export = RenderParams {
+			for_export: true,
+			..Default::default()
+		};
+		List::new_from_item(item).render_svg(&mut svg, &export);
+		let Some(map) = svg.effect_maps.iter().find(|map| map.capture == EffectCapture { index: 0, plane: 0 }) else {
+			panic!("SVG takes no map of the satin's strength: {}", svg.svg_defs);
+		};
+		let Some(executor) = executor() else { return };
+		let layout = map.layout(DAffine2::IDENTITY, size.as_dvec2(), 4096).expect("the map is in view");
+		let pixels = {
+			let _turn = take_turn();
+			let texture = executor
+				.render_vello(layout.size, layout.document_to_pixels, &mut |scene| map.draw(scene, &layout))
+				.expect("the map renders");
+			executor.read_texture_pixels(&texture).expect("the map reads back")
+		};
+		for (column, strength) in opaque_columns.into_iter().zip(strengths) {
+			let texel = layout.document_to_pixels.transform_point2(corner.as_dvec2() + DVec2::new(column as f64 + 0.5, 1.5)).floor().as_uvec2();
+			let alpha = pixels[((texel.y * layout.size.x + texel.x) * 4 + 3) as usize];
+			let expected = (strength * 255_f64).round() as u8;
+			assert!(alpha.abs_diff(expected) <= 2, "with invert {invert}, SVG's map holds {alpha} at column {column} rather than {expected}");
+		}
+	}
+}
+
+#[test]
 fn convolution_kernels_filter_endless_gradients_and_colors() {
 	use core_types::ATTR_TRANSFORM;
 	use core_types::Color;
@@ -2322,6 +2406,16 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 			size: 3.,
 			invert: false,
 			contour: bow,
+		}],
+		// Softened casts each reshaped by an arch before they're compared, then inverted
+		vec![EffectOperation::Satin {
+			color: shadow_color,
+			blend_mode: BlendMode::Normal,
+			angle: 60.,
+			distance: 5.,
+			size: 8.,
+			invert: true,
+			contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::X]),
 		}],
 		vec![outline(shadow_color.into(), 6., StrokeAlign::Outside, false)],
 		vec![outline_by(BlendMode::Difference, shadow_color.into(), 5., StrokeAlign::Inside, false)],
