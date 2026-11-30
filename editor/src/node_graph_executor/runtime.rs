@@ -94,7 +94,7 @@ enum ViewportArtwork {
 }
 
 /// Messages passed from the editor thread to the node runtime thread.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug)]
 pub enum GraphRuntimeRequest {
 	GraphUpdate(GraphUpdate),
 	ExecutionRequest(ExecutionRequest),
@@ -114,7 +114,7 @@ pub enum GraphRuntimeRequest {
 	RenderOverlays(OverlayContext),
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug)]
 pub struct GraphUpdate {
 	pub(super) network: NodeNetwork,
 	pub(super) resources: ResourceRegistry,

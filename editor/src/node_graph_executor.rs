@@ -27,7 +27,7 @@ mod recompile_tests;
 mod runtime;
 pub use runtime::*;
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub struct ExecutionRequest {
 	execution_id: u64,
 	render_config: RenderConfig,
