@@ -538,30 +538,6 @@
 		</div>
 	{/if}
 
-	<!-- Click target debug visualizations -->
-	{#if $nodeGraph.clickTargets}
-		<div class="click-targets" style:transform-origin="0 0" style:transform={`translate(${$nodeGraphTransform.x}px, ${$nodeGraphTransform.y}px) scale(${$nodeGraphTransform.scale})`}>
-			<svg>
-				{#each $nodeGraph.clickTargets.nodeClickTargets as pathString}
-					<path class="node" d={pathString} />
-				{/each}
-				{#each $nodeGraph.clickTargets.layerClickTargets as pathString}
-					<path class="layer" d={pathString} />
-				{/each}
-				{#each $nodeGraph.clickTargets.connectorClickTargets as pathString}
-					<path class="connector" d={pathString} />
-				{/each}
-				{#each $nodeGraph.clickTargets.iconClickTargets as pathString}
-					<path class="visibility" d={pathString} />
-				{/each}
-				<path class="all-nodes-bounding-box" d={$nodeGraph.clickTargets.allNodesBoundingBox} />
-				{#each $nodeGraph.clickTargets.importExportNames as pathString}
-					<path class="import-export-name" d={pathString} />
-				{/each}
-			</svg>
-		</div>
-	{/if}
-
 	<!-- Thick vertical layer connection wires -->
 	<div class="wires" style:transform-origin="0 0" style:transform={`translate(${$nodeGraphTransform.x}px, ${$nodeGraphTransform.y}px) scale(${$nodeGraphTransform.scale})`}>
 		<svg>
@@ -1307,46 +1283,6 @@
 							}
 						}
 					}
-				}
-			}
-		}
-
-		.click-targets {
-			position: absolute;
-			pointer-events: none;
-			width: 100%;
-			height: 100%;
-			z-index: 10;
-
-			svg {
-				overflow: visible;
-				width: 100%;
-				height: 100%;
-				stroke-width: 1;
-				fill: none;
-
-				.layer {
-					stroke: yellow;
-				}
-
-				.node {
-					stroke: blue;
-				}
-
-				.connector {
-					stroke: green;
-				}
-
-				.visibility {
-					stroke: red;
-				}
-
-				.all-nodes-bounding-box {
-					stroke: purple;
-				}
-
-				.import-export-name {
-					stroke: orange;
 				}
 			}
 		}

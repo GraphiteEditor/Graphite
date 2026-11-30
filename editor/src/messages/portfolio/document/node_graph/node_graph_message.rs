@@ -207,8 +207,6 @@ pub enum NodeGraphMessage {
 	SelectedNodesSet {
 		nodes: Vec<NodeId>,
 	},
-	SendClickTargets,
-	EndSendClickTargets,
 	UnloadWires,
 	SendWires,
 	UpdateVisibleNodes,
@@ -448,8 +446,6 @@ impl NodeGraphMessage {
 			| Self::SelectedNodesAdd { .. }
 			| Self::SelectedNodesRemove { .. }
 			| Self::SelectedNodesSet { .. }
-			| Self::SendClickTargets
-			| Self::EndSendClickTargets
 			| Self::UnloadWires
 			| Self::SendWires
 			| Self::UpdateVisibleNodes

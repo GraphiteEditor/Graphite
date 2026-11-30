@@ -94,7 +94,7 @@ enum ViewportArtwork {
 }
 
 /// Messages passed from the editor thread to the node runtime thread.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug)]
 pub enum GraphRuntimeRequest {
 	GraphUpdate(GraphUpdate),
 	ExecutionRequest(ExecutionRequest),
@@ -114,7 +114,7 @@ pub enum GraphRuntimeRequest {
 	RenderOverlays(OverlayContext),
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug)]
 pub struct GraphUpdate {
 	pub(super) network: NodeNetwork,
 	pub(super) resources: ResourceRegistry,
@@ -302,7 +302,7 @@ impl NodeRuntime {
 			}
 
 			if let Some(viewport) = viewport {
-				texture = self.run_viewport(viewport).await;
+				self.run_viewport(viewport).await;
 			}
 
 			// Overlays that changed without new artwork are drawn over the artwork already shown
@@ -315,38 +315,27 @@ impl NodeRuntime {
 		texture
 	}
 
-	async fn run_viewport(&mut self, request: ExecutionRequest) -> Option<Texture> {
+	async fn run_viewport(&mut self, request: ExecutionRequest) {
 		self.thumbnails.set_scale(request.render_config.scale);
 
-		let mut result = self.evaluate(request)?;
+		let Some(mut result) = self.evaluate(request) else { return };
 		let observations = self.observer.evaluate(&self.executor, self.old_graph.as_ref());
 
-		let texture = if let Some(RenderOutput { data, metadata }) = result.render_output()
-			&& let RenderOutputType::Texture(texture) = data
-		{
-			self.viewport_artwork = Some(ViewportArtwork::Texture(texture.clone()));
-			let path_contents = path_contents(&observations);
-			self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.old_graph.as_ref());
-			self.overlays_stale = true;
-			self.composite_viewport_frame()
-		} else if request.render_config.export_format == ExportFormat::Raster
-			&& let Some(RenderOutput {
-				data: RenderOutputType::Svg { .. },
-				metadata,
-			}) = result.render_output()
-		{
-			// The viewport was rendered as SVG in place of the requested raster, so the frontend draws it beneath the overlays
-			self.viewport_artwork = Some(ViewportArtwork::Svg);
-			let path_contents = path_contents(&observations);
-			self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.old_graph.as_ref());
-			self.overlays_stale = true;
-			self.composite_viewport_frame()
-		} else {
-			None
-		};
+		if let Some(RenderOutput { data, metadata }) = result.render_output() {
+			let content = match data {
+				RenderOutputType::Texture(texture) => Some(ViewportArtwork::Texture(texture.clone())),
+				RenderOutputType::Svg { .. } if request.render_config.export_format == ExportFormat::Raster => Some(ViewportArtwork::Svg),
+				_ => None,
+			};
+			if content.is_some() {
+				self.viewport_artwork = content;
+				let path_contents = path_contents(&observations);
+				self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.old_graph.as_ref());
+				self.overlays_stale = true;
+			}
+		}
 
 		self.respond(request, result, observations).await;
-		texture
 	}
 
 	/// Draws the latest overlays over the viewport's artwork, or alone above SVG artwork, presenting the frame on web.
@@ -440,7 +429,7 @@ impl NodeRuntime {
 		}
 
 		let context = render_config.into_context_with_generations(self.async_runtime().snapshot());
-		let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.tree().eval_tagged_value(self.output.node(), &context))) {
+		let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.output, context))) {
 			Ok(Ok(Poll::Pending)) => ExecutionResult::Pending,
 			Ok(Ok(Poll::Partial(_))) if render_config.for_export => ExecutionResult::Pending,
 			Ok(Ok(Poll::Partial(value))) => ExecutionResult::Partial(value),
@@ -450,7 +439,7 @@ impl NodeRuntime {
 				ExecutionResult::Fallback(value, self.resolve_errors(&error))
 			}
 			Ok(Ok(Poll::Error(error))) => ExecutionResult::Error(self.resolve_errors(&error)),
-			Ok(Err(error)) => ExecutionResult::Error(EvaluationErrors(Box::new([(Arc::clone(NodeError::new(error).error()), NodeErrorTrace::default())]))),
+			Ok(Err(error)) => ExecutionResult::Error(EvaluationErrors(Box::new([(Arc::clone(NodeError::new(error.to_string()).error()), NodeErrorTrace::default())]))),
 			Err(payload) => {
 				let response = ExecutionResponse {
 					execution_id,
