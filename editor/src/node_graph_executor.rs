@@ -41,6 +41,15 @@ pub struct ExecutionResponse {
 	dropped_thumbnails: Vec<NodeId>,
 	/// The latest result of each observation.
 	observations: HashMap<ObservationKey, InspectResult>,
+	/// The canvas the frame was presented to
+	#[cfg(all(target_family = "wasm", feature = "wasm"))]
+	viewport_canvas_info: Option<ViewportCanvasInfo>,
+}
+
+#[cfg(all(target_family = "wasm", feature = "wasm"))]
+struct ViewportCanvasInfo {
+	id: u64,
+	resolution: DVec2,
 }
 
 /// Names an observation so it can be changed or stopped without touching the others.
@@ -527,6 +536,8 @@ impl NodeGraphExecutor {
 						responses: existing_responses,
 						dropped_thumbnails,
 						mut observations,
+						#[cfg(all(target_family = "wasm", feature = "wasm"))]
+						viewport_canvas_info,
 					} = *execution_response;
 					all_dropped_thumbnails.extend(dropped_thumbnails.iter().copied());
 
@@ -567,6 +578,29 @@ impl NodeGraphExecutor {
 							self.handle_gradient_measurement(document, document_id, bake_target, inspect_result, responses);
 						}
 						continue;
+					}
+
+					#[cfg(all(target_family = "wasm", feature = "wasm"))]
+					let mut result = result;
+					#[cfg(all(target_family = "wasm", feature = "wasm"))]
+					if let Some(canvas) = viewport_canvas_info {
+						let placeholder = format!(
+							r#"<foreignObject width="{}" height="{}"><div data-canvas-placeholder="{}" data-is-viewport="true"></div></foreignObject>"#,
+							canvas.resolution.x, canvas.resolution.y, canvas.id,
+						);
+						match result.render_output() {
+							Some(RenderOutput {
+								data: RenderOutputType::Svg { svg, .. },
+								..
+							}) => {
+								let end = svg.rfind("</svg>").unwrap_or(svg.len());
+								svg.insert_str(end, &placeholder);
+							}
+							_ => {
+								let svg = format!("<svg>{placeholder}</svg>");
+								responses.add(FrontendMessage::UpdateDocumentArtwork { svg });
+							}
+						}
 					}
 
 					responses.add(OverlaysMessage::Draw);
@@ -1036,11 +1070,6 @@ impl NodeGraphExecutor {
 				responses.add(FrontendMessage::UpdateImageData { image_data, canvas_ids_in_use });
 				responses.add(FrontendMessage::UpdateDocumentArtwork { svg });
 			}
-			#[cfg(target_family = "wasm")]
-			RenderOutputType::CanvasFrame { canvas_id, resolution } => {
-				let svg = format!("<svg>{}</svg>", viewport_canvas_placeholder(canvas_id, resolution));
-				responses.add(FrontendMessage::UpdateDocumentArtwork { svg });
-			}
 			RenderOutputType::Texture { .. } => {}
 			RenderOutputType::Buffer { width, height, .. } => {
 				log::error!("Invalid node graph output type: a {width}×{height} pixel buffer");
@@ -1203,15 +1232,6 @@ fn measure_fill_geometry(data: &Arc<dyn Any + Send + Sync>) -> Option<(DAffine2,
 		return Some((bounding_box_affine, DAffine2::IDENTITY));
 	}
 	None
-}
-
-/// The SVG element the frontend replaces with the viewport canvas, covering the viewport at its logical `resolution`.
-#[cfg(target_family = "wasm")]
-fn viewport_canvas_placeholder(canvas_id: u64, resolution: DVec2) -> String {
-	format!(
-		r#"<foreignObject width="{}" height="{}"><div data-canvas-placeholder="{}" data-is-viewport="true"></div></foreignObject>"#,
-		resolution.x, resolution.y, canvas_id,
-	)
 }
 
 /// Says why an export saved nothing, given the evaluation's error, or else the graph's failure to compile.

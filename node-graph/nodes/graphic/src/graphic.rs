@@ -450,7 +450,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 	for (i, row) in content.into_iter().enumerate() {
 		let owned_ctx = OwnedContextImpl::from(ctx.clone());
 		let owned_ctx = owned_ctx.with_vararg(Box::new(row)).with_index(i);
-		let list = mapped.eval(owned_ctx.into_context())?;
+		let list = mapped.eval(&owned_ctx.into_context())?;
 
 		rows.extend(list);
 	}
@@ -487,7 +487,7 @@ fn iterate<T: AnyHash + Send + Sync + CacheHash + Clone>(
 	let mut result = content;
 	for index in 0..count {
 		let owned_ctx = OwnedContextImpl::from(ctx.clone()).with_vararg(Box::new(result)).with_index(index);
-		result = steps.eval(owned_ctx.into_context())?;
+		result = steps.eval(&owned_ctx.into_context())?;
 	}
 
 	Ok(result)
@@ -666,7 +666,7 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 	for index in 0..content.len() {
 		let row = content.clone_item(index).expect("index is within bounds");
 		let owned_ctx = OwnedContextImpl::from(ctx.clone()).with_vararg(Box::new(row)).with_index(index);
-		let v = value.eval(owned_ctx.into_context())?.into_element();
+		let v = value.eval(&owned_ctx.into_context())?.into_element();
 		content.set_attribute_value_dyn(&name, index, v);
 	}
 	Ok(content)

@@ -46,7 +46,7 @@ fn repeat<T: Send + Clone + 'static>(
 		let index = if reverse { count - index - 1 } else { index };
 
 		let new_ctx = OwnedContextImpl::from(ctx.clone()).with_index(index);
-		let generated_content = content.eval(new_ctx.into_context())?;
+		let generated_content = content.eval(&new_ctx.into_context())?;
 
 		for generated_row in generated_content.into_iter() {
 			result_list.push(generated_row);
@@ -101,7 +101,7 @@ fn repeat_array<T: Send + Clone + 'static>(
 		let transform = DAffine2::from_angle(angle) * DAffine2::from_translation(translation);
 
 		let new_ctx = OwnedContextImpl::from(ctx.clone()).with_index(index as usize);
-		let generated_content = content.eval(new_ctx.into_context())?;
+		let generated_content = content.eval(&new_ctx.into_context())?;
 
 		for row_index in 0..generated_content.len() {
 			let Some(mut row) = generated_content.clone_item(row_index) else { continue };
@@ -276,7 +276,7 @@ fn repeat_radial<T: Send + Clone + 'static>(
 		let transform = angle * translation;
 
 		let new_ctx = OwnedContextImpl::from(ctx.clone()).with_index(index as usize);
-		let generated_content = content.eval(new_ctx.into_context())?;
+		let generated_content = content.eval(&new_ctx.into_context())?;
 
 		for row_index in 0..generated_content.len() {
 			let Some(mut row) = generated_content.clone_item(row_index) else { continue };
@@ -328,7 +328,7 @@ fn repeat_on_points<T: Send + Clone + 'static>(
 			let transformed_point = transform.transform_point2(point);
 
 			let new_ctx = OwnedContextImpl::from(ctx.clone()).with_index(index).with_position(transformed_point);
-			let generated_content = content.eval(new_ctx.into_context())?;
+			let generated_content = content.eval(&new_ctx.into_context())?;
 
 			for mut generated_row in generated_content.into_iter() {
 				generated_row.attribute_mut_or_insert_default::<DAffine2>(ATTR_TRANSFORM).translation = transformed_point;

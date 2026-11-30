@@ -50,7 +50,7 @@ Node authors keep writing plain Rust functions, and the node macro generates the
 - `-> Result<T, (T, NodeError)>` for an error with a stand-in value.
 - `-> Poll<T>` for full manual control.
 
-A lazy input (`content: impl Node<Output = T>`) is evaluated with `content.eval(ctx)?`. The `?` bails out of the kernel if the input is `Pending` or `Error`, which is the only sensible thing to do without a value. `Partial` and `Fallback` inputs return `Ok(value)`, and the macro remembers that one of the inputs was provisional or had failed.
+A lazy input (`content: impl Node<Output = T>`) is evaluated with `content.eval(&ctx)?`. The `?` bails out of the kernel if the input is `Pending` or `Error`, which is the only sensible thing to do without a value. `Partial` and `Fallback` inputs return `Ok(value)`, and the macro remembers that one of the inputs was provisional or had failed.
 
 ```rs
 #[node_macro::node(category("Debug"))]
@@ -64,7 +64,7 @@ fn error<T>(_: impl Ctx, value: Item<T>, fail: Item<bool>) -> Result<Item<T>, In
 
 Only inputs that were actually evaluated affect the result, so the branch a `switch` did not take does not turn its output `Partial`. Nodes for which placeholder data makes no sense can opt out with `#[node(no_partial)]`, which treats a `Partial` input like a `Pending` one.
 
-Migrating an existing node that is only async because it awaits its inputs is mechanical: remove `async`, replace `.eval(ctx).await` with `.eval(ctx)?`, and return `Result<T, Interrupt>`.
+Migrating an existing node that is only async because it awaits its inputs is mechanical: remove `async`, replace `.eval(ctx).await` with `.eval(&ctx)?`, and return `Result<T, Interrupt>`.
 
 ## Async nodes
 
