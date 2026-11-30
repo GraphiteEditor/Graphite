@@ -326,8 +326,8 @@ impl ToTokens for NumberBound {
 /// Unlike a Rust range there is no `..=` form, `..` is purely this attribute DSL's bounds operator.
 #[derive(Clone, Debug)]
 pub struct NumberRange {
-	pub(crate) start: Option<NumberBound>,
-	pub(crate) end: Option<NumberBound>,
+	start: Option<NumberBound>,
+	end: Option<NumberBound>,
 }
 
 impl Parse for NumberRange {
@@ -826,8 +826,7 @@ fn parse_node_implementations<T: Parse>(attr: &Attribute, name: &Ident) -> syn::
 	})
 }
 
-/// Parses a parameter and its attributes, for a proto node's field or a graph's import.
-pub(crate) fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Result<ParsedField> {
+fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Result<ParsedField> {
 	let ident = &pat_ident.ident;
 
 	// Checks for the #[data] attribute, indicating that this is a data field rather than an input parameter to the node.

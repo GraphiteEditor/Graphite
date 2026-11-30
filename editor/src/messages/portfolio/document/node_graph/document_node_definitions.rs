@@ -53,11 +53,13 @@ impl NodeInspectorContext<'_> {
 }
 
 /// Input position of the location parameter on the "Artboard" layer template, which follows the two layer-shaped inputs (stack and content) and maps through to the inner Create Artboard proto node.
-pub const ARTBOARD_LOCATION_INPUT_INDEX: usize = graphene_std::subgraphs::artboard::LocationInput::INDEX;
+pub const ARTBOARD_LOCATION_INPUT_INDEX: usize = 2;
 /// Input position of the dimensions parameter on the "Artboard" layer template, which follows the two layer-shaped inputs (stack and content) and maps through to the inner Create Artboard proto node.
-pub const ARTBOARD_DIMENSIONS_INPUT_INDEX: usize = graphene_std::subgraphs::artboard::DimensionsInput::INDEX;
+pub const ARTBOARD_DIMENSIONS_INPUT_INDEX: usize = 3;
+/// Input position of the clip parameter on the "Artboard" layer template.
+pub const ARTBOARD_CLIP_INPUT_INDEX: usize = 5;
 /// Input position of the control path parameter on the "Blend" network node template.
-pub const BLEND_PATH_INPUT_INDEX: usize = graphene_std::subgraphs::blend::PathInput::INDEX;
+pub const BLEND_PATH_INPUT_INDEX: usize = 4;
 
 /// The key used to access definitions for a network node or proto node.
 /// For proto nodes, this is their [`ProtoNodeIdentifier`].
@@ -986,16 +988,27 @@ mod test {
 	use crate::test_utils::test_prelude::*;
 	use graph_craft::document::NodeId;
 
-	// A `#[graph]` node with an inner node that has no definition is left out of the catalog with only a logged error
+	// A graph text node with an inner node that has no definition is left out of the catalog with only a logged error
 	#[test]
 	fn every_registered_graph_has_a_definition() {
-		// Released before resolving, since building the catalog locks the registry too
-		let identifiers: Vec<&str> = graphene_std::registry::GRAPH_METADATA.lock().unwrap().iter().map(|graph| graph.identifier).collect();
-		assert!(!identifiers.is_empty(), "the `#[graph]` nodes in `graphene_std::subgraphs` should be registered");
+		let sources = graphene_std::registry::GRAPH_SOURCES.lock().unwrap().len();
+		let graphs = &*graphene_std::graph_text::GRAPHS;
+		assert!(!graphs.is_empty(), "the graphs in `graphene_std` should be registered");
+		assert_eq!(graphs.len(), sources, "every registered graph should resolve");
 
-		for identifier in identifiers {
-			assert!(resolve_network_node_type(identifier).is_some(), "the '{identifier}' graph should have a definition");
+		for graph in graphs {
+			assert!(resolve_network_node_type(graph.identifier).is_some(), "the '{}' graph should have a definition", graph.identifier);
 		}
+	}
+
+	#[test]
+	fn input_index_constants_match_the_graphs() {
+		use graphene_std::graph_text::import_index;
+
+		assert_eq!(import_index("Artboard", "location"), Some(super::ARTBOARD_LOCATION_INPUT_INDEX));
+		assert_eq!(import_index("Artboard", "dimensions"), Some(super::ARTBOARD_DIMENSIONS_INPUT_INDEX));
+		assert_eq!(import_index("Artboard", "clip"), Some(super::ARTBOARD_CLIP_INPUT_INDEX));
+		assert_eq!(import_index("Blend", "path"), Some(super::BLEND_PATH_INPUT_INDEX));
 	}
 
 	#[test]

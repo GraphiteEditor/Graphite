@@ -1,4 +1,5 @@
 use super::*;
+use crate::messages::portfolio::document::node_graph::document_node_definitions::ARTBOARD_CLIP_INPUT_INDEX;
 use std::hash::{Hash, Hasher};
 
 impl NodeNetworkInterface {
@@ -831,7 +832,7 @@ impl NodeNetworkInterface {
 		self.field_metadata(node_id, index, network_path).is_some_and(|field| field.internal)
 	}
 
-	/// The metadata the node macro records for a proto node's parameter, or the `#[graph]` macro for a graph node's import.
+	/// The metadata the node macro records for a proto node's parameter, or graph text describes for a graph node's import.
 	/// A graph node's input has it only while it still has that import's name, since an edited subgraph can reorder its imports.
 	pub fn field_metadata(&self, node_id: &NodeId, index: usize, network_path: &[NodeId]) -> Option<graphene_std::registry::FieldMetadata> {
 		if let Some(DocumentNodeImplementation::ProtoNode(proto_node_identifier)) = self.implementation(node_id, network_path) {
@@ -844,8 +845,7 @@ impl NodeNetworkInterface {
 		};
 		let input_name = self.persistent_input_metadata(node_id, index, network_path)?.input_name.clone();
 
-		let graphs = graphene_std::registry::GRAPH_METADATA.lock().ok()?;
-		let field = graphs.iter().find(|graph| graph.identifier == identifier)?.imports.get(index)?;
+		let field = graphene_std::graph_text::GRAPHS.iter().find(|graph| graph.identifier == identifier)?.imports.get(index)?;
 		(field.name == input_name).then(|| field.clone())
 	}
 
@@ -1086,7 +1086,7 @@ impl NodeNetworkInterface {
 	/// Whether the artboard layer clips the content inside it to its bounds.
 	fn artboard_clips_content(&self, artboard: LayerNodeIdentifier) -> bool {
 		self.document_node(&artboard.to_node(), &[])
-			.and_then(|artboard| artboard.inputs.get(graphene_std::subgraphs::artboard::ClipInput::INDEX))
+			.and_then(|artboard| artboard.inputs.get(ARTBOARD_CLIP_INPUT_INDEX))
 			.is_some_and(|clip_input| matches!(clip_input, NodeInput::Value { tagged_value, .. } if tagged_value.clone().deref() == &TaggedValue::Bool(true)))
 	}
 

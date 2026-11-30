@@ -957,13 +957,13 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 }
 
 /// The display name an identifier derives, in Title Case.
-pub(crate) fn derived_display_name(ident: &Ident) -> String {
+fn derived_display_name(ident: &Ident) -> String {
 	// A lone `_` comes out of the case conversion as a space
 	ident.unraw().to_string().to_case(Case::Title).trim().to_string()
 }
 
 /// The name a parameter shows in the UI: its `#[name("…")]`, or else its identifier in Title Case.
-pub(crate) fn parameter_display_name(field: &ParsedField) -> String {
+fn parameter_display_name(field: &ParsedField) -> String {
 	match &field.name {
 		Some(name) => name.value(),
 		None => derived_display_name(&field.pat_ident.ident),
@@ -971,24 +971,24 @@ pub(crate) fn parameter_display_name(field: &ParsedField) -> String {
 }
 
 /// The symbol naming a parameter or output in a node's module, like `CountInput` for the `count` parameter.
-pub(crate) fn symbol_name(ident: &Ident, suffix: &str) -> Ident {
+fn symbol_name(ident: &Ident, suffix: &str) -> Ident {
 	format_ident!("{}{suffix}", ident.unraw().to_string().to_case(Case::Pascal), span = ident.span())
 }
 
 /// Generated code for `Some(value)` or `None`, by full path so no name in the author's module can stand in for either.
-pub(crate) fn option_tokens(value: Option<TokenStream2>) -> TokenStream2 {
+fn option_tokens(value: Option<TokenStream2>) -> TokenStream2 {
 	match value {
 		Some(value) => quote!(::core::option::Option::Some(#value)),
 		None => quote!(::core::option::Option::None),
 	}
 }
 
-/// The registry's `FieldMetadata` for a parameter, shared by proto node fields and graph imports, which differ only in
-/// how they work out whether it's internal state and which type its default is built from.
-pub(crate) fn field_metadata_tokens(field: &ParsedField, internal: bool, default_type: &TokenStream2, core_types: &TokenStream2) -> TokenStream2 {
+/// The registry's `FieldMetadata` for a parameter.
+fn field_metadata_tokens(field: &ParsedField, internal: bool, default_type: &TokenStream2, core_types: &TokenStream2) -> TokenStream2 {
 	let registry = quote!(#core_types::registry);
 
 	let name = parameter_display_name(field);
+	let identifier = field.pat_ident.ident.unraw().to_string();
 	let description = &field.description;
 	let exposed = match field.ty.regular() {
 		Some(regular) => regular.exposed,
@@ -1056,6 +1056,7 @@ pub(crate) fn field_metadata_tokens(field: &ParsedField, internal: bool, default
 	quote! {
 		#registry::FieldMetadata {
 			name: #name,
+			identifier: #identifier,
 			description: #description,
 			internal: #internal,
 			exposed: #exposed,
@@ -1101,8 +1102,8 @@ fn color_constant_paths(tokens: &TokenStream2) -> Option<Vec<ExprPath>> {
 		.collect()
 }
 
-/// Generates the module named after the node's function, holding its identifier, its parameter count, and a symbol for each parameter.
-/// The inputs the compiler fills in come after the parameters and get no symbol, so a graph can't name one.
+/// Generates the module named after the node's function, holding its identifier and a symbol for each parameter.
+/// The inputs the compiler fills in come after the parameters and get no symbol.
 fn generate_node_input_references(parsed: &ParsedNodeFn, parameter_idents: &[&PatIdent], core_types: &TokenStream2, identifier: &Ident, cfg: &TokenStream2) -> TokenStream2 {
 	let inputs_module_name = &parsed.fn_name;
 
@@ -1119,8 +1120,6 @@ fn generate_node_input_references(parsed: &ParsedNodeFn, parameter_idents: &[&Pa
 		}
 	});
 
-	let parameter_count = parameter_idents.len();
-
 	quote! {
 		#cfg
 		pub mod #inputs_module_name {
@@ -1128,8 +1127,6 @@ fn generate_node_input_references(parsed: &ParsedNodeFn, parameter_idents: &[&Pa
 
 			/// The `ProtoNodeIdentifier` of this node without any generics attached to it
 			pub const IDENTIFIER: #core_types::ProtoNodeIdentifier = #identifier();
-			/// How many parameters this node has, which come before the inputs the compiler fills in.
-			pub const PARAMETER_COUNT: usize = #parameter_count;
 			#(#generated_input_accessor)*
 		}
 	}

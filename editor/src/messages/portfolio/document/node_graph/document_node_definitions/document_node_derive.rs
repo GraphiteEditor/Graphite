@@ -93,8 +93,7 @@ pub(super) fn derive_definitions() -> HashMap<DefinitionIdentifier, DocumentNode
 		);
 	}
 
-	let graphs = GRAPH_METADATA.lock().unwrap().clone();
-	add_graph_definitions(graphs, &mut definitions_map);
+	add_graph_definitions(graph_text::GRAPHS.clone(), &mut definitions_map);
 
 	definitions_map
 }
@@ -116,7 +115,7 @@ fn input_metadata(fields: &[FieldMetadata]) -> Vec<InputMetadata> {
 		.collect()
 }
 
-/// Why a `#[graph]` node has no definition yet, or can't have one.
+/// Why a graph text node has no definition yet, or can't have one.
 enum GraphDefinitionError {
 	/// A node inside it has no definition, which may be another graph not yet added.
 	MissingNode(String),
@@ -124,7 +123,7 @@ enum GraphDefinitionError {
 	Invalid(String),
 }
 
-/// Adds the nodes defined as subgraphs by `#[graph]`, each once the definitions of the nodes inside it exist.
+/// Adds the nodes defined as subgraphs in graph text, each once the definitions of the nodes inside it exist.
 fn add_graph_definitions(graphs: Vec<GraphMetadata>, definitions_map: &mut HashMap<DefinitionIdentifier, DocumentNodeDefinition>) {
 	// Every graph sharing an identifier is left out, so the catalog doesn't depend on registration order
 	let mut identifier_counts = HashMap::new();
@@ -207,7 +206,7 @@ fn prepare_network_definition(mut network_node: DocumentNodeDefinition, definiti
 	network_node
 }
 
-/// Builds the catalog definition of a node defined as a subgraph by `#[graph]`.
+/// Builds the catalog definition of a node defined as a subgraph in graph text.
 fn graph_definition(graph: &GraphMetadata, definitions_map: &HashMap<DefinitionIdentifier, DocumentNodeDefinition>) -> Result<DocumentNodeDefinition, GraphDefinitionError> {
 	let mut nodes = HashMap::new();
 	for (index, node) in graph.nodes.iter().enumerate() {
@@ -221,9 +220,6 @@ fn graph_definition(graph: &GraphMetadata, definitions_map: &HashMap<DefinitionI
 		};
 		let mut template = definition.default_node_template();
 
-		if let Some(call_argument) = &node.call_argument {
-			template.call_argument = call_argument.clone();
-		}
 		template.visible = !node.hidden;
 		template.locked = node.locked;
 		template.pinned = node.pinned;
@@ -231,7 +227,7 @@ fn graph_definition(graph: &GraphMetadata, definitions_map: &HashMap<DefinitionI
 			template.display_name = display_name.to_string();
 		}
 
-		let position = node.position.map_or(IVec2::ZERO, |(x, y)| IVec2::new(x, y));
+		let position = IVec2::from(node.position);
 		template.node_type_metadata = if node.layer {
 			NodeTypePersistentMetadata::layer(position)
 		} else {
@@ -243,14 +239,14 @@ fn graph_definition(graph: &GraphMetadata, definitions_map: &HashMap<DefinitionI
 				return Err(GraphDefinitionError::Invalid(format!("its node {index}, '{name}', has no input {input_index} for it to set")));
 			};
 
-			// An input the compiler fills in can't be set, which the macro already prevents for the graphs it builds
+			// An input the compiler fills in can't be set
 			if matches!(input, NodeInput::Scope(_) | NodeInput::Reflection(_)) {
 				return Err(GraphDefinitionError::Invalid(format!(
 					"it sets input {input_index} of its node {index}, '{name}', which the compiler fills in"
 				)));
 			}
 
-			*input = graph_input(source, input);
+			*input = graph_input(source, input).map_err(|reason| GraphDefinitionError::Invalid(format!("input {input_index} of its node {index}, '{name}', is invalid: {reason}")))?;
 		}
 
 		nodes.insert(NodeId(index as u64), template);
@@ -259,7 +255,12 @@ fn graph_definition(graph: &GraphMetadata, definitions_map: &HashMap<DefinitionI
 	// Each import starts from its `#[default(...)]` or else its type, as a proto node's parameter does
 	let inputs = preprocessor::node_inputs(&graph.imports, &NodeIOTypes::empty());
 
-	let exports = graph.exports.iter().map(|export| graph_input(&export.source, &NodeInput::value(TaggedValue::None, false))).collect();
+	let exports = graph
+		.exports
+		.iter()
+		.map(|export| graph_input(&export.source, &NodeInput::value(TaggedValue::None, false)))
+		.collect::<Result<_, _>>()
+		.map_err(GraphDefinitionError::Invalid)?;
 
 	Ok(DocumentNodeDefinition {
 		identifier: graph.identifier,
@@ -285,41 +286,39 @@ fn graph_definition(graph: &GraphMetadata, definitions_map: &HashMap<DefinitionI
 }
 
 /// The input a graph definition writes, where `default` is what the node's own definition starts that input with.
-fn graph_input(source: &GraphInputSource, default: &NodeInput) -> NodeInput {
-	match source {
+/// A value must have the type of that default, if it has one.
+fn graph_input(source: &GraphInputSource, default: &NodeInput) -> Result<NodeInput, String> {
+	Ok(match source {
 		GraphInputSource::Node { node, output } => NodeInput::node(NodeId(*node as u64), *output),
 		GraphInputSource::Import { index, ty } => NodeInput::import(ty.clone(), *index),
 		GraphInputSource::Value { value, exposed } => {
-			let ty = match default {
-				NodeInput::Value { tagged_value, .. } => tagged_value.ty(),
-				NodeInput::Import { import_type, .. } => import_type.clone(),
-				_ => generic!(T),
-			};
-			NodeInput::value(graph_value(value, &ty), exposed.unwrap_or(default.is_exposed()))
+			let value = graph_value(value);
+			if let NodeInput::Value { tagged_value, .. } = default
+				&& **tagged_value != TaggedValue::None
+				&& element_type(&tagged_value.ty()) != element_type(&value.ty())
+			{
+				return Err(format!("its value `{value:?}` doesn't have the input's type, `{:?}`", tagged_value.ty()));
+			}
+			NodeInput::value(value, exposed.unwrap_or(default.is_exposed()))
 		}
 		GraphInputSource::Scope(key) => NodeInput::scope(*key),
 		GraphInputSource::NodePath => NodeInput::Reflection(graph_craft::document::DocumentNodeMetadata::DocumentNodePath),
 		GraphInputSource::SourceId => NodeInput::Reflection(graph_craft::document::DocumentNodeMetadata::SourceId),
-	}
+	})
 }
 
 /// The type of the elements a wire of this type carries, past any `Item`, `List`, or lazy wrapping.
-fn element_type(ty: &Type) -> &Type {
+fn element_type(ty: &Type) -> Type {
 	let mut element = ty;
 	while let Type::Item(inner) | Type::List(inner) | Type::Fn(_, inner) = element {
 		element = inner;
 	}
-	element
+	element.clone()
 }
 
-/// Converts a value written in a graph definition to the type of the input it feeds.
-fn graph_value(value: &GraphValue, ty: &Type) -> TaggedValue {
-	// An integer literal feeds an integer input as an integer, and any other as a number
-	let is_integer = *element_type(ty) == concrete!(i64);
-
+fn graph_value(value: &GraphValue) -> TaggedValue {
 	match value {
-		GraphValue::Integer(integer) if is_integer => TaggedValue::Integer(*integer),
-		GraphValue::Integer(integer) => TaggedValue::Number(*integer as f64),
+		GraphValue::Integer(integer) => TaggedValue::Integer(*integer),
 		GraphValue::Number(number) => TaggedValue::Number(*number),
 		GraphValue::Bool(boolean) => TaggedValue::Bool(*boolean),
 		GraphValue::String(string) => TaggedValue::String(string.clone()),
@@ -364,6 +363,7 @@ mod tests {
 	fn number_import() -> FieldMetadata {
 		FieldMetadata {
 			name: "Value",
+			identifier: "value",
 			description: "",
 			internal: false,
 			exposed: true,
@@ -392,6 +392,7 @@ mod tests {
 	fn one_node_graph(identifier: &'static str, implementation: GraphNodeImplementation, inputs: Vec<(usize, GraphInputSource)>) -> GraphMetadata {
 		GraphMetadata {
 			identifier,
+			path: identifier,
 			category: "Test",
 			icon: None,
 			description: "",
@@ -400,19 +401,19 @@ mod tests {
 			imports: vec![number_import()],
 			exports: vec![GraphExportMetadata {
 				name: "Out",
+				identifier: "out",
 				description: "",
 				source: GraphInputSource::Node { node: 0, output: 0 },
 			}],
 			nodes: vec![GraphNodeMetadata {
 				implementation,
 				inputs,
-				position: None,
+				position: (0, 0),
 				layer: false,
 				display_name: None,
 				hidden: false,
 				locked: false,
 				pinned: false,
-				call_argument: None,
 			}],
 		}
 	}
@@ -436,7 +437,7 @@ mod tests {
 	#[test]
 	fn a_graph_resolves_when_registered_before_a_graph_inside_it() {
 		let outer = one_node_graph("Test Outer", GraphNodeImplementation::Graph("Test Inner"), from_import());
-		let inner = one_node_graph("Test Inner", math_nodes::as_number::IDENTIFIER.into(), from_import());
+		let inner = one_node_graph("Test Inner", GraphNodeImplementation::ProtoNode(math_nodes::as_number::IDENTIFIER), from_import());
 
 		let mut definitions_map = proto_definitions();
 		add_graph_definitions(vec![outer, inner], &mut definitions_map);
@@ -455,7 +456,7 @@ mod tests {
 				exposed: None,
 			},
 		));
-		let graph = one_node_graph("Test Missing Input", math_nodes::as_number::IDENTIFIER.into(), inputs);
+		let graph = one_node_graph("Test Missing Input", GraphNodeImplementation::ProtoNode(math_nodes::as_number::IDENTIFIER), inputs);
 
 		let mut definitions_map = proto_definitions();
 		add_graph_definitions(vec![graph], &mut definitions_map);
@@ -465,8 +466,8 @@ mod tests {
 
 	#[test]
 	fn graphs_sharing_an_identifier_and_graphs_built_on_them_are_left_out() {
-		let first = one_node_graph("Test Twin", math_nodes::as_number::IDENTIFIER.into(), from_import());
-		let second = one_node_graph("Test Twin", math_nodes::as_number::IDENTIFIER.into(), from_import());
+		let first = one_node_graph("Test Twin", GraphNodeImplementation::ProtoNode(math_nodes::as_number::IDENTIFIER), from_import());
+		let second = one_node_graph("Test Twin", GraphNodeImplementation::ProtoNode(math_nodes::as_number::IDENTIFIER), from_import());
 		let dependent = one_node_graph("Test Dependent", GraphNodeImplementation::Graph("Test Twin"), from_import());
 
 		let mut definitions_map = proto_definitions();
@@ -477,12 +478,12 @@ mod tests {
 	}
 
 	#[test]
-	fn an_integer_value_takes_the_type_of_the_input_it_feeds() {
-		let integer = Type::Item(Box::new(concrete!(i64)));
-		let number = Type::Item(Box::new(concrete!(f64)));
+	fn a_value_must_have_the_type_of_the_input_it_feeds() {
+		let number_input = NodeInput::value(TaggedValue::Number(0.), false);
+		let value = |value| GraphInputSource::Value { value, exposed: None };
 
-		assert!(matches!(graph_value(&GraphValue::Integer(3), &integer), TaggedValue::Integer(3)));
-		assert!(matches!(graph_value(&GraphValue::Integer(3), &number), TaggedValue::Number(value) if value == 3.));
+		assert!(graph_input(&value(GraphValue::Integer(3)), &number_input).is_err());
+		assert!(matches!(graph_input(&value(GraphValue::Number(3.)), &number_input), Ok(NodeInput::Value { .. })));
 	}
 
 	#[test]
@@ -497,7 +498,7 @@ mod tests {
 		};
 		let graph = GraphMetadata {
 			imports: vec![unit_primary, with_default],
-			..one_node_graph("Test Defaults", math_nodes::as_number::IDENTIFIER.into(), from_import())
+			..one_node_graph("Test Defaults", GraphNodeImplementation::ProtoNode(math_nodes::as_number::IDENTIFIER), from_import())
 		};
 
 		let mut definitions_map = proto_definitions();
@@ -519,7 +520,7 @@ mod tests {
 		let artboard = resolve_document_node_type(&DefinitionIdentifier::Network("Artboard".into())).expect("Artboard should exist");
 		document.network_interface.insert_node(node_id, artboard.default_node_template(), &[]);
 
-		let location = graphene_std::subgraphs::artboard::LocationInput::INDEX;
+		let location = graphene_std::graph_text::import_index("Artboard", "location").expect("Artboard should have a location import");
 		let field = document
 			.network_interface
 			.field_metadata(&node_id, location, &[])

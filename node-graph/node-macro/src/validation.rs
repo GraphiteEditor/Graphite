@@ -1,4 +1,3 @@
-use crate::graph::VALUE_HELPERS;
 use crate::parsing::{Implementation, NodeOutputTier, NodeParsedField, ParsedField, ParsedFieldType, ParsedNodeFn, RegularParsedField, output_payload, output_tier};
 use proc_macro_error3::{abort_if_dirty, emit_error};
 use quote::quote;
@@ -28,8 +27,11 @@ pub fn validate_node_fn(parsed: &ParsedNodeFn) -> syn::Result<()> {
 	Ok(())
 }
 
-/// A graph body reads a call to a value helper like `rgb(...)` as a value, so a node or graph of that name couldn't be called there.
-pub(crate) fn validate_name_isnt_a_value_helper(name: &Ident) {
+/// The calls graph text reads as values or input sources rather than as nodes, so no node can share one's name.
+const VALUE_HELPERS: &[&str] = &["rgb", "rgba", "scope", "reflect"];
+
+/// Graph text reads a call to a value helper like `rgb(...)` as a value, so a node of that name couldn't be called there.
+fn validate_name_isnt_a_value_helper(name: &Ident) {
 	if let Some(message) = value_helper_name_violation(name) {
 		emit_error!(name.span(), "{}", message);
 	}
@@ -305,8 +307,8 @@ fn is_unit_type(ty: &Type) -> bool {
 	matches!(ty, Type::Tuple(tuple) if tuple.elems.is_empty())
 }
 
-/// The checks on a node's parameters, shared by proto node fields and graph imports, where the first is the primary input.
-pub(crate) fn validate_parameters(fields: &[ParsedField]) {
+/// The checks on a node's parameters, where the first is the primary input.
+fn validate_parameters(fields: &[ParsedField]) {
 	validate_primary_input_expose(fields);
 	validate_min_max(fields);
 	validate_range_slider_bounds(fields);

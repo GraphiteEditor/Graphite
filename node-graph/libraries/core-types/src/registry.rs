@@ -35,6 +35,8 @@ pub struct NodeFlags {
 #[derive(Clone, Debug)]
 pub struct FieldMetadata {
 	pub name: &'static str,
+	/// The parameter's name in the node function, which graph text uses to set it.
+	pub identifier: &'static str,
 	pub description: &'static str,
 	/// Whether the parameter is internal state of its node (named with a leading `_`), which is never exposed to the graph.
 	pub internal: bool,
@@ -228,23 +230,61 @@ pub static NODE_REGISTRY: NodeRegistry = LazyLock::new(|| Mutex::new(HashMap::ne
 
 pub static NODE_METADATA: LazyLock<Mutex<HashMap<ProtoNodeIdentifier, NodeMetadata>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Every node defined as a subgraph by the `#[graph]` macro, in registration order.
-pub static GRAPH_METADATA: LazyLock<Mutex<Vec<GraphMetadata>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// The graph text of every `graph!` invocation, in registration order.
+pub static GRAPH_SOURCES: LazyLock<Mutex<Vec<GraphSource>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// A node defined as a subgraph by `#[graph]`, which the editor turns into a catalog definition alongside the proto nodes.
+/// The text of one `graph!` invocation and where it's written, for error messages.
+#[derive(Clone, Debug)]
+pub struct GraphSource {
+	/// The module the graph is defined in, which qualifies its name in `use` paths.
+	pub module_path: &'static str,
+	pub file: &'static str,
+	pub line: u32,
+	pub column: u32,
+	pub text: &'static str,
+}
+
+/// Registers graph text as a built-in subgraph node, which the editor turns into a catalog definition.
+///
+/// Each invocation registers itself under a symbol named after its crate, line, and column, so two invocations at the
+/// same line and column in different files of one crate fail to link.
+#[macro_export]
+macro_rules! graph {
+	($($source:tt)*) => {
+		const _: () = {
+			use $crate as gcore;
+			use gcore::ctor::ctor;
+
+			#[cfg_attr(not(target_family = "wasm"), ctor(unsafe, crate_path = gcore::ctor))]
+			#[unsafe(export_name = concat!("__node_registry_graph_", env!("CARGO_CRATE_NAME"), "_", line!(), "_", column!()))]
+			extern "C" fn register_graph() {
+				gcore::registry::GRAPH_SOURCES.lock().unwrap().push(gcore::registry::GraphSource {
+					module_path: module_path!(),
+					file: file!(),
+					line: line!(),
+					column: column!(),
+					text: stringify!($($source)*),
+				});
+			}
+		};
+	};
+}
+
+/// A node defined as a subgraph in graph text, which the editor turns into a catalog definition alongside the proto nodes.
 #[derive(Clone, Debug)]
 pub struct GraphMetadata {
 	/// The definition's identifier and display name.
 	pub identifier: &'static str,
+	/// The module path and function name that `use` paths in graph text name the graph by.
+	pub path: &'static str,
 	pub category: &'static str,
 	pub icon: Option<&'static str>,
 	pub description: &'static str,
-	/// The declaration version from `#[graph(version(N))]`, starting at 1.
+	/// The declaration version from `fn name@N`, starting at 1.
 	pub version: u32,
-	/// Whether a new instance starts as a layer, from `#[graph(layer)]`.
+	/// Whether a new instance starts as a layer, from `#[layer]`.
 	pub layer: bool,
 	/// The subgraph's imports, which become the inputs of each instance, described like a proto node's parameters.
-	/// Each one's `default_type` is the type it was declared with.
 	pub imports: Vec<FieldMetadata>,
 	pub exports: Vec<GraphExportMetadata>,
 	/// The nodes inside the subgraph, where each node's position in this list is its ID.
@@ -254,53 +294,36 @@ pub struct GraphMetadata {
 #[derive(Clone, Debug)]
 pub struct GraphExportMetadata {
 	pub name: &'static str,
+	/// The export's name in graph text, which chooses it as an output.
+	pub identifier: &'static str,
 	pub description: &'static str,
 	pub source: GraphInputSource,
 }
 
-/// A node inside a subgraph defined by `#[graph]`.
+/// A node inside a subgraph defined in graph text.
 #[derive(Clone, Debug)]
 pub struct GraphNodeMetadata {
 	pub implementation: GraphNodeImplementation,
 	/// The inputs the definition sets, by index. Every other input keeps the default from the node's own definition.
 	pub inputs: Vec<(usize, GraphInputSource)>,
-	/// The absolute position in grid units, from `.at(x, y)`.
-	pub position: Option<(i32, i32)>,
-	/// From `.layer()`.
+	/// The position in grid units.
+	pub position: (i32, i32),
 	pub layer: bool,
-	/// From `.named("…")`.
 	pub display_name: Option<&'static str>,
-	/// From `.hidden()`.
 	pub hidden: bool,
-	/// From `.locked()`.
 	pub locked: bool,
-	/// From `.pinned()`.
 	pub pinned: bool,
-	/// From `.call_argument::<T>()`.
-	pub call_argument: Option<Type>,
 }
 
 /// What a node inside a subgraph is an instance of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GraphNodeImplementation {
 	ProtoNode(ProtoNodeIdentifier),
-	/// Another node defined by `#[graph]`, named by its identifier.
+	/// Another subgraph node, named by its identifier.
 	Graph(&'static str),
 }
 
-impl From<ProtoNodeIdentifier> for GraphNodeImplementation {
-	fn from(identifier: ProtoNodeIdentifier) -> Self {
-		Self::ProtoNode(identifier)
-	}
-}
-
-impl From<&'static str> for GraphNodeImplementation {
-	fn from(identifier: &'static str) -> Self {
-		Self::Graph(identifier)
-	}
-}
-
-/// What feeds an input, or an export, of a subgraph defined by `#[graph]`.
+/// What feeds an input, or an export, of a subgraph defined in graph text.
 #[derive(Clone, Debug)]
 pub enum GraphInputSource {
 	/// The output of another node in the subgraph, by its position in [`GraphMetadata::nodes`].
@@ -317,10 +340,10 @@ pub enum GraphInputSource {
 	SourceId,
 }
 
-/// A value written in a subgraph definition. The editor converts it to the type of the input it feeds.
+/// A value written in graph text, whose type is set by how it's written.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GraphValue {
-	/// A number written without a fractional part, which feeds an integer input as an integer and any other as a number.
+	/// A number written without a fractional part.
 	Integer(i64),
 	Number(f64),
 	Bool(bool),
@@ -344,48 +367,6 @@ impl GraphValue {
 	pub fn rgba(hex: u32) -> Self {
 		let [red, green, blue, alpha] = hex.to_be_bytes();
 		Self::Color(crate::color::SRGBA8::new(red, green, blue, alpha).into())
-	}
-}
-
-impl From<&str> for GraphValue {
-	fn from(value: &str) -> Self {
-		Self::String(value.to_string())
-	}
-}
-
-impl From<String> for GraphValue {
-	fn from(value: String) -> Self {
-		Self::String(value)
-	}
-}
-
-impl From<bool> for GraphValue {
-	fn from(value: bool) -> Self {
-		Self::Bool(value)
-	}
-}
-
-impl From<f64> for GraphValue {
-	fn from(value: f64) -> Self {
-		Self::Number(value)
-	}
-}
-
-impl From<i64> for GraphValue {
-	fn from(value: i64) -> Self {
-		Self::Integer(value)
-	}
-}
-
-impl From<glam::DVec2> for GraphValue {
-	fn from(value: glam::DVec2) -> Self {
-		Self::Vec2(value)
-	}
-}
-
-impl From<Color> for GraphValue {
-	fn from(value: Color) -> Self {
-		Self::Color(value)
 	}
 }
 
