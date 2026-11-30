@@ -10,7 +10,7 @@ use raster_types::parallel_rows::fill_rows;
 pub const MAX_MOTION_BLUR_SAMPLES: f64 = 1024.;
 
 /// For PSD interop, a motion blur shears the image so its line runs along whichever axis it's closer to (the major axis), averages a box along that axis, and shears back.
-/// Each shear interpolates across the minor axis with [`keys_cubic`], measured from the frame's edge as PSD measures from the image's.
+/// Each shear interpolates across the minor axis with [`keys_cubic`], measured from the content's origin, which for an image is the corner PSD measures from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionBlurShear {
 	/// Whether the line is closer to vertical, so the shears move columns of pixels across rows rather than rows across columns.

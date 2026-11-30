@@ -240,7 +240,8 @@ impl EffectPasses {
 		fill: f32,
 		opacity: f32,
 		effect_to_pixels: DAffine2,
-		frame: Option<EffectFrame>,
+		// Used by the frame-taking effects in the next PRs
+		#[allow(unused_variables)] frame: Option<EffectFrame>,
 		paints: &[wgpu::Texture],
 		capture: Option<EffectCapture>,
 	) -> Vec<(wgpu::Texture, BlendMode)> {
@@ -719,8 +720,8 @@ impl EffectPasses {
 					});
 				}
 				EffectOperation::MotionBlur { angle, distance, gamma } => {
-					let anchor = frame.map_or(DVec2::ZERO, |frame| frame.to_pixels.translation);
-					let Some(shear) = MotionBlurShear::new(angle, distance, lengths_to_pixels, anchor) else {
+					// Anchored at the effect space's origin, which is the content's, so the shear moves with it
+					let Some(shear) = MotionBlurShear::new(angle, distance, lengths_to_pixels, effect_to_pixels.translation) else {
 						continue;
 					};
 
