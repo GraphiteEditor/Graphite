@@ -7144,7 +7144,7 @@ mod tests {
 			}
 		}
 
-		// A motion blur measures its shears from the frame, unlike a shadow or a radial blur (centered from the content's origin), and a blur that changes nothing is left out
+		// A shadow takes no frame, nor do a motion blur and a radial blur, which measure from the content's origin
 		let motion_blur = |distance: f64| graphic_types::EffectOperation::MotionBlur { angle: 0., distance, gamma: false };
 		let radial_blur = graphic_types::EffectOperation::RadialBlur {
 			method: graphic_types::RadialBlurMethod::Spin,
@@ -7155,7 +7155,7 @@ mod tests {
 		let shadow = drop_shadow(180., 3., 2.);
 		let cases = [
 			(vec![shadow.clone()], false),
-			(vec![shadow.clone(), motion_blur(4.)], true),
+			(vec![shadow.clone(), motion_blur(4.)], false),
 			(vec![shadow.clone(), motion_blur(0.)], false),
 			(vec![shadow, radial_blur], false),
 		];
@@ -7174,7 +7174,7 @@ mod tests {
 		use graphic_types::raster_types::Image;
 		use graphic_types::{Effect, stamp_effect};
 
-		// An image with a motion blur, which takes its frame, turned after the blur was stamped and then flattened onto a line by its parent
+		// An image with a motion blur turned after the blur was stamped and then flattened onto a line by its parent
 		let stamped = DAffine2::from_scale(DVec2::new(120., 80.));
 		let turned = DAffine2::from_angle(0.1) * stamped;
 		let flattened = DAffine2::from_scale(DVec2::new(1., 0.));

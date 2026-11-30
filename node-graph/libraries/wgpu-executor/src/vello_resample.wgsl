@@ -42,7 +42,7 @@ fn clipped(color: vec4<f32>) -> vec4<f32> {
 }
 
 // A motion blur's passes measure texels along the major axis (x) and across it (y), which are the texture's y and x when `values.z` is 1.
-// The line moves `values.x` across the minor axis per texel along the major axis, less the fraction `values.y` that measures it from the frame's edge, matching the CPU's `MotionBlurShear`.
+// The line moves `values.x` across the minor axis per texel along the major axis, less the fraction `values.y` that measures it from the content's origin, matching the CPU's `MotionBlurShear`.
 fn motion_axes(position: vec2<f32>) -> vec2<i32> {
 	let texel = vec2<i32>(position);
 	if parameters.values.z > 0.5 {
