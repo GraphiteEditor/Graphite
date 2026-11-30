@@ -201,18 +201,6 @@ impl NodeGraphExecutor {
 		self.canvas_images_sent.clear();
 	}
 
-	/// Allows the test runner to see if any more executions have been queued.
-	#[cfg(test)]
-	pub fn current_execution_id(&self) -> u64 {
-		self.current_execution_id
-	}
-
-	/// Allows the test runner to access last executions evaluation errors.
-	#[cfg(test)]
-	pub fn take_evaluation_errors(&mut self) -> Option<EvaluationErrors> {
-		self.evaluation_errors.take()
-	}
-
 	/// Execute the network by flattening it and creating a borrow stack.
 	fn queue_execution(&mut self, render_config: RenderConfig) -> u64 {
 		let execution_id = self.current_execution_id;
@@ -260,29 +248,6 @@ impl NodeGraphExecutor {
 		self.sender
 			.send(GraphRuntimeRequest::ThumbnailsInView { layers, document_id })
 			.expect("Failed to send the thumbnails in view");
-	}
-
-	/// Updates the network, giving back the paths of its proto nodes so tests can read what their inputs received.
-	#[cfg(test)]
-	pub(crate) fn update_node_graph_instrumented(&mut self, document: &mut DocumentMessageHandler) -> Result<Instrumented, String> {
-		// We should always invalidate the cache.
-		self.node_graph_hash = crate::application::generate_uuid();
-		let mut network = document.network_interface.document_network().clone();
-		network.inline_definitions().map_err(|error| error.to_string())?;
-		let instrumented = Instrumented::new(&network);
-
-		let resources = document.resources.registry.clone();
-
-		self.sender
-			.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
-				network,
-				resources,
-				previewed: Vec::new(),
-				layers: document.network_interface.layer_paths(),
-				observations: self.observations(&document.network_interface),
-			}))
-			.map_err(|e| e.to_string())?;
-		Ok(instrumented)
 	}
 
 	/// Update the cached network if necessary.
@@ -1287,6 +1252,40 @@ mod test {
 	use graphene_std::NodeParameter;
 	use graphene_std::list::Item;
 	use test_prelude::LayerNodeIdentifier;
+
+	impl NodeGraphExecutor {
+		/// Allows the test runner to see if any more executions have been queued.
+		pub fn current_execution_id(&self) -> u64 {
+			self.current_execution_id
+		}
+
+		/// Allows the test runner to access last executions evaluation errors.
+		pub fn take_evaluation_errors(&mut self) -> Option<EvaluationErrors> {
+			self.evaluation_errors.take()
+		}
+
+		/// Updates the network, giving back the paths of its proto nodes so tests can read what their inputs received.
+		pub(crate) fn update_node_graph_instrumented(&mut self, document: &mut DocumentMessageHandler) -> Result<Instrumented, String> {
+			// We should always invalidate the cache.
+			self.node_graph_hash = crate::application::generate_uuid();
+			let mut network = document.network_interface.document_network().clone();
+			network.inline_definitions().map_err(|error| error.to_string())?;
+			let instrumented = Instrumented::new(&network);
+
+			let resources = document.resources.registry.clone();
+
+			self.sender
+				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
+					network,
+					resources,
+					previewed: Vec::new(),
+					layers: document.network_interface.layer_paths(),
+					observations: self.observations(&document.network_interface),
+				}))
+				.map_err(|e| e.to_string())?;
+			Ok(instrumented)
+		}
+	}
 
 	/// The path of each proto node in an evaluated graph, by which tests read the values its inputs received.
 	#[derive(Default)]
