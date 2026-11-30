@@ -304,8 +304,15 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				let visibility_settings = self.overlays_visibility_settings;
 
 				// Send the overlays message to the overlays message handler
-				self.overlays_message_handler
-					.process_message(message, responses, OverlaysMessageContext { visibility_settings, viewport });
+				self.overlays_message_handler.process_message(
+					message,
+					responses,
+					OverlaysMessageContext {
+						visibility_settings,
+						viewport,
+						graph_open: self.graph_view_overlay_open,
+					},
+				);
 			}
 			DocumentMessage::Inspector(message) => {
 				let context = InspectorMessageContext {
