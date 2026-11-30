@@ -477,6 +477,8 @@ impl Effects {
 			let key = match effect.kind() {
 				EffectKind::Mask => "mask",
 				EffectKind::Blur => "radius_mask",
+				EffectKind::PaintOverlay | EffectKind::Outline => "paint",
+				EffectKind::BevelAndEmboss => "texture",
 				_ => continue,
 			};
 			if let Some(graphic) = effect.0.attribute_mut::<Graphic>(key) {
@@ -1189,9 +1191,12 @@ impl EffectOperation {
 	}
 
 	/// Whether the graphic this operation draws with is placed in the content's own space, so it moves with the content, rather than in the space the content's item is placed in.
-	/// The nodes stamping such operations express the graphic relative to the content's placement at that time with [`linked_to_content`].
+	/// A paint lies there as given, like a fill's, while a mask's graphic is expressed relative to the content's placement at the time with [`linked_to_content`].
 	pub fn drawn_paint_follows_content(&self) -> bool {
-		matches!(self, Self::Mask { .. } | Self::Blur { .. })
+		matches!(
+			self,
+			Self::Mask { .. } | Self::Blur { .. } | Self::PaintOverlay { .. } | Self::Outline { .. } | Self::BevelAndEmboss { .. }
+		)
 	}
 
 	/// This operation with each length that isn't finite (like one computed by dividing by zero) made zero, since no renderer can carry it out.

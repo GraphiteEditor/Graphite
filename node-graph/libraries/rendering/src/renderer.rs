@@ -5817,42 +5817,10 @@ fn draw_glyph_run_to_bezpaths(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f3
 }
 
 /// Lays out one text item and returns its local size and transform. The `BoundingBox` trait can't do
-/// this since a bare `String` carries no typography, so click-target and bounding-box computation share this. Falls back to an em
-/// square if the font isn't registered yet.
+/// this since a bare `String` carries no typography, so click-target and bounding-box computation share this.
 fn text_item_size_and_transform(item: ItemRef<'_, String>) -> Option<(DVec2, DAffine2)> {
-	let text = item.element()?;
-	let font: Resource = {
-		let f: Resource = item.attribute_cloned_or_default(ATTR_FONT);
-		if f.is_empty() { text_nodes::FALLBACK_FONT_RESOURCE.clone() } else { f }
-	};
-	let font_size: f64 = item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE);
-	let line_height: f64 = item.attribute_cloned_or(ATTR_LINE_HEIGHT, 1.2);
-	let letter_spacing: f64 = item.attribute_cloned_or(ATTR_LETTER_SPACING, 0.);
-	let max_width = item.attribute::<f64>(ATTR_MAX_WIDTH).copied().filter(|width| *width > 0.);
-	let max_height = item.attribute::<f64>(ATTR_MAX_HEIGHT).copied().filter(|height| *height > 0.);
-	let align: text_nodes::TextAlign = item.attribute_cloned_or_default(ATTR_TEXT_ALIGN);
-	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-
-	let typesetting = text_nodes::TypesettingConfig {
-		font_size,
-		line_height_ratio: line_height,
-		letter_spacing,
-		letter_tilt: 0.,
-		max_width,
-		max_height,
-		align,
-	};
-
-	let (width, height) = text_nodes::TextContext::with_thread_local(|ctx| {
-		ctx.layout_text(text, &font, typesetting).map(|layout| {
-			let w = max_width.unwrap_or_else(|| layout.width() as f64);
-			let h = max_height.unwrap_or_else(|| layout.height() as f64);
-			(w, h)
-		})
-	})
-	.unwrap_or((font_size, font_size));
-
-	Some((DVec2::new(width, height), transform))
+	let size = text_nodes::text_item_size(item.element()?, |key| item.attribute_any(key));
+	Some((size, item.attribute_cloned_or_default(ATTR_TRANSFORM)))
 }
 
 /// Union bounding box of a styled `List<String>`, laid out per item. The `BoundingBox` trait returns `None` for `List<String>`

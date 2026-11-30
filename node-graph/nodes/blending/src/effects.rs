@@ -1,16 +1,17 @@
 use crate::masks::single_graphic;
 use core_types::blending::BlendMode;
+use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{Item, List};
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, Ctx};
-use glam::DAffine2;
+use glam::{DAffine2, DVec2};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::{
 	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Generator, GlowSource, GlowTechnique, Graphic, Vector, linked_to_content, paint_with_envelope_effects, stamp_effect,
 };
 use raster_kernels::{evaluate_color_effects, evaluate_gradient_effects};
 use vector_types::Gradient;
-use vector_types::vector::style::StrokeAlign;
+use vector_types::vector::style::{StrokeAlign, initial_gradient_transform_for_bounding_box};
 
 /// Blurs the input graphics, whether vector shapes, images, or text.
 ///
@@ -164,6 +165,116 @@ fn inner_shadow<T>(
 		}),
 	);
 	content
+}
+
+/// Content a paint can be fitted across, by its bounds in its own space with any text laid out by its typography, which `BoundingBox` can't see.
+pub trait PaintFitBounds: BoundingBox + Sized {
+	fn paint_fit_bounds(content: &Item<Self>) -> RenderBoundingBox {
+		Self::bounding_box_in_item(content, DAffine2::IDENTITY, false, false)
+	}
+}
+
+impl PaintFitBounds for Vector {}
+impl PaintFitBounds for Raster<CPU> {}
+impl PaintFitBounds for Raster<GPU> {}
+impl PaintFitBounds for Color {}
+impl PaintFitBounds for Gradient {}
+impl PaintFitBounds for Generator {}
+
+impl PaintFitBounds for String {
+	fn paint_fit_bounds(content: &Item<Self>) -> RenderBoundingBox {
+		text_bounds(content.element(), |key| content.attributes().get_any(key), DAffine2::IDENTITY)
+	}
+}
+
+impl PaintFitBounds for Graphic {
+	fn paint_fit_bounds(content: &Item<Self>) -> RenderBoundingBox {
+		graphic_fit_bounds(content.element(), DAffine2::IDENTITY)
+	}
+}
+
+/// A graphic's bounds under `transform`, laying out its text and recursing into its groups. O(items), with a layout for each text item.
+fn graphic_fit_bounds(graphic: &Graphic, transform: DAffine2) -> RenderBoundingBox {
+	match graphic {
+		Graphic::Text(item) => text_bounds(
+			item.element(),
+			|key| item.attributes().get_any(key),
+			transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM),
+		),
+		Graphic::TextList(list) => bounds_union((0..list.len()).filter_map(|index| {
+			let row_transform = transform * list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
+			Some(text_bounds(list.element(index)?, |key| list.attribute_any(key, index), row_transform))
+		})),
+		Graphic::Graphic(item) => graphic_fit_bounds(item.element(), transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM)),
+		Graphic::GraphicList(list) => bounds_union((0..list.len()).filter_map(|index| {
+			let row_transform = transform * list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
+			Some(graphic_fit_bounds(list.element(index)?, row_transform))
+		})),
+		other => other.bounding_box(transform, false),
+	}
+}
+
+/// A text item's laid-out box placed by `transform`, sized by its typography attributes, which `attribute` reads.
+fn text_bounds<'a>(text: &str, attribute: impl Fn(&str) -> Option<&'a dyn std::any::Any>, transform: DAffine2) -> RenderBoundingBox {
+	let size = text_nodes::text_item_size(text, &attribute);
+	let corners = [DVec2::ZERO, DVec2::new(size.x, 0.), DVec2::new(0., size.y), size].map(|corner| transform.transform_point2(corner));
+	let min = corners.into_iter().reduce(DVec2::min).unwrap_or_default();
+	let max = corners.into_iter().reduce(DVec2::max).unwrap_or_default();
+	RenderBoundingBox::Rectangle([min, max])
+}
+
+/// The union of bounds, which is endless if any of them is.
+fn bounds_union(bounds: impl Iterator<Item = RenderBoundingBox>) -> RenderBoundingBox {
+	bounds.fold(RenderBoundingBox::None, |combined, bounds| match (combined, bounds) {
+		(RenderBoundingBox::Infinite, _) | (_, RenderBoundingBox::Infinite) => RenderBoundingBox::Infinite,
+		(RenderBoundingBox::Rectangle([min, max]), RenderBoundingBox::Rectangle([other_min, other_max])) => RenderBoundingBox::Rectangle([min.min(other_min), max.max(other_max)]),
+		(RenderBoundingBox::None, bounds) | (bounds, RenderBoundingBox::None) => bounds,
+	})
+}
+
+/// Places a gradient without a transform across the content's bounds or by the node's explicit transform.
+fn paint_with_placement<T: PaintFitBounds>(content: &Item<T>, paint: Graphic, has_transform: Item<bool>, transform: Item<DAffine2>) -> Graphic {
+	// TODO: Stop reading whether the gradient has a transform, since an absent attribute should mean the same as its default (identity).
+	// Like the Fill node's, this read tells a gradient picked in a widget, which needs placing, from a wired one placed by its own transform, until paint inputs can tell those apart by type.
+	let needs_transform = match &paint {
+		Graphic::Gradient(item) => item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
+		Graphic::GradientList(list) => list.iter_attribute_values::<DAffine2>(ATTR_TRANSFORM).is_none(),
+		_ => false,
+	};
+	if !needs_transform {
+		return paint;
+	}
+
+	let transform = if has_transform.into_element() {
+		transform.into_element()
+	} else {
+		// Effect paints lie in the content's own space, like a fill's
+		let [min, mut max] = match T::paint_fit_bounds(content) {
+			RenderBoundingBox::Rectangle(bounds) => bounds,
+			_ => [DVec2::ZERO, DVec2::ONE],
+		};
+
+		// Match Fill's nonzero bounds so the gradient transform stays invertible
+		if max.x - min.x < 1e-10 {
+			max.x = min.x + 1.;
+		}
+		if max.y - min.y < 1e-10 {
+			max.y = min.y + 1.;
+		}
+		initial_gradient_transform_for_bounding_box([min, max])
+	};
+
+	let mut paint = paint;
+	match &mut paint {
+		Graphic::Gradient(item) => item.set_attribute(ATTR_TRANSFORM, transform),
+		Graphic::GradientList(list) => {
+			for value in list.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
+				*value = transform;
+			}
+		}
+		_ => {}
+	}
+	paint
 }
 
 /// A glow's, outline's, or bevel texture's paint with its own effects carried out, if it's a color or gradient.
@@ -338,8 +449,8 @@ fn satin<T>(
 }
 
 /// Paints a band along the edge of the input graphics, outside, inside, or centered on it.
-#[node_macro::node(category("Raster: Effect"), icon("NodeOutline"), version(3))]
-fn outline<T>(
+#[node_macro::node(category("Raster: Effect"), icon("NodeOutline"), version(4))]
+fn outline<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to outline.
 	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
@@ -361,13 +472,17 @@ fn outline<T>(
 	align: Item<StrokeAlign>,
 	/// Runs a gradient paint across the outline's width, from its outer edge to its inner edge, rather than by the gradient's own placement.
 	contour_gradient: Item<bool>,
+	#[widget(ParsedWidgetOverride::Hidden)] _has_transform: Item<bool>,
+	#[widget(ParsedWidgetOverride::Hidden)] _transform: Item<DAffine2>,
 ) -> Item<T> {
+	let paint = paint_with_placement(&content, glow_paint(paint), _has_transform, _transform);
+
 	// Stamped even with no paint, which draws nothing, so whether the content has effects doesn't depend on a value
 	let mut content = content;
 	stamp_effect(
 		&mut content,
 		Effect::new(&EffectOperation::Outline {
-			paint: glow_paint(paint),
+			paint,
 			blend_mode: *blend_mode.element(),
 			weight: *weight.element(),
 			align: *align.element(),
@@ -378,8 +493,8 @@ fn outline<T>(
 }
 
 /// Raises the input graphics into a lit relief, with highlights on the slopes facing the light and shadows on those facing away.
-#[node_macro::node(name("Bevel & Emboss"), category("Raster: Effect"), icon("NodeBevelAndEmboss"), version(2))]
-fn bevel_and_emboss<T>(
+#[node_macro::node(name("Bevel & Emboss"), category("Raster: Effect"), icon("NodeBevelAndEmboss"), version(3))]
+fn bevel_and_emboss<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to raise.
 	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
@@ -457,7 +572,11 @@ fn bevel_and_emboss<T>(
 	gloss_contour: Item<TransferCurve>,
 	/// Reshapes the slope's profile, for ridges, grooves, and rounded or stepped edges.
 	slope_contour: Item<TransferCurve>,
+	#[widget(ParsedWidgetOverride::Hidden)] _has_texture_transform: Item<bool>,
+	#[widget(ParsedWidgetOverride::Hidden)] _texture_transform: Item<DAffine2>,
 ) -> Item<T> {
+	let texture = paint_with_placement(&content, glow_paint(texture), _has_texture_transform, _texture_transform);
+
 	let mut content = content;
 	stamp_effect(
 		&mut content,
@@ -474,7 +593,7 @@ fn bevel_and_emboss<T>(
 			highlight_blend_mode: *highlight_blend_mode.element(),
 			shadow_color: evaluate_color_effects(shadow_color).into_element(),
 			shadow_blend_mode: *shadow_blend_mode.element(),
-			texture: glow_paint(texture),
+			texture,
 			texture_depth: *texture_depth.element(),
 			slope_range: *slope_range.element(),
 			gloss_antialiased: *gloss_antialiased.element(),
@@ -487,8 +606,8 @@ fn bevel_and_emboss<T>(
 }
 
 /// Paints over the input graphics within their shape, mixing the paint with their colors by a blend mode.
-#[node_macro::node(category("Raster: Effect"), icon("NodeColorOverlay"), version(2))]
-fn paint_overlay<T>(
+#[node_macro::node(category("Raster: Effect"), icon("NodeColorOverlay"), version(3))]
+fn paint_overlay<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to paint over.
 	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
@@ -504,6 +623,8 @@ fn paint_overlay<T>(
 	#[hard(0..100)]
 	#[default(100.)]
 	opacity: Item<f64>,
+	#[widget(ParsedWidgetOverride::Hidden)] _has_transform: Item<bool>,
+	#[widget(ParsedWidgetOverride::Hidden)] _transform: Item<DAffine2>,
 ) -> Item<T> {
 	// Only the wire envelope's effects carry over, since its other attributes would nest the paint as a group
 	let paint = match paint_with_envelope_effects(paint) {
@@ -514,7 +635,7 @@ fn paint_overlay<T>(
 			let color = evaluate_color_effects(color).into_element();
 			Graphic::from(color.with_alpha(color.a() * opacity as f32))
 		}
-		paint => paint,
+		paint => paint_with_placement(&content, paint, _has_transform, _transform),
 	};
 
 	let mut content = content;
@@ -531,11 +652,13 @@ fn paint_overlay<T>(
 
 #[cfg(test)]
 mod test {
-	use core_types::Color;
 	use core_types::blending::BlendMode;
-	use core_types::list::Item;
-	use graphic_types::Graphic;
+	use core_types::list::{ATTR_EFFECTS, Item};
+	use core_types::{ATTR_GRADIENT_FORM, ATTR_TRANSFORM, Color};
+	use glam::{DAffine2, DVec2};
 	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::{Effects, Graphic};
+	use vector_types::{Gradient, GradientForm};
 
 	#[test]
 	fn a_blur_stamps_its_radius_mask_only_when_it_draws_something() {
@@ -592,6 +715,8 @@ mod test {
 			Item::new_from_element(Graphic::from(Color::GREEN)),
 			BlendMode::Multiply.into(),
 			100_f64.into(),
+			false.into(),
+			DAffine2::IDENTITY.into(),
 		);
 		let result = raster_kernels::evaluate_raster_effects(result).into_element();
 
@@ -611,9 +736,208 @@ mod test {
 			Item::new_from_element(paint),
 			BlendMode::Normal.into(),
 			100_f64.into(),
+			false.into(),
+			DAffine2::IDENTITY.into(),
 		);
 		let color = raster_kernels::evaluate_raster_effects(result).into_element().data[0];
 
 		assert!(color.r() > 0.05 && color.r() < 0.95, "half the black paint leaves {color:?}");
+	}
+
+	type PaintEffectNode<T> = fn(Item<T>, Graphic, bool, DAffine2) -> Item<T>;
+
+	fn paint_effect_nodes<T: super::PaintFitBounds>() -> [(&'static str, PaintEffectNode<T>); 3] {
+		[
+			("Paint Overlay", |content, paint, has_transform, transform| {
+				let paint = Item::new_from_element(paint);
+				super::paint_overlay((), content, paint, BlendMode::Normal.into(), 100_f64.into(), has_transform.into(), transform.into())
+			}),
+			("Outline", |content, paint, has_transform, transform| {
+				let paint = Item::new_from_element(paint);
+				let align = Item::new_from_element(vector_types::vector::style::StrokeAlign::Outside);
+				super::outline((), content, paint, BlendMode::Normal.into(), 3_f64.into(), align, false.into(), has_transform.into(), transform.into())
+			}),
+			("Bevel & Emboss", |content, texture, has_transform, transform| {
+				let curve = || Item::new_from_element(core_types::transfer_curve::TransferCurve::default());
+				let (number, color) = (|value: f64| Item::new_from_element(value), || Item::new_from_element(Color::BLACK));
+				super::bevel_and_emboss(
+					(),
+					content,
+					Default::default(),
+					Default::default(),
+					number(100.),
+					Default::default(),
+					number(5.),
+					number(0.),
+					number(120.),
+					number(30.),
+					color(),
+					Default::default(),
+					color(),
+					Default::default(),
+					Item::new_from_element(texture),
+					number(100.),
+					number(100.),
+					false.into(),
+					false.into(),
+					curve(),
+					curve(),
+					has_transform.into(),
+					transform.into(),
+				)
+			}),
+		]
+	}
+
+	fn drawn_paint<T>(content: Item<T>) -> Option<Graphic> {
+		content.attribute::<Effects>(ATTR_EFFECTS)?.operations().next()?.drawn_paint().cloned()
+	}
+
+	fn gradient_paints(transform: Option<DAffine2>, form: GradientForm) -> [Graphic; 2] {
+		let mut gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_GRADIENT_FORM, form);
+		if let Some(transform) = transform {
+			gradient.set_attribute(ATTR_TRANSFORM, transform);
+		}
+		[Graphic::from(gradient.clone()), Graphic::GradientList([gradient.clone(), gradient].into_iter().collect())]
+	}
+
+	#[test]
+	fn bare_gradient_paints_fit_the_content_in_its_own_space() {
+		let content_transform = DAffine2::from_cols(DVec2::new(80., 20.), DVec2::new(-10., 40.), DVec2::new(30., 50.));
+		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, content_transform);
+		// Like a fill, the paint lies in the content's own space, where the image is the unit square, so the content's placement doesn't enter the fit
+		let automatic_transform = DAffine2::from_translation(DVec2::new(0., 0.5));
+		let unused_transform = DAffine2::from_translation(DVec2::new(300., 400.));
+
+		for (name, painted) in paint_effect_nodes() {
+			for form in [GradientForm::Linear, GradientForm::Radial] {
+				for (paint, expected) in gradient_paints(None, form).into_iter().zip(gradient_paints(Some(automatic_transform), form)) {
+					assert_eq!(drawn_paint(painted(content.clone(), paint, false, unused_transform)), Some(expected), "{name}, {form:?}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn bare_gradient_paints_fit_text_by_its_laid_out_box() {
+		use core_types::ATTR_FONT_SIZE;
+		use vector_types::vector::style::initial_gradient_transform_for_bounding_box;
+
+		let position = DVec2::new(100., 20.);
+		let text = Item::new_from_element(String::from("Placed type"))
+			.with_attribute(ATTR_FONT_SIZE, 48_f64)
+			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(position));
+		let size = text_nodes::text_item_size(text.element(), |key| text.attributes().get_any(key));
+		assert!(size.min_element() > 1., "{size}");
+		let fitted = |offset: DVec2| gradient_paints(Some(initial_gradient_transform_for_bounding_box([offset, offset + size])), GradientForm::Linear);
+
+		// Text as the content itself, fitted in its own space
+		for (name, painted) in paint_effect_nodes::<String>() {
+			for (paint, expected) in gradient_paints(None, GradientForm::Linear).into_iter().zip(fitted(DVec2::ZERO)) {
+				assert_eq!(drawn_paint(painted(text.clone(), paint, false, DAffine2::IDENTITY)), Some(expected), "{name}");
+			}
+		}
+
+		// Text nested in a group, at its own place within the group but not under the group's transform
+		let offset = DVec2::new(5., 7.);
+		let rows = [Item::new_from_element(Graphic::Text(text.clone()))].into_iter().collect();
+		let group = Item::new_from_element(Graphic::GraphicList(rows)).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(offset));
+		for (name, painted) in paint_effect_nodes::<Graphic>() {
+			for (paint, expected) in gradient_paints(None, GradientForm::Linear).into_iter().zip(fitted(position)) {
+				assert_eq!(drawn_paint(painted(group.clone(), paint, false, DAffine2::IDENTITY)), Some(expected), "{name}");
+			}
+		}
+	}
+
+	#[test]
+	fn bare_gradient_paints_use_the_explicit_transform() {
+		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let transform = DAffine2::from_scale_angle_translation(DVec2::new(50., 20.), 0.4, DVec2::new(30., 40.));
+
+		for (name, painted) in paint_effect_nodes() {
+			for (paint, expected) in gradient_paints(None, GradientForm::Linear).into_iter().zip(gradient_paints(Some(transform), GradientForm::Linear)) {
+				assert_eq!(drawn_paint(painted(content.clone(), paint, true, transform)), Some(expected), "{name}");
+			}
+		}
+	}
+
+	#[test]
+	fn gradient_paints_fit_degenerate_vector_bounds_without_adding_form() {
+		use graphic_types::Vector;
+		use vector_types::vector::algorithms::shapes::line_bezpath;
+
+		let start = DVec2::new(30., 40.);
+		let content_transform = DAffine2::from_translation(DVec2::new(5., 10.));
+		let cases = [(DVec2::new(30., 80.), DVec2::new(30., 60.), 1.), (DVec2::new(70., 40.), DVec2::new(30., 40.5), 40.)];
+		let gradient = Gradient::from(vec![Color::BLACK, Color::WHITE]);
+
+		for (name, painted) in paint_effect_nodes() {
+			for (end, origin, scale) in cases {
+				let content = Vector::item_from_bezpath(&line_bezpath(start, end)).with_attribute(ATTR_TRANSFORM, content_transform);
+				let expected_transform = DAffine2::from_scale_angle_translation(DVec2::splat(scale), 0., origin);
+				let expected = Graphic::from(Item::new_from_element(gradient.clone()).with_attribute(ATTR_TRANSFORM, expected_transform));
+				assert_eq!(drawn_paint(painted(content, Graphic::from(gradient.clone()), false, DAffine2::IDENTITY)), Some(expected), "{name}");
+			}
+		}
+	}
+
+	#[test]
+	fn gradient_paints_keep_existing_transforms() {
+		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let transform = DAffine2::from_translation(DVec2::new(30., 40.));
+		let own_transform = DAffine2::from_scale(DVec2::new(2., 3.));
+		let mixed = Graphic::GradientList(
+			[
+				Item::new_from_element(Gradient::default()).with_attribute(ATTR_TRANSFORM, own_transform),
+				Item::new_from_element(Gradient::default()),
+			]
+			.into_iter()
+			.collect(),
+		);
+		let paints = gradient_paints(Some(own_transform), GradientForm::Radial)
+			.into_iter()
+			.chain(gradient_paints(Some(DAffine2::IDENTITY), GradientForm::Linear))
+			.chain([mixed]);
+
+		for (name, painted) in paint_effect_nodes() {
+			for paint in paints.clone() {
+				for has_transform in [false, true] {
+					assert_eq!(drawn_paint(painted(content.clone(), paint.clone(), has_transform, transform)), Some(paint.clone()), "{name}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn image_paints_are_untouched_by_placement() {
+		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let transform = DAffine2::from_scale_angle_translation(DVec2::splat(50.), 0.4, DVec2::new(30., 40.));
+		let bare = Item::new_from_element(Raster::new_cpu(Image::new(2, 3, Color::GREEN)));
+		let placed = bare.clone().with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(2., 3.)));
+		let paints = [Graphic::from(bare.clone()), Graphic::from(placed.clone()), Graphic::RasterCPUList([bare, placed].into_iter().collect())];
+
+		for (name, painted) in paint_effect_nodes() {
+			for paint in &paints {
+				for has_transform in [false, true] {
+					assert_eq!(drawn_paint(painted(content.clone(), paint.clone(), has_transform, transform)), Some(paint.clone()), "{name}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn gradient_paints_without_content_bounds_use_fills_unit_box() {
+		let transform = DAffine2::from_translation(DVec2::new(0., 0.5));
+		for (name, painted) in paint_effect_nodes() {
+			for content in [Graphic::default(), Graphic::from(Color::WHITE)] {
+				for (paint, expected) in gradient_paints(None, GradientForm::Linear).into_iter().zip(gradient_paints(Some(transform), GradientForm::Linear)) {
+					assert_eq!(
+						drawn_paint(painted(Item::new_from_element(content.clone()), paint, false, DAffine2::IDENTITY)),
+						Some(expected),
+						"{name}"
+					);
+				}
+			}
+		}
 	}
 }

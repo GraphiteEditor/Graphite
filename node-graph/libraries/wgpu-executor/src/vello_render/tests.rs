@@ -2807,26 +2807,29 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 					image.data[(y * size.x + x) as usize] = cpu_content;
 				}
 			}
-			// The masks follow the raster's placement, as the Mask node links them to it
+			// Graphics following the content lie in the raster's own space, so they're linked to its placement to match the square drawn without one
 			let placement = DAffine2::from_scale(size.as_dvec2());
+			// A gradient paint keeps its kind, which an outline's drawing depends on, by taking the raster's space into its own transform
+			let paint_in_raster_space = |paint: Graphic| match paint {
+				Graphic::Gradient(mut item) => {
+					let transform = placement.inverse() * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+					item.set_attribute(ATTR_TRANSFORM, transform);
+					Graphic::Gradient(item)
+				}
+				paint => graphic_types::linked_to_content(paint, placement),
+			};
 			let linked: Vec<EffectOperation> = effects
 				.iter()
 				.cloned()
-				.map(|operation| match operation {
-					EffectOperation::Mask { mask, mode, density, feather, invert } => EffectOperation::Mask {
-						mask: graphic_types::linked_to_content(mask, placement),
-						mode,
-						density,
-						feather,
-						invert,
-					},
-					EffectOperation::Blur { radius_mask, radius, box_blur, gamma } => EffectOperation::Blur {
-						radius_mask: graphic_types::linked_to_content(radius_mask, placement),
-						radius,
-						box_blur,
-						gamma,
-					},
-					operation => operation,
+				.map(|mut operation| {
+					match &mut operation {
+						EffectOperation::Mask { mask, .. } => *mask = graphic_types::linked_to_content(std::mem::take(mask), placement),
+						EffectOperation::Blur { radius_mask, .. } => *radius_mask = graphic_types::linked_to_content(std::mem::take(radius_mask), placement),
+						EffectOperation::PaintOverlay { paint, .. } | EffectOperation::Outline { paint, .. } => *paint = paint_in_raster_space(std::mem::take(paint)),
+						EffectOperation::BevelAndEmboss { texture, .. } => *texture = paint_in_raster_space(std::mem::take(texture)),
+						_ => {}
+					}
+					operation
 				})
 				.collect();
 			let mut item = Item::new_from_element(Raster::new_cpu(image))
