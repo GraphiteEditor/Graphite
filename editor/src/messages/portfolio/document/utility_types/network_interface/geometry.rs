@@ -339,9 +339,9 @@ impl NodeNetworkInterface {
 		Some((1..row_count).find(|&row| first_row_center + import_export_row_offset(row) > y).unwrap_or(row_count))
 	}
 
-	/// The width of a layer in grid units, which covers its thumbnail, its name and its icons. Cached
+	/// The width of a layer in grid units, which covers its thumbnail, its name and its icons, and the width of its name. Cached
 	/// because measuring the name's text is slow.
-	pub(super) fn compute_layer_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> u32 {
+	pub(super) fn compute_layer_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> (u32, f64) {
 		const GAP_WIDTH: f64 = 8.;
 		const FONT_SIZE: f64 = 14.;
 		let left_thumbnail_padding = GRID_SIZE as f64 / 2.;
@@ -356,7 +356,7 @@ impl NodeNetworkInterface {
 		let icon_overhang_width = GRID_SIZE as f64 / 2.;
 
 		let layer_width_pixels = left_thumbnail_padding + thumbnail_width + GAP_WIDTH + text_width + grip_padding + grip_width + lock_icon_width + icon_overhang_width;
-		((layer_width_pixels / 24.).ceil() as u32).max(8)
+		(((layer_width_pixels / 24.).ceil() as u32).max(8), text_width)
 	}
 	pub fn import_export_position(&self, network_path: &[NodeId]) -> Option<(IVec2, IVec2)> {
 		let Some(all_nodes_bounding_box) = self.all_nodes_bounding_box(network_path) else {

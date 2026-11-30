@@ -364,6 +364,10 @@ impl NodeNetworkInterface {
 	}
 
 	pub fn layer_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<u32> {
+		self.layer_width_and_name_width(node_id, network_path).map(|(layer_width, _)| layer_width)
+	}
+
+	pub(super) fn layer_width_and_name_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<(u32, f64)> {
 		let Some(node_metadata) = self.node_metadata(node_id, network_path) else {
 			log::error!("Could not get nested node_metadata in layer_width");
 			return None;
@@ -376,7 +380,7 @@ impl NodeNetworkInterface {
 		node_metadata
 			.transient_metadata
 			.layer_width
-			.with_loaded_or(|| Some(self.compute_layer_width(node_id, network_path)), |layer_width| *layer_width)
+			.with_loaded_or(|| Some(self.compute_layer_width(node_id, network_path)), |widths| *widths)
 	}
 
 	/// Unloads layer width if the node is a layer.
