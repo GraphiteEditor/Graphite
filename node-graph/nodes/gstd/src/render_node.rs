@@ -52,7 +52,7 @@ fn render_intermediate<T: 'static + Render + WasmNotSend + Send + Sync>(
 		.expect("Downcasting render params yielded invalid type");
 
 	let ctx = OwnedContextImpl::from(ctx.clone()).into_context();
-	let data = data.eval(ctx)?;
+	let data = data.eval(&ctx)?;
 
 	let footprint = Footprint::default();
 	let mut metadata = RenderMetadata::default();
@@ -177,7 +177,7 @@ fn render(
 
 #[node_macro::node(category(""))]
 fn create_context(
-	// The executor boundary supplies the render config as the sole vararg (see `wrap_network_in_scope()`)
+	// The executor boundary supplies the render config as the sole vararg (see `wrap_network_with_render_node_in_scope()`)
 	ctx: impl Ctx + ExtractAll + CloneVarArgs + Sync,
 	data: impl Node<Context<'static>, Output = Item<RenderOutput>>,
 ) -> Result<Item<RenderOutput>, Interrupt> {
@@ -222,7 +222,7 @@ fn create_context(
 		.with_generations(ctx.try_generations().cloned().unwrap_or_default())
 		.into_context();
 
-	let mut result = data.eval(ctx)?;
+	let mut result = data.eval(&ctx)?;
 
 	result.element_mut().metadata.apply_transform(glam::DAffine2::from_scale(glam::DVec2::splat(1. / render_config.scale)));
 	Ok(result)

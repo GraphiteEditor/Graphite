@@ -45,7 +45,7 @@ fn create_artboard<T: IntoGraphicList>(
 		footprint.translate(location);
 		new_ctx = new_ctx.with_footprint(footprint);
 	}
-	let content = content.eval(new_ctx.into_context())?.into_graphic_list();
+	let content = content.eval(&new_ctx.into_context())?.into_graphic_list();
 
 	// Normalize so `location` is the top-left corner and `dimensions` are positive (allowing negative input
 	// dimensions to represent dragging from the opposite corner). Compute the corner using the raw signed

@@ -55,7 +55,7 @@ fn context_modification<T>(
 ) -> Result<T, Interrupt> {
 	let new_context = OwnedContextImpl::from_modification(ctx, modification.element());
 
-	value.eval(Some(new_context.into()))
+	value.eval(&Some(new_context.into()))
 }
 
 #[cfg(test)]

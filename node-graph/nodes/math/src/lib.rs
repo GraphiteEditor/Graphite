@@ -1770,7 +1770,7 @@ fn switch<T: Send>(
 ) -> Result<Item<T>, Interrupt> {
 	let ctx = OwnedContextImpl::from(ctx).into_context();
 
-	if *condition.element() { if_true.eval(ctx) } else { if_false.eval(ctx) }
+	if *condition.element() { if_true.eval(&ctx) } else { if_false.eval(&ctx) }
 }
 
 /// Constructs a `Bool` value which may be set to true or false.

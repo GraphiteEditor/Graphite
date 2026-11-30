@@ -118,7 +118,7 @@ fn step_real_time<T>(
 	}
 	let quantized_time = quantized_time * 1000.;
 	let new_context = OwnedContextImpl::from(ctx).with_real_time(quantized_time);
-	value.eval(Some(new_context.into()))
+	value.eval(&Some(new_context.into()))
 }
 
 #[node_macro::node(category("Data: Animation"), icon("NodeStepAnimationTime"))]
@@ -164,7 +164,7 @@ fn step_animation_time<T>(
 		quantized_time = time;
 	}
 	let new_context = OwnedContextImpl::from(ctx).with_animation_time(quantized_time);
-	value.eval(Some(new_context.into()))
+	value.eval(&Some(new_context.into()))
 }
 
 /// Produces the current position of the user's pointer within the document canvas.

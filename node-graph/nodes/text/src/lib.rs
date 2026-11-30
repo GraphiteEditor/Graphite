@@ -976,7 +976,7 @@ fn string_map(
 	for (i, row) in strings.into_iter().enumerate() {
 		let owned_ctx = OwnedContextImpl::from(ctx.clone());
 		let owned_ctx = owned_ctx.with_vararg(Box::new(row)).with_index(i);
-		let mapped_string = mapped.eval(owned_ctx.into_context())?;
+		let mapped_string = mapped.eval(&owned_ctx.into_context())?;
 
 		result.push(mapped_string);
 	}

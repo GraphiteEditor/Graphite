@@ -232,6 +232,17 @@ impl<T: CacheHash> CacheHash for std::collections::BTreeSet<T> {
 	}
 }
 
+impl<K: CacheHash, V: CacheHash> CacheHash for std::collections::BTreeMap<K, V> {
+	#[inline]
+	fn cache_hash<H: core::hash::Hasher>(&self, state: &mut H) {
+		core::hash::Hash::hash(&self.len(), state);
+		for (key, value) in self {
+			key.cache_hash(state);
+			value.cache_hash(state);
+		}
+	}
+}
+
 impl<T: CacheHash + ?Sized> CacheHash for Box<T> {
 	#[inline]
 	fn cache_hash<H: core::hash::Hasher>(&self, state: &mut H) {

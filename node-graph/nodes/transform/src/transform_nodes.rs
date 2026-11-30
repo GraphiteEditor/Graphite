@@ -51,7 +51,7 @@ fn transform<T: Send + 'static>(
 		ctx = ctx.with_footprint(footprint);
 	}
 
-	let mut item = content.eval(ctx.into_context())?;
+	let mut item = content.eval(&ctx.into_context())?;
 
 	item.left_apply_transform(&matrix);
 
@@ -83,7 +83,7 @@ fn transform_list<T: Send + 'static>(
 		ctx = ctx.with_footprint(footprint);
 	}
 
-	let mut list = content.eval(ctx.into_context())?;
+	let mut list = content.eval(&ctx.into_context())?;
 
 	list.left_apply_transform(&matrix);
 

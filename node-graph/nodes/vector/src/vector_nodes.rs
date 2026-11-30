@@ -2059,7 +2059,7 @@ fn map_points<V: MapVectorItems + Send>(
 			let Some(position) = vector.position(pool_index) else { continue };
 			let owned_ctx = OwnedContextImpl::from(ctx.clone()).with_index(index).with_position(position);
 
-			let mapped_position = mapped.eval(owned_ctx.into_context())?.into_element();
+			let mapped_position = mapped.eval(&owned_ctx.into_context())?.into_element();
 			if let Some(slot) = vector.0.element_mut(pool_index) {
 				*slot = mapped_position;
 			}
@@ -3920,7 +3920,7 @@ fn path_length(_: impl Ctx, source: Item<Vector>) -> Item<f64> {
 #[node_macro::node(category("Vector: Measure"), icon("NodeArea"), path(core_types::vector), version(2))]
 fn area(ctx: impl Ctx + CloneVarArgs + ExtractAll + InjectFootprint, content: impl Node<Context<'static>, Output = Item<Vector>>) -> Result<Item<f64>, Interrupt> {
 	let new_ctx = OwnedContextImpl::from(ctx).with_footprint(Footprint::default()).into_context();
-	let vector = content.eval(new_ctx)?;
+	let vector = content.eval(&new_ctx)?;
 
 	let transform: DAffine2 = vector.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let area_scale = transform.matrix2.determinant().abs();
@@ -3944,7 +3944,7 @@ fn centroid(
 ) -> Result<Item<DVec2>, Interrupt> {
 	let centroid_type = centroid_type.into_element();
 	let new_ctx = OwnedContextImpl::from(ctx).with_footprint(Footprint::default()).into_context();
-	let vector = content.eval(new_ctx)?;
+	let vector = content.eval(&new_ctx)?;
 
 	let transform: DAffine2 = vector.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let paths = paths_from_item_attributes(&vector).unwrap_or_else(|| no_paths());
