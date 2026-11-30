@@ -332,23 +332,13 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				invert,
 				ref contour,
 			} => {
-				// The difference between the silhouette cast both ways along the offset, softened by the size
+				// For PSD interop, the difference between the silhouette cast both ways, each softened and reshaped first
 				let offset = effect_to_pixels * shadow_offset(angle, distance);
 				let silhouette = full.map(|[_, _, _, alpha]| alpha);
-				let cast_toward = |offset: DVec2| {
-					cast(
-						silhouette.clone().shifted(offset.x, offset.y),
-						size,
-						0.,
-						GlowTechnique::Softer,
-						100.,
-						&TransferCurve::default(),
-						pixels_per_length,
-					)
-				};
+				let cast_toward = |offset: DVec2| cast(silhouette.clone().shifted(offset.x, offset.y), size, 0., GlowTechnique::Softer, 100., contour, pixels_per_length);
 				let difference = cast_toward(offset).zip(&cast_toward(-offset), |forward, backward| (forward - backward).abs());
 
-				let strength = shaped(if invert { difference.map(|difference| 1. - difference) } else { difference }, 100., contour);
+				let strength = if invert { difference.map(|difference| 1. - difference) } else { difference };
 				place_within(&mut pieces, piece(0), &mut full, &mut filled, tinted(&strength, color), blend_mode);
 			}
 			EffectOperation::Outline {
@@ -1557,6 +1547,53 @@ mod tests {
 		let margin = (width - 8) / 2;
 		assert!(pixel(margin, margin + 4).r() < 0.01, "the content's edge is shaded");
 		assert!(pixel(margin + 4, margin + 4).r() > 0.99, "the content's middle is not");
+	}
+
+	#[test]
+	fn satins_reshape_each_cast_by_the_contour_before_comparing_them() {
+		use graphic_types::{Effect, stamp_effect};
+
+		// Columns of white content at these alphas, unsoftened, so the casts a pixel to each side of the opaque columns 1, 3, 4, 5, and 7
+		// take the alphas 0.25 and 0.5, 0.5 and 1, 1 and 1, 1 and 0, and 0 and 0.25
+		let alphas = [0.25, 1., 0.5, 1., 1., 1., 0., 1., 0.25];
+		let opaque_columns = [1, 3, 4, 5, 7];
+		let (width, height) = (alphas.len() as u32, 3);
+		let data: Vec<Color> = (0..width * height).map(|index| Color::WHITE.with_alpha(alphas[(index % width) as usize])).collect();
+
+		// An arch from nothing up to full at the middle and back, 3x - 4x³ over its first half, which takes 0.25 to 0.6875 and both 0 and 1 to 0
+		let arch = TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::X]);
+
+		// The strengths |C(A) - C(B)| of each column's reshaped casts, and 1 minus them with Invert
+		for (invert, strengths) in [(false, [0.3125, 1., 0., 0., 0.6875]), (true, [0.6875, 0., 1., 1., 0.3125])] {
+			let satin = EffectOperation::Satin {
+				color: Color::BLACK,
+				blend_mode: BlendMode::Normal,
+				angle: 0.,
+				distance: 1.,
+				size: 0.,
+				invert,
+				contour: arch.clone(),
+			};
+			let raster = Raster::new_cpu(Image { width, height, data: data.clone() });
+			let mut item = Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(width as f64, height as f64)));
+			stamp_effect(&mut item, Effect::new(&satin));
+
+			let evaluated = evaluate_raster_effects(item);
+			let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
+			let raster = evaluated.element();
+			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
+
+			// Black shading over opaque white leaves 1 minus its strength
+			for (column, expected) in opaque_columns.into_iter().zip(strengths) {
+				let point = document_to_pixels.transform_point2(DVec2::new(column as f64 + 0.5, 1.5)).floor();
+				let [red, _, _, alpha] = raster.data[point.y as usize * raster.width as usize + point.x as usize].to_gamma_srgb_channels();
+				let strength = 1. - red;
+				assert!(
+					(strength - expected).abs() < 1e-4 && alpha > 0.9999,
+					"with invert {invert}, column {column} is shaded at {strength} with alpha {alpha}, rather than at {expected}"
+				);
+			}
+		}
 	}
 
 	#[test]
