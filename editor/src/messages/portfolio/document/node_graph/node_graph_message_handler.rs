@@ -2025,10 +2025,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				selected_nodes.set_selected_nodes(nodes);
 				responses.add(EventMessage::SelectionChanged);
 			}
-			NodeGraphMessage::SendClickTargets => responses.add(FrontendMessage::UpdateClickTargets {
-				click_targets: Some(network_interface.collect_frontend_click_targets(breadcrumb_network_path)),
-			}),
-			NodeGraphMessage::EndSendClickTargets => responses.add(FrontendMessage::UpdateClickTargets { click_targets: None }),
 			NodeGraphMessage::UnloadWires => {
 				self.frontend_wires.clear();
 				responses.add(FrontendMessage::ClearAllNodeGraphWires);
@@ -3210,11 +3206,6 @@ impl NodeGraphMessageHandler {
 	/// Similar to [`NodeGraphMessageHandler::actions`], but this provides additional actions if the node graph is open and should only be called in that circumstance.
 	pub fn actions_additional_if_node_graph_is_open(&self) -> ActionList {
 		let mut common = actions!(NodeGraphMessageDiscriminant; EnterNestedNetwork, PointerDown, PointerMove, PointerUp);
-
-		// Only development builds draw the click targets, so users don't come across the overlay by accident
-		if cfg!(debug_assertions) {
-			common.extend(actions!(NodeGraphMessageDiscriminant; SendClickTargets, EndSendClickTargets));
-		}
 
 		if self.has_selection {
 			common.extend(actions!(NodeGraphMessageDiscriminant;

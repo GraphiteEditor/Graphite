@@ -3,12 +3,7 @@ use graphene_std::ParameterRef;
 use graphene_std::vector::misc::dvec2_to_point;
 use kurbo::{DEFAULT_ACCURACY, Shape};
 
-/// Axis-aligned rectangle spanning the two opposite corners, used for node graph chrome click targets.
-pub fn rectangle_path(corner1: DVec2, corner2: DVec2) -> BezPath {
-	kurbo::Rect::from_points(dvec2_to_point(corner1), dvec2_to_point(corner2)).to_path(DEFAULT_ACCURACY)
-}
-
-/// Same as [`rectangle_path`] but with per-corner radii ordered top left, top right, bottom right, bottom left.
+/// An axis-aligned rectangle spanning the two opposite corners, with per-corner radii ordered top left, top right, bottom right, bottom left.
 pub fn rounded_rectangle_path(corner1: DVec2, corner2: DVec2, radii: [f64; 4]) -> BezPath {
 	let rect = kurbo::Rect::from_points(dvec2_to_point(corner1), dvec2_to_point(corner2));
 	if radii.iter().all(|radius| *radius == 0.) {
@@ -330,13 +325,6 @@ impl Ports {
 			input_anchors: Vec::new(),
 			output_anchors: Vec::new(),
 		}
-	}
-
-	pub fn click_targets(&self) -> impl Iterator<Item = &ClickTarget> {
-		self.input_ports
-			.iter()
-			.map(|(_, click_target)| click_target)
-			.chain(self.output_ports.iter().map(|(_, click_target)| click_target))
 	}
 
 	pub fn input_ports(&self) -> impl Iterator<Item = &(usize, ClickTarget)> {

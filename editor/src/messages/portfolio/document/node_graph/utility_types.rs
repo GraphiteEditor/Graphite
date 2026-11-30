@@ -213,23 +213,6 @@ pub struct NodeEvaluationError {
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct FrontendClickTargets {
-	#[serde(rename = "nodeClickTargets")]
-	pub node_click_targets: Vec<String>,
-	#[serde(rename = "layerClickTargets")]
-	pub layer_click_targets: Vec<String>,
-	#[serde(rename = "connectorClickTargets")]
-	pub connector_click_targets: Vec<String>,
-	#[serde(rename = "iconClickTargets")]
-	pub icon_click_targets: Vec<String>,
-	#[serde(rename = "allNodesBoundingBox")]
-	pub all_nodes_bounding_box: String,
-	#[serde(rename = "importExportNames")]
-	pub import_export_names: Vec<String>,
-}
-
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Direction {
 	Up,
