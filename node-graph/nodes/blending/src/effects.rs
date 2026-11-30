@@ -27,7 +27,7 @@ fn blur<T>(
 	#[hard(0..)]
 	#[soft(..100)]
 	radius: Item<f64>,
-	/// Optional graphics that vary the radius by their brightness, together as one, from no blur where black or transparent to the full radius where white. A gradient or image without its own placement stretches across the content, and an image continues past it as its edge pixels. Past the edges of a placed image, the content stays sharp.
+	/// Optional graphics that vary the radius by their brightness, together as one, from no blur where black or transparent to the full radius where white.
 	///
 	/// The radius mask moves with the content when it is transformed afterward.
 	radius_mask: List<Graphic>,
@@ -344,7 +344,7 @@ fn outline<T>(
 	/// The content to outline.
 	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
-	/// The color, gradient, image, or other graphic to paint the outline with. A gradient or image without its own placement stretches across the content and its outline.
+	/// The color, gradient, image, or other graphic to paint the outline with.
 	#[default(Color::BLACK)]
 	paint: Item<Graphic>,
 	/// How the outline mixes with the colors beneath it, or with the content's colors inside its edge.
@@ -435,7 +435,7 @@ fn bevel_and_emboss<T>(
 	/// How the shadow mixes with the colors beneath it.
 	#[default(BlendMode::Multiply)]
 	shadow_blend_mode: Item<BlendMode>,
-	/// A graphic with lightness that sinks the surface into a relief, like a pattern pressed into it. A gradient or image without its own placement stretches across the content.
+	/// A graphic with lightness that sinks the surface into a relief, like a pattern pressed into it.
 	texture: Item<Graphic>,
 	/// How deep the texture's lightest parts sink, as a share of the slope's width, or how high they rise when negative.
 	#[unit("%")]
@@ -493,7 +493,7 @@ fn paint_overlay<T>(
 	/// The content to paint over.
 	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
-	/// The color, gradient, image, or other graphic to paint with. A gradient or image without its own placement stretches across the content.
+	/// The color, gradient, image, or other graphic to paint with.
 	#[default(Color::BLACK)]
 	paint: Item<Graphic>,
 	/// How the paint mixes with the content's colors, and with what shows through where the content is faded.

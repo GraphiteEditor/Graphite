@@ -334,52 +334,12 @@ pub fn texture_gray([red, green, blue, _]: [f32; 4]) -> f32 {
 	0.299 * red + 0.587 * green + 0.114 * blue
 }
 
-/// Whether a paint is a gradient or image without its own placement, which stretches across the content it paints.
-pub fn is_unplaced_paint(paint: &Graphic) -> bool {
-	match paint {
-		Graphic::Gradient(item) => item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
-		Graphic::RasterCPU(item) => item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
-		Graphic::RasterGPU(item) => item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
-		_ => false,
-	}
-}
-
-/// An effect's drawn paint with its unit square fitted to `content_bounds`, the extent it fills in the space it's drawn in, if it's a gradient or image without its own placement.
-pub fn fitted_paint(paint: &Graphic, content_bounds: [DVec2; 2]) -> Option<Graphic> {
-	if !is_unplaced_paint(paint) {
-		return None;
-	}
-
-	let fit = DAffine2::from_translation(content_bounds[0]) * DAffine2::from_scale(content_bounds[1] - content_bounds[0]);
-	let mut paint = paint.clone();
-	match &mut paint {
-		Graphic::Gradient(item) => item.set_attribute(ATTR_TRANSFORM, fit),
-		Graphic::RasterCPU(item) => item.set_attribute(ATTR_TRANSFORM, fit),
-		Graphic::RasterGPU(item) => item.set_attribute(ATTR_TRANSFORM, fit),
-		_ => {}
-	}
-	Some(paint)
-}
-
 /// The `graphic` expressed in the own space of content placed by `placement`, for an effect with a drawn graphic that follows the content (see [`EffectOperation::drawn_paint_follows_content`]).
-/// A gradient or image without its own placement stays as it is, since it stretches across the content wherever that lies.
 pub fn linked_to_content(graphic: Graphic, placement: DAffine2) -> Graphic {
-	if is_unplaced_paint(&graphic) || placement == DAffine2::IDENTITY || !placement.matrix2.determinant().is_normal() {
+	if placement == DAffine2::IDENTITY || !placement.matrix2.determinant().is_normal() {
 		return graphic;
 	}
 	Graphic::Graphic(Box::new(Item::new_from_element(graphic).with_attribute(ATTR_TRANSFORM, placement.inverse())))
-}
-
-/// For a masked radius blur's map that is an image of `size` pixels without its own placement, the transform placing its pixels across `content_bounds`, past which its edge pixels continue.
-/// Past its edges a map is transparent and blurs nothing, so an image stretched across the content would otherwise cut its blur off at the content's edges.
-pub fn continued_map_pixels(map: &Graphic, size: DVec2, content_bounds: [DVec2; 2]) -> Option<DAffine2> {
-	let image = matches!(map, Graphic::RasterCPU(_) | Graphic::RasterGPU(_));
-	let has_pixels = size.min_element() > 0.;
-	if !image || !is_unplaced_paint(map) || !has_pixels {
-		return None;
-	}
-
-	Some(DAffine2::from_translation(content_bounds[0]) * DAffine2::from_scale((content_bounds[1] - content_bounds[0]) / size))
 }
 
 /// One image operation of an [`Effects`] list: an [`EffectKind`] plus its parameters, carried as attributes on the inner item.
@@ -519,9 +479,7 @@ impl Effects {
 				EffectKind::Blur => "radius_mask",
 				_ => continue,
 			};
-			if let Some(graphic) = effect.0.attribute_mut::<Graphic>(key)
-				&& !is_unplaced_paint(graphic)
-			{
+			if let Some(graphic) = effect.0.attribute_mut::<Graphic>(key) {
 				*graphic = Graphic::Graphic(Box::new(Item::new_from_element(std::mem::take(graphic)).with_attribute(ATTR_TRANSFORM, baked)));
 			}
 		}
@@ -880,7 +838,7 @@ pub enum EffectOperation {
 		contour: TransferCurve,
 	},
 	Outline {
-		/// A solid color with the outline's opacity, a gradient, or any graphic, fitted when unplaced to the content and the outline's margin.
+		/// A solid color with the outline's opacity, a gradient, or any graphic, placed in the space the content's item is.
 		paint: Graphic,
 		/// How the outline mixes with what lies beneath it, or with the content for the part inside its edge.
 		blend_mode: BlendMode,
@@ -929,7 +887,7 @@ pub enum EffectOperation {
 	},
 	/// Paints over the content with a paint other than a solid color, since a solid one decodes into the color overlay adjustment instead.
 	PaintOverlay {
-		/// Placed in the space the content's item is, or fitted to the content's bounds if it's a gradient or image without its own placement.
+		/// Placed in the space the content's item is.
 		paint: Graphic,
 		blend_mode: BlendMode,
 		/// Percent.
@@ -1234,23 +1192,6 @@ impl EffectOperation {
 	/// The nodes stamping such operations express the graphic relative to the content's placement at that time with [`linked_to_content`].
 	pub fn drawn_paint_follows_content(&self) -> bool {
 		matches!(self, Self::Mask { .. } | Self::Blur { .. })
-	}
-
-	/// The bounds a drawn paint without its own placement is fitted to, given the content's bounds and the length a document pixel spans along each of their axes.
-	/// For PSD interop, an outline's paint fits the content grown by the whole pixels the outline reaches outside it, at least one.
-	pub fn drawn_paint_bounds(&self, content_bounds: [DVec2; 2], pixel_spans: DVec2) -> [DVec2; 2] {
-		match self {
-			Self::Outline { weight, align, .. } => {
-				// Interpolated between the whole weights PSD stores
-				let margin_at = |weight: f64| outline_extents(weight, *align).0.ceil().max(1.);
-				let weight = weight.max(0.);
-				let below = weight.floor();
-				let margin = margin_at(below) + (margin_at(below + 1.) - margin_at(below)) * (weight - below);
-
-				[content_bounds[0] - margin * pixel_spans, content_bounds[1] + margin * pixel_spans]
-			}
-			_ => content_bounds,
-		}
 	}
 
 	/// This operation with each length that isn't finite (like one computed by dividing by zero) made zero, since no renderer can carry it out.
@@ -1981,41 +1922,6 @@ mod tests {
 	}
 
 	#[test]
-	fn outline_paints_fit_the_whole_pixels_the_outline_reaches_outside() {
-		let margin = |weight, align| {
-			let outline = EffectOperation::Outline {
-				paint: Graphic::from(Gradient::default()),
-				blend_mode: BlendMode::Normal,
-				weight,
-				align,
-				contour_gradient: false,
-			};
-			outline.drawn_paint_bounds([DVec2::ZERO, DVec2::splat(10.)], DVec2::ONE)[1].x - 10.
-		};
-
-		assert_eq!(margin(8., StrokeAlign::Outside), 8.);
-		// A centered outline of odd weight reaches into one more pixel, and one inside still fits a pixel past the content
-		assert_eq!(margin(7., StrokeAlign::Center), 4.);
-		assert_eq!(margin(40., StrokeAlign::Center), 20.);
-		assert_eq!(margin(8., StrokeAlign::Inside), 1.);
-		// Between whole weights, the margin is interpolated
-		assert_eq!(margin(6.5, StrokeAlign::Center), 3.5);
-
-		// In a space a document pixel spans unevenly, the margin is measured along each axis
-		let outline = EffectOperation::Outline {
-			paint: Graphic::from(Gradient::default()),
-			blend_mode: BlendMode::Normal,
-			weight: 4.,
-			align: StrokeAlign::Outside,
-			contour_gradient: false,
-		};
-		assert_eq!(
-			outline.drawn_paint_bounds([DVec2::ZERO, DVec2::splat(10.)], DVec2::new(2., 0.5)),
-			[DVec2::new(-8., -2.), DVec2::new(18., 12.)]
-		);
-	}
-
-	#[test]
 	fn bevel_contours_continue_straight_past_their_ends() {
 		// Inner and outer bevels map the range down from the top and up from the foot, while an emboss maps its whole slope
 		assert_eq!(slope_contour_input(0.75, BevelStyle::InnerBevel, 50.), 0.5);
@@ -2286,11 +2192,11 @@ mod tests {
 		};
 		assert!(nested_placement(&radius_mask).abs_diff_eq(drawn_at, 1e-9));
 
-		// A gradient without its own placement stretches across the content wherever it lies, so it's left as it is
-		let unplaced = Graphic::Gradient(Item::new_from_element(Gradient::default()));
-		let mut effects = masked_by(unplaced.clone());
+		// A gradient without a transform lies at the identity in the content's own space, so it follows the content like any other graphic
+		let gradient = Graphic::Gradient(Item::new_from_element(Gradient::default()));
+		let mut effects = masked_by(gradient);
 		effects.rebase_stamped_transforms(placement);
-		assert_eq!(mask_of(&effects), unplaced);
+		assert!(nested_placement(&mask_of(&effects)).abs_diff_eq(placement, 1e-9));
 	}
 
 	#[test]
