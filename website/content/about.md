@@ -46,61 +46,6 @@ Graphite is fully funded by its community and beholden to no investors, ensuring
 
 </section>
 
-<!-- ## Statistics
-
-- [GitHub stars](https://github.com/GraphiteEditor/Graphite/stargazers): <span class="loading-data" data-github-stars></span>
-- [Contributors](https://github.com/GraphiteEditor/Graphite/graphs/contributors): <span class="loading-data" data-contributors></span>
-- [Code commits](https://github.com/GraphiteEditor/Graphite/commits/master): <span class="loading-data" data-code-commits></span>
-- [First line of code](https://github.com/GraphiteEditor/Graphite/commit/bca97cbeff8e38b426cfb410159cb21132062fba): Feb. 14, 2021
-
-<script>
-(async () => {
-	const response = await fetch("https://api.github.com/repos/graphiteeditor/graphite?per_page=1");
-	const json = await response.json();
-	const stars = parseInt(json.stargazers_count);
-	if (!stars) return;
-
-	document.querySelector("[data-github-stars]").innerText = `${Math.round(stars / 100) / 10}k ⭐`;
-})();
-(async () => {
-	const response = await fetch("https://api.github.com/repos/graphiteeditor/graphite/contributors?per_page=1");
-	const link = [...response.headers].find(([header, _]) => header === "link")[1];
-	if (!link) return;
-	// With one page per contributor, the last past number is the contributor count
-	const contributors = parseInt(link.match(/page=(\d+)>; rel="last"/)[1]);
-	if (!contributors) return;
-
-	document.querySelector("[data-contributors]").innerText = contributors;
-})();
-(async () => {
-	const response = await fetch("https://api.github.com/repos/graphiteeditor/graphite/commits?per_page=1");
-	const link = [...response.headers].find(([header, _]) => header === "link")[1];
-	if (!link) return;
-	// With one page per commit, the last past number is the commit count
-	const commits = parseInt(link.match(/page=(\d+)>; rel="last"/)[1]);
-	if (!commits) return;
-
-	document.querySelector("[data-code-commits]").innerText = commits;
-})();
-</script> -->
-
-<!-- <section id="opener-message">
-<div class="block">
-
-## A 2D creative tool made for everyone
-
-With great power comes great accessibility. Graphite is built on the belief that the best creative tools can be powerful and within reach of all, from students to studios.
-
-Graphite is designed with a friendly and intuitive interface where a delightful user experience is of first-class importance. It is available for free under an open source [license](/license) and usable [instantly through a web browser](https://editor.graphite.art) or an upcoming native client on Windows, Mac, and Linux.
-
-It's easy to learn and teach, yet Graphite's accessible design does not sacrifice versatility for simplicity. The node-based workflow opens doors to an ecosystem of powerful capabilities catering to casual and professional users alike.
-
-</div>
-<div class="graphic">
-	<img src="https://static.graphite.art/content/index/brush__2.svg" alt="" />
-</div>
-</section> -->
-
 <section id="core-team" class="feature-box-outer">
 <div class="feature-box-inner">
 

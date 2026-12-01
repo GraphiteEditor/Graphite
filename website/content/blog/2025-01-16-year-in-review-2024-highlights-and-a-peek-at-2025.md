@@ -238,6 +238,6 @@ If you'll be in Brussels, Belgium for the FOSDEM conference in several weeks (Fe
 
 ## Until next year
 
-Thank you for dedicating the time to read about this latest annual collection of project updates. It has been a privilege leading this community and endeavor since 2021. As we wrap up four years of hard work and venture into the beginnings of a fifth, I am more eager than ever for the adventures that lie in wait during the times ahead.
+Thank you for dedicating the time to read about this latest annual collection of project updates. It has been a privilege leading this community and endeavor since we began several years ago. As we wrap up four years of hard work and venture into the beginnings of a fifth, I am more eager than ever for the adventures that lie in wait during the times ahead.
 
 Happy creating!

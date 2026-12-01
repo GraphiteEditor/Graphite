@@ -68,6 +68,14 @@ Marrying vector and raster under one roof enables both art forms to complement e
 
 <div class="roadmap">
 	<div class="feature-icons">
+		<!-- Formulation -->
+		<div class="feature-icon complete heading" data-year="2020">
+			<h3>— Formulation —</h3>
+		</div>
+		<div class="feature-icon complete" title="Development Complete">
+			<img class="atlas" style="--atlas-index: 40" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Editor GUI tech initial attempt and pivot</span>
+		</div>
 		<!-- Pre-Alpha -->
 		<div class="feature-icon complete heading" data-year="2021">
 			<h3>— Pre-Alpha —</h3>
@@ -169,10 +177,6 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<span>Raster adjustments, filters, and effects</span>
 		</div>
 		<div class="feature-icon ongoing" title="Development Ongoing">
-			<img class="atlas" style="--atlas-index: 57" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>Signed distance field rendering</span>
-		</div>
-		<div class="feature-icon ongoing" title="Development Ongoing">
 			<img class="atlas" style="--atlas-index: 10" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Next-gen imaging data model</span>
 		</div>
@@ -257,12 +261,16 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<h3>— 1.0 (Beta) —</h3>
 		</div>
 		<div class="feature-icon">
-			<img class="atlas" style="--atlas-index: 55" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
-			<span>CMYK, spot color, and ICC profiles</span>
+			<img class="atlas" style="--atlas-index: 57" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>Signed distance field rendering</span>
 		</div>
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 33" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>HDR and WCG color handling</span>
+		</div>
+		<div class="feature-icon">
+			<img class="atlas" style="--atlas-index: 55" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
+			<span>CMYK, spot color, and ICC profiles</span>
 		</div>
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 62" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
@@ -360,9 +368,9 @@ Marrying vector and raster under one roof enables both art forms to complement e
 			<img class="atlas" style="--atlas-index: 40" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
 			<span>Tear-out panels as separate windows</span>
 		</div>
-		<!-- LTS Releases -->
-		<div class="feature-icon heading" data-year="Future">
-			<h3>— LTS Releases —</h3>
+		<!-- 2.0 (LTS) -->
+		<div class="feature-icon heading" data-year="2028">
+			<h3>— 2.0 (LTS) —</h3>
 		</div>
 		<div class="feature-icon">
 			<img class="atlas" style="--atlas-index: 23" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />
