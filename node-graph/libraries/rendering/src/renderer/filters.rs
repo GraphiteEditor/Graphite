@@ -791,14 +791,14 @@ mod tests {
 	}
 
 	#[test]
-	fn random_fields_leave_an_unplaced_mask_on_endless_colors_unfitted_to_the_view() {
+	fn random_fields_leave_a_mask_on_endless_colors_in_its_own_place() {
 		use crate::{Render, RenderParams, SvgRender};
 		use core_types::list::{ATTR_EFFECTS, List};
 		use core_types::transform::Footprint;
 		use graphic_types::vector_types::gradient::{Gradient, GradientStop};
 		use graphic_types::{Graphic, MaskMode};
 
-		// A gradient mask without a placement of its own lies across the color's own space, as on the GPU, rather than stretching across the view
+		// A gradient mask without a transform lies across the color's own unit square, as on the GPU, rather than across the view
 		let stops = [(0., core_types::Color::BLACK), (1., core_types::Color::WHITE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
 		let noise = EffectOperation::AddNoise {
 			amount: 20.,
@@ -826,7 +826,7 @@ mod tests {
 		let mut render = SvgRender::new();
 		List::new_from_item(color).render_svg(&mut render, &params);
 
-		// The gradient spans its own unit square, which fitting it to the view would transform across the 64 units in view
+		// The gradient spans its own unit square rather than the 64 units in view
 		let defs = &render.svg_defs;
 		assert!(defs.contains("<mask") && defs.contains(r#"x1="0" y1="0" x2="1" y2="0">"#), "{defs}");
 	}
