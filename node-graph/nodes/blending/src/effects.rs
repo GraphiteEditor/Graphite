@@ -790,7 +790,7 @@ mod test {
 	}
 
 	fn drawn_paint<T>(content: Item<T>) -> Option<Graphic> {
-		content.attribute::<Effects>(ATTR_EFFECTS)?.operations().next()?.drawn_paint().cloned()
+		content.attribute::<Effects>(ATTR_EFFECTS)?.operations().next()?.drawn_paints().next().cloned()
 	}
 
 	fn gradient_paints(transform: Option<DAffine2>, form: GradientForm) -> [Graphic; 2] {

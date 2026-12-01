@@ -1,9 +1,10 @@
 use core_types::list::Item;
-use core_types::{Color, Ctx};
-use glam::DAffine2;
+use core_types::{ATTR_TRANSFORM, Color, Ctx};
+use glam::{DAffine2, DVec2};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::{Effect, EffectOperation, Generator, Graphic, RadialBlurMethod, Vector, stamp_effect};
-use vector_types::Gradient;
+use graphic_types::resampling::MAX_WAVE_GENERATORS;
+use graphic_types::{DisplaceMode, Effect, EffectOperation, Generator, Graphic, RadialBlurMethod, Vector, WaveType, linked_to_content, stamp_effect};
+use vector_types::{Gradient, GradientSpread};
 
 /// Smears the input graphics along a line, as if they moved while being captured.
 #[node_macro::node(category("Raster: Filter"))]
@@ -187,6 +188,188 @@ fn polar_coordinates<T>(
 		Effect::new(&EffectOperation::PolarCoordinates {
 			inverse: *inverse.element(),
 			transform: *transform.element(),
+		}),
+	);
+	content
+}
+
+/// Moves the input graphics by crossing ripples, like the surface of a pond.
+#[node_macro::node(category("Raster: Filter"))]
+fn ripple<T>(
+	_: impl Ctx,
+	/// The content to ripple.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// How far the ripples move the content, as a share of the most their size moves it.
+	#[unit("%")]
+	#[range]
+	#[soft(-999..999)]
+	#[default(100.)]
+	amount: Item<f64>,
+	/// How far apart the ripples are. Larger ripples also move the content farther. A negative size turns the ripples a half turn about the content's origin.
+	#[unit(" px")]
+	#[range]
+	#[soft(1..64)]
+	#[default(16.)]
+	size: Item<f64>,
+	/// What shows where the content moves in from past its bounds: its edge pixels (Pad), its mirror image (Reflect), the content from the opposite side (Repeat), or nothing (Clear). All but Clear keep the result within the bounds.
+	#[default(GradientSpread::Clear)]
+	edge_mode: Item<GradientSpread>,
+) -> Item<T> {
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::Ripple {
+			amount: *amount.element(),
+			size: *size.element(),
+			edge_mode: *edge_mode.element(),
+		}),
+	);
+	content
+}
+
+/// Moves the input graphics across by undulations down them, and down by undulations across them, summed over generators of random wavelengths, amplitudes, and phases.
+#[node_macro::node(category("Raster: Filter"))]
+#[allow(clippy::too_many_arguments)]
+fn wave<T>(
+	_: impl Ctx,
+	/// The content to undulate.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// The shape of each undulation.
+	wave_type: Item<WaveType>,
+	/// How many generators of undulations add together.
+	#[hard(1..100)]
+	#[default(5)]
+	total_generators: Item<i64>,
+	/// The shortest distance over which a generator's undulations repeat. A negative distance mirrors them.
+	#[unit(" px")]
+	#[range]
+	#[soft(1..999)]
+	#[default(20.)]
+	wavelength_min: Item<f64>,
+	/// The longest distance over which a generator's undulations repeat. A negative distance mirrors them.
+	#[unit(" px")]
+	#[range]
+	#[soft(1..999)]
+	#[default(240.)]
+	wavelength_max: Item<f64>,
+	/// The least distance a generator moves the content. A negative distance moves it the opposite way.
+	#[unit(" px")]
+	#[range]
+	#[soft(0..999)]
+	#[default(4.)]
+	amplitude_min: Item<f64>,
+	/// The most distance a generator moves the content. A negative distance moves it the opposite way.
+	#[unit(" px")]
+	#[range]
+	#[soft(0..999)]
+	#[default(28.)]
+	amplitude_max: Item<f64>,
+	/// The share of the generators' movement across that the content keeps, which a negative share reverses.
+	#[unit("%")]
+	#[range]
+	#[soft(-100..100)]
+	#[default(100.)]
+	horizontal_scale: Item<f64>,
+	/// The share of the generators' movement down that the content keeps, which a negative share reverses.
+	#[unit("%")]
+	#[range]
+	#[soft(-100..100)]
+	#[default(100.)]
+	vertical_scale: Item<f64>,
+	/// What shows where the content moves in from past its bounds: its edge pixels (Pad), its mirror image (Reflect), the content from the opposite side (Repeat), or nothing (Clear). All but Clear keep the result within the bounds.
+	#[default(GradientSpread::Clear)]
+	edge_mode: Item<GradientSpread>,
+	/// The seed for the random wavelengths, amplitudes, and phases of the generators. The same seed always gives the same undulations.
+	#[hard(0..)]
+	seed: Item<i64>,
+) -> Item<T> {
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::Wave {
+			wave_type: *wave_type.element(),
+			total_generators: (*total_generators.element()).clamp(0, MAX_WAVE_GENERATORS as i64) as u32,
+			wavelength_min: *wavelength_min.element(),
+			wavelength_max: *wavelength_max.element(),
+			amplitude_min: *amplitude_min.element(),
+			amplitude_max: *amplitude_max.element(),
+			horizontal_scale: *horizontal_scale.element(),
+			vertical_scale: *vertical_scale.element(),
+			edge_mode: *edge_mode.element(),
+			seed: *seed.element() as u32,
+		}),
+	);
+	content
+}
+
+/// Moves each point of the input graphics by how light a map is there. Middle gray (level 128 of 255) moves nothing, and the maps' transparent areas count as middle gray.
+///
+/// In Angle mode, lighter areas of the Displacement map move the content along the angle, and darker areas move it the opposite way. In X and Y mode, lighter areas of the X Displacement map move it right and those of the Y Displacement map move it down, while darker areas move it left or up. These directions follow the content's own axes, turning with it.
+#[node_macro::node(category("Raster: Filter"), inspector("displace_inspector"))]
+#[allow(clippy::too_many_arguments)]
+fn displace<T>(
+	_: impl Ctx,
+	/// The content to move.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// Whether one map moves the content along an angle, or one moves it across and another down.
+	mode: Item<DisplaceMode>,
+	/// The image, gradient, or other graphic that moves the content along the angle in Angle mode, drawn where it's placed. Past its edges, nothing moves.
+	displacement: Item<Graphic>,
+	/// The direction that lighter areas of the map move the content, counterclockwise from the right.
+	#[unit("°")]
+	#[range]
+	#[soft(-180..180)]
+	#[default(135.)]
+	angle: Item<f64>,
+	/// How far the map's white areas move the content along the angle, and its black areas the opposite way. Negative values reverse the direction.
+	#[unit(" px")]
+	#[default(10.)]
+	distance: Item<f64>,
+	/// The image, gradient, or other graphic that moves the content across in X and Y mode, drawn where it's placed. Past its edges, nothing moves.
+	x_displacement: Item<Graphic>,
+	/// The image, gradient, or other graphic that moves the content down in X and Y mode, drawn where it's placed. Past its edges, nothing moves.
+	y_displacement: Item<Graphic>,
+	/// How far the X Displacement map's white areas move the content right (and its black areas left), and the Y Displacement map's white areas move it down (and its black areas up). Negative values reverse each direction.
+	#[unit(" px")]
+	#[default(10., 10.)]
+	offset: Item<DVec2>,
+	/// What shows where the content moves in from past its bounds: its edge pixels (Pad), its mirror image (Reflect), the content from the opposite side (Repeat), or nothing (Clear). All but Clear keep the result within the bounds.
+	#[default(GradientSpread::Clear)]
+	edge_mode: Item<GradientSpread>,
+) -> Item<T> {
+	// Only each wire envelope's effects carry over, since its other attributes would nest the map as a group
+	let [displacement, x_displacement, y_displacement] = [displacement, x_displacement, y_displacement].map(graphic_types::paint_with_envelope_effects);
+
+	// Without a map for its mode to read, nothing moves
+	let mode = *mode.element();
+	let unwired = |map: &Graphic| matches!(map, Graphic::None(_) | Graphic::NoneList(_));
+	let reads_nothing = match mode {
+		DisplaceMode::Angle => unwired(&displacement),
+		DisplaceMode::XAndY => unwired(&x_displacement) && unwired(&y_displacement),
+	};
+	if reads_nothing {
+		return content;
+	}
+
+	// Like a mask, each map lines up with where it lies now, then moves with the content
+	let placement = content.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let [displacement, x_displacement, y_displacement] = [displacement, x_displacement, y_displacement].map(|map| linked_to_content(map, placement));
+
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::Displace {
+			mode,
+			displacement,
+			angle: *angle.element(),
+			distance: *distance.element(),
+			x_displacement,
+			y_displacement,
+			offset: *offset.element(),
+			edge_mode: *edge_mode.element(),
 		}),
 	);
 	content
