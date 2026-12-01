@@ -414,7 +414,7 @@ fn render_square_over_backdrop_in(
 	let square = Rect::new(min, min, max, max);
 
 	// The effects' drawn paints, drawn as the renderer does for content placed in the scene's space
-	let paints: Vec<graphic_types::Graphic> = effects.iter().filter_map(|operation| operation.drawn_paint().cloned()).collect();
+	let paints: Vec<graphic_types::Graphic> = effects.iter().flat_map(|operation| operation.drawn_paints().cloned()).collect();
 	let mut draw_paint = |index: usize, scene: &mut VelloSceneBuilder| {
 		if let Some(paint) = paints.get(index) {
 			paint.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default().for_pattern());
@@ -2868,7 +2868,7 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 					blend_mode: ColorBurn | LinearBurn | ColorDodge | HardLight | LinearLight | PinLight | Difference,
 					..
 				}) => 8,
-				Some(operation @ EffectOperation::Outline { .. }) if operation.drawn_paint().is_some() => 3,
+				Some(operation @ EffectOperation::Outline { .. }) if operation.drawn_paints().next().is_some() => 3,
 				// A texture's paint rounds to eight bits, which the two renderers can land a level apart, moving the surface by its depth times its span over 255
 				Some(EffectOperation::BevelAndEmboss { texture, .. }) if !matches!(texture, Graphic::None(_)) => 6,
 				// A slope contour steeper than a straight line amplifies the rounding of the GPU's half-float heights
@@ -4960,12 +4960,73 @@ fn new_generator_tiles_take_over_the_textures_of_freed_ones() {
 	);
 }
 
+/// An effect stamped on content at `placement` the way its node stamps it, with displacement maps lined up with the content where it lies.
+fn stamped_at(operation: &graphic_types::EffectOperation, placement: DAffine2) -> graphic_types::Effect {
+	let mut operation = operation.clone();
+	if let graphic_types::EffectOperation::Displace {
+		displacement,
+		x_displacement,
+		y_displacement,
+		..
+	} = &mut operation
+	{
+		for map in [displacement, x_displacement, y_displacement] {
+			*map = graphic_types::linked_to_content(std::mem::take(map), placement);
+		}
+	}
+	graphic_types::Effect::new(&operation)
+}
+
+/// An opaque image `width` by `height` placed by `placement`, gray at each pixel by the 8-bit level `level` gives at its column and row, which a displacement reads as its luminance.
+fn gray_map(width: u32, height: u32, placement: DAffine2, level: impl Fn(f32, f32) -> f32) -> graphic_types::Graphic {
+	let data = (0..width * height)
+		.map(|index| {
+			let gray = level((index % width) as f32, (index / width) as f32) / 255.;
+			core_types::Color::from_gamma_srgb_channels(gray, gray, gray, 1.)
+		})
+		.collect();
+	let image = graphic_types::raster_types::Raster::new_cpu(graphic_types::raster_types::Image { width, height, data });
+	graphic_types::Graphic::from(core_types::list::Item::new_from_element(image).with_attribute(core_types::ATTR_TRANSFORM, placement))
+}
+
+/// A displacement in Angle mode by `map`, which lighter areas move the content along `angle` (in degrees counterclockwise from the right) by `distance`.
+fn angle_displacement(map: graphic_types::Graphic, angle: f64, distance: f64, edge_mode: graphic_types::vector_types::GradientSpread) -> graphic_types::EffectOperation {
+	graphic_types::EffectOperation::Displace {
+		mode: graphic_types::DisplaceMode::Angle,
+		displacement: map,
+		angle,
+		distance,
+		x_displacement: Default::default(),
+		y_displacement: Default::default(),
+		offset: glam::DVec2::splat(10.),
+		edge_mode,
+	}
+}
+
+/// A displacement in X and Y mode, where lighter areas of `x_map` move the content right by `x_offset` and of `y_map` down by `y_offset`.
+fn x_and_y_displacement(
+	(x_map, x_offset): (graphic_types::Graphic, f64),
+	(y_map, y_offset): (graphic_types::Graphic, f64),
+	edge_mode: graphic_types::vector_types::GradientSpread,
+) -> graphic_types::EffectOperation {
+	graphic_types::EffectOperation::Displace {
+		mode: graphic_types::DisplaceMode::XAndY,
+		displacement: Default::default(),
+		angle: 135.,
+		distance: 10.,
+		x_displacement: x_map,
+		y_displacement: y_map,
+		offset: glam::DVec2::new(x_offset, y_offset),
+		edge_mode,
+	}
+}
+
 /// A 50 by 50 raster at (`offset`, `offset`), one pixel per document unit, of colors varying across it around a hole, carrying `effects` with `fill`.
 fn patterned_raster(offset: f64, effects: &[graphic_types::EffectOperation], fill: f64) -> core_types::list::Item<graphic_types::raster_types::Raster<graphic_types::raster_types::CPU>> {
 	use core_types::list::Item;
 	use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM};
 	use graphic_types::raster_types::{Image, Raster};
-	use graphic_types::{Effect, stamp_effect};
+	use graphic_types::stamp_effect;
 
 	let data = (0..50 * 50)
 		.map(|index| {
@@ -4979,8 +5040,15 @@ fn patterned_raster(offset: f64, effects: &[graphic_types::EffectOperation], fil
 	let mut item = Item::new_from_element(Raster::new_cpu(Image { width: 50, height: 50, data }))
 		.with_attribute(ATTR_TRANSFORM, placement)
 		.with_attribute(ATTR_OPACITY_FILL, fill);
-	effects.iter().for_each(|operation| stamp_effect(&mut item, Effect::new(operation)));
+	effects.iter().for_each(|operation| stamp_effect(&mut item, stamped_at(operation, placement)));
 	item
+}
+
+/// Whether the GPU is a software one, like Mesa's lavapipe, which Vulkan allows to round what its texture filter samples from 8-bit images to whole levels.
+/// A displacement map drawn from an image then moves hard edges by up to a pixel more than the CPU, so tests skip comparing those.
+fn filters_8_bit_images_to_whole_levels() -> bool {
+	// TODO: Remove this and its uses once the images that effects read are uploaded as float textures, which every driver filters without rounding
+	executor().is_some_and(|executor| executor.context().adapter.get_info().device_type == wgpu::DeviceType::Cpu)
 }
 
 /// The most that the GPU's render of `item` and its CPU evaluation differ by at any of the render's pixels, in levels of their premultiplied channels, or `None` without a GPU.
@@ -5271,7 +5339,8 @@ fn radial_blurs_reach_as_far_inside_faded_groups_and_from_out_of_view() {
 #[test]
 fn resampling_effects_match_on_the_cpu_and_gpu() {
 	use glam::DVec2;
-	use graphic_types::{EffectOperation, RadialBlurMethod, SpherizeMode};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectOperation, RadialBlurMethod, SpherizeMode, WaveType};
 
 	let motion = |angle, distance, gamma| EffectOperation::MotionBlur { angle, distance, gamma };
 	let radial = |method, amount, center, gamma| EffectOperation::RadialBlur {
@@ -5329,7 +5398,60 @@ fn resampling_effects_match_on_the_cpu_and_gpu() {
 		}],
 	];
 
-	for effects in cases {
+	// Maps of grays rising across and falling down in whole 8-bit levels, a pixel for each of the content's, read across and down or along angles
+	let on_content = DAffine2::from_translation(DVec2::splat(55.)) * DAffine2::from_scale(DVec2::splat(50.));
+	let (across, down) = (gray_map(50, 50, on_content, |x, _| 60. + 3. * x), gray_map(50, 50, on_content, |_, y| 200. - 2. * y));
+	let across_and_down = |edge_mode| vec![x_and_y_displacement((across.clone(), 6.4), (down.clone(), -5.12), edge_mode)];
+	let angled = |angle, edge_mode| vec![angle_displacement(down.clone(), angle, 8., edge_mode)];
+	let edge_modes = [GradientSpread::Clear, GradientSpread::Repeat, GradientSpread::Pad, GradientSpread::Reflect];
+	let displacements = (edge_modes.map(across_and_down).into_iter()).chain([angled(135., GradientSpread::Clear), angled(-60., GradientSpread::Reflect)]);
+
+	// Procedural displacements, reading past the frame as each mode says
+	let ripple = |amount, size, edge_mode| vec![EffectOperation::Ripple { amount, size, edge_mode }];
+	let wave = |wave_type, edge_mode| {
+		vec![EffectOperation::Wave {
+			wave_type,
+			total_generators: 4,
+			wavelength_min: 9.,
+			wavelength_max: 40.,
+			amplitude_min: 1.,
+			amplitude_max: 5.,
+			horizontal_scale: 100.,
+			vertical_scale: 60.,
+			edge_mode,
+			seed: 11,
+		}]
+	};
+	// Mirrored by negative wavelengths and sizes, moving both ways by amplitudes of either sign, and reversed or strengthened past full scale
+	let mirrored_wave = |wave_type, edge_mode| {
+		vec![EffectOperation::Wave {
+			wave_type,
+			total_generators: 4,
+			wavelength_min: -40.,
+			wavelength_max: -9.,
+			amplitude_min: -4.,
+			amplitude_max: 3.,
+			horizontal_scale: -80.,
+			vertical_scale: 150.,
+			edge_mode,
+			seed: 11,
+		}]
+	};
+	let fields = [
+		ripple(150., 16., GradientSpread::Clear),
+		ripple(-400., 8., GradientSpread::Pad),
+		wave(WaveType::Sine, GradientSpread::Clear),
+		wave(WaveType::Triangle, GradientSpread::Repeat),
+		wave(WaveType::Square, GradientSpread::Pad),
+		ripple(250., 12., GradientSpread::Reflect),
+		wave(WaveType::Sine, GradientSpread::Reflect),
+		ripple(150., -16., GradientSpread::Clear),
+		ripple(-80., -10., GradientSpread::Reflect),
+		mirrored_wave(WaveType::Sine, GradientSpread::Clear),
+		mirrored_wave(WaveType::Triangle, GradientSpread::Repeat),
+	];
+
+	for effects in cases.into_iter().chain(displacements).chain(fields) {
 		for fill in [1., 0.5] {
 			let Some(worst) = gpu_and_cpu_difference(patterned_raster(55., &effects, fill), UVec2::new(160, 160)) else {
 				return;
@@ -5345,7 +5467,8 @@ fn resampling_effects_match_on_turned_zoomed_and_oblong_content() {
 	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
 	use glam::DVec2;
 	use graphic_types::raster_types::{Image, Raster};
-	use graphic_types::{Effect, EffectOperation, RadialBlurMethod, SpherizeMode, stamp_effect};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectOperation, RadialBlurMethod, SpherizeMode, WaveType, stamp_effect};
 
 	// An oblong raster of 60 by 36 pixels, two to each document unit, upright or turned a quarter and viewed at twice the size, so its pixels land on the render's
 	let level = |channel: f32| (channel * 255.).round() / 255.;
@@ -5365,9 +5488,15 @@ fn resampling_effects_match_on_turned_zoomed_and_oblong_content() {
 			data: data.clone(),
 		}))
 		.with_attribute(ATTR_TRANSFORM, placement);
-		effects.iter().for_each(|operation| stamp_effect(&mut item, Effect::new(operation)));
+		effects.iter().for_each(|operation| stamp_effect(&mut item, stamped_at(operation, placement)));
 		item
 	};
+
+	// 7 by 5 image maps placed across the content, read across and down or along an angle, which turn with the content
+	let across = |placement: DAffine2| gray_map(7, 5, placement, |x, y| 90. + 9. * x - 5. * y);
+	let down = |placement: DAffine2| gray_map(7, 5, placement, |x, y| 170. - 11. * y + 3. * x);
+	let across_and_down = |placement: DAffine2| x_and_y_displacement((across(placement), 25.6), (down(placement), -19.2), GradientSpread::Repeat);
+	let angled = |placement: DAffine2| angle_displacement(down(placement), 150., 30., GradientSpread::Reflect);
 
 	// The warps act within each raster's own rectangle, measured from its origin in the effect space, which turns with the turned one
 	let warps = |placement: DAffine2| {
@@ -5404,12 +5533,33 @@ fn resampling_effects_match_on_turned_zoomed_and_oblong_content() {
 			transform: DAffine2::from_translation(DVec2::new(18., 5.4)),
 			gamma: false,
 		},
+		EffectOperation::Ripple {
+			amount: 150.,
+			size: 8.,
+			edge_mode: GradientSpread::Pad,
+		},
+		EffectOperation::Wave {
+			wave_type: WaveType::Triangle,
+			total_generators: 3,
+			wavelength_min: 6.,
+			wavelength_max: 20.,
+			amplitude_min: 0.5,
+			amplitude_max: 2.,
+			horizontal_scale: 100.,
+			vertical_scale: 50.,
+			edge_mode: GradientSpread::Repeat,
+			seed: 5,
+		},
 	];
 	for placement in [upright, turned] {
-		for effect in warps(placement).iter().chain(&cases) {
+		let displacements = [across_and_down(placement), angled(placement)];
+		for effect in displacements.iter().chain(&warps(placement)).chain(&cases) {
 			let Some(worst) = gpu_and_cpu_difference_in_view(content(placement, std::slice::from_ref(effect)), UVec2::new(160, 160), DAffine2::from_scale(DVec2::splat(2.))) else {
 				return;
 			};
+			if matches!(effect, EffectOperation::Displace { .. }) && filters_8_bit_images_to_whole_levels() {
+				continue;
+			}
 			assert!(worst <= 3, "{effect:?} differs from the GPU by up to {worst} levels");
 		}
 	}
@@ -5993,9 +6143,10 @@ fn warps_bend_endless_gradients_within_their_circle() {
 }
 
 #[test]
-fn warps_carry_what_earlier_effects_paint_past_the_frame_on_the_cpu_and_gpu() {
+fn frame_relative_effects_carry_what_earlier_effects_paint_past_the_frame_on_the_cpu_and_gpu() {
 	use glam::DVec2;
-	use graphic_types::{EffectKind, EffectOperation, SpherizeMode};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectKind, EffectOperation, SpherizeMode, WaveType};
 
 	// A shadow cast down and right and a glow all around, each painting well past the content's frame
 	let shadow = drop_shadow(core_types::Color::from_rgbaf32_unchecked(0.1, 0.2, 0.8, 0.9), DVec2::new(6., 8.), 4., 0.);
@@ -6022,7 +6173,39 @@ fn warps_carry_what_earlier_effects_paint_past_the_frame_on_the_cpu_and_gpu() {
 			polar_to_rectangular: false,
 			transform,
 		},
+		EffectOperation::Ripple {
+			amount: 300.,
+			size: 16.,
+			edge_mode: GradientSpread::Pad,
+		},
+		EffectOperation::Wave {
+			wave_type: WaveType::Sine,
+			total_generators: 3,
+			wavelength_min: 9.,
+			wavelength_max: 30.,
+			amplitude_min: 1.,
+			amplitude_max: 4.,
+			horizontal_scale: 100.,
+			vertical_scale: 70.,
+			edge_mode: GradientSpread::Repeat,
+			seed: 7,
+		},
 	];
+	// Image maps placed on the frame, leaving what's past it in place, or reaching past it to move that too.
+	// Each lies a pixel to each of the content's, so the GPU's interpolation can't round a level differently and move a hard edge.
+	let image = |offset: f64, size: u32, level: fn(f32, f32) -> f32| {
+		let placement = DAffine2::from_translation(DVec2::splat(offset)) * DAffine2::from_scale(DVec2::splat(size as f64));
+		gray_map(size, size, placement, level)
+	};
+	let (across, down): (fn(f32, f32) -> f32, fn(f32, f32) -> f32) = (|x, _| 60. + 3. * x, |_, y| 200. - 2. * y);
+	let displace = |offset, size, edge_mode| x_and_y_displacement((image(offset, size, across), 7.68), (image(offset, size, down), -6.4), edge_mode);
+	let effects = effects.into_iter().chain([
+		displace(55., 50, GradientSpread::Clear),
+		displace(55., 50, GradientSpread::Pad),
+		angle_displacement(image(55., 50, down), 120., 10., GradientSpread::Reflect),
+		displace(48., 64, GradientSpread::Clear),
+	]);
+	let effects: Vec<EffectOperation> = effects.collect();
 	for (earlier, effect) in [&shadow, &glow].into_iter().flat_map(|earlier| effects.iter().map(move |effect| (earlier, effect))) {
 		for fill in [1., 0.5] {
 			let chain = [earlier.clone(), effect.clone()];
@@ -6035,8 +6218,653 @@ fn warps_carry_what_earlier_effects_paint_past_the_frame_on_the_cpu_and_gpu() {
 }
 
 #[test]
+fn frame_relative_effects_read_nothing_of_the_contents_edge_past_a_frame_cutting_through_texels() {
+	use graphic_types::EffectOperation;
+	use graphic_types::vector_types::GradientSpread;
+
+	// A white square from 10.3 to 30.3, so the frame's sides cut through texels holding the content's antialiased edge, with nothing past the frame to carry
+	let ripple = |edge_mode| EffectOperation::Ripple { amount: 300., size: 16., edge_mode };
+	let size = UVec2::splat(48);
+	for effect in [ripple(GradientSpread::Pad), ripple(GradientSpread::Repeat), ripple(GradientSpread::Reflect)] {
+		let Some(pixels) = render_square_with_effects(vec![effect.clone()], 1., 10.3, 30.3, size) else {
+			return;
+		};
+		for (x, y) in (0..size.y).flat_map(|y| (0..size.x).map(move |x| (x, y))) {
+			let past_frame = !(10..=30).contains(&x) || !(10..=30).contains(&y);
+			assert!(!past_frame || pixel(&pixels, size, x, y)[3] == 0, "{effect:?} paints {:?} at ({x}, {y})", pixel(&pixels, size, x, y));
+
+			// The displacements read the texels wholly within the frame from within it, which are opaque, rather than the content's edge
+			let within_frame = (11..30).contains(&x) && (11..30).contains(&y);
+			assert!(!within_frame || pixel(&pixels, size, x, y)[3] == 255, "{effect:?} fades ({x}, {y}) to {:?}", pixel(&pixels, size, x, y));
+		}
+	}
+}
+
+#[test]
+fn procedural_displacements_stay_put_as_the_frame_grows_far_from_the_contents_origin() {
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectOperation, WaveType};
+
+	// The content's origin lies 2^24 units away, where single precision tells only every other unit apart, so a pattern measured from there would jump as the frame grows by one
+	let far_origin = DAffine2::from_translation(glam::DVec2::new(-16_777_216., 3.));
+	let ripple = EffectOperation::Ripple {
+		amount: 300.,
+		size: 16.,
+		edge_mode: GradientSpread::Clear,
+	};
+	let wave = EffectOperation::Wave {
+		wave_type: WaveType::Triangle,
+		total_generators: 5,
+		wavelength_min: 10.,
+		wavelength_max: 40.,
+		amplitude_min: 2.,
+		amplitude_max: 6.,
+		horizontal_scale: 100.,
+		vertical_scale: 100.,
+		edge_mode: GradientSpread::Clear,
+		seed: 7,
+	};
+
+	let size = UVec2::splat(64);
+	let mut square = BezPath::new();
+	square.move_to((14., 14.));
+	[(50., 14.), (50., 50.), (14., 50.)].into_iter().for_each(|corner| square.line_to(corner));
+	square.close_path();
+	let render_with_frame = |effect: &EffectOperation, left: f64| {
+		let effects = graphic_types::Effects::from_operations(vec![effect.clone()]);
+		let placement = graphic_types::resampling::frame_of_bounds([glam::DVec2::new(left, 14.), glam::DVec2::splat(50.)], DAffine2::IDENTITY);
+		render(size, |scene| {
+			scene.draw_effects(
+				&effects,
+				1.,
+				1.,
+				BlendMode::Normal,
+				true,
+				Some(vello_gpu::kurbo::Shape::bounding_box(&square)),
+				far_origin,
+				Some((placement, 0.)),
+				&mut |_, _| {},
+				&mut |scene| scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(255, 255, 255), None, &square),
+			)
+		})
+	};
+
+	for effect in [ripple, wave] {
+		let (Some(original), Some(grown)) = (render_with_frame(&effect, 14.), render_with_frame(&effect, 13.)) else {
+			return;
+		};
+		let worst = original.iter().zip(&grown).flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b))).max().unwrap_or(0);
+		assert!(worst <= 1, "{effect:?} moves by up to {worst} levels as its frame grows");
+	}
+}
+
+/// A render `size` across of a white square, the unit square `placement` puts in the scene, drawn through `effects` relative to its frame, with that frame.
+fn square_through_effects(effects: Vec<graphic_types::EffectOperation>, placement: DAffine2, size: UVec2) -> Option<(Vec<[u8; 4]>, graphic_types::resampling::EffectFrame)> {
+	let corners = [glam::DVec2::ZERO, glam::DVec2::X, glam::DVec2::ONE, glam::DVec2::Y].map(|corner| placement.transform_point2(corner));
+	let mut square = BezPath::new();
+	square.move_to((corners[0].x, corners[0].y));
+	corners[1..].iter().for_each(|corner| square.line_to((corner.x, corner.y)));
+	square.close_path();
+	let bounds = vello_gpu::kurbo::Shape::bounding_box(&square);
+
+	let effects = graphic_types::Effects::from_operations(effects);
+	let pixels = render(size, |scene| {
+		scene.draw_effects(
+			&effects,
+			1.,
+			1.,
+			BlendMode::Normal,
+			true,
+			Some(bounds),
+			DAffine2::IDENTITY,
+			Some((placement, 0.)),
+			&mut |_, _| {},
+			&mut |scene| scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(255, 255, 255), None, &square),
+		)
+	})?;
+
+	Some((pixels, graphic_types::resampling::EffectFrame::new(placement, DAffine2::IDENTITY)?))
+}
+
+/// The texels of a render `size` across that a white square, the unit square `placement` puts in the scene, paints through `effects` relative to its frame, which lie past the frame by more than a texel reaches along its sides.
+fn texels_past_frame_through_effects(effects: Vec<graphic_types::EffectOperation>, placement: DAffine2, size: UVec2) -> Option<Vec<(u32, u32, [u8; 4])>> {
+	let (pixels, frame) = square_through_effects(effects, placement, size)?;
+	let (to_local, half, extent) = (frame.pixels_to_local(), frame.size / 2., frame.pixel_extent());
+	let past = (0..size.y).flat_map(|y| (0..size.x).map(move |x| (x, y))).filter(|&(x, y)| {
+		let center = to_local.transform_point2(glam::DVec2::new(x as f64 + 0.5, y as f64 + 0.5));
+		(center.abs() - half).cmpge(extent).any()
+	});
+	Some(past.map(|(x, y)| (x, y, pixel(&pixels, size, x, y))).collect())
+}
+
+#[test]
+fn frame_relative_effects_read_nothing_of_the_contents_edge_past_a_turned_frame() {
+	use graphic_types::EffectOperation;
+	use graphic_types::vector_types::GradientSpread;
+
+	// A square 30 across turned 45 degrees about the middle of the render, so its sides cut through texels at every offset, with nothing past the frame to carry
+	let ripple = |edge_mode| EffectOperation::Ripple { amount: 300., size: 16., edge_mode };
+	let placement = DAffine2::from_translation(glam::DVec2::splat(32.))
+		* DAffine2::from_angle(std::f64::consts::FRAC_PI_4)
+		* DAffine2::from_scale(glam::DVec2::splat(30.))
+		* DAffine2::from_translation(glam::DVec2::splat(-0.5));
+	for effect in [ripple(GradientSpread::Pad), ripple(GradientSpread::Repeat), ripple(GradientSpread::Reflect)] {
+		let Some(past) = texels_past_frame_through_effects(vec![effect.clone()], placement, UVec2::splat(64)) else {
+			return;
+		};
+		for (x, y, color) in past {
+			assert_eq!(color[3], 0, "{effect:?} paints {color:?} at ({x}, {y})");
+		}
+	}
+}
+
+#[test]
+fn frame_relative_effects_carry_a_shadow_past_a_turned_frame_without_holes_or_fades() {
+	use graphic_types::EffectOperation;
+	use graphic_types::vector_types::GradientSpread;
+
+	// A square 30 across turned 30 degrees, over a hard shadow of half alpha reaching 24 past it, which the displacements carry past the frame
+	let shadow = drop_shadow(core_types::Color::from_rgbaf32_unchecked(0., 0., 0., 0.5), glam::DVec2::ZERO, 24., 100.);
+	let ripple = |edge_mode| EffectOperation::Ripple { amount: 300., size: 16., edge_mode };
+	let placement = DAffine2::from_translation(glam::DVec2::new(48.3, 48.))
+		* DAffine2::from_angle(30_f64.to_radians())
+		* DAffine2::from_scale(glam::DVec2::splat(30.))
+		* DAffine2::from_translation(glam::DVec2::splat(-0.5));
+	let size = UVec2::splat(96);
+	for effect in [ripple(GradientSpread::Pad), ripple(GradientSpread::Repeat), ripple(GradientSpread::Reflect)] {
+		let Some((pixels, frame)) = square_through_effects(vec![shadow.clone(), effect.clone()], placement, size) else {
+			return;
+		};
+		let (to_local, half, extent) = (frame.pixels_to_local(), frame.size / 2., frame.pixel_extent());
+		for (x, y) in (0..size.y).flat_map(|y| (0..size.x).map(move |x| (x, y))) {
+			let past_sides = to_local.transform_point2(glam::DVec2::new(x as f64 + 0.5, y as f64 + 0.5)).abs() - half;
+			let alpha = pixel(&pixels, size, x, y)[3];
+
+			// Just past the frame each texel shows the shadow rather than a hole, and wholly within it the opaque content
+			let just_past = past_sides.cmpge(extent).any() && past_sides.max_element() < 6.;
+			assert!(!just_past || (120..=136).contains(&alpha), "{effect:?} leaves {alpha} at ({x}, {y}) past the frame");
+			assert!(!(-past_sides).cmpge(extent).all() || alpha == 255, "{effect:?} fades ({x}, {y}) within the frame to {alpha}");
+		}
+	}
+}
+
+#[test]
+fn neutral_displacement_maps_keep_content_covering_no_texel_wholly_and_its_blurs_as_they_are_on_the_cpu_and_gpu() {
+	use core_types::Color as GraphicColor;
+	use core_types::list::{ATTR_APPEARANCE, ATTR_EFFECTS, List};
+	use glam::DVec2;
+	use graphic_types::resampling::{DISPLACEMENT_NEUTRAL_LEVEL, EffectFrame, frame_of_bounds};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{Appearance, Coverage, EffectOperation, Effects, Graphic, Vector};
+	use raster_kernels::effect_kernels::Plane;
+	use rendering::{Render, RenderParams};
+	use vello_gpu::kurbo::Shape;
+
+	let level = DISPLACEMENT_NEUTRAL_LEVEL as f32 / 255.;
+	let neutral = Graphic::from(GraphicColor::from_gamma_srgb_channels(level, level, level, 1.));
+
+	// A box blur spreads each strip's paint two texels past its frame
+	let box_blur = EffectOperation::Blur {
+		radius_mask: Default::default(),
+		radius: 2.,
+		box_blur: true,
+		gamma: false,
+	};
+
+	// White strips 20 tall, none covering a texel across wholly: a texel wide a quarter off the texels, half a texel wide within one, 0.3 wide across two, and 1.5 wide.
+	// A view this large keeps the region the displacement reaches past the blur at full resolution.
+	let size = UVec2::new(48, 48);
+	for (left, right) in [(10.25, 11.25), (10.25, 10.75), (10.85, 11.15), (10.25, 11.75)] {
+		let mut strip = Vector::item_from_bezpath(&Rect::new(left, 6., right, 26.).to_path(0.1));
+		strip.set_attribute(
+			ATTR_APPEARANCE,
+			Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(GraphicColor::WHITE))),
+		);
+		let frame = EffectFrame::new(frame_of_bounds([DVec2::new(left, 6.), DVec2::new(right, 26.)], DAffine2::IDENTITY), DAffine2::IDENTITY).unwrap();
+
+		for before in [None, Some(box_blur.clone())] {
+			let plain = Graphic::Vector(Box::new(strip.clone().with_attribute(ATTR_EFFECTS, Effects::from_operations(before.clone()))));
+			let Some(plain) = render(size, |scene| plain.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+				return;
+			};
+			let plane = Plane {
+				width: size.x as usize,
+				height: size.y as usize,
+				data: plain.iter().map(|pixel| [pixel[3] as f32 / 255.; 4]).collect(),
+			};
+			let blurred = if before.is_some() { "blurred " } else { "" };
+
+			for edge_mode in [GradientSpread::Pad, GradientSpread::Repeat, GradientSpread::Reflect] {
+				let displace = match edge_mode {
+					GradientSpread::Repeat => angle_displacement(neutral.clone(), 135., 20., edge_mode),
+					_ => x_and_y_displacement((neutral.clone(), 12.8), (neutral.clone(), 12.8), edge_mode),
+				};
+				let displaced = Graphic::Vector(Box::new(
+					strip.clone().with_attribute(ATTR_EFFECTS, Effects::from_operations(before.clone().into_iter().chain([displace]))),
+				));
+				let Some(gpu) = render(size, |scene| displaced.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+					return;
+				};
+				let cpu = raster_kernels::resample_kernels::displaced(&plane, |_, _| DVec2::ZERO, &frame, edge_mode);
+
+				// Moved nowhere, each texel keeps the coverage it had, as the CPU's kernel keeps it
+				for (index, ((plain, gpu), cpu)) in plain.iter().zip(&gpu).zip(&cpu.data).enumerate() {
+					let cpu = (cpu[3] * 255.).round() as u8;
+					assert!(
+						plain[3].abs_diff(gpu[3]) <= 1 && cpu.abs_diff(gpu[3]) <= 1,
+						"texel {index} of the {blurred}strip from {left} to {right} draws {} rather than {} (the CPU's {cpu}) with {edge_mode:?}",
+						gpu[3],
+						plain[3]
+					);
+				}
+			}
+		}
+	}
+}
+
+#[test]
+fn displacement_maps_match_on_the_cpu_and_gpu() {
+	use core_types::list::Item;
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use glam::DVec2;
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::vector_types::gradient::{Gradient, GradientStop};
+	use graphic_types::{EffectOperation, Graphic, stamp_effect};
+
+	// Opaque content smooth enough, even where it wraps around, that a map level apart moves it by a level or two, so the maps themselves are what's compared.
+	// The modes keep what's read within the content, since moving its edge by a level's fraction of a pixel changes its alpha by much more.
+	let on_content = DAffine2::from_translation(DVec2::splat(55.)) * DAffine2::from_scale(DVec2::splat(50.));
+	let content = |effects: &[EffectOperation]| {
+		let data = (0..50 * 50)
+			.map(|index| {
+				let turn = |along: f32| along / 50. * std::f32::consts::TAU;
+				let (x, y) = ((index % 50) as f32 + 0.5, (index / 50) as f32 + 0.5);
+				GraphicColor::from_gamma_srgb_channels(0.5 + 0.25 * turn(x).sin(), 0.5 + 0.25 * turn(y).cos(), 0.5 + 0.2 * turn(x + y).sin(), 1.)
+			})
+			.collect();
+		let mut item = Item::new_from_element(Raster::new_cpu(Image { width: 50, height: 50, data })).with_attribute(ATTR_TRANSFORM, on_content);
+		effects.iter().for_each(|operation| stamp_effect(&mut item, stamped_at(operation, on_content)));
+		item
+	};
+
+	// Maps of whole 8-bit levels placed across the content but not one to one on its pixels: an image and a gradient, each along an angle, and the two across and down
+	let image = gray_map(13, 9, on_content, |x, y| 90. + 9. * x - 5. * y);
+	let stops = [(0., 0.2), (1., 0.8)].map(|(position, gray)| GradientStop {
+		position,
+		midpoint: 0.5,
+		color: GraphicColor::from_gamma_srgb_channels(gray, gray, gray, 1.),
+	});
+	let gradient = Graphic::from(Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_TRANSFORM, on_content));
+
+	for edge_mode in [GradientSpread::Repeat, GradientSpread::Pad, GradientSpread::Reflect] {
+		let displacements = [
+			("image map", angle_displacement(image.clone(), 120., 32., edge_mode)),
+			("gradient map", angle_displacement(gradient.clone(), -30., 32., edge_mode)),
+			(
+				"image map across and gradient map down",
+				x_and_y_displacement((image.clone(), 25.6), (gradient.clone(), -19.2), edge_mode),
+			),
+		];
+		for (name, displace) in displacements {
+			let Some(worst) = gpu_and_cpu_difference(content(&[displace]), UVec2::new(160, 160)) else {
+				return;
+			};
+			assert!(worst <= 3, "the {name} with {edge_mode:?} differs from the GPU by up to {worst} levels");
+		}
+	}
+}
+
+#[test]
+fn image_displacement_maps_take_their_own_adjustments_and_opacity() {
+	use core_types::list::Item;
+	use core_types::{ATTR_OPACITY, ATTR_TRANSFORM, Color as GraphicColor};
+	use glam::DVec2;
+	use graphic_types::raster_types::{CPU, Image, Raster};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{Adjustment, Effect, EffectOperation, Graphic, stamp_effect};
+	use rendering::{Render, RenderParams};
+
+	// Smooth opaque content kept within its frame, so the maps themselves are what's compared
+	let on_content = DAffine2::from_translation(DVec2::splat(55.)) * DAffine2::from_scale(DVec2::splat(50.));
+	let content = |map: Item<Raster<CPU>>, strength: f64| {
+		let data = (0..50 * 50)
+			.map(|index| {
+				let turn = |along: f32| along / 50. * std::f32::consts::TAU;
+				let (x, y) = ((index % 50) as f32 + 0.5, (index / 50) as f32 + 0.5);
+				GraphicColor::from_gamma_srgb_channels(0.5 + 0.25 * turn(x).sin(), 0.5 + 0.25 * turn(y).cos(), 0.5 + 0.2 * turn(x + y).sin(), 1.)
+			})
+			.collect();
+		let mut item = Item::new_from_element(Raster::new_cpu(Image { width: 50, height: 50, data })).with_attribute(ATTR_TRANSFORM, on_content);
+		let map = Graphic::from(map.with_attribute(ATTR_TRANSFORM, on_content));
+		let displace = x_and_y_displacement((map.clone(), 25.6 * strength), (map, -19.2 * strength), GradientSpread::Repeat);
+		stamp_effect(&mut item, stamped_at(&displace, on_content));
+		item
+	};
+	let data = (0..13 * 9)
+		.map(|index| {
+			let (x, y) = ((index % 13) as f32, (index / 13) as f32);
+			GraphicColor::from_gamma_srgb_channels((90. + 9. * x - 5. * y) / 255., (170. - 11. * y + 3. * x) / 255., 0.5, 1.)
+		})
+		.collect();
+	let plain = Raster::new_cpu(Image { width: 13, height: 9, data });
+
+	// An inverted map at half opacity moves the content half as far as its inverted pixels do
+	let mut adjusted = Item::new_from_element(plain.clone()).with_attribute(ATTR_OPACITY, 0.5);
+	stamp_effect(&mut adjusted, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
+	let inverted = Item::new_from_element(raster_kernels::raster_effects::adjusted_raster(&plain, &[Adjustment::Invert]));
+
+	let size = UVec2::new(160, 160);
+	let rendered = |item: Item<Raster<CPU>>| {
+		let graphic = Graphic::RasterCPU(Box::new(item));
+		render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+	};
+	let Some(actual) = rendered(content(adjusted.clone(), 1.)) else { return };
+	let Some(expected) = rendered(content(inverted, 0.5)) else { return };
+
+	let worst = actual
+		.iter()
+		.zip(&expected)
+		.flat_map(|(actual, expected)| actual.iter().zip(expected))
+		.map(|(actual, expected)| actual.abs_diff(*expected));
+	let worst = worst.max().unwrap_or_default();
+	assert!(worst <= 3, "the map with its own adjustment and opacity differs by up to {worst} levels");
+
+	let Some(worst) = gpu_and_cpu_difference(content(adjusted, 1.), size) else {
+		return;
+	};
+	assert!(worst <= 3, "the map with its own adjustment and opacity differs from the GPU by up to {worst} levels");
+}
+
+/// A 50 by 50 opaque checkerboard of 5 pixel squares at (55, 55), one pixel per document unit, carrying `effects`. Its hard edges show a move by a fraction of a pixel as that fraction of their contrast.
+fn checkered_raster(effects: &[graphic_types::EffectOperation]) -> core_types::list::Item<graphic_types::raster_types::Raster<graphic_types::raster_types::CPU>> {
+	use core_types::list::Item;
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::stamp_effect;
+
+	let data = (0..50 * 50)
+		.map(|index| match (index % 50 / 5 + index / 50 / 5) % 2 {
+			0 => GraphicColor::from_gamma_srgb_channels(0.15, 0.2, 0.3, 1.),
+			_ => GraphicColor::from_gamma_srgb_channels(0.9, 0.85, 0.7, 1.),
+		})
+		.collect();
+	let placement = DAffine2::from_translation(glam::DVec2::splat(55.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
+
+	let mut item = Item::new_from_element(Raster::new_cpu(Image { width: 50, height: 50, data })).with_attribute(ATTR_TRANSFORM, placement);
+	effects.iter().for_each(|operation| stamp_effect(&mut item, stamped_at(operation, placement)));
+	item
+}
+
+#[test]
+fn displacement_maps_between_whole_levels_move_hard_edges_alike_on_the_cpu_and_gpu() {
+	use core_types::list::Item;
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use graphic_types::Graphic;
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::vector_types::gradient::{Gradient, GradientStop};
+
+	// Maps drawing levels between the whole 8-bit ones across most of the content: a gradient, and an image stretched across more pixels than its own
+	let on_content = DAffine2::from_translation(glam::DVec2::splat(55.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
+	let stops = [
+		(0., GraphicColor::from_gamma_srgb_channels(0.42, 0.55, 0.5, 1.)),
+		(1., GraphicColor::from_gamma_srgb_channels(0.58, 0.45, 0.5, 1.)),
+	];
+	let gradient = Item::new_from_element(Gradient::new(stops.map(|(position, color)| GradientStop { position, midpoint: 0.5, color })));
+	let gradient = Graphic::from(gradient.with_attribute(ATTR_TRANSFORM, on_content));
+	let image = |alpha: fn(f32, f32) -> f32| {
+		let data = (0..13 * 9)
+			.map(|index| {
+				let (x, y) = ((index % 13) as f32, (index / 13) as f32);
+				GraphicColor::from_gamma_srgb_channels((110. + 3. * x - y) / 255., (140. - 3. * y + x) / 255., 0.5, alpha(x, y))
+			})
+			.collect();
+		Graphic::from(Item::new_from_element(Raster::new_cpu(Image { width: 13, height: 9, data })).with_attribute(ATTR_TRANSFORM, on_content))
+	};
+
+	// The image translucent from 30% to 90% across, which the GPU premultiplies into 8-bit texels
+	let translucent_image = image(|x, y| (76. + 11. * x + 3. * y) / 255.);
+
+	// A color a quarter of the way between two levels, which a solid fill rounds to the nearer
+	let color = Graphic::from(GraphicColor::from_gamma_srgb_channels(141.25 / 255., 113.75 / 255., 0.5, 1.));
+
+	// At these distances a level of a map's luminance moves the content about a pixel each way, so a level's fraction apart shows at every edge.
+	// The maps' colors of whole levels mix into luminances between them, which both renderers take from the same rounded colors.
+	let maps = [
+		("gradient", gradient),
+		("stretched image", image(|_, _| 1.)),
+		("translucent stretched image", translucent_image),
+		("color", color),
+	];
+	for (name, map) in maps {
+		for edge_mode in [GradientSpread::Repeat, GradientSpread::Pad, GradientSpread::Reflect] {
+			let displace = match edge_mode {
+				GradientSpread::Pad => angle_displacement(map.clone(), 135., 181., edge_mode),
+				_ => x_and_y_displacement((map.clone(), 128.), (map.clone(), -102.4), edge_mode),
+			};
+			let Some(worst) = gpu_and_cpu_difference(checkered_raster(&[displace]), UVec2::new(160, 160)) else {
+				return;
+			};
+			if matches!(map, Graphic::RasterCPU(_)) && filters_8_bit_images_to_whole_levels() {
+				continue;
+			}
+			assert!(worst <= 3, "the {name} map with {edge_mode:?} differs from the GPU by up to {worst} levels");
+		}
+	}
+}
+
+#[test]
+fn displacement_maps_draw_with_their_own_opacity_and_effects_on_the_cpu_and_gpu() {
+	use core_types::list::{Item, List};
+	use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color as GraphicColor};
+	use graphic_types::raster_types::{CPU, Image, Raster};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::vector_types::gradient::{Gradient, GradientStop};
+	use graphic_types::{Adjustment, Effect, EffectOperation, Graphic, stamp_effect};
+
+	let on_content = DAffine2::from_translation(glam::DVec2::splat(55.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
+
+	// A gradient inverted at half opacity, and at half fill, which fades its ramp rather than its layer
+	let stops = [
+		(0., GraphicColor::from_gamma_srgb_channels(0.2, 0.8, 0.5, 1.)),
+		(1., GraphicColor::from_gamma_srgb_channels(0.8, 0.3, 0.5, 1.)),
+	];
+	let inverted_gradient = |opacity_attribute: &str| {
+		let mut gradient = Item::new_from_element(Gradient::new(stops.map(|(position, color)| GradientStop { position, midpoint: 0.5, color })))
+			.with_attribute(opacity_attribute, 0.5_f64)
+			.with_attribute(ATTR_TRANSFORM, on_content);
+		stamp_effect(&mut gradient, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
+		Graphic::from(gradient)
+	};
+
+	// An image at half opacity under a paint overlay, an effect it can't take into its pixels
+	let data = (0..13 * 9)
+		.map(|index| {
+			let (x, y) = ((index % 13) as f32, (index / 13) as f32);
+			GraphicColor::from_gamma_srgb_channels((90. + 9. * x - 5. * y) / 255., (170. - 11. * y + 3. * x) / 255., 0.5, 1.)
+		})
+		.collect();
+	let plain = Raster::new_cpu(Image { width: 13, height: 9, data });
+	let mut image = Item::new_from_element(plain.clone()).with_attribute(ATTR_OPACITY, 0.5_f64).with_attribute(ATTR_TRANSFORM, on_content);
+	stamp_effect(&mut image, Effect::new(&color_overlay([0.2, 0.9, 0.5], BlendMode::Normal, 0.5)));
+
+	// The plain image at half opacity in a group, and in a list at half opacity over itself inverted
+	let placed = |raster: Raster<CPU>| Item::new_from_element(Graphic::from(Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, on_content)));
+	let group = Graphic::Graphic(Box::new(placed(plain.clone()).with_attribute(ATTR_OPACITY, 0.5_f64)));
+	let inverted = raster_kernels::raster_effects::adjusted_raster(&plain, &[Adjustment::Invert]);
+	let list = Graphic::GraphicList([placed(inverted), placed(plain).with_attribute(ATTR_OPACITY, 0.5_f64)].into_iter().collect::<List<_>>());
+
+	let displace = |map: Graphic| angle_displacement(map, 140., 64., GradientSpread::Repeat);
+	// Each with whether it draws a plain image straight from its 8-bit texture
+	let maps = [
+		("gradient", inverted_gradient(ATTR_OPACITY), false),
+		("filled gradient", inverted_gradient(ATTR_OPACITY_FILL), false),
+		("image", Graphic::from(image), false),
+		("group", group, true),
+		("list", list, true),
+	];
+	let size = UVec2::new(160, 160);
+	for (name, map, plain_image) in maps {
+		let Some(worst) = gpu_and_cpu_difference(checkered_raster(&[displace(map)]), size) else {
+			return;
+		};
+		if plain_image && filters_8_bit_images_to_whole_levels() {
+			continue;
+		}
+		assert!(worst <= 3, "the {name} map differs from the GPU by up to {worst} levels");
+	}
+}
+
+#[test]
+fn gpu_image_displacement_maps_draw_as_cpu_images_do() {
+	use core_types::list::Item;
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use glam::DVec2;
+	use graphic_types::Graphic;
+	use graphic_types::raster_types::{GPU, Image, Raster};
+	use graphic_types::vector_types::GradientSpread;
+	use rendering::{Render, RenderParams};
+	use wgpu::util::DeviceExt;
+
+	let Some(executor) = executor() else { return };
+
+	// The same 7 by 5 map of whole levels as a CPU image and as a texture, each placed on the content
+	let on_content = DAffine2::from_translation(DVec2::splat(55.)) * DAffine2::from_scale(DVec2::splat(50.));
+	let levels: Vec<[u8; 4]> = (0..7 * 5)
+		.map(|index| [90 + 9 * (index % 7) - 5 * (index / 7), 170 - 11 * (index / 7) + 3 * (index % 7), 128, 255])
+		.collect();
+	let data = levels
+		.iter()
+		.map(|&[red, green, blue, _]| GraphicColor::from_gamma_srgb_channels(red as f32 / 255., green as f32 / 255., blue as f32 / 255., 1.));
+	let cpu_map = Item::new_from_element(Raster::new_cpu(Image {
+		width: 7,
+		height: 5,
+		data: data.collect(),
+	}));
+	let cpu_map = Graphic::from(cpu_map.with_attribute(ATTR_TRANSFORM, on_content));
+	let descriptor = wgpu::TextureDescriptor {
+		label: Some("displacement_map_test"),
+		size: wgpu::Extent3d {
+			width: 7,
+			height: 5,
+			depth_or_array_layers: 1,
+		},
+		mip_level_count: 1,
+		sample_count: 1,
+		dimension: wgpu::TextureDimension::D2,
+		format: wgpu::TextureFormat::Rgba8Unorm,
+		usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+		view_formats: &[],
+	};
+	let context = executor.context();
+	let texture = (context.device).create_texture_with_data(&context.queue.lock(), &descriptor, wgpu::util::TextureDataOrder::LayerMajor, bytemuck::cast_slice(&levels));
+	let gpu_map = Graphic::from(Item::new_from_element(Raster::<GPU>::new_gpu(texture)).with_attribute(ATTR_TRANSFORM, on_content));
+
+	// A shadow cast past the frame, which both maps leave in place past their edges
+	let shadow = drop_shadow(GraphicColor::from_rgbaf32_unchecked(0.1, 0.2, 0.8, 0.9), DVec2::new(6., 8.), 4., 0.);
+	let size = UVec2::new(160, 160);
+	let rendered = |map: &Graphic| {
+		let displace = x_and_y_displacement((map.clone(), 25.6), (map.clone(), -19.2), GradientSpread::Clear);
+		let graphic = Graphic::RasterCPU(Box::new(patterned_raster(55., &[shadow.clone(), displace], 1.)));
+		render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+	};
+	let (Some(by_image), Some(by_texture)) = (rendered(&cpu_map), rendered(&gpu_map)) else {
+		return;
+	};
+
+	let worst = by_image
+		.iter()
+		.zip(&by_texture)
+		.flat_map(|(image, texture)| image.iter().zip(texture))
+		.map(|(image, texture)| image.abs_diff(*texture));
+	let worst = worst.max().unwrap_or_default();
+	assert!(worst <= 1, "a texture map differs from the same image map by up to {worst} levels");
+}
+
+/// The most that two renders differ by at any of their pixels' channels, in levels.
+fn largest_difference(first: &[[u8; 4]], second: &[[u8; 4]]) -> u8 {
+	let differences = first
+		.iter()
+		.zip(second)
+		.flat_map(|(first, second)| first.iter().zip(second).map(|(first, second)| first.abs_diff(*second)));
+	differences.max().unwrap_or_default()
+}
+
+#[test]
+fn angled_displacements_match_those_across_and_down_by_the_angles_components() {
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectOperation, Graphic};
+	use rendering::{Render, RenderParams};
+
+	// A map of grays read along each angle, or across and down in place of it by the angle's components
+	let on_content = DAffine2::from_translation(glam::DVec2::splat(55.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
+	let map = gray_map(13, 9, on_content, |x, y| 90. + 9. * x - 5. * y);
+	let pairs = [(135., 30.), (-20., 45.), (90., 25.)].map(|(angle, distance): (f64, f64)| {
+		let (across, down) = (distance * angle.to_radians().cos(), -distance * angle.to_radians().sin());
+		let components = x_and_y_displacement((map.clone(), across), (map.clone(), down), GradientSpread::Repeat);
+		(angle_displacement(map.clone(), angle, distance, GradientSpread::Repeat), components)
+	});
+
+	// An unwired map down moves nothing, so the map across alone matches the angle pointing right
+	let across_alone = x_and_y_displacement((map.clone(), 25.), (Graphic::default(), 60.), GradientSpread::Repeat);
+	let pairs = pairs.into_iter().chain([(angle_displacement(map.clone(), 0., 25., GradientSpread::Repeat), across_alone)]);
+
+	let size = UVec2::new(160, 160);
+	let gpu = |displace: &EffectOperation| {
+		let graphic = Graphic::RasterCPU(Box::new(checkered_raster(std::slice::from_ref(displace))));
+		render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+	};
+	let cpu = |displace: &EffectOperation| raster_kernels::evaluate_raster_effects(checkered_raster(std::slice::from_ref(displace))).element().data.clone();
+
+	for (angled, components) in pairs {
+		let levels = |color: &core_types::Color| color.to_gamma_srgb_channels().map(|channel| channel * 255.);
+		let cpu_worst = (cpu(&angled).iter().zip(&cpu(&components)))
+			.flat_map(|(angled, components)| levels(angled).into_iter().zip(levels(components)).map(|(angled, components)| (angled - components).abs()))
+			.fold(0., f32::max);
+		assert!(cpu_worst <= 1., "{angled:?} differs on the CPU from {components:?} by up to {cpu_worst} levels");
+
+		let (Some(angled_render), Some(components_render)) = (gpu(&angled), gpu(&components)) else {
+			return;
+		};
+		let gpu_worst = largest_difference(&angled_render, &components_render);
+		assert!(gpu_worst <= 1, "{angled:?} differs on the GPU from {components:?} by up to {gpu_worst} levels");
+	}
+}
+
+#[test]
+fn unwired_displacement_maps_move_nothing_in_either_mode_on_the_cpu_and_gpu() {
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectOperation, Graphic};
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(160, 160);
+	let rendered = |effects: &[EffectOperation]| {
+		let graphic = Graphic::RasterCPU(Box::new(checkered_raster(effects)));
+		render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+	};
+	let Some(unmoved) = rendered(&[]) else { return };
+
+	// Maps that draw nothing, as unwired ones do, read as middle gray however far they would move the content
+	let displacements = [
+		angle_displacement(Graphic::default(), 135., 40., GradientSpread::Clear),
+		x_and_y_displacement((Graphic::default(), 40.), (Graphic::default(), -30.), GradientSpread::Clear),
+	];
+	for displace in displacements {
+		let effects = [displace];
+		let Some(displaced) = rendered(&effects) else { return };
+		let worst = largest_difference(&displaced, &unmoved);
+		assert!(worst <= 1, "{effects:?} moves the content by up to {worst} levels on the GPU");
+
+		let Some(worst) = gpu_and_cpu_difference(checkered_raster(&effects), size) else { return };
+		assert!(worst <= 1, "{effects:?} differs from the GPU by up to {worst} levels");
+	}
+}
+
+#[test]
 fn resampling_effects_read_what_lies_beyond_the_view() {
 	use glam::DVec2;
+	use graphic_types::vector_types::GradientSpread;
 	use graphic_types::{EffectOperation, Graphic, RadialBlurMethod};
 	use rendering::{Render, RenderParams};
 
@@ -6053,8 +6881,10 @@ fn resampling_effects_read_what_lies_beyond_the_view() {
 		polar_to_rectangular: false,
 		transform: on_image,
 	};
+	let ripple = |edge_mode| EffectOperation::Ripple { amount: 400., size: 32., edge_mode };
+	let ripples = [GradientSpread::Clear, GradientSpread::Repeat, GradientSpread::Pad, GradientSpread::Reflect].map(ripple);
 
-	for effect in [spin, twirl, polar] {
+	for effect in [spin, twirl, polar].into_iter().chain(ripples) {
 		let graphic = Graphic::RasterCPU(Box::new(patterned_raster(20., std::slice::from_ref(&effect), 1.)));
 		let graphic = &graphic;
 		let draw = |offset: f64| move |scene: &mut VelloSceneBuilder| graphic.render_to_vello(scene, DAffine2::from_translation(DVec2::new(-offset, 0.)), &RenderParams::default());

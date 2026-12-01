@@ -17,7 +17,7 @@ pub use graphic_types::{
 	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, Cover, CoverPlacement, Coverage, Effect, EffectKind, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, MaskMode,
 	MinimumMaximumMode, NoiseDistribution, Vector, stamp_coverage,
 };
-pub use graphic_types::{RadialBlurMethod, SpherizeMode};
+pub use graphic_types::{DisplaceMode, RadialBlurMethod, SpherizeMode, WaveType};
 pub use math_nodes;
 pub use path_bool_nodes;
 pub use raster_nodes;

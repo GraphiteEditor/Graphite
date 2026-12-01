@@ -37,7 +37,7 @@ use graphene_std::{
 	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, Color, ContextFeatures, ContextOverrides, Cover, Coverage, Effect, EffectKind, Effects, GlowSource, GlowTechnique, Graphic,
 	MaskMode, MinimumMaximumMode, NoiseDistribution,
 };
-use graphene_std::{RadialBlurMethod, SpherizeMode};
+use graphene_std::{DisplaceMode, RadialBlurMethod, SpherizeMode, WaveType};
 use kurbo::BezPath;
 use std::any::Any;
 use std::ops::Range;
@@ -1274,6 +1274,8 @@ impl_table_item_layout_for_choice_enum!(
 	BevelStyle,
 	RadialBlurMethod,
 	SpherizeMode,
+	WaveType,
+	DisplaceMode,
 	EffectKind,
 	Generator,
 	GlowSource,
@@ -1467,6 +1469,8 @@ macro_rules! known_item_types {
 			BevelTechnique,
 			RadialBlurMethod,
 			SpherizeMode,
+			WaveType,
+			DisplaceMode,
 			DashPattern,
 			BoxCorners,
 			TransferCurve,
