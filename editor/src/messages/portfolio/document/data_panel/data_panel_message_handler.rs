@@ -7,7 +7,6 @@ use crate::messages::tool::tool_messages::tool_prelude::*;
 use crate::node_graph_executor::InspectedContext;
 use glam::{Affine2, DAffine2, Vec2};
 use graph_craft::document::NodeId;
-use graphene_std::RadialBlurMethod;
 use graphene_std::animation::RealTimeMode;
 use graphene_std::blending::BlendMode;
 use graphene_std::color::SRGBA8;
@@ -38,6 +37,7 @@ use graphene_std::{
 	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, Color, ContextFeatures, ContextOverrides, Cover, Coverage, Effect, EffectKind, Effects, GlowSource, GlowTechnique, Graphic,
 	MaskMode, MinimumMaximumMode, NoiseDistribution,
 };
+use graphene_std::{RadialBlurMethod, SpherizeMode};
 use kurbo::BezPath;
 use std::any::Any;
 use std::ops::Range;
@@ -1273,6 +1273,7 @@ impl_table_item_layout_for_choice_enum!(
 	BevelTechnique,
 	BevelStyle,
 	RadialBlurMethod,
+	SpherizeMode,
 	EffectKind,
 	Generator,
 	GlowSource,
@@ -1465,6 +1466,7 @@ macro_rules! known_item_types {
 			BevelDirection,
 			BevelTechnique,
 			RadialBlurMethod,
+			SpherizeMode,
 			DashPattern,
 			BoxCorners,
 			TransferCurve,
