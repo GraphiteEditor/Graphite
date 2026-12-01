@@ -33,7 +33,7 @@ impl Shader {
 		let common = include_str!("vello_generators.wgsl");
 		match self {
 			Self::Noise => [fastnoise_lite::WGSL_SOURCE, common, include_str!("vello_generators_noise.wgsl")].concat(),
-			Self::WhiteNoise => [common, include_str!("vello_generators_white_noise.wgsl")].concat(),
+			Self::WhiteNoise => [common, include_str!("vello_hash.wgsl"), include_str!("vello_generators_white_noise.wgsl")].concat(),
 			Self::Mandelbrot => [common, include_str!("vello_generators_mandelbrot.wgsl")].concat(),
 		}
 	}

@@ -18,23 +18,7 @@ fn generate(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let point = parameters.corner + position.xy * parameters.texel;
 
 	let cell = vec2<i32>(floor(point));
-	let hash = pcg3d(vec3<u32>(bitcast<vec2<u32>>(cell), bitcast<u32>(parameters.noise.seed)));
-
-	// The top 24 bits, which an f32 holds exactly
-	let value = f32(hash.x >> 8u) / 16777216.;
+	let value = hash_fraction(pcg3d(vec3<u32>(bitcast<vec2<u32>>(cell), bitcast<u32>(parameters.noise.seed))).x);
 
 	return vec4<f32>(vec3<f32>(gray_level(value)), 1.);
-}
-
-// PCG3D from Jarzynski and Olano's "Hash Functions for GPU Rendering", which spreads every input bit across the result
-fn pcg3d(input: vec3<u32>) -> vec3<u32> {
-	var v = input * 1664525u + 1013904223u;
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	v ^= v >> vec3<u32>(16u);
-	v.x += v.y * v.z;
-	v.y += v.z * v.x;
-	v.z += v.x * v.y;
-	return v;
 }
