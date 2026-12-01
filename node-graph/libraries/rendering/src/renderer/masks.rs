@@ -7,7 +7,7 @@ use core_types::bounds::RenderBoundingBox;
 use core_types::list::{ATTR_APPEARANCE, ATTR_EFFECTS, Item, List};
 use core_types::uuid::generate_uuid;
 use glam::{DAffine2, DVec2};
-use graphic_types::effects::{EffectOperation, Effects, is_unplaced_paint, spans_along_axes};
+use graphic_types::effects::{EffectOperation, Effects, spans_along_axes};
 use graphic_types::masks::{MaskMode, mask_density_line, mask_feather_sigma, masked_radius_blur_weight};
 use graphic_types::{Appearance, Graphic};
 use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
@@ -74,11 +74,21 @@ pub(super) fn holds_effects(graphic: &Graphic) -> bool {
 	}
 }
 
+/// Whether the graphic or anything nested in it is a GPU image, which SVG markup can't draw.
+fn holds_gpu_image(graphic: &Graphic) -> bool {
+	match graphic {
+		Graphic::RasterGPU(_) => true,
+		Graphic::RasterGPUList(list) => !list.is_empty(),
+		Graphic::Graphic(item) => holds_gpu_image(item.element()),
+		Graphic::GraphicList(list) => list.iter_element_values().any(holds_gpu_image),
+		_ => false,
+	}
+}
+
 /// Whether SVG draws a blur's `radius_mask` as markup in its filter, keeping the blur resolution-independent, rather than taking its luminance as the GPU's map.
-/// Markup embedded as an image reaches no maps of the radius mask's own effects, and can't continue an unplaced image's edge pixels past the content as the GPU does.
+/// Markup embedded as an image reaches no maps of the radius mask's own effects.
 pub(super) fn radius_mask_draws_as_markup(radius_mask: &Graphic) -> bool {
-	let unplaced_image = matches!(radius_mask, Graphic::RasterCPU(_) | Graphic::RasterGPU(_)) && is_unplaced_paint(radius_mask);
-	!unplaced_image && !holds_effects(radius_mask)
+	!holds_effects(radius_mask) && !holds_gpu_image(radius_mask)
 }
 
 /// A mask's graphic placed by its content's `placement`, which it follows.

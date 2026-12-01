@@ -433,6 +433,8 @@ where
 	let mut paint = paint_with_envelope_effects(paint);
 
 	// Stamp the gradient styling inputs onto any gradient paint missing them, whether the paint arrived as a picker value or a wire
+	// TODO: Stop reading whether the gradient has a form or transform, since an absent attribute should mean the same as its default.
+	// These reads tell a gradient picked in a widget, which needs styling and placing, from a wired one carrying its own, until paint inputs can tell those apart by type.
 	let (needs_form, needs_transform) = match &paint {
 		Graphic::Gradient(item) => (item.attribute::<GradientForm>(ATTR_GRADIENT_FORM).is_none(), item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none()),
 		Graphic::GradientList(list) => (

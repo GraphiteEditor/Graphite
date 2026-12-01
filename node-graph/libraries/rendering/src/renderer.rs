@@ -1,7 +1,7 @@
 use crate::deferred_image::{self, DeferredImage, EffectMap};
 use crate::render_ext::{PaintTarget, RenderExt};
 use crate::to_peniko::{BlendModeExt, ToPenikoColor};
-use crate::vello_scene_builder::{SceneImage, VelloSceneBuilder};
+use crate::vello_scene_builder::VelloSceneBuilder;
 use core_types::CacheHash;
 use core_types::FallibleVec2Operations;
 use core_types::blending::{BlendMode, blend_colors};
@@ -38,7 +38,7 @@ use graphic_types::vector_types::vector::style::{RenderMode, StrokeAlign, Stroke
 use graphic_types::vector_types::vector::{
 	GeometryCache, Path, PlacedContours, contour_bezpaths, contours_bounding_box, contours_stroke_inclusive_bounding_box, edit_item_geometry, edit_list_row_geometry, no_paths,
 };
-use graphic_types::{Adjustment, Appearance, Artboard, BevelStyle, Cover, Coverage, EffectOperation, Effects, FillAndStroke, Generator, Graphic, Vector, continued_map_pixels, fitted_paint};
+use graphic_types::{Adjustment, Appearance, Artboard, BevelStyle, Cover, Coverage, EffectOperation, Effects, FillAndStroke, Generator, Graphic, Vector};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Shape};
 use num_traits::Zero;
 use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
@@ -348,48 +348,19 @@ impl ItemCompositing<'_> {
 			RenderBoundingBox::None => return draw(scene),
 		};
 
-		// A paint fitted to the content's bounds is placed in the scene's space they're measured in, and one following the content by the content's placement
+		// A drawn paint lies in the space the content's item is placed in, or one following the content in the content's own space
 		let paint_params = render_params.for_pattern();
-		// An image placed in the scene by the first, continued past its edges by the second, and faded by the third
-		type ContinuedImage = Option<(DAffine2, peniko::Extend, f32)>;
-		let paints: Vec<(Graphic, DAffine2, ContinuedImage)> = (effects.runs().into_iter())
-			.flat_map(|(stamped_transform, rows)| {
-				let length_spans = spans_along_axes(effect_space(self.content_transform, stamped_transform).matrix2);
-				effects.operations_in(rows).map(move |operation| (operation, length_spans))
-			})
-			.filter_map(|(operation, length_spans)| {
-				let paint = operation.drawn_paint()?;
-
-				// A blur's radius mask image continues its edge pixels past the content, blurring what earlier effects painted there
-				if let EffectOperation::Blur { .. } = operation
-					&& let Some((image, pixels, opacity)) = bounds.and_then(|bounds| continued_masked_radius_blur_map(paint, bounds))
-				{
-					return Some((image, DAffine2::IDENTITY, Some((pixels, peniko::Extend::Pad, opacity))));
-				}
-
-				let fitted = bounds.and_then(|bounds| fitted_paint(paint, operation.drawn_paint_bounds(bounds, length_spans)));
-
-				Some(match fitted {
-					Some(fitted) => (fitted, DAffine2::IDENTITY, None),
-					None if operation.drawn_paint_follows_content() => (paint.clone(), transform * self.placement, None),
-					None => (paint.clone(), transform, None),
-				})
+		let paints: Vec<(Graphic, DAffine2)> = effects
+			.operations()
+			.filter_map(|operation| {
+				let paint = operation.drawn_paint()?.clone();
+				let paint_transform = if operation.drawn_paint_follows_content() { transform * self.placement } else { transform };
+				Some((paint, paint_transform))
 			})
 			.collect();
 		let draw_paint = |index: usize, scene: &mut VelloSceneBuilder| {
-			let Some((paint, transform, continued)) = paints.get(index) else { return };
-			if let Some((pixels_to_scene, extend, opacity)) = continued {
-				let image = match paint {
-					Graphic::RasterCPU(map) => SceneImage::Raster {
-						raster: map.element().clone(),
-						adjustments: Vec::new(),
-					},
-					Graphic::RasterGPU(map) => SceneImage::Texture(map.element().texture.clone()),
-					_ => return,
-				};
-				return scene.draw_image_continued(image, kurbo::Affine::new(pixels_to_scene.to_cols_array()), *extend, *opacity);
-			}
-			paint.render_to_vello(scene, *transform, &paint_params);
+			let Some((paint, paint_transform)) = paints.get(index) else { return };
+			paint.render_to_vello(scene, *paint_transform, &paint_params);
 		};
 
 		// A capture names an effect by its place in the whole list, which falls in one run, so the runs after that one are left out of its map.
@@ -510,19 +481,11 @@ impl ItemCompositing<'_> {
 		// Effects change nothing visible about content without edges, like a color or gradient layer filling everything
 		let RenderBoundingBox::Rectangle(bounds) = bounds() else { return None };
 
-		self.svg_filters_within(render, render_params, bounds, Some(bounds), content)
+		self.svg_filters_within(render, render_params, bounds, content)
 	}
 
 	/// Writes the SVG filters and masks as [`Self::svg_filters`] does, within `bounds` in the current user space.
-	/// The drawn paints without a placement of their own are fitted to `paint_bounds`, or with none, as for endless content, left as they are.
-	fn svg_filters_within(
-		&self,
-		render: &mut SvgRender,
-		render_params: &RenderParams,
-		bounds: [DVec2; 2],
-		paint_bounds: Option<[DVec2; 2]>,
-		content: impl FnOnce(bool) -> Graphic,
-	) -> Option<SvgEffects> {
+	fn svg_filters_within(&self, render: &mut SvgRender, render_params: &RenderParams, bounds: [DVec2; 2], content: impl FnOnce(bool) -> Graphic) -> Option<SvgEffects> {
 		let (effects, fill) = self.effects?;
 
 		// Each run's filter measures in its effect space, which a group's transform sets up unless the content is only moved since the effects were stamped
@@ -543,7 +506,7 @@ impl ItemCompositing<'_> {
 		let (leading_masks, trailing_masks) = if transformed { (0..0, effects.len()..effects.len()) } else { masks::native_masks(effects) };
 		let filtered = leading_masks.end..trailing_masks.start;
 
-		// The effects' drawn paints as markup in a run's effect space, where the paint bounds fit those without a placement and the content's placement places those following it.
+		// The effects' drawn paints as markup in a run's effect space, where the content's placement places those following it.
 		// The markup of SVG's own masks lies in the document, where the maps and images of its own effects reach it, unlike markup a filter embeds as an image.
 		let paint_params = render_params.for_pattern();
 		let live_params = RenderParams {
@@ -554,15 +517,13 @@ impl ItemCompositing<'_> {
 		let in_document = !render_params.inside_pattern && !render.drawing_deferred_markup;
 		let user_to_document = render.transform;
 		let paints_in = |render: &mut SvgRender, rows: &Range<usize>, space: DAffine2, user_to_space: DAffine2| -> Vec<String> {
-			let length_spans = spans_along_axes(space.matrix2);
 			let space_to_document = spans_along_axes((user_to_document * space).matrix2).max_element();
 			let mut paints = Vec::new();
 			for (index, operation) in (rows.clone()).zip(effects.operations_in(rows.clone())) {
 				let Some(paint) = svg_drawn_paint(&operation) else { continue };
-				let paint = match paint_bounds.and_then(|paint_bounds| fitted_paint(paint, operation.drawn_paint_bounds(paint_bounds, length_spans))) {
-					Some(fitted) => fitted,
-					None if operation.drawn_paint_follows_content() => masks::placed(paint, self.placement),
-					None => paint.clone(),
+				let paint = match operation.drawn_paint_follows_content() {
+					true => masks::placed(paint, self.placement),
+					false => paint.clone(),
 				};
 
 				// The maps of a live mask graphic's own effects cover past the view as far as its feather, the effects after a leading one, and the groups around the content read it
@@ -804,27 +765,6 @@ struct FoldedPaints {
 	fill: Option<Graphic>,
 	stroke: Option<Graphic>,
 	remaining_effects: Effects,
-}
-
-/// A masked radius blur's image `map` as the image continuing its edge pixels past the content's `bounds`, with the transform placing its pixels and the opacity fading it, if it can continue.
-/// A CPU image takes its own adjustments into its pixels (see [`raster_kernels::raster_effects::continued_map_raster`]), and a GPU image continues only as its plain pixels.
-fn continued_masked_radius_blur_map(map: &Graphic, bounds: [DVec2; 2]) -> Option<(Graphic, DAffine2, f32)> {
-	match map {
-		Graphic::RasterCPU(item) => {
-			let size = DVec2::new(item.element().width as f64, item.element().height as f64);
-			let pixels = continued_map_pixels(map, size, bounds)?;
-			let (raster, opacity) = raster_kernels::raster_effects::continued_map_raster(item)?;
-			Some((Graphic::RasterCPU(Box::new(Item::new_from_element(raster))), pixels, opacity))
-		}
-		Graphic::RasterGPU(item) => {
-			let size = DVec2::new(item.element().texture.width() as f64, item.element().texture.height() as f64);
-			let plain = item.attribute::<Effects>(ATTR_EFFECTS).is_none_or(Effects::change_nothing);
-			let opacity = (item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) * item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.)) as f32;
-			let pixels = plain.then(|| continued_map_pixels(map, size, bounds)).flatten()?;
-			Some((map.clone(), pixels, opacity))
-		}
-		_ => None,
-	}
 }
 
 /// How far `effects`, on content that `content_transform` places in the document, reach past it along the document's axes, counting those that `counts` accepts,
@@ -4887,9 +4827,8 @@ fn render_generator_item_svg(item: ItemRef<'_, Generator>, render: &mut SvgRende
 	let image_transform = transform * DAffine2::from_translation(area[0]) * DAffine2::from_scale(area[1] - area[0]);
 	let bounds = (image_transform * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box();
 
-	// The generator has no bounds, so paints without a placement of their own stay unfitted, as for a color or gradient
 	let deferred = start_deferred_markup(render, render_params, &compositing, || RenderBoundingBox::Rectangle(bounds), 0.);
-	let filters = compositing.svg_filters_within(render, render_params, bounds, None, |keeps| {
+	let filters = compositing.svg_filters_within(render, render_params, bounds, |keeps| {
 		let mut content = effects_content(item, generator, keeps);
 		content.set_attribute(ATTR_EFFECTS, compositing.effects.map(|(effects, _)| effects.clone()).unwrap_or_default());
 		Graphic::Generator(content)
@@ -5176,7 +5115,7 @@ fn render_color_item_svg(item: ItemRef<'_, Color>, render: &mut SvgRender, rende
 		let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 		let bounds = || RenderBoundingBox::Rectangle(extent);
 		let deferred = start_deferred_markup(render, render_params, &compositing, bounds, 0.);
-		let filters = compositing.svg_filters_within(render, render_params, extent, None, |keeps| Graphic::Color(effects_content(item, color, keeps)));
+		let filters = compositing.svg_filters_within(render, render_params, extent, |keeps| Graphic::Color(effects_content(item, color, keeps)));
 
 		// Without filters, as in an effect space that collapses, the color takes its opacity and blend mode as if its masks left it without edges
 		let filtered = filters.is_some();
@@ -5334,7 +5273,7 @@ fn endless_field_filters(
 
 	let filters = compositing
 		.with_remaining_effects(&remaining)
-		.svg_filters_within(render, render_params, area, None, |keeps| content(remaining.clone(), keeps, &adjustments))?;
+		.svg_filters_within(render, render_params, area, |keeps| content(remaining.clone(), keeps, &adjustments))?;
 	Some((filters, adjustments))
 }
 
@@ -5530,7 +5469,7 @@ fn render_gradient_item_svg_with_thumbnail_rect(item: ItemRef<'_, Gradient>, thu
 		let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 		let bounds = || RenderBoundingBox::Rectangle(extent);
 		let deferred = start_deferred_markup(render, render_params, &compositing, bounds, 0.);
-		let filters = compositing.svg_filters_within(render, render_params, extent, None, |keeps| Graphic::Gradient(effects_content(item, source_gradient.clone(), keeps)));
+		let filters = compositing.svg_filters_within(render, render_params, extent, |keeps| Graphic::Gradient(effects_content(item, source_gradient.clone(), keeps)));
 
 		// Without filters, as in an effect space that collapses, the gradient takes its opacity and blend mode as if its masks left it without edges
 		let filtered = filters.is_some();
@@ -5878,42 +5817,10 @@ fn draw_glyph_run_to_bezpaths(glyph_run: &parley::GlyphRun<'_, ()>, x_offset: f3
 }
 
 /// Lays out one text item and returns its local size and transform. The `BoundingBox` trait can't do
-/// this since a bare `String` carries no typography, so click-target and bounding-box computation share this. Falls back to an em
-/// square if the font isn't registered yet.
+/// this since a bare `String` carries no typography, so click-target and bounding-box computation share this.
 fn text_item_size_and_transform(item: ItemRef<'_, String>) -> Option<(DVec2, DAffine2)> {
-	let text = item.element()?;
-	let font: Resource = {
-		let f: Resource = item.attribute_cloned_or_default(ATTR_FONT);
-		if f.is_empty() { text_nodes::FALLBACK_FONT_RESOURCE.clone() } else { f }
-	};
-	let font_size: f64 = item.attribute_cloned_or(ATTR_FONT_SIZE, DEFAULT_FONT_SIZE);
-	let line_height: f64 = item.attribute_cloned_or(ATTR_LINE_HEIGHT, 1.2);
-	let letter_spacing: f64 = item.attribute_cloned_or(ATTR_LETTER_SPACING, 0.);
-	let max_width = item.attribute::<f64>(ATTR_MAX_WIDTH).copied().filter(|width| *width > 0.);
-	let max_height = item.attribute::<f64>(ATTR_MAX_HEIGHT).copied().filter(|height| *height > 0.);
-	let align: text_nodes::TextAlign = item.attribute_cloned_or_default(ATTR_TEXT_ALIGN);
-	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-
-	let typesetting = text_nodes::TypesettingConfig {
-		font_size,
-		line_height_ratio: line_height,
-		letter_spacing,
-		letter_tilt: 0.,
-		max_width,
-		max_height,
-		align,
-	};
-
-	let (width, height) = text_nodes::TextContext::with_thread_local(|ctx| {
-		ctx.layout_text(text, &font, typesetting).map(|layout| {
-			let w = max_width.unwrap_or_else(|| layout.width() as f64);
-			let h = max_height.unwrap_or_else(|| layout.height() as f64);
-			(w, h)
-		})
-	})
-	.unwrap_or((font_size, font_size));
-
-	Some((DVec2::new(width, height), transform))
+	let size = text_nodes::text_item_size(item.element()?, |key| item.attribute_any(key));
+	Some((size, item.attribute_cloned_or_default(ATTR_TRANSFORM)))
 }
 
 /// Union bounding box of a styled `List<String>`, laid out per item. The `BoundingBox` trait returns `None` for `List<String>`
@@ -8333,23 +8240,21 @@ mod tests {
 		let mut circle = Vector::item_from_bezpath(&kurbo::Circle::new((5., 5.), 4.).to_path(0.1));
 		circle.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
 		let gradient = Graphic::from(Gradient::from(vec![Color::BLACK, Color::WHITE]));
+		let image = Graphic::from(Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))));
 
-		// A vector or gradient is embedded as markup, its luminance taken over black like the GPU's codes, with no map
-		for radius_mask in [Graphic::Vector(Box::new(circle.clone())), gradient] {
+		// A vector, gradient, or image is embedded as markup, its luminance taken over black like the GPU's codes, with no map
+		for radius_mask in [Graphic::Vector(Box::new(circle.clone())), gradient, image] {
 			let (defs, maps) = render(radius_mask);
 			assert_eq!(maps, 0, "{defs}");
 			assert!(defs.contains(r#"<feImage href="data:image/svg+xml"#) && defs.contains(r#"type="luminanceToAlpha""#), "{defs}");
 			assert!(!defs.contains("<!--effect-map-"), "{defs}");
 		}
 
-		// An image without its own placement, which continues past the content, and a graphic with effects SVG takes through maps of their own both take the GPU's map
-		let unplaced_image = Graphic::from(Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))));
+		// A graphic with effects that SVG takes through maps of their own takes the GPU's map
 		let shadowed = Graphic::Vector(Box::new(circle.with_attribute(ATTR_EFFECTS, Effects::from_operations([drop_shadow(180., 3., 0.)]))));
-		for radius_mask in [unplaced_image, shadowed] {
-			let (defs, maps) = render(radius_mask);
-			assert_eq!(maps, 1, "{defs}");
-			assert!(defs.contains("<!--effect-map-") && !defs.contains("luminanceToAlpha"), "{defs}");
-		}
+		let (defs, maps) = render(shadowed);
+		assert_eq!(maps, 1, "{defs}");
+		assert!(defs.contains("<!--effect-map-") && !defs.contains("luminanceToAlpha"), "{defs}");
 	}
 
 	#[test]

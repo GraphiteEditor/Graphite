@@ -119,6 +119,40 @@ impl Default for TypesettingConfig {
 	}
 }
 
+/// The size of a text item's laid-out box in its own space, set by its typography attributes, which `attribute` reads wherever they live.
+/// Falls back to an em square while its font isn't registered yet.
+pub fn text_item_size<'a>(text: &str, attribute: impl Fn(&str) -> Option<&'a dyn std::any::Any>) -> DVec2 {
+	let number = |key: &str| attribute(key).and_then(|value| value.downcast_ref::<f64>()).copied();
+
+	let font = attribute(core_types::ATTR_FONT)
+		.and_then(|value| value.downcast_ref::<graphene_resource::Resource>())
+		.filter(|font| !font.is_empty())
+		.cloned()
+		.unwrap_or_else(|| FALLBACK_FONT_RESOURCE.clone());
+	let font_size = number(core_types::ATTR_FONT_SIZE).unwrap_or(core_types::consts::DEFAULT_FONT_SIZE);
+	let max_width = number(core_types::ATTR_MAX_WIDTH).filter(|width| *width > 0.);
+	let max_height = number(core_types::ATTR_MAX_HEIGHT).filter(|height| *height > 0.);
+
+	let typesetting = TypesettingConfig {
+		font_size,
+		line_height_ratio: number(core_types::ATTR_LINE_HEIGHT).unwrap_or(1.2),
+		letter_spacing: number(core_types::ATTR_LETTER_SPACING).unwrap_or(0.),
+		letter_tilt: 0.,
+		max_width,
+		max_height,
+		align: attribute(core_types::ATTR_TEXT_ALIGN).and_then(|value| value.downcast_ref::<TextAlign>()).copied().unwrap_or_default(),
+	};
+
+	TextContext::with_thread_local(|context| {
+		context.layout_text(text, &font, typesetting).map(|layout| {
+			let width = max_width.unwrap_or_else(|| layout.width() as f64);
+			let height = max_height.unwrap_or_else(|| layout.height() as f64);
+			DVec2::new(width, height)
+		})
+	})
+	.unwrap_or(DVec2::splat(font_size))
+}
+
 /// Converts escape sequence representations (`\n`, `\r`, `\t`, `\0`, `\\`) into their corresponding control characters.
 /// Unrecognized escape sequences (e.g. `\x`) are preserved as-is.
 fn unescape_string(input: String) -> String {

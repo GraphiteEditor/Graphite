@@ -20,8 +20,8 @@ pub use adjustment::Adjustment;
 pub use appearance::{Appearance, Cover, CoverPlacement, Coverage, FillAndStroke, stamp_coverage};
 pub use artboard::Artboard;
 pub use effects::{
-	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowSource, GlowTechnique, MinimumMaximumMode, continued_map_pixels, fitted_paint, linked_to_content,
-	paint_with_envelope_effects, stamp_effect, stamped_transform,
+	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowSource, GlowTechnique, MinimumMaximumMode, linked_to_content, paint_with_envelope_effects,
+	stamp_effect, stamped_transform,
 };
 pub use filters::NoiseDistribution;
 pub use generator::Generator;

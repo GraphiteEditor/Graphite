@@ -414,36 +414,11 @@ fn render_square_over_backdrop_in(
 	let square = Rect::new(min, min, max, max);
 
 	// The effects' drawn paints, drawn as the renderer does for content placed in the scene's space
-	let paints: Vec<(graphic_types::Graphic, Option<(DAffine2, f32)>)> = (effects.iter())
-		.filter_map(|operation| {
-			let paint = operation.drawn_paint()?;
-			let bounds = [glam::DVec2::splat(min), glam::DVec2::splat(max)];
-			let continued = match paint {
-				graphic_types::Graphic::RasterCPU(map) if matches!(operation, graphic_types::EffectOperation::Blur { .. }) => {
-					let size = glam::DVec2::new(map.element().width as f64, map.element().height as f64);
-					graphic_types::continued_map_pixels(paint, size, bounds).zip(raster_kernels::raster_effects::continued_map_raster(map))
-				}
-				_ => None,
-			};
-			Some(match continued {
-				Some((map_pixels, (raster, opacity))) => (graphic_types::Graphic::from(raster), Some((map_pixels, opacity))),
-				None => (
-					graphic_types::fitted_paint(paint, operation.drawn_paint_bounds(bounds, glam::DVec2::ONE)).unwrap_or_else(|| paint.clone()),
-					None,
-				),
-			})
-		})
-		.collect();
-	let mut draw_paint = |index: usize, scene: &mut VelloSceneBuilder| match paints.get(index) {
-		Some((graphic_types::Graphic::RasterCPU(map), Some((map_pixels, opacity)))) => {
-			let image = rendering::vello_scene_builder::SceneImage::Raster {
-				raster: map.element().clone(),
-				adjustments: Vec::new(),
-			};
-			scene.draw_image_continued(image, Affine::new(map_pixels.to_cols_array()), peniko::Extend::Pad, *opacity)
+	let paints: Vec<graphic_types::Graphic> = effects.iter().filter_map(|operation| operation.drawn_paint().cloned()).collect();
+	let mut draw_paint = |index: usize, scene: &mut VelloSceneBuilder| {
+		if let Some(paint) = paints.get(index) {
+			paint.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default().for_pattern());
 		}
-		Some((paint, _)) => paint.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default().for_pattern()),
-		None => {}
 	};
 
 	let effects = graphic_types::Effects::from_operations(effects);
@@ -699,15 +674,18 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	}
 	assert_eq!(pixel(&pixels, size, 55, 55), white, "the content within the outline");
 
-	// A gradient without its own placement runs across the content and the outline's reach outside it, from 20 to 90
-	let unplaced = EffectOperation::Outline {
-		paint: Gradient::new(stops).into(),
+	// A gradient placed from 20 to 90 runs across the content and the outline's reach outside it
+	let across_outline = DAffine2::from_translation(glam::DVec2::splat(20.)) * DAffine2::from_scale(glam::DVec2::splat(70.));
+	let placed = EffectOperation::Outline {
+		paint: core_types::list::Item::new_from_element(Gradient::new(stops))
+			.with_attribute(core_types::ATTR_TRANSFORM, across_outline)
+			.into(),
 		blend_mode: BlendMode::Normal,
 		weight: 10.,
 		align: StrokeAlign::Outside,
 		contour_gradient: false,
 	};
-	let Some(pixels) = render_square(unplaced) else { return };
+	let Some(pixels) = render_square(placed) else { return };
 	assert!(at_start(pixel(&pixels, size, 21, 55)), "the start at the outline's left edge: {:?}", pixel(&pixels, size, 21, 55));
 	assert!(at_end(pixel(&pixels, size, 88, 55)), "the end at its right edge: {:?}", pixel(&pixels, size, 88, 55));
 
@@ -1098,7 +1076,7 @@ fn stylize_filters_show_the_silhouette_and_move_its_coverage() {
 }
 
 #[test]
-fn paint_overlays_stretch_unplaced_paints_across_the_content() {
+fn paint_overlays_draw_paints_by_their_own_placement() {
 	use core_types::Color as GraphicColor;
 	use core_types::blending::BlendMode;
 	use core_types::list::Item;
@@ -1114,23 +1092,26 @@ fn paint_overlays_stretch_unplaced_paints_across_the_content() {
 	};
 	let reddish = |[red, green, blue, alpha]: [u8; 4]| red > 200 && green < 64 && blue < 64 && alpha == 255;
 	let bluish = |[red, green, blue, alpha]: [u8; 4]| blue > 200 && red < 64 && green < 64 && alpha == 255;
+	let across_square = DAffine2::from_translation(glam::DVec2::splat(30.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
 
-	// A gradient from red to blue runs from the square's left edge to its right edge
+	// A gradient from red to blue placed across the square runs from its left edge to its right edge
 	let stops = [(0., GraphicColor::RED), (1., GraphicColor::BLUE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
-	let Some(pixels) = render_square_with_effects(vec![overlay(Graphic::from(Gradient::new(stops)))], 1., 30., 80., size) else {
+	let gradient = Item::new_from_element(Gradient::new(stops)).with_attribute(core_types::ATTR_TRANSFORM, across_square);
+	let Some(pixels) = render_square_with_effects(vec![overlay(Graphic::from(gradient))], 1., 30., 80., size) else {
 		return;
 	};
 	assert!(reddish(pixel(&pixels, size, 31, 55)), "the start at the left edge: {:?}", pixel(&pixels, size, 31, 55));
 	assert!(bluish(pixel(&pixels, size, 78, 55)), "the end at the right edge: {:?}", pixel(&pixels, size, 78, 55));
 	assert_eq!(pixel(&pixels, size, 25, 55)[3], 0, "nothing outside the content");
 
-	// An image of a red pixel beside a blue one covers the square, each pixel half of it
+	// An image of a red pixel beside a blue one placed across the square covers it, each pixel half of it
 	let image = Image {
 		width: 2,
 		height: 1,
 		data: vec![GraphicColor::RED, GraphicColor::BLUE],
 	};
-	let Some(pixels) = render_square_with_effects(vec![overlay(Graphic::from(Item::new_from_element(Raster::new_cpu(image))))], 1., 30., 80., size) else {
+	let image = Item::new_from_element(Raster::new_cpu(image)).with_attribute(core_types::ATTR_TRANSFORM, across_square);
+	let Some(pixels) = render_square_with_effects(vec![overlay(Graphic::from(image))], 1., 30., 80., size) else {
 		return;
 	};
 	assert!(reddish(pixel(&pixels, size, 35, 40)), "the left half: {:?}", pixel(&pixels, size, 35, 40));
@@ -1148,10 +1129,11 @@ fn masks_show_the_content_where_their_graphic_is_light_or_opaque() {
 	let size = UVec2::new(128, 128);
 	let white = [255, 255, 255, 255];
 
-	// An image with a pixel for each of the square's columns and no placement, so its left half covers the square's left half without interpolation
+	// An image placed across the square with a pixel for each of its columns, so its left half covers the square's left half without interpolation
+	let across_square = DAffine2::from_translation(DVec2::splat(30.)) * DAffine2::from_scale(DVec2::splat(50.));
 	let halves = |left: GraphicColor, right: GraphicColor| {
 		let data = (0..50).map(|column| if column < 25 { left } else { right }).collect();
-		Graphic::from(Item::new_from_element(Raster::new_cpu(Image { width: 50, height: 1, data })))
+		Graphic::from(Item::new_from_element(Raster::new_cpu(Image { width: 50, height: 1, data })).with_attribute(core_types::ATTR_TRANSFORM, across_square))
 	};
 	let mask = |mask, mode, density, feather, invert| EffectOperation::Mask { mask, mode, density, feather, invert };
 	let render = |effects| render_square_with_effects(effects, 1., 30., 80., size);
@@ -1400,7 +1382,7 @@ fn feathers_fade_the_content_to_nothing_at_its_edges() {
 }
 
 #[test]
-fn masked_radius_blur_image_maps_continue_past_the_content_with_their_own_adjustments_and_opacity_on_the_cpu_and_gpu() {
+fn masked_radius_blur_image_maps_blur_by_their_own_adjustments_and_opacity_on_the_cpu_and_gpu() {
 	use core_types::Color as GraphicColor;
 	use core_types::list::Item;
 	use glam::DVec2;
@@ -1408,13 +1390,14 @@ fn masked_radius_blur_image_maps_continue_past_the_content_with_their_own_adjust
 	use graphic_types::{Adjustment, Effect, EffectOperation, Graphic, stamp_effect};
 	use rendering::{Render, RenderParams};
 
-	// Unplaced image maps stretched across the content and continuing past it: plain white, black inverted to white, and white at half opacity
-	let image = |color| Item::new_from_element(Raster::new_cpu(Image::new(4, 4, color)));
+	// Image maps placed in the content's own space over it grown by 30 on each side: plain white, black inverted to white, and white at half opacity
+	let past_content = DAffine2::from_translation(DVec2::splat(-0.6)) * DAffine2::from_scale(DVec2::splat(2.2));
+	let image = |color| Item::new_from_element(Raster::new_cpu(Image::new(4, 4, color))).with_attribute(core_types::ATTR_TRANSFORM, past_content);
 	let mut inverted = image(GraphicColor::BLACK);
 	stamp_effect(&mut inverted, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 	let faded = image(GraphicColor::WHITE).with_attribute(core_types::ATTR_OPACITY, 0.5_f64);
 
-	// Each blurs a shadow cast 20 right of the content, so its far edge 20 past the content is soft where the map continues
+	// Each blurs a shadow cast 20 right of the content, so its far edge 20 past the content is soft where the map reaches it
 	let shadow = drop_shadow(GraphicColor::from_rgbaf32_unchecked(0.1, 0.2, 0.8, 1.), DVec2::new(20., 0.), 0., 0.);
 	let size = UVec2::new(160, 160);
 	for (name, map) in [("plain", image(GraphicColor::WHITE)), ("inverted", inverted), ("faded", faded)] {
@@ -1471,10 +1454,9 @@ fn masked_radius_blurs_blur_as_much_as_their_map_is_bright() {
 		);
 	}
 
-	// A white image without a placement stretches across the content and continues past it, so it too blurs like a blur of the radius
-	let white_image = Graphic::from(core_types::list::Item::new_from_element(graphic_types::raster_types::Raster::new_cpu(
-		graphic_types::raster_types::Image::new(1, 1, GraphicColor::WHITE),
-	)));
+	// A white image placed over the whole render blurs like a blur of the radius too
+	let white_image = core_types::list::Item::new_from_element(graphic_types::raster_types::Raster::new_cpu(graphic_types::raster_types::Image::new(1, 1, GraphicColor::WHITE)));
+	let white_image = Graphic::from(white_image.with_attribute(core_types::ATTR_TRANSFORM, DAffine2::from_scale(size.as_dvec2())));
 	let Some(pixels) = render(masked_by(white_image, false)) else { return };
 	for x in 30..70 {
 		let expected = normal_cdf((x as f64 + 0.5 - 50.) / radius);
@@ -1907,8 +1889,9 @@ fn a_trailing_mask_fades_a_glow_that_still_screens_what_lies_beneath() {
 	// At 60% density, a mask that's black over the square's left half and absent past the square shows 40% there, and all of the right half
 	let halves = (0..50).map(|column| if column < 25 { GraphicColor::BLACK } else { GraphicColor::WHITE }).collect();
 	let halves = Image { width: 50, height: 1, data: halves };
+	let across_square = DAffine2::from_translation(glam::DVec2::splat(30.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
 	let mask = EffectOperation::Mask {
-		mask: Graphic::from(Item::new_from_element(Raster::new_cpu(halves))),
+		mask: Graphic::from(Item::new_from_element(Raster::new_cpu(halves)).with_attribute(core_types::ATTR_TRANSFORM, across_square)),
 		mode: MaskMode::Luminance,
 		density: 60.,
 		feather: 0.,
@@ -2450,7 +2433,7 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		})))],
 	];
 
-	// Paint overlays over a colored backdrop, their paints placed on their own since the raster and the square fit unplaced paints to different bounds
+	// Paint overlays over a colored backdrop
 	let backdrop = EffectOperation::Adjustment(Adjustment::ColorOverlay {
 		color: GraphicColor::from_rgbaf32_unchecked(0.3, 0.6, 0.2, 1.),
 		blend_mode: BlendMode::Normal,
@@ -2824,26 +2807,29 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 					image.data[(y * size.x + x) as usize] = cpu_content;
 				}
 			}
-			// The masks follow the raster's placement, as the Mask node links them to it
+			// Graphics following the content lie in the raster's own space, so they're linked to its placement to match the square drawn without one
 			let placement = DAffine2::from_scale(size.as_dvec2());
+			// A gradient paint keeps its kind, which an outline's drawing depends on, by taking the raster's space into its own transform
+			let paint_in_raster_space = |paint: Graphic| match paint {
+				Graphic::Gradient(mut item) => {
+					let transform = placement.inverse() * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+					item.set_attribute(ATTR_TRANSFORM, transform);
+					Graphic::Gradient(item)
+				}
+				paint => graphic_types::linked_to_content(paint, placement),
+			};
 			let linked: Vec<EffectOperation> = effects
 				.iter()
 				.cloned()
-				.map(|operation| match operation {
-					EffectOperation::Mask { mask, mode, density, feather, invert } => EffectOperation::Mask {
-						mask: graphic_types::linked_to_content(mask, placement),
-						mode,
-						density,
-						feather,
-						invert,
-					},
-					EffectOperation::Blur { radius_mask, radius, box_blur, gamma } => EffectOperation::Blur {
-						radius_mask: graphic_types::linked_to_content(radius_mask, placement),
-						radius,
-						box_blur,
-						gamma,
-					},
-					operation => operation,
+				.map(|mut operation| {
+					match &mut operation {
+						EffectOperation::Mask { mask, .. } => *mask = graphic_types::linked_to_content(std::mem::take(mask), placement),
+						EffectOperation::Blur { radius_mask, .. } => *radius_mask = graphic_types::linked_to_content(std::mem::take(radius_mask), placement),
+						EffectOperation::PaintOverlay { paint, .. } | EffectOperation::Outline { paint, .. } => *paint = paint_in_raster_space(std::mem::take(paint)),
+						EffectOperation::BevelAndEmboss { texture, .. } => *texture = paint_in_raster_space(std::mem::take(texture)),
+						_ => {}
+					}
+					operation
 				})
 				.collect();
 			let mut item = Item::new_from_element(Raster::new_cpu(image))
@@ -4521,6 +4507,66 @@ fn textures_of_dropped_rasters_are_freed() {
 		executor.render_vello_scene_on_canvas(&mut canvas, scene).unwrap();
 	}
 	assert_eq!(canvas.images.textures.len(), 1, "only the texture of pixels that still exist stays");
+}
+
+#[test]
+fn svgs_take_gpu_image_radius_masks_through_the_gpus_maps() {
+	use core_types::list::{Item, List};
+	use core_types::{ATTR_TRANSFORM, Color};
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::{Effect, EffectOperation, Graphic, stamp_effect};
+	use rendering::{Render, RenderParams, SvgRender};
+	use wgpu::util::DeviceExt;
+
+	let Some(executor) = executor() else { return };
+	let _turn = take_turn();
+
+	// A white GPU image, which SVG markup can't draw, bare and in a group
+	let descriptor = wgpu::TextureDescriptor {
+		label: Some("radius_mask_test_image"),
+		size: wgpu::Extent3d {
+			width: 2,
+			height: 2,
+			depth_or_array_layers: 1,
+		},
+		mip_level_count: 1,
+		sample_count: 1,
+		dimension: wgpu::TextureDimension::D2,
+		format: wgpu::TextureFormat::Rgba8Unorm,
+		usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+		view_formats: &[],
+	};
+	let texture = {
+		let queue = executor.context().queue.lock();
+		executor
+			.context()
+			.device
+			.create_texture_with_data(&queue, &descriptor, wgpu::util::TextureDataOrder::LayerMajor, &[255; 16])
+	};
+	let image = Graphic::from(Item::new_from_element(Raster::new_gpu(texture)));
+	let grouped = Graphic::Graphic(Box::new(Item::new_from_element(image.clone())));
+
+	for radius_mask in [image, grouped] {
+		let blur = EffectOperation::Blur {
+			radius_mask,
+			radius: 4.,
+			box_blur: false,
+			gamma: false,
+		};
+		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(glam::DVec2::splat(10.)));
+		stamp_effect(&mut item, Effect::new(&blur));
+
+		let mut render = SvgRender::new();
+		List::new_from_item(item).render_svg(
+			&mut render,
+			&RenderParams {
+				for_export: true,
+				..Default::default()
+			},
+		);
+		assert_eq!(render.effect_maps.len(), 1, "{}", render.svg_defs);
+		assert!(!render.svg_defs.contains("luminanceToAlpha"), "{}", render.svg_defs);
+	}
 }
 
 #[test]
