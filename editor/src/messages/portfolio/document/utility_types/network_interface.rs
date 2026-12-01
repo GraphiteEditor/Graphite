@@ -22,6 +22,7 @@ mod layout;
 mod layout_pass;
 mod memo_network;
 mod mutations;
+mod node_parts;
 mod queries;
 mod reconcile;
 mod resolved_types;
@@ -36,6 +37,7 @@ mod view;
 
 pub use editor_delta::{EditorDelta, NetworkMetadataChange, NodeMetadataChange};
 pub use layout_pass::NetworkLayout;
+pub use node_parts::{Part, PartTarget};
 pub use reconcile::{ReconcileError, Reconciled};
 use store::Guarded;
 pub use store::NodeLocator;
