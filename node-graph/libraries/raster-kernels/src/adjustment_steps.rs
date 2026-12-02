@@ -221,7 +221,7 @@ mod tests {
 		let run = [
 			Adjustment::Desaturate { method: Default::default() },
 			Adjustment::GammaCorrection { gamma: 2.2, inverse: false },
-			Adjustment::MakeOpaque,
+			Adjustment::MakeOpaque { strength: 100. },
 			Adjustment::BrightnessContrast {
 				brightness: 10.,
 				contrast: 10.,

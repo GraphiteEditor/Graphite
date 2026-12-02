@@ -6839,9 +6839,14 @@ mod tests {
 		assert!(invert.contains(r#"<feComponentTransfer in="SourceGraphic" color-interpolation-filters="sRGB""#), "{invert}");
 		assert!(invert.contains(r#"<feFuncR type="table" tableValues="1.0000 0.9961"#), "{invert}");
 
-		// Making the content opaque leaves the empty space around it empty
-		let make_opaque = filter(Adjustment::MakeOpaque);
-		assert!(make_opaque.contains(r#"<feFuncA type="table" tableValues="0.0000 1.0000"#), "{make_opaque}");
+		// Making the content opaque leaves the empty space around it empty, a partial strength lifts alpha partway, and none is left out for changing nothing
+		let make_opaque = |strength| filter(Adjustment::MakeOpaque { strength });
+		let full = make_opaque(100.);
+		assert!(full.contains(r#"<feFuncA type="table" tableValues="0.0000 1.0000"#), "{full}");
+		let half = make_opaque(50.);
+		assert!(half.contains(r#"<feFuncA type="table" tableValues="0.0000 0.5020 0.5039"#), "{half}");
+		let none = make_opaque(0.);
+		assert!(!none.contains("feComponentTransfer"), "{none}");
 
 		// A luma in linear light is a matrix there
 		let desaturate = filter(Adjustment::Desaturate {
@@ -6866,7 +6871,7 @@ mod tests {
 		// A hidden color under full transparency, which only the CPU's straight colors keep for Make Opaque to reveal
 		let hidden = Color::from_rgbaf32_unchecked(0.8, 0.4, 0.2, 0.);
 		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, hidden)));
-		stamp_effect(&mut item, Effect::new(&EffectOperation::Adjustment(Adjustment::MakeOpaque)));
+		stamp_effect(&mut item, Effect::new(&EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. })));
 		stamp_effect(&mut item, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 
 		let mut scene = VelloSceneBuilder::new(16, 16, kurbo::Affine::IDENTITY, 4096);
