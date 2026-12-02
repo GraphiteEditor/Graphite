@@ -9,7 +9,7 @@ use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::effect_layers::{EffectLayers, EffectPiece, LayerPart, PiecePlace, is_pixel_filter};
 use graphic_types::effects::{EffectCapture, GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill, OutlineFill, bevel_light, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset};
 use graphic_types::masks::{mask_feather_sigma, masked_radius_blur_levels};
-use graphic_types::resampling::{EffectFrame, RadialBlur};
+use graphic_types::resampling::{EffectFrame, FrameWarp, RadialBlur, warp_frame};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowSource, GlowTechnique};
 use raster_kernels::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH, chamfer_passes};
 use raster_kernels::resample_kernels::MotionBlurShear;
@@ -143,6 +143,7 @@ impl EffectPasses {
 			source: wgpu::ShaderSource::Wgsl(
 				concat!(
 					include_str!("vello_effects.wgsl"),
+					include_str!("vello_hash.wgsl"),
 					include_str!("vello_effects/filters.wgsl"),
 					include_str!("vello_resample.wgsl"),
 					include_str!("vello_styles.wgsl"),
@@ -729,13 +730,37 @@ impl EffectPasses {
 					full = Some(recorder.motion_blur(unblurred, &shear, !gamma));
 					filled = filled.map(|filled| recorder.motion_blur(filled, &shear, !gamma));
 				}
-				EffectOperation::RadialBlur { method, amount, center, gamma } => {
-					let blur = RadialBlur::new(method, amount, center);
+				EffectOperation::RadialBlur { method, amount, transform, gamma } => {
+					let blur = RadialBlur::new(method, amount, transform);
 
 					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
 					let unblurred = full.take().unwrap_or_else(|| recorder.scale(content, 1.));
 					full = Some(recorder.radial_blur(unblurred, &blur, effect_to_pixels, !gamma));
 					filled = filled.map(|filled| recorder.radial_blur(filled, &blur, effect_to_pixels, !gamma));
+				}
+				EffectOperation::Twirl { .. } | EffectOperation::Pinch { .. } | EffectOperation::Spherize { .. } | EffectOperation::PolarCoordinates { .. } => {
+					// The frame the warp's transform places in the effect space, measured from its origin (the content's)
+					let Some((warp, transform)) = FrameWarp::of(operation) else { continue };
+					let square = warp_frame(transform, effect_to_pixels);
+					let clears = matches!(warp, FrameWarp::Polar { .. });
+					if square.is_none() && !clears {
+						continue;
+					}
+
+					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
+					let unwarped = full.take().unwrap_or_else(|| recorder.scale(content, 1.));
+
+					// Where its square collapses, Polar Coordinates clears everything
+					let warped = |recorder: &mut PassRecorder, texture: wgpu::Texture| match &square {
+						Some(square) => recorder.frame_warp(texture, &warp, square),
+						None => {
+							let cleared = recorder.scale(&texture, 0.);
+							recorder.textures.release(texture);
+							cleared
+						}
+					};
+					full = Some(warped(&mut recorder, unwarped));
+					filled = filled.map(|filled| warped(&mut recorder, filled));
 				}
 				EffectOperation::Adjustment(_) => {
 					// A run of adjustments is carried out from its first row, in a pass for each standalone step and one for the steps between them

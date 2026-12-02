@@ -1,6 +1,6 @@
 use core_types::list::Item;
 use core_types::{Color, Ctx};
-use glam::DVec2;
+use glam::DAffine2;
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, RadialBlurMethod, Vector, stamp_effect};
 use vector_types::Gradient;
@@ -17,11 +17,10 @@ fn motion_blur<T>(
 	#[range]
 	#[soft(-90..90)]
 	angle: Item<f64>,
-	/// How long the line each point is smeared along is.
+	/// How long the line each point is smeared along is. Negative distances smear like positive ones.
 	#[unit(" px")]
 	#[range]
-	#[hard(0..)]
-	#[soft(..250)]
+	#[soft(0..250)]
 	#[default(10.)]
 	distance: Item<f64>,
 	/// Opt to incorrectly blend the colors in gamma space for compatibility with the results from other software.
@@ -40,7 +39,7 @@ fn motion_blur<T>(
 }
 
 /// Smears the input graphics along circles around a center, or along lines through it.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), version(2))]
 fn radial_blur<T>(
 	_: impl Ctx,
 	/// The content to smear.
@@ -54,9 +53,12 @@ fn radial_blur<T>(
 	#[soft(..100)]
 	#[default(10.)]
 	amount: Item<f64>,
-	/// The point the content spins around or zooms toward, as an offset from the origin of the content's local coordinate space.
+	/// Places the circle the content spins along, with the center it spins around or zooms toward, measured from the origin of the content's local coordinate space. By default, it's a circle 500 px across centered at (250, 250).
+	///
+	/// Stretching, turning, or slanting the circle makes a spin follow ellipses rather than circles. Its size changes nothing, and a zoom only uses its center.
 	#[unit(" px")]
-	center: Item<DVec2>,
+	#[default(250., 250., 500., 500.)]
+	transform: Item<DAffine2>,
 	/// Opt to incorrectly blend the colors in gamma space for compatibility with the results from other software.
 	gamma: Item<bool>,
 ) -> Item<T> {
@@ -66,8 +68,125 @@ fn radial_blur<T>(
 		Effect::new(&EffectOperation::RadialBlur {
 			method: *method.element(),
 			amount: *amount.element(),
-			center: *center.element(),
+			transform: *transform.element(),
 			gamma: *gamma.element(),
+		}),
+	);
+	content
+}
+
+/// Turns the input graphics around the center of a circle, the most at the center and none at its edge.
+#[node_macro::node(category("Raster: Filter"))]
+fn twirl<T>(
+	_: impl Ctx,
+	/// The content to turn.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// How far the center turns, clockwise for a positive angle.
+	#[unit("°")]
+	#[range]
+	#[soft(-999..999)]
+	#[default(50.)]
+	angle: Item<f64>,
+	/// Places the circle the content turns within, measured from the origin of the content's local coordinate space, which stretching, turning, or slanting makes an ellipse. By default, it's a circle 500 px across centered at (250, 250).
+	#[unit(" px")]
+	#[default(250., 250., 500., 500.)]
+	transform: Item<DAffine2>,
+) -> Item<T> {
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::Twirl {
+			angle: *angle.element(),
+			transform: *transform.element(),
+		}),
+	);
+	content
+}
+
+/// Squeezes the input graphics toward the center of a circle, or pushes them out from it.
+#[node_macro::node(category("Raster: Filter"))]
+fn pinch<T>(
+	_: impl Ctx,
+	/// The content to squeeze.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// How strongly the content squeezes toward the center, or pushes out from it when negative. Past 100% either way, it grows stronger until the content folds over.
+	#[unit("%")]
+	#[range]
+	#[soft(-100..100)]
+	#[default(50.)]
+	amount: Item<f64>,
+	/// Places the circle the content squeezes within, measured from the origin of the content's local coordinate space, which stretching, turning, or slanting makes an ellipse. By default, it's a circle 500 px across centered at (250, 250).
+	#[unit(" px")]
+	#[default(250., 250., 500., 500.)]
+	transform: Item<DAffine2>,
+) -> Item<T> {
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::Pinch {
+			amount: *amount.element(),
+			transform: *transform.element(),
+		}),
+	);
+	content
+}
+
+/// Bulges the input graphics out from the center of a circle, as if wrapped around a ball or an upright cylinder, or sinks them.
+#[node_macro::node(category("Raster: Filter"))]
+fn spherize<T>(
+	_: impl Ctx,
+	/// The content to bulge.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// How strongly the content bulges out, or sinks in when negative. Past 100% either way, it grows stronger until the content folds over.
+	#[unit("%")]
+	#[range]
+	#[soft(-100..100)]
+	#[default(100.)]
+	amount: Item<f64>,
+	/// Bulges the content only across, as if wrapped around an upright cylinder, rather than both ways around a ball.
+	cylindrical: Item<bool>,
+	/// Places the circle the content bulges within, measured from the origin of the content's local coordinate space, which stretching, turning, or slanting makes an ellipse. By default, it's a circle 500 px across centered at (250, 250).
+	///
+	/// When cylindrical, the content bends as if wrapped around a cylinder as wide as the circle, within a band that runs on endlessly along it. Turning the transform turns the cylinder.
+	#[unit(" px")]
+	#[default(250., 250., 500., 500.)]
+	transform: Item<DAffine2>,
+) -> Item<T> {
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::Spherize {
+			amount: *amount.element(),
+			cylindrical: *cylindrical.element(),
+			transform: *transform.element(),
+		}),
+	);
+	content
+}
+
+/// Wraps the input graphics within a square around its center, or unwraps them, clearing everything outside the square.
+#[node_macro::node(category("Raster: Filter"))]
+fn polar_coordinates<T>(
+	_: impl Ctx,
+	/// The content to wrap.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// Unwraps the content from around the square's center. Unchecked, the content wraps around the center, the square's top edge gathering there and its bottom edge running around the circle within it.
+	inverse: Item<bool>,
+	/// Places the square the content wraps within, measured from the origin of the content's local coordinate space. The seam where its left and right edges meet runs straight up from its center. By default, it's a square 500 px across centered at (250, 250).
+	#[unit(" px")]
+	#[default(250., 250., 500., 500.)]
+	transform: Item<DAffine2>,
+) -> Item<T> {
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::PolarCoordinates {
+			inverse: *inverse.element(),
+			transform: *transform.element(),
 		}),
 	);
 	content
