@@ -8,7 +8,7 @@ use core_types::list::{ATTR_APPEARANCE, ATTR_EFFECTS, Item, List};
 use core_types::uuid::generate_uuid;
 use glam::{DAffine2, DVec2};
 use graphic_types::effects::{EffectOperation, Effects, spans_along_axes};
-use graphic_types::masks::{MaskMode, mask_density_line, mask_feather_sigma, masked_radius_blur_weight};
+use graphic_types::masks::{MASK_LUMINANCE_WEIGHTS, MaskMode, mask_density_line, mask_feather_sigma, masked_radius_blur_weight};
 use graphic_types::{Appearance, Graphic};
 use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
 use std::fmt::Write;
@@ -308,15 +308,19 @@ impl SvgFilterPrimitives {
 
 	/// The `mode`'s coverage of a mask graphic's `image`, in the alpha of the result, matching the GPU's `mask_coverage`.
 	pub(super) fn mask_coverage(&mut self, image: &str, mode: MaskMode) -> String {
-		match mode {
-			// Over black, the luminance of the opaque result is that of the premultiplied channels
+		let luminance = match mode {
 			MaskMode::Luminance => {
-				let black = self.push("feFlood", r#"flood-color="black""#, "");
-				let opaque = self.push("feComposite", &format!(r#"in="{image}" in2="{black}" operator="over""#), "");
-				self.push("feColorMatrix", &format!(r#"in="{opaque}" type="luminanceToAlpha""#), "")
+				let [red, green, blue] = MASK_LUMINANCE_WEIGHTS;
+				format!(r#"type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {red} {green} {blue} 0 0""#)
 			}
-			MaskMode::Alpha => image.to_string(),
-		}
+			MaskMode::LuminanceSvg => r#"type="luminanceToAlpha""#.to_string(),
+			MaskMode::Alpha => return image.to_string(),
+		};
+
+		// Over black, the luminance of the opaque result is that of the premultiplied channels
+		let black = self.push("feFlood", r#"flood-color="black""#, "");
+		let opaque = self.push("feComposite", &format!(r#"in="{image}" in2="{black}" operator="over""#), "");
+		self.push("feColorMatrix", &format!(r#"in="{opaque}" {luminance}"#), "")
 	}
 
 	/// How much the mask graphic's `image` shows the content, in the alpha of the result, matching the GPU's mask passes.
