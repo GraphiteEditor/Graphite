@@ -14,7 +14,7 @@ use dyn_any::DynAny;
 use glam::{DAffine2, DVec2};
 use raster_types::{CPU, GPU, Raster};
 pub use vector_types::Vector;
-use vector_types::vector::{Path, paths_from_item_attributes, paths_from_list_row_attributes};
+use vector_types::vector::{Path, no_paths, paths_from_item_attributes, paths_from_list_row_attributes};
 use vector_types::{Gradient, GradientSpread};
 
 /// The possible forms of graphical content that can be rendered by the Render node (to targets like SVG and raster) or another render boundary node.
@@ -872,6 +872,20 @@ pub fn vector_item_bounding_box(item: &Item<Vector>, transform: DAffine2, includ
 		Some(bounds) => RenderBoundingBox::Rectangle(bounds),
 		None => RenderBoundingBox::None,
 	}
+}
+
+/// The bounding box of a vector list's item in its own space, before its transform, with its stroke, which is the frame its effects relative to its extent take.
+pub fn vector_list_item_local_bounds(list: &List<Vector>, index: usize) -> Option<[DVec2; 2]> {
+	let stroke = list.attribute::<Appearance>(ATTR_APPEARANCE, index).and_then(Appearance::first_stroke_params);
+	let paths = paths_from_list_row_attributes(list, index).unwrap_or_else(|| no_paths());
+	list.element(index)?.stroke_inclusive_bounding_box_with_transform(paths, DAffine2::IDENTITY, stroke.as_ref())
+}
+
+/// The bounding box of a vector item in its own space, before its transform, with its stroke, which is the frame its effects relative to its extent take.
+pub fn vector_item_local_bounds(item: &Item<Vector>) -> Option<[DVec2; 2]> {
+	let stroke = item.attribute::<Appearance>(ATTR_APPEARANCE).and_then(Appearance::first_stroke_params);
+	let paths = paths_from_item_attributes(item).unwrap_or_else(|| no_paths());
+	item.element().stroke_inclusive_bounding_box_with_transform(paths, DAffine2::IDENTITY, stroke.as_ref())
 }
 
 /// Combined bounding box of a vector list's items, inflating each item by its appearance's stroke when `include_stroke`.

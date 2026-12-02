@@ -1762,17 +1762,17 @@ impl GradientEvaluator {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[widget(Radio)]
 pub enum GradientSpread {
-	/// Extends the end colors outward.
+	/// Extends the outermost edges outward.
 	#[default]
 	#[icon("GradientSpreadPad")]
 	Pad,
-	/// Loops the gradient by mirroring back-and-forth.
+	/// Loops by mirroring back and forth.
 	#[icon("GradientSpreadReflect")]
 	Reflect,
-	/// Loops the gradient as copies of itself.
+	/// Loops as copies of itself.
 	#[icon("GradientSpreadRepeat")]
 	Repeat,
-	/// Cuts off to transparency beyond the ends.
+	/// Cuts off to transparency beyond the outer edges.
 	#[icon("GradientSpreadClear")]
 	Clear,
 }

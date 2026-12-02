@@ -1,10 +1,14 @@
-//! Effects that resample the content from elsewhere than nearby, like blurs along lines and arcs, and the frames of reference that warps and those relative to the content's extent take.
-//! The content's frame is its bounds in its own space, carried through its transform, so a frame-relative effect moves rigidly with the content. A warp's is the square its transform places.
+//! Effects that resample the content from elsewhere than nearby, like blurs along lines and arcs, and the frames of reference that warps and displacements take.
+//! A displacement's frame is the content's bounds in its own space, carried through its transform, so it moves rigidly with the content. A warp's is the square its transform places.
 
+use crate::Graphic;
 use crate::effects::{EffectOperation, Effects, collapses, effect_space, spans_along_axes};
+use crate::generator::{hash_fraction, pcg3d};
+use crate::masks::{MaskMode, mask_coverage};
 use core_types::graphene_hash::CacheHash;
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2};
+use vector_types::GradientSpread;
 
 /// How a radial blur smears the content about its center.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -54,6 +58,8 @@ pub struct EffectFrame {
 	pub to_pixels: DAffine2,
 	/// How long the frame's sides are, in the effect space.
 	pub size: DVec2,
+	/// The effect space's origin, which is the content's, in the frame's local space. Procedural displacements measure their patterns from it.
+	pub origin: DVec2,
 }
 
 impl EffectFrame {
@@ -67,7 +73,8 @@ impl EffectFrame {
 			return None;
 		}
 
-		Some(Self { to_pixels, size })
+		let origin = (placement.inverse().transform_point2(DVec2::ZERO) - DVec2::splat(0.5)) * size;
+		Some(Self { to_pixels, size, origin })
 	}
 
 	/// The bounding box of the frame in the pixels.
@@ -80,7 +87,7 @@ impl EffectFrame {
 	pub fn placed(&self, transform: DAffine2) -> Self {
 		Self {
 			to_pixels: transform * self.to_pixels,
-			size: self.size,
+			..*self
 		}
 	}
 
@@ -217,6 +224,27 @@ impl RadialBlur {
 
 		union(output, read)
 	}
+}
+
+/// How far a ripple moves the content at 100%, for each unit of its size (how far apart its waves are).
+pub const RIPPLE_AMPLITUDE_PER_SIZE: f64 = 3. / 16.;
+
+/// For PSD interop, the sizes of PSD's Small, Medium, and Large ripples, each with the factor on its amount that gives its strength.
+pub const PSD_RIPPLE_SIZES_AND_AMOUNT_FACTORS: [(f64, f64); 3] = [(8., 16. / 15.), (16., 1.), (32., 1.)];
+
+/// The shape of each of a wave's undulations.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
+#[widget(Radio)]
+pub enum WaveType {
+	/// Smooth undulations.
+	#[default]
+	Sine,
+	/// Undulations rising and falling along straight slopes.
+	Triangle,
+	/// Undulations jumping between their two extremes.
+	Square,
 }
 
 /// For PSD interop, how much farther than itself the center of a full pinch reads from.
@@ -556,6 +584,246 @@ impl FrameWarp {
 	}
 }
 
+/// Which maps move the content in a displacement, and which ways.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
+#[widget(Radio)]
+pub enum DisplaceMode {
+	/// One map moves the content along an angle.
+	#[default]
+	Angle,
+	/// One map moves the content across, and another moves it down.
+	#[label("X and Y")]
+	XAndY,
+}
+
+/// For PSD interop, the 8-bit level of a displacement map's luminance that moves nothing, which black lies the farthest from.
+pub const DISPLACEMENT_NEUTRAL_LEVEL: f64 = 128.;
+
+/// The share of its distance that a displacement map's premultiplied gamma-encoded `color` moves the content, by its luminance as a mask reads it:
+/// -1 at black, none at the neutral level, and 127/128 at white. Where the map is translucent it's seen over the neutral level.
+pub fn displacement_amount(color: [f32; 4]) -> f64 {
+	let luminance = mask_coverage(color, MaskMode::Luminance) as f64;
+	let level = luminance * 255. + DISPLACEMENT_NEUTRAL_LEVEL * (1. - color[3] as f64);
+	(level - DISPLACEMENT_NEUTRAL_LEVEL) / DISPLACEMENT_NEUTRAL_LEVEL
+}
+
+/// How far from a point a displacement reads the content it shows there, in the frame's local space, given a map's premultiplied gamma-encoded `color` there and the content's `movement` at an amount of 1.
+/// The content moves by that share of its movement, so the point reads from the opposite way.
+pub fn map_displacement(color: [f32; 4], movement: DVec2) -> DVec2 {
+	-displacement_amount(color) * movement
+}
+
+/// A displacement that moves each point within the content's frame by a procedural field of where it lies, measured along the frame's sides from the content's origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DisplacementField {
+	/// Plane waves crossing at uneven angles, each moving points along its direction like the slopes of ripples on a pond.
+	/// Its own pattern, rather than PSD's, which ripples by a fixed tile of displacements.
+	Ripple { wavelength: f64, amplitude: f64 },
+	/// Generators each moving points across by an undulation down the frame, and down by an undulation across it, scaled by `scale` each way, which reverses it where negative.
+	/// A negative wavelength mirrors a generator's undulations, and one of 0 moves nothing.
+	Wave {
+		wave_type: WaveType,
+		total_generators: u32,
+		wavelength: [f64; 2],
+		amplitude: [f64; 2],
+		scale: DVec2,
+		seed: u32,
+	},
+}
+
+/// A ripple's plane waves, each its direction in degrees, its wavelength as a share of the ripple's, and its phase as a share of a period, uneven so their crossings don't visibly repeat.
+const RIPPLE_WAVES: [(f64, f64, f64); 4] = [(23., 1., 0.), (97., 0.77, 0.33), (151., 1.29, 0.71), (214., 0.89, 0.18)];
+
+/// The longest the ripple's wave directions sum to with each turned either way, which their crossings come arbitrarily close to, so dividing by it makes the amplitude the peak.
+const RIPPLE_PEAK: f64 = 2.895_901_159_147_853;
+
+/// The most generators a wave sums, which bounds the work for each pixel.
+pub const MAX_WAVE_GENERATORS: u32 = 100;
+
+impl DisplacementField {
+	/// The field an operation moves the content by, and what shows where it moves content in from past the frame, if it's a procedural displacement.
+	pub fn of(operation: &EffectOperation) -> Option<(Self, GradientSpread)> {
+		Some(match *operation {
+			EffectOperation::Ripple { amount, size, edge_mode } => (
+				Self::Ripple {
+					wavelength: size,
+					amplitude: size * RIPPLE_AMPLITUDE_PER_SIZE * amount / 100.,
+				},
+				edge_mode,
+			),
+			EffectOperation::Wave {
+				wave_type,
+				total_generators,
+				wavelength_min,
+				wavelength_max,
+				amplitude_min,
+				amplitude_max,
+				horizontal_scale,
+				vertical_scale,
+				edge_mode,
+				seed,
+			} => {
+				let field = Self::Wave {
+					wave_type,
+					total_generators: total_generators.min(MAX_WAVE_GENERATORS),
+					wavelength: [wavelength_min, wavelength_max],
+					amplitude: [amplitude_min, amplitude_max],
+					scale: DVec2::new(horizontal_scale, vertical_scale) / 100.,
+					seed,
+				};
+				(field, edge_mode)
+			}
+			_ => return None,
+		})
+	}
+
+	/// The farthest the field moves any point, in the effect space, however its frame is turned or skewed.
+	/// It bounds the movement along the frame's two sides added together, since those sides needn't be square to that space's axes.
+	pub fn reach(&self) -> f64 {
+		match *self {
+			Self::Ripple { amplitude, .. } => amplitude.abs() * std::f64::consts::SQRT_2,
+			Self::Wave {
+				total_generators,
+				wavelength,
+				amplitude,
+				scale,
+				seed,
+				..
+			} => {
+				let amplitudes: f64 = (0..total_generators).map(|generator| wave_generator(seed, generator, wavelength, amplitude).1.abs() as f64).sum();
+				amplitudes * (scale.x.abs() + scale.y.abs())
+			}
+		}
+	}
+
+	/// The ripple's plane waves, each its direction, how many periods it repeats over each unit of the effect space, and its phase as a share of a period at the frame's center.
+	/// The phase takes in where the content's `origin` lies in the frame's local space in double precision, so the GPU keeps it however far that origin lies.
+	pub fn ripple_waves(wavelength: f64, origin: DVec2) -> impl Iterator<Item = (DVec2, f64, f64)> {
+		RIPPLE_WAVES.into_iter().map(move |(angle, share, phase)| {
+			let direction = DVec2::from_angle(angle.to_radians());
+			let frequency = 1. / (wavelength * share);
+			(direction, frequency, (phase - direction.dot(origin) * frequency).rem_euclid(1.))
+		})
+	}
+
+	/// A wave's generators, each its wavelength and amplitude, and the phases of its undulations across and down as shares of a period at the frame's center, taking in `origin` like [`Self::ripple_waves`].
+	pub fn wave_generators(seed: u32, generators: u32, wavelength: [f64; 2], amplitude: [f64; 2], origin: DVec2) -> impl Iterator<Item = (f32, f32, [f64; 2])> {
+		(0..generators).map(move |generator| {
+			let (wavelength, amplitude, [phase_across, phase_down]) = wave_generator(seed, generator, wavelength, amplitude);
+			let at_center = |phase: f32, from_origin: f64| match wavelength != 0. {
+				true => (phase as f64 - from_origin / wavelength as f64).rem_euclid(1.),
+				false => phase as f64,
+			};
+			(wavelength, amplitude, [at_center(phase_across, origin.y), at_center(phase_down, origin.x)])
+		})
+	}
+
+	/// The amplitude each of the ripple's waves moves points by, so together they peak at the ripple's amplitude.
+	pub fn ripple_wave_amplitude(amplitude: f64) -> f64 {
+		amplitude / RIPPLE_PEAK
+	}
+
+	/// How far the field moves each point `local` (in the local space of a frame with the content's origin at `origin`), with what every point shares worked out once.
+	/// O(waves or generators) for each point.
+	pub fn displacer(&self, origin: DVec2) -> impl Fn(DVec2) -> DVec2 + Sync {
+		let field = *self;
+		let waves: Vec<(DVec2, f64, f64)> = match field {
+			Self::Ripple { wavelength, .. } => Self::ripple_waves(wavelength, origin).collect(),
+			Self::Wave { .. } => Vec::new(),
+		};
+		let generators: Vec<(f32, f32, [f64; 2])> = match field {
+			Self::Ripple { .. } => Vec::new(),
+			Self::Wave {
+				total_generators,
+				wavelength,
+				amplitude,
+				seed,
+				..
+			} => Self::wave_generators(seed, total_generators, wavelength, amplitude, origin).collect(),
+		};
+
+		move |local| match field {
+			Self::Ripple { amplitude, .. } => {
+				let moved: DVec2 = waves
+					.iter()
+					.map(|&(direction, frequency, phase)| {
+						let cycles = direction.dot(local) * frequency + phase;
+						direction * (std::f64::consts::TAU * (cycles - cycles.floor())).cos()
+					})
+					.sum();
+				moved * Self::ripple_wave_amplitude(amplitude)
+			}
+			Self::Wave { wave_type, scale, .. } => {
+				let moved: DVec2 = generators
+					.iter()
+					.filter(|&&(wavelength, ..)| wavelength != 0.)
+					.map(|&(wavelength, amplitude, [phase_across, phase_down])| {
+						let across = wave_shape(wave_type, local.y / wavelength as f64 + phase_across);
+						let down = wave_shape(wave_type, local.x / wavelength as f64 + phase_down);
+						DVec2::new(across, down) * amplitude as f64
+					})
+					.sum();
+				moved * scale
+			}
+		}
+	}
+}
+
+/// A wave generator's wavelength and amplitude, and the phases of its undulations across and down as shares of a period, drawn from the `seed` between the ranges' ends.
+/// In 32-bit math, which a GPU can match.
+pub fn wave_generator(seed: u32, generator: u32, wavelength: [f64; 2], amplitude: [f64; 2]) -> (f32, f32, [f32; 2]) {
+	let [first, second, third] = pcg3d([seed, generator, 0]).map(hash_fraction);
+	let fourth = hash_fraction(pcg3d([seed, generator, 1])[0]);
+
+	let between = |[start, end]: [f64; 2], fraction: f32| start as f32 + (end as f32 - start as f32) * fraction;
+	(between(wavelength, first), between(amplitude, second), [third, fourth])
+}
+
+/// A wave's undulation at `cycles` into it, from -1 to 1, rising from 0 at its start like a sine.
+pub fn wave_shape(wave_type: WaveType, cycles: f64) -> f64 {
+	let phase = cycles - cycles.floor();
+	match wave_type {
+		WaveType::Sine => (std::f64::consts::TAU * phase).sin(),
+		WaveType::Triangle => 1. - 4. * ((phase + 0.25).fract() - 0.5).abs(),
+		WaveType::Square if phase < 0.5 => 1.,
+		WaveType::Square => -1.,
+	}
+}
+
+/// For PSD interop, the wavelength and amplitude in the effect space of a wave matching PSD's `wavelength` and `amplitude` settings for `wave_type`.
+/// PSD's sine repeats over twice its wavelength, its triangle reaches half its amplitude, and its amplitudes are in 128ths of 100 pixels.
+pub fn wave_lengths_from_psd(wave_type: WaveType, wavelength: f64, amplitude: f64) -> (f64, f64) {
+	let amplitude = amplitude * 100. / 128.;
+	match wave_type {
+		WaveType::Sine => (wavelength * 2., amplitude),
+		WaveType::Triangle => (wavelength, amplitude / 2.),
+		WaveType::Square => (wavelength, amplitude),
+	}
+}
+
+/// Whether a displacement with these `edge_mode` keeps the result within the content's frame, reading only from within it.
+pub fn confines_to_frame(edge_mode: GradientSpread) -> bool {
+	edge_mode != GradientSpread::Clear
+}
+
+/// Where a displacement with these `edge_mode` reads from `source` (in the local space of a frame `size` across): within the frame for those confining it, and no nearer its sides than its edge pixels' centers (`inset` in from them) when padding or reflecting.
+pub fn source_within_frame(edge_mode: GradientSpread, source: DVec2, size: DVec2, inset: DVec2) -> DVec2 {
+	let half = size / 2.;
+	let inset = inset.min(half);
+	match edge_mode {
+		GradientSpread::Clear => source,
+		GradientSpread::Repeat => (source + half).rem_euclid(size) - half,
+		GradientSpread::Pad => source.clamp(-half + inset, half - inset),
+		// Folded back and forth across the frame, which repeats over twice its size
+		GradientSpread::Reflect => {
+			let folded = half - ((source + half).rem_euclid(2. * size) - size).abs();
+			folded.clamp(-half + inset, half - inset)
+		}
+	}
+}
+
 /// How many samples per side of a region its boundary is traced with to find what an effect reading from beyond its reach reads.
 const TRACED_SAMPLES_PER_SIDE: usize = 64;
 
@@ -601,19 +869,94 @@ fn local_bounds([min, max]: [DVec2; 2], transform: DAffine2) -> [DVec2; 2] {
 }
 
 impl EffectOperation {
+	/// Whether this operation reads from anywhere in the content's frame, rather than only within its reach around each point.
+	pub fn reads_across_frame(&self) -> bool {
+		match self {
+			Self::Ripple { edge_mode, .. } | Self::Wave { edge_mode, .. } | Self::Displace { edge_mode, .. } => confines_to_frame(*edge_mode),
+			_ => false,
+		}
+	}
+
+	/// Whether this operation can paint anywhere in the content's frame, like a displacement moving content into corners of the frame that a turned item's own bounds leave out.
+	pub fn paints_across_frame(&self) -> bool {
+		matches!(self, Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. })
+	}
+
+	/// The part of its input, in pixels, that this frame-relative operation reads to produce `output` (in pixels), given the content's `frame`.
+	fn source_across_frame(&self, output: [DVec2; 2], frame: &EffectFrame, pixels_per_length: f64) -> [DVec2; 2] {
+		let read = match self {
+			// A displacement kept within the frame reads near the output, or, wrapping, also across the frame from where the output nears its sides.
+			// Outside the frame, a source moved into it is pushed back out past the nearest side, at most twice the displacement from the output.
+			Self::Ripple { edge_mode, .. } | Self::Wave { edge_mode, .. } | Self::Displace { edge_mode, .. } => {
+				let reach = 2. * self.displacement_reach() * pixels_per_length + 1.;
+				let near = [output[0] - reach, output[1] + reach];
+				let [min, max] = local_bounds(near, frame.pixels_to_local());
+				let half = frame.size / 2.;
+				match edge_mode {
+					GradientSpread::Repeat if min.cmplt(-half).any() || max.cmpgt(half).any() => union(near, frame.pixel_bounds()),
+					_ => near,
+				}
+			}
+			_ => frame.pixel_bounds(),
+		};
+
+		// An output that misses the frame reads nothing more within it
+		match read[0].cmple(read[1]).all() {
+			true => union(output, read),
+			false => output,
+		}
+	}
+
+	/// The farthest a displacement moves any point if nothing keeps it within its frame, in the effect space, however the frame is turned or skewed.
+	/// A map moves the content the farthest at black, and the frame's two sides add up however they turn.
+	pub(crate) fn displacement_reach(&self) -> f64 {
+		match self {
+			Self::Ripple { .. } | Self::Wave { .. } => DisplacementField::of(self).map_or(0., |(field, _)| field.reach()),
+			Self::Displace { .. } => self.displacement_maps().into_iter().flatten().map(|(_, movement)| movement.x.abs() + movement.y.abs()).sum(),
+			_ => 0.,
+		}
+	}
+
+	/// The maps a displacement reads, in the order of its drawn paints, each with how far it moves the content where its amount is 1 (see [`displacement_amount`]), in the frame's local space.
+	/// That's along the angle in Angle mode, and right or down in X and Y mode.
+	pub fn displacement_maps(&self) -> [Option<(&Graphic, DVec2)>; 2] {
+		match self {
+			Self::Displace {
+				mode: DisplaceMode::Angle,
+				displacement,
+				angle,
+				distance,
+				..
+			} => {
+				// Counterclockwise from the right in the y-down space, as a shadow's light comes from
+				let angle = angle.to_radians();
+				[Some((displacement, DVec2::new(angle.cos(), -angle.sin()) * *distance)), None]
+			}
+			Self::Displace {
+				mode: DisplaceMode::XAndY,
+				x_displacement,
+				y_displacement,
+				offset,
+				..
+			} => [Some((x_displacement, DVec2::new(offset.x, 0.))), Some((y_displacement, DVec2::new(0., offset.y)))],
+			_ => [None, None],
+		}
+	}
+
 	/// How far past the content this operation can paint, in its effect space, given the `corners` of the content's bounds there and how far the effects before it have `painted` past them.
 	/// Most reach a fixed distance, but a radial blur reaches farther from content lying farther from its center, and a warp as far as its ellipse or square lies past the content.
 	fn reach_around(&self, corners: [DVec2; 4], painted: f64) -> f64 {
 		match self {
 			Self::RadialBlur { method, amount, transform, .. } => RadialBlur::new(*method, *amount, *transform).reach_around(corners, painted),
 			_ if let Some((warp, transform)) = FrameWarp::of(self) => warp.reach_around(transform, corners, painted),
-			_ => self.painted_reach(),
+			_ => self.reach_past(painted),
 		}
 	}
 
-	/// Whether this operation takes the content's frame, which effects relative to its extent measure from, unless it changes nothing.
+	/// Whether this operation takes the content's frame, which displacements measure from, unless it changes nothing.
 	pub fn takes_frame(&self) -> bool {
 		match self {
+			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => !self.changes_nothing(),
 			Self::Twirl { .. }
 			| Self::Pinch { .. }
 			| Self::Spherize { .. }
@@ -758,12 +1101,18 @@ impl Effects {
 		})
 	}
 
+	/// Whether any of the effects can paint anywhere in the content's frame, past the content's own bounds.
+	pub fn paint_across_frame(&self) -> bool {
+		self.operations().any(|operation| !operation.changes_nothing() && operation.paints_across_frame())
+	}
+
 	/// The region, in pixels, that the content has to be rendered over so the effects can produce the `visible` part of their result (in pixels), if any of them reads from beyond its reach,
-	/// as a radial blur reads along its arcs and lines and a warp within its own frame. `effect_to_pixels` maps the effect space into the pixels.
+	/// as a radial blur reads along its arcs and lines, a warp within its own frame, and a displacement across the content's `frame`. `effect_to_pixels` maps the effect space into the pixels.
 	/// The stages before each effect may need different regions, all of which the result covers, since the effects' passes share one image.
-	pub fn source_region(&self, visible: [DVec2; 2], effect_to_pixels: DAffine2) -> Option<[DVec2; 2]> {
+	pub fn source_region(&self, visible: [DVec2; 2], frame: Option<&EffectFrame>, effect_to_pixels: DAffine2) -> Option<[DVec2; 2]> {
 		let operations: Vec<EffectOperation> = self.operations().filter(|operation| !operation.changes_nothing()).collect();
-		let reads_beyond_reach = |operation: &EffectOperation| matches!(operation, EffectOperation::RadialBlur { .. }) || FrameWarp::of(operation).is_some();
+		let reads_beyond_reach =
+			|operation: &EffectOperation| matches!(operation, EffectOperation::RadialBlur { .. }) || FrameWarp::of(operation).is_some() || (frame.is_some() && operation.reads_across_frame());
 		if !operations.iter().any(reads_beyond_reach) {
 			return None;
 		}
@@ -775,12 +1124,13 @@ impl Effects {
 		let mut region = visible;
 		let mut covered = visible;
 		for operation in operations.iter().rev() {
-			region = match operation {
-				EffectOperation::RadialBlur { method, amount, transform, .. } => RadialBlur::new(*method, *amount, *transform).source(region, effect_to_pixels, pixels_per_length),
+			region = match (operation, frame) {
+				(EffectOperation::RadialBlur { method, amount, transform, .. }, _) => RadialBlur::new(*method, *amount, *transform).source(region, effect_to_pixels, pixels_per_length),
 				_ if let Some((warp, transform)) = FrameWarp::of(operation) => match warp_frame(transform, effect_to_pixels) {
 					Some(square) => warp.source_region(region, &square),
 					None => region,
 				},
+				(_, Some(frame)) if operation.reads_across_frame() => operation.source_across_frame(region, frame, pixels_per_length),
 				_ => {
 					let reach = operation.reach() * spans;
 					[region[0] - reach, region[1] + reach]
@@ -816,6 +1166,25 @@ mod tests {
 		assert!((turned.size - DVec2::new(40., 10.)).length() < 1e-9);
 		let right_middle = turned.local_to_pixels().transform_point2(DVec2::new(20., 0.));
 		assert!((right_middle - DVec2::from_angle(0.5).rotate(DVec2::new(80., 10.))).length() < 1e-9, "{right_middle}");
+	}
+
+	#[test]
+	fn frames_measure_from_the_contents_origin_however_its_bounds_grow() {
+		let point = DVec2::new(120., 130.);
+		let from_origin = |frame: EffectFrame| frame.pixels_to_local().transform_point2(point) - frame.origin;
+		assert!((from_origin(frame()) - point).length() < 1e-9);
+
+		// Bounds reaching farther from the origin move the frame's center, but not where its points lie from the origin
+		let grown = EffectFrame::new(frame_of_bounds([DVec2::new(-50., 60.), DVec2::new(300., 200.)], DAffine2::IDENTITY), DAffine2::IDENTITY).unwrap();
+		assert!((from_origin(grown) - point).length() < 1e-9);
+
+		// A frame turned with its content measures along its sides, and placed in other pixels, still from the same origin
+		let turned = |bounds| EffectFrame::new(frame_of_bounds(bounds, DAffine2::from_angle(0.5)), DAffine2::IDENTITY).unwrap();
+		let along_sides = DAffine2::from_angle(-0.5).transform_point2(point);
+		assert!((from_origin(turned([DVec2::new(100., 100.), DVec2::new(300., 200.)])) - along_sides).length() < 1e-9);
+		assert!((from_origin(turned([DVec2::new(-50., 60.), DVec2::new(300., 200.)])) - along_sides).length() < 1e-9);
+		let placed = frame().placed(DAffine2::from_translation(DVec2::new(7., -3.)));
+		assert!((placed.pixels_to_local().transform_point2(point + DVec2::new(7., -3.)) - placed.origin - point).length() < 1e-9);
 	}
 
 	#[test]
@@ -868,18 +1237,18 @@ mod tests {
 
 		// Only the top right corner of content from (100, 100) to (300, 200) is visible, and the arcs around its middle sweep past the corner's left and bottom
 		let visible = [DVec2::new(250., 100.), DVec2::new(300., 130.)];
-		let [min, max] = effects.source_region(visible, DAffine2::IDENTITY).unwrap();
+		let [min, max] = effects.source_region(visible, None, DAffine2::IDENTITY).unwrap();
 		assert!(min.x < 230. && max.y > 150., "the region reaches from {min} to {max}");
 		assert!(min.x <= 250. && min.y <= 100. && max.x >= 300. && max.y >= 130., "the region covers the visible part");
 
 		// The center lies in the effect space, so placing that space 50 pixels right moves what the spin reads along with it
 		let shift = DVec2::new(50., 0.);
-		let [moved_min, moved_max] = effects.source_region(visible.map(|corner| corner + shift), DAffine2::from_translation(shift)).unwrap();
+		let [moved_min, moved_max] = effects.source_region(visible.map(|corner| corner + shift), None, DAffine2::from_translation(shift)).unwrap();
 		assert!((moved_min - (min + shift)).length() < 1e-9 && (moved_max - (max + shift)).length() < 1e-9);
 
 		// Effects that read only within their reach need nothing beyond it
 		let blur = Effects::from_operations([EffectOperation::default_for(crate::EffectKind::Blur)]);
-		assert_eq!(blur.source_region(visible, DAffine2::IDENTITY), None);
+		assert_eq!(blur.source_region(visible, Some(&frame()), DAffine2::IDENTITY), None);
 	}
 
 	#[test]
@@ -1069,7 +1438,7 @@ mod tests {
 		let visible = [DVec2::ZERO, DVec2::splat(100.)];
 		for inverse in [false, true] {
 			let polar = Effects::from_operations([EffectOperation::PolarCoordinates { inverse, transform: singular }]);
-			assert_eq!(polar.source_region(visible, turned), Some(visible));
+			assert_eq!(polar.source_region(visible, None, turned), Some(visible));
 			assert_eq!(polar.reach_around(turned, visible, 0.), DVec2::ZERO);
 		}
 	}
@@ -1096,14 +1465,14 @@ mod tests {
 			EffectOperation::PolarCoordinates { inverse: true, transform: far_left },
 		];
 		for warp in warps {
-			let region = Effects::from_operations([warp.clone()]).source_region(visible, DAffine2::IDENTITY);
+			let region = Effects::from_operations([warp.clone()]).source_region(visible, None, DAffine2::IDENTITY);
 			assert_eq!(region, Some(visible), "{warp:?} reads beyond the view");
 		}
 	}
 
 	/// Whether the region a warp's `operation` needs for the `visible` part of its result (with the effect space on the pixels) holds where each of many points across that part reads from.
 	fn source_region_holds_every_read(operation: &EffectOperation, visible: [DVec2; 2]) -> Result<(), String> {
-		let Some([min, max]) = Effects::from_operations([operation.clone()]).source_region(visible, DAffine2::IDENTITY) else {
+		let Some([min, max]) = Effects::from_operations([operation.clone()]).source_region(visible, None, DAffine2::IDENTITY) else {
 			return Err("no region".to_string());
 		};
 		let Some((warp, transform)) = FrameWarp::of(operation) else {
@@ -1157,7 +1526,7 @@ mod tests {
 		}
 
 		// The view's middle column reads from as far up as the square's middle
-		let Some([min, _]) = Effects::from_operations([unwrap]).source_region(visible, DAffine2::IDENTITY) else {
+		let Some([min, _]) = Effects::from_operations([unwrap]).source_region(visible, None, DAffine2::IDENTITY) else {
 			panic!("the wrap should read beyond the view");
 		};
 		assert!(min.y <= -400., "the region starts at {min}");
@@ -1183,7 +1552,7 @@ mod tests {
 		let right = [DVec2::new(50.5, 0.), DVec2::splat(100.)];
 
 		// Beside the seam, each mixes in reads just inside the square's opposite side
-		let (Some([_, left_max]), Some([right_min, _])) = (wrap.source_region(left, DAffine2::IDENTITY), wrap.source_region(right, DAffine2::IDENTITY)) else {
+		let (Some([_, left_max]), Some([right_min, _])) = (wrap.source_region(left, None, DAffine2::IDENTITY), wrap.source_region(right, None, DAffine2::IDENTITY)) else {
 			panic!("the wrap should read beyond the views");
 		};
 		assert!(left_max.x >= 100., "the view left of the seam reads only up to {left_max}");
@@ -1203,7 +1572,7 @@ mod tests {
 			panic!("{error}");
 		}
 
-		let Some([min, max]) = Effects::from_operations([band]).source_region(visible, DAffine2::IDENTITY) else {
+		let Some([min, max]) = Effects::from_operations([band]).source_region(visible, None, DAffine2::IDENTITY) else {
 			panic!("the band should read beyond the view");
 		};
 		assert!(
@@ -1225,7 +1594,7 @@ mod tests {
 			panic!("{error}");
 		}
 
-		let Some([min, max]) = Effects::from_operations([band]).source_region(visible, DAffine2::IDENTITY) else {
+		let Some([min, max]) = Effects::from_operations([band]).source_region(visible, None, DAffine2::IDENTITY) else {
 			panic!("the band should read beyond the view");
 		};
 		assert!(
@@ -1294,7 +1663,7 @@ mod tests {
 				panic!("{warp:?}: {error}");
 			}
 
-			let Some([min, max]) = Effects::from_operations([warp.clone()]).source_region(visible, DAffine2::IDENTITY) else {
+			let Some([min, max]) = Effects::from_operations([warp.clone()]).source_region(visible, None, DAffine2::IDENTITY) else {
 				panic!("{warp:?} should read beyond the view");
 			};
 			assert!(
@@ -1326,7 +1695,7 @@ mod tests {
 				panic!("{warp:?}: {error}");
 			}
 
-			let Some([min, max]) = Effects::from_operations([warp.clone()]).source_region(visible, DAffine2::IDENTITY) else {
+			let Some([min, max]) = Effects::from_operations([warp.clone()]).source_region(visible, None, DAffine2::IDENTITY) else {
 				panic!("{warp:?} should read beyond the view");
 			};
 			let reach = 50. * f64::max(center_scale.abs(), 1.) + 1.5;
@@ -1420,5 +1789,222 @@ mod tests {
 			let round_trip = wrap.source(unwrap.source(point, size), size);
 			assert!((round_trip - point).length() < 1e-9, "{point} comes back as {round_trip}");
 		}
+	}
+
+	#[test]
+	fn displacement_maps_move_nothing_at_the_neutral_level() {
+		let neutral = (DISPLACEMENT_NEUTRAL_LEVEL / 255.) as f32;
+		assert!(displacement_amount([neutral, neutral, neutral, 1.]).abs() < 1e-5);
+
+		// For PSD interop, white moves 127 levels' worth one way and black 128 the other, and a transparent map moves nothing
+		assert!((displacement_amount([1., 1., 1., 1.]) - 127. / 128.).abs() < 1e-5);
+		assert!((displacement_amount([0., 0., 0., 1.]) + 1.).abs() < 1e-5);
+		assert_eq!(displacement_amount([0., 0., 0., 0.]), 0.);
+
+		// A color moves the content by its luminance, as a mask reads it, and a pixel reads from the opposite way
+		let red = displacement_amount([1., 0., 0., 1.]);
+		assert!((red - (0.2125 * 255. - DISPLACEMENT_NEUTRAL_LEVEL) / DISPLACEMENT_NEUTRAL_LEVEL).abs() < 1e-5);
+		assert_eq!(map_displacement([1., 0., 0., 1.], DVec2::new(10., -4.)), DVec2::new(10., -4.) * -red);
+	}
+
+	#[test]
+	fn angled_displacements_move_lighter_areas_along_the_angle() {
+		let displace = |mode, angle| EffectOperation::Displace {
+			mode,
+			displacement: Graphic::default(),
+			angle,
+			distance: 10.,
+			x_displacement: Graphic::default(),
+			y_displacement: Graphic::default(),
+			offset: DVec2::new(3., -5.),
+			edge_mode: GradientSpread::Clear,
+		};
+		let movements = |operation: &EffectOperation| operation.displacement_maps().map(|map| map.map(|(_, movement)| movement));
+
+		// At 135°, lighter areas move the content up and to the left in the y-down space
+		let [Some(up_left), None] = movements(&displace(DisplaceMode::Angle, 135.)) else {
+			panic!("Angle mode reads one map")
+		};
+		assert!((up_left - DVec2::splat(-10. / std::f64::consts::SQRT_2)).length() < 1e-9);
+
+		// X and Y mode moves the content right by one map and down by the other, ignoring the angle
+		assert_eq!(movements(&displace(DisplaceMode::XAndY, 135.)), [Some(DVec2::new(3., 0.)), Some(DVec2::new(0., -5.))]);
+	}
+
+	#[test]
+	fn ripples_peak_at_their_amplitude() {
+		// The longest the waves' directions sum to, each turned either way
+		let longest = (0..1 << RIPPLE_WAVES.len())
+			.map(|signs: u32| {
+				let turned = |(index, &(angle, ..)): (usize, &(f64, f64, f64))| DVec2::from_angle(angle.to_radians()) * if signs >> index & 1 == 1 { 1. } else { -1. };
+				RIPPLE_WAVES.iter().enumerate().map(turned).sum::<DVec2>().length()
+			})
+			.fold(0., f64::max);
+		assert!((longest - RIPPLE_PEAK).abs() < 1e-12, "{longest}");
+	}
+
+	#[test]
+	fn ripples_move_the_content_at_most_their_amplitude() {
+		let field = DisplacementField::Ripple { wavelength: 12., amplitude: 3. };
+		let displacer = field.displacer(DVec2::ZERO);
+		let moved: Vec<f64> = (0..400).map(|index| displacer(DVec2::new(index as f64 * 0.7, index as f64 * 1.3)).length()).collect();
+
+		assert!(moved.iter().all(|&distance| distance <= 3. + 1e-9), "a ripple moves the content past its amplitude");
+		assert!(moved.iter().any(|&distance| distance > 1.), "ripples barely move the content");
+	}
+
+	#[test]
+	fn waves_undulate_across_by_where_points_lie_down() {
+		let field = DisplacementField::Wave {
+			wave_type: WaveType::Sine,
+			total_generators: 1,
+			wavelength: [40., 40.],
+			amplitude: [5., 5.],
+			scale: DVec2::new(1., 0.),
+			seed: 3,
+		};
+		let (_, _, [phase_across, _]) = wave_generator(3, 0, [40., 40.], [5., 5.]);
+		let displacer = field.displacer(DVec2::ZERO);
+
+		// Only the vertical position moves a point, across, by the sine of the share of the wavelength it lies down
+		for y in [0., 7., 25.] {
+			let moved = displacer(DVec2::new(13., y));
+			let expected = 5. * (std::f64::consts::TAU * (y / 40. + phase_across as f64)).sin();
+			assert!((moved - DVec2::new(expected, 0.)).length() < 1e-5, "{moved} at {y}");
+			assert_eq!(displacer(DVec2::new(91., y)), moved);
+		}
+		assert!(field.reach() >= 5.);
+	}
+
+	#[test]
+	fn waves_reverse_by_negative_scales_and_amplitudes_and_mirror_by_negative_wavelengths() {
+		let wave = |[wavelength_min, wavelength_max]: [f64; 2], [amplitude_min, amplitude_max]: [f64; 2], [horizontal_scale, vertical_scale]: [f64; 2]| EffectOperation::Wave {
+			wave_type: WaveType::Sine,
+			total_generators: 3,
+			wavelength_min,
+			wavelength_max,
+			amplitude_min,
+			amplitude_max,
+			horizontal_scale,
+			vertical_scale,
+			edge_mode: GradientSpread::Clear,
+			seed: 7,
+		};
+		let field = |operation: &EffectOperation| DisplacementField::of(operation).unwrap().0;
+		let plain = wave([20., 60.], [2., 6.], [100., 100.]);
+		let plain_field = field(&plain);
+		let moved = plain_field.displacer(DVec2::ZERO);
+		let points = [DVec2::new(13., -4.), DVec2::new(-27.5, 31.), DVec2::new(0.25, 8.)];
+
+		// Scales below 0 reverse the movement each way, and past 100% strengthen it
+		let scaled_field = field(&wave([20., 60.], [2., 6.], [-50., 200.]));
+		let scaled = scaled_field.displacer(DVec2::ZERO);
+		for point in points {
+			assert!((scaled(point) - moved(point) * DVec2::new(-0.5, 2.)).length() < 1e-9, "{point}");
+		}
+
+		// Negative amplitudes move the content the opposite way, as far
+		let opposite = wave([20., 60.], [-2., -6.], [100., 100.]);
+		let opposite_field = field(&opposite);
+		let reversed = opposite_field.displacer(DVec2::ZERO);
+		for point in points {
+			assert!((reversed(point) + moved(point)).length() < 1e-9, "{point}");
+		}
+		assert_eq!(opposite.reach(), plain.reach());
+
+		// Negative wavelengths mirror the undulations through the content's origin
+		let mirrored_field = field(&wave([-20., -60.], [2., 6.], [100., 100.]));
+		let mirrored = mirrored_field.displacer(DVec2::ZERO);
+		for point in points {
+			assert!((mirrored(point) - moved(-point)).length() < 1e-9, "{point}");
+		}
+
+		// Wavelengths of 0 move nothing
+		let flat = wave([0., 0.], [2., 6.], [100., 100.]);
+		assert!(flat.changes_nothing());
+		assert_eq!(field(&flat).displacer(DVec2::ZERO)(points[0]), DVec2::ZERO);
+	}
+
+	#[test]
+	fn ripples_of_negative_size_turn_a_half_turn_and_of_no_size_change_nothing() {
+		let ripple = |size| EffectOperation::Ripple {
+			amount: 150.,
+			size,
+			edge_mode: GradientSpread::Clear,
+		};
+		let field = |operation: &EffectOperation| DisplacementField::of(operation).unwrap().0;
+		let (plain_field, turned_field) = (field(&ripple(12.)), field(&ripple(-12.)));
+		let (moved, turned) = (plain_field.displacer(DVec2::ZERO), turned_field.displacer(DVec2::ZERO));
+
+		// Turned a half turn about the content's origin, a point moves the opposite way to its opposite point
+		for point in [DVec2::new(13., -4.), DVec2::new(-27.5, 31.), DVec2::new(0.25, 8.)] {
+			assert!((turned(point) + moved(-point)).length() < 1e-9, "{point}");
+		}
+		assert!(!ripple(-12.).changes_nothing());
+		assert_eq!(ripple(-12.).reach(), ripple(12.).reach());
+		assert!(ripple(0.).changes_nothing());
+	}
+
+	#[test]
+	fn fields_keep_their_phases_however_far_the_contents_origin_lies() {
+		// Content 2^24 units from its origin, past where single precision tells units apart, measured from the frame's center with phases taking in the origin
+		let origin = DVec2::new(-16_777_248., 5.);
+		let triangle = DisplacementField::Wave {
+			wave_type: WaveType::Triangle,
+			total_generators: 2,
+			wavelength: [16., 40.],
+			amplitude: [8., 8.],
+			scale: DVec2::ONE,
+			seed: 0,
+		};
+		let ripple = DisplacementField::Ripple { wavelength: 12., amplitude: 3. };
+
+		// Mirrored by negative wavelengths too
+		let mirrored_triangle = DisplacementField::Wave {
+			wave_type: WaveType::Triangle,
+			total_generators: 2,
+			wavelength: [-16., -40.],
+			amplitude: [-8., 8.],
+			scale: DVec2::ONE,
+			seed: 0,
+		};
+		let mirrored_ripple = DisplacementField::Ripple { wavelength: -12., amplitude: -3. };
+
+		for field in [triangle, ripple, mirrored_triangle, mirrored_ripple] {
+			let (from_origin, from_center) = (field.displacer(DVec2::ZERO), field.displacer(origin));
+			for local in [DVec2::new(-29.5, 3.), DVec2::new(0.25, -7.), DVec2::new(30., 12.5)] {
+				let (expected, moved) = (from_origin(local - origin), from_center(local));
+				assert!((moved - expected).length() < 1e-6, "{field:?} moves {local} by {moved} rather than {expected}");
+			}
+		}
+	}
+
+	#[test]
+	fn wave_shapes_rise_from_zero_like_a_sine() {
+		for wave_type in [WaveType::Sine, WaveType::Triangle, WaveType::Square] {
+			let [start, quarter, three_quarters] = [0.001, 0.25, 0.75].map(|cycles| wave_shape(wave_type, cycles));
+			assert!((0. ..1.01).contains(&start) && quarter > 0.99 && three_quarters < -0.99, "{wave_type:?}");
+		}
+		assert!((wave_shape(WaveType::Triangle, 0.125) - 0.5).abs() < 1e-9);
+
+		// For PSD interop, its sine repeats over twice its wavelength, and its triangle reaches half its amplitude
+		assert_eq!(wave_lengths_from_psd(WaveType::Sine, 10., 128.), (20., 100.));
+		assert_eq!(wave_lengths_from_psd(WaveType::Triangle, 10., 128.), (10., 50.));
+	}
+
+	#[test]
+	fn edge_mode_wrap_clamp_or_mirror_into_the_frame() {
+		let size = DVec2::new(100., 50.);
+		let half_pixel = DVec2::splat(0.5);
+		let point = DVec2::new(60., -30.);
+
+		assert_eq!(source_within_frame(GradientSpread::Clear, point, size, half_pixel), point);
+		assert!((source_within_frame(GradientSpread::Repeat, point, size, half_pixel) - DVec2::new(-40., 20.)).length() < 1e-9);
+		assert_eq!(source_within_frame(GradientSpread::Pad, point, size, half_pixel), DVec2::new(49.5, -24.5));
+		assert!((source_within_frame(GradientSpread::Reflect, point, size, half_pixel) - DVec2::new(40., -20.)).length() < 1e-9);
+
+		// Past a whole frame beyond a side, the mirrored copy turns back again, and within half a pixel of a side, it reads the edge pixels
+		assert!((source_within_frame(GradientSpread::Reflect, DVec2::new(170., 95.), size, half_pixel) - DVec2::new(-30., -5.)).length() < 1e-9);
+		assert_eq!(source_within_frame(GradientSpread::Reflect, DVec2::new(50.2, -25.3), size, half_pixel), DVec2::new(49.5, -24.5));
 	}
 }
