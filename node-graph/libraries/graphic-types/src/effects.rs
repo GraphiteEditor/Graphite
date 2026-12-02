@@ -87,6 +87,10 @@ pub enum EffectKind {
 	Wave,
 	/// Moves each point of the content by how light a map is there.
 	Displace,
+	/// Breaks the content into square cells, each filled with its average color.
+	Pixelate,
+	/// Prints each color channel of the content as dots on its own turned screen, as a press prints ink.
+	ColorHalftone,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -142,6 +146,8 @@ impl std::fmt::Display for EffectKind {
 			Self::Ripple => "Ripple",
 			Self::Wave => "Wave",
 			Self::Displace => "Displace",
+			Self::Pixelate => "Pixelate",
+			Self::ColorHalftone => "Color Halftone",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -1098,6 +1104,30 @@ pub enum EffectOperation {
 		offset: DVec2,
 		edge_mode: GradientSpread,
 	},
+	/// Square cells along the frame's sides, cut by them, each filled with the average of the content within it.
+	/// For PSD interop, its Mosaic has the `offset` at the frame's corner.
+	Pixelate {
+		/// How wide each cell is.
+		cell_size: f64,
+		/// Where a corner of the grid of cells lies, from the content's origin.
+		offset: DVec2,
+	},
+	/// Each channel prints as dots on a white ground, larger where the channel is darker.
+	/// For PSD interop, its screens turn about the frame's center with their first dots half its diagonal from there (see [`crate::resampling::halftone_placement_from_psd`]).
+	ColorHalftone {
+		/// The radius of the largest dots, which fill cells this times √2 across.
+		radius: f64,
+		/// The degrees clockwise that the red channel's screen turns.
+		red_angle: f64,
+		/// The degrees clockwise that the green channel's screen turns.
+		green_angle: f64,
+		/// The degrees clockwise that the blue channel's screen turns.
+		blue_angle: f64,
+		/// The point each channel's screen turns about, from the content's origin.
+		offset: DVec2,
+		/// Percent of the spacing between dots that each screen's dots lie past the `offset` along both of its axes.
+		phase: f64,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -1153,6 +1183,8 @@ impl EffectOperation {
 			Self::Ripple { .. } => EffectKind::Ripple,
 			Self::Wave { .. } => EffectKind::Wave,
 			Self::Displace { .. } => EffectKind::Displace,
+			Self::Pixelate { .. } => EffectKind::Pixelate,
+			Self::ColorHalftone { .. } => EffectKind::ColorHalftone,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -1223,6 +1255,8 @@ impl EffectOperation {
 				DisplaceMode::Angle => *distance == 0.,
 				DisplaceMode::XAndY => *offset == DVec2::ZERO,
 			},
+			Self::Pixelate { cell_size, .. } => *cell_size <= 0.,
+			Self::ColorHalftone { radius, .. } => *radius <= 0.,
 			Self::Adjustment(Adjustment::ColorOverlay { color, opacity, .. }) => color.a() <= 0. || *opacity <= 0.,
 			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Mask { density, .. } => *density <= 0.,
@@ -1244,7 +1278,7 @@ impl EffectOperation {
 	/// Whether this operation reads the pixels around each one of the image the effects before it leave, like a blur or a warp, rather than casting from the content's shape or changing each pixel alone.
 	pub fn reads_pixels_around(&self) -> bool {
 		match self {
-			Self::Blur { .. } | Self::MotionBlur { .. } | Self::RadialBlur { .. } => true,
+			Self::Blur { .. } | Self::MotionBlur { .. } | Self::RadialBlur { .. } | Self::Pixelate { .. } | Self::ColorHalftone { .. } => true,
 			Self::Twirl { .. } | Self::Pinch { .. } | Self::Spherize { .. } | Self::PolarCoordinates { .. } | Self::Warp { .. } | Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => {
 				true
 			}
@@ -1323,15 +1357,19 @@ impl EffectOperation {
 			// Interpolating reads a pixel past the farthest a displacement moves the content, unless it keeps the result within the frame
 			Self::Ripple { edge_mode, .. } | Self::Wave { edge_mode, .. } | Self::Displace { edge_mode, .. } if confines_to_frame(*edge_mode) => 0.,
 			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => self.displacement_reach() + 1.,
+			// Within the frame they paint the content's own cells or dots, reading a cell's or a dot's area around each point there, which `Effects::source_region` finds
+			Self::Pixelate { .. } | Self::ColorHalftone { .. } => 0.,
 			Self::PaintOverlay { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
 
-	/// How far past the content this operation paints as [`Self::painted_reach`] measures it, in document pixels, given how far the effects before it have `painted` past the content's frame.
-	/// What they painted there is carried along by a displacement kept within the frame, which moves it outside the frame.
+	/// How far past the content this operation paints as [`Self::painted_reach`] measures it, in the effect space, given how far the effects before it have `painted` past the content's frame.
+	/// What they painted there is carried along by a displacement kept within the frame, which moves it outside the frame, and spread across Pixelate's cells holding it.
 	pub fn reach_past(&self, painted: f64) -> f64 {
 		match self {
 			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } if painted > 0. => self.displacement_reach() + 1.,
+			// The cell holding it spreads it a cell along each of the frame's sides, which add up to at most two cells however a skew angles them
+			Self::Pixelate { cell_size, .. } if painted > 0. => 2. * cell_size.max(0.),
 			_ => self.painted_reach(),
 		}
 	}
@@ -1443,6 +1481,15 @@ impl EffectOperation {
 				.into_iter()
 				.for_each(finite),
 			Self::Displace { angle, distance, offset, .. } => [angle, distance, &mut offset.x, &mut offset.y].into_iter().for_each(finite),
+			Self::Pixelate { cell_size, offset } => [cell_size, &mut offset.x, &mut offset.y].into_iter().for_each(finite),
+			Self::ColorHalftone {
+				radius,
+				red_angle,
+				green_angle,
+				blue_angle,
+				offset,
+				phase,
+			} => [radius, red_angle, green_angle, blue_angle, &mut offset.x, &mut offset.y, phase].into_iter().for_each(finite),
 			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::Adjustment(_) => {}
 		}
 		self
@@ -1634,6 +1681,15 @@ impl EffectOperation {
 				y_displacement: Graphic::default(),
 				offset: DVec2::ZERO,
 				edge_mode: GradientSpread::Clear,
+			},
+			EffectKind::Pixelate => Self::Pixelate { cell_size: 0., offset: DVec2::ZERO },
+			EffectKind::ColorHalftone => Self::ColorHalftone {
+				radius: 0.,
+				red_angle: 0.,
+				green_angle: 0.,
+				blue_angle: 0.,
+				offset: DVec2::ZERO,
+				phase: 0.,
 			},
 			EffectKind::Desaturate => Self::Adjustment(Adjustment::Desaturate { method: Default::default() }),
 			EffectKind::GammaCorrection => Self::Adjustment(Adjustment::GammaCorrection { gamma: 0., inverse: false }),
@@ -1985,6 +2041,26 @@ impl EffectOperation {
 				visitor.parameter("offset", offset, DVec2::splat(10.));
 				visitor.parameter("edge_mode", edge_mode, GradientSpread::Clear);
 			}
+			Self::Pixelate { cell_size, offset } => {
+				visitor.parameter("cell_size", cell_size, 10.);
+				visitor.parameter("offset", offset, DVec2::ZERO);
+			}
+			// For PSD interop, the angles of its first three screens
+			Self::ColorHalftone {
+				radius,
+				red_angle,
+				green_angle,
+				blue_angle,
+				offset,
+				phase,
+			} => {
+				visitor.parameter("radius", radius, 8.);
+				visitor.parameter("red_angle", red_angle, 108.);
+				visitor.parameter("green_angle", green_angle, 162.);
+				visitor.parameter("blue_angle", blue_angle, 90.);
+				visitor.parameter("offset", offset, DVec2::ZERO);
+				visitor.parameter("phase", phase, 0.);
+			}
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -2219,6 +2295,18 @@ mod tests {
 				y_displacement: Graphic::from(Color::GREEN),
 				offset: DVec2::new(25., -5.),
 				edge_mode: GradientSpread::Pad,
+			},
+			EffectOperation::Pixelate {
+				cell_size: 7.5,
+				offset: DVec2::new(3., -2.5),
+			},
+			EffectOperation::ColorHalftone {
+				radius: 12.,
+				red_angle: 0.,
+				green_angle: 45.,
+				blue_angle: 90.,
+				offset: DVec2::new(-4., 6.),
+				phase: 25.,
 			},
 		];
 

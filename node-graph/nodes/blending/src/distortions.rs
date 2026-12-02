@@ -422,3 +422,89 @@ fn displace<T>(
 	);
 	content
 }
+
+/// Breaks the input graphics into a grid of square cells, each filled with the average color of the content within it.
+#[node_macro::node(category("Raster: Filter"))]
+fn pixelate<T>(
+	_: impl Ctx,
+	/// The content to break into cells.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// How wide and tall each cell is. The content's edges cut short the cells they cross.
+	#[unit(" px")]
+	#[range]
+	#[hard(0..)]
+	#[soft(2..200)]
+	#[default(10.)]
+	cell_size: Item<f64>,
+	/// Where a corner of the grid of cells lies, measured from the content's origin.
+	#[unit(" px")]
+	offset: Item<DVec2>,
+) -> Item<T> {
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::Pixelate {
+			cell_size: *cell_size.element(),
+			offset: *offset.element(),
+		}),
+	);
+	content
+}
+
+/// Prints each color channel of the input graphics as dots of ink on a white ground, each channel on its own turned screen of dots, larger where the channel is darker.
+#[node_macro::node(category("Raster: Filter"))]
+#[allow(clippy::too_many_arguments)]
+fn color_halftone<T>(
+	_: impl Ctx,
+	/// The content to print.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	content: Item<T>,
+	/// The radius of a dot where its channel is black, which fills its cell. Each channel's dots lie this times √2 apart.
+	#[unit(" px")]
+	#[range]
+	#[hard(0..)]
+	#[soft(4..127)]
+	#[default(8.)]
+	radius: Item<f64>,
+	/// How far clockwise the red channel's screen of dots turns.
+	#[unit("°")]
+	#[range]
+	#[soft(-180..180)]
+	#[default(108.)]
+	red_angle: Item<f64>,
+	/// How far clockwise the green channel's screen of dots turns.
+	#[unit("°")]
+	#[range]
+	#[soft(-180..180)]
+	#[default(162.)]
+	green_angle: Item<f64>,
+	/// How far clockwise the blue channel's screen of dots turns.
+	#[unit("°")]
+	#[range]
+	#[soft(-180..180)]
+	#[default(90.)]
+	blue_angle: Item<f64>,
+	/// The point each channel's screen of dots turns about, measured from the content's origin.
+	#[unit(" px")]
+	offset: Item<DVec2>,
+	/// How far each channel's screen of dots slides along both of its axes, as a share of the spacing between dots. At 0%, each screen has a dot at the Offset.
+	#[unit("%")]
+	#[range]
+	#[soft(0..100)]
+	phase: Item<f64>,
+) -> Item<T> {
+	let mut content = content;
+	stamp_effect(
+		&mut content,
+		Effect::new(&EffectOperation::ColorHalftone {
+			radius: *radius.element(),
+			red_angle: *red_angle.element(),
+			green_angle: *green_angle.element(),
+			blue_angle: *blue_angle.element(),
+			offset: *offset.element(),
+			phase: *phase.element(),
+		}),
+	);
+	content
+}

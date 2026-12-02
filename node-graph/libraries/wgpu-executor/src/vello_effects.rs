@@ -9,7 +9,7 @@ use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::effect_layers::{EffectLayers, EffectPiece, LayerPart, PiecePlace, is_pixel_filter};
 use graphic_types::effects::{EffectCapture, GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill, OutlineFill, bevel_light, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset};
 use graphic_types::masks::{mask_feather_sigma, masked_radius_blur_levels};
-use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, RadialBlur, WarpTessellation, warp_frame, warp_of};
+use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, HalftoneScreen, RadialBlur, WarpTessellation, warp_frame, warp_of};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowSource, GlowTechnique};
 use raster_kernels::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH, chamfer_passes};
 use raster_kernels::resample_kernels::MotionBlurShear;
@@ -24,6 +24,8 @@ mod styles;
 mod warp;
 
 use resample::Displacement;
+#[cfg(test)]
+pub(crate) use resample::TABLE_DIMENSION_LIMIT;
 
 /// The format of the images the passes produce, with the precision to keep soft gradients smooth.
 pub(crate) const WORKING_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -824,6 +826,58 @@ impl EffectPasses {
 					let undisplaced = full.take().unwrap_or_else(|| recorder.scale(content, 1.));
 					full = Some(recorder.displace(undisplaced, Displacement::Maps(&maps), frame, edge_mode));
 					filled = filled.map(|filled| recorder.displace(filled, Displacement::Maps(&maps), frame, edge_mode));
+				}
+				EffectOperation::Pixelate { cell_size, offset } => {
+					// Cells no wider than a pixel along either axis hold a pixel each, so they change nothing
+					let Some(frame) = &frame else { continue };
+					if cell_size * graphic_types::effects::spans_along_axes(lengths_to_pixels).max_element() <= 1. {
+						continue;
+					}
+
+					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
+					let unpixelated = full.take().unwrap_or_else(|| recorder.scale(content, 1.));
+					full = Some(recorder.pixelate(unpixelated, cell_size, offset, frame));
+					filled = filled.map(|filled| recorder.pixelate(filled, cell_size, offset, frame));
+				}
+				EffectOperation::ColorHalftone { .. } => {
+					let Some(frame) = &frame else { continue };
+					let Some(screens) = HalftoneScreen::of(operation, frame) else { continue };
+
+					// Each texel's share of the content that the fill left fades the printed dots, rather than printing the faded content's fainter dots
+					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
+					let shares = (filled.as_ref()).map(|filled| {
+						recorder.run(
+							"fill_shares",
+							WORKING_FORMAT,
+							recorder.size,
+							filled,
+							None,
+							Some(full.as_ref().unwrap_or(content)),
+							Parameters::default(),
+						)
+					});
+					let unfaded = filled.take().map(|filled| {
+						let unfaded = recorder.run(
+							"at_full_coverage",
+							WORKING_FORMAT,
+							recorder.size,
+							&filled,
+							Some(full.as_ref().unwrap_or(content)),
+							None,
+							Parameters::default(),
+						);
+						recorder.textures.release(filled);
+						unfaded
+					});
+					let unprinted = full.take().unwrap_or_else(|| recorder.scale(content, 1.));
+					let printed = recorder.halftone(unprinted, &screens, frame);
+					if let (Some(shares), Some(unfaded)) = (shares, unfaded) {
+						let printed_filled = recorder.halftone(unfaded, &screens, frame);
+						let faded = recorder.run("faded_by_shares", WORKING_FORMAT, recorder.size, &printed_filled, Some(&printed), Some(&shares), Parameters::default());
+						[printed_filled, shares].into_iter().for_each(|texture| recorder.textures.release(texture));
+						filled = Some(faded);
+					}
+					full = Some(printed);
 				}
 				EffectOperation::Adjustment(_) => {
 					// A run of adjustments is carried out from its first row, in a pass for each standalone step and one for the steps between them
