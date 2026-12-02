@@ -30,7 +30,7 @@ use graphic_types::filters::is_random_field_filter;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::masks::{MaskMode, masked_radius_blur_levels};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::resampling::{EffectFrame, FrameWarp, frame_of_bounds};
+use graphic_types::resampling::{EffectFrame, frame_of_bounds};
 use graphic_types::vector_types::gradient::{Gradient, GradientForm};
 use graphic_types::vector_types::vector::click_target::{ClickTarget, FreePoint, TargetPath};
 use graphic_types::vector_types::vector::misc::dvec2_to_point;
@@ -1127,6 +1127,7 @@ fn svg_expresses(operation: &EffectOperation) -> bool {
 		| EffectOperation::Pinch { .. }
 		| EffectOperation::Spherize { .. }
 		| EffectOperation::PolarCoordinates { .. }
+		| EffectOperation::Warp { .. }
 		| EffectOperation::Ripple { .. }
 		| EffectOperation::Wave { .. }
 		| EffectOperation::Displace { .. } => false,
@@ -1874,6 +1875,7 @@ fn write_svg_effects_filter_on_lattice(
 			| EffectOperation::Pinch { .. }
 			| EffectOperation::Spherize { .. }
 			| EffectOperation::PolarCoordinates { .. }
+			| EffectOperation::Warp { .. }
 			| EffectOperation::Ripple { .. }
 			| EffectOperation::Wave { .. }
 			| EffectOperation::Displace { .. } => continue,
@@ -5199,7 +5201,7 @@ fn changes_endless_content_in_view(effects: &Effects) -> bool {
 
 /// Whether any of the effects is a warp that changes something, which it does within its frame even to endless content.
 fn warps_change_endless_content(effects: &Effects) -> bool {
-	effects.operations().any(|operation| FrameWarp::of(&operation).is_some() && !operation.changes_nothing())
+	effects.operations().any(|operation| operation.is_warp() && !operation.changes_nothing())
 }
 
 /// The area in view in the current user space, grown past it by how far the `effects` and the groups around them read, for endless content that its filters or warps change there, if it has any.
@@ -7190,6 +7192,113 @@ mod tests {
 		assert_eq!(region_sizes.0.len(), 1, "the line is culled");
 	}
 
+	/// Records where in the document each effects group's region a Vello scene renders begins, drawing nothing.
+	/// Its far corner isn't recorded, since a region's texture rounds its size up.
+	struct RegionOrigins(Vec<DVec2>);
+
+	impl crate::vello_scene_builder::EffectsRenderer for RegionOrigins {
+		fn renders_effects(&self) -> bool {
+			true
+		}
+
+		fn render_effects(
+			&mut self,
+			_: glam::UVec2,
+			view: kurbo::Affine,
+			_: &Effects,
+			_: &EffectLayers,
+			_: f32,
+			_: f32,
+			_: DAffine2,
+			_: Option<graphic_types::resampling::EffectFrame>,
+			_: Option<graphic_types::effects::EffectCapture>,
+			_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
+			_: &mut dyn FnMut(&mut VelloSceneBuilder),
+		) -> Vec<(wgpu::Texture, BlendMode)> {
+			let origin = view.inverse() * kurbo::Point::ZERO;
+			self.0.push(DVec2::new(origin.x, origin.y));
+			Vec::new()
+		}
+	}
+
+	#[test]
+	fn vello_regions_of_warped_groups_hold_what_their_children_paint_past_them() {
+		use graphic_types::WarpStyle;
+		use kurbo::Shape;
+
+		// A group bent within a square on the rectangle it holds, whose shadow paints past the rectangle and outside the square, where it stays
+		let size = DVec2::new(400., 200.);
+		let shadow = drop_shadow(0., 0., 20.);
+		let mut rectangle = Vector::item_from_bezpath(&kurbo::Rect::new(0., 0., size.x, size.y).to_path(0.1));
+		rectangle.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
+		rectangle.set_attribute(ATTR_EFFECTS, Effects::from_operations([shadow.clone()]));
+		let placement = DAffine2::from_translation(DVec2::splat(300.));
+
+		for style in [WarpStyle::Flag, WarpStyle::Arc, WarpStyle::Twist] {
+			let warp = warp_effect(style, 50., square_on(DAffine2::from_scale(size)));
+			let mut group = Item::new_from_element(Graphic::VectorList(List::new_from_item(rectangle.clone())));
+			group.set_attribute(ATTR_TRANSFORM, placement);
+			group.set_attribute(ATTR_EFFECTS, Effects::from_operations([warp.clone()]));
+
+			let mut region_origins = RegionOrigins(Vec::new());
+			let mut scene = VelloSceneBuilder::new(1200, 1000, kurbo::Affine::IDENTITY, 4096).with_effects_renderer(&mut region_origins);
+			List::new_from_item(group).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+			drop(scene);
+
+			let [origin] = region_origins.0[..] else {
+				panic!("expected the group's region, got {:?}", region_origins.0)
+			};
+			let [patch_min, _] = warp_patch_box(&warp, placement, |_| true);
+			let shadow_min = placement.translation - shadow.reach();
+			assert!(
+				origin.cmple(patch_min).all() && origin.cmple(shadow_min).all(),
+				"{style:?} bends to {patch_min} and the shadow reaches {shadow_min}, past the region from {origin}"
+			);
+		}
+	}
+
+	#[test]
+	fn vello_keeps_a_vector_with_a_warp_reaching_into_a_tilted_canvas() {
+		use graphic_types::WarpStyle;
+		use kurbo::Shape;
+
+		// A rise with both distortions within a square on the rectangle, which reaches past a corner of the square on both sides there, which a tilted canvas turns off the view's axes
+		let size = DVec2::new(200., 100.);
+		let warp = graphic_types::EffectOperation::Warp {
+			style: WarpStyle::Rise,
+			bend: -50.,
+			horizontal_distortion: 50.,
+			vertical_distortion: 50.,
+			vertical: false,
+			transform: square_on(DAffine2::from_scale(size)),
+		};
+		let mut rectangle = Vector::item_from_bezpath(&kurbo::Rect::new(0., 0., size.x, size.y).to_path(0.1));
+		rectangle.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
+		rectangle.set_attribute(ATTR_EFFECTS, Effects::from_operations([warp.clone()]));
+
+		let extent = 1000.;
+		for degrees in [30_f64, -30., 45., 135.] {
+			let turn = DAffine2::from_angle(degrees.to_radians());
+			let [min, max] = warp_patch_box(&warp, turn, |_| true);
+			let middle = (min + max) / 2.;
+
+			// The bent square reaching 6 pixels into the view past each of its edges, so it's drawn through its effects group rather than culled
+			for shift in [
+				DVec2::new(6. - max.x, extent / 2. - middle.y),
+				DVec2::new(extent / 2. - middle.x, 6. - max.y),
+				DVec2::new(extent - 6. - min.x, extent / 2. - middle.y),
+				DVec2::new(extent / 2. - middle.x, extent - 6. - min.y),
+			] {
+				let view = kurbo::Affine::new((DAffine2::from_translation(shift) * turn).to_cols_array());
+				let mut region_origins = RegionOrigins(Vec::new());
+				let mut scene = VelloSceneBuilder::new(extent as u16, extent as u16, view, 4096).with_effects_renderer(&mut region_origins);
+				List::new_from_item(rectangle.clone()).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
+				drop(scene);
+				assert_eq!(region_origins.0.len(), 1, "tilted {degrees} degrees and shifted by {shift}, the rectangle is culled");
+			}
+		}
+	}
+
 	#[test]
 	fn vello_finds_the_frame_of_content_only_for_effects_that_take_it() {
 		/// Records whether each effects group a Vello scene renders comes with its content's frame, drawing nothing.
@@ -7968,6 +8077,235 @@ mod tests {
 			"{:?}",
 			deferred.bounds
 		);
+	}
+
+	fn warp_effect(style: graphic_types::WarpStyle, bend: f64, transform: DAffine2) -> graphic_types::EffectOperation {
+		graphic_types::EffectOperation::Warp {
+			style,
+			bend,
+			horizontal_distortion: 0.,
+			vertical_distortion: 0.,
+			vertical: false,
+			transform,
+		}
+	}
+
+	/// The transform placing a Warp's square on the unit square that `placement` places, as on the frame of content it places.
+	fn square_on(placement: DAffine2) -> DAffine2 {
+		placement * DAffine2::from_translation(DVec2::splat(0.5))
+	}
+
+	/// The box of where the Warp `effect` bends the points (u, v) of its square that `within` takes, sampled densely, in a space that `space` maps its effect space into.
+	fn warp_patch_box(effect: &graphic_types::EffectOperation, space: DAffine2, within: impl Fn(DVec2) -> bool) -> [DVec2; 2] {
+		let (warp, transform) = graphic_types::resampling::warp_of(effect).unwrap();
+		let placement = transform * DAffine2::from_translation(DVec2::splat(-0.5));
+		let mesh = warp.mesh(DVec2::new(placement.matrix2.x_axis.length(), placement.matrix2.y_axis.length()));
+		(0..201 * 201)
+			.map(|index| DVec2::new((index % 201) as f64, (index / 201) as f64) / 200.)
+			.filter(|&uv| within(uv))
+			.map(|uv| (space * placement).transform_point2(mesh.point(uv)))
+			.fold([DVec2::INFINITY, DVec2::NEG_INFINITY], |[min, max], point| [min.min(point), max.max(point)])
+	}
+
+	/// The bounds of the images deferred to the GPU when `list` renders to SVG, in the user spaces their markup is drawn in.
+	fn deferred_image_bounds(list: List<Graphic>) -> Vec<[DVec2; 2]> {
+		let mut render = SvgRender::new();
+		let render_params = RenderParams {
+			for_export: true,
+			..Default::default()
+		};
+		list.render_svg(&mut render, &render_params);
+		render.deferred_images.iter().map(|deferred| deferred.bounds).collect()
+	}
+
+	#[test]
+	fn deferred_images_of_warped_groups_hold_what_their_children_paint_past_them() {
+		use graphic_types::raster_types::Image;
+		use graphic_types::{Effect, EffectOperation, WarpStyle, stamp_effect};
+
+		// A group bent within a square on the image it holds, which a blur spreads past its edges and the square, where it stays
+		let size = DVec2::new(400., 200.);
+		let blur = EffectOperation::Blur {
+			radius_mask: Default::default(),
+			radius: 5.,
+			box_blur: false,
+			gamma: false,
+		};
+		let nested = Effects::from_operations([blur.clone()]).reach_around(DAffine2::IDENTITY, [DVec2::ZERO, size], 0.).max_element();
+		for style in [WarpStyle::Flag, WarpStyle::Arc, WarpStyle::Rise, WarpStyle::Twist] {
+			let warp = warp_effect(style, 50., square_on(DAffine2::from_scale(size)));
+			let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
+			stamp_effect(&mut image, Effect::new(&blur));
+			let mut group = Item::new_from_element(Graphic::RasterCPU(Box::new(image)));
+			stamp_effect(&mut group, Effect::new(&warp));
+
+			let [bounds] = deferred_image_bounds(List::new_from_item(group))[..] else {
+				panic!("expected one deferred image")
+			};
+			let [patch_min, patch_max] = warp_patch_box(&warp, DAffine2::IDENTITY, |_| true);
+			let [painted_min, painted_max] = [patch_min.min(DVec2::splat(-nested)), patch_max.max(size + nested)];
+			assert!(
+				bounds[0].cmple(painted_min).all() && bounds[1].cmpge(painted_max).all(),
+				"{style:?} paints from {painted_min} to {painted_max}, past the image's {bounds:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn deferred_images_of_warped_items_in_turned_groups_hold_their_whole_bend() {
+		use graphic_types::raster_types::Image;
+		use graphic_types::{Effect, WarpStyle, stamp_effect};
+
+		// An image bent within a square on it inside a group turned by the angle, with its markup drawn upright in the group's space
+		for (style, size) in [
+			(WarpStyle::Arc, DVec2::new(400., 200.)),
+			(WarpStyle::ArcUpper, DVec2::new(400., 100.)),
+			(WarpStyle::Rise, DVec2::new(400., 200.)),
+		] {
+			for degrees in [0_f64, 30., 45., 90.] {
+				let warp = warp_effect(style, 50., square_on(DAffine2::from_scale(size)));
+				let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
+				stamp_effect(&mut image, Effect::new(&warp));
+				let group = Item::new_from_element(Graphic::RasterCPU(Box::new(image))).with_attribute(ATTR_TRANSFORM, DAffine2::from_angle(degrees.to_radians()));
+
+				let [bounds] = deferred_image_bounds(List::new_from_item(group))[..] else {
+					panic!("expected one deferred image")
+				};
+				let patch = warp_patch_box(&warp, DAffine2::IDENTITY, |_| true);
+				assert!(
+					bounds[0].cmple(patch[0]).all() && bounds[1].cmpge(patch[1]).all(),
+					"{style:?} turned {degrees} degrees bends to {patch:?}, past the image's {bounds:?}"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn layers_grow_by_how_far_their_turned_leaves_bend() {
+		use graphic_types::raster_types::Image;
+		use graphic_types::{Effect, WarpStyle, stamp_effect};
+
+		// A layer holding an image turned by the angle, bent within a square on it, which turns with it in the effect space
+		let cases = [
+			(WarpStyle::Rise, DVec2::new(100., 400.)),
+			(WarpStyle::Arc, DVec2::new(100., 400.)),
+			(WarpStyle::Flag, DVec2::new(100., 400.)),
+			(WarpStyle::ArcUpper, DVec2::new(400., 100.)),
+		];
+		for (style, size) in cases {
+			for degrees in [0_f64, 30., 90., 180.] {
+				let placement = DAffine2::from_angle(degrees.to_radians()) * DAffine2::from_scale(size);
+				let warp = warp_effect(style, 50., square_on(placement));
+				let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
+				stamp_effect(&mut image, Effect::new(&warp));
+				let layer = Item::new_from_element(Graphic::RasterCPU(Box::new(image)));
+
+				let RenderBoundingBox::Rectangle(bounds) = graphic_list_painted_bounds(&List::new_from_item(layer), true) else {
+					panic!("expected bounds")
+				};
+				let patch = warp_patch_box(&warp, DAffine2::IDENTITY, |_| true);
+				assert!(
+					bounds[0].cmple(patch[0]).all() && bounds[1].cmpge(patch[1]).all(),
+					"{style:?} turned {degrees} degrees bends to {patch:?}, past the layer's {bounds:?}"
+				);
+			}
+		}
+
+		// An ellipse doesn't fill its square, so turned off its axes, its bounds hold less than its square's
+		use kurbo::Shape;
+		let size = DVec2::new(400., 100.);
+		let ellipse = kurbo::Ellipse::new((size.x / 2., size.y / 2.), (size.x / 2., size.y / 2.), 0.).to_path(0.01);
+		for (style, bend) in [(WarpStyle::Inflate, 50.), (WarpStyle::Arch, 50.), (WarpStyle::ArcUpper, 50.), (WarpStyle::Squeeze, -50.)] {
+			for degrees in [30_f64, 45.] {
+				let placement = DAffine2::from_angle(degrees.to_radians());
+				let warp = warp_effect(style, bend, square_on(placement * DAffine2::from_scale(size)));
+				let mut shape = Vector::item_from_bezpath(&ellipse);
+				shape.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
+				shape.set_attribute(ATTR_TRANSFORM, placement);
+				stamp_effect(&mut shape, Effect::new(&warp));
+				let layer = Item::new_from_element(Graphic::Vector(Box::new(shape)));
+
+				let RenderBoundingBox::Rectangle(bounds) = graphic_list_painted_bounds(&List::new_from_item(layer), true) else {
+					panic!("expected bounds")
+				};
+				let patch = warp_patch_box(&warp, DAffine2::IDENTITY, |uv| (uv - 0.5).length() <= 0.5);
+				assert!(
+					bounds[0].cmple(patch[0]).all() && bounds[1].cmpge(patch[1]).all(),
+					"{style:?} on an ellipse turned {degrees} degrees bends to {patch:?}, past the layer's {bounds:?}"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn layers_grow_by_how_far_their_bent_leaves_stretch() {
+		use graphic_types::raster_types::Image;
+		use graphic_types::{Effect, WarpStyle, stamp_effect};
+
+		// An image bent within a square on it while square, then stretched four times as wide, as a transform after the warp does
+		let square = DVec2::splat(100.);
+		let warp = warp_effect(WarpStyle::Arc, 50., square_on(DAffine2::from_scale(square)));
+		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(square));
+		stamp_effect(&mut image, Effect::new(&warp));
+		image.set_attribute(ATTR_TRANSFORM, DAffine2::from_scale(square * DVec2::new(4., 1.)));
+		let layer = Item::new_from_element(Graphic::RasterCPU(Box::new(image)));
+
+		let RenderBoundingBox::Rectangle(bounds) = graphic_list_painted_bounds(&List::new_from_item(layer), true) else {
+			panic!("expected bounds")
+		};
+
+		// The square's arcs, stretched with it
+		let patch = warp_patch_box(&warp, DAffine2::from_scale(DVec2::new(4., 1.)), |_| true);
+		assert!(
+			bounds[0].cmple(patch[0]).all() && bounds[1].cmpge(patch[1]).all(),
+			"the bend reaches {patch:?}, past the layer's {bounds:?}"
+		);
+	}
+
+	#[test]
+	fn svg_filter_regions_of_groups_in_turned_groups_hold_their_childrens_bend() {
+		use graphic_types::raster_types::Image;
+		use graphic_types::{Effect, EffectOperation, WarpStyle, stamp_effect};
+
+		// A group turned by the angle, holding a blurred group, holding an image bent within a square on it, upright in the turned group's space
+		let size = DVec2::new(400., 100.);
+		let warp = warp_effect(WarpStyle::ArcUpper, 50., square_on(DAffine2::from_scale(size)));
+		let blur = EffectOperation::Blur {
+			radius_mask: Default::default(),
+			radius: 5.,
+			box_blur: false,
+			gamma: false,
+		};
+		for degrees in [0_f64, 30., 45., 90.] {
+			let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
+			stamp_effect(&mut image, Effect::new(&warp));
+			let mut blurred = Item::new_from_element(Graphic::RasterCPU(Box::new(image)));
+			stamp_effect(&mut blurred, Effect::new(&blur));
+			let turned = Item::new_from_element(Graphic::Graphic(Box::new(blurred))).with_attribute(ATTR_TRANSFORM, DAffine2::from_angle(degrees.to_radians()));
+
+			let mut render = SvgRender::new();
+			let render_params = RenderParams {
+				for_export: true,
+				..Default::default()
+			};
+			List::new_from_item(turned).render_svg(&mut render, &render_params);
+
+			// The blur's filter region, in the turned group's space, holds the bulge the image's markup draws
+			let filter = render.svg_defs.split("<filter").nth(1).expect("expected the blur's filter");
+			let attribute = |name: &str| -> f64 {
+				let value = filter.split(&format!(" {name}=\"")).nth(1).and_then(|rest| rest.split('"').next());
+				value.and_then(|value| value.parse().ok()).unwrap_or_else(|| panic!("the filter has no {name}"))
+			};
+			let region = [
+				DVec2::new(attribute("x"), attribute("y")),
+				DVec2::new(attribute("x") + attribute("width"), attribute("y") + attribute("height")),
+			];
+			let patch = warp_patch_box(&warp, DAffine2::IDENTITY, |_| true);
+			assert!(
+				region[0].cmple(patch[0]).all() && region[1].cmpge(patch[1]).all(),
+				"turned {degrees} degrees, the bend reaches {patch:?}, past the filter's {region:?}"
+			);
+		}
 	}
 
 	#[test]

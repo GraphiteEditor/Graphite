@@ -7,7 +7,7 @@ use graphic_types::vector_types::GradientSpread;
 use raster_kernels::resample_kernels::MotionBlurShear;
 
 /// The tap array holding the frame's maps between the texture and its local space, and half its size, where the resampling shaders read them.
-fn frame_taps(frame: &EffectFrame) -> [[f32; 4]; PARAMETER_TAPS] {
+pub(super) fn frame_taps(frame: &EffectFrame) -> [[f32; 4]; PARAMETER_TAPS] {
 	let to_local = frame.pixels_to_local().to_cols_array().map(|value| value as f32);
 	let to_pixels = frame.local_to_pixels().to_cols_array().map(|value| value as f32);
 	let half = (frame.size / 2.).as_vec2();
