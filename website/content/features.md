@@ -68,9 +68,9 @@ Marrying vector and raster under one roof enables both art forms to complement e
 
 <div class="roadmap">
 	<div class="feature-icons">
-		<!-- Formulation -->
+		<!-- Inception -->
 		<div class="feature-icon complete heading" data-year="2020">
-			<h3>— Formulation —</h3>
+			<h3>— Inception —</h3>
 		</div>
 		<div class="feature-icon complete" title="Development Complete">
 			<img class="atlas" style="--atlas-index: 40" src="https://static.graphite.art/icons/icon-atlas-roadmap__6.png" alt="" />

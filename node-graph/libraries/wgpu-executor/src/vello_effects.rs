@@ -21,6 +21,7 @@ use wgpu::util::DeviceExt;
 
 mod blend_if;
 mod filters;
+mod layer_blend;
 mod masks;
 mod resample;
 mod styles;
@@ -167,7 +168,7 @@ impl EffectPasses {
 			log::warn!("This GPU can't render into the formats layer effects need, so content draws without its effects");
 		}
 
-		// The filters', resampling, styles', masks', and Blend If's passes live in files of their own, sharing this one's bindings and helpers
+		// The filters', resampling, styles', masks', Blend If's, and layer blending's passes live in files of their own, sharing this one's bindings and helpers
 		let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
 			label: Some("vello_effects.wgsl"),
 			source: wgpu::ShaderSource::Wgsl(
@@ -179,7 +180,8 @@ impl EffectPasses {
 					include_str!("vello_warp.wgsl"),
 					include_str!("vello_styles.wgsl"),
 					include_str!("vello_masks.wgsl"),
-					include_str!("vello_blend_if.wgsl")
+					include_str!("vello_blend_if.wgsl"),
+					include_str!("vello_layer_blend.wgsl")
 				)
 				.into(),
 			),
@@ -263,7 +265,8 @@ impl EffectPasses {
 			.clone()
 	}
 
-	/// Carries out `effects` on `content`, a texture of premultiplied pixels, returning each of the `layers` they draw in a pooled texture of [`WORKING_FORMAT`] the same size, with the mode it blends by.
+	/// Carries out `effects` on `content`, a texture of premultiplied pixels, returning each of the `layers` they draw in a pooled texture of [`WORKING_FORMAT`] the same size, with the mode it blends by
+	/// (normal for one in a mode Vello's layers lack, which comes back blended onto the `backdrop` already).
 	/// `effect_to_pixels` places the effects' space on the texture's pixels, `fill` fades the content but not the shadows and glows cast from it, and `opacity` fades the layers.
 	/// The `frame`, in the texture's pixels, is the content's extent, which displacements take as their own.
 	/// `paints` holds the effects' drawn paints in order, each rendered over the same pixels as the content.
@@ -296,6 +299,16 @@ impl EffectPasses {
 		};
 		let lengths_to_pixels = effect_to_pixels.matrix2;
 		let length_scale = lengths_to_pixels.determinant().abs().sqrt();
+
+		// A fill moving the content toward its layer mode's neutral color leaves the content at full strength, for its layer to blend by that fill.
+		// Color Dodge and Color Burn layers blend so only where they read what lies beneath (see `EffectLayers::content_reads_backdrop`), and with nothing to read, natively.
+		let content_mode = layers.content_layer().map(|layer| layers.layers[layer].blend_mode);
+		let natively_otherwise = content_mode.is_some_and(|blend_mode| !blend_mode.reads_backdrop());
+		let content_blends_onto_backdrop = layers.content_reads_backdrop(fill) && !(natively_otherwise && backdrop.is_none());
+		let (fill, blend_fill) = match content_blends_onto_backdrop && content_mode.is_some_and(|blend_mode| blend_mode.fill_moves_layer_toward_neutral()) {
+			true => (1., fill),
+			false => (fill, 1.),
+		};
 
 		// The content at full strength, which casts every silhouette, read from the content itself (whatever its format) until a pass replaces it
 		let mut full: Option<wgpu::Texture> = None;
@@ -1130,7 +1143,7 @@ impl EffectPasses {
 
 		// Each layer stacks its parts in order: what lies beneath the content, then the content with what lies within it
 		let mut content_image = Some(content_image);
-		let mut results = Vec::new();
+		let (mut results, mut content_result) = (Vec::new(), None);
 		for (index, layer) in layers.layers.iter().enumerate() {
 			let holds_content = Some(index) == content_layer;
 			let mut stack = if holds_content { beneath.take() } else { None };
@@ -1199,8 +1212,15 @@ impl EffectPasses {
 				let faded = recorder.run("apply_mask", WORKING_FORMAT, recorder.size, &result, Some(fade), None, Parameters::default());
 				recorder.replace(&mut result, faded);
 			}
+			if holds_content {
+				content_result = Some(results.len());
+			}
 			results.push((result, layer.blend_mode));
 		}
+
+		// A layer in a mode Vello's layers lack blends onto what lies beneath here, before the Blend Ifs fade the blended layer
+		let content_result = content_result.filter(|_| content_blends_onto_backdrop);
+		recorder.blend_onto_backdrop(backdrop, blend_fill, content_result, &mut results);
 
 		// Blend If's ranges of what lies beneath fade every layer, like the opacity varying across them
 		let underlying = underlying_ranges(&every_operation);
