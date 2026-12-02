@@ -9,11 +9,11 @@ impl PassRecorder<'_> {
 	/// How much the `mask` graphic's texture shows the content at each pixel, from 0 to 1, matching the CPU's `mask_strength`.
 	/// Its coverage is softened by a Gaussian of standard deviation `sigma` in pixels, then mapped through its `density` percentage, flipped if `invert`.
 	pub(super) fn mask_strength(&mut self, mask: &wgpu::Texture, mode: MaskMode, density: f64, sigma: f64, invert: bool) -> wgpu::Texture {
-		let mode = Parameters {
-			values: [if mode == MaskMode::Alpha { 1. } else { 0. }, 0., 0., 0.],
+		let weights = Parameters {
+			values: mode.channel_weights(),
 			..Default::default()
 		};
-		let mut coverage = self.run("mask_coverage", COVERAGE_FORMAT, self.size, mask, None, None, mode);
+		let mut coverage = self.run("mask_coverage", COVERAGE_FORMAT, self.size, mask, None, None, weights);
 
 		if sigma >= NEGLIGIBLE_LENGTH {
 			coverage = self.blur(coverage, BlurKernel::Gaussian { sigma }, false);
