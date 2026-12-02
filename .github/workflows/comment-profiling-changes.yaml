@@ -51,6 +51,8 @@ jobs:
         with:
           # Cache on Cargo.lock file
           cache-on-failure: true
+          # Saved only by master pushes, since a PR's saved cache is readable only by that PR yet counts toward the repo's size limit
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Install gungraun-runner and valgrind
         uses: gungraun/setup-gungraun@62591572561bb2f4ed2ae300b8a8bea99ea8ddaf # v1.1.3
