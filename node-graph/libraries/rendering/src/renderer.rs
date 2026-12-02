@@ -1679,7 +1679,7 @@ fn write_svg_effects_filter_on_lattice(
 				let luminance = match paint_markup {
 					Some(markup) => {
 						let image = primitives.paint_image(markup, region);
-						primitives.mask_coverage(&image, MaskMode::Luminance)
+						primitives.mask_coverage(&image, MaskMode::LuminanceSvg)
 					}
 					None => primitives.map(map_capture(0)),
 				};
@@ -8497,7 +8497,8 @@ mod tests {
 		let mut defs = String::new();
 		write_svg_effects_filter(&mut defs, &effects, &layers, 0, 1., 1., bounds, 0, &paints, leading.end..trailing.start, 1.).unwrap();
 		assert_eq!(defs.matches("<feImage").count(), 1, "{defs}");
-		assert!(defs.contains(r#"type="luminanceToAlpha""#) && defs.contains(r#"stdDeviation="2 2""#), "{defs}");
+		assert!(defs.contains(r#"type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.3 0.59 0.11 0 0""#), "{defs}");
+		assert!(defs.contains(r#"stdDeviation="2 2""#) && !defs.contains("luminanceToAlpha"), "{defs}");
 		assert!(defs.contains(r#"<feFuncA type="linear" slope="-0.5" intercept="1" />"#), "{defs}");
 
 		// The two trailing masks become one, which shows the content the second masks, while the leading one stands alone
@@ -8524,6 +8525,40 @@ mod tests {
 			.unwrap_or_else(|_| panic!("blurs and masks draw one layer"));
 		assert_eq!(filter.maps.len(), 1);
 		assert!(!defs.contains("<feImage") && defs.contains(r##"<feFlood flood-color="#000000" flood-opacity="1""##), "{defs}");
+	}
+
+	#[test]
+	fn svg_mask_coverage_weighs_luminance_as_the_cpu_and_gpu_do_in_each_mode() {
+		use graphic_types::MaskMode;
+		use graphic_types::masks::{SVG_LUMINANCE_WEIGHTS, mask_coverage};
+
+		let coverage_markup = |mode| {
+			let mut primitives = SvgFilterPrimitives::default();
+			primitives.mask_coverage("image", mode);
+			primitives.markup
+		};
+		let primaries = [[1., 0., 0., 1.], [0., 1., 0., 1.], [0., 0., 1., 1.]];
+
+		// The default mode's matrix leaves the color empty and takes the luminance of pure red, green, and blue into alpha as the CPU and GPU do
+		let markup = coverage_markup(MaskMode::Luminance);
+		let values = markup.split(r#"type="matrix" values=""#).nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+		let values: Vec<f32> = values.split(' ').filter_map(|value| value.parse().ok()).collect();
+		assert!(values.len() == 20 && values[..15].iter().all(|&value| value == 0.), "{markup}");
+		let alpha_row = |channels: [f32; 4]| (0..4).map(|channel| values[15 + channel] * channels[channel]).sum::<f32>() + values[19];
+		let levels = primaries.map(|primary| (alpha_row(primary) * 255.).round() as u8);
+		assert_eq!(levels, [77, 150, 28], "{markup}");
+		assert_eq!(levels, primaries.map(|primary| (mask_coverage(primary, MaskMode::Luminance) * 255.).round() as u8));
+
+		// The SVG mode is SVG's own `luminanceToAlpha`, whose weights the CPU and GPU take
+		let markup = coverage_markup(MaskMode::LuminanceSvg);
+		assert!(markup.contains(r#"type="luminanceToAlpha""#) && !markup.contains(r#"type="matrix""#), "{markup}");
+		assert_eq!(SVG_LUMINANCE_WEIGHTS, [0.2125, 0.7154, 0.0721]);
+
+		// Both take the luminance over black, which counts the color by its alpha, while the alpha mode takes the image as it is
+		for mode in [MaskMode::Luminance, MaskMode::LuminanceSvg] {
+			assert!(coverage_markup(mode).contains(r#"in="image" in2="effect-1" operator="over""#), "{mode:?}");
+		}
+		assert!(coverage_markup(MaskMode::Alpha).is_empty());
 	}
 
 	#[test]
