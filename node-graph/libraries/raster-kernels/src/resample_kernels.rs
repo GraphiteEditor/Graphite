@@ -116,6 +116,87 @@ fn sample_bilinear_on_side(plane: &Plane<[f32; 4]>, point: DVec2, frame: &Effect
 	std::array::from_fn(|channel| sum[channel] / covered - beside[channel] * (touched - covered) / covered)
 }
 
+/// The most corners a pixel clipped by the four sides of a frame can have.
+const CLIPPED_CORNERS: usize = 8;
+
+/// How much of each pixel (given by its corner) the `frame` covers: the share of its area left after clipping it by each of the frame's sides, which is none for a pixel the frame misses or only touches. O(1) per pixel.
+pub(crate) fn pixel_area_within(frame: &EffectFrame) -> impl Fn(DVec2) -> f64 {
+	let (to_local, half, extent) = (frame.pixels_to_local(), frame.size / 2., frame.pixel_extent());
+	// How far along the frame's local x and y a step across and a step down the pixels move
+	let rows = [to_local.matrix2.row(0), to_local.matrix2.row(1)];
+
+	move |pixel| {
+		let center = to_local.transform_point2(pixel + 0.5);
+
+		// Wholly within the frame, or wholly past one of its sides
+		if (center.abs() + extent).cmple(half).all() {
+			return 1.;
+		}
+		if (center.abs() - extent).cmpge(half).any() {
+			return 0.;
+		}
+
+		// The pixel's corners relative to its center, clipped by one side after another, each replacing the corners past it with where the edges cross it
+		let mut corners = [DVec2::ZERO; CLIPPED_CORNERS];
+		corners[..4].copy_from_slice(&[DVec2::new(-0.5, -0.5), DVec2::new(0.5, -0.5), DVec2::new(0.5, 0.5), DVec2::new(-0.5, 0.5)]);
+		let mut count = 4;
+		for side in 0..4 {
+			// How far past the side a corner lies, beyond the positive or negative end of the local axis it bounds (x for the first two sides, y for the others)
+			let (axis, sign) = (side / 2, if side % 2 == 0 { 1. } else { -1. });
+			let (direction, offset) = (rows[axis] * sign, sign * center[axis] - half[axis]);
+			let past = |corner: DVec2| direction.dot(corner) + offset;
+
+			let (mut clipped, mut clipped_count) = ([DVec2::ZERO; CLIPPED_CORNERS], 0);
+			let mut previous = corners[count - 1];
+			for &current in &corners[..count] {
+				let (previous_past, current_past) = (past(previous), past(current));
+				if (previous_past > 0.) != (current_past > 0.) && clipped_count < CLIPPED_CORNERS {
+					clipped[clipped_count] = previous.lerp(current, previous_past / (previous_past - current_past));
+					clipped_count += 1;
+				}
+				if current_past <= 0. && clipped_count < CLIPPED_CORNERS {
+					clipped[clipped_count] = current;
+					clipped_count += 1;
+				}
+				previous = current;
+			}
+
+			if clipped_count == 0 {
+				return 0.;
+			}
+			(corners, count) = (clipped, clipped_count);
+		}
+
+		// The area of what's left, by the shoelace formula
+		let twice_area: f64 = (0..count).map(|index| corners[index].perp_dot(corners[(index + 1) % count])).sum();
+		(twice_area.abs() / 2.).min(1.)
+	}
+}
+
+/// The premultiplied pixel at a `point` in pixels interpolated as [`sample_bilinear`] does, with each of the four pixels weighted by the share of it within a frame (`area_within` by its corner, see [`pixel_area_within`]), so none the frame misses is read.
+/// Where the frame covers none of them, the nearest it covers among the 16 around stands in, the first of those equally near.
+pub(crate) fn sample_bilinear_within(plane: &Plane<[f32; 4]>, point: DVec2, area_within: impl Fn(DVec2) -> f64) -> [f32; 4] {
+	let position = point - 0.5;
+	let base = position.floor();
+	let fraction = (position - base).as_vec2();
+
+	let (mut sum, mut total) = ([0.; 4], 0.);
+	for offset in [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE] {
+		let weights = (1. - fraction) + (2. * fraction - 1.) * offset.as_vec2();
+		let weight = weights.x * weights.y * area_within(base + offset) as f32;
+		if weight > 0. {
+			let color = pixel_or_transparent(plane, base + offset);
+			sum = std::array::from_fn(|channel| sum[channel] + color[channel] * weight);
+			total += weight;
+		}
+	}
+	if total > 0. {
+		return sum.map(|channel| channel / total);
+	}
+
+	nearest_around(point, |pixel| area_within(pixel) > 0.).map_or([0.; 4], |pixel| pixel_or_transparent(plane, pixel))
+}
+
 /// The premultiplied pixel of `plane` with its corner at `pixel`, or transparency past its edges.
 fn pixel_or_transparent(plane: &Plane<[f32; 4]>, pixel: DVec2) -> [f32; 4] {
 	let (x, y) = (pixel.x as i64, pixel.y as i64);
@@ -717,6 +798,73 @@ mod tests {
 			DAffine2::from_translation(DVec2::new(90.3, 89.6)) * DAffine2::from_angle(30_f64.to_radians()) * DAffine2::from_scale(DVec2::splat(100.)),
 			DAffine2::from_translation(DVec2::new(88.7, 91.2)) * DAffine2::from_angle(0.6) * DAffine2::from_cols_array(&[110., 0., 30., 60., 0., 0.]),
 		]
+	}
+
+	/// The share of the pixel with its corner at `pixel` within the `frame`, from the lengths of the frame's part of the rows across the pixel.
+	fn pixel_area_by_rows(frame: &EffectFrame, pixel: DVec2) -> f64 {
+		let (to_local, half) = (frame.pixels_to_local(), frame.size / 2.);
+
+		// The length of the part of the row across the pixel where both of the frame's local axes lie within it, each moving by `slope` along the row
+		let row_length = |y: f64| {
+			let start = to_local.transform_point2(DVec2::new(pixel.x, y));
+			let (mut first, mut last) = (0_f64, 1_f64);
+			for axis in 0..2 {
+				let slope = to_local.matrix2.row(axis).x;
+				if slope == 0. {
+					if start[axis].abs() > half[axis] {
+						return 0.;
+					}
+					continue;
+				}
+
+				let [low, high] = [-half[axis], half[axis]].map(|bound| (bound - start[axis]) / slope);
+				first = first.max(low.min(high));
+				last = last.min(low.max(high));
+			}
+			(last - first).max(0.)
+		};
+
+		// The rows where that length changes its slope (or jumps, along a level side): through the frame's corners, and where its sides cross the pixel's left and right edges
+		let corners = [DVec2::new(-1., -1.), DVec2::new(1., -1.), DVec2::ONE, DVec2::new(-1., 1.)].map(|corner| frame.local_to_pixels().transform_point2(corner * half));
+		let mut breaks = vec![pixel.y, pixel.y + 1.];
+		for (index, &corner) in corners.iter().enumerate() {
+			let next = corners[(index + 1) % 4];
+			breaks.push(corner.y);
+			if next.x != corner.x {
+				breaks.extend([pixel.x, pixel.x + 1.].map(|edge| corner.y + (next.y - corner.y) * (edge - corner.x) / (next.x - corner.x)));
+			}
+		}
+		breaks.retain(|y| (pixel.y..=pixel.y + 1.).contains(y));
+		breaks.sort_by(f64::total_cmp);
+
+		// Between them the length changes evenly, so its value midway through each span gives the span's area exactly
+		breaks.windows(2).map(|span| row_length((span[0] + span[1]) / 2.) * (span[1] - span[0])).sum()
+	}
+
+	#[test]
+	fn the_share_of_each_pixel_within_slanted_and_turned_frames_is_its_area_within_them() {
+		use graphic_types::resampling::warp_frame;
+
+		for transform in slanted_and_turned_squares() {
+			let frame = warp_frame(transform, glam::DAffine2::IDENTITY).unwrap();
+			let (to_local, half, extent) = (frame.pixels_to_local(), frame.size / 2., frame.pixel_extent());
+			let area_within = pixel_area_within(&frame);
+
+			// The pixels near the frame's sides, among them all those its sides cut through
+			let pixels = (0..180).flat_map(|y| (0..180).map(move |x| DVec2::new(x as f64, y as f64)));
+			let near_sides = pixels.filter(|&pixel| {
+				let center = to_local.transform_point2(pixel + 0.5).abs();
+				!(center + 2. * extent).cmple(half).all() && !(center - 2. * extent).cmpge(half).any()
+			});
+			for pixel in near_sides {
+				let (area, expected) = (area_within(pixel), pixel_area_by_rows(&frame, pixel));
+				assert!((area - expected).abs() < 1e-9, "{pixel} has {area} within {transform} rather than {expected}");
+			}
+		}
+
+		// The pixel just past the slanted square's left side, which its corner nearest the square misses by 0.03, has none within it
+		let frame = warp_frame(slanted_and_turned_squares()[0], glam::DAffine2::IDENTITY).unwrap();
+		assert_eq!(pixel_area_within(&frame)(DVec2::new(69., 89.)), 0.);
 	}
 
 	#[test]
