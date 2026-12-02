@@ -30,7 +30,7 @@ use graphic_types::filters::is_random_field_filter;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::masks::{MaskMode, masked_radius_blur_levels};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::resampling::{FrameWarp, frame_of_bounds};
+use graphic_types::resampling::{EffectFrame, FrameWarp, frame_of_bounds};
 use graphic_types::vector_types::gradient::{Gradient, GradientForm};
 use graphic_types::vector_types::vector::click_target::{ClickTarget, FreePoint, TargetPath};
 use graphic_types::vector_types::vector::misc::dvec2_to_point;
@@ -319,6 +319,18 @@ impl ItemCompositing<'_> {
 		}
 	}
 
+	/// The content's `bounds` grown to cover its `frame` (placed in the same space) where the effects paint anywhere in their frame, since a turned item's own bounds leave out its frame's corners.
+	fn bounds_with_frame(&self, bounds: RenderBoundingBox, frame: impl FnOnce() -> Option<DAffine2>) -> RenderBoundingBox {
+		let RenderBoundingBox::Rectangle([min, max]) = bounds else { return bounds };
+		if !self.effects.is_some_and(|(effects, _)| effects.paint_across_frame()) {
+			return bounds;
+		}
+		let Some([frame_min, frame_max]) = frame().and_then(|frame| EffectFrame::new(frame, DAffine2::IDENTITY)).map(|frame| frame.pixel_bounds()) else {
+			return bounds;
+		};
+		RenderBoundingBox::Rectangle([min.min(frame_min), max.max(frame_max)])
+	}
+
 	/// Draws the content `draw` draws through the effects group, given the content's bounds in the scene's space. Rendering a split scene calls `draw` again for each part.
 	/// `transform` maps the space the content's item is placed in, where the effects' drawn paints are placed too, into the scene's space.
 	/// The `frame` places the unit square on the content's bounds in its own space, carried into the scene's space, for effects relative to the content's extent.
@@ -350,14 +362,11 @@ impl ItemCompositing<'_> {
 
 		// A drawn paint lies in the space the content's item is placed in, or one following the content in the content's own space
 		let paint_params = render_params.for_pattern();
-		let paints: Vec<(Graphic, DAffine2)> = effects
-			.operations()
-			.filter_map(|operation| {
-				let paint = operation.drawn_paint()?.clone();
-				let paint_transform = if operation.drawn_paint_follows_content() { transform * self.placement } else { transform };
-				Some((paint, paint_transform))
-			})
-			.collect();
+		let mut paints: Vec<(Graphic, DAffine2)> = Vec::new();
+		for operation in effects.operations() {
+			let paint_transform = if operation.drawn_paint_follows_content() { transform * self.placement } else { transform };
+			paints.extend(operation.drawn_paints().map(|paint| (paint.clone(), paint_transform)));
+		}
 		let draw_paint = |index: usize, scene: &mut VelloSceneBuilder| {
 			let Some((paint, paint_transform)) = paints.get(index) else { return };
 			paint.render_to_vello(scene, *paint_transform, &paint_params);
@@ -713,7 +722,7 @@ fn draw_effect_runs(
 	let run = effects.run(rows.clone());
 
 	// The run's drawn paints follow those of the rows before it
-	let paints_before = effects.operations_in(0..rows.start).filter(|operation| operation.drawn_paint().is_some()).count();
+	let paints_before = effects.operations_in(0..rows.start).map(|operation| operation.drawn_paints().count()).sum::<usize>();
 	let mut draw_run_paint = |index: usize, scene: &mut VelloSceneBuilder| draw_paint(paints_before + index, scene);
 
 	if earlier.is_empty() {
@@ -828,7 +837,7 @@ fn nested_effects_reach(graphic: &Graphic, transform: DAffine2, counts: fn(&Effe
 	}
 }
 
-/// The bounds of the items in `list`, as [`graphic_list_bounding_box`] finds them, each grown by how far its effects and those nested anywhere inside it paint past it.
+/// The bounds of the items in `list`, as [`graphic_list_bounding_box`] finds them, each grown to the frames its effects and those nested anywhere inside it paint anywhere in, and by how far they paint past it.
 /// Without `maps_resolved`, as in an SVG with no GPU to render its maps and images, only the effects SVG then draws past the content count (see [`svg_draws_past_content`]).
 pub fn graphic_list_painted_bounds(list: &List<Graphic>, maps_resolved: bool) -> RenderBoundingBox {
 	let counts: fn(&EffectOperation) -> bool = if maps_resolved { |_| true } else { svg_draws_past_content };
@@ -836,9 +845,11 @@ pub fn graphic_list_painted_bounds(list: &List<Graphic>, maps_resolved: bool) ->
 	let item_bounds = |index| {
 		let element = list.element(index)?;
 		let transform = list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
-		let RenderBoundingBox::Rectangle([min, max]) = graphic_thumbnail_bounding_box(element, transform) else {
+		let RenderBoundingBox::Rectangle(bounds) = graphic_thumbnail_bounding_box(element, transform) else {
 			return None;
 		};
+		let frames = maps_resolved.then(|| item_painted_frames(element, list.attribute(ATTR_EFFECTS, index), transform)).flatten();
+		let [min, max] = frames.map_or(bounds, |frames| Quad::combine_bounds(bounds, frames));
 
 		let nested = nested_effects_reach(element, transform, counts);
 		let own = (list.attribute::<Effects>(ATTR_EFFECTS, index)).map_or(DVec2::ZERO, |effects| {
@@ -1115,7 +1126,10 @@ fn svg_expresses(operation: &EffectOperation) -> bool {
 		| EffectOperation::Twirl { .. }
 		| EffectOperation::Pinch { .. }
 		| EffectOperation::Spherize { .. }
-		| EffectOperation::PolarCoordinates { .. } => false,
+		| EffectOperation::PolarCoordinates { .. }
+		| EffectOperation::Ripple { .. }
+		| EffectOperation::Wave { .. }
+		| EffectOperation::Displace { .. } => false,
 		_ => true,
 	}
 }
@@ -1524,13 +1538,12 @@ fn write_svg_effects_filter(
 	write_svg_effects_filter_on_lattice(svg_defs, effects, layers, layer, fill, opacity, bounds, capture_offset, paints, filtered, pixels_per_length, true)
 }
 
-/// The drawn paint of an effect that SVG draws as markup, which is any but a bevel's texture, a box blur's radius mask, or a radius mask markup can't draw (see [`masks::radius_mask_draws_as_markup`]), since SVG takes those through the GPU's maps.
+/// The drawn paint of an effect that SVG draws as markup, which is any but a bevel's texture, a displacement's maps, a box blur's radius mask, or a radius mask markup can't draw (see [`masks::radius_mask_draws_as_markup`]), since those reach SVG through the GPU.
 fn svg_drawn_paint(operation: &EffectOperation) -> Option<&Graphic> {
-	let paint = operation.drawn_paint()?;
 	match operation {
-		EffectOperation::BevelAndEmboss { .. } => None,
+		EffectOperation::BevelAndEmboss { .. } | EffectOperation::Displace { .. } => None,
 		EffectOperation::Blur { radius_mask, box_blur, .. } if *box_blur || !masks::radius_mask_draws_as_markup(radius_mask) => None,
-		_ => Some(paint),
+		_ => operation.drawn_paints().next(),
 	}
 }
 
@@ -1860,7 +1873,10 @@ fn write_svg_effects_filter_on_lattice(
 			| EffectOperation::Twirl { .. }
 			| EffectOperation::Pinch { .. }
 			| EffectOperation::Spherize { .. }
-			| EffectOperation::PolarCoordinates { .. } => continue,
+			| EffectOperation::PolarCoordinates { .. }
+			| EffectOperation::Ripple { .. }
+			| EffectOperation::Wave { .. }
+			| EffectOperation::Displace { .. } => continue,
 		};
 
 		for (plane, within, color, blend_mode) in planes {
@@ -2595,6 +2611,8 @@ pub struct RenderMetadata {
 	pub appearance_attributes: HashMap<NodeId, Arc<Appearance>>,
 	/// Per-layer distance its effects paint past its content, in document pixels, for layers with effects.
 	pub effects_reach: HashMap<NodeId, f64>,
+	/// Per-layer bounding box of the frames that its effects and those nested in it paint anywhere in, in document pixels, for layers with such effects.
+	pub effects_frames: HashMap<NodeId, [DVec2; 2]>,
 	pub backgrounds: Vec<Background>,
 }
 
@@ -2621,6 +2639,7 @@ impl RenderMetadata {
 			vector_data,
 			appearance_attributes,
 			effects_reach,
+			effects_frames,
 			backgrounds,
 		} = self;
 		upstream_footprints.extend(other.upstream_footprints.iter());
@@ -2634,6 +2653,7 @@ impl RenderMetadata {
 		vector_data.extend(other.vector_data.iter().map(|(id, data)| (*id, data.clone())));
 		appearance_attributes.extend(other.appearance_attributes.iter().map(|(id, data)| (*id, data.clone())));
 		effects_reach.extend(other.effects_reach.iter());
+		effects_frames.extend(other.effects_frames.iter());
 
 		// TODO: Find a better non O(n^2) way to merge backgrounds
 		for background in &other.backgrounds {
@@ -2849,6 +2869,10 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 			},
 			bounds => bounds,
 		};
+		let frame = || match drawn_bounding_box(element, DAffine2::IDENTITY) {
+			RenderBoundingBox::Rectangle(bounds) => Some(frame_of_bounds(bounds, transform)),
+			_ => None,
+		};
 
 		// Warps change even content without edges within their frames, so its effects, masks included, are carried out over the area in view, as for an endless color or gradient
 		let endless_area = match effects {
@@ -2874,7 +2898,14 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 				Some(effects) if effects.any_takes_frame() => nested_effects_reach(element, transform, |_| true),
 				_ => DVec2::ZERO,
 			};
-			let deferred = start_deferred_markup(render, render_params, &compositing, effects_bounds, nested_reach.max_element());
+
+			let deferred = start_deferred_markup(
+				render,
+				render_params,
+				&compositing,
+				|| compositing.bounds_with_frame(effects_bounds(), frame),
+				nested_reach.max_element(),
+			);
 			let filters = compositing.svg_filters(render, render_params, effects_bounds, |keeps| Graphic::Graphic(Box::new(effects_content(item, element.clone(), keeps))));
 			let filtered = filters.is_some();
 
@@ -2972,7 +3003,12 @@ fn render_graphic_item_to_vello<'a>(
 		RenderBoundingBox::Rectangle(_) => nested_effects_reach(element, transform, |_| true),
 		_ => DVec2::ZERO,
 	};
-	let layer_rect = match bounds {
+	// The frame is the group's bounds in its own space, without what nested effects reach past them
+	let frame = || match drawn_bounding_box(element, DAffine2::IDENTITY) {
+		RenderBoundingBox::Rectangle(bounds) => Some(frame_of_bounds(bounds, transform)),
+		_ => None,
+	};
+	let layer_rect = match compositing.bounds_with_frame(bounds, frame) {
 		RenderBoundingBox::Rectangle(bounds) => Some(inflate_bounds(bounds, compositing.reach_around(bounds, nested_reach.max_element()) + nested_reach)),
 		_ => None,
 	};
@@ -2993,11 +3029,6 @@ fn render_graphic_item_to_vello<'a>(
 	let effects_bounds = || match bounds {
 		RenderBoundingBox::Rectangle(bounds) => rect_bounds(inflate_bounds(bounds, nested_reach)),
 		bounds => bounds,
-	};
-	// The frame is the group's bounds in its own space, without what nested effects reach past them
-	let frame = || match drawn_bounding_box(element, DAffine2::IDENTITY) {
-		RenderBoundingBox::Rectangle(bounds) => Some(frame_of_bounds(bounds, transform)),
-		_ => None,
 	};
 	let draw_content = |scene: &mut VelloSceneBuilder| {
 		compositing.draw_with_effects(scene, parent_transform, render_params, effects_bounds, frame, nested_reach.max_element(), |scene| {
@@ -3062,6 +3093,9 @@ fn collect_graphic_item_metadata(item: ItemRef<'_, Graphic>, metadata: &mut Rend
 		let reach = (own + nested).max_element();
 		if reach > 0. {
 			metadata.effects_reach.insert(layer, reach);
+		}
+		if let Some(frames) = item_painted_frames(element, item.attribute(ATTR_EFFECTS), footprint.transform) {
+			metadata.effects_frames.insert(layer, frames);
 		}
 	}
 
@@ -3884,7 +3918,13 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 				.stroke_inclusive_bounding_box_with_transform(paths, item_transform, stroke.as_ref())
 				.map_or(RenderBoundingBox::None, RenderBoundingBox::Rectangle)
 		};
-		let deferred = start_deferred_markup(render, render_params, &compositing, bounds, 0.);
+		let frame = || {
+			let stroke = appearance().and_then(|appearance| appearance.fill_and_stroke().stroke);
+			let paths = item.attribute::<List<Path>>(ATTR_PATHS).unwrap_or_else(|| no_paths());
+			let bounds = vector.stroke_inclusive_bounding_box_with_transform(paths, DAffine2::IDENTITY, stroke.as_ref())?;
+			Some(frame_of_bounds(bounds, item.attribute_cloned_or_default(ATTR_TRANSFORM)))
+		};
+		let deferred = start_deferred_markup(render, render_params, &compositing, || compositing.bounds_with_frame(bounds(), frame), 0.);
 		// The filter's maps are of the effects that remain after those folded into the paints, which it numbers them by, and the folded ones keep alpha
 		let filters = compositing.svg_filters(render, render_params, bounds, |keeps| {
 			let mut content = effects_content(item, vector.clone(), keeps);
@@ -5955,9 +5995,96 @@ fn generator_thumbnail_bounding_box(item: ItemRef<'_, Generator>, transform: DAf
 	}
 }
 
-/// The bounds a graphic draws within, like the `BoundingBox` trait's with strokes included, but laying out its text, which that reports as `None`,
-/// and confining content without edges, like a color layer, to the extent its leading masks give it. O(items), with a layout for each text item.
+/// The bounds a graphic draws within, like the `BoundingBox` trait's with strokes included, but laying out its text, which that reports as `None`.
+/// They also hold the frames of the items with effects that paint anywhere in their frame, since a turned item's own bounds leave out its frame's corners. O(items), with a layout for each text item.
 fn drawn_bounding_box(graphic: &Graphic, transform: DAffine2) -> RenderBoundingBox {
+	// A group's frame holds its content, so it stands in for the content's bounds, while a vector's is added to them
+	if matches!(graphic, Graphic::Graphic(_) | Graphic::GraphicList(_)) {
+		return drawn_bounds(graphic, transform, true);
+	}
+
+	match (drawn_content_bounding_box(graphic, transform), painted_frames_bounds(graphic, transform)) {
+		(RenderBoundingBox::Rectangle(drawn), Some(frames)) => RenderBoundingBox::Rectangle(Quad::combine_bounds(drawn, frames)),
+		(RenderBoundingBox::None, Some(frames)) => RenderBoundingBox::Rectangle(frames),
+		(drawn, _) => drawn,
+	}
+}
+
+/// The bounding box, in the space `transform` maps into, of the frames of the vector items directly in `graphic` with effects that paint anywhere in their frame.
+/// A group's frame takes the place of its content's bounds in [`drawn_bounds`].
+fn painted_frames_bounds(graphic: &Graphic, transform: DAffine2) -> Option<[DVec2; 2]> {
+	let paints_across = |effects: Option<&Effects>| effects.is_some_and(Effects::paint_across_frame);
+	let placed = |local: [DVec2; 2], item_transform: DAffine2| (transform * item_transform * Quad::from_box(local)).bounding_box();
+
+	let frames: Vec<[DVec2; 2]> = match graphic {
+		Graphic::Vector(item) if paints_across(item.attribute(ATTR_EFFECTS)) => graphic_types::graphic::vector_item_local_bounds(item)
+			.map(|local| placed(local, item.attribute_cloned_or_default(ATTR_TRANSFORM)))
+			.into_iter()
+			.collect(),
+		Graphic::VectorList(list) => (0..list.len())
+			.filter(|&index| paints_across(list.attribute(ATTR_EFFECTS, index)))
+			.filter_map(|index| {
+				Some(placed(
+					graphic_types::graphic::vector_list_item_local_bounds(list, index)?,
+					list.attribute_cloned_or_default(ATTR_TRANSFORM, index),
+				))
+			})
+			.collect(),
+		_ => Vec::new(),
+	};
+	frames.into_iter().reduce(Quad::combine_bounds)
+}
+
+/// The bounding box, in the space `transform` maps into, of the frames of the items in `graphic` and nested anywhere inside it with effects that paint anywhere in their frame.
+/// Thumbnails and exports add these to the content's bounds, which leave out a turned item's frame corners. O(items), with a layout for each such text item.
+fn nested_painted_frames(graphic: &Graphic, transform: DAffine2) -> Option<[DVec2; 2]> {
+	let paints_across = |effects: Option<&Effects>| effects.is_some_and(Effects::paint_across_frame);
+	// A text item's frame is its padded layout
+	let text_frame = |item: ItemRef<'_, String>| {
+		let mut bounds = None;
+		accumulate_text_item_bounds(item, transform, true, &mut bounds);
+		bounds
+	};
+
+	match graphic {
+		Graphic::Graphic(item) => item_painted_frames(item.element(), item.attribute(ATTR_EFFECTS), transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM)),
+		Graphic::GraphicList(list) => (0..list.len())
+			.filter_map(|index| {
+				let placement = transform * list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
+				item_painted_frames(list.element(index)?, list.attribute(ATTR_EFFECTS, index), placement)
+			})
+			.reduce(Quad::combine_bounds),
+		Graphic::Text(item) if paints_across(item.attribute(ATTR_EFFECTS)) => text_frame(ItemRef::Item(item)),
+		Graphic::TextList(list) => (0..list.len())
+			.filter(|&index| paints_across(list.attribute(ATTR_EFFECTS, index)))
+			.filter_map(|index| text_frame(ItemRef::ListItem(list, index)))
+			.reduce(Quad::combine_bounds),
+		// A raster's frame is its own bounds, which the content's bounds already hold
+		other => painted_frames_bounds(other, transform),
+	}
+}
+
+/// The [`nested_painted_frames`] of an item with the `element` that `placement` places and these `effects`: its own frame, which holds the rest, if the effects paint anywhere in it.
+fn item_painted_frames(element: &Graphic, effects: Option<&Effects>, placement: DAffine2) -> Option<[DVec2; 2]> {
+	if !effects.is_some_and(Effects::paint_across_frame) {
+		return nested_painted_frames(element, placement);
+	}
+
+	// Placed as the renderers place it: the element's drawn bounds in its own space, carried through the placement
+	match drawn_bounding_box(element, DAffine2::IDENTITY) {
+		RenderBoundingBox::Rectangle(local) => Some((placement * Quad::from_box(local)).bounding_box()),
+		_ => None,
+	}
+}
+
+/// The bounds a graphic's content draws within, without the frames that [`drawn_bounding_box`] adds, confining content without edges (like a color layer) to the extent its leading masks give it.
+fn drawn_content_bounding_box(graphic: &Graphic, transform: DAffine2) -> RenderBoundingBox {
+	drawn_bounds(graphic, transform, false)
+}
+
+/// The bounds [`drawn_content_bounding_box`] gives, or if `group_frames`, with each group directly in `graphic` bounded by its frame where its effects paint anywhere in the frame.
+/// The frame holds the group's content, so a group is descended into once either way.
+fn drawn_bounds(graphic: &Graphic, transform: DAffine2, group_frames: bool) -> RenderBoundingBox {
 	fn confined(bounds: RenderBoundingBox, effects: Option<&Effects>, placement: DAffine2) -> RenderBoundingBox {
 		match (bounds, effects.and_then(|effects| masks::masked_extent(effects, placement))) {
 			(RenderBoundingBox::Infinite, Some(extent)) => RenderBoundingBox::Rectangle(extent),
@@ -5983,19 +6110,30 @@ fn drawn_bounding_box(graphic: &Graphic, transform: DAffine2) -> RenderBoundingB
 		}))
 	}
 
+	// A group's bounds as placed, or its frame's: its element's bounds in its own space, carried through the placement
+	let group = |element: &Graphic, effects: Option<&Effects>, placement: DAffine2| {
+		let framed = group_frames && effects.is_some_and(Effects::paint_across_frame);
+		let bounds = match framed.then(|| drawn_bounding_box(element, DAffine2::IDENTITY)) {
+			Some(RenderBoundingBox::Rectangle(local)) => RenderBoundingBox::Rectangle((placement * Quad::from_box(local)).bounding_box()),
+			// Content without edges, or with nothing drawn, is so wherever it's placed
+			Some(bounds) => bounds,
+			None => drawn_bounding_box(element, placement),
+		};
+		confined(bounds, effects, placement)
+	};
+
 	let mut text_bounds = None;
 	match graphic {
 		Graphic::Text(item) => accumulate_text_item_bounds(ItemRef::Item(item), transform, true, &mut text_bounds),
 		Graphic::TextList(list) => (0..list.len()).for_each(|index| accumulate_text_item_bounds(ItemRef::ListItem(list, index), transform, true, &mut text_bounds)),
 		Graphic::Graphic(item) => {
 			let placement = transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
-			return confined(drawn_bounding_box(item.element(), placement), item.attribute::<Effects>(ATTR_EFFECTS), placement);
+			return group(item.element(), item.attribute::<Effects>(ATTR_EFFECTS), placement);
 		}
 		Graphic::GraphicList(list) => {
 			return combined((0..list.len()).filter_map(|index| {
-				let element = list.element(index)?;
 				let placement = transform * list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index);
-				Some(confined(drawn_bounding_box(element, placement), list.attribute::<Effects>(ATTR_EFFECTS, index), placement))
+				Some(group(list.element(index)?, list.attribute::<Effects>(ATTR_EFFECTS, index), placement))
 			}));
 		}
 		Graphic::Color(item) => {
@@ -7215,12 +7353,13 @@ mod tests {
 		assert!(spans(corner, thumbnail(true)), "the thumbnail frames {:?}", thumbnail(true));
 		assert!(spans(30., thumbnail(false)), "the thumbnail without the GPU frames {:?}", thumbnail(false));
 
-		// Exports hold the corners for both layers by how far the square reaches past the disc
+		// Exports hold the corners for both layers by how far the square reaches past the disc, rather than by the content's frame
 		let mut metadata = RenderMetadata::default();
 		document.collect_metadata(&mut metadata, Footprint::default(), None, None);
 		for layer in [NodeId(1), NodeId(2)] {
 			let reach = metadata.effects_reach.get(&layer).copied();
 			assert!(reach.is_some_and(|reach| (reach - (corner - 30.)).abs() < 0.05), "the layer {layer:?} reaches {reach:?}");
+			assert_eq!(metadata.effects_frames.get(&layer), None, "the layer {layer:?} reports a frame");
 		}
 	}
 
@@ -7855,6 +7994,35 @@ mod tests {
 			},
 		);
 		assert!(render.deferred_images.is_empty(), "{}", render.svg.to_svg_string());
+	}
+
+	#[test]
+	fn drawn_bounds_of_nested_displaced_groups_descend_into_each_once() {
+		use graphic_types::EffectOperation;
+		use graphic_types::raster_types::Image;
+		use graphic_types::vector_types::GradientSpread;
+
+		// A 10 by 10 image inside 26 groups, each a unit right of the one around it with a displacement painting across its frame
+		let image = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+		let ripple = EffectOperation::Ripple {
+			amount: 100.,
+			size: 16.,
+			edge_mode: GradientSpread::Pad,
+		};
+		let nested = (0..26).fold(Graphic::RasterCPU(Box::new(image)), |inner, _| {
+			let group = Item::new_from_element(inner)
+				.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::X))
+				.with_attribute(ATTR_EFFECTS, Effects::from_operations([ripple.clone()]));
+			Graphic::Graphic(Box::new(group))
+		});
+
+		// Descending into each group twice would visit the image 2^26 times
+		let start = std::time::Instant::now();
+		let bounds = drawn_bounding_box(&nested, DAffine2::IDENTITY);
+		let duration = start.elapsed();
+
+		assert_eq!(bounds, RenderBoundingBox::Rectangle([DVec2::new(26., 0.), DVec2::new(36., 10.)]));
+		assert!(duration.as_secs_f64() < 2., "the bounds took {duration:?}");
 	}
 
 	#[test]

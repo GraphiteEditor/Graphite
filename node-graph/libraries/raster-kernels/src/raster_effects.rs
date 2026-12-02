@@ -7,12 +7,12 @@ use crate::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH
 use crate::generators::pattern_sampler;
 use crate::layer_blending::blend_layer;
 use crate::masks::{feather_strength, mask_strength, masked, masked_box_blur_luminances, masked_radius_blur, masked_radius_blur_codes, variable_box_blur};
-use crate::resample_kernels::{MotionBlurShear, frame_warped, motion_blurred, radial_blurred};
-use crate::value_effects::{adjustments, evaluate_gradient_effects, filled_color};
+use crate::resample_kernels::{MotionBlurShear, displaced, frame_warped, motion_blurred, radial_blurred};
+use crate::value_effects::{adjusted_gradient, adjustments, evaluate_gradient_effects, filled_color};
 use core_types::FallibleVec2Operations;
 use core_types::blending::BlendMode;
 use core_types::color::{linear_to_srgb, srgb_to_linear};
-use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_FORM, Item};
+use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_FORM, Item, List};
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_BLEND_MODE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color};
 use glam::{DAffine2, DMat2, DVec2};
@@ -26,11 +26,11 @@ use graphic_types::effects::{
 use graphic_types::filters::sharpens_coverage;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::masks::masked_radius_blur_levels;
-use graphic_types::resampling::{FrameWarp, RadialBlur, warp_frame};
+use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, RadialBlur, map_displacement, warp_frame};
 use raster_types::parallel_rows::fill_rows;
 use raster_types::{CPU, Image, Raster};
 use std::collections::HashMap;
-use vector_types::gradient::{Gradient, GradientForm, GradientSettings};
+use vector_types::gradient::{Gradient, GradientForm, GradientSettings, GradientSpread};
 
 mod styles;
 
@@ -70,6 +70,33 @@ pub fn adjusted_raster(raster: &Raster<CPU>, adjustments: &[Adjustment]) -> Rast
 		adjustments.iter().for_each(|adjustment| adjust_colors(adjustment, &mut image.data));
 		Raster::new_cpu(image)
 	})
+}
+
+/// A map image's pixels with its own adjustments carried out, since they act on each pixel alone, and the opacity fading them.
+/// `None` for a map with other effects, or with adjustments changing alpha that its fill would fade first, which can't be taken into its pixels that way.
+fn adjusted_map_raster(item: &Item<Raster<CPU>>) -> Option<(Raster<CPU>, f32)> {
+	let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.);
+	let opacity = (item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) * fill) as f32;
+	let adjustments = item.attribute::<Effects>(ATTR_EFFECTS).map_or(Some(Vec::new()), |effects| {
+		(effects.operations().filter(|operation| !operation.changes_nothing()))
+			.map(|operation| match operation {
+				EffectOperation::Adjustment(adjustment) if !matches!(adjustment, Adjustment::ColorOverlay { .. }) => Some(adjustment),
+				_ => None,
+			})
+			.collect::<Option<Vec<_>>>()
+	})?;
+
+	// A fill fades the image before its adjustments, so with one, only those keeping alpha commute with it
+	if fill < 1. && !adjustments.iter().all(crate::adjustments::preserves_alpha) {
+		return None;
+	}
+
+	let raster = if adjustments.is_empty() {
+		item.element().clone()
+	} else {
+		adjusted_raster(item.element(), &adjustments)
+	};
+	Some((raster, opacity))
 }
 
 /// The image of the `effects` carried out on `raster`, which `transform` places in the document, with the transform placing that larger image.
@@ -134,6 +161,8 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 		}
 	}
 	let (margin_x, margin_y) = (margin.x as usize, margin.y as usize);
+	// Where the plane's pixels lie in the image's own space, which displacement maps are drawn in
+	let pixels_to_content = DAffine2::from_scale(size.recip()) * DAffine2::from_translation(-DVec2::new(margin_x as f64, margin_y as f64));
 
 	// The content at full strength, which casts every silhouette, and the content faded by the fill, which shows in the result
 	let mut full = Plane::<[f32; 4]>::new(width + 2 * margin_x, height + 2 * margin_y);
@@ -170,8 +199,9 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 		// Delete this baking once its callers read back the GPU's renders, which are exact.
 		let pixels_per_length = spans_along_axes(effect_to_pixels);
 
-		// The effect space placed on the plane, past its margin
+		// Displacements take the image's own rectangle in the effect space as their frame, which moves with it
 		let effect_to_plane = DAffine2::from_translation(DVec2::new(margin_x as f64, margin_y as f64)) * DAffine2::from_mat2(effect_to_pixels);
+		let frame = EffectFrame::new(DAffine2::from_mat2(effect_to_pixels.inverse()) * DAffine2::from_scale(size), effect_to_plane);
 
 		// A layered effect's coverages become pieces, which the content knocks out once its layer is drawn, and a flattened one is knocked out by the faded content now
 		let layered = index >= layers.flattened;
@@ -550,6 +580,45 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				};
 				full = warped(&full);
 				filled = filled.map(|filled| warped(&filled));
+			}
+			EffectOperation::Ripple { .. } | EffectOperation::Wave { .. } => {
+				let (Some(frame), Some((field, edge_mode))) = (&frame, DisplacementField::of(operation)) else {
+					continue;
+				};
+				let displacer = field.displacer(frame.origin);
+				let displacement = |local: DVec2, _| displacer(local);
+
+				merge_beneath(&mut full, &mut filled, &mut beneath);
+				full = displaced(&full, displacement, frame, edge_mode);
+				filled = filled.map(|filled| displaced(&filled, displacement, frame, edge_mode));
+			}
+			EffectOperation::Displace { edge_mode, .. } => {
+				let Some(frame) = &frame else { continue };
+				// A map that moves nothing needn't be readable
+				let maps: Option<Vec<_>> = (operation.displacement_maps().into_iter().flatten())
+					.filter(|(_, movement)| *movement != DVec2::ZERO)
+					.map(|(map, movement)| Some((displacement_map_sampler(map)?, movement)))
+					.collect();
+				let Some(maps) = maps else {
+					log::warn!("Displace can't read its map in a baked raster, so it's left out there");
+					continue;
+				};
+
+				// How far the maps' colors at each pixel's center move the content there, within the range the GPU renders the maps in
+				let mut displacements = vec![DVec2::ZERO; full.data.len()];
+				fill_rows(&mut displacements, full.width, |y, row| {
+					for (x, displacement) in row.iter_mut().enumerate() {
+						let point = pixels_to_content.transform_point2(DVec2::new(x as f64 + 0.5, y as f64 + 0.5));
+						*displacement = (maps.iter())
+							.map(|(sample_map, movement)| map_displacement(sample_map(point).map(|channel| channel.clamp(0., 1.)), *movement))
+							.sum();
+					}
+				});
+
+				merge_beneath(&mut full, &mut filled, &mut beneath);
+				let displacement = |_, index: usize| displacements[index];
+				full = displaced(&full, displacement, frame, edge_mode);
+				filled = filled.map(|filled| displaced(&filled, displacement, frame, edge_mode));
 			}
 			EffectOperation::Adjustment(ref adjustment) => {
 				merge_beneath(&mut full, &mut filled, &mut beneath);
@@ -1013,10 +1082,10 @@ fn bevel_height(silhouette: &Plane<f32>, style: BevelStyle, technique: BevelTech
 	}
 }
 
-/// The color of the operation's drawn paint at each pixel's center in an image `width` by `height`, which is the image of `size` pixels that `transform` places grown by `margin` on each side.
+/// The color of the operation's drawn paint (the first, for one drawing several) at each pixel's center in an image `width` by `height`, which is the image of `size` pixels that `transform` places grown by `margin` on each side.
 /// A paint following the content is placed with it. `None` if the operation has no paint the CPU can draw.
 fn drawn_paint_colors(operation: &EffectOperation, transform: DAffine2, size: DVec2, (margin_x, margin_y): (usize, usize), width: usize, height: usize) -> Option<Vec<Color>> {
-	let paint = operation.drawn_paint()?;
+	let paint = operation.drawn_paints().next()?;
 	let placement = match operation.drawn_paint_follows_content() {
 		true => transform,
 		false => DAffine2::IDENTITY,
@@ -1059,11 +1128,8 @@ fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + 
 			Some(Box::new(move |_| faded(color, opacity)))
 		}
 		Graphic::RasterCPU(item) => {
-			// Carrying out an image's effects fades it by its fill, which they take from it, so its opacity is found after
-			let item = evaluate_raster_effects((**item).clone());
-			let opacity = paint_opacity(&item);
-			let to_pixels = DAffine2::from_scale(DVec2::new(item.element().width as f64, item.element().height as f64)) * inverse(item.attribute_cloned_or_default(ATTR_TRANSFORM))?;
-			Some(Box::new(move |point| faded(sample_bilinear_gamma(item.element(), to_pixels.transform_point2(point)), opacity)))
+			let (sample, opacity) = evaluated_image_sampler(item)?;
+			Some(Box::new(move |point| faded(sample(point), opacity)))
 		}
 		Graphic::Generator(item) => {
 			let opacity = paint_opacity(item);
@@ -1079,39 +1145,20 @@ fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + 
 			Some(Box::new(move |point| faded(evaluator.evaluate(position(point)), opacity)))
 		}
 		Graphic::Graphic(item) => nested_sampler(item.element(), &|key| item.attributes().get_any(key)),
-		// Each graphic of a list lies over those before it, which only the renderers can mix by other blend modes
 		Graphic::GraphicList(list) => {
-			let samplers = (0..list.len())
-				.map(|index| {
-					let attribute = |key: &str| list.attribute_any(key, index);
-					let normal = attribute(ATTR_BLEND_MODE)
-						.and_then(|blend_mode| blend_mode.downcast_ref::<BlendMode>())
-						.is_none_or(|&blend_mode| blend_mode == BlendMode::Normal);
-					normal.then(|| nested_sampler(list.element(index)?, &attribute)).flatten()
-				})
-				.collect::<Option<Vec<_>>>()?;
-			Some(Box::new(move |point| {
-				let stacked = samplers.iter().fold([0.; 4], |beneath: [f32; 4], sampler| {
-					let over = premultiplied_gamma_channels(sampler(point));
-					std::array::from_fn(|channel| over[channel] + beneath[channel] * (1. - over[3]))
-				});
-				straight_linear_color(stacked)
-			}))
+			let stacked = stacked_sampler(list, |element, attribute| {
+				let sample = nested_sampler(element, attribute)?;
+				Some(Box::new(move |point| premultiplied_gamma_channels(sample(point))))
+			})?;
+			Some(Box::new(move |point| straight_linear_color(stacked(point))))
 		}
 		_ => None,
 	}
 }
 
-/// Samples a graphic nested within an envelope, with the `attribute` lookup giving its placement and opacity, or `None` if the envelope holds effects, which only the renderers can carry out on everything within it.
+/// Samples a graphic nested within an envelope, with the `attribute` lookup giving its placement and opacity, or `None` if the envelope holds effects that change something, which only the renderers can carry out on everything within it.
 fn nested_sampler<'a>(element: &'a Graphic, attribute: &dyn Fn(&str) -> Option<&'a dyn std::any::Any>) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + 'a>> {
-	let read = |key: &str| attribute(key).and_then(|value| value.downcast_ref::<f64>()).copied().unwrap_or(1.);
-	if attribute(ATTR_EFFECTS).is_some() {
-		return None;
-	}
-
-	let placement = attribute(ATTR_TRANSFORM).and_then(|value| value.downcast_ref::<DAffine2>()).copied().unwrap_or_default();
-	let to_nested = (placement.matrix2.determinant() != 0.).then(|| placement.inverse())?;
-	let opacity = (read(ATTR_OPACITY) * read(ATTR_OPACITY_FILL)) as f32;
+	let (to_nested, opacity) = nested_placement(attribute)?;
 	let sample = paint_sampler(element)?;
 	Some(Box::new(move |point| {
 		let color = sample(to_nested.transform_point2(point));
@@ -1119,9 +1166,66 @@ fn nested_sampler<'a>(element: &'a Graphic, attribute: &dyn Fn(&str) -> Option<&
 	}))
 }
 
+/// The transform into the space of a graphic nested within an envelope and the opacity fading it, from the `attribute` lookup, or `None` if the envelope holds effects that change something (the renderers leave out the rest).
+fn nested_placement<'a>(attribute: &dyn Fn(&str) -> Option<&'a dyn std::any::Any>) -> Option<(DAffine2, f32)> {
+	let read = |key: &str| attribute(key).and_then(|value| value.downcast_ref::<f64>()).copied().unwrap_or(1.);
+	let effects = attribute(ATTR_EFFECTS).and_then(|value| value.downcast_ref::<Effects>());
+	if effects.is_some_and(|effects| !effects.change_nothing()) {
+		return None;
+	}
+
+	let placement = attribute(ATTR_TRANSFORM).and_then(|value| value.downcast_ref::<DAffine2>()).copied().unwrap_or_default();
+	let to_nested = (placement.matrix2.determinant() != 0.).then(|| placement.inverse())?;
+	Some((to_nested, (read(ATTR_OPACITY) * read(ATTR_OPACITY_FILL)) as f32))
+}
+
+/// Samples each graphic of the `list` over those before it as premultiplied gamma-encoded channels, with `nested` sampling each one given its attribute lookup.
+/// `None` if one blends by a mode other than Normal, which only the renderers can mix.
+fn stacked_sampler<'a>(
+	list: &'a List<Graphic>,
+	nested: impl Fn(&'a Graphic, &dyn Fn(&str) -> Option<&'a dyn std::any::Any>) -> Option<Box<dyn Fn(DVec2) -> [f32; 4] + Sync + 'a>>,
+) -> Option<impl Fn(DVec2) -> [f32; 4] + Sync + 'a> {
+	let samplers = (0..list.len())
+		.map(|index| {
+			let attribute = |key: &str| list.attribute_any(key, index);
+			let normal = attribute(ATTR_BLEND_MODE)
+				.and_then(|blend_mode| blend_mode.downcast_ref::<BlendMode>())
+				.is_none_or(|&blend_mode| blend_mode == BlendMode::Normal);
+			normal.then(|| nested(list.element(index)?, &attribute)).flatten()
+		})
+		.collect::<Option<Vec<_>>>()?;
+
+	Some(move |point| {
+		samplers.iter().fold([0.; 4], |beneath: [f32; 4], sampler| {
+			let over = sampler(point);
+			std::array::from_fn(|channel| over[channel] + beneath[channel] * (1. - over[3]))
+		})
+	})
+}
+
 /// The alpha multiplier an item's opacity attributes apply when it serves as a paint.
 fn paint_opacity<T>(item: &Item<T>) -> f32 {
 	(item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) * item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.)) as f32
+}
+
+/// Samples the image with its own effects carried out, unfaded, at points in the space its placement maps into, with the opacity left to fade it.
+fn evaluated_image_sampler(item: &Item<Raster<CPU>>) -> Option<(impl Fn(DVec2) -> Color + Sync, f32)> {
+	// Carrying out an image's effects fades it by its fill, which they take from it, so its opacity is found after
+	let item = evaluate_raster_effects(item.clone());
+	let opacity = paint_opacity(&item);
+
+	let placement: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+	if placement.matrix2.determinant() == 0. {
+		return None;
+	}
+	let to_pixels = DAffine2::from_scale(DVec2::new(item.element().width as f64, item.element().height as f64)) * placement.inverse();
+
+	Some((move |point| sample_bilinear_gamma(item.element(), to_pixels.transform_point2(point)), opacity))
+}
+
+/// The `opacity` rounded to 8 bits, as a layer the GPU draws in holds it.
+fn layer_opacity(opacity: f32) -> f32 {
+	(opacity.clamp(0., 1.) * 255.).round() / 255.
 }
 
 /// The image's color at a point in its pixels, interpolated between the four pixels nearest it on their premultiplied gamma-encoded channels as the GPU samples a texture, or transparent outside the image.
@@ -1149,6 +1253,125 @@ fn sample_bilinear_gamma(image: &Image<Color>, point: DVec2) -> Color {
 	straight_linear_color(lerp(top, bottom, fraction.y))
 }
 
+/// What a displacement map draws at each point of the content's space, as premultiplied gamma-encoded channels the way the GPU draws it, or `None` for a map the CPU can't draw.
+/// Images interpolate between their pixels' gamma-encoded colors premultiplied in 8 bits and are transparent past their edges, gradients interpolate in gamma between the samples the GPU draws them from, and colors fill from their 8-bit channels.
+/// Images, gradients, colors, groups, and lists each fade by their opacity rounded to 8 bits, as the layer the GPU draws each in holds it.
+fn displacement_map_sampler(map: &Graphic) -> Option<Box<dyn Fn(DVec2) -> [f32; 4] + Sync + '_>> {
+	match map {
+		// A map drawing nothing, like an unwired one, is transparent throughout
+		_ if map.draws_nothing() => Some(Box::new(|_| [0.; 4])),
+		Graphic::RasterCPU(item) => {
+			// The image takes its own adjustments and opacity into its pixels, as the GPU draws it
+			let Some((image, opacity)) = adjusted_map_raster(item) else {
+				// Its other effects are carried out where it's placed
+				let (sample, opacity) = evaluated_image_sampler(item)?;
+				let opacity = layer_opacity(opacity);
+				return Some(Box::new(move |point| premultiplied_gamma_channels(sample(point)).map(|channel| channel * opacity)));
+			};
+			let opacity = layer_opacity(opacity);
+			let to_pixels = item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM) * DAffine2::from_scale(DVec2::new(image.width as f64, image.height as f64).recip());
+			let to_pixels = (to_pixels.matrix2.determinant() != 0.).then(|| to_pixels.inverse())?;
+
+			Some(Box::new(move |point| sample_gamma(&image, to_pixels.transform_point2(point)).map(|channel| channel * opacity)))
+		}
+		Graphic::Gradient(item) => {
+			// The GPU fades a gradient by its fill in the layer of its opacity, unless adjustments act on the ramp the fill fades
+			let adjustments = item.attribute::<Effects>(ATTR_EFFECTS).filter(|effects| !effects.change_nothing()).map(adjustments).unwrap_or_default();
+			let opacity = item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32;
+			let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
+			let settings = GradientSettings::from_item_attributes(item);
+			let (gradient, settings, opacity) = match adjusted_gradient(item.element(), settings, &adjustments, fill) {
+				Some((adjusted, adjusted_settings)) => (std::borrow::Cow::Owned(adjusted), adjusted_settings, opacity),
+				None => (std::borrow::Cow::Borrowed(item.element()), settings, opacity * fill),
+			};
+			let opacity = layer_opacity(opacity);
+			let position = gradient_position(item)?;
+			let samples = gradient.interpolated_samples(settings);
+
+			Some(Box::new(move |point| {
+				let color = drawn_gradient_color(&samples, settings.spread, position(point));
+				premultiplied_gamma_channels(color).map(|channel| channel * opacity)
+			}))
+		}
+		Graphic::Color(item) => {
+			// The GPU fills a solid color from 8-bit channels in a layer of its opacity, which the fill fades too unless adjustments act on the faded color
+			let adjustments = item.attribute::<Effects>(ATTR_EFFECTS).filter(|effects| !effects.change_nothing()).map(adjustments).unwrap_or_default();
+			let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
+			let (color, opacity) = match adjustments.is_empty() {
+				true => (*item.element(), paint_opacity(item)),
+				false => (filled_color(*item.element(), &adjustments, fill), item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32),
+			};
+			let (color, opacity) = (core_types::color::SRGBA8::from(color), layer_opacity(opacity));
+
+			let alpha = color.alpha as f32 / 255.;
+			let channels = [color.red, color.green, color.blue, u8::MAX].map(|channel| (channel as f32 * alpha).round() / 255. * opacity);
+			Some(Box::new(move |_| channels))
+		}
+		Graphic::Graphic(item) => nested_map_sampler(item.element(), &|key| item.attributes().get_any(key)),
+		Graphic::GraphicList(list) => Some(Box::new(stacked_sampler(list, nested_map_sampler)?)),
+		_ => {
+			let sample = paint_sampler(map)?;
+			Some(Box::new(move |point| premultiplied_gamma_channels(sample(point))))
+		}
+	}
+}
+
+/// Samples a graphic nested within an envelope as a displacement map, as [`nested_sampler`] does as a paint, faded by its opacity rounded to 8 bits.
+fn nested_map_sampler<'a>(element: &'a Graphic, attribute: &dyn Fn(&str) -> Option<&'a dyn std::any::Any>) -> Option<Box<dyn Fn(DVec2) -> [f32; 4] + Sync + 'a>> {
+	let (to_nested, opacity) = nested_placement(attribute)?;
+	let opacity = layer_opacity(opacity);
+	let sample = displacement_map_sampler(element)?;
+	Some(Box::new(move |point| sample(to_nested.transform_point2(point)).map(|channel| channel * opacity)))
+}
+
+/// An image's premultiplied gamma-encoded channels at a point in pixel coordinates, interpolated between its four nearest pixels' colors premultiplied in 8 bits as the GPU draws it.
+/// Its edge pixels reach out to its edges, past which it's transparent.
+fn sample_gamma(image: &Image<Color>, point: DVec2) -> [f32; 4] {
+	let size = DVec2::new(image.width as f64, image.height as f64);
+	let inside = point.cmpge(DVec2::ZERO).all() && point.cmplt(size).all();
+	if image.width == 0 || image.height == 0 || !inside {
+		return [0.; 4];
+	}
+
+	let point = point.clamp(DVec2::splat(0.5), size - 0.5);
+	let corner = (point - 0.5).floor();
+	let fraction = (point - 0.5 - corner).as_vec2();
+	let pixel = |offset_x: i64, offset_y: i64| {
+		let x = (corner.x as i64 + offset_x).min(image.width as i64 - 1);
+		let y = (corner.y as i64 + offset_y).min(image.height as i64 - 1);
+		let [red, green, blue, alpha] = image.data[(y * image.width as i64 + x) as usize]
+			.to_gamma_srgb_channels()
+			.map(|channel| (channel.clamp(0., 1.) * 255.).round());
+		let premultiplied = |level: f32| (level * alpha / 255.).round() / 255.;
+		[premultiplied(red), premultiplied(green), premultiplied(blue), alpha / 255.]
+	};
+	let lerp = |a: [f32; 4], b: [f32; 4], t: f32| std::array::from_fn(|channel| a[channel] + (b[channel] - a[channel]) * t);
+
+	let top = lerp(pixel(0, 0), pixel(1, 0), fraction.x);
+	let bottom = lerp(pixel(0, 1), pixel(1, 1), fraction.x);
+	lerp(top, bottom, fraction.y)
+}
+
+/// A gradient's color at `position` along it as the GPU draws it: interpolated in gamma between the `samples` it's drawn from, with the `spread` past its ends.
+fn drawn_gradient_color(samples: &[(f64, Color, Option<f64>)], spread: GradientSpread, position: f64) -> Color {
+	let position = match spread {
+		GradientSpread::Pad => position.clamp(0., 1.),
+		GradientSpread::Repeat => position - position.floor(),
+		GradientSpread::Reflect => 1. - ((position.rem_euclid(2.)) - 1.).abs(),
+		GradientSpread::Clear if !(0. ..=1.).contains(&position) => return Color::TRANSPARENT,
+		GradientSpread::Clear => position,
+	};
+
+	// A gradient without stops paints black
+	let Some(&(_, first, _)) = samples.first() else { return Color::BLACK };
+	let after = samples.partition_point(|&(sample_position, ..)| sample_position <= position);
+	match (after.checked_sub(1).map(|before| samples[before]), samples.get(after)) {
+		(Some((start, from, _)), Some(&(end, to, _))) if end > start => from.lerp_gamma_srgb(&to, ((position - start) / (end - start)) as f32),
+		(Some((_, from, _)), _) => from,
+		(None, _) => first,
+	}
+}
+
 /// How far along the gradient each point lies, or `None` where its placement collapses it.
 fn gradient_position(item: &Item<Gradient>) -> Option<Box<dyn Fn(DVec2) -> f64 + Sync>> {
 	let placement: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -1171,6 +1394,7 @@ fn gradient_position(item: &Item<Gradient>) -> Option<Box<dyn Fn(DVec2) -> f64 +
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use graphic_types::DisplaceMode;
 
 	#[test]
 	fn box_blurs_with_a_white_radius_mask_match_those_without_at_any_radius() {
@@ -1689,6 +1913,11 @@ mod tests {
 			radius: 0.,
 			mode: graphic_types::MinimumMaximumMode::Minimum,
 		};
+		let flat_ripple = EffectOperation::Ripple {
+			amount: 100.,
+			size: 0.,
+			edge_mode: GradientSpread::Clear,
+		};
 		// A twirl through no angle, or within a circle collapsed onto a line
 		let still_twirl = EffectOperation::Twirl {
 			angle: 0.,
@@ -1698,7 +1927,7 @@ mod tests {
 			angle: 90.,
 			transform: DAffine2::from_scale(DVec2::new(10., 0.)),
 		};
-		for nothing in [minimum, still_twirl, flat_twirl] {
+		for nothing in [minimum, still_twirl, flat_twirl, flat_ripple] {
 			let actual = evaluate(vec![shadow.clone(), nothing.clone(), inner_shadow.clone(), blur.clone()]);
 			assert!(actual == expected, "{nothing:?} changed the result");
 		}
@@ -1742,24 +1971,237 @@ mod tests {
 	}
 
 	#[test]
-	fn wrapping_holds_up_on_rasters_one_pixel_across() {
+	fn warps_and_displacements_hold_up_on_rasters_one_pixel_across() {
+		use graphic_types::WaveType;
+
 		// Wrapping within the square of the raster's own frame
-		let wrap = EffectOperation::PolarCoordinates {
-			inverse: false,
-			transform: DAffine2::from_translation(DVec2::splat(0.5)),
-		};
+		let operations = [
+			EffectOperation::PolarCoordinates {
+				inverse: false,
+				transform: DAffine2::from_translation(DVec2::splat(0.5)),
+			},
+			EffectOperation::Ripple {
+				amount: 300.,
+				size: 8.,
+				edge_mode: GradientSpread::Pad,
+			},
+			EffectOperation::Ripple {
+				amount: -300.,
+				size: 8.,
+				edge_mode: GradientSpread::Reflect,
+			},
+			EffectOperation::Wave {
+				wave_type: WaveType::Sine,
+				total_generators: 3,
+				wavelength_min: 2.,
+				wavelength_max: 9.,
+				amplitude_min: 1.,
+				amplitude_max: 4.,
+				horizontal_scale: 100.,
+				vertical_scale: 100.,
+				edge_mode: GradientSpread::Repeat,
+				seed: 2,
+			},
+			EffectOperation::Displace {
+				mode: DisplaceMode::Angle,
+				displacement: Graphic::from(Color::WHITE),
+				angle: 45.,
+				distance: 64.,
+				x_displacement: Graphic::default(),
+				y_displacement: Graphic::default(),
+				offset: DVec2::splat(10.),
+				edge_mode: GradientSpread::Pad,
+			},
+		];
 
 		// Strips at scales and turns where roundoff can put half a pixel past half the frame
 		for (width, height) in [(1, 7), (7, 1)] {
 			for index in 0..40 {
 				let size = DVec2::new(width as f64, height as f64) * (0.3 + index as f64 * 0.71);
 				let transform = DAffine2::from_scale_angle_translation(size, index as f64 * 0.37, DVec2::new(index as f64 * 1.3, -2.1));
-				let item = Item::new_from_element(Raster::new_cpu(Image::new(width, height, Color::WHITE)))
-					.with_attribute(ATTR_TRANSFORM, transform)
-					.with_attribute(ATTR_EFFECTS, Effects::from_operations([wrap.clone()]));
-				let evaluated = evaluate_raster_effects(item);
-				assert!(evaluated.element().data.iter().all(|color| color.a().is_finite()), "{width} by {height} at {index}");
+				for operation in &operations {
+					let item = Item::new_from_element(Raster::new_cpu(Image::new(width, height, Color::WHITE)))
+						.with_attribute(ATTR_TRANSFORM, transform)
+						.with_attribute(ATTR_EFFECTS, Effects::from_operations([operation.clone()]));
+					let evaluated = evaluate_raster_effects(item);
+					assert!(evaluated.element().data.iter().all(|color| color.a().is_finite()), "{operation:?} at {index}");
+				}
 			}
+		}
+	}
+
+	#[test]
+	fn wrapping_and_reflecting_displacements_leave_no_seam() {
+		// Ten levels from neutral moves the opaque content a fractional 10.3 units across and 5.7 down, wrapping or mirroring it across the frame's sides
+		let neutral = graphic_types::resampling::DISPLACEMENT_NEUTRAL_LEVEL;
+		let level = (neutral as f32 + 10.) / 255.;
+		let map = Graphic::from(Color::from_gamma_srgb_channels(level, level, level, 1.));
+		for edge_mode in [GradientSpread::Repeat, GradientSpread::Reflect] {
+			let item = Item::new_from_element(Raster::new_cpu(Image::new(20, 12, Color::WHITE)))
+				.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(20., 12.)))
+				.with_attribute(
+					ATTR_EFFECTS,
+					Effects::from_operations([EffectOperation::Displace {
+						mode: DisplaceMode::XAndY,
+						displacement: Graphic::default(),
+						angle: 135.,
+						distance: 10.,
+						x_displacement: map.clone(),
+						y_displacement: map.clone(),
+						offset: DVec2::new(10.3, 5.7) * neutral / 10.,
+						edge_mode,
+					}]),
+				);
+
+			let evaluated = evaluate_raster_effects(item);
+			let alphas: Vec<f32> = evaluated.element().data.iter().map(|color| color.a()).collect();
+			assert!(
+				alphas.iter().all(|&alpha| alpha > 0.999),
+				"the least alpha with {edge_mode:?} is {}",
+				alphas.iter().copied().fold(1., f32::min)
+			);
+		}
+	}
+
+	/// A row of opaque grays, a pixel to each document unit from the origin, moved across by `map` a unit for each level from neutral with its edge pixels repeated, as their gamma-encoded levels from 0 to 1.
+	fn displaced_grays(grays: &[f32], map: Graphic) -> Vec<f32> {
+		let data = grays.iter().map(|&gray| Color::from_gamma_srgb_channels(gray, gray, gray, 1.)).collect();
+		let image = Image {
+			width: grays.len() as u32,
+			height: 1,
+			data,
+		};
+		// The map lines up with the content where it lies, as the Displace node links it, and the unwired map down moves nothing
+		let placement = DAffine2::from_scale(DVec2::new(grays.len() as f64, 1.));
+		let displace = EffectOperation::Displace {
+			mode: DisplaceMode::XAndY,
+			displacement: Graphic::default(),
+			angle: 135.,
+			distance: 10.,
+			x_displacement: graphic_types::linked_to_content(map, placement),
+			y_displacement: graphic_types::linked_to_content(Graphic::default(), placement),
+			offset: DVec2::splat(graphic_types::resampling::DISPLACEMENT_NEUTRAL_LEVEL),
+			edge_mode: GradientSpread::Pad,
+		};
+		let mut item = Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, placement);
+		graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&displace));
+
+		let evaluated = evaluate_raster_effects(item);
+		evaluated.element().data.iter().map(|color| color.to_gamma_srgb_channels()[0]).collect()
+	}
+
+	#[test]
+	fn displacement_maps_between_levels_move_the_content_by_a_fraction_of_a_unit() {
+		// Two map pixels a level apart, placed across four of the content's, draw a quarter of a level past neutral at the second
+		let level = |gray: f32| Color::from_gamma_srgb_channels(gray / 255., gray / 255., gray / 255., 1.);
+		let map = Image {
+			width: 2,
+			height: 1,
+			data: vec![level(128.), level(129.)],
+		};
+		let map = Item::new_from_element(Raster::new_cpu(map)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(4., 1.)));
+		let displaced = displaced_grays(&[0.2, 0.4, 0.8, 0.6], Graphic::from(map));
+
+		// It moves a quarter of a unit right, so it reads a quarter of the way to the pixel on its left
+		assert!((displaced[1] - 0.35).abs() < 1e-3, "the second pixel is {}", displaced[1]);
+	}
+
+	#[test]
+	fn hidden_displacement_maps_move_nothing() {
+		let grays = [0.1, 0.3, 0.9, 0.5, 0.7, 0.2];
+		let across_content = DAffine2::from_scale(DVec2::new(grays.len() as f64, 1.));
+
+		// Maps at no opacity placed across the content: a gradient, and an image under a paint overlay, an effect it can't take into its pixels
+		let gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]))
+			.with_attribute(ATTR_OPACITY, 0_f64)
+			.with_attribute(ATTR_TRANSFORM, across_content);
+		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE)))
+			.with_attribute(ATTR_OPACITY, 0_f64)
+			.with_attribute(ATTR_TRANSFORM, across_content);
+		let overlay = Adjustment::ColorOverlay {
+			color: Color::BLACK,
+			blend_mode: BlendMode::Normal,
+			opacity: 50.,
+		};
+		graphic_types::stamp_effect(&mut image, graphic_types::Effect::new(&EffectOperation::Adjustment(overlay)));
+
+		for map in [Graphic::from(gradient), Graphic::from(image)] {
+			let displaced = displaced_grays(&grays, map.clone());
+			let unmoved = displaced.iter().zip(grays).all(|(displaced, gray)| (displaced - gray).abs() < 1e-3);
+			assert!(unmoved, "{map:?} moves the content to {displaced:?}");
+		}
+	}
+
+	#[test]
+	fn translucent_map_pixels_premultiply_into_8_bit_levels() {
+		// Red 200 at alpha 100 premultiplies to 78.43, which the GPU's 8-bit texel holds as 78
+		let image = Image {
+			width: 1,
+			height: 1,
+			data: vec![Color::from_gamma_srgb_channels(200. / 255., 0.5, 0.5, 100. / 255.)],
+		};
+		let red = sample_gamma(&image, DVec2::splat(0.5))[0] * 255.;
+		assert!((red - 78.).abs() < 1e-3, "the premultiplied red is {red} levels");
+	}
+
+	#[test]
+	fn displacement_maps_fade_by_their_opacity_rounded_to_8_bits() {
+		// Half opacity fades a layer by 128/255, while a gradient's fill fades its ramp ahead of its adjustments instead
+		let half_layer = 128. / 255.;
+		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_OPACITY, 0.5_f64);
+		let overlay = Adjustment::ColorOverlay {
+			color: Color::BLACK,
+			blend_mode: BlendMode::Normal,
+			opacity: 50.,
+		};
+		graphic_types::stamp_effect(&mut image, graphic_types::Effect::new(&EffectOperation::Adjustment(overlay)));
+		let inverted_gradient = |opacity_attribute: &str| {
+			let mut gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(opacity_attribute, 0.5_f64);
+			graphic_types::stamp_effect(&mut gradient, graphic_types::Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
+			Graphic::from(gradient)
+		};
+		let nested = || Item::new_from_element(Graphic::from(Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE)))));
+		let group = Graphic::Graphic(Box::new(nested().with_attribute(ATTR_OPACITY, 0.5_f64)));
+		let list = Graphic::GraphicList([nested().with_attribute(ATTR_OPACITY, 0.5_f64)].into_iter().collect());
+
+		// Effects that change nothing leave the fill in the layer of the opacity, as without effects
+		let no_strength_overlay = graphic_types::Effect::new(&EffectOperation::Adjustment(Adjustment::ColorOverlay {
+			color: Color::BLACK,
+			blend_mode: BlendMode::Normal,
+			opacity: 0.,
+		}));
+		let mut unchanged_gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_OPACITY_FILL, 0.5_f64);
+		graphic_types::stamp_effect(&mut unchanged_gradient, no_strength_overlay.clone());
+		let mut unchanged_color = Item::new_from_element(Color::WHITE).with_attribute(ATTR_OPACITY_FILL, 0.5_f64);
+		graphic_types::stamp_effect(&mut unchanged_color, no_strength_overlay);
+
+		// An envelope holding only effects that change nothing draws as without them
+		let unblurred = || {
+			let blur = EffectOperation::Blur {
+				radius_mask: Default::default(),
+				radius: 0.,
+				box_blur: false,
+				gamma: false,
+			};
+			nested().with_attribute(ATTR_OPACITY, 0.5_f64).with_attribute(ATTR_EFFECTS, Effects::from_operations([blur]))
+		};
+		let unblurred_group = Graphic::Graphic(Box::new(unblurred()));
+		let unblurred_list = Graphic::GraphicList([unblurred()].into_iter().collect());
+
+		let maps = [
+			("image under a paint overlay", Graphic::from(image), half_layer),
+			("inverted gradient", inverted_gradient(ATTR_OPACITY), half_layer),
+			("filled inverted gradient", inverted_gradient(ATTR_OPACITY_FILL), 0.5),
+			("filled gradient under an overlay of no strength", Graphic::from(unchanged_gradient), half_layer),
+			("filled color under an overlay of no strength", Graphic::from(unchanged_color), half_layer),
+			("group", group, half_layer),
+			("list", list, half_layer),
+			("group under a blur of no radius", unblurred_group, half_layer),
+			("list under a blur of no radius", unblurred_list, half_layer),
+		];
+		for (name, map, expected) in maps {
+			let alpha = displacement_map_sampler(&map).map(|sample| sample(DVec2::splat(0.5))[3]);
+			assert!(alpha.is_some_and(|alpha| (alpha - expected).abs() < 1e-6), "the {name} map draws at an alpha of {alpha:?}");
 		}
 	}
 }
