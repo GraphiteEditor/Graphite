@@ -345,8 +345,15 @@ fn gamma_correction(color: vec4<f32>, at: u32) -> vec4<f32> {
 	return vec4<f32>(rust_powf(color.r, inverse), rust_powf(color.g, inverse), rust_powf(color.b, inverse), color.a);
 }
 
+// The strength (x) that alpha moves toward 1 by, keeping the straight color
 fn make_opaque(color: vec4<f32>, at: u32) -> vec4<f32> {
-	return vec4<f32>(color.rgb, 1.);
+	let strength = step_texel(at).x;
+
+	// At full strength, even an alpha that isn't finite becomes opaque
+	if strength >= 1. {
+		return vec4<f32>(color.rgb, 1.);
+	}
+	return vec4<f32>(color.rgb, color.a * (1. - strength) + strength);
 }
 
 fn invert(color: vec4<f32>, at: u32) -> vec4<f32> {
