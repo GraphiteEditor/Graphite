@@ -699,6 +699,15 @@ type InputInspector = HashMap<String, Box<dyn Fn(NodeId, usize, &mut NodeInspect
 // TODO: Replace with `core::cell::LazyCell` (<https://doc.rust-lang.org/core/cell/struct.LazyCell.html>) or similar
 static INPUT_OVERRIDES: once_cell::sync::Lazy<InputInspector> = once_cell::sync::Lazy::new(static_input_inspector);
 
+/// The metadata of the proto node's field at `index`, cloned so the lock is released before the row is built, which locks the node metadata again.
+fn proto_node_field(node_id: NodeId, index: usize, context: &mut NodeInspectorContext) -> Option<registry::FieldMetadata> {
+	context
+		.network_interface
+		.implementation(&node_id, context.selection_network_path)
+		.and_then(|implementation| if let DocumentNodeImplementation::ProtoNode(id) = implementation { Some(id) } else { None })
+		.and_then(|proto_node_identifier| registry::NODE_METADATA.lock().ok()?.get(proto_node_identifier)?.fields.get(index).cloned())
+}
+
 /// Defines the logic for inputs to display a custom Inspector widget.
 fn static_input_inspector() -> InputInspector {
 	let mut map: InputInspector = HashMap::new();
@@ -863,15 +872,10 @@ fn static_input_inspector() -> InputInspector {
 		}),
 	);
 	map.insert(
-		// A range slider for a periodic number like an angle, whose soft bounds span one period, wrapping a typed number past either end back into them
-		"wrapping_range_slider".to_string(),
+		// A slider for a periodic number like an angle, whose soft bounds span one period, wrapping a typed number past either end back into them
+		"wrapping_slider".to_string(),
 		Box::new(|node_id, index, context| {
-			// The field is cloned so the lock is released before building the row below, which locks the node metadata again
-			let field = context
-				.network_interface
-				.implementation(&node_id, context.selection_network_path)
-				.and_then(|implementation| if let DocumentNodeImplementation::ProtoNode(id) = implementation { Some(id) } else { None })
-				.and_then(|proto_node_identifier| registry::NODE_METADATA.lock().ok()?.get(proto_node_identifier)?.fields.get(index).cloned());
+			let field = proto_node_field(node_id, index, context);
 
 			let mut number_input = NumberInput::default().mode_increment();
 			let mut period = None;
@@ -892,10 +896,51 @@ fn static_input_inspector() -> InputInspector {
 			let row = match period {
 				Some((min, max)) if min.is_finite() && max.is_finite() && min < max => {
 					let default = node_inspector::definition_default_number(&parameter_widgets_info);
-					node_inspector::wrapping_range_slider_widget(parameter_widgets_info, number_input, SliderRange { min, max, default })
+					node_inspector::wrapping_slider_widget(parameter_widgets_info, number_input, SliderRange { min, max, default })
 				}
 				_ => {
-					log::error!("A wrapping range slider needs finite soft bounds at both ends");
+					log::error!("A wrapping slider needs finite soft bounds at both ends");
+					node_inspector::number_widget(parameter_widgets_info, number_input)
+				}
+			};
+			Ok(vec![LayoutGroup::row(row)])
+		}),
+	);
+	map.insert(
+		// A slider across the soft bounds (or the hard ones where a soft one is absent), beside a number input that types past them up to the hard bounds
+		"slider".to_string(),
+		Box::new(|node_id, index, context| {
+			let field = proto_node_field(node_id, index, context);
+
+			let mut number_input = NumberInput::default().mode_increment();
+			let mut extent = None;
+			if let Some(field) = field {
+				if let Some(unit) = field.unit {
+					number_input = number_input.unit(unit);
+				}
+				if let Some(display_decimal_places) = field.number_display_decimal_places {
+					number_input = number_input.display_decimal_places(display_decimal_places);
+				}
+				if let Some(number_step) = field.number_step {
+					number_input = number_input.step(number_step);
+				}
+				if let Some(min) = field.number_hard_min {
+					number_input = number_input.min(min);
+				}
+				if let Some(max) = field.number_hard_max {
+					number_input = number_input.max(max);
+				}
+				extent = field.number_soft_min.or(field.number_hard_min).zip(field.number_soft_max.or(field.number_hard_max));
+			}
+
+			let parameter_widgets_info = ParameterWidgetsInfo::at_index(node_id, index, true, context);
+			let row = match extent {
+				Some((min, max)) if min.is_finite() && max.is_finite() && min < max => {
+					let default = node_inspector::definition_default_number(&parameter_widgets_info);
+					node_inspector::slider_widget(parameter_widgets_info, number_input, SliderRange { min, max, default })
+				}
+				_ => {
+					log::error!("A slider needs finite bounds at both ends");
 					node_inspector::number_widget(parameter_widgets_info, number_input)
 				}
 			};
@@ -1060,7 +1105,7 @@ fn static_input_inspector() -> InputInspector {
 		"noise_inspector_fractal_weighted_strength".to_string(),
 		Box::new(|node_id, index, context| {
 			let (fractal_active, coherent_noise_active, _, _, _, domain_warp_only_fractal_type_wrongly_active) = node_inspector::query_noise_pattern_state(node_id, context)?;
-			let fractal_weighted_strength = node_inspector::range_slider_widget(
+			let fractal_weighted_strength = node_inspector::slider_widget(
 				ParameterWidgetsInfo::at_index(node_id, index, true, context),
 				NumberInput::default()
 					.min(0.)

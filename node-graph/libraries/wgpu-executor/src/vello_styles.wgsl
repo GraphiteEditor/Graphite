@@ -166,3 +166,61 @@ fn bevel_amount(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	}
 	return vec4<f32>(amount);
 }
+
+// =====
+// Glows
+// =====
+
+// The glow's sample in `column` and `row` of its grain at the texel's middle `position`, from -1 to 1, in the first field
+fn glow_grain_sample(position: vec2<f32>, column: u32, row: u32) -> f32 {
+	return 2. * field_values(position, sample_offset(column, row), field_seed(false)).x - 1.;
+}
+
+// Whether a glow's grain reaches the texel: everywhere, or with `taps[5].y` 1 where its distance from the content's edge (`content`) is at most `taps[5].z`
+fn grain_reaches(pixel: vec2<i32>) -> bool {
+	return parameters.taps[5].y < 0.5 || textureLoad(content, pixel, 0).r <= parameters.taps[5].z;
+}
+
+// The mean of an `alpha` offset by `noise` times a grain uniform from -1 to 1, held from 0 to `limit`, matching the CPU's `expected_grained_alpha`
+fn expected_grained_alpha(alpha: f32, noise: f32, limit: f32) -> f32 {
+	// Held at none or at the limit across the whole span of the grain, or without one
+	if noise <= 0. || alpha + noise <= 0. || alpha - limit >= noise {
+		return clamp(alpha, 0., limit);
+	}
+
+	// Each end the span reaches past moves the mean by the triangle held there over the span, which is no larger than the noise
+	let below = max(noise - alpha, 0.);
+	let above = max(alpha - limit + noise, 0.);
+	return alpha + below * (below / (4. * noise)) - above * (above / (4. * noise));
+}
+
+// A glow's `alphas` summed over its samples, averaged with their deviation from the `expected` one scaled by `taps[5].x`, and held under `limit`
+fn grained_alpha(alphas: f32, expected: f32, limit: f32) -> f32 {
+	let counts = sample_counts();
+	return clamp(expected + (alphas / f32(counts.x * counts.y) - expected) * parameters.taps[5].x, 0., limit);
+}
+
+// A glow's strength (`source`) as its alpha, held under 1 or with `values.y` above 0 under its raw strength (`content`) over that, where it's grained:
+// each sample adds `values.x` of itself first, and they average, matching the CPU's `GlowFill::grained_color_at`
+@fragment
+fn grained_glow_strength(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	let pixel = vec2<i32>(position.xy);
+	let strength = textureLoad(source, pixel, 0).r;
+	var limit = 1.;
+	if parameters.values.y > 0. {
+		limit = clamp(textureLoad(content, pixel, 0).r / parameters.values.y, 0., 1.);
+	}
+	if !grain_reaches(pixel) {
+		return vec4<f32>(clamp(strength, 0., limit));
+	}
+
+	let noise = parameters.values.x;
+	let counts = sample_counts();
+	var alphas = 0.;
+	for (var row = 0u; row < counts.y; row++) {
+		for (var column = 0u; column < counts.x; column++) {
+			alphas += clamp(strength + noise * glow_grain_sample(position.xy, column, row), 0., limit);
+		}
+	}
+	return vec4<f32>(grained_alpha(alphas, expected_grained_alpha(strength, noise, limit), limit));
+}

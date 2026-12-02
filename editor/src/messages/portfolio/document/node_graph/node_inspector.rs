@@ -344,7 +344,7 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 		match (number_input.min, number_input.max) {
 			(Some(min), Some(max)) if fixed_extent && min.is_finite() && max.is_finite() && min < max => {
 				let default = definition_default_number(&default_info);
-				range_slider_widget(default_info, number_input.mode_increment(), SliderRange { min, max, default }).into()
+				slider_widget(default_info, number_input.mode_increment(), SliderRange { min, max, default }).into()
 			}
 			_ => number_widget(default_info, number_input).into(),
 		}
@@ -1222,7 +1222,7 @@ pub fn optional_f64_widget(parameter_widgets_info: ParameterWidgetsInfo, bool_in
 
 	let number_props = number_props.disabled(enabled == Some(false));
 	let mut widgets = match slider {
-		Some(slider) => range_slider_widget(parameter_widgets_info, number_props, slider),
+		Some(slider) => slider_widget(parameter_widgets_info, number_props, slider),
 		None => number_widget(parameter_widgets_info, number_props),
 	};
 
@@ -2450,7 +2450,7 @@ fn slider_row(
 }
 
 /// A slider row running linearly across `slider`'s bounds.
-pub(crate) fn range_slider_widget(parameter_widgets_info: ParameterWidgetsInfo, number_props: NumberInput, slider: SliderRange) -> Vec<WidgetInstance> {
+pub(crate) fn slider_widget(parameter_widgets_info: ParameterWidgetsInfo, number_props: NumberInput, slider: SliderRange) -> Vec<WidgetInstance> {
 	slider_row(
 		parameter_widgets_info,
 		number_props,
@@ -2462,7 +2462,7 @@ pub(crate) fn range_slider_widget(parameter_widgets_info: ParameterWidgetsInfo, 
 }
 
 /// A slider row running linearly across `slider`'s bounds for a periodic number like an angle, which wraps a typed number past either end back into them.
-pub(crate) fn wrapping_range_slider_widget(parameter_widgets_info: ParameterWidgetsInfo, number_props: NumberInput, slider: SliderRange) -> Vec<WidgetInstance> {
+pub(crate) fn wrapping_slider_widget(parameter_widgets_info: ParameterWidgetsInfo, number_props: NumberInput, slider: SliderRange) -> Vec<WidgetInstance> {
 	slider_row(
 		parameter_widgets_info,
 		number_props,
@@ -2555,8 +2555,8 @@ pub(crate) fn vibrance_inspector(node_id: NodeId, context: &mut NodeInspectorCon
 		max: 100.,
 		default: Some(0.),
 	};
-	let vibrance = range_slider_widget(ParameterWidgetsInfo::new(node_id, VibranceInput, true, context), number_input.clone(), slider);
-	let saturation = range_slider_widget(ParameterWidgetsInfo::new(node_id, SaturationInput, true, context), number_input, slider);
+	let vibrance = slider_widget(ParameterWidgetsInfo::new(node_id, VibranceInput, true, context), number_input.clone(), slider);
+	let saturation = slider_widget(ParameterWidgetsInfo::new(node_id, SaturationInput, true, context), number_input, slider);
 
 	vec![LayoutGroup::row(vibrance), LayoutGroup::row(saturation)]
 }
@@ -2916,7 +2916,7 @@ pub(crate) fn sample_polyline_inspector(node_id: NodeId, context: &mut NodeInspe
 pub(crate) fn exposure_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> Vec<LayoutGroup> {
 	use graphene_std::raster::exposure::*;
 
-	let exposure = range_slider_widget(
+	let exposure = slider_widget(
 		ParameterWidgetsInfo::new(node_id, ExposureInput, true, context),
 		NumberInput::default().min(-20.).max(20.),
 		SliderRange {
@@ -2925,7 +2925,7 @@ pub(crate) fn exposure_inspector(node_id: NodeId, context: &mut NodeInspectorCon
 			default: Some(0.),
 		},
 	);
-	let offset = range_slider_widget(
+	let offset = slider_widget(
 		ParameterWidgetsInfo::new(node_id, OffsetInput, true, context),
 		NumberInput::default().min(-0.5).max(0.5),
 		SliderRange {
