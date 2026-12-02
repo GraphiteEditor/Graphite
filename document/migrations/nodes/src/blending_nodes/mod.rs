@@ -14,5 +14,6 @@ mod outline_v2;
 mod outline_v3;
 mod paint_overlay_from_color_overlay;
 mod paint_overlay_v2;
+mod radial_blur_v1;
 mod renames;
 mod satin_v1;
