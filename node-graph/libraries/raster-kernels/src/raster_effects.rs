@@ -200,8 +200,10 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 		// Delete this baking once its callers read back the GPU's renders, which are exact.
 		let pixels_per_length = spans_along_axes(effect_to_pixels);
 
-		// Displacements take the image's own rectangle in the effect space as their frame, which moves with it
+		// The plane's pixels in the effect space, where random fields lie, with its origin at the content's (the image's corner past the margin)
+		let pixels_to_effect = DAffine2::from_mat2(effect_to_pixels.inverse()) * DAffine2::from_translation(-DVec2::new(margin_x as f64, margin_y as f64));
 		let effect_to_plane = DAffine2::from_translation(DVec2::new(margin_x as f64, margin_y as f64)) * DAffine2::from_mat2(effect_to_pixels);
+		// Displacements take the image's own rectangle in the effect space as their frame, which moves with it
 		let frame = EffectFrame::new(DAffine2::from_mat2(effect_to_pixels.inverse()) * DAffine2::from_scale(size), effect_to_plane);
 
 		// A layered effect's coverages become pieces, which the content knocks out once its layer is drawn, and a flattened one is knocked out by the faded content now
@@ -281,12 +283,17 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				size,
 				range,
 				ref contour,
+				noise,
+				jitter,
+				seed,
 				..
 			} => {
 				let Some(paint) = GlowFill::of(color) else { continue };
 				let raw = cast_strength(full.map(|[_, _, _, alpha]| alpha), size, spread, technique, pixels_per_length);
 				let strength = shaped(raw.clone(), range, contour);
-				let glow = knocked_out(glow_tint(&paint, &strength, &raw, true), &full, knockout_fill);
+				let grain = styles::GlowGrain::new(&paint, noise, jitter, seed, pixels_to_effect);
+				let fades = matches!(paint, GlowFill::Gradient { .. }) || noise > 0.;
+				let glow = knocked_out(glow_tint(&paint, &strength, &raw, fades, grain.as_ref()), &full, knockout_fill);
 				place_beneath(&mut pieces, piece(0), &mut beneath, glow);
 			}
 			EffectOperation::InnerShadow {
@@ -313,20 +320,32 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				size,
 				range,
 				ref contour,
+				noise,
+				jitter,
+				seed,
 			} => {
 				let Some(paint) = GlowFill::of(color) else { continue };
+				let outside = full.map(|[_, _, _, alpha]| 1. - alpha);
+
+				// For PSD interop, an edge glow's grain reaches a pixel past its size into the content, measured half a pixel farther so rounding can't decide it
+				let grain = styles::GlowGrain::new(&paint, noise, jitter, seed, pixels_to_effect).map(|grain| match source {
+					GlowSource::Edge => {
+						let reach = (size + 1.) * (pixels_per_length.x * pixels_per_length.y).sqrt() + 0.5;
+						grain.within(&outside.distances_to_silhouette(reach + 1.), reach as f32)
+					}
+					GlowSource::Center => grain,
+				});
 
 				// A glow from the center is strongest where the glow from the edges is weakest
-				let outside = full.map(|[_, _, _, alpha]| 1. - alpha);
 				let mut strength = cast(outside, size, choke, technique, range, contour, pixels_per_length);
 				if source == GlowSource::Center {
 					strength = strength.map(|strength| 1. - strength);
 				}
 
 				// An inner glow doesn't fade, since the content bounds it
-				let glow = match paint {
-					GlowFill::Solid(color) => tinted(&strength, color),
-					GlowFill::Gradient { .. } => glow_tint(&paint, &strength, &strength, false),
+				let glow = match (&paint, &grain) {
+					(GlowFill::Solid(color), None) => tinted(&strength, *color),
+					_ => glow_tint(&paint, &strength, &strength, false, grain.as_ref()),
 				};
 				place_within(&mut pieces, piece(0), &mut full, &mut filled, glow, blend_mode);
 			}
@@ -676,9 +695,6 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				merge_beneath(&mut full, &mut filled, &mut beneath);
 				// A filter sharpening the coverage fades the fill's result by the share of the full-strength coverage each pixel's fill left, as if the fill faded the result
 				let shares = filled.as_ref().filter(|_| sharpens_coverage(operation)).map(|filled| crate::filter_kernels::fill_shares(&full, filled));
-
-				// The effect space's origin is the content's, at the image's corner past the margin
-				let pixels_to_effect = DAffine2::from_mat2(effect_to_pixels.inverse()) * DAffine2::from_translation(-DVec2::new(margin_x as f64, margin_y as f64));
 				// The fill fades the content after the filter, so the full-strength content decides which of the fill's pixels are visible
 				let filtered_filled = filled.map(|filled| crate::filter_kernels::filter(filled, Some(&full), operation, pixels_to_effect));
 				full = crate::filter_kernels::filter(full, None, operation, pixels_to_effect);
@@ -839,12 +855,22 @@ fn shaped(strength: Plane<f32>, range: f64, contour: &TransferCurve) -> Plane<f3
 	strength.map(|strength| shape_strength(strength as f64, range, &|value| contour.evaluate(value)) as f32)
 }
 
-/// The premultiplied color a glow filled with `paint` paints at each pixel, from its `strength` after range and contour and its `raw` strength before them.
-/// An outer glow `fades` out with its raw strength when filled with a gradient.
-fn glow_tint(paint: &GlowFill, strength: &Plane<f32>, raw: &Plane<f32>, fades: bool) -> Plane<[f32; 4]> {
-	strength
-		.zip(raw, |strength, raw| [strength, raw, 0., 0.])
-		.map(|[strength, raw, ..]| premultiplied_gamma_channels(paint.color_at(strength as f64, raw as f64, fades)))
+/// The premultiplied color a glow filled with `paint` paints at each pixel, from its `strength` after range and contour and its `raw` strength before them, held under its fade if it `fades`.
+/// A `grain` roughens it as [`GlowFill::grained_color_at`] describes, where it reaches. O(width × height × samples per pixel).
+fn glow_tint(paint: &GlowFill, strength: &Plane<f32>, raw: &Plane<f32>, fades: bool, grain: Option<&styles::GlowGrain>) -> Plane<[f32; 4]> {
+	let mut tinted = Plane::<[f32; 4]>::new(strength.width, strength.height);
+	fill_rows(&mut tinted.data, strength.width, |y, row| {
+		for (x, pixel) in row.iter_mut().enumerate() {
+			let index = y * strength.width + x;
+			let (strength, raw) = (strength.data[index] as f64, raw.data[index] as f64);
+			let color = match grain.and_then(|grain| Some((grain, grain.samples([x, y], index)?))) {
+				Some((grain, (samples, count))) => paint.grained_color_at(strength, raw, fades, grain.amounts, &samples[..count], grain.sampling.deviation_scale),
+				None => paint.color_at(strength, raw, fades),
+			};
+			*pixel = premultiplied_gamma_channels(color);
+		}
+	});
+	tinted
 }
 
 /// A silhouette's coverage tinted `color`.
@@ -1815,6 +1841,194 @@ mod tests {
 		for x in 0..margin - 7 {
 			assert!(alpha(x) < 0.5 / 255., "pixel {x} past the foot is shaded by {}", alpha(x));
 		}
+	}
+
+	#[test]
+	fn glow_grain_is_fixed_to_the_effect_spaces_cells_and_samples_each_one_a_pixel_spans() {
+		let paint = GlowFill::Solid(Color::BLACK);
+		let grain = |seed, pixels_to_effect| styles::GlowGrain::new(&paint, 100., 0., seed, pixels_to_effect).expect("noise roughens the glow");
+		let first = |grain: &styles::GlowGrain, x: usize, y: usize| grain.samples([x, y], 0).map_or(f64::NAN, |(samples, _)| samples[0]);
+
+		// A plane placed three cells right and five down holds the same grain at the same cells
+		let (placed, moved) = (grain(0, DAffine2::IDENTITY), grain(0, DAffine2::from_translation(DVec2::new(3., 5.))));
+		assert_eq!(first(&moved, 0, 0), first(&placed, 3, 5));
+		assert_eq!(first(&moved, 2, 1), first(&placed, 5, 6));
+
+		// Uniform from -1 to 1, and another seed gives other grain
+		let values: Vec<f64> = (0..64 * 64).map(|index| first(&placed, index % 64, index / 64)).collect();
+		let deviation = (values.iter().map(|value| value * value).sum::<f64>() / values.len() as f64).sqrt();
+		assert!((deviation * 3_f64.sqrt() - 1.).abs() < 0.03, "{deviation}");
+		assert_ne!(first(&grain(1, DAffine2::IDENTITY), 0, 0), first(&placed, 0, 0));
+
+		// A pixel spanning four cells each way samples sixteen
+		assert_eq!(grain(0, DAffine2::from_scale(DVec2::splat(4.))).samples([0, 0], 0).map(|(_, count)| count), Some(16));
+	}
+
+	#[test]
+	fn noise_roughens_a_glows_opacity_by_its_amount_within_its_extent_at_any_zoom() {
+		// A glow 10 wide around content 40 wide, rendered at `pixels` across the content
+		let glowing = |noise: f64, pixels: u32| {
+			let glow = EffectOperation::OuterGlow {
+				color: Graphic::from(Color::BLACK),
+				blend_mode: BlendMode::Normal,
+				technique: GlowTechnique::Precise,
+				spread: 100.,
+				size: 10.,
+				range: 100.,
+				contour: TransferCurve::default(),
+				noise,
+				jitter: 0.,
+				seed: 0,
+			};
+			let item = Item::new_from_element(Raster::new_cpu(Image::new(pixels, pixels, Color::WHITE)))
+				.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(40.)))
+				.with_attribute(ATTR_EFFECTS, Effects::from_operations([glow]));
+			evaluate_raster_effects(item).element().clone()
+		};
+		// The mean opacity of the glow's solid plateau, beside the content, and the clean and noisy renders
+		let plateau_mean = |pixels: u32| {
+			let (clean, noisy) = (glowing(0., pixels), glowing(50., pixels));
+			let width = clean.width as usize;
+			let margin = (width - pixels as usize) / 2;
+			let plateau: Vec<usize> = (0..clean.data.len())
+				.filter(|&index| clean.data[index].a() > 0.999 && (index % width < margin || index % width >= width - margin))
+				.collect();
+			let mean = plateau.iter().map(|&index| noisy.data[index].a() as f64).sum::<f64>() / plateau.len() as f64;
+			(mean, plateau.len(), clean, noisy)
+		};
+
+		// On the plateau, about half the pixels stay opaque and the rest fade evenly by up to half
+		let (mean, count, clean, noisy) = plateau_mean(40);
+		assert!(count > 500 && (mean - 0.875).abs() < 0.01, "{mean} over {count} pixels");
+		// Past the glow's reach, the noise adds nothing
+		assert!((0..clean.data.len()).filter(|&index| clean.data[index].a() == 0.).all(|index| noisy.data[index].a() == 0.));
+
+		// Zoomed out to four document pixels a pixel, each pixel averages its samples' opacities, keeping the same mean
+		let (mean, count, ..) = plateau_mean(10);
+		assert!(count > 40 && (mean - 0.875).abs() < 0.02, "zoomed out, {mean} over {count} pixels");
+	}
+
+	#[test]
+	fn an_inner_glows_grain_reaches_a_pixel_past_its_size_at_any_scale() {
+		// An inner glow 6 deep in content 40 wide, at `scale` pixels per document pixel, its noise as strong as can be
+		let glowing = |noise: f64, scale: u32| {
+			let glow = EffectOperation::InnerGlow {
+				color: Graphic::from(Color::BLACK),
+				blend_mode: BlendMode::Normal,
+				technique: GlowTechnique::Precise,
+				source: GlowSource::Edge,
+				choke: 0.,
+				size: 6.,
+				range: 100.,
+				contour: TransferCurve::default(),
+				noise,
+				jitter: 0.,
+				seed: 0,
+			};
+			let mut item = Item::new_from_element(Raster::new_cpu(Image::new(40 * scale, 40 * scale, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(40.)));
+			graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&glow));
+			evaluate_raster_effects(item).element().clone()
+		};
+
+		for scale in [1, 3] {
+			let (clean, noisy) = (glowing(0., scale), glowing(100., scale));
+			let width = clean.width as usize;
+			let margin = (width - 40 * scale as usize) / 2;
+			// How many pixels the grain changes in the middle of the column at a depth in document pixels from the left edge
+			let ring = |depth: usize| {
+				(10 * scale as usize..30 * scale as usize)
+					.filter(|&offset| {
+						let index = (margin + offset) * width + margin + depth * scale as usize + scale as usize / 2;
+						clean.data[index] != noisy.data[index]
+					})
+					.count()
+			};
+
+			// The ring a pixel past the size is grained, like within it, and the ring beyond isn't
+			assert!(ring(6) > 0 && ring(3) > 0, "scale {scale}: rings {} and {}", ring(3), ring(6));
+			assert_eq!(ring(7), 0, "scale {scale}: past the reach");
+		}
+	}
+
+	#[test]
+	fn a_jittered_glow_zoomed_far_out_matches_its_full_size_render_downsampled() {
+		use core_types::list::ATTR_GRADIENT_SPACE;
+		use vector_types::gradient::{GradientSpace, GradientStop};
+
+		// A full-strength glow from the center of content 512 wide, from black to white in gamma, with noise and jitter as strong as can be, at `pixels` across it
+		let stops = [(0., Color::BLACK), (1., Color::WHITE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
+		let paint = Graphic::from(Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::RgbGamma));
+		let glowing = |pixels: u32| {
+			let glow = EffectOperation::InnerGlow {
+				color: paint.clone(),
+				blend_mode: BlendMode::Normal,
+				technique: GlowTechnique::Precise,
+				source: GlowSource::Center,
+				choke: 0.,
+				size: 4.,
+				range: 100.,
+				contour: TransferCurve::default(),
+				noise: 100.,
+				jitter: 100.,
+				seed: 0,
+			};
+			let mut item = Item::new_from_element(Raster::new_cpu(Image::new(pixels, pixels, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(512.)));
+			graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&glow));
+			let raster = evaluate_raster_effects(item).element().clone();
+			let margin = (raster.width - pixels) as usize / 2;
+			move |x: usize, y: usize| raster.data[(margin + y) * raster.width as usize + margin + x].to_gamma_srgb_channels()
+		};
+
+		// Each pixel 32 wide away from the content's edge, against the average of the 32 by 32 pixels at full size it spans
+		let (full, zoomed_out) = (glowing(512), glowing(16));
+		let (mut squared_differences, mut differences, mut count) = (0., 0., 0.);
+		for (x, y) in (1..15).flat_map(|y| (1..15).map(move |x| (x, y))) {
+			let downsampled = (0..32 * 32).map(|index| full(32 * x + index % 32, 32 * y + index / 32)[0] as f64).sum::<f64>() / (32 * 32) as f64;
+			let difference = zoomed_out(x, y)[0] as f64 - downsampled;
+			(squared_differences, differences, count) = (squared_differences + difference * difference, differences + difference, count + 1.);
+		}
+
+		// Both deviate from the grain's mean by as little, so they differ about as much as that, and on average not at all
+		let (deviation, mean) = ((squared_differences / count).sqrt() * 255., differences / count * 255.);
+		assert!(deviation < 6., "zoomed out, the gray deviates from the downsample by {deviation} levels");
+		assert!(mean.abs() < 1.5, "zoomed out, the gray is off by {mean} levels on average");
+	}
+
+	#[test]
+	fn noise_shows_an_outer_glow_of_a_transparent_gradient() {
+		use vector_types::gradient::GradientStop;
+
+		// A gradient transparent throughout, on a glow 10 wide around content 40 wide
+		let stops = [0., 1.].map(|position| GradientStop {
+			position,
+			midpoint: 0.5,
+			color: Color::RED.with_alpha(0.),
+		});
+		let glowing = |noise: f64| {
+			let glow = EffectOperation::OuterGlow {
+				color: Graphic::from(Gradient::new(stops)),
+				blend_mode: BlendMode::Normal,
+				technique: GlowTechnique::Precise,
+				spread: 100.,
+				size: 10.,
+				range: 100.,
+				contour: TransferCurve::default(),
+				noise,
+				jitter: 0.,
+				seed: 0,
+			};
+			let item = Item::new_from_element(Raster::new_cpu(Image::new(40, 40, Color::WHITE)))
+				.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(40.)))
+				.with_attribute(ATTR_EFFECTS, Effects::from_operations([glow]));
+			evaluate_raster_effects(item).element().data.clone()
+		};
+
+		// The grain raises about half the glow's pixels into view, each in the gradient's color
+		let shown = |pixels: &[Color]| pixels.iter().filter(|pixel| pixel.a() > 0. && pixel.a() < 1.).copied().collect::<Vec<_>>();
+		let noisy = shown(&glowing(100.));
+		assert!(shown(&glowing(0.)).is_empty());
+		assert!(noisy.len() > 1000, "{} pixels show", noisy.len());
+		assert!(noisy.iter().all(|pixel| pixel.r() > 0.99 && pixel.g() < 0.01), "{:?}", noisy.first());
 	}
 
 	#[test]

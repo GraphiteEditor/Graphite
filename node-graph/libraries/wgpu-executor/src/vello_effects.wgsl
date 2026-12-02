@@ -216,24 +216,70 @@ fn shape_strength(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f
 }
 
 // A glow's premultiplied color from its strength after range and contour (`source`), as the gradient `secondary` holds in a row of straight colors from its start to its end.
-// Its alpha is the gradient's, faded with `values.x` 1 as the `content` strength before range and contour falls below `values.y`, then by the opacity `values.z`, matching `GlowFill::color_at`.
+// Its alpha is the gradient's, held under 1, or with `values.x` 1 under the `content` strength before range and contour over `values.y`, then faded by the opacity `values.z`.
+// Where it's grained, each sample adds `values.w` of itself to the alpha first and moves the color (but not the alpha) `amount` of itself toward the gradient's start, and they average.
+// Matches `GlowFill::grained_color_at`.
 @fragment
 fn gradient_glow_tint(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
-	let strength = textureLoad(source, pixel, 0).r;
-
-	let samples = f32(textureDimensions(secondary).x);
-	let uv = vec2<f32>(((1. - strength) * (samples - 1.) + 0.5) / samples, 0.5);
-	let color = textureSampleLevel(secondary, linear_sampler, uv, 0.);
-
-	var alpha = color.a;
+	let place = 1. - textureLoad(source, pixel, 0).r;
+	let clean = gradient_glow_sample(place);
+	var limit = 1.;
 	if parameters.values.x > 0.5 {
-		alpha = min(alpha, textureLoad(content, pixel, 0).r / parameters.values.y);
+		limit = clamp(textureLoad(content, pixel, 0).r / parameters.values.y, 0., 1.);
 	}
+
+	var alpha = clamp(clean.a, 0., limit);
+	var color = clean.rgb;
+	if (parameters.values.w != 0. || parameters.amount != 0.) && grain_reaches(pixel) {
+		let counts = sample_counts();
+		var sums = vec4<f32>(0.);
+		for (var row = 0u; row < counts.y; row++) {
+			for (var column = 0u; column < counts.x; column++) {
+				sums += gradient_glow_grained(place, clean, limit, glow_grain_sample(position.xy, column, row));
+			}
+		}
+		let expected = expected_grained_alpha(clean.a, parameters.values.w, limit);
+		alpha = grained_alpha(sums.a, expected, limit);
+
+		// The samples' color, and for a texel spanning more grain than it samples, a jittered color expected over `taps[5].w` evenly spread grain values, each weighted by its share of the texel's alpha
+		let deviation_scale = parameters.taps[5].x;
+		var weighted = sums / f32(counts.x * counts.y) * deviation_scale;
+		if parameters.amount != 0. && deviation_scale < 1. {
+			let evenly = u32(parameters.taps[5].w);
+			var expected_sums = vec4<f32>(0.);
+			for (var index = 0u; index < evenly; index++) {
+				expected_sums += gradient_glow_grained(place, clean, limit, 2. * (f32(index) + 0.5) / f32(evenly) - 1.);
+			}
+			if expected_sums.a > 0. {
+				weighted += vec4<f32>(expected_sums.rgb / expected_sums.a, 1.) * expected * (1. - deviation_scale);
+			}
+		}
+		if weighted.a > 0. {
+			color = weighted.rgb / weighted.a;
+		}
+	}
+
 	alpha *= parameters.values.z;
-	return vec4<f32>(color.rgb * alpha, alpha);
+	return vec4<f32>(color * alpha, alpha);
 }
 
+// A grained gradient glow's sample of the `grain`, from -1 to 1, as its straight color weighted by its alpha, and that alpha.
+// The grain adds `values.w` of itself to the `clean` alpha, held under `limit`, and moves the color `amount` of itself from its `place` toward the gradient's start.
+fn gradient_glow_grained(place: f32, clean: vec4<f32>, limit: f32, grain: f32) -> vec4<f32> {
+	let sample_alpha = clamp(clean.a + parameters.values.w * grain, 0., limit);
+	var sample_color = clean.rgb;
+	if parameters.amount != 0. {
+		sample_color = gradient_glow_sample(clamp(place - parameters.amount * grain, 0., 1.)).rgb;
+	}
+	return vec4<f32>(sample_color * sample_alpha, sample_alpha);
+}
+
+// The straight color of the gradient `secondary` holds in a row at a place from 0 to 1 along it, interpolated between its samples
+fn gradient_glow_sample(place: f32) -> vec4<f32> {
+	let samples = f32(textureDimensions(secondary).x);
+	return textureSampleLevel(secondary, linear_sampler, vec2<f32>((place * (samples - 1.) + 0.5) / samples, 0.5), 0.);
+}
 
 // The coverage of where a silhouette doesn't reach, which turns an inner glow from the edges into one from the center
 @fragment
