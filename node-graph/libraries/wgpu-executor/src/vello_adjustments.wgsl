@@ -1630,7 +1630,11 @@ fn blend_lighten(c_b: f32, c_s: f32) -> f32 {
 	return max(c_s, c_b);
 }
 
+// A black backdrop stays black, and any other turns white under a white source, as the W3C formula orders them
 fn blend_color_dodge(c_b: f32, c_s: f32) -> f32 {
+	if abs(c_b) <= BLEND_EDGE_TOLERANCE {
+		return 0.;
+	}
 	if abs(c_s - 1.) <= BLEND_EDGE_TOLERANCE {
 		return 1.;
 	}
@@ -1726,7 +1730,8 @@ fn blend_channel(mode: u32, c_b: f32, c_s: f32) -> f32 {
 			return blend_pin_light(c_b, c_s);
 		}
 		case BLEND_HARD_MIX: {
-			return select(1., 0., blend_linear_light(c_b, c_s) < 0.5);
+			// A ramp a 256th wide around where the channels sum to 1, matching `blend_hard_mix`
+			return (c_b - 255. / 256. * (1. - c_s)) * 256.;
 		}
 		case BLEND_DIFFERENCE: {
 			return abs(c_b - c_s);
@@ -1751,11 +1756,11 @@ fn blend_channel(mode: u32, c_b: f32, c_s: f32) -> f32 {
 fn apply_blend_mode(foreground: vec4<f32>, background: vec4<f32>, mode: u32) -> vec4<f32> {
 	switch mode {
 		case BLEND_DARKER_COLOR: {
-			let background_is_darker = (background.r + background.g + background.b) / 3. <= (foreground.r + foreground.g + foreground.b) / 3.;
+			let background_is_darker = luma_rec_601_rounded(background.rgb) <= luma_rec_601_rounded(foreground.rgb);
 			return vec4<f32>(select(foreground.rgb, background.rgb, background_is_darker), foreground.a);
 		}
 		case BLEND_LIGHTER_COLOR: {
-			let background_is_lighter = (background.r + background.g + background.b) / 3. >= (foreground.r + foreground.g + foreground.b) / 3.;
+			let background_is_lighter = luma_rec_601_rounded(background.rgb) >= luma_rec_601_rounded(foreground.rgb);
 			return vec4<f32>(select(foreground.rgb, background.rgb, background_is_lighter), foreground.a);
 		}
 		case BLEND_HUE, BLEND_SATURATION, BLEND_COLOR, BLEND_LUMINOSITY: {

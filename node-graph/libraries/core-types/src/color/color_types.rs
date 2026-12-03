@@ -633,12 +633,18 @@ impl Color {
 		c_b + c_s - 1.
 	}
 
-	/// Whole-color "Darker Color" blend: keeps whichever color has the lower mean RGB, with `other`'s alpha.
+	/// Whole-color "Darker Color" blend: keeps whichever color has the lower luma (0.3 R + 0.59 G + 0.11 B), this one where they tie, with `other`'s alpha.
 	#[inline(always)]
 	pub fn blend_darker_color(&self, other: Color) -> Color {
-		let darker = if self.average_rgb_channels() <= other.average_rgb_channels() { *self } else { other };
+		let darker = if self.blend_luma() <= other.blend_luma() { *self } else { other };
 
 		darker.with_alpha(other.alpha)
+	}
+
+	/// The luma that Darker Color and Lighter Color compare, as the component blend modes measure it.
+	#[inline(always)]
+	fn blend_luma(&self) -> f32 {
+		luma_rec_601_rounded(self.red, self.green, self.blue)
 	}
 
 	/// Per-channel "Screen" blend.
@@ -653,10 +659,16 @@ impl Color {
 		c_s.max(c_b)
 	}
 
-	/// Per-channel "Color Dodge" blend.
+	/// Per-channel "Color Dodge" blend, where a black backdrop stays black and any other turns white under a white source, as the W3C formula orders them.
 	#[inline(always)]
 	pub fn blend_color_dodge(c_b: f32, c_s: f32) -> f32 {
-		if (c_s - 1.).abs() <= BLEND_EDGE_TOLERANCE { 1. } else { (c_b / (1. - c_s)).min(1.) }
+		if c_b.abs() <= BLEND_EDGE_TOLERANCE {
+			0.
+		} else if (c_s - 1.).abs() <= BLEND_EDGE_TOLERANCE {
+			1.
+		} else {
+			(c_b / (1. - c_s)).min(1.)
+		}
 	}
 
 	/// Per-channel "Linear Dodge" (Add) blend.
@@ -665,10 +677,10 @@ impl Color {
 		c_b + c_s
 	}
 
-	/// Whole-color "Lighter Color" blend: keeps whichever color has the higher mean RGB, with `other`'s alpha.
+	/// Whole-color "Lighter Color" blend: keeps whichever color has the higher luma (0.3 R + 0.59 G + 0.11 B), this one where they tie, with `other`'s alpha.
 	#[inline(always)]
 	pub fn blend_lighter_color(&self, other: Color) -> Color {
-		let lighter = if self.average_rgb_channels() >= other.average_rgb_channels() { *self } else { other };
+		let lighter = if self.blend_luma() >= other.blend_luma() { *self } else { other };
 
 		lighter.with_alpha(other.alpha)
 	}
@@ -724,9 +736,15 @@ impl Color {
 		}
 	}
 
-	/// Per-channel "Hard Mix" blend: thresholds Linear Light at 0.5.
+	/// Per-channel "Hard Mix" blend: white where the channels sum to at least 1 and black below, along a ramp a 256th wide at full strength, for PSD interop.
 	pub fn blend_hard_mix(c_b: f32, c_s: f32) -> f32 {
-		if Color::blend_linear_light(c_b, c_s) < 0.5 { 0. } else { 1. }
+		Color::blend_hard_mix_at_strength(c_b, c_s, 1.)
+	}
+
+	/// Per-channel "Hard Mix" blend of a paint at `strength` (from 0 to 1), unclamped, whose ramp steepens from none (the backdrop as it is) to a 256th wide at full strength, for PSD interop.
+	pub fn blend_hard_mix_at_strength(c_b: f32, c_s: f32, strength: f32) -> f32 {
+		let steepness = 255. * strength / 256.;
+		(c_b - steepness * (1. - c_s)) / (1. - steepness)
 	}
 
 	/// Per-channel "Difference" blend.

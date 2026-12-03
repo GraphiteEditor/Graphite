@@ -261,9 +261,13 @@ mod tests {
 			assert_eq!(Color::blend_color_burn(0.5, source), 0., "a source of {source}");
 		}
 
-		// Color Dodge gives white for a white source, and Divide keeps a black backdrop black and turns any other white under a black source
+		// Color Dodge, like Divide, keeps a black backdrop black under any source, even white, and turns any other white under a white source.
+		// Divide also turns any other white under a black source.
+		for backdrop in [0., 1e-7, -1e-7] {
+			assert_eq!(Color::blend_color_dodge(backdrop, 1.), 0., "a backdrop of {backdrop}");
+		}
 		for source in [1., 1. - 1e-7, 1. + 2e-7] {
-			assert_eq!(Color::blend_color_dodge(0., source), 1., "a source of {source}");
+			assert_eq!(Color::blend_color_dodge(0.5, source), 1., "a source of {source}");
 		}
 		for backdrop in [0., 1e-7, -1e-7] {
 			assert_eq!(Color::blend_divide(backdrop, 0.5), 0., "a backdrop of {backdrop}");
@@ -337,6 +341,38 @@ mod tests {
 
 		assert!((blended.r() - 0.4).abs() < 1e-5, "red was {}", blended.r());
 		assert!((blended.a() - 1.).abs() < 1e-5, "alpha was {}", blended.a());
+	}
+
+	#[test]
+	fn darker_and_lighter_color_pick_the_whole_color_by_luma() {
+		// Blue's luma (0.11) is below the gray's (0.3), though its mean channel (a third) is above it
+		let blue = Color::from_rgbaf32_unchecked(0., 0., 1., 1.);
+		let gray = Color::from_rgbaf32_unchecked(0.3, 0.3, 0.3, 1.);
+
+		assert_eq!(apply_blend_mode(gray, blue, BlendMode::DarkerColor), blue);
+		assert_eq!(apply_blend_mode(gray, blue, BlendMode::LighterColor), gray);
+		assert_eq!(apply_blend_mode(blue, gray, BlendMode::DarkerColor), blue);
+
+		// Where the lumas tie, the backdrop stays, with the paint's alpha
+		let tied = Color::from_rgbaf32_unchecked(0.3, 0.3, 0.3, 0.5);
+		assert_eq!(apply_blend_mode(tied, gray, BlendMode::DarkerColor), gray.with_alpha(0.5));
+	}
+
+	#[test]
+	fn hard_mix_ramps_steeper_with_strength_to_a_256th_wide_where_the_channels_sum_to_one() {
+		let hard_mix = |backdrop: f32, source: f32, strength: f32| Color::blend_hard_mix_at_strength(backdrop, source, strength).clamp(0., 1.);
+
+		// At full strength, white past a sum of 1 and black short of it, even a level away
+		assert_eq!(hard_mix(0.6, 0.5, 1.), 1.);
+		assert_eq!(hard_mix(0.5, 0.49, 1.), 0.);
+		assert_eq!(hard_mix(0.5, 0.51, 1.), 1.);
+
+		// For PSD interop, half a fill gives clamp(2b - 1 + s), and no strength leaves the backdrop as it is
+		for (backdrop, source) in [(0.5, 0.3), (0.4, 0.4), (0.7, 0.1)] {
+			let half = hard_mix(backdrop, source, 128. / 255.);
+			assert!((half - (2. * backdrop - 1. + source).clamp(0., 1.)).abs() < 0.01, "{backdrop}, {source}: {half}");
+			assert_eq!(hard_mix(backdrop, source, 0.), backdrop);
+		}
 	}
 
 	#[test]
