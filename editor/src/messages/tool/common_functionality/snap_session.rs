@@ -175,6 +175,8 @@ pub struct SnapSession {
 	gesture: Option<Gesture>,
 	/// The targets woken by resting the pointer on them, from the one woken longest ago to the latest.
 	awake: Vec<Awake>,
+	/// Those of them woken during the gesture under way, which go back to sleep when it ends.
+	woken_in_gesture: Vec<Awake>,
 	/// The layers each woken point of its own was found on, by its ID, which it goes back to sleep with.
 	position_sources: HashMap<u64, Vec<LayerId>>,
 	rest: Option<Rest>,
@@ -495,13 +497,17 @@ impl SnapSession {
 		landed
 	}
 
-	/// Ends a gesture, however it ended, and forgets what the pointer was snapped to.
+	/// Ends a gesture, however it ended, and forgets what the pointer was snapped to. What the gesture woke goes back to sleep with it.
 	pub fn end_gesture(&mut self) {
 		self.gesture = None;
 		self.constructions = None;
 		self.rest = None;
 		self.crossings.clear();
 		self.forget();
+
+		let woken_in_gesture = std::mem::take(&mut self.woken_in_gesture);
+		self.awake.retain(|target| !woken_in_gesture.contains(target));
+		self.forget_targets_gone_to_sleep();
 	}
 
 	/// Forgets what the pointer was last snapped to, as when the pointer is no longer placing anything.
@@ -545,11 +551,14 @@ impl SnapSession {
 			if let Awake::Position { id, .. } = target {
 				self.position_sources.insert(id, sources.clone());
 			}
+			if self.gesture.is_some() {
+				self.woken_in_gesture.push(target);
+			}
 			self.awake.push(target);
 		}
 		let over_the_limit = self.awake.len().saturating_sub(AWAKE_LIMIT);
 		self.awake.drain(..over_the_limit);
-		self.forget_sources_of_sleeping_positions();
+		self.forget_targets_gone_to_sleep();
 		self.constructions = None;
 
 		true
@@ -563,6 +572,7 @@ impl SnapSession {
 	/// Puts every woken target back to sleep, and keeps the pointer from waking them again until it moves.
 	pub fn sleep_all(&mut self) {
 		self.awake.clear();
+		self.woken_in_gesture.clear();
 		self.position_sources.clear();
 		self.constructions = None;
 
@@ -583,10 +593,12 @@ impl SnapSession {
 			.collect()
 	}
 
-	fn forget_sources_of_sleeping_positions(&mut self) {
+	/// Lets go of what is kept about woken targets that have since gone back to sleep.
+	fn forget_targets_gone_to_sleep(&mut self) {
 		let awake = &self.awake;
 		self.position_sources
 			.retain(|id, _| awake.iter().any(|target| matches!(target, Awake::Position { id: awake_id, .. } if awake_id == id)));
+		self.woken_in_gesture.retain(|target| awake.contains(target));
 	}
 
 	/// The woken targets, oldest first.
@@ -721,7 +733,7 @@ impl SnapSession {
 			Awake::Anchor { layer, .. } | Awake::Curve { layer, .. } | Awake::Box { layer } => !changed.contains(layer),
 			Awake::Position { id, .. } => position_sources.get(id).is_none_or(|sources| !sources.iter().any(|layer| changed.contains(layer))),
 		});
-		self.forget_sources_of_sleeping_positions();
+		self.forget_targets_gone_to_sleep();
 	}
 }
 
@@ -1098,6 +1110,45 @@ mod tests {
 		snap_at_time(&mut session, &editor, on_rim(corner, size, -50.), 1000);
 		assert!(!session.tick(1000 + WAKE_DWELL_IN_GESTURE - 1));
 		assert!(session.tick(1000 + WAKE_DWELL_IN_GESTURE));
+	}
+
+	#[tokio::test]
+	async fn a_gesture_keeps_track_of_only_the_targets_it_woke_that_are_still_awake() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 100., 300., 240.).await;
+		editor.draw_rect(500., 100., 700., 240.).await;
+		let mut session = SnapSession::default();
+		let input = InputPreprocessorMessageHandler::default();
+		session.begin_gesture(SnapView::new(editor.active_document(), DOCUMENT, &input), Moving::default());
+
+		// Once the limit has put the first edge back to sleep, resting on it again wakes it a second time
+		let along_edges = [(150., 100.), (300., 140.), (250., 240.), (100., 200.), (550., 100.), (700., 140.), (150., 100.)];
+		for (index, position) in along_edges.into_iter().enumerate() {
+			assert!(rest(&mut session, &editor, position.into(), index as u64 * 2000), "nothing woke at {position:?}");
+		}
+		assert_eq!(session.woken_in_gesture, session.awake);
+	}
+
+	#[tokio::test]
+	async fn what_a_gesture_wakes_goes_back_to_sleep_when_it_ends_while_what_was_woken_before_it_stays_awake() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 100., 300., 240.).await;
+		let mut session = SnapSession::default();
+
+		// The top edge is woken before the gesture, and the right edge during it
+		assert!(rest(&mut session, &editor, DVec2::new(150., 100.), 0));
+		let woken_before = session.awake.clone();
+
+		let input = InputPreprocessorMessageHandler::default();
+		session.begin_gesture(SnapView::new(editor.active_document(), DOCUMENT, &input), Moving::default());
+		snap_at_time(&mut session, &editor, DVec2::new(300., 140.), 2000);
+		assert!(session.tick(2000 + WAKE_DWELL_IN_GESTURE));
+		assert_eq!(session.awake.len(), 2);
+
+		session.end_gesture();
+		assert_eq!(session.awake, woken_before);
 	}
 
 	#[tokio::test]
