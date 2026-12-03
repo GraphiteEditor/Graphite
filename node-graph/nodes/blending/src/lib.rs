@@ -1,4 +1,5 @@
 pub mod backdrop;
+pub mod blend_if;
 pub mod distortions;
 pub mod effects;
 pub mod filters;

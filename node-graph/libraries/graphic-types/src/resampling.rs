@@ -1746,6 +1746,7 @@ impl EffectOperation {
 			| Self::AddNoise { .. }
 			| Self::Dissolve { .. }
 			| Self::BackgroundBlur { .. }
+			| Self::BlendIf(_)
 			| Self::Adjustment(_) => false,
 		}
 	}

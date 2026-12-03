@@ -4,6 +4,7 @@
 
 use crate::Graphic;
 use crate::adjustment::Adjustment;
+use crate::blend_if::BlendIfRanges;
 use crate::filters::{Convolution, NoiseDistribution};
 use crate::masks::{MaskMode, mask_feather_sigma};
 use crate::parameters::{ParameterVisitor, ReadParameters, WriteParameters};
@@ -93,6 +94,8 @@ pub enum EffectKind {
 	ColorHalftone,
 	/// Blurs what lies beneath the content within its silhouette, as if seen through frosted glass.
 	BackgroundBlur,
+	/// Shows the content only where its own colors, and those of what lies beneath it, fall within ranges of their channels.
+	BlendIf,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -151,6 +154,7 @@ impl std::fmt::Display for EffectKind {
 			Self::Pixelate => "Pixelate",
 			Self::ColorHalftone => "Color Halftone",
 			Self::BackgroundBlur => "Background Blur",
+			Self::BlendIf => "Blend If",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -1240,6 +1244,8 @@ pub enum EffectOperation {
 		/// Whether to blend the colors with their gamma encoding rather than in linear light.
 		gamma: bool,
 	},
+	/// Fades the content by how its own colors fall within ranges, as its fill does, and everything it draws by how the colors beneath fall within others, as its opacity does.
+	BlendIf(Box<BlendIfRanges>),
 	Adjustment(Adjustment),
 }
 
@@ -1298,6 +1304,7 @@ impl EffectOperation {
 			Self::Pixelate { .. } => EffectKind::Pixelate,
 			Self::ColorHalftone { .. } => EffectKind::ColorHalftone,
 			Self::BackgroundBlur { .. } => EffectKind::BackgroundBlur,
+			Self::BlendIf(_) => EffectKind::BlendIf,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -1380,6 +1387,7 @@ impl EffectOperation {
 			// The four neighbors lie a fixed distance away, so only the blur needs a radius
 			Self::Sharpen { amount, radius, edges_only, .. } => *amount <= 0. || (!*edges_only && *radius <= 0.),
 			Self::MinimumMaximum { radius, .. } => *radius <= 0.,
+			Self::BlendIf(ranges) => ranges.content.show_everything() && ranges.underlying.show_everything(),
 		}
 	}
 
@@ -1415,7 +1423,7 @@ impl EffectOperation {
 			| Self::Outline { .. }
 			| Self::BevelAndEmboss { .. }
 			| Self::Feather { .. } => false,
-			Self::PaintOverlay { .. } | Self::Mask { .. } | Self::BackgroundBlur { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => false,
+			Self::PaintOverlay { .. } | Self::Mask { .. } | Self::BackgroundBlur { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::BlendIf(_) | Self::Adjustment(_) => false,
 		}
 	}
 
@@ -1483,7 +1491,7 @@ impl EffectOperation {
 			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => self.displacement_reach() + 1.,
 			// Within the frame they paint the content's own cells or dots, reading a cell's or a dot's area around each point there, which `Effects::source_region` finds
 			Self::Pixelate { .. } | Self::ColorHalftone { .. } => 0.,
-			Self::PaintOverlay { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => 0.,
+			Self::PaintOverlay { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::BlendIf(_) | Self::Adjustment(_) => 0.,
 		}
 	}
 
@@ -1618,7 +1626,7 @@ impl EffectOperation {
 				offset,
 				phase,
 			} => [radius, red_angle, green_angle, blue_angle, &mut offset.x, &mut offset.y, phase].into_iter().for_each(finite),
-			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::Adjustment(_) => {}
+			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::BlendIf(_) | Self::Adjustment(_) => {}
 		}
 		self
 	}
@@ -1830,6 +1838,7 @@ impl EffectOperation {
 				box_blur: false,
 				gamma: false,
 			},
+			EffectKind::BlendIf => Self::BlendIf(Box::default()),
 			EffectKind::Desaturate => Self::Adjustment(Adjustment::Desaturate { method: Default::default() }),
 			EffectKind::GammaCorrection => Self::Adjustment(Adjustment::GammaCorrection { gamma: 0., inverse: false }),
 			EffectKind::MakeOpaque => Self::Adjustment(Adjustment::MakeOpaque { strength: 0. }),
@@ -2217,6 +2226,7 @@ impl EffectOperation {
 				visitor.parameter("offset", offset, DVec2::ZERO);
 				visitor.parameter("phase", phase, 0.);
 			}
+			Self::BlendIf(ranges) => ranges.visit_parameters(visitor),
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -2487,10 +2497,16 @@ mod tests {
 				offset: DVec2::new(-4., 6.),
 				phase: 25.,
 			},
+			EffectOperation::BlendIf(Box::new({
+				let mut ranges = BlendIfRanges::default();
+				ranges.content.gray.range_start = 25.;
+				ranges.underlying.red.falloff_end = 80.;
+				ranges
+			})),
 		];
 
-		for operation in operations {
-			assert_eq!(Effect::new(&operation).operation(), operation);
+		for operation in &operations {
+			assert_eq!(Effect::new(operation).operation(), *operation);
 		}
 
 		// A solid paint decodes into the color overlay adjustment, which the Paint Overlay row also carries
@@ -2512,6 +2528,13 @@ mod tests {
 
 		let default_row = Effect::new(&EffectOperation::default_for(EffectKind::DropShadow));
 		assert_eq!(default_row.0.attributes().iter_any().count(), 0, "a default operation stamps no parameters");
+
+		// Blend If's ranges ride attributes named like its node's inputs
+		let blend_if = operations.iter().find(|operation| operation.kind() == EffectKind::BlendIf).unwrap();
+		let row = Effect::new(blend_if);
+		assert_eq!(row.0.attribute::<f64>("content_range_start"), Some(&25.));
+		assert_eq!(row.0.attribute::<f64>("red_underlying_falloff_end"), Some(&80.));
+		assert_eq!(row.0.attributes().iter_any().count(), 2);
 	}
 
 	#[test]

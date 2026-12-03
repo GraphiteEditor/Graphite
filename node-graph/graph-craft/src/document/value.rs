@@ -551,6 +551,7 @@ tagged_value! {
 	WarpStyle(graphic_types::WarpStyle),
 	WaveType(graphic_types::WaveType),
 	DisplaceMode(graphic_types::DisplaceMode),
+	BlendIfChannel(graphic_types::BlendIfChannel),
 	GridType(vector::misc::GridType),
 	GridTopology(vector::misc::GridTopology),
 	ArcType(vector::misc::ArcType),

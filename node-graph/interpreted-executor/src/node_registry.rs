@@ -29,7 +29,7 @@ use graphene_std::vector::misc::{
 use graphene_std::vector::style::{DashPattern, GradientForm, GradientHueDirection, GradientInterpolation, GradientSpace, GradientSpread, StrokeAlign, StrokeCap, StrokeJoin};
 use graphene_std::vector::{QRCodeErrorCorrectionLevel, Vector, VectorModification};
 use graphene_std::{Artboard, Context, Graphic, NodeIO, NodeIOTypes, ProtoNodeIdentifier, concrete, fn_type};
-use graphene_std::{BevelDirection, BevelStyle, BevelTechnique, GlowSource, GlowTechnique, MaskMode, MinimumMaximumMode, NoiseDistribution};
+use graphene_std::{BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, MaskMode, MinimumMaximumMode, NoiseDistribution};
 use graphene_std::{DisplaceMode, RadialBlurMethod, WaveType};
 use node_registry_macros::async_node;
 use std::collections::HashMap;
@@ -303,6 +303,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 				WarpStyle,
 				WaveType,
 				DisplaceMode,
+				BlendIfChannel,
 				Stroke,
 				ScaleType,
 				ReferencePoint,

@@ -134,7 +134,8 @@ impl SvgRender {
 
 	/// Markup showing what lies beneath the content drawn next, within the `region` of the current user space it reads, or `None` if nothing does.
 	/// It copies the markup drawn since the backdrop root, or where that holds a copy already, stands for an image the GPU renders of it or else leaves held copies out.
-	pub(crate) fn backdrop_copy(&mut self, render_params: &RenderParams, region: [DVec2; 2], read_reach: f64) -> Option<String> {
+	/// The image is embedded `for_mask`, which draws no canvas.
+	pub(crate) fn backdrop_copy(&mut self, render_params: &RenderParams, region: [DVec2; 2], read_reach: f64, for_mask: bool) -> Option<BackdropCopy> {
 		if self.drawing_deferred_markup || !self.transform.matrix2.determinant().is_normal() {
 			return None;
 		}
@@ -151,8 +152,11 @@ impl SvgRender {
 		let clip = root_group.clip_path.clone().zip(root_group.user_to_document);
 		let copies_to_document = clip.as_ref().map_or(self.transform, |(_, root_to_document)| *root_to_document);
 
+		// A mask draws no canvas, so where one stands in for what lies beneath, the GPU's image of it shows what's displayed, as it does for later readers
+		let images = holds_backdrop || (for_mask && self.draws_canvases_since(root, render_params));
+
 		// An image needs the outline of the root's clip, if it has one, to cut what it holds by
-		let image_clip = match holds_backdrop && self.images_replace_markup(render_params) {
+		let image_clip = match images && self.images_replace_markup(render_params) {
 			true => match &clip {
 				Some((reference, _)) => self.clip_outline(reference).map(Some),
 				None => Some(None),
@@ -161,9 +165,16 @@ impl SvgRender {
 		};
 
 		// Elsewhere, copies leave out the blurred copies earlier content holds, so they never nest, losing only the blur of a blur where it overlaps
-		let copies = match (holds_backdrop, image_clip) {
+		let image = images && image_clip.is_some();
+		let copies = match (images, image_clip) {
 			(false, _) => self.backdrop_markup_copies(root, copies_to_document, render_params.to_canvas(), false),
-			(true, Some(clip)) => self.backdrop_image(root, copies_to_document, clip, region, read_reach, render_params),
+			(true, Some(clip)) => {
+				let image_params = RenderParams {
+					embeds_images: render_params.embeds_images || for_mask,
+					..render_params.clone()
+				};
+				self.backdrop_image(root, copies_to_document, clip, region, read_reach, &image_params)
+			}
 			(true, None) => self.backdrop_markup_copies(root, copies_to_document, true, true),
 		}?;
 
@@ -172,11 +183,22 @@ impl SvgRender {
 			group.holds_backdrop = true;
 		}
 
-		let Some((clip_path, root_to_document)) = clip else { return Some(copies) };
+		let markup = match clip {
+			Some((clip_path, root_to_document)) => {
+				let matrix = format_transform_matrix(self.transform.inverse() * root_to_document);
+				let transform = if matrix.is_empty() { String::new() } else { format!(r#" transform="{matrix}""#) };
+				format!(r#"<g{transform} clip-path="{clip_path}">{copies}</g>"#)
+			}
+			None => copies,
+		};
+		Some(BackdropCopy { markup, image })
+	}
 
-		let matrix = format_transform_matrix(self.transform.inverse() * root_to_document);
-		let transform = if matrix.is_empty() { String::new() } else { format!(r#" transform="{matrix}""#) };
-		Some(format!(r#"<g{transform} clip-path="{clip_path}">{copies}</g>"#))
+	/// Whether the markup drawn since the backdrop `root` draws through canvases, as images and the GPU's images of content do in the viewport. O(segments drawn since the root).
+	fn draws_canvases_since(&self, root: usize, render_params: &RenderParams) -> bool {
+		let start = self.open_groups.groups[root].content_start;
+		let draws_canvas = |segment: &SvgSegment| segment.as_str().contains("data-canvas-placeholder") || deferred_image::holds_image_markers(segment.as_str());
+		render_params.to_canvas() && self.svg[start..].iter().any(draws_canvas)
 	}
 
 	/// Copies of the content drawn at each level of the groups open since the backdrop `root`, in the space `copies_to_document` maps into the document, or `None` if there's none.
@@ -240,11 +262,19 @@ impl SvgRender {
 			margin: self.ancestors_reach + read_reach,
 			opacity: 1.,
 			blend_mode: BlendMode::Normal,
+			mask: None,
 		});
 
 		let (opening, closing) = deferred_image::image_markers(id);
 		Some(format!("{opening}{closing}"))
 	}
+}
+
+/// Markup showing what lies beneath content (see [`SvgRender::backdrop_copy`]).
+pub(crate) struct BackdropCopy {
+	pub markup: String,
+	/// Whether the markup stands for an image the GPU renders of what lies beneath, rather than copying what's drawn.
+	pub image: bool,
 }
 
 /// The outline of the union of the `shapes`, each filled by the nonzero rule, as one path filled by that rule, or `None` if their coordinates aren't finite or a sweep fails.
@@ -336,7 +366,7 @@ pub(crate) fn backdrop_markup(render: &mut SvgRender, effects: &Effects, bounds:
 	let space_to_user = space.unwrap_or_default();
 	let read_region = (space_to_user * Quad::from_box([min, max])).bounding_box();
 	let read_reach = reach * spans_along_axes((render.transform * space_to_user).matrix2).max_element();
-	let copy = render.backdrop_copy(render_params, read_region, read_reach)?;
+	let copy = render.backdrop_copy(render_params, read_region, read_reach, false)?.markup;
 	let copy = match space.map(|space| format_transform_matrix(space.inverse())) {
 		Some(matrix) if !matrix.is_empty() => format!(r#"<g transform="{matrix}">{copy}</g>"#),
 		_ => copy,
