@@ -1,5 +1,7 @@
 mod interner;
 mod network;
+#[cfg(test)]
+mod tests;
 mod types;
 mod values;
 
