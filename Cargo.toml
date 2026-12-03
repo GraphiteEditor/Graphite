@@ -33,6 +33,7 @@ members = [
 	"node-graph/libraries/graphene-hash",
 	"node-graph/libraries/*",
 	"node-graph/nodes/*",
+	"node-graph/compiler",
 	"node-graph/graph-craft",
 	"node-graph/graph-ui",
 	"node-graph/graph-ui/icons",
