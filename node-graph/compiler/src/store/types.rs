@@ -1,4 +1,5 @@
 use super::interner::Interner;
+use crate::content_hash::ContentHash;
 use crate::description::TypeDescription;
 use crate::ids::{NameId, TypeId};
 
@@ -20,8 +21,8 @@ pub(crate) struct TypeInterner {
 impl TypeInterner {
 	pub(crate) fn intern(&mut self, description: TypeDescription) -> TypeId {
 		let ty = match description {
-			TypeDescription::Generic(name) => Type::Generic(self.names.intern(name.into())),
-			TypeDescription::Concrete(name) => Type::Concrete(self.names.intern(name.into())),
+			TypeDescription::Generic(name) => Type::Generic(self.intern_name(name)),
+			TypeDescription::Concrete(name) => Type::Concrete(self.intern_name(name)),
 			TypeDescription::Function { argument, output } => Type::Function {
 				argument: self.intern(*argument),
 				output: self.intern(*output),
@@ -29,7 +30,22 @@ impl TypeInterner {
 			TypeDescription::Item(element) => Type::Item(self.intern(*element)),
 			TypeDescription::List(element) => Type::List(self.intern(*element)),
 		};
-		self.types.intern(ty)
+		self.types.intern(ty, self.content_hash_of(ty))
+	}
+
+	fn intern_name(&mut self, name: String) -> NameId {
+		let content_hash = ContentHash::of(&name);
+		self.names.intern(name.into(), content_hash)
+	}
+
+	fn content_hash_of(&self, ty: Type) -> ContentHash {
+		match ty {
+			Type::Generic(name) => ContentHash::of(&("Generic", self.names.content_hash(name))),
+			Type::Concrete(name) => ContentHash::of(&("Concrete", self.names.content_hash(name))),
+			Type::Function { argument, output } => ContentHash::of(&("Function", self.content_hash(argument), self.content_hash(output))),
+			Type::Item(element) => ContentHash::of(&("Item", self.content_hash(element))),
+			Type::List(element) => ContentHash::of(&("List", self.content_hash(element))),
+		}
 	}
 
 	pub(crate) fn get(&self, id: TypeId) -> Type {
@@ -38,5 +54,9 @@ impl TypeInterner {
 
 	pub(crate) fn name(&self, id: NameId) -> &str {
 		self.names.get(id)
+	}
+
+	pub(crate) fn content_hash(&self, id: TypeId) -> ContentHash {
+		self.types.content_hash(id)
 	}
 }

@@ -1,10 +1,11 @@
+use crate::content_hash::ContentHash;
 use crate::ids::{TypeId, ValueSlot};
 use std::any::Any;
 use std::sync::Arc;
 
 pub(crate) struct Value {
 	pub(crate) ty: TypeId,
-	pub(crate) hash: [u64; 2],
+	pub(crate) hash: ContentHash,
 	pub(crate) payload: Arc<dyn Any + Send + Sync>,
 }
 

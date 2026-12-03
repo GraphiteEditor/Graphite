@@ -1,3 +1,5 @@
+use super::multimap::MultiMap;
+use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{IdentifierId, NetworkId, NodeId, TypeId, ValueSlot};
 use rustc_hash::FxHashMap;
@@ -18,15 +20,49 @@ pub(crate) enum Input {
 }
 
 #[derive(Debug)]
+pub(crate) struct NodeAttributes {
+	pub(crate) call_argument: TypeId,
+	pub(crate) visible: bool,
+}
+
+#[derive(Debug)]
 pub(crate) struct Node {
 	pub(crate) implementation: Implementation,
 	pub(crate) inputs: Vec<Input>,
-	pub(crate) call_argument: TypeId,
-	pub(crate) visible: bool,
+	pub(crate) attributes: NodeAttributes,
+	pub(crate) cone_hash: Option<ContentHash>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Network {
 	pub(crate) nodes: FxHashMap<NodeId, Node>,
 	pub(crate) exports: Vec<Input>,
+	pub(crate) consumers: MultiMap<NodeId, NodeId>,
+	pub(crate) hash: Option<ContentHash>,
+}
+
+pub(crate) fn connect(consumers: &mut MultiMap<NodeId, NodeId>, consumer: NodeId, inputs: &[Input]) {
+	for upstream in upstream_nodes(inputs) {
+		consumers.insert(upstream, consumer);
+	}
+}
+
+pub(crate) fn disconnect(consumers: &mut MultiMap<NodeId, NodeId>, consumer: NodeId, inputs: &[Input]) {
+	for upstream in upstream_nodes(inputs) {
+		consumers.remove(&upstream, &consumer);
+	}
+}
+
+pub(crate) fn value_slots(inputs: &[Input]) -> impl Iterator<Item = ValueSlot> + '_ {
+	inputs.iter().filter_map(|input| match *input {
+		Input::Value(slot) => Some(slot),
+		_ => None,
+	})
+}
+
+fn upstream_nodes(inputs: &[Input]) -> impl Iterator<Item = NodeId> + '_ {
+	inputs.iter().filter_map(|input| match *input {
+		Input::Node { node, .. } => Some(node),
+		_ => None,
+	})
 }
