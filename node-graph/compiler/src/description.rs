@@ -1,3 +1,4 @@
+use crate::content_hash::ContentHash;
 use crate::ids::{NetworkId, NodeId};
 use std::any::Any;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ pub enum TypeDescription {
 
 pub struct ValueDescription {
 	pub ty: TypeDescription,
-	pub hash: [u64; 2],
+	pub hash: ContentHash,
 	pub payload: Arc<dyn Any + Send + Sync>,
 }
 

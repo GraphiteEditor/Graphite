@@ -241,6 +241,7 @@ glam = { version = "0.34", default-features = false, features = [
 ] }
 base64 = "0.23"
 blake3 = "1.5"
+siphasher = "1.0"
 mmap-io = { version = "1.0", features = ["hugepages"] }
 image = { version = "0.25", default-features = false, features = [
 	"png",

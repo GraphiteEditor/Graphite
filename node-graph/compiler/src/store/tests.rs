@@ -1,4 +1,5 @@
 use super::*;
+use crate::content_hash::ContentHash;
 use crate::description::ValueDescription;
 use crate::ids::ValueSlot;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ fn proto_node(identifier: &str, inputs: Vec<InputDescription>) -> NodeDescriptio
 fn number(value: f64) -> InputDescription {
 	InputDescription::Value(ValueDescription {
 		ty: TypeDescription::Concrete("f64".to_string()),
-		hash: [value.to_bits(), 0],
+		hash: ContentHash([value.to_bits(), 0]),
 		payload: Arc::new(value),
 	})
 }
@@ -65,7 +66,7 @@ fn a_rejected_node_leaves_no_values_behind() {
 
 	store.add_node(NetworkLocation::Root, NodeId(2), proto_node("Add", vec![number(2.)])).unwrap();
 
-	assert_eq!(store.root.nodes[&NodeId(2)].inputs, [Input::Value(ValueSlot(0))]);
+	assert_eq!(store.graph.node(NetworkLocation::Root, NodeId(2)).unwrap().inputs, [Input::Value(ValueSlot(0))]);
 }
 
 #[test]
@@ -75,8 +76,8 @@ fn replacing_a_node_frees_its_previous_values() {
 
 	store.replace_node(NetworkLocation::Root, NodeId(1), proto_node("Add", vec![number(2.)])).unwrap();
 
-	assert!(store.values.get(ValueSlot(0)).is_none());
-	assert!(store.values.get(ValueSlot(1)).is_some());
+	assert!(store.graph.value(ValueSlot(0)).is_none());
+	assert!(store.graph.value(ValueSlot(1)).is_some());
 }
 
 #[test]
@@ -93,15 +94,17 @@ fn setting_an_input_past_the_end_is_rejected() {
 fn exports_are_appended_overwritten_and_removed() {
 	let mut store = Store::default();
 
+	let root_exports = |store: &Store| store.graph.network(NetworkLocation::Root).unwrap().exports.clone();
+
 	store.set_export(NetworkLocation::Root, 0, Some(import(0))).unwrap();
 	store.set_export(NetworkLocation::Root, 1, Some(import(1))).unwrap();
-	assert_eq!(store.root.exports, [Input::Import { index: 0 }, Input::Import { index: 1 }]);
+	assert_eq!(root_exports(&store), [Input::Import { index: 0 }, Input::Import { index: 1 }]);
 
 	store.set_export(NetworkLocation::Root, 0, Some(import(2))).unwrap();
-	assert_eq!(store.root.exports, [Input::Import { index: 2 }, Input::Import { index: 1 }]);
+	assert_eq!(root_exports(&store), [Input::Import { index: 2 }, Input::Import { index: 1 }]);
 
 	store.set_export(NetworkLocation::Root, 0, None).unwrap();
-	assert_eq!(store.root.exports, [Input::Import { index: 1 }]);
+	assert_eq!(root_exports(&store), [Input::Import { index: 1 }]);
 }
 
 #[test]
@@ -135,5 +138,5 @@ fn removing_a_node_frees_its_values() {
 
 	store.remove_node(NetworkLocation::Root, NodeId(1)).unwrap();
 
-	assert!(store.values.get(ValueSlot(0)).is_none());
+	assert!(store.graph.value(ValueSlot(0)).is_none());
 }

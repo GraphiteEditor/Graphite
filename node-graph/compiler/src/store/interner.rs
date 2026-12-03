@@ -1,3 +1,4 @@
+use crate::content_hash::ContentHash;
 use crate::ids::{IdentifierId, NameId, TypeId};
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
@@ -40,22 +41,28 @@ impl InternedId for NameId {
 pub(crate) struct Interner<Value, Id> {
 	ids: FxHashMap<Value, Id>,
 	values: Vec<Value>,
+	content_hashes: Vec<ContentHash>,
 }
 
 impl<Value: Clone + Eq + Hash, Id: InternedId> Interner<Value, Id> {
-	pub(crate) fn intern(&mut self, value: Value) -> Id {
+	pub(crate) fn intern(&mut self, value: Value, content_hash: ContentHash) -> Id {
 		if let Some(&id) = self.ids.get(&value) {
 			return id;
 		}
 
 		let id = Id::from_index(self.values.len() as u32);
 		self.values.push(value.clone());
+		self.content_hashes.push(content_hash);
 		self.ids.insert(value, id);
 		id
 	}
 
 	pub(crate) fn get(&self, id: Id) -> &Value {
 		&self.values[id.index()]
+	}
+
+	pub(crate) fn content_hash(&self, id: Id) -> ContentHash {
+		self.content_hashes[id.index()]
 	}
 }
 
@@ -64,6 +71,7 @@ impl<Value, Id> Default for Interner<Value, Id> {
 		Self {
 			ids: FxHashMap::default(),
 			values: Vec::new(),
+			content_hashes: Vec::new(),
 		}
 	}
 }
