@@ -98,7 +98,7 @@ pub(super) fn placed(mask: &Graphic, placement: DAffine2) -> Graphic {
 
 /// Writes into `svg_defs` the masks for the effects in each of the `ranges`, given the markup of the graphics the effects draw with in order, and the content's `bounds` in the user space, which is the effects' own.
 /// Returns the reference to each range's mask, which shows the content as much as all its masks together do.
-pub(super) fn write_native_masks(svg_defs: &mut String, effects: &Effects, ranges: [Range<usize>; 2], paints: &[String], bounds: [DVec2; 2]) -> [Option<String>; 2] {
+pub(super) fn write_native_masks<const N: usize>(svg_defs: &mut String, effects: &Effects, ranges: [Range<usize>; N], paints: &[String], bounds: [DVec2; 2]) -> [Option<String>; N] {
 	let length_scale = DVec2::ONE;
 	let region = svg_effects_region(effects, bounds, length_scale);
 

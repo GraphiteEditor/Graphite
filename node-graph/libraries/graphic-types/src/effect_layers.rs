@@ -22,6 +22,8 @@ pub enum PiecePlace {
 	IntoContent { over: bool },
 	/// The part of an interior piece blending with what shows through the content's fill, in a layer of its mode beneath the content's, or with `over`, over it.
 	Through { over: bool },
+	/// What lies beneath the content, filtered and cut to its silhouette, at the bottom of the content's own layer.
+	Backdrop,
 }
 
 /// One coverage of an effect that draws as a piece of its own, named like the map of it.
@@ -115,10 +117,16 @@ impl EffectLayers {
 			.chain([(LayerPart::Content, blend_mode)])
 			.collect();
 
-		// A shadow not knocked out in the content's layer, flattened or layered, would hide a part placed beneath that layer
+		// A blurred backdrop, or a shadow not knocked out (flattened or layered), in the content's layer would hide a part placed beneath that layer
+		let backdrop: Vec<LayerPart> = pieces_from(0, operations.len())
+			.into_iter()
+			.filter(|(piece, _)| piece.place == PiecePlace::Backdrop)
+			.map(|(piece, _)| LayerPart::Piece(piece))
+			.collect();
 		let shows_through = |piece: &EffectPiece| piece.place == PiecePlace::Beneath && !piece.knocks_out;
 		let mut content_run = parts.iter().rev().skip(1).take_while(|(_, mode)| *mode == BlendMode::Normal);
-		let covered_beneath = content_run.any(|(part, _)| matches!(part, LayerPart::Piece(piece) if shows_through(piece))) || unmerged.iter().any(|(piece, _)| shows_through(piece));
+		let covered_beneath =
+			!backdrop.is_empty() || content_run.any(|(part, _)| matches!(part, LayerPart::Piece(piece) if shows_through(piece))) || unmerged.iter().any(|(piece, _)| shows_through(piece));
 
 		// Interior pieces of normal content blend within its share, in its layer. Below a full fill, a blended one splits off its part through the fill into a layer beneath
 		// the content's, or over it when its mode isn't straight along what lies beneath or a shadow covers that, as every later piece then does to keep their order.
@@ -166,8 +174,8 @@ impl EffectLayers {
 			layers.splice(content_layer..content_layer, through);
 		}
 
-		// One normal layer at a full fill draws the same with all its effects flattened into the content's image, which takes fewer passes
-		if blends_into_content && matches!(layers.as_slice(), [layer] if layer.blend_mode == BlendMode::Normal) {
+		// One normal layer at a full fill draws the same with all its effects flattened into the content's image, which takes fewer passes, unless it blurs what lies beneath
+		if blends_into_content && backdrop.is_empty() && matches!(layers.as_slice(), [layer] if layer.blend_mode == BlendMode::Normal) {
 			let content = EffectLayer {
 				blend_mode: BlendMode::Normal,
 				parts: vec![LayerPart::Content],
@@ -177,6 +185,11 @@ impl EffectLayers {
 				layers: vec![content],
 				trailing_masks: no_rows,
 			};
+		}
+
+		// What lies beneath, filtered, goes at the bottom of the content's own layer, which fades and blends it with the content, even from a row flattened into the content
+		if let Some(content_layer) = layers.iter_mut().find(|layer| layer.holds_content()) {
+			content_layer.parts.splice(0..0, backdrop);
 		}
 
 		Self { flattened, layers, trailing_masks }
@@ -199,6 +212,11 @@ impl EffectLayers {
 			}
 		}
 		planned
+	}
+
+	/// Whether a layered piece reads what lies beneath the content.
+	pub fn reads_backdrop(&self) -> bool {
+		(self.layers.iter().flat_map(|layer| &layer.parts)).any(|part| matches!(part, LayerPart::Piece(piece) if piece.place == PiecePlace::Backdrop))
 	}
 
 	/// The index of the layer holding the content.
@@ -261,6 +279,13 @@ impl EffectLayers {
 			)
 		})
 	}
+}
+
+/// Whether any of the effects reads what lies beneath the content, like a background blur.
+pub fn effects_read_backdrop(effects: &Effects) -> bool {
+	effects
+		.operations()
+		.any(|operation| matches!(operation, EffectOperation::BackgroundBlur { .. }) && !operation.changes_nothing())
 }
 
 /// Whether an effect row can draw as layered pieces, rather than being carried out within the content's image.
@@ -392,6 +417,7 @@ fn pieces(index: usize, operation: &EffectOperation) -> Vec<(EffectPiece, BlendM
 			inside.into_iter().chain(outside).flatten().collect()
 		}
 		EffectOperation::PaintOverlay { blend_mode, .. } => vec![piece(0, Within, None, *blend_mode)],
+		EffectOperation::BackgroundBlur { .. } => vec![piece(0, Backdrop, None, BlendMode::Normal)],
 		EffectOperation::Adjustment(Adjustment::ColorOverlay { color, blend_mode, .. }) => vec![piece(0, Within, Some(*color), *blend_mode)],
 		EffectOperation::Blur { .. }
 		| EffectOperation::MotionBlur { .. }
@@ -568,6 +594,11 @@ mod tests {
 	fn interior_pieces_go_over_the_content_where_its_layer_covers_what_lies_beneath_it() {
 		let red = RED.with_alpha(0.75);
 		let through_over = PiecePlace::Through { over: true };
+		let background_blur = EffectOperation::BackgroundBlur {
+			radius: 4.,
+			box_blur: false,
+			gamma: false,
+		};
 
 		let with_knockout = |knocks_out: bool| {
 			let mut shadow = drop_shadow(Color::BLACK.with_alpha(0.75), BlendMode::Multiply);
@@ -577,10 +608,12 @@ mod tests {
 			shadow
 		};
 
-		// A shadow not knocked out beneath the content in its layer would hide even a straight piece's part beneath that layer
-		let layers = EffectLayers::plan(&Effects::from_operations([with_knockout(false), inner_shadow(red, BlendMode::Screen)]), BlendMode::Normal, 0.5, true);
-		assert_eq!(modes(&layers), [BlendMode::Normal, BlendMode::Screen]);
-		assert_eq!(parts(&layers)[1], [Some((1, 0, through_over))]);
+		// A blurred backdrop, or a shadow not knocked out, beneath the content in its layer would hide even a straight piece's part beneath that layer
+		for beneath in [background_blur, with_knockout(false)] {
+			let layers = EffectLayers::plan(&Effects::from_operations([beneath.clone(), inner_shadow(red, BlendMode::Screen)]), BlendMode::Normal, 0.5, true);
+			assert_eq!(modes(&layers), [BlendMode::Normal, BlendMode::Screen], "{beneath:?}");
+			assert_eq!(parts(&layers)[1], [Some((1, 0, through_over))], "{beneath:?}");
+		}
 
 		// A knocked-out shadow doesn't cover it there
 		let layers = EffectLayers::plan(&Effects::from_operations([with_knockout(true), inner_shadow(red, BlendMode::Screen)]), BlendMode::Normal, 0.5, true);
@@ -756,6 +789,30 @@ mod tests {
 		assert_eq!(kinds(vec![shadow(), mask()]), [EffectKind::Mask]);
 		let filtered = vec![mask(), inner_shadow(RED, BlendMode::Screen), blur, shadow(), mask()];
 		assert_eq!(kinds(filtered), [EffectKind::Mask, EffectKind::InnerShadow, EffectKind::Blur, EffectKind::Mask]);
+	}
+
+	#[test]
+	fn a_background_blur_lies_at_the_bottom_of_the_contents_layer() {
+		let blue = Color::from_rgbaf32_unchecked(0., 0., 1., 1.);
+		let background_blur = EffectOperation::BackgroundBlur {
+			radius: 4.,
+			box_blur: false,
+			gamma: false,
+		};
+		let blur = EffectOperation::Blur {
+			radius_mask: Default::default(),
+			radius: 2.,
+			box_blur: false,
+			gamma: false,
+		};
+
+		// Even beside a blended shadow, and flattened by a later blur, it fades and blends with the content
+		let effects = Effects::from_operations([drop_shadow(blue, BlendMode::Multiply), background_blur, blur]);
+		let layers = EffectLayers::plan(&effects, BlendMode::Screen, 1., true);
+		assert!(layers.reads_backdrop());
+		let content_layer = layers.content_layer().unwrap();
+		assert_eq!(layers.layers[content_layer].blend_mode, BlendMode::Screen);
+		assert_eq!(parts(&layers)[content_layer], [Some((1, 0, PiecePlace::Backdrop)), None]);
 	}
 
 	#[test]
