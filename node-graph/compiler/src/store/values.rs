@@ -1,0 +1,38 @@
+use crate::ids::{TypeId, ValueSlot};
+use std::any::Any;
+use std::sync::Arc;
+
+pub(crate) struct Value {
+	pub(crate) ty: TypeId,
+	pub(crate) hash: [u64; 2],
+	pub(crate) payload: Arc<dyn Any + Send + Sync>,
+}
+
+#[derive(Default)]
+pub(crate) struct ValueArena {
+	slots: Vec<Option<Value>>,
+	free: Vec<ValueSlot>,
+}
+
+impl ValueArena {
+	pub(crate) fn insert(&mut self, value: Value) -> ValueSlot {
+		if let Some(slot) = self.free.pop() {
+			self.slots[slot.0 as usize] = Some(value);
+			return slot;
+		}
+
+		let slot = ValueSlot(self.slots.len() as u32);
+		self.slots.push(Some(value));
+		slot
+	}
+
+	pub(crate) fn remove(&mut self, slot: ValueSlot) {
+		if self.slots[slot.0 as usize].take().is_some() {
+			self.free.push(slot);
+		}
+	}
+
+	pub(crate) fn get(&self, slot: ValueSlot) -> Option<&Value> {
+		self.slots[slot.0 as usize].as_ref()
+	}
+}
