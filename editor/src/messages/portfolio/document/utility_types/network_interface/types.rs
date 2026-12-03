@@ -116,12 +116,7 @@ impl Iterator for FlowIter<'_> {
 	}
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ImportOrExport {
-	Import(usize),
-	Export(usize),
-}
+pub use graph_ui::network_connector::NetworkConnectorKey;
 
 /// The primary input (index 0) of any node: a chain node's horizontal wire continuing from the left, or a layer's vertical stack wire from the sibling rendered below it.
 pub const PRIMARY_INPUT_INDEX: usize = 0;
@@ -265,29 +260,10 @@ pub(crate) enum DotSide {
 	Outgoing,
 }
 
-/// The corners of the click target for a connector on a node or layer's left or right side, or an import or export.
-/// It fills its row's height and reaches further away from the node than into it, leaving the node body grabbable.
-pub(crate) fn side_port_bounds(center: DVec2, is_input: bool) -> [DVec2; 2] {
-	const INWARD_REACH: f64 = 8.;
-	const OUTWARD_REACH: f64 = 12.;
-	const HALF_HEIGHT: f64 = 12.;
-
-	// Inputs face left and outputs face right
-	let (left_reach, right_reach) = if is_input { (OUTWARD_REACH, INWARD_REACH) } else { (INWARD_REACH, OUTWARD_REACH) };
-	[center - DVec2::new(left_reach, HALF_HEIGHT), center + DVec2::new(right_reach, HALF_HEIGHT)]
-}
-
-pub(crate) fn port_click_target([corner1, corner2]: [DVec2; 2]) -> ClickTarget {
-	const CORNER_RADIUS: f64 = 4.;
-
-	let path = rounded_rectangle_path(corner1, corner2, [CORNER_RADIUS; 4]);
-	ClickTarget::new_with_path(path, 0.)
-}
-
 #[derive(Debug, Clone)]
 pub struct Ports {
-	pub(crate) input_ports: Vec<(usize, ClickTarget)>,
-	pub(crate) output_ports: Vec<(usize, ClickTarget)>,
+	pub(crate) input_ports: Vec<(usize, PartTarget)>,
+	pub(crate) output_ports: Vec<(usize, PartTarget)>,
 	/// Where a wire attaches to an input port with a click target not centered on that point.
 	pub(crate) input_anchors: Vec<(usize, DVec2)>,
 	/// Where a wire attaches to an output port with a click target not centered on that point.
@@ -310,30 +286,30 @@ impl Ports {
 		}
 	}
 
-	pub fn input_ports(&self) -> impl Iterator<Item = &(usize, ClickTarget)> {
+	pub fn input_ports(&self) -> impl Iterator<Item = &(usize, PartTarget)> {
 		self.input_ports.iter()
 	}
 
-	pub fn output_ports(&self) -> impl Iterator<Item = &(usize, ClickTarget)> {
+	pub fn output_ports(&self) -> impl Iterator<Item = &(usize, PartTarget)> {
 		self.output_ports.iter()
 	}
 
 	pub(crate) fn insert_input_port_at_center(&mut self, input_index: usize, center: DVec2) {
-		self.input_ports.push((input_index, port_click_target(side_port_bounds(center, true))));
+		self.input_ports.push((input_index, PartTarget::input_port(center, input_index as u32)));
 		self.input_anchors.push((input_index, center));
 	}
 
 	pub(crate) fn insert_output_port_at_center(&mut self, output_index: usize, center: DVec2) {
-		self.output_ports.push((output_index, port_click_target(side_port_bounds(center, false))));
+		self.output_ports.push((output_index, PartTarget::output_port(center, output_index as u32)));
 		self.output_anchors.push((output_index, center));
 	}
 
 	pub fn clicked_input_port_from_point(&self, point: DVec2) -> Option<usize> {
-		self.input_ports.iter().find_map(|(port, click_target)| click_target.intersect_point_no_stroke(point).then_some(*port))
+		self.input_ports.iter().find_map(|(port, target)| target.contains(point).then_some(*port))
 	}
 
 	pub fn clicked_output_port_from_point(&self, point: DVec2) -> Option<usize> {
-		self.output_ports.iter().find_map(|(port, click_target)| click_target.intersect_point_no_stroke(point).then_some(*port))
+		self.output_ports.iter().find_map(|(port, target)| target.contains(point).then_some(*port))
 	}
 
 	pub fn input_port_position(&self, index: usize) -> Option<DVec2> {
@@ -663,57 +639,6 @@ pub struct NodeNetworkTransientMetadata {
 	pub(crate) drag: Option<super::layout_pass::DragPreview>,
 	/// The import and export connector click targets, with the generation of the layout they were placed by.
 	pub(crate) import_export_ports: TransientCache<(u64, Ports)>,
-
-	/// How far whatever is gliding into the place it just moved to is drawn from that place, which hit tests account for.
-	pub(crate) glide_offsets: std::cell::RefCell<GlideOffsets>,
-}
-
-/// How far the nodes, imports, and exports gliding into the grid cells they just moved to are drawn from those cells, in node graph space.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct GlideOffsets {
-	pub nodes: HashMap<NodeId, DVec2>,
-	pub imports: DVec2,
-	pub exports: DVec2,
-}
-
-impl GlideOffsets {
-	pub fn is_empty(&self) -> bool {
-		self.nodes.is_empty() && self.imports == DVec2::ZERO && self.exports == DVec2::ZERO
-	}
-
-	pub fn node(&self, node_id: &NodeId) -> DVec2 {
-		self.nodes.get(node_id).copied().unwrap_or_default()
-	}
-
-	pub fn input(&self, input: &InputConnector) -> DVec2 {
-		match input {
-			InputConnector::Node { node_id, .. } => self.node(node_id),
-			InputConnector::Export(_) => self.exports,
-		}
-	}
-
-	pub fn output(&self, output: &OutputConnector) -> DVec2 {
-		match output {
-			OutputConnector::Node { node_id, .. } => self.node(node_id),
-			OutputConnector::Import(_) => self.imports,
-		}
-	}
-
-	/// Shrinks every offset to the given fraction of itself, settling those left too small to see.
-	pub fn shrink(&mut self, remaining_fraction: f64) {
-		const SMALLEST_VISIBLE_OFFSET: f64 = 0.5;
-
-		let shrink = |offset: &mut DVec2| {
-			*offset *= remaining_fraction;
-			if offset.length() < SMALLEST_VISIBLE_OFFSET {
-				*offset = DVec2::ZERO;
-			}
-		};
-		self.nodes.values_mut().for_each(shrink);
-		self.nodes.retain(|_, offset| *offset != DVec2::ZERO);
-		shrink(&mut self.imports);
-		shrink(&mut self.exports);
-	}
 }
 
 /// What the imports and exports keep their distance from horizontally, in node graph space. They keep a few grid cells from the sides of a node,

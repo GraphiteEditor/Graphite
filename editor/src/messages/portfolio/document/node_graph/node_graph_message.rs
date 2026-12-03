@@ -1,8 +1,9 @@
+use super::graph_ui::GraphName;
 use super::utility_types::{Direction, NodeEvaluationError};
 use crate::messages::input_mapper::utility_types::keyboard::Key;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
-use crate::messages::portfolio::document::utility_types::network_interface::{ChainInsertionPoint, ChainNodeCopy, ImportOrExport, InputConnector, NodeTemplate, OutputConnector};
+use crate::messages::portfolio::document::utility_types::network_interface::{ChainInsertionPoint, ChainNodeCopy, InputConnector, NetworkConnectorKey, NodeTemplate, OutputConnector};
 use crate::messages::prelude::*;
 use glam::IVec2;
 use graph_craft::document::value::TaggedValue;
@@ -78,7 +79,7 @@ pub enum NodeGraphMessage {
 	},
 	/// Disconnects every wire an import feeds, or the wire feeding an export.
 	DisconnectImportExport {
-		index: ImportOrExport,
+		index: NetworkConnectorKey,
 	},
 	EnterNestedNetwork,
 	DuplicateSelectedNodes,
@@ -174,10 +175,6 @@ pub enum NodeGraphMessage {
 	MiddleClick,
 	/// Sent every frame while a dragged wire hovers a node, to expand it once the hover delay passes.
 	WireHoverTick,
-	/// Sends where everything gliding into place is drawn, along with the wires that follow it.
-	SendGlide,
-	/// Sent every frame while nodes glide into their grid cells, to bring them closer.
-	GlideTick,
 	ShakeNode,
 	UpdateNodeGraphWidth,
 	RemoveImport {
@@ -188,7 +185,7 @@ pub enum NodeGraphMessage {
 	},
 	/// Removes an import or export, or hides it if it's the primary, since the primary slot always remains.
 	RemoveImportExport {
-		index: ImportOrExport,
+		index: NetworkConnectorKey,
 	},
 	ReorderImport {
 		start_index: usize,
@@ -209,11 +206,8 @@ pub enum NodeGraphMessage {
 	SelectedNodesSet {
 		nodes: Vec<NodeId>,
 	},
-	UnloadWires,
-	SendWires,
-	UpdateVisibleNodes,
+	UpdateLayersInView,
 	SendGraph,
-	SendNodePositions,
 	SetInputValue {
 		node_id: NodeId,
 		input_index: usize,
@@ -223,10 +217,11 @@ pub enum NodeGraphMessage {
 		input_connector: InputConnector,
 		input: NodeInput,
 	},
-	/// Asks the frontend to enter inline-rename mode for the given layer's display name in the graph view.
-	/// Triggered by double-clicking the layer's name area.
-	BeginEditLayerName {
-		node_id: NodeId,
+	BeginEditName {
+		name: GraphName,
+	},
+	EndEditName {
+		name: Option<String>,
 	},
 	SetDisplayName {
 		node_id: NodeId,
@@ -258,15 +253,11 @@ pub enum NodeGraphMessage {
 	NudgeSelectedNodes {
 		direction: Direction,
 	},
-	/// With `glide`, whatever the shift moves glides to where it lands, rather than jumping there.
 	ShiftSelectedNodes {
 		direction: Direction,
-		glide: bool,
 	},
-	/// With `glide`, whatever the shift moves glides to where it lands, rather than jumping there.
 	ShiftSelectedNodesByAmount {
 		graph_delta: IVec2,
-		glide: bool,
 	},
 	/// Draws the dragged nodes `offset` grid cells from where the drag started, stored once the drag finishes.
 	DragSelectedNodes {
@@ -280,19 +271,19 @@ pub enum NodeGraphMessage {
 	},
 	SetImportExportName {
 		name: String,
-		index: ImportOrExport,
+		index: NetworkConnectorKey,
 	},
 	SetImportExportNameImpl {
 		name: String,
-		index: ImportOrExport,
+		index: NetworkConnectorKey,
 	},
 	SetImportExportDescription {
 		description: String,
-		index: ImportOrExport,
+		index: NetworkConnectorKey,
 	},
 	SetImportExportDescriptionImpl {
 		description: String,
-		index: ImportOrExport,
+		index: NetworkConnectorKey,
 	},
 	ToggleSelectedAsLayersOrNodes,
 	ToggleSelectedLocked,
@@ -329,7 +320,6 @@ pub enum NodeGraphMessage {
 		network_path: Vec<NodeId>,
 	},
 	UpdateBoxSelection,
-	/// Shows hovered the connector a press at the pointer would grab, or none.
 	UpdateHoveredConnector,
 	/// Highlights the wire a dragged node would be inserted onto if dropped where it is, or stops highlighting one.
 	UpdateWireInsertionPreview,
@@ -354,7 +344,6 @@ pub enum NodeGraphMessage {
 	},
 	UpdateActionButtons,
 	UpdateGraphBarRight,
-	UpdateInSelectedNetwork,
 	UpdateHints,
 	SendSelectedNodes,
 }
@@ -382,6 +371,7 @@ impl NodeGraphMessage {
 			| Self::MergeSelectedNodes
 			| Self::ReorderImport { .. }
 			| Self::ReorderExport { .. }
+			| Self::BeginEditName { .. }
 			| Self::SetImportExportName { .. }
 			| Self::SetImportExportNameImpl { .. }
 			| Self::SetImportExportDescription { .. }
@@ -418,7 +408,6 @@ impl NodeGraphMessage {
 			| Self::RemoveImportExport { .. }
 			| Self::SetInputValue { .. }
 			| Self::SetInput { .. }
-			| Self::BeginEditLayerName { .. }
 			| Self::MakeUnique { .. }
 			| Self::SetToNodeOrLayer { .. }
 			| Self::ShiftNodePosition { .. }
@@ -441,19 +430,15 @@ impl NodeGraphMessage {
 			| Self::PointerOutsideViewport { .. }
 			| Self::MiddleClick
 			| Self::WireHoverTick
-			| Self::SendGlide
-			| Self::GlideTick
 			| Self::UpdateNodeGraphWidth
 			| Self::RunDocumentGraph
 			| Self::ForceRunDocumentGraph
 			| Self::SelectedNodesAdd { .. }
 			| Self::SelectedNodesRemove { .. }
 			| Self::SelectedNodesSet { .. }
-			| Self::UnloadWires
-			| Self::SendWires
-			| Self::UpdateVisibleNodes
+			| Self::UpdateLayersInView
 			| Self::SendGraph
-			| Self::SendNodePositions
+			| Self::EndEditName { .. }
 			| Self::TogglePreview { .. }
 			| Self::TogglePreviewImpl { .. }
 			| Self::UpdateBoxSelection
@@ -467,7 +452,6 @@ impl NodeGraphMessage {
 			| Self::UpdateEvaluationErrors { .. }
 			| Self::UpdateActionButtons
 			| Self::UpdateGraphBarRight
-			| Self::UpdateInSelectedNetwork
 			| Self::UpdateHints
 			| Self::SendSelectedNodes => None,
 		}

@@ -14,7 +14,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
+wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "graph-ui/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
 
 [dependencies]
 # Local dependencies
@@ -35,6 +35,7 @@ preprocessor = { workspace = true }
 math-parser = { workspace = true }
 snapping = { workspace = true }
 wgpu-executor = { workspace = true }
+graph-ui = { workspace = true, features = ["serde"] }
 
 # Workspace dependencies
 js-sys = { workspace = true }
