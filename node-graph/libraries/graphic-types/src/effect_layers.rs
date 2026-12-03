@@ -74,10 +74,14 @@ pub struct EffectLayers {
 
 impl EffectLayers {
 	/// The layers of content drawn with `blend_mode` and faded by `fill` through `effects`, or with every effect flattened if not `layered`, as for content clipped by a mask.
-	/// Content in a mode CSS lacks is drawn normally, so it's planned that way.
+	/// Content in a mode CSS lacks reads what lies beneath to blend by it (see [`BlendMode::reads_backdrop`]), but the alpha-only utility modes are planned as normal.
 	pub fn plan(effects: &Effects, blend_mode: BlendMode, fill: f32, layered: bool) -> Self {
 		let operations: Vec<EffectOperation> = effects.operations().collect();
-		let blend_mode = if blend_mode.to_svg_style_name().is_some() { blend_mode } else { BlendMode::Normal };
+		let blend_mode = if blend_mode.to_svg_style_name().is_some() || blend_mode.reads_backdrop() {
+			blend_mode
+		} else {
+			BlendMode::Normal
+		};
 
 		// Normal content at full fill hides what lies beneath its share, so its interior pieces blend with it alone, in any mode, within its own layer.
 		// A Blend If fading the content by its colors acts as a fill below full wherever it hides any.
@@ -226,9 +230,20 @@ impl EffectLayers {
 		planned
 	}
 
-	/// Whether a layered piece, or a Blend If fading the layers, reads what lies beneath the content.
+	/// Whether a layered piece, a Blend If fading the layers, or a layer's blend mode reads what lies beneath the content.
 	pub fn reads_backdrop(&self) -> bool {
-		self.fades_by_underlying || self.reads_around_backdrop()
+		self.fades_by_underlying || self.reads_around_backdrop() || self.layers.iter().any(|layer| layer.blend_mode.reads_backdrop())
+	}
+
+	/// Whether the content's layer reads what lies beneath it to blend at the content's `fill` (see [`BlendMode::layer_reads_backdrop`]).
+	/// Color Dodge and Color Burn blend natively instead over a piece beneath the content it doesn't knock out, which what lies beneath the item leaves out.
+	pub fn content_reads_backdrop(&self, fill: f32) -> bool {
+		let Some(content_layer) = self.content_layer() else { return false };
+		let blend_mode = self.layers[content_layer].blend_mode;
+
+		let shown_beneath = |part: &LayerPart| matches!(part, LayerPart::Piece(piece) if piece.place == PiecePlace::Beneath && !piece.knocks_out);
+		let pieces_show_beneath = self.layers[..content_layer].iter().flat_map(|layer| &layer.parts).any(shown_beneath);
+		blend_mode.reads_backdrop() || (blend_mode.layer_reads_backdrop(fill) && !pieces_show_beneath)
 	}
 
 	/// Whether a layered piece reads what lies around each pixel beneath the content, as a background blur does, where a Blend If reads only the pixel itself.
@@ -298,20 +313,30 @@ impl EffectLayers {
 	}
 }
 
-/// Whether any of the effects reads what lies beneath the content, like a background blur.
+/// Whether any of the effects reads what lies beneath the content, like a background blur, or may, like a shadow in a mode CSS lacks.
 pub fn effects_read_backdrop(effects: &Effects) -> bool {
 	effects.operations().any(|operation| match &operation {
 		EffectOperation::BackgroundBlur { .. } => !operation.changes_nothing(),
 		EffectOperation::BlendIf(ranges) => !ranges.underlying.show_everything(),
-		_ => false,
+		_ => {
+			!operation.changes_nothing()
+				&& pieces(0, &operation)
+					.iter()
+					.any(|(piece, blend_mode)| piece.place == PiecePlace::Beneath && blend_mode.reads_backdrop())
+		}
 	})
 }
 
 /// Whether an effect row can draw as layered pieces, rather than being carried out within the content's image.
-/// Blurs, adjustments, masks, and feathers process the pixels of everything before them, and blend modes CSS lacks can't blend against the backdrop in SVG or a GPU layer,
-/// though interior pieces that `blend_into_content` blend with the content alone, which the renderers do themselves.
+/// Blurs, adjustments, masks, and feathers process the pixels of everything before them. A piece in a mode CSS lacks reads what lies beneath the item to blend, so only one beneath the content
+/// can, though interior pieces that `blend_into_content` blend with the content alone, which the renderers do themselves.
 fn can_be_layered(operation: &EffectOperation, blend_into_content: bool) -> bool {
-	let layers_in = |(piece, blend_mode): (EffectPiece, BlendMode)| blend_mode.to_svg_style_name().is_some() || (blend_into_content && piece.place == PiecePlace::Within);
+	let layers_in = |(piece, blend_mode): (EffectPiece, BlendMode)| match piece.place {
+		_ if blend_mode.to_svg_style_name().is_some() => true,
+		PiecePlace::Beneath => blend_mode.reads_backdrop(),
+		PiecePlace::Within => blend_into_content,
+		_ => false,
+	};
 	!is_pixel_filter(operation) && pieces(0, operation).into_iter().all(layers_in)
 }
 
@@ -562,9 +587,11 @@ mod tests {
 		let layers = EffectLayers::plan(&effects, BlendMode::Overlay, 1., true);
 		assert_eq!(modes(&layers), [BlendMode::Multiply, BlendMode::Overlay, BlendMode::Screen, BlendMode::Normal]);
 
-		// A mode CSS lacks is drawn normally, so it's planned that way, and an interior piece blending within the content's layer may take one too
+		// Content in a mode CSS lacks reads what lies beneath to blend by it, and an interior piece blending within the content's layer may take one too
 		let layers = EffectLayers::plan(&effects, BlendMode::LinearBurn, 1., true);
-		assert_eq!(modes(&layers), [BlendMode::Multiply, BlendMode::Normal]);
+		assert_eq!(modes(&layers), [BlendMode::Multiply, BlendMode::LinearBurn, BlendMode::Screen, BlendMode::Normal]);
+		assert!(layers.reads_backdrop() && !layers.reads_around_backdrop());
+		assert!(!EffectLayers::plan(&effects, BlendMode::Overlay, 1., true).reads_backdrop());
 		let linear_burn = Effects::from_operations([drop_shadow(red, BlendMode::Multiply), inner_shadow(red, BlendMode::LinearBurn)]);
 		assert_eq!(EffectLayers::plan(&linear_burn, BlendMode::Normal, 1., true).flattened, 0);
 		assert_eq!(EffectLayers::plan(&linear_burn, BlendMode::Normal, 0.5, true).flattened, 2);
@@ -647,14 +674,11 @@ mod tests {
 		let layers = EffectLayers::plan(&Effects::from_operations([with_knockout(true), inner_shadow(red, BlendMode::Screen)]), BlendMode::Normal, 0.5, true);
 		assert_eq!(parts(&layers)[0], [Some((1, 0, PiecePlace::Through { over: false }))]);
 
-		// One flattened for a mode CSS lacks covers it too
-		let mut flattened_shadow = with_knockout(false);
-		if let EffectOperation::DropShadow { blend_mode, .. } = &mut flattened_shadow {
-			*blend_mode = BlendMode::LinearBurn;
-		}
-		let layers = EffectLayers::plan(&Effects::from_operations([flattened_shadow, inner_shadow(red, BlendMode::Screen)]), BlendMode::Normal, 0.5, true);
-		assert_eq!(layers.flattened, 1);
-		assert_eq!(parts(&layers)[1], [Some((1, 0, through_over))]);
+		// One flattened before an interior piece in a mode CSS lacks covers it too
+		let flattening = [with_knockout(false), inner_shadow(red, BlendMode::LinearBurn), inner_shadow(red, BlendMode::Screen)];
+		let layers = EffectLayers::plan(&Effects::from_operations(flattening), BlendMode::Normal, 0.5, true);
+		assert_eq!(layers.flattened, 2);
+		assert_eq!(parts(&layers)[1], [Some((2, 0, through_over))]);
 	}
 
 	#[test]
@@ -761,9 +785,14 @@ mod tests {
 		assert_eq!((layers.flattened, layers.trailing_masks.clone()), (2, 2..2));
 		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., false);
 		assert_eq!((layers.flattened, layers.trailing_masks.clone()), (5, 5..5));
-		let unmerged = Effects::from_operations([drop_shadow(RED, BlendMode::LinearBurn), drop_shadow(RED, BlendMode::Multiply), mask()]);
-		let layers = EffectLayers::plan(&unmerged, BlendMode::Normal, 1., true);
-		assert_eq!((layers.flattened, layers.trailing_masks.clone()), (3, 3..3));
+		let unmerged = Effects::from_operations([
+			drop_shadow(RED, BlendMode::Multiply),
+			inner_shadow(RED, BlendMode::LinearBurn),
+			drop_shadow(RED, BlendMode::Multiply),
+			mask(),
+		]);
+		let layers = EffectLayers::plan(&unmerged, BlendMode::Normal, 0.5, true);
+		assert_eq!((layers.flattened, layers.trailing_masks.clone()), (4, 4..4));
 	}
 
 	#[test]
@@ -780,19 +809,23 @@ mod tests {
 		assert_eq!(layers.flattened, 2);
 		assert_eq!(modes(&layers), [BlendMode::Multiply, BlendMode::Normal]);
 
-		let effects = Effects::from_operations([inner_shadow(RED, BlendMode::Screen), drop_shadow(RED, BlendMode::LinearBurn), inner_shadow(RED, BlendMode::Multiply)]);
+		// An interior piece in a mode CSS lacks, which would read the content beneath it, flattens what's before it, where one beneath the content takes a layer of its own
+		let effects = Effects::from_operations([inner_shadow(RED, BlendMode::Screen), inner_shadow(RED, BlendMode::LinearBurn), inner_shadow(RED, BlendMode::Multiply)]);
 		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 0.5, true);
 		assert_eq!(layers.flattened, 2);
+		let layers = EffectLayers::plan(&Effects::from_operations([drop_shadow(RED, BlendMode::LinearBurn)]), BlendMode::Normal, 0.5, true);
+		assert_eq!((layers.flattened, modes(&layers)), (0, vec![BlendMode::LinearBurn, BlendMode::Normal]));
+		assert!(layers.reads_backdrop());
 
 		// A flattened shadow left unmerged by a blur would cover the layered shadow after it, so everything flattens
-		let effects = Effects::from_operations([drop_shadow(RED, BlendMode::LinearBurn), drop_shadow(RED, BlendMode::Multiply)]);
-		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., true);
-		assert_eq!(layers.flattened, 2);
+		let effects = Effects::from_operations([drop_shadow(RED, BlendMode::Multiply), inner_shadow(RED, BlendMode::LinearBurn), drop_shadow(RED, BlendMode::Multiply)]);
+		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 0.5, true);
+		assert_eq!(layers.flattened, 3);
 		assert_eq!(modes(&layers), [BlendMode::Normal]);
 
 		// Clipped content flattens everything
-		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., false);
-		assert_eq!(layers.flattened, 2);
+		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 0.5, false);
+		assert_eq!(layers.flattened, 3);
 		assert_eq!(parts(&layers), [[None]]);
 	}
 
