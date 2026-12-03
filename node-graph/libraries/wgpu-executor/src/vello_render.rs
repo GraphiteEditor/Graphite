@@ -345,7 +345,7 @@ impl RenderContext<'_> {
 				_ => self
 					.canvas
 					.images
-					.prepare(device, &queue, &mut encoder, &mut self.canvas.effect_textures, self.renderer, image, max_texture_size),
+					.prepare(self.executor, &queue, &mut encoder, &mut self.canvas.effect_textures, self.renderer, image, max_texture_size),
 			};
 
 			// Adjustments draw a copy of the texture they're carried out on
@@ -354,7 +354,7 @@ impl RenderContext<'_> {
 					let effects = (&self.renderer.effect_passes, &mut self.canvas.effect_textures);
 					self.canvas
 						.images
-						.prepare_adjusted(device, &queue, effects, raster, adjustments, max_texture_size, self.renderer.precise_format)
+						.prepare_adjusted(self.executor, &queue, effects, raster, adjustments, max_texture_size, self.renderer.precise_format)
 				}),
 				_ => view,
 			};
@@ -430,25 +430,24 @@ impl EffectsRenderer for RenderContext<'_> {
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(wgpu::Texture, BlendMode)> {
-		let content_texture = self.canvas.effect_textures.acquire(self.device(), size, self.renderer.precise_format);
+		let content_texture = self.canvas.effect_textures.acquire(self.executor, size, self.renderer.precise_format);
 		self.render_area(draw, view, size, &content_texture, TargetAlpha::Premultiplied);
 
 		// The effects' drawn paints, each rendered over the same pixels as the content
 		let paint_count = effects.operations().map(|operation| operation.drawn_paints().count()).sum();
 		let paint_textures: Vec<wgpu::Texture> = (0..paint_count)
 			.map(|index| {
-				let paint_texture = self.canvas.effect_textures.acquire(self.device(), size, self.renderer.precise_format);
+				let paint_texture = self.canvas.effect_textures.acquire(self.executor, size, self.renderer.precise_format);
 				self.render_area(&mut |scene| draw_paint(index, scene), view, size, &paint_texture, TargetAlpha::Premultiplied);
 				paint_texture
 			})
 			.collect();
 
-		let device = self.device();
 		let queue = self.queue().lock();
 		let effect_textures = &mut self.canvas.effect_textures;
 		let effect_passes = &self.renderer.effect_passes;
 		let results = effect_passes.apply(
-			device,
+			self.executor,
 			&queue,
 			effect_textures,
 			&content_texture,
@@ -470,7 +469,7 @@ impl EffectsRenderer for RenderContext<'_> {
 
 	fn render_backdrop(&mut self, scene: &vello_gpu::Scene, images: &[SceneImage], max_texture_size: u32) -> Option<wgpu::Texture> {
 		let size = UVec2::new(scene.width() as u32, scene.height() as u32);
-		let backdrop = self.canvas.effect_textures.acquire(self.device(), size, self.renderer.precise_format);
+		let backdrop = self.canvas.effect_textures.acquire(self.executor, size, self.renderer.precise_format);
 
 		// A failed render leaves the scene to go on drawing what it drew, so the results it draws stay in use
 		match self.submit(scene, images.to_vec(), max_texture_size, &backdrop, TargetAlpha::Premultiplied, false) {
@@ -543,7 +542,7 @@ impl ImageTextures {
 	#[expect(clippy::too_many_arguments)]
 	fn prepare(
 		&mut self,
-		device: &wgpu::Device,
+		executor: &WgpuExecutor,
 		queue: &wgpu::Queue,
 		encoder: &mut wgpu::CommandEncoder,
 		effect_textures: &mut EffectTextures,
@@ -551,6 +550,7 @@ impl ImageTextures {
 		image: &SceneImage,
 		max_texture_size: u32,
 	) -> Option<wgpu::TextureView> {
+		let device = &executor.context().device;
 		let key = match image {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster { raster, .. } => ImageKey::Raster(raster.buffer_id()),
@@ -578,7 +578,7 @@ impl ImageTextures {
 					let texture = (self.spare_generator_tiles.pop()).unwrap_or_else(|| GeneratorPasses::tile_texture(device, GeneratorTile::SAMPLES));
 					let (corner, texel) = tile.corner_and_texel();
 					renderer.generator_passes.render_tile(device, queue, encoder, &texture, pattern, corner, texel);
-					renderer.effect_passes.record_mipmaps(device, encoder, effect_textures, &texture);
+					renderer.effect_passes.record_mipmaps(executor, encoder, effect_textures, &texture);
 					texture
 				}
 				SceneImage::Rendered(_) | SceneImage::Texture(_) => return None,
@@ -608,7 +608,7 @@ impl ImageTextures {
 	#[expect(clippy::too_many_arguments)]
 	fn prepare_adjusted(
 		&mut self,
-		device: &wgpu::Device,
+		executor: &WgpuExecutor,
 		queue: &wgpu::Queue,
 		effects: (&EffectPasses, &mut EffectTextures),
 		raster: &Raster<CPU>,
@@ -616,6 +616,7 @@ impl ImageTextures {
 		max_texture_size: u32,
 		precise_format: wgpu::TextureFormat,
 	) -> Option<wgpu::TextureView> {
+		let device = &executor.context().device;
 		let (effect_passes, effect_textures) = effects;
 		let run: Vec<&Adjustment> = run.iter().collect();
 		let run_hash = adjustment_run_hash(&run);
@@ -671,7 +672,7 @@ impl ImageTextures {
 		};
 
 		let copy = &mut image_texture.adjusted[index];
-		effect_passes.adjust_image(device, queue, effect_textures, source, straight_linear, &prepared, &copy.texture);
+		effect_passes.adjust_image(executor, queue, effect_textures, source, straight_linear, &prepared, &copy.texture);
 		copy.run_hash = Some(run_hash);
 		copy.last_used = render_count;
 
