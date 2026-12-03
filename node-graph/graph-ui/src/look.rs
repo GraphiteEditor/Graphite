@@ -77,25 +77,38 @@ pub(crate) fn data_type_colors(data_type: DataType) -> [SRGBA8; 2] {
 	})
 }
 
-pub(crate) fn connector(outline: &BezPath, top_left: DVec2, connector: &Connector, highlight: Highlight) -> List<Vector> {
-	drawn_connector(outline, top_left, connector.data_type, connector.connected, highlight)
+pub(crate) fn connector(outline: &BezPath, top_left: DVec2, connector: &Connector, highlight: Highlight, grown: f64) -> List<Vector> {
+	drawn_connector(outline, top_left, connector.data_type, connector.connected, highlight, grown)
 }
 
-pub(crate) fn drawn_connector(outline: &BezPath, top_left: DVec2, data_type: DataType, connected: bool, highlight: Highlight) -> List<Vector> {
+pub(crate) fn drawn_connector(outline: &BezPath, top_left: DVec2, data_type: DataType, connected: bool, highlight: Highlight, grown: f64) -> List<Vector> {
 	let [bright, dim] = data_type_colors(data_type);
-	match highlight {
-		Highlight::None => List::new_from_item(outlined(outline, top_left, if connected { bright } else { dim })),
-		Highlight::WireSource => List::new_from_item(outlined(outline, top_left, bright)),
-		Highlight::Hovered | Highlight::WireTarget => {
-			let grown = Affine::translate((top_left.x, top_left.y)) * Affine::scale_about(HOVERED_CONNECTOR_SCALE, outline.bounding_box().center()) * outline.clone();
-			let grown = Vector::item_from_bezpath(&grown);
-			let ring = Stroke {
-				join: StrokeJoin::Round,
-				..Stroke::new(HOVERED_CONNECTOR_RING * HOVERED_CONNECTOR_SCALE)
-			};
-			List::from_iter([painted(grown.clone(), Coverage::new_stroke(&ring), dim.into()), painted(grown, Coverage::new_fill(), bright.into())])
-		}
+	let resting = if connected || highlight == Highlight::WireSource { bright } else { dim };
+	let ringed = highlight.is_grown();
+	if grown == 0. && !ringed {
+		return List::new_from_item(outlined(outline, top_left, resting));
 	}
+
+	let scale = 1. + (HOVERED_CONNECTOR_SCALE - 1.) * grown;
+	let grown_outline = Affine::translate((top_left.x, top_left.y)) * Affine::scale_about(scale, outline.bounding_box().center()) * outline.clone();
+	let grown_outline = Vector::item_from_bezpath(&grown_outline);
+	let mut graphic = List::new();
+	if ringed {
+		let ring = Stroke {
+			join: StrokeJoin::Round,
+			..Stroke::new(HOVERED_CONNECTOR_RING * scale)
+		};
+		graphic.push(painted(grown_outline.clone(), Coverage::new_stroke(&ring), dim.into()));
+	}
+	let channel = |from: u8, to: u8| (from as f64 + (to as f64 - from as f64) * grown).round() as u8;
+	let fill = SRGBA8::new(
+		channel(resting.red, bright.red),
+		channel(resting.green, bright.green),
+		channel(resting.blue, bright.blue),
+		channel(resting.alpha, bright.alpha),
+	);
+	graphic.push(painted(grown_outline, Coverage::new_fill(), fill.into()));
+	graphic
 }
 
 pub(crate) fn outlined(outline: &BezPath, top_left: DVec2, color: SRGBA8) -> Item<Vector> {

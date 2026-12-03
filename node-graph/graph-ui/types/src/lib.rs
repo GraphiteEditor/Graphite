@@ -1,3 +1,4 @@
+use animation::Glides;
 use glam::{DAffine2, DVec2};
 use highlights::Highlights;
 use network_connector::NetworkConnectorKind;
@@ -5,6 +6,7 @@ use wire::{WireInProgress, WireStyle};
 
 pub use inputs::TaggedGraphUiValue;
 
+pub mod animation;
 pub mod card;
 pub mod dot;
 pub mod error_badge;
@@ -19,7 +21,7 @@ pub mod replicated_map;
 pub mod scene;
 pub mod wire;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct GraphUiConfig {
 	pub view: DAffine2,
 	pub fade_artwork: f64,
@@ -28,4 +30,5 @@ pub struct GraphUiConfig {
 	pub box_selection: Option<[DVec2; 2]>,
 	pub highlights: Highlights,
 	pub wire_style: WireStyle,
+	pub glides: Glides,
 }

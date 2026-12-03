@@ -1,8 +1,8 @@
 use crate::GraphUiConfig;
 use crate::inputs::{self, TaggedGraphUiValue, Thumbnails};
 use crate::nodes::{
-	draw_backdrop, draw_box_selection, draw_cards, draw_dots, draw_errors, draw_grid, draw_highlights, draw_layers, draw_loose_wires, draw_moving, draw_network_connectors, draw_raised,
-	draw_reorder_bar, draw_thick_wires, draw_thumbnails, draw_wires, texture_layer,
+	draw_backdrop, draw_box_selection, draw_cards, draw_dots, draw_errors, draw_gliding_wires, draw_grid, draw_grows, draw_highlights, draw_layers, draw_loose_wires, draw_moving,
+	draw_network_connectors, draw_raised, draw_reorder_bar, draw_thick_wires, draw_thumbnails, draw_wires, glide, texture_layer,
 };
 use crate::scene::GraphUiScene;
 use core_types::registry::{FieldMetadata, NODE_METADATA, RegistryValueSource};
@@ -33,7 +33,8 @@ pub fn network(scene: &GraphUiScene, config: &GraphUiConfig, thumbnails: &Thumbn
 		(inputs::BOX_SELECTION, TaggedGraphUiValue::BoxSelection(config.box_selection)),
 		(inputs::FADE_ARTWORK, TaggedGraphUiValue::FadeArtwork(config.fade_artwork)),
 		(inputs::WIRE_STYLE, TaggedGraphUiValue::WireStyle(config.wire_style)),
-		(inputs::HIGHLIGHTS, TaggedGraphUiValue::Highlights(config.highlights)),
+		(inputs::HIGHLIGHTS, TaggedGraphUiValue::Highlights(config.highlights.clone())),
+		(inputs::GLIDES, TaggedGraphUiValue::Glides(config.glides.clone())),
 	];
 
 	let mut network = NodeNetwork::default();
@@ -43,21 +44,43 @@ pub fn network(scene: &GraphUiScene, config: &GraphUiConfig, thumbnails: &Thumbn
 		network.scope_injections.insert(scope.as_str().to_string(), (id, ty));
 	}
 
-	let [backdrop, above @ ..] = [
-		drawn(&mut network, draw_backdrop::IDENTIFIER),
-		drawn(&mut network, draw_grid::IDENTIFIER),
-		tiled(&mut network, draw_thick_wires::IDENTIFIER, [draw_layers::IDENTIFIER]),
-		drawn(&mut network, draw_thumbnails::IDENTIFIER),
-		drawn(&mut network, draw_loose_wires::IDENTIFIER),
-		tiled(&mut network, draw_wires::IDENTIFIER, [draw_cards::IDENTIFIER, draw_dots::IDENTIFIER, draw_raised::IDENTIFIER]),
-		drawn(&mut network, draw_moving::IDENTIFIER),
-		drawn(&mut network, draw_errors::IDENTIFIER),
-		drawn(&mut network, draw_network_connectors::IDENTIFIER),
-		drawn(&mut network, draw_highlights::IDENTIFIER),
-		drawn(&mut network, draw_reorder_bar::IDENTIFIER),
-		drawn(&mut network, draw_box_selection::IDENTIFIER),
+	let [backdrop, grid] = [draw_backdrop::IDENTIFIER, draw_grid::IDENTIFIER].map(|identifier| drawn(&mut network, identifier));
+	let layers = tiled(&mut network, draw_thick_wires::IDENTIFIER, [draw_layers::IDENTIFIER]);
+	let [thumbnails, loose_wires] = [draw_thumbnails::IDENTIFIER, draw_loose_wires::IDENTIFIER].map(|identifier| drawn(&mut network, identifier));
+	let nodes = tiled(&mut network, draw_wires::IDENTIFIER, [draw_cards::IDENTIFIER, draw_dots::IDENTIFIER, draw_raised::IDENTIFIER]);
+	let above_nodes = [
+		draw_moving::IDENTIFIER,
+		draw_errors::IDENTIFIER,
+		draw_network_connectors::IDENTIFIER,
+		draw_highlights::IDENTIFIER,
+		draw_reorder_bar::IDENTIFIER,
+		draw_box_selection::IDENTIFIER,
 	];
-	let stack = stacked(&mut network, backdrop, above);
+	let [moving, errors, network_connectors, highlights, reorder_bar, box_selection] = above_nodes.map(|identifier| drawn(&mut network, identifier));
+
+	let gliding = !config.glides.rows.is_empty();
+	let gliding_wires = gliding.then(|| drawn(&mut network, draw_gliding_wires::IDENTIFIER));
+	let grows = (!config.highlights.grows.is_empty()).then(|| drawn(&mut network, draw_grows::IDENTIFIER));
+	let mut glided = |drawing| match gliding {
+		true => add(&mut network, node(glide::IDENTIFIER, vec![NodeInput::node(drawing, 0), NodeInput::scope(inputs::GLIDES)])),
+		false => drawing,
+	};
+	let above = [
+		Some(grid),
+		Some(layers),
+		Some(thumbnails),
+		Some(loose_wires),
+		gliding_wires,
+		Some(nodes),
+		Some(glided(moving)),
+		Some(glided(errors)),
+		Some(glided(network_connectors)),
+		grows.map(&mut glided),
+		Some(glided(highlights)),
+		Some(reorder_bar),
+		Some(box_selection),
+	];
+	let stack = stacked(&mut network, backdrop, above.into_iter().flatten());
 	let frame = rendered(&mut network, stack);
 	// INDEX is never read; it forces a nullification and cache pair onto the render's wire, so its memo keys on the footprint and the render params only
 	let compile_metadata = Some(NodeCompileMetadata {
@@ -74,7 +97,8 @@ pub fn network(scene: &GraphUiScene, config: &GraphUiConfig, thumbnails: &Thumbn
 	network
 }
 
-pub fn render_config(view: DAffine2, request: RenderConfig) -> RenderConfig {
+pub fn render_config(config: &GraphUiConfig, request: RenderConfig) -> RenderConfig {
+	let view = config.view;
 	let translation = (view.translation * request.scale).round() / request.scale;
 	let viewport = Footprint {
 		transform: DAffine2 { translation, ..view },

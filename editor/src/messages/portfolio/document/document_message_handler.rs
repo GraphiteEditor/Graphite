@@ -699,6 +699,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					self.network_interface.cancel_drag(&self.selection_network_path);
 					self.node_graph_handler.select_if_not_dragged = None;
 					self.node_graph_handler.nodes_added_in_drag = false;
+					self.node_graph_handler.graph_ui.stop_animations(responses);
 					responses.add(NodeGraphMessage::UpdateWireInsertionPreview);
 					responses.add(PortfolioMessage::UpdateGraphUi { part: GraphUiPart::All });
 				}
@@ -3121,6 +3122,7 @@ impl DocumentMessageHandler {
 		}
 		let Some(past) = self.history.interface_at(rev) else { return };
 
+		self.node_graph_handler.graph_ui.stop_animations(responses);
 		responses.add(EventMessage::ToolAbort);
 		let replaced = self.install_history_snapshot(past, viewport);
 		let current = self.history_preview.take().map_or(replaced, |preview| preview.current);
@@ -3208,6 +3210,7 @@ impl DocumentMessageHandler {
 
 	/// Reconciles the interface with storage. The tab takes the stored name only if it changed from `name_before`.
 	fn follow_storage_changes(&mut self, name_before: Option<String>, responses: &mut VecDeque<Message>) {
+		self.node_graph_handler.graph_ui.stop_animations(responses);
 		if let Some(gdd) = self.history.storage_mut() {
 			let changes = gdd.take_remote_changes();
 			self.pending_remote.extend(changes);

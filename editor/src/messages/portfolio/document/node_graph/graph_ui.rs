@@ -1,3 +1,4 @@
+mod animation;
 mod name_field;
 mod pointer;
 
@@ -12,6 +13,7 @@ use crate::messages::prelude::{Message, PortfolioMessage, Responses};
 use glam::DVec2;
 use graph_craft::document::NodeId;
 use graph_ui::GraphUiConfig;
+use graph_ui::animation::{Glided, Glides};
 use graph_ui::card::{Card, Connector, DataType, Selection};
 use graph_ui::dot::Dot;
 use graph_ui::error_badge::ErrorBadge;
@@ -88,9 +90,10 @@ impl<'a> GraphUiSceneBuilder<'a> {
 		match part {
 			GraphUiPart::All => {
 				let dragging = self.network_interface.dragging(self.network_path);
-				replace_rows(self.cards(), dragging, &mut scene.settled.cards, &mut scene.moving.cards);
-				replace_rows(self.layers(), dragging, &mut scene.settled.layers, &mut scene.moving.layers);
-				replace_rows(self.dots(), dragging, &mut scene.settled.dots, &mut scene.moving.dots);
+				let glides = &self.node_graph_handler.graph_ui.glides;
+				replace_rows(self.cards(), dragging, glides, &mut scene.settled.cards, &mut scene.moving.cards);
+				replace_rows(self.layers(), dragging, glides, &mut scene.settled.layers, &mut scene.moving.layers);
+				replace_rows(self.dots(), dragging, glides, &mut scene.settled.dots, &mut scene.moving.dots);
 				place_wires(self.wires(), scene);
 				scene.network_connectors.replace_all(self.network_connectors());
 				scene.errors.replace_all(self.errors());
@@ -280,12 +283,13 @@ impl<'a> GraphUiSceneBuilder<'a> {
 	fn place_node_rows(&self, nodes: impl IntoIterator<Item = NodeId>, scene: &mut GraphUiSceneEdit) {
 		let (network_interface, network_path) = (self.network_interface, self.network_path);
 		let dragging = network_interface.dragging(network_path);
+		let glides = &self.node_graph_handler.graph_ui.glides;
 		for node in nodes {
 			let Some(NodeGeometry { cell, chain_length, .. }) = self.geometry(node) else { continue };
 
-			let placed = replace_row(node, dragging, &mut scene.settled.cards, &mut scene.moving.cards, |card| {
+			let placed = replace_row(node, dragging, glides, &mut scene.settled.cards, &mut scene.moving.cards, |card| {
 				(card.cell != cell).then(|| Placed { cell, look: card.look.clone() })
-			}) || replace_row(node, dragging, &mut scene.settled.layers, &mut scene.moving.layers, |layer| {
+			}) || replace_row(node, dragging, glides, &mut scene.settled.layers, &mut scene.moving.layers, |layer| {
 				let has_left_input_wire = network_interface.has_left_input_wire(&node, network_path);
 				let changed = (layer.cell, layer.look.chain_length, layer.look.has_left_input_wire) != (cell, chain_length, has_left_input_wire);
 				let look = || Layer {
@@ -294,7 +298,7 @@ impl<'a> GraphUiSceneBuilder<'a> {
 					..layer.look.clone()
 				};
 				changed.then(|| Placed { cell, look: look() })
-			}) || replace_row(node, dragging, &mut scene.settled.dots, &mut scene.moving.dots, |dot| {
+			}) || replace_row(node, dragging, glides, &mut scene.settled.dots, &mut scene.moving.dots, |dot| {
 				(dot.cell != cell).then(|| Placed { cell, look: dot.look.clone() })
 			});
 			if !placed {
@@ -304,14 +308,15 @@ impl<'a> GraphUiSceneBuilder<'a> {
 	}
 
 	fn put_node_rows(&self, node: NodeId, dragging: bool, scene: &mut GraphUiSceneEdit) {
+		let glides = &self.node_graph_handler.graph_ui.glides;
 		if let Some(card) = self.card(node) {
-			place_row(card, dragging, &mut scene.settled.cards, &mut scene.moving.cards);
+			place_row(card, dragging, glides, &mut scene.settled.cards, &mut scene.moving.cards);
 		}
 		if let Some(layer) = self.layer(node) {
-			place_row(layer, dragging, &mut scene.settled.layers, &mut scene.moving.layers);
+			place_row(layer, dragging, glides, &mut scene.settled.layers, &mut scene.moving.layers);
 		}
 		if let Some(dot) = self.dot(node) {
-			place_row(dot, dragging, &mut scene.settled.dots, &mut scene.moving.dots);
+			place_row(dot, dragging, glides, &mut scene.settled.dots, &mut scene.moving.dots);
 		}
 	}
 
@@ -357,19 +362,19 @@ impl<'a> GraphUiSceneBuilder<'a> {
 	}
 }
 
-fn stays<T: Keyed<Key = NodeId> + PartialEq>(row: &T, dragging: bool, settled: &ReplicatedMap<T>) -> bool {
-	!dragging || settled.get(&row.key()) == Some(row)
+fn stays<T: Keyed<Key = NodeId> + PartialEq>(row: &T, dragging: bool, glides: &Glides, settled: &ReplicatedMap<T>) -> bool {
+	!glides.rows.contains_key(&Glided::Node(row.key())) && (!dragging || settled.get(&row.key()) == Some(row))
 }
 
-fn replace_rows<T: Keyed<Key = NodeId> + PartialEq>(rows: Vec<T>, dragging: bool, settled: &mut ReplicatedMapEdit<T>, moving: &mut ReplicatedMapEdit<T>) {
-	let (still, moved): (Vec<T>, Vec<T>) = rows.into_iter().partition(|row| stays(row, dragging, settled));
+fn replace_rows<T: Keyed<Key = NodeId> + PartialEq>(rows: Vec<T>, dragging: bool, glides: &Glides, settled: &mut ReplicatedMapEdit<T>, moving: &mut ReplicatedMapEdit<T>) {
+	let (still, moved): (Vec<T>, Vec<T>) = rows.into_iter().partition(|row| stays(row, dragging, glides, settled));
 	settled.replace_all(still);
 	moving.replace_all(moved);
 }
 
-fn place_row<T: Keyed<Key = NodeId> + PartialEq>(row: T, dragging: bool, settled: &mut ReplicatedMapEdit<T>, moving: &mut ReplicatedMapEdit<T>) {
+fn place_row<T: Keyed<Key = NodeId> + PartialEq>(row: T, dragging: bool, glides: &Glides, settled: &mut ReplicatedMapEdit<T>, moving: &mut ReplicatedMapEdit<T>) {
 	let key = row.key();
-	if stays(&row, dragging, settled) {
+	if stays(&row, dragging, glides, settled) {
 		moving.remove(&key);
 		settled.put(row);
 	} else {
@@ -381,13 +386,14 @@ fn place_row<T: Keyed<Key = NodeId> + PartialEq>(row: T, dragging: bool, settled
 fn replace_row<T: Keyed<Key = NodeId> + PartialEq>(
 	node: NodeId,
 	dragging: bool,
+	glides: &Glides,
 	settled: &mut ReplicatedMapEdit<T>,
 	moving: &mut ReplicatedMapEdit<T>,
 	replaced: impl FnOnce(&T) -> Option<T>,
 ) -> bool {
 	let Some(row) = moving.get(&node).or_else(|| settled.get(&node)) else { return false };
 	if let Some(row) = replaced(row) {
-		place_row(row, dragging, settled, moving);
+		place_row(row, dragging, glides, settled, moving);
 	}
 	true
 }
@@ -410,6 +416,9 @@ fn place_wires(wires: Vec<Wire>, scene: &mut GraphUiSceneEdit) {
 #[derive(Clone, Debug, Default)]
 pub struct GraphUiState {
 	highlights: Highlights,
+	glides: Glides,
+	animating: bool,
+	pub(super) time: f64,
 	tooltip: Option<(Option<TooltipTarget>, String, String)>,
 	editing_name: Option<GraphName>,
 	name_field: Option<(GraphName, GraphNameField)>,
@@ -418,10 +427,12 @@ pub struct GraphUiState {
 
 impl GraphUiState {
 	pub fn change_highlights(&mut self, change: impl FnOnce(&mut Highlights), responses: &mut VecDeque<Message>) {
-		let mut highlights = self.highlights;
+		let mut highlights = self.highlights.clone();
 		change(&mut highlights);
 		if self.highlights != highlights {
+			self.start_grows(&mut highlights);
 			self.highlights = highlights;
+			self.follow_animations(responses);
 			responses.add(PortfolioMessage::SubmitActiveGraphRender);
 		}
 	}
@@ -441,8 +452,9 @@ pub fn config(document: &DocumentMessageHandler, wire_style: WireStyle) -> Optio
 				.box_selection
 				.filter(|(_, dragged)| *dragged)
 				.map(|(corners, _)| corners.map(|corner| view.transform_point2(corner).max(DVec2::ZERO).floor())),
-			highlights: node_graph_handler.graph_ui.highlights,
+			highlights: node_graph_handler.graph_ui.highlights.clone(),
 			wire_style,
+			glides: node_graph_handler.graph_ui.glides.clone(),
 		}
 	})
 }
