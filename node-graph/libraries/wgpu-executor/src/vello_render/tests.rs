@@ -4681,10 +4681,10 @@ fn gpu_color_adjustments_match_the_cpu_kernels() {
 	];
 	let mut runs: Vec<(String, Vec<Adjustment>)> = runs.into_iter().map(|(name, adjustment)| (name.to_string(), vec![adjustment])).collect();
 
-	// Every blend mode, overlaying an opaque color and a translucent one, each with channels summing to what no test color's do, which Darker Color and Lighter Color compare
+	// Every blend mode, overlaying an opaque color and a translucent one, each with a luma apart from every test color's, which Darker Color and Lighter Color compare, and off Hard Mix's steep ramp over them
 	for blend_mode in BlendMode::list().into_iter().flatten().chain(&[BlendMode::Erase, BlendMode::Restore, BlendMode::MultiplyAlpha]) {
 		for (color, opacity) in [
-			(Color::from_gamma_srgb_channels(0.9, 0.453, 0.2, 1.), 70.),
+			(Color::from_gamma_srgb_channels(0.9, 0.462, 0.239, 1.), 70.),
 			(Color::from_gamma_srgb_channels(0.1, 0.6, 0.853, 0.4), 100.),
 		] {
 			let overlay = Adjustment::ColorOverlay {

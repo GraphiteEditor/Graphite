@@ -1619,18 +1619,18 @@ impl SvgFilterPrimitives {
 		let doubled = |primitives: &mut Self| transfer(primitives, &source, r#"type="linear" slope="2""#);
 		let doubled_less_one = |primitives: &mut Self| transfer(primitives, &source, r#"type="linear" slope="2" intercept="-1""#);
 
-		// Whichever of the backdrop or source has the lower mean channel, or the higher if `lighter`
-		let pick_by_mean = |primitives: &mut Self, lighter: bool| {
-			let mean = |primitives: &mut Self, input: &str| {
+		// Whichever of the backdrop or source has the lower luma, or the higher if `lighter`
+		let pick_by_luma = |primitives: &mut Self, lighter: bool| {
+			let luma = |primitives: &mut Self, input: &str| {
 				primitives.push(
 					"feColorMatrix",
-					&format!(r#"in="{input}" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.3333 0.3333 0.3334 0 0" {space}"#),
+					&format!(r#"in="{input}" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.3 0.59 0.11 0 0" {space}"#),
 					"",
 				)
 			};
-			let (backdrop_mean, source_mean) = (mean(primitives, &backdrop), mean(primitives, &source));
+			let (backdrop_luma, source_luma) = (luma(primitives, &backdrop), luma(primitives, &source));
 			// Half the difference past a middle, in alpha, which a step turns into where the backdrop wins
-			let difference = arithmetic(primitives, &backdrop_mean, &source_mean, [0., 0.5, -0.5, 0.5]);
+			let difference = arithmetic(primitives, &backdrop_luma, &source_luma, [0., 0.5, -0.5, 0.5]);
 			let steps = if lighter { "0 1" } else { "1 0" };
 			let backdrop_wins = primitives.push(
 				"feComponentTransfer",
@@ -1657,11 +1657,8 @@ impl SvgFilterPrimitives {
 				let darkened = blend(self, &doubled, &backdrop, "darken");
 				blend(self, &doubled_less_one, &darkened, "lighten")
 			}
-			// Linear Light thresholded at a half, which a third of the backdrop plus two thirds of the source reaches at the same point
-			BlendMode::HardMix => {
-				let mean = arithmetic(self, &source, &backdrop, [0., 2. / 3., 1. / 3., 0.]);
-				transfer(self, &mean, r#"type="discrete" tableValues="0 1""#)
-			}
+			// A ramp a 256th wide around where the channels sum to 1
+			BlendMode::HardMix => arithmetic(self, &source, &backdrop, [0., 255., 256., -255.]),
 			// Color Burn by twice the source where it's dark, and Color Dodge by twice it less one where it's light
 			BlendMode::VividLight => {
 				let (doubled, doubled_less_one) = (doubled(self), doubled_less_one(self));
@@ -1673,8 +1670,8 @@ impl SvgFilterPrimitives {
 				let dodged = arithmetic(self, &dodged, &light, [1., 0., 0., 0.]);
 				arithmetic(self, &burned, &dodged, [0., 1., 1., 0.])
 			}
-			BlendMode::DarkerColor => pick_by_mean(self, false),
-			BlendMode::LighterColor => pick_by_mean(self, true),
+			BlendMode::DarkerColor => pick_by_luma(self, false),
+			BlendMode::LighterColor => pick_by_luma(self, true),
 			// Dividing by the paint is Color Dodge by its inverse, which keeps black backdrops black just as Divide does
 			Divide => {
 				let inverted = transfer(self, &source, r#"type="table" tableValues="1 0""#);
