@@ -622,7 +622,6 @@ impl ImageTextures {
 		precise_format: wgpu::TextureFormat,
 		held: &mut Vec<Texture>,
 	) -> Option<wgpu::TextureView> {
-		let device = &executor.context().device;
 		let (effect_passes, effect_textures) = effects;
 		let run: Vec<&Adjustment> = run.iter().collect();
 		let run_hash = adjustment_run_hash(&run);
@@ -643,7 +642,7 @@ impl ImageTextures {
 		image_texture.adjusted.retain(|copy| copy.run_hash != run_hash);
 
 		// A run that changes no color draws the texture itself
-		let prepared = effect_textures.prepare_adjustments(device, queue, &run);
+		let prepared = effect_textures.prepare_adjustments(executor, queue, &run);
 		if prepared.is_empty() {
 			return Some(image.create_view(&wgpu::TextureViewDescriptor::default()));
 		}

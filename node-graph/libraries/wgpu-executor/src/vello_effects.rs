@@ -1000,7 +1000,7 @@ impl EffectPasses {
 					// The content at full strength is read only by an operation after the run, or shown as the result where no fill fades it
 					let full_is_read = filled.is_none() || position + run.len() < operations.len();
 
-					let prepared_passes = recorder.textures.prepare_adjustments(device, queue, &run);
+					let prepared_passes = recorder.textures.prepare_adjustments(recorder.executor, queue, &run);
 
 					// Each pass but the last hands its result on in the chained format, so splitting the run rounds nothing
 					for (index, prepared) in prepared_passes.iter().enumerate() {
@@ -2014,8 +2014,8 @@ pub(crate) struct EffectTextures {
 
 impl EffectTextures {
 	/// What each pass carrying out a run of adjustments reads, as [`AdjustmentUploads::prepare`] gives it.
-	pub(crate) fn prepare_adjustments(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, run: &[&Adjustment]) -> Vec<PreparedPass> {
-		self.adjustments.prepare(device, queue, run, self.render_count)
+	pub(crate) fn prepare_adjustments(&mut self, executor: &WgpuExecutor, queue: &wgpu::Queue, run: &[&Adjustment]) -> Vec<PreparedPass> {
+		self.adjustments.prepare(executor, queue, run, self.render_count, &mut self.held)
 	}
 
 	pub(crate) fn acquire(&mut self, executor: &WgpuExecutor, size: UVec2, format: wgpu::TextureFormat) -> wgpu::Texture {
@@ -2231,7 +2231,10 @@ mod tests {
 
 	#[test]
 	fn a_table_stays_uploaded_while_the_settings_beside_it_change() {
-		let Some(context) = futures::executor::block_on(crate::WgpuContext::for_tests()) else { return };
+		let Some(executor) = futures::executor::block_on(crate::WgpuContext::for_tests()).and_then(crate::WgpuExecutor::with_context) else {
+			return;
+		};
+		let context = executor.context();
 		let queue = context.queue.lock();
 
 		let lookup = Adjustment::ColorLookup {
@@ -2241,7 +2244,7 @@ mod tests {
 		let prepare = |textures: &mut EffectTextures, posterize_levels| {
 			let posterize = Adjustment::Posterize { levels: posterize_levels };
 			// Color Lookup's pass and then Posterize's, which share the run's tables
-			let mut prepared = textures.prepare_adjustments(&context.device, &queue, &[&lookup, &posterize]);
+			let mut prepared = textures.prepare_adjustments(&executor, &queue, &[&lookup, &posterize]);
 			prepared.pop().map(|prepared| (prepared.steps, prepared.tables))
 		};
 
@@ -2253,11 +2256,13 @@ mod tests {
 			panic!("The run reads its table")
 		};
 		assert!(first_steps == again_steps && first_table == again_table);
+		let Some((other_steps, _)) = prepare(&mut textures, 5) else { panic!("The run reads its table") };
+		assert!(other_steps != first_steps);
 		for levels in 5..20 {
-			let Some((steps, Some(table))) = prepare(&mut textures, levels) else {
+			let Some((_, Some(table))) = prepare(&mut textures, levels) else {
 				panic!("The run reads its table")
 			};
-			assert!(steps != first_steps && table == first_table);
+			assert!(table == first_table);
 			textures.finish_render();
 		}
 
