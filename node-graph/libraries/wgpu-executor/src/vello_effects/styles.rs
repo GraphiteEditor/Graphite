@@ -74,7 +74,7 @@ impl PassRecorder<'_> {
 			return band;
 		};
 		let samples: Vec<half::f16> = samples.into_iter().flatten().map(half::f16::from_f32).collect();
-		let samples = self.row_texture("vello_effects_gradient", wgpu::TextureFormat::Rgba16Float, GRADIENT_SAMPLES, bytemuck::cast_slice(&samples));
+		let samples = self.row_texture(wgpu::TextureFormat::Rgba16Float, GRADIENT_SAMPLES, bytemuck::cast_slice(&samples));
 
 		let parameters = Parameters {
 			amount: opacity,

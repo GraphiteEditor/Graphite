@@ -6326,8 +6326,10 @@ fn generator_tile_pixels(pattern: &graphic_types::generator::GeneratorPattern, c
 
 	let queue = executor.context().queue.lock();
 	let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("generator_tile_test") });
-	(executor.inner.vello_renderer.generator_passes).render_tile(device, &queue, &mut encoder, &texture, pattern, corner, texel);
+	let mut held = Vec::new();
+	(executor.inner.vello_renderer.generator_passes).render_tile(executor, &queue, &mut encoder, &mut held, &texture, pattern, corner, texel);
 	queue.submit([encoder.finish()]);
+	drop(held);
 	drop(queue);
 
 	let bytes = executor.read_texture_pixels(&texture).expect("Failed to read back the tile");

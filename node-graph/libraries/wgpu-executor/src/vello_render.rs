@@ -542,7 +542,6 @@ impl ImageTextures {
 		max_texture_size: u32,
 		held: &mut Vec<Texture>,
 	) -> Option<wgpu::TextureView> {
-		let device = &executor.context().device;
 		let key = match image {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster { raster, .. } => ImageKey::Raster(raster.buffer_id()),
@@ -552,7 +551,7 @@ impl ImageTextures {
 					None => {
 						let texture = GeneratorPasses::tile_texture(executor, GeneratorTile::SAMPLES);
 						let (corner, texel) = tile.corner_and_texel();
-						renderer.generator_passes.render_tile(device, queue, encoder, &texture, pattern, corner, texel);
+						renderer.generator_passes.render_tile(executor, queue, encoder, held, &texture, pattern, corner, texel);
 						renderer.effect_passes.record_mipmaps(executor, encoder, effect_textures, &texture);
 						self.generator_tiles.insert(*tile, texture.downgrade());
 						texture

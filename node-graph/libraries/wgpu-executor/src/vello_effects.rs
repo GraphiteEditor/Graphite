@@ -1603,7 +1603,7 @@ impl PassRecorder<'_> {
 	fn gradient_glow_tint(&mut self, paint: &GlowFill, strength: &wgpu::Texture, content: &wgpu::Texture, fades: bool, grain: Option<&styles::GlowGrain>) -> Option<wgpu::Texture> {
 		let (samples, opacity) = paint.gradient_samples(GRADIENT_SAMPLES as usize)?;
 		let samples: Vec<half::f16> = samples.into_iter().flatten().map(half::f16::from_f32).collect();
-		let samples = self.row_texture("vello_effects_gradient", wgpu::TextureFormat::Rgba16Float, GRADIENT_SAMPLES, bytemuck::cast_slice(&samples));
+		let samples = self.row_texture(wgpu::TextureFormat::Rgba16Float, GRADIENT_SAMPLES, bytemuck::cast_slice(&samples));
 
 		let parameters = Parameters {
 			values: [if fades { 1. } else { 0. }, GRADIENT_GLOW_FADE as f32, opacity, grain.map_or(0., |grain| grain.amounts[0] as f32)],
@@ -1658,27 +1658,17 @@ impl PassRecorder<'_> {
 		let samples: Vec<half::f16> = (0..CONTOUR_SAMPLES)
 			.map(|index| half::f16::from_f64(contour.evaluate(index as f64 / (CONTOUR_SAMPLES - 1) as f64).clamp(0., 1.)))
 			.collect();
-		self.row_texture("vello_effects_contour", COVERAGE_FORMAT, CONTOUR_SAMPLES, bytemuck::cast_slice(&samples))
+		self.row_texture(COVERAGE_FORMAT, CONTOUR_SAMPLES, bytemuck::cast_slice(&samples))
 	}
 
 	/// A texture one row of `width` texels tall holding `data` in the `format`, for shaders to interpolate between its samples.
-	/// It's made fresh rather than pooled, since its upload runs ahead of the passes recorded before it that a pooled texture may still serve.
-	fn row_texture(&mut self, label: &str, format: wgpu::TextureFormat, width: u32, data: &[u8]) -> wgpu::Texture {
+	fn row_texture(&mut self, format: wgpu::TextureFormat, width: u32, data: &[u8]) -> wgpu::Texture {
 		let extent = wgpu::Extent3d {
 			width,
 			height: 1,
 			depth_or_array_layers: 1,
 		};
-		let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-			label: Some(label),
-			size: extent,
-			mip_level_count: 1,
-			sample_count: 1,
-			dimension: wgpu::TextureDimension::D2,
-			format,
-			usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-			view_formats: &[],
-		});
+		let texture = self.executor.request_texture_with_format(UVec2::new(width, 1), format);
 		self.queue.write_texture(
 			wgpu::TexelCopyTextureInfo {
 				texture: &texture,
@@ -1694,7 +1684,9 @@ impl PassRecorder<'_> {
 			},
 			extent,
 		);
-		texture
+		let row = (*texture).clone();
+		self.textures.held.push(texture);
+		row
 	}
 
 	/// The coverage (or tinted image) of what lies beneath, hidden behind the full-strength content where a `fill` below 1 (times the Blend If weight if any) fades the content that shows over it.
