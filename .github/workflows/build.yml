@@ -150,20 +150,14 @@ jobs:
         run: cargo run build web${{ inputs.debug && ' debug' || '' }}
 
       - name: 📤 Publish to Cloudflare Pages
-        if: inputs.merge_queue == false
+        if: inputs.merge_queue == false && !github.event.pull_request.head.repo.fork
         id: cloudflare
-        continue-on-error: ${{ github.event_name != 'push' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           # Passed through the environment so a branch name can't inject shell syntax
           HEAD_BRANCH: ${{ inputs.checkout_ref || github.head_ref || github.ref_name }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "No Cloudflare API token available (fork PR), skipping deploy."
-            exit 0
-          fi
-
           if [ "${{ github.event_name }}" = "push" ]; then
             DEPLOY_BRANCH="master"
           else
