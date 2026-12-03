@@ -6383,7 +6383,7 @@ fn generator_tiles_are_reused_across_a_pan() {
 	let Some(executor) = executor() else { return };
 	let _turn = take_turn();
 	let max_texture_size = executor.context().device.limits().max_texture_dimension_2d;
-	let tiles = |canvas: &crate::VelloCanvas| canvas.images.textures.len();
+	let tiles = |canvas: &crate::VelloCanvas| canvas.images.generator_tiles.len();
 
 	// A pattern drawn two pixels to a unit, in tiles of 256 pixels, panned by part of a tile
 	let mut canvas = crate::VelloCanvas::default();
@@ -6400,44 +6400,6 @@ fn generator_tiles_are_reused_across_a_pan() {
 	executor.render_vello_scene_on_canvas(&mut canvas, draw(-100.)).unwrap();
 	let panned = tiles(&canvas) - first;
 	assert!(panned < first, "panning renders only the tiles newly in view, not all {first} again (rendered {panned})");
-}
-
-#[test]
-fn new_generator_tiles_take_over_the_textures_of_freed_ones() {
-	use graphic_types::generator::{GeneratorPattern, NoiseSettings};
-
-	let Some(executor) = executor() else { return };
-	let _turn = take_turn();
-	let max_texture_size = executor.context().device.limits().max_texture_dimension_2d;
-	let tile_textures = |canvas: &crate::VelloCanvas| -> Vec<wgpu::Texture> {
-		(canvas.images.textures.iter())
-			.filter(|(key, _)| matches!(key, super::ImageKey::GeneratorTile(_)))
-			.map(|(_, image_texture)| image_texture.texture.clone())
-			.collect()
-	};
-
-	let mut canvas = crate::VelloCanvas::default();
-	let draw = |canvas: &mut crate::VelloCanvas, seed: i64| {
-		let mut scene = VelloSceneBuilder::new(512, 512, Affine::IDENTITY, max_texture_size);
-		scene.draw_generator(&GeneratorPattern::Noise(NoiseSettings { seed, ..noise_settings() }), Affine::scale(2.));
-		executor.render_vello_scene_on_canvas(canvas, scene).unwrap();
-	};
-
-	// The first pattern's tiles, freed once another is drawn for long enough
-	draw(&mut canvas, 1);
-	let freed = tile_textures(&canvas);
-	for _ in 0..super::UNUSED_IMAGE_RENDER_LIMIT {
-		draw(&mut canvas, 2);
-	}
-
-	// The textures in use since the first pattern was freed are the second's and the third's, which takes over the first's
-	let second = tile_textures(&canvas);
-	draw(&mut canvas, 3);
-	let third: Vec<_> = tile_textures(&canvas).into_iter().filter(|texture| !second.contains(texture)).collect();
-	assert!(
-		third.len() == freed.len() && third.iter().all(|texture| freed.contains(texture)),
-		"the third pattern's tiles render into the textures of the first's"
-	);
 }
 
 /// An effect stamped on content at `placement` the way its node stamps it, with displacement maps lined up with the content where it lies.

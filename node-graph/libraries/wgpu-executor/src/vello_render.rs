@@ -6,7 +6,7 @@ use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
 use graphic_types::effect_layers::EffectLayers;
 use graphic_types::effects::EffectCapture;
-use graphic_types::raster_types::{CPU, Image, Raster, WeakCPU};
+use graphic_types::raster_types::{CPU, Image, Raster, Texture, TextureWeakRef, WeakCPU};
 use graphic_types::{Adjustment, Effects};
 use rendering::vello_scene_builder::{EffectsRenderer, GeneratorTile, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
 use std::collections::HashMap;
@@ -28,9 +28,6 @@ const PRECISE_FORMATS: &[wgpu::TextureFormat] = &[wgpu::TextureFormat::Rgba16Uno
 
 /// How many renders a GPU texture's premultiplied copy survives without being drawn before it is freed.
 const UNUSED_IMAGE_RENDER_LIMIT: u64 = 60;
-
-/// About the most tiles of generators kept between renders, past which the least recently drawn are freed. Tiles drawn in the same render are kept or freed together.
-const MAX_CACHED_GENERATOR_TILES: usize = 256;
 
 /// How many times a render with too much content for Vello GPU is halved, reaching areas 1/4096 the size of the original.
 const MAX_SPLIT_DEPTH: u32 = 12;
@@ -345,7 +342,7 @@ impl RenderContext<'_> {
 				_ => self
 					.canvas
 					.images
-					.prepare(self.executor, &queue, &mut encoder, &mut self.canvas.effect_textures, self.renderer, image, max_texture_size),
+					.prepare(self.executor, &queue, &mut encoder, &mut self.canvas.effect_textures, self.renderer, image, max_texture_size, &mut held),
 			};
 
 			// Adjustments draw a copy of the texture they're carried out on
@@ -500,12 +497,11 @@ fn clear(device: &wgpu::Device, queue: &Queue, target: &wgpu::Texture) {
 	queue.submit([encoder.finish()]);
 }
 
-/// Identifies the pixels behind an image texture: a blob of CPU pixels, a CPU raster, or a tile of a generator's pattern.
+/// Identifies the pixels behind an image texture: a blob of CPU pixels or a CPU raster.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum ImageKey {
 	Blob(u64),
 	Raster(u64),
-	GeneratorTile(GeneratorTile),
 }
 
 /// A premultiplied copy of an image's pixels that Vello GPU samples as an external texture.
@@ -532,8 +528,7 @@ struct AdjustedTexture {
 #[derive(Default)]
 struct ImageTextures {
 	textures: HashMap<ImageKey, ImageTexture>,
-	/// The textures of the generator tiles the last render freed, for its next render's new tiles to take over, as when changing a generator's settings replaces every tile.
-	spare_generator_tiles: Vec<wgpu::Texture>,
+	generator_tiles: HashMap<GeneratorTile, TextureWeakRef>,
 	render_count: u64,
 }
 
@@ -549,12 +544,28 @@ impl ImageTextures {
 		renderer: &VelloRenderer,
 		image: &SceneImage,
 		max_texture_size: u32,
+		held: &mut Vec<Texture>,
 	) -> Option<wgpu::TextureView> {
 		let device = &executor.context().device;
 		let key = match image {
 			SceneImage::Pixels(data) => ImageKey::Blob(data.data.id()),
 			SceneImage::Raster { raster, .. } => ImageKey::Raster(raster.buffer_id()),
-			SceneImage::GeneratorTile { tile, .. } => ImageKey::GeneratorTile(*tile),
+			SceneImage::GeneratorTile { pattern, tile } => {
+				let texture = match self.generator_tiles.get(tile).and_then(TextureWeakRef::upgrade) {
+					Some(texture) => texture,
+					None => {
+						let texture = GeneratorPasses::tile_texture(executor, GeneratorTile::SAMPLES);
+						let (corner, texel) = tile.corner_and_texel();
+						renderer.generator_passes.render_tile(device, queue, encoder, &texture, pattern, corner, texel);
+						renderer.effect_passes.record_mipmaps(executor, encoder, effect_textures, &texture);
+						self.generator_tiles.insert(*tile, texture.downgrade());
+						texture
+					}
+				};
+				let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+				held.push(texture);
+				return Some(view);
+			}
 			// Effects results are premultiplied already
 			SceneImage::Rendered(texture) => return Some(texture.create_view(&wgpu::TextureViewDescriptor::default())),
 			SceneImage::Texture(_) => return None,
@@ -574,14 +585,7 @@ impl ImageTextures {
 					let (pixels, width, height) = raster.to_flat_u8();
 					upload_pixels(device, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?
 				}
-				SceneImage::GeneratorTile { pattern, tile } => {
-					let texture = (self.spare_generator_tiles.pop()).unwrap_or_else(|| GeneratorPasses::tile_texture(device, GeneratorTile::SAMPLES));
-					let (corner, texel) = tile.corner_and_texel();
-					renderer.generator_passes.render_tile(device, queue, encoder, &texture, pattern, corner, texel);
-					renderer.effect_passes.record_mipmaps(executor, encoder, effect_textures, &texture);
-					texture
-				}
-				SceneImage::Rendered(_) | SceneImage::Texture(_) => return None,
+				SceneImage::Rendered(_) | SceneImage::Texture(_) | SceneImage::GeneratorTile { .. } => return None,
 			};
 			let raster = match image {
 				SceneImage::Raster { raster, .. } => Some(raster.downgrade()),
@@ -687,14 +691,10 @@ impl ImageTextures {
 			// CPU pixels get a new blob ID at every render, so a blob this render didn't draw is unlikely to return
 			ImageKey::Blob(_) => image_texture.last_used == render_count,
 			ImageKey::Raster(_) => image_texture.last_used == render_count || (in_use(image_texture.last_used) && image_texture.raster.as_ref().is_some_and(WeakCPU::is_alive)),
-			ImageKey::GeneratorTile(_) => in_use(image_texture.last_used),
 		};
 
-		// Spares this render didn't take over are freed, and the tiles it freed become the next render's spares
-		self.spare_generator_tiles.clear();
-		let unused = self.textures.extract_if(|key, image_texture| !kept(key, image_texture));
-		let unused_tiles = unused.filter(|(key, _)| matches!(key, ImageKey::GeneratorTile(_))).map(|(_, image_texture)| image_texture.texture);
-		self.spare_generator_tiles.extend(unused_tiles);
+		self.textures.retain(|key, image_texture| kept(key, image_texture));
+		self.generator_tiles.retain(|_, texture| texture.upgrade().is_some());
 
 		self.textures.values_mut().for_each(|image_texture| {
 			image_texture.adjusted.retain(|copy| in_use(copy.last_used));
@@ -702,18 +702,6 @@ impl ImageTextures {
 				image_texture.adjustment_source = None;
 			}
 		});
-
-		// Panning and zooming across a generator leaves tiles behind faster than they go unused for long, so the least recent beyond a limit are freed too
-		let mut tile_ages: Vec<u64> = (self.textures.iter())
-			.filter(|(key, _)| matches!(key, ImageKey::GeneratorTile(_)))
-			.map(|(_, image_texture)| image_texture.last_used)
-			.collect();
-		if tile_ages.len() > MAX_CACHED_GENERATOR_TILES {
-			let excess = tile_ages.len() - MAX_CACHED_GENERATOR_TILES;
-			let (_, &mut oldest_kept, _) = tile_ages.select_nth_unstable(excess);
-			let least_recent = (self.textures).extract_if(|key, image_texture| matches!(key, ImageKey::GeneratorTile(_)) && image_texture.last_used < oldest_kept);
-			self.spare_generator_tiles.extend(least_recent.map(|(_, image_texture)| image_texture.texture));
-		}
 	}
 }
 

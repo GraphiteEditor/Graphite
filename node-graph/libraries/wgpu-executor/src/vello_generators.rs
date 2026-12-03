@@ -1,12 +1,14 @@
 //! The GPU pass that renders tiles of generators' patterns, matching the CPU's renders of them.
 
+use crate::WgpuExecutor;
 use crate::vello_render::TEXTURE_FORMAT;
 use bytemuck::{Pod, Zeroable};
-use glam::DVec2;
+use glam::{DVec2, UVec2};
 use graphic_types::generator::{
 	CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, GeneratorPattern, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseSettings, NoiseType,
 };
 use raster_kernels::mandelbrot::{MandelbrotSetup, ReferenceOrbit, resolves_in_32_bits};
+use raster_types::Texture;
 use std::iter::zip;
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
@@ -386,21 +388,8 @@ impl GeneratorPasses {
 	}
 
 	/// A texture for square tiles `pixels` across to be rendered into, with the mip levels they're drawn from.
-	pub(crate) fn tile_texture(device: &wgpu::Device, pixels: u32) -> wgpu::Texture {
-		device.create_texture(&wgpu::TextureDescriptor {
-			label: Some("vello_generator_tile"),
-			size: wgpu::Extent3d {
-				width: pixels,
-				height: pixels,
-				depth_or_array_layers: 1,
-			},
-			mip_level_count: TILE_MIP_LEVELS,
-			sample_count: 1,
-			dimension: wgpu::TextureDimension::D2,
-			format: TEXTURE_FORMAT,
-			usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
-			view_formats: &[],
-		})
+	pub(crate) fn tile_texture(executor: &WgpuExecutor, pixels: u32) -> Texture {
+		executor.request_texture_with_mips(UVec2::splat(pixels), TEXTURE_FORMAT, TILE_MIP_LEVELS)
 	}
 
 	/// Records the rendering of a square tile of `pattern` into the top mip level of `texture`, with its top left corner at `corner` of the pattern's space and pixels `texel` units across.
