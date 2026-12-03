@@ -49,7 +49,7 @@ pub(crate) fn weight(push: &mut impl FnMut(&str, &str, &str) -> String, image: &
 
 /// The viewport's copy of what lies beneath as `markup`, with what a mask can't draw, so SVG can't read, covered by rectangles of the `key` color the ranges show in full.
 /// What's drawn over a cover still hides it, as it hides the image the cover stands in for.
-fn with_unreadable_covered(markup: &str, key: &str) -> String {
+pub(crate) fn with_unreadable_covered(markup: &str, key: &str) -> String {
 	with_canvases_covered(&with_deferred_images_marked_for_covers(markup, key), key)
 }
 
