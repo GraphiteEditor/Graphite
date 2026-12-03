@@ -201,14 +201,9 @@ impl RenderContext<'_> {
 			let top = size.y / 2;
 			[(UVec2::ZERO, UVec2::new(size.x, top)), (UVec2::new(0, top), UVec2::new(size.x, size.y - top))]
 		};
+		let executor = self.executor;
 		let halves = halves.map(|(offset, half_size)| {
-			let half_target = create_texture(
-				device,
-				"vello_gpu_split_target",
-				half_size,
-				target.format(),
-				wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
-			);
+			let half_target = executor.request_texture_with_format(half_size, target.format());
 			let half_view = Affine::translate((-(offset.x as f64), -(offset.y as f64))) * view;
 			let rendered = self.render_once(draw, half_view, half_size, &half_target, target_alpha);
 			(offset, half_size, half_view, half_target, rendered)
@@ -264,13 +259,7 @@ impl RenderContext<'_> {
 			let grown_view = Affine::translate((apron as f64, apron as f64)) * view;
 			let (scene, images, _) = self.draw_scene(draw, grown_view, grown_size, max_texture_size, 0);
 
-			let grown_target = create_texture(
-				self.device(),
-				"vello_gpu_grown_target",
-				grown_size,
-				target.format(),
-				wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-			);
+			let grown_target = self.executor.request_texture_with_format(grown_size, target.format());
 			let rendered = self.submit(&scene, images, max_texture_size, &grown_target, target_alpha, true);
 			self.canvas.spare_scenes.push(scene);
 
