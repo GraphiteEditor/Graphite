@@ -306,13 +306,17 @@ fn tint(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	return parameters.color * textureLoad(source, vec2<i32>(position.xy), 0).r;
 }
 
-// Hides the coverage of what lies beneath behind the `content` at full strength, where the fill `amount` fades the content showing over it.
+// Hides the coverage of what lies beneath behind the `content` at full strength, where the fill `amount` (times the Blend If weight in `secondary`, with `values.x` 1) fades the content showing over it.
 // The faded content shows what's beneath through 1 - fill × alpha of it, of which only 1 - alpha may show this.
 @fragment
 fn knock_out(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
 	let alpha = textureLoad(content, pixel, 0).a;
-	let shown = (1. - alpha) / max(1. - parameters.amount * alpha, 1e-6);
+	var fill = parameters.amount;
+	if parameters.values.x > 0.5 {
+		fill *= textureLoad(secondary, pixel, 0).r;
+	}
+	let shown = (1. - alpha) / max(1. - fill * alpha, 1e-6);
 	return textureLoad(source, pixel, 0) * shown;
 }
 

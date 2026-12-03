@@ -8,7 +8,7 @@ use crate::generators::pattern_sampler;
 use crate::layer_blending::blend_layer;
 use crate::masks::{feather_strength, mask_strength, masked, masked_box_blur_luminances, masked_radius_blur, masked_radius_blur_codes, variable_box_blur};
 use crate::resample_kernels::{MotionBlurShear, displaced, frame_warped, halftoned, motion_blurred, pixelated, radial_blurred};
-use crate::value_effects::{adjusted_gradient, adjustments, evaluate_gradient_effects, filled_color};
+use crate::value_effects::{adjusted_gradient_with_blend_ifs, adjustments, content_blend_ifs, evaluate_gradient_effects, filled_color_with_blend_ifs};
 use crate::warp_kernels::WarpRasterizer;
 use core_types::FallibleVec2Operations;
 use core_types::blending::BlendMode;
@@ -19,6 +19,7 @@ use core_types::{ATTR_BLEND_MODE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFOR
 use glam::{DAffine2, DMat2, DVec2};
 use graphic_types::Graphic;
 use graphic_types::adjustment::Adjustment;
+use graphic_types::blend_if::{ChannelRanges, blend_ifs_acting_before, paint_overlay_folds};
 use graphic_types::effect_layers::{EffectLayers, LayerPart, PiecePlace};
 use graphic_types::effects::{
 	BevelDirection, BevelStyle, BevelTechnique, EffectCapture, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, OutlineFill, bevel_light, contour_gradient_span, effect_space,
@@ -31,6 +32,7 @@ use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, Halft
 use raster_types::parallel_rows::fill_rows;
 use raster_types::{CPU, Image, Raster};
 use std::collections::HashMap;
+use std::ops::Range;
 use vector_types::gradient::{Gradient, GradientForm, GradientSettings, GradientSpread};
 
 mod styles;
@@ -118,9 +120,22 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 		})
 		.collect();
 
+	// Each row's run and its place in it, which Blend Ifs act within as the renderers' runs do
+	let operations: Vec<EffectOperation> = rows.iter().map(|(operation, ..)| operation.clone()).collect();
+	let runs: Vec<Range<usize>> = effects.runs().into_iter().map(|(_, rows)| rows).collect();
+	let in_run = |index: usize| match runs.iter().find(|rows| rows.contains(&index)) {
+		Some(rows) => (&operations[rows.clone()], index - rows.start),
+		None => (&operations[..], index),
+	};
+
 	// Unless a fill fades them first, leading adjustments flattened into the image change its own colors, keeping even transparent pixels' colors
 	let layers = EffectLayers::plan_runs(effects, BlendMode::Normal, fill, true);
-	let leading_adjustments = rows.iter().take(layers.flattened).take_while(|_| fill == 1.).map_while(|(operation, ..)| match operation {
+	let overlay_folds = |index: usize| {
+		let (run, row) = in_run(index);
+		paint_overlay_folds(run, row)
+	};
+	let leading_adjustments = (rows.iter().enumerate().take(layers.flattened).take_while(|_| fill == 1.)).map_while(|(index, (operation, ..))| match operation {
+		EffectOperation::Adjustment(Adjustment::ColorOverlay { .. }) if !overlay_folds(index) => None,
 		EffectOperation::Adjustment(adjustment) => Some(adjustment),
 		_ => None,
 	});
@@ -181,9 +196,13 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 	let mut pieces: HashMap<EffectCapture, Plane<[f32; 4]>> = HashMap::new();
 	// How much the trailing masks together show of each finished layer
 	let mut layer_fade: Option<Plane<f32>> = None;
+	// How strongly the Blend Ifs so far show the content, which fades it like a fill varying across it
+	let mut blend_if_weight: Option<Plane<f32>> = None;
 
 	// Each run after the first takes the result of those before it as its content at full strength, like the renderers' nested runs
 	let mut run_fill = fill;
+	// The leading adjustments carried out on the image's colors still start stretches that Blend Ifs act at the start of
+	let mut rows_reached = 0;
 	for (index, &(ref operation, effect_to_pixels, starts_later_run)) in rows.iter().enumerate().skip(leading) {
 		if starts_later_run {
 			full = match (filled.take(), beneath.take()) {
@@ -192,7 +211,23 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				(None, None) => full,
 			};
 			run_fill = 1.;
+			blend_if_weight = None;
 		}
+
+		let acting_blend_ifs = (rows_reached..=index).flat_map(|row| {
+			let (run, row) = in_run(row);
+			blend_ifs_acting_before(run, row)
+		});
+		for ranges in acting_blend_ifs.filter(|ranges| !ranges.content.show_everything()) {
+			let weight = blend_if_weights(&full, &ranges.content);
+			filled = Some(filled.as_ref().unwrap_or(&full).zip(&weight, |pixel, weight| pixel.map(|channel| channel * weight)));
+			blend_if_weight = Some(match blend_if_weight {
+				Some(previous) => previous.zip(&weight, |previous, weight| previous * weight),
+				None => weight,
+			});
+		}
+		rows_reached = index + 1;
+
 		if operation.changes_nothing() {
 			continue;
 		}
@@ -210,6 +245,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 		let layered = index >= layers.flattened;
 		let piece = |plane: usize| layered.then_some(EffectCapture { index, plane });
 		let knockout_fill = if layered { 1. } else { run_fill };
+		let knockout_weight = blend_if_weight.as_ref().filter(|_| !layered);
 
 		match *operation {
 			EffectOperation::Blur { radius, box_blur, gamma, .. } if !operation.varies_blur_radius() => {
@@ -273,7 +309,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				let silhouette = full.map(|[_, _, _, alpha]| alpha).shifted(offset.x, offset.y);
 				let strength = cast(silhouette, size, spread, GlowTechnique::Softer, 100., contour, pixels_per_length);
 				let shadow = tinted(&strength, color);
-				let shadow = if knockout { knocked_out(shadow, &full, knockout_fill) } else { shadow };
+				let shadow = if knockout { knocked_out(shadow, &full, knockout_fill, knockout_weight) } else { shadow };
 				place_beneath(&mut pieces, piece(0), &mut beneath, shadow);
 			}
 			EffectOperation::OuterGlow {
@@ -293,7 +329,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				let strength = shaped(raw.clone(), range, contour);
 				let grain = styles::GlowGrain::new(&paint, noise, jitter, seed, pixels_to_effect);
 				let fades = matches!(paint, GlowFill::Gradient { .. }) || noise > 0.;
-				let glow = knocked_out(glow_tint(&paint, &strength, &raw, fades, grain.as_ref()), &full, knockout_fill);
+				let glow = knocked_out(glow_tint(&paint, &strength, &raw, fades, grain.as_ref()), &full, knockout_fill, knockout_weight);
 				place_beneath(&mut pieces, piece(0), &mut beneath, glow);
 			}
 			EffectOperation::InnerShadow {
@@ -411,7 +447,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 
 				// The band outside lies beneath the content like a shadow, and the band inside over it like an inner shadow
 				if let Some(band) = &bands.outside {
-					let band = knocked_out(painted(band), &full, knockout_fill);
+					let band = knocked_out(painted(band), &full, knockout_fill, knockout_weight);
 					place_beneath(&mut pieces, piece(0), &mut beneath, band);
 				}
 				if let Some(band) = &bands.inside {
@@ -492,7 +528,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 					place_within(&mut pieces, piece(plane), &mut full, &mut filled, tinted(&amount, color), blend_mode);
 				}
 				for (plane, (amount, (color, _))) in outside.into_iter().flatten().zip(colors).enumerate() {
-					let slope = knocked_out(tinted(&amount, color), &full, knockout_fill);
+					let slope = knocked_out(tinted(&amount, color), &full, knockout_fill, knockout_weight);
 					place_beneath(&mut pieces, piece(plane + 2), &mut beneath, slope);
 				}
 			}
@@ -511,8 +547,8 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				};
 				place_within(&mut pieces, piece(0), &mut full, &mut filled, painted, blend_mode);
 			}
-			// An image of its own has nothing beneath it to blur
-			EffectOperation::BackgroundBlur { .. } => {}
+			// An image of its own has nothing beneath it to blur, or for Blend If to read, which fades the content where it acts
+			EffectOperation::BackgroundBlur { .. } | EffectOperation::BlendIf(_) => {}
 			// A solid paint overlay paints within the content alone, like any other paint overlay
 			EffectOperation::Adjustment(Adjustment::ColorOverlay { color, blend_mode, opacity }) => {
 				let painted = premultiplied_gamma_channels(color.with_alpha(color.a() * (opacity / 100.) as f32));
@@ -672,7 +708,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				let Some(frame) = &frame else { continue };
 				let Some(screens) = HalftoneScreen::of(operation, frame) else { continue };
 
-				// Each pixel's share of the content that the fill left fades the printed dots, rather than printing the faded content's fainter dots
+				// Each pixel's share of the content that the fill and the Blend Ifs left fades the printed dots, rather than printing the faded content's fainter dots
 				merge_beneath(&mut full, &mut filled, &mut beneath);
 				let shares = filled.as_ref().map(|filled| crate::filter_kernels::fill_shares(&full, filled));
 				let unfaded = filled.map(|filled| crate::filter_kernels::at_full_coverage(&filled, &full));
@@ -881,16 +917,28 @@ fn tinted(coverage: &Plane<f32>, color: Color) -> Plane<[f32; 4]> {
 	coverage.map(|coverage| color.map(|channel| channel * coverage))
 }
 
-/// A tinted image of what lies beneath, hidden behind the full-strength content where the content covers it as strongly as `fill`.
-fn knocked_out(tinted: Plane<[f32; 4]>, full_content: &Plane<[f32; 4]>, fill: f32) -> Plane<[f32; 4]> {
-	if fill >= 1. {
+/// A tinted image of what lies beneath, hidden behind the full-strength content where the content covers it as strongly as `fill`, times the Blend If weight if any fades it.
+fn knocked_out(tinted: Plane<[f32; 4]>, full_content: &Plane<[f32; 4]>, fill: f32, blend_if_weight: Option<&Plane<f32>>) -> Plane<[f32; 4]> {
+	if fill >= 1. && blend_if_weight.is_none() {
 		return tinted;
 	}
 
 	// The faded content shows what's beneath through 1 - fill × alpha of it, of which only 1 - alpha may show this
-	tinted.zip(full_content, |tinted, content| {
-		let shown = (1. - content[3]) / (1. - fill * content[3]).max(f32::EPSILON);
+	let covering = match blend_if_weight {
+		Some(weight) => full_content.zip(weight, |content, weight| [content[3], weight * fill, 0., 0.]),
+		None => full_content.map(|content| [content[3], fill, 0., 0.]),
+	};
+	tinted.zip(&covering, |tinted, [alpha, fill, ..]| {
+		let shown = (1. - alpha) / (1. - fill * alpha).max(f32::EPSILON);
 		tinted.map(|channel| channel * shown)
+	})
+}
+
+/// How strongly Blend If's `ranges` show each pixel of a premultiplied gamma-encoded `image`, by its straight color.
+fn blend_if_weights(image: &Plane<[f32; 4]>, ranges: &ChannelRanges) -> Plane<f32> {
+	image.map(|[red, green, blue, alpha]| {
+		let straight = if alpha > 0. { [red, green, blue].map(|channel| (channel / alpha) as f64) } else { [0.; 3] };
+		ranges.weight(straight) as f32
 	})
 }
 
@@ -1192,8 +1240,9 @@ fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + 
 			// The fill fades the color beneath its paint overlays, which paint over it at full strength, as the renderers fill an endless color
 			let opacity = item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32;
 			let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
-			let adjustments = item.attribute::<Effects>(ATTR_EFFECTS).map(adjustments).unwrap_or_default();
-			let color = filled_color(*item.element(), &adjustments, fill);
+			let effects = item.attribute::<Effects>(ATTR_EFFECTS);
+			let (adjustments, blend_ifs) = (effects.map(adjustments).unwrap_or_default(), effects.map(content_blend_ifs).unwrap_or_default());
+			let color = filled_color_with_blend_ifs(*item.element(), &adjustments, &blend_ifs, fill);
 			Some(Box::new(move |_| faded(color, opacity)))
 		}
 		Graphic::RasterCPU(item) => {
@@ -1344,12 +1393,13 @@ fn displacement_map_sampler(map: &Graphic) -> Option<Box<dyn Fn(DVec2) -> [f32; 
 			Some(Box::new(move |point| sample_gamma(&image, to_pixels.transform_point2(point)).map(|channel| channel * opacity)))
 		}
 		Graphic::Gradient(item) => {
-			// The GPU fades a gradient by its fill in the layer of its opacity, unless adjustments act on the ramp the fill fades
-			let adjustments = item.attribute::<Effects>(ATTR_EFFECTS).filter(|effects| !effects.change_nothing()).map(adjustments).unwrap_or_default();
+			// The GPU fades a gradient by its fill in the layer of its opacity, unless effects act on the ramp the fill fades
+			let effects = item.attribute::<Effects>(ATTR_EFFECTS).filter(|effects| !effects.change_nothing());
+			let (adjustments, blend_ifs) = (effects.map(adjustments).unwrap_or_default(), effects.map(content_blend_ifs).unwrap_or_default());
 			let opacity = item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32;
 			let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
 			let settings = GradientSettings::from_item_attributes(item);
-			let (gradient, settings, opacity) = match adjusted_gradient(item.element(), settings, &adjustments, fill) {
+			let (gradient, settings, opacity) = match adjusted_gradient_with_blend_ifs(item.element(), settings, &adjustments, &blend_ifs, fill) {
 				Some((adjusted, adjusted_settings)) => (std::borrow::Cow::Owned(adjusted), adjusted_settings, opacity),
 				None => (std::borrow::Cow::Borrowed(item.element()), settings, opacity * fill),
 			};
@@ -1363,12 +1413,16 @@ fn displacement_map_sampler(map: &Graphic) -> Option<Box<dyn Fn(DVec2) -> [f32; 
 			}))
 		}
 		Graphic::Color(item) => {
-			// The GPU fills a solid color from 8-bit channels in a layer of its opacity, which the fill fades too unless adjustments act on the faded color
-			let adjustments = item.attribute::<Effects>(ATTR_EFFECTS).filter(|effects| !effects.change_nothing()).map(adjustments).unwrap_or_default();
+			// The GPU fills a solid color from 8-bit channels in a layer of its opacity, which the fill fades too unless effects act on the faded color
+			let effects = item.attribute::<Effects>(ATTR_EFFECTS).filter(|effects| !effects.change_nothing());
+			let (adjustments, blend_ifs) = (effects.map(adjustments).unwrap_or_default(), effects.map(content_blend_ifs).unwrap_or_default());
 			let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
-			let (color, opacity) = match adjustments.is_empty() {
+			let (color, opacity) = match adjustments.is_empty() && blend_ifs.is_empty() {
 				true => (*item.element(), paint_opacity(item)),
-				false => (filled_color(*item.element(), &adjustments, fill), item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32),
+				false => (
+					filled_color_with_blend_ifs(*item.element(), &adjustments, &blend_ifs, fill),
+					item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32,
+				),
 			};
 			let (color, opacity) = (core_types::color::SRGBA8::from(color), layer_opacity(opacity));
 
@@ -2447,6 +2501,60 @@ mod tests {
 		for (full, faded) in full.iter().zip(&faded) {
 			assert!((full.a() * 0.5 - faded.a()).abs() < 1e-5 && (full.r() - faded.r()).abs() < 1e-4, "{full:?} faded to {faded:?}");
 		}
+	}
+
+	#[test]
+	fn halftones_keep_the_fade_of_blend_ifs_before_them() {
+		use graphic_types::blend_if::{BlendIfRanges, BlendRange};
+
+		// A Blend If hiding the white content stays hiding it once a halftone prints it, which white leaves as white
+		let mut ranges = BlendIfRanges::default();
+		ranges.content.gray = BlendRange {
+			falloff_start: 0.,
+			range_start: 0.,
+			range_end: 50.,
+			falloff_end: 50.,
+		};
+		let halftone = EffectOperation::ColorHalftone {
+			radius: 4.,
+			red_angle: 45.,
+			green_angle: 45.,
+			blue_angle: 45.,
+			offset: DVec2::ZERO,
+			phase: 0.,
+		};
+		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(24, 24, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(24.)));
+		[EffectOperation::BlendIf(Box::new(ranges)), halftone]
+			.iter()
+			.for_each(|operation| graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(operation)));
+
+		let evaluated = evaluate_raster_effects(item);
+		assert!(evaluated.element().data.iter().all(|color| color.a() < 1e-5));
+	}
+
+	#[test]
+	fn blend_ifs_still_act_after_leading_adjustments_that_change_nothing() {
+		use graphic_types::blend_if::{BlendIfRanges, BlendRange};
+
+		// A Blend If hiding the white content hides it before the invert, though the image's own colors take the Make Opaque of no strength ahead of it
+		let mut ranges = BlendIfRanges::default();
+		ranges.content.gray = BlendRange {
+			falloff_start: 0.,
+			range_start: 0.,
+			range_end: 50.,
+			falloff_end: 50.,
+		};
+		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(8, 8, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(8.)));
+		[
+			EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 0. }),
+			EffectOperation::BlendIf(Box::new(ranges)),
+			EffectOperation::Adjustment(Adjustment::Invert),
+		]
+		.iter()
+		.for_each(|operation| graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(operation)));
+
+		let evaluated = evaluate_raster_effects(item);
+		assert!(evaluated.element().data.iter().all(|color| color.a() < 1e-5));
 	}
 
 	#[test]

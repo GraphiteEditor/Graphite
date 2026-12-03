@@ -1437,8 +1437,20 @@ impl Gradient {
 	/// of it, since a map that isn't linear in the gradient's own space bends the ramp between the stops. Read the result with
 	/// [`GradientSpace::RgbGamma`] and [`GradientInterpolation::Linear`] in place of the space and interpolation in `settings`.
 	pub fn map_ramp(&self, settings: GradientSettings, map: impl Fn(Color) -> Color) -> Self {
+		self.map_ramp_anchored(settings, map, None::<fn(Color)>)
+	}
+
+	/// Like [`Gradient::map_ramp`], for a map that jumps wherever the `region` of the ramp's colors changes, as a cutoff on their levels does.
+	/// Scanning for each change at the finest spacing the resampling reaches keeps a region lying between its probes, and the colors on both sides anchor the change at one position.
+	pub fn map_ramp_by_regions<R: PartialEq>(&self, settings: GradientSettings, map: impl Fn(Color) -> Color, region: impl Fn(Color) -> R) -> Self {
+		self.map_ramp_anchored(settings, map, Some(region))
+	}
+
+	fn map_ramp_anchored<R: PartialEq>(&self, settings: GradientSettings, map: impl Fn(Color) -> Color, region: Option<impl Fn(Color) -> R>) -> Self {
 		/// Deeper than this, an interval is under 1/4096 of the ramp, too short to see a step in the mapped colors smear.
 		const MAX_DEPTH: u32 = 12;
+		/// How many times a change of region is narrowed down from the step of the scan it lies in, far closer than any renderer resolves.
+		const REGION_BISECTIONS: u32 = 32;
 
 		fn subdivide(ramp: &impl Fn(f64) -> Color, left: f64, right: f64, color_left: Color, color_right: Color, result: &mut Vec<GradientStop>, depth: u32) {
 			// Probe the quarter points as well as the center, since a map with a steep toe peaks its deviation off-center
@@ -1466,13 +1478,54 @@ impl Gradient {
 		let ramp = |position: f64| map(evaluator.evaluate(position));
 
 		// Each stop anchors its own color, keeping the jump between coincident stops, and a cyclic ramp's seam anchors at both ends
-		let mut anchors: Vec<(f64, Color)> = stops.iter().map(|stop| (stop.position, map(stop.color))).collect();
+		let mut anchors: Vec<(f64, Color)> = stops.iter().map(|stop| (stop.position, stop.color)).collect();
 		if settings.cyclic && anchors.first().is_some_and(|&(position, _)| position > 0.) {
-			anchors.insert(0, (0., ramp(0.)));
+			anchors.insert(0, (0., evaluator.evaluate(0.)));
 		}
 		if settings.cyclic && anchors.last().is_some_and(|&(position, _)| position < 1.) {
-			anchors.push((1., ramp(0.)));
+			anchors.push((1., evaluator.evaluate(0.)));
 		}
+
+		// Scanned for in steps of a 4096th of the ramp, each change of region anchors the colors on both its sides at one position
+		if let Some(region) = region {
+			let extent = anchors.first().zip(anchors.last()).map_or(0., |(&(first, _), &(last, _))| last - first);
+			let mut anchored = Vec::with_capacity(anchors.len());
+
+			for (index, &(left, color_left)) in anchors.iter().enumerate() {
+				anchored.push((left, color_left));
+				let Some(&(right, color_right)) = anchors.get(index + 1).filter(|&&(right, _)| right > left) else {
+					continue;
+				};
+
+				let steps = ((right - left) / extent * f64::from(1_u32 << MAX_DEPTH)).ceil().max(1.) as usize;
+				let (mut previous_position, mut previous_color, mut previous_region) = (left, color_left, region(color_left));
+				for step in 1..=steps {
+					let position = if step == steps { right } else { left + (right - left) * step as f64 / steps as f64 };
+					let color = if step == steps { color_right } else { evaluator.evaluate(position) };
+					let current_region = region(color);
+
+					if current_region != previous_region {
+						let (mut low, mut color_low, mut high, mut color_high) = (previous_position, previous_color, position, color);
+						for _ in 0..REGION_BISECTIONS {
+							let middle = (low + high) / 2.;
+							let color_middle = evaluator.evaluate(middle);
+							if region(color_middle) == previous_region {
+								(low, color_low) = (middle, color_middle);
+							} else {
+								(high, color_high) = (middle, color_middle);
+							}
+						}
+						anchored.extend([(high, color_low), (high, color_high)]);
+					}
+
+					(previous_position, previous_color, previous_region) = (position, color, current_region);
+				}
+			}
+
+			anchors = anchored;
+		}
+
+		let anchors: Vec<(f64, Color)> = anchors.into_iter().map(|(position, color)| (position, map(color))).collect();
 
 		let mut result = Vec::new();
 		for (index, &(position, color)) in anchors.iter().enumerate() {
