@@ -8,6 +8,12 @@ use crate::store::types::TypeInterner;
 use rustc_hash::FxHashSet;
 use std::hash::Hash;
 
+#[derive(Clone, Copy)]
+enum ValueRole {
+	Parameter,
+	Structural,
+}
+
 pub(crate) struct HashInputs<'a> {
 	pub(crate) identifiers: &'a Interner<Box<str>, IdentifierId>,
 	pub(crate) context_names: &'a Interner<Box<str>, ContextNameId>,
@@ -118,15 +124,16 @@ impl Graph {
 					metadata.constant_inputs,
 				)
 					.hash(&mut hasher);
-				for input in &node.inputs {
-					self.input_hash(location, input, inputs).hash(&mut hasher);
+				for (index, input) in node.inputs.iter().enumerate() {
+					let role = if metadata.requires_constant_input(index) { ValueRole::Structural } else { ValueRole::Parameter };
+					self.input_hash(location, input, role, inputs).hash(&mut hasher);
 				}
 			}
 			Dirty::Network(location) => {
 				let Ok(network) = self.network(location) else { return missing() };
 				"Exports".hash(&mut hasher);
 				for export in &network.exports {
-					self.input_hash(location, export, inputs).hash(&mut hasher);
+					self.input_hash(location, export, ValueRole::Parameter, inputs).hash(&mut hasher);
 				}
 
 				let mut injections: Vec<_> = network
@@ -142,12 +149,13 @@ impl Graph {
 		hasher.finish_content()
 	}
 
-	fn input_hash(&self, location: NetworkLocation, input: &Input, inputs: &HashInputs) -> ContentHash {
+	fn input_hash(&self, location: NetworkLocation, input: &Input, role: ValueRole, inputs: &HashInputs) -> ContentHash {
 		match *input {
 			Input::Node { node, output } => ContentHash::of(&("Node", self.node_hash(location, node), output)),
-			Input::Value(slot) => match self.value(slot) {
-				Some(value) => ContentHash::of(&("Value", inputs.ty(value.ty), value.hash)),
-				None => missing(),
+			Input::Value(slot) => match (self.value(slot), role) {
+				(Some(value), ValueRole::Parameter) => ContentHash::of(&("Parameter", inputs.ty(value.ty))),
+				(Some(value), ValueRole::Structural) => ContentHash::of(&("Value", inputs.ty(value.ty), value.hash)),
+				(None, _) => missing(),
 			},
 			Input::Import { index } => ContentHash::of(&("Import", index)),
 			Input::Scope(key) => ContentHash::of(&("Scope", inputs.identifier(key))),

@@ -35,6 +35,12 @@ pub(crate) struct CompileMetadata {
 	pub(crate) constant_inputs: u64,
 }
 
+impl CompileMetadata {
+	pub(crate) fn requires_constant_input(&self, index: usize) -> bool {
+		u32::try_from(index).ok().and_then(|index| self.constant_inputs.checked_shr(index)).is_some_and(|bits| bits & 1 == 1)
+	}
+}
+
 #[derive(Debug)]
 pub(crate) struct Node {
 	pub(crate) implementation: Implementation,

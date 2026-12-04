@@ -20,6 +20,13 @@ pub struct Link {
 pub struct NodeId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ValueCell {
+	pub network: NetworkLocation,
+	pub node: NodeId,
+	pub input: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IdentifierId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
