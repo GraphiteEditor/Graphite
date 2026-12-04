@@ -70,17 +70,25 @@ impl Graph {
 				continue;
 			}
 
-			let hash = self.compute_hash(target, inputs);
+			let hash = if self.depends_on_a_cycle(target) { cycle() } else { self.compute_hash(target, inputs) };
 			self.store_hash(target, hash);
 			in_progress.remove(&target);
 			stack.pop();
 		}
 	}
 
+	fn depends_on_a_cycle(&self, target: Dirty) -> bool {
+		self.dependencies(target).into_iter().any(|dependency| self.settled_hash(dependency).is_none_or(|hash| hash == cycle()))
+	}
+
 	fn is_settled(&self, target: Dirty) -> bool {
+		self.settled_hash(target).is_some()
+	}
+
+	fn settled_hash(&self, target: Dirty) -> Option<ContentHash> {
 		match target {
-			Dirty::Node(location, id) => self.node(location, id).map_or(true, |node| node.cone_hash.is_some()),
-			Dirty::Network(location) => self.network(location).map_or(true, |network| network.hash.is_some()),
+			Dirty::Node(location, id) => self.node(location, id).map_or_else(|_| Some(missing()), |node| node.cone_hash),
+			Dirty::Network(location) => self.network(location).map_or_else(|_| Some(missing()), |network| network.hash),
 		}
 	}
 
@@ -164,17 +172,11 @@ impl Graph {
 	}
 
 	fn node_hash(&self, location: NetworkLocation, id: NodeId) -> ContentHash {
-		match self.node(location, id) {
-			Ok(node) => node.cone_hash.unwrap_or_else(cycle),
-			Err(_) => missing(),
-		}
+		self.settled_hash(Dirty::Node(location, id)).unwrap_or_else(cycle)
 	}
 
 	fn network_hash(&self, location: NetworkLocation) -> ContentHash {
-		match self.network(location) {
-			Ok(network) => network.hash.unwrap_or_else(cycle),
-			Err(_) => missing(),
-		}
+		self.settled_hash(Dirty::Network(location)).unwrap_or_else(cycle)
 	}
 
 	fn store_hash(&mut self, target: Dirty, hash: ContentHash) {
