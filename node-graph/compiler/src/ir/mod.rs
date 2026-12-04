@@ -5,15 +5,13 @@ pub use interner::IrType;
 pub(crate) use interner::IrInterner;
 
 use crate::content_hash::ContentHash;
+use crate::ids::ValueCell;
 use std::any::Any;
 use std::ops::Range;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IrNodeId(u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ImplementationId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IrTypeId(pub(crate) u32);
@@ -25,8 +23,9 @@ pub struct IrNameId(pub(crate) u32);
 pub struct IrIdentifierId(pub(crate) u32);
 
 pub enum IrNodeKind {
-	Proto { implementation: ImplementationId },
-	Value { ty: IrTypeId, payload: Arc<dyn Any + Send + Sync> },
+	Proto { identifier: IrIdentifierId },
+	Parameter { ty: IrTypeId, cell: ValueCell },
+	Constant { ty: IrTypeId, payload: Arc<dyn Any + Send + Sync> },
 }
 
 pub struct IrNode {

@@ -29,6 +29,7 @@ fn number(value: u64) -> InputDescription {
 		hash: ContentHash([value, 0]),
 		#[expect(clippy::cast_precision_loss, reason = "only distinct benchmark values are needed")]
 		payload: Arc::new(value as f64),
+		constant: None,
 	})
 }
 

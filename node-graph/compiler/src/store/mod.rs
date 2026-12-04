@@ -7,7 +7,7 @@ mod types;
 mod values;
 
 use crate::content_hash::ContentHash;
-use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
+use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
 use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell};
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
@@ -17,7 +17,7 @@ use network::{CompileMetadata, Implementation, Input, Node, NodeAttributes};
 use types::TypeInterner;
 
 pub(crate) use types::Type;
-use values::Value;
+use values::{Constant, Value};
 
 #[derive(Default)]
 pub struct Store {
@@ -123,6 +123,10 @@ impl Store {
 			ty: self.types.intern(description.ty),
 			hash: description.hash,
 			payload: description.payload,
+			constant: description.constant.map(|constant| match constant {
+				ConstantDescription::Integer(integer) => Constant::Integer(integer),
+				ConstantDescription::Text(text) => Constant::Text(text.into()),
+			}),
 		}
 	}
 

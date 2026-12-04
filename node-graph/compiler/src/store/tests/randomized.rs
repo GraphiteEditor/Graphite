@@ -47,6 +47,7 @@ fn random_value(random: &mut Random) -> InputDescription {
 		ty: TypeDescription::Concrete(ty.to_string()),
 		hash: ContentHash([content, 0]),
 		payload: Arc::new(content),
+		constant: None,
 	})
 }
 
