@@ -5,10 +5,14 @@ use crate::test_utils::gpu_executor;
 use crate::test_utils::test_prelude::*;
 use glam::{DAffine2, UVec2};
 use graph_craft::document::value::TaggedValue;
+use graphene_std::application_io::Texture;
 use graphene_std::blending_nodes::effects::{blur, drop_shadow};
 use graphene_std::graphic::{IntoGraphicList, extend};
 use graphene_std::list::{Item, List};
+use graphene_std::math_nodes::{color_value, gradient_value};
+use graphene_std::raster_nodes::std_nodes::noise_pattern;
 use graphene_std::renderer::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
+use graphene_std::vector::style::RenderMode;
 use graphene_std::{Graphic, NodeParameter, ProtoNodeIdentifier, Vector};
 
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +138,111 @@ fn assert_clip(name: &str, graphic: &Graphic, blurred: bool) {
 	assert_eq!(pixel(93, 135)[0] > 0, blurred, "{name}: past the base's bottom edge, the red is {:?}", pixel(93, 135));
 	assert!(blurred || pixel(93, 135)[3] > 0, "{name}: the base's shadow shows where it falls");
 	assert_eq!(pixel(170, 90)[3], 0, "{name}: the red is clipped away well past the base");
+}
+
+/// Endless content a layer can hold, which fills the whole canvas unless something clips it.
+#[derive(Clone, Copy, Debug)]
+enum Endless {
+	Color,
+	Gradient,
+	NoisePattern,
+}
+
+/// A document viewed in the `render_mode` with a blue rectangle filling (50, 50) to (130, 130).
+async fn document_with_a_rectangle(render_mode: RenderMode) -> EditorTestUtils {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	editor.handle_message(DocumentMessage::SetRenderMode { render_mode }).await;
+
+	let blue = Color::from_rgbaf32_unchecked(0., 0., 1., 1.);
+	editor.select_primary_color(blue).await;
+	editor.select_secondary_color(blue).await;
+	editor.draw_rect(50., 50., 130., 130.).await;
+
+	editor
+}
+
+/// Adds a new layer of `endless` content above the selected layer, clipped to it as by an Alt-click between them.
+async fn add_clipped_endless_layer(editor: &mut EditorTestUtils, endless: Endless) {
+	editor.handle_message(DocumentMessage::CreateEmptyFolder).await;
+	let layer = editor.get_selected_layer().await.expect("the new layer is selected");
+	let node = match endless {
+		Endless::Color => color_value::IDENTIFIER,
+		Endless::Gradient => gradient_value::IDENTIFIER,
+		Endless::NoisePattern => noise_pattern::IDENTIFIER,
+	};
+	let node_type = DefinitionIdentifier::ProtoNode(node);
+	editor.handle_message(NodeGraphMessage::CreateNodeInLayerWithTransaction { node_type, layer }).await;
+	editor.handle_message(DocumentMessage::ClipLayer { id: layer.to_node() }).await;
+}
+
+/// Evaluates the document for a viewport of `size` as the app does, returning what the frontend is sent and the frame the runtime presents.
+async fn evaluate_viewport(editor: &mut EditorTestUtils, size: UVec2) -> (Vec<FrontendMessage>, Option<Texture>) {
+	let portfolio = editor.portfolio_message_handler_mut();
+	let document_id = portfolio.active_document_id.expect("a document is open");
+	let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
+	let document = documents.get_mut(&document_id).expect("the active document exists");
+	let submitted = executor
+		.submit_node_graph_evaluation(document, document_id, size, 1., Default::default(), Vec::new(), true, DVec2::ZERO)
+		.expect("the evaluation is submitted");
+
+	let mut messages = editor.dispatch(submitted);
+	editor.runtime.update();
+	let frame = editor.runtime.run().await;
+	messages.extend(editor.dispatch(Message::Wake));
+
+	(messages, frame)
+}
+
+#[tokio::test]
+async fn endless_layers_clip_to_the_shape_beneath_them() {
+	let size = UVec2::new(256, 256);
+
+	let frame_pixels = async |editor: &mut EditorTestUtils| {
+		let (_, frame) = evaluate_viewport(editor, size).await;
+		let frame = frame.expect("the viewport presents a frame");
+		gpu_executor().read_texture_pixels(&frame).expect("the frame reads back")
+	};
+	let pixel = |pixels: &[u8], x: u32, y: u32| {
+		let index = (y * size.x + x) as usize * 4;
+		[pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3]]
+	};
+
+	for endless in [Endless::Color, Endless::Gradient, Endless::NoisePattern] {
+		// In the viewport's Vello render, the endless content covers the rectangle but leaves the canvas past it as the rectangle alone left it
+		let mut editor = document_with_a_rectangle(RenderMode::Normal).await;
+		let rectangle_alone = frame_pixels(&mut editor).await;
+		add_clipped_endless_layer(&mut editor, endless).await;
+		let clipped = frame_pixels(&mut editor).await;
+
+		assert_ne!(pixel(&clipped, 90, 90), pixel(&rectangle_alone, 90, 90), "{endless:?}: the content shows within the rectangle");
+		for (x, y) in [(20, 20), (200, 90), (90, 200), (230, 230)] {
+			assert_eq!(
+				pixel(&clipped, x, y),
+				pixel(&rectangle_alone, x, y),
+				"{endless:?}: the content is clipped away at ({x}, {y}), past the rectangle"
+			);
+		}
+
+		// In SVG Preview, the endless content is drawn only within the rectangle's mask
+		let mut editor = document_with_a_rectangle(RenderMode::SvgPreview).await;
+		add_clipped_endless_layer(&mut editor, endless).await;
+		let (messages, _) = evaluate_viewport(&mut editor, size).await;
+		let svg = messages
+			.into_iter()
+			.find_map(|message| match message {
+				FrontendMessage::UpdateDocumentArtwork { svg } => Some(svg),
+				_ => None,
+			})
+			.expect("the viewport's artwork is sent as SVG");
+
+		let (unmasked, masked) = svg.split_once(r#"mask="url(#mask-"#).unwrap_or_else(|| panic!("{endless:?}: the content is masked: {svg}"));
+		let draws_endless_content = |markup: &str| ["<polyline", "<foreignObject"].iter().any(|tag| markup.contains(tag));
+		assert!(
+			!draws_endless_content(unmasked) && draws_endless_content(masked),
+			"{endless:?}: the content is drawn within the mask: {svg}"
+		);
+	}
 }
 
 #[tokio::test]
