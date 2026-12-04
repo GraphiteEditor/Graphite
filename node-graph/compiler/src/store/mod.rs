@@ -8,16 +8,19 @@ mod values;
 
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
-use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell};
+use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueSlot};
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, HashContext};
-use network::{CompileMetadata, Implementation, Input, Node, NodeAttributes};
+use network::{CompileMetadata, NodeAttributes};
 use types::TypeInterner;
 
+pub(crate) use network::{Implementation, Input, Network, Node};
 pub(crate) use types::Type;
-use values::{Constant, Value};
+use values::Constant;
+
+pub(crate) use values::Value;
 
 #[derive(Default)]
 pub struct Store {
@@ -55,8 +58,16 @@ impl Snapshot<'_> {
 		self.store.graph.changed_targets().iter().copied()
 	}
 
+	pub(crate) fn network(&self, location: NetworkLocation) -> Option<&Network> {
+		self.store.graph.network(location).ok()
+	}
+
 	pub(crate) fn node(&self, location: NetworkLocation, id: NodeId) -> Option<&Node> {
 		self.store.graph.node(location, id).ok()
+	}
+
+	pub(crate) fn value(&self, slot: ValueSlot) -> Option<&Value> {
+		self.store.graph.value(slot)
 	}
 
 	pub(crate) fn ty(&self, id: TypeId) -> Type {

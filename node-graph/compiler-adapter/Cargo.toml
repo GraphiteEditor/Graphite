@@ -21,3 +21,4 @@ graphene-compiler = { workspace = true }
 [dev-dependencies]
 document-loader = { workspace = true }
 futures = { workspace = true }
+rustc-hash = { workspace = true }

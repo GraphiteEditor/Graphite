@@ -1,12 +1,15 @@
 use graph_craft::document::{NodeInput, NodeNetwork};
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::Store;
+use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{InputDescription, TypeDescription, ValueDescription};
 use graphene_compiler::ids::{NetworkLocation, NodeId};
+use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::link::NoLinks;
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler_adapter::import_document;
+use rustc_hash::FxHashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,7 +37,10 @@ fn number(value: u64) -> InputDescription {
 }
 
 fn main() {
-	println!("{:>26} {:>7} {:>14} {:>14} {:>16}", "document", "nodes", "import+refresh", "value edit", "structural edit");
+	println!(
+		"{:>26} {:>7} {:>14} {:>14} {:>16} {:>12} {:>9} {:>7}",
+		"document", "nodes", "import+refresh", "value edit", "structural edit", "cold compile", "IR nodes", "errors"
+	);
 
 	for name in DEMO_ART {
 		let document = open_demo(name);
@@ -85,6 +91,32 @@ fn main() {
 				.collect(),
 		);
 
-		println!("{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?}");
+		let snapshot = store.snapshot(&NoLinks);
+		let mut cache = CompileCache::default();
+		let cold_compile = median(
+			(0..RUNS)
+				.map(|_| {
+					let start = Instant::now();
+					std::hint::black_box(compile(&snapshot, &mut cache).exports.len());
+					start.elapsed()
+				})
+				.collect(),
+		);
+		let compiled = compile(&snapshot, &mut cache);
+		let ir_node_count = reachable_node_count(&compiled);
+		let error_count = compiled.errors.len();
+
+		println!("{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?} {cold_compile:>12.3?} {ir_node_count:>9} {error_count:>7}");
 	}
+}
+
+fn reachable_node_count(compiled: &CompiledGraph) -> usize {
+	let mut visited = FxHashSet::default();
+	let mut pending: Vec<IrNodeId> = compiled.exports.iter().flatten().copied().collect();
+	while let Some(id) = pending.pop() {
+		if visited.insert(id) {
+			pending.extend_from_slice(compiled.inputs(id));
+		}
+	}
+	visited.len()
 }
