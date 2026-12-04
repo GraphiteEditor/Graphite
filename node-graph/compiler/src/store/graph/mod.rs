@@ -2,7 +2,7 @@ use super::multimap::MultiMap;
 use super::network::{Implementation, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
-use crate::ids::{HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueSlot};
+use crate::ids::{HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
 use crate::link::LinkedHashes;
 use crate::sink::SinkError;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -168,7 +168,7 @@ impl Graph {
 			return Err(SinkError::InputMissing { network: location, node: id, index });
 		};
 
-		let is_parameter = !node.compile_metadata.requires_constant_input(index);
+		let is_parameter = node.compile_metadata.input_role(index) == ValueRole::Parameter;
 		let current_value = match current {
 			Input::Value(slot) => self.values.get(slot).map(|current_value| (slot, current_value.ty, current_value.hash)),
 			_ => None,

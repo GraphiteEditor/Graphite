@@ -1,7 +1,7 @@
 use super::multimap::MultiMap;
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
-use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NodeId, TypeId, ValueSlot};
+use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NodeId, TypeId, ValueRole, ValueSlot};
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,8 +36,9 @@ pub(crate) struct CompileMetadata {
 }
 
 impl CompileMetadata {
-	pub(crate) fn requires_constant_input(&self, index: u32) -> bool {
-		self.constant_inputs.checked_shr(index).is_some_and(|bits| bits & 1 == 1)
+	pub(crate) fn input_role(&self, index: u32) -> ValueRole {
+		let is_constant = self.constant_inputs.checked_shr(index).is_some_and(|bits| bits & 1 == 1);
+		if is_constant { ValueRole::Constant } else { ValueRole::Parameter }
 	}
 }
 
@@ -78,7 +79,7 @@ pub(crate) fn value_slots(inputs: &[Input]) -> impl Iterator<Item = ValueSlot> +
 	})
 }
 
-fn upstream_nodes(inputs: &[Input]) -> impl Iterator<Item = NodeId> + '_ {
+pub(crate) fn upstream_nodes(inputs: &[Input]) -> impl Iterator<Item = NodeId> + '_ {
 	inputs.iter().filter_map(|input| match *input {
 		Input::Node { node, .. } => Some(node),
 		_ => None,

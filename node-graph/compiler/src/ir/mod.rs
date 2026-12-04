@@ -1,7 +1,9 @@
+mod builder;
 mod interner;
 
 pub use interner::IrType;
 
+pub(crate) use builder::IrBuilder;
 pub(crate) use interner::IrInterner;
 
 use crate::content_hash::ContentHash;
@@ -43,7 +45,7 @@ pub(crate) struct IrArena {
 }
 
 impl IrArena {
-	pub(crate) fn intern(&mut self, kind: IrNodeKind, inputs: &[IrNodeId], content_hash: ContentHash) -> IrNodeId {
+	fn intern(&mut self, kind: IrNodeKind, inputs: &[IrNodeId], content_hash: ContentHash) -> IrNodeId {
 		if let Some(&id) = self.ids.get(&content_hash) {
 			return id;
 		}
@@ -74,7 +76,7 @@ impl IrArena {
 		self.nodes.len()
 	}
 
-	pub(crate) fn clear(&mut self) {
+	fn clear(&mut self) {
 		self.nodes.clear();
 		self.inputs.clear();
 		self.ids.clear();

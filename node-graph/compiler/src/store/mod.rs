@@ -16,7 +16,7 @@ use graph::{Graph, HashContext};
 use network::{CompileMetadata, NodeAttributes};
 use types::TypeInterner;
 
-pub(crate) use network::{Implementation, Input, Network, Node};
+pub(crate) use network::{Implementation, Input, Network, Node, upstream_nodes};
 pub(crate) use types::Type;
 use values::Constant;
 

@@ -1,8 +1,9 @@
-use crate::inputs::{ValueRole, input_description};
+use crate::inputs::input_description;
 use crate::metadata::compile_metadata_description;
 use crate::types::type_description;
 use graph_craft::document::DocumentNode;
 use graphene_compiler::description::{ImplementationDescription, NodeDescription};
+use graphene_compiler::ids::ValueRole;
 
 pub(crate) fn node_description(node: &DocumentNode, implementation: ImplementationDescription) -> NodeDescription {
 	let role = |index: usize| match &node.compile_metadata {
