@@ -8,6 +8,7 @@ pub enum CompileErrorKind {
 	MissingValue,
 	MissingOutput { output: u32 },
 	MissingImport { index: u32 },
+	UnresolvedScope,
 	Cycle,
 	UnsupportedImplementation,
 	UnsupportedInput,
