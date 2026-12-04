@@ -36,6 +36,11 @@ pub enum ImplementationDescription {
 	Network(NetworkId),
 }
 
+pub struct ScopeInjection {
+	pub node: NodeId,
+	pub ty: TypeDescription,
+}
+
 pub struct NodeDescription {
 	pub implementation: ImplementationDescription,
 	pub inputs: Vec<InputDescription>,

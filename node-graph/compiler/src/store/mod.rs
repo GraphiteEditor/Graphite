@@ -8,7 +8,7 @@ mod types;
 mod values;
 
 use crate::content_hash::ContentHash;
-use crate::description::{ImplementationDescription, InputDescription, NodeDescription, TypeDescription};
+use crate::description::{ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
 use crate::ids::{IdentifierId, NetworkId, NetworkLocation, NodeId};
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, InternedHashes};
@@ -147,6 +147,14 @@ impl GraphSink for Store {
 			}),
 			_ => Err(SinkError::ExportMissing { network: location, index }),
 		}
+	}
+
+	fn set_scope_injection(&mut self, location: NetworkLocation, key: String, injection: Option<ScopeInjection>) -> Result<(), SinkError> {
+		self.graph.network(location)?;
+
+		let key = self.intern_identifier(key);
+		let injection = injection.map(|injection| (injection.node, self.types.intern(injection.ty)));
+		self.graph.set_scope_injection(location, key, injection)
 	}
 
 	fn set_visibility(&mut self, location: NetworkLocation, id: NodeId, visible: bool) -> Result<(), SinkError> {

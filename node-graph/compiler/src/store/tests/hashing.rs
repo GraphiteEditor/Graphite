@@ -72,6 +72,25 @@ fn an_edit_inside_a_definition_reaches_its_implementer() {
 }
 
 #[test]
+fn a_scope_injection_reaches_its_implementer() {
+	let mut store = Store::default();
+	store.add_network(NetworkId(7)).unwrap();
+	store.add_node(DEFINITION, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	store.add_node(DEFINITION, NodeId(2), proto_node("Value", vec![number(2.)])).unwrap();
+	store.add_node(ROOT, NodeId(3), network_node(NetworkId(7))).unwrap();
+	let injection = |node| ScopeInjection {
+		node: NodeId(node),
+		ty: TypeDescription::Concrete("f64".to_string()),
+	};
+	store.set_scope_injection(DEFINITION, "number".to_string(), Some(injection(1))).unwrap();
+	let implementer = node_hash(&mut store, ROOT, 3);
+
+	store.set_scope_injection(DEFINITION, "number".to_string(), Some(injection(2))).unwrap();
+
+	assert_ne!(node_hash(&mut store, ROOT, 3), implementer);
+}
+
+#[test]
 fn adding_a_missing_upstream_node_changes_its_consumer() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1)])).unwrap();

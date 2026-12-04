@@ -37,6 +37,7 @@ pub(crate) struct Node {
 pub(crate) struct Network {
 	pub(crate) nodes: FxHashMap<NodeId, Node>,
 	pub(crate) exports: Vec<Input>,
+	pub(crate) scope_injections: FxHashMap<IdentifierId, (NodeId, TypeId)>,
 	pub(crate) consumers: MultiMap<NodeId, NodeId>,
 	pub(crate) hash: Option<ContentHash>,
 }
