@@ -41,6 +41,12 @@
 		const accel = operatingSystem() === "Mac" ? e.metaKey : e.ctrlKey;
 		editor.toggleNodeInspectorSectionExpanded(widgetData.id, e.altKey || accel);
 	}
+
+	function toggleVisibilityWithMiddleClick(e: MouseEvent) {
+		if (e.button !== 1 || widgetData.disabled) return;
+
+		editor.toggleNodeVisibilityInspector(widgetData.id);
+	}
 </script>
 
 <!-- TODO: Implement collapsable sections with the Inspector system -->
@@ -76,7 +82,16 @@
 			{/if}
 		{/each}
 	{:else}
-		<button class="header" class:expanded class:expandable data-inspector-reorder-handle={reorderable ? "" : undefined} onclick={toggleExpandedWithModifiers}>
+		<button
+			class="header"
+			class:expanded
+			class:expandable
+			data-inspector-reorder-handle={reorderable ? "" : undefined}
+			data-middle-drag-toggle-group={widgetData.disabled ? undefined : "inspector-section-visibility"}
+			data-drag-toggle-state={widgetData.visible ? "visible" : "hidden"}
+			onclick={toggleExpandedWithModifiers}
+			onauxclick={toggleVisibilityWithMiddleClick}
+		>
 			<div
 				class="icon-slot"
 				data-tooltip-label={!expandable ? undefined : expanded ? "Collapse (All)" : "Expand (All)"}

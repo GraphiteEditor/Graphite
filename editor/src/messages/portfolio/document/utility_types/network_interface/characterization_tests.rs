@@ -3400,6 +3400,63 @@ async fn visibility_and_lock_toggles_made_in_an_open_transaction_undo_together()
 }
 
 #[tokio::test]
+async fn middle_clicking_a_node_in_the_graph_toggles_its_visibility_but_middle_dragging_only_pans() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	editor.draw_rect(0., 0., 100., 100.).await;
+	let layer = editor.get_selected_layer().await.expect("the drawn rectangle should be selected").to_node();
+	editor.handle_message(DocumentMessage::GraphViewOverlay { open: true }).await;
+
+	let is_visible = |editor: &EditorTestUtils| editor.active_document().network_interface.is_visible(&layer, &[]);
+	let graph_pan = |editor: &EditorTestUtils| {
+		editor
+			.active_document()
+			.network_interface
+			.network_metadata(&[])
+			.unwrap()
+			.persistent_metadata
+			.navigation_metadata
+			.node_graph_ptz
+			.pan
+	};
+	let layer_in_viewport = |editor: &EditorTestUtils| {
+		let network_interface = &editor.active_document().network_interface;
+		let [min, max] = network_interface.node_bounding_box(&layer, &[]).expect("the layer should have bounds");
+		let node_graph_to_viewport = network_interface.network_metadata(&[]).unwrap().persistent_metadata.navigation_metadata.node_graph_to_viewport;
+
+		(0..=(max.x - min.x) as i32)
+			.map(|x| node_graph_to_viewport.transform_point2(DVec2::new(min.x + x as f64, (min.y + max.y) / 2.)))
+			.find(|&point| network_interface.node_from_click(point, &[]) == Some(layer))
+			.expect("the layer should be pressable")
+	};
+	let pointer_state = |position: DVec2, mouse_keys: MouseKeys| EditorPointerState {
+		editor_position: position,
+		mouse_keys,
+		..Default::default()
+	};
+
+	// Pressed and released with a wobble too small to count as a drag
+	let start = layer_in_viewport(&editor);
+	editor.mousedown(pointer_state(start, MouseKeys::MIDDLE), ModifierKeys::empty()).await;
+	assert!(is_visible(&editor), "pressing the middle button shouldn't toggle the layer yet");
+	editor.mouseup(pointer_state(start + DVec2::new(2., 0.), MouseKeys::empty()), ModifierKeys::empty()).await;
+	assert!(!is_visible(&editor), "a middle click on the layer should hide it");
+
+	// Dragged away and back before the release
+	let start = layer_in_viewport(&editor);
+	let pan_before = graph_pan(&editor);
+	editor.mousedown(pointer_state(start, MouseKeys::MIDDLE), ModifierKeys::empty()).await;
+	editor.move_mouse(start.x + 40., start.y, ModifierKeys::empty(), MouseKeys::MIDDLE).await;
+	assert_ne!(graph_pan(&editor), pan_before, "a middle drag should pan the graph");
+	editor.move_mouse(start.x, start.y, ModifierKeys::empty(), MouseKeys::MIDDLE).await;
+	editor.mouseup(pointer_state(start, MouseKeys::empty()), ModifierKeys::empty()).await;
+	assert!(!is_visible(&editor), "a middle drag shouldn't toggle the layer, even if released where it was pressed");
+
+	editor.handle_message(DocumentMessage::Undo).await;
+	assert!(is_visible(&editor), "one undo should revert the middle click");
+}
+
+#[tokio::test]
 async fn shift_clicking_a_selected_node_in_the_graph_ends_its_press() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
