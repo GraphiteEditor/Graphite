@@ -1,5 +1,5 @@
 use super::*;
-use crate::ids::{DocumentId, Link, ValueCell};
+use crate::ids::{DocumentId, HashTarget, Link, ValueCell};
 use crate::link::{LinkedHashes, NoLinks};
 
 const ROOT: NetworkLocation = NetworkLocation::Root;
@@ -96,15 +96,78 @@ fn an_export_value_edit_records_its_cell() {
 }
 
 #[test]
-fn taking_the_changed_values_clears_them() {
+fn taking_the_changes_clears_them() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
 	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
+	root_hash(&mut store);
 
-	let taken: Vec<_> = store.take_changed_values().collect();
+	let taken = store.take_changes();
 
-	assert_eq!(taken, [input_cell(1, 0)]);
+	assert_eq!(taken.values, [input_cell(1, 0)]);
+	assert!(taken.targets.contains(&HashTarget::Node(ROOT, NodeId(1))));
 	assert_eq!(changed_values(&mut store), []);
+	assert_eq!(changed_targets(&mut store), []);
+}
+
+fn changed_targets(store: &mut Store) -> Vec<HashTarget> {
+	store.snapshot(&NoLinks).changed_targets().collect()
+}
+
+#[test]
+fn an_unchanged_value_records_no_cell() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	root_hash(&mut store);
+	store.take_changes();
+
+	store.set_input(ROOT, NodeId(1), 0, number(1.)).unwrap();
+
+	assert_eq!(changed_values(&mut store), []);
+}
+
+#[test]
+fn rewiring_an_export_to_an_equal_shaped_node_reports_the_network() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node("Value", vec![number(2.)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	let original = root_hash(&mut store);
+	store.take_changes();
+
+	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
+
+	assert_eq!(root_hash(&mut store), original);
+	assert_eq!(changed_targets(&mut store), [HashTarget::Network(ROOT)]);
+}
+
+#[test]
+fn readding_a_node_reports_it_as_changed() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	root_hash(&mut store);
+	store.take_changes();
+
+	store.remove_node(ROOT, NodeId(1)).unwrap();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(5.)])).unwrap();
+
+	assert!(changed_targets(&mut store).contains(&HashTarget::Node(ROOT, NodeId(1))));
+}
+
+#[test]
+fn a_same_type_edit_of_a_constant_input_is_structural() {
+	let mut store = Store::default();
+	let mut constant_reader = proto_node("ReadVararg", vec![number(1.)]);
+	constant_reader.compile_metadata.constant_inputs = 1;
+	store.add_node(ROOT, NodeId(1), constant_reader).unwrap();
+	root_hash(&mut store);
+	store.take_changes();
+
+	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
+
+	assert!(!store.graph.is_refreshed());
+	assert!(changed_targets(&mut store).contains(&HashTarget::Node(ROOT, NodeId(1))));
 }
 
 #[test]

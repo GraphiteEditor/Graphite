@@ -1,6 +1,6 @@
-use super::{Graph, HashTarget};
+use super::Graph;
 use crate::content_hash::{ContentHash, ContentHasher};
-use crate::ids::{ContextNameId, IdentifierId, Link, NetworkLocation, NodeId, TypeId};
+use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, TypeId};
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
 use crate::store::network::{Implementation, Input};
@@ -183,6 +183,8 @@ impl Graph {
 	}
 
 	fn store_hash(&mut self, target: HashTarget, hash: ContentHash) {
+		self.changed_targets.insert(target);
+
 		match target {
 			HashTarget::Node(location, id) => {
 				if let Ok(network) = self.network_mut(location)

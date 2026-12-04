@@ -8,7 +8,7 @@ mod values;
 
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
-use crate::ids::{ContextNameId, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell};
+use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell};
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
@@ -31,6 +31,11 @@ pub struct Snapshot<'store> {
 	store: &'store Store,
 }
 
+pub struct Changes {
+	pub values: Vec<ValueCell>,
+	pub targets: Vec<HashTarget>,
+}
+
 impl Snapshot<'_> {
 	#[must_use]
 	pub fn root_hash(&self) -> ContentHash {
@@ -44,6 +49,10 @@ impl Snapshot<'_> {
 
 	pub fn changed_values(&self) -> impl Iterator<Item = ValueCell> + '_ {
 		self.store.graph.changed_values().iter().copied()
+	}
+
+	pub fn changed_targets(&self) -> impl Iterator<Item = HashTarget> + '_ {
+		self.store.graph.changed_targets().iter().copied()
 	}
 
 	pub(crate) fn node(&self, location: NetworkLocation, id: NodeId) -> Option<&Node> {
@@ -83,8 +92,12 @@ impl Store {
 		self.graph.links()
 	}
 
-	pub fn take_changed_values(&mut self) -> impl Iterator<Item = ValueCell> + use<> {
-		self.graph.take_changed_values().into_iter()
+	pub fn take_changes(&mut self) -> Changes {
+		let (values, targets) = self.graph.take_changes();
+		Changes {
+			values: values.into_iter().collect(),
+			targets: targets.into_iter().collect(),
+		}
 	}
 
 	fn intern_identifier(&mut self, name: String) -> IdentifierId {
@@ -188,26 +201,16 @@ impl GraphSink for Store {
 
 	fn set_input(&mut self, location: NetworkLocation, id: NodeId, index: u32, description: InputDescription) -> Result<(), SinkError> {
 		let position = index as usize;
-		let node = self.graph.node(location, id)?;
-		let Some(&current) = node.inputs.get(position) else {
+		if position >= self.graph.node(location, id)?.inputs.len() {
 			return Err(SinkError::InputMissing { network: location, node: id, index });
-		};
-		let is_parameter = !node.compile_metadata.requires_constant_input(index);
+		}
 
-		let input = match description {
-			InputDescription::Value(value) => {
-				let value = self.value_from(value);
-				let current_type = match current {
-					Input::Value(slot) => self.graph.value(slot).map(|current| current.ty),
-					_ => None,
-				};
-				if is_parameter && current_type == Some(value.ty) {
-					return self.graph.replace_parameter_value(location, id, index, value);
-				}
-				Input::Value(self.graph.insert_value(value))
-			}
-			description => self.input_from(description),
-		};
+		if let InputDescription::Value(value) = description {
+			let value = self.value_from(value);
+			return self.graph.set_value_input(location, id, index, value);
+		}
+
+		let input = self.input_from(description);
 		self.graph.edit_inputs(location, id, |inputs| inputs[position] = input)
 	}
 

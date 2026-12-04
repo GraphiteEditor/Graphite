@@ -2,14 +2,18 @@ use super::multimap::MultiMap;
 use super::network::{Implementation, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
-use crate::ids::{IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueSlot};
+use crate::ids::{HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueSlot};
 use crate::link::LinkedHashes;
 use crate::sink::SinkError;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 mod refresh;
+#[cfg(test)]
+mod test_support;
 
 pub(crate) use refresh::HashContext;
+#[cfg(test)]
+pub(crate) use test_support::RehashOrder;
 
 #[derive(Default)]
 pub(crate) struct Graph {
@@ -21,12 +25,7 @@ pub(crate) struct Graph {
 	values: ValueArena,
 	dirty: Vec<HashTarget>,
 	changed_values: FxHashSet<ValueCell>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum HashTarget {
-	Node(NetworkLocation, NodeId),
-	Network(NetworkLocation),
+	changed_targets: FxHashSet<HashTarget>,
 }
 
 impl Graph {
@@ -57,8 +56,12 @@ impl Graph {
 		&self.changed_values
 	}
 
-	pub(crate) fn take_changed_values(&mut self) -> FxHashSet<ValueCell> {
-		std::mem::take(&mut self.changed_values)
+	pub(crate) fn changed_targets(&self) -> &FxHashSet<HashTarget> {
+		&self.changed_targets
+	}
+
+	pub(crate) fn take_changes(&mut self) -> (FxHashSet<ValueCell>, FxHashSet<HashTarget>) {
+		(std::mem::take(&mut self.changed_values), std::mem::take(&mut self.changed_targets))
 	}
 
 	pub(crate) fn is_refreshed(&self) -> bool {
@@ -156,15 +159,31 @@ impl Graph {
 		Ok(())
 	}
 
-	pub(crate) fn replace_parameter_value(&mut self, location: NetworkLocation, id: NodeId, index: u32, value: Value) -> Result<(), SinkError> {
+	pub(crate) fn set_value_input(&mut self, location: NetworkLocation, id: NodeId, index: u32, value: Value) -> Result<(), SinkError> {
+		let position = index as usize;
 		let node = self.node(location, id)?;
-		let Some(&Input::Value(slot)) = node.inputs.get(index as usize) else {
+		let Some(&current) = node.inputs.get(position) else {
 			return Err(SinkError::InputMissing { network: location, node: id, index });
 		};
 
-		self.values.replace(slot, value);
-		self.changed_values.insert(ValueCell::Input { network: location, node: id, index });
-		Ok(())
+		let is_parameter = !node.compile_metadata.requires_constant_input(index);
+		let current_value = match current {
+			Input::Value(slot) => self.values.get(slot).map(|current_value| (slot, current_value.ty, current_value.hash)),
+			_ => None,
+		};
+
+		match current_value {
+			Some((_, ty, hash)) if is_parameter && ty == value.ty && hash == value.hash => Ok(()),
+			Some((slot, ty, _)) if is_parameter && ty == value.ty => {
+				self.values.replace(slot, value);
+				self.changed_values.insert(ValueCell::Input { network: location, node: id, index });
+				Ok(())
+			}
+			_ => {
+				let input = Input::Value(self.values.insert(value));
+				self.edit_inputs(location, id, |inputs| inputs[position] = input)
+			}
+		}
 	}
 
 	pub(crate) fn edit_attributes(&mut self, location: NetworkLocation, id: NodeId, edit: impl FnOnce(&mut NodeAttributes)) -> Result<(), SinkError> {
