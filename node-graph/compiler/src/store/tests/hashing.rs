@@ -178,11 +178,32 @@ fn adding_a_missing_upstream_node_changes_its_consumer() {
 }
 
 #[test]
-fn a_cycle_settles_to_a_hash() {
+fn a_cycle_hashes_the_same_in_any_insertion_order() {
+	let mut forward = Store::default();
+	forward.add_node(ROOT, NodeId(1), proto_node("Add", vec![reads(2)])).unwrap();
+	forward.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1)])).unwrap();
+	forward.set_export(ROOT, 0, Some(reads(1))).unwrap();
+
+	let mut backward = Store::default();
+	backward.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1)])).unwrap();
+	backward.add_node(ROOT, NodeId(1), proto_node("Add", vec![reads(2)])).unwrap();
+	backward.set_export(ROOT, 0, Some(reads(1))).unwrap();
+
+	assert_eq!(root_hash(&mut forward), root_hash(&mut backward));
+}
+
+#[test]
+fn reverting_an_edit_next_to_a_cycle_restores_the_root_hash() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Add", vec![reads(2)])).unwrap();
-	store.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1)])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1), reads(3)])).unwrap();
+	store.add_node(ROOT, NodeId(3), proto_node("Value", vec![])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	let original = root_hash(&mut store);
 
+	store.set_visibility(ROOT, NodeId(3), false).unwrap();
 	root_hash(&mut store);
+	store.set_visibility(ROOT, NodeId(3), true).unwrap();
+
+	assert_eq!(root_hash(&mut store), original);
 }
