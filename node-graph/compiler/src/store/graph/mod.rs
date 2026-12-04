@@ -1,9 +1,9 @@
 use super::multimap::MultiMap;
 use super::network::{Implementation, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
 use super::values::{Value, ValueArena};
-use crate::ids::{IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueSlot};
+use crate::ids::{IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueSlot};
 use crate::sink::SinkError;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 mod refresh;
 
@@ -17,6 +17,7 @@ pub(crate) struct Graph {
 	linkers: MultiMap<Link, (NetworkLocation, NodeId)>,
 	values: ValueArena,
 	dirty: Vec<Dirty>,
+	changed_values: FxHashSet<ValueCell>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,6 +48,10 @@ impl Graph {
 
 	pub(crate) fn insert_value(&mut self, value: Value) -> ValueSlot {
 		self.values.insert(value)
+	}
+
+	pub(crate) fn changed_values(&self) -> &FxHashSet<ValueCell> {
+		&self.changed_values
 	}
 
 	pub(crate) fn is_refreshed(&self) -> bool {
@@ -125,6 +130,21 @@ impl Graph {
 		let dropped = dropped_value_slots(&previous, &node.inputs);
 		self.release_values(dropped);
 		self.node_changed(location, id);
+		Ok(())
+	}
+
+	pub(crate) fn replace_parameter_value(&mut self, cell: ValueCell, value: Value) -> Result<(), SinkError> {
+		let node = self.node(cell.network, cell.node)?;
+		let Some(&Input::Value(slot)) = node.inputs.get(cell.input) else {
+			return Err(SinkError::InputMissing {
+				network: cell.network,
+				node: cell.node,
+				index: cell.input,
+			});
+		};
+
+		self.values.replace(slot, value);
+		self.changed_values.insert(cell);
 		Ok(())
 	}
 

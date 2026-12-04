@@ -1,5 +1,5 @@
 use super::*;
-use crate::ids::{DocumentId, Link};
+use crate::ids::{DocumentId, Link, ValueCell};
 use crate::link::{LinkedHashes, NoLinks};
 
 const ROOT: NetworkLocation = NetworkLocation::Root;
@@ -29,11 +29,53 @@ fn identical_content_hashes_identically_in_any_insertion_order() {
 }
 
 #[test]
-fn reverting_a_value_restores_the_root_hash() {
+fn a_parameter_value_edit_leaves_the_root_hash_unchanged() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1)])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
+	let original = root_hash(&mut store);
+
+	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
+
+	assert_eq!(root_hash(&mut store), original);
+}
+
+#[test]
+fn a_same_type_value_edit_only_records_its_cell() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	root_hash(&mut store);
+
+	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
+
+	let cell = ValueCell {
+		network: ROOT,
+		node: NodeId(1),
+		input: 0,
+	};
+	assert!(store.graph.is_refreshed());
+	assert!(store.graph.changed_values().contains(&cell));
+}
+
+#[test]
+fn a_value_edit_changing_the_type_is_structural() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	root_hash(&mut store);
+
+	store.set_input(ROOT, NodeId(1), 0, import(0)).unwrap();
+
+	assert!(!store.graph.is_refreshed());
+}
+
+#[test]
+fn reverting_a_constant_input_value_restores_the_root_hash() {
+	let mut store = Store::default();
+	let mut constant_reader = proto_node("ReadVararg", vec![number(1.)]);
+	constant_reader.compile_metadata.constant_inputs = 1;
+	store.add_node(ROOT, NodeId(1), constant_reader).unwrap();
+	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
 	let original = root_hash(&mut store);
 
 	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
@@ -68,7 +110,7 @@ fn an_edit_inside_a_definition_reaches_its_implementer() {
 	store.add_node(ROOT, NodeId(2), network_node(NetworkId(7))).unwrap();
 	let implementer = node_hash(&mut store, ROOT, 2);
 
-	store.set_input(DEFINITION, NodeId(1), 0, number(2.)).unwrap();
+	store.set_visibility(DEFINITION, NodeId(1), false).unwrap();
 
 	assert_ne!(node_hash(&mut store, ROOT, 2), implementer);
 }
@@ -77,8 +119,8 @@ fn an_edit_inside_a_definition_reaches_its_implementer() {
 fn a_scope_injection_reaches_its_implementer() {
 	let mut store = Store::default();
 	store.add_network(NetworkId(7)).unwrap();
-	store.add_node(DEFINITION, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
-	store.add_node(DEFINITION, NodeId(2), proto_node("Value", vec![number(2.)])).unwrap();
+	store.add_node(DEFINITION, NodeId(1), proto_node("First", vec![])).unwrap();
+	store.add_node(DEFINITION, NodeId(2), proto_node("Second", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(3), network_node(NetworkId(7))).unwrap();
 	let injection = |node| ScopeInjection {
 		node: NodeId(node),

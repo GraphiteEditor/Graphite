@@ -27,6 +27,10 @@ impl ValueArena {
 		slot
 	}
 
+	pub(crate) fn replace(&mut self, slot: ValueSlot, value: Value) {
+		self.slots[slot.0 as usize] = Some(value);
+	}
+
 	pub(crate) fn remove(&mut self, slot: ValueSlot) {
 		if self.slots[slot.0 as usize].take().is_some() {
 			self.free.push(slot);

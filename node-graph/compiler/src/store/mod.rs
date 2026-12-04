@@ -8,8 +8,8 @@ mod types;
 mod values;
 
 use crate::content_hash::ContentHash;
-use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
-use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NetworkLocation, NodeId};
+use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
+use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, ValueCell};
 use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, HashInputs};
@@ -84,14 +84,21 @@ impl Store {
 		}
 	}
 
+	fn value_from(&mut self, description: ValueDescription) -> Value {
+		Value {
+			ty: self.types.intern(description.ty),
+			hash: description.hash,
+			payload: description.payload,
+		}
+	}
+
 	fn input_from(&mut self, description: InputDescription) -> Input {
 		match description {
 			InputDescription::Node { node, output } => Input::Node { node, output },
-			InputDescription::Value(value) => Input::Value(self.graph.insert_value(Value {
-				ty: self.types.intern(value.ty),
-				hash: value.hash,
-				payload: value.payload,
-			})),
+			InputDescription::Value(value) => {
+				let value = self.value_from(value);
+				Input::Value(self.graph.insert_value(value))
+			}
 			InputDescription::Import { index } => Input::Import { index },
 			InputDescription::Scope(key) => Input::Scope(self.intern_identifier(key)),
 			InputDescription::Reflection(reflection) => Input::Reflection(reflection),
@@ -159,11 +166,31 @@ impl GraphSink for Store {
 	}
 
 	fn set_input(&mut self, location: NetworkLocation, id: NodeId, index: usize, description: InputDescription) -> Result<(), SinkError> {
-		if index >= self.graph.node(location, id)?.inputs.len() {
+		let node = self.graph.node(location, id)?;
+		let Some(&current) = node.inputs.get(index) else {
 			return Err(SinkError::InputMissing { network: location, node: id, index });
-		}
+		};
+		let is_parameter = !node.compile_metadata.requires_constant_input(index);
 
-		let input = self.input_from(description);
+		let input = match description {
+			InputDescription::Value(value) => {
+				let value = self.value_from(value);
+				let current_type = match current {
+					Input::Value(slot) => self.graph.value(slot).map(|current| current.ty),
+					_ => None,
+				};
+				if is_parameter && current_type == Some(value.ty) {
+					let cell = ValueCell {
+						network: location,
+						node: id,
+						input: index,
+					};
+					return self.graph.replace_parameter_value(cell, value);
+				}
+				Input::Value(self.graph.insert_value(value))
+			}
+			description => self.input_from(description),
+		};
 		self.graph.edit_inputs(location, id, |inputs| inputs[index] = input)
 	}
 
