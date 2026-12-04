@@ -3,6 +3,7 @@ use super::network::{Implementation, Input, Network, Node, NodeAttributes, conne
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
 use crate::ids::{IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueSlot};
+use crate::link::LinkedHashes;
 use crate::sink::SinkError;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -16,6 +17,7 @@ pub(crate) struct Graph {
 	definitions: FxHashMap<NetworkId, Network>,
 	implementers: MultiMap<NetworkId, (NetworkLocation, NodeId)>,
 	linkers: MultiMap<Link, (NetworkLocation, NodeId)>,
+	observed_target_hashes: FxHashMap<Link, Option<ContentHash>>,
 	values: ValueArena,
 	dirty: Vec<Dirty>,
 	changed_values: FxHashSet<ValueCell>,
@@ -67,9 +69,22 @@ impl Graph {
 		self.linkers.keys().copied()
 	}
 
-	pub(crate) fn link_target_changed(&mut self, link: Link) {
-		let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| Dirty::Node(location, node)).collect();
-		self.propagate(linking_nodes);
+	fn observe_link_targets(&mut self, linked: &dyn LinkedHashes) {
+		let linkers = &self.linkers;
+		self.observed_target_hashes.retain(|link, _| linkers.contains_key(link));
+
+		let changed_links: Vec<Link> = self
+			.linkers
+			.keys()
+			.copied()
+			.filter(|&link| self.observed_target_hashes.get(&link) != Some(&linked.network_hash(link)))
+			.collect();
+
+		for link in changed_links {
+			self.observed_target_hashes.insert(link, linked.network_hash(link));
+			let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| Dirty::Node(location, node)).collect();
+			self.propagate(linking_nodes);
+		}
 	}
 
 	pub(crate) fn add_network(&mut self, id: NetworkId) -> Result<(), SinkError> {

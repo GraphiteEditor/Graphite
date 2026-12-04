@@ -65,10 +65,6 @@ impl Store {
 		self.graph.links()
 	}
 
-	pub fn link_target_changed(&mut self, link: Link) {
-		self.graph.link_target_changed(link);
-	}
-
 	pub fn take_changed_values(&mut self) -> impl Iterator<Item = ValueCell> + use<> {
 		self.graph.take_changed_values().into_iter()
 	}
