@@ -27,12 +27,12 @@ pub fn filter(plane: Plane<[f32; 4]>, full: Option<&Plane<[f32; 4]>>, operation:
 	match *operation {
 		EffectOperation::FindEdges => find_edges(&plane, document_to_pixels),
 		EffectOperation::MinimumMaximum { radius, mode } => neighborhood_extreme(&plane, radius, mode == MinimumMaximumMode::Maximum, document_to_pixels),
-		EffectOperation::AddNoise {
+		EffectOperation::Speckle {
 			amount,
 			distribution,
 			monochromatic,
 			seed,
-		} => add_noise(&plane, amount / 100., distribution, monochromatic, seed, pixels_to_effect),
+		} => speckle(&plane, amount / 100., distribution, monochromatic, seed, pixels_to_effect),
 		EffectOperation::Dissolve { opacity, seed } => dissolve(&plane, opacity / 100., seed, pixels_to_effect),
 		_ => plane,
 	}
@@ -511,7 +511,7 @@ fn noise_at(sampling: &FieldSampling, pixel: [usize; 2], distribution: NoiseDist
 
 /// For PSD interop, each straight color offset by noise of `amount` (a fraction of full brightness) with its `distribution`, the same for every color of a pixel if it's `monochromatic`, and clamped.
 /// The coverage is kept. The noise is fixed to the cells of the effect space, which `pixels_to_effect` places the plane's pixels among. O(width × height × samples per pixel).
-pub fn add_noise(plane: &Plane<[f32; 4]>, amount: f64, distribution: NoiseDistribution, monochromatic: bool, seed: i64, pixels_to_effect: DAffine2) -> Plane<[f32; 4]> {
+pub fn speckle(plane: &Plane<[f32; 4]>, amount: f64, distribution: NoiseDistribution, monochromatic: bool, seed: i64, pixels_to_effect: DAffine2) -> Plane<[f32; 4]> {
 	let sampling = FieldSampling::new(pixels_to_effect);
 	let extent = noise_extent(amount, distribution) as f32;
 	let scale = (amount * sampling.deviation_scale) as f32;
@@ -849,7 +849,7 @@ mod tests {
 		let amount = 0.2;
 
 		// Uniform noise spreads evenly up to the amount, with a deviation of the amount over √3
-		let uniform = add_noise(&gray, amount, NoiseDistribution::Uniform, false, 0, DAffine2::IDENTITY);
+		let uniform = speckle(&gray, amount, NoiseDistribution::Uniform, false, 0, DAffine2::IDENTITY);
 		let (mean, deviation, correlation) = offset_statistics(&uniform);
 		for channel in 0..3 {
 			assert!(
@@ -861,21 +861,21 @@ mod tests {
 		assert!(uniform.data.iter().all(|pixel| (pixel[0] - 0.5).abs() <= amount as f32 && pixel[3] == 1.));
 
 		// Gaussian noise deviates by the amount, cut off at its limit
-		let gaussian = add_noise(&gray, amount, NoiseDistribution::Gaussian, false, 0, DAffine2::IDENTITY);
+		let gaussian = speckle(&gray, amount, NoiseDistribution::Gaussian, false, 0, DAffine2::IDENTITY);
 		let (_, deviation, _) = offset_statistics(&gaussian);
 		assert!((deviation[0] / amount - 1.).abs() < 0.03, "{deviation:?}");
 
 		// Monochromatic noise shifts every color of a pixel together, and another seed gives other noise
-		let monochromatic = add_noise(&gray, amount, NoiseDistribution::Gaussian, true, 0, DAffine2::IDENTITY);
+		let monochromatic = speckle(&gray, amount, NoiseDistribution::Gaussian, true, 0, DAffine2::IDENTITY);
 		assert!(monochromatic.data.iter().all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]));
-		let reseeded = add_noise(&gray, amount, NoiseDistribution::Uniform, false, 1, DAffine2::IDENTITY);
+		let reseeded = speckle(&gray, amount, NoiseDistribution::Uniform, false, 1, DAffine2::IDENTITY);
 		assert_ne!(reseeded.data[..64], uniform.data[..64]);
 	}
 
 	#[test]
 	fn noise_is_fixed_to_the_effect_spaces_cells_and_averages_where_pixels_span_several() {
 		let gray = |size: usize| plane(size, size, vec![[0.5, 0.5, 0.5, 1.]; size * size]);
-		let noise = |plane: &Plane<[f32; 4]>, pixels_to_effect| add_noise(plane, 0.3, NoiseDistribution::Uniform, false, 4, pixels_to_effect);
+		let noise = |plane: &Plane<[f32; 4]>, pixels_to_effect| speckle(plane, 0.3, NoiseDistribution::Uniform, false, 4, pixels_to_effect);
 
 		// A plane placed three cells right and five down holds the same noise at the same cells
 		let placed = noise(&gray(16), DAffine2::IDENTITY);

@@ -2455,7 +2455,7 @@ fn write_svg_effects_filter_on_lattice(
 			| EffectOperation::MinimumMaximum { .. }
 			| EffectOperation::Sharpen { .. }
 			| EffectOperation::HighPass { .. }
-			| EffectOperation::AddNoise { .. }
+			| EffectOperation::Speckle { .. }
 			| EffectOperation::Dissolve { .. } => {
 				if !(shows_content || cuts_within) {
 					continue;
@@ -5938,7 +5938,7 @@ fn filtered_endless_area(effects: &Effects, compositing: &ItemCompositing, rende
 
 /// Emits a color filling everything, which its masks may confine, with its compositing carried out on the color and its masks rather than by filters.
 fn render_edgeless_color_svg(item: ItemRef<'_, Color>, render: &mut SvgRender, compositing: &ItemCompositing, color: Color, render_params: &RenderParams) {
-	// Random field filters (like Add Noise) change it within the area in view, through filters taking the adjustments before them on the color itself
+	// Random field filters (like Speckle) change it within the area in view, through filters taking the adjustments before them on the color itself
 	let field_filters = endless_field_filters(compositing, None, render, render_params, |effects, keeps, adjustments| {
 		let mut content = effects_content(item, adjusted_color(color, adjustments), keeps);
 		content.set_attribute(ATTR_EFFECTS, effects);
@@ -6001,7 +6001,7 @@ fn emit_endless_shape(attributes: &mut SvgRenderAttrs, rect: Option<(DVec2, DVec
 	attributes.push("points", format!("{extent},{extent} -{extent},{extent} -{extent},-{extent} {extent},-{extent}"));
 }
 
-/// For endless content (a color or gradient filling everything) with random field filters (like Add Noise), the adjustments before the first of them, which its paint takes instead,
+/// For endless content (a color or gradient filling everything) with random field filters (like Speckle), the adjustments before the first of them, which its paint takes instead,
 /// and the effects from there that change it: the random field filters with the adjustments, blurs, masks, and Blend Ifs' content ranges after them. Its other effects have no edges to cast from. `None` without a random field filter.
 fn endless_field_effects(compositing: &ItemCompositing) -> Option<(Vec<Adjustment>, Effects)> {
 	let (effects, fill) = compositing.effects?;
@@ -6300,7 +6300,7 @@ fn render_edgeless_gradient_svg(
 	render: &mut SvgRender,
 	render_params: &RenderParams,
 ) {
-	// Random field filters (like Add Noise) change it within the area in view, through filters taking the adjustments before them along its ramp
+	// Random field filters (like Speckle) change it within the area in view, through filters taking the adjustments before them along its ramp
 	let field_filters = endless_field_filters(compositing, thumbnail_rect, render, render_params, |effects, keeps, adjustments| {
 		let mut content = match adjusted_gradient(source_gradient, settings, adjustments, 1.) {
 			// An adjusted ramp may be read with other settings
@@ -8543,7 +8543,7 @@ mod tests {
 			invert: false,
 		};
 		// A noise of no amount changes nothing either, beside another effect that keeps the effects from being dropped
-		let silent_noise = graphic_types::EffectOperation::AddNoise {
+		let silent_noise = graphic_types::EffectOperation::Speckle {
 			amount: 0.,
 			distribution: graphic_types::NoiseDistribution::Uniform,
 			monochromatic: false,
@@ -8829,7 +8829,7 @@ mod tests {
 			blend_mode: BlendMode::Normal,
 			opacity: 100.,
 		});
-		let noise = EffectOperation::AddNoise {
+		let noise = EffectOperation::Speckle {
 			amount: 20.,
 			distribution: NoiseDistribution::Uniform,
 			monochromatic: false,
@@ -8864,7 +8864,7 @@ mod tests {
 		// A Blend If hiding the darker half of the color as the paint's adjustment leaves it, which the noise's effects then carry out
 		let mut ranges = BlendIfRanges::default();
 		ranges.content.gray.range_start = 50.;
-		let noise = EffectOperation::AddNoise {
+		let noise = EffectOperation::Speckle {
 			amount: 20.,
 			distribution: NoiseDistribution::Uniform,
 			monochromatic: false,
@@ -8891,7 +8891,7 @@ mod tests {
 		let mut ranges = BlendIfRanges::default();
 		ranges.content.gray.range_start = 50.;
 		ranges.underlying.gray.range_start = 50.;
-		let noise = EffectOperation::AddNoise {
+		let noise = EffectOperation::Speckle {
 			amount: 20.,
 			distribution: NoiseDistribution::Uniform,
 			monochromatic: false,
