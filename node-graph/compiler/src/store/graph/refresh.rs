@@ -1,19 +1,25 @@
 use super::{Dirty, Graph};
 use crate::content_hash::{ContentHash, ContentHasher};
-use crate::ids::{ContextNameId, IdentifierId, NetworkLocation, NodeId, TypeId};
+use crate::ids::{ContextNameId, IdentifierId, Link, NetworkLocation, NodeId, TypeId};
+use crate::link::LinkedHashes;
 use crate::store::interner::Interner;
 use crate::store::network::{Implementation, Input};
 use crate::store::types::TypeInterner;
 use rustc_hash::FxHashSet;
 use std::hash::Hash;
 
-pub(crate) struct InternedHashes<'a> {
+pub(crate) struct HashInputs<'a> {
 	pub(crate) identifiers: &'a Interner<Box<str>, IdentifierId>,
 	pub(crate) context_names: &'a Interner<Box<str>, ContextNameId>,
 	pub(crate) types: &'a TypeInterner,
+	pub(crate) linked: &'a dyn LinkedHashes,
 }
 
-impl InternedHashes<'_> {
+impl HashInputs<'_> {
+	fn linked_network(&self, link: Link) -> ContentHash {
+		self.linked.network_hash(link).unwrap_or_else(missing)
+	}
+
 	fn identifier(&self, id: IdentifierId) -> ContentHash {
 		self.identifiers.content_hash(id)
 	}
@@ -30,17 +36,17 @@ impl InternedHashes<'_> {
 }
 
 impl Graph {
-	pub(crate) fn refresh(&mut self, interned: &InternedHashes) {
+	pub(crate) fn refresh(&mut self, inputs: &HashInputs) {
 		let mut pending = std::mem::take(&mut self.dirty);
 		pending.push(Dirty::Network(NetworkLocation::Root));
 
 		let mut in_progress = FxHashSet::default();
 		for target in pending {
-			self.refresh_from(target, interned, &mut in_progress);
+			self.refresh_from(target, inputs, &mut in_progress);
 		}
 	}
 
-	fn refresh_from(&mut self, target: Dirty, interned: &InternedHashes, in_progress: &mut FxHashSet<Dirty>) {
+	fn refresh_from(&mut self, target: Dirty, inputs: &HashInputs, in_progress: &mut FxHashSet<Dirty>) {
 		let mut stack = vec![target];
 
 		while let Some(&target) = stack.last() {
@@ -58,7 +64,7 @@ impl Graph {
 				continue;
 			}
 
-			let hash = self.compute_hash(target, interned);
+			let hash = self.compute_hash(target, inputs);
 			self.store_hash(target, hash);
 			in_progress.remove(&target);
 			stack.pop();
@@ -90,43 +96,43 @@ impl Graph {
 		}
 	}
 
-	fn compute_hash(&self, target: Dirty, interned: &InternedHashes) -> ContentHash {
+	fn compute_hash(&self, target: Dirty, inputs: &HashInputs) -> ContentHash {
 		let mut hasher = ContentHasher::default();
 
 		match target {
 			Dirty::Node(location, id) => {
 				let Ok(node) = self.node(location, id) else { return missing() };
 				match node.implementation {
-					Implementation::ProtoNode(identifier) => ("ProtoNode", interned.identifier(identifier)).hash(&mut hasher),
+					Implementation::ProtoNode(identifier) => ("ProtoNode", inputs.identifier(identifier)).hash(&mut hasher),
 					Implementation::Network(network) => ("Network", self.network_hash(NetworkLocation::Definition(network))).hash(&mut hasher),
-					Implementation::Linked(link) => ("Linked", link).hash(&mut hasher),
+					Implementation::Linked(link) => ("Linked", inputs.linked_network(link)).hash(&mut hasher),
 				}
-				(interned.ty(node.attributes.call_argument), node.attributes.visible).hash(&mut hasher);
+				(inputs.ty(node.attributes.call_argument), node.attributes.visible).hash(&mut hasher);
 
 				let metadata = &node.compile_metadata;
 				(
-					interned.context_names(&metadata.reads),
-					interned.context_names(&metadata.binds),
-					interned.context_names(&metadata.forbidden_reads),
+					inputs.context_names(&metadata.reads),
+					inputs.context_names(&metadata.binds),
+					inputs.context_names(&metadata.forbidden_reads),
 					metadata.forwards_input,
 					metadata.constant_inputs,
 				)
 					.hash(&mut hasher);
 				for input in &node.inputs {
-					self.input_hash(location, input, interned).hash(&mut hasher);
+					self.input_hash(location, input, inputs).hash(&mut hasher);
 				}
 			}
 			Dirty::Network(location) => {
 				let Ok(network) = self.network(location) else { return missing() };
 				"Exports".hash(&mut hasher);
 				for export in &network.exports {
-					self.input_hash(location, export, interned).hash(&mut hasher);
+					self.input_hash(location, export, inputs).hash(&mut hasher);
 				}
 
 				let mut injections: Vec<_> = network
 					.scope_injections
 					.iter()
-					.map(|(&key, &(node, ty))| (interned.identifier(key), self.node_hash(location, node), interned.ty(ty)))
+					.map(|(&key, &(node, ty))| (inputs.identifier(key), self.node_hash(location, node), inputs.ty(ty)))
 					.collect();
 				injections.sort_unstable_by_key(|&(key, ..)| key.0);
 				("ScopeInjections", injections).hash(&mut hasher);
@@ -136,15 +142,15 @@ impl Graph {
 		hasher.finish_content()
 	}
 
-	fn input_hash(&self, location: NetworkLocation, input: &Input, interned: &InternedHashes) -> ContentHash {
+	fn input_hash(&self, location: NetworkLocation, input: &Input, inputs: &HashInputs) -> ContentHash {
 		match *input {
 			Input::Node { node, output } => ContentHash::of(&("Node", self.node_hash(location, node), output)),
 			Input::Value(slot) => match self.value(slot) {
-				Some(value) => ContentHash::of(&("Value", interned.ty(value.ty), value.hash)),
+				Some(value) => ContentHash::of(&("Value", inputs.ty(value.ty), value.hash)),
 				None => missing(),
 			},
 			Input::Import { index } => ContentHash::of(&("Import", index)),
-			Input::Scope(key) => ContentHash::of(&("Scope", interned.identifier(key))),
+			Input::Scope(key) => ContentHash::of(&("Scope", inputs.identifier(key))),
 			Input::Reflection(reflection) => ContentHash::of(&("Reflection", reflection)),
 		}
 	}

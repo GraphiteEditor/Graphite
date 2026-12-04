@@ -1,6 +1,7 @@
 use graph_craft::document::NodeNetwork;
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::Store;
+use graphene_compiler::link::NoLinks;
 use graphene_compiler_adapter::import_document;
 use std::path::Path;
 
@@ -21,6 +22,6 @@ fn every_demo_imports_with_a_reproducible_root_hash() {
 		let mut second = Store::default();
 		import_document(&mut second, &document).unwrap_or_else(|error| panic!("{name}: {error}"));
 
-		assert_eq!(first.snapshot().root_hash(), second.snapshot().root_hash(), "{name}");
+		assert_eq!(first.snapshot(&NoLinks).root_hash(), second.snapshot(&NoLinks).root_hash(), "{name}");
 	}
 }

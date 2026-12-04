@@ -4,6 +4,7 @@ use graphene_compiler::Store;
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{InputDescription, TypeDescription, ValueDescription};
 use graphene_compiler::ids::{NetworkLocation, NodeId};
+use graphene_compiler::link::NoLinks;
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler_adapter::import_document;
 use std::path::Path;
@@ -44,7 +45,7 @@ fn main() {
 					let start = Instant::now();
 					let mut store = Store::default();
 					import_document(&mut store, &document).expect("the demo imports");
-					std::hint::black_box(store.snapshot().root_hash());
+					std::hint::black_box(store.snapshot(&NoLinks).root_hash());
 					start.elapsed()
 				})
 				.collect(),
@@ -59,14 +60,14 @@ fn main() {
 		};
 		let mut store = Store::default();
 		import_document(&mut store, &document).expect("the demo imports");
-		let _ = store.snapshot().root_hash();
+		let _ = store.snapshot(&NoLinks).root_hash();
 
 		let edit = median(
 			(0..RUNS)
 				.map(|run| {
 					let start = Instant::now();
 					store.set_input(NetworkLocation::Root, NodeId(edited.0), input, number(run)).expect("the input exists");
-					std::hint::black_box(store.snapshot().root_hash());
+					std::hint::black_box(store.snapshot(&NoLinks).root_hash());
 					start.elapsed()
 				})
 				.collect(),

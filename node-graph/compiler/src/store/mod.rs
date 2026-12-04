@@ -9,9 +9,10 @@ mod values;
 
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
-use crate::ids::{ContextNameId, IdentifierId, NetworkId, NetworkLocation, NodeId};
+use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NetworkLocation, NodeId};
+use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
-use graph::{Graph, InternedHashes};
+use graph::{Graph, HashInputs};
 use interner::Interner;
 use network::{CompileMetadata, Implementation, Input, Node, NodeAttributes};
 use types::TypeInterner;
@@ -32,19 +33,32 @@ pub struct Snapshot<'store> {
 impl Snapshot<'_> {
 	#[must_use]
 	pub fn root_hash(&self) -> ContentHash {
-		let root = self.store.graph.network(NetworkLocation::Root).expect("the root network always exists");
-		root.hash.expect("a snapshot always refreshes the root network")
+		self.network_hash(NetworkLocation::Root).expect("a snapshot always refreshes the root network")
+	}
+
+	#[must_use]
+	pub fn network_hash(&self, location: NetworkLocation) -> Option<ContentHash> {
+		self.store.graph.network(location).ok()?.hash
 	}
 }
 
 impl Store {
-	pub fn snapshot(&mut self) -> Snapshot<'_> {
-		self.graph.refresh(&InternedHashes {
+	pub fn snapshot(&mut self, linked: &impl LinkedHashes) -> Snapshot<'_> {
+		self.graph.refresh(&HashInputs {
 			identifiers: &self.identifiers,
 			context_names: &self.context_names,
 			types: &self.types,
+			linked,
 		});
 		Snapshot { store: self }
+	}
+
+	pub fn links(&self) -> impl Iterator<Item = Link> + '_ {
+		self.graph.links()
+	}
+
+	pub fn link_target_changed(&mut self, link: Link) {
+		self.graph.link_target_changed(link);
 	}
 
 	fn intern_identifier(&mut self, name: String) -> IdentifierId {
