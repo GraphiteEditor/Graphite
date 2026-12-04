@@ -24,6 +24,12 @@ impl ContentHasher {
 	}
 }
 
+#[cfg(test)]
+#[test]
+fn sizes_hash_the_same_on_every_pointer_width() {
+	assert_eq!(ContentHash::of(&7_usize), ContentHash::of(&7_u64));
+}
+
 impl Hasher for ContentHasher {
 	fn write(&mut self, bytes: &[u8]) {
 		self.0.write(bytes);
@@ -46,7 +52,7 @@ impl Hasher for ContentHasher {
 	}
 
 	fn write_usize(&mut self, integer: usize) {
-		self.0.write_usize(integer);
+		self.0.write_u64(integer as u64);
 	}
 
 	fn finish(&self) -> u64 {
