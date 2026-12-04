@@ -5,4 +5,4 @@ pub mod ids;
 pub mod sink;
 mod store;
 
-pub use store::Store;
+pub use store::{Snapshot, Store};

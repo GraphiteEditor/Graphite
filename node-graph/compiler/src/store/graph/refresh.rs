@@ -1,0 +1,167 @@
+use super::{Dirty, Graph};
+use crate::content_hash::{ContentHash, ContentHasher};
+use crate::ids::{IdentifierId, NetworkLocation, NodeId, TypeId};
+use crate::store::interner::Interner;
+use crate::store::network::{Implementation, Input};
+use crate::store::types::TypeInterner;
+use rustc_hash::FxHashSet;
+use std::hash::Hash;
+
+pub(crate) struct InternedHashes<'a> {
+	pub(crate) identifiers: &'a Interner<Box<str>, IdentifierId>,
+	pub(crate) types: &'a TypeInterner,
+}
+
+impl InternedHashes<'_> {
+	fn identifier(&self, id: IdentifierId) -> ContentHash {
+		self.identifiers.content_hash(id)
+	}
+
+	fn ty(&self, id: TypeId) -> ContentHash {
+		self.types.content_hash(id)
+	}
+}
+
+impl Graph {
+	pub(crate) fn refresh(&mut self, interned: &InternedHashes) {
+		let mut pending = std::mem::take(&mut self.dirty);
+		pending.push(Dirty::Network(NetworkLocation::Root));
+
+		let mut in_progress = FxHashSet::default();
+		for target in pending {
+			self.refresh_from(target, interned, &mut in_progress);
+		}
+	}
+
+	fn refresh_from(&mut self, target: Dirty, interned: &InternedHashes, in_progress: &mut FxHashSet<Dirty>) {
+		let mut stack = vec![target];
+
+		while let Some(&target) = stack.last() {
+			if self.is_settled(target) {
+				stack.pop();
+				continue;
+			}
+
+			if in_progress.insert(target) {
+				let unresolved = self
+					.dependencies(target)
+					.into_iter()
+					.filter(|&dependency| !self.is_settled(dependency) && !in_progress.contains(&dependency));
+				stack.extend(unresolved.collect::<Vec<_>>());
+				continue;
+			}
+
+			let hash = self.compute_hash(target, interned);
+			self.store_hash(target, hash);
+			in_progress.remove(&target);
+			stack.pop();
+		}
+	}
+
+	fn is_settled(&self, target: Dirty) -> bool {
+		match target {
+			Dirty::Node(location, id) => self.node(location, id).map_or(true, |node| node.cone_hash.is_some()),
+			Dirty::Network(location) => self.network(location).map_or(true, |network| network.hash.is_some()),
+		}
+	}
+
+	fn dependencies(&self, target: Dirty) -> Vec<Dirty> {
+		match target {
+			Dirty::Node(location, id) => {
+				let Ok(node) = self.node(location, id) else { return Vec::new() };
+				let implementation = match node.implementation {
+					Implementation::Network(network) => Some(Dirty::Network(NetworkLocation::Definition(network))),
+					Implementation::ProtoNode(_) => None,
+				};
+				implementation.into_iter().chain(upstream_targets(location, &node.inputs)).collect()
+			}
+			Dirty::Network(location) => self.network(location).map(|network| upstream_targets(location, &network.exports).collect()).unwrap_or_default(),
+		}
+	}
+
+	fn compute_hash(&self, target: Dirty, interned: &InternedHashes) -> ContentHash {
+		let mut hasher = ContentHasher::default();
+
+		match target {
+			Dirty::Node(location, id) => {
+				let Ok(node) = self.node(location, id) else { return missing() };
+				match node.implementation {
+					Implementation::ProtoNode(identifier) => ("ProtoNode", interned.identifier(identifier)).hash(&mut hasher),
+					Implementation::Network(network) => ("Network", self.network_hash(NetworkLocation::Definition(network))).hash(&mut hasher),
+				}
+				(interned.ty(node.attributes.call_argument), node.attributes.visible).hash(&mut hasher);
+				for input in &node.inputs {
+					self.input_hash(location, input, interned).hash(&mut hasher);
+				}
+			}
+			Dirty::Network(location) => {
+				let Ok(network) = self.network(location) else { return missing() };
+				"Exports".hash(&mut hasher);
+				for export in &network.exports {
+					self.input_hash(location, export, interned).hash(&mut hasher);
+				}
+			}
+		}
+
+		hasher.finish_content()
+	}
+
+	fn input_hash(&self, location: NetworkLocation, input: &Input, interned: &InternedHashes) -> ContentHash {
+		match *input {
+			Input::Node { node, output } => ContentHash::of(&("Node", self.node_hash(location, node), output)),
+			Input::Value(slot) => match self.value(slot) {
+				Some(value) => ContentHash::of(&("Value", interned.ty(value.ty), value.hash)),
+				None => missing(),
+			},
+			Input::Import { index } => ContentHash::of(&("Import", index)),
+			Input::Scope(key) => ContentHash::of(&("Scope", interned.identifier(key))),
+			Input::Reflection(reflection) => ContentHash::of(&("Reflection", reflection)),
+		}
+	}
+
+	fn node_hash(&self, location: NetworkLocation, id: NodeId) -> ContentHash {
+		match self.node(location, id) {
+			Ok(node) => node.cone_hash.unwrap_or_else(cycle),
+			Err(_) => missing(),
+		}
+	}
+
+	fn network_hash(&self, location: NetworkLocation) -> ContentHash {
+		match self.network(location) {
+			Ok(network) => network.hash.unwrap_or_else(cycle),
+			Err(_) => missing(),
+		}
+	}
+
+	fn store_hash(&mut self, target: Dirty, hash: ContentHash) {
+		match target {
+			Dirty::Node(location, id) => {
+				if let Ok(network) = self.network_mut(location)
+					&& let Some(node) = network.nodes.get_mut(&id)
+				{
+					node.cone_hash = Some(hash);
+				}
+			}
+			Dirty::Network(location) => {
+				if let Ok(network) = self.network_mut(location) {
+					network.hash = Some(hash);
+				}
+			}
+		}
+	}
+}
+
+fn upstream_targets(location: NetworkLocation, inputs: &[Input]) -> impl Iterator<Item = Dirty> + '_ {
+	inputs.iter().filter_map(move |input| match *input {
+		Input::Node { node, .. } => Some(Dirty::Node(location, node)),
+		_ => None,
+	})
+}
+
+fn missing() -> ContentHash {
+	ContentHash::of(&"Missing")
+}
+
+fn cycle() -> ContentHash {
+	ContentHash::of(&"Cycle")
+}

@@ -11,7 +11,7 @@ use crate::content_hash::ContentHash;
 use crate::description::{ImplementationDescription, InputDescription, NodeDescription, TypeDescription};
 use crate::ids::{IdentifierId, NetworkId, NetworkLocation, NodeId};
 use crate::sink::{GraphSink, SinkError};
-use graph::Graph;
+use graph::{Graph, InternedHashes};
 use interner::Interner;
 use network::{Implementation, Input, Node, NodeAttributes};
 use types::TypeInterner;
@@ -24,7 +24,19 @@ pub struct Store {
 	types: TypeInterner,
 }
 
+pub struct Snapshot<'store> {
+	store: &'store Store,
+}
+
 impl Store {
+	pub fn snapshot(&mut self) -> Snapshot<'_> {
+		self.graph.refresh(&InternedHashes {
+			identifiers: &self.identifiers,
+			types: &self.types,
+		});
+		Snapshot { store: self }
+	}
+
 	fn intern_identifier(&mut self, name: String) -> IdentifierId {
 		let content_hash = ContentHash::of(&name);
 		self.identifiers.intern(name.into(), content_hash)
