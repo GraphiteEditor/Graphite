@@ -128,6 +128,48 @@ pub fn transform_along(old: DAffine2, line: RefocusedLine) -> DAffine2 {
 	old * DAffine2::from_cols(x_axis, x_axis.perp(), line.start)
 }
 
+/// One side of the gradient line, across which its perpendicular axis points one way or the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineSide {
+	Positive,
+	Negative,
+}
+
+impl LineSide {
+	/// Which way across the gradient line its perpendicular axis points to reach this side.
+	pub fn sign(self) -> f64 {
+		match self {
+			Self::Positive => 1.,
+			Self::Negative => -1.,
+		}
+	}
+}
+
+/// The semi-minor axis to this side of this end's circle from its `curvature`, from the circle's center a radius across the gradient line to where
+/// a handle stretching the gradient across its line sits, in gradient space. `None` for a line or a point.
+pub fn aspect_axis(end: GradientEnd, curvature: f64, side: LineSide) -> Option<[DVec2; 2]> {
+	let radius = curvature_radius(curvature).abs();
+	let center = contour_center(end, curvature).filter(|_| radius > 0.)?;
+	Some([center, center + DVec2::new(0., side.sign() * radius)])
+}
+
+/// The transform stretched across its line so the point `handle` in its gradient space lies as far across the line as `pointer` does
+/// (in the transform's output space), keeping the line and how far its perpendicular axis leans along it. `None` where it would collapse.
+pub fn stretched_transform(transform: DAffine2, handle: DVec2, pointer: DVec2) -> Option<DAffine2> {
+	let x_axis = transform.matrix2.x_axis;
+	let along = x_axis.try_normalize()?;
+	let across = along.perp();
+
+	// The handle lies `handle.y` times the perpendicular axis's span across the line
+	let span_across = (pointer - transform.translation).dot(across) / handle.y;
+	if !(span_across.abs() > 1e-9 * x_axis.length()) {
+		return None;
+	}
+
+	let y_axis = along * transform.matrix2.y_axis.dot(along) + across * span_across;
+	Some(DAffine2::from_cols(x_axis, y_axis, transform.translation))
+}
+
 /// The smallest factor `transform` scales any length by, the least singular value of its linear part.
 fn least_scale(transform: DAffine2) -> f64 {
 	let [x_axis, y_axis] = [transform.matrix2.x_axis, transform.matrix2.y_axis];
@@ -328,6 +370,61 @@ mod tests {
 			assert!(distance_to_polyline(&before, point).unwrap() <= CONTOUR_SAG_TOLERANCE, "{point} left the ellipse");
 		}
 		assert!(new.transform_point2(DVec2::ZERO).abs_diff_eq(old.transform_point2(DVec2::new(0.3, 0.4)), 1e-9));
+	}
+
+	#[test]
+	fn each_end_circle_has_an_aspect_handle_a_radius_to_either_side_of_its_center() {
+		use LineSide::{Negative, Positive};
+
+		// The radial form's end circle around the start point, but not its start point
+		assert_eq!(aspect_axis(GradientEnd::End, 0.5, Positive), Some([DVec2::ZERO, DVec2::Y]));
+		assert_eq!(aspect_axis(GradientEnd::End, 0.5, Negative), Some([DVec2::ZERO, -DVec2::Y]));
+		assert_eq!(aspect_axis(GradientEnd::Start, -1., Positive), None);
+
+		// Each of two crossing circles, and a huge nearly flat one
+		let radius = curvature_radius(0.6);
+		assert_eq!(aspect_axis(GradientEnd::Start, 0.6, Positive), Some([DVec2::new(radius, 0.), DVec2::new(radius, radius)]));
+		assert_eq!(aspect_axis(GradientEnd::End, 0.6, Negative), Some([DVec2::new(1. - radius, 0.), DVec2::new(1. - radius, -radius)]));
+		assert!(aspect_axis(GradientEnd::End, 1e-3, Positive).is_some_and(|[_, handle]| handle.y > 100.));
+
+		// Lines and points have none
+		for end in [GradientEnd::Start, GradientEnd::End] {
+			for curvature in [0., 1., -1.] {
+				for side in [Positive, Negative] {
+					assert_eq!(aspect_axis(end, curvature, side), None, "{end:?} curvature {curvature} {side:?}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn stretching_moves_each_aspect_handle_across_the_line_and_keeps_the_line() {
+		// A skewed gradient, its perpendicular axis leaning along the line
+		let transform = DAffine2::from_cols(DVec2::new(80., 60.), DVec2::new(-50., 70.), DVec2::new(10., 20.));
+		let along = transform.matrix2.x_axis.normalize();
+
+		// The radial form's handles and those of two crossing circles of different sizes, each pulled to its own side of the line
+		let axes = [(GradientEnd::End, 0.5), (GradientEnd::Start, 0.6), (GradientEnd::End, 0.3)];
+		let handles = axes
+			.into_iter()
+			.flat_map(|(end, curvature)| [LineSide::Positive, LineSide::Negative].map(|side| (aspect_axis(end, curvature, side).unwrap()[1], side)));
+		for (handle, side) in handles {
+			let pointer = transform.transform_point2(DVec2::new(0.4, side.sign() * 0.7));
+			let stretched = stretched_transform(transform, handle, pointer).unwrap();
+			assert!(stretched.matrix2.determinant() * transform.matrix2.determinant() > 0., "the gradient shouldn't mirror");
+			for point in [DVec2::ZERO, DVec2::X] {
+				assert!(stretched.transform_point2(point).abs_diff_eq(transform.transform_point2(point), 1e-9));
+			}
+
+			// The handle lands as far across the line as the pointer, sliding only across it, and the lean along the line stays
+			let (old_handle, new_handle) = (transform.transform_point2(handle), stretched.transform_point2(handle));
+			assert!(((new_handle - transform.translation).dot(along.perp()) - (pointer - transform.translation).dot(along.perp())).abs() < 1e-9);
+			assert!((new_handle - old_handle).dot(along).abs() < 1e-9);
+			assert!((stretched.matrix2.y_axis.dot(along) - transform.matrix2.y_axis.dot(along)).abs() < 1e-9);
+
+			// Onto the line, it would collapse
+			assert_eq!(stretched_transform(transform, handle, transform.transform_point2(DVec2::new(0.5, 0.))), None);
+		}
 	}
 
 	#[test]

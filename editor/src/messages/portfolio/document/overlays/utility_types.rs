@@ -434,6 +434,12 @@ impl OverlayContext {
 		self.record(move |overlays| overlays.manipulator_handle(position, selected, color.as_deref()));
 	}
 
+	/// Draws a handle like [`Self::manipulator_handle`] outlined in `color`, and filled with it too where `selected`.
+	pub fn colored_manipulator_handle(&mut self, position: DVec2, selected: bool, color: &str) {
+		let color = color.to_owned();
+		self.record(move |overlays| overlays.filled_manipulator_handle(position, if selected { &color } else { COLOR_OVERLAY_WHITE }, &color));
+	}
+
 	pub fn manipulator_anchor(&mut self, position: DVec2, selected: bool, color: Option<&str>) {
 		let color = owned(color);
 		self.record(move |overlays| overlays.manipulator_anchor(position, selected, color.as_deref()));
@@ -833,16 +839,17 @@ impl OverlayContextInternal {
 	}
 
 	fn manipulator_handle(&mut self, position: DVec2, selected: bool, color: Option<&str>) {
+		let fill = if selected { COLOR_OVERLAY_BLUE } else { COLOR_OVERLAY_WHITE };
+		self.filled_manipulator_handle(position, fill, color.unwrap_or(COLOR_OVERLAY_BLUE));
+	}
+
+	fn filled_manipulator_handle(&mut self, position: DVec2, fill: &str, stroke: &str) {
 		let transform = self.get_transform();
 		let position = self.snap_to_physical_pixel_center(position);
 
 		let circle = kurbo::Circle::new((position.x, position.y), MANIPULATOR_GROUP_MARKER_SIZE / 2.);
-
-		let fill = if selected { COLOR_OVERLAY_BLUE } else { COLOR_OVERLAY_WHITE };
 		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(fill), None, &circle);
-
-		self.scene
-			.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(color.unwrap_or(COLOR_OVERLAY_BLUE)), None, &circle);
+		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(stroke), None, &circle);
 	}
 
 	fn hover_manipulator_handle(&mut self, position: DVec2, selected: bool) {

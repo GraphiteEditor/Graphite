@@ -156,6 +156,8 @@ pub const GRADIENT_STOP_MIN_VIEWPORT_GAP: f64 = 10.;
 pub const GRADIENT_CONTOUR_RIM_GRAB_DISTANCE: f64 = 5.;
 // In viewport pixels, within which a dragged contour handle snaps onto making its contour a line or a point
 pub const GRADIENT_CONTOUR_SNAP_DISTANCE: f64 = 4.;
+// In viewport pixels, the shortest an end circle's semi-minor axis lines are drawn, below which they have no aspect handles at their tips
+pub const GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH: f64 = 20.;
 
 // PEN TOOL
 pub const CREATE_CURVE_THRESHOLD: f64 = 5.;
