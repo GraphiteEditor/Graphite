@@ -908,7 +908,7 @@ fn random_fields_match_the_cpu_zoomed_out_and_away_from_the_origin() {
 	let (width, origin) = (32, glam::DVec2::new(-1000., -600.));
 	let placement = DAffine2::from_translation(origin) * DAffine2::from_scale(glam::DVec2::splat(2. * width as f64));
 	let view = DAffine2::from_scale(glam::DVec2::splat(0.5)) * DAffine2::from_translation(-origin);
-	let noise = |amount, distribution, monochromatic| EffectOperation::AddNoise {
+	let noise = |amount, distribution, monochromatic| EffectOperation::Speckle {
 		amount,
 		distribution,
 		monochromatic,
@@ -959,7 +959,7 @@ fn random_fields_stay_in_place_far_from_the_origin() {
 
 	// Noise over an endless color whose cells lie past where 32-bit floats hold every integer, rendered there and a pixel further right
 	let size = UVec2::splat(16);
-	let noise = EffectOperation::AddNoise {
+	let noise = EffectOperation::Speckle {
 		amount: 40.,
 		distribution: NoiseDistribution::Uniform,
 		monochromatic: false,
@@ -4155,7 +4155,7 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		vec![blur(2., false, false), edges_only(200., 0.)],
 		vec![blur(2., false, false), unsharp(150., 0., 0.)],
 	]);
-	let noise = |amount, distribution, monochromatic| EffectOperation::AddNoise {
+	let noise = |amount, distribution, monochromatic| EffectOperation::Speckle {
 		amount,
 		distribution,
 		monochromatic,

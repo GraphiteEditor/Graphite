@@ -728,7 +728,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 			| EffectOperation::MinimumMaximum { .. }
 			| EffectOperation::Sharpen { .. }
 			| EffectOperation::HighPass { .. }
-			| EffectOperation::AddNoise { .. }
+			| EffectOperation::Speckle { .. }
 			| EffectOperation::Dissolve { .. } => {
 				merge_beneath(&mut full, &mut filled, &mut beneath);
 				// A filter sharpening the coverage fades the fill's result by the share of the full-strength coverage each pixel's fill left, as if the fill faded the result
@@ -1727,7 +1727,7 @@ mod tests {
 
 	#[test]
 	fn random_fields_move_and_scale_with_the_content_after_them() {
-		let noise = EffectOperation::AddNoise {
+		let noise = EffectOperation::Speckle {
 			amount: 30.,
 			distribution: graphic_types::NoiseDistribution::Uniform,
 			monochromatic: false,
