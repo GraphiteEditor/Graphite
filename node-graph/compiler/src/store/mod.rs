@@ -8,13 +8,15 @@ mod values;
 
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
-use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, ValueCell};
+use crate::ids::{ContextNameId, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell};
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, HashContext};
 use network::{CompileMetadata, Implementation, Input, Node, NodeAttributes};
 use types::TypeInterner;
+
+pub(crate) use types::Type;
 use values::Value;
 
 #[derive(Default)]
@@ -42,6 +44,22 @@ impl Snapshot<'_> {
 
 	pub fn changed_values(&self) -> impl Iterator<Item = ValueCell> + '_ {
 		self.store.graph.changed_values().iter().copied()
+	}
+
+	pub(crate) fn node(&self, location: NetworkLocation, id: NodeId) -> Option<&Node> {
+		self.store.graph.node(location, id).ok()
+	}
+
+	pub(crate) fn ty(&self, id: TypeId) -> Type {
+		self.store.types.get(id)
+	}
+
+	pub(crate) fn type_name(&self, id: NameId) -> &str {
+		self.store.types.name(id)
+	}
+
+	pub(crate) fn identifier(&self, id: IdentifierId) -> &str {
+		self.store.identifiers.get(id)
 	}
 }
 
