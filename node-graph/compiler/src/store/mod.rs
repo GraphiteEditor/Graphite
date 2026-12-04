@@ -4,11 +4,12 @@ mod network;
 #[cfg(test)]
 mod tests;
 mod types;
+mod value_log;
 mod values;
 
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
-use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, StoreId, TypeId, ValueCell, ValueSlot};
+use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, StoreId, TypeId, ValueCell, ValueSlot};
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
@@ -46,11 +47,6 @@ pub struct Snapshot<'store> {
 	store: &'store Store,
 }
 
-pub struct Changes {
-	pub values: Vec<ValueCell>,
-	pub targets: Vec<HashTarget>,
-}
-
 impl Snapshot<'_> {
 	#[must_use]
 	pub fn root_hash(&self) -> ContentHash {
@@ -62,12 +58,19 @@ impl Snapshot<'_> {
 		self.store.graph.network(location).ok()?.hash
 	}
 
-	pub fn changed_values(&self) -> impl Iterator<Item = ValueCell> + '_ {
-		self.store.graph.changed_values().iter().copied()
+	#[must_use]
+	pub fn generation(&self) -> Generation {
+		self.store.graph.generation()
 	}
 
-	pub fn changed_targets(&self) -> impl Iterator<Item = HashTarget> + '_ {
-		self.store.graph.changed_targets().iter().copied()
+	#[must_use]
+	pub fn rehashed_since(&self, target: HashTarget, seen: Generation) -> bool {
+		self.store.graph.rehashed_at(target).is_none_or(|rehashed_at| rehashed_at > seen)
+	}
+
+	#[must_use]
+	pub fn values_changed_since(&self, seen: Generation) -> Option<impl Iterator<Item = ValueCell> + '_> {
+		self.store.graph.value_log().since(seen)
 	}
 
 	pub(crate) fn store_id(&self) -> StoreId {
@@ -117,14 +120,6 @@ impl Store {
 
 	pub fn links(&self) -> impl Iterator<Item = Link> + '_ {
 		self.graph.links()
-	}
-
-	pub fn take_changes(&mut self) -> Changes {
-		let (values, targets) = self.graph.take_changes();
-		Changes {
-			values: values.into_iter().collect(),
-			targets: targets.into_iter().collect(),
-		}
 	}
 
 	fn intern_identifier(&mut self, name: String) -> IdentifierId {
@@ -186,6 +181,7 @@ impl Store {
 			},
 			compile_metadata: self.compile_metadata_from(description.compile_metadata),
 			cone_hash: None,
+			rehashed_at: Generation::default(),
 		}
 	}
 

@@ -1,11 +1,12 @@
 use super::multimap::MultiMap;
 use super::network::{Implementation, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
+use super::value_log::ValueLog;
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
-use crate::ids::{HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
+use crate::ids::{Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
 use crate::link::LinkedHashes;
 use crate::sink::SinkError;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 mod refresh;
 #[cfg(test)]
@@ -24,8 +25,8 @@ pub(crate) struct Graph {
 	observed_target_hashes: FxHashMap<Link, Option<ContentHash>>,
 	values: ValueArena,
 	dirty: Vec<HashTarget>,
-	changed_values: FxHashSet<ValueCell>,
-	changed_targets: FxHashSet<HashTarget>,
+	generation: Generation,
+	value_log: ValueLog,
 }
 
 impl Graph {
@@ -52,16 +53,19 @@ impl Graph {
 		self.values.insert(value)
 	}
 
-	pub(crate) fn changed_values(&self) -> &FxHashSet<ValueCell> {
-		&self.changed_values
+	pub(crate) fn generation(&self) -> Generation {
+		self.generation
 	}
 
-	pub(crate) fn changed_targets(&self) -> &FxHashSet<HashTarget> {
-		&self.changed_targets
+	pub(crate) fn rehashed_at(&self, target: HashTarget) -> Option<Generation> {
+		match target {
+			HashTarget::Node(location, id) => self.node(location, id).ok().map(|node| node.rehashed_at),
+			HashTarget::Network(location) => self.network(location).ok().map(|network| network.rehashed_at),
+		}
 	}
 
-	pub(crate) fn take_changes(&mut self) -> (FxHashSet<ValueCell>, FxHashSet<HashTarget>) {
-		(std::mem::take(&mut self.changed_values), std::mem::take(&mut self.changed_targets))
+	pub(crate) fn value_log(&self) -> &ValueLog {
+		&self.value_log
 	}
 
 	pub(crate) fn is_refreshed(&self) -> bool {
@@ -178,7 +182,7 @@ impl Graph {
 			Some((_, ty, hash)) if is_parameter && ty == value.ty && hash == value.hash => Ok(()),
 			Some((slot, ty, _)) if is_parameter && ty == value.ty => {
 				self.values.replace(slot, value);
-				self.changed_values.insert(ValueCell::Input { network: location, node: id, index });
+				self.record_changed_value(ValueCell::Input { network: location, node: id, index });
 				Ok(())
 			}
 			_ => {
@@ -232,9 +236,13 @@ impl Graph {
 			if let (Input::Value(before), Input::Value(after)) = (before, after)
 				&& self.value_hash(before) != self.value_hash(after)
 			{
-				self.changed_values.insert(cell(index));
+				self.record_changed_value(cell(index));
 			}
 		}
+	}
+
+	fn record_changed_value(&mut self, cell: ValueCell) {
+		self.value_log.record(self.generation.next(), cell);
 	}
 
 	fn value_hash(&self, slot: ValueSlot) -> Option<ContentHash> {

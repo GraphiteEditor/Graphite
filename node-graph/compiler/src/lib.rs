@@ -13,4 +13,4 @@ pub mod link;
 pub mod sink;
 mod store;
 
-pub use store::{Changes, Snapshot, Store};
+pub use store::{Snapshot, Store};

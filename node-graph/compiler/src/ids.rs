@@ -50,6 +50,15 @@ impl ValueCell {
 	}
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Generation(u64);
+
+impl Generation {
+	pub(crate) fn next(self) -> Self {
+		Self(self.0 + 1)
+	}
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueRole {
 	Parameter,

@@ -1,7 +1,7 @@
 use super::multimap::MultiMap;
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
-use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NodeId, TypeId, ValueRole, ValueSlot};
+use crate::ids::{ContextNameId, Generation, IdentifierId, Link, NetworkId, NodeId, TypeId, ValueRole, ValueSlot};
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +49,7 @@ pub(crate) struct Node {
 	pub(crate) attributes: NodeAttributes,
 	pub(crate) compile_metadata: CompileMetadata,
 	pub(crate) cone_hash: Option<ContentHash>,
+	pub(crate) rehashed_at: Generation,
 }
 
 #[derive(Debug, Default)]
@@ -58,6 +59,7 @@ pub(crate) struct Network {
 	pub(crate) scope_injections: FxHashMap<IdentifierId, (NodeId, TypeId)>,
 	pub(crate) consumers: MultiMap<NodeId, NodeId>,
 	pub(crate) hash: Option<ContentHash>,
+	pub(crate) rehashed_at: Generation,
 }
 
 pub(crate) fn connect(consumers: &mut MultiMap<NodeId, NodeId>, consumer: NodeId, inputs: &[Input]) {
