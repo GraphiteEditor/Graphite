@@ -1,3 +1,7 @@
+mod interner;
+
+pub use interner::IrType;
+
 use crate::content_hash::ContentHash;
 use std::any::Any;
 use std::ops::Range;
@@ -11,6 +15,12 @@ pub struct ImplementationId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IrTypeId(pub(crate) u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IrNameId(pub(crate) u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IrIdentifierId(pub(crate) u32);
 
 pub enum IrNodeKind {
 	Proto { implementation: ImplementationId },

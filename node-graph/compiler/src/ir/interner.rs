@@ -1,0 +1,64 @@
+use super::{IrIdentifierId, IrNameId, IrTypeId};
+use crate::content_hash::ContentHash;
+use crate::interner::Interner;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IrType {
+	Generic(IrNameId),
+	Concrete(IrNameId),
+	Function { argument: IrTypeId, output: IrTypeId },
+	Item(IrTypeId),
+	List(IrTypeId),
+}
+
+#[derive(Default)]
+pub(crate) struct IrInterner {
+	identifiers: Interner<Box<str>, IrIdentifierId>,
+	names: Interner<Box<str>, IrNameId>,
+	types: Interner<IrType, IrTypeId>,
+}
+
+impl IrInterner {
+	pub(crate) fn intern_identifier(&mut self, identifier: &str) -> IrIdentifierId {
+		self.identifiers.intern(identifier.into(), ContentHash::of)
+	}
+
+	pub(crate) fn intern_name(&mut self, name: &str) -> IrNameId {
+		self.names.intern(name.into(), ContentHash::of)
+	}
+
+	pub(crate) fn intern_type(&mut self, ty: IrType) -> IrTypeId {
+		if let Some(id) = self.types.find(&ty) {
+			return id;
+		}
+
+		let content_hash = self.content_hash_of(ty);
+		self.types.intern(ty, |_| content_hash)
+	}
+
+	pub(crate) fn identifier(&self, id: IrIdentifierId) -> &str {
+		self.identifiers.get(id)
+	}
+
+	pub(crate) fn name(&self, id: IrNameId) -> &str {
+		self.names.get(id)
+	}
+
+	pub(crate) fn ty(&self, id: IrTypeId) -> IrType {
+		*self.types.get(id)
+	}
+
+	pub(crate) fn type_hash(&self, id: IrTypeId) -> ContentHash {
+		self.types.content_hash(id)
+	}
+
+	fn content_hash_of(&self, ty: IrType) -> ContentHash {
+		match ty {
+			IrType::Generic(name) => ContentHash::of(&("Generic", self.names.content_hash(name))),
+			IrType::Concrete(name) => ContentHash::of(&("Concrete", self.names.content_hash(name))),
+			IrType::Function { argument, output } => ContentHash::of(&("Function", self.type_hash(argument), self.type_hash(output))),
+			IrType::Item(element) => ContentHash::of(&("Item", self.type_hash(element))),
+			IrType::List(element) => ContentHash::of(&("List", self.type_hash(element))),
+		}
+	}
+}

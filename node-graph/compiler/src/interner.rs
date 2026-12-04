@@ -1,5 +1,6 @@
 use crate::content_hash::ContentHash;
 use crate::ids::{ContextNameId, IdentifierId, NameId, TypeId};
+use crate::ir::{IrIdentifierId, IrNameId, IrTypeId};
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
 
@@ -8,45 +9,23 @@ pub(crate) trait InternedId: Copy {
 	fn index(self) -> usize;
 }
 
-impl InternedId for IdentifierId {
-	fn from_index(index: u32) -> Self {
-		Self(index)
-	}
+macro_rules! interned_ids {
+	($($id:ty),*) => {
+		$(
+			impl InternedId for $id {
+				fn from_index(index: u32) -> Self {
+					Self(index)
+				}
 
-	fn index(self) -> usize {
-		self.0 as usize
-	}
+				fn index(self) -> usize {
+					self.0 as usize
+				}
+			}
+		)*
+	};
 }
 
-impl InternedId for TypeId {
-	fn from_index(index: u32) -> Self {
-		Self(index)
-	}
-
-	fn index(self) -> usize {
-		self.0 as usize
-	}
-}
-
-impl InternedId for ContextNameId {
-	fn from_index(index: u32) -> Self {
-		Self(index)
-	}
-
-	fn index(self) -> usize {
-		self.0 as usize
-	}
-}
-
-impl InternedId for NameId {
-	fn from_index(index: u32) -> Self {
-		Self(index)
-	}
-
-	fn index(self) -> usize {
-		self.0 as usize
-	}
-}
+interned_ids!(IdentifierId, TypeId, ContextNameId, NameId, IrIdentifierId, IrNameId, IrTypeId);
 
 pub(crate) struct Interner<Value, Id> {
 	ids: FxHashMap<Value, Id>,

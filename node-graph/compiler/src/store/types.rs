@@ -1,7 +1,7 @@
-use super::interner::Interner;
 use crate::content_hash::ContentHash;
 use crate::description::TypeDescription;
 use crate::ids::{NameId, TypeId};
+use crate::interner::Interner;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Type {
