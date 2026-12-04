@@ -48,18 +48,11 @@ impl Store {
 	}
 
 	fn intern_identifier(&mut self, name: String) -> IdentifierId {
-		let content_hash = ContentHash::of(&name);
-		self.identifiers.intern(name.into(), content_hash)
+		self.identifiers.intern(name.into(), ContentHash::of)
 	}
 
 	fn intern_context_names(&mut self, names: Vec<String>) -> Box<[ContextNameId]> {
-		names
-			.into_iter()
-			.map(|name| {
-				let content_hash = ContentHash::of(&name);
-				self.context_names.intern(name.into(), content_hash)
-			})
-			.collect()
+		names.into_iter().map(|name| self.context_names.intern(name.into(), ContentHash::of)).collect()
 	}
 
 	fn compile_metadata_from(&mut self, description: CompileMetadataDescription) -> CompileMetadata {

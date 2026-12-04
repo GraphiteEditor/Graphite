@@ -30,12 +30,16 @@ impl TypeInterner {
 			TypeDescription::Item(element) => Type::Item(self.intern(*element)),
 			TypeDescription::List(element) => Type::List(self.intern(*element)),
 		};
-		self.types.intern(ty, self.content_hash_of(ty))
+		if let Some(id) = self.types.find(&ty) {
+			return id;
+		}
+
+		let content_hash = self.content_hash_of(ty);
+		self.types.intern(ty, |_| content_hash)
 	}
 
 	fn intern_name(&mut self, name: String) -> NameId {
-		let content_hash = ContentHash::of(&name);
-		self.names.intern(name.into(), content_hash)
+		self.names.intern(name.into(), ContentHash::of)
 	}
 
 	fn content_hash_of(&self, ty: Type) -> ContentHash {

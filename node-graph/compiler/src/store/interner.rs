@@ -55,17 +55,21 @@ pub(crate) struct Interner<Value, Id> {
 }
 
 impl<Value: Clone + Eq + Hash, Id: InternedId> Interner<Value, Id> {
-	pub(crate) fn intern(&mut self, value: Value, content_hash: ContentHash) -> Id {
+	pub(crate) fn intern(&mut self, value: Value, content_hash: impl FnOnce(&Value) -> ContentHash) -> Id {
 		if let Some(&id) = self.ids.get(&value) {
 			return id;
 		}
 
 		let index = u32::try_from(self.values.len()).expect("fewer than 2^32 distinct interned values");
 		let id = Id::from_index(index);
+		self.content_hashes.push(content_hash(&value));
 		self.values.push(value.clone());
-		self.content_hashes.push(content_hash);
 		self.ids.insert(value, id);
 		id
+	}
+
+	pub(crate) fn find(&self, value: &Value) -> Option<Id> {
+		self.ids.get(value).copied()
 	}
 
 	pub(crate) fn get(&self, id: Id) -> &Value {
