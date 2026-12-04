@@ -152,6 +152,10 @@ pub const GRADIENT_MIDPOINT_DIAMOND_RADIUS: f64 = 4.;
 pub const GRADIENT_MIDPOINT_MIN: f64 = 0.01;
 pub const GRADIENT_MIDPOINT_MAX: f64 = 0.99;
 pub const GRADIENT_STOP_MIN_VIEWPORT_GAP: f64 = 10.;
+// In viewport pixels from a contour's dashed rim, within which a press takes hold of it
+pub const GRADIENT_CONTOUR_RIM_GRAB_DISTANCE: f64 = 5.;
+// In viewport pixels, within which a dragged contour handle snaps onto making its contour a line or a point
+pub const GRADIENT_CONTOUR_SNAP_DISTANCE: f64 = 4.;
 
 // PEN TOOL
 pub const CREATE_CURVE_THRESHOLD: f64 = 5.;

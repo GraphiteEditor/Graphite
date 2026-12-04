@@ -57,6 +57,11 @@ pub enum GraphOperationMessage {
 		layer: LayerNodeIdentifier,
 		gradient_form: GradientForm,
 	},
+	GradientCurvatureSet {
+		layer: LayerNodeIdentifier,
+		/// The start and end curvatures.
+		curvatures: [f64; 2],
+	},
 	GradientSpreadSet {
 		layer: LayerNodeIdentifier,
 		gradient_spread: GradientSpread,

@@ -404,6 +404,12 @@ impl OverlayContext {
 		self.record(move |overlays| overlays.dashed_polygon(&polygon, stroke_color.as_deref(), color_fill.as_deref(), dash_width, dash_gap_width, dash_offset));
 	}
 
+	/// Strokes the open path through these points, unlike [`Self::dashed_polygon`], which closes it.
+	pub fn dashed_polyline(&mut self, points: &[DVec2], color: Option<&str>, dash_width: Option<f64>, dash_gap_width: Option<f64>, dash_offset: Option<f64>) {
+		let (points, color) = (points.to_vec(), owned(color));
+		self.record(move |overlays| overlays.dashed_polyline(&points, color.as_deref(), dash_width, dash_gap_width, dash_offset));
+	}
+
 	pub fn line(&mut self, start: DVec2, end: DVec2, color: Option<&str>, thickness: Option<f64>) {
 		let color = owned(color);
 		self.record(move |overlays| overlays.line(start, end, color.as_deref(), thickness));
@@ -783,6 +789,24 @@ impl OverlayContextInternal {
 		}
 
 		self.stroke_in_view(&stroke, Self::parse_color(stroke_color), &path);
+	}
+
+	fn dashed_polyline(&mut self, points: &[DVec2], color: Option<&str>, dash_width: Option<f64>, dash_gap_width: Option<f64>, dash_offset: Option<f64>) {
+		let mut points = points.iter().map(|&point| self.snap_to_physical_pixel_center(point));
+		let Some(first) = points.next() else { return };
+
+		let mut path = BezPath::new();
+		path.move_to(kurbo::Point::new(first.x, first.y));
+		for point in points {
+			path.line_to(kurbo::Point::new(point.x, point.y));
+		}
+
+		let mut stroke = kurbo::Stroke::new(1.);
+		if let Some(dash_width) = dash_width {
+			stroke = stroke.with_dashes(dash_offset.unwrap_or(0.), [dash_width, dash_gap_width.unwrap_or(1.)]);
+		}
+
+		self.stroke_in_view(&stroke, Self::parse_color(color.unwrap_or(COLOR_OVERLAY_BLUE)), &path);
 	}
 
 	fn line(&mut self, start: DVec2, end: DVec2, color: Option<&str>, thickness: Option<f64>) {
