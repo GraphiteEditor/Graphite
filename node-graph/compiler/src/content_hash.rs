@@ -29,6 +29,26 @@ impl Hasher for ContentHasher {
 		self.0.write(bytes);
 	}
 
+	fn write_u8(&mut self, integer: u8) {
+		self.0.write_u8(integer);
+	}
+
+	fn write_u16(&mut self, integer: u16) {
+		self.0.write_u16(integer);
+	}
+
+	fn write_u32(&mut self, integer: u32) {
+		self.0.write_u32(integer);
+	}
+
+	fn write_u64(&mut self, integer: u64) {
+		self.0.write_u64(integer);
+	}
+
+	fn write_usize(&mut self, integer: usize) {
+		self.0.write_usize(integer);
+	}
+
 	fn finish(&self) -> u64 {
 		self.0.finish()
 	}
