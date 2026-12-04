@@ -11,7 +11,6 @@ pub enum CompileErrorKind {
 	UnresolvedScope,
 	Cycle,
 	UnsupportedImplementation,
-	UnsupportedInput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

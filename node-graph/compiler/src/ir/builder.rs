@@ -1,6 +1,7 @@
 use super::{IrArena, IrIdentifierId, IrInterner, IrNodeId, IrNodeKind, IrTypeId};
 use crate::content_hash::ContentHash;
-use crate::ids::ValueCell;
+use crate::description::Reflection;
+use crate::ids::{NodeId, ValueCell};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -39,6 +40,11 @@ impl IrBuilder {
 	pub(crate) fn constant(&mut self, ty: IrTypeId, payload: Arc<dyn Any + Send + Sync>, value_hash: ContentHash) -> IrNodeId {
 		let content_hash = ContentHash::of(&("Constant", self.interner.type_hash(ty), value_hash));
 		self.arena.intern(IrNodeKind::Constant { ty, payload }, &[], content_hash)
+	}
+
+	pub(crate) fn reflection(&mut self, reflection: Reflection, path: Box<[NodeId]>) -> IrNodeId {
+		let content_hash = ContentHash::of(&("Reflection", reflection, &path));
+		self.arena.intern(IrNodeKind::Reflection { reflection, path }, &[], content_hash)
 	}
 
 	pub(crate) fn proto(&mut self, identifier: IrIdentifierId, inputs: &[IrNodeId]) -> IrNodeId {

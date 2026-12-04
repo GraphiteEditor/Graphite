@@ -1,5 +1,6 @@
 use super::*;
 use crate::compile::{CompileError, CompileErrorKind};
+use crate::description::Reflection;
 use crate::ids::ValueCell;
 
 fn input_error(network: NetworkLocation, reading_node: u64, kind: CompileErrorKind) -> CompileError {
@@ -220,6 +221,35 @@ fn a_scope_input_without_an_injection_is_reported_as_unresolved() {
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
 	assert_eq!(errors, [input_error(ROOT, 1, CompileErrorKind::UnresolvedScope)]);
+}
+
+fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection, Vec<NodeId>)> {
+	let reader = compiled.exports[export]?;
+	match &compiled.node(compiled.inputs(reader)[0]).kind {
+		IrNodeKind::Reflection { reflection, path } => Some((*reflection, path.to_vec())),
+		_ => None,
+	}
+}
+
+#[test]
+fn a_reflection_input_lowers_to_the_document_path_of_its_reader() {
+	let mut store = Store::default();
+	store.add_network(DEFINITION_ID).unwrap();
+	store
+		.add_node(DEFINITION, NodeId(1), proto_node("Monitor", vec![InputDescription::Reflection(Reflection::NodePath)]))
+		.unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+	store.add_node(ROOT, NodeId(10), network_node(DEFINITION_ID, vec![])).unwrap();
+	store.add_node(ROOT, NodeId(11), network_node(DEFINITION_ID, vec![])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(10))).unwrap();
+	store.set_export(ROOT, 1, Some(reads(11))).unwrap();
+
+	compiled(&mut store, |compiled| {
+		assert_eq!(compiled.errors, []);
+		assert_eq!(reflected_path(compiled, 0), Some((Reflection::NodePath, vec![NodeId(10), NodeId(1)])));
+		assert_eq!(reflected_path(compiled, 1), Some((Reflection::NodePath, vec![NodeId(11), NodeId(1)])));
+		assert_ne!(compiled.exports[0], compiled.exports[1]);
+	});
 }
 
 #[test]

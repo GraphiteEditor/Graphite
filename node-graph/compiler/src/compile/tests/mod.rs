@@ -74,6 +74,6 @@ fn compiled<Result>(store: &mut Store, inspect: impl FnOnce(&CompiledGraph) -> R
 fn proto_identifier<'graph>(compiled: &'graph CompiledGraph, id: IrNodeId) -> Option<&'graph str> {
 	match compiled.node(id).kind {
 		IrNodeKind::Proto { identifier } => Some(compiled.identifier(identifier)),
-		IrNodeKind::Parameter { .. } | IrNodeKind::Constant { .. } => None,
+		IrNodeKind::Parameter { .. } | IrNodeKind::Constant { .. } | IrNodeKind::Reflection { .. } => None,
 	}
 }

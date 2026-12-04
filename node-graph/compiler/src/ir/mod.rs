@@ -7,7 +7,8 @@ pub(crate) use builder::IrBuilder;
 pub(crate) use interner::IrInterner;
 
 use crate::content_hash::ContentHash;
-use crate::ids::ValueCell;
+use crate::description::Reflection;
+use crate::ids::{NodeId, ValueCell};
 use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::ops::Range;
@@ -29,6 +30,7 @@ pub enum IrNodeKind {
 	Proto { identifier: IrIdentifierId },
 	Parameter { ty: IrTypeId, cell: ValueCell },
 	Constant { ty: IrTypeId, payload: Arc<dyn Any + Send + Sync> },
+	Reflection { reflection: Reflection, path: Box<[NodeId]> },
 }
 
 pub struct IrNode {

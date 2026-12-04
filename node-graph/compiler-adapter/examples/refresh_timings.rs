@@ -119,9 +119,7 @@ fn main() {
 		let ir_node_count = reachable_node_count(&compiled);
 		let error_count = compiled.errors.len();
 
-		println!(
-			"{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?} {cold_compile:>12.3?} {recompile:>10.3?} {ir_node_count:>9} {error_count:>7}"
-		);
+		println!("{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?} {cold_compile:>12.3?} {recompile:>10.3?} {ir_node_count:>9} {error_count:>7}");
 		if let Some(error) = compiled.errors.first() {
 			println!("{:>26} first error: {error:?}", "");
 		}
