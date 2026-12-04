@@ -2658,6 +2658,8 @@ name = "graphene-compiler-adapter"
 version = "0.0.0"
 dependencies = [
  "core-types",
+ "document-loader",
+ "futures",
  "graph-craft",
  "graphene-compiler",
 ]

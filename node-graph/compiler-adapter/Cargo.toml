@@ -17,3 +17,7 @@ workspace = true
 core-types = { workspace = true }
 graph-craft = { workspace = true }
 graphene-compiler = { workspace = true }
+
+[dev-dependencies]
+document-loader = { workspace = true }
+futures = { workspace = true }
