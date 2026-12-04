@@ -7,12 +7,13 @@ use super::{CompileCache, CompiledGraph, compile};
 use crate::Store;
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, TypeDescription, ValueDescription};
-use crate::ids::{NetworkId, NetworkLocation, NodeId};
+use crate::ids::{DocumentId, NetworkId, NetworkLocation, NodeId};
 use crate::ir::{IrNodeId, IrNodeKind};
-use crate::link::NoLinks;
+use crate::link::{NoLinks, SingleDocument};
 use crate::sink::GraphSink;
 use std::sync::Arc;
 
+const DOCUMENT: DocumentId = DocumentId(1);
 const ROOT: NetworkLocation = NetworkLocation::Root;
 const DEFINITION_ID: NetworkId = NetworkId(7);
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(DEFINITION_ID);
@@ -66,9 +67,15 @@ fn reads_output(node: u64, output: u32) -> InputDescription {
 }
 
 fn compiled<Result>(store: &mut Store, inspect: impl FnOnce(&CompiledGraph) -> Result) -> Result {
-	let snapshot = store.snapshot(&NoLinks);
-	let mut cache = CompileCache::default();
-	inspect(&compile(&snapshot, &mut cache))
+	compiled_with(store, &mut CompileCache::default(), inspect)
+}
+
+fn compiled_with<Result>(store: &mut Store, cache: &mut CompileCache, inspect: impl FnOnce(&CompiledGraph) -> Result) -> Result {
+	let document = SingleDocument {
+		id: DOCUMENT,
+		snapshot: store.snapshot(&NoLinks),
+	};
+	inspect(&compile(DOCUMENT, &document, cache))
 }
 
 fn proto_identifier<'graph>(compiled: &'graph CompiledGraph, id: IrNodeId) -> Option<&'graph str> {

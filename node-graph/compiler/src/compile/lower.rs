@@ -1,8 +1,9 @@
 use super::output::{CompileError, CompileErrorKind};
 use super::passes::Passes;
 use super::slots::{InstanceKey, InstancePathId, Outputs, SlotCache, SlotKey};
-use crate::ids::{Generation, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole};
+use crate::ids::{DocumentId, Generation, IdentifierId, Link, NetworkLocation, NodeId, ValueCell, ValueRole};
 use crate::ir::IrNodeId;
+use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
 use rustc_hash::FxHashMap;
 
@@ -15,7 +16,15 @@ struct Task {
 	node: NodeId,
 }
 
-struct NetworkInstance {
+#[derive(Clone, Copy)]
+struct InstanceSource<'s> {
+	document: DocumentId,
+	snapshot: Snapshot<'s>,
+	location: NetworkLocation,
+}
+
+struct NetworkInstance<'s> {
+	source: InstanceSource<'s>,
 	key: InstanceKey,
 	imports: Vec<Option<IrNodeId>>,
 	scope_bindings: Vec<(IdentifierId, Option<IrNodeId>)>,
@@ -41,21 +50,19 @@ pub(crate) struct LoweredGraph {
 	pub(crate) lowered_nodes: usize,
 }
 
-pub(crate) struct Lowering<'a, 'store> {
-	snapshot: &'a Snapshot<'store>,
-	generation: Generation,
+pub(crate) struct Lowering<'a, 's> {
+	documents: &'s dyn DocumentSnapshots,
 	slots: &'a mut SlotCache,
-	instances: Vec<NetworkInstance>,
+	instances: Vec<NetworkInstance<'s>>,
 	states: FxHashMap<Task, NodeState>,
 	lowered_nodes: usize,
 	passes: Passes<'a>,
 }
 
-impl<'a, 'store> Lowering<'a, 'store> {
-	pub(crate) fn new(snapshot: &'a Snapshot<'store>, passes: Passes<'a>, slots: &'a mut SlotCache) -> Self {
+impl<'a, 's> Lowering<'a, 's> {
+	pub(crate) fn new(documents: &'s dyn DocumentSnapshots, passes: Passes<'a>, slots: &'a mut SlotCache) -> Self {
 		Self {
-			snapshot,
-			generation: snapshot.generation(),
+			documents,
 			slots,
 			instances: Vec::new(),
 			states: FxHashMap::default(),
@@ -64,12 +71,18 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		}
 	}
 
-	pub(crate) fn lower_root(mut self) -> LoweredGraph {
-		let root_key = InstanceKey {
-			path: InstancePathId::ROOT,
+	pub(crate) fn lower_root(mut self, document: DocumentId) -> LoweredGraph {
+		let Some(snapshot) = self.documents.snapshot(document) else {
+			self.passes.report(document, NetworkLocation::Root, None, CompileErrorKind::MissingLink);
+			return self.finish_lowering(Vec::new());
+		};
+
+		let source = InstanceSource {
+			document,
+			snapshot,
 			location: NetworkLocation::Root,
 		};
-		let root = self.add_instance(root_key, Vec::new(), Vec::new(), None);
+		let root = self.add_instance(source, InstancePathId::ROOT, Vec::new(), Vec::new(), None);
 		let mut stack = self.exported_tasks(root);
 
 		while let Some(&task) = stack.last() {
@@ -102,8 +115,13 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			}
 		}
 
+		let exports = self.instance_outputs(root);
+		self.finish_lowering(exports)
+	}
+
+	fn finish_lowering(self, exports: Vec<Option<IrNodeId>>) -> LoweredGraph {
 		LoweredGraph {
-			exports: self.instance_outputs(root),
+			exports,
 			errors: self.passes.errors,
 			lowered_nodes: self.lowered_nodes,
 		}
@@ -127,9 +145,9 @@ impl<'a, 'store> Lowering<'a, 'store> {
 	}
 
 	fn dependencies(&self, task: Task, node: &Node) -> Vec<Task> {
-		let location = self.instance(task.instance).key.location;
+		let source = self.instance(task.instance).source;
 		upstream_nodes(&node.inputs)
-			.chain(self.snapshot.injected_nodes_read_by(location, node))
+			.chain(source.snapshot.injected_nodes_read_by(source.location, node))
 			.map(|node| Task { instance: task.instance, node })
 			.collect()
 	}
@@ -155,7 +173,8 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		let clean = self.passes.errors.len() == errors_before && self.inputs_are_clean(task);
 		let slot = self.slot_key(task);
 		if clean {
-			self.slots.store(slot, outputs.clone(), self.generation);
+			let generation = self.instance(task.instance).source.snapshot.generation();
+			self.slots.store(slot, outputs.clone(), generation);
 		} else {
 			self.slots.remove(slot);
 		}
@@ -189,37 +208,61 @@ impl<'a, 'store> Lowering<'a, 'store> {
 	}
 
 	fn lower_implementation(&mut self, task: Task, implementation: Implementation, inputs: Vec<Option<IrNodeId>>) -> Step {
+		let source = self.instance(task.instance).source;
 		match implementation {
-			Implementation::ProtoNode(identifier) => Step::Finished(Outputs::Single(self.passes.build_proto(self.snapshot, identifier, &inputs))),
-			Implementation::Network(definition) => self.instantiate(task, NetworkLocation::Definition(definition), inputs),
-			Implementation::Linked(_) => {
-				self.report_at(task, CompileErrorKind::UnsupportedImplementation);
+			Implementation::ProtoNode(identifier) => Step::Finished(Outputs::Single(self.passes.build_proto(source.snapshot, identifier, &inputs))),
+			Implementation::Network(definition) => self.instantiate(
+				task,
+				InstanceSource {
+					location: NetworkLocation::Definition(definition),
+					..source
+				},
+				inputs,
+			),
+			Implementation::Linked(link) => {
+				if let Some(linked) = self.linked_source(link) {
+					return self.instantiate(task, linked, inputs);
+				}
+				self.report_at(task, CompileErrorKind::MissingLink);
 				Step::Finished(Outputs::Single(None))
 			}
 		}
 	}
 
-	fn instantiate(&mut self, task: Task, location: NetworkLocation, imports: Vec<Option<IrNodeId>>) -> Step {
-		if self.is_on_instance_path(task.instance, location) {
+	fn linked_source(&self, link: Link) -> Option<InstanceSource<'s>> {
+		let snapshot = self.documents.snapshot(link.document)?;
+		snapshot.network(link.network)?;
+		Some(InstanceSource {
+			document: link.document,
+			snapshot,
+			location: link.network,
+		})
+	}
+
+	fn instantiate(&mut self, task: Task, source: InstanceSource<'s>, imports: Vec<Option<IrNodeId>>) -> Step {
+		if self.is_on_instance_path(task.instance, source) {
 			self.report_at(task, CompileErrorKind::Cycle);
 			return Step::Finished(Outputs::Single(None));
 		}
 
 		let parent_path = self.instance(task.instance).key.path;
-		let key = InstanceKey {
-			path: self.slots.child_path(parent_path, task.node),
-			location,
-		};
-		let scope_bindings = self.child_scope_bindings(task, location);
-		Step::Instantiated(self.add_instance(key, imports, scope_bindings, Some(task)))
+		let path = self.slots.child_path(parent_path, task.node);
+		let scope_bindings = self.child_scope_bindings(task, source);
+		Step::Instantiated(self.add_instance(source, path, imports, scope_bindings, Some(task)))
 	}
 
-	fn child_scope_bindings(&mut self, task: Task, location: NetworkLocation) -> Vec<(IdentifierId, Option<IrNodeId>)> {
-		let snapshot: &'a Snapshot<'store> = self.snapshot;
+	fn child_scope_bindings(&mut self, task: Task, child: InstanceSource<'s>) -> Vec<(IdentifierId, Option<IrNodeId>)> {
+		let parent = self.instance(task.instance).source;
 		let mut bindings = Vec::new();
 
-		for &key in snapshot.free_scope_keys(location) {
-			match self.scope_binding(task.instance, key) {
+		for &key in child.snapshot.free_scope_keys(child.location) {
+			let parent_key = if parent.snapshot.store_id() == child.snapshot.store_id() {
+				Some(key)
+			} else {
+				parent.snapshot.find_identifier(child.snapshot.identifier(key))
+			};
+
+			match parent_key.map_or(Err(CompileErrorKind::UnresolvedScope), |parent_key| self.scope_binding(task.instance, parent_key)) {
 				Ok(binding) => bindings.push((key, binding)),
 				Err(CompileErrorKind::UnresolvedScope) => {}
 				Err(kind) => self.report_at(task, kind),
@@ -230,7 +273,8 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 	fn scope_binding(&self, instance: InstanceId, key: IdentifierId) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let network_instance = self.instance(instance);
-		if let Some(injected) = self.snapshot.scope_injection(network_instance.key.location, key) {
+		let source = network_instance.source;
+		if let Some(injected) = source.snapshot.scope_injection(source.location, key) {
 			return self.node_output(Task { instance, node: injected }, 0);
 		}
 
@@ -243,34 +287,39 @@ impl<'a, 'store> Lowering<'a, 'store> {
 	}
 
 	fn exported_tasks(&self, instance: InstanceId) -> Vec<Task> {
-		let exports = self.network(self.instance(instance).key.location).map(|network| network.exports.as_slice()).unwrap_or_default();
+		let exports = self.network(instance).map(|network| network.exports.as_slice()).unwrap_or_default();
 		upstream_nodes(exports).map(|node| Task { instance, node }).collect()
 	}
 
 	fn instance_outputs(&mut self, instance: InstanceId) -> Vec<Option<IrNodeId>> {
-		let location = self.instance(instance).key.location;
-		let Some(network) = self.network(location) else {
-			self.passes.report(location, None, CompileErrorKind::MissingNetwork);
+		let source = self.instance(instance).source;
+		let Some(network) = self.network(instance) else {
+			self.passes.report(source.document, source.location, None, CompileErrorKind::MissingNetwork);
 			return Vec::new();
 		};
 
 		(0..)
 			.zip(&network.exports)
-			.map(|(index, &export)| self.resolve_input(instance, export, ValueCell::Export { network: location, index }, ValueRole::Parameter))
+			.map(|(index, &export)| {
+				let cell = ValueCell::Export { network: source.location, index };
+				self.resolve_input(instance, export, cell, ValueRole::Parameter)
+			})
 			.collect()
 	}
 
 	fn resolve_input(&mut self, instance: InstanceId, input: Input, cell: ValueCell, role: ValueRole) -> Option<IrNodeId> {
 		self.try_resolve_input(instance, input, cell, role).unwrap_or_else(|kind| {
-			self.passes.report(cell.network(), cell.node(), kind);
+			let document = self.instance(instance).source.document;
+			self.passes.report(document, cell.network(), cell.node(), kind);
 			None
 		})
 	}
 
 	fn try_resolve_input(&mut self, instance: InstanceId, input: Input, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
+		let source = self.instance(instance).source;
 		match input {
 			Input::Node { node, output } => self.node_output(Task { instance, node }, output),
-			Input::Value(slot) => self.passes.build_value(self.snapshot, slot, cell, role),
+			Input::Value(slot) => self.passes.build_value(source.snapshot, source.document, slot, cell, role),
 			Input::Import { index } => self.instance(instance).imports.get(index as usize).copied().ok_or(CompileErrorKind::MissingImport { index }),
 			Input::Scope(key) => self.scope_binding(instance, key),
 			Input::Reflection(reflection) => Ok(Some(self.passes.build_reflection(reflection, self.document_path(instance, cell.node())))),
@@ -286,10 +335,24 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		}
 	}
 
-	fn add_instance(&mut self, key: InstanceKey, imports: Vec<Option<IrNodeId>>, scope_bindings: Vec<(IdentifierId, Option<IrNodeId>)>, instantiated_by: Option<Task>) -> InstanceId {
+	fn add_instance(
+		&mut self,
+		source: InstanceSource<'s>,
+		path: InstancePathId,
+		imports: Vec<Option<IrNodeId>>,
+		scope_bindings: Vec<(IdentifierId, Option<IrNodeId>)>,
+		instantiated_by: Option<Task>,
+	) -> InstanceId {
+		let key = InstanceKey {
+			store: source.snapshot.store_id(),
+			path,
+			location: source.location,
+		};
 		let bound_inputs: Vec<Option<IrNodeId>> = imports.iter().copied().chain(scope_bindings.iter().map(|&(_, binding)| binding)).collect();
-		let imports_changed_at = self.slots.enter_instance(key, &bound_inputs, self.generation);
+		let imports_changed_at = self.slots.enter_instance(key, &bound_inputs, source.snapshot.generation());
+
 		self.instances.push(NetworkInstance {
+			source,
 			key,
 			imports,
 			scope_bindings,
@@ -299,11 +362,11 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		InstanceId(self.instances.len() - 1)
 	}
 
-	fn is_on_instance_path(&self, instance: InstanceId, location: NetworkLocation) -> bool {
+	fn is_on_instance_path(&self, instance: InstanceId, source: InstanceSource<'s>) -> bool {
 		let mut current = Some(instance);
 		while let Some(id) = current {
 			let instance = self.instance(id);
-			if instance.key.location == location {
+			if instance.key.store == source.snapshot.store_id() && instance.key.location == source.location {
 				return true;
 			}
 			current = instance.instantiated_by.map(|task| task.instance);
@@ -322,7 +385,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		path.into_boxed_slice()
 	}
 
-	fn instance(&self, id: InstanceId) -> &NetworkInstance {
+	fn instance(&self, id: InstanceId) -> &NetworkInstance<'s> {
 		&self.instances[id.0]
 	}
 
@@ -335,24 +398,24 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 	fn input_cell(&self, task: Task, index: u32) -> ValueCell {
 		ValueCell::Input {
-			network: self.instance(task.instance).key.location,
+			network: self.instance(task.instance).source.location,
 			node: task.node,
 			index,
 		}
 	}
 
-	fn node(&self, task: Task) -> Option<&'a Node> {
-		let snapshot: &'a Snapshot<'store> = self.snapshot;
-		snapshot.node(self.instance(task.instance).key.location, task.node)
+	fn node(&self, task: Task) -> Option<&'s Node> {
+		let source = self.instance(task.instance).source;
+		source.snapshot.node(source.location, task.node)
 	}
 
-	fn network(&self, location: NetworkLocation) -> Option<&'a Network> {
-		let snapshot: &'a Snapshot<'store> = self.snapshot;
-		snapshot.network(location)
+	fn network(&self, instance: InstanceId) -> Option<&'s Network> {
+		let source = self.instance(instance).source;
+		source.snapshot.network(source.location)
 	}
 
 	fn report_at(&mut self, task: Task, kind: CompileErrorKind) {
-		let location = self.instance(task.instance).key.location;
-		self.passes.report(location, Some(task.node), kind);
+		let source = self.instance(task.instance).source;
+		self.passes.report(source.document, source.location, Some(task.node), kind);
 	}
 }

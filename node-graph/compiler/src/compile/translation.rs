@@ -10,7 +10,7 @@ pub(crate) struct IdTranslation {
 }
 
 impl IdTranslation {
-	pub(crate) fn ty(&mut self, id: TypeId, snapshot: &Snapshot, interner: &mut IrInterner) -> IrTypeId {
+	pub(crate) fn ty(&mut self, id: TypeId, snapshot: Snapshot, interner: &mut IrInterner) -> IrTypeId {
 		if let Some(&Some(translated)) = self.types.get(id.index()) {
 			return translated;
 		}
@@ -31,7 +31,7 @@ impl IdTranslation {
 		translated
 	}
 
-	pub(crate) fn identifier(&mut self, id: IdentifierId, snapshot: &Snapshot, interner: &mut IrInterner) -> IrIdentifierId {
+	pub(crate) fn identifier(&mut self, id: IdentifierId, snapshot: Snapshot, interner: &mut IrInterner) -> IrIdentifierId {
 		if let Some(&Some(translated)) = self.identifiers.get(id.index()) {
 			return translated;
 		}

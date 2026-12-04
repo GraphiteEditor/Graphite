@@ -5,6 +5,7 @@ use crate::ids::ValueCell;
 
 fn input_error(network: NetworkLocation, reading_node: u64, kind: CompileErrorKind) -> CompileError {
 	CompileError {
+		document: DOCUMENT,
 		network,
 		reading_node: Some(NodeId(reading_node)),
 		kind,
@@ -269,6 +270,22 @@ fn one_cache_compiles_several_stores_correctly() {
 }
 
 #[test]
+fn equal_parameters_of_different_documents_stay_distinct() {
+	let mut cache = CompileCache::default();
+	let mut first = Store::default();
+	let mut second = Store::default();
+	for store in [&mut first, &mut second] {
+		store.add_node(ROOT, NodeId(1), proto_node("Offset", vec![number(1.)])).unwrap();
+		store.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	}
+
+	let first_hash = document_content_hash(&mut first, DocumentId(1), &mut cache);
+	let second_hash = document_content_hash(&mut second, DocumentId(2), &mut cache);
+
+	assert_ne!(first_hash, second_hash);
+}
+
+#[test]
 fn recompiling_with_one_cache_gives_the_same_result() {
 	let mut cache = CompileCache::default();
 	let mut store = Store::default();
@@ -283,6 +300,14 @@ fn recompiling_with_one_cache_gives_the_same_result() {
 }
 
 fn exported_content_hash(store: &mut Store, cache: &mut CompileCache) -> ContentHash {
-	let compiled = compile(&store.snapshot(&NoLinks), cache);
+	document_content_hash(store, DOCUMENT, cache)
+}
+
+fn document_content_hash(store: &mut Store, id: DocumentId, cache: &mut CompileCache) -> ContentHash {
+	let document = SingleDocument {
+		id,
+		snapshot: store.snapshot(&NoLinks),
+	};
+	let compiled = compile(id, &document, cache);
 	compiled.node(compiled.exports[0].unwrap()).content_hash
 }

@@ -16,7 +16,7 @@ fn node_with_call_argument(call_argument: TypeDescription) -> NodeDescription {
 fn translated_call_argument(store: &mut Store, node: u64, translation: &mut IdTranslation, interner: &mut IrInterner) -> IrTypeId {
 	let snapshot = store.snapshot(&NoLinks);
 	let call_argument = snapshot.node(ROOT, NodeId(node)).unwrap().attributes.call_argument;
-	translation.ty(call_argument, &snapshot, interner)
+	translation.ty(call_argument, snapshot, interner)
 }
 
 #[test]

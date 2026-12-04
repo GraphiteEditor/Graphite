@@ -1,6 +1,6 @@
 use super::*;
 use crate::ids::{DocumentId, HashTarget, Link, ValueCell};
-use crate::link::{LinkedHashes, NoLinks};
+use crate::link::{LinkedTargets, NoLinks};
 use crate::store::value_log::VALUE_LOG_CAPACITY;
 
 const ROOT: NetworkLocation = NetworkLocation::Root;
@@ -276,9 +276,13 @@ fn a_scope_injection_reaches_its_implementer() {
 
 struct FixedLinkedHash(ContentHash);
 
-impl LinkedHashes for FixedLinkedHash {
+impl LinkedTargets for FixedLinkedHash {
 	fn network_hash(&self, _link: Link) -> Option<ContentHash> {
 		Some(self.0)
+	}
+
+	fn free_scope_keys(&self, _link: Link) -> &[String] {
+		&[]
 	}
 }
 

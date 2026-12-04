@@ -13,12 +13,12 @@ fn inject(store: &mut Store, location: NetworkLocation, node: u64) {
 }
 
 fn read_scope(store: &mut Store, cache: &mut CompileCache) -> Option<String> {
-	let snapshot = store.snapshot(&NoLinks);
-	let compiled = compile(&snapshot, cache);
-	assert_eq!(compiled.errors, []);
+	compiled_with(store, cache, |compiled| {
+		assert_eq!(compiled.errors, []);
 
-	let reader = compiled.exports[0]?;
-	proto_identifier(&compiled, *compiled.inputs(reader).first()?).map(str::to_string)
+		let reader = compiled.exports[0]?;
+		proto_identifier(compiled, *compiled.inputs(reader).first()?).map(str::to_string)
+	})
 }
 
 fn store_with_reader_inside_parent() -> Store {

@@ -11,10 +11,11 @@ use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
 use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, StoreId, TypeId, ValueCell, ValueSlot};
 use crate::interner::Interner;
-use crate::link::LinkedHashes;
+use crate::link::LinkedTargets;
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, HashContext};
 use network::{CompileMetadata, NodeAttributes};
+use rustc_hash::FxHashMap;
 use types::TypeInterner;
 
 pub(crate) use network::{Implementation, Input, Network, Node, upstream_nodes};
@@ -43,11 +44,12 @@ impl Default for Store {
 	}
 }
 
+#[derive(Clone, Copy)]
 pub struct Snapshot<'store> {
 	store: &'store Store,
 }
 
-impl Snapshot<'_> {
+impl<'store> Snapshot<'store> {
 	#[must_use]
 	pub fn root_hash(&self) -> ContentHash {
 		self.network_hash(NetworkLocation::Root).expect("a snapshot always refreshes the root network")
@@ -73,57 +75,80 @@ impl Snapshot<'_> {
 		self.store.graph.value_log().since(seen)
 	}
 
-	pub(crate) fn store_id(&self) -> StoreId {
+	#[must_use]
+	pub fn free_scope_key_names(&self, location: NetworkLocation) -> Vec<String> {
+		self.free_scope_keys(location).iter().map(|&key| self.identifier(key).to_string()).collect()
+	}
+
+	pub(crate) fn store_id(self) -> StoreId {
 		self.store.id
 	}
 
-	pub(crate) fn network(&self, location: NetworkLocation) -> Option<&Network> {
+	pub(crate) fn network(self, location: NetworkLocation) -> Option<&'store Network> {
 		self.store.graph.network(location).ok()
 	}
 
-	pub(crate) fn node(&self, location: NetworkLocation, id: NodeId) -> Option<&Node> {
+	pub(crate) fn node(self, location: NetworkLocation, id: NodeId) -> Option<&'store Node> {
 		self.store.graph.node(location, id).ok()
 	}
 
-	pub(crate) fn scope_injection(&self, location: NetworkLocation, key: IdentifierId) -> Option<NodeId> {
+	pub(crate) fn scope_injection(self, location: NetworkLocation, key: IdentifierId) -> Option<NodeId> {
 		self.network(location)?.scope_injections.get(&key).map(|&(node, _)| node)
 	}
 
-	pub(crate) fn free_scope_keys(&self, location: NetworkLocation) -> &[IdentifierId] {
+	pub(crate) fn free_scope_keys(self, location: NetworkLocation) -> &'store [IdentifierId] {
 		self.network(location).map_or(&[], |network| network.free_scope_keys.as_slice())
 	}
 
-	pub(crate) fn injected_nodes_read_by(&self, location: NetworkLocation, node: &Node) -> Vec<NodeId> {
+	pub(crate) fn find_identifier(self, name: &str) -> Option<IdentifierId> {
+		self.store.identifiers.find(&Box::from(name))
+	}
+
+	pub(crate) fn injected_nodes_read_by(self, location: NetworkLocation, node: &Node) -> Vec<NodeId> {
 		let Some(network) = self.network(location) else { return Vec::new() };
 		self.store.graph.scope_bindings(network, node).into_iter().map(|(_, injected, _)| injected).collect()
 	}
 
-	pub(crate) fn value(&self, slot: ValueSlot) -> Option<&Value> {
+	pub(crate) fn value(self, slot: ValueSlot) -> Option<&'store Value> {
 		self.store.graph.value(slot)
 	}
 
-	pub(crate) fn ty(&self, id: TypeId) -> Type {
+	pub(crate) fn ty(self, id: TypeId) -> Type {
 		self.store.types.get(id)
 	}
 
-	pub(crate) fn type_name(&self, id: NameId) -> &str {
+	pub(crate) fn type_name(self, id: NameId) -> &'store str {
 		self.store.types.name(id)
 	}
 
-	pub(crate) fn identifier(&self, id: IdentifierId) -> &str {
+	pub(crate) fn identifier(self, id: IdentifierId) -> &'store str {
 		self.store.identifiers.get(id)
 	}
 }
 
 impl Store {
-	pub fn snapshot(&mut self, linked: &impl LinkedHashes) -> Snapshot<'_> {
+	pub fn snapshot(&mut self, linked: &impl LinkedTargets) -> Snapshot<'_> {
+		let linked_scope_keys = self.intern_linked_scope_keys(linked);
 		self.graph.refresh(&HashContext {
 			identifiers: &self.identifiers,
 			context_names: &self.context_names,
 			types: &self.types,
 			linked,
+			linked_scope_keys: &linked_scope_keys,
 		});
 		Snapshot { store: self }
+	}
+
+	pub(crate) fn intern_linked_scope_keys(&mut self, linked: &impl LinkedTargets) -> FxHashMap<Link, Vec<IdentifierId>> {
+		let links: Vec<Link> = self.graph.links().collect();
+		links
+			.into_iter()
+			.map(|link| {
+				let mut keys: Vec<IdentifierId> = linked.free_scope_keys(link).iter().map(|key| self.intern_identifier(key.clone())).collect();
+				keys.sort_unstable_by_key(|key| key.0);
+				(link, keys)
+			})
+			.collect()
 	}
 
 	#[must_use]

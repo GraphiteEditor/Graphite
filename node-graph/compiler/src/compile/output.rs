@@ -1,4 +1,4 @@
-use crate::ids::{NetworkLocation, NodeId};
+use crate::ids::{DocumentId, NetworkLocation, NodeId};
 use crate::ir::{IrBuilder, IrIdentifierId, IrNameId, IrNode, IrNodeId, IrType, IrTypeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,13 +8,14 @@ pub enum CompileErrorKind {
 	MissingValue,
 	MissingOutput { output: u32 },
 	MissingImport { index: u32 },
+	MissingLink,
 	UnresolvedScope,
 	Cycle,
-	UnsupportedImplementation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompileError {
+	pub document: DocumentId,
 	pub network: NetworkLocation,
 	pub reading_node: Option<NodeId>,
 	pub kind: CompileErrorKind,

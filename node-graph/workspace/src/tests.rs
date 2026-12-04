@@ -1,6 +1,8 @@
 use super::*;
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, TypeDescription};
+use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, compile};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
+use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(NetworkId(7));
 
@@ -45,6 +47,163 @@ fn position(order: &[DocumentId], id: u64) -> usize {
 
 fn root_hash(workspace: &mut Workspace, id: u64) -> ContentHash {
 	workspace.refresh().document(DocumentId(id)).unwrap().root_hash()
+}
+
+fn add_scope_reader(workspace: &mut Workspace, document: u64, id: u64) {
+	let mut reader = node(ImplementationDescription::ProtoNode("Reader".to_string()));
+	reader.inputs.push(InputDescription::Scope("number".to_string()));
+	workspace.edit_document(DocumentId(document), |sink| sink.add_node(NetworkLocation::Root, NodeId(id), reader)).unwrap();
+}
+
+fn inject_number(workspace: &mut Workspace, document: u64, node: u64) {
+	let injection = ScopeInjection {
+		node: NodeId(node),
+		ty: TypeDescription::Concrete("f64".to_string()),
+	};
+	workspace
+		.edit_document(DocumentId(document), |sink| sink.set_scope_injection(NetworkLocation::Root, "number".to_string(), Some(injection)))
+		.unwrap();
+}
+
+fn free_scope_keys(workspace: &mut Workspace, id: u64) -> Vec<String> {
+	workspace.refresh().document(DocumentId(id)).unwrap().free_scope_key_names(NetworkLocation::Root)
+}
+
+#[test]
+fn free_scope_keys_of_a_link_target_reach_the_linking_document() {
+	let mut workspace = Workspace::default();
+	add_scope_reader(&mut workspace, 2, 5);
+	export_node(&mut workspace, 2, NetworkLocation::Root, 5);
+	link_to(&mut workspace, 1, 2);
+	export_node(&mut workspace, 1, NetworkLocation::Root, 2);
+
+	assert_eq!(free_scope_keys(&mut workspace, 1), ["number"]);
+
+	add_proto_node(&mut workspace, 1, NetworkLocation::Root, 6, "Number");
+	inject_number(&mut workspace, 1, 6);
+
+	assert_eq!(free_scope_keys(&mut workspace, 1), Vec::<String>::new());
+}
+
+#[test]
+fn a_link_target_gaining_a_free_key_rebinds_its_linking_node() {
+	let mut workspace = Workspace::default();
+	add_proto_node(&mut workspace, 2, NetworkLocation::Root, 5, "Value");
+	export_node(&mut workspace, 2, NetworkLocation::Root, 5);
+	link_to(&mut workspace, 1, 2);
+	export_node(&mut workspace, 1, NetworkLocation::Root, 2);
+	add_proto_node(&mut workspace, 1, NetworkLocation::Root, 6, "Number");
+	inject_number(&mut workspace, 1, 6);
+	let target = root_hash(&mut workspace, 2);
+	let unbound = root_hash(&mut workspace, 1);
+
+	add_scope_reader(&mut workspace, 2, 7);
+
+	assert_eq!(root_hash(&mut workspace, 2), target);
+	assert_ne!(root_hash(&mut workspace, 1), unbound);
+}
+
+struct Compiled {
+	exported: Option<String>,
+	first_input: Option<String>,
+	errors: Vec<CompileError>,
+}
+
+fn compile_document(workspace: &mut Workspace, document: u64, cache: &mut CompileCache) -> Compiled {
+	let snapshot = workspace.refresh();
+	let compiled = compile(DocumentId(document), &snapshot, cache);
+
+	let identifier = |id: IrNodeId| match compiled.node(id).kind {
+		IrNodeKind::Proto { identifier } => Some(compiled.identifier(identifier).to_string()),
+		_ => None,
+	};
+	let export = compiled.exports.first().copied().flatten();
+	Compiled {
+		exported: export.and_then(identifier),
+		first_input: export.and_then(|export| compiled.inputs(export).first().copied()).and_then(identifier),
+		errors: compiled.errors.clone(),
+	}
+}
+
+fn environment_with_linked_reader(workspace: &mut Workspace) {
+	add_proto_node(workspace, 1, NetworkLocation::Root, 5, "EditorApi");
+	inject_number(workspace, 1, 5);
+	link_to(workspace, 1, 2);
+	export_node(workspace, 1, NetworkLocation::Root, 2);
+	add_proto_node(workspace, 2, NetworkLocation::Root, 8, "Unrelated");
+	add_scope_reader(workspace, 2, 7);
+	export_node(workspace, 2, NetworkLocation::Root, 7);
+}
+
+#[test]
+fn a_linked_document_reads_the_injection_of_its_environment() {
+	let mut workspace = Workspace::default();
+	environment_with_linked_reader(&mut workspace);
+
+	let compiled = compile_document(&mut workspace, 1, &mut CompileCache::default());
+
+	assert_eq!(compiled.errors, []);
+	assert_eq!(compiled.exported.as_deref(), Some("Reader"));
+	assert_eq!(compiled.first_input.as_deref(), Some("EditorApi"));
+}
+
+#[test]
+fn editing_a_linked_document_reaches_the_next_compile() {
+	let mut workspace = Workspace::default();
+	let mut cache = CompileCache::default();
+	environment_with_linked_reader(&mut workspace);
+	compile_document(&mut workspace, 1, &mut cache);
+
+	let mut edited = node(ImplementationDescription::ProtoNode("EditedReader".to_string()));
+	edited.inputs.push(InputDescription::Scope("number".to_string()));
+	workspace.edit_document(DocumentId(2), |sink| sink.replace_node(NetworkLocation::Root, NodeId(7), edited)).unwrap();
+
+	assert_eq!(compile_document(&mut workspace, 1, &mut cache).exported.as_deref(), Some("EditedReader"));
+}
+
+#[test]
+fn editing_the_environment_injection_reaches_the_linked_reader() {
+	let mut workspace = Workspace::default();
+	let mut cache = CompileCache::default();
+	environment_with_linked_reader(&mut workspace);
+	compile_document(&mut workspace, 1, &mut cache);
+
+	let edited = node(ImplementationDescription::ProtoNode("EditedApi".to_string()));
+	workspace.edit_document(DocumentId(1), |sink| sink.replace_node(NetworkLocation::Root, NodeId(5), edited)).unwrap();
+
+	assert_eq!(compile_document(&mut workspace, 1, &mut cache).first_input.as_deref(), Some("EditedApi"));
+}
+
+#[test]
+fn a_link_to_a_missing_document_is_reported() {
+	let mut workspace = Workspace::default();
+	link_to(&mut workspace, 1, 3);
+	export_node(&mut workspace, 1, NetworkLocation::Root, 3);
+
+	let compiled = compile_document(&mut workspace, 1, &mut CompileCache::default());
+
+	assert_eq!(
+		compiled.errors,
+		[CompileError {
+			document: DocumentId(1),
+			network: NetworkLocation::Root,
+			reading_node: Some(NodeId(3)),
+			kind: CompileErrorKind::MissingLink,
+		}]
+	);
+}
+
+#[test]
+fn documents_linking_each_other_report_a_cycle() {
+	let mut workspace = Workspace::default();
+	link_to(&mut workspace, 1, 2);
+	export_node(&mut workspace, 1, NetworkLocation::Root, 2);
+	link_to(&mut workspace, 2, 1);
+	export_node(&mut workspace, 2, NetworkLocation::Root, 1);
+
+	let compiled = compile_document(&mut workspace, 1, &mut CompileCache::default());
+
+	assert_eq!(compiled.errors.iter().map(|error| error.kind).collect::<Vec<_>>(), [CompileErrorKind::Cycle]);
 }
 
 #[test]

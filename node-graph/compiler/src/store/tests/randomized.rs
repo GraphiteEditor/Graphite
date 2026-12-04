@@ -2,7 +2,7 @@ use super::*;
 use crate::content_hash::ContentHash;
 use crate::description::ValueDescription;
 use crate::ids::{DocumentId, HashTarget, Link};
-use crate::link::LinkedHashes;
+use crate::link::LinkedTargets;
 use crate::store::graph::{HashContext, RehashOrder};
 use std::sync::Arc;
 
@@ -32,11 +32,25 @@ impl Random {
 	}
 }
 
-struct LinkedTarget(u64);
+struct LinkedTarget {
+	variant: u64,
+	free_scope_keys: Vec<String>,
+}
 
-impl LinkedHashes for LinkedTarget {
+impl LinkedTarget {
+	fn new(variant: u64) -> Self {
+		let free_scope_keys = if variant == 2 { vec!["key".to_string()] } else { Vec::new() };
+		Self { variant, free_scope_keys }
+	}
+}
+
+impl LinkedTargets for LinkedTarget {
 	fn network_hash(&self, _link: Link) -> Option<ContentHash> {
-		(self.0 != 0).then_some(ContentHash([self.0, 0]))
+		(self.variant != 0).then_some(ContentHash([self.variant, 0]))
+	}
+
+	fn free_scope_keys(&self, _link: Link) -> &[String] {
+		&self.free_scope_keys
 	}
 }
 
@@ -121,12 +135,14 @@ fn apply_random_operation(store: &mut Store, seed: u64) {
 	};
 }
 
-fn rehash_everything(store: &mut Store, order: RehashOrder, linked: &impl LinkedHashes) -> Vec<(HashTarget, Option<ContentHash>)> {
+fn rehash_everything(store: &mut Store, order: RehashOrder, linked: &impl LinkedTargets) -> Vec<(HashTarget, Option<ContentHash>)> {
+	let linked_scope_keys = store.intern_linked_scope_keys(linked);
 	let context = HashContext {
 		identifiers: &store.identifiers,
 		context_names: &store.context_names,
 		types: &store.types,
 		linked,
+		linked_scope_keys: &linked_scope_keys,
 	};
 	store.graph.rehash_everything(order, &context);
 	store.graph.all_hashes()
@@ -154,7 +170,7 @@ fn incremental_refresh_matches_a_full_rehash_in_either_order() {
 				continue;
 			}
 
-			let linked = LinkedTarget(linked_target);
+			let linked = LinkedTarget::new(linked_target);
 			incremental.snapshot(&linked);
 			let incremental_hashes = incremental.graph.all_hashes();
 			let forward_hashes = rehash_everything(&mut forward, RehashOrder::Forward, &linked);

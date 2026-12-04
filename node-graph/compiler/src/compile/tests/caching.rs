@@ -3,8 +3,7 @@ use crate::compile::{CompileError, CompileErrorKind};
 use crate::ids::ValueCell;
 
 fn recompiled<Result>(store: &mut Store, cache: &mut CompileCache, inspect: impl FnOnce(&CompiledGraph) -> Result) -> Result {
-	let snapshot = store.snapshot(&NoLinks);
-	inspect(&compile(&snapshot, cache))
+	compiled_with(store, cache, inspect)
 }
 
 fn lowered_nodes(store: &mut Store, cache: &mut CompileCache) -> usize {
@@ -176,6 +175,7 @@ fn errors_are_reported_again_on_recompile() {
 	store.add_node(ROOT, NodeId(3), proto_node("Double", vec![reads(1)])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(3))).unwrap();
 	let expected = [CompileError {
+		document: DOCUMENT,
 		network: ROOT,
 		reading_node: Some(NodeId(1)),
 		kind: CompileErrorKind::MissingNode { node: NodeId(2) },
