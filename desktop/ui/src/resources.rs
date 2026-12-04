@@ -78,7 +78,7 @@ pub(crate) fn load(path: PathBuf) -> Option<Resource> {
 		WebResources::Embedded => {
 			#[cfg(feature = "embedded_resources")]
 			{
-				if let Some(resources) = &graphite_desktop_embedded_resources::EMBEDDED_RESOURCES
+				if let Some(resources) = &graphite_desktop_ui_cef_embedded_resources::EMBEDDED_RESOURCES
 					&& let Some(file) = resources.get_file(&path)
 				{
 					return Some(Resource {
