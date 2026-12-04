@@ -19,8 +19,6 @@ pub struct DynamicExecutor {
 	typing_context: TypingContext,
 	/// The outputs of the networks, kept alive by the executor as long as there are handles to them.
 	outputs: Vec<Weak<NodeId>>,
-	// Kept for one more update, so a node that comes back is reused
-	orphaned_nodes: HashSet<NodeId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -38,7 +36,6 @@ impl Default for DynamicExecutor {
 			tree: Default::default(),
 			typing_context: TypingContext::new(&node_registry::NODE_REGISTRY),
 			outputs: Vec::new(),
-			orphaned_nodes: HashSet::new(),
 		}
 	}
 }
@@ -121,16 +118,13 @@ impl DynamicExecutor {
 				pending.extend(inputs.iter());
 			}
 		}
-		let orphaned = self.tree.nodes.keys().filter(|node| !kept.contains(node)).copied().collect();
-		let old_to_remove = core::mem::replace(&mut self.orphaned_nodes, orphaned);
-		let mut remove = Vec::with_capacity(old_to_remove.len() - self.orphaned_nodes.len().min(old_to_remove.len()));
-		for node_id in old_to_remove {
-			if self.orphaned_nodes.contains(&node_id) {
-				let path = self.tree.free_node(node_id);
-				self.typing_context.remove_inference(node_id);
-				if let Some(path) = path {
-					remove.push(path);
-				}
+		let orphaned: Vec<NodeId> = self.tree.nodes.keys().filter(|node| !kept.contains(node)).copied().collect();
+		let mut remove = Vec::new();
+		for node_id in orphaned {
+			let path = self.tree.free_node(node_id);
+			self.typing_context.remove_inference(node_id);
+			if let Some(path) = path {
+				remove.push(path);
 			}
 		}
 		remove

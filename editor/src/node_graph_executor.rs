@@ -506,16 +506,11 @@ impl NodeGraphExecutor {
 					} = *execution_response;
 					all_dropped_thumbnails.extend(dropped_thumbnails.iter().copied());
 
-					while let Some(&(queued_execution_id, _)) = self.futures.front() {
-						if queued_execution_id < execution_id {
-							self.futures.pop_front();
-						} else {
-							break;
-						}
-					}
+					self.futures
+						.retain(|(queued_execution_id, execution_context)| *queued_execution_id >= execution_id || execution_context.export_config.is_some());
 
-					let execution_context = if self.futures.front().is_some_and(|&(queued_execution_id, _)| queued_execution_id == execution_id) {
-						let (_, execution_context) = self.futures.pop_front().expect("the front was just checked");
+					let execution_context = if let Some(index) = self.futures.iter().position(|&(queued_execution_id, _)| queued_execution_id == execution_id) {
+						let (_, execution_context) = self.futures.remove(index).expect("the index was just found");
 						if execution_context.export_config.is_none() && execution_context.measure_fill.is_none() {
 							self.pending = Some((execution_id, execution_context.clone()));
 						}
@@ -636,17 +631,18 @@ impl NodeGraphExecutor {
 					let node_graph_output = match node_graph_output {
 						Ok(output) => output,
 						Err(message) => {
+							if let Some(message) = &message {
+								log::error!("Node graph evaluation failed:\n{message}");
+							}
+							if execution_context.export_config.is_some() {
+								responses.add(export_failure_dialog(message));
+								continue;
+							}
+
 							// Clear the click targets while the graph is in an un-renderable state
 							document.network_interface.update_click_targets(HashMap::new(), HashSet::new());
 							document.network_interface.update_outlines(HashMap::new());
 							document.network_interface.update_vector_modify(HashMap::new());
-							if let Some(message) = &message {
-								log::error!("Node graph evaluation failed:\n{message}");
-							}
-
-							if execution_context.export_config.is_some() {
-								responses.add(export_failure_dialog(message));
-							}
 							responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
 							break;
 						}
@@ -772,6 +768,8 @@ impl NodeGraphExecutor {
 					if matches!(execution_response.result, ExecutionResult::Uncompiled) && execution_context.is_some_and(|context| context.export_config.is_some()) {
 						responses.add(export_failure_dialog(None));
 					}
+					self.futures
+						.retain(|(execution_id, execution_context)| *execution_id != execution_response.execution_id || execution_context.export_config.is_none());
 
 					all_dropped_thumbnails.extend(execution_response.dropped_thumbnails);
 				}

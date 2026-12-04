@@ -18,8 +18,8 @@ async fn compile_and_run(editor: &mut EditorTestUtils) {
 	editor.dispatch(Message::Wake);
 }
 
-/// The proto node IDs compiled for the document node paths that pass `keep`. The executor keeps the nodes an update drops
-/// for one more update, so a first update clears those of the graph before it.
+/// The proto node IDs compiled for the document node paths that pass `keep`. The runtime keeps the output of the network
+/// an update replaces for one more update, so a first update clears the nodes of the graph before it.
 async fn compiled_ids(editor: &mut EditorTestUtils, keep: impl Fn(&[NodeId]) -> bool) -> HashSet<NodeId> {
 	compile_and_run(editor).await;
 	compile_and_run(editor).await;

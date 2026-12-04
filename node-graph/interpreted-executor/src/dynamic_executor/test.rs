@@ -1240,18 +1240,19 @@ fn a_handle_keeps_its_output_and_the_nodes_that_feed_it() {
 
 	drop(output);
 	executor.update(source_network(2)).unwrap();
-	assert_eq!(kept(&executor), [true; 2], "orphaned for one more update");
-	executor.update(source_network(2)).unwrap();
 	assert_eq!(kept(&executor), [false; 2]);
 }
 
 #[test]
 fn a_source_is_listed_for_as_long_as_its_node_lives() {
 	let mut executor = DynamicExecutor::default();
-	executor.update(source_network(0)).unwrap();
+	let (output, _) = executor.update(source_network(0)).unwrap();
+	let listed = |executor: &DynamicExecutor| executor.sources().any(|source| *source == SourceId(0));
 
-	for _ in 0..3 {
-		executor.update(source_network(1)).unwrap();
-		assert_eq!(executor.sources().any(|source| *source == SourceId(0)), executor.tree().get(NodeId(0)).is_some());
-	}
+	executor.update(source_network(1)).unwrap();
+	assert!(listed(&executor));
+
+	drop(output);
+	executor.update(source_network(1)).unwrap();
+	assert!(!listed(&executor));
 }
