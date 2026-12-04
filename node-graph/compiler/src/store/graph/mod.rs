@@ -1,6 +1,7 @@
 use super::multimap::MultiMap;
 use super::network::{Implementation, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
 use super::values::{Value, ValueArena};
+use crate::content_hash::ContentHash;
 use crate::ids::{IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueSlot};
 use crate::sink::SinkError;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -54,6 +55,10 @@ impl Graph {
 		&self.changed_values
 	}
 
+	pub(crate) fn take_changed_values(&mut self) -> FxHashSet<ValueCell> {
+		std::mem::take(&mut self.changed_values)
+	}
+
 	pub(crate) fn is_refreshed(&self) -> bool {
 		self.dirty.is_empty() && self.root.hash.is_some()
 	}
@@ -93,6 +98,7 @@ impl Graph {
 
 	pub(crate) fn insert_node(&mut self, location: NetworkLocation, id: NodeId, node: Node) -> Result<(), SinkError> {
 		let implementation = node.implementation;
+		let current_inputs = node.inputs.clone();
 		let network = self.network_mut(location)?;
 		connect(&mut network.consumers, id, &node.inputs);
 		let previous = network.nodes.insert(id, node);
@@ -100,6 +106,7 @@ impl Graph {
 		if let Some(previous) = previous {
 			disconnect(&mut network.consumers, id, &previous.inputs);
 			self.unregister_implementation(location, id, previous.implementation);
+			self.record_changed_values(&previous.inputs, &current_inputs, input_cell(location, id));
 			self.release_values(value_slots(&previous.inputs));
 		}
 		self.register_implementation(location, id, implementation);
@@ -126,25 +133,22 @@ impl Graph {
 		edit(&mut node.inputs);
 		disconnect(consumers, id, &previous);
 		connect(consumers, id, &node.inputs);
+		let current = node.inputs.clone();
 
-		let dropped = dropped_value_slots(&previous, &node.inputs);
-		self.release_values(dropped);
+		self.record_changed_values(&previous, &current, input_cell(location, id));
+		self.release_values(dropped_value_slots(&previous, &current));
 		self.node_changed(location, id);
 		Ok(())
 	}
 
-	pub(crate) fn replace_parameter_value(&mut self, cell: ValueCell, value: Value) -> Result<(), SinkError> {
-		let node = self.node(cell.network, cell.node)?;
-		let Some(&Input::Value(slot)) = node.inputs.get(cell.input) else {
-			return Err(SinkError::InputMissing {
-				network: cell.network,
-				node: cell.node,
-				index: cell.input,
-			});
+	pub(crate) fn replace_parameter_value(&mut self, location: NetworkLocation, id: NodeId, index: usize, value: Value) -> Result<(), SinkError> {
+		let node = self.node(location, id)?;
+		let Some(&Input::Value(slot)) = node.inputs.get(index) else {
+			return Err(SinkError::InputMissing { network: location, node: id, index });
 		};
 
 		self.values.replace(slot, value);
-		self.changed_values.insert(cell);
+		self.changed_values.insert(ValueCell::Input { network: location, node: id, index });
 		Ok(())
 	}
 
@@ -161,9 +165,10 @@ impl Graph {
 
 		let previous = exports.clone();
 		edit(exports);
+		let current = exports.clone();
 
-		let dropped = dropped_value_slots(&previous, exports);
-		self.release_values(dropped);
+		self.record_changed_values(&previous, &current, |index| ValueCell::Export { network: location, index });
+		self.release_values(dropped_value_slots(&previous, &current));
 		self.propagate(vec![Dirty::Network(location)]);
 		Ok(())
 	}
@@ -184,6 +189,20 @@ impl Graph {
 			NetworkLocation::Root => Ok(&mut self.root),
 			NetworkLocation::Definition(id) => self.definitions.get_mut(&id).ok_or(SinkError::NetworkMissing(location)),
 		}
+	}
+
+	fn record_changed_values(&mut self, previous: &[Input], current: &[Input], cell: impl Fn(usize) -> ValueCell) {
+		for (index, (&before, &after)) in previous.iter().zip(current).enumerate() {
+			if let (Input::Value(before), Input::Value(after)) = (before, after)
+				&& self.value_hash(before) != self.value_hash(after)
+			{
+				self.changed_values.insert(cell(index));
+			}
+		}
+	}
+
+	fn value_hash(&self, slot: ValueSlot) -> Option<ContentHash> {
+		self.values.get(slot).map(|value| value.hash)
 	}
 
 	fn release_values(&mut self, slots: impl IntoIterator<Item = ValueSlot>) {
@@ -249,6 +268,10 @@ impl Graph {
 			}
 		}
 	}
+}
+
+fn input_cell(network: NetworkLocation, node: NodeId) -> impl Fn(usize) -> ValueCell {
+	move |index| ValueCell::Input { network, node, index }
 }
 
 fn dropped_value_slots(previous: &[Input], current: &[Input]) -> Vec<ValueSlot> {

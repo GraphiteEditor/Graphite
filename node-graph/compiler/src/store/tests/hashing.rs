@@ -49,13 +49,62 @@ fn a_same_type_value_edit_only_records_its_cell() {
 
 	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
 
-	let cell = ValueCell {
-		network: ROOT,
-		node: NodeId(1),
-		input: 0,
-	};
 	assert!(store.graph.is_refreshed());
-	assert!(store.graph.changed_values().contains(&cell));
+	assert_eq!(changed_values(&mut store), [input_cell(1, 0)]);
+}
+
+fn input_cell(node: u64, index: usize) -> ValueCell {
+	ValueCell::Input {
+		network: ROOT,
+		node: NodeId(node),
+		index,
+	}
+}
+
+fn changed_values(store: &mut Store) -> Vec<ValueCell> {
+	store.snapshot(&NoLinks).changed_values().collect()
+}
+
+#[test]
+fn replacing_every_input_records_each_changed_value() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Add", vec![number(1.), number(2.)])).unwrap();
+
+	store.set_inputs(ROOT, NodeId(1), vec![number(1.), number(3.)]).unwrap();
+
+	assert_eq!(changed_values(&mut store), [input_cell(1, 1)]);
+}
+
+#[test]
+fn replacing_a_node_records_its_changed_values() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+
+	store.replace_node(ROOT, NodeId(1), proto_node("Value", vec![number(2.)])).unwrap();
+
+	assert_eq!(changed_values(&mut store), [input_cell(1, 0)]);
+}
+
+#[test]
+fn an_export_value_edit_records_its_cell() {
+	let mut store = Store::default();
+	store.set_export(ROOT, 0, Some(number(1.))).unwrap();
+
+	store.set_export(ROOT, 0, Some(number(2.))).unwrap();
+
+	assert_eq!(changed_values(&mut store), [ValueCell::Export { network: ROOT, index: 0 }]);
+}
+
+#[test]
+fn taking_the_changed_values_clears_them() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
+
+	let taken: Vec<_> = store.take_changed_values().collect();
+
+	assert_eq!(taken, [input_cell(1, 0)]);
+	assert!(changed_values(&mut store).is_empty());
 }
 
 #[test]
