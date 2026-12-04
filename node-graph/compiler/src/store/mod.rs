@@ -8,7 +8,7 @@ mod values;
 
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
-use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueSlot};
+use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, StoreId, TypeId, ValueCell, ValueSlot};
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
@@ -22,12 +22,24 @@ use values::Constant;
 
 pub(crate) use values::Value;
 
-#[derive(Default)]
 pub struct Store {
+	id: StoreId,
 	graph: Graph,
 	identifiers: Interner<Box<str>, IdentifierId>,
 	context_names: Interner<Box<str>, ContextNameId>,
 	types: TypeInterner,
+}
+
+impl Default for Store {
+	fn default() -> Self {
+		Self {
+			id: StoreId::unique(),
+			graph: Graph::default(),
+			identifiers: Interner::default(),
+			context_names: Interner::default(),
+			types: TypeInterner::default(),
+		}
+	}
 }
 
 pub struct Snapshot<'store> {
@@ -56,6 +68,10 @@ impl Snapshot<'_> {
 
 	pub fn changed_targets(&self) -> impl Iterator<Item = HashTarget> + '_ {
 		self.store.graph.changed_targets().iter().copied()
+	}
+
+	pub(crate) fn store_id(&self) -> StoreId {
+		self.store.id
 	}
 
 	pub(crate) fn network(&self, location: NetworkLocation) -> Option<&Network> {
