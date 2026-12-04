@@ -1,5 +1,6 @@
 mod caching;
 mod lowering;
+mod scopes;
 mod translation;
 
 use super::{CompileCache, CompiledGraph, compile};
@@ -50,6 +51,10 @@ fn text_constant(text: &str) -> InputDescription {
 		payload: Arc::new(text.to_string()),
 		constant: Some(ConstantDescription::Text(text.to_string())),
 	})
+}
+
+fn scope(key: &str) -> InputDescription {
+	InputDescription::Scope(key.to_string())
 }
 
 fn reads(node: u64) -> InputDescription {

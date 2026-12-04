@@ -212,14 +212,14 @@ fn reading_a_missing_output_is_reported() {
 }
 
 #[test]
-fn a_scope_input_is_reported_as_unsupported() {
+fn a_scope_input_without_an_injection_is_reported_as_unresolved() {
 	let mut store = Store::default();
-	store.add_node(ROOT, NodeId(1), proto_node("Render", vec![InputDescription::Scope("editor-api".to_string())])).unwrap();
+	store.add_node(ROOT, NodeId(1), proto_node("Render", vec![scope("editor-api")])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(ROOT, 1, CompileErrorKind::UnsupportedInput)]);
+	assert_eq!(errors, [input_error(ROOT, 1, CompileErrorKind::UnresolvedScope)]);
 }
 
 #[test]

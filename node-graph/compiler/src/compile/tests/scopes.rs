@@ -1,0 +1,92 @@
+use super::*;
+use crate::description::ScopeInjection;
+
+const PARENT_ID: NetworkId = NetworkId(8);
+const PARENT: NetworkLocation = NetworkLocation::Definition(PARENT_ID);
+
+fn inject(store: &mut Store, location: NetworkLocation, node: u64) {
+	let injection = ScopeInjection {
+		node: NodeId(node),
+		ty: TypeDescription::Concrete("f64".to_string()),
+	};
+	store.set_scope_injection(location, "number".to_string(), Some(injection)).unwrap();
+}
+
+fn read_scope(store: &mut Store, cache: &mut CompileCache) -> Option<String> {
+	let snapshot = store.snapshot(&NoLinks);
+	let compiled = compile(&snapshot, cache);
+	assert_eq!(compiled.errors, []);
+
+	let reader = compiled.exports[0]?;
+	proto_identifier(&compiled, *compiled.inputs(reader).first()?).map(str::to_string)
+}
+
+fn store_with_reader_inside_parent() -> Store {
+	let mut store = Store::default();
+	store.add_network(DEFINITION_ID).unwrap();
+	store.add_node(DEFINITION, NodeId(1), proto_node("Reader", vec![scope("number")])).unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+
+	store.add_network(PARENT_ID).unwrap();
+	store.add_node(PARENT, NodeId(2), network_node(DEFINITION_ID, vec![])).unwrap();
+	store.add_node(PARENT, NodeId(3), proto_node("ParentNumber", vec![])).unwrap();
+	store.set_export(PARENT, 0, Some(reads(2))).unwrap();
+
+	store.add_node(ROOT, NodeId(4), network_node(PARENT_ID, vec![])).unwrap();
+	store.add_node(ROOT, NodeId(5), proto_node("RootNumber", vec![])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(4))).unwrap();
+	inject(&mut store, ROOT, 5);
+	store
+}
+
+#[test]
+fn a_scope_input_reads_the_node_its_network_injects() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Number", vec![])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node("Reader", vec![scope("number")])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
+	inject(&mut store, ROOT, 1);
+
+	assert_eq!(read_scope(&mut store, &mut CompileCache::default()).as_deref(), Some("Number"));
+}
+
+#[test]
+fn a_reader_inside_nested_instances_binds_the_root_injection() {
+	let mut store = store_with_reader_inside_parent();
+
+	assert_eq!(read_scope(&mut store, &mut CompileCache::default()).as_deref(), Some("RootNumber"));
+}
+
+#[test]
+fn a_reader_binds_the_closest_injection() {
+	let mut store = store_with_reader_inside_parent();
+	inject(&mut store, PARENT, 3);
+
+	assert_eq!(read_scope(&mut store, &mut CompileCache::default()).as_deref(), Some("ParentNumber"));
+}
+
+#[test]
+fn adding_and_removing_a_closer_injection_rebinds_on_recompile() {
+	let mut cache = CompileCache::default();
+	let mut store = store_with_reader_inside_parent();
+	read_scope(&mut store, &mut cache);
+
+	inject(&mut store, PARENT, 3);
+	let with_parent_injection = read_scope(&mut store, &mut cache);
+	store.set_scope_injection(PARENT, "number".to_string(), None).unwrap();
+	let without_parent_injection = read_scope(&mut store, &mut cache);
+
+	assert_eq!(with_parent_injection.as_deref(), Some("ParentNumber"));
+	assert_eq!(without_parent_injection.as_deref(), Some("RootNumber"));
+}
+
+#[test]
+fn editing_the_injected_node_reaches_nested_readers_on_recompile() {
+	let mut cache = CompileCache::default();
+	let mut store = store_with_reader_inside_parent();
+	read_scope(&mut store, &mut cache);
+
+	store.replace_node(ROOT, NodeId(5), proto_node("EditedNumber", vec![])).unwrap();
+
+	assert_eq!(read_scope(&mut store, &mut cache).as_deref(), Some("EditedNumber"));
+}

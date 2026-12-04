@@ -85,6 +85,19 @@ impl Snapshot<'_> {
 		self.store.graph.node(location, id).ok()
 	}
 
+	pub(crate) fn scope_injection(&self, location: NetworkLocation, key: IdentifierId) -> Option<NodeId> {
+		self.network(location)?.scope_injections.get(&key).map(|&(node, _)| node)
+	}
+
+	pub(crate) fn free_scope_keys(&self, location: NetworkLocation) -> &[IdentifierId] {
+		self.network(location).map_or(&[], |network| network.free_scope_keys.as_slice())
+	}
+
+	pub(crate) fn injected_nodes_read_by(&self, location: NetworkLocation, node: &Node) -> Vec<NodeId> {
+		let Some(network) = self.network(location) else { return Vec::new() };
+		self.store.graph.scope_bindings(network, node).into_iter().map(|(_, injected, _)| injected).collect()
+	}
+
 	pub(crate) fn value(&self, slot: ValueSlot) -> Option<&Value> {
 		self.store.graph.value(slot)
 	}
