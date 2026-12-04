@@ -24,6 +24,7 @@ use wgpu::util::DeviceExt;
 pub use buffer::Buffer;
 pub use context::Context as WgpuContext;
 pub use context::ContextBuilder as WgpuContextBuilder;
+pub use deferred_svg_images::{SvgPlaceholderRenders, svg_placeholders_in_view};
 pub use pipeline::Pipeline as WgpuPipeline;
 pub use pipeline::PipelineCache as WgpuPipelineCache;
 pub use pipeline::PipelineError as WgpuPipelineError;

@@ -12,7 +12,7 @@ use graphic_types::{Artboard, Graphic, Vector};
 use rendering::vello_scene_builder::VelloSceneBuilder;
 use rendering::{Render, RenderMetadata, RenderOutputType as RenderOutputTypeRequest, RenderParams, SvgRender, SvgRenderOutput};
 use std::sync::Arc;
-use svg_readback::SvgReadbackSlot;
+use svg_readback::{SvgInViewSlot, SvgReadbackSlot};
 use vector_types::Gradient;
 use wgpu_executor::WgpuExecutor;
 
@@ -91,6 +91,7 @@ fn render(
 	#[scope("runtime")] runtime: Item<RuntimeHandle>,
 	#[source_id] source: Item<SourceId>,
 	#[data] svg_readback: SvgReadbackSlot,
+	#[data] svg_in_view: SvgInViewSlot,
 ) -> Poll<Item<RenderOutput>> {
 	let footprint = ctx.footprint();
 	let render_params = ctx
@@ -105,15 +106,16 @@ fn render(
 	// Content drawing only the part of it in view draws its markup for this view
 	let ty = match ty {
 		RenderIntermediateType::SvgInView(content) => {
-			let mut render = SvgRender::new();
 			let in_view = RenderParams {
 				view: Some(*footprint),
 				..render_params.clone()
 			};
-			content.render_svg(&mut render, &in_view);
-			RenderIntermediateType::Svg(Arc::new(render.into()))
+			RenderIntermediateType::Svg(svg_in_view.render(&content, &in_view))
 		}
-		ty => ty,
+		ty => {
+			svg_in_view.clear();
+			ty
+		}
 	};
 
 	let mut render_params = render_params.clone();
@@ -131,7 +133,7 @@ fn render(
 			assert!(output.svg_defs.is_empty());
 
 			let executor = executor.eval(&Context::default()).value().map(Item::into_element);
-			svg_readback.poll(output, *footprint, executor, runtime.element(), *source.element())
+			svg_readback.poll(output, *footprint, executor, render_params.for_export, runtime.element(), *source.element())
 		}
 		(RenderOutputTypeRequest::Vello, RenderIntermediateType::Vello(data)) => {
 			// The latest SVG render isn't needed anymore, and a finished one holds a whole SVG export

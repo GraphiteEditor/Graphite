@@ -12,10 +12,11 @@ use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasHandle};
 use graphene_std::raster_types::{CPU, GPU, Raster};
+use graphene_std::renderer::deferred_image::{DeferredImage, EffectMap};
 use graphene_std::renderer::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
 use graphene_std::transform::{Footprint, RenderQuality};
 use graphene_std::vector::Vector;
-use graphene_std::{Artboard, Color, Context, ContextFeatures, Graphic, Poll};
+use graphene_std::{Artboard, Color, Context, ContextFeatures, ExtractGenerations, Generations, Graphic, Poll};
 use interpreted_executor::dynamic_executor::DynamicExecutor;
 use interpreted_executor::layer_paths::layer_content;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -129,7 +130,7 @@ impl Thumbnails {
 				continue;
 			}
 
-			let Some((content, partial)) = ThumbnailContent::evaluate(executor, source) else {
+			let Some((content, partial)) = ThumbnailContent::evaluate(executor, source, None) else {
 				self.stale.insert(layer);
 				continue;
 			};
@@ -243,7 +244,8 @@ enum ThumbnailContent {
 
 impl ThumbnailContent {
 	/// Evaluates the content node again from its last context, normalized so thumbnails don't depend on the view or playhead, telling whether the content is partial.
-	fn evaluate(executor: &DynamicExecutor, content_node: NodeId) -> Option<(Self, bool)> {
+	/// Newer `generations` update those of the sources the context carries, for a node no evaluation reaches anymore to update them.
+	fn evaluate(executor: &DynamicExecutor, content_node: NodeId, generations: Option<&Generations>) -> Option<(Self, bool)> {
 		let tree = executor.tree();
 		let context = tree.last_context(content_node).ok()??;
 
@@ -251,7 +253,17 @@ impl ThumbnailContent {
 		let reads = tree.context_features(content_node);
 		let footprint = reads.contains(ContextFeatures::FOOTPRINT).then_some(Footprint::BOUNDLESS);
 		let time = reads.intersects(ContextFeatures::REAL_TIME | ContextFeatures::ANIMATION_TIME).then_some(THUMBNAIL_TIME);
-		let normalized: Context = context.map(|context| Arc::new(context.with_replaced_footprint_and_time(footprint, time)));
+		let normalized: Context = context.map(|context| {
+			let normalized = context.with_replaced_footprint_and_time(footprint, time);
+			let updated = generations.zip(normalized.try_generations()).map(|(newer, own)| {
+				let newer_of = |source| newer.binary_search_by_key(&source, |&(newer_source, _)| newer_source).ok().map(|index| newer[index].1);
+				own.iter().map(|&(source, generation)| (source, newer_of(source).unwrap_or(generation))).collect::<Generations>()
+			});
+			Arc::new(match updated {
+				Some(updated) => normalized.with_generations(updated),
+				None => normalized,
+			})
+		});
 		let output = tree.evaluate(content_node, &normalized).ok()?;
 		let partial = matches!(output, Poll::Partial(_));
 		let output = evaluated_output(output)?;
@@ -283,7 +295,7 @@ impl ThumbnailContent {
 		}
 	}
 
-	/// The area the content covers once rendered, counting the effects drawn through maps and images only if they're `maps_resolved`, which the clipboard's SVG leaves out.
+	/// The area the content covers once rendered, counting the effects drawn through maps and images only if they're `maps_resolved`, which a clipboard SVG without a GPU leaves out.
 	fn content_bounds(&self, maps_resolved: bool) -> RenderBoundingBox {
 		match self {
 			// Text-aware bounds, which the `BoundingBox` trait can't give `Graphic::TextList` content, with the effects' reach
@@ -304,28 +316,83 @@ impl ThumbnailContent {
 	}
 }
 
-/// Renders what each of these document layers adds, painted in the given order, as one SVG framed to their combined bounds, or `None` if they render nothing.
-pub fn layers_svg(layers: &[NodeId], network: &NodeNetwork, executor: &DynamicExecutor) -> Option<String> {
-	let contents: Vec<ThumbnailContent> = layers
+/// An SVG of layers for the clipboard, with placeholders for the maps and images the GPU renders for it.
+pub struct LayersSvg {
+	svg: String,
+	effect_maps: Vec<EffectMap>,
+	deferred_images: Vec<DeferredImage>,
+	/// Maps the document into the pixels of the SVG's frame, one per document unit, which the GPU renders its maps and images at.
+	view: Footprint,
+}
+
+impl LayersSvg {
+	/// The SVG with the maps and images the GPU renders for it in place of their placeholders, or why the GPU couldn't fill them.
+	pub async fn resolve(self, editor_api: &PlatformEditorApi) -> Result<String, String> {
+		let Self {
+			mut svg,
+			effect_maps,
+			deferred_images,
+			view,
+		} = self;
+		if !wgpu_executor::svg_placeholders_in_view(&effect_maps, &deferred_images, view) {
+			return Ok(svg);
+		}
+
+		// The clipboard's images are embedded in the SVG rather than drawn to canvases
+		let Some(executor) = editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor()) else {
+			return Err(wgpu_executor::NoGpuError.to_string());
+		};
+		executor
+			.resolve_svg(&mut svg, &mut Vec::new(), &effect_maps, &deferred_images, view)
+			.await
+			.map_err(|error| format!("{error:#}"))?;
+		Ok(svg)
+	}
+}
+
+/// The proto nodes giving what each of these document layers adds, in order, leaving out the layers adding nothing.
+pub fn layers_sources(layers: &[NodeId], network: &NodeNetwork, executor: &DynamicExecutor) -> Vec<NodeId> {
+	layers.iter().filter_map(|&layer| thumbnail_source(&[layer], network, executor)).collect()
+}
+
+/// Renders the content of these proto nodes, painted in the given order, as one SVG framed to their combined bounds, or `None` if they render nothing.
+/// The frame covers what the effects drawn through the GPU's maps and images paint only if they'll be `maps_resolved`. Pending while any of their content is partial.
+/// Newer `generations` update those the nodes were last evaluated with.
+pub fn sources_svg(sources: &[NodeId], executor: &DynamicExecutor, maps_resolved: bool, generations: Option<&Generations>) -> Poll<Option<LayersSvg>> {
+	let mut partial = false;
+	let contents: Vec<ThumbnailContent> = sources
 		.iter()
-		.filter_map(|&layer| ThumbnailContent::evaluate(executor, thumbnail_source(&[layer], network, executor)?).map(|(content, _)| content))
+		.filter_map(|&source| {
+			let (content, content_partial) = ThumbnailContent::evaluate(executor, source, generations)?;
+			partial |= content_partial;
+			Some(content)
+		})
 		.collect();
 
+	match partial {
+		true => Poll::Pending,
+		false => Poll::Final(contents_svg(&contents, maps_resolved)),
+	}
+}
+
+/// The SVG of the `contents` painted in order, framed to their combined bounds, which count what the GPU's maps and images paint if they're `maps_resolved`.
+fn contents_svg(contents: &[ThumbnailContent], maps_resolved: bool) -> Option<LayersSvg> {
 	let bounds = contents
 		.iter()
-		.filter_map(|content| match content.content_bounds(false) {
+		.filter_map(|content| match content.content_bounds(maps_resolved) {
 			RenderBoundingBox::Rectangle(bounds) if (bounds[1] - bounds[0]) != DVec2::ZERO => Some(bounds),
 			_ => None,
 		})
 		.reduce(|[min, max], [other_min, other_max]| [min.min(other_min), max.max(other_max)])?;
 
+	let footprint = Footprint::from_bounds(bounds, RenderQuality::Full);
 	let render_params = RenderParams {
-		footprint: Footprint::from_bounds(bounds, RenderQuality::Full),
+		footprint,
 		thumbnail: true,
 		..Default::default()
 	};
 	let mut render = SvgRender::new();
-	for content in &contents {
+	for content in contents {
 		content.graphic().render_svg(&mut render, &render_params);
 	}
 	if render.svg.is_empty() {
@@ -333,7 +400,16 @@ pub fn layers_svg(layers: &[NodeId], network: &NodeNetwork, executor: &DynamicEx
 	}
 	render.format_svg(bounds[0], bounds[1]);
 
-	Some(render.svg.to_svg_string())
+	Some(LayersSvg {
+		svg: render.svg.to_svg_string(),
+		effect_maps: render.effect_maps,
+		deferred_images: render.deferred_images,
+		// A thumbnail's footprint starts at the area it frames rather than mapping the document into it
+		view: Footprint {
+			transform: DAffine2::from_translation(-footprint.transform.translation),
+			..footprint
+		},
+	})
 }
 
 /// The proto node giving the content a layer's thumbnail shows, which is only what the layer adds if it extends the stack below it.

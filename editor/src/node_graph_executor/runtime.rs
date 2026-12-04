@@ -17,7 +17,7 @@ use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasSurface,
 use graphene_std::raster_types::Raster;
 use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::style::RenderMode;
-use graphene_std::{Context, NodeError, Poll};
+use graphene_std::{Context, Generations, NodeError, Poll};
 use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle, ResolvedDocumentNodeTypesDelta};
 use interpreted_executor::layer_paths::write_layer_paths;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
@@ -52,6 +52,8 @@ pub struct NodeRuntime {
 	pending_export: Option<ExecutionRequest>,
 	pending_eyedropper: Option<ExecutionRequest>,
 	pending_thumbnails: Option<DocumentId>,
+	/// The SVGs of layers asked for the clipboard by each request's ID, sent once their content is final and the GPU's maps and images replace its placeholders.
+	pending_clipboard_svgs: Vec<(u64, PendingClipboardSvg)>,
 	/// The network the executor last compiled successfully, with previews applied.
 	old_graph: Option<NodeNetwork>,
 	/// Whether the latest network failed to compile, leaving the executor with an older one that mustn't be shown in its place.
@@ -158,6 +160,7 @@ impl NodeRuntime {
 			pending_export: None,
 			pending_eyedropper: None,
 			pending_thumbnails: None,
+			pending_clipboard_svgs: Vec::new(),
 			old_graph: None,
 			compile_failed: false,
 			resources: ResourceRegistry::default(),
@@ -223,9 +226,19 @@ impl NodeRuntime {
 						self.observations_changed = true;
 					}
 				},
+				// Rendered from the network the layers were copied in, before an update that cuts them applies
 				GraphRuntimeRequest::ClipboardSvg { id, layers } => {
-					let svg = self.old_graph.as_ref().and_then(|network| thumbnails::layers_svg(&layers, network, &self.executor));
-					self.sender.send(NodeGraphUpdate::ClipboardSvg { id, svg }).expect("Failed to send response");
+					let sources = self.old_graph.as_ref().map(|network| thumbnails::layers_sources(&layers, network, &self.executor)).unwrap_or_default();
+					let svg = match self.clipboard_svg(&sources, None) {
+						Poll::Final(svg) => PendingClipboardSvg::Rendered(svg),
+						_ => PendingClipboardSvg::Partial {
+							sources,
+							_compiled: self.output.clone(),
+						},
+					};
+
+					// The clipboard waits only for its latest copy, so earlier ones go, along with the networks they hold
+					self.pending_clipboard_svgs = vec![(id, svg)];
 				}
 				GraphRuntimeRequest::RenderOverlays(context) => {
 					self.overlays = Some(context);
@@ -303,6 +316,30 @@ impl NodeRuntime {
 
 			if let Some(viewport) = viewport {
 				self.run_viewport(viewport).await;
+			}
+
+			// A clipboard SVG of partial content is rendered again once a readback lands, with the generations its landing bumped
+			for (id, svg) in std::mem::take(&mut self.pending_clipboard_svgs) {
+				let svg = match svg {
+					PendingClipboardSvg::Partial { sources, _compiled } if dirty => match self.clipboard_svg(&sources, Some(&self.async_runtime().snapshot())) {
+						Poll::Final(svg) => svg,
+						_ => {
+							self.pending_clipboard_svgs.push((id, PendingClipboardSvg::Partial { sources, _compiled }));
+							continue;
+						}
+					},
+					PendingClipboardSvg::Rendered(svg) => svg,
+					partial => {
+						self.pending_clipboard_svgs.push((id, partial));
+						continue;
+					}
+				};
+
+				let svg = match svg {
+					Some(svg) => svg.resolve(&self.editor_api).await.map(Some),
+					None => Ok(None),
+				};
+				self.sender.send(NodeGraphUpdate::ClipboardSvg { id, svg }).expect("Failed to send response");
 			}
 
 			// Overlays that changed without new artwork are drawn over the artwork already shown
@@ -568,6 +605,12 @@ impl NodeRuntime {
 
 		dropped_thumbnails
 	}
+
+	/// The SVG for the clipboard of the layers' content these proto `sources` give, pending while any of it is partial, evaluated with newer `generations` if given.
+	fn clipboard_svg(&self, sources: &[NodeId], generations: Option<&Generations>) -> Poll<Option<thumbnails::LayersSvg>> {
+		let has_gpu = self.editor_api.application_io.as_ref().is_some_and(|application_io| application_io.gpu_executor().is_some());
+		thumbnails::sources_svg(sources, &self.executor, has_gpu, generations)
+	}
 }
 
 impl ExecutionResult {
@@ -578,6 +621,18 @@ impl ExecutionResult {
 		let TaggedValue::RenderOutput(output) = value else { return None };
 		Some(output)
 	}
+}
+
+/// The SVG of layers for the clipboard, waiting to be sent.
+enum PendingClipboardSvg {
+	/// Rendered with placeholders for the GPU to fill, or `None` if the layers render nothing.
+	Rendered(Option<thumbnails::LayersSvg>),
+	/// The proto nodes giving the layers' content, which was partial, to render once a readback lands.
+	Partial {
+		sources: Vec<NodeId>,
+		/// The network the layers were copied from, which keeps the nodes compiled past an update that cuts them.
+		_compiled: OutputHandle,
+	},
 }
 
 fn evaluated_output(poll: Poll<graphene_std::registry::Any>) -> Option<graphene_std::registry::Any> {
@@ -865,14 +920,13 @@ mod tests {
 		assert!(!thumbnail_stale(&mut editor, layer).await, "the thumbnail should render once the graph compiles");
 	}
 
-	#[tokio::test]
-	async fn thumbnails_of_partial_content_render_again_until_it_settles() {
+	/// An editor with an image layer traced by Vectorize, whose partial results show the shapes traced so far, slice by slice, giving back the layer.
+	async fn editor_with_a_traced_layer() -> (EditorTestUtils, NodeId) {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
 		use graphene_std::raster::Image;
 		use graphene_std::raster::color::Color;
 
-		// An image layer traced by Vectorize, whose partial results show the shapes traced so far, slice by slice
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		const SIZE: u32 = 384;
@@ -908,6 +962,13 @@ mod tests {
 			input_connector: content,
 		});
 
+		(editor, layer)
+	}
+
+	#[tokio::test]
+	async fn thumbnails_of_partial_content_render_again_until_it_settles() {
+		let (mut editor, layer) = editor_with_a_traced_layer().await;
+
 		// With the layer's row in view in the Layers panel
 		send_update(&mut editor);
 		editor.active_document_mut().layers_in_view.set_layers_panel(HashSet::from([layer]), &mut VecDeque::new());
@@ -926,6 +987,42 @@ mod tests {
 		}
 		assert!(partial_renders > 0, "the trace took a single slice, so no thumbnail was partial");
 		assert!(!editor.runtime.thumbnails.is_stale(layer), "the thumbnail never rendered the finished trace");
+	}
+
+	#[tokio::test]
+	async fn cutting_partial_content_writes_its_svg_once_it_settles() {
+		use crate::messages::portfolio::ingest::utility_types::TransferData;
+		use crate::messages::prelude::ClipboardMessage;
+
+		// The trace starts, then the layer is cut while it's still partial
+		let (mut editor, layer) = editor_with_a_traced_layer().await;
+		send_update(&mut editor);
+		editor.runtime.update();
+		editor.runtime.run().await;
+		editor.dispatch(Message::Wake);
+		editor.dispatch(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer] });
+		let mut messages = editor.dispatch(ClipboardMessage::CutLayers);
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 0, "the layer should be cut");
+
+		// The SVG waits for the trace of the cut layer to finish
+		let mut svg = None;
+		for _ in 0..1000 {
+			svg = messages.iter().find_map(|message| match message {
+				FrontendMessage::TriggerClipboardWrite { content } => content.0.iter().find_map(|item| match &item.data {
+					TransferData::Svg(svg) => Some(svg.clone()),
+					_ => None,
+				}),
+				_ => None,
+			});
+			if svg.is_some() {
+				break;
+			}
+			editor.runtime.update();
+			editor.runtime.run().await;
+			messages = editor.dispatch(Message::Wake);
+		}
+		let svg = svg.expect("the cut layer's SVG should be written once its trace is done");
+		assert!(svg.contains("<path"), "the SVG should hold the traced shapes: {svg}");
 	}
 
 	#[tokio::test]
@@ -1079,6 +1176,55 @@ mod tests {
 		let svg = String::from_utf8(saved.into_vec()).expect("the export should be SVG text");
 		assert!(svg.contains("data:image/png;base64,"), "the image should be embedded: {svg}");
 		assert!(!svg.contains("deferred-image"), "the markup standing in for the image should be replaced: {svg}");
+	}
+
+	#[tokio::test]
+	async fn an_svg_export_of_a_generator_settles_once_its_image_is_read_back() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
+		use graphene_std::raster::Image;
+		use graphene_std::raster::color::Color;
+
+		// A Mandelbrot layer, made from an image layer by feeding the fractal into its content instead, over a rectangle framing the export
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 64., 64.).await;
+		editor.create_raster_image(Image::new(1, 1, Color::BLACK), None).await;
+		let layer = editor.get_selected_layer().await.expect("the pasted image should be selected").to_node();
+		let mandelbrot = NodeId::new();
+		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {
+			node_id: Some(mandelbrot),
+			node_type: DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::mandelbrot::IDENTIFIER),
+			xy: None,
+			add_transaction: true,
+		});
+		editor.dispatch(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(mandelbrot),
+			input_connector: InputConnector::node_at_index(layer, 1),
+		});
+		editor.eval_graph_until_finished().await.expect("the graph evaluates");
+
+		// The evaluation the readback wakes draws the same placeholders again, so the image it read back fills them and the export finishes
+		send_export(&mut editor, FileType::Svg);
+		let mut saved = None;
+		for _ in 0..100 {
+			editor.runtime.update();
+			editor.runtime.run().await;
+			saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerSaveFile { content, .. } => Some(content),
+				_ => None,
+			});
+			if saved.is_some() {
+				break;
+			}
+		}
+		let Some(saved) = saved else { panic!("the export never finished") };
+
+		let svg = String::from_utf8(saved.into_vec()).expect("the export should be SVG text");
+		assert!(
+			svg.contains("data:image/png;base64,") && !svg.contains("deferred-image"),
+			"the fractal's image should fill its placeholder: {svg}"
+		);
 	}
 
 	#[tokio::test]

@@ -231,6 +231,9 @@ impl EffectCapture {
 	/// Not an effect's coverage but the share of each pixel within the content that its fill lets what lies beneath show through,
 	/// which the parts of interior pieces blending with what lies beneath are cut to (see [`crate::effect_layers::PiecePlace::Through`]).
 	pub const THROUGH_MASK: Self = Self { index: usize::MAX, plane: 0 };
+
+	/// The plane of a paint overlay or outline holding its drawn paint as the GPU renders it, for an SVG that can't draw the paint whole as markup.
+	pub const DRAWN_PAINT_PLANE: usize = usize::MAX;
 }
 
 /// The offset a shadow cast by light from `angle` (in degrees counterclockwise from the right) falls at `distance` from the content, in the document's y-down space.

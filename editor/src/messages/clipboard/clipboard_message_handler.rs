@@ -246,6 +246,15 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 				let Some(PendingCopy::Rendering { items, loads, .. }) = self.pending_copy.take_if(|pending| pending.id() == id) else {
 					return;
 				};
+
+				// The layers still copy, without an SVG that would leave out what its placeholders stand for
+				let svg = svg.unwrap_or_else(|error| {
+					responses.add(DialogMessage::DisplayDialogError {
+						title: "Unable to copy as SVG".to_string(),
+						description: error,
+					});
+					None
+				});
 				self.finish_copy(items, loads, svg, resource_storage, responses);
 			}
 			ClipboardMessage::Loaded { id, content } => {
@@ -663,6 +672,46 @@ mod test {
 		let position = |path_start: &str| svg.find(path_start).unwrap_or_else(|| panic!("{path_start} should be in the SVG: {svg}"));
 		let (rectangle, polygon, ellipse) = (position(r#"d="M-100,-100 "#), position(r#"d="M-645,-400 "#), position(r#"d="M0,-400 C"#));
 		assert!(rectangle < polygon && polygon < ellipse, "The first drawn layer should be painted first: {svg}");
+	}
+
+	#[cfg_attr(miri, ignore)]
+	#[tokio::test]
+	async fn copied_svg_draws_generators_as_the_gpus_render() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
+		use graph_craft::document::NodeId;
+
+		// A Mandelbrot layer, made from an image layer by feeding the fractal into its content instead
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.create_raster_image(graphene_std::raster::Image::new(1, 1, Color::BLACK), None).await;
+		let layer = editor.active_document().metadata().all_layers().next().expect("the image layer").to_node();
+		let mandelbrot = NodeId::new();
+		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {
+			node_id: Some(mandelbrot),
+			node_type: DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::mandelbrot::IDENTIFIER),
+			xy: None,
+			add_transaction: true,
+		});
+		editor.dispatch(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(mandelbrot),
+			input_connector: InputConnector::node_at_index(layer, 1),
+		});
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer] }).await;
+
+		// The SVG frames the fractal's body, hundreds of units across rather than the image's one, and embeds the GPU's image of it where its placeholder stood
+		let clipboard = copy_layers_to_clipboard(&mut editor).await;
+		let svg = copied_svg(&clipboard).expect("the Mandelbrot layer should render an SVG");
+		let view_box: Vec<f64> = svg
+			.split(r#"viewBox=""#)
+			.nth(1)
+			.and_then(|rest| rest.split('"').next())
+			.unwrap_or_default()
+			.split(' ')
+			.filter_map(|number| number.parse().ok())
+			.collect();
+		assert!(matches!(view_box[..], [_, _, width, _] if width > 100.), "{svg}");
+		assert!(svg.matches("data:image/png;base64,").count() == 1 && !svg.contains("deferred-image"), "{svg}");
 	}
 
 	/// - paste
