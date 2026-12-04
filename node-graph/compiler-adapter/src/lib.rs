@@ -1,6 +1,11 @@
 #![warn(clippy::pedantic)]
+// TODO: Write the public API docs, including the `# Errors` sections, once the crate is complete
+#![expect(clippy::missing_errors_doc, reason = "public API docs are written once the crate is complete")]
 
+mod import;
 mod inputs;
 mod metadata;
 mod nodes;
 mod types;
+
+pub use import::{import_document, import_environment};

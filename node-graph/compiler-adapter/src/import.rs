@@ -1,0 +1,93 @@
+use crate::inputs::input_description;
+use crate::nodes::node_description;
+use crate::types::type_description;
+use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId as DocumentNodeId, NodeNetwork};
+use graphene_compiler::content_hash::ContentHash;
+use graphene_compiler::description::{ImplementationDescription, ScopeInjection};
+use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
+use graphene_compiler::sink::{GraphSink, SinkError};
+
+pub fn import_document(sink: &mut impl GraphSink, document: &NodeNetwork) -> Result<(), SinkError> {
+	Importer {
+		sink,
+		path: Vec::new(),
+		linked_node: None,
+	}
+	.import(document)
+}
+
+pub fn import_environment(sink: &mut impl GraphSink, environment: &NodeNetwork, document_node: &[DocumentNodeId], document: Link) -> Result<(), SinkError> {
+	let linked_node = Some(LinkedNode { path: document_node, link: document });
+	Importer { sink, path: Vec::new(), linked_node }.import(environment)
+}
+
+struct LinkedNode<'a> {
+	path: &'a [DocumentNodeId],
+	link: Link,
+}
+
+struct Importer<'a, Sink> {
+	sink: &'a mut Sink,
+	path: Vec<DocumentNodeId>,
+	linked_node: Option<LinkedNode<'a>>,
+}
+
+impl<Sink: GraphSink> Importer<'_, Sink> {
+	fn import(mut self, document: &NodeNetwork) -> Result<(), SinkError> {
+		for &id in document.definitions.keys() {
+			self.sink.add_network(NetworkId(id.0))?;
+		}
+
+		let linked_node = self.linked_node.take();
+		for (&id, definition) in &document.definitions {
+			self.add_network_contents(NetworkLocation::Definition(NetworkId(id.0)), definition)?;
+		}
+		self.linked_node = linked_node;
+
+		self.add_network_contents(NetworkLocation::Root, document)
+	}
+
+	fn add_network_contents(&mut self, location: NetworkLocation, network: &NodeNetwork) -> Result<(), SinkError> {
+		for (&id, node) in &network.nodes {
+			self.path.push(id);
+			let implementation = self.implementation(location, NodeId(id.0), node);
+			self.path.pop();
+
+			self.sink.add_node(location, NodeId(id.0), node_description(node, implementation?))?;
+		}
+
+		for (index, export) in network.exports.iter().enumerate() {
+			self.sink.set_export(location, index, Some(input_description(export)))?;
+		}
+
+		for (key, (node, ty)) in &network.scope_injections {
+			let injection = ScopeInjection {
+				node: NodeId(node.0),
+				ty: type_description(ty),
+			};
+			self.sink.set_scope_injection(location, key.clone(), Some(injection))?;
+		}
+		Ok(())
+	}
+
+	fn implementation(&mut self, location: NetworkLocation, id: NodeId, node: &DocumentNode) -> Result<ImplementationDescription, SinkError> {
+		if let Some(linked_node) = &self.linked_node
+			&& linked_node.path == self.path
+		{
+			return Ok(ImplementationDescription::Linked(linked_node.link));
+		}
+
+		Ok(match &node.implementation {
+			DocumentNodeImplementation::ProtoNode(identifier) => ImplementationDescription::ProtoNode(identifier.as_str().to_string()),
+			DocumentNodeImplementation::Definition(network) => ImplementationDescription::Network(NetworkId(network.0)),
+			DocumentNodeImplementation::Network(inline) => ImplementationDescription::Network(self.lift_inline_network(location, id, inline)?),
+		})
+	}
+
+	fn lift_inline_network(&mut self, location: NetworkLocation, id: NodeId, network: &NodeNetwork) -> Result<NetworkId, SinkError> {
+		let lifted = NetworkId(ContentHash::of(&("Inline network", location, id)).0[0]);
+		self.sink.add_network(lifted)?;
+		self.add_network_contents(NetworkLocation::Definition(lifted), network)?;
+		Ok(lifted)
+	}
+}

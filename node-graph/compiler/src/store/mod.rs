@@ -29,6 +29,14 @@ pub struct Snapshot<'store> {
 	store: &'store Store,
 }
 
+impl Snapshot<'_> {
+	#[must_use]
+	pub fn root_hash(&self) -> ContentHash {
+		let root = self.store.graph.network(NetworkLocation::Root).expect("the root network always exists");
+		root.hash.expect("a snapshot always refreshes the root network")
+	}
+}
+
 impl Store {
 	pub fn snapshot(&mut self) -> Snapshot<'_> {
 		self.graph.refresh(&InternedHashes {
