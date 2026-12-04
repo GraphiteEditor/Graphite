@@ -1,25 +1,5 @@
 use super::*;
-use crate::content_hash::ContentHash;
-use crate::description::ValueDescription;
 use crate::ids::ValueSlot;
-use std::sync::Arc;
-
-fn proto_node(identifier: &str, inputs: Vec<InputDescription>) -> NodeDescription {
-	NodeDescription {
-		implementation: ImplementationDescription::ProtoNode(identifier.to_string()),
-		inputs,
-		call_argument: TypeDescription::Concrete("Context".to_string()),
-		visible: true,
-	}
-}
-
-fn number(value: f64) -> InputDescription {
-	InputDescription::Value(ValueDescription {
-		ty: TypeDescription::Concrete("f64".to_string()),
-		hash: ContentHash([value.to_bits(), 0]),
-		payload: Arc::new(value),
-	})
-}
 
 #[test]
 fn adding_a_node_twice_is_rejected() {
@@ -44,18 +24,10 @@ fn a_node_in_a_missing_network_is_rejected() {
 #[test]
 fn a_node_implemented_by_a_missing_network_is_rejected() {
 	let mut store = Store::default();
-	let description = NodeDescription {
-		implementation: ImplementationDescription::Network(NetworkId(7)),
-		..proto_node("Add", vec![])
-	};
 
-	let result = store.add_node(NetworkLocation::Root, NodeId(1), description);
+	let result = store.add_node(NetworkLocation::Root, NodeId(1), network_node(NetworkId(7)));
 
 	assert!(matches!(result, Err(SinkError::ImplementationMissing(NetworkId(7)))));
-}
-
-fn import(index: u32) -> InputDescription {
-	InputDescription::Import { index }
 }
 
 #[test]
@@ -120,11 +92,7 @@ fn an_export_past_the_end_is_rejected() {
 fn a_network_implementing_a_node_cannot_be_removed() {
 	let mut store = Store::default();
 	store.add_network(NetworkId(7)).unwrap();
-	let description = NodeDescription {
-		implementation: ImplementationDescription::Network(NetworkId(7)),
-		..proto_node("Add", vec![])
-	};
-	store.add_node(NetworkLocation::Root, NodeId(1), description).unwrap();
+	store.add_node(NetworkLocation::Root, NodeId(1), network_node(NetworkId(7))).unwrap();
 
 	let result = store.remove_network(NetworkId(7));
 
