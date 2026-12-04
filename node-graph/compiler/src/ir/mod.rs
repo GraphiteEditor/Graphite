@@ -2,6 +2,8 @@ mod interner;
 
 pub use interner::IrType;
 
+pub(crate) use interner::IrInterner;
+
 use crate::content_hash::ContentHash;
 use std::any::Any;
 use std::ops::Range;
