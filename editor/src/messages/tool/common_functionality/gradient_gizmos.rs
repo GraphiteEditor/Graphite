@@ -1,6 +1,6 @@
-//! Geometry of the Gradient tool's gizmos for each end's contour, in gradient space, where the gradient line runs from the start point
-//! at the origin to the end point at (1, 0). Each contour passes through its endpoint with its center on the line, set by its curvature
-//! curvature, as described in [`graphene_std::vector::gradient_standard`].
+//! Geometry of the Gradient tool's gizmos, in gradient space, where the gradient line runs from the start point at the origin to the end
+//! point at (1, 0). Each end's contour passes through its endpoint with its center on the line, set by its curvature, as described
+//! in [`graphene_std::vector::gradient_standard`].
 
 use glam::{DAffine2, DVec2};
 use graphene_std::vector::gradient_standard::{curvature_radius, radius_curvature};
@@ -85,6 +85,47 @@ pub fn rim_resized_toward(end: GradientEnd, curvature: f64, grabbed: DVec2, poin
 	let endpoint = unit_to_viewport.transform_point2(end.endpoint());
 	let resized = (pointer - endpoint).dot(direction) / direction.length_squared();
 	resized.is_finite().then(|| (resized, endpoint + resized * direction))
+}
+
+/// Whether a gradient with these curvatures has a focus to move: a point for its start contour and a circle for its end contour.
+pub fn has_focus(curvatures: [f64; 2]) -> bool {
+	let end_radius = curvature_radius(curvatures[1]);
+	curvature_radius(curvatures[0]) == 0. && end_radius.is_finite() && end_radius != 0.
+}
+
+/// A gradient line in the gradient space of the line it replaces, with the curvature it gives the end contour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefocusedLine {
+	pub start: DVec2,
+	pub end: DVec2,
+	pub end_curvature: f64,
+}
+
+/// The line of a gradient whose start point (its focus) moves to `focus` while its end circle from `end_curvature` stays put: from the focus through the
+/// circle's center to its far side, with the end curvature keeping that circle. A focus on the center keeps `direction`. `None` unless the end is a circle.
+pub fn refocused_line(focus: DVec2, end_curvature: f64, direction: DVec2) -> Option<RefocusedLine> {
+	let radius = curvature_radius(end_curvature);
+	if !radius.is_finite() || radius == 0. {
+		return None;
+	}
+	let (center, size) = (DVec2::new(1. - radius, 0.), radius.abs());
+
+	let to_center = center - focus;
+	let distance = to_center.length();
+	let direction = if distance > 0. { to_center / distance } else { direction.try_normalize()? };
+
+	Some(RefocusedLine {
+		start: focus,
+		end: center + direction * size,
+		end_curvature: radius_curvature(size / (distance + size)),
+	})
+}
+
+/// The transform placing a gradient along `line`, given in the gradient space of the `old` transform. Its frame turns and scales uniformly within
+/// that space, so a contour that's a circle there keeps its shape, even where `old` stretches it into an ellipse.
+pub fn transform_along(old: DAffine2, line: RefocusedLine) -> DAffine2 {
+	let x_axis = line.end - line.start;
+	old * DAffine2::from_cols(x_axis, x_axis.perp(), line.start)
 }
 
 /// The smallest factor `transform` scales any length by, the least singular value of its linear part.
@@ -227,6 +268,66 @@ mod tests {
 		// The start contour centered at the end point, and the end contour at the start point, are each the circle of radius 1 between them
 		assert!((center_curvature(GradientEnd::Start, 1.) - 0.5).abs() < 1e-12);
 		assert!((center_curvature(GradientEnd::End, 0.) - 0.5).abs() < 1e-12);
+	}
+
+	/// The center and radius of the end circle of a gradient along `line`, in the gradient space `line` is given in.
+	fn end_circle(line: RefocusedLine) -> (DVec2, f64) {
+		let radius = curvature_radius(line.end_curvature);
+		(line.start.lerp(line.end, 1. - radius), radius.abs() * line.start.distance(line.end))
+	}
+
+	#[test]
+	fn a_moved_focus_keeps_the_end_circle_in_place() {
+		// The end circle of radius 0.75 centered at 0.25, with foci inside it, outside it, and behind its center
+		let end_curvature = radius_curvature(0.75);
+		let (center, radius) = (DVec2::new(0.25, 0.), 0.75);
+		for focus in [DVec2::new(0.1, 0.3), DVec2::new(-0.2, -0.4), DVec2::new(3., 2.), DVec2::new(0.9, 0.), DVec2::new(-5., 0.)] {
+			let line = refocused_line(focus, end_curvature, DVec2::X).unwrap();
+			assert_eq!(line.start, focus);
+
+			let (new_center, new_radius) = end_circle(line);
+			assert!(new_center.distance(center) < 1e-12 && (new_radius - radius).abs() < 1e-12, "focus {focus}: {line:?}");
+
+			// The line runs on through the center to the circle's far side
+			assert!((line.end.distance(focus) - (focus.distance(center) + radius)).abs() < 1e-12, "focus {focus}: {line:?}");
+		}
+
+		// A focus off the circle's line still aims the line through its center
+		let line = refocused_line(DVec2::new(0.25, 2.), end_curvature, DVec2::X).unwrap();
+		assert!(line.end.abs_diff_eq(DVec2::new(0.25, -0.75), 1e-12));
+	}
+
+	#[test]
+	fn a_focus_on_the_center_keeps_the_direction_and_makes_the_radial_form() {
+		let end_curvature = radius_curvature(0.75);
+		let line = refocused_line(contour_center(GradientEnd::End, end_curvature).unwrap(), end_curvature, DVec2::new(0., 2.)).unwrap();
+		assert_eq!(line.end_curvature, 0.5);
+		assert!(line.end.abs_diff_eq(DVec2::new(0.25, 0.75), 1e-12));
+		assert_eq!(
+			graphene_std::vector::style::GradientForm::from_curvatures([-1., line.end_curvature]),
+			Some(graphene_std::vector::style::GradientForm::Radial)
+		);
+
+		// Only an end circle has a focus to move around
+		assert!(has_focus([-1., 0.5]) && has_focus([1., -0.3]));
+		assert!(!has_focus([0., 0.5]) && !has_focus([-1., 0.]) && !has_focus([-1., 1.]));
+		assert_eq!(refocused_line(DVec2::ZERO, 0., DVec2::X), None);
+	}
+
+	#[test]
+	fn a_refocused_transform_keeps_an_elliptical_end_contour_in_place() {
+		// A radial gradient squashed to half its height and skewed, whose focus moves off its line
+		let old = DAffine2::from_cols(DVec2::new(100., 20.), DVec2::new(-5., 50.), DVec2::new(30., 40.));
+		let line = refocused_line(DVec2::new(0.3, 0.4), 0.5, DVec2::X).unwrap();
+		let new = transform_along(old, line);
+
+		// The end contour's points land on the same ellipse before and after (within its chords' sag), though spread differently around it
+		let before = contour_polyline(GradientEnd::End, 0.5, old, 1e6);
+		let after = contour_polyline(GradientEnd::End, line.end_curvature, new, 1e6);
+		for point in after {
+			assert!(distance_to_polyline(&before, point).unwrap() <= CONTOUR_SAG_TOLERANCE, "{point} left the ellipse");
+		}
+		assert!(new.transform_point2(DVec2::ZERO).abs_diff_eq(old.transform_point2(DVec2::new(0.3, 0.4)), 1e-9));
 	}
 
 	#[test]
