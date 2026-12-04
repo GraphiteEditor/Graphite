@@ -1,5 +1,5 @@
 use crate::content_hash::ContentHash;
-use crate::ids::{NetworkId, NodeId};
+use crate::ids::{Link, NetworkId, NodeId};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -34,6 +34,7 @@ pub enum InputDescription {
 pub enum ImplementationDescription {
 	ProtoNode(String),
 	Network(NetworkId),
+	Linked(Link),
 }
 
 pub struct ScopeInjection {
