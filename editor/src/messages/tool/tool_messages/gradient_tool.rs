@@ -2395,6 +2395,8 @@ fn snap_onto_line(snap_session: &mut SnapSession, view: SnapView, mouse: DVec2, 
 			pointer,
 			PointOptions {
 				required: Some(line),
+				// The insertion guide, or the stop being dragged, marks where it lands
+				marked_by_tool: true,
 				..Default::default()
 			},
 		),
@@ -5223,6 +5225,27 @@ mod test_gradient {
 		let moved = gradient_point(&editor, layer, DVec2::new(center + 0.1, 0.3));
 		drag_between(&mut editor, pressed, moved, ModifierKeys::empty()).await;
 		assert_curvatures(curvature_values(&editor, curvature_node_id), [0., center_curvature(GradientEnd::End, center + 0.1)], "the slid end");
+	}
+
+	#[tokio::test]
+	async fn only_the_insertion_guide_marks_where_a_press_would_insert_a_stop() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, _) = fill_gradient_layer(&mut editor).await;
+		let marked_by_tool = |editor: &EditorTestUtils| {
+			let snap_session = &editor.editor.dispatcher.message_handlers.tool_message_handler.snap_session;
+			snap_session.shown().map(|shown| shown.marked_by_tool)
+		};
+
+		// On the line, where a press inserts a stop, the tool marks the spot with its insertion guide rather than the snapping's dot
+		let on_line = gradient_point(&editor, layer, DVec2::new(0.3, 0.));
+		editor.move_mouse(on_line.x, on_line.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		assert_eq!(marked_by_tool(&editor), Some(true), "the insertion point should be marked by the tool");
+
+		// Off it, where a press draws a new gradient, the snapping's dot marks where it would start
+		let off_line = gradient_point(&editor, layer, DVec2::new(0.3, 0.5));
+		editor.move_mouse(off_line.x, off_line.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		assert_eq!(marked_by_tool(&editor), Some(false), "a new gradient's start should be marked by the snapping");
 	}
 
 	#[tokio::test]
