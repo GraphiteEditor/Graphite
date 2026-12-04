@@ -344,6 +344,7 @@ import NodeSolidifyStroke from "/../branding/assets/16x16-nodes/node-solidify-st
 import NodeSort from "/../branding/assets/16x16-nodes/node-sort.svg";
 import NodeSpiral from "/../branding/assets/16x16-nodes/node-spiral.svg";
 import NodeSpline from "/../branding/assets/16x16-nodes/node-spline.svg";
+import IsSplineCyclic from "/../branding/assets/16x16-nodes/is_spline_cyclic.svg";
 import NodeStar from "/../branding/assets/16x16-nodes/node-star.svg";
 import NodeStepAnimationTime from "/../branding/assets/16x16-nodes/node-step-animation-time.svg";
 import NodeStepRealTime from "/../branding/assets/16x16-nodes/node-step-real-time.svg";
@@ -638,6 +639,7 @@ export const ICON_16X16_NODES = {
 	NodeSort: { svg: NodeSort, size: 16 },
 	NodeSpiral: { svg: NodeSpiral, size: 16 },
 	NodeSpline: { svg: NodeSpline, size: 16 },
+	IsSplineCyclic: { svg: IsSplineCyclic, size: 16 },
 	NodeStar: { svg: NodeStar, size: 16 },
 	NodeStepAnimationTime: { svg: NodeStepAnimationTime, size: 16 },
 	NodeStepRealTime: { svg: NodeStepRealTime, size: 16 },

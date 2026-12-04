@@ -2594,10 +2594,13 @@ fn scatter_points<V: MapVectorItems + Send>(
 	})
 }
 
-#[node_macro::node(name("Is Spline Cyclic"), category("Vector: Path"), icon("NodeSpline"), path(core_types::vector))]
+#[node_macro::node(name("Is Spline Cyclic"), category("Vector: Path"), icon("IsSplineCyclic"), path(core_types::vector))]
 fn is_spline_cyclic(_: impl Ctx, content: Item<Vector>) -> Item<bool> {
 	let paths = paths_from_item_attributes(&content).unwrap_or_else(|| no_paths());
-	let cyclic = content.element().stroke_manipulator_groups(paths).any(|(groups, closed)| closed && groups.len() > 2);
+	let cyclic = content
+		.element()
+		.stroke_manipulator_groups(paths)
+		.any(|(groups, closed)| closed && groups.len() > 2 && groups.first() == groups.last());
 	Item::new_from_element(cyclic)
 }
 
