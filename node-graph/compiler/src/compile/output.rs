@@ -1,5 +1,5 @@
 use crate::ids::{NetworkLocation, NodeId};
-use crate::ir::{IrBuilder, IrNode, IrNodeId};
+use crate::ir::{IrBuilder, IrIdentifierId, IrNameId, IrNode, IrNodeId, IrType, IrTypeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompileErrorKind {
@@ -36,5 +36,20 @@ impl CompiledGraph<'_> {
 	pub fn inputs(&self, id: IrNodeId) -> &[IrNodeId] {
 		let arena = self.builder.arena();
 		arena.inputs(arena.node(id))
+	}
+
+	#[must_use]
+	pub fn identifier(&self, id: IrIdentifierId) -> &str {
+		self.builder.interner().identifier(id)
+	}
+
+	#[must_use]
+	pub fn type_name(&self, id: IrNameId) -> &str {
+		self.builder.interner().name(id)
+	}
+
+	#[must_use]
+	pub fn ty(&self, id: IrTypeId) -> IrType {
+		self.builder.interner().ty(id)
 	}
 }
