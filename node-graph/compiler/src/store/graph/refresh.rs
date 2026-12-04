@@ -1,6 +1,6 @@
 use super::{Dirty, Graph};
 use crate::content_hash::{ContentHash, ContentHasher};
-use crate::ids::{IdentifierId, NetworkLocation, NodeId, TypeId};
+use crate::ids::{ContextNameId, IdentifierId, NetworkLocation, NodeId, TypeId};
 use crate::store::interner::Interner;
 use crate::store::network::{Implementation, Input};
 use crate::store::types::TypeInterner;
@@ -9,12 +9,19 @@ use std::hash::Hash;
 
 pub(crate) struct InternedHashes<'a> {
 	pub(crate) identifiers: &'a Interner<Box<str>, IdentifierId>,
+	pub(crate) context_names: &'a Interner<Box<str>, ContextNameId>,
 	pub(crate) types: &'a TypeInterner,
 }
 
 impl InternedHashes<'_> {
 	fn identifier(&self, id: IdentifierId) -> ContentHash {
 		self.identifiers.content_hash(id)
+	}
+
+	fn context_names(&self, names: &[ContextNameId]) -> Vec<ContentHash> {
+		let mut hashes: Vec<_> = names.iter().map(|&name| self.context_names.content_hash(name)).collect();
+		hashes.sort_unstable_by_key(|hash| hash.0);
+		hashes
 	}
 
 	fn ty(&self, id: TypeId) -> ContentHash {
@@ -94,6 +101,16 @@ impl Graph {
 					Implementation::Network(network) => ("Network", self.network_hash(NetworkLocation::Definition(network))).hash(&mut hasher),
 				}
 				(interned.ty(node.attributes.call_argument), node.attributes.visible).hash(&mut hasher);
+
+				let metadata = &node.compile_metadata;
+				(
+					interned.context_names(&metadata.reads),
+					interned.context_names(&metadata.binds),
+					interned.context_names(&metadata.forbidden_reads),
+					metadata.forwards_input,
+					metadata.constant_inputs,
+				)
+					.hash(&mut hasher);
 				for input in &node.inputs {
 					self.input_hash(location, input, interned).hash(&mut hasher);
 				}

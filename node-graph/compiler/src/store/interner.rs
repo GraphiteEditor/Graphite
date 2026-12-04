@@ -1,5 +1,5 @@
 use crate::content_hash::ContentHash;
-use crate::ids::{IdentifierId, NameId, TypeId};
+use crate::ids::{ContextNameId, IdentifierId, NameId, TypeId};
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
 
@@ -19,6 +19,16 @@ impl InternedId for IdentifierId {
 }
 
 impl InternedId for TypeId {
+	fn from_index(index: u32) -> Self {
+		Self(index)
+	}
+
+	fn index(self) -> usize {
+		self.0 as usize
+	}
+}
+
+impl InternedId for ContextNameId {
 	fn from_index(index: u32) -> Self {
 		Self(index)
 	}

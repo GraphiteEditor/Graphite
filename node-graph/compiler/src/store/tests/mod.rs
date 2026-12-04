@@ -12,6 +12,7 @@ fn proto_node(identifier: &str, inputs: Vec<InputDescription>) -> NodeDescriptio
 		inputs,
 		call_argument: TypeDescription::Concrete("Context".to_string()),
 		visible: true,
+		compile_metadata: CompileMetadataDescription::default(),
 	}
 }
 

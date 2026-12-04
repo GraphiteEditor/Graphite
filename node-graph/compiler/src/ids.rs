@@ -20,4 +20,7 @@ pub struct TypeId(pub(crate) u32);
 pub(crate) struct NameId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ContextNameId(pub(crate) u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ValueSlot(pub(crate) u32);
