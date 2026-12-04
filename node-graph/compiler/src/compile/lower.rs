@@ -1,6 +1,7 @@
 use super::output::{CompileError, CompileErrorKind};
+use super::slots::{InstanceKey, InstancePathId, Outputs, SlotCache, SlotKey};
 use super::translation::IdTranslation;
-use crate::ids::{IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
+use crate::ids::{Generation, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
 use crate::ir::{IrBuilder, IrNodeId};
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
 use rustc_hash::FxHashMap;
@@ -15,37 +16,28 @@ struct Task {
 }
 
 struct NetworkInstance {
-	location: NetworkLocation,
+	key: InstanceKey,
 	imports: Vec<Option<IrNodeId>>,
+	imports_changed_at: Generation,
 	parent: Option<InstanceId>,
 }
 
 enum NodeState {
 	Missing,
 	VisitingInputs,
-	AwaitingInstance(InstanceId),
-	Lowered(Outputs),
-}
-
-enum Outputs {
-	Single(Option<IrNodeId>),
-	Network(Vec<Option<IrNodeId>>),
-}
-
-impl Outputs {
-	fn get(&self, output: u32) -> Result<Option<IrNodeId>, CompileErrorKind> {
-		let missing = CompileErrorKind::MissingOutput { output };
-		match self {
-			Outputs::Single(lowered) if output == 0 => Ok(*lowered),
-			Outputs::Single(_) => Err(missing),
-			Outputs::Network(exports) => exports.get(output as usize).copied().ok_or(missing),
-		}
-	}
+	AwaitingInstance { child: InstanceId, errors_before: usize },
+	Lowered { outputs: Outputs, clean: bool },
 }
 
 enum Step {
 	Finished(Outputs),
 	Instantiated(InstanceId),
+}
+
+pub(crate) struct LoweredGraph {
+	pub(crate) exports: Vec<Option<IrNodeId>>,
+	pub(crate) errors: Vec<CompileError>,
+	pub(crate) lowered_nodes: usize,
 }
 
 struct LoweringOutput<'a> {
@@ -56,17 +48,23 @@ struct LoweringOutput<'a> {
 
 pub(crate) struct Lowering<'a, 'store> {
 	snapshot: &'a Snapshot<'store>,
+	generation: Generation,
+	slots: &'a mut SlotCache,
 	instances: Vec<NetworkInstance>,
 	states: FxHashMap<Task, NodeState>,
+	lowered_nodes: usize,
 	output: LoweringOutput<'a>,
 }
 
 impl<'a, 'store> Lowering<'a, 'store> {
-	pub(crate) fn new(snapshot: &'a Snapshot<'store>, builder: &'a mut IrBuilder, translation: &'a mut IdTranslation) -> Self {
+	pub(crate) fn new(snapshot: &'a Snapshot<'store>, builder: &'a mut IrBuilder, translation: &'a mut IdTranslation, slots: &'a mut SlotCache) -> Self {
 		Self {
 			snapshot,
+			generation: snapshot.generation(),
+			slots,
 			instances: Vec::new(),
 			states: FxHashMap::default(),
+			lowered_nodes: 0,
 			output: LoweringOutput {
 				builder,
 				translation,
@@ -75,8 +73,12 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		}
 	}
 
-	pub(crate) fn lower_root(mut self) -> (Vec<Option<IrNodeId>>, Vec<CompileError>) {
-		let root = self.add_instance(NetworkLocation::Root, Vec::new(), None);
+	pub(crate) fn lower_root(mut self) -> LoweredGraph {
+		let root_key = InstanceKey {
+			path: InstancePathId::ROOT,
+			location: NetworkLocation::Root,
+		};
+		let root = self.add_instance(root_key, Vec::new(), None);
 		let mut stack = self.exported_tasks(root);
 
 		while let Some(&task) = stack.last() {
@@ -85,29 +87,35 @@ impl<'a, 'store> Lowering<'a, 'store> {
 					let upstream = self.visit(task);
 					stack.extend(upstream);
 				}
-				Some(NodeState::VisitingInputs) => match self.finish(task) {
-					Step::Finished(outputs) => {
-						self.states.insert(task, NodeState::Lowered(outputs));
-						stack.pop();
+				Some(NodeState::VisitingInputs) => {
+					let errors_before = self.output.errors.len();
+					match self.finish(task) {
+						Step::Finished(outputs) => {
+							self.complete(task, outputs, errors_before);
+							stack.pop();
+						}
+						Step::Instantiated(child) => {
+							self.states.insert(task, NodeState::AwaitingInstance { child, errors_before });
+							stack.extend(self.exported_tasks(child));
+						}
 					}
-					Step::Instantiated(child) => {
-						self.states.insert(task, NodeState::AwaitingInstance(child));
-						stack.extend(self.exported_tasks(child));
-					}
-				},
-				Some(&NodeState::AwaitingInstance(child)) => {
+				}
+				Some(&NodeState::AwaitingInstance { child, errors_before }) => {
 					let exports = self.instance_outputs(child);
-					self.states.insert(task, NodeState::Lowered(Outputs::Network(exports)));
+					self.complete(task, Outputs::Network(exports), errors_before);
 					stack.pop();
 				}
-				Some(NodeState::Missing | NodeState::Lowered(_)) => {
+				Some(NodeState::Missing | NodeState::Lowered { .. }) => {
 					stack.pop();
 				}
 			}
 		}
 
-		let exports = self.instance_outputs(root);
-		(exports, self.output.errors)
+		LoweredGraph {
+			exports: self.instance_outputs(root),
+			errors: self.output.errors,
+			lowered_nodes: self.lowered_nodes,
+		}
 	}
 
 	fn visit(&mut self, task: Task) -> Vec<Task> {
@@ -115,6 +123,11 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			self.states.insert(task, NodeState::Missing);
 			return Vec::new();
 		};
+
+		if let Some(outputs) = self.reusable_outputs(task, node) {
+			self.states.insert(task, NodeState::Lowered { outputs, clean: true });
+			return Vec::new();
+		}
 
 		self.states.insert(task, NodeState::VisitingInputs);
 		upstream_nodes(&node.inputs)
@@ -126,6 +139,12 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			.collect()
 	}
 
+	fn reusable_outputs(&self, task: Task, node: &Node) -> Option<Outputs> {
+		let imports_changed_at = self.instance(task.instance).imports_changed_at;
+		self.slots
+			.valid_outputs(self.slot_key(task), |lowered_at| node.rehashed_at <= lowered_at && imports_changed_at <= lowered_at)
+	}
+
 	fn finish(&mut self, task: Task) -> Step {
 		let Some(node) = self.node(task) else { return Step::Finished(Outputs::Single(None)) };
 
@@ -135,6 +154,31 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 		let inputs = self.resolve_node_inputs(task, node);
 		self.lower_implementation(task, node.implementation, inputs)
+	}
+
+	fn complete(&mut self, task: Task, outputs: Outputs, errors_before: usize) {
+		let clean = self.output.errors.len() == errors_before && self.inputs_are_clean(task);
+		let slot = self.slot_key(task);
+		if clean {
+			self.slots.store(slot, outputs.clone(), self.generation);
+		} else {
+			self.slots.remove(slot);
+		}
+
+		self.lowered_nodes += 1;
+		self.states.insert(task, NodeState::Lowered { outputs, clean });
+	}
+
+	fn inputs_are_clean(&self, task: Task) -> bool {
+		self.node(task).is_some_and(|node| {
+			upstream_nodes(&node.inputs).all(|upstream| {
+				let upstream = Task {
+					instance: task.instance,
+					node: upstream,
+				};
+				matches!(self.states.get(&upstream), Some(NodeState::Lowered { clean: true, .. }))
+			})
+		})
 	}
 
 	fn passthrough(&mut self, task: Task, node: &Node) -> Option<IrNodeId> {
@@ -170,16 +214,21 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			return Step::Finished(Outputs::Single(None));
 		}
 
-		Step::Instantiated(self.add_instance(location, imports, Some(task.instance)))
+		let parent_path = self.instance(task.instance).key.path;
+		let key = InstanceKey {
+			path: self.slots.child_path(parent_path, task.node),
+			location,
+		};
+		Step::Instantiated(self.add_instance(key, imports, Some(task.instance)))
 	}
 
 	fn exported_tasks(&self, instance: InstanceId) -> Vec<Task> {
-		let exports = self.network(self.instance(instance).location).map(|network| network.exports.as_slice()).unwrap_or_default();
+		let exports = self.network(self.instance(instance).key.location).map(|network| network.exports.as_slice()).unwrap_or_default();
 		upstream_nodes(exports).map(|node| Task { instance, node }).collect()
 	}
 
 	fn instance_outputs(&mut self, instance: InstanceId) -> Vec<Option<IrNodeId>> {
-		let location = self.instance(instance).location;
+		let location = self.instance(instance).key.location;
 		let Some(network) = self.network(location) else {
 			self.output.report(location, None, CompileErrorKind::MissingNetwork);
 			return Vec::new();
@@ -209,15 +258,21 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 	fn node_output(&self, task: Task, output: u32) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		match self.states.get(&task) {
-			Some(NodeState::Lowered(outputs)) => outputs.get(output),
+			Some(NodeState::Lowered { outputs, .. }) => outputs.get(output),
 			Some(NodeState::Missing) => Err(CompileErrorKind::MissingNode { node: task.node }),
-			Some(NodeState::VisitingInputs | NodeState::AwaitingInstance(_)) => Err(CompileErrorKind::Cycle),
+			Some(NodeState::VisitingInputs | NodeState::AwaitingInstance { .. }) => Err(CompileErrorKind::Cycle),
 			None => Ok(None),
 		}
 	}
 
-	fn add_instance(&mut self, location: NetworkLocation, imports: Vec<Option<IrNodeId>>, parent: Option<InstanceId>) -> InstanceId {
-		self.instances.push(NetworkInstance { location, imports, parent });
+	fn add_instance(&mut self, key: InstanceKey, imports: Vec<Option<IrNodeId>>, parent: Option<InstanceId>) -> InstanceId {
+		let imports_changed_at = self.slots.enter_instance(key, &imports, self.generation);
+		self.instances.push(NetworkInstance {
+			key,
+			imports,
+			imports_changed_at,
+			parent,
+		});
 		InstanceId(self.instances.len() - 1)
 	}
 
@@ -225,7 +280,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		let mut current = Some(instance);
 		while let Some(id) = current {
 			let instance = self.instance(id);
-			if instance.location == location {
+			if instance.key.location == location {
 				return true;
 			}
 			current = instance.parent;
@@ -237,9 +292,16 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		&self.instances[id.0]
 	}
 
+	fn slot_key(&self, task: Task) -> SlotKey {
+		SlotKey {
+			instance: self.instance(task.instance).key,
+			node: task.node,
+		}
+	}
+
 	fn input_cell(&self, task: Task, index: u32) -> ValueCell {
 		ValueCell::Input {
-			network: self.instance(task.instance).location,
+			network: self.instance(task.instance).key.location,
 			node: task.node,
 			index,
 		}
@@ -247,7 +309,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 	fn node(&self, task: Task) -> Option<&'a Node> {
 		let snapshot: &'a Snapshot<'store> = self.snapshot;
-		snapshot.node(self.instance(task.instance).location, task.node)
+		snapshot.node(self.instance(task.instance).key.location, task.node)
 	}
 
 	fn network(&self, location: NetworkLocation) -> Option<&'a Network> {
@@ -256,7 +318,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 	}
 
 	fn report_at(&mut self, task: Task, kind: CompileErrorKind) {
-		let location = self.instance(task.instance).location;
+		let location = self.instance(task.instance).key.location;
 		self.output.report(location, Some(task.node), kind);
 	}
 }
