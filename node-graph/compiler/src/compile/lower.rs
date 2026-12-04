@@ -12,6 +12,7 @@ struct InstanceId(u32);
 struct Instance {
 	location: NetworkLocation,
 	arguments: Vec<Option<IrNodeId>>,
+	parent: Option<InstanceId>,
 }
 
 enum Lowered {
@@ -51,7 +52,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 	}
 
 	pub(crate) fn lower_root(mut self) -> (Vec<Option<IrNodeId>>, Vec<CompileError>) {
-		let root = self.add_instance(NetworkLocation::Root, Vec::new());
+		let root = self.add_instance(NetworkLocation::Root, Vec::new(), None);
 		let Some(network) = self.snapshot.network(NetworkLocation::Root) else {
 			self.error(NetworkLocation::Root, None, CompileErrorKind::MissingNetwork);
 			return (Vec::new(), self.errors);
@@ -66,10 +67,22 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		(exports, self.errors)
 	}
 
-	fn add_instance(&mut self, location: NetworkLocation, arguments: Vec<Option<IrNodeId>>) -> InstanceId {
+	fn add_instance(&mut self, location: NetworkLocation, arguments: Vec<Option<IrNodeId>>, parent: Option<InstanceId>) -> InstanceId {
 		let id = InstanceId(u32::try_from(self.instances.len()).expect("fewer than 2^32 network instances"));
-		self.instances.push(Instance { location, arguments });
+		self.instances.push(Instance { location, arguments, parent });
 		id
+	}
+
+	fn is_on_instance_path(&self, instance: InstanceId, location: NetworkLocation) -> bool {
+		let mut current = Some(instance);
+		while let Some(id) = current {
+			let instance = &self.instances[id.0 as usize];
+			if instance.location == location {
+				return true;
+			}
+			current = instance.parent;
+		}
+		false
 	}
 
 	fn lower_node(&mut self, instance: InstanceId, node: NodeId) {
@@ -142,7 +155,14 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			}
 			Implementation::Network(definition) => {
 				let child_location = NetworkLocation::Definition(definition);
-				let child = self.add_instance(child_location, inputs);
+				if self.is_on_instance_path(instance, child_location) {
+					self.error(location, Some(id), CompileErrorKind::Cycle);
+					self.lowered.insert((instance, id), Lowered::Single(None));
+					stack.pop();
+					return;
+				}
+
+				let child = self.add_instance(child_location, inputs, Some(instance));
 				self.lowered.insert((instance, id), Lowered::AwaitingInstance(child));
 
 				let exported_nodes = snapshot.network(child_location).map(|network| network.exports.as_slice()).unwrap_or_default();

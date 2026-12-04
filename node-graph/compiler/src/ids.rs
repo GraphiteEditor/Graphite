@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NetworkId(pub u64);
 
@@ -39,6 +41,16 @@ pub struct TypeId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct NameId(pub(crate) u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct StoreId(u64);
+
+impl StoreId {
+	pub(crate) fn unique() -> Self {
+		static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(0);
+		Self(NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed))
+	}
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ContextNameId(pub(crate) u32);

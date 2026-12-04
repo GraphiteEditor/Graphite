@@ -170,6 +170,39 @@ fn a_missing_node_is_reported() {
 }
 
 #[test]
+fn a_network_containing_itself_is_reported_as_a_cycle() {
+	let mut store = Store::default();
+	store.add_network(NetworkId(7)).unwrap();
+	store.add_node(DEFINITION, NodeId(1), node(ImplementationDescription::Network(NetworkId(7)), vec![])).unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+	store.add_node(ROOT, NodeId(2), node(ImplementationDescription::Network(NetworkId(7)), vec![])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
+
+	assert_eq!(error_kinds(&mut store), [CompileErrorKind::Cycle]);
+}
+
+#[test]
+fn one_cache_compiles_several_stores_correctly() {
+	let mut cache = CompileCache::default();
+	let mut first = Store::default();
+	first.add_node(ROOT, NodeId(1), proto_node("First", vec![])).unwrap();
+	first.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	let mut second = Store::default();
+	second.add_node(ROOT, NodeId(1), proto_node("Second", vec![])).unwrap();
+	second.set_export(ROOT, 0, Some(reads(1))).unwrap();
+
+	let first_hash = exported_content_hash(&mut first, &mut cache);
+	let second_hash = exported_content_hash(&mut second, &mut cache);
+
+	assert_ne!(first_hash, second_hash);
+}
+
+fn exported_content_hash(store: &mut Store, cache: &mut CompileCache) -> ContentHash {
+	let compiled = compile(&store.snapshot(&NoLinks), cache);
+	compiled.node(compiled.exports[0].unwrap()).content_hash
+}
+
+#[test]
 fn a_cycle_is_reported() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Double", vec![reads(2)])).unwrap();
