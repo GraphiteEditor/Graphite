@@ -1,3 +1,7 @@
+#![warn(clippy::pedantic)]
+// TODO: Write the public API docs, including the `# Errors` sections, once the crate is complete
+#![expect(clippy::missing_errors_doc, reason = "public API docs are written once the crate is complete")]
+
 pub mod content_hash;
 pub mod delta;
 pub mod description;

@@ -22,7 +22,7 @@ impl ValueArena {
 			return slot;
 		}
 
-		let slot = ValueSlot(self.slots.len() as u32);
+		let slot = ValueSlot(u32::try_from(self.slots.len()).expect("fewer than 2^32 live values"));
 		self.slots.push(Some(value));
 		slot
 	}

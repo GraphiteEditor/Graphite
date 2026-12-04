@@ -50,7 +50,8 @@ impl<Value: Clone + Eq + Hash, Id: InternedId> Interner<Value, Id> {
 			return id;
 		}
 
-		let id = Id::from_index(self.values.len() as u32);
+		let index = u32::try_from(self.values.len()).expect("fewer than 2^32 distinct interned values");
+		let id = Id::from_index(index);
 		self.values.push(value.clone());
 		self.content_hashes.push(content_hash);
 		self.ids.insert(value, id);
