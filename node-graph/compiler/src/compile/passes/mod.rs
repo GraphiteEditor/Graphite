@@ -1,0 +1,27 @@
+mod construction;
+
+pub(crate) use construction::IrConstruction;
+
+use super::output::{CompileError, CompileErrorKind};
+use crate::ids::{IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
+use crate::ir::IrNodeId;
+use crate::store::Snapshot;
+
+pub(crate) struct Passes<'a> {
+	pub(crate) construction: IrConstruction<'a>,
+	pub(crate) errors: Vec<CompileError>,
+}
+
+impl Passes<'_> {
+	pub(crate) fn report(&mut self, network: NetworkLocation, reading_node: Option<NodeId>, kind: CompileErrorKind) {
+		self.errors.push(CompileError { network, reading_node, kind });
+	}
+
+	pub(crate) fn build_value(&mut self, snapshot: &Snapshot, slot: ValueSlot, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
+		self.construction.value(snapshot, slot, cell, role)
+	}
+
+	pub(crate) fn build_proto(&mut self, snapshot: &Snapshot, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
+		self.construction.proto(snapshot, identifier, inputs)
+	}
+}

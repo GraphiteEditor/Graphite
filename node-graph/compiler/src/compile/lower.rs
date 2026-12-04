@@ -1,8 +1,8 @@
 use super::output::{CompileError, CompileErrorKind};
+use super::passes::Passes;
 use super::slots::{InstanceKey, InstancePathId, Outputs, SlotCache, SlotKey};
-use super::translation::IdTranslation;
-use crate::ids::{Generation, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
-use crate::ir::{IrBuilder, IrNodeId};
+use crate::ids::{Generation, NetworkLocation, NodeId, ValueCell, ValueRole};
+use crate::ir::IrNodeId;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
 use rustc_hash::FxHashMap;
 
@@ -40,12 +40,6 @@ pub(crate) struct LoweredGraph {
 	pub(crate) lowered_nodes: usize,
 }
 
-struct LoweringOutput<'a> {
-	builder: &'a mut IrBuilder,
-	translation: &'a mut IdTranslation,
-	errors: Vec<CompileError>,
-}
-
 pub(crate) struct Lowering<'a, 'store> {
 	snapshot: &'a Snapshot<'store>,
 	generation: Generation,
@@ -53,11 +47,11 @@ pub(crate) struct Lowering<'a, 'store> {
 	instances: Vec<NetworkInstance>,
 	states: FxHashMap<Task, NodeState>,
 	lowered_nodes: usize,
-	output: LoweringOutput<'a>,
+	passes: Passes<'a>,
 }
 
 impl<'a, 'store> Lowering<'a, 'store> {
-	pub(crate) fn new(snapshot: &'a Snapshot<'store>, builder: &'a mut IrBuilder, translation: &'a mut IdTranslation, slots: &'a mut SlotCache) -> Self {
+	pub(crate) fn new(snapshot: &'a Snapshot<'store>, passes: Passes<'a>, slots: &'a mut SlotCache) -> Self {
 		Self {
 			snapshot,
 			generation: snapshot.generation(),
@@ -65,11 +59,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			instances: Vec::new(),
 			states: FxHashMap::default(),
 			lowered_nodes: 0,
-			output: LoweringOutput {
-				builder,
-				translation,
-				errors: Vec::new(),
-			},
+			passes,
 		}
 	}
 
@@ -88,7 +78,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 					stack.extend(upstream);
 				}
 				Some(NodeState::VisitingInputs) => {
-					let errors_before = self.output.errors.len();
+					let errors_before = self.passes.errors.len();
 					match self.finish(task) {
 						Step::Finished(outputs) => {
 							self.complete(task, outputs, errors_before);
@@ -113,7 +103,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 		LoweredGraph {
 			exports: self.instance_outputs(root),
-			errors: self.output.errors,
+			errors: self.passes.errors,
 			lowered_nodes: self.lowered_nodes,
 		}
 	}
@@ -157,7 +147,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 	}
 
 	fn complete(&mut self, task: Task, outputs: Outputs, errors_before: usize) {
-		let clean = self.output.errors.len() == errors_before && self.inputs_are_clean(task);
+		let clean = self.passes.errors.len() == errors_before && self.inputs_are_clean(task);
 		let slot = self.slot_key(task);
 		if clean {
 			self.slots.store(slot, outputs.clone(), self.generation);
@@ -199,7 +189,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 	fn lower_implementation(&mut self, task: Task, implementation: Implementation, inputs: Vec<Option<IrNodeId>>) -> Step {
 		match implementation {
-			Implementation::ProtoNode(identifier) => Step::Finished(Outputs::Single(self.output.lower_proto(self.snapshot, identifier, &inputs))),
+			Implementation::ProtoNode(identifier) => Step::Finished(Outputs::Single(self.passes.build_proto(self.snapshot, identifier, &inputs))),
 			Implementation::Network(definition) => self.instantiate(task, NetworkLocation::Definition(definition), inputs),
 			Implementation::Linked(_) => {
 				self.report_at(task, CompileErrorKind::UnsupportedImplementation);
@@ -230,7 +220,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 	fn instance_outputs(&mut self, instance: InstanceId) -> Vec<Option<IrNodeId>> {
 		let location = self.instance(instance).key.location;
 		let Some(network) = self.network(location) else {
-			self.output.report(location, None, CompileErrorKind::MissingNetwork);
+			self.passes.report(location, None, CompileErrorKind::MissingNetwork);
 			return Vec::new();
 		};
 
@@ -242,7 +232,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 	fn resolve_input(&mut self, instance: InstanceId, input: Input, cell: ValueCell, role: ValueRole) -> Option<IrNodeId> {
 		self.try_resolve_input(instance, input, cell, role).unwrap_or_else(|kind| {
-			self.output.report(cell.network(), cell.node(), kind);
+			self.passes.report(cell.network(), cell.node(), kind);
 			None
 		})
 	}
@@ -250,7 +240,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 	fn try_resolve_input(&mut self, instance: InstanceId, input: Input, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		match input {
 			Input::Node { node, output } => self.node_output(Task { instance, node }, output),
-			Input::Value(slot) => self.output.lower_value(self.snapshot, slot, cell, role),
+			Input::Value(slot) => self.passes.build_value(self.snapshot, slot, cell, role),
 			Input::Import { index } => self.instance(instance).imports.get(index as usize).copied().ok_or(CompileErrorKind::MissingImport { index }),
 			Input::Scope(_) | Input::Reflection(_) => Err(CompileErrorKind::UnsupportedInput),
 		}
@@ -319,28 +309,6 @@ impl<'a, 'store> Lowering<'a, 'store> {
 
 	fn report_at(&mut self, task: Task, kind: CompileErrorKind) {
 		let location = self.instance(task.instance).key.location;
-		self.output.report(location, Some(task.node), kind);
-	}
-}
-
-impl LoweringOutput<'_> {
-	fn report(&mut self, network: NetworkLocation, reading_node: Option<NodeId>, kind: CompileErrorKind) {
-		self.errors.push(CompileError { network, reading_node, kind });
-	}
-
-	fn lower_value(&mut self, snapshot: &Snapshot, slot: ValueSlot, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
-		let value = snapshot.value(slot).ok_or(CompileErrorKind::MissingValue)?;
-		let ty = self.translation.ty(value.ty, snapshot, self.builder.interner_mut());
-
-		Ok(Some(match role {
-			ValueRole::Parameter => self.builder.parameter(ty, cell),
-			ValueRole::Constant => self.builder.constant(ty, value.payload.clone(), value.hash),
-		}))
-	}
-
-	fn lower_proto(&mut self, snapshot: &Snapshot, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
-		let inputs: Vec<IrNodeId> = inputs.iter().copied().collect::<Option<_>>()?;
-		let identifier = self.translation.identifier(identifier, snapshot, self.builder.interner_mut());
-		Some(self.builder.proto(identifier, &inputs))
+		self.passes.report(location, Some(task.node), kind);
 	}
 }

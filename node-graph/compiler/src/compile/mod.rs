@@ -1,5 +1,6 @@
 mod lower;
 mod output;
+mod passes;
 mod slots;
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ use crate::Snapshot;
 use crate::ids::StoreId;
 use crate::ir::IrBuilder;
 use lower::Lowering;
+use passes::{IrConstruction, Passes};
 use rustc_hash::FxHashMap;
 use slots::SlotCache;
 use translation::IdTranslation;
@@ -61,7 +63,14 @@ pub fn compile<'cache>(snapshot: &Snapshot, cache: &'cache mut CompileCache) -> 
 	cache.flush_when_full();
 
 	let store = cache.stores.entry(snapshot.store_id()).or_default();
-	let lowered = Lowering::new(snapshot, &mut cache.builder, &mut store.translation, &mut store.slots).lower_root();
+	let passes = Passes {
+		construction: IrConstruction {
+			builder: &mut cache.builder,
+			translation: &mut store.translation,
+		},
+		errors: Vec::new(),
+	};
+	let lowered = Lowering::new(snapshot, passes, &mut store.slots).lower_root();
 	CompiledGraph {
 		builder: &cache.builder,
 		exports: lowered.exports,
