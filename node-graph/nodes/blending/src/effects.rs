@@ -687,7 +687,7 @@ mod test {
 	use core_types::list::{ATTR_EFFECTS, Item};
 	use core_types::{ATTR_GRADIENT_FORM, ATTR_TRANSFORM, Color};
 	use glam::{DAffine2, DVec2};
-	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::raster_types::{CPU, Image, Raster};
 	use graphic_types::{Effects, Graphic};
 	use vector_types::{Gradient, GradientForm};
 
@@ -735,6 +735,13 @@ mod test {
 		);
 	}
 
+	/// The single pixel of the raster `item` with its effects carried out on the GPU and read back, or `None` without a GPU.
+	fn rendered_pixel(item: Item<Raster<CPU>>) -> Option<Color> {
+		let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())?;
+		let rendered = futures::executor::block_on(wgpu_executor::render_raster_effects(Some(&executor), item)).expect("the effects render");
+		Some(rendered.element().data[0])
+	}
+
 	#[test]
 	fn paint_overlay_multiplies_a_color_into_the_content() {
 		let image_color = Color::from_rgbaf32_unchecked(0.7, 0.6, 0.5, 0.4);
@@ -749,11 +756,11 @@ mod test {
 			false.into(),
 			DAffine2::IDENTITY.into(),
 		);
-		let result = raster_kernels::evaluate_raster_effects(result).into_element();
+		let Some(color) = rendered_pixel(result) else { return };
 
 		// Multiplying by green keeps only the green channel. It blends within the content's share, so the translucent content keeps its own alpha.
 		let expected = Color::from_rgbaf32_unchecked(0., image_color.g(), 0., image_color.a());
-		assert!((result.data[0].to_vec4() - expected.to_vec4()).abs().max_element() < 1e-4, "{:?} against {expected:?}", result.data[0]);
+		assert!((color.to_vec4() - expected.to_vec4()).abs().max_element() < 0.01, "{color:?} against {expected:?}");
 	}
 
 	#[test]
@@ -770,7 +777,7 @@ mod test {
 			false.into(),
 			DAffine2::IDENTITY.into(),
 		);
-		let color = raster_kernels::evaluate_raster_effects(result).into_element().data[0];
+		let Some(color) = rendered_pixel(result) else { return };
 
 		assert!(color.r() > 0.05 && color.r() < 0.95, "half the black paint leaves {color:?}");
 	}
@@ -993,7 +1000,7 @@ mod test {
 			false.into(),
 			DAffine2::IDENTITY.into(),
 		);
-		let color = raster_kernels::evaluate_raster_effects(result).into_element().data[0];
+		let Some(color) = rendered_pixel(result) else { return };
 
 		assert!(color.r() > 0.99, "the hidden black paint leaves {color:?}");
 	}

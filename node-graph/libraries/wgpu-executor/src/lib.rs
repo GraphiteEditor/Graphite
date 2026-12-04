@@ -190,6 +190,12 @@ impl WgpuExecutor {
 		Self::with_context(WgpuContext::new().await?)
 	}
 
+	/// The executor GPU tests run on, on the context [`WgpuContext::for_tests`] makes, or `None` without a GPU.
+	#[cfg(not(target_family = "wasm"))]
+	pub async fn for_tests() -> Option<Self> {
+		Self::with_context(WgpuContext::for_tests().await?)
+	}
+
 	pub fn with_context(context: WgpuContext) -> Option<Self> {
 		let vello_renderer = VelloRenderer::new(&context.device, &context.adapter);
 

@@ -352,7 +352,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn rasterize_renders_the_footprint_area_at_its_resolution() {
-		let Some(executor) = ::wgpu_executor::WgpuExecutor::new().await else { return };
+		let Some(executor) = ::wgpu_executor::WgpuExecutor::for_tests().await else { return };
 
 		let red = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(500., 1000.)));
 		let data = List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(red))));

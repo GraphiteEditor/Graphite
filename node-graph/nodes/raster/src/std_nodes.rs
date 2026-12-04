@@ -364,7 +364,7 @@ mod tests {
 	fn channels_stay_aligned_when_effects_grow_only_one() {
 		use graphic_types::{Effect, EffectOperation, Graphic, stamp_effect};
 
-		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
 		let gray = |value: f32| {
 			let image = Image::new(8, 8, Color::from_rgbaf32_unchecked(value, value, value, 1.));
 			Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(8.)))

@@ -82,7 +82,7 @@ fn saved_and_opened(network: &NodeNetwork, name: &str) -> NodeNetwork {
 /// The `network` preprocessed and compiled with a GPU in scope, evaluated until its output is final, with the network after preprocessing.
 /// `None` without a GPU.
 fn evaluate(network: NodeNetwork) -> Option<(core_types::registry::Any, NodeNetwork)> {
-	let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::new())?;
+	let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())?;
 	let editor_api = Arc::new(PlatformEditorApi {
 		application_io: Some(Arc::new(PlatformApplicationIo::new_with_executor(executor))),
 	});
