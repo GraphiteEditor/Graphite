@@ -2662,6 +2662,7 @@ dependencies = [
  "futures",
  "graph-craft",
  "graphene-compiler",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

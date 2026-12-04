@@ -1,5 +1,5 @@
 use crate::ids::{NetworkLocation, NodeId};
-use crate::ir::IrNodeId;
+use crate::ir::{IrArena, IrNode, IrNodeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompileErrorKind {
@@ -19,7 +19,20 @@ pub struct CompileError {
 	pub kind: CompileErrorKind,
 }
 
-pub struct CompiledGraph {
+pub struct CompiledGraph<'cache> {
+	pub(crate) arena: &'cache IrArena,
 	pub exports: Vec<Option<IrNodeId>>,
 	pub errors: Vec<CompileError>,
+}
+
+impl CompiledGraph<'_> {
+	#[must_use]
+	pub fn node(&self, id: IrNodeId) -> &IrNode {
+		self.arena.node(id)
+	}
+
+	#[must_use]
+	pub fn inputs(&self, id: IrNodeId) -> &[IrNodeId] {
+		self.arena.inputs(self.arena.node(id))
+	}
 }

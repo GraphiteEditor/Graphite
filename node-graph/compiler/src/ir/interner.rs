@@ -40,6 +40,10 @@ impl IrInterner {
 		self.identifiers.get(id)
 	}
 
+	pub(crate) fn identifier_hash(&self, id: IrIdentifierId) -> ContentHash {
+		self.identifiers.content_hash(id)
+	}
+
 	pub(crate) fn name(&self, id: IrNameId) -> &str {
 		self.names.get(id)
 	}

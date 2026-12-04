@@ -2,7 +2,7 @@
 // TODO: Write the public API docs, including the `# Errors` and `# Panics` sections, once the crate is complete
 #![expect(clippy::missing_errors_doc, clippy::missing_panics_doc, reason = "public API docs are written once the crate is complete")]
 
-mod compile;
+pub mod compile;
 pub mod content_hash;
 pub mod delta;
 pub mod description;
