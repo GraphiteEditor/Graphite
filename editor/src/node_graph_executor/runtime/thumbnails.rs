@@ -40,9 +40,9 @@ pub struct Thumbnails {
 	sources: HashMap<NodeId, NodeId>,
 	/// The layers whose content changed since their thumbnail was last rendered.
 	stale: HashSet<NodeId>,
-	unshown: HashSet<NodeId>,
 	in_view: HashSet<NodeId>,
 	in_layers_panel: HashSet<NodeId>,
+	stale_in_layers_panel: HashSet<NodeId>,
 	/// The device pixel ratio thumbnails are rendered at.
 	scale: f64,
 	#[cfg(all(target_family = "wasm", feature = "wasm"))]
@@ -59,7 +59,7 @@ impl Thumbnails {
 	}
 
 	pub fn set_in_view(&mut self, layers: HashSet<NodeId>, layers_panel: HashSet<NodeId>) {
-		self.stale.extend(self.unshown.extract_if(|layer| layers_panel.contains(layer)));
+		self.stale.extend(self.stale_in_layers_panel.extract_if(|layer| layers_panel.contains(layer)));
 		self.in_view = layers;
 		self.in_layers_panel = layers_panel;
 	}
@@ -91,7 +91,7 @@ impl Thumbnails {
 		let changed = sources.iter().filter(|(layer, source)| self.sources.get(layer) != Some(source));
 		self.stale.extend(changed.map(|(layer, _)| *layer));
 		self.stale.retain(|layer| sources.contains_key(layer));
-		self.unshown.retain(|layer| sources.contains_key(layer));
+		self.stale_in_layers_panel.retain(|layer| sources.contains_key(layer));
 
 		self.sources = sources;
 	}
@@ -138,7 +138,7 @@ impl Thumbnails {
 		if contents.is_empty() {
 			return false;
 		}
-		self.unshown.extend(contents.keys().filter(|layer| !self.in_layers_panel.contains(layer)));
+		self.stale_in_layers_panel.extend(contents.keys().filter(|layer| !self.in_layers_panel.contains(layer)));
 
 		self.render_with_vello(&contents, editor_api, responses).await;
 		true

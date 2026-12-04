@@ -84,10 +84,11 @@ pub struct NodeRuntime {
 	/// Whether the overlays or the artwork changed since the overlays were last rendered.
 	overlays_stale: bool,
 	overlays_canvas: VelloCanvas,
-	/// The latest rendered overlays.
 	overlays_texture: Option<Texture>,
+	overlays_redrawn: bool,
 
 	graph_ui_scene: GraphUiScene,
+	graph_ui_stale: bool,
 	graph_ui_output: OutputHandle,
 	graph_ui_network_hash: Option<u64>,
 	graph_ui_texture: Option<Texture>,
@@ -199,8 +200,10 @@ impl NodeRuntime {
 			overlays_stale: false,
 			overlays_canvas: VelloCanvas::default(),
 			overlays_texture: None,
+			overlays_redrawn: false,
 
 			graph_ui_scene: GraphUiScene::default(),
+			graph_ui_stale: false,
 			graph_ui_output: OutputHandle::default(),
 			graph_ui_network_hash: None,
 			graph_ui_texture: None,
@@ -302,9 +305,7 @@ impl NodeRuntime {
 		{
 			let mut responses = VecDeque::new();
 			let rendered = self.thumbnails.render_stale(&self.executor, &self.editor_api, &mut responses).await;
-			if rendered && let Some(request) = self.pending.filter(|request| request.graph_ui_config.is_some()) {
-				self.draw_graph_ui(request);
-			}
+			self.graph_ui_stale |= rendered;
 			if !responses.is_empty() {
 				self.sender.send(NodeGraphUpdate::Thumbnails { responses, document_id }).expect("Failed to send response");
 			}
@@ -321,6 +322,11 @@ impl NodeRuntime {
 
 		if let Some(viewport) = viewport {
 			self.run_viewport(viewport).await;
+		}
+
+		if let Some(request) = self.pending {
+			self.draw_overlays(&request);
+			self.draw_graph_ui(&request);
 		}
 
 		let texture = self.composite_viewport_frame();
@@ -349,16 +355,41 @@ impl NodeRuntime {
 				self.viewport_artwork = content;
 				let path_contents = path_contents(&observations);
 				self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.old_graph.as_ref());
-				self.overlays_stale = true;
 			}
 		}
 
 		self.respond(request, result, observations).await;
-		self.draw_graph_ui(request);
+
+		self.overlays_stale = true;
+		self.graph_ui_stale = true;
 	}
 
-	fn draw_graph_ui(&mut self, request: ExecutionRequest) {
+	fn draw_overlays(&mut self, request: &ExecutionRequest) {
+		if !std::mem::take(&mut self.overlays_stale) {
+			return;
+		}
+		self.overlays_redrawn = true;
+		if request.graph_ui_config.is_some() {
+			self.overlays_texture = None;
+			return;
+		}
+
+		let Some(overlays) = &self.overlays else { return };
+		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor());
+		if let Some(executor) = executor {
+			self.overlays_texture = executor
+				.render_vello_scene_on_canvas(&mut self.overlays_canvas, overlays.render(&self.rendered_layers))
+				.inspect_err(|error| log::error!("Failed to render the overlays: {error:?}"))
+				.ok();
+		}
+	}
+
+	fn draw_graph_ui(&mut self, request: &ExecutionRequest) {
+		if !std::mem::take(&mut self.graph_ui_stale) {
+			return;
+		}
 		self.graph_ui_redrawn = true;
+
 		let Some(mut config) = request.graph_ui_config else {
 			self.graph_ui_texture = None;
 			self.graph_ui_network_hash = None;
@@ -407,7 +438,9 @@ impl NodeRuntime {
 	}
 
 	fn composite_viewport_frame(&mut self) -> Option<Texture> {
-		if !std::mem::take(&mut self.graph_ui_redrawn) && !self.overlays_stale {
+		let graph_ui_redrawn = std::mem::take(&mut self.graph_ui_redrawn);
+		let overlays_redrawn = std::mem::take(&mut self.overlays_redrawn);
+		if !graph_ui_redrawn && !overlays_redrawn {
 			return None;
 		}
 		if self.viewport_artwork.is_none() && self.graph_ui_texture.is_none() {
@@ -415,26 +448,16 @@ impl NodeRuntime {
 		}
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor())?;
 
-		if std::mem::take(&mut self.overlays_stale)
-			&& let Some(overlays) = &self.overlays
-		{
-			self.overlays_texture = executor
-				.render_vello_scene_on_canvas(&mut self.overlays_canvas, overlays.render(&self.rendered_layers))
-				.inspect_err(|error| log::error!("Failed to render the overlays: {error:?}"))
-				.ok();
-		}
-
 		let artwork = match &self.viewport_artwork {
 			Some(ViewportArtwork::Texture(artwork)) => Some(artwork),
 			Some(ViewportArtwork::Svg) | None => None,
 		};
-		let overlays = self.overlays_texture.as_ref().filter(|_| self.graph_ui_texture.is_none());
-		let frame = match (artwork, &self.graph_ui_texture, overlays) {
+		let frame = match (artwork, &self.graph_ui_texture, &self.overlays_texture) {
 			(None, None, None) => return None,
 			(Some(frame), None, None) | (None, Some(frame), None) | (None, None, Some(frame)) => frame.clone(),
 			(artwork, graph_ui, overlays) => {
 				// The node graph is drawn at the viewport's size, which artwork from before a resize doesn't have
-				let base = graph_ui.as_ref().or(artwork).or(overlays)?;
+				let base = graph_ui.as_ref().or(artwork).or(overlays.as_ref())?;
 				let (width, height) = (base.width(), base.height());
 				let max_texture_size = executor.context().device.limits().max_texture_dimension_2d;
 
