@@ -35,6 +35,7 @@ members = [
 	"node-graph/nodes/*",
 	"node-graph/compiler",
 	"node-graph/compiler-adapter",
+	"node-graph/workspace",
 	"node-graph/graph-craft",
 	"node-graph/graph-ui",
 	"node-graph/graph-ui/icons",
