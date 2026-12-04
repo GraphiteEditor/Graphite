@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 pub struct ContentHash(pub [u64; 2]);
 
 impl ContentHash {
+	#[must_use]
 	pub fn of(content: &impl Hash) -> Self {
 		let mut hasher = ContentHasher::default();
 		content.hash(&mut hasher);
@@ -16,6 +17,7 @@ impl ContentHash {
 pub struct ContentHasher(SipHasher13);
 
 impl ContentHasher {
+	#[must_use]
 	pub fn finish_content(&self) -> ContentHash {
 		let hash = self.0.finish128();
 		ContentHash([hash.h1, hash.h2])
