@@ -52,11 +52,16 @@ fn random_value(random: &mut Random) -> InputDescription {
 }
 
 fn random_input(random: &mut Random) -> InputDescription {
-	match random.below(4) {
+	match random.below(5) {
 		0 | 1 => reads(random.below(6)),
 		2 => random_value(random),
+		3 => InputDescription::Scope(random_scope_key(random)),
 		_ => import(0),
 	}
+}
+
+fn random_scope_key(random: &mut Random) -> String {
+	if random.below(2) == 0 { "key" } else { "other" }.to_string()
 }
 
 fn random_location(random: &mut Random) -> NetworkLocation {
@@ -109,7 +114,7 @@ fn apply_random_operation(store: &mut Store, seed: u64) {
 				node: id,
 				ty: TypeDescription::Concrete("f64".to_string()),
 			});
-			store.set_scope_injection(location, "key".to_string(), injection)
+			store.set_scope_injection(location, random_scope_key(&mut random), injection)
 		}
 		9 => store.add_network(NetworkId(1 + random.below(2))),
 		_ => store.remove_network(NetworkId(1 + random.below(2))),

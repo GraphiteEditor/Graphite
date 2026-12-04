@@ -1,5 +1,6 @@
 mod hashing;
 mod randomized;
+mod scopes;
 mod sink;
 
 use super::*;
