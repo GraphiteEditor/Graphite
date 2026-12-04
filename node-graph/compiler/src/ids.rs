@@ -20,6 +20,12 @@ pub struct Link {
 pub struct NodeId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HashTarget {
+	Node(NetworkLocation, NodeId),
+	Network(NetworkLocation),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueCell {
 	Input { network: NetworkLocation, node: NodeId, index: u32 },
 	Export { network: NetworkLocation, index: u32 },
