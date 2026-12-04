@@ -7,7 +7,7 @@ use graphene_compiler::description::{ImplementationDescription, ScopeInjection};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::sink::{GraphSink, SinkError};
 
-pub fn import_document(sink: &mut impl GraphSink, document: &NodeNetwork) -> Result<(), SinkError> {
+pub fn import_document(sink: &mut (impl GraphSink + ?Sized), document: &NodeNetwork) -> Result<(), SinkError> {
 	Importer {
 		sink,
 		path: Vec::new(),
@@ -16,7 +16,7 @@ pub fn import_document(sink: &mut impl GraphSink, document: &NodeNetwork) -> Res
 	.import(document)
 }
 
-pub fn import_environment(sink: &mut impl GraphSink, environment: &NodeNetwork, document_node: &[DocumentNodeId], document: Link) -> Result<(), SinkError> {
+pub fn import_environment(sink: &mut (impl GraphSink + ?Sized), environment: &NodeNetwork, document_node: &[DocumentNodeId], document: Link) -> Result<(), SinkError> {
 	let linked_node = Some(LinkedNode { path: document_node, link: document });
 	Importer { sink, path: Vec::new(), linked_node }.import(environment)
 }
@@ -26,13 +26,13 @@ struct LinkedNode<'a> {
 	link: Link,
 }
 
-struct Importer<'a, Sink> {
+struct Importer<'a, Sink: ?Sized> {
 	sink: &'a mut Sink,
 	path: Vec<DocumentNodeId>,
 	linked_node: Option<LinkedNode<'a>>,
 }
 
-impl<Sink: GraphSink> Importer<'_, Sink> {
+impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
 	fn import(mut self, document: &NodeNetwork) -> Result<(), SinkError> {
 		for &id in document.definitions.keys() {
 			self.sink.add_network(NetworkId(id.0))?;

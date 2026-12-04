@@ -304,6 +304,87 @@ fn a_cycle_hashes_the_same_in_any_insertion_order() {
 }
 
 #[test]
+fn breaking_a_cycle_by_an_edit_matches_a_store_that_never_had_it() {
+	let mut edited = Store::default();
+	edited.add_node(ROOT, NodeId(1), proto_node("Add", vec![reads(2)])).unwrap();
+	edited.add_node(ROOT, NodeId(2), proto_node("Add", vec![import(0)])).unwrap();
+	edited.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	root_hash(&mut edited);
+	edited.set_input(ROOT, NodeId(2), 0, reads(1)).unwrap();
+	root_hash(&mut edited);
+	edited.set_input(ROOT, NodeId(2), 0, import(0)).unwrap();
+
+	let mut fresh = Store::default();
+	fresh.add_node(ROOT, NodeId(1), proto_node("Add", vec![reads(2)])).unwrap();
+	fresh.add_node(ROOT, NodeId(2), proto_node("Add", vec![import(0)])).unwrap();
+	fresh.set_export(ROOT, 0, Some(reads(1))).unwrap();
+
+	assert_eq!(root_hash(&mut edited), root_hash(&mut fresh));
+}
+
+#[test]
+fn only_nodes_downstream_of_a_cycle_hash_as_the_cycle() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Add", vec![reads(2), reads(3)])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1)])).unwrap();
+	store.add_node(ROOT, NodeId(3), proto_node("Upstream", vec![])).unwrap();
+	store.add_node(ROOT, NodeId(4), proto_node("Downstream", vec![reads(1)])).unwrap();
+
+	let cycle_member = node_hash(&mut store, ROOT, 1);
+
+	assert_eq!(node_hash(&mut store, ROOT, 4), cycle_member);
+	assert_ne!(node_hash(&mut store, ROOT, 3), cycle_member);
+}
+
+#[test]
+fn a_node_linking_to_a_cycle_hashes_as_the_cycle() {
+	let link = Link {
+		document: DocumentId(9),
+		network: ROOT,
+	};
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Add", vec![reads(2)])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1)])).unwrap();
+	let cycle_member = node_hash(&mut store, ROOT, 1);
+	let linked = NodeDescription {
+		implementation: ImplementationDescription::Linked(link),
+		..proto_node("", vec![])
+	};
+	store.add_node(ROOT, NodeId(3), linked).unwrap();
+
+	let snapshot = store.snapshot(&FixedLinkedHash(cycle_member));
+
+	assert_eq!(snapshot.store.graph.node(ROOT, NodeId(3)).unwrap().cone_hash, Some(cycle_member));
+}
+
+#[test]
+fn readding_a_linking_node_after_its_target_changed_uses_the_new_target() {
+	let link = Link {
+		document: DocumentId(9),
+		network: ROOT,
+	};
+	let linked = || NodeDescription {
+		implementation: ImplementationDescription::Linked(link),
+		..proto_node("", vec![])
+	};
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), linked()).unwrap();
+	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	store.snapshot(&FixedLinkedHash(ContentHash([1, 0])));
+
+	store.remove_node(ROOT, NodeId(1)).unwrap();
+	store.snapshot(&FixedLinkedHash(ContentHash([1, 0])));
+	store.add_node(ROOT, NodeId(1), linked()).unwrap();
+	let readded = store.snapshot(&FixedLinkedHash(ContentHash([2, 0]))).root_hash();
+
+	let mut fresh = Store::default();
+	fresh.add_node(ROOT, NodeId(1), linked()).unwrap();
+	fresh.set_export(ROOT, 0, Some(reads(1))).unwrap();
+
+	assert_eq!(readded, fresh.snapshot(&FixedLinkedHash(ContentHash([2, 0]))).root_hash());
+}
+
+#[test]
 fn reverting_an_edit_next_to_a_cycle_restores_the_root_hash() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Add", vec![reads(2)])).unwrap();

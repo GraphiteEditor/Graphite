@@ -73,15 +73,23 @@ impl Graph {
 				continue;
 			}
 
-			let hash = if self.depends_on_a_cycle(target) { cycle() } else { self.compute_hash(target, context) };
+			let hash = if self.depends_on_a_cycle(target, context) { cycle() } else { self.compute_hash(target, context) };
 			self.store_hash(target, hash);
 			in_progress.remove(&target);
 			stack.pop();
 		}
 	}
 
-	fn depends_on_a_cycle(&self, target: HashTarget) -> bool {
-		self.dependencies(target).into_iter().any(|dependency| self.settled_hash(dependency).is_none_or(|hash| hash == cycle()))
+	fn depends_on_a_cycle(&self, target: HashTarget, context: &HashContext) -> bool {
+		let links_to_a_cycle = match target {
+			HashTarget::Node(location, id) => self.node(location, id).is_ok_and(|node| match node.implementation {
+				Implementation::Linked(link) => context.linked_network(link) == cycle(),
+				Implementation::ProtoNode(_) | Implementation::Network(_) => false,
+			}),
+			HashTarget::Network(_) => false,
+		};
+
+		links_to_a_cycle || self.dependencies(target).into_iter().any(|dependency| self.settled_hash(dependency).is_none_or(|hash| hash == cycle()))
 	}
 
 	fn is_settled(&self, target: HashTarget) -> bool {

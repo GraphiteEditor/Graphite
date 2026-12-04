@@ -6,6 +6,7 @@ mod tests;
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::ids::{DocumentId, Link};
 use graphene_compiler::link::LinkedHashes;
+use graphene_compiler::sink::GraphSink;
 use graphene_compiler::{Snapshot, Store};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -34,8 +35,8 @@ impl LinkedHashes for RefreshedTargets<'_> {
 }
 
 impl Workspace {
-	pub fn document_mut(&mut self, id: DocumentId) -> &mut Store {
-		self.stores.entry(id).or_default()
+	pub fn edit_document<Output>(&mut self, id: DocumentId, edit: impl FnOnce(&mut dyn GraphSink) -> Output) -> Output {
+		edit(self.stores.entry(id).or_default())
 	}
 
 	pub fn remove_document(&mut self, id: DocumentId) {
