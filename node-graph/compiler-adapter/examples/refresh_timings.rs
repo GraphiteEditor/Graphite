@@ -33,7 +33,7 @@ fn number(value: u64) -> InputDescription {
 }
 
 fn main() {
-	println!("{:>26} {:>7} {:>14} {:>14}", "document", "nodes", "import+refresh", "edit+refresh");
+	println!("{:>26} {:>7} {:>14} {:>14} {:>16}", "document", "nodes", "import+refresh", "value edit", "structural edit");
 
 	for name in DEMO_ART {
 		let document = open_demo(name);
@@ -62,7 +62,7 @@ fn main() {
 		import_document(&mut store, &document).expect("the demo imports");
 		let _ = store.snapshot(&NoLinks).root_hash();
 
-		let edit = median(
+		let value_edit = median(
 			(0..RUNS)
 				.map(|run| {
 					let start = Instant::now();
@@ -73,6 +73,17 @@ fn main() {
 				.collect(),
 		);
 
-		println!("{name:>26} {node_count:>7} {cold:>14.3?} {edit:>14.3?}");
+		let structural_edit = median(
+			(0..RUNS)
+				.map(|run| {
+					let start = Instant::now();
+					store.set_visibility(NetworkLocation::Root, NodeId(edited.0), run % 2 == 1).expect("the node exists");
+					std::hint::black_box(store.snapshot(&NoLinks).root_hash());
+					start.elapsed()
+				})
+				.collect(),
+		);
+
+		println!("{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?}");
 	}
 }
