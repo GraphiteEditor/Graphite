@@ -1,4 +1,4 @@
-use crate::inputs::input_description;
+use crate::inputs::{ValueRole, input_description};
 use crate::nodes::node_description;
 use crate::types::type_description;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId as DocumentNodeId, NodeNetwork};
@@ -57,7 +57,7 @@ impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
 		}
 
 		for (index, export) in (0..).zip(&network.exports) {
-			self.sink.set_export(location, index, Some(input_description(export)))?;
+			self.sink.set_export(location, index, Some(input_description(export, ValueRole::Parameter)))?;
 		}
 
 		for (key, (node, ty)) in &network.scope_injections {

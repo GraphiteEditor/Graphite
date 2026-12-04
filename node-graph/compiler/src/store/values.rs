@@ -3,10 +3,17 @@ use crate::ids::{TypeId, ValueSlot};
 use std::any::Any;
 use std::sync::Arc;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Constant {
+	Integer(i64),
+	Text(Box<str>),
+}
+
 pub(crate) struct Value {
 	pub(crate) ty: TypeId,
 	pub(crate) hash: ContentHash,
 	pub(crate) payload: Arc<dyn Any + Send + Sync>,
+	pub(crate) constant: Option<Constant>,
 }
 
 #[derive(Default)]

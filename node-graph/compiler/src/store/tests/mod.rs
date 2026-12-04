@@ -29,6 +29,7 @@ fn number(value: f64) -> InputDescription {
 		ty: TypeDescription::Concrete("f64".to_string()),
 		hash: ContentHash([value.to_bits(), 0]),
 		payload: Arc::new(value),
+		constant: None,
 	})
 }
 

@@ -11,10 +11,16 @@ pub enum TypeDescription {
 	List(Box<TypeDescription>),
 }
 
+pub enum ConstantDescription {
+	Integer(i64),
+	Text(String),
+}
+
 pub struct ValueDescription {
 	pub ty: TypeDescription,
 	pub hash: ContentHash,
 	pub payload: Arc<dyn Any + Send + Sync>,
+	pub constant: Option<ConstantDescription>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
