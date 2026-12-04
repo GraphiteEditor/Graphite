@@ -49,6 +49,10 @@ impl Graph {
 		self.values.insert(value)
 	}
 
+	pub(crate) fn is_refreshed(&self) -> bool {
+		self.dirty.is_empty() && self.root.hash.is_some()
+	}
+
 	pub(crate) fn links(&self) -> impl Iterator<Item = Link> + '_ {
 		self.linkers.keys().copied()
 	}
