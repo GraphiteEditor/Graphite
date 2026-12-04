@@ -38,6 +38,7 @@ impl HashContext<'_> {
 
 impl Graph {
 	pub(crate) fn refresh(&mut self, context: &HashContext) {
+		self.generation = self.generation.next();
 		self.observe_link_targets(context.linked);
 
 		let mut pending = std::mem::take(&mut self.dirty);
@@ -185,7 +186,7 @@ impl Graph {
 	}
 
 	fn store_hash(&mut self, target: HashTarget, hash: ContentHash) {
-		self.changed_targets.insert(target);
+		let generation = self.generation;
 
 		match target {
 			HashTarget::Node(location, id) => {
@@ -193,11 +194,13 @@ impl Graph {
 					&& let Some(node) = network.nodes.get_mut(&id)
 				{
 					node.cone_hash = Some(hash);
+					node.rehashed_at = generation;
 				}
 			}
 			HashTarget::Network(location) => {
 				if let Ok(network) = self.network_mut(location) {
 					network.hash = Some(hash);
+					network.rehashed_at = generation;
 				}
 			}
 		}

@@ -1,6 +1,7 @@
 use super::*;
 use crate::ids::{DocumentId, HashTarget, Link, ValueCell};
 use crate::link::{LinkedHashes, NoLinks};
+use crate::store::value_log::VALUE_LOG_CAPACITY;
 
 const ROOT: NetworkLocation = NetworkLocation::Root;
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(NetworkId(7));
@@ -45,12 +46,13 @@ fn a_parameter_value_edit_leaves_the_root_hash_unchanged() {
 fn a_same_type_value_edit_only_records_its_cell() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
-	root_hash(&mut store);
+	let seen = generation(&mut store);
 
 	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
 
 	assert!(store.graph.is_refreshed());
-	assert_eq!(changed_values(&mut store), [input_cell(1, 0)]);
+	assert_eq!(values_changed_since(&mut store, seen), Some(vec![input_cell(1, 0)]));
+	assert!(!rehashed_since(&mut store, HashTarget::Node(ROOT, NodeId(1)), seen));
 }
 
 fn input_cell(node: u64, index: u32) -> ValueCell {
@@ -61,8 +63,16 @@ fn input_cell(node: u64, index: u32) -> ValueCell {
 	}
 }
 
-fn changed_values(store: &mut Store) -> Vec<ValueCell> {
-	store.snapshot(&NoLinks).changed_values().collect()
+fn generation(store: &mut Store) -> Generation {
+	store.snapshot(&NoLinks).generation()
+}
+
+fn values_changed_since(store: &mut Store, seen: Generation) -> Option<Vec<ValueCell>> {
+	store.snapshot(&NoLinks).values_changed_since(seen).map(Iterator::collect)
+}
+
+fn rehashed_since(store: &mut Store, target: HashTarget, seen: Generation) -> bool {
+	store.snapshot(&NoLinks).rehashed_since(target, seen)
 }
 
 #[test]
@@ -72,7 +82,7 @@ fn replacing_every_input_records_each_changed_value() {
 
 	store.set_inputs(ROOT, NodeId(1), vec![number(1.), number(3.)]).unwrap();
 
-	assert_eq!(changed_values(&mut store), [input_cell(1, 1)]);
+	assert_eq!(values_changed_since(&mut store, Generation::default()), Some(vec![input_cell(1, 1)]));
 }
 
 #[test]
@@ -82,7 +92,7 @@ fn replacing_a_node_records_its_changed_values() {
 
 	store.replace_node(ROOT, NodeId(1), proto_node("Value", vec![number(2.)])).unwrap();
 
-	assert_eq!(changed_values(&mut store), [input_cell(1, 0)]);
+	assert_eq!(values_changed_since(&mut store, Generation::default()), Some(vec![input_cell(1, 0)]));
 }
 
 #[test]
@@ -92,38 +102,45 @@ fn an_export_value_edit_records_its_cell() {
 
 	store.set_export(ROOT, 0, Some(number(2.))).unwrap();
 
-	assert_eq!(changed_values(&mut store), [ValueCell::Export { network: ROOT, index: 0 }]);
+	assert_eq!(values_changed_since(&mut store, Generation::default()), Some(vec![ValueCell::Export { network: ROOT, index: 0 }]));
 }
 
 #[test]
-fn taking_the_changes_clears_them() {
+fn changes_up_to_the_seen_generation_are_not_reported() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
 	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
-	root_hash(&mut store);
 
-	let taken = store.take_changes();
+	let seen = generation(&mut store);
 
-	assert_eq!(taken.values, [input_cell(1, 0)]);
-	assert!(taken.targets.contains(&HashTarget::Node(ROOT, NodeId(1))));
-	assert_eq!(changed_values(&mut store), []);
-	assert_eq!(changed_targets(&mut store), []);
-}
-
-fn changed_targets(store: &mut Store) -> Vec<HashTarget> {
-	store.snapshot(&NoLinks).changed_targets().collect()
+	assert_eq!(values_changed_since(&mut store, seen), Some(Vec::new()));
+	assert!(!rehashed_since(&mut store, HashTarget::Node(ROOT, NodeId(1)), seen));
 }
 
 #[test]
 fn an_unchanged_value_records_no_cell() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
-	root_hash(&mut store);
-	store.take_changes();
+	let seen = generation(&mut store);
 
 	store.set_input(ROOT, NodeId(1), 0, number(1.)).unwrap();
 
-	assert_eq!(changed_values(&mut store), []);
+	assert_eq!(values_changed_since(&mut store, seen), Some(Vec::new()));
+}
+
+#[test]
+fn an_overflowing_value_log_asks_for_a_full_rescan() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	let seen = generation(&mut store);
+
+	for edit in 0..=u32::try_from(VALUE_LOG_CAPACITY).unwrap() {
+		store.set_input(ROOT, NodeId(1), 0, number(f64::from(edit) + 2.)).unwrap();
+	}
+	let current = generation(&mut store);
+
+	assert_eq!(values_changed_since(&mut store, seen), None);
+	assert_eq!(values_changed_since(&mut store, current), Some(Vec::new()));
 }
 
 #[test]
@@ -133,26 +150,38 @@ fn rewiring_an_export_to_an_equal_shaped_node_reports_the_network() {
 	store.add_node(ROOT, NodeId(2), proto_node("Value", vec![number(2.)])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
 	let original = root_hash(&mut store);
-	store.take_changes();
+	let seen = generation(&mut store);
 
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 
 	assert_eq!(root_hash(&mut store), original);
-	assert_eq!(changed_targets(&mut store), [HashTarget::Network(ROOT)]);
+	assert!(rehashed_since(&mut store, HashTarget::Network(ROOT), seen));
+	assert!(!rehashed_since(&mut store, HashTarget::Node(ROOT, NodeId(1)), seen));
+	assert!(!rehashed_since(&mut store, HashTarget::Node(ROOT, NodeId(2)), seen));
 }
 
 #[test]
-fn readding_a_node_reports_it_as_changed() {
+fn readding_a_node_reports_it_as_rehashed() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
-	root_hash(&mut store);
-	store.take_changes();
+	let seen = generation(&mut store);
 
 	store.remove_node(ROOT, NodeId(1)).unwrap();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(5.)])).unwrap();
 
-	assert!(changed_targets(&mut store).contains(&HashTarget::Node(ROOT, NodeId(1))));
+	assert!(rehashed_since(&mut store, HashTarget::Node(ROOT, NodeId(1)), seen));
+}
+
+#[test]
+fn a_removed_node_reports_as_rehashed() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	let seen = generation(&mut store);
+
+	store.remove_node(ROOT, NodeId(1)).unwrap();
+
+	assert!(rehashed_since(&mut store, HashTarget::Node(ROOT, NodeId(1)), seen));
 }
 
 #[test]
@@ -161,13 +190,12 @@ fn a_same_type_edit_of_a_constant_input_is_structural() {
 	let mut constant_reader = proto_node("ReadVararg", vec![number(1.)]);
 	constant_reader.compile_metadata.constant_inputs = 1;
 	store.add_node(ROOT, NodeId(1), constant_reader).unwrap();
-	root_hash(&mut store);
-	store.take_changes();
+	let seen = generation(&mut store);
 
 	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
 
 	assert!(!store.graph.is_refreshed());
-	assert!(changed_targets(&mut store).contains(&HashTarget::Node(ROOT, NodeId(1))));
+	assert!(rehashed_since(&mut store, HashTarget::Node(ROOT, NodeId(1)), seen));
 }
 
 #[test]
