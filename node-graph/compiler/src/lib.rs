@@ -6,6 +6,7 @@ pub mod content_hash;
 pub mod delta;
 pub mod description;
 pub mod ids;
+mod interner;
 pub mod ir;
 pub mod link;
 pub mod sink;

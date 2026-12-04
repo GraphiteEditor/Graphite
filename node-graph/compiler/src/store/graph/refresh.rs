@@ -1,8 +1,8 @@
 use super::{Dirty, Graph};
 use crate::content_hash::{ContentHash, ContentHasher};
 use crate::ids::{ContextNameId, IdentifierId, Link, NetworkLocation, NodeId, TypeId};
+use crate::interner::Interner;
 use crate::link::LinkedHashes;
-use crate::store::interner::Interner;
 use crate::store::network::{Implementation, Input};
 use crate::store::types::TypeInterner;
 use rustc_hash::FxHashSet;

@@ -1,5 +1,4 @@
 mod graph;
-mod interner;
 mod multimap;
 mod network;
 #[cfg(test)]
@@ -10,10 +9,10 @@ mod values;
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
 use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, ValueCell};
+use crate::interner::Interner;
 use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, HashInputs};
-use interner::Interner;
 use network::{CompileMetadata, Implementation, Input, Node, NodeAttributes};
 use types::TypeInterner;
 use values::Value;
