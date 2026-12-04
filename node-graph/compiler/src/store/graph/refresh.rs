@@ -43,6 +43,8 @@ impl HashInputs<'_> {
 
 impl Graph {
 	pub(crate) fn refresh(&mut self, inputs: &HashInputs) {
+		self.observe_link_targets(inputs.linked);
+
 		let mut pending = std::mem::take(&mut self.dirty);
 		pending.push(Dirty::Network(NetworkLocation::Root));
 

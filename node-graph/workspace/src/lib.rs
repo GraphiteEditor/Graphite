@@ -12,7 +12,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 #[derive(Default)]
 pub struct Workspace {
 	stores: FxHashMap<DocumentId, Store>,
-	observed_target_hashes: FxHashMap<(DocumentId, Link), Option<ContentHash>>,
 }
 
 pub struct WorkspaceSnapshot<'workspace> {
@@ -41,7 +40,6 @@ impl Workspace {
 
 	pub fn remove_document(&mut self, id: DocumentId) {
 		self.stores.remove(&id);
-		self.observed_target_hashes.retain(|&(linking, _), _| linking != id);
 	}
 
 	pub fn refresh(&mut self) -> WorkspaceSnapshot<'_> {
@@ -50,7 +48,6 @@ impl Workspace {
 
 		for id in self.refresh_order() {
 			let Some(mut store) = self.stores.remove(&id) else { continue };
-			self.notify_changed_targets(id, &mut store, &target_hashes);
 
 			let snapshot = store.snapshot(&RefreshedTargets(&target_hashes));
 			for &link in targets.iter().filter(|link| link.document == id) {
@@ -62,19 +59,6 @@ impl Workspace {
 		}
 
 		WorkspaceSnapshot { stores: &self.stores }
-	}
-
-	fn notify_changed_targets(&mut self, id: DocumentId, store: &mut Store, target_hashes: &FxHashMap<Link, ContentHash>) {
-		let links: FxHashSet<Link> = store.links().collect();
-		self.observed_target_hashes.retain(|&(linking, link), _| linking != id || links.contains(&link));
-
-		for link in links {
-			let current = target_hashes.get(&link).copied();
-			let observed = self.observed_target_hashes.insert((id, link), current);
-			if observed != Some(current) {
-				store.link_target_changed(link);
-			}
-		}
 	}
 
 	fn refresh_order(&self) -> Vec<DocumentId> {

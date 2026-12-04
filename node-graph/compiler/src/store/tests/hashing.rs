@@ -104,7 +104,7 @@ fn taking_the_changed_values_clears_them() {
 	let taken: Vec<_> = store.take_changed_values().collect();
 
 	assert_eq!(taken, [input_cell(1, 0)]);
-	assert!(changed_values(&mut store).is_empty());
+	assert_eq!(changed_values(&mut store), []);
 }
 
 #[test]
@@ -192,7 +192,7 @@ impl LinkedHashes for FixedLinkedHash {
 }
 
 #[test]
-fn a_changed_link_target_reaches_the_linking_node_once_announced() {
+fn a_changed_link_target_reaches_the_linking_node() {
 	let link = Link {
 		document: DocumentId(9),
 		network: ROOT,
@@ -206,13 +206,12 @@ fn a_changed_link_target_reaches_the_linking_node_once_announced() {
 	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
 	let original = store.snapshot(&FixedLinkedHash(ContentHash([1, 0]))).root_hash();
 
-	let unannounced = store.snapshot(&FixedLinkedHash(ContentHash([2, 0]))).root_hash();
-	store.link_target_changed(link);
-	let announced = store.snapshot(&FixedLinkedHash(ContentHash([2, 0]))).root_hash();
+	let changed = store.snapshot(&FixedLinkedHash(ContentHash([2, 0]))).root_hash();
+	let unchanged = store.snapshot(&FixedLinkedHash(ContentHash([2, 0]))).root_hash();
 
 	assert_eq!(store.links().collect::<Vec<_>>(), [link]);
-	assert_eq!(unannounced, original);
-	assert_ne!(announced, original);
+	assert_ne!(changed, original);
+	assert_eq!(unchanged, changed);
 }
 
 #[test]
