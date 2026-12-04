@@ -9,6 +9,7 @@ use crate::sink::SinkError;
 use rustc_hash::FxHashMap;
 
 mod refresh;
+mod scopes;
 #[cfg(test)]
 mod test_support;
 
@@ -220,7 +221,9 @@ impl Graph {
 			None => scope_injections.remove(&key),
 		};
 
-		self.propagate(vec![HashTarget::Network(location)]);
+		let mut pending = self.readers_of_key(location, key);
+		pending.push(HashTarget::Network(location));
+		self.propagate(pending);
 		Ok(())
 	}
 
@@ -281,6 +284,7 @@ impl Graph {
 			}
 			pending.extend(network.consumers.get(&id).iter().map(|&consumer| HashTarget::Node(location, consumer)));
 		}
+		pending.extend(self.readers_of_injected(location, id));
 		self.propagate(pending);
 	}
 
@@ -296,6 +300,7 @@ impl Graph {
 
 					pending.extend(network.consumers.get(&id).iter().map(|&consumer| HashTarget::Node(location, consumer)));
 					pending.push(HashTarget::Network(location));
+					pending.extend(self.readers_of_injected(location, id));
 					self.dirty.push(dirty);
 				}
 				HashTarget::Network(location) => {
