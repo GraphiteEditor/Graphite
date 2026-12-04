@@ -1,6 +1,7 @@
 use crate::compile::output::CompileErrorKind;
 use crate::compile::translation::IdTranslation;
-use crate::ids::{IdentifierId, ValueCell, ValueRole, ValueSlot};
+use crate::description::Reflection;
+use crate::ids::{IdentifierId, NodeId, ValueCell, ValueRole, ValueSlot};
 use crate::ir::{IrBuilder, IrNodeId};
 use crate::store::Snapshot;
 
@@ -18,6 +19,10 @@ impl IrConstruction<'_> {
 			ValueRole::Parameter => self.builder.parameter(ty, cell),
 			ValueRole::Constant => self.builder.constant(ty, value.payload.clone(), value.hash),
 		}))
+	}
+
+	pub(crate) fn reflection(&mut self, reflection: Reflection, path: Box<[NodeId]>) -> IrNodeId {
+		self.builder.reflection(reflection, path)
 	}
 
 	pub(crate) fn proto(&mut self, snapshot: &Snapshot, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {

@@ -20,7 +20,7 @@ struct NetworkInstance {
 	imports: Vec<Option<IrNodeId>>,
 	scope_bindings: Vec<(IdentifierId, Option<IrNodeId>)>,
 	imports_changed_at: Generation,
-	parent: Option<InstanceId>,
+	instantiated_by: Option<Task>,
 }
 
 enum NodeState {
@@ -211,7 +211,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			location,
 		};
 		let scope_bindings = self.child_scope_bindings(task, location);
-		Step::Instantiated(self.add_instance(key, imports, scope_bindings, Some(task.instance)))
+		Step::Instantiated(self.add_instance(key, imports, scope_bindings, Some(task)))
 	}
 
 	fn child_scope_bindings(&mut self, task: Task, location: NetworkLocation) -> Vec<(IdentifierId, Option<IrNodeId>)> {
@@ -273,7 +273,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			Input::Value(slot) => self.passes.build_value(self.snapshot, slot, cell, role),
 			Input::Import { index } => self.instance(instance).imports.get(index as usize).copied().ok_or(CompileErrorKind::MissingImport { index }),
 			Input::Scope(key) => self.scope_binding(instance, key),
-			Input::Reflection(_) => Err(CompileErrorKind::UnsupportedInput),
+			Input::Reflection(reflection) => Ok(Some(self.passes.build_reflection(reflection, self.document_path(instance, cell.node())))),
 		}
 	}
 
@@ -286,7 +286,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 		}
 	}
 
-	fn add_instance(&mut self, key: InstanceKey, imports: Vec<Option<IrNodeId>>, scope_bindings: Vec<(IdentifierId, Option<IrNodeId>)>, parent: Option<InstanceId>) -> InstanceId {
+	fn add_instance(&mut self, key: InstanceKey, imports: Vec<Option<IrNodeId>>, scope_bindings: Vec<(IdentifierId, Option<IrNodeId>)>, instantiated_by: Option<Task>) -> InstanceId {
 		let bound_inputs: Vec<Option<IrNodeId>> = imports.iter().copied().chain(scope_bindings.iter().map(|&(_, binding)| binding)).collect();
 		let imports_changed_at = self.slots.enter_instance(key, &bound_inputs, self.generation);
 		self.instances.push(NetworkInstance {
@@ -294,7 +294,7 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			imports,
 			scope_bindings,
 			imports_changed_at,
-			parent,
+			instantiated_by,
 		});
 		InstanceId(self.instances.len() - 1)
 	}
@@ -306,9 +306,20 @@ impl<'a, 'store> Lowering<'a, 'store> {
 			if instance.key.location == location {
 				return true;
 			}
-			current = instance.parent;
+			current = instance.instantiated_by.map(|task| task.instance);
 		}
 		false
+	}
+
+	fn document_path(&self, instance: InstanceId, node: Option<NodeId>) -> Box<[NodeId]> {
+		let mut path: Vec<NodeId> = node.into_iter().collect();
+		let mut current = self.instance(instance).instantiated_by;
+		while let Some(task) = current {
+			path.push(task.node);
+			current = self.instance(task.instance).instantiated_by;
+		}
+		path.reverse();
+		path.into_boxed_slice()
 	}
 
 	fn instance(&self, id: InstanceId) -> &NetworkInstance {
