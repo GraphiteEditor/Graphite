@@ -4,7 +4,6 @@ use super::value_log::ValueLog;
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
 use crate::ids::{Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
-use crate::link::LinkedHashes;
 use crate::sink::SinkError;
 use rustc_hash::FxHashMap;
 
@@ -17,13 +16,19 @@ pub(crate) use refresh::HashContext;
 #[cfg(test)]
 pub(crate) use test_support::RehashOrder;
 
+#[derive(PartialEq)]
+struct ObservedTarget {
+	hash: Option<ContentHash>,
+	free_scope_keys: Vec<IdentifierId>,
+}
+
 #[derive(Default)]
 pub(crate) struct Graph {
 	root: Network,
 	definitions: FxHashMap<NetworkId, Network>,
 	implementers: MultiMap<NetworkId, (NetworkLocation, NodeId)>,
 	linkers: MultiMap<Link, (NetworkLocation, NodeId)>,
-	observed_target_hashes: FxHashMap<Link, Option<ContentHash>>,
+	observed_targets: FxHashMap<Link, ObservedTarget>,
 	values: ValueArena,
 	dirty: Vec<HashTarget>,
 	generation: Generation,
@@ -77,22 +82,32 @@ impl Graph {
 		self.linkers.keys().copied()
 	}
 
-	fn observe_link_targets(&mut self, linked: &dyn LinkedHashes) {
+	fn observe_link_targets(&mut self, context: &HashContext) {
 		let linkers = &self.linkers;
-		self.observed_target_hashes.retain(|link, _| linkers.contains_key(link));
+		self.observed_targets.retain(|link, _| linkers.contains_key(link));
 
-		let changed_links: Vec<(Link, Option<ContentHash>)> = self
+		let changed_links: Vec<(Link, ObservedTarget)> = self
 			.linkers
 			.keys()
-			.map(|&link| (link, linked.network_hash(link)))
-			.filter(|(link, target_hash)| self.observed_target_hashes.get(link) != Some(target_hash))
+			.map(|&link| {
+				let target = ObservedTarget {
+					hash: context.linked.network_hash(link),
+					free_scope_keys: context.linked_scope_keys.get(&link).cloned().unwrap_or_default(),
+				};
+				(link, target)
+			})
+			.filter(|(link, target)| self.observed_targets.get(link) != Some(target))
 			.collect();
 
-		for (link, target_hash) in changed_links {
-			self.observed_target_hashes.insert(link, target_hash);
+		for (link, target) in changed_links {
+			self.observed_targets.insert(link, target);
 			let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| HashTarget::Node(location, node)).collect();
 			self.propagate(linking_nodes);
 		}
+	}
+
+	fn linked_free_scope_keys(&self, link: Link) -> &[IdentifierId] {
+		self.observed_targets.get(&link).map_or(&[], |target| target.free_scope_keys.as_slice())
 	}
 
 	pub(crate) fn add_network(&mut self, id: NetworkId) -> Result<(), SinkError> {

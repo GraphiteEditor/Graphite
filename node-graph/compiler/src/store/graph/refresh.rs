@@ -2,17 +2,18 @@ use super::Graph;
 use crate::content_hash::{ContentHash, ContentHasher};
 use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, TypeId, ValueRole};
 use crate::interner::Interner;
-use crate::link::LinkedHashes;
+use crate::link::LinkedTargets;
 use crate::store::network::{Implementation, Input, Node, upstream_nodes};
 use crate::store::types::TypeInterner;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::Hash;
 
 pub(crate) struct HashContext<'a> {
 	pub(crate) identifiers: &'a Interner<Box<str>, IdentifierId>,
 	pub(crate) context_names: &'a Interner<Box<str>, ContextNameId>,
 	pub(crate) types: &'a TypeInterner,
-	pub(crate) linked: &'a dyn LinkedHashes,
+	pub(crate) linked: &'a dyn LinkedTargets,
+	pub(crate) linked_scope_keys: &'a FxHashMap<Link, Vec<IdentifierId>>,
 }
 
 impl HashContext<'_> {
@@ -39,7 +40,7 @@ impl HashContext<'_> {
 impl Graph {
 	pub(crate) fn refresh(&mut self, context: &HashContext) {
 		self.generation = self.generation.next();
-		self.observe_link_targets(context.linked);
+		self.observe_link_targets(context);
 		self.refresh_free_scope_keys();
 
 		let mut pending = std::mem::take(&mut self.dirty);

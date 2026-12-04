@@ -5,7 +5,7 @@ mod tests;
 
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::ids::{DocumentId, Link};
-use graphene_compiler::link::LinkedHashes;
+use graphene_compiler::link::{DocumentSnapshots, LinkedTargets};
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler::{Snapshot, Store};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -26,11 +26,26 @@ impl WorkspaceSnapshot<'_> {
 	}
 }
 
-struct RefreshedTargets<'a>(&'a FxHashMap<Link, ContentHash>);
+impl DocumentSnapshots for WorkspaceSnapshot<'_> {
+	fn snapshot(&self, document: DocumentId) -> Option<Snapshot<'_>> {
+		self.document(document)
+	}
+}
 
-impl LinkedHashes for RefreshedTargets<'_> {
+struct RefreshedTarget {
+	hash: ContentHash,
+	free_scope_keys: Vec<String>,
+}
+
+struct RefreshedTargets<'a>(&'a FxHashMap<Link, RefreshedTarget>);
+
+impl LinkedTargets for RefreshedTargets<'_> {
 	fn network_hash(&self, link: Link) -> Option<ContentHash> {
-		self.0.get(&link).copied()
+		self.0.get(&link).map(|target| target.hash)
+	}
+
+	fn free_scope_keys(&self, link: Link) -> &[String] {
+		self.0.get(&link).map_or(&[], |target| target.free_scope_keys.as_slice())
 	}
 }
 
@@ -45,15 +60,16 @@ impl Workspace {
 
 	pub fn refresh(&mut self) -> WorkspaceSnapshot<'_> {
 		let targets: FxHashSet<Link> = self.stores.values().flat_map(Store::links).collect();
-		let mut target_hashes = FxHashMap::default();
+		let mut refreshed_targets = FxHashMap::default();
 
 		for id in self.refresh_order() {
 			let Some(mut store) = self.stores.remove(&id) else { continue };
 
-			let snapshot = store.snapshot(&RefreshedTargets(&target_hashes));
+			let snapshot = store.snapshot(&RefreshedTargets(&refreshed_targets));
 			for &link in targets.iter().filter(|link| link.document == id) {
 				if let Some(hash) = snapshot.network_hash(link.network) {
-					target_hashes.insert(link, hash);
+					let free_scope_keys = snapshot.free_scope_key_names(link.network);
+					refreshed_targets.insert(link, RefreshedTarget { hash, free_scope_keys });
 				}
 			}
 			self.stores.insert(id, store);

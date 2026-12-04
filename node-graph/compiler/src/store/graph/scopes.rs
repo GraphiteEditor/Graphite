@@ -70,7 +70,8 @@ impl Graph {
 	fn scope_keys_read_by<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = IdentifierId> + 'a {
 		let inherited = match node.implementation {
 			Implementation::Network(definition) => self.network(NetworkLocation::Definition(definition)).map_or(&[][..], |network| network.free_scope_keys.as_slice()),
-			Implementation::ProtoNode(_) | Implementation::Linked(_) => &[],
+			Implementation::Linked(link) => self.linked_free_scope_keys(link),
+			Implementation::ProtoNode(_) => &[],
 		};
 		scope_keys(&node.inputs).chain(inherited.iter().copied())
 	}

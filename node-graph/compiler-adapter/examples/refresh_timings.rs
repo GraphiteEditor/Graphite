@@ -4,9 +4,9 @@ use graphene_compiler::Store;
 use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{InputDescription, TypeDescription, ValueDescription};
-use graphene_compiler::ids::{NetworkLocation, NodeId};
+use graphene_compiler::ids::{DocumentId, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
-use graphene_compiler::link::NoLinks;
+use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler_adapter::import_document;
 use rustc_hash::FxHashSet;
@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const RUNS: u64 = 200;
+const DOCUMENT: DocumentId = DocumentId(0);
 
 fn open_demo(name: &str) -> NodeNetwork {
 	let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo-artwork").join(format!("{name}.graphite"));
@@ -91,31 +92,34 @@ fn main() {
 				.collect(),
 		);
 
-		let snapshot = store.snapshot(&NoLinks);
+		let document = SingleDocument {
+			id: DOCUMENT,
+			snapshot: store.snapshot(&NoLinks),
+		};
 		let cold_compile = median(
 			(0..RUNS)
 				.map(|_| {
 					let mut cache = CompileCache::default();
 					let start = Instant::now();
-					std::hint::black_box(compile(&snapshot, &mut cache).exports.len());
+					std::hint::black_box(compile(DOCUMENT, &document, &mut cache).exports.len());
 					start.elapsed()
 				})
 				.collect(),
 		);
 
 		let mut cache = CompileCache::default();
-		compile(&snapshot, &mut cache);
+		compile(DOCUMENT, &document, &mut cache);
 		let recompile = median(
 			(0..RUNS)
 				.map(|_| {
 					let start = Instant::now();
-					std::hint::black_box(compile(&snapshot, &mut cache).exports.len());
+					std::hint::black_box(compile(DOCUMENT, &document, &mut cache).exports.len());
 					start.elapsed()
 				})
 				.collect(),
 		);
 
-		let compiled = compile(&snapshot, &mut cache);
+		let compiled = compile(DOCUMENT, &document, &mut cache);
 		let ir_node_count = reachable_node_count(&compiled);
 		let error_count = compiled.errors.len();
 

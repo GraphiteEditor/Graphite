@@ -1,5 +1,5 @@
 use super::output::CompileErrorKind;
-use crate::ids::{Generation, NetworkLocation, NodeId};
+use crate::ids::{Generation, NetworkLocation, NodeId, StoreId};
 use crate::ir::IrNodeId;
 use rustc_hash::FxHashMap;
 
@@ -12,6 +12,7 @@ impl InstancePathId {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct InstanceKey {
+	pub(crate) store: StoreId,
 	pub(crate) path: InstancePathId,
 	pub(crate) location: NetworkLocation,
 }

@@ -8,9 +8,9 @@ mod translation;
 
 pub use output::{CompileError, CompileErrorKind, CompiledGraph};
 
-use crate::Snapshot;
-use crate::ids::StoreId;
+use crate::ids::{DocumentId, StoreId};
 use crate::ir::IrBuilder;
+use crate::link::DocumentSnapshots;
 use lower::Lowering;
 use passes::{IrConstruction, Passes};
 use rustc_hash::FxHashMap;
@@ -21,14 +21,9 @@ const DEFAULT_FLUSH_THRESHOLD: usize = 1 << 20;
 
 pub struct CompileCache {
 	builder: IrBuilder,
-	stores: FxHashMap<StoreId, StoreCache>,
+	translations: FxHashMap<StoreId, IdTranslation>,
+	slots_by_root: FxHashMap<StoreId, SlotCache>,
 	flush_threshold: usize,
-}
-
-#[derive(Default)]
-struct StoreCache {
-	translation: IdTranslation,
-	slots: SlotCache,
 }
 
 impl Default for CompileCache {
@@ -42,7 +37,8 @@ impl CompileCache {
 	pub fn with_flush_threshold(flush_threshold: usize) -> Self {
 		Self {
 			builder: IrBuilder::default(),
-			stores: FxHashMap::default(),
+			translations: FxHashMap::default(),
+			slots_by_root: FxHashMap::default(),
 			flush_threshold,
 		}
 	}
@@ -53,24 +49,28 @@ impl CompileCache {
 		}
 
 		self.builder.clear_nodes();
-		for store in self.stores.values_mut() {
-			store.slots.clear();
+		for slots in self.slots_by_root.values_mut() {
+			slots.clear();
 		}
 	}
 }
 
-pub fn compile<'cache>(snapshot: &Snapshot, cache: &'cache mut CompileCache) -> CompiledGraph<'cache> {
+pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cache: &'cache mut CompileCache) -> CompiledGraph<'cache> {
 	cache.flush_when_full();
 
-	let store = cache.stores.entry(snapshot.store_id()).or_default();
+	let mut detached_slots = SlotCache::default();
+	let slots = match documents.snapshot(root) {
+		Some(snapshot) => cache.slots_by_root.entry(snapshot.store_id()).or_default(),
+		None => &mut detached_slots,
+	};
 	let passes = Passes {
 		construction: IrConstruction {
 			builder: &mut cache.builder,
-			translation: &mut store.translation,
+			translations: &mut cache.translations,
 		},
 		errors: Vec::new(),
 	};
-	let lowered = Lowering::new(snapshot, passes, &mut store.slots).lower_root();
+	let lowered = Lowering::new(documents, passes, slots).lower_root(root);
 	CompiledGraph {
 		builder: &cache.builder,
 		exports: lowered.exports,
