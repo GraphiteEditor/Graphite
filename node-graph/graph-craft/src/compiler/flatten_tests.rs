@@ -63,7 +63,6 @@ fn flatten_add_expected() -> NodeNetwork {
 					inputs: vec![NodeInput::value(TaggedValue::Integer(2), false)],
 					implementation: DocumentNodeImplementation::ProtoNode(ProtoNodeIdentifier::new("core_types::value::ClonedNode")),
 					original_location: OriginalLocation {
-						path: Some(vec![NodeId(4)]),
 						dependants: vec![vec![NodeId(10)]],
 						..Default::default()
 					},

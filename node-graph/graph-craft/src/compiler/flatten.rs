@@ -360,15 +360,11 @@ impl NodeNetwork {
 			};
 			let value_node_id = gen_id();
 			let merged_node_id = map_ids(id, value_node_id);
-			let mut original_location = OriginalLocation {
-				path: Some(path.to_vec()),
+			let original_location = OriginalLocation {
 				dependants: vec![vec![id]],
 				..Default::default()
 			};
 
-			if let Some(path) = &mut original_location.path {
-				path.push(value_node_id);
-			}
 			collection.insert(
 				merged_node_id,
 				DocumentNode {
