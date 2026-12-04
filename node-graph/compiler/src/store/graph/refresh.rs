@@ -75,7 +75,11 @@ impl Graph {
 				};
 				implementation.into_iter().chain(upstream_targets(location, &node.inputs)).collect()
 			}
-			Dirty::Network(location) => self.network(location).map(|network| upstream_targets(location, &network.exports).collect()).unwrap_or_default(),
+			Dirty::Network(location) => {
+				let Ok(network) = self.network(location) else { return Vec::new() };
+				let injected = network.scope_injections.values().map(|&(node, _)| Dirty::Node(location, node));
+				upstream_targets(location, &network.exports).chain(injected).collect()
+			}
 		}
 	}
 
@@ -100,6 +104,14 @@ impl Graph {
 				for export in &network.exports {
 					self.input_hash(location, export, interned).hash(&mut hasher);
 				}
+
+				let mut injections: Vec<_> = network
+					.scope_injections
+					.iter()
+					.map(|(&key, &(node, ty))| (interned.identifier(key), self.node_hash(location, node), interned.ty(ty)))
+					.collect();
+				injections.sort_unstable_by_key(|&(key, ..)| key.0);
+				("ScopeInjections", injections).hash(&mut hasher);
 			}
 		}
 

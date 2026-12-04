@@ -1,7 +1,7 @@
 use super::multimap::MultiMap;
 use super::network::{Implementation, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
 use super::values::{Value, ValueArena};
-use crate::ids::{NetworkId, NetworkLocation, NodeId, ValueSlot};
+use crate::ids::{IdentifierId, NetworkId, NetworkLocation, NodeId, TypeId, ValueSlot};
 use crate::sink::SinkError;
 use rustc_hash::FxHashMap;
 
@@ -130,6 +130,17 @@ impl Graph {
 
 		let dropped = dropped_value_slots(&previous, exports);
 		self.release_values(dropped);
+		self.propagate(vec![Dirty::Network(location)]);
+		Ok(())
+	}
+
+	pub(crate) fn set_scope_injection(&mut self, location: NetworkLocation, key: IdentifierId, injection: Option<(NodeId, TypeId)>) -> Result<(), SinkError> {
+		let scope_injections = &mut self.network_mut(location)?.scope_injections;
+		match injection {
+			Some(injection) => scope_injections.insert(key, injection),
+			None => scope_injections.remove(&key),
+		};
+
 		self.propagate(vec![Dirty::Network(location)]);
 		Ok(())
 	}

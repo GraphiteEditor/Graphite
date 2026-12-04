@@ -1,4 +1,4 @@
-use crate::description::{InputDescription, NodeDescription, TypeDescription};
+use crate::description::{InputDescription, NodeDescription, ScopeInjection, TypeDescription};
 use crate::ids::{NetworkId, NetworkLocation, NodeId};
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +32,7 @@ pub trait GraphSink {
 	fn set_input(&mut self, network: NetworkLocation, node: NodeId, index: usize, input: InputDescription) -> Result<(), SinkError>;
 	fn set_inputs(&mut self, network: NetworkLocation, node: NodeId, inputs: Vec<InputDescription>) -> Result<(), SinkError>;
 	fn set_export(&mut self, network: NetworkLocation, index: usize, export: Option<InputDescription>) -> Result<(), SinkError>;
+	fn set_scope_injection(&mut self, network: NetworkLocation, key: String, injection: Option<ScopeInjection>) -> Result<(), SinkError>;
 
 	fn set_visibility(&mut self, network: NetworkLocation, node: NodeId, visible: bool) -> Result<(), SinkError>;
 	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeDescription) -> Result<(), SinkError>;
