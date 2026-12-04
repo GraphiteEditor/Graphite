@@ -412,7 +412,7 @@ fn sample_offset(column: u32, row: u32) -> vec2<f32> {
 	return ((vec2<f32>(f32(column), f32(row)) + 0.5) / parameters.taps[2].xy - 0.5) * parameters.taps[2].zw;
 }
 
-// The offsets Add Noise gives a texel's colors, matching the CPU's `add_noise`: its noise averaged over its samples (Gaussian with `values.z` 1), the same for every color with `values.w` 1,
+// The offsets Speckle gives a texel's colors, matching the CPU's `speckle`: its noise averaged over its samples (Gaussian with `values.z` 1), the same for every color with `values.w` 1,
 // scaled by `values.x` and kept within `values.y` either way
 fn noise_offsets(position: vec2<f32>) -> vec3<f32> {
 	let counts = sample_counts();
@@ -439,15 +439,15 @@ fn noise_offsets(position: vec2<f32>) -> vec3<f32> {
 	return clamp(noise * parameters.values.x, vec3<f32>(-parameters.values.y), vec3<f32>(parameters.values.y));
 }
 
-// The offsets Add Noise gives each color, around middle gray and scaled to fill the range, which an SVG adds to the colors
+// The offsets Speckle gives each color, around middle gray and scaled to fill the range, which an SVG adds to the colors
 @fragment
-fn noise_map(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+fn speckle_map(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	return vec4<f32>(0.5 + noise_offsets(position.xy) / (2. * parameters.values.y), 1.);
 }
 
 // Each straight color offset by noise and clamped, with the coverage kept
 @fragment
-fn add_noise(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+fn speckle(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let color = textureLoad(source, vec2<i32>(position.xy), 0);
 	if color.a <= 0. {
 		return vec4<f32>(0.);

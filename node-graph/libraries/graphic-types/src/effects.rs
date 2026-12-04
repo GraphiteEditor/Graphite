@@ -65,7 +65,7 @@ pub enum EffectKind {
 	/// Keeps how much each pixel differs from a blur of those around it, around middle gray.
 	HighPass,
 	/// Scatters random offsets across the colors, fixed in place on the content.
-	AddNoise,
+	Speckle,
 	/// Shows a random scattering of the content fully opaque and hides the rest, more where it's more opaque.
 	Dissolve,
 	/// Smears the content along a line, as if it moved while being captured.
@@ -139,7 +139,7 @@ impl std::fmt::Display for EffectKind {
 			Self::MinimumMaximum => "Minimum/Maximum",
 			Self::Sharpen => "Sharpen",
 			Self::HighPass => "High Pass",
-			Self::AddNoise => "Add Noise",
+			Self::Speckle => "Speckle",
 			Self::Dissolve => "Dissolve",
 			Self::MotionBlur => "Motion Blur",
 			Self::RadialBlur => "Radial Blur",
@@ -1099,7 +1099,7 @@ pub enum EffectOperation {
 	HighPass {
 		radius: f64,
 	},
-	AddNoise {
+	Speckle {
 		/// Percent of full brightness.
 		amount: f64,
 		distribution: NoiseDistribution,
@@ -1289,7 +1289,7 @@ impl EffectOperation {
 			Self::MinimumMaximum { .. } => EffectKind::MinimumMaximum,
 			Self::Sharpen { .. } => EffectKind::Sharpen,
 			Self::HighPass { .. } => EffectKind::HighPass,
-			Self::AddNoise { .. } => EffectKind::AddNoise,
+			Self::Speckle { .. } => EffectKind::Speckle,
 			Self::Dissolve { .. } => EffectKind::Dissolve,
 			Self::MotionBlur { .. } => EffectKind::MotionBlur,
 			Self::RadialBlur { .. } => EffectKind::RadialBlur,
@@ -1383,7 +1383,7 @@ impl EffectOperation {
 			Self::Feather { distance } => *distance <= 0.,
 			Self::ConvolutionKernel { .. } => self.convolution().is_none(),
 			Self::Emboss { .. } | Self::FindEdges | Self::HighPass { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => false,
-			Self::AddNoise { amount, .. } => *amount <= 0.,
+			Self::Speckle { amount, .. } => *amount <= 0.,
 			// The four neighbors lie a fixed distance away, so only the blur needs a radius
 			Self::Sharpen { amount, radius, edges_only, .. } => *amount <= 0. || (!*edges_only && *radius <= 0.),
 			Self::MinimumMaximum { radius, .. } => *radius <= 0.,
@@ -1423,7 +1423,7 @@ impl EffectOperation {
 			| Self::Outline { .. }
 			| Self::BevelAndEmboss { .. }
 			| Self::Feather { .. } => false,
-			Self::PaintOverlay { .. } | Self::Mask { .. } | Self::BackgroundBlur { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::BlendIf(_) | Self::Adjustment(_) => false,
+			Self::PaintOverlay { .. } | Self::Mask { .. } | Self::BackgroundBlur { .. } | Self::Speckle { .. } | Self::Dissolve { .. } | Self::BlendIf(_) | Self::Adjustment(_) => false,
 		}
 	}
 
@@ -1491,7 +1491,7 @@ impl EffectOperation {
 			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => self.displacement_reach() + 1.,
 			// Within the frame they paint the content's own cells or dots, reading a cell's or a dot's area around each point there, which `Effects::source_region` finds
 			Self::Pixelate { .. } | Self::ColorHalftone { .. } => 0.,
-			Self::PaintOverlay { .. } | Self::AddNoise { .. } | Self::Dissolve { .. } | Self::BlendIf(_) | Self::Adjustment(_) => 0.,
+			Self::PaintOverlay { .. } | Self::Speckle { .. } | Self::Dissolve { .. } | Self::BlendIf(_) | Self::Adjustment(_) => 0.,
 		}
 	}
 
@@ -1578,7 +1578,7 @@ impl EffectOperation {
 			Self::Emboss { angle, height, amount } => [angle, height, amount].into_iter().for_each(finite),
 			Self::MinimumMaximum { radius, .. } | Self::HighPass { radius } => finite(radius),
 			Self::Sharpen { amount, radius, threshold, .. } => [amount, radius, threshold].into_iter().for_each(finite),
-			Self::AddNoise { amount, .. } => finite(amount),
+			Self::Speckle { amount, .. } => finite(amount),
 			Self::Dissolve { opacity, .. } => finite(opacity),
 			Self::MotionBlur { angle, distance, .. } => [angle, distance].into_iter().for_each(finite),
 			Self::RadialBlur { amount, transform, .. } => {
@@ -1754,7 +1754,7 @@ impl EffectOperation {
 				edges_only: false,
 			},
 			EffectKind::HighPass => Self::HighPass { radius: 0. },
-			EffectKind::AddNoise => Self::AddNoise {
+			EffectKind::Speckle => Self::Speckle {
 				amount: 0.,
 				distribution: NoiseDistribution::default(),
 				monochromatic: false,
@@ -2100,7 +2100,7 @@ impl EffectOperation {
 				visitor.parameter("edges_only", edges_only, false);
 			}
 			Self::HighPass { radius } => visitor.parameter("radius", radius, 10.),
-			Self::AddNoise {
+			Self::Speckle {
 				amount,
 				distribution,
 				monochromatic,
@@ -2404,7 +2404,7 @@ mod tests {
 				threshold: 0.,
 				edges_only: true,
 			},
-			EffectOperation::AddNoise {
+			EffectOperation::Speckle {
 				amount: 40.,
 				distribution: NoiseDistribution::Gaussian,
 				monochromatic: true,
