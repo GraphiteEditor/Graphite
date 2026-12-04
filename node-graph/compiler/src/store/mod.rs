@@ -53,6 +53,11 @@ impl Store {
 		Snapshot { store: self }
 	}
 
+	#[must_use]
+	pub fn current_snapshot(&self) -> Option<Snapshot<'_>> {
+		self.graph.is_refreshed().then_some(Snapshot { store: self })
+	}
+
 	pub fn links(&self) -> impl Iterator<Item = Link> + '_ {
 		self.graph.links()
 	}
