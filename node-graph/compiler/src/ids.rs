@@ -21,8 +21,8 @@ pub struct NodeId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueCell {
-	Input { network: NetworkLocation, node: NodeId, index: usize },
-	Export { network: NetworkLocation, index: usize },
+	Input { network: NetworkLocation, node: NodeId, index: u32 },
+	Export { network: NetworkLocation, index: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -54,7 +54,7 @@ fn main() {
 		let Some((&edited, input)) = document
 			.nodes
 			.iter()
-			.find_map(|(id, node)| node.inputs.iter().position(|input| matches!(input, NodeInput::Value { .. })).map(|input| (id, input)))
+			.find_map(|(id, node)| (0..).zip(&node.inputs).find(|(_, input)| matches!(input, NodeInput::Value { .. })).map(|(index, _)| (id, index)))
 		else {
 			continue;
 		};

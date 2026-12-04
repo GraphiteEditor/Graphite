@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 mod refresh;
 
-pub(crate) use refresh::HashInputs;
+pub(crate) use refresh::HashContext;
 
 #[derive(Default)]
 pub(crate) struct Graph {
@@ -19,12 +19,12 @@ pub(crate) struct Graph {
 	linkers: MultiMap<Link, (NetworkLocation, NodeId)>,
 	observed_target_hashes: FxHashMap<Link, Option<ContentHash>>,
 	values: ValueArena,
-	dirty: Vec<Dirty>,
+	dirty: Vec<HashTarget>,
 	changed_values: FxHashSet<ValueCell>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Dirty {
+enum HashTarget {
 	Node(NetworkLocation, NodeId),
 	Network(NetworkLocation),
 }
@@ -82,7 +82,7 @@ impl Graph {
 
 		for link in changed_links {
 			self.observed_target_hashes.insert(link, linked.network_hash(link));
-			let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| Dirty::Node(location, node)).collect();
+			let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| HashTarget::Node(location, node)).collect();
 			self.propagate(linking_nodes);
 		}
 	}
@@ -93,7 +93,7 @@ impl Graph {
 		}
 
 		self.definitions.insert(id, Network::default());
-		self.dirty.push(Dirty::Network(NetworkLocation::Definition(id)));
+		self.dirty.push(HashTarget::Network(NetworkLocation::Definition(id)));
 		Ok(())
 	}
 
@@ -156,9 +156,9 @@ impl Graph {
 		Ok(())
 	}
 
-	pub(crate) fn replace_parameter_value(&mut self, location: NetworkLocation, id: NodeId, index: usize, value: Value) -> Result<(), SinkError> {
+	pub(crate) fn replace_parameter_value(&mut self, location: NetworkLocation, id: NodeId, index: u32, value: Value) -> Result<(), SinkError> {
 		let node = self.node(location, id)?;
-		let Some(&Input::Value(slot)) = node.inputs.get(index) else {
+		let Some(&Input::Value(slot)) = node.inputs.get(index as usize) else {
 			return Err(SinkError::InputMissing { network: location, node: id, index });
 		};
 
@@ -184,7 +184,7 @@ impl Graph {
 
 		self.record_changed_values(&previous, &current, |index| ValueCell::Export { network: location, index });
 		self.release_values(dropped_value_slots(&previous, &current));
-		self.propagate(vec![Dirty::Network(location)]);
+		self.propagate(vec![HashTarget::Network(location)]);
 		Ok(())
 	}
 
@@ -195,7 +195,7 @@ impl Graph {
 			None => scope_injections.remove(&key),
 		};
 
-		self.propagate(vec![Dirty::Network(location)]);
+		self.propagate(vec![HashTarget::Network(location)]);
 		Ok(())
 	}
 
@@ -206,8 +206,8 @@ impl Graph {
 		}
 	}
 
-	fn record_changed_values(&mut self, previous: &[Input], current: &[Input], cell: impl Fn(usize) -> ValueCell) {
-		for (index, (&before, &after)) in previous.iter().zip(current).enumerate() {
+	fn record_changed_values(&mut self, previous: &[Input], current: &[Input], cell: impl Fn(u32) -> ValueCell) {
+		for (index, (&before, &after)) in (0..).zip(previous.iter().zip(current)) {
 			if let (Input::Value(before), Input::Value(after)) = (before, after)
 				&& self.value_hash(before) != self.value_hash(after)
 			{
@@ -243,33 +243,33 @@ impl Graph {
 	}
 
 	fn node_changed(&mut self, location: NetworkLocation, id: NodeId) {
-		self.dirty.push(Dirty::Node(location, id));
+		self.dirty.push(HashTarget::Node(location, id));
 
-		let mut pending = vec![Dirty::Network(location)];
+		let mut pending = vec![HashTarget::Network(location)];
 		if let Ok(network) = self.network_mut(location) {
 			if let Some(node) = network.nodes.get_mut(&id) {
 				node.cone_hash = None;
 			}
-			pending.extend(network.consumers.get(&id).iter().map(|&consumer| Dirty::Node(location, consumer)));
+			pending.extend(network.consumers.get(&id).iter().map(|&consumer| HashTarget::Node(location, consumer)));
 		}
 		self.propagate(pending);
 	}
 
-	fn propagate(&mut self, mut pending: Vec<Dirty>) {
+	fn propagate(&mut self, mut pending: Vec<HashTarget>) {
 		while let Some(dirty) = pending.pop() {
 			match dirty {
-				Dirty::Node(location, id) => {
+				HashTarget::Node(location, id) => {
 					let Ok(network) = self.network_mut(location) else { continue };
 					let Some(node) = network.nodes.get_mut(&id) else { continue };
 					if node.cone_hash.take().is_none() {
 						continue;
 					}
 
-					pending.extend(network.consumers.get(&id).iter().map(|&consumer| Dirty::Node(location, consumer)));
-					pending.push(Dirty::Network(location));
+					pending.extend(network.consumers.get(&id).iter().map(|&consumer| HashTarget::Node(location, consumer)));
+					pending.push(HashTarget::Network(location));
 					self.dirty.push(dirty);
 				}
-				Dirty::Network(location) => {
+				HashTarget::Network(location) => {
 					let Ok(network) = self.network_mut(location) else { continue };
 					if network.hash.take().is_none() {
 						continue;
@@ -277,7 +277,7 @@ impl Graph {
 					self.dirty.push(dirty);
 
 					if let NetworkLocation::Definition(id) = location {
-						pending.extend(self.implementers.get(&id).iter().map(|&(location, node)| Dirty::Node(location, node)));
+						pending.extend(self.implementers.get(&id).iter().map(|&(location, node)| HashTarget::Node(location, node)));
 					}
 				}
 			}
@@ -285,7 +285,7 @@ impl Graph {
 	}
 }
 
-fn input_cell(network: NetworkLocation, node: NodeId) -> impl Fn(usize) -> ValueCell {
+fn input_cell(network: NetworkLocation, node: NodeId) -> impl Fn(u32) -> ValueCell {
 	move |index| ValueCell::Input { network, node, index }
 }
 
