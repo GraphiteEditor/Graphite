@@ -1,7 +1,7 @@
 use super::multimap::MultiMap;
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
-use crate::ids::{IdentifierId, NetworkId, NodeId, TypeId, ValueSlot};
+use crate::ids::{ContextNameId, IdentifierId, NetworkId, NodeId, TypeId, ValueSlot};
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,10 +26,20 @@ pub(crate) struct NodeAttributes {
 }
 
 #[derive(Debug)]
+pub(crate) struct CompileMetadata {
+	pub(crate) reads: Box<[ContextNameId]>,
+	pub(crate) binds: Box<[ContextNameId]>,
+	pub(crate) forbidden_reads: Box<[ContextNameId]>,
+	pub(crate) forwards_input: bool,
+	pub(crate) constant_inputs: u64,
+}
+
+#[derive(Debug)]
 pub(crate) struct Node {
 	pub(crate) implementation: Implementation,
 	pub(crate) inputs: Vec<Input>,
 	pub(crate) attributes: NodeAttributes,
+	pub(crate) compile_metadata: CompileMetadata,
 	pub(crate) cone_hash: Option<ContentHash>,
 }
 

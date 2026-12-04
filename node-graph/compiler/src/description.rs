@@ -41,9 +41,19 @@ pub struct ScopeInjection {
 	pub ty: TypeDescription,
 }
 
+#[derive(Default)]
+pub struct CompileMetadataDescription {
+	pub reads: Vec<String>,
+	pub binds: Vec<String>,
+	pub forbidden_reads: Vec<String>,
+	pub forwards_input: bool,
+	pub constant_inputs: u64,
+}
+
 pub struct NodeDescription {
 	pub implementation: ImplementationDescription,
 	pub inputs: Vec<InputDescription>,
 	pub call_argument: TypeDescription,
 	pub visible: bool,
+	pub compile_metadata: CompileMetadataDescription,
 }

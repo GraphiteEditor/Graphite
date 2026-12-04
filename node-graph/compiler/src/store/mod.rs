@@ -8,12 +8,12 @@ mod types;
 mod values;
 
 use crate::content_hash::ContentHash;
-use crate::description::{ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
-use crate::ids::{IdentifierId, NetworkId, NetworkLocation, NodeId};
+use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
+use crate::ids::{ContextNameId, IdentifierId, NetworkId, NetworkLocation, NodeId};
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, InternedHashes};
 use interner::Interner;
-use network::{Implementation, Input, Node, NodeAttributes};
+use network::{CompileMetadata, Implementation, Input, Node, NodeAttributes};
 use types::TypeInterner;
 use values::Value;
 
@@ -21,6 +21,7 @@ use values::Value;
 pub struct Store {
 	graph: Graph,
 	identifiers: Interner<Box<str>, IdentifierId>,
+	context_names: Interner<Box<str>, ContextNameId>,
 	types: TypeInterner,
 }
 
@@ -32,6 +33,7 @@ impl Store {
 	pub fn snapshot(&mut self) -> Snapshot<'_> {
 		self.graph.refresh(&InternedHashes {
 			identifiers: &self.identifiers,
+			context_names: &self.context_names,
 			types: &self.types,
 		});
 		Snapshot { store: self }
@@ -40,6 +42,26 @@ impl Store {
 	fn intern_identifier(&mut self, name: String) -> IdentifierId {
 		let content_hash = ContentHash::of(&name);
 		self.identifiers.intern(name.into(), content_hash)
+	}
+
+	fn intern_context_names(&mut self, names: Vec<String>) -> Box<[ContextNameId]> {
+		names
+			.into_iter()
+			.map(|name| {
+				let content_hash = ContentHash::of(&name);
+				self.context_names.intern(name.into(), content_hash)
+			})
+			.collect()
+	}
+
+	fn compile_metadata_from(&mut self, description: CompileMetadataDescription) -> CompileMetadata {
+		CompileMetadata {
+			reads: self.intern_context_names(description.reads),
+			binds: self.intern_context_names(description.binds),
+			forbidden_reads: self.intern_context_names(description.forbidden_reads),
+			forwards_input: description.forwards_input,
+			constant_inputs: description.constant_inputs,
+		}
 	}
 
 	fn input_from(&mut self, description: InputDescription) -> Input {
@@ -69,6 +91,7 @@ impl Store {
 				call_argument: self.types.intern(description.call_argument),
 				visible: description.visible,
 			},
+			compile_metadata: self.compile_metadata_from(description.compile_metadata),
 			cone_hash: None,
 		}
 	}
