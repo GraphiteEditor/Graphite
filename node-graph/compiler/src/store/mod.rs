@@ -82,6 +82,7 @@ impl Store {
 		let implementation = match description.implementation {
 			ImplementationDescription::ProtoNode(identifier) => Implementation::ProtoNode(self.intern_identifier(identifier)),
 			ImplementationDescription::Network(id) => Implementation::Network(id),
+			ImplementationDescription::Linked(link) => Implementation::Linked(link),
 		};
 
 		Node {

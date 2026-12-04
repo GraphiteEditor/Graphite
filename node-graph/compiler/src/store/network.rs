@@ -1,13 +1,14 @@
 use super::multimap::MultiMap;
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
-use crate::ids::{ContextNameId, IdentifierId, NetworkId, NodeId, TypeId, ValueSlot};
+use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NodeId, TypeId, ValueSlot};
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Implementation {
 	ProtoNode(IdentifierId),
 	Network(NetworkId),
+	Linked(Link),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

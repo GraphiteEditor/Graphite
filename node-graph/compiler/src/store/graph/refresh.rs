@@ -78,7 +78,7 @@ impl Graph {
 				let Ok(node) = self.node(location, id) else { return Vec::new() };
 				let implementation = match node.implementation {
 					Implementation::Network(network) => Some(Dirty::Network(NetworkLocation::Definition(network))),
-					Implementation::ProtoNode(_) => None,
+					Implementation::ProtoNode(_) | Implementation::Linked(_) => None,
 				};
 				implementation.into_iter().chain(upstream_targets(location, &node.inputs)).collect()
 			}
@@ -99,6 +99,7 @@ impl Graph {
 				match node.implementation {
 					Implementation::ProtoNode(identifier) => ("ProtoNode", interned.identifier(identifier)).hash(&mut hasher),
 					Implementation::Network(network) => ("Network", self.network_hash(NetworkLocation::Definition(network))).hash(&mut hasher),
+					Implementation::Linked(link) => ("Linked", link).hash(&mut hasher),
 				}
 				(interned.ty(node.attributes.call_argument), node.attributes.visible).hash(&mut hasher);
 

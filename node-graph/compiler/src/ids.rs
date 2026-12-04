@@ -8,6 +8,15 @@ pub enum NetworkLocation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DocumentId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Link {
+	pub document: DocumentId,
+	pub network: NetworkLocation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
