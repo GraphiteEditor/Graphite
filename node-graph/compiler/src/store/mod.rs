@@ -39,6 +39,10 @@ impl Snapshot<'_> {
 	pub fn network_hash(&self, location: NetworkLocation) -> Option<ContentHash> {
 		self.store.graph.network(location).ok()?.hash
 	}
+
+	pub fn changed_values(&self) -> impl Iterator<Item = ValueCell> + '_ {
+		self.store.graph.changed_values().iter().copied()
+	}
 }
 
 impl Store {
@@ -63,6 +67,10 @@ impl Store {
 
 	pub fn link_target_changed(&mut self, link: Link) {
 		self.graph.link_target_changed(link);
+	}
+
+	pub fn take_changed_values(&mut self) -> impl Iterator<Item = ValueCell> + use<> {
+		self.graph.take_changed_values().into_iter()
 	}
 
 	fn intern_identifier(&mut self, name: String) -> IdentifierId {
@@ -179,12 +187,7 @@ impl GraphSink for Store {
 					_ => None,
 				};
 				if is_parameter && current_type == Some(value.ty) {
-					let cell = ValueCell {
-						network: location,
-						node: id,
-						input: index,
-					};
-					return self.graph.replace_parameter_value(cell, value);
+					return self.graph.replace_parameter_value(location, id, index, value);
 				}
 				Input::Value(self.graph.insert_value(value))
 			}
