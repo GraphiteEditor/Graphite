@@ -483,8 +483,11 @@ impl AdjustmentUploads {
 				let index = self.tables.iter().position(|cached| cached.key == key);
 				let parked = index.map(|index| self.tables[index].uploaded.as_ref().map(TextureWeakRef::upgrade));
 				let tables = match parked {
+					// Failed to upload
 					Some(None) => return Vec::new(),
+					// Parked
 					Some(Some(Some(tables))) => Some(tables),
+					// Not parked
 					Some(Some(None)) | None => {
 						// As many texels as one texture holds and one upload carries
 						let limits = executor.context().device.limits();
