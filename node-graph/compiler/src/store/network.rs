@@ -36,8 +36,8 @@ pub(crate) struct CompileMetadata {
 }
 
 impl CompileMetadata {
-	pub(crate) fn requires_constant_input(&self, index: usize) -> bool {
-		u32::try_from(index).ok().and_then(|index| self.constant_inputs.checked_shr(index)).is_some_and(|bits| bits & 1 == 1)
+	pub(crate) fn requires_constant_input(&self, index: u32) -> bool {
+		self.constant_inputs.checked_shr(index).is_some_and(|bits| bits & 1 == 1)
 	}
 }
 

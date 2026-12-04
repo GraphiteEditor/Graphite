@@ -12,7 +12,7 @@ use crate::ids::{ContextNameId, IdentifierId, Link, NetworkId, NetworkLocation, 
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
 use crate::sink::{GraphSink, SinkError};
-use graph::{Graph, HashInputs};
+use graph::{Graph, HashContext};
 use network::{CompileMetadata, Implementation, Input, Node, NodeAttributes};
 use types::TypeInterner;
 use values::Value;
@@ -47,7 +47,7 @@ impl Snapshot<'_> {
 
 impl Store {
 	pub fn snapshot(&mut self, linked: &impl LinkedHashes) -> Snapshot<'_> {
-		self.graph.refresh(&HashInputs {
+		self.graph.refresh(&HashContext {
 			identifiers: &self.identifiers,
 			context_names: &self.context_names,
 			types: &self.types,
@@ -168,9 +168,10 @@ impl GraphSink for Store {
 		self.graph.remove_node(location, id)
 	}
 
-	fn set_input(&mut self, location: NetworkLocation, id: NodeId, index: usize, description: InputDescription) -> Result<(), SinkError> {
+	fn set_input(&mut self, location: NetworkLocation, id: NodeId, index: u32, description: InputDescription) -> Result<(), SinkError> {
+		let position = index as usize;
 		let node = self.graph.node(location, id)?;
-		let Some(&current) = node.inputs.get(index) else {
+		let Some(&current) = node.inputs.get(position) else {
 			return Err(SinkError::InputMissing { network: location, node: id, index });
 		};
 		let is_parameter = !node.compile_metadata.requires_constant_input(index);
@@ -189,7 +190,7 @@ impl GraphSink for Store {
 			}
 			description => self.input_from(description),
 		};
-		self.graph.edit_inputs(location, id, |inputs| inputs[index] = input)
+		self.graph.edit_inputs(location, id, |inputs| inputs[position] = input)
 	}
 
 	fn set_inputs(&mut self, location: NetworkLocation, id: NodeId, descriptions: Vec<InputDescription>) -> Result<(), SinkError> {
@@ -199,20 +200,21 @@ impl GraphSink for Store {
 		self.graph.edit_inputs(location, id, |inputs| *inputs = replacement)
 	}
 
-	fn set_export(&mut self, location: NetworkLocation, index: usize, description: Option<InputDescription>) -> Result<(), SinkError> {
+	fn set_export(&mut self, location: NetworkLocation, index: u32, description: Option<InputDescription>) -> Result<(), SinkError> {
+		let position = index as usize;
 		let export_count = self.graph.network(location)?.exports.len();
 
 		match description {
-			Some(description) if index < export_count => {
+			Some(description) if position < export_count => {
 				let export = self.input_from(description);
-				self.graph.edit_exports(location, |exports| exports[index] = export)
+				self.graph.edit_exports(location, |exports| exports[position] = export)
 			}
-			Some(description) if index == export_count => {
+			Some(description) if position == export_count => {
 				let export = self.input_from(description);
 				self.graph.edit_exports(location, |exports| exports.push(export))
 			}
-			None if index < export_count => self.graph.edit_exports(location, |exports| {
-				exports.remove(index);
+			None if position < export_count => self.graph.edit_exports(location, |exports| {
+				exports.remove(position);
 			}),
 			_ => Err(SinkError::ExportMissing { network: location, index }),
 		}

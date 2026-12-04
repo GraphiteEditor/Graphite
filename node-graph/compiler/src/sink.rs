@@ -16,9 +16,9 @@ pub enum SinkError {
 	#[error("node {node:?} does not exist in network {network:?}")]
 	NodeMissing { network: NetworkLocation, node: NodeId },
 	#[error("node {node:?} in network {network:?} has no input {index}")]
-	InputMissing { network: NetworkLocation, node: NodeId, index: usize },
+	InputMissing { network: NetworkLocation, node: NodeId, index: u32 },
 	#[error("network {network:?} has no export {index}")]
-	ExportMissing { network: NetworkLocation, index: usize },
+	ExportMissing { network: NetworkLocation, index: u32 },
 }
 
 pub trait GraphSink {
@@ -29,9 +29,9 @@ pub trait GraphSink {
 	fn replace_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError>;
 	fn remove_node(&mut self, network: NetworkLocation, node: NodeId) -> Result<(), SinkError>;
 
-	fn set_input(&mut self, network: NetworkLocation, node: NodeId, index: usize, input: InputDescription) -> Result<(), SinkError>;
+	fn set_input(&mut self, network: NetworkLocation, node: NodeId, index: u32, input: InputDescription) -> Result<(), SinkError>;
 	fn set_inputs(&mut self, network: NetworkLocation, node: NodeId, inputs: Vec<InputDescription>) -> Result<(), SinkError>;
-	fn set_export(&mut self, network: NetworkLocation, index: usize, export: Option<InputDescription>) -> Result<(), SinkError>;
+	fn set_export(&mut self, network: NetworkLocation, index: u32, export: Option<InputDescription>) -> Result<(), SinkError>;
 	fn set_scope_injection(&mut self, network: NetworkLocation, key: String, injection: Option<ScopeInjection>) -> Result<(), SinkError>;
 
 	fn set_visibility(&mut self, network: NetworkLocation, node: NodeId, visible: bool) -> Result<(), SinkError>;

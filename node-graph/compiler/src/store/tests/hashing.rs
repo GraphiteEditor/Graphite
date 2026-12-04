@@ -53,7 +53,7 @@ fn a_same_type_value_edit_only_records_its_cell() {
 	assert_eq!(changed_values(&mut store), [input_cell(1, 0)]);
 }
 
-fn input_cell(node: u64, index: usize) -> ValueCell {
+fn input_cell(node: u64, index: u32) -> ValueCell {
 	ValueCell::Input {
 		network: ROOT,
 		node: NodeId(node),

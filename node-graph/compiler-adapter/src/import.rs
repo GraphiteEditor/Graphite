@@ -56,7 +56,7 @@ impl<Sink: GraphSink> Importer<'_, Sink> {
 			self.sink.add_node(location, NodeId(id.0), node_description(node, implementation?))?;
 		}
 
-		for (index, export) in network.exports.iter().enumerate() {
+		for (index, export) in (0..).zip(&network.exports) {
 			self.sink.set_export(location, index, Some(input_description(export)))?;
 		}
 
