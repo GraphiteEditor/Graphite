@@ -23,6 +23,10 @@ impl IrBuilder {
 		&self.arena
 	}
 
+	pub(crate) fn node_count(&self) -> usize {
+		self.arena.len()
+	}
+
 	pub(crate) fn clear_nodes(&mut self) {
 		self.arena.clear();
 	}

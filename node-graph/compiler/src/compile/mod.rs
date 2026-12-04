@@ -1,5 +1,6 @@
 mod lower;
 mod output;
+mod slots;
 #[cfg(test)]
 mod tests;
 mod translation;
@@ -11,22 +12,60 @@ use crate::ids::StoreId;
 use crate::ir::IrBuilder;
 use lower::Lowering;
 use rustc_hash::FxHashMap;
+use slots::SlotCache;
 use translation::IdTranslation;
 
-#[derive(Default)]
+const DEFAULT_FLUSH_THRESHOLD: usize = 1 << 20;
+
 pub struct CompileCache {
 	builder: IrBuilder,
-	translations: FxHashMap<StoreId, IdTranslation>,
+	stores: FxHashMap<StoreId, StoreCache>,
+	flush_threshold: usize,
+}
+
+#[derive(Default)]
+struct StoreCache {
+	translation: IdTranslation,
+	slots: SlotCache,
+}
+
+impl Default for CompileCache {
+	fn default() -> Self {
+		Self::with_flush_threshold(DEFAULT_FLUSH_THRESHOLD)
+	}
+}
+
+impl CompileCache {
+	#[must_use]
+	pub fn with_flush_threshold(flush_threshold: usize) -> Self {
+		Self {
+			builder: IrBuilder::default(),
+			stores: FxHashMap::default(),
+			flush_threshold,
+		}
+	}
+
+	fn flush_when_full(&mut self) {
+		if self.builder.node_count() < self.flush_threshold {
+			return;
+		}
+
+		self.builder.clear_nodes();
+		for store in self.stores.values_mut() {
+			store.slots.clear();
+		}
+	}
 }
 
 pub fn compile<'cache>(snapshot: &Snapshot, cache: &'cache mut CompileCache) -> CompiledGraph<'cache> {
-	cache.builder.clear_nodes();
+	cache.flush_when_full();
 
-	let translation = cache.translations.entry(snapshot.store_id()).or_default();
-	let (exports, errors) = Lowering::new(snapshot, &mut cache.builder, translation).lower_root();
+	let store = cache.stores.entry(snapshot.store_id()).or_default();
+	let lowered = Lowering::new(snapshot, &mut cache.builder, &mut store.translation, &mut store.slots).lower_root();
 	CompiledGraph {
 		builder: &cache.builder,
-		exports,
-		errors,
+		exports: lowered.exports,
+		errors: lowered.errors,
+		lowered_nodes: lowered.lowered_nodes,
 	}
 }
