@@ -5,14 +5,20 @@ use crate::ids::{NetworkId, NetworkLocation, NodeId, ValueSlot};
 use crate::sink::SinkError;
 use rustc_hash::FxHashMap;
 
+mod refresh;
+
+pub(crate) use refresh::InternedHashes;
+
 #[derive(Default)]
 pub(crate) struct Graph {
 	root: Network,
 	definitions: FxHashMap<NetworkId, Network>,
 	implementers: MultiMap<NetworkId, (NetworkLocation, NodeId)>,
 	values: ValueArena,
+	dirty: Vec<Dirty>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Dirty {
 	Node(NetworkLocation, NodeId),
 	Network(NetworkLocation),
@@ -48,6 +54,7 @@ impl Graph {
 		}
 
 		self.definitions.insert(id, Network::default());
+		self.dirty.push(Dirty::Network(NetworkLocation::Definition(id)));
 		Ok(())
 	}
 
@@ -153,6 +160,8 @@ impl Graph {
 	}
 
 	fn node_changed(&mut self, location: NetworkLocation, id: NodeId) {
+		self.dirty.push(Dirty::Node(location, id));
+
 		let mut pending = vec![Dirty::Network(location)];
 		if let Ok(network) = self.network_mut(location) {
 			if let Some(node) = network.nodes.get_mut(&id) {
@@ -175,12 +184,14 @@ impl Graph {
 
 					pending.extend(network.consumers.get(&id).iter().map(|&consumer| Dirty::Node(location, consumer)));
 					pending.push(Dirty::Network(location));
+					self.dirty.push(dirty);
 				}
 				Dirty::Network(location) => {
 					let Ok(network) = self.network_mut(location) else { continue };
 					if network.hash.take().is_none() {
 						continue;
 					}
+					self.dirty.push(dirty);
 
 					if let NetworkLocation::Definition(id) = location {
 						pending.extend(self.implementers.get(&id).iter().map(|&(location, node)| Dirty::Node(location, node)));
