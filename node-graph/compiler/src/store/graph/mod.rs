@@ -76,15 +76,15 @@ impl Graph {
 		let linkers = &self.linkers;
 		self.observed_target_hashes.retain(|link, _| linkers.contains_key(link));
 
-		let changed_links: Vec<Link> = self
+		let changed_links: Vec<(Link, Option<ContentHash>)> = self
 			.linkers
 			.keys()
-			.copied()
-			.filter(|&link| self.observed_target_hashes.get(&link) != Some(&linked.network_hash(link)))
+			.map(|&link| (link, linked.network_hash(link)))
+			.filter(|(link, target_hash)| self.observed_target_hashes.get(link) != Some(target_hash))
 			.collect();
 
-		for link in changed_links {
-			self.observed_target_hashes.insert(link, linked.network_hash(link));
+		for (link, target_hash) in changed_links {
+			self.observed_target_hashes.insert(link, target_hash);
 			let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| HashTarget::Node(location, node)).collect();
 			self.propagate(linking_nodes);
 		}
@@ -104,6 +104,7 @@ impl Graph {
 		if self.implementers.contains_key(&id) {
 			return Err(SinkError::NetworkInUse(id));
 		}
+
 		let removed = self.definitions.remove(&id).ok_or(SinkError::NetworkMissing(NetworkLocation::Definition(id)))?;
 
 		for (&node_id, node) in &removed.nodes {
@@ -116,17 +117,18 @@ impl Graph {
 
 	pub(crate) fn insert_node(&mut self, location: NetworkLocation, id: NodeId, node: Node) -> Result<(), SinkError> {
 		let implementation = node.implementation;
-		let current_inputs = node.inputs.clone();
 		let network = self.network_mut(location)?;
 		connect(&mut network.consumers, id, &node.inputs);
-		let previous = network.nodes.insert(id, node);
 
-		if let Some(previous) = previous {
+		if let Some(previous) = network.nodes.insert(id, node) {
 			disconnect(&mut network.consumers, id, &previous.inputs);
+			let current_inputs = network.nodes[&id].inputs.clone();
+
 			self.unregister_implementation(location, id, previous.implementation);
 			self.record_changed_values(&previous.inputs, &current_inputs, input_cell(location, id));
 			self.release_values(value_slots(&previous.inputs));
 		}
+
 		self.register_implementation(location, id, implementation);
 		self.node_changed(location, id);
 		Ok(())
