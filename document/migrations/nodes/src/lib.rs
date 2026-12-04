@@ -5,5 +5,8 @@ mod blending_nodes;
 mod graphene_core;
 mod graphene_std;
 mod math_nodes;
+#[cfg(test)]
+mod pixel_reading_nodes_v1;
 mod raster_nodes;
 mod vector_nodes;
+mod vectorize_nodes;

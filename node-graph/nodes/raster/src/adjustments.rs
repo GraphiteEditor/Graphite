@@ -1,6 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::color_lookup_table::{LutParseError, parse_cached};
+use core_types::NodeError;
 use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::{Item, List};
@@ -17,6 +18,7 @@ use graphic_types::{Effect, EffectOperation, Generator, Graphic, Vector, stamp_e
 use raster_kernels::{evaluate_color_effects, evaluate_gradient_effects};
 use raster_types::{CPU, GPU, Image, Raster};
 use vector_types::Gradient;
+use wgpu_executor::WgpuExecutor;
 
 /// Stamps the adjustment onto the item's effects, to be carried out wherever its content is rendered or read.
 pub(crate) fn adjust<T>(item: Item<T>, adjustment: Adjustment) -> Item<T> {
@@ -64,9 +66,9 @@ pub struct ImageChannels {
 }
 
 /// Separates an image into its red, green, blue, and alpha channels, each provided as a grayscale image.
-#[node_macro::node(category("Raster"), icon("NodeImageToChannels"), name("Image to Channels"))]
-fn image_to_channels(_: impl Ctx, image: Item<Raster<CPU>>) -> ImageChannels {
-	let (image, attributes) = raster_kernels::evaluate_raster_effects(image).into_parts();
+#[node_macro::node(category("Raster"), icon("NodeImageToChannels"), name("Image to Channels"), version(2), placeholder = pending_channels)]
+async fn image_to_channels(_: impl Ctx, image: Item<Raster<CPU>>, #[scope(wgpu_executor::EXECUTOR_SCOPE)] executor: Item<Option<WgpuExecutor>>) -> Result<ImageChannels, NodeError> {
+	let (image, attributes) = wgpu_executor::render_raster_effects(executor.element().as_ref(), image).await.map_err(NodeError::new)?.into_parts();
 	let (width, height) = (image.width, image.height);
 
 	// O(4 × pixels), since all four channels are written even when only some outputs are connected
@@ -83,7 +85,16 @@ fn image_to_channels(_: impl Ctx, image: Item<Raster<CPU>>) -> ImageChannels {
 		Item::from_parts(Raster::new_cpu(channel_image), attributes.clone())
 	});
 
-	ImageChannels { red, green, blue, alpha }
+	Ok(ImageChannels { red, green, blue, alpha })
+}
+
+fn pending_channels(_image: &Item<Raster<CPU>>, _executor: &Item<Option<WgpuExecutor>>) -> ImageChannels {
+	ImageChannels {
+		red: Item::default(),
+		green: Item::default(),
+		blue: Item::default(),
+		alpha: Item::default(),
+	}
 }
 
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"), version(2))]
@@ -1472,6 +1483,35 @@ mod tests {
 		for channel in 0..3 {
 			assert!((actual[channel] - expected[channel]).abs() <= 1.5, "{label}: expected {expected:?}, got {actual:?}");
 		}
+	}
+
+	/// A packed texture keeps color beneath zero alpha, which inverting and splitting into channels keeps without a GPU.
+	#[test]
+	fn image_to_channels_keeps_inverted_color_beneath_zero_alpha() {
+		let pixel = Color::from_rgbaf32_unchecked(0.25, 0.5, 1., 0.);
+		let image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, pixel)));
+		let inverted = invert((), image);
+
+		struct NoTasks;
+		impl core_types::runtime::Spawn for NoTasks {
+			fn spawn(&self, _: core_types::runtime::Task) {}
+		}
+		let runtime = core_types::runtime::AsyncRuntime::new(std::sync::Arc::new(NoTasks)).handle();
+		let split = image_to_channels(
+			(),
+			inverted,
+			Item::new_from_element(None),
+			Item::new_from_element(runtime),
+			Item::new_from_element(core_types::SourceId(0)),
+		);
+		let channels = futures::executor::block_on(split).expect("adjustments need no GPU");
+		let mut expected = [pixel];
+		raster_kernels::adjustments::adjust_colors(&Adjustment::Invert, &mut expected);
+		let [expected] = expected;
+		for (channel, value) in [(&channels.red, expected.r()), (&channels.green, expected.g()), (&channels.blue, expected.b()), (&channels.alpha, 0.)] {
+			assert!(channel.element().data.iter().all(|gray| gray.r() == value), "{:?} rather than {value}", channel.element().data[0]);
+		}
+		assert!(expected.r() + expected.g() + expected.b() > 0., "the inverted color is black");
 	}
 
 	#[test]

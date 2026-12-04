@@ -1,21 +1,21 @@
 use crate::adjustments::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseType};
-use core_types::ATTR_TRANSFORM;
 use core_types::color::Color;
 use core_types::color::{AlphaMut, LinearChannel, Luminance, RGBMut};
 use core_types::context::Ctx;
 use core_types::list::Item;
 use core_types::math::bbox::Bbox;
 use core_types::transform::Transform;
+use core_types::{ATTR_TRANSFORM, NodeError};
 use dyn_any::DynAny;
 use glam::{DAffine2, DVec2, UVec2};
 use graphene_resource::Resource;
 use graphic_types::generator::{Generator, MandelbrotSettings, NoiseSettings};
-use raster_kernels::evaluate_raster_effects;
 use raster_types::{Bitmap, BitmapMut};
 use raster_types::{CPU, Raster};
 use raster_types::{Image, ImageError};
 use std::fmt::Debug;
 use std::hash::Hash;
+use wgpu_executor::WgpuExecutor;
 
 #[derive(Debug, DynAny)]
 pub enum Error {
@@ -39,18 +39,24 @@ pub struct SizeMismatchError {
 	pub second_size: UVec2,
 }
 
-#[node_macro::node(category("Raster"), icon("NodeChannelsToImage"), name("Channels to Image"), memoize)]
-fn channels_to_image(
+#[node_macro::node(category("Raster"), icon("NodeChannelsToImage"), name("Channels to Image"), memoize, version(2), placeholder = pending_image_of_channels)]
+async fn channels_to_image(
 	_: impl Ctx,
 	_primary: (),
 	#[expose] red: Item<Raster<CPU>>,
 	#[expose] green: Item<Raster<CPU>>,
 	#[expose] blue: Item<Raster<CPU>>,
 	#[expose] alpha: Item<Raster<CPU>>,
-) -> Result<Item<Raster<CPU>>, SizeMismatchError> {
+	#[scope(wgpu_executor::EXECUTOR_SCOPE)] executor: Item<Option<WgpuExecutor>>,
+) -> Result<Item<Raster<CPU>>, NodeError> {
+	image_of_channels([red, green, blue, alpha], executor.element().as_ref()).await
+}
+
+/// The image with its red, green, blue, and alpha taken from the luminances of the `channels`, each with its effects carried out, by the GPU where they need it.
+async fn image_of_channels(channels: [Item<Raster<CPU>>; 4], executor: Option<&WgpuExecutor>) -> Result<Item<Raster<CPU>>, NodeError> {
 	// An unconnected channel arrives as the default zero-sized raster, which counts as absent
 	let present = |channel: Item<Raster<CPU>>| (channel.element().width > 0 && channel.element().height > 0).then_some(channel);
-	let channels = [red, green, blue, alpha].map(present);
+	let channels = channels.map(present);
 
 	// All present channels must share the same dimensions
 	let dimensions = |channel: &Item<Raster<CPU>>| UVec2::new(channel.element().width, channel.element().height);
@@ -68,12 +74,19 @@ fn channels_to_image(
 			first_size,
 			second,
 			second_size: dimensions(second_channel),
-		});
+		}
+		.into());
 	}
 	let (width, height) = (first_size.x, first_size.y);
 
 	// A channel's effects grow it by the margin they cast past its edges, so every channel is placed within the widest margin
-	let channels = channels.map(|channel| channel.map(evaluate_raster_effects));
+	let mut rendered_channels: [Option<Item<Raster<CPU>>>; 4] = Default::default();
+	for (rendered, channel) in rendered_channels.iter_mut().zip(channels) {
+		if let Some(channel) = channel {
+			*rendered = Some(wgpu_executor::render_raster_effects(executor, channel).await.map_err(NodeError::new)?);
+		}
+	}
+	let channels = rendered_channels;
 	let margin = |channel: &Item<Raster<CPU>>| ((channel.element().width - width) / 2, (channel.element().height - height) / 2);
 	let (margin_x, margin_y) = channels
 		.iter()
@@ -118,9 +131,28 @@ fn channels_to_image(
 	Ok(Item::from_parts(Raster::new_cpu(image), attributes))
 }
 
-#[node_macro::node(category(""))]
-fn extend_image_to_bounds(_: impl Ctx, image: Item<Raster<CPU>>, bounds: Item<DAffine2>) -> Result<Item<Raster<CPU>>, (Item<Raster<CPU>>, ImageError)> {
-	let image = evaluate_raster_effects(image);
+fn pending_image_of_channels(
+	_primary: &(),
+	_red: &Item<Raster<CPU>>,
+	_green: &Item<Raster<CPU>>,
+	_blue: &Item<Raster<CPU>>,
+	_alpha: &Item<Raster<CPU>>,
+	_executor: &Item<Option<WgpuExecutor>>,
+) -> Item<Raster<CPU>> {
+	Item::default()
+}
+
+#[node_macro::node(category(""), version(2), placeholder = pending_extended_image)]
+async fn extend_image_to_bounds(
+	_: impl Ctx,
+	image: Item<Raster<CPU>>,
+	bounds: Item<DAffine2>,
+	#[scope(wgpu_executor::EXECUTOR_SCOPE)] executor: Item<Option<WgpuExecutor>>,
+) -> Result<Item<Raster<CPU>>, (Item<Raster<CPU>>, NodeError)> {
+	let image = match wgpu_executor::render_raster_effects(executor.element().as_ref(), image.clone()).await {
+		Ok(rendered) => rendered,
+		Err(error) => return Err((image, NodeError::new(error))),
+	};
 	let bounds = *bounds.element();
 
 	let image_transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -132,7 +164,7 @@ fn extend_image_to_bounds(_: impl Ctx, image: Item<Raster<CPU>>, bounds: Item<DA
 
 	let (image_width, image_height) = (image.element().width, image.element().height);
 	if image_width == 0 || image_height == 0 {
-		return empty_image(bounds, Color::TRANSPARENT).map_err(|error| (image, error));
+		return empty_image(bounds, Color::TRANSPARENT).map_err(|error| (image, error.into()));
 	}
 	if image_transform.matrix2.determinant() == 0. {
 		return Ok(image);
@@ -149,7 +181,7 @@ fn extend_image_to_bounds(_: impl Ctx, image: Item<Raster<CPU>>, bounds: Item<DA
 	// Copy over original image into enlarged image.
 	let mut new_image = match Image::try_new(new_scale.x as u32, new_scale.y as u32, Color::TRANSPARENT) {
 		Ok(new_image) => new_image,
-		Err(error) => return Err((image, error)),
+		Err(error) => return Err((image, error.into())),
 	};
 	let (image, mut attributes) = image.into_parts();
 	let offset_in_new_image = (-new_start).as_uvec2();
@@ -167,6 +199,11 @@ fn extend_image_to_bounds(_: impl Ctx, image: Item<Raster<CPU>>, bounds: Item<DA
 
 	attributes.insert(ATTR_TRANSFORM, new_texture_to_layer_space);
 	Ok(Item::from_parts(Raster::new_cpu(new_image), attributes))
+}
+
+/// The image as it is, drawn with its effects, until its render is read back.
+fn pending_extended_image(image: &Item<Raster<CPU>>, _bounds: &Item<DAffine2>, _executor: &Item<Option<WgpuExecutor>>) -> Item<Raster<CPU>> {
+	image.clone()
 }
 
 /// Creates an image filled with one color, sized in pixels by the transform's scale and placed by the transform.
@@ -327,6 +364,7 @@ mod tests {
 	fn channels_stay_aligned_when_effects_grow_only_one() {
 		use graphic_types::{Effect, EffectOperation, Graphic, stamp_effect};
 
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
 		let gray = |value: f32| {
 			let image = Image::new(8, 8, Color::from_rgbaf32_unchecked(value, value, value, 1.));
 			Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(8.)))
@@ -343,7 +381,7 @@ mod tests {
 				gamma: false,
 			}),
 		);
-		let image = channels_to_image((), (), red, gray(0.5), gray(0.25), gray(1.)).unwrap();
+		let image = futures::executor::block_on(image_of_channels([red, gray(0.5), gray(0.25), gray(1.)], Some(&executor))).unwrap();
 
 		// The other channels are placed within the same margin, and the whole image keeps its place in the document
 		let raster = image.element();

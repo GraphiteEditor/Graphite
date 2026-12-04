@@ -1,7 +1,9 @@
 mod convert;
+mod readback;
 mod slices;
 
 pub use convert::{ATTR_OLLEV_REPEAT, RepeatStructure};
+pub use readback::ReadbackSlot;
 pub use slices::TraceSlot;
 
 use core_types::list::{Item, List};
@@ -9,10 +11,10 @@ use core_types::runtime::Runtime;
 use core_types::{ATTR_TRANSFORM, CacheHash, Ctx, Poll, RuntimeHandle, SourceId};
 use glam::{DAffine2, DVec2};
 use graphic_types::Graphic;
-use raster_kernels::evaluate_raster_effects;
 use raster_types::{CPU, Raster};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
+use wgpu_executor::WgpuExecutor;
 
 /// The parts of ollev's model Graphite renders natively. ollev lowers the rest into these.
 pub const CAPABILITIES: ollev::Capabilities = ollev::Capabilities {
@@ -38,7 +40,7 @@ const BROWSER_MAX_MEGABYTES: f64 = 1000.;
 /// Traces an image into a stack of filled and stroked shapes, drawn bottom to top as an artist would layer them.
 ///
 /// The trace runs in slices, one per evaluation, showing the shapes traced so far until it is done.
-#[node_macro::node(category("Raster"), icon("NodeVectorize"), memoize)]
+#[node_macro::node(category("Raster"), icon("NodeVectorize"), memoize, version(2))]
 fn vectorize(
 	_: impl Ctx,
 	/// The image to trace.
@@ -79,6 +81,8 @@ fn vectorize(
 	exceed_browser_limit: Item<bool>,
 	#[scope("runtime")] runtime: Item<RuntimeHandle>,
 	#[source_id] source: Item<SourceId>,
+	#[scope(wgpu_executor::EXECUTOR_SCOPE)] executor: Item<Option<WgpuExecutor>>,
+	#[data] readback: ReadbackSlot,
 	#[data] trace: TraceSlot,
 ) -> Poll<List<Graphic>> {
 	let stages = ollev::Stages {
@@ -98,6 +102,17 @@ fn vectorize(
 	}
 	let max_pixels = max_megabytes.map(|megabytes| (megabytes * 1e6 / BYTES_PER_PIXEL) as usize);
 	let runtime = runtime.element();
+
+	// The trace starts once the GPU's render of the image with its effects is read back, showing no shapes until then
+	let image = match readback.poll(&image, executor.element().as_ref(), runtime, *source.element()) {
+		Poll::Final(image) => image,
+		Poll::Error(error) => {
+			trace.clear();
+			return Poll::Error(error);
+		}
+		_ => return Poll::Partial(List::new()),
+	};
+
 	let state = trace_slice(&image, *detail.element(), *tolerance.element(), stages, max_pixels, trace, SLICE);
 	if let Poll::Partial(_) = state {
 		// Finishing an empty task bumps the node's generation, which re-evaluates it for the next slice
@@ -118,9 +133,7 @@ fn trace_slice(image: &Item<Raster<CPU>>, detail: f64, tolerance: f64, stages: o
 	(detail.to_bits(), tolerance.to_bits(), max_pixels).hash(&mut hasher);
 	[stages.translucency, stages.strokes, stages.primitives, stages.effects, stages.instancing, stages.path_gradients].hash(&mut hasher);
 
-	// The image's effects are carried out once for the whole trace, rather than on each slice
 	let start = || {
-		let image = evaluate_raster_effects(image.clone());
 		let raster = image.element();
 		let (width, height) = (raster.width as usize, raster.height as usize);
 		let image_transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -350,12 +363,13 @@ mod test {
 
 	const SOURCE: SourceId = SourceId(7);
 
-	/// One evaluation of the node holding `slot` on `image`, with every stage on.
+	/// One evaluation of the node holding `slot` on `image`, with every stage on. The image has no effects, so reading it back needs no GPU and spawns no task.
 	fn evaluate(slot: &TraceSlot, image: &Item<Raster<CPU>>, runtime: &AsyncRuntime) -> Poll<List<Graphic>> {
 		let one = || Item::new_from_element(1.);
 		let on = || Item::new_from_element(true);
 		vectorize(
 			(),
+			&ReadbackSlot::default(),
 			slot,
 			image.clone(),
 			one(),
@@ -370,6 +384,7 @@ mod test {
 			Item::new_from_element(false),
 			Item::new_from_element(runtime.handle()),
 			Item::new_from_element(SOURCE),
+			Item::new_from_element(None),
 		)
 	}
 

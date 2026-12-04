@@ -1,6 +1,8 @@
 #[macro_use]
 extern crate log;
 
+#[cfg(test)]
+mod readback_tests;
 mod value_types;
 
 use graph_craft::Type;

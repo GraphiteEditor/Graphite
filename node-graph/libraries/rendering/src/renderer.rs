@@ -5510,6 +5510,12 @@ pub(crate) fn render_raster_cpu_image_svg(image: &Raster<CPU>, transform: DAffin
 	}
 }
 
+/// The adjustments at the start of the image's effects that its render carries out on its own pixels, ahead of the rest.
+pub fn leading_raster_adjustments(item: &Item<Raster<CPU>>) -> Vec<Adjustment> {
+	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+	ItemRef::Item(item).compositing(&RenderParams::default(), transform).leading_adjustments()
+}
+
 /// Draws one item of CPU raster content into the Vello scene.
 fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };

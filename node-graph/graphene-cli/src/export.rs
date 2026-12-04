@@ -402,7 +402,7 @@ pub async fn execute_until_settled(
 	spawner: &TokioSpawner,
 	render_config: RenderConfig,
 ) -> Result<TaggedValue, Box<dyn Error>> {
-	let execute = || executor.execute(output, render_config.into_context_with_generations(runtime.snapshot()));
+	let execute = || executor.execute(output, render_config.into_context_with_generations(runtime.begin_evaluation()));
 	let mut frame = execute()?;
 	while spawner.join().await {
 		frame = execute()?;

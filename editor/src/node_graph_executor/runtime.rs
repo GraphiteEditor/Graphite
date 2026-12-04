@@ -428,7 +428,7 @@ impl NodeRuntime {
 			render_config.export_format = ExportFormat::Svg;
 		}
 
-		let context = render_config.into_context_with_generations(self.async_runtime().snapshot());
+		let context = render_config.into_context_with_generations(self.async_runtime().begin_evaluation());
 		let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.output, context))) {
 			Ok(Ok(Poll::Pending)) => ExecutionResult::Pending,
 			Ok(Ok(Poll::Partial(_))) if render_config.for_export => ExecutionResult::Pending,
@@ -863,6 +863,69 @@ mod tests {
 		editor.active_document_mut().network_interface.set_input(&layer_content, original_content, &[]);
 		send_update(&mut editor);
 		assert!(!thumbnail_stale(&mut editor, layer).await, "the thumbnail should render once the graph compiles");
+	}
+
+	#[tokio::test]
+	async fn thumbnails_of_partial_content_render_again_until_it_settles() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
+		use graphene_std::raster::Image;
+		use graphene_std::raster::color::Color;
+
+		// An image layer traced by Vectorize, whose partial results show the shapes traced so far, slice by slice
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		const SIZE: u32 = 384;
+		let busy = |x: u32, y: u32| {
+			let (x, y) = (x as f64, y as f64);
+			match ((x - 192.).hypot(y - 192.) % 24. < 6.) != ((x * 0.31 + y * 0.17).sin() > 0.6) {
+				true => Color::from_rgbaf32_unchecked(0.05, 0.1, 0.4, 1.),
+				false => Color::from_rgbaf32_unchecked(0.9, 0.9 - (y / 768.) as f32, (x / 384.) as f32, 1.),
+			}
+		};
+		let image = Image {
+			width: SIZE,
+			height: SIZE,
+			data: (0..SIZE * SIZE).map(|index| busy(index % SIZE, index / SIZE)).collect(),
+		};
+		editor.create_raster_image(image, None).await;
+		let layer = editor.get_selected_layer().await.expect("the pasted image should be selected").to_node();
+		let content = InputConnector::node_at_index(layer, 1);
+		let image_output = editor.active_document().network_interface.upstream_output_connector(&content, &[]).expect("the layer's image");
+		let vectorize = NodeId::new();
+		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {
+			node_id: Some(vectorize),
+			node_type: DefinitionIdentifier::ProtoNode(graphene_std::vectorize_nodes::vectorize::IDENTIFIER),
+			xy: None,
+			add_transaction: true,
+		});
+		editor.dispatch(NodeGraphMessage::CreateWire {
+			output_connector: image_output,
+			input_connector: InputConnector::node_at_index(vectorize, 0),
+		});
+		editor.dispatch(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(vectorize),
+			input_connector: content,
+		});
+
+		// With the layer's row in view in the Layers panel
+		send_update(&mut editor);
+		editor.active_document_mut().layers_in_view.set_layers_panel(HashSet::from([layer]), &mut VecDeque::new());
+		editor.dispatch(PortfolioMessage::SubmitThumbnailsInView);
+
+		// Each evaluation renders the thumbnail of the trace so far, leaving it stale for the next until the trace is done
+		let mut partial_renders = 0;
+		for _ in 0..1000 {
+			editor.runtime.update();
+			editor.runtime.run().await;
+			editor.dispatch(Message::Wake);
+			if !editor.runtime.thumbnails.is_stale(layer) {
+				break;
+			}
+			partial_renders += 1;
+		}
+		assert!(partial_renders > 0, "the trace took a single slice, so no thumbnail was partial");
+		assert!(!editor.runtime.thumbnails.is_stale(layer), "the thumbnail never rendered the finished trace");
 	}
 
 	#[tokio::test]

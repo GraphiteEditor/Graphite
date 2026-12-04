@@ -1,11 +1,12 @@
 use color::{ColorSpace, Oklab};
+use core_types::NodeError;
 use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::{Item, List};
-use raster_kernels::evaluate_raster_effects;
 use raster_types::{CPU, Raster};
 use std::collections::BinaryHeap;
 use std::ops::{AddAssign, SubAssign};
+use wgpu_executor::WgpuExecutor;
 
 /// Histogram resolution along each OkLab axis.
 const CELLS_PER_AXIS: usize = 32;
@@ -15,8 +16,8 @@ const TABLE_SIDE: usize = CELLS_PER_AXIS + 1;
 const OKLAB_GAMUT_RANGES: [(f32, f32); 3] = [(0., 1.), (-0.24, 0.28), (-0.32, 0.2)];
 
 /// Finds the colors that best represent the distinct color ranges in an image, ignoring transparent areas.
-#[node_macro::node(category("Color"), icon("NodeImageColorPalette"), memoize, footprint_invariant)]
-fn image_color_palette(
+#[node_macro::node(category("Color"), icon("NodeImageColorPalette"), memoize, footprint_invariant, version(2), placeholder = pending_palette)]
+async fn image_color_palette(
 	_: impl Ctx,
 	/// The image to find colors in.
 	image: Item<Raster<CPU>>,
@@ -24,13 +25,21 @@ fn image_color_palette(
 	#[default(4)]
 	#[hard(1..)]
 	count: Item<i64>,
-) -> List<Color> {
-	let count = *count.element() as usize;
-	let image = evaluate_raster_effects(image);
+	#[scope(wgpu_executor::EXECUTOR_SCOPE)] executor: Item<Option<WgpuExecutor>>,
+) -> Result<List<Color>, NodeError> {
+	let image = wgpu_executor::render_raster_effects(executor.element().as_ref(), image).await.map_err(NodeError::new)?;
+	Ok(palette(image.element(), *count.element() as usize))
+}
 
+fn pending_palette(_image: &Item<Raster<CPU>>, _count: &Item<i64>, _executor: &Item<Option<WgpuExecutor>>) -> List<Color> {
+	List::new()
+}
+
+/// The `count` colors that best represent the distinct color ranges in the `image`, ignoring transparent areas.
+fn palette(image: &Raster<CPU>, count: usize) -> List<Color> {
 	// O(n) binning of the image's n pixels into an OkLab histogram, weighted by alpha so transparent pixels are ignored
 	let mut cumulative = vec![Moments::default(); TABLE_SIDE.pow(3)];
-	for pixel in image.element().data.iter() {
+	for pixel in image.data.iter() {
 		let weight = (pixel.a().clamp(0., 1.) * f32::from(u16::MAX)).round() as i64;
 		if weight == 0 {
 			continue;
@@ -237,8 +246,7 @@ mod test {
 			data,
 		});
 
-		let palette = image_color_palette((), Item::new_from_element(image), Item::new_from_element(count));
-		palette.iter_element_values().copied().collect()
+		super::palette(&image, count as usize).iter_element_values().copied().collect()
 	}
 
 	fn assert_colors_near(actual: &[Color], expected: &[Color]) {

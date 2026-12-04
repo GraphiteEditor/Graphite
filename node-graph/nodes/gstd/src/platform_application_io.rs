@@ -171,9 +171,14 @@ fn string_to_bytes(_: impl Ctx, string: Item<String>) -> Item<Resource> {
 }
 
 /// Converts extracted raw RGBA pixel data from an input image. Each pixel becomes 4 sequential bytes. Useful for transmission over HTTP or writing to files.
-#[node_macro::node(category("Data: I/O"), icon("NodeImageToBytes"), name("Image to Bytes"))]
-fn image_to_bytes(_: impl Ctx, image: Item<Raster<CPU>>) -> Item<Resource> {
-	let bytes: Vec<u8> = raster_kernels::evaluate_raster_effects(image)
+#[node_macro::node(category("Data: I/O"), icon("NodeImageToBytes"), name("Image to Bytes"), version(2), placeholder = pending_bytes)]
+async fn image_to_bytes(
+	_: impl Ctx,
+	image: Item<Raster<CPU>>,
+	#[scope(optional_wgpu_executor::IDENTIFIER)] executor: Item<Option<::wgpu_executor::WgpuExecutor>>,
+) -> Result<Item<Resource>, NodeError> {
+	let image = ::wgpu_executor::render_raster_effects(executor.element().as_ref(), image).await.map_err(NodeError::new)?;
+	let bytes: Vec<u8> = image
 		.element()
 		.data
 		.iter()
@@ -183,7 +188,11 @@ fn image_to_bytes(_: impl Ctx, image: Item<Raster<CPU>>) -> Item<Resource> {
 		})
 		.collect();
 
-	Item::new_from_element(Resource::new(bytes))
+	Ok(Item::new_from_element(Resource::new(bytes)))
+}
+
+fn pending_bytes(_image: &Item<Raster<CPU>>, _executor: &Item<Option<::wgpu_executor::WgpuExecutor>>) -> Item<Resource> {
+	Item::new_from_element(Resource::empty())
 }
 
 /// Loads binary from URLs and local asset paths.
@@ -324,11 +333,22 @@ fn wgpu_executor(_: impl Ctx, #[scope(application_io::IDENTIFIER)] application_i
 	application_io.element().gpu_executor().cloned().map(Item::new_from_element).ok_or(::wgpu_executor::NoGpuError)
 }
 
+/// The executor, or `None` without a GPU, for nodes needing it only for some of their work.
+#[node_macro::node(category(""), inject_scope)]
+fn optional_wgpu_executor(_: impl Ctx, #[scope(application_io::IDENTIFIER)] application_io: Item<Arc<PlatformApplicationIo>>) -> Item<Option<::wgpu_executor::WgpuExecutor>> {
+	Item::new_from_element(application_io.element().gpu_executor().cloned())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use core_types::Color;
 	use glam::DVec2;
+
+	#[test]
+	fn nodes_outside_this_crate_name_the_executor_scope_this_node_provides() {
+		assert_eq!(optional_wgpu_executor::IDENTIFIER, ::wgpu_executor::EXECUTOR_SCOPE);
+	}
 
 	#[tokio::test]
 	async fn rasterize_renders_the_footprint_area_at_its_resolution() {

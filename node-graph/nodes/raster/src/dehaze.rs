@@ -1,24 +1,29 @@
+use core_types::NodeError;
 use core_types::context::Ctx;
 use core_types::list::Item;
 use image::{DynamicImage, GenericImage, GenericImageView, GrayImage, ImageBuffer, Luma, Rgba, RgbaImage};
 use ndarray::{Array2, ArrayBase, Dim, OwnedRepr};
-use raster_kernels::evaluate_raster_effects;
 use raster_types::Image;
 use raster_types::{CPU, Raster};
 use std::cmp::{max, min};
+use wgpu_executor::WgpuExecutor;
 
-#[node_macro::node(category("Raster: Filter"), icon("NodeDehaze"), memoize)]
-fn dehaze(
+#[node_macro::node(category("Raster: Filter"), icon("NodeDehaze"), memoize, version(2), placeholder = pending_dehaze)]
+async fn dehaze(
 	_: impl Ctx,
 	image_frame: Item<Raster<CPU>>,
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	strength: Item<f64>,
-) -> Item<Raster<CPU>> {
+	#[scope(wgpu_executor::EXECUTOR_SCOPE)] executor: Item<Option<WgpuExecutor>>,
+) -> Result<Item<Raster<CPU>>, NodeError> {
 	let strength = *strength.element();
 
-	let (image, attributes) = evaluate_raster_effects(image_frame).into_parts();
+	let (image, attributes) = wgpu_executor::render_raster_effects(executor.element().as_ref(), image_frame)
+		.await
+		.map_err(NodeError::new)?
+		.into_parts();
 	let (width, height) = (image.width, image.height);
 
 	// Prepare the image data for processing
@@ -34,7 +39,12 @@ fn dehaze(
 	let color_vec = bytemuck::cast_vec(buffer);
 	let dehazed_image = Image { width, height, data: color_vec };
 
-	Item::from_parts(Raster::new_cpu(dehazed_image), attributes)
+	Ok(Item::from_parts(Raster::new_cpu(dehazed_image), attributes))
+}
+
+/// The image without its haze removed, drawn with its effects, until its render is read back.
+fn pending_dehaze(image_frame: &Item<Raster<CPU>>, _strength: &Item<f64>, _executor: &Item<Option<WgpuExecutor>>) -> Item<Raster<CPU>> {
+	image_frame.clone()
 }
 
 // There is no real point in modifying these values because they do not change the final result all that much.

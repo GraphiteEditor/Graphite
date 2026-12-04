@@ -15,7 +15,7 @@ use graphene_std::raster_types::{CPU, GPU, Raster};
 use graphene_std::renderer::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
 use graphene_std::transform::{Footprint, RenderQuality};
 use graphene_std::vector::Vector;
-use graphene_std::{Artboard, Color, Context, ContextFeatures, Graphic};
+use graphene_std::{Artboard, Color, Context, ContextFeatures, Graphic, Poll};
 use interpreted_executor::dynamic_executor::DynamicExecutor;
 use interpreted_executor::layer_paths::layer_content;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -129,10 +129,15 @@ impl Thumbnails {
 				continue;
 			}
 
-			let Some(content) = ThumbnailContent::evaluate(executor, source) else {
+			let Some((content, partial)) = ThumbnailContent::evaluate(executor, source) else {
 				self.stale.insert(layer);
 				continue;
 			};
+
+			// Content standing in for some still on its way, like a placeholder for a readback, shows now and renders again once it lands
+			if partial {
+				self.stale.insert(layer);
+			}
 			contents.insert(layer, content);
 		}
 		if contents.is_empty() {
@@ -237,8 +242,8 @@ enum ThumbnailContent {
 }
 
 impl ThumbnailContent {
-	/// Evaluates the content node again from its last context, normalized so thumbnails don't depend on the view or playhead.
-	fn evaluate(executor: &DynamicExecutor, content_node: NodeId) -> Option<Self> {
+	/// Evaluates the content node again from its last context, normalized so thumbnails don't depend on the view or playhead, telling whether the content is partial.
+	fn evaluate(executor: &DynamicExecutor, content_node: NodeId) -> Option<(Self, bool)> {
 		let tree = executor.tree();
 		let context = tree.last_context(content_node).ok()??;
 
@@ -247,7 +252,9 @@ impl ThumbnailContent {
 		let footprint = reads.contains(ContextFeatures::FOOTPRINT).then_some(Footprint::BOUNDLESS);
 		let time = reads.intersects(ContextFeatures::REAL_TIME | ContextFeatures::ANIMATION_TIME).then_some(THUMBNAIL_TIME);
 		let normalized: Context = context.map(|context| Arc::new(context.with_replaced_footprint_and_time(footprint, time)));
-		let output = evaluated_output(tree.evaluate(content_node, &normalized).ok()?)?;
+		let output = tree.evaluate(content_node, &normalized).ok()?;
+		let partial = matches!(output, Poll::Partial(_));
+		let output = evaluated_output(output)?;
 
 		let content = if output.is::<List<Graphic>>() {
 			Self::Graphics(*output.downcast().ok()?)
@@ -265,7 +272,7 @@ impl ThumbnailContent {
 			// Any layer can show other graphical content as a group of its own, and shows nothing for content that isn't graphical
 			Self::Graphics(into_graphic(output).map(List::new_from_element).unwrap_or_default())
 		};
-		Some(content)
+		Some((content, partial))
 	}
 
 	fn graphic(&self) -> &dyn Render {
@@ -301,7 +308,7 @@ impl ThumbnailContent {
 pub fn layers_svg(layers: &[NodeId], network: &NodeNetwork, executor: &DynamicExecutor) -> Option<String> {
 	let contents: Vec<ThumbnailContent> = layers
 		.iter()
-		.filter_map(|&layer| ThumbnailContent::evaluate(executor, thumbnail_source(&[layer], network, executor)?))
+		.filter_map(|&layer| ThumbnailContent::evaluate(executor, thumbnail_source(&[layer], network, executor)?).map(|(content, _)| content))
 		.collect();
 
 	let bounds = contents
