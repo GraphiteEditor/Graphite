@@ -29,6 +29,10 @@ impl<Key: Eq + Hash, Value: PartialEq> MultiMap<Key, Value> {
 	pub(crate) fn contains_key(&self, key: &Key) -> bool {
 		self.entries.contains_key(key)
 	}
+
+	pub(crate) fn keys(&self) -> impl Iterator<Item = &Key> {
+		self.entries.keys()
+	}
 }
 
 impl<Key, Value> Default for MultiMap<Key, Value> {

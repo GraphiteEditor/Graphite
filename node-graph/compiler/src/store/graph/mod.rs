@@ -1,19 +1,20 @@
 use super::multimap::MultiMap;
 use super::network::{Implementation, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
 use super::values::{Value, ValueArena};
-use crate::ids::{IdentifierId, NetworkId, NetworkLocation, NodeId, TypeId, ValueSlot};
+use crate::ids::{IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueSlot};
 use crate::sink::SinkError;
 use rustc_hash::FxHashMap;
 
 mod refresh;
 
-pub(crate) use refresh::InternedHashes;
+pub(crate) use refresh::HashInputs;
 
 #[derive(Default)]
 pub(crate) struct Graph {
 	root: Network,
 	definitions: FxHashMap<NetworkId, Network>,
 	implementers: MultiMap<NetworkId, (NetworkLocation, NodeId)>,
+	linkers: MultiMap<Link, (NetworkLocation, NodeId)>,
 	values: ValueArena,
 	dirty: Vec<Dirty>,
 }
@@ -46,6 +47,15 @@ impl Graph {
 
 	pub(crate) fn insert_value(&mut self, value: Value) -> ValueSlot {
 		self.values.insert(value)
+	}
+
+	pub(crate) fn links(&self) -> impl Iterator<Item = Link> + '_ {
+		self.linkers.keys().copied()
+	}
+
+	pub(crate) fn link_target_changed(&mut self, link: Link) {
+		let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| Dirty::Node(location, node)).collect();
+		self.propagate(linking_nodes);
 	}
 
 	pub(crate) fn add_network(&mut self, id: NetworkId) -> Result<(), SinkError> {
@@ -159,14 +169,18 @@ impl Graph {
 	}
 
 	fn register_implementation(&mut self, location: NetworkLocation, id: NodeId, implementation: Implementation) {
-		if let Implementation::Network(network) = implementation {
-			self.implementers.insert(network, (location, id));
+		match implementation {
+			Implementation::Network(network) => self.implementers.insert(network, (location, id)),
+			Implementation::Linked(link) => self.linkers.insert(link, (location, id)),
+			Implementation::ProtoNode(_) => {}
 		}
 	}
 
 	fn unregister_implementation(&mut self, location: NetworkLocation, id: NodeId, implementation: Implementation) {
-		if let Implementation::Network(network) = implementation {
-			self.implementers.remove(&network, &(location, id));
+		match implementation {
+			Implementation::Network(network) => self.implementers.remove(&network, &(location, id)),
+			Implementation::Linked(link) => self.linkers.remove(&link, &(location, id)),
+			Implementation::ProtoNode(_) => {}
 		}
 	}
 
