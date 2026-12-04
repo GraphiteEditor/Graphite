@@ -5,13 +5,7 @@ use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeMetadata, NodeInput};
 use graphene_compiler::content_hash::ContentHasher;
 use graphene_compiler::description::{ConstantDescription, InputDescription, Reflection, ValueDescription};
-use graphene_compiler::ids::NodeId;
-
-#[derive(Clone, Copy)]
-pub(crate) enum ValueRole {
-	Parameter,
-	Constant,
-}
+use graphene_compiler::ids::{NodeId, ValueRole};
 
 pub(crate) fn input_description(input: &NodeInput, role: ValueRole) -> InputDescription {
 	match input {

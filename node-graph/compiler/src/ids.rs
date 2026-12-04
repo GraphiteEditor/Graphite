@@ -33,6 +33,29 @@ pub enum ValueCell {
 	Export { network: NetworkLocation, index: u32 },
 }
 
+impl ValueCell {
+	#[must_use]
+	pub fn network(self) -> NetworkLocation {
+		match self {
+			ValueCell::Input { network, .. } | ValueCell::Export { network, .. } => network,
+		}
+	}
+
+	#[must_use]
+	pub fn node(self) -> Option<NodeId> {
+		match self {
+			ValueCell::Input { node, .. } => Some(node),
+			ValueCell::Export { .. } => None,
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ValueRole {
+	Parameter,
+	Constant,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IdentifierId(pub(crate) u32);
 

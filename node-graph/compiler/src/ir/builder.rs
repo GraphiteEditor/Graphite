@@ -1,0 +1,45 @@
+use super::{IrArena, IrIdentifierId, IrInterner, IrNodeId, IrNodeKind, IrTypeId};
+use crate::content_hash::ContentHash;
+use crate::ids::ValueCell;
+use std::any::Any;
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(crate) struct IrBuilder {
+	interner: IrInterner,
+	arena: IrArena,
+}
+
+impl IrBuilder {
+	pub(crate) fn interner(&self) -> &IrInterner {
+		&self.interner
+	}
+
+	pub(crate) fn interner_mut(&mut self) -> &mut IrInterner {
+		&mut self.interner
+	}
+
+	pub(crate) fn arena(&self) -> &IrArena {
+		&self.arena
+	}
+
+	pub(crate) fn clear_nodes(&mut self) {
+		self.arena.clear();
+	}
+
+	pub(crate) fn parameter(&mut self, ty: IrTypeId, cell: ValueCell) -> IrNodeId {
+		let content_hash = ContentHash::of(&("Parameter", self.interner.type_hash(ty), cell));
+		self.arena.intern(IrNodeKind::Parameter { ty, cell }, &[], content_hash)
+	}
+
+	pub(crate) fn constant(&mut self, ty: IrTypeId, payload: Arc<dyn Any + Send + Sync>, value_hash: ContentHash) -> IrNodeId {
+		let content_hash = ContentHash::of(&("Constant", self.interner.type_hash(ty), value_hash));
+		self.arena.intern(IrNodeKind::Constant { ty, payload }, &[], content_hash)
+	}
+
+	pub(crate) fn proto(&mut self, identifier: IrIdentifierId, inputs: &[IrNodeId]) -> IrNodeId {
+		let input_hashes: Vec<ContentHash> = inputs.iter().map(|&input| self.arena.node(input).content_hash).collect();
+		let content_hash = ContentHash::of(&("Proto", self.interner.identifier_hash(identifier), input_hashes));
+		self.arena.intern(IrNodeKind::Proto { identifier }, inputs, content_hash)
+	}
+}

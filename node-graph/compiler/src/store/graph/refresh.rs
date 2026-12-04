@@ -1,18 +1,12 @@
 use super::Graph;
 use crate::content_hash::{ContentHash, ContentHasher};
-use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, TypeId};
+use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, TypeId, ValueRole};
 use crate::interner::Interner;
 use crate::link::LinkedHashes;
-use crate::store::network::{Implementation, Input};
+use crate::store::network::{Implementation, Input, upstream_nodes};
 use crate::store::types::TypeInterner;
 use rustc_hash::FxHashSet;
 use std::hash::Hash;
-
-#[derive(Clone, Copy)]
-enum ValueRole {
-	Parameter,
-	Structural,
-}
 
 pub(crate) struct HashContext<'a> {
 	pub(crate) identifiers: &'a Interner<Box<str>, IdentifierId>,
@@ -144,7 +138,7 @@ impl Graph {
 				)
 					.hash(&mut hasher);
 				for (index, input) in (0..).zip(&node.inputs) {
-					let role = if metadata.requires_constant_input(index) { ValueRole::Structural } else { ValueRole::Parameter };
+					let role = metadata.input_role(index);
 					self.input_hash(location, input, role, context).hash(&mut hasher);
 				}
 			}
@@ -173,7 +167,7 @@ impl Graph {
 			Input::Node { node, output } => ContentHash::of(&("Node", self.node_hash(location, node), output)),
 			Input::Value(slot) => match (self.value(slot), role) {
 				(Some(value), ValueRole::Parameter) => ContentHash::of(&("Parameter", context.ty(value.ty))),
-				(Some(value), ValueRole::Structural) => ContentHash::of(&("Value", context.ty(value.ty), value.hash)),
+				(Some(value), ValueRole::Constant) => ContentHash::of(&("Constant", context.ty(value.ty), value.hash)),
 				(None, _) => missing(),
 			},
 			Input::Import { index } => ContentHash::of(&("Import", index)),
@@ -211,10 +205,7 @@ impl Graph {
 }
 
 fn upstream_targets(location: NetworkLocation, inputs: &[Input]) -> impl Iterator<Item = HashTarget> + '_ {
-	inputs.iter().filter_map(move |input| match *input {
-		Input::Node { node, .. } => Some(HashTarget::Node(location, node)),
-		_ => None,
-	})
+	upstream_nodes(inputs).map(move |node| HashTarget::Node(location, node))
 }
 
 fn missing() -> ContentHash {

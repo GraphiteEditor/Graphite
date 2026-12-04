@@ -1,10 +1,10 @@
-use crate::inputs::{ValueRole, input_description};
+use crate::inputs::input_description;
 use crate::nodes::node_description;
 use crate::types::type_description;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId as DocumentNodeId, NodeNetwork};
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{ImplementationDescription, ScopeInjection};
-use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
+use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 
 pub fn import_document(sink: &mut (impl GraphSink + ?Sized), document: &NodeNetwork) -> Result<(), SinkError> {

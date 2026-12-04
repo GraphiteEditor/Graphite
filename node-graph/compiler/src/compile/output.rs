@@ -1,26 +1,27 @@
 use crate::ids::{NetworkLocation, NodeId};
-use crate::ir::{IrArena, IrNode, IrNodeId};
+use crate::ir::{IrBuilder, IrNode, IrNodeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompileErrorKind {
-	MissingNode,
+	MissingNode { node: NodeId },
 	MissingNetwork,
 	MissingValue,
 	MissingOutput { output: u32 },
 	MissingImport { index: u32 },
 	Cycle,
-	Unsupported,
+	UnsupportedImplementation,
+	UnsupportedInput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompileError {
 	pub network: NetworkLocation,
-	pub node: Option<NodeId>,
+	pub reading_node: Option<NodeId>,
 	pub kind: CompileErrorKind,
 }
 
 pub struct CompiledGraph<'cache> {
-	pub(crate) arena: &'cache IrArena,
+	pub(crate) builder: &'cache IrBuilder,
 	pub exports: Vec<Option<IrNodeId>>,
 	pub errors: Vec<CompileError>,
 }
@@ -28,11 +29,12 @@ pub struct CompiledGraph<'cache> {
 impl CompiledGraph<'_> {
 	#[must_use]
 	pub fn node(&self, id: IrNodeId) -> &IrNode {
-		self.arena.node(id)
+		self.builder.arena().node(id)
 	}
 
 	#[must_use]
 	pub fn inputs(&self, id: IrNodeId) -> &[IrNodeId] {
-		self.arena.inputs(self.arena.node(id))
+		let arena = self.builder.arena();
+		arena.inputs(arena.node(id))
 	}
 }

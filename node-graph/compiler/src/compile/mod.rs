@@ -8,22 +8,25 @@ pub use output::{CompileError, CompileErrorKind, CompiledGraph};
 
 use crate::Snapshot;
 use crate::ids::StoreId;
-use crate::ir::{IrArena, IrInterner};
+use crate::ir::IrBuilder;
 use lower::Lowering;
 use rustc_hash::FxHashMap;
 use translation::IdTranslation;
 
 #[derive(Default)]
 pub struct CompileCache {
-	interner: IrInterner,
+	builder: IrBuilder,
 	translations: FxHashMap<StoreId, IdTranslation>,
-	arena: IrArena,
 }
 
 pub fn compile<'cache>(snapshot: &Snapshot, cache: &'cache mut CompileCache) -> CompiledGraph<'cache> {
-	cache.arena.clear();
+	cache.builder.clear_nodes();
 
 	let translation = cache.translations.entry(snapshot.store_id()).or_default();
-	let (exports, errors) = Lowering::new(snapshot, &mut cache.interner, translation, &mut cache.arena).lower_root();
-	CompiledGraph { arena: &cache.arena, exports, errors }
+	let (exports, errors) = Lowering::new(snapshot, &mut cache.builder, translation).lower_root();
+	CompiledGraph {
+		builder: &cache.builder,
+		exports,
+		errors,
+	}
 }

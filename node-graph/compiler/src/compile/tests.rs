@@ -166,7 +166,7 @@ fn a_missing_node_is_reported() {
 	store.add_node(ROOT, NodeId(1), proto_node("Double", vec![reads(2)])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
 
-	assert_eq!(error_kinds(&mut store), [CompileErrorKind::MissingNode]);
+	assert_eq!(error_kinds(&mut store), [CompileErrorKind::MissingNode { node: NodeId(2) }]);
 }
 
 #[test]
