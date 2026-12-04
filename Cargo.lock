@@ -2652,6 +2652,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphene-compiler-adapter"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "graph-craft",
+ "graphene-compiler",
+]
+
+[[package]]
 name = "graphene-core"
 version = "0.0.0"
 dependencies = [
