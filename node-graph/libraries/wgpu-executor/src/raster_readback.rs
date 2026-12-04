@@ -7,8 +7,7 @@ use core_types::{ATTR_BLEND_MODE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFOR
 use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::Graphic;
 use graphic_types::effects::{EffectOperation, Effects};
-use raster_kernels::adjustments::preserves_alpha;
-use raster_kernels::raster_effects::adjusted_raster;
+use raster_kernels::adjustments::{adjusted_raster, preserves_alpha};
 use raster_types::{CPU, Image, Raster};
 use rendering::{Render, RenderOutputType, RenderParams, leading_raster_adjustments};
 
@@ -350,6 +349,19 @@ mod tests {
 
 	fn is_clear(color: Color) -> bool {
 		color.a() < 0.02
+	}
+
+	#[test]
+	fn a_margin_too_large_is_cut_short_to_fit_the_pixel_limit() {
+		// A tall strip whose margins alone would grow it eightfold past the limit
+		let size = DVec2::new(1., 16_384.);
+		let margin = DVec2::splat(3000.);
+
+		let fitted = (margin * margin_fraction_that_fits(size, margin)).floor();
+		let grown_area = (size + 2. * fitted).element_product();
+
+		assert!(grown_area <= MAX_PIXELS_WITH_MARGIN, "the grown image has {grown_area} pixels");
+		assert!(grown_area > 0.99 * MAX_PIXELS_WITH_MARGIN, "the grown image has only {grown_area} pixels");
 	}
 
 	#[test]

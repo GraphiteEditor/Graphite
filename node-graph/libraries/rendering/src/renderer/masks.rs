@@ -10,7 +10,7 @@ use glam::{DAffine2, DVec2};
 use graphic_types::effects::{EffectOperation, Effects, spans_along_axes};
 use graphic_types::masks::{MASK_LUMINANCE_WEIGHTS, MaskMode, mask_density_line, mask_feather_sigma, masked_radius_blur_weight};
 use graphic_types::{Appearance, Graphic};
-use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
+use raster_kernels::effect_planning::NEGLIGIBLE_LENGTH;
 use std::fmt::Write;
 use std::ops::Range;
 

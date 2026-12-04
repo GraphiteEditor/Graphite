@@ -1,4 +1,4 @@
-// Renders a tile of a generator's pattern, sampled at the centers of the tile's pixels, as opaque gamma-encoded color like the CPU's tiles.
+// Renders a tile of a generator's pattern, sampled at the centers of the tile's pixels, as opaque gamma-encoded color like the CPU's samples.
 // Each pattern's shader is this followed by its own, whose `Parameters` start with the tile's top left corner in the pattern's space and its pixel size there.
 
 // One triangle that covers the whole target

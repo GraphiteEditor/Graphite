@@ -69,7 +69,7 @@ fn cast_inverse_silhouette(@builtin(position) position: vec4<f32>) -> @location(
 	return vec4<f32>(1. - sample_source(position.xy * parameters.target_to_uv - parameters.offset).a);
 }
 
-// The length of an offset along the shortest path of steps one texel straight, one diagonally, or a knight's move away, matching `chamfer_length`
+// The length of an offset along the shortest path of steps one texel straight, one diagonally, or a knight's move away
 fn chamfer_length(offset: vec2<f32>) -> f32 {
 	let long = max(abs(offset.x), abs(offset.y));
 	let short = min(abs(offset.x), abs(offset.y));
@@ -81,8 +81,8 @@ fn chamfer_length(offset: vec2<f32>) -> f32 {
 
 // Jump flooding keeps each texel's offset from the nearest seed found so far (xy) and whether one is found (z). The `content` input holds the seeds' values.
 // With `values.y` 0, the seeds are the covered texels and a distance runs to the edge within the seed, placed by its coverage.
-// With `values.y` 1, the seeds are the texels past a grow of `values.z` texels and a distance runs to that grown edge, matching `distances_through_seeds`.
-// With `values.y` 2, every texel seeds with its value as a head start, matching `distances_through_seeds` of values that are all finite.
+// With `values.y` 1, the seeds are the texels past a grow of `values.z` texels and a distance runs to that grown edge.
+// With `values.y` 2, every texel seeds with its value as a head start.
 // With `amount` 1, offsets are measured in straight lines rather than by `chamfer_length`.
 fn is_seed(value: f32) -> bool {
 	if parameters.values.y > 1.5 {
@@ -135,7 +135,7 @@ fn jump_flood_step(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
 		best_distance = seed_distance(pixel, best.xy);
 	}
 
-	// By rows from the top, the order the CPU visits them in too
+	// By rows from the top
 	for (var neighbor_y = -radius; neighbor_y <= radius; neighbor_y++) {
 		for (var neighbor_x = -radius; neighbor_x <= radius; neighbor_x++) {
 			let long = max(abs(neighbor_x), abs(neighbor_y));
@@ -337,7 +337,7 @@ fn accumulate(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 	return tinted + beneath * (1. - tinted.a);
 }
 
-// Places a tinted part of an interior piece within the full-strength `content`'s share of each pixel of the image (`source`), matching the CPU's `composite_in_share`.
+// Places a tinted part of an interior piece within the full-strength `content`'s share of each pixel of the image (`source`).
 // It mixes with the image's own colors by the blend mode numbered `values.x` in gamma, and with `values.y` 1, `secondary` is already tinted.
 // `values.z` picks the part: 0 the whole piece, 1 the part blending with the content, or 2 that part for a piece whose part over the content takes what its fill lets show through, at opacity `amount`.
 @fragment
@@ -405,7 +405,7 @@ fn knock_out_by_layer(@builtin(position) position: vec4<f32>) -> @location(0) ve
 }
 
 // A chiseled bevel's height from -0.5 at its foot `values.w` texels outside the edge to 0.5 at its top as far inside, from the distances in from the edge (`source`) and out from it (`secondary`).
-// It's kept from `values.x` to `values.y` texels across the edge, and with `values.z` 1 (a soft chisel, given distances through its slope-limited matte) measured by their difference alone. Matches the CPU's `bevel_height`.
+// It's kept from `values.x` to `values.y` texels across the edge, and with `values.z` 1 (a soft chisel, given distances through its slope-limited matte) measured by their difference alone.
 @fragment
 fn chisel_height(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);

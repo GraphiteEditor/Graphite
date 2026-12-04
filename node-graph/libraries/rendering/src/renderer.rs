@@ -45,8 +45,8 @@ use graphic_types::vector_types::vector::{
 use graphic_types::{Adjustment, Appearance, Artboard, BevelStyle, Cover, Coverage, EffectOperation, Effects, FillAndStroke, Generator, Graphic, Vector};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Shape};
 use num_traits::Zero;
-use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
-use raster_kernels::raster_effects::adjusted_raster;
+use raster_kernels::adjustments::adjusted_raster;
+use raster_kernels::effect_planning::NEGLIGIBLE_LENGTH;
 use raster_kernels::value_effects::{
 	BlendIfStep, adjusted_color, adjusted_gradient, adjusted_gradient_with_blend_ifs, blend_ifs_span_runs, color_after_effects, filled_color_with_blend_ifs, gradient_after_effects,
 };
@@ -1996,8 +1996,8 @@ impl SvgFilterPrimitives {
 		*full_content = self.composite_in_share(full_content, &tinted, full_content, blend_mode, true);
 	}
 
-	/// The image with a `tinted` part of an interior piece composited within the full-strength content's share of each pixel, mixed with the image's own colors by the blend mode in gamma,
-	/// matching the CPU's `composite_in_share`. The `whole` piece also paints plainly where the fill lets nothing of the content show, which a part through the fill otherwise takes.
+	/// The image with a `tinted` part of an interior piece composited within the full-strength content's share of each pixel, mixed with the image's own colors by the blend mode in gamma.
+	/// The `whole` piece also paints plainly where the fill lets nothing of the content show, which a part through the fill otherwise takes.
 	fn composite_in_share(&mut self, image: &str, tinted: &str, full_content: &str, blend_mode: BlendMode, whole: bool) -> String {
 		if whole && blend_mode == BlendMode::Normal {
 			return self.atop_within(image, tinted, full_content);

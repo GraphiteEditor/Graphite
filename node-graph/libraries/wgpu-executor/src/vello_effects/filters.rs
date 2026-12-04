@@ -1,4 +1,4 @@
-//! The GPU passes of the filter effects, matching the CPU's `filter_kernels`.
+//! The GPU passes of the filter effects.
 
 use super::{PARAMETER_TAPS, Parameters, PassRecorder, SUMS_FORMAT, WORKING_FORMAT};
 use glam::{DAffine2, DMat2, DVec2};
@@ -7,8 +7,7 @@ use graphic_types::filters::{
 	Convolution, FieldSampling, NoiseDistribution, RandomField, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, neighborhood_radii, noise_extent, sharpens_coverage, unsharp,
 };
 use graphic_types::{EffectOperation, MinimumMaximumMode};
-use raster_kernels::effect_kernels::BlurKernel;
-use raster_kernels::filter_kernels::pixel_fill_shifts;
+use raster_kernels::effect_planning::{BlurKernel, pixel_fill_shifts};
 
 /// The most texels a neighborhood's first pass reads each way, beyond which each further pass at most doubles its reach by reading two texels.
 const MAX_FIRST_NEIGHBORHOOD_PASS_RADIUS: u32 = 8;
@@ -117,7 +116,7 @@ impl PassRecorder<'_> {
 			return;
 		}
 
-		// A filter sharpening the coverage fades the fill's result by the share of the full-strength coverage each texel's fill left, matching the CPU's `faded_by_shares`
+		// A filter sharpening the coverage fades the fill's result by the share of the full-strength coverage each texel's fill left
 		let unfiltered = full.as_ref().unwrap_or(content);
 		let shares = filled
 			.as_ref()
@@ -231,7 +230,7 @@ impl PassRecorder<'_> {
 		result.unwrap_or_else(|| self.scale(source, 1.))
 	}
 
-	/// The opaque weighted sum `convolution` describes of the image's colors, those visible judged by the `full`-strength content, matching the CPU's `convolve` before the image's coverage returns.
+	/// The opaque weighted sum `convolution` describes of the image's colors, those visible judged by the `full`-strength content, before the image's coverage returns.
 	fn convolve(&mut self, image: &wgpu::Texture, full: &wgpu::Texture, convolution: &Convolution, lengths_to_pixels: DMat2) -> wgpu::Texture {
 		let colors = self.surrounded_colors(image, full, convolution.surroundings, convolution.reach(), lengths_to_pixels);
 		let taps = convolution_taps(convolution, lengths_to_pixels);
@@ -248,7 +247,7 @@ impl PassRecorder<'_> {
 		convolved
 	}
 
-	/// The opaque colors a filter reading the image within `reach` document pixels sees, as its `surroundings` describe, those visible judged by the `full`-strength content, matching the CPU's `SurroundedColors`.
+	/// The opaque colors a filter reading the image within `reach` document pixels sees, as its `surroundings` describe, those visible judged by the `full`-strength content.
 	fn surrounded_colors(&mut self, image: &wgpu::Texture, full: &wgpu::Texture, surroundings: Surroundings, reach: f64, lengths_to_pixels: DMat2) -> wgpu::Texture {
 		match surroundings {
 			Surroundings::Continued => self.visible_colors(image, full, reach, lengths_to_pixels),
@@ -262,7 +261,7 @@ impl PassRecorder<'_> {
 		}
 	}
 
-	/// Filtered opaque `colors` given the image's coverage, as their `surroundings` describe, matching the CPU's `uncovered`, in place of the colors.
+	/// Filtered opaque `colors` given the image's coverage, as their `surroundings` describe, in place of the colors.
 	fn uncover(&mut self, colors: wgpu::Texture, image: &wgpu::Texture, surroundings: Surroundings) -> wgpu::Texture {
 		let gray = match surroundings {
 			Surroundings::Continued => -1.,
@@ -297,13 +296,13 @@ impl PassRecorder<'_> {
 		uncovered
 	}
 
-	/// The image's straight colors as the filters read them, matching the CPU's `visible_colors`, with texels faint in the `full`-strength content taking the nearest visible color within `reach` document pixels.
+	/// The image's straight colors as the filters read them, with texels faint in the `full`-strength content taking the nearest visible color within `reach` document pixels.
 	fn visible_colors(&mut self, image: &wgpu::Texture, full: &wgpu::Texture, reach: f64, lengths_to_pixels: DMat2) -> wgpu::Texture {
 		let shifts: Vec<[f32; 4]> = pixel_fill_shifts(reach, lengths_to_pixels).into_iter().map(|[x, y]| [x as f32, y as f32, 0., 0.]).collect();
 		self.run_in_chunks("visible_colors", WORKING_FORMAT, image, Some(full), &shifts, [VISIBLE_ALPHA, 0.])
 	}
 
-	/// The opaque result of Find Edges on the image matted over white, before its coverage returns, matching the CPU's `find_edges`.
+	/// The opaque result of Find Edges on the image matted over white, before its coverage returns.
 	fn find_edges(&mut self, image: &wgpu::Texture, lengths_to_pixels: DMat2) -> wgpu::Texture {
 		let colors = self.surrounded_colors(image, image, Surroundings::Matted(1.), 1., lengths_to_pixels);
 		let edges = self.run_in_chunks("find_edges", WORKING_FORMAT, &colors, None, &sobel_taps(lengths_to_pixels), [0., 1.]);
@@ -311,7 +310,7 @@ impl PassRecorder<'_> {
 		edges
 	}
 
-	/// For PSD interop, the share of its change Edges Only makes in each channel of each texel, the edge gain of the channel's Sobel gradient there, matching the CPU's `edge_gains`.
+	/// For PSD interop, the share of its change Edges Only makes in each channel of each texel, the edge gain of the channel's Sobel gradient there.
 	/// The colors are read continued past those visible in the `full`-strength content, and the coverage with none beyond it.
 	fn edge_gains(&mut self, image: &wgpu::Texture, full: &wgpu::Texture, lengths_to_pixels: DMat2) -> wgpu::Texture {
 		// A faint texel the gradient reads finds its nearest visible color within the square of a pixel around it
@@ -333,7 +332,7 @@ impl PassRecorder<'_> {
 	}
 
 	/// The image with each straight color and its coverage sharpened against the `blur` around it, by the amount and threshold fractions in `sharpening`,
-	/// or with none, a high pass of its colors, those visible judged by the `full`-strength content, matching the CPU's `unsharp_mask`.
+	/// or with none, a high pass of its colors, those visible judged by the `full`-strength content.
 	fn unsharp_mask(&mut self, image: &wgpu::Texture, full: &wgpu::Texture, blur: UnsharpBlur, sharpening: Option<[f32; 2]>, lengths_to_pixels: DMat2) -> wgpu::Texture {
 		let visibility = Parameters {
 			values: [0., 0., VISIBLE_ALPHA, 0.],
@@ -378,7 +377,7 @@ impl PassRecorder<'_> {
 		sharpened
 	}
 
-	/// The average in every channel of each texel's four nearest neighbors ([`SHARPEN_NEIGHBORS`]), with none beyond the edges, matching the CPU's `neighbors_average`.
+	/// The average in every channel of each texel's four nearest neighbors ([`SHARPEN_NEIGHBORS`]), with none beyond the edges.
 	fn neighbors_average(&mut self, texture: &wgpu::Texture, lengths_to_pixels: DMat2) -> wgpu::Texture {
 		let taps = SHARPEN_NEIGHBORS.map(|shift| {
 			let shift = lengths_to_pixels * shift;
@@ -388,7 +387,7 @@ impl PassRecorder<'_> {
 	}
 
 	/// The image with each texel's color the lightest (or with `maximum` false, the darkest) in the square of `radius` document pixels around it,
-	/// and its coverage the opposite extreme, matching the CPU's `neighborhood_extreme`. O(width × height × log radius), with the radius along each axis at most the texture's size along it.
+	/// and its coverage the opposite extreme. O(width × height × log radius), with the radius along each axis at most the texture's size along it.
 	fn neighborhood_extreme(&mut self, image: &wgpu::Texture, radius: f64, maximum: bool, lengths_to_pixels: DMat2) -> wgpu::Texture {
 		let spans = spans_along_axes(lengths_to_pixels);
 		let ([near_x, far_x], fraction) = neighborhood_radii(radius, spans.x);

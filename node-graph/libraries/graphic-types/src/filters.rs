@@ -1,4 +1,4 @@
-//! The definitions the filter effects share across renderers: each pixel filter as weighted copies of the content shifted by document lengths, which the CPU, GPU, and SVG each carry out.
+//! The definitions the filter effects share across renderers: each pixel filter as weighted copies of the content shifted by document lengths, which the GPU and SVG each carry out.
 
 use crate::effects::{EffectOperation, Effects};
 use core_types::graphene_hash::CacheHash;
@@ -206,12 +206,6 @@ pub const AVERAGE_VISIBILITY_RAMP: [f32; 2] = [8. / 255., 24. / 255.];
 /// For PSD interop, the middle gray a high pass centers its differences on, as an 8-bit level.
 pub const HIGH_PASS_GRAY: f32 = 128. / 255.;
 
-/// How much of the visible colors' average a pixel is compared against, the rest being its own color, given how much of the blur around it lands on visible pixels.
-pub fn average_weight(visibility: f32) -> f32 {
-	let [start, end] = AVERAGE_VISIBILITY_RAMP;
-	((visibility - start) / (end - start)).clamp(0., 1.)
-}
-
 /// Whether the filter sharpens or otherwise weighs the content's coverage, so a fill must fade its result rather than its input.
 pub fn sharpens_coverage(operation: &EffectOperation) -> bool {
 	matches!(operation, EffectOperation::Sharpen { .. } | EffectOperation::ConvolutionKernel { apply_to_alpha: true, .. })
@@ -220,23 +214,13 @@ pub fn sharpens_coverage(operation: &EffectOperation) -> bool {
 /// For PSD interop, the shifts of the four nearest neighbors in document pixels, whose average Edges Only compares each pixel against.
 pub const SHARPEN_NEIGHBORS: [DVec2; 4] = [DVec2::new(0., -1.), DVec2::new(-1., 0.), DVec2::new(1., 0.), DVec2::new(0., 1.)];
 
-/// For PSD interop, the Sobel gradient lengths (as Find Edges measures them, on values from 0 to 1) between which Edges Only ramps from no change to the whole of it.
-/// A step between flat areas has a quarter of that length at a sixteenth of full contrast, and its whole length at a quarter.
-pub const EDGE_GAIN_RAMP: [f32; 2] = [0.25, 1.];
-
-/// For PSD interop, the share of its change that Edges Only makes in a channel whose Sobel gradient has the length `gradient`.
-pub fn edge_gain(gradient: f32) -> f32 {
-	let [start, end] = EDGE_GAIN_RAMP;
-	((gradient - start) / (end - start)).clamp(0., 1.)
-}
-
 /// What unsharp masking or a high pass compares each pixel against.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UnsharpBlur {
 	/// A Gaussian blur with this standard deviation in document pixels.
 	Gaussian(f64),
 	/// For Edges Only, the average of the four nearest neighbors, [`SHARPEN_NEIGHBORS`], read between pixels where they don't land on one.
-	/// Each channel is moved only part of the way toward it, by its [`edge_gain`], so it changes only along edges.
+	/// Each channel is moved only part of the way toward it, by how steep its Sobel gradient is, so it changes only along edges.
 	EdgeNeighbors,
 }
 
@@ -370,24 +354,6 @@ impl FieldSampling {
 			spreads: DVec2::new(spread(spans.x, counts.x), spread(spans.y, counts.y)),
 			deviation_scale: (counts / spans).min(DVec2::ONE).element_product().sqrt(),
 		}
-	}
-
-	/// The cell under the point `offset` pixels from the middle of the pixel at `pixel` (its column and row).
-	fn cell_at(&self, pixel: [usize; 2], offset: DVec2) -> IVec2 {
-		let position = DVec2::new(pixel[0] as f64, pixel[1] as f64) + 0.5 + offset;
-		self.origin_cell.wrapping_add((self.origin_fraction + self.pixel_axes * position).floor().as_ivec2())
-	}
-
-	/// The cell under the middle of the pixel at `pixel`.
-	pub fn center_cell(&self, pixel: [usize; 2]) -> IVec2 {
-		self.cell_at(pixel, DVec2::ZERO)
-	}
-
-	/// The cells the pixel at `pixel` samples, row by row.
-	pub fn sample_cells(&self, pixel: [usize; 2]) -> impl Iterator<Item = IVec2> + '_ {
-		let place = |index: u32, count: u32, spread: f64| ((index as f64 + 0.5) / count as f64 - 0.5) * spread;
-		(0..self.counts.y)
-			.flat_map(move |row| (0..self.counts.x).map(move |column| self.cell_at(pixel, DVec2::new(place(column, self.counts.x, self.spreads.x), place(row, self.counts.y, self.spreads.y)))))
 	}
 }
 
