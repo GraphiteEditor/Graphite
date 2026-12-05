@@ -1,5 +1,8 @@
+use crate::content_hash::ContentHash;
 use crate::ids::{DocumentId, NetworkLocation, NodeId};
-use crate::ir::{IrBuilder, IrIdentifierId, IrNameId, IrNode, IrNodeId, IrType, IrTypeId};
+use crate::ir::{ConstantId, IrBuilder, IrIdentifierId, IrNameId, IrNode, IrNodeId, IrType, IrTypeId, Parameter, ParameterId, ReflectedPath, ReflectionId};
+use std::any::Any;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompileErrorKind {
@@ -40,6 +43,26 @@ impl CompiledGraph<'_> {
 	pub fn inputs(&self, id: IrNodeId) -> &[IrNodeId] {
 		let arena = self.builder.arena();
 		arena.inputs(arena.node(id))
+	}
+
+	#[must_use]
+	pub fn content_hash(&self, id: IrNodeId) -> ContentHash {
+		self.builder.arena().content_hash(id)
+	}
+
+	#[must_use]
+	pub fn parameter(&self, id: ParameterId) -> Parameter {
+		self.builder.arena().parameter(id)
+	}
+
+	#[must_use]
+	pub fn constant(&self, id: ConstantId) -> &Arc<dyn Any + Send + Sync> {
+		self.builder.arena().constant(id)
+	}
+
+	#[must_use]
+	pub fn reflection(&self, id: ReflectionId) -> &ReflectedPath {
+		self.builder.arena().reflection(id)
 	}
 
 	#[must_use]

@@ -19,7 +19,7 @@ fn parameter_cell_read_by_export(store: &mut Store, cache: &mut CompileCache) ->
 		let mut current = compiled.exports[0]?;
 		loop {
 			match compiled.node(current).kind {
-				IrNodeKind::Parameter { cell, .. } => return Some(cell),
+				IrNodeKind::Parameter(parameter) => return Some(compiled.parameter(parameter).cell),
 				_ => current = *compiled.inputs(current).first()?,
 			}
 		}

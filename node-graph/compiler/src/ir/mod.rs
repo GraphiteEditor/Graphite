@@ -11,7 +11,6 @@ use crate::description::Reflection;
 use crate::ids::{DocumentId, NodeId, ValueCell};
 use rustc_hash::FxHashMap;
 use std::any::Any;
-use std::ops::Range;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,54 +28,113 @@ pub struct IrIdentifierId(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImplementationId(pub u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ParameterId(u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConstantId(u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReflectionId(u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IrNodeKind {
 	Proto { identifier: IrIdentifierId, implementation: ImplementationId },
-	Parameter { document: DocumentId, cell: ValueCell },
-	Constant { payload: Arc<dyn Any + Send + Sync> },
-	Reflection { reflection: Reflection, path: Box<[NodeId]> },
+	Parameter(ParameterId),
+	Constant(ConstantId),
+	Reflection(ReflectionId),
 }
 
 pub struct IrNode {
 	pub kind: IrNodeKind,
 	pub ty: IrTypeId,
-	pub content_hash: ContentHash,
-	inputs: Range<u32>,
+	input_start: u32,
+	input_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parameter {
+	pub document: DocumentId,
+	pub cell: ValueCell,
+}
+
+pub struct ReflectedPath {
+	pub reflection: Reflection,
+	pub path: Box<[NodeId]>,
 }
 
 #[derive(Default)]
 pub(crate) struct IrArena {
 	nodes: Vec<IrNode>,
+	content_hashes: Vec<ContentHash>,
 	inputs: Vec<IrNodeId>,
+	parameters: Vec<Parameter>,
+	constants: Vec<Arc<dyn Any + Send + Sync>>,
+	reflections: Vec<ReflectedPath>,
 	ids: FxHashMap<ContentHash, IrNodeId>,
 }
 
 impl IrArena {
-	fn intern(&mut self, kind: IrNodeKind, ty: IrTypeId, inputs: &[IrNodeId], content_hash: ContentHash) -> IrNodeId {
+	fn intern(&mut self, content_hash: ContentHash, ty: IrTypeId, inputs: &[IrNodeId], kind: impl FnOnce(&mut Self) -> IrNodeKind) -> IrNodeId {
 		if let Some(&id) = self.ids.get(&content_hash) {
 			return id;
 		}
 
-		let id = IrNodeId(u32::try_from(self.nodes.len()).expect("fewer than 2^32 IR nodes"));
+		let id = IrNodeId(index_u32(self.nodes.len()));
 		debug_assert!(inputs.iter().all(|input| input.0 < id.0), "inputs come before the nodes reading them");
 
-		let start = self.input_count();
+		let input_start = index_u32(self.inputs.len());
 		self.inputs.extend_from_slice(inputs);
+		let kind = kind(self);
 		self.nodes.push(IrNode {
 			kind,
 			ty,
-			content_hash,
-			inputs: start..self.input_count(),
+			input_start,
+			input_count: index_u32(inputs.len()),
 		});
+		self.content_hashes.push(content_hash);
 		self.ids.insert(content_hash, id);
 		id
+	}
+
+	fn add_parameter(&mut self, parameter: Parameter) -> IrNodeKind {
+		self.parameters.push(parameter);
+		IrNodeKind::Parameter(ParameterId(index_u32(self.parameters.len() - 1)))
+	}
+
+	fn add_constant(&mut self, payload: Arc<dyn Any + Send + Sync>) -> IrNodeKind {
+		self.constants.push(payload);
+		IrNodeKind::Constant(ConstantId(index_u32(self.constants.len() - 1)))
+	}
+
+	fn add_reflection(&mut self, reflected: ReflectedPath) -> IrNodeKind {
+		self.reflections.push(reflected);
+		IrNodeKind::Reflection(ReflectionId(index_u32(self.reflections.len() - 1)))
 	}
 
 	pub(crate) fn node(&self, id: IrNodeId) -> &IrNode {
 		&self.nodes[id.0 as usize]
 	}
 
+	pub(crate) fn content_hash(&self, id: IrNodeId) -> ContentHash {
+		self.content_hashes[id.0 as usize]
+	}
+
 	pub(crate) fn inputs(&self, node: &IrNode) -> &[IrNodeId] {
-		&self.inputs[node.inputs.start as usize..node.inputs.end as usize]
+		let start = node.input_start as usize;
+		&self.inputs[start..start + node.input_count as usize]
+	}
+
+	pub(crate) fn parameter(&self, id: ParameterId) -> Parameter {
+		self.parameters[id.0 as usize]
+	}
+
+	pub(crate) fn constant(&self, id: ConstantId) -> &Arc<dyn Any + Send + Sync> {
+		&self.constants[id.0 as usize]
+	}
+
+	pub(crate) fn reflection(&self, id: ReflectionId) -> &ReflectedPath {
+		&self.reflections[id.0 as usize]
 	}
 
 	pub(crate) fn len(&self) -> usize {
@@ -85,17 +143,22 @@ impl IrArena {
 
 	fn reserve(&mut self, additional: usize) {
 		self.nodes.reserve(additional);
+		self.content_hashes.reserve(additional);
 		self.inputs.reserve(additional * 2);
 		self.ids.reserve(additional);
 	}
 
 	fn clear(&mut self) {
 		self.nodes.clear();
+		self.content_hashes.clear();
 		self.inputs.clear();
+		self.parameters.clear();
+		self.constants.clear();
+		self.reflections.clear();
 		self.ids.clear();
 	}
+}
 
-	fn input_count(&self) -> u32 {
-		u32::try_from(self.inputs.len()).expect("fewer than 2^32 IR inputs")
-	}
+fn index_u32(index: usize) -> u32 {
+	u32::try_from(index).expect("IR tables stay below 2^32 entries")
 }

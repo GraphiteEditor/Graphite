@@ -140,6 +140,6 @@ fn compiled_with<Result>(store: &mut Store, cache: &mut CompileCache, inspect: i
 fn proto_identifier<'graph>(compiled: &'graph CompiledGraph, id: IrNodeId) -> Option<&'graph str> {
 	match compiled.node(id).kind {
 		IrNodeKind::Proto { identifier, .. } => Some(compiled.identifier(identifier)),
-		IrNodeKind::Parameter { .. } | IrNodeKind::Constant { .. } | IrNodeKind::Reflection { .. } => None,
+		IrNodeKind::Parameter(_) | IrNodeKind::Constant(_) | IrNodeKind::Reflection(_) => None,
 	}
 }
