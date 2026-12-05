@@ -59,8 +59,14 @@ pub const ATTR_CLIP: &str = "clip";
 // TODO: Consider adding "gradient_spread_left" and "gradient_spread_right" override attributes to allow setting different gradient spreads on each side of a gradient
 /// Gradient's `GradientSpread` (`Pad`, `Reflect`, `Repeat`, or `Clear`).
 pub const ATTR_GRADIENT_SPREAD: &str = "gradient_spread";
-/// Gradient's `GradientForm` (`Linear` or `Radial`).
-pub const ATTR_GRADIENT_FORM: &str = "gradient_form";
+/// Gradient's `f64` curvature for the contour through its start, from -1 to 1: 0 is a line, ±1 is the start point
+/// itself, and between is a circle bowing toward (positive) or away from (negative) the end. Absent, it's 0.
+pub const ATTR_GRADIENT_START_CURVATURE: &str = "gradient_start_curvature";
+/// Gradient's `f64` curvature for the contour through its end, like `gradient_start_curvature` with the ends swapped.
+pub const ATTR_GRADIENT_END_CURVATURE: &str = "gradient_end_curvature";
+/// Gradient's `GradientModel` (`Standard` or `Apollonian`), how the contours between its curved ends are laid out: as SVG 2's cone
+/// between the end circles, or as the family of circles the ends span. Absent, it's `Standard`.
+pub const ATTR_GRADIENT_MODEL: &str = "gradient_model";
 /// Gradient's `GradientSpace`, the color space its stops interpolate in.
 pub const ATTR_GRADIENT_SPACE: &str = "gradient_space";
 /// Gradient's `GradientHueDirection` (`Shorter`, `Longer`, `Increasing`, or `Decreasing`), which way around the
@@ -1714,7 +1720,7 @@ impl<T: CacheHash> CacheHash for List<T> {
 		self.element.as_slice().cache_hash(state);
 
 		// Hash every attribute (key + values) rather than just the well-known ones, so changes to user-defined keys
-		// (e.g., gradient_form, gradient_spread) invalidate downstream graph caches as expected
+		// (e.g., gradient_spread) invalidate downstream graph caches as expected
 		self.attributes.cache_hash_entries(state);
 	}
 }

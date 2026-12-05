@@ -9,13 +9,17 @@ use core_types::math::quad::Quad;
 use core_types::none;
 use core_types::ops::FromAnchorPosition;
 use core_types::transform::Transform;
-use core_types::{ATTR_CLIPPING_MASK, ATTR_EDITOR_LAYER_PATH, ATTR_GRADIENT_SPREAD, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color};
+use core_types::{
+	ATTR_CLIPPING_MASK, ATTR_EDITOR_LAYER_PATH, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_SPREAD, ATTR_GRADIENT_START_CURVATURE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM,
+	Color,
+};
 use dyn_any::DynAny;
 use glam::{DAffine2, DVec2};
 use raster_types::{CPU, GPU, Raster};
 pub use vector_types::Vector;
+use vector_types::gradient_standard::GradientShape;
 use vector_types::vector::{Path, no_paths, paths_from_item_attributes, paths_from_list_row_attributes};
-use vector_types::{Gradient, GradientSpread};
+use vector_types::{Gradient, GradientModel, GradientSpread};
 
 /// The possible forms of graphical content that can be rendered by the Render node (to targets like SVG and raster) or another render boundary node.
 #[derive(Clone, Debug, CacheHash, PartialEq, DynAny)]
@@ -667,10 +671,11 @@ impl Graphic {
 			Graphic::Generator(_) | Graphic::GeneratorList(_) => false,
 			Graphic::Color(item) => item_opacity_is_full(item) && item.element().is_opaque(),
 			Graphic::ColorList(list) => !list.is_empty() && every_item_has_full_opacity(list) && list.iter_element_values().all(|color| color.is_opaque()),
-			// A `Clear` spread cuts off to transparency past the ends, leaving the rest of the region unpainted
+			// A `Clear` spread cuts off to transparency past the ends, and curved contours may leave gaps, leaving the rest of the region unpainted
 			Graphic::Gradient(item) => {
 				item_opacity_is_full(item)
 					&& item.attribute_cloned_or_default::<GradientSpread>(ATTR_GRADIENT_SPREAD) != GradientSpread::Clear
+					&& gradient_paints_everywhere(&|key| item.attributes().get_any(key))
 					&& item.element().iter().all(|stop| stop.color.is_opaque())
 			}
 			Graphic::GradientList(list) => {
@@ -678,6 +683,7 @@ impl Graphic {
 					&& every_item_has_full_opacity(list)
 					&& (0..list.len()).all(|index| {
 						list.attribute_cloned_or_default::<GradientSpread>(ATTR_GRADIENT_SPREAD, index) != GradientSpread::Clear
+							&& gradient_paints_everywhere(&|key| list.attribute_any(key, index))
 							&& list.element(index).is_some_and(|stops| stops.iter().all(|stop| stop.color.is_opaque()))
 					})
 			}
@@ -841,6 +847,21 @@ fn item_opacity_is_full<T>(item: &Item<T>) -> bool {
 /// Whether every item of a list passes its content through with full opacity.
 fn every_item_has_full_opacity<T>(list: &List<T>) -> bool {
 	(0..list.len()).all(|index| list.attribute_cloned_or::<f64>(ATTR_OPACITY, index, 1.) >= 1. - f64::EPSILON && list.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, index, 1.) >= 1. - f64::EPSILON)
+}
+
+/// Whether a gradient with the attributes the `attribute` lookup gives paints every point, which curved contours leaving gaps unfilled don't.
+fn gradient_paints_everywhere<'a>(attribute: &dyn Fn(&str) -> Option<&'a dyn std::any::Any>) -> bool {
+	fn read<'a, T: 'static>(attribute: &dyn Fn(&str) -> Option<&'a dyn std::any::Any>, key: &str) -> Option<&'a T> {
+		attribute(key).and_then(|value| value.downcast_ref::<T>())
+	}
+
+	GradientShape::new(
+		read::<f64>(attribute, ATTR_GRADIENT_START_CURVATURE).copied().unwrap_or_default(),
+		read::<f64>(attribute, ATTR_GRADIENT_END_CURVATURE).copied().unwrap_or_default(),
+		read::<GradientModel>(attribute, ATTR_GRADIENT_MODEL).copied().unwrap_or_default(),
+		read::<DAffine2>(attribute, ATTR_TRANSFORM).copied().unwrap_or_default(),
+	)
+	.paints_everywhere()
 }
 
 /// Bounding box of one vector, inflated by its appearance's stroke when `include_stroke` is true.
