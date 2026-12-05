@@ -32,6 +32,7 @@ pub(crate) struct Graph {
 	values: ValueArena,
 	dirty: Vec<HashTarget>,
 	generation: Generation,
+	injections_changed_at: Generation,
 	value_log: ValueLog,
 }
 
@@ -65,6 +66,10 @@ impl Graph {
 
 	pub(crate) fn generation(&self) -> Generation {
 		self.generation
+	}
+
+	pub(crate) fn injections_changed_at(&self) -> Generation {
+		self.injections_changed_at
 	}
 
 	pub(crate) fn rehashed_at(&self, target: HashTarget) -> Option<Generation> {
@@ -162,6 +167,9 @@ impl Graph {
 		let network = self.network_mut(location)?;
 		let removed = network.nodes.remove(&id).ok_or(SinkError::NodeMissing { network: location, node: id })?;
 		disconnect(&mut network.consumers, id, &removed.inputs);
+		if network.injects(id) {
+			self.injections_changed_at = self.generation.next();
+		}
 
 		self.unregister_implementation(location, id, removed.implementation);
 		self.release_values(value_slots(&removed.inputs));
@@ -239,6 +247,7 @@ impl Graph {
 			Some(injection) => scope_injections.insert(key, injection),
 			None => scope_injections.remove(&key),
 		};
+		self.injections_changed_at = self.generation.next();
 
 		let mut pending = self.readers_of_key(location, key);
 		pending.push(HashTarget::Network(location));

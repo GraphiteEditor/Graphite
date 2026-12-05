@@ -76,6 +76,9 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 				cache.builder.reserve_nodes(snapshot.node_count() * 2);
 			}
 			let slots = cache.slots_by_root.entry(snapshot.store_id()).or_default();
+			if slots.injections_changed(documents) {
+				slots.clear();
+			}
 			if slots.is_empty() {
 				expected_visits = snapshot.node_count();
 				slots.reserve(expected_visits);

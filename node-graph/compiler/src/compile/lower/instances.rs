@@ -1,7 +1,7 @@
 use super::{InstanceId, InstanceSource, Lowering, NetworkInstance, Step, Task};
 use crate::compile::output::CompileErrorKind;
 use crate::compile::slots::{InstanceKey, InstancePathId, Outputs};
-use crate::ids::{IdentifierId, Link, NodeId};
+use crate::ids::{Link, NodeId};
 use crate::ir::IrNodeId;
 
 impl<'s> Lowering<'_, 's> {
@@ -23,32 +23,22 @@ impl<'s> Lowering<'_, 's> {
 
 		let parent_path = self.instance(task.instance).key.path;
 		let path = self.slots.child_path(parent_path, task.node);
-		let scope_bindings = self.child_scope_bindings(task, source);
-		Step::Instantiated(self.add_instance(source, path, imports, scope_bindings, Some(task)))
+		Step::Instantiated(self.add_instance(source, path, imports, Some(task)))
 	}
 
-	pub(super) fn add_instance(
-		&mut self,
-		source: InstanceSource<'s>,
-		path: InstancePathId,
-		imports: Vec<Option<IrNodeId>>,
-		scope_bindings: Vec<(IdentifierId, Option<IrNodeId>)>,
-		instantiated_by: Option<Task>,
-	) -> InstanceId {
+	pub(super) fn add_instance(&mut self, source: InstanceSource<'s>, path: InstancePathId, imports: Vec<Option<IrNodeId>>, instantiated_by: Option<Task>) -> InstanceId {
 		let key = InstanceKey {
 			store: source.snapshot.store_id(),
 			path,
 			location: source.location,
 		};
-		let bound_inputs: Vec<Option<IrNodeId>> = imports.iter().copied().chain(scope_bindings.iter().map(|&(_, binding)| binding)).collect();
-		let bindings_changed_at = self.slots.enter_instance(key, &bound_inputs, source.snapshot.generation());
+		let imports_changed_at = self.slots.enter_instance(key, source.document, &imports, source.snapshot.generation());
 
 		self.instances.push(NetworkInstance {
 			source,
 			key,
 			imports,
-			scope_bindings,
-			bindings_changed_at,
+			imports_changed_at,
 			instantiated_by,
 		});
 		InstanceId(self.instances.len() - 1)

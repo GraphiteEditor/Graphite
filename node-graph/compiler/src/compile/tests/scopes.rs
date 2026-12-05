@@ -1,4 +1,5 @@
 use super::*;
+use crate::compile::{CompileError, CompileErrorKind};
 use crate::description::ScopeInjection;
 
 const PARENT_ID: NetworkId = NetworkId(8);
@@ -78,6 +79,26 @@ fn adding_and_removing_a_closer_injection_rebinds_on_recompile() {
 
 	assert_eq!(with_parent_injection.as_deref(), Some("ParentNumber"));
 	assert_eq!(without_parent_injection.as_deref(), Some("RootNumber"));
+}
+
+#[test]
+fn removing_the_injected_node_is_reported_on_recompile() {
+	let mut cache = test_cache();
+	let mut store = store_with_reader_inside_parent();
+	read_scope(&mut store, &mut cache);
+
+	store.remove_node(ROOT, NodeId(5)).unwrap();
+
+	let errors = compiled_with(&mut store, &mut cache, |compiled| compiled.errors.clone());
+	assert_eq!(
+		errors,
+		[CompileError {
+			document: DOCUMENT,
+			network: DEFINITION,
+			reading_node: Some(NodeId(1)),
+			kind: CompileErrorKind::MissingNode { node: NodeId(5) },
+		}]
+	);
 }
 
 #[test]

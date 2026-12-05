@@ -1,6 +1,7 @@
 use super::output::CompileErrorKind;
-use crate::ids::{Generation, NetworkLocation, NodeId, StoreId};
+use crate::ids::{DocumentId, Generation, NetworkLocation, NodeId, StoreId};
 use crate::ir::IrNodeId;
+use crate::link::DocumentSnapshots;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -41,30 +42,27 @@ impl Outputs {
 	}
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct ScopeRead {
-	pub(crate) key: Arc<str>,
-	pub(crate) binding: Option<IrNodeId>,
-}
-
-pub(crate) type ScopeReads = Option<Arc<[ScopeRead]>>;
-
 struct Slot {
 	outputs: Outputs,
 	lowered_at: Generation,
 }
 
-struct InstanceBindings {
-	bindings: Vec<Option<IrNodeId>>,
+struct InstanceImports {
+	imports: Vec<Option<IrNodeId>>,
 	changed_at: Generation,
+}
+
+struct LoweredStore {
+	document: DocumentId,
+	lowered_at: Generation,
 }
 
 #[derive(Default)]
 pub(crate) struct SlotCache {
 	paths: FxHashMap<(InstancePathId, NodeId), InstancePathId>,
-	instances: FxHashMap<InstanceKey, InstanceBindings>,
+	instances: FxHashMap<InstanceKey, InstanceImports>,
 	slots: FxHashMap<SlotKey, Slot>,
-	scope_reads: FxHashMap<SlotKey, Arc<[ScopeRead]>>,
+	lowered_stores: FxHashMap<StoreId, LoweredStore>,
 }
 
 impl SlotCache {
@@ -72,7 +70,7 @@ impl SlotCache {
 		self.paths.clear();
 		self.instances.clear();
 		self.slots.clear();
-		self.scope_reads.clear();
+		self.lowered_stores.clear();
 	}
 
 	pub(crate) fn is_empty(&self) -> bool {
@@ -83,47 +81,43 @@ impl SlotCache {
 		self.slots.reserve(slot_count);
 	}
 
+	pub(crate) fn injections_changed(&self, documents: &impl DocumentSnapshots) -> bool {
+		self.lowered_stores.iter().any(|(&store, lowered)| {
+			documents
+				.snapshot(lowered.document)
+				.is_some_and(|snapshot| snapshot.store_id() == store && snapshot.injections_changed_at() > lowered.lowered_at)
+		})
+	}
+
 	pub(crate) fn child_path(&mut self, parent: InstancePathId, node: NodeId) -> InstancePathId {
 		let next = InstancePathId(u32::try_from(self.paths.len() + 1).expect("fewer than 2^32 instance paths"));
 		*self.paths.entry((parent, node)).or_insert(next)
 	}
 
-	pub(crate) fn enter_instance(&mut self, instance: InstanceKey, bindings: &[Option<IrNodeId>], generation: Generation) -> Generation {
-		let record = self.instances.entry(instance).or_insert_with(|| InstanceBindings {
-			bindings: bindings.to_vec(),
+	pub(crate) fn enter_instance(&mut self, instance: InstanceKey, document: DocumentId, imports: &[Option<IrNodeId>], generation: Generation) -> Generation {
+		self.lowered_stores.insert(instance.store, LoweredStore { document, lowered_at: generation });
+
+		let record = self.instances.entry(instance).or_insert_with(|| InstanceImports {
+			imports: imports.to_vec(),
 			changed_at: generation,
 		});
-
-		if record.bindings != bindings {
-			record.bindings = bindings.to_vec();
+		if record.imports != imports {
+			record.imports = imports.to_vec();
 			record.changed_at = generation;
 		}
 		record.changed_at
 	}
 
-	pub(crate) fn valid_outputs(&self, key: SlotKey, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<(Outputs, ScopeReads)> {
+	pub(crate) fn valid_outputs(&self, key: SlotKey, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<Outputs> {
 		let slot = self.slots.get(&key)?;
-		if !unchanged_since(slot.lowered_at) {
-			return None;
-		}
-
-		let scope_reads = if self.scope_reads.is_empty() { None } else { self.scope_reads.get(&key).cloned() };
-		Some((slot.outputs.clone(), scope_reads))
+		unchanged_since(slot.lowered_at).then(|| slot.outputs.clone())
 	}
 
-	pub(crate) fn store(&mut self, key: SlotKey, outputs: Outputs, scope_reads: ScopeReads, generation: Generation) {
+	pub(crate) fn store(&mut self, key: SlotKey, outputs: Outputs, generation: Generation) {
 		self.slots.insert(key, Slot { outputs, lowered_at: generation });
-		match scope_reads {
-			Some(scope_reads) => self.scope_reads.insert(key, scope_reads),
-			None if self.scope_reads.is_empty() => None,
-			None => self.scope_reads.remove(&key),
-		};
 	}
 
 	pub(crate) fn remove(&mut self, key: SlotKey) {
 		self.slots.remove(&key);
-		if !self.scope_reads.is_empty() {
-			self.scope_reads.remove(&key);
-		}
 	}
 }
