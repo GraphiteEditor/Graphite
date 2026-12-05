@@ -5372,7 +5372,8 @@ fn render_vector_item_to_vello(
 			| Graphic::GraphicList(_)
 			| Graphic::TextList(_)
 			| Graphic::StrokeList(_) => {
-				scene.push_clip_layer(fill_rule, kurbo::Affine::new(element_transform.to_cols_array()), path);
+				// The paint composites within its own layer, as in its SVG pattern, so its blend modes act on nothing beneath the shape
+				scene.push_layer(fill_rule, peniko::Mix::Normal, 1., kurbo::Affine::new(element_transform.to_cols_array()), path);
 				paint.render_to_vello(scene, multiplied_transform, &painting_within(layer_bounds));
 				scene.pop_layer();
 			}
@@ -5471,7 +5472,8 @@ fn render_vector_item_to_vello(
 			| Graphic::StrokeList(_) => {
 				let stroked = placed.stroke_outline(&stroke, 0.01);
 
-				scene.push_clip_layer(peniko::Fill::NonZero, element_affine, &*stroked);
+				// The paint composites within its own layer, as for the fill
+				scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, 1., element_affine, &*stroked);
 				paint.render_to_vello(scene, multiplied_transform, &painting_within(stroke_bounds()));
 				scene.pop_layer();
 			}
