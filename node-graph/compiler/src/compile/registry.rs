@@ -2,7 +2,7 @@ use crate::content_hash::ContentHash;
 use crate::description::{Reflection, TypeDescription};
 use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrType, IrTypeId};
 use crate::registry::{AdapterDescription, AdapterInputDescription, AdapterKind, RegistryDescription};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -31,6 +31,7 @@ pub(crate) struct AdapterIndex(u32);
 pub(crate) struct AdapterEdge {
 	pub(crate) identifier: IrIdentifierId,
 	pub(crate) kind: AdapterKind,
+	pub(crate) lossy: bool,
 	pub(crate) adapter: AdapterIndex,
 	pub(crate) implementation: ImplementationId,
 	pub(crate) output: IrTypeId,
@@ -137,6 +138,7 @@ fn index_adapter_edges(
 			edges.entry(adapted_wire).or_default().push(AdapterEdge {
 				identifier,
 				kind: adapter.kind,
+				lossy: false,
 				adapter: AdapterIndex(index),
 				implementation: signature.implementation,
 				output: signature.output,
@@ -148,5 +150,34 @@ fn index_adapter_edges(
 	for wire_edges in edges.values_mut() {
 		wire_edges.sort_unstable_by_key(|edge| edge.implementation.0);
 	}
+	mark_lossy_conversions(&mut edges);
 	edges
+}
+
+fn mark_lossy_conversions(edges: &mut FxHashMap<IrTypeId, Vec<AdapterEdge>>) {
+	let converted_wires: FxHashMap<IrTypeId, Vec<IrTypeId>> = edges
+		.iter()
+		.map(|(&wire, wire_edges)| (wire, wire_edges.iter().filter(|edge| edge.kind == AdapterKind::Conversion).map(|edge| edge.output).collect()))
+		.collect();
+
+	for (&wire, wire_edges) in edges.iter_mut() {
+		for edge in wire_edges.iter_mut().filter(|edge| edge.kind == AdapterKind::Conversion) {
+			edge.lossy = converts_into(&converted_wires, edge.output, wire);
+		}
+	}
+}
+
+fn converts_into(converted_wires: &FxHashMap<IrTypeId, Vec<IrTypeId>>, from: IrTypeId, target: IrTypeId) -> bool {
+	let mut visited = FxHashSet::default();
+	let mut pending = vec![from];
+
+	while let Some(wire) = pending.pop() {
+		if wire == target {
+			return true;
+		}
+		if visited.insert(wire) {
+			pending.extend(converted_wires.get(&wire).into_iter().flatten().copied());
+		}
+	}
+	false
 }

@@ -176,26 +176,35 @@ fn list_of(element: &str) -> TypeDescription {
 	TypeDescription::List(Box::new(concrete(element)))
 }
 
-fn cache_with_adapters(mut signatures: Vec<SignatureDescription>) -> CompileCache {
+fn adapter(identifier: &str, kind: AdapterKind) -> NodeMetadataDescription {
+	NodeMetadataDescription {
+		identifier: identifier.to_string(),
+		compile_metadata: CompileMetadataDescription::default(),
+		adapter: Some(AdapterDescription { kind, secondary_inputs: Vec::new() }),
+	}
+}
+
+fn cache_with_adapters(signatures: Vec<SignatureDescription>) -> CompileCache {
+	cache_with_extra_conversions(signatures, &[])
+}
+
+fn cache_with_extra_conversions(mut signatures: Vec<SignatureDescription>, extra_conversions: &[&str]) -> CompileCache {
 	signatures.extend([
 		signature("Parse", "Context", &[concrete("String")], concrete("f64")),
 		signature("Truncate", "Context", &[concrete("f64")], concrete("i64")),
 		signature("Raise", "Context", &[concrete("f64")], list_of("f64")),
 	]);
-	let adapter = |identifier: &str, kind| NodeMetadataDescription {
-		identifier: identifier.to_string(),
-		compile_metadata: CompileMetadataDescription::default(),
-		adapter: Some(AdapterDescription { kind, secondary_inputs: Vec::new() }),
-	};
+	let mut nodes = vec![
+		adapter("Parse", AdapterKind::Conversion),
+		adapter("Truncate", AdapterKind::Conversion),
+		adapter("Raise", AdapterKind::Rank),
+	];
+	nodes.extend(extra_conversions.iter().map(|identifier| adapter(identifier, AdapterKind::Conversion)));
 
 	CompileCache::new(&RegistryDescription {
 		context: concrete("Context"),
 		signatures,
-		nodes: vec![
-			adapter("Parse", AdapterKind::Conversion),
-			adapter("Truncate", AdapterKind::Conversion),
-			adapter("Raise", AdapterKind::Rank),
-		],
+		nodes,
 	})
 }
 
@@ -254,6 +263,23 @@ fn a_conversion_and_a_rank_adapter_combine_on_one_edge() {
 	let chain = exported_input_chain(&mut store_reading("Sum", vec![text("1")]), &mut cache);
 
 	assert_eq!(chain, ["Sum", "Raise", "Parse"]);
+}
+
+#[test]
+fn a_purity_losing_conversion_is_preferred_over_a_lossy_one() {
+	let mut cache = cache_with_extra_conversions(
+		vec![
+			signature("Widen", "Context", &[concrete("i64")], concrete("f64")),
+			signature("Tint", "Context", &[concrete("f64")], concrete("Color")),
+			signature("Show", "Context", &[concrete("i64")], concrete("i64")),
+			signature("Show", "Context", &[concrete("Color")], concrete("Color")),
+		],
+		&["Widen", "Tint"],
+	);
+
+	let chain = exported_input_chain(&mut store_reading("Show", vec![number(1.)]), &mut cache);
+
+	assert_eq!(chain, ["Show", "Tint"]);
 }
 
 #[test]
