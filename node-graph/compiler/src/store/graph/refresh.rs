@@ -3,9 +3,9 @@ use crate::content_hash::{ContentHash, ContentHasher};
 use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, TypeId, ValueRole};
 use crate::interner::Interner;
 use crate::link::LinkedTargets;
-use crate::store::network::{Implementation, Input, Node, upstream_nodes};
+use crate::store::network::{Implementation, Input, upstream_nodes};
 use crate::store::types::TypeInterner;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::hash::Hash;
 
 pub(crate) struct HashContext<'a> {
@@ -13,7 +13,6 @@ pub(crate) struct HashContext<'a> {
 	pub(crate) context_names: &'a Interner<Box<str>, ContextNameId>,
 	pub(crate) types: &'a TypeInterner,
 	pub(crate) linked: &'a dyn LinkedTargets,
-	pub(crate) linked_scope_keys: &'a FxHashMap<Link, Vec<IdentifierId>>,
 }
 
 impl HashContext<'_> {
@@ -41,7 +40,6 @@ impl Graph {
 	pub(crate) fn refresh(&mut self, context: &HashContext) {
 		self.generation = self.generation.next();
 		self.observe_link_targets(context);
-		self.refresh_free_scope_keys();
 
 		let mut pending = std::mem::take(&mut self.dirty);
 		pending.push(HashTarget::Network(NetworkLocation::Root));
@@ -109,8 +107,7 @@ impl Graph {
 					Implementation::Network(network) => Some(HashTarget::Network(NetworkLocation::Definition(network))),
 					Implementation::ProtoNode(_) | Implementation::Linked(_) => None,
 				};
-				let scope_bindings = self.scope_bindings(network, node).into_iter().map(|(_, injected, _)| HashTarget::Node(location, injected));
-				implementation.into_iter().chain(upstream_targets(location, &node.inputs)).chain(scope_bindings).collect()
+				implementation.into_iter().chain(upstream_targets(location, &node.inputs)).collect()
 			}
 			HashTarget::Network(location) => {
 				let Ok(network) = self.network(location) else { return Vec::new() };
@@ -146,7 +143,6 @@ impl Graph {
 					let role = metadata.input_role(index);
 					self.input_hash(location, input, role, context).hash(&mut hasher);
 				}
-				self.scope_bindings_hash(location, node, context).hash(&mut hasher);
 			}
 			HashTarget::Network(location) => {
 				let Ok(network) = self.network(location) else { return missing() };
@@ -180,21 +176,6 @@ impl Graph {
 			Input::Scope(key) => ContentHash::of(&("Scope", context.identifier(key))),
 			Input::Reflection { reflection, ty } => ContentHash::of(&("Reflection", reflection, context.ty(ty))),
 		}
-	}
-
-	fn scope_bindings_hash(&self, location: NetworkLocation, node: &Node, context: &HashContext) -> Option<ContentHash> {
-		let network = self.network(location).ok()?;
-		let mut bindings: Vec<_> = self
-			.scope_bindings(network, node)
-			.into_iter()
-			.map(|(key, injected, ty)| (context.identifier(key), self.node_hash(location, injected), context.ty(ty)))
-			.collect();
-		if bindings.is_empty() {
-			return None;
-		}
-
-		bindings.sort_unstable_by_key(|&(key, ..)| key.0);
-		Some(ContentHash::of(&("ScopeBindings", bindings)))
 	}
 
 	fn node_hash(&self, location: NetworkLocation, id: NodeId) -> ContentHash {

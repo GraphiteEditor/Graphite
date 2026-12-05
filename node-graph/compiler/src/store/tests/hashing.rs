@@ -280,10 +280,6 @@ impl LinkedTargets for FixedLinkedHash {
 	fn network_hash(&self, _link: Link) -> Option<ContentHash> {
 		Some(self.0)
 	}
-
-	fn free_scope_keys(&self, _link: Link) -> &[String] {
-		&[]
-	}
 }
 
 #[test]
