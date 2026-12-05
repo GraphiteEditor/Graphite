@@ -145,7 +145,11 @@ impl<'a, 's> Lowering<'a, 's> {
 
 		self.states.insert(task, NodeState::VisitingInputs);
 		let instance = task.instance;
-		let dependencies = upstream_nodes(&node.inputs).map(|node| Task { instance, node }).chain(self.scope_dependencies(task, node));
+		let dependencies = node.inputs.iter().filter_map(|input| match *input {
+			Input::Node { node, .. } => Some(Task { instance, node }),
+			Input::Scope(key) => self.injected_task(instance, self.instance(instance).source.snapshot.identifier(key)),
+			Input::Value(_) | Input::Import { .. } | Input::Reflection { .. } => None,
+		});
 		stack.extend(dependencies.filter(|upstream| !self.states.contains_key(upstream)));
 	}
 
