@@ -1142,7 +1142,9 @@ fn flatten_gradient(_: impl Ctx, content: List<Graphic>) -> List<Gradient> {
 /// Constructs a gradient from a `Color[]`, where each color becomes a gradient stop. A `position` attribute on the colors places their stops along the ramp and a `midpoint` attribute skews each transition, while colors carrying neither are distributed evenly across the 0 to 1 range.
 #[node_macro::node(category("Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
 fn colors_to_gradient(_: impl Ctx, colors: List<Graphic>) -> Item<Gradient> {
-	Item::new_from_element(Gradient::from(colors.into_flattened_list::<Color>()))
+	// Each color's own effects, like adjustments, are carried out on it before it becomes a stop
+	let colors: List<Color> = colors.into_flattened_list::<Color>().into_iter().map(value_effects::evaluate_color_effects).collect();
+	Item::new_from_element(Gradient::from(colors))
 }
 
 /// Unwraps a gradient into a `Color[]` of its stops, keeping any `position` and `midpoint` attributes that place them along the ramp. Attributes belonging to the gradient as a whole (like spread and interpolation), rather than its individual color stops, are not preserved.
@@ -1422,5 +1424,16 @@ mod test {
 		let mut expected = Gradient::from(vec![Color::BLACK.with_alpha(0.), Color::WHITE]);
 		expected.set_positions(&[0.25, 0.75]);
 		assert_eq!(colors_to_gradient((), embed_colors(colors)).element(), &expected, "each stop should keep its place");
+	}
+
+	#[test]
+	fn colors_to_gradient_carries_out_each_colors_effects() {
+		use graphic_types::{Adjustment, EffectOperation};
+
+		let inverted = Item::new_from_element(Color::BLACK).with_attribute(ATTR_EFFECTS, Effects::from_operations([EffectOperation::Adjustment(Adjustment::Invert)]));
+		let colors: List<Color> = [inverted, Item::new_from_element(Color::RED)].into_iter().collect();
+
+		let gradient = colors_to_gradient((), embed_colors(colors));
+		assert_eq!(gradient.element(), &Gradient::from(vec![Color::WHITE, Color::RED]), "the inverted black should become a white stop");
 	}
 }
