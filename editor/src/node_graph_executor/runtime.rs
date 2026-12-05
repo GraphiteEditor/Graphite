@@ -54,11 +54,12 @@ pub struct NodeRuntime {
 	previous: Option<OutputHandle>,
 
 	pending: Option<ExecutionRequest>,
-	pending_exports: Vec<(ExportRequest, OutputHandle)>,
 	pending_eyedropper: Option<ExecutionRequest>,
 	pending_thumbnails: Option<DocumentId>,
 
 	viewport_artwork: Option<ViewportArtwork>,
+
+	exports: Vec<(u64, RenderConfig, OutputHandle)>,
 
 	/// The network the executor last compiled successfully, with previews applied.
 	old_graph: Option<NodeNetwork>,
@@ -106,11 +107,21 @@ enum ViewportArtwork {
 pub enum GraphRuntimeRequest {
 	GraphUpdate(GraphUpdate),
 	ExecutionRequest(ExecutionRequest),
-	ThumbnailsInView { layers: HashSet<NodeId>, document_id: DocumentId },
-	Export(ExportRequest),
-	ClipboardSvg { id: u64, layers: Vec<NodeId> },
+	Export {
+		id: u64,
+		render_config: RenderConfig,
+		network: NodeNetwork,
+		resources: ResourceRegistry,
+	},
+	ThumbnailsInView {
+		layers: HashSet<NodeId>,
+		document_id: DocumentId,
+	},
 	RenderOverlays(OverlayContext),
-	Observe { key: ObservationKey, observation: Option<Observation> },
+	Observe {
+		key: ObservationKey,
+		observation: Option<Observation>,
+	},
 }
 
 #[derive(Debug)]
@@ -159,11 +170,12 @@ impl NodeRuntime {
 			previous: None,
 
 			pending: None,
-			pending_exports: Vec::new(),
 			pending_eyedropper: None,
 			pending_thumbnails: None,
 
 			viewport_artwork: None,
+
+			exports: Vec::new(),
 
 			old_graph: None,
 
@@ -238,13 +250,25 @@ impl NodeRuntime {
 					self.pending = Some(request);
 					self.dirty.store(true, Ordering::Release);
 				}
-				GraphRuntimeRequest::Export(request) => match self.output.clone() {
-					Some(output) => {
-						self.pending_exports.push((request, output));
-						self.dirty.store(true, Ordering::Release);
+				GraphRuntimeRequest::Export {
+					id,
+					render_config,
+					network,
+					resources,
+				} => {
+					let mut scoped_network = wrap_network_with_render_node_in_scope(network, self.editor_api.clone(), self.async_runtime().handle());
+					let preprocessed = self.preprocessor.preprocess(&mut scoped_network, &|resource_id| resources.hash(&resource_id)).ok();
+					let compiled = preprocessed.and_then(|_| Compiler {}.compile_single(scoped_network).ok());
+					let inserted = compiled.and_then(|compiled| self.executor.update_without_freeing(compiled.network).ok());
+					self.async_runtime().update_sources(self.executor.sources());
+					match inserted {
+						Some((output, _)) => {
+							self.exports.push((id, render_config, output));
+							self.dirty.store(true, Ordering::Release);
+						}
+						None => self.send_export(id, ExecutionResult::Uncompiled),
 					}
-					None => self.send_export(request.export_id, ExecutionResult::Uncompiled),
-				},
+				}
 				GraphRuntimeRequest::ThumbnailsInView { layers, document_id } => {
 					self.thumbnails.set_in_view(layers);
 					self.pending_thumbnails = Some(document_id);
@@ -252,10 +276,6 @@ impl NodeRuntime {
 				GraphRuntimeRequest::Observe { key, observation } => {
 					self.observer.set(key, observation);
 					self.observations_changed = true;
-				}
-				GraphRuntimeRequest::ClipboardSvg { id, layers } => {
-					let svg = self.old_graph.as_ref().and_then(|network| thumbnails::layers_svg(&layers, network, &self.executor));
-					self.sender.send(NodeGraphUpdate::ClipboardSvg { id, svg }).expect("Failed to send response");
 				}
 				GraphRuntimeRequest::RenderOverlays(context) => {
 					self.overlays = Some(context);
@@ -270,8 +290,8 @@ impl NodeRuntime {
 		let mut texture = None;
 
 		if dirty {
-			for (request, output) in std::mem::take(&mut self.pending_exports) {
-				self.run_export(request, output).await;
+			for (id, render_config, output) in std::mem::take(&mut self.exports) {
+				self.run_export(id, render_config, output).await;
 			}
 		}
 
@@ -377,10 +397,10 @@ impl NodeRuntime {
 		Some(frame)
 	}
 
-	async fn run_export(&mut self, request: ExportRequest, output: OutputHandle) {
-		let mut result = self.execute(&output, request.render_config);
+	async fn run_export(&mut self, id: u64, render_config: RenderConfig, output: OutputHandle) {
+		let mut result = self.execute(&output, render_config);
 		if matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
-			self.pending_exports.push((request, output));
+			self.exports.push((id, render_config, output));
 			return;
 		}
 
@@ -390,7 +410,7 @@ impl NodeRuntime {
 			let (buffer, width, height) = self.read_back(texture.clone()).await.to_flat_u8();
 			*data = RenderOutputType::Buffer { data: buffer, width, height };
 		}
-		self.send_export(request.export_id, result);
+		self.send_export(id, result);
 	}
 
 	async fn run_eyedropper(&mut self, mut request: ExecutionRequest) {
@@ -682,7 +702,7 @@ mod tests {
 			.unwrap();
 	}
 
-	/// Sends a network update and a request to export it, as the editor does for an export.
+	/// Sends a request to export the document, as the editor does for an export.
 	fn send_export(editor: &mut EditorTestUtils, file_type: FileType) {
 		let portfolio = editor.portfolio_message_handler_mut();
 		let document_id = portfolio.active_document_id.unwrap();
@@ -751,6 +771,16 @@ mod tests {
 			output_connector: OutputConnector::primary_output(vectorize),
 			input_connector: content,
 		});
+	}
+
+	fn send_request(editor: &mut EditorTestUtils) {
+		let portfolio = editor.portfolio_message_handler_mut();
+		let document_id = portfolio.active_document_id.unwrap();
+		let document = portfolio.documents.get_mut(&document_id).unwrap();
+		portfolio
+			.executor
+			.submit_current_node_graph_evaluation(document, document_id, UVec2::ONE, 1., Default::default(), DVec2::ZERO)
+			.unwrap();
 	}
 
 	async fn run(editor: &mut EditorTestUtils) -> Option<Texture> {
@@ -1095,6 +1125,13 @@ mod tests {
 		editor.active_document_mut().network_interface.set_visibility(&layer, &[], visible);
 	}
 
+	fn compiled_nodes(editor: &EditorTestUtils) -> HashMap<Vec<NodeId>, NodeId> {
+		let document = &editor.active_document().network_interface.document_network().nodes;
+		let source_map = editor.runtime.executor.tree().source_map();
+		let of_the_document = source_map.iter().filter(|(path, _)| path.first().is_some_and(|node| document.contains_key(node)));
+		of_the_document.map(|(path, (node, _))| (path.to_vec(), *node)).collect()
+	}
+
 	#[tokio::test]
 	async fn an_export_shows_the_network_it_was_sent_with_whatever_was_sent_after_it() {
 		let mut editor = editor().await;
@@ -1116,6 +1153,77 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn an_export_leaves_what_the_viewport_shows_as_it_is() {
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		set_layer_visible(&mut editor, false);
+		send_export(&mut editor, FileType::Svg);
+		send_request(&mut editor);
+		run(&mut editor).await;
+		let messages = editor.dispatch(Message::Wake);
+		let exported = messages.iter().find_map(|message| match message {
+			FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8(content.clone().into_vec()).unwrap()),
+			_ => None,
+		});
+		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should show the document as the editor has it");
+		assert!(drawn_in(&messages).is_some_and(|svg| svg.contains("<path")), "the export changed the network the viewport shows");
+	}
+
+	#[tokio::test]
+	async fn an_export_shows_the_node_previewed_in_the_document() {
+		let mut editor = editor().await;
+		let below = editor.active_document().metadata().all_layers().next().unwrap().to_node();
+		editor.draw_ellipse(0., 0., 100., 100.).await;
+		editor.active_document_mut().network_interface.toggle_preview(below, &[]);
+
+		send_export(&mut editor, FileType::Svg);
+		run(&mut editor).await;
+		let exported = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+			FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8(content.into_vec()).unwrap()),
+			_ => None,
+		});
+		assert!(
+			exported.is_some_and(|svg| svg.matches("<path").count() == 1),
+			"the export should show the previewed layer without the one above it"
+		);
+	}
+
+	#[tokio::test]
+	async fn an_export_runs_the_nodes_the_viewport_runs_for_the_same_document() {
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		let compiled = compiled_nodes(&editor);
+
+		send_export(&mut editor, FileType::Svg);
+		editor.runtime.update();
+		assert!(!editor.runtime.exports.is_empty(), "the export's network should be inserted");
+		assert_eq!(compiled_nodes(&editor), compiled, "the export compiled a node of the document anew");
+	}
+
+	#[tokio::test]
+	async fn a_copied_group_runs_the_nodes_the_viewport_runs_for_the_layers_in_it() {
+		use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
+
+		let mut editor = editor().await;
+		let group_folder_type = GroupFolderType::Layer;
+		editor.handle_message(DocumentMessage::GroupSelectedLayers { group_folder_type }).await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+		let compiled = compiled_nodes(&editor);
+
+		editor.dispatch(ClipboardMessage::CopyLayers);
+		editor.runtime.update();
+		assert!(!editor.runtime.exports.is_empty(), "the group's network should be inserted");
+		let copied = compiled_nodes(&editor);
+		assert!(compiled.iter().all(|(path, node)| copied.get(path) == Some(node)), "the copy compiled a node of the document anew");
+	}
+
+	#[tokio::test]
 	async fn a_parked_export_holds_back_nothing_sent_after_it() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
@@ -1125,7 +1233,7 @@ mod tests {
 		send_export(&mut editor, FileType::Svg);
 		run(&mut editor).await;
 		editor.dispatch(Message::Wake);
-		assert!(!editor.runtime.pending_exports.is_empty(), "the export took a single evaluation");
+		assert!(!editor.runtime.exports.is_empty(), "the export took a single evaluation");
 
 		let last = last_request(&editor);
 		set_layer_visible(&mut editor, false);
@@ -1145,12 +1253,12 @@ mod tests {
 		send_export(&mut editor, FileType::Svg);
 		editor.runtime.update();
 		editor.runtime.run().await;
-		assert!(!editor.runtime.pending_exports.is_empty(), "the export took a single evaluation");
+		assert!(!editor.runtime.exports.is_empty(), "the export took a single evaluation");
 
 		send_update(&mut editor);
 		let mut saved = false;
 		let mut runs = 0;
-		while !editor.runtime.pending_exports.is_empty() {
+		while !editor.runtime.exports.is_empty() {
 			editor.runtime.update();
 			editor.runtime.run().await;
 			saved |= exported(&mut editor);
@@ -1217,25 +1325,68 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn the_nodes_only_a_finished_export_kept_lose_their_types_at_the_next_network_update() {
-		let mut editor = editor().await;
-		let rectangle = rectangle_node(&editor);
-		let typed = |editor: &EditorTestUtils| editor.active_document().network_interface.resolved_types.types.contains_key(&vec![rectangle]);
+	async fn cutting_a_layer_still_being_traced_writes_its_svg_once_the_trace_is_done() {
+		use crate::messages::portfolio::ingest::utility_types::TransferData;
 
-		send_export(&mut editor, FileType::Svg);
-		set_layer_visible(&mut editor, false);
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		add_traced_noise_layer(&mut editor).await;
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
 		send_update(&mut editor);
-		editor.runtime.update();
+		let mut runs = 0;
+		while editor.active_document().metadata().bounding_box_document(layer).is_none() {
+			run(&mut editor).await;
+			editor.dispatch(Message::Wake);
+			runs += 1;
+			assert!(runs < 100_000, "the trace never drew a shape");
+		}
 
-		send_update(&mut editor);
+		editor.dispatch(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] });
+		editor.dispatch(ClipboardMessage::CutLayers);
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 0, "the layer should be cut");
 		run(&mut editor).await;
-		assert!(exported(&mut editor));
-		assert!(typed(&editor), "the rectangle's nodes should outlive the export until the network is updated");
+		assert!(!editor.runtime.exports.is_empty(), "the copy took a single evaluation");
 
-		send_update(&mut editor);
-		run(&mut editor).await;
-		editor.dispatch(Message::Wake);
-		assert!(!typed(&editor), "the hidden rectangle kept the type of the network the export held on to");
+		let mut written = None;
+		runs = 0;
+		while written.is_none() {
+			run(&mut editor).await;
+			written = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerClipboardWrite { content } => Some(content),
+				_ => None,
+			});
+			runs += 1;
+			assert!(runs < 100_000, "the cut layer never reached the clipboard");
+		}
+		let svg = written.iter().flat_map(|content| &content.0).find_map(|item| match &item.data {
+			TransferData::Svg(svg) => Some(svg.as_str()),
+			_ => None,
+		});
+		assert!(svg.is_some_and(|svg| svg.contains("<path")), "the SVG should hold the shapes traced from the cut layer");
+	}
+
+	#[tokio::test]
+	async fn a_layer_copied_out_of_an_artboard_is_framed_in_the_space_the_artboard_gives_it() {
+		use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
+		use crate::messages::tool::utility_types::ToolType;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Artboard, 100., 50., 300., 250., ModifierKeys::empty()).await;
+		editor.draw_rect(120., 80., 160., 130.).await;
+		let layer = editor.get_selected_layer().await.expect("the drawn rectangle should be selected");
+
+		let document = editor.active_document();
+		let metadata = document.metadata();
+		let artboard = layer.parent(metadata).expect("the rectangle should be in the artboard");
+		assert!(document.network_interface.is_artboard(&artboard.to_node(), &[]));
+		let [artboard_min, _] = metadata.bounding_box_document(artboard).expect("the artboard has bounds");
+		let [min, max] = metadata.bounding_box_document_with_stroke_and_effects(layer).expect("the rectangle has bounds");
+		assert!(artboard_min.length() > 1., "the artboard should be away from the origin");
+
+		let (_, [framed_min, framed_max]) = copied_layers(document, &[layer]).expect("the rectangle should be copied");
+		assert!(framed_min.abs_diff_eq(min - artboard_min, 1e-6), "{framed_min} should leave out where the artboard is");
+		assert!(framed_max.abs_diff_eq(max - artboard_min, 1e-6), "{framed_max} should leave out where the artboard is");
 	}
 
 	/// Feeds the rectangle into an 'Add' node, which takes numbers, so the graph compiles but fails to type check.

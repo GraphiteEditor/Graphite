@@ -665,6 +665,18 @@ mod test {
 		assert!(rectangle < polygon && polygon < ellipse, "The first drawn layer should be painted first: {svg}");
 	}
 
+	#[cfg_attr(miri, ignore)]
+	#[tokio::test]
+	async fn copied_svg_leaves_out_the_layers_that_are_not_copied() {
+		let mut editor = create_editor_with_three_layers().await;
+		let top = editor.active_document().metadata().all_layers().next().expect("the document has layers").to_node();
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![top] }).await;
+
+		let clipboard = copy_layers_to_clipboard(&mut editor).await;
+		let svg = copied_svg(&clipboard).expect("the copied layer should render an SVG");
+		assert_eq!(svg.matches("<path").count(), 1, "only the copied layer should be drawn: {svg}");
+	}
+
 	/// - paste
 	/// - assert that ellipse was copied
 	#[tokio::test]

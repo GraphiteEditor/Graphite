@@ -1124,18 +1124,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::SubmitClipboardSvg { id } => {
-				let layers = self.active_document().map(|document| {
-					let selected = document.partition_selection().layers;
-					let mut layers = document
-						.metadata()
-						.all_layers()
-						.filter(|layer| selected.contains(layer))
-						.map(|layer| layer.to_node())
-						.collect::<Vec<_>>();
-					layers.reverse();
-					layers
-				});
-				responses.add(self.executor.submit_clipboard_svg(self.active_document_id, id, layers.unwrap_or_default()));
+				let Some(document) = self.active_document_id.and_then(|document_id| self.documents.get(&document_id)) else {
+					responses.add(ClipboardMessage::Rendered { id, svg: None });
+					return;
+				};
+				let selected = document.partition_selection().layers;
+				let mut layers = document.metadata().all_layers().filter(|layer| selected.contains(layer)).collect::<Vec<_>>();
+				layers.reverse();
+				responses.add(self.executor.submit_clipboard_svg(document, id, &layers));
 			}
 			PortfolioMessage::ToggleResetNodesToDefinitionsOnOpen => {
 				self.reset_node_definitions_on_open = !self.reset_node_definitions_on_open;
