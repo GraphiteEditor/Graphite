@@ -60,20 +60,20 @@ impl AxisCircle {
 
 /// A point on the gradient line in homogeneous form, `numerator / denominator`, so the point at infinity is just a zero denominator.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Homogeneous {
-	numerator: f64,
-	denominator: f64,
+pub(crate) struct Homogeneous {
+	pub(crate) numerator: f64,
+	pub(crate) denominator: f64,
 }
 
 impl Homogeneous {
-	const INFINITY: Self = Self { numerator: 1., denominator: 0. };
+	pub(crate) const INFINITY: Self = Self { numerator: 1., denominator: 0. };
 
-	fn value(&self) -> Option<f64> {
+	pub(crate) fn value(&self) -> Option<f64> {
 		(self.denominator != 0.).then(|| self.numerator / self.denominator)
 	}
 
 	/// Scaled so the larger of its two parts has a magnitude of 1, keeping products of points in range.
-	fn normalized(self) -> Self {
+	pub(crate) fn normalized(self) -> Self {
 		let scale = self.numerator.abs().max(self.denominator.abs());
 		if scale == 0. {
 			return self;
@@ -82,6 +82,51 @@ impl Homogeneous {
 			numerator: self.numerator / scale,
 			denominator: self.denominator / scale,
 		}
+	}
+}
+
+/// How the family of circles two end contours span is laid out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CircleFamily {
+	/// The end contours cross, so every member passes through the two points where the line member at `radical_x` meets them.
+	Crossing { radical_x: f64 },
+	/// The members nest around two limit points (normalized), which coincide where the end contours touch.
+	Nesting { limit_points: [Homogeneous; 2] },
+}
+
+impl CircleFamily {
+	pub(crate) fn of(start: AxisCircle, end: AxisCircle) -> Self {
+		// The members of the family that are points have a zero discriminant, which as a quadratic form in the two members'
+		// weights has these coefficients. Its determinant says whether the family has two such points (it's hyperbolic), none
+		// (elliptic, where the end contours cross), or one (parabolic, where they touch).
+		let point_quadratic_start = start.b * start.b - 4. * start.a * start.c;
+		let point_quadratic_cross = start.b * end.b - 2. * (start.a * end.c + end.a * start.c);
+		let point_quadratic_end = end.b * end.b - 4. * end.a * end.c;
+		let determinant = point_quadratic_start * point_quadratic_end - point_quadratic_cross * point_quadratic_cross;
+		let scale = point_quadratic_start.abs().max(point_quadratic_end.abs()).max(point_quadratic_cross.abs()).max(f64::MIN_POSITIVE);
+
+		if determinant > 1e-12 * scale * scale {
+			// The line through the two points where the end contours cross is the member with no curvature
+			let line = start.combine(end.a, &end, -start.a);
+			return Self::Crossing { radical_x: -line.c / line.b };
+		}
+
+		// The limit points are where the point members sit, with a point member of no curvature being the point at infinity
+		let limit_points = point_member_weights(point_quadratic_start, point_quadratic_cross, point_quadratic_end).map(|(start_weight, end_weight)| {
+			let member = start.combine(start_weight, &end, end_weight);
+			let magnitude = member.a.abs().max(member.b.abs()).max(member.c.abs());
+			if member.a.abs() <= 1e-12 * magnitude {
+				return Homogeneous::INFINITY;
+			}
+
+			Homogeneous {
+				numerator: -member.b,
+				denominator: 2. * member.a,
+			}
+			.normalized()
+		});
+
+		Self::Nesting { limit_points }
 	}
 }
 
@@ -139,37 +184,10 @@ impl GradientApollonian {
 		let start = AxisCircle::start(start_curvature);
 		let end = AxisCircle::end(end_curvature);
 
-		// The members of the family that are points have a zero discriminant, which as a quadratic form in the two members'
-		// weights has these coefficients. Its determinant says whether the family has two such points (it's hyperbolic), none
-		// (elliptic, where the end contours cross), or one (parabolic, where they touch).
-		let point_quadratic_start = start.b * start.b - 4. * start.a * start.c;
-		let point_quadratic_cross = start.b * end.b - 2. * (start.a * end.c + end.a * start.c);
-		let point_quadratic_end = end.b * end.b - 4. * end.a * end.c;
-		let determinant = point_quadratic_start * point_quadratic_end - point_quadratic_cross * point_quadratic_cross;
-		let scale = point_quadratic_start.abs().max(point_quadratic_end.abs()).max(point_quadratic_cross.abs()).max(f64::MIN_POSITIVE);
-
-		if determinant > 1e-12 * scale * scale {
-			// The line through the two points where the end contours cross is the member with no curvature
-			let line = start.combine(end.a, &end, -start.a);
-			let radical_x = -line.c / line.b;
-
-			return Self::with_band(start, end, CrossingSelection::SameSideAs { radical_x }, None, 0., 1., svg_stand_in);
-		}
-
-		// The limit points are where the point members sit, with a point member of no curvature being the point at infinity
-		let limit_points = point_member_weights(point_quadratic_start, point_quadratic_cross, point_quadratic_end).map(|(start_weight, end_weight)| {
-			let member = start.combine(start_weight, &end, end_weight);
-			let magnitude = member.a.abs().max(member.b.abs()).max(member.c.abs());
-			if member.a.abs() <= 1e-12 * magnitude {
-				return Homogeneous::INFINITY;
-			}
-
-			Homogeneous {
-				numerator: -member.b,
-				denominator: 2. * member.a,
-			}
-			.normalized()
-		});
+		let limit_points = match CircleFamily::of(start, end) {
+			CircleFamily::Crossing { radical_x } => return Self::with_band(start, end, CrossingSelection::SameSideAs { radical_x }, None, 0., 1., svg_stand_in),
+			CircleFamily::Nesting { limit_points } => limit_points,
+		};
 
 		// Each crossing's place relative to the limit points, negative between them and positive beyond them
 		let arc_quadratic = arc_quadratic(limit_points);
