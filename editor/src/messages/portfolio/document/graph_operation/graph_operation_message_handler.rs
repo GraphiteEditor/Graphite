@@ -86,6 +86,16 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 					modify_inputs.gradient_form_set(gradient_form);
 				}
 			}
+			GraphOperationMessage::GradientModelSet { layer, model } => {
+				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
+					modify_inputs.gradient_model_set(model);
+				}
+			}
+			GraphOperationMessage::GradientDirectionSet { layer, direction } => {
+				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
+					modify_inputs.gradient_direction_set(direction);
+				}
+			}
 			GraphOperationMessage::GradientSpreadSet { layer, gradient_spread } => {
 				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
 					modify_inputs.gradient_spread_set(gradient_spread);

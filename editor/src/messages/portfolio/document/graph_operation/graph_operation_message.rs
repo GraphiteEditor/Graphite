@@ -7,7 +7,7 @@ use graph_craft::document::NodeId;
 use graphene_std::Color;
 use graphene_std::raster::BlendMode;
 use graphene_std::text::{Font, TypesettingConfig};
-use graphene_std::vector::style::{GradientForm, GradientHueDirection, GradientInterpolation, GradientSettings, GradientSpace, GradientSpread, PaintOrder, Stroke};
+use graphene_std::vector::style::{GradientDirection, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientSettings, GradientSpace, GradientSpread, PaintOrder, Stroke};
 use graphene_std::vector::{Gradient, VectorModificationType};
 use std::sync::Arc;
 
@@ -56,6 +56,14 @@ pub enum GraphOperationMessage {
 	GradientFormSet {
 		layer: LayerNodeIdentifier,
 		gradient_form: GradientForm,
+	},
+	GradientModelSet {
+		layer: LayerNodeIdentifier,
+		model: GradientModel,
+	},
+	GradientDirectionSet {
+		layer: LayerNodeIdentifier,
+		direction: GradientDirection,
 	},
 	GradientSpreadSet {
 		layer: LayerNodeIdentifier,
