@@ -1752,6 +1752,20 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					self.auto_panning.stop(&messages, responses);
 				}
 			}
+			// Middle-clicking a node toggles its visibility
+			NodeGraphMessage::MiddleClick => {
+				if !graph_view_overlay_open || network_interface.is_read_only(breadcrumb_network_path) {
+					return;
+				}
+				let Some(node_id) = network_interface.node_from_click(ipp.mouse.position, breadcrumb_network_path) else {
+					return;
+				};
+
+				responses.add(NodeGraphMessage::ToggleVisibility {
+					node_id,
+					network_path: breadcrumb_network_path.to_vec(),
+				});
+			}
 			NodeGraphMessage::WireHoverTick => {
 				self.expand_wire_hovered_node_after_delay(ipp.time, ipp.mouse.position, network_interface, selection_network_path, responses);
 			}

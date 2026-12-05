@@ -1,11 +1,11 @@
 use crate::application::Environment;
 use crate::consts::{
-	VIEWPORT_ROTATE_SNAP_INTERVAL, VIEWPORT_SCROLL_RATE, VIEWPORT_ZOOM_LEVELS, VIEWPORT_ZOOM_MIN_FRACTION_COVER, VIEWPORT_ZOOM_MOUSE_RATE, VIEWPORT_ZOOM_SCALE_MAX, VIEWPORT_ZOOM_SCALE_MIN,
-	VIEWPORT_ZOOM_TO_FIT_PADDING_SCALE_FACTOR,
+	DOUBLE_CLICK_ALLOWED_TRAVEL, VIEWPORT_ROTATE_SNAP_INTERVAL, VIEWPORT_SCROLL_RATE, VIEWPORT_ZOOM_LEVELS, VIEWPORT_ZOOM_MIN_FRACTION_COVER, VIEWPORT_ZOOM_MOUSE_RATE, VIEWPORT_ZOOM_SCALE_MAX,
+	VIEWPORT_ZOOM_SCALE_MIN, VIEWPORT_ZOOM_TO_FIT_PADDING_SCALE_FACTOR,
 };
 use crate::messages::frontend::utility_types::MouseCursorIcon;
 use crate::messages::input_mapper::utility_types::keyboard::{Key, MouseMotion};
-use crate::messages::input_mapper::utility_types::pointer::ViewportPosition;
+use crate::messages::input_mapper::utility_types::pointer::{MouseKeys, ViewportPosition};
 use crate::messages::portfolio::document::navigation::utility_types::NavigationOperation;
 use crate::messages::portfolio::document::utility_types::misc::PTZ;
 use crate::messages::portfolio::document::utility_types::network_interface::NodeNetworkInterface;
@@ -34,6 +34,8 @@ pub struct NavigationMessageHandler {
 	abortable_pan_start: Option<f64>,
 	/// Whether the current drag navigates the artwork behind the open node graph, rather than the graph itself.
 	artwork_behind_graph: bool,
+	/// Where a middle press began panning the open node graph, kept until the pointer travels too far for its release to still be a click.
+	graph_middle_click_start: Option<ViewportPosition>,
 }
 
 #[message_handler_data]
@@ -99,6 +101,10 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 					return;
 				};
 				self.navigation_operation = NavigationOperation::Pan { pan_original_for_abort: ptz.pan };
+
+				// Released before traveling far, a middle press that pans the open graph is instead a click on the node under it
+				let middle_press_in_graph = graph_view_overlay_open && ipp.mouse.mouse_keys == MouseKeys::MIDDLE;
+				self.graph_middle_click_start = middle_press_in_graph.then_some(ipp.mouse.position);
 			}
 			NavigationMessage::BeginCanvasTilt { was_dispatched_from_menu } => {
 				let Some(ptz) = get_ptz(document_ptz, network_interface, graph_view_overlay_open, breadcrumb_network_path) else {
@@ -341,6 +347,13 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 				responses.add(ToolMessage::UpdateCursor);
 				responses.add(ToolMessage::UpdateHints);
 				responses.add(NavigateToolMessage::End);
+
+				// Not a pan after all, but a middle click in the graph
+				let middle_click_start = self.graph_middle_click_start.take();
+				let middle_released = !ipp.mouse.mouse_keys.contains(MouseKeys::MIDDLE);
+				if !abort_transform && middle_released && middle_click_start.is_some_and(|start| start.distance(ipp.mouse.position) <= DOUBLE_CLICK_ALLOWED_TRAVEL) {
+					responses.add(NodeGraphMessage::MiddleClick);
+				}
 			}
 			NavigationMessage::EndCanvasPTZWithClick { commit_key } => {
 				self.finish_operation_with_click = false;
@@ -417,6 +430,10 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 				}
 			}
 			NavigationMessage::PointerMove { snap } => {
+				if self.graph_middle_click_start.is_some_and(|start| start.distance(ipp.mouse.position) > DOUBLE_CLICK_ALLOWED_TRAVEL) {
+					self.graph_middle_click_start = None;
+				}
+
 				match self.navigation_operation {
 					NavigationOperation::None => {}
 					NavigationOperation::Pan { .. } => {

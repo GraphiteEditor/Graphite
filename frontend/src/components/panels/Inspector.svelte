@@ -2,6 +2,8 @@
 	import { getContext, onMount, onDestroy } from "svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
+	import { createDragToggleManager, destroyDragToggleManager } from "/src/managers/drag-toggle";
+	import type { DragToggleListener } from "/src/managers/drag-toggle";
 	import { inspectorLayout } from "/src/stores/portfolio";
 	import { createAutoScroller } from "/src/utility-functions/auto-scroll";
 	import type { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
@@ -23,7 +25,15 @@
 	let lastDragClientY = 0;
 	const autoScroller = createAutoScroller(() => calculateInsertIndex(lastDragClientY));
 
+	// Everything one middle-button drag across the section headers paints is one history step
+	const dragToggleListener: DragToggleListener = {
+		groups: ["inspector-section-visibility"],
+		engagedChanged: (engaged) => (engaged ? editor.startTransaction() : editor.endTransaction()),
+	};
+
 	onMount(() => {
+		createDragToggleManager(dragToggleListener);
+
 		addEventListener("pointermove", draggingPointerMove);
 		addEventListener("pointerup", draggingPointerUp);
 		// A drag cut short by the pointer being canceled or the window losing focus won't get the release that ends it
@@ -36,6 +46,8 @@
 	});
 
 	onDestroy(() => {
+		destroyDragToggleManager(dragToggleListener);
+
 		removeEventListener("pointermove", draggingPointerMove);
 		removeEventListener("pointerup", draggingPointerUp);
 		removeEventListener("pointercancel", abortDrag);
