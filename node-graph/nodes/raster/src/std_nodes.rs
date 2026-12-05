@@ -118,7 +118,7 @@ fn channels_to_image(
 	Ok(Item::from_parts(Raster::new_cpu(image), attributes))
 }
 
-#[node_macro::node(category(""))]
+#[node_macro::node(transient)]
 fn extend_image_to_bounds(_: impl Ctx, image: Item<Raster<CPU>>, bounds: Item<DAffine2>) -> Result<Item<Raster<CPU>>, (Item<Raster<CPU>>, ImageError)> {
 	let image = evaluate_raster_effects(image);
 	let bounds = *bounds.element();

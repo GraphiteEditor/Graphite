@@ -191,7 +191,6 @@ import NodeFlattenGradient from "/../branding/assets/16x16-nodes/node-flatten-gr
 import NodeFlattenRaster from "/../branding/assets/16x16-nodes/node-flatten-raster.svg";
 import NodeFlattenVector from "/../branding/assets/16x16-nodes/node-flatten-vector.svg";
 import NodeFloor from "/../branding/assets/16x16-nodes/node-floor.svg";
-import NodeFootprintValue from "/../branding/assets/16x16-nodes/node-footprint-value.svg";
 import NodeFormatJson from "/../branding/assets/16x16-nodes/node-format-json.svg";
 import NodeFormatNumber from "/../branding/assets/16x16-nodes/node-format-number.svg";
 import NodeGammaCorrection from "/../branding/assets/16x16-nodes/node-gamma-correction.svg";
@@ -485,7 +484,6 @@ export const ICON_16X16_NODES = {
 	NodeFlattenRaster: { svg: NodeFlattenRaster, size: 16 },
 	NodeFlattenVector: { svg: NodeFlattenVector, size: 16 },
 	NodeFloor: { svg: NodeFloor, size: 16 },
-	NodeFootprintValue: { svg: NodeFootprintValue, size: 16 },
 	NodeFormatJson: { svg: NodeFormatJson, size: 16 },
 	NodeFormatNumber: { svg: NodeFormatNumber, size: 16 },
 	NodeGammaCorrection: { svg: NodeGammaCorrection, size: 16 },
