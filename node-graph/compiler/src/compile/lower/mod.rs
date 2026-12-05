@@ -145,7 +145,8 @@ impl<'a, 's> Lowering<'a, 's> {
 
 		self.states.insert(task, NodeState::VisitingInputs);
 		let instance = task.instance;
-		stack.extend(upstream_nodes(&node.inputs).map(|node| Task { instance, node }).filter(|upstream| !self.states.contains_key(upstream)));
+		let dependencies = upstream_nodes(&node.inputs).map(|node| Task { instance, node }).chain(self.scope_dependencies(task, node));
+		stack.extend(dependencies.filter(|upstream| !self.states.contains_key(upstream)));
 	}
 
 	fn reusable_outputs(&self, task: Task, node: &Node) -> Option<Outputs> {

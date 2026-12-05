@@ -82,6 +82,38 @@ fn adding_and_removing_a_closer_injection_rebinds_on_recompile() {
 }
 
 #[test]
+fn an_injected_node_reading_another_injection_lowers_after_it() {
+	for reader_interns_its_key_first in [false, true] {
+		let (outer_key, inner_key) = ("number", "base");
+		let mut store = Store::default();
+		let add_reader =|store: &mut Store| store.add_node(ROOT, NodeId(3), proto_node("Reader", vec![scope(outer_key)])).unwrap();
+		if reader_interns_its_key_first {
+			add_reader(&mut store);
+		}
+		store.add_node(ROOT, NodeId(1), proto_node("Number", vec![])).unwrap();
+		store.add_node(ROOT, NodeId(2), proto_node("Double", vec![scope(inner_key)])).unwrap();
+		if !reader_interns_its_key_first {
+			add_reader(&mut store);
+		}
+		store.set_export(ROOT, 0, Some(reads(3))).unwrap();
+		for (key, node) in [(inner_key, 1), (outer_key, 2)] {
+			let injection = ScopeInjection {
+				node: NodeId(node),
+				ty: TypeDescription::Concrete("f64".to_string()),
+			};
+			store.set_scope_injection(ROOT, key.to_string(), Some(injection)).unwrap();
+		}
+
+		compiled(&mut store, |compiled| {
+			assert_eq!(compiled.errors, []);
+
+			let double = compiled.inputs(compiled.exports[0].unwrap())[0];
+			assert_eq!(proto_identifier(compiled, compiled.inputs(double)[0]), Some("Number"));
+		});
+	}
+}
+
+#[test]
 fn removing_the_injected_node_is_reported_on_recompile() {
 	let mut cache = test_cache();
 	let mut store = store_with_reader_inside_parent();
