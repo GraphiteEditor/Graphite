@@ -109,6 +109,8 @@ pub const ATTR_JOIN: &str = "join";
 pub const ATTR_JOIN_MITER_LIMIT: &str = "join_miter_limit";
 /// Stroke coverage's `StrokeAlign` (implicit default `Center`), on the `Item<Cover>` inside a `Coverage`.
 pub const ATTR_ALIGN: &str = "align";
+/// Stroke coverage's `PaintMapping` (implicit default `Plane`), on the `Item<Cover>` inside a `Coverage`.
+pub const ATTR_PAINT_MAPPING: &str = "paint_mapping";
 /// Brush stroke item's `Color` its strokes are painted with.
 pub const ATTR_COLOR: &str = "color";
 /// Brush stroke item's tip diameter in document-space units (`f64`).
