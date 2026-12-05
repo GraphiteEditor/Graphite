@@ -3522,7 +3522,9 @@ fn peniko_extend(gradient_spread: GradientSpread) -> peniko::Extend {
 enum GradientBrush {
 	Peniko(peniko::Brush),
 	/// Apollonian circles, which only Vello GPU's fork draws.
-	Apollonian(vello_gpu::PencilGradient),
+	Apollonian(vello_gpu::ApollonianGradient),
+	/// A position running around the contours, which only Vello GPU's fork draws.
+	Polar(vello_gpu::PolarGradient),
 }
 
 impl<'b> From<&'b GradientBrush> for SceneBrush<'b> {
@@ -3530,6 +3532,7 @@ impl<'b> From<&'b GradientBrush> for SceneBrush<'b> {
 		match brush {
 			GradientBrush::Peniko(brush) => brush.into(),
 			GradientBrush::Apollonian(gradient) => gradient.into(),
+			GradientBrush::Polar(gradient) => gradient.into(),
 		}
 	}
 }
@@ -3574,44 +3577,12 @@ fn vello_gradient_paint(shape: GradientShape, samples: &[(f64, Color, Option<f64
 	let brush = |kind: peniko::GradientKind, stops: peniko::ColorStops, extend: peniko::Extend| GradientBrush::Peniko(peniko::Brush::Gradient(gradient(kind, stops, extend)));
 	let ramp = |kind: peniko::GradientKind| brush(kind, peniko_color_stops(samples), peniko_extend(spread));
 
-	let gradient = match shape {
-		GradientShape::Linear => return Some(VelloGradientPaint(vec![((ramp(unit_gradient_kind(GradientForm::Linear)), gradient_placement(placement, shape)), None)])),
-		GradientShape::Radial => return Some(VelloGradientPaint(vec![((ramp(unit_gradient_kind(GradientForm::Radial)), placement), None)])),
-		// Its contours come from its own geometry, so its ramp takes the linear kind, which goes unused
-		GradientShape::Apollonian(parameters) => {
-			let ramp = gradient(unit_gradient_kind(GradientForm::Linear), peniko_color_stops(samples), peniko_extend(spread));
-			let apollonian = vello_gpu::PencilGradient {
-				ramp,
-				geometry: apollonian_geometry(&parameters),
-			};
-			return Some(VelloGradientPaint(vec![((GradientBrush::Apollonian(apollonian), placement), None)]));
-		}
-		GradientShape::Across(GradientAcross { chart, .. }) => {
-			let kind = match chart {
-				AcrossChart::Nothing => return None,
-				AcrossChart::Concentric { center } => peniko::SweepGradientPosition::new(kurbo::Point::new(center, 0.), 0., std::f32::consts::TAU).into(),
-				AcrossChart::Linear | AcrossChart::Cone { .. } | AcrossChart::Mobius { .. } | AcrossChart::Bipolar { .. } => across_linear_kind(),
-			};
-			return Some(VelloGradientPaint(vec![((ramp(kind), placement), None)]));
-		}
-		GradientShape::Standard(gradient) => gradient,
-	};
-
-	// Ramps along the gradient line are placed like the linear form, and circles by the full placement
+	// Ramps along the gradient line, and steps across it, are placed like the linear form
 	let desheared = desheared_placement(placement);
 	let linear = |[start, end]: [f64; 2]| -> peniko::GradientKind {
 		peniko::LinearGradientPosition {
 			start: kurbo::Point::new(start, 0.),
 			end: kurbo::Point::new(end, 0.),
-		}
-		.into()
-	};
-	let radial = |cone: Cone| -> peniko::GradientKind {
-		peniko::RadialGradientPosition {
-			start_center: kurbo::Point::new(cone.start_center, 0.),
-			start_radius: cone.start_radius as f32,
-			end_center: kurbo::Point::new(cone.end_center, 0.),
-			end_radius: cone.end_radius as f32,
 		}
 		.into()
 	};
@@ -3622,13 +3593,85 @@ fn vello_gradient_paint(shape: GradientShape, samples: &[(f64, Color, Option<f64
 		};
 		peniko::ColorStops(colors.iter().map(stop).collect())
 	};
-	let end_color = |end| end_stop_color(samples, end);
 
 	// A step at `at` from one color to the other, as a unit-long gradient there with both stops at its start
 	let step = |at: f64, direction: f64, [before, after]: [Color; 2]| {
 		let brush = brush(linear([0., direction.signum()]), stops(&[(0., before), (0., after)]), peniko::Extend::Pad);
 		(brush, rebased_transform(desheared, at))
 	};
+
+	// An eraser opaque wherever a layer kept to one side of a line across the gradient line is hidden
+	let eraser = |keep: HalfPlane| {
+		let colors = if keep.keeps_before {
+			[Color::TRANSPARENT, Color::BLACK]
+		} else {
+			[Color::BLACK, Color::TRANSPARENT]
+		};
+		step(keep.at, 1., colors)
+	};
+
+	let gradient = match shape {
+		GradientShape::Linear => return Some(VelloGradientPaint(vec![((ramp(unit_gradient_kind(GradientForm::Linear)), gradient_placement(placement, shape)), None)])),
+		GradientShape::Radial => return Some(VelloGradientPaint(vec![((ramp(unit_gradient_kind(GradientForm::Radial)), placement), None)])),
+		// Its contours come from its own geometry, so its ramp takes the linear kind, which goes unused
+		GradientShape::Apollonian(parameters) => {
+			let ramp = gradient(unit_gradient_kind(GradientForm::Linear), peniko_color_stops(samples), peniko_extend(spread));
+			let apollonian = vello_gpu::ApollonianGradient {
+				ramp,
+				geometry: apollonian_geometry(&parameters),
+			};
+			return Some(VelloGradientPaint(vec![((GradientBrush::Apollonian(apollonian), placement), None)]));
+		}
+		GradientShape::Across(GradientAcross { chart, .. }) => {
+			let polar = |geometry| {
+				let ramp = gradient(across_linear_kind(), peniko_color_stops(samples), peniko_extend(spread));
+				GradientBrush::Polar(vello_gpu::PolarGradient { ramp, geometry })
+			};
+			// The angle of `(numerator[0] z + numerator[1]) / (denominator[0] z + denominator[1])` with real coefficients
+			let mobius_angle = |numerator: [f64; 2], denominator: [f64; 2]| {
+				let real = |[slope, intercept]: [f64; 2]| [[slope as f32, 0.], [intercept as f32, 0.]];
+				let measure = vello_gpu::PolarMeasure::Angle;
+				polar(vello_gpu::PolarGeometry::Mobius {
+					numerator: real(numerator),
+					denominator: real(denominator),
+					measure,
+				})
+			};
+
+			let (brush, keep) = match chart {
+				AcrossChart::Nothing => return None,
+				AcrossChart::Linear => (ramp(across_linear_kind()), None),
+				// Vello's own sweep gradient, which Graphite builds without, measures the same angle as `z - center`
+				AcrossChart::Concentric { center } => (mobius_angle([1., -center], [0., 1.]), None),
+				AcrossChart::Cone { cone, keep } => (polar(cone_angle_geometry(cone)), keep),
+				AcrossChart::Mobius { numerator, denominator } => (mobius_angle(numerator, denominator), None),
+				// `(z - (center_x, -half_height)) / (z - (center_x, half_height))`
+				AcrossChart::Bipolar { center_x, half_height, scale } => {
+					let (center_x, half_height) = (center_x as f32, half_height as f32);
+					let geometry = vello_gpu::PolarGeometry::Mobius {
+						numerator: [[1., 0.], [-center_x, half_height]],
+						denominator: [[1., 0.], [-center_x, -half_height]],
+						measure: vello_gpu::PolarMeasure::LogModulus { scale: scale as f32, offset: 0. },
+					};
+					(polar(geometry), None)
+				}
+			};
+			return Some(VelloGradientPaint(vec![((brush, placement), keep.map(eraser))]));
+		}
+		GradientShape::Standard(gradient) => gradient,
+	};
+
+	// Circles are placed by the full placement
+	let radial = |cone: Cone| -> peniko::GradientKind {
+		peniko::RadialGradientPosition {
+			start_center: kurbo::Point::new(cone.start_center, 0.),
+			start_radius: cone.start_radius as f32,
+			end_center: kurbo::Point::new(cone.end_center, 0.),
+			end_radius: cone.end_radius as f32,
+		}
+		.into()
+	};
+	let end_color = |end| end_stop_color(samples, end);
 
 	let layers: Vec<_> = standard_layers(gradient)
 		.into_iter()
@@ -3644,37 +3687,37 @@ fn vello_gradient_paint(shape: GradientShape, samples: &[(f64, Color, Option<f64
 				StandardPaint::Solid(end) => (GradientBrush::Peniko(peniko::Brush::Solid(peniko::Color::new(end_color(end).to_gamma_srgb_channels()))), placement),
 			};
 
-			// The eraser is opaque wherever the layer is hidden
-			let eraser = mask.map(|keep| {
-				let colors = if keep.keeps_before {
-					[Color::TRANSPARENT, Color::BLACK]
-				} else {
-					[Color::BLACK, Color::TRANSPARENT]
-				};
-				step(keep.at, 1., colors)
-			});
-
-			(paint, eraser)
+			(paint, mask.map(eraser))
 		})
 		.collect();
 
 	(!layers.is_empty()).then_some(VelloGradientPaint(layers))
 }
 
+/// SVG 2's cone as Vello GPU's polar gradient paint takes it, in single precision.
+fn cone_angle_geometry(cone: Cone) -> vello_gpu::PolarGeometry {
+	vello_gpu::PolarGeometry::ConeAngle {
+		start_center: [cone.start_center as f32, 0.],
+		start_radius: cone.start_radius as f32,
+		end_center: [cone.end_center as f32, 0.],
+		end_radius: cone.end_radius as f32,
+	}
+}
+
 /// The Apollonian circles of a gradient as Vello GPU's Apollonian gradient paint takes them, in single precision.
-fn apollonian_geometry(parameters: &GradientApollonian) -> vello_gpu::PencilGeometry {
+fn apollonian_geometry(parameters: &GradientApollonian) -> vello_gpu::ApollonianGeometry {
 	let circle = |circle: &AxisCircle| [circle.a as f32, circle.b as f32, circle.c as f32];
 
-	vello_gpu::PencilGeometry {
+	vello_gpu::ApollonianGeometry {
 		start: circle(&parameters.start),
 		end: circle(&parameters.end),
 		selection: match parameters.selection {
-			CrossingSelection::SameSideAs { radical_x } => vello_gpu::PencilSelection::SameSideAs { radical_x: radical_x as f32 },
-			CrossingSelection::OnArc { quadratic } => vello_gpu::PencilSelection::OnArc {
+			CrossingSelection::SameSideAs { radical_x } => vello_gpu::ApollonianSelection::SameSideAs { radical_x: radical_x as f32 },
+			CrossingSelection::OnArc { quadratic } => vello_gpu::ApollonianSelection::OnArc {
 				quadratic: quadratic.map(|coefficient| coefficient as f32),
 			},
 		},
-		wrap: parameters.wrap.map(|wrap| vello_gpu::PencilWrap {
+		wrap: parameters.wrap.map(|wrap| vello_gpu::ApollonianWrap {
 			reference_x: wrap.reference_x as f32,
 			band_side: wrap.band_side as f32,
 			t: wrap.t as f32,

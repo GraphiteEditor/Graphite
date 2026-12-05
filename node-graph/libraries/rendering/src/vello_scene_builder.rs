@@ -11,7 +11,7 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use vello_gpu::peniko::{self, BlendMode, BrushRef, Fill};
-use vello_gpu::{Image, ImageSource, PaintType, PencilGradient, TextureId, TextureRegion};
+use vello_gpu::{ApollonianGradient, Image, ImageSource, PaintType, PolarGradient, TextureId, TextureRegion};
 
 /// Tolerance for turning shapes other than paths into paths, matching Vello's own.
 const SHAPE_TOLERANCE: f64 = 0.1;
@@ -100,7 +100,9 @@ pub enum SceneBrush<'b> {
 	/// A solid color, gradient, or image.
 	Peniko(BrushRef<'b>),
 	/// A gradient whose contours are Apollonian circles, which only Vello GPU's fork draws.
-	Apollonian(&'b PencilGradient),
+	Apollonian(&'b ApollonianGradient),
+	/// A gradient whose position runs around its contours, which only Vello GPU's fork draws.
+	Polar(&'b PolarGradient),
 }
 
 impl<'b> From<BrushRef<'b>> for SceneBrush<'b> {
@@ -133,9 +135,15 @@ impl From<&peniko::Color> for SceneBrush<'_> {
 	}
 }
 
-impl<'b> From<&'b PencilGradient> for SceneBrush<'b> {
-	fn from(gradient: &'b PencilGradient) -> Self {
+impl<'b> From<&'b ApollonianGradient> for SceneBrush<'b> {
+	fn from(gradient: &'b ApollonianGradient) -> Self {
 		Self::Apollonian(gradient)
+	}
+}
+
+impl<'b> From<&'b PolarGradient> for SceneBrush<'b> {
+	fn from(gradient: &'b PolarGradient) -> Self {
+		Self::Polar(gradient)
 	}
 }
 
@@ -755,7 +763,11 @@ impl<'a> VelloSceneBuilder<'a> {
 	fn set_paint(&mut self, brush: SceneBrush<'_>) -> Option<Affine> {
 		let (paint, paint_to_brush) = match brush {
 			SceneBrush::Apollonian(gradient) => {
-				self.scene.set_pencil_gradient_paint(gradient.clone());
+				self.scene.set_apollonian_gradient_paint(gradient.clone());
+				return Some(Affine::IDENTITY);
+			}
+			SceneBrush::Polar(gradient) => {
+				self.scene.set_polar_gradient_paint(gradient.clone());
 				return Some(Affine::IDENTITY);
 			}
 			SceneBrush::Peniko(BrushRef::Solid(color)) => (PaintType::Solid(color), Affine::IDENTITY),
