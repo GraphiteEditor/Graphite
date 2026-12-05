@@ -15,7 +15,6 @@ use crate::link::LinkedTargets;
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, HashContext};
 use network::{CompileMetadata, NodeAttributes};
-use rustc_hash::FxHashMap;
 use types::TypeInterner;
 
 pub(crate) use network::{Implementation, Input, Network, Node, upstream_nodes};
@@ -75,12 +74,6 @@ impl<'store> Snapshot<'store> {
 		self.store.graph.value_log().since(seen)
 	}
 
-	#[must_use]
-	pub fn free_scope_key_names(&self, location: NetworkLocation) -> Vec<String> {
-		let free_scope_keys = self.network(location).map_or(&[][..], |network| network.free_scope_keys.as_slice());
-		free_scope_keys.iter().map(|&key| self.identifier(key).to_string()).collect()
-	}
-
 	pub(crate) fn node_count(self) -> usize {
 		self.store.graph.node_count()
 	}
@@ -132,27 +125,13 @@ impl<'store> Snapshot<'store> {
 
 impl Store {
 	pub fn snapshot(&mut self, linked: &impl LinkedTargets) -> Snapshot<'_> {
-		let linked_scope_keys = self.intern_linked_scope_keys(linked);
 		self.graph.refresh(&HashContext {
 			identifiers: &self.identifiers,
 			context_names: &self.context_names,
 			types: &self.types,
 			linked,
-			linked_scope_keys: &linked_scope_keys,
 		});
 		Snapshot { store: self }
-	}
-
-	pub(crate) fn intern_linked_scope_keys(&mut self, linked: &impl LinkedTargets) -> FxHashMap<Link, Vec<IdentifierId>> {
-		let links: Vec<Link> = self.graph.links().collect();
-		links
-			.into_iter()
-			.map(|link| {
-				let mut keys: Vec<IdentifierId> = linked.free_scope_keys(link).iter().map(|key| self.intern_identifier(key.clone())).collect();
-				keys.sort_unstable_by_key(|key| key.0);
-				(link, keys)
-			})
-			.collect()
 	}
 
 	#[must_use]

@@ -94,44 +94,6 @@ fn inject_number(workspace: &mut Workspace, document: u64, node: u64) {
 		.unwrap();
 }
 
-fn free_scope_keys(workspace: &mut Workspace, id: u64) -> Vec<String> {
-	workspace.refresh().document(DocumentId(id)).unwrap().free_scope_key_names(NetworkLocation::Root)
-}
-
-#[test]
-fn free_scope_keys_of_a_link_target_reach_the_linking_document() {
-	let mut workspace = Workspace::default();
-	add_scope_reader(&mut workspace, 2, 5);
-	export_node(&mut workspace, 2, NetworkLocation::Root, 5);
-	link_to(&mut workspace, 1, 2);
-	export_node(&mut workspace, 1, NetworkLocation::Root, 2);
-
-	assert_eq!(free_scope_keys(&mut workspace, 1), ["number"]);
-
-	add_proto_node(&mut workspace, 1, NetworkLocation::Root, 6, "Number");
-	inject_number(&mut workspace, 1, 6);
-
-	assert_eq!(free_scope_keys(&mut workspace, 1), Vec::<String>::new());
-}
-
-#[test]
-fn a_link_target_gaining_a_free_key_rebinds_its_linking_node() {
-	let mut workspace = Workspace::default();
-	add_proto_node(&mut workspace, 2, NetworkLocation::Root, 5, "Value");
-	export_node(&mut workspace, 2, NetworkLocation::Root, 5);
-	link_to(&mut workspace, 1, 2);
-	export_node(&mut workspace, 1, NetworkLocation::Root, 2);
-	add_proto_node(&mut workspace, 1, NetworkLocation::Root, 6, "Number");
-	inject_number(&mut workspace, 1, 6);
-	let target = root_hash(&mut workspace, 2);
-	let unbound = root_hash(&mut workspace, 1);
-
-	add_scope_reader(&mut workspace, 2, 7);
-
-	assert_eq!(root_hash(&mut workspace, 2), target);
-	assert_ne!(root_hash(&mut workspace, 1), unbound);
-}
-
 struct Compiled {
 	exported: Option<String>,
 	first_input: Option<String>,

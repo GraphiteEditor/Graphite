@@ -8,7 +8,6 @@ use crate::sink::SinkError;
 use rustc_hash::FxHashMap;
 
 mod refresh;
-mod scopes;
 #[cfg(test)]
 mod test_support;
 
@@ -16,19 +15,13 @@ pub(crate) use refresh::HashContext;
 #[cfg(test)]
 pub(crate) use test_support::RehashOrder;
 
-#[derive(PartialEq)]
-struct ObservedTarget {
-	hash: Option<ContentHash>,
-	free_scope_keys: Vec<IdentifierId>,
-}
-
 #[derive(Default)]
 pub(crate) struct Graph {
 	root: Network,
 	definitions: FxHashMap<NetworkId, Network>,
 	implementers: MultiMap<NetworkId, (NetworkLocation, NodeId)>,
 	linkers: MultiMap<Link, (NetworkLocation, NodeId)>,
-	observed_targets: FxHashMap<Link, ObservedTarget>,
+	observed_targets: FxHashMap<Link, Option<ContentHash>>,
 	values: ValueArena,
 	dirty: Vec<HashTarget>,
 	generation: Generation,
@@ -95,28 +88,18 @@ impl Graph {
 		let linkers = &self.linkers;
 		self.observed_targets.retain(|link, _| linkers.contains_key(link));
 
-		let changed_links: Vec<(Link, ObservedTarget)> = self
+		let changed_links: Vec<(Link, Option<ContentHash>)> = self
 			.linkers
 			.keys()
-			.map(|&link| {
-				let target = ObservedTarget {
-					hash: context.linked.network_hash(link),
-					free_scope_keys: context.linked_scope_keys.get(&link).cloned().unwrap_or_default(),
-				};
-				(link, target)
-			})
-			.filter(|(link, target)| self.observed_targets.get(link) != Some(target))
+			.map(|&link| (link, context.linked.network_hash(link)))
+			.filter(|(link, hash)| self.observed_targets.get(link) != Some(hash))
 			.collect();
 
-		for (link, target) in changed_links {
-			self.observed_targets.insert(link, target);
+		for (link, hash) in changed_links {
+			self.observed_targets.insert(link, hash);
 			let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| HashTarget::Node(location, node)).collect();
 			self.propagate(linking_nodes);
 		}
-	}
-
-	fn linked_free_scope_keys(&self, link: Link) -> &[IdentifierId] {
-		self.observed_targets.get(&link).map_or(&[], |target| target.free_scope_keys.as_slice())
 	}
 
 	pub(crate) fn add_network(&mut self, id: NetworkId) -> Result<(), SinkError> {
@@ -249,9 +232,7 @@ impl Graph {
 		};
 		self.injections_changed_at = self.generation.next();
 
-		let mut pending = self.readers_of_key(location, key);
-		pending.push(HashTarget::Network(location));
-		self.propagate(pending);
+		self.propagate(vec![HashTarget::Network(location)]);
 		Ok(())
 	}
 
@@ -312,7 +293,6 @@ impl Graph {
 			}
 			pending.extend(network.consumers.get(&id).iter().map(|&consumer| HashTarget::Node(location, consumer)));
 		}
-		pending.extend(self.readers_of_injected(location, id));
 		self.propagate(pending);
 	}
 
@@ -328,7 +308,6 @@ impl Graph {
 
 					pending.extend(network.consumers.get(&id).iter().map(|&consumer| HashTarget::Node(location, consumer)));
 					pending.push(HashTarget::Network(location));
-					pending.extend(self.readers_of_injected(location, id));
 					self.dirty.push(dirty);
 				}
 				HashTarget::Network(location) => {

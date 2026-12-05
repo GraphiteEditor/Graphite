@@ -58,7 +58,6 @@ pub(crate) struct Network {
 	pub(crate) exports: Vec<Input>,
 	pub(crate) scope_injections: FxHashMap<IdentifierId, (NodeId, TypeId)>,
 	pub(crate) consumers: MultiMap<NodeId, NodeId>,
-	pub(crate) free_scope_keys: Vec<IdentifierId>,
 	pub(crate) hash: Option<ContentHash>,
 	pub(crate) rehashed_at: Generation,
 }
@@ -84,13 +83,6 @@ pub(crate) fn disconnect(consumers: &mut MultiMap<NodeId, NodeId>, consumer: Nod
 pub(crate) fn value_slots(inputs: &[Input]) -> impl Iterator<Item = ValueSlot> + '_ {
 	inputs.iter().filter_map(|input| match *input {
 		Input::Value(slot) => Some(slot),
-		_ => None,
-	})
-}
-
-pub(crate) fn scope_keys(inputs: &[Input]) -> impl Iterator<Item = IdentifierId> + '_ {
-	inputs.iter().filter_map(|input| match *input {
-		Input::Scope(key) => Some(key),
 		_ => None,
 	})
 }

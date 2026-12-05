@@ -32,20 +32,11 @@ impl DocumentSnapshots for WorkspaceSnapshot<'_> {
 	}
 }
 
-struct RefreshedTarget {
-	hash: ContentHash,
-	free_scope_keys: Vec<String>,
-}
-
-struct RefreshedTargets<'a>(&'a FxHashMap<Link, RefreshedTarget>);
+struct RefreshedTargets<'a>(&'a FxHashMap<Link, ContentHash>);
 
 impl LinkedTargets for RefreshedTargets<'_> {
 	fn network_hash(&self, link: Link) -> Option<ContentHash> {
-		self.0.get(&link).map(|target| target.hash)
-	}
-
-	fn free_scope_keys(&self, link: Link) -> &[String] {
-		self.0.get(&link).map_or(&[], |target| target.free_scope_keys.as_slice())
+		self.0.get(&link).copied()
 	}
 }
 
@@ -68,8 +59,7 @@ impl Workspace {
 			let snapshot = store.snapshot(&RefreshedTargets(&refreshed_targets));
 			for &link in targets.iter().filter(|link| link.document == id) {
 				if let Some(hash) = snapshot.network_hash(link.network) {
-					let free_scope_keys = snapshot.free_scope_key_names(link.network);
-					refreshed_targets.insert(link, RefreshedTarget { hash, free_scope_keys });
+					refreshed_targets.insert(link, hash);
 				}
 			}
 			self.stores.insert(id, store);
