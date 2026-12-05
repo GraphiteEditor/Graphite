@@ -29,6 +29,17 @@ pub struct NodeFlags {
 	pub forwards_input: bool,
 	pub inject_scope: bool,
 	pub asynchronous: bool,
+	/// Whether type resolution may insert this node on an edge, from `#[node_macro::node(adapter(...))]`.
+	pub adapter: Option<AdapterKind>,
+}
+
+/// How an adapter node changes the wire it is inserted on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdapterKind {
+	/// Converts the wire's element into another element type.
+	Conversion,
+	/// Changes the wire's rank, like raising an `Item` onto a `List`.
+	Rank,
 }
 
 // Translation struct between macro and definition

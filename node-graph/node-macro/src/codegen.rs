@@ -838,8 +838,14 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		footprint_invariant,
 		forwards_input,
 		inject_scope,
+		adapter,
 		..
 	} = attributes.flags;
+	let adapter = match adapter {
+		Some(AdapterKind::Conversion) => quote!(Some(gcore::registry::AdapterKind::Conversion)),
+		Some(AdapterKind::Rank) => quote!(Some(gcore::registry::AdapterKind::Rank)),
+		None => quote!(None),
+	};
 	let asynchronous = parsed.is_async;
 	let version = attributes.version.unwrap_or(1);
 	// A node returning a `Destructure` struct records its fields as output connectors
@@ -1053,6 +1059,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 						forwards_input: #forwards_input,
 						inject_scope: #inject_scope,
 						asynchronous: #asynchronous,
+						adapter: #adapter,
 					},
 					version: #version,
 					output_fields: #output_fields,
