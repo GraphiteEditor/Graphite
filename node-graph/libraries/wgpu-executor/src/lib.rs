@@ -2,6 +2,7 @@ mod buffer;
 mod context;
 mod deferred_svg_images;
 mod pipeline;
+mod raster_readback;
 mod texture_cache;
 pub mod texture_conversion;
 mod vello_adjustments;
@@ -74,6 +75,19 @@ impl WgpuExecutor {
 	/// Renders the document scene `draw` draws, with its content placed by `view`, into a new texture of `size` with straight alpha.
 	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into.
 	pub fn render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture, RenderError> {
+		Ok(self.render_vello_and_failure(size, view, draw)?.0)
+	}
+
+	/// Like [`Self::render_vello`], but failing rather than leaving transparent a part Vello GPU fails to render, for a render read back as data.
+	pub fn try_render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture, CompleteRenderError> {
+		match self.render_vello_and_failure(size, view, draw)? {
+			(_, Some(failure)) => Err(CompleteRenderError::Incomplete(failure)),
+			(texture, None) => Ok(texture),
+		}
+	}
+
+	/// The texture [`Self::render_vello`] renders, with the first failure that left part of it transparent.
+	fn render_vello_and_failure(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<(Texture, Option<String>), RenderError> {
 		let limit = self.context().device.limits().max_texture_dimension_2d;
 		if size.x > limit || size.y > limit {
 			return Err(RenderError::TextureLimit { size, limit });
@@ -83,9 +97,9 @@ impl WgpuExecutor {
 		let view = vello_gpu::kurbo::Affine::new(view.to_cols_array());
 
 		let mut canvas = self.inner.document_canvas.lock().unwrap_or_else(PoisonError::into_inner);
-		self.inner.vello_renderer.render(self, &mut canvas, draw, view, size, &texture)?;
+		let failure = self.inner.vello_renderer.render(self, &mut canvas, draw, view, size, &texture)?;
 
-		Ok(texture)
+		Ok((texture, failure))
 	}
 
 	/// Renders a scene drawn beforehand, on a canvas the caller owns, into a new texture of the scene's size with straight alpha.
@@ -210,6 +224,50 @@ pub enum RenderError {
 	TextureLimit { size: UVec2, limit: u32 },
 	#[error("Render size {size} exceeds Vello GPU's limit")]
 	VelloLimit { size: UVec2 },
+}
+
+/// Why a render read back as data failed, which unlike one for display fails where Vello GPU leaves part of it transparent.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum CompleteRenderError {
+	#[error(transparent)]
+	Render(#[from] RenderError),
+	#[error("Vello GPU failed to render: {0}")]
+	Incomplete(String),
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum DownloadError {
+	#[error("Downloading a {width} by {height} image takes a {buffer_size} byte buffer, past the GPU's limit of {limit} bytes")]
+	BufferTooLarge { width: u32, height: u32, buffer_size: u64, limit: u64 },
+	#[error("The GPU couldn't make the buffer to download a {width} by {height} image: {reason}")]
+	BufferUnmade { width: u32, height: u32, reason: String },
+	#[error("The download of a {width} by {height} image was canceled before the GPU mapped its buffer")]
+	Canceled { width: u32, height: u32 },
+	#[error(transparent)]
+	Map(#[from] wgpu::BufferAsyncError),
+	#[error(transparent)]
+	MappedRange(#[from] wgpu::MapRangeError),
+}
+
+/// Why an image's effects couldn't be carried out on its pixels.
+#[derive(Debug, thiserror::Error)]
+pub enum BakeError {
+	#[error("The effects on a {width} by {height} image can't be carried out while its transform leaves it no area or isn't finite")]
+	NoArea { width: u32, height: u32 },
+	#[error("The effects on a {width} by {height} image can't be carried out, since this GPU can't render into the formats they work in")]
+	UnsupportedFormats { width: u32, height: u32 },
+	#[error("The effects on a {width} by {height} image reach too far to render")]
+	ReachTooFar { width: u32, height: u32 },
+	#[error("The effects on a {width} by {height} image reach too far past each pixel to render it in tiles the GPU can hold")]
+	ReachPastTiles { width: u32, height: u32 },
+	#[error("The GPU's textures and buffers can't hold a tile of a {width} by {height} image's render with its effects")]
+	TileTooLarge { width: u32, height: u32 },
+	#[error(transparent)]
+	Image(#[from] raster_types::ImageError),
+	#[error(transparent)]
+	Render(#[from] CompleteRenderError),
+	#[error(transparent)]
+	Download(#[from] DownloadError),
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
