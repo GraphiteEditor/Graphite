@@ -51,8 +51,8 @@ use num_traits::Zero;
 use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
 use raster_kernels::raster_effects::adjusted_raster;
 use raster_kernels::value_effects::{
-	BlendIfStep, adjusted_color, adjusted_gradient, adjusted_gradient_with_blend_ifs, blend_ifs_span_runs, carries_out_every_effect, color_after_effects, filled_color_with_blend_ifs,
-	gradient_after_effects,
+	BlendIfStep, adjusted_color, adjusted_gradient, adjusted_gradient_with_blend_ifs, blend_ifs_span_runs, carries_out_every_effect, filled_color_after_effects, filled_color_with_blend_ifs,
+	filled_gradient_after_effects,
 };
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -121,12 +121,12 @@ impl<'a, T> ItemRef<'a, T> {
 		}
 	}
 
-	/// The alpha multiplier this item's opacity attributes apply when it serves as a paint.
-	/// Fill opacity fades a paint just as opacity does, but a masker drops it so it cannot reach the content clipped to it.
-	pub(crate) fn paint_opacity(self, for_mask: bool) -> f32 {
-		let opacity_fill = if for_mask { 1. } else { self.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) };
+	/// The fill and opacity this item's opacity attributes fade it by when it serves as a paint, the fill before its effects and the opacity after them, as for any content.
+	/// A masker drops the fill so it cannot reach the content clipped to it.
+	pub(crate) fn paint_fill_and_opacity(self, for_mask: bool) -> (f32, f32) {
+		let fill = if for_mask { 1. } else { self.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) };
 
-		(self.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) * opacity_fill) as f32
+		(fill as f32, self.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32)
 	}
 
 	/// How the item's opacity attributes and effects apply as it renders, with `content_transform` placing its content in the space it's drawn in.
@@ -2661,25 +2661,31 @@ fn paint_has_effects_beyond_its_colors(paint: &Graphic) -> bool {
 	}
 }
 
-/// The color one paint item contributes, with its effects carried out (see [`color_after_effects`]) and faded by its opacity attributes.
+/// The color one paint item contributes, faded by its fill with its effects carried out over that (see [`filled_color_after_effects`]), then faded by its opacity.
 pub(crate) fn faded_paint_color(item: ItemRef<'_, Color>, for_mask: bool) -> Option<Color> {
-	let mut color = *item.element()?;
-	if let Some(effects) = item.attribute::<Effects>(ATTR_EFFECTS) {
-		color = color_after_effects(color, effects);
-	}
+	let color = *item.element()?;
+	let (fill, opacity) = item.paint_fill_and_opacity(for_mask);
 
-	Some(color.with_alpha(color.a() * item.paint_opacity(for_mask)))
+	let filled = match item.attribute::<Effects>(ATTR_EFFECTS) {
+		Some(effects) => filled_color_after_effects(color, effects, fill),
+		None => color.with_alpha(color.a() * fill),
+	};
+	Some(filled.with_alpha(filled.a() * opacity))
 }
 
-/// The ramp one gradient paint item contributes, with its effects carried out along it (see [`gradient_after_effects`]), and the settings to read it with.
-pub(crate) fn painted_gradient(item: ItemRef<'_, Gradient>) -> Option<(Cow<'_, Gradient>, GradientSettings)> {
+/// The ramp one gradient paint item contributes, faded by its fill with its effects carried out along it (see [`filled_gradient_after_effects`]), the settings to read it with,
+/// and the opacity left to fade it by, which takes the fill too where there was nothing to carry out along the ramp.
+pub(crate) fn painted_gradient(item: ItemRef<'_, Gradient>, for_mask: bool) -> Option<(Cow<'_, Gradient>, GradientSettings, f32)> {
 	let gradient = item.element()?;
 	let settings = gradient_settings_from_item(item);
+	let (fill, opacity) = item.paint_fill_and_opacity(for_mask);
 
-	let adjusted = item.attribute::<Effects>(ATTR_EFFECTS).and_then(|effects| gradient_after_effects(gradient, settings, effects));
+	let adjusted = item
+		.attribute::<Effects>(ATTR_EFFECTS)
+		.and_then(|effects| filled_gradient_after_effects(gradient, settings, effects, fill));
 	Some(match adjusted {
-		Some((gradient, settings)) => (Cow::Owned(gradient), settings),
-		None => (Cow::Borrowed(gradient), settings),
+		Some((gradient, settings)) => (Cow::Owned(gradient), settings, opacity),
+		None => (Cow::Borrowed(gradient), settings, opacity * fill),
 	})
 }
 
@@ -3626,9 +3632,9 @@ fn apollonian_geometry(parameters: &GradientApollonian) -> vello_gpu::PencilGeom
 }
 
 /// How Vello draws one gradient paint item, in the space `multiplied_transform` places it in.
-/// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_opacity`] explains.
+/// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_fill_and_opacity`] explains.
 fn create_gradient_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transform: &DAffine2, for_mask: bool) -> Option<VelloGradientPaint> {
-	let (stops, settings) = painted_gradient(gradient_item)?;
+	let (stops, settings, paint_opacity) = painted_gradient(gradient_item, for_mask)?;
 
 	let shape = gradient_shape(gradient_item);
 	let gradient_transform: DAffine2 = gradient_item.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -3636,7 +3642,6 @@ fn create_gradient_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transf
 	let mut samples = spread_adjusted_samples(&stops, settings, shape.reaches_before_start());
 	with_two_stops_at_least(shape, &mut samples);
 
-	let paint_opacity = gradient_item.paint_opacity(for_mask);
 	if paint_opacity < 1. {
 		// A stopless ramp gets its black stop downstream, too late to be faded, so it needs one here instead
 		if samples.is_empty() {
@@ -12196,7 +12201,7 @@ mod tests {
 		// A gradient's dark start is hidden and its light end shown
 		let mut gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]));
 		stamp_effect(&mut gradient, blend_if());
-		let (ramp, settings) = painted_gradient(ItemRef::Item(&gradient)).expect("the Blend If fades the ramp");
+		let (ramp, settings, _) = painted_gradient(ItemRef::Item(&gradient), false).expect("the Blend If fades the ramp");
 		let close = |actual: Color, expected: Color| (actual.to_vec4() - expected.to_vec4()).abs().max_element() < 1e-6;
 		assert!(ramp.evaluate(0., settings).a() < 1e-6, "the start is hidden");
 		assert!(close(ramp.evaluate(1., settings), Color::WHITE), "the end shows");
@@ -12222,10 +12227,41 @@ mod tests {
 
 		let mut gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]));
 		stamp_effect(&mut gradient, invert());
-		let (ramp, settings) = painted_gradient(ItemRef::Item(&gradient)).unwrap();
+		let (ramp, settings, _) = painted_gradient(ItemRef::Item(&gradient), false).unwrap();
 		let close = |actual: Color, expected: Color| (actual.to_vec4() - expected.to_vec4()).abs().max_element() < 1e-6;
 		assert!(close(ramp.evaluate(0., settings), Color::WHITE), "the start turns white");
 		assert!(close(ramp.evaluate(1., settings), Color::BLACK), "the end turns black");
+	}
+
+	#[test]
+	fn paints_fade_by_their_fill_before_their_adjustments_and_by_their_opacity_after() {
+		use graphic_types::{Effect, EffectOperation, stamp_effect};
+
+		let close = |actual: Color, expected: Color| (actual.to_vec4() - expected.to_vec4()).abs().max_element() < 1e-6;
+		let make_opaque = || Effect::new(&EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. }));
+		let half_filled = |opacity: f64| Item::new_from_element(Color::RED).with_attribute(ATTR_OPACITY_FILL, 0.5).with_attribute(ATTR_OPACITY, opacity);
+
+		// Making a half-filled red opaque restores what the fill faded, though not what the opacity fades after it
+		let mut red = half_filled(1.);
+		stamp_effect(&mut red, make_opaque());
+		assert!(close(faded_paint_color(ItemRef::Item(&red), false).unwrap(), Color::RED));
+		let mut faded_red = half_filled(0.5);
+		stamp_effect(&mut faded_red, make_opaque());
+		assert!(close(faded_paint_color(ItemRef::Item(&faded_red), false).unwrap(), Color::RED.with_alpha(0.5)));
+
+		// Without effects, both fade it, though a masker drops the fill
+		assert!(close(faded_paint_color(ItemRef::Item(&half_filled(0.5)), false).unwrap(), Color::RED.with_alpha(0.25)));
+		assert!(close(faded_paint_color(ItemRef::Item(&half_filled(0.5)), true).unwrap(), Color::RED.with_alpha(0.5)));
+
+		// A gradient's ramp takes the fill where its effects are carried out along it, leaving only the opacity to fade it by, and otherwise leaves both
+		let half_filled_ramp = || Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_OPACITY_FILL, 0.5);
+		let mut opaque_ramp = half_filled_ramp();
+		stamp_effect(&mut opaque_ramp, make_opaque());
+		let (ramp, settings, opacity) = painted_gradient(ItemRef::Item(&opaque_ramp), false).unwrap();
+		assert!(ramp.evaluate(0.5, settings).a() > 1. - 1e-6 && opacity == 1., "{opacity}");
+		let plain_ramp = half_filled_ramp();
+		let (ramp, settings, opacity) = painted_gradient(ItemRef::Item(&plain_ramp), false).unwrap();
+		assert!(ramp.evaluate(0.5, settings).a() > 1. - 1e-6 && opacity == 0.5, "{opacity}");
 	}
 
 	/// A square 100 across covered by a `paint`.

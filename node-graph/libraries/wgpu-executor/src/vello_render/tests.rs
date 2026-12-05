@@ -1882,6 +1882,44 @@ fn paints_with_effects_beyond_their_colors_show_them_within_the_shape() {
 }
 
 #[test]
+fn a_half_filled_paint_made_opaque_looks_the_same_whether_drawn_by_its_color_or_as_content() {
+	use core_types::list::{ATTR_APPEARANCE, ATTR_EFFECTS, Item, List};
+	use core_types::{ATTR_OPACITY_FILL, Color as GraphicColor};
+	use graphic_types::adjustment::Adjustment;
+	use graphic_types::{Appearance, Coverage, EffectOperation, Effects, Graphic, Vector};
+	use rendering::{Render, RenderParams};
+	use vello_gpu::kurbo::Shape;
+
+	let size = UVec2::new(140, 140);
+	let filled_square = |operations: Vec<EffectOperation>| {
+		let paint = Item::new_from_element(GraphicColor::RED)
+			.with_attribute(ATTR_OPACITY_FILL, 0.5)
+			.with_attribute(ATTR_EFFECTS, Effects::from_operations(operations));
+		let mut square = Vector::item_from_bezpath(&Rect::new(20., 20., 120., 120.).to_path(0.1));
+		square.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::Color(paint)));
+		Graphic::VectorList(List::new_from_item(square))
+	};
+
+	// The fill fades the red before Make Opaque restores it, alike when a blur of the flat color draws it as content
+	let make_opaque = EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. });
+	let blur = EffectOperation::Blur {
+		radius_mask: Graphic::default(),
+		radius: 4.,
+		box_blur: false,
+		gamma: false,
+	};
+	for operations in [vec![make_opaque.clone()], vec![make_opaque, blur]] {
+		let count = operations.len();
+		let Some(pixels) = render(size, |scene| filled_square(operations.clone()).render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+			return;
+		};
+		for (x, y) in [(70, 70), (25, 70), (115, 115)] {
+			assert_eq!(pixel(&pixels, size, x, y), [255, 0, 0, 255], "{count} effects at ({x}, {y})");
+		}
+	}
+}
+
+#[test]
 fn feathers_fade_the_content_to_nothing_at_its_edges() {
 	use graphic_types::EffectOperation;
 

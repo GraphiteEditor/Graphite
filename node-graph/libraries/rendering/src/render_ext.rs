@@ -88,7 +88,7 @@ impl RenderExt for List<Color> {
 
 /// Adds one gradient item's paint server into `svg_defs` and returns its ID, or `None` when the item is absent or paints nothing.
 /// One painted through a mask fills a pattern spanning `bounds`, which `stroke_transform` places in the painted element's space.
-/// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_opacity`] explains.
+/// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_fill_and_opacity`] explains.
 fn render_gradient_paint(
 	item: Option<ItemRef<'_, Gradient>>,
 	svg_defs: &mut String,
@@ -101,14 +101,13 @@ fn render_gradient_paint(
 	let mut stop = String::new();
 
 	let item = item?;
-	let (stops, settings) = painted_gradient(item)?;
+	let (stops, settings, paint_opacity) = painted_gradient(item, for_mask)?;
 	let shape = gradient_shape(item);
 	let local_gradient_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 
 	let mut samples = spread_adjusted_samples(&stops, settings, shape.reaches_before_start());
 	with_two_stops_at_least(shape, &mut samples);
 
-	let paint_opacity = item.paint_opacity(for_mask);
 	if paint_opacity < 1. {
 		for (_, color, _) in &mut samples {
 			*color = color.with_alpha(color.a() * paint_opacity);
