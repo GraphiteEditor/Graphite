@@ -5487,9 +5487,11 @@ dependencies = [
  "glam",
  "graph-craft",
  "graphene-std",
+ "graphic-types",
  "interpreted-executor",
  "log",
  "node-macro",
+ "wgpu-executor",
 ]
 
 [[package]]

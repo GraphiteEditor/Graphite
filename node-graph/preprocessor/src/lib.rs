@@ -1,6 +1,8 @@
 #[macro_use]
 extern crate log;
 
+#[cfg(test)]
+mod readback_tests;
 mod value_types;
 
 use graph_craft::Type;
@@ -195,7 +197,18 @@ impl Preprocessor {
 		// We pre initialize the node registry here to avoid a deadlock
 		let into_node_registry = &*interpreted_executor::node_registry::NODE_REGISTRY;
 		let node_registry = core_types::registry::NODE_REGISTRY.lock().unwrap();
-		for (id, metadata) in core_types::registry::NODE_METADATA.lock().unwrap().iter() {
+		let node_metadata = core_types::registry::NODE_METADATA.lock().unwrap();
+
+		// The node baking an input is async, so it takes the executor, runtime, and source ID after the wire
+		let bake_environment: Vec<NodeInput> = match node_metadata.get(&bake::bake::IDENTIFIER) {
+			Some(metadata) => node_inputs(&metadata.fields, const { &NodeIOTypes::empty() }).into_iter().skip(1).collect(),
+			None => {
+				error!("The node baking `#[baked]` inputs has no metadata, so it can't be given its executor, runtime, and source ID");
+				Vec::new()
+			}
+		};
+
+		for (id, metadata) in node_metadata.iter() {
 			let id = id.clone();
 
 			let NodeMetadata {
@@ -252,13 +265,23 @@ impl Preprocessor {
 				.take(input_count)
 				.enumerate()
 				.map(|(i, inputs)| {
-					if let Some(input_adapter_identifier) = input_adapter_identifier(inputs, into_node_registry) {
+					// A `#[baked]` input gets the image wired into it through the node carrying out its pending effects, rather than an input adapter
+					let baked = fields.get(i).is_some_and(|field| field.baked);
+					let converter = if baked { Some(bake::BAKED_INPUT) } else { input_adapter_identifier(inputs, into_node_registry) };
+
+					if let Some(converter) = converter {
 						generated_nodes += 1;
 						let mut original_location = OriginalLocation::default();
 						original_location.auto_convert_index = Some(i);
+
+						let mut converter_inputs = vec![NodeInput::import(generic!(X), i)];
+						if baked {
+							converter_inputs.extend(bake_environment.iter().cloned());
+						}
+
 						let document_node = DocumentNode {
-							inputs: vec![NodeInput::import(generic!(X), i)],
-							implementation: DocumentNodeImplementation::ProtoNode(input_adapter_identifier),
+							inputs: converter_inputs,
+							implementation: DocumentNodeImplementation::ProtoNode(converter),
 							visible: true,
 							compile_metadata: forwarding,
 							original_location,

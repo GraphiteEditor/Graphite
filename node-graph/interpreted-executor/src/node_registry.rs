@@ -507,6 +507,19 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 	// Position and transform wires may feed a ranked `String` connector by formatting each element as text
 	node_types.extend(convert_adapter_node!(from_element: DVec2, element: String));
 	node_types.extend(convert_adapter_node!(from_element: DAffine2, element: String));
+	// An image wire feeds a `#[baked]` input through the node carrying out its effects on the GPU, an async node taking the executor, runtime, and source ID after the wire
+	macro_rules! bake_node {
+		($node:ty, wire: $wire:ty) => {
+			async_node!(
+				identifier: graphene_std::bake::BAKED_INPUT,
+				$node,
+				input: Context,
+				fn_params: [Context => $wire, Context => Item<wgpu_executor::WgpuExecutor>, Context => Item<graphene_std::RuntimeHandle>, Context => Item<graphene_std::SourceId>]
+			)
+		};
+	}
+	node_types.push(bake_node!(graphene_std::bake::BakeNode<_, _, _, _>, wire: Item<Raster<CPU>>));
+	node_types.push(bake_node!(graphene_std::bake::BakeListNode<_, _, _, _>, wire: List<Raster<CPU>>));
 	// The sanctioned attribute value conversions: an Item wire's elements box per cell, while a List wire boxes whole as one value
 	macro_rules! attribute_value_node {
 		(Item<$element:ty>) => {

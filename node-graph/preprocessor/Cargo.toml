@@ -31,3 +31,5 @@ futures = { workspace = true }
 glam = { workspace = true }
 node-macro = { workspace = true }
 document-loader = { workspace = true }
+graphic-types = { workspace = true }
+wgpu-executor = { workspace = true }
