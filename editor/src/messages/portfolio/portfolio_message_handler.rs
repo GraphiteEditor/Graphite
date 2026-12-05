@@ -997,7 +997,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					artboard_name,
 					artboard_count,
 				};
-				let result = self.executor.submit_document_export(document, document_id, export_config);
+				let result = self.executor.submit_document_export(document, export_config);
 
 				if let Err(description) = result {
 					responses.add(DialogMessage::DisplayDialogError {

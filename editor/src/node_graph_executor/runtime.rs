@@ -54,7 +54,7 @@ pub struct NodeRuntime {
 	previous: Option<OutputHandle>,
 
 	pending: Option<ExecutionRequest>,
-	pending_exports: Vec<(ExecutionRequest, OutputHandle)>,
+	pending_exports: Vec<(ExportRequest, OutputHandle)>,
 	pending_eyedropper: Option<ExecutionRequest>,
 	pending_thumbnails: Option<DocumentId>,
 
@@ -106,20 +106,11 @@ enum ViewportArtwork {
 pub enum GraphRuntimeRequest {
 	GraphUpdate(GraphUpdate),
 	ExecutionRequest(ExecutionRequest),
-	ThumbnailsInView {
-		layers: HashSet<NodeId>,
-		document_id: DocumentId,
-	},
-	/// Starts, changes, or with `None` stops one observation without a graph update.
-	Observe {
-		key: ObservationKey,
-		observation: Option<Observation>,
-	},
-	ClipboardSvg {
-		id: u64,
-		layers: Vec<NodeId>,
-	},
+	ThumbnailsInView { layers: HashSet<NodeId>, document_id: DocumentId },
+	Export(ExportRequest),
+	ClipboardSvg { id: u64, layers: Vec<NodeId> },
 	RenderOverlays(OverlayContext),
+	Observe { key: ObservationKey, observation: Option<Observation> },
 }
 
 #[derive(Debug)]
@@ -243,17 +234,17 @@ impl NodeRuntime {
 						.expect("Failed to send response");
 				}
 				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_eyedropper => self.pending_eyedropper = Some(request),
-				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_export => match self.output.clone() {
-					Some(output) => {
-						self.pending_exports.push((request, output));
-						self.dirty.store(true, Ordering::Release);
-					}
-					None => self.send_result(request.execution_id, ExecutionResult::Uncompiled),
-				},
 				GraphRuntimeRequest::ExecutionRequest(request) => {
 					self.pending = Some(request);
 					self.dirty.store(true, Ordering::Release);
 				}
+				GraphRuntimeRequest::Export(request) => match self.output.clone() {
+					Some(output) => {
+						self.pending_exports.push((request, output));
+						self.dirty.store(true, Ordering::Release);
+					}
+					None => self.send_export(request.export_id, ExecutionResult::Uncompiled),
+				},
 				GraphRuntimeRequest::ThumbnailsInView { layers, document_id } => {
 					self.thumbnails.set_in_view(layers);
 					self.pending_thumbnails = Some(document_id);
@@ -386,14 +377,12 @@ impl NodeRuntime {
 		Some(frame)
 	}
 
-	async fn run_export(&mut self, request: ExecutionRequest, output: OutputHandle) {
-		let result = self.evaluate(&output, request);
-		if matches!(result, Some(ExecutionResult::Pending | ExecutionResult::Partial(_))) {
+	async fn run_export(&mut self, request: ExportRequest, output: OutputHandle) {
+		let mut result = self.execute(&output, request.render_config);
+		if matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
 			self.pending_exports.push((request, output));
 			return;
 		}
-
-		let Some(mut result) = result else { return };
 
 		if let Some(RenderOutput { data, .. }) = result.render_output()
 			&& let RenderOutputType::Texture(texture) = data
@@ -401,8 +390,7 @@ impl NodeRuntime {
 			let (buffer, width, height) = self.read_back(texture.clone()).await.to_flat_u8();
 			*data = RenderOutputType::Buffer { data: buffer, width, height };
 		}
-		let observations = self.observer.evaluate(&self.executor, self.old_graph.as_ref());
-		self.respond(request, result, observations).await;
+		self.send_export(request.export_id, result);
 	}
 
 	async fn run_eyedropper(&mut self, mut request: ExecutionRequest) {
@@ -432,8 +420,18 @@ impl NodeRuntime {
 			render_config.export_format = ExportFormat::Svg;
 		}
 
+		match self.execute(output, render_config) {
+			ExecutionResult::Panic(payload) => {
+				self.send_result(execution_id, ExecutionResult::Panic(payload));
+				None
+			}
+			result => Some(result),
+		}
+	}
+
+	fn execute(&mut self, output: &OutputHandle, render_config: RenderConfig) -> ExecutionResult {
 		let context = render_config.into_context_with_generations(self.async_runtime().snapshot());
-		let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(output, context))) {
+		match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(output, context))) {
 			Ok(Ok(Poll::Pending)) => ExecutionResult::Pending,
 			Ok(Ok(Poll::Partial(value))) => ExecutionResult::Partial(value),
 			Ok(Ok(Poll::Final(value))) => ExecutionResult::Value(value),
@@ -443,12 +441,8 @@ impl NodeRuntime {
 			}
 			Ok(Ok(Poll::Error(error))) => ExecutionResult::Error(self.resolve_errors(output, &error)),
 			Ok(Err(error)) => ExecutionResult::Error(EvaluationErrors(Box::new([(Arc::clone(NodeError::new(error.to_string()).error()), NodeErrorTrace::default())]))),
-			Err(payload) => {
-				self.send_result(execution_id, ExecutionResult::Panic(payload));
-				return None;
-			}
-		};
-		Some(result)
+			Err(payload) => ExecutionResult::Panic(payload),
+		}
 	}
 
 	fn send_result(&self, execution_id: u64, result: ExecutionResult) {
@@ -464,15 +458,15 @@ impl NodeRuntime {
 		self.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(response))).expect("Failed to send response");
 	}
 
+	fn send_export(&self, id: u64, result: ExecutionResult) {
+		self.sender.send(NodeGraphUpdate::Export { id, result: Box::new(result) }).expect("Failed to send response");
+	}
+
 	async fn respond(&mut self, request: ExecutionRequest, result: ExecutionResult, observations: HashMap<ObservationKey, InspectResult>) {
 		let mut responses = VecDeque::new();
 
 		// While the graph fails to compile, thumbnails stay stale to render once it compiles, not from the last network that did
-		let dropped_thumbnails = if self.output.is_none() || request.render_config.for_export {
-			Vec::new()
-		} else {
-			self.update_thumbnails(&mut responses).await
-		};
+		let dropped_thumbnails = if self.output.is_none() { Vec::new() } else { self.update_thumbnails(&mut responses).await };
 
 		#[cfg(all(target_family = "wasm", feature = "wasm"))]
 		let mut result = result;
@@ -701,7 +695,7 @@ mod tests {
 			bounds: ExportBounds::AllArtwork,
 			..Default::default()
 		};
-		executor.submit_document_export(document, document_id, export_config).unwrap();
+		executor.submit_document_export(document, export_config).unwrap();
 	}
 
 	/// Whether the runtime evaluated the graph since this was last called.
@@ -1186,19 +1180,40 @@ mod tests {
 		editor.dispatch(Message::Wake);
 
 		send_export(&mut editor, FileType::Svg);
-		let failed_export = ExecutionResponse {
-			execution_id: editor.portfolio_message_handler().executor.futures.back().unwrap().0,
-			result: ExecutionResult::Error(EvaluationErrors(Box::new([]))),
-			responses: VecDeque::new(),
-			dropped_thumbnails: Vec::new(),
-			observations: HashMap::new(),
-		};
-		editor.runtime.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(failed_export))).unwrap();
+		let id = *editor.portfolio_message_handler().executor.exports.keys().next().unwrap();
+		let result = Box::new(ExecutionResult::Error(EvaluationErrors(Box::new([]))));
+		editor.runtime.sender.send(NodeGraphUpdate::Export { id, result }).unwrap();
 		let messages = respond_to_last_request(&mut editor, ExecutionResult::Value(rendered(empty_svg())));
 		let shows_dialog = messages.iter().any(|message| matches!(message, FrontendMessage::DisplayDialog { .. }));
 		assert!(shows_dialog, "the export should say it failed");
 		assert!(!failed(&messages), "the failed export marked the viewport's render as failed");
 		assert!(drawn_in(&messages).is_some(), "the frame that followed the failed export was dropped");
+	}
+
+	#[tokio::test]
+	async fn an_export_answered_behind_a_failed_frame_is_still_saved() {
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		send_export(&mut editor, FileType::Svg);
+		let failed_frame = ExecutionResponse {
+			execution_id: last_request(&editor).unwrap(),
+			result: ExecutionResult::Error(EvaluationErrors(Box::new([]))),
+			responses: VecDeque::new(),
+			dropped_thumbnails: Vec::new(),
+			observations: HashMap::new(),
+		};
+		editor.runtime.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(failed_frame))).unwrap();
+		let id = *editor.portfolio_message_handler().executor.exports.keys().next().unwrap();
+		let result = Box::new(ExecutionResult::Value(rendered(empty_svg())));
+		editor.runtime.sender.send(NodeGraphUpdate::Export { id, result }).unwrap();
+
+		let messages = editor.dispatch(Message::Wake);
+		let saved = messages.iter().any(|message| matches!(message, FrontendMessage::TriggerSaveFile { .. }));
+		assert!(failed(&messages), "the frame should be reported as failed");
+		assert!(saved, "the export answered behind the failed frame was dropped");
 	}
 
 	#[tokio::test]

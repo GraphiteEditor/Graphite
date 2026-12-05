@@ -33,6 +33,12 @@ pub struct ExecutionRequest {
 	render_config: RenderConfig,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExportRequest {
+	export_id: u64,
+	render_config: RenderConfig,
+}
+
 pub struct ExecutionResponse {
 	execution_id: u64,
 	result: ExecutionResult,
@@ -116,15 +122,24 @@ pub enum NodeGraphUpdate {
 		id: u64,
 		svg: Option<String>,
 	},
+	Export {
+		id: u64,
+		result: Box<ExecutionResult>,
+	},
 }
 
 #[derive(Debug)]
 pub struct NodeGraphExecutor {
 	sender: Sender<GraphRuntimeRequest>,
+
 	receiver: Receiver<NodeGraphUpdate>,
 	current_execution_id: u64,
 	futures: VecDeque<(u64, ExecutionContext)>,
 	pending: Option<(u64, ExecutionContext)>,
+
+	current_export_id: u64,
+	exports: HashMap<u64, ExportConfig>,
+
 	node_graph_hash: u64,
 	/// The document whose network the graph runtime was last sent.
 	node_graph_document: Option<DocumentId>,
@@ -148,7 +163,6 @@ pub struct NodeGraphExecutor {
 
 #[derive(Debug, Clone)]
 struct ExecutionContext {
-	export_config: Option<ExportConfig>,
 	document_id: DocumentId,
 	/// The view the render was asked for, which the footprints it reports back are measured in.
 	document_to_viewport: DAffine2,
@@ -183,6 +197,8 @@ impl NodeGraphExecutor {
 			futures: Default::default(),
 			pending: None,
 			current_execution_id: 0,
+			current_export_id: 0,
+			exports: HashMap::new(),
 			node_graph_hash: 0,
 			node_graph_document: None,
 			previous_node_to_inspect: Vec::new(),
@@ -337,7 +353,6 @@ impl NodeGraphExecutor {
 		self.futures.push_back((
 			execution_id,
 			ExecutionContext {
-				export_config: None,
 				document_id,
 				document_to_viewport: viewport.transform,
 				measure_fill: None,
@@ -404,7 +419,6 @@ impl NodeGraphExecutor {
 		self.futures.push_back((
 			execution_id,
 			ExecutionContext {
-				export_config: None,
 				document_id,
 				document_to_viewport: viewport.transform,
 				measure_fill: None,
@@ -415,7 +429,7 @@ impl NodeGraphExecutor {
 	}
 
 	/// Evaluates a node graph for export
-	pub fn submit_document_export(&mut self, document: &mut DocumentMessageHandler, document_id: DocumentId, export_config: ExportConfig) -> Result<(), String> {
+	pub fn submit_document_export(&mut self, document: &mut DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
 		let network = document.network_interface.document_network().clone();
 		let previewed = document.network_interface.previewed_nodes();
 		let resources = document.resources.registry.clone();
@@ -468,16 +482,10 @@ impl NodeGraphExecutor {
 				observations: self.observations(&document.network_interface),
 			}))
 			.map_err(|e| e.to_string())?;
-		let execution_id = self.queue_execution(render_config);
-		self.futures.push_back((
-			execution_id,
-			ExecutionContext {
-				export_config: Some(export_config),
-				document_id,
-				document_to_viewport: viewport.transform,
-				measure_fill: None,
-			},
-		));
+		let export_id = self.current_export_id;
+		self.current_export_id += 1;
+		self.sender.send(GraphRuntimeRequest::Export(ExportRequest { export_id, render_config })).map_err(|e| e.to_string())?;
+		self.exports.insert(export_id, export_config);
 
 		Ok(())
 	}
@@ -491,8 +499,8 @@ impl NodeGraphExecutor {
 		}
 
 		let mut all_dropped_thumbnails = Vec::new();
-		let mut results = self.receiver.try_iter().collect::<Vec<_>>().into_iter();
-		for response in results.by_ref() {
+		let results = self.receiver.try_iter().collect::<Vec<_>>();
+		for response in results {
 			match response {
 				NodeGraphUpdate::ExecutionResponse(execution_response) => {
 					let ExecutionResponse {
@@ -506,12 +514,17 @@ impl NodeGraphExecutor {
 					} = *execution_response;
 					all_dropped_thumbnails.extend(dropped_thumbnails.iter().copied());
 
-					self.futures
-						.retain(|(queued_execution_id, execution_context)| *queued_execution_id >= execution_id || execution_context.export_config.is_some());
+					while let Some(&(queued_execution_id, _)) = self.futures.front() {
+						if queued_execution_id < execution_id {
+							self.futures.pop_front();
+						} else {
+							break;
+						}
+					}
 
-					let execution_context = if let Some(index) = self.futures.iter().position(|&(queued_execution_id, _)| queued_execution_id == execution_id) {
-						let (_, execution_context) = self.futures.remove(index).expect("the index was just found");
-						if execution_context.export_config.is_none() && execution_context.measure_fill.is_none() {
+					let execution_context = if self.futures.front().is_some_and(|&(queued_execution_id, _)| queued_execution_id == execution_id) {
+						let (_, execution_context) = self.futures.pop_front().expect("the front was just checked");
+						if execution_context.measure_fill.is_none() {
 							self.pending = Some((execution_id, execution_context.clone()));
 						}
 						execution_context
@@ -566,7 +579,7 @@ impl NodeGraphExecutor {
 					responses.add(OverlaysMessage::Draw);
 
 					// A pending graph keeps the last frame, and the errors shown with it
-					if execution_context.export_config.is_none() && !matches!(result, ExecutionResult::Pending) {
+					if !matches!(result, ExecutionResult::Pending) {
 						let errors = match &result {
 							ExecutionResult::Fallback(_, errors) | ExecutionResult::Error(errors) => {
 								let in_document = |path: &&[NodeId]| {
@@ -631,20 +644,16 @@ impl NodeGraphExecutor {
 					let node_graph_output = match node_graph_output {
 						Ok(output) => output,
 						Err(message) => {
-							if let Some(message) = &message {
-								log::error!("Node graph evaluation failed:\n{message}");
-							}
-							if execution_context.export_config.is_some() {
-								responses.add(export_failure_dialog(message));
-								continue;
-							}
-
 							// Clear the click targets while the graph is in an un-renderable state
 							document.network_interface.update_click_targets(HashMap::new(), HashSet::new());
 							document.network_interface.update_outlines(HashMap::new());
 							document.network_interface.update_vector_modify(HashMap::new());
+							if let Some(message) = &message {
+								log::error!("Node graph evaluation failed:\n{message}");
+							}
+
 							responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
-							break;
+							continue;
 						}
 					};
 
@@ -662,10 +671,8 @@ impl NodeGraphExecutor {
 					}
 					document.network_interface.update_vector_modify(path_contents(&observations));
 
-					match (node_graph_output, execution_context.export_config) {
-						(Some(node_graph_output), Some(export_config)) => self.process_export(node_graph_output, export_config, document, responses),
-						(Some(node_graph_output), None) => self.process_node_graph_output(node_graph_output, execution_context.document_to_viewport, render_status, responses),
-						(None, _) => {}
+					if let Some(node_graph_output) = node_graph_output {
+						self.process_node_graph_output(node_graph_output, execution_context.document_to_viewport, render_status, responses);
 					}
 					responses.add(DeferMessage::TriggerGraphRun {
 						execution_id,
@@ -720,7 +727,7 @@ impl NodeGraphExecutor {
 							});
 
 							responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
-							break;
+							continue;
 						}
 						Ok(result) => result,
 					};
@@ -753,34 +760,7 @@ impl NodeGraphExecutor {
 					}
 				}
 				NodeGraphUpdate::ClipboardSvg { id, svg } => responses.add(ClipboardMessage::Rendered { id, svg }),
-			}
-		}
-
-		// An error leaves the later responses unapplied, but the runtime still dropped and rendered their thumbnails
-		for response in results {
-			match response {
-				NodeGraphUpdate::ExecutionResponse(execution_response) => {
-					let execution_context = self.execution_context(execution_response.execution_id);
-
-					if execution_context.is_some_and(|context| context.document_id == document_id) {
-						document.layers_in_view.forget_thumbnails(&execution_response.dropped_thumbnails, responses);
-					}
-					if matches!(execution_response.result, ExecutionResult::Uncompiled) && execution_context.is_some_and(|context| context.export_config.is_some()) {
-						responses.add(export_failure_dialog(None));
-					}
-					self.futures
-						.retain(|(execution_id, execution_context)| *execution_id != execution_response.execution_id || execution_context.export_config.is_none());
-
-					all_dropped_thumbnails.extend(execution_response.dropped_thumbnails);
-				}
-				NodeGraphUpdate::Thumbnails {
-					responses: thumbnails,
-					document_id: thumbnails_document,
-				} if thumbnails_document == document_id => {
-					Self::receive_thumbnails(document, thumbnails, responses);
-				}
-				NodeGraphUpdate::ClipboardSvg { id, svg } => responses.add(ClipboardMessage::Rendered { id, svg }),
-				_ => {}
+				NodeGraphUpdate::Export { id: export_id, result } => self.receive_export(export_id, *result, document, responses),
 			}
 		}
 
@@ -794,15 +774,6 @@ impl NodeGraphExecutor {
 				None => responses.add(thumbnail),
 			}
 		}
-	}
-
-	/// What an execution was submitted for, while it's still queued or pending.
-	fn execution_context(&self, execution_id: u64) -> Option<&ExecutionContext> {
-		self.futures
-			.iter()
-			.chain(&self.pending)
-			.find(|(queued_execution_id, _)| *queued_execution_id == execution_id)
-			.map(|(_, execution_context)| execution_context)
 	}
 
 	// TODO: Eventually remove this document upgrade code
@@ -918,7 +889,6 @@ impl NodeGraphExecutor {
 		self.futures.push_back((
 			execution_id,
 			ExecutionContext {
-				export_config: None,
 				document_id,
 				document_to_viewport: viewport.transform,
 				measure_fill: Some((network_path, fill_node_id, gradient)),
@@ -1078,6 +1048,27 @@ impl NodeGraphExecutor {
 		responses.add(FrontendMessage::UpdateRenderStatus { status: render_status });
 	}
 
+	fn receive_export(&mut self, export_id: u64, result: ExecutionResult, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+		let Some(export_config) = self.exports.remove(&export_id) else { return };
+
+		let failure = match result {
+			ExecutionResult::Value(value) | ExecutionResult::Fallback(value, _) => return self.process_export(value, export_config, document, responses),
+			ExecutionResult::Error(errors) => Some(errors.to_string()),
+			ExecutionResult::Panic(payload) => {
+				let message = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+				Some(format!("Panicked: {}", message.unwrap_or("no message")))
+			}
+			ExecutionResult::Pending | ExecutionResult::Partial(_) | ExecutionResult::Uncompiled => None,
+		};
+		if let Some(message) = &failure {
+			log::error!("Node graph evaluation failed:\n{message}");
+		}
+		responses.add(DialogMessage::DisplayDialogError {
+			title: "Unable to export document".to_string(),
+			description: failure.unwrap_or_else(|| "The node graph has errors that prevent it from rendering.".to_string()),
+		});
+	}
+
 	fn process_export(&self, node_graph_output: TaggedValue, export_config: ExportConfig, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 		let ExportConfig {
 			file_type,
@@ -1196,14 +1187,6 @@ fn measure_fill_geometry(data: &Arc<dyn Any + Send + Sync>) -> Option<(DAffine2,
 		return Some((bounding_box_affine, DAffine2::IDENTITY));
 	}
 	None
-}
-
-/// Says why an export saved nothing, given the evaluation's error, or else the graph's failure to compile.
-fn export_failure_dialog(evaluation_error: Option<String>) -> DialogMessage {
-	DialogMessage::DisplayDialogError {
-		title: "Unable to export document".to_string(),
-		description: evaluation_error.unwrap_or_else(|| "The node graph has errors that prevent it from rendering.".to_string()),
-	}
 }
 
 fn path_content_observations(network_interface: &NodeNetworkInterface) -> impl Iterator<Item = (ObservationKey, Observation)> {
