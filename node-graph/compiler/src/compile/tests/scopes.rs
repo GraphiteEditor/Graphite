@@ -86,7 +86,7 @@ fn an_injected_node_reading_another_injection_lowers_after_it() {
 	for reader_interns_its_key_first in [false, true] {
 		let (outer_key, inner_key) = ("number", "base");
 		let mut store = Store::default();
-		let add_reader =|store: &mut Store| store.add_node(ROOT, NodeId(3), proto_node("Reader", vec![scope(outer_key)])).unwrap();
+		let add_reader = |store: &mut Store| store.add_node(ROOT, NodeId(3), proto_node("Reader", vec![scope(outer_key)])).unwrap();
 		if reader_interns_its_key_first {
 			add_reader(&mut store);
 		}
