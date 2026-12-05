@@ -1,5 +1,6 @@
 mod caching;
 mod lowering;
+mod registry;
 mod scopes;
 mod translation;
 mod typing;
@@ -68,6 +69,7 @@ fn test_registry() -> RegistryDescription {
 	RegistryDescription {
 		context: concrete("Context"),
 		signatures,
+		nodes: Vec::new(),
 	}
 }
 

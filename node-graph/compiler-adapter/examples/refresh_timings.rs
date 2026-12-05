@@ -1,3 +1,4 @@
+use core_types::registry::NODE_METADATA;
 use core_types::{Context, concrete};
 use graph_craft::document::{NodeInput, NodeNetwork};
 use graph_craft::util::DEMO_ART;
@@ -43,7 +44,9 @@ fn main() {
 	let signatures = NODE_REGISTRY
 		.iter()
 		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
-	let registry = registry_description(&concrete!(Context), signatures);
+	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
+	let registry = registry_description(&concrete!(Context), signatures, node_metadata.iter());
+	drop(node_metadata);
 
 	println!(
 		"{:>26} {:>7} {:>14} {:>14} {:>16} {:>12} {:>10} {:>9} {:>7}",

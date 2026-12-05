@@ -32,6 +32,7 @@ fn cache_with(signatures: Vec<SignatureDescription>) -> CompileCache {
 	CompileCache::new(&RegistryDescription {
 		context: concrete("Context"),
 		signatures,
+		nodes: Vec::new(),
 	})
 }
 
