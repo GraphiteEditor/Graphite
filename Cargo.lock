@@ -2648,9 +2648,8 @@ dependencies = [
 name = "graphene-compiler"
 version = "0.0.0"
 dependencies = [
+ "graphene-compiler-interface",
  "rustc-hash 2.1.3",
- "siphasher",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2663,6 +2662,14 @@ dependencies = [
  "graph-craft",
  "graphene-compiler",
  "rustc-hash 2.1.3",
+]
+
+[[package]]
+name = "graphene-compiler-interface"
+version = "0.0.0"
+dependencies = [
+ "siphasher",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
