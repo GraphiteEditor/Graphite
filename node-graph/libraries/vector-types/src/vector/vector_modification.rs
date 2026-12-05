@@ -3,7 +3,6 @@ use crate::vector::flatten::WorkingVector;
 use crate::vector::misc::{BezierHandles, HandleId, HandleType};
 use crate::vector::path::{CurveType, Path, curve_types_of};
 use core_types::list::{ATTR_ID, List};
-use core_types::uuid::generate_uuid;
 use dyn_any::DynAny;
 use glam::DVec2;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1086,14 +1085,47 @@ impl VectorModification {
 	}
 }
 
-// Intentionally non-deterministic: fields contain HashMaps with non-deterministic iteration order,
-// so we use a UUID to always bust the cache and force re-evaluation when any modification is present.
-// This will not actually lead to a cache invalidation in most cases due to the
-// graph inputs being wrapped in a `MemoHash` wrapper.
+// Hash sets and maps are hashed in key order, so equal modifications hash equally regardless of iteration order
+impl graphene_hash::CacheHash for PointModification {
+	fn cache_hash<H: core::hash::Hasher>(&self, state: &mut H) {
+		self.add.cache_hash(state);
+		sorted_set(&self.remove).cache_hash(state);
+		sorted_map(&self.delta).cache_hash(state);
+	}
+}
+
+impl graphene_hash::CacheHash for SegmentModification {
+	fn cache_hash<H: core::hash::Hasher>(&self, state: &mut H) {
+		self.add.cache_hash(state);
+		sorted_set(&self.remove).cache_hash(state);
+		sorted_map(&self.start_point).cache_hash(state);
+		sorted_map(&self.end_point).cache_hash(state);
+		sorted_map(&self.handle_primary).cache_hash(state);
+		sorted_map(&self.handle_end).cache_hash(state);
+	}
+}
+
 impl graphene_hash::CacheHash for VectorModification {
 	fn cache_hash<H: core::hash::Hasher>(&self, state: &mut H) {
-		core::hash::Hash::hash(&generate_uuid(), state);
+		self.points.cache_hash(state);
+		self.segments.cache_hash(state);
+		sorted_set(&self.add_g1_continuous).cache_hash(state);
+		sorted_set(&self.remove_g1_continuous).cache_hash(state);
+		sorted_set(&self.path_breaks).cache_hash(state);
+		sorted_set(&self.turned_on_load).cache_hash(state);
 	}
+}
+
+fn sorted_set<T: Ord>(set: &HashSet<T>) -> Vec<&T> {
+	let mut items: Vec<_> = set.iter().collect();
+	items.sort_unstable();
+	items
+}
+
+fn sorted_map<K: Ord, V>(map: &HashMap<K, V>) -> Vec<(&K, &V)> {
+	let mut entries: Vec<_> = map.iter().collect();
+	entries.sort_unstable_by_key(|&(key, _)| key);
+	entries
 }
 
 // TODO: Do we want to enforce that all serialized/deserialized hashmaps are a vec of tuples?
@@ -1261,6 +1293,23 @@ mod tests {
 		pairs.sort();
 
 		format!("{anchors:?}\n{segments:?}\n{strokes:?}\n{pairs:?}")
+	}
+
+	fn cache_hash(modification: &VectorModification) -> u64 {
+		let mut hasher = std::hash::DefaultHasher::new();
+		graphene_hash::CacheHash::cache_hash(modification, &mut hasher);
+		std::hash::Hasher::finish(&hasher)
+	}
+
+	#[test]
+	fn equal_modifications_hash_equally() {
+		let (vector, paths) = mixed_geometry();
+
+		let first = VectorModification::create_from_vector(&vector, &paths);
+		let second = VectorModification::create_from_vector(&vector, &paths);
+
+		assert_eq!(cache_hash(&first), cache_hash(&first));
+		assert_eq!(cache_hash(&first), cache_hash(&second));
 	}
 
 	/// Every curve type, a weld where they change, a smooth anchor, and a second subpath.
