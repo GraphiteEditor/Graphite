@@ -1,5 +1,6 @@
 use core_types::registry::NODE_METADATA;
 use core_types::{Context, concrete};
+use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeInput, NodeNetwork};
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::Store;
@@ -32,12 +33,16 @@ fn median(mut samples: Vec<Duration>) -> Duration {
 
 fn number(value: u64) -> InputDescription {
 	InputDescription::Value(ValueDescription {
-		ty: TypeDescription::Concrete("f64".to_string()),
+		ty: TypeDescription::Item(Box::new(TypeDescription::Concrete("f64".to_string()))),
 		hash: ContentHash([value, 0]),
 		#[expect(clippy::cast_precision_loss, reason = "only distinct benchmark values are needed")]
 		payload: Arc::new(value as f64),
 		constant: None,
 	})
+}
+
+fn is_number_value(input: &NodeInput) -> bool {
+	matches!(input, NodeInput::Value { tagged_value, .. } if matches!(**tagged_value, TaggedValue::Number(_)))
 }
 
 fn main() {
@@ -72,7 +77,7 @@ fn main() {
 		let Some((&edited, input)) = document
 			.nodes
 			.iter()
-			.find_map(|(id, node)| (0..).zip(&node.inputs).find(|(_, input)| matches!(input, NodeInput::Value { .. })).map(|(index, _)| (id, index)))
+			.find_map(|(id, node)| (0..).zip(&node.inputs).find(|(_, input)| is_number_value(input)).map(|(index, _)| (id, index)))
 		else {
 			continue;
 		};
