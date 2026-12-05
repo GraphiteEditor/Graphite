@@ -331,6 +331,7 @@
 	}
 
 	const dragToggleListener: DragToggleListener = {
+		groups: ["layer-visibility", "layer-lock", "layer-chain-visibility"],
 		activeGroupChanged: (group) => {
 			activeDragToggleGroup = group;
 		},
@@ -340,6 +341,15 @@
 
 	function toggleNodeVisibilityLayerPanel(id: bigint) {
 		editor.toggleNodeVisibilityLayerPanel(id);
+	}
+
+	// Middle-clicking one of the chain's node buttons toggles that node's visibility
+	function chainIconsAuxClick(e: MouseEvent, listing: LayerListingInfo) {
+		if (e.button !== 1) return;
+
+		const chainNodeButton = e.target instanceof Element ? e.target.closest("[data-chain-node]") : undefined;
+		const chainNode = chainNodeButton ? listing.entry?.chainNodes[Number(chainNodeButton.getAttribute("data-chain-node"))] : undefined;
+		if (chainNode) toggleNodeVisibilityLayerPanel(chainNode.id);
 	}
 
 	function toggleLayerLock(id: bigint) {
@@ -1194,6 +1204,7 @@
 						on:pointerdown={(e) => layerPointerDown(e, listing)}
 						on:click={(e) => selectLayerWithModifiers(e, listing)}
 						on:dblclick={(e) => chainIconsDoubleClick(e, listing)}
+						on:auxclick={(e) => chainIconsAuxClick(e, listing)}
 						on:pointerenter={() => hoverRow(index)}
 						on:pointerleave={() => (hoveredRowIndex = undefined)}
 					>
@@ -1343,6 +1354,8 @@
 													data-chain-node={slot.nodeIndex}
 													data-chain-gap-before={slot.reorderablePosition}
 													data-chain-gap-after={slot.reorderablePosition === undefined ? undefined : slot.reorderablePosition + 1}
+													data-middle-drag-toggle-group="layer-chain-visibility"
+													data-drag-toggle-state={chainNode.visible ? "visible" : "hidden"}
 												/>
 											{/if}
 										{/if}
@@ -1359,11 +1372,16 @@
 											: entry.chainExpanded
 												? "Stop listing this layer's chain one node per row."
 												: "List this layer's chain one node per row, beneath the layer."}
+										data-middle-drag-toggle-group="layer-chain-visibility"
+										data-drag-toggle-state={entry.visible ? "visible" : "hidden"}
 										on:click={(e) => {
 											// Without a chain to expand, a click selects the layer as it does elsewhere in the row
 											if (entry.chainNodes.length === 0) return;
 											e.stopPropagation();
 											editor.toggleLayerChainExpanded(listing.id);
+										}}
+										on:auxclick={(e) => {
+											if (e.button === 1) toggleNodeVisibilityLayerPanel(listing.id);
 										}}
 									>
 										<IconLabel
@@ -1395,10 +1413,15 @@
 								data-chain-row-node={slot.nodeIndex}
 								data-chain-gap-before={slot.reorderablePosition}
 								data-chain-gap-after={slot.reorderablePosition === undefined ? undefined : slot.reorderablePosition + 1}
+								data-middle-drag-toggle-group="layer-chain-visibility"
+								data-drag-toggle-state={chainNode.visible ? "visible" : "hidden"}
 								on:pointerdown={(e) => {
 									if (e.button === 0 && draggable) chainNodePointerDown(e, listing, chainNode);
 								}}
 								on:click={(e) => chainNodeClick(e, listing, chainNode.id)}
+								on:auxclick={(e) => {
+									if (e.button === 1) toggleNodeVisibilityLayerPanel(chainNode.id);
+								}}
 								on:dblclick={(e) => {
 									// Only the node's icon opens it in the graph
 									if (e.target instanceof Element && e.target.closest("[data-chain-node-row-icon]")) editor.showNodeInGraph(chainNode.id);

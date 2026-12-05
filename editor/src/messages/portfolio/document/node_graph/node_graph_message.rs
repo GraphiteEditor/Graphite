@@ -170,6 +170,8 @@ pub enum NodeGraphMessage {
 	PointerOutsideViewport {
 		shift: Key,
 	},
+	/// Sent when the middle button is released where it was pressed in the graph, rather than having panned it.
+	MiddleClick,
 	/// Sent every frame while a dragged wire hovers a node, to expand it once the hover delay passes.
 	WireHoverTick,
 	/// Sends where everything gliding into place is drawn, along with the wires that follow it.
@@ -437,6 +439,7 @@ impl NodeGraphMessage {
 			| Self::PointerMove { .. }
 			| Self::PointerUp
 			| Self::PointerOutsideViewport { .. }
+			| Self::MiddleClick
 			| Self::WireHoverTick
 			| Self::SendGlide
 			| Self::GlideTick
