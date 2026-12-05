@@ -210,11 +210,14 @@ impl Graph {
 
 		match target {
 			HashTarget::Node(location, id) => {
-				if let Ok(network) = self.network_mut(location)
-					&& let Some(node) = network.nodes.get_mut(&id)
-				{
+				let Ok(network) = self.network_mut(location) else { return };
+				let injected = network.injects(id);
+				if let Some(node) = network.nodes.get_mut(&id) {
 					node.cone_hash = Some(hash);
 					node.rehashed_at = generation;
+				}
+				if injected {
+					self.injections_changed_at = generation;
 				}
 			}
 			HashTarget::Network(location) => {

@@ -77,7 +77,8 @@ impl<'store> Snapshot<'store> {
 
 	#[must_use]
 	pub fn free_scope_key_names(&self, location: NetworkLocation) -> Vec<String> {
-		self.free_scope_keys(location).iter().map(|&key| self.identifier(key).to_string()).collect()
+		let free_scope_keys = self.network(location).map_or(&[][..], |network| network.free_scope_keys.as_slice());
+		free_scope_keys.iter().map(|&key| self.identifier(key).to_string()).collect()
 	}
 
 	pub(crate) fn node_count(self) -> usize {
@@ -100,16 +101,16 @@ impl<'store> Snapshot<'store> {
 		self.network(location)?.scope_injections.get(&key).map(|&(node, _)| node)
 	}
 
-	pub(crate) fn free_scope_keys(self, location: NetworkLocation) -> &'store [IdentifierId] {
-		self.network(location).map_or(&[], |network| network.free_scope_keys.as_slice())
+	pub(crate) fn injected_nodes(self, location: NetworkLocation) -> impl Iterator<Item = NodeId> + 'store {
+		self.network(location).into_iter().flat_map(|network| network.scope_injections.values().map(|&(node, _)| node))
+	}
+
+	pub(crate) fn injections_changed_at(self) -> Generation {
+		self.store.graph.injections_changed_at()
 	}
 
 	pub(crate) fn find_identifier(self, name: &str) -> Option<IdentifierId> {
 		self.store.identifiers.find(name)
-	}
-
-	pub(crate) fn injected_nodes_read_by(self, location: NetworkLocation, node: &'store Node) -> impl Iterator<Item = NodeId> + 'store {
-		self.network(location).into_iter().flat_map(move |network| self.store.graph.injected_nodes_read_by(network, node))
 	}
 
 	pub(crate) fn value(self, slot: ValueSlot) -> Option<&'store Value> {

@@ -63,6 +63,12 @@ pub(crate) struct Network {
 	pub(crate) rehashed_at: Generation,
 }
 
+impl Network {
+	pub(crate) fn injects(&self, node: NodeId) -> bool {
+		self.scope_injections.values().any(|&(injected, _)| injected == node)
+	}
+}
+
 pub(crate) fn connect(consumers: &mut MultiMap<NodeId, NodeId>, consumer: NodeId, inputs: &[Input]) {
 	for upstream in upstream_nodes(inputs) {
 		consumers.insert(upstream, consumer);

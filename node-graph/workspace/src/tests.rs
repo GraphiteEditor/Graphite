@@ -204,6 +204,18 @@ fn editing_the_environment_injection_reaches_the_linked_reader() {
 }
 
 #[test]
+fn an_injection_added_inside_the_linked_document_rebinds_its_reader() {
+	let mut workspace = Workspace::default();
+	let mut cache = test_cache();
+	environment_with_linked_reader(&mut workspace);
+	compile_document(&mut workspace, 1, &mut cache);
+
+	inject_number(&mut workspace, 2, 8);
+
+	assert_eq!(compile_document(&mut workspace, 1, &mut cache).first_input.as_deref(), Some("Unrelated"));
+}
+
+#[test]
 fn a_link_to_a_missing_document_is_reported() {
 	let mut workspace = Workspace::default();
 	link_to(&mut workspace, 1, 3);
