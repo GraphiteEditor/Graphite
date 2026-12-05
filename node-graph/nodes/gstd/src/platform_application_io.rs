@@ -1,9 +1,10 @@
-use core_types::Ctx;
+use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::color::SRGBA8;
 use core_types::list::{Item, List};
+use core_types::math::bbox::AxisAlignedBbox;
 use core_types::ops::ConvertAsync;
 use core_types::transform::Footprint;
-use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, NodeError};
+use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, Color, Ctx, ExtractFootprint, NodeError};
 use glam::{DAffine2, DVec2, UVec2};
 pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId};
 pub use graph_craft::application_io::*;
@@ -13,6 +14,8 @@ pub use graphene_canvas_utils as canvas_utils;
 use graphic_types::Graphic;
 use graphic_types::raster_types::{CPU, Raster};
 use graphic_types::raster_types::{Image, ImageError};
+use graphic_types::vector_types::Vector;
+use graphic_types::vector_types::gradient::Gradient;
 use rendering::{Render, RenderParams};
 use std::sync::Arc;
 
@@ -288,6 +291,47 @@ fn pending_raster(_data: &List<Graphic>, _transform: &Item<DAffine2>, _resolutio
 	List::new()
 }
 
+/// Renders graphical content where it is visible in the context's footprint, at the footprint's resolution, so it can feed an input that expects a raster image.
+#[node_macro::node(transient, adapter(conversion), placeholder = pending_auto_raster)]
+async fn auto_rasterize<T: Into<Graphic> + Send + 'static>(
+	ctx: impl Ctx + ExtractFootprint,
+	#[implementations(List<Graphic>, List<Vector>, List<Color>, List<Gradient>)] content: T,
+	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
+) -> Result<Item<Raster<CPU>>, NodeError> {
+	let content = List::new_from_element(content.into());
+	let Some((transform, resolution)) = visible_area(&content, ctx.footprint()) else { return Ok(empty_raster()) };
+
+	let rendered = rasterize_with_vello(content, transform, resolution, executor.into_element()).await?;
+	Ok(rendered.into_iter().next().unwrap_or_else(empty_raster))
+}
+
+fn empty_raster() -> Item<Raster<CPU>> {
+	Item::new_from_element(Raster::new_cpu(Image::default()))
+}
+
+/// The part of the content's bounds visible in the footprint, as the area transform and resolution `rasterize_with_vello` renders, keeping the footprint's pixel density.
+fn visible_area(content: &List<Graphic>, footprint: &Footprint) -> Option<(DAffine2, UVec2)> {
+	let viewport = footprint.viewport_bounds_in_local_space();
+	let visible = match content.bounding_box(DAffine2::IDENTITY, true) {
+		RenderBoundingBox::Rectangle([start, end]) => viewport.intersect(&AxisAlignedBbox { start, end }),
+		RenderBoundingBox::Infinite => viewport,
+		RenderBoundingBox::None => return None,
+	};
+
+	let size = visible.size();
+	if size.cmple(DVec2::ZERO).any() {
+		return None;
+	}
+
+	let transform = DAffine2::from_scale_angle_translation(size, 0., visible.start + size / 2.);
+	let resolution = (size * footprint.scale()).ceil().as_uvec2().max(UVec2::ONE);
+	Some((transform, resolution))
+}
+
+fn pending_auto_raster<T>(_content: &T, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> Item<Raster<CPU>> {
+	empty_raster()
+}
+
 #[node_macro::node(transient, inject_scope)]
 fn editor_api(_: impl Ctx, #[scope("editor-api")] editor_api: Item<Arc<PlatformEditorApi>>) -> Item<Arc<PlatformEditorApi>> {
 	editor_api
@@ -360,6 +404,41 @@ mod tests {
 				if expected_red { "red" } else { "transparent" }
 			);
 		}
+	}
+
+	fn raster_covering(area_size: DVec2, offset: DVec2) -> List<Graphic> {
+		let raster = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(area_size, 0., offset));
+		List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(raster))))
+	}
+
+	fn half_scale_viewport() -> Footprint {
+		Footprint {
+			transform: DAffine2::from_scale(DVec2::splat(0.5)),
+			resolution: UVec2::splat(400),
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn the_visible_area_is_the_visible_part_of_the_content_at_the_viewport_density() {
+		let content = raster_covering(DVec2::new(500., 1000.), DVec2::ZERO);
+
+		let (transform, resolution) = visible_area(&content, &half_scale_viewport()).expect("the content is partly visible");
+
+		assert_eq!(transform, DAffine2::from_scale_angle_translation(DVec2::new(500., 800.), 0., DVec2::new(250., 400.)));
+		assert_eq!(resolution, UVec2::new(250, 400));
+	}
+
+	#[test]
+	fn content_outside_the_viewport_has_no_visible_area() {
+		let content = raster_covering(DVec2::splat(100.), DVec2::new(2000., 0.));
+
+		assert!(visible_area(&content, &half_scale_viewport()).is_none());
+	}
+
+	#[test]
+	fn empty_content_has_no_visible_area() {
+		assert!(visible_area(&List::new(), &half_scale_viewport()).is_none());
 	}
 
 	#[tokio::test]
