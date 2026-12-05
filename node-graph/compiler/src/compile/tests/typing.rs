@@ -1,6 +1,7 @@
 use super::*;
 use crate::compile::{CompileError, CompileErrorKind};
 use crate::ir::{ImplementationId, IrType};
+use crate::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription};
 
 fn signature(identifier: &str, call_argument: &str, inputs: &[TypeDescription], output: TypeDescription) -> SignatureDescription {
 	SignatureDescription {
@@ -169,4 +170,97 @@ fn equal_selections_are_resolved_once() {
 	compiled_with(&mut store, &mut cache, |compiled| assert_eq!(compiled.errors, []));
 
 	assert_eq!(cache.selections.len(), 1);
+}
+
+fn list_of(element: &str) -> TypeDescription {
+	TypeDescription::List(Box::new(concrete(element)))
+}
+
+fn cache_with_adapters(mut signatures: Vec<SignatureDescription>) -> CompileCache {
+	signatures.extend([
+		signature("Parse", "Context", &[concrete("String")], concrete("f64")),
+		signature("Truncate", "Context", &[concrete("f64")], concrete("i64")),
+		signature("Raise", "Context", &[concrete("f64")], list_of("f64")),
+	]);
+	let adapter = |identifier: &str, kind| NodeMetadataDescription {
+		identifier: identifier.to_string(),
+		compile_metadata: CompileMetadataDescription::default(),
+		adapter: Some(AdapterDescription { kind, secondary_inputs: Vec::new() }),
+	};
+
+	CompileCache::new(&RegistryDescription {
+		context: concrete("Context"),
+		signatures,
+		nodes: vec![
+			adapter("Parse", AdapterKind::Conversion),
+			adapter("Truncate", AdapterKind::Conversion),
+			adapter("Raise", AdapterKind::Rank),
+		],
+	})
+}
+
+fn exported_input_chain(store: &mut Store, cache: &mut CompileCache) -> Vec<String> {
+	compiled_with(store, cache, |compiled| {
+		assert_eq!(compiled.errors, []);
+
+		let mut chain = Vec::new();
+		let mut current = compiled.exports[0];
+		while let Some(id) = current {
+			let IrNodeKind::Proto { identifier, .. } = compiled.node(id).kind else { break };
+			chain.push(compiled.identifier(identifier).to_string());
+			current = compiled.inputs(id).first().copied();
+		}
+		chain
+	})
+}
+
+#[test]
+fn an_exact_match_needs_no_adapter() {
+	let mut cache = cache_with_adapters(vec![
+		signature("Scale", "Context", &[concrete("f64")], concrete("f64")),
+		signature("Scale", "Context", &[concrete("String")], concrete("String")),
+	]);
+
+	let chain = exported_input_chain(&mut store_reading("Scale", vec![text("wide")]), &mut cache);
+
+	assert_eq!(chain, ["Scale"]);
+}
+
+#[test]
+fn a_conversion_is_inserted_where_no_signature_matches_exactly() {
+	let mut cache = cache_with_adapters(vec![signature("Scale", "Context", &[concrete("f64")], concrete("f64"))]);
+
+	let chain = exported_input_chain(&mut store_reading("Scale", vec![text("2")]), &mut cache);
+
+	assert_eq!(chain, ["Scale", "Parse"]);
+}
+
+#[test]
+fn a_rank_adapter_is_preferred_over_a_conversion() {
+	let mut cache = cache_with_adapters(vec![
+		signature("Sum", "Context", &[concrete("i64")], concrete("i64")),
+		signature("Sum", "Context", &[list_of("f64")], concrete("f64")),
+	]);
+
+	let chain = exported_input_chain(&mut store_reading("Sum", vec![number(1.)]), &mut cache);
+
+	assert_eq!(chain, ["Sum", "Raise"]);
+}
+
+#[test]
+fn a_conversion_and_a_rank_adapter_combine_on_one_edge() {
+	let mut cache = cache_with_adapters(vec![signature("Sum", "Context", &[list_of("f64")], concrete("f64"))]);
+
+	let chain = exported_input_chain(&mut store_reading("Sum", vec![text("1")]), &mut cache);
+
+	assert_eq!(chain, ["Sum", "Raise", "Parse"]);
+}
+
+#[test]
+fn two_conversions_are_never_chained() {
+	let mut cache = cache_with_adapters(vec![signature("Count", "Context", &[concrete("i64")], concrete("i64"))]);
+
+	let typed = typed(&mut store_reading("Count", vec![text("1")]), &mut cache);
+
+	assert_eq!(typed.errors, reported_on_node_1(CompileErrorKind::NoImplementation));
 }

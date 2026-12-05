@@ -1,6 +1,8 @@
+mod coercion;
 mod construction;
 mod typing;
 
+pub(crate) use coercion::CoercionCache;
 pub(crate) use construction::IrConstruction;
 pub(crate) use typing::{SelectionCache, Typing};
 
@@ -54,6 +56,16 @@ impl Passes<'_> {
 		let input_types: Vec<_> = inputs.iter().map(|&input| self.construction.node_type(input)).collect();
 		let selection = self.typing.select(self.construction.interner_mut(), identifier, call_argument, &input_types)?;
 
-		Ok(Some(self.construction.builder.proto(identifier, selection.implementation, selection.node_type, &inputs)))
+		let builder = &mut *self.construction.builder;
+		let adapted_inputs: Vec<IrNodeId> = inputs
+			.iter()
+			.zip(selection.input_adapters.iter())
+			.map(|(&input, adapters)| {
+				adapters
+					.in_order()
+					.fold(input, |adapted, adapter| builder.proto(adapter.identifier, adapter.implementation, adapter.node_type, &[adapted]))
+			})
+			.collect();
+		Ok(Some(builder.proto(identifier, selection.implementation, selection.node_type, &adapted_inputs)))
 	}
 }
