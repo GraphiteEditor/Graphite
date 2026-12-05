@@ -146,6 +146,7 @@ pub struct ParsedField {
 	pub multiline: bool,
 	pub progression: bool,
 	pub constant: bool,
+	pub baked: bool,
 	pub is_data_field: bool,
 }
 
@@ -179,6 +180,7 @@ impl ParsedField {
 			multiline: false,
 			progression: false,
 			constant: false,
+			baked: false,
 			is_data_field: false,
 		}
 	}
@@ -761,6 +763,9 @@ fn parse_inputs(inputs: &Punctuated<FnArg, Comma>) -> syn::Result<(Input, Vec<Pa
 				if extract_attribute(attrs, "expose").is_some() {
 					return Err(Error::new_spanned(&attrs[0], "Call argument cannot be exposed".to_string()));
 				}
+				if let Some(baked) = extract_attribute(attrs, "baked") {
+					return Err(Error::new_spanned(baked, "Call argument cannot be #[baked]"));
+				}
 				let pat_ident = match (**pat).clone() {
 					Pat::Ident(pat_ident) => pat_ident,
 					Pat::Wild(wild) => PatIdent {
@@ -922,6 +927,9 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 	// The `#[constant]` marker makes the compiler reject inputs not fed by a value known at compile time
 	let constant = extract_attribute(attrs, "constant").is_some();
 
+	// The `#[baked]` marker has the compiler carry out the effects pending on the input's image before the node gets it
+	let baked = extract_attribute(attrs, "baked").is_some();
+
 	// Gives a synchronous node its `SourceId`, as async nodes get it, so it can bump its own generation
 	let source_id = extract_attribute(attrs, "source_id").is_some();
 
@@ -971,6 +979,18 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 		return Err(Error::new_spanned(
 			&pat_ident,
 			"Parameters named with a leading `_` cannot be exposed (#[expose]). They are internal state, which is never exposed to the graph",
+		));
+	}
+	if baked && (is_data_field || scope.is_some() || source_id || node_path) {
+		return Err(Error::new_spanned(
+			&pat_ident,
+			"Only inputs wired in the graph can be #[baked], not #[data], #[scope], #[source_id], or #[node_path] ones",
+		));
+	}
+	if baked && ty.to_token_stream().to_string().replace(' ', "") != "Item<Raster<CPU>>" {
+		return Err(Error::new_spanned(
+			&pat_ident,
+			"#[baked] applies to `Item<Raster<CPU>>` inputs, the only type with effects to carry out so far",
 		));
 	}
 
@@ -1107,6 +1127,7 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 			multiline,
 			progression,
 			constant,
+			baked,
 			is_data_field,
 		})
 	} else {
@@ -1159,6 +1180,7 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 			multiline,
 			progression,
 			constant,
+			baked,
 			is_data_field,
 		})
 	}
@@ -1458,6 +1480,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1520,6 +1543,7 @@ mod tests {
 					multiline: false,
 					progression: false,
 					constant: false,
+					baked: false,
 					is_data_field: false,
 				},
 				ParsedField {
@@ -1544,6 +1568,7 @@ mod tests {
 					multiline: false,
 					progression: false,
 					constant: false,
+					baked: false,
 					is_data_field: false,
 				},
 			],
@@ -1607,6 +1632,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1673,6 +1699,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1742,6 +1769,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1858,6 +1886,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1968,6 +1997,30 @@ mod tests {
 				#[constant]
 				cache: i32,
 			) -> i32 {
+				input
+			}
+		);
+		parse_node_fn(attr, input).unwrap();
+	}
+
+	#[test]
+	#[should_panic(expected = "#[baked] applies to `Item<Raster<CPU>>` inputs")]
+	fn test_baked_input_without_an_image() {
+		let attr = quote!(category("Invalid"));
+		let input = quote!(
+			fn invalid_node(_: impl Ctx, #[baked] input: Item<f64>) -> Item<f64> {
+				input
+			}
+		);
+		parse_node_fn(attr, input).unwrap();
+	}
+
+	#[test]
+	#[should_panic(expected = "Call argument cannot be #[baked]")]
+	fn test_baked_call_argument() {
+		let attr = quote!(category("Invalid"));
+		let input = quote!(
+			fn invalid_node(#[baked] _: impl Ctx, input: Item<f64>) -> Item<f64> {
 				input
 			}
 		);
