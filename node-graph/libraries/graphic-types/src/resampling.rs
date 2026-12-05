@@ -1302,12 +1302,6 @@ pub fn source_within_frame(edge_mode: GradientSpread, source: DVec2, size: DVec2
 /// The most pixels a pixelation tests one by one for one of its cells or dots, past which it sums each row's run of them at once, so a vast cell at a deep zoom stays affordable.
 pub const MAX_AVERAGED_PIXELS: f64 = 65_536.;
 
-/// How many pixels from the image's origin a pixelation's averaging scans at most along each axis, past which single-precision pixel centers aren't exact, so a vast cell or dot ends its scan there.
-pub const MAX_AVERAGED_PIXEL_COORDINATE: f64 = 16_777_216.;
-
-/// How many rows past the image's top and bottom a pixelation counts for a cell or dot one by one, past which each it counts stands for those beside it, since they hold only transparency.
-pub const MAX_COUNTED_ROWS: f64 = 4096.;
-
 /// For PSD interop, the area of a disc of `radius` clipped to the square cell `side` across that it's centered in.
 pub fn disc_in_cell_area(radius: f64, side: f64) -> f64 {
 	let half = side / 2.;

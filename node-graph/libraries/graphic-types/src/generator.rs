@@ -1,4 +1,4 @@
-//! Procedural patterns described by their settings, rendered at whatever resolution is needed of whatever part is seen by the kernels of the `raster-kernels` crate.
+//! Procedural patterns described by their settings, rendered by the GPU at whatever resolution is needed of whatever part is seen, and sampled at points by the `raster-kernels` crate.
 
 use crate::Graphic;
 use crate::adjustment::{Adjustment, ChannelShuffle, ChannelSource};

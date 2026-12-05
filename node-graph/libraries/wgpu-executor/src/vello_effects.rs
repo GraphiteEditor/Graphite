@@ -13,8 +13,7 @@ use graphic_types::effects::{EffectCapture, GRADIENT_GLOW_FADE, GRADIENT_TABLE_S
 use graphic_types::masks::{mask_feather_sigma, masked_radius_blur_levels};
 use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, HalftoneScreen, RadialBlur, WarpTessellation, warp_frame, warp_of};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowSource, GlowTechnique};
-use raster_kernels::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH, chamfer_passes};
-use raster_kernels::resample_kernels::MotionBlurShear;
+use raster_kernels::effect_planning::{BlurKernel, MAX_DIRECT_BOX_RADIUS, MotionBlurShear, NEGLIGIBLE_LENGTH, chamfer_passes};
 use raster_types::Texture;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -47,10 +46,10 @@ const CONTOUR_SAMPLES: u32 = 256;
 /// How many samples of a glow's or outline's gradient the shaders read.
 const GRADIENT_SAMPLES: u32 = GRADIENT_TABLE_SIZE as u32;
 
-/// How many taps the shader's parameters hold, enough for a blur kernel of [`raster_kernels::effect_kernels::MAX_KERNEL_REACH`] texels to each side in pairs, and few enough that a pass reading them all stays quick.
+/// How many taps the shader's parameters hold, enough for a blur kernel of [`raster_kernels::effect_planning::MAX_KERNEL_REACH`] texels to each side in pairs, and few enough that a pass reading them all stays quick.
 /// A filter kernel with more takes a pass for each part of them.
 const PARAMETER_TAPS: usize = 81;
-const _: () = assert!(PARAMETER_TAPS > 2 * raster_kernels::effect_kernels::MAX_KERNEL_REACH.div_ceil(2));
+const _: () = assert!(PARAMETER_TAPS > 2 * raster_kernels::effect_planning::MAX_KERNEL_REACH.div_ceil(2));
 
 /// The shader's parameters, laid out to match its `Parameters` struct.
 #[repr(C)]
@@ -1451,11 +1450,11 @@ fn changes_nothing(operation: &EffectOperation, length_scale: f64) -> bool {
 /// Which pixels seed a distance pass, and how far from each one its edge lies.
 #[derive(Clone, Copy)]
 enum Seeds {
-	/// The covered pixels, with their antialiased edges placed by coverage, matching `distances_to_silhouette`.
+	/// The covered pixels, with their antialiased edges placed by coverage.
 	Covered,
-	/// The pixels of a distance texture lying up to 3 past a grow of so many pixels, matching `distances_through_seeds` of how far short of the grown edge they lie.
+	/// The pixels of a distance texture lying up to 3 past a grow of so many pixels, with how far short of the grown edge they lie as head starts.
 	PastGrow { grow: f64 },
-	/// Every pixel, with its value as a head start, matching `distances_through_seeds` of values that are all finite.
+	/// Every pixel, with its value as a head start.
 	Weighted,
 	/// Like `Covered`, but measured in straight lines rather than by `chamfer_length`.
 	CoveredStraight,
@@ -1548,7 +1547,7 @@ impl PassRecorder<'_> {
 		self.run(entry_point, COVERAGE_FORMAT, self.size, content, None, None, parameters)
 	}
 
-	/// The strength from 0 to 1 of a shadow or glow cast from a `silhouette`'s coverage, shaped for PSD interop, matching the CPU's `cast`:
+	/// The strength from 0 to 1 of a shadow or glow cast from a `silhouette`'s coverage, shaped for PSD interop:
 	/// grown by the `spread` percentage of its `size` (in document pixels, `length_scale` pixels each), softened over the rest by the `technique`, then strengthened by its `range` percentage and reshaped by its `contour`.
 	#[expect(clippy::too_many_arguments)]
 	fn cast(&mut self, silhouette: wgpu::Texture, size: f64, spread: f64, technique: GlowTechnique, range: f64, contour: &TransferCurve, length_scale: f64) -> wgpu::Texture {
@@ -1595,7 +1594,7 @@ impl PassRecorder<'_> {
 		}
 	}
 
-	/// The `silhouette` grown outward by `distance` pixels, matching the CPU's `grown`.
+	/// The `silhouette` grown outward by `distance` pixels.
 	fn grown(&mut self, silhouette: wgpu::Texture, distance: f64) -> wgpu::Texture {
 		let to_silhouette = self.distances(&silhouette, distance + 1., Seeds::Covered);
 		self.textures.release(silhouette);
@@ -1620,7 +1619,7 @@ impl PassRecorder<'_> {
 		}
 	}
 
-	/// The `strength` strengthened by the `range` percentage and reshaped by the `contour`, matching the CPU's `shaped`, or `None` where they leave it as it is.
+	/// The `strength` strengthened by the `range` percentage and reshaped by the `contour`, or `None` where they leave it as it is.
 	fn shaped(&mut self, strength: &wgpu::Texture, range: f64, contour: &TransferCurve) -> Option<wgpu::Texture> {
 		if range >= 100. && contour.is_identity() {
 			return None;
@@ -1635,7 +1634,6 @@ impl PassRecorder<'_> {
 
 	/// The premultiplied color a glow filled with the gradient in `paint` paints at each pixel, from its `strength` after range and contour and its `raw` strength before them.
 	/// An outer glow `fades` out with its raw strength (the `content`), and a `grain` roughens it, kept within the reach that an inner glow's distances (then the `content`) give.
-	/// Matches the CPU's `glow_tint`.
 	fn gradient_glow_tint(&mut self, paint: &GlowFill, strength: &wgpu::Texture, content: &wgpu::Texture, fades: bool, grain: Option<&styles::GlowGrain>) -> Option<wgpu::Texture> {
 		let (samples, opacity) = paint.gradient_samples(GRADIENT_SAMPLES as usize)?;
 		let samples: Vec<half::f16> = samples.into_iter().flatten().map(half::f16::from_f32).collect();
@@ -1650,7 +1648,7 @@ impl PassRecorder<'_> {
 		Some(self.run("gradient_glow_tint", WORKING_FORMAT, self.size, strength, Some(&samples), Some(content), parameters))
 	}
 
-	/// Each pixel's distance from the `seeds` in `seed_values`, matching the CPU's distance passes, or far past `reach` pixels.
+	/// Each pixel's distance from the `seeds` in `seed_values`, or far past `reach` pixels.
 	/// Jump flooding finds them in a pass for each halving of a step that starts past `reach`, then two more halvings and those of [`chamfer_passes`] along the chamfer steps. O(width × height × log(reach)).
 	fn distances(&mut self, seed_values: &wgpu::Texture, reach: f64, seeds: Seeds) -> wgpu::Texture {
 		let (mode, grow, straight) = match seeds {
@@ -1865,7 +1863,7 @@ impl PassRecorder<'_> {
 	}
 
 	/// A bevel's height over the `style`'s slopes `size` pixels wide, shaped by the `technique`, from -0.5 at their foot to 0.5 at their top, with how many pixels they rise.
-	/// It's cast from the `content`'s silhouette and centered on the edge, where half floats are finest. Matches the CPU's `bevel_height`.
+	/// It's cast from the `content`'s silhouette and centered on the edge, where half floats are finest.
 	fn bevel_height(&mut self, content: &wgpu::Texture, style: BevelStyle, technique: BevelTechnique, size: f64) -> (wgpu::Texture, f64) {
 		let span = match style {
 			BevelStyle::InnerBevel | BevelStyle::OuterBevel => size,
@@ -2097,7 +2095,7 @@ mod tests {
 			let taps = kernel_taps(kernel, kernel.levels());
 
 			assert!(
-				taps.len() <= 1 + 2 * raster_kernels::effect_kernels::MAX_KERNEL_REACH.div_ceil(2),
+				taps.len() <= 1 + 2 * raster_kernels::effect_planning::MAX_KERNEL_REACH.div_ceil(2),
 				"{kernel:?} needs {} taps",
 				taps.len()
 			);

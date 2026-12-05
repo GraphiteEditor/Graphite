@@ -2343,7 +2343,7 @@ fn masked_box_blur(radius: f64, gamma: bool) -> graphic_types::Effects {
 
 /// The box of `half_width` along each axis around a pixel of `width` by `height` premultiplied channels, summed pixel by pixel with the edge pixels held past the edges.
 fn summed_box(channels: &[[f32; 4]], width: usize, height: usize, x: usize, y: usize, half_width: f64) -> [f64; 4] {
-	use raster_kernels::effect_kernels::box_weight;
+	use raster_kernels::effect_planning::box_weight;
 
 	let reach = half_width.ceil() as i64;
 	let (mut sum, mut total) = ([0.; 4], 0.);
@@ -2375,7 +2375,7 @@ fn gpu_masked_box_blurs_match_their_definition() {
 	use core_types::color::{linear_to_srgb, srgb_to_linear};
 	use graphic_types::masks::{MaskMode, mask_coverage};
 	use half::f16;
-	use raster_kernels::effect_kernels::{VARIABLE_BOX_MAX_VALUE, variable_box_scale};
+	use raster_kernels::effect_planning::{VARIABLE_BOX_MAX_VALUE, variable_box_scale};
 
 	// Colorful content reaching the edges, every fifth pixel transparent and others translucent, as the GPU reads it
 	let (width, height) = (96, 72);
@@ -4978,8 +4978,7 @@ fn effects_on_a_square_match_their_definitions() {
 	use graphic_types::filters::Convolution;
 	use graphic_types::masks::{mask_coverage, mask_density_line};
 	use graphic_types::{EffectOperation, Graphic};
-	use raster_kernels::effect_kernels::box_weight;
-	use raster_kernels::raster_effects::adjust_premultiplied;
+	use raster_kernels::effect_planning::box_weight;
 	use raster_kernels::value_effects::filled_color;
 	use rendering::{Render, RenderParams};
 
@@ -5537,10 +5536,10 @@ fn gpu_adjustment_deviation(run: &[graphic_types::Adjustment], colors: &[core_ty
 		.collect();
 	let gpu = gpu_adjusted_texels(run, &texels, fill)?;
 
-	// The texels as the adjustments read them (which a fill fades first, into half floats again), adjusted one after another as the CPU carries out effects
+	// The texels as the adjustments read them (which a fill fades first, into half floats again), adjusted one after another as the effects carry them out
 	let inputs: Vec<[f32; 4]> = texels.iter().map(|texel| texel.map(|channel| f16::from_f32(channel.to_f32() * fill).to_f32())).collect();
 	let mut cpu = inputs.clone();
-	run.iter().for_each(|adjustment| raster_kernels::raster_effects::adjust_premultiplied(&mut cpu, adjustment));
+	run.iter().for_each(|adjustment| adjust_premultiplied(&mut cpu, adjustment));
 
 	let straight = |[red, green, blue, alpha]: [f32; 4]| if alpha > 0. { [red / alpha, green / alpha, blue / alpha, alpha] } else { [0.; 4] };
 	let mut worst = (0_f32, String::new());
@@ -5561,6 +5560,68 @@ fn gpu_adjustment_deviation(run: &[graphic_types::Adjustment], colors: &[core_ty
 		}
 	}
 	Some(worst)
+}
+
+/// Adjusts premultiplied gamma-encoded pixels by way of their straight colors, as every renderer carries out an adjustment among an item's effects.
+/// Fully transparent pixels hold no color to adjust, so they stay empty even where the adjustment would raise their alpha.
+fn adjust_premultiplied(pixels: &mut [[f32; 4]], adjustment: &graphic_types::Adjustment) {
+	use core_types::Color;
+
+	let straight_color = |[red, green, blue, alpha]: [f32; 4]| match alpha > 0. {
+		true => Color::from_gamma_srgb_channels(red / alpha, green / alpha, blue / alpha, alpha.min(1.)),
+		false => Color::TRANSPARENT,
+	};
+	let mut colors: Vec<Color> = pixels.iter().copied().map(straight_color).collect();
+	raster_kernels::adjustments::adjust_colors(adjustment, &mut colors);
+
+	for (pixel, color) in pixels.iter_mut().zip(colors) {
+		let [red, green, blue, alpha] = color.to_gamma_srgb_channels();
+		*pixel = if pixel[3] > 0. { [red * alpha, green * alpha, blue * alpha, alpha] } else { [0.; 4] };
+	}
+}
+
+#[test]
+fn adjustments_leave_fully_transparent_pixels_empty() {
+	use core_types::transfer_curve::TransferCurve;
+	use glam::DVec2;
+	use graphic_types::Adjustment;
+	use graphic_types::adjustment::{CurvesSettings, LevelsRecord, LevelsSettings};
+
+	let pixels = [[0.; 4], [0.2, 0.1, 0.05, 0.5], [0.3, 0.3, 0.3, 0.]];
+	let adjusted = |run: &[Adjustment]| {
+		let mut pixels = pixels;
+		run.iter().for_each(|adjustment| adjust_premultiplied(&mut pixels, adjustment));
+		pixels
+	};
+
+	// Nothing raises the alpha of a pixel with none, be it Make Opaque or a Levels alpha output starting above zero
+	let identity = LevelsRecord {
+		shadows: 0.,
+		midtones: 1.,
+		highlights: 100.,
+		output_minimums: 0.,
+		output_maximums: 100.,
+	};
+	let raised_alpha = Adjustment::Levels(Box::new(LevelsSettings {
+		composite: identity,
+		red: identity,
+		green: identity,
+		blue: identity,
+		alpha: LevelsRecord { output_minimums: 50., ..identity },
+	}));
+	let make_opaque = Adjustment::MakeOpaque { strength: 100. };
+	for adjustment in [make_opaque.clone(), raised_alpha] {
+		let [empty, translucent, colored_without_alpha] = adjusted(std::slice::from_ref(&adjustment));
+		assert_eq!((empty, colored_without_alpha), ([0.; 4], [0.; 4]), "{adjustment:?}");
+		assert!(translucent[3] > 0.5, "{adjustment:?}");
+	}
+
+	// A pixel an adjustment empties stays empty for those after it
+	let emptied = Adjustment::Curves(Box::new(CurvesSettings {
+		alpha: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(1., 0.)]),
+		..Default::default()
+	}));
+	assert_eq!(adjusted(&[emptied, make_opaque]), [[0.; 4]; 3]);
 }
 
 /// Checks that each named run of adjustments strays from the CPU's kernels on the GPU by at most the rounding of the half floats its passes write, printing how far each strays.
@@ -7706,7 +7767,7 @@ fn patterned_raster_sized(
 }
 
 /// Whether the GPU is a software one, like Mesa's lavapipe, which Vulkan allows to round what its texture filter samples from 8-bit images to whole levels.
-/// A displacement map drawn from an image then moves hard edges by up to a pixel more than the CPU, so tests skip comparing those.
+/// A displacement map drawn from an image then moves hard edges by up to a pixel more than defined, so tests skip comparing those.
 fn filters_8_bit_images_to_whole_levels() -> bool {
 	// TODO: Remove this and its uses once the images that effects read are uploaded as float textures, which every driver filters without rounding
 	executor().is_some_and(|executor| executor.context().adapter.get_info().device_type == wgpu::DeviceType::Cpu)
@@ -11704,7 +11765,7 @@ fn warp_effects_leave_the_content_as_it_is_along_sides_they_keep_in_place_at_any
 	use graphic_types::warp::Warp;
 
 	// Content of one color within a square 39 by 19 at two offsets and at a scale between pixels, and within squares slanted and turned off the pixel grid, which fisheyes, waves, and twists bend
-	// both ways, either side of where fisheyes squeeze the content nearly flat, past where they fold, and farther, keeping all four sides in place. The CPU's sweep covers their whole range.
+	// both ways, either side of where fisheyes squeeze the content nearly flat, past where they fold, and farther, keeping all four sides in place
 	let size = UVec2::new(64, 44);
 	let bends = [-60., 40., 59., 60., 67., 76., 100.];
 	let placements = [
@@ -11981,7 +12042,7 @@ fn warp_effects_with_sides_curving_sharply_toward_a_pixel_fade_it() {
 	use graphic_types::{Effect, Graphic, WarpStyle, stamp_effect};
 	use rendering::{Render, RenderParams};
 
-	// Opaque content past a square 10 by 200 that a flag waves far, so its top side's crest curves tightly past the pixel (28, 87), a third of a pixel within it, as on the CPU
+	// Opaque content past a square 10 by 200 that a flag waves far, so its top side's crest curves tightly past the pixel (28, 87), a third of a pixel within it
 	let size = UVec2::new(80, 500);
 	let mut item = Item::new_from_element(Raster::new_cpu(Image::new(size.x, size.y, core_types::Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size.as_dvec2()));
 	stamp_effect(

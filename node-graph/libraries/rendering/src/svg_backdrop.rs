@@ -11,7 +11,7 @@ use graphic_types::effects::spans_along_axes;
 use graphic_types::{EffectOperation, Effects};
 use kurbo::{BezPath, PathEl, Shape};
 use linesweeper::topology::Topology;
-use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
+use raster_kernels::effect_planning::NEGLIGIBLE_LENGTH;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
