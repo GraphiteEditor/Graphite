@@ -1,15 +1,10 @@
 use crate::adjustments::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseType};
-use core_types::ATTR_TRANSFORM;
-use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::Item;
-use core_types::math::bbox::Bbox;
-use core_types::transform::Transform;
 use dyn_any::DynAny;
-use glam::{DAffine2, DVec2};
+use glam::DVec2;
 use graphene_resource::Resource;
 use graphic_types::generator::{Generator, MandelbrotSettings, NoiseSettings};
-use raster_kernels::evaluate_raster_effects;
 use raster_types::{CPU, Raster};
 use raster_types::{Image, ImageError};
 use std::fmt::Debug;
@@ -25,67 +20,6 @@ impl From<std::io::Error> for Error {
 	fn from(e: std::io::Error) -> Self {
 		Error::IO(e)
 	}
-}
-
-#[node_macro::node(transient)]
-fn extend_image_to_bounds(_: impl Ctx, image: Item<Raster<CPU>>, bounds: Item<DAffine2>) -> Result<Item<Raster<CPU>>, (Item<Raster<CPU>>, ImageError)> {
-	let image = evaluate_raster_effects(image);
-	let bounds = *bounds.element();
-
-	let image_transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let image_aabb = Bbox::unit().affine_transform(image_transform).to_axis_aligned_bbox();
-	let bounds_aabb = Bbox::unit().affine_transform(bounds.transform()).to_axis_aligned_bbox();
-	if image_aabb.contains(bounds_aabb.start) && image_aabb.contains(bounds_aabb.end) {
-		return Ok(image);
-	}
-
-	let (image_width, image_height) = (image.element().width, image.element().height);
-	if image_width == 0 || image_height == 0 {
-		return empty_image(bounds, Color::TRANSPARENT).map_err(|error| (image, error));
-	}
-	if image_transform.matrix2.determinant() == 0. {
-		return Ok(image);
-	}
-
-	let orig_image_scale = DVec2::new(image_width as f64, image_height as f64);
-	let layer_to_image_space = DAffine2::from_scale(orig_image_scale) * image_transform.inverse();
-	let bounds_in_image_space = Bbox::unit().affine_transform(layer_to_image_space * bounds).to_axis_aligned_bbox();
-
-	let new_start = bounds_in_image_space.start.floor().min(DVec2::ZERO);
-	let new_end = bounds_in_image_space.end.ceil().max(orig_image_scale);
-	let new_scale = new_end - new_start;
-
-	// Copy over original image into enlarged image.
-	let mut new_image = match Image::try_new(new_scale.x as u32, new_scale.y as u32, Color::TRANSPARENT) {
-		Ok(new_image) => new_image,
-		Err(error) => return Err((image, error)),
-	};
-	let (image, mut attributes) = image.into_parts();
-	let offset_in_new_image = (-new_start).as_uvec2();
-	for y in 0..image_height {
-		let old_start = y * image_width;
-		let new_start = (y + offset_in_new_image.y) * new_image.width + offset_in_new_image.x;
-		let old_row = &image.data[old_start as usize..(old_start + image_width) as usize];
-		let new_row = &mut new_image.data[new_start as usize..(new_start + image_width) as usize];
-		new_row.copy_from_slice(old_row);
-	}
-
-	// Compute new transform.
-	// let layer_to_new_texture_space = (DAffine2::from_scale(1. / new_scale) * DAffine2::from_translation(new_start) * layer_to_image_space).inverse();
-	let new_texture_to_layer_space = image_transform * DAffine2::from_scale(1. / orig_image_scale) * DAffine2::from_translation(new_start) * DAffine2::from_scale(new_scale);
-
-	attributes.insert(ATTR_TRANSFORM, new_texture_to_layer_space);
-	Ok(Item::from_parts(Raster::new_cpu(new_image), attributes))
-}
-
-/// Creates an image filled with one color, sized in pixels by the transform's scale and placed by the transform.
-fn empty_image(transform: DAffine2, color: Color) -> Result<Item<Raster<CPU>>, ImageError> {
-	let width = transform.transform_vector2(DVec2::new(1., 0.)).length() as u32;
-	let height = transform.transform_vector2(DVec2::new(0., 1.)).length() as u32;
-
-	let image = Image::try_new(width, height, color)?;
-
-	Ok(Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, transform))
 }
 
 /// Displays an image from a file.
