@@ -8,6 +8,7 @@ use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::cell::Cell;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct InstanceId(usize);
@@ -84,6 +85,7 @@ pub(crate) struct Lowering<'a, 's> {
 	states: FxHashMap<Task, NodeState>,
 	inputs_clean: Cell<bool>,
 	scope_read_log: Vec<LoggedRead>,
+	scope_reads_by_task: FxHashMap<Task, Arc<[ScopeRead]>>,
 	lowered_nodes: usize,
 	passes: Passes<'a>,
 }
@@ -97,6 +99,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			states: FxHashMap::with_capacity_and_hasher(expected_visits, FxBuildHasher),
 			inputs_clean: Cell::new(true),
 			scope_read_log: Vec::new(),
+			scope_reads_by_task: FxHashMap::default(),
 			lowered_nodes: 0,
 			passes,
 		}
@@ -184,6 +187,9 @@ impl<'a, 's> Lowering<'a, 's> {
 		if let Some((outputs, scope_reads)) = self.reusable_outputs(task, node) {
 			match self.recheck_scope_reads(task.instance, scope_reads.as_deref()) {
 				ReadCheck::Unchanged => {
+					if let Some(scope_reads) = scope_reads {
+						self.scope_reads_by_task.insert(task, scope_reads);
+					}
 					self.states.insert(task, NodeState::Lowered { outputs, clean: true });
 					return;
 				}
@@ -266,10 +272,14 @@ impl<'a, 's> Lowering<'a, 's> {
 
 	fn complete(&mut self, task: Task, outputs: Outputs, start: FinishStart) {
 		let clean = start.inputs_clean && self.passes.errors.len() == start.errors_before;
+		let scope_reads = self.collected_scope_reads(task, start.reads_before);
+		if let Some(scope_reads) = &scope_reads {
+			self.scope_reads_by_task.insert(task, scope_reads.clone());
+		}
+
 		let slot = self.slot_key(task);
 		if clean {
 			let generation = self.instance(task.instance).source.snapshot.generation();
-			let scope_reads = self.scope_reads_outside(task.instance, start.reads_before);
 			self.slots.store(slot, outputs.clone(), scope_reads, generation);
 		} else {
 			self.slots.remove(slot);
@@ -280,16 +290,33 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	#[inline]
-	fn scope_reads_outside(&self, instance: InstanceId, reads_before: usize) -> ScopeReads {
-		if self.scope_read_log.len() == reads_before {
+	fn collected_scope_reads(&self, task: Task, reads_before: usize) -> ScopeReads {
+		let logged_since_start = self.scope_read_log.len() > reads_before;
+		if !logged_since_start && self.scope_reads_by_task.is_empty() {
 			return None;
 		}
+		self.merge_scope_reads(task, reads_before)
+	}
 
-		let reads: Vec<ScopeRead> = self.scope_read_log[reads_before..]
+	#[cold]
+	fn merge_scope_reads(&self, task: Task, reads_before: usize) -> ScopeReads {
+		let own_reads = self.scope_read_log[reads_before..]
 			.iter()
-			.filter(|logged| self.is_ancestor_or_self(logged.resolved_in, instance))
-			.map(|logged| logged.read.clone())
-			.collect();
+			.filter(|logged| self.is_ancestor_or_self(logged.resolved_in, task.instance))
+			.map(|logged| &logged.read);
+		let input_reads = self
+			.node(task)
+			.into_iter()
+			.flat_map(|node| self.dependencies(task, node))
+			.filter_map(|upstream| self.scope_reads_by_task.get(&upstream))
+			.flat_map(|reads| reads.iter());
+
+		let mut reads: Vec<ScopeRead> = Vec::new();
+		for read in own_reads.chain(input_reads) {
+			if !reads.contains(read) {
+				reads.push(read.clone());
+			}
+		}
 		(!reads.is_empty()).then(|| reads.into())
 	}
 

@@ -168,3 +168,27 @@ fn an_adapter_without_its_scope_binding_is_reported() {
 		}]
 	);
 }
+
+fn downstream_executor(store: &mut Store, cache: &mut CompileCache) -> Option<String> {
+	compiled_with(store, cache, |compiled| {
+		assert_eq!(compiled.errors, []);
+
+		let outer_blur = compiled.exports[0]?;
+		let inner_blur = compiled.inputs(outer_blur)[0];
+		let upload = compiled.inputs(inner_blur)[0];
+		proto_identifier(compiled, compiled.inputs(upload)[1]).map(str::to_string)
+	})
+}
+
+#[test]
+fn replacing_the_injected_node_reaches_a_reused_downstream_node() {
+	let mut cache = ambient_cache();
+	let mut store = store_with_blur_in(ROOT);
+	store.add_node(ROOT, NodeId(5), proto_node("Blur", vec![reads(3)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(5))).unwrap();
+	downstream_executor(&mut store, &mut cache);
+
+	store.replace_node(ROOT, NodeId(1), proto_node("OtherExecutor", vec![])).unwrap();
+
+	assert_eq!(downstream_executor(&mut store, &mut cache).as_deref(), Some("OtherExecutor"));
+}
