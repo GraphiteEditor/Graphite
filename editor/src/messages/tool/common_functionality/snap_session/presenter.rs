@@ -19,14 +19,24 @@ impl SnapSession {
 			self.draw_awake(target, to_viewport, overlay_context);
 		}
 
-		let Some(Shown { outcome, features, lead, .. }) = &self.shown else { return };
+		let Some(Shown {
+			outcome,
+			features,
+			lead,
+			marked_by_tool,
+		}) = &self.shown
+		else {
+			return;
+		};
 
 		// Before a press, the point is marked where the press would place it, even with no snap to name
 		if matches!(outcome.snap, Snap::Grid | Snap::Free)
 			&& self.gesture.is_none()
 			&& let Some(&position) = features.get(*lead)
 		{
-			overlay_context.square(to_viewport.transform_point2(position), Some(4.), Some(COLOR_OVERLAY_BLUE), Some(COLOR_OVERLAY_BLUE));
+			if !marked_by_tool {
+				overlay_context.square(to_viewport.transform_point2(position), Some(4.), Some(COLOR_OVERLAY_BLUE), Some(COLOR_OVERLAY_BLUE));
+			}
 			return;
 		}
 

@@ -1,13 +1,18 @@
 use super::tool_prelude::*;
 use crate::consts::{
-	COLOR_OVERLAY_BLUE, DRAG_THRESHOLD, GRADIENT_MIDPOINT_DIAMOND_RADIUS, GRADIENT_MIDPOINT_MAX, GRADIENT_MIDPOINT_MIN, GRADIENT_STOP_MIN_VIEWPORT_GAP, MANIPULATOR_GROUP_MARKER_SIZE,
-	SEGMENT_INSERTION_DISTANCE, SEGMENT_OVERLAY_SIZE, SELECTION_THRESHOLD,
+	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_MAGENTA, COLOR_OVERLAY_WHITE, DOUBLE_CLICK_ALLOWED_TRAVEL, DOUBLE_CLICK_MILLISECONDS, DRAG_THRESHOLD, GRADIENT_CONTOUR_RIM_GRAB_DISTANCE,
+	GRADIENT_CONTOUR_SNAP_DISTANCE, GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT, GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH, GRADIENT_MIDPOINT_DIAMOND_RADIUS, GRADIENT_MIDPOINT_MAX, GRADIENT_MIDPOINT_MIN,
+	GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH, GRADIENT_STOP_MIN_VIEWPORT_GAP, GRADIENT_STOP_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, SEGMENT_INSERTION_DISTANCE, SEGMENT_OVERLAY_SIZE, SELECTION_THRESHOLD,
 };
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::overlays::utility_types::{GizmoEmphasis, OverlayContext};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, NodeNetworkInterface};
 use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
+use crate::messages::tool::common_functionality::gradient_gizmos::{
+	GradientEnd, LineSide, aspect_axis, center_curvature, contour_center, contour_polyline, distance_to_polyline, has_focus, refocused_line, rim_curvature, rim_resized_toward, stretched_transform,
+	transform_along,
+};
 use crate::messages::tool::common_functionality::graph_modification_utils::{
 	self, NodeGraphLayer, get_chain_source_gradient_settings, get_fill_node_id_with_direct_fill_input, get_gradient_stops, get_upstream_gradient_value_node_id, gradient_chain_target_input,
 	paint_target_layer, replaceable_paint_chain, reverse_direction_tooltip_description,
@@ -17,7 +22,8 @@ use glam::DMat2;
 use graph_craft::document::value::TaggedValue;
 use graphene_std::color::SRGBA8;
 use graphene_std::raster::color::Color;
-use graphene_std::vector::style::{FillChoice, Gradient, GradientForm, GradientInterpolation, GradientRamp, GradientSettings, GradientStop, build_transform_with_y_preservation};
+use graphene_std::vector::gradient_standard::{curvature_radius, radius_curvature};
+use graphene_std::vector::style::{FillChoice, Gradient, GradientForm, GradientInterpolation, GradientRamp, GradientSettings, GradientStop, build_transform_with_y_preservation, wrapped_curvature};
 
 #[derive(Default, ExtractField)]
 pub struct GradientTool {
@@ -103,6 +109,7 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Grad
 						|(_gradient, appearance)| {
 							appearance.gradient_form = gradient_form;
 							appearance.curvature_source = CurvatureSource::Form;
+							appearance.curvatures = gradient_form.curvatures();
 						},
 					);
 					responses.add(ToolMessage::UpdateHints);
@@ -382,7 +389,7 @@ fn gradient_handle_positions(unit_to_viewport: DAffine2) -> (DVec2, DVec2) {
 	(unit_to_viewport.transform_point2(DVec2::ZERO), unit_to_viewport.transform_point2(DVec2::X))
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum GradientSource {
 	Direct,
 	Chain,
@@ -402,8 +409,10 @@ fn resolve_gradient(layer: LayerNodeIdentifier, network_interface: &NodeNetworkI
 				GradientAppearance {
 					gradient_form,
 					curvature_source,
+					curvatures: drawn_curvatures(gradient.curvatures, gradient_form),
 					settings: gradient.settings,
 					transform: gradient.transform,
+					transform_is_wired: !gradient.transform_is_value,
 				},
 				GradientSource::Direct,
 			));
@@ -420,11 +429,27 @@ fn resolve_gradient(layer: LayerNodeIdentifier, network_interface: &NodeNetworkI
 #[derive(Clone, Copy, Debug, Default)]
 struct GradientAppearance {
 	transform: DAffine2,
+	/// Whether a wire feeds the transform of the Fill node holding it, which leaves the tool unable to write it.
+	transform_is_wired: bool,
 	gradient_form: GradientForm,
-	/// Where the chain's curvatures come from. Unless they make `gradient_form`, the tool draws the linear form's controls.
+	/// Where its curvatures come from. Unless they make `gradient_form`, the tool draws the linear form's controls.
 	// TODO: Draw the stops and midpoints of custom curvatures where their contours cross the line, since the ramp can then span just part of it
 	curvature_source: CurvatureSource,
+	/// The start and end curvatures it's drawn with, each wrapped into the range starting at -1. Those of its form when fed from the graph.
+	curvatures: [f64; 2],
 	settings: GradientSettings,
+}
+
+impl GradientAppearance {
+	/// Whether the tool may move the focus of these curvatures, which takes writing both the end curvature and the transform.
+	fn can_move_focus(&self, curvatures: [f64; 2]) -> bool {
+		self.has_editable_curvatures() && !self.transform_is_wired && has_focus(curvatures)
+	}
+
+	/// Whether the tool may adjust its curvatures, which takes ones not fed from the graph.
+	fn has_editable_curvatures(&self) -> bool {
+		self.curvature_source != CurvatureSource::Graph
+	}
 }
 
 /// Where a gradient's curvatures come from, as told by its 'Gradient Curvature' node or the Fill node holding it.
@@ -452,6 +477,11 @@ impl CurvatureSource {
 	}
 }
 
+/// The curvatures a gradient is drawn with: its `curvatures` each wrapped into the range starting at -1, or its form's where the graph feeds them.
+fn drawn_curvatures(curvatures: Option<[f64; 2]>, gradient_form: GradientForm) -> [f64; 2] {
+	curvatures.map_or(gradient_form.curvatures(), |curvatures| curvatures.map(|curvature| wrapped_curvature(curvature, 0.)))
+}
+
 /// Resolve the gradient transform, form, and spread by walking the chain feeding the layer.
 fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> GradientAppearance {
 	let target_input = gradient_chain_target_input(layer, network_interface);
@@ -463,6 +493,7 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 	let mut transforms_downstream_to_upstream: Vec<DAffine2> = Vec::new();
 	let mut gradient_form: Option<GradientForm> = None;
 	let mut curvature_source = CurvatureSource::Form;
+	let mut curvatures: Option<[f64; 2]> = None;
 
 	for node_id in network_interface
 		.upstream_flow_back_from_nodes(vec![walk_from], &[], FlowType::HorizontalFlow)
@@ -477,7 +508,8 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 		if reference == transform_reference {
 			transforms_downstream_to_upstream.push(read_transform_node_value(&document_node.inputs));
 		} else if reference == gradient_curvature_reference && gradient_form.is_none() {
-			let (form, source) = CurvatureSource::of(graph_modification_utils::gradient_curvature_values(document_node));
+			curvatures = graph_modification_utils::gradient_curvature_values(document_node);
+			let (form, source) = CurvatureSource::of(curvatures);
 			(gradient_form, curvature_source) = (Some(form), source);
 		}
 	}
@@ -485,10 +517,13 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 	// Iteration order [T_n, ..., T_1] is the matrix-product order, so the fold yields T_n * ... * T_1
 	let composed_transform = transforms_downstream_to_upstream.into_iter().fold(DAffine2::IDENTITY, |acc, matrix| acc * matrix);
 
+	let gradient_form = gradient_form.unwrap_or_default();
 	GradientAppearance {
 		transform: composed_transform,
-		gradient_form: gradient_form.unwrap_or_default(),
+		transform_is_wired: false,
+		gradient_form,
 		curvature_source,
+		curvatures: drawn_curvatures(curvatures, gradient_form),
 		settings: get_chain_source_gradient_settings(layer, network_interface).unwrap_or_default(),
 	}
 }
@@ -521,19 +556,14 @@ fn read_transform_node_value(inputs: &[graph_craft::document::NodeInput]) -> DAf
 	trs * skew_matrix
 }
 
-/// Whether two adjacent stops are too closely packed in viewport space for a midpoint diamond to be shown or interacted with.
-fn midpoint_hidden_by_proximity(left_stop_pos: f64, right_stop_pos: f64, viewport_line_length: f64) -> bool {
-	(right_stop_pos - left_stop_pos) * viewport_line_length < GRADIENT_STOP_MIN_VIEWPORT_GAP * 2.
-}
-
 /// A cyclic gradient's wrapped interval as `(start, end)` along the gradient line, where `end` runs past 1 by however far
 /// the interval continues beyond the boundary to reach the first stop.
 fn wrapped_interval_span(gradient: &Gradient) -> (f64, f64) {
 	(gradient.position(gradient.len() - 1, true), gradient.position(0, true) + 1.)
 }
 
-/// The gradient's visible midpoint diamonds as `(owning stop index, position along the gradient line)`, omitting intervals
-/// whose stops are too closely packed. A cyclic gradient's wrapped interval adds a final diamond owned by the last stop.
+/// The gradient's visible midpoint diamonds as `(owning stop index, position along the gradient line)`, omitting those the dots of its stops and endpoints
+/// would mostly cover at this viewport length of its line. A cyclic gradient's wrapped interval adds a final diamond owned by the last stop.
 fn midpoint_diamonds(gradient: &Gradient, settings: GradientSettings, viewport_line_length: f64) -> Vec<(usize, f64)> {
 	// A stepped ramp jumps at its stops, so no midpoint has anything to bias
 	if settings.interpolation == GradientInterpolation::Stepped {
@@ -542,26 +572,63 @@ fn midpoint_diamonds(gradient: &Gradient, settings: GradientSettings, viewport_l
 
 	let gradient_cyclic = settings.cyclic;
 	let mut diamonds = Vec::with_capacity(gradient.len());
-
 	for index in 0..gradient.len().saturating_sub(1) {
 		let left = gradient.position(index, gradient_cyclic);
 		let right = gradient.position(index + 1, gradient_cyclic);
-		if midpoint_hidden_by_proximity(left, right, viewport_line_length) {
-			continue;
-		}
-
 		diamonds.push((index, left + gradient.midpoint(index) * (right - left)));
 	}
-
 	if gradient_cyclic && gradient.len() >= 2 {
 		let last = gradient.len() - 1;
 		let (left, right) = wrapped_interval_span(gradient);
-		if !midpoint_hidden_by_proximity(left, right, viewport_line_length) {
-			diamonds.push((last, (left + gradient.midpoint(last) * (right - left)).rem_euclid(1.)));
-		}
+		diamonds.push((last, (left + gradient.midpoint(last) * (right - left)).rem_euclid(1.)));
 	}
 
+	// Each dot, drawn above the diamonds, mostly covers one whose center its edge comes within half the diamond's half-width of
+	let stops = (0..gradient.len()).map(|index| (gradient.position(index, gradient_cyclic), GRADIENT_STOP_RADIUS));
+	let dots = stops.chain([(0., GRADIENT_STOP_RADIUS / 2.), (1., GRADIENT_STOP_RADIUS / 2.)]).collect::<Vec<_>>();
+	let covered = |position: f64| {
+		dots.iter()
+			.any(|&(dot, radius)| (position - dot).abs() * viewport_line_length - radius < GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH / 2.)
+	};
+	diamonds.retain(|&(_, position)| !covered(position));
+
 	diamonds
+}
+
+/// A stop, endpoint, or midpoint diamond on a gradient line, which a press can take hold of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineHandle {
+	Stop(usize),
+	Endpoint(GradientEnd),
+	Midpoint(usize),
+}
+
+/// What a press at `mouse` takes hold of among a gradient line's stops, endpoints, and visible midpoint diamonds, each measured against its nominal outline:
+/// the one the pointer is inside (the nearest center where inside several), or else the one with the nearest outline among those within reach.
+fn line_handle_at(start: DVec2, end: DVec2, gradient: &Gradient, settings: GradientSettings, mouse: DVec2) -> Option<LineHandle> {
+	let (stop_reach, diamond_reach) = (MANIPULATOR_GROUP_MARKER_SIZE * 2., GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT + 1.);
+
+	// Each candidate with its center, nominal radius, and reach, where an endpoint without a stop of its own is drawn as a smaller dot
+	let at_end = |position: f64| (0..gradient.len()).any(|index| (gradient.position(index, settings.cyclic) - position).abs() < f64::EPSILON * 1000.);
+	let endpoint_radius = |position: f64| if at_end(position) { GRADIENT_STOP_RADIUS } else { GRADIENT_STOP_RADIUS / 2. };
+	let stops = (0..gradient.len()).map(|index| (LineHandle::Stop(index), start.lerp(end, gradient.position(index, settings.cyclic)), GRADIENT_STOP_RADIUS, stop_reach));
+	let endpoints = [
+		(LineHandle::Endpoint(GradientEnd::Start), start, endpoint_radius(0.), stop_reach),
+		(LineHandle::Endpoint(GradientEnd::End), end, endpoint_radius(1.), stop_reach),
+	];
+	let diamonds = midpoint_diamonds(gradient, settings, start.distance(end))
+		.into_iter()
+		.map(|(index, position)| (LineHandle::Midpoint(index), start.lerp(end, position), GRADIENT_MIDPOINT_DIAMOND_RADIUS, diamond_reach));
+	let candidates = stops
+		.chain(endpoints)
+		.chain(diamonds)
+		.map(|(handle, center, radius, reach)| (handle, center.distance(mouse), radius, reach))
+		.filter(|&(_, distance, _, reach)| distance < reach)
+		.collect::<Vec<_>>();
+
+	let inside = candidates.iter().filter(|&&(_, distance, radius, _)| distance <= radius).min_by(|a, b| a.1.total_cmp(&b.1));
+	let nearest_outline = || candidates.iter().min_by(|a, b| (a.1 - a.2).total_cmp(&(b.1 - b.2)));
+	inside.or_else(nearest_outline).map(|&(handle, ..)| handle)
 }
 
 /// Maps a pointer's unclamped position along the gradient line to a midpoint ratio within the interval owned by the
@@ -596,6 +663,235 @@ fn midpoint_ratio_at(gradient: &Gradient, index: usize, gradient_cyclic: bool, p
 	Some((local / span).clamp(GRADIENT_MIDPOINT_MIN, GRADIENT_MIDPOINT_MAX))
 }
 
+/// The color each end's contour gizmos are drawn in.
+fn contour_color(end: GradientEnd) -> &'static str {
+	match end {
+		GradientEnd::Start => COLOR_OVERLAY_BLUE,
+		GradientEnd::End => COLOR_OVERLAY_MAGENTA,
+	}
+}
+
+/// How far from its endpoint a contour is drawn along its length, which reaches past the farthest corner of the viewport.
+fn contour_reach(viewport: &ViewportMessageHandler, endpoint: DVec2) -> f64 {
+	let size = viewport.size().into_dvec2();
+	endpoint.distance(size / 2.) + size.length()
+}
+
+/// The center dot of this end's contour in the viewport, if it's a circle rather than a line or a point (whose center is its endpoint).
+fn contour_center_dot(end: GradientEnd, curvature: f64, unit_to_viewport: DAffine2) -> Option<DVec2> {
+	let center = contour_center(end, curvature).filter(|&center| center != end.endpoint())?;
+	Some(unit_to_viewport.transform_point2(center))
+}
+
+/// Whether a press at `mouse` takes hold of something on the gradient line: a stop, an endpoint, a midpoint diamond, or the point a stop would be inserted.
+fn line_takes_press(start: DVec2, end: DVec2, gradient: &Gradient, settings: GradientSettings, mouse: DVec2) -> bool {
+	line_handle_at(start, end, gradient, settings, mouse).is_some() || calculate_insertion(start, end, gradient, settings, mouse).is_some()
+}
+
+/// The gizmo handle a press at `mouse` takes hold of on a gradient with these curvatures: the nearest of the aspect handles and (if the curvatures
+/// are `editable`) the center dots within reach, or else the nearest semi-minor axis line, or else rim. None where the press `yields_to_line`.
+fn gizmo_handle_at(mouse: DVec2, unit_to_viewport: DAffine2, curvatures: [f64; 2], editable: bool, yields_to_line: bool, viewport: &ViewportMessageHandler) -> Option<GradientDragTarget> {
+	if yields_to_line {
+		return None;
+	}
+	let ends = [GradientEnd::Start, GradientEnd::End];
+	let axes = drawn_aspect_axes(curvatures, unit_to_viewport).collect::<Vec<_>>();
+
+	let aspects = axes.iter().filter(|axis| axis.has_handle).map(|axis| (GradientDragTarget::Aspect(axis.end, axis.side), axis.tip));
+	let centers = ends
+		.into_iter()
+		.filter(|_| editable)
+		.filter_map(|end| Some((GradientDragTarget::ContourCenter(end), contour_center_dot(end, curvatures[end.index()], unit_to_viewport)?)));
+	let nearest_dot = centers
+		.chain(aspects)
+		.map(|(target, position)| (target, position.distance(mouse)))
+		.filter(|&(_, distance)| distance < MANIPULATOR_GROUP_MARKER_SIZE * 2.)
+		.min_by(|(_, a), (_, b)| a.total_cmp(b));
+	if let Some((target, _)) = nearest_dot {
+		return Some(target);
+	}
+	if !editable {
+		return None;
+	}
+
+	// The semi-minor axis lines, which slide their circle's center as its dot does, come before the rims
+	let nearest_axis = axes
+		.iter()
+		.filter_map(|axis| Some((axis.end, distance_to_polyline(&[axis.center, axis.tip], mouse)?)))
+		.filter(|&(_, distance)| distance < GRADIENT_CONTOUR_RIM_GRAB_DISTANCE)
+		.min_by(|(_, a), (_, b)| a.total_cmp(b));
+	if let Some((end, _)) = nearest_axis {
+		return Some(GradientDragTarget::ContourAxis(end));
+	}
+
+	ends.into_iter()
+		.filter_map(|end| {
+			let endpoint = unit_to_viewport.transform_point2(end.endpoint());
+			let reach = contour_reach(viewport, endpoint).max(2. * endpoint.distance(mouse));
+			let rim = contour_polyline(end, curvatures[end.index()], unit_to_viewport, reach);
+			Some((end, distance_to_polyline(&rim, mouse)?))
+		})
+		.filter(|&(_, distance)| distance < GRADIENT_CONTOUR_RIM_GRAB_DISTANCE)
+		.min_by(|(_, a), (_, b)| a.total_cmp(b))
+		.map(|(end, _)| GradientDragTarget::ContourRim(end))
+}
+
+/// The curvature a drag of a contour's center dot, semi-minor axis line, or rim to `mouse`, pressed at `press` while its end had `initial_curvature`, gives
+/// its end, snapped onto a line or a point within a few pixels of making one. A point keeps the sign of the curvatures it shrank from.
+fn dragged_contour_curvature(target: GradientDragTarget, mouse: DVec2, press: DVec2, initial_curvature: f64, unit_to_viewport: DAffine2) -> Option<f64> {
+	let endpoint = |end: GradientEnd| unit_to_viewport.transform_point2(end.endpoint());
+	let point_curvature = |curvature: f64| if curvature < 0. { -1. } else { 1. };
+
+	// The curvature centering the contour at this position along the gradient line, shrinking it to a point within a few pixels of its endpoint
+	let slid_center_curvature = |end: GradientEnd, axis_position: f64| {
+		let curvature = center_curvature(end, axis_position);
+		let snapped = unit_to_viewport.transform_point2(DVec2::new(axis_position, 0.)).distance(endpoint(end)) < GRADIENT_CONTOUR_SNAP_DISTANCE;
+		if snapped { point_curvature(curvature) } else { curvature }
+	};
+
+	match target {
+		// The center slides to where the pointer projects onto the gradient line
+		GradientDragTarget::ContourCenter(end) => {
+			let (start_point, end_point) = gradient_handle_positions(unit_to_viewport);
+			let axis_position = (mouse - start_point).dot(end_point - start_point) / start_point.distance_squared(end_point);
+			axis_position.is_finite().then(|| slid_center_curvature(end, axis_position))
+		}
+		// A semi-minor axis line slides the center along with the pointer, moving parallel to that axis from wherever along it the press began
+		GradientDragTarget::ContourAxis(end) => {
+			let to_unit = unit_to_viewport.inverse();
+			let axis_position = contour_center(end, initial_curvature)?.x + to_unit.transform_point2(mouse).x - to_unit.transform_point2(press).x;
+			axis_position.is_finite().then(|| slid_center_curvature(end, axis_position))
+		}
+		// The rim resizes about its endpoint to keep the place on it the press took hold of nearest the pointer, or passes through the pointer if it was flat
+		GradientDragTarget::ContourRim(end) => {
+			let (radius, place) = match rim_resized_toward(end, initial_curvature, press, mouse, unit_to_viewport) {
+				Some(resized) => resized,
+				None => (curvature_radius(rim_curvature(end, unit_to_viewport.inverse().transform_point2(mouse))?), mouse),
+			};
+
+			// That place reaching the endpoint makes a point there, and the pointer reaching the line across the gradient line through the endpoint,
+			// clear of the endpoint, flattens the contour into it
+			let offset = mouse - endpoint(end);
+			let across = unit_to_viewport.transform_vector2(DVec2::Y).try_normalize()?;
+			if place.distance(endpoint(end)) < GRADIENT_CONTOUR_SNAP_DISTANCE {
+				return Some(point_curvature(radius));
+			}
+			if offset.perp_dot(across).abs() < GRADIENT_CONTOUR_SNAP_DISTANCE && offset.length() >= MANIPULATOR_GROUP_MARKER_SIZE * 2. {
+				return Some(0.);
+			}
+
+			Some(radius_curvature(radius))
+		}
+		_ => None,
+	}
+}
+
+/// Zeroes the curvature of this end of the layer's gradient, making its contour a line, as one step in the history.
+fn straighten_contour(layer: LayerNodeIdentifier, end: GradientEnd, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+	let Some((_, appearance, _)) = resolve_gradient(layer, &document.network_interface) else {
+		return;
+	};
+	if !appearance.has_editable_curvatures() || appearance.curvatures[end.index()] == 0. {
+		return;
+	}
+
+	let mut curvatures = appearance.curvatures;
+	curvatures[end.index()] = 0.;
+
+	responses.add(DocumentMessage::StartTransaction);
+	responses.add(GraphOperationMessage::GradientCurvatureSet { layer, curvatures });
+	responses.add(DocumentMessage::EndTransaction);
+	responses.add(InspectorMessage::Refresh);
+}
+
+/// Draws the dashed contour through each end of a gradient with these curvatures, and the center dot of each that's a circle,
+/// emphasizing the hovered or dragged handle.
+fn draw_contour_gizmos(overlay_context: &mut OverlayContext, unit_to_viewport: DAffine2, curvatures: [f64; 2], emphasized: Option<(GradientDragTarget, GizmoEmphasis)>) {
+	for end in [GradientEnd::Start, GradientEnd::End] {
+		let curvature = curvatures[end.index()];
+		let color = contour_color(end);
+		let emphasis = |target: GradientDragTarget| match emphasized {
+			Some((emphasized_target, emphasis)) if emphasized_target == target => emphasis,
+			_ => GizmoEmphasis::Regular,
+		};
+
+		let endpoint = unit_to_viewport.transform_point2(end.endpoint());
+		let rim = contour_polyline(end, curvature, unit_to_viewport, contour_reach(&overlay_context.viewport, endpoint));
+		match emphasis(GradientDragTarget::ContourRim(end)) {
+			GizmoEmphasis::Regular => overlay_context.dashed_polyline(&rim, Some(color), Some(8.), Some(6.), None),
+			GizmoEmphasis::Hovered | GizmoEmphasis::Active => overlay_context.dashed_polyline(&rim, Some(color), None, None, None),
+		}
+
+		if let Some(center) = contour_center_dot(end, curvature, unit_to_viewport) {
+			let (radius, stroke) = match emphasis(GradientDragTarget::ContourCenter(end)) {
+				GizmoEmphasis::Regular => (3., color),
+				GizmoEmphasis::Hovered => (4., color),
+				GizmoEmphasis::Active => (4., COLOR_OVERLAY_WHITE),
+			};
+			overlay_context.circle(center, radius, Some(color), Some(stroke));
+		}
+	}
+}
+
+/// One side of an end circle's semi-minor axis as drawn in the viewport, from the circle's center a radius across the gradient line to the aspect handle
+/// at its tip, or lengthened to the minimum where that's shorter, which leaves no handle since so short a lever would stretch too sharply.
+struct DrawnAxis {
+	end: GradientEnd,
+	side: LineSide,
+	center: DVec2,
+	tip: DVec2,
+	has_handle: bool,
+}
+
+/// The semi-minor axes drawn to each side of each end of a gradient with these curvatures that's a circle or a point.
+fn drawn_aspect_axes(curvatures: [f64; 2], unit_to_viewport: DAffine2) -> impl Iterator<Item = DrawnAxis> {
+	[GradientEnd::Start, GradientEnd::End].into_iter().flat_map(move |end| {
+		let curvature = curvatures[end.index()];
+		[LineSide::Positive, LineSide::Negative].into_iter().filter_map(move |side| {
+			let center = unit_to_viewport.transform_point2(contour_center(end, curvature)?);
+			let handle = aspect_axis(end, curvature, side).map(|[_, handle]| unit_to_viewport.transform_point2(handle));
+
+			let (tip, has_handle) = match handle.filter(|handle| handle.distance(center) >= GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH) {
+				Some(handle) => (handle, true),
+				None => {
+					let across = unit_to_viewport.transform_vector2(DVec2::new(0., side.sign())).try_normalize()?;
+					(center + across * GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH, false)
+				}
+			};
+			Some(DrawnAxis { end, side, center, tip, has_handle })
+		})
+	})
+}
+
+/// Draws the semi-minor axes of a gradient with these curvatures, each a line dashed like its contour from the center outward in its contour's color.
+/// Only those with aspect handles are drawn where the curvatures aren't `editable`, since the rest are only for sliding the center.
+fn draw_aspect_axes(overlay_context: &mut OverlayContext, unit_to_viewport: DAffine2, curvatures: [f64; 2], editable: bool, emphasized: Option<(GradientDragTarget, GizmoEmphasis)>) {
+	for axis in drawn_aspect_axes(curvatures, unit_to_viewport).filter(|axis| editable || axis.has_handle) {
+		let color = Some(contour_color(axis.end));
+		match emphasized {
+			Some((target, _)) if target == GradientDragTarget::ContourAxis(axis.end) => overlay_context.line(axis.center, axis.tip, color, None),
+			_ => overlay_context.dashed_line(axis.center, axis.tip, color, None, Some(8.), Some(6.), None),
+		}
+	}
+}
+
+/// Draws the handles stretching a gradient with these curvatures across its line, emphasizing the hovered or dragged one.
+fn draw_aspect_handles(overlay_context: &mut OverlayContext, unit_to_viewport: DAffine2, curvatures: [f64; 2], emphasized: Option<(GradientDragTarget, GizmoEmphasis)>) {
+	for axis in drawn_aspect_axes(curvatures, unit_to_viewport).filter(|axis| axis.has_handle) {
+		let color = contour_color(axis.end);
+		let emphasis = match emphasized {
+			Some((target, emphasis)) if target == GradientDragTarget::Aspect(axis.end, axis.side) => emphasis,
+			_ => GizmoEmphasis::Regular,
+		};
+
+		match emphasis {
+			GizmoEmphasis::Regular => overlay_context.colored_manipulator_handle(axis.tip, false, color),
+			GizmoEmphasis::Hovered => overlay_context.hover_manipulator_handle(axis.tip, false),
+			GizmoEmphasis::Active => overlay_context.colored_manipulator_handle(axis.tip, true, color),
+		}
+	}
+}
+
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Default)]
 pub enum GradientDragTarget {
 	Start,
@@ -604,6 +900,31 @@ pub enum GradientDragTarget {
 	Stop(usize),
 	Midpoint(usize),
 	New,
+	/// The center dot of an end's contour, sliding along the gradient line.
+	ContourCenter(GradientEnd),
+	/// The dashed rim of an end's contour, or its dashed line where it's flat.
+	ContourRim(GradientEnd),
+	/// A semi-minor axis line of an end's contour, sliding its center along the gradient line.
+	ContourAxis(GradientEnd),
+	/// The start point of a gradient whose start is a point and end is a circle, moving within the circle while it stays put.
+	Focus,
+	/// The handle at the end of an end circle's semi-minor axis to one side of the line, stretching the gradient across its line by scaling its perpendicular axis.
+	Aspect(GradientEnd, LineSide),
+}
+
+impl GradientDragTarget {
+	/// The end whose contour this curves, if it's a contour handle.
+	fn contour_end(self) -> Option<GradientEnd> {
+		match self {
+			Self::ContourCenter(end) | Self::ContourAxis(end) | Self::ContourRim(end) => Some(end),
+			_ => None,
+		}
+	}
+
+	/// Whether dragging this changes the curvatures.
+	fn changes_curvatures(self) -> bool {
+		self.contour_end().is_some() || self == Self::Focus
+	}
 }
 
 /// Contains information about the selected gradient handle
@@ -618,40 +939,19 @@ struct SelectedGradient {
 	initial_gradient: Gradient,
 	/// Transform from unit [0, 1] line to the geometry's local gradient space, the snapshot from `GradientAppearance.transform`.
 	initial_gradient_transform: DAffine2,
+	/// The snapshot of `GradientAppearance.curvatures`.
+	initial_curvatures: [f64; 2],
 	is_gradient_chain: bool,
 }
 
 fn calculate_insertion(start: DVec2, end: DVec2, stops: &Gradient, settings: GradientSettings, mouse: DVec2) -> Option<f64> {
-	let gradient_cyclic = settings.cyclic;
-
 	let gradient_direction = (end - start).try_normalize()?;
 	let distance = (mouse - start).project_onto_normalized(gradient_direction).distance(mouse - start);
 	let projection = gradient_direction.dot(mouse - start) / start.distance(end);
 
-	if distance.abs() < SEGMENT_INSERTION_DISTANCE && (0. ..=1.).contains(&projection) {
-		for i in 0..stops.len() {
-			let stop_pos = start.lerp(end, stops.position(i, gradient_cyclic));
-			if stop_pos.distance_squared(mouse) < (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2) {
-				return None;
-			}
-		}
-		if start.distance_squared(mouse) < (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2) || end.distance_squared(mouse) < (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2) {
-			return None;
-		}
-
-		// Don't insert when clicking near a (currently visible) midpoint diamond
-		let line_length = start.distance(end);
-		for (_, midpoint_position) in midpoint_diamonds(stops, settings, line_length) {
-			let midpoint_viewport = start.lerp(end, midpoint_position);
-			if midpoint_viewport.distance_squared(mouse) < GRADIENT_MIDPOINT_DIAMOND_RADIUS.powi(2) {
-				return None;
-			}
-		}
-
-		return Some(projection);
-	}
-
-	None
+	// Not where a press would take hold of a stop, an endpoint, or a midpoint diamond
+	let on_line = distance.abs() < SEGMENT_INSERTION_DISTANCE && (0. ..=1.).contains(&projection);
+	(on_line && line_handle_at(start, end, stops, settings, mouse).is_none()).then_some(projection)
 }
 
 impl SelectedGradient {
@@ -665,6 +965,7 @@ impl SelectedGradient {
 			dragging: GradientDragTarget::End,
 			initial_gradient: gradient,
 			initial_gradient_transform: appearance.transform,
+			initial_curvatures: appearance.curvatures,
 			is_gradient_chain: source == GradientSource::Chain,
 		}
 	}
@@ -688,6 +989,9 @@ impl SelectedGradient {
 			if self.dragging != GradientDragTarget::New {
 				self.gradient = self.initial_gradient.clone();
 				self.appearance.transform = self.initial_gradient_transform;
+				if self.dragging.changes_curvatures() {
+					self.set_curvatures(self.initial_curvatures);
+				}
 				self.render_gradient(responses);
 			}
 			return;
@@ -706,13 +1010,15 @@ impl SelectedGradient {
 			}
 		};
 
-		if matches!(self.dragging, GradientDragTarget::End | GradientDragTarget::Start | GradientDragTarget::New) {
+		if matches!(self.dragging, GradientDragTarget::End | GradientDragTarget::Start | GradientDragTarget::New | GradientDragTarget::Focus) {
 			let document_to_viewport = view.document.metadata().document_to_viewport;
 			let point = anchor_point();
 			let delta = point - mouse;
 
 			// Locking keeps the angle and Shift steps it, either way holding the end on that line through the other end
-			let required = if lock_angle || snap_rotate {
+			let required = if self.dragging == GradientDragTarget::Focus {
+				None
+			} else if lock_angle || snap_rotate {
 				let mut angle = DVec2::X.try_angle_to(delta).unwrap_or(*gradient_angle);
 
 				if lock_angle {
@@ -754,6 +1060,22 @@ impl SelectedGradient {
 			}
 			GradientDragTarget::New => {
 				self.appearance.transform = create_new_gradient_transform(self.gradient_to_viewport_transform.inverse().transform_point2(drag_start), local_mouse);
+			}
+			GradientDragTarget::Focus => {
+				let [start_curvature, end_curvature] = self.initial_curvatures;
+				let initial_unit_to_viewport = self.gradient_to_viewport_transform * self.initial_gradient_transform;
+
+				// The focus snaps onto the end circle's center, making the radial form
+				let center = contour_center(GradientEnd::End, end_curvature).unwrap_or_default();
+				let snapped = initial_unit_to_viewport.transform_point2(center).distance(mouse) < GRADIENT_CONTOUR_SNAP_DISTANCE;
+				let focus = if snapped { center } else { initial_unit_to_viewport.inverse().transform_point2(mouse) };
+
+				// Onto the center, the line keeps the direction it last had
+				let direction = (self.initial_gradient_transform.inverse() * self.appearance.transform).transform_vector2(DVec2::X);
+				if let Some(line) = refocused_line(focus, end_curvature, direction) {
+					self.appearance.transform = transform_along(self.initial_gradient_transform, line);
+					self.set_curvatures([start_curvature, line.end_curvature]);
+				}
 			}
 			GradientDragTarget::Stop(stop) => {
 				let (viewport_start, viewport_end) = self.viewport_handle_positions();
@@ -830,14 +1152,85 @@ impl SelectedGradient {
 					self.gradient.set_midpoint(midpoint_index, midpoint_ratio);
 				}
 			}
+			GradientDragTarget::ContourCenter(end) | GradientDragTarget::ContourAxis(end) | GradientDragTarget::ContourRim(end) => {
+				if let Some(curvature) = dragged_contour_curvature(self.dragging, mouse, press_unsnapped, self.initial_curvatures[end.index()], self.unit_to_viewport_transform()) {
+					let mut curvatures = self.appearance.curvatures;
+					curvatures[end.index()] = curvature;
+					self.set_curvatures(curvatures);
+				}
+			}
+			GradientDragTarget::Aspect(end, side) => {
+				let pointer = self.gradient_to_viewport_transform.inverse().transform_point2(mouse);
+				if let Some([_, handle]) = aspect_axis(end, self.appearance.curvatures[end.index()], side)
+					&& let Some(transform) = stretched_transform(self.initial_gradient_transform, handle, pointer)
+				{
+					self.appearance.transform = transform;
+				}
+			}
 		}
 		self.render_gradient(responses);
+	}
+
+	/// Whether it can move its focus (a start point inside or beside an end circle) as the press found it.
+	fn can_move_focus(&self) -> bool {
+		self.appearance.can_move_focus(self.initial_curvatures)
+	}
+
+	/// The index of the color stop sitting at the end of the line being dragged, if any.
+	fn end_stop_index(&self) -> Option<usize> {
+		let end_position = match self.dragging {
+			GradientDragTarget::Start => 0.,
+			GradientDragTarget::End => 1.,
+			_ => return None,
+		};
+		let cyclic = self.appearance.settings.cyclic;
+		(0..self.gradient.len()).find(|&index| (self.gradient.position(index, cyclic) - end_position).abs() < f64::EPSILON * 1000.)
+	}
+
+	/// Leaves a copy of the stop being dragged at `origin` along the ramp where its drag began, or takes that copy back out, to match `wanted`.
+	fn reconcile_duplicate(&mut self, origin: f64, duplicated: &mut bool, wanted: bool) {
+		let GradientDragTarget::Stop(dragged) = self.dragging else { return };
+		let cyclic = self.appearance.settings.cyclic;
+
+		if wanted && !*duplicated {
+			let Some(copy) = self.gradient.duplicate_stop(dragged, origin, cyclic) else { return };
+			if copy <= dragged {
+				self.dragging = GradientDragTarget::Stop(dragged + 1);
+			}
+			*duplicated = true;
+		} else if !wanted && *duplicated {
+			// The copy is the other stop of the dragged one's color still sitting where the drag began
+			let color = self.gradient.color(dragged);
+			let at_origin = |index: usize| (self.gradient.position(index, cyclic) - origin).abs() < f64::EPSILON * 1000.;
+			if let Some(copy) = (0..self.gradient.len()).find(|&index| index != dragged && at_origin(index) && self.gradient.color(index) == color) {
+				self.gradient.remove(copy);
+				if copy < dragged {
+					self.dragging = GradientDragTarget::Stop(dragged - 1);
+				}
+			}
+			*duplicated = false;
+		}
+	}
+
+	/// Set the curvatures, along with the form they make, if either.
+	fn set_curvatures(&mut self, curvatures: [f64; 2]) {
+		let form = GradientForm::from_curvatures(curvatures);
+
+		self.appearance.curvatures = curvatures;
+		self.appearance.gradient_form = form.unwrap_or_default();
+		self.appearance.curvature_source = if form.is_some() { CurvatureSource::Form } else { CurvatureSource::Custom };
 	}
 
 	/// Update the layer fill to the current gradient
 	pub fn render_gradient(&mut self, responses: &mut VecDeque<Message>) {
 		if let Some(layer) = self.layer {
-			if self.is_gradient_chain {
+			// Curving a contour changes nothing else
+			if self.dragging.contour_end().is_some() {
+				responses.add(GraphOperationMessage::GradientCurvatureSet {
+					layer,
+					curvatures: self.appearance.curvatures,
+				});
+			} else if self.is_gradient_chain {
 				// Only a new gradient takes its form from the tool, as the Properties panel may have adjusted an existing one after it was selected
 				let write_form = self.dragging == GradientDragTarget::New;
 				dispatch_gradient_chain_writes(layer, &self.gradient, self.appearance, write_form, responses);
@@ -849,6 +1242,14 @@ impl SelectedGradient {
 					gradient_form: (self.dragging == GradientDragTarget::New).then_some(self.appearance.gradient_form),
 					gradient_settings: self.appearance.settings,
 					transform: Some(self.appearance.transform),
+				});
+			}
+
+			// Moving the focus re-aims the line and readjusts its end's curvature to keep the end circle
+			if self.dragging == GradientDragTarget::Focus {
+				responses.add(GraphOperationMessage::GradientCurvatureSet {
+					layer,
+					curvatures: self.appearance.curvatures,
 				});
 			}
 		}
@@ -865,7 +1266,7 @@ impl SelectedGradient {
 	/// What dragging this moves that could be snapped to. A layer drawing only its gradient has the gradient's line or circle as its geometry, which moves with either end.
 	fn moving(&self, document: &DocumentMessageHandler) -> Moving {
 		let gradient_value = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_value::IDENTIFIER);
-		let moves_an_end = matches!(self.dragging, GradientDragTarget::Start | GradientDragTarget::End | GradientDragTarget::New);
+		let moves_an_end = matches!(self.dragging, GradientDragTarget::Start | GradientDragTarget::End | GradientDragTarget::New | GradientDragTarget::Focus);
 		let layer = self
 			.layer
 			.filter(|&layer| moves_an_end && graph_modification_utils::is_layer_fed_by_node_of_name(layer, &document.network_interface, &gradient_value));
@@ -967,6 +1368,14 @@ struct GradientToolData {
 	secondary_color: Color,
 	color_picker_editing_color_stop: Option<usize>,
 	color_picker_transaction_open: bool,
+	/// The layer and end of the contour handle the last press took hold of, which a double-click straightens.
+	contour_press: Option<(LayerNodeIdentifier, GradientEnd)>,
+	/// When and where (in the viewport) the last press was released without dragging, which a press soon after there makes the second of a double-click.
+	last_click: Option<(u64, DVec2)>,
+	/// Where along the ramp the stop being dragged began, if Alt may leave a copy of it there, which a stop the drag inserted can't.
+	duplicable_from: Option<f64>,
+	/// Whether the copy Alt leaves of the stop being dragged is in the gradient.
+	duplicated: bool,
 }
 
 impl Fsm for GradientToolFsmState {
@@ -1005,6 +1414,7 @@ impl Fsm for GradientToolFsmState {
 					let dragging = selected
 						.filter(|selected| selected.layer.is_some_and(|selected_layer| selected_layer == layer))
 						.map(|selected| selected.dragging);
+					let drawing = matches!(self, GradientToolFsmState::Drawing { .. });
 
 					let gradient = if matches!(self, GradientToolFsmState::Drawing { .. })
 						&& dragging.is_some()
@@ -1030,40 +1440,75 @@ impl Fsm for GradientToolFsmState {
 					let first_at_start = !gradient.is_empty() && gradient.position(0, gradient_cyclic).abs() < f64::EPSILON * 1000.;
 					let last_at_end = !gradient.is_empty() && (1. - gradient.position(gradient.len() - 1, gradient_cyclic)).abs() < f64::EPSILON * 1000.;
 
-					overlay_context.line(start, end, None, None);
+					// The gizmo handles beneath everything else, emphasizing the one being dragged or else hovered
+					let editable_curvatures = appearance.has_editable_curvatures();
+					let mut hovered_gizmo = None;
+					let emphasized = match dragging.filter(|&target| target.contour_end().is_some() || matches!(target, GradientDragTarget::Aspect(..))) {
+						Some(target) => Some((target, GizmoEmphasis::Active)),
+						None if !drawing => {
+							let yields_to_line = line_takes_press(start, end, gradient, settings, mouse);
+							hovered_gizmo = gizmo_handle_at(mouse, unit_to_viewport, appearance.curvatures, editable_curvatures, yields_to_line, &overlay_context.viewport);
+							hovered_gizmo.map(|target| (target, GizmoEmphasis::Hovered))
+						}
+						None => None,
+					};
+					draw_aspect_axes(&mut overlay_context, unit_to_viewport, appearance.curvatures, editable_curvatures, emphasized);
+
+					// The line painted with the gradient's ramp from start to end, as the color picker's gradient track draws it, which no spread affects
+					let track_settings = GradientSettings {
+						spread: Default::default(),
+						..settings
+					};
+					let track = gradient
+						.interpolated_samples_or_black(track_settings)
+						.into_iter()
+						.map(|(position, color, _)| (position, color))
+						.collect();
+					overlay_context.gradient_line(start, end, track);
+
+					if editable_curvatures {
+						draw_contour_gizmos(&mut overlay_context, unit_to_viewport, appearance.curvatures, emphasized);
+					}
+					draw_aspect_handles(&mut overlay_context, unit_to_viewport, appearance.curvatures, emphasized);
 
 					// Determine which stop is selected (being dragged) and hovered (closest to mouse)
 					// so they can be drawn last to appear on top of other overlapping stops
 					let selected_stop_id: Option<StopId> = match dragging {
-						Some(GradientDragTarget::Start) => Some(StopId::Start),
+						Some(GradientDragTarget::Start | GradientDragTarget::Focus) => Some(StopId::Start),
 						Some(GradientDragTarget::End) => Some(StopId::End),
 						Some(GradientDragTarget::Stop(0)) if first_at_start => Some(StopId::Start),
 						Some(GradientDragTarget::Stop(i)) if last_at_end && i == gradient.len() - 1 => Some(StopId::End),
 						Some(GradientDragTarget::Stop(i)) => Some(StopId::Middle(i)),
 						_ => None,
 					};
-					let stop_tolerance = (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2);
-					let hovered_stop_id: Option<StopId> = if !matches!(self, GradientToolFsmState::Drawing { .. }) {
-						// Find the closest stop to the mouse (matching the click detection logic)
-						let mut best: Option<(f64, StopId)> = None;
-						let mut check = |dist_sq: f64, id: StopId| {
-							if dist_sq < stop_tolerance && best.as_ref().is_none_or(|&(d, _)| dist_sq < d) {
-								best = Some((dist_sq, id));
-							}
-						};
-						check(start.distance_squared(mouse), StopId::Start);
-						check(end.distance_squared(mouse), StopId::End);
-						for index in 0..gradient.len() {
-							let position = gradient.position(index, gradient_cyclic);
-							if position.abs() < f64::EPSILON * 1000. || (1. - position).abs() < f64::EPSILON * 1000. {
-								continue;
-							}
-							check(start.lerp(end, position).distance_squared(mouse), StopId::Middle(index));
-						}
-						best.map(|(_, id)| id)
-					} else {
-						None
+					// The stop, endpoint, or midpoint diamond a press would take hold of, as the click detection finds it
+					let hovered_line_handle = (!drawing && hovered_gizmo.is_none()).then(|| line_handle_at(start, end, gradient, settings, mouse)).flatten();
+					let hovered_stop_id: Option<StopId> = match hovered_line_handle {
+						Some(LineHandle::Endpoint(GradientEnd::Start)) => Some(StopId::Start),
+						Some(LineHandle::Endpoint(GradientEnd::End)) => Some(StopId::End),
+						Some(LineHandle::Stop(0)) if first_at_start => Some(StopId::Start),
+						Some(LineHandle::Stop(index)) if last_at_end && index == gradient.len() - 1 => Some(StopId::End),
+						Some(LineHandle::Stop(index)) => Some(StopId::Middle(index)),
+						_ => None,
 					};
+
+					// Draw midpoint diamonds beneath the stops, hidden once the stops' dots would mostly cover them
+					let line_angle = (end - start).to_angle();
+					let line_length = start.distance(end);
+					let evaluator = gradient.evaluator(settings);
+					for (index, midpoint_position) in midpoint_diamonds(gradient, settings, line_length) {
+						let midpoint_viewport = start.lerp(end, midpoint_position);
+
+						let emphasis = if dragging == Some(GradientDragTarget::Midpoint(index)) {
+							GizmoEmphasis::Active
+						} else if hovered_line_handle == Some(LineHandle::Midpoint(index)) {
+							GizmoEmphasis::Hovered
+						} else {
+							GizmoEmphasis::Regular
+						};
+						let color = color_to_opaque_hex(evaluator.evaluate(midpoint_position));
+						overlay_context.gradient_midpoint(midpoint_viewport, emphasis, &color, line_angle);
+					}
 
 					// Draw order: regular stops first, then selected, then hovered (so hovered appears on top)
 					let is_deferred = |id: StopId| -> bool { Some(id) == selected_stop_id || Some(id) == hovered_stop_id };
@@ -1115,23 +1560,6 @@ impl Fsm for GradientToolFsmState {
 					if let Some(hov_id) = hovered_stop_id {
 						let emphasis = if Some(hov_id) == selected_stop_id { GizmoEmphasis::Active } else { GizmoEmphasis::Hovered };
 						draw_stop(hov_id, emphasis);
-					}
-
-					// Draw midpoint diamonds between adjacent stops (hidden when stops are too close in viewport space)
-					let line_angle = (end - start).to_angle();
-					let line_length = start.distance(end);
-					let midpoint_tolerance = GRADIENT_MIDPOINT_DIAMOND_RADIUS.powi(2);
-					for (index, midpoint_position) in midpoint_diamonds(gradient, settings, line_length) {
-						let midpoint_viewport = start.lerp(end, midpoint_position);
-
-						let emphasis = if dragging == Some(GradientDragTarget::Midpoint(index)) {
-							GizmoEmphasis::Active
-						} else if !matches!(self, GradientToolFsmState::Drawing { .. }) && midpoint_viewport.distance_squared(mouse) < midpoint_tolerance {
-							GizmoEmphasis::Hovered
-						} else {
-							GizmoEmphasis::Regular
-						};
-						overlay_context.gradient_midpoint(midpoint_viewport, emphasis, line_angle);
 					}
 
 					if !matches!(self, GradientToolFsmState::Drawing { .. })
@@ -1193,9 +1621,14 @@ impl Fsm for GradientToolFsmState {
 				// Only reset if the mouse hasn't moved so we don't trigger from a click-then-click-and-drag being reported as a double-click.
 				// Compared against the unsnapped press position so a snap point near the stop doesn't make a stationary mouse look moved.
 				let drag_start_viewport = document.metadata().document_to_viewport.transform_point2(tool_data.drag_start_unsnapped);
-				if input.mouse.position.distance(drag_start_viewport) <= DRAG_THRESHOLD
-					&& let Some(selected_gradient) = &mut tool_data.selected_gradient
-				{
+				let unmoved = input.mouse.position.distance(drag_start_viewport) <= DRAG_THRESHOLD;
+
+				// A contour handle straightens its contour, as double-clicking its curvature's slider resets it
+				if unmoved && let Some((layer, end)) = tool_data.contour_press {
+					straighten_contour(layer, end, document, responses);
+				}
+
+				if unmoved && let Some(selected_gradient) = &mut tool_data.selected_gradient {
 					match selected_gradient.dragging {
 						GradientDragTarget::Midpoint(index) => {
 							selected_gradient.gradient.reset_midpoint(index);
@@ -1282,7 +1715,12 @@ impl Fsm for GradientToolFsmState {
 							return ready_default;
 						}
 					}
-					GradientDragTarget::New => {
+					GradientDragTarget::New
+					| GradientDragTarget::ContourCenter(_)
+					| GradientDragTarget::ContourAxis(_)
+					| GradientDragTarget::ContourRim(_)
+					| GradientDragTarget::Focus
+					| GradientDragTarget::Aspect(..) => {
 						responses.add(DocumentMessage::AbortTransaction);
 						return ready_default;
 					}
@@ -1378,7 +1816,7 @@ impl Fsm for GradientToolFsmState {
 
 				// The press lands on whatever the pointer was shown snapping to, or takes hold of a handle right where it is
 				let unsnapped = document_to_viewport.inverse().transform_point2(input.mouse.position);
-				let drag_start = match detect_hover_target(input.mouse.position, document) {
+				let drag_start = match detect_hover_target(input.mouse.position, document, viewport) {
 					GradientHoverTarget::None | GradientHoverTarget::InsertionPoint => snap_session
 						.shown_position()
 						.unwrap_or_else(|| snap_press(snap_session, SnapView::new(document, *document_id, input)).0),
@@ -1390,10 +1828,10 @@ impl Fsm for GradientToolFsmState {
 				tool_data.drag_start_unsnapped = unsnapped;
 				tool_data.insertion_marker = None;
 				tool_data.auto_pan_shift = DVec2::ZERO;
-				let tolerance = (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2);
 
 				// The press selects whatever it lands on, so one landing on nothing leaves no stop selected
 				tool_data.selected_gradient = None;
+				tool_data.contour_press = None;
 
 				let mut drag_hint: Option<GradientDragHintState> = None;
 				let mut transaction_started = false;
@@ -1407,89 +1845,93 @@ impl Fsm for GradientToolFsmState {
 					let (start, end) = gradient_handle_positions(unit_to_viewport);
 
 					// Check for dragging a midpoint diamond
+					let line_handle = line_handle_at(start, end, &gradient, appearance.settings, mouse);
+					if drag_hint.is_none()
+						&& let Some(LineHandle::Midpoint(index)) = line_handle
+					{
+						let resettable = midpoint_is_resettable(gradient.midpoint(index));
+						drag_hint = Some(GradientDragHintState::Midpoint { resettable });
+
+						tool_data.selected_gradient = Some(SelectedGradient {
+							layer: Some(layer),
+							gradient_to_viewport_transform,
+							gradient: gradient.clone(),
+							appearance,
+							initial_gradient_transform: appearance.transform,
+							initial_curvatures: appearance.curvatures,
+							dragging: GradientDragTarget::Midpoint(index),
+							initial_gradient: gradient.clone(),
+							is_gradient_chain,
+						});
+					}
+
+					// Check for dragging a gizmo handle (a contour's center dot or rim, or an aspect handle), unless something on the gradient line takes the press
 					if drag_hint.is_none() {
-						let line_length = start.distance(end);
-						let midpoint_tolerance = GRADIENT_MIDPOINT_DIAMOND_RADIUS.powi(2);
-						for (index, midpoint_position) in midpoint_diamonds(&gradient, appearance.settings, line_length) {
-							let midpoint_viewport = start.lerp(end, midpoint_position);
-
-							if midpoint_viewport.distance_squared(mouse) < midpoint_tolerance {
-								let resettable = midpoint_is_resettable(gradient.midpoint(index));
-								drag_hint = Some(GradientDragHintState::Midpoint { resettable });
-
-								tool_data.selected_gradient = Some(SelectedGradient {
-									layer: Some(layer),
-									gradient_to_viewport_transform,
-									gradient: gradient.clone(),
-									appearance,
-									initial_gradient_transform: appearance.transform,
-									dragging: GradientDragTarget::Midpoint(index),
-									initial_gradient: gradient.clone(),
-									is_gradient_chain,
-								});
-
-								break;
-							}
+						let yields_to_line = line_takes_press(start, end, &gradient, appearance.settings, mouse);
+						let editable_curvatures = appearance.has_editable_curvatures();
+						if let Some(target) = gizmo_handle_at(mouse, unit_to_viewport, appearance.curvatures, editable_curvatures, yields_to_line, viewport) {
+							drag_hint = Some(if matches!(target, GradientDragTarget::Aspect(..)) {
+								GradientDragHintState::Aspect
+							} else {
+								GradientDragHintState::Contour
+							});
+							tool_data.contour_press = target.contour_end().map(|end| (layer, end));
+							tool_data.selected_gradient = Some(SelectedGradient {
+								dragging: target,
+								..SelectedGradient::new(gradient.clone(), appearance, source, layer, document)
+							});
 						}
 					}
 
-					// Check for dragging the closest stop to the mouse pointer
-					if drag_hint.is_none() {
-						let mut best: Option<(f64, usize)> = None;
-						for index in 0..gradient.len() {
-							let pos = start.lerp(end, gradient.position(index, appearance.settings.cyclic));
-							let dist_sq = pos.distance_squared(mouse);
-							if dist_sq < tolerance && best.as_ref().is_none_or(|&(best_dist, _)| dist_sq < best_dist) {
-								best = Some((dist_sq, index));
-							}
-						}
-						if let Some((_, index)) = best {
-							let stop_position = gradient.position(index, appearance.settings.cyclic);
-							// Stops at position 0 or 1 are locked endpoints: dragging moves the
-							// gradient line endpoint geometry (start/end) instead of stop position
-							let drag_target = if stop_position.abs() < f64::EPSILON * 1000. {
-								GradientDragTarget::Start
-							} else if (1. - stop_position).abs() < f64::EPSILON * 1000. {
-								GradientDragTarget::End
-							} else {
-								GradientDragTarget::Stop(index)
-							};
+					// Check for dragging a stop
+					if drag_hint.is_none()
+						&& let Some(LineHandle::Stop(index)) = line_handle
+					{
+						let stop_position = gradient.position(index, appearance.settings.cyclic);
+						// Stops at position 0 or 1 are locked endpoints: dragging moves the
+						// gradient line endpoint geometry (start/end) instead of stop position
+						let drag_target = if stop_position.abs() < f64::EPSILON * 1000. {
+							GradientDragTarget::Start
+						} else if (1. - stop_position).abs() < f64::EPSILON * 1000. {
+							GradientDragTarget::End
+						} else {
+							GradientDragTarget::Stop(index)
+						};
 
-							drag_hint = Some(match drag_target {
-								GradientDragTarget::Start | GradientDragTarget::End => GradientDragHintState::EndStop,
-								_ => GradientDragHintState::Stop,
-							});
+						drag_hint = Some(match drag_target {
+							GradientDragTarget::Start | GradientDragTarget::End => GradientDragHintState::EndStop,
+							_ => GradientDragHintState::Stop,
+						});
 
-							tool_data.selected_gradient = Some(SelectedGradient {
-								layer: Some(layer),
-								dragging: drag_target,
-								gradient_to_viewport_transform,
-								gradient: gradient.clone(),
-								appearance,
-								initial_gradient: gradient.clone(),
-								initial_gradient_transform: appearance.transform,
-								is_gradient_chain,
-							});
-						}
+						tool_data.selected_gradient = Some(SelectedGradient {
+							layer: Some(layer),
+							dragging: drag_target,
+							gradient_to_viewport_transform,
+							gradient: gradient.clone(),
+							appearance,
+							initial_gradient: gradient.clone(),
+							initial_gradient_transform: appearance.transform,
+							initial_curvatures: appearance.curvatures,
+							is_gradient_chain,
+						});
 					}
 
 					// Check dragging start or end handle
-					if drag_hint.is_none() {
-						for (pos, dragging_target) in [(start, GradientDragTarget::Start), (end, GradientDragTarget::End)] {
-							if pos.distance_squared(mouse) < tolerance {
-								drag_hint = Some(GradientDragHintState::Endpoint);
-								tool_data.selected_gradient = Some(SelectedGradient {
-									layer: Some(layer),
-									dragging: dragging_target,
-									gradient_to_viewport_transform,
-									gradient: gradient.clone(),
-									appearance,
-									initial_gradient: gradient.clone(),
-									initial_gradient_transform: appearance.transform,
-									is_gradient_chain,
-								})
-							}
-						}
+					if drag_hint.is_none()
+						&& let Some(LineHandle::Endpoint(which)) = line_handle
+					{
+						drag_hint = Some(GradientDragHintState::Endpoint);
+						tool_data.selected_gradient = Some(SelectedGradient {
+							layer: Some(layer),
+							dragging: if which == GradientEnd::Start { GradientDragTarget::Start } else { GradientDragTarget::End },
+							gradient_to_viewport_transform,
+							gradient: gradient.clone(),
+							appearance,
+							initial_gradient: gradient.clone(),
+							initial_gradient_transform: appearance.transform,
+							initial_curvatures: appearance.curvatures,
+							is_gradient_chain,
+						})
 					}
 
 					// Insert stop if clicking on line
@@ -1509,11 +1951,45 @@ impl Fsm for GradientToolFsmState {
 								// No offset when inserting a new stop, it should be exactly under the mouse
 								selected_gradient.render_gradient(responses);
 								tool_data.selected_gradient = Some(selected_gradient);
-								drag_hint = Some(GradientDragHintState::Stop);
+								drag_hint = Some(GradientDragHintState::InsertedStop);
 							}
 						}
 					}
 				}
+
+				// Alt takes hold of a start point inside an end circle as its focus, rather than as the line's end
+				let alt = input.keyboard.get(Key::Alt as usize);
+				if alt
+					&& let Some(selected_gradient) = &mut tool_data.selected_gradient
+					&& selected_gradient.dragging == GradientDragTarget::Start
+					&& selected_gradient.can_move_focus()
+				{
+					selected_gradient.dragging = GradientDragTarget::Focus;
+					drag_hint = Some(GradientDragHintState::Focus);
+				}
+
+				// Ctrl, Alt, or the second press of a double-click takes the color stop sitting at an end off it, rather than moving that end
+				let second_press = tool_data
+					.last_click
+					.take()
+					.is_some_and(|(time, position)| input.time.saturating_sub(time) <= DOUBLE_CLICK_MILLISECONDS && position.distance(input.mouse.position) <= DOUBLE_CLICK_ALLOWED_TRAVEL);
+				if (alt || second_press || input.keyboard.get(Key::Control as usize))
+					&& let Some(selected_gradient) = &mut tool_data.selected_gradient
+					&& let Some(index) = selected_gradient.end_stop_index()
+				{
+					selected_gradient.dragging = GradientDragTarget::Stop(index);
+					drag_hint = Some(GradientDragHintState::Stop);
+				}
+
+				// A stop the press took hold of (rather than inserted) can have Alt leave a copy of it where its drag began, as in the color picker's gradient strip
+				tool_data.duplicated = false;
+				tool_data.duplicable_from = match (&tool_data.selected_gradient, drag_hint) {
+					(Some(selected_gradient), Some(GradientDragHintState::Stop)) => match selected_gradient.dragging {
+						GradientDragTarget::Stop(index) => Some(selected_gradient.gradient.position(index, selected_gradient.appearance.settings.cyclic)),
+						_ => None,
+					},
+					_ => None,
+				};
 
 				// Initialize `gradient_angle` from the existing gradient so Ctrl (lock angle) works from the first mouse move
 				if let Some(selected_gradient) = &tool_data.selected_gradient {
@@ -1571,8 +2047,10 @@ impl Fsm for GradientToolFsmState {
 									.unwrap_or_else(|| working_color_gradient(global_tool_data.primary_color, global_tool_data.secondary_color)),
 								GradientAppearance {
 									transform: DAffine2::IDENTITY,
+									transform_is_wired: false,
 									gradient_form: tool_options.gradient_form,
 									curvature_source: CurvatureSource::Form,
+									curvatures: tool_options.gradient_form.curvatures(),
 									settings: tool_options.settings,
 								},
 								// A blank layer, or one holding only the other tool's paint, starts a whole-expanse gradient chain; a layer with content gets its Fill painted
@@ -1628,6 +2106,12 @@ impl Fsm for GradientToolFsmState {
 					let press_unsnapped_viewport = document_to_viewport.transform_point2(tool_data.drag_start_unsnapped) + tool_data.auto_pan_shift;
 					tool_data.auto_pan_shift = DVec2::ZERO;
 
+					// Alt held past the drag threshold leaves a copy of the stop where its drag began, which letting go of Alt takes back
+					if let Some(origin) = tool_data.duplicable_from {
+						let wanted = input.keyboard.get(Key::Alt as usize) && mouse.distance(press_unsnapped_viewport) > DRAG_THRESHOLD;
+						selected_gradient.reconcile_duplicate(origin, &mut tool_data.duplicated, wanted);
+					}
+
 					selected_gradient.update_gradient(
 						mouse,
 						responses,
@@ -1672,6 +2156,12 @@ impl Fsm for GradientToolFsmState {
 				state
 			}
 			(GradientToolFsmState::Drawing { .. }, GradientToolMessage::PointerUp) => {
+				// A release where the press began is a click, which a press there soon after makes a double-click
+				let press = document.metadata().document_to_viewport.transform_point2(tool_data.drag_start_unsnapped);
+				let clicked = input.mouse.position.distance(press) <= DRAG_THRESHOLD;
+				tool_data.last_click = clicked.then_some((input.time, input.mouse.position));
+				tool_data.duplicable_from = None;
+
 				// A new gradient released where it was pressed is a click, so anything its drag wrote along the way is taken back
 				if tool_data.selected_gradient.as_ref().is_some_and(|selected| selected.dragging == GradientDragTarget::New) {
 					let press = document.metadata().document_to_viewport.transform_point2(tool_data.drag_start_unsnapped);
@@ -1680,12 +2170,13 @@ impl Fsm for GradientToolFsmState {
 					responses.add(DocumentMessage::EndTransaction);
 				}
 
-				// Clear the selection if we were dragging an endpoint of the gradient which isn't a stop
+				// Clear the selection if we were dragging an endpoint of the gradient which isn't a stop, or a contour handle
 				if tool_data.selected_gradient.as_ref().is_some_and(|selected| match selected.dragging {
 					GradientDragTarget::Start => selected.gradient.is_empty() || selected.gradient.position(0, selected.appearance.settings.cyclic).abs() >= f64::EPSILON * 1000.,
 					GradientDragTarget::End => {
 						selected.gradient.is_empty() || (1. - selected.gradient.position(selected.gradient.len() - 1, selected.appearance.settings.cyclic)).abs() >= f64::EPSILON * 1000.
 					}
+					GradientDragTarget::ContourCenter(_) | GradientDragTarget::ContourAxis(_) | GradientDragTarget::ContourRim(_) | GradientDragTarget::Focus | GradientDragTarget::Aspect(..) => true,
 					_ => false,
 				}) {
 					tool_data.selected_gradient = None;
@@ -1699,7 +2190,7 @@ impl Fsm for GradientToolFsmState {
 			}
 			(GradientToolFsmState::Ready { .. }, GradientToolMessage::PointerMove { .. }) => {
 				let mouse = input.mouse.position;
-				let hovering = detect_hover_target(mouse, document);
+				let hovering = detect_hover_target(mouse, document, viewport);
 				let selected = compute_selected_target(tool_data);
 
 				// Show where a press would land or insert a stop, unless it would take hold of a handle
@@ -1765,19 +2256,39 @@ impl Fsm for GradientToolFsmState {
 					}
 					GradientHoverTarget::Stop => {
 						groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Move Color Stop")]));
+						groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Duplicate Color Stop")]));
 					}
-					GradientHoverTarget::Endpoint => {
+					GradientHoverTarget::Endpoint { moves_focus, has_stop } => {
 						groups.push(HintGroup(vec![
 							HintInfo::mouse(MouseMotion::LmbDrag, "Move Gradient End"),
 							HintInfo::keys([Key::Shift], "15° Increments").prepend_plus(),
 							HintInfo::keys([Key::Control], "Lock Angle").prepend_plus(),
 						]));
+						if *has_stop {
+							groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Control], MouseMotion::LmbDrag, "Separate Color Stop")]));
+						}
+						if *moves_focus {
+							groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Move Focus")]));
+						} else if *has_stop {
+							groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Duplicate Color Stop")]));
+						}
 					}
 					GradientHoverTarget::Midpoint { resettable } => {
 						groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Move Midpoint")]));
 						if *resettable {
 							groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDouble, "Reset Midpoint")]));
 						}
+					}
+					GradientHoverTarget::ContourCenter => {
+						groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Slide Contour Center")]));
+						groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDouble, "Straighten Contour")]));
+					}
+					GradientHoverTarget::ContourRim => {
+						groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Bend Contour")]));
+						groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDouble, "Straighten Contour")]));
+					}
+					GradientHoverTarget::Aspect => {
+						groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Change Aspect Ratio")]));
 					}
 				}
 
@@ -1810,9 +2321,14 @@ impl Fsm for GradientToolFsmState {
 					groups.push(HintGroup(vec![HintInfo::keys([Key::Shift], "15° Increments"), HintInfo::keys([Key::Control], "Lock Angle")]));
 				}
 
+				// An existing stop being dragged can leave a copy where it began
+				if matches!(drag_hint, GradientDragHintState::Stop) {
+					groups.push(HintGroup(vec![HintInfo::keys([Key::Alt], "Duplicate Color Stop")]));
+				}
+
 				// Delete/reset hint while dragging
 				match drag_hint {
-					GradientDragHintState::EndStop | GradientDragHintState::Stop => {
+					GradientDragHintState::EndStop | GradientDragHintState::Stop | GradientDragHintState::InsertedStop => {
 						groups.push(HintGroup(vec![HintInfo::keys([Key::Backspace], "Delete Color Stop")]));
 					}
 					GradientDragHintState::Midpoint { resettable: true } => {
@@ -1821,7 +2337,10 @@ impl Fsm for GradientToolFsmState {
 					_ => {}
 				}
 
-				groups.push(snapping_hints());
+				// Contour and aspect handles don't snap to the document
+				if !matches!(drag_hint, GradientDragHintState::Contour | GradientDragHintState::Aspect) {
+					groups.push(snapping_hints());
+				}
 
 				HintData(groups)
 			}
@@ -1853,6 +2372,8 @@ fn snap_onto_line(snap_session: &mut SnapSession, view: SnapView, mouse: DVec2, 
 			pointer,
 			PointOptions {
 				required: Some(line),
+				// The insertion guide, or the stop being dragged, marks where it lands
+				marked_by_tool: true,
 				..Default::default()
 			},
 		),
@@ -1894,10 +2415,7 @@ fn dismiss_color_stop_color_picker(tool_data: &mut GradientToolData, responses: 
 	}
 }
 
-fn detect_hover_target(mouse: DVec2, document: &DocumentMessageHandler) -> GradientHoverTarget {
-	let stop_tolerance = (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2);
-	let midpoint_tolerance = GRADIENT_MIDPOINT_DIAMOND_RADIUS.powi(2);
-
+fn detect_hover_target(mouse: DVec2, document: &DocumentMessageHandler, viewport: &ViewportMessageHandler) -> GradientHoverTarget {
 	for layer in document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface) {
 		let Some((gradient, appearance, _source)) = resolve_gradient(layer, &document.network_interface) else {
 			continue;
@@ -1905,35 +2423,34 @@ fn detect_hover_target(mouse: DVec2, document: &DocumentMessageHandler) -> Gradi
 		let gradient_to_viewport_transform = gradient_to_viewport_transform(layer, document);
 		let unit_to_viewport = gradient_to_viewport_transform * appearance.transform;
 		let (start, end) = gradient_handle_positions(unit_to_viewport);
-		let line_length = start.distance(end);
 
-		// Check midpoint diamonds first (smaller hit area, higher priority)
-		for (index, midpoint_position) in midpoint_diamonds(&gradient, appearance.settings, line_length) {
-			let midpoint_viewport = start.lerp(end, midpoint_position);
-
-			if midpoint_viewport.distance_squared(mouse) < midpoint_tolerance {
+		// Check the stops, endpoints, and midpoint diamonds, where the start of a gradient with a focus to move can take hold of it instead
+		let start_moves_focus = appearance.can_move_focus(appearance.curvatures);
+		let at_end = |position: f64| position.abs() < f64::EPSILON * 1000. || (1. - position).abs() < f64::EPSILON * 1000.;
+		match line_handle_at(start, end, &gradient, appearance.settings, mouse) {
+			Some(LineHandle::Midpoint(index)) => {
 				let resettable = midpoint_is_resettable(gradient.midpoint(index));
 				return GradientHoverTarget::Midpoint { resettable };
 			}
+			Some(LineHandle::Stop(index)) if !at_end(gradient.position(index, appearance.settings.cyclic)) => return GradientHoverTarget::Stop,
+			Some(LineHandle::Stop(index)) => {
+				let moves_focus = start_moves_focus && gradient.position(index, appearance.settings.cyclic).abs() < f64::EPSILON * 1000.;
+				return GradientHoverTarget::Endpoint { moves_focus, has_stop: true };
+			}
+			Some(LineHandle::Endpoint(which)) => {
+				let moves_focus = start_moves_focus && which == GradientEnd::Start;
+				return GradientHoverTarget::Endpoint { moves_focus, has_stop: false };
+			}
+			None => {}
 		}
 
-		// Check stops
-		for index in 0..gradient.len() {
-			let position = gradient.position(index, appearance.settings.cyclic);
-			if start.lerp(end, position).distance_squared(mouse) < stop_tolerance {
-				return if position.abs() < f64::EPSILON * 1000. || (1. - position).abs() < f64::EPSILON * 1000. {
-					GradientHoverTarget::Endpoint
-				} else {
-					GradientHoverTarget::Stop
-				};
-			}
-		}
-
-		// Check start/end handles (pure endpoints without stops)
-		for endpoint_position in [start, end] {
-			if endpoint_position.distance_squared(mouse) < stop_tolerance {
-				return GradientHoverTarget::Endpoint;
-			}
+		// Check gizmo handles, unless something on the gradient line takes the press
+		let yields_to_line = line_takes_press(start, end, &gradient, appearance.settings, mouse);
+		match gizmo_handle_at(mouse, unit_to_viewport, appearance.curvatures, appearance.has_editable_curvatures(), yields_to_line, viewport) {
+			Some(GradientDragTarget::ContourCenter(_) | GradientDragTarget::ContourAxis(_)) => return GradientHoverTarget::ContourCenter,
+			Some(GradientDragTarget::ContourRim(_)) => return GradientHoverTarget::ContourRim,
+			Some(GradientDragTarget::Aspect(..)) => return GradientHoverTarget::Aspect,
+			_ => {}
 		}
 
 		// Check insertion point on line
@@ -1956,7 +2473,12 @@ fn compute_selected_target(tool_data: &GradientToolData) -> GradientSelectedTarg
 			let resettable = i < selected_gradient.gradient.len() && midpoint_is_resettable(selected_gradient.gradient.midpoint(i));
 			GradientSelectedTarget::Midpoint { resettable }
 		}
-		GradientDragTarget::New => GradientSelectedTarget::None,
+		GradientDragTarget::New
+		| GradientDragTarget::ContourCenter(_)
+		| GradientDragTarget::ContourAxis(_)
+		| GradientDragTarget::ContourRim(_)
+		| GradientDragTarget::Focus
+		| GradientDragTarget::Aspect(..) => GradientSelectedTarget::None,
 	}
 }
 
@@ -2127,10 +2649,18 @@ enum GradientHoverTarget {
 	None,
 	InsertionPoint,
 	Stop,
-	Endpoint,
+	Endpoint {
+		/// Whether it's the start of a gradient with a focus that Alt takes hold of instead.
+		moves_focus: bool,
+		/// Whether a color stop sits at it, which Ctrl takes off it and Alt duplicates.
+		has_stop: bool,
+	},
 	Midpoint {
 		resettable: bool,
 	},
+	ContourCenter,
+	ContourRim,
+	Aspect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -2150,9 +2680,14 @@ enum GradientDragHintState {
 	Endpoint,
 	EndStop,
 	Stop,
+	/// A stop the drag itself inserted, which Alt can't duplicate.
+	InsertedStop,
 	Midpoint {
 		resettable: bool,
 	},
+	Contour,
+	Focus,
+	Aspect,
 }
 
 #[cfg(test)]
@@ -2207,6 +2742,46 @@ mod test_gradient {
 		let mut spanning = Gradient::from(vec![Color::BLACK, Color::WHITE]);
 		spanning.set_positions(&[0., 1.]);
 		assert_eq!(midpoint_diamonds(&spanning, CYCLIC_SETTINGS, UNCROWDED_LINE_LENGTH), vec![(0, 0.5)]);
+	}
+
+	#[test]
+	fn midpoint_diamonds_are_hidden_once_the_dots_beside_them_would_mostly_cover_them() {
+		let mut crowded = Gradient::from(vec![Color::BLACK, Color::WHITE, Color::BLACK]);
+		crowded.set_positions(&[0., 0.06, 1.]);
+
+		// Between stops 12 pixels apart, the dots reach within a pixel of the diamond's center, which 24 pixels apart they clear
+		assert!(midpoint_diamonds(&crowded, GradientSettings::default(), 200.).iter().all(|&(index, _)| index != 0));
+		assert!(midpoint_diamonds(&crowded, GradientSettings::default(), 400.).iter().any(|&(index, _)| index == 0));
+
+		// A cyclic gradient's wrapped interval centered on the line's ends is covered by their dots, unless its midpoint draws it clear of them
+		let mut wrapped = Gradient::from(vec![Color::BLACK, Color::WHITE]);
+		wrapped.set_positions(&[0.1, 0.9]);
+		assert!(midpoint_diamonds(&wrapped, CYCLIC_SETTINGS, 200.).iter().all(|&(index, _)| index != 1));
+		wrapped.set_midpoints(&[0.5, 0.25]);
+		assert!(midpoint_diamonds(&wrapped, CYCLIC_SETTINGS, 200.).iter().any(|&(index, _)| index == 1));
+	}
+
+	#[test]
+	fn a_press_takes_the_line_handle_it_is_inside_or_else_the_one_with_the_nearest_outline() {
+		use super::{LineHandle, line_handle_at};
+
+		// Stops at 0 and 20 pixels along a 200 pixel line, with the diamond between them 7 pixels along
+		let mut gradient = Gradient::from(vec![Color::BLACK, Color::WHITE, Color::BLACK]);
+		gradient.set_positions(&[0., 0.1, 1.]);
+		gradient.set_midpoints(&[0.35, 0.5, 0.5]);
+		let at = |x: f64, y: f64| line_handle_at(DVec2::ZERO, DVec2::new(200., 0.), &gradient, GradientSettings::default(), DVec2::new(x, y));
+
+		// Inside the diamond, it wins over the start's dot even where that dot's outline is nearer
+		assert_eq!(at(7., 0.), Some(LineHandle::Midpoint(0)));
+
+		// Inside both, the nearer center wins
+		assert_eq!(at(3.4, 0.), Some(LineHandle::Stop(0)));
+		assert_eq!(at(3.6, 0.), Some(LineHandle::Midpoint(0)));
+
+		// Inside neither, the nearer outline wins among those within reach
+		assert_eq!(at(7., 4.6), Some(LineHandle::Midpoint(0)));
+		assert_eq!(at(-1., 7.), Some(LineHandle::Stop(0)));
+		assert_eq!(at(60., 20.), None);
 	}
 
 	#[test]
@@ -3102,7 +3677,10 @@ mod test_gradient {
 
 		let (gradient, _) = get_gradient_from_fill(&mut editor).await;
 		assert!(!gradient.stops.has_position_attribute(), "the evenly spaced positions should be implicit");
-		assert_eq!(detect_hover_target(DVec2::new(50., 50.), editor.active_document()), GradientHoverTarget::Stop);
+		assert_eq!(
+			detect_hover_target(DVec2::new(50., 50.), editor.active_document(), &ViewportMessageHandler::default()),
+			GradientHoverTarget::Stop
+		);
 	}
 
 	#[tokio::test]
@@ -3924,6 +4502,569 @@ mod test_gradient {
 			Some((None, true)),
 			"a wired curvature should leave no form chosen and the radio disabled"
 		);
+	}
+
+	/// The viewport position of a point in the gradient space of a layer's gradient, where its line runs from the origin to (1, 0).
+	fn gradient_point(editor: &EditorTestUtils, layer: LayerNodeIdentifier, point: DVec2) -> DVec2 {
+		let document = editor.active_document();
+		let (_, appearance, _) = super::resolve_gradient(layer, &document.network_interface).expect("the layer should have a gradient");
+		(gradient_to_viewport_transform(layer, document) * appearance.transform).transform_point2(point)
+	}
+
+	/// Presses at `from`, drags to `to`, and releases there, holding `modifier_keys` throughout.
+	async fn drag_between(editor: &mut EditorTestUtils, from: DVec2, to: DVec2, modifier_keys: ModifierKeys) {
+		editor.move_mouse(from.x, from.y, modifier_keys, MouseKeys::empty()).await;
+		editor.left_mousedown(from.x, from.y, modifier_keys).await;
+		editor.move_mouse(to.x, to.y, modifier_keys, MouseKeys::LEFT).await;
+		editor.left_mouseup(to.x, to.y, modifier_keys).await;
+	}
+
+	/// The start and end curvatures a 'Gradient Curvature' node holds as values.
+	fn curvature_values(editor: &EditorTestUtils, curvature_node_id: NodeId) -> [f64; 2] {
+		let node = &editor.active_document().network_interface.document_network().nodes[&curvature_node_id];
+		crate::messages::tool::common_functionality::graph_modification_utils::gradient_curvature_values(node).expect("the curvatures should be values")
+	}
+
+	fn assert_curvatures(actual: [f64; 2], expected: [f64; 2], what: &str) {
+		let near = actual.iter().zip(expected).all(|(actual, expected)| (actual - expected).abs() < 1e-9);
+		assert!(near, "{what}: {actual:?} rather than {expected:?}");
+	}
+
+	#[tokio::test]
+	async fn dragging_a_flat_contour_bends_it_through_the_pointer_as_one_undoable_step() {
+		use graphene_std::vector::gradient_standard::radius_curvature;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		set_curvatures(&mut editor, curvature_node_id, GradientForm::Linear.curvatures()).await;
+
+		// Pulling the end's line toward the start bends it into the circle through the pointer, centered a quarter of the line before the end
+		let rim = gradient_point(&editor, layer, DVec2::new(1., 0.25));
+		let pointer = gradient_point(&editor, layer, DVec2::new(0.75, 0.25));
+		drag_between(&mut editor, rim, pointer, ModifierKeys::empty()).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [0., radius_curvature(0.25)], "the bent end");
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [0., 0.], "undoing the drag");
+
+		// Escape mid-drag puts it back too
+		editor.move_mouse(rim.x, rim.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(rim.x, rim.y, ModifierKeys::empty()).await;
+		editor.move_mouse(pointer.x, pointer.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.press(Key::Escape, ModifierKeys::empty()).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [0., 0.], "aborting the drag");
+	}
+
+	#[tokio::test]
+	async fn dragging_a_contour_center_slides_it_along_the_line_and_a_double_click_straightens_a_contour() {
+		use graphene_std::vector::gradient_standard::{curvature_radius, radius_curvature};
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		set_curvatures(&mut editor, curvature_node_id, [-0.6, 0.6]).await;
+
+		// The start circle's center behind the start point, dragged off the line, lands where the pointer projects onto it, halfway along
+		let center = gradient_point(&editor, layer, DVec2::new(-curvature_radius(0.6), 0.));
+		let pointer = gradient_point(&editor, layer, DVec2::new(0.5, 0.1));
+		drag_between(&mut editor, center, pointer, ModifierKeys::empty()).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [radius_curvature(0.5), 0.6], "the slid start");
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [-0.6, 0.6], "undoing the slide");
+
+		// Double-clicking the end circle's rim flattens it to a line in one step
+		let end_radius = curvature_radius(0.6);
+		let rim = gradient_point(&editor, layer, DVec2::new(1. - end_radius, 0.) + DVec2::from_angle(std::f64::consts::TAU / 3.) * end_radius);
+		editor.move_mouse(rim.x, rim.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(rim.x, rim.y, ModifierKeys::empty()).await;
+		editor.left_mouseup(rim.x, rim.y, ModifierKeys::empty()).await;
+		editor.double_click(rim).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [-0.6, 0.], "the straightened end");
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [-0.6, 0.6], "undoing the straightening");
+	}
+
+	#[test]
+	fn a_dragged_rim_keeps_the_place_it_was_pressed_at_nearest_the_pointer() {
+		use crate::messages::tool::common_functionality::gradient_gizmos::GradientEnd;
+		use graphene_std::vector::gradient_standard::radius_curvature;
+
+		// The radial form's end circle along a line from (10, 50) to (200, 50), pressed at its top
+		let unit_to_viewport = DAffine2::from_scale_angle_translation(DVec2::splat(190.), 0., DVec2::new(10., 50.));
+		let drag = |target, pointer: DVec2| super::dragged_contour_curvature(target, pointer, unit_to_viewport.transform_point2(DVec2::Y), 0.5, unit_to_viewport);
+		let rim = super::GradientDragTarget::ContourRim(GradientEnd::End);
+		let end_point = unit_to_viewport.transform_point2(DVec2::X);
+
+		// That place moves along the line from the end point through it as the circle resizes, so a pointer off that line projects onto it
+		let curvature = drag(rim, unit_to_viewport.transform_point2(DVec2::new(0., 0.5))).unwrap();
+		assert!((curvature - radius_curvature(0.75)).abs() < 1e-9, "the radius should become 0.75, not that of curvature {curvature}");
+
+		// Brought onto the end point, it shrinks to a point on the side it came from
+		assert_eq!(drag(rim, end_point + DVec2::new(-1., 1.)), Some(1.));
+		assert_eq!(drag(rim, end_point + DVec2::new(1., -1.)), Some(-1.));
+
+		// The line across the gradient line through the end point flattens it, but not near the end point itself
+		assert_eq!(drag(rim, end_point + DVec2::new(1., 40.)), Some(0.));
+		assert!(
+			drag(rim, end_point + DVec2::new(0., 10.)).is_some_and(|curvature| curvature > 0.9),
+			"near the end point, it should nearly be a point"
+		);
+	}
+
+	#[test]
+	fn a_center_dragged_onto_its_endpoint_makes_a_point_on_the_side_it_came_from() {
+		use crate::messages::tool::common_functionality::gradient_gizmos::GradientEnd;
+
+		let unit_to_viewport = DAffine2::from_scale_angle_translation(DVec2::splat(190.), 0., DVec2::new(10., 50.));
+		let center = super::GradientDragTarget::ContourCenter(GradientEnd::End);
+		let end_point = unit_to_viewport.transform_point2(DVec2::X);
+		let drag = |pointer: DVec2| super::dragged_contour_curvature(center, pointer, unit_to_viewport.transform_point2(DVec2::ZERO), 0.5, unit_to_viewport);
+
+		assert_eq!(drag(end_point - DVec2::new(2., 0.)), Some(1.));
+		assert_eq!(drag(end_point + DVec2::new(2., 0.)), Some(-1.));
+	}
+
+	#[tokio::test]
+	async fn contour_handles_yield_to_everything_on_the_gradient_line() {
+		use graphene_std::vector::gradient_standard::{curvature_radius, radius_curvature};
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		let hovered = |editor: &EditorTestUtils, point: DVec2| detect_hover_target(gradient_point(editor, layer, point), editor.active_document(), &ViewportMessageHandler::default());
+
+		// The start circle's center dot, a few pixels from the start point, yields to it
+		set_curvatures(&mut editor, curvature_node_id, [radius_curvature(0.03), 0.]).await;
+		let hovered_center = hovered(&editor, DVec2::new(0.03, 0.));
+		assert!(
+			matches!(hovered_center, GradientHoverTarget::Endpoint { .. }),
+			"the start point should be hovered, not {hovered_center:?}"
+		);
+
+		// The end circle's center dot between the stops yields to inserting a stop there, while its rim off the line can still be taken
+		set_curvatures(&mut editor, curvature_node_id, [0., 0.6]).await;
+		let (center, radius) = (1. - curvature_radius(0.6), curvature_radius(0.6));
+		assert_eq!(hovered(&editor, DVec2::new(center, 0.)), GradientHoverTarget::InsertionPoint);
+		let rim = DVec2::new(center, 0.) + DVec2::from_angle(std::f64::consts::FRAC_PI_3) * radius;
+		assert_eq!(hovered(&editor, rim), GradientHoverTarget::ContourRim);
+	}
+
+	/// A rectangle with a linear gradient held by its Fill node, drawn by the Gradient tool, along with that Fill node.
+	async fn fill_gradient_layer(editor: &mut EditorTestUtils) -> (LayerNodeIdentifier, NodeId) {
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		editor.drag_tool(ToolType::Rectangle, 0., 0., 300., 100., ModifierKeys::empty()).await;
+		editor.drag_tool(ToolType::Gradient, 10., 50., 200., 50., ModifierKeys::empty()).await;
+
+		let layer = editor.active_document().metadata().all_layers().next().expect("the rectangle should be a layer");
+		let fill_node_id = get_fill_node_id_with_direct_fill_input(layer, &editor.active_document().network_interface).expect("a Fill node should hold the gradient");
+		(layer, fill_node_id)
+	}
+
+	/// The start and end curvatures a Fill node holds in its hidden curvature inputs.
+	fn fill_curvatures(editor: &EditorTestUtils, fill_node_id: NodeId) -> [f64; 2] {
+		let node = &editor.active_document().network_interface.document_network().nodes[&fill_node_id];
+		let curvature = |value: Option<&TaggedValue>| match value {
+			Some(&TaggedValue::Number(curvature)) => curvature,
+			_ => panic!("the Fill node's curvatures should be numbers, not {value:?}"),
+		};
+		[
+			curvature(node.input(fill::StartCurvatureInput).and_then(|input| input.as_value())),
+			curvature(node.input(fill::EndCurvatureInput).and_then(|input| input.as_value())),
+		]
+	}
+
+	#[tokio::test]
+	async fn curving_a_fill_gradients_contour_writes_its_fill_nodes_curvatures_which_moving_its_line_keeps() {
+		use graphene_std::vector::gradient_standard::radius_curvature;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, fill_node_id) = fill_gradient_layer(&mut editor).await;
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), GradientForm::Linear.curvatures(), "the new gradient");
+
+		// Pulling the end's line toward the start bends it, as on a gradient chain
+		let rim = gradient_point(&editor, layer, DVec2::new(1., 0.25));
+		let pointer = gradient_point(&editor, layer, DVec2::new(0.75, 0.25));
+		drag_between(&mut editor, rim, pointer, ModifierKeys::empty()).await;
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), [0., radius_curvature(0.25)], "the bent end");
+
+		// Moving the start point rewrites the Fill node's gradient, keeping its curvatures
+		let start = gradient_point(&editor, layer, DVec2::ZERO);
+		drag_between(&mut editor, start, start + DVec2::new(0., 20.), ModifierKeys::empty()).await;
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), [0., radius_curvature(0.25)], "moving the start");
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), GradientForm::Linear.curvatures(), "undoing both");
+	}
+
+	#[tokio::test]
+	async fn alt_dragging_a_radial_gradients_start_moves_its_focus_within_the_unmoved_end_circle() {
+		use graphene_std::vector::gradient_standard::radius_curvature;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		let line = |editor: &EditorTestUtils| (gradient_point(editor, layer, DVec2::ZERO), gradient_point(editor, layer, DVec2::X));
+		let (center, end) = line(&editor);
+		let radius = center.distance(end);
+
+		// The focus moves off the center, re-aiming the line through the circle's center to its far side, which the end curvature keeps the circle through
+		let focus_offset = DVec2::new(0.25, 0.15) * radius;
+		drag_between(&mut editor, center, center + focus_offset, ModifierKeys::ALT).await;
+		let (start, end) = line(&editor);
+		let length = focus_offset.length() + radius;
+		assert!(start.abs_diff_eq(center + focus_offset, 1e-6), "the focus should move to the pointer, not {start}");
+		assert!(
+			end.abs_diff_eq(center - focus_offset.normalize() * radius, 1e-6),
+			"the end should land on the circle's far side, not {end}"
+		);
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [-1., radius_curvature(radius / length)], "the refocused gradient");
+
+		// Dragged back onto the center, the focus makes the radial form again, keeping the line's direction
+		drag_between(&mut editor, start, center + DVec2::new(1., -1.), ModifierKeys::ALT).await;
+		let (start, end) = line(&editor);
+		assert!(start.abs_diff_eq(center, 1e-6), "the focus should snap onto the center, not {start}");
+		assert!(
+			end.abs_diff_eq(center - focus_offset.normalize() * radius, 1e-6),
+			"the line should keep its direction, not end at {end}"
+		);
+		assert_curvatures(curvature_values(&editor, curvature_node_id), GradientForm::Radial.curvatures(), "the recentered focus");
+
+		// Each move is its own step in the history
+		editor.handle_message(DocumentMessage::Undo).await;
+		editor.handle_message(DocumentMessage::Undo).await;
+		let (start, undone_end) = line(&editor);
+		assert!(
+			start.abs_diff_eq(center, 1e-6) && undone_end.abs_diff_eq(center + DVec2::X * radius, 1e-6),
+			"undoing should restore the line"
+		);
+		assert_curvatures(curvature_values(&editor, curvature_node_id), GradientForm::Radial.curvatures(), "undoing both moves");
+
+		// Without Alt, the start moves the line's start as it always has, leaving the end curvature alone
+		drag_between(&mut editor, center, center + focus_offset, ModifierKeys::empty()).await;
+		let (start, unmoved_end) = line(&editor);
+		assert!(start.abs_diff_eq(center + focus_offset, 1e-6) && unmoved_end.abs_diff_eq(undone_end, 1e-6));
+		assert_curvatures(curvature_values(&editor, curvature_node_id), GradientForm::Radial.curvatures(), "moving the start without Alt");
+	}
+
+	#[tokio::test]
+	async fn a_wired_fill_transform_leaves_the_focus_of_its_gradient_in_place() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, fill_node_id) = fill_gradient_layer(&mut editor).await;
+		editor
+			.handle_message(GradientToolMessage::UpdateOptions {
+				options: super::GradientOptionsUpdate::Form(GradientForm::Radial),
+			})
+			.await;
+
+		// A wire feeds the transform, which the tool reads as the identity, so zooming in gives the unit-sized gradient room on screen
+		let transform_source = editor
+			.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::extract_transform::IDENTIFIER))
+			.await;
+		editor
+			.handle_message(NodeGraphMessage::CreateWire {
+				output_connector: OutputConnector::primary_output(transform_source),
+				input_connector: InputConnector::node(fill_node_id, fill::TransformInput),
+			})
+			.await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		editor.handle_message(NavigationMessage::CanvasZoomSet { zoom_factor: 200. }).await;
+
+		// The start offers no focus to move, since re-aiming the line can't be written, so Alt-dragging it leaves the end circle's curvature alone
+		let center = gradient_point(&editor, layer, DVec2::ZERO);
+		let radius = center.distance(gradient_point(&editor, layer, DVec2::X));
+		let hovered = detect_hover_target(center, editor.active_document(), &ViewportMessageHandler::default());
+		assert!(
+			matches!(hovered, GradientHoverTarget::Endpoint { moves_focus: false, .. }),
+			"the start should be hovered without a focus, not {hovered:?}"
+		);
+		drag_between(&mut editor, center, center + DVec2::new(-0.3, 0.2) * radius, ModifierKeys::ALT).await;
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), GradientForm::Radial.curvatures(), "the radial gradient with a wired transform");
+	}
+
+	#[tokio::test]
+	async fn alt_dragging_a_radial_fill_gradients_start_moves_its_focus_writing_its_fill_nodes_curvatures() {
+		use graphene_std::vector::gradient_standard::radius_curvature;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, fill_node_id) = fill_gradient_layer(&mut editor).await;
+		editor
+			.handle_message(GradientToolMessage::UpdateOptions {
+				options: super::GradientOptionsUpdate::Form(GradientForm::Radial),
+			})
+			.await;
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), GradientForm::Radial.curvatures(), "the radial gradient");
+
+		// The focus moves off the center while the end circle stays put
+		let (center, end) = (gradient_point(&editor, layer, DVec2::ZERO), gradient_point(&editor, layer, DVec2::X));
+		let radius = center.distance(end);
+		let focus_offset = DVec2::new(-0.3, 0.2) * radius;
+		drag_between(&mut editor, center, center + focus_offset, ModifierKeys::ALT).await;
+
+		let (start, end) = (gradient_point(&editor, layer, DVec2::ZERO), gradient_point(&editor, layer, DVec2::X));
+		assert!(start.abs_diff_eq(center + focus_offset, 1e-6), "the focus should move to the pointer, not {start}");
+		assert!(
+			end.abs_diff_eq(center - focus_offset.normalize() * radius, 1e-6),
+			"the end should land on the circle's far side, not {end}"
+		);
+		let length = focus_offset.length() + radius;
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), [-1., radius_curvature(radius / length)], "the refocused gradient");
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), GradientForm::Radial.curvatures(), "undoing the move");
+	}
+
+	#[tokio::test]
+	async fn dragging_the_aspect_handle_squashes_a_radial_gradient_into_an_ellipse_keeping_its_line() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		let transform = |editor: &EditorTestUtils| super::resolve_gradient(layer, &editor.active_document().network_interface).unwrap().1.transform;
+		let original = transform(&editor);
+
+		// The handle atop the end circle, dragged halfway down toward the line, halves the gradient's height
+		let handle = gradient_point(&editor, layer, DVec2::Y);
+		let center = gradient_point(&editor, layer, DVec2::ZERO);
+		drag_between(&mut editor, handle, center.lerp(handle, 0.5), ModifierKeys::empty()).await;
+		let squashed = transform(&editor);
+		assert!(squashed.matrix2.x_axis.abs_diff_eq(original.matrix2.x_axis, 1e-9) && squashed.translation.abs_diff_eq(original.translation, 1e-9));
+		assert!(
+			squashed.matrix2.y_axis.abs_diff_eq(original.matrix2.y_axis / 2., 1e-9),
+			"the height should halve, not become {squashed:?}"
+		);
+		assert_curvatures(curvature_values(&editor, curvature_node_id), GradientForm::Radial.curvatures(), "the squashed circle's curvatures");
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert!(transform(&editor).abs_diff_eq(original, 1e-9), "undoing should restore the circle");
+	}
+
+	#[tokio::test]
+	async fn dragging_the_start_circles_aspect_handle_on_its_negative_side_stretches_the_gradient() {
+		use graphene_std::vector::gradient_standard::curvature_radius;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		let curvatures = [0.85, 0.3];
+		set_curvatures(&mut editor, curvature_node_id, curvatures).await;
+		let transform = |editor: &EditorTestUtils| super::resolve_gradient(layer, &editor.active_document().network_interface).unwrap().1.transform;
+		let original = transform(&editor);
+
+		// The handle on the start circle's negative side, dragged halfway toward its center, halves the gradient's height
+		let radius = curvature_radius(curvatures[0]);
+		let (handle, center) = (gradient_point(&editor, layer, DVec2::new(radius, -radius)), gradient_point(&editor, layer, DVec2::new(radius, 0.)));
+		let hovered = detect_hover_target(handle, editor.active_document(), &ViewportMessageHandler::default());
+		assert_eq!(hovered, GradientHoverTarget::Aspect, "the handle should be hovered rather than the start circle's rim it sits on");
+		drag_between(&mut editor, handle, center.lerp(handle, 0.5), ModifierKeys::empty()).await;
+
+		let stretched = transform(&editor);
+		assert!(stretched.matrix2.x_axis.abs_diff_eq(original.matrix2.x_axis, 1e-9) && stretched.translation.abs_diff_eq(original.translation, 1e-9));
+		assert!(
+			stretched.matrix2.y_axis.abs_diff_eq(original.matrix2.y_axis / 2., 1e-9),
+			"the height should halve, not become {stretched:?}"
+		);
+		assert_curvatures(curvature_values(&editor, curvature_node_id), curvatures, "the stretched gradient's curvatures");
+	}
+
+	#[test]
+	fn semi_minor_axes_too_short_on_screen_are_lengthened_and_lose_their_aspect_handles() {
+		use crate::consts::GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH;
+		use graphene_std::vector::gradient_standard::radius_curvature;
+
+		let unit_to_viewport = DAffine2::from_scale_angle_translation(DVec2::splat(190.), 0., DVec2::new(10., 50.));
+		let axes = |curvatures| super::drawn_aspect_axes(curvatures, unit_to_viewport).collect::<Vec<_>>();
+
+		// A circle large on screen reaches its radius to each side, with a handle at each tip
+		let large = axes([0., radius_curvature(0.5)]);
+		assert_eq!(large.len(), 2);
+		assert!(large.iter().all(|axis| axis.has_handle && (axis.tip.distance(axis.center) - 95.).abs() < 1e-9));
+
+		// A point and a circle small on screen both reach the minimum length to each side, without handles, and a line has none
+		for curvatures in [[-1., 0.], [radius_curvature(0.05), 0.]] {
+			let short = axes(curvatures);
+			assert_eq!(short.len(), 2, "{curvatures:?}");
+			assert!(
+				short
+					.iter()
+					.all(|axis| !axis.has_handle && (axis.tip.distance(axis.center) - GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH).abs() < 1e-9)
+			);
+		}
+		assert!(axes([0., 0.]).is_empty());
+	}
+
+	#[tokio::test]
+	async fn dragging_a_points_semi_minor_axis_grows_it_into_a_circle() {
+		use graphene_std::vector::gradient_standard::radius_curvature;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		set_curvatures(&mut editor, curvature_node_id, [-1., 0.]).await;
+
+		// The start point's axis, beyond the reach of the start point itself, has no handle to stretch with, so it slides the center
+		let on_axis = gradient_point(&editor, layer, DVec2::ZERO) + DVec2::new(0., 16.);
+		let hovered = detect_hover_target(on_axis, editor.active_document(), &ViewportMessageHandler::default());
+		assert_eq!(hovered, GradientHoverTarget::ContourCenter, "the start point's axis should be hovered");
+
+		// Slid a quarter of the way along the line, the point becomes the circle centered there
+		drag_between(&mut editor, on_axis, on_axis + DVec2::new(0.25 * 190., 10.), ModifierKeys::empty()).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [radius_curvature(0.25), 0.], "the grown start");
+	}
+
+	#[tokio::test]
+	async fn dragging_a_circles_semi_minor_axis_slides_its_center_from_where_it_was_pressed() {
+		use crate::messages::tool::common_functionality::gradient_gizmos::{GradientEnd, center_curvature};
+		use graphene_std::vector::gradient_standard::curvature_radius;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		set_curvatures(&mut editor, curvature_node_id, [0., 0.6]).await;
+
+		// Pressed partway along the end circle's axis and moved a tenth of the line toward the end, its center moves that far
+		let center = 1. - curvature_radius(0.6);
+		let pressed = gradient_point(&editor, layer, DVec2::new(center, 0.4));
+		let moved = gradient_point(&editor, layer, DVec2::new(center + 0.1, 0.3));
+		drag_between(&mut editor, pressed, moved, ModifierKeys::empty()).await;
+		assert_curvatures(curvature_values(&editor, curvature_node_id), [0., center_curvature(GradientEnd::End, center + 0.1)], "the slid end");
+	}
+
+	#[tokio::test]
+	async fn only_the_insertion_guide_marks_where_a_press_would_insert_a_stop() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, _) = fill_gradient_layer(&mut editor).await;
+		let marked_by_tool = |editor: &EditorTestUtils| {
+			let snap_session = &editor.editor.dispatcher.message_handlers.tool_message_handler.snap_session;
+			snap_session.shown().map(|shown| shown.marked_by_tool)
+		};
+
+		// On the line, where a press inserts a stop, the tool marks the spot with its insertion guide rather than the snapping's dot
+		let on_line = gradient_point(&editor, layer, DVec2::new(0.3, 0.));
+		editor.move_mouse(on_line.x, on_line.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		assert_eq!(marked_by_tool(&editor), Some(true), "the insertion point should be marked by the tool");
+
+		// Off it, where a press draws a new gradient, the snapping's dot marks where it would start
+		let off_line = gradient_point(&editor, layer, DVec2::new(0.3, 0.5));
+		editor.move_mouse(off_line.x, off_line.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		assert_eq!(marked_by_tool(&editor), Some(false), "a new gradient's start should be marked by the snapping");
+	}
+
+	#[tokio::test]
+	async fn dragging_the_aspect_handle_of_a_fill_gradient_stretches_its_transform() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		fill_gradient_layer(&mut editor).await;
+		editor
+			.handle_message(GradientToolMessage::UpdateOptions {
+				options: super::GradientOptionsUpdate::Form(GradientForm::Radial),
+			})
+			.await;
+
+		// The handle atop the radial gradient's end circle, around the start point, pulled halfway back toward the line
+		let (gradient, to_viewport) = get_gradient_from_fill(&mut editor).await;
+		let unit_to_viewport = to_viewport * gradient.transform;
+		let handle = unit_to_viewport.transform_point2(DVec2::Y);
+		drag_between(&mut editor, handle, unit_to_viewport.transform_point2(DVec2::new(0., 0.5)), ModifierKeys::empty()).await;
+
+		let (stretched, _) = get_gradient_from_fill(&mut editor).await;
+		assert!(stretched.transform.matrix2.x_axis.abs_diff_eq(gradient.transform.matrix2.x_axis, 1e-9));
+		assert!(
+			stretched.transform.matrix2.y_axis.abs_diff_eq(gradient.transform.matrix2.y_axis / 2., 1e-9),
+			"{:?}",
+			stretched.transform
+		);
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		let (restored, _) = get_gradient_from_fill(&mut editor).await;
+		assert!(restored.transform.abs_diff_eq(gradient.transform, 1e-9), "undoing should restore the transform");
+	}
+
+	#[tokio::test]
+	async fn a_linear_gradient_has_no_aspect_handle_to_hover_or_drag() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, fill_node_id) = fill_gradient_layer(&mut editor).await;
+		let (original, _) = get_gradient_from_fill(&mut editor).await;
+
+		// A gradient length across from the start point lies only on its flat contour, so a drag from there toward the line keeps it flat rather than stretching the gradient
+		let across_from_start = gradient_point(&editor, layer, DVec2::Y);
+		let hovered = detect_hover_target(across_from_start, editor.active_document(), &ViewportMessageHandler::default());
+		assert_eq!(hovered, GradientHoverTarget::ContourRim, "the start's flat contour should be hovered");
+
+		let toward_line = gradient_point(&editor, layer, DVec2::new(0., 0.5));
+		drag_between(&mut editor, across_from_start, toward_line, ModifierKeys::empty()).await;
+		let (dragged, _) = get_gradient_from_fill(&mut editor).await;
+		assert!(
+			dragged.transform.abs_diff_eq(original.transform, 1e-9),
+			"the gradient shouldn't stretch, becoming {:?}",
+			dragged.transform
+		);
+		assert_curvatures(fill_curvatures(&editor, fill_node_id), [0., 0.], "the linear gradient");
+	}
+
+	/// The positions of the stops of the gradient a Fill node holds, in order along the ramp.
+	async fn fill_stop_positions(editor: &mut EditorTestUtils) -> Vec<f64> {
+		let (gradient, _) = get_gradient_from_fill(editor).await;
+		let mut stops = gradient.stops.clone();
+		stops.sort(false);
+		stops.iter().map(|stop| stop.position).collect()
+	}
+
+	#[tokio::test]
+	async fn ctrl_or_a_double_click_drag_takes_an_end_stop_off_its_end() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, _) = fill_gradient_layer(&mut editor).await;
+		let (original, _) = get_gradient_from_fill(&mut editor).await;
+		let at = |editor: &EditorTestUtils, position: f64| gradient_point(editor, layer, DVec2::new(position, 0.));
+		let hovered = |editor: &EditorTestUtils, point: DVec2| detect_hover_target(point, editor.active_document(), &ViewportMessageHandler::default());
+
+		// Ctrl-dragging the start takes its stop along the line, leaving the line where it was and the start with no stop of its own
+		let (start, target) = (at(&editor, 0.), at(&editor, 0.3));
+		assert!(matches!(hovered(&editor, start), GradientHoverTarget::Endpoint { has_stop: true, .. }));
+		drag_between(&mut editor, start, target, ModifierKeys::CONTROL).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0.3, 1.], 1e-6);
+		let (moved, _) = get_gradient_from_fill(&mut editor).await;
+		assert!(moved.transform.abs_diff_eq(original.transform, 1e-9), "the line shouldn't move");
+		assert!(matches!(hovered(&editor, start), GradientHoverTarget::Endpoint { has_stop: false, .. }));
+
+		// The second press of a double-click on the end, turned into a drag, does the same
+		let (end, target) = (at(&editor, 1.), at(&editor, 0.8));
+		editor.move_mouse(end.x, end.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(end.x, end.y, ModifierKeys::empty()).await;
+		editor.left_mouseup(end.x, end.y, ModifierKeys::empty()).await;
+		drag_between(&mut editor, end, target, ModifierKeys::empty()).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0.3, 0.8], 1e-6);
+	}
+
+	#[tokio::test]
+	async fn alt_dragging_a_stop_leaves_a_copy_where_it_began_until_alt_is_let_go() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, _) = fill_gradient_layer(&mut editor).await;
+		let at = |editor: &EditorTestUtils, position: f64| gradient_point(editor, layer, DVec2::new(position, 0.));
+
+		// Alt-dragging the end takes a copy of its stop off it, leaving the original there
+		let (end, target) = (at(&editor, 1.), at(&editor, 0.8));
+		drag_between(&mut editor, end, target, ModifierKeys::ALT).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.8, 1.], 1e-6);
+
+		// Alt-dragging that new stop leaves another copy, which letting go of Alt mid-drag takes back
+		let (from, to) = (at(&editor, 0.8), at(&editor, 0.5));
+		editor.move_mouse(from.x, from.y, ModifierKeys::ALT, MouseKeys::empty()).await;
+		editor.left_mousedown(from.x, from.y, ModifierKeys::ALT).await;
+		editor.move_mouse(to.x, to.y, ModifierKeys::ALT, MouseKeys::LEFT).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.5, 0.8, 1.], 1e-6);
+		editor.move_mouse(to.x + 1., to.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(to.x + 1., to.y, ModifierKeys::empty()).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.5 + 1. / 190., 1.], 1e-6);
 	}
 
 	#[tokio::test]
