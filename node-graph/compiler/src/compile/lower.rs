@@ -166,7 +166,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		}
 
 		let inputs = self.resolve_node_inputs(task, node);
-		self.lower_implementation(task, node.implementation, inputs)
+		self.lower_implementation(task, node, inputs)
 	}
 
 	fn complete(&mut self, task: Task, outputs: Outputs, errors_before: usize) {
@@ -207,10 +207,16 @@ impl<'a, 's> Lowering<'a, 's> {
 			.collect()
 	}
 
-	fn lower_implementation(&mut self, task: Task, implementation: Implementation, inputs: Vec<Option<IrNodeId>>) -> Step {
+	fn lower_implementation(&mut self, task: Task, node: &Node, inputs: Vec<Option<IrNodeId>>) -> Step {
 		let source = self.instance(task.instance).source;
-		match implementation {
-			Implementation::ProtoNode(identifier) => Step::Finished(Outputs::Single(self.passes.build_proto(source.snapshot, identifier, &inputs))),
+		match node.implementation {
+			Implementation::ProtoNode(identifier) => {
+				let lowered = self.passes.build_proto(source.snapshot, identifier, node.attributes.call_argument, &inputs);
+				Step::Finished(Outputs::Single(lowered.unwrap_or_else(|kind| {
+					self.report_at(task, kind);
+					None
+				})))
+			}
 			Implementation::Network(definition) => self.instantiate(
 				task,
 				InstanceSource {

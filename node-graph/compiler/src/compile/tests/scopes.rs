@@ -47,14 +47,14 @@ fn a_scope_input_reads_the_node_its_network_injects() {
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 	inject(&mut store, ROOT, 1);
 
-	assert_eq!(read_scope(&mut store, &mut CompileCache::default()).as_deref(), Some("Number"));
+	assert_eq!(read_scope(&mut store, &mut test_cache()).as_deref(), Some("Number"));
 }
 
 #[test]
 fn a_reader_inside_nested_instances_binds_the_root_injection() {
 	let mut store = store_with_reader_inside_parent();
 
-	assert_eq!(read_scope(&mut store, &mut CompileCache::default()).as_deref(), Some("RootNumber"));
+	assert_eq!(read_scope(&mut store, &mut test_cache()).as_deref(), Some("RootNumber"));
 }
 
 #[test]
@@ -62,12 +62,12 @@ fn a_reader_binds_the_closest_injection() {
 	let mut store = store_with_reader_inside_parent();
 	inject(&mut store, PARENT, 3);
 
-	assert_eq!(read_scope(&mut store, &mut CompileCache::default()).as_deref(), Some("ParentNumber"));
+	assert_eq!(read_scope(&mut store, &mut test_cache()).as_deref(), Some("ParentNumber"));
 }
 
 #[test]
 fn adding_and_removing_a_closer_injection_rebinds_on_recompile() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = store_with_reader_inside_parent();
 	read_scope(&mut store, &mut cache);
 
@@ -82,7 +82,7 @@ fn adding_and_removing_a_closer_injection_rebinds_on_recompile() {
 
 #[test]
 fn editing_the_injected_node_reaches_nested_readers_on_recompile() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = store_with_reader_inside_parent();
 	read_scope(&mut store, &mut cache);
 

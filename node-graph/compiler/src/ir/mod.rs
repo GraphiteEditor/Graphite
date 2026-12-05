@@ -26,15 +26,19 @@ pub struct IrNameId(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IrIdentifierId(pub(crate) u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImplementationId(pub u32);
+
 pub enum IrNodeKind {
-	Proto { identifier: IrIdentifierId },
-	Parameter { ty: IrTypeId, document: DocumentId, cell: ValueCell },
-	Constant { ty: IrTypeId, payload: Arc<dyn Any + Send + Sync> },
-	Reflection { reflection: Reflection, ty: IrTypeId, path: Box<[NodeId]> },
+	Proto { identifier: IrIdentifierId, implementation: ImplementationId },
+	Parameter { document: DocumentId, cell: ValueCell },
+	Constant { payload: Arc<dyn Any + Send + Sync> },
+	Reflection { reflection: Reflection, path: Box<[NodeId]> },
 }
 
 pub struct IrNode {
 	pub kind: IrNodeKind,
+	pub ty: IrTypeId,
 	pub content_hash: ContentHash,
 	inputs: Range<u32>,
 }
@@ -47,7 +51,7 @@ pub(crate) struct IrArena {
 }
 
 impl IrArena {
-	fn intern(&mut self, kind: IrNodeKind, inputs: &[IrNodeId], content_hash: ContentHash) -> IrNodeId {
+	fn intern(&mut self, kind: IrNodeKind, ty: IrTypeId, inputs: &[IrNodeId], content_hash: ContentHash) -> IrNodeId {
 		if let Some(&id) = self.ids.get(&content_hash) {
 			return id;
 		}
@@ -59,6 +63,7 @@ impl IrArena {
 		self.inputs.extend_from_slice(inputs);
 		self.nodes.push(IrNode {
 			kind,
+			ty,
 			content_hash,
 			inputs: start..self.input_count(),
 		});

@@ -227,13 +227,11 @@ fn a_scope_input_without_an_injection_is_reported_as_unresolved() {
 
 fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection, String, Vec<NodeId>)> {
 	let reader = compiled.exports[export]?;
-	match &compiled.node(compiled.inputs(reader)[0]).kind {
-		IrNodeKind::Reflection { reflection, ty, path } => {
-			let IrType::Concrete(name) = compiled.ty(*ty) else { return None };
-			Some((*reflection, compiled.type_name(name).to_string(), path.to_vec()))
-		}
-		_ => None,
-	}
+	let reflected = compiled.node(compiled.inputs(reader)[0]);
+	let IrNodeKind::Reflection { reflection, path } = &reflected.kind else { return None };
+	let IrType::Function { output, .. } = compiled.ty(reflected.ty) else { return None };
+	let IrType::Concrete(name) = compiled.ty(output) else { return None };
+	Some((*reflection, compiled.type_name(name).to_string(), path.to_vec()))
 }
 
 #[test]
@@ -262,7 +260,7 @@ fn a_reflection_input_lowers_to_the_document_path_of_its_reader() {
 
 #[test]
 fn one_cache_compiles_several_stores_correctly() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut first = Store::default();
 	first.add_node(ROOT, NodeId(1), proto_node("First", vec![])).unwrap();
 	first.set_export(ROOT, 0, Some(reads(1))).unwrap();
@@ -278,7 +276,7 @@ fn one_cache_compiles_several_stores_correctly() {
 
 #[test]
 fn equal_parameters_of_different_documents_stay_distinct() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut first = Store::default();
 	let mut second = Store::default();
 	for store in [&mut first, &mut second] {
@@ -294,7 +292,7 @@ fn equal_parameters_of_different_documents_stay_distinct() {
 
 #[test]
 fn recompiling_with_one_cache_gives_the_same_result() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();

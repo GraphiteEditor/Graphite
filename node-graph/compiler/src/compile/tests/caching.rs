@@ -36,7 +36,7 @@ fn offset_cell(network: NetworkLocation, node: u64) -> ValueCell {
 
 #[test]
 fn recompiling_an_unchanged_store_lowers_nothing() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();
@@ -49,7 +49,7 @@ fn recompiling_an_unchanged_store_lowers_nothing() {
 
 #[test]
 fn an_edit_lowers_only_the_edited_node_and_its_consumers() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();
@@ -66,7 +66,7 @@ fn an_edit_lowers_only_the_edited_node_and_its_consumers() {
 
 #[test]
 fn a_parameter_value_edit_lowers_nothing() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Offset", vec![number(1.)])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
@@ -79,7 +79,7 @@ fn a_parameter_value_edit_lowers_nothing() {
 
 #[test]
 fn rewiring_to_an_equal_shaped_node_reads_its_cell() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Offset", vec![number(1.)])).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Offset", vec![number(1.)])).unwrap();
@@ -94,7 +94,7 @@ fn rewiring_to_an_equal_shaped_node_reads_its_cell() {
 
 #[test]
 fn changed_imports_lower_the_instance_again() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_network(DEFINITION_ID).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
@@ -112,7 +112,7 @@ fn changed_imports_lower_the_instance_again() {
 
 #[test]
 fn an_unchanged_instance_is_reused_whole_and_keeps_its_slots() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_network(DEFINITION_ID).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
@@ -132,7 +132,7 @@ fn an_unchanged_instance_is_reused_whole_and_keeps_its_slots() {
 
 #[test]
 fn an_edit_inside_a_definition_reaches_every_instance() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_network(DEFINITION_ID).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
@@ -152,7 +152,7 @@ fn an_edit_inside_a_definition_reaches_every_instance() {
 
 #[test]
 fn a_node_edited_while_unreached_is_lowered_again() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();
@@ -169,7 +169,7 @@ fn a_node_edited_while_unreached_is_lowered_again() {
 
 #[test]
 fn errors_are_reported_again_on_recompile() {
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Double", vec![reads(2)])).unwrap();
 	store.add_node(ROOT, NodeId(3), proto_node("Double", vec![reads(1)])).unwrap();
@@ -190,7 +190,7 @@ fn errors_are_reported_again_on_recompile() {
 
 #[test]
 fn a_full_arena_is_flushed_before_compiling() {
-	let mut cache = CompileCache::with_flush_threshold(1);
+	let mut cache = CompileCache::with_flush_threshold(&test_registry(), 1);
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();

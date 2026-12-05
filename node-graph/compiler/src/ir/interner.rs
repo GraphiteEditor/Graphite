@@ -1,5 +1,6 @@
 use super::{IrIdentifierId, IrNameId, IrTypeId};
 use crate::content_hash::ContentHash;
+use crate::description::TypeDescription;
 use crate::interner::Interner;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,6 +35,24 @@ impl IrInterner {
 
 		let content_hash = self.content_hash_of(ty);
 		self.types.intern(ty, |_| content_hash)
+	}
+
+	pub(crate) fn intern_description(&mut self, description: &TypeDescription) -> IrTypeId {
+		let ty = match description {
+			TypeDescription::Generic(name) => IrType::Generic(self.intern_name(name)),
+			TypeDescription::Concrete(name) => IrType::Concrete(self.intern_name(name)),
+			TypeDescription::Function { argument, output } => IrType::Function {
+				argument: self.intern_description(argument),
+				output: self.intern_description(output),
+			},
+			TypeDescription::Item(element) => IrType::Item(self.intern_description(element)),
+			TypeDescription::List(element) => IrType::List(self.intern_description(element)),
+		};
+		self.intern_type(ty)
+	}
+
+	pub(crate) fn function(&mut self, argument: IrTypeId, output: IrTypeId) -> IrTypeId {
+		self.intern_type(IrType::Function { argument, output })
 	}
 
 	pub(crate) fn identifier(&self, id: IrIdentifierId) -> &str {

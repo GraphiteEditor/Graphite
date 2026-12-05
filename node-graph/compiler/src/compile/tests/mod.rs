@@ -2,6 +2,7 @@ mod caching;
 mod lowering;
 mod scopes;
 mod translation;
+mod typing;
 
 use super::{CompileCache, CompiledGraph, compile};
 use crate::Store;
@@ -10,6 +11,7 @@ use crate::description::{CompileMetadataDescription, ConstantDescription, Implem
 use crate::ids::{DocumentId, NetworkId, NetworkLocation, NodeId};
 use crate::ir::{IrNodeId, IrNodeKind};
 use crate::link::{NoLinks, SingleDocument};
+use crate::registry::{RegistryDescription, SignatureDescription};
 use crate::sink::GraphSink;
 use std::sync::Arc;
 
@@ -17,6 +19,61 @@ const DOCUMENT: DocumentId = DocumentId(1);
 const ROOT: NetworkLocation = NetworkLocation::Root;
 const DEFINITION_ID: NetworkId = NetworkId(7);
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(DEFINITION_ID);
+const TEST_IDENTIFIERS: [&str; 18] = [
+	"Double",
+	"EditedNumber",
+	"First",
+	"Inner",
+	"Monitor",
+	"Node",
+	"Number",
+	"Offset",
+	"ParentNumber",
+	"Reader",
+	"ReadVararg",
+	"Render",
+	"RootNumber",
+	"Second",
+	"Source",
+	"Triple",
+	"Unrelated",
+	"Value",
+];
+
+fn concrete(name: &str) -> TypeDescription {
+	TypeDescription::Concrete(name.to_string())
+}
+
+fn context_function(output: TypeDescription) -> TypeDescription {
+	TypeDescription::Function {
+		argument: Box::new(concrete("Context")),
+		output: Box::new(output),
+	}
+}
+
+fn generic_signature(identifier: &str, input_count: usize) -> SignatureDescription {
+	SignatureDescription {
+		identifier: identifier.to_string(),
+		call_argument: concrete("Context"),
+		inputs: (0..input_count).map(|index| context_function(TypeDescription::Generic(format!("T{index}")))).collect(),
+		output: concrete("Number"),
+	}
+}
+
+fn test_registry() -> RegistryDescription {
+	let signatures = TEST_IDENTIFIERS
+		.iter()
+		.flat_map(|identifier| (0..=2).map(|input_count| generic_signature(identifier, input_count)))
+		.collect();
+	RegistryDescription {
+		context: concrete("Context"),
+		signatures,
+	}
+}
+
+fn test_cache() -> CompileCache {
+	CompileCache::new(&test_registry())
+}
 
 fn node(implementation: ImplementationDescription, inputs: Vec<InputDescription>) -> NodeDescription {
 	NodeDescription {
@@ -67,7 +124,7 @@ fn reads_output(node: u64, output: u32) -> InputDescription {
 }
 
 fn compiled<Result>(store: &mut Store, inspect: impl FnOnce(&CompiledGraph) -> Result) -> Result {
-	compiled_with(store, &mut CompileCache::default(), inspect)
+	compiled_with(store, &mut test_cache(), inspect)
 }
 
 fn compiled_with<Result>(store: &mut Store, cache: &mut CompileCache, inspect: impl FnOnce(&CompiledGraph) -> Result) -> Result {
@@ -80,7 +137,7 @@ fn compiled_with<Result>(store: &mut Store, cache: &mut CompileCache, inspect: i
 
 fn proto_identifier<'graph>(compiled: &'graph CompiledGraph, id: IrNodeId) -> Option<&'graph str> {
 	match compiled.node(id).kind {
-		IrNodeKind::Proto { identifier } => Some(compiled.identifier(identifier)),
+		IrNodeKind::Proto { identifier, .. } => Some(compiled.identifier(identifier)),
 		IrNodeKind::Parameter { .. } | IrNodeKind::Constant { .. } | IrNodeKind::Reflection { .. } => None,
 	}
 }

@@ -6,6 +6,8 @@ mod import;
 mod inputs;
 mod metadata;
 mod nodes;
+mod registry;
 mod types;
 
 pub use import::{import_document, import_environment};
+pub use registry::registry_description;
