@@ -199,7 +199,10 @@ impl Store {
 			}
 			InputDescription::Import { index } => Input::Import { index },
 			InputDescription::Scope(key) => Input::Scope(self.intern_identifier(key)),
-			InputDescription::Reflection(reflection) => Input::Reflection(reflection),
+			InputDescription::Reflection { reflection, ty } => Input::Reflection {
+				reflection,
+				ty: self.types.intern(ty),
+			},
 		}
 	}
 

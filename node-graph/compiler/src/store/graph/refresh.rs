@@ -178,7 +178,7 @@ impl Graph {
 			},
 			Input::Import { index } => ContentHash::of(&("Import", index)),
 			Input::Scope(key) => ContentHash::of(&("Scope", context.identifier(key))),
-			Input::Reflection(reflection) => ContentHash::of(&("Reflection", reflection)),
+			Input::Reflection { reflection, ty } => ContentHash::of(&("Reflection", reflection, context.ty(ty))),
 		}
 	}
 

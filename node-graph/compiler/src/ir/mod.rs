@@ -30,7 +30,7 @@ pub enum IrNodeKind {
 	Proto { identifier: IrIdentifierId },
 	Parameter { ty: IrTypeId, document: DocumentId, cell: ValueCell },
 	Constant { ty: IrTypeId, payload: Arc<dyn Any + Send + Sync> },
-	Reflection { reflection: Reflection, path: Box<[NodeId]> },
+	Reflection { reflection: Reflection, ty: IrTypeId, path: Box<[NodeId]> },
 }
 
 pub struct IrNode {

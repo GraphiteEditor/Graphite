@@ -1,7 +1,7 @@
 use crate::compile::output::CompileErrorKind;
 use crate::compile::translation::IdTranslation;
 use crate::description::Reflection;
-use crate::ids::{DocumentId, IdentifierId, NodeId, StoreId, ValueCell, ValueRole, ValueSlot};
+use crate::ids::{DocumentId, IdentifierId, NodeId, StoreId, TypeId, ValueCell, ValueRole, ValueSlot};
 use crate::ir::{IrBuilder, IrNodeId};
 use crate::store::Snapshot;
 use rustc_hash::FxHashMap;
@@ -23,8 +23,10 @@ impl IrConstruction<'_> {
 		}))
 	}
 
-	pub(crate) fn reflection(&mut self, reflection: Reflection, path: Box<[NodeId]>) -> IrNodeId {
-		self.builder.reflection(reflection, path)
+	pub(crate) fn reflection(&mut self, snapshot: Snapshot, reflection: Reflection, ty: TypeId, path: Box<[NodeId]>) -> IrNodeId {
+		let translation = self.translations.entry(snapshot.store_id()).or_default();
+		let ty = translation.ty(ty, snapshot, self.builder.interner_mut());
+		self.builder.reflection(reflection, ty, path)
 	}
 
 	pub(crate) fn proto(&mut self, snapshot: Snapshot, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
