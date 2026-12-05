@@ -185,10 +185,10 @@ fn adapter(identifier: &str, kind: AdapterKind) -> NodeMetadataDescription {
 }
 
 fn cache_with_adapters(signatures: Vec<SignatureDescription>) -> CompileCache {
-	cache_with_extra_conversions(signatures, &[])
+	cache_with_extra_adapters(signatures, &[])
 }
 
-fn cache_with_extra_conversions(mut signatures: Vec<SignatureDescription>, extra_conversions: &[&str]) -> CompileCache {
+fn cache_with_extra_adapters(mut signatures: Vec<SignatureDescription>, extra_adapters: &[(&str, AdapterKind)]) -> CompileCache {
 	signatures.extend([
 		signature("Parse", "Context", &[concrete("String")], concrete("f64")),
 		signature("Truncate", "Context", &[concrete("f64")], concrete("i64")),
@@ -199,7 +199,7 @@ fn cache_with_extra_conversions(mut signatures: Vec<SignatureDescription>, extra
 		adapter("Truncate", AdapterKind::Conversion),
 		adapter("Raise", AdapterKind::Rank),
 	];
-	nodes.extend(extra_conversions.iter().map(|identifier| adapter(identifier, AdapterKind::Conversion)));
+	nodes.extend(extra_adapters.iter().map(|&(identifier, kind)| adapter(identifier, kind)));
 
 	CompileCache::new(&RegistryDescription {
 		context: concrete("Context"),
@@ -267,19 +267,50 @@ fn a_conversion_and_a_rank_adapter_combine_on_one_edge() {
 
 #[test]
 fn a_purity_losing_conversion_is_preferred_over_a_lossy_one() {
-	let mut cache = cache_with_extra_conversions(
+	let mut cache = cache_with_extra_adapters(
 		vec![
 			signature("Widen", "Context", &[concrete("i64")], concrete("f64")),
 			signature("Tint", "Context", &[concrete("f64")], concrete("Color")),
 			signature("Show", "Context", &[concrete("i64")], concrete("i64")),
 			signature("Show", "Context", &[concrete("Color")], concrete("Color")),
 		],
-		&["Widen", "Tint"],
+		&[("Widen", AdapterKind::Conversion), ("Tint", AdapterKind::Conversion)],
 	);
 
 	let chain = exported_input_chain(&mut store_reading("Show", vec![number(1.)]), &mut cache);
 
 	assert_eq!(chain, ["Show", "Tint"]);
+}
+
+#[test]
+fn a_conversion_registered_only_for_lists_applies_after_raising_the_rank() {
+	let mut cache = cache_with_extra_adapters(
+		vec![
+			signature("TruncateList", "Context", &[list_of("f64")], list_of("i64")),
+			signature("Count", "Context", &[list_of("i64")], concrete("i64")),
+		],
+		&[("TruncateList", AdapterKind::Conversion)],
+	);
+
+	let chain = exported_input_chain(&mut store_reading("Count", vec![number(1.)]), &mut cache);
+
+	assert_eq!(chain, ["Count", "TruncateList", "Raise"]);
+}
+
+#[test]
+fn of_two_equal_orders_the_conversion_applies_before_raising_the_rank() {
+	let mut cache = cache_with_extra_adapters(
+		vec![
+			signature("TruncateList", "Context", &[list_of("f64")], list_of("i64")),
+			signature("RaiseInteger", "Context", &[concrete("i64")], list_of("i64")),
+			signature("Count", "Context", &[list_of("i64")], concrete("i64")),
+		],
+		&[("TruncateList", AdapterKind::Conversion), ("RaiseInteger", AdapterKind::Rank)],
+	);
+
+	let chain = exported_input_chain(&mut store_reading("Count", vec![number(1.)]), &mut cache);
+
+	assert_eq!(chain, ["Count", "RaiseInteger", "Truncate"]);
 }
 
 #[test]

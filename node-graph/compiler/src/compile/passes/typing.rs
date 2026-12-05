@@ -1,4 +1,4 @@
-use super::coercion::{Coercion, CoercionCache, Cost, InputAdapters, coercions_of};
+use super::coercion::{Coercion, CoercionCache, Coercions, Cost, InputAdapters, coercions_of};
 use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::{Registry, Signature};
 use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrNameId, IrType, IrTypeId};
@@ -58,7 +58,7 @@ impl Typing<'_> {
 	}
 
 	fn resolve(&mut self, interner: &mut IrInterner, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Result<Selection, CompileErrorKind> {
-		let input_coercions: Vec<Arc<[Coercion]>> = inputs.iter().map(|&provided| coercions_of(self.coercions, self.registry, interner, provided)).collect();
+		let input_coercions: Vec<Arc<Coercions>> = inputs.iter().map(|&provided| coercions_of(self.coercions, self.registry, interner, provided)).collect();
 		let candidates: Vec<Candidate> = self
 			.registry
 			.signatures(identifier)
@@ -103,7 +103,7 @@ impl<'a> SignatureMatcher<'a> {
 		Self { interner, bindings: Vec::new() }
 	}
 
-	fn candidate(mut self, signature: &Signature, call_argument: IrTypeId, input_coercions: &[Arc<[Coercion]>]) -> Option<Candidate> {
+	fn candidate(mut self, signature: &Signature, call_argument: IrTypeId, input_coercions: &[Arc<Coercions>]) -> Option<Candidate> {
 		if signature.inputs.len() != input_coercions.len() || !self.accepts_call_argument(signature.call_argument, call_argument) {
 			return None;
 		}
@@ -111,8 +111,9 @@ impl<'a> SignatureMatcher<'a> {
 		let inputs: Vec<Coercion> = signature
 			.inputs
 			.iter()
+			.zip(&signature.concrete_inputs)
 			.zip(input_coercions)
-			.map(|(&expected, coercions)| self.first_unifying(expected, coercions))
+			.map(|((&expected, &concrete), coercions)| if concrete { coercions.to(expected) } else { self.first_unifying(expected, coercions) })
 			.collect::<Option<_>>()?;
 		Some(Candidate {
 			implementation: signature.implementation,
@@ -127,8 +128,8 @@ impl<'a> SignatureMatcher<'a> {
 		matches!(self.interner.ty(call_argument), IrType::Generic(_)) || self.unify(signature_call_argument, call_argument)
 	}
 
-	fn first_unifying(&mut self, expected: IrTypeId, coercions: &[Coercion]) -> Option<Coercion> {
-		coercions.iter().find(|coercion| self.unify_or_roll_back(expected, coercion.node_type)).copied()
+	fn first_unifying(&mut self, expected: IrTypeId, coercions: &Coercions) -> Option<Coercion> {
+		coercions.cheapest_first().iter().find(|coercion| self.unify_or_roll_back(expected, coercion.node_type)).copied()
 	}
 
 	fn unify_or_roll_back(&mut self, expected: IrTypeId, provided: IrTypeId) -> bool {
