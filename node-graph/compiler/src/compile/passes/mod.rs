@@ -4,7 +4,7 @@ pub(crate) use construction::IrConstruction;
 
 use super::output::{CompileError, CompileErrorKind};
 use crate::description::Reflection;
-use crate::ids::{DocumentId, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
+use crate::ids::{DocumentId, IdentifierId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
 use crate::ir::IrNodeId;
 use crate::store::Snapshot;
 
@@ -27,8 +27,8 @@ impl Passes<'_> {
 		self.construction.value(snapshot, document, slot, cell, role)
 	}
 
-	pub(crate) fn build_reflection(&mut self, reflection: Reflection, path: Box<[NodeId]>) -> IrNodeId {
-		self.construction.reflection(reflection, path)
+	pub(crate) fn build_reflection(&mut self, snapshot: Snapshot, reflection: Reflection, ty: TypeId, path: Box<[NodeId]>) -> IrNodeId {
+		self.construction.reflection(snapshot, reflection, ty, path)
 	}
 
 	pub(crate) fn build_proto(&mut self, snapshot: Snapshot, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {

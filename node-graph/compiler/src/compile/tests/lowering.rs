@@ -2,6 +2,7 @@ use super::*;
 use crate::compile::{CompileError, CompileErrorKind};
 use crate::description::Reflection;
 use crate::ids::ValueCell;
+use crate::ir::IrType;
 
 fn input_error(network: NetworkLocation, reading_node: u64, kind: CompileErrorKind) -> CompileError {
 	CompileError {
@@ -224,10 +225,13 @@ fn a_scope_input_without_an_injection_is_reported_as_unresolved() {
 	assert_eq!(errors, [input_error(ROOT, 1, CompileErrorKind::UnresolvedScope)]);
 }
 
-fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection, Vec<NodeId>)> {
+fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection, String, Vec<NodeId>)> {
 	let reader = compiled.exports[export]?;
 	match &compiled.node(compiled.inputs(reader)[0]).kind {
-		IrNodeKind::Reflection { reflection, path } => Some((*reflection, path.to_vec())),
+		IrNodeKind::Reflection { reflection, ty, path } => {
+			let IrType::Concrete(name) = compiled.ty(*ty) else { return None };
+			Some((*reflection, compiled.type_name(name).to_string(), path.to_vec()))
+		}
 		_ => None,
 	}
 }
@@ -236,9 +240,11 @@ fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection
 fn a_reflection_input_lowers_to_the_document_path_of_its_reader() {
 	let mut store = Store::default();
 	store.add_network(DEFINITION_ID).unwrap();
-	store
-		.add_node(DEFINITION, NodeId(1), proto_node("Monitor", vec![InputDescription::Reflection(Reflection::NodePath)]))
-		.unwrap();
+	let node_path = InputDescription::Reflection {
+		reflection: Reflection::NodePath,
+		ty: TypeDescription::Concrete("NodeIdPath".to_string()),
+	};
+	store.add_node(DEFINITION, NodeId(1), proto_node("Monitor", vec![node_path])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(10), network_node(DEFINITION_ID, vec![])).unwrap();
 	store.add_node(ROOT, NodeId(11), network_node(DEFINITION_ID, vec![])).unwrap();
@@ -247,8 +253,9 @@ fn a_reflection_input_lowers_to_the_document_path_of_its_reader() {
 
 	compiled(&mut store, |compiled| {
 		assert_eq!(compiled.errors, []);
-		assert_eq!(reflected_path(compiled, 0), Some((Reflection::NodePath, vec![NodeId(10), NodeId(1)])));
-		assert_eq!(reflected_path(compiled, 1), Some((Reflection::NodePath, vec![NodeId(11), NodeId(1)])));
+		let path_of = |instance| Some((Reflection::NodePath, "NodeIdPath".to_string(), vec![NodeId(instance), NodeId(1)]));
+		assert_eq!(reflected_path(compiled, 0), path_of(10));
+		assert_eq!(reflected_path(compiled, 1), path_of(11));
 		assert_ne!(compiled.exports[0], compiled.exports[1]);
 	});
 }

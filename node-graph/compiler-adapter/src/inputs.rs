@@ -16,7 +16,10 @@ pub(crate) fn input_description(input: &NodeInput, role: ValueRole) -> InputDesc
 		NodeInput::Value { tagged_value, .. } => InputDescription::Value(value_description(tagged_value, role)),
 		NodeInput::Import { import_index, .. } => InputDescription::Import { index: index(*import_index) },
 		NodeInput::Scope(key) => InputDescription::Scope(key.to_string()),
-		NodeInput::Reflection(metadata) => InputDescription::Reflection(reflection(metadata)),
+		NodeInput::Reflection(metadata) => InputDescription::Reflection {
+			reflection: reflection(metadata),
+			ty: type_description(&metadata.ty()),
+		},
 	}
 }
 

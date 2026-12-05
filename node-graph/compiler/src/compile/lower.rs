@@ -322,7 +322,10 @@ impl<'a, 's> Lowering<'a, 's> {
 			Input::Value(slot) => self.passes.build_value(source.snapshot, source.document, slot, cell, role),
 			Input::Import { index } => self.instance(instance).imports.get(index as usize).copied().ok_or(CompileErrorKind::MissingImport { index }),
 			Input::Scope(key) => self.scope_binding(instance, key),
-			Input::Reflection(reflection) => Ok(Some(self.passes.build_reflection(reflection, self.document_path(instance, cell.node())))),
+			Input::Reflection { reflection, ty } => {
+				let path = self.document_path(instance, cell.node());
+				Ok(Some(self.passes.build_reflection(source.snapshot, reflection, ty, path)))
+			}
 		}
 	}
 

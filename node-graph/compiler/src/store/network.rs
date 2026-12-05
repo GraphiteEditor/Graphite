@@ -17,7 +17,7 @@ pub(crate) enum Input {
 	Value(ValueSlot),
 	Import { index: u32 },
 	Scope(IdentifierId),
-	Reflection(Reflection),
+	Reflection { reflection: Reflection, ty: TypeId },
 }
 
 #[derive(Debug)]

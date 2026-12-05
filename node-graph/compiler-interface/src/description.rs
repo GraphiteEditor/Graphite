@@ -34,7 +34,7 @@ pub enum InputDescription {
 	Value(ValueDescription),
 	Import { index: u32 },
 	Scope(String),
-	Reflection(Reflection),
+	Reflection { reflection: Reflection, ty: TypeDescription },
 }
 
 pub enum ImplementationDescription {

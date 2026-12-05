@@ -42,9 +42,9 @@ impl IrBuilder {
 		self.arena.intern(IrNodeKind::Constant { ty, payload }, &[], content_hash)
 	}
 
-	pub(crate) fn reflection(&mut self, reflection: Reflection, path: Box<[NodeId]>) -> IrNodeId {
-		let content_hash = ContentHash::of(&("Reflection", reflection, &path));
-		self.arena.intern(IrNodeKind::Reflection { reflection, path }, &[], content_hash)
+	pub(crate) fn reflection(&mut self, reflection: Reflection, ty: IrTypeId, path: Box<[NodeId]>) -> IrNodeId {
+		let content_hash = ContentHash::of(&("Reflection", reflection, self.interner.type_hash(ty), &path));
+		self.arena.intern(IrNodeKind::Reflection { reflection, ty, path }, &[], content_hash)
 	}
 
 	pub(crate) fn proto(&mut self, identifier: IrIdentifierId, inputs: &[IrNodeId]) -> IrNodeId {
