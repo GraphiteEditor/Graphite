@@ -2,6 +2,7 @@
 extern crate log;
 
 pub mod gradient;
+pub mod gradient_across;
 pub mod gradient_apollonian;
 pub mod gradient_standard;
 pub mod math;
