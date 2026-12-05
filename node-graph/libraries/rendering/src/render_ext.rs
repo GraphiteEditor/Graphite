@@ -1,6 +1,6 @@
 use crate::renderer::{
-	ItemRef, RenderParams, SvgGradientLayer, composite_paint_colors, faded_paint_color, format_transform_matrix, gradient_placement, gradient_shape, painted_gradient, spread_adjusted_samples,
-	svg_gradient_standard, transform_is_invertible, with_two_stops_at_least, write_svg_gradient_paint,
+	ItemRef, RenderParams, SvgGradientLayer, composite_paint_colors, faded_paint_color, format_transform_matrix, gradient_placement, gradient_shape, paint_draws_by_its_colors, painted_gradient,
+	spread_adjusted_samples, svg_gradient_standard, transform_is_invertible, with_two_stops_at_least, write_svg_gradient_paint,
 };
 use crate::{Render, RenderSvgSegmentList, SvgRender};
 use core_types::color::SRGBA8;
@@ -303,10 +303,11 @@ impl RenderExt for Graphic {
 		target: PaintTarget,
 	) -> Self::Output {
 		let paint_attr = target.paint_attr();
+		let by_colors = paint_draws_by_its_colors(self);
 
 		match self {
-			Graphic::Color(item) => render_color_paint(faded_paint_color(ItemRef::Item(item), render_params.for_mask), target),
-			Graphic::ColorList(color_list) => color_list.render(
+			Graphic::Color(item) if by_colors => render_color_paint(faded_paint_color(ItemRef::Item(item), render_params.for_mask), target),
+			Graphic::ColorList(color_list) if by_colors => color_list.render(
 				svg_defs,
 				user_to_document,
 				paint_reach,
@@ -317,11 +318,11 @@ impl RenderExt for Graphic {
 				render_params,
 				target,
 			),
-			Graphic::Gradient(item) => render_gradient_paint(Some(ItemRef::Item(item)), svg_defs, item_transform, element_transform, stroke_transform, bounds, render_params.for_mask)
+			Graphic::Gradient(item) if by_colors => render_gradient_paint(Some(ItemRef::Item(item)), svg_defs, item_transform, element_transform, stroke_transform, bounds, render_params.for_mask)
 				.map(|gradient_id| format!(r##" {paint_attr}="url(#{gradient_id})""##))
 				.unwrap_or_else(|| format!(r#" {paint_attr}="none""#)),
 			// One gradient resolves to a paint server; stacking several needs them composited, which only the pattern below can do
-			Graphic::GradientList(gradient_list) if gradient_list.len() <= 1 => gradient_list
+			Graphic::GradientList(gradient_list) if by_colors => gradient_list
 				.render(
 					svg_defs,
 					user_to_document,
@@ -336,7 +337,10 @@ impl RenderExt for Graphic {
 				.map(|gradient_id| format!(r##" {paint_attr}="url(#{gradient_id})""##))
 				.unwrap_or_else(|| format!(r#" {paint_attr}="none""#)),
 			Graphic::None(_) | Graphic::NoneList(_) => format!(r#" {paint_attr}="none""#),
-			Graphic::Graphic(_)
+			Graphic::Color(_)
+			| Graphic::ColorList(_)
+			| Graphic::Gradient(_)
+			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
 			| Graphic::RasterCPU(_)
 			| Graphic::RasterGPU(_)

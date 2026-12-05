@@ -1715,6 +1715,172 @@ fn endless_layers_clip_to_the_shape_beneath_them() {
 	}
 }
 
+/// Black on the left half of a render 140 across and white on the right, with nothing between, its effects measured in its own space spanning the render.
+fn hard_edged_gradient() -> core_types::list::Item<graphic_types::vector_types::gradient::Gradient> {
+	use core_types::list::{ATTR_GRADIENT_INTERPOLATION, Item};
+	use core_types::{ATTR_TRANSFORM, Color};
+	use graphic_types::vector_types::gradient::{Gradient, GradientInterpolation};
+
+	Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE, Color::WHITE]))
+		.with_attribute(ATTR_GRADIENT_INTERPOLATION, GradientInterpolation::Stepped)
+		.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(glam::DVec2::splat(140.)))
+}
+
+/// Pixelate with cells 10 across in a gradient's space spanning a render 140 across.
+fn pixelated_by_tens() -> graphic_types::EffectOperation {
+	graphic_types::EffectOperation::Pixelate {
+		cell_size: 10. / 140.,
+		offset: glam::DVec2::ZERO,
+	}
+}
+
+/// A Gaussian blur of radius 4 in a gradient's space spanning a render 140 across.
+fn blurred_by_four() -> graphic_types::EffectOperation {
+	graphic_types::EffectOperation::Blur {
+		radius_mask: graphic_types::Graphic::default(),
+		radius: 4. / 140.,
+		box_blur: false,
+		gamma: false,
+	}
+}
+
+#[test]
+fn endless_gradients_pixelate_and_blur_over_the_view() {
+	use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_INTERPOLATION};
+	use core_types::{ATTR_TRANSFORM, Color};
+	use graphic_types::vector_types::gradient::{Gradient, GradientInterpolation};
+	use graphic_types::{Effects, Graphic};
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(140, 140);
+	let draw = |graphic: &Graphic| render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()));
+
+	// A smooth black-to-white ramp across the render bands into cells 10 across, each one color
+	let ramp = core_types::list::Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]))
+		.with_attribute(ATTR_GRADIENT_INTERPOLATION, GradientInterpolation::Linear)
+		.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(glam::DVec2::splat(140.)))
+		.with_attribute(ATTR_EFFECTS, Effects::from_operations([pixelated_by_tens()]));
+	let Some(pixelated) = draw(&Graphic::Gradient(ramp)) else { return };
+	for cell in 1..13 {
+		let first = pixel(&pixelated, size, cell * 10 + 1, 70);
+		assert!((cell * 10 + 2..cell * 10 + 9).all(|x| pixel(&pixelated, size, x, 70) == first), "cell {cell} is one color");
+		assert_ne!(first, pixel(&pixelated, size, cell * 10 + 11, 70), "cell {cell} differs from the next");
+	}
+
+	// The hard edge halfway across softens, from gray just beside it to black and white farther away
+	let blurred = draw(&Graphic::Gradient(hard_edged_gradient().with_attribute(ATTR_EFFECTS, Effects::from_operations([blurred_by_four()])))).unwrap();
+	let gray = |x: u32| pixel(&blurred, size, x, 70)[0];
+	assert!(gray(66) > 10 && gray(66) < 128 && gray(73) > 128 && gray(73) < 245, "{} and {}", gray(66), gray(73));
+	assert!(gray(50) < 3 && gray(90) > 252, "{} and {}", gray(50), gray(90));
+}
+
+#[test]
+fn paints_with_effects_beyond_their_colors_show_them_within_the_shape() {
+	use core_types::list::{ATTR_APPEARANCE, ATTR_EFFECTS, Item, List};
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient::Gradient;
+	use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+	use graphic_types::{Appearance, Coverage, EffectOperation, Effects, Graphic, MaskMode, NoiseDistribution, Vector};
+	use rendering::{Render, RenderParams};
+	use vello_gpu::kurbo::Shape;
+
+	let size = UVec2::new(140, 140);
+	let draw = |graphic: &Graphic| render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()));
+	let square_covered_by = |coverage: Coverage, paint: Graphic| {
+		let mut square = Vector::item_from_bezpath(&Rect::new(20., 20., 120., 120.).to_path(0.1));
+		square.set_attribute(ATTR_APPEARANCE, Appearance::new_single(coverage, paint));
+		Graphic::VectorList(List::new_from_item(square))
+	};
+	let close = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+
+	// A color and a gradient across the render, grained, twirled, and masked to its left half, with the gradient's effects measured in its own space that spans the render
+	let color = || Item::new_from_element(GraphicColor::from_gamma_srgb_channels(0.8, 0.2, 0.4, 1.));
+	let gradient = || Item::new_from_element(Gradient::from(vec![GraphicColor::BLACK, GraphicColor::WHITE])).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(140.)));
+	let speckle = EffectOperation::Speckle {
+		amount: 50.,
+		distribution: NoiseDistribution::Uniform,
+		monochromatic: false,
+		seed: 0,
+	};
+	let twirl = EffectOperation::Twirl {
+		angle: 180.,
+		transform: DAffine2::from_scale_angle_translation(DVec2::splat(100. / 140.), 0., DVec2::splat(0.5)),
+	};
+	let mut left_half = Vector::item_from_bezpath(&Rect::new(0., 0., 0.5, 1.).to_path(0.001));
+	left_half.set_attribute(
+		ATTR_APPEARANCE,
+		Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(GraphicColor::WHITE))),
+	);
+	let mask = EffectOperation::Mask {
+		mask: Graphic::VectorList(List::new_from_item(left_half)),
+		mode: MaskMode::Luminance,
+		density: 100.,
+		feather: 0.,
+		invert: false,
+	};
+	let effected = |operation: &EffectOperation| Effects::from_operations([operation.clone()]);
+	let paints = [
+		("speckled color", Graphic::Color(color().with_attribute(ATTR_EFFECTS, effected(&speckle))), Graphic::Color(color())),
+		(
+			"speckled gradient",
+			Graphic::Gradient(gradient().with_attribute(ATTR_EFFECTS, effected(&speckle))),
+			Graphic::Gradient(gradient()),
+		),
+		(
+			"twirled gradient",
+			Graphic::Gradient(gradient().with_attribute(ATTR_EFFECTS, effected(&twirl))),
+			Graphic::Gradient(gradient()),
+		),
+		(
+			"masked gradient",
+			Graphic::Gradient(gradient().with_attribute(ATTR_EFFECTS, effected(&mask))),
+			Graphic::Gradient(gradient()),
+		),
+		(
+			"pixelated gradient",
+			Graphic::Gradient(gradient().with_attribute(ATTR_EFFECTS, effected(&pixelated_by_tens()))),
+			Graphic::Gradient(gradient()),
+		),
+		(
+			"blurred hard-edged gradient",
+			Graphic::Gradient(hard_edged_gradient().with_attribute(ATTR_EFFECTS, effected(&blurred_by_four()))),
+			Graphic::Gradient(hard_edged_gradient()),
+		),
+	];
+
+	for (name, paint, plain) in paints {
+		// The paint drawn as a layer filling everything, which the shape's paint matches where it covers it
+		let Some(layer) = draw(&paint) else { return };
+
+		// A fill shows the effect within the square and nothing past it
+		let filled = draw(&square_covered_by(Coverage::new_fill(), paint.clone())).unwrap();
+		let plain_filled = draw(&square_covered_by(Coverage::new_fill(), plain.clone())).unwrap();
+		for (x, y) in (22..118).flat_map(|x| (22..118).map(move |y| (x, y))) {
+			assert!(close(pixel(&filled, size, x, y), pixel(&layer, size, x, y)), "{name}: the fill matches the layer at ({x}, {y})");
+		}
+		for (x, y) in [(10, 70), (130, 70), (70, 10), (70, 130)] {
+			assert_eq!(pixel(&filled, size, x, y)[3], 0, "{name}: nothing is filled at ({x}, {y}), past the square");
+		}
+		let changed = (0..filled.len()).filter(|&index| !close(filled[index], plain_filled[index])).count();
+		assert!(changed > 500, "{name}: the effect changes the fill at {changed} pixels");
+
+		// A stroke shows it within its band, wherever its alignment places it along the square's left edge
+		for (align, band) in [(StrokeAlign::Center, 16..24), (StrokeAlign::Inside, 21..29), (StrokeAlign::Outside, 11..19)] {
+			let stroked = draw(&square_covered_by(Coverage::new_stroke(&Stroke { align, ..Stroke::new(10.) }), paint.clone())).unwrap();
+			for (x, y) in band.clone().flat_map(|x| (40..100).map(move |y| (x, y))) {
+				assert!(
+					close(pixel(&stroked, size, x, y), pixel(&layer, size, x, y)),
+					"{name}, {align:?}: the stroke matches the layer at ({x}, {y})"
+				);
+			}
+			for x in [band.start - 4, band.end + 3] {
+				assert_eq!(pixel(&stroked, size, x, 70)[3], 0, "{name}, {align:?}: nothing is stroked at ({x}, 70), past the band");
+			}
+		}
+	}
+}
+
 #[test]
 fn feathers_fade_the_content_to_nothing_at_its_edges() {
 	use graphic_types::EffectOperation;

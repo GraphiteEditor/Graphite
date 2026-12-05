@@ -3,10 +3,61 @@ use core_types::transform::Footprint;
 use core_types::{CacheHash, Poll, RuntimeHandle, SourceId};
 use futures::future::{AbortHandle, Abortable};
 use graph_craft::document::value::RenderOutputType;
-use rendering::SvgRenderOutput;
+use rendering::{Render, RenderParams, SvgRender, SvgRenderOutput};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use wgpu_executor::WgpuExecutor;
+
+/// The latest SVG of content drawing only the part of it in view, which evaluations for the same content and view (like those its readbacks wake) reuse,
+/// keeping the IDs of its placeholders as content drawing all of itself keeps those of its cached intermediate SVG.
+#[derive(Clone, Debug, Default)]
+pub struct SvgInViewSlot(Arc<Mutex<Option<SvgInView>>>);
+
+struct SvgInView {
+	content: Weak<dyn Render + Send + Sync>,
+	/// Hashes the render parameters, which hold the view.
+	key: u64,
+	output: Arc<SvgRenderOutput>,
+}
+
+impl std::fmt::Debug for SvgInView {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter.debug_struct("SvgInView").field("key", &self.key).finish_non_exhaustive()
+	}
+}
+
+impl SvgInViewSlot {
+	fn lock(&self) -> MutexGuard<'_, Option<SvgInView>> {
+		self.0.lock().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Drops the latest SVG.
+	pub fn clear(&self) {
+		*self.lock() = None;
+	}
+
+	/// The SVG of the `content` drawn with the `render_params` that give it its view, drawn again only for other content or parameters.
+	pub fn render(&self, content: &Arc<dyn Render + Send + Sync>, render_params: &RenderParams) -> Arc<SvgRenderOutput> {
+		let mut hasher = DefaultHasher::new();
+		render_params.cache_hash(&mut hasher);
+		let key = hasher.finish();
+
+		let mut latest = self.lock();
+		if let Some(latest) = latest.as_ref().filter(|latest| latest.key == key && Weak::ptr_eq(&latest.content, &Arc::downgrade(content))) {
+			return latest.output.clone();
+		}
+
+		let mut render = SvgRender::new();
+		content.render_svg(&mut render, render_params);
+		let output = Arc::new(SvgRenderOutput::from(render));
+		*latest = Some(SvgInView {
+			content: Arc::downgrade(content),
+			key,
+			output: output.clone(),
+		});
+		output
+	}
+}
 
 /// The latest SVG render that needs maps and images from the GPU, kept across the render node's evaluations while a task reads them back.
 /// A render of other content or for another view replaces it, cancelling the readback still underway for the one it replaced.
@@ -194,6 +245,52 @@ mod tests {
 			panic!("expected a finished SVG")
 		};
 		assert!(svg.contains("data:image/png;base64,") && !svg.contains("deferred-image"), "{svg}");
+	}
+
+	#[test]
+	fn evaluations_of_a_stroke_painted_in_view_draw_the_same_placeholder_so_its_readback_finishes_it() {
+		use core_types::ATTR_EFFECTS;
+		use core_types::list::ATTR_APPEARANCE;
+		use graphic_types::vector_types::kurbo::{Rect, Shape};
+		use graphic_types::vector_types::vector::style::Stroke;
+		use graphic_types::{Appearance, Coverage, Effects, Graphic, NoiseDistribution, Vector};
+
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+		let tasks = Arc::new(HeldTasks::default());
+		let runtime = AsyncRuntime::new(tasks.clone());
+		let (slot, in_view) = (SvgReadbackSlot::default(), SvgInViewSlot::default());
+
+		// A square stroked with grained red, whose endless paint draws only the part of it in view, taking the GPU's image
+		let speckle = EffectOperation::Speckle {
+			amount: 50.,
+			distribution: NoiseDistribution::Uniform,
+			monochromatic: false,
+			seed: 0,
+		};
+		let paint = Graphic::Color(Item::new_from_element(Color::RED).with_attribute(ATTR_EFFECTS, Effects::from_operations([speckle])));
+		let mut square = Vector::item_from_bezpath(&Rect::new(0., 0., 100., 100.).to_path(0.1));
+		square.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_stroke(&Stroke::new(10.)), paint));
+		let content: Arc<dyn Render + Send + Sync> = Arc::new(List::new_from_item(square));
+
+		let render_params = RenderParams {
+			view: Some(view(160)),
+			..Default::default()
+		};
+		let evaluate = || {
+			let output = in_view.render(&content, &render_params);
+			slot.poll(again(&output), view(160), Some(executor.clone()), &runtime.handle(), SourceId(1))
+		};
+
+		// The first evaluation draws the stroke's placeholder and reads its image back
+		assert!(matches!(evaluate(), Poll::Partial(_)));
+		tasks.take().into_iter().for_each(futures::executor::block_on);
+
+		// The evaluation the readback wakes draws the same placeholder, which the image fills, here a canvas the view draws it to
+		let Poll::Final(RenderOutputType::Svg { svg, image_data }) = evaluate() else {
+			panic!("expected a finished SVG")
+		};
+		assert!(!image_data.is_empty() && svg.contains("data-canvas-placeholder") && !svg.contains("deferred-image"), "{svg}");
+		assert!(tasks.take().is_empty(), "nothing should be read back again");
 	}
 
 	#[test]

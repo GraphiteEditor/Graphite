@@ -258,6 +258,16 @@ pub fn adjusted_gradient_with_blend_ifs(
 	Some((resampled, resampled_settings))
 }
 
+/// Whether [`color_after_effects`] and [`gradient_after_effects`] carry out every one of the effects, since each changes every color on its own:
+/// an adjustment, a Blend If reading only the value's own colors, or an effect that changes nothing.
+pub fn carries_out_every_effect(effects: &Effects) -> bool {
+	effects.operations().all(|operation| match operation {
+		EffectOperation::Adjustment(_) => true,
+		EffectOperation::BlendIf(ranges) => ranges.underlying.show_everything(),
+		_ => operation.changes_nothing(),
+	})
+}
+
 /// The color with the adjustments among the effects carried out on it, faded by each Blend If where it reads the color, for the paints and nodes that read the value.
 pub fn color_after_effects(color: Color, effects: &Effects) -> Color {
 	filled_color_with_blend_ifs(color, &adjustments(effects), &content_blend_ifs(effects), 1.)
