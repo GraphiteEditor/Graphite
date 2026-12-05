@@ -13,7 +13,7 @@ use crate::warp_kernels::WarpRasterizer;
 use core_types::FallibleVec2Operations;
 use core_types::blending::BlendMode;
 use core_types::color::{linear_to_srgb, srgb_to_linear};
-use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_START_CURVATURE, Item, List};
+use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_DIRECTION, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_START_CURVATURE, Item, List};
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_BLEND_MODE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color};
 use glam::{DAffine2, DMat2, DVec2};
@@ -1520,6 +1520,7 @@ fn gradient_position(item: &Item<Gradient>) -> Option<Box<dyn Fn(DVec2) -> Optio
 		item.attribute_cloned_or_default(ATTR_GRADIENT_START_CURVATURE),
 		item.attribute_cloned_or_default(ATTR_GRADIENT_END_CURVATURE),
 		item.attribute_cloned_or_default(ATTR_GRADIENT_MODEL),
+		item.attribute_cloned_or_default(ATTR_GRADIENT_DIRECTION),
 		placement,
 	);
 	let to_unit = (placement.matrix2.determinant() != 0.).then(|| placement.inverse());
@@ -1545,6 +1546,10 @@ fn gradient_position(item: &Item<Gradient>) -> Option<Box<dyn Fn(DVec2) -> Optio
 		GradientShape::Apollonian(parameters) => {
 			let to_unit = to_unit?;
 			Some(Box::new(move |point| Some(parameters.t(to_unit.transform_point2(point)))))
+		}
+		GradientShape::Across(across) => {
+			let to_unit = to_unit?;
+			Some(Box::new(move |point| across.chart.v(to_unit.transform_point2(point))))
 		}
 	}
 }
@@ -1630,6 +1635,33 @@ mod tests {
 		let alpha_at = |x: u32, y: u32| image.data[(y * image.width + x) as usize].a();
 		assert!((0.5..0.7).contains(&alpha_at(0, 5)), "{}", alpha_at(0, 5));
 		assert!(alpha_at(5, 5) > 0.9, "{}", alpha_at(5, 5));
+	}
+
+	#[test]
+	fn gradients_read_across_their_contours_take_positions_around_them() {
+		use std::f64::consts::TAU;
+		use vector_types::gradient::GradientDirection;
+
+		// A sheared placement, which the linear form read across its line follows in full
+		let placement = DAffine2::from_cols(DVec2::new(40., 10.), DVec2::new(-5., 25.), DVec2::new(7., 3.));
+		let across = |[start, end]: [f64; 2]| {
+			Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]))
+				.with_attribute(ATTR_TRANSFORM, placement)
+				.with_attribute(ATTR_GRADIENT_START_CURVATURE, start)
+				.with_attribute(ATTR_GRADIENT_END_CURVATURE, end)
+				.with_attribute(ATTR_GRADIENT_DIRECTION, GradientDirection::Across)
+		};
+		let (Some(linear), Some(radial)) = (gradient_position(&across([0., 0.])), gradient_position(&across([-1., 0.5]))) else {
+			panic!("both forms should be read across their contours");
+		};
+
+		for unit in [DVec2::new(0.3, 0.2), DVec2::new(-0.5, 0.7), DVec2::new(0.9, -0.4)] {
+			let point = placement.transform_point2(unit);
+			assert!(linear(point).is_some_and(|v| (v - unit.y).abs() < 1e-9), "linear at {unit}");
+
+			let angle = unit.y.atan2(unit.x).rem_euclid(TAU) / TAU;
+			assert!(radial(point).is_some_and(|v| (v - angle).abs() < 1e-9), "radial at {unit}");
+		}
 	}
 
 	#[test]

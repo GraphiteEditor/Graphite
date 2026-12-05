@@ -21,7 +21,7 @@ use core_types::transform::Footprint;
 use core_types::uuid::{NodeId, generate_uuid};
 use core_types::{
 	ATTR_BACKGROUND, ATTR_BLEND_MODE, ATTR_CLIP, ATTR_CLIPPING_MASK, ATTR_DIMENSIONS, ATTR_EDITOR_CLICK_TARGET, ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_EDITOR_TEXT_FRAME,
-	ATTR_EFFECTS, ATTR_FONT, ATTR_FONT_SIZE, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_SPACE,
+	ATTR_EFFECTS, ATTR_FONT, ATTR_FONT_SIZE, ATTR_GRADIENT_DIRECTION, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_SPACE,
 	ATTR_GRADIENT_START_CURVATURE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_LINE_HEIGHT, ATTR_LOCATION, ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TEXT_ALIGN,
 	ATTR_TRANSFORM,
 };
@@ -37,6 +37,7 @@ use graphic_types::masks::{MaskMode, masked_radius_blur_levels};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::resampling::{EffectFrame, frame_of_bounds};
 use graphic_types::vector_types::gradient::{Gradient, GradientForm};
+use graphic_types::vector_types::gradient_across::{AcrossChart, GradientAcross};
 use graphic_types::vector_types::gradient_apollonian::{AxisCircle, CrossingSelection, GradientApollonian};
 use graphic_types::vector_types::gradient_standard::{AxisRamp, Cone, GradientShape, GradientStandard, HalfPlane, RampEnd};
 use graphic_types::vector_types::vector::click_target::{ClickTarget, FreePoint, TargetPath};
@@ -3158,12 +3159,13 @@ fn transform_relative_to(reference: DAffine2, transform: DAffine2) -> DAffine2 {
 	}
 }
 
-/// How a gradient item's contours are laid out, decided by its curvatures and model.
+/// How a gradient item's contours are laid out, decided by its curvatures and model, and which way its colors run.
 pub(crate) fn gradient_shape(item: ItemRef<'_, Gradient>) -> GradientShape {
 	GradientShape::new(
 		item.attribute_cloned_or_default(ATTR_GRADIENT_START_CURVATURE),
 		item.attribute_cloned_or_default(ATTR_GRADIENT_END_CURVATURE),
 		item.attribute_cloned_or_default(ATTR_GRADIENT_MODEL),
+		item.attribute_cloned_or_default(ATTR_GRADIENT_DIRECTION),
 		item.attribute_cloned_or_default(ATTR_TRANSFORM),
 	)
 }
@@ -3176,7 +3178,7 @@ pub(crate) fn gradient_draws_masked(item: ItemRef<'_, Gradient>) -> bool {
 /// How SVG draws a gradient of this shape when it isn't one of the forms: as SVG 2 draws its curvatures, or under the Apollonian model, as its stand-in where no image the GPU renders replaces it.
 pub(crate) fn svg_gradient_standard(shape: GradientShape) -> Option<GradientStandard> {
 	match shape {
-		GradientShape::Linear | GradientShape::Radial => None,
+		GradientShape::Linear | GradientShape::Radial | GradientShape::Across(_) => None,
 		GradientShape::Standard(gradient) | GradientShape::Apollonian(GradientApollonian { svg_stand_in: gradient, .. }) => Some(gradient),
 	}
 }
@@ -3238,11 +3240,12 @@ type GradientSamples = Vec<(f64, Color, Option<f64>)>;
 /// The gradient's renderable samples, bracketed for the `Clear` spread (which neither SVG nor Vello supports natively) by transparent guard stops.
 ///
 /// The guards share the unit range's end offsets, ordered so the pad extension paints transparency outward while the later
-/// of each pair of coincident stops cuts the paint off exactly at the range's boundaries. The guard at the start is left out
-/// when the gradient's position can't reach before it.
-pub(crate) fn spread_adjusted_samples(gradient: &Gradient, settings: GradientSettings, reaches_before_start: bool) -> GradientSamples {
+/// of each pair of coincident stops cuts the paint off exactly at the range's boundaries. The guard at either end is left out
+/// when the position of a gradient of this `shape` can't reach past it.
+pub(crate) fn spread_adjusted_samples(gradient: &Gradient, settings: GradientSettings, shape: GradientShape) -> GradientSamples {
 	let samples = gradient.interpolated_samples(settings);
-	if settings.spread != GradientSpread::Clear {
+	let (reaches_before_start, reaches_past_end) = (shape.reaches_before_start(), shape.reaches_past_end());
+	if settings.spread != GradientSpread::Clear || !(reaches_before_start || reaches_past_end) {
 		return samples;
 	}
 
@@ -3268,7 +3271,9 @@ pub(crate) fn spread_adjusted_samples(gradient: &Gradient, settings: GradientSet
 	if needs_end_anchor {
 		adjusted.push((1., last_color, None));
 	}
-	adjusted.push((1., Color::TRANSPARENT, None));
+	if reaches_past_end {
+		adjusted.push((1., Color::TRANSPARENT, None));
+	}
 
 	adjusted
 }
@@ -3305,6 +3310,18 @@ fn unit_gradient_kind(gradient_form: GradientForm) -> peniko::GradientKind {
 		.into(),
 	}
 }
+
+/// The linear form read across its contours, in its own space before the brush transform places it: the line from the origin along +Y to 1.
+fn across_linear_kind() -> peniko::GradientKind {
+	peniko::LinearGradientPosition {
+		start: kurbo::Point::ORIGIN,
+		end: kurbo::Point::new(0., 1.),
+	}
+	.into()
+}
+
+/// The geometry of [`across_linear_kind`] as an SVG linear gradient's.
+const ACROSS_LINEAR_GEOMETRY: &str = r#" x1="0" y1="0" x2="0" y2="1""#;
 
 /// The radius an end circle shrunk to a point is drawn with, since SVG paints a gradient ending in a circle of radius 0 as its last stop's color rather than the cone's limit.
 const POINT_END_RADIUS: f64 = 1e-7;
@@ -3414,6 +3431,9 @@ pub(crate) fn write_svg_gradient_paint(
 		GradientShape::Linear => return unmasked(server(defs, "linearGradient", r#" x1="0" y1="0" x2="1" y2="0""#, &format!("{spread}{}", placed(transform)), stops)),
 		GradientShape::Radial => return unmasked(server(defs, "radialGradient", r#" cx="0" cy="0" r="1""#, &format!("{spread}{}", placed(transform)), stops)),
 		GradientShape::Standard(gradient) | GradientShape::Apollonian(GradientApollonian { svg_stand_in: gradient, .. }) => gradient,
+		GradientShape::Across(GradientAcross { chart: AcrossChart::Nothing, .. }) => return Vec::new(),
+		// Read across the gradient line like the linear form, exactly for it or as the stand-in where no image the GPU renders replaces the others
+		GradientShape::Across(_) => return unmasked(server(defs, "linearGradient", ACROSS_LINEAR_GEOMETRY, &format!("{spread}{}", placed(transform)), stops)),
 	};
 
 	let linear = |[x1, x2]: [f64; 2]| format!(r#" x1="{x1}" y1="0" x2="{x2}" y2="0""#);
@@ -3566,6 +3586,14 @@ fn vello_gradient_paint(shape: GradientShape, samples: &[(f64, Color, Option<f64
 			};
 			return Some(VelloGradientPaint(vec![((GradientBrush::Apollonian(apollonian), placement), None)]));
 		}
+		GradientShape::Across(GradientAcross { chart, .. }) => {
+			let kind = match chart {
+				AcrossChart::Nothing => return None,
+				AcrossChart::Concentric { center } => peniko::SweepGradientPosition::new(kurbo::Point::new(center, 0.), 0., std::f32::consts::TAU).into(),
+				AcrossChart::Linear | AcrossChart::Cone { .. } | AcrossChart::Mobius { .. } | AcrossChart::Bipolar { .. } => across_linear_kind(),
+			};
+			return Some(VelloGradientPaint(vec![((ramp(kind), placement), None)]));
+		}
 		GradientShape::Standard(gradient) => gradient,
 	};
 
@@ -3664,7 +3692,7 @@ fn create_gradient_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transf
 	let shape = gradient_shape(gradient_item);
 	let gradient_transform: DAffine2 = gradient_item.attribute_cloned_or_default(ATTR_TRANSFORM);
 
-	let mut samples = spread_adjusted_samples(&stops, settings, shape.reaches_before_start());
+	let mut samples = spread_adjusted_samples(&stops, settings, shape);
 	with_two_stops_at_least(shape, &mut samples);
 
 	if paint_opacity < 1. {
@@ -6944,7 +6972,7 @@ fn render_gradient_shape_svg(
 	let shape = gradient_shape(item);
 	let tag = if thumbnail_rect.is_some() { "rect" } else { "polyline" };
 
-	let mut samples = spread_adjusted_samples(gradient, settings, shape.reaches_before_start());
+	let mut samples = spread_adjusted_samples(gradient, settings, shape);
 	with_two_stops_at_least(shape, &mut samples);
 
 	let mut stop_string = String::new();
@@ -7073,7 +7101,7 @@ fn render_gradient_item_to_vello(item: ItemRef<'_, Gradient>, scene: &mut VelloS
 fn endless_gradient_paint(item: ItemRef<'_, Gradient>, gradient: &Gradient, settings: GradientSettings, parent_transform: DAffine2) -> Option<VelloGradientPaint> {
 	let shape = gradient_shape(item);
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let mut samples = spread_adjusted_samples(gradient, settings, shape.reaches_before_start());
+	let mut samples = spread_adjusted_samples(gradient, settings, shape);
 	with_two_stops_at_least(shape, &mut samples);
 
 	vello_gradient_paint(shape, &samples, settings.spread, parent_transform * transform)
@@ -7120,11 +7148,11 @@ fn collect_gradient_items_metadata<'a>(items: impl Iterator<Item = ItemRef<'a, G
 	}
 }
 
-/// The form of the control geometry a gradient item shows, which is linear for every shape but the radial one.
+/// The form of the control geometry a gradient item shows, which is linear for every shape but the radial form's, read along or across its contours.
 fn gradient_control_form(item: ItemRef<'_, Gradient>) -> GradientForm {
 	match gradient_shape(item) {
-		GradientShape::Radial => GradientForm::Radial,
-		GradientShape::Linear | GradientShape::Standard(_) | GradientShape::Apollonian(_) => GradientForm::Linear,
+		GradientShape::Radial | GradientShape::Across(GradientAcross { form: Some(GradientForm::Radial), .. }) => GradientForm::Radial,
+		GradientShape::Linear | GradientShape::Standard(_) | GradientShape::Apollonian(_) | GradientShape::Across(_) => GradientForm::Linear,
 	}
 }
 
@@ -7829,7 +7857,7 @@ impl SvgRenderAttrs<'_> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use vector_types::gradient::{GradientModel, GradientSpace};
+	use vector_types::gradient::{GradientDirection, GradientModel, GradientSpace};
 
 	#[test]
 	fn stacked_paint_colors_composite_in_straight_alpha() {
@@ -7879,18 +7907,18 @@ mod tests {
 		};
 
 		// Other spreads pass the samples through unchanged
-		let samples = spread_adjusted_samples(&gradient, settings(GradientSpread::Repeat), true);
+		let samples = spread_adjusted_samples(&gradient, settings(GradientSpread::Repeat), GradientShape::Linear);
 		assert_eq!(samples, gradient.interpolated_samples(settings(GradientSpread::Pad)));
 
 		// The guards share the range ends' exact offsets, ordered so the pad extension resolves to the transparent outer stops
-		let samples = spread_adjusted_samples(&gradient, settings(GradientSpread::Clear), true);
+		let samples = spread_adjusted_samples(&gradient, settings(GradientSpread::Clear), GradientShape::Linear);
 		assert_eq!(
 			samples,
 			vec![(0., Color::TRANSPARENT, None), (0., Color::BLACK, None), (1., Color::WHITE, None), (1., Color::TRANSPARENT, None)]
 		);
 
 		// A radial has no guard below the center
-		let samples = spread_adjusted_samples(&gradient, settings(GradientSpread::Clear), GradientShape::Radial.reaches_before_start());
+		let samples = spread_adjusted_samples(&gradient, settings(GradientSpread::Clear), GradientShape::Radial);
 		assert_eq!(samples, vec![(0., Color::BLACK, None), (1., Color::WHITE, None), (1., Color::TRANSPARENT, None)]);
 	}
 
@@ -7903,7 +7931,7 @@ mod tests {
 				space: GradientSpace::RgbGamma,
 				..Default::default()
 			},
-			true,
+			GradientShape::Linear,
 		);
 		let colors: Vec<Color> = samples.iter().map(|&(_, color, _)| color).collect();
 		assert_eq!(colors, vec![Color::TRANSPARENT, Color::BLACK, Color::BLACK, Color::TRANSPARENT]);
@@ -8216,6 +8244,99 @@ mod tests {
 		);
 		let thumbnail = RenderParams { thumbnail: true, ..render_params };
 		assert!(deferred_images_of(Graphic::Gradient(curved_gradient(crossing, GradientModel::Apollonian)), &thumbnail).is_empty());
+	}
+
+	/// A black to white gradient read in gamma across its contours, with these curvatures and model.
+	fn across_gradient(curvatures: [f64; 2], model: GradientModel) -> Item<Gradient> {
+		curved_gradient(curvatures, model).with_attribute(ATTR_GRADIENT_DIRECTION, GradientDirection::Across)
+	}
+
+	#[test]
+	fn across_gradients_render_in_svg_as_the_linear_forms_ramp_across_its_line() {
+		use graphic_types::vector_types::gradient_standard::radius_curvature;
+
+		// The linear form's ramp across its line, toward the placement's y axis, is placed by the full placement under either model
+		let placement = DAffine2::from_cols(DVec2::new(40., 10.), DVec2::new(-5., 25.), DVec2::new(7., 3.));
+		let expected = format!(
+			r#"<linearGradient id="0" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1" gradientTransform="{}">{BLACK_TO_WHITE_STOPS}</linearGradient><polyline points="{ENDLESS_POINTS}" fill="url('#0')"/>"#,
+			format_transform_matrix(placement)
+		);
+		for model in [GradientModel::Standard, GradientModel::Apollonian] {
+			let linear = across_gradient(GradientForm::Linear.curvatures(), model).with_attribute(ATTR_TRANSFORM, placement);
+			assert!(gradient_shape(ItemRef::Item(&linear)).svg_draws_exactly());
+			assert_eq!(gradient_svg(linear), expected, "{model:?} model");
+		}
+
+		// SVG only approximates every other shape, standing in with the same ramp where no image the GPU renders replaces it
+		let crossing = [radius_curvature(0.6), radius_curvature(0.6)];
+		let concentric = [radius_curvature(2.), radius_curvature(-1.)];
+		for (curvatures, model) in [
+			(GradientForm::Radial.curvatures(), GradientModel::Standard),
+			(crossing, GradientModel::Standard),
+			(crossing, GradientModel::Apollonian),
+			(concentric, GradientModel::Apollonian),
+		] {
+			let gradient = across_gradient(curvatures, model).with_attribute(ATTR_TRANSFORM, placement);
+			assert!(!gradient_shape(ItemRef::Item(&gradient)).svg_draws_exactly(), "curvatures {curvatures:?}, {model:?} model");
+			assert_eq!(gradient_svg(gradient), expected, "curvatures {curvatures:?}, {model:?} model");
+		}
+
+		// Identical end circles leave nothing to read across under the Standard model
+		let identical = radius_curvature(0.5);
+		assert_eq!(gradient_svg(across_gradient([identical, identical], GradientModel::Standard)), "");
+	}
+
+	#[test]
+	fn svg_across_gradients_svg_only_approximates_take_the_gpus_image() {
+		use glam::UVec2;
+		use graphic_types::vector_types::gradient_standard::radius_curvature;
+
+		let view = Footprint {
+			resolution: UVec2::new(96, 64),
+			..Default::default()
+		};
+		let render_params = RenderParams {
+			view: Some(view),
+			..Default::default()
+		};
+		let crossing = [radius_curvature(0.6), radius_curvature(0.6)];
+
+		// Endless, and painting a vector, the radial form read around its center takes an image while the linear form's ramp across its line keeps its markup
+		let radial = across_gradient(GradientForm::Radial.curvatures(), GradientModel::Standard);
+		let linear = across_gradient(GradientForm::Linear.curvatures(), GradientModel::Standard);
+		assert_eq!(deferred_images_of(Graphic::Gradient(radial.clone()), &render_params).len(), 1);
+		assert!(deferred_images_of(Graphic::Gradient(linear.clone()), &render_params).is_empty());
+
+		let images_of = |paint: Item<Gradient>| deferred_images_of(Graphic::VectorList(List::new_from_item(square_painted(Coverage::new_fill(), paint))), &render_params);
+		for paint in [radial, across_gradient(crossing, GradientModel::Standard), across_gradient(crossing, GradientModel::Apollonian)] {
+			assert_eq!(images_of(paint).len(), 1);
+		}
+		assert!(images_of(linear).is_empty());
+	}
+
+	#[test]
+	fn clear_spreads_guard_only_the_ends_a_position_across_contours_passes() {
+		use graphic_types::vector_types::gradient_standard::radius_curvature;
+
+		let gradient = Gradient::from(vec![Color::BLACK, Color::WHITE]);
+		let clear = GradientSettings {
+			spread: GradientSpread::Clear,
+			space: GradientSpace::RgbGamma,
+			..Default::default()
+		};
+		let across = |[start, end]: [f64; 2], model| GradientShape::new(start, end, model, GradientDirection::Across, DAffine2::IDENTITY);
+
+		// An angle around the contours stays within the range, so it takes no guard
+		let winding = across(GradientForm::Radial.curvatures(), GradientModel::Standard);
+		assert!(!winding.reaches_before_start() && !winding.reaches_past_end());
+		assert_eq!(spread_adjusted_samples(&gradient, clear, winding), gradient.interpolated_samples(clear));
+
+		// A distance beside the gradient line reaches both ways, as the linear form's along it does
+		let crossing = [radius_curvature(0.6), radius_curvature(0.6)];
+		for shape in [across(GradientForm::Linear.curvatures(), GradientModel::Standard), across(crossing, GradientModel::Apollonian)] {
+			assert!(shape.reaches_before_start() && shape.reaches_past_end(), "{shape:?}");
+			assert_eq!(spread_adjusted_samples(&gradient, clear, shape), spread_adjusted_samples(&gradient, clear, GradientShape::Linear));
+		}
 	}
 
 	#[test]

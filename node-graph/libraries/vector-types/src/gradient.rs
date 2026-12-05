@@ -1861,6 +1861,19 @@ pub enum GradientModel {
 #[derive(Default, PartialEq, Eq, Clone, Copy, Debug, Hash, graphene_hash::CacheHash, DynAny, node_macro::ChoiceType)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[widget(Radio)]
+pub enum GradientDirection {
+	/// Reads the colors from start to end, each contour taking one color.
+	#[default]
+	Along,
+	/// Reads the colors around each contour instead, once clockwise around curved ones, or beside the gradient line in the linear form. Except for the linear form, SVG exports include it as an image, and PDF exports show an approximation.
+	Across,
+}
+
+#[repr(C)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Default, PartialEq, Eq, Clone, Copy, Debug, Hash, graphene_hash::CacheHash, DynAny, node_macro::ChoiceType)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[widget(Radio)]
 pub enum GradientSpread {
 	/// Extends the outermost edges outward.
 	#[default]
