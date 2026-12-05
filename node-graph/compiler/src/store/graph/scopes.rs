@@ -14,6 +14,10 @@ struct ChildrenFirst {
 
 impl Graph {
 	pub(crate) fn scope_bindings(&self, network: &Network, node: &Node) -> Vec<(IdentifierId, NodeId, TypeId)> {
+		if network.scope_injections.is_empty() {
+			return Vec::new();
+		}
+
 		let mut bindings: Vec<_> = self
 			.scope_keys_read_by(node)
 			.filter_map(|key| network.scope_injections.get(&key).map(|&(injected, ty)| (key, injected, ty)))

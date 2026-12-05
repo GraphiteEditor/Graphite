@@ -1,8 +1,9 @@
 use super::{ImplementationId, IrArena, IrIdentifierId, IrInterner, IrNodeId, IrNodeKind, IrTypeId};
-use crate::content_hash::ContentHash;
+use crate::content_hash::{ContentHash, ContentHasher};
 use crate::description::Reflection;
 use crate::ids::{DocumentId, NodeId, ValueCell};
 use std::any::Any;
+use std::hash::Hash;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -28,6 +29,10 @@ impl IrBuilder {
 		self.arena.len()
 	}
 
+	pub(crate) fn reserve_nodes(&mut self, additional: usize) {
+		self.arena.reserve(additional);
+	}
+
 	pub(crate) fn clear_nodes(&mut self) {
 		self.arena.clear();
 	}
@@ -48,8 +53,12 @@ impl IrBuilder {
 	}
 
 	pub(crate) fn proto(&mut self, identifier: IrIdentifierId, implementation: ImplementationId, ty: IrTypeId, inputs: &[IrNodeId]) -> IrNodeId {
-		let input_hashes: Vec<ContentHash> = inputs.iter().map(|&input| self.arena.node(input).content_hash).collect();
-		let content_hash = ContentHash::of(&("Proto", self.interner.identifier_hash(identifier), implementation, self.interner.type_hash(ty), input_hashes));
+		let mut hasher = ContentHasher::default();
+		("Proto", self.interner.identifier_hash(identifier), implementation, self.interner.type_hash(ty), inputs.len()).hash(&mut hasher);
+		for &input in inputs {
+			self.arena.node(input).content_hash.hash(&mut hasher);
+		}
+		let content_hash = hasher.finish_content();
 		self.arena.intern(IrNodeKind::Proto { identifier, implementation }, ty, inputs, content_hash)
 	}
 }

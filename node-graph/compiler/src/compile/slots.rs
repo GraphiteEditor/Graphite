@@ -64,6 +64,14 @@ impl SlotCache {
 		self.slots.clear();
 	}
 
+	pub(crate) fn is_empty(&self) -> bool {
+		self.slots.is_empty()
+	}
+
+	pub(crate) fn reserve(&mut self, slot_count: usize) {
+		self.slots.reserve(slot_count);
+	}
+
 	pub(crate) fn child_path(&mut self, parent: InstancePathId, node: NodeId) -> InstancePathId {
 		let next = InstancePathId(u32::try_from(self.paths.len() + 1).expect("fewer than 2^32 instance paths"));
 		*self.paths.entry((parent, node)).or_insert(next)
