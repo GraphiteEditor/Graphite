@@ -34,6 +34,7 @@ members = [
 	"node-graph/libraries/*",
 	"node-graph/nodes/*",
 	"node-graph/compiler",
+	"node-graph/compiler-interface",
 	"node-graph/compiler-adapter",
 	"node-graph/workspace",
 	"node-graph/graph-craft",
@@ -122,6 +123,7 @@ graph-ui = { path = "node-graph/graph-ui" }
 graph-ui-icons = { path = "node-graph/graph-ui/icons" }
 graph-ui-types = { path = "node-graph/graph-ui/types" }
 graphene-compiler = { path = "node-graph/compiler" }
+graphene-compiler-interface = { path = "node-graph/compiler-interface" }
 document-format = { path = "document/format" }
 document-graph-storage = { path = "document/graph-storage", default-features = false }
 document-container = { path = "document/container" }
