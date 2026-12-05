@@ -4837,6 +4837,22 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 	let override_paint_order = can_draw_aligned_stroke && can_use_paint_order;
 	let use_face_fill = item.fills_faces();
 
+	// Fills drawn as paths of their own composite with the stroke's path as one shape, through a group taking its opacity and blend mode
+	if (needs_separate_alignment_fill || use_face_fill) && (opacity < 1. || blend_mode != BlendMode::default()) {
+		let group_attributes = |attributes: &mut SvgRenderAttrs| {
+			if opacity < 1. {
+				attributes.push("opacity", opacity.to_string());
+			}
+			if blend_mode != BlendMode::default() {
+				attributes.push("style", blend_mode.render());
+			}
+		};
+		render.parent_tag("g", group_attributes, |render| {
+			render_vector_shape_svg(item, vector, 1., BlendMode::default(), folded, render, render_params)
+		});
+		return;
+	}
+
 	if needs_separate_alignment_fill && !wants_stroke_below {
 		emit_svg_fill_path(
 			render,
@@ -12524,6 +12540,39 @@ mod tests {
 		let made_opaque = Graphic::Color(effected_paint(transparent_red, [EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. })]));
 		let (svg, _) = svg_of(square_covered_by(Coverage::new_stroke(&Stroke::new(4.)), made_opaque));
 		assert!(svg.contains(r##"stroke="#ff0000""##), "{svg}");
+	}
+
+	#[test]
+	fn svg_fills_drawn_apart_from_an_aligned_stroke_share_the_shapes_opacity_and_blend_mode() {
+		use graphic_types::CoverPlacement;
+		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+
+		// A translucent fill can't hide an outside stroke's inner half, so it's drawn as a path of its own
+		let mut list = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED.with_alpha(0.5))));
+		let outside = Stroke {
+			align: StrokeAlign::Outside,
+			..Stroke::new(10.)
+		};
+		let mut appearance = list.attribute::<Appearance>(ATTR_APPEARANCE, 0).unwrap().clone();
+		appearance.replace_or_insert(
+			Coverage::new_stroke(&outside),
+			Graphic::Color(Item::new_from_element(Color::BLUE)),
+			DAffine2::IDENTITY,
+			CoverPlacement::Above,
+		);
+		list.set_attribute(ATTR_APPEARANCE, 0, appearance);
+		list.set_attribute(ATTR_OPACITY, 0, 0.5);
+		list.set_attribute(ATTR_BLEND_MODE, 0, BlendMode::Multiply);
+
+		let mut render = SvgRender::new();
+		list.render_svg(&mut render, &RenderParams::default());
+		let svg = render.svg.to_svg_string();
+
+		// Both paths lie in one group taking the opacity and blend mode, which neither takes again
+		let group = &svg[svg.find("<g").expect("the paths are grouped")..];
+		assert!(group.matches("<path").count() == 2, "{svg}");
+		assert!(svg.matches(r#" opacity="0.5""#).count() == 1 && group.starts_with(r#"<g opacity="0.5""#), "{svg}");
+		assert!(svg.matches("multiply").count() == 1, "{svg}");
 	}
 
 	#[test]
