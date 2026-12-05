@@ -114,7 +114,8 @@ pub enum NodeGraphUpdate {
 	Observations(HashMap<ObservationKey, InspectResult>),
 	ClipboardSvg {
 		id: u64,
-		svg: Option<String>,
+		/// The SVG, `None` if the layers render nothing, or why the GPU couldn't fill its placeholders.
+		svg: Result<Option<String>, String>,
 	},
 }
 
@@ -231,7 +232,7 @@ impl NodeGraphExecutor {
 
 	pub fn submit_clipboard_svg(&self, document_id: Option<DocumentId>, id: u64, layers: Vec<NodeId>) -> Message {
 		if document_id.is_none() || self.node_graph_document != document_id {
-			return ClipboardMessage::Rendered { id, svg: None }.into();
+			return ClipboardMessage::Rendered { id, svg: Ok(None) }.into();
 		}
 
 		self.sender.send(GraphRuntimeRequest::ClipboardSvg { id, layers }).expect("Failed to send runtime request");

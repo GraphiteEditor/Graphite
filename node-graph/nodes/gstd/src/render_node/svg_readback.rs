@@ -3,10 +3,61 @@ use core_types::transform::Footprint;
 use core_types::{CacheHash, Poll, RuntimeHandle, SourceId};
 use futures::future::{AbortHandle, Abortable};
 use graph_craft::document::value::RenderOutputType;
-use rendering::SvgRenderOutput;
+use rendering::{Render, RenderParams, SvgRender, SvgRenderOutput};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use wgpu_executor::WgpuExecutor;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use wgpu_executor::{NoGpuError, WgpuExecutor, svg_placeholders_in_view};
+
+/// The latest SVG of content drawing only the part of it in view, which evaluations for the same content and view (like those its readbacks wake) reuse,
+/// keeping the IDs of its placeholders as content drawing all of itself keeps those of its cached intermediate SVG.
+#[derive(Clone, Debug, Default)]
+pub struct SvgInViewSlot(Arc<Mutex<Option<SvgInView>>>);
+
+struct SvgInView {
+	content: Weak<dyn Render + Send + Sync>,
+	/// Hashes the render parameters, which hold the view.
+	key: u64,
+	output: Arc<SvgRenderOutput>,
+}
+
+impl std::fmt::Debug for SvgInView {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter.debug_struct("SvgInView").field("key", &self.key).finish_non_exhaustive()
+	}
+}
+
+impl SvgInViewSlot {
+	fn lock(&self) -> MutexGuard<'_, Option<SvgInView>> {
+		self.0.lock().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Drops the latest SVG.
+	pub fn clear(&self) {
+		*self.lock() = None;
+	}
+
+	/// The SVG of the `content` drawn with the `render_params` that give it its view, drawn again only for other content or parameters.
+	pub fn render(&self, content: &Arc<dyn Render + Send + Sync>, render_params: &RenderParams) -> Arc<SvgRenderOutput> {
+		let mut hasher = DefaultHasher::new();
+		render_params.cache_hash(&mut hasher);
+		let key = hasher.finish();
+
+		let mut latest = self.lock();
+		if let Some(latest) = latest.as_ref().filter(|latest| latest.key == key && Weak::ptr_eq(&latest.content, &Arc::downgrade(content))) {
+			return latest.output.clone();
+		}
+
+		let mut render = SvgRender::new();
+		content.render_svg(&mut render, render_params);
+		let output = Arc::new(SvgRenderOutput::from(render));
+		*latest = Some(SvgInView {
+			content: Arc::downgrade(content),
+			key,
+			output: output.clone(),
+		});
+		output
+	}
+}
 
 /// The latest SVG render that needs maps and images from the GPU, kept across the render node's evaluations while a task reads them back.
 /// A render of other content or for another view replaces it, cancelling the readback still underway for the one it replaced.
@@ -16,13 +67,16 @@ pub struct SvgReadbackSlot(Arc<Mutex<Option<SvgReadback>>>);
 #[derive(Debug)]
 struct SvgReadback {
 	key: u64,
-	finished: Option<RenderOutputType>,
-	task: AbortHandle,
+	finished: Option<Poll<RenderOutputType>>,
+	/// The task reading the maps and images back, which there's none of without a GPU.
+	task: Option<AbortHandle>,
 }
 
 impl Drop for SvgReadback {
 	fn drop(&mut self) {
-		self.task.abort();
+		if let Some(task) = &self.task {
+			task.abort();
+		}
 	}
 }
 
@@ -37,8 +91,8 @@ impl SvgReadbackSlot {
 	}
 
 	/// The SVG `output` with the maps and images the GPU renders for it in place of their placeholders, partial with the placeholders while a task reads them back.
-	/// The task landing evaluates the render node again through its `source`.
-	pub fn poll(&self, output: SvgRenderOutput, footprint: Footprint, executor: Option<WgpuExecutor>, runtime: &RuntimeHandle, source: SourceId) -> Poll<RenderOutputType> {
+	/// The task landing evaluates the render node again through its `source`. Placeholders in view left unfilled fail the render if it's `for_export`.
+	pub fn poll(&self, output: SvgRenderOutput, footprint: Footprint, executor: Option<WgpuExecutor>, for_export: bool, runtime: &RuntimeHandle, source: SourceId) -> Poll<RenderOutputType> {
 		let svg = output.svg;
 		let image_data: Vec<_> = output.image_data.into_iter().collect();
 
@@ -51,27 +105,46 @@ impl SvgReadbackSlot {
 		let mut hasher = DefaultHasher::new();
 		svg.hash(&mut hasher);
 		footprint.cache_hash(&mut hasher);
+		for_export.hash(&mut hasher);
 		let key = hasher.finish();
 
 		if self.lock().as_ref().is_none_or(|readback| readback.key != key) {
 			let Some(executor) = executor else {
-				return Poll::Final(RenderOutputType::Svg { svg, image_data });
+				if !svg_placeholders_in_view(&output.effect_maps, &output.deferred_images, footprint) {
+					self.clear();
+					return Poll::Final(RenderOutputType::Svg { svg, image_data });
+				}
+
+				log::warn!("{NoGpuError}, so the SVG render can't fill the placeholders for its maps and images in view");
+				let finished = with_unfilled_placeholders(RenderOutputType::Svg { svg, image_data }, NoGpuError, for_export);
+				*self.lock() = Some(SvgReadback {
+					key,
+					finished: Some(finished.clone()),
+					task: None,
+				});
+				return finished;
 			};
-			let effect_maps = executor.render_effect_maps(&output.effect_maps, footprint);
-			let deferred_images = executor.render_deferred_svg_images(&output.deferred_images, footprint);
-			if effect_maps.is_empty() && deferred_images.is_empty() {
+			let renders = executor.render_svg_placeholders(&output.effect_maps, &output.deferred_images, footprint);
+			if renders.is_empty() {
 				self.clear();
 				return Poll::Final(RenderOutputType::Svg { svg, image_data });
 			}
 
 			let (task, registration) = AbortHandle::new_pair();
-			*self.lock() = Some(SvgReadback { key, finished: None, task });
+			*self.lock() = Some(SvgReadback {
+				key,
+				finished: None,
+				task: Some(task),
+			});
 
 			let (mut svg, mut image_data) = (svg.clone(), image_data.clone());
 			let readback = async move {
-				executor.resolve_effect_maps(&mut svg, effect_maps).await;
-				executor.resolve_deferred_svg_images(&mut svg, &mut image_data, deferred_images).await;
-				RenderOutputType::Svg { svg, image_data }
+				let filled = executor.substitute_svg_placeholders(&mut svg, &mut image_data, renders).await;
+				let output = RenderOutputType::Svg { svg, image_data };
+				match filled {
+					Ok(()) => Poll::Final(output),
+					Err(error) => with_unfilled_placeholders(output, error, for_export),
+				}
 			};
 			// Held weakly, the slot is dropped along with the render node, which cancels the readback
 			let slot = Arc::downgrade(&self.0);
@@ -89,10 +162,15 @@ impl SvgReadbackSlot {
 		}
 
 		let finished = self.lock().as_ref().filter(|readback| readback.key == key).and_then(|readback| readback.finished.clone());
-		match finished {
-			Some(finished) => Poll::Final(finished),
-			None => Poll::Partial(RenderOutputType::Svg { svg, image_data }),
-		}
+		finished.unwrap_or(Poll::Partial(RenderOutputType::Svg { svg, image_data }))
+	}
+}
+
+/// The SVG `output` with placeholders in view the GPU couldn't fill, which fail an export rather than leaving its content out, and which a view shows as they are.
+fn with_unfilled_placeholders(output: RenderOutputType, error: impl std::fmt::Display, for_export: bool) -> Poll<RenderOutputType> {
+	match for_export {
+		true => Poll::error(format!("{error:#}")),
+		false => Poll::Final(output),
 	}
 }
 
@@ -172,12 +250,12 @@ mod tests {
 
 	#[test]
 	fn an_svg_render_is_partial_until_its_readback_lands() {
-		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
 		let tasks = Arc::new(HeldTasks::default());
 		let runtime = AsyncRuntime::new(tasks.clone());
 		let slot = SvgReadbackSlot::default();
 		let output = deferred_svg();
-		let poll = || slot.poll(again(&output), view(32), Some(executor.clone()), &runtime.handle(), SourceId(1));
+		let poll = || slot.poll(again(&output), view(32), Some(executor.clone()), false, &runtime.handle(), SourceId(1));
 
 		// Until the readback lands, the SVG keeps its placeholders, and evaluating the same render again doesn't read it back again
 		for _ in 0..2 {
@@ -197,13 +275,67 @@ mod tests {
 	}
 
 	#[test]
-	fn a_render_for_another_view_cancels_the_readback_of_the_one_it_replaces() {
-		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+	fn placeholders_left_unfilled_fail_an_export_but_show_in_a_view() {
 		let tasks = Arc::new(HeldTasks::default());
 		let runtime = AsyncRuntime::new(tasks.clone());
 		let slot = SvgReadbackSlot::default();
 		let output = deferred_svg();
-		let poll = |size| slot.poll(again(&output), view(size), Some(executor.clone()), &runtime.handle(), SourceId(1));
+
+		// Without a GPU, an export fails rather than leaving out what the placeholder stands for
+		let export = slot.poll(again(&output), view(32), None, true, &runtime.handle(), SourceId(1));
+		assert!(matches!(export, Poll::Error(_)), "the export should fail");
+
+		let Poll::Final(RenderOutputType::Svg { svg, .. }) = slot.poll(again(&output), view(32), None, false, &runtime.handle(), SourceId(1)) else {
+			panic!("expected the view's SVG")
+		};
+		assert!(svg.contains("deferred-image"), "the view should show the placeholder: {svg}");
+
+		// An export with its placeholder out of view has nothing left out
+		let elsewhere = Footprint {
+			transform: DAffine2::from_translation(DVec2::splat(-1000.)),
+			..view(32)
+		};
+		assert!(matches!(slot.poll(again(&output), elsewhere, None, true, &runtime.handle(), SourceId(1)), Poll::Final(_)));
+		assert!(tasks.take().is_empty(), "nothing can be read back");
+	}
+
+	#[test]
+	fn evaluations_of_content_in_view_draw_the_same_placeholders_so_its_readback_finishes_them() {
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
+		let tasks = Arc::new(HeldTasks::default());
+		let runtime = AsyncRuntime::new(tasks.clone());
+		let (slot, in_view) = (SvgReadbackSlot::default(), SvgInViewSlot::default());
+		let content: Arc<dyn Render + Send + Sync> = Arc::new(List::new_from_element(graphic_types::Generator::Noise));
+		let render_params = RenderParams {
+			for_export: true,
+			view: Some(view(32)),
+			..Default::default()
+		};
+		let evaluate = || {
+			let output = in_view.render(&content, &render_params);
+			slot.poll(again(&output), view(32), Some(executor.clone()), false, &runtime.handle(), SourceId(1))
+		};
+
+		// The first evaluation draws the generator's placeholder and reads its image back
+		assert!(matches!(evaluate(), Poll::Partial(_)));
+		tasks.take().into_iter().for_each(futures::executor::block_on);
+
+		// The evaluation the readback wakes draws the same placeholder, which the image fills
+		let Poll::Final(RenderOutputType::Svg { svg, .. }) = evaluate() else {
+			panic!("expected a finished SVG")
+		};
+		assert!(svg.contains("data:image/png;base64,") && !svg.contains("deferred-image"), "{svg}");
+		assert!(tasks.take().is_empty(), "nothing should be read back again");
+	}
+
+	#[test]
+	fn a_render_for_another_view_cancels_the_readback_of_the_one_it_replaces() {
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
+		let tasks = Arc::new(HeldTasks::default());
+		let runtime = AsyncRuntime::new(tasks.clone());
+		let slot = SvgReadbackSlot::default();
+		let output = deferred_svg();
+		let poll = |size| slot.poll(again(&output), view(size), Some(executor.clone()), false, &runtime.handle(), SourceId(1));
 
 		assert!(matches!(poll(32), Poll::Partial(_)));
 		assert!(matches!(poll(64), Poll::Partial(_)));
@@ -223,14 +355,14 @@ mod tests {
 
 	#[test]
 	fn a_readback_underway_is_cancelled_once_its_slot_is_dropped() {
-		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
 		let tasks = Arc::new(HeldTasks::default());
 		let runtime = AsyncRuntime::new(tasks.clone());
 		let slot = SvgReadbackSlot::default();
 
-		let render = slot.poll(deferred_svg(), view(32), Some(executor), &runtime.handle(), SourceId(1));
+		let render = slot.poll(deferred_svg(), view(32), Some(executor), false, &runtime.handle(), SourceId(1));
 		assert!(matches!(render, Poll::Partial(_)));
-		let readback = slot.lock().as_ref().unwrap().task.clone();
+		let readback = slot.lock().as_ref().unwrap().task.clone().unwrap();
 
 		// A render node that's removed drops its slot while the task reading back for it is still to run
 		drop(slot);

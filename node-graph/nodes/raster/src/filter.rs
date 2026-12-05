@@ -1,15 +1,16 @@
+use core_types::NodeError;
 use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::Item;
-use raster_kernels::evaluate_raster_effects;
 use raster_types::Bitmap;
 use raster_types::Image;
 use raster_types::parallel_rows::fill_rows;
 use raster_types::{CPU, Raster};
+use wgpu_executor::WgpuExecutor;
 
 /// Applies a median filter to reduce noise while preserving edges.
-#[node_macro::node(category("Raster: Filter"), icon("NodeMedianFilter"), memoize)]
-fn median_filter(
+#[node_macro::node(category("Raster: Filter"), icon("NodeMedianFilter"), memoize, version(2), placeholder = pending_median_filter)]
+async fn median_filter(
 	_: impl Ctx,
 	/// The image to be filtered.
 	image_frame: Item<Raster<CPU>>,
@@ -19,10 +20,14 @@ fn median_filter(
 	#[hard(0..)]
 	#[soft(..50)]
 	radius: Item<f64>,
-) -> Item<Raster<CPU>> {
+	#[scope(wgpu_executor::EXECUTOR_SCOPE)] executor: Item<Option<WgpuExecutor>>,
+) -> Result<Item<Raster<CPU>>, NodeError> {
 	let radius = *radius.element();
 
-	let (image, attributes) = evaluate_raster_effects(image_frame).into_parts();
+	let (image, attributes) = wgpu_executor::render_raster_effects(executor.element().as_ref(), image_frame)
+		.await
+		.map_err(NodeError::new)?
+		.into_parts();
 
 	// TODO: Scale the radius through the footprint so it acts as the document-space length its Pixels unit promises, with a
 	// window that varies continuously rather than snapping to whole source pixels
@@ -33,7 +38,12 @@ fn median_filter(
 		Raster::new_cpu(median_filter_algorithm(image.into_data(), radius as u32))
 	};
 
-	Item::from_parts(filtered_image, attributes)
+	Ok(Item::from_parts(filtered_image, attributes))
+}
+
+/// The image unfiltered, drawn with its effects, until its render is read back.
+fn pending_median_filter(image_frame: &Item<Raster<CPU>>, _radius: &Item<f64>, _executor: &Item<Option<WgpuExecutor>>) -> Item<Raster<CPU>> {
+	image_frame.clone()
 }
 
 fn median_filter_algorithm(original_buffer: Image<Color>, radius: u32) -> Image<Color> {

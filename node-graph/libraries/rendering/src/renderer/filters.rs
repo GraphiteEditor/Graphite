@@ -7,7 +7,7 @@ use glam::DVec2;
 use graphic_types::effects::EffectCapture;
 use graphic_types::filters::{AVERAGE_VISIBILITY_RAMP, Convolution, HIGH_PASS_GRAY, Surroundings, UnsharpBlur, fill_shifts, noise_extent, unsharp, unsharp_change};
 use graphic_types::{EffectOperation, Effects, MinimumMaximumMode};
-use raster_kernels::effect_kernels::{MAX_DIRECT_BOX_RADIUS, box_weight};
+use raster_kernels::effect_planning::{MAX_DIRECT_BOX_RADIUS, box_weight};
 use std::collections::BTreeMap;
 
 /// The most weights an `feConvolveMatrix` kernel holds before browsers carry it out with less precision.

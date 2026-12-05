@@ -19,11 +19,11 @@ workspace = true
 core-types = { workspace = true }
 vector-types = { workspace = true }
 raster-types = { workspace = true }
-raster-kernels = { workspace = true }
 graphic-types = { workspace = true }
 graphene-hash = { workspace = true }
 node-macro = { workspace = true }
 ollev = { workspace = true }
+wgpu-executor = { workspace = true }
 
 # Workspace dependencies
 bytemuck = { workspace = true }

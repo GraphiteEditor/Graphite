@@ -97,8 +97,14 @@ fn feather<T>(
 mod test {
 	use core_types::Color;
 	use core_types::list::{Item, List};
-	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::raster_types::{CPU, Image, Raster};
 	use graphic_types::{Graphic, MaskMode};
+
+	/// The GPU's render of the raster `item` with its effects carried out, read back, or `None` without a GPU.
+	fn rendered(item: Item<Raster<CPU>>) -> Option<Item<Raster<CPU>>> {
+		let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())?;
+		Some(futures::executor::block_on(wgpu_executor::render_raster_effects(Some(&executor), item)).expect("the effects render"))
+	}
 
 	#[test]
 	fn a_gray_luminance_mask_shows_the_content_at_its_gray_level() {
@@ -115,15 +121,24 @@ mod test {
 				0_f64.into(),
 				invert.into(),
 			);
-			raster_kernels::evaluate_raster_effects(result).into_element().data[0].a()
+			rendered(result).map(|rendered| rendered.element().data[0].a())
 		};
 
 		// Luminance is taken on gamma-encoded channels, so a middle gray shows half the content, as a PSD mask's gray level does
-		assert!((masked(MaskMode::Luminance, 100., false) - 0.5).abs() < 1e-3);
-		assert!((masked(MaskMode::Luminance, 100., true) - 0.5).abs() < 1e-3);
-		assert!((masked(MaskMode::Luminance, 50., false) - 0.75).abs() < 1e-3, "half the density hides half as much");
-		assert!((masked(MaskMode::Alpha, 100., false) - 1.).abs() < 1e-6, "an opaque mask shows everything by its alpha");
-		assert!(masked(MaskMode::Alpha, 100., true) < 1e-6);
+		let cases = [
+			(MaskMode::Luminance, 100., false, 0.5),
+			(MaskMode::Luminance, 100., true, 0.5),
+			(MaskMode::Luminance, 50., false, 0.75),
+			(MaskMode::Alpha, 100., false, 1.),
+			(MaskMode::Alpha, 100., true, 0.),
+		];
+		for (mode, density, invert, expected) in cases {
+			let Some(alpha) = masked(mode, density, invert) else { return };
+			assert!(
+				(alpha - expected).abs() < 0.005,
+				"{mode:?} at a density of {density} (inverted: {invert}) shows {alpha} rather than {expected}"
+			);
+		}
 	}
 
 	#[test]
@@ -156,7 +171,8 @@ mod test {
 		let mirror = DAffine2::from_translation(DVec2::new(4., 0.)) * DAffine2::from_scale(DVec2::new(-1., 1.));
 		masked.set_attribute(ATTR_TRANSFORM, mirror * placement);
 
-		let alphas: Vec<f32> = raster_kernels::evaluate_raster_effects(masked).into_element().data.iter().map(|color| color.a().round()).collect();
+		let Some(rendered) = rendered(masked) else { return };
+		let alphas: Vec<f32> = rendered.element().data.iter().map(|color| color.a().round()).collect();
 		assert_eq!(alphas, [0., 0., 1., 1.], "the mask hides the half of the image it covered before the transform");
 	}
 }

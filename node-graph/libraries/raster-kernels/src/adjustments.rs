@@ -11,6 +11,7 @@ use core_types::transfer_curve::TransferCurveEvaluator;
 use glam::Vec3;
 use graphic_types::adjustment::{self as settings, Adjustment, DesaturateMethod, RelativeAbsolute};
 use raster_types::parallel_rows::fill_rows;
+use raster_types::{CPU, Raster};
 use std::iter::once;
 use std::sync::Arc;
 use vector_types::gradient::{GradientEvaluator, SplineKnots, interpolation_endpoints};
@@ -34,6 +35,36 @@ pub fn adjust_colors(adjustment: &Adjustment, colors: &mut [Color]) {
 	}
 
 	visit_kernel(adjustment, AdjustColors(colors));
+}
+
+/// The raster with `adjustments` carried out on its colors, even those of transparent pixels, as for the adjustments leading its effects.
+/// The result is kept with the raster's pixels, so adjusting them the same way again reuses it, ID and all.
+pub fn adjusted_raster(raster: &Raster<CPU>, adjustments: &[Adjustment]) -> Raster<CPU> {
+	let mut hasher = std::hash::DefaultHasher::new();
+	adjustments.iter().for_each(|adjustment| core_types::graphene_hash::CacheHash::cache_hash(adjustment, &mut hasher));
+	let key = std::hash::Hasher::finish(&hasher);
+
+	raster.derived(key, |raster| {
+		let mut image = raster.data().clone();
+		adjustments.iter().for_each(|adjustment| adjust_colors(adjustment, &mut image.data));
+		Raster::new_cpu(image)
+	})
+}
+
+/// Adjusts premultiplied gamma-encoded pixels by way of their straight colors, as every renderer carries out an adjustment among an item's effects.
+/// Fully transparent pixels hold no color to adjust, so they stay empty even where the adjustment would raise their alpha.
+pub fn adjust_premultiplied(pixels: &mut [[f32; 4]], adjustment: &Adjustment) {
+	let straight_color = |[red, green, blue, alpha]: [f32; 4]| match alpha > 0. {
+		true => Color::from_gamma_srgb_channels(red / alpha, green / alpha, blue / alpha, alpha.min(1.)),
+		false => Color::TRANSPARENT,
+	};
+	let mut colors: Vec<Color> = pixels.iter().copied().map(straight_color).collect();
+	adjust_colors(adjustment, &mut colors);
+
+	for (pixel, color) in pixels.iter_mut().zip(colors) {
+		let [red, green, blue, alpha] = color.to_gamma_srgb_channels();
+		*pixel = if pixel[3] > 0. { [red * alpha, green * alpha, blue * alpha, alpha] } else { [0.; 4] };
+	}
 }
 
 /// The color with `adjustment` carried out on it. To adjust many colors one at a time, prepare a [`PreparedAdjustment`] once instead.
@@ -2006,5 +2037,48 @@ mod tests {
 		for alpha in [f32::NAN, f32::INFINITY] {
 			assert_eq!(adjust_color(&make_opaque(100.), Color::from_rgbaf32_unchecked(0.8, 0.4, 0.2, alpha)).a(), 1.);
 		}
+	}
+
+	#[test]
+	fn adjustments_leave_fully_transparent_pixels_empty() {
+		use core_types::transfer_curve::TransferCurve;
+		use glam::DVec2;
+		use graphic_types::adjustment::{CurvesSettings, LevelsRecord, LevelsSettings};
+
+		let pixels = [[0.; 4], [0.2, 0.1, 0.05, 0.5], [0.3, 0.3, 0.3, 0.]];
+		let adjusted = |run: &[Adjustment]| {
+			let mut pixels = pixels;
+			run.iter().for_each(|adjustment| adjust_premultiplied(&mut pixels, adjustment));
+			pixels
+		};
+
+		// Nothing raises the alpha of a pixel with none, be it Make Opaque or a Levels alpha output starting above zero
+		let identity = LevelsRecord {
+			shadows: 0.,
+			midtones: 1.,
+			highlights: 100.,
+			output_minimums: 0.,
+			output_maximums: 100.,
+		};
+		let raised_alpha = Adjustment::Levels(Box::new(LevelsSettings {
+			composite: identity,
+			red: identity,
+			green: identity,
+			blue: identity,
+			alpha: LevelsRecord { output_minimums: 50., ..identity },
+		}));
+		let make_opaque = Adjustment::MakeOpaque { strength: 100. };
+		for adjustment in [make_opaque.clone(), raised_alpha] {
+			let [empty, translucent, colored_without_alpha] = adjusted(std::slice::from_ref(&adjustment));
+			assert_eq!((empty, colored_without_alpha), ([0.; 4], [0.; 4]), "{adjustment:?}");
+			assert!(translucent[3] > 0.5, "{adjustment:?}");
+		}
+
+		// A pixel an adjustment empties stays empty for those after it
+		let emptied = Adjustment::Curves(Box::new(CurvesSettings {
+			alpha: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(1., 0.)]),
+			..Default::default()
+		}));
+		assert_eq!(adjusted(&[emptied, make_opaque]), [[0.; 4]; 3]);
 	}
 }

@@ -13,7 +13,7 @@ pub enum ClipboardMessage {
 	CopyLayers,
 	CutLayers,
 	WriteItems { items: Vec<ApplicationDataItem> },
-	Rendered { id: u64, svg: Option<String> },
+	Rendered { id: u64, svg: Result<Option<String>, String> },
 	Loaded { id: u64, content: DataTransfer },
 	PasteItems { items: Vec<ApplicationDataItem> },
 	PasteLayers { entries: Vec<ApplicationDataLayer> },

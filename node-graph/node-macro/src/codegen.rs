@@ -146,8 +146,9 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 
 	let tier = output_tier(output_type);
 	let output = output_payload(output_type);
-	let slots_field = parsed.is_async.then(|| quote! { pub(super) slots: #core_types::runtime::Slots<#output> });
-	let struct_fields: Vec<_> = data_field_defs.chain(regular_field_defs).chain(slots_field).collect();
+	let slots_field = |output: &TokenStream2| parsed.is_async.then(|| quote! { pub(super) slots: #core_types::runtime::Slots<#output> });
+	let input_struct_fields: Vec<_> = data_field_defs.chain(regular_field_defs).collect();
+	let struct_fields: Vec<_> = input_struct_fields.iter().cloned().chain(slots_field(&quote!(#output))).collect();
 
 	// Data fields get passed as references to the underlying function
 	let data_field_idents: Vec<_> = data_fields.iter().map(|f| &f.pat_ident).collect();
@@ -449,7 +450,43 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		struct_where_clause
 	};
 
-	let source_clauses: Vec<TokenStream2> = if parsed.is_async {
+	// The output a framed variant collects into. A map kernel gathers one item per frame slot into a `Vec` that becomes its list at the end,
+	// which needs no `Clone` element, and a `Destructure` struct appends its fields to its mapped struct.
+	// An expander kernel, returning `List<U>`, has its lists concatenated since nested lists aren't supported.
+	let framed_output = || -> (TokenStream2, TokenStream2, TokenStream2, TokenStream2, TokenStream2) {
+		match (parsed.output_element.as_ref(), peel_list(&output)) {
+			(Some(element_ty), _) => (
+				quote!(#core_types::list::List<#element_ty>),
+				quote!(std::vec::Vec::with_capacity(__frame_length)),
+				quote!(__output.push(__result);),
+				quote!(__output.into_iter().collect::<#core_types::list::List<#element_ty>>()),
+				quote!(#core_types::list::List::new()),
+			),
+			(None, Some(_)) => (
+				quote!(#output),
+				quote!(#core_types::list::List::new()),
+				quote!(__output.extend(__result);),
+				quote!(__output),
+				quote!(#core_types::list::List::new()),
+			),
+			(None, None) => {
+				let destructure = quote!(<#output as #core_types::registry::Destructure>);
+				(
+					quote!(#destructure::Mapped),
+					quote!(#destructure::mapped_with_capacity(__frame_length)),
+					quote!(#core_types::registry::Destructure::push_into(__result, &mut __output);),
+					quote!(__output),
+					quote!(#destructure::mapped_with_capacity(0)),
+				)
+			}
+		}
+	};
+
+	// An async variant keeps its `output` in its slots and moves its context and data into the future it spawns
+	let source_clauses = |output: &TokenStream2| -> Vec<TokenStream2> {
+		if !parsed.is_async {
+			return Vec::new();
+		}
 		let data_clones = data_fields.iter().filter_map(|field| field.ty.regular()).map(|regular| {
 			let ty = &regular.ty;
 			quote!(#ty: Clone)
@@ -461,11 +498,9 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		.into_iter()
 		.chain(data_clones)
 		.collect()
-	} else {
-		Vec::new()
 	};
 	let primary_wire = element_wise.then_some(WireWrapper::Item);
-	let struct_where_clause = make_struct_where_clause(build_field_clauses(primary_wire, false), build_clampable_clauses(primary_wire), source_clauses);
+	let struct_where_clause = make_struct_where_clause(build_field_clauses(primary_wire, false), build_clampable_clauses(primary_wire), source_clauses(&quote!(#output)));
 
 	// The mapped variant clones bare parameters and clones ranked connectors' items per frame slot, so both need Clone
 	let param_clone_clauses: Vec<TokenStream2> = regular_fields
@@ -482,7 +517,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		make_struct_where_clause(
 			build_field_clauses(Some(WireWrapper::List), false),
 			build_clampable_clauses(Some(WireWrapper::List)),
-			param_clone_clauses.clone(),
+			param_clone_clauses.iter().cloned().chain(source_clauses(&framed_output().0)).collect(),
 		)
 	});
 
@@ -651,38 +686,6 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		}
 	};
 
-	// The output a framed variant collects into. A map kernel gathers one item per frame slot into a `Vec` that becomes its list at the end,
-	// which needs no `Clone` element, and a `Destructure` struct appends its fields to its mapped struct.
-	// An expander kernel, returning `List<U>`, has its lists concatenated since nested lists aren't supported.
-	let framed_output = || -> (TokenStream2, TokenStream2, TokenStream2, TokenStream2, TokenStream2) {
-		match (parsed.output_element.as_ref(), peel_list(&output)) {
-			(Some(element_ty), _) => (
-				quote!(#core_types::list::List<#element_ty>),
-				quote!(std::vec::Vec::with_capacity(__frame_length)),
-				quote!(__output.push(__result);),
-				quote!(__output.into_iter().collect::<#core_types::list::List<#element_ty>>()),
-				quote!(#core_types::list::List::new()),
-			),
-			(None, Some(_)) => (
-				quote!(#output),
-				quote!(#core_types::list::List::new()),
-				quote!(__output.extend(__result);),
-				quote!(__output),
-				quote!(#core_types::list::List::new()),
-			),
-			(None, None) => {
-				let destructure = quote!(<#output as #core_types::registry::Destructure>);
-				(
-					quote!(#destructure::Mapped),
-					quote!(#destructure::mapped_with_capacity(__frame_length)),
-					quote!(#core_types::registry::Destructure::push_into(__result, &mut __output);),
-					quote!(__output),
-					quote!(#destructure::mapped_with_capacity(0)),
-				)
-			}
-		}
-	};
-
 	// The mapped variant zips every ranked connector by frame slot (longest-list, last-element repeats), broadcasting bare and environment parameters by clone
 	let mapped_eval_impl = mapped_variant.then(|| {
 		let ranked_names: Vec<_> = regular_fields
@@ -714,6 +717,116 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		};
 
 		let (mapped_output_type, initial_output, collect_result, finished_output, empty_output) = framed_output();
+
+		// An async node reads every slot in one future, held in its single slot for the whole list, with its placeholder mapped over the slots meanwhile
+		if parsed.is_async {
+			let placeholder = attributes.placeholder.as_ref().map_or(quote!(None), |path| {
+				let declared_fields: Vec<_> = regular_fields
+					.iter()
+					.zip(&per_slot_args)
+					.filter(|(field, _)| fields.iter().any(|declared| declared.pat_ident.ident == field.pat_ident.ident))
+					.collect();
+				let declared_names: Vec<_> = declared_fields.iter().map(|(field, _)| &field.pat_ident.ident).collect();
+				let declared_values: Vec<_> = declared_fields.iter().map(|(_, value)| value).collect();
+				quote! {
+					Some({
+						let mut __output = #initial_output;
+						for __slot_index in 0..__frame_length {
+							let __result = {
+								#(let #declared_names = #declared_values;)*
+								#path(#(&#declared_names),*)
+							};
+							#collect_result
+						}
+						#finished_output
+					})
+				}
+			});
+
+			let data_clones = data_field_names.iter().map(|name| quote!(let #name = self.#name.clone();));
+			let slot_call = quote!(self::#fn_name(__context.clone() #(, &#data_field_names)* #(, #per_slot_args)*).await);
+			let (slot_landed, finish_landed) = match tier {
+				NodeOutputTier::Plain => (slot_call, quote!(#core_types::Poll::Final(#finished_output))),
+				NodeOutputTier::Error => (
+					quote! {
+						match #slot_call {
+							Ok(value) => value,
+							Err(error) => return #core_types::Poll::Error(Box::new(#core_types::NodeError::from(error))),
+						}
+					},
+					quote!(#core_types::Poll::Final(#finished_output)),
+				),
+				// Like the synchronous variant raising each slot's error, the first one is kept
+				NodeOutputTier::Fallback => (
+					quote! {
+						match #slot_call {
+							Ok(value) => value,
+							Err((value, error)) => {
+								__error.get_or_insert(#core_types::NodeError::from(error));
+								value
+							}
+						}
+					},
+					quote! {
+						match __error {
+							Some(error) => #core_types::Poll::Fallback(Box::new((#finished_output, error))),
+							None => #core_types::Poll::Final(#finished_output),
+						}
+					},
+				),
+				NodeOutputTier::Interrupt | NodeOutputTier::Poll => unreachable!("Validation rejects async nodes returning `Interrupt` or `Poll`"),
+			};
+			let error_init = (tier == NodeOutputTier::Fallback).then(|| quote!(let mut __error: Option<#core_types::NodeError> = None;));
+
+			return quote! {
+				type Output = #mapped_output_type;
+				#[inline]
+				#[allow(clippy::clone_on_copy)]
+				fn eval(&self, __input: &#input_type) -> #core_types::Poll<Self::Output> {
+					let __cell = #cell_ctor;
+					let __kernel = |__cell: &#core_types::Status| -> Result<_, #core_types::Interrupt> {
+						#eval_prelude
+						Ok((#(#regular_field_names,)*))
+					};
+					let (#(#regular_field_names,)*) = match __kernel(&__cell) {
+						Ok(inputs) => inputs,
+						Err(interrupt) => return __cell.bail(interrupt),
+					};
+
+					let __frame_length = [#(#ranked_names.len()),*].into_iter().max().unwrap_or(0);
+					if [#(#ranked_names.len()),*].into_iter().any(|length| length == 0) {
+						return __cell.finish(#empty_output);
+					}
+
+					let __placeholder: Option<Self::Output> = #placeholder;
+					if __cell.finality() == #core_types::Finality::Partial {
+						return match __placeholder {
+							Some(placeholder) => __cell.finish(placeholder),
+							None => #core_types::Poll::Pending,
+						};
+					}
+					let __source = *_source.element();
+					let __key = {
+						let mut __hasher = std::hash::DefaultHasher::new();
+						#core_types::CacheHash::cache_hash(&#core_types::OwnedContextImpl::from(__input.clone()).without_source(__source), &mut __hasher);
+						std::hash::Hasher::finish(&__hasher)
+					};
+					let __runtime = _runtime.element().clone();
+					let __context = __input.clone();
+					#(#data_clones)*
+					let __state = self.slots.resolve(__key, &__runtime, __source, __placeholder, move || async move {
+						let mut __output = #initial_output;
+						#error_init
+						for __slot_index in 0..__frame_length {
+							let __result = #slot_landed;
+							#collect_result
+						}
+						#finish_landed
+					});
+					__cell.merge(__state)
+				}
+			};
+		}
 
 		let slot_call = lift_slot(quote!(self::#fn_name(__slot_context #(, &self.#data_field_names)* #(, #per_slot_args)*)));
 		quote! {
@@ -887,10 +1000,11 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 	};
 
 	let mapped_struct_def = mapped_variant.then(|| {
+		let mapped_struct_fields = input_struct_fields.iter().cloned().chain(slots_field(&framed_output().0));
 		quote! {
 			#struct_derives
 			pub struct #mapped_struct_name<#(#struct_generic_params,)*> {
-				#(#struct_fields,)*
+				#(#mapped_struct_fields,)*
 			}
 
 			#[automatically_derived]
@@ -1197,10 +1311,6 @@ fn primary_item_element(parsed: &ParsedNodeFn) -> Option<syn::Type> {
 
 /// Whether the element-wise node gets a mapped `List` wire variant: an eager primary is its own frame source, while a lazy primary (or a `()` generator) draws the frame from its ranked eager params, so it needs at least one.
 fn generates_mapped_variant(parsed: &ParsedNodeFn) -> bool {
-	if parsed.is_async {
-		return false;
-	}
-
 	if output_tier(&parsed.output_type) == NodeOutputTier::Poll {
 		return false;
 	}

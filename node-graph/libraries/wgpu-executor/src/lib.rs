@@ -2,6 +2,7 @@ mod buffer;
 mod context;
 mod deferred_svg_images;
 mod pipeline;
+mod raster_readback;
 mod texture_cache;
 pub mod texture_conversion;
 mod vello_adjustments;
@@ -13,6 +14,7 @@ use crate::texture_cache::TextureCache;
 use crate::vello_render::VelloRenderer;
 pub use crate::vello_render::{MAX_LAYER_RENDER_SIZE, VelloCanvas};
 use anyhow::Result;
+use core_types::ProtoNodeIdentifier;
 use glam::{DAffine2, UVec2};
 use graphene_application_io::{ApplicationIo, EditorApi};
 use std::sync::Arc;
@@ -22,9 +24,11 @@ use wgpu::util::DeviceExt;
 pub use buffer::Buffer;
 pub use context::Context as WgpuContext;
 pub use context::ContextBuilder as WgpuContextBuilder;
+pub use deferred_svg_images::{SvgPlaceholderRenders, svg_placeholders_in_view};
 pub use pipeline::Pipeline as WgpuPipeline;
 pub use pipeline::PipelineCache as WgpuPipelineCache;
 pub use pipeline::PipelineError as WgpuPipelineError;
+pub use raster_readback::render_raster_effects;
 pub use raster_types::Texture;
 pub use rendering::vello_scene_builder::VelloSceneBuilder;
 pub use wgpu::Backends as WgpuBackends;
@@ -38,6 +42,9 @@ pub use wgpu_sync::Surface as WgpuSurface;
 const TEXTURE_CACHE_SIZE: u64 = 1024 * 1024 * 1024; // 1GB
 #[cfg(target_family = "wasm")]
 const TEXTURE_CACHE_SIZE: u64 = 512 * 1024 * 1024; // 512MB
+
+/// The scope the node graph provides its executor under, or `None` without a GPU, for nodes outside `graphene_std`, which can't name the node providing it.
+pub const EXECUTOR_SCOPE: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graphene_std::platform_application_io::OptionalWgpuExecutorNode");
 
 #[derive(dyn_any::DynAny, Clone)]
 pub struct WgpuExecutor {
@@ -181,6 +188,12 @@ impl WgpuExecutor {
 	#[cfg(not(target_family = "wasm"))]
 	pub async fn new() -> Option<Self> {
 		Self::with_context(WgpuContext::new().await?)
+	}
+
+	/// The executor GPU tests run on, on the context [`WgpuContext::for_tests`] makes, or `None` without a GPU.
+	#[cfg(not(target_family = "wasm"))]
+	pub async fn for_tests() -> Option<Self> {
+		Self::with_context(WgpuContext::for_tests().await?)
 	}
 
 	pub fn with_context(context: WgpuContext) -> Option<Self> {

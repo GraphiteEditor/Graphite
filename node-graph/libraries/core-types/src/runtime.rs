@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Waker};
 pub use web_time::Instant;
@@ -35,6 +36,9 @@ pub type Generations = Arc<[(SourceId, u64)]>;
 
 pub trait Runtime {
 	fn spawn(&self, source: SourceId, task: Task);
+
+	/// The count of evaluations begun so far, which tells slots when a new one starts.
+	fn evaluation(&self) -> u64;
 }
 
 #[derive(Clone, dyn_any::DynAny)]
@@ -43,6 +47,10 @@ pub struct RuntimeHandle(Arc<RuntimeInner>);
 impl Runtime for RuntimeHandle {
 	fn spawn(&self, source: SourceId, task: Task) {
 		self.0.spawn(source, task);
+	}
+
+	fn evaluation(&self) -> u64 {
+		self.0.evaluation.load(Ordering::Acquire)
 	}
 }
 
@@ -68,6 +76,7 @@ impl AsyncRuntime {
 	pub fn new(spawner: Arc<dyn Spawn + Send + Sync>) -> Self {
 		Self(Arc::new(RuntimeInner {
 			generations: Mutex::default(),
+			evaluation: AtomicU64::new(0),
 			spawner,
 		}))
 	}
@@ -75,6 +84,12 @@ impl AsyncRuntime {
 	pub fn update_sources<'a>(&self, live: impl IntoIterator<Item = &'a SourceId>) {
 		let mut generations = self.0.generations.lock().unwrap_or_else(PoisonError::into_inner);
 		*generations = live.into_iter().map(|source| (*source, generations.get(source).copied().unwrap_or(0))).collect();
+	}
+
+	/// Begins an evaluation, giving the generations it reads. Slots drop the results that a whole evaluation passes over.
+	pub fn begin_evaluation(&self) -> Generations {
+		self.0.evaluation.fetch_add(1, Ordering::AcqRel);
+		self.snapshot()
 	}
 
 	pub fn snapshot(&self) -> Generations {
@@ -94,10 +109,16 @@ impl Runtime for AsyncRuntime {
 	fn spawn(&self, source: SourceId, task: Task) {
 		self.0.spawn(source, task);
 	}
+
+	fn evaluation(&self) -> u64 {
+		self.0.evaluation.load(Ordering::Acquire)
+	}
 }
 
 struct RuntimeInner {
 	generations: Mutex<HashMap<SourceId, u64>>,
+	/// How many evaluations have begun.
+	evaluation: AtomicU64,
 	spawner: Arc<dyn Spawn + Send + Sync>,
 }
 
@@ -113,7 +134,32 @@ impl RuntimeInner {
 	}
 }
 
-pub struct Slots<T>(Arc<Mutex<HashMap<u64, Slot<T>>>>);
+/// A node's async results, one per context it was evaluated in, each kept until a whole evaluation passes without using it after it lands.
+/// Work underway runs to completion, since a cache downstream (like Memoize) can wait on it without reaching the node.
+pub struct Slots<T>(Arc<Mutex<SlotTable<T>>>);
+
+struct SlotTable<T> {
+	/// The evaluation that last reached the node.
+	evaluation: u64,
+	/// Each context's slot, with the latest evaluation known to need its result, which is unknown for a result landed since the node was last reached.
+	slots: HashMap<u64, (Slot<T>, Option<u64>)>,
+}
+
+impl<T> SlotTable<T> {
+	/// Starts using the slots in `evaluation`, if it's a new one, dropping results that an evaluation began and ended without using since they were last needed.
+	fn begin(&mut self, evaluation: u64) {
+		if evaluation == self.evaluation {
+			return;
+		}
+		self.evaluation = evaluation;
+
+		self.slots.retain(|_, (slot, needed)| match slot {
+			Slot::Pending(_) => true,
+			// A result landed since the node was last reached counts as needed now, so the evaluation after this one can still pick it up
+			Slot::Ready(_) => *needed.get_or_insert(evaluation) + 2 > evaluation,
+		});
+	}
+}
 
 enum Slot<T> {
 	Ready(Poll<T>),
@@ -130,7 +176,7 @@ impl<T> Drop for Slot<T> {
 
 impl<T> Default for Slots<T> {
 	fn default() -> Self {
-		Self(Arc::default())
+		Self(Arc::new(Mutex::new(SlotTable { evaluation: 0, slots: HashMap::new() })))
 	}
 }
 
@@ -151,37 +197,52 @@ impl<T: Clone + WasmNotSend + 'static> Slots<T> {
 	where
 		F: Future<Output = Poll<T>> + WasmNotSend + 'static,
 	{
-		match self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
-			Some(Slot::Ready(landed)) => return landed.clone(),
-			Some(Slot::Pending(_)) => return placeholder.map_or(Poll::Pending, Poll::Partial),
-			None => {}
+		let evaluation = runtime.evaluation();
+		{
+			let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+
+			// The context asked for is needed now, which keeps its result through the sweep
+			if let Some((_, needed)) = table.slots.get_mut(&key) {
+				*needed = Some(evaluation);
+			}
+			table.begin(evaluation);
+
+			if let Some((slot, _)) = table.slots.get(&key) {
+				return match slot {
+					Slot::Ready(landed) => landed.clone(),
+					Slot::Pending(_) => placeholder.map_or(Poll::Pending, Poll::Partial),
+				};
+			}
 		}
 
 		// Fast path for futures that are ready immediately
 		// TODO(Timon): check if this would ever cause a problem; running a future on the graph executor thread might also be a bit wierd
 		let mut future = Box::pin(future());
 		if let std::task::Poll::Ready(state) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-			self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Slot::Ready(state.clone()));
+			self.0.lock().unwrap_or_else(PoisonError::into_inner).slots.insert(key, (Slot::Ready(state.clone()), Some(evaluation)));
 			return state;
 		}
 
 		let (handle, registration) = AbortHandle::new_pair();
-		let slots = Arc::downgrade(&self.0);
+		let table = Arc::downgrade(&self.0);
 		runtime.spawn(
 			source,
 			Box::pin(async move {
 				if let Ok(state) = Abortable::new(future, registration).await
-					&& let Some(slots) = slots.upgrade()
+					&& let Some(table) = table.upgrade()
 				{
-					slots.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Slot::Ready(state));
+					table.lock().unwrap_or_else(PoisonError::into_inner).slots.insert(key, (Slot::Ready(state), None));
 				}
 			}),
 		);
-		let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-		match slots.get(&key) {
-			Some(Slot::Ready(landed)) => landed.clone(),
+		let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		match table.slots.get_mut(&key) {
+			Some((Slot::Ready(landed), needed)) => {
+				*needed = Some(evaluation);
+				landed.clone()
+			}
 			_ => {
-				slots.insert(key, Slot::Pending(handle));
+				table.slots.insert(key, (Slot::Pending(handle), Some(evaluation)));
 				placeholder.map_or(Poll::Pending, Poll::Partial)
 			}
 		}
@@ -354,5 +415,77 @@ mod tests {
 		drop(slots);
 		assert_eq!(spawner.drain(), 1);
 		assert!(!finished.load(Ordering::Relaxed));
+	}
+	/// Counts how many times the future it makes runs, which is once per result the slots don't keep.
+	fn counted(runs: &Arc<std::sync::atomic::AtomicUsize>) -> impl FnOnce() -> std::future::Ready<Poll<u32>> + '_ {
+		move || {
+			runs.fetch_add(1, Ordering::Relaxed);
+			std::future::ready(Poll::Final(1))
+		}
+	}
+
+	#[test]
+	fn finished_results_go_once_a_whole_evaluation_passes_without_them() {
+		let runtime = AsyncRuntime::new(Arc::new(CollectSpawner::default()));
+		let slots = Slots::default();
+		let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+		let evaluate = |keys: &[u64]| {
+			runtime.begin_evaluation();
+			keys.iter().for_each(|&key| _ = slots.resolve(key, &runtime, SOURCE, None, counted(&runs)));
+			runs.load(Ordering::Relaxed)
+		};
+
+		// Several contexts in one evaluation, as under Repeat, are all kept for the next
+		assert_eq!(evaluate(&[1, 2, 3]), 3);
+		assert_eq!(evaluate(&[1, 2, 3]), 3, "contexts the latest evaluation used are reused");
+
+		// A result is dropped once an evaluation begins and ends without using it
+		assert_eq!(evaluate(&[4]), 4);
+		assert_eq!(evaluate(&[4]), 4);
+		assert_eq!(evaluate(&[1]), 5, "a context two evaluations old was dropped");
+		assert_eq!(slots.0.lock().unwrap().slots.len(), 2, "only the latest two evaluations' contexts are held");
+	}
+
+	/// Two callers share a node: one through a Memoize, which holds the placeholder of its slow work without reaching the node, and one reaching it directly.
+	#[test]
+	fn work_a_cache_waits_on_runs_to_completion_while_other_callers_reach_the_node() {
+		let spawner = Arc::new(CollectSpawner::default());
+		let runtime = AsyncRuntime::new(spawner.clone());
+		let slots = Slots::default();
+		let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+		let slow = || {
+			runs.fetch_add(1, Ordering::Relaxed);
+			async {
+				YieldOnce(false).await;
+				Poll::Final(42u32)
+			}
+		};
+		let fast = || async { Poll::Final(1u32) };
+		let (memoized, direct) = (1, 2);
+
+		runtime.begin_evaluation();
+		assert_eq!(slots.resolve(memoized, &runtime, SOURCE, Some(0), slow), Poll::Partial(0));
+		assert_eq!(slots.resolve(direct, &runtime, SOURCE, None, fast), Poll::Final(1));
+
+		// The Memoize serves its cached placeholder while the work is underway
+		for _ in 0..3 {
+			runtime.begin_evaluation();
+			assert_eq!(slots.resolve(direct, &runtime, SOURCE, None, fast), Poll::Final(1));
+		}
+		assert_eq!(spawner.drain(), 1, "the work ran to completion");
+
+		// Its landing invalidates the Memoize, and the next evaluation picks up the result
+		runtime.begin_evaluation();
+		assert_eq!(slots.resolve(memoized, &runtime, SOURCE, Some(0), slow), Poll::Final(42));
+		assert_eq!(runs.load(Ordering::Relaxed), 1, "the work wasn't restarted");
+
+		// Once the Memoize holds the result, the slot's copy goes after a whole evaluation passes without it
+		for _ in 0..2 {
+			runtime.begin_evaluation();
+			assert_eq!(slots.resolve(direct, &runtime, SOURCE, None, fast), Poll::Final(1));
+		}
+		runtime.begin_evaluation();
+		assert_eq!(slots.resolve(memoized, &runtime, SOURCE, Some(0), slow), Poll::Partial(0));
+		assert_eq!(runs.load(Ordering::Relaxed), 2, "the stale result was dropped");
 	}
 }

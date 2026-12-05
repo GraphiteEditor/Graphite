@@ -585,6 +585,7 @@ name = "blending-nodes"
 version = "0.0.0"
 dependencies = [
  "core-types",
+ "futures",
  "glam",
  "graphic-types",
  "node-macro",
@@ -592,6 +593,7 @@ dependencies = [
  "serde",
  "text-nodes",
  "vector-types",
+ "wgpu-executor",
 ]
 
 [[package]]
@@ -2675,7 +2677,6 @@ dependencies = [
  "math-nodes",
  "node-macro",
  "path-bool-nodes",
- "raster-kernels",
  "raster-nodes",
  "rendering",
  "repeat-nodes",
@@ -5437,9 +5438,12 @@ dependencies = [
  "glam",
  "graph-craft",
  "graphene-std",
+ "graphic-types",
  "interpreted-executor",
  "log",
  "node-macro",
+ "serde_json",
+ "wgpu-executor",
 ]
 
 [[package]]
@@ -5746,8 +5750,6 @@ dependencies = [
  "glam",
  "graphene-resource",
  "graphic-types",
- "half",
- "log",
  "raster-types",
  "thiserror 2.0.21",
  "vector-types",
@@ -5778,6 +5780,7 @@ dependencies = [
  "tsify",
  "vector-types",
  "wasm-bindgen",
+ "wgpu-executor",
 ]
 
 [[package]]
@@ -8076,9 +8079,9 @@ dependencies = [
  "log",
  "node-macro",
  "ollev",
- "raster-kernels",
  "raster-types",
  "vector-types",
+ "wgpu-executor",
 ]
 
 [[package]]
@@ -8578,6 +8581,7 @@ dependencies = [
  "graphene-resource",
  "graphic-types",
  "half",
+ "image",
  "log",
  "naga",
  "node-macro",

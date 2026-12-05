@@ -1,17 +1,22 @@
-//! Carries out the adjustments among a color's or gradient's effects, for the nodes and paints that read the value rather than render it.
+//! Carries out the adjustments among a color's or gradient's effects, and samples pointwise paints, for the nodes and paints that read values rather than render them.
 //! A value read on its own has no pixels for the image operations among the effects (like blurs and shadows) to act on, so those are skipped.
 
 use crate::adjustments::{PreparedAdjustment, adjust_color};
 use crate::blending::overlay_paint;
-use core_types::Color;
+use crate::generators::pattern_sampler;
+use core_types::blending::BlendMode;
 use core_types::graphene_hash::CacheHash;
-use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPACE, Item};
+use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_FORM, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPACE, Item, List};
+use core_types::{ATTR_BLEND_MODE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, FallibleVec2Operations};
+use glam::{DAffine2, DVec2};
+use graphic_types::Graphic;
 use graphic_types::adjustment::Adjustment;
 use graphic_types::blend_if::{ChannelRanges, blend_ifs_acting_before, fades_content};
 use graphic_types::effects::{EffectOperation, Effects};
+use graphic_types::generator::GeneratorPattern;
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::{Mutex, PoisonError};
-use vector_types::{Gradient, GradientInterpolation, GradientSettings, GradientSpace};
+use vector_types::{Gradient, GradientForm, GradientInterpolation, GradientSettings, GradientSpace};
 
 /// How many adjusted gradients stay cached after the renders that used them, since paints read the same ones every render.
 const MAX_CACHED_GRADIENTS: usize = 32;
@@ -310,6 +315,109 @@ pub fn evaluate_gradient_effects(item: Item<Gradient>) -> Item<Gradient> {
 	item
 }
 
+/// Samples the paint's color at points in the space its placement maps into, faded by its opacity, for the paints that are pointwise: colors, generators, linear or radial gradients,
+/// and those nested in a placement of their own or stacked in Normal mode. The paint's own adjustments are carried out first. `None` for a paint only a render can draw, like an image.
+pub fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + '_>> {
+	let faded = |color: Color, opacity: f32| color.with_alpha(color.a() * opacity);
+
+	match paint {
+		Graphic::Color(item) => {
+			// The fill fades the color beneath its paint overlays, which paint over it at full strength, as the renderers fill an endless color
+			let opacity = item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32;
+			let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
+			let effects = item.attribute::<Effects>(ATTR_EFFECTS);
+			let (adjustments, blend_ifs) = (effects.map(adjustments).unwrap_or_default(), effects.map(content_blend_ifs).unwrap_or_default());
+			let color = filled_color_with_blend_ifs(*item.element(), &adjustments, &blend_ifs, fill);
+			Some(Box::new(move |_| faded(color, opacity)))
+		}
+		Graphic::Generator(item) => {
+			let opacity = paint_opacity(item);
+			let placement: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+			let to_pattern = (placement.matrix2.determinant() != 0.).then(|| placement.inverse())?;
+			let sample = pattern_sampler(&GeneratorPattern::of_item(item));
+			Some(Box::new(move |point| faded(sample(to_pattern.transform_point2(point)), opacity)))
+		}
+		Graphic::Gradient(item) => {
+			let opacity = paint_opacity(item);
+			let item = evaluate_gradient_effects(item.clone());
+			let position = gradient_position(&item)?;
+			let evaluator = item.element().evaluator(GradientSettings::from_item_attributes(&item));
+			Some(Box::new(move |point| faded(evaluator.evaluate(position(point)), opacity)))
+		}
+		Graphic::Graphic(item) => nested_sampler(item.element(), &|key| item.attributes().get_any(key)),
+		Graphic::GraphicList(list) => Some(Box::new(stacked_sampler(list)?)),
+		_ => None,
+	}
+}
+
+/// Samples a graphic nested within an envelope, with the `attribute` lookup giving its placement and opacity, or `None` if the envelope holds effects that change something, which only the renderers carry out.
+fn nested_sampler<'a>(element: &'a Graphic, attribute: &dyn Fn(&str) -> Option<&'a dyn std::any::Any>) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + 'a>> {
+	let read = |key: &str| attribute(key).and_then(|value| value.downcast_ref::<f64>()).copied().unwrap_or(1.);
+	let effects = attribute(ATTR_EFFECTS).and_then(|value| value.downcast_ref::<Effects>());
+	if effects.is_some_and(|effects| !effects.change_nothing()) {
+		return None;
+	}
+
+	let placement = attribute(ATTR_TRANSFORM).and_then(|value| value.downcast_ref::<DAffine2>()).copied().unwrap_or_default();
+	let to_nested = (placement.matrix2.determinant() != 0.).then(|| placement.inverse())?;
+	let opacity = (read(ATTR_OPACITY) * read(ATTR_OPACITY_FILL)) as f32;
+
+	let sample = paint_sampler(element)?;
+	Some(Box::new(move |point| {
+		let color = sample(to_nested.transform_point2(point));
+		color.with_alpha(color.a() * opacity)
+	}))
+}
+
+/// Samples each graphic of the `list` over those before it, compositing their premultiplied gamma-encoded channels, or `None` if one blends by a mode other than Normal, which only the renderers mix.
+fn stacked_sampler(list: &List<Graphic>) -> Option<impl Fn(DVec2) -> Color + Sync + '_> {
+	let samplers = (0..list.len())
+		.map(|index| {
+			let attribute = |key: &str| list.attribute_any(key, index);
+			let normal = attribute(ATTR_BLEND_MODE)
+				.and_then(|blend_mode| blend_mode.downcast_ref::<BlendMode>())
+				.is_none_or(|&blend_mode| blend_mode == BlendMode::Normal);
+			normal.then(|| nested_sampler(list.element(index)?, &attribute)).flatten()
+		})
+		.collect::<Option<Vec<_>>>()?;
+
+	Some(move |point| {
+		let [red, green, blue, alpha] = samplers.iter().fold([0.; 4], |beneath: [f32; 4], sampler| {
+			let [red, green, blue, alpha] = sampler(point).to_gamma_srgb_channels();
+			let over = [red * alpha, green * alpha, blue * alpha, alpha];
+			std::array::from_fn(|channel| over[channel] + beneath[channel] * (1. - over[3]))
+		});
+		match alpha > 0. {
+			true => Color::from_gamma_srgb_channels(red / alpha, green / alpha, blue / alpha, alpha.min(1.)),
+			false => Color::TRANSPARENT,
+		}
+	})
+}
+
+/// The alpha multiplier an item's opacity attributes apply when it serves as a paint.
+fn paint_opacity<T>(item: &Item<T>) -> f32 {
+	(item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) * item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.)) as f32
+}
+
+/// How far along the gradient each point lies, by its form and placement, or `None` where its placement collapses it.
+pub fn gradient_position(item: &Item<Gradient>) -> Option<Box<dyn Fn(DVec2) -> f64 + Sync>> {
+	let placement: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+
+	match item.attribute_cloned_or_default::<GradientForm>(ATTR_GRADIENT_FORM) {
+		// Measured along the line across the bands, which stay parallel to the placement's sheared y axis as the renderers draw them
+		GradientForm::Linear => {
+			let axis = placement.matrix2.x_axis;
+			let line = axis.try_project_onto(placement.matrix2.y_axis.perp()).unwrap_or(axis);
+			let origin = placement.translation;
+			(line.length_squared() > 0.).then(|| Box::new(move |point: DVec2| (point - origin).dot(line) / line.length_squared()) as Box<dyn Fn(DVec2) -> f64 + Sync>)
+		}
+		GradientForm::Radial => {
+			let to_unit = (placement.matrix2.determinant() != 0.).then(|| placement.inverse())?;
+			Some(Box::new(move |point| to_unit.transform_point2(point).length()))
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -424,10 +532,8 @@ mod tests {
 
 	#[test]
 	fn values_a_blend_if_hides_stay_hidden_through_adjustments_raising_alpha_as_rasters_do() {
-		use crate::raster_effects::{evaluate_raster_effects, premultiplied_gamma_channels};
 		use graphic_types::EffectKind;
 		use graphic_types::blend_if::BlendIfRanges;
-		use raster_types::{Image, Raster};
 
 		// Shown only where the gray is at least half
 		let mut hides_darks = BlendIfRanges::default();
@@ -441,15 +547,8 @@ mod tests {
 			opacity: 100.,
 		});
 
-		// Black consumed as a color, which agrees with a raster's pixel of it
-		let black_through = |name: &str, rows: &[(EffectOperation, f64)]| {
-			let color = *evaluate_color_effects(stamped(Color::BLACK, rows)).element();
-			let raster = evaluate_raster_effects(stamped(Raster::new_cpu(Image::new(1, 1, Color::BLACK)), rows));
-			let pixel = raster.element().data.first().copied().unwrap_or(Color::TRANSPARENT);
-			let (color_channels, pixel_channels) = (premultiplied_gamma_channels(color), premultiplied_gamma_channels(pixel));
-			assert!(close(color_channels, pixel_channels), "black {name}: {color_channels:?} vs the raster's {pixel_channels:?}");
-			color
-		};
+		// Black consumed as a color, which the GPU's render of a raster of it agrees with (`blend_ifs_hide_rasters_through_adjustments_raising_alpha_as_they_hide_values` in wgpu-executor)
+		let black_through = |rows: &[(EffectOperation, f64)]| *evaluate_color_effects(stamped(Color::BLACK, rows)).element();
 
 		// Hidden black stays hidden when made opaque, in its run or the next, where an overlay finds nothing to paint within either
 		let hidden = [
@@ -458,11 +557,11 @@ mod tests {
 			("made opaque and painted in the next run", vec![(blend_if.clone(), 1.), (make_opaque.clone(), 2.), (red.clone(), 2.)]),
 		];
 		for (name, rows) in hidden {
-			assert_eq!(black_through(name, &rows).a(), 0., "black {name}");
+			assert_eq!(black_through(&rows).a(), 0., "black {name}");
 		}
 
 		// In its own run, an overlay still paints within the full-strength black
-		let painted = black_through("made opaque and painted", &[(blend_if.clone(), 1.), (make_opaque.clone(), 1.), (red, 1.)]);
+		let painted = black_through(&[(blend_if.clone(), 1.), (make_opaque.clone(), 1.), (red, 1.)]);
 		assert!(close(gamma(painted), [1., 0., 0., 1.]), "{:?}", gamma(painted));
 
 		// A ramp made opaque stays hidden where it's dark, in the Blend If's run or the next
@@ -505,6 +604,48 @@ mod tests {
 		for t in [0., 0.25, 0.299, 0.403, 0.5, 0.75, 1.] {
 			assert!(resampled.evaluate(t, settings).a() < 1e-6, "hidden at {t}");
 		}
+	}
+
+	#[test]
+	fn pointwise_paints_sample_their_colors_where_their_placements_put_them() {
+		use glam::{DAffine2, DVec2};
+		use graphic_types::{Effect, Generator, Graphic, stamp_effect};
+
+		// A gradient 100 units across from (10, 0): halfway along a linear one at x = 60 on any row, and a radial one at a distance of 50
+		let ramp = || Gradient::from(vec![Color::BLACK, Color::WHITE]);
+		let halfway = gamma(ramp().evaluate(0.5, GradientSettings::default()));
+		let placement = DAffine2::from_translation(DVec2::new(10., 0.)) * DAffine2::from_scale(DVec2::splat(100.));
+		let linear = Item::new_from_element(ramp()).with_attribute(ATTR_TRANSFORM, placement);
+		let linear_paint = Graphic::Gradient(linear.clone());
+		let sample = paint_sampler(&linear_paint).expect("a linear gradient is pointwise");
+		assert!(close(gamma(sample(DVec2::new(60., 37.))), halfway));
+		let radial = linear.with_attribute(ATTR_GRADIENT_FORM, GradientForm::Radial).with_attribute(ATTR_OPACITY, 0.5);
+		let radial = Graphic::Gradient(radial);
+		let sample = paint_sampler(&radial).expect("a radial gradient is pointwise");
+		assert!(close(gamma(sample(DVec2::new(40., 40.))), [halfway[0], halfway[1], halfway[2], 0.5]), "faded by its opacity");
+
+		// A generator samples its own space where its placement puts it
+		let noise = Item::new_from_element(Generator::Noise).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(2.)));
+		let expected = pattern_sampler(&GeneratorPattern::of_item(&noise))(DVec2::new(2., 3.));
+		assert_eq!(paint_sampler(&Graphic::Generator(noise)).expect("a generator is pointwise")(DVec2::new(4., 6.)), expected);
+
+		// Half-transparent red nested in an envelope at half opacity, stacked over blue, which a nested envelope with effects or a blend mode other than Normal can't be
+		let red = Item::new_from_element(Graphic::Color(Item::new_from_element(Color::RED.with_alpha(0.5))));
+		let envelope = Item::new_from_element(Graphic::Graphic(Box::new(red))).with_attribute(ATTR_OPACITY, 0.5);
+		let blue = Item::new_from_element(Graphic::Color(Item::new_from_element(Color::BLUE)));
+		let stack: List<Graphic> = [blue.clone(), envelope.clone()].into_iter().collect();
+		let stack = Graphic::GraphicList(stack);
+		let sample = paint_sampler(&stack).expect("a stack of colors is pointwise");
+		assert!(close(gamma(sample(DVec2::ZERO)), [0.25, 0., 0.75, 1.]), "{:?}", gamma(sample(DVec2::ZERO)));
+
+		let mut adjusted = envelope.clone();
+		stamp_effect(&mut adjusted, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
+		assert!(
+			paint_sampler(&Graphic::GraphicList([blue.clone(), adjusted].into_iter().collect())).is_none(),
+			"an envelope's effects need a render"
+		);
+		let multiplied = envelope.with_attribute(ATTR_BLEND_MODE, BlendMode::Multiply);
+		assert!(paint_sampler(&Graphic::GraphicList([blue, multiplied].into_iter().collect())).is_none(), "only renders mix blend modes");
 	}
 
 	#[test]
