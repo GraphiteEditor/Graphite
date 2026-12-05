@@ -10,6 +10,7 @@ pub(crate) struct Selection {
 	pub(crate) implementation: ImplementationId,
 	pub(crate) node_type: IrTypeId,
 	pub(crate) input_adapters: Arc<[InputAdapters]>,
+	pub(crate) needs_adapter_inputs: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -70,6 +71,7 @@ impl Typing<'_> {
 			implementation: chosen.implementation,
 			node_type: interner.function(chosen.call_argument, chosen.output),
 			input_adapters: chosen.inputs.iter().map(|coercion| coercion.adapters).collect(),
+			needs_adapter_inputs: chosen.inputs.iter().flat_map(|coercion| coercion.adapters.in_order()).any(|adapter| adapter.has_secondary_inputs),
 		})
 	}
 }

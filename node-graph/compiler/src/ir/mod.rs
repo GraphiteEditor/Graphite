@@ -61,6 +61,7 @@ pub struct Parameter {
 pub struct ReflectedPath {
 	pub reflection: Reflection,
 	pub path: Box<[NodeId]>,
+	pub adapted_input: Option<u32>,
 }
 
 #[derive(Default)]

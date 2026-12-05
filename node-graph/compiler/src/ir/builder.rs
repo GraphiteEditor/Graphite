@@ -47,9 +47,10 @@ impl IrBuilder {
 		self.arena.intern(content_hash, ty, &[], |arena| arena.add_constant(payload))
 	}
 
-	pub(crate) fn reflection(&mut self, reflection: Reflection, ty: IrTypeId, path: Box<[NodeId]>) -> IrNodeId {
-		let content_hash = ContentHash::of(&("Reflection", reflection, self.interner.type_hash(ty), &path));
-		self.arena.intern(content_hash, ty, &[], |arena| arena.add_reflection(ReflectedPath { reflection, path }))
+	pub(crate) fn reflection(&mut self, reflection: Reflection, ty: IrTypeId, path: Box<[NodeId]>, adapted_input: Option<u32>) -> IrNodeId {
+		let content_hash = ContentHash::of(&("Reflection", reflection, self.interner.type_hash(ty), &path, adapted_input));
+		self.arena
+			.intern(content_hash, ty, &[], |arena| arena.add_reflection(ReflectedPath { reflection, path, adapted_input }))
 	}
 
 	pub(crate) fn proto(&mut self, identifier: IrIdentifierId, implementation: ImplementationId, ty: IrTypeId, inputs: &[IrNodeId]) -> IrNodeId {

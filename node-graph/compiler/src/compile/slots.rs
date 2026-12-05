@@ -2,6 +2,7 @@ use super::output::CompileErrorKind;
 use crate::ids::{Generation, NetworkLocation, NodeId, StoreId};
 use crate::ir::IrNodeId;
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct InstancePathId(u32);
@@ -40,6 +41,14 @@ impl Outputs {
 	}
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ScopeRead {
+	pub(crate) key: Arc<str>,
+	pub(crate) binding: Option<IrNodeId>,
+}
+
+pub(crate) type ScopeReads = Option<Arc<[ScopeRead]>>;
+
 struct Slot {
 	outputs: Outputs,
 	lowered_at: Generation,
@@ -55,6 +64,7 @@ pub(crate) struct SlotCache {
 	paths: FxHashMap<(InstancePathId, NodeId), InstancePathId>,
 	instances: FxHashMap<InstanceKey, InstanceImports>,
 	slots: FxHashMap<SlotKey, Slot>,
+	scope_reads: FxHashMap<SlotKey, Arc<[ScopeRead]>>,
 }
 
 impl SlotCache {
@@ -62,6 +72,7 @@ impl SlotCache {
 		self.paths.clear();
 		self.instances.clear();
 		self.slots.clear();
+		self.scope_reads.clear();
 	}
 
 	pub(crate) fn is_empty(&self) -> bool {
@@ -90,16 +101,29 @@ impl SlotCache {
 		record.changed_at
 	}
 
-	pub(crate) fn valid_outputs(&self, slot: SlotKey, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<Outputs> {
-		let slot = self.slots.get(&slot)?;
-		unchanged_since(slot.lowered_at).then(|| slot.outputs.clone())
+	pub(crate) fn valid_outputs(&self, key: SlotKey, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<(Outputs, ScopeReads)> {
+		let slot = self.slots.get(&key)?;
+		if !unchanged_since(slot.lowered_at) {
+			return None;
+		}
+
+		let scope_reads = if self.scope_reads.is_empty() { None } else { self.scope_reads.get(&key).cloned() };
+		Some((slot.outputs.clone(), scope_reads))
 	}
 
-	pub(crate) fn store(&mut self, slot: SlotKey, outputs: Outputs, generation: Generation) {
-		self.slots.insert(slot, Slot { outputs, lowered_at: generation });
+	pub(crate) fn store(&mut self, key: SlotKey, outputs: Outputs, scope_reads: ScopeReads, generation: Generation) {
+		self.slots.insert(key, Slot { outputs, lowered_at: generation });
+		match scope_reads {
+			Some(scope_reads) => self.scope_reads.insert(key, scope_reads),
+			None if self.scope_reads.is_empty() => None,
+			None => self.scope_reads.remove(&key),
+		};
 	}
 
-	pub(crate) fn remove(&mut self, slot: SlotKey) {
-		self.slots.remove(&slot);
+	pub(crate) fn remove(&mut self, key: SlotKey) {
+		self.slots.remove(&key);
+		if !self.scope_reads.is_empty() {
+			self.scope_reads.remove(&key);
+		}
 	}
 }

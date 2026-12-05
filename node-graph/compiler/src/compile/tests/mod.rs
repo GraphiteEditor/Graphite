@@ -1,3 +1,4 @@
+mod ambient;
 mod caching;
 mod lowering;
 mod registry;
