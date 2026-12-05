@@ -1411,12 +1411,23 @@ impl Fsm for GradientToolFsmState {
 						None => None,
 					};
 					draw_aspect_axes(&mut overlay_context, unit_to_viewport, appearance.curvatures, editable_curvatures, emphasized);
+
+					// The line painted with the gradient's ramp from start to end, as the color picker's gradient track draws it, which no spread affects
+					let track_settings = GradientSettings {
+						spread: Default::default(),
+						..settings
+					};
+					let track = gradient
+						.interpolated_samples_or_black(track_settings)
+						.into_iter()
+						.map(|(position, color, _)| (position, color))
+						.collect();
+					overlay_context.gradient_line(start, end, track);
+
 					if editable_curvatures {
 						draw_contour_gizmos(&mut overlay_context, unit_to_viewport, appearance.curvatures, emphasized);
 					}
 					draw_aspect_handles(&mut overlay_context, unit_to_viewport, appearance.curvatures, emphasized);
-
-					overlay_context.line(start, end, None, None);
 
 					// Determine which stop is selected (being dragged) and hovered (closest to mouse)
 					// so they can be drawn last to appear on top of other overlapping stops

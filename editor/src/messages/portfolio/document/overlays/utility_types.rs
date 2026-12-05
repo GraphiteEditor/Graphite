@@ -1,7 +1,7 @@
 use crate::consts::{
 	ARC_SWEEP_GIZMO_RADIUS, COLOR_OVERLAY_BLACK, COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_GREEN, COLOR_OVERLAY_RED, COLOR_OVERLAY_WHITE, COLOR_OVERLAY_WHITE_05, COLOR_OVERLAY_YELLOW,
 	COLOR_OVERLAY_YELLOW_DULL, COMPASS_ROSE_ARROW_SIZE, COMPASS_ROSE_HOVER_RING_DIAMETER, COMPASS_ROSE_MAIN_RING_DIAMETER, COMPASS_ROSE_RING_INNER_DIAMETER, CURVATURE_COMB_DEFAULT_SCALE,
-	DOWEL_PIN_RADIUS, GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT, GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH, GRADIENT_STOP_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, PIVOT_CROSSHAIR_LENGTH,
+	DOWEL_PIN_RADIUS, GRADIENT_LINE_WIDTH, GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT, GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH, GRADIENT_STOP_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, PIVOT_CROSSHAIR_LENGTH,
 	PIVOT_CROSSHAIR_THICKNESS, PIVOT_DIAMETER, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET, SKEW_TRIANGLE_SIZE,
 };
 use crate::messages::portfolio::document::overlays::utility_functions::hex_to_rgba_u8;
@@ -24,7 +24,7 @@ use graphene_std::text::{TextAlign, TextContext, TypesettingConfig};
 use graphene_std::vector::click_target::{ClickTarget, ClickTargetType};
 use graphene_std::vector::misc::point_to_dvec2;
 use graphene_std::vector::{PointId, SegmentId, Vector, VectorGeometry, no_paths, path, paths_from_list_row_attributes};
-use graphene_std::{ATTR_TRANSFORM, NodeParameter};
+use graphene_std::{ATTR_TRANSFORM, Color, NodeParameter};
 use kurbo::{self, BezPath, ParamCurve};
 use kurbo::{Affine, PathSeg};
 use std::borrow::Cow;
@@ -454,6 +454,11 @@ impl OverlayContext {
 	pub fn gradient_midpoint(&mut self, position: DVec2, emphasis: GizmoEmphasis, color: &str, angle: f64) {
 		let color = color.to_owned();
 		self.record(move |overlays| overlays.gradient_midpoint(position, emphasis, &color, angle));
+	}
+
+	/// Draws a line in a gradient's own colors, from its color `stops` at fractions of the way from `start` to `end`, outlined in white and then black like its color stops.
+	pub fn gradient_line(&mut self, start: DVec2, end: DVec2, stops: Vec<(f64, Color)>) {
+		self.record(move |overlays| overlays.gradient_line(start, end, &stops));
 	}
 
 	pub fn resize_handle(&mut self, position: DVec2, rotation: f64) {
@@ -937,6 +942,33 @@ impl OverlayContextInternal {
 			.stroke(&kurbo::Stroke::new(stroke_width + 1.), transform, Self::parse_color(COLOR_OVERLAY_BLACK), None, &diamond);
 		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color), None, &diamond);
 		self.scene.stroke(&kurbo::Stroke::new(stroke_width), transform, Self::parse_color(COLOR_OVERLAY_WHITE), None, &diamond);
+	}
+
+	fn gradient_line(&mut self, start: DVec2, end: DVec2, stops: &[(f64, Color)]) {
+		let transform = self.get_transform();
+
+		// Centered on whole pixels, the even widths have crisp edges
+		let [start, end] = [start, end].map(|point| self.snap_to_physical_pixel(point));
+		let line = kurbo::Line::new((start.x, start.y), (end.x, end.y));
+
+		// Bordered like a color stop's dot, by a pixel of white and then half a pixel of black
+		self.scene
+			.stroke(&kurbo::Stroke::new(GRADIENT_LINE_WIDTH + 3.), transform, Self::parse_color(COLOR_OVERLAY_BLACK), None, &line);
+		self.scene
+			.stroke(&kurbo::Stroke::new(GRADIENT_LINE_WIDTH + 2.), transform, Self::parse_color(COLOR_OVERLAY_WHITE), None, &line);
+
+		// Opaque like the stops' dots
+		let stops = stops.iter().map(|&(offset, color)| {
+			let [red, green, blue, _] = color.to_gamma_srgb_channels();
+			peniko::ColorStop {
+				offset: offset as f32,
+				color: peniko::color::DynamicColor::from_alpha_color(peniko::Color::new([red, green, blue, 1.])),
+			}
+		});
+		let mut gradient = peniko::Gradient::new_linear((start.x, start.y), (end.x, end.y));
+		gradient.stops = peniko::ColorStops(stops.collect());
+
+		self.scene.stroke(&kurbo::Stroke::new(GRADIENT_LINE_WIDTH), transform, &gradient, None, &line);
 	}
 
 	fn resize_handle(&mut self, position: DVec2, rotation: f64) {
