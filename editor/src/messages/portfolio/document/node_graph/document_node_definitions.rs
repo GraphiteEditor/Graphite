@@ -3,7 +3,6 @@ mod document_node_derive;
 use super::node_inspector::choice::enum_choice;
 use super::node_inspector::{self, ParameterWidgetsInfo, SliderRange};
 use super::utility_types::{FrontendNodeType, InputTypeConstraint};
-use crate::messages::frontend::IconName;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::utility_types::network_interface::{
 	InputMetadata, NodeNetworkInterface, NodeNetworkTemplate, NodeTemplate, NodeTemplateImplementation, NodeTypePersistentMetadata, Vec2InputSettings, WidgetOverride,
@@ -1639,13 +1638,6 @@ pub fn network_node_identifiers() -> impl Iterator<Item = &'static str> {
 		DefinitionIdentifier::Network(name) => Some(name.as_str()),
 		DefinitionIdentifier::ProtoNode(_) => None,
 	})
-}
-
-pub fn collect_node_icons() -> Vec<(String, IconName)> {
-	DOCUMENT_NODE_TYPES
-		.iter()
-		.filter_map(|(identifier, definition)| Some((identifier.serialized(), definition.icon?.to_string())))
-		.collect()
 }
 
 impl DocumentNodeDefinition {

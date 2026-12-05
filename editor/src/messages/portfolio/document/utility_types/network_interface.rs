@@ -9,12 +9,12 @@ pub(crate) use catalog::shipped_node_id;
 pub(crate) use derived_ids::derived_node_id;
 #[cfg(test)]
 mod characterization_tests;
+mod connectors;
 mod derived_ids;
 mod deserialization;
 pub mod editor_delta;
 #[cfg(test)]
 mod editor_delta_tests;
-mod frontend;
 mod geometry;
 mod hit_tests;
 mod invalidation;
@@ -22,7 +22,6 @@ mod layout;
 mod layout_pass;
 mod memo_network;
 mod mutations;
-mod node_parts;
 mod queries;
 mod reconcile;
 mod resolved_types;
@@ -36,8 +35,8 @@ mod validation;
 mod view;
 
 pub use editor_delta::{EditorDelta, NetworkMetadataChange, NodeMetadataChange};
+pub use graph_ui::geometry::{Part, PartTarget};
 pub use layout_pass::NetworkLayout;
-pub use node_parts::{Part, PartTarget};
 pub use reconcile::{ReconcileError, Reconciled};
 use store::Guarded;
 pub use store::NodeLocator;
@@ -50,14 +49,11 @@ use super::document_metadata::{DocumentMetadata, LayerNodeIdentifier, NodeRelati
 use super::misc::PTZ;
 use super::nodes::SelectedNodes;
 use crate::consts::{
-	EXPORTS_TO_RIGHT_EDGE_PIXEL_GAP, EXPORTS_TO_TOP_EDGE_PIXEL_GAP, GRID_SIZE, HALF_GRID_SIZE, IMPORTS_TO_LEFT_EDGE_PIXEL_GAP, IMPORTS_TO_TOP_EDGE_PIXEL_GAP, LAYER_INDENT_OFFSET, NODE_CHAIN_WIDTH,
-	STACK_VERTICAL_GAP,
+	EXPORTS_TO_RIGHT_EDGE_PIXEL_GAP, EXPORTS_TO_TOP_EDGE_PIXEL_GAP, GRID_SIZE, IMPORTS_TO_LEFT_EDGE_PIXEL_GAP, IMPORTS_TO_TOP_EDGE_PIXEL_GAP, LAYER_INDENT_OFFSET, NODE_CHAIN_WIDTH, STACK_VERTICAL_GAP,
 };
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_document_node_type, resolve_proto_node_definition, resolve_proto_node_type};
-use crate::messages::portfolio::document::node_graph::utility_types::{FrontendGraphDataType, FrontendGraphInput, FrontendGraphOutput};
+use crate::messages::portfolio::document::node_graph::utility_types::{InputTooltip, OutputTooltip};
 use crate::messages::portfolio::document::utility_types::network_interface::resolved_types::ResolvedDocumentNodeTypes;
-use crate::messages::portfolio::document::utility_types::text_metrics::text_width;
-use crate::messages::portfolio::document::utility_types::wires::{GraphWireStyle, WirePath, WirePathUpdate, build_thick_wire_center_line, build_vector_wire};
 use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::tool_messages::tool_prelude::NumberInputMode;
 use deserialization::deserialize_node_persistent_metadata;
@@ -66,6 +62,9 @@ use graph_craft::Type;
 use graph_craft::application_io::resource::ResourceId;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, LiftedNetwork, NetworkId, NetworkLocation, NodeId, NodeInput, NodeNetwork, OldDocumentNodeImplementation, OldNodeNetwork};
+use graph_ui::geometry::is_thick_wire;
+use graph_ui::router::route;
+use graph_ui::wire::WireStyle;
 use graphene_std::Appearance;
 use graphene_std::math::quad::Quad;
 use graphene_std::registry::MULTI_OUTPUT_NODES;
@@ -479,8 +478,8 @@ mod network_interface_tests {
 		let mut interface = NodeNetworkInterface::from_trees(network, network_metadata);
 		assert_eq!(interface.validate_invariants(), Vec::<String>::new());
 
-		interface.set_import_export_name("Shared".into(), ImportOrExport::Import(0), &[NodeId(10)]);
-		interface.set_import_export_name("Result".into(), ImportOrExport::Export(0), &[NodeId(10)]);
+		interface.set_import_export_name("Shared".into(), NetworkConnectorKey::Import(0), &[NodeId(10)]);
+		interface.set_import_export_name("Result".into(), NetworkConnectorKey::Export(0), &[NodeId(10)]);
 
 		let view = interface.view(&[]).unwrap();
 		assert_eq!(view.persistent_input_metadata(&NodeId(11), 0).unwrap().input_name, "Shared");

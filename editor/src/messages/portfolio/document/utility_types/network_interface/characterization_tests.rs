@@ -1,16 +1,15 @@
 use super::{
-	ChainInsertionPoint, FlowType, GlideOffsets, ImportOrExport, InputConnector, LayerClickTargetTypes, NodeLocator, NodeNetworkInterface, NodeNetworkTemplate, NodePersistentMetadata, NodePosition,
+	ChainInsertionPoint, FlowType, InputConnector, LayerClickTargetTypes, NetworkConnectorKey, NodeLocator, NodeNetworkInterface, NodeNetworkTemplate, NodePersistentMetadata, NodePosition,
 	NodeTemplate, NodeTemplateImplementation, NodeTypePersistentMetadata, OutputConnector, Previewing, RootNode, TransactionStatus,
 };
 use crate::consts::{GRID_SIZE, LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP, WIRE_DRAG_NODE_EXPAND_DELAY_MILLISECONDS};
-use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, Direction};
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
-use crate::messages::portfolio::document::utility_types::wires::GraphWireStyle;
 use crate::test_utils::test_prelude::*;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, NodeInput};
+use graph_ui::wire::WireStyle;
 use graphene_std::uuid::NodeId;
 
 fn assert_invariants(editor: &EditorTestUtils, context: &str) {
@@ -1190,12 +1189,7 @@ async fn a_stack_closes_up_over_a_deleted_layer_and_a_nudge_moves_the_rest_one_r
 	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![third] }).await;
 	let network_interface = &editor.active_document().network_interface;
 	let before = network_interface.position(&third, &[]).expect("Surviving layer should have a position");
-	editor
-		.handle_message(NodeGraphMessage::ShiftSelectedNodes {
-			direction: Direction::Down,
-			glide: false,
-		})
-		.await;
+	editor.handle_message(NodeGraphMessage::ShiftSelectedNodes { direction: Direction::Down }).await;
 	let network_interface = &editor.active_document().network_interface;
 	let after = network_interface.position(&third, &[]).expect("Surviving layer should have a position");
 	assert_eq!(after.y - before.y, 1, "A single nudge should move the layer exactly one unit");
@@ -1452,13 +1446,13 @@ async fn editing_import_and_export_descriptions_stores_them_on_the_subgraph_node
 	editor
 		.handle_message(NodeGraphMessage::SetImportExportDescription {
 			description: "The artwork to add.".to_string(),
-			index: ImportOrExport::Import(1),
+			index: NetworkConnectorKey::Import(1),
 		})
 		.await;
 	editor
 		.handle_message(NodeGraphMessage::SetImportExportDescription {
 			description: "The combined result.".to_string(),
-			index: ImportOrExport::Export(0),
+			index: NetworkConnectorKey::Export(0),
 		})
 		.await;
 
@@ -2442,14 +2436,14 @@ fn a_node_dragged_over_exactly_one_wire_previews_being_inserted_onto_it() {
 	// Level with the wire between the other two
 	network_interface.set_absolute_position(&dragged, IVec2::new(8, 0), &[]);
 	assert_eq!(
-		NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, GraphWireStyle::Direct, &[]),
+		NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, WireStyle::Direct, &[]),
 		Some((dragged, 0, InputConnector::node_at_index(consumer, 0))),
 		"the wire it overlaps is the one a drop would insert it onto"
 	);
 
 	network_interface.set_absolute_position(&dragged, IVec2::new(8, 10), &[]);
 	assert_eq!(
-		NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, GraphWireStyle::Direct, &[]),
+		NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, WireStyle::Direct, &[]),
 		None,
 		"clear of every wire it previews nothing"
 	);
@@ -2457,7 +2451,7 @@ fn a_node_dragged_over_exactly_one_wire_previews_being_inserted_onto_it() {
 	// With a node already taking its output, a drop would not insert it
 	network_interface.set_absolute_position(&dragged, IVec2::new(8, 0), &[]);
 	network_interface.set_input(&InputConnector::node_at_index(source, 0), NodeInput::node(dragged, 0), &[]);
-	assert_eq!(NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, GraphWireStyle::Direct, &[]), None);
+	assert_eq!(NodeGraphMessageHandler::wire_to_insert_on(&mut network_interface, WireStyle::Direct, &[]), None);
 }
 
 fn passthrough_definition() -> DefinitionIdentifier {
@@ -2864,7 +2858,7 @@ async fn double_click_in_graph(editor: &mut EditorTestUtils, point: DVec2, secon
 fn wire_middle(network_interface: &NodeNetworkInterface, input: InputConnector) -> DVec2 {
 	use kurbo::ParamCurveArclen;
 
-	let (wire, _, _) = network_interface.vector_wire_from_input(&input, GraphWireStyle::Direct, &[]).expect("the wire should have a path");
+	let (wire, _) = network_interface.vector_wire_from_input(&input, WireStyle::Direct, &[]).expect("the wire should have a path");
 	let longest_segment = wire
 		.segments()
 		.max_by(|a, b| a.arclen(kurbo::DEFAULT_ACCURACY).total_cmp(&b.arclen(kurbo::DEFAULT_ACCURACY)))
@@ -3654,96 +3648,18 @@ fn a_wire_is_found_near_its_path_but_not_away_from_it() {
 	let input = InputConnector::node_at_index(consumer, 0);
 	let on_wire = wire_middle(&network_interface, input);
 
-	assert_eq!(network_interface.wire_input_from_point(on_wire, 6., GraphWireStyle::Direct, &[]), Some(input));
-	assert_eq!(network_interface.wire_input_from_point(on_wire + DVec2::new(0., 200.), 6., GraphWireStyle::Direct, &[]), None);
-}
-
-#[tokio::test]
-async fn a_dragged_layer_keeps_its_wires_where_it_is_drawn_in_the_frame_it_moves() {
-	let mut editor = EditorTestUtils::create();
-	editor.new_document().await;
-	let (layer, ..) = layer_with_chain(&mut editor).await;
-	editor.handle_message(DocumentMessage::GraphViewOverlay { open: true }).await;
-
-	let left_input = InputConnector::layer_secondary_input(layer);
-	let network_interface = &editor.active_document().network_interface;
-	let wire_before = network_interface.wire_path_from_input(&left_input, GraphWireStyle::default(), false, &GlideOffsets::default(), &[]);
-	let bounds = network_interface.node_bounding_box(&layer, &[]).expect("the layer should have bounds");
-	let press = DVec2::new(bounds[1].x - 30., (bounds[0].y + bounds[1].y) / 2.);
-	let node_graph_to_viewport = network_interface
-		.network_metadata(&[])
-		.expect("the network should have metadata")
-		.persistent_metadata
-		.navigation_metadata
-		.node_graph_to_viewport;
-
-	let pressed = node_graph_to_viewport.transform_point2(press);
-	editor.move_mouse(pressed.x, pressed.y, ModifierKeys::empty(), MouseKeys::empty()).await;
-	editor
-		.handle_message(NodeGraphMessage::PointerDown {
-			shift_click: false,
-			control_click: false,
-			alt_click: false,
-			right_click: false,
-		})
-		.await;
-
-	// One grid cell right, through the input preprocessor so the frontend messages of the move itself are returned
-	let moved = node_graph_to_viewport.transform_point2(press + DVec2::new(GRID_SIZE as f64, 0.));
-	let editor_mouse_state = EditorPointerState {
-		editor_position: moved,
-		mouse_keys: MouseKeys::LEFT,
-		..Default::default()
-	};
-	let messages = editor
-		.handle_message(InputPreprocessorMessage::PointerMove {
-			editor_mouse_state,
-			modifier_keys: ModifierKeys::empty(),
-		})
-		.await;
-
-	// Still drawn a whole cell back as it starts gliding, so the last wire sent to its left input is the one from before the move
-	let last_wire_sent = messages
-		.into_iter()
-		.filter_map(|message| match message {
-			FrontendMessage::UpdateNodeGraphWires { wires } => Some(wires),
-			_ => None,
-		})
-		.flatten()
-		.rfind(|wire| wire.id == layer && wire.input_index == 1)
-		.and_then(|wire| wire.wire_path_update);
-	assert_eq!(last_wire_sent.map(|wire| wire.path_string), wire_before.map(|wire| wire.path_string));
-}
-
-/// Nudges the only node of a new document while its graph is open, so the node starts gliding into the cell it moved to.
-async fn gliding_nudged_node(editor: &mut EditorTestUtils) -> NodeId {
-	editor.new_document().await;
-	let node = editor.create_node_by_name_at(rectangle_definition(), 0, 0).await;
-	editor.handle_message(DocumentMessage::GraphViewOverlay { open: true }).await;
-	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![node] }).await;
-	editor.handle_message(NodeGraphMessage::NudgeSelectedNodes { direction: Direction::Right }).await;
-	assert!(
-		!editor.active_document().network_interface.glide_offsets(&[]).is_empty(),
-		"the nudged node should be gliding: fixture is wrong"
-	);
-	node
-}
-
-#[tokio::test]
-async fn redoing_a_nudge_undone_while_it_glides_leaves_nothing_gliding() {
-	let mut editor = EditorTestUtils::create();
-	gliding_nudged_node(&mut editor).await;
-
-	editor.handle_message(DocumentMessage::Undo).await;
-	editor.handle_message(DocumentMessage::Redo).await;
-
-	assert!(editor.active_document().network_interface.glide_offsets(&[]).is_empty());
+	assert_eq!(network_interface.wire_input_from_point(on_wire, 6., WireStyle::Direct, &[]), Some(input));
+	assert_eq!(network_interface.wire_input_from_point(on_wire + DVec2::new(0., 200.), 6., WireStyle::Direct, &[]), None);
 }
 
 #[tokio::test]
 async fn undoing_a_nudge_keeps_the_node_it_moved() {
 	let mut editor = EditorTestUtils::create();
-	let node = gliding_nudged_node(&mut editor).await;
+	editor.new_document().await;
+	let node = editor.create_node_by_name_at(rectangle_definition(), 0, 0).await;
+	editor.handle_message(DocumentMessage::GraphViewOverlay { open: true }).await;
+	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![node] }).await;
+	editor.handle_message(NodeGraphMessage::NudgeSelectedNodes { direction: Direction::Right }).await;
 
 	editor.handle_message(DocumentMessage::Undo).await;
 	assert_eq!(editor.active_document().network_interface.position(&node, &[]), Some(IVec2::ZERO));
@@ -3763,17 +3679,6 @@ async fn undoing_right_after_creating_a_node_removes_only_that_node() {
 
 	let nodes = &editor.active_document().network_interface.document_network().nodes;
 	assert_eq!(nodes.keys().copied().collect::<Vec<_>>(), vec![kept]);
-}
-
-#[tokio::test]
-async fn entering_a_node_while_its_network_glides_settles_it() {
-	let mut editor = EditorTestUtils::create();
-	gliding_nudged_node(&mut editor).await;
-	let merge = editor.create_node_by_name_at(merge_definition(), 20, 0).await;
-
-	editor.enter_editable_network(merge).await;
-
-	assert!(editor.active_document().network_interface.glide_offsets(&[]).is_empty());
 }
 
 #[tokio::test]

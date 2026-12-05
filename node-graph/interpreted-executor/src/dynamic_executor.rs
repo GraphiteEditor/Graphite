@@ -75,6 +75,23 @@ impl DynamicExecutor {
 		Ok((output, ResolvedDocumentNodeTypesDelta { add, remove: Vec::new() }))
 	}
 
+	pub fn update_replacing(&mut self, replaced: OutputHandle, proto_network: ProtoNetwork) -> Result<(OutputHandle, ResolvedDocumentNodeTypesDelta), (ResolvedDocumentNodeTypesDelta, GraphErrors)> {
+		let (output, mut delta) = self.update_without_freeing(proto_network)?;
+		let Some(replaced) = Arc::into_inner(replaced.0) else { return Ok((output, delta)) };
+		let live: Vec<NodeId> = self.outputs.iter().filter_map(Weak::upgrade).map(|output| *output).collect();
+		let mut pending = vec![replaced];
+		while let Some(node) = pending.pop() {
+			let Some((container, _, inputs)) = self.tree.nodes.get(&node) else { continue };
+			if Arc::strong_count(container) > 1 || live.contains(&node) {
+				continue;
+			}
+			pending.extend(inputs.iter());
+			delta.remove.extend(self.tree.free_node(node));
+			self.typing_context.remove_inference(node);
+		}
+		Ok((output, delta))
+	}
+
 	fn insert_nodes(&mut self, proto_network: ProtoNetwork) -> Result<(OutputHandle, Vec<(Path, NodeTypes)>), (ResolvedDocumentNodeTypesDelta, GraphErrors)> {
 		self.typing_context.update(&proto_network).map_err(|e| {
 			// If there is an error then get types that have been resolved before the error
