@@ -13,8 +13,7 @@ pub(crate) struct Cost {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct InputAdapters {
-	conversion: Option<AdapterEdge>,
-	rank: Option<AdapterEdge>,
+	steps: [Option<AdapterEdge>; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -23,7 +22,22 @@ pub(crate) struct Coercion {
 	pub(crate) adapters: InputAdapters,
 }
 
-pub(crate) type CoercionCache = FxHashMap<IrTypeId, Arc<[Coercion]>>;
+pub(crate) struct Coercions {
+	cheapest_first: Box<[Coercion]>,
+	by_node_type: FxHashMap<IrTypeId, Coercion>,
+}
+
+pub(crate) type CoercionCache = FxHashMap<IrTypeId, Arc<Coercions>>;
+
+impl Coercions {
+	pub(crate) fn cheapest_first(&self) -> &[Coercion] {
+		&self.cheapest_first
+	}
+
+	pub(crate) fn to(&self, node_type: IrTypeId) -> Option<Coercion> {
+		self.by_node_type.get(&node_type).copied()
+	}
+}
 
 impl Cost {
 	pub(crate) fn total(coercions: &[Coercion]) -> Self {
@@ -37,50 +51,62 @@ impl Cost {
 
 impl InputAdapters {
 	pub(crate) fn in_order(self) -> impl Iterator<Item = AdapterEdge> {
-		self.conversion.into_iter().chain(self.rank)
+		self.steps.into_iter().flatten()
 	}
 
 	fn cost(self) -> Cost {
+		let count = |matches: fn(&AdapterEdge) -> bool| self.in_order().filter(matches).count();
 		Cost {
-			lossy_conversions: usize::from(self.conversion.is_some_and(|conversion| conversion.lossy)),
-			purity_losing_conversions: usize::from(self.conversion.is_some_and(|conversion| !conversion.lossy)),
-			rank_adapters: usize::from(self.rank.is_some()),
+			lossy_conversions: count(|step| step.kind == AdapterKind::Conversion && step.lossy),
+			purity_losing_conversions: count(|step| step.kind == AdapterKind::Conversion && !step.lossy),
+			rank_adapters: count(|step| step.kind == AdapterKind::Rank),
 		}
 	}
 }
 
-pub(crate) fn coercions_of(cache: &mut CoercionCache, registry: &Registry, interner: &IrInterner, provided: IrTypeId) -> Arc<[Coercion]> {
+pub(crate) fn coercions_of(cache: &mut CoercionCache, registry: &Registry, interner: &IrInterner, provided: IrTypeId) -> Arc<Coercions> {
 	cache.entry(provided).or_insert_with(|| reachable_coercions(registry, interner, provided)).clone()
 }
 
-fn reachable_coercions(registry: &Registry, interner: &IrInterner, provided: IrTypeId) -> Arc<[Coercion]> {
+fn reachable_coercions(registry: &Registry, interner: &IrInterner, provided: IrTypeId) -> Arc<Coercions> {
 	let mut coercions = vec![Coercion {
 		node_type: provided,
 		adapters: InputAdapters::default(),
 	}];
 
 	if let IrType::Function { output: wire, .. } = interner.ty(provided) {
-		for rank in adapter_edges(registry, wire, AdapterKind::Rank) {
-			coercions.push(adapted(None, rank));
-		}
-		for conversion in adapter_edges(registry, wire, AdapterKind::Conversion) {
-			coercions.push(adapted(None, conversion));
-			for rank in adapter_edges(registry, conversion.output, AdapterKind::Rank) {
-				coercions.push(adapted(Some(conversion), rank));
+		for (first, second) in [(AdapterKind::Conversion, AdapterKind::Rank), (AdapterKind::Rank, AdapterKind::Conversion)] {
+			for first_step in adapter_edges(registry, wire, first) {
+				coercions.push(adapted(first_step, None));
+				for second_step in adapter_edges(registry, first_step.output, second) {
+					coercions.push(adapted(first_step, Some(second_step)));
+				}
 			}
 		}
 	}
 
 	coercions.sort_by_key(|coercion| coercion.adapters.cost());
-	coercions.into()
+	let mut by_node_type = FxHashMap::default();
+	coercions.retain(|coercion| {
+		let first_to_its_node_type = !by_node_type.contains_key(&coercion.node_type);
+		if first_to_its_node_type {
+			by_node_type.insert(coercion.node_type, *coercion);
+		}
+		first_to_its_node_type
+	});
+
+	Arc::new(Coercions {
+		cheapest_first: coercions.into(),
+		by_node_type,
+	})
 }
 
-fn adapted(conversion: Option<AdapterEdge>, last: AdapterEdge) -> Coercion {
-	let adapters = match last.kind {
-		AdapterKind::Conversion => InputAdapters { conversion: Some(last), rank: None },
-		AdapterKind::Rank => InputAdapters { conversion, rank: Some(last) },
-	};
-	Coercion { node_type: last.node_type, adapters }
+fn adapted(first: AdapterEdge, second: Option<AdapterEdge>) -> Coercion {
+	let last = second.unwrap_or(first);
+	Coercion {
+		node_type: last.node_type,
+		adapters: InputAdapters { steps: [Some(first), second] },
+	}
 }
 
 fn adapter_edges(registry: &Registry, wire: IrTypeId, kind: AdapterKind) -> impl Iterator<Item = AdapterEdge> + '_ {

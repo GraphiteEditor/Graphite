@@ -10,6 +10,7 @@ pub(crate) struct Signature {
 	pub(crate) implementation: ImplementationId,
 	pub(crate) call_argument: IrTypeId,
 	pub(crate) inputs: Box<[IrTypeId]>,
+	pub(crate) concrete_inputs: Box<[bool]>,
 	pub(crate) output: IrTypeId,
 }
 
@@ -51,10 +52,12 @@ impl Registry {
 		let mut signatures: FxHashMap<IrIdentifierId, Vec<Signature>> = FxHashMap::default();
 		for (index, signature) in (0..).zip(&description.signatures) {
 			let identifier = interner.intern_identifier(&signature.identifier);
+			let inputs: Box<[IrTypeId]> = signature.inputs.iter().map(|input| interner.intern_description(input)).collect();
 			signatures.entry(identifier).or_default().push(Signature {
 				implementation: ImplementationId(index),
 				call_argument: interner.intern_description(&signature.call_argument),
-				inputs: signature.inputs.iter().map(|input| interner.intern_description(input)).collect(),
+				concrete_inputs: inputs.iter().map(|&input| !contains_generic(interner, input)).collect(),
+				inputs,
 				output: interner.intern_description(&signature.output),
 			});
 		}
@@ -89,6 +92,15 @@ impl Registry {
 
 	pub(crate) fn adapter_edges_from(&self, wire: IrTypeId) -> &[AdapterEdge] {
 		self.adapter_edges.get(&wire).map_or(&[], Vec::as_slice)
+	}
+}
+
+fn contains_generic(interner: &IrInterner, ty: IrTypeId) -> bool {
+	match interner.ty(ty) {
+		IrType::Generic(_) => true,
+		IrType::Concrete(_) => false,
+		IrType::Function { argument, output } => contains_generic(interner, argument) || contains_generic(interner, output),
+		IrType::Item(element) | IrType::List(element) => contains_generic(interner, element),
 	}
 }
 
