@@ -92,7 +92,7 @@ fn instances_of_one_definition_share_its_parameters() {
 		assert_eq!(compiled.exports[0], compiled.exports[1]);
 
 		let parameter = compiled.inputs(compiled.exports[0].unwrap())[0];
-		assert!(matches!(compiled.node(parameter).kind, IrNodeKind::Parameter { cell, .. } if cell == expected_cell));
+		assert!(matches!(compiled.node(parameter).kind, IrNodeKind::Parameter(id) if compiled.parameter(id).cell == expected_cell));
 	});
 }
 
@@ -108,7 +108,7 @@ fn a_constant_input_lowers_to_a_constant() {
 		assert_eq!(compiled.errors, []);
 
 		let constant = compiled.inputs(compiled.exports[0].unwrap())[0];
-		assert!(matches!(compiled.node(constant).kind, IrNodeKind::Constant { .. }));
+		assert!(matches!(compiled.node(constant).kind, IrNodeKind::Constant(_)));
 	});
 }
 
@@ -228,10 +228,11 @@ fn a_scope_input_without_an_injection_is_reported_as_unresolved() {
 fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection, String, Vec<NodeId>)> {
 	let reader = compiled.exports[export]?;
 	let reflected = compiled.node(compiled.inputs(reader)[0]);
-	let IrNodeKind::Reflection { reflection, path } = &reflected.kind else { return None };
+	let IrNodeKind::Reflection(reflection) = reflected.kind else { return None };
 	let IrType::Function { output, .. } = compiled.ty(reflected.ty) else { return None };
 	let IrType::Concrete(name) = compiled.ty(output) else { return None };
-	Some((*reflection, compiled.type_name(name).to_string(), path.to_vec()))
+	let reflected_path = compiled.reflection(reflection);
+	Some((reflected_path.reflection, compiled.type_name(name).to_string(), reflected_path.path.to_vec()))
 }
 
 #[test]
@@ -314,5 +315,5 @@ fn document_content_hash(store: &mut Store, id: DocumentId, cache: &mut CompileC
 		snapshot: store.snapshot(&NoLinks),
 	};
 	let compiled = compile(id, &document, cache);
-	compiled.node(compiled.exports[0].unwrap()).content_hash
+	compiled.content_hash(compiled.exports[0].unwrap())
 }
