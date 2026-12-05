@@ -3920,7 +3920,11 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 	if next_clips && mask_state.is_none() {
 		let uuid = generate_uuid();
 		let (base, nested) = clipping_base(element, transform, item.attribute::<Effects>(ATTR_EFFECTS));
-		let mask_type = if base.can_reduce_to_clip_path() { MaskType::Clip } else { MaskType::Mask };
+		let mask_type = if base.can_reduce_to_clip_path(render_params.inherited_appearance.as_ref()) {
+			MaskType::Clip
+		} else {
+			MaskType::Mask
+		};
 
 		// A base nested to take the item's effects carries the item's transform itself
 		let base_transform = if nested { DAffine2::IDENTITY } else { transform };
@@ -5042,7 +5046,11 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 
 	if next_clips && clip_mask_state.is_none() {
 		let masker = Graphic::VectorList(vector_clipping_base(vector, item));
-		let mask_type = if masker.can_reduce_to_clip_path() { MaskType::Clip } else { MaskType::Mask };
+		let mask_type = if masker.can_reduce_to_clip_path(render_params.inherited_appearance.as_ref()) {
+			MaskType::Clip
+		} else {
+			MaskType::Mask
+		};
 		let uuid = generate_uuid();
 
 		let mut masker_svg = SvgRender::new();
@@ -12573,6 +12581,33 @@ mod tests {
 		assert!(group.matches("<path").count() == 2, "{svg}");
 		assert!(svg.matches(r#" opacity="0.5""#).count() == 1 && group.starts_with(r#"<g opacity="0.5""#), "{svg}");
 		assert!(svg.matches("multiply").count() == 1, "{svg}");
+	}
+
+	#[test]
+	fn svg_clipping_bases_filled_by_an_inherited_paint_clip_by_its_alpha() {
+		use graphic_types::EffectOperation;
+
+		// Black faded away by a Blend If hiding the darks, or plain opaque black
+		let mut darks_hidden = BlendIfRanges::default();
+		darks_hidden.content.gray.falloff_start = 50.;
+		darks_hidden.content.gray.range_start = 50.;
+		let faded_black = Graphic::Color(effected_paint(Color::BLACK, [EffectOperation::BlendIf(Box::new(darks_hidden))]));
+		let opaque_black = Graphic::Color(Item::new_from_element(Color::BLACK));
+
+		// A group's fill cascades to a square without its own, which a red square clips to
+		for (inherited_fill, clips) in [(opaque_black, true), (faded_black, false)] {
+			let mut squares = square_covered_by(Coverage::new_fill(), Graphic::default());
+			squares.set_attribute(ATTR_APPEARANCE, 0, Appearance::default());
+			let clipped = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED)));
+			squares.push(clipped.into_iter().next().unwrap().with_attribute(ATTR_CLIPPING_MASK, true));
+			let group = Item::new_from_element(Graphic::VectorList(squares)).with_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), inherited_fill));
+
+			let mut render = SvgRender::new();
+			List::new_from_item(group).render_svg(&mut render, &RenderParams::default());
+			let (svg, defs) = (render.svg.to_svg_string(), render.svg_defs);
+			assert_eq!(defs.contains("<clipPath"), clips, "{svg}\n{defs}");
+			assert_eq!(defs.contains("<mask"), !clips, "{svg}\n{defs}");
+		}
 	}
 
 	#[test]

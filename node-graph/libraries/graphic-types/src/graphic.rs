@@ -630,16 +630,17 @@ impl Graphic {
 		}
 	}
 
-	pub fn can_reduce_to_clip_path(&self) -> bool {
+	/// Whether this graphic clips as its outline would, with `inherited_appearance` cascading from an ancestor to vectors lacking their own.
+	pub fn can_reduce_to_clip_path(&self, inherited_appearance: Option<&Appearance>) -> bool {
 		// Effects (like a mask, which shapes a clip) are more than an outline can express
 		match self {
 			Graphic::Vector(item) => {
-				item.attribute::<Effects>(ATTR_EFFECTS).is_none_or(Effects::change_nothing)
-					&& vector_can_reduce_to_clip_path(item.attribute_cloned_or(ATTR_OPACITY, 1.), item.attribute::<Appearance>(ATTR_APPEARANCE))
+				let appearance = Appearance::cascade(item.attribute(ATTR_APPEARANCE), inherited_appearance);
+				item.attribute::<Effects>(ATTR_EFFECTS).is_none_or(Effects::change_nothing) && vector_can_reduce_to_clip_path(item.attribute_cloned_or(ATTR_OPACITY, 1.), appearance)
 			}
 			Graphic::VectorList(list) => (0..list.len()).all(|index| {
-				list.attribute::<Effects>(ATTR_EFFECTS, index).is_none_or(Effects::change_nothing)
-					&& vector_can_reduce_to_clip_path(list.attribute_cloned_or(ATTR_OPACITY, index, 1.), list.attribute::<Appearance>(ATTR_APPEARANCE, index))
+				let appearance = Appearance::cascade(list.attribute(ATTR_APPEARANCE, index), inherited_appearance);
+				list.attribute::<Effects>(ATTR_EFFECTS, index).is_none_or(Effects::change_nothing) && vector_can_reduce_to_clip_path(list.attribute_cloned_or(ATTR_OPACITY, index, 1.), appearance)
 			}),
 			_ => false,
 		}
