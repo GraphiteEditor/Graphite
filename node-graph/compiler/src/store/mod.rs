@@ -105,12 +105,11 @@ impl<'store> Snapshot<'store> {
 	}
 
 	pub(crate) fn find_identifier(self, name: &str) -> Option<IdentifierId> {
-		self.store.identifiers.find(&Box::from(name))
+		self.store.identifiers.find(name)
 	}
 
-	pub(crate) fn injected_nodes_read_by(self, location: NetworkLocation, node: &Node) -> Vec<NodeId> {
-		let Some(network) = self.network(location) else { return Vec::new() };
-		self.store.graph.scope_bindings(network, node).into_iter().map(|(_, injected, _)| injected).collect()
+	pub(crate) fn injected_nodes_read_by(self, location: NetworkLocation, node: &'store Node) -> impl Iterator<Item = NodeId> + 'store {
+		self.network(location).into_iter().flat_map(move |network| self.store.graph.injected_nodes_read_by(network, node))
 	}
 
 	pub(crate) fn value(self, slot: ValueSlot) -> Option<&'store Value> {
