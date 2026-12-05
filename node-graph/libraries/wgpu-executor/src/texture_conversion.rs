@@ -22,23 +22,35 @@ struct RasterGpuToRasterCpuConverter {
 	padded_bytes_per_row: u32,
 	_source: raster_types::Texture,
 }
+/// The bytes in each row of a download buffer for an image `width` pixels wide, padded to the alignment copies need.
+pub(crate) fn download_row_bytes(width: u32) -> u32 {
+	let bytes_per_pixel = 4; // RGBA8
+	(width * bytes_per_pixel).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
+}
+
+/// The buffer a texture of `width` by `height` pixels downloads into.
+fn download_buffer(executor: &WgpuExecutor, width: u32, height: u32) -> Buffer {
+	executor.create_buffer(&wgpu::BufferDescriptor {
+		label: Some("texture_download_buffer"),
+		size: download_row_bytes(width) as u64 * height as u64,
+		usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+		mapped_at_creation: false,
+	})
+}
+
 impl RasterGpuToRasterCpuConverter {
 	fn new(executor: &WgpuExecutor, encoder: &mut wgpu::CommandEncoder, data_gpu: Raster<GPU>) -> Self {
+		let buffer = download_buffer(executor, data_gpu.data().width(), data_gpu.data().height());
+		Self::with_buffer(encoder, data_gpu, buffer)
+	}
+
+	/// Copies the texture into the `buffer` made for its size, once the `encoder` is submitted.
+	fn with_buffer(encoder: &mut wgpu::CommandEncoder, data_gpu: Raster<GPU>, buffer: Buffer) -> Self {
 		let texture = data_gpu.data();
 		let width = texture.width();
 		let height = texture.height();
-		let bytes_per_pixel = 4; // RGBA8
-		let unpadded_bytes_per_row = width * bytes_per_pixel;
-		let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-		let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(align) * align;
-		let buffer_size = padded_bytes_per_row as u64 * height as u64;
-
-		let buffer = executor.create_buffer(&wgpu::BufferDescriptor {
-			label: Some("texture_download_buffer"),
-			size: buffer_size,
-			usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-			mapped_at_creation: false,
-		});
+		let unpadded_bytes_per_row = width * 4;
+		let padded_bytes_per_row = download_row_bytes(width);
 
 		encoder.copy_texture_to_buffer(
 			wgpu::TexelCopyTextureInfo {
@@ -73,7 +85,7 @@ impl RasterGpuToRasterCpuConverter {
 		}
 	}
 
-	async fn convert(self, device: &wgpu::Device) -> Result<Raster<CPU>, wgpu::BufferAsyncError> {
+	async fn convert(self, device: &wgpu::Device) -> anyhow::Result<Raster<CPU>> {
 		let buffer_slice = self.buffer.slice(..);
 		let (sender, receiver) = futures::channel::oneshot::channel();
 		buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -104,9 +116,12 @@ impl RasterGpuToRasterCpuConverter {
 			}
 		};
 
-		map_result.expect("Failed to receive map result")?;
+		let Ok(map_result) = map_result else {
+			anyhow::bail!("The download of a {} by {} image was canceled before the GPU mapped its buffer", self.width, self.height);
+		};
+		map_result?;
 
-		let view = buffer_slice.get_mapped_range().expect("Failed to get mapped range");
+		let view = buffer_slice.get_mapped_range()?;
 
 		let row_stride = self.padded_bytes_per_row as usize;
 		let row_bytes = self.unpadded_bytes_per_row as usize;
@@ -228,5 +243,35 @@ impl ConvertAsync<Raster<CPU>, WgpuExecutor> for Raster<GPU> {
 		queue.submit([encoder.finish()]);
 
 		converter.convert(device).await.expect("Failed to download texture data")
+	}
+}
+
+impl WgpuExecutor {
+	/// Downloads the GPU raster's pixels, failing rather than panicking when the GPU can't make or map the buffer they're copied into.
+	pub async fn try_download(&self, raster: Raster<GPU>) -> anyhow::Result<Raster<CPU>> {
+		let device = &self.context().device;
+		let (width, height) = (raster.data().width(), raster.data().height());
+		let buffer_size = download_row_bytes(width) as u64 * height as u64;
+		let limit = device.limits().max_buffer_size;
+		if buffer_size > limit {
+			anyhow::bail!("Downloading a {width} by {height} image takes a {buffer_size} byte buffer, past the GPU's limit of {limit} bytes");
+		}
+
+		// Popped in the reverse order they're pushed, before awaiting either, since the scopes can't be held across an await
+		let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+		let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+		let buffer = download_buffer(self, width, height);
+		let (validation, out_of_memory) = (validation.pop(), out_of_memory.pop());
+		if let Some(error) = validation.await.or(out_of_memory.await) {
+			anyhow::bail!("The GPU couldn't make the buffer to download a {width} by {height} image: {error}");
+		}
+
+		let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+			label: Some("fallible_texture_download_encoder"),
+		});
+		let converter = RasterGpuToRasterCpuConverter::with_buffer(&mut encoder, raster, buffer);
+		self.context().queue.submit([encoder.finish()]);
+
+		converter.convert(device).await
 	}
 }

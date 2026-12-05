@@ -2,6 +2,7 @@ mod buffer;
 mod context;
 mod deferred_svg_images;
 mod pipeline;
+mod raster_readback;
 mod texture_cache;
 pub mod texture_conversion;
 mod vello_adjustments;
@@ -75,6 +76,19 @@ impl WgpuExecutor {
 	/// Renders the document scene `draw` draws, with its content placed by `view`, into a new texture of `size` with straight alpha.
 	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into.
 	pub fn render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture> {
+		Ok(self.render_vello_and_failure(size, view, draw)?.0)
+	}
+
+	/// Like [`Self::render_vello`], but failing rather than leaving transparent a part Vello GPU fails to render, for a render read back as data.
+	pub fn try_render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture> {
+		match self.render_vello_and_failure(size, view, draw)? {
+			(_, Some(failure)) => anyhow::bail!("Vello GPU failed to render: {failure}"),
+			(texture, None) => Ok(texture),
+		}
+	}
+
+	/// The texture [`Self::render_vello`] renders, with the first failure that left part of it transparent.
+	fn render_vello_and_failure(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<(Texture, Option<String>)> {
 		let limit = self.context().device.limits().max_texture_dimension_2d;
 		if size.x > limit || size.y > limit {
 			anyhow::bail!("Render size {size} exceeds the GPU's texture size limit of {limit}");
@@ -84,9 +98,9 @@ impl WgpuExecutor {
 		let view = vello_gpu::kurbo::Affine::new(view.to_cols_array());
 
 		let mut canvas = self.inner.document_canvas.lock().unwrap_or_else(PoisonError::into_inner);
-		self.inner.vello_renderer.render(self, &mut canvas, draw, view, size, &texture)?;
+		let failure = self.inner.vello_renderer.render(self, &mut canvas, draw, view, size, &texture)?;
 
-		Ok(texture)
+		Ok((texture, failure))
 	}
 
 	/// Renders a scene drawn beforehand, on a canvas the caller owns, into a new texture of the scene's size with straight alpha.
