@@ -146,6 +146,7 @@ pub const CURVATURE_COMB_MAX_TEETH_PER_SEGMENT: f64 = 128.;
 pub const CURVATURE_COMB_MAX_TOOTH_LENGTH: f64 = 2000.;
 
 // GRADIENT TOOL
+pub const GRADIENT_LINE_WIDTH: f64 = 2.;
 // Half the height of a midpoint diamond across the gradient line
 pub const GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT: f64 = 5.;
 // Half the width of a midpoint diamond along the gradient line
