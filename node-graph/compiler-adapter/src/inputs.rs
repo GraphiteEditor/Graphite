@@ -47,7 +47,7 @@ fn constant_description(value: &TaggedValue) -> Option<ConstantDescription> {
 	}
 }
 
-fn reflection(metadata: &DocumentNodeMetadata) -> Reflection {
+pub(crate) fn reflection(metadata: &DocumentNodeMetadata) -> Reflection {
 	match metadata {
 		DocumentNodeMetadata::DocumentNodePath => Reflection::NodePath,
 		DocumentNodeMetadata::SourceId => Reflection::SourceId,
