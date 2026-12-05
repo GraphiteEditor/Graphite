@@ -1,6 +1,7 @@
 use super::output::{CompileError, CompileErrorKind};
-use super::passes::Passes;
-use super::slots::{InstanceKey, InstancePathId, Outputs, SlotCache, SlotKey};
+use super::passes::{Passes, ProtoPlan};
+use super::registry::AdapterInput;
+use super::slots::{InstanceKey, InstancePathId, Outputs, ScopeRead, ScopeReads, SlotCache, SlotKey};
 use crate::ids::{DocumentId, Generation, IdentifierId, Link, NetworkLocation, NodeId, ValueCell, ValueRole};
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
@@ -35,6 +36,7 @@ struct NetworkInstance<'s> {
 
 enum NodeState {
 	Missing,
+	CheckingScopeReads,
 	VisitingInputs,
 	AwaitingInstance { child: InstanceId, start: FinishStart },
 	Lowered { outputs: Outputs, clean: bool },
@@ -43,12 +45,30 @@ enum NodeState {
 #[derive(Clone, Copy)]
 struct FinishStart {
 	errors_before: usize,
+	reads_before: usize,
 	inputs_clean: bool,
 }
 
 enum Step {
 	Finished(Outputs),
 	Instantiated(InstanceId),
+	Waiting(Vec<Task>),
+}
+
+struct LoggedRead {
+	read: ScopeRead,
+	resolved_in: InstanceId,
+}
+
+enum AmbientFailure {
+	Pending(Task),
+	Failed(CompileErrorKind),
+}
+
+enum ReadCheck {
+	Unchanged,
+	Changed,
+	Pending(Vec<Task>),
 }
 
 pub(crate) struct LoweredGraph {
@@ -63,6 +83,7 @@ pub(crate) struct Lowering<'a, 's> {
 	instances: Vec<NetworkInstance<'s>>,
 	states: FxHashMap<Task, NodeState>,
 	inputs_clean: Cell<bool>,
+	scope_read_log: Vec<LoggedRead>,
 	lowered_nodes: usize,
 	passes: Passes<'a>,
 }
@@ -75,6 +96,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			instances: Vec::new(),
 			states: FxHashMap::with_capacity_and_hasher(expected_visits, FxBuildHasher),
 			inputs_clean: Cell::new(true),
+			scope_read_log: Vec::new(),
 			lowered_nodes: 0,
 			passes,
 		}
@@ -99,12 +121,18 @@ impl<'a, 's> Lowering<'a, 's> {
 				None => {
 					self.visit(task, &mut stack);
 				}
+				Some(NodeState::CheckingScopeReads) => {
+					self.states.remove(&task);
+					self.visit(task, &mut stack);
+				}
 				Some(NodeState::VisitingInputs) => {
 					self.inputs_clean.set(true);
 					let errors_before = self.passes.errors.len();
+					let reads_before = self.scope_read_log.len();
 					let step = self.finish(task);
 					let start = FinishStart {
 						errors_before,
+						reads_before,
 						inputs_clean: self.inputs_clean.get(),
 					};
 
@@ -116,6 +144,11 @@ impl<'a, 's> Lowering<'a, 's> {
 						Step::Instantiated(child) => {
 							self.states.insert(task, NodeState::AwaitingInstance { child, start });
 							stack.extend(self.exported_tasks(child));
+						}
+						Step::Waiting(dependencies) => {
+							self.passes.errors.truncate(errors_before);
+							self.scope_read_log.truncate(reads_before);
+							stack.extend(dependencies);
 						}
 					}
 				}
@@ -148,9 +181,19 @@ impl<'a, 's> Lowering<'a, 's> {
 			return;
 		};
 
-		if let Some(outputs) = self.reusable_outputs(task, node) {
-			self.states.insert(task, NodeState::Lowered { outputs, clean: true });
-			return;
+		if let Some((outputs, scope_reads)) = self.reusable_outputs(task, node) {
+			match self.recheck_scope_reads(task.instance, scope_reads.as_deref()) {
+				ReadCheck::Unchanged => {
+					self.states.insert(task, NodeState::Lowered { outputs, clean: true });
+					return;
+				}
+				ReadCheck::Pending(dependencies) => {
+					self.states.insert(task, NodeState::CheckingScopeReads);
+					stack.extend(dependencies);
+					return;
+				}
+				ReadCheck::Changed => {}
+			}
 		}
 
 		self.states.insert(task, NodeState::VisitingInputs);
@@ -165,7 +208,46 @@ impl<'a, 's> Lowering<'a, 's> {
 			.map(move |node| Task { instance, node })
 	}
 
-	fn reusable_outputs(&self, task: Task, node: &Node) -> Option<Outputs> {
+	#[inline]
+	fn recheck_scope_reads(&mut self, instance: InstanceId, scope_reads: Option<&[ScopeRead]>) -> ReadCheck {
+		let Some(scope_reads) = scope_reads else { return ReadCheck::Unchanged };
+
+		let mut pending = Vec::new();
+		let mut confirmed = Vec::new();
+		for read in scope_reads {
+			match self.ambient_binding(instance, &read.key) {
+				Ok((binding, resolved_in)) if binding == read.binding => confirmed.push(LoggedRead { read: read.clone(), resolved_in }),
+				Ok(_) | Err(AmbientFailure::Failed(_)) => return ReadCheck::Changed,
+				Err(AmbientFailure::Pending(dependency)) => pending.push(dependency),
+			}
+		}
+
+		if !pending.is_empty() {
+			return ReadCheck::Pending(pending);
+		}
+		self.scope_read_log.extend(confirmed);
+		ReadCheck::Unchanged
+	}
+
+	fn ambient_binding(&self, from: InstanceId, key: &str) -> Result<(Option<IrNodeId>, InstanceId), AmbientFailure> {
+		let mut current = Some(from);
+		while let Some(instance) = current {
+			let source = self.instance(instance).source;
+			if let Some(identifier) = source.snapshot.find_identifier(key)
+				&& let Some(injected) = source.snapshot.scope_injection(source.location, identifier)
+			{
+				let task = Task { instance, node: injected };
+				if !self.states.contains_key(&task) {
+					return Err(AmbientFailure::Pending(task));
+				}
+				return self.node_output(task, 0).map(|binding| (binding, instance)).map_err(AmbientFailure::Failed);
+			}
+			current = self.instance(instance).instantiated_by.map(|task| task.instance);
+		}
+		Err(AmbientFailure::Failed(CompileErrorKind::UnresolvedScope))
+	}
+
+	fn reusable_outputs(&self, task: Task, node: &Node) -> Option<(Outputs, ScopeReads)> {
 		let imports_changed_at = self.instance(task.instance).imports_changed_at;
 		self.slots
 			.valid_outputs(self.slot_key(task), |lowered_at| node.rehashed_at <= lowered_at && imports_changed_at <= lowered_at)
@@ -187,13 +269,39 @@ impl<'a, 's> Lowering<'a, 's> {
 		let slot = self.slot_key(task);
 		if clean {
 			let generation = self.instance(task.instance).source.snapshot.generation();
-			self.slots.store(slot, outputs.clone(), generation);
+			let scope_reads = self.scope_reads_outside(task.instance, start.reads_before);
+			self.slots.store(slot, outputs.clone(), scope_reads, generation);
 		} else {
 			self.slots.remove(slot);
 		}
 
 		self.lowered_nodes += 1;
 		self.states.insert(task, NodeState::Lowered { outputs, clean });
+	}
+
+	#[inline]
+	fn scope_reads_outside(&self, instance: InstanceId, reads_before: usize) -> ScopeReads {
+		if self.scope_read_log.len() == reads_before {
+			return None;
+		}
+
+		let reads: Vec<ScopeRead> = self.scope_read_log[reads_before..]
+			.iter()
+			.filter(|logged| self.is_ancestor_or_self(logged.resolved_in, instance))
+			.map(|logged| logged.read.clone())
+			.collect();
+		(!reads.is_empty()).then(|| reads.into())
+	}
+
+	fn is_ancestor_or_self(&self, candidate: InstanceId, instance: InstanceId) -> bool {
+		let mut current = Some(instance);
+		while let Some(id) = current {
+			if id == candidate {
+				return true;
+			}
+			current = self.instance(id).instantiated_by.map(|task| task.instance);
+		}
+		false
 	}
 
 	fn passthrough(&mut self, task: Task, node: &Node) -> Option<IrNodeId> {
@@ -215,13 +323,7 @@ impl<'a, 's> Lowering<'a, 's> {
 	fn lower_implementation(&mut self, task: Task, node: &Node, inputs: Vec<Option<IrNodeId>>) -> Step {
 		let source = self.instance(task.instance).source;
 		match node.implementation {
-			Implementation::ProtoNode(identifier) => {
-				let lowered = self.passes.build_proto(source.snapshot, identifier, node.attributes.call_argument, &inputs);
-				Step::Finished(Outputs::Single(lowered.unwrap_or_else(|kind| {
-					self.report_at(task, kind);
-					None
-				})))
-			}
+			Implementation::ProtoNode(identifier) => self.lower_proto(task, node, identifier, &inputs),
 			Implementation::Network(definition) => self.instantiate(
 				task,
 				InstanceSource {
@@ -236,6 +338,79 @@ impl<'a, 's> Lowering<'a, 's> {
 				}
 				self.report_at(task, CompileErrorKind::MissingLink);
 				Step::Finished(Outputs::Single(None))
+			}
+		}
+	}
+
+	#[inline]
+	fn lower_proto(&mut self, task: Task, node: &Node, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Step {
+		let source = self.instance(task.instance).source;
+		let plan = match self.passes.plan_proto(source.snapshot, identifier, node.attributes.call_argument, inputs) {
+			Ok(Some(plan)) => plan,
+			Ok(None) => return Step::Finished(Outputs::Single(None)),
+			Err(kind) => {
+				self.report_at(task, kind);
+				return Step::Finished(Outputs::Single(None));
+			}
+		};
+
+		match self.adapter_secondary_inputs(task, &plan) {
+			Ok(Some(secondary_inputs)) => Step::Finished(Outputs::Single(Some(self.passes.build_planned(&plan, &secondary_inputs)))),
+			Ok(None) => Step::Finished(Outputs::Single(None)),
+			Err(dependencies) => Step::Waiting(dependencies),
+		}
+	}
+
+	#[inline]
+	fn adapter_secondary_inputs(&mut self, task: Task, plan: &ProtoPlan) -> Result<Option<Vec<Vec<IrNodeId>>>, Vec<Task>> {
+		if !plan.needs_adapter_inputs() {
+			return Ok(Some(Vec::new()));
+		}
+
+		let requests = self.passes.planned_adapter_inputs(plan);
+		if requests.is_empty() {
+			return Ok(Some(Vec::new()));
+		}
+
+		let mut pending = Vec::new();
+		let mut complete = true;
+		let mut resolved = Vec::with_capacity(requests.len());
+		for (input_index, inputs) in requests {
+			let mut adapter_inputs = Vec::with_capacity(inputs.len());
+			for input in inputs {
+				match self.adapter_input(task, input_index, input) {
+					Ok(Some(lowered)) => adapter_inputs.push(lowered),
+					Ok(None) => complete = false,
+					Err(dependency) => pending.push(dependency),
+				}
+			}
+			resolved.push(adapter_inputs);
+		}
+
+		if !pending.is_empty() {
+			return Err(pending);
+		}
+		Ok(complete.then_some(resolved))
+	}
+
+	fn adapter_input(&mut self, task: Task, input_index: u32, input: &AdapterInput) -> Result<Option<IrNodeId>, Task> {
+		match input {
+			AdapterInput::Scope(key) => match self.ambient_binding(task.instance, key) {
+				Ok((binding, resolved_in)) => {
+					let read = ScopeRead { key: key.clone(), binding };
+					self.scope_read_log.push(LoggedRead { read, resolved_in });
+					Ok(binding)
+				}
+				Err(AmbientFailure::Pending(dependency)) => Err(dependency),
+				Err(AmbientFailure::Failed(kind)) => {
+					self.report_at(task, kind);
+					Ok(None)
+				}
+			},
+			AdapterInput::Value { ty, hash, payload } => Ok(Some(self.passes.build_adapter_constant(*ty, *hash, payload.clone()))),
+			AdapterInput::Reflection { reflection, ty } => {
+				let path = self.document_path(task.instance, Some(task.node));
+				Ok(Some(self.passes.build_adapter_reflection(*reflection, *ty, path, Some(input_index))))
 			}
 		}
 	}
@@ -349,7 +524,7 @@ impl<'a, 's> Lowering<'a, 's> {
 				outputs.get(output)
 			}
 			Some(NodeState::Missing) => Err(CompileErrorKind::MissingNode { node: task.node }),
-			Some(NodeState::VisitingInputs | NodeState::AwaitingInstance { .. }) => Err(CompileErrorKind::Cycle),
+			Some(NodeState::CheckingScopeReads | NodeState::VisitingInputs | NodeState::AwaitingInstance { .. }) => Err(CompileErrorKind::Cycle),
 			None => Ok(None),
 		}
 	}

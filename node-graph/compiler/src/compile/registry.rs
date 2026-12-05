@@ -1,5 +1,3 @@
-#![expect(dead_code, reason = "adapter secondary inputs are bound in the next increment")]
-
 use crate::content_hash::ContentHash;
 use crate::description::{Reflection, TypeDescription};
 use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrType, IrTypeId};
@@ -16,7 +14,7 @@ pub(crate) struct Signature {
 }
 
 pub(crate) enum AdapterInput {
-	Scope(Box<str>),
+	Scope(Arc<str>),
 	Value { ty: IrTypeId, hash: ContentHash, payload: Arc<dyn Any + Send + Sync> },
 	Reflection { reflection: Reflection, ty: IrTypeId },
 }
@@ -33,6 +31,7 @@ pub(crate) struct AdapterEdge {
 	pub(crate) implementation: ImplementationId,
 	pub(crate) output: IrTypeId,
 	pub(crate) node_type: IrTypeId,
+	pub(crate) has_secondary_inputs: bool,
 }
 
 pub(crate) struct Registry {
@@ -115,11 +114,13 @@ fn intern_adapter(description: &AdapterDescription, interner: &mut IrInterner) -
 
 fn index_adapter_edges(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, adapters: &FxHashMap<IrIdentifierId, Adapter>, interner: &mut IrInterner) -> FxHashMap<IrTypeId, Vec<AdapterEdge>> {
 	let mut edges: FxHashMap<IrTypeId, Vec<AdapterEdge>> = FxHashMap::default();
-	let insertable_adapters = adapters.iter().filter(|(_, adapter)| adapter.secondary_inputs.is_empty());
 
-	for (&identifier, adapter) in insertable_adapters {
+	for (&identifier, adapter) in adapters {
 		for signature in signatures.get(&identifier).into_iter().flatten() {
-			let [adapted_input] = *signature.inputs else { continue };
+			let Some((&adapted_input, secondary_inputs)) = signature.inputs.split_first() else { continue };
+			if secondary_inputs.len() != adapter.secondary_inputs.len() {
+				continue;
+			}
 			let IrType::Function { output: adapted_wire, .. } = interner.ty(adapted_input) else { continue };
 			if adapted_wire == signature.output {
 				continue;
@@ -131,6 +132,7 @@ fn index_adapter_edges(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, a
 				implementation: signature.implementation,
 				output: signature.output,
 				node_type: interner.function(signature.call_argument, signature.output),
+				has_secondary_inputs: !secondary_inputs.is_empty(),
 			});
 		}
 	}
