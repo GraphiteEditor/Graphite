@@ -3,8 +3,33 @@ use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, c
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
+use graphene_compiler::registry::{RegistryDescription, SignatureDescription};
 
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(NetworkId(7));
+
+fn test_cache() -> CompileCache {
+	let context = || TypeDescription::Concrete("Context".to_string());
+	let reads_one_input = |identifier: &str| SignatureDescription {
+		identifier: identifier.to_string(),
+		call_argument: context(),
+		inputs: vec![TypeDescription::Function {
+			argument: Box::new(context()),
+			output: Box::new(TypeDescription::Generic("T".to_string())),
+		}],
+		output: TypeDescription::Concrete("Number".to_string()),
+	};
+	let reads_nothing = |identifier: &str| SignatureDescription {
+		inputs: Vec::new(),
+		..reads_one_input(identifier)
+	};
+
+	let signatures = ["Reader", "EditedReader"]
+		.map(reads_one_input)
+		.into_iter()
+		.chain(["EditorApi", "EditedApi", "Unrelated", "First", "Second", "Value", "Number"].map(reads_nothing))
+		.collect();
+	CompileCache::new(&RegistryDescription { context: context(), signatures })
+}
 
 fn node(implementation: ImplementationDescription) -> NodeDescription {
 	NodeDescription {
@@ -114,7 +139,7 @@ fn compile_document(workspace: &mut Workspace, document: u64, cache: &mut Compil
 	let compiled = compile(DocumentId(document), &snapshot, cache);
 
 	let identifier = |id: IrNodeId| match compiled.node(id).kind {
-		IrNodeKind::Proto { identifier } => Some(compiled.identifier(identifier).to_string()),
+		IrNodeKind::Proto { identifier, .. } => Some(compiled.identifier(identifier).to_string()),
 		_ => None,
 	};
 	let export = compiled.exports.first().copied().flatten();
@@ -140,7 +165,7 @@ fn a_linked_document_reads_the_injection_of_its_environment() {
 	let mut workspace = Workspace::default();
 	environment_with_linked_reader(&mut workspace);
 
-	let compiled = compile_document(&mut workspace, 1, &mut CompileCache::default());
+	let compiled = compile_document(&mut workspace, 1, &mut test_cache());
 
 	assert_eq!(compiled.errors, []);
 	assert_eq!(compiled.exported.as_deref(), Some("Reader"));
@@ -150,7 +175,7 @@ fn a_linked_document_reads_the_injection_of_its_environment() {
 #[test]
 fn editing_a_linked_document_reaches_the_next_compile() {
 	let mut workspace = Workspace::default();
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	environment_with_linked_reader(&mut workspace);
 	compile_document(&mut workspace, 1, &mut cache);
 
@@ -164,7 +189,7 @@ fn editing_a_linked_document_reaches_the_next_compile() {
 #[test]
 fn editing_the_environment_injection_reaches_the_linked_reader() {
 	let mut workspace = Workspace::default();
-	let mut cache = CompileCache::default();
+	let mut cache = test_cache();
 	environment_with_linked_reader(&mut workspace);
 	compile_document(&mut workspace, 1, &mut cache);
 
@@ -180,7 +205,7 @@ fn a_link_to_a_missing_document_is_reported() {
 	link_to(&mut workspace, 1, 3);
 	export_node(&mut workspace, 1, NetworkLocation::Root, 3);
 
-	let compiled = compile_document(&mut workspace, 1, &mut CompileCache::default());
+	let compiled = compile_document(&mut workspace, 1, &mut test_cache());
 
 	assert_eq!(
 		compiled.errors,
@@ -201,7 +226,7 @@ fn documents_linking_each_other_report_a_cycle() {
 	link_to(&mut workspace, 2, 1);
 	export_node(&mut workspace, 2, NetworkLocation::Root, 1);
 
-	let compiled = compile_document(&mut workspace, 1, &mut CompileCache::default());
+	let compiled = compile_document(&mut workspace, 1, &mut test_cache());
 
 	assert_eq!(compiled.errors.iter().map(|error| error.kind).collect::<Vec<_>>(), [CompileErrorKind::Cycle]);
 }

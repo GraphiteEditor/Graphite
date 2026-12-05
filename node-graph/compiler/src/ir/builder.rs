@@ -1,4 +1,4 @@
-use super::{IrArena, IrIdentifierId, IrInterner, IrNodeId, IrNodeKind, IrTypeId};
+use super::{ImplementationId, IrArena, IrIdentifierId, IrInterner, IrNodeId, IrNodeKind, IrTypeId};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{DocumentId, NodeId, ValueCell};
@@ -34,22 +34,22 @@ impl IrBuilder {
 
 	pub(crate) fn parameter(&mut self, ty: IrTypeId, document: DocumentId, cell: ValueCell) -> IrNodeId {
 		let content_hash = ContentHash::of(&("Parameter", self.interner.type_hash(ty), document, cell));
-		self.arena.intern(IrNodeKind::Parameter { ty, document, cell }, &[], content_hash)
+		self.arena.intern(IrNodeKind::Parameter { document, cell }, ty, &[], content_hash)
 	}
 
 	pub(crate) fn constant(&mut self, ty: IrTypeId, payload: Arc<dyn Any + Send + Sync>, value_hash: ContentHash) -> IrNodeId {
 		let content_hash = ContentHash::of(&("Constant", self.interner.type_hash(ty), value_hash));
-		self.arena.intern(IrNodeKind::Constant { ty, payload }, &[], content_hash)
+		self.arena.intern(IrNodeKind::Constant { payload }, ty, &[], content_hash)
 	}
 
 	pub(crate) fn reflection(&mut self, reflection: Reflection, ty: IrTypeId, path: Box<[NodeId]>) -> IrNodeId {
 		let content_hash = ContentHash::of(&("Reflection", reflection, self.interner.type_hash(ty), &path));
-		self.arena.intern(IrNodeKind::Reflection { reflection, ty, path }, &[], content_hash)
+		self.arena.intern(IrNodeKind::Reflection { reflection, path }, ty, &[], content_hash)
 	}
 
-	pub(crate) fn proto(&mut self, identifier: IrIdentifierId, inputs: &[IrNodeId]) -> IrNodeId {
+	pub(crate) fn proto(&mut self, identifier: IrIdentifierId, implementation: ImplementationId, ty: IrTypeId, inputs: &[IrNodeId]) -> IrNodeId {
 		let input_hashes: Vec<ContentHash> = inputs.iter().map(|&input| self.arena.node(input).content_hash).collect();
-		let content_hash = ContentHash::of(&("Proto", self.interner.identifier_hash(identifier), input_hashes));
-		self.arena.intern(IrNodeKind::Proto { identifier }, inputs, content_hash)
+		let content_hash = ContentHash::of(&("Proto", self.interner.identifier_hash(identifier), implementation, self.interner.type_hash(ty), input_hashes));
+		self.arena.intern(IrNodeKind::Proto { identifier, implementation }, ty, inputs, content_hash)
 	}
 }

@@ -21,4 +21,5 @@ graphene-compiler = { workspace = true }
 [dev-dependencies]
 document-loader = { workspace = true }
 futures = { workspace = true }
+interpreted-executor = { workspace = true }
 rustc-hash = { workspace = true }

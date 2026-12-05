@@ -10,6 +10,8 @@ pub enum CompileErrorKind {
 	MissingImport { index: u32 },
 	MissingLink,
 	UnresolvedScope,
+	NoImplementation,
+	AmbiguousImplementation,
 	Cycle,
 }
 

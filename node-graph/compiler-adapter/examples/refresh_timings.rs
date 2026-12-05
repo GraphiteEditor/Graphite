@@ -1,3 +1,4 @@
+use core_types::{Context, concrete};
 use graph_craft::document::{NodeInput, NodeNetwork};
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::Store;
@@ -8,7 +9,8 @@ use graphene_compiler::ids::{DocumentId, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
-use graphene_compiler_adapter::import_document;
+use graphene_compiler_adapter::{import_document, registry_description};
+use interpreted_executor::node_registry::NODE_REGISTRY;
 use rustc_hash::FxHashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -38,6 +40,11 @@ fn number(value: u64) -> InputDescription {
 }
 
 fn main() {
+	let signatures = NODE_REGISTRY
+		.iter()
+		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
+	let registry = registry_description(&concrete!(Context), signatures);
+
 	println!(
 		"{:>26} {:>7} {:>14} {:>14} {:>16} {:>12} {:>10} {:>9} {:>7}",
 		"document", "nodes", "import+refresh", "value edit", "structural edit", "cold compile", "recompile", "IR nodes", "errors"
@@ -99,7 +106,7 @@ fn main() {
 		let cold_compile = median(
 			(0..RUNS)
 				.map(|_| {
-					let mut cache = CompileCache::default();
+					let mut cache = CompileCache::new(&registry);
 					let start = Instant::now();
 					std::hint::black_box(compile(DOCUMENT, &document, &mut cache).exports.len());
 					start.elapsed()
@@ -107,7 +114,7 @@ fn main() {
 				.collect(),
 		);
 
-		let mut cache = CompileCache::default();
+		let mut cache = CompileCache::new(&registry);
 		compile(DOCUMENT, &document, &mut cache);
 		let recompile = median(
 			(0..RUNS)

@@ -1,6 +1,7 @@
 mod lower;
 mod output;
 mod passes;
+mod registry;
 mod slots;
 #[cfg(test)]
 mod tests;
@@ -11,8 +12,10 @@ pub use output::{CompileError, CompileErrorKind, CompiledGraph};
 use crate::ids::{DocumentId, StoreId};
 use crate::ir::IrBuilder;
 use crate::link::DocumentSnapshots;
+use crate::registry::RegistryDescription;
 use lower::Lowering;
-use passes::{IrConstruction, Passes};
+use passes::{IrConstruction, Passes, SelectionCache, Typing};
+use registry::Registry;
 use rustc_hash::FxHashMap;
 use slots::SlotCache;
 use translation::IdTranslation;
@@ -21,22 +24,27 @@ const DEFAULT_FLUSH_THRESHOLD: usize = 1 << 20;
 
 pub struct CompileCache {
 	builder: IrBuilder,
+	registry: Registry,
+	selections: SelectionCache,
 	translations: FxHashMap<StoreId, IdTranslation>,
 	slots_by_root: FxHashMap<StoreId, SlotCache>,
 	flush_threshold: usize,
 }
 
-impl Default for CompileCache {
-	fn default() -> Self {
-		Self::with_flush_threshold(DEFAULT_FLUSH_THRESHOLD)
-	}
-}
-
 impl CompileCache {
 	#[must_use]
-	pub fn with_flush_threshold(flush_threshold: usize) -> Self {
+	pub fn new(registry: &RegistryDescription) -> Self {
+		Self::with_flush_threshold(registry, DEFAULT_FLUSH_THRESHOLD)
+	}
+
+	#[must_use]
+	pub fn with_flush_threshold(registry: &RegistryDescription, flush_threshold: usize) -> Self {
+		let mut builder = IrBuilder::default();
+		let registry = Registry::new(registry, builder.interner_mut());
 		Self {
-			builder: IrBuilder::default(),
+			builder,
+			registry,
+			selections: SelectionCache::default(),
 			translations: FxHashMap::default(),
 			slots_by_root: FxHashMap::default(),
 			flush_threshold,
@@ -67,6 +75,10 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 		construction: IrConstruction {
 			builder: &mut cache.builder,
 			translations: &mut cache.translations,
+		},
+		typing: Typing {
+			registry: &cache.registry,
+			selections: &mut cache.selections,
 		},
 		errors: Vec::new(),
 	};
