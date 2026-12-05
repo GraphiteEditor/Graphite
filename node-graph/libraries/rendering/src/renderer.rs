@@ -12437,6 +12437,58 @@ mod tests {
 	}
 
 	#[test]
+	fn svg_shortcuts_for_opaque_or_transparent_paints_look_past_effects_that_might_change_alpha() {
+		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+		use graphic_types::{CoverPlacement, EffectOperation};
+
+		let svg_of = |list: List<Vector>| {
+			let mut render = SvgRender::new();
+			list.render_svg(&mut render, &RenderParams::default());
+			(render.svg.to_svg_string(), render.svg_defs)
+		};
+
+		// Black faded away by a Blend If hiding the darks
+		let mut darks_hidden = BlendIfRanges::default();
+		darks_hidden.content.gray.falloff_start = 50.;
+		darks_hidden.content.gray.range_start = 50.;
+		let faded_black = || Graphic::Color(effected_paint(Color::BLACK, [EffectOperation::BlendIf(Box::new(darks_hidden))]));
+
+		// A clipping base filled with it masks what clips to it by its alpha, rather than clipping to its outline as if it were opaque
+		for (base_paint, clips) in [(Graphic::Color(Item::new_from_element(Color::BLACK)), true), (faded_black(), false)] {
+			let mut list = square_covered_by(Coverage::new_fill(), base_paint);
+			let clipped = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED)));
+			list.push(clipped.into_iter().next().unwrap().with_attribute(ATTR_CLIPPING_MASK, true));
+
+			let (svg, defs) = svg_of(list);
+			assert_eq!(defs.contains("<clipPath"), clips, "{svg}\n{defs}");
+			assert_eq!(defs.contains("<mask"), !clips, "{svg}\n{defs}");
+		}
+
+		// An outside stroke beneath it isn't hidden within the shape by drawing the fill over it, which would leave its inner half showing through
+		for (fill_paint, paint_order) in [(Graphic::Color(Item::new_from_element(Color::BLACK)), true), (faded_black(), false)] {
+			let mut list = square_covered_by(Coverage::new_fill(), fill_paint);
+			let red = Graphic::Color(Item::new_from_element(Color::RED));
+			let outside = Stroke {
+				align: StrokeAlign::Outside,
+				..Stroke::new(10.)
+			};
+			let mut appearance = list.attribute::<Appearance>(ATTR_APPEARANCE, 0).unwrap().clone();
+			appearance.replace_or_insert(Coverage::new_stroke(&outside), red, DAffine2::IDENTITY, CoverPlacement::Above);
+			list.set_attribute(ATTR_APPEARANCE, 0, appearance);
+
+			let (svg, defs) = svg_of(list);
+			assert_eq!(svg.contains("paint-order"), paint_order, "{svg}");
+			assert_eq!(defs.contains("alignment-"), !paint_order, "{svg}\n{defs}");
+		}
+
+		// A transparent stroke made opaque is drawn
+		let transparent_red = Color::from_rgbaf32_unchecked(1., 0., 0., 0.);
+		let made_opaque = Graphic::Color(effected_paint(transparent_red, [EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. })]));
+		let (svg, _) = svg_of(square_covered_by(Coverage::new_stroke(&Stroke::new(4.)), made_opaque));
+		assert!(svg.contains(r##"stroke="#ff0000""##), "{svg}");
+	}
+
+	#[test]
 	fn svg_endless_colors_carry_out_filters_over_the_area_in_view_in_nested_groups() {
 		use glam::UVec2;
 		use graphic_types::EffectOperation;

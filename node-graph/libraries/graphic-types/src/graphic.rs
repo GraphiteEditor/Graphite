@@ -648,16 +648,22 @@ impl Graphic {
 	pub fn is_guaranteed_fully_opaque(&self) -> bool {
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => false,
-			// The group's own opacity scales whatever it wraps, so full alpha there is a precondition
-			Graphic::Graphic(item) => item_opacity_is_full(item) && item.element().is_guaranteed_fully_opaque(),
-			Graphic::GraphicList(list) => !list.is_empty() && every_item_has_full_opacity(list) && list.iter_element_values().all(Graphic::is_guaranteed_fully_opaque),
-			Graphic::Vector(item) => vector_is_guaranteed_fully_opaque(
-				item.attribute_cloned_or(ATTR_OPACITY, 1.),
-				item.attribute_cloned_or(ATTR_OPACITY_FILL, 1.),
-				item.attribute::<Appearance>(ATTR_APPEARANCE),
-			),
+			// The group's own opacity and effects act on whatever it wraps, so they must keep it at full alpha
+			Graphic::Graphic(item) => item_opacity_is_full(item) && !item_effects_may_change_alpha(item) && item.element().is_guaranteed_fully_opaque(),
+			Graphic::GraphicList(list) => {
+				!list.is_empty() && every_item_has_full_opacity(list) && !list_effects_may_change_alpha(list) && list.iter_element_values().all(Graphic::is_guaranteed_fully_opaque)
+			}
+			Graphic::Vector(item) => {
+				!item_effects_may_change_alpha(item)
+					&& vector_is_guaranteed_fully_opaque(
+						item.attribute_cloned_or(ATTR_OPACITY, 1.),
+						item.attribute_cloned_or(ATTR_OPACITY_FILL, 1.),
+						item.attribute::<Appearance>(ATTR_APPEARANCE),
+					)
+			}
 			Graphic::VectorList(list) => {
 				!list.is_empty()
+					&& !list_effects_may_change_alpha(list)
 					&& (0..list.len()).all(|index| {
 						vector_is_guaranteed_fully_opaque(
 							list.attribute_cloned_or(ATTR_OPACITY, index, 1.),
@@ -669,11 +675,12 @@ impl Graphic {
 			Graphic::RasterCPU(_) | Graphic::RasterCPUList(_) => false,
 			Graphic::RasterGPU(_) | Graphic::RasterGPUList(_) => false,
 			Graphic::Generator(_) | Graphic::GeneratorList(_) => false,
-			Graphic::Color(item) => item_opacity_is_full(item) && item.element().is_opaque(),
-			Graphic::ColorList(list) => !list.is_empty() && every_item_has_full_opacity(list) && list.iter_element_values().all(|color| color.is_opaque()),
+			Graphic::Color(item) => item_opacity_is_full(item) && !item_effects_may_change_alpha(item) && item.element().is_opaque(),
+			Graphic::ColorList(list) => !list.is_empty() && every_item_has_full_opacity(list) && !list_effects_may_change_alpha(list) && list.iter_element_values().all(|color| color.is_opaque()),
 			// A `Clear` spread cuts off to transparency past the ends, and curved contours may leave gaps, leaving the rest of the region unpainted
 			Graphic::Gradient(item) => {
 				item_opacity_is_full(item)
+					&& !item_effects_may_change_alpha(item)
 					&& item.attribute_cloned_or_default::<GradientSpread>(ATTR_GRADIENT_SPREAD) != GradientSpread::Clear
 					&& gradient_paints_everywhere(&|key| item.attributes().get_any(key))
 					&& item.element().iter().all(|stop| stop.color.is_opaque())
@@ -681,6 +688,7 @@ impl Graphic {
 			Graphic::GradientList(list) => {
 				!list.is_empty()
 					&& every_item_has_full_opacity(list)
+					&& !list_effects_may_change_alpha(list)
 					&& (0..list.len()).all(|index| {
 						list.attribute_cloned_or_default::<GradientSpread>(ATTR_GRADIENT_SPREAD, index) != GradientSpread::Clear
 							&& gradient_paints_everywhere(&|key| list.attribute_any(key, index))
@@ -693,27 +701,41 @@ impl Graphic {
 	}
 
 	pub fn is_guaranteed_fully_transparent(&self) -> bool {
+		// An effect that might change alpha, like Make Opaque or a shadow, can show content its paints leave transparent, so only its opacity can hide it
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => true,
-			Graphic::Graphic(item) => item_opacity_is_zero(item) || item.element().is_guaranteed_fully_transparent(),
-			Graphic::GraphicList(list) => every_item_has_zero_opacity(list) || list.iter_element_values().all(Graphic::is_guaranteed_fully_transparent),
-			Graphic::Vector(item) => vector_is_guaranteed_fully_transparent(
-				item.attribute_cloned_or(ATTR_OPACITY, 1.),
-				item.attribute_cloned_or(ATTR_OPACITY_FILL, 1.),
-				item.attribute::<Appearance>(ATTR_APPEARANCE),
-			),
-			Graphic::VectorList(list) => (0..list.len()).all(|index| {
-				vector_is_guaranteed_fully_transparent(
-					list.attribute_cloned_or(ATTR_OPACITY, index, 1.),
-					list.attribute_cloned_or(ATTR_OPACITY_FILL, index, 1.),
-					list.attribute::<Appearance>(ATTR_APPEARANCE, index),
-				)
-			}),
-			Graphic::Color(item) => item_opacity_is_zero(item) || item.element().a() == 0.,
-			Graphic::ColorList(list) => every_item_has_zero_opacity(list) || list.iter_element_values().all(|color| color.a() == 0.),
+			Graphic::Graphic(item) => item_opacity_is_zero(item) || (!item_effects_may_change_alpha(item) && item.element().is_guaranteed_fully_transparent()),
+			Graphic::GraphicList(list) => every_item_has_zero_opacity(list) || (!list_effects_may_change_alpha(list) && list.iter_element_values().all(Graphic::is_guaranteed_fully_transparent)),
+			Graphic::Vector(item) => {
+				item_opacity_is_zero(item)
+					|| (!item_effects_may_change_alpha(item)
+						&& vector_is_guaranteed_fully_transparent(
+							item.attribute_cloned_or(ATTR_OPACITY, 1.),
+							item.attribute_cloned_or(ATTR_OPACITY_FILL, 1.),
+							item.attribute::<Appearance>(ATTR_APPEARANCE),
+							item.attribute::<Effects>(ATTR_EFFECTS),
+						))
+			}
+			Graphic::VectorList(list) => {
+				every_item_has_zero_opacity(list)
+					|| (!list_effects_may_change_alpha(list)
+						&& (0..list.len()).all(|index| {
+							vector_is_guaranteed_fully_transparent(
+								list.attribute_cloned_or(ATTR_OPACITY, index, 1.),
+								list.attribute_cloned_or(ATTR_OPACITY_FILL, index, 1.),
+								list.attribute::<Appearance>(ATTR_APPEARANCE, index),
+								list.attribute::<Effects>(ATTR_EFFECTS, index),
+							)
+						}))
+			}
+			Graphic::Color(item) => item_opacity_is_zero(item) || (!item_effects_may_change_alpha(item) && item.element().a() == 0.),
+			Graphic::ColorList(list) => every_item_has_zero_opacity(list) || (!list_effects_may_change_alpha(list) && list.iter_element_values().all(|color| color.a() == 0.)),
 			// A stopless ramp paints as solid black, matching `Gradient::evaluate`, so it counts as transparent only once it has stops
-			Graphic::Gradient(item) => item_opacity_is_zero(item) || (!item.element().is_empty() && item.element().iter().all(|stop| stop.color.a() == 0.)),
-			Graphic::GradientList(list) => every_item_has_zero_opacity(list) || list.iter_element_values().all(|stops| !stops.is_empty() && stops.iter().all(|stop| stop.color.a() == 0.)),
+			Graphic::Gradient(item) => item_opacity_is_zero(item) || (!item_effects_may_change_alpha(item) && !item.element().is_empty() && item.element().iter().all(|stop| stop.color.a() == 0.)),
+			Graphic::GradientList(list) => {
+				every_item_has_zero_opacity(list)
+					|| (!list_effects_may_change_alpha(list) && list.iter_element_values().all(|stops| !stops.is_empty() && stops.iter().all(|stop| stop.color.a() == 0.)))
+			}
 			// Their content is never inspected, so zeroed opacity is the only invisibility these can report
 			Graphic::RasterCPU(item) => item_opacity_is_zero(item),
 			Graphic::RasterGPU(item) => item_opacity_is_zero(item),
@@ -806,12 +828,13 @@ fn vector_is_guaranteed_fully_opaque(opacity: f64, opacity_fill: f64, appearance
 }
 
 /// Whether a vector object draws nothing visible, either through its opacity or through its paint.
-fn vector_is_guaranteed_fully_transparent(opacity: f64, opacity_fill: f64, appearance: Option<&Appearance>) -> bool {
+fn vector_is_guaranteed_fully_transparent(opacity: f64, opacity_fill: f64, appearance: Option<&Appearance>, effects: Option<&Effects>) -> bool {
 	if opacity <= f64::EPSILON {
 		return true;
 	}
 
-	let fills_invisible = opacity_fill <= f64::EPSILON
+	// Fill opacity fades the paints but not what effects paint at full strength, like overlays and shadows
+	let fills_invisible = (opacity_fill <= f64::EPSILON && effects.is_none_or(Effects::change_nothing))
 		|| appearance.is_none_or(|appearance| {
 			appearance
 				.covers_with_paints()
@@ -827,6 +850,16 @@ fn vector_is_guaranteed_fully_transparent(opacity: f64, opacity_fill: f64, appea
 	});
 
 	fills_invisible && strokes_invisible
+}
+
+/// Whether a lone item's effects might change its alpha, so its element's own alpha can't vouch for it being opaque or transparent.
+fn item_effects_may_change_alpha<T>(item: &Item<T>) -> bool {
+	item.attribute::<Effects>(ATTR_EFFECTS).is_some_and(Effects::may_change_alpha)
+}
+
+/// Whether the effects of any item of a list might change its alpha (see [`item_effects_may_change_alpha`]).
+fn list_effects_may_change_alpha<T>(list: &List<T>) -> bool {
+	(0..list.len()).any(|index| list.attribute::<Effects>(ATTR_EFFECTS, index).is_some_and(Effects::may_change_alpha))
 }
 
 /// Whether a lone item's opacity zeroes it out, independent of what its element holds.
@@ -1307,5 +1340,65 @@ mod graphic_is_opaque_tests {
 
 		let reduced = item.with_attribute(ATTR_OPACITY, 0.5);
 		assert!(!Graphic::Graphic(Box::new(reduced)).is_guaranteed_fully_opaque());
+	}
+
+	#[test]
+	fn effects_that_might_change_alpha_leave_content_neither_known_opaque_nor_known_transparent() {
+		use crate::adjustment::{Adjustment, LevelsRecord, LevelsSettings};
+		use crate::effects::EffectOperation;
+		use crate::vector_types::vector::style::Stroke;
+
+		let effected = |graphic: Graphic, operation: EffectOperation| Item::new_from_element(graphic).with_attribute(ATTR_EFFECTS, Effects::from_operations([operation]));
+		let colors = |alpha: f64, operation: EffectOperation| {
+			let color = Color::from_rgbaf32(1., 0., 0., alpha as f32).unwrap();
+			Graphic::ColorList(List::new_from_item(Item::new_from_element(color).with_attribute(ATTR_EFFECTS, Effects::from_operations([operation]))))
+		};
+		let make_opaque = || EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. });
+		let dissolve = || EffectOperation::Dissolve { opacity: 50., seed: 0 };
+		let levels = |record: LevelsRecord, alpha: LevelsRecord| {
+			EffectOperation::Adjustment(Adjustment::Levels(Box::new(LevelsSettings {
+				composite: record,
+				red: LevelsRecord::IDENTITY,
+				green: LevelsRecord::IDENTITY,
+				blue: LevelsRecord::IDENTITY,
+				alpha,
+			})))
+		};
+		let identity = LevelsRecord::IDENTITY;
+		let darkened = LevelsRecord { output_maximums: 50., ..identity };
+
+		// Adjustments keeping alpha leave paints as opaque or transparent as their colors
+		assert!(colors(1., EffectOperation::Adjustment(Adjustment::Invert)).is_guaranteed_fully_opaque());
+		assert!(colors(0., EffectOperation::Adjustment(Adjustment::Invert)).is_guaranteed_fully_transparent());
+		assert!(colors(1., levels(darkened, identity)).is_guaranteed_fully_opaque());
+
+		// Effects that might fade a paint, or show a transparent one, leave it unknown
+		assert!(!colors(1., dissolve()).is_guaranteed_fully_opaque());
+		assert!(!colors(1., levels(identity, darkened)).is_guaranteed_fully_opaque());
+		assert!(!colors(0., make_opaque()).is_guaranteed_fully_transparent());
+		assert!(!colors(0., make_opaque()).is_guaranteed_to_cover_opaquely());
+
+		// A group's own effects act on all it wraps, though its zero opacity still hides it
+		assert!(!Graphic::Graphic(Box::new(effected(color_graphic(1.), dissolve()))).is_guaranteed_fully_opaque());
+		assert!(!Graphic::Graphic(Box::new(effected(color_graphic(0.), make_opaque()))).is_guaranteed_fully_transparent());
+		assert!(Graphic::Graphic(Box::new(effected(color_graphic(0.), make_opaque()).with_attribute(ATTR_OPACITY, 0.))).is_guaranteed_fully_transparent());
+
+		// A vector's own effects, like a shadow cast by a shape with no visible paint, do too
+		let mut shape = Item::new_from_element(Vector::default());
+		shape.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_stroke(&Stroke::new(4.)), color_graphic(0.)));
+		assert!(Graphic::Vector(Box::new(shape.clone())).is_guaranteed_fully_transparent());
+		let shadowed = shape
+			.clone()
+			.with_attribute(ATTR_EFFECTS, Effects::from_operations([EffectOperation::default_for(crate::effects::EffectKind::DropShadow)]));
+		assert!(!Graphic::Vector(Box::new(shadowed)).is_guaranteed_fully_transparent());
+
+		// Zero fill opacity hides a vector's paints but not an overlay its effects paint over them, though that keeps alpha
+		let mut filled = Item::new_from_element(Vector::default()).with_attribute(ATTR_OPACITY_FILL, 0.);
+		filled.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), color_graphic(1.)));
+		assert!(Graphic::Vector(Box::new(filled.clone())).is_guaranteed_fully_transparent());
+		let overlay = EffectOperation::default_for(crate::effects::EffectKind::PaintOverlay);
+		assert!(matches!(overlay, EffectOperation::Adjustment(Adjustment::ColorOverlay { .. })), "{overlay:?}");
+		let overlaid = filled.with_attribute(ATTR_EFFECTS, Effects::from_operations([overlay]));
+		assert!(!Graphic::Vector(Box::new(overlaid)).is_guaranteed_fully_transparent());
 	}
 }

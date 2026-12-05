@@ -2054,4 +2054,72 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn adjustments_changing_alpha_are_known_to_without_running_their_kernels() {
+		use core_types::transfer_curve::TransferCurve;
+		use glam::DVec2;
+		use graphic_types::effects::{EffectKind, EffectOperation};
+
+		let kinds = [
+			EffectKind::Desaturate,
+			EffectKind::GammaCorrection,
+			EffectKind::MakeOpaque,
+			EffectKind::BrightnessContrast,
+			EffectKind::Levels,
+			EffectKind::Curves,
+			EffectKind::BlackAndWhite,
+			EffectKind::HueSaturation,
+			EffectKind::Invert,
+			EffectKind::Threshold,
+			EffectKind::GradientMap,
+			EffectKind::Vibrance,
+			EffectKind::ChannelMixer,
+			EffectKind::SelectiveColor,
+			EffectKind::Posterize,
+			EffectKind::Exposure,
+			EffectKind::ColorBalance,
+			EffectKind::PhotoFilter,
+			EffectKind::ColorLookup,
+			EffectKind::Solarize,
+		];
+		let defaults = kinds.map(|kind| match EffectOperation::default_for(kind) {
+			EffectOperation::Adjustment(adjustment) => adjustment,
+			operation => panic!("{kind} isn't an adjustment: {operation:?}"),
+		});
+
+		// Levels and Curves change alpha by their alpha records and curves, and nothing else of theirs
+		let identity = settings::LevelsRecord::IDENTITY;
+		let darkened = settings::LevelsRecord { output_maximums: 50., ..identity };
+		let levels = |composite, alpha| {
+			Adjustment::Levels(Box::new(settings::LevelsSettings {
+				composite,
+				red: identity,
+				green: identity,
+				blue: identity,
+				alpha,
+			}))
+		};
+		let curve = TransferCurve::new(vec![DVec2::ZERO, DVec2::new(1., 0.5)]);
+		let curves = |composite: TransferCurve, alpha: TransferCurve| {
+			Adjustment::Curves(Box::new(settings::CurvesSettings {
+				composite,
+				alpha,
+				..Default::default()
+			}))
+		};
+		// An alpha curve with points added along the diagonal still leaves alpha as it is
+		let diagonal = TransferCurve::new(vec![DVec2::ZERO, DVec2::splat(0.25), DVec2::splat(0.75), DVec2::ONE]);
+		let settings = [
+			levels(darkened, identity),
+			levels(identity, darkened),
+			curves(curve.clone(), TransferCurve::default()),
+			curves(TransferCurve::default(), curve),
+			curves(TransferCurve::default(), diagonal),
+		];
+
+		for adjustment in defaults.iter().chain(&settings) {
+			assert_eq!(adjustment.may_change_alpha(), !preserves_alpha(adjustment), "{adjustment:?}");
+		}
+	}
 }
