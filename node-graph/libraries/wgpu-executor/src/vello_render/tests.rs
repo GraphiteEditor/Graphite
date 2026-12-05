@@ -7,7 +7,7 @@ use crate::WgpuExecutor;
 use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
 use graphic_types::MinimumMaximumMode;
-use graphic_types::vector_types::gradient::{GradientModel, GradientSpread};
+use graphic_types::vector_types::gradient::{GradientDirection, GradientModel, GradientSpread};
 use rendering::vello_scene_builder::VelloSceneBuilder;
 use vello_gpu::kurbo::{Affine, BezPath, Line, ParamCurve, PathSeg, Point, Rect, Stroke, Vec2};
 use vello_gpu::peniko::{self, Color, Fill};
@@ -591,7 +591,7 @@ fn apollonian_gradients_match_their_cpu_evaluation() {
 		[0.9, 0.6],
 		[0.6, 1.],
 	] {
-		let GradientShape::Apollonian(parameters) = GradientShape::new(curvatures[0], curvatures[1], GradientModel::Apollonian, placement) else {
+		let GradientShape::Apollonian(parameters) = GradientShape::new(curvatures[0], curvatures[1], GradientModel::Apollonian, GradientDirection::Along, placement) else {
 			panic!("curvatures {curvatures:?} should draw Apollonian circles");
 		};
 		let graphic = curved_black_to_white_gradient(placement, Some(curvatures), GradientModel::Apollonian);

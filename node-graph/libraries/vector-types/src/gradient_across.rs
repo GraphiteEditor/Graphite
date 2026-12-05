@@ -13,6 +13,14 @@ use std::f64::consts::TAU;
 /// How far apart a cone's two centers may be, relative to its size, for it to be drawn as concentric circles.
 const CONCENTRIC_TOLERANCE: f64 = 1e-9;
 
+/// A gradient read across its contours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientAcross {
+	pub chart: AcrossChart,
+	/// The form its curvatures make, if either.
+	pub form: Option<GradientForm>,
+}
+
 /// How each point of a gradient read across its contours finds its position `v`, in gradient space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AcrossChart {
