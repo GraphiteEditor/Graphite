@@ -29,6 +29,34 @@ fn edges_from(cache: &mut CompileCache, wire: &TypeDescription) -> Vec<(AdapterK
 	edges.into_iter().map(|edge| (edge.kind, cache.builder.interner().identifier(edge.identifier).to_string())).collect()
 }
 
+fn lossy_by_conversion(cache: &mut CompileCache, wire: &TypeDescription) -> Vec<(String, bool)> {
+	let wire = cache.builder.interner_mut().intern_description(wire);
+	let mut conversions: Vec<(String, bool)> = cache
+		.registry
+		.adapter_edges_from(wire)
+		.iter()
+		.map(|edge| (cache.builder.interner().identifier(edge.identifier).to_string(), edge.lossy))
+		.collect();
+	conversions.sort();
+	conversions
+}
+
+#[test]
+fn conversions_on_a_cycle_are_lossy_and_others_lose_purity() {
+	let mut cache = CompileCache::new(&RegistryDescription {
+		context: concrete("Context"),
+		signatures: vec![
+			adapter_row("Truncate", item("f64"), item("i64")),
+			adapter_row("Widen", item("i64"), item("f64")),
+			adapter_row("Format", item("f64"), item("String")),
+		],
+		nodes: ["Truncate", "Widen", "Format"].map(|identifier| adapter_node(identifier, AdapterKind::Conversion)).into(),
+	});
+
+	assert_eq!(lossy_by_conversion(&mut cache, &item("f64")), [("Format".to_string(), false), ("Truncate".to_string(), true)]);
+	assert_eq!(lossy_by_conversion(&mut cache, &item("i64")), [("Widen".to_string(), true)]);
+}
+
 #[test]
 fn adapter_rows_are_indexed_by_the_wire_they_adapt() {
 	let mut cache = CompileCache::new(&RegistryDescription {

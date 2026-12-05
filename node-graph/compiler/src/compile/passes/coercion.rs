@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Cost {
-	conversions: usize,
+	lossy_conversions: usize,
+	purity_losing_conversions: usize,
 	rank_adapters: usize,
 }
 
@@ -26,10 +27,11 @@ pub(crate) type CoercionCache = FxHashMap<IrTypeId, Arc<[Coercion]>>;
 
 impl Cost {
 	pub(crate) fn total(coercions: &[Coercion]) -> Self {
-		Self {
-			conversions: coercions.iter().filter(|coercion| coercion.adapters.conversion.is_some()).count(),
-			rank_adapters: coercions.iter().filter(|coercion| coercion.adapters.rank.is_some()).count(),
-		}
+		coercions.iter().map(|coercion| coercion.adapters.cost()).fold(Self::default(), |total, cost| Self {
+			lossy_conversions: total.lossy_conversions + cost.lossy_conversions,
+			purity_losing_conversions: total.purity_losing_conversions + cost.purity_losing_conversions,
+			rank_adapters: total.rank_adapters + cost.rank_adapters,
+		})
 	}
 }
 
@@ -40,7 +42,8 @@ impl InputAdapters {
 
 	fn cost(self) -> Cost {
 		Cost {
-			conversions: usize::from(self.conversion.is_some()),
+			lossy_conversions: usize::from(self.conversion.is_some_and(|conversion| conversion.lossy)),
+			purity_losing_conversions: usize::from(self.conversion.is_some_and(|conversion| !conversion.lossy)),
 			rank_adapters: usize::from(self.rank.is_some()),
 		}
 	}

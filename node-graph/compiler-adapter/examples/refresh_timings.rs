@@ -8,7 +8,7 @@ use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{InputDescription, TypeDescription, ValueDescription};
 use graphene_compiler::ids::{DocumentId, NetworkLocation, NodeId};
-use graphene_compiler::ir::IrNodeId;
+use graphene_compiler::ir::{IrNodeId, IrNodeKind, IrType, IrTypeId};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler_adapter::{import_document, registry_description};
@@ -53,9 +53,12 @@ fn main() {
 	let registry = registry_description(&concrete!(Context), signatures, node_metadata.iter());
 	drop(node_metadata);
 
+	let registry_build = median((0..10).map(|_| time(|| CompileCache::new(&registry))).collect());
+	println!("registry build: {registry_build:.3?}");
+
 	println!(
-		"{:>26} {:>7} {:>14} {:>14} {:>16} {:>12} {:>10} {:>9} {:>7}",
-		"document", "nodes", "import+refresh", "value edit", "structural edit", "cold compile", "recompile", "IR nodes", "errors"
+		"{:>26} {:>7} {:>14} {:>14} {:>16} {:>12} {:>10} {:>9} {:>7} {:>16}",
+		"document", "nodes", "import+refresh", "value edit", "structural edit", "cold compile", "recompile", "IR nodes", "errors", "selections"
 	);
 
 	for name in DEMO_ART {
@@ -137,15 +140,24 @@ fn main() {
 		let compiled = compile(DOCUMENT, &document, &mut cache);
 		let ir_node_count = reachable_node_count(&compiled);
 		let error_count = compiled.errors.len();
+		let selections = selection_fingerprint(&compiled);
 
-		println!("{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?} {cold_compile:>12.3?} {recompile:>10.3?} {ir_node_count:>9} {error_count:>7}");
+		println!(
+			"{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?} {cold_compile:>12.3?} {recompile:>10.3?} {ir_node_count:>9} {error_count:>7} {selections:016x}"
+		);
 		if let Some(error) = compiled.errors.first() {
 			println!("{:>26} first error: {error:?}", "");
 		}
 	}
 }
 
-fn reachable_node_count(compiled: &CompiledGraph) -> usize {
+fn time<Output>(work: impl FnOnce() -> Output) -> Duration {
+	let start = Instant::now();
+	std::hint::black_box(work());
+	start.elapsed()
+}
+
+fn reachable_nodes(compiled: &CompiledGraph) -> FxHashSet<IrNodeId> {
 	let mut visited = FxHashSet::default();
 	let mut pending: Vec<IrNodeId> = compiled.exports.iter().flatten().copied().collect();
 	while let Some(id) = pending.pop() {
@@ -153,5 +165,32 @@ fn reachable_node_count(compiled: &CompiledGraph) -> usize {
 			pending.extend_from_slice(compiled.inputs(id));
 		}
 	}
-	visited.len()
+	visited
+}
+
+fn reachable_node_count(compiled: &CompiledGraph) -> usize {
+	reachable_nodes(compiled).len()
+}
+
+fn selection_fingerprint(compiled: &CompiledGraph) -> u64 {
+	let mut selections: Vec<String> = reachable_nodes(compiled)
+		.into_iter()
+		.filter_map(|id| {
+			let node = compiled.node(id);
+			let IrNodeKind::Proto { identifier, .. } = node.kind else { return None };
+			Some(format!("{}: {}", compiled.identifier(identifier), type_name(compiled, node.ty)))
+		})
+		.collect();
+	selections.sort();
+	ContentHash::of(&selections).0[0]
+}
+
+fn type_name(compiled: &CompiledGraph, ty: IrTypeId) -> String {
+	match compiled.ty(ty) {
+		IrType::Generic(name) => format!("'{}", compiled.type_name(name)),
+		IrType::Concrete(name) => compiled.type_name(name).to_string(),
+		IrType::Function { argument, output } => format!("{} -> {}", type_name(compiled, argument), type_name(compiled, output)),
+		IrType::Item(element) => format!("Item<{}>", type_name(compiled, element)),
+		IrType::List(element) => format!("List<{}>", type_name(compiled, element)),
+	}
 }
