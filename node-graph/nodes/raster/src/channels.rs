@@ -117,7 +117,7 @@ mod tests {
 	fn rendered(graphic: &Item<Graphic>, size: UVec2) -> Option<Vec<[u8; 4]>> {
 		use rendering::{Render, RenderParams};
 
-		let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::new())?;
+		let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())?;
 		let list = core_types::list::List::new_from_item(graphic.clone());
 		let draw = &mut |scene: &mut rendering::vello_scene_builder::VelloSceneBuilder| list.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default());
 		let texture = executor.render_vello(size, DAffine2::IDENTITY, draw).expect("the graphic should render");

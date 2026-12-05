@@ -140,7 +140,7 @@ impl Compiled {
 	fn new(network: NodeNetwork) -> Option<Self> {
 		// One GPU shared by the tests, since setting up a device costs far more than a test's evaluations
 		static GPU: std::sync::OnceLock<Option<wgpu_executor::WgpuExecutor>> = std::sync::OnceLock::new();
-		let gpu = GPU.get_or_init(|| futures::executor::block_on(wgpu_executor::WgpuExecutor::new())).clone()?;
+		let gpu = GPU.get_or_init(|| futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())).clone()?;
 		let application_io = PlatformApplicationIo::new_with_executor(gpu);
 		Some(Self::with_application_io(network, application_io))
 	}

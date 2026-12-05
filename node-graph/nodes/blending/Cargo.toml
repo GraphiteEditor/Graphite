@@ -31,3 +31,10 @@ glam = { workspace = true }
 
 # Optional workspace dependencies
 serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Local dependencies
+wgpu-executor = { workspace = true }
+
+# Workspace dependencies
+futures = { workspace = true }

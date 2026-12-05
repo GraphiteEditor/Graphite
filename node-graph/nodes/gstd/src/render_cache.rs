@@ -797,7 +797,9 @@ mod tests {
 
 	#[test]
 	fn regions_out_of_view_are_held_weakly_and_those_in_view_strongly() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let mut pool = Vec::new();
@@ -812,7 +814,9 @@ mod tests {
 
 	#[test]
 	fn a_parked_region_back_in_view_is_reused() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let (_, parked) = show(&cache, &context.device, &view(0), &zoom(1));
@@ -823,7 +827,9 @@ mod tests {
 
 	#[test]
 	fn a_parked_region_the_pool_evicted_is_rendered_again() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let (_, evicted) = show(&cache, &context.device, &view(0), &zoom(1));
@@ -837,7 +843,9 @@ mod tests {
 
 	#[test]
 	fn the_regions_of_an_earlier_cache_key_are_reused_on_returning_to_it() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let (_, parked) = show(&cache, &context.device, &view(0), &zoom(1));
@@ -848,7 +856,9 @@ mod tests {
 
 	#[test]
 	fn the_regions_of_cache_keys_older_than_the_most_recent_ones_are_released() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let (_, oldest) = show(&cache, &context.device, &view(0), &zoom(0));

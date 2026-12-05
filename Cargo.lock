@@ -585,6 +585,7 @@ name = "blending-nodes"
 version = "0.0.0"
 dependencies = [
  "core-types",
+ "futures",
  "glam",
  "graphic-types",
  "node-macro",
@@ -592,6 +593,7 @@ dependencies = [
  "serde",
  "text-nodes",
  "vector-types",
+ "wgpu-executor",
 ]
 
 [[package]]

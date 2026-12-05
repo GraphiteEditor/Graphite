@@ -250,7 +250,7 @@ mod tests {
 
 	#[test]
 	fn an_svg_render_is_partial_until_its_readback_lands() {
-		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
 		let tasks = Arc::new(HeldTasks::default());
 		let runtime = AsyncRuntime::new(tasks.clone());
 		let slot = SvgReadbackSlot::default();
@@ -347,7 +347,7 @@ mod tests {
 
 	#[test]
 	fn evaluations_of_content_in_view_draw_the_same_placeholders_so_its_readback_finishes_them() {
-		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
 		let tasks = Arc::new(HeldTasks::default());
 		let runtime = AsyncRuntime::new(tasks.clone());
 		let (slot, in_view) = (SvgReadbackSlot::default(), SvgInViewSlot::default());
@@ -376,7 +376,7 @@ mod tests {
 
 	#[test]
 	fn a_render_for_another_view_cancels_the_readback_of_the_one_it_replaces() {
-		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
 		let tasks = Arc::new(HeldTasks::default());
 		let runtime = AsyncRuntime::new(tasks.clone());
 		let slot = SvgReadbackSlot::default();
@@ -401,7 +401,7 @@ mod tests {
 
 	#[test]
 	fn a_readback_underway_is_cancelled_once_its_slot_is_dropped() {
-		let Some(executor) = futures::executor::block_on(WgpuExecutor::new()) else { return };
+		let Some(executor) = futures::executor::block_on(WgpuExecutor::for_tests()) else { return };
 		let tasks = Arc::new(HeldTasks::default());
 		let runtime = AsyncRuntime::new(tasks.clone());
 		let slot = SvgReadbackSlot::default();
