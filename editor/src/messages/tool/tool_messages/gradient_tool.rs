@@ -1,8 +1,8 @@
 use super::tool_prelude::*;
 use crate::consts::{
-	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_MAGENTA, COLOR_OVERLAY_WHITE, DRAG_THRESHOLD, GRADIENT_CONTOUR_RIM_GRAB_DISTANCE, GRADIENT_CONTOUR_SNAP_DISTANCE, GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT,
-	GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH, GRADIENT_MIDPOINT_DIAMOND_RADIUS, GRADIENT_MIDPOINT_MAX, GRADIENT_MIDPOINT_MIN, GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH, GRADIENT_STOP_MIN_VIEWPORT_GAP,
-	GRADIENT_STOP_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, SEGMENT_INSERTION_DISTANCE, SEGMENT_OVERLAY_SIZE, SELECTION_THRESHOLD,
+	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_MAGENTA, COLOR_OVERLAY_WHITE, DOUBLE_CLICK_ALLOWED_TRAVEL, DOUBLE_CLICK_MILLISECONDS, DRAG_THRESHOLD, GRADIENT_CONTOUR_RIM_GRAB_DISTANCE,
+	GRADIENT_CONTOUR_SNAP_DISTANCE, GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT, GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH, GRADIENT_MIDPOINT_DIAMOND_RADIUS, GRADIENT_MIDPOINT_MAX, GRADIENT_MIDPOINT_MIN,
+	GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH, GRADIENT_STOP_MIN_VIEWPORT_GAP, GRADIENT_STOP_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, SEGMENT_INSERTION_DISTANCE, SEGMENT_OVERLAY_SIZE, SELECTION_THRESHOLD,
 };
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::overlays::utility_types::{GizmoEmphasis, OverlayContext};
@@ -1282,6 +1282,42 @@ impl SelectedGradient {
 		self.appearance.can_move_focus(self.initial_curvatures)
 	}
 
+	/// The index of the color stop sitting at the end of the line being dragged, if any.
+	fn end_stop_index(&self) -> Option<usize> {
+		let end_position = match self.dragging {
+			GradientDragTarget::Start => 0.,
+			GradientDragTarget::End => 1.,
+			_ => return None,
+		};
+		let cyclic = self.appearance.settings.cyclic;
+		(0..self.gradient.len()).find(|&index| (self.gradient.position(index, cyclic) - end_position).abs() < f64::EPSILON * 1000.)
+	}
+
+	/// Leaves a copy of the stop being dragged at `origin` along the ramp where its drag began, or takes that copy back out, to match `wanted`.
+	fn reconcile_duplicate(&mut self, origin: f64, duplicated: &mut bool, wanted: bool) {
+		let GradientDragTarget::Stop(dragged) = self.dragging else { return };
+		let cyclic = self.appearance.settings.cyclic;
+
+		if wanted && !*duplicated {
+			let Some(copy) = self.gradient.duplicate_stop(dragged, origin, cyclic) else { return };
+			if copy <= dragged {
+				self.dragging = GradientDragTarget::Stop(dragged + 1);
+			}
+			*duplicated = true;
+		} else if !wanted && *duplicated {
+			// The copy is the other stop of the dragged one's color still sitting where the drag began
+			let color = self.gradient.color(dragged);
+			let at_origin = |index: usize| (self.gradient.position(index, cyclic) - origin).abs() < f64::EPSILON * 1000.;
+			if let Some(copy) = (0..self.gradient.len()).find(|&index| index != dragged && at_origin(index) && self.gradient.color(index) == color) {
+				self.gradient.remove(copy);
+				if copy < dragged {
+					self.dragging = GradientDragTarget::Stop(dragged - 1);
+				}
+			}
+			*duplicated = false;
+		}
+	}
+
 	/// Set the curvatures, along with the form they make, if either.
 	fn set_curvatures(&mut self, curvatures: [f64; 2]) {
 		let form = GradientForm::from_curvatures(curvatures);
@@ -1455,6 +1491,12 @@ struct GradientToolData {
 	color_picker_transaction_open: bool,
 	/// The layer and end of the contour handle the last press took hold of, which a double-click straightens.
 	contour_press: Option<(LayerNodeIdentifier, GradientEnd)>,
+	/// When and where (in the viewport) the last press was released without dragging, which a press soon after there makes the second of a double-click.
+	last_click: Option<(u64, DVec2)>,
+	/// Where along the ramp the stop being dragged began, if Alt may leave a copy of it there, which a stop the drag inserted can't.
+	duplicable_from: Option<f64>,
+	/// Whether the copy Alt leaves of the stop being dragged is in the gradient.
+	duplicated: bool,
 }
 
 impl Fsm for GradientToolFsmState {
@@ -1832,20 +1874,22 @@ impl Fsm for GradientToolFsmState {
 					return ready_default;
 				}
 
-				// Find the minimum and maximum positions
+				// Deleting an end's stop removes that end's segment, moving the end onto the next stop, while the other end keeps any stretch past its outermost stop
 				let positions = selected_gradient.gradient.positions(selected_gradient.appearance.settings.cyclic);
-				let min_position = positions.iter().copied().reduce(f64::min).expect("No min");
-				let max_position = positions.iter().copied().reduce(f64::max).expect("No max");
+				let (span_start, span_end) = match selected_gradient.dragging {
+					GradientDragTarget::Start => (positions.iter().copied().reduce(f64::min).unwrap_or(0.), 1.),
+					GradientDragTarget::End => (0., positions.iter().copied().reduce(f64::max).unwrap_or(1.)),
+					_ => (0., 1.),
+				};
+				if (span_start, span_end) != (0., 1.) && span_end - span_start > f64::EPSILON {
+					let gradient_transform = selected_gradient.appearance.transform;
+					let (local_start, local_end) = (gradient_transform.transform_point2(DVec2::ZERO), gradient_transform.transform_point2(DVec2::X));
+					selected_gradient.appearance.transform = build_transform_with_y_preservation(gradient_transform, local_start.lerp(local_end, span_start), local_start.lerp(local_end, span_end));
 
-				let gradient_transform = selected_gradient.appearance.transform;
-				let (local_start, local_end) = (gradient_transform.transform_point2(DVec2::ZERO), gradient_transform.transform_point2(DVec2::X));
-				selected_gradient.appearance.transform = build_transform_with_y_preservation(gradient_transform, local_start.lerp(local_end, min_position), local_start.lerp(local_end, max_position));
+					let remapped: Vec<f64> = positions.into_iter().map(|position| (position - span_start) / (span_end - span_start)).collect();
+					selected_gradient.gradient.set_positions(&remapped);
+				}
 
-				// Remap the positions
-				let remapped: Vec<f64> = positions.into_iter().map(|position| (position - min_position) / (max_position - min_position)).collect();
-				selected_gradient.gradient.set_positions(&remapped);
-
-				// Render the new gradient
 				selected_gradient.render_gradient(responses);
 				responses.add(DocumentMessage::CommitTransaction);
 				responses.add(InspectorMessage::Refresh);
@@ -2030,14 +2074,15 @@ impl Fsm for GradientToolFsmState {
 								// No offset when inserting a new stop, it should be exactly under the mouse
 								selected_gradient.render_gradient(responses);
 								tool_data.selected_gradient = Some(selected_gradient);
-								drag_hint = Some(GradientDragHintState::Stop);
+								drag_hint = Some(GradientDragHintState::InsertedStop);
 							}
 						}
 					}
 				}
 
 				// Alt takes hold of a start point inside an end circle as its focus, rather than as the line's end
-				if input.keyboard.get(Key::Alt as usize)
+				let alt = input.keyboard.get(Key::Alt as usize);
+				if alt
 					&& let Some(selected_gradient) = &mut tool_data.selected_gradient
 					&& selected_gradient.dragging == GradientDragTarget::Start
 					&& selected_gradient.can_move_focus()
@@ -2045,6 +2090,31 @@ impl Fsm for GradientToolFsmState {
 					selected_gradient.dragging = GradientDragTarget::Focus;
 					drag_hint = Some(GradientDragHintState::Focus);
 				}
+
+				// Alt or the second press of a double-click takes the color stop sitting at an end off it, rather than moving that end
+				let second_press = tool_data
+					.last_click
+					.take()
+					.is_some_and(|(time, position)| input.time.saturating_sub(time) <= DOUBLE_CLICK_MILLISECONDS && position.distance(input.mouse.position) <= DOUBLE_CLICK_ALLOWED_TRAVEL);
+				let mut taken_off_end = false;
+				if (alt || second_press)
+					&& let Some(selected_gradient) = &mut tool_data.selected_gradient
+					&& let Some(index) = selected_gradient.end_stop_index()
+				{
+					selected_gradient.dragging = GradientDragTarget::Stop(index);
+					drag_hint = Some(GradientDragHintState::Stop);
+					taken_off_end = true;
+				}
+
+				// A stop taken hold of along the line (not inserted or off an end) can have Alt leave a copy where its drag began, like the color picker's gradient strip
+				tool_data.duplicated = false;
+				tool_data.duplicable_from = match (&tool_data.selected_gradient, drag_hint) {
+					(Some(selected_gradient), Some(GradientDragHintState::Stop)) if !taken_off_end => match selected_gradient.dragging {
+						GradientDragTarget::Stop(index) => Some(selected_gradient.gradient.position(index, selected_gradient.appearance.settings.cyclic)),
+						_ => None,
+					},
+					_ => None,
+				};
 
 				// Initialize `gradient_angle` from the existing gradient so Ctrl (lock angle) works from the first mouse move
 				if let Some(selected_gradient) = &tool_data.selected_gradient {
@@ -2163,6 +2233,12 @@ impl Fsm for GradientToolFsmState {
 					let press_unsnapped_viewport = document_to_viewport.transform_point2(tool_data.drag_start_unsnapped) + tool_data.auto_pan_shift;
 					tool_data.auto_pan_shift = DVec2::ZERO;
 
+					// Alt held past the drag threshold leaves a copy of the stop where its drag began, which letting go of Alt takes back
+					if let Some(origin) = tool_data.duplicable_from {
+						let wanted = input.keyboard.get(Key::Alt as usize) && mouse.distance(press_unsnapped_viewport) > DRAG_THRESHOLD;
+						selected_gradient.reconcile_duplicate(origin, &mut tool_data.duplicated, wanted);
+					}
+
 					selected_gradient.update_gradient(
 						mouse,
 						responses,
@@ -2207,6 +2283,12 @@ impl Fsm for GradientToolFsmState {
 				state
 			}
 			(GradientToolFsmState::Drawing { .. }, GradientToolMessage::PointerUp) => {
+				// A release where the press began is a click, which a press there soon after makes a double-click
+				let press = document.metadata().document_to_viewport.transform_point2(tool_data.drag_start_unsnapped);
+				let clicked = input.mouse.position.distance(press) <= DRAG_THRESHOLD;
+				tool_data.last_click = clicked.then_some((input.time, input.mouse.position));
+				tool_data.duplicable_from = None;
+
 				// A new gradient released where it was pressed is a click, so anything its drag wrote along the way is taken back
 				if tool_data.selected_gradient.as_ref().is_some_and(|selected| selected.dragging == GradientDragTarget::New) {
 					let press = document.metadata().document_to_viewport.transform_point2(tool_data.drag_start_unsnapped);
@@ -2301,8 +2383,9 @@ impl Fsm for GradientToolFsmState {
 					}
 					GradientHoverTarget::Stop => {
 						groups.push(HintGroup(vec![HintInfo::mouse(MouseMotion::LmbDrag, "Move Color Stop")]));
+						groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Duplicate Color Stop")]));
 					}
-					GradientHoverTarget::Endpoint { moves_focus } => {
+					GradientHoverTarget::Endpoint { moves_focus, has_stop } => {
 						groups.push(HintGroup(vec![
 							HintInfo::mouse(MouseMotion::LmbDrag, "Move Gradient End"),
 							HintInfo::keys([Key::Shift], "15° Increments").prepend_plus(),
@@ -2310,6 +2393,8 @@ impl Fsm for GradientToolFsmState {
 						]));
 						if *moves_focus {
 							groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Move Focus")]));
+						} else if *has_stop {
+							groups.push(HintGroup(vec![HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Separate Color Stop")]));
 						}
 					}
 					GradientHoverTarget::Midpoint { resettable } => {
@@ -2360,9 +2445,14 @@ impl Fsm for GradientToolFsmState {
 					groups.push(HintGroup(vec![HintInfo::keys([Key::Shift], "15° Increments"), HintInfo::keys([Key::Control], "Lock Angle")]));
 				}
 
+				// An existing stop being dragged can leave a copy where it began
+				if matches!(drag_hint, GradientDragHintState::Stop) {
+					groups.push(HintGroup(vec![HintInfo::keys([Key::Alt], "Duplicate Color Stop")]));
+				}
+
 				// Delete/reset hint while dragging
 				match drag_hint {
-					GradientDragHintState::EndStop | GradientDragHintState::Stop => {
+					GradientDragHintState::EndStop | GradientDragHintState::Stop | GradientDragHintState::InsertedStop => {
 						groups.push(HintGroup(vec![HintInfo::keys([Key::Backspace], "Delete Color Stop")]));
 					}
 					GradientDragHintState::Midpoint { resettable: true } => {
@@ -2469,11 +2559,11 @@ fn detect_hover_target(mouse: DVec2, document: &DocumentMessageHandler, viewport
 			Some(LineHandle::Stop(index)) if !at_end(gradient.position(index, appearance.settings.cyclic)) => return GradientHoverTarget::Stop,
 			Some(LineHandle::Stop(index)) => {
 				let moves_focus = start_moves_focus && gradient.position(index, appearance.settings.cyclic).abs() < f64::EPSILON * 1000.;
-				return GradientHoverTarget::Endpoint { moves_focus };
+				return GradientHoverTarget::Endpoint { moves_focus, has_stop: true };
 			}
 			Some(LineHandle::Endpoint(which)) => {
 				let moves_focus = start_moves_focus && which == GradientEnd::Start;
-				return GradientHoverTarget::Endpoint { moves_focus };
+				return GradientHoverTarget::Endpoint { moves_focus, has_stop: false };
 			}
 			None => {}
 		}
@@ -2731,6 +2821,8 @@ enum GradientHoverTarget {
 	Endpoint {
 		/// Whether it's the start of a gradient with a focus that Alt takes hold of instead.
 		moves_focus: bool,
+		/// Whether a color stop sits at it, which Alt takes off it.
+		has_stop: bool,
 	},
 	Midpoint {
 		resettable: bool,
@@ -2757,6 +2849,8 @@ enum GradientDragHintState {
 	Endpoint,
 	EndStop,
 	Stop,
+	/// A stop the drag itself inserted, which Alt can't duplicate.
+	InsertedStop,
 	Midpoint {
 		resettable: bool,
 	},
@@ -5083,7 +5177,7 @@ mod test_gradient {
 		let radius = center.distance(gradient_point(&editor, layer, DVec2::X));
 		let hovered = detect_hover_target(center, editor.active_document(), &ViewportMessageHandler::default());
 		assert!(
-			matches!(hovered, GradientHoverTarget::Endpoint { moves_focus: false }),
+			matches!(hovered, GradientHoverTarget::Endpoint { moves_focus: false, .. }),
 			"the start should be hovered without a focus, not {hovered:?}"
 		);
 		drag_between(&mut editor, center, center + DVec2::new(-0.3, 0.2) * radius, ModifierKeys::ALT).await;
@@ -5310,6 +5404,105 @@ mod test_gradient {
 			dragged.transform
 		);
 		assert_curvatures(fill_curvatures(&editor, fill_node_id), [0., 0.], "the linear gradient");
+	}
+
+	/// The positions of the stops of the gradient a Fill node holds, in order along the ramp.
+	async fn fill_stop_positions(editor: &mut EditorTestUtils) -> Vec<f64> {
+		let (gradient, _) = get_gradient_from_fill(editor).await;
+		let mut stops = gradient.stops.clone();
+		stops.sort(false);
+		stops.iter().map(|stop| stop.position).collect()
+	}
+
+	#[tokio::test]
+	async fn alt_or_a_double_click_drag_takes_an_end_stop_off_its_end() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, _) = fill_gradient_layer(&mut editor).await;
+		let at = |editor: &EditorTestUtils, position: f64| gradient_point(editor, layer, DVec2::new(position, 0.));
+		let hovered = |editor: &EditorTestUtils, point: DVec2| detect_hover_target(point, editor.active_document(), &ViewportMessageHandler::default());
+
+		// Ctrl-dragging an end moves it at a locked angle, leaving its stop on it
+		let (end, target) = (at(&editor, 1.), at(&editor, 0.8));
+		drag_between(&mut editor, end, target, ModifierKeys::CONTROL).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 1.], 1e-6);
+		let (original, _) = get_gradient_from_fill(&mut editor).await;
+
+		// Alt-dragging the start takes its stop along the line, leaving the line where it was and the start with no stop of its own
+		let (start, target) = (at(&editor, 0.), at(&editor, 0.3));
+		assert!(matches!(hovered(&editor, start), GradientHoverTarget::Endpoint { has_stop: true, .. }));
+		drag_between(&mut editor, start, target, ModifierKeys::ALT).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0.3, 1.], 1e-6);
+		let (moved, _) = get_gradient_from_fill(&mut editor).await;
+		assert!(moved.transform.abs_diff_eq(original.transform, 1e-9), "the line shouldn't move");
+		assert!(matches!(hovered(&editor, start), GradientHoverTarget::Endpoint { has_stop: false, .. }));
+
+		// The second press of a double-click on the end, turned into a drag, does the same
+		let (end, target) = (at(&editor, 1.), at(&editor, 0.8));
+		editor.move_mouse(end.x, end.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(end.x, end.y, ModifierKeys::empty()).await;
+		editor.left_mouseup(end.x, end.y, ModifierKeys::empty()).await;
+		drag_between(&mut editor, end, target, ModifierKeys::empty()).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0.3, 0.8], 1e-6);
+	}
+
+	#[tokio::test]
+	async fn alt_dragging_a_stop_leaves_a_copy_where_it_began_until_alt_is_let_go() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, _) = fill_gradient_layer(&mut editor).await;
+		let at = |editor: &EditorTestUtils, position: f64| gradient_point(editor, layer, DVec2::new(position, 0.));
+
+		// Alt-dragging the end takes its stop off it rather than leaving a copy, which would look the same
+		let (end, target) = (at(&editor, 1.), at(&editor, 0.8));
+		drag_between(&mut editor, end, target, ModifierKeys::ALT).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.8], 1e-6);
+
+		// Alt-dragging that stop, now along the line, leaves a copy, which letting go of Alt mid-drag takes back
+		let (from, to) = (at(&editor, 0.8), at(&editor, 0.5));
+		editor.move_mouse(from.x, from.y, ModifierKeys::ALT, MouseKeys::empty()).await;
+		editor.left_mousedown(from.x, from.y, ModifierKeys::ALT).await;
+		editor.move_mouse(to.x, to.y, ModifierKeys::ALT, MouseKeys::LEFT).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.5, 0.8], 1e-6);
+		editor.move_mouse(to.x + 1., to.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(to.x + 1., to.y, ModifierKeys::empty()).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.5 + 1. / 190.], 1e-6);
+	}
+
+	#[tokio::test]
+	async fn deleting_a_stop_keeps_the_line_past_the_outermost_stops() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, _) = fill_gradient_layer(&mut editor).await;
+		let at = |editor: &EditorTestUtils, position: f64| gradient_point(editor, layer, DVec2::new(position, 0.));
+		let click = async |editor: &mut EditorTestUtils, point: DVec2| {
+			editor.move_mouse(point.x, point.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+			editor.left_mousedown(point.x, point.y, ModifierKeys::empty()).await;
+			editor.left_mouseup(point.x, point.y, ModifierKeys::empty()).await;
+		};
+
+		// The end's stop taken off it leaves the line running past the outermost stop
+		let (end, target) = (at(&editor, 1.), at(&editor, 0.8));
+		drag_between(&mut editor, end, target, ModifierKeys::ALT).await;
+		let (original, _) = get_gradient_from_fill(&mut editor).await;
+
+		// Deleting a stop between the others leaves the line alone
+		let middle = at(&editor, 0.3);
+		click(&mut editor, middle).await;
+		click(&mut editor, middle).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.3, 0.8], 1e-4);
+		editor.press(Key::Delete, ModifierKeys::empty()).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.8], 1e-4);
+		assert!(get_gradient_from_fill(&mut editor).await.0.transform.abs_diff_eq(original.transform, 1e-9), "the line shouldn't move");
+
+		// Deleting the start's stop moves the start onto the next stop, while the end keeps its stretch past the last stop
+		let (inserted, start, end) = (at(&editor, 0.6), at(&editor, 0.), at(&editor, 1.));
+		click(&mut editor, inserted).await;
+		click(&mut editor, start).await;
+		editor.press(Key::Delete, ModifierKeys::empty()).await;
+		assert_stops_at_positions(&fill_stop_positions(&mut editor).await, &[0., 0.5], 1e-4);
+		assert!(at(&editor, 0.).abs_diff_eq(inserted, 1e-6), "the start should move onto the next stop");
+		assert!(at(&editor, 1.).abs_diff_eq(end, 1e-6), "the end should stay put");
 	}
 
 	#[tokio::test]
