@@ -1,12 +1,15 @@
+use super::coercion::{Coercion, CoercionCache, Cost, InputAdapters, coercions_of};
 use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::{Registry, Signature};
 use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrNameId, IrType, IrTypeId};
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Selection {
 	pub(crate) implementation: ImplementationId,
 	pub(crate) node_type: IrTypeId,
+	pub(crate) input_adapters: Arc<[InputAdapters]>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -21,12 +24,15 @@ pub(crate) type SelectionCache = FxHashMap<SelectionKey, Result<Selection, Compi
 pub(crate) struct Typing<'a> {
 	pub(crate) registry: &'a Registry,
 	pub(crate) selections: &'a mut SelectionCache,
+	pub(crate) coercions: &'a mut CoercionCache,
 }
 
 struct Candidate {
 	implementation: ImplementationId,
 	call_argument: IrTypeId,
 	output: IrTypeId,
+	inputs: Vec<Coercion>,
+	cost: Cost,
 }
 
 struct SignatureMatcher<'a> {
@@ -41,38 +47,45 @@ impl Typing<'_> {
 			call_argument,
 			inputs: inputs.into(),
 		};
-		if let Some(&selection) = self.selections.get(&key) {
-			return selection;
+		if let Some(selection) = self.selections.get(&key) {
+			return selection.clone();
 		}
 
 		let selection = self.resolve(interner, identifier, call_argument, inputs);
-		self.selections.insert(key, selection);
+		self.selections.insert(key, selection.clone());
 		selection
 	}
 
-	fn resolve(&self, interner: &mut IrInterner, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Result<Selection, CompileErrorKind> {
+	fn resolve(&mut self, interner: &mut IrInterner, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Result<Selection, CompileErrorKind> {
+		let input_coercions: Vec<Arc<[Coercion]>> = inputs.iter().map(|&provided| coercions_of(self.coercions, self.registry, interner, provided)).collect();
 		let candidates: Vec<Candidate> = self
 			.registry
 			.signatures(identifier)
 			.iter()
-			.filter_map(|signature| SignatureMatcher::new(interner).candidate(signature, call_argument, inputs))
+			.filter_map(|signature| SignatureMatcher::new(interner).candidate(signature, call_argument, &input_coercions))
 			.collect();
 
 		let chosen = choose(&candidates, self.registry.unit_type)?;
 		Ok(Selection {
 			implementation: chosen.implementation,
 			node_type: interner.function(chosen.call_argument, chosen.output),
+			input_adapters: chosen.inputs.iter().map(|coercion| coercion.adapters).collect(),
 		})
 	}
 }
 
 fn choose(candidates: &[Candidate], unit_type: IrTypeId) -> Result<&Candidate, CompileErrorKind> {
-	match candidates {
-		[] => Err(CompileErrorKind::NoImplementation),
+	let Some(lowest_cost) = candidates.iter().map(|candidate| candidate.cost).min() else {
+		return Err(CompileErrorKind::NoImplementation);
+	};
+	let cheapest: Vec<&Candidate> = candidates.iter().filter(|candidate| candidate.cost == lowest_cost).collect();
+
+	match cheapest.as_slice() {
 		[only] => Ok(only),
-		[first, second] if first.call_argument != second.call_argument => [first, second]
-			.into_iter()
+		[first, second] if first.call_argument != second.call_argument => cheapest
+			.iter()
 			.find(|candidate| candidate.call_argument == unit_type)
+			.copied()
 			.ok_or(CompileErrorKind::AmbiguousImplementation),
 		_ => Err(CompileErrorKind::AmbiguousImplementation),
 	}
@@ -83,26 +96,41 @@ impl<'a> SignatureMatcher<'a> {
 		Self { interner, bindings: Vec::new() }
 	}
 
-	fn candidate(mut self, signature: &Signature, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Option<Candidate> {
-		if !self.matches(signature, call_argument, inputs) {
+	fn candidate(mut self, signature: &Signature, call_argument: IrTypeId, input_coercions: &[Arc<[Coercion]>]) -> Option<Candidate> {
+		if signature.inputs.len() != input_coercions.len() || !self.accepts_call_argument(signature.call_argument, call_argument) {
 			return None;
 		}
 
+		let inputs: Vec<Coercion> = signature
+			.inputs
+			.iter()
+			.zip(input_coercions)
+			.map(|(&expected, coercions)| self.first_unifying(expected, coercions))
+			.collect::<Option<_>>()?;
 		Some(Candidate {
 			implementation: signature.implementation,
 			call_argument: self.substitute(signature.call_argument).unwrap_or(signature.call_argument),
 			output: self.substitute(signature.output)?,
+			cost: Cost::total(&inputs),
+			inputs,
 		})
-	}
-
-	fn matches(&mut self, signature: &Signature, call_argument: IrTypeId, inputs: &[IrTypeId]) -> bool {
-		signature.inputs.len() == inputs.len()
-			&& self.accepts_call_argument(signature.call_argument, call_argument)
-			&& signature.inputs.iter().zip(inputs).all(|(&expected, &provided)| self.unify(expected, provided))
 	}
 
 	fn accepts_call_argument(&mut self, signature_call_argument: IrTypeId, call_argument: IrTypeId) -> bool {
 		matches!(self.interner.ty(call_argument), IrType::Generic(_)) || self.unify(signature_call_argument, call_argument)
+	}
+
+	fn first_unifying(&mut self, expected: IrTypeId, coercions: &[Coercion]) -> Option<Coercion> {
+		coercions.iter().find(|coercion| self.unify_or_roll_back(expected, coercion.node_type)).copied()
+	}
+
+	fn unify_or_roll_back(&mut self, expected: IrTypeId, provided: IrTypeId) -> bool {
+		let bound_before = self.bindings.len();
+		let unified = self.unify(expected, provided);
+		if !unified {
+			self.bindings.truncate(bound_before);
+		}
+		unified
 	}
 
 	fn unify(&mut self, signature_type: IrTypeId, provided: IrTypeId) -> bool {

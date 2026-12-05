@@ -1,4 +1,4 @@
-#![expect(dead_code, reason = "edge planning reads the adapters in the next increment")]
+#![expect(dead_code, reason = "adapter secondary inputs are bound in the next increment")]
 
 use crate::content_hash::ContentHash;
 use crate::description::{Reflection, TypeDescription};
@@ -32,6 +32,7 @@ pub(crate) struct AdapterEdge {
 	pub(crate) kind: AdapterKind,
 	pub(crate) implementation: ImplementationId,
 	pub(crate) output: IrTypeId,
+	pub(crate) node_type: IrTypeId,
 }
 
 pub(crate) struct Registry {
@@ -112,11 +113,13 @@ fn intern_adapter(description: &AdapterDescription, interner: &mut IrInterner) -
 	}
 }
 
-fn index_adapter_edges(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, adapters: &FxHashMap<IrIdentifierId, Adapter>, interner: &IrInterner) -> FxHashMap<IrTypeId, Vec<AdapterEdge>> {
+fn index_adapter_edges(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, adapters: &FxHashMap<IrIdentifierId, Adapter>, interner: &mut IrInterner) -> FxHashMap<IrTypeId, Vec<AdapterEdge>> {
 	let mut edges: FxHashMap<IrTypeId, Vec<AdapterEdge>> = FxHashMap::default();
-	for (&identifier, adapter) in adapters {
+	let insertable_adapters = adapters.iter().filter(|(_, adapter)| adapter.secondary_inputs.is_empty());
+
+	for (&identifier, adapter) in insertable_adapters {
 		for signature in signatures.get(&identifier).into_iter().flatten() {
-			let Some(&adapted_input) = signature.inputs.first() else { continue };
+			let [adapted_input] = *signature.inputs else { continue };
 			let IrType::Function { output: adapted_wire, .. } = interner.ty(adapted_input) else { continue };
 			if adapted_wire == signature.output {
 				continue;
@@ -127,8 +130,13 @@ fn index_adapter_edges(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, a
 				kind: adapter.kind,
 				implementation: signature.implementation,
 				output: signature.output,
+				node_type: interner.function(signature.call_argument, signature.output),
 			});
 		}
+	}
+
+	for wire_edges in edges.values_mut() {
+		wire_edges.sort_unstable_by_key(|edge| edge.implementation.0);
 	}
 	edges
 }

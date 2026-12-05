@@ -14,7 +14,7 @@ use crate::ir::IrBuilder;
 use crate::link::DocumentSnapshots;
 use crate::registry::RegistryDescription;
 use lower::Lowering;
-use passes::{IrConstruction, Passes, SelectionCache, Typing};
+use passes::{CoercionCache, IrConstruction, Passes, SelectionCache, Typing};
 use registry::Registry;
 use rustc_hash::FxHashMap;
 use slots::SlotCache;
@@ -26,6 +26,7 @@ pub struct CompileCache {
 	builder: IrBuilder,
 	registry: Registry,
 	selections: SelectionCache,
+	coercions: CoercionCache,
 	translations: FxHashMap<StoreId, IdTranslation>,
 	slots_by_root: FxHashMap<StoreId, SlotCache>,
 	flush_threshold: usize,
@@ -45,6 +46,7 @@ impl CompileCache {
 			builder,
 			registry,
 			selections: SelectionCache::default(),
+			coercions: CoercionCache::default(),
 			translations: FxHashMap::default(),
 			slots_by_root: FxHashMap::default(),
 			flush_threshold,
@@ -79,6 +81,7 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 		typing: Typing {
 			registry: &cache.registry,
 			selections: &mut cache.selections,
+			coercions: &mut cache.coercions,
 		},
 		errors: Vec::new(),
 	};
