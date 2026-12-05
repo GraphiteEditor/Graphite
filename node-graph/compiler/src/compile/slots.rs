@@ -27,7 +27,7 @@ pub(crate) struct SlotKey {
 #[derive(Clone)]
 pub(crate) enum Outputs {
 	Single(Option<IrNodeId>),
-	Network(Vec<Option<IrNodeId>>),
+	Network(Arc<[Option<IrNodeId>]>),
 }
 
 impl Outputs {
@@ -54,15 +54,15 @@ struct Slot {
 	lowered_at: Generation,
 }
 
-struct InstanceImports {
-	imports: Vec<Option<IrNodeId>>,
+struct InstanceBindings {
+	bindings: Vec<Option<IrNodeId>>,
 	changed_at: Generation,
 }
 
 #[derive(Default)]
 pub(crate) struct SlotCache {
 	paths: FxHashMap<(InstancePathId, NodeId), InstancePathId>,
-	instances: FxHashMap<InstanceKey, InstanceImports>,
+	instances: FxHashMap<InstanceKey, InstanceBindings>,
 	slots: FxHashMap<SlotKey, Slot>,
 	scope_reads: FxHashMap<SlotKey, Arc<[ScopeRead]>>,
 }
@@ -88,14 +88,14 @@ impl SlotCache {
 		*self.paths.entry((parent, node)).or_insert(next)
 	}
 
-	pub(crate) fn enter_instance(&mut self, instance: InstanceKey, imports: &[Option<IrNodeId>], generation: Generation) -> Generation {
-		let record = self.instances.entry(instance).or_insert_with(|| InstanceImports {
-			imports: imports.to_vec(),
+	pub(crate) fn enter_instance(&mut self, instance: InstanceKey, bindings: &[Option<IrNodeId>], generation: Generation) -> Generation {
+		let record = self.instances.entry(instance).or_insert_with(|| InstanceBindings {
+			bindings: bindings.to_vec(),
 			changed_at: generation,
 		});
 
-		if record.imports != imports {
-			record.imports = imports.to_vec();
+		if record.bindings != bindings {
+			record.bindings = bindings.to_vec();
 			record.changed_at = generation;
 		}
 		record.changed_at

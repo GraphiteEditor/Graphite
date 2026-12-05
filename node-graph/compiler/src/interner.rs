@@ -2,6 +2,7 @@ use crate::content_hash::ContentHash;
 use crate::ids::{ContextNameId, IdentifierId, NameId, TypeId};
 use crate::ir::{IrIdentifierId, IrNameId, IrTypeId};
 use rustc_hash::FxHashMap;
+use std::borrow::Borrow;
 use std::hash::Hash;
 
 pub(crate) trait InternedId: Copy {
@@ -47,7 +48,10 @@ impl<Value: Clone + Eq + Hash, Id: InternedId> Interner<Value, Id> {
 		id
 	}
 
-	pub(crate) fn find(&self, value: &Value) -> Option<Id> {
+	pub(crate) fn find<Query: ?Sized + Eq + Hash>(&self, value: &Query) -> Option<Id>
+	where
+		Value: Borrow<Query>,
+	{
 		self.ids.get(value).copied()
 	}
 

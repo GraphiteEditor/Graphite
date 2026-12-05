@@ -25,20 +25,23 @@ pub(crate) struct Adapter {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct AdapterIndex(u32);
+
+#[derive(Clone, Copy)]
 pub(crate) struct AdapterEdge {
 	pub(crate) identifier: IrIdentifierId,
 	pub(crate) kind: AdapterKind,
+	pub(crate) adapter: AdapterIndex,
 	pub(crate) implementation: ImplementationId,
 	pub(crate) output: IrTypeId,
 	pub(crate) node_type: IrTypeId,
-	pub(crate) has_secondary_inputs: bool,
 }
 
 pub(crate) struct Registry {
 	pub(crate) context: IrTypeId,
 	pub(crate) unit_type: IrTypeId,
 	signatures: FxHashMap<IrIdentifierId, Vec<Signature>>,
-	adapters: FxHashMap<IrIdentifierId, Adapter>,
+	adapters: Vec<Adapter>,
 	adapter_edges: FxHashMap<IrTypeId, Vec<AdapterEdge>>,
 }
 
@@ -55,12 +58,12 @@ impl Registry {
 			});
 		}
 
-		let adapters: FxHashMap<IrIdentifierId, Adapter> = description
+		let (adapter_identifiers, adapters): (Vec<IrIdentifierId>, Vec<Adapter>) = description
 			.nodes
 			.iter()
 			.filter_map(|node| Some((interner.intern_identifier(&node.identifier), intern_adapter(node.adapter.as_ref()?, interner))))
-			.collect();
-		let adapter_edges = index_adapter_edges(&signatures, &adapters, interner);
+			.unzip();
+		let adapter_edges = index_adapter_edges(&signatures, &adapter_identifiers, &adapters, interner);
 
 		Self {
 			context: interner.intern_description(&description.context),
@@ -79,8 +82,8 @@ impl Registry {
 		self.signatures.get(&identifier).map_or(&[], Vec::as_slice)
 	}
 
-	pub(crate) fn adapter(&self, identifier: IrIdentifierId) -> Option<&Adapter> {
-		self.adapters.get(&identifier)
+	pub(crate) fn secondary_inputs(&self, edge: AdapterEdge) -> &[AdapterInput] {
+		&self.adapters[edge.adapter.0 as usize].secondary_inputs
 	}
 
 	pub(crate) fn adapter_edges_from(&self, wire: IrTypeId) -> &[AdapterEdge] {
@@ -112,10 +115,15 @@ fn intern_adapter(description: &AdapterDescription, interner: &mut IrInterner) -
 	}
 }
 
-fn index_adapter_edges(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, adapters: &FxHashMap<IrIdentifierId, Adapter>, interner: &mut IrInterner) -> FxHashMap<IrTypeId, Vec<AdapterEdge>> {
+fn index_adapter_edges(
+	signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>,
+	adapter_identifiers: &[IrIdentifierId],
+	adapters: &[Adapter],
+	interner: &mut IrInterner,
+) -> FxHashMap<IrTypeId, Vec<AdapterEdge>> {
 	let mut edges: FxHashMap<IrTypeId, Vec<AdapterEdge>> = FxHashMap::default();
 
-	for (&identifier, adapter) in adapters {
+	for (index, (&identifier, adapter)) in (0..).zip(adapter_identifiers.iter().zip(adapters)) {
 		for signature in signatures.get(&identifier).into_iter().flatten() {
 			let Some((&adapted_input, secondary_inputs)) = signature.inputs.split_first() else { continue };
 			if secondary_inputs.len() != adapter.secondary_inputs.len() {
@@ -129,10 +137,10 @@ fn index_adapter_edges(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, a
 			edges.entry(adapted_wire).or_default().push(AdapterEdge {
 				identifier,
 				kind: adapter.kind,
+				adapter: AdapterIndex(index),
 				implementation: signature.implementation,
 				output: signature.output,
 				node_type: interner.function(signature.call_argument, signature.output),
-				has_secondary_inputs: !secondary_inputs.is_empty(),
 			});
 		}
 	}

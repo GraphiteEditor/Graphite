@@ -75,9 +75,10 @@ impl Passes<'_> {
 	}
 
 	#[inline]
-	pub(crate) fn build_planned(&mut self, plan: &ProtoPlan, adapter_secondary_inputs: &[Vec<IrNodeId>]) -> IrNodeId {
+	pub(crate) fn build_planned(&mut self, plan: &ProtoPlan, secondary_inputs: &[IrNodeId]) -> IrNodeId {
+		let registry = self.typing.registry;
 		let builder = &mut *self.construction.builder;
-		let mut secondary_inputs = adapter_secondary_inputs.iter();
+		let mut unassigned = secondary_inputs;
 
 		let adapted_inputs: Vec<IrNodeId> = plan
 			.inputs
@@ -85,30 +86,14 @@ impl Passes<'_> {
 			.zip(plan.selection.input_adapters.iter())
 			.map(|(&input, adapters)| {
 				adapters.in_order().fold(input, |adapted, adapter| {
-					let adapter_inputs: Vec<IrNodeId> = std::iter::once(adapted).chain(secondary_inputs.next().into_iter().flatten().copied()).collect();
+					let (own, rest) = unassigned.split_at(registry.secondary_inputs(adapter).len());
+					unassigned = rest;
+					let adapter_inputs: Vec<IrNodeId> = std::iter::once(adapted).chain(own.iter().copied()).collect();
 					builder.proto(adapter.identifier, adapter.implementation, adapter.node_type, &adapter_inputs)
 				})
 			})
 			.collect();
 		builder.proto(plan.identifier, plan.selection.implementation, plan.selection.node_type, &adapted_inputs)
-	}
-}
-
-impl<'a> Passes<'a> {
-	#[inline]
-	pub(crate) fn planned_adapter_inputs(&self, plan: &ProtoPlan) -> Vec<(u32, &'a [AdapterInput])> {
-		let registry: &'a Registry = self.typing.registry;
-		let requests = || {
-			(0..)
-				.zip(plan.selection.input_adapters.iter())
-				.flat_map(|(input_index, adapters)| adapters.in_order().map(move |adapter| (input_index, adapter)))
-				.map(|(input_index, adapter)| (input_index, registry.adapter(adapter.identifier).map_or(&[][..], |adapter| &adapter.secondary_inputs[..])))
-		};
-
-		if !requests().any(|(_, inputs)| !inputs.is_empty()) {
-			return Vec::new();
-		}
-		requests().collect()
 	}
 }
 
@@ -119,7 +104,15 @@ pub(crate) struct ProtoPlan {
 }
 
 impl ProtoPlan {
-	pub(crate) fn needs_adapter_inputs(&self) -> bool {
-		self.selection.needs_adapter_inputs
+	pub(crate) fn has_secondary_inputs(&self) -> bool {
+		self.selection.has_secondary_inputs
+	}
+
+	pub(crate) fn secondary_inputs<'plan>(&'plan self, registry: &'plan Registry) -> impl Iterator<Item = (u32, &'plan AdapterInput)> + 'plan {
+		(0..).zip(self.selection.input_adapters.iter()).flat_map(move |(input_index, adapters)| {
+			adapters
+				.in_order()
+				.flat_map(move |adapter| registry.secondary_inputs(adapter).iter().map(move |input| (input_index, input)))
+		})
 	}
 }

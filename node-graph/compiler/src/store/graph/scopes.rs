@@ -27,6 +27,14 @@ impl Graph {
 		bindings
 	}
 
+	pub(crate) fn injected_nodes_read_by<'a>(&'a self, network: &'a Network, node: &'a Node) -> impl Iterator<Item = NodeId> + 'a {
+		let has_injections = !network.scope_injections.is_empty();
+		has_injections
+			.then(|| self.scope_keys_read_by(node).filter_map(|key| network.scope_injections.get(&key).map(|&(injected, _)| injected)))
+			.into_iter()
+			.flatten()
+	}
+
 	pub(super) fn readers_of_injected(&self, location: NetworkLocation, node: NodeId) -> Vec<HashTarget> {
 		let Ok(network) = self.network(location) else { return Vec::new() };
 		let keys: Vec<IdentifierId> = network.scope_injections.iter().filter(|&(_, &(injected, _))| injected == node).map(|(&key, _)| key).collect();
