@@ -17,7 +17,9 @@ use glam::DMat2;
 use graph_craft::document::value::TaggedValue;
 use graphene_std::color::SRGBA8;
 use graphene_std::raster::color::Color;
-use graphene_std::vector::style::{FillChoice, Gradient, GradientForm, GradientInterpolation, GradientRamp, GradientSettings, GradientStop, build_transform_with_y_preservation};
+use graphene_std::vector::style::{
+	FillChoice, Gradient, GradientDirection, GradientForm, GradientInterpolation, GradientModel, GradientRamp, GradientSettings, GradientStop, build_transform_with_y_preservation,
+};
 
 #[derive(Default, ExtractField)]
 pub struct GradientTool {
@@ -32,6 +34,12 @@ pub struct GradientOptions {
 	/// Where the selected gradient's curvatures come from. Unless they make its form, neither form is shown as chosen.
 	curvature_source: CurvatureSource,
 	settings: GradientSettings,
+	/// The selected gradient's model and direction, or with none selected, those a new gradient gets.
+	model: GradientModel,
+	direction: GradientDirection,
+	/// Whether the graph feeds the selected gradient's model or direction, so only the graph can change it.
+	model_from_graph: bool,
+	direction_from_graph: bool,
 }
 
 #[impl_message(Message, ToolMessage, Gradient)]
@@ -65,6 +73,8 @@ pub enum GradientToolMessage {
 #[derive(PartialEq, Eq, Clone, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum GradientOptionsUpdate {
 	Form(GradientForm),
+	Model(GradientModel),
+	Direction(GradientDirection),
 	ReverseStops,
 	ReverseDirection,
 }
@@ -107,6 +117,28 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Grad
 					);
 					responses.add(ToolMessage::UpdateHints);
 					responses.add(ToolMessage::UpdateCursor);
+				}
+				GradientOptionsUpdate::Model(model) => {
+					self.options.model = model;
+					apply_gradient_choice(
+						&mut self.data,
+						context,
+						responses,
+						|appearance| appearance.model.is_some_and(|current| current != model),
+						|appearance| appearance.model = appearance.model.map(|_| model),
+						|layer| GraphOperationMessage::GradientModelSet { layer, model }.into(),
+					);
+				}
+				GradientOptionsUpdate::Direction(direction) => {
+					self.options.direction = direction;
+					apply_gradient_choice(
+						&mut self.data,
+						context,
+						responses,
+						|appearance| appearance.direction.is_some_and(|current| current != direction),
+						|appearance| appearance.direction = appearance.direction.map(|_| direction),
+						|layer| GraphOperationMessage::GradientDirectionSet { layer, direction }.into(),
+					);
 				}
 				GradientOptionsUpdate::ReverseStops => {
 					apply_gradient_update(
@@ -207,9 +239,18 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Grad
 						self.options.settings = appearance.settings;
 						needs_refresh = true;
 					}
-				} else if self.options.curvature_source != CurvatureSource::Form {
-					// With no gradient selected, the Form radio shows the form a new one gets
+
+					let (model, direction) = (appearance.model.unwrap_or(self.options.model), appearance.direction.unwrap_or(self.options.direction));
+					let (model_from_graph, direction_from_graph) = (appearance.model.is_none(), appearance.direction.is_none());
+					if (self.options.model, self.options.direction, self.options.model_from_graph, self.options.direction_from_graph) != (model, direction, model_from_graph, direction_from_graph) {
+						(self.options.model, self.options.direction) = (model, direction);
+						(self.options.model_from_graph, self.options.direction_from_graph) = (model_from_graph, direction_from_graph);
+						needs_refresh = true;
+					}
+				} else if self.options.curvature_source != CurvatureSource::Form || self.options.model_from_graph || self.options.direction_from_graph {
+					// With no gradient selected, the radios show what a new one gets
 					self.options.curvature_source = CurvatureSource::Form;
+					(self.options.model_from_graph, self.options.direction_from_graph) = (false, false);
 					needs_refresh = true;
 				}
 
@@ -326,6 +367,38 @@ impl LayoutHolder for GradientTool {
 			})
 			.widget_instance();
 
+		let direction_entries = RadioEntryData::list_from_choice_type(|direction| {
+			GradientToolMessage::UpdateOptions {
+				options: GradientOptionsUpdate::Direction(direction),
+			}
+			.into()
+		});
+		let direction = RadioInput::new(direction_entries)
+			.selected_index((!self.options.direction_from_graph).then_some(self.options.direction as u32))
+			.disabled(self.options.direction_from_graph)
+			.widget_instance();
+
+		// Each model draws the forms and end circles sharing a center alike, which its tooltip says since it stays enabled for them
+		let model_entries = RadioEntryData::list_from_choice_type(|model| {
+			GradientToolMessage::UpdateOptions {
+				options: GradientOptionsUpdate::Model(model),
+			}
+			.into()
+		})
+		.into_iter()
+		.map(|entry| {
+			let description = format!(
+				"{}\n\nThe linear and radial forms, and end circles sharing a center, look the same in either model.",
+				entry.tooltip_description
+			);
+			entry.tooltip_description(description)
+		})
+		.collect();
+		let model = RadioInput::new(model_entries)
+			.selected_index((!self.options.model_from_graph).then_some(self.options.model as u32))
+			.disabled(self.options.model_from_graph)
+			.widget_instance();
+
 		widgets.extend([
 			stops_widget,
 			Separator::new(SeparatorStyle::Related).widget_instance(),
@@ -334,6 +407,10 @@ impl LayoutHolder for GradientTool {
 			gradient_form,
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			reverse_direction,
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			direction,
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			model,
 		]);
 
 		Layout(vec![LayoutGroup::row(widgets)])
@@ -402,6 +479,8 @@ fn resolve_gradient(layer: LayerNodeIdentifier, network_interface: &NodeNetworkI
 				GradientAppearance {
 					gradient_form,
 					curvature_source,
+					model: gradient.model,
+					direction: gradient.direction,
 					settings: gradient.settings,
 					transform: gradient.transform,
 				},
@@ -424,6 +503,9 @@ struct GradientAppearance {
 	/// Where the chain's curvatures come from. Unless they make `gradient_form`, the tool draws the linear form's controls.
 	// TODO: Draw the stops and midpoints of custom curvatures where their contours cross the line, since the ramp can then span just part of it
 	curvature_source: CurvatureSource,
+	/// Its model and direction, each unless the graph feeds it.
+	model: Option<GradientModel>,
+	direction: Option<GradientDirection>,
 	settings: GradientSettings,
 }
 
@@ -459,10 +541,15 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 
 	let transform_reference = DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER);
 	let gradient_curvature_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_curvature::IDENTIFIER);
+	let gradient_model_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_model::IDENTIFIER);
+	let gradient_direction_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_direction::IDENTIFIER);
 
 	let mut transforms_downstream_to_upstream: Vec<DAffine2> = Vec::new();
 	let mut gradient_form: Option<GradientForm> = None;
 	let mut curvature_source = CurvatureSource::Form;
+	// The most downstream enabled node of each sets the model and direction, each `None` where the graph feeds its value
+	let mut model: Option<Option<GradientModel>> = None;
+	let mut direction: Option<Option<GradientDirection>> = None;
 
 	for node_id in network_interface
 		.upstream_flow_back_from_nodes(vec![walk_from], &[], FlowType::HorizontalFlow)
@@ -479,6 +566,23 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 		} else if reference == gradient_curvature_reference && gradient_form.is_none() {
 			let (form, source) = CurvatureSource::of(graph_modification_utils::gradient_curvature_values(document_node));
 			(gradient_form, curvature_source) = (Some(form), source);
+		} else if reference == gradient_model_reference && model.is_none() && network_interface.is_visible(&node_id, &[]) {
+			model = Some(
+				match document_node.input(graphene_std::math_nodes::gradient_model::ModelInput).and_then(|input| input.as_non_exposed_value()) {
+					Some(&TaggedValue::GradientModel(value)) => Some(value),
+					_ => None,
+				},
+			);
+		} else if reference == gradient_direction_reference && direction.is_none() && network_interface.is_visible(&node_id, &[]) {
+			direction = Some(
+				match document_node
+					.input(graphene_std::math_nodes::gradient_direction::DirectionInput)
+					.and_then(|input| input.as_non_exposed_value())
+				{
+					Some(&TaggedValue::GradientDirection(value)) => Some(value),
+					_ => None,
+				},
+			);
 		}
 	}
 
@@ -489,6 +593,8 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 		transform: composed_transform,
 		gradient_form: gradient_form.unwrap_or_default(),
 		curvature_source,
+		model: model.unwrap_or(Some(GradientModel::default())),
+		direction: direction.unwrap_or(Some(GradientDirection::default())),
 		settings: get_chain_source_gradient_settings(layer, network_interface).unwrap_or_default(),
 	}
 }
@@ -851,6 +957,11 @@ impl SelectedGradient {
 					transform: Some(self.appearance.transform),
 				});
 			}
+
+			// Likewise, only a new gradient takes its model and direction from the tool
+			if self.dragging == GradientDragTarget::New {
+				dispatch_model_and_direction_writes(layer, self.appearance, responses);
+			}
 		}
 	}
 
@@ -874,6 +985,16 @@ impl SelectedGradient {
 			layers: layer.into_iter().collect(),
 			..Default::default()
 		}
+	}
+}
+
+/// Write a gradient's model and direction, each unless the graph feeds it, to the Fill node holding it or the chain feeding the layer.
+fn dispatch_model_and_direction_writes(layer: LayerNodeIdentifier, appearance: GradientAppearance, responses: &mut VecDeque<Message>) {
+	if let Some(model) = appearance.model {
+		responses.add(GraphOperationMessage::GradientModelSet { layer, model });
+	}
+	if let Some(direction) = appearance.direction {
+		responses.add(GraphOperationMessage::GradientDirectionSet { layer, direction });
 	}
 }
 
@@ -1573,6 +1694,8 @@ impl Fsm for GradientToolFsmState {
 									transform: DAffine2::IDENTITY,
 									gradient_form: tool_options.gradient_form,
 									curvature_source: CurvatureSource::Form,
+									model: Some(tool_options.model),
+									direction: Some(tool_options.direction),
 									settings: tool_options.settings,
 								},
 								// A blank layer, or one holding only the other tool's paint, starts a whole-expanse gradient chain; a layer with content gets its Fill painted
@@ -2002,6 +2125,7 @@ fn apply_gradient_update(
 					transform: Some(appearance.transform),
 				});
 			}
+			dispatch_model_and_direction_writes(layer, appearance, responses);
 		}
 	}
 
@@ -2016,6 +2140,50 @@ fn apply_gradient_update(
 	}
 	responses.add(InspectorMessage::Refresh);
 	data.has_selected_gradient = has_gradient_on_selected_layers(context.document);
+	responses.add(ToolMessage::RefreshToolOptions);
+}
+
+/// Set a choice of how each selected layer's gradient is drawn in one history step, sending `message` for each gradient whose choice `differs` while leaving its other
+/// attributes as they are, and making the same choice with `update` for the gradient being edited.
+fn apply_gradient_choice(
+	data: &mut GradientToolData,
+	context: &mut ToolActionMessageContext,
+	responses: &mut VecDeque<Message>,
+	differs: impl Fn(&GradientAppearance) -> bool,
+	update: impl Fn(&mut GradientAppearance),
+	message: impl Fn(LayerNodeIdentifier) -> Message,
+) {
+	let selected_layers: Vec<_> = context
+		.document
+		.network_interface
+		.selected_nodes()
+		.selected_visible_layers(&context.document.network_interface)
+		.collect();
+
+	let mut transaction_started = false;
+	for layer in selected_layers {
+		if NodeGraphLayer::is_raster_layer(layer, &mut context.document.network_interface) {
+			continue;
+		}
+
+		if let Some((_, appearance, _)) = resolve_gradient(layer, &context.document.network_interface)
+			&& differs(&appearance)
+		{
+			if !transaction_started {
+				responses.add(DocumentMessage::StartTransaction);
+				transaction_started = true;
+			}
+			responses.add(message(layer));
+		}
+	}
+
+	if transaction_started {
+		responses.add(DocumentMessage::EndTransaction);
+	}
+	if let Some(selected_gradient) = &mut data.selected_gradient {
+		update(&mut selected_gradient.appearance);
+	}
+	responses.add(InspectorMessage::Refresh);
 	responses.add(ToolMessage::RefreshToolOptions);
 }
 
@@ -2172,7 +2340,7 @@ mod test_gradient {
 	use graph_craft::document::{NodeId, NodeInput};
 	use graphene_std::NodeParameter;
 	use graphene_std::color::SRGBA8;
-	use graphene_std::vector::style::{GradientForm, GradientSpread, build_transform_with_y_preservation};
+	use graphene_std::vector::style::{GradientDirection, GradientForm, GradientModel, GradientSpread, build_transform_with_y_preservation};
 	use graphene_std::vector::style::{GradientHueDirection, GradientInterpolation, GradientSettings, GradientSpace};
 	use graphene_std::vector::{Gradient, GradientRamp, GradientStop, fill};
 
@@ -3676,8 +3844,13 @@ mod test_gradient {
 
 	/// The Form radio's chosen entry and whether it's disabled, as last sent to the control bar among these frontend messages.
 	fn latest_form_radio(frontend_messages: &[FrontendMessage]) -> Option<(Option<u32>, bool)> {
-		let form_radio = |widget: &WidgetInstance| match &*widget.widget {
-			Widget::RadioInput(radio_input) => Some((radio_input.selected_index, radio_input.disabled)),
+		latest_radio(frontend_messages, "Linear")
+	}
+
+	/// The chosen entry and whether it's disabled of the radio whose first entry is `first_entry`, as last sent to the control bar among these frontend messages.
+	fn latest_radio(frontend_messages: &[FrontendMessage], first_entry: &str) -> Option<(Option<u32>, bool)> {
+		let radio = |widget: &WidgetInstance| match &*widget.widget {
+			Widget::RadioInput(radio_input) if radio_input.entries.first().is_some_and(|entry| entry.value == first_entry) => Some((radio_input.selected_index, radio_input.disabled)),
 			_ => None,
 		};
 
@@ -3693,9 +3866,9 @@ mod test_gradient {
 			})
 			.flat_map(|diff| diff.iter().rev())
 			.find_map(|widget_diff| match &widget_diff.new_value {
-				DiffUpdate::Widget(widget) => form_radio(widget),
-				DiffUpdate::Layout(layout) => layout.iter().find_map(form_radio),
-				DiffUpdate::LayoutGroup(group) => Layout(vec![group.clone()]).iter().find_map(form_radio),
+				DiffUpdate::Widget(widget) => radio(widget),
+				DiffUpdate::Layout(layout) => layout.iter().find_map(radio),
+				DiffUpdate::LayoutGroup(group) => Layout(vec![group.clone()]).iter().find_map(radio),
 			})
 	}
 
@@ -3923,6 +4096,229 @@ mod test_gradient {
 			latest_form_radio(&frontend_messages),
 			Some((None, true)),
 			"a wired curvature should leave no form chosen and the radio disabled"
+		);
+	}
+
+	/// Draws a rectangle and a gradient across it with the Gradient tool, returning the rectangle's layer and the Fill node holding the gradient.
+	async fn fill_gradient_rectangle(editor: &mut EditorTestUtils) -> (LayerNodeIdentifier, NodeId) {
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_fill_node_id_with_direct_fill_input;
+
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		editor.drag_tool(ToolType::Rectangle, -5., -3., 100., 100., ModifierKeys::empty()).await;
+		editor.drag_tool(ToolType::Gradient, 0., 0., 100., 0., ModifierKeys::empty()).await;
+
+		let document = editor.active_document();
+		let layer = document
+			.network_interface
+			.selected_nodes()
+			.selected_layers(document.metadata())
+			.next()
+			.expect("the rectangle is selected");
+		let fill_id = get_fill_node_id_with_direct_fill_input(layer, &document.network_interface).expect("the gradient is held by the Fill");
+		(layer, fill_id)
+	}
+
+	/// A Fill node's model and direction inputs.
+	fn fill_model_and_direction(editor: &EditorTestUtils, fill_id: NodeId) -> [Option<NodeInput>; 2] {
+		use graphene_std::vector::fill::{DirectionInput, ModelInput};
+
+		let node = &editor.active_document().network_interface.document_network().nodes[&fill_id];
+		[node.input(ModelInput).cloned(), node.input(DirectionInput).cloned()]
+	}
+
+	/// The model and direction inputs holding these values.
+	fn model_and_direction_holding(model: GradientModel, direction: GradientDirection) -> [Option<NodeInput>; 2] {
+		[TaggedValue::GradientModel(model), TaggedValue::GradientDirection(direction)].map(|value| Some(NodeInput::value(value, false)))
+	}
+
+	fn choose_model(model: GradientModel) -> GradientToolMessage {
+		GradientToolMessage::UpdateOptions {
+			options: super::GradientOptionsUpdate::Model(model),
+		}
+	}
+
+	fn choose_direction(direction: GradientDirection) -> GradientToolMessage {
+		GradientToolMessage::UpdateOptions {
+			options: super::GradientOptionsUpdate::Direction(direction),
+		}
+	}
+
+	#[tokio::test]
+	async fn the_model_and_direction_set_a_fill_gradients_own_inputs_in_a_history_step_each() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (_, fill_id) = fill_gradient_rectangle(&mut editor).await;
+		assert_eq!(
+			fill_model_and_direction(&editor, fill_id),
+			model_and_direction_holding(GradientModel::Standard, GradientDirection::Along)
+		);
+
+		editor.handle_message(choose_direction(GradientDirection::Across)).await;
+		editor.handle_message(choose_model(GradientModel::Apollonian)).await;
+		assert_eq!(
+			fill_model_and_direction(&editor, fill_id),
+			model_and_direction_holding(GradientModel::Apollonian, GradientDirection::Across)
+		);
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(
+			fill_model_and_direction(&editor, fill_id),
+			model_and_direction_holding(GradientModel::Standard, GradientDirection::Across),
+			"undoing should take back only the model"
+		);
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_eq!(
+			fill_model_and_direction(&editor, fill_id),
+			model_and_direction_holding(GradientModel::Standard, GradientDirection::Along)
+		);
+	}
+
+	#[tokio::test]
+	async fn the_model_and_direction_insert_chain_nodes_only_for_other_values_than_the_defaults() {
+		use graphene_std::math_nodes::{gradient_direction, gradient_model};
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = create_gradient_list_layer(&mut editor).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		editor.select_tool(ToolType::Gradient).await;
+
+		// The value held by the input of the one node of this kind, if the graph has one
+		let held = |editor: &EditorTestUtils, identifier, input_index: usize| {
+			let network_interface = &editor.active_document().network_interface;
+			let reference = DefinitionIdentifier::ProtoNode(identifier);
+			let mut nodes = network_interface
+				.document_network()
+				.nodes
+				.iter()
+				.filter(|(node_id, _)| network_interface.reference(node_id, &[]).as_ref() == Some(&reference));
+			nodes.next().and_then(|(_, node)| node.inputs[input_index].as_value().cloned())
+		};
+		let direction_held = |editor: &EditorTestUtils| held(editor, gradient_direction::IDENTIFIER, 1);
+		let model_held = |editor: &EditorTestUtils| held(editor, gradient_model::IDENTIFIER, 1);
+
+		editor.handle_message(choose_direction(GradientDirection::Along)).await;
+		editor.handle_message(choose_model(GradientModel::Standard)).await;
+		assert_eq!((direction_held(&editor), model_held(&editor)), (None, None), "the defaults need no nodes");
+
+		editor.handle_message(choose_direction(GradientDirection::Across)).await;
+		editor.handle_message(choose_model(GradientModel::Apollonian)).await;
+		assert_eq!(direction_held(&editor), Some(TaggedValue::GradientDirection(GradientDirection::Across)));
+		assert_eq!(model_held(&editor), Some(TaggedValue::GradientModel(GradientModel::Apollonian)));
+
+		// Back at the default, the node stays and holds it
+		editor.handle_message(choose_direction(GradientDirection::Along)).await;
+		assert_eq!(direction_held(&editor), Some(TaggedValue::GradientDirection(GradientDirection::Along)));
+	}
+
+	#[tokio::test]
+	async fn choosing_a_model_or_direction_leaves_the_gradients_wired_placement_alone() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = create_gradient_list_layer(&mut editor).await;
+		editor
+			.handle_message(GraphOperationMessage::GradientTransformSet {
+				layer,
+				transform: transform_from_line(DVec2::new(10., 50.), DVec2::new(200., 50.)),
+			})
+			.await;
+
+		// The placement's translation fed by a wire, which only the graph may change
+		let transform_reference = DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER);
+		let network_interface = &editor.active_document().network_interface;
+		let transform_node_id = network_interface
+			.document_network()
+			.nodes
+			.keys()
+			.copied()
+			.find(|node_id| network_interface.reference(node_id, &[]).as_ref() == Some(&transform_reference))
+			.expect("a 'Transform' node should place the gradient");
+		let vec2_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::vec_2_value::IDENTIFIER)).await;
+		editor
+			.handle_message(NodeGraphMessage::CreateWire {
+				output_connector: OutputConnector::primary_output(vec2_node_id),
+				input_connector: InputConnector::node_at_index(transform_node_id, 1),
+			})
+			.await;
+
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		editor.select_tool(ToolType::Gradient).await;
+		editor.handle_message(choose_direction(GradientDirection::Across)).await;
+		editor.handle_message(choose_model(GradientModel::Apollonian)).await;
+
+		let translation = &editor.active_document().network_interface.document_network().nodes[&transform_node_id].inputs[1];
+		assert!(matches!(translation, NodeInput::Node { .. }), "the wired translation should stay wired, not {translation:?}");
+	}
+
+	#[tokio::test]
+	async fn the_direction_radio_is_disabled_for_a_direction_fed_from_the_graph() {
+		use graphene_std::math_nodes::gradient_direction::{DirectionInput, IDENTIFIER};
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = create_gradient_list_layer(&mut editor).await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		editor.select_tool(ToolType::Gradient).await;
+		editor.handle_message(choose_direction(GradientDirection::Across)).await;
+
+		// Exposing the inserted node's direction leaves it to the graph
+		let reference = DefinitionIdentifier::ProtoNode(IDENTIFIER);
+		let network_interface = &editor.active_document().network_interface;
+		let direction_node_id = network_interface
+			.document_network()
+			.nodes
+			.keys()
+			.copied()
+			.find(|node_id| network_interface.reference(node_id, &[]).as_ref() == Some(&reference))
+			.expect("a 'Gradient Direction' node should have been inserted");
+		let input_connector = InputConnector::node(direction_node_id, DirectionInput);
+		let mut frontend_messages = editor
+			.handle_message(NodeGraphMessage::ExposeInput {
+				input_connector,
+				set_to_exposed: true,
+				start_transaction: false,
+			})
+			.await;
+
+		// The pointer moving over the canvas has the tool read the selected gradient again
+		let pointer_move = || GradientToolMessage::PointerMove {
+			constrain_axis: Key::Shift,
+			lock_angle: Key::Control,
+		};
+		frontend_messages.extend(editor.handle_message(pointer_move()).await);
+		assert_eq!(latest_radio(&frontend_messages, "Along"), Some((None, true)), "an exposed direction should leave the radio disabled");
+		assert_ne!(
+			latest_radio(&frontend_messages, "Standard").map(|(_, disabled)| disabled),
+			Some(true),
+			"the model radio should stay enabled"
+		);
+
+		// Choosing a direction leaves the exposed one as it is
+		editor.handle_message(choose_direction(GradientDirection::Along)).await;
+		let node = &editor.active_document().network_interface.document_network().nodes[&direction_node_id];
+		assert_eq!(
+			node.input(DirectionInput).and_then(NodeInput::as_value),
+			Some(&TaggedValue::GradientDirection(GradientDirection::Across))
+		);
+
+		// With nothing selected, the radio shows what a new gradient gets
+		let mut frontend_messages = editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		frontend_messages.extend(editor.handle_message(pointer_move()).await);
+		assert_eq!(latest_radio(&frontend_messages, "Along"), Some((Some(GradientDirection::Along as u32), false)));
+	}
+
+	#[tokio::test]
+	async fn with_nothing_selected_the_model_and_direction_are_what_new_gradients_get() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.select_tool(ToolType::Gradient).await;
+		editor.handle_message(choose_direction(GradientDirection::Across)).await;
+		editor.handle_message(choose_model(GradientModel::Apollonian)).await;
+
+		let (_, fill_id) = fill_gradient_rectangle(&mut editor).await;
+		assert_eq!(
+			fill_model_and_direction(&editor, fill_id),
+			model_and_direction_holding(GradientModel::Apollonian, GradientDirection::Across)
 		);
 	}
 
