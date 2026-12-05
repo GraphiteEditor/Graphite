@@ -1,8 +1,8 @@
 use super::tool_prelude::*;
 use crate::consts::{
-	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_MAGENTA, COLOR_OVERLAY_WHITE, DRAG_THRESHOLD, GRADIENT_CONTOUR_RIM_GRAB_DISTANCE, GRADIENT_CONTOUR_SNAP_DISTANCE, GRADIENT_MIDPOINT_DIAMOND_RADIUS,
-	GRADIENT_MIDPOINT_MAX, GRADIENT_MIDPOINT_MIN, GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH, GRADIENT_STOP_MIN_VIEWPORT_GAP, MANIPULATOR_GROUP_MARKER_SIZE, SEGMENT_INSERTION_DISTANCE, SEGMENT_OVERLAY_SIZE,
-	SELECTION_THRESHOLD,
+	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_MAGENTA, COLOR_OVERLAY_WHITE, DRAG_THRESHOLD, GRADIENT_CONTOUR_RIM_GRAB_DISTANCE, GRADIENT_CONTOUR_SNAP_DISTANCE, GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT,
+	GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH, GRADIENT_MIDPOINT_DIAMOND_RADIUS, GRADIENT_MIDPOINT_MAX, GRADIENT_MIDPOINT_MIN, GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH, GRADIENT_STOP_MIN_VIEWPORT_GAP,
+	GRADIENT_STOP_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, SEGMENT_INSERTION_DISTANCE, SEGMENT_OVERLAY_SIZE, SELECTION_THRESHOLD,
 };
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::overlays::utility_types::{GizmoEmphasis, OverlayContext};
@@ -662,19 +662,14 @@ fn read_transform_node_value(inputs: &[graph_craft::document::NodeInput]) -> DAf
 	trs * skew_matrix
 }
 
-/// Whether two adjacent stops are too closely packed in viewport space for a midpoint diamond to be shown or interacted with.
-fn midpoint_hidden_by_proximity(left_stop_pos: f64, right_stop_pos: f64, viewport_line_length: f64) -> bool {
-	(right_stop_pos - left_stop_pos) * viewport_line_length < GRADIENT_STOP_MIN_VIEWPORT_GAP * 2.
-}
-
 /// A cyclic gradient's wrapped interval as `(start, end)` along the gradient line, where `end` runs past 1 by however far
 /// the interval continues beyond the boundary to reach the first stop.
 fn wrapped_interval_span(gradient: &Gradient) -> (f64, f64) {
 	(gradient.position(gradient.len() - 1, true), gradient.position(0, true) + 1.)
 }
 
-/// The gradient's visible midpoint diamonds as `(owning stop index, position along the gradient line)`, omitting intervals
-/// whose stops are too closely packed. A cyclic gradient's wrapped interval adds a final diamond owned by the last stop.
+/// The gradient's visible midpoint diamonds as `(owning stop index, position along the gradient line)`, omitting those the dots of its stops and endpoints
+/// would mostly cover at this viewport length of its line. A cyclic gradient's wrapped interval adds a final diamond owned by the last stop.
 fn midpoint_diamonds(gradient: &Gradient, settings: GradientSettings, viewport_line_length: f64) -> Vec<(usize, f64)> {
 	// A stepped ramp jumps at its stops, so no midpoint has anything to bias
 	if settings.interpolation == GradientInterpolation::Stepped {
@@ -683,26 +678,63 @@ fn midpoint_diamonds(gradient: &Gradient, settings: GradientSettings, viewport_l
 
 	let gradient_cyclic = settings.cyclic;
 	let mut diamonds = Vec::with_capacity(gradient.len());
-
 	for index in 0..gradient.len().saturating_sub(1) {
 		let left = gradient.position(index, gradient_cyclic);
 		let right = gradient.position(index + 1, gradient_cyclic);
-		if midpoint_hidden_by_proximity(left, right, viewport_line_length) {
-			continue;
-		}
-
 		diamonds.push((index, left + gradient.midpoint(index) * (right - left)));
 	}
-
 	if gradient_cyclic && gradient.len() >= 2 {
 		let last = gradient.len() - 1;
 		let (left, right) = wrapped_interval_span(gradient);
-		if !midpoint_hidden_by_proximity(left, right, viewport_line_length) {
-			diamonds.push((last, (left + gradient.midpoint(last) * (right - left)).rem_euclid(1.)));
-		}
+		diamonds.push((last, (left + gradient.midpoint(last) * (right - left)).rem_euclid(1.)));
 	}
 
+	// Each dot, drawn above the diamonds, mostly covers one whose center its edge comes within half the diamond's half-width of
+	let stops = (0..gradient.len()).map(|index| (gradient.position(index, gradient_cyclic), GRADIENT_STOP_RADIUS));
+	let dots = stops.chain([(0., GRADIENT_STOP_RADIUS / 2.), (1., GRADIENT_STOP_RADIUS / 2.)]).collect::<Vec<_>>();
+	let covered = |position: f64| {
+		dots.iter()
+			.any(|&(dot, radius)| (position - dot).abs() * viewport_line_length - radius < GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH / 2.)
+	};
+	diamonds.retain(|&(_, position)| !covered(position));
+
 	diamonds
+}
+
+/// A stop, endpoint, or midpoint diamond on a gradient line, which a press can take hold of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineHandle {
+	Stop(usize),
+	Endpoint(GradientEnd),
+	Midpoint(usize),
+}
+
+/// What a press at `mouse` takes hold of among a gradient line's stops, endpoints, and visible midpoint diamonds, each measured against its nominal outline:
+/// the one the pointer is inside (the nearest center where inside several), or else the one with the nearest outline among those within reach.
+fn line_handle_at(start: DVec2, end: DVec2, gradient: &Gradient, settings: GradientSettings, mouse: DVec2) -> Option<LineHandle> {
+	let (stop_reach, diamond_reach) = (MANIPULATOR_GROUP_MARKER_SIZE * 2., GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT + 1.);
+
+	// Each candidate with its center, nominal radius, and reach, where an endpoint without a stop of its own is drawn as a smaller dot
+	let at_end = |position: f64| (0..gradient.len()).any(|index| (gradient.position(index, settings.cyclic) - position).abs() < f64::EPSILON * 1000.);
+	let endpoint_radius = |position: f64| if at_end(position) { GRADIENT_STOP_RADIUS } else { GRADIENT_STOP_RADIUS / 2. };
+	let stops = (0..gradient.len()).map(|index| (LineHandle::Stop(index), start.lerp(end, gradient.position(index, settings.cyclic)), GRADIENT_STOP_RADIUS, stop_reach));
+	let endpoints = [
+		(LineHandle::Endpoint(GradientEnd::Start), start, endpoint_radius(0.), stop_reach),
+		(LineHandle::Endpoint(GradientEnd::End), end, endpoint_radius(1.), stop_reach),
+	];
+	let diamonds = midpoint_diamonds(gradient, settings, start.distance(end))
+		.into_iter()
+		.map(|(index, position)| (LineHandle::Midpoint(index), start.lerp(end, position), GRADIENT_MIDPOINT_DIAMOND_RADIUS, diamond_reach));
+	let candidates = stops
+		.chain(endpoints)
+		.chain(diamonds)
+		.map(|(handle, center, radius, reach)| (handle, center.distance(mouse), radius, reach))
+		.filter(|&(_, distance, _, reach)| distance < reach)
+		.collect::<Vec<_>>();
+
+	let inside = candidates.iter().filter(|&&(_, distance, radius, _)| distance <= radius).min_by(|a, b| a.1.total_cmp(&b.1));
+	let nearest_outline = || candidates.iter().min_by(|a, b| (a.1 - a.2).total_cmp(&(b.1 - b.2)));
+	inside.or_else(nearest_outline).map(|&(handle, ..)| handle)
 }
 
 /// Maps a pointer's unclamped position along the gradient line to a midpoint ratio within the interval owned by the
@@ -757,23 +789,9 @@ fn contour_center_dot(end: GradientEnd, curvature: f64, unit_to_viewport: DAffin
 	Some(unit_to_viewport.transform_point2(center))
 }
 
-/// The distance from `mouse` to the nearest of the gradient's stops and endpoints within reach of a press, if any.
-fn nearest_stop_distance(start: DVec2, end: DVec2, gradient: &Gradient, settings: GradientSettings, mouse: DVec2) -> Option<f64> {
-	let stops = (0..gradient.len()).map(|index| start.lerp(end, gradient.position(index, settings.cyclic)));
-	stops
-		.chain([start, end])
-		.map(|position| position.distance(mouse))
-		.filter(|&distance| distance < MANIPULATOR_GROUP_MARKER_SIZE * 2.)
-		.min_by(f64::total_cmp)
-}
-
 /// Whether a press at `mouse` takes hold of something on the gradient line: a stop, an endpoint, a midpoint diamond, or the point a stop would be inserted.
 fn line_takes_press(start: DVec2, end: DVec2, gradient: &Gradient, settings: GradientSettings, mouse: DVec2) -> bool {
-	let on_midpoint = midpoint_diamonds(gradient, settings, start.distance(end))
-		.into_iter()
-		.any(|(_, position)| start.lerp(end, position).distance(mouse) < GRADIENT_MIDPOINT_DIAMOND_RADIUS);
-
-	on_midpoint || nearest_stop_distance(start, end, gradient, settings, mouse).is_some() || calculate_insertion(start, end, gradient, settings, mouse).is_some()
+	line_handle_at(start, end, gradient, settings, mouse).is_some() || calculate_insertion(start, end, gradient, settings, mouse).is_some()
 }
 
 /// The gizmo handle a press at `mouse` takes hold of on a gradient with these curvatures: the nearest of the aspect handles and (if the curvatures
@@ -1033,36 +1051,13 @@ struct SelectedGradient {
 }
 
 fn calculate_insertion(start: DVec2, end: DVec2, stops: &Gradient, settings: GradientSettings, mouse: DVec2) -> Option<f64> {
-	let gradient_cyclic = settings.cyclic;
-
 	let gradient_direction = (end - start).try_normalize()?;
 	let distance = (mouse - start).project_onto_normalized(gradient_direction).distance(mouse - start);
 	let projection = gradient_direction.dot(mouse - start) / start.distance(end);
 
-	if distance.abs() < SEGMENT_INSERTION_DISTANCE && (0. ..=1.).contains(&projection) {
-		for i in 0..stops.len() {
-			let stop_pos = start.lerp(end, stops.position(i, gradient_cyclic));
-			if stop_pos.distance_squared(mouse) < (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2) {
-				return None;
-			}
-		}
-		if start.distance_squared(mouse) < (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2) || end.distance_squared(mouse) < (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2) {
-			return None;
-		}
-
-		// Don't insert when clicking near a (currently visible) midpoint diamond
-		let line_length = start.distance(end);
-		for (_, midpoint_position) in midpoint_diamonds(stops, settings, line_length) {
-			let midpoint_viewport = start.lerp(end, midpoint_position);
-			if midpoint_viewport.distance_squared(mouse) < GRADIENT_MIDPOINT_DIAMOND_RADIUS.powi(2) {
-				return None;
-			}
-		}
-
-		return Some(projection);
-	}
-
-	None
+	// Not where a press would take hold of a stop, an endpoint, or a midpoint diamond
+	let on_line = distance.abs() < SEGMENT_INSERTION_DISTANCE && (0. ..=1.).contains(&projection);
+	(on_line && line_handle_at(start, end, stops, settings, mouse).is_none()).then_some(projection)
 }
 
 impl SelectedGradient {
@@ -1554,28 +1549,34 @@ impl Fsm for GradientToolFsmState {
 						Some(GradientDragTarget::Stop(i)) => Some(StopId::Middle(i)),
 						_ => None,
 					};
-					let stop_tolerance = (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2);
-					let hovered_stop_id: Option<StopId> = if !drawing && hovered_gizmo.is_none() {
-						// Find the closest stop to the mouse (matching the click detection logic)
-						let mut best: Option<(f64, StopId)> = None;
-						let mut check = |dist_sq: f64, id: StopId| {
-							if dist_sq < stop_tolerance && best.as_ref().is_none_or(|&(d, _)| dist_sq < d) {
-								best = Some((dist_sq, id));
-							}
-						};
-						check(start.distance_squared(mouse), StopId::Start);
-						check(end.distance_squared(mouse), StopId::End);
-						for index in 0..gradient.len() {
-							let position = gradient.position(index, gradient_cyclic);
-							if position.abs() < f64::EPSILON * 1000. || (1. - position).abs() < f64::EPSILON * 1000. {
-								continue;
-							}
-							check(start.lerp(end, position).distance_squared(mouse), StopId::Middle(index));
-						}
-						best.map(|(_, id)| id)
-					} else {
-						None
+					// The stop, endpoint, or midpoint diamond a press would take hold of, as the click detection finds it
+					let hovered_line_handle = (!drawing && hovered_gizmo.is_none()).then(|| line_handle_at(start, end, gradient, settings, mouse)).flatten();
+					let hovered_stop_id: Option<StopId> = match hovered_line_handle {
+						Some(LineHandle::Endpoint(GradientEnd::Start)) => Some(StopId::Start),
+						Some(LineHandle::Endpoint(GradientEnd::End)) => Some(StopId::End),
+						Some(LineHandle::Stop(0)) if first_at_start => Some(StopId::Start),
+						Some(LineHandle::Stop(index)) if last_at_end && index == gradient.len() - 1 => Some(StopId::End),
+						Some(LineHandle::Stop(index)) => Some(StopId::Middle(index)),
+						_ => None,
 					};
+
+					// Draw midpoint diamonds beneath the stops, hidden once the stops' dots would mostly cover them
+					let line_angle = (end - start).to_angle();
+					let line_length = start.distance(end);
+					let evaluator = gradient.evaluator(settings);
+					for (index, midpoint_position) in midpoint_diamonds(gradient, settings, line_length) {
+						let midpoint_viewport = start.lerp(end, midpoint_position);
+
+						let emphasis = if dragging == Some(GradientDragTarget::Midpoint(index)) {
+							GizmoEmphasis::Active
+						} else if hovered_line_handle == Some(LineHandle::Midpoint(index)) {
+							GizmoEmphasis::Hovered
+						} else {
+							GizmoEmphasis::Regular
+						};
+						let color = color_to_opaque_hex(evaluator.evaluate(midpoint_position));
+						overlay_context.gradient_midpoint(midpoint_viewport, emphasis, &color, line_angle);
+					}
 
 					// Draw order: regular stops first, then selected, then hovered (so hovered appears on top)
 					let is_deferred = |id: StopId| -> bool { Some(id) == selected_stop_id || Some(id) == hovered_stop_id };
@@ -1627,23 +1628,6 @@ impl Fsm for GradientToolFsmState {
 					if let Some(hov_id) = hovered_stop_id {
 						let emphasis = if Some(hov_id) == selected_stop_id { GizmoEmphasis::Active } else { GizmoEmphasis::Hovered };
 						draw_stop(hov_id, emphasis);
-					}
-
-					// Draw midpoint diamonds between adjacent stops (hidden when stops are too close in viewport space)
-					let line_angle = (end - start).to_angle();
-					let line_length = start.distance(end);
-					let midpoint_tolerance = GRADIENT_MIDPOINT_DIAMOND_RADIUS.powi(2);
-					for (index, midpoint_position) in midpoint_diamonds(gradient, settings, line_length) {
-						let midpoint_viewport = start.lerp(end, midpoint_position);
-
-						let emphasis = if dragging == Some(GradientDragTarget::Midpoint(index)) {
-							GizmoEmphasis::Active
-						} else if !matches!(self, GradientToolFsmState::Drawing { .. }) && midpoint_viewport.distance_squared(mouse) < midpoint_tolerance {
-							GizmoEmphasis::Hovered
-						} else {
-							GizmoEmphasis::Regular
-						};
-						overlay_context.gradient_midpoint(midpoint_viewport, emphasis, line_angle);
 					}
 
 					if !matches!(self, GradientToolFsmState::Drawing { .. })
@@ -1912,7 +1896,6 @@ impl Fsm for GradientToolFsmState {
 				tool_data.drag_start_unsnapped = unsnapped;
 				tool_data.insertion_marker = None;
 				tool_data.auto_pan_shift = DVec2::ZERO;
-				let tolerance = (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2);
 
 				// The press selects whatever it lands on, so one landing on nothing leaves no stop selected
 				tool_data.selected_gradient = None;
@@ -1930,31 +1913,24 @@ impl Fsm for GradientToolFsmState {
 					let (start, end) = gradient_handle_positions(unit_to_viewport);
 
 					// Check for dragging a midpoint diamond
-					if drag_hint.is_none() {
-						let line_length = start.distance(end);
-						let midpoint_tolerance = GRADIENT_MIDPOINT_DIAMOND_RADIUS.powi(2);
-						for (index, midpoint_position) in midpoint_diamonds(&gradient, appearance.settings, line_length) {
-							let midpoint_viewport = start.lerp(end, midpoint_position);
+					let line_handle = line_handle_at(start, end, &gradient, appearance.settings, mouse);
+					if drag_hint.is_none()
+						&& let Some(LineHandle::Midpoint(index)) = line_handle
+					{
+						let resettable = midpoint_is_resettable(gradient.midpoint(index));
+						drag_hint = Some(GradientDragHintState::Midpoint { resettable });
 
-							if midpoint_viewport.distance_squared(mouse) < midpoint_tolerance {
-								let resettable = midpoint_is_resettable(gradient.midpoint(index));
-								drag_hint = Some(GradientDragHintState::Midpoint { resettable });
-
-								tool_data.selected_gradient = Some(SelectedGradient {
-									layer: Some(layer),
-									gradient_to_viewport_transform,
-									gradient: gradient.clone(),
-									appearance,
-									initial_gradient_transform: appearance.transform,
-									initial_curvatures: appearance.curvatures,
-									dragging: GradientDragTarget::Midpoint(index),
-									initial_gradient: gradient.clone(),
-									is_gradient_chain,
-								});
-
-								break;
-							}
-						}
+						tool_data.selected_gradient = Some(SelectedGradient {
+							layer: Some(layer),
+							gradient_to_viewport_transform,
+							gradient: gradient.clone(),
+							appearance,
+							initial_gradient_transform: appearance.transform,
+							initial_curvatures: appearance.curvatures,
+							dragging: GradientDragTarget::Midpoint(index),
+							initial_gradient: gradient.clone(),
+							is_gradient_chain,
+						});
 					}
 
 					// Check for dragging a gizmo handle (a contour's center dot or rim, or an aspect handle), unless something on the gradient line takes the press
@@ -1975,65 +1951,55 @@ impl Fsm for GradientToolFsmState {
 						}
 					}
 
-					// Check for dragging the closest stop to the mouse pointer
-					if drag_hint.is_none() {
-						let mut best: Option<(f64, usize)> = None;
-						for index in 0..gradient.len() {
-							let pos = start.lerp(end, gradient.position(index, appearance.settings.cyclic));
-							let dist_sq = pos.distance_squared(mouse);
-							if dist_sq < tolerance && best.as_ref().is_none_or(|&(best_dist, _)| dist_sq < best_dist) {
-								best = Some((dist_sq, index));
-							}
-						}
-						if let Some((_, index)) = best {
-							let stop_position = gradient.position(index, appearance.settings.cyclic);
-							// Stops at position 0 or 1 are locked endpoints: dragging moves the
-							// gradient line endpoint geometry (start/end) instead of stop position
-							let drag_target = if stop_position.abs() < f64::EPSILON * 1000. {
-								GradientDragTarget::Start
-							} else if (1. - stop_position).abs() < f64::EPSILON * 1000. {
-								GradientDragTarget::End
-							} else {
-								GradientDragTarget::Stop(index)
-							};
+					// Check for dragging a stop
+					if drag_hint.is_none()
+						&& let Some(LineHandle::Stop(index)) = line_handle
+					{
+						let stop_position = gradient.position(index, appearance.settings.cyclic);
+						// Stops at position 0 or 1 are locked endpoints: dragging moves the
+						// gradient line endpoint geometry (start/end) instead of stop position
+						let drag_target = if stop_position.abs() < f64::EPSILON * 1000. {
+							GradientDragTarget::Start
+						} else if (1. - stop_position).abs() < f64::EPSILON * 1000. {
+							GradientDragTarget::End
+						} else {
+							GradientDragTarget::Stop(index)
+						};
 
-							drag_hint = Some(match drag_target {
-								GradientDragTarget::Start | GradientDragTarget::End => GradientDragHintState::EndStop,
-								_ => GradientDragHintState::Stop,
-							});
+						drag_hint = Some(match drag_target {
+							GradientDragTarget::Start | GradientDragTarget::End => GradientDragHintState::EndStop,
+							_ => GradientDragHintState::Stop,
+						});
 
-							tool_data.selected_gradient = Some(SelectedGradient {
-								layer: Some(layer),
-								dragging: drag_target,
-								gradient_to_viewport_transform,
-								gradient: gradient.clone(),
-								appearance,
-								initial_gradient: gradient.clone(),
-								initial_gradient_transform: appearance.transform,
-								initial_curvatures: appearance.curvatures,
-								is_gradient_chain,
-							});
-						}
+						tool_data.selected_gradient = Some(SelectedGradient {
+							layer: Some(layer),
+							dragging: drag_target,
+							gradient_to_viewport_transform,
+							gradient: gradient.clone(),
+							appearance,
+							initial_gradient: gradient.clone(),
+							initial_gradient_transform: appearance.transform,
+							initial_curvatures: appearance.curvatures,
+							is_gradient_chain,
+						});
 					}
 
 					// Check dragging start or end handle
-					if drag_hint.is_none() {
-						for (pos, dragging_target) in [(start, GradientDragTarget::Start), (end, GradientDragTarget::End)] {
-							if pos.distance_squared(mouse) < tolerance {
-								drag_hint = Some(GradientDragHintState::Endpoint);
-								tool_data.selected_gradient = Some(SelectedGradient {
-									layer: Some(layer),
-									dragging: dragging_target,
-									gradient_to_viewport_transform,
-									gradient: gradient.clone(),
-									appearance,
-									initial_gradient: gradient.clone(),
-									initial_gradient_transform: appearance.transform,
-									initial_curvatures: appearance.curvatures,
-									is_gradient_chain,
-								})
-							}
-						}
+					if drag_hint.is_none()
+						&& let Some(LineHandle::Endpoint(which)) = line_handle
+					{
+						drag_hint = Some(GradientDragHintState::Endpoint);
+						tool_data.selected_gradient = Some(SelectedGradient {
+							layer: Some(layer),
+							dragging: if which == GradientEnd::Start { GradientDragTarget::Start } else { GradientDragTarget::End },
+							gradient_to_viewport_transform,
+							gradient: gradient.clone(),
+							appearance,
+							initial_gradient: gradient.clone(),
+							initial_gradient_transform: appearance.transform,
+							initial_curvatures: appearance.curvatures,
+							is_gradient_chain,
+						})
 					}
 
 					// Insert stop if clicking on line
@@ -2471,9 +2437,6 @@ fn dismiss_color_stop_color_picker(tool_data: &mut GradientToolData, responses: 
 }
 
 fn detect_hover_target(mouse: DVec2, document: &DocumentMessageHandler, viewport: &ViewportMessageHandler) -> GradientHoverTarget {
-	let stop_tolerance = (MANIPULATOR_GROUP_MARKER_SIZE * 2.).powi(2);
-	let midpoint_tolerance = GRADIENT_MIDPOINT_DIAMOND_RADIUS.powi(2);
-
 	for layer in document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface) {
 		let Some((gradient, appearance, _source)) = resolve_gradient(layer, &document.network_interface) else {
 			continue;
@@ -2481,16 +2444,25 @@ fn detect_hover_target(mouse: DVec2, document: &DocumentMessageHandler, viewport
 		let gradient_to_viewport_transform = gradient_to_viewport_transform(layer, document);
 		let unit_to_viewport = gradient_to_viewport_transform * appearance.transform;
 		let (start, end) = gradient_handle_positions(unit_to_viewport);
-		let line_length = start.distance(end);
 
-		// Check midpoint diamonds first (smaller hit area, higher priority)
-		for (index, midpoint_position) in midpoint_diamonds(&gradient, appearance.settings, line_length) {
-			let midpoint_viewport = start.lerp(end, midpoint_position);
-
-			if midpoint_viewport.distance_squared(mouse) < midpoint_tolerance {
+		// Check the stops, endpoints, and midpoint diamonds, where the start of a gradient with a focus to move can take hold of it instead
+		let start_moves_focus = appearance.can_move_focus(appearance.curvatures);
+		let at_end = |position: f64| position.abs() < f64::EPSILON * 1000. || (1. - position).abs() < f64::EPSILON * 1000.;
+		match line_handle_at(start, end, &gradient, appearance.settings, mouse) {
+			Some(LineHandle::Midpoint(index)) => {
 				let resettable = midpoint_is_resettable(gradient.midpoint(index));
 				return GradientHoverTarget::Midpoint { resettable };
 			}
+			Some(LineHandle::Stop(index)) if !at_end(gradient.position(index, appearance.settings.cyclic)) => return GradientHoverTarget::Stop,
+			Some(LineHandle::Stop(index)) => {
+				let moves_focus = start_moves_focus && gradient.position(index, appearance.settings.cyclic).abs() < f64::EPSILON * 1000.;
+				return GradientHoverTarget::Endpoint { moves_focus };
+			}
+			Some(LineHandle::Endpoint(which)) => {
+				let moves_focus = start_moves_focus && which == GradientEnd::Start;
+				return GradientHoverTarget::Endpoint { moves_focus };
+			}
+			None => {}
 		}
 
 		// Check gizmo handles, unless something on the gradient line takes the press
@@ -2500,33 +2472,6 @@ fn detect_hover_target(mouse: DVec2, document: &DocumentMessageHandler, viewport
 			Some(GradientDragTarget::ContourRim(_)) => return GradientHoverTarget::ContourRim,
 			Some(GradientDragTarget::Aspect(..)) => return GradientHoverTarget::Aspect,
 			_ => {}
-		}
-
-		// The start of a gradient with a focus to move can take hold of it instead
-		let start_moves_focus = appearance.can_move_focus(appearance.curvatures);
-
-		// Check stops
-		for index in 0..gradient.len() {
-			let position = gradient.position(index, appearance.settings.cyclic);
-			if start.lerp(end, position).distance_squared(mouse) < stop_tolerance {
-				let at_start = position.abs() < f64::EPSILON * 1000.;
-				return if at_start || (1. - position).abs() < f64::EPSILON * 1000. {
-					GradientHoverTarget::Endpoint {
-						moves_focus: at_start && start_moves_focus,
-					}
-				} else {
-					GradientHoverTarget::Stop
-				};
-			}
-		}
-
-		// Check start/end handles (pure endpoints without stops)
-		for (endpoint_position, is_start) in [(start, true), (end, false)] {
-			if endpoint_position.distance_squared(mouse) < stop_tolerance {
-				return GradientHoverTarget::Endpoint {
-					moves_focus: is_start && start_moves_focus,
-				};
-			}
 		}
 
 		// Check insertion point on line
@@ -2859,6 +2804,46 @@ mod test_gradient {
 		let mut spanning = Gradient::from(vec![Color::BLACK, Color::WHITE]);
 		spanning.set_positions(&[0., 1.]);
 		assert_eq!(midpoint_diamonds(&spanning, CYCLIC_SETTINGS, UNCROWDED_LINE_LENGTH), vec![(0, 0.5)]);
+	}
+
+	#[test]
+	fn midpoint_diamonds_are_hidden_once_the_dots_beside_them_would_mostly_cover_them() {
+		let mut crowded = Gradient::from(vec![Color::BLACK, Color::WHITE, Color::BLACK]);
+		crowded.set_positions(&[0., 0.06, 1.]);
+
+		// Between stops 12 pixels apart, the dots reach within a pixel of the diamond's center, which 24 pixels apart they clear
+		assert!(midpoint_diamonds(&crowded, GradientSettings::default(), 200.).iter().all(|&(index, _)| index != 0));
+		assert!(midpoint_diamonds(&crowded, GradientSettings::default(), 400.).iter().any(|&(index, _)| index == 0));
+
+		// A cyclic gradient's wrapped interval centered on the line's ends is covered by their dots, unless its midpoint draws it clear of them
+		let mut wrapped = Gradient::from(vec![Color::BLACK, Color::WHITE]);
+		wrapped.set_positions(&[0.1, 0.9]);
+		assert!(midpoint_diamonds(&wrapped, CYCLIC_SETTINGS, 200.).iter().all(|&(index, _)| index != 1));
+		wrapped.set_midpoints(&[0.5, 0.25]);
+		assert!(midpoint_diamonds(&wrapped, CYCLIC_SETTINGS, 200.).iter().any(|&(index, _)| index == 1));
+	}
+
+	#[test]
+	fn a_press_takes_the_line_handle_it_is_inside_or_else_the_one_with_the_nearest_outline() {
+		use super::{LineHandle, line_handle_at};
+
+		// Stops at 0 and 20 pixels along a 200 pixel line, with the diamond between them 7 pixels along
+		let mut gradient = Gradient::from(vec![Color::BLACK, Color::WHITE, Color::BLACK]);
+		gradient.set_positions(&[0., 0.1, 1.]);
+		gradient.set_midpoints(&[0.35, 0.5, 0.5]);
+		let at = |x: f64, y: f64| line_handle_at(DVec2::ZERO, DVec2::new(200., 0.), &gradient, GradientSettings::default(), DVec2::new(x, y));
+
+		// Inside the diamond, it wins over the start's dot even where that dot's outline is nearer
+		assert_eq!(at(7., 0.), Some(LineHandle::Midpoint(0)));
+
+		// Inside both, the nearer center wins
+		assert_eq!(at(3.4, 0.), Some(LineHandle::Stop(0)));
+		assert_eq!(at(3.6, 0.), Some(LineHandle::Midpoint(0)));
+
+		// Inside neither, the nearer outline wins among those within reach
+		assert_eq!(at(7., 4.6), Some(LineHandle::Midpoint(0)));
+		assert_eq!(at(-1., 7.), Some(LineHandle::Stop(0)));
+		assert_eq!(at(60., 20.), None);
 	}
 
 	#[test]

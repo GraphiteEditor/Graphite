@@ -146,7 +146,14 @@ pub const CURVATURE_COMB_MAX_TEETH_PER_SEGMENT: f64 = 128.;
 pub const CURVATURE_COMB_MAX_TOOTH_LENGTH: f64 = 2000.;
 
 // GRADIENT TOOL
+// Half the height of a midpoint diamond across the gradient line
+pub const GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT: f64 = 5.;
+// Half the width of a midpoint diamond along the gradient line
+pub const GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH: f64 = 3.;
+// The radius of the circle approximating a midpoint diamond, which a press is measured against
 pub const GRADIENT_MIDPOINT_DIAMOND_RADIUS: f64 = 4.;
+// The radius of a color stop dot at its regular size, which a press is measured against
+pub const GRADIENT_STOP_RADIUS: f64 = MANIPULATOR_GROUP_MARKER_SIZE / 1.5 + 1.;
 pub const GRADIENT_MIDPOINT_MIN: f64 = 0.01;
 pub const GRADIENT_MIDPOINT_MAX: f64 = 0.99;
 pub const GRADIENT_STOP_MIN_VIEWPORT_GAP: f64 = 10.;
