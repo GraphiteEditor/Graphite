@@ -30,11 +30,12 @@ pub enum StepKind {
 	ColorLookup,
 	ColorOverlay,
 	Solarize,
+	AlphaToGray,
 }
 
 impl StepKind {
 	/// Every kind, in the order of their codes.
-	pub const ALL: [StepKind; 21] = [
+	pub const ALL: [StepKind; 22] = [
 		StepKind::Desaturate,
 		StepKind::GammaCorrection,
 		StepKind::MakeOpaque,
@@ -56,6 +57,7 @@ impl StepKind {
 		StepKind::ColorLookup,
 		StepKind::ColorOverlay,
 		StepKind::Solarize,
+		StepKind::AlphaToGray,
 	];
 
 	/// The number a step's header holds for its kind, which the shader picks the step's function by.
@@ -269,6 +271,7 @@ mod tests {
 				opacity: 50.,
 			},
 			Adjustment::Solarize,
+			Adjustment::AlphaToGray,
 		];
 		let steps = AdjustmentSteps::encode(&run.iter().collect::<Vec<_>>());
 

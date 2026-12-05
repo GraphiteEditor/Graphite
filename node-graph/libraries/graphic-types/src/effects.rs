@@ -15,7 +15,7 @@ use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
 use core_types::graphene_hash::CacheHash;
-use core_types::list::{ATTR_EFFECTS, ATTR_OPACITY, ATTR_OPACITY_FILL, Item, List};
+use core_types::list::{ATTR_EFFECTS, ATTR_OPACITY, ATTR_OPACITY_FILL, Item, ItemAttributeValues, List};
 use core_types::transfer_curve::{TransferCurve, TransferCurveEvaluator};
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2, DVec3};
@@ -117,6 +117,8 @@ pub enum EffectKind {
 	PhotoFilter,
 	ColorLookup,
 	Solarize,
+	/// Shows the content's alpha as a gray, as 'Into Channels' does for its alpha output.
+	AlphaToGray,
 }
 
 impl std::fmt::Display for EffectKind {
@@ -175,6 +177,7 @@ impl std::fmt::Display for EffectKind {
 			Self::PhotoFilter => "Photo Filter",
 			Self::ColorLookup => "Color Lookup",
 			Self::Solarize => "Solarize",
+			Self::AlphaToGray => "Alpha to Gray",
 		})
 	}
 }
@@ -846,8 +849,14 @@ pub fn contour_gradient_position(distance: f32, start: f32, span: f32) -> f32 {
 /// Appends an effect to the item's list, after those already applied to it, recording the item's transform at that point.
 /// Like a stroke's transform, it sets the space the effect's lengths and angles are measured in, so transforms applied later carry and scale the effect.
 pub fn stamp_effect<T>(item: &mut Item<T>, effect: Effect) {
-	let transform = stamped_transform(item.attribute_cloned_or_default(ATTR_TRANSFORM));
-	item.attribute_mut_or_insert_default::<Effects>(ATTR_EFFECTS)
+	stamp_effect_on(item.attributes_mut(), effect);
+}
+
+/// Like [`stamp_effect`], given the item's attributes.
+pub fn stamp_effect_on(attributes: &mut ItemAttributeValues, effect: Effect) {
+	let transform = stamped_transform(attributes.get::<DAffine2>(ATTR_TRANSFORM).copied().unwrap_or_default());
+	attributes
+		.get_or_insert_default_mut::<Effects>(ATTR_EFFECTS)
 		.0
 		.push(Item::new_from_element(effect).with_attribute(ATTR_TRANSFORM, transform));
 }
@@ -1886,6 +1895,7 @@ impl EffectOperation {
 			}),
 			EffectKind::ColorLookup => Self::Adjustment(Adjustment::ColorLookup { lut_file: Default::default() }),
 			EffectKind::Solarize => Self::Adjustment(Adjustment::Solarize),
+			EffectKind::AlphaToGray => Self::Adjustment(Adjustment::AlphaToGray),
 		}
 	}
 
@@ -2899,6 +2909,7 @@ mod tests {
 			PhotoFilter,
 			ColorLookup,
 			Solarize,
+			AlphaToGray,
 			PaintOverlay,
 		];
 		for kind in kinds {

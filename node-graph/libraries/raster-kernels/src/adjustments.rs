@@ -226,6 +226,7 @@ pub fn visit_kernel<V: AdjustmentVisitor>(adjustment: &Adjustment, visitor: V) -
 		}
 		Adjustment::Invert => visitor.visit(Invert),
 		Adjustment::Solarize => visitor.visit(Solarize),
+		Adjustment::AlphaToGray => visitor.visit(AlphaToGray),
 		Adjustment::Threshold { min_luminance, max_luminance } => visitor.visit(Threshold {
 			min_luminance: (min_luminance / 100.) as f32,
 			max_luminance: (max_luminance / 100.) as f32,
@@ -1121,6 +1122,20 @@ impl MapColor for Solarize {
 
 	fn encode_step(&self, steps: &mut AdjustmentSteps) {
 		steps.push(StepKind::Solarize, []);
+	}
+}
+
+/// Grays each color to the gamma-encoded level of its alpha, keeping the alpha.
+struct AlphaToGray;
+
+impl MapColor for AlphaToGray {
+	fn map_cpu(&self, color: Color) -> Color {
+		let gray = srgb_to_linear(color.a());
+		color.map_rgb(|_| gray)
+	}
+
+	fn encode_step(&self, steps: &mut AdjustmentSteps) {
+		steps.push(StepKind::AlphaToGray, []);
 	}
 }
 

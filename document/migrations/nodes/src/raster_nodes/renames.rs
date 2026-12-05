@@ -4,3 +4,6 @@ use migration_core::rename;
 
 // Version 2 is where old Mix nodes join the lineage, and stored Mix Colors nodes already have its layout
 rename!("raster_nodes::blending_nodes::MixColorsNode"@1 => @2);
+
+// 'Image to Channels' became 'Into Channels', taking and giving graphics, whose stored input and channel outputs keep their places
+rename!("raster_nodes::adjustments::ImageToChannelsNode"@1 => "raster_nodes::channels::IntoChannelsNode"@2);

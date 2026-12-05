@@ -5812,12 +5812,14 @@ dependencies = [
  "node-macro",
  "raster-kernels",
  "raster-types",
+ "rendering",
  "serde",
  "thiserror 2.0.21",
  "tokio",
  "tsify",
  "vector-types",
  "wasm-bindgen",
+ "wgpu-executor",
 ]
 
 [[package]]

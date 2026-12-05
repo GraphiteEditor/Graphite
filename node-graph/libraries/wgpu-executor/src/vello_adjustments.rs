@@ -109,6 +109,7 @@ fn step_function(kind: StepKind) -> (&'static str, Option<[Encoding; 2]>) {
 		StepKind::ColorLookup => ("color_lookup", Some([Gamma, Gamma])),
 		StepKind::ColorOverlay => ("color_overlay", Some([Gamma, Gamma])),
 		StepKind::Solarize => ("solarize", Some([Gamma, Gamma])),
+		StepKind::AlphaToGray => ("alpha_to_gray", Some([Gamma, Gamma])),
 	}
 }
 

@@ -5281,8 +5281,19 @@ fn gpu_color_adjustments_match_the_cpu_kernels() {
 		("Photo Filter at full density", photo_filter(cooling, 100., false)),
 		("Photo Filter at full density preserving luminosity", photo_filter(cooling, 100., true)),
 		("Photo Filter with a half-transparent color", photo_filter(cooling.with_alpha(0.5), 100., false)),
+		("Alpha to Gray", Adjustment::AlphaToGray),
 	];
 	let mut runs: Vec<(String, Vec<Adjustment>)> = runs.into_iter().map(|(name, adjustment)| (name.to_string(), vec![adjustment])).collect();
+
+	// The opaque grays of one channel each that 'Into Channels' outputs
+	let opaque = Adjustment::MakeOpaque { strength: 100. };
+	let green_gray = Adjustment::ChannelMixer(Box::new(ChannelMixerSettings {
+		monochrome: true,
+		monochrome_mix: row(0., 100., 0., 0.),
+		..Default::default()
+	}));
+	runs.push(("Green as an opaque gray".to_string(), vec![green_gray, opaque.clone()]));
+	runs.push(("Alpha as an opaque gray".to_string(), vec![Adjustment::AlphaToGray, opaque]));
 
 	// Every blend mode, overlaying an opaque color and a translucent one, each with a luma apart from every test color's, which Darker Color and Lighter Color compare, and off Hard Mix's steep ramp over them
 	for blend_mode in BlendMode::list().into_iter().flatten().chain(&[BlendMode::Erase, BlendMode::Restore, BlendMode::MultiplyAlpha]) {

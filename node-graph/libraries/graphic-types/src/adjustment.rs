@@ -86,6 +86,8 @@ pub enum Adjustment {
 		opacity: f64,
 	},
 	Solarize,
+	/// Shows the alpha as a gray of the same gamma-encoded level, keeping the alpha, so a luminance mask of the gray shows as much as the alpha.
+	AlphaToGray,
 }
 
 impl Adjustment {
@@ -112,6 +114,7 @@ impl Adjustment {
 			Self::ColorLookup { .. } => EffectKind::ColorLookup,
 			Self::ColorOverlay { .. } => EffectKind::PaintOverlay,
 			Self::Solarize => EffectKind::Solarize,
+			Self::AlphaToGray => EffectKind::AlphaToGray,
 		}
 	}
 
@@ -151,7 +154,7 @@ impl Adjustment {
 				visitor.parameter("inverse", inverse, false);
 			}
 			Self::MakeOpaque { strength } => visitor.parameter("strength", strength, 100.),
-			Self::Invert | Self::Solarize => {}
+			Self::Invert | Self::Solarize | Self::AlphaToGray => {}
 			Self::BrightnessContrast {
 				brightness,
 				contrast,
