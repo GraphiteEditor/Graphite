@@ -492,3 +492,92 @@ fn dissolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let shown = select(0., field.x, color.a * 255. > field.y + 0.5);
 	return vec4<f32>(color.rgb / color.a * shown, shown);
 }
+
+// The straight colors and alpha a median ranks, as half floats kept within their finite range at or above 0, where their bit patterns order as their values do, or nothing without coverage
+@fragment
+fn median_prepare(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	let color = textureLoad(source, vec2<i32>(position.xy), 0);
+	if !(color.a > 0.) {
+		return vec4<f32>(0.);
+	}
+	let straight = color.rgb / color.a;
+	return vec4<f32>(min(select(vec3<f32>(0.), straight, straight > vec3<f32>(0.)), vec3<f32>(65504.)), min(color.a, 1.));
+}
+
+// The 32-bit float bit patterns of the four half float values at or above 0, without the low 13 bits a half float leaves empty, which order as the values do
+fn median_keys(values: vec4<f32>) -> vec4<u32> {
+	return bitcast<vec4<u32>>(values) >> vec4<u32>(13u);
+}
+
+// Whether a texel's center lies within the content's frame, whose unit square the linear part `color` (by columns) and `offset` place texels in
+fn median_in_frame(texel: vec2<i32>) -> bool {
+	let unit = mat2x2<f32>(parameters.color.xy, parameters.color.zw) * (vec2<f32>(texel) + 0.5) + parameters.offset;
+	return all(unit >= vec2<f32>(0.)) && all(unit < vec2<f32>(1.));
+}
+
+// Two more bits (from bit `values.x` up) of each channel's median as `median_keys` (of `source`): the alpha's among the window's texels, and each straight color's among those with coverage,
+// in the window reaching `step` texels across and down, taking the upper median of an even count. A pass after the first (`values.y` 1) goes on from the bits decided before it (`content`),
+// and the last (`values.z` 1) writes the medians as a premultiplied color. With `values.w` 1, a texel within the content's frame reads only the texels within it.
+@fragment
+fn median_bisect(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	let pixel = vec2<i32>(position.xy);
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+	let radii = vec2<i32>(parameters.step);
+	let width = 1u << u32(parameters.values.x);
+
+	var decided = vec4<u32>(0u);
+	if parameters.values.y > 0.5 {
+		decided = vec4<u32>(textureLoad(content, pixel, 0));
+	}
+	let first_threshold = decided + width;
+	let second_threshold = decided + 2u * width;
+	let third_threshold = decided + 3u * width;
+
+	// Only a window crossing the frame's edge has its texels tested, since the frame is convex
+	var clips = parameters.values.w > 0.5 && median_in_frame(pixel);
+	if clips {
+		let corners_within = median_in_frame(pixel - radii) && median_in_frame(pixel + radii) && median_in_frame(pixel + vec2<i32>(radii.x, -radii.y)) && median_in_frame(pixel + vec2<i32>(-radii.x, radii.y));
+		clips = !corners_within;
+	}
+
+	var below_first = vec4<u32>(0u);
+	var below_second = vec4<u32>(0u);
+	var below_third = vec4<u32>(0u);
+	var counted = 0u;
+	var visible = 0u;
+	for (var y = -radii.y; y <= radii.y; y++) {
+		for (var x = -radii.x; x <= radii.x; x++) {
+			let texel = pixel + vec2<i32>(x, y);
+			if clips && !median_in_frame(texel) {
+				continue;
+			}
+			counted += 1u;
+
+			// Past the texture's edges lies nothing, and a texel without coverage has no colors to rank
+			let within = all(texel >= vec2<i32>(0)) && all(texel <= last);
+			let keys = median_keys(select(vec4<f32>(0.), textureLoad(source, clamp(texel, vec2<i32>(0), last), 0), within));
+			// Counts convert from booleans, since WebGL's GLSL can't select between integers
+			let shown = u32(keys.a > 0u);
+			visible += shown;
+			let hidden = (1u - shown) * 0xffffffffu;
+			let ranked = keys | vec4<u32>(hidden, hidden, hidden, 0u);
+
+			below_first += vec4<u32>(ranked < first_threshold);
+			below_second += vec4<u32>(ranked < second_threshold);
+			below_third += vec4<u32>(ranked < third_threshold);
+		}
+	}
+
+	// The median lies past each threshold that fewer keys than its rank lie below
+	let rank = vec4<u32>(vec3<u32>(visible / 2u + 1u), counted / 2u + 1u);
+	decided += (vec4<u32>(below_first < rank) + vec4<u32>(below_second < rank) + vec4<u32>(below_third < rank)) * width;
+	if parameters.values.z < 0.5 {
+		return vec4<f32>(decided);
+	}
+
+	let medians = bitcast<vec4<f32>>(decided << vec4<u32>(13u));
+	if visible == 0u || !(medians.a > 0.) {
+		return vec4<f32>(0.);
+	}
+	return vec4<f32>(medians.rgb * medians.a, medians.a);
+}

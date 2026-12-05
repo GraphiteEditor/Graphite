@@ -2495,6 +2495,7 @@ fn write_svg_effects_filter_on_lattice(
 			| EffectOperation::Emboss { .. }
 			| EffectOperation::FindEdges
 			| EffectOperation::MinimumMaximum { .. }
+			| EffectOperation::Median { .. }
 			| EffectOperation::Sharpen { .. }
 			| EffectOperation::HighPass { .. }
 			| EffectOperation::Speckle { .. }
@@ -2505,7 +2506,8 @@ fn write_svg_effects_filter_on_lattice(
 				primitives.merge_beneath(&mut full, &mut filled, beneath.take());
 
 				// Those keeping the content's coverage leave alone all a layer cutting its pieces within the content reads
-				let changes_coverage = matches!(operation, EffectOperation::MinimumMaximum { .. } | EffectOperation::Dissolve { .. }) || graphic_types::filters::sharpens_coverage(&operation);
+				let changes_coverage = matches!(operation, EffectOperation::MinimumMaximum { .. } | EffectOperation::Median { .. } | EffectOperation::Dissolve { .. })
+					|| graphic_types::filters::sharpens_coverage(&operation);
 				if !shows_content && !changes_coverage {
 					continue;
 				}

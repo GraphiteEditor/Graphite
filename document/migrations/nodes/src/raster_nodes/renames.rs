@@ -10,3 +10,6 @@ rename!("raster_nodes::adjustments::ImageToChannelsNode"@1 => "raster_nodes::cha
 
 // 'Channels to Image' became 'From Channels', taking and giving graphics, whose stored inputs and output keep their places
 rename!("raster_nodes::std_nodes::ChannelsToImageNode"@1 => "raster_nodes::channels::FromChannelsNode"@2);
+
+// 'Median Filter' became an effect taking any graphic, whose stored image and radius keep their places
+rename!("raster_nodes::filter::MedianFilterNode"@1 => @2);

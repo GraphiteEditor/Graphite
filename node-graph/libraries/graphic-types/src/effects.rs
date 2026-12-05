@@ -60,6 +60,8 @@ pub enum EffectKind {
 	FindEdges,
 	/// Spreads each pixel's darkest or lightest neighboring colors.
 	MinimumMaximum,
+	/// Gives each pixel the middle value of each channel among those around it, removing specks while keeping edges.
+	Median,
 	/// Exaggerates how much each pixel differs from a blur of those around it, or only along edges, from its four neighbors.
 	Sharpen,
 	/// Keeps how much each pixel differs from a blur of those around it, around middle gray.
@@ -139,6 +141,7 @@ impl std::fmt::Display for EffectKind {
 			Self::Emboss => "Emboss",
 			Self::FindEdges => "Find Edges",
 			Self::MinimumMaximum => "Minimum/Maximum",
+			Self::Median => "Median",
 			Self::Sharpen => "Sharpen",
 			Self::HighPass => "High Pass",
 			Self::Speckle => "Speckle",
@@ -220,6 +223,9 @@ pub enum MinimumMaximumMode {
 	/// Spreads the lightest colors, shrinking the content's coverage by the radius.
 	Maximum,
 }
+
+/// The most pixels a median's square reaches out from its center on its grid, whose cost grows with the square's area. Past it, the grid coarsens instead.
+pub const MAX_MEDIAN_GRID_RADIUS: f64 = 16.;
 
 /// One of the coverages an effect is drawn from, which a render can output in place of the effects' result, so an SVG can embed it as a map of what its filters can't work out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -489,17 +495,30 @@ impl Effects {
 		self.operations().map(|operation| operation.required_reach()).sum()
 	}
 
+	/// How many pixels per unit of their effect space a run of these effects renders at, at most, if any of them works on the content's own grid (see [`EffectOperation::works_on_content_grid`]).
+	/// It's one, except that a median reaching past [`MAX_MEDIAN_GRID_RADIUS`] whole units coarsens the grid to bound its cost.
+	pub fn content_grid_resolution(&self) -> Option<f64> {
+		let grid_resolution = |operation: EffectOperation| match operation {
+			EffectOperation::Median { radius } => (MAX_MEDIAN_GRID_RADIUS / radius.floor()).min(1.),
+			_ => 1.,
+		};
+		self.operations().filter(EffectOperation::works_on_content_grid).map(grid_resolution).reduce(f64::min)
+	}
+
 	/// Splits the rows into runs stamped in the same space, in order, each with the transform its effects were stamped at.
-	/// A transform applied between two effects starts a new run, which renders around the result of those before it.
+	/// A transform applied between two effects, or an effect on the content's own grid (which runs alone at its grid's resolution), starts a new run around the result of those before it.
 	/// Effects that change nothing join the run they're in, and a run of only those takes the space of the next effect.
 	pub fn runs(&self) -> Vec<(DAffine2, Range<usize>)> {
 		let mut runs: Vec<(DAffine2, Range<usize>)> = Vec::new();
-		let mut run_changes_something = false;
+		let (mut run_changes_something, mut run_on_content_grid) = (false, false);
 		for (index, effect) in self.effects().enumerate() {
 			let stamped_transform: DAffine2 = self.0.attribute_cloned_or_default(ATTR_TRANSFORM, index);
-			let changes_something = !effect.operation().changes_nothing();
+			let operation = effect.operation();
+			let (changes_something, on_content_grid) = (!operation.changes_nothing(), operation.works_on_content_grid());
 
+			let shares_grid = !(on_content_grid && run_changes_something) && !(run_on_content_grid && changes_something);
 			if let Some((transform, rows)) = runs.last_mut()
+				&& shares_grid
 				&& (!changes_something || !run_changes_something || same_linear_part(transform.matrix2, stamped_transform.matrix2))
 			{
 				if changes_something && !run_changes_something {
@@ -507,9 +526,10 @@ impl Effects {
 				}
 				rows.end = index + 1;
 				run_changes_something |= changes_something;
+				run_on_content_grid |= on_content_grid;
 			} else {
 				runs.push((stamped_transform, index..index + 1));
-				run_changes_something = changes_something;
+				(run_changes_something, run_on_content_grid) = (changes_something, on_content_grid);
 			}
 		}
 		runs
@@ -1153,6 +1173,11 @@ pub enum EffectOperation {
 		radius: f64,
 		mode: MinimumMaximumMode,
 	},
+	/// Carried out on the content's own grid of pixels (see [`Self::works_on_content_grid`]), then resampled to the view.
+	Median {
+		/// How many pixels the square neighborhood reaches out from its center, of which the whole pixels count.
+		radius: f64,
+	},
 	Sharpen {
 		/// Percent.
 		amount: f64,
@@ -1354,6 +1379,7 @@ impl EffectOperation {
 			Self::Emboss { .. } => EffectKind::Emboss,
 			Self::FindEdges => EffectKind::FindEdges,
 			Self::MinimumMaximum { .. } => EffectKind::MinimumMaximum,
+			Self::Median { .. } => EffectKind::Median,
 			Self::Sharpen { .. } => EffectKind::Sharpen,
 			Self::HighPass { .. } => EffectKind::HighPass,
 			Self::Speckle { .. } => EffectKind::Speckle,
@@ -1454,6 +1480,8 @@ impl EffectOperation {
 			// The four neighbors lie a fixed distance away, so only the blur needs a radius
 			Self::Sharpen { amount, radius, edges_only, .. } => *amount <= 0. || (!*edges_only && *radius <= 0.),
 			Self::MinimumMaximum { radius, .. } => *radius <= 0.,
+			// Only whole pixels count, so one of less than a pixel reads the pixel alone
+			Self::Median { radius } => *radius < 1.,
 			Self::BlendIf(ranges) => ranges.content.show_everything() && ranges.underlying.show_everything(),
 		}
 	}
@@ -1480,7 +1508,7 @@ impl EffectOperation {
 			Self::Twirl { .. } | Self::Pinch { .. } | Self::Spherize { .. } | Self::PolarCoordinates { .. } | Self::Warp { .. } | Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => {
 				true
 			}
-			Self::ConvolutionKernel { .. } | Self::Emboss { .. } | Self::FindEdges | Self::MinimumMaximum { .. } | Self::Sharpen { .. } | Self::HighPass { .. } => true,
+			Self::ConvolutionKernel { .. } | Self::Emboss { .. } | Self::FindEdges | Self::MinimumMaximum { .. } | Self::Median { .. } | Self::Sharpen { .. } | Self::HighPass { .. } => true,
 			// Cast from the content's shape, reading a mask's or the backdrop's own image or a feather's map, or changing each pixel alone
 			Self::DropShadow { .. }
 			| Self::InnerShadow { .. }
@@ -1492,6 +1520,12 @@ impl EffectOperation {
 			| Self::Feather { .. } => false,
 			Self::PaintOverlay { .. } | Self::Mask { .. } | Self::BackgroundBlur { .. } | Self::Speckle { .. } | Self::Dissolve { .. } | Self::BlendIf(_) | Self::Adjustment(_) => false,
 		}
+	}
+
+	/// Whether this operation is carried out on the content's own grid of pixels, one to each unit of its effect space, and the result resampled to the view, since it doesn't commute with resampling.
+	/// So it looks the same at every zoom, and on an image at its own size when stamped, it reads the image's pixels.
+	pub fn works_on_content_grid(&self) -> bool {
+		matches!(self, Self::Median { .. }) && !self.changes_nothing()
 	}
 
 	/// How far past the content this operation paints, which is nowhere for an operation that changes nothing, a mask, a feather, or a filter that keeps or shrinks the content's coverage.
@@ -1507,6 +1541,8 @@ impl EffectOperation {
 					mode: MinimumMaximumMode::Maximum,
 					..
 				}
+				// Its coverage is the window's middle one, which past the content's bounds comes from a window at least half beyond them
+				| Self::Median { .. }
 				| Self::Sharpen { .. }
 				| Self::HighPass { .. }
 		);
@@ -1549,6 +1585,7 @@ impl EffectOperation {
 			// The Sobel taps' diagonal, which a rotation can turn along an axis, plus two pixels for rounding and copies between pixels
 			Self::FindEdges => std::f64::consts::SQRT_2 + 2.,
 			Self::MinimumMaximum { radius, .. } => radius.max(0.).ceil() + 1.,
+			Self::Median { radius } => radius.max(0.).floor() + 1.,
 			// The line reaches half its length each way, past which its box leans half a pixel and its shears interpolate two pixels
 			Self::MotionBlur { distance, .. } => distance.abs() / 2. + 3.,
 			// They reach as far as `Effects::reach_around` measures from where the content lies
@@ -1643,7 +1680,7 @@ impl EffectOperation {
 			Self::Mask { density, feather, .. } => [density, feather].into_iter().for_each(finite),
 			Self::Feather { distance } => finite(distance),
 			Self::Emboss { angle, height, amount } => [angle, height, amount].into_iter().for_each(finite),
-			Self::MinimumMaximum { radius, .. } | Self::HighPass { radius } => finite(radius),
+			Self::MinimumMaximum { radius, .. } | Self::Median { radius } | Self::HighPass { radius } => finite(radius),
 			Self::Sharpen { amount, radius, threshold, .. } => [amount, radius, threshold].into_iter().for_each(finite),
 			Self::Speckle { amount, .. } => finite(amount),
 			Self::Dissolve { opacity, .. } => finite(opacity),
@@ -1814,6 +1851,7 @@ impl EffectOperation {
 				radius: 0.,
 				mode: MinimumMaximumMode::default(),
 			},
+			EffectKind::Median => Self::Median { radius: 0. },
 			EffectKind::Sharpen => Self::Sharpen {
 				amount: 0.,
 				radius: 0.,
@@ -2156,6 +2194,7 @@ impl EffectOperation {
 				visitor.parameter("radius", radius, 1.);
 				visitor.parameter("mode", mode, MinimumMaximumMode::default());
 			}
+			Self::Median { radius } => visitor.parameter("radius", radius, 0.),
 			Self::Sharpen {
 				amount,
 				radius,
@@ -2458,6 +2497,7 @@ mod tests {
 				radius: 7.,
 				mode: MinimumMaximumMode::Maximum,
 			},
+			EffectOperation::Median { radius: 3.5 },
 			EffectOperation::Adjustment(Adjustment::Solarize),
 			EffectOperation::Sharpen {
 				amount: 180.,
@@ -3056,6 +3096,7 @@ mod tests {
 				radius: 3.,
 				mode: MinimumMaximumMode::Maximum,
 			},
+			EffectOperation::Median { radius: 3.5 },
 			EffectOperation::Sharpen {
 				amount: 100.,
 				radius: 3.,
@@ -3077,6 +3118,28 @@ mod tests {
 		};
 		assert_eq!(minimum.painted_reach(), 4.);
 		assert_eq!(Effects::from_operations([sharpen]).read_reach(DAffine2::IDENTITY), reach);
+	}
+
+	#[test]
+	fn a_median_works_on_the_content_grid_coarsened_past_its_largest_radius() {
+		let median = |radius| Effects::from_operations([EffectOperation::Median { radius }]);
+		assert_eq!(median(0.5).content_grid_resolution(), None, "less than a whole pixel changes nothing");
+		assert_eq!(median(5.9).content_grid_resolution(), Some(1.));
+		assert_eq!(median(64.).content_grid_resolution(), Some(MAX_MEDIAN_GRID_RADIUS / 64.));
+		assert_eq!(Effects::from_operations([EffectOperation::FindEdges]).content_grid_resolution(), None);
+	}
+
+	#[test]
+	fn each_median_runs_alone_at_its_own_grid_resolution() {
+		let median = |radius| EffectOperation::Median { radius };
+		let nothing = median(0.);
+		let effects = Effects::from_operations([nothing.clone(), median(1.), median(64.), nothing, EffectOperation::FindEdges, median(2.)]);
+
+		// Effects changing nothing join a median's run, but nothing else does
+		let runs: Vec<_> = effects.runs().into_iter().map(|(_, rows)| rows).collect();
+		assert_eq!(runs, vec![0..2, 2..4, 4..5, 5..6]);
+		let resolutions: Vec<_> = runs.into_iter().map(|rows| effects.run(rows).content_grid_resolution()).collect();
+		assert_eq!(resolutions, [Some(1.), Some(MAX_MEDIAN_GRID_RADIUS / 64.), None, Some(1.)]);
 	}
 
 	#[test]

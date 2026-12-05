@@ -164,6 +164,7 @@ pub fn is_filter(operation: &EffectOperation) -> bool {
 			| EffectOperation::Emboss { .. }
 			| EffectOperation::FindEdges
 			| EffectOperation::MinimumMaximum { .. }
+			| EffectOperation::Median { .. }
 			| EffectOperation::Sharpen { .. }
 			| EffectOperation::HighPass { .. }
 			| EffectOperation::Speckle { .. }

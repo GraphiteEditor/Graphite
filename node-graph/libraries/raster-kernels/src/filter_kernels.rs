@@ -1,8 +1,9 @@
 //! The pixel filters on the CPU, which mirror the renderer's GPU passes on premultiplied gamma-encoded channels.
 
 use crate::effect_kernels::{BlurKernel, Plane};
+use crate::resample_kernels::sample_bilinear;
 use glam::{DAffine2, DMat2, DVec2, IVec2};
-use graphic_types::effects::spans_along_axes;
+use graphic_types::effects::{MAX_MEDIAN_GRID_RADIUS, spans_along_axes};
 use graphic_types::filters::{
 	Convolution, FieldSampling, GAUSSIAN_NOISE_LIMIT, HIGH_PASS_GRAY, NoiseDistribution, RandomField, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, average_weight,
 	edge_gain, fill_shifts, neighborhood_radii, noise_extent, unsharp, unsharp_change,
@@ -10,6 +11,7 @@ use graphic_types::filters::{
 use graphic_types::generator::pcg3d;
 use graphic_types::{EffectOperation, MinimumMaximumMode};
 use raster_types::parallel_rows::fill_rows;
+use std::ops::Range;
 
 /// Carries out a filter effect on premultiplied gamma-encoded pixels, which `pixels_to_effect` places in the effect space, or returns them as they are for any other operation.
 /// The pixels visible in the `full`-strength content (the plane itself for `None`) are those whose colors the filter reads.
@@ -473,6 +475,105 @@ fn window_extremes(source: &[[f32; 4]], target: &mut [[f32; 4]], radius: usize, 
 	for (index, value) in target.iter_mut().enumerate() {
 		*value = extreme(to_end[index], from_start[index + window - 1]);
 	}
+}
+
+/// The GPU's median of `radius` whole effect-space units, which `pixels_per_length` makes pixels along each axis, on a grid of a pixel to each unit coarsened past [`MAX_MEDIAN_GRID_RADIUS`] as the GPU's is.
+/// The `image` is the range of pixels along each axis holding the image, whose own pixels read only each other, and `origin` its corner, where the coarse grid starts.
+pub fn median_on_content_grid(plane: &Plane<[f32; 4]>, radius: f64, pixels_per_length: DVec2, origin: DVec2, image: [Range<usize>; 2]) -> Plane<[f32; 4]> {
+	let whole = radius.max(0.).floor();
+	let coarsening = (MAX_MEDIAN_GRID_RADIUS / whole).min(1.);
+	if coarsening >= 1. {
+		let radii = (pixels_per_length * whole).round().min(DVec2::new(plane.width as f64, plane.height as f64));
+		return match radii == DVec2::ZERO {
+			true => plane.clone(),
+			false => median(plane, [radii.x as usize, radii.y as usize], image),
+		};
+	}
+
+	// The coarse grid's texels, each spanning this many pixels, lie on a lattice from the image's corner, as the GPU's lattice lies from the content's origin
+	let texel = pixels_per_length / coarsening;
+	let first = ((DVec2::ZERO - origin) / texel).floor();
+	let end = ((DVec2::new(plane.width as f64, plane.height as f64) - origin) / texel).ceil();
+	let size = (end - first).max(DVec2::ONE);
+	let texel_center = |index: DVec2| origin + (first + index + 0.5) * texel;
+
+	// The content drawn onto the coarse grid by sampling it at each texel's center, as the GPU draws it
+	let (coarse_width, coarse_height) = (size.x as usize, size.y as usize);
+	let mut coarse = Plane::new(coarse_width, coarse_height);
+	fill_rows(&mut coarse.data, coarse_width, |y, row| {
+		for (x, texel) in row.iter_mut().enumerate() {
+			*texel = sample_bilinear(plane, texel_center(DVec2::new(x as f64, y as f64)));
+		}
+	});
+
+	// The texels whose centers lie within the image, and the median over a window of the radius in texels, then resampled back onto the pixels
+	let within = |axis: usize, count: usize| {
+		let inside = |index: usize| image[axis].contains(&(texel_center(DVec2::splat(index as f64))[axis].floor().max(0.) as usize));
+		let start = (0..count).find(|&index| inside(index)).unwrap_or(count);
+		let end = (start..count).find(|&index| !inside(index)).unwrap_or(count);
+		start..end
+	};
+	let radius_in_texels = (coarsening * whole).round() as usize;
+	let medians = median(&coarse, [radius_in_texels; 2], [within(0, coarse_width), within(1, coarse_height)]);
+
+	let mut result = Plane::new(plane.width, plane.height);
+	fill_rows(&mut result.data, plane.width, |y, row| {
+		for (x, pixel) in row.iter_mut().enumerate() {
+			let center = DVec2::new(x as f64, y as f64) + 0.5;
+			*pixel = sample_bilinear(&medians, (center - origin) / texel - first);
+		}
+	});
+	result
+}
+
+/// The median of each pixel's window reaching `across` and `down` pixels, as the GPU's median finds it: the alpha's among the window's pixels, with those past the plane's edges transparent,
+/// and each straight color's among those with coverage, taking the upper median of an even count. A pixel within the `within` range along each axis reads only pixels within it. O(width × height × across × down).
+pub fn median(plane: &Plane<[f32; 4]>, [across, down]: [usize; 2], within: [Range<usize>; 2]) -> Plane<[f32; 4]> {
+	let inside = |x: isize, y: isize| x >= 0 && y >= 0 && within[0].contains(&(x as usize)) && within[1].contains(&(y as usize));
+	let upper_median = |values: &mut [f32]| *values.select_nth_unstable_by(values.len() / 2, f32::total_cmp).1;
+	let window_capacity = (2 * across + 1) * (2 * down + 1);
+
+	let mut result = Plane::new(plane.width, plane.height);
+	fill_rows(&mut result.data, plane.width, |y, row| {
+		// Allocated once for the row and reused for each of its pixels
+		let mut alphas: Vec<f32> = Vec::with_capacity(window_capacity);
+		let mut colors: [Vec<f32>; 3] = std::array::from_fn(|_| Vec::with_capacity(window_capacity));
+
+		let y = y as isize;
+		for (x, pixel) in row.iter_mut().enumerate() {
+			let x = x as isize;
+			alphas.clear();
+			colors.iter_mut().for_each(Vec::clear);
+
+			let clips = inside(x, y);
+			for read_y in y - down as isize..=y + down as isize {
+				for read_x in x - across as isize..=x + across as isize {
+					if clips && !inside(read_x, read_y) {
+						continue;
+					}
+
+					let on_plane = read_x >= 0 && read_y >= 0 && (read_x as usize) < plane.width && (read_y as usize) < plane.height;
+					let [red, green, blue, alpha] = if on_plane { plane.data[read_y as usize * plane.width + read_x as usize] } else { [0.; 4] };
+					alphas.push(alpha.min(1.));
+					if alpha > 0. {
+						// Kept within the finite range of the GPU's half floats
+						let straight = |channel: f32| (channel / alpha).max(0.).min(65504.);
+						colors.iter_mut().zip([red, green, blue]).for_each(|(values, channel)| values.push(straight(channel)));
+					}
+				}
+			}
+
+			let alpha = upper_median(&mut alphas);
+			*pixel = match colors[0].is_empty() || !(alpha > 0.) {
+				true => [0.; 4],
+				false => {
+					let [red, green, blue] = colors.each_mut().map(|values| upper_median(values));
+					[red * alpha, green * alpha, blue * alpha, alpha]
+				}
+			};
+		}
+	});
+	result
 }
 
 /// A value strictly between 0 and 1 from the top 23 bits of a hash, which an f32 holds exactly with the half added, matching the GPU's.
