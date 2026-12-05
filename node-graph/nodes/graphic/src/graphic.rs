@@ -1142,8 +1142,8 @@ fn flatten_gradient(_: impl Ctx, content: List<Graphic>) -> List<Gradient> {
 /// Constructs a gradient from a `Color[]`, where each color becomes a gradient stop. A `position` attribute on the colors places their stops along the ramp and a `midpoint` attribute skews each transition, while colors carrying neither are distributed evenly across the 0 to 1 range.
 #[node_macro::node(category("Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
 fn colors_to_gradient(_: impl Ctx, colors: List<Graphic>) -> Item<Gradient> {
-	// Each color's own effects, like adjustments, are carried out on it before it becomes a stop
-	let colors: List<Color> = colors.into_flattened_list::<Color>().into_iter().map(value_effects::evaluate_color_effects).collect();
+	// Each color's own effects and opacity go into it before it becomes a stop
+	let colors: List<Color> = colors.into_flattened_list::<Color>().into_iter().map(value_effects::evaluate_color_parameter).collect();
 	Item::new_from_element(Gradient::from(colors))
 }
 
@@ -1427,13 +1427,16 @@ mod test {
 	}
 
 	#[test]
-	fn colors_to_gradient_carries_out_each_colors_effects() {
+	fn colors_to_gradient_carries_out_each_colors_effects_and_opacity() {
+		use core_types::ATTR_OPACITY;
 		use graphic_types::{Adjustment, EffectOperation};
 
 		let inverted = Item::new_from_element(Color::BLACK).with_attribute(ATTR_EFFECTS, Effects::from_operations([EffectOperation::Adjustment(Adjustment::Invert)]));
-		let colors: List<Color> = [inverted, Item::new_from_element(Color::RED)].into_iter().collect();
+		let half_opacity = Item::new_from_element(Color::RED).with_attribute(ATTR_OPACITY, 0.5_f64);
+		let colors: List<Color> = [inverted, half_opacity].into_iter().collect();
 
 		let gradient = colors_to_gradient((), embed_colors(colors));
-		assert_eq!(gradient.element(), &Gradient::from(vec![Color::WHITE, Color::RED]), "the inverted black should become a white stop");
+		let expected = Gradient::from(vec![Color::WHITE, Color::RED.with_alpha(0.5)]);
+		assert_eq!(gradient.element(), &expected, "the inverted black should become a white stop, and the half-opaque red a half-alpha one");
 	}
 }

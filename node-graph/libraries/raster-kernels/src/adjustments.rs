@@ -337,7 +337,8 @@ pub fn visit_kernel<V: AdjustmentVisitor>(adjustment: &Adjustment, visitor: V) -
 			visitor.visit(ColorBalance { red, green, blue })
 		}
 		Adjustment::PhotoFilter { color, density, preserve_luminosity } => {
-			let density = (density / 100.) as f32;
+			// A translucent filter color filters less, and a fully transparent one not at all
+			let density = (density / 100.) as f32 * color.a();
 
 			// The image is multiplied in XYZ by the filter color normalized to the white point, with density easing that multiplier toward 1
 			let filter_xyz = multiply_matrix(&SRGB_TO_XYZ_D50, [color.r(), color.g(), color.b()]);
@@ -812,11 +813,13 @@ impl MapColor for BlackAndWhite {
 		}
 
 		// The tint takes on the gray's luminosity the way the Luminosity blend mode would
-		let [tint_r, tint_g, tint_b, _] = tint.to_gamma_srgb_channels();
+		let [tint_r, tint_g, tint_b, tint_alpha] = tint.to_gamma_srgb_channels();
 		let tint_luma = luma_rec_601_fixed_point(tint_r, tint_g, tint_b);
-		let [tinted_r, tinted_g, tinted_b] = set_luminosity(tint_r, tint_g, tint_b, tint_luma, luminance);
+		let tinted = set_luminosity(tint_r, tint_g, tint_b, tint_luma, luminance);
 
-		Color::from_gamma_srgb_channels(tinted_r, tinted_g, tinted_b, alpha_part)
+		// A translucent tint fades toward the untinted gray, which a fully transparent one leaves as it is
+		let [r, g, b] = tinted.map(|channel| luminance + (channel - luminance) * tint_alpha);
+		Color::from_gamma_srgb_channels(r, g, b, alpha_part)
 	}
 
 	fn encode_step(&self, steps: &mut AdjustmentSteps) {
@@ -2005,6 +2008,50 @@ mod tests {
 
 		for alpha in [f32::NAN, f32::INFINITY] {
 			assert_eq!(adjust_color(&make_opaque(100.), Color::from_rgbaf32_unchecked(0.8, 0.4, 0.2, alpha)).a(), 1.);
+		}
+	}
+
+	#[test]
+	fn a_translucent_photo_filter_color_scales_the_density_by_its_alpha() {
+		let photo_filter = |color, density| Adjustment::PhotoFilter {
+			color,
+			density,
+			preserve_luminosity: false,
+		};
+		let warming = Color::from_gamma_srgb_channels(0.925, 0.541, 0., 1.);
+
+		for color in COLORS {
+			assert_eq!(adjust_color(&photo_filter(warming.with_alpha(0.), 100.), color), adjust_color(&photo_filter(warming, 0.), color));
+			assert_eq!(adjust_color(&photo_filter(warming.with_alpha(0.5), 50.), color), adjust_color(&photo_filter(warming, 25.), color));
+		}
+	}
+
+	#[test]
+	fn a_translucent_black_and_white_tint_fades_toward_the_untinted_gray() {
+		let black_and_white = |use_tint, tint_alpha| {
+			Adjustment::BlackAndWhite(settings::BlackAndWhiteSettings {
+				use_tint,
+				tint: Color::from_gamma_srgb_channels(0.88, 0.83, 0.7, tint_alpha),
+				reds: 40.,
+				yellows: 60.,
+				greens: 40.,
+				cyans: 60.,
+				blues: 20.,
+				magentas: 80.,
+			})
+		};
+
+		for color in COLORS {
+			let gray = adjust_color(&black_and_white(false, 1.), color);
+			assert_eq!(adjust_color(&black_and_white(true, 0.), color), gray);
+
+			// Halfway in gamma between the gray and the fully tinted gray
+			let tinted = adjust_color(&black_and_white(true, 1.), color).to_gamma_srgb_channels();
+			let half = adjust_color(&black_and_white(true, 0.5), color).to_gamma_srgb_channels();
+			let gray = gray.to_gamma_srgb_channels();
+			for channel in 0..3 {
+				assert!((half[channel] - (gray[channel] + tinted[channel]) / 2.).abs() < 1e-5, "{half:?} between {gray:?} and {tinted:?}");
+			}
 		}
 	}
 }

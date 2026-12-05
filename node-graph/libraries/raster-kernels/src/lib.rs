@@ -18,4 +18,4 @@ pub mod warp_kernels;
 
 pub use kernel::*;
 pub use raster_effects::evaluate_raster_effects;
-pub use value_effects::{evaluate_color_effects, evaluate_gradient_effects};
+pub use value_effects::{evaluate_color_effects, evaluate_color_parameter, evaluate_gradient_effects};

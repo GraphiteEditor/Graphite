@@ -3,13 +3,13 @@ use core_types::blending::BlendMode;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{Item, List};
 use core_types::transfer_curve::TransferCurve;
-use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, Ctx};
+use core_types::{ATTR_TRANSFORM, Color, Ctx};
 use glam::{DAffine2, DVec2};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::{
 	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Generator, GlowSource, GlowTechnique, Graphic, Vector, linked_to_content, paint_with_envelope_effects, stamp_effect,
 };
-use raster_kernels::{evaluate_color_effects, evaluate_gradient_effects};
+use raster_kernels::{evaluate_color_effects, evaluate_color_parameter, evaluate_gradient_effects};
 use vector_types::Gradient;
 use vector_types::vector::style::{StrokeAlign, initial_gradient_transform_for_bounding_box};
 
@@ -99,7 +99,7 @@ fn drop_shadow<T>(
 	stamp_effect(
 		&mut content,
 		Effect::new(&EffectOperation::DropShadow {
-			color: evaluate_color_effects(color).into_element(),
+			color: evaluate_color_parameter(color).into_element(),
 			blend_mode: *blend_mode.element(),
 			angle: *angle.element(),
 			distance: *distance.element(),
@@ -155,7 +155,7 @@ fn inner_shadow<T>(
 	stamp_effect(
 		&mut content,
 		Effect::new(&EffectOperation::InnerShadow {
-			color: evaluate_color_effects(color).into_element(),
+			color: evaluate_color_parameter(color).into_element(),
 			blend_mode: *blend_mode.element(),
 			angle: *angle.element(),
 			distance: *distance.element(),
@@ -468,7 +468,7 @@ fn satin<T>(
 	stamp_effect(
 		&mut content,
 		Effect::new(&EffectOperation::Satin {
-			color: evaluate_color_effects(color).into_element(),
+			color: evaluate_color_parameter(color).into_element(),
 			blend_mode: *blend_mode.element(),
 			angle: *angle.element(),
 			distance: *distance.element(),
@@ -620,9 +620,9 @@ fn bevel_and_emboss<T: PaintFitBounds>(
 			soften: *soften.element(),
 			angle: *angle.element(),
 			altitude: *altitude.element(),
-			highlight_color: evaluate_color_effects(highlight_color).into_element(),
+			highlight_color: evaluate_color_parameter(highlight_color).into_element(),
 			highlight_blend_mode: *highlight_blend_mode.element(),
-			shadow_color: evaluate_color_effects(shadow_color).into_element(),
+			shadow_color: evaluate_color_parameter(shadow_color).into_element(),
 			shadow_blend_mode: *shadow_blend_mode.element(),
 			texture,
 			texture_depth: *texture_depth.element(),
@@ -661,11 +661,7 @@ fn paint_overlay<T: PaintFitBounds>(
 	let paint = match paint_with_envelope_effects(paint) {
 		Graphic::None(_) | Graphic::NoneList(_) => return content,
 		// A solid paint becomes a bare color, so its own opacity fades the color's alpha
-		Graphic::Color(color) => {
-			let opacity = color.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) * color.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.);
-			let color = evaluate_color_effects(color).into_element();
-			Graphic::from(color.with_alpha(color.a() * opacity as f32))
-		}
+		Graphic::Color(color) => Graphic::from(evaluate_color_parameter(color).into_element()),
 		paint => paint_with_placement(&content, paint, _has_transform, _transform),
 	};
 
@@ -773,6 +769,33 @@ mod test {
 		let color = raster_kernels::evaluate_raster_effects(result).into_element().data[0];
 
 		assert!(color.r() > 0.05 && color.r() < 0.95, "half the black paint leaves {color:?}");
+	}
+
+	#[test]
+	fn drop_shadow_fades_its_color_by_the_colors_own_opacity() {
+		use core_types::ATTR_OPACITY;
+		use core_types::transfer_curve::TransferCurve;
+		use graphic_types::EffectOperation;
+
+		let number = |value: f64| Item::new_from_element(value);
+		let shadowed = super::drop_shadow(
+			(),
+			Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))),
+			Item::new_from_element(Color::BLACK).with_attribute(ATTR_OPACITY, 0.5_f64),
+			BlendMode::Normal.into(),
+			number(120.),
+			number(5.),
+			number(0.),
+			number(5.),
+			Item::new_from_element(TransferCurve::default()),
+			true.into(),
+		);
+
+		let operation = shadowed.attribute::<Effects>(ATTR_EFFECTS).and_then(|effects| effects.operations().next());
+		let Some(EffectOperation::DropShadow { color, .. }) = operation else {
+			panic!("expected a drop shadow, got {operation:?}")
+		};
+		assert_eq!(color, Color::BLACK.with_alpha(0.5));
 	}
 
 	type PaintEffectNode<T> = fn(Item<T>, Graphic, bool, DAffine2) -> Item<T>;
