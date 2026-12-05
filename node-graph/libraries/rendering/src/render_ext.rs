@@ -1,14 +1,17 @@
+use crate::deferred_image::{self, DeferredContent, DeferredImage};
 use crate::renderer::{
 	ItemRef, RenderParams, SvgGradientLayer, composite_paint_colors, faded_paint_color, format_transform_matrix, gradient_placement, gradient_shape, paint_draws_by_its_colors, painted_gradient,
 	spread_adjusted_samples, svg_gradient_standard, transform_is_invertible, with_two_stops_at_least, write_svg_gradient_paint,
 };
 use crate::{Render, RenderSvgSegmentList, SvgRender};
+use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
 use core_types::list::List;
 use core_types::uuid::generate_uuid;
 use core_types::{ATTR_TRANSFORM, Color};
 use glam::{DAffine2, DVec2};
 use graphic_types::Graphic;
+use graphic_types::resampling::frame_of_bounds;
 use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign, StrokeCap, StrokeJoin};
 use std::fmt::Write;
 use vector_types::Gradient;
@@ -39,13 +42,11 @@ impl PaintTarget {
 pub trait RenderExt {
 	type Output;
 
-	/// `user_to_document` maps the user space the painted element sits in, before its `element_transform`, into the document, and the filters reading the element read it `paint_reach` past the view, in document pixels.
+	/// The `render` draws the painted element in its user space before the `element_transform`, taking the paint's defs and any images the GPU renders for it.
 	#[allow(clippy::too_many_arguments)]
 	fn render(
 		&self,
-		svg_defs: &mut String,
-		user_to_document: DAffine2,
-		paint_reach: f64,
+		render: &mut SvgRender,
 		item_transform: DAffine2,
 		element_transform: DAffine2,
 		stroke_transform: DAffine2,
@@ -72,9 +73,7 @@ impl RenderExt for List<Color> {
 
 	fn render(
 		&self,
-		_svg_defs: &mut String,
-		_user_to_document: DAffine2,
-		_paint_reach: f64,
+		_render: &mut SvgRender,
 		_item_transform: DAffine2,
 		_element_transform: DAffine2,
 		_stroke_transform: DAffine2,
@@ -199,12 +198,10 @@ fn render_gradient_paint(
 impl RenderExt for List<Gradient> {
 	type Output = Option<u64>;
 
-	/// Adds the gradient def through mutating the first argument, returning the gradient ID, or `None` when the list is empty.
+	/// Adds the gradient def to the render's defs, returning the gradient ID, or `None` when the list is empty.
 	fn render(
 		&self,
-		svg_defs: &mut String,
-		_user_to_document: DAffine2,
-		_paint_reach: f64,
+		render: &mut SvgRender,
 		item_transform: DAffine2,
 		element_transform: DAffine2,
 		stroke_transform: DAffine2,
@@ -214,7 +211,7 @@ impl RenderExt for List<Gradient> {
 	) -> Self::Output {
 		render_gradient_paint(
 			(!self.is_empty()).then_some(ItemRef::ListItem(self, 0)),
-			svg_defs,
+			&mut render.svg_defs,
 			item_transform,
 			element_transform,
 			stroke_transform,
@@ -230,9 +227,7 @@ impl RenderExt for Stroke {
 	/// Provide the shape-related SVG attributes for the stroke. The paint-related attributes for the stroke are generated from `Graphic::render` with `PaintTarget::Stroke`.
 	fn render(
 		&self,
-		_svg_defs: &mut String,
-		_user_to_document: DAffine2,
-		_paint_reach: f64,
+		_render: &mut SvgRender,
 		_item_transform: DAffine2,
 		_element_transform: DAffine2,
 		_stroke_transform: DAffine2,
@@ -291,9 +286,7 @@ impl RenderExt for Graphic {
 
 	fn render(
 		&self,
-		svg_defs: &mut String,
-		user_to_document: DAffine2,
-		paint_reach: f64,
+		render: &mut SvgRender,
 		item_transform: DAffine2,
 		element_transform: DAffine2,
 		stroke_transform: DAffine2,
@@ -306,33 +299,21 @@ impl RenderExt for Graphic {
 
 		match self {
 			Graphic::Color(item) if by_colors => render_color_paint(faded_paint_color(ItemRef::Item(item), render_params.for_mask), target),
-			Graphic::ColorList(color_list) if by_colors => color_list.render(
-				svg_defs,
-				user_to_document,
-				paint_reach,
+			Graphic::ColorList(color_list) if by_colors => color_list.render(render, item_transform, element_transform, stroke_transform, bounds, render_params, target),
+			Graphic::Gradient(item) if by_colors => render_gradient_paint(
+				Some(ItemRef::Item(item)),
+				&mut render.svg_defs,
 				item_transform,
 				element_transform,
 				stroke_transform,
 				bounds,
-				render_params,
-				target,
-			),
-			Graphic::Gradient(item) if by_colors => render_gradient_paint(Some(ItemRef::Item(item)), svg_defs, item_transform, element_transform, stroke_transform, bounds, render_params.for_mask)
-				.map(|gradient_id| format!(r##" {paint_attr}="url(#{gradient_id})""##))
-				.unwrap_or_else(|| format!(r#" {paint_attr}="none""#)),
+				render_params.for_mask,
+			)
+			.map(|gradient_id| format!(r##" {paint_attr}="url(#{gradient_id})""##))
+			.unwrap_or_else(|| format!(r#" {paint_attr}="none""#)),
 			// One gradient resolves to a paint server; stacking several needs them composited, which only the pattern below can do
 			Graphic::GradientList(gradient_list) if by_colors => gradient_list
-				.render(
-					svg_defs,
-					user_to_document,
-					paint_reach,
-					item_transform,
-					element_transform,
-					stroke_transform,
-					bounds,
-					render_params,
-					target,
-				)
+				.render(render, item_transform, element_transform, stroke_transform, bounds, render_params, target)
 				.map(|gradient_id| format!(r##" {paint_attr}="url(#{gradient_id})""##))
 				.unwrap_or_else(|| format!(r#" {paint_attr}="none""#)),
 			Graphic::None(_) | Graphic::NoneList(_) => format!(r#" {paint_attr}="none""#),
@@ -353,18 +334,14 @@ impl RenderExt for Graphic {
 			| Graphic::GradientList(_)
 			| Graphic::TextList(_)
 			| Graphic::StrokeList(_) => {
-				let bounds = if target == PaintTarget::Stroke {
-					// To prevent a wraparound artefact occurring when the tile boundary and the stroke region are perfectly aligned, the local coordinate is expanded slightly.
-					let inverse = |len: f64| if len > 0. { 1. / len } else { 0. };
-					let inflate = DVec2::new(inverse(item_transform.matrix2.x_axis.length()), inverse(item_transform.matrix2.y_axis.length()));
-					let min = bounds.transform_point2(DVec2::ZERO) - inflate;
-					let max = bounds.transform_point2(DVec2::ONE) + inflate;
-					DAffine2::from_scale_angle_translation(max - min, 0., min)
+				let tile_padding = if target == PaintTarget::Stroke {
+					// The tile is grown slightly past the stroke region to prevent a wraparound artifact where their boundaries align perfectly
+					let inverse = |length: f64| if length > 0. { 1. / length } else { 0. };
+					DVec2::new(inverse(item_transform.matrix2.x_axis.length()), inverse(item_transform.matrix2.y_axis.length()))
 				} else {
-					bounds
+					DVec2::ZERO
 				};
-				let content_to_document = user_to_document * element_transform * stroke_transform;
-				render_svg_pattern(svg_defs, self, content_to_document, paint_reach, stroke_transform, bounds, render_params)
+				render_svg_pattern(render, self, element_transform * stroke_transform, stroke_transform, bounds, tile_padding, render_params)
 					.map(|id| format!(r##" {paint_attr}="url(#{id})""##))
 					.unwrap_or_else(|| format!(r#" {paint_attr}="none""#))
 			}
@@ -372,32 +349,64 @@ impl RenderExt for Graphic {
 	}
 }
 
-/// Emits an SVG `<pattern>` paint server into `svg_defs` that renders the given graphic as the paint content, and returns the pattern ID.
+/// Emits an SVG `<pattern>` paint server into the render's defs that renders the given graphic as the paint content, and returns the pattern ID.
 /// Currently, this function is only used for clipping-based filling and stroking, not considering tiling yet.
-/// `content_to_document` maps the paint's own space, which `stroke_transform` places inside the painted element's `element_transform`, into the document, and the filters reading the element read it `paint_reach` past the view.
+/// `content_transform` places the paint's own space in the render's user space, where `stroke_transform` places it inside the painted element's transform.
+/// The paint is seen within the painted shape's `bounds`, which the tile reaches `tile_padding` past on each side.
+#[allow(clippy::too_many_arguments)]
 fn render_svg_pattern(
-	svg_defs: &mut String,
+	render: &mut SvgRender,
 	paint: &Graphic,
-	content_to_document: DAffine2,
-	paint_reach: f64,
+	content_transform: DAffine2,
 	stroke_transform: DAffine2,
 	bounds: DAffine2,
+	tile_padding: DVec2,
 	render_params: &RenderParams,
 ) -> Option<String> {
-	let min = bounds.transform_point2(DVec2::ZERO);
-	let max = bounds.transform_point2(DVec2::ONE);
+	let (frame_min, frame_max) = (bounds.transform_point2(DVec2::ZERO), bounds.transform_point2(DVec2::ONE));
+	let (min, max) = (frame_min - tile_padding, frame_max + tile_padding);
 	let size = max - min;
 	if size.x <= 0. || size.y <= 0. {
 		return None;
 	}
 
 	// Render the pattern content recursively
+	let content_to_document = render.transform * content_transform;
+	let paint_params = render_params.for_pattern();
 	let mut content = SvgRender::new();
 	content.transform = content_to_document;
-	content.ancestors_reach = paint_reach;
-	paint.render_svg(&mut content, &render_params.for_pattern());
+	content.ancestors_reach = render.ancestors_reach;
+	paint.render_svg(&mut content, &paint_params);
+	let mut markup = content.svg.to_svg_string();
+
+	// A paint leaving out what only the GPU draws becomes the GPU's image of it, where something fills that
+	if content.paint_needs_gpu {
+		if render.drawing_deferred_markup || render_params.inside_pattern {
+			render.leave_out_for_gpu(render_params);
+		} else {
+			let id = generate_uuid();
+			render.deferred_images.push(DeferredImage {
+				id,
+				content: DeferredContent::Item(paint.clone()),
+				// Seen within the shape it fills, as Vello paints it
+				render_params: RenderParams {
+					paint_frame: Some(frame_of_bounds([frame_min, frame_max], content_to_document)),
+					..paint_params
+				},
+				user_to_document: content_to_document,
+				bounds: [min, max],
+				margin: render.ancestors_reach,
+				opacity: 1.,
+				blend_mode: BlendMode::Normal,
+				mask: None,
+			});
+			let (opening, closing) = deferred_image::image_markers(id);
+			markup = format!("{opening}{markup}{closing}");
+		}
+	}
 
 	// Unwrap the inner def element
+	let svg_defs = &mut render.svg_defs;
 	write!(svg_defs, "{}", content.svg_defs).unwrap();
 
 	let pattern_transform = stroke_transform * DAffine2::from_translation(min);
@@ -417,7 +426,7 @@ fn render_svg_pattern(
 	.unwrap();
 
 	let content_shift = format_transform_matrix(DAffine2::from_translation(-min));
-	write!(svg_defs, r##"<g transform="{content_shift}">{}</g></pattern>"##, content.svg.to_svg_string()).unwrap();
+	write!(svg_defs, r##"<g transform="{content_shift}">{markup}</g></pattern>"##).unwrap();
 
 	Some(pattern_id)
 }

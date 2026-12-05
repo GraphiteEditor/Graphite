@@ -8635,6 +8635,7 @@ dependencies = [
  "raster-kernels",
  "raster-types",
  "rendering",
+ "svg-convert",
  "thiserror 2.0.21",
  "vello_gpu",
  "web-sys",

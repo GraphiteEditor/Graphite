@@ -1190,6 +1190,61 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn an_svg_export_of_a_generator_settles_once_its_image_is_read_back() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
+		use graphene_std::raster::Image;
+		use graphene_std::raster::color::Color;
+
+		// A Mandelbrot layer, made from an image layer by feeding the fractal into its content instead, over a rectangle framing the export
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 64., 64.).await;
+		editor.create_raster_image(Image::new(1, 1, Color::BLACK), None).await;
+		let layer = editor.get_selected_layer().await.expect("the pasted image should be selected").to_node();
+		let mandelbrot = NodeId::new();
+		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {
+			node_id: Some(mandelbrot),
+			node_type: DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::mandelbrot::IDENTIFIER),
+			xy: None,
+			add_transaction: true,
+		});
+		editor.dispatch(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(mandelbrot),
+			input_connector: InputConnector::node_at_index(layer, 1),
+		});
+		editor.eval_graph_until_finished().await.expect("the graph evaluates");
+
+		// The evaluation the readback wakes draws the same placeholders again, so the image it read back fills them and the export finishes
+		send_export(&mut editor, FileType::Svg);
+		let mut saved = None;
+		for _ in 0..100 {
+			editor.runtime.update();
+			editor.runtime.run().await;
+			saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerSaveFile { content, .. } => Some(content),
+				_ => None,
+			});
+			if saved.is_some() {
+				break;
+			}
+		}
+		let Some(saved) = saved else { panic!("the export never finished") };
+
+		let svg = String::from_utf8(saved.into_vec()).expect("the export should be SVG text");
+		assert!(!svg.contains("deferred-image"), "the fractal's image should fill its placeholder: {svg}");
+
+		// The embedded image is the fractal's render rather than the 1x1 image it replaced
+		use base64::Engine;
+		let Some(encoded) = svg.split("data:image/png;base64,").nth(1).and_then(|rest| rest.split('"').next()) else {
+			panic!("the fractal's image should be embedded: {svg}")
+		};
+		let png = base64::engine::general_purpose::STANDARD.decode(encoded).expect("the embedded image should be base64");
+		let image = image::load_from_memory(&png).expect("the embedded image should be a PNG");
+		assert!(image.width() > 1 && image.height() > 1, "the embedded image is {}x{}", image.width(), image.height());
+	}
+
+	#[tokio::test]
 	async fn exporting_a_graph_that_fails_to_compile_says_it_failed() {
 		let mut editor = editor().await;
 		break_compile(&mut editor);

@@ -133,7 +133,7 @@ fn render(
 			assert!(output.svg_defs.is_empty());
 
 			let executor = executor.eval(&Context::default()).value().map(Item::into_element);
-			svg_readback.poll(output, *footprint, executor, runtime.element(), *source.element())
+			svg_readback.poll(output, *footprint, executor, render_params.for_export, runtime.element(), *source.element())
 		}
 		(RenderOutputTypeRequest::Vello, RenderIntermediateType::Vello(data)) => {
 			// The latest SVG render isn't needed anymore, and a finished one holds a whole SVG export

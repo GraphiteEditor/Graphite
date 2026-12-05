@@ -674,6 +674,49 @@ mod test {
 		assert_eq!(svg.matches("<path").count(), 1, "only the copied layer should be drawn: {svg}");
 	}
 
+	#[cfg_attr(miri, ignore)]
+	#[tokio::test]
+	async fn copied_svg_draws_generators_as_the_gpus_render() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
+		use graph_craft::document::NodeId;
+		use graphene_std::raster::color::Color;
+
+		// A Mandelbrot layer, made from an image layer by feeding the fractal into its content instead, over a rectangle framing the copy
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 64., 64.).await;
+		editor.create_raster_image(graphene_std::raster::Image::new(1, 1, Color::BLACK), None).await;
+		let layer = editor.active_document().metadata().all_layers().next().expect("the image layer").to_node();
+		let mandelbrot = NodeId::new();
+		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {
+			node_id: Some(mandelbrot),
+			node_type: DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::mandelbrot::IDENTIFIER),
+			xy: None,
+			add_transaction: true,
+		});
+		editor.dispatch(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(mandelbrot),
+			input_connector: InputConnector::node_at_index(layer, 1),
+		});
+		let layers = editor.active_document().metadata().all_layers().map(|layer| layer.to_node()).collect();
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: layers }).await;
+
+		// The SVG embeds the GPU's image of the fractal where its placeholder stood
+		let clipboard = copy_layers_to_clipboard(&mut editor).await;
+		let svg = copied_svg(&clipboard).expect("the Mandelbrot layer should render an SVG");
+		assert!(svg.matches("data:image/png;base64,").count() == 1 && !svg.contains("deferred-image"), "{svg}");
+
+		// The embedded image is the fractal's render rather than the 1x1 image it replaced
+		use base64::Engine;
+		let Some(encoded) = svg.split("data:image/png;base64,").nth(1).and_then(|rest| rest.split('"').next()) else {
+			panic!("the fractal's image should be embedded: {svg}")
+		};
+		let png = base64::engine::general_purpose::STANDARD.decode(encoded).expect("the embedded image should be base64");
+		let image = image::load_from_memory(&png).expect("the embedded image should be a PNG");
+		assert!(image.width() > 1 && image.height() > 1, "the embedded image is {}x{}", image.width(), image.height());
+	}
+
 	/// - paste
 	/// - assert that ellipse was copied
 	#[tokio::test]
