@@ -1,7 +1,12 @@
-use crate::description::TypeDescription;
-use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrTypeId};
-use crate::registry::RegistryDescription;
+#![expect(dead_code, reason = "edge planning reads the adapters in the next increment")]
+
+use crate::content_hash::ContentHash;
+use crate::description::{Reflection, TypeDescription};
+use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrType, IrTypeId};
+use crate::registry::{AdapterDescription, AdapterInputDescription, AdapterKind, RegistryDescription};
 use rustc_hash::FxHashMap;
+use std::any::Any;
+use std::sync::Arc;
 
 pub(crate) struct Signature {
 	pub(crate) implementation: ImplementationId,
@@ -10,10 +15,31 @@ pub(crate) struct Signature {
 	pub(crate) output: IrTypeId,
 }
 
+pub(crate) enum AdapterInput {
+	Scope(Box<str>),
+	Value { ty: IrTypeId, hash: ContentHash, payload: Arc<dyn Any + Send + Sync> },
+	Reflection { reflection: Reflection, ty: IrTypeId },
+}
+
+pub(crate) struct Adapter {
+	pub(crate) kind: AdapterKind,
+	pub(crate) secondary_inputs: Box<[AdapterInput]>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AdapterEdge {
+	pub(crate) identifier: IrIdentifierId,
+	pub(crate) kind: AdapterKind,
+	pub(crate) implementation: ImplementationId,
+	pub(crate) output: IrTypeId,
+}
+
 pub(crate) struct Registry {
 	pub(crate) context: IrTypeId,
 	pub(crate) unit_type: IrTypeId,
 	signatures: FxHashMap<IrIdentifierId, Vec<Signature>>,
+	adapters: FxHashMap<IrIdentifierId, Adapter>,
+	adapter_edges: FxHashMap<IrTypeId, Vec<AdapterEdge>>,
 }
 
 impl Registry {
@@ -29,10 +55,19 @@ impl Registry {
 			});
 		}
 
+		let adapters: FxHashMap<IrIdentifierId, Adapter> = description
+			.nodes
+			.iter()
+			.filter_map(|node| Some((interner.intern_identifier(&node.identifier), intern_adapter(node.adapter.as_ref()?, interner))))
+			.collect();
+		let adapter_edges = index_adapter_edges(&signatures, &adapters, interner);
+
 		Self {
 			context: interner.intern_description(&description.context),
 			unit_type: interner.intern_description(&TypeDescription::Concrete("()".to_string())),
 			signatures,
+			adapters,
+			adapter_edges,
 		}
 	}
 
@@ -43,4 +78,57 @@ impl Registry {
 	pub(crate) fn signatures(&self, identifier: IrIdentifierId) -> &[Signature] {
 		self.signatures.get(&identifier).map_or(&[], Vec::as_slice)
 	}
+
+	pub(crate) fn adapter(&self, identifier: IrIdentifierId) -> Option<&Adapter> {
+		self.adapters.get(&identifier)
+	}
+
+	pub(crate) fn adapter_edges_from(&self, wire: IrTypeId) -> &[AdapterEdge] {
+		self.adapter_edges.get(&wire).map_or(&[], Vec::as_slice)
+	}
+}
+
+fn intern_adapter(description: &AdapterDescription, interner: &mut IrInterner) -> Adapter {
+	let secondary_inputs = description
+		.secondary_inputs
+		.iter()
+		.map(|input| match input {
+			AdapterInputDescription::Scope(key) => AdapterInput::Scope(key.as_str().into()),
+			AdapterInputDescription::Value(value) => AdapterInput::Value {
+				ty: interner.intern_description(&value.ty),
+				hash: value.hash,
+				payload: value.payload.clone(),
+			},
+			AdapterInputDescription::Reflection { reflection, ty } => AdapterInput::Reflection {
+				reflection: *reflection,
+				ty: interner.intern_description(ty),
+			},
+		})
+		.collect();
+
+	Adapter {
+		kind: description.kind,
+		secondary_inputs,
+	}
+}
+
+fn index_adapter_edges(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, adapters: &FxHashMap<IrIdentifierId, Adapter>, interner: &IrInterner) -> FxHashMap<IrTypeId, Vec<AdapterEdge>> {
+	let mut edges: FxHashMap<IrTypeId, Vec<AdapterEdge>> = FxHashMap::default();
+	for (&identifier, adapter) in adapters {
+		for signature in signatures.get(&identifier).into_iter().flatten() {
+			let Some(&adapted_input) = signature.inputs.first() else { continue };
+			let IrType::Function { output: adapted_wire, .. } = interner.ty(adapted_input) else { continue };
+			if adapted_wire == signature.output {
+				continue;
+			}
+
+			edges.entry(adapted_wire).or_default().push(AdapterEdge {
+				identifier,
+				kind: adapter.kind,
+				implementation: signature.implementation,
+				output: signature.output,
+			});
+		}
+	}
+	edges
 }

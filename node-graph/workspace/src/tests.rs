@@ -28,7 +28,11 @@ fn test_cache() -> CompileCache {
 		.into_iter()
 		.chain(["EditorApi", "EditedApi", "Unrelated", "First", "Second", "Value", "Number"].map(reads_nothing))
 		.collect();
-	CompileCache::new(&RegistryDescription { context: context(), signatures })
+	CompileCache::new(&RegistryDescription {
+		context: context(),
+		signatures,
+		nodes: Vec::new(),
+	})
 }
 
 fn node(implementation: ImplementationDescription) -> NodeDescription {

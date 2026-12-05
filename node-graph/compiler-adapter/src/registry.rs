@@ -1,11 +1,18 @@
+use crate::metadata::compile_metadata_description;
 use crate::types::type_description;
-use core_types::{NodeIOTypes, ProtoNodeIdentifier, Type};
-use graphene_compiler::registry::{RegistryDescription, SignatureDescription};
+use core_types::registry::{AdapterKind as RegistryAdapterKind, NodeMetadata};
+use core_types::{NodeCompileMetadata, NodeIOTypes, ProtoNodeIdentifier, Type};
+use graphene_compiler::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription, RegistryDescription, SignatureDescription};
 
-pub fn registry_description<'a>(context: &Type, signatures: impl IntoIterator<Item = (&'a ProtoNodeIdentifier, &'a NodeIOTypes)>) -> RegistryDescription {
+pub fn registry_description<'a>(
+	context: &Type,
+	signatures: impl IntoIterator<Item = (&'a ProtoNodeIdentifier, &'a NodeIOTypes)>,
+	metadata: impl IntoIterator<Item = (&'a ProtoNodeIdentifier, &'a NodeMetadata)>,
+) -> RegistryDescription {
 	RegistryDescription {
 		context: type_description(context),
 		signatures: signatures.into_iter().map(|(identifier, types)| signature_description(identifier, types)).collect(),
+		nodes: metadata.into_iter().map(|(identifier, metadata)| node_metadata_description(identifier, metadata)).collect(),
 	}
 }
 
@@ -15,5 +22,25 @@ fn signature_description(identifier: &ProtoNodeIdentifier, types: &NodeIOTypes) 
 		call_argument: type_description(&types.call_argument),
 		inputs: types.inputs.iter().map(type_description).collect(),
 		output: type_description(&types.return_value),
+	}
+}
+
+fn node_metadata_description(identifier: &ProtoNodeIdentifier, metadata: &NodeMetadata) -> NodeMetadataDescription {
+	let compile_metadata = NodeCompileMetadata {
+		footprint_invariant: metadata.flags.footprint_invariant,
+		forwards_input: metadata.flags.forwards_input,
+		..NodeCompileMetadata::from(metadata.context_features.as_slice())
+	};
+
+	NodeMetadataDescription {
+		identifier: identifier.as_str().to_string(),
+		compile_metadata: compile_metadata_description(Some(&compile_metadata)),
+		adapter: metadata.flags.adapter.map(|kind| AdapterDescription {
+			kind: match kind {
+				RegistryAdapterKind::Conversion => AdapterKind::Conversion,
+				RegistryAdapterKind::Rank => AdapterKind::Rank,
+			},
+			secondary_inputs: Vec::new(),
+		}),
 	}
 }
