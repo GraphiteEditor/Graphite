@@ -69,8 +69,19 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 	cache.flush_when_full();
 
 	let mut detached_slots = SlotCache::default();
+	let mut expected_visits = 0;
 	let slots = match documents.snapshot(root) {
-		Some(snapshot) => cache.slots_by_root.entry(snapshot.store_id()).or_default(),
+		Some(snapshot) => {
+			if cache.builder.node_count() == 0 {
+				cache.builder.reserve_nodes(snapshot.node_count() * 2);
+			}
+			let slots = cache.slots_by_root.entry(snapshot.store_id()).or_default();
+			if slots.is_empty() {
+				expected_visits = snapshot.node_count();
+				slots.reserve(expected_visits);
+			}
+			slots
+		}
 		None => &mut detached_slots,
 	};
 	let passes = Passes {
@@ -85,7 +96,7 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 		},
 		errors: Vec::new(),
 	};
-	let lowered = Lowering::new(documents, passes, slots).lower_root(root);
+	let lowered = Lowering::new(documents, passes, slots, expected_visits).lower_root(root);
 	CompiledGraph {
 		builder: &cache.builder,
 		exports: lowered.exports,

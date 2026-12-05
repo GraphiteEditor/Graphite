@@ -5,7 +5,8 @@ use crate::ids::{DocumentId, Generation, IdentifierId, Link, NetworkLocation, No
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct InstanceId(usize);
@@ -35,8 +36,14 @@ struct NetworkInstance<'s> {
 enum NodeState {
 	Missing,
 	VisitingInputs,
-	AwaitingInstance { child: InstanceId, errors_before: usize },
+	AwaitingInstance { child: InstanceId, start: FinishStart },
 	Lowered { outputs: Outputs, clean: bool },
+}
+
+#[derive(Clone, Copy)]
+struct FinishStart {
+	errors_before: usize,
+	inputs_clean: bool,
 }
 
 enum Step {
@@ -55,17 +62,19 @@ pub(crate) struct Lowering<'a, 's> {
 	slots: &'a mut SlotCache,
 	instances: Vec<NetworkInstance<'s>>,
 	states: FxHashMap<Task, NodeState>,
+	inputs_clean: Cell<bool>,
 	lowered_nodes: usize,
 	passes: Passes<'a>,
 }
 
 impl<'a, 's> Lowering<'a, 's> {
-	pub(crate) fn new(documents: &'s dyn DocumentSnapshots, passes: Passes<'a>, slots: &'a mut SlotCache) -> Self {
+	pub(crate) fn new(documents: &'s dyn DocumentSnapshots, passes: Passes<'a>, slots: &'a mut SlotCache, expected_visits: usize) -> Self {
 		Self {
 			documents,
 			slots,
 			instances: Vec::new(),
-			states: FxHashMap::default(),
+			states: FxHashMap::with_capacity_and_hasher(expected_visits, FxBuildHasher),
+			inputs_clean: Cell::new(true),
 			lowered_nodes: 0,
 			passes,
 		}
@@ -88,25 +97,31 @@ impl<'a, 's> Lowering<'a, 's> {
 		while let Some(&task) = stack.last() {
 			match self.states.get(&task) {
 				None => {
-					let upstream = self.visit(task);
-					stack.extend(upstream);
+					self.visit(task, &mut stack);
 				}
 				Some(NodeState::VisitingInputs) => {
+					self.inputs_clean.set(true);
 					let errors_before = self.passes.errors.len();
-					match self.finish(task) {
+					let step = self.finish(task);
+					let start = FinishStart {
+						errors_before,
+						inputs_clean: self.inputs_clean.get(),
+					};
+
+					match step {
 						Step::Finished(outputs) => {
-							self.complete(task, outputs, errors_before);
+							self.complete(task, outputs, start);
 							stack.pop();
 						}
 						Step::Instantiated(child) => {
-							self.states.insert(task, NodeState::AwaitingInstance { child, errors_before });
+							self.states.insert(task, NodeState::AwaitingInstance { child, start });
 							stack.extend(self.exported_tasks(child));
 						}
 					}
 				}
-				Some(&NodeState::AwaitingInstance { child, errors_before }) => {
+				Some(&NodeState::AwaitingInstance { child, start }) => {
 					let exports = self.instance_outputs(child);
-					self.complete(task, Outputs::Network(exports), errors_before);
+					self.complete(task, Outputs::Network(exports), start);
 					stack.pop();
 				}
 				Some(NodeState::Missing | NodeState::Lowered { .. }) => {
@@ -127,29 +142,27 @@ impl<'a, 's> Lowering<'a, 's> {
 		}
 	}
 
-	fn visit(&mut self, task: Task) -> Vec<Task> {
+	fn visit(&mut self, task: Task, stack: &mut Vec<Task>) {
 		let Some(node) = self.node(task) else {
 			self.states.insert(task, NodeState::Missing);
-			return Vec::new();
+			return;
 		};
 
 		if let Some(outputs) = self.reusable_outputs(task, node) {
 			self.states.insert(task, NodeState::Lowered { outputs, clean: true });
-			return Vec::new();
+			return;
 		}
 
 		self.states.insert(task, NodeState::VisitingInputs);
-		let mut dependencies = self.dependencies(task, node);
-		dependencies.retain(|upstream| !self.states.contains_key(upstream));
-		dependencies
+		stack.extend(self.dependencies(task, node).filter(|upstream| !self.states.contains_key(upstream)));
 	}
 
-	fn dependencies(&self, task: Task, node: &Node) -> Vec<Task> {
+	fn dependencies(&self, task: Task, node: &'s Node) -> impl Iterator<Item = Task> + 's {
 		let source = self.instance(task.instance).source;
+		let instance = task.instance;
 		upstream_nodes(&node.inputs)
 			.chain(source.snapshot.injected_nodes_read_by(source.location, node))
-			.map(|node| Task { instance: task.instance, node })
-			.collect()
+			.map(move |node| Task { instance, node })
 	}
 
 	fn reusable_outputs(&self, task: Task, node: &Node) -> Option<Outputs> {
@@ -169,8 +182,8 @@ impl<'a, 's> Lowering<'a, 's> {
 		self.lower_implementation(task, node, inputs)
 	}
 
-	fn complete(&mut self, task: Task, outputs: Outputs, errors_before: usize) {
-		let clean = self.passes.errors.len() == errors_before && self.inputs_are_clean(task);
+	fn complete(&mut self, task: Task, outputs: Outputs, start: FinishStart) {
+		let clean = start.inputs_clean && self.passes.errors.len() == start.errors_before;
 		let slot = self.slot_key(task);
 		if clean {
 			let generation = self.instance(task.instance).source.snapshot.generation();
@@ -181,14 +194,6 @@ impl<'a, 's> Lowering<'a, 's> {
 
 		self.lowered_nodes += 1;
 		self.states.insert(task, NodeState::Lowered { outputs, clean });
-	}
-
-	fn inputs_are_clean(&self, task: Task) -> bool {
-		self.node(task).is_some_and(|node| {
-			self.dependencies(task, node)
-				.iter()
-				.all(|upstream| matches!(self.states.get(upstream), Some(NodeState::Lowered { clean: true, .. })))
-		})
 	}
 
 	fn passthrough(&mut self, task: Task, node: &Node) -> Option<IrNodeId> {
@@ -337,7 +342,12 @@ impl<'a, 's> Lowering<'a, 's> {
 
 	fn node_output(&self, task: Task, output: u32) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		match self.states.get(&task) {
-			Some(NodeState::Lowered { outputs, .. }) => outputs.get(output),
+			Some(NodeState::Lowered { outputs, clean }) => {
+				if !clean {
+					self.inputs_clean.set(false);
+				}
+				outputs.get(output)
+			}
 			Some(NodeState::Missing) => Err(CompileErrorKind::MissingNode { node: task.node }),
 			Some(NodeState::VisitingInputs | NodeState::AwaitingInstance { .. }) => Err(CompileErrorKind::Cycle),
 			None => Ok(None),

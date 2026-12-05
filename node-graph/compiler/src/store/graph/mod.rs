@@ -47,6 +47,10 @@ impl Graph {
 		self.network(location)?.nodes.get(&id).ok_or(SinkError::NodeMissing { network: location, node: id })
 	}
 
+	pub(crate) fn node_count(&self) -> usize {
+		self.root.nodes.len() + self.definitions.values().map(|network| network.nodes.len()).sum::<usize>()
+	}
+
 	pub(crate) fn contains_network(&self, id: NetworkId) -> bool {
 		self.definitions.contains_key(&id)
 	}

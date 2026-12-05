@@ -80,6 +80,10 @@ impl<'store> Snapshot<'store> {
 		self.free_scope_keys(location).iter().map(|&key| self.identifier(key).to_string()).collect()
 	}
 
+	pub(crate) fn node_count(self) -> usize {
+		self.store.graph.node_count()
+	}
+
 	pub(crate) fn store_id(self) -> StoreId {
 		self.store.id
 	}

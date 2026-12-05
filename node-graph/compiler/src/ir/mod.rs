@@ -83,6 +83,12 @@ impl IrArena {
 		self.nodes.len()
 	}
 
+	fn reserve(&mut self, additional: usize) {
+		self.nodes.reserve(additional);
+		self.inputs.reserve(additional * 2);
+		self.ids.reserve(additional);
+	}
+
 	fn clear(&mut self) {
 		self.nodes.clear();
 		self.inputs.clear();
