@@ -612,6 +612,114 @@ fn apollonian_gradients_match_their_cpu_evaluation() {
 }
 
 #[test]
+fn across_gradients_match_their_cpu_evaluation() {
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient_standard::radius_curvature;
+	use std::fmt::Write;
+
+	// Gradient space spans 4 units across the render, with the gradient line from (60, 100) to (110, 100), and then sheared
+	let placements = [
+		DAffine2::from_scale_angle_translation(DVec2::splat(50.), 0., DVec2::new(60., 100.)),
+		DAffine2::from_cols(DVec2::new(50., 10.), DVec2::new(15., 35.), DVec2::new(60., 100.)),
+	];
+
+	let radius = radius_curvature;
+	let (standard, apollonian) = (GradientModel::Standard, GradientModel::Apollonian);
+	let settings = [
+		([0., 0.], standard, "the linear form"),
+		([-1., 0.5], standard, "the radial form"),
+		([radius(2.), radius(-1.)], standard, "concentric circles"),
+		([-1., radius(0.75)], standard, "a focal point inside the end circle, off its center"),
+		([radius(0.2), radius(1.5)], standard, "a focal circle nested inside the end circle"),
+		([radius(0.6), radius(0.6)], standard, "crossing circles"),
+		([radius(-0.2), radius(-0.4)], standard, "separate circles"),
+		([radius(0.8), 0.], standard, "an end line beside a start circle reaching past the end"),
+		([radius(0.45), 0.], standard, "an end line beside a start circle nearly reaching the end"),
+		([radius(0.6), 0.], standard, "an end line beside a start circle just past the end"),
+		([radius(3000.), radius(-4000.)], standard, "both ends nearly flat around an apex"),
+		([radius(2.), radius(-1.)], apollonian, "concentric Apollonian circles"),
+		([1., 0.3], apollonian, "Apollonian circles around the start point"),
+		([0.9, 0.2], apollonian, "nested Apollonian circles"),
+		([0.8, 1.], apollonian, "Apollonian circles around the end point"),
+		([1., 1.], apollonian, "Apollonian circles of two points"),
+		([0.6, 0.6], apollonian, "crossing Apollonian circles"),
+		([0.5, 0.25], apollonian, "crossing Apollonian circles of different sizes"),
+	];
+
+	let mut report = String::new();
+	for (curvatures, model, setting) in settings {
+		for placement in placements {
+			for spread in [GradientSpread::Pad, GradientSpread::Repeat] {
+				let Some(line) = compare_across_gradient_with_cpu(curvatures, model, placement, spread, setting) else {
+					return;
+				};
+				let _ = writeln!(report, "{line}");
+			}
+		}
+	}
+	eprintln!("{report}");
+}
+
+/// Renders a black to white gradient read across its contours, with these curvatures and model, placed by `placement` and read with `spread`, into a
+/// 200 by 200 view, and checks each pixel against the CPU's evaluation, returning a line describing how they compare, or `None` without a GPU.
+fn compare_across_gradient_with_cpu(curvatures: [f64; 2], model: GradientModel, placement: DAffine2, spread: GradientSpread, setting: &str) -> Option<String> {
+	use core_types::list::{ATTR_GRADIENT_DIRECTION, ATTR_GRADIENT_SPREAD};
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient_standard::GradientShape;
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(200, 200);
+	let graphic = match curved_black_to_white_gradient(placement, Some(curvatures), model) {
+		graphic_types::Graphic::Gradient(item) => {
+			graphic_types::Graphic::Gradient(item.with_attribute(ATTR_GRADIENT_DIRECTION, GradientDirection::Across).with_attribute(ATTR_GRADIENT_SPREAD, spread))
+		}
+		graphic => graphic,
+	};
+	let pixels = render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))?;
+
+	// The CPU's level at a point on the screen, or `None` where it's unpainted, which the spread repeats only where the position doesn't wind
+	let GradientShape::Across(across) = GradientShape::new(curvatures[0], curvatures[1], model, GradientDirection::Across, placement) else {
+		panic!("{setting} should be read across its contours");
+	};
+	let to_gradient = placement.inverse();
+	let level_at = |point: DVec2| {
+		let v = across.chart.v(to_gradient.transform_point2(point))?;
+		let position = match spread {
+			_ if across.chart.winds() => v,
+			GradientSpread::Repeat => v - v.floor(),
+			_ => v.clamp(0., 1.),
+		};
+		Some((position * 255.).round() as i32)
+	};
+	let expected = |x: i32, y: i32| level_at(DVec2::new(x as f64 + 0.5, y as f64 + 0.5));
+
+	// Each pixel takes the level at its center, except within two pixels of a seam where the position wraps, a step, or an edge of the painted area, which only rounding and antialiasing tell apart
+	let (mut worst, mut beside_steps, mut disagreements) = (0, 0, 0);
+	for y in 2..size.y as i32 - 2 {
+		for x in 2..size.x as i32 - 2 {
+			let neighborhood: Vec<Option<i32>> = (-2..=2).flat_map(|dy| (-2..=2).map(move |dx| (x + dx, y + dy))).map(|(x, y)| expected(x, y)).collect();
+			let painted_neighbors = neighborhood.iter().filter(|level| level.is_some()).count();
+			let levels = neighborhood.iter().flatten();
+			let (lowest, highest) = (*levels.clone().min().unwrap_or(&0), *levels.max().unwrap_or(&255));
+			let [red, _, _, alpha] = pixel(&pixels, size, x as u32, y as u32);
+
+			match (alpha, expected(x, y)) {
+				(0, None) => {}
+				(255, Some(level)) if painted_neighbors == 25 && highest - lowest <= 64 => worst = worst.max((red as i32 - level).abs()),
+				(255, Some(_)) => beside_steps += 1,
+				_ if painted_neighbors != 0 && painted_neighbors != 25 => {}
+				_ => disagreements += 1,
+			}
+		}
+	}
+
+	let context = format!("{setting} {curvatures:?}, {spread:?}, placed by {placement:?}");
+	assert!(worst <= 3, "{context}: up to {worst} levels from the CPU");
+	assert_eq!(disagreements, 0, "{context}: pixels disagreeing with the CPU on being painted");
+	Some(format!("{context}: within {worst} levels, {beside_steps} pixels beside seams and steps"))
+}
+
+#[test]
 fn one_stop_curved_gradients_leave_their_gaps_unpainted() {
 	use core_types::list::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE, Item};
 	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
