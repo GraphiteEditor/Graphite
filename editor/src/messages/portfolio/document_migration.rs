@@ -545,8 +545,9 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["raster_nodes::adjustments::ImageToChannelsNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::raster_nodes::std_nodes::channels_to_image::IDENTIFIER,
+		node: graphene_std::raster_nodes::channels::from_channels::IDENTIFIER,
 		aliases: &[
+			"raster_nodes::std_nodes::ChannelsToImageNode",
 			"raster_nodes::std_nodes::CombineChannelsNode",
 			"graphene_raster_nodes::std_nodes::CombineChannelsNode",
 			"graphene_std::raster::CombineChannelsNode",
