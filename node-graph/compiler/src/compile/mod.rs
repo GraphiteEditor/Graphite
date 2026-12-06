@@ -11,7 +11,7 @@ mod translation;
 pub use output::{CompileError, CompileErrorKind, CompiledGraph};
 
 use crate::ids::{DocumentId, StoreId};
-use crate::ir::IrBuilder;
+use crate::ir::{IrBuilder, IrInterner};
 use crate::link::DocumentSnapshots;
 use crate::registry::RegistryDescription;
 use lower::Lowering;
@@ -19,13 +19,28 @@ use passes::{CoercionCache, ContextAnalysis, IrConstruction, ModificationConstan
 use registry::Registry;
 use rustc_hash::FxHashMap;
 use slots::SlotCache;
+use std::sync::Arc;
 use translation::IdTranslation;
 
 const DEFAULT_FLUSH_THRESHOLD: usize = 1 << 20;
 
+pub struct PreparedRegistry {
+	registry: Arc<Registry>,
+	interner: IrInterner,
+}
+
+impl PreparedRegistry {
+	#[must_use]
+	pub fn new(description: &RegistryDescription) -> Self {
+		let mut interner = IrInterner::default();
+		let registry = Arc::new(Registry::new(description, &mut interner));
+		Self { registry, interner }
+	}
+}
+
 pub struct CompileCache {
 	builder: IrBuilder,
-	registry: Registry,
+	registry: Arc<Registry>,
 	selections: SelectionCache,
 	coercions: CoercionCache,
 	context_analysis: ContextAnalysis,
@@ -38,23 +53,29 @@ pub struct CompileCache {
 impl CompileCache {
 	#[must_use]
 	pub fn new(registry: &RegistryDescription) -> Self {
-		Self::with_flush_threshold(registry, DEFAULT_FLUSH_THRESHOLD)
+		Self::from_prepared(&PreparedRegistry::new(registry))
 	}
 
 	#[must_use]
 	pub fn with_flush_threshold(registry: &RegistryDescription, flush_threshold: usize) -> Self {
-		let mut builder = IrBuilder::default();
-		let registry = Registry::new(registry, builder.interner_mut());
 		Self {
-			builder,
-			registry,
+			flush_threshold,
+			..Self::new(registry)
+		}
+	}
+
+	#[must_use]
+	pub fn from_prepared(prepared: &PreparedRegistry) -> Self {
+		Self {
+			builder: IrBuilder::with_interner(prepared.interner.clone()),
+			registry: Arc::clone(&prepared.registry),
 			selections: SelectionCache::default(),
 			coercions: CoercionCache::default(),
 			context_analysis: ContextAnalysis::default(),
 			modification_constants: ModificationConstants::default(),
 			translations: FxHashMap::default(),
 			slots_by_root: FxHashMap::default(),
-			flush_threshold,
+			flush_threshold: DEFAULT_FLUSH_THRESHOLD,
 		}
 	}
 

@@ -12,7 +12,7 @@ pub enum IrType {
 	List(IrTypeId),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct IrInterner {
 	identifiers: Interner<Box<str>, IrIdentifierId>,
 	names: Interner<Box<str>, IrNameId>,

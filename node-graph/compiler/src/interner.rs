@@ -64,6 +64,16 @@ impl<Value: Clone + Eq + Hash, Id: InternedId> Interner<Value, Id> {
 	}
 }
 
+impl<Value: Clone, Id: Clone> Clone for Interner<Value, Id> {
+	fn clone(&self) -> Self {
+		Self {
+			ids: self.ids.clone(),
+			values: self.values.clone(),
+			content_hashes: self.content_hashes.clone(),
+		}
+	}
+}
+
 impl<Value, Id> Default for Interner<Value, Id> {
 	fn default() -> Self {
 		Self {
