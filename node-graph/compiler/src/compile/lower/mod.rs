@@ -46,6 +46,7 @@ enum NodeState {
 #[derive(Clone, Copy)]
 struct FinishCheckpoint {
 	errors_before: usize,
+	warnings_before: usize,
 	inputs_clean: bool,
 }
 
@@ -57,6 +58,7 @@ enum Step {
 pub(crate) struct LoweredGraph {
 	pub(crate) exports: Vec<Option<IrNodeId>>,
 	pub(crate) errors: Vec<CompileError>,
+	pub(crate) warnings: Vec<CompileError>,
 	pub(crate) lowered_nodes: usize,
 }
 
@@ -121,6 +123,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		LoweredGraph {
 			exports,
 			errors: self.passes.errors,
+			warnings: self.passes.warnings,
 			lowered_nodes: self.lowered_nodes,
 		}
 	}
@@ -162,10 +165,12 @@ impl<'a, 's> Lowering<'a, 's> {
 	fn finish_task(&mut self, task: Task, stack: &mut Vec<Task>) {
 		self.inputs_clean.set(true);
 		let errors_before = self.passes.errors.len();
+		let warnings_before = self.passes.warnings.len();
 
 		let step = self.finish(task);
 		let checkpoint = FinishCheckpoint {
 			errors_before,
+			warnings_before,
 			inputs_clean: self.inputs_clean.get(),
 		};
 
@@ -193,7 +198,8 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn complete(&mut self, task: Task, outputs: Outputs, checkpoint: FinishCheckpoint) {
-		let clean = checkpoint.inputs_clean && self.passes.errors.len() == checkpoint.errors_before;
+		let reported = self.passes.errors.len() > checkpoint.errors_before || self.passes.warnings.len() > checkpoint.warnings_before;
+		let clean = checkpoint.inputs_clean && !reported;
 
 		let slot = self.slot_key(task);
 		if clean {
@@ -257,7 +263,12 @@ impl<'a, 's> Lowering<'a, 's> {
 		};
 
 		let secondary_inputs = self.adapter_secondary_inputs(task, &plan)?;
-		Some(self.passes.build_planned(&plan, &secondary_inputs))
+		let node = self.passes.build_planned(&plan, &secondary_inputs);
+		if self.passes.reads_forbidden_context(&plan, node) {
+			let source = self.instance(task.instance).source;
+			self.passes.warn(source.document, source.location, Some(task.node), CompileErrorKind::ForbiddenContextRead);
+		}
+		Some(node)
 	}
 
 	fn instance_outputs(&mut self, instance: InstanceId) -> Vec<Option<IrNodeId>> {

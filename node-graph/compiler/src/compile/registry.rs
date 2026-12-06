@@ -1,3 +1,4 @@
+use super::context::{ContextFeatureNames, ContextUse};
 use crate::content_hash::ContentHash;
 use crate::description::{Reflection, TypeDescription};
 use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrType, IrTypeId};
@@ -37,6 +38,7 @@ pub(crate) struct AdapterEdge {
 	pub(crate) implementation: ImplementationId,
 	pub(crate) output: IrTypeId,
 	pub(crate) node_type: IrTypeId,
+	pub(crate) context_use: ContextUse,
 }
 
 pub(crate) struct Registry {
@@ -45,6 +47,7 @@ pub(crate) struct Registry {
 	signatures: FxHashMap<IrIdentifierId, Vec<Signature>>,
 	adapters: Vec<Adapter>,
 	adapter_edges: FxHashMap<IrTypeId, Vec<AdapterEdge>>,
+	context_uses: FxHashMap<IrIdentifierId, ContextUse>,
 }
 
 impl Registry {
@@ -67,7 +70,13 @@ impl Registry {
 			.iter()
 			.filter_map(|node| Some((interner.intern_identifier(&node.identifier), intern_adapter(node.adapter.as_ref()?, interner))))
 			.unzip();
-		let adapter_edges = index_adapter_edges(&signatures, &adapter_identifiers, &adapters, interner);
+		let feature_names = ContextFeatureNames::new(description.nodes.iter().map(|node| &node.compile_metadata));
+		let context_uses: FxHashMap<IrIdentifierId, ContextUse> = description
+			.nodes
+			.iter()
+			.map(|node| (interner.intern_identifier(&node.identifier), feature_names.context_use(&node.compile_metadata)))
+			.collect();
+		let adapter_edges = index_adapter_edges(&signatures, &adapter_identifiers, &adapters, &context_uses, interner);
 
 		Self {
 			context: interner.intern_description(&description.context),
@@ -75,7 +84,12 @@ impl Registry {
 			signatures,
 			adapters,
 			adapter_edges,
+			context_uses,
 		}
+	}
+
+	pub(crate) fn context_use(&self, identifier: IrIdentifierId) -> ContextUse {
+		self.context_uses.get(&identifier).copied().unwrap_or_default()
 	}
 
 	pub(crate) fn value_node_type(&self, interner: &mut IrInterner, value_type: IrTypeId) -> IrTypeId {
@@ -132,6 +146,7 @@ fn index_adapter_edges(
 	signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>,
 	adapter_identifiers: &[IrIdentifierId],
 	adapters: &[Adapter],
+	context_uses: &FxHashMap<IrIdentifierId, ContextUse>,
 	interner: &mut IrInterner,
 ) -> FxHashMap<IrTypeId, Vec<AdapterEdge>> {
 	let mut edges: FxHashMap<IrTypeId, Vec<AdapterEdge>> = FxHashMap::default();
@@ -155,6 +170,7 @@ fn index_adapter_edges(
 				implementation: signature.implementation,
 				output: signature.output,
 				node_type: interner.function(signature.call_argument, signature.output),
+				context_use: context_uses.get(&identifier).copied().unwrap_or_default(),
 			});
 		}
 	}

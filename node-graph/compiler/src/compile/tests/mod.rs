@@ -1,5 +1,6 @@
 mod ambient;
 mod caching;
+mod context;
 mod lowering;
 mod registry;
 mod scopes;

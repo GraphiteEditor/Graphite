@@ -1,17 +1,20 @@
 mod coercion;
 mod construction;
+mod context;
 mod typing;
 
 pub(crate) use coercion::CoercionCache;
 pub(crate) use construction::IrConstruction;
+pub(crate) use context::ContextAnalysis;
 pub(crate) use typing::{SelectionCache, Typing};
 
+use super::context::ContextUse;
 use super::output::{CompileError, CompileErrorKind};
 use super::registry::{AdapterInput, Registry};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{DocumentId, IdentifierId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
-use crate::ir::{IrIdentifierId, IrNodeId, IrTypeId};
+use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrTypeId};
 use crate::store::Snapshot;
 use std::any::Any;
 use std::sync::Arc;
@@ -20,12 +23,23 @@ use typing::Selection;
 pub(crate) struct Passes<'a> {
 	pub(crate) construction: IrConstruction<'a>,
 	pub(crate) typing: Typing<'a>,
+	pub(crate) context: &'a mut ContextAnalysis,
 	pub(crate) errors: Vec<CompileError>,
+	pub(crate) warnings: Vec<CompileError>,
 }
 
 impl Passes<'_> {
 	pub(crate) fn report(&mut self, document: DocumentId, network: NetworkLocation, reading_node: Option<NodeId>, kind: CompileErrorKind) {
 		self.errors.push(CompileError {
+			document,
+			network,
+			reading_node,
+			kind,
+		});
+	}
+
+	pub(crate) fn warn(&mut self, document: DocumentId, network: NetworkLocation, reading_node: Option<NodeId>, kind: CompileErrorKind) {
+		self.warnings.push(CompileError {
 			document,
 			network,
 			reading_node,
@@ -39,10 +53,12 @@ impl Passes<'_> {
 		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), value_type);
 
 		let builder = &mut *self.construction.builder;
-		Ok(Some(match role {
+		let node = match role {
 			ValueRole::Parameter => builder.parameter(ty, document, cell),
 			ValueRole::Constant => builder.constant(ty, value.payload.clone(), value.hash),
-		}))
+		};
+		self.context.record_value(node);
+		Ok(Some(node))
 	}
 
 	pub(crate) fn build_reflection(&mut self, snapshot: Snapshot, reflection: Reflection, ty: TypeId, path: Box<[NodeId]>) -> IrNodeId {
@@ -52,12 +68,16 @@ impl Passes<'_> {
 
 	pub(crate) fn build_adapter_reflection(&mut self, reflection: Reflection, reflected_type: IrTypeId, path: Box<[NodeId]>, adapted_input: Option<u32>) -> IrNodeId {
 		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), reflected_type);
-		self.construction.builder.reflection(reflection, ty, path, adapted_input)
+		let node = self.construction.builder.reflection(reflection, ty, path, adapted_input);
+		self.context.record_value(node);
+		node
 	}
 
 	pub(crate) fn build_adapter_constant(&mut self, value_type: IrTypeId, hash: ContentHash, payload: Arc<dyn Any + Send + Sync>) -> IrNodeId {
 		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), value_type);
-		self.construction.builder.constant(ty, payload, hash)
+		let node = self.construction.builder.constant(ty, payload, hash);
+		self.context.record_value(node);
+		node
 	}
 
 	#[inline]
@@ -77,23 +97,33 @@ impl Passes<'_> {
 	#[inline]
 	pub(crate) fn build_planned(&mut self, plan: &ProtoPlan, secondary_inputs: &[IrNodeId]) -> IrNodeId {
 		let registry = self.typing.registry;
-		let builder = &mut *self.construction.builder;
 		let mut unassigned = secondary_inputs;
 
-		let adapted_inputs: Vec<IrNodeId> = plan
-			.inputs
-			.iter()
-			.zip(plan.selection.input_adapters.iter())
-			.map(|(&input, adapters)| {
-				adapters.in_order().fold(input, |adapted, adapter| {
-					let (own, rest) = unassigned.split_at(registry.secondary_inputs(adapter).len());
-					unassigned = rest;
-					let adapter_inputs: Vec<IrNodeId> = std::iter::once(adapted).chain(own.iter().copied()).collect();
-					builder.proto(adapter.identifier, adapter.implementation, adapter.node_type, &adapter_inputs)
-				})
-			})
-			.collect();
-		builder.proto(plan.identifier, plan.selection.implementation, plan.selection.node_type, &adapted_inputs)
+		let mut adapted_inputs = Vec::with_capacity(plan.inputs.len());
+		for (&input, adapters) in plan.inputs.iter().zip(plan.selection.input_adapters.iter()) {
+			let mut adapted = input;
+			for adapter in adapters.in_order() {
+				let (own, rest) = unassigned.split_at(registry.secondary_inputs(adapter).len());
+				unassigned = rest;
+				let inputs_of_adapter: Vec<IrNodeId> = std::iter::once(adapted).chain(own.iter().copied()).collect();
+				adapted = self.build_proto(adapter.identifier, adapter.implementation, adapter.node_type, adapter.context_use, &inputs_of_adapter);
+			}
+			adapted_inputs.push(adapted);
+		}
+		let selection = &plan.selection;
+		self.build_proto(plan.identifier, selection.implementation, selection.node_type, selection.context_use, &adapted_inputs)
+	}
+
+	pub(crate) fn reads_forbidden_context(&self, plan: &ProtoPlan, node: IrNodeId) -> bool {
+		let forbidden_reads = plan.selection.context_use.forbidden_reads;
+		!self.context.analysis(node).features.intersection(forbidden_reads).is_empty()
+	}
+
+	#[inline]
+	fn build_proto(&mut self, identifier: IrIdentifierId, implementation: ImplementationId, node_type: IrTypeId, context_use: ContextUse, inputs: &[IrNodeId]) -> IrNodeId {
+		let node = self.construction.builder.proto(identifier, implementation, node_type, inputs);
+		self.context.record_proto(node, context_use, inputs);
+		node
 	}
 }
 

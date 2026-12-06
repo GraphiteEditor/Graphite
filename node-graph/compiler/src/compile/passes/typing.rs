@@ -1,4 +1,5 @@
 use super::coercion::{Coercion, CoercionCache, Coercions, Cost, InputAdapters, coercions_of};
+use crate::compile::context::ContextUse;
 use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::{Registry, Signature};
 use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrNameId, IrType, IrTypeId};
@@ -11,6 +12,7 @@ pub(crate) struct Selection {
 	pub(crate) node_type: IrTypeId,
 	pub(crate) input_adapters: Arc<[InputAdapters]>,
 	pub(crate) has_secondary_inputs: bool,
+	pub(crate) context_use: ContextUse,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -77,6 +79,7 @@ impl Typing<'_> {
 			node_type: interner.function(chosen.call_argument, chosen.output),
 			input_adapters: chosen.inputs.iter().map(|coercion| coercion.adapters).collect(),
 			has_secondary_inputs,
+			context_use: self.registry.context_use(identifier),
 		})
 	}
 }
