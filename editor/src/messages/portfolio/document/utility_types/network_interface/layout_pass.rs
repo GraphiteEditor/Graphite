@@ -1,7 +1,8 @@
-use super::node_parts::{NodeShape, PartTarget, PlacedNode};
 use super::*;
 use glam::UVec2;
 use graph_layout::{Drag, Graph, Layout, Node, NodeIndex, NodeKind, Placement, Wire};
+use graph_ui::geometry::{NodeGeometry, NodeShape};
+use graph_ui::metrics::CARD_GRID_WIDTH;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -90,11 +91,6 @@ impl NetworkLayout {
 			.sum()
 	}
 
-	/// How many nodes the layer's chain holds.
-	pub fn chain_length(&self, layer: &NodeId) -> u32 {
-		self.node(layer).map_or(0, |node| node.chain_length)
-	}
-
 	/// The combined bounds of every node's body in node graph space, or a point at the origin for an empty network.
 	pub fn bounds(&self) -> [DVec2; 2] {
 		self.bounds
@@ -105,18 +101,17 @@ impl NetworkLayout {
 		self.clearance
 	}
 
-	/// The node's body where it sits in its grid cell, in node graph space.
-	pub fn body(&self, node_id: &NodeId) -> Option<PartTarget> {
-		Some(self.placed(*self.indices.get(node_id)?).body())
+	pub fn geometry(&self, node_id: &NodeId) -> Option<NodeGeometry> {
+		Some(self.geometry_at(*self.indices.get(node_id)?))
 	}
 
 	/// The first of the node's parts, its body last, that `find` picks something from.
-	pub fn find_part<R>(&self, node_id: &NodeId, mut find: impl FnMut(&PartTarget) -> Option<R>) -> Option<R> {
-		let placed = self.placed(*self.indices.get(node_id)?);
+	pub fn find_part<R>(&self, node_id: &NodeId, mut find: impl FnMut(&NodeGeometry, &PartTarget) -> Option<R>) -> Option<R> {
+		let geometry = self.geometry(node_id)?;
 		let mut found = None;
-		placed.parts(|target| {
+		geometry.parts(|target| {
 			if found.is_none() {
-				found = find(&target);
+				found = find(&geometry, &target);
 			}
 		});
 		found
@@ -131,13 +126,13 @@ impl NetworkLayout {
 		point.cmpge(min).all() && point.cmplt(max).all()
 	}
 
-	fn placed(&self, index: NodeIndex) -> PlacedNode<'_> {
-		let node_layout = self.layout.node(index);
-		PlacedNode {
-			node: &self.graph[index],
-			shape: &self.shapes[index.index()],
-			position: node_layout.position,
-			chain_length: node_layout.chain_length,
+	fn geometry_at(&self, index: NodeIndex) -> NodeGeometry {
+		let node = self.layout.node(index);
+		NodeGeometry {
+			cell: node.position,
+			kind: self.graph[index].kind,
+			chain_length: node.chain_length,
+			shape: self.shapes[index.index()].clone(),
 		}
 	}
 
@@ -148,7 +143,7 @@ impl NetworkLayout {
 		let mut bounds: Option<[DVec2; 2]> = None;
 		let mut clearance = ImportExportClearance::default();
 		for index in (0..self.graph.nodes.len()).map(|index| NodeIndex::from(index as u32)) {
-			let body = self.placed(index).body();
+			let body = self.geometry_at(index).body();
 			bounds = Some(bounds.map_or([body.min, body.max], |[min, max]| [min.min(body.min), max.max(body.max)]));
 
 			if self.graph[index].kind == NodeKind::Waypoint {
@@ -220,11 +215,8 @@ impl NodeNetworkInterface {
 	}
 
 	pub(crate) fn nodes_reaching(&self, point: DVec2, network_path: &[NodeId]) -> Vec<NodeId> {
-		let glide_offsets = self.glide_offsets(network_path);
-		self.with_layout(network_path, |layout| {
-			layout.node_ids.iter().filter(|node_id| layout.reaches(node_id, point - glide_offsets.node(node_id))).copied().collect()
-		})
-		.unwrap_or_default()
+		self.with_layout(network_path, |layout| layout.node_ids.iter().filter(|node_id| layout.reaches(node_id, point)).copied().collect())
+			.unwrap_or_default()
 	}
 
 	pub(crate) fn drag_preview(&self, network_path: &[NodeId]) -> (IVec2, bool) {
@@ -258,6 +250,10 @@ impl NodeNetworkInterface {
 			}
 		}
 		transient.layout.unload();
+	}
+
+	pub(crate) fn dragging(&self, network_path: &[NodeId]) -> bool {
+		self.network_metadata(network_path).is_some_and(|network_metadata| network_metadata.transient_metadata.drag.is_some())
 	}
 
 	/// Moves the selected nodes `offset` grid cells from where they are drawn, the same way as a drag.
@@ -420,11 +416,12 @@ impl NodeNetworkInterface {
 		};
 		let (kind, size) = match (is_layer, is_redirect_dot) {
 			(true, _) => (NodeKind::Layer, UVec2::new(layer_width, LAYER_GRID_HEIGHT)),
-			(false, true) => (NodeKind::Waypoint, UVec2::new(5, self.node_height(node_id, network_path))),
-			(false, false) => (NodeKind::Node, UVec2::new(5, self.node_height(node_id, network_path))),
+			(false, true) => (NodeKind::Waypoint, UVec2::new(CARD_GRID_WIDTH, self.node_height(node_id, network_path))),
+			(false, false) => (NodeKind::Node, UVec2::new(CARD_GRID_WIDTH, self.node_height(node_id, network_path))),
 		};
 
 		let primary_output_hidden = self.hidden_primary_output(node_id, network_path);
+		let inputs = &self.document_node(node_id, network_path)?.inputs;
 		let node = Node {
 			placement,
 			kind,
@@ -433,9 +430,9 @@ impl NodeNetworkInterface {
 			held: false,
 		};
 		let shape = NodeShape {
-			inputs: self.number_of_displayed_inputs(node_id, network_path) as u32,
+			size,
+			exposed_inputs: inputs.iter().enumerate().filter(|(_, input)| input.is_exposed()).map(|(index, _)| index).collect(),
 			outputs: self.number_of_outputs(node_id, network_path) as u32,
-			primary_input_hidden: self.document_node(node_id, network_path)?.inputs.first().is_some_and(|input| !input.is_exposed()),
 			primary_output_hidden,
 			name_width,
 			locked: self.is_locked(node_id, network_path),
@@ -444,7 +441,6 @@ impl NodeNetworkInterface {
 	}
 }
 
-/// The nodes of a network in the order the layout indexes them, with what each draws beyond its size in the layout.
 pub(crate) struct LaidOutNodes {
 	pub(crate) node_ids: Vec<NodeId>,
 	pub(crate) indices: HashMap<NodeId, NodeIndex>,

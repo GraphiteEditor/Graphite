@@ -264,16 +264,6 @@ impl NodeNetworkInterface {
 		layers
 	}
 
-	/// The width in grid cells of a layer's chain area: one cell plus a chain width per chained node, or zero for a layer without a displayed chain input.
-	pub fn chain_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> u32 {
-		if self.number_of_displayed_inputs(node_id, network_path) <= 1 {
-			return 0;
-		}
-
-		let chain_length = self.with_layout(network_path, |layout| layout.chain_length(node_id)).unwrap_or_default();
-		chain_length * NODE_CHAIN_WIDTH as u32 + 1
-	}
-
 	/// Check if the specified node id is connected to the output
 	pub fn connected_to_output(&self, target_node_id: &NodeId, network_path: &[NodeId]) -> bool {
 		self.query(network_path, "connected_to_output", |view| Ok(view.connected_to_output(target_node_id))).unwrap_or_default()
