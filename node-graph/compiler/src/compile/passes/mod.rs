@@ -69,7 +69,10 @@ impl Passes<'_> {
 	pub(crate) fn build_adapter_reflection(&mut self, reflection: Reflection, reflected_type: IrTypeId, path: Box<[NodeId]>, adapted_input: Option<u32>) -> IrNodeId {
 		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), reflected_type);
 		let node = self.construction.builder.reflection(reflection, ty, path, adapted_input);
-		self.context.record_value(node);
+		match reflection {
+			Reflection::SourceId => self.context.record_source(node),
+			Reflection::NodePath => self.context.record_value(node),
+		}
 		node
 	}
 
