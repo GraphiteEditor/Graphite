@@ -31,9 +31,18 @@ pub enum AnimationTimeMode {
 /// Evaluate the value of an animation curve
 #[node_macro::node(category("Data: Animation"))]
 fn evaluate_curve(ctx: impl Ctx + ExtractAnimationTime, _primary: (), curve: Item<AnimationCurve>) -> Item<f64> {
-	let curve = curve.into_element();
+	value_at_animation_time(&ctx, curve)
+}
+
+/// Evaluates an animation curve where a number is expected, inserted by the compiler.
+#[node_macro::node(transient, adapter(conversion))]
+fn curve_value(ctx: impl Ctx + ExtractAnimationTime, curve: Item<AnimationCurve>) -> Item<f64> {
+	value_at_animation_time(&ctx, curve)
+}
+
+fn value_at_animation_time(ctx: &impl ExtractAnimationTime, curve: Item<AnimationCurve>) -> Item<f64> {
 	let time = ctx.try_animation_time().unwrap_or_default();
-	Item::new_from_element(curve.evaluate(time))
+	Item::new_from_element(curve.into_element().evaluate(time))
 }
 
 /// Produces a chosen representation of the current real time and date (in UTC) based on the system clock.

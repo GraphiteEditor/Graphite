@@ -1,6 +1,6 @@
 use core_types::{CacheHash, graphene_hash};
 use dyn_any::DynAny;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::hash::Hash;
 use std::ops::Deref;
@@ -289,6 +289,37 @@ impl From<u64> for ResourceId {
 	}
 }
 
+/// The content hashes of the resources the host has stored, by the IDs documents refer to them with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, DynAny)]
+pub struct ResourceTable(Arc<BTreeMap<ResourceId, ResourceHash>>);
+
+impl ResourceTable {
+	pub fn hash(&self, id: ResourceId) -> Option<ResourceHash> {
+		self.0.get(&id).copied()
+	}
+}
+
+impl FromIterator<(ResourceId, ResourceHash)> for ResourceTable {
+	fn from_iter<Entries: IntoIterator<Item = (ResourceId, ResourceHash)>>(entries: Entries) -> Self {
+		Self(Arc::new(entries.into_iter().collect()))
+	}
+}
+
+impl From<&ResourceRegistry> for ResourceTable {
+	fn from(registry: &ResourceRegistry) -> Self {
+		registry.hashes.iter().map(|(&id, &hash)| (id, hash)).collect()
+	}
+}
+
+impl CacheHash for ResourceTable {
+	fn cache_hash<H: core::hash::Hasher>(&self, state: &mut H) {
+		for (id, hash) in self.0.iter() {
+			id.cache_hash(state);
+			hash.cache_hash(state);
+		}
+	}
+}
+
 impl From<ResourceId> for u64 {
 	fn from(id: ResourceId) -> Self {
 		id.0
@@ -394,6 +425,31 @@ fn serialize_sorted<K: Ord + serde::Serialize, V: serde::Serialize, S: serde::Se
 #[cfg(all(test, feature = "serde"))]
 mod tests {
 	use super::*;
+	use std::hash::Hasher;
+
+	fn table_hash(table: &ResourceTable) -> u64 {
+		let mut hasher = std::hash::DefaultHasher::new();
+		table.cache_hash(&mut hasher);
+		hasher.finish()
+	}
+
+	#[test]
+	fn a_table_from_the_registry_holds_only_resolved_resources_and_hashes_by_content() {
+		let (resolved, unresolved) = (ResourceId::from(1), ResourceId::from(2));
+		let mut registry = ResourceRegistry::new();
+		registry.push_source_back(&resolved, DataSource::Embedded);
+		registry.push_source_back(&unresolved, DataSource::Embedded);
+		registry.resolve(&resolved, ResourceHash::from([1; 32]));
+		let before = ResourceTable::from(&registry);
+
+		registry.resolve(&unresolved, ResourceHash::from([2; 32]));
+		let after = ResourceTable::from(&registry);
+
+		assert_eq!(before.hash(resolved), Some(ResourceHash::from([1; 32])));
+		assert_eq!(before.hash(unresolved), None);
+		assert_ne!(table_hash(&before), table_hash(&after));
+		assert_eq!(table_hash(&after), table_hash(&ResourceTable::from(&registry)));
+	}
 
 	#[test]
 	fn equal_registries_serialize_alike_whatever_their_insertion_order() {

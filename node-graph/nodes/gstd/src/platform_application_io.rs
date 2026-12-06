@@ -6,7 +6,7 @@ use core_types::ops::ConvertAsync;
 use core_types::transform::Footprint;
 use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, Color, Ctx, ExtractFootprint, NodeError};
 use glam::{DAffine2, DVec2, UVec2};
-pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId};
+pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId, ResourceTable};
 pub use graph_craft::application_io::*;
 pub use graph_craft::document::value::RenderOutputType;
 #[cfg(target_family = "wasm")]
@@ -375,6 +375,38 @@ pub struct MissingResourceError(ResourceId);
 #[node_macro::node(transient)]
 fn missing_resource(_: impl Ctx, id: Item<ResourceId>) -> Result<Item<Resource>, (Item<Resource>, MissingResourceError)> {
 	Err((Item::new_from_element(Resource::empty()), MissingResourceError(id.into_element())))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResolveResourceError {
+	#[error("Resource {0} is missing")]
+	Missing(ResourceId),
+	#[error("Resource {0} was not found")]
+	NotFound(ResourceHash),
+}
+
+/// Loads the resource a document refers to by ID, inserted by the compiler where a resource is expected.
+#[node_macro::node(transient, adapter(conversion), placeholder = pending_resolved_resource)]
+async fn resolve_resource(
+	_: impl Ctx,
+	id: Item<ResourceId>,
+	#[scope("resources")] resources: Item<ResourceTable>,
+	#[scope(application_io::IDENTIFIER)] application_io: Item<Arc<PlatformApplicationIo>>,
+) -> Result<Item<Resource>, (Item<Resource>, ResolveResourceError)> {
+	let empty = || Item::new_from_element(Resource::empty());
+	let id = id.into_element();
+	let Some(hash) = resources.element().hash(id) else {
+		return Err((empty(), ResolveResourceError::Missing(id)));
+	};
+
+	match application_io.element().load_resource(hash).await {
+		Some(resource) => Ok(Item::new_from_element(resource)),
+		None => Err((empty(), ResolveResourceError::NotFound(hash))),
+	}
+}
+
+fn pending_resolved_resource(_id: &Item<ResourceId>, _resources: &Item<ResourceTable>, _application_io: &Item<Arc<PlatformApplicationIo>>) -> Item<Resource> {
+	Item::new_from_element(Resource::empty())
 }
 
 #[node_macro::node(transient, inject_scope)]
