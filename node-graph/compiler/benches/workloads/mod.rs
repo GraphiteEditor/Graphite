@@ -13,46 +13,6 @@ const ROOT: NetworkLocation = NetworkLocation::Root;
 const DEFINITION_ID: NetworkId = NetworkId(1);
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(DEFINITION_ID);
 
-pub struct Workload {
-	pub name: String,
-	pub lowered_nodes: u64,
-	pub store: Store,
-}
-
-impl Workload {
-	pub fn chain(length: u64) -> Self {
-		Self {
-			name: format!("chain {length}"),
-			lowered_nodes: length,
-			store: chain(length, "f64"),
-		}
-	}
-
-	pub fn adapted_chain(length: u64) -> Self {
-		Self {
-			name: format!("adapted chain {length}"),
-			lowered_nodes: length,
-			store: chain(length, "String"),
-		}
-	}
-
-	pub fn lattice(side: u64) -> Self {
-		Self {
-			name: format!("lattice {side}x{side}"),
-			lowered_nodes: side * side,
-			store: lattice(side, side),
-		}
-	}
-
-	pub fn instances(count: u64) -> Self {
-		Self {
-			name: format!("instances {count}x{DEFINITION_LENGTH}"),
-			lowered_nodes: count * (DEFINITION_LENGTH + 1),
-			store: instances(count),
-		}
-	}
-}
-
 pub fn registry() -> RegistryDescription {
 	RegistryDescription {
 		context: concrete("Context"),
@@ -70,6 +30,7 @@ pub fn registry() -> RegistryDescription {
 			}),
 		}],
 		nullification: None,
+		global_injections: Vec::new(),
 	}
 }
 
@@ -128,7 +89,7 @@ fn previous_or_value(index: u64) -> InputDescription {
 	if index == 0 { value(item("f64"), 0) } else { reads(index - 1) }
 }
 
-fn chain(length: u64, offset_type: &str) -> Store {
+pub fn chain(length: u64, offset_type: &str) -> Store {
 	let mut store = Store::default();
 	for index in 0..length {
 		let offset = value(item(offset_type), index);
@@ -138,7 +99,7 @@ fn chain(length: u64, offset_type: &str) -> Store {
 	store
 }
 
-fn lattice(width: u64, depth: u64) -> Store {
+pub fn lattice(width: u64, depth: u64) -> Store {
 	let mut store = Store::default();
 	let id = |layer: u64, column: u64| layer * width + column;
 	for column in 0..width {
@@ -158,7 +119,7 @@ fn lattice(width: u64, depth: u64) -> Store {
 	store
 }
 
-fn instances(count: u64) -> Store {
+pub fn instances(count: u64) -> Store {
 	let mut store = Store::default();
 	store.add_network(DEFINITION_ID).unwrap();
 	for index in 0..DEFINITION_LENGTH {

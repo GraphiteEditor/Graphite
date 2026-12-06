@@ -1,30 +1,43 @@
-use super::{Lowering, Task};
+use super::{InstanceId, Lowering};
+use crate::compile::output::CompileErrorKind;
 use crate::compile::passes::ProtoPlan;
-use crate::compile::registry::AdapterInput;
+use crate::compile::registry::ImplicitInput;
+use crate::ids::NodeId;
 use crate::ir::IrNodeId;
+
+#[derive(Clone, Copy)]
+pub(super) struct ImplicitSite {
+	pub(super) instance: InstanceId,
+	pub(super) node: Option<NodeId>,
+}
 
 impl Lowering<'_, '_> {
 	#[inline]
-	pub(super) fn adapter_secondary_inputs(&mut self, task: Task, plan: &ProtoPlan) -> Option<Vec<IrNodeId>> {
+	pub(super) fn build_plan(&mut self, site: ImplicitSite, plan: &ProtoPlan) -> Result<Option<IrNodeId>, CompileErrorKind> {
+		let Some(secondary_inputs) = self.adapter_secondary_inputs(site, plan)? else { return Ok(None) };
+		self.passes.build_planned(plan, &secondary_inputs).map(Some)
+	}
+
+	fn adapter_secondary_inputs(&mut self, site: ImplicitSite, plan: &ProtoPlan) -> Result<Option<Vec<IrNodeId>>, CompileErrorKind> {
 		if !plan.has_secondary_inputs() {
-			return Some(Vec::new());
+			return Ok(Some(Vec::new()));
 		}
 
 		let registry = self.passes.typing.registry;
-		let lowered: Vec<Option<IrNodeId>> = plan.secondary_inputs(registry).map(|(input_index, input)| self.adapter_input(task, input_index, input)).collect();
-		lowered.into_iter().collect()
+		let lowered: Vec<Option<IrNodeId>> = plan
+			.secondary_inputs(registry)
+			.map(|(input_index, input)| self.implicit_input(site, Some(input_index), input))
+			.collect::<Result<_, _>>()?;
+		Ok(lowered.into_iter().collect())
 	}
 
-	fn adapter_input(&mut self, task: Task, input_index: u32, input: &AdapterInput) -> Option<IrNodeId> {
+	pub(super) fn implicit_input(&mut self, site: ImplicitSite, adapted_input: Option<u32>, input: &ImplicitInput) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		match input {
-			AdapterInput::Scope(key) => self.scope_binding(task.instance, key).unwrap_or_else(|kind| {
-				self.report_at(task, kind);
-				None
-			}),
-			AdapterInput::Value { ty, hash, payload } => Some(self.passes.build_adapter_constant(*ty, *hash, payload.clone())),
-			AdapterInput::Reflection { reflection, ty } => {
-				let path = self.document_path(task.instance, Some(task.node));
-				Some(self.passes.build_adapter_reflection(*reflection, *ty, path, Some(input_index)))
+			ImplicitInput::Scope(key) => self.scope_binding(site.instance, key),
+			ImplicitInput::Value { ty, hash, payload } => Ok(Some(self.passes.build_adapter_constant(*ty, *hash, payload.clone()))),
+			ImplicitInput::Reflection { reflection, ty } => {
+				let path = self.document_path(site.instance, site.node);
+				Ok(Some(self.passes.build_adapter_reflection(*reflection, *ty, path, adapted_input)))
 			}
 		}
 	}

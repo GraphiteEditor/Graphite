@@ -52,6 +52,7 @@ fn conversions_on_a_cycle_are_lossy_and_others_lose_purity() {
 		],
 		nodes: ["Truncate", "Widen", "Format"].map(|identifier| adapter_node(identifier, AdapterKind::Conversion)).into(),
 		nullification: None,
+		global_injections: Vec::new(),
 	});
 
 	assert_eq!(lossy_by_conversion(&mut cache, &item("f64")), [("Format".to_string(), false), ("Truncate".to_string(), true)]);
@@ -70,6 +71,7 @@ fn adapter_rows_are_indexed_by_the_wire_they_adapt() {
 		],
 		nodes: vec![adapter_node("ToText", AdapterKind::Conversion), adapter_node("Raise", AdapterKind::Rank)],
 		nullification: None,
+		global_injections: Vec::new(),
 	});
 
 	let mut from_number = edges_from(&mut cache, &item("f64"));

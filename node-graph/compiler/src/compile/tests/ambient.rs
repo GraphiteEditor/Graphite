@@ -1,7 +1,7 @@
 use super::*;
 use crate::compile::{CompileError, CompileErrorKind};
 use crate::description::{Reflection, ScopeInjection};
-use crate::registry::{AdapterDescription, AdapterInputDescription, AdapterKind, NodeMetadataDescription};
+use crate::registry::{AdapterDescription, AdapterKind, ImplicitInputDescription, NodeMetadataDescription};
 
 fn item(element: &str) -> TypeDescription {
 	TypeDescription::Item(Box::new(concrete(element)))
@@ -32,9 +32,9 @@ fn ambient_cache() -> CompileCache {
 		adapter: Some(AdapterDescription {
 			kind: AdapterKind::Conversion,
 			secondary_inputs: vec![
-				AdapterInputDescription::Scope("executor".to_string()),
-				AdapterInputDescription::Value(item_number(0.5)),
-				AdapterInputDescription::Reflection {
+				ImplicitInputDescription::Scope("executor".to_string()),
+				ImplicitInputDescription::Value(item_number(0.5)),
+				ImplicitInputDescription::Reflection {
 					reflection: Reflection::SourceId,
 					ty: item("SourceId"),
 				},
@@ -52,6 +52,7 @@ fn ambient_cache() -> CompileCache {
 		],
 		nodes: vec![upload],
 		nullification: None,
+		global_injections: Vec::new(),
 	})
 }
 

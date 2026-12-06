@@ -37,6 +37,24 @@ fn every_adapter_has_a_signature_taking_its_secondary_inputs() {
 }
 
 #[test]
+fn every_scope_injecting_node_is_a_global_injection() {
+	let mut keys: Vec<String> = real_registry().global_injections.into_iter().map(|global| global.key).collect();
+	keys.sort_unstable();
+
+	let mut expected: Vec<String> = NODE_METADATA
+		.lock()
+		.expect("the node metadata is not poisoned")
+		.iter()
+		.filter(|(_, metadata)| metadata.flags.inject_scope)
+		.map(|(identifier, _)| identifier.as_str().to_string())
+		.collect();
+	expected.sort_unstable();
+
+	assert!(!expected.is_empty());
+	assert_eq!(keys, expected);
+}
+
+#[test]
 fn the_modification_keeps_the_named_features_and_one_generation_per_source() {
 	let registry = real_registry();
 	let nullification = registry.nullification.expect("the bridge describes nullification");

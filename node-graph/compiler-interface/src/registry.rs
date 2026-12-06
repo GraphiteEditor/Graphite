@@ -15,7 +15,7 @@ pub enum AdapterKind {
 	Rank,
 }
 
-pub enum AdapterInputDescription {
+pub enum ImplicitInputDescription {
 	Scope(String),
 	Value(ValueDescription),
 	Reflection { reflection: Reflection, ty: TypeDescription },
@@ -23,7 +23,7 @@ pub enum AdapterInputDescription {
 
 pub struct AdapterDescription {
 	pub kind: AdapterKind,
-	pub secondary_inputs: Vec<AdapterInputDescription>,
+	pub secondary_inputs: Vec<ImplicitInputDescription>,
 }
 
 pub struct NodeMetadataDescription {
@@ -45,9 +45,17 @@ pub struct NullificationDescription {
 	pub modification: ModificationBuilder,
 }
 
+pub struct GlobalInjectionDescription {
+	pub key: String,
+	pub identifier: String,
+	pub call_argument: TypeDescription,
+	pub inputs: Vec<ImplicitInputDescription>,
+}
+
 pub struct RegistryDescription {
 	pub context: TypeDescription,
 	pub signatures: Vec<SignatureDescription>,
 	pub nodes: Vec<NodeMetadataDescription>,
 	pub nullification: Option<NullificationDescription>,
+	pub global_injections: Vec<GlobalInjectionDescription>,
 }

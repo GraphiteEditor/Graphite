@@ -35,6 +35,7 @@ fn cache_with(signatures: Vec<SignatureDescription>) -> CompileCache {
 		signatures,
 		nodes: Vec::new(),
 		nullification: None,
+		global_injections: Vec::new(),
 	})
 }
 
@@ -207,6 +208,7 @@ fn cache_with_extra_adapters(mut signatures: Vec<SignatureDescription>, extra_ad
 		signatures,
 		nodes,
 		nullification: None,
+		global_injections: Vec::new(),
 	})
 }
 

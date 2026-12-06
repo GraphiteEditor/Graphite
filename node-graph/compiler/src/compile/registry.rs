@@ -2,7 +2,7 @@ use super::context::{ContextFeatureNames, ContextUse};
 use crate::content_hash::ContentHash;
 use crate::description::{Reflection, TypeDescription};
 use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrType, IrTypeId};
-use crate::registry::{AdapterDescription, AdapterInputDescription, AdapterKind, ModificationBuilder, RegistryDescription};
+use crate::registry::{AdapterDescription, AdapterKind, GlobalInjectionDescription, ImplicitInputDescription, ModificationBuilder, RegistryDescription};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::any::Any;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ pub(crate) struct Signature {
 	pub(crate) output: IrTypeId,
 }
 
-pub(crate) enum AdapterInput {
+pub(crate) enum ImplicitInput {
 	Scope(Arc<str>),
 	Value { ty: IrTypeId, hash: ContentHash, payload: Arc<dyn Any + Send + Sync> },
 	Reflection { reflection: Reflection, ty: IrTypeId },
@@ -23,7 +23,7 @@ pub(crate) enum AdapterInput {
 
 pub(crate) struct Adapter {
 	pub(crate) kind: AdapterKind,
-	pub(crate) secondary_inputs: Box<[AdapterInput]>,
+	pub(crate) secondary_inputs: Box<[ImplicitInput]>,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +57,13 @@ pub(crate) struct Registry {
 	adapters: Vec<Adapter>,
 	adapter_edges: FxHashMap<IrTypeId, Vec<AdapterEdge>>,
 	context_uses: FxHashMap<IrIdentifierId, ContextUse>,
+	global_injections: FxHashMap<Box<str>, GlobalInjection>,
+}
+
+pub(crate) struct GlobalInjection {
+	pub(crate) identifier: IrIdentifierId,
+	pub(crate) call_argument: IrTypeId,
+	pub(crate) inputs: Box<[ImplicitInput]>,
 }
 
 type ExactMatches = FxHashMap<Box<[IrTypeId]>, Vec<usize>>;
@@ -94,6 +101,7 @@ impl Registry {
 			modification: nullification.modification.clone(),
 		});
 		let exact_matches = index_exact_matches(&signatures, interner);
+		let global_injections = description.global_injections.iter().map(|injection| intern_global_injection(injection, interner)).collect();
 
 		Self {
 			context: interner.intern_description(&description.context),
@@ -105,6 +113,7 @@ impl Registry {
 			adapters,
 			adapter_edges,
 			context_uses,
+			global_injections,
 		}
 	}
 
@@ -126,7 +135,11 @@ impl Registry {
 		Some(matching.iter().map(|&index| &signatures[index]))
 	}
 
-	pub(crate) fn secondary_inputs(&self, edge: AdapterEdge) -> &[AdapterInput] {
+	pub(crate) fn global_injection(&self, key: &str) -> Option<&GlobalInjection> {
+		self.global_injections.get(key)
+	}
+
+	pub(crate) fn secondary_inputs(&self, edge: AdapterEdge) -> &[ImplicitInput] {
 		&self.adapters[edge.adapter.0 as usize].secondary_inputs
 	}
 
@@ -162,26 +175,33 @@ fn contains_generic(interner: &IrInterner, ty: IrTypeId) -> bool {
 }
 
 fn intern_adapter(description: &AdapterDescription, interner: &mut IrInterner) -> Adapter {
-	let secondary_inputs = description
-		.secondary_inputs
-		.iter()
-		.map(|input| match input {
-			AdapterInputDescription::Scope(key) => AdapterInput::Scope(key.as_str().into()),
-			AdapterInputDescription::Value(value) => AdapterInput::Value {
-				ty: interner.intern_description(&value.ty),
-				hash: value.hash,
-				payload: value.payload.clone(),
-			},
-			AdapterInputDescription::Reflection { reflection, ty } => AdapterInput::Reflection {
-				reflection: *reflection,
-				ty: interner.intern_description(ty),
-			},
-		})
-		.collect();
-
 	Adapter {
 		kind: description.kind,
-		secondary_inputs,
+		secondary_inputs: description.secondary_inputs.iter().map(|input| intern_implicit_input(input, interner)).collect(),
+	}
+}
+
+fn intern_global_injection(description: &GlobalInjectionDescription, interner: &mut IrInterner) -> (Box<str>, GlobalInjection) {
+	let injection = GlobalInjection {
+		identifier: interner.intern_identifier(&description.identifier),
+		call_argument: interner.intern_description(&description.call_argument),
+		inputs: description.inputs.iter().map(|input| intern_implicit_input(input, interner)).collect(),
+	};
+	(description.key.as_str().into(), injection)
+}
+
+fn intern_implicit_input(description: &ImplicitInputDescription, interner: &mut IrInterner) -> ImplicitInput {
+	match description {
+		ImplicitInputDescription::Scope(key) => ImplicitInput::Scope(key.as_str().into()),
+		ImplicitInputDescription::Value(value) => ImplicitInput::Value {
+			ty: interner.intern_description(&value.ty),
+			hash: value.hash,
+			payload: value.payload.clone(),
+		},
+		ImplicitInputDescription::Reflection { reflection, ty } => ImplicitInput::Reflection {
+			reflection: *reflection,
+			ty: interner.intern_description(ty),
+		},
 	}
 }
 
