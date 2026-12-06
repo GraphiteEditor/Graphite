@@ -31,13 +31,17 @@ impl Lowering<'_, '_> {
 	}
 
 	fn injection(&self, from: InstanceId, key: &str) -> Option<Injected> {
-		self.ancestors_and_self(from).find_map(|instance| {
-			let source = self.instance(instance).source;
-			let identifier = source.snapshot.find_identifier(key)?;
-			Some(match source.snapshot.scope_injection(source.location, identifier)? {
-				Injection::Node { node, .. } => Injected::Node(Task { instance, node }),
-				Injection::Value(slot) => Injected::Value { instance, slot },
-			})
+		self.ancestors_and_self(from)
+			.find_map(|instance| self.injection_in(instance, key))
+			.or_else(|| self.injection_in(self.host?, key))
+	}
+
+	fn injection_in(&self, instance: InstanceId, key: &str) -> Option<Injected> {
+		let source = self.instance(instance).source;
+		let identifier = source.snapshot.find_identifier(key)?;
+		Some(match source.snapshot.scope_injection(source.location, identifier)? {
+			Injection::Node { node, .. } => Injected::Node(Task { instance, node }),
+			Injection::Value(slot) => Injected::Value { instance, slot },
 		})
 	}
 

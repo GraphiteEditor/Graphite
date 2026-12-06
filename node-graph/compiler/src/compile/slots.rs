@@ -63,6 +63,7 @@ pub(crate) struct SlotCache {
 	instances: FxHashMap<InstanceKey, InstanceImports>,
 	slots: FxHashMap<SlotKey, Slot>,
 	lowered_stores: FxHashMap<StoreId, LoweredStore>,
+	host: Option<DocumentId>,
 }
 
 impl SlotCache {
@@ -82,11 +83,16 @@ impl SlotCache {
 	}
 
 	pub(crate) fn injections_changed(&self, documents: &impl DocumentSnapshots) -> bool {
-		self.lowered_stores.iter().any(|(&store, lowered)| {
-			documents
-				.snapshot(lowered.document)
-				.is_some_and(|snapshot| snapshot.store_id() == store && snapshot.injections_changed_at() > lowered.lowered_at)
-		})
+		self.host != documents.host()
+			|| self.lowered_stores.iter().any(|(&store, lowered)| {
+				documents
+					.snapshot(lowered.document)
+					.is_none_or(|snapshot| snapshot.store_id() != store || snapshot.injections_changed_at() > lowered.lowered_at)
+			})
+	}
+
+	pub(crate) fn lower_with_host(&mut self, host: Option<DocumentId>) {
+		self.host = host;
 	}
 
 	pub(crate) fn child_path(&mut self, parent: InstancePathId, node: NodeId) -> InstancePathId {

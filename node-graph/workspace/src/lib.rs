@@ -13,10 +13,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 #[derive(Default)]
 pub struct Workspace {
 	stores: FxHashMap<DocumentId, Store>,
+	host: Option<DocumentId>,
 }
 
 pub struct WorkspaceSnapshot<'workspace> {
 	stores: &'workspace FxHashMap<DocumentId, Store>,
+	host: Option<DocumentId>,
 }
 
 impl WorkspaceSnapshot<'_> {
@@ -29,6 +31,10 @@ impl WorkspaceSnapshot<'_> {
 impl DocumentSnapshots for WorkspaceSnapshot<'_> {
 	fn snapshot(&self, document: DocumentId) -> Option<Snapshot<'_>> {
 		self.document(document)
+	}
+
+	fn host(&self) -> Option<DocumentId> {
+		self.host
 	}
 }
 
@@ -49,6 +55,10 @@ impl Workspace {
 		self.stores.remove(&id);
 	}
 
+	pub fn set_host(&mut self, host: Option<DocumentId>) {
+		self.host = host;
+	}
+
 	pub fn refresh(&mut self) -> WorkspaceSnapshot<'_> {
 		let targets: FxHashSet<Link> = self.stores.values().flat_map(Store::links).collect();
 		let mut refreshed_targets = FxHashMap::default();
@@ -65,7 +75,10 @@ impl Workspace {
 			self.stores.insert(id, store);
 		}
 
-		WorkspaceSnapshot { stores: &self.stores }
+		WorkspaceSnapshot {
+			stores: &self.stores,
+			host: self.host,
+		}
 	}
 
 	fn refresh_order(&self) -> Vec<DocumentId> {
