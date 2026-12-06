@@ -207,6 +207,7 @@ impl Preprocessor {
 					inject_scope,
 					asynchronous,
 					adapter: _,
+					transient: _,
 				},
 				output_fields,
 				context_features,

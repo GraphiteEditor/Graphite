@@ -10,6 +10,7 @@ pub(crate) struct NodeSource {
 	/// function name with a `Node` suffix.
 	pub identifier: String,
 	pub version: u32,
+	pub transient: bool,
 	pub function: String,
 	pub file: PathBuf,
 	/// The parameters and output as written, without their attributes or `#[data]` fields. Comparing it tells whether stored inputs still fit.
@@ -119,7 +120,9 @@ fn node_source(function: &syn::ItemFn, file: &Path, module_path: &[String]) -> O
 
 	let mut path = module_path.join("::");
 	let mut version = 1;
+	let mut transient = false;
 	for argument in arguments {
+		transient |= argument.path().is_ident("transient");
 		let syn::Meta::List(list) = argument else { continue };
 		if list.path.is_ident("path") {
 			path = list.tokens.to_string().replace(' ', "");
@@ -147,6 +150,7 @@ fn node_source(function: &syn::ItemFn, file: &Path, module_path: &[String]) -> O
 	Some(NodeSource {
 		identifier: format!("{path}::{}Node", function_name.to_case(Case::Pascal)),
 		version,
+		transient,
 		function: function_name,
 		file: file.to_path_buf(),
 		signature,
@@ -170,5 +174,25 @@ mod tests {
 		assert_eq!(node.identifier, "raster_nodes::LookupNode");
 		assert!(!node.signature.contains("cache"), "{}", node.signature);
 		assert!(node.signature.contains("image"), "{}", node.signature);
+	}
+
+	#[test]
+	fn the_transient_attribute_is_read() {
+		let transient: syn::ItemFn = syn::parse_quote! {
+			#[node_macro::node(transient, memoize)]
+			fn draw(_: impl Ctx) -> List<Vector> {
+				List::new()
+			}
+		};
+		let saved: syn::ItemFn = syn::parse_quote! {
+			#[node_macro::node(category(""), memoize)]
+			fn draw(_: impl Ctx) -> List<Vector> {
+				List::new()
+			}
+		};
+		let node = |function| node_source(function, Path::new("lib.rs"), &["drawing".to_string()]).expect("the function is a node");
+
+		assert!(node(&transient).transient);
+		assert!(!node(&saved).transient);
 	}
 }

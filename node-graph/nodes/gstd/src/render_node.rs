@@ -30,7 +30,7 @@ pub struct RenderIntermediate {
 	pub(crate) metadata: RenderMetadata,
 }
 
-#[node_macro::node(category(""))]
+#[node_macro::node(transient)]
 fn render_intermediate<T: 'static + Render + WasmNotSend + Send + Sync>(
 	ctx: impl Ctx + ExtractVarArgs + ExtractAll + CloneVarArgs,
 	#[implementations(
@@ -83,7 +83,7 @@ fn render_intermediate<T: 'static + Render + WasmNotSend + Send + Sync>(
 	Ok(Item::new_from_element(intermediate))
 }
 
-#[node_macro::node(category(""), version(3))]
+#[node_macro::node(transient)]
 fn render(
 	ctx: impl Ctx + ExtractFootprint + ExtractVarArgs,
 	data: Item<RenderIntermediate>,
@@ -175,7 +175,7 @@ fn render(
 	data.map(|data| Item::new_from_element(RenderOutput { data, metadata }))
 }
 
-#[node_macro::node(category(""))]
+#[node_macro::node(transient)]
 fn create_context(
 	// The executor boundary supplies the render config as the sole vararg (see `wrap_network_with_render_node_in_scope()`)
 	ctx: impl Ctx + ExtractAll + CloneVarArgs + Sync,

@@ -274,7 +274,7 @@ fn pending_raster(_data: &List<Graphic>, _footprint: &Item<Footprint>, _executor
 	List::new()
 }
 
-#[node_macro::node(category(""), inject_scope)]
+#[node_macro::node(transient, inject_scope)]
 fn editor_api(_: impl Ctx, #[scope("editor-api")] editor_api: Item<Arc<PlatformEditorApi>>) -> Item<Arc<PlatformEditorApi>> {
 	editor_api
 }
@@ -283,7 +283,7 @@ fn editor_api(_: impl Ctx, #[scope("editor-api")] editor_api: Item<Arc<PlatformE
 #[error("Application IO is unavailable")]
 pub struct ApplicationIoError;
 
-#[node_macro::node(category(""), inject_scope)]
+#[node_macro::node(transient, inject_scope)]
 fn application_io(_: impl Ctx, #[scope(editor_api::IDENTIFIER)] editor_api: Item<Arc<PlatformEditorApi>>) -> Result<Item<Arc<PlatformApplicationIo>>, ApplicationIoError> {
 	editor_api.into_element().application_io.clone().map(Item::new_from_element).ok_or(ApplicationIoError)
 }
@@ -292,7 +292,7 @@ fn application_io(_: impl Ctx, #[scope(editor_api::IDENTIFIER)] editor_api: Item
 #[error("Resource {0} was not found")]
 pub struct ResourceError(ResourceHash);
 
-#[node_macro::node(category(""), version(2), placeholder = pending_stored_resource)]
+#[node_macro::node(transient, placeholder = pending_stored_resource)]
 async fn resource(
 	_: impl Ctx,
 	/// The content hash identifying which stored resource to load.
@@ -314,12 +314,12 @@ fn pending_stored_resource(_hash: &Item<ResourceHash>, _application_io: &Item<Ar
 #[error("Resource {0} is missing")]
 pub struct MissingResourceError(ResourceId);
 
-#[node_macro::node(category(""))]
+#[node_macro::node(transient)]
 fn missing_resource(_: impl Ctx, id: Item<ResourceId>) -> Result<Item<Resource>, (Item<Resource>, MissingResourceError)> {
 	Err((Item::new_from_element(Resource::empty()), MissingResourceError(id.into_element())))
 }
 
-#[node_macro::node(category(""), inject_scope)]
+#[node_macro::node(transient, inject_scope)]
 fn wgpu_executor(_: impl Ctx, #[scope(application_io::IDENTIFIER)] application_io: Item<Arc<PlatformApplicationIo>>) -> Result<Item<::wgpu_executor::WgpuExecutor>, ::wgpu_executor::NoGpuError> {
 	application_io.element().gpu_executor().cloned().map(Item::new_from_element).ok_or(::wgpu_executor::NoGpuError)
 }

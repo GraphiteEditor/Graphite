@@ -11,7 +11,7 @@ use rendering::{RenderParams, SvgRender, SvgRenderOutput};
 use std::fmt::Write;
 use wgpu_executor::{Buffer, WgpuExecutor, WgpuPipeline, WgpuPipelineCache};
 
-#[node_macro::node(category(""), version(2))]
+#[node_macro::node(transient)]
 fn render_background(
 	ctx: impl Ctx + ExtractFootprint + ExtractVarArgs,
 	data: Item<RenderOutput>,
@@ -122,7 +122,7 @@ fn render_background(
 	Ok(Item::new_from_element(RenderOutput { data, metadata }))
 }
 
-#[node_macro::node(category(""), inject_scope)]
+#[node_macro::node(transient, inject_scope)]
 fn composite_background_pipeline(
 	_ctx: impl Ctx,
 	#[scope(crate::platform_application_io::wgpu_executor::IDENTIFIER)] executor: Item<WgpuExecutor>,

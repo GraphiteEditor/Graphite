@@ -21,7 +21,8 @@ pub(crate) async fn coverage(corpus: &Corpus, list_uncovered: bool, include_hidd
 	}
 
 	let metadata = NODE_METADATA.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-	let counted: Vec<_> = metadata.iter().filter(|(_, metadata)| include_hidden || !is_hidden_category(metadata.category)).collect();
+	let saved = metadata.iter().filter(|(_, metadata)| !metadata.flags.transient);
+	let counted: Vec<_> = saved.filter(|(_, metadata)| include_hidden || !is_hidden_category(metadata.category)).collect();
 	let mut uncovered: Vec<_> = counted.iter().filter(|(identifier, _)| !used.contains(identifier.as_str())).collect();
 
 	let total = counted.len();

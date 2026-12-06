@@ -330,7 +330,7 @@ fn split_oversized_region(region: RenderRegion, max_region_size: u32) -> Vec<Ren
 	result
 }
 
-#[node_macro::node(category(""), version(2))]
+#[node_macro::node(transient)]
 fn render_output_cache(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs + ExtractRealTime + ExtractAnimationTime + ExtractPointerPosition + Sync,
 	data: impl Node<Context<'static>, Output = Item<RenderOutput>> + Send + Sync,

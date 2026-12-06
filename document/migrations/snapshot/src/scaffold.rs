@@ -13,7 +13,7 @@ pub(crate) const MIGRATION_CRATES: [&str; 2] = [MIGRATIONS, "document/migrations
 /// `new` scaffolds every step missing between a node's newest migration and its version, `new <identifier>` does so for one node,
 /// `new <old>@<version> <identifier>` replaces a node by another, and `rename <old>@<version> <identifier>` registers a finished rename.
 pub(crate) fn scaffold(workspace: &Path, command: &str, arguments: &[String]) -> Result<(), String> {
-	let nodes = find_nodes(&workspace.join(NODE_CRATES))?;
+	let nodes: Vec<NodeSource> = find_nodes(&workspace.join(NODE_CRATES))?.into_iter().filter(|node| !node.transient).collect();
 	let migrations = workspace.join(MIGRATIONS);
 
 	match (command, arguments) {

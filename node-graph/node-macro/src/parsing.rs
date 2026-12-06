@@ -52,6 +52,7 @@ pub(crate) struct NodeFlags {
 	pub(crate) skip_impl: bool,
 	/// Whether the node refuses placeholder data.
 	pub(crate) no_partial: bool,
+	pub(crate) transient: bool,
 	/// Set on the `Destructure` derive's generated extractor nodes, which take the struct rather than an `Item` or `List`. Not parsed from source.
 	pub(crate) destructure_extractor: bool,
 	/// Whether type resolution may insert this node on an edge, and how it changes the wire.
@@ -626,13 +627,19 @@ impl Parse for NodeFnAttributes {
 				// Example usage:
 				// #[node_macro::node(..., no_partial, ...)]
 				"no_partial" => set_flag(&mut flags.no_partial, meta, "no_partial")?,
+				// Marks a node that only code inserts into networks at runtime, so users never place it and documents never store it.
+				// It replaces 'category', keeps the node out of the node catalog, and exempts it from versions and migrations.
+				//
+				// Example usage:
+				// #[node_macro::node(transient, ...)]
+				"transient" => set_flag(&mut flags.transient, meta, "transient")?,
 				_ => {
 					return Err(Error::new_spanned(
 						meta,
 						indoc!(
 							r#"
 							Unsupported attribute in `node`.
-							Supported attributes are 'category', 'name', 'icon', 'path', 'skip_impl', 'inspector', 'cfg', 'memoize', 'footprint_invariant', 'forwards_input', 'adapter', 'inject_scope', 'placeholder', 'no_partial', and 'version'.
+							Supported attributes are 'category', 'name', 'icon', 'path', 'skip_impl', 'inspector', 'cfg', 'memoize', 'footprint_invariant', 'forwards_input', 'adapter', 'inject_scope', 'placeholder', 'no_partial', 'transient', and 'version'.
 							Example usage:
 							#[node_macro::node(..., name("Test Node"), ...)]
 							"#
@@ -642,17 +649,28 @@ impl Parse for NodeFnAttributes {
 			}
 		}
 
-		if category.is_none() {
-			return Err(Error::new_spanned(
-				nested,
-				indoc!(
-					r#"
-					The attribute 'category' is required.
-					Example usage:
-					#[node_macro::node(..., category("Value"), ...)]
-					"#,
-				),
-			));
+		match (&category, flags.transient) {
+			(Some(category), true) => {
+				return Err(Error::new_spanned(category, "The attributes 'transient' and 'category' cannot be combined"));
+			}
+			(None, false) => {
+				return Err(Error::new_spanned(
+					nested,
+					indoc!(
+						r#"
+						One of the attributes 'category' or 'transient' is required.
+						Example usage:
+						#[node_macro::node(..., category("Value"), ...)]
+						"#,
+					),
+				));
+			}
+			_ => {}
+		}
+		if flags.transient
+			&& let Some(version) = nested.iter().find(|meta| meta.path().is_ident("version"))
+		{
+			return Err(Error::new_spanned(version, "The attributes 'transient' and 'version' cannot be combined"));
 		}
 
 		Ok(NodeFnAttributes {
@@ -1764,6 +1782,28 @@ mod tests {
 
 		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), version(0)), input).unwrap_err().to_string();
 		assert!(error_message.contains("Versions start at 1"));
+	}
+
+	#[test]
+	fn test_transient() {
+		let input = quote!(
+			fn add(a: f64, b: f64) -> f64 {
+				a + b
+			}
+		);
+
+		let transient = parse_node_fn(quote!(transient, memoize), input.clone()).unwrap();
+		assert!(transient.attributes.flags.transient);
+		assert_eq!(transient.attributes.category, None);
+
+		let error_message = parse_node_fn(quote!(transient, category("Math: Arithmetic")), input.clone()).unwrap_err().to_string();
+		assert!(error_message.contains("'transient' and 'category' cannot be combined"));
+
+		let error_message = parse_node_fn(quote!(transient, version(2)), input.clone()).unwrap_err().to_string();
+		assert!(error_message.contains("'transient' and 'version' cannot be combined"));
+
+		let error_message = parse_node_fn(quote!(memoize), input).unwrap_err().to_string();
+		assert!(error_message.contains("One of the attributes 'category' or 'transient' is required"));
 	}
 
 	#[test]
