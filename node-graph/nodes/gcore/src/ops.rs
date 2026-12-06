@@ -1,6 +1,6 @@
 use core_types::graphene_hash::CacheHash;
 use core_types::list::{AttributeValueDyn, Bundle, Item, List};
-use core_types::{Ctx, ExtractFootprint, ops::Convert, transform::Footprint};
+use core_types::{Ctx, ops::Convert};
 use std::marker::PhantomData;
 
 // Re-export TypeNode from core-types for convenience
@@ -92,22 +92,19 @@ fn embed_list<'i, T: 'i + Send + Clone, E: 'i + Send + From<Item<T>>>(_: impl Ct
 
 /// The [`Convert`]-based counterpart of `into_item`, casting an `Item` wire's element to a connector's numeric element type.
 #[node_macro::node(category("_Adapters"), skip_impl, adapter(conversion))]
-fn convert_item<'i, T: 'i + Send + Convert<E, ()>, E: 'i + Send>(ctx: impl Ctx + ExtractFootprint, value: Item<T>, _element_ty: PhantomData<E>) -> Item<E> {
-	let footprint = *ctx.try_footprint().unwrap_or(&Footprint::DEFAULT);
+fn convert_item<'i, T: 'i + Send + Convert<E, ()>, E: 'i + Send>(_: impl Ctx, value: Item<T>, _element_ty: PhantomData<E>) -> Item<E> {
 	let (value, attributes) = value.into_parts();
 
-	Item::from_parts(value.convert(footprint, ()), attributes)
+	Item::from_parts(value.convert(()), attributes)
 }
 
 /// The `List` counterpart of `convert_item`, casting every element to the connector's numeric element type.
 #[node_macro::node(category("_Adapters"), skip_impl, adapter(conversion))]
-fn convert_list<'i, T: 'i + Send + Clone + Convert<E, ()>, E: 'i + Send + Clone>(ctx: impl Ctx + ExtractFootprint, value: List<T>, _element_ty: PhantomData<E>) -> List<E> {
-	let footprint = *ctx.try_footprint().unwrap_or(&Footprint::DEFAULT);
-
+fn convert_list<'i, T: 'i + Send + Clone + Convert<E, ()>, E: 'i + Send + Clone>(_: impl Ctx, value: List<T>, _element_ty: PhantomData<E>) -> List<E> {
 	let mut result = List::default();
 	for item in value.into_iter() {
 		let (value, attributes) = item.into_parts();
-		result.push(Item::from_parts(value.convert(footprint, ()), attributes));
+		result.push(Item::from_parts(value.convert(()), attributes));
 	}
 
 	result

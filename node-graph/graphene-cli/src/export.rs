@@ -193,7 +193,7 @@ pub(crate) async fn render_frame(
 			RenderOutputType::Texture(texture) => {
 				// Convert GPU texture to CPU buffer
 				let gpu_raster = Raster::<GPU>::new_gpu(texture);
-				let cpu_raster: Raster<CPU> = gpu_raster.convert(Footprint::BOUNDLESS, wgpu_executor.clone()).await;
+				let cpu_raster: Raster<CPU> = gpu_raster.convert(wgpu_executor.clone()).await;
 				let (data, width, height) = cpu_raster.to_flat_u8();
 				Ok(RenderedFrame::Raster { data, width, height })
 			}

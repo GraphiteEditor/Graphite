@@ -3,7 +3,6 @@ use core_types::Color;
 use core_types::color::SRGBA8;
 use core_types::list::{Item, List};
 use core_types::ops::ConvertAsync;
-use core_types::transform::Footprint;
 use raster_types::Image;
 use raster_types::{CPU, GPU, Raster};
 use wgpu::Extent3d;
@@ -173,7 +172,7 @@ async fn yield_to_event_loop() -> bool {
 
 /// Converts a `List<Raster<GPU>>` to `List<Raster<CPU>>` by downloading texture data in one go then asynchronously maps all buffers and processes the results.
 impl ConvertAsync<List<Raster<CPU>>, WgpuExecutor> for List<Raster<GPU>> {
-	async fn convert(self, _: Footprint, executor: WgpuExecutor) -> List<Raster<CPU>> {
+	async fn convert(self, executor: WgpuExecutor) -> List<Raster<CPU>> {
 		let device = &executor.context().device;
 		let queue = &executor.context().queue;
 
@@ -215,7 +214,7 @@ impl ConvertAsync<List<Raster<CPU>>, WgpuExecutor> for List<Raster<GPU>> {
 
 /// Converts single GPU raster to CPU by downloading texture data
 impl ConvertAsync<Raster<CPU>, WgpuExecutor> for Raster<GPU> {
-	async fn convert(self, _: Footprint, executor: WgpuExecutor) -> Raster<CPU> {
+	async fn convert(self, executor: WgpuExecutor) -> Raster<CPU> {
 		let device = &executor.context().device;
 		let queue = &executor.context().queue;
 

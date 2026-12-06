@@ -616,7 +616,7 @@ impl NodeRuntime {
 	async fn read_back(&self, texture: Texture) -> Raster<CPU> {
 		let application_io = self.editor_api.application_io.as_ref().unwrap();
 		let executor = application_io.gpu_executor().expect("GPU executor should be available when we receive a texture");
-		Raster::new_gpu(texture).convert(Footprint::BOUNDLESS, executor.clone()).await
+		Raster::new_gpu(texture).convert(executor.clone()).await
 	}
 
 	fn update_network(&mut self, graph: NodeNetwork) -> Result<(), String> {

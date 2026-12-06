@@ -29,7 +29,7 @@ impl WgpuExecutor {
 	/// Reads back the maps of effects' coverages, putting each in `svg` in place of its placeholder.
 	pub async fn resolve_effect_maps(&self, svg: &mut String, maps: Vec<(EffectMapPlacement, Texture)>) {
 		for (placement, texture) in maps {
-			let map: Raster<CPU> = Raster::new_gpu(texture).convert(Footprint::BOUNDLESS, self.clone()).await;
+			let map: Raster<CPU> = Raster::new_gpu(texture).convert(self.clone()).await;
 			substitute_effect_map(svg, &placement, &map);
 		}
 	}
@@ -57,7 +57,7 @@ impl WgpuExecutor {
 	/// Reads back the images of deferred content, putting each in `svg` in place of the markup standing in for its content.
 	pub async fn resolve_deferred_svg_images(&self, svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, images: Vec<(DeferredImagePlacement, Texture)>) {
 		for (placement, texture) in images {
-			let image: Raster<CPU> = Raster::new_gpu(texture).convert(Footprint::BOUNDLESS, self.clone()).await;
+			let image: Raster<CPU> = Raster::new_gpu(texture).convert(self.clone()).await;
 			substitute_deferred_image(svg, image_data, &placement, &image);
 		}
 	}

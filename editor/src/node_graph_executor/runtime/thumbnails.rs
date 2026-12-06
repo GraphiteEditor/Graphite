@@ -194,7 +194,7 @@ impl Thumbnails {
 	/// Reads the atlas back and draws each shown cell into the canvas the layer's row in the Layers panel shows.
 	#[cfg(all(target_family = "wasm", feature = "wasm"))]
 	async fn show_atlas(&mut self, layout: &ThumbnailAtlasLayout, shown: &[(usize, NodeId)], atlas: Texture, executor: &wgpu_executor::WgpuExecutor, responses: &mut VecDeque<FrontendMessage>) {
-		let raster = Raster::new_gpu(atlas).convert(Footprint::BOUNDLESS, executor.clone()).await;
+		let raster = Raster::new_gpu(atlas).convert(executor.clone()).await;
 		let (pixels, _, _) = raster.to_flat_u8();
 
 		for &(index, layer) in shown {
@@ -214,7 +214,7 @@ impl Thumbnails {
 	/// Reads the atlas back for a page that can't show the runtime's canvases, like the desktop app's, and sends each shown layer its cell's pixels.
 	#[cfg(not(all(target_family = "wasm", feature = "wasm")))]
 	async fn show_atlas(&mut self, layout: &ThumbnailAtlasLayout, shown: &[(usize, NodeId)], atlas: Texture, executor: &wgpu_executor::WgpuExecutor, responses: &mut VecDeque<FrontendMessage>) {
-		let raster = Raster::new_gpu(atlas).convert(Footprint::BOUNDLESS, executor.clone()).await;
+		let raster = Raster::new_gpu(atlas).convert(executor.clone()).await;
 		let (pixels, _, _) = raster.to_flat_u8();
 
 		for &(index, layer) in shown {
