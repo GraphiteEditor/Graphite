@@ -9,10 +9,14 @@ use graphene_compiler::Store;
 use graphene_compiler::compile::{CompileCache, PreparedRegistry, compile};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler_adapter::import_document;
+use rustc_hash::FxHashMap;
 use std::hint::black_box;
 use std::time::Duration;
 use support::{DOCUMENT, imported, open_demo, real_registry};
 use workloads::Workload;
+
+const REFERENCE_VALUES: usize = 200_000;
+const REFERENCE_KEYS: u64 = 50_000;
 
 struct Demo {
 	document: NodeNetwork,
@@ -59,7 +63,7 @@ fn canary(criterion: &mut Criterion) {
 		.collect();
 
 	let mut group = criterion.benchmark_group("canary");
-	group.sample_size(20).warm_up_time(Duration::from_secs(1)).measurement_time(Duration::from_secs(4));
+	group.sample_size(30).warm_up_time(Duration::from_secs(3)).measurement_time(Duration::from_secs(5));
 	let demo_count = demos.len();
 	group.bench_function("everything", |bencher| {
 		bencher.iter_batched_ref(
@@ -85,7 +89,24 @@ fn canary(criterion: &mut Criterion) {
 			BatchSize::LargeInput,
 		);
 	});
+	group.bench_function("reference", |bencher| bencher.iter(|| black_box(reference_workload())));
 	group.finish();
+}
+
+fn reference_workload() -> usize {
+	let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+	let mut values: Vec<u64> = (0..REFERENCE_VALUES)
+		.map(|_| {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		})
+		.collect();
+	values.sort_unstable();
+
+	let distinct: FxHashMap<u64, usize> = values.iter().enumerate().map(|(index, &value)| (value % REFERENCE_KEYS, index)).collect();
+	distinct.len()
 }
 
 criterion_group!(benches, canary);
