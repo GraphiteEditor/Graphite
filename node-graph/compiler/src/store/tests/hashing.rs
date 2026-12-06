@@ -209,6 +209,49 @@ fn a_value_edit_changing_the_type_is_structural() {
 	assert!(!store.graph.is_refreshed());
 }
 
+fn instance_reading_its_import_constantly(between: Option<NodeDescription>) -> Store {
+	let mut store = Store::default();
+	store.add_network(NetworkId(7)).unwrap();
+	let read = match between {
+		Some(node) => {
+			store.add_node(DEFINITION, NodeId(2), node).unwrap();
+			reads(2)
+		}
+		None => import(0),
+	};
+	let mut constant_reader = proto_node("ReadVararg", vec![read]);
+	constant_reader.compile_metadata.constant_inputs = 1;
+	store.add_node(DEFINITION, NodeId(1), constant_reader).unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+
+	let instance = NodeDescription {
+		inputs: vec![number(1.)],
+		..network_node(NetworkId(7))
+	};
+	store.add_node(ROOT, NodeId(3), instance).unwrap();
+	store.set_export(ROOT, 0, Some(reads(3))).unwrap();
+	store
+}
+
+#[test]
+fn a_value_an_instance_passes_to_a_constant_input_is_part_of_the_root_hash() {
+	let mut forwarding = proto_node("Passthrough", vec![import(0)]);
+	forwarding.compile_metadata.forwards_input = true;
+	let hidden = NodeDescription {
+		visible: false,
+		..proto_node("Add", vec![import(0)])
+	};
+
+	for between in [None, Some(forwarding), Some(hidden)] {
+		let mut store = instance_reading_its_import_constantly(between);
+		let original = root_hash(&mut store);
+
+		store.set_input(ROOT, NodeId(3), 0, number(2.)).unwrap();
+
+		assert_ne!(root_hash(&mut store), original);
+	}
+}
+
 #[test]
 fn reverting_a_constant_input_value_restores_the_root_hash() {
 	let mut store = Store::default();

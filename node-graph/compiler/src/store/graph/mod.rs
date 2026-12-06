@@ -1,5 +1,5 @@
 use super::multimap::MultiMap;
-use super::network::{Implementation, Injection, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
+use super::network::{Implementation, Injection, Input, Network, Node, NodeAttributes, connect, disconnect, role_in, value_slots};
 use super::value_log::ValueLog;
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
@@ -43,6 +43,14 @@ impl Graph {
 
 	pub(crate) fn node_count(&self) -> usize {
 		self.root.nodes.len() + self.definitions.values().map(|network| network.nodes.len()).sum::<usize>()
+	}
+
+	pub(crate) fn input_role(&self, node: &Node, index: u32) -> ValueRole {
+		let constant_imports = match node.implementation {
+			Implementation::Network(network) => self.definitions.get(&network).map_or(0, |definition| definition.constant_imports),
+			Implementation::ProtoNode(_) | Implementation::Linked(_) => 0,
+		};
+		role_in(node.compile_metadata.constant_inputs | constant_imports, index)
 	}
 
 	pub(crate) fn contains_network(&self, id: NetworkId) -> bool {
@@ -184,7 +192,7 @@ impl Graph {
 			return Err(SinkError::InputMissing { network: location, node: id, index });
 		};
 
-		let is_parameter = node.compile_metadata.input_role(index) == ValueRole::Parameter;
+		let is_parameter = self.input_role(node, index) == ValueRole::Parameter;
 		let current_value = match current {
 			Input::Value(slot) => self.values.get(slot).map(|current_value| (slot, current_value.ty, current_value.hash)),
 			_ => None,

@@ -3,7 +3,7 @@ use crate::content_hash::{ContentHash, ContentHasher};
 use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, TypeId, ValueRole};
 use crate::interner::Interner;
 use crate::link::LinkedTargets;
-use crate::store::network::{Implementation, Injection, Input, upstream_nodes};
+use crate::store::network::{Implementation, Injection, Input, Network, upstream_nodes};
 use crate::store::types::TypeInterner;
 use rustc_hash::FxHashSet;
 use std::hash::Hash;
@@ -68,6 +68,9 @@ impl Graph {
 				continue;
 			}
 
+			if let HashTarget::Network(location) = target {
+				self.refresh_constant_imports(location);
+			}
 			let hash = if self.depends_on_a_cycle(target, context) { cycle() } else { self.compute_hash(target, context) };
 			self.store_hash(target, hash);
 			in_progress.remove(&target);
@@ -140,7 +143,7 @@ impl Graph {
 				)
 					.hash(&mut hasher);
 				for (index, input) in (0..).zip(&node.inputs) {
-					let role = metadata.input_role(index);
+					let role = self.input_role(node, index);
 					self.input_hash(location, input, role, context).hash(&mut hasher);
 				}
 			}
@@ -158,10 +161,49 @@ impl Graph {
 					.collect();
 				injections.sort_unstable_by_key(|&(key, ..)| key.0);
 				("ScopeInjections", injections).hash(&mut hasher);
+				("ConstantImports", network.constant_imports).hash(&mut hasher);
 			}
 		}
 
 		hasher.finish_content()
+	}
+
+	fn refresh_constant_imports(&mut self, location: NetworkLocation) {
+		let Ok(network) = self.network(location) else { return };
+		let constant_imports = self.constant_imports(network);
+		if let Ok(network) = self.network_mut(location) {
+			network.constant_imports = constant_imports;
+		}
+	}
+
+	fn constant_imports(&self, network: &Network) -> u64 {
+		let mut pending: Vec<Input> = network
+			.nodes
+			.values()
+			.flat_map(|node| {
+				(0..)
+					.zip(&node.inputs)
+					.filter(|&(index, _)| self.input_role(node, index) == ValueRole::Constant)
+					.map(|(_, &input)| input)
+			})
+			.collect();
+		let mut followed = FxHashSet::default();
+		let mut constant_imports = 0;
+
+		while let Some(input) = pending.pop() {
+			match input {
+				Input::Import { index } => constant_imports |= 1_u64.checked_shl(index).unwrap_or(0),
+				Input::Node { node, .. } => {
+					let Some(source) = network.nodes.get(&node) else { continue };
+					let forwards = source.compile_metadata.forwards_input || !source.attributes.visible;
+					if forwards && followed.insert(node) {
+						pending.extend(source.inputs.first().copied());
+					}
+				}
+				Input::Value(_) | Input::Scope(_) | Input::Reflection { .. } => {}
+			}
+		}
+		constant_imports
 	}
 
 	fn input_hash(&self, location: NetworkLocation, input: &Input, role: ValueRole, context: &HashContext) -> ContentHash {

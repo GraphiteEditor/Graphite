@@ -9,7 +9,7 @@ mod values;
 
 use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
-use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, StoreId, TypeId, ValueCell, ValueSlot};
+use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, StoreId, TypeId, ValueCell, ValueRole, ValueSlot};
 use crate::interner::Interner;
 use crate::link::LinkedTargets;
 use crate::sink::{GraphSink, SinkError};
@@ -88,6 +88,10 @@ impl<'store> Snapshot<'store> {
 
 	pub(crate) fn node(self, location: NetworkLocation, id: NodeId) -> Option<&'store Node> {
 		self.store.graph.node(location, id).ok()
+	}
+
+	pub(crate) fn input_role(self, node: &Node, index: u32) -> ValueRole {
+		self.store.graph.input_role(node, index)
 	}
 
 	pub(crate) fn scope_injection(self, location: NetworkLocation, key: IdentifierId) -> Option<Injection> {

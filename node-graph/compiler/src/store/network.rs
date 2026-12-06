@@ -35,11 +35,9 @@ pub(crate) struct CompileMetadata {
 	pub(crate) constant_inputs: u64,
 }
 
-impl CompileMetadata {
-	pub(crate) fn input_role(&self, index: u32) -> ValueRole {
-		let is_constant = self.constant_inputs.checked_shr(index).is_some_and(|bits| bits & 1 == 1);
-		if is_constant { ValueRole::Constant } else { ValueRole::Parameter }
-	}
+pub(crate) fn role_in(constant_inputs: u64, index: u32) -> ValueRole {
+	let is_constant = constant_inputs.checked_shr(index).is_some_and(|bits| bits & 1 == 1);
+	if is_constant { ValueRole::Constant } else { ValueRole::Parameter }
 }
 
 #[derive(Debug)]
@@ -58,6 +56,7 @@ pub(crate) struct Network {
 	pub(crate) exports: Vec<Input>,
 	pub(crate) scope_injections: FxHashMap<IdentifierId, Injection>,
 	pub(crate) consumers: MultiMap<NodeId, NodeId>,
+	pub(crate) constant_imports: u64,
 	pub(crate) hash: Option<ContentHash>,
 	pub(crate) rehashed_at: Generation,
 }
