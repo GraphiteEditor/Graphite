@@ -121,6 +121,40 @@ fn compile_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], reg
 	group.finish();
 }
 
+fn edit_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], registry: &RegistryDescription, rules: &ImportRules) {
+	let prepared = PreparedRegistry::new(registry);
+	let mut group = criterion.benchmark_group("edit and recompile");
+	for (name, document) in demos {
+		let Some((node, input)) = edited_number_input(document) else { continue };
+
+		for structural in [false, true] {
+			let mut store = imported(document, rules);
+			let mut cache = CompileCache::from_prepared(&prepared);
+			let mut run = 0;
+			let mut edit_and_compile = |store: &mut Store, cache: &mut CompileCache| {
+				run += 1;
+				let edited = if structural {
+					store.set_visibility(NetworkLocation::Root, node, run % 2 == 0)
+				} else {
+					store.set_input(NetworkLocation::Root, node, input, number(run))
+				};
+				edited.expect("the node exists");
+				let document = SingleDocument {
+					id: DOCUMENT,
+					snapshot: store.snapshot(&NoLinks),
+				};
+				compile(DOCUMENT, &document, cache).lowered_nodes
+			};
+
+			edit_and_compile(&mut store, &mut cache);
+			let kind = if structural { "structural" } else { "value" };
+			println!("{name} {kind} edit lowers {} nodes", edit_and_compile(&mut store, &mut cache));
+			group.bench_function(format!("{name}/{kind}"), |bencher| bencher.iter(|| black_box(edit_and_compile(&mut store, &mut cache))));
+		}
+	}
+	group.finish();
+}
+
 fn demos(criterion: &mut Criterion) {
 	let registry = real_registry();
 	let rules = real_import_rules();
@@ -128,6 +162,7 @@ fn demos(criterion: &mut Criterion) {
 
 	store_benches(criterion, &demos, &rules);
 	compile_benches(criterion, &demos, &registry, &rules);
+	edit_benches(criterion, &demos, &registry, &rules);
 }
 
 criterion_group!(benches, demos);
