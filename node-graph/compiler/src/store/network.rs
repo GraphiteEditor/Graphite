@@ -56,15 +56,41 @@ pub(crate) struct Node {
 pub(crate) struct Network {
 	pub(crate) nodes: FxHashMap<NodeId, Node>,
 	pub(crate) exports: Vec<Input>,
-	pub(crate) scope_injections: FxHashMap<IdentifierId, (NodeId, TypeId)>,
+	pub(crate) scope_injections: FxHashMap<IdentifierId, Injection>,
 	pub(crate) consumers: MultiMap<NodeId, NodeId>,
 	pub(crate) hash: Option<ContentHash>,
 	pub(crate) rehashed_at: Generation,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Injection {
+	Node { node: NodeId, ty: TypeId },
+	Value(ValueSlot),
+}
+
+impl Injection {
+	pub(crate) fn node(self) -> Option<NodeId> {
+		match self {
+			Injection::Node { node, .. } => Some(node),
+			Injection::Value(_) => None,
+		}
+	}
+}
+
 impl Network {
 	pub(crate) fn injects(&self, node: NodeId) -> bool {
-		self.scope_injections.values().any(|&(injected, _)| injected == node)
+		self.injected_nodes().any(|injected| injected == node)
+	}
+
+	pub(crate) fn injected_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+		self.scope_injections.values().filter_map(|injection| injection.node())
+	}
+
+	pub(crate) fn injected_values(&self) -> impl Iterator<Item = ValueSlot> + '_ {
+		self.scope_injections.values().filter_map(|injection| match *injection {
+			Injection::Value(slot) => Some(slot),
+			Injection::Node { .. } => None,
+		})
 	}
 }
 

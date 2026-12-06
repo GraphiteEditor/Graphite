@@ -110,10 +110,17 @@ fn apply_random_operation(store: &mut Store, seed: u64) {
 			store.set_export(location, index, export)
 		}
 		8 => {
-			let injection = (random.below(2) == 0).then(|| ScopeInjection {
-				node: id,
-				ty: TypeDescription::Concrete("f64".to_string()),
-			});
+			let injection = match random.below(3) {
+				0 => Some(ScopeInjection::Node {
+					node: id,
+					ty: TypeDescription::Concrete("f64".to_string()),
+				}),
+				1 => match random_value(&mut random) {
+					InputDescription::Value(value) => Some(ScopeInjection::Value(value)),
+					_ => None,
+				},
+				_ => None,
+			};
 			store.set_scope_injection(location, random_scope_key(&mut random), injection)
 		}
 		9 => store.add_network(NetworkId(1 + random.below(2))),

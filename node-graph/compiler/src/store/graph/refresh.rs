@@ -3,7 +3,7 @@ use crate::content_hash::{ContentHash, ContentHasher};
 use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, TypeId, ValueRole};
 use crate::interner::Interner;
 use crate::link::LinkedTargets;
-use crate::store::network::{Implementation, Input, upstream_nodes};
+use crate::store::network::{Implementation, Injection, Input, upstream_nodes};
 use crate::store::types::TypeInterner;
 use rustc_hash::FxHashSet;
 use std::hash::Hash;
@@ -111,7 +111,7 @@ impl Graph {
 			}
 			HashTarget::Network(location) => {
 				let Ok(network) = self.network(location) else { return Vec::new() };
-				let injected = network.scope_injections.values().map(|&(node, _)| HashTarget::Node(location, node));
+				let injected = network.injected_nodes().map(|node| HashTarget::Node(location, node));
 				upstream_targets(location, &network.exports).chain(injected).collect()
 			}
 		}
@@ -154,7 +154,7 @@ impl Graph {
 				let mut injections: Vec<_> = network
 					.scope_injections
 					.iter()
-					.map(|(&key, &(node, ty))| (context.identifier(key), self.node_hash(location, node), context.ty(ty)))
+					.map(|(&key, &injection)| (context.identifier(key), self.injection_hash(location, injection, context)))
 					.collect();
 				injections.sort_unstable_by_key(|&(key, ..)| key.0);
 				("ScopeInjections", injections).hash(&mut hasher);
@@ -175,6 +175,16 @@ impl Graph {
 			Input::Import { index } => ContentHash::of(&("Import", index)),
 			Input::Scope(key) => ContentHash::of(&("Scope", context.identifier(key))),
 			Input::Reflection { reflection, ty } => ContentHash::of(&("Reflection", reflection, context.ty(ty))),
+		}
+	}
+
+	fn injection_hash(&self, location: NetworkLocation, injection: Injection, context: &HashContext) -> ContentHash {
+		match injection {
+			Injection::Node { node, ty } => ContentHash::of(&("Node", self.node_hash(location, node), context.ty(ty))),
+			Injection::Value(slot) => match self.value(slot) {
+				Some(value) => ContentHash::of(&("Value", context.ty(value.ty), value.hash)),
+				None => missing(),
+			},
 		}
 	}
 

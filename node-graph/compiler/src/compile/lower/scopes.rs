@@ -2,7 +2,9 @@ use super::adapters::ImplicitSite;
 use super::{InstanceId, Lowering, ROOT_INSTANCE, Task};
 use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::{GlobalInjection, ImplicitInput};
+use crate::ids::ValueSlot;
 use crate::ir::IrNodeId;
+use crate::store::Injection;
 
 #[derive(Clone, Copy)]
 pub(super) enum GlobalState {
@@ -10,26 +12,38 @@ pub(super) enum GlobalState {
 	Lowered(Result<Option<IrNodeId>, CompileErrorKind>),
 }
 
+#[derive(Clone, Copy)]
+enum Injected {
+	Node(Task),
+	Value { instance: InstanceId, slot: ValueSlot },
+}
+
 impl Lowering<'_, '_> {
 	pub(super) fn scope_binding(&mut self, from: InstanceId, key: &str) -> Result<Option<IrNodeId>, CompileErrorKind> {
-		match self.injected_task(from, key) {
-			Some(injected) => self.node_output(injected, 0),
+		match self.injection(from, key) {
+			Some(Injected::Node(injected)) => self.node_output(injected, 0),
+			Some(Injected::Value { instance, slot }) => {
+				let snapshot = self.instance(instance).source.snapshot;
+				self.passes.build_injected_value(snapshot, slot).map(Some)
+			}
 			None => self.global_output(key),
 		}
 	}
 
-	pub(super) fn injected_task(&self, from: InstanceId, key: &str) -> Option<Task> {
+	fn injection(&self, from: InstanceId, key: &str) -> Option<Injected> {
 		self.ancestors_and_self(from).find_map(|instance| {
 			let source = self.instance(instance).source;
 			let identifier = source.snapshot.find_identifier(key)?;
-			let node = source.snapshot.scope_injection(source.location, identifier)?;
-			Some(Task { instance, node })
+			Some(match source.snapshot.scope_injection(source.location, identifier)? {
+				Injection::Node { node, .. } => Injected::Node(Task { instance, node }),
+				Injection::Value(slot) => Injected::Value { instance, slot },
+			})
 		})
 	}
 
 	pub(super) fn push_scope_dependencies(&self, from: InstanceId, key: &str, stack: &mut Vec<Task>) {
-		if let Some(injected) = self.injected_task(from, key) {
-			self.push_unvisited(injected, stack);
+		if let Some(injected) = self.injection(from, key) {
+			self.push_injected(injected, stack);
 			return;
 		}
 
@@ -37,8 +51,8 @@ impl Lowering<'_, '_> {
 		let mut pending = vec![key];
 		let mut seen_globals = Vec::new();
 		while let Some(key) = pending.pop() {
-			if let Some(injected) = self.injected_task(ROOT_INSTANCE, key) {
-				self.push_unvisited(injected, stack);
+			if let Some(injected) = self.injection(ROOT_INSTANCE, key) {
+				self.push_injected(injected, stack);
 				continue;
 			}
 			if seen_globals.contains(&key) {
@@ -50,6 +64,13 @@ impl Lowering<'_, '_> {
 				ImplicitInput::Scope(key) => Some(&**key),
 				ImplicitInput::Value { .. } | ImplicitInput::Reflection { .. } => None,
 			}));
+		}
+	}
+
+	fn push_injected(&self, injected: Injected, stack: &mut Vec<Task>) {
+		match injected {
+			Injected::Node(injected) => self.push_unvisited(injected, stack),
+			Injected::Value { .. } => {}
 		}
 	}
 

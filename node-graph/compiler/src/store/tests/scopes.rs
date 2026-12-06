@@ -1,10 +1,11 @@
 use super::*;
+use crate::ids::ValueSlot;
 use crate::link::NoLinks;
 
 const ROOT: NetworkLocation = NetworkLocation::Root;
 
 fn injection(node: u64) -> ScopeInjection {
-	ScopeInjection {
+	ScopeInjection::Node {
 		node: NodeId(node),
 		ty: TypeDescription::Concrete("f64".to_string()),
 	}
@@ -50,4 +51,39 @@ fn value_edits_and_unrelated_edits_leave_injections_unchanged() {
 
 	assert!(!injections_changed_since_last_snapshot(&mut store, |store| store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap()));
 	assert!(!injections_changed_since_last_snapshot(&mut store, |store| store.set_visibility(ROOT, NodeId(3), false).unwrap()));
+}
+
+fn injected_value(value: f64) -> ScopeInjection {
+	let InputDescription::Value(value) = number(value) else {
+		unreachable!("a number is a value input")
+	};
+	ScopeInjection::Value(value)
+}
+
+#[test]
+fn replacing_or_removing_an_injected_value_frees_its_slot() {
+	let mut store = Store::default();
+	store.set_scope_injection(ROOT, "number".to_string(), Some(injected_value(1.))).unwrap();
+
+	store.set_scope_injection(ROOT, "number".to_string(), Some(injected_value(2.))).unwrap();
+	let replaced = store.graph.value(ValueSlot(0)).is_none();
+	store.set_scope_injection(ROOT, "number".to_string(), None).unwrap();
+
+	assert!(replaced);
+	assert!(store.graph.value(ValueSlot(1)).is_none());
+}
+
+#[test]
+fn an_injected_value_is_part_of_the_root_hash() {
+	let mut store = store_injecting_node_2();
+	store.set_scope_injection(ROOT, "number".to_string(), Some(injected_value(1.))).unwrap();
+	let original = store.snapshot(&NoLinks).root_hash();
+
+	let changed = injections_changed_since_last_snapshot(&mut store, |store| store.set_scope_injection(ROOT, "number".to_string(), Some(injected_value(2.))).unwrap());
+	let edited = store.snapshot(&NoLinks).root_hash();
+	store.set_scope_injection(ROOT, "number".to_string(), Some(injected_value(1.))).unwrap();
+
+	assert!(changed);
+	assert_ne!(edited, original);
+	assert_eq!(store.snapshot(&NoLinks).root_hash(), original);
 }

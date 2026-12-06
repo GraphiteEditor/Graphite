@@ -43,9 +43,9 @@ pub enum ImplementationDescription {
 	Linked(Link),
 }
 
-pub struct ScopeInjection {
-	pub node: NodeId,
-	pub ty: TypeDescription,
+pub enum ScopeInjection {
+	Node { node: NodeId, ty: TypeDescription },
+	Value(ValueDescription),
 }
 
 #[derive(Default)]

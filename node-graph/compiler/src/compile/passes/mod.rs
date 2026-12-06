@@ -64,6 +64,12 @@ impl Passes<'_> {
 		Ok(Some(node))
 	}
 
+	pub(crate) fn build_injected_value(&mut self, snapshot: Snapshot, slot: ValueSlot) -> Result<IrNodeId, CompileErrorKind> {
+		let value = snapshot.value(slot).ok_or(CompileErrorKind::MissingValue)?;
+		let value_type = self.construction.translate_type(snapshot, value.ty);
+		Ok(self.build_adapter_constant(value_type, value.hash, value.payload.clone()))
+	}
+
 	pub(crate) fn build_reflection(&mut self, snapshot: Snapshot, reflection: Reflection, ty: TypeId, path: Box<[NodeId]>) -> IrNodeId {
 		let reflected_type = self.construction.translate_type(snapshot, ty);
 		self.build_adapter_reflection(reflection, reflected_type, path, None)

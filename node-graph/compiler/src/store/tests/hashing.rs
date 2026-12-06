@@ -262,7 +262,7 @@ fn a_scope_injection_reaches_its_implementer() {
 	store.add_node(DEFINITION, NodeId(1), proto_node("First", vec![])).unwrap();
 	store.add_node(DEFINITION, NodeId(2), proto_node("Second", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(3), network_node(NetworkId(7))).unwrap();
-	let injection = |node| ScopeInjection {
+	let injection = |node| ScopeInjection::Node {
 		node: NodeId(node),
 		ty: TypeDescription::Concrete("f64".to_string()),
 	};
