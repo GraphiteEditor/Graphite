@@ -2,7 +2,7 @@ use super::context::{ContextFeatureNames, ContextUse};
 use crate::content_hash::ContentHash;
 use crate::description::{Reflection, TypeDescription};
 use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrType, IrTypeId};
-use crate::registry::{AdapterDescription, AdapterInputDescription, AdapterKind, RegistryDescription};
+use crate::registry::{AdapterDescription, AdapterInputDescription, AdapterKind, ModificationBuilder, RegistryDescription};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::any::Any;
 use std::sync::Arc;
@@ -41,9 +41,17 @@ pub(crate) struct AdapterEdge {
 	pub(crate) context_use: ContextUse,
 }
 
+pub(crate) struct NullificationBuiltins {
+	pub(crate) memoize: IrIdentifierId,
+	pub(crate) context_modification: IrIdentifierId,
+	pub(crate) modification: ModificationBuilder,
+}
+
 pub(crate) struct Registry {
 	pub(crate) context: IrTypeId,
 	pub(crate) unit_type: IrTypeId,
+	pub(crate) feature_names: ContextFeatureNames,
+	pub(crate) nullification: Option<NullificationBuiltins>,
 	signatures: FxHashMap<IrIdentifierId, Vec<Signature>>,
 	adapters: Vec<Adapter>,
 	adapter_edges: FxHashMap<IrTypeId, Vec<AdapterEdge>>,
@@ -77,10 +85,17 @@ impl Registry {
 			.map(|node| (interner.intern_identifier(&node.identifier), feature_names.context_use(&node.compile_metadata)))
 			.collect();
 		let adapter_edges = index_adapter_edges(&signatures, &adapter_identifiers, &adapters, &context_uses, interner);
+		let nullification = description.nullification.as_ref().map(|nullification| NullificationBuiltins {
+			memoize: interner.intern_identifier(&nullification.memoize),
+			context_modification: interner.intern_identifier(&nullification.context_modification),
+			modification: nullification.modification.clone(),
+		});
 
 		Self {
 			context: interner.intern_description(&description.context),
 			unit_type: interner.intern_description(&TypeDescription::Concrete("()".to_string())),
+			feature_names,
+			nullification,
 			signatures,
 			adapters,
 			adapter_edges,

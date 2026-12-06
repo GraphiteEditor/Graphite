@@ -9,11 +9,15 @@ impl SourceSetId {
 	const EMPTY: Self = Self(0);
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Analysis {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct ContextDependencies {
 	pub(crate) features: ContextFeatures,
 	pub(crate) sources: SourceSetId,
-	#[cfg_attr(not(test), expect(dead_code, reason = "read by the nullification step once it is inserted"))]
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Analysis {
+	pub(crate) dependencies: ContextDependencies,
 	pub(crate) supplies: bool,
 }
 
@@ -57,27 +61,32 @@ impl ContextAnalysis {
 
 	pub(crate) fn record_source(&mut self, node: IrNodeId) {
 		self.record(node, |analysis| Analysis {
-			sources: analysis.intern_sources(Box::new([node])),
-			..Analysis::default()
+			dependencies: ContextDependencies {
+				features: ContextFeatures::NONE,
+				sources: analysis.intern_sources(Box::new([node])),
+			},
+			supplies: false,
 		});
 	}
 
-	pub(crate) fn record_proto(&mut self, node: IrNodeId, context_use: ContextUse, inputs: &[IrNodeId]) {
-		self.record(node, |analysis| {
-			let (combined_features, combined_sources) = analysis.combined(inputs);
-			let net_binds = context_use.binds.without(context_use.reads);
-			Analysis {
-				features: combined_features.without(context_use.binds).union(context_use.reads),
-				sources: combined_sources,
-				supplies: !combined_features.intersection(net_binds).is_empty(),
+	pub(crate) fn record_proto(&mut self, node: IrNodeId, context_use: ContextUse, of_inputs: ContextDependencies) {
+		let net_binds = context_use.binds.without(context_use.reads);
+		self.record(node, |_| Analysis {
+			dependencies: ContextDependencies {
+				features: of_inputs.features.without(context_use.binds).union(context_use.reads),
+				sources: of_inputs.sources,
+			},
+			supplies: !of_inputs.features.intersection(net_binds).is_empty(),
+		});
+	}
+
+	pub(crate) fn dependencies_of(&mut self, inputs: &[IrNodeId]) -> ContextDependencies {
+		inputs.iter().fold(ContextDependencies::default(), |combined, &input| {
+			let dependencies = self.analysis(input).dependencies;
+			ContextDependencies {
+				features: combined.features.union(dependencies.features),
+				sources: self.union_sources(combined.sources, dependencies.sources),
 			}
-		});
-	}
-
-	fn combined(&mut self, inputs: &[IrNodeId]) -> (ContextFeatures, SourceSetId) {
-		inputs.iter().fold((ContextFeatures::NONE, SourceSetId::EMPTY), |(features, sources), &input| {
-			let analysis = self.analysis(input);
-			(features.union(analysis.features), self.union_sources(sources, analysis.sources))
 		})
 	}
 

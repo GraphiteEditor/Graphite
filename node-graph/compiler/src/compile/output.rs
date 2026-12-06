@@ -15,6 +15,7 @@ pub enum CompileErrorKind {
 	UnresolvedScope,
 	NoImplementation,
 	AmbiguousImplementation,
+	NoNullificationImplementation,
 	ForbiddenContextRead,
 	Cycle,
 }

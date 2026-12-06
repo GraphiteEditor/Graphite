@@ -15,6 +15,12 @@ pub(crate) struct Selection {
 	pub(crate) context_use: ContextUse,
 }
 
+impl Selection {
+	pub(crate) fn needs_no_adapters(&self) -> bool {
+		self.input_adapters.iter().all(|adapters| adapters.in_order().next().is_none())
+	}
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SelectionKey {
 	identifier: IrIdentifierId,

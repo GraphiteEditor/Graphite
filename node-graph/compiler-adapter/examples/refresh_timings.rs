@@ -1,5 +1,5 @@
 use core_types::registry::NODE_METADATA;
-use core_types::{Context, concrete};
+use core_types::{Context, ProtoNodeIdentifier, concrete};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeInput, NodeNetwork};
 use graph_craft::util::DEMO_ART;
@@ -10,6 +10,7 @@ use graphene_compiler::description::{InputDescription, TypeDescription, ValueDes
 use graphene_compiler::ids::{DocumentId, NetworkLocation, NodeId};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind, IrType, IrTypeId};
 use graphene_compiler::link::{NoLinks, SingleDocument};
+use graphene_compiler::registry::RegistryDescription;
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler_adapter::{import_document, registry_description};
 use interpreted_executor::node_registry::NODE_REGISTRY;
@@ -19,6 +20,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const RUNS: u64 = 200;
+const PROFILED_COMPILES: usize = 20_000;
+const CONTEXT_MODIFICATION: ProtoNodeIdentifier = graphene_core::context_modification::context_modification::IDENTIFIER;
 const DOCUMENT: DocumentId = DocumentId(0);
 
 fn open_demo(name: &str) -> NodeNetwork {
@@ -53,12 +56,18 @@ fn main() {
 	let registry = registry_description(&concrete!(Context), signatures, node_metadata.iter());
 	drop(node_metadata);
 
+	let mut arguments = std::env::args().skip(1);
+	if let (Some(name), Some(mode)) = (arguments.next(), arguments.next()) {
+		profile(&name, &mode, &registry);
+		return;
+	}
+
 	let registry_build = median((0..10).map(|_| time(|| CompileCache::new(&registry))).collect());
 	println!("registry build: {registry_build:.3?}");
 
 	println!(
-		"{:>26} {:>7} {:>14} {:>14} {:>16} {:>12} {:>10} {:>9} {:>7} {:>8} {:>16}",
-		"document", "nodes", "import+refresh", "value edit", "structural edit", "cold compile", "recompile", "IR nodes", "errors", "warnings", "selections"
+		"{:>26} {:>7} {:>14} {:>14} {:>16} {:>12} {:>10} {:>10} {:>9} {:>7} {:>8} {:>11} {:>16}",
+		"document", "nodes", "import+refresh", "value edit", "structural edit", "cold compile", "flushed", "recompile", "IR nodes", "errors", "warnings", "nullified", "selections"
 	);
 
 	for name in DEMO_ART {
@@ -125,6 +134,18 @@ fn main() {
 				.collect(),
 		);
 
+		let mut flushing_cache = CompileCache::with_flush_threshold(&registry, 1);
+		compile(DOCUMENT, &document, &mut flushing_cache);
+		let flushed_compile = median(
+			(0..RUNS)
+				.map(|_| {
+					let start = Instant::now();
+					std::hint::black_box(compile(DOCUMENT, &document, &mut flushing_cache).exports.len());
+					start.elapsed()
+				})
+				.collect(),
+		);
+
 		let mut cache = CompileCache::new(&registry);
 		compile(DOCUMENT, &document, &mut cache);
 		let recompile = median(
@@ -142,13 +163,39 @@ fn main() {
 		let error_count = compiled.errors.len();
 		let warning_count = compiled.warnings.len();
 		let selections = selection_fingerprint(&compiled);
+		let nullifications = reachable_nodes(&compiled)
+			.into_iter()
+			.filter(|&id| matches!(compiled.node(id).kind, IrNodeKind::Proto { identifier, .. } if compiled.identifier(identifier) == CONTEXT_MODIFICATION.as_str()))
+			.count();
 
 		println!(
-			"{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?} {cold_compile:>12.3?} {recompile:>10.3?} {ir_node_count:>9} {error_count:>7} {warning_count:>8} {selections:016x}"
+			"{name:>26} {node_count:>7} {cold:>14.3?} {value_edit:>14.3?} {structural_edit:>16.3?} {cold_compile:>12.3?} {flushed_compile:>10.3?} {recompile:>10.3?} {ir_node_count:>9} {error_count:>7} {warning_count:>8} {nullifications:>11} {selections:016x}"
 		);
 		if let Some(error) = compiled.errors.first() {
 			println!("{:>26} first error: {error:?}", "");
 		}
+	}
+}
+
+fn profile(name: &str, mode: &str, registry: &RegistryDescription) {
+	let mut store = Store::default();
+	import_document(&mut store, &open_demo(name)).expect("the demo imports");
+	let document = SingleDocument {
+		id: DOCUMENT,
+		snapshot: store.snapshot(&NoLinks),
+	};
+
+	let mut flushing_cache = CompileCache::with_flush_threshold(registry, 1);
+	for _ in 0..PROFILED_COMPILES {
+		let mut fresh_cache;
+		let cache = match mode {
+			"cold" => {
+				fresh_cache = CompileCache::new(registry);
+				&mut fresh_cache
+			}
+			_ => &mut flushing_cache,
+		};
+		std::hint::black_box(compile(DOCUMENT, &document, cache).exports.len());
 	}
 }
 

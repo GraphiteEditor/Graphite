@@ -15,7 +15,7 @@ use crate::ir::IrBuilder;
 use crate::link::DocumentSnapshots;
 use crate::registry::RegistryDescription;
 use lower::Lowering;
-use passes::{CoercionCache, ContextAnalysis, IrConstruction, Passes, SelectionCache, Typing};
+use passes::{CoercionCache, ContextAnalysis, IrConstruction, ModificationConstants, Passes, SelectionCache, Typing};
 use registry::Registry;
 use rustc_hash::FxHashMap;
 use slots::SlotCache;
@@ -29,6 +29,7 @@ pub struct CompileCache {
 	selections: SelectionCache,
 	coercions: CoercionCache,
 	context_analysis: ContextAnalysis,
+	modification_constants: ModificationConstants,
 	translations: FxHashMap<StoreId, IdTranslation>,
 	slots_by_root: FxHashMap<StoreId, SlotCache>,
 	flush_threshold: usize,
@@ -50,6 +51,7 @@ impl CompileCache {
 			selections: SelectionCache::default(),
 			coercions: CoercionCache::default(),
 			context_analysis: ContextAnalysis::default(),
+			modification_constants: ModificationConstants::default(),
 			translations: FxHashMap::default(),
 			slots_by_root: FxHashMap::default(),
 			flush_threshold,
@@ -63,6 +65,7 @@ impl CompileCache {
 
 		self.builder.clear_nodes();
 		self.context_analysis.clear();
+		self.modification_constants.clear();
 		for slots in self.slots_by_root.values_mut() {
 			slots.clear();
 		}
@@ -102,6 +105,7 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 			coercions: &mut cache.coercions,
 		},
 		context: &mut cache.context_analysis,
+		modification_constants: &mut cache.modification_constants,
 		errors: Vec::new(),
 		warnings: Vec::new(),
 	};

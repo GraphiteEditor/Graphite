@@ -34,6 +34,7 @@ pub(crate) struct ContextUse {
 #[derive(Default)]
 pub(crate) struct ContextFeatureNames {
 	bits: FxHashMap<String, u32>,
+	names: Vec<String>,
 }
 
 impl ContextFeatureNames {
@@ -47,9 +48,15 @@ impl ContextFeatureNames {
 		names.dedup();
 		debug_assert!(names.len() <= 64, "context features fit in 64 bits");
 
+		let names: Vec<String> = names.into_iter().take(64).map(str::to_string).collect();
 		Self {
-			bits: (0..64).zip(names).map(|(bit, name)| (name.to_string(), bit)).collect(),
+			bits: (0..).zip(&names).map(|(bit, name)| (name.clone(), bit)).collect(),
+			names,
 		}
+	}
+
+	pub(crate) fn names(&self, features: ContextFeatures) -> impl Iterator<Item = &str> {
+		self.names.iter().enumerate().filter(move |&(bit, _)| features.0 & (1 << bit) != 0).map(|(_, name)| name.as_str())
 	}
 
 	pub(crate) fn context_use(&self, metadata: &CompileMetadataDescription) -> ContextUse {

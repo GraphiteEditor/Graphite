@@ -263,7 +263,13 @@ impl<'a, 's> Lowering<'a, 's> {
 		};
 
 		let secondary_inputs = self.adapter_secondary_inputs(task, &plan)?;
-		let node = self.passes.build_planned(&plan, &secondary_inputs);
+		let node = match self.passes.build_planned(&plan, &secondary_inputs) {
+			Ok(node) => node,
+			Err(kind) => {
+				self.report_at(task, kind);
+				return None;
+			}
+		};
 		if self.passes.reads_forbidden_context(&plan, node) {
 			let source = self.instance(task.instance).source;
 			self.passes.warn(source.document, source.location, Some(task.node), CompileErrorKind::ForbiddenContextRead);
