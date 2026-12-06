@@ -110,6 +110,8 @@ macro_rules! tagged_value {
 			Runtime(RuntimeHandle),
 			#[serde(skip)]
 			EditorApi(Arc<PlatformEditorApi>),
+			#[serde(skip)]
+			GraphUi(graph_ui_types::TaggedGraphUiValue),
 			/// Only used by the `resource` node, should never be serialized
 			#[serde(skip)]
 			ResourceHash(ResourceHash),
@@ -144,6 +146,7 @@ macro_rules! tagged_value {
 					Self::Runtime(runtime) => runtime.cache_hash(state),
 					Self::RenderOutput(x) => x.cache_hash(state),
 					Self::EditorApi(x) => x.cache_hash(state),
+					Self::GraphUi(x) => x.cache_hash(state),
 					Self::ResourceHash(x) => x.cache_hash(state),
 				}
 			}
@@ -208,6 +211,7 @@ macro_rules! tagged_value {
 					Self::SourceId(source) => Box::new(Item::new_from_element(source)),
 					Self::Runtime(runtime) => Box::new(Item::new_from_element(runtime)),
 					Self::EditorApi(x) => Box::new(Item::new_from_element(x)),
+					Self::GraphUi(x) => x.to_dynany(),
 					Self::ResourceHash(x) => Box::new(Item::new_from_element(x)),
 				}
 			}
@@ -268,6 +272,7 @@ macro_rules! tagged_value {
 					Self::SourceId(source) => Arc::new(Item::new_from_element(source)),
 					Self::Runtime(runtime) => Arc::new(Item::new_from_element(runtime)),
 					Self::EditorApi(x) => Arc::new(Item::new_from_element(x)),
+					Self::GraphUi(x) => x.to_any(),
 					Self::ResourceHash(x) => Arc::new(Item::new_from_element(x)),
 				}
 			}
@@ -300,6 +305,7 @@ macro_rules! tagged_value {
 					Self::SourceId(_) => item!(SourceId),
 					Self::Runtime(_) => item!(RuntimeHandle),
 					Self::EditorApi(_) => item!(Arc<PlatformEditorApi>),
+					Self::GraphUi(x) => x.ty(),
 					Self::ResourceHash(_) => item!(ResourceHash),
 				};
 
@@ -458,6 +464,7 @@ macro_rules! tagged_value {
 					Self::SourceId(source) => format!("SourceId({source:?})"),
 					Self::Runtime(_) => "Runtime".to_string(),
 					Self::EditorApi(_) => "PlatformEditorApi".to_string(),
+					Self::GraphUi(_) => "GraphUi".to_string(),
 					Self::ResourceHash(hash) => format!("ResourceHash({hash:?})"),
 				}
 			}
