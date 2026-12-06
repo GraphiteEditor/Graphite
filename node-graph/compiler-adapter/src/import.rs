@@ -1,3 +1,4 @@
+use crate::expansion::{Expanding, NodeExpansion};
 use crate::inputs::input_description;
 use crate::nodes::node_description;
 use crate::types::type_description;
@@ -7,18 +8,28 @@ use graphene_compiler::description::{ImplementationDescription, ScopeInjection};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 
-pub fn import_document(sink: &mut (impl GraphSink + ?Sized), document: &NodeNetwork) -> Result<(), SinkError> {
+pub fn import_document(sink: &mut (impl GraphSink + ?Sized), expansion: &(impl NodeExpansion + ?Sized), document: &NodeNetwork) -> Result<(), SinkError> {
 	Importer {
-		sink,
+		sink: &mut Expanding::new(sink, expansion),
 		path: Vec::new(),
 		linked_node: None,
 	}
 	.import(document)
 }
 
-pub fn import_environment(sink: &mut (impl GraphSink + ?Sized), environment: &NodeNetwork, document_node: &[DocumentNodeId], document: Link) -> Result<(), SinkError> {
-	let linked_node = Some(LinkedNode { path: document_node, link: document });
-	Importer { sink, path: Vec::new(), linked_node }.import(environment)
+pub fn import_environment(
+	sink: &mut (impl GraphSink + ?Sized),
+	expansion: &(impl NodeExpansion + ?Sized),
+	environment: &NodeNetwork,
+	document_node: &[DocumentNodeId],
+	document: Link,
+) -> Result<(), SinkError> {
+	Importer {
+		sink: &mut Expanding::new(sink, expansion),
+		path: Vec::new(),
+		linked_node: Some(LinkedNode { path: document_node, link: document }),
+	}
+	.import(environment)
 }
 
 struct LinkedNode<'a> {
