@@ -277,7 +277,7 @@ async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resoluti
 	let texture = executor
 		.render_vello(resolution, view, &mut |scene| data.render_to_vello(scene, DAffine2::IDENTITY, &render_params))
 		.map_err(NodeError::new)?;
-	let raster = ConvertAsync::<Raster<CPU>, _>::convert(Raster::new_gpu(texture), Footprint::DEFAULT, executor).await;
+	let raster = ConvertAsync::<Raster<CPU>, _>::convert(Raster::new_gpu(texture), executor).await;
 
 	// The input's layers stay reachable so the renderer can expose their click targets to the editor's tools
 	Ok(List::new_from_item(
