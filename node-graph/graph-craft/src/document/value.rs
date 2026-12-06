@@ -5,6 +5,7 @@ use brush_nodes::{BrushCache, Stroke};
 use core_types::color::SRGBA8;
 use core_types::list::{Item, List, NodeIdPath};
 use core_types::transfer_curve::TransferCurve;
+use core_types::transform::Footprint;
 use core_types::{CacheHash, Color, ContextModification, MemoHash, Node, Poll, RuntimeHandle, SourceId, Type, TypeDescriptor};
 pub use dyn_any::StaticType;
 pub use glam::{DAffine2, DVec2, IVec2, UVec2};
@@ -512,6 +513,8 @@ tagged_value! {
 	#[serde(alias = "ColorTable", alias = "OptionalColor", alias = "ColorNotInTable")]
 	Color(Color),
 	Font(Font),
+	/// The area and resolution of a 'Bake Footprint' node. Not named `Footprint`, which legacy documents used for the 'Rasterize' footprints now read as `Numbers`.
+	FootprintArea(Footprint),
 	VectorModification(Box<VectorModification>),
 	ImageData(Image<Color>),
 	Resource(ResourceId),
@@ -703,6 +706,17 @@ impl TaggedValue {
 			Some(DAffine2::from_scale_angle_translation(DVec2::new(width, height), 0., DVec2::new(x, y)))
 		}
 
+		// The Inspector's X, Y, W, H, rendered at 100% resolution
+		fn to_footprint(input: &str) -> Option<Footprint> {
+			let transform = to_daffine2(input)?;
+
+			Some(Footprint {
+				transform,
+				resolution: transform.matrix2.diagonal().as_uvec2(),
+				..Default::default()
+			})
+		}
+
 		fn to_stroke_align(input: &str) -> Option<vector::style::StrokeAlign> {
 			let mut choices = input.split("::");
 			let (first, second) = (choices.next()?.trim(), choices.next()?.trim());
@@ -778,6 +792,7 @@ impl TaggedValue {
 					() if ty == TypeId::of::<Graphic>() => to_color(string).map(TaggedValue::Color)?,
 					() if ty == TypeId::of::<Gradient>() => to_gradient(string).map(|gradient| TaggedValue::GradientRamp(gradient.into()))?,
 					() if ty == TypeId::of::<ReferencePoint>() => to_reference_point(string).map(TaggedValue::ReferencePoint)?,
+					() if ty == TypeId::of::<Footprint>() => to_footprint(string).map(TaggedValue::FootprintArea)?,
 					() if ty == TypeId::of::<vector::style::StrokeAlign>() => to_stroke_align(string).map(TaggedValue::StrokeAlign)?,
 					() if ty == TypeId::of::<core_types::blending::BlendMode>() => to_blend_mode(string).map(TaggedValue::BlendMode)?,
 					() if ty == TypeId::of::<vector::style::GradientSpread>() => to_gradient_spread(string).map(TaggedValue::GradientSpread)?,
