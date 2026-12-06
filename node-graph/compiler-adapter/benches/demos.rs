@@ -1,0 +1,134 @@
+mod support;
+
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use graph_craft::document::value::TaggedValue;
+use graph_craft::document::{NodeInput, NodeNetwork};
+use graph_craft::util::DEMO_ART;
+use graphene_compiler::Store;
+use graphene_compiler::compile::{CompileCache, PreparedRegistry, compile};
+use graphene_compiler::content_hash::ContentHash;
+use graphene_compiler::description::{InputDescription, TypeDescription, ValueDescription};
+use graphene_compiler::ids::{NetworkLocation, NodeId};
+use graphene_compiler::link::{NoLinks, SingleDocument};
+use graphene_compiler::registry::RegistryDescription;
+use graphene_compiler::sink::GraphSink;
+use graphene_compiler_adapter::import_document;
+use std::hint::black_box;
+use std::sync::Arc;
+use support::{DOCUMENT, imported, open_demo, real_registry};
+
+fn number(value: u64) -> InputDescription {
+	InputDescription::Value(ValueDescription {
+		ty: TypeDescription::Item(Box::new(TypeDescription::Concrete("f64".to_string()))),
+		hash: ContentHash([value, 0]),
+		#[expect(clippy::cast_precision_loss, reason = "only distinct benchmark values are needed")]
+		payload: Arc::new(value as f64),
+		constant: None,
+	})
+}
+
+fn edited_number_input(document: &NodeNetwork) -> Option<(NodeId, u32)> {
+	document.nodes.iter().find_map(|(id, node)| {
+		let (index, _) = (0..).zip(&node.inputs).find(|(_, input)| is_number_value(input))?;
+		Some((NodeId(id.0), index))
+	})
+}
+
+fn is_number_value(input: &NodeInput) -> bool {
+	matches!(input, NodeInput::Value { tagged_value, .. } if matches!(**tagged_value, TaggedValue::Number(_)))
+}
+
+fn store_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)]) {
+	let mut group = criterion.benchmark_group("import and refresh");
+	for (name, document) in demos {
+		group.bench_function(*name, |bencher| {
+			bencher.iter(|| {
+				let mut store = Store::default();
+				import_document(&mut store, document).expect("the demo imports");
+				black_box(store.snapshot(&NoLinks).root_hash())
+			});
+		});
+	}
+	group.finish();
+
+	let mut group = criterion.benchmark_group("value edit");
+	for (name, document) in demos {
+		let Some((node, input)) = edited_number_input(document) else { continue };
+		let mut store = imported(document);
+		let mut run = 0;
+		group.bench_function(*name, |bencher| {
+			bencher.iter(|| {
+				run += 1;
+				store.set_input(NetworkLocation::Root, node, input, number(run)).expect("the input exists");
+				black_box(store.snapshot(&NoLinks).root_hash())
+			});
+		});
+	}
+	group.finish();
+
+	let mut group = criterion.benchmark_group("structural edit");
+	for (name, document) in demos {
+		let Some((node, _)) = edited_number_input(document) else { continue };
+		let mut store = imported(document);
+		let mut visible = true;
+		group.bench_function(*name, |bencher| {
+			bencher.iter(|| {
+				visible = !visible;
+				store.set_visibility(NetworkLocation::Root, node, visible).expect("the node exists");
+				black_box(store.snapshot(&NoLinks).root_hash())
+			});
+		});
+	}
+	group.finish();
+}
+
+fn compile_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], registry: &RegistryDescription) {
+	let prepared = PreparedRegistry::new(registry);
+	let stores: Vec<(&str, Store)> = demos.iter().map(|(name, document)| (*name, imported(document))).collect();
+	let documents: Vec<(&str, SingleDocument)> = stores
+		.iter()
+		.map(|(name, store)| {
+			let snapshot = store.current_snapshot().expect("the store is refreshed");
+			(*name, SingleDocument { id: DOCUMENT, snapshot })
+		})
+		.collect();
+
+	let mut group = criterion.benchmark_group("cold compile");
+	for (name, document) in &documents {
+		group.bench_function(*name, |bencher| {
+			bencher.iter_batched_ref(
+				|| CompileCache::from_prepared(&prepared),
+				|cache| black_box(compile(DOCUMENT, document, cache).exports.len()),
+				BatchSize::LargeInput,
+			);
+		});
+	}
+	group.finish();
+
+	let mut group = criterion.benchmark_group("flushed compile");
+	for (name, document) in &documents {
+		let mut cache = CompileCache::with_flush_threshold(registry, 1);
+		compile(DOCUMENT, document, &mut cache);
+		group.bench_function(*name, |bencher| bencher.iter(|| black_box(compile(DOCUMENT, document, &mut cache).exports.len())));
+	}
+	group.finish();
+
+	let mut group = criterion.benchmark_group("recompile");
+	for (name, document) in &documents {
+		let mut cache = CompileCache::from_prepared(&prepared);
+		compile(DOCUMENT, document, &mut cache);
+		group.bench_function(*name, |bencher| bencher.iter(|| black_box(compile(DOCUMENT, document, &mut cache).exports.len())));
+	}
+	group.finish();
+}
+
+fn demos(criterion: &mut Criterion) {
+	let registry = real_registry();
+	let demos: Vec<(&str, NodeNetwork)> = DEMO_ART.iter().map(|&name| (name, open_demo(name))).collect();
+
+	store_benches(criterion, &demos);
+	compile_benches(criterion, &demos, &registry);
+}
+
+criterion_group!(benches, demos);
+criterion_main!(benches);

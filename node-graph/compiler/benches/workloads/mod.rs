@@ -1,20 +1,77 @@
 use graphene_compiler::Store;
-use graphene_compiler::compile::{CompileCache, compile};
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, TypeDescription, ValueDescription};
 use graphene_compiler::ids::{DocumentId, NetworkId, NetworkLocation, NodeId};
-use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription, RegistryDescription, SignatureDescription};
 use graphene_compiler::sink::GraphSink;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-const DOCUMENT: DocumentId = DocumentId(0);
+pub const DOCUMENT: DocumentId = DocumentId(0);
+pub const DEFINITION_LENGTH: u64 = 64;
+
 const ROOT: NetworkLocation = NetworkLocation::Root;
 const DEFINITION_ID: NetworkId = NetworkId(1);
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(DEFINITION_ID);
-const DEFINITION_LENGTH: u64 = 64;
-const RUNS: usize = 11;
+
+pub struct Workload {
+	pub name: String,
+	pub lowered_nodes: u64,
+	pub store: Store,
+}
+
+impl Workload {
+	pub fn chain(length: u64) -> Self {
+		Self {
+			name: format!("chain {length}"),
+			lowered_nodes: length,
+			store: chain(length, "f64"),
+		}
+	}
+
+	pub fn adapted_chain(length: u64) -> Self {
+		Self {
+			name: format!("adapted chain {length}"),
+			lowered_nodes: length,
+			store: chain(length, "String"),
+		}
+	}
+
+	pub fn lattice(side: u64) -> Self {
+		Self {
+			name: format!("lattice {side}x{side}"),
+			lowered_nodes: side * side,
+			store: lattice(side, side),
+		}
+	}
+
+	pub fn instances(count: u64) -> Self {
+		Self {
+			name: format!("instances {count}x{DEFINITION_LENGTH}"),
+			lowered_nodes: count * (DEFINITION_LENGTH + 1),
+			store: instances(count),
+		}
+	}
+}
+
+pub fn registry() -> RegistryDescription {
+	RegistryDescription {
+		context: concrete("Context"),
+		signatures: vec![
+			signature("Combine", vec![wire(item("f64")), wire(item("f64"))], item("f64")),
+			signature("Offset", vec![wire(item("f64")), wire(item("f64"))], item("f64")),
+			signature("Parse", vec![wire(item("String"))], item("f64")),
+		],
+		nodes: vec![NodeMetadataDescription {
+			identifier: "Parse".to_string(),
+			compile_metadata: CompileMetadataDescription::default(),
+			adapter: Some(AdapterDescription {
+				kind: AdapterKind::Conversion,
+				secondary_inputs: Vec::new(),
+			}),
+		}],
+		nullification: None,
+	}
+}
 
 fn concrete(name: &str) -> TypeDescription {
 	TypeDescription::Concrete(name.to_string())
@@ -37,26 +94,6 @@ fn signature(identifier: &str, inputs: Vec<TypeDescription>, output: TypeDescrip
 		call_argument: concrete("Context"),
 		inputs,
 		output,
-	}
-}
-
-fn registry() -> RegistryDescription {
-	RegistryDescription {
-		context: concrete("Context"),
-		signatures: vec![
-			signature("Combine", vec![wire(item("f64")), wire(item("f64"))], item("f64")),
-			signature("Offset", vec![wire(item("f64")), wire(item("f64"))], item("f64")),
-			signature("Parse", vec![wire(item("String"))], item("f64")),
-		],
-		nodes: vec![NodeMetadataDescription {
-			identifier: "Parse".to_string(),
-			compile_metadata: CompileMetadataDescription::default(),
-			adapter: Some(AdapterDescription {
-				kind: AdapterKind::Conversion,
-				secondary_inputs: Vec::new(),
-			}),
-		}],
-		nullification: None,
 	}
 }
 
@@ -137,81 +174,4 @@ fn instances(count: u64) -> Store {
 	}
 	store.set_export(ROOT, 0, Some(reads(DEFINITION_LENGTH + count - 1))).unwrap();
 	store
-}
-
-fn median(mut samples: Vec<Duration>) -> Duration {
-	samples.sort();
-	samples[samples.len() / 2]
-}
-
-fn measure(name: &str, lowered_nodes_per_compile: u64, mut store: Store, registry: &RegistryDescription) {
-	let document = SingleDocument {
-		id: DOCUMENT,
-		snapshot: store.snapshot(&NoLinks),
-	};
-
-	let cold = median(
-		(0..RUNS)
-			.map(|_| {
-				let mut cache = CompileCache::new(registry);
-				let start = Instant::now();
-				let compiled = compile(DOCUMENT, &document, &mut cache);
-				assert_eq!(compiled.errors, []);
-				start.elapsed()
-			})
-			.collect(),
-	);
-
-	let mut cache = CompileCache::new(registry);
-	compile(DOCUMENT, &document, &mut cache);
-	let recompile = median((0..RUNS).map(|_| time(|| compile(DOCUMENT, &document, &mut cache).lowered_nodes)).collect());
-
-	#[expect(clippy::cast_precision_loss, reason = "a rate only needs a few significant digits")]
-	let per_node = cold.as_nanos() as f64 / lowered_nodes_per_compile as f64;
-	println!("{name:>24} {lowered_nodes_per_compile:>9} {cold:>12.3?} {per_node:>10.1} ns {recompile:>10.3?}");
-}
-
-fn time<Output>(work: impl FnOnce() -> Output) -> Duration {
-	let start = Instant::now();
-	std::hint::black_box(work());
-	start.elapsed()
-}
-
-fn profile(workload: &str, registry: &RegistryDescription) {
-	let mut store = match workload {
-		"chain" => chain(65_536, "f64"),
-		"adapted" => chain(65_536, "String"),
-		"lattice" => lattice(256, 256),
-		_ => instances(1024),
-	};
-	let document = SingleDocument {
-		id: DOCUMENT,
-		snapshot: store.snapshot(&NoLinks),
-	};
-	for _ in 0..50 {
-		let mut cache = CompileCache::new(registry);
-		std::hint::black_box(compile(DOCUMENT, &document, &mut cache).lowered_nodes);
-	}
-}
-
-fn main() {
-	let registry = registry();
-	if let Some(workload) = std::env::args().nth(1) {
-		profile(&workload, &registry);
-		return;
-	}
-
-	println!("{:>24} {:>9} {:>12} {:>13} {:>10}", "workload", "lowered", "cold", "per node", "recompile");
-	for length in [1024, 4096, 16_384, 65_536] {
-		measure(&format!("chain {length}"), length, chain(length, "f64"), &registry);
-	}
-	for length in [1024, 4096, 16_384, 65_536] {
-		measure(&format!("adapted chain {length}"), length, chain(length, "String"), &registry);
-	}
-	for side in [32, 64, 128, 256] {
-		measure(&format!("lattice {side}x{side}"), side * side, lattice(side, side), &registry);
-	}
-	for count in [16, 64, 256, 1024] {
-		measure(&format!("instances {count}x{DEFINITION_LENGTH}"), count * (DEFINITION_LENGTH + 1), instances(count), &registry);
-	}
 }

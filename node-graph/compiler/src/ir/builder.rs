@@ -13,6 +13,10 @@ pub(crate) struct IrBuilder {
 }
 
 impl IrBuilder {
+	pub(crate) fn with_interner(interner: IrInterner) -> Self {
+		Self { interner, arena: IrArena::default() }
+	}
+
 	pub(crate) fn interner(&self) -> &IrInterner {
 		&self.interner
 	}

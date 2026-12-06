@@ -21,8 +21,13 @@ graphene-core = { workspace = true }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
 document-loader = { workspace = true }
 futures = { workspace = true }
 graphene-std = { workspace = true }
 interpreted-executor = { workspace = true }
 wgpu-executor = { workspace = true }
+
+[[bench]]
+name = "demos"
+harness = false
