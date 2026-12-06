@@ -5,7 +5,8 @@ use graphene_compiler::Store;
 use graphene_compiler::ids::DocumentId;
 use graphene_compiler::link::NoLinks;
 use graphene_compiler::registry::RegistryDescription;
-use graphene_compiler_adapter::{RegistryExpansion, import_document, registry_description};
+use graphene_compiler::sink::GraphSink;
+use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, import_document, registry_description};
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use std::path::Path;
 
@@ -22,9 +23,23 @@ pub fn real_registry() -> RegistryDescription {
 	registry_description(&concrete!(Context), signatures(), node_metadata.iter())
 }
 
-pub fn real_expansion() -> RegistryExpansion {
+pub struct ImportRules {
+	expansion: RegistryExpansion,
+	annotation: RegistryAnnotation,
+}
+
+impl ImportRules {
+	pub fn import(&self, sink: &mut impl GraphSink, document: &NodeNetwork) {
+		import_document(sink, &self.expansion, &self.annotation, document).expect("the demo imports");
+	}
+}
+
+pub fn real_import_rules() -> ImportRules {
 	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
-	RegistryExpansion::new(signatures(), node_metadata.iter())
+	ImportRules {
+		expansion: RegistryExpansion::new(signatures(), node_metadata.iter()),
+		annotation: RegistryAnnotation::new(node_metadata.iter()),
+	}
 }
 
 pub fn open_demo(name: &str) -> NodeNetwork {
@@ -32,9 +47,9 @@ pub fn open_demo(name: &str) -> NodeNetwork {
 	futures::executor::block_on(document_loader::open_document(&path)).expect("the demo opens").network
 }
 
-pub fn imported(document: &NodeNetwork, expansion: &RegistryExpansion) -> Store {
+pub fn imported(document: &NodeNetwork, rules: &ImportRules) -> Store {
 	let mut store = Store::default();
-	import_document(&mut store, expansion, document).expect("the demo imports");
+	rules.import(&mut store, document);
 	store.snapshot(&NoLinks);
 	store
 }

@@ -48,7 +48,7 @@ pub enum ScopeInjection {
 	Value(ValueDescription),
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct CompileMetadataDescription {
 	pub reads: Vec<String>,
 	pub binds: Vec<String>,

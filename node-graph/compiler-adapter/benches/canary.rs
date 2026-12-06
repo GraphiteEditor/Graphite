@@ -9,11 +9,10 @@ use graphene_compiler::Store;
 use graphene_compiler::compile::{CompileCache, PreparedRegistry, compile};
 use graphene_compiler::ids::DocumentId;
 use graphene_compiler::link::{NoLinks, SingleDocument};
-use graphene_compiler_adapter::import_document;
 use rustc_hash::FxHashMap;
 use std::hint::black_box;
 use std::time::Duration;
-use support::{DOCUMENT, imported, open_demo, real_expansion, real_registry};
+use support::{DOCUMENT, imported, open_demo, real_import_rules, real_registry};
 
 const REFERENCE_VALUES: usize = 200_000;
 const REFERENCE_KEYS: u64 = 50_000;
@@ -35,14 +34,14 @@ fn compile_snapshot(id: DocumentId, store: &Store, cache: &mut CompileCache) -> 
 
 fn canary(criterion: &mut Criterion) {
 	let real = PreparedRegistry::new(&real_registry());
-	let expansion = real_expansion();
+	let rules = real_import_rules();
 	let synthetic_registry = PreparedRegistry::new(&workloads::registry());
 
 	let mut demos: Vec<Demo> = DEMO_ART
 		.iter()
 		.map(|&name| {
 			let document = open_demo(name);
-			let store = imported(&document, &expansion);
+			let store = imported(&document, &rules);
 			let mut flushing_cache = CompileCache::from_prepared(&real).with_flush_threshold(1);
 			let mut warm_cache = CompileCache::from_prepared(&real);
 			compile_snapshot(DOCUMENT, &store, &mut flushing_cache);
@@ -76,7 +75,7 @@ fn canary(criterion: &mut Criterion) {
 			|(demo_caches, synthetic_caches)| {
 				for (demo, cold_cache) in demos.iter_mut().zip(demo_caches.iter_mut()) {
 					let mut store = Store::default();
-					import_document(&mut store, &expansion, &demo.document).expect("the demo imports");
+					rules.import(&mut store, &demo.document);
 					black_box(store.snapshot(&NoLinks).root_hash());
 
 					black_box(compile_snapshot(DOCUMENT, &demo.store, cold_cache));

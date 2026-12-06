@@ -1,9 +1,9 @@
 use crate::inputs::reflection;
-use crate::metadata::compile_metadata_description;
+use crate::metadata::{compile_metadata_description, registry_compile_metadata};
 use crate::nullification::nullification_description;
 use crate::types::type_description;
 use core_types::registry::{AdapterKind as RegistryAdapterKind, FieldMetadata, NodeMetadata, RegistryValueSource};
-use core_types::{NodeCompileMetadata, NodeIOTypes, ProtoNodeIdentifier, Type};
+use core_types::{NodeIOTypes, ProtoNodeIdentifier, Type};
 use graph_craft::document::DocumentNodeMetadata;
 use graphene_compiler::registry::{AdapterDescription, AdapterKind, GlobalInjectionDescription, ImplicitInputDescription, NodeMetadataDescription, RegistryDescription, SignatureDescription};
 
@@ -50,15 +50,9 @@ fn signature_description(identifier: &ProtoNodeIdentifier, types: &NodeIOTypes) 
 }
 
 fn node_metadata_description(identifier: &ProtoNodeIdentifier, metadata: &NodeMetadata) -> NodeMetadataDescription {
-	let compile_metadata = NodeCompileMetadata {
-		footprint_invariant: metadata.flags.footprint_invariant,
-		forwards_input: metadata.flags.forwards_input,
-		..NodeCompileMetadata::from(metadata.context_features.as_slice())
-	};
-
 	NodeMetadataDescription {
 		identifier: identifier.as_str().to_string(),
-		compile_metadata: compile_metadata_description(Some(&compile_metadata)),
+		compile_metadata: compile_metadata_description(Some(&registry_compile_metadata(metadata))),
 		adapter: metadata.flags.adapter.map(|kind| adapter_description(kind, &metadata.fields)),
 	}
 }

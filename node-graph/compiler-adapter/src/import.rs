@@ -1,3 +1,4 @@
+use crate::annotation::{Annotating, NodeAnnotation};
 use crate::expansion::{Expanding, NodeExpansion};
 use crate::inputs::input_description;
 use crate::nodes::node_description;
@@ -8,9 +9,10 @@ use graphene_compiler::description::{ImplementationDescription, ScopeInjection};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 
-pub fn import_document(sink: &mut (impl GraphSink + ?Sized), expansion: &(impl NodeExpansion + ?Sized), document: &NodeNetwork) -> Result<(), SinkError> {
+pub fn import_document(sink: &mut (impl GraphSink + ?Sized), expansion: &(impl NodeExpansion + ?Sized), annotation: &(impl NodeAnnotation + ?Sized), document: &NodeNetwork) -> Result<(), SinkError> {
+	let mut annotating = Annotating::new(sink, annotation);
 	Importer {
-		sink: &mut Expanding::new(sink, expansion),
+		sink: &mut Expanding::new(&mut annotating, expansion),
 		path: Vec::new(),
 		linked_node: None,
 	}
@@ -20,12 +22,14 @@ pub fn import_document(sink: &mut (impl GraphSink + ?Sized), expansion: &(impl N
 pub fn import_environment(
 	sink: &mut (impl GraphSink + ?Sized),
 	expansion: &(impl NodeExpansion + ?Sized),
+	annotation: &(impl NodeAnnotation + ?Sized),
 	environment: &NodeNetwork,
 	document_node: &[DocumentNodeId],
 	document: Link,
 ) -> Result<(), SinkError> {
+	let mut annotating = Annotating::new(sink, annotation);
 	Importer {
-		sink: &mut Expanding::new(sink, expansion),
+		sink: &mut Expanding::new(&mut annotating, expansion),
 		path: Vec::new(),
 		linked_node: Some(LinkedNode { path: document_node, link: document }),
 	}

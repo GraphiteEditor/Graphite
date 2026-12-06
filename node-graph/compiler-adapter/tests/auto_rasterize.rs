@@ -11,7 +11,7 @@ use graphene_compiler::ids::{DocumentId, NetworkLocation};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
-use graphene_compiler_adapter::{RegistryExpansion, import_document, registry_description, value_injection};
+use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, import_document, registry_description, value_injection};
 use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::memoize;
 use graphene_std::platform_application_io::{auto_rasterize, wgpu_executor};
@@ -74,10 +74,11 @@ fn compiled_with_real_registry<Result>(document: &NodeNetwork, inspect: impl FnO
 	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
 	let registry = registry_description(&concrete!(Context), signatures.iter().copied(), node_metadata.iter());
 	let expansion = RegistryExpansion::new(signatures.iter().copied(), node_metadata.iter());
+	let annotation = RegistryAnnotation::new(node_metadata.iter());
 	drop(node_metadata);
 
 	let mut store = Store::default();
-	import_document(&mut store, &expansion, document).expect("the document imports");
+	import_document(&mut store, &expansion, &annotation, document).expect("the document imports");
 	inject_host_values(&mut store);
 	let snapshot = SingleDocument {
 		id: DOCUMENT,
