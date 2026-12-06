@@ -16,7 +16,7 @@ use super::registry::{ImplicitInput, Registry};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{DocumentId, IdentifierId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
-use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrTypeId};
+use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrNodeKind, IrTypeId};
 use crate::store::Snapshot;
 use std::any::Any;
 use std::sync::Arc;
@@ -129,6 +129,23 @@ impl Passes<'_> {
 		}
 		let selection = &plan.selection;
 		self.build_proto(plan.identifier, selection.implementation, selection.node_type, selection.context_use, &mut adapted_inputs)
+	}
+
+	pub(crate) fn is_compile_time_constant(&self, mut node: IrNodeId) -> bool {
+		let arena = self.construction.builder.arena();
+		loop {
+			let ir_node = arena.node(node);
+			match ir_node.kind {
+				IrNodeKind::Constant(_) | IrNodeKind::Reflection(_) => return true,
+				IrNodeKind::Parameter(_) => return false,
+				IrNodeKind::Proto { identifier, .. } => {
+					let Some(&forwarded) = arena.inputs(ir_node).first().filter(|_| self.typing.registry.forwards_input(identifier)) else {
+						return false;
+					};
+					node = forwarded;
+				}
+			}
+		}
 	}
 
 	pub(crate) fn reads_forbidden_context(&self, plan: &ProtoPlan, node: IrNodeId) -> bool {

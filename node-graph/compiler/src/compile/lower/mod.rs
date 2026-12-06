@@ -292,6 +292,11 @@ impl<'a, 's> Lowering<'a, 's> {
 	#[inline]
 	fn lower_proto(&mut self, task: Task, node: &Node, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
 		let source = self.instance(task.instance).source;
+		if let Some(index) = self.non_constant_input(source.snapshot, node, inputs) {
+			self.report_at(task, CompileErrorKind::NonConstantInput { index });
+			return None;
+		}
+
 		let plan = match self.passes.plan_proto(source.snapshot, identifier, node.attributes.call_argument, inputs) {
 			Ok(plan) => plan?,
 			Err(kind) => {
@@ -316,6 +321,13 @@ impl<'a, 's> Lowering<'a, 's> {
 			self.passes.warn(source.document, source.location, Some(task.node), CompileErrorKind::ForbiddenContextRead);
 		}
 		Some(node)
+	}
+
+	fn non_constant_input(&self, snapshot: Snapshot, node: &Node, inputs: &[Option<IrNodeId>]) -> Option<u32> {
+		(0..)
+			.zip(inputs)
+			.find(|&(index, input)| snapshot.input_role(node, index) == ValueRole::Constant && input.is_some_and(|input| !self.passes.is_compile_time_constant(input)))
+			.map(|(index, _)| index)
 	}
 
 	fn instance_outputs(&mut self, instance: InstanceId) -> Vec<Option<IrNodeId>> {

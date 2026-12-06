@@ -16,6 +16,7 @@ pub enum CompileErrorKind {
 	NoImplementation,
 	AmbiguousImplementation,
 	NoNullificationImplementation,
+	NonConstantInput { index: u32 },
 	ForbiddenContextRead,
 	Cycle,
 }
