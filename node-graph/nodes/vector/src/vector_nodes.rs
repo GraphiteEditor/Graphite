@@ -2594,13 +2594,19 @@ fn scatter_points<V: MapVectorItems + Send>(
 	})
 }
 
-#[node_macro::node(name("Is Spline Cyclic"), category("Vector: Path"), icon("IsSplineCyclic"), path(core_types::vector))]
-fn is_spline_cyclic(_: impl Ctx, content: Item<Vector>) -> Item<bool> {
+#[node_macro::node(name("Is Cyclically Enclosed"), category("Vector: Path"), icon("IsCyclicallyEnclosed"), path(core_types::vector))]
+fn is_cyclically_enclosed(_: impl Ctx, content: Item<Vector>) -> Item<bool> {
+	const CLOSE_POINT_TOLERANCE_SQUARED: f64 = 1e-12;
 	let paths = paths_from_item_attributes(&content).unwrap_or_else(|| no_paths());
-	let cyclic = content
-		.element()
-		.stroke_manipulator_groups(paths)
-		.any(|(groups, closed)| closed && groups.len() > 2 && groups.first() == groups.last());
+	let vector = content.element();
+	let cyclic = vector.stroke_manipulator_groups(paths).any(|(groups, closed)| {
+		let ends_touch = matches!(
+			(groups.first(), groups.last()),
+			(Some(first), Some(last)) if groups.len() > 2 && first.anchor.distance_squared(last.anchor) <=
+			CLOSE_POINT_TOLERANCE_SQUARED
+		);
+		(closed && groups.len() > 2) || ends_touch
+	}) || vector.auto_join_paths(paths).iter().any(|subpath| subpath.is_closed());
 	Item::new_from_element(cyclic)
 }
 
