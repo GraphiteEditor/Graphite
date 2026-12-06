@@ -73,7 +73,7 @@ impl Session {
 		let mut network = wrap_network_with_render_node_in_scope(document, self.editor_api.clone(), self.runtime.handle());
 		self.preprocessor.preprocess(&mut network, &|_| None).expect("Failed to preprocess the document");
 		let proto_network = Compiler {}.compile_single(network).expect("Failed to compile the document").network;
-		(self.output, _) = self.executor.update(proto_network).expect("Failed to update the executor");
+		self.output = self.executor.insert(proto_network).expect("Failed to update the executor");
 
 		let render_config = RenderConfig {
 			viewport: Footprint {

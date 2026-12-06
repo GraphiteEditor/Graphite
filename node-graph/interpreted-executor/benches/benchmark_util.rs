@@ -18,7 +18,7 @@ pub fn setup_network(name: &str) -> (DynamicExecutor, OutputHandle, ProtoNetwork
 	preprocessor.preprocess(&mut network, &|_| None).unwrap();
 	let proto_network = compile(network);
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(proto_network.clone()).unwrap();
+	let output = executor.insert(proto_network.clone()).unwrap();
 	(executor, output, proto_network)
 }
 
