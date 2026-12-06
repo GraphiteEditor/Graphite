@@ -84,9 +84,7 @@ impl WgpuExecutor {
 		let view = vello_gpu::kurbo::Affine::new(view.to_cols_array());
 
 		let mut canvas = self.inner.document_canvas.lock().unwrap_or_else(PoisonError::into_inner);
-		self.inner
-			.vello_renderer
-			.render(&mut canvas, &self.context().device, &self.context().queue, draw, view, size, &texture)?;
+		self.inner.vello_renderer.render(self, &mut canvas, draw, view, size, &texture)?;
 
 		Ok(texture)
 	}
@@ -95,7 +93,7 @@ impl WgpuExecutor {
 	pub fn render_vello_scene_on_canvas(&self, canvas: &mut VelloCanvas, scene: VelloSceneBuilder) -> Result<Texture> {
 		let texture = self.request_texture(UVec2::new(scene.width() as u32, scene.height() as u32));
 
-		self.inner.vello_renderer.render_scene(canvas, &self.context().device, &self.context().queue, scene, &texture);
+		self.inner.vello_renderer.render_scene(self, canvas, scene, &texture);
 
 		Ok(texture)
 	}
@@ -165,7 +163,11 @@ impl WgpuExecutor {
 	}
 
 	pub fn request_texture_with_format(&self, size: UVec2, format: wgpu::TextureFormat) -> Texture {
-		self.inner.texture_cache.lock().unwrap().request_texture(&self.context().device, size, format)
+		self.request_texture_with_mips(size, format, 1)
+	}
+
+	pub fn request_texture_with_mips(&self, size: UVec2, format: wgpu::TextureFormat, mip_level_count: u32) -> Texture {
+		self.inner.texture_cache.lock().unwrap().request_texture(self.context(), size, format, mip_level_count)
 	}
 
 	pub fn create_buffer(&self, desc: &wgpu::BufferDescriptor) -> Buffer {
