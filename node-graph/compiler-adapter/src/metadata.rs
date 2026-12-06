@@ -1,5 +1,19 @@
+use core_types::registry::{FieldMetadata, NodeMetadata};
 use core_types::{ContextFeatures, NodeCompileMetadata};
 use graphene_compiler::description::CompileMetadataDescription;
+
+pub(crate) fn registry_compile_metadata(metadata: &NodeMetadata) -> NodeCompileMetadata {
+	NodeCompileMetadata {
+		footprint_invariant: metadata.flags.footprint_invariant,
+		forwards_input: metadata.flags.forwards_input,
+		constant_inputs: constant_inputs(&metadata.fields),
+		..NodeCompileMetadata::from(metadata.context_features.as_slice())
+	}
+}
+
+fn constant_inputs(fields: &[FieldMetadata]) -> u64 {
+	(0..u64::BITS).zip(fields).filter(|(_, field)| field.constant).fold(0, |mask, (index, _)| mask | 1 << index)
+}
 
 pub(crate) fn compile_metadata_description(metadata: Option<&NodeCompileMetadata>) -> CompileMetadataDescription {
 	let Some(metadata) = metadata else { return CompileMetadataDescription::default() };
