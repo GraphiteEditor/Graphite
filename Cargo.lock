@@ -2660,6 +2660,7 @@ dependencies = [
  "document-loader",
  "futures",
  "graph-craft",
+ "graphene-animation",
  "graphene-compiler",
  "graphene-core",
  "graphene-std",

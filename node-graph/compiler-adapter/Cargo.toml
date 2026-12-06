@@ -24,6 +24,7 @@ rustc-hash = { workspace = true }
 criterion = { workspace = true }
 document-loader = { workspace = true }
 futures = { workspace = true }
+graphene-animation = { workspace = true }
 graphene-std = { workspace = true }
 interpreted-executor = { workspace = true }
 wgpu-executor = { workspace = true }
