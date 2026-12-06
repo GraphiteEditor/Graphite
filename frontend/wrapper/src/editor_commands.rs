@@ -19,8 +19,9 @@ mod editor_commands {
 	use editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 	use editor::messages::input_mapper::utility_types::pointer::{EditorPointerState, ScrollDelta};
 	use editor::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+	use editor::messages::portfolio::document::node_graph::graph_ui::GraphName;
 	use editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
-	use editor::messages::portfolio::document::utility_types::network_interface::ImportOrExport;
+	use editor::messages::portfolio::document::utility_types::network_interface::NetworkConnectorKey;
 	use editor::messages::portfolio::ingest::utility_types::DataTransferItem;
 	use editor::messages::portfolio::utility_types::PanelGroupId;
 	use editor::messages::prelude::*;
@@ -673,11 +674,6 @@ mod editor_commands {
 		.into()
 	}
 
-	/// Set the name for a layer in the network shown by the node graph, which may be a subgraph
-	fn set_layer_name_in_graph(id: u64, name: String) -> Message {
-		DocumentMessage::SetLayerNameInGraph { node_id: NodeId(id), name }.into()
-	}
-
 	/// Translates document (in viewport coords)
 	fn pan_canvas_abort_prepare(x_not_y_axis: bool) -> Message {
 		NavigationMessage::CanvasPanAbortPrepare { x_not_y_axis }.into()
@@ -800,29 +796,20 @@ mod editor_commands {
 		DocumentMessage::SetToNodeOrLayer { node_id: NodeId(id), is_layer }.into()
 	}
 
-	/// Set the name of an import.
-	fn set_import_name(index: usize, name: String) -> Message {
-		NodeGraphMessage::SetImportExportName {
-			name,
-			index: ImportOrExport::Import(index),
-		}
-		.into()
+	fn begin_network_connector_name_edit(is_import: bool, index: usize) -> Message {
+		let name = GraphName::NetworkConnector(if is_import { NetworkConnectorKey::Import(index) } else { NetworkConnectorKey::Export(index) });
+		NodeGraphMessage::BeginEditName { name }.into()
 	}
 
-	/// Set the name of an export.
-	fn set_export_name(index: usize, name: String) -> Message {
-		NodeGraphMessage::SetImportExportName {
-			name,
-			index: ImportOrExport::Export(index),
-		}
-		.into()
+	fn end_graph_name_edit(name: Option<String>) -> Message {
+		NodeGraphMessage::EndEditName { name }.into()
 	}
 
 	/// Set the description of an import.
 	fn set_import_description(index: usize, description: String) -> Message {
 		NodeGraphMessage::SetImportExportDescription {
 			description,
-			index: ImportOrExport::Import(index),
+			index: NetworkConnectorKey::Import(index),
 		}
 		.into()
 	}
@@ -831,7 +818,7 @@ mod editor_commands {
 	fn set_export_description(index: usize, description: String) -> Message {
 		NodeGraphMessage::SetImportExportDescription {
 			description,
-			index: ImportOrExport::Export(index),
+			index: NetworkConnectorKey::Export(index),
 		}
 		.into()
 	}
@@ -841,7 +828,10 @@ mod editor_commands {
 		Message::Batched {
 			messages: Box::new([
 				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::RemoveImportExport { index: ImportOrExport::Import(index) }.into(),
+				NodeGraphMessage::RemoveImportExport {
+					index: NetworkConnectorKey::Import(index),
+				}
+				.into(),
 			]),
 		}
 	}
@@ -851,7 +841,10 @@ mod editor_commands {
 		Message::Batched {
 			messages: Box::new([
 				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::RemoveImportExport { index: ImportOrExport::Export(index) }.into(),
+				NodeGraphMessage::RemoveImportExport {
+					index: NetworkConnectorKey::Export(index),
+				}
+				.into(),
 			]),
 		}
 	}
@@ -899,7 +892,10 @@ mod editor_commands {
 		Message::Batched {
 			messages: Box::new([
 				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::DisconnectImportExport { index: ImportOrExport::Import(index) }.into(),
+				NodeGraphMessage::DisconnectImportExport {
+					index: NetworkConnectorKey::Import(index),
+				}
+				.into(),
 			]),
 		}
 	}
@@ -909,7 +905,10 @@ mod editor_commands {
 		Message::Batched {
 			messages: Box::new([
 				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::DisconnectImportExport { index: ImportOrExport::Export(index) }.into(),
+				NodeGraphMessage::DisconnectImportExport {
+					index: NetworkConnectorKey::Export(index),
+				}
+				.into(),
 			]),
 		}
 	}

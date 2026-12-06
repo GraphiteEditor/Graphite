@@ -1,4 +1,5 @@
 use super::DocumentHistory;
+use super::node_graph::graph_ui::GraphUiPart;
 use super::node_graph::{document_node_definitions, node_inspector};
 use super::utility_types::error::EditorError;
 use super::utility_types::layers_in_view::LayersInView;
@@ -199,7 +200,7 @@ pub struct DocumentMessageHandler {
 	/// The layer under the pointer in the Layers panel, which gets a hover outline in the viewport.
 	#[serde(skip)]
 	layers_panel_hovered_layer: Option<LayerNodeIdentifier>,
-	/// The layers the frontend shows in view, the only ones it's sent the details and thumbnails of.
+	/// The layers in view in the Layers panel or the node graph, the only ones thumbnails are rendered for.
 	#[serde(skip)]
 	pub layers_in_view: LayersInView,
 	/// Whether or not the editor has executed the network to render the document yet. If this is opened as an inactive tab, it won't be loaded initially because the active tab is prioritized.
@@ -680,7 +681,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.breadcrumb_network_path.push(node_id);
 				self.selection_network_path.clone_from(&self.breadcrumb_network_path);
 				self.network_interface.unload_import_export_ports(&self.breadcrumb_network_path);
-				responses.add(NodeGraphMessage::UnloadWires);
 				responses.add(NodeGraphMessage::SendGraph);
 				responses.add(DocumentMessage::ZoomCanvasToFitAll);
 				responses.add(NodeGraphMessage::UpdateNodeGraphWidth);
@@ -699,20 +699,19 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					self.network_interface.cancel_drag(&self.selection_network_path);
 					self.node_graph_handler.select_if_not_dragged = None;
 					self.node_graph_handler.nodes_added_in_drag = false;
-					self.node_graph_handler.stop_gliding(&self.network_interface, responses);
 					responses.add(NodeGraphMessage::UpdateWireInsertionPreview);
+					responses.add(PortfolioMessage::UpdateGraphUi { part: GraphUiPart::All });
 				}
 				// Abort dragging a dot out of a connector, before the dot has appeared
 				else if self.node_graph_handler.dot_drag_out.is_some() {
 					self.node_graph_handler.dot_drag_out = None;
 				}
 				// Abort box selection
-				else if self.node_graph_handler.box_selection_start.is_some() {
-					self.node_graph_handler.box_selection_start = None;
+				else if self.node_graph_handler.box_selection.is_some() {
 					responses.add(NodeGraphMessage::SelectedNodesSet {
 						nodes: self.node_graph_handler.selection_before_pointer_down.clone(),
 					});
-					responses.add(FrontendMessage::UpdateBox { box_selection: None });
+					self.node_graph_handler.set_box_selection(None, responses);
 				}
 				// Abort wire in progress of being connected
 				else if self.node_graph_handler.wire_in_progress_from_connector.is_some() {
@@ -744,7 +743,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					self.selection_network_path.clone_from(&self.breadcrumb_network_path);
 				}
 				self.network_interface.unload_import_export_ports(&self.breadcrumb_network_path);
-				responses.add(NodeGraphMessage::UnloadWires);
 				responses.add(NodeGraphMessage::SendGraph);
 				responses.add(DocumentMessage::PTZUpdate);
 				responses.add(NodeGraphMessage::UpdateNodeGraphWidth);
@@ -800,24 +798,21 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::GraphViewOverlay { open } => {
 				let opened = !self.graph_view_overlay_open && open;
 				self.graph_view_overlay_open = open;
+				self.node_graph_handler.graph_ui.graph_view_toggled(responses);
 
 				responses.add(FrontendMessage::UpdateGraphViewOverlay { open });
-				responses.add(FrontendMessage::UpdateGraphFadeArtwork {
-					percentage: self.graph_fade_artwork_percentage,
-				});
 
 				// Update the tilt menu bar buttons to be disabled when the graph is open
 				responses.add(MenuBarMessage::SendLayout);
 
 				responses.add(DocumentMessage::RenderRulers);
 				responses.add(DocumentMessage::RenderScrollbars);
+				responses.add(PortfolioMessage::SubmitActiveGraphRender);
 				if opened {
-					responses.add(NodeGraphMessage::UnloadWires);
 					responses.add(NodeGraphMessage::UpdateNodeGraphWidth);
 				}
 				if open {
 					responses.add(ToolMessage::DeactivateTools);
-					responses.add(OverlaysMessage::Draw); // Clear the overlays
 					responses.add(NavigationMessage::CanvasTiltSet { angle_radians: 0. });
 					responses.add(NodeGraphMessage::UpdateGraphBarRight);
 					responses.add(NodeGraphMessage::SendGraph);
@@ -827,6 +822,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					if self.end_node_graph_wire_in_progress(responses) {
 						responses.add(DocumentMessage::AbortTransaction);
 					}
+					self.node_graph_handler.abort_node_drag(&mut self.network_interface, &self.selection_network_path, responses);
 
 					responses.add(ToolMessage::ActivateTool { tool_type: *current_tool });
 					responses.add(OverlaysMessage::Draw); // Redraw overlays when graph is closed
@@ -1545,6 +1541,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				self.chain_node_range_selection_reference = Some(node_id);
 			}
 			DocumentMessage::SetActivePanel { active_panel } => {
+				let selection_network_path = self.selection_network_path.clone();
 				match active_panel {
 					PanelType::Document => {
 						if self.graph_view_overlay_open {
@@ -1558,7 +1555,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				}
 				responses.add(InspectorMessage::Refresh);
 				responses.add(NodeGraphMessage::UpdateLayerPanel);
-				responses.add(NodeGraphMessage::UpdateInSelectedNetwork);
+				if self.graph_view_overlay_open && self.selection_network_path != selection_network_path {
+					responses.add(PortfolioMessage::UpdateGraphUi { part: GraphUiPart::All });
+				}
 			}
 			DocumentMessage::SetBlendModeForSelectedLayers { blend_mode } => {
 				for layer in self.network_interface.selected_nodes().selected_layers_except_artboards(&self.network_interface) {
@@ -1567,15 +1566,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::SetGraphFadeArtwork { percentage } => {
 				self.graph_fade_artwork_percentage = percentage;
-				responses.add(FrontendMessage::UpdateGraphFadeArtwork { percentage });
-			}
-			DocumentMessage::SetLayerNameInGraph { node_id, name } => {
-				responses.add(NodeGraphMessage::SetDisplayName {
-					node_id,
-					network_path: self.breadcrumb_network_path.clone(),
-					alias: name,
-					skip_adding_history_step: false,
-				});
+				responses.add(PortfolioMessage::SubmitActiveGraphRender);
 			}
 			DocumentMessage::SetLayersPanelHoveredLayer { id } => {
 				let layer = id.filter(|id| self.network_interface.is_layer(id, &[])).map(LayerNodeIdentifier::new_unchecked);
@@ -2090,6 +2081,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					responses.add(NodeGraphMessage::UpdateBoxSelection);
 					responses.add(NodeGraphMessage::UpdateHoveredConnector);
 					responses.add(NodeGraphMessage::UpdateImportsExports);
+					responses.add(PortfolioMessage::SubmitActiveGraphRender);
 
 					responses.add(FrontendMessage::UpdateNodeGraphTransform {
 						translation: transform.translation.into(),
@@ -2714,8 +2706,6 @@ impl DocumentMessageHandler {
 		responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 		responses.add(NodeGraphMessage::SelectedNodesUpdated);
 		responses.add(NodeGraphMessage::ForceRunDocumentGraph);
-		responses.add(NodeGraphMessage::UnloadWires);
-		responses.add(NodeGraphMessage::SendWires);
 	}
 
 	/// Keeps the graph showing the open network across a reconcile, which can rebuild its view state or remove it.
@@ -2771,8 +2761,6 @@ impl DocumentMessageHandler {
 		responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 		responses.add(NodeGraphMessage::SelectedNodesUpdated);
 		responses.add(NodeGraphMessage::ForceRunDocumentGraph);
-		responses.add(NodeGraphMessage::UnloadWires);
-		responses.add(NodeGraphMessage::SendWires);
 	}
 
 	pub fn serialize_document(&self) -> String {
@@ -3070,9 +3058,6 @@ impl DocumentMessageHandler {
 	}
 
 	pub fn undo_with_history(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
-		// Settled before storage moves, so the glide's offsets don't outlive the step
-		self.node_graph_handler.stop_gliding(&self.network_interface, responses);
-
 		let stored_name = self.stored_name().map(str::to_string);
 		// Alone, the step enters history first so it stays on the History panel once undone
 		if !self.is_in_session() {
@@ -3085,8 +3070,6 @@ impl DocumentMessageHandler {
 	}
 
 	pub fn redo_with_history(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
-		self.node_graph_handler.stop_gliding(&self.network_interface, responses);
-
 		let stored_name = self.stored_name().map(str::to_string);
 		if self.history.redo() {
 			self.follow_storage_changes(stored_name, responses);
@@ -3096,8 +3079,6 @@ impl DocumentMessageHandler {
 
 	/// Takes back the open transaction along with the `undo_count - 1` steps before it, leaving nothing to redo.
 	fn abort_steps(&mut self, document_id: DocumentId, undo_count: usize, byte_store: &dyn ResourceStorage, responses: &mut VecDeque<Message>) {
-		self.node_graph_handler.stop_gliding(&self.network_interface, responses);
-
 		let open_transaction_has_edits = self.network_interface.transaction_status() == TransactionStatus::Modified;
 		if open_transaction_has_edits {
 			// Staged so they are taken back with the steps before them
@@ -3126,7 +3107,6 @@ impl DocumentMessageHandler {
 			return;
 		}
 		self.end_history_preview(viewport, responses);
-		self.node_graph_handler.stop_gliding(&self.network_interface, responses);
 		responses.add(EventMessage::ToolAbort);
 		self.apply_history_line_change(document_id, rev, change, byte_store, responses);
 	}
@@ -3141,7 +3121,6 @@ impl DocumentMessageHandler {
 		}
 		let Some(past) = self.history.interface_at(rev) else { return };
 
-		self.node_graph_handler.stop_gliding(&self.network_interface, responses);
 		responses.add(EventMessage::ToolAbort);
 		let replaced = self.install_history_snapshot(past, viewport);
 		let current = self.history_preview.take().map_or(replaced, |preview| preview.current);
@@ -3194,8 +3173,6 @@ impl DocumentMessageHandler {
 	fn show_installed_interface(&self, responses: &mut VecDeque<Message>) {
 		responses.add(NodeGraphMessage::SelectedNodesUpdated);
 		responses.add(NodeGraphMessage::ForceRunDocumentGraph);
-		responses.add(NodeGraphMessage::UnloadWires);
-		responses.add(NodeGraphMessage::SendWires);
 		responses.add(DocumentMessage::DocumentStructureChanged);
 		responses.add(OverlaysMessage::Draw);
 		responses.add(EventMessage::SelectionChanged);
@@ -5131,7 +5108,7 @@ mod document_message_handler_tests {
 		let document = portfolio.documents.get_mut(&document_id).unwrap();
 		portfolio
 			.executor
-			.submit_node_graph_evaluation(document, document_id, glam::UVec2::ONE, 1., Default::default(), merged, true, DVec2::ZERO)
+			.submit_node_graph_evaluation(document, document_id, glam::UVec2::ONE, 1., Default::default(), merged, true, DVec2::ZERO, None)
 			.unwrap();
 		editor.runtime.update();
 		editor.runtime.run().await;

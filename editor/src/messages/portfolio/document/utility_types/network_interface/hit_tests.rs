@@ -1,4 +1,5 @@
 use super::*;
+use graph_ui::geometry::WireEnd;
 use graphene_std::vector::misc::dvec2_to_point;
 use kurbo::{DEFAULT_ACCURACY, ParamCurveNearest};
 
@@ -51,13 +52,10 @@ impl NodeNetworkInterface {
 	/// The first of the node's parts, its body last, that `find` picks something from. Each part is given in node graph space where the node sits in its
 	/// grid cell, and an input by its index rather than the row a node draws it in.
 	pub(crate) fn find_node_part<R>(&self, node_id: &NodeId, network_path: &[NodeId], mut find: impl FnMut(Part, &PartTarget) -> Option<R>) -> Option<R> {
-		let rows_are_inputs = self.is_layer(node_id, network_path) || self.is_redirect_dot(node_id, network_path);
-		let inputs = &self.document_node(node_id, network_path)?.inputs;
-
 		self.with_layout(network_path, |layout| {
-			layout.find_part(node_id, |target| {
+			layout.find_part(node_id, |geometry, target| {
 				let part = match target.part {
-					Part::Input(row) if !rows_are_inputs => Part::Input(input_in_row(inputs, row as usize)? as u32),
+					Part::Input(place) => Part::Input(geometry.input_at(place)? as u32),
 					part => part,
 				};
 				find(part, target)
@@ -74,13 +72,11 @@ impl NodeNetworkInterface {
 		};
 
 		let point = network_metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport.inverse().transform_point2(click);
-		// Each node is pressed where it's drawn, even while gliding into its grid cell
-		let glide_offsets = self.glide_offsets(network_path);
 		let reaching = self.nodes_reaching(point, network_path);
 		let clicked_nodes = self.with_layout(network_path, |layout| {
 			reaching
 				.into_iter()
-				.filter(|node_id| layout.body(node_id).is_some_and(|body| body.contains(point - glide_offsets.node(node_id))))
+				.filter(|node_id| layout.geometry(node_id).is_some_and(|geometry| geometry.body().contains(point)))
 				.collect::<Vec<_>>()
 		})?;
 		// Redirect dots are drawn above nodes, which are drawn above layer chains, so the topmost clicked one is found in that order
@@ -103,7 +99,6 @@ impl NodeNetworkInterface {
 		};
 
 		let point = network_metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport.inverse().transform_point2(click);
-		let glide_offsets = self.glide_offsets(network_path);
 
 		let wanted = match click_target_type {
 			LayerClickTargetTypes::Visibility => Part::Visibility,
@@ -113,7 +108,6 @@ impl NodeNetworkInterface {
 		};
 
 		self.nodes_reaching(point, network_path).into_iter().find(|node_id| {
-			let point = point - glide_offsets.node(node_id);
 			self.find_node_part(node_id, network_path, |part, target| (part == wanted && target.contains(point)).then_some(()))
 				.is_some()
 		})
@@ -121,28 +115,18 @@ impl NodeNetworkInterface {
 
 	/// The dimmed connector for adding an import (or else export) under `point`, given in node graph space, as the index it adds with its center.
 	pub fn empty_import_export_connector_at(&self, point: DVec2, is_import: bool, network_path: &[NodeId]) -> Option<(usize, DVec2)> {
-		let glide_offsets = self.glide_offsets(network_path);
-		let point = point - if is_import { glide_offsets.imports } else { glide_offsets.exports };
-
 		// The same reach as an import (output) or export (input) port's click target
-		self.empty_import_export_connectors(is_import, network_path)
-			.into_iter()
-			.find(|(_, center)| port_click_target(side_port_bounds(*center, !is_import)).intersect_point_no_stroke(point))
+		self.empty_import_export_connectors(is_import, network_path).into_iter().find(|(index, center)| match is_import {
+			true => PartTarget::output_port(*center, *index as u32).contains(point),
+			false => PartTarget::input_port(*center, *index as u32).contains(point),
+		})
 	}
 
 	/// The import or export with its name under `point`, given in node graph space.
-	pub fn import_export_name_from_point(&self, point: DVec2, network_path: &[NodeId]) -> Option<ImportOrExport> {
-		let glide_offsets = self.glide_offsets(network_path);
+	pub fn import_export_name_from_point(&self, point: DVec2, network_path: &[NodeId]) -> Option<NetworkConnectorKey> {
 		self.import_export_name_bounds(network_path)
 			.into_iter()
-			.find(|(import_or_export, [name_min, name_max])| {
-				let point = point
-					- match import_or_export {
-						ImportOrExport::Import(_) => glide_offsets.imports,
-						ImportOrExport::Export(_) => glide_offsets.exports,
-					};
-				name_min.cmple(point).all() && point.cmple(*name_max).all()
-			})
+			.find(|(_, [name_min, name_max])| name_min.cmple(point).all() && point.cmple(*name_max).all())
 			.map(|(import_or_export, _)| import_or_export)
 	}
 
@@ -170,14 +154,13 @@ impl NodeNetworkInterface {
 	}
 
 	/// The input fed by a wire passing within `tolerance` of the point (in node graph space), for placing a dot on it. Only wires a dot can bend are found.
-	pub fn wire_input_from_point(&self, point: DVec2, tolerance: f64, wire_style: GraphWireStyle, network_path: &[NodeId]) -> Option<InputConnector> {
+	pub fn wire_input_from_point(&self, point: DVec2, tolerance: f64, wire_style: WireStyle, network_path: &[NodeId]) -> Option<InputConnector> {
 		let target = dvec2_to_point(point);
-		let glide_offsets = self.glide_offsets(network_path);
 		self.node_graph_input_connectors(network_path)
 			.into_iter()
 			.filter(|input| self.can_bend_wire_into(input, network_path))
 			.filter_map(|input| {
-				let (wire, _, _) = self.gliding_vector_wire_from_input(&input, wire_style, &glide_offsets, network_path)?;
+				let (wire, _) = self.vector_wire_from_input(&input, wire_style, network_path)?;
 				let distance = wire
 					.segments()
 					.map(|segment| segment.nearest(target, DEFAULT_ACCURACY).distance_sq.sqrt())
@@ -196,13 +179,11 @@ impl NodeNetworkInterface {
 		};
 
 		let point = network_metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport.inverse().transform_point2(click);
-		let glide_offsets = self.glide_offsets(network_path);
 		let covering_dot = self.redirect_dot_from_click(click, network_path);
 		self.nodes_reaching(point, network_path)
 			.iter()
 			.filter(|node_id| covering_dot.is_none_or(|dot| dot == **node_id))
 			.filter_map(|node_id| {
-				let point = point - glide_offsets.node(node_id);
 				self.find_node_part(node_id, network_path, |part, target| match part {
 					Part::Input(index) if target.contains(point) => Some(InputConnector::node_at_index(*node_id, index as usize)),
 					_ => None,
@@ -210,11 +191,9 @@ impl NodeNetworkInterface {
 			})
 			.find(|input_connector| !self.is_wired_dot_input(input_connector, network_path))
 			.or_else(|| {
-				self.with_import_export_ports(network_path, |import_export_ports| {
-					import_export_ports.clicked_input_port_from_point(point - glide_offsets.exports).map(InputConnector::Export)
-				})
-				.flatten()
-				.filter(|_| covering_dot.is_none())
+				self.with_import_export_ports(network_path, |import_export_ports| import_export_ports.clicked_input_port_from_point(point).map(InputConnector::Export))
+					.flatten()
+					.filter(|_| covering_dot.is_none())
 			})
 	}
 
@@ -226,14 +205,12 @@ impl NodeNetworkInterface {
 		};
 
 		let point = network_metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport.inverse().transform_point2(click);
-		let glide_offsets = self.glide_offsets(network_path);
 		// A redirect dot is drawn above everything else, so where it covers other ports, only its own can be pressed
 		let covering_dot = self.redirect_dot_from_click(click, network_path);
 		self.nodes_reaching(point, network_path)
 			.iter()
 			.filter(|node_id| covering_dot.is_none_or(|dot| dot == **node_id))
 			.filter_map(|node_id| {
-				let point = point - glide_offsets.node(node_id);
 				self.find_node_part(node_id, network_path, |part, target| match part {
 					Part::Output(index) if target.contains(point) => Some(OutputConnector::node(*node_id, index as usize)),
 					_ => None,
@@ -242,7 +219,7 @@ impl NodeNetworkInterface {
 			.next()
 			.or_else(|| {
 				self.with_import_export_ports(network_path, |import_export_ports| {
-					import_export_ports.clicked_output_port_from_point(point - glide_offsets.imports).map(OutputConnector::Import)
+					import_export_ports.clicked_output_port_from_point(point).map(OutputConnector::Import)
 				})
 				.flatten()
 				.filter(|_| covering_dot.is_none())
@@ -250,20 +227,30 @@ impl NodeNetworkInterface {
 	}
 
 	pub fn input_position(&self, input_connector: &InputConnector, network_path: &[NodeId]) -> Option<DVec2> {
-		match input_connector {
-			InputConnector::Node { node_id, input_index } => self.node_input_anchor(node_id, *input_index, network_path),
-			InputConnector::Export(export_index) => self
-				.with_import_export_ports(network_path, |import_export_ports| import_export_ports.input_port_position(*export_index))
-				.flatten(),
-		}
+		Some(self.input_end(input_connector, network_path)?.position)
 	}
 
 	pub fn output_position(&self, output_connector: &OutputConnector, network_path: &[NodeId]) -> Option<DVec2> {
+		Some(self.output_end(output_connector, network_path)?.position)
+	}
+
+	pub fn input_end(&self, input_connector: &InputConnector, network_path: &[NodeId]) -> Option<WireEnd> {
+		match input_connector {
+			InputConnector::Node { node_id, input_index } => self.with_layout(network_path, |layout| layout.geometry(node_id)?.input_end(*input_index)).flatten(),
+			InputConnector::Export(export_index) => self
+				.with_import_export_ports(network_path, |import_export_ports| import_export_ports.input_port_position(*export_index))
+				.flatten()
+				.map(|position| WireEnd { position, vertical: false }),
+		}
+	}
+
+	pub fn output_end(&self, output_connector: &OutputConnector, network_path: &[NodeId]) -> Option<WireEnd> {
 		match output_connector {
-			OutputConnector::Node { node_id, output_index } => self.node_output_anchor(node_id, *output_index, network_path),
+			OutputConnector::Node { node_id, output_index } => self.with_layout(network_path, |layout| layout.geometry(node_id)?.output_end(*output_index)).flatten(),
 			OutputConnector::Import(import_index) => self
 				.with_import_export_ports(network_path, |import_export_ports| import_export_ports.output_port_position(*import_index))
-				.flatten(),
+				.flatten()
+				.map(|position| WireEnd { position, vertical: false }),
 		}
 	}
 
@@ -323,49 +310,10 @@ impl NodeNetworkInterface {
 		Some((node_graph_to_viewport * Quad::from_box(bounds)).bounding_box())
 	}
 
-	pub fn collect_layer_widths(&self, network_path: &[NodeId]) -> (HashMap<NodeId, u32>, HashMap<NodeId, u32>, HashMap<NodeId, bool>) {
-		let Some(network_metadata) = self.network_metadata(network_path) else {
-			log::error!("Could not get nested network_metadata in collect_layer_widths");
-			return (HashMap::new(), HashMap::new(), HashMap::new());
-		};
-		let nodes = network_metadata
-			.persistent_metadata
-			.node_metadata
-			.keys()
-			.filter_map(|node_id| if self.is_layer(node_id, network_path) { Some(*node_id) } else { None })
-			.collect::<Vec<_>>();
-		let layer_widths = nodes
-			.iter()
-			.filter_map(|node_id| self.layer_width(node_id, network_path).map(|layer_width| (*node_id, layer_width)))
-			.collect::<HashMap<NodeId, u32>>();
-		let chain_widths = nodes.iter().map(|node_id| (*node_id, self.chain_width(node_id, network_path))).collect::<HashMap<NodeId, u32>>();
-		let has_left_input_wire = nodes
-			.iter()
-			.map(|node_id| {
-				(
-					*node_id,
-					!self
-						.upstream_flow_back_from_nodes(vec![*node_id], network_path, FlowType::HorizontalFlow)
-						.skip(1)
-						.all(|node_id| self.is_chain(&node_id, network_path)),
-				)
-			})
-			.collect::<HashMap<NodeId, bool>>();
-
-		(layer_widths, chain_widths, has_left_input_wire)
+	pub fn has_left_input_wire(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
+		!self
+			.upstream_flow_back_from_nodes(vec![*node_id], network_path, FlowType::HorizontalFlow)
+			.skip(1)
+			.all(|node_id| self.is_chain(&node_id, network_path))
 	}
-}
-
-/// The input drawn in `row` of a node, where the primary input's row is drawn even while it has no port.
-fn input_in_row(inputs: &[NodeInput], row: usize) -> Option<usize> {
-	let mut current_row = 0;
-	for (index, input) in inputs.iter().enumerate() {
-		if input.is_exposed() && current_row == row {
-			return Some(index);
-		}
-		if index == 0 || input.is_exposed() {
-			current_row += 1;
-		}
-	}
-	None
 }
