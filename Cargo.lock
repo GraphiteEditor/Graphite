@@ -2498,6 +2498,7 @@ dependencies = [
  "futures",
  "glam",
  "graph-craft",
+ "graph-ui-types",
  "graphene-animation",
  "graphene-application-io",
  "graphene-canvas-utils",
@@ -2533,6 +2534,44 @@ dependencies = [
  "criterion",
  "glam",
  "smallvec",
+]
+
+[[package]]
+name = "graph-ui"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "glam",
+ "graph-craft",
+ "graph-ui-icons",
+ "graph-ui-types",
+ "graphene-std",
+ "graphic-types",
+ "node-macro",
+ "rendering",
+ "svg-convert",
+ "text-nodes",
+ "vector-types",
+ "vello_gpu",
+]
+
+[[package]]
+name = "graph-ui-icons"
+version = "0.0.0"
+
+[[package]]
+name = "graph-ui-types"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "dyn-any",
+ "glam",
+ "graph-layout",
+ "graphene-hash",
+ "graphic-types",
+ "serde",
+ "tsify",
+ "wasm-bindgen",
 ]
 
 [[package]]
