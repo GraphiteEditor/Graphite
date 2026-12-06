@@ -3,7 +3,7 @@ use crate::messages::frontend::FrontendMessage;
 use atlas::ThumbnailAtlasLayout;
 use glam::{DAffine2, DVec2, UVec2};
 use graph_craft::application_io::PlatformEditorApi;
-use graph_craft::document::{NodeId, NodeNetwork};
+use graph_craft::document::NodeId;
 use graphene_std::application_io::{ApplicationIo, Texture};
 use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::gradient::Gradient;
@@ -17,7 +17,6 @@ use graphene_std::transform::Footprint;
 use graphene_std::vector::Vector;
 use graphene_std::{Artboard, Color, Context, ContextFeatures, Graphic};
 use interpreted_executor::dynamic_executor::DynamicExecutor;
-use interpreted_executor::layer_paths::layer_content;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -83,12 +82,9 @@ impl Thumbnails {
 	}
 
 	/// Finds the proto node giving each layer's content in the newly compiled graph, marking the layers whose proto node changed as stale.
-	pub fn update_sources(&mut self, layer_paths: &[Vec<NodeId>], network: &NodeNetwork, executor: &DynamicExecutor) {
-		// O(layers * depth)
-		let sources: HashMap<NodeId, NodeId> = layer_paths
-			.iter()
-			.filter_map(|layer_path| Some((*layer_path.last()?, thumbnail_source(layer_path, network, executor)?)))
-			.collect();
+	pub fn update_sources(&mut self, layers: &[(NodeId, Vec<NodeId>)], executor: &DynamicExecutor) {
+		let source_map = executor.tree().source_map();
+		let sources: HashMap<NodeId, NodeId> = layers.iter().filter_map(|(layer, source)| Some((*layer, source_map.get(source.as_slice())?.0))).collect();
 
 		// A proto node's ID hashes everything upstream of it, so a layer whose source kept its ID shows the same content
 		let changed = sources.iter().filter(|(layer, source)| self.sources.get(layer) != Some(source));
@@ -295,13 +291,6 @@ impl ThumbnailContent {
 		};
 		expand_to_thumbnail_aspect(bounds)
 	}
-}
-
-/// The proto node giving the content a layer's thumbnail shows, which is only what the layer adds if it extends the stack below it.
-fn thumbnail_source(layer_path: &[NodeId], network: &NodeNetwork, executor: &DynamicExecutor) -> Option<NodeId> {
-	let source = layer_content(layer_path, network)?.source(network)?;
-
-	executor.tree().source_map().get(source.as_slice()).map(|(id, _)| *id)
 }
 
 /// Converts the other kinds of graphical content into a graphic.

@@ -3,7 +3,7 @@ use crate::messages::portfolio::document::node_graph::document_node_definitions:
 use crate::messages::portfolio::document::node_graph::utility_types::NodeEvaluationError;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
-use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface};
+use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface, RootNode};
 use crate::messages::prelude::*;
 use glam::{DAffine2, DVec2, UVec2};
 use graph_craft::application_io::resource::ResourceRegistry;
@@ -22,7 +22,7 @@ use graphene_std::transform::Footprint;
 use graphene_std::vector::{Vector, VectorGeometry, graphic_types, no_paths, path, paths_from_list_row_attributes};
 use graphene_std::{ATTR_TRANSFORM, Artboard, ContextOverrides, Graphic, NodeParameter};
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
-use interpreted_executor::layer_paths::write_layer_paths;
+use interpreted_executor::layer_paths::{layer_content, write_layer_paths};
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
@@ -309,9 +309,11 @@ impl NodeGraphExecutor {
 
 		let graph_hash = document.network_interface.network_hash().wrapping_add(document.resources.resolved_hash());
 		if graph_hash != self.node_graph_hash || self.node_graph_document != Some(document_id) || ignore_hash {
-			let network = document.network_interface.document_network().clone();
+			let mut network = document.network_interface.document_network().clone();
 			let previewed = document.network_interface.previewed_nodes();
 			let layers = document.network_interface.layer_paths();
+			prepare_network(&mut network, &previewed, &layers);
+			let thumbnails = thumbnail_sources(&network, &layers);
 			self.node_graph_hash = graph_hash;
 			self.node_graph_document = Some(document_id);
 
@@ -321,8 +323,7 @@ impl NodeGraphExecutor {
 				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 					network,
 					resources,
-					previewed,
-					layers,
+					thumbnails,
 					observations: self.observations(&document.network_interface),
 				}))
 				.map_err(|e| e.to_string())?;
@@ -463,7 +464,8 @@ impl NodeGraphExecutor {
 
 	/// Evaluates a node graph for export
 	pub fn submit_document_export(&mut self, document: &mut DocumentMessageHandler, export_config: ExportConfig) -> Result<(), String> {
-		let network = network_as_compiled(&document.network_interface);
+		let mut network = document.network_interface.document_network().clone();
+		prepare_network(&mut network, &document.network_interface.previewed_nodes(), &document.network_interface.layer_paths());
 
 		let export_format = if export_config.file_type == FileType::Svg {
 			graphene_std::application_io::ExportFormat::Svg
@@ -852,6 +854,10 @@ impl NodeGraphExecutor {
 			return;
 		}
 
+		let layers = document.network_interface.layer_paths();
+		prepare_network(&mut network, &[], &layers);
+		let thumbnails = thumbnail_sources(&network, &layers);
+
 		let resources = document.resources.registry.clone();
 		let fill_measurement = Observation {
 			node_path: full_path,
@@ -863,8 +869,7 @@ impl NodeGraphExecutor {
 			.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 				network,
 				resources,
-				previewed: Vec::new(),
-				layers: document.network_interface.layer_paths(),
+				thumbnails,
 				observations: HashMap::from([(ObservationKey::FillMeasurement, fill_measurement)]),
 			}))
 			.is_err()
@@ -1199,12 +1204,26 @@ pub(crate) fn redirect_export_chain(network: &mut NodeNetwork, full_path: &[Node
 	}
 }
 
-fn network_as_compiled(interface: &NodeNetworkInterface) -> NodeNetwork {
-	let mut network = interface.document_network().clone();
-	apply_previews(&mut network, &interface.previewed_nodes());
-	write_layer_paths(&mut network, &interface.layer_paths());
+fn prepare_network(network: &mut NodeNetwork, previewed: &[(Vec<NodeId>, RootNode)], layers: &[Vec<NodeId>]) {
+	apply_previews(network, previewed);
+	write_layer_paths(network, layers);
+}
 
-	network
+/// Replaces each network's primary export with its previewed node.
+pub(crate) fn apply_previews(network: &mut NodeNetwork, previewed: &[(Vec<NodeId>, RootNode)]) {
+	for (network_path, previewed) in previewed {
+		let Some(nested) = network.nested_network_mut(network_path) else { continue };
+		let Some(export) = nested.exports.first_mut() else { continue };
+		*export = NodeInput::node(previewed.node_id, previewed.output_index);
+	}
+}
+
+/// The node giving the content each layer's thumbnail shows, which is only what the layer adds if it extends the stack below it.
+fn thumbnail_sources(network: &NodeNetwork, layers: &[Vec<NodeId>]) -> Vec<(NodeId, Vec<NodeId>)> {
+	// O(layers * depth)
+	let source = |layer: &Vec<NodeId>| Some((*layer.last()?, layer_content(layer, network)?.source(network)?));
+
+	layers.iter().filter_map(source).collect()
 }
 
 fn copied_layers(interface: &NodeNetworkInterface, layers: &[LayerNodeIdentifier]) -> Option<(NodeNetwork, [DVec2; 2])> {
@@ -1216,7 +1235,8 @@ fn copied_layers(interface: &NodeNetworkInterface, layers: &[LayerNodeIdentifier
 		_ => return None,
 	};
 
-	let mut network = network_as_compiled(interface);
+	let mut network = interface.document_network().clone();
+	prepare_network(&mut network, &interface.previewed_nodes(), &interface.layer_paths());
 	let mut below = NodeInput::type_default(stack, true);
 	let mut bounds = None;
 	for &layer in layers {
@@ -1325,14 +1345,17 @@ mod test {
 			network.inline_definitions().map_err(|error| error.to_string())?;
 			let instrumented = Instrumented::new(&network);
 
+			let layers = document.network_interface.layer_paths();
+			prepare_network(&mut network, &[], &layers);
+			let thumbnails = thumbnail_sources(&network, &layers);
+
 			let resources = document.resources.registry.clone();
 
 			self.sender
 				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 					network,
 					resources,
-					previewed: Vec::new(),
-					layers: document.network_interface.layer_paths(),
+					thumbnails,
 					observations: self.observations(&document.network_interface),
 				}))
 				.map_err(|e| e.to_string())?;

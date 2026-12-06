@@ -1,7 +1,6 @@
 use super::*;
 use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
-use crate::messages::portfolio::document::utility_types::network_interface::RootNode;
 use crate::task::{Spawn, Spawner, Task};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
@@ -19,7 +18,6 @@ use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::style::RenderMode;
 use graphene_std::{Context, NodeError, Poll};
 use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
-use interpreted_executor::layer_paths::write_layer_paths;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use observer::Observer;
 pub use observer::{InspectResult, InspectedContext, Observation, ObservedConnector, ObservedValue};
@@ -128,10 +126,7 @@ pub enum GraphRuntimeRequest {
 pub struct GraphUpdate {
 	pub(super) network: NodeNetwork,
 	pub(super) resources: ResourceRegistry,
-	/// The node each network renders in place of its export, paired with that network's path.
-	pub(super) previewed: Vec<(Vec<NodeId>, RootNode)>,
-	/// Full path from the root network to every layer, which are the nodes with thumbnails.
-	pub(super) layers: Vec<Vec<NodeId>>,
+	pub(super) thumbnails: Vec<(NodeId, Vec<NodeId>)>,
 	/// The connectors whose values are sent back after each evaluation, replacing those observed before.
 	pub(super) observations: HashMap<ObservationKey, Observation>,
 }
@@ -206,14 +201,11 @@ impl NodeRuntime {
 		while let Ok(request) = self.receiver.try_recv() {
 			match request {
 				GraphRuntimeRequest::GraphUpdate(GraphUpdate {
-					mut network,
+					network,
 					resources,
-					previewed,
-					layers,
+					thumbnails,
 					observations,
 				}) => {
-					apply_previews(&mut network, &previewed);
-					write_layer_paths(&mut network, &layers);
 					self.observer.replace_all(observations);
 					self.resources = resources;
 
@@ -221,7 +213,7 @@ impl NodeRuntime {
 					self.node_graph_warnings.clear();
 					let result = self.update_network(network.clone());
 					if result.is_ok() {
-						self.thumbnails.update_sources(&layers, &network, &self.executor);
+						self.thumbnails.update_sources(&thumbnails, &self.executor);
 						self.old_graph = Some(network);
 					}
 
@@ -588,15 +580,6 @@ impl NodeRuntime {
 		self.thumbnails.render_stale(&self.executor, &self.editor_api, responses).await;
 
 		dropped_thumbnails
-	}
-}
-
-/// Replaces each network's primary export with its previewed node.
-pub(crate) fn apply_previews(network: &mut NodeNetwork, previewed: &[(Vec<NodeId>, RootNode)]) {
-	for (network_path, previewed) in previewed {
-		let Some(nested) = network.nested_network_mut(network_path) else { continue };
-		let Some(export) = nested.exports.first_mut() else { continue };
-		*export = NodeInput::node(previewed.node_id, previewed.output_index);
 	}
 }
 
