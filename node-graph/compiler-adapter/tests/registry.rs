@@ -50,7 +50,7 @@ fn every_scope_injecting_node_is_a_global_injection() {
 		.collect();
 	expected.sort_unstable();
 
-	assert!(!expected.is_empty());
+	assert_ne!(expected, Vec::<String>::new());
 	assert_eq!(keys, expected);
 }
 
