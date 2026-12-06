@@ -423,7 +423,11 @@ fn compute_circular_subpath_details(left: DVec2, arc_point: DVec2, right: DVec2,
 	let center_to_arc_point = arc_point - center;
 
 	// Based on https://pomax.github.io/bezierinfo/#circles_cubic
-	let handle_offset_factor = if let Some(angle) = angle { 4. / 3. * (angle / 4.).tan() } else { 0.551784777779014 };
+	let handle_offset_factor = if let Some(angle) = angle {
+		4. / 3. * (angle / 4.).tan()
+	} else {
+		super::shapes::HANDLE_OFFSET_FACTOR
+	};
 
 	let p1 = dvec2_to_point(left - (left - center).perp() * handle_offset_factor);
 	let p2 = dvec2_to_point(arc_point + center_to_arc_point.perp() * handle_offset_factor);

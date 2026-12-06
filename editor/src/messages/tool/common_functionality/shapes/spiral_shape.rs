@@ -14,7 +14,7 @@ use crate::messages::tool::tool_messages::tool_prelude::*;
 use glam::DAffine2;
 use graph_craft::document::NodeInput;
 use graph_craft::document::value::TaggedValue;
-use graphene_std::vector::algorithms::shapes::{calculate_growth_factor, spiral_point};
+use graphene_std::vector::algorithms::shapes::SpiralCurve;
 use graphene_std::vector::misc::SpiralType;
 use std::collections::VecDeque;
 
@@ -83,11 +83,10 @@ impl ShapeGizmoHandler for SpiralGizmoHandler {
 
 /// Calculates the position of a spiral endpoint at a given angle offset (0 = start, TAU = end).
 pub fn calculate_spiral_endpoints(layer: LayerNodeIdentifier, document: &DocumentMessageHandler, viewport: DAffine2, theta: f64) -> Option<DVec2> {
-	let (spiral_type, start_angle, a, outer_radius, turns, _) = extract_spiral_parameters(layer, document)?;
-	let b = calculate_growth_factor(a, turns, outer_radius, spiral_type);
-	let theta = turns * theta + start_angle.to_radians();
+	let (spiral_type, start_angle, inner_radius, outer_radius, turns, _) = extract_spiral_parameters(layer, document)?;
+	let spiral = SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, start_angle.to_radians());
 
-	Some(viewport.transform_point2(spiral_point(theta, a, b, spiral_type)))
+	Some(viewport.transform_point2(spiral.point(turns * theta)))
 }
 
 #[derive(Default)]
