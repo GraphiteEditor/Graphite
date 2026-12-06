@@ -12,9 +12,10 @@ use graphene_compiler::ids::{DocumentId, NetworkLocation};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
-use graphene_compiler_adapter::{import_document, registry_description, value_injection};
+use graphene_compiler_adapter::{RegistryExpansion, import_document, registry_description, value_injection};
 use graphene_std::animation::curve_value;
 use graphene_std::math_nodes::reciprocal;
+use graphene_std::memo::memoize;
 use graphene_std::platform_application_io::resolve_resource;
 use graphene_std::raster_nodes::std_nodes::image;
 use graphene_std::uuid::NodeId;
@@ -57,15 +58,17 @@ fn inject_host_values(store: &mut Store) {
 }
 
 fn producer_of_last_input(document: &NodeNetwork) -> Option<String> {
-	let signatures = NODE_REGISTRY
+	let signatures: Vec<_> = NODE_REGISTRY
 		.iter()
-		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
+		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)))
+		.collect();
 	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
-	let registry = registry_description(&concrete!(Context), signatures, node_metadata.iter());
+	let registry = registry_description(&concrete!(Context), signatures.iter().copied(), node_metadata.iter());
+	let expansion = RegistryExpansion::new(signatures.iter().copied(), node_metadata.iter());
 	drop(node_metadata);
 
 	let mut store = Store::default();
-	import_document(&mut store, document).expect("the document imports");
+	import_document(&mut store, &expansion, document).expect("the document imports");
 	inject_host_values(&mut store);
 	let snapshot = SingleDocument {
 		id: DOCUMENT,
@@ -75,7 +78,12 @@ fn producer_of_last_input(document: &NodeNetwork) -> Option<String> {
 	let compiled = compile(DOCUMENT, &snapshot, &mut cache);
 	assert_eq!(compiled.errors, []);
 
-	let consumer = compiled.exports[0].expect("the consumer lowers");
+	let export = compiled.exports[0].expect("the consumer lowers");
+	let consumer = if proto_identifier(&compiled, export).as_deref() == Some(memoize::IDENTIFIER.as_str()) {
+		compiled.inputs(export)[0]
+	} else {
+		export
+	};
 	let input = *compiled.inputs(consumer).last().expect("the consumer has inputs");
 	proto_identifier(&compiled, input)
 }

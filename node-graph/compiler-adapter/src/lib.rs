@@ -2,6 +2,7 @@
 // TODO: Write the public API docs, including the `# Errors` sections, once the crate is complete
 #![expect(clippy::missing_errors_doc, reason = "public API docs are written once the crate is complete")]
 
+mod expansion;
 mod import;
 mod inputs;
 mod metadata;
@@ -10,6 +11,7 @@ mod nullification;
 mod registry;
 mod types;
 
+pub use expansion::{Expanding, Expansion, NodeExpansion, RegistryExpansion};
 pub use import::{import_document, import_environment};
 pub use inputs::value_injection;
 pub use registry::registry_description;

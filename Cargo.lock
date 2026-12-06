@@ -2661,6 +2661,7 @@ dependencies = [
  "criterion",
  "document-loader",
  "futures",
+ "glam",
  "graph-craft",
  "graphene-animation",
  "graphene-compiler",

@@ -11,7 +11,7 @@ use graphene_compiler::ids::{DocumentId, NetworkLocation};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
-use graphene_compiler_adapter::{import_document, registry_description, value_injection};
+use graphene_compiler_adapter::{RegistryExpansion, import_document, registry_description, value_injection};
 use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::memoize;
 use graphene_std::platform_application_io::{auto_rasterize, wgpu_executor};
@@ -67,15 +67,17 @@ fn inject_host_values(store: &mut Store) {
 }
 
 fn compiled_with_real_registry<Result>(document: &NodeNetwork, inspect: impl FnOnce(&CompiledGraph) -> Result) -> Result {
-	let signatures = NODE_REGISTRY
+	let signatures: Vec<_> = NODE_REGISTRY
 		.iter()
-		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
+		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)))
+		.collect();
 	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
-	let registry = registry_description(&concrete!(Context), signatures, node_metadata.iter());
+	let registry = registry_description(&concrete!(Context), signatures.iter().copied(), node_metadata.iter());
+	let expansion = RegistryExpansion::new(signatures.iter().copied(), node_metadata.iter());
 	drop(node_metadata);
 
 	let mut store = Store::default();
-	import_document(&mut store, document).expect("the document imports");
+	import_document(&mut store, &expansion, document).expect("the document imports");
 	inject_host_values(&mut store);
 	let snapshot = SingleDocument {
 		id: DOCUMENT,
@@ -106,7 +108,9 @@ fn vector_content_is_rasterized_with_the_injected_executor_for_a_raster_input() 
 	compiled_with_real_registry(&vector_content_feeding_a_raster_input(), |compiled| {
 		assert_eq!(compiled.errors, []);
 
-		let consumer = compiled.exports[0].expect("the raster consumer lowers");
+		let cache = compiled.exports[0].expect("the raster consumer's cache lowers");
+		assert_eq!(proto_identifier(compiled, cache).as_deref(), Some(memoize::IDENTIFIER.as_str()));
+		let consumer = through_nullification(compiled, compiled.inputs(cache)[0]);
 		let rasterized = through_nullification(compiled, compiled.inputs(consumer)[0]);
 		let executor = through_nullification(compiled, compiled.inputs(rasterized)[1]);
 
