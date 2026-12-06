@@ -297,7 +297,7 @@ impl NodeRuntime {
 			}
 		}
 
-		let viewport = if dirty { self.pending } else { None };
+		let viewport = if dirty { self.pending.clone() } else { None };
 
 		if let Some(document_id) = self.pending_thumbnails.take()
 			&& viewport.is_none()
@@ -324,7 +324,7 @@ impl NodeRuntime {
 			self.run_viewport(viewport).await;
 		}
 
-		if let Some(request) = self.pending {
+		if let Some(request) = self.pending.clone() {
 			self.draw_overlays(&request);
 			self.draw_graph_ui(&request);
 		}
@@ -339,7 +339,7 @@ impl NodeRuntime {
 		self.thumbnails.set_scale(request.render_config.scale);
 
 		let result = match self.output.clone() {
-			Some(output) => self.evaluate(&output, request),
+			Some(output) => self.evaluate(&output, request.clone()),
 			None => Some(ExecutionResult::Uncompiled),
 		};
 		let Some(mut result) = result else { return };
@@ -390,7 +390,7 @@ impl NodeRuntime {
 		}
 		self.graph_ui_redrawn = true;
 
-		let Some(mut config) = request.graph_ui_config else {
+		let Some(mut config) = request.graph_ui_config.clone() else {
 			self.graph_ui_texture = None;
 			self.graph_ui_network_hash = None;
 			self.graph_ui_output = OutputHandle::default();
@@ -414,7 +414,7 @@ impl NodeRuntime {
 			self.async_runtime().update_sources(self.executor.sources());
 		}
 
-		let context = graph_ui::render_config(config.view, request.render_config).into_context();
+		let context = graph_ui::render_config(&config, request.render_config).into_context();
 		self.graph_ui_texture = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.graph_ui_output, context))) {
 			Ok(Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 				data: RenderOutputType::Texture(frame),
@@ -501,7 +501,7 @@ impl NodeRuntime {
 
 	async fn run_eyedropper(&mut self, mut request: ExecutionRequest) {
 		// Eyedropper should use the same time and pointer to not invalidate the cache
-		if let Some(viewport) = self.pending {
+		if let Some(viewport) = &self.pending {
 			request.render_config.time = viewport.render_config.time;
 			request.render_config.pointer = viewport.render_config.pointer;
 		}

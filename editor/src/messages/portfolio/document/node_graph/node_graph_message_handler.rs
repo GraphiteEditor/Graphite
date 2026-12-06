@@ -24,6 +24,7 @@ use crate::messages::tool::common_functionality::utility_functions::{make_path_e
 use crate::messages::tool::tool_messages::tool_prelude::{Key, MouseMotion};
 use crate::messages::tool::utility_types::{HintData, HintGroup, HintInfo};
 use crate::messages::viewport::Position;
+use ::graph_ui::animation::Glided;
 use ::graph_ui::geometry::WireEnd;
 use ::graph_ui::highlights::NodePart;
 use ::graph_ui::metrics::{INPUT_CONNECTOR_LEFT, OUTPUT_CONNECTOR_RIGHT};
@@ -159,6 +160,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 		} = context;
 
 		self.in_read_only_network = network_interface.is_read_only(selection_network_path);
+		self.graph_ui.time = ipp.time as f64;
 		if message
 			.edited_network(selection_network_path, breadcrumb_network_path)
 			.is_some_and(|edited_network| network_interface.is_read_only(edited_network))
@@ -1809,6 +1811,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::WireHoverTick => {
 				self.expand_wire_hovered_node_after_delay(ipp.time, ipp.mouse.position, network_interface, selection_network_path, responses);
 			}
+			NodeGraphMessage::AnimationTick => self.graph_ui.animation_tick(graph_view_overlay_open, responses),
 			NodeGraphMessage::ShakeNode => {
 				let Some((drag_start, _)) = &mut self.drag_start else {
 					log::error!("Drag start should be initialized when shaking a node");
@@ -2139,7 +2142,15 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				responses.add(DocumentMessage::EndTransaction);
 			}
 			NodeGraphMessage::ShiftSelectedNodes { direction } => {
-				responses.add(NodeGraphMessage::ShiftSelectedNodesByAmount { graph_delta: direction.offset() });
+				let positions_before = graph_view_overlay_open.then(|| Self::glide_positions(network_interface, selection_network_path));
+				network_interface.shift_selected_nodes(direction.offset(), self.keep_upstream_in_place, selection_network_path);
+
+				if let Some(positions_before) = positions_before {
+					self.begin_glide(positions_before, network_interface, selection_network_path, responses);
+					responses.add(NodeGraphMessage::SendGraph);
+					responses.add(DocumentMessage::RenderRulers);
+					responses.add(DocumentMessage::RenderScrollbars);
+				}
 			}
 			NodeGraphMessage::ShiftSelectedNodesByAmount { graph_delta } => {
 				network_interface.shift_selected_nodes(graph_delta, self.keep_upstream_in_place, selection_network_path);
@@ -2156,15 +2167,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					return;
 				}
 
-				let positions_before = graph_view_overlay_open.then(|| Self::node_positions(network_interface, selection_network_path));
+				let positions_before = graph_view_overlay_open.then(|| Self::glide_positions(network_interface, selection_network_path));
 				network_interface.drag_selected_nodes(offset, keep_upstream, selection_network_path);
 
 				if let Some(positions_before) = positions_before {
-					let moved = Self::node_positions(network_interface, selection_network_path)
-						.into_iter()
-						.filter(|(node_id, position)| positions_before.get(node_id).is_some_and(|before| before != position))
-						.map(|(node_id, _)| node_id)
-						.collect();
+					let moved = self.begin_glide(positions_before, network_interface, selection_network_path, responses);
 					responses.add(PortfolioMessage::UpdateGraphUi {
 						part: GraphUiPart::Moved { nodes: moved },
 					});
@@ -2747,6 +2754,7 @@ impl NodeGraphMessageHandler {
 		self.select_if_not_dragged = None;
 		self.nodes_added_in_drag = false;
 		self.clear_wire_insertion_preview(responses);
+		self.graph_ui.stop_animations(responses);
 		responses.add(DocumentMessage::AbortTransaction);
 		responses.add(PortfolioMessage::UpdateGraphUi { part: GraphUiPart::All });
 		true
@@ -2793,6 +2801,7 @@ impl NodeGraphMessageHandler {
 		}
 		self.abort_node_drag(network_interface, network_path, responses);
 		self.clear_wire_insertion_preview(responses);
+		self.graph_ui.stop_animations(responses);
 		if self.context_menu.take().is_some() {
 			responses.add(FrontendMessage::UpdateContextMenuInformation { context_menu_information: None });
 		}
@@ -2978,6 +2987,32 @@ impl NodeGraphMessageHandler {
 			.map(|network| network.nodes.keys().copied().collect::<Vec<_>>())
 			.unwrap_or_default();
 		network_interface.positions(node_ids, network_path).into_iter().collect()
+	}
+
+	fn glide_positions(network_interface: &NodeNetworkInterface, network_path: &[NodeId]) -> (HashMap<NodeId, IVec2>, Option<(IVec2, IVec2)>) {
+		(Self::node_positions(network_interface, network_path), network_interface.import_export_position(network_path))
+	}
+
+	fn begin_glide(
+		&mut self,
+		(nodes_before, edges_before): (HashMap<NodeId, IVec2>, Option<(IVec2, IVec2)>),
+		network_interface: &NodeNetworkInterface,
+		network_path: &[NodeId],
+		responses: &mut VecDeque<Message>,
+	) -> Vec<NodeId> {
+		let (nodes, edges) = Self::glide_positions(network_interface, network_path);
+		let moved: Vec<(NodeId, IVec2)> = nodes
+			.into_iter()
+			.filter_map(|(node_id, position)| Some((node_id, *nodes_before.get(&node_id).filter(|before| **before != position)? - position)))
+			.collect();
+		let nodes = moved.iter().map(|(node_id, cells)| (Glided::Node(*node_id), cells.as_dvec2() * GRID_SIZE as f64));
+		let edges = edges_before
+			.zip(edges)
+			.into_iter()
+			.flat_map(|((imports_before, exports_before), (imports, exports))| [(Glided::Imports, imports_before - imports), (Glided::Exports, exports_before - exports)]);
+		let edges = edges.filter(|(_, moved)| *moved != IVec2::ZERO).map(|(row, moved)| (row, moved.as_dvec2()));
+		self.graph_ui.glide(nodes.chain(edges), responses);
+		moved.into_iter().map(|(node_id, _)| node_id).collect()
 	}
 
 	fn set_wire_hover_tick_subscribed(&mut self, subscribed: bool, responses: &mut VecDeque<Message>) {

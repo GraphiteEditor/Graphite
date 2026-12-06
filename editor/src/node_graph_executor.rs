@@ -36,7 +36,7 @@ pub use observations::ObservationKey;
 use observations::{path_content_observations, path_contents};
 pub use runtime::*;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ExecutionRequest {
 	execution_id: u64,
 	render_config: RenderConfig,

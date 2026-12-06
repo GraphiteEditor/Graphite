@@ -1,3 +1,4 @@
+use crate::animation::{Glided, Glides};
 use crate::card::{Card, Connector, DataType, Selection};
 use crate::dashes::{border, dashed};
 use crate::dot::Dot;
@@ -26,9 +27,10 @@ use crate::scene::Rows;
 use crate::text::{Labels, error_text_size, paragraph_outline};
 use crate::wire::{InputKey, OutputKey, Wire, WireInProgress, WireKey, WireStyle};
 use core_types::color::SRGBA8;
-use core_types::list::{ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPREAD, ATTR_OPACITY, Item, List};
+use core_types::list::{ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPREAD, ATTR_OPACITY, ATTR_TRANSFORM, Item, List};
 use core_types::transform::ApplyTransform;
-use core_types::{Color, Ctx, ExtractFootprint, ExtractVarArgs, Poll};
+use core_types::uuid::NodeId;
+use core_types::{Color, Ctx, ExtractFootprint, ExtractRealTime, ExtractVarArgs, Poll};
 use glam::{DAffine2, DVec2};
 use graph_craft::document::value::{RenderOutput, RenderOutputType};
 use graphic_types::raster_types::Raster;
@@ -42,6 +44,7 @@ use vello_gpu::kurbo::{BezPath, Circle, Rect, Shape, flatten};
 
 const GRID_DOT_ROUNDING_BIAS: f64 = 1. / 64.;
 const WIRE_FLATTENING_TOLERANCE: f64 = 0.02;
+const ATTR_GLIDED: &str = "glided";
 
 #[node_macro::node(transient)]
 fn draw_backdrop(ctx: impl Ctx + ExtractFootprint + ExtractVarArgs, #[scope(inputs::FADE_ARTWORK)] fade_artwork: Item<f64>) -> List<Vector> {
@@ -125,14 +128,18 @@ fn disc_columns(radius: u32) -> BTreeMap<[u32; 2], Vec<[u32; 2]>> {
 
 #[node_macro::node(transient, memoize)]
 fn draw_layers(_: impl Ctx, #[scope(inputs::SETTLED)] rows: Item<Rows>) -> Result<List<Vector>, TextToVectorError> {
-	layers(rows.element())
+	joined(layers(rows.element()))
 }
 
-fn layers(rows: &Rows) -> Result<List<Vector>, TextToVectorError> {
+fn layers(rows: &Rows) -> impl Iterator<Item = Result<(NodeId, List<Vector>), TextToVectorError>> {
 	let mut labels = Labels::default();
+	rows.layers.iter().map(move |layer| Ok((layer.look.key, draw_layer(layer, &mut labels)?)))
+}
+
+fn joined(rows: impl Iterator<Item = Result<(NodeId, List<Vector>), TextToVectorError>>) -> Result<List<Vector>, TextToVectorError> {
 	let mut graphic = List::new();
-	for layer in &rows.layers {
-		graphic.extend(draw_layer(layer, &mut labels)?);
+	for row in rows {
+		graphic.extend(row?.1);
 	}
 	Ok(graphic)
 }
@@ -163,10 +170,10 @@ fn draw_layer(layer: &Placed<Layer>, labels: &mut Labels) -> Result<List<Vector>
 	graphic.extend(checkerboard(image_min, image_max));
 
 	if let Some(output) = &layer.look.primary_output {
-		graphic.extend(stack_output(layer, output, Highlight::None));
+		graphic.extend(stack_output(layer, output, Highlight::None, 0.));
 	}
 	match &layer.look.primary_input {
-		Some(input) => graphic.extend(stack_input(layer, input, Highlight::None)),
+		Some(input) => graphic.extend(stack_input(layer, input, Highlight::None, 0.)),
 		None => graphic.push(outlined(&STACK_INPUT_OUTLINE, layer.stack_input(), data_type_colors(DataType::General)[1])),
 	}
 
@@ -179,16 +186,16 @@ fn draw_layer(layer: &Placed<Layer>, labels: &mut Labels) -> Result<List<Vector>
 	Ok(graphic)
 }
 
-fn stack_output(layer: &Placed<Layer>, output: &Connector, highlight: Highlight) -> List<Vector> {
-	let mut graphic = connector(&STACK_OUTPUT_OUTLINE, layer.stack_output(), output, highlight);
+fn stack_output(layer: &Placed<Layer>, output: &Connector, highlight: Highlight, grown: f64) -> List<Vector> {
+	let mut graphic = connector(&STACK_OUTPUT_OUTLINE, layer.stack_output(), output, highlight, grown);
 	if output.connected && layer.look.primary_output_connected_to_layer && highlight != Highlight::WireSource {
 		graphic.push(outlined(&STACK_OUTPUT_WIRE_END, layer.stack_output(), data_type_colors(output.data_type)[1]));
 	}
 	graphic
 }
 
-fn stack_input(layer: &Placed<Layer>, input: &Connector, highlight: Highlight) -> List<Vector> {
-	let mut graphic = connector(&STACK_INPUT_OUTLINE, layer.stack_input(), input, highlight);
+fn stack_input(layer: &Placed<Layer>, input: &Connector, highlight: Highlight, grown: f64) -> List<Vector> {
+	let mut graphic = connector(&STACK_INPUT_OUTLINE, layer.stack_input(), input, highlight, grown);
 	if input.connected && layer.look.primary_input_connected_to_layer && highlight != Highlight::WireSource {
 		graphic.push(outlined(&STACK_INPUT_WIRE_END, layer.stack_input(), data_type_colors(input.data_type)[1]));
 	}
@@ -197,17 +204,15 @@ fn stack_input(layer: &Placed<Layer>, input: &Connector, highlight: Highlight) -
 
 #[node_macro::node(transient)]
 fn draw_thumbnails(_: impl Ctx, #[scope(inputs::THUMBNAILS)] thumbnails: Item<Thumbnails>, #[scope(inputs::SETTLED)] rows: Item<Rows>) -> List<Vector> {
-	layer_thumbnails(thumbnails.element(), rows.element())
+	layer_thumbnails(thumbnails.element(), rows.element()).map(|(_, thumbnail)| thumbnail).collect()
 }
 
-fn layer_thumbnails(thumbnails: &Thumbnails, rows: &Rows) -> List<Vector> {
+fn layer_thumbnails<'a>(thumbnails: &'a Thumbnails, rows: &'a Rows) -> impl Iterator<Item = (NodeId, Item<Vector>)> + 'a {
 	let thumbnails = thumbnails.iter().filter_map(|(key, thumbnail)| Some((rows.layers.get(key)?, thumbnail)));
-	thumbnails
-		.map(|(layer, thumbnail)| {
-			let [min, max] = layer.thumbnail_image();
-			image(thumbnail.clone(), DAffine2::from_scale_angle_translation(max - min, 0., min))
-		})
-		.collect()
+	thumbnails.map(|(layer, thumbnail)| {
+		let [min, max] = layer.thumbnail_image();
+		(layer.look.key, image(thumbnail.clone(), DAffine2::from_scale_angle_translation(max - min, 0., min)))
+	})
 }
 
 #[node_macro::node(transient)]
@@ -223,18 +228,18 @@ fn texture_layer(ctx: impl Ctx + ExtractFootprint, rendered: Item<RenderOutput>)
 
 #[node_macro::node(transient, memoize)]
 fn draw_raised(_: impl Ctx, #[scope(inputs::SETTLED)] rows: Item<Rows>) -> List<Vector> {
-	raised(rows.element())
+	raised(rows.element()).flat_map(|(_, graphic)| graphic).collect()
 }
 
-fn raised(rows: &Rows) -> List<Vector> {
-	let raised_parts_of_layers = rows.layers.iter().flat_map(draw_raised_parts_of_layer);
-	raised_parts_of_layers.chain(rows.cards.iter().flat_map(draw_connectors_of_card)).collect()
+fn raised(rows: &Rows) -> impl Iterator<Item = (NodeId, List<Vector>)> {
+	let raised_parts_of_layers = rows.layers.iter().map(|layer| (layer.look.key, draw_raised_parts_of_layer(layer)));
+	raised_parts_of_layers.chain(rows.cards.iter().map(|card| (card.look.key, draw_connectors_of_card(card))))
 }
 
 fn draw_raised_parts_of_layer(layer: &Placed<Layer>) -> List<Vector> {
 	let mut graphic = List::new();
 	if let Some(input) = &layer.look.secondary_input {
-		graphic.extend(connector(&CONNECTOR_OUTLINE, layer.secondary_input_connector(), input, Highlight::None));
+		graphic.extend(connector(&CONNECTOR_OUTLINE, layer.secondary_input_connector(), input, Highlight::None, 0.));
 	}
 	graphic.extend(grip(layer, false));
 	for (_, place, icons) in layer_buttons(layer) {
@@ -279,7 +284,7 @@ fn layer_button(layer: &Placed<Layer>, [min, max]: [DVec2; 2], [resting, hover]:
 fn draw_connectors_of_card(card: &Placed<Card>) -> List<Vector> {
 	card.inputs()
 		.chain(card.outputs())
-		.flat_map(|(top_left, input_or_output)| connector(&CONNECTOR_OUTLINE, top_left, input_or_output, Highlight::None))
+		.flat_map(|(top_left, input_or_output)| connector(&CONNECTOR_OUTLINE, top_left, input_or_output, Highlight::None, 0.))
 		.collect()
 }
 
@@ -308,13 +313,38 @@ fn draw_loose_wires(
 	#[scope(inputs::NETWORK_CONNECTORS)] network_connectors: Item<ReplicatedMap<NetworkConnector>>,
 	#[scope(inputs::WIRE_IN_PROGRESS)] wire_in_progress: Item<Option<WireInProgress>>,
 	#[scope(inputs::WIRE_STYLE)] wire_style: Item<WireStyle>,
+	#[scope(inputs::GLIDES)] glides: Item<Glides>,
 ) -> List<Vector> {
-	let wire_style = wire_style.into_element();
+	let (wire_style, glides) = (wire_style.into_element(), glides.element());
 	let rows = [moving.element(), settled.element()];
-	let loose = wires_with_ends(&moving.element().wires, &rows, network_connectors.element());
+	let loose = wires_with_ends(&moving.element().wires, &rows, network_connectors.element()).filter(|(wire, _)| !glides_an_end(wire, glides));
 	let mut graphic = wire_in_progress.into_element().map_or_else(List::new, draw_wire_in_progress);
 	graphic.extend(loose.flat_map(|(wire, ends)| draw_wire(wire, ends, wire_style)).collect());
 	graphic
+}
+
+#[node_macro::node(transient, memoize)]
+fn draw_gliding_wires(
+	ctx: impl Ctx + ExtractRealTime,
+	#[scope(inputs::MOVING)] moving: Item<Rows>,
+	#[scope(inputs::SETTLED)] settled: Item<Rows>,
+	#[scope(inputs::NETWORK_CONNECTORS)] network_connectors: Item<ReplicatedMap<NetworkConnector>>,
+	#[scope(inputs::WIRE_STYLE)] wire_style: Item<WireStyle>,
+	#[scope(inputs::GLIDES)] glides: Item<Glides>,
+) -> List<Vector> {
+	let (wire_style, glides, time) = (wire_style.into_element(), glides.element(), ctx.try_real_time().unwrap_or_default());
+	let rows = [moving.element(), settled.element()];
+	let gliding = wires_with_ends(&moving.element().wires, &rows, network_connectors.element()).filter(|(wire, _)| glides_an_end(wire, glides));
+	let glided = gliding.flat_map(|(wire, [mut from, mut to])| {
+		from.position += glides.offset(wire.from, time);
+		to.position += glides.offset(wire.to, time);
+		draw_wire(wire, [from, to], wire_style)
+	});
+	glided.collect()
+}
+
+fn glides_an_end(wire: &Wire, glides: &Glides) -> bool {
+	[Glided::from(wire.from), Glided::from(wire.to)].iter().any(|end| glides.rows.contains_key(end))
 }
 
 fn wires_with_ends<'a>(wires: &'a ReplicatedMap<Wire>, rows: &'a [&'a Rows], network_connectors: &'a ReplicatedMap<NetworkConnector>) -> impl Iterator<Item = (&'a Wire, [WireEnd; 2])> {
@@ -356,16 +386,12 @@ fn flattened(path: &BezPath) -> BezPath {
 
 #[node_macro::node(transient, memoize)]
 fn draw_cards(_: impl Ctx, #[scope(inputs::SETTLED)] rows: Item<Rows>) -> Result<List<Vector>, TextToVectorError> {
-	cards(rows.element())
+	joined(cards(rows.element()))
 }
 
-fn cards(rows: &Rows) -> Result<List<Vector>, TextToVectorError> {
+fn cards(rows: &Rows) -> impl Iterator<Item = Result<(NodeId, List<Vector>), TextToVectorError>> {
 	let mut labels = Labels::default();
-	let mut graphic = List::new();
-	for card in &rows.cards {
-		graphic.extend(draw_card(card, &mut labels)?);
-	}
-	Ok(graphic)
+	rows.cards.iter().map(move |card| Ok((card.look.key, draw_card(card, &mut labels)?)))
 }
 
 fn draw_card(card: &Placed<Card>, labels: &mut Labels) -> Result<List<Vector>, TextToVectorError> {
@@ -414,28 +440,60 @@ fn draw_card(card: &Placed<Card>, labels: &mut Labels) -> Result<List<Vector>, T
 
 #[node_macro::node(transient, memoize)]
 fn draw_dots(_: impl Ctx, #[scope(inputs::SETTLED)] rows: Item<Rows>) -> List<Vector> {
-	dots(rows.element())
+	dots(rows.element()).flat_map(|(_, graphic)| graphic).collect()
 }
 
-fn dots(rows: &Rows) -> List<Vector> {
-	rows.dots.iter().flat_map(|dot| draw_dot(dot, [Highlight::None; 2])).collect()
+fn dots(rows: &Rows) -> impl Iterator<Item = (NodeId, List<Vector>)> {
+	rows.dots.iter().map(|dot| (dot.look.key, draw_dot(dot, [Highlight::None; 2])))
 }
 
 #[node_macro::node(transient, memoize)]
 fn draw_moving(_: impl Ctx, #[scope(inputs::MOVING)] moving: Item<Rows>, #[scope(inputs::THUMBNAILS)] thumbnails: Item<Thumbnails>) -> Result<List<Vector>, TextToVectorError> {
 	let moving = moving.element();
-	let mut graphic = layers(moving)?;
-	graphic.extend(layer_thumbnails(thumbnails.element(), moving));
-	graphic.extend(cards(moving)?);
-	graphic.extend(dots(moving));
-	graphic.extend(raised(moving));
+	let keyed = |(key, graphic): (NodeId, List<Vector>)| tagged(graphic, key);
+	let mut graphic = List::new();
+	for row in layers(moving) {
+		graphic.extend(keyed(row?));
+	}
+	for (key, thumbnail) in layer_thumbnails(thumbnails.element(), moving) {
+		graphic.extend(keyed((key, List::new_from_item(thumbnail))));
+	}
+	for row in cards(moving) {
+		graphic.extend(keyed(row?));
+	}
+	for row in dots(moving) {
+		graphic.extend(keyed(row));
+	}
+	for row in raised(moving) {
+		graphic.extend(keyed(row));
+	}
 	Ok(graphic)
+}
+
+#[node_macro::node(transient, memoize)]
+fn glide(ctx: impl Ctx + ExtractRealTime, drawing: List<Vector>, #[scope(inputs::GLIDES)] glides: Item<Glides>) -> List<Vector> {
+	let (glides, time) = (glides.element(), ctx.try_real_time().unwrap_or_default());
+	let offset = |row: Option<Glided>| row.map_or(DVec2::ZERO, |row| glides.offset(row, time));
+	let offsets: Vec<DVec2> = drawing.iter_attribute_values_or_default::<Option<Glided>>(ATTR_GLIDED).map(offset).collect();
+	let mut glided = drawing;
+	glided.remove_attribute(ATTR_GLIDED);
+	for (transform, offset) in glided.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM).zip(offsets) {
+		if offset != DVec2::ZERO {
+			*transform = DAffine2::from_translation(offset) * *transform;
+		}
+	}
+	glided
+}
+
+fn tagged(mut graphic: List<Vector>, row: impl Into<Glided>) -> List<Vector> {
+	graphic.set_attribute_values(ATTR_GLIDED, vec![Some(row.into()); graphic.len()]);
+	graphic
 }
 
 fn draw_dot(dot: &Placed<Dot>, [highlight, output_highlight]: [Highlight; 2]) -> List<Vector> {
 	let [wired, unwired] = data_type_colors(dot.look.data_type);
 	let center = dot.center();
-	let grown = matches!(highlight, Highlight::Hovered | Highlight::WireTarget);
+	let grown = highlight.is_grown();
 	let scale = if grown { HOVERED_CONNECTOR_SCALE } else { 1. };
 	let circle = |radius: f64| Vector::item_from_bezpath(&Circle::new((center.x, center.y), radius * scale).to_path(CIRCLE_TOLERANCE));
 	let output_shown = output_highlight != Highlight::None;
@@ -457,7 +515,8 @@ fn draw_dot(dot: &Placed<Dot>, [highlight, output_highlight]: [Highlight; 2]) ->
 	}
 
 	if output_shown {
-		graphic.extend(drawn_connector(&CONNECTOR_OUTLINE, center + DOT_OUTPUT_ARROW, dot.look.data_type, true, output_highlight));
+		let grown = if output_highlight.is_grown() { 1. } else { 0. };
+		graphic.extend(drawn_connector(&CONNECTOR_OUTLINE, center + DOT_OUTPUT_ARROW, dot.look.data_type, true, output_highlight, grown));
 	}
 	graphic
 }
@@ -470,7 +529,9 @@ fn draw_errors(
 	#[scope(inputs::SETTLED)] settled: Item<Rows>,
 ) -> Result<List<Vector>, TextToVectorError> {
 	let rows = [moving.element(), settled.element()];
-	badges_with_anchors(errors.element().iter(), rows).map(|(error, anchor)| draw_error(error, anchor, false)).collect()
+	badges_with_anchors(errors.element().iter(), rows)
+		.map(|(error, anchor)| draw_error(error, anchor, false).map(|badge| badge.with_attribute(ATTR_GLIDED, Some(Glided::from(error.key)))))
+		.collect()
 }
 
 fn badges_with_anchors<'a>(errors: impl Iterator<Item = &'a ErrorBadge>, rows: [&'a Rows; 2]) -> impl Iterator<Item = (&'a ErrorBadge, DVec2)> {
@@ -506,13 +567,13 @@ fn draw_network_connectors(_: impl Ctx, #[scope(inputs::NETWORK_CONNECTORS)] net
 	let mut labels = Labels::default();
 	let mut graphic = List::new();
 	for row in network_connectors.element() {
-		graphic.extend(draw_network_connector(row, &mut labels)?);
+		graphic.extend(tagged(draw_network_connector(row, &mut labels)?, row.key));
 	}
 	Ok(graphic)
 }
 
 fn draw_network_connector(row: &NetworkConnector, labels: &mut Labels) -> Result<List<Vector>, TextToVectorError> {
-	let mut graphic = row_connector(row, Highlight::None);
+	let mut graphic = row_connector(row, Highlight::None, 0.);
 	let Some(entry) = &row.connector else { return Ok(graphic) };
 	let name = labels.label(&entry.name, f64::INFINITY)?;
 	if !row.renaming {
@@ -526,10 +587,10 @@ fn draw_network_connector(row: &NetworkConnector, labels: &mut Labels) -> Result
 	Ok(graphic)
 }
 
-fn row_connector(row: &NetworkConnector, highlight: Highlight) -> List<Vector> {
+fn row_connector(row: &NetworkConnector, highlight: Highlight, grown: f64) -> List<Vector> {
 	match &row.connector {
-		Some(entry) => connector(&CONNECTOR_OUTLINE, row.connector_top_left(), entry, highlight),
-		None => drawn_connector(&CONNECTOR_OUTLINE, row.connector_top_left(), DataType::General, false, highlight),
+		Some(entry) => connector(&CONNECTOR_OUTLINE, row.connector_top_left(), entry, highlight, grown),
+		None => drawn_connector(&CONNECTOR_OUTLINE, row.connector_top_left(), DataType::General, false, highlight, grown),
 	}
 }
 
@@ -542,27 +603,33 @@ fn draw_highlights(
 	#[scope(inputs::NETWORK_CONNECTORS)] network_connectors: Item<ReplicatedMap<NetworkConnector>>,
 	#[scope(inputs::ERRORS)] errors: Item<ReplicatedMap<ErrorBadge>>,
 ) -> Result<List<Vector>, TextToVectorError> {
-	let highlights = highlights.into_element();
+	let highlights = highlights.element();
 	let rows = [moving.element(), settled.element()];
 	let mut graphic = List::new();
 	for dot in rows.iter().flat_map(|rows| &rows.dots) {
 		let looks = highlights.dot(dot.look.key);
 		if looks != [Highlight::None; 2] {
-			graphic.extend(draw_dot(dot, looks));
+			graphic.extend(tagged(draw_dot(dot, looks), dot.look.key));
 		}
 	}
-	let connectors: BTreeSet<ConnectorKey> = highlights.connectors().collect();
+	let connectors: BTreeSet<ConnectorKey> = highlights.connectors().filter(|key| !highlights.grows.contains_key(key)).collect();
 	for key in connectors {
-		if let Some(drawn) = highlighted_connector(key, highlights.connector(key), rows, network_connectors.element()) {
-			graphic.extend(drawn);
+		let highlight = highlights.connector(key);
+		if highlight == Highlight::None {
+			continue;
+		}
+		let grown = if highlight.is_grown() { 1. } else { 0. };
+		if let Some(drawn) = highlighted_connector(key, highlight, grown, rows, network_connectors.element()) {
+			graphic.extend(tagged(drawn, key));
 		}
 	}
 	for layer in rows.iter().flat_map(|rows| &rows.layers) {
-		match highlights.layer_button(layer.look.key) {
-			Some(LayerButton::Grip) => graphic.extend(grip(layer, true)),
+		let key = layer.look.key;
+		match highlights.layer_button(key) {
+			Some(LayerButton::Grip) => graphic.extend(tagged(grip(layer, true), key)),
 			Some(hovered) if !layer.look.read_only => {
 				for (_, place, icons) in layer_buttons(layer).filter(|(button, ..)| *button == hovered) {
-					graphic.extend(layer_button(layer, place, icons, true, highlights.clicked));
+					graphic.extend(tagged(layer_button(layer, place, icons, true, highlights.clicked), key));
 				}
 			}
 			_ => {}
@@ -570,16 +637,39 @@ fn draw_highlights(
 	}
 	let hovered = errors.element().iter().filter(|error| highlights.badge_hovered(error.key));
 	for (error, anchor) in badges_with_anchors(hovered, rows) {
-		graphic.push(draw_error(error, anchor, true)?);
+		graphic.push(draw_error(error, anchor, true)?.with_attribute(ATTR_GLIDED, Some(Glided::from(error.key))));
 	}
 	Ok(graphic)
 }
 
-fn highlighted_connector(key: ConnectorKey, highlight: Highlight, rows: [&Rows; 2], network_connectors: &ReplicatedMap<NetworkConnector>) -> Option<List<Vector>> {
+#[node_macro::node(transient, memoize)]
+fn draw_grows(
+	ctx: impl Ctx + ExtractRealTime,
+	#[scope(inputs::HIGHLIGHTS)] highlights: Item<Highlights>,
+	#[scope(inputs::MOVING)] moving: Item<Rows>,
+	#[scope(inputs::SETTLED)] settled: Item<Rows>,
+	#[scope(inputs::NETWORK_CONNECTORS)] network_connectors: Item<ReplicatedMap<NetworkConnector>>,
+) -> List<Vector> {
+	let (highlights, time) = (highlights.element(), ctx.try_real_time().unwrap_or_default());
+	let rows = [moving.element(), settled.element()];
+	let mut graphic = List::new();
+	for &key in highlights.grows.keys() {
+		let (highlight, grown) = (highlights.connector(key), highlights.grown(key, time));
+		if highlight == Highlight::None && grown == 0. {
+			continue;
+		}
+		if let Some(drawn) = highlighted_connector(key, highlight, grown, rows, network_connectors.element()) {
+			graphic.extend(tagged(drawn, key));
+		}
+	}
+	graphic
+}
+
+fn highlighted_connector(key: ConnectorKey, highlight: Highlight, grown: f64, rows: [&Rows; 2], network_connectors: &ReplicatedMap<NetworkConnector>) -> Option<List<Vector>> {
 	let card = |node| rows.into_iter().find_map(|rows| rows.cards.get(&node));
 	let layer = |node| rows.into_iter().find_map(|rows| rows.layers.get(&node));
 	let indexed = |index: usize| move |found: &&Connector| found.index as usize == index;
-	let on_card = |(top_left, found): (DVec2, &Connector)| connector(&CONNECTOR_OUTLINE, top_left, found, highlight);
+	let on_card = |(top_left, found): (DVec2, &Connector)| connector(&CONNECTOR_OUTLINE, top_left, found, highlight, grown);
 	match key {
 		ConnectorKey::Input(InputKey::Node { node, index }) => {
 			if let Some(card) = card(node) {
@@ -587,20 +677,20 @@ fn highlighted_connector(key: ConnectorKey, highlight: Highlight, rows: [&Rows; 
 			}
 			let layer = layer(node)?;
 			if let Some(input) = layer.look.primary_input.as_ref().filter(indexed(index)) {
-				return Some(stack_input(layer, input, highlight));
+				return Some(stack_input(layer, input, highlight, grown));
 			}
 			let input = layer.look.secondary_input.as_ref().filter(indexed(index))?;
-			Some(connector(&CONNECTOR_OUTLINE, layer.secondary_input_connector(), input, highlight))
+			Some(connector(&CONNECTOR_OUTLINE, layer.secondary_input_connector(), input, highlight, grown))
 		}
 		ConnectorKey::Output(OutputKey::Node { node, index }) => {
 			if let Some(card) = card(node) {
 				return card.outputs().find(|(_, output)| indexed(index)(output)).map(on_card);
 			}
 			let layer = layer(node)?;
-			layer.look.primary_output.as_ref().filter(indexed(index)).map(|output| stack_output(layer, output, highlight))
+			layer.look.primary_output.as_ref().filter(indexed(index)).map(|output| stack_output(layer, output, highlight, grown))
 		}
-		ConnectorKey::Input(InputKey::Export(index)) => Some(row_connector(network_connectors.get(&NetworkConnectorKey::Export(index))?, highlight)),
-		ConnectorKey::Output(OutputKey::Import(index)) => Some(row_connector(network_connectors.get(&NetworkConnectorKey::Import(index))?, highlight)),
+		ConnectorKey::Input(InputKey::Export(index)) => Some(row_connector(network_connectors.get(&NetworkConnectorKey::Export(index))?, highlight, grown)),
+		ConnectorKey::Output(OutputKey::Import(index)) => Some(row_connector(network_connectors.get(&NetworkConnectorKey::Import(index))?, highlight, grown)),
 	}
 }
 

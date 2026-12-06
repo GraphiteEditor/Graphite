@@ -175,6 +175,7 @@ pub enum NodeGraphMessage {
 	MiddleClick,
 	/// Sent every frame while a dragged wire hovers a node, to expand it once the hover delay passes.
 	WireHoverTick,
+	AnimationTick,
 	ShakeNode,
 	UpdateNodeGraphWidth,
 	RemoveImport {
@@ -430,6 +431,7 @@ impl NodeGraphMessage {
 			| Self::PointerOutsideViewport { .. }
 			| Self::MiddleClick
 			| Self::WireHoverTick
+			| Self::AnimationTick
 			| Self::UpdateNodeGraphWidth
 			| Self::RunDocumentGraph
 			| Self::ForceRunDocumentGraph
