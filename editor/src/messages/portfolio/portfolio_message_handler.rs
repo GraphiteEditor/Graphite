@@ -899,6 +899,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.active_document_id != Some(document_id)
 					&& let Some(document) = self.active_document_mut()
 				{
+					document.node_graph_handler.graph_ui.stop_animations(responses);
 					let wire_ended = document.end_node_graph_wire_in_progress(responses);
 					if wire_ended {
 						responses.add(DocumentMessage::AbortTransaction);
