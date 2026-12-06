@@ -32,6 +32,7 @@ fn test_cache() -> CompileCache {
 		context: context(),
 		signatures,
 		nodes: Vec::new(),
+		nullification: None,
 	})
 }
 

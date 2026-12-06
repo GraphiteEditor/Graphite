@@ -72,6 +72,7 @@ fn test_registry() -> RegistryDescription {
 		context: concrete("Context"),
 		signatures,
 		nodes: Vec::new(),
+		nullification: None,
 	}
 }
 
