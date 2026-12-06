@@ -117,12 +117,43 @@ pub struct Slots<T>(Arc<Mutex<SlotTable<T>>>);
 
 struct SlotTable<T> {
 	slots: HashMap<u64, Slot<T>>,
+	/// Bumped by each clear, so evaluations started before it don't land after it.
 	generation: u64,
+	/// The number of started evaluations, which orders them.
+	started: u64,
+	/// The value of the latest started evaluation that has landed, with its order.
+	latest: Option<(u64, T)>,
 }
 
 impl<T> Default for SlotTable<T> {
 	fn default() -> Self {
-		Self { slots: HashMap::new(), generation: 0 }
+		Self {
+			slots: HashMap::new(),
+			generation: 0,
+			started: 0,
+			latest: None,
+		}
+	}
+}
+
+impl<T: Clone> SlotTable<T> {
+	fn start(&mut self) -> u64 {
+		self.started += 1;
+		self.started
+	}
+
+	fn land(&mut self, key: u64, order: u64, state: Poll<T>) {
+		let superseded = self.latest.as_ref().is_some_and(|(latest_order, _)| *latest_order > order);
+		if !superseded && let Some(value) = state.clone().value() {
+			self.latest = Some((order, value));
+		}
+		self.slots.insert(key, Slot::Ready(state));
+	}
+
+	/// The value a pending evaluation returns, preferring the latest landed value if `keep_previous` is set.
+	fn stand_in(&self, placeholder: Option<T>, keep_previous: bool) -> Poll<T> {
+		let previous = if keep_previous { self.latest.as_ref().map(|(_, value)| value.clone()) } else { None };
+		previous.or(placeholder).map_or(Poll::Pending, Poll::Partial)
 	}
 }
 
@@ -143,6 +174,7 @@ impl<T> Slots<T> {
 	pub fn clear(&self) {
 		let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 		table.slots.clear();
+		table.latest = None;
 		table.generation += 1;
 	}
 }
@@ -166,16 +198,17 @@ impl<T> std::fmt::Debug for Slots<T> {
 }
 
 impl<T: Clone + WasmNotSend + 'static> Slots<T> {
-	pub fn resolve<F>(&self, key: u64, runtime: &dyn Runtime, source: SourceId, placeholder: Option<T>, future: impl FnOnce() -> F) -> Poll<T>
+	/// The landed state for `key`, or else starts its evaluation and returns its stand-in.
+	pub fn resolve<F>(&self, key: u64, runtime: &dyn Runtime, source: SourceId, placeholder: Option<T>, keep_previous: bool, future: impl FnOnce() -> F) -> Poll<T>
 	where
 		F: Future<Output = Poll<T>> + WasmNotSend + 'static,
 	{
-		let generation = {
-			let table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		let (generation, order) = {
+			let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 			match table.slots.get(&key) {
 				Some(Slot::Ready(landed)) => return landed.clone(),
-				Some(Slot::Pending(_)) => return placeholder.map_or(Poll::Pending, Poll::Partial),
-				None => table.generation,
+				Some(Slot::Pending(_)) => return table.stand_in(placeholder, keep_previous),
+				None => (table.generation, table.start()),
 			}
 		};
 
@@ -183,7 +216,7 @@ impl<T: Clone + WasmNotSend + 'static> Slots<T> {
 		// TODO(Timon): check if this would ever cause a problem; running a future on the graph executor thread might also be a bit wierd
 		let mut future = Box::pin(future());
 		if let std::task::Poll::Ready(state) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-			self.0.lock().unwrap_or_else(PoisonError::into_inner).slots.insert(key, Slot::Ready(state.clone()));
+			self.0.lock().unwrap_or_else(PoisonError::into_inner).land(key, order, state.clone());
 			return state;
 		}
 
@@ -197,7 +230,7 @@ impl<T: Clone + WasmNotSend + 'static> Slots<T> {
 				{
 					let mut table = table.lock().unwrap_or_else(PoisonError::into_inner);
 					if table.generation == generation {
-						table.slots.insert(key, Slot::Ready(state));
+						table.land(key, order, state);
 					}
 				}
 			}),
@@ -207,11 +240,11 @@ impl<T: Clone + WasmNotSend + 'static> Slots<T> {
 			Some(Slot::Ready(landed)) => landed.clone(),
 			_ if table.generation != generation => {
 				handle.abort();
-				placeholder.map_or(Poll::Pending, Poll::Partial)
+				table.stand_in(placeholder, keep_previous)
 			}
 			_ => {
 				table.slots.insert(key, Slot::Pending(handle));
-				placeholder.map_or(Poll::Pending, Poll::Partial)
+				table.stand_in(placeholder, keep_previous)
 			}
 		}
 	}
@@ -243,6 +276,13 @@ mod tests {
 				while !poll_once(&mut task) {}
 			}
 			count
+		}
+
+		fn drain_newest_first(&self) {
+			let tasks = std::mem::take(&mut *self.0.lock().unwrap());
+			for mut task in tasks.into_iter().rev() {
+				while !poll_once(&mut task) {}
+			}
 		}
 	}
 
@@ -305,7 +345,7 @@ mod tests {
 		runtime.update_sources(&[SOURCE]);
 
 		let slots = Slots::default();
-		assert_eq!(slots.resolve(1, &runtime, SOURCE, None, || async { Poll::Final(1u32) }), Poll::Final(1));
+		assert_eq!(slots.resolve(1, &runtime, SOURCE, None, false, || async { Poll::Final(1u32) }), Poll::Final(1));
 		assert_eq!(spawner.drain(), 0);
 		assert_eq!(&*runtime.snapshot(), &[(SOURCE, 0)]);
 
@@ -326,11 +366,77 @@ mod tests {
 			Poll::Final(42u32)
 		};
 
-		assert_eq!(slots.resolve(1, &runtime, SOURCE, Some(0), fetch), Poll::Partial(0));
-		assert_eq!(slots.resolve(1, &runtime, SOURCE, None, fetch), Poll::Pending);
+		assert_eq!(slots.resolve(1, &runtime, SOURCE, Some(0), false, fetch), Poll::Partial(0));
+		assert_eq!(slots.resolve(1, &runtime, SOURCE, None, false, fetch), Poll::Pending);
 		assert_eq!(spawner.drain(), 1, "an in-flight slot is not spawned twice");
-		assert_eq!(slots.resolve(1, &runtime, SOURCE, Some(0), fetch), Poll::Final(42));
-		assert_eq!(slots.resolve(2, &runtime, SOURCE, None, || async { Poll::Final(1u32) }), Poll::Final(1));
+		assert_eq!(slots.resolve(1, &runtime, SOURCE, Some(0), false, fetch), Poll::Final(42));
+		assert_eq!(slots.resolve(2, &runtime, SOURCE, None, false, || async { Poll::Final(1u32) }), Poll::Final(1));
+	}
+
+	#[test]
+	fn a_slot_keeping_the_previous_value_serves_it_until_the_next_response_lands() {
+		let spawner = Arc::new(CollectSpawner::default());
+		let runtime = AsyncRuntime::new(spawner.clone());
+		runtime.update_sources(&[SOURCE]);
+		let slots = Slots::default();
+		let fetch = |value: u32| {
+			move || async move {
+				YieldOnce(false).await;
+				Poll::Final(value)
+			}
+		};
+
+		assert_eq!(
+			slots.resolve(1, &runtime, SOURCE, Some(0), true, fetch(1)),
+			Poll::Partial(0),
+			"nothing landed yet, so the placeholder stands in"
+		);
+		spawner.drain();
+		assert_eq!(slots.resolve(1, &runtime, SOURCE, Some(0), true, fetch(1)), Poll::Final(1));
+
+		assert_eq!(slots.resolve(2, &runtime, SOURCE, Some(0), true, fetch(2)), Poll::Partial(1), "the previous value stands in");
+		spawner.drain();
+		assert_eq!(slots.resolve(2, &runtime, SOURCE, Some(0), true, fetch(2)), Poll::Final(2));
+	}
+
+	#[test]
+	fn an_older_response_landing_late_does_not_replace_the_previous_value() {
+		let spawner = Arc::new(CollectSpawner::default());
+		let runtime = AsyncRuntime::new(spawner.clone());
+		runtime.update_sources(&[SOURCE]);
+		let slots = Slots::default();
+		let fetch = |value: u32| {
+			move || async move {
+				YieldOnce(false).await;
+				Poll::Final(value)
+			}
+		};
+
+		slots.resolve(1, &runtime, SOURCE, Some(0), true, fetch(1));
+		slots.resolve(2, &runtime, SOURCE, Some(0), true, fetch(2));
+		spawner.drain_newest_first();
+
+		assert_eq!(slots.resolve(3, &runtime, SOURCE, Some(0), true, fetch(3)), Poll::Partial(2));
+	}
+
+	#[test]
+	fn a_fallback_response_stands_in_as_the_previous_value() {
+		let spawner = Arc::new(CollectSpawner::default());
+		let runtime = AsyncRuntime::new(spawner.clone());
+		runtime.update_sources(&[SOURCE]);
+		let slots = Slots::default();
+
+		slots.resolve(1, &runtime, SOURCE, Some(0), true, || async {
+			YieldOnce(false).await;
+			Poll::fallback(1, "failed")
+		});
+		spawner.drain();
+
+		let fetch = || async {
+			YieldOnce(false).await;
+			Poll::Final(2)
+		};
+		assert_eq!(slots.resolve(2, &runtime, SOURCE, Some(0), true, fetch), Poll::Partial(1));
 	}
 
 	#[test]
@@ -343,7 +449,7 @@ mod tests {
 			Poll::Final(42u32)
 		};
 
-		assert_eq!(slots.resolve(1, &runtime, SOURCE, Some(0), fetch), Poll::Final(42));
+		assert_eq!(slots.resolve(1, &runtime, SOURCE, Some(0), false, fetch), Poll::Final(42));
 		assert_eq!(&*runtime.snapshot(), &[(SOURCE, 1)]);
 	}
 
@@ -357,11 +463,11 @@ mod tests {
 			Poll::Final(42u32)
 		};
 
-		assert_eq!(slots.resolve(1, &runtime, SOURCE, None, fetch), Poll::Pending);
+		assert_eq!(slots.resolve(1, &runtime, SOURCE, None, false, fetch), Poll::Pending);
 		let clone = slots.clone();
 		drop(slots);
 		assert_eq!(spawner.drain(), 1);
-		assert_eq!(clone.resolve(1, &runtime, SOURCE, None, fetch), Poll::Final(42));
+		assert_eq!(clone.resolve(1, &runtime, SOURCE, None, false, fetch), Poll::Final(42));
 	}
 
 	#[test]
@@ -379,7 +485,7 @@ mod tests {
 			}
 		};
 
-		assert_eq!(slots.resolve(1, &runtime, SOURCE, None, fetch), Poll::Pending);
+		assert_eq!(slots.resolve(1, &runtime, SOURCE, None, false, fetch), Poll::Pending);
 		drop(slots);
 		assert_eq!(spawner.drain(), 1);
 		assert!(!finished.load(Ordering::Relaxed));
