@@ -87,7 +87,7 @@ fn add_scope_reader(workspace: &mut Workspace, document: u64, id: u64) {
 }
 
 fn inject_number(workspace: &mut Workspace, document: u64, node: u64) {
-	let injection = ScopeInjection {
+	let injection = ScopeInjection::Node {
 		node: NodeId(node),
 		ty: TypeDescription::Concrete("f64".to_string()),
 	};

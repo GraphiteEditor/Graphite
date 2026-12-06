@@ -1,9 +1,9 @@
 use super::multimap::MultiMap;
-use super::network::{Implementation, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
+use super::network::{Implementation, Injection, Input, Network, Node, NodeAttributes, connect, disconnect, value_slots};
 use super::value_log::ValueLog;
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
-use crate::ids::{Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
+use crate::ids::{Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
 use crate::sink::SinkError;
 use rustc_hash::FxHashMap;
 
@@ -124,6 +124,7 @@ impl Graph {
 			self.release_values(value_slots(&node.inputs));
 		}
 		self.release_values(value_slots(&removed.exports));
+		self.release_values(removed.injected_values());
 		Ok(())
 	}
 
@@ -224,12 +225,15 @@ impl Graph {
 		Ok(())
 	}
 
-	pub(crate) fn set_scope_injection(&mut self, location: NetworkLocation, key: IdentifierId, injection: Option<(NodeId, TypeId)>) -> Result<(), SinkError> {
+	pub(crate) fn set_scope_injection(&mut self, location: NetworkLocation, key: IdentifierId, injection: Option<Injection>) -> Result<(), SinkError> {
 		let scope_injections = &mut self.network_mut(location)?.scope_injections;
-		match injection {
+		let previous = match injection {
 			Some(injection) => scope_injections.insert(key, injection),
 			None => scope_injections.remove(&key),
 		};
+		if let Some(Injection::Value(slot)) = previous {
+			self.values.remove(slot);
+		}
 		self.injections_changed_at = self.generation.next();
 
 		self.propagate(vec![HashTarget::Network(location)]);

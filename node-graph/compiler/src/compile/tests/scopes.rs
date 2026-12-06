@@ -6,7 +6,7 @@ const PARENT_ID: NetworkId = NetworkId(8);
 const PARENT: NetworkLocation = NetworkLocation::Definition(PARENT_ID);
 
 fn inject(store: &mut Store, location: NetworkLocation, node: u64) {
-	let injection = ScopeInjection {
+	let injection = ScopeInjection::Node {
 		node: NodeId(node),
 		ty: TypeDescription::Concrete("f64".to_string()),
 	};
@@ -97,7 +97,7 @@ fn an_injected_node_reading_another_injection_lowers_after_it() {
 		}
 		store.set_export(ROOT, 0, Some(reads(3))).unwrap();
 		for (key, node) in [(inner_key, 1), (outer_key, 2)] {
-			let injection = ScopeInjection {
+			let injection = ScopeInjection::Node {
 				node: NodeId(node),
 				ty: TypeDescription::Concrete("f64".to_string()),
 			};
@@ -142,4 +142,43 @@ fn editing_the_injected_node_reaches_nested_readers_on_recompile() {
 	store.replace_node(ROOT, NodeId(5), proto_node("EditedNumber", vec![])).unwrap();
 
 	assert_eq!(read_scope(&mut store, &mut cache).as_deref(), Some("EditedNumber"));
+}
+
+fn inject_value(store: &mut Store, location: NetworkLocation, value: f64) {
+	let InputDescription::Value(value) = number(value) else {
+		unreachable!("a number is a value input")
+	};
+	store.set_scope_injection(location, "number".to_string(), Some(ScopeInjection::Value(value))).unwrap();
+}
+
+fn injected_constant(store: &mut Store, cache: &mut CompileCache) -> Option<f64> {
+	compiled_with(store, cache, |compiled| {
+		assert_eq!(compiled.errors, []);
+
+		let reader = compiled.exports[0]?;
+		let IrNodeKind::Constant(constant) = compiled.node(compiled.inputs(reader)[0]).kind else {
+			return None;
+		};
+		compiled.constant(constant).downcast_ref::<f64>().copied()
+	})
+}
+
+#[test]
+fn a_reader_inside_nested_instances_reads_an_injected_value() {
+	let mut store = store_with_reader_inside_parent();
+	inject_value(&mut store, ROOT, 2.);
+
+	assert_eq!(injected_constant(&mut store, &mut test_cache()), Some(2.));
+}
+
+#[test]
+fn changing_an_injected_value_reaches_a_reused_reader_on_recompile() {
+	let mut cache = test_cache();
+	let mut store = store_with_reader_inside_parent();
+	inject_value(&mut store, ROOT, 1.);
+	injected_constant(&mut store, &mut cache);
+
+	inject_value(&mut store, ROOT, 3.);
+
+	assert_eq!(injected_constant(&mut store, &mut cache), Some(3.));
 }

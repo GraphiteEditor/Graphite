@@ -22,7 +22,7 @@ fn cache_with_globals(globals: Vec<GlobalInjectionDescription>) -> CompileCache 
 }
 
 fn inject(store: &mut Store, location: NetworkLocation, key: &str, node: u64) {
-	let injection = ScopeInjection {
+	let injection = ScopeInjection::Node {
 		node: NodeId(node),
 		ty: concrete("f64"),
 	};
@@ -82,6 +82,22 @@ fn a_global_injection_reads_the_root_injections_from_inside_an_instance() {
 	store.set_export(ROOT, 0, Some(reads(3))).unwrap();
 
 	assert_eq!(read_chain(&mut store, &mut cache), ["Double", "RootNumber"]);
+}
+
+#[test]
+fn a_global_injection_reads_a_value_injected_at_the_root() {
+	let mut cache = cache_with_globals(vec![global("doubled", "Double", &["number"])]);
+	let mut store = root_reader("doubled");
+	let InputDescription::Value(value) = number(2.) else { unreachable!("a number is a value input") };
+	store.set_scope_injection(ROOT, "number".to_string(), Some(ScopeInjection::Value(value))).unwrap();
+
+	compiled_with(&mut store, &mut cache, |compiled| {
+		assert_eq!(compiled.errors, []);
+
+		let doubled = compiled.inputs(compiled.exports[0].unwrap())[0];
+		assert_eq!(proto_identifier(compiled, doubled), Some("Double"));
+		assert!(matches!(compiled.node(compiled.inputs(doubled)[0]).kind, IrNodeKind::Constant(_)));
+	});
 }
 
 #[test]

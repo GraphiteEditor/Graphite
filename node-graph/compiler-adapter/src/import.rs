@@ -61,7 +61,7 @@ impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
 		}
 
 		for (key, (node, ty)) in &network.scope_injections {
-			let injection = ScopeInjection {
+			let injection = ScopeInjection::Node {
 				node: NodeId(node.0),
 				ty: type_description(ty),
 			};

@@ -11,4 +11,5 @@ mod registry;
 mod types;
 
 pub use import::{import_document, import_environment};
+pub use inputs::value_injection;
 pub use registry::registry_description;

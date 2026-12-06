@@ -1,5 +1,5 @@
 use core_types::registry::NODE_METADATA;
-use core_types::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
+use core_types::runtime::{AsyncRuntime, Spawn, Task};
 use core_types::{Context, ProtoNodeIdentifier, concrete};
 use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::document::value::TaggedValue;
@@ -7,10 +7,11 @@ use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput,
 use graph_craft::{item, list};
 use graphene_compiler::Store;
 use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
-use graphene_compiler::ids::DocumentId;
+use graphene_compiler::ids::{DocumentId, NetworkLocation};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::{NoLinks, SingleDocument};
-use graphene_compiler_adapter::{import_document, registry_description};
+use graphene_compiler::sink::GraphSink;
+use graphene_compiler_adapter::{import_document, registry_description, value_injection};
 use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::memoize;
 use graphene_std::platform_application_io::{auto_rasterize, wgpu_executor};
@@ -36,40 +37,32 @@ impl Spawn for NoSpawner {
 	fn spawn(&self, _task: Task) {}
 }
 
-fn exported_value(value: TaggedValue) -> DocumentNode {
-	let network = NodeNetwork {
-		exports: vec![NodeInput::value(value, false)],
-		..Default::default()
-	};
-	DocumentNode {
-		implementation: DocumentNodeImplementation::Network(network),
+fn vector_content_feeding_a_raster_input() -> NodeNetwork {
+	let consumer = proto_node(
+		dehaze::IDENTIFIER,
+		vec![
+			NodeInput::value(TaggedValue::TypeDefault(list!(Vector)), false),
+			NodeInput::value(TaggedValue::TypeDefault(item!(f64)), false),
+		],
+	);
+
+	NodeNetwork {
+		exports: vec![NodeInput::node(NodeId(0), 0)],
+		nodes: [(NodeId(0), consumer)].into_iter().collect(),
 		..Default::default()
 	}
 }
 
-fn vector_content_feeding_a_raster_input() -> NodeNetwork {
+fn inject_host_values(store: &mut Store) {
 	let runtime = AsyncRuntime::new(Arc::new(NoSpawner)).handle();
-	let nodes = [
-		proto_node(
-			dehaze::IDENTIFIER,
-			vec![
-				NodeInput::value(TaggedValue::TypeDefault(list!(Vector)), false),
-				NodeInput::value(TaggedValue::TypeDefault(item!(f64)), false),
-			],
-		),
-		exported_value(TaggedValue::EditorApi(Arc::new(PlatformEditorApi::default()))),
-		exported_value(TaggedValue::Runtime(runtime)),
+	let host_values = [
+		("editor-api", TaggedValue::EditorApi(Arc::new(PlatformEditorApi::default()))),
+		("runtime", TaggedValue::Runtime(runtime)),
 	];
-	let scope_injections = [
-		("editor-api".to_string(), (NodeId(1), item!(Arc<PlatformEditorApi>))),
-		("runtime".to_string(), (NodeId(2), item!(RuntimeHandle))),
-	];
-
-	NodeNetwork {
-		exports: vec![NodeInput::node(NodeId(0), 0)],
-		nodes: (0..).zip(nodes).map(|(id, node)| (NodeId(id), node)).collect(),
-		scope_injections: scope_injections.into_iter().collect(),
-		..Default::default()
+	for (key, value) in host_values {
+		store
+			.set_scope_injection(NetworkLocation::Root, key.to_string(), Some(value_injection(value)))
+			.expect("the root network exists");
 	}
 }
 
@@ -83,6 +76,7 @@ fn compiled_with_real_registry<Result>(document: &NodeNetwork, inspect: impl FnO
 
 	let mut store = Store::default();
 	import_document(&mut store, document).expect("the document imports");
+	inject_host_values(&mut store);
 	let snapshot = SingleDocument {
 		id: DOCUMENT,
 		snapshot: store.snapshot(&NoLinks),

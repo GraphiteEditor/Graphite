@@ -17,7 +17,7 @@ use graph::{Graph, HashContext};
 use network::{CompileMetadata, NodeAttributes};
 use types::TypeInterner;
 
-pub(crate) use network::{Implementation, Input, Network, Node, upstream_nodes};
+pub(crate) use network::{Implementation, Injection, Input, Network, Node, upstream_nodes};
 pub(crate) use types::Type;
 use values::Constant;
 
@@ -90,12 +90,12 @@ impl<'store> Snapshot<'store> {
 		self.store.graph.node(location, id).ok()
 	}
 
-	pub(crate) fn scope_injection(self, location: NetworkLocation, key: IdentifierId) -> Option<NodeId> {
-		self.network(location)?.scope_injections.get(&key).map(|&(node, _)| node)
+	pub(crate) fn scope_injection(self, location: NetworkLocation, key: IdentifierId) -> Option<Injection> {
+		self.network(location)?.scope_injections.get(&key).copied()
 	}
 
 	pub(crate) fn injected_nodes(self, location: NetworkLocation) -> impl Iterator<Item = NodeId> + 'store {
-		self.network(location).into_iter().flat_map(|network| network.scope_injections.values().map(|&(node, _)| node))
+		self.network(location).into_iter().flat_map(Network::injected_nodes)
 	}
 
 	pub(crate) fn injections_changed_at(self) -> Generation {
@@ -296,7 +296,13 @@ impl GraphSink for Store {
 		self.graph.network(location)?;
 
 		let key = self.intern_identifier(key);
-		let injection = injection.map(|injection| (injection.node, self.types.intern(injection.ty)));
+		let injection = injection.map(|injection| match injection {
+			ScopeInjection::Node { node, ty } => Injection::Node { node, ty: self.types.intern(ty) },
+			ScopeInjection::Value(value) => {
+				let value = self.value_from(value);
+				Injection::Value(self.graph.insert_value(value))
+			}
+		});
 		self.graph.set_scope_injection(location, key, injection)
 	}
 

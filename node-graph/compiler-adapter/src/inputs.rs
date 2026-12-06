@@ -4,7 +4,7 @@ use core_types::memo::MemoHash;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeMetadata, NodeInput};
 use graphene_compiler::content_hash::ContentHasher;
-use graphene_compiler::description::{ConstantDescription, InputDescription, Reflection, ValueDescription};
+use graphene_compiler::description::{ConstantDescription, InputDescription, Reflection, ScopeInjection, ValueDescription};
 use graphene_compiler::ids::{NodeId, ValueRole};
 
 pub(crate) fn input_description(input: &NodeInput, role: ValueRole) -> InputDescription {
@@ -21,6 +21,11 @@ pub(crate) fn input_description(input: &NodeInput, role: ValueRole) -> InputDesc
 			ty: type_description(&metadata.ty()),
 		},
 	}
+}
+
+#[must_use]
+pub fn value_injection(value: TaggedValue) -> ScopeInjection {
+	ScopeInjection::Value(value_description(&MemoHash::new(value), ValueRole::Constant))
 }
 
 pub(crate) fn value_description(tagged_value: &MemoHash<TaggedValue>, role: ValueRole) -> ValueDescription {

@@ -57,7 +57,7 @@ fn ambient_cache() -> CompileCache {
 }
 
 fn inject_executor(store: &mut Store, location: NetworkLocation, node: u64) {
-	let injection = ScopeInjection {
+	let injection = ScopeInjection::Node {
 		node: NodeId(node),
 		ty: item("Executor"),
 	};
