@@ -31,6 +31,7 @@ pub struct NodeFlags {
 	pub asynchronous: bool,
 	/// Whether type resolution may insert this node on an edge, from `#[node_macro::node(adapter(...))]`.
 	pub adapter: Option<AdapterKind>,
+	pub transient: bool,
 }
 
 /// How an adapter node changes the wire it is inserted on.
