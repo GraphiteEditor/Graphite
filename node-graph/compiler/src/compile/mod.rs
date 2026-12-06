@@ -57,11 +57,8 @@ impl CompileCache {
 	}
 
 	#[must_use]
-	pub fn with_flush_threshold(registry: &RegistryDescription, flush_threshold: usize) -> Self {
-		Self {
-			flush_threshold,
-			..Self::new(registry)
-		}
+	pub fn with_flush_threshold(self, flush_threshold: usize) -> Self {
+		Self { flush_threshold, ..self }
 	}
 
 	#[must_use]

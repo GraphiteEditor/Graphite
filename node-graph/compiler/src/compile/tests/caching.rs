@@ -190,7 +190,7 @@ fn errors_are_reported_again_on_recompile() {
 
 #[test]
 fn a_full_arena_is_flushed_before_compiling() {
-	let mut cache = CompileCache::with_flush_threshold(&test_registry(), 1);
+	let mut cache = CompileCache::new(&test_registry()).with_flush_threshold(1);
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();
