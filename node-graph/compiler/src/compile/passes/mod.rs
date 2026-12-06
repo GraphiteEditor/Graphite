@@ -12,7 +12,7 @@ pub(crate) use typing::{SelectionCache, Typing};
 
 use super::context::ContextUse;
 use super::output::{CompileError, CompileErrorKind};
-use super::registry::{AdapterInput, Registry};
+use super::registry::{ImplicitInput, Registry};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{DocumentId, IdentifierId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
@@ -94,10 +94,15 @@ impl Passes<'_> {
 
 		let identifier = self.construction.translate_identifier(snapshot, identifier);
 		let call_argument = self.construction.translate_type(snapshot, call_argument);
+		self.plan_ir(identifier, call_argument, inputs).map(Some)
+	}
+
+	#[inline]
+	pub(crate) fn plan_ir(&mut self, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: Vec<IrNodeId>) -> Result<ProtoPlan, CompileErrorKind> {
 		let input_types: Vec<_> = inputs.iter().map(|&input| self.construction.node_type(input)).collect();
 		let selection = self.typing.select(self.construction.interner_mut(), identifier, call_argument, &input_types)?;
 
-		Ok(Some(ProtoPlan { identifier, selection, inputs }))
+		Ok(ProtoPlan { identifier, selection, inputs })
 	}
 
 	#[inline]
@@ -154,7 +159,7 @@ impl ProtoPlan {
 		self.selection.has_secondary_inputs
 	}
 
-	pub(crate) fn secondary_inputs<'plan>(&'plan self, registry: &'plan Registry) -> impl Iterator<Item = (u32, &'plan AdapterInput)> + 'plan {
+	pub(crate) fn secondary_inputs<'plan>(&'plan self, registry: &'plan Registry) -> impl Iterator<Item = (u32, &'plan ImplicitInput)> + 'plan {
 		(0..).zip(self.selection.input_adapters.iter()).flat_map(move |(input_index, adapters)| {
 			adapters
 				.in_order()

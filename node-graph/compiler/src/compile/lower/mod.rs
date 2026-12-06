@@ -9,11 +9,15 @@ use crate::ids::{DocumentId, Generation, IdentifierId, NetworkLocation, NodeId, 
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
+use adapters::ImplicitSite;
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use scopes::GlobalState;
 use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct InstanceId(usize);
+
+const ROOT_INSTANCE: InstanceId = InstanceId(0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Task {
@@ -67,6 +71,7 @@ pub(crate) struct Lowering<'a, 's> {
 	slots: &'a mut SlotCache,
 	instances: Vec<NetworkInstance<'s>>,
 	states: FxHashMap<Task, NodeState>,
+	globals: FxHashMap<Box<str>, GlobalState>,
 	inputs_clean: Cell<bool>,
 	lowered_nodes: usize,
 	passes: Passes<'a>,
@@ -79,6 +84,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			slots,
 			instances: Vec::new(),
 			states: FxHashMap::with_capacity_and_hasher(expected_visits, FxBuildHasher),
+			globals: FxHashMap::default(),
 			inputs_clean: Cell::new(true),
 			lowered_nodes: 0,
 			passes,
@@ -148,12 +154,19 @@ impl<'a, 's> Lowering<'a, 's> {
 
 		self.states.insert(task, NodeState::VisitingInputs);
 		let instance = task.instance;
-		let dependencies = node.inputs.iter().filter_map(|input| match *input {
-			Input::Node { node, .. } => Some(Task { instance, node }),
-			Input::Scope(key) => self.injected_task(instance, self.instance(instance).source.snapshot.identifier(key)),
-			Input::Value(_) | Input::Import { .. } | Input::Reflection { .. } => None,
-		});
-		stack.extend(dependencies.filter(|upstream| !self.states.contains_key(upstream)));
+		for input in &node.inputs {
+			match *input {
+				Input::Node { node, .. } => self.push_unvisited(Task { instance, node }, stack),
+				Input::Scope(key) => self.push_scope_dependencies(instance, self.instance(instance).source.snapshot.identifier(key), stack),
+				Input::Value(_) | Input::Import { .. } | Input::Reflection { .. } => {}
+			}
+		}
+	}
+
+	fn push_unvisited(&self, task: Task, stack: &mut Vec<Task>) {
+		if !self.states.contains_key(&task) {
+			stack.push(task);
+		}
 	}
 
 	fn reusable_outputs(&self, task: Task, node: &Node) -> Option<Outputs> {
@@ -262,9 +275,12 @@ impl<'a, 's> Lowering<'a, 's> {
 			}
 		};
 
-		let secondary_inputs = self.adapter_secondary_inputs(task, &plan)?;
-		let node = match self.passes.build_planned(&plan, &secondary_inputs) {
-			Ok(node) => node,
+		let site = ImplicitSite {
+			instance: task.instance,
+			node: Some(task.node),
+		};
+		let node = match self.build_plan(site, &plan) {
+			Ok(node) => node?,
 			Err(kind) => {
 				self.report_at(task, kind);
 				return None;

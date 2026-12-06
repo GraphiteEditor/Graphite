@@ -1,13 +1,54 @@
 mod workloads;
 
 use criterion::{BatchSize, BenchmarkGroup, Criterion, Throughput, criterion_group, criterion_main, measurement::WallTime};
+use graphene_compiler::Store;
 use graphene_compiler::compile::{CompileCache, PreparedRegistry, compile};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use std::hint::black_box;
-use workloads::{DOCUMENT, Workload};
+use workloads::{DEFINITION_LENGTH, DOCUMENT};
 
 const SMALL: u64 = 1024;
 const LARGE: u64 = 65_536;
+
+struct Workload {
+	name: String,
+	lowered_nodes: u64,
+	store: Store,
+}
+
+impl Workload {
+	fn chain(length: u64) -> Self {
+		Self {
+			name: format!("chain {length}"),
+			lowered_nodes: length,
+			store: workloads::chain(length, "f64"),
+		}
+	}
+
+	fn adapted_chain(length: u64) -> Self {
+		Self {
+			name: format!("adapted chain {length}"),
+			lowered_nodes: length,
+			store: workloads::chain(length, "String"),
+		}
+	}
+
+	fn lattice(side: u64) -> Self {
+		Self {
+			name: format!("lattice {side}x{side}"),
+			lowered_nodes: side * side,
+			store: workloads::lattice(side, side),
+		}
+	}
+
+	fn instances(count: u64) -> Self {
+		Self {
+			name: format!("instances {count}x{DEFINITION_LENGTH}"),
+			lowered_nodes: count * (DEFINITION_LENGTH + 1),
+			store: workloads::instances(count),
+		}
+	}
+}
 
 fn workloads() -> Vec<Workload> {
 	vec![

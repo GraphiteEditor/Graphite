@@ -7,13 +7,13 @@ use graph_craft::document::NodeNetwork;
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::Store;
 use graphene_compiler::compile::{CompileCache, PreparedRegistry, compile};
+use graphene_compiler::ids::DocumentId;
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler_adapter::import_document;
 use rustc_hash::FxHashMap;
 use std::hint::black_box;
 use std::time::Duration;
 use support::{DOCUMENT, imported, open_demo, real_registry};
-use workloads::Workload;
 
 const REFERENCE_VALUES: usize = 200_000;
 const REFERENCE_KEYS: u64 = 50_000;
@@ -25,12 +25,12 @@ struct Demo {
 	warm_cache: CompileCache,
 }
 
-fn compile_snapshot(store: &Store, cache: &mut CompileCache) -> usize {
+fn compile_snapshot(id: DocumentId, store: &Store, cache: &mut CompileCache) -> usize {
 	let document = SingleDocument {
-		id: DOCUMENT,
+		id,
 		snapshot: store.current_snapshot().expect("the store is refreshed"),
 	};
-	compile(DOCUMENT, &document, cache).exports.len()
+	compile(id, &document, cache).exports.len()
 }
 
 fn canary(criterion: &mut Criterion) {
@@ -44,8 +44,8 @@ fn canary(criterion: &mut Criterion) {
 			let store = imported(&document);
 			let mut flushing_cache = CompileCache::from_prepared(&real).with_flush_threshold(1);
 			let mut warm_cache = CompileCache::from_prepared(&real);
-			compile_snapshot(&store, &mut flushing_cache);
-			compile_snapshot(&store, &mut warm_cache);
+			compile_snapshot(DOCUMENT, &store, &mut flushing_cache);
+			compile_snapshot(DOCUMENT, &store, &mut warm_cache);
 			Demo {
 				document,
 				store,
@@ -54,11 +54,11 @@ fn canary(criterion: &mut Criterion) {
 			}
 		})
 		.collect();
-	let synthetic_stores: Vec<Store> = [Workload::chain(4096), Workload::adapted_chain(4096), Workload::lattice(64), Workload::instances(64)]
+	let synthetic_stores: Vec<Store> = [workloads::chain(4096, "f64"), workloads::chain(4096, "String"), workloads::lattice(64, 64), workloads::instances(64)]
 		.into_iter()
-		.map(|mut workload| {
-			workload.store.snapshot(&NoLinks);
-			workload.store
+		.map(|mut store| {
+			store.snapshot(&NoLinks);
+			store
 		})
 		.collect();
 
@@ -78,12 +78,12 @@ fn canary(criterion: &mut Criterion) {
 					import_document(&mut store, &demo.document).expect("the demo imports");
 					black_box(store.snapshot(&NoLinks).root_hash());
 
-					black_box(compile_snapshot(&demo.store, cold_cache));
-					black_box(compile_snapshot(&demo.store, &mut demo.flushing_cache));
-					black_box(compile_snapshot(&demo.store, &mut demo.warm_cache));
+					black_box(compile_snapshot(DOCUMENT, &demo.store, cold_cache));
+					black_box(compile_snapshot(DOCUMENT, &demo.store, &mut demo.flushing_cache));
+					black_box(compile_snapshot(DOCUMENT, &demo.store, &mut demo.warm_cache));
 				}
 				for (store, cache) in synthetic_stores.iter().zip(synthetic_caches.iter_mut()) {
-					black_box(compile_snapshot(store, cache));
+					black_box(compile_snapshot(workloads::DOCUMENT, store, cache));
 				}
 			},
 			BatchSize::LargeInput,

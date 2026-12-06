@@ -1,6 +1,7 @@
 mod ambient;
 mod caching;
 mod context;
+mod globals;
 mod lowering;
 mod nullification;
 mod registry;
@@ -74,6 +75,7 @@ fn test_registry() -> RegistryDescription {
 		signatures,
 		nodes: Vec::new(),
 		nullification: None,
+		global_injections: Vec::new(),
 	}
 }
 

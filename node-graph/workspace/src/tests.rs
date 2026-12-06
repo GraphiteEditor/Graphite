@@ -33,6 +33,7 @@ fn test_cache() -> CompileCache {
 		signatures,
 		nodes: Vec::new(),
 		nullification: None,
+		global_injections: Vec::new(),
 	})
 }
 

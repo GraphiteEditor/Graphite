@@ -1,7 +1,7 @@
 use core_types::registry::NODE_METADATA;
 use core_types::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
 use core_types::{Context, ProtoNodeIdentifier, concrete};
-use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
+use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
 use graph_craft::{item, list};
@@ -13,7 +13,7 @@ use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler_adapter::{import_document, registry_description};
 use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::memoize;
-use graphene_std::platform_application_io::{application_io, auto_rasterize, wgpu_executor};
+use graphene_std::platform_application_io::{auto_rasterize, wgpu_executor};
 use graphene_std::raster_nodes::dehaze::dehaze;
 use graphene_std::uuid::NodeId;
 use graphene_std::vector::Vector;
@@ -59,14 +59,10 @@ fn vector_content_feeding_a_raster_input() -> NodeNetwork {
 		),
 		exported_value(TaggedValue::EditorApi(Arc::new(PlatformEditorApi::default()))),
 		exported_value(TaggedValue::Runtime(runtime)),
-		proto_node(application_io::IDENTIFIER, vec![NodeInput::scope("editor-api")]),
-		proto_node(wgpu_executor::IDENTIFIER, vec![NodeInput::scope(application_io::IDENTIFIER)]),
 	];
 	let scope_injections = [
 		("editor-api".to_string(), (NodeId(1), item!(Arc<PlatformEditorApi>))),
 		("runtime".to_string(), (NodeId(2), item!(RuntimeHandle))),
-		(application_io::IDENTIFIER.as_str().to_string(), (NodeId(3), item!(Arc<PlatformApplicationIo>))),
-		(wgpu_executor::IDENTIFIER.as_str().to_string(), (NodeId(4), item!(::wgpu_executor::WgpuExecutor))),
 	];
 
 	NodeNetwork {
