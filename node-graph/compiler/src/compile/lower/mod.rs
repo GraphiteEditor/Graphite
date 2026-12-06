@@ -252,15 +252,17 @@ impl<'a, 's> Lowering<'a, 's> {
 	fn passthrough(&mut self, task: Task, node: &Node) -> Option<IrNodeId> {
 		let &first = node.inputs.first()?;
 		let cell = self.input_cell(task, 0);
-		self.resolve_input(task.instance, first, cell, node.compile_metadata.input_role(0))
+		let role = self.instance(task.instance).source.snapshot.input_role(node, 0);
+		self.resolve_input(task.instance, first, cell, role)
 	}
 
 	fn resolve_node_inputs(&mut self, task: Task, node: &Node) -> Vec<Option<IrNodeId>> {
+		let snapshot = self.instance(task.instance).source.snapshot;
 		(0..)
 			.zip(&node.inputs)
 			.map(|(index, &input)| {
 				let cell = self.input_cell(task, index);
-				self.resolve_input(task.instance, input, cell, node.compile_metadata.input_role(index))
+				self.resolve_input(task.instance, input, cell, snapshot.input_role(node, index))
 			})
 			.collect()
 	}

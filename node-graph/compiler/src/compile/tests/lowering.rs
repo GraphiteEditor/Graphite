@@ -113,6 +113,25 @@ fn a_constant_input_lowers_to_a_constant() {
 }
 
 #[test]
+fn a_value_an_instance_passes_to_a_constant_input_lowers_to_a_constant() {
+	let mut store = Store::default();
+	store.add_network(DEFINITION_ID).unwrap();
+	let mut reader = proto_node("ReadVararg", vec![InputDescription::Import { index: 0 }]);
+	reader.compile_metadata.constant_inputs = 1;
+	store.add_node(DEFINITION, NodeId(1), reader).unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![text_constant("radius")])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
+
+	compiled(&mut store, |compiled| {
+		assert_eq!(compiled.errors, []);
+
+		let constant = compiled.inputs(compiled.exports[0].unwrap())[0];
+		assert!(matches!(compiled.node(constant).kind, IrNodeKind::Constant(_)));
+	});
+}
+
+#[test]
 fn a_hidden_node_passes_its_first_input_through() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
