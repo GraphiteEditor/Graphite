@@ -1,11 +1,13 @@
 mod coercion;
 mod construction;
 mod context;
+mod nullification;
 mod typing;
 
 pub(crate) use coercion::CoercionCache;
 pub(crate) use construction::IrConstruction;
 pub(crate) use context::ContextAnalysis;
+pub(crate) use nullification::ModificationConstants;
 pub(crate) use typing::{SelectionCache, Typing};
 
 use super::context::ContextUse;
@@ -24,6 +26,7 @@ pub(crate) struct Passes<'a> {
 	pub(crate) construction: IrConstruction<'a>,
 	pub(crate) typing: Typing<'a>,
 	pub(crate) context: &'a mut ContextAnalysis,
+	pub(crate) modification_constants: &'a mut ModificationConstants,
 	pub(crate) errors: Vec<CompileError>,
 	pub(crate) warnings: Vec<CompileError>,
 }
@@ -98,7 +101,7 @@ impl Passes<'_> {
 	}
 
 	#[inline]
-	pub(crate) fn build_planned(&mut self, plan: &ProtoPlan, secondary_inputs: &[IrNodeId]) -> IrNodeId {
+	pub(crate) fn build_planned(&mut self, plan: &ProtoPlan, secondary_inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {
 		let registry = self.typing.registry;
 		let mut unassigned = secondary_inputs;
 
@@ -108,25 +111,35 @@ impl Passes<'_> {
 			for adapter in adapters.in_order() {
 				let (own, rest) = unassigned.split_at(registry.secondary_inputs(adapter).len());
 				unassigned = rest;
-				let inputs_of_adapter: Vec<IrNodeId> = std::iter::once(adapted).chain(own.iter().copied()).collect();
-				adapted = self.build_proto(adapter.identifier, adapter.implementation, adapter.node_type, adapter.context_use, &inputs_of_adapter);
+				let mut inputs_of_adapter: Vec<IrNodeId> = std::iter::once(adapted).chain(own.iter().copied()).collect();
+				adapted = self.build_proto(adapter.identifier, adapter.implementation, adapter.node_type, adapter.context_use, &mut inputs_of_adapter)?;
 			}
 			adapted_inputs.push(adapted);
 		}
 		let selection = &plan.selection;
-		self.build_proto(plan.identifier, selection.implementation, selection.node_type, selection.context_use, &adapted_inputs)
+		self.build_proto(plan.identifier, selection.implementation, selection.node_type, selection.context_use, &mut adapted_inputs)
 	}
 
 	pub(crate) fn reads_forbidden_context(&self, plan: &ProtoPlan, node: IrNodeId) -> bool {
 		let forbidden_reads = plan.selection.context_use.forbidden_reads;
-		!self.context.analysis(node).features.intersection(forbidden_reads).is_empty()
+		!self.context.analysis(node).dependencies.features.intersection(forbidden_reads).is_empty()
 	}
 
 	#[inline]
-	fn build_proto(&mut self, identifier: IrIdentifierId, implementation: ImplementationId, node_type: IrTypeId, context_use: ContextUse, inputs: &[IrNodeId]) -> IrNodeId {
+	fn build_proto(
+		&mut self,
+		identifier: IrIdentifierId,
+		implementation: ImplementationId,
+		node_type: IrTypeId,
+		context_use: ContextUse,
+		inputs: &mut [IrNodeId],
+	) -> Result<IrNodeId, CompileErrorKind> {
+		let of_inputs = self.context.dependencies_of(inputs);
+		self.nullify_inputs(inputs, context_use, of_inputs)?;
+
 		let node = self.construction.builder.proto(identifier, implementation, node_type, inputs);
-		self.context.record_proto(node, context_use, inputs);
-		node
+		self.context.record_proto(node, context_use, of_inputs);
+		Ok(node)
 	}
 }
 

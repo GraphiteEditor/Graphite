@@ -94,7 +94,7 @@ fn exported_analysis(store: &mut Store, cache: &mut CompileCache) -> (bool, usiz
 		compiled.exports[0].unwrap()
 	});
 	let analysis = cache.context_analysis.analysis(export);
-	(analysis.supplies, cache.context_analysis.sources(analysis.sources).len())
+	(analysis.supplies, cache.context_analysis.sources(analysis.dependencies.sources).len())
 }
 
 #[test]

@@ -11,6 +11,8 @@ use graphene_compiler::ids::DocumentId;
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler_adapter::{import_document, registry_description};
+use graphene_std::graphene_core::context_modification::context_modification;
+use graphene_std::memo::memoize;
 use graphene_std::platform_application_io::{application_io, auto_rasterize, wgpu_executor};
 use graphene_std::raster_nodes::dehaze::dehaze;
 use graphene_std::uuid::NodeId;
@@ -99,14 +101,24 @@ fn proto_identifier(compiled: &CompiledGraph, id: IrNodeId) -> Option<String> {
 	}
 }
 
+fn through_nullification(compiled: &CompiledGraph, id: IrNodeId) -> IrNodeId {
+	if proto_identifier(compiled, id).as_deref() != Some(context_modification::IDENTIFIER.as_str()) {
+		return id;
+	}
+
+	let memoized = compiled.inputs(id)[0];
+	assert_eq!(proto_identifier(compiled, memoized).as_deref(), Some(memoize::IDENTIFIER.as_str()));
+	compiled.inputs(memoized)[0]
+}
+
 #[test]
 fn vector_content_is_rasterized_with_the_injected_executor_for_a_raster_input() {
 	compiled_with_real_registry(&vector_content_feeding_a_raster_input(), |compiled| {
 		assert_eq!(compiled.errors, []);
 
 		let consumer = compiled.exports[0].expect("the raster consumer lowers");
-		let rasterized = compiled.inputs(consumer)[0];
-		let executor = compiled.inputs(rasterized)[1];
+		let rasterized = through_nullification(compiled, compiled.inputs(consumer)[0]);
+		let executor = through_nullification(compiled, compiled.inputs(rasterized)[1]);
 
 		assert_eq!(proto_identifier(compiled, consumer).as_deref(), Some(dehaze::IDENTIFIER.as_str()));
 		assert_eq!(proto_identifier(compiled, rasterized).as_deref(), Some(auto_rasterize::IDENTIFIER.as_str()));
