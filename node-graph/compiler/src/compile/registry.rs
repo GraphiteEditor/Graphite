@@ -57,6 +57,7 @@ pub(crate) struct Registry {
 	adapters: Vec<Adapter>,
 	adapter_edges: FxHashMap<IrTypeId, Vec<AdapterEdge>>,
 	context_uses: FxHashMap<IrIdentifierId, ContextUse>,
+	forwarding: FxHashSet<IrIdentifierId>,
 	global_injections: FxHashMap<Box<str>, GlobalInjection>,
 }
 
@@ -94,6 +95,12 @@ impl Registry {
 			.iter()
 			.map(|node| (interner.intern_identifier(&node.identifier), feature_names.context_use(&node.compile_metadata)))
 			.collect();
+		let forwarding = description
+			.nodes
+			.iter()
+			.filter(|node| node.compile_metadata.forwards_input)
+			.map(|node| interner.intern_identifier(&node.identifier))
+			.collect();
 		let adapter_edges = index_adapter_edges(&signatures, &adapter_identifiers, &adapters, &context_uses, interner);
 		let nullification = description.nullification.as_ref().map(|nullification| NullificationBuiltins {
 			memoize: interner.intern_identifier(&nullification.memoize),
@@ -113,8 +120,13 @@ impl Registry {
 			adapters,
 			adapter_edges,
 			context_uses,
+			forwarding,
 			global_injections,
 		}
+	}
+
+	pub(crate) fn forwards_input(&self, identifier: IrIdentifierId) -> bool {
+		self.forwarding.contains(&identifier)
 	}
 
 	pub(crate) fn context_use(&self, identifier: IrIdentifierId) -> ContextUse {
