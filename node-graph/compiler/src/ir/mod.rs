@@ -16,6 +16,12 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IrNodeId(u32);
 
+impl IrNodeId {
+	pub(crate) fn index(self) -> usize {
+		self.0 as usize
+	}
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IrTypeId(pub(crate) u32);
 

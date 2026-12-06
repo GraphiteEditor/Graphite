@@ -15,6 +15,7 @@ pub enum CompileErrorKind {
 	UnresolvedScope,
 	NoImplementation,
 	AmbiguousImplementation,
+	ForbiddenContextRead,
 	Cycle,
 }
 
@@ -30,6 +31,7 @@ pub struct CompiledGraph<'cache> {
 	pub(crate) builder: &'cache IrBuilder,
 	pub exports: Vec<Option<IrNodeId>>,
 	pub errors: Vec<CompileError>,
+	pub warnings: Vec<CompileError>,
 	pub lowered_nodes: usize,
 }
 
