@@ -56,6 +56,7 @@ fn registry() -> RegistryDescription {
 				secondary_inputs: Vec::new(),
 			}),
 		}],
+		nullification: None,
 	}
 }
 

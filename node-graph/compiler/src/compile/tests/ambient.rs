@@ -51,6 +51,7 @@ fn ambient_cache() -> CompileCache {
 			signature("OtherExecutor", vec![], item("Executor")),
 		],
 		nodes: vec![upload],
+		nullification: None,
 	})
 }
 

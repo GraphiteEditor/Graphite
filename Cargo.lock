@@ -2659,6 +2659,7 @@ dependencies = [
  "futures",
  "graph-craft",
  "graphene-compiler",
+ "graphene-core",
  "graphene-std",
  "interpreted-executor",
  "rustc-hash 2.1.3",

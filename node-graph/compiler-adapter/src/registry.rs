@@ -1,5 +1,6 @@
 use crate::inputs::reflection;
 use crate::metadata::compile_metadata_description;
+use crate::nullification::nullification_description;
 use crate::types::type_description;
 use core_types::registry::{AdapterKind as RegistryAdapterKind, FieldMetadata, NodeMetadata, RegistryValueSource};
 use core_types::{NodeCompileMetadata, NodeIOTypes, ProtoNodeIdentifier, Type};
@@ -15,6 +16,7 @@ pub fn registry_description<'a>(
 		context: type_description(context),
 		signatures: signatures.into_iter().map(|(identifier, types)| signature_description(identifier, types)).collect(),
 		nodes: metadata.into_iter().map(|(identifier, metadata)| node_metadata_description(identifier, metadata)).collect(),
+		nullification: Some(nullification_description()),
 	}
 }
 

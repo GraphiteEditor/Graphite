@@ -23,7 +23,7 @@ pub(crate) fn input_description(input: &NodeInput, role: ValueRole) -> InputDesc
 	}
 }
 
-fn value_description(tagged_value: &MemoHash<TaggedValue>, role: ValueRole) -> ValueDescription {
+pub(crate) fn value_description(tagged_value: &MemoHash<TaggedValue>, role: ValueRole) -> ValueDescription {
 	let value: &TaggedValue = tagged_value;
 	let mut hasher = ContentHasher::default();
 	value.cache_hash(&mut hasher);

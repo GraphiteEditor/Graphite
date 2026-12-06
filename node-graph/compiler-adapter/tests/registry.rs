@@ -1,6 +1,9 @@
 use core_types::registry::NODE_METADATA;
-use core_types::{Context, concrete};
-use graphene_compiler::registry::RegistryDescription;
+use core_types::{Context, ContextFeatures, concrete};
+use graph_craft::document::value::TaggedValue;
+use graphene_compiler::description::TypeDescription;
+use graphene_compiler::ids::NodeId;
+use graphene_compiler::registry::{ReflectedSource, RegistryDescription};
 use graphene_compiler_adapter::registry_description;
 use interpreted_executor::node_registry::NODE_REGISTRY;
 
@@ -31,4 +34,21 @@ fn every_adapter_has_a_signature_taking_its_secondary_inputs() {
 
 	assert!(!adapters.is_empty());
 	assert_eq!(unusable, Vec::<&str>::new());
+}
+
+#[test]
+fn the_modification_keeps_the_named_features_and_one_generation_per_source() {
+	let registry = real_registry();
+	let nullification = registry.nullification.expect("the bridge describes nullification");
+	let path = [NodeId(4), NodeId(2)];
+	let sources = [ReflectedSource { path: &path, adapted_input: None }, ReflectedSource { path: &path, adapted_input: Some(0) }];
+
+	let description = (nullification.modification)(&["footprint", "index"], &sources);
+
+	let TaggedValue::ContextModification(modification) = description.payload.downcast_ref::<TaggedValue>().expect("the payload is a tagged value") else {
+		panic!("the payload is a context modification")
+	};
+	assert_eq!(modification.features, ContextFeatures::FOOTPRINT | ContextFeatures::INDEX);
+	assert_eq!(modification.sources.len(), 2);
+	assert!(matches!(description.ty, TypeDescription::Item(element) if matches!(*element, TypeDescription::Concrete(ref name) if name.ends_with("ContextModification"))));
 }
