@@ -2666,6 +2666,7 @@ dependencies = [
  "graphene-core",
  "graphene-std",
  "interpreted-executor",
+ "preprocessor",
  "rustc-hash 2.1.3",
  "wgpu-executor",
 ]
