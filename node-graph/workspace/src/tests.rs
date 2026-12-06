@@ -301,3 +301,113 @@ fn refreshing_without_edits_keeps_every_hash() {
 
 	assert_eq!(root_hash(&mut workspace, 1), original);
 }
+
+const HOST: u64 = 9;
+const OTHER_HOST: u64 = 8;
+
+fn host_injecting(workspace: &mut Workspace, host: u64, identifier: &str) {
+	add_proto_node(workspace, host, NetworkLocation::Root, 5, identifier);
+	inject_number(workspace, host, 5);
+}
+
+fn document_reading_the_scope(workspace: &mut Workspace) {
+	add_scope_reader(workspace, 1, 7);
+	export_node(workspace, 1, NetworkLocation::Root, 7);
+}
+
+#[test]
+fn a_document_reads_a_node_injected_by_the_host() {
+	let mut workspace = Workspace::default();
+	host_injecting(&mut workspace, HOST, "EditorApi");
+	document_reading_the_scope(&mut workspace);
+	workspace.set_host(Some(DocumentId(HOST)));
+
+	let compiled = compile_document(&mut workspace, 1, &mut test_cache());
+
+	assert_eq!(compiled.errors, []);
+	assert_eq!(compiled.first_input.as_deref(), Some("EditorApi"));
+}
+
+#[test]
+fn a_document_reads_a_value_injected_by_the_host() {
+	let mut workspace = Workspace::default();
+	let number = graphene_compiler::description::ValueDescription {
+		ty: TypeDescription::Concrete("f64".to_string()),
+		hash: ContentHash([2, 0]),
+		payload: std::sync::Arc::new(2_f64),
+		constant: None,
+	};
+	workspace
+		.edit_document(DocumentId(HOST), |sink| {
+			sink.set_scope_injection(NetworkLocation::Root, "number".to_string(), Some(ScopeInjection::Value(number)))
+		})
+		.unwrap();
+	document_reading_the_scope(&mut workspace);
+	workspace.set_host(Some(DocumentId(HOST)));
+
+	let compiled = compile_document(&mut workspace, 1, &mut test_cache());
+
+	assert_eq!(compiled.errors, []);
+	assert_eq!(compiled.exported.as_deref(), Some("Reader"));
+}
+
+#[test]
+fn an_injection_in_the_document_shadows_the_host() {
+	let mut workspace = Workspace::default();
+	host_injecting(&mut workspace, HOST, "EditorApi");
+	document_reading_the_scope(&mut workspace);
+	add_proto_node(&mut workspace, 1, NetworkLocation::Root, 8, "Unrelated");
+	inject_number(&mut workspace, 1, 8);
+	workspace.set_host(Some(DocumentId(HOST)));
+
+	assert_eq!(compile_document(&mut workspace, 1, &mut test_cache()).first_input.as_deref(), Some("Unrelated"));
+}
+
+#[test]
+fn editing_a_host_injection_reaches_the_reused_reader() {
+	let mut workspace = Workspace::default();
+	let mut cache = test_cache();
+	host_injecting(&mut workspace, HOST, "EditorApi");
+	document_reading_the_scope(&mut workspace);
+	workspace.set_host(Some(DocumentId(HOST)));
+	compile_document(&mut workspace, 1, &mut cache);
+
+	let edited = node(ImplementationDescription::ProtoNode("EditedApi".to_string()));
+	workspace.edit_document(DocumentId(HOST), |sink| sink.replace_node(NetworkLocation::Root, NodeId(5), edited)).unwrap();
+
+	assert_eq!(compile_document(&mut workspace, 1, &mut cache).first_input.as_deref(), Some("EditedApi"));
+}
+
+#[test]
+fn designating_another_host_rebinds_the_reused_reader() {
+	let mut workspace = Workspace::default();
+	let mut cache = test_cache();
+	host_injecting(&mut workspace, HOST, "EditorApi");
+	host_injecting(&mut workspace, OTHER_HOST, "EditedApi");
+	document_reading_the_scope(&mut workspace);
+	workspace.set_host(Some(DocumentId(HOST)));
+	compile_document(&mut workspace, 1, &mut cache);
+
+	workspace.set_host(Some(DocumentId(OTHER_HOST)));
+	let other = compile_document(&mut workspace, 1, &mut cache);
+	workspace.set_host(None);
+	let without = compile_document(&mut workspace, 1, &mut cache);
+
+	assert_eq!(other.first_input.as_deref(), Some("EditedApi"));
+	assert_eq!(without.errors.iter().map(|error| error.kind).collect::<Vec<_>>(), [CompileErrorKind::UnresolvedScope]);
+}
+
+#[test]
+fn replacing_the_host_store_rebinds_the_reused_reader() {
+	let mut workspace = Workspace::default();
+	let mut cache = test_cache();
+	host_injecting(&mut workspace, HOST, "EditorApi");
+	document_reading_the_scope(&mut workspace);
+	workspace.set_host(Some(DocumentId(HOST)));
+	compile_document(&mut workspace, 1, &mut cache);
+
+	workspace.remove_document(DocumentId(HOST));
+	host_injecting(&mut workspace, HOST, "EditedApi");
+
+	assert_eq!(compile_document(&mut workspace, 1, &mut cache).first_input.as_deref(), Some("EditedApi"));
+}

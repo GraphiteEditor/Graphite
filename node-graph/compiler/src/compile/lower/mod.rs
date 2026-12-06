@@ -70,6 +70,7 @@ pub(crate) struct Lowering<'a, 's> {
 	documents: &'s dyn DocumentSnapshots,
 	slots: &'a mut SlotCache,
 	instances: Vec<NetworkInstance<'s>>,
+	host: Option<InstanceId>,
 	states: FxHashMap<Task, NodeState>,
 	globals: FxHashMap<Box<str>, GlobalState>,
 	inputs_clean: Cell<bool>,
@@ -83,6 +84,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			documents,
 			slots,
 			instances: Vec::new(),
+			host: None,
 			states: FxHashMap::with_capacity_and_hasher(expected_visits, FxBuildHasher),
 			globals: FxHashMap::default(),
 			inputs_clean: Cell::new(true),
@@ -105,6 +107,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		let root = self.add_instance(source, InstancePathId::ROOT, Vec::new(), None);
 		let mut stack = Vec::new();
 		self.enter(root, &mut stack);
+		self.enter_host(document, &mut stack);
 
 		while let Some(&task) = stack.last() {
 			match self.states.get(&task) {
@@ -135,10 +138,30 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn enter(&self, instance: InstanceId, stack: &mut Vec<Task>) {
-		let source = self.instance(instance).source;
 		let exports = self.network(instance).map(|network| network.exports.as_slice()).unwrap_or_default();
 		stack.extend(upstream_nodes(exports).map(|node| Task { instance, node }));
+		self.enter_injections(instance, stack);
+	}
+
+	fn enter_injections(&self, instance: InstanceId, stack: &mut Vec<Task>) {
+		let source = self.instance(instance).source;
 		stack.extend(source.snapshot.injected_nodes(source.location).map(|node| Task { instance, node }));
+	}
+
+	fn enter_host(&mut self, root: DocumentId, stack: &mut Vec<Task>) {
+		let Some(document) = self.documents.host().filter(|&host| host != root) else {
+			return;
+		};
+		let Some(snapshot) = self.documents.snapshot(document) else { return };
+
+		let source = InstanceSource {
+			document,
+			snapshot,
+			location: NetworkLocation::Root,
+		};
+		let host = self.add_instance(source, InstancePathId::ROOT, Vec::new(), None);
+		self.host = Some(host);
+		self.enter_injections(host, stack);
 	}
 
 	fn visit(&mut self, task: Task, stack: &mut Vec<Task>) {
