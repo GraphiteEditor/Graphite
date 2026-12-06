@@ -53,10 +53,13 @@ pub(crate) struct Registry {
 	pub(crate) feature_names: ContextFeatureNames,
 	pub(crate) nullification: Option<NullificationBuiltins>,
 	signatures: FxHashMap<IrIdentifierId, Vec<Signature>>,
+	exact_matches: FxHashMap<IrIdentifierId, ExactMatches>,
 	adapters: Vec<Adapter>,
 	adapter_edges: FxHashMap<IrTypeId, Vec<AdapterEdge>>,
 	context_uses: FxHashMap<IrIdentifierId, ContextUse>,
 }
+
+type ExactMatches = FxHashMap<Box<[IrTypeId]>, Vec<usize>>;
 
 impl Registry {
 	pub(crate) fn new(description: &RegistryDescription, interner: &mut IrInterner) -> Self {
@@ -90,6 +93,7 @@ impl Registry {
 			context_modification: interner.intern_identifier(&nullification.context_modification),
 			modification: nullification.modification.clone(),
 		});
+		let exact_matches = index_exact_matches(&signatures, interner);
 
 		Self {
 			context: interner.intern_description(&description.context),
@@ -97,6 +101,7 @@ impl Registry {
 			feature_names,
 			nullification,
 			signatures,
+			exact_matches,
 			adapters,
 			adapter_edges,
 			context_uses,
@@ -115,6 +120,12 @@ impl Registry {
 		self.signatures.get(&identifier).map_or(&[], Vec::as_slice)
 	}
 
+	pub(crate) fn exact_matches(&self, identifier: IrIdentifierId, inputs: &[IrTypeId]) -> Option<impl Iterator<Item = &Signature>> {
+		let matching = self.exact_matches.get(&identifier)?.get(inputs)?;
+		let signatures = self.signatures(identifier);
+		Some(matching.iter().map(|&index| &signatures[index]))
+	}
+
 	pub(crate) fn secondary_inputs(&self, edge: AdapterEdge) -> &[AdapterInput] {
 		&self.adapters[edge.adapter.0 as usize].secondary_inputs
 	}
@@ -122,6 +133,23 @@ impl Registry {
 	pub(crate) fn adapter_edges_from(&self, wire: IrTypeId) -> &[AdapterEdge] {
 		self.adapter_edges.get(&wire).map_or(&[], Vec::as_slice)
 	}
+}
+
+fn index_exact_matches(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>, interner: &IrInterner) -> FxHashMap<IrIdentifierId, ExactMatches> {
+	let fully_concrete =
+		|signature: &Signature| signature.concrete_inputs.iter().all(|&concrete| concrete) && !contains_generic(interner, signature.call_argument) && !contains_generic(interner, signature.output);
+
+	signatures
+		.iter()
+		.filter(|(_, signatures)| signatures.iter().all(fully_concrete))
+		.map(|(&identifier, signatures)| {
+			let mut by_inputs = ExactMatches::default();
+			for (index, signature) in signatures.iter().enumerate() {
+				by_inputs.entry(signature.inputs.clone()).or_default().push(index);
+			}
+			(identifier, by_inputs)
+		})
+		.collect()
 }
 
 fn contains_generic(interner: &IrInterner, ty: IrTypeId) -> bool {

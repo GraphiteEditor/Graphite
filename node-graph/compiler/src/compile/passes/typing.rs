@@ -66,6 +66,10 @@ impl Typing<'_> {
 	}
 
 	fn resolve(&mut self, interner: &mut IrInterner, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Result<Selection, CompileErrorKind> {
+		if let Some(selection) = self.exact_selection(interner, identifier, call_argument, inputs) {
+			return Ok(selection);
+		}
+
 		let input_coercions: Vec<Arc<Coercions>> = inputs.iter().map(|&provided| coercions_of(self.coercions, self.registry, interner, provided)).collect();
 		let candidates: Vec<Candidate> = self
 			.registry
@@ -85,6 +89,28 @@ impl Typing<'_> {
 			node_type: interner.function(chosen.call_argument, chosen.output),
 			input_adapters: chosen.inputs.iter().map(|coercion| coercion.adapters).collect(),
 			has_secondary_inputs,
+			context_use: self.registry.context_use(identifier),
+		})
+	}
+}
+
+impl Typing<'_> {
+	fn exact_selection(&self, interner: &mut IrInterner, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Option<Selection> {
+		let accepts_any_call_argument = matches!(interner.ty(call_argument), IrType::Generic(_));
+		let mut matching = self
+			.registry
+			.exact_matches(identifier, inputs)?
+			.filter(|signature| accepts_any_call_argument || signature.call_argument == call_argument);
+		let signature = matching.next()?;
+		if matching.next().is_some() {
+			return None;
+		}
+
+		Some(Selection {
+			implementation: signature.implementation,
+			node_type: interner.function(signature.call_argument, signature.output),
+			input_adapters: inputs.iter().map(|_| InputAdapters::default()).collect(),
+			has_secondary_inputs: false,
 			context_use: self.registry.context_use(identifier),
 		})
 	}
