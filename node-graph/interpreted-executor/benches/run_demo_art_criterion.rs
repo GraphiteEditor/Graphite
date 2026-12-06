@@ -16,7 +16,7 @@ fn update_executor<M: Measurement>(name: &str, c: &mut BenchmarkGroup<M>) {
 	c.bench_function(name, |b| {
 		b.iter_batched(
 			|| (executor.clone(), proto_network.clone()),
-			|(mut executor, network)| executor.update(std::hint::black_box(network)),
+			|(mut executor, network)| executor.insert(std::hint::black_box(network)),
 			criterion::BatchSize::SmallInput,
 		)
 	});
@@ -36,7 +36,7 @@ fn run_once<M: Measurement>(name: &str, c: &mut BenchmarkGroup<M>) {
 	let proto_network = compile(network);
 
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(proto_network).unwrap();
+	let output = executor.insert(proto_network).unwrap();
 	let footprint = Footprint::default();
 
 	c.bench_function(name, |b| b.iter(|| executor.execute(&output, footprint)));

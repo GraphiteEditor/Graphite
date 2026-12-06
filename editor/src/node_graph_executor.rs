@@ -6,6 +6,7 @@ use crate::messages::portfolio::document::utility_types::layers_in_view::LayersI
 use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface};
 use crate::messages::prelude::*;
 use glam::{DAffine2, DVec2, UVec2};
+use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeInput, NodeNetwork};
 use graph_craft::list;
@@ -101,7 +102,8 @@ impl std::fmt::Display for EvaluationErrors {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct CompilationResponse {
-	result: Result<ResolvedDocumentNodeTypesDelta, (ResolvedDocumentNodeTypesDelta, String)>,
+	result: Result<(), String>,
+	resolved_types: ResolvedDocumentNodeTypesDelta,
 	node_graph_errors: GraphErrors,
 	node_graph_warnings: GraphErrors,
 }
@@ -227,10 +229,9 @@ impl NodeGraphExecutor {
 		execution_id
 	}
 
-	fn queue_export(&mut self, document: &DocumentMessageHandler, network: NodeNetwork, render_config: RenderConfig, target: ExportTarget) -> Result<(), String> {
+	fn queue_export(&mut self, network: NodeNetwork, resources: ResourceRegistry, render_config: RenderConfig, target: ExportTarget) -> Result<(), String> {
 		let id = self.current_export_id;
 		self.current_export_id += 1;
-		let resources = document.resources.registry.clone();
 		let request = GraphRuntimeRequest::Export {
 			id,
 			render_config,
@@ -263,7 +264,9 @@ impl NodeGraphExecutor {
 
 	pub fn submit_clipboard_svg(&mut self, document: &DocumentMessageHandler, id: u64, layers: &[LayerNodeIdentifier]) -> Message {
 		let no_svg = ClipboardMessage::Rendered { id, svg: None }.into();
-		let Some((network, [min, max])) = copied_layers(document, layers) else { return no_svg };
+		let Some((network, [min, max])) = copied_layers(&document.network_interface, layers) else {
+			return no_svg;
+		};
 
 		let viewport = Footprint {
 			resolution: (max - min).round().as_uvec2(),
@@ -278,7 +281,7 @@ impl NodeGraphExecutor {
 			..Default::default()
 		};
 
-		match self.queue_export(document, network, render_config, ExportTarget::Clipboard(id)) {
+		match self.queue_export(network, document.resources.registry.clone(), render_config, ExportTarget::Clipboard(id)) {
 			Ok(()) => Message::NoOp,
 			Err(_) => no_svg,
 		}
@@ -499,7 +502,7 @@ impl NodeGraphExecutor {
 			for_eyedropper: false,
 		};
 
-		self.queue_export(document, network, render_config, ExportTarget::File(export_config))
+		self.queue_export(network, document.resources.registry.clone(), render_config, ExportTarget::File(export_config))
 	}
 
 	/// Applies the graph runtime's responses to the active document, giving back the layers whose thumbnails the runtime dropped meanwhile.
@@ -706,49 +709,42 @@ impl NodeGraphExecutor {
 						node_graph_errors,
 						node_graph_warnings,
 						result,
+						resolved_types,
 					} = execution_response;
 
 					// TODO: Eventually remove this document upgrade code
 					// The migration's temporary redirected-export compilations must not push types or a graph view to the frontend
 					if self.gradient_migration.is_some() {
-						if let Err((_, e)) = &result {
+						if let Err(e) = &result {
 							log::trace!("Gradient migration measurement compile: {e}");
 						}
 						continue;
 					}
 
-					let type_delta = match result {
-						Err((incomplete_delta, e)) => {
-							// Clear the click targets while the graph is in an un-renderable state
+					if let Err(e) = &result {
+						// Clear the click targets while the graph is in an un-renderable state
 
-							document.network_interface.update_click_targets(HashMap::new(), HashSet::new());
-							document.network_interface.update_outlines(HashMap::new());
-							document.network_interface.update_vector_modify(HashMap::new());
+						document.network_interface.update_click_targets(HashMap::new(), HashSet::new());
+						document.network_interface.update_outlines(HashMap::new());
+						document.network_interface.update_vector_modify(HashMap::new());
 
-							// The graph only shows errors tied to nodes, so the console gets the others
-							if node_graph_errors.is_empty() {
-								log::error!("The node graph failed to compile:\n{e}");
-							} else {
-								log::trace!("{e}");
-							}
-
-							responses.add(NodeGraphMessage::UpdateTypes {
-								resolved_types: incomplete_delta,
-								node_graph_errors,
-								node_graph_warnings,
-							});
-
-							responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
-							continue;
+						// The graph only shows errors tied to nodes, so the console gets the others
+						if node_graph_errors.is_empty() {
+							log::error!("The node graph failed to compile:\n{e}");
+						} else {
+							log::trace!("{e}");
 						}
-						Ok(result) => result,
-					};
+					}
 
 					responses.add(NodeGraphMessage::UpdateTypes {
-						resolved_types: type_delta,
+						resolved_types,
 						node_graph_errors,
 						node_graph_warnings,
 					});
+
+					if result.is_err() {
+						responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
+					}
 				}
 				NodeGraphUpdate::EyedropperPreview(raster) => {
 					let (data, width, height) = raster.to_flat_u8();
@@ -1211,8 +1207,8 @@ fn network_as_compiled(interface: &NodeNetworkInterface) -> NodeNetwork {
 	network
 }
 
-fn copied_layers(document: &DocumentMessageHandler, layers: &[LayerNodeIdentifier]) -> Option<(NodeNetwork, [DVec2; 2])> {
-	let (interface, metadata) = (&document.network_interface, document.metadata());
+fn copied_layers(interface: &NodeNetworkInterface, layers: &[LayerNodeIdentifier]) -> Option<(NodeNetwork, [DVec2; 2])> {
+	let metadata = interface.document_metadata();
 	let is_artboard = |layer: &LayerNodeIdentifier| interface.is_artboard(&layer.to_node(), &[]);
 	let stack = match layers.iter().filter(|layer| is_artboard(layer)).count() {
 		0 if layers.iter().all(|layer| interface.is_merge(&layer.to_node(), &[])) => list!(Graphic),

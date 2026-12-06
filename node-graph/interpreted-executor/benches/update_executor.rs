@@ -13,7 +13,7 @@ fn update_executor(c: &mut Criterion) {
 					let (_, _, proto_network) = setup_network(name);
 					(DynamicExecutor::default(), proto_network)
 				},
-				|(mut executor, network)| executor.update(std::hint::black_box(network)),
+				|(mut executor, network)| executor.insert(std::hint::black_box(network)),
 				criterion::BatchSize::SmallInput,
 			)
 		});

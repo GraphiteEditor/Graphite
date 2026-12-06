@@ -19,6 +19,7 @@ pub struct DynamicExecutor {
 	typing_context: TypingContext,
 	/// The outputs of the networks, kept alive by the executor as long as there are handles to them.
 	outputs: Vec<Weak<NodeId>>,
+	type_deltas: TypeDeltaCollector,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -36,6 +37,7 @@ impl Default for DynamicExecutor {
 			tree: Default::default(),
 			typing_context: TypingContext::new(&node_registry::NODE_REGISTRY),
 			outputs: Vec::new(),
+			type_deltas: Default::default(),
 		}
 	}
 }
@@ -61,19 +63,37 @@ impl DynamicExecutor {
 
 	/// Adds the [`ProtoNetwork`] to the existing [`BorrowTree`], reusing nodes where possible.
 	#[cfg_attr(debug_assertions, inline(never))]
-	pub fn update(&mut self, proto_network: ProtoNetwork) -> Result<(OutputHandle, ResolvedDocumentNodeTypesDelta), (ResolvedDocumentNodeTypesDelta, GraphErrors)> {
-		let (output, add) = self.insert_nodes(proto_network)?;
-		let remove = self.free_orphaned_nodes();
-		Ok((output, ResolvedDocumentNodeTypesDelta { add, remove }))
+	pub fn insert(&mut self, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
+		let output = self.insert_nodes(proto_network)?;
+		self.free_orphaned_nodes();
+		Ok(output)
 	}
 
-	pub fn update_without_freeing(&mut self, proto_network: ProtoNetwork) -> Result<(OutputHandle, ResolvedDocumentNodeTypesDelta), (ResolvedDocumentNodeTypesDelta, GraphErrors)> {
-		let (output, add) = self.insert_nodes(proto_network)?;
-		Ok((output, ResolvedDocumentNodeTypesDelta { add, remove: Vec::new() }))
+	pub fn replace(&mut self, output: OutputHandle, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
+		let inserted = self.insert_nodes(proto_network)?;
+		let Some(replaced) = Arc::into_inner(output.0) else { return Ok(inserted) };
+		let live: Vec<NodeId> = self.outputs.iter().filter_map(Weak::upgrade).map(|output| *output).collect();
+		let mut pending = vec![replaced];
+		while let Some(node) = pending.pop() {
+			let Some((container, _, inputs)) = self.tree.nodes.get(&node) else { continue };
+			if Arc::strong_count(container) > 1 || live.contains(&node) {
+				continue;
+			}
+			pending.extend(inputs.iter());
+			if let Some(path) = self.tree.free_node(node) {
+				self.type_deltas.remove(path);
+			}
+			self.typing_context.remove_inference(node);
+		}
+		Ok(inserted)
 	}
 
-	fn insert_nodes(&mut self, proto_network: ProtoNetwork) -> Result<(OutputHandle, Vec<(Path, NodeTypes)>), (ResolvedDocumentNodeTypesDelta, GraphErrors)> {
-		self.typing_context.update(&proto_network).map_err(|e| {
+	pub fn take_type_deltas(&mut self) -> Option<ResolvedDocumentNodeTypesDelta> {
+		self.type_deltas.take()
+	}
+
+	fn insert_nodes(&mut self, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
+		self.typing_context.update(&proto_network).inspect_err(|_| {
 			// If there is an error then get types that have been resolved before the error
 			let add = proto_network
 				.nodes
@@ -91,11 +111,13 @@ impl DynamicExecutor {
 					)
 				})
 				.collect::<Vec<_>>();
-			(ResolvedDocumentNodeTypesDelta { add, remove: Vec::new() }, e)
+			self.type_deltas.add(add);
 		})?;
 
 		let output = proto_network.output;
-		let add = self.tree.update(proto_network, &self.typing_context).map_err(|e| (ResolvedDocumentNodeTypesDelta::default(), e))?;
+
+		let add = self.tree.update(proto_network, &self.typing_context)?;
+
 		self.outputs.retain(|output| output.strong_count() > 0);
 		let held = self.outputs.iter().filter_map(Weak::upgrade).find(|held| **held == output);
 		let output = held.unwrap_or_else(|| {
@@ -104,11 +126,11 @@ impl DynamicExecutor {
 			output
 		});
 
-		let add = self.document_node_types(add.into_iter()).collect();
-		Ok((OutputHandle(output), add))
+		self.type_deltas.add(self.tree.node_types(add.into_iter()));
+		Ok(OutputHandle(output))
 	}
 
-	fn free_orphaned_nodes(&mut self) -> Vec<Path> {
+	fn free_orphaned_nodes(&mut self) {
 		let mut kept = HashSet::new();
 		let mut pending: Vec<NodeId> = self.outputs.iter().filter_map(Weak::upgrade).map(|output| *output).collect();
 		while let Some(node) = pending.pop() {
@@ -119,15 +141,13 @@ impl DynamicExecutor {
 			}
 		}
 		let orphaned: Vec<NodeId> = self.tree.nodes.keys().filter(|node| !kept.contains(node)).copied().collect();
-		let mut remove = Vec::new();
 		for node_id in orphaned {
 			let path = self.tree.free_node(node_id);
 			self.typing_context.remove_inference(node_id);
 			if let Some(path) = path {
-				remove.push(path);
+				self.type_deltas.remove(path);
 			}
 		}
-		remove
 	}
 
 	pub fn execute<I: 'static + WasmNotSend>(&self, output: &OutputHandle, input: I) -> Result<Poll<TaggedValue>, Box<dyn Error>> {
@@ -147,7 +167,7 @@ impl DynamicExecutor {
 	}
 
 	pub fn document_node_types<'a>(&'a self, nodes: impl Iterator<Item = Path> + 'a) -> impl Iterator<Item = (Path, NodeTypes)> + 'a {
-		nodes.flat_map(|id| self.tree.source_map().get(&id).map(|(_, b)| (id, b.clone())))
+		self.tree.node_types(nodes)
 		// TODO: https://github.com/GraphiteEditor/Graphite/issues/1767
 		// TODO: Non exposed inputs are not added to the inputs_source_map, so they are not included in the resolved_document_node_types. The type is still available in the typing_context. This only affects the UI-only "Import" node.
 	}
@@ -552,6 +572,39 @@ impl BorrowTree {
 	/// Returns the source map of the borrow tree
 	pub fn source_map(&self) -> &HashMap<Path, (NodeId, NodeTypes)> {
 		&self.source_map
+	}
+
+	pub fn node_types<'a>(&'a self, nodes: impl Iterator<Item = Path> + 'a) -> impl Iterator<Item = (Path, NodeTypes)> + 'a {
+		nodes.flat_map(|id| self.source_map().get(&id).map(|(_, b)| (id, b.clone())))
+	}
+}
+
+#[derive(Clone, Default)]
+struct TypeDeltaCollector {
+	changes: HashMap<Path, Option<NodeTypes>>,
+}
+
+impl TypeDeltaCollector {
+	fn add(&mut self, types: impl IntoIterator<Item = (Path, NodeTypes)>) {
+		self.changes.extend(types.into_iter().map(|(path, types)| (path, Some(types))));
+	}
+
+	fn remove(&mut self, path: Path) {
+		self.changes.insert(path, None);
+	}
+
+	fn take(&mut self) -> Option<ResolvedDocumentNodeTypesDelta> {
+		if self.changes.is_empty() {
+			return None;
+		}
+		let mut delta = ResolvedDocumentNodeTypesDelta::default();
+		for (path, types) in self.changes.drain() {
+			match types {
+				Some(types) => delta.add.push((path, types)),
+				None => delta.remove.push(path),
+			}
+		}
+		Some(delta)
 	}
 }
 

@@ -133,13 +133,13 @@ impl Viewer {
 			Err(error) => return log::error!("Compile failed: {error}"),
 		};
 		let mut executor = DynamicExecutor::default();
-		match executor.update(proto) {
-			Ok((output, _)) => {
+		match executor.insert(proto) {
+			Ok(output) => {
 				self.graph_runtime.update_sources(executor.sources());
 				log::info!("Document compiled");
 				self.executor = Some((executor, output));
 			}
-			Err((_, errors)) => {
+			Err(errors) => {
 				let messages: Vec<String> = errors.iter().map(|error| format!("{error:?}")).collect();
 				log::error!("Executor creation failed: {}", messages.join("\n"));
 			}

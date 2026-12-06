@@ -18,7 +18,7 @@ use graphene_std::raster_types::Raster;
 use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::style::RenderMode;
 use graphene_std::{Context, NodeError, Poll};
-use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle, ResolvedDocumentNodeTypesDelta};
+use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
 use interpreted_executor::layer_paths::write_layer_paths;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use observer::Observer;
@@ -136,15 +136,6 @@ pub struct GraphUpdate {
 	pub(super) observations: HashMap<ObservationKey, Observation>,
 }
 
-/// Replaces each network's primary export with its previewed node.
-pub(crate) fn apply_previews(network: &mut NodeNetwork, previewed: &[(Vec<NodeId>, RootNode)]) {
-	for (network_path, previewed) in previewed {
-		let Some(nested) = network.nested_network_mut(network_path) else { continue };
-		let Some(export) = nested.exports.first_mut() else { continue };
-		*export = NodeInput::node(previewed.node_id, previewed.output_index);
-	}
-}
-
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExportConfig {
 	pub name: String,
@@ -236,10 +227,12 @@ impl NodeRuntime {
 
 					let node_graph_errors = self.node_graph_errors.clone();
 					let node_graph_warnings = self.node_graph_warnings.clone();
+					let resolved_types = self.executor.take_type_deltas().unwrap_or_default();
 
 					self.sender
 						.send(NodeGraphUpdate::CompilationResponse(CompilationResponse {
 							result,
+							resolved_types,
 							node_graph_errors,
 							node_graph_warnings,
 						}))
@@ -259,10 +252,10 @@ impl NodeRuntime {
 					let mut scoped_network = wrap_network_with_render_node_in_scope(network, self.editor_api.clone(), self.async_runtime().handle());
 					let preprocessed = self.preprocessor.preprocess(&mut scoped_network, &|resource_id| resources.hash(&resource_id)).ok();
 					let compiled = preprocessed.and_then(|_| Compiler {}.compile_single(scoped_network).ok());
-					let inserted = compiled.and_then(|compiled| self.executor.update_without_freeing(compiled.network).ok());
+					let inserted = compiled.and_then(|compiled| self.executor.insert(compiled.network).ok());
 					self.async_runtime().update_sources(self.executor.sources());
 					match inserted {
-						Some((output, _)) => {
+						Some(output) => {
 							self.exports.push((id, render_config, output));
 							self.dirty.store(true, Ordering::Release);
 						}
@@ -531,7 +524,7 @@ impl NodeRuntime {
 		Raster::new_gpu(texture).convert(Footprint::BOUNDLESS, executor.clone()).await
 	}
 
-	fn update_network(&mut self, graph: NodeNetwork) -> Result<ResolvedDocumentNodeTypesDelta, (ResolvedDocumentNodeTypesDelta, String)> {
+	fn update_network(&mut self, graph: NodeNetwork) -> Result<(), String> {
 		if let Some(output) = self.output.take() {
 			self.previous = Some(output);
 		}
@@ -539,7 +532,7 @@ impl NodeRuntime {
 		let mut scoped_network = wrap_network_with_render_node_in_scope(graph, self.editor_api.clone(), self.async_runtime().handle());
 
 		if let Err(e) = self.preprocessor.preprocess(&mut scoped_network, &|resource_id| self.resources.hash(&resource_id)) {
-			return Err((ResolvedDocumentNodeTypesDelta::default(), e.to_string()));
+			return Err(e.to_string());
 		}
 
 		// We assume only one output
@@ -551,20 +544,19 @@ impl NodeRuntime {
 			Err(CompileError::Graph(errors)) => {
 				let message = format!("{errors:?}");
 				self.node_graph_errors = errors;
-				return Err((ResolvedDocumentNodeTypesDelta::default(), message));
+				return Err(message);
 			}
-			Err(CompileError::Message(message)) => return Err((ResolvedDocumentNodeTypesDelta::default(), message)),
+			Err(CompileError::Message(message)) => return Err(message),
 		};
 		self.node_graph_warnings = warnings;
 
 		assert_ne!(proto_network.nodes.len(), 0, "No proto nodes exist?");
-		let updated = self.executor.update(proto_network).map(|(output, types)| {
+		let updated = self.executor.insert(proto_network).map(|output| {
 			self.output = Some(output);
-			types
 		});
-		let result = updated.map_err(|(types, e)| {
+		let result = updated.map_err(|e| {
 			self.node_graph_errors.clone_from(&e);
-			(types, format!("{e:?}"))
+			format!("{e:?}")
 		});
 		self.async_runtime().update_sources(self.executor.sources());
 		result
@@ -596,6 +588,15 @@ impl NodeRuntime {
 		self.thumbnails.render_stale(&self.executor, &self.editor_api, responses).await;
 
 		dropped_thumbnails
+	}
+}
+
+/// Replaces each network's primary export with its previewed node.
+pub(crate) fn apply_previews(network: &mut NodeNetwork, previewed: &[(Vec<NodeId>, RootNode)]) {
+	for (network_path, previewed) in previewed {
+		let Some(nested) = network.nested_network_mut(network_path) else { continue };
+		let Some(export) = nested.exports.first_mut() else { continue };
+		*export = NodeInput::node(previewed.node_id, previewed.output_index);
 	}
 }
 
@@ -1205,6 +1206,32 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn a_node_an_export_inserted_before_its_network_update_still_gets_its_types() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
+		use graphene_std::vector::bounding_box;
+
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		let rectangle = rectangle_node(&editor);
+		let content = InputConnector::node_at_index(editor.active_document().metadata().all_layers().next().unwrap().to_node(), 1);
+		let node = NodeId::new();
+		let template = resolve_proto_node_type(bounding_box::IDENTIFIER).unwrap().default_node_template();
+		let network_interface = &mut editor.active_document_mut().network_interface;
+		network_interface.insert_node(node, template, &[]);
+		network_interface.set_input(&InputConnector::node_at_index(node, 0), NodeInput::node(rectangle, 0), &[]);
+		network_interface.set_input(&content, NodeInput::node(node, 0), &[]);
+
+		send_export(&mut editor, FileType::Svg);
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+		assert!(editor.active_document().network_interface.resolved_types.types.contains_key([node].as_slice()));
+	}
+
+	#[tokio::test]
 	async fn a_copied_group_runs_the_nodes_the_viewport_runs_for_the_layers_in_it() {
 		use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 
@@ -1384,7 +1411,7 @@ mod tests {
 		let [min, max] = metadata.bounding_box_document_with_stroke_and_effects(layer).expect("the rectangle has bounds");
 		assert!(artboard_min.length() > 1., "the artboard should be away from the origin");
 
-		let (_, [framed_min, framed_max]) = copied_layers(document, &[layer]).expect("the rectangle should be copied");
+		let (_, [framed_min, framed_max]) = copied_layers(&document.network_interface, &[layer]).expect("the rectangle should be copied");
 		assert!(framed_min.abs_diff_eq(min - artboard_min, 1e-6), "{framed_min} should leave out where the artboard is");
 		assert!(framed_max.abs_diff_eq(max - artboard_min, 1e-6), "{framed_max} should leave out where the artboard is");
 	}
