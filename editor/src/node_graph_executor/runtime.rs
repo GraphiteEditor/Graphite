@@ -1,7 +1,6 @@
 use super::*;
 use crate::messages::frontend::utility_types::{ExportBounds, FileType};
 use crate::messages::portfolio::document::overlays::utility_types::{OverlayContext, RenderedLayers};
-use crate::messages::portfolio::document::utility_types::network_interface::RootNode;
 use crate::task::{Spawn, Spawner, Task};
 use graph_craft::application_io::resource::ResourceRegistry;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
@@ -18,8 +17,7 @@ use graphene_std::raster_types::Raster;
 use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::style::RenderMode;
 use graphene_std::{Context, NodeError, Poll};
-use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle, ResolvedDocumentNodeTypesDelta};
-use interpreted_executor::layer_paths::write_layer_paths;
+use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use observer::Observer;
 pub use observer::{InspectResult, InspectedContext, Observation, ObservedConnector, ObservedValue};
@@ -43,25 +41,34 @@ pub struct NodeRuntime {
 	pub(super) executor: DynamicExecutor,
 	#[cfg(not(test))]
 	executor: DynamicExecutor,
-	output: OutputHandle,
+
 	receiver: Receiver<GraphRuntimeRequest>,
 	sender: Sender<NodeGraphUpdate>,
+
 	editor_wake: Wake,
 	dirty: Arc<AtomicBool>,
+
+	output: Option<OutputHandle>,
+	previous: Option<OutputHandle>,
+
 	pending: Option<ExecutionRequest>,
-	pending_export: Option<ExecutionRequest>,
 	pending_eyedropper: Option<ExecutionRequest>,
 	pending_thumbnails: Option<DocumentId>,
+
+	viewport_artwork: Option<ViewportArtwork>,
+
+	exports: Vec<(u64, RenderConfig, OutputHandle)>,
+
 	/// The network the executor last compiled successfully, with previews applied.
 	old_graph: Option<NodeNetwork>,
-	/// Whether the latest network failed to compile, leaving the executor with an older one that mustn't be shown in its place.
-	compile_failed: bool,
-	async_runtime: Option<AsyncRuntime>,
 
+	async_runtime: Option<AsyncRuntime>,
 	editor_api: Arc<PlatformEditorApi>,
 	resources: ResourceRegistry,
+
 	node_graph_errors: GraphErrors,
 	node_graph_warnings: GraphErrors,
+
 	thumbnails: Thumbnails,
 	observer: Observer<ObservationKey>,
 	/// Whether an observation changed since its results were last sent.
@@ -69,13 +76,9 @@ pub struct NodeRuntime {
 
 	preprocessor: preprocessor::Preprocessor,
 
-	/// Cached surface for Wasm viewport rendering (reused across frames)
-	#[cfg(all(target_family = "wasm", feature = "wasm"))]
-	wasm_canvas_cache: CanvasSurfaceHandle,
-	/// The viewport's latest artwork.
-	viewport_artwork: Option<ViewportArtwork>,
 	/// The layers from the render of the viewport's latest artwork.
 	rendered_layers: RenderedLayers,
+
 	/// The latest overlays, rendered again over each new artwork.
 	overlays: Option<OverlayContext>,
 	/// Whether the overlays or the artwork changed since the overlays were last rendered.
@@ -83,6 +86,10 @@ pub struct NodeRuntime {
 	overlays_canvas: VelloCanvas,
 	/// The latest rendered overlays.
 	overlays_texture: Option<Texture>,
+
+	/// Cached surface for Wasm viewport rendering (reused across frames)
+	#[cfg(all(target_family = "wasm", feature = "wasm"))]
+	wasm_canvas_cache: CanvasSurfaceHandle,
 }
 
 /// What the viewport shows beneath its overlays.
@@ -98,41 +105,30 @@ enum ViewportArtwork {
 pub enum GraphRuntimeRequest {
 	GraphUpdate(GraphUpdate),
 	ExecutionRequest(ExecutionRequest),
+	Export {
+		id: u64,
+		render_config: RenderConfig,
+		network: NodeNetwork,
+		resources: ResourceRegistry,
+	},
 	ThumbnailsInView {
 		layers: HashSet<NodeId>,
 		document_id: DocumentId,
 	},
-	/// Starts, changes, or with `None` stops one observation without a graph update.
+	RenderOverlays(OverlayContext),
 	Observe {
 		key: ObservationKey,
 		observation: Option<Observation>,
 	},
-	ClipboardSvg {
-		id: u64,
-		layers: Vec<NodeId>,
-	},
-	RenderOverlays(OverlayContext),
 }
 
 #[derive(Debug)]
 pub struct GraphUpdate {
 	pub(super) network: NodeNetwork,
 	pub(super) resources: ResourceRegistry,
-	/// The node each network renders in place of its export, paired with that network's path.
-	pub(super) previewed: Vec<(Vec<NodeId>, RootNode)>,
-	/// Full path from the root network to every layer, which are the nodes with thumbnails.
-	pub(super) layers: Vec<Vec<NodeId>>,
+	pub(super) thumbnails: Vec<(NodeId, Vec<NodeId>)>,
 	/// The connectors whose values are sent back after each evaluation, replacing those observed before.
 	pub(super) observations: HashMap<ObservationKey, Observation>,
-}
-
-/// Replaces each network's primary export with its previewed node.
-pub(crate) fn apply_previews(network: &mut NodeNetwork, previewed: &[(Vec<NodeId>, RootNode)]) {
-	for (network_path, previewed) in previewed {
-		let Some(nested) = network.nested_network_mut(network_path) else { continue };
-		let Some(export) = nested.exports.first_mut() else { continue };
-		*export = NodeInput::node(previewed.node_id, previewed.output_index);
-	}
 }
 
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -149,20 +145,27 @@ impl NodeRuntime {
 	pub fn new(receiver: Receiver<GraphRuntimeRequest>, sender: Sender<NodeGraphUpdate>, editor_wake: Wake) -> Self {
 		Self {
 			executor: DynamicExecutor::default(),
-			output: OutputHandle::default(),
+
 			receiver,
 			sender,
+
 			editor_wake,
 			dirty: Default::default(),
+
+			output: None,
+			previous: None,
+
 			pending: None,
-			pending_export: None,
 			pending_eyedropper: None,
 			pending_thumbnails: None,
-			old_graph: None,
-			compile_failed: false,
-			resources: ResourceRegistry::default(),
-			async_runtime: None,
 
+			viewport_artwork: None,
+
+			exports: Vec::new(),
+
+			old_graph: None,
+
+			async_runtime: None,
 			editor_api: PlatformEditorApi {
 				#[cfg(not(test))]
 				application_io: None,
@@ -171,61 +174,93 @@ impl NodeRuntime {
 				application_io: Some(PlatformApplicationIo::default().into()),
 			}
 			.into(),
+			resources: ResourceRegistry::default(),
 
 			node_graph_errors: Vec::new(),
 			node_graph_warnings: Vec::new(),
+
 			thumbnails: Thumbnails::new(),
 			observer: Observer::default(),
 			observations_changed: false,
 
 			preprocessor: preprocessor::Preprocessor::new(),
 
-			#[cfg(all(target_family = "wasm", feature = "wasm"))]
-			wasm_canvas_cache: CanvasSurfaceHandle::new(),
-			viewport_artwork: None,
 			rendered_layers: RenderedLayers::default(),
+
 			overlays: None,
 			overlays_stale: false,
 			overlays_canvas: VelloCanvas::default(),
 			overlays_texture: None,
+
+			#[cfg(all(target_family = "wasm", feature = "wasm"))]
+			wasm_canvas_cache: CanvasSurfaceHandle::new(),
 		}
 	}
 
 	pub fn update(&mut self) {
-		if self.pending_export.is_some() {
-			return;
-		}
-
-		let mut graph = None;
-		for request in self.receiver.try_iter() {
+		while let Ok(request) = self.receiver.try_recv() {
 			match request {
-				GraphRuntimeRequest::GraphUpdate(update) => graph = Some(update),
-				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_eyedropper => self.pending_eyedropper = Some(request),
-				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_export => {
-					self.pending_export = Some(request);
-					self.dirty.store(true, Ordering::Release);
-					break;
+				GraphRuntimeRequest::GraphUpdate(GraphUpdate {
+					network,
+					resources,
+					thumbnails,
+					observations,
+				}) => {
+					self.observer.replace_all(observations);
+					self.resources = resources;
+
+					self.node_graph_errors.clear();
+					self.node_graph_warnings.clear();
+					let result = self.update_network(network.clone());
+					if result.is_ok() {
+						self.thumbnails.update_sources(&thumbnails, &self.executor);
+						self.old_graph = Some(network);
+					}
+
+					let node_graph_errors = self.node_graph_errors.clone();
+					let node_graph_warnings = self.node_graph_warnings.clone();
+					let resolved_types = self.executor.take_type_deltas().unwrap_or_default();
+
+					self.sender
+						.send(NodeGraphUpdate::CompilationResponse(CompilationResponse {
+							result,
+							resolved_types,
+							node_graph_errors,
+							node_graph_warnings,
+						}))
+						.expect("Failed to send response");
 				}
+				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_eyedropper => self.pending_eyedropper = Some(request),
 				GraphRuntimeRequest::ExecutionRequest(request) => {
 					self.pending = Some(request);
 					self.dirty.store(true, Ordering::Release);
+				}
+				GraphRuntimeRequest::Export {
+					id,
+					render_config,
+					network,
+					resources,
+				} => {
+					let mut scoped_network = wrap_network_with_render_node_in_scope(network, self.editor_api.clone(), self.async_runtime().handle());
+					let preprocessed = self.preprocessor.preprocess(&mut scoped_network, &|resource_id| resources.hash(&resource_id)).ok();
+					let compiled = preprocessed.and_then(|_| Compiler {}.compile_single(scoped_network).ok());
+					let inserted = compiled.and_then(|compiled| self.executor.insert(compiled.network).ok());
+					self.async_runtime().update_sources(self.executor.sources());
+					match inserted {
+						Some(output) => {
+							self.exports.push((id, render_config, output));
+							self.dirty.store(true, Ordering::Release);
+						}
+						None => self.send_export(id, ExecutionResult::Uncompiled),
+					}
 				}
 				GraphRuntimeRequest::ThumbnailsInView { layers, document_id } => {
 					self.thumbnails.set_in_view(layers);
 					self.pending_thumbnails = Some(document_id);
 				}
-				// A graph update applied after this loop would otherwise replace this with what it observed before
-				GraphRuntimeRequest::Observe { key, observation } => match (&mut graph, observation) {
-					(Some(update), Some(observation)) => _ = update.observations.insert(key, observation),
-					(Some(update), None) => _ = update.observations.remove(&key),
-					(None, observation) => {
-						self.observer.set(key, observation);
-						self.observations_changed = true;
-					}
-				},
-				GraphRuntimeRequest::ClipboardSvg { id, layers } => {
-					let svg = self.old_graph.as_ref().and_then(|network| thumbnails::layers_svg(&layers, network, &self.executor));
-					self.sender.send(NodeGraphUpdate::ClipboardSvg { id, svg }).expect("Failed to send response");
+				GraphRuntimeRequest::Observe { key, observation } => {
+					self.observer.set(key, observation);
+					self.observations_changed = true;
 				}
 				GraphRuntimeRequest::RenderOverlays(context) => {
 					self.overlays = Some(context);
@@ -233,82 +268,47 @@ impl NodeRuntime {
 				}
 			}
 		}
-
-		let Some(GraphUpdate {
-			mut network,
-			resources,
-			previewed,
-			layers,
-			observations,
-		}) = graph
-		else {
-			return;
-		};
-
-		apply_previews(&mut network, &previewed);
-		write_layer_paths(&mut network, &layers);
-		self.observer.replace_all(observations);
-		self.resources = resources;
-
-		self.node_graph_errors.clear();
-		self.node_graph_warnings.clear();
-		let result = self.update_network(network.clone());
-		self.compile_failed = result.is_err();
-		if result.is_ok() {
-			self.thumbnails.update_sources(&layers, &network, &self.executor);
-			self.old_graph = Some(network);
-		}
-		let node_graph_errors = self.node_graph_errors.clone();
-		let node_graph_warnings = self.node_graph_warnings.clone();
-
-		self.sender
-			.send(NodeGraphUpdate::CompilationResponse(CompilationResponse {
-				result,
-				node_graph_errors,
-				node_graph_warnings,
-			}))
-			.expect("Failed to send response");
 	}
 
 	pub async fn run(&mut self) -> Option<Texture> {
 		let dirty = self.dirty.swap(false, Ordering::Acquire);
 		let mut texture = None;
 
-		if let Some(export) = self.pending_export {
-			if dirty {
-				self.run_export(export).await;
+		if dirty {
+			for (id, render_config, output) in std::mem::take(&mut self.exports) {
+				self.run_export(id, render_config, output).await;
 			}
-		} else {
-			let viewport = if dirty { self.pending } else { None };
+		}
 
-			if let Some(document_id) = self.pending_thumbnails.take()
-				&& viewport.is_none()
-				&& !self.compile_failed
-			{
-				let mut responses = VecDeque::new();
-				self.thumbnails.render_stale(&self.executor, &self.editor_api, &mut responses).await;
-				if !responses.is_empty() {
-					self.sender.send(NodeGraphUpdate::Thumbnails { responses, document_id }).expect("Failed to send response");
-				}
-			}
+		let viewport = if dirty { self.pending } else { None };
 
-			if std::mem::take(&mut self.observations_changed) && viewport.is_none() {
-				let observations = self.observer.evaluate(&self.executor, self.old_graph.as_ref());
-				self.sender.send(NodeGraphUpdate::Observations(observations)).expect("Failed to send response");
+		if let Some(document_id) = self.pending_thumbnails.take()
+			&& viewport.is_none()
+			&& self.output.is_some()
+		{
+			let mut responses = VecDeque::new();
+			self.thumbnails.render_stale(&self.executor, &self.editor_api, &mut responses).await;
+			if !responses.is_empty() {
+				self.sender.send(NodeGraphUpdate::Thumbnails { responses, document_id }).expect("Failed to send response");
 			}
+		}
 
-			if let Some(eyedropper) = self.pending_eyedropper.take() {
-				self.run_eyedropper(eyedropper).await;
-			}
+		if std::mem::take(&mut self.observations_changed) && viewport.is_none() {
+			let observations = self.observer.evaluate(&self.executor, self.old_graph.as_ref());
+			self.sender.send(NodeGraphUpdate::Observations(observations)).expect("Failed to send response");
+		}
 
-			if let Some(viewport) = viewport {
-				self.run_viewport(viewport).await;
-			}
+		if let Some(eyedropper) = self.pending_eyedropper.take() {
+			self.run_eyedropper(eyedropper).await;
+		}
 
-			// Overlays that changed without new artwork are drawn over the artwork already shown
-			if self.overlays_stale {
-				texture = self.composite_viewport_frame();
-			}
+		if let Some(viewport) = viewport {
+			self.run_viewport(viewport).await;
+		}
+
+		// Overlays that changed without new artwork are drawn over the artwork already shown
+		if self.overlays_stale {
+			texture = self.composite_viewport_frame();
 		}
 
 		(self.editor_wake)();
@@ -318,7 +318,11 @@ impl NodeRuntime {
 	async fn run_viewport(&mut self, request: ExecutionRequest) {
 		self.thumbnails.set_scale(request.render_config.scale);
 
-		let Some(mut result) = self.evaluate(request) else { return };
+		let result = match self.output.clone() {
+			Some(output) => self.evaluate(&output, request),
+			None => Some(ExecutionResult::Uncompiled),
+		};
+		let Some(mut result) = result else { return };
 		let observations = self.observer.evaluate(&self.executor, self.old_graph.as_ref());
 
 		if let Some(RenderOutput { data, metadata }) = result.render_output() {
@@ -378,15 +382,12 @@ impl NodeRuntime {
 		Some(frame)
 	}
 
-	async fn run_export(&mut self, request: ExecutionRequest) {
-		let result = self.evaluate(request);
-		if matches!(result, Some(ExecutionResult::Pending)) {
+	async fn run_export(&mut self, id: u64, render_config: RenderConfig, output: OutputHandle) {
+		let mut result = self.execute(&output, render_config);
+		if matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
+			self.exports.push((id, render_config, output));
 			return;
 		}
-
-		self.pending_export = None;
-		let Some(mut result) = result else { return };
-		self.dirty.store(true, Ordering::Release);
 
 		if let Some(RenderOutput { data, .. }) = result.render_output()
 			&& let RenderOutputType::Texture(texture) = data
@@ -394,8 +395,7 @@ impl NodeRuntime {
 			let (buffer, width, height) = self.read_back(texture.clone()).await.to_flat_u8();
 			*data = RenderOutputType::Buffer { data: buffer, width, height };
 		}
-		let observations = self.observer.evaluate(&self.executor, self.old_graph.as_ref());
-		self.respond(request, result, observations).await;
+		self.send_export(id, result);
 	}
 
 	async fn run_eyedropper(&mut self, mut request: ExecutionRequest) {
@@ -405,7 +405,8 @@ impl NodeRuntime {
 			request.render_config.pointer = viewport.render_config.pointer;
 		}
 
-		if let Some(mut result) = self.evaluate(request)
+		if let Some(output) = self.output.clone()
+			&& let Some(mut result) = self.evaluate(&output, request)
 			&& let Some(RenderOutput {
 				data: RenderOutputType::Texture(texture),
 				..
@@ -416,11 +417,7 @@ impl NodeRuntime {
 		}
 	}
 
-	fn evaluate(&mut self, request: ExecutionRequest) -> Option<ExecutionResult> {
-		if self.compile_failed {
-			return Some(ExecutionResult::Uncompiled);
-		}
-
+	fn evaluate(&mut self, output: &OutputHandle, request: ExecutionRequest) -> Option<ExecutionResult> {
 		let ExecutionRequest { execution_id, mut render_config } = request;
 
 		// Render via the SVG pipeline even though raster was requested if SVG Preview render mode is active
@@ -428,40 +425,53 @@ impl NodeRuntime {
 			render_config.export_format = ExportFormat::Svg;
 		}
 
+		match self.execute(output, render_config) {
+			ExecutionResult::Panic(payload) => {
+				self.send_result(execution_id, ExecutionResult::Panic(payload));
+				None
+			}
+			result => Some(result),
+		}
+	}
+
+	fn execute(&mut self, output: &OutputHandle, render_config: RenderConfig) -> ExecutionResult {
 		let context = render_config.into_context_with_generations(self.async_runtime().snapshot());
-		let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.output, context))) {
+		match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(output, context))) {
 			Ok(Ok(Poll::Pending)) => ExecutionResult::Pending,
-			Ok(Ok(Poll::Partial(_))) if render_config.for_export => ExecutionResult::Pending,
 			Ok(Ok(Poll::Partial(value))) => ExecutionResult::Partial(value),
 			Ok(Ok(Poll::Final(value))) => ExecutionResult::Value(value),
 			Ok(Ok(Poll::Fallback(boxed))) => {
 				let (value, error) = *boxed;
-				ExecutionResult::Fallback(value, self.resolve_errors(&error))
+				ExecutionResult::Fallback(value, self.resolve_errors(output, &error))
 			}
-			Ok(Ok(Poll::Error(error))) => ExecutionResult::Error(self.resolve_errors(&error)),
+			Ok(Ok(Poll::Error(error))) => ExecutionResult::Error(self.resolve_errors(output, &error)),
 			Ok(Err(error)) => ExecutionResult::Error(EvaluationErrors(Box::new([(Arc::clone(NodeError::new(error.to_string()).error()), NodeErrorTrace::default())]))),
-			Err(payload) => {
-				let response = ExecutionResponse {
-					execution_id,
-					result: ExecutionResult::Panic(payload),
-					responses: VecDeque::new(),
-					dropped_thumbnails: Vec::new(),
-					observations: HashMap::new(),
-					#[cfg(all(target_family = "wasm", feature = "wasm"))]
-					viewport_canvas_info: None,
-				};
-				self.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(response))).expect("Failed to send response");
-				return None;
-			}
+			Err(payload) => ExecutionResult::Panic(payload),
+		}
+	}
+
+	fn send_result(&self, execution_id: u64, result: ExecutionResult) {
+		let response = ExecutionResponse {
+			execution_id,
+			result,
+			responses: VecDeque::new(),
+			dropped_thumbnails: Vec::new(),
+			observations: HashMap::new(),
+			#[cfg(all(target_family = "wasm", feature = "wasm"))]
+			viewport_canvas_info: None,
 		};
-		Some(result)
+		self.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(response))).expect("Failed to send response");
+	}
+
+	fn send_export(&self, id: u64, result: ExecutionResult) {
+		self.sender.send(NodeGraphUpdate::Export { id, result: Box::new(result) }).expect("Failed to send response");
 	}
 
 	async fn respond(&mut self, request: ExecutionRequest, result: ExecutionResult, observations: HashMap<ObservationKey, InspectResult>) {
 		let mut responses = VecDeque::new();
 
 		// While the graph fails to compile, thumbnails stay stale to render once it compiles, not from the last network that did
-		let dropped_thumbnails = if self.compile_failed { Vec::new() } else { self.update_thumbnails(&mut responses).await };
+		let dropped_thumbnails = if self.output.is_none() { Vec::new() } else { self.update_thumbnails(&mut responses).await };
 
 		#[cfg(all(target_family = "wasm", feature = "wasm"))]
 		let mut result = result;
@@ -506,11 +516,15 @@ impl NodeRuntime {
 		Raster::new_gpu(texture).convert(Footprint::BOUNDLESS, executor.clone()).await
 	}
 
-	fn update_network(&mut self, graph: NodeNetwork) -> Result<ResolvedDocumentNodeTypesDelta, (ResolvedDocumentNodeTypesDelta, String)> {
+	fn update_network(&mut self, graph: NodeNetwork) -> Result<(), String> {
+		if let Some(output) = self.output.take() {
+			self.previous = Some(output);
+		}
+
 		let mut scoped_network = wrap_network_with_render_node_in_scope(graph, self.editor_api.clone(), self.async_runtime().handle());
 
 		if let Err(e) = self.preprocessor.preprocess(&mut scoped_network, &|resource_id| self.resources.hash(&resource_id)) {
-			return Err((ResolvedDocumentNodeTypesDelta::default(), e.to_string()));
+			return Err(e.to_string());
 		}
 
 		// We assume only one output
@@ -522,26 +536,25 @@ impl NodeRuntime {
 			Err(CompileError::Graph(errors)) => {
 				let message = format!("{errors:?}");
 				self.node_graph_errors = errors;
-				return Err((ResolvedDocumentNodeTypesDelta::default(), message));
+				return Err(message);
 			}
-			Err(CompileError::Message(message)) => return Err((ResolvedDocumentNodeTypesDelta::default(), message)),
+			Err(CompileError::Message(message)) => return Err(message),
 		};
 		self.node_graph_warnings = warnings;
 
 		assert_ne!(proto_network.nodes.len(), 0, "No proto nodes exist?");
-		let updated = self.executor.update(proto_network).map(|(output, types)| {
-			self.output = output;
-			types
+		let updated = self.executor.insert(proto_network).map(|output| {
+			self.output = Some(output);
 		});
-		let result = updated.map_err(|(types, e)| {
+		let result = updated.map_err(|e| {
 			self.node_graph_errors.clone_from(&e);
-			(types, format!("{e:?}"))
+			format!("{e:?}")
 		});
 		self.async_runtime().update_sources(self.executor.sources());
 		result
 	}
 
-	fn resolve_errors(&self, error: &NodeError) -> EvaluationErrors {
+	fn resolve_errors(&self, output: &OutputHandle, error: &NodeError) -> EvaluationErrors {
 		let source_map = self.executor.tree().source_map();
 		let paths = |node: NodeId| -> NodePaths {
 			let mut paths: Vec<_> = source_map.iter().filter(|(_, (id, _))| *id == node).map(|(path, _)| path.clone()).collect();
@@ -549,7 +562,7 @@ impl NodeRuntime {
 			paths.into()
 		};
 		let mut errors = Vec::new();
-		let output = self.output.node();
+		let output = output.node();
 		let mut pending = vec![(vec![paths(output)], output, error)];
 		while let Some((mut trace, node, error)) = pending.pop() {
 			let passed = self.executor.trace_error(node, error);
@@ -673,7 +686,7 @@ mod tests {
 			.unwrap();
 	}
 
-	/// Sends a network update and a request to export it, as the editor does for an export.
+	/// Sends a request to export the document, as the editor does for an export.
 	fn send_export(editor: &mut EditorTestUtils, file_type: FileType) {
 		let portfolio = editor.portfolio_message_handler_mut();
 		let document_id = portfolio.active_document_id.unwrap();
@@ -686,7 +699,7 @@ mod tests {
 			bounds: ExportBounds::AllArtwork,
 			..Default::default()
 		};
-		executor.submit_document_export(document, document_id, export_config).unwrap();
+		executor.submit_document_export(document, export_config).unwrap();
 	}
 
 	/// Whether the runtime evaluated the graph since this was last called.
@@ -744,9 +757,58 @@ mod tests {
 		});
 	}
 
+	fn send_request(editor: &mut EditorTestUtils) {
+		let portfolio = editor.portfolio_message_handler_mut();
+		let document_id = portfolio.active_document_id.unwrap();
+		let document = portfolio.documents.get_mut(&document_id).unwrap();
+		portfolio
+			.executor
+			.submit_current_node_graph_evaluation(document, document_id, UVec2::ONE, 1., Default::default(), DVec2::ZERO)
+			.unwrap();
+	}
+
+	async fn run(editor: &mut EditorTestUtils) -> Option<Texture> {
+		editor.runtime.update();
+		editor.runtime.run().await
+	}
+
 	/// The ID of the viewport request the runtime evaluates, which only changes once it has read a newer one.
 	fn last_request(editor: &EditorTestUtils) -> Option<u64> {
 		editor.runtime.pending.map(|request| request.execution_id)
+	}
+
+	fn respond_to_last_request(editor: &mut EditorTestUtils, result: ExecutionResult) -> Vec<FrontendMessage> {
+		let response = ExecutionResponse {
+			execution_id: last_request(editor).unwrap(),
+			result,
+			responses: VecDeque::new(),
+			dropped_thumbnails: Vec::new(),
+			observations: HashMap::new(),
+		};
+		editor.runtime.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(response))).unwrap();
+		editor.dispatch(Message::Wake)
+	}
+
+	fn failed(messages: &[FrontendMessage]) -> bool {
+		messages.iter().any(|message| matches!(message, FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error }))
+	}
+
+	fn drawn_in(messages: &[FrontendMessage]) -> Option<&str> {
+		messages.iter().find_map(|message| match message {
+			FrontendMessage::UpdateDocumentArtwork { svg } => Some(svg.as_str()),
+			_ => None,
+		})
+	}
+
+	fn empty_svg() -> RenderOutputType {
+		RenderOutputType::Svg {
+			svg: String::new(),
+			image_data: Vec::new(),
+		}
+	}
+
+	fn rendered(data: RenderOutputType) -> TaggedValue {
+		TaggedValue::RenderOutput(RenderOutput { data, metadata: Default::default() })
 	}
 
 	#[tokio::test]
@@ -1032,28 +1094,167 @@ mod tests {
 		assert!(shows_dialog, "the export should show why it saved nothing");
 	}
 
-	#[tokio::test]
-	async fn an_export_goes_ahead_of_what_was_sent_after_it() {
-		let mut editor = editor().await;
-		let last = last_request(&editor);
-		send_export(&mut editor, FileType::Svg);
-		send_update(&mut editor);
+	fn rectangle_node(editor: &EditorTestUtils) -> NodeId {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use graphene_std::vector::generator_nodes::rectangle;
 
-		editor.runtime.update();
-		assert!(editor.runtime.pending_export.is_some());
-		assert_eq!(last_request(&editor), last, "the request sent after the export was read ahead of it");
+		let interface = &editor.active_document().network_interface;
+		let nodes = interface.document_network().nodes.keys().copied();
+		let reference = Some(DefinitionIdentifier::ProtoNode(rectangle::IDENTIFIER));
+		nodes.into_iter().find(|node_id| interface.reference(node_id, &[]) == reference).unwrap()
+	}
 
-		editor.runtime.run().await;
-		assert!(exported(&mut editor));
+	fn set_layer_visible(editor: &mut EditorTestUtils, visible: bool) {
+		let layer = editor.active_document().metadata().all_layers().next().unwrap().to_node();
+		editor.active_document_mut().network_interface.set_visibility(&layer, &[], visible);
+	}
 
-		editor.runtime.update();
-		assert_ne!(last_request(&editor), last);
-		editor.runtime.run().await;
-		assert!(evaluated(&mut editor), "the request sent after the export was lost");
+	fn compiled_nodes(editor: &EditorTestUtils) -> HashMap<Vec<NodeId>, NodeId> {
+		let document = &editor.active_document().network_interface.document_network().nodes;
+		let source_map = editor.runtime.executor.tree().source_map();
+		let of_the_document = source_map.iter().filter(|(path, _)| path.first().is_some_and(|node| document.contains_key(node)));
+		of_the_document.map(|(path, (node, _))| (path.to_vec(), *node)).collect()
 	}
 
 	#[tokio::test]
-	async fn a_parked_export_holds_back_everything_sent_after_it() {
+	async fn an_export_shows_the_network_it_was_sent_with_whatever_was_sent_after_it() {
+		let mut editor = editor().await;
+
+		set_layer_visible(&mut editor, false);
+		send_export(&mut editor, FileType::Svg);
+		set_layer_visible(&mut editor, true);
+		send_update(&mut editor);
+
+		editor.runtime.update();
+		editor.runtime.run().await;
+		let messages = editor.dispatch(Message::Wake);
+		let exported = messages.iter().find_map(|message| match message {
+			FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8(content.clone().into_vec()).unwrap()),
+			_ => None,
+		});
+		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should leave out the rectangle hidden when it was sent");
+		assert!(drawn_in(&messages).is_some_and(|svg| svg.contains("<path")), "the update sent after the export should be drawn");
+	}
+
+	#[tokio::test]
+	async fn an_export_leaves_what_the_viewport_shows_as_it_is() {
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		set_layer_visible(&mut editor, false);
+		send_export(&mut editor, FileType::Svg);
+		send_request(&mut editor);
+		run(&mut editor).await;
+		let messages = editor.dispatch(Message::Wake);
+		let exported = messages.iter().find_map(|message| match message {
+			FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8(content.clone().into_vec()).unwrap()),
+			_ => None,
+		});
+		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should show the document as the editor has it");
+		assert!(drawn_in(&messages).is_some_and(|svg| svg.contains("<path")), "the export changed the network the viewport shows");
+	}
+
+	#[tokio::test]
+	async fn an_export_shows_the_node_previewed_in_the_document() {
+		let mut editor = editor().await;
+		let below = editor.active_document().metadata().all_layers().next().unwrap().to_node();
+		editor.draw_ellipse(0., 0., 100., 100.).await;
+		editor.active_document_mut().network_interface.toggle_preview(below, &[]);
+
+		send_export(&mut editor, FileType::Svg);
+		run(&mut editor).await;
+		let exported = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+			FrontendMessage::TriggerSaveFile { content, .. } => Some(String::from_utf8(content.into_vec()).unwrap()),
+			_ => None,
+		});
+		assert!(
+			exported.is_some_and(|svg| svg.matches("<path").count() == 1),
+			"the export should show the previewed layer without the one above it"
+		);
+	}
+
+	#[tokio::test]
+	async fn an_export_runs_the_nodes_the_viewport_runs_for_the_same_document() {
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		let compiled = compiled_nodes(&editor);
+
+		send_export(&mut editor, FileType::Svg);
+		editor.runtime.update();
+		assert!(!editor.runtime.exports.is_empty(), "the export's network should be inserted");
+		assert_eq!(compiled_nodes(&editor), compiled, "the export compiled a node of the document anew");
+	}
+
+	#[tokio::test]
+	async fn a_node_an_export_inserted_before_its_network_update_still_gets_its_types() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
+		use graphene_std::vector::bounding_box;
+
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		let rectangle = rectangle_node(&editor);
+		let content = InputConnector::node_at_index(editor.active_document().metadata().all_layers().next().unwrap().to_node(), 1);
+		let node = NodeId::new();
+		let template = resolve_proto_node_type(bounding_box::IDENTIFIER).unwrap().default_node_template();
+		let network_interface = &mut editor.active_document_mut().network_interface;
+		network_interface.insert_node(node, template, &[]);
+		network_interface.set_input(&InputConnector::node_at_index(node, 0), NodeInput::node(rectangle, 0), &[]);
+		network_interface.set_input(&content, NodeInput::node(node, 0), &[]);
+
+		send_export(&mut editor, FileType::Svg);
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+		assert!(editor.active_document().network_interface.resolved_types.types.contains_key([node].as_slice()));
+	}
+
+	#[tokio::test]
+	async fn a_copied_group_runs_the_nodes_the_viewport_runs_for_the_layers_in_it() {
+		use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
+
+		let mut editor = editor().await;
+		let group_folder_type = GroupFolderType::Layer;
+		editor.handle_message(DocumentMessage::GroupSelectedLayers { group_folder_type }).await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+		let compiled = compiled_nodes(&editor);
+
+		editor.dispatch(ClipboardMessage::CopyLayers);
+		editor.runtime.update();
+		assert!(!editor.runtime.exports.is_empty(), "the group's network should be inserted");
+		let copied = compiled_nodes(&editor);
+		assert!(compiled.iter().all(|(path, node)| copied.get(path) == Some(node)), "the copy compiled a node of the document anew");
+	}
+
+	#[tokio::test]
+	async fn a_parked_export_holds_back_nothing_sent_after_it() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
+		add_traced_noise_layer(&mut editor).await;
+
+		send_export(&mut editor, FileType::Svg);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+		assert!(!editor.runtime.exports.is_empty(), "the export took a single evaluation");
+
+		let last = last_request(&editor);
+		set_layer_visible(&mut editor, false);
+		send_update(&mut editor);
+		run(&mut editor).await;
+		assert_ne!(last_request(&editor), last, "the parked export held back the request sent after it");
+		assert!(evaluated(&mut editor), "the request sent after the parked export was not evaluated");
+	}
+
+	#[tokio::test]
+	async fn an_export_that_finishes_after_what_was_sent_after_it_is_still_saved() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
@@ -1062,24 +1263,190 @@ mod tests {
 		send_export(&mut editor, FileType::Svg);
 		editor.runtime.update();
 		editor.runtime.run().await;
-		assert!(editor.runtime.pending_export.is_some(), "the export took a single evaluation");
+		assert!(!editor.runtime.exports.is_empty(), "the export took a single evaluation");
 
-		let last = last_request(&editor);
 		send_update(&mut editor);
+		let mut saved = false;
 		let mut runs = 0;
-		while editor.runtime.pending_export.is_some() {
+		while !editor.runtime.exports.is_empty() {
 			editor.runtime.update();
-			assert_eq!(last_request(&editor), last, "a request got ahead of the parked export");
 			editor.runtime.run().await;
+			saved |= exported(&mut editor);
 			runs += 1;
 			assert!(runs < 100_000, "the export never finished");
 		}
-		assert!(exported(&mut editor));
+		assert!(saved, "the export was lost");
+	}
 
-		editor.runtime.update();
-		assert_ne!(last_request(&editor), last);
-		editor.runtime.run().await;
-		assert!(evaluated(&mut editor), "the request sent after the export was lost");
+	#[tokio::test]
+	async fn two_exports_sent_together_are_both_saved() {
+		let mut editor = editor().await;
+		send_export(&mut editor, FileType::Svg);
+		send_export(&mut editor, FileType::Svg);
+		run(&mut editor).await;
+
+		let messages = editor.dispatch(Message::Wake);
+		let saved = messages.iter().filter(|message| matches!(message, FrontendMessage::TriggerSaveFile { .. }));
+		assert_eq!(saved.count(), 2);
+	}
+
+	#[tokio::test]
+	async fn a_failed_export_leaves_the_frame_that_follows_it_shown() {
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		send_export(&mut editor, FileType::Svg);
+		let id = *editor.portfolio_message_handler().executor.exports.keys().next().unwrap();
+		let result = Box::new(ExecutionResult::Error(EvaluationErrors(Box::new([]))));
+		editor.runtime.sender.send(NodeGraphUpdate::Export { id, result }).unwrap();
+		let messages = respond_to_last_request(&mut editor, ExecutionResult::Value(rendered(empty_svg())));
+		let shows_dialog = messages.iter().any(|message| matches!(message, FrontendMessage::DisplayDialog { .. }));
+		assert!(shows_dialog, "the export should say it failed");
+		assert!(!failed(&messages), "the failed export marked the viewport's render as failed");
+		assert!(drawn_in(&messages).is_some(), "the frame that followed the failed export was dropped");
+	}
+
+	#[tokio::test]
+	async fn an_export_answered_behind_a_failed_frame_is_still_saved() {
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		send_export(&mut editor, FileType::Svg);
+		let failed_frame = ExecutionResponse {
+			execution_id: last_request(&editor).unwrap(),
+			result: ExecutionResult::Error(EvaluationErrors(Box::new([]))),
+			responses: VecDeque::new(),
+			dropped_thumbnails: Vec::new(),
+			observations: HashMap::new(),
+		};
+		editor.runtime.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(failed_frame))).unwrap();
+		let id = *editor.portfolio_message_handler().executor.exports.keys().next().unwrap();
+		let result = Box::new(ExecutionResult::Value(rendered(empty_svg())));
+		editor.runtime.sender.send(NodeGraphUpdate::Export { id, result }).unwrap();
+
+		let messages = editor.dispatch(Message::Wake);
+		let saved = messages.iter().any(|message| matches!(message, FrontendMessage::TriggerSaveFile { .. }));
+		assert!(failed(&messages), "the frame should be reported as failed");
+		assert!(saved, "the export answered behind the failed frame was dropped");
+	}
+
+	#[tokio::test]
+	async fn cutting_a_layer_still_being_traced_writes_its_svg_once_the_trace_is_done() {
+		use crate::messages::portfolio::ingest::utility_types::TransferData;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		add_traced_noise_layer(&mut editor).await;
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
+		send_update(&mut editor);
+		let mut runs = 0;
+		while editor.active_document().metadata().bounding_box_document(layer).is_none() {
+			run(&mut editor).await;
+			editor.dispatch(Message::Wake);
+			runs += 1;
+			assert!(runs < 100_000, "the trace never drew a shape");
+		}
+
+		editor.dispatch(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] });
+		editor.dispatch(ClipboardMessage::CutLayers);
+		assert_eq!(editor.active_document().metadata().all_layers().count(), 0, "the layer should be cut");
+		run(&mut editor).await;
+		assert!(!editor.runtime.exports.is_empty(), "the copy took a single evaluation");
+
+		let mut written = None;
+		runs = 0;
+		while written.is_none() {
+			run(&mut editor).await;
+			written = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerClipboardWrite { content } => Some(content),
+				_ => None,
+			});
+			runs += 1;
+			assert!(runs < 100_000, "the cut layer never reached the clipboard");
+		}
+		let svg = written.iter().flat_map(|content| &content.0).find_map(|item| match &item.data {
+			TransferData::Svg(svg) => Some(svg.as_str()),
+			_ => None,
+		});
+		assert!(svg.is_some_and(|svg| svg.contains("<path")), "the SVG should hold the shapes traced from the cut layer");
+	}
+
+	#[tokio::test]
+	async fn a_layer_copied_out_of_an_artboard_is_framed_in_the_space_the_artboard_gives_it() {
+		use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
+		use crate::messages::tool::utility_types::ToolType;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Artboard, 100., 50., 300., 250., ModifierKeys::empty()).await;
+		editor.draw_rect(120., 80., 160., 130.).await;
+		let layer = editor.get_selected_layer().await.expect("the drawn rectangle should be selected");
+
+		let document = editor.active_document();
+		let metadata = document.metadata();
+		let artboard = layer.parent(metadata).expect("the rectangle should be in the artboard");
+		assert!(document.network_interface.is_artboard(&artboard.to_node(), &[]));
+		let [artboard_min, _] = metadata.bounding_box_document(artboard).expect("the artboard has bounds");
+		let [min, max] = metadata.bounding_box_document_with_stroke_and_effects(layer).expect("the rectangle has bounds");
+		assert!(artboard_min.length() > 1., "the artboard should be away from the origin");
+
+		let (_, [framed_min, framed_max]) = copied_layers(&document.network_interface, &[layer]).expect("the rectangle should be copied");
+		assert!(framed_min.abs_diff_eq(min - artboard_min, 1e-6), "{framed_min} should leave out where the artboard is");
+		assert!(framed_max.abs_diff_eq(max - artboard_min, 1e-6), "{framed_max} should leave out where the artboard is");
+	}
+
+	/// Feeds the rectangle into an 'Add' node, which takes numbers, so the graph compiles but fails to type check.
+	fn break_type_check(editor: &mut EditorTestUtils) {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
+		use graphene_std::math_nodes::add;
+
+		let rectangle = rectangle_node(editor);
+		let content = InputConnector::node_at_index(editor.active_document().metadata().all_layers().next().unwrap().to_node(), 1);
+		let add_node = NodeId::new();
+		let template = resolve_proto_node_type(add::IDENTIFIER).unwrap().default_node_template();
+		let network_interface = &mut editor.active_document_mut().network_interface;
+		network_interface.insert_node(add_node, template, &[]);
+		network_interface.set_input(&InputConnector::node_at_index(add_node, 0), NodeInput::node(rectangle, 0), &[]);
+		network_interface.set_input(&content, NodeInput::node(add_node, 0), &[]);
+	}
+
+	#[tokio::test]
+	async fn a_network_that_fails_to_type_check_leaves_no_output_and_keeps_the_last_one_that_did() {
+		let mut editor = editor().await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		let output = editor.runtime.output.as_ref().expect("the network should compile").node();
+
+		break_type_check(&mut editor);
+		send_update(&mut editor);
+		run(&mut editor).await;
+		assert!(editor.runtime.output.is_none(), "a rectangle should not type check as a number");
+		assert_eq!(editor.runtime.previous.as_ref().map(OutputHandle::node), Some(output));
+	}
+
+	#[tokio::test]
+	async fn a_layer_hidden_and_shown_again_finds_its_nodes_again() {
+		let mut editor = editor().await;
+		let rectangle = rectangle_node(&editor);
+		let compiled = |editor: &EditorTestUtils| {
+			let tree = editor.runtime.executor.tree();
+			tree.source_map().get([rectangle].as_slice()).and_then(|(node, _)| tree.get(*node))
+		};
+		send_update(&mut editor);
+		run(&mut editor).await;
+		let before = compiled(&editor).expect("the rectangle should be compiled");
+
+		for visible in [false, true] {
+			set_layer_visible(&mut editor, visible);
+			send_update(&mut editor);
+			run(&mut editor).await;
+		}
+		let after = compiled(&editor).expect("the rectangle should be compiled again");
+		assert!(Arc::ptr_eq(&before, &after), "the rectangle was built again");
 	}
 
 	#[tokio::test]

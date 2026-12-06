@@ -876,7 +876,7 @@ fn error_traced_through(indices: &[usize]) -> NodeError {
 #[test]
 fn a_trace_leads_to_the_node_that_raised_the_error() {
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(bounding_box_network(TaggedValue::TypeDefault(item!(Vector)))).unwrap();
+	let output = executor.insert(bounding_box_network(TaggedValue::TypeDefault(item!(Vector)))).unwrap();
 
 	assert!(executor.trace_error(output.node(), &error_traced_through(&[])).is_empty());
 	assert_eq!(*executor.trace_error(output.node(), &error_traced_through(&[0])), [NodeId(0)]);
@@ -899,7 +899,7 @@ fn a_trace_steps_over_the_index_of_a_promotion_adapter() {
 		nodes: vec![(NodeId(0), value_node), (NodeId(1), box_corners_node)],
 	};
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(network).unwrap();
+	let output = executor.insert(network).unwrap();
 
 	assert_eq!(*executor.trace_error(output.node(), &error_traced_through(&[0, 0])), [NodeId(0)]);
 }
@@ -936,7 +936,7 @@ fn chained_fallbacks_both_reach_the_root() {
 		.concat(),
 	};
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(network).unwrap();
+	let output = executor.insert(network).unwrap();
 
 	let context: Context = None;
 	let Ok(Poll::Fallback(boxed)) = executor.execute(&output, context) else {
@@ -966,7 +966,7 @@ fn an_error_after_a_fallback_keeps_both() {
 		.concat(),
 	};
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(network).unwrap();
+	let output = executor.insert(network).unwrap();
 
 	let context: Context = None;
 	let Ok(Poll::Error(error)) = executor.execute(&output, context) else {
@@ -995,7 +995,7 @@ fn a_node_error_names_the_node_that_raised_it() {
 		.concat(),
 	};
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(network).expect("The Throw Error nodes should resolve");
+	let output = executor.insert(network).expect("The Throw Error nodes should resolve");
 
 	let context: Context = None;
 	let Ok(Poll::Error(error)) = executor.execute(&output, context) else {
@@ -1050,7 +1050,7 @@ fn handled_error_network(handler: ProtoNodeIdentifier, handler_inputs: &[u64], k
 		.concat(),
 	};
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(network).expect("The error handling nodes should resolve");
+	let output = executor.insert(network).expect("The error handling nodes should resolve");
 	(executor, output)
 }
 
@@ -1191,16 +1191,6 @@ fn source_network(node: u64) -> ProtoNetwork {
 }
 
 #[test]
-fn update_without_freeing_keeps_the_nodes_the_network_leaves_out() {
-	let mut executor = DynamicExecutor::default();
-	executor.update(source_network(0)).unwrap();
-
-	executor.update_without_freeing(source_network(1)).unwrap();
-	executor.update_without_freeing(source_network(1)).unwrap();
-	assert!(executor.tree().get(NodeId(0)).is_some());
-}
-
-#[test]
 fn networks_are_executed_side_by_side_by_their_handles() {
 	let network = |node: u64| ProtoNetwork {
 		inputs: vec![],
@@ -1208,8 +1198,8 @@ fn networks_are_executed_side_by_side_by_their_handles() {
 		nodes: vec![value_node(node, TaggedValue::Number(node as f64))],
 	};
 	let mut executor = DynamicExecutor::default();
-	let (first, _) = executor.update(network(0)).unwrap();
-	let (second, _) = executor.update(network(1)).unwrap();
+	let first = executor.insert(network(0)).unwrap();
+	let second = executor.insert(network(1)).unwrap();
 
 	let context: Context = None;
 	assert_eq!(executor.execute(&first, context.clone()).unwrap(), Poll::Final(TaggedValue::Number(0.)));
@@ -1219,9 +1209,9 @@ fn networks_are_executed_side_by_side_by_their_handles() {
 #[test]
 fn an_output_that_is_already_held_shares_its_handle() {
 	let mut executor = DynamicExecutor::default();
-	let (first, _) = executor.update(source_network(0)).unwrap();
-	let (second, _) = executor.update(source_network(0)).unwrap();
-	let (other, _) = executor.update(source_network(1)).unwrap();
+	let first = executor.insert(source_network(0)).unwrap();
+	let second = executor.insert(source_network(0)).unwrap();
+	let other = executor.insert(source_network(1)).unwrap();
 
 	assert!(Arc::ptr_eq(&first.0, &second.0));
 	assert!(!Arc::ptr_eq(&first.0, &other.0));
@@ -1230,28 +1220,123 @@ fn an_output_that_is_already_held_shares_its_handle() {
 #[test]
 fn a_handle_keeps_its_output_and_the_nodes_that_feed_it() {
 	let mut executor = DynamicExecutor::default();
-	let (output, _) = executor.update(bounding_box_network(TaggedValue::TypeDefault(item!(Vector)))).unwrap();
+	let output = executor.insert(bounding_box_network(TaggedValue::TypeDefault(item!(Vector)))).unwrap();
 	let kept = |executor: &DynamicExecutor| [0, 1].map(|node| executor.tree().get(NodeId(node)).is_some());
 
 	for _ in 0..3 {
-		executor.update(source_network(2)).unwrap();
+		executor.insert(source_network(2)).unwrap();
 	}
 	assert_eq!(kept(&executor), [true; 2]);
 
 	drop(output);
-	executor.update(source_network(2)).unwrap();
-	assert_eq!(kept(&executor), [true; 2], "orphaned for one more update");
-	executor.update(source_network(2)).unwrap();
+	executor.insert(source_network(2)).unwrap();
 	assert_eq!(kept(&executor), [false; 2]);
 }
 
 #[test]
 fn a_source_is_listed_for_as_long_as_its_node_lives() {
 	let mut executor = DynamicExecutor::default();
-	executor.update(source_network(0)).unwrap();
+	let output = executor.insert(source_network(0)).unwrap();
+	let listed = |executor: &DynamicExecutor| executor.sources().any(|source| *source == SourceId(0));
 
-	for _ in 0..3 {
-		executor.update(source_network(1)).unwrap();
-		assert_eq!(executor.sources().any(|source| *source == SourceId(0)), executor.tree().get(NodeId(0)).is_some());
+	executor.insert(source_network(1)).unwrap();
+	assert!(listed(&executor));
+
+	drop(output);
+	executor.insert(source_network(1)).unwrap();
+	assert!(!listed(&executor));
+}
+
+fn changed_paths(executor: &mut DynamicExecutor) -> Option<[Vec<u64>; 2]> {
+	let changes = executor.take_type_deltas()?;
+	let added = changes.add.iter().map(|(path, _)| path[0].0);
+	let removed = changes.remove.iter().map(|path| path[0].0);
+	let mut paths = [added.collect::<Vec<_>>(), removed.collect()];
+	paths.iter_mut().for_each(|paths| paths.sort_unstable());
+	Some(paths)
+}
+
+#[test]
+fn take_type_deltas_gives_the_paths_inserted_and_freed_since_the_last_take() {
+	let mut executor = DynamicExecutor::default();
+	let held = [executor.insert(source_network(0)).unwrap(), executor.insert(source_network(1)).unwrap()];
+	assert_eq!(changed_paths(&mut executor), Some([vec![0, 1], vec![]]));
+	assert_eq!(changed_paths(&mut executor), None);
+
+	drop(held);
+	executor.insert(source_network(2)).unwrap();
+	assert_eq!(changed_paths(&mut executor), Some([vec![2], vec![0, 1]]));
+}
+
+#[test]
+fn a_path_freed_and_inserted_again_between_two_takes_is_given_with_its_types() {
+	let mut executor = DynamicExecutor::default();
+	executor.insert(source_network(0)).unwrap();
+	executor.take_type_deltas();
+
+	executor.insert(source_network(1)).unwrap();
+	executor.insert(source_network(0)).unwrap();
+	let path: Path = [NodeId(0)].into();
+	let types = executor.tree().source_map()[&path].1.clone();
+	assert_eq!(executor.take_type_deltas().unwrap().add, [(path, types)]);
+}
+
+#[test]
+fn a_path_typed_before_a_type_error_is_given() {
+	let mut executor = DynamicExecutor::default();
+	executor.insert(bounding_box_network(TaggedValue::Number(1.))).unwrap_err();
+	assert_eq!(changed_paths(&mut executor), Some([vec![0], vec![]]));
+}
+
+#[test]
+fn replace_frees_what_only_the_replaced_output_reached() {
+	let mut executor = DynamicExecutor::default();
+	let replaced = executor.insert(bounding_box_network(TaggedValue::TypeDefault(item!(Vector)))).unwrap();
+
+	executor.replace(replaced, source_network(2)).unwrap();
+	for node in [NodeId(0), NodeId(1)] {
+		assert!(executor.tree().get(node).is_none());
+		assert!(executor.typing_context.type_of(node).is_none());
+	}
+	let delta = executor.take_type_deltas().unwrap();
+	let mut removed: Vec<_> = delta.remove.iter().map(|path| path.to_vec()).collect();
+	removed.sort();
+	assert_eq!(removed, [vec![NodeId(0)], vec![NodeId(1)]]);
+	assert_eq!(executor.tree().source_map().keys().map(|path| path.to_vec()).collect::<Vec<_>>(), [vec![NodeId(2)]]);
+}
+
+#[test]
+fn replace_keeps_what_the_new_network_or_another_output_still_reaches() {
+	let content = TaggedValue::TypeDefault(item!(Vector));
+	let value_network = |(output, node)| ProtoNetwork {
+		inputs: vec![],
+		output,
+		nodes: vec![(output, node)],
+	};
+	let mut executor = DynamicExecutor::default();
+	let _document = executor.insert(value_network(value_node(0, content.clone()))).unwrap();
+	let replaced = executor.insert(offset_points_network(content)).unwrap();
+
+	executor.replace(replaced, value_network(value_node(1, TaggedValue::Number(10.)))).unwrap();
+	assert_eq!([0, 1, 2, 3].map(|node| executor.tree().get(NodeId(node)).is_some()), [true, true, false, false]);
+}
+
+#[test]
+fn replace_frees_nothing_while_the_replaced_handle_is_held_elsewhere() {
+	let mut executor = DynamicExecutor::default();
+	let held = executor.insert(source_network(0)).unwrap();
+
+	executor.replace(held.clone(), source_network(1)).unwrap();
+	assert!(executor.tree().get(NodeId(0)).is_some());
+}
+
+#[test]
+fn repeated_replacing_keeps_the_node_count_and_the_source_map_size_constant() {
+	let mut executor = DynamicExecutor::default();
+	let mut output = executor.insert(source_network(0)).unwrap();
+
+	for node in 1..=4 {
+		output = executor.replace(output, source_network(node)).unwrap();
+		assert_eq!([executor.tree().nodes.len(), executor.tree().source_map().len()], [1, 1]);
 	}
 }

@@ -128,7 +128,7 @@ pub async fn compile_document(document: OpenedDocument) -> Result<CompiledDocume
 impl CompiledDocument {
 	pub fn into_renderer(self) -> Result<Renderer, Box<dyn Error>> {
 		let mut executor = DynamicExecutor::default();
-		let (output, _) = executor.update(self.proto_network).map_err(|(_, errors)| {
+		let output = executor.insert(self.proto_network).map_err(|errors| {
 			let messages: Vec<String> = errors.iter().map(|error| format!("{error:?}")).collect();
 			messages.join("\n")
 		})?;
