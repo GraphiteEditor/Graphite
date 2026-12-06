@@ -107,7 +107,7 @@ fn compile_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], reg
 
 	let mut group = criterion.benchmark_group("flushed compile");
 	for (name, document) in &documents {
-		let mut cache = CompileCache::with_flush_threshold(registry, 1);
+		let mut cache = CompileCache::from_prepared(&prepared).with_flush_threshold(1);
 		compile(DOCUMENT, document, &mut cache);
 		group.bench_function(*name, |bencher| bencher.iter(|| black_box(compile(DOCUMENT, document, &mut cache).exports.len())));
 	}

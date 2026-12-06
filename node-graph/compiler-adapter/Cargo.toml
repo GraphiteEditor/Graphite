@@ -31,3 +31,7 @@ wgpu-executor = { workspace = true }
 [[bench]]
 name = "demos"
 harness = false
+
+[[bench]]
+name = "canary"
+harness = false
