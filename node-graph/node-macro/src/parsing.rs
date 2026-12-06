@@ -627,6 +627,11 @@ impl Parse for NodeFnAttributes {
 				// Example usage:
 				// #[node_macro::node(..., no_partial, ...)]
 				"no_partial" => set_flag(&mut flags.no_partial, meta, "no_partial")?,
+				// Marks a node that only code inserts into networks at runtime, so users never place it and documents never store it.
+				// It replaces 'category', keeps the node out of the node catalog, and exempts it from versions and migrations.
+				//
+				// Example usage:
+				// #[node_macro::node(transient, ...)]
 				"transient" => set_flag(&mut flags.transient, meta, "transient")?,
 				_ => {
 					return Err(Error::new_spanned(
