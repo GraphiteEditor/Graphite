@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind};
+use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
 use crate::registry::NodeMetadataDescription;
 
 fn constant_reader(input: InputDescription) -> NodeDescription {
@@ -28,9 +28,10 @@ fn errors(store: &mut Store, cache: &mut CompileCache) -> Vec<CompileError> {
 	compiled_with(store, cache, |compiled| compiled.errors.clone())
 }
 
-fn non_constant_input_of(network: NetworkLocation, reader: u64) -> Vec<CompileError> {
+fn non_constant_input_of(instance: InstancePathId, network: NetworkLocation, reader: u64) -> Vec<CompileError> {
 	vec![CompileError {
 		document: DOCUMENT,
+		instance,
 		network,
 		reading_node: Some(NodeId(reader)),
 		kind: CompileErrorKind::NonConstantInput { index: 0 },
@@ -44,7 +45,7 @@ fn a_constant_input_computed_by_a_node_is_reported() {
 	store.add_node(ROOT, NodeId(2), constant_reader(reads(1))).unwrap();
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 
-	assert_eq!(errors(&mut store, &mut cache_where_node_forwards(true)), non_constant_input_of(ROOT, 2));
+	assert_eq!(errors(&mut store, &mut cache_where_node_forwards(true)), non_constant_input_of(InstancePathId::ROOT, ROOT, 2));
 }
 
 fn instance_forwarding_a_value_to_a_constant_input() -> Store {
@@ -69,5 +70,9 @@ fn a_constant_reaching_a_constant_input_through_imports_and_forwarding_nodes_is_
 fn a_node_the_registry_does_not_mark_as_forwarding_hides_the_constant() {
 	let mut store = instance_forwarding_a_value_to_a_constant_input();
 
-	assert_eq!(errors(&mut store, &mut cache_where_node_forwards(false)), non_constant_input_of(DEFINITION, 2));
+	let (errors, instance) = compiled_with(&mut store, &mut cache_where_node_forwards(false), |compiled| {
+		(compiled.errors.clone(), compiled.instance_at(&[NodeId(3)]))
+	});
+
+	assert_eq!(errors, non_constant_input_of(instance.unwrap(), DEFINITION, 2));
 }

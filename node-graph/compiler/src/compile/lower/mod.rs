@@ -95,7 +95,13 @@ impl<'a, 's> Lowering<'a, 's> {
 
 	pub(crate) fn lower_root(mut self, document: DocumentId) -> LoweredGraph {
 		let Some(snapshot) = self.documents.snapshot(document) else {
-			self.passes.report(document, NetworkLocation::Root, None, CompileErrorKind::MissingLink);
+			self.passes.errors.push(CompileError {
+				document,
+				instance: InstancePathId::ROOT,
+				network: NetworkLocation::Root,
+				reading_node: None,
+				kind: CompileErrorKind::MissingLink,
+			});
 			return self.finish_lowering(Vec::new());
 		};
 
@@ -317,8 +323,8 @@ impl<'a, 's> Lowering<'a, 's> {
 			}
 		};
 		if self.passes.reads_forbidden_context(&plan, node) {
-			let source = self.instance(task.instance).source;
-			self.passes.warn(source.document, source.location, Some(task.node), CompileErrorKind::ForbiddenContextRead);
+			let warning = self.error_in(task.instance, Some(task.node), CompileErrorKind::ForbiddenContextRead);
+			self.passes.warnings.push(warning);
 		}
 		Some(node)
 	}
@@ -333,7 +339,8 @@ impl<'a, 's> Lowering<'a, 's> {
 	fn instance_outputs(&mut self, instance: InstanceId) -> Vec<Option<IrNodeId>> {
 		let source = self.instance(instance).source;
 		let Some(network) = self.network(instance) else {
-			self.passes.report(source.document, source.location, None, CompileErrorKind::MissingNetwork);
+			let error = self.error_in(instance, None, CompileErrorKind::MissingNetwork);
+			self.passes.errors.push(error);
 			return Vec::new();
 		};
 
@@ -348,8 +355,8 @@ impl<'a, 's> Lowering<'a, 's> {
 
 	fn resolve_input(&mut self, instance: InstanceId, input: Input, cell: ValueCell, role: ValueRole) -> Option<IrNodeId> {
 		self.try_resolve_input(instance, input, cell, role).unwrap_or_else(|kind| {
-			let document = self.instance(instance).source.document;
-			self.passes.report(document, cell.network(), cell.node(), kind);
+			let error = self.error_in(instance, cell.node(), kind);
+			self.passes.errors.push(error);
 			None
 		})
 	}
@@ -411,7 +418,18 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn report_at(&mut self, task: Task, kind: CompileErrorKind) {
-		let source = self.instance(task.instance).source;
-		self.passes.report(source.document, source.location, Some(task.node), kind);
+		let error = self.error_in(task.instance, Some(task.node), kind);
+		self.passes.errors.push(error);
+	}
+
+	fn error_in(&self, instance: InstanceId, reading_node: Option<NodeId>, kind: CompileErrorKind) -> CompileError {
+		let NetworkInstance { source, key, .. } = self.instance(instance);
+		CompileError {
+			document: source.document,
+			instance: key.path,
+			network: source.location,
+			reading_node,
+			kind,
+		}
 	}
 }

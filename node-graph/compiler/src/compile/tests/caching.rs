@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind};
+use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
 use crate::ids::ValueCell;
 
 fn recompiled<Result>(store: &mut Store, cache: &mut CompileCache, inspect: impl FnOnce(&CompiledGraph) -> Result) -> Result {
@@ -176,6 +176,7 @@ fn errors_are_reported_again_on_recompile() {
 	store.set_export(ROOT, 0, Some(reads(3))).unwrap();
 	let expected = [CompileError {
 		document: DOCUMENT,
+		instance: InstancePathId::ROOT,
 		network: ROOT,
 		reading_node: Some(NodeId(1)),
 		kind: CompileErrorKind::MissingNode { node: NodeId(2) },

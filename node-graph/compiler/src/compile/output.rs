@@ -1,3 +1,4 @@
+use super::slots::{InstancePathId, SlotCache};
 use crate::content_hash::ContentHash;
 use crate::ids::{DocumentId, NetworkLocation, NodeId};
 use crate::ir::{ConstantId, IrBuilder, IrIdentifierId, IrNameId, IrNode, IrNodeId, IrType, IrTypeId, Parameter, ParameterId, ReflectedPath, ReflectionId};
@@ -24,6 +25,7 @@ pub enum CompileErrorKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompileError {
 	pub document: DocumentId,
+	pub instance: InstancePathId,
 	pub network: NetworkLocation,
 	pub reading_node: Option<NodeId>,
 	pub kind: CompileErrorKind,
@@ -31,6 +33,7 @@ pub struct CompileError {
 
 pub struct CompiledGraph<'cache> {
 	pub(crate) builder: &'cache IrBuilder,
+	pub(crate) slots: Option<&'cache SlotCache>,
 	pub exports: Vec<Option<IrNodeId>>,
 	pub errors: Vec<CompileError>,
 	pub warnings: Vec<CompileError>,
@@ -38,6 +41,22 @@ pub struct CompiledGraph<'cache> {
 }
 
 impl CompiledGraph<'_> {
+	#[must_use]
+	pub fn instance_path(&self, instance: InstancePathId) -> Option<Vec<NodeId>> {
+		match self.slots {
+			Some(slots) => slots.path(instance),
+			None => (instance == InstancePathId::ROOT).then(Vec::new),
+		}
+	}
+
+	#[must_use]
+	pub fn instance_at(&self, path: &[NodeId]) -> Option<InstancePathId> {
+		match self.slots {
+			Some(slots) => slots.instance_at(path),
+			None => path.is_empty().then_some(InstancePathId::ROOT),
+		}
+	}
+
 	#[must_use]
 	pub fn node(&self, id: IrNodeId) -> &IrNode {
 		self.builder.arena().node(id)

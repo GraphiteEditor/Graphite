@@ -15,7 +15,7 @@ use super::output::{CompileError, CompileErrorKind};
 use super::registry::{ImplicitInput, Registry};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
-use crate::ids::{DocumentId, IdentifierId, NetworkLocation, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
+use crate::ids::{DocumentId, IdentifierId, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
 use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrNodeKind, IrTypeId};
 use crate::store::Snapshot;
 use std::any::Any;
@@ -32,24 +32,6 @@ pub(crate) struct Passes<'a> {
 }
 
 impl Passes<'_> {
-	pub(crate) fn report(&mut self, document: DocumentId, network: NetworkLocation, reading_node: Option<NodeId>, kind: CompileErrorKind) {
-		self.errors.push(CompileError {
-			document,
-			network,
-			reading_node,
-			kind,
-		});
-	}
-
-	pub(crate) fn warn(&mut self, document: DocumentId, network: NetworkLocation, reading_node: Option<NodeId>, kind: CompileErrorKind) {
-		self.warnings.push(CompileError {
-			document,
-			network,
-			reading_node,
-			kind,
-		});
-	}
-
 	pub(crate) fn build_value(&mut self, snapshot: Snapshot, document: DocumentId, slot: ValueSlot, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let value = snapshot.value(slot).ok_or(CompileErrorKind::MissingValue)?;
 		let value_type = self.construction.translate_type(snapshot, value.ty);

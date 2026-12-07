@@ -1,12 +1,13 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind, PreparedRegistry};
+use crate::compile::{CompileError, CompileErrorKind, InstancePathId, PreparedRegistry};
 use crate::description::Reflection;
 use crate::ids::ValueCell;
 use crate::ir::IrType;
 
-fn input_error(network: NetworkLocation, reading_node: u64, kind: CompileErrorKind) -> CompileError {
+fn input_error(instance: InstancePathId, network: NetworkLocation, reading_node: u64, kind: CompileErrorKind) -> CompileError {
 	CompileError {
 		document: DOCUMENT,
+		instance,
 		network,
 		reading_node: Some(NodeId(reading_node)),
 		kind,
@@ -178,7 +179,7 @@ fn reading_an_absent_node_reports_it_on_the_reader() {
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(ROOT, 1, CompileErrorKind::MissingNode { node: NodeId(2) })]);
+	assert_eq!(errors, [input_error(InstancePathId::ROOT, ROOT, 1, CompileErrorKind::MissingNode { node: NodeId(2) })]);
 }
 
 #[test]
@@ -190,7 +191,7 @@ fn mutually_dependent_nodes_report_a_cycle() {
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(ROOT, 2, CompileErrorKind::Cycle)]);
+	assert_eq!(errors, [input_error(InstancePathId::ROOT, ROOT, 2, CompileErrorKind::Cycle)]);
 }
 
 #[test]
@@ -202,9 +203,9 @@ fn a_network_containing_itself_reports_a_cycle() {
 	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 
-	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
+	let (errors, instance) = compiled(&mut store, |compiled| (compiled.errors.clone(), compiled.instance_at(&[NodeId(2)])));
 
-	assert_eq!(errors, [input_error(DEFINITION, 1, CompileErrorKind::Cycle)]);
+	assert_eq!(errors, [input_error(instance.unwrap(), DEFINITION, 1, CompileErrorKind::Cycle)]);
 }
 
 #[test]
@@ -216,9 +217,27 @@ fn reading_a_missing_import_is_reported() {
 	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![number(1.)])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 
-	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
+	let (errors, instance) = compiled(&mut store, |compiled| (compiled.errors.clone(), compiled.instance_at(&[NodeId(2)])));
 
-	assert_eq!(errors, [input_error(DEFINITION, 1, CompileErrorKind::MissingImport { index: 1 })]);
+	assert_eq!(errors, [input_error(instance.unwrap(), DEFINITION, 1, CompileErrorKind::MissingImport { index: 1 })]);
+}
+
+#[test]
+fn each_instance_of_a_failing_definition_reports_its_own_path() {
+	let mut store = Store::default();
+	store.add_network(DEFINITION_ID).unwrap();
+	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 1 }])).unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![number(1.)])).unwrap();
+	store.add_node(ROOT, NodeId(3), network_node(DEFINITION_ID, vec![number(2.)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
+	store.set_export(ROOT, 1, Some(reads(3))).unwrap();
+
+	let instance_path = |compiled: &CompiledGraph, error: &CompileError| compiled.instance_path(error.instance).map(|path| path.iter().map(|node| node.0).collect::<Vec<_>>());
+	let mut paths = compiled(&mut store, |compiled| compiled.errors.iter().map(|error| instance_path(compiled, error)).collect::<Vec<_>>());
+	paths.sort();
+
+	assert_eq!(paths, [Some(vec![2]), Some(vec![3])]);
 }
 
 #[test]
@@ -230,7 +249,7 @@ fn reading_a_missing_output_is_reported() {
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(ROOT, 2, CompileErrorKind::MissingOutput { output: 1 })]);
+	assert_eq!(errors, [input_error(InstancePathId::ROOT, ROOT, 2, CompileErrorKind::MissingOutput { output: 1 })]);
 }
 
 #[test]
@@ -241,7 +260,7 @@ fn a_scope_input_without_an_injection_is_reported_as_unresolved() {
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(ROOT, 1, CompileErrorKind::UnresolvedScope)]);
+	assert_eq!(errors, [input_error(InstancePathId::ROOT, ROOT, 1, CompileErrorKind::UnresolvedScope)]);
 }
 
 fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection, String, Vec<NodeId>)> {

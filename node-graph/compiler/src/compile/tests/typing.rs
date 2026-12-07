@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind};
+use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
 use crate::ir::{ImplementationId, IrType};
 use crate::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription};
 
@@ -86,6 +86,7 @@ fn typed(store: &mut Store, cache: &mut CompileCache) -> Typed {
 fn reported_on_node_1(kind: CompileErrorKind) -> Vec<CompileError> {
 	vec![CompileError {
 		document: DOCUMENT,
+		instance: InstancePathId::ROOT,
 		network: ROOT,
 		reading_node: Some(NodeId(1)),
 		kind,

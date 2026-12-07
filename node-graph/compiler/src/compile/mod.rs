@@ -9,6 +9,7 @@ mod tests;
 mod translation;
 
 pub use output::{CompileError, CompileErrorKind, CompiledGraph};
+pub use slots::InstancePathId;
 
 use crate::ids::{DocumentId, StoreId};
 use crate::ir::{IrBuilder, IrInterner};
@@ -93,9 +94,8 @@ impl CompileCache {
 pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cache: &'cache mut CompileCache) -> CompiledGraph<'cache> {
 	cache.flush_when_full();
 
-	let mut detached_slots = SlotCache::default();
 	let mut expected_visits = 0;
-	let slots = match documents.snapshot(root) {
+	let mut root_slots = match documents.snapshot(root) {
 		Some(snapshot) => {
 			if cache.builder.node_count() == 0 {
 				cache.builder.reserve_nodes(snapshot.node_count() * 2);
@@ -109,10 +109,11 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 				expected_visits = snapshot.node_count();
 				slots.reserve(expected_visits);
 			}
-			slots
+			Some(slots)
 		}
-		None => &mut detached_slots,
+		None => None,
 	};
+	let mut detached_slots = SlotCache::default();
 	let passes = Passes {
 		construction: IrConstruction {
 			builder: &mut cache.builder,
@@ -128,9 +129,11 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 		errors: Vec::new(),
 		warnings: Vec::new(),
 	};
+	let slots = root_slots.as_deref_mut().unwrap_or(&mut detached_slots);
 	let lowered = Lowering::new(documents, passes, slots, expected_visits).lower_root(root);
 	CompiledGraph {
 		builder: &cache.builder,
+		slots: root_slots.map(|slots| &*slots),
 		exports: lowered.exports,
 		errors: lowered.errors,
 		warnings: lowered.warnings,
