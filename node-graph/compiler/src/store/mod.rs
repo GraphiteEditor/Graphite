@@ -140,6 +140,10 @@ impl<'store> Snapshot<'store> {
 }
 
 impl Store {
+	pub(crate) fn id(&self) -> StoreId {
+		self.id
+	}
+
 	pub fn snapshot(&mut self, linked: &impl LinkedTargets) -> Snapshot<'_> {
 		self.graph.refresh(&HashContext {
 			identifiers: &self.identifiers,
