@@ -215,37 +215,16 @@ impl NodeRuntime {
 	}
 
 	pub fn update(&mut self) {
+		let mut graph_update = None;
+
 		while let Ok(request) = self.receiver.try_recv() {
 			match request {
-				GraphRuntimeRequest::GraphUpdate(GraphUpdate {
-					network,
-					resources,
-					thumbnails,
-					observations,
-				}) => {
-					self.observer.replace_all(observations);
-					self.resources = resources;
+				GraphRuntimeRequest::GraphUpdate(update) => {
+					graph_update = Some(update);
 
-					self.node_graph_errors.clear();
-					self.node_graph_warnings.clear();
-					let result = self.update_network(network.clone());
-					if result.is_ok() {
-						self.thumbnails.update_sources(&thumbnails, &self.executor);
-						self.old_graph = Some(network);
+					if let Some(update) = &mut graph_update {
+						self.observer.replace_all(std::mem::take(&mut update.observations));
 					}
-
-					let node_graph_errors = self.node_graph_errors.clone();
-					let node_graph_warnings = self.node_graph_warnings.clone();
-					let resolved_types = self.executor.take_type_deltas().unwrap_or_default();
-
-					self.sender
-						.send(NodeGraphUpdate::CompilationResponse(CompilationResponse {
-							result,
-							resolved_types,
-							node_graph_errors,
-							node_graph_warnings,
-						}))
-						.expect("Failed to send response");
 				}
 				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_eyedropper => self.pending_eyedropper = Some(request),
 				GraphRuntimeRequest::ExecutionRequest(request) => {
@@ -286,6 +265,33 @@ impl NodeRuntime {
 				GraphRuntimeRequest::GraphUi(delta) => self.graph_ui_scene.apply(delta),
 			}
 		}
+
+		let Some(GraphUpdate { network, resources, thumbnails, .. }) = graph_update else {
+			return;
+		};
+
+		self.resources = resources;
+
+		self.node_graph_errors.clear();
+		self.node_graph_warnings.clear();
+		let result = self.update_network(network.clone());
+		if result.is_ok() {
+			self.thumbnails.update_sources(&thumbnails, &self.executor);
+			self.old_graph = Some(network);
+		}
+
+		let node_graph_errors = self.node_graph_errors.clone();
+		let node_graph_warnings = self.node_graph_warnings.clone();
+		let resolved_types = self.executor.take_type_deltas().unwrap_or_default();
+
+		self.sender
+			.send(NodeGraphUpdate::CompilationResponse(CompilationResponse {
+				result,
+				resolved_types,
+				node_graph_errors,
+				node_graph_warnings,
+			}))
+			.expect("Failed to send response");
 	}
 
 	pub async fn run(&mut self) -> Option<Texture> {
