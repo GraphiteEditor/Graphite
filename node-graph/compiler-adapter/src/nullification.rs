@@ -4,7 +4,7 @@ use core_types::{ContextFeatures, ContextModification, SourceId};
 use graph_craft::document::NodeId as DocumentNodeId;
 use graph_craft::document::value::TaggedValue;
 use graphene_compiler::description::ValueDescription;
-use graphene_compiler::ids::ValueRole;
+use graphene_compiler::ids::{NodeId, ValueRole};
 use graphene_compiler::registry::{NullificationDescription, ReflectedSource};
 use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
@@ -21,14 +21,15 @@ pub(crate) fn nullification_description() -> NullificationDescription {
 fn modification_description(features: &[&str], sources: &[ReflectedSource]) -> ValueDescription {
 	let modification = ContextModification {
 		features: features.iter().filter_map(|name| ContextFeatures::from_name(&name.to_uppercase())).collect(),
-		sources: sources.iter().map(source_id).collect(),
+		sources: sources.iter().map(|source| reflected_source_id(source.path, source.adapted_input)).collect(),
 	};
 	value_description(&MemoHash::new(TaggedValue::ContextModification(modification)), ValueRole::Constant)
 }
 
-fn source_id(source: &ReflectedSource) -> SourceId {
-	let path: Vec<DocumentNodeId> = source.path.iter().map(|id| DocumentNodeId(id.0)).collect();
-	let Some(adapted_input) = source.adapted_input else { return SourceId::from_path(&path) };
+#[must_use]
+pub fn reflected_source_id(path: &[NodeId], adapted_input: Option<u32>) -> SourceId {
+	let path: Vec<DocumentNodeId> = path.iter().map(|id| DocumentNodeId(id.0)).collect();
+	let Some(adapted_input) = adapted_input else { return SourceId::from_path(&path) };
 
 	let mut hasher = FxHasher::default();
 	(path, adapted_input).hash(&mut hasher);
