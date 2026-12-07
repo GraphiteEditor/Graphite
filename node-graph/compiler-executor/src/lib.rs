@@ -76,7 +76,7 @@ pub enum ExecutionError {
 
 pub struct Executor {
 	constructors: Arc<[NodeConstructor]>,
-	instances: Vec<SharedNodeContainer>,
+	instances: Vec<Arc<NodeContainer>>,
 	positions: FxHashMap<IrNodeId, usize>,
 	sources: Vec<SourceId>,
 }
@@ -138,11 +138,15 @@ impl Executor {
 		&self.sources
 	}
 
-	fn instance(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<SharedNodeContainer, BuildError> {
+	fn instance(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<Arc<NodeContainer>, BuildError> {
 		match compiled.node(node).kind {
 			IrNodeKind::Proto { implementation, .. } => {
 				let constructor = self.constructors.get(implementation.0 as usize).ok_or(BuildError::MissingConstructor(node))?;
-				let inputs = compiled.inputs(node).iter().map(|input| Arc::clone(&self.instances[self.positions[input]])).collect();
+				let inputs = compiled
+					.inputs(node)
+					.iter()
+					.map(|input| Arc::clone(&self.instances[self.positions[input]]) as SharedNodeContainer)
+					.collect();
 				Ok(container(constructor(inputs)))
 			}
 			IrNodeKind::Parameter(parameter) => {
@@ -180,15 +184,15 @@ impl Drop for Executor {
 	}
 }
 
-fn value_instance(payload: &Arc<dyn std::any::Any + Send + Sync>, node: IrNodeId) -> Result<SharedNodeContainer, BuildError> {
+fn value_instance(payload: &Arc<dyn std::any::Any + Send + Sync>, node: IrNodeId) -> Result<Arc<NodeContainer>, BuildError> {
 	let value = payload.downcast_ref::<MemoHash<TaggedValue>>().ok_or(BuildError::UnsupportedValue(node))?;
 	Ok(upcast(value.clone()))
 }
 
-fn upcast(value: MemoHash<TaggedValue>) -> SharedNodeContainer {
+fn upcast(value: MemoHash<TaggedValue>) -> Arc<NodeContainer> {
 	container(Box::new(UpcastNode::new(value)))
 }
 
-fn container(node: TypeErasedBox<'static>) -> SharedNodeContainer {
+fn container(node: TypeErasedBox<'static>) -> Arc<NodeContainer> {
 	Arc::new(NodeContainer::new(node))
 }

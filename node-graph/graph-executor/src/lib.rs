@@ -32,7 +32,7 @@ pub struct GraphHandle(Arc<u64>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeKey(pub u64);
 
-pub trait GraphExecutor {
+pub trait GraphExecutor: Send {
 	fn add_graph(&mut self, environment: Environment) -> GraphHandle;
 	/// Compiles `network` into `graph`, giving back the warnings. A graph that fails keeps its last compiled version alive without executing it.
 	fn compile(&mut self, graph: &GraphHandle, network: NodeNetwork, host: &HostValues) -> Result<GraphErrors, CompileError>;
