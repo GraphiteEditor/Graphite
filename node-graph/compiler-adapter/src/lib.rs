@@ -16,4 +16,5 @@ pub use annotation::{Annotating, NodeAnnotation, RegistryAnnotation};
 pub use expansion::{Expanding, Expansion, NodeExpansion, RegistryExpansion};
 pub use import::{import_document, import_environment};
 pub use inputs::value_injection;
+pub use nullification::reflected_source_id;
 pub use registry::registry_description;

@@ -15,6 +15,8 @@ use crate::link::LinkedTargets;
 use crate::sink::{GraphSink, SinkError};
 use graph::{Graph, HashContext};
 use network::{CompileMetadata, NodeAttributes};
+use std::any::Any;
+use std::sync::Arc;
 use types::TypeInterner;
 
 pub(crate) use network::{Implementation, Injection, Input, Network, Node, upstream_nodes};
@@ -72,6 +74,16 @@ impl<'store> Snapshot<'store> {
 	#[must_use]
 	pub fn values_changed_since(&self, seen: Generation) -> Option<impl Iterator<Item = ValueCell> + '_> {
 		self.store.graph.value_log().since(seen)
+	}
+
+	#[must_use]
+	pub fn cell_value(&self, cell: ValueCell) -> Option<&'store Arc<dyn Any + Send + Sync>> {
+		let input = match cell {
+			ValueCell::Input { network, node, index } => self.store.graph.node(network, node).ok()?.inputs.get(index as usize)?,
+			ValueCell::Export { network, index } => self.store.graph.network(network).ok()?.exports.get(index as usize)?,
+		};
+		let Input::Value(slot) = *input else { return None };
+		self.value(slot).map(|value| &value.payload)
 	}
 
 	pub(crate) fn node_count(self) -> usize {
