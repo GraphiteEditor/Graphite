@@ -415,8 +415,12 @@ impl NodeRuntime {
 		let hash = graph_ui_network.current_hash();
 		if self.graph_ui_network_hash != Some(hash) {
 			let host = self.host_values(ResourceTable::default());
-			self.executor.compile(&self.graph_ui, graph_ui_network, &host).expect("The network of the node graph compiles");
 			self.graph_ui_network_hash = Some(hash);
+			if let Err(error) = self.executor.compile(&self.graph_ui, graph_ui_network, &host) {
+				log::error!("Failed to compile the node graph: {error}");
+				self.graph_ui_texture = None;
+				return;
+			}
 			self.async_runtime().update_sources(&self.executor.sources());
 		}
 
