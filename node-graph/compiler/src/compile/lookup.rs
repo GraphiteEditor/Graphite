@@ -3,7 +3,7 @@ use super::slots::{InstanceKey, InstancePathId, SlotCache, SlotKey};
 use crate::ids::{DocumentId, NetworkLocation, NodeId};
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
-use crate::store::{Implementation, Input};
+use crate::store::Implementation;
 
 struct LookupRoot<'a, Documents> {
 	slots: &'a SlotCache,
@@ -37,6 +37,12 @@ impl CompileCache {
 		let lookup = self.lookup(documents, root)?;
 		let (&node, network_path) = path.split_last()?;
 		lookup.input(lookup.instance_at(document, network_path)?, node, index)
+	}
+
+	#[must_use]
+	pub fn context_dependencies(&self, node: IrNodeId) -> Option<impl Iterator<Item = &str>> {
+		let features = self.context_analysis.analyzed(node)?.dependencies.features;
+		Some(self.registry.feature_names.names(features))
 	}
 
 	fn lookup<'a, Documents: DocumentSnapshots>(&'a self, documents: &'a Documents, root: DocumentId) -> Option<LookupRoot<'a, Documents>> {
@@ -88,14 +94,6 @@ impl<Documents: DocumentSnapshots> LookupRoot<'_, Documents> {
 	}
 
 	fn input(self, instance: InstanceAt, node: NodeId, index: u32) -> Option<IrNodeId> {
-		let snapshot = self.documents.snapshot(instance.document)?;
-		match *snapshot.node(instance.key.location, node)?.inputs.get(index as usize)? {
-			Input::Node { node, output } => self.output(instance, node, output),
-			Input::Import { index } => self.slots.imports(instance.key)?.get(index as usize).copied().flatten(),
-			Input::Value(_) | Input::Scope(_) | Input::Reflection { .. } => {
-				let child = self.child(instance, node)?;
-				self.slots.imports(child.key)?.get(index as usize).copied().flatten()
-			}
-		}
+		self.slots.inputs(SlotKey { instance: instance.key, node })?.get(index as usize).copied().flatten()
 	}
 }

@@ -87,6 +87,23 @@ fn a_value_on_a_network_node_is_what_its_import_reads() {
 }
 
 #[test]
+fn a_value_on_a_proto_node_is_the_parameter_it_reads() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Offset", vec![number(1.)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	let mut cache = test_cache();
+
+	let input = looked_up(&mut store, &mut cache, |lookup| lookup.input(&[1], 0));
+	let parameter = compiled_with(&mut store, &mut cache, |compiled| {
+		let offset = compiled.exports[0]?;
+		compiled.inputs(offset).first().copied().filter(|&input| matches!(compiled.node(input).kind, IrNodeKind::Parameter(_)))
+	});
+
+	assert!(parameter.is_some());
+	assert_eq!(input, parameter);
+}
+
+#[test]
 fn a_hidden_node_outputs_its_first_input() {
 	let mut store = two_instances_of_a_definition();
 	store.set_visibility(DEFINITION, NodeId(2), false).unwrap();

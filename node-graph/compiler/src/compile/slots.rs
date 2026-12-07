@@ -63,6 +63,7 @@ pub(crate) struct SlotCache {
 	parents: Vec<(InstancePathId, NodeId)>,
 	instances: FxHashMap<InstanceKey, InstanceImports>,
 	slots: FxHashMap<SlotKey, Slot>,
+	inputs: FxHashMap<SlotKey, Box<[Option<IrNodeId>]>>,
 	lowered_stores: FxHashMap<StoreId, LoweredStore>,
 	host: Option<DocumentId>,
 }
@@ -73,6 +74,7 @@ impl SlotCache {
 		self.parents.clear();
 		self.instances.clear();
 		self.slots.clear();
+		self.inputs.clear();
 		self.lowered_stores.clear();
 	}
 
@@ -113,8 +115,14 @@ impl SlotCache {
 		self.slots.get(&key).map(|slot| &slot.outputs)
 	}
 
-	pub(crate) fn imports(&self, instance: InstanceKey) -> Option<&[Option<IrNodeId>]> {
-		self.instances.get(&instance).map(|record| record.imports.as_slice())
+	pub(crate) fn record_inputs(&mut self, key: SlotKey, inputs: &[Option<IrNodeId>]) {
+		if self.inputs.get(&key).is_none_or(|recorded| **recorded != *inputs) {
+			self.inputs.insert(key, inputs.into());
+		}
+	}
+
+	pub(crate) fn inputs(&self, key: SlotKey) -> Option<&[Option<IrNodeId>]> {
+		self.inputs.get(&key).map(|inputs| &**inputs)
 	}
 
 	pub(crate) fn instance_at(&self, path: &[NodeId]) -> Option<InstancePathId> {
