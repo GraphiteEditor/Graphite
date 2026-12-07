@@ -18,11 +18,12 @@ core-types = { workspace = true }
 graph-craft = { workspace = true }
 graphene-compiler = { workspace = true }
 graphene-compiler-adapter = { workspace = true }
+graphene-std = { workspace = true }
 interpreted-executor = { workspace = true }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]
 document-loader = { workspace = true }
 futures = { workspace = true }
-graphene-std = { workspace = true }
+graphene-workspace = { workspace = true }
 preprocessor = { workspace = true }

@@ -2682,6 +2682,7 @@ dependencies = [
  "graphene-compiler",
  "graphene-compiler-adapter",
  "graphene-std",
+ "graphene-workspace",
  "interpreted-executor",
  "preprocessor",
  "rustc-hash 2.1.3",

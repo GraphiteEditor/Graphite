@@ -18,3 +18,4 @@ pub use import::{import_document, import_environment};
 pub use inputs::value_injection;
 pub use nullification::reflected_source_id;
 pub use registry::registry_description;
+pub use types::type_description;
