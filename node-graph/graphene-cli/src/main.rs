@@ -7,7 +7,7 @@ use document_container::archive::ArchiveFormat;
 use document_live::{DEFAULT_SIGNALING_SERVER, SessionToken};
 use document_loader::open_gdd;
 use fern::colors::{Color, ColoredLevelConfig};
-use graphene_cli::{CompiledNetwork, GraphCompiler, compile_document, dump, export, open_document};
+use graphene_cli::{GraphCompiler, compile_document, compile_proto_network, dump, export, open_document};
 use std::error::Error;
 use std::path::PathBuf;
 
@@ -162,19 +162,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	let mut document = open_document(document_path, print).await?;
 
 	let dump_document = document.names.take().map(|names| dump::document(&document.network, names));
+	if let Command::Compile {
+		format: Some(format),
+		upstream,
+		downstream,
+		depth,
+		..
+	} = &app.command
+	{
+		if app.global_opts.compiler != GraphCompiler::Legacy {
+			return Err("Printing the compiled network is only supported for the legacy compiler".into());
+		}
+		let proto_network = compile_proto_network(document).await?;
+		if let Some(dump_document) = dump_document {
+			dump::print(&proto_network, &dump_document, *format, upstream.as_deref(), downstream.as_deref(), *depth)?;
+		}
+		return Ok(());
+	}
+
 	let compiled = compile_document(document, app.global_opts.compiler).await?;
 
 	match app.command {
-		Command::Compile {
-			format, upstream, downstream, depth, ..
-		} => {
-			if let Some((format, dump_document)) = format.zip(dump_document) {
-				let CompiledNetwork::Proto(proto_network) = &compiled.network else {
-					return Err("Printing the compiled network is only supported for the legacy compiler".into());
-				};
-				dump::print(proto_network, &dump_document, format, upstream.as_deref(), downstream.as_deref(), depth)?;
-			}
-		}
+		Command::Compile { .. } => {}
 		Command::Export {
 			output,
 			scale,
@@ -192,7 +201,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 			}
 
 			let renderer = compiled.into_renderer()?;
-			let (graph, wgpu_executor, runtime, spawner) = (renderer.graph.as_ref(), renderer.wgpu_executor(), &renderer.runtime, renderer.spawner.as_ref());
+			let (graph, wgpu_executor, runtime, spawner) = (renderer.output(), renderer.wgpu_executor(), &renderer.runtime, renderer.spawner.as_ref());
 
 			// A multi-frame export to a format besides GIF becomes a numbered image sequence
 			let settings = export::ExportSettings {

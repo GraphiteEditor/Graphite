@@ -23,7 +23,7 @@ async fn compile_and_run(editor: &mut EditorTestUtils) {
 async fn compiled_ids(editor: &mut EditorTestUtils, keep: impl Fn(&[NodeId]) -> bool) -> HashSet<NodeId> {
 	compile_and_run(editor).await;
 	compile_and_run(editor).await;
-	let source_map = editor.runtime.executor.tree().source_map();
+	let source_map = editor.runtime.legacy_executor().tree().source_map();
 	source_map.iter().filter(|(path, _)| keep(path)).map(|(_, (id, _))| *id).collect()
 }
 

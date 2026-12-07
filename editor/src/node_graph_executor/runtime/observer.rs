@@ -2,8 +2,8 @@ use super::{context_hash, evaluated_output};
 use crate::messages::portfolio::document::data_panel::shareable_inspect_output;
 use glam::DVec2;
 use graph_craft::document::{NodeId, NodeNetwork};
+use graph_executor::{GraphExecutor, GraphHandle, NodeKey};
 use graphene_std::{Context, ContextFeatures, ContextOverrides, OwnedContextImpl};
-use interpreted_executor::dynamic_executor::{BorrowTree, DynamicExecutor};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -61,7 +61,7 @@ struct ObservationState {
 }
 
 struct Evaluation {
-	source: NodeId,
+	source: NodeKey,
 	context_hash: u64,
 	value: Option<ObservedValue>,
 }
@@ -94,10 +94,8 @@ impl<Key: Clone + Eq + Hash> Observer<Key> {
 	}
 
 	/// Evaluates the observations whose source or context changed, giving back the latest result of each.
-	pub fn evaluate(&mut self, executor: &DynamicExecutor, network: Option<&NodeNetwork>) -> HashMap<Key, InspectResult> {
-		let tree = executor.tree();
-
-		self.observations.iter_mut().map(|(key, state)| (key.clone(), state.evaluate(tree, network))).collect()
+	pub fn evaluate(&mut self, executor: &dyn GraphExecutor, graph: &GraphHandle, network: Option<&NodeNetwork>) -> HashMap<Key, InspectResult> {
+		self.observations.iter_mut().map(|(key, state)| (key.clone(), state.evaluate(executor, graph, network))).collect()
 	}
 }
 
@@ -107,23 +105,23 @@ impl ObservationState {
 		Self { observation, last_evaluation }
 	}
 
-	fn evaluate(&mut self, tree: &BorrowTree, network: Option<&NodeNetwork>) -> InspectResult {
+	fn evaluate(&mut self, executor: &dyn GraphExecutor, graph: &GraphHandle, network: Option<&NodeNetwork>) -> InspectResult {
 		let Observation { node_path, connector, overrides } = &self.observation;
 
 		let source = match connector {
-			ObservedConnector::Input(index) => tree.input_node(node_path, *index).ok(),
-			ObservedConnector::Output => network.and_then(|network| tree.output_node(network, node_path)),
+			ObservedConnector::Input(index) => executor.input_node(graph, node_path, *index),
+			ObservedConnector::Output => network.and_then(|network| executor.output_node(graph, network, node_path)),
 		};
-		let context = source.and_then(|source| tree.last_context(source).ok().flatten()).map(|context| with_overrides(context, overrides));
+		let context = source.and_then(|source| executor.last_context(graph, source)).map(|context| with_overrides(context, overrides));
 
 		let introspected_data = source
 			.zip(context.clone())
-			.and_then(|(source, context)| evaluate_value(&mut self.last_evaluation, tree, source, context));
+			.and_then(|(source, context)| evaluate_value(&mut self.last_evaluation, executor, graph, source, context));
 
 		let features = context.as_ref().and_then(|context| context.as_deref()).map(context_features).unwrap_or_default();
 		let context = InspectedContext {
 			overrides: overrides.clone(),
-			dependencies: source.map(|source| tree.context_features(source)).unwrap_or_default(),
+			dependencies: source.map(|source| executor.context_features(graph, source)).unwrap_or_default(),
 			..features
 		};
 
@@ -136,7 +134,7 @@ impl ObservationState {
 }
 
 /// Evaluates the node with the context, reusing the last result if neither changed.
-fn evaluate_value(last_evaluation: &mut Option<Evaluation>, tree: &BorrowTree, source: NodeId, context: Context<'static>) -> Option<ObservedValue> {
+fn evaluate_value(last_evaluation: &mut Option<Evaluation>, executor: &dyn GraphExecutor, graph: &GraphHandle, source: NodeKey, context: Context<'static>) -> Option<ObservedValue> {
 	let context_hash = context_hash(&context);
 	if let Some(evaluation) = last_evaluation
 		&& (evaluation.source, evaluation.context_hash) == (source, context_hash)
@@ -144,7 +142,7 @@ fn evaluate_value(last_evaluation: &mut Option<Evaluation>, tree: &BorrowTree, s
 		return evaluation.value.clone();
 	}
 
-	let output = evaluated_output(tree.evaluate(source, &context).ok()?)?;
+	let output = evaluated_output(executor.evaluate(graph, source, &context)?)?;
 	// Output that can't be shared is remembered too, so it isn't evaluated again for nothing
 	let value = shareable_inspect_output(output);
 	*last_evaluation = Some(Evaluation {

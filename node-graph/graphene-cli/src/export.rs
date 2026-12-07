@@ -86,7 +86,7 @@ pub struct Framing {
 impl ExportSettings {
 	/// Frame the artwork as it is at time zero, unless a size was given.
 	/// Every frame of an animation shares this framing, so they all have one size.
-	pub async fn framed(mut self, graph: &dyn GraphOutput, runtime: &AsyncRuntime, spawner: &TokioSpawner) -> Result<Self, Box<dyn Error>> {
+	pub async fn framed(mut self, graph: GraphOutput<'_>, runtime: &AsyncRuntime, spawner: &TokioSpawner) -> Result<Self, Box<dyn Error>> {
 		if self.size.0.is_some() && self.size.1.is_some() {
 			return Ok(self);
 		}
@@ -103,7 +103,7 @@ impl ExportSettings {
 
 /// The document-space bounds of every layer including its stroke, artboards included, from the metadata of an SVG render.
 /// Content an artboard clips away still counts, since this has no layer tree to tell which artboard holds it.
-async fn artwork_bounds(graph: &dyn GraphOutput, runtime: &AsyncRuntime, spawner: &TokioSpawner) -> Result<Option<[DVec2; 2]>, Box<dyn Error>> {
+async fn artwork_bounds(graph: GraphOutput<'_>, runtime: &AsyncRuntime, spawner: &TokioSpawner) -> Result<Option<[DVec2; 2]>, Box<dyn Error>> {
 	// An identity viewport, since the default one is degenerate and its transforms come out NaN
 	let render_config = RenderConfig {
 		viewport: Footprint {
@@ -150,7 +150,7 @@ fn combine_bounds([a_min, a_max]: [DVec2; 2], [b_min, b_max]: [DVec2; 2]) -> [DV
 
 /// Renders the document at the given animation time, as SVG text for an SVG export and as pixels for every other file type.
 pub(crate) async fn render_frame(
-	graph: &dyn GraphOutput,
+	graph: GraphOutput<'_>,
 	wgpu_executor: &wgpu_executor::WgpuExecutor,
 	settings: ExportSettings,
 	animation_time: Duration,
@@ -260,7 +260,7 @@ fn encode_raster(file_type: FileType, data: Vec<u8>, width: u32, height: u32, tr
 }
 
 pub async fn export_document(
-	graph: &dyn GraphOutput,
+	graph: GraphOutput<'_>,
 	wgpu_executor: &wgpu_executor::WgpuExecutor,
 	output_path: PathBuf,
 	settings: ExportSettings,
@@ -305,7 +305,7 @@ impl AnimationParams {
 /// Export an animated GIF by rendering multiple frames at different animation times
 #[allow(clippy::too_many_arguments)]
 pub async fn export_gif(
-	graph: &dyn GraphOutput,
+	graph: GraphOutput<'_>,
 	wgpu_executor: &wgpu_executor::WgpuExecutor,
 	output_path: PathBuf,
 	settings: ExportSettings,
@@ -356,7 +356,7 @@ pub async fn export_gif(
 /// Export an animation as one numbered file per frame beside the output path (`name_000.png`, `name_001.png`, ..., zero-padded to fit the frame count).
 #[allow(clippy::too_many_arguments)]
 pub async fn export_image_sequence(
-	graph: &dyn GraphOutput,
+	graph: GraphOutput<'_>,
 	wgpu_executor: &wgpu_executor::WgpuExecutor,
 	output_path: PathBuf,
 	settings: ExportSettings,
@@ -390,7 +390,7 @@ pub async fn export_image_sequence(
 	Ok(())
 }
 
-pub async fn execute_until_settled(graph: &dyn GraphOutput, runtime: &AsyncRuntime, spawner: &TokioSpawner, render_config: RenderConfig) -> Result<TaggedValue, Box<dyn Error>> {
+pub async fn execute_until_settled(graph: GraphOutput<'_>, runtime: &AsyncRuntime, spawner: &TokioSpawner, render_config: RenderConfig) -> Result<TaggedValue, Box<dyn Error>> {
 	let execute = || graph.execute(render_config.into_context_with_generations(runtime.snapshot()));
 	let mut frame = execute()?;
 	while spawner.join().await {
