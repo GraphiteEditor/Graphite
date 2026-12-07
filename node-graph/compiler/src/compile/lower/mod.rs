@@ -2,9 +2,11 @@ mod adapters;
 mod instances;
 mod scopes;
 
+use super::context::ContextUse;
 use super::output::{CompileError, CompileErrorKind};
 use super::passes::Passes;
 use super::slots::{InstanceKey, InstancePathId, Outputs, SlotCache, SlotKey};
+use crate::description::Reflection;
 use crate::ids::{DocumentId, Generation, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole};
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
@@ -264,13 +266,35 @@ impl<'a, 's> Lowering<'a, 's> {
 
 	fn resolve_node_inputs(&mut self, task: Task, node: &Node) -> Vec<Option<IrNodeId>> {
 		let snapshot = self.instance(task.instance).source.snapshot;
-		(0..)
+		let mut inputs: Vec<Option<IrNodeId>> = (0..)
 			.zip(&node.inputs)
 			.map(|(index, &input)| {
+				if reflects_context_dependencies(input) {
+					return None;
+				}
 				let cell = self.input_cell(task, index);
 				self.resolve_input(task.instance, input, cell, snapshot.input_role(node, index))
 			})
-			.collect()
+			.collect();
+
+		if node.inputs.iter().any(|&input| reflects_context_dependencies(input)) {
+			let dependencies = self.output_dependencies(task, node, &inputs);
+			for (resolved, _) in inputs.iter_mut().zip(&node.inputs).filter(|&(_, &input)| reflects_context_dependencies(input)) {
+				*resolved = dependencies;
+			}
+		}
+		inputs
+	}
+
+	fn output_dependencies(&mut self, task: Task, node: &Node, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
+		let snapshot = self.instance(task.instance).source.snapshot;
+		let context_use = match node.implementation {
+			Implementation::ProtoNode(identifier) => self.passes.context_use(snapshot, identifier),
+			Implementation::Network(_) | Implementation::Linked(_) => ContextUse::default(),
+		};
+
+		let resolved: Vec<IrNodeId> = inputs.iter().flatten().copied().collect();
+		self.passes.build_output_dependencies(context_use, &resolved).map_err(|kind| self.report_at(task, kind)).ok()
 	}
 
 	fn lower_implementation(&mut self, task: Task, node: &Node, inputs: Vec<Option<IrNodeId>>) -> Step {
@@ -370,7 +394,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			Input::Scope(key) => self.scope_binding(instance, source.snapshot.identifier(key)),
 			Input::Reflection { reflection, ty } => {
 				let path = self.document_path(instance, cell.node());
-				Ok(Some(self.passes.build_reflection(source.snapshot, reflection, ty, path)))
+				self.passes.build_reflection(source.snapshot, reflection, ty, path).map(Some)
 			}
 		}
 	}
@@ -432,4 +456,14 @@ impl<'a, 's> Lowering<'a, 's> {
 			kind,
 		}
 	}
+}
+
+fn reflects_context_dependencies(input: Input) -> bool {
+	matches!(
+		input,
+		Input::Reflection {
+			reflection: Reflection::ContextDependencies,
+			..
+		}
+	)
 }

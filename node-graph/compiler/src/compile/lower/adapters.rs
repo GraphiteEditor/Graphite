@@ -37,7 +37,7 @@ impl Lowering<'_, '_> {
 			ImplicitInput::Value { ty, hash, payload } => Ok(Some(self.passes.build_adapter_constant(*ty, *hash, payload.clone()))),
 			ImplicitInput::Reflection { reflection, ty } => {
 				let path = self.document_path(site.instance, site.node);
-				Ok(Some(self.passes.build_adapter_reflection(*reflection, *ty, path, adapted_input)))
+				self.passes.build_adapter_reflection(*reflection, *ty, path, adapted_input).map(Some)
 			}
 		}
 	}

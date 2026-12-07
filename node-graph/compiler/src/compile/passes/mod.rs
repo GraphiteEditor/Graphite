@@ -52,19 +52,28 @@ impl Passes<'_> {
 		Ok(self.build_adapter_constant(value_type, value.hash, value.payload.clone()))
 	}
 
-	pub(crate) fn build_reflection(&mut self, snapshot: Snapshot, reflection: Reflection, ty: TypeId, path: Box<[NodeId]>) -> IrNodeId {
+	pub(crate) fn build_reflection(&mut self, snapshot: Snapshot, reflection: Reflection, ty: TypeId, path: Box<[NodeId]>) -> Result<IrNodeId, CompileErrorKind> {
 		let reflected_type = self.construction.translate_type(snapshot, ty);
 		self.build_adapter_reflection(reflection, reflected_type, path, None)
 	}
 
-	pub(crate) fn build_adapter_reflection(&mut self, reflection: Reflection, reflected_type: IrTypeId, path: Box<[NodeId]>, adapted_input: Option<u32>) -> IrNodeId {
+	pub(crate) fn build_adapter_reflection(&mut self, reflection: Reflection, reflected_type: IrTypeId, path: Box<[NodeId]>, adapted_input: Option<u32>) -> Result<IrNodeId, CompileErrorKind> {
+		if reflection == Reflection::ContextDependencies {
+			return self.build_output_dependencies(ContextUse::default(), &[]);
+		}
+
 		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), reflected_type);
 		let node = self.construction.builder.reflection(reflection, ty, path, adapted_input);
 		match reflection {
 			Reflection::SourceId => self.context.record_source(node),
-			Reflection::NodePath => self.context.record_value(node),
+			Reflection::NodePath | Reflection::ContextDependencies => self.context.record_value(node),
 		}
-		node
+		Ok(node)
+	}
+
+	pub(crate) fn context_use(&mut self, snapshot: Snapshot, identifier: IdentifierId) -> ContextUse {
+		let identifier = self.construction.translate_identifier(snapshot, identifier);
+		self.typing.registry.context_use(identifier)
 	}
 
 	pub(crate) fn build_adapter_constant(&mut self, value_type: IrTypeId, hash: ContentHash, payload: Arc<dyn Any + Send + Sync>) -> IrNodeId {

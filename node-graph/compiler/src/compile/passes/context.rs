@@ -15,6 +15,15 @@ pub(crate) struct ContextDependencies {
 	pub(crate) sources: SourceSetId,
 }
 
+impl ContextDependencies {
+	pub(crate) fn of_output(of_inputs: Self, context_use: ContextUse) -> Self {
+		Self {
+			features: of_inputs.features.without(context_use.binds).union(context_use.reads),
+			sources: of_inputs.sources,
+		}
+	}
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Analysis {
 	pub(crate) dependencies: ContextDependencies,
@@ -72,10 +81,7 @@ impl ContextAnalysis {
 	pub(crate) fn record_proto(&mut self, node: IrNodeId, context_use: ContextUse, of_inputs: ContextDependencies) {
 		let net_binds = context_use.binds.without(context_use.reads);
 		self.record(node, |_| Analysis {
-			dependencies: ContextDependencies {
-				features: of_inputs.features.without(context_use.binds).union(context_use.reads),
-				sources: of_inputs.sources,
-			},
+			dependencies: ContextDependencies::of_output(of_inputs, context_use),
 			supplies: !of_inputs.features.intersection(net_binds).is_empty(),
 		});
 	}

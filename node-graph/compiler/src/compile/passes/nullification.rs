@@ -25,7 +25,7 @@ impl Passes<'_> {
 			return Ok(());
 		}
 
-		let features = of_inputs.features.without(context_use.binds).union(context_use.reads);
+		let features = ContextDependencies::of_output(of_inputs, context_use).features;
 		let introduces_features = !features.without(of_inputs.features).is_empty();
 
 		for input in inputs {
@@ -45,6 +45,14 @@ impl Passes<'_> {
 		let memoized = self.build_wrapper(builtins.memoize, &[input])?;
 		let modification = self.modification_constant(builtins, dependencies);
 		self.build_wrapper(builtins.context_modification, &[memoized, modification])
+	}
+
+	pub(crate) fn build_output_dependencies(&mut self, context_use: ContextUse, inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {
+		let registry = self.typing.registry;
+		let builtins = registry.nullification.as_ref().ok_or(CompileErrorKind::NoNullificationImplementation)?;
+
+		let of_inputs = self.context.dependencies_of(inputs);
+		Ok(self.modification_constant(builtins, ContextDependencies::of_output(of_inputs, context_use)))
 	}
 
 	fn build_wrapper(&mut self, identifier: IrIdentifierId, inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {

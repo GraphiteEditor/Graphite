@@ -352,6 +352,10 @@ impl NodeNetwork {
 				NodeInput::Reflection(reflect) => match reflect {
 					DocumentNodeMetadata::DocumentNodePath => (TaggedValue::NodeIdPath(core_types::list::NodeIdPath::from(path.to_vec())).into(), false),
 					DocumentNodeMetadata::SourceId => (TaggedValue::SourceId(core_types::SourceId::from_path(path)).into(), false),
+					DocumentNodeMetadata::ContextDependencies => {
+						log::error!("Context dependencies are only reflected by the new compiler, so the node at {path:?} keeps the whole context");
+						(TaggedValue::ContextModification(core_types::ContextFeatures::all().into()).into(), false)
+					}
 				},
 				previous_export => {
 					*export = previous_export;
