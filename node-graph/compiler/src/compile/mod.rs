@@ -1,4 +1,5 @@
 mod context;
+mod lookup;
 mod lower;
 mod output;
 mod passes;
