@@ -1,7 +1,8 @@
 use graph_craft::Type;
 use graphene_compiler::description::TypeDescription;
 
-pub(crate) fn type_description(ty: &Type) -> TypeDescription {
+#[must_use]
+pub fn type_description(ty: &Type) -> TypeDescription {
 	match ty {
 		Type::Generic(name) => TypeDescription::Generic(name.to_string()),
 		Type::Concrete(descriptor) => TypeDescription::Concrete(descriptor.name.to_string()),

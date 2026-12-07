@@ -1,6 +1,10 @@
 #![warn(clippy::pedantic)]
 #![expect(clippy::missing_errors_doc, reason = "public API docs are written once the crate is complete")]
 
+mod environment;
+
+pub use environment::add_render_environment;
+
 use core_types::list::NodeIdPath;
 use core_types::memo::MemoHash;
 use core_types::registry::{Any, NODE_METADATA, NodeConstructor, NodeContainer, SharedNodeContainer, TypeErasedBox};
