@@ -8,6 +8,7 @@ use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::value_input;
 use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues, UpdateError};
 use graphene_std::math_nodes::add;
+use graphene_std::ops::passthrough;
 use graphene_std::uuid::NodeId as DocumentNodeId;
 use std::sync::Arc;
 
@@ -131,6 +132,26 @@ fn a_node_keeps_the_last_context_it_was_executed_with_but_not_an_unrecorded_one(
 
 	assert!(matches!(unrecorded, Poll::Final(_)));
 	assert!(last_context.is_some_and(|last| same_context(&last, &executed)));
+}
+
+#[test]
+fn a_passthrough_node_forwards_its_input() {
+	let passthrough = DocumentNode {
+		implementation: DocumentNodeImplementation::ProtoNode(passthrough::IDENTIFIER),
+		inputs: vec![NodeInput::node(DocumentNodeId(0), 0)],
+		..Default::default()
+	};
+	let mut network = sum_of(2., 3.);
+	network.nodes.insert(DocumentNodeId(1), passthrough);
+	network.exports = vec![NodeInput::node(DocumentNodeId(1), 0)];
+
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &network).expect("the document imports");
+	graph.update();
+
+	assert_eq!(result(&graph, &document), sum(5.));
+	assert_eq!(graph.output_at(&document, &[NodeId(1)], 0), graph.output_at(&document, &[NodeId(0)], 0));
 }
 
 fn unknown_node() -> DocumentNode {

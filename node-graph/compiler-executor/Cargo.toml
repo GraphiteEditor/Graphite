@@ -27,6 +27,9 @@ rustc-hash = { workspace = true }
 criterion = { workspace = true }
 document-loader = { workspace = true }
 futures = { workspace = true }
+glam = { workspace = true }
+graph-ui = { workspace = true }
+graph-ui-types = { workspace = true }
 preprocessor = { workspace = true }
 
 [[bench]]
