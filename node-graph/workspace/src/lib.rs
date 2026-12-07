@@ -51,8 +51,8 @@ impl Workspace {
 		edit(self.stores.entry(id).or_default())
 	}
 
-	pub fn remove_document(&mut self, id: DocumentId) {
-		self.stores.remove(&id);
+	pub fn remove_document(&mut self, id: DocumentId) -> Option<Store> {
+		self.stores.remove(&id)
 	}
 
 	pub fn set_host(&mut self, host: Option<DocumentId>) {

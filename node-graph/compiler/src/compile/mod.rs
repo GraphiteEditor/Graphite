@@ -11,6 +11,7 @@ mod translation;
 pub use output::{CompileError, CompileErrorKind, CompiledGraph};
 pub use slots::InstancePathId;
 
+use crate::Store;
 use crate::ids::{DocumentId, StoreId};
 use crate::ir::{IrBuilder, IrInterner};
 use crate::link::DocumentSnapshots;
@@ -75,6 +76,11 @@ impl CompileCache {
 			slots_by_root: FxHashMap::default(),
 			flush_threshold: DEFAULT_FLUSH_THRESHOLD,
 		}
+	}
+
+	pub fn release(&mut self, store: &Store) {
+		self.translations.remove(&store.id());
+		self.slots_by_root.remove(&store.id());
 	}
 
 	fn flush_when_full(&mut self) {
