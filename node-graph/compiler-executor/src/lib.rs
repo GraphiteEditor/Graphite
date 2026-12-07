@@ -9,7 +9,7 @@ pub use runtime::{DocumentHandle, Environment, GraphRuntime, HostValues, Located
 
 use core_types::list::NodeIdPath;
 use core_types::memo::MemoHash;
-use core_types::registry::{Any, NODE_METADATA, NodeConstructor, NodeContainer, SharedNodeContainer, TypeErasedBox};
+use core_types::registry::{Any, NODE_METADATA, NodeConstructor, SharedNode, SharedNodeContainer};
 use core_types::{Context, NodeIOTypes, Poll, ProtoNodeIdentifier, SourceId, WasmNotSend, concrete};
 use graph_craft::document::NodeId as DocumentNodeId;
 use graph_craft::document::value::{TaggedValue, UpcastNode};
@@ -19,6 +19,7 @@ use graphene_compiler::ir::{IrNodeId, IrNodeKind, Parameter, ReflectedPath};
 use graphene_compiler::link::DocumentSnapshots;
 use graphene_compiler::registry::RegistryDescription;
 use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, reflected_source_id, registry_description};
+use interpreted_executor::dynamic_executor::{ObservedNode, SharedObservedNode};
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -76,7 +77,7 @@ pub enum ExecutionError {
 
 pub struct Executor {
 	constructors: Arc<[NodeConstructor]>,
-	instances: Vec<Arc<NodeContainer>>,
+	instances: Vec<SharedObservedNode>,
 	positions: FxHashMap<IrNodeId, usize>,
 	sources: Vec<SourceId>,
 }
@@ -114,8 +115,19 @@ impl Executor {
 	}
 
 	pub fn evaluate<Input: 'static + WasmNotSend>(&self, output: IrNodeId, input: &Input) -> Result<Poll<Any>, ExecutionError> {
-		let instance = self.positions.get(&output).map(|&position| &self.instances[position]).ok_or(ExecutionError::NotBuilt(output))?;
-		Ok(instance.eval(input))
+		Ok(self.built(output)?.eval(input))
+	}
+
+	pub fn evaluate_unrecorded(&self, node: IrNodeId, context: &Context<'static>) -> Result<Poll<Any>, ExecutionError> {
+		Ok(self.built(node)?.eval_unrecorded(context))
+	}
+
+	pub fn last_context(&self, node: IrNodeId) -> Result<Option<Context<'static>>, ExecutionError> {
+		Ok(self.built(node)?.last_context())
+	}
+
+	fn built(&self, node: IrNodeId) -> Result<&ObservedNode, ExecutionError> {
+		self.positions.get(&node).map(|&position| &*self.instances[position]).ok_or(ExecutionError::NotBuilt(node))
 	}
 
 	pub fn execute<Input: 'static + WasmNotSend>(&self, output: IrNodeId, input: &Input) -> Result<Poll<TaggedValue>, ExecutionError> {
@@ -138,7 +150,7 @@ impl Executor {
 		&self.sources
 	}
 
-	fn instance(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<Arc<NodeContainer>, BuildError> {
+	fn instance(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<SharedObservedNode, BuildError> {
 		match compiled.node(node).kind {
 			IrNodeKind::Proto { implementation, .. } => {
 				let constructor = self.constructors.get(implementation.0 as usize).ok_or(BuildError::MissingConstructor(node))?;
@@ -147,7 +159,7 @@ impl Executor {
 					.iter()
 					.map(|input| Arc::clone(&self.instances[self.positions[input]]) as SharedNodeContainer)
 					.collect();
-				Ok(container(constructor(inputs)))
+				Ok(ObservedNode::new(constructor(inputs)))
 			}
 			IrNodeKind::Parameter(parameter) => {
 				let Parameter { document, cell } = compiled.parameter(parameter);
@@ -184,15 +196,11 @@ impl Drop for Executor {
 	}
 }
 
-fn value_instance(payload: &Arc<dyn std::any::Any + Send + Sync>, node: IrNodeId) -> Result<Arc<NodeContainer>, BuildError> {
+fn value_instance(payload: &Arc<dyn std::any::Any + Send + Sync>, node: IrNodeId) -> Result<SharedObservedNode, BuildError> {
 	let value = payload.downcast_ref::<MemoHash<TaggedValue>>().ok_or(BuildError::UnsupportedValue(node))?;
 	Ok(upcast(value.clone()))
 }
 
-fn upcast(value: MemoHash<TaggedValue>) -> Arc<NodeContainer> {
-	container(Box::new(UpcastNode::new(value)))
-}
-
-fn container(node: TypeErasedBox<'static>) -> Arc<NodeContainer> {
-	Arc::new(NodeContainer::new(node))
+fn upcast(value: MemoHash<TaggedValue>) -> SharedObservedNode {
+	ObservedNode::new(Box::new(UpcastNode::new(value)))
 }

@@ -217,12 +217,12 @@ impl std::fmt::Display for IntrospectError {
 }
 
 /// A node in the borrow tree, which keeps the last context it was evaluated with in the graph for evaluating it again outside of it.
-struct ObservedNode {
+pub struct ObservedNode {
 	container: NodeContainer,
 	last_context: Mutex<Option<core_types::Context<'static>>>,
 }
 
-type SharedObservedNode = Arc<ObservedNode>;
+pub type SharedObservedNode = Arc<ObservedNode>;
 
 thread_local! {
 	/// Whether evaluated nodes keep their context, which they don't while a node is evaluated again outside of the graph.
@@ -230,7 +230,7 @@ thread_local! {
 }
 
 impl ObservedNode {
-	fn new(node: TypeErasedBox<'static>) -> SharedObservedNode {
+	pub fn new(node: TypeErasedBox<'static>) -> SharedObservedNode {
 		Arc::new(Self {
 			container: NodeContainer::new(node),
 			last_context: Mutex::default(),
@@ -238,7 +238,7 @@ impl ObservedNode {
 	}
 
 	/// Evaluates the node without it or the nodes upstream of it keeping the context.
-	fn eval_unrecorded(&self, input: &AnyInput) -> Poll<Any> {
+	pub fn eval_unrecorded(&self, input: &AnyInput) -> Poll<Any> {
 		// Restores the flag on drop, so it's restored even if the evaluation panics
 		struct RestoreKeepContexts(bool);
 		impl Drop for RestoreKeepContexts {
@@ -251,7 +251,8 @@ impl ObservedNode {
 		self.container.eval(input)
 	}
 
-	fn last_context(&self) -> Option<core_types::Context<'static>> {
+	/// The context this node was last evaluated with in the graph.
+	pub fn last_context(&self) -> Option<core_types::Context<'static>> {
 		self.last_context.lock().unwrap().clone()
 	}
 }

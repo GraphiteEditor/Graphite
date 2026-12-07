@@ -1,5 +1,5 @@
 use core_types::runtime::{AsyncRuntime, Spawn, Task};
-use core_types::{Poll, ProtoNodeIdentifier};
+use core_types::{Context, OwnedContextImpl, Poll, ProtoNodeIdentifier};
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
@@ -107,6 +107,30 @@ fn a_document_is_released_once_every_handle_to_it_is_dropped() {
 
 	assert_eq!((alive_with_a_copy, graph.document_count()), (2, 1));
 	assert_eq!(result(&graph, &kept), sum(5.));
+}
+
+fn same_context(first: &Context<'static>, second: &Context<'static>) -> bool {
+	match (first, second) {
+		(Some(first), Some(second)) => Arc::ptr_eq(first, second),
+		_ => false,
+	}
+}
+
+#[test]
+fn a_node_keeps_the_last_context_it_was_executed_with_but_not_an_unrecorded_one() {
+	let mut graph = graph_runtime();
+	let document = summing(&mut graph, 2., 3.);
+	graph.update();
+	let add = graph.output_at(&document, &[NodeId(0)], 0).expect("the add node is compiled");
+	let executed = OwnedContextImpl::default().with_real_time(1.).into_context();
+	let inspected = OwnedContextImpl::default().with_real_time(2.).into_context();
+
+	graph.execute(&document, &executed).expect("the document executes");
+	let unrecorded = graph.evaluate_unrecorded(&document, add, &inspected).expect("the add node is built");
+	let last_context = graph.last_context(&document, add).expect("the add node is built");
+
+	assert!(matches!(unrecorded, Poll::Final(_)));
+	assert!(last_context.is_some_and(|last| same_context(&last, &executed)));
 }
 
 fn unknown_node() -> DocumentNode {
