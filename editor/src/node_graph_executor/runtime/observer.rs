@@ -1,7 +1,7 @@
 use super::{context_hash, evaluated_output};
 use crate::messages::portfolio::document::data_panel::shareable_inspect_output;
 use glam::DVec2;
-use graph_craft::document::{NodeId, NodeNetwork};
+use graph_craft::document::NodeId;
 use graph_executor::{GraphExecutor, GraphHandle, NodeKey};
 use graphene_std::{Context, ContextFeatures, ContextOverrides, OwnedContextImpl};
 use std::collections::HashMap;
@@ -94,8 +94,8 @@ impl<Key: Clone + Eq + Hash> Observer<Key> {
 	}
 
 	/// Evaluates the observations whose source or context changed, giving back the latest result of each.
-	pub fn evaluate(&mut self, executor: &dyn GraphExecutor, graph: &GraphHandle, network: Option<&NodeNetwork>) -> HashMap<Key, InspectResult> {
-		self.observations.iter_mut().map(|(key, state)| (key.clone(), state.evaluate(executor, graph, network))).collect()
+	pub fn evaluate(&mut self, executor: &dyn GraphExecutor, graph: &GraphHandle) -> HashMap<Key, InspectResult> {
+		self.observations.iter_mut().map(|(key, state)| (key.clone(), state.evaluate(executor, graph))).collect()
 	}
 }
 
@@ -105,12 +105,12 @@ impl ObservationState {
 		Self { observation, last_evaluation }
 	}
 
-	fn evaluate(&mut self, executor: &dyn GraphExecutor, graph: &GraphHandle, network: Option<&NodeNetwork>) -> InspectResult {
+	fn evaluate(&mut self, executor: &dyn GraphExecutor, graph: &GraphHandle) -> InspectResult {
 		let Observation { node_path, connector, overrides } = &self.observation;
 
 		let source = match connector {
 			ObservedConnector::Input(index) => executor.input_node(graph, node_path, *index),
-			ObservedConnector::Output => network.and_then(|network| executor.output_node(graph, network, node_path)),
+			ObservedConnector::Output => executor.output_node(graph, node_path),
 		};
 		let context = source.and_then(|source| executor.last_context(graph, source)).map(|context| with_overrides(context, overrides));
 
