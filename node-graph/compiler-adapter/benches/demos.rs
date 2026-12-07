@@ -27,10 +27,14 @@ fn number(value: u64) -> InputDescription {
 }
 
 fn edited_number_input(document: &NodeNetwork) -> Option<(NodeId, u32)> {
-	document.nodes.iter().find_map(|(id, node)| {
-		let (index, _) = (0..).zip(&node.inputs).find(|(_, input)| is_number_value(input))?;
-		Some((NodeId(id.0), index))
-	})
+	document
+		.nodes
+		.iter()
+		.filter_map(|(id, node)| {
+			let (index, _) = (0..).zip(&node.inputs).find(|(_, input)| is_number_value(input))?;
+			Some((NodeId(id.0), index))
+		})
+		.min_by_key(|(id, _)| id.0)
 }
 
 fn is_number_value(input: &NodeInput) -> bool {
