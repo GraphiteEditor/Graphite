@@ -41,7 +41,7 @@ pub enum InputDescription {
 pub enum ImplementationDescription {
 	ProtoNode(String),
 	Network(NetworkId),
-	Linked(Link),
+	Linked { link: Link, transparent: bool },
 }
 
 pub enum ScopeInjection {

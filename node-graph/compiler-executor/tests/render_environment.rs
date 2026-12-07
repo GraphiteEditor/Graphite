@@ -21,6 +21,7 @@ use interpreted_executor::dynamic_executor::DynamicExecutor;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use preprocessor::Preprocessor;
 use rustc_hash::FxHashMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -134,15 +135,26 @@ fn new_cache_points(document: &NodeNetwork, runtime: RuntimeHandle, registry: &R
 	})
 }
 
-fn svg(rendered: Poll<TaggedValue>) -> Option<String> {
+fn rendered(rendered: Poll<TaggedValue>) -> Option<Rendered> {
 	let Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 		data: RenderOutputType::Svg { svg, .. },
-		..
+		metadata,
 	})) = rendered
 	else {
 		return None;
 	};
-	Some(with_random_ids_numbered_by_appearance(&svg))
+	Some(Rendered {
+		svg: with_random_ids_numbered_by_appearance(&svg),
+		click_target_layers: metadata.click_targets.into_keys().collect(),
+		first_element_sources: metadata.first_element_source_id.into_iter().collect(),
+	})
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Rendered {
+	svg: String,
+	click_target_layers: BTreeSet<DocumentNodeId>,
+	first_element_sources: BTreeMap<DocumentNodeId, Option<DocumentNodeId>>,
 }
 
 fn with_random_ids_numbered_by_appearance(svg: &str) -> String {
@@ -169,13 +181,13 @@ fn with_random_ids_numbered_by_appearance(svg: &str) -> String {
 	normalized
 }
 
-fn old_svg(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Preprocessor) -> Option<String> {
+fn old_render(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Preprocessor) -> Option<Rendered> {
 	let mut executor = DynamicExecutor::default();
 	let output = executor.insert(old_wrapped(document, runtime, preprocessor)).expect("the wrapped demo builds");
-	svg(executor.execute(&output, RenderConfig::default().into_context()).expect("the wrapped demo executes"))
+	rendered(executor.execute(&output, RenderConfig::default().into_context()).expect("the wrapped demo executes"))
 }
 
-fn new_svg(document: &NodeNetwork, runtime: RuntimeHandle) -> Option<String> {
+fn new_render(document: &NodeNetwork, runtime: RuntimeHandle) -> Option<Rendered> {
 	let host = HostValues {
 		editor_api: Arc::default(),
 		runtime,
@@ -185,7 +197,7 @@ fn new_svg(document: &NodeNetwork, runtime: RuntimeHandle) -> Option<String> {
 	let handle = graph.add_document(Environment::Render).expect("the render environment builds");
 	graph.replace_document(&handle, document).expect("the demo imports");
 	graph.update();
-	svg(graph.execute(&handle, &RenderConfig::default().into_context()).expect("the render environment executes"))
+	rendered(graph.execute(&handle, &RenderConfig::default().into_context()).expect("the render environment executes"))
 }
 
 fn proto_identifier<'a>(compiled: &'a CompiledGraph, id: IrNodeId) -> Option<&'a str> {
@@ -242,20 +254,27 @@ fn the_render_environment_places_the_same_cache_points_as_the_old_wrapper() {
 }
 
 #[test]
-fn the_render_environment_renders_the_same_svg_as_the_old_wrapper() {
+fn the_render_environment_renders_the_same_svg_and_layers_as_the_old_wrapper() {
 	let preprocessor = Preprocessor::new();
 	let runtime = AsyncRuntime::new(Arc::new(NoSpawner)).handle();
 
 	let mut mismatches = Vec::new();
 	for name in DEMO_ART {
 		let document = open_demo(name);
-		let old = old_svg(document.clone(), runtime.clone(), &preprocessor);
-		let new = new_svg(&document, runtime.clone());
+		let old = old_render(document.clone(), runtime.clone(), &preprocessor);
+		let new = new_render(&document, runtime.clone());
 
-		let length = |svg: &Option<String>| svg.as_ref().map(String::len);
-		let first_difference = old.as_deref().zip(new.as_deref()).and_then(|(old, new)| old.bytes().zip(new.bytes()).position(|(old, new)| old != new));
-		println!("{name}: old {:?} bytes, new {:?} bytes, first difference at {first_difference:?}", length(&old), length(&new));
-		if let (Some(old), Some(new), Some(at)) = (&old, &new, first_difference) {
+		let (old_svg, new_svg) = (old.as_ref().map(|old| old.svg.as_str()), new.as_ref().map(|new| new.svg.as_str()));
+		let first_difference = old_svg.zip(new_svg).and_then(|(old, new)| old.bytes().zip(new.bytes()).position(|(old, new)| old != new));
+		let layers = |rendered: &Option<Rendered>| rendered.as_ref().map(|rendered| (rendered.click_target_layers.len(), rendered.first_element_sources.len()));
+		println!(
+			"{name}: old {:?} bytes, new {:?} bytes, first difference at {first_difference:?}, layers and sources old {:?} new {:?}",
+			old_svg.map(str::len),
+			new_svg.map(str::len),
+			layers(&old),
+			layers(&new)
+		);
+		if let (Some(old), Some(new), Some(at)) = (old_svg, new_svg, first_difference) {
 			println!(
 				"  old …{}…\n  new …{}…",
 				&old[at.saturating_sub(60)..(at + 60).min(old.len())],

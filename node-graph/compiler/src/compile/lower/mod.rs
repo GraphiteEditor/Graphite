@@ -40,6 +40,7 @@ struct NetworkInstance<'s> {
 	imports: Vec<Option<IrNodeId>>,
 	imports_changed_at: Generation,
 	instantiated_by: Option<Task>,
+	path_segment: Option<NodeId>,
 }
 
 enum NodeState {
@@ -112,7 +113,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			snapshot,
 			location: NetworkLocation::Root,
 		};
-		let root = self.add_instance(source, InstancePathId::ROOT, Vec::new(), None);
+		let root = self.add_instance(source, InstancePathId::ROOT, Vec::new(), None, None);
 		let mut stack = Vec::new();
 		self.enter(root, &mut stack);
 		self.enter_host(document, &mut stack);
@@ -167,7 +168,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			snapshot,
 			location: NetworkLocation::Root,
 		};
-		let host = self.add_instance(source, InstancePathId::ROOT, Vec::new(), None);
+		let host = self.add_instance(source, InstancePathId::ROOT, Vec::new(), None, None);
 		self.host = Some(host);
 		self.enter_injections(host, stack);
 	}
@@ -290,7 +291,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		let snapshot = self.instance(task.instance).source.snapshot;
 		let context_use = match node.implementation {
 			Implementation::ProtoNode(identifier) => self.passes.context_use(snapshot, identifier),
-			Implementation::Network(_) | Implementation::Linked(_) => ContextUse::default(),
+			Implementation::Network(_) | Implementation::Linked { .. } => ContextUse::default(),
 		};
 
 		let resolved: Vec<IrNodeId> = inputs.iter().flatten().copied().collect();
@@ -308,10 +309,11 @@ impl<'a, 's> Lowering<'a, 's> {
 					..source
 				},
 				inputs,
+				false,
 			),
-			Implementation::Linked(link) => {
+			Implementation::Linked { link, transparent } => {
 				if let Some(linked) = self.linked_source(link) {
-					return self.instantiate(task, linked, inputs);
+					return self.instantiate(task, linked, inputs, transparent);
 				}
 				self.report_at(task, CompileErrorKind::MissingLink);
 				Step::Finished(Outputs::Single(None))

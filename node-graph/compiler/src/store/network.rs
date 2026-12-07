@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 pub(crate) enum Implementation {
 	ProtoNode(IdentifierId),
 	Network(NetworkId),
-	Linked(Link),
+	Linked { link: Link, transparent: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

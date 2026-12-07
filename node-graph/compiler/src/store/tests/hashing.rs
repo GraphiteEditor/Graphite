@@ -333,7 +333,7 @@ fn a_changed_link_target_reaches_the_linking_node() {
 	};
 	let mut store = Store::default();
 	let linked = NodeDescription {
-		implementation: ImplementationDescription::Linked(link),
+		implementation: ImplementationDescription::Linked { link, transparent: false },
 		..proto_node("", vec![])
 	};
 	store.add_node(ROOT, NodeId(1), linked).unwrap();
@@ -418,7 +418,7 @@ fn a_node_linking_to_a_cycle_hashes_as_the_cycle() {
 	store.add_node(ROOT, NodeId(2), proto_node("Add", vec![reads(1)])).unwrap();
 	let cycle_member = node_hash(&mut store, ROOT, 1);
 	let linked = NodeDescription {
-		implementation: ImplementationDescription::Linked(link),
+		implementation: ImplementationDescription::Linked { link, transparent: false },
 		..proto_node("", vec![])
 	};
 	store.add_node(ROOT, NodeId(3), linked).unwrap();
@@ -435,7 +435,7 @@ fn readding_a_linking_node_after_its_target_changed_uses_the_new_target() {
 		network: ROOT,
 	};
 	let linked = || NodeDescription {
-		implementation: ImplementationDescription::Linked(link),
+		implementation: ImplementationDescription::Linked { link, transparent: false },
 		..proto_node("", vec![])
 	};
 	let mut store = Store::default();

@@ -81,7 +81,7 @@ impl Graph {
 	fn depends_on_a_cycle(&self, target: HashTarget, context: &HashContext) -> bool {
 		let links_to_a_cycle = match target {
 			HashTarget::Node(location, id) => self.node(location, id).is_ok_and(|node| match node.implementation {
-				Implementation::Linked(link) => context.linked_network(link) == cycle(),
+				Implementation::Linked { link, .. } => context.linked_network(link) == cycle(),
 				Implementation::ProtoNode(_) | Implementation::Network(_) => false,
 			}),
 			HashTarget::Network(_) => false,
@@ -108,7 +108,7 @@ impl Graph {
 				let Some(node) = network.nodes.get(&id) else { return Vec::new() };
 				let implementation = match node.implementation {
 					Implementation::Network(network) => Some(HashTarget::Network(NetworkLocation::Definition(network))),
-					Implementation::ProtoNode(_) | Implementation::Linked(_) => None,
+					Implementation::ProtoNode(_) | Implementation::Linked { .. } => None,
 				};
 				implementation.into_iter().chain(upstream_targets(location, &node.inputs)).collect()
 			}
@@ -129,7 +129,7 @@ impl Graph {
 				match node.implementation {
 					Implementation::ProtoNode(identifier) => ("ProtoNode", context.identifier(identifier)).hash(&mut hasher),
 					Implementation::Network(network) => ("Network", self.network_hash(NetworkLocation::Definition(network))).hash(&mut hasher),
-					Implementation::Linked(link) => ("Linked", context.linked_network(link)).hash(&mut hasher),
+					Implementation::Linked { link, transparent } => ("Linked", context.linked_network(link), transparent).hash(&mut hasher),
 				}
 				(context.ty(node.attributes.call_argument), node.attributes.visible).hash(&mut hasher);
 

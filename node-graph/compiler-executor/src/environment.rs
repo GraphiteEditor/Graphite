@@ -16,7 +16,7 @@ pub fn add_render_environment(sink: &mut (impl GraphSink + ?Sized), expansion: &
 	let mut sink = Expanding::new(&mut annotating, expansion);
 
 	let nodes = [
-		node(ImplementationDescription::Linked(document), Vec::new()),
+		node(ImplementationDescription::Linked { link: document, transparent: true }, Vec::new()),
 		proto(&render_intermediate::IDENTIFIER, vec![reads(0)]),
 		proto(
 			&render::IDENTIFIER,
