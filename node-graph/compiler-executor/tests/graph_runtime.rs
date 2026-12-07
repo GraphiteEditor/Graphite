@@ -1,11 +1,12 @@
-use core_types::Poll;
 use core_types::runtime::{AsyncRuntime, Spawn, Task};
+use core_types::{Poll, ProtoNodeIdentifier};
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
+use graphene_compiler::compile::CompileErrorKind;
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::value_input;
-use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues};
+use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues, UpdateError};
 use graphene_std::math_nodes::add;
 use graphene_std::uuid::NodeId as DocumentNodeId;
 use std::sync::Arc;
@@ -106,4 +107,49 @@ fn a_document_is_released_once_every_handle_to_it_is_dropped() {
 
 	assert_eq!((alive_with_a_copy, graph.document_count()), (2, 1));
 	assert_eq!(result(&graph, &kept), sum(5.));
+}
+
+fn unknown_node() -> DocumentNode {
+	DocumentNode {
+		implementation: DocumentNodeImplementation::ProtoNode(ProtoNodeIdentifier::new("Unknown")),
+		..Default::default()
+	}
+}
+
+#[test]
+fn compile_errors_name_the_document_path_and_identifier_of_their_node() {
+	let nested = NodeNetwork {
+		exports: vec![NodeInput::node(DocumentNodeId(4), 0)],
+		nodes: [(DocumentNodeId(4), unknown_node())].into_iter().collect(),
+		..Default::default()
+	};
+	let network_node = DocumentNode {
+		implementation: DocumentNodeImplementation::Network(nested),
+		..Default::default()
+	};
+	let document = NodeNetwork {
+		exports: vec![NodeInput::node(DocumentNodeId(1), 0), NodeInput::node(DocumentNodeId(2), 0)],
+		nodes: [(DocumentNodeId(1), unknown_node()), (DocumentNodeId(2), network_node)].into_iter().collect(),
+		..Default::default()
+	};
+
+	let mut graph = graph_runtime();
+	let handle = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&handle, &document).expect("the document imports");
+	graph.update();
+
+	let Some(Err(UpdateError::Compile(errors))) = graph.status(&handle) else {
+		panic!("the unknown nodes fail to compile")
+	};
+	let mut located: Vec<_> = errors.iter().map(|error| (error.path.clone(), error.identifier.clone(), error.kind)).collect();
+	located.sort_by_key(|(path, ..)| path.len());
+
+	let unknown = Some("Unknown".to_string());
+	assert_eq!(
+		located,
+		[
+			(vec![NodeId(1)], unknown.clone(), CompileErrorKind::NoImplementation),
+			(vec![NodeId(2), NodeId(4)], unknown, CompileErrorKind::NoImplementation)
+		]
+	);
 }

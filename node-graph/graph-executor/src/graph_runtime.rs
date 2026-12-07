@@ -4,9 +4,11 @@ use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
-use graph_craft::proto::GraphErrors;
-use graphene_compiler_executor::{DocumentHandle, GraphRuntime};
+use graph_craft::proto::{GraphError, GraphErrorType, GraphErrors};
+use graphene_compiler::compile::CompileErrorKind;
+use graphene_compiler_executor::{DocumentHandle, GraphRuntime, LocatedError, UpdateError};
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
+use std::borrow::Cow;
 use std::error::Error;
 use std::sync::Arc;
 
@@ -30,6 +32,36 @@ impl GraphRuntimeExecutor {
 
 fn message(error: impl std::fmt::Debug) -> CompileError {
 	CompileError::Message(format!("{error:?}"))
+}
+
+fn graph_error(error: &LocatedError) -> GraphError {
+	GraphError {
+		node_path: error.path.iter().map(|node| NodeId(node.0)).collect(),
+		identifier: Cow::Owned(error.identifier.clone().unwrap_or_default()),
+		error: graph_error_type(error.kind),
+	}
+}
+
+fn graph_error_type(kind: CompileErrorKind) -> GraphErrorType {
+	let message = |text: &str| GraphErrorType::Message(text.to_string());
+	match kind {
+		CompileErrorKind::MissingNode { node } => GraphErrorType::NodeNotFound(NodeId(node.0)),
+		CompileErrorKind::NoImplementation => GraphErrorType::NoImplementations,
+		CompileErrorKind::AmbiguousImplementation => GraphErrorType::MultipleImplementations {
+			inputs: String::new(),
+			valid: Vec::new(),
+		},
+		CompileErrorKind::NonConstantInput { index } => GraphErrorType::NonConstantInput { index: index as usize },
+		CompileErrorKind::ForbiddenContextRead => GraphErrorType::FootprintDependentInput,
+		CompileErrorKind::MissingNetwork => message("The network implementing this node is missing"),
+		CompileErrorKind::MissingValue => message("An input value of this node is missing"),
+		CompileErrorKind::MissingOutput { output } => GraphErrorType::Message(format!("The connected node has no output {}", output + 1)),
+		CompileErrorKind::MissingImport { index } => GraphErrorType::Message(format!("The network has no import {}", index + 1)),
+		CompileErrorKind::MissingLink => message("The linked document is missing"),
+		CompileErrorKind::UnresolvedScope => message("No surrounding network provides this input"),
+		CompileErrorKind::NoNullificationImplementation => message("The output of this node can't be cached"),
+		CompileErrorKind::Cycle => message("This node depends on its own output"),
+	}
 }
 
 impl GraphExecutor for GraphRuntimeExecutor {
@@ -60,7 +92,8 @@ impl GraphExecutor for GraphRuntimeExecutor {
 		runtime.update();
 
 		match runtime.status(&document) {
-			Some(Ok(_)) => Ok(GraphErrors::new()),
+			Some(Ok(_)) => Ok(runtime.warnings(&document).iter().map(graph_error).collect()),
+			Some(Err(UpdateError::Compile(errors))) => Err(CompileError::Graph(errors.iter().map(graph_error).collect())),
 			Some(Err(error)) => Err(message(error)),
 			None => Err(CompileError::Message("The graph was released".to_string())),
 		}

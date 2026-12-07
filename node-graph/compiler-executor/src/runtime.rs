@@ -5,12 +5,12 @@ use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::NodeNetwork;
 use graph_craft::document::value::TaggedValue;
-use graphene_compiler::compile::{CompileCache, CompileError, compile};
-use graphene_compiler::ids::{DocumentId, Link, NetworkLocation};
+use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, compile};
+use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
 use graphene_compiler_adapter::{Annotating, Expanding, RegistryAnnotation, RegistryExpansion, import_document, value_injection};
-use graphene_workspace::Workspace;
+use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Weak};
 
@@ -39,8 +39,15 @@ pub enum Environment {
 pub struct DocumentHandle(Arc<DocumentId>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocatedError {
+	pub path: Vec<NodeId>,
+	pub identifier: Option<String>,
+	pub kind: CompileErrorKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateError {
-	Compile(Vec<CompileError>),
+	Compile(Vec<LocatedError>),
 	Build(BuildError),
 	NoOutput,
 }
@@ -51,7 +58,7 @@ struct OpenDocument {
 	changed: bool,
 	executor: Executor,
 	output: Result<IrNodeId, UpdateError>,
-	warnings: Vec<CompileError>,
+	warnings: Vec<LocatedError>,
 }
 
 pub struct GraphRuntime {
@@ -165,7 +172,8 @@ impl GraphRuntime {
 		for (&id, document) in self.documents.iter_mut().filter(|(_, document)| document.changed) {
 			let compiled = compile(document.environment.unwrap_or(id), &snapshot, &mut self.cache);
 			document.changed = false;
-			document.warnings.clone_from(&compiled.warnings);
+			let located = |errors: &[CompileError]| errors.iter().map(|error| located_error(error, &compiled, &snapshot)).collect();
+			document.warnings = located(&compiled.warnings);
 
 			document.output = if compiled.errors.is_empty() {
 				document
@@ -174,7 +182,7 @@ impl GraphRuntime {
 					.map_err(UpdateError::Build)
 					.and_then(|()| compiled.exports.first().copied().flatten().ok_or(UpdateError::NoOutput))
 			} else {
-				Err(UpdateError::Compile(compiled.errors.clone()))
+				Err(UpdateError::Compile(located(&compiled.errors)))
 			};
 		}
 	}
@@ -191,7 +199,7 @@ impl GraphRuntime {
 	}
 
 	#[must_use]
-	pub fn warnings(&self, document: &DocumentHandle) -> &[CompileError] {
+	pub fn warnings(&self, document: &DocumentHandle) -> &[LocatedError] {
 		self.documents.get(&*document.0).map_or(&[], |open| &open.warnings)
 	}
 
@@ -238,4 +246,15 @@ impl GraphRuntime {
 			}
 		}
 	}
+}
+
+fn located_error(error: &CompileError, compiled: &CompiledGraph, snapshot: &WorkspaceSnapshot) -> LocatedError {
+	let mut path = compiled.instance_path(error.instance).unwrap_or_default();
+	path.extend(error.reading_node);
+	let identifier = error
+		.reading_node
+		.and_then(|node| snapshot.document(error.document)?.proto_identifier(error.network, node))
+		.map(str::to_string);
+
+	LocatedError { path, identifier, kind: error.kind }
 }
