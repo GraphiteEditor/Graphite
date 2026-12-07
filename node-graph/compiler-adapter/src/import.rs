@@ -89,7 +89,10 @@ impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
 		if let Some(linked_node) = &self.linked_node
 			&& linked_node.path == self.path
 		{
-			return Ok(ImplementationDescription::Linked(linked_node.link));
+			return Ok(ImplementationDescription::Linked {
+				link: linked_node.link,
+				transparent: true,
+			});
 		}
 
 		Ok(match &node.implementation {

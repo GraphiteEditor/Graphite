@@ -48,7 +48,7 @@ impl Graph {
 	pub(crate) fn input_role(&self, node: &Node, index: u32) -> ValueRole {
 		let constant_imports = match node.implementation {
 			Implementation::Network(network) => self.definitions.get(&network).map_or(0, |definition| definition.constant_imports),
-			Implementation::ProtoNode(_) | Implementation::Linked(_) => 0,
+			Implementation::ProtoNode(_) | Implementation::Linked { .. } => 0,
 		};
 		role_in(node.compile_metadata.constant_inputs | constant_imports, index)
 	}
@@ -282,7 +282,7 @@ impl Graph {
 	fn register_implementation(&mut self, location: NetworkLocation, id: NodeId, implementation: Implementation) {
 		match implementation {
 			Implementation::Network(network) => self.implementers.insert(network, (location, id)),
-			Implementation::Linked(link) => self.linkers.insert(link, (location, id)),
+			Implementation::Linked { link, .. } => self.linkers.insert(link, (location, id)),
 			Implementation::ProtoNode(_) => {}
 		}
 	}
@@ -290,7 +290,7 @@ impl Graph {
 	fn unregister_implementation(&mut self, location: NetworkLocation, id: NodeId, implementation: Implementation) {
 		match implementation {
 			Implementation::Network(network) => self.implementers.remove(&network, &(location, id)),
-			Implementation::Linked(link) => self.linkers.remove(&link, &(location, id)),
+			Implementation::Linked { link, .. } => self.linkers.remove(&link, &(location, id)),
 			Implementation::ProtoNode(_) => {}
 		}
 	}

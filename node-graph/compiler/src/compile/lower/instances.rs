@@ -15,18 +15,22 @@ impl<'s> Lowering<'_, 's> {
 		})
 	}
 
-	pub(super) fn instantiate(&mut self, task: Task, source: InstanceSource<'s>, imports: Vec<Option<IrNodeId>>) -> Step {
+	pub(super) fn instantiate(&mut self, task: Task, source: InstanceSource<'s>, imports: Vec<Option<IrNodeId>>, transparent: bool) -> Step {
 		if self.is_on_instance_path(task.instance, source) {
 			self.report_at(task, CompileErrorKind::Cycle);
 			return Step::Finished(Outputs::Single(None));
 		}
 
 		let parent_path = self.instance(task.instance).key.path;
-		let path = self.slots.child_path(parent_path, task.node);
-		Step::Instantiated(self.add_instance(source, path, imports, Some(task)))
+		let (path, path_segment) = if transparent {
+			(parent_path, None)
+		} else {
+			(self.slots.child_path(parent_path, task.node), Some(task.node))
+		};
+		Step::Instantiated(self.add_instance(source, path, imports, Some(task), path_segment))
 	}
 
-	pub(super) fn add_instance(&mut self, source: InstanceSource<'s>, path: InstancePathId, imports: Vec<Option<IrNodeId>>, instantiated_by: Option<Task>) -> InstanceId {
+	pub(super) fn add_instance(&mut self, source: InstanceSource<'s>, path: InstancePathId, imports: Vec<Option<IrNodeId>>, instantiated_by: Option<Task>, path_segment: Option<NodeId>) -> InstanceId {
 		let key = InstanceKey {
 			store: source.snapshot.store_id(),
 			path,
@@ -40,6 +44,7 @@ impl<'s> Lowering<'_, 's> {
 			imports,
 			imports_changed_at,
 			instantiated_by,
+			path_segment,
 		});
 		InstanceId(self.instances.len() - 1)
 	}
@@ -56,7 +61,7 @@ impl<'s> Lowering<'_, 's> {
 	}
 
 	pub(super) fn document_path(&self, instance: InstanceId, node: Option<NodeId>) -> Box<[NodeId]> {
-		let mut path: Vec<NodeId> = self.ancestors_and_self(instance).filter_map(|id| self.instance(id).instantiated_by.map(|task| task.node)).collect();
+		let mut path: Vec<NodeId> = self.ancestors_and_self(instance).filter_map(|id| self.instance(id).path_segment).collect();
 		path.reverse();
 		path.extend(node);
 		path.into_boxed_slice()

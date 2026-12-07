@@ -53,7 +53,7 @@ fn link_network(workspace: &mut Workspace, linking: u64, target: u64, network: N
 		document: DocumentId(target),
 		network,
 	};
-	let linked = node(ImplementationDescription::Linked(link));
+	let linked = node(ImplementationDescription::Linked { link, transparent: false });
 	workspace
 		.edit_document(DocumentId(linking), |sink| sink.add_node(NetworkLocation::Root, NodeId(target), linked))
 		.unwrap();
@@ -522,4 +522,39 @@ fn a_host_nullification_follows_the_dependencies_of_the_edited_linked_document()
 
 	assert_eq!((before.as_str(), after.as_str()), ("footprint", "index"));
 	assert_eq!((first_lowered_nodes, lowered_nodes), (5, 4), "only the edited node and the host path reading it lower again");
+}
+
+fn reflected_path_through_link(transparent: bool) -> Vec<NodeId> {
+	let mut workspace = Workspace::default();
+	let link = Link {
+		document: DocumentId(2),
+		network: NetworkLocation::Root,
+	};
+	let linked = node(ImplementationDescription::Linked { link, transparent });
+	workspace.edit_document(DocumentId(1), |sink| sink.add_node(NetworkLocation::Root, NodeId(3), linked)).unwrap();
+	export_node(&mut workspace, 1, NetworkLocation::Root, 3);
+
+	let mut reader = node(ImplementationDescription::ProtoNode("Reader".to_string()));
+	reader.inputs.push(InputDescription::Reflection {
+		reflection: Reflection::NodePath,
+		ty: TypeDescription::Concrete("NodeIdPath".to_string()),
+	});
+	workspace.edit_document(DocumentId(2), |sink| sink.add_node(NetworkLocation::Root, NodeId(7), reader)).unwrap();
+	export_node(&mut workspace, 2, NetworkLocation::Root, 7);
+
+	let snapshot = workspace.refresh();
+	let mut cache = test_cache();
+	let compiled = compile(DocumentId(1), &snapshot, &mut cache);
+	assert_eq!(compiled.errors, []);
+	let reader = compiled.exports[0].unwrap();
+	let IrNodeKind::Reflection(reflection) = compiled.node(compiled.inputs(reader)[0]).kind else {
+		panic!("the reader reads its node path")
+	};
+	compiled.reflection(reflection).path.to_vec()
+}
+
+#[test]
+fn only_an_opaque_link_adds_its_node_to_the_paths_inside_the_linked_document() {
+	assert_eq!(reflected_path_through_link(false), [NodeId(3), NodeId(7)]);
+	assert_eq!(reflected_path_through_link(true), [NodeId(7)]);
 }

@@ -74,7 +74,7 @@ fn random_location(random: &mut Random) -> NetworkLocation {
 fn random_node(random: &mut Random) -> NodeDescription {
 	let implementation = match random.below(5) {
 		0 => ImplementationDescription::Network(NetworkId(1 + random.below(2))),
-		1 => ImplementationDescription::Linked(LINK),
+		1 => ImplementationDescription::Linked { link: LINK, transparent: false },
 		_ => ImplementationDescription::ProtoNode(if random.below(2) == 0 { "Add" } else { "Multiply" }.to_string()),
 	};
 	let inputs = (0..random.below(3)).map(|_| random_input(random)).collect();
