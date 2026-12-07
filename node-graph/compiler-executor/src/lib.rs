@@ -2,13 +2,15 @@
 #![expect(clippy::missing_errors_doc, reason = "public API docs are written once the crate is complete")]
 
 mod environment;
+mod runtime;
 
 pub use environment::add_render_environment;
+pub use runtime::{DocumentHandle, Environment, GraphRuntime, HostValues, UpdateError};
 
 use core_types::list::NodeIdPath;
 use core_types::memo::MemoHash;
 use core_types::registry::{Any, NODE_METADATA, NodeConstructor, NodeContainer, SharedNodeContainer, TypeErasedBox};
-use core_types::{Context, NodeIOTypes, Poll, ProtoNodeIdentifier, WasmNotSend, concrete};
+use core_types::{Context, NodeIOTypes, Poll, ProtoNodeIdentifier, SourceId, WasmNotSend, concrete};
 use graph_craft::document::NodeId as DocumentNodeId;
 use graph_craft::document::value::{TaggedValue, UpcastNode};
 use graphene_compiler::compile::CompiledGraph;
@@ -16,7 +18,7 @@ use graphene_compiler::description::Reflection;
 use graphene_compiler::ir::{IrNodeId, IrNodeKind, Parameter, ReflectedPath};
 use graphene_compiler::link::DocumentSnapshots;
 use graphene_compiler::registry::RegistryDescription;
-use graphene_compiler_adapter::{reflected_source_id, registry_description};
+use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, reflected_source_id, registry_description};
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -49,6 +51,15 @@ impl Default for RuntimeRegistry {
 	}
 }
 
+#[must_use]
+pub fn registry_import_rules() -> (RegistryExpansion, RegistryAnnotation) {
+	let signatures = NODE_REGISTRY
+		.iter()
+		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
+	let node_metadata = NODE_METADATA.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	(RegistryExpansion::new(signatures, node_metadata.iter()), RegistryAnnotation::new(node_metadata.iter()))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildError {
 	MissingConstructor(IrNodeId),
@@ -58,6 +69,7 @@ pub enum BuildError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExecutionError {
+	Uncompiled,
 	NotBuilt(IrNodeId),
 	UntaggedOutput(String),
 }
@@ -66,6 +78,7 @@ pub struct Executor {
 	constructors: Arc<[NodeConstructor]>,
 	instances: Vec<SharedNodeContainer>,
 	positions: FxHashMap<IrNodeId, usize>,
+	sources: Vec<SourceId>,
 }
 
 impl Executor {
@@ -75,6 +88,7 @@ impl Executor {
 			constructors: Arc::clone(&registry.constructors),
 			instances: Vec::new(),
 			positions: FxHashMap::default(),
+			sources: Vec::new(),
 		}
 	}
 
@@ -119,7 +133,12 @@ impl Executor {
 		})
 	}
 
-	fn instance(&self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<SharedNodeContainer, BuildError> {
+	#[must_use]
+	pub fn sources(&self) -> &[SourceId] {
+		&self.sources
+	}
+
+	fn instance(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<SharedNodeContainer, BuildError> {
 		match compiled.node(node).kind {
 			IrNodeKind::Proto { implementation, .. } => {
 				let constructor = self.constructors.get(implementation.0 as usize).ok_or(BuildError::MissingConstructor(node))?;
@@ -136,7 +155,11 @@ impl Executor {
 				let ReflectedPath { reflection, path, adapted_input } = compiled.reflection(reflection);
 				let value = match reflection {
 					Reflection::NodePath => TaggedValue::NodeIdPath(NodeIdPath::from(path.iter().map(|id| DocumentNodeId(id.0)).collect::<Vec<_>>())),
-					Reflection::SourceId => TaggedValue::SourceId(reflected_source_id(path, *adapted_input)),
+					Reflection::SourceId => {
+						let source = reflected_source_id(path, *adapted_input);
+						self.sources.push(source);
+						TaggedValue::SourceId(source)
+					}
 					Reflection::ContextDependencies => return Err(BuildError::UnsupportedValue(node)),
 				};
 				Ok(upcast(MemoHash::new(value)))
@@ -145,6 +168,7 @@ impl Executor {
 	}
 
 	fn clear(&mut self) {
+		self.sources.clear();
 		self.positions.clear();
 		while self.instances.pop().is_some() {}
 	}

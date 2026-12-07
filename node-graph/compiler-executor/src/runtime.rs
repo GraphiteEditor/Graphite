@@ -1,0 +1,220 @@
+use crate::{BuildError, ExecutionError, Executor, RuntimeRegistry, add_render_environment, registry_import_rules};
+use core_types::runtime::RuntimeHandle;
+use core_types::{Context, Poll, SourceId};
+use graph_craft::application_io::PlatformEditorApi;
+use graph_craft::application_io::resource::ResourceTable;
+use graph_craft::document::NodeNetwork;
+use graph_craft::document::value::TaggedValue;
+use graphene_compiler::compile::{CompileCache, CompileError, compile};
+use graphene_compiler::ids::{DocumentId, Link, NetworkLocation};
+use graphene_compiler::ir::IrNodeId;
+use graphene_compiler::sink::{GraphSink, SinkError};
+use graphene_compiler_adapter::{Annotating, Expanding, RegistryAnnotation, RegistryExpansion, import_document, value_injection};
+use graphene_workspace::Workspace;
+use rustc_hash::FxHashMap;
+use std::sync::{Arc, Weak};
+
+const HOST: DocumentId = DocumentId(0);
+
+pub struct HostValues {
+	pub editor_api: Arc<PlatformEditorApi>,
+	pub runtime: RuntimeHandle,
+	pub resources: ResourceTable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Environment {
+	Render,
+	Raw,
+}
+
+#[derive(Clone, Debug)]
+pub struct DocumentHandle(Arc<DocumentId>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateError {
+	Compile(Vec<CompileError>),
+	Build(BuildError),
+	NoOutput,
+}
+
+struct OpenDocument {
+	handle: Weak<DocumentId>,
+	environment: Option<DocumentId>,
+	changed: bool,
+	executor: Executor,
+	output: Result<IrNodeId, UpdateError>,
+	warnings: Vec<CompileError>,
+}
+
+pub struct GraphRuntime {
+	registry: RuntimeRegistry,
+	expansion: RegistryExpansion,
+	annotation: RegistryAnnotation,
+	workspace: Workspace,
+	cache: CompileCache,
+	documents: FxHashMap<DocumentId, OpenDocument>,
+	next_document: u64,
+}
+
+impl GraphRuntime {
+	pub fn new(host: HostValues) -> Result<Self, SinkError> {
+		let registry = RuntimeRegistry::new();
+		let (expansion, annotation) = registry_import_rules();
+		let mut runtime = Self {
+			cache: CompileCache::new(&registry.description),
+			registry,
+			expansion,
+			annotation,
+			workspace: Workspace::default(),
+			documents: FxHashMap::default(),
+			next_document: HOST.0 + 1,
+		};
+
+		runtime.workspace.set_host(Some(HOST));
+		runtime.set_host_values(host)?;
+		Ok(runtime)
+	}
+
+	pub fn set_host_values(&mut self, host: HostValues) -> Result<(), SinkError> {
+		let values = [
+			("editor-api", TaggedValue::EditorApi(host.editor_api)),
+			("runtime", TaggedValue::Runtime(host.runtime)),
+			("resources", TaggedValue::ResourceTable(host.resources)),
+		];
+		self.workspace.edit_document(HOST, |sink| {
+			values
+				.into_iter()
+				.try_for_each(|(key, value)| sink.set_scope_injection(NetworkLocation::Root, key.to_string(), Some(value_injection(value))))
+		})?;
+
+		for document in self.documents.values_mut() {
+			document.changed = true;
+		}
+		Ok(())
+	}
+
+	pub fn add_document(&mut self, environment: Environment) -> Result<DocumentHandle, SinkError> {
+		let document = self.allocate_document();
+		let environment = match environment {
+			Environment::Render => {
+				let id = self.allocate_document();
+				let linked = Link {
+					document,
+					network: NetworkLocation::Root,
+				};
+				let (expansion, annotation) = (&self.expansion, &self.annotation);
+				self.workspace.edit_document(id, |sink| add_render_environment(sink, expansion, annotation, linked))?;
+				Some(id)
+			}
+			Environment::Raw => None,
+		};
+
+		let handle = DocumentHandle(Arc::new(document));
+		let open = OpenDocument {
+			handle: Arc::downgrade(&handle.0),
+			environment,
+			changed: true,
+			executor: Executor::new(&self.registry),
+			output: Err(UpdateError::NoOutput),
+			warnings: Vec::new(),
+		};
+		self.documents.insert(document, open);
+		Ok(handle)
+	}
+
+	pub fn replace_document(&mut self, document: &DocumentHandle, network: &NodeNetwork) -> Result<(), SinkError> {
+		let id = *document.0;
+		self.release_store(id);
+
+		let (expansion, annotation) = (&self.expansion, &self.annotation);
+		self.workspace.edit_document(id, |sink| import_document(sink, expansion, annotation, network))?;
+		self.mark_changed(id);
+		Ok(())
+	}
+
+	pub fn edit_document<Output>(&mut self, document: &DocumentHandle, edit: impl FnOnce(&mut dyn GraphSink) -> Output) -> Output {
+		let id = *document.0;
+		let (expansion, annotation) = (&self.expansion, &self.annotation);
+		let output = self.workspace.edit_document(id, |sink| {
+			let mut annotating = Annotating::new(sink, annotation);
+			edit(&mut Expanding::new(&mut annotating, expansion))
+		});
+		self.mark_changed(id);
+		output
+	}
+
+	pub fn update(&mut self) {
+		self.release_dropped_documents();
+
+		let snapshot = self.workspace.refresh();
+		for (&id, document) in self.documents.iter_mut().filter(|(_, document)| document.changed) {
+			let compiled = compile(document.environment.unwrap_or(id), &snapshot, &mut self.cache);
+			document.changed = false;
+			document.warnings.clone_from(&compiled.warnings);
+
+			document.output = if compiled.errors.is_empty() {
+				document
+					.executor
+					.rebuild(&compiled, &snapshot)
+					.map_err(UpdateError::Build)
+					.and_then(|()| compiled.exports.first().copied().flatten().ok_or(UpdateError::NoOutput))
+			} else {
+				Err(UpdateError::Compile(compiled.errors.clone()))
+			};
+		}
+	}
+
+	pub fn execute(&self, document: &DocumentHandle, context: &Context<'static>) -> Result<Poll<TaggedValue>, ExecutionError> {
+		let open = self.documents.get(&*document.0).ok_or(ExecutionError::Uncompiled)?;
+		let output = *open.output.as_ref().map_err(|_| ExecutionError::Uncompiled)?;
+		open.executor.execute(output, context)
+	}
+
+	pub fn status(&self, document: &DocumentHandle) -> Option<Result<IrNodeId, &UpdateError>> {
+		self.documents.get(&*document.0).map(|open| open.output.as_ref().copied())
+	}
+
+	pub fn warnings(&self, document: &DocumentHandle) -> &[CompileError] {
+		self.documents.get(&*document.0).map_or(&[], |open| &open.warnings)
+	}
+
+	pub fn sources(&self) -> impl Iterator<Item = &SourceId> {
+		self.documents.values().flat_map(|open| open.executor.sources())
+	}
+
+	fn allocate_document(&mut self) -> DocumentId {
+		let id = DocumentId(self.next_document);
+		self.next_document += 1;
+		id
+	}
+
+	fn mark_changed(&mut self, id: DocumentId) {
+		if let Some(document) = self.documents.get_mut(&id) {
+			document.changed = true;
+		}
+	}
+
+	fn release_store(&mut self, id: DocumentId) {
+		if let Some(store) = self.workspace.remove_document(id) {
+			self.cache.release(&store);
+		}
+	}
+
+	fn release_dropped_documents(&mut self) {
+		let dropped: Vec<(DocumentId, Option<DocumentId>)> = self
+			.documents
+			.iter()
+			.filter(|(_, document)| document.handle.strong_count() == 0)
+			.map(|(&id, document)| (id, document.environment))
+			.collect();
+
+		for (id, environment) in dropped {
+			self.documents.remove(&id);
+			self.release_store(id);
+			if let Some(environment) = environment {
+				self.release_store(environment);
+			}
+		}
+	}
+}
