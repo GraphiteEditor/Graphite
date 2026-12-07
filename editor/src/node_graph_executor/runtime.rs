@@ -9,7 +9,7 @@ use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::GraphErrors;
-use graph_executor::{Environment, GraphExecutor, GraphHandle, HostValues, LegacyGraphExecutor};
+use graph_executor::{Environment, GraphExecutor, GraphHandle, HostValues};
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
 use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
@@ -152,7 +152,10 @@ pub struct ExportConfig {
 
 impl NodeRuntime {
 	pub fn new(receiver: Receiver<GraphRuntimeRequest>, sender: Sender<NodeGraphUpdate>, editor_wake: Wake) -> Self {
-		let mut executor: Box<dyn GraphExecutor> = Box::new(LegacyGraphExecutor::default());
+		#[cfg(not(test))]
+		let mut executor: Box<dyn GraphExecutor> = Box::new(graph_executor::GraphRuntimeExecutor::default());
+		#[cfg(test)]
+		let mut executor: Box<dyn GraphExecutor> = Box::new(graph_executor::LegacyGraphExecutor::default());
 		let viewport = executor.add_graph(Environment::Render);
 		let graph_ui = executor.add_graph(Environment::Raw);
 
@@ -622,7 +625,7 @@ impl NodeRuntime {
 	}
 
 	#[cfg(test)]
-	pub(super) fn legacy_executor(&self) -> &LegacyGraphExecutor {
+	pub(super) fn legacy_executor(&self) -> &graph_executor::LegacyGraphExecutor {
 		self.executor.as_any().downcast_ref().expect("tests run the legacy executor")
 	}
 
