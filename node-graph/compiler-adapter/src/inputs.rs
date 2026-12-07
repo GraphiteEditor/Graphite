@@ -24,6 +24,11 @@ pub(crate) fn input_description(input: &NodeInput, role: ValueRole) -> InputDesc
 }
 
 #[must_use]
+pub fn value_input(value: TaggedValue) -> InputDescription {
+	InputDescription::Value(value_description(&MemoHash::new(value), ValueRole::Parameter))
+}
+
+#[must_use]
 pub fn value_injection(value: TaggedValue) -> ScopeInjection {
 	ScopeInjection::Value(value_description(&MemoHash::new(value), ValueRole::Constant))
 }

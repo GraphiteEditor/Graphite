@@ -171,12 +171,19 @@ impl GraphRuntime {
 		open.executor.execute(output, context)
 	}
 
+	#[must_use]
 	pub fn status(&self, document: &DocumentHandle) -> Option<Result<IrNodeId, &UpdateError>> {
 		self.documents.get(&*document.0).map(|open| open.output.as_ref().copied())
 	}
 
+	#[must_use]
 	pub fn warnings(&self, document: &DocumentHandle) -> &[CompileError] {
 		self.documents.get(&*document.0).map_or(&[], |open| &open.warnings)
+	}
+
+	#[must_use]
+	pub fn document_count(&self) -> usize {
+		self.documents.len()
 	}
 
 	pub fn sources(&self) -> impl Iterator<Item = &SourceId> {

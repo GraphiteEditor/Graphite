@@ -162,13 +162,14 @@ fn with_random_ids_numbered_by_appearance(svg: &str) -> String {
 	let mut normalized = String::with_capacity(svg.len());
 	let mut rest = svg;
 	while let Some(start) = rest.find(|character: char| character.is_ascii_digit()) {
-		let digits = rest[start..].find(|character: char| !character.is_ascii_digit()).map_or(rest.len() - start, |length| length);
+		let digits = rest[start..].find(|character: char| !character.is_ascii_digit()).unwrap_or(rest.len() - start);
 		let (before, run, after) = (&rest[..start], &rest[start..start + digits], &rest[start + digits..]);
 
 		normalized.push_str(before);
 		if digits >= RANDOM_ID_MIN_DIGITS {
 			let next = numbers.len();
-			normalized.push_str(&format!("#{}", numbers.entry(run).or_insert(next)));
+			normalized.push('#');
+			normalized.push_str(&numbers.entry(run).or_insert(next).to_string());
 		} else {
 			normalized.push_str(run);
 		}
