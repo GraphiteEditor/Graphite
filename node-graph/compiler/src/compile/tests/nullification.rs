@@ -1,5 +1,6 @@
 use super::*;
 use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
+use crate::description::Reflection;
 use crate::registry::{NodeMetadataDescription, NullificationDescription, ReflectedSource};
 
 const MEMOIZE: &str = "Memoize";
@@ -183,6 +184,47 @@ fn values_are_never_nullified() {
 	let reads = exported_reads(&mut store, &nullifying_registry(true));
 
 	assert_eq!(reads, [Read::Direct("Source".to_string()), Read::Value]);
+}
+
+fn context_dependencies() -> InputDescription {
+	InputDescription::Reflection {
+		reflection: Reflection::ContextDependencies,
+		ty: concrete("Modification"),
+	}
+}
+
+#[test]
+fn a_placed_nullification_reflects_the_dependencies_of_what_it_reads_and_is_not_wrapped_again() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node(MEMOIZE, vec![reads(1)])).unwrap();
+	store.add_node(ROOT, NodeId(3), proto_node(CONTEXT_MODIFICATION, vec![reads(2), context_dependencies()])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(3))).unwrap();
+
+	let exported = compiled_with(&mut store, &mut CompileCache::new(&nullifying_registry(true)), |compiled| {
+		assert_eq!(compiled.errors, []);
+		read(compiled, compiled.exports[0].unwrap())
+	});
+
+	assert_eq!(exported, nullified("Source", "footprint"));
+}
+
+#[test]
+fn the_reflected_dependencies_include_the_reads_of_the_reading_node() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node("Indexed", vec![reads(1), context_dependencies()])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
+
+	let reflected = compiled_with(&mut store, &mut CompileCache::new(&nullifying_registry(true)), |compiled| {
+		assert_eq!(compiled.errors, []);
+		let IrNodeKind::Constant(constant) = compiled.node(compiled.inputs(compiled.exports[0].unwrap())[1]).kind else {
+			panic!("the reflected dependencies are a constant")
+		};
+		compiled.constant(constant).downcast_ref::<String>().unwrap().clone()
+	});
+
+	assert_eq!(reflected, "footprint,index");
 }
 
 #[test]

@@ -1,9 +1,10 @@
 use super::*;
 use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, InstancePathId, compile};
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, Reflection, ScopeInjection, TypeDescription, ValueDescription};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
-use graphene_compiler::registry::{RegistryDescription, SignatureDescription};
+use graphene_compiler::registry::{NodeMetadataDescription, NullificationDescription, ReflectedSource, RegistryDescription, SignatureDescription};
+use std::sync::Arc;
 
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(NetworkId(7));
 
@@ -411,4 +412,114 @@ fn replacing_the_host_store_rebinds_the_reused_reader() {
 	host_injecting(&mut workspace, HOST, "EditedApi");
 
 	assert_eq!(compile_document(&mut workspace, 1, &mut cache).first_input.as_deref(), Some("EditedApi"));
+}
+
+fn nullifying_cache() -> CompileCache {
+	let context = || TypeDescription::Concrete("Context".to_string());
+	let generic = || TypeDescription::Generic("T".to_string());
+	let reading = |output: TypeDescription| TypeDescription::Function {
+		argument: Box::new(context()),
+		output: Box::new(output),
+	};
+	let signature = |identifier: &str, inputs: Vec<TypeDescription>, output: TypeDescription| SignatureDescription {
+		identifier: identifier.to_string(),
+		call_argument: context(),
+		inputs,
+		output,
+	};
+	let features = |identifier: &str, read: &str| NodeMetadataDescription {
+		identifier: identifier.to_string(),
+		compile_metadata: CompileMetadataDescription {
+			reads: vec![read.to_string()],
+			..Default::default()
+		},
+		adapter: None,
+	};
+	let modification = |features: &[&str], _: &[ReflectedSource]| {
+		let features = features.join(",");
+		ValueDescription {
+			ty: TypeDescription::Concrete("Modification".to_string()),
+			hash: ContentHash::of(&features),
+			payload: Arc::new(features),
+			constant: None,
+		}
+	};
+
+	let number = || TypeDescription::Concrete("Number".to_string());
+	CompileCache::new(&RegistryDescription {
+		context: context(),
+		signatures: vec![
+			signature("Footprint", Vec::new(), number()),
+			signature("Index", Vec::new(), number()),
+			signature("Unrelated", Vec::new(), number()),
+			signature("Memoize", vec![reading(generic())], generic()),
+			signature(
+				"ContextModification",
+				vec![reading(generic()), reading(TypeDescription::Concrete("Modification".to_string()))],
+				generic(),
+			),
+		],
+		nodes: vec![features("Footprint", "footprint"), features("Index", "index")],
+		nullification: Some(NullificationDescription {
+			memoize: "Memoize".to_string(),
+			context_modification: "ContextModification".to_string(),
+			modification: Arc::new(modification),
+		}),
+		global_injections: Vec::new(),
+	})
+}
+
+fn host_nullifying_linked_document(workspace: &mut Workspace) {
+	let reads = |node: u64| InputDescription::Node { node: NodeId(node), output: 0 };
+	let mut memoize = node(ImplementationDescription::ProtoNode("Memoize".to_string()));
+	memoize.inputs.push(reads(2));
+	let mut nullification = node(ImplementationDescription::ProtoNode("ContextModification".to_string()));
+	nullification.inputs.extend([
+		reads(3),
+		InputDescription::Reflection {
+			reflection: Reflection::ContextDependencies,
+			ty: TypeDescription::Concrete("Modification".to_string()),
+		},
+	]);
+
+	link_to(workspace, 1, 2);
+	workspace
+		.edit_document(DocumentId(1), |sink| {
+			sink.add_node(NetworkLocation::Root, NodeId(3), memoize)?;
+			sink.add_node(NetworkLocation::Root, NodeId(4), nullification)?;
+			sink.set_export(NetworkLocation::Root, 0, Some(reads(4)))
+		})
+		.unwrap();
+	add_proto_node(workspace, 1, NetworkLocation::Root, 5, "Unrelated");
+	workspace.edit_document(DocumentId(1), |sink| sink.set_export(NetworkLocation::Root, 1, Some(reads(5)))).unwrap();
+
+	add_proto_node(workspace, 2, NetworkLocation::Root, 7, "Footprint");
+	export_node(workspace, 2, NetworkLocation::Root, 7);
+}
+
+fn reflected_dependencies(workspace: &mut Workspace, cache: &mut CompileCache) -> (String, usize) {
+	let snapshot = workspace.refresh();
+	let compiled = compile(DocumentId(1), &snapshot, cache);
+	assert_eq!(compiled.errors, []);
+
+	let nullification = compiled.exports[0].unwrap();
+	let IrNodeKind::Constant(constant) = compiled.node(compiled.inputs(nullification)[1]).kind else {
+		panic!("the reflected dependencies are a constant")
+	};
+	(compiled.constant(constant).downcast_ref::<String>().unwrap().clone(), compiled.lowered_nodes)
+}
+
+#[test]
+fn a_host_nullification_follows_the_dependencies_of_the_edited_linked_document() {
+	let mut workspace = Workspace::default();
+	let mut cache = nullifying_cache();
+	host_nullifying_linked_document(&mut workspace);
+	let (before, first_lowered_nodes) = reflected_dependencies(&mut workspace, &mut cache);
+
+	let index = node(ImplementationDescription::ProtoNode("Index".to_string()));
+	workspace.edit_document(DocumentId(2), |sink| sink.replace_node(NetworkLocation::Root, NodeId(7), index)).unwrap();
+	let (after, lowered_nodes) = reflected_dependencies(&mut workspace, &mut cache);
+
+	assert_eq!((before.as_str(), after.as_str()), ("footprint", "index"));
+	assert_eq!((first_lowered_nodes, lowered_nodes), (5, 4), "only the edited node and the host path reading it lower again");
 }

@@ -27,6 +27,7 @@ pub struct ValueDescription {
 pub enum Reflection {
 	NodePath,
 	SourceId,
+	ContextDependencies,
 }
 
 pub enum InputDescription {

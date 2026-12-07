@@ -133,6 +133,7 @@ impl Executor {
 				let value = match reflection {
 					Reflection::NodePath => TaggedValue::NodeIdPath(NodeIdPath::from(path.iter().map(|id| DocumentNodeId(id.0)).collect::<Vec<_>>())),
 					Reflection::SourceId => TaggedValue::SourceId(reflected_source_id(path, *adapted_input)),
+					Reflection::ContextDependencies => return Err(BuildError::UnsupportedValue(node)),
 				};
 				Ok(upcast(MemoHash::new(value)))
 			}
