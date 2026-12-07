@@ -2,10 +2,10 @@ use document_live::{Event, LiveDocument};
 use graph_craft::application_io::resource::ResourceHash;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue, UVec2};
-use graphene_cli::{TokioSpawner, compile_graph, editor_api, export};
+use graphene_cli::{InterpretedOutput, TokioSpawner, compile_graph, editor_api, export};
 use graphene_std::application_io::{ApplicationIo, ExportFormat, RenderConfig};
 use graphene_std::runtime::AsyncRuntime;
-use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
+use interpreted_executor::dynamic_executor::DynamicExecutor;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,7 +56,7 @@ struct Viewer {
 	window: Option<Arc<dyn Window>>,
 	surface: Option<(WgpuSurface, wgpu::SurfaceConfiguration)>,
 	blitter: Option<TextureBlitter>,
-	executor: Option<(DynamicExecutor, OutputHandle)>,
+	executor: Option<InterpretedOutput>,
 	dirty: bool,
 	waiting: Vec<ResourceHash>,
 }
@@ -137,7 +137,7 @@ impl Viewer {
 			Ok(output) => {
 				self.graph_runtime.update_sources(executor.sources());
 				log::info!("Document compiled");
-				self.executor = Some((executor, output));
+				self.executor = Some(InterpretedOutput::new(executor, output));
 			}
 			Err(errors) => {
 				let messages: Vec<String> = errors.iter().map(|error| format!("{error:?}")).collect();
@@ -153,14 +153,14 @@ impl Viewer {
 
 		// Present even without a frame, since Wayland never shows a surface with no committed buffer
 		let frame = match &self.executor {
-			Some((executor, output)) => {
+			Some(graph) => {
 				let mut render_config = RenderConfig {
 					export_format: ExportFormat::Raster,
 					scale: 1.,
 					..Default::default()
 				};
 				render_config.viewport.resolution = UVec2::new(config.width, config.height);
-				let settled = export::execute_until_settled(executor, output, &self.graph_runtime, &self.spawner, render_config);
+				let settled = export::execute_until_settled(graph, &self.graph_runtime, &self.spawner, render_config);
 				match self.runtime.block_on(settled)? {
 					TaggedValue::RenderOutput(RenderOutput {
 						data: RenderOutputType::Texture(texture),

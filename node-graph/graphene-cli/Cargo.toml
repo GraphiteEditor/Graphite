@@ -23,6 +23,7 @@ gpu = ["interpreted-executor/gpu", "graphene-std/gpu", "wgpu-executor"]
 # Local dependencies
 graphene-std = { workspace = true }
 interpreted-executor = { workspace = true }
+graphene-compiler-executor = { workspace = true }
 graph-craft = { workspace = true, features = ["loading"] }
 preprocessor = { workspace = true }
 document-format = { workspace = true, features = ["zip", "xz", "migrations"] }
