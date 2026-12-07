@@ -3,7 +3,7 @@
 use core_types::list::Item;
 use core_types::math::bbox::AxisAlignedBbox;
 use core_types::transform::{Footprint, RenderQuality, Transform};
-use core_types::{CloneVarArgs, Context, Ctx, ExtractAll, ExtractAnimationTime, ExtractPointerPosition, ExtractRealTime, Generations, NodeError, OwnedContextImpl, Poll};
+use core_types::{CloneVarArgs, Context, Ctx, ExtractAll, ExtractFootprint, ExtractVarArgs, Generations, NodeError, OwnedContextImpl, Poll};
 use glam::{DAffine2, DVec2, I64Vec2, UVec2};
 use graph_craft::document::value::{RenderOutput, RenderOutputType};
 use graphic_types::raster_types::{Texture, TextureWeakRef};
@@ -332,7 +332,7 @@ fn split_oversized_region(region: RenderRegion, max_region_size: u32) -> Vec<Ren
 
 #[node_macro::node(transient)]
 fn render_output_cache(
-	ctx: impl Ctx + ExtractAll + CloneVarArgs + ExtractRealTime + ExtractAnimationTime + ExtractPointerPosition + Sync,
+	ctx: impl Ctx + ExtractAll + CloneVarArgs + ExtractFootprint + ExtractVarArgs + Sync,
 	data: impl Node<Context<'static>, Output = Item<RenderOutput>> + Send + Sync,
 	#[scope(crate::platform_application_io::wgpu_executor::IDENTIFIER)] executor: impl Node<Context<'static>, Output = Item<WgpuExecutor>>,
 	#[data] tile_cache: TileCache,
