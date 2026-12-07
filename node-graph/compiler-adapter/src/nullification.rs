@@ -20,10 +20,15 @@ pub(crate) fn nullification_description() -> NullificationDescription {
 
 fn modification_description(features: &[&str], sources: &[ReflectedSource]) -> ValueDescription {
 	let modification = ContextModification {
-		features: features.iter().filter_map(|name| ContextFeatures::from_name(&name.to_uppercase())).collect(),
+		features: context_features(features.iter().copied()),
 		sources: sources.iter().map(|source| reflected_source_id(source.path, source.adapted_input)).collect(),
 	};
 	value_description(&MemoHash::new(TaggedValue::ContextModification(modification)), ValueRole::Constant)
+}
+
+#[must_use]
+pub fn context_features<'a>(names: impl IntoIterator<Item = &'a str>) -> ContextFeatures {
+	names.into_iter().filter_map(|name| ContextFeatures::from_name(&name.to_uppercase())).collect()
 }
 
 #[must_use]

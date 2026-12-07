@@ -239,6 +239,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		}
 
 		let inputs = self.resolve_node_inputs(task, node);
+		self.slots.record_inputs(self.slot_key(task), &inputs);
 		self.lower_implementation(task, node, inputs)
 	}
 

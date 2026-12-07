@@ -60,6 +60,10 @@ impl ContextAnalysis {
 		self.analyses[node.index()]
 	}
 
+	pub(crate) fn analyzed(&self, node: IrNodeId) -> Option<Analysis> {
+		self.analyses.get(node.index()).copied()
+	}
+
 	pub(crate) fn sources(&self, set: SourceSetId) -> &[IrNodeId] {
 		&self.source_sets[set.0 as usize]
 	}
