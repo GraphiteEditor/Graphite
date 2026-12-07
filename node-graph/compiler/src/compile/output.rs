@@ -22,6 +22,15 @@ pub enum CompileErrorKind {
 	Cycle,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoweredProto {
+	pub document: DocumentId,
+	pub path: Box<[NodeId]>,
+	pub call_argument: IrTypeId,
+	pub inputs: Arc<[IrTypeId]>,
+	pub output: IrTypeId,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompileError {
 	pub document: DocumentId,
@@ -38,6 +47,7 @@ pub struct CompiledGraph<'cache> {
 	pub errors: Vec<CompileError>,
 	pub warnings: Vec<CompileError>,
 	pub lowered_nodes: usize,
+	pub lowered_protos: Vec<LoweredProto>,
 }
 
 impl CompiledGraph<'_> {

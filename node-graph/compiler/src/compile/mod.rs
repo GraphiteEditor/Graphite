@@ -9,7 +9,7 @@ mod slots;
 mod tests;
 mod translation;
 
-pub use output::{CompileError, CompileErrorKind, CompiledGraph};
+pub use output::{CompileError, CompileErrorKind, CompiledGraph, LoweredProto};
 pub use slots::InstancePathId;
 
 use crate::Store;
@@ -145,5 +145,6 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 		errors: lowered.errors,
 		warnings: lowered.warnings,
 		lowered_nodes: lowered.lowered_nodes,
+		lowered_protos: lowered.lowered_protos,
 	}
 }
