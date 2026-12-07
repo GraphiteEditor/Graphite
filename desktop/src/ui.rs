@@ -2,6 +2,10 @@ use crate::preferences::DesktopPreferences;
 use crate::wrapper::WgpuContext;
 use crate::wrapper::messages::{DesktopWrapperMessage, FrontendMessage};
 
+pub(crate) use graphite_desktop_ui_types::{
+	Cursor, InputEvent, InputEventBuilder, MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y,
+};
+
 mod cef;
 pub(crate) use cef::*;
 

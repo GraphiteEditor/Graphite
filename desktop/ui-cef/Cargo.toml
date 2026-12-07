@@ -21,6 +21,7 @@ accelerated_paint = ["dep:ash", "dep:bytemuck", "dep:objc2-io-surface", "dep:obj
 
 [dependencies]
 # Local dependencies
+graphite-desktop-ui-types = { path = "../ui-types" }
 graphite-desktop-ui-cef-embedded-resources = { path = "embedded-resources", optional = true }
 
 wgpu = { workspace = true }

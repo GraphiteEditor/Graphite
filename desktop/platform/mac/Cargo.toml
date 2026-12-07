@@ -30,4 +30,4 @@ required-features = ["helper"]
 
 [dependencies]
 graphite-desktop = { path = "../..", optional = true }
-graphite-desktop-ui-cef = { path = "../../ui", optional = true }
+graphite-desktop-ui-cef = { path = "../../ui-cef", optional = true }

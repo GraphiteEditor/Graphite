@@ -26,8 +26,9 @@ accelerated_paint = ["graphite-desktop-ui-cef/accelerated_paint"]
 
 [dependencies]
 # Local dependencies
+graphite-desktop-ui-types = { path = "ui-types" }
 graphite-desktop-wrapper = { path = "wrapper" }
-graphite-desktop-ui-cef = { path = "ui" }
+graphite-desktop-ui-cef = { path = "ui-cef" }
 graphite-wasm-wrapper = { path = "../frontend/wrapper", default-features = false, features = ["editor"] }
 
 wgpu = { workspace = true }

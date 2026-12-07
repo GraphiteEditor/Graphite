@@ -2,8 +2,8 @@ use ipc_channel::ipc::{IpcSender, IpcSharedMemory};
 use serde::{Deserialize, Serialize};
 
 use crate::Cursor;
+use crate::InputEvent;
 use crate::context::InitError;
-use crate::input::InputEvent;
 use crate::view::ViewInfoUpdate;
 
 #[derive(Serialize, Deserialize)]

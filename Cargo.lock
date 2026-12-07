@@ -2786,6 +2786,7 @@ dependencies = [
  "futures",
  "glam",
  "graphite-desktop-ui-cef",
+ "graphite-desktop-ui-types",
  "graphite-desktop-wrapper",
  "graphite-wasm-wrapper",
  "interprocess",
@@ -2850,6 +2851,7 @@ dependencies = [
  "cef",
  "dirs",
  "graphite-desktop-ui-cef-embedded-resources",
+ "graphite-desktop-ui-types",
  "ipc-channel",
  "libc",
  "mach2",
@@ -2874,6 +2876,14 @@ name = "graphite-desktop-ui-cef-embedded-resources"
 version = "0.0.0"
 dependencies = [
  "include_dir",
+]
+
+[[package]]
+name = "graphite-desktop-ui-types"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "winit",
 ]
 
 [[package]]

@@ -4,8 +4,8 @@ use winit::keyboard::{Key, KeyLocation, ModifiersState, PhysicalKey, SmolStr};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct InputEvent {
-	pub(crate) kind: InputEventKind,
-	pub(crate) modifiers: Modifiers,
+	pub kind: InputEventKind,
+	pub modifiers: Modifiers,
 }
 
 impl InputEvent {
@@ -199,7 +199,7 @@ impl OptionalPosition for PhysicalPosition<f64> {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) enum InputEventKind {
+pub enum InputEventKind {
 	Pointer {
 		position: Option<PhysicalPosition<f64>>,
 		action: PointerAction,
@@ -215,7 +215,7 @@ pub(crate) enum InputEventKind {
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) enum PointerAction {
+pub enum PointerAction {
 	Move,
 	Enter,
 	Exit,
@@ -227,19 +227,19 @@ pub(crate) enum PointerAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum KeyAction {
+pub enum KeyAction {
 	Press,
 	Repeat,
 	Release,
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Modifiers {
-	pub(crate) shift: bool,
-	pub(crate) control: bool,
-	pub(crate) alt: bool,
-	pub(crate) alt_graph: bool,
-	pub(crate) meta: bool,
-	pub(crate) caps_lock: bool,
-	pub(crate) num_lock: bool,
+pub struct Modifiers {
+	pub shift: bool,
+	pub control: bool,
+	pub alt: bool,
+	pub alt_graph: bool,
+	pub meta: bool,
+	pub caps_lock: bool,
+	pub num_lock: bool,
 }

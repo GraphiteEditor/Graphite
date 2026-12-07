@@ -2,8 +2,9 @@
 members = [
 	"desktop",
 	"desktop/wrapper",
-	"desktop/ui",
-	"desktop/ui/embedded-resources",
+	"desktop/ui-types",
+	"desktop/ui-cef",
+	"desktop/ui-cef/embedded-resources",
 	"desktop/bundle",
 	"desktop/platform/linux",
 	"desktop/platform/mac",

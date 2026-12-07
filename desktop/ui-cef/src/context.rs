@@ -9,11 +9,12 @@ use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
+use crate::InputEvent;
 use crate::consts::{RESOURCE_DOMAIN, RESOURCE_SCHEME, WINDOWLESS_FRAME_RATE};
 use crate::delegate::BrowserDelegate;
 use crate::dirs::TempDir;
 use crate::frames::FrameStreamer;
-use crate::input::{self, InputEvent};
+use crate::input;
 use crate::internal::task::ClosureTask;
 use crate::internal::{BrowserProcessAppImpl, BrowserProcessClientImpl, RenderProcessAppImpl, SchemeHandlerFactoryImpl};
 use crate::ipc::{MessageType, SendMessage};

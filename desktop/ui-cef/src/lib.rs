@@ -1,3 +1,4 @@
+use graphite_desktop_ui_types::{Cursor, InputEvent};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -21,9 +22,6 @@ mod remote;
 mod resources;
 mod utility;
 mod view;
-
-pub use consts::{MULTICLICK_ALLOWED_TRAVEL, MULTICLICK_TIMEOUT, PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y};
-pub use input::event::{InputEvent, InputEventBuilder, MouseButton, PointerInputEventBuilder, PointerPosition, UnknownPosition};
 
 pub struct UiContext<S: Stage = Started> {
 	inner: S::ContextData,
@@ -238,17 +236,4 @@ pub enum UiEvent {
 	Message(Vec<u8>),
 	Failure(String),
 	Crashed,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub enum Cursor {
-	Icon(winit::cursor::CursorIcon),
-	Custom { rgba: Vec<u8>, width: u16, height: u16, hotspot_x: u16, hotspot_y: u16 },
-	None,
-}
-
-impl From<winit::cursor::CursorIcon> for Cursor {
-	fn from(icon: winit::cursor::CursorIcon) -> Self {
-		Cursor::Icon(icon)
-	}
 }
