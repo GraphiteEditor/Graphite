@@ -173,6 +173,14 @@ impl ProtoPlan {
 		self.selection.has_secondary_inputs
 	}
 
+	pub(crate) fn node_type(&self) -> IrTypeId {
+		self.selection.node_type
+	}
+
+	pub(crate) fn input_types(&self) -> &Arc<[IrTypeId]> {
+		&self.selection.input_types
+	}
+
 	pub(crate) fn secondary_inputs<'plan>(&'plan self, registry: &'plan Registry) -> impl Iterator<Item = (u32, &'plan ImplicitInput)> + 'plan {
 		(0..).zip(self.selection.input_adapters.iter()).flat_map(move |(input_index, adapters)| {
 			adapters

@@ -3,18 +3,19 @@ mod instances;
 mod scopes;
 
 use super::context::ContextUse;
-use super::output::{CompileError, CompileErrorKind};
-use super::passes::Passes;
+use super::output::{CompileError, CompileErrorKind, LoweredProto};
+use super::passes::{Passes, ProtoPlan};
 use super::slots::{InstanceKey, InstancePathId, Outputs, SlotCache, SlotKey};
 use crate::description::Reflection;
 use crate::ids::{DocumentId, Generation, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole};
-use crate::ir::IrNodeId;
+use crate::ir::{IrNodeId, IrType};
 use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
 use adapters::ImplicitSite;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use scopes::GlobalState;
 use std::cell::Cell;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct InstanceId(usize);
@@ -67,6 +68,7 @@ pub(crate) struct LoweredGraph {
 	pub(crate) errors: Vec<CompileError>,
 	pub(crate) warnings: Vec<CompileError>,
 	pub(crate) lowered_nodes: usize,
+	pub(crate) lowered_protos: Vec<LoweredProto>,
 }
 
 pub(crate) struct Lowering<'a, 's> {
@@ -78,6 +80,7 @@ pub(crate) struct Lowering<'a, 's> {
 	globals: FxHashMap<Box<str>, GlobalState>,
 	inputs_clean: Cell<bool>,
 	lowered_nodes: usize,
+	lowered_protos: Vec<LoweredProto>,
 	passes: Passes<'a>,
 }
 
@@ -92,6 +95,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			globals: FxHashMap::default(),
 			inputs_clean: Cell::new(true),
 			lowered_nodes: 0,
+			lowered_protos: Vec::new(),
 			passes,
 		}
 	}
@@ -143,6 +147,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			errors: self.passes.errors,
 			warnings: self.passes.warnings,
 			lowered_nodes: self.lowered_nodes,
+			lowered_protos: self.lowered_protos,
 		}
 	}
 
@@ -353,7 +358,21 @@ impl<'a, 's> Lowering<'a, 's> {
 			let warning = self.error_in(task.instance, Some(task.node), CompileErrorKind::ForbiddenContextRead);
 			self.passes.warnings.push(warning);
 		}
+		self.record_lowered_proto(task, &plan);
 		Some(node)
+	}
+
+	fn record_lowered_proto(&mut self, task: Task, plan: &ProtoPlan) {
+		let IrType::Function { argument, output } = self.passes.construction.builder.interner().ty(plan.node_type()) else {
+			return;
+		};
+		self.lowered_protos.push(LoweredProto {
+			document: self.instance(task.instance).source.document,
+			path: self.document_path(task.instance, Some(task.node)),
+			call_argument: argument,
+			inputs: Arc::clone(plan.input_types()),
+			output,
+		});
 	}
 
 	fn non_constant_input(&self, snapshot: Snapshot, node: &Node, inputs: &[Option<IrNodeId>]) -> Option<u32> {

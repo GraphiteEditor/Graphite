@@ -7,6 +7,7 @@ mod lookup;
 mod lowering;
 mod nullification;
 mod registry;
+mod reporting;
 mod scopes;
 mod translation;
 mod typing;

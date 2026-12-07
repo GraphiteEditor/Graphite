@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(crate) struct Selection {
 	pub(crate) implementation: ImplementationId,
 	pub(crate) node_type: IrTypeId,
+	pub(crate) input_types: Arc<[IrTypeId]>,
 	pub(crate) input_adapters: Arc<[InputAdapters]>,
 	pub(crate) has_secondary_inputs: bool,
 	pub(crate) context_use: ContextUse,
@@ -87,6 +88,7 @@ impl Typing<'_> {
 		Ok(Selection {
 			implementation: chosen.implementation,
 			node_type: interner.function(chosen.call_argument, chosen.output),
+			input_types: chosen.inputs.iter().map(|coercion| coercion.node_type).collect(),
 			input_adapters: chosen.inputs.iter().map(|coercion| coercion.adapters).collect(),
 			has_secondary_inputs,
 			context_use: self.registry.context_use(identifier),
@@ -109,6 +111,7 @@ impl Typing<'_> {
 		Some(Selection {
 			implementation: signature.implementation,
 			node_type: interner.function(signature.call_argument, signature.output),
+			input_types: inputs.into(),
 			input_adapters: inputs.iter().map(|_| InputAdapters::default()).collect(),
 			has_secondary_inputs: false,
 			context_use: self.registry.context_use(identifier),
