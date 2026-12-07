@@ -2677,6 +2677,7 @@ name = "graphene-compiler-executor"
 version = "0.0.0"
 dependencies = [
  "core-types",
+ "criterion",
  "document-loader",
  "futures",
  "graph-craft",

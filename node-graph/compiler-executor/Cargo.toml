@@ -24,6 +24,11 @@ interpreted-executor = { workspace = true }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
 document-loader = { workspace = true }
 futures = { workspace = true }
 preprocessor = { workspace = true }
+
+[[bench]]
+name = "end_to_end"
+harness = false
