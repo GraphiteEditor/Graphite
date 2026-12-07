@@ -1,4 +1,3 @@
-use core_types::registry::NODE_METADATA;
 use core_types::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
 use core_types::{ContextFeatures, Poll, ProtoNodeIdentifier};
 use graph_craft::application_io::PlatformEditorApi;
@@ -12,14 +11,13 @@ use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, import_document, value_injection};
-use graphene_compiler_executor::{Executor, RuntimeRegistry, add_render_environment};
+use graphene_compiler_executor::{Environment, GraphRuntime, HostValues, RuntimeRegistry, add_render_environment, registry_import_rules};
 use graphene_std::application_io::RenderConfig;
 use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::MemoHash;
 use graphene_std::render_node::{create_context, render_intermediate};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use interpreted_executor::dynamic_executor::DynamicExecutor;
-use interpreted_executor::node_registry::NODE_REGISTRY;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use preprocessor::Preprocessor;
 use rustc_hash::FxHashMap;
@@ -47,14 +45,6 @@ fn open_demo(name: &str) -> NodeNetwork {
 	futures::executor::block_on(document_loader::open_document(&path))
 		.unwrap_or_else(|error| panic!("{name}: {error}"))
 		.network
-}
-
-fn import_rules() -> (RegistryExpansion, RegistryAnnotation) {
-	let signatures = NODE_REGISTRY
-		.iter()
-		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
-	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
-	(RegistryExpansion::new(signatures, node_metadata.iter()), RegistryAnnotation::new(node_metadata.iter()))
 }
 
 fn old_wrapped(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Preprocessor) -> ProtoNetwork {
@@ -185,13 +175,17 @@ fn old_svg(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Preproc
 	svg(executor.execute(&output, RenderConfig::default().into_context()).expect("the wrapped demo executes"))
 }
 
-fn new_svg(document: &NodeNetwork, runtime: RuntimeHandle, registry: &RuntimeRegistry, rules: &(RegistryExpansion, RegistryAnnotation)) -> Option<String> {
-	with_new_environment(document, runtime, registry, rules, |compiled, snapshot| {
-		let mut executor = Executor::new(registry);
-		executor.rebuild(compiled, snapshot).expect("the render environment builds");
-		let output = compiled.exports[0].expect("the render environment lowers");
-		svg(executor.execute(output, &RenderConfig::default().into_context()).expect("the render environment executes"))
-	})
+fn new_svg(document: &NodeNetwork, runtime: RuntimeHandle) -> Option<String> {
+	let host = HostValues {
+		editor_api: Arc::default(),
+		runtime,
+		resources: ResourceTable::default(),
+	};
+	let mut graph = GraphRuntime::new(host).expect("the host values inject");
+	let handle = graph.add_document(Environment::Render).expect("the render environment builds");
+	graph.replace_document(&handle, document).expect("the demo imports");
+	graph.update();
+	svg(graph.execute(&handle, &RenderConfig::default().into_context()).expect("the render environment executes"))
 }
 
 fn proto_identifier<'a>(compiled: &'a CompiledGraph, id: IrNodeId) -> Option<&'a str> {
@@ -228,7 +222,7 @@ fn ir_kept_features(compiled: &CompiledGraph, id: IrNodeId) -> Option<ContextFea
 #[test]
 fn the_render_environment_places_the_same_cache_points_as_the_old_wrapper() {
 	let registry = RuntimeRegistry::new();
-	let rules = import_rules();
+	let rules = registry_import_rules();
 	let preprocessor = Preprocessor::new();
 	let runtime = AsyncRuntime::new(Arc::new(NoSpawner)).handle();
 
@@ -249,8 +243,6 @@ fn the_render_environment_places_the_same_cache_points_as_the_old_wrapper() {
 
 #[test]
 fn the_render_environment_renders_the_same_svg_as_the_old_wrapper() {
-	let registry = RuntimeRegistry::new();
-	let rules = import_rules();
 	let preprocessor = Preprocessor::new();
 	let runtime = AsyncRuntime::new(Arc::new(NoSpawner)).handle();
 
@@ -258,7 +250,7 @@ fn the_render_environment_renders_the_same_svg_as_the_old_wrapper() {
 	for name in DEMO_ART {
 		let document = open_demo(name);
 		let old = old_svg(document.clone(), runtime.clone(), &preprocessor);
-		let new = new_svg(&document, runtime.clone(), &registry, &rules);
+		let new = new_svg(&document, runtime.clone());
 
 		let length = |svg: &Option<String>| svg.as_ref().map(String::len);
 		let first_difference = old.as_deref().zip(new.as_deref()).and_then(|(old, new)| old.bytes().zip(new.bytes()).position(|(old, new)| old != new));
