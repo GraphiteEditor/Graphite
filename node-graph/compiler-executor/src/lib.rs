@@ -14,6 +14,7 @@ use core_types::{Context, NodeIOTypes, Poll, ProtoNodeIdentifier, SourceId, Wasm
 use graph_craft::document::NodeId as DocumentNodeId;
 use graph_craft::document::value::{TaggedValue, UpcastNode};
 use graphene_compiler::compile::CompiledGraph;
+use graphene_compiler::content_hash::{ContentHash, ContentHasher};
 use graphene_compiler::description::Reflection;
 use graphene_compiler::ir::{IrNodeId, IrNodeKind, Parameter, ReflectedPath};
 use graphene_compiler::link::DocumentSnapshots;
@@ -22,6 +23,7 @@ use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, reflected
 use interpreted_executor::dynamic_executor::{ObservedNode, SharedObservedNode};
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use rustc_hash::FxHashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 pub struct RuntimeRegistry {
@@ -75,10 +77,20 @@ pub enum ExecutionError {
 	UntaggedOutput(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InstanceKey(pub u64);
+
+struct Built {
+	instance: SharedObservedNode,
+	key: InstanceKey,
+}
+
 pub struct Executor {
 	constructors: Arc<[NodeConstructor]>,
 	instances: Vec<SharedObservedNode>,
+	keys: Vec<InstanceKey>,
 	positions: FxHashMap<IrNodeId, usize>,
+	nodes_by_key: FxHashMap<InstanceKey, IrNodeId>,
 	sources: Vec<SourceId>,
 }
 
@@ -88,9 +100,21 @@ impl Executor {
 		Self {
 			constructors: Arc::clone(&registry.constructors),
 			instances: Vec::new(),
+			keys: Vec::new(),
 			positions: FxHashMap::default(),
+			nodes_by_key: FxHashMap::default(),
 			sources: Vec::new(),
 		}
+	}
+
+	#[must_use]
+	pub fn key(&self, node: IrNodeId) -> Option<InstanceKey> {
+		self.positions.get(&node).map(|&position| self.keys[position])
+	}
+
+	#[must_use]
+	pub fn node_with_key(&self, key: InstanceKey) -> Option<IrNodeId> {
+		self.nodes_by_key.get(&key).copied()
 	}
 
 	pub fn rebuild(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots) -> Result<(), BuildError> {
@@ -103,9 +127,11 @@ impl Executor {
 			}
 
 			if inputs_built {
-				let instance = self.instance(compiled, documents, node)?;
+				let Built { instance, key } = self.instance(compiled, documents, node)?;
 				self.positions.insert(node, self.instances.len());
+				self.nodes_by_key.insert(key, node);
 				self.instances.push(instance);
+				self.keys.push(key);
 			} else {
 				pending.push((node, true));
 				pending.extend(compiled.inputs(node).iter().map(|&input| (input, false)));
@@ -150,7 +176,10 @@ impl Executor {
 		&self.sources
 	}
 
-	fn instance(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<SharedObservedNode, BuildError> {
+	fn instance(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<Built, BuildError> {
+		let key = self.key_from_inputs(compiled, node);
+		let built = |instance| Built { instance, key };
+
 		match compiled.node(node).kind {
 			IrNodeKind::Proto { implementation, .. } => {
 				let constructor = self.constructors.get(implementation.0 as usize).ok_or(BuildError::MissingConstructor(node))?;
@@ -159,14 +188,18 @@ impl Executor {
 					.iter()
 					.map(|input| Arc::clone(&self.instances[self.positions[input]]) as SharedNodeContainer)
 					.collect();
-				Ok(ObservedNode::new(constructor(inputs)))
+				Ok(built(ObservedNode::new(constructor(inputs))))
 			}
 			IrNodeKind::Parameter(parameter) => {
 				let Parameter { document, cell } = compiled.parameter(parameter);
 				let payload = documents.snapshot(document).and_then(|snapshot| snapshot.cell_value(cell)).ok_or(BuildError::MissingValue(node))?;
-				value_instance(payload, node)
+				let value = memo_value(payload, node)?;
+				Ok(Built {
+					instance: upcast(value.clone()),
+					key: InstanceKey(ContentHash::of(&(compiled.content_hash(node), value.hash_code())).0[0]),
+				})
 			}
-			IrNodeKind::Constant(constant) => value_instance(compiled.constant(constant), node),
+			IrNodeKind::Constant(constant) => Ok(built(upcast(memo_value(compiled.constant(constant), node)?.clone()))),
 			IrNodeKind::Reflection(reflection) => {
 				let ReflectedPath { reflection, path, adapted_input } = compiled.reflection(reflection);
 				let value = match reflection {
@@ -178,14 +211,25 @@ impl Executor {
 					}
 					Reflection::ContextDependencies => return Err(BuildError::UnsupportedValue(node)),
 				};
-				Ok(upcast(MemoHash::new(value)))
+				Ok(built(upcast(MemoHash::new(value))))
 			}
 		}
+	}
+
+	fn key_from_inputs(&self, compiled: &CompiledGraph, node: IrNodeId) -> InstanceKey {
+		let mut hasher = ContentHasher::default();
+		compiled.content_hash(node).hash(&mut hasher);
+		for input in compiled.inputs(node) {
+			self.keys[self.positions[input]].hash(&mut hasher);
+		}
+		InstanceKey(hasher.finish_content().0[0])
 	}
 
 	fn clear(&mut self) {
 		self.sources.clear();
 		self.positions.clear();
+		self.nodes_by_key.clear();
+		self.keys.clear();
 		while self.instances.pop().is_some() {}
 	}
 }
@@ -196,9 +240,8 @@ impl Drop for Executor {
 	}
 }
 
-fn value_instance(payload: &Arc<dyn std::any::Any + Send + Sync>, node: IrNodeId) -> Result<SharedObservedNode, BuildError> {
-	let value = payload.downcast_ref::<MemoHash<TaggedValue>>().ok_or(BuildError::UnsupportedValue(node))?;
-	Ok(upcast(value.clone()))
+fn memo_value(payload: &Arc<dyn std::any::Any + Send + Sync>, node: IrNodeId) -> Result<&MemoHash<TaggedValue>, BuildError> {
+	payload.downcast_ref::<MemoHash<TaggedValue>>().ok_or(BuildError::UnsupportedValue(node))
 }
 
 fn upcast(value: MemoHash<TaggedValue>) -> SharedObservedNode {

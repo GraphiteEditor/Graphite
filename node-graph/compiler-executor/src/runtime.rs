@@ -1,4 +1,4 @@
-use crate::{BuildError, ExecutionError, Executor, RuntimeRegistry, add_render_environment, registry_import_rules};
+use crate::{BuildError, ExecutionError, Executor, InstanceKey, RuntimeRegistry, add_render_environment, registry_import_rules};
 use core_types::registry::Any;
 use core_types::runtime::RuntimeHandle;
 use core_types::{Context, Poll, SourceId};
@@ -204,6 +204,16 @@ impl GraphRuntime {
 	pub fn input_at(&self, document: &DocumentHandle, path: &[NodeId], index: u32) -> Option<IrNodeId> {
 		let (root, id) = self.lookup_root(document)?;
 		self.cache.input_at(&self.workspace.refreshed(), root, id, path, index)
+	}
+
+	#[must_use]
+	pub fn key(&self, document: &DocumentHandle, node: IrNodeId) -> Option<InstanceKey> {
+		self.open(document).ok()?.executor.key(node)
+	}
+
+	#[must_use]
+	pub fn node_with_key(&self, document: &DocumentHandle, key: InstanceKey) -> Option<IrNodeId> {
+		self.open(document).ok()?.executor.node_with_key(key)
 	}
 
 	pub fn last_context(&self, document: &DocumentHandle, node: IrNodeId) -> Result<Option<Context<'static>>, ExecutionError> {
