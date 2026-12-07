@@ -22,6 +22,7 @@ struct LegacyGraph {
 	environment: Environment,
 	current: Option<OutputHandle>,
 	previous: Option<OutputHandle>,
+	compiled_network: Option<NodeNetwork>,
 }
 
 impl Default for LegacyGraphExecutor {
@@ -58,6 +59,7 @@ impl GraphExecutor for LegacyGraphExecutor {
 			environment,
 			current: None,
 			previous: None,
+			compiled_network: None,
 		})
 	}
 
@@ -71,6 +73,7 @@ impl GraphExecutor for LegacyGraphExecutor {
 			state.previous = Some(current);
 		}
 
+		let document = network.clone();
 		let mut network = match state.environment {
 			Environment::Render => wrap_network_with_render_node_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
 			Environment::Raw => wrap_network_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
@@ -81,6 +84,7 @@ impl GraphExecutor for LegacyGraphExecutor {
 
 		let CompiledNetwork { network, warnings } = Compiler {}.compile_single(network)?;
 		state.current = Some(self.executor.insert(network).map_err(CompileError::Graph)?);
+		state.compiled_network = Some(document);
 		Ok(warnings)
 	}
 
@@ -131,7 +135,8 @@ impl GraphExecutor for LegacyGraphExecutor {
 		self.tree().input_node(path, index).ok().map(|node| NodeKey(node.0))
 	}
 
-	fn output_node(&self, _graph: &GraphHandle, network: &NodeNetwork, path: &[NodeId]) -> Option<NodeKey> {
+	fn output_node(&self, graph: &GraphHandle, path: &[NodeId]) -> Option<NodeKey> {
+		let network = self.graphs.get(graph)?.compiled_network.as_ref()?;
 		self.tree().output_node(network, path).map(|node| NodeKey(node.0))
 	}
 

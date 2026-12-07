@@ -45,7 +45,7 @@ pub trait GraphExecutor: Send {
 
 	fn node_at(&self, graph: &GraphHandle, path: &[NodeId]) -> Option<NodeKey>;
 	fn input_node(&self, graph: &GraphHandle, path: &[NodeId], index: usize) -> Option<NodeKey>;
-	fn output_node(&self, graph: &GraphHandle, network: &NodeNetwork, path: &[NodeId]) -> Option<NodeKey>;
+	fn output_node(&self, graph: &GraphHandle, path: &[NodeId]) -> Option<NodeKey>;
 	fn last_context(&self, graph: &GraphHandle, node: NodeKey) -> Option<Context<'static>>;
 	fn context_features(&self, graph: &GraphHandle, node: NodeKey) -> ContextFeatures;
 	fn evaluate(&self, graph: &GraphHandle, node: NodeKey, context: &Context<'static>) -> Option<Poll<Any>>;

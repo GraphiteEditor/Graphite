@@ -6,7 +6,9 @@ use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::{GraphError, GraphErrorType, GraphErrors};
 use graphene_compiler::compile::CompileErrorKind;
-use graphene_compiler_executor::{DocumentHandle, GraphRuntime, LocatedError, UpdateError};
+use graphene_compiler::ids::NodeId as CompilerNodeId;
+use graphene_compiler::ir::IrNodeId;
+use graphene_compiler_executor::{DocumentHandle, GraphRuntime, InstanceKey, LocatedError, UpdateError};
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
 use std::borrow::Cow;
 use std::error::Error;
@@ -28,6 +30,20 @@ impl GraphRuntimeExecutor {
 	fn document(&self, graph: &GraphHandle) -> Option<(&GraphRuntime, &DocumentHandle)> {
 		Some((self.runtime.as_ref()?, self.graphs.get(graph)?.document.as_ref()?))
 	}
+
+	fn node(&self, graph: &GraphHandle, node: NodeKey) -> Option<(&GraphRuntime, &DocumentHandle, IrNodeId)> {
+		let (runtime, document) = self.document(graph)?;
+		let node = runtime.node_with_key(document, InstanceKey(node.0))?;
+		Some((runtime, document, node))
+	}
+}
+
+fn compiler_path(path: &[NodeId]) -> Vec<CompilerNodeId> {
+	path.iter().map(|node| CompilerNodeId(node.0)).collect()
+}
+
+fn node_key(runtime: &GraphRuntime, document: &DocumentHandle, node: IrNodeId) -> Option<NodeKey> {
+	runtime.key(document, node).map(|key| NodeKey(key.0))
 }
 
 fn message(error: impl std::fmt::Debug) -> CompileError {
@@ -120,28 +136,34 @@ impl GraphExecutor for GraphRuntimeExecutor {
 		None
 	}
 
-	fn node_at(&self, _graph: &GraphHandle, _path: &[NodeId]) -> Option<NodeKey> {
-		None
+	fn node_at(&self, graph: &GraphHandle, path: &[NodeId]) -> Option<NodeKey> {
+		self.output_node(graph, path)
 	}
 
-	fn input_node(&self, _graph: &GraphHandle, _path: &[NodeId], _index: usize) -> Option<NodeKey> {
-		None
+	fn input_node(&self, graph: &GraphHandle, path: &[NodeId], index: usize) -> Option<NodeKey> {
+		let (runtime, document) = self.document(graph)?;
+		let node = runtime.input_at(document, &compiler_path(path), u32::try_from(index).ok()?)?;
+		node_key(runtime, document, node)
 	}
 
-	fn output_node(&self, _graph: &GraphHandle, _network: &NodeNetwork, _path: &[NodeId]) -> Option<NodeKey> {
-		None
+	fn output_node(&self, graph: &GraphHandle, path: &[NodeId]) -> Option<NodeKey> {
+		let (runtime, document) = self.document(graph)?;
+		let node = runtime.output_at(document, &compiler_path(path), 0)?;
+		node_key(runtime, document, node)
 	}
 
-	fn last_context(&self, _graph: &GraphHandle, _node: NodeKey) -> Option<Context<'static>> {
-		None
+	fn last_context(&self, graph: &GraphHandle, node: NodeKey) -> Option<Context<'static>> {
+		let (runtime, document, node) = self.node(graph, node)?;
+		runtime.last_context(document, node).ok().flatten()
 	}
 
-	fn context_features(&self, _graph: &GraphHandle, _node: NodeKey) -> ContextFeatures {
-		ContextFeatures::empty()
+	fn context_features(&self, graph: &GraphHandle, node: NodeKey) -> ContextFeatures {
+		self.node(graph, node).map(|(runtime, _, node)| runtime.context_features(node)).unwrap_or_default()
 	}
 
-	fn evaluate(&self, _graph: &GraphHandle, _node: NodeKey, _context: &Context<'static>) -> Option<Poll<Any>> {
-		None
+	fn evaluate(&self, graph: &GraphHandle, node: NodeKey, context: &Context<'static>) -> Option<Poll<Any>> {
+		let (runtime, document, node) = self.node(graph, node)?;
+		runtime.evaluate_unrecorded(document, node, context).ok()
 	}
 
 	fn as_any(&self) -> &dyn std::any::Any {

@@ -1,7 +1,7 @@
 use crate::{BuildError, ExecutionError, Executor, InstanceKey, RuntimeRegistry, add_render_environment, registry_import_rules};
 use core_types::registry::Any;
 use core_types::runtime::RuntimeHandle;
-use core_types::{Context, Poll, SourceId};
+use core_types::{Context, ContextFeatures, Poll, SourceId};
 use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::NodeNetwork;
@@ -10,7 +10,7 @@ use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, C
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{Annotating, Expanding, RegistryAnnotation, RegistryExpansion, import_document, value_injection};
+use graphene_compiler_adapter::{Annotating, Expanding, RegistryAnnotation, RegistryExpansion, context_features, import_document, value_injection};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Weak};
@@ -214,6 +214,11 @@ impl GraphRuntime {
 	#[must_use]
 	pub fn node_with_key(&self, document: &DocumentHandle, key: InstanceKey) -> Option<IrNodeId> {
 		self.open(document).ok()?.executor.node_with_key(key)
+	}
+
+	#[must_use]
+	pub fn context_features(&self, node: IrNodeId) -> ContextFeatures {
+		self.cache.context_dependencies(node).map(context_features).unwrap_or_default()
 	}
 
 	pub fn last_context(&self, document: &DocumentHandle, node: IrNodeId) -> Result<Option<Context<'static>>, ExecutionError> {

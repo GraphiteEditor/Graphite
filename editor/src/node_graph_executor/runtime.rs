@@ -320,7 +320,7 @@ impl NodeRuntime {
 		}
 
 		if std::mem::take(&mut self.observations_changed) && viewport.is_none() {
-			let observations = self.observer.evaluate(self.executor.as_ref(), &self.viewport, self.old_graph.as_ref());
+			let observations = self.observer.evaluate(self.executor.as_ref(), &self.viewport);
 			self.sender.send(NodeGraphUpdate::Observations(observations)).expect("Failed to send response");
 		}
 
@@ -352,7 +352,7 @@ impl NodeRuntime {
 			false => Some(ExecutionResult::Uncompiled),
 		};
 		let Some(mut result) = result else { return };
-		let observations = self.observer.evaluate(self.executor.as_ref(), &self.viewport, self.old_graph.as_ref());
+		let observations = self.observer.evaluate(self.executor.as_ref(), &self.viewport);
 
 		if let Some(RenderOutput { data, metadata }) = result.render_output() {
 			let content = match data {
@@ -677,7 +677,7 @@ impl NodeRuntime {
 	pub(crate) fn observe(&self, observation: Observation) -> Option<ObservedValue> {
 		let mut observer = Observer::default();
 		observer.set((), Some(observation));
-		observer.evaluate(self.executor.as_ref(), &self.viewport, self.old_graph.as_ref()).remove(&())?.data
+		observer.evaluate(self.executor.as_ref(), &self.viewport).remove(&())?.data
 	}
 }
 
