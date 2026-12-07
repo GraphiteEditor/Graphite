@@ -119,7 +119,7 @@ struct CachedNode {
 	outputs: Option<DestructureMetadata>,
 }
 
-/// Follows nodes flagged `memoize` with a cache, and splits nodes returning several outputs into one export per field.
+/// Forwards the input of passthrough nodes, follows nodes flagged `memoize` with a cache, and splits nodes returning several outputs into one export per field.
 pub struct RegistryExpansion {
 	cached_nodes: FxHashMap<String, CachedNode>,
 }
@@ -157,6 +157,13 @@ impl RegistryExpansion {
 
 impl NodeExpansion for RegistryExpansion {
 	fn expansion(&self, identifier: &str) -> Option<Expansion> {
+		if identifier == graphene_core::ops::passthrough::IDENTIFIER.as_str() {
+			return Some(Expansion {
+				nodes: Vec::new(),
+				exports: vec![InputDescription::Import { index: 0 }],
+			});
+		}
+
 		let cached = self.cached_nodes.get(identifier)?;
 		let (wrapped, cache) = (NodeId(0), NodeId(1));
 		let reads = |node: NodeId| InputDescription::Node { node, output: 0 };
