@@ -59,6 +59,14 @@ impl Workspace {
 		self.host = host;
 	}
 
+	#[must_use]
+	pub fn refreshed(&self) -> WorkspaceSnapshot<'_> {
+		WorkspaceSnapshot {
+			stores: &self.stores,
+			host: self.host,
+		}
+	}
+
 	pub fn refresh(&mut self) -> WorkspaceSnapshot<'_> {
 		let targets: FxHashSet<Link> = self.stores.values().flat_map(Store::links).collect();
 		let mut refreshed_targets = FxHashMap::default();
@@ -75,10 +83,7 @@ impl Workspace {
 			self.stores.insert(id, store);
 		}
 
-		WorkspaceSnapshot {
-			stores: &self.stores,
-			host: self.host,
-		}
+		self.refreshed()
 	}
 
 	fn refresh_order(&self) -> Vec<DocumentId> {
