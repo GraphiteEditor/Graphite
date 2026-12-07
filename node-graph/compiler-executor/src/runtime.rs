@@ -194,6 +194,24 @@ impl GraphRuntime {
 	}
 
 	#[must_use]
+	pub fn output_at(&self, document: &DocumentHandle, path: &[NodeId], output: u32) -> Option<IrNodeId> {
+		let (root, id) = self.lookup_root(document)?;
+		self.cache.output_at(&self.workspace.refreshed(), root, id, path, output)
+	}
+
+	#[must_use]
+	pub fn input_at(&self, document: &DocumentHandle, path: &[NodeId], index: u32) -> Option<IrNodeId> {
+		let (root, id) = self.lookup_root(document)?;
+		self.cache.input_at(&self.workspace.refreshed(), root, id, path, index)
+	}
+
+	fn lookup_root(&self, document: &DocumentHandle) -> Option<(DocumentId, DocumentId)> {
+		let id = *document.0;
+		let open = self.documents.get(&id)?;
+		Some((open.environment.unwrap_or(id), id))
+	}
+
+	#[must_use]
 	pub fn status(&self, document: &DocumentHandle) -> Option<Result<IrNodeId, &UpdateError>> {
 		self.documents.get(&*document.0).map(|open| open.output.as_ref().copied())
 	}

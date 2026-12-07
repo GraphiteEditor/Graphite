@@ -8,7 +8,7 @@ use graph_craft::graphene_compiler::Compiler;
 use graph_craft::proto::{ConstructionArgs, ProtoNetwork};
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
-use graphene_compiler::ids::{DocumentId, Link, NetworkLocation};
+use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, import_document, value_injection};
 use graphene_compiler_executor::{Environment, GraphRuntime, HostValues, RuntimeRegistry, add_render_environment, registry_import_rules};
@@ -287,6 +287,28 @@ fn the_render_environment_renders_the_same_svg_and_layers_as_the_old_wrapper() {
 	}
 
 	assert_eq!(mismatches, Vec::<&str>::new());
+}
+
+#[test]
+fn document_paths_inside_the_render_environment_find_the_nodes_of_the_raw_document() {
+	let document = open_demo("changing-seasons");
+	let host = HostValues {
+		editor_api: Arc::default(),
+		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
+		resources: ResourceTable::default(),
+	};
+	let mut graph = GraphRuntime::new(host).expect("the host values inject");
+	let rendered = graph.add_document(Environment::Render).expect("the render environment builds");
+	let raw = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&rendered, &document).expect("the demo imports");
+	graph.replace_document(&raw, &document).expect("the demo imports");
+	graph.update();
+
+	let found = |handle| -> BTreeMap<u64, bool> { document.nodes.keys().map(|node| (node.0, graph.output_at(handle, &[NodeId(node.0)], 0).is_some())).collect() };
+	let (in_environment, alone) = (found(&rendered), found(&raw));
+
+	assert!(in_environment.values().all(|&found| found));
+	assert_eq!(in_environment, alone);
 }
 
 fn expected_new_cache_points(name: &str, old: CachePoints) -> CachePoints {
