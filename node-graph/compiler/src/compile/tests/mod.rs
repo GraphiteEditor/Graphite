@@ -3,6 +3,7 @@ mod caching;
 mod constants;
 mod context;
 mod globals;
+mod lookup;
 mod lowering;
 mod nullification;
 mod registry;

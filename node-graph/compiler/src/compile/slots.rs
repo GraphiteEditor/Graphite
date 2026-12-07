@@ -105,6 +105,18 @@ impl SlotCache {
 		})
 	}
 
+	pub(crate) fn child(&self, parent: InstancePathId, node: NodeId) -> Option<InstancePathId> {
+		self.paths.get(&(parent, node)).copied()
+	}
+
+	pub(crate) fn outputs(&self, key: SlotKey) -> Option<&Outputs> {
+		self.slots.get(&key).map(|slot| &slot.outputs)
+	}
+
+	pub(crate) fn imports(&self, instance: InstanceKey) -> Option<&[Option<IrNodeId>]> {
+		self.instances.get(&instance).map(|record| record.imports.as_slice())
+	}
+
 	pub(crate) fn instance_at(&self, path: &[NodeId]) -> Option<InstancePathId> {
 		path.iter().try_fold(InstancePathId::ROOT, |parent, &node| self.paths.get(&(parent, node)).copied())
 	}
