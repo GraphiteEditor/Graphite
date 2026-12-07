@@ -1,4 +1,5 @@
 use crate::{BuildError, ExecutionError, Executor, RuntimeRegistry, add_render_environment, registry_import_rules};
+use core_types::registry::Any;
 use core_types::runtime::RuntimeHandle;
 use core_types::{Context, Poll, SourceId};
 use graph_craft::application_io::PlatformEditorApi;
@@ -188,7 +189,7 @@ impl GraphRuntime {
 	}
 
 	pub fn execute(&self, document: &DocumentHandle, context: &Context<'static>) -> Result<Poll<TaggedValue>, ExecutionError> {
-		let open = self.documents.get(&*document.0).ok_or(ExecutionError::Uncompiled)?;
+		let open = self.open(document)?;
 		let output = *open.output.as_ref().map_err(|_| ExecutionError::Uncompiled)?;
 		open.executor.execute(output, context)
 	}
@@ -203,6 +204,18 @@ impl GraphRuntime {
 	pub fn input_at(&self, document: &DocumentHandle, path: &[NodeId], index: u32) -> Option<IrNodeId> {
 		let (root, id) = self.lookup_root(document)?;
 		self.cache.input_at(&self.workspace.refreshed(), root, id, path, index)
+	}
+
+	pub fn last_context(&self, document: &DocumentHandle, node: IrNodeId) -> Result<Option<Context<'static>>, ExecutionError> {
+		self.open(document)?.executor.last_context(node)
+	}
+
+	pub fn evaluate_unrecorded(&self, document: &DocumentHandle, node: IrNodeId, context: &Context<'static>) -> Result<Poll<Any>, ExecutionError> {
+		self.open(document)?.executor.evaluate_unrecorded(node, context)
+	}
+
+	fn open(&self, document: &DocumentHandle) -> Result<&OpenDocument, ExecutionError> {
+		self.documents.get(&*document.0).ok_or(ExecutionError::Uncompiled)
 	}
 
 	fn lookup_root(&self, document: &DocumentHandle) -> Option<(DocumentId, DocumentId)> {
