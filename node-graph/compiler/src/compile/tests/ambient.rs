@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind};
+use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
 use crate::description::{Reflection, ScopeInjection};
 use crate::registry::{AdapterDescription, AdapterKind, ImplicitInputDescription, NodeMetadataDescription};
 
@@ -164,6 +164,7 @@ fn an_adapter_without_its_scope_binding_is_reported() {
 		errors,
 		[CompileError {
 			document: DOCUMENT,
+			instance: InstancePathId::ROOT,
 			network: ROOT,
 			reading_node: Some(NodeId(3)),
 			kind: CompileErrorKind::UnresolvedScope,

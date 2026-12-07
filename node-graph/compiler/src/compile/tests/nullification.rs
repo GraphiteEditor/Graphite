@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind};
+use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
 use crate::registry::{NodeMetadataDescription, NullificationDescription, ReflectedSource};
 
 const MEMOIZE: &str = "Memoize";
@@ -195,6 +195,7 @@ fn a_nullification_without_an_implementation_is_reported_on_the_reader() {
 		errors,
 		[CompileError {
 			document: DOCUMENT,
+			instance: InstancePathId::ROOT,
 			network: ROOT,
 			reading_node: Some(NodeId(9)),
 			kind: CompileErrorKind::NoNullificationImplementation,

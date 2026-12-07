@@ -121,11 +121,12 @@ fn removing_the_injected_node_is_reported_on_recompile() {
 
 	store.remove_node(ROOT, NodeId(5)).unwrap();
 
-	let errors = compiled_with(&mut store, &mut cache, |compiled| compiled.errors.clone());
+	let (errors, instance) = compiled_with(&mut store, &mut cache, |compiled| (compiled.errors.clone(), compiled.instance_at(&[NodeId(4), NodeId(2)])));
 	assert_eq!(
 		errors,
 		[CompileError {
 			document: DOCUMENT,
+			instance: instance.unwrap(),
 			network: DEFINITION,
 			reading_node: Some(NodeId(1)),
 			kind: CompileErrorKind::MissingNode { node: NodeId(5) },

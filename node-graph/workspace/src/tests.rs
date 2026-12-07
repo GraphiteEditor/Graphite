@@ -1,5 +1,5 @@
 use super::*;
-use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, compile};
+use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, InstancePathId, compile};
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
@@ -191,6 +191,7 @@ fn a_link_to_a_missing_document_is_reported() {
 		compiled.errors,
 		[CompileError {
 			document: DocumentId(1),
+			instance: InstancePathId::ROOT,
 			network: NetworkLocation::Root,
 			reading_node: Some(NodeId(3)),
 			kind: CompileErrorKind::MissingLink,

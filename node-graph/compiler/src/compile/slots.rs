@@ -5,11 +5,11 @@ use crate::link::DocumentSnapshots;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct InstancePathId(u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InstancePathId(u32);
 
 impl InstancePathId {
-	pub(crate) const ROOT: Self = Self(0);
+	pub const ROOT: Self = Self(0);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,6 +60,7 @@ struct LoweredStore {
 #[derive(Default)]
 pub(crate) struct SlotCache {
 	paths: FxHashMap<(InstancePathId, NodeId), InstancePathId>,
+	parents: Vec<(InstancePathId, NodeId)>,
 	instances: FxHashMap<InstanceKey, InstanceImports>,
 	slots: FxHashMap<SlotKey, Slot>,
 	lowered_stores: FxHashMap<StoreId, LoweredStore>,
@@ -69,6 +70,7 @@ pub(crate) struct SlotCache {
 impl SlotCache {
 	pub(crate) fn clear(&mut self) {
 		self.paths.clear();
+		self.parents.clear();
 		self.instances.clear();
 		self.slots.clear();
 		self.lowered_stores.clear();
@@ -96,8 +98,26 @@ impl SlotCache {
 	}
 
 	pub(crate) fn child_path(&mut self, parent: InstancePathId, node: NodeId) -> InstancePathId {
-		let next = InstancePathId(u32::try_from(self.paths.len() + 1).expect("fewer than 2^32 instance paths"));
-		*self.paths.entry((parent, node)).or_insert(next)
+		let next = InstancePathId(u32::try_from(self.parents.len() + 1).expect("fewer than 2^32 instance paths"));
+		*self.paths.entry((parent, node)).or_insert_with(|| {
+			self.parents.push((parent, node));
+			next
+		})
+	}
+
+	pub(crate) fn instance_at(&self, path: &[NodeId]) -> Option<InstancePathId> {
+		path.iter().try_fold(InstancePathId::ROOT, |parent, &node| self.paths.get(&(parent, node)).copied())
+	}
+
+	pub(crate) fn path(&self, mut instance: InstancePathId) -> Option<Vec<NodeId>> {
+		let mut path = Vec::new();
+		while instance != InstancePathId::ROOT {
+			let &(parent, node) = self.parents.get(instance.0 as usize - 1)?;
+			path.push(node);
+			instance = parent;
+		}
+		path.reverse();
+		Some(path)
 	}
 
 	pub(crate) fn enter_instance(&mut self, instance: InstanceKey, document: DocumentId, imports: &[Option<IrNodeId>], generation: Generation) -> Generation {

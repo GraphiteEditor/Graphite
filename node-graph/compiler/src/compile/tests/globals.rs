@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind};
+use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
 use crate::description::ScopeInjection;
 use crate::registry::{GlobalInjectionDescription, ImplicitInputDescription};
 
@@ -117,6 +117,7 @@ fn global_injections_reading_each_other_report_a_cycle_on_the_reader() {
 		errors,
 		[CompileError {
 			document: DOCUMENT,
+			instance: InstancePathId::ROOT,
 			network: ROOT,
 			reading_node: Some(NodeId(1)),
 			kind: CompileErrorKind::Cycle,
