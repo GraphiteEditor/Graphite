@@ -1,3 +1,4 @@
+use core_types::memo::MemoHash;
 use core_types::registry::NODE_METADATA;
 use core_types::{Context, ContextFeatures, concrete};
 use graph_craft::document::value::TaggedValue;
@@ -63,7 +64,7 @@ fn the_modification_keeps_the_named_features_and_one_generation_per_source() {
 
 	let description = (nullification.modification)(&["footprint", "index"], &sources);
 
-	let TaggedValue::ContextModification(modification) = description.payload.downcast_ref::<TaggedValue>().expect("the payload is a tagged value") else {
+	let TaggedValue::ContextModification(modification) = &**description.payload.downcast_ref::<MemoHash<TaggedValue>>().expect("the payload is a tagged value") else {
 		panic!("the payload is a context modification")
 	};
 	assert_eq!(modification.features, ContextFeatures::FOOTPRINT | ContextFeatures::INDEX);

@@ -1,11 +1,11 @@
 use crate::types::type_description;
-use core_types::CacheHash;
 use core_types::memo::MemoHash;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeMetadata, NodeInput};
-use graphene_compiler::content_hash::ContentHasher;
+use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{ConstantDescription, InputDescription, Reflection, ScopeInjection, ValueDescription};
 use graphene_compiler::ids::{NodeId, ValueRole};
+use std::sync::Arc;
 
 pub(crate) fn input_description(input: &NodeInput, role: ValueRole) -> InputDescription {
 	match input {
@@ -29,16 +29,12 @@ pub fn value_injection(value: TaggedValue) -> ScopeInjection {
 }
 
 pub(crate) fn value_description(tagged_value: &MemoHash<TaggedValue>, role: ValueRole) -> ValueDescription {
-	let value: &TaggedValue = tagged_value;
-	let mut hasher = ContentHasher::default();
-	value.cache_hash(&mut hasher);
-
 	ValueDescription {
-		ty: type_description(&value.ty()),
-		hash: hasher.finish_content(),
-		payload: tagged_value.clone().into_inner(),
+		ty: type_description(&tagged_value.ty()),
+		hash: ContentHash::of(&tagged_value.hash_code()),
+		payload: Arc::new(tagged_value.clone()),
 		constant: match role {
-			ValueRole::Constant => constant_description(value),
+			ValueRole::Constant => constant_description(tagged_value),
 			ValueRole::Parameter => None,
 		},
 	}
