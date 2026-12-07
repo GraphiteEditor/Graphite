@@ -77,6 +77,14 @@ impl<'store> Snapshot<'store> {
 	}
 
 	#[must_use]
+	pub fn proto_identifier(&self, location: NetworkLocation, node: NodeId) -> Option<&'store str> {
+		match self.node(location, node)?.implementation {
+			Implementation::ProtoNode(identifier) => Some(self.identifier(identifier)),
+			Implementation::Network(_) | Implementation::Linked { .. } => None,
+		}
+	}
+
+	#[must_use]
 	pub fn cell_value(&self, cell: ValueCell) -> Option<&'store Arc<dyn Any + Send + Sync>> {
 		let input = match cell {
 			ValueCell::Input { network, node, index } => self.store.graph.node(network, node).ok()?.inputs.get(index as usize)?,

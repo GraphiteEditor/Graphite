@@ -5,7 +5,7 @@ mod environment;
 mod runtime;
 
 pub use environment::add_render_environment;
-pub use runtime::{DocumentHandle, Environment, GraphRuntime, HostValues, UpdateError};
+pub use runtime::{DocumentHandle, Environment, GraphRuntime, HostValues, LocatedError, UpdateError};
 
 use core_types::list::NodeIdPath;
 use core_types::memo::MemoHash;
