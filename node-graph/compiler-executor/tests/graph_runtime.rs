@@ -6,7 +6,7 @@ use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput,
 use graphene_compiler::compile::CompileErrorKind;
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::value_input;
-use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues, UpdateError};
+use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues, InstanceKey, UpdateError};
 use graphene_std::math_nodes::add;
 use graphene_std::ops::passthrough;
 use graphene_std::uuid::NodeId as DocumentNodeId;
@@ -152,6 +152,57 @@ fn a_passthrough_node_forwards_its_input() {
 
 	assert_eq!(result(&graph, &document), sum(5.));
 	assert_eq!(graph.output_at(&document, &[NodeId(1)], 0), graph.output_at(&document, &[NodeId(0)], 0));
+}
+
+fn two_sums() -> NodeNetwork {
+	let mut network = sum_of(2., 3.);
+	let second = sum_of(1., 1.).nodes.remove(&DocumentNodeId(0)).expect("the sum has an add node");
+	network.nodes.insert(DocumentNodeId(1), second);
+	network.exports.push(NodeInput::node(DocumentNodeId(1), 0));
+	network
+}
+
+fn keys(graph: &GraphRuntime, document: &DocumentHandle) -> [Option<InstanceKey>; 2] {
+	[0, 1].map(|node| graph.output_at(document, &[NodeId(node)], 0).and_then(|output| graph.key(document, output)))
+}
+
+fn set_first_value(graph: &mut GraphRuntime, document: &DocumentHandle, value: f64) {
+	graph
+		.edit_document(document, |sink| sink.set_input(NetworkLocation::Root, NodeId(0), 1, value_input(TaggedValue::Number(value))))
+		.expect("the input exists");
+	graph.update();
+}
+
+#[test]
+fn a_value_edit_changes_the_keys_downstream_of_it_only() {
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &two_sums()).expect("the document imports");
+	graph.update();
+	let [first_before, second_before] = keys(&graph, &document);
+
+	set_first_value(&mut graph, &document, 10.);
+	let [first_after, second_after] = keys(&graph, &document);
+
+	assert!(first_before.is_some() && second_before.is_some());
+	assert_ne!(first_after, first_before);
+	assert_eq!(second_after, second_before);
+}
+
+#[test]
+fn an_edit_back_to_the_old_value_restores_the_old_key() {
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &two_sums()).expect("the document imports");
+	graph.update();
+	let [before, _] = keys(&graph, &document);
+
+	set_first_value(&mut graph, &document, 10.);
+	set_first_value(&mut graph, &document, 3.);
+	let [restored, _] = keys(&graph, &document);
+
+	assert_eq!(restored, before);
+	assert_eq!(restored.and_then(|key| graph.node_with_key(&document, key)), graph.output_at(&document, &[NodeId(0)], 0));
 }
 
 fn unknown_node() -> DocumentNode {
