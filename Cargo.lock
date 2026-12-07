@@ -2630,6 +2630,7 @@ dependencies = [
  "fern",
  "getrandom 0.4.3",
  "graph-craft",
+ "graphene-compiler-executor",
  "graphene-std",
  "image",
  "interpreted-executor",
