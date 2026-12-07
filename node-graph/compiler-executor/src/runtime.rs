@@ -16,10 +16,17 @@ use std::sync::{Arc, Weak};
 
 const HOST: DocumentId = DocumentId(0);
 
+#[derive(Clone)]
 pub struct HostValues {
 	pub editor_api: Arc<PlatformEditorApi>,
 	pub runtime: RuntimeHandle,
 	pub resources: ResourceTable,
+}
+
+impl HostValues {
+	fn same_as(&self, other: &Self) -> bool {
+		Arc::ptr_eq(&self.editor_api, &other.editor_api) && self.runtime == other.runtime && self.resources == other.resources
+	}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +62,7 @@ pub struct GraphRuntime {
 	cache: CompileCache,
 	documents: FxHashMap<DocumentId, OpenDocument>,
 	next_document: u64,
+	host: Option<HostValues>,
 }
 
 impl GraphRuntime {
@@ -69,6 +77,7 @@ impl GraphRuntime {
 			workspace: Workspace::default(),
 			documents: FxHashMap::default(),
 			next_document: HOST.0 + 1,
+			host: None,
 		};
 
 		runtime.workspace.set_host(Some(HOST));
@@ -77,6 +86,11 @@ impl GraphRuntime {
 	}
 
 	pub fn set_host_values(&mut self, host: HostValues) -> Result<(), SinkError> {
+		if self.host.as_ref().is_some_and(|current| current.same_as(&host)) {
+			return Ok(());
+		}
+		self.host = Some(host.clone());
+
 		let values = [
 			("editor-api", TaggedValue::EditorApi(host.editor_api)),
 			("runtime", TaggedValue::Runtime(host.runtime)),

@@ -2,10 +2,10 @@ use document_live::{Event, LiveDocument};
 use graph_craft::application_io::resource::ResourceHash;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue, UVec2};
-use graphene_cli::{InterpretedOutput, TokioSpawner, compile_graph, editor_api, export};
+use graph_executor::{Environment, GraphExecutor, GraphHandle, LegacyGraphExecutor};
+use graphene_cli::{GraphOutput, TokioSpawner, compile_into, editor_api, export};
 use graphene_std::application_io::{ApplicationIo, ExportFormat, RenderConfig};
 use graphene_std::runtime::AsyncRuntime;
-use interpreted_executor::dynamic_executor::DynamicExecutor;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,6 +27,8 @@ pub async fn run(mut live: LiveDocument) -> Result<(), Box<dyn Error>> {
 	}
 	let event_loop = EventLoop::new().inspect_err(|_| live.leave())?;
 	let spawner = Arc::new(TokioSpawner::default());
+	let mut executor = LegacyGraphExecutor::default();
+	let graph = executor.add_graph(Environment::Render);
 
 	let viewer = Viewer {
 		live,
@@ -38,7 +40,8 @@ pub async fn run(mut live: LiveDocument) -> Result<(), Box<dyn Error>> {
 		window: None,
 		surface: None,
 		blitter: None,
-		executor: None,
+		executor,
+		graph,
 		dirty: false,
 		waiting: Vec::new(),
 	};
@@ -56,7 +59,8 @@ struct Viewer {
 	window: Option<Arc<dyn Window>>,
 	surface: Option<(WgpuSurface, wgpu::SurfaceConfiguration)>,
 	blitter: Option<TextureBlitter>,
-	executor: Option<InterpretedOutput>,
+	executor: LegacyGraphExecutor,
+	graph: GraphHandle,
 	dirty: bool,
 	waiting: Vec<ResourceHash>,
 }
@@ -128,21 +132,21 @@ impl Viewer {
 			Ok(network_with_layers) => network_with_layers,
 			Err(error) => return log::error!("Failed to build the runtime network: {error}"),
 		};
-		let proto = match compile_graph(network, &layers, self.editor_api.clone(), Some(self.live.document()), self.graph_runtime.handle()) {
-			Ok(proto) => proto,
-			Err(error) => return log::error!("Compile failed: {error}"),
-		};
-		let mut executor = DynamicExecutor::default();
-		match executor.insert(proto) {
-			Ok(output) => {
-				self.graph_runtime.update_sources(executor.sources());
+		let compiled = compile_into(
+			&mut self.executor,
+			&self.graph,
+			network,
+			&layers,
+			Some(self.live.document()),
+			self.editor_api.clone(),
+			self.graph_runtime.handle(),
+		);
+		match compiled {
+			Ok(()) => {
+				self.graph_runtime.update_sources(&self.executor.sources());
 				log::info!("Document compiled");
-				self.executor = Some(InterpretedOutput::new(executor, output));
 			}
-			Err(errors) => {
-				let messages: Vec<String> = errors.iter().map(|error| format!("{error:?}")).collect();
-				log::error!("Executor creation failed: {}", messages.join("\n"));
-			}
+			Err(error) => log::error!("Compile failed: {error}"),
 		}
 	}
 
@@ -152,8 +156,12 @@ impl Viewer {
 		};
 
 		// Present even without a frame, since Wayland never shows a surface with no committed buffer
-		let frame = match &self.executor {
-			Some(graph) => {
+		let graph = GraphOutput {
+			executor: &self.executor,
+			graph: &self.graph,
+		};
+		let frame = match self.executor.is_compiled(&self.graph) {
+			true => {
 				let mut render_config = RenderConfig {
 					export_format: ExportFormat::Raster,
 					scale: 1.,
@@ -169,7 +177,7 @@ impl Viewer {
 					other => return Err(format!("Expected a GPU texture, got: {other:?}").into()),
 				}
 			}
-			None => None,
+			false => None,
 		};
 
 		let context = self.wgpu_executor().context();

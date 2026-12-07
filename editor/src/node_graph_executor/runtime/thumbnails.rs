@@ -4,6 +4,7 @@ use atlas::ThumbnailAtlasLayout;
 use glam::{DAffine2, DVec2, UVec2};
 use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::document::NodeId;
+use graph_executor::{GraphExecutor, GraphHandle, NodeKey};
 use graphene_std::application_io::{ApplicationIo, Texture};
 use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::gradient::Gradient;
@@ -16,7 +17,6 @@ use graphene_std::renderer::Render;
 use graphene_std::transform::Footprint;
 use graphene_std::vector::Vector;
 use graphene_std::{Artboard, Color, Context, ContextFeatures, Graphic};
-use interpreted_executor::dynamic_executor::DynamicExecutor;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ fn cell_size(scale: f64) -> UVec2 {
 #[derive(Default)]
 pub struct Thumbnails {
 	/// The proto node giving the content each layer's thumbnail shows.
-	sources: HashMap<NodeId, NodeId>,
+	sources: HashMap<NodeId, NodeKey>,
 	/// The layers whose content changed since their thumbnail was last rendered.
 	stale: HashSet<NodeId>,
 	in_view: HashSet<NodeId>,
@@ -83,9 +83,8 @@ impl Thumbnails {
 	}
 
 	/// Finds the proto node giving each layer's content in the newly compiled graph, marking the layers whose proto node changed as stale.
-	pub fn update_sources(&mut self, layers: &[(NodeId, Vec<NodeId>)], executor: &DynamicExecutor) {
-		let source_map = executor.tree().source_map();
-		let sources: HashMap<NodeId, NodeId> = layers.iter().filter_map(|(layer, source)| Some((*layer, source_map.get(source.as_slice())?.0))).collect();
+	pub fn update_sources(&mut self, layers: &[(NodeId, Vec<NodeId>)], executor: &dyn GraphExecutor, graph: &GraphHandle) {
+		let sources: HashMap<NodeId, NodeKey> = layers.iter().filter_map(|(layer, source)| Some((*layer, executor.node_at(graph, source)?))).collect();
 
 		// A proto node's ID hashes everything upstream of it, so a layer whose source kept its ID shows the same content
 		let changed = sources.iter().filter(|(layer, source)| self.sources.get(layer) != Some(source));
@@ -119,7 +118,7 @@ impl Thumbnails {
 	}
 
 	/// Renders the thumbnails of the layers in view whose content changed since they were last rendered, keeping the others stale until they come into view.
-	pub async fn render_stale(&mut self, executor: &DynamicExecutor, editor_api: &PlatformEditorApi, responses: &mut VecDeque<FrontendMessage>) -> bool {
+	pub async fn render_stale(&mut self, executor: &dyn GraphExecutor, graph: &GraphHandle, editor_api: &PlatformEditorApi, responses: &mut VecDeque<FrontendMessage>) -> bool {
 		let mut contents = HashMap::new();
 		for layer in std::mem::take(&mut self.stale) {
 			let Some(&source) = self.sources.get(&layer) else { continue };
@@ -129,7 +128,7 @@ impl Thumbnails {
 				continue;
 			}
 
-			let Some(content) = ThumbnailContent::evaluate(executor, source) else {
+			let Some(content) = ThumbnailContent::evaluate(executor, graph, source) else {
 				self.stale.insert(layer);
 				continue;
 			};
@@ -247,16 +246,15 @@ enum ThumbnailContent {
 
 impl ThumbnailContent {
 	/// Evaluates the content node again from its last context, normalized so thumbnails don't depend on the view or playhead.
-	fn evaluate(executor: &DynamicExecutor, content_node: NodeId) -> Option<Self> {
-		let tree = executor.tree();
-		let context = tree.last_context(content_node).ok()??;
+	fn evaluate(executor: &dyn GraphExecutor, graph: &GraphHandle, content_node: NodeKey) -> Option<Self> {
+		let context = executor.last_context(graph, content_node)?;
 
 		// Replacing a feature the content doesn't read would only miss its caches
-		let reads = tree.context_features(content_node);
+		let reads = executor.context_features(graph, content_node);
 		let footprint = reads.contains(ContextFeatures::FOOTPRINT).then_some(Footprint::BOUNDLESS);
 		let time = reads.intersects(ContextFeatures::REAL_TIME | ContextFeatures::ANIMATION_TIME).then_some(THUMBNAIL_TIME);
 		let normalized: Context = context.map(|context| Arc::new(context.with_replaced_footprint_and_time(footprint, time)));
-		let output = evaluated_output(tree.evaluate(content_node, &normalized).ok()?)?;
+		let output = evaluated_output(executor.evaluate(graph, content_node, &normalized)?)?;
 
 		let content = if output.is::<List<Graphic>>() {
 			Self::Graphics(*output.downcast().ok()?)
@@ -372,6 +370,7 @@ mod tests {
 	use crate::test_utils::test_prelude::*;
 	use glam::UVec2;
 	use graph_craft::document::NodeId;
+	use graph_executor::NodeKey;
 	use graphene_std::application_io::TimingInformation;
 	use interpreted_executor::layer_paths::layer_path_writer_id;
 
@@ -388,8 +387,8 @@ mod tests {
 		editor.dispatch(Message::Wake);
 	}
 
-	fn compiled_id(editor: &EditorTestUtils, path: &[NodeId]) -> Option<NodeId> {
-		editor.runtime.executor.tree().source_map().get(path).map(|(id, _)| *id)
+	fn compiled_id(editor: &EditorTestUtils, path: &[NodeId]) -> Option<NodeKey> {
+		editor.runtime.executor.node_at(&editor.runtime.viewport, path)
 	}
 
 	#[tokio::test]

@@ -11,11 +11,10 @@ use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NetworkLocation, NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
 use graph_craft::proto::ProtoNetwork;
-use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues};
+use graph_executor::{Environment, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor};
 use graphene_std::application_io::ApplicationIo;
 use graphene_std::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
-use graphene_std::{Context, Poll, SourceId};
-use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
+use graphene_std::{Context, Poll};
 use interpreted_executor::layer_paths::write_layer_paths;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use std::collections::HashMap;
@@ -79,59 +78,33 @@ pub enum GraphCompiler {
 	New,
 }
 
-/// A runnable graph that renders a document for a context.
-pub trait GraphOutput {
-	fn execute(&self, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>>;
-	/// The async sources whose finished tasks should invalidate the caches reading them.
-	fn sources(&self) -> Vec<SourceId>;
-}
-
-pub struct InterpretedOutput {
-	executor: DynamicExecutor,
-	output: OutputHandle,
-}
-
-impl InterpretedOutput {
+impl GraphCompiler {
 	#[must_use]
-	pub fn new(executor: DynamicExecutor, output: OutputHandle) -> Self {
-		Self { executor, output }
+	pub fn executor(self) -> Box<dyn GraphExecutor> {
+		match self {
+			GraphCompiler::Legacy => Box::new(LegacyGraphExecutor::default()),
+			GraphCompiler::New => Box::new(GraphRuntimeExecutor::default()),
+		}
 	}
 }
 
-impl GraphOutput for InterpretedOutput {
-	fn execute(&self, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>> {
-		self.executor.execute(&self.output, context)
-	}
-
-	fn sources(&self) -> Vec<SourceId> {
-		self.executor.sources().copied().collect()
-	}
+/// A compiled graph and the executor that runs it.
+#[derive(Clone, Copy)]
+pub struct GraphOutput<'a> {
+	pub executor: &'a dyn GraphExecutor,
+	pub graph: &'a GraphHandle,
 }
 
-pub struct GraphRuntimeOutput {
-	graph: GraphRuntime,
-	document: DocumentHandle,
-}
-
-impl GraphOutput for GraphRuntimeOutput {
-	fn execute(&self, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>> {
-		self.graph.execute(&self.document, &context).map_err(|error| format!("{error:?}").into())
+impl GraphOutput<'_> {
+	pub fn execute(&self, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>> {
+		self.executor.execute(self.graph, context)
 	}
-
-	fn sources(&self) -> Vec<SourceId> {
-		self.graph.sources().copied().collect()
-	}
-}
-
-/// A document compiled by one of the [`GraphCompiler`]s.
-pub enum CompiledNetwork {
-	Proto(ProtoNetwork),
-	GraphRuntime(Box<GraphRuntimeOutput>),
 }
 
 /// A document compiled against a GPU context, ready to turn into a [`Renderer`].
 pub struct CompiledDocument {
-	pub network: CompiledNetwork,
+	executor: Box<dyn GraphExecutor>,
+	graph: GraphHandle,
 	application_io: Arc<PlatformApplicationIo>,
 	runtime: AsyncRuntime,
 	spawner: Arc<TokioSpawner>,
@@ -174,46 +147,48 @@ pub fn compile_graph(mut network: NodeNetwork, layers: &[Vec<NodeId>], editor_ap
 	Ok(compiled_network.network)
 }
 
-/// Compile `network` with the new compiler inside a render environment, writing the path of each of its `layers` onto what that layer renders.
-pub fn compile_graph_with_graph_runtime(
+/// The proto network of `document` as the legacy compiler builds it, for printing.
+pub async fn compile_proto_network(document: OpenedDocument) -> Result<ProtoNetwork, Box<dyn Error>> {
+	let (_, editor_api) = editor_api(document.gdd.as_ref()).await;
+	let runtime = AsyncRuntime::new(Arc::new(TokioSpawner::default()));
+	compile_graph(document.network, &document.layers, editor_api, document.gdd.as_ref(), runtime.handle())
+}
+
+/// Compile `network` into `graph`, writing the path of each of its `layers` onto what that layer renders.
+pub fn compile_into(
+	executor: &mut dyn GraphExecutor,
+	graph: &GraphHandle,
 	mut network: NodeNetwork,
 	layers: &[Vec<NodeId>],
-	editor_api: Arc<PlatformEditorApi>,
 	gdd: Option<&GddV1>,
+	editor_api: Arc<PlatformEditorApi>,
 	runtime: RuntimeHandle,
-) -> Result<GraphRuntimeOutput, Box<dyn Error>> {
+) -> Result<(), Box<dyn Error>> {
 	write_layer_paths(&mut network, layers);
 	let resources = gdd
 		.into_iter()
 		.flat_map(|gdd| gdd.registry().resources.iter().filter_map(|(&id, resource)| Some((id, resource.hash?))))
 		.collect();
 
-	let mut graph = GraphRuntime::new(HostValues { editor_api, runtime, resources })?;
-	let document = graph.add_document(Environment::Render)?;
-	graph.replace_document(&document, &network)?;
-	graph.update();
-
-	for warning in graph.warnings(&document) {
+	let warnings = executor.compile(graph, network, &HostValues { editor_api, runtime, resources })?;
+	for warning in &warnings {
 		eprintln!("{warning:?}");
 	}
-	if let Some(Err(error)) = graph.status(&document) {
-		return Err(format!("{error:?}").into());
-	}
-	Ok(GraphRuntimeOutput { graph, document })
+	Ok(())
 }
 
 pub async fn compile_document(document: OpenedDocument, compiler: GraphCompiler) -> Result<CompiledDocument, Box<dyn Error>> {
 	let (application_io, editor_api) = editor_api(document.gdd.as_ref()).await;
 	let spawner = Arc::new(TokioSpawner::default());
 	let runtime = AsyncRuntime::new(spawner.clone());
-	let (network, layers, gdd) = (document.network, &document.layers, document.gdd.as_ref());
-	let network = match compiler {
-		GraphCompiler::Legacy => CompiledNetwork::Proto(compile_graph(network, layers, editor_api, gdd, runtime.handle())?),
-		GraphCompiler::New => CompiledNetwork::GraphRuntime(Box::new(compile_graph_with_graph_runtime(network, layers, editor_api, gdd, runtime.handle())?)),
-	};
+
+	let mut executor = compiler.executor();
+	let graph = executor.add_graph(Environment::Render);
+	compile_into(executor.as_mut(), &graph, document.network, &document.layers, document.gdd.as_ref(), editor_api, runtime.handle())?;
 
 	Ok(CompiledDocument {
-		network,
+		executor,
+		graph,
 		application_io,
 		runtime,
 		spawner,
@@ -222,18 +197,7 @@ pub async fn compile_document(document: OpenedDocument, compiler: GraphCompiler)
 
 impl CompiledDocument {
 	pub fn into_renderer(self) -> Result<Renderer, Box<dyn Error>> {
-		let graph: Box<dyn GraphOutput> = match self.network {
-			CompiledNetwork::Proto(proto_network) => {
-				let mut executor = DynamicExecutor::default();
-				let output = executor.insert(proto_network).map_err(|errors| {
-					let messages: Vec<String> = errors.iter().map(|error| format!("{error:?}")).collect();
-					messages.join("\n")
-				})?;
-				Box::new(InterpretedOutput { executor, output })
-			}
-			CompiledNetwork::GraphRuntime(output) => output,
-		};
-		self.runtime.update_sources(&graph.sources());
+		self.runtime.update_sources(&self.executor.sources());
 
 		let device = self.application_io.gpu_executor().ok_or("No GPU executor is available")?.context().device.clone();
 		let polling = Arc::new(AtomicBool::new(true));
@@ -248,7 +212,8 @@ impl CompiledDocument {
 		});
 
 		Ok(Renderer {
-			graph,
+			executor: self.executor,
+			graph: self.graph,
 			application_io: self.application_io,
 			runtime: self.runtime,
 			spawner: self.spawner,
@@ -259,7 +224,8 @@ impl CompiledDocument {
 
 /// Executes a compiled document, polling its GPU device until dropped.
 pub struct Renderer {
-	pub graph: Box<dyn GraphOutput>,
+	executor: Box<dyn GraphExecutor>,
+	graph: GraphHandle,
 	pub runtime: AsyncRuntime,
 	pub spawner: Arc<TokioSpawner>,
 	application_io: Arc<PlatformApplicationIo>,
@@ -271,14 +237,22 @@ impl Renderer {
 		self.application_io.gpu_executor().expect("a renderer is only built with a GPU executor")
 	}
 
+	#[must_use]
+	pub fn output(&self) -> GraphOutput<'_> {
+		GraphOutput {
+			executor: self.executor.as_ref(),
+			graph: &self.graph,
+		}
+	}
+
 	/// Fit `settings` to the artwork, unless they give a size.
 	pub async fn frame(&self, settings: export::ExportSettings) -> Result<export::ExportSettings, Box<dyn Error>> {
-		settings.framed(self.graph.as_ref(), &self.runtime, &self.spawner).await
+		settings.framed(self.output(), &self.runtime, &self.spawner).await
 	}
 
 	/// Render one frame at `animation_time`.
 	pub async fn render(&self, settings: export::ExportSettings, animation_time: std::time::Duration) -> Result<export::RenderedFrame, Box<dyn Error>> {
-		export::render_frame(self.graph.as_ref(), self.wgpu_executor(), settings, animation_time, &self.runtime, &self.spawner).await
+		export::render_frame(self.output(), self.wgpu_executor(), settings, animation_time, &self.runtime, &self.spawner).await
 	}
 }
 
