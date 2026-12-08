@@ -1,12 +1,15 @@
 //! Migrations of the nodes in `blending_nodes`.
 
 mod bevel_and_emboss_v1;
+mod bevel_and_emboss_v2;
 mod drop_shadow_v1;
 mod inner_glow_v1;
 mod inner_shadow_v1;
 mod outer_glow_v1;
 mod outline_v1;
 mod outline_v2;
+mod outline_v3;
 mod paint_overlay_from_color_overlay;
+mod paint_overlay_v2;
 mod renames;
 mod satin_v1;

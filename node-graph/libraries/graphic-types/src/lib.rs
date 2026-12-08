@@ -14,7 +14,7 @@ pub use vector_types;
 pub use adjustment::Adjustment;
 pub use appearance::{Appearance, Cover, CoverPlacement, Coverage, FillAndStroke, stamp_coverage};
 pub use artboard::Artboard;
-pub use effects::{BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, OutlineFill, fitted_paint, stamp_effect};
+pub use effects::{BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, OutlineFill, stamp_effect};
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};
 
 pub mod migrations {

@@ -388,10 +388,7 @@ fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill
 	let square = Rect::new(min, min, max, max);
 
 	// The effects' drawn paints, drawn as the renderer does for content placed in the scene's space
-	let paints: Vec<graphic_types::Graphic> = (effects.iter())
-		.flat_map(|operation| operation.drawn_paints())
-		.map(|paint| graphic_types::fitted_paint(paint, [glam::DVec2::splat(min), glam::DVec2::splat(max)]).unwrap_or_else(|| paint.clone()))
-		.collect();
+	let paints: Vec<graphic_types::Graphic> = (effects.iter()).flat_map(|operation| operation.drawn_paints()).cloned().collect();
 	let mut draw_paint = |index: usize, scene: &mut VelloSceneBuilder| {
 		if let Some(paint) = paints.get(index) {
 			paint.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default().for_pattern());
@@ -790,7 +787,7 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 }
 
 #[test]
-fn paint_overlays_stretch_unplaced_paints_across_the_content() {
+fn paint_overlays_draw_paints_by_their_own_placement() {
 	use core_types::Color as GraphicColor;
 	use core_types::blending::BlendMode;
 	use core_types::list::Item;
@@ -806,23 +803,26 @@ fn paint_overlays_stretch_unplaced_paints_across_the_content() {
 	};
 	let reddish = |[red, green, blue, alpha]: [u8; 4]| red > 200 && green < 64 && blue < 64 && alpha == 255;
 	let bluish = |[red, green, blue, alpha]: [u8; 4]| blue > 200 && red < 64 && green < 64 && alpha == 255;
+	let across_square = DAffine2::from_translation(glam::DVec2::splat(30.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
 
-	// A gradient from red to blue runs from the square's left edge to its right edge
+	// A gradient from red to blue placed across the square runs from its left edge to its right edge
 	let stops = [(0., GraphicColor::RED), (1., GraphicColor::BLUE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
-	let Some(pixels) = render_square_with_effects(vec![overlay(Graphic::from(Gradient::new(stops)))], 1., 30., 80., size) else {
+	let gradient = Item::new_from_element(Gradient::new(stops)).with_attribute(core_types::ATTR_TRANSFORM, across_square);
+	let Some(pixels) = render_square_with_effects(vec![overlay(Graphic::from(gradient))], 1., 30., 80., size) else {
 		return;
 	};
 	assert!(reddish(pixel(&pixels, size, 31, 55)), "the start at the left edge: {:?}", pixel(&pixels, size, 31, 55));
 	assert!(bluish(pixel(&pixels, size, 78, 55)), "the end at the right edge: {:?}", pixel(&pixels, size, 78, 55));
 	assert_eq!(pixel(&pixels, size, 25, 55)[3], 0, "nothing outside the content");
 
-	// An image of a red pixel beside a blue one covers the square, each pixel half of it
+	// An image of a red pixel beside a blue one placed across the square covers it, each pixel half of it
 	let image = Image {
 		width: 2,
 		height: 1,
 		data: vec![GraphicColor::RED, GraphicColor::BLUE],
 	};
-	let Some(pixels) = render_square_with_effects(vec![overlay(Graphic::from(Item::new_from_element(Raster::new_cpu(image))))], 1., 30., 80., size) else {
+	let image = Item::new_from_element(Raster::new_cpu(image)).with_attribute(core_types::ATTR_TRANSFORM, across_square);
+	let Some(pixels) = render_square_with_effects(vec![overlay(Graphic::from(image))], 1., 30., 80., size) else {
 		return;
 	};
 	assert!(reddish(pixel(&pixels, size, 35, 40)), "the left half: {:?}", pixel(&pixels, size, 35, 40));
@@ -1155,9 +1155,24 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 				}
 			}
 			let uploaded: Raster<GPU> = Raster::new_cpu(image).convert(Footprint::DEFAULT, executor.clone());
+
+			// The paints lie in the content's own space, the raster's unit square, where the render's are placed in the render's
+			let in_raster_space = |effects: &[EffectOperation]| -> Vec<EffectOperation> {
+				let to_unit_square = DAffine2::from_scale(size.as_dvec2()).inverse();
+				(effects.iter().cloned())
+					.map(|operation| match operation {
+						EffectOperation::PaintOverlay { paint, blend_mode, opacity } => EffectOperation::PaintOverlay {
+							paint: Graphic::Graphic(Box::new(Item::new_from_element(paint).with_attribute(ATTR_TRANSFORM, to_unit_square))),
+							blend_mode,
+							opacity,
+						},
+						operation => operation,
+					})
+					.collect()
+			};
 			let item = Item::new_from_element(uploaded)
 				.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size.as_dvec2()))
-				.with_attribute(ATTR_EFFECTS, Effects::from_operations(effects.clone()))
+				.with_attribute(ATTR_EFFECTS, Effects::from_operations(in_raster_space(&effects)))
 				.with_attribute(ATTR_OPACITY_FILL, fill as f64);
 			let evaluated = evaluate_raster_effects(item, &pipeline).unwrap();
 			assert!(evaluated.attribute::<Effects>(ATTR_EFFECTS).is_none(), "the effects are used up");
