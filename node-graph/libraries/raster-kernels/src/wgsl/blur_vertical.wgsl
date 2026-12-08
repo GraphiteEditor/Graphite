@@ -6,7 +6,7 @@ struct BlurSum {
 fn blur_tap_weight(coord: vec2<i32>, offset: i32) -> f32 {
 	let parameters = params();
 	let coverage = blur_coverage(coord + vec2<i32>(0, offset), parameters.full_size, parameters.scale).y;
-	return blur_weight(abs(offset), parameters.radius, parameters.box_blur) * coverage;
+	return blur_weight(abs(offset), parameters.radius, parameters.shape) * coverage;
 }
 
 fn blur_side(coord: vec2<i32>, direction: i32, taps: i32) -> BlurSum {

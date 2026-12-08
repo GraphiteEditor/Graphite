@@ -9,7 +9,7 @@ use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::Adjustment;
 use graphic_types::generator::GeneratorPattern;
 use raster_kernels::adjustments::{AdjustmentVisitor, visit_kernel};
-use raster_kernels::blur::{BlurHalve, BlurHorizontal, BlurPass, BlurSpace, BlurUpsample, BlurVertical, MAX_BLUR_REACH, blur_extent};
+use raster_kernels::blur::{BlurHalve, BlurHorizontal, BlurPass, BlurShape, BlurSpace, BlurUpsample, BlurVertical, MAX_BLUR_REACH, blur_extent};
 use raster_kernels::generators::visit_generator_kernel;
 use raster_kernels::{GpuParams, MapColor, RasterKernel, RasterKernelVisitor, ToGpuParams, map_color_module, raster_kernel_module};
 use raster_types::{GPU, ImageError, Raster, Storage};
@@ -141,6 +141,11 @@ fn unplaced_input(raster: &Raster<GPU>) -> Vec<RasterKernelInput<'_>> {
 /// Each pass sums premultiplied colors into a [`FILTERABLE_FORMAT`] intermediate, and a kernel reaching past [`MAX_BLUR_REACH`] runs on the image halved
 /// until it fits, weighing each halved texel by how much of the image it covers, then is scaled back up bilinearly.
 pub fn blur_raster(raster: &Raster<GPU>, radius: f64, box_blur: bool, space: BlurSpace, pipeline: &WgpuPipelineCache) -> Result<Raster<GPU>, NodeError> {
+	blur_raster_shaped(raster, radius, BlurShape::of_box(box_blur), space, pipeline)
+}
+
+/// Blurs a raster like [`blur_raster`], weighing the texels around each one by `shape`.
+pub fn blur_raster_shaped(raster: &Raster<GPU>, radius: f64, shape: BlurShape, space: BlurSpace, pipeline: &WgpuPipelineCache) -> Result<Raster<GPU>, NodeError> {
 	if radius < 0.1 || raster.is_empty() {
 		return Ok(raster.clone());
 	}
@@ -149,7 +154,7 @@ pub fn blur_raster(raster: &Raster<GPU>, radius: f64, box_blur: bool, space: Blu
 	let full_size = size.as_ivec2().to_array();
 
 	let mut levels = 0;
-	while blur_extent(radius, box_blur, 1 << levels).1 > MAX_BLUR_REACH {
+	while blur_extent(radius, shape, 1 << levels).1 > MAX_BLUR_REACH {
 		levels += 1;
 	}
 	let level_size = |level: u32| size.map(|side| side.div_ceil(1 << level));
@@ -164,11 +169,11 @@ pub fn blur_raster(raster: &Raster<GPU>, radius: f64, box_blur: bool, space: Blu
 		source = run_raster_kernel_with_format(&kernel, unplaced_input(&source), level_size(level), FILTERABLE_FORMAT, pipeline)?;
 	}
 
-	let (radius, reach) = blur_extent(radius, box_blur, 1 << levels);
+	let (radius, reach) = blur_extent(radius, shape, 1 << levels);
 	let pass = BlurPass {
 		radius,
 		reach,
-		box_blur,
+		shape,
 		space: if levels == 0 { space } else { BlurSpace::Premultiplied },
 		scale: 1 << levels,
 		full_size,

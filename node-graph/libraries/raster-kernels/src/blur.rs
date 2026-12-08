@@ -9,9 +9,14 @@ pub const MAX_BLUR_REACH: i32 = 64;
 ///
 /// A box covers its whole texels and a fraction of the texel at each end, which keeps the window as wide as the whole pixel window of the unhalved image once halved,
 /// and a Gaussian leaves out the blur that halving and doubling the image add.
-pub fn blur_extent(radius: f64, box_blur: bool, scale: u32) -> (f32, i32) {
+pub fn blur_extent(radius: f64, shape: BlurShape, scale: u32) -> (f32, i32) {
 	let scale = scale as f64;
-	if box_blur {
+	if shape == BlurShape::Tent {
+		// A tent weighs each texel by how far short of the radius it lies, which halving leaves as it is at the coarser scale
+		let radius = radius / scale;
+		return (radius as f32, radius.ceil() as i32);
+	}
+	if shape == BlurShape::Box {
 		let radius = ((radius as i32) as f64 + 0.5) / scale - 0.5;
 		(radius as f32, radius.ceil() as i32)
 	} else {
@@ -19,6 +24,32 @@ pub fn blur_extent(radius: f64, box_blur: bool, scale: u32) -> (f32, i32) {
 		(radius as f32, (3. * radius).ceil() as i32)
 	}
 }
+
+/// How a blur weighs the texels around each one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum BlurShape {
+	/// A Gaussian of the radius as its standard deviation.
+	Gaussian,
+	/// An even average of the texels within the radius.
+	Box,
+	/// Texels weighed by how far short of the radius they lie, like two boxes of half the radius in turn, which shadows and glows soften by.
+	Tent,
+}
+
+impl BlurShape {
+	pub fn of_box(box_blur: bool) -> Self {
+		if box_blur { Self::Box } else { Self::Gaussian }
+	}
+}
+
+impl From<BlurShape> for u32 {
+	fn from(shape: BlurShape) -> Self {
+		shape as u32
+	}
+}
+
+gpu_param_enum!(u32: BlurShape);
 
 /// The colors a blur pass reads from its input or writes to its output, around the premultiplied colors it sums.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +94,7 @@ gpu_params! {
 	pub struct BlurPass {
 		pub radius: f32,
 		pub reach: i32,
-		pub box_blur: bool,
+		pub shape: BlurShape,
 		pub space: BlurSpace,
 		pub scale: i32,
 		pub full_size: [i32; 2],

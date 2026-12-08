@@ -1,8 +1,8 @@
 use crate::raster_kernel::raster_kernel_pipeline;
 use core_types::blending::BlendMode;
 use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPACE, Item, List};
+use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_OPACITY_FILL, CacheHash, Color, Ctx, Interrupt, NodeError};
-use glam::DVec2;
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, Effect, EffectOperation, Effects, GlowSource, Graphic, Vector, stamp_effect};
 use raster_kernels::adjustments::{adjust_color, adjust_gradient, preserves_alpha};
@@ -81,7 +81,7 @@ fn apply_effect<T: ApplyEffect>(content: Item<T>, operation: EffectOperation, pi
 }
 
 /// Blurs the input graphics, whether vector shapes, images, or text.
-#[node_macro::node(category("Raster: Filter"), icon("NodeBlur"))]
+#[node_macro::node(category("Raster: Filter"), icon("NodeBlur"), path(blending_nodes::effects), version(2))]
 fn blur<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to blur.
@@ -111,85 +111,113 @@ fn blur<T: ApplyEffect>(
 }
 
 /// Casts a soft shadow of the input graphics' silhouette beneath them.
-#[node_macro::node(category("Raster: Effect"), icon("NodeBlur"))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeDropShadow"), path(blending_nodes::effects))]
 fn drop_shadow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content casting the shadow.
 	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
 	content: Item<T>,
 	/// The shadow's color, with its opacity.
-	#[default("#00000080")]
+	#[default("#000000bf")]
 	color: Item<Color>,
-	/// How far the shadow sits from the content.
+	/// The direction the light comes from, which the shadow falls away from.
+	#[unit("°")]
+	#[range]
+	#[soft(-180..180)]
+	#[default(120.)]
+	angle: Item<f64>,
+	/// How far the shadow falls from the content.
 	#[unit(" px")]
-	#[default(4., 4.)]
-	offset: Item<DVec2>,
-	/// How soft the shadow's edges are.
+	#[hard(0..)]
+	#[default(5.)]
+	distance: Item<f64>,
+	/// How much of the size hardens the shadow by growing its edge outward, rather than softening it.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	spread: Item<f64>,
+	/// How far the shadow reaches past the content's silhouette.
 	#[unit(" px")]
 	#[range]
 	#[hard(0..)]
-	#[soft(..100)]
-	#[default(4.)]
-	blur: Item<f64>,
-	/// How far the shadow grows past the content's silhouette before it softens.
-	#[unit(" px")]
-	#[hard(0..)]
-	spread: Item<f64>,
+	#[soft(..250)]
+	#[default(5.)]
+	size: Item<f64>,
+	/// Reshapes how the shadow's strength falls off across its size.
+	contour: Item<TransferCurve>,
+	/// Hides the shadow behind the content even where the content's fill is faded.
+	#[default(true)]
+	knockout: Item<bool>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	apply_effect(
 		content,
 		EffectOperation::DropShadow {
 			color: *color.element(),
-			offset: *offset.element(),
-			blur: *blur.element(),
+			angle: *angle.element(),
+			distance: *distance.element(),
 			spread: *spread.element(),
+			size: *size.element(),
+			contour: contour.into_element(),
+			knockout: *knockout.element(),
 		},
 		pipeline,
 	)
 }
 
 /// Casts a soft shadow inward from the edges of the input graphics, as if they were cut out of the surface.
-#[node_macro::node(category("Raster: Effect"), icon("NodeBlur"))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeInnerShadow"), path(blending_nodes::effects))]
 fn inner_shadow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content the shadow falls inside.
 	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
 	content: Item<T>,
 	/// The shadow's color, with its opacity.
-	#[default("#00000080")]
+	#[default("#000000bf")]
 	color: Item<Color>,
-	/// How far the shadow sits from the edges it falls from.
+	/// The direction the light comes from, which the edges facing it cast the shadow away from.
+	#[unit("°")]
+	#[range]
+	#[soft(-180..180)]
+	#[default(120.)]
+	angle: Item<f64>,
+	/// How far the shadow falls from the edges casting it.
 	#[unit(" px")]
-	#[default(4., 4.)]
-	offset: Item<DVec2>,
-	/// How soft the shadow's edges are.
+	#[hard(0..)]
+	#[default(5.)]
+	distance: Item<f64>,
+	/// How much of the size hardens the shadow by growing its edge inward, rather than softening it.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	choke: Item<f64>,
+	/// How far the shadow reaches in from the content's edges.
 	#[unit(" px")]
 	#[range]
 	#[hard(0..)]
-	#[soft(..100)]
-	#[default(4.)]
-	blur: Item<f64>,
-	/// How far the shadow reaches in from the content's edges before it softens.
-	#[unit(" px")]
-	#[hard(0..)]
-	spread: Item<f64>,
+	#[soft(..250)]
+	#[default(5.)]
+	size: Item<f64>,
+	/// Reshapes how the shadow's strength falls off across its size.
+	contour: Item<TransferCurve>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	apply_effect(
 		content,
 		EffectOperation::InnerShadow {
 			color: *color.element(),
-			offset: *offset.element(),
-			blur: *blur.element(),
-			spread: *spread.element(),
+			angle: *angle.element(),
+			distance: *distance.element(),
+			choke: *choke.element(),
+			size: *size.element(),
+			contour: contour.into_element(),
 		},
 		pipeline,
 	)
 }
 
 /// Surrounds the input graphics with a soft glow of their silhouette.
-#[node_macro::node(category("Raster: Effect"), icon("NodeBlur"))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), path(blending_nodes::effects))]
 fn outer_glow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to glow around.
@@ -198,32 +226,33 @@ fn outer_glow<T: ApplyEffect>(
 	/// The glow's color, with its opacity.
 	#[default("#ffffbebf")]
 	color: Item<Color>,
-	/// How soft the glow's edges are.
+	/// How much of the size hardens the glow by growing its edge outward, rather than softening it.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	spread: Item<f64>,
+	/// How far the glow reaches past the content's silhouette.
 	#[unit(" px")]
 	#[range]
 	#[hard(0..)]
-	#[soft(..100)]
-	#[default(8.)]
-	blur: Item<f64>,
-	/// How far the glow grows past the content's silhouette before it softens.
-	#[unit(" px")]
-	#[hard(0..)]
-	spread: Item<f64>,
+	#[soft(..250)]
+	#[default(5.)]
+	size: Item<f64>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	apply_effect(
 		content,
 		EffectOperation::OuterGlow {
 			color: *color.element(),
-			blur: *blur.element(),
 			spread: *spread.element(),
+			size: *size.element(),
 		},
 		pipeline,
 	)
 }
 
 /// Glows inward from the edges of the input graphics, or outward from their center.
-#[node_macro::node(category("Raster: Effect"), icon("NodeBlur"))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeInnerGlow"), path(blending_nodes::effects))]
 fn inner_glow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to glow within.
@@ -232,35 +261,36 @@ fn inner_glow<T: ApplyEffect>(
 	/// The glow's color, with its opacity.
 	#[default("#ffffbebf")]
 	color: Item<Color>,
-	/// How soft the glow's edges are.
+	/// Whether the glow starts from the edges or the center.
+	source: Item<GlowSource>,
+	/// How much of the size hardens the glow by growing its edge inward, rather than softening it.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	choke: Item<f64>,
+	/// How far the glow reaches in from the content's edges.
 	#[unit(" px")]
 	#[range]
 	#[hard(0..)]
-	#[soft(..100)]
-	#[default(8.)]
-	blur: Item<f64>,
-	/// How far the glow grows into the content before it softens.
-	#[unit(" px")]
-	#[hard(0..)]
-	choke: Item<f64>,
-	/// Whether the glow starts from the edges or the center.
-	source: Item<GlowSource>,
+	#[soft(..250)]
+	#[default(5.)]
+	size: Item<f64>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	apply_effect(
 		content,
 		EffectOperation::InnerGlow {
 			color: *color.element(),
-			blur: *blur.element(),
-			choke: *choke.element(),
 			source: *source.element(),
+			choke: *choke.element(),
+			size: *size.element(),
 		},
 		pipeline,
 	)
 }
 
 /// Shades the inside of the input graphics with soft, glossy bands that follow their shape.
-#[node_macro::node(category("Raster: Effect"), icon("NodeBlur"))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeSatin"), path(blending_nodes::effects))]
 fn satin<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to shade.
@@ -269,17 +299,26 @@ fn satin<T: ApplyEffect>(
 	/// The shading's color, with its opacity.
 	#[default("#00000080")]
 	color: Item<Color>,
-	/// How far apart the bands are drawn, and in which direction.
+	/// The direction the two casts of the content's silhouette are moved along, one each way, which the bands run across.
+	#[unit("°")]
+	#[range]
+	#[soft(-180..180)]
+	#[default(19.)]
+	angle: Item<f64>,
+	/// How far each cast of the silhouette is moved, which sets how far apart the bands are.
 	#[unit(" px")]
-	#[default(10., 4.)]
-	offset: Item<DVec2>,
+	#[hard(0..)]
+	#[default(11.)]
+	distance: Item<f64>,
 	/// How soft the bands are.
 	#[unit(" px")]
 	#[range]
 	#[hard(0..)]
-	#[soft(..100)]
+	#[soft(..250)]
 	#[default(14.)]
-	blur: Item<f64>,
+	size: Item<f64>,
+	/// Reshapes the shading's strength across the bands.
+	contour: Item<TransferCurve>,
 	/// Shade where the bands overlap rather than where they don't.
 	#[default(true)]
 	invert: Item<bool>,
@@ -289,16 +328,18 @@ fn satin<T: ApplyEffect>(
 		content,
 		EffectOperation::Satin {
 			color: *color.element(),
-			offset: *offset.element(),
-			blur: *blur.element(),
+			angle: *angle.element(),
+			distance: *distance.element(),
+			size: *size.element(),
 			invert: *invert.element(),
+			contour: contour.into_element(),
 		},
 		pipeline,
 	)
 }
 
 /// Draws a band of color along the edge of the input graphics, outside, inside, or centered on it.
-#[node_macro::node(category("Raster: Effect"), icon("NodeBlur"))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeOutline"), path(blending_nodes::effects))]
 fn outline<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to outline.
@@ -331,7 +372,7 @@ fn outline<T: ApplyEffect>(
 }
 
 /// Raises the input graphics into a lit relief, with highlights on the slopes facing the light and shadows on those facing away.
-#[node_macro::node(name("Bevel & Emboss"), category("Raster: Effect"), icon("NodeBlur"))]
+#[node_macro::node(name("Bevel & Emboss"), category("Raster: Effect"), icon("NodeBevelAndEmboss"), path(blending_nodes::effects))]
 fn bevel_and_emboss<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to raise.
@@ -399,7 +440,7 @@ fn bevel_and_emboss<T: ApplyEffect>(
 }
 
 /// Paints over the input graphics within their shape, mixing the paint with their colors by a blend mode.
-#[node_macro::node(category("Raster: Effect"), icon("NodeColorOverlay"))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeColorOverlay"), path(blending_nodes::effects), version(2))]
 fn paint_overlay<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to paint over.
@@ -490,18 +531,24 @@ mod tests {
 	use core_types::poll::Poll;
 	use core_types::transform::Footprint;
 	use core_types::value::PrecomputedItemNode;
-	use glam::{DAffine2, UVec2};
+	use glam::{DAffine2, DVec2, UVec2};
 	use graphic_types::Effects;
 	use graphic_types::raster_types::{Image, Storage};
 	use wgpu_executor::WgpuExecutor;
 	use wgpu_executor::shader_runtime::raster_kernel_runtime::RasterKernelRuntime;
 
-	const SHADOW: EffectOperation = EffectOperation::DropShadow {
-		color: Color::BLACK,
-		offset: DVec2::new(2., 0.),
-		blur: 0.,
-		spread: 0.,
-	};
+	/// A hard black shadow two document pixels to the right, which reaches a pixel farther for the falloff a softer one would have.
+	fn shadow() -> EffectOperation {
+		EffectOperation::DropShadow {
+			color: Color::BLACK,
+			angle: 180.,
+			distance: 2.,
+			spread: 0.,
+			size: 0.,
+			contour: TransferCurve::default(),
+			knockout: true,
+		}
+	}
 
 	#[test]
 	fn a_cpu_raster_is_stamped_and_a_gpu_raster_carried_out() {
@@ -515,19 +562,19 @@ mod tests {
 			let transform = DAffine2::from_scale(DVec2::splat(4.));
 
 			// The CPU raster keeps its pixels and carries the effect
-			let stamped = Raster::<CPU>::apply_effect(Item::new_from_element(cpu).with_attribute(ATTR_TRANSFORM, transform), SHADOW, &pipeline).unwrap();
+			let stamped = Raster::<CPU>::apply_effect(Item::new_from_element(cpu).with_attribute(ATTR_TRANSFORM, transform), shadow(), &pipeline).unwrap();
 			assert_eq!(stamped.attribute::<Effects>(ATTR_EFFECTS).map(Effects::len), Some(1));
 			assert_eq!((stamped.element().width, stamped.element().height), (4, 4));
 
-			// The GPU raster grows by the two pixels the shadow reaches to each side and grows its coverage to hold them, keeping its transform
-			let carried_out = Raster::<GPU>::apply_effect(Item::new_from_element(gpu).with_attribute(ATTR_TRANSFORM, transform), SHADOW, &pipeline).unwrap();
+			// The GPU raster grows by the three pixels the shadow reaches to each side and grows its coverage to hold them, keeping its transform
+			let carried_out = Raster::<GPU>::apply_effect(Item::new_from_element(gpu).with_attribute(ATTR_TRANSFORM, transform), shadow(), &pipeline).unwrap();
 			assert!(carried_out.attribute::<Effects>(ATTR_EFFECTS).is_none());
-			assert_eq!(carried_out.element().size(), UVec2::splat(8));
+			assert_eq!(carried_out.element().size(), UVec2::splat(10));
 			let item_transform: DAffine2 = carried_out.attribute_cloned_or_default(ATTR_TRANSFORM);
 			assert_eq!(item_transform, transform);
 			let placement = item_transform * carried_out.element().coverage();
-			assert_eq!(placement.transform_point2(DVec2::ZERO), DVec2::splat(-2.));
-			assert_eq!(placement.transform_point2(DVec2::ONE), DVec2::splat(6.));
+			assert_eq!(placement.transform_point2(DVec2::ZERO), DVec2::splat(-3.));
+			assert_eq!(placement.transform_point2(DVec2::ONE), DVec2::splat(7.));
 		});
 	}
 
@@ -562,7 +609,7 @@ mod tests {
 			let gpu: Raster<GPU> = Raster::new_cpu(Image::new(4, 4, Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
 			let transform = DAffine2::from_translation(DVec2::new(10., 20.)) * DAffine2::from_scale(DVec2::splat(4.));
 
-			let carried_out = Raster::<GPU>::apply_effect(Item::new_from_element(gpu).with_attribute(ATTR_TRANSFORM, transform), SHADOW, &pipeline).unwrap();
+			let carried_out = Raster::<GPU>::apply_effect(Item::new_from_element(gpu).with_attribute(ATTR_TRANSFORM, transform), shadow(), &pipeline).unwrap();
 
 			assert_eq!(carried_out.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM), transform);
 			assert_ne!(carried_out.element().coverage(), DAffine2::IDENTITY);
@@ -586,10 +633,10 @@ mod tests {
 			let gpu: Raster<GPU> = Raster::new_cpu(Image::new(4, 4, Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
 			let item = Item::new_from_element(gpu.with_coverage(coverage)).with_attribute(ATTR_TRANSFORM, transform);
 
-			let carried_out = Raster::<GPU>::apply_effect(item, SHADOW, &pipeline).unwrap();
+			let carried_out = Raster::<GPU>::apply_effect(item, shadow(), &pipeline).unwrap();
 
 			assert_eq!(carried_out.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM), transform);
-			assert_eq!(carried_out.element().size(), UVec2::splat(8));
+			assert_eq!(carried_out.element().size(), UVec2::splat(10));
 			assert_color(color_at(&carried_out, DVec2::new(3.5, 4.5), &executor).await, Color::WHITE);
 			// The two document pixel offset lands the shadow over [4, 8], which it would only half reach if measured through the transform alone
 			assert_color(color_at(&carried_out, DVec2::new(7.5, 4.5), &executor).await, Color::BLACK);

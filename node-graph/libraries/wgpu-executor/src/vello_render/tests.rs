@@ -409,6 +409,51 @@ fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill
 	})
 }
 
+/// The light angle and distance casting a shadow or satin by `offset`.
+fn angle_and_distance(offset: glam::DVec2) -> (f64, f64) {
+	(offset.y.atan2(-offset.x).to_degrees(), offset.length())
+}
+
+/// A drop shadow cast by `offset`, of `size` with its `spread` percentage hardened.
+fn drop_shadow(color: core_types::Color, offset: glam::DVec2, size: f64, spread: f64) -> graphic_types::EffectOperation {
+	let (angle, distance) = angle_and_distance(offset);
+	graphic_types::EffectOperation::DropShadow {
+		color,
+		angle,
+		distance,
+		spread,
+		size,
+		contour: Default::default(),
+		knockout: true,
+	}
+}
+
+/// An inner shadow cast by `offset`, of `size` with its `choke` percentage hardened.
+fn inner_shadow(color: core_types::Color, offset: glam::DVec2, size: f64, choke: f64) -> graphic_types::EffectOperation {
+	let (angle, distance) = angle_and_distance(offset);
+	graphic_types::EffectOperation::InnerShadow {
+		color,
+		angle,
+		distance,
+		choke,
+		size,
+		contour: Default::default(),
+	}
+}
+
+/// A satin whose casts move by `offset` each way, of `size`.
+fn satin(color: core_types::Color, offset: glam::DVec2, size: f64, invert: bool) -> graphic_types::EffectOperation {
+	let (angle, distance) = angle_and_distance(offset);
+	graphic_types::EffectOperation::Satin {
+		color,
+		angle,
+		distance,
+		size,
+		invert,
+		contour: Default::default(),
+	}
+}
+
 /// The standard normal cumulative distribution, from the Abramowitz and Stegun approximation of the error function, accurate to 1e-7.
 fn normal_cdf(x: f64) -> f64 {
 	let z = x.abs() / std::f64::consts::SQRT_2;
@@ -454,12 +499,7 @@ fn shadows_and_glows_fall_where_they_should() {
 	let black = GraphicColor::BLACK;
 
 	// A hard drop shadow offset down and right shows past the square's bottom right corner, beneath it
-	let shadow = EffectOperation::DropShadow {
-		color: black,
-		offset: DVec2::new(10., 10.),
-		blur: 0.,
-		spread: 0.,
-	};
+	let shadow = drop_shadow(black, DVec2::new(10., 10.), 0., 0.);
 	let Some(pixels) = render_square_with_effects(vec![shadow.clone()], 1., 30., 80., size) else {
 		return;
 	};
@@ -473,12 +513,7 @@ fn shadows_and_glows_fall_where_they_should() {
 	assert_eq!(pixel(&pixels, size, 85, 85), [0, 0, 0, 255], "the shadow stays at full strength");
 
 	// An inner shadow darkens the content's top left edges from inside and stays within it
-	let inner_shadow = EffectOperation::InnerShadow {
-		color: black,
-		offset: DVec2::new(6., 6.),
-		blur: 0.,
-		spread: 0.,
-	};
+	let inner_shadow = inner_shadow(black, DVec2::new(6., 6.), 0., 0.);
 	let Some(pixels) = render_square_with_effects(vec![inner_shadow], 1., 30., 80., size) else {
 		return;
 	};
@@ -490,8 +525,8 @@ fn shadows_and_glows_fall_where_they_should() {
 	// A glow grown by its spread surrounds the content evenly
 	let glow = EffectOperation::OuterGlow {
 		color: GraphicColor::from_rgbaf32_unchecked(1., 0., 0., 1.),
-		blur: 0.,
-		spread: 5.,
+		spread: 100.,
+		size: 5.,
 	};
 	let Some(pixels) = render_square_with_effects(vec![glow], 1., 30., 80., size) else { return };
 	for (x, y) in [(27, 55), (82, 55), (55, 27), (55, 82)] {
@@ -517,9 +552,9 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	// A hard inner glow from the edges covers a band inside them, and one from the center covers the rest
 	let inner_glow = |source| EffectOperation::InnerGlow {
 		color: black,
-		blur: 0.,
-		choke: 3.,
 		source,
+		choke: 100.,
+		size: 3.,
 	};
 	let Some(pixels) = render_square(inner_glow(GlowSource::Edge)) else { return };
 	assert_eq!(pixel(&pixels, size, 31, 55), [0, 0, 0, 255], "the edge glows");
@@ -530,12 +565,7 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	assert_eq!(pixel(&pixels, size, 55, 55), [0, 0, 0, 255], "the center does");
 
 	// Satin shades where the two casts of the silhouette disagree, which for a horizontal offset is a band along each side
-	let satin = EffectOperation::Satin {
-		color: black,
-		offset: DVec2::new(10., 0.),
-		blur: 0.,
-		invert: false,
-	};
+	let satin = satin(black, DVec2::new(10., 0.), 0., false);
 	let Some(pixels) = render_square(satin) else { return };
 	assert_eq!(pixel(&pixels, size, 35, 55), [0, 0, 0, 255], "the left band");
 	assert_eq!(pixel(&pixels, size, 55, 55), white, "the middle, where both casts cover");
@@ -630,15 +660,9 @@ fn paint_overlays_stretch_unplaced_paints_across_the_content() {
 fn later_shadows_stack_over_earlier_ones_beneath_the_content() {
 	use core_types::Color as GraphicColor;
 	use glam::DVec2;
-	use graphic_types::EffectOperation;
 
 	let size = UVec2::new(128, 128);
-	let shadow = |color, offset: f64| EffectOperation::DropShadow {
-		color,
-		offset: DVec2::splat(offset),
-		blur: 0.,
-		spread: 0.,
-	};
+	let shadow = |color, offset: f64| drop_shadow(color, DVec2::splat(offset), 0., 0.);
 
 	// Both shadows are cast from the content rather than from each other, and the later one is on top where they overlap
 	let effects = vec![shadow(GraphicColor::BLACK, 10.), shadow(GraphicColor::from_rgbaf32_unchecked(0., 0., 1., 1.), 5.)];
@@ -658,12 +682,7 @@ fn nested_effects_groups_render_inside_out() {
 	let square = Rect::new(30., 30., 80., 80.);
 
 	// A hard shadow around a group whose content is itself a blurred square
-	let shadow = Effects::from_operations([EffectOperation::DropShadow {
-		color: GraphicColor::BLACK,
-		offset: DVec2::new(20., 0.),
-		blur: 0.,
-		spread: 0.,
-	}]);
+	let shadow = Effects::from_operations([drop_shadow(GraphicColor::BLACK, DVec2::new(20., 0.), 0., 0.)]);
 	let blur = Effects::from_operations([EffectOperation::Blur {
 		radius: 3.,
 		box_blur: false,
@@ -827,50 +846,30 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 		vec![blur(3., false, false)],
 		vec![blur(20., false, true)],
 		vec![blur(5.5, true, false)],
-		vec![EffectOperation::DropShadow {
-			color: shadow_color,
-			offset: DVec2::new(6.5, -3.),
-			blur: 4.,
-			spread: 2.,
-		}],
-		vec![EffectOperation::InnerShadow {
-			color: shadow_color,
-			offset: DVec2::new(4., 4.),
-			blur: 3.,
-			spread: 0.,
-		}],
+		vec![drop_shadow(shadow_color, DVec2::new(6.5, -3.), 6., 33.)],
+		vec![inner_shadow(shadow_color, DVec2::new(4., 4.), 3., 0.)],
 		vec![
 			EffectOperation::OuterGlow {
 				color: shadow_color,
-				blur: 6.,
-				spread: 3.,
+				spread: 50.,
+				size: 9.,
 			},
 			blur(2., false, false),
 		],
 		vec![EffectOperation::InnerGlow {
 			color: shadow_color,
-			blur: 5.,
-			choke: 2.,
 			source: GlowSource::Edge,
+			choke: 30.,
+			size: 7.,
 		}],
 		vec![EffectOperation::InnerGlow {
 			color: shadow_color,
-			blur: 8.,
-			choke: 0.,
 			source: GlowSource::Center,
+			choke: 0.,
+			size: 8.,
 		}],
-		vec![EffectOperation::Satin {
-			color: shadow_color,
-			offset: DVec2::new(7., 3.),
-			blur: 6.,
-			invert: true,
-		}],
-		vec![EffectOperation::Satin {
-			color: shadow_color,
-			offset: DVec2::new(-4., 9.),
-			blur: 3.,
-			invert: false,
-		}],
+		vec![satin(shadow_color, DVec2::new(7., 3.), 6., true)],
+		vec![satin(shadow_color, DVec2::new(-4., 9.), 3., false)],
 		vec![EffectOperation::Outline {
 			color: shadow_color,
 			weight: 6.,
@@ -902,12 +901,7 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 		vec![
 			blur(3., false, false),
 			EffectOperation::Adjustment(Adjustment::Invert),
-			EffectOperation::DropShadow {
-				color: shadow_color,
-				offset: DVec2::new(5., 5.),
-				blur: 2.,
-				spread: 0.,
-			},
+			drop_shadow(shadow_color, DVec2::new(5., 5.), 2., 0.),
 			EffectOperation::Adjustment(Adjustment::Exposure {
 				exposure: -0.5,
 				offset: 0.,

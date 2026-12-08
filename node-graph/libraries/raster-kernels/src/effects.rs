@@ -1,9 +1,10 @@
 //! The kernels of the passes that carry out an item's effects on the pixels of its content.
 //! They work on images of premultiplied gamma-encoded channels, as Vello GPU blends, and on coverage held in every channel.
 
-use crate::{RasterKernel, Wgsl, gpu_params};
+use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
 use core_types::Color;
 use core_types::blending::BlendMode;
+use core_types::transfer_curve::TransferCurve;
 
 /// A color as the premultiplied, gamma-encoded channels the passes work with, carried in a [`Color`] to be passed to them.
 pub fn premultiplied_gamma_channels(color: Color) -> Color {
@@ -128,13 +129,13 @@ impl RasterKernel for CompositeWithin {
 }
 
 gpu_params! {
-	/// The image with the shadows and glows beneath it, knocked out by the full-strength content.
+	/// The image with the shadows and glows beneath it, each already knocked out as far as the content hides it.
 	#[derive(Clone)]
 	pub struct CompositeBeneath {}
 }
 
 impl RasterKernel for CompositeBeneath {
-	const INPUTS: usize = 3;
+	const INPUTS: usize = 2;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(include_str!("wgsl/effect_composite_beneath.wgsl"))
 	}
@@ -274,5 +275,67 @@ impl RasterKernel for PaintOverlay {
 	const INPUTS: usize = 2;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(format!("{}\n{}", include_str!("wgsl/blending.wgsl"), include_str!("wgsl/effect_paint_overlay.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// What lies beneath the content (input 0) hidden behind the content at full strength (input 1), where the `fill` fades the content showing over it.
+	#[derive(Clone)]
+	pub struct KnockOut {
+		pub fill: f32,
+	}
+}
+
+impl RasterKernel for KnockOut {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_knock_out.wgsl"))
+	}
+}
+
+/// How many evenly spaced samples of a contour the passes look it up in, interpolating between them.
+pub const CONTOUR_TABLE_SIZE: usize = 1024;
+
+gpu_params! {
+	/// A shadow or glow's strength from 0 to 1, strengthened by its `range` fraction and, if it `reshapes`, reshaped by its `contour`.
+	#[derive(Clone)]
+	pub struct ShapeStrength {
+		pub range: f32,
+		pub reshapes: bool,
+		pub contour: Lut1d,
+	}
+}
+
+impl ShapeStrength {
+	/// The kernel shaping a strength by its `range` percentage and `contour`, or `None` where they leave it as it is.
+	pub fn new(range: f64, contour: &TransferCurve) -> Option<Self> {
+		if range >= 100. && contour.is_identity() {
+			return None;
+		}
+
+		let reshapes = !contour.is_identity();
+		let entries = match reshapes {
+			true => {
+				let evaluator = contour.evaluator();
+				let last = (CONTOUR_TABLE_SIZE - 1) as f64;
+				(0..CONTOUR_TABLE_SIZE)
+					.map(|index| Color::from_rgbaf32_unchecked(0., 0., 0., evaluator.evaluate(index as f64 / last).clamp(0., 1.) as f32))
+					.collect()
+			}
+			false => vec![Color::TRANSPARENT, Color::BLACK],
+		};
+
+		Some(Self {
+			range: (range.clamp(1., 100.) / 100.) as f32,
+			reshapes,
+			contour: Lut1d(entries),
+		})
+	}
+}
+
+impl RasterKernel for ShapeStrength {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_shape_strength.wgsl"))
 	}
 }

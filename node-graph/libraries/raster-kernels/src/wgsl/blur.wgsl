@@ -1,9 +1,18 @@
 const BLUR_LINEAR: u32 = 1u;
 const BLUR_GAMMA: u32 = 2u;
 
-fn blur_weight(offset: i32, radius: f32, box_blur: bool) -> f32 {
+const BLUR_BOX: u32 = 1u;
+const BLUR_TENT: u32 = 2u;
+
+fn blur_weight(offset: i32, radius: f32, shape: u32) -> f32 {
 	let distance = f32(offset);
-	if box_blur {
+	if shape == BLUR_TENT {
+		if radius <= 1. {
+			return select(0., 1., offset == 0);
+		}
+		return max(radius - abs(distance), 0.);
+	}
+	if shape == BLUR_BOX {
 		return clamp(radius + 1. - abs(distance), 0., 1.);
 	}
 	return exp(-(distance * distance) / (2. * radius * radius));

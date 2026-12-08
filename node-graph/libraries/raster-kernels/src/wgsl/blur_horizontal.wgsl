@@ -7,7 +7,7 @@ fn kernel(coord: vec2<i32>) -> vec4<f32> {
 	var weight_sum = 0.;
 	for (var offset = first; offset <= last; offset++) {
 		let texel = vec2<i32>(coord.x + offset, coord.y);
-		let weight = blur_weight(offset, parameters.radius, parameters.box_blur) * blur_coverage(texel, parameters.full_size, parameters.scale).x;
+		let weight = blur_weight(offset, parameters.radius, parameters.shape) * blur_coverage(texel, parameters.full_size, parameters.scale).x;
 		sum += blur_premultiply(input_0_load(texel), parameters.space) * weight;
 		weight_sum += weight;
 	}
