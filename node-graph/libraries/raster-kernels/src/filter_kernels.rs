@@ -225,22 +225,6 @@ pub fn faded_by_shares(filtered_filled: &Plane<[f32; 4]>, filtered_full: &Plane<
 	})
 }
 
-/// The fill's straight colors at the coverage of the full-strength content, or where the fill left none, the full-strength content's own colors.
-/// A filter reading colors over white (like a halftone) reads these undimmed by the fill, then [`faded_by_shares`] fades its result. O(width × height).
-pub fn at_full_coverage(filled: &Plane<[f32; 4]>, full: &Plane<[f32; 4]>) -> Plane<[f32; 4]> {
-	let straight = |[red, green, blue, alpha]: [f32; 4]| [red / alpha, green / alpha, blue / alpha];
-	filled.zip(full, |filled, full| {
-		let [red, green, blue] = if filled[3] > 0. {
-			straight(filled)
-		} else if full[3] > 0. {
-			straight(full)
-		} else {
-			[0.; 3]
-		};
-		[red * full[3], green * full[3], blue * full[3], full[3]]
-	})
-}
-
 /// For PSD interop, each straight color and the coverage sharpened against the `blur` around it, measured through `document_to_pixels`, by the `amount` and `threshold` fractions [`unsharp_change`] takes.
 /// The colors are compared against the average of those visible in the `full`-strength content alone (or where too few are, the pixel's own color), so the content's surroundings take no part.
 /// With no amount and threshold, it's a high pass instead: the colors' difference from their blur around middle gray, with the coverage kept. O(width × height) per blur pass.
