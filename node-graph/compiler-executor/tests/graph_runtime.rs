@@ -274,6 +274,21 @@ fn documents_with_equal_nodes_and_values_share_their_keys() {
 }
 
 #[test]
+fn a_shared_instance_counts_one_user_per_document_using_it() {
+	let mut graph = graph_runtime();
+	let [kept, dropped] = [summing(&mut graph, 2., 3.), summing(&mut graph, 2., 3.)];
+	graph.update();
+	let [key, _] = keys(&graph, &kept);
+	let key = key.expect("the add node is built");
+	let shared_users = graph.users(key);
+
+	drop(dropped);
+	graph.update();
+
+	assert_eq!((shared_users, graph.users(key)), (2, 1));
+}
+
+#[test]
 fn an_edit_back_to_the_old_value_restores_the_old_key() {
 	let mut graph = graph_runtime();
 	let document = graph.add_document(Environment::Raw).expect("the document is added");

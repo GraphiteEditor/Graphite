@@ -236,6 +236,11 @@ impl GraphRuntime {
 	}
 
 	#[must_use]
+	pub fn users(&self, key: InstanceKey) -> u32 {
+		self.pool.users(key)
+	}
+
+	#[must_use]
 	pub fn node_with_key(&self, document: &DocumentHandle, key: InstanceKey) -> Option<IrNodeId> {
 		self.open(document).ok()?.executor.node_with_key(key)
 	}
@@ -319,16 +324,14 @@ impl GraphRuntime {
 			.map(|(&id, document)| (id, document.environment))
 			.collect();
 
-		let released_any = !dropped.is_empty();
 		for (id, environment) in dropped {
-			self.documents.remove(&id);
+			if let Some(mut document) = self.documents.remove(&id) {
+				document.executor.release_instances(&mut self.pool);
+			}
 			self.release_store(id);
 			if let Some(environment) = environment {
 				self.release_store(environment);
 			}
-		}
-		if released_any {
-			self.pool.release_dropped();
 		}
 	}
 }
