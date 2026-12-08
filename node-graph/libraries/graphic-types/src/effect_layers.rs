@@ -289,7 +289,6 @@ pub fn is_pixel_filter(operation: &EffectOperation) -> bool {
 		| EffectOperation::Pinch { .. }
 		| EffectOperation::Spherize { .. }
 		| EffectOperation::PolarCoordinates { .. }
-		| EffectOperation::Warp { .. }
 		| EffectOperation::Ripple { .. }
 		| EffectOperation::Wave { .. }
 		| EffectOperation::Displace { .. }
@@ -398,7 +397,6 @@ fn pieces(index: usize, operation: &EffectOperation) -> Vec<(EffectPiece, BlendM
 		| EffectOperation::Pinch { .. }
 		| EffectOperation::Spherize { .. }
 		| EffectOperation::PolarCoordinates { .. }
-		| EffectOperation::Warp { .. }
 		| EffectOperation::Ripple { .. }
 		| EffectOperation::Wave { .. }
 		| EffectOperation::Displace { .. }

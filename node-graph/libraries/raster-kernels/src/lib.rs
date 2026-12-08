@@ -14,7 +14,6 @@ pub mod masks;
 pub mod raster_effects;
 pub mod resample_kernels;
 pub mod value_effects;
-pub mod warp_kernels;
 
 pub use kernel::*;
 pub use raster_effects::evaluate_raster_effects;

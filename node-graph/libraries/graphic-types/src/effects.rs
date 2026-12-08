@@ -8,7 +8,6 @@ use crate::filters::{Convolution, NoiseDistribution};
 use crate::masks::{MaskMode, mask_feather_sigma};
 use crate::parameters::{ParameterVisitor, ReadParameters, WriteParameters};
 use crate::resampling::{DisplaceMode, RadialBlurMethod, WaveType, confines_to_frame};
-use crate::warp::WarpStyle;
 use core_types::ATTR_TRANSFORM;
 use core_types::Color;
 use core_types::blending::BlendMode;
@@ -79,8 +78,6 @@ pub enum EffectKind {
 	Spherize,
 	/// Wraps the content within a square around its center, or unwraps it.
 	PolarCoordinates,
-	/// Bends the content within a box into a preset shape, like an arc, a flag, or a fish.
-	Warp,
 	/// Moves the content by crossing ripples, like the surface of a pond.
 	Ripple,
 	/// Moves the content by undulations of random lengths across and down.
@@ -138,7 +135,6 @@ impl std::fmt::Display for EffectKind {
 			Self::Pinch => "Pinch",
 			Self::Spherize => "Spherize",
 			Self::PolarCoordinates => "Polar Coordinates",
-			Self::Warp => "Warp",
 			Self::Ripple => "Ripple",
 			Self::Wave => "Wave",
 			Self::Displace => "Displace",
@@ -520,7 +516,7 @@ impl Effects {
 			if let Some(effect) = self.0.element_mut(index)
 				&& matches!(
 					effect.kind(),
-					EffectKind::RadialBlur | EffectKind::Twirl | EffectKind::Pinch | EffectKind::Spherize | EffectKind::PolarCoordinates | EffectKind::Warp
+					EffectKind::RadialBlur | EffectKind::Twirl | EffectKind::Pinch | EffectKind::Spherize | EffectKind::PolarCoordinates
 				) {
 				let transform = effect.0.attribute_mut_or_insert_default::<DAffine2>("transform");
 				transform.translation += stamped_transform.matrix2 * baked.translation;
@@ -1042,19 +1038,6 @@ pub enum EffectOperation {
 		inverse: bool,
 		transform: DAffine2,
 	},
-	/// Carries the content within the square from -0.5 to 0.5 that its `transform` places in the effect space through the warp's patch, clearing all else.
-	Warp {
-		style: WarpStyle,
-		/// Percent, from -100 to 100.
-		bend: f64,
-		/// Percent, from -100 to 100.
-		horizontal_distortion: f64,
-		/// Percent, from -100 to 100.
-		vertical_distortion: f64,
-		/// Whether the style bends the square's left and right edges instead of the top and bottom.
-		vertical: bool,
-		transform: DAffine2,
-	},
 	/// Moves the content by crossing ripples measured from the frame's corner.
 	Ripple {
 		/// Percent, of how far the size moves the content at most.
@@ -1149,7 +1132,6 @@ impl EffectOperation {
 			Self::Pinch { .. } => EffectKind::Pinch,
 			Self::Spherize { .. } => EffectKind::Spherize,
 			Self::PolarCoordinates { .. } => EffectKind::PolarCoordinates,
-			Self::Warp { .. } => EffectKind::Warp,
 			Self::Ripple { .. } => EffectKind::Ripple,
 			Self::Wave { .. } => EffectKind::Wave,
 			Self::Displace { .. } => EffectKind::Displace,
@@ -1201,8 +1183,8 @@ impl EffectOperation {
 			Self::RadialBlur { amount, transform, .. } => *amount <= 0. || collapses(transform),
 			Self::Twirl { angle, transform } => *angle == 0. || collapses(transform),
 			Self::Pinch { amount, transform } | Self::Spherize { amount, transform, .. } => *amount == 0. || collapses(transform),
-			// They clear what lies outside their square, which is everything where the square collapses
-			Self::PolarCoordinates { .. } | Self::Warp { .. } => false,
+			// It clears what lies outside its square, which is everything where the square collapses
+			Self::PolarCoordinates { .. } => false,
 			Self::Ripple { amount, size, .. } => *amount == 0. || *size == 0.,
 			Self::Wave {
 				total_generators,
@@ -1244,9 +1226,7 @@ impl EffectOperation {
 	pub fn reads_pixels_around(&self) -> bool {
 		match self {
 			Self::Blur { .. } | Self::MotionBlur { .. } | Self::RadialBlur { .. } => true,
-			Self::Twirl { .. } | Self::Pinch { .. } | Self::Spherize { .. } | Self::PolarCoordinates { .. } | Self::Warp { .. } | Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => {
-				true
-			}
+			Self::Twirl { .. } | Self::Pinch { .. } | Self::Spherize { .. } | Self::PolarCoordinates { .. } | Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => true,
 			Self::ConvolutionKernel { .. } | Self::Emboss { .. } | Self::FindEdges | Self::MinimumMaximum { .. } | Self::Sharpen { .. } | Self::HighPass { .. } => true,
 			// Cast from the content's shape, reading a mask's own image or a feather's map, or changing each pixel alone
 			Self::DropShadow { .. }
@@ -1318,7 +1298,7 @@ impl EffectOperation {
 			// The line reaches half its length each way, past which its box leans half a pixel and its shears interpolate two pixels
 			Self::MotionBlur { distance, .. } => distance.abs() / 2. + 3.,
 			// They reach as far as `Effects::reach_around` measures from where the content lies
-			Self::RadialBlur { .. } | Self::Twirl { .. } | Self::Pinch { .. } | Self::Spherize { .. } | Self::PolarCoordinates { .. } | Self::Warp { .. } => 0.,
+			Self::RadialBlur { .. } | Self::Twirl { .. } | Self::Pinch { .. } | Self::Spherize { .. } | Self::PolarCoordinates { .. } => 0.,
 			// Interpolating reads a pixel past the farthest a displacement moves the content, unless it keeps the result within the frame
 			Self::Ripple { edge_mode, .. } | Self::Wave { edge_mode, .. } | Self::Displace { edge_mode, .. } if confines_to_frame(*edge_mode) => 0.,
 			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } => self.displacement_reach() + 1.,
@@ -1419,16 +1399,6 @@ impl EffectOperation {
 				finite_transform(transform);
 			}
 			Self::PolarCoordinates { transform, .. } => finite_transform(transform),
-			Self::Warp {
-				bend,
-				horizontal_distortion,
-				vertical_distortion,
-				transform,
-				..
-			} => {
-				[bend, horizontal_distortion, vertical_distortion].into_iter().for_each(finite);
-				finite_transform(transform);
-			}
 			Self::Ripple { amount, size, .. } => [amount, size].into_iter().for_each(finite),
 			Self::Wave {
 				wavelength_min,
@@ -1597,14 +1567,6 @@ impl EffectOperation {
 			},
 			EffectKind::PolarCoordinates => Self::PolarCoordinates {
 				inverse: false,
-				transform: DAffine2::IDENTITY,
-			},
-			EffectKind::Warp => Self::Warp {
-				style: WarpStyle::default(),
-				bend: 0.,
-				horizontal_distortion: 0.,
-				vertical_distortion: 0.,
-				vertical: false,
 				transform: DAffine2::IDENTITY,
 			},
 			EffectKind::Ripple => Self::Ripple {
@@ -1921,22 +1883,6 @@ impl EffectOperation {
 				visitor.parameter("inverse", inverse, false);
 				visitor.parameter("transform", transform, DAffine2::IDENTITY);
 			}
-			Self::Warp {
-				style,
-				bend,
-				horizontal_distortion,
-				vertical_distortion,
-				vertical,
-				transform,
-			} => {
-				visitor.parameter("style", style, WarpStyle::default());
-				visitor.parameter("vertical", vertical, false);
-				// For PSD interop, the bend its warp dialog starts at
-				visitor.parameter("bend", bend, 50.);
-				visitor.parameter("horizontal_distortion", horizontal_distortion, 0.);
-				visitor.parameter("vertical_distortion", vertical_distortion, 0.);
-				visitor.parameter("transform", transform, DAffine2::IDENTITY);
-			}
 			Self::Ripple { amount, size, edge_mode } => {
 				visitor.parameter("amount", amount, 100.);
 				visitor.parameter("size", size, 16.);
@@ -2173,14 +2119,6 @@ mod tests {
 			EffectOperation::PolarCoordinates {
 				inverse: true,
 				transform: DAffine2::from_cols_array(&[30., 0., 10., 20., 15., 10.]),
-			},
-			EffectOperation::Warp {
-				style: WarpStyle::Fish,
-				bend: -35.,
-				horizontal_distortion: 20.,
-				vertical_distortion: -10.,
-				vertical: true,
-				transform: DAffine2::from_scale_angle_translation(DVec2::new(120., 60.), -0.2, DVec2::new(8., -4.)),
 			},
 			EffectOperation::Ripple {
 				amount: -250.,
@@ -2678,14 +2616,7 @@ mod tests {
 				cylindrical: false,
 				transform,
 			},
-			EffectOperation::Warp {
-				style: WarpStyle::Arc,
-				bend: 50.,
-				horizontal_distortion: 0.,
-				vertical_distortion: 0.,
-				vertical: false,
-				transform,
-			},
+			EffectOperation::PolarCoordinates { inverse: false, transform },
 		];
 		for operation in operations {
 			let mut effects = Effects::from_operations([operation.clone()]);
@@ -2699,8 +2630,7 @@ mod tests {
 						| EffectOperation::Twirl { transform, .. }
 						| EffectOperation::Pinch { transform, .. }
 						| EffectOperation::Spherize { transform, .. }
-						| EffectOperation::PolarCoordinates { transform, .. }
-						| EffectOperation::Warp { transform, .. },
+						| EffectOperation::PolarCoordinates { transform, .. },
 					) => transform,
 					_ => panic!("the row should stay the same effect"),
 				};
