@@ -629,8 +629,15 @@ impl NodeRuntime {
 	}
 
 	#[cfg(test)]
-	pub(super) fn legacy_executor(&self) -> &graph_executor::LegacyGraphExecutor {
-		self.executor.as_any().downcast_ref().expect("tests run the legacy executor")
+	pub(super) fn compiled_keys(&self, graph: &GraphHandle, network: &NodeNetwork) -> HashMap<Vec<NodeId>, graph_executor::NodeKey> {
+		network
+			.recursive_nodes()
+			.map(|(&id, _, mut path)| {
+				path.push(id);
+				path
+			})
+			.filter_map(|path| Some((path.clone(), self.executor.node_at(graph, &path)?)))
+			.collect()
 	}
 
 	fn host_values(&self, resources: ResourceTable) -> HostValues {
@@ -755,7 +762,7 @@ mod tests {
 	use graph_craft::document::DocumentNode;
 	use graphene_std::SourceId;
 	use graphene_std::runtime::Runtime;
-	use interpreted_executor::dynamic_executor::OutputHandle;
+	use graph_executor::NodeKey;
 
 	const SOURCE: SourceId = SourceId(1);
 
@@ -1089,7 +1096,7 @@ mod tests {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
 		use graph_craft::application_io::resource::ResourceId;
-		use graphene_std::platform_application_io::MissingResourceError;
+		use graphene_std::platform_application_io::{MissingResourceError, ResolveResourceError};
 		use graphene_std::raster_nodes::std_nodes::image;
 
 		let mut editor = editor().await;
@@ -1111,10 +1118,13 @@ mod tests {
 		assert!(evaluated(&mut editor));
 
 		let errors = editor.portfolio_message_handler_mut().executor.take_evaluation_errors().unwrap();
+		let missing = |error: &(dyn std::error::Error + Send + Sync + 'static)| {
+			let legacy = error.is::<MissingResourceError>();
+			let new_compiler = matches!(error.downcast_ref::<ResolveResourceError>(), Some(ResolveResourceError::Missing(_)));
+			legacy || new_compiler
+		};
 		assert!(
-			errors
-				.iter()
-				.any(|(error, trace)| error.is::<MissingResourceError>() && trace.iter().flatten().any(|path| **path == [image_node])),
+			errors.iter().any(|(error, trace)| missing(error) && trace.iter().flatten().any(|path| **path == [image_node])),
 			"{errors:?}"
 		);
 	}
@@ -1212,11 +1222,14 @@ mod tests {
 		editor.active_document_mut().network_interface.set_visibility(&layer, &[], visible);
 	}
 
-	fn compiled_nodes(editor: &EditorTestUtils) -> HashMap<Vec<NodeId>, NodeId> {
-		let document = &editor.active_document().network_interface.document_network().nodes;
-		let source_map = editor.runtime.legacy_executor().tree().source_map();
-		let of_the_document = source_map.iter().filter(|(path, _)| path.first().is_some_and(|node| document.contains_key(node)));
-		of_the_document.map(|(path, (node, _))| (path.to_vec(), *node)).collect()
+	fn compiled_nodes(editor: &EditorTestUtils, graph: &GraphHandle) -> HashMap<Vec<NodeId>, NodeKey> {
+		let network = editor.active_document().network_interface.document_network().clone();
+		editor.runtime.compiled_keys(graph, &network)
+	}
+
+	fn first_export(editor: &EditorTestUtils) -> GraphHandle {
+		let (_, _, graph) = editor.runtime.exports.first().expect("the export's network should be inserted");
+		graph.clone()
 	}
 
 	#[tokio::test]
@@ -1283,12 +1296,13 @@ mod tests {
 		let mut editor = editor().await;
 		send_update(&mut editor);
 		run(&mut editor).await;
-		let compiled = compiled_nodes(&editor);
+		let compiled = compiled_nodes(&editor, &editor.runtime.viewport);
 
 		send_export(&mut editor, FileType::Svg);
 		editor.runtime.update();
-		assert!(!editor.runtime.exports.is_empty(), "the export's network should be inserted");
-		assert_eq!(compiled_nodes(&editor), compiled, "the export compiled a node of the document anew");
+		let exported = compiled_nodes(&editor, &first_export(&editor));
+		assert!(!compiled.is_empty());
+		assert_eq!(exported, compiled, "the export compiled a node of the document differently");
 	}
 
 	#[tokio::test]
@@ -1327,13 +1341,13 @@ mod tests {
 		send_update(&mut editor);
 		run(&mut editor).await;
 		editor.dispatch(Message::Wake);
-		let compiled = compiled_nodes(&editor);
+		let compiled = compiled_nodes(&editor, &editor.runtime.viewport);
 
 		editor.dispatch(ClipboardMessage::CopyLayers);
 		editor.runtime.update();
-		assert!(!editor.runtime.exports.is_empty(), "the group's network should be inserted");
-		let copied = compiled_nodes(&editor);
-		assert!(compiled.iter().all(|(path, node)| copied.get(path) == Some(node)), "the copy compiled a node of the document anew");
+		let copied = compiled_nodes(&editor, &first_export(&editor));
+		assert!(!copied.is_empty(), "the copy should compile nodes of the document");
+		assert!(copied.iter().all(|(path, key)| compiled.get(path) == Some(key)), "the copy compiled a node of the document differently");
 	}
 
 	#[tokio::test]
@@ -1522,24 +1536,22 @@ mod tests {
 		let mut editor = editor().await;
 		send_update(&mut editor);
 		run(&mut editor).await;
-		let output = editor.runtime.legacy_executor().output(&editor.runtime.viewport).expect("the network should compile").node();
+		let rectangle = [rectangle_node(&editor)];
+		let compiled = editor.runtime.executor.node_at(&editor.runtime.viewport, &rectangle).expect("the network should compile");
 
 		break_type_check(&mut editor);
 		send_update(&mut editor);
 		run(&mut editor).await;
 		assert!(!editor.runtime.executor.is_compiled(&editor.runtime.viewport), "a rectangle should not type check as a number");
-		let previous = editor.runtime.legacy_executor().previous_output(&editor.runtime.viewport).map(OutputHandle::node);
-		assert_eq!(previous, Some(output));
+		let kept = editor.runtime.executor.node_at(&editor.runtime.viewport, &rectangle);
+		assert_eq!(kept, Some(compiled), "the last network that compiled should stay alive");
 	}
 
 	#[tokio::test]
 	async fn a_layer_hidden_and_shown_again_finds_its_nodes_again() {
 		let mut editor = editor().await;
-		let rectangle = rectangle_node(&editor);
-		let compiled = |editor: &EditorTestUtils| {
-			let tree = editor.runtime.legacy_executor().tree();
-			tree.source_map().get([rectangle].as_slice()).and_then(|(node, _)| tree.get(*node))
-		};
+		let rectangle = [rectangle_node(&editor)];
+		let compiled = |editor: &EditorTestUtils| editor.runtime.executor.node_at(&editor.runtime.viewport, &rectangle);
 		send_update(&mut editor);
 		run(&mut editor).await;
 		let before = compiled(&editor).expect("the rectangle should be compiled");
@@ -1549,8 +1561,7 @@ mod tests {
 			send_update(&mut editor);
 			run(&mut editor).await;
 		}
-		let after = compiled(&editor).expect("the rectangle should be compiled again");
-		assert!(Arc::ptr_eq(&before, &after), "the rectangle was built again");
+		assert_eq!(compiled(&editor), Some(before), "the rectangle should be found as the same node again");
 	}
 
 	#[tokio::test]

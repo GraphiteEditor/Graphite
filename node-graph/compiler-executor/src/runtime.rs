@@ -245,6 +245,17 @@ impl GraphRuntime {
 	}
 
 	#[must_use]
+	pub fn inputs(&self, node: IrNodeId) -> &[IrNodeId] {
+		self.cache.inputs(node)
+	}
+
+	#[must_use]
+	pub fn proto_paths(&self, document: &DocumentHandle) -> FxHashMap<IrNodeId, Vec<Box<[NodeId]>>> {
+		let Some((root, id)) = self.lookup_root(document) else { return FxHashMap::default() };
+		self.cache.proto_paths(&self.workspace.refreshed(), root, id)
+	}
+
+	#[must_use]
 	pub fn context_features(&self, node: IrNodeId) -> ContextFeatures {
 		self.cache.context_dependencies(node).map(context_features).unwrap_or_default()
 	}

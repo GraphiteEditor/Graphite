@@ -4,6 +4,7 @@ use crate::ids::{DocumentId, NetworkLocation, NodeId};
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
 use crate::store::Implementation;
+use rustc_hash::FxHashMap;
 
 struct LookupRoot<'a, Documents> {
 	slots: &'a SlotCache,
@@ -37,6 +38,34 @@ impl CompileCache {
 		let lookup = self.lookup(documents, root)?;
 		let (&node, network_path) = path.split_last()?;
 		lookup.input(lookup.instance_at(document, network_path)?, node, index)
+	}
+
+	#[must_use]
+	pub fn proto_paths(&self, documents: &impl DocumentSnapshots, root: DocumentId, document: DocumentId) -> FxHashMap<IrNodeId, Vec<Box<[NodeId]>>> {
+		let mut paths: FxHashMap<IrNodeId, Vec<Box<[NodeId]>>> = FxHashMap::default();
+		let (Some(lookup), Some(snapshot)) = (self.lookup(documents, root), documents.snapshot(document)) else {
+			return paths;
+		};
+
+		for (key, outputs) in lookup.slots.all_outputs().filter(|(key, _)| key.instance.store == snapshot.store_id()) {
+			let location = key.instance.location;
+			let is_proto = snapshot.node(location, key.node).is_some_and(|node| matches!(node.implementation, Implementation::ProtoNode(_)));
+			let (true, Ok(Some(output)), Some(mut path)) = (is_proto, outputs.get(0), lookup.slots.path(key.instance.path)) else {
+				continue;
+			};
+
+			if !snapshot.collapses_paths(location) {
+				path.push(key.node);
+			}
+			paths.entry(output).or_default().push(path.into_boxed_slice());
+		}
+		paths
+	}
+
+	#[must_use]
+	pub fn inputs(&self, node: IrNodeId) -> &[IrNodeId] {
+		let arena = self.builder.arena();
+		arena.inputs(arena.node(node))
 	}
 
 	#[must_use]
