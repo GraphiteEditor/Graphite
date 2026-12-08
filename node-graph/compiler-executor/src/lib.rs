@@ -198,7 +198,7 @@ impl Executor {
 				let value = memo_value(payload, node)?;
 				Ok(Built {
 					instance: upcast(value.clone()),
-					key: InstanceKey(ContentHash::of(&(compiled.content_hash(node), value.hash_code())).0[0]),
+					key: InstanceKey(ContentHash::of(&("Parameter", compiled.node(node).ty, value.hash_code())).0[0]),
 				})
 			}
 			IrNodeKind::Constant(constant) => Ok(built(upcast(memo_value(compiled.constant(constant), node)?.clone()))),
@@ -220,7 +220,11 @@ impl Executor {
 
 	fn key_from_inputs(&self, compiled: &CompiledGraph, node: IrNodeId) -> InstanceKey {
 		let mut hasher = ContentHasher::default();
-		compiled.content_hash(node).hash(&mut hasher);
+		let ir_node = compiled.node(node);
+		match ir_node.kind {
+			IrNodeKind::Proto { implementation, .. } => ("Proto", implementation, ir_node.ty).hash(&mut hasher),
+			IrNodeKind::Parameter(_) | IrNodeKind::Constant(_) | IrNodeKind::Reflection(_) => compiled.content_hash(node).hash(&mut hasher),
+		}
 		for input in compiled.inputs(node) {
 			self.keys[self.positions[input]].hash(&mut hasher);
 		}

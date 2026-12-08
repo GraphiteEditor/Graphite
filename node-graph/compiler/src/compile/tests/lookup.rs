@@ -1,4 +1,5 @@
 use super::*;
+use rustc_hash::FxHashMap;
 
 struct Lookup<'a> {
 	cache: &'a CompileCache,
@@ -6,6 +7,10 @@ struct Lookup<'a> {
 }
 
 impl Lookup<'_> {
+	fn proto_paths(&self) -> FxHashMap<IrNodeId, Vec<Box<[NodeId]>>> {
+		self.cache.proto_paths(&self.document, DOCUMENT, DOCUMENT)
+	}
+
 	fn output(&self, path: &[u64]) -> Option<IrNodeId> {
 		self.cache.output_at(&self.document, DOCUMENT, DOCUMENT, &node_path(path), 0)
 	}
@@ -101,6 +106,19 @@ fn a_value_on_a_proto_node_is_the_parameter_it_reads() {
 
 	assert!(parameter.is_some());
 	assert_eq!(input, parameter);
+}
+
+#[test]
+fn the_ir_node_of_each_proto_maps_back_to_its_path_but_not_to_network_nodes() {
+	let mut store = two_instances_of_a_definition();
+
+	looked_up(&mut store, &mut test_cache(), |lookup| {
+		let paths = lookup.proto_paths();
+		for proto in [&[3][..], &[4, 1], &[4, 2], &[5, 1], &[5, 2]] {
+			let output = lookup.output(proto).expect("the proto is compiled");
+			assert_eq!(paths.get(&output).map(Vec::as_slice), Some(&[node_path(proto).into_boxed_slice()][..]));
+		}
+	});
 }
 
 #[test]

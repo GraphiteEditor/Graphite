@@ -190,6 +190,19 @@ fn a_value_edit_changes_the_keys_downstream_of_it_only() {
 }
 
 #[test]
+fn documents_with_equal_nodes_and_values_share_their_keys() {
+	let mut graph = graph_runtime();
+	let documents = [summing(&mut graph, 2., 3.), summing(&mut graph, 2., 3.), summing(&mut graph, 1., 1.)];
+	graph.update();
+
+	let [first, same, other] = documents.map(|document| graph.output_at(&document, &[NodeId(0)], 0).and_then(|output| graph.key(&document, output)));
+
+	assert!(first.is_some());
+	assert_eq!(first, same);
+	assert_ne!(first, other);
+}
+
+#[test]
 fn an_edit_back_to_the_old_value_restores_the_old_key() {
 	let mut graph = graph_runtime();
 	let document = graph.add_document(Environment::Raw).expect("the document is added");

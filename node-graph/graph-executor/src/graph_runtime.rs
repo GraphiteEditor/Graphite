@@ -1,4 +1,4 @@
-use crate::{Environment, GraphExecutor, GraphHandle, Graphs, HostValues, NodeErrorTrace, NodeKey};
+use crate::{Environment, GraphExecutor, GraphHandle, Graphs, HostValues, NodeErrorTrace, NodeKey, NodePaths};
 use core_types::registry::Any;
 use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};
 use graph_craft::document::value::TaggedValue;
@@ -36,6 +36,16 @@ impl GraphRuntimeExecutor {
 		let node = runtime.node_with_key(document, InstanceKey(node.0))?;
 		Some((runtime, document, node))
 	}
+}
+
+fn traced_inputs(runtime: &GraphRuntime, mut node: IrNodeId, error: &NodeError) -> Vec<IrNodeId> {
+	let mut passed = Vec::new();
+	for &index in error.trace().iter().rev() {
+		let Some(&input) = runtime.inputs(node).get(index) else { break };
+		node = input;
+		passed.push(node);
+	}
+	passed
 }
 
 fn compiler_path(path: &[NodeId]) -> Vec<CompilerNodeId> {
@@ -124,8 +134,26 @@ impl GraphExecutor for GraphRuntimeExecutor {
 		runtime.execute(document, &context).map_err(|error| format!("{error:?}").into())
 	}
 
-	fn resolve_errors(&self, _graph: &GraphHandle, error: &NodeError) -> Vec<(Arc<dyn Error + Send + Sync>, NodeErrorTrace)> {
-		vec![(Arc::clone(error.error()), NodeErrorTrace::default())]
+	fn resolve_errors(&self, graph: &GraphHandle, error: &NodeError) -> Vec<(Arc<dyn Error + Send + Sync>, NodeErrorTrace)> {
+		let Some((runtime, document)) = self.document(graph) else { return Vec::new() };
+		let Some(Ok(output)) = runtime.status(document) else { return Vec::new() };
+		let proto_paths = runtime.proto_paths(document);
+		let paths = |node: IrNodeId| -> NodePaths {
+			let mut paths: Vec<Box<[NodeId]>> = proto_paths.get(&node).into_iter().flatten().map(|path| path.iter().map(|node| NodeId(node.0)).collect()).collect();
+			paths.sort_unstable();
+			paths.into()
+		};
+
+		let mut errors = Vec::new();
+		let mut pending = vec![(vec![paths(output)], output, error)];
+		while let Some((mut trace, node, error)) = pending.pop() {
+			let passed = traced_inputs(runtime, node, error);
+			let origin = passed.last().copied().unwrap_or(node);
+			trace.extend(passed.into_iter().map(&paths));
+			pending.extend(error.upstream().iter().rev().map(|upstream| (trace.clone(), origin, upstream)));
+			errors.push((Arc::clone(error.error()), trace.into()));
+		}
+		errors
 	}
 
 	fn sources(&self) -> Vec<SourceId> {

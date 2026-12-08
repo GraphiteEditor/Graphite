@@ -115,6 +115,10 @@ impl SlotCache {
 		self.slots.get(&key).map(|slot| &slot.outputs)
 	}
 
+	pub(crate) fn all_outputs(&self) -> impl Iterator<Item = (SlotKey, &Outputs)> {
+		self.slots.iter().map(|(&key, slot)| (key, &slot.outputs))
+	}
+
 	pub(crate) fn record_inputs(&mut self, key: SlotKey, inputs: &[Option<IrNodeId>]) {
 		if self.inputs.get(&key).is_none_or(|recorded| **recorded != *inputs) {
 			self.inputs.insert(key, inputs.into());
