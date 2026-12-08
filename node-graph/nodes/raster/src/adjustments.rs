@@ -86,18 +86,9 @@ fn image_to_channels(_: impl Ctx, image: Item<Raster<CPU>>) -> ImageChannels {
 	ImageChannels { red, green, blue, alpha }
 }
 
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"), version(2))]
-fn make_opaque<T>(
-	_: impl Ctx,
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)] input: Item<T>,
-	/// How far translucent parts move toward full opacity, keeping their colors, from unchanged at 0% to fully opaque at 100%.
-	#[unit("%")]
-	#[range]
-	#[hard(0..100)]
-	#[default(100.)]
-	strength: Item<f64>,
-) -> Item<T> {
-	adjust(input, Adjustment::MakeOpaque { strength: strength.into_element() })
+#[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"))]
+fn make_opaque<T>(_: impl Ctx, #[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)] input: Item<T>) -> Item<T> {
+	adjust(input, Adjustment::MakeOpaque)
 }
 
 // Aims for interoperable compatibility with:
@@ -2194,7 +2185,7 @@ mod tests {
 				gamma: false,
 			}),
 		);
-		let result = evaluate_raster_effects(super::make_opaque((), item, Item::new_from_element(100.)));
+		let result = evaluate_raster_effects(super::make_opaque((), item));
 
 		// Just outside the square, the blur's faint white becomes opaque white, where making it opaque first would have blurred in black
 		let transform: DAffine2 = result.attribute_cloned_or_default(ATTR_TRANSFORM);
