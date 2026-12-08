@@ -24,7 +24,7 @@ pub fn render_pattern(pattern: &GeneratorPattern, area: [DVec2; 2], width: u32, 
 			let interior_test = setup.has_interior_test() && resolves_in_32_bits(plane_area, plane_texel);
 			fill_rows(&mut image.data, width as usize, |y, row| {
 				row.iter_mut().enumerate().for_each(|(x, pixel)| {
-					*pixel = pattern_gray(setup.sample(setup.plane_point(pixel_center(x, y)), reference.as_ref(), interior_test));
+					*pixel = mandelbrot_gray(setup.sample(setup.plane_point(pixel_center(x, y)), reference.as_ref(), interior_test));
 				});
 			});
 		}
@@ -60,18 +60,18 @@ pub fn pattern_sampler(pattern: &GeneratorPattern) -> impl Fn(DVec2) -> Color + 
 	};
 
 	move |point| match &sampler {
-		Sampler::Noise(noise) => pattern_gray(noise.sample(point)),
-		Sampler::Mandelbrot(setup) => pattern_gray(setup.sample(setup.plane_point(point), None, false)),
+		Sampler::Noise(noise) => Color::from_luminance(noise.sample(point)),
+		Sampler::Mandelbrot(setup) => mandelbrot_gray(setup.sample(setup.plane_point(point), None, false)),
 	}
 }
 
-/// A pattern's value from 0 to 1 as the gray at that gamma-encoded level, so middle values show as middle gray and a Gradient Map takes the value as the position along its gradient.
-fn pattern_gray(value: f32) -> Color {
-	let value = value.clamp(0., 1.);
+/// The Mandelbrot brightness as a gray, gamma-encoded so a Gradient Map takes it as the position along its gradient.
+fn mandelbrot_gray(brightness: f32) -> Color {
+	let value = brightness.clamp(0., 1.);
 	Color::from_gamma_srgb_channels(value, value, value, 1.)
 }
 
-/// Samples a noise pattern's value, from 0 to 1, at positions in its space.
+/// Samples a noise pattern's luminance, from 0 to 1, at positions in its space.
 struct NoiseSampler {
 	noise: fastnoise_lite::FastNoiseLite,
 	white_noise_seed: Option<i32>,
@@ -219,18 +219,6 @@ mod tests {
 				assert_eq!(whole.data[(y + 16) * 32 + x + 16], shifted.data[y * 32 + x]);
 			}
 		}
-	}
-
-	#[test]
-	fn pattern_values_show_as_the_gray_at_that_level() {
-		for value in [0., 0.25, 0.5, 0.75, 1.] {
-			let [red, green, blue, alpha] = pattern_gray(value).to_gamma_srgb_channels();
-			assert!([red, green, blue].iter().all(|channel| (channel - value).abs() < 1e-5) && alpha == 1., "{value} shows as {red}");
-		}
-
-		// Values out of range clamp
-		assert_eq!(pattern_gray(1.5).to_gamma_srgb_channels()[0], 1.);
-		assert_eq!(pattern_gray(-0.5).to_gamma_srgb_channels()[0], 0.);
 	}
 
 	#[test]

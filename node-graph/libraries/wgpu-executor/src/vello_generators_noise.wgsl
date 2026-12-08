@@ -17,7 +17,7 @@ fn generate(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	if parameters.domain_warp != 0u {
 		fnlDomainWarp2D(parameters.noise, &x, &y);
 	}
-	let value = (fnlGetNoise2D(parameters.noise, x, y) + 1.) * 0.5;
+	let luminance = (fnlGetNoise2D(parameters.noise, x, y) + 1.) * 0.5;
 
-	return vec4<f32>(vec3<f32>(gray_level(value)), 1.);
+	return vec4<f32>(vec3<f32>(linear_to_srgb(luminance)), 1.);
 }

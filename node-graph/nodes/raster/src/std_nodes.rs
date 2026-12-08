@@ -200,7 +200,7 @@ fn image(
 }
 
 /// Generates customizable procedural noise patterns.
-#[node_macro::node(category("Raster"), icon("NodeNoisePattern"), version(3))]
+#[node_macro::node(category("Raster"), icon("NodeNoisePattern"), version(2))]
 #[allow(clippy::too_many_arguments)]
 fn noise_pattern(
 	_: impl Ctx,
