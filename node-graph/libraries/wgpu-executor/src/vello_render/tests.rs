@@ -703,6 +703,13 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 		highlight_blend_mode: core_types::blending::BlendMode::Normal,
 		shadow_color: GraphicColor::BLUE,
 		shadow_blend_mode: core_types::blending::BlendMode::Normal,
+		texture: Default::default(),
+		texture_depth: 100.,
+		slope_range: 100.,
+		gloss_antialiased: false,
+		slope_antialiased: false,
+		gloss_contour: Default::default(),
+		slope_contour: Default::default(),
 	};
 	let reddish = |[red, green, blue, alpha]: [u8; 4]| red > 200 && green < 128 && blue < 128 && alpha > 128;
 	let bluish = |[red, green, blue, alpha]: [u8; 4]| blue > 200 && red < 128 && green < 128 && alpha > 128;
@@ -749,6 +756,37 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	let [red, green, blue, _] = pixel(&pixels, size, 55, 77);
 	assert!(blue == 255 && red == green && red < 200, "the bottom slope is shaded: {:?}", pixel(&pixels, size, 55, 77));
 	assert_eq!(pixel(&pixels, size, 55, 40), white, "level past the slope");
+
+	// An inverted gloss contour maps the light a flat top gets at an altitude of 60° to far less than its brightness, shading it 85%
+	let mut glossy = bevel(BevelStyle::InnerBevel, BevelDirection::Up);
+	if let EffectOperation::BevelAndEmboss { gloss_contour, altitude, .. } = &mut glossy {
+		*gloss_contour = core_types::transfer_curve::TransferCurve::new(vec![glam::DVec2::Y, glam::DVec2::X]);
+		*altitude = 60.;
+	}
+	let Some(pixels) = render_square(glossy.clone()) else { return };
+	let [red, green, blue, _] = pixel(&pixels, size, 55, 55);
+	assert!(red < 60 && green < 60 && blue > 200, "the flat top is shaded blue: {:?}", pixel(&pixels, size, 55, 55));
+
+	// With no slopes at all, the gloss contour still shades the flat surface alike
+	let mut flat = glossy;
+	if let EffectOperation::BevelAndEmboss { size: bevel_size, .. } = &mut flat {
+		*bevel_size = 0.;
+	}
+	let Some(flat_pixels) = render_square(flat) else { return };
+	assert_eq!(pixel(&flat_pixels, size, 55, 55), pixel(&pixels, size, 55, 55), "the flat top is shaded the same without slopes");
+
+	// A texture brightening from left to right sinks the flat top unevenly, tilting it toward the light
+	let mut textured = bevel(BevelStyle::InnerBevel, BevelDirection::Up);
+	if let EffectOperation::BevelAndEmboss { texture, texture_depth, .. } = &mut textured {
+		let stops = [(0., GraphicColor::BLACK), (1., GraphicColor::WHITE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
+		let across_content = DAffine2::from_translation(glam::DVec2::splat(30.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
+		*texture = core_types::list::Item::new_from_element(Gradient::new(stops))
+			.with_attribute(core_types::ATTR_TRANSFORM, across_content)
+			.into();
+		*texture_depth = 1000.;
+	}
+	let Some(pixels) = render_square(textured) else { return };
+	assert_ne!(pixel(&pixels, size, 55, 55), white, "the textured top is lit");
 }
 
 #[test]
@@ -971,6 +1009,13 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 		highlight_blend_mode: core_types::blending::BlendMode::Normal,
 		shadow_color,
 		shadow_blend_mode: core_types::blending::BlendMode::Normal,
+		texture: Default::default(),
+		texture_depth: 100.,
+		slope_range: 100.,
+		gloss_antialiased: false,
+		slope_antialiased: false,
+		gloss_contour: Default::default(),
+		slope_contour: Default::default(),
 	};
 	let identity = LevelsRecord {
 		shadows: 0.,

@@ -12,7 +12,9 @@ use core_types::transfer_curve::TransferCurve;
 use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
-use graphic_types::effects::{bevel_light, bevel_span, contour_gradient_span, fitted_paint, grow_and_tent, outline_extents, shadow_offset};
+use graphic_types::effects::{
+	BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, fitted_paint, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes,
+};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
@@ -391,46 +393,104 @@ impl<'a> EffectsPass<'a> {
 				highlight_blend_mode,
 				shadow_color,
 				shadow_blend_mode,
+				ref texture,
+				texture_depth,
+				slope_range,
+				gloss_antialiased,
+				slope_antialiased,
+				ref gloss_contour,
+				ref slope_contour,
 			} => {
+				// The texture is rendered over the same pixels, like any drawn paint
+				let rendered_texture = match operation.drawn_paints().next() {
+					Some(_) => {
+						let rendered = render_paint(self.drawn_paints, texture)?;
+						self.drawn_paints += 1;
+						Some(rendered)
+					}
+					None => None,
+				};
 				let size = size * length_scale;
-				if size < NEGLIGIBLE_LENGTH {
+				if size < NEGLIGIBLE_LENGTH && gloss_contour.is_identity() {
 					return Ok(());
 				}
 
-				// The surface's height, lit from the light's direction into its highlights and shadows
+				// The surface's height, reshaped by the contour and sunk by the texture, lit from the light's direction into its highlights and shadows
 				let (height, rise) = self.bevel_height(style, technique, size)?;
 				let rise = rise * depth / 100. * if direction == BevelDirection::Down { -1. } else { 1. };
 				let light = bevel_light(angle, altitude, lengths_to_pixels);
 				let (_, soften) = grow_and_tent(soften * length_scale, 0.);
-				let amounts = |pass: &Self, rise: f64| -> Result<[Raster<GPU>; 2], NodeError> {
-					let amount = |lighting| {
-						let kernel = BevelLit {
-							rise: rise as f32,
-							light_x: light.x as f32,
-							light_y: light.y as f32,
-							light_z: light.z as f32,
-							amount: lighting,
+
+				// Under a gloss contour or texture, the shading beneath the content fades out across the slopes' foot
+				let glossy = !gloss_contour.is_identity();
+				let fades_at_foot = glossy || rendered_texture.is_some();
+
+				let reshapes = slope_contour_reshapes(slope_contour, style, slope_range);
+				let end_slopes = contour_end_slopes(&slope_contour.evaluator());
+				let lit = |pass: &Self, rise: f64, amount: BevelLighting| {
+					let kernel = BevelLit {
+						rise: rise as f32,
+						light_x: light.x as f32,
+						light_y: light.y as f32,
+						light_z: light.z as f32,
+						amount,
+						reshapes,
+						style: match style {
+							BevelStyle::InnerBevel => 0,
+							BevelStyle::OuterBevel => 1,
+							BevelStyle::Emboss | BevelStyle::PillowEmboss => 2,
+						},
+						range: (slope_range.clamp(1., 100.) / 100.) as f32,
+						start_slope: end_slopes.0 as f32,
+						end_slope: end_slopes.1 as f32,
+						texture_depth: if rendered_texture.is_some() { (texture_depth / 100.) as f32 } else { 0. },
+						antialiased: slope_antialiased && reshapes,
+						slope_contour: contour_table(slope_contour),
+					};
+					// Without a texture, the height stands in for it, which a depth of zero leaves out
+					pass.run(&kernel, &[&height, rendered_texture.as_ref().unwrap_or(&height)])
+				};
+				// How much brighter the slopes are lit, needed only by a gloss contour or the fade at the foot, without which the highlight and shadow are lit directly
+				let amounts = |pass: &Self, rise: f64, fades: bool| -> Result<[Raster<GPU>; 2], NodeError> {
+					let brighter = match glossy || fades_at_foot {
+						true => Some(lit(pass, rise, BevelLighting::Brighter)?),
+						false => None,
+					};
+					let amount = |shadow: bool| {
+						let amount = match &brighter {
+							Some(brighter) => {
+								let kernel = BevelAmount {
+									light_z: light.z as f32,
+									shadow,
+									glossy,
+									antialiased: gloss_antialiased,
+									fades,
+									fade: BEVEL_FOOT_FADE as f32,
+									gloss_contour: contour_table(gloss_contour),
+								};
+								pass.run(&kernel, &[brighter, &height])?
+							}
+							None => lit(pass, rise, if shadow { BevelLighting::Shadow } else { BevelLighting::Highlight })?,
 						};
-						let amount = pass.run(&kernel, &[&height])?;
 						match soften >= NEGLIGIBLE_LENGTH {
 							true => blur_raster_shaped(&amount, soften, BlurShape::Tent, BlurSpace::Premultiplied, pass.pipeline),
 							false => Ok(amount),
 						}
 					};
-					Ok([amount(BevelLighting::Highlight)?, amount(BevelLighting::Shadow)?])
+					Ok([amount(false)?, amount(true)?])
 				};
 
 				// The slopes inside the content are lit over it, and those outside lie beneath it, mirrored for a pillow so they rise away from the edge
 				let colors = [(highlight_color, highlight_blend_mode), (shadow_color, shadow_blend_mode)];
 				let inside = match style {
 					BevelStyle::OuterBevel => None,
-					_ => Some(amounts(self, rise)?),
+					_ => Some(amounts(self, rise, false)?),
 				};
 				let outside = match style {
 					BevelStyle::InnerBevel => None,
-					BevelStyle::Emboss => inside.clone(),
-					BevelStyle::OuterBevel => Some(amounts(self, rise)?),
-					BevelStyle::PillowEmboss => Some(amounts(self, -rise)?),
+					BevelStyle::Emboss if !fades_at_foot => inside.clone(),
+					BevelStyle::OuterBevel | BevelStyle::Emboss => Some(amounts(self, rise, fades_at_foot)?),
+					BevelStyle::PillowEmboss => Some(amounts(self, -rise, fades_at_foot)?),
 				};
 				for (amount, (color, blend_mode)) in inside.iter().flatten().zip(colors) {
 					self.shade_within(amount, color, blend_mode)?;

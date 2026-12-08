@@ -9,7 +9,7 @@ use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
 use core_types::graphene_hash::CacheHash;
 use core_types::list::{ATTR_EFFECTS, Item, List};
-use core_types::transfer_curve::TransferCurve;
+use core_types::transfer_curve::{TransferCurve, TransferCurveEvaluator};
 use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM};
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2, DVec3};
@@ -304,6 +304,50 @@ pub fn bevel_lighting(brighter: f64, light_z: f64) -> (f64, f64) {
 	(highlight.clamp(0., 1.), shadow.clamp(0., 1.))
 }
 
+/// For PSD interop, under a gloss contour or a texture a bevel's highlight and shadow beneath the content reach no more than its height above the foot divided by this,
+/// so the flat ground they shade ends at the slopes' foot. It's the same as [`GRADIENT_GLOW_FADE`].
+pub const BEVEL_FOOT_FADE: f64 = 0.12;
+
+/// For PSD interop, the offsets from each pixel toward its right and lower neighbors at which an antialiased contour samples it, nine in all.
+pub const ANTIALIASED_CONTOUR_OFFSETS: [f64; 3] = [0., 1. / 3., 2. / 3.];
+
+/// Where a bevel's height `t` (0 at the foot of its slope and 1 on its top) falls along its contour, given the `range` percentage of the slope the contour spans.
+/// For PSD interop, an inner bevel's contour spans the range down from the top, an outer bevel's spans it up from the foot, and an emboss's spans the whole slope.
+pub fn slope_contour_input(t: f64, style: BevelStyle, range: f64) -> f64 {
+	let range = range.clamp(1., 100.) / 100.;
+	match style {
+		BevelStyle::InnerBevel => 1. - (1. - t) / range,
+		BevelStyle::OuterBevel => t / range,
+		BevelStyle::Emboss | BevelStyle::PillowEmboss => t,
+	}
+}
+
+/// Whether a bevel's contour reshapes its slopes, as any curve does, and a straight one does when it spans part of an inner or outer bevel's slopes.
+pub fn slope_contour_reshapes(contour: &TransferCurve, style: BevelStyle, range: f64) -> bool {
+	!contour.is_identity() || (range < 100. && matches!(style, BevelStyle::InnerBevel | BevelStyle::OuterBevel))
+}
+
+/// The slopes a bevel's contour continues along past its start and its end, for PSD interop, measured across its first and last steps of 1/255 within the curve's 0 to 1.
+pub fn contour_end_slopes(contour: &TransferCurveEvaluator) -> (f64, f64) {
+	let step = 1. / 255.;
+	let at = |x: f64| contour.evaluate(x).clamp(0., 1.);
+	((at(step) - at(0.)) / step, (at(1.) - at(1. - step)) / step)
+}
+
+/// A bevel's contour at `x`, from 0 to 1 within the curve, and continued past its ends along the `slopes` of [`contour_end_slopes`].
+pub fn extended_contour(contour: &TransferCurveEvaluator, (start_slope, end_slope): (f64, f64), x: f64) -> f64 {
+	match x {
+		x if x < 0. => contour.evaluate(0.).clamp(0., 1.) + start_slope * x,
+		x if x > 1. => contour.evaluate(1.).clamp(0., 1.) + end_slope * (x - 1.),
+		x => contour.evaluate(x).clamp(0., 1.),
+	}
+}
+
+/// How much a texture's color sinks a bevel's surface, from its premultiplied gamma-encoded channels: their luma, so a transparent texture leaves it flat.
+pub fn texture_gray([red, green, blue, _]: [f32; 4]) -> f32 {
+	0.299 * red + 0.587 * green + 0.114 * blue
+}
+
 /// The unit vector toward a bevel's light from its `angle` and `altitude` in degrees, with `lengths_to_target` mapping document directions into the y-down space it's lit in.
 pub fn bevel_light(angle: f64, altitude: f64, lengths_to_target: DMat2) -> DVec3 {
 	let (angle, altitude) = (angle.to_radians(), altitude.clamp(0., 90.).to_radians());
@@ -596,6 +640,18 @@ pub enum EffectOperation {
 		highlight_blend_mode: BlendMode,
 		shadow_color: Color,
 		shadow_blend_mode: BlendMode,
+		/// A graphic whose lightness sinks the surface, placed like a paint.
+		texture: Graphic,
+		/// How deep the texture's lightest parts sink, as a percentage of the slopes' span, or how high they rise when negative.
+		texture_depth: f64,
+		/// The percentage of the slopes the slope contour spans.
+		slope_range: f64,
+		gloss_antialiased: bool,
+		slope_antialiased: bool,
+		/// Reshapes how lit the slopes are.
+		gloss_contour: TransferCurve,
+		/// Reshapes the slopes' profile.
+		slope_contour: TransferCurve,
 	},
 	/// Paints over the content with a paint other than a solid color, since a solid one decodes into the color overlay adjustment instead.
 	PaintOverlay {
@@ -637,8 +693,12 @@ impl EffectOperation {
 			Self::OuterGlow { color, .. } | Self::InnerGlow { color, .. } => glow_paints_nothing(color),
 			Self::Outline { paint, weight, contour_gradient, .. } => *weight <= 0. || OutlineFill::of(paint, *contour_gradient).is_none_or(|fill| fill.is_invisible()),
 			Self::BevelAndEmboss {
-				size, highlight_color, shadow_color, ..
-			} => *size <= 0. || (highlight_color.a() <= 0. && shadow_color.a() <= 0.),
+				highlight_color,
+				shadow_color,
+				size,
+				gloss_contour,
+				..
+			} => (highlight_color.a() <= 0. && shadow_color.a() <= 0.) || (*size <= 0. && gloss_contour.is_identity()),
 			Self::PaintOverlay { opacity, .. } => *opacity <= 0.,
 			Self::Adjustment(_) => false,
 		}
@@ -649,6 +709,7 @@ impl EffectOperation {
 		let paint = match self {
 			_ if self.changes_nothing() => None,
 			Self::PaintOverlay { paint, .. } => Some(paint),
+			Self::BevelAndEmboss { texture, .. } => (!matches!(texture, Graphic::None(_) | Graphic::NoneList(_))).then_some(texture),
 			Self::Outline { paint, contour_gradient, .. } => match OutlineFill::of(paint, *contour_gradient) {
 				Some(OutlineFill::Drawn(paint)) => Some(paint),
 				_ => None,
@@ -696,8 +757,15 @@ impl EffectOperation {
 			Self::Satin { angle, distance, size, .. } => [angle, distance, size].into_iter().for_each(finite),
 			Self::Outline { weight, .. } => finite(weight),
 			Self::BevelAndEmboss {
-				depth, size, soften, angle, altitude, ..
-			} => [depth, size, soften, angle, altitude].into_iter().for_each(finite),
+				depth,
+				size,
+				soften,
+				angle,
+				altitude,
+				texture_depth,
+				slope_range,
+				..
+			} => [depth, size, soften, angle, altitude, texture_depth, slope_range].into_iter().for_each(finite),
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => {}
 		}
 		self
@@ -778,6 +846,13 @@ impl EffectOperation {
 				highlight_blend_mode: BlendMode::default(),
 				shadow_color: Color::TRANSPARENT,
 				shadow_blend_mode: BlendMode::default(),
+				texture: Graphic::default(),
+				texture_depth: 0.,
+				slope_range: 0.,
+				gloss_antialiased: false,
+				slope_antialiased: false,
+				gloss_contour: TransferCurve::default(),
+				slope_contour: TransferCurve::default(),
 			},
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
@@ -949,6 +1024,13 @@ impl EffectOperation {
 				highlight_blend_mode,
 				shadow_color,
 				shadow_blend_mode,
+				texture,
+				texture_depth,
+				slope_range,
+				gloss_antialiased,
+				slope_antialiased,
+				gloss_contour,
+				slope_contour,
 			} => {
 				visitor.parameter("style", style, BevelStyle::default());
 				visitor.parameter("technique", technique, BevelTechnique::default());
@@ -962,6 +1044,13 @@ impl EffectOperation {
 				visitor.parameter("highlight_blend_mode", highlight_blend_mode, BlendMode::Screen);
 				visitor.parameter("shadow_color", shadow_color, Color::from(SRGBA8::new(0, 0, 0, 0xbf)));
 				visitor.parameter("shadow_blend_mode", shadow_blend_mode, BlendMode::Multiply);
+				visitor.parameter("texture", texture, Graphic::default());
+				visitor.parameter("texture_depth", texture_depth, 100.);
+				visitor.parameter("slope_range", slope_range, 100.);
+				visitor.parameter("gloss_antialiased", gloss_antialiased, false);
+				visitor.parameter("slope_antialiased", slope_antialiased, false);
+				visitor.parameter("gloss_contour", gloss_contour, TransferCurve::default());
+				visitor.parameter("slope_contour", slope_contour, TransferCurve::default());
 			}
 			Self::PaintOverlay { paint, blend_mode, opacity } => {
 				visitor.parameter("paint", paint, Graphic::from(Color::BLACK));
@@ -1077,6 +1166,13 @@ mod tests {
 				highlight_blend_mode: BlendMode::Overlay,
 				shadow_color: Color::BLUE,
 				shadow_blend_mode: BlendMode::Normal,
+				texture: Graphic::from(Color::GREEN),
+				texture_depth: -50.,
+				slope_range: 40.,
+				gloss_antialiased: true,
+				slope_antialiased: true,
+				gloss_contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::ONE]),
+				slope_contour: TransferCurve::new(vec![DVec2::Y, DVec2::X]),
 			},
 			EffectOperation::PaintOverlay {
 				paint: Graphic::from(Gradient::new([0., 1.].map(|position| GradientStop {
@@ -1216,6 +1312,27 @@ mod tests {
 
 		// A centered outline spans a unit more
 		assert_eq!(contour_gradient_span(8., StrokeAlign::Center), (4.5, 10.));
+	}
+
+	#[test]
+	fn bevel_contours_continue_straight_past_their_ends() {
+		// Inner and outer bevels map the range down from the top and up from the foot, while an emboss maps its whole slope
+		assert_eq!(slope_contour_input(0.75, BevelStyle::InnerBevel, 50.), 0.5);
+		assert_eq!(slope_contour_input(0.25, BevelStyle::OuterBevel, 50.), 0.5);
+		assert_eq!(slope_contour_input(0.3, BevelStyle::Emboss, 25.), 0.3);
+
+		// A curve dipping below 0 near its start is held flat there, and so continues flat before it
+		let dipping = TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.75, 0.), DVec2::ONE]).evaluator();
+		let slopes = contour_end_slopes(&dipping);
+		assert_eq!(slopes.0, 0.);
+		assert_eq!(extended_contour(&dipping, slopes, -0.5), 0.);
+
+		// A straight contour continues along its slope either way, and meets its ends there
+		let straight = TransferCurve::default().evaluator();
+		let slopes = contour_end_slopes(&straight);
+		for x in [-0.5, 0., 1., 1.5] {
+			assert!((extended_contour(&straight, slopes, x) - x).abs() < 1e-6, "the straight contour at {x}");
+		}
 	}
 
 	#[test]
