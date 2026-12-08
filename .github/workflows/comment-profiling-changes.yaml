@@ -26,8 +26,15 @@ env:
   CARGO_TERM_COLOR: always
   # The four benchmarks, built and run by one `cargo bench` call so their slow thin-LTO links happen in parallel
   BENCHMARKS: --bench compile_demo_art_gungraun --bench update_executor_gungraun --bench run_once_gungraun --bench run_cached_gungraun
-  # The benchmarks in `node-graph/interpreted-executor/benches` that render on the GPU, built with its `gpu` feature in a call of their own so the others build as before
-  GPU_BENCHMARKS: brush_stroke_gungraun artwork_gungraun
+  # The comment sections for the benchmarks in `node-graph/interpreted-executor/benches` that render on the GPU, which build with its `gpu` feature in a call of their own so the others build as before.
+  # Each section holds the results whose module path is `path` or lies below it, and the benchmark file to run is the part of `path` before the first `::`.
+  # The steps below take every GPU benchmark from this list, so a new one only needs an entry here.
+  GPU_SECTIONS: >-
+    [
+      {"name": "brush_stroke", "path": "brush_stroke_gungraun", "icon": "🖌️", "title": "Brush Strokes"},
+      {"name": "artwork_edit", "path": "artwork_gungraun::artwork_group::add_rectangle", "icon": "✏️", "title": "Artwork Edit"},
+      {"name": "artwork_zoom", "path": "artwork_gungraun::artwork_group::zoom", "icon": "🔍", "title": "Zoom"}
+    ]
 
 jobs:
   profile:
@@ -90,7 +97,7 @@ jobs:
           cargo bench $BENCHMARKS -- --save-baseline=master
 
           # A PR adding a GPU benchmark is measured against a baseline commit that predates it
-          gpu_benchmarks=$(for benchmark in $GPU_BENCHMARKS; do if [ -f "node-graph/interpreted-executor/benches/$benchmark.rs" ]; then echo "--bench $benchmark"; fi; done)
+          gpu_benchmarks=$(for benchmark in $(jq -r '[.[].path | split("::")[0]] | unique[]' <<< "$GPU_SECTIONS"); do if [ -f "node-graph/interpreted-executor/benches/$benchmark.rs" ]; then echo "--bench $benchmark"; fi; done)
           if [ -n "$gpu_benchmarks" ]; then cargo bench -p interpreted-executor --features gpu $gpu_benchmarks -- --save-baseline=master; fi
 
       # Saved before the PR benchmarks run, since they write their own results into the same folder
@@ -111,8 +118,8 @@ jobs:
         shell: bash
         run: |
           # A GPU benchmark has nothing to compare against until the baseline commit has it
-          baselined=$(for benchmark in $GPU_BENCHMARKS; do if git cat-file -e "HEAD^1:node-graph/interpreted-executor/benches/$benchmark.rs" 2>/dev/null; then echo "$benchmark"; fi; done)
-          gpu_benchmarks=$(for benchmark in $baselined; do echo "--bench $benchmark"; done)
+          baselined() { git cat-file -e "HEAD^1:node-graph/interpreted-executor/benches/$1.rs" 2>/dev/null; }
+          gpu_benchmarks=$(for benchmark in $(jq -r '[.[].path | split("::")[0]] | unique[]' <<< "$GPU_SECTIONS"); do if baselined "$benchmark"; then echo "--bench $benchmark"; fi; done)
 
           {
             cargo bench $BENCHMARKS -- --baseline=master --output-format=json
@@ -125,15 +132,8 @@ jobs:
           split_results update_executor_gungraun update
           split_results run_once_gungraun run_once
           split_results run_cached_gungraun run_cached
-          for benchmark in $baselined; do
-            case $benchmark in
-              # Its edits and zooms take different render paths, so each gets a section of its own
-              artwork_gungraun)
-                split_results artwork_gungraun::artwork_group::add_rectangle artwork_edit
-                split_results artwork_gungraun::artwork_group::zoom artwork_zoom
-                ;;
-              *) split_results "$benchmark" "$benchmark" ;;
-            esac
+          jq -r '.[] | "\(.name) \(.path)"' <<< "$GPU_SECTIONS" | while read -r name path; do
+            if baselined "${path%%::*}"; then split_results "$path" "$name"; fi
           done
 
       - name: Make old comments collapsed by default
@@ -188,21 +188,17 @@ jobs:
             }
 
             // A GPU benchmark only has results once the baseline commit has it too
-            const gpuBenchmarks = [
-              ['brush_stroke_gungraun', 'Brush Strokes'],
-              ['artwork_edit', 'Artwork Edit'],
-              ['artwork_zoom', 'Zoom'],
-            ].filter(([name]) => fs.existsSync(`/tmp/${name}_output.json`));
+            const gpuSections = JSON.parse(process.env.GPU_SECTIONS).filter(({ name }) => fs.existsSync(`/tmp/${name}_output.json`));
 
             const allOutputs = [
               JSON.parse(fs.readFileSync('/tmp/compile_output.json', 'utf8')),
               JSON.parse(fs.readFileSync('/tmp/update_output.json', 'utf8')),
               JSON.parse(fs.readFileSync('/tmp/run_once_output.json', 'utf8')),
               JSON.parse(fs.readFileSync('/tmp/run_cached_output.json', 'utf8')),
-              ...gpuBenchmarks.map(([name]) => JSON.parse(fs.readFileSync(`/tmp/${name}_output.json`, 'utf8')))
+              ...gpuSections.map(({ name }) => JSON.parse(fs.readFileSync(`/tmp/${name}_output.json`, 'utf8')))
             ];
-            const outputNames = ['compile', 'update', 'run_once', 'run_cached', ...gpuBenchmarks.map(([name]) => name)];
-            const sectionTitles = ['Compilation', 'Update', 'Run Once', 'Cached Execution', ...gpuBenchmarks.map(([, title]) => title)];
+            const outputNames = ['compile', 'update', 'run_once', 'run_cached', ...gpuSections.map(({ name }) => name)];
+            const sectionTitles = ['Compilation', 'Update', 'Run Once', 'Cached Execution', ...gpuSections.map(({ title }) => title)];
 
             // Fail instead of reporting no changes when a benchmark has no baseline comparison, such as after gungraun changes its output format
             const missingComparisons = [];
@@ -266,10 +262,9 @@ jobs:
             const runOnceOutput = JSON.parse(fs.readFileSync('/tmp/run_once_output.json', 'utf8'));
             const runCachedOutput = JSON.parse(fs.readFileSync('/tmp/run_cached_output.json', 'utf8'));
             // A GPU benchmark only has results once the baseline commit has it too, and a section without results is left out
-            const readOptional = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, 'utf8')) : []);
-            const brushStrokeOutput = readOptional('/tmp/brush_stroke_gungraun_output.json');
-            const artworkEditOutput = readOptional('/tmp/artwork_edit_output.json');
-            const artworkZoomOutput = readOptional('/tmp/artwork_zoom_output.json');
+            const gpuSections = JSON.parse(process.env.GPU_SECTIONS)
+              .filter(({ name }) => fs.existsSync(`/tmp/${name}_output.json`))
+              .map(({ name, icon, title }) => ({ output: JSON.parse(fs.readFileSync(`/tmp/${name}_output.json`, 'utf8')), title: `${icon} Render: ${title}` }));
 
             const hasSignificantChanges = '${{ steps.analyze.outputs.has-significant-changes }}' === 'true';
             let commentBody = "";
@@ -359,9 +354,7 @@ jobs:
               { output: updateOutput, title: "🔄 Executor Update" },
               { output: runOnceOutput, title: "🚀 Render: Cold Execution" },
               { output: runCachedOutput, title: "⚡ Render: Cached Execution" },
-              { output: brushStrokeOutput, title: "🖌️ Render: Brush Strokes" },
-              { output: artworkEditOutput, title: "✏️ Render: Artwork Edit" },
-              { output: artworkZoomOutput, title: "🔍 Render: Zoom" }
+              ...gpuSections
             ];
 
             // Generate sections and determine which ones have results
