@@ -12,8 +12,8 @@ use core_types::transfer_curve::TransferCurve;
 use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
-use graphic_types::effects::{bevel_light, bevel_span, fitted_paint, grow_and_tent, outline_extents, shadow_offset};
-use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic};
+use graphic_types::effects::{bevel_light, bevel_span, contour_gradient_span, fitted_paint, grow_and_tent, outline_extents, shadow_offset};
+use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
 use raster_kernels::blur::{BlurShape, BlurSpace};
@@ -126,7 +126,7 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 
 /// Carries out `operations` in order on `content`, premultiplied gamma-encoded as Vello GPU renders it, in the pixels `lengths_to_pixels` maps the effects' lengths onto,
 /// into rasters of its size and of `format` that are premultiplied and gamma-encoded too, for Vello GPU to sample as they are, as [`EffectsPass::finish_layers`] gives them.
-/// `fill` fades the content but not the shadows and glows cast from it, and `render_paint` renders each paint overlay's paint, by its index among them, over the same pixels.
+/// `fill` fades the content but not the shadows and glows cast from it, and `render_paint` renders each of the effects' drawn paints, by its index among them (see [`EffectOperation::drawn_paints`]), over the same pixels.
 pub fn apply_effects(
 	content: Raster<GPU>,
 	operations: impl IntoIterator<Item = EffectOperation>,
@@ -156,8 +156,8 @@ pub struct EffectsPass<'a> {
 	beneath: Vec<(BlendMode, Raster<GPU>)>,
 	/// The run of adjustments met since the last other effect, carried out together once that run ends.
 	adjustments: Vec<Adjustment>,
-	/// How many paint overlays have been carried out.
-	paint_overlays: usize,
+	/// How many of the effects' drawn paints have been rendered.
+	drawn_paints: usize,
 	/// How much the fill fades the content but not the shadows and glows cast from it.
 	fill: f32,
 }
@@ -198,12 +198,12 @@ impl<'a> EffectsPass<'a> {
 			filled,
 			beneath: Vec::new(),
 			adjustments: Vec::new(),
-			paint_overlays: 0,
+			drawn_paints: 0,
 			fill,
 		}
 	}
 
-	/// Carries out the next effect, with `render_paint` rendering a paint overlay's paint, by its index among them, into a straight-alpha raster over the images' pixels.
+	/// Carries out the next effect, with `render_paint` rendering each drawn paint, by its index among them, into a straight-alpha raster over the images' pixels.
 	pub fn apply(&mut self, operation: &EffectOperation, render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>) -> Result<(), NodeError> {
 		if operation.changes_nothing() {
 			return Ok(());
@@ -331,15 +331,51 @@ impl<'a> EffectsPass<'a> {
 				let strength = self.shaped(strength, 100., contour)?;
 				self.shade_within(&strength, color, blend_mode)?;
 			}
-			EffectOperation::Outline { color, blend_mode, weight, align } => {
+			EffectOperation::Outline {
+				ref paint,
+				blend_mode,
+				weight,
+				align,
+				contour_gradient,
+			} => {
+				let Some(fill) = OutlineFill::of(paint, contour_gradient) else { return Ok(()) };
+
+				// The drawn paint is rendered over the same pixels, while a contour gradient runs across the outline by each pixel's distances from the edge
+				let drawn = match fill {
+					OutlineFill::Drawn(paint) => {
+						let rendered = render_paint(self.drawn_paints, paint)?;
+						self.drawn_paints += 1;
+						Some(rendered)
+					}
+					_ => None,
+				};
+				let contour = match &fill {
+					OutlineFill::ContourGradient(gradient) => {
+						let (start, span) = contour_gradient_span(weight, align);
+						let kernel = ContourGradientBand::new(gradient, start * length_scale, span * length_scale).expect("a contour gradient has samples");
+						let reach = (start + span) * length_scale + 1.;
+						Some((kernel, self.nearest_seeds(&self.full, reach, false)?, self.nearest_seeds(&self.full, reach, true)?))
+					}
+					_ => None,
+				};
+				let painted = |pass: &Self, band: &Raster<GPU>| match (&fill, &drawn, &contour) {
+					(OutlineFill::Solid(color), ..) => pass.tint(band, *color),
+					(_, Some(drawn), _) => pass.run(&PaintBand {}, &[band, drawn]),
+					(_, _, Some((kernel, to_inside, to_outside))) => pass.run(kernel, &[band, to_inside, to_outside]),
+					_ => unreachable!("an outline's fill is solid, drawn, or a contour gradient"),
+				};
+
+				// The band outside lies beneath the content like a shadow, and the band inside over it like an inner shadow
 				let (outside, inside) = outline_extents(weight * length_scale, align);
 				if outside >= NEGLIGIBLE_LENGTH {
-					let coverage = self.edge_band(outside, false)?;
-					self.accumulate(&coverage, color, blend_mode, true)?;
+					let band = self.edge_band(outside, false)?;
+					let tinted = painted(self, &band)?;
+					self.accumulate_tinted(tinted, blend_mode, true)?;
 				}
 				if inside >= NEGLIGIBLE_LENGTH {
-					let coverage = self.edge_band(inside, true)?;
-					self.shade_within(&coverage, color, blend_mode)?;
+					let band = self.edge_band(inside, true)?;
+					let tinted = painted(self, &band)?;
+					self.shade_within_tinted(&tinted, blend_mode)?;
 				}
 			}
 			EffectOperation::BevelAndEmboss {
@@ -404,8 +440,8 @@ impl<'a> EffectsPass<'a> {
 				}
 			}
 			EffectOperation::PaintOverlay { ref paint, blend_mode, opacity } => {
-				let paint = render_paint(self.paint_overlays, paint)?;
-				self.paint_overlays += 1;
+				let paint = render_paint(self.drawn_paints, paint)?;
+				self.drawn_paints += 1;
 
 				let overlay = PaintOverlay {
 					blend_mode,
