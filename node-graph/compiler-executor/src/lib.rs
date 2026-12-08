@@ -102,6 +102,20 @@ impl InstancePool {
 	fn release_dropped(&mut self) {
 		self.instances.retain(|_, instance| instance.strong_count() > 0);
 	}
+
+	fn forget_dropped(&mut self, keys: impl IntoIterator<Item = InstanceKey>) {
+		for key in keys {
+			if self.instances.get(&key).is_some_and(|instance| instance.strong_count() == 0) {
+				self.instances.remove(&key);
+			}
+		}
+	}
+}
+
+struct Released {
+	built: u64,
+	key: InstanceKey,
+	instance: SharedObservedNode,
 }
 
 struct Entry {
@@ -138,7 +152,7 @@ pub struct Executor {
 	sources: FxHashMap<IrNodeId, SourceId>,
 	arena_generation: Option<u64>,
 	next_built: u64,
-	released: Vec<(u64, SharedObservedNode)>,
+	released: Vec<Released>,
 }
 
 impl Executor {
@@ -178,8 +192,7 @@ impl Executor {
 		if updated.is_err() {
 			self.clear();
 		}
-		self.drop_released();
-		pool.release_dropped();
+		pool.forget_dropped(self.drop_released());
 		updated
 	}
 
@@ -241,7 +254,11 @@ impl Executor {
 			let built = self.next_built();
 			let Some(entry) = self.entries.get_mut(&node) else { continue };
 			let previous = std::mem::replace(&mut entry.instance, instance);
-			self.released.push((entry.built, previous));
+			self.released.push(Released {
+				built: entry.built,
+				key: previous_key,
+				instance: previous,
+			});
 			entry.built = built;
 			entry.key = key;
 			pending.extend(entry.consumers.iter().copied());
@@ -304,8 +321,12 @@ impl Executor {
 			}
 			let Some(entry) = self.entries.remove(&node) else { continue };
 
-			self.released.push((entry.built, entry.instance));
 			self.unindex_key(entry.key, node);
+			self.released.push(Released {
+				built: entry.built,
+				key: entry.key,
+				instance: entry.instance,
+			});
 			self.sources.remove(&node);
 			if let IrNodeKind::Parameter(parameter) = compiled.node(node).kind {
 				let Parameter { document, cell } = compiled.parameter(parameter);
@@ -347,9 +368,14 @@ impl Executor {
 		self.next_built
 	}
 
-	fn drop_released(&mut self) {
-		self.released.sort_unstable_by_key(|&(built, _)| built);
-		while self.released.pop().is_some() {}
+	fn drop_released(&mut self) -> Vec<InstanceKey> {
+		self.released.sort_unstable_by_key(|released| released.built);
+		let mut keys = Vec::with_capacity(self.released.len());
+		while let Some(Released { key, instance, .. }) = self.released.pop() {
+			drop(instance);
+			keys.push(key);
+		}
+		keys
 	}
 
 	pub fn evaluate<Input: 'static + WasmNotSend>(&self, output: IrNodeId, input: &Input) -> Result<Poll<Any>, ExecutionError> {
@@ -435,13 +461,16 @@ impl Executor {
 	}
 
 	fn clear(&mut self) {
-		self.released.extend(self.entries.drain().map(|(_, entry)| (entry.built, entry.instance)));
+		self.released.extend(self.entries.drain().map(|(_, entry)| Released {
+			built: entry.built,
+			key: entry.key,
+			instance: entry.instance,
+		}));
 		self.exports.clear();
 		self.parameters.clear();
 		self.seen_values.clear();
 		self.nodes_by_key.clear();
 		self.sources.clear();
-		self.drop_released();
 	}
 }
 
@@ -465,6 +494,7 @@ fn reflected_source(compiled: &CompiledGraph, node: IrNodeId) -> Option<SourceId
 impl Drop for Executor {
 	fn drop(&mut self) {
 		self.clear();
+		self.drop_released();
 	}
 }
 
