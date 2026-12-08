@@ -1,13 +1,14 @@
 // The passes that mask, feather, and blur content by a radius mask, appended to `vello_effects.wgsl` and sharing its bindings and parameters
 
-// SVG's `luminanceToAlpha` weights, taken on gamma-encoded channels, by which the maps varying other effects are read, matching `SVG_LUMINANCE_WEIGHTS`
-const SVG_LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
+// SVG's `luminanceToAlpha` weights, taken on gamma-encoded channels, matching `MASK_LUMINANCE_WEIGHTS`
+const MASK_LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
 
-// How much the mask graphic in `source`, premultiplied, shows the content: its channels weighed by the mask mode's `values`, matching `MaskMode::channel_weights`
+// How much the mask graphic in `source`, premultiplied, shows the content: its luminance (times its alpha) with `values.x` 0, or its alpha with 1
 @fragment
 fn mask_coverage(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let mask = textureLoad(source, vec2<i32>(position.xy), 0);
-	return vec4<f32>(clamp(dot(mask, parameters.values), 0., 1.), 0., 0., 0.);
+	let coverage = select(dot(mask.rgb, MASK_LUMINANCE_WEIGHTS), mask.a, parameters.values.x > 0.5);
+	return vec4<f32>(clamp(coverage, 0., 1.), 0., 0., 0.);
 }
 
 // The mask's feathered coverage in `source` mapped through its density line, of slope `values.x` and intercept `values.y`
@@ -74,7 +75,7 @@ fn feather_erode(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
 @fragment
 fn masked_radius_blur_luminance(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let map = textureLoad(source, vec2<i32>(position.xy), 0);
-	let luminance = clamp(dot(map.rgb, SVG_LUMINANCE_WEIGHTS), 0., 1.);
+	let luminance = clamp(dot(map.rgb, MASK_LUMINANCE_WEIGHTS), 0., 1.);
 	if parameters.values.x > 0.5 {
 		return vec4<f32>(luminance);
 	}

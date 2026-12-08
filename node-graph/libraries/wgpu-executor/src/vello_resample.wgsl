@@ -559,9 +559,9 @@ fn field_displacement(local: vec2<f32>) -> vec2<f32> {
 	return moved * settings.xy;
 }
 
-// How many levels past the neutral one a displacement map's premultiplied texel lies, by the luminance an SVG luminance mask reads, seen over the neutral level where it's translucent, matching the CPU's `displacement_amount`
+// How many levels past the neutral one a displacement map's premultiplied texel lies, by the luminance a mask reads, seen over the neutral level where it's translucent, matching the CPU's `displacement_amount`
 fn displacement_map_levels(map: vec4<f32>) -> f32 {
-	let luminance = clamp(dot(map.rgb, SVG_LUMINANCE_WEIGHTS), 0., 1.);
+	let luminance = clamp(dot(map.rgb, MASK_LUMINANCE_WEIGHTS), 0., 1.);
 	return luminance * 255. + DISPLACEMENT_NEUTRAL_LEVEL * (1. - map.a) - DISPLACEMENT_NEUTRAL_LEVEL;
 }
 

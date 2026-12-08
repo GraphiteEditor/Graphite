@@ -1168,17 +1168,6 @@ fn masks_show_the_content_where_their_graphic_is_light_or_opaque() {
 	assert_eq!(pixel(&pixels, size, 40, 55)[3], 0, "transparent hides it");
 	assert_eq!(pixel(&pixels, size, 70, 55), white, "opaque shows it");
 
-	// Each luminance mode shows the content by its own weights of pure red, green, and blue
-	for (mode, levels) in [(MaskMode::Luminance, [77, 150, 28]), (MaskMode::LuminanceSvg, [54, 182, 18])] {
-		for (primary, level) in [GraphicColor::RED, GraphicColor::GREEN, GraphicColor::BLUE].into_iter().zip(levels) {
-			let Some(pixels) = render(vec![mask(halves(primary, primary), mode, 100., 0., false)]) else {
-				return;
-			};
-			let shown = pixel(&pixels, size, 55, 55)[3];
-			assert!(shown.abs_diff(level) <= 1, "{mode:?} shows {shown} of the content by {primary:?} rather than {level}");
-		}
-	}
-
 	// A feather softens the mask's edge at the middle of the square by a Gaussian
 	let Some(pixels) = render(vec![mask(halves(GraphicColor::BLACK, GraphicColor::WHITE), MaskMode::Luminance, 100., 4., false)]) else {
 		return;
@@ -1682,7 +1671,7 @@ fn gpu_masked_box_blurs_match_the_cpu() {
 				[gray, gray, gray, 1.].map(f16::from_f32)
 			})
 			.collect();
-		let luminance = |texel: &[f16; 4]| mask_coverage(texel.map(f16::to_f32), MaskMode::LuminanceSvg).clamp(0., 1.);
+		let luminance = |texel: &[f16; 4]| mask_coverage(texel.map(f16::to_f32), MaskMode::Luminance).clamp(0., 1.);
 		let luminances: Vec<f32> = map.iter().map(|texel| f16::from_f32(luminance(texel)).to_f32()).collect();
 
 		for (radius, gamma) in [(7.3, false), (7.3, true), (16., false), (30.5, true)] {
@@ -2716,8 +2705,6 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 	let make_opaque = |strength| EffectOperation::Adjustment(Adjustment::MakeOpaque { strength });
 	let mask_cases = [
 		vec![mask(&mask_image, MaskMode::Luminance, 100., 0., false)],
-		vec![mask(&mask_image, MaskMode::LuminanceSvg, 100., 0., false)],
-		vec![mask(&linear, MaskMode::LuminanceSvg, 80., 3., true)],
 		vec![mask(&mask_image, MaskMode::Alpha, 70., 3., true)],
 		vec![mask(&linear, MaskMode::Luminance, 100., 6., false)],
 		vec![mask(&radial, MaskMode::Alpha, 100., 0., false)],
