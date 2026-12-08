@@ -978,6 +978,7 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 					primitives.shade_within(&mut full, &mut filled, &coverage, color, blend_mode);
 				}
 			}
+			// SVG measures no distances from edges, so a chiseled bevel's slopes are rounded like a smooth one's
 			EffectOperation::BevelAndEmboss {
 				style,
 				depth,
@@ -987,9 +988,12 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				angle,
 				altitude,
 				highlight_color,
+				highlight_blend_mode,
 				shadow_color,
+				shadow_blend_mode,
+				..
 			} => {
-				let (size, soften) = (size * length_scale, soften * length_scale);
+				let size = size * length_scale;
 				if size < 0.01 {
 					continue;
 				}
@@ -997,14 +1001,20 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				let height = primitives.bevel_height(&full, size, style);
 				let slope = depth / 100. * size / length_scale * pixel_scale * if direction == BevelDirection::Down { -1. } else { 1. };
 				let light = bevel_light(angle, altitude, document_to_user);
-				for (shadow, color) in [(false, highlight_color), (true, shadow_color)] {
+				let (_, soften) = graphic_types::effects::grow_and_tent(soften * length_scale, 0.);
+				for (shadow, color, blend_mode) in [(false, highlight_color, highlight_blend_mode), (true, shadow_color, shadow_blend_mode)] {
 					let mut coverage = primitives.bevel_shading(&height, slope, light, shadow);
 					if soften >= 0.01 {
-						coverage = primitives.push("feGaussianBlur", &format!(r#"in="{coverage}" stdDeviation="{soften}""#), "");
+						coverage = primitives.push("feGaussianBlur", &format!(r#"in="{coverage}" stdDeviation="{}""#, soften / 6_f64.sqrt()), "");
 					}
 
-					primitives.shade_beneath(&mut beneath, &coverage, color, BlendMode::Normal, true);
-					primitives.shade_within(&mut full, &mut filled, &coverage, color, BlendMode::Normal);
+					// The slopes inside the content are lit over it, and those outside lie beneath it
+					if style != BevelStyle::InnerBevel {
+						primitives.shade_beneath(&mut beneath, &coverage, color, blend_mode, true);
+					}
+					if style != BevelStyle::OuterBevel {
+						primitives.shade_within(&mut full, &mut filled, &coverage, color, blend_mode);
+					}
 				}
 			}
 			EffectOperation::PaintOverlay { blend_mode, opacity, .. } => {
@@ -4944,6 +4954,7 @@ mod tests {
 		// An inner bevel's height ramps up inside the edge, lit once each for highlight and shadow, steepened by the pixel scale
 		let bevel = EffectOperation::BevelAndEmboss {
 			style: BevelStyle::InnerBevel,
+			technique: Default::default(),
 			depth: 100.,
 			direction: BevelDirection::Up,
 			size: 4.,
@@ -4951,7 +4962,9 @@ mod tests {
 			angle: 120.,
 			altitude: 30.,
 			highlight_color: Color::WHITE,
+			highlight_blend_mode: core_types::blending::BlendMode::Normal,
 			shadow_color: Color::BLACK,
+			shadow_blend_mode: core_types::blending::BlendMode::Normal,
 		};
 		let mut bevel_defs = String::new();
 		write_svg_effects_filter(&mut bevel_defs, &Effects::from_operations([bevel]), 1., [DVec2::ZERO, DVec2::splat(10.)], DAffine2::IDENTITY, 2., &[]).unwrap();

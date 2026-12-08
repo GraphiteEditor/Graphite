@@ -548,6 +548,7 @@ tagged_value! {
 	GlowTechnique(graphic_types::GlowTechnique),
 	GlowSource(graphic_types::GlowSource),
 	BevelStyle(graphic_types::BevelStyle),
+	BevelTechnique(graphic_types::BevelTechnique),
 	BevelDirection(graphic_types::BevelDirection),
 	GridType(vector::misc::GridType),
 	GridTopology(vector::misc::GridTopology),
