@@ -15,7 +15,6 @@ use raster_kernels::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIB
 use raster_kernels::resample_kernels::MotionBlurShear;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
-use vello_gpu::kurbo::Affine;
 use wgpu::util::DeviceExt;
 
 mod filters;
@@ -67,20 +66,6 @@ struct Parameters {
 impl Default for Parameters {
 	fn default() -> Self {
 		Self::zeroed()
-	}
-}
-
-impl Parameters {
-	/// The parameters placing a pass's pixels in the scene's backdrop by `placement`, laid out as the shader's `backdrop_point` reads them.
-	fn placed_in_backdrop(placement: Affine) -> Self {
-		let [a, b, c, d, x, y] = placement.as_coeffs().map(|coefficient| coefficient as f32);
-
-		Self {
-			step: [a, b],
-			offset: [c, d],
-			values: [x, y, 0., 0.],
-			..Default::default()
-		}
 	}
 }
 
@@ -264,7 +249,6 @@ impl EffectPasses {
 	/// `effect_to_pixels` places the effects' space on the texture's pixels, `fill` fades the content but not the shadows and glows cast from it, and `opacity` fades the layers.
 	/// The `frame`, in the texture's pixels, is the content's extent, which displacements take as their own.
 	/// `paints` holds the effects' drawn paints in order, each rendered over the same pixels as the content.
-	/// `backdrop` is what lies beneath, for the effects that read it, with the placement of the content texture's pixels in it.
 	/// With a `capture`, the only result is instead that effect's coverage, as black with it in alpha, or the share [`EffectCapture::THROUGH_MASK`] names.
 	#[expect(clippy::too_many_arguments)]
 	pub(crate) fn apply(
@@ -280,7 +264,6 @@ impl EffectPasses {
 		effect_to_pixels: DAffine2,
 		frame: Option<EffectFrame>,
 		paints: &[wgpu::Texture],
-		backdrop: Option<(&wgpu::Texture, Affine)>,
 		capture: Option<EffectCapture>,
 	) -> Vec<(wgpu::Texture, BlendMode)> {
 		let mut recorder = PassRecorder {
@@ -304,8 +287,6 @@ impl EffectPasses {
 		let mut pieces: HashMap<EffectCapture, wgpu::Texture> = HashMap::new();
 		// How much the trailing masks together show of each finished layer
 		let mut layer_fade: Option<wgpu::Texture> = None;
-		// How strongly all the masks together show the content, which they show what lies beneath it by too
-		let mut masks_strength: Option<wgpu::Texture> = None;
 
 		// A captured coverage ends the passes in place of the effects' result, once the content's layer is finished if its knockout or share depends on that
 		let mut captured: Option<wgpu::Texture> = None;
@@ -734,29 +715,6 @@ impl EffectPasses {
 					}
 					recorder.textures.release(height);
 				}
-				// What lies beneath, blurred, is always a piece at the bottom of the content's own layer
-				EffectOperation::BackgroundBlur { radius, box_blur, gamma } => {
-					let Some((backdrop, placement)) = backdrop else { continue };
-					let parameters = Parameters::placed_in_backdrop(placement);
-					let mut seen = recorder.run("sample_backdrop", WORKING_FORMAT, recorder.size, backdrop, None, None, parameters);
-
-					let radius = radius * length_scale;
-					if box_blur && radius > MAX_DIRECT_BOX_RADIUS {
-						// Past the widest box blurred directly, a box sums running sums at the full radius everywhere, exact as the content's box blur is
-						let every_pixel = Parameters { color: [1.; 4], ..Default::default() };
-						let full_radius = recorder.run("flood", COVERAGE_FORMAT, recorder.size, &seen, None, None, every_pixel);
-						let mut blurred = None;
-						recorder.masked_box_blur(&seen, &mut blurred, &mut None, &full_radius, DVec2::splat(radius), !gamma, true);
-						recorder.textures.release(full_radius);
-						if let Some(blurred) = blurred {
-							recorder.textures.release(std::mem::replace(&mut seen, blurred));
-						}
-					} else if radius >= NEGLIGIBLE_LENGTH {
-						let kernel = if box_blur { BlurKernel::Box { radius } } else { BlurKernel::Gaussian { sigma: radius } };
-						seen = recorder.blur(seen, kernel, !gamma);
-					}
-					pieces.insert(piece(0), seen);
-				}
 				EffectOperation::PaintOverlay { blend_mode, opacity, .. } => {
 					let Some(paint) = paints.next() else { continue };
 					let painted = recorder.scale(paint, (opacity / 100.) as f32);
@@ -778,24 +736,12 @@ impl EffectPasses {
 					let strength = recorder.mask_strength(mask, mode, density, mask_feather_sigma(feather) * length_scale, invert);
 					capture_plane(&mut recorder, 0, &strength, false);
 
-					// Trailing masks fade every finished layer, what lies beneath in the content's own layer included, so only the others fade it here
 					if layers.trailing_masks.contains(&index) {
 						layer_fade = Some(recorder.faded_together(layer_fade.take(), strength));
 					} else {
 						recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
 						recorder.fade_by(content, &mut full, &mut filled, &strength);
-						masks_strength = match (backdrop.is_some(), masks_strength.take()) {
-							(false, _) => {
-								recorder.textures.release(strength);
-								None
-							}
-							(true, None) => Some(strength),
-							(true, Some(previous)) => {
-								let combined = recorder.run("apply_mask", COVERAGE_FORMAT, recorder.size, &previous, Some(&strength), None, Parameters::default());
-								[previous, strength].into_iter().for_each(|texture| recorder.textures.release(texture));
-								Some(combined)
-							}
-						};
+						recorder.textures.release(strength);
 					}
 				}
 				EffectOperation::Feather { distance } => {
@@ -1007,7 +953,7 @@ impl EffectPasses {
 			}
 		}
 		if let Some(captured) = captured.take_if(|_| !capture_needs_content_layer) {
-			let textures = [full, filled, beneath, layer_fade, masks_strength].into_iter().flatten().chain(pieces.into_values());
+			let textures = [full, filled, beneath, layer_fade].into_iter().flatten().chain(pieces.into_values());
 			textures.for_each(|texture| recorder.textures.release(texture));
 			queue.submit([recorder.encoder.finish()]);
 			return vec![(captured, BlendMode::Normal)];
@@ -1016,7 +962,7 @@ impl EffectPasses {
 		// A coverage the passes never reached, like that of a band too thin to draw at this resolution, covers nothing
 		if capture.is_some_and(|capture| capture != EffectCapture::THROUGH_MASK) && captured.is_none() {
 			let empty = recorder.scale(full.as_ref().unwrap_or(content), 0.);
-			let textures = [full, filled, beneath, layer_fade, masks_strength].into_iter().flatten().chain(pieces.into_values());
+			let textures = [full, filled, beneath, layer_fade].into_iter().flatten().chain(pieces.into_values());
 			textures.for_each(|texture| recorder.textures.release(texture));
 			queue.submit([recorder.encoder.finish()]);
 			return vec![(empty, BlendMode::Normal)];
@@ -1049,7 +995,7 @@ impl EffectPasses {
 				PiecePlace::Within => 0.,
 				PiecePlace::IntoContent { over: false } => 1.,
 				PiecePlace::IntoContent { over: true } => 2.,
-				PiecePlace::Beneath | PiecePlace::Through { .. } | PiecePlace::Backdrop => continue,
+				PiecePlace::Beneath | PiecePlace::Through { .. } => continue,
 			};
 			let Some(tinted) = pieces.get(&piece.capture) else { continue };
 			let parameters = Parameters {
@@ -1085,10 +1031,7 @@ impl EffectPasses {
 				// A coverage too small to draw, like an outline's band at a far zoom, covers nothing
 				_ => recorder.run("flood", WORKING_FORMAT, recorder.size, full_content, None, None, Parameters::default()),
 			};
-			let textures = [full, Some(content_image), beneath, content_with_fade, layer_fade, masks_strength]
-				.into_iter()
-				.flatten()
-				.chain(pieces.into_values());
+			let textures = [full, Some(content_image), beneath, content_with_fade, layer_fade].into_iter().flatten().chain(pieces.into_values());
 			textures.for_each(|texture| recorder.textures.release(texture));
 			queue.submit([recorder.encoder.finish()]);
 			return vec![(output, BlendMode::Normal)];
@@ -1114,7 +1057,6 @@ impl EffectPasses {
 		for (index, layer) in layers.layers.iter().enumerate() {
 			let holds_content = Some(index) == content_layer;
 			let mut stack = if holds_content { beneath.take() } else { None };
-			let mut backdrop_stack: Option<wgpu::Texture> = None;
 
 			for part in &layer.parts {
 				let LayerPart::Piece(part_piece) = part else { continue };
@@ -1141,12 +1083,6 @@ impl EffectPasses {
 						};
 						recorder.run("through_mask", WORKING_FORMAT, recorder.size, tinted, Some(content_image), Some(fading_content), parameters)
 					}),
-					PiecePlace::Backdrop => {
-						if let Some(tinted) = pieces.remove(&part_piece.capture) {
-							backdrop_stack = Some(recorder.stack_over(backdrop_stack, tinted));
-						}
-						continue;
-					}
 					PiecePlace::Within | PiecePlace::IntoContent { .. } => continue,
 				};
 				if let Some(upper) = upper {
@@ -1154,26 +1090,13 @@ impl EffectPasses {
 				}
 			}
 
-			// What lies beneath, filtered and cut to the content's own silhouette before its effects and by its masks, goes beneath everything else in the layer
-			let backdrop_stack = backdrop_stack.map(|backdrop_stack| {
-				let cut = recorder.run("mask_within", WORKING_FORMAT, recorder.size, &backdrop_stack, None, Some(content), Parameters::default());
-				recorder.textures.release(backdrop_stack);
-				let Some(strength) = &masks_strength else { return cut };
-
-				let masked = recorder.run("apply_mask", WORKING_FORMAT, recorder.size, &cut, Some(strength), None, Parameters::default());
-				recorder.textures.release(cut);
-				masked
-			});
 			let image = match (holds_content, read_after) {
 				(true, true) => content_image.as_ref().map(|image| recorder.scale(image, 1.)),
 				(true, false) => content_image.take(),
 				(false, _) => None,
 			};
-			let result = image.map(|image| recorder.stack_over(stack.take(), image)).or(stack);
-			let mut result = match (result, backdrop_stack) {
-				(Some(result), backdrop_stack) => recorder.stack_over(backdrop_stack, result),
-				(None, Some(backdrop_stack)) => backdrop_stack,
-				(None, None) => continue,
+			let Some(mut result) = image.map(|image| recorder.stack_over(stack.take(), image)).or(stack) else {
+				continue;
 			};
 			if let Some(fade) = &layer_fade {
 				let faded = recorder.run("apply_mask", WORKING_FORMAT, recorder.size, &result, Some(fade), None, Parameters::default());
@@ -1182,10 +1105,7 @@ impl EffectPasses {
 			results.push((result, layer.blend_mode));
 		}
 
-		let textures = [full, content_image, beneath, content_with_fade, layer_fade, masks_strength]
-			.into_iter()
-			.flatten()
-			.chain(pieces.into_values());
+		let textures = [full, content_image, beneath, content_with_fade, layer_fade].into_iter().flatten().chain(pieces.into_values());
 		textures.for_each(|texture| recorder.textures.release(texture));
 		queue.submit([recorder.encoder.finish()]);
 		results
@@ -2101,7 +2021,7 @@ mod tests {
 		let apply = |textures: &mut EffectTextures, effects: &Effects| {
 			textures.drawn_passes.clear();
 			let layers = EffectLayers::plan(effects, BlendMode::Normal, 1., false);
-			let results = passes.apply(&context.device, &queue, textures, &content, effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&context.device, &queue, textures, &content, effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 		};
 		let draw = |textures: &mut EffectTextures| {
@@ -2123,7 +2043,7 @@ mod tests {
 			textures.drawn_passes.clear();
 			let effects = Effects::from_operations(operations);
 			let layers = EffectLayers::plan(&effects, BlendMode::Normal, fill, false);
-			let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, fill, 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, fill, 1., DAffine2::IDENTITY, None, &[], None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 			textures.drawn_passes.clone()
 		};
@@ -2167,7 +2087,7 @@ mod tests {
 		let mut drawn = |layered: bool| {
 			textures.drawn_passes.clear();
 			let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., layered);
-			let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 			textures.drawn_passes.clone()
 		};
@@ -2189,7 +2109,7 @@ mod tests {
 		let content = textures.acquire(&context.device, UVec2::splat(16), wgpu::TextureFormat::Rgba8Unorm);
 		let queue = context.queue.lock();
 		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., false);
-		let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+		let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None);
 		results.into_iter().for_each(|(result, _)| textures.release(result));
 
 		let drawn = |label: &str| textures.drawn_passes.iter().filter(|&&drawn| drawn == label).count();

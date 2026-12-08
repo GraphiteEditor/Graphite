@@ -47,16 +47,6 @@ pub struct VelloSceneBuilder<'a> {
 	effects_renderer: Option<&'a mut dyn EffectsRenderer>,
 	/// The coverage the next effects group drawn outputs in place of its result, for an SVG map of it.
 	effect_capture: Option<EffectCapture>,
-	/// How many placed drawings are open, each a backdrop root of its own, like a thumbnail of an atlas.
-	placed_depth: u32,
-	/// How many pixels past the scene's edges the content reading what lies beneath it reads, which a render of the scene grown by as much holds.
-	backdrop_apron: u32,
-	/// Each content drawn so far reading what lies beneath it, as its bounds in the scene and how many pixels past them it reads along each axis, for later content reading through it.
-	backdrop_readers: Vec<(Rect, DVec2)>,
-	/// The widest apron a render of the scene grown for content reading past its edges can have, up to which such content stops the drawing, or 0 to draw everything.
-	largest_apron: u32,
-	/// Whether the scene still draws, rather than only measuring the apron after content reading past its edges stopped it.
-	drawing: bool,
 }
 
 /// Renders the content of a scene's effects groups offscreen and carries out their effects, while the scene is drawn.
@@ -68,7 +58,6 @@ pub trait EffectsRenderer: Send {
 	/// returning one for each of the `layers` that `effects` carried out on it draw, with the mode it blends by.
 	/// `effect_to_pixels` places the effects' space on the texture's pixels, `fill` fades the content but not the shadows and glows cast from it, and `opacity` fades the layers.
 	/// The `frame`, in the texture's pixels, is what effects relative to the content's extent take as their own.
-	/// `backdrop` is what lies beneath, for the effects that read it, with the placement of the textures' pixels in it.
 	/// With a `capture`, the only texture instead holds that effect's coverage, as black with it in alpha.
 	#[expect(clippy::too_many_arguments)]
 	fn render_effects(
@@ -81,17 +70,10 @@ pub trait EffectsRenderer: Send {
 		opacity: f32,
 		effect_to_pixels: DAffine2,
 		frame: Option<EffectFrame>,
-		backdrop: Option<(&wgpu::Texture, Affine)>,
 		capture: Option<EffectCapture>,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(wgpu::Texture, core_types::blending::BlendMode)>;
-
-	/// Renders a `scene` drawn so far, with the `images` it draws, into a premultiplied texture of its size, as the backdrop of what's drawn next.
-	/// `None` if it fails to render.
-	fn render_backdrop(&mut self, _scene: &vello_gpu::Scene, _images: &[SceneImage], _max_texture_size: u32) -> Option<wgpu::Texture> {
-		None
-	}
 }
 
 /// The pixels behind an image the scene draws.
@@ -145,12 +127,7 @@ impl GeneratorTile {
 #[derive(Debug)]
 enum Pushed {
 	Layer,
-	/// With the path it clips to, given in the scene's space, so it can be pushed again in a scene continuing this one.
-	Clip {
-		path: BezPath,
-		transform: Affine,
-		fill_rule: Fill,
-	},
+	Clip,
 }
 
 impl std::fmt::Debug for VelloSceneBuilder<'_> {
@@ -180,11 +157,6 @@ impl<'a> VelloSceneBuilder<'a> {
 			pushed: Vec::new(),
 			effects_renderer: None,
 			effect_capture: None,
-			placed_depth: 0,
-			backdrop_apron: 0,
-			backdrop_readers: Vec::new(),
-			largest_apron: 0,
-			drawing: true,
 		}
 	}
 
@@ -192,18 +164,6 @@ impl<'a> VelloSceneBuilder<'a> {
 	pub fn with_effects_renderer(mut self, renderer: &'a mut dyn EffectsRenderer) -> Self {
 		self.effects_renderer = Some(renderer);
 		self
-	}
-
-	/// Stops drawing at the first content reading what lies beneath it past the scene's edges by at most `largest_apron` pixels, which a render grown by as much draws instead.
-	/// The scene then only measures how far past its edges the rest reads, for that render's apron.
-	pub fn stopping_for_an_apron_up_to(mut self, largest_apron: u32) -> Self {
-		self.largest_apron = largest_apron;
-		self
-	}
-
-	/// Whether the scene drew all its content, rather than stopping at content reading past its edges.
-	pub fn drew_everything(&self) -> bool {
-		self.drawing
 	}
 
 	/// Has the next effects group drawn output the coverage `capture` names in place of its result, leaving the groups drawn within it as they are.
@@ -228,11 +188,6 @@ impl<'a> VelloSceneBuilder<'a> {
 		self.max_texture_size
 	}
 
-	/// How many pixels past the scene's edges the content drawn so far that reads what lies beneath it reads, which the scene doesn't hold.
-	pub fn backdrop_apron(&self) -> u32 {
-		self.backdrop_apron
-	}
-
 	/// The finished Vello GPU scene and the images its external textures stand for, closing whatever layers and clips were left open.
 	pub fn finish(mut self) -> (vello_gpu::Scene, Vec<SceneImage>) {
 		if !self.pushed.is_empty() {
@@ -251,13 +206,10 @@ impl<'a> VelloSceneBuilder<'a> {
 	}
 
 	/// Draws what `draw` draws placed by `placement` within the view, as content with its own document space for its effects' lengths, like each thumbnail of an atlas.
-	/// It's a backdrop root of its own with nothing beneath it to read, as a run of effects drawn into another run's content is.
 	pub fn draw_placed(&mut self, placement: Affine, draw: impl FnOnce(&mut Self)) {
 		let outer_view = self.view;
 		self.view = outer_view * placement;
-		self.placed_depth += 1;
 		draw(self);
-		self.placed_depth -= 1;
 		self.view = outer_view;
 	}
 
@@ -276,9 +228,6 @@ impl<'a> VelloSceneBuilder<'a> {
 
 	/// Like [`Self::fill`] for a path, which it draws without copying.
 	pub fn fill_path<'b>(&mut self, fill_rule: Fill, transform: Affine, brush: impl Into<BrushRef<'b>>, brush_transform: Option<Affine>, path: &BezPath) {
-		if !self.drawing {
-			return;
-		}
 		let Some((paint, paint_to_brush)) = self.paint(brush.into()) else { return };
 		self.scene.set_transform(self.view * transform);
 		self.scene.set_fill_rule(fill_rule);
@@ -289,9 +238,6 @@ impl<'a> VelloSceneBuilder<'a> {
 
 	/// Strokes a shape given in the space of `transform`, with the brush placed by `transform * brush_transform`.
 	pub fn stroke<'b>(&mut self, stroke: &Stroke, transform: Affine, brush: impl Into<BrushRef<'b>>, brush_transform: Option<Affine>, shape: &impl Shape) {
-		if !self.drawing {
-			return;
-		}
 		let Some((paint, paint_to_brush)) = self.paint(brush.into()) else { return };
 		self.scene.set_transform(self.view * transform);
 		self.scene.set_stroke(stroke.clone());
@@ -302,9 +248,6 @@ impl<'a> VelloSceneBuilder<'a> {
 
 	/// Fills the whole scene, which is how content without bounds (like a color or gradient layer) paints, with the brush placed by `brush_transform` in the space of the drawn content.
 	pub fn fill_viewport<'b>(&mut self, brush: impl Into<BrushRef<'b>>, brush_transform: Option<Affine>) {
-		if !self.drawing {
-			return;
-		}
 		let Some((paint, paint_to_brush)) = self.paint(brush.into()) else { return };
 		self.scene.set_transform(Affine::IDENTITY);
 		self.scene.set_paint(paint);
@@ -314,99 +257,38 @@ impl<'a> VelloSceneBuilder<'a> {
 
 	/// Begins an isolated layer clipped to `clip`, given in the space of `transform`. Must be balanced by [`Self::pop_layer`].
 	pub fn push_layer(&mut self, fill_rule: Fill, blend_mode: impl Into<BlendMode>, alpha: f32, transform: Affine, clip: &impl Shape) {
-		if self.drawing {
-			self.scene.set_transform(self.view * transform);
-			self.scene.set_fill_rule(fill_rule);
-			self.scene
-				.push_layer(Some(&finite_path(&clip.to_path(SHAPE_TOLERANCE))), Some(blend_mode.into()), Some(alpha), None, None);
-		}
+		self.scene.set_transform(self.view * transform);
+		self.scene.set_fill_rule(fill_rule);
+		self.scene
+			.push_layer(Some(&finite_path(&clip.to_path(SHAPE_TOLERANCE))), Some(blend_mode.into()), Some(alpha), None, None);
 		self.pushed.push(Pushed::Layer);
 	}
 
 	/// Begins an isolated layer covering the whole scene, for content without bounds. Must be balanced by [`Self::pop_layer`].
 	pub fn push_viewport_layer(&mut self, blend_mode: impl Into<BlendMode>, alpha: f32) {
-		if self.drawing {
-			self.scene.push_layer(None, Some(blend_mode.into()), Some(alpha), None, None);
-		}
+		self.scene.push_layer(None, Some(blend_mode.into()), Some(alpha), None, None);
 		self.pushed.push(Pushed::Layer);
 	}
 
 	/// Clips the content that follows to `clip`, given in the space of `transform`, without isolating it. Must be balanced by [`Self::pop_layer`].
 	pub fn push_clip_layer(&mut self, fill_rule: Fill, transform: Affine, clip: &impl Shape) {
-		// The path is kept to begin the clip again after a render of the scene so far, copied only if it had to be made finite
-		let path = clip.to_path(SHAPE_TOLERANCE);
-		let finite = match finite_path(&path) {
-			Cow::Owned(finite) => Some(finite),
-			Cow::Borrowed(_) => None,
-		};
-		let (path, transform) = (finite.unwrap_or(path), self.view * transform);
-		if self.drawing {
-			self.scene.set_transform(transform);
-			self.scene.set_fill_rule(fill_rule);
-			self.scene.push_clip_path(&path);
-		}
-		self.pushed.push(Pushed::Clip { path, transform, fill_rule });
+		self.scene.set_transform(self.view * transform);
+		self.scene.set_fill_rule(fill_rule);
+		self.scene.push_clip_path(&finite_path(&clip.to_path(SHAPE_TOLERANCE)));
+		self.pushed.push(Pushed::Clip);
 	}
 
 	/// Ends the most recent layer or clip.
 	pub fn pop_layer(&mut self) {
 		match self.pushed.pop() {
-			Some(Pushed::Layer) if self.drawing => self.scene.pop_layer(),
-			Some(Pushed::Clip { .. }) if self.drawing => self.scene.pop_clip(),
-			Some(_) => {}
+			Some(Pushed::Layer) => self.scene.pop_layer(),
+			Some(Pushed::Clip) => self.scene.pop_clip(),
 			None => log::error!("A scene ends a layer or clip it never began"),
 		}
 	}
 
-	/// What's drawn so far, which lies beneath what's drawn next, in a premultiplied texture the size of the scene.
-	/// The scene is rendered so far and continues from an image of that render. `None` where content has nothing beneath it to read, or once the scene stopped drawing.
-	pub fn backdrop(&mut self) -> Option<wgpu::Texture> {
-		if !self.drawing || !self.backdrop_readable() {
-			return None;
-		}
-		let renderer = self.effects_renderer.as_deref_mut()?;
-
-		// The clips end for the render, then begin again in the scene continuing it
-		self.pushed.iter().for_each(|_| self.scene.pop_clip());
-		let rendered = renderer.render_backdrop(&self.scene, &self.images, self.max_texture_size);
-		if rendered.is_some() {
-			self.scene.reset();
-			self.images.clear();
-			self.image_ids.clear();
-		}
-		let backdrop = rendered.inspect(|backdrop| {
-			self.images.push(SceneImage::Rendered(backdrop.clone()));
-			let area = Rect::new(0., 0., backdrop.width() as f64, backdrop.height() as f64);
-			self.scene.set_transform(Affine::IDENTITY);
-			self.scene.set_paint(PaintType::Image(Image {
-				image: ImageSource::external_texture(TextureId(0), TextureRegion::Full, true),
-				sampler: peniko::ImageSampler::new(),
-			}));
-			self.scene.set_paint_transform(Affine::IDENTITY);
-			self.scene.fill_rect(&area);
-		});
-		for pushed in &self.pushed {
-			if let Pushed::Clip { path, transform, fill_rule } = pushed {
-				self.scene.set_transform(*transform);
-				self.scene.set_fill_rule(*fill_rule);
-				self.scene.push_clip_path(path);
-			}
-		}
-
-		backdrop
-	}
-
-	/// Whether content drawn now has what lies beneath it to read, which it hasn't within an isolated layer, where what lies beneath is only the part inside the layer,
-	/// within a placed drawing, where the content lies over nothing of its own, or without a renderer.
-	fn backdrop_readable(&self) -> bool {
-		self.placed_depth == 0 && !self.pushed.iter().any(|pushed| matches!(pushed, Pushed::Layer)) && self.effects_renderer.is_some()
-	}
-
 	/// Draws an image's rectangle of pixels, from the origin to its width and height, placed by `transform`.
 	pub fn draw_image(&mut self, image: &peniko::ImageBrush, transform: Affine) {
-		if !self.drawing {
-			return;
-		}
 		let Some((source, texture_to_image, texture_size)) = self.image_source(SceneImage::Pixels(image.image.clone())) else {
 			return;
 		};
@@ -415,9 +297,6 @@ impl<'a> VelloSceneBuilder<'a> {
 
 	/// Draws a CPU raster's rectangle of pixels with `adjustments` carried out on them, from the origin to its width and height, placed by `transform`.
 	pub fn draw_raster(&mut self, raster: Raster<CPU>, adjustments: Vec<Adjustment>, sampler: peniko::ImageSampler, transform: Affine) {
-		if !self.drawing {
-			return;
-		}
 		let Some((source, texture_to_image, texture_size)) = self.image_source(SceneImage::Raster { raster, adjustments }) else {
 			return;
 		};
@@ -426,9 +305,6 @@ impl<'a> VelloSceneBuilder<'a> {
 
 	/// Draws a GPU texture's rectangle of pixels, from the origin to its width and height, placed by `transform`.
 	pub fn draw_texture(&mut self, texture: Texture, sampler: peniko::ImageSampler, transform: Affine) {
-		if !self.drawing {
-			return;
-		}
 		let Some((source, texture_to_image, texture_size)) = self.image_source(SceneImage::Texture(texture)) else {
 			return;
 		};
@@ -441,7 +317,7 @@ impl<'a> VelloSceneBuilder<'a> {
 		let local_to_device = self.view * transform;
 		let [a, b, c, d, _, _] = local_to_device.as_coeffs();
 		let determinant = a * d - b * c;
-		if !self.drawing || !determinant.is_normal() {
+		if !determinant.is_normal() {
 			return;
 		}
 
@@ -533,12 +409,9 @@ impl<'a> VelloSceneBuilder<'a> {
 		let layers = EffectLayers::plan(effects, blend_mode, fill, layered);
 
 		// The texture follows the viewport's axes if the effect space only turns and evenly scales, or else its own axes, scaled evenly to keep every direction's detail.
-		// A box blur (of the content or what lies beneath it) or a minimum or maximum, whose square neighborhoods aren't round, turns with its space only along that space's axes.
+		// A box blur or a minimum or maximum, whose square neighborhoods aren't round, turns with its space only along that space's axes.
 		let has_square_kernel = effects.operations().any(|operation| {
-			let square = matches!(
-				operation,
-				EffectOperation::Blur { box_blur: true, .. } | EffectOperation::BackgroundBlur { box_blur: true, .. } | EffectOperation::MinimumMaximum { .. }
-			);
+			let square = matches!(operation, EffectOperation::Blur { box_blur: true, .. } | EffectOperation::MinimumMaximum { .. });
 			square && !operation.changes_nothing()
 		});
 		let follows_viewport = is_similarity(effect_to_device.matrix2) && (!has_square_kernel || is_axis_aligned(effect_to_device.matrix2));
@@ -610,61 +483,16 @@ impl<'a> VelloSceneBuilder<'a> {
 		let size = UVec2::new(size_along(region.width()), size_along(region.height()));
 		let origin = region.origin().to_vec2();
 
-		// What lies beneath, for the effects that read it, where each of the effects texture's pixels lands in it.
-		// Content without bounds reads nothing, as in SVG, and content reading past the scene's edges asks for the scene to be rendered grown by as much.
-		let reads_backdrop = layers.reads_backdrop() && capture.is_none() && bounds.is_some() && self.backdrop_readable();
-		if reads_backdrop {
-			// A box reaches as far along each axis of the view as its square turned into it does, and a Gaussian as far every way as its widest stretch
-			let readers = (effects.operations()).filter(|operation| matches!(operation, graphic_types::EffectOperation::BackgroundBlur { .. }) && !operation.changes_nothing());
-			let linear = effect_to_device.matrix2;
-			let backdrop_reach: DVec2 = readers
-				.map(|operation| match operation {
-					graphic_types::EffectOperation::BackgroundBlur { box_blur: true, .. } => operation.reach() * (linear.abs() * DVec2::ONE),
-					_ => DVec2::splat(operation.reach() * largest_stretch(linear)),
-				})
-				.sum();
-
-			// The content in view reads what lies beneath only within its backdrop readers' reach, however far past the view the region extends
-			let region_in_device = Affine::new(frame_to_device.to_cols_array()).transform_rect_bbox(region);
-			let mut read_region = region_in_device.intersect(viewport.inflate(backdrop_reach.x, backdrop_reach.y));
-
-			// Content farther from the view than its backdrop reach needs no apron of its own, though later content reading through it may
-			if read_region.width() > 0. && read_region.height() > 0. {
-				// Where it reads earlier content reading what lies beneath, it reads what that content read too, from the latest back. O(readers drawn so far).
-				for &(earlier_bounds, earlier_reach) in self.backdrop_readers.iter().rev() {
-					let overlap = earlier_bounds.intersect(read_region);
-					if overlap.width() > 0. && overlap.height() > 0. {
-						read_region = read_region.union(overlap.inflate(earlier_reach.x, earlier_reach.y));
-					}
-				}
-
-				let past_edges = (-read_region.x0).max(-read_region.y0).max(read_region.x1 - viewport.x1).max(read_region.y1 - viewport.y1);
-				self.backdrop_apron = self.backdrop_apron.max(past_edges.max(0.).ceil() as u32);
-			}
-			self.backdrop_readers.extend(bounds.map(|bounds| (self.view.transform_rect_bbox(bounds), backdrop_reach)));
-		}
-
-		// Content reading past the edges by no more than a grown render holds stops the drawing, leaving all of it to that render
-		if (1..=self.largest_apron).contains(&self.backdrop_apron) {
-			self.drawing = false;
-		}
-		if !self.drawing {
-			return;
-		}
-		let backdrop = reads_backdrop.then(|| self.backdrop()).flatten();
-
-		let texture_to_device = Affine::new(frame_to_device.to_cols_array()) * Affine::translate(origin) * Affine::scale(1. / resolution);
-
 		let frame_to_pixels = Affine::scale(resolution) * Affine::translate(-origin);
 		let content_view = frame_to_pixels * document_to_frame;
 		let effect_to_pixels = DAffine2::from_cols_array(&content_view.as_coeffs()) * effect_space;
 		let effect_frame = effect_frame.map(|frame| frame.placed(DAffine2::from_cols_array(&frame_to_pixels.as_coeffs())));
 		let Some(renderer) = self.effects_renderer.as_deref_mut() else { return };
-		let backdrop = backdrop.as_ref().map(|backdrop| (backdrop, texture_to_device));
-		let results = renderer.render_effects(size, content_view, effects, &layers, fill, opacity, effect_to_pixels, effect_frame, backdrop, capture, draw_paint, draw);
+		let results = renderer.render_effects(size, content_view, effects, &layers, fill, opacity, effect_to_pixels, effect_frame, capture, draw_paint, draw);
 
 		// Draw each layer where the content was, blended onto what lies beneath, except a captured coverage, which is drawn as it is
 		let area = Rect::new(0., 0., size.x as f64, size.y as f64);
+		let texture_to_device = Affine::new(frame_to_device.to_cols_array()) * Affine::translate(origin) * Affine::scale(1. / resolution);
 		for (texture, blend_mode) in results {
 			let isolated = capture.is_none() && (opacity < 1. || blend_mode != core_types::blending::BlendMode::Normal);
 			if isolated {

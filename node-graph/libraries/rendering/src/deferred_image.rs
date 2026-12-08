@@ -1,6 +1,6 @@
 //! What SVG can't express, which the GPU renders as images for an SVG to take, once the SVG is drawn.
 //! An effect whose coverage SVG filters can't work out, like the shadows and glows shaped for PSD interop, goes in its filter as a map of that coverage, while the content keeps its own markup.
-//! Content with an effect no filter can carry out, and a backdrop whose copy in markup would nest, are drawn as images in place of markup.
+//! Content with an effect no filter can carry out at all is drawn as an image of it in place of its markup.
 //! Placeholders stand in for each until it's resolved, leaving an SVG that never is short of those effects.
 
 use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, render_raster_cpu_image_svg};
@@ -8,16 +8,12 @@ use crate::vello_scene_builder::{MAX_EFFECTS_AREA_PER_VIEWPORT_AREA, VelloSceneB
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
-use core_types::list::List;
 use core_types::math::quad::Quad;
 use core_types::transform::Footprint;
 use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::Graphic;
 use graphic_types::effects::EffectCapture;
 use graphic_types::raster_types::{CPU, Raster};
-use kurbo::{Affine, BezPath};
-use std::sync::Arc;
-use vello_gpu::peniko::Fill;
 
 /// The most pixels across or down a map or image may have.
 pub const MAX_DEFERRED_IMAGE_PIXELS: u32 = 8192;
@@ -187,12 +183,13 @@ pub fn substitute_effect_map(svg: &mut String, placement: &EffectMapPlacement, m
 	svg.replace_range(span, &image);
 }
 
-/// Content an SVG draws as an image the GPU renders of it, since SVG can't carry it out as markup.
+/// One item of content an SVG draws as an image the GPU renders of it, since its effects hold one SVG filters can't carry out.
 #[derive(Clone)]
 pub struct DeferredImage {
 	/// Names the markers around the content's own markup in the SVG, which the image replaces.
 	pub id: u64,
-	pub content: DeferredContent,
+	/// The item with its effects, but without its opacity and blend mode, which the image takes instead.
+	pub content: Graphic,
 	pub render_params: RenderParams,
 	/// Maps the user space the markers sit in into the document.
 	pub user_to_document: DAffine2,
@@ -202,67 +199,6 @@ pub struct DeferredImage {
 	pub margin: f64,
 	pub opacity: f32,
 	pub blend_mode: BlendMode,
-}
-
-/// What the GPU renders an image of for an SVG.
-#[derive(Clone)]
-pub enum DeferredContent {
-	/// An item with effects SVG filters can't carry out, but without its opacity and blend mode, which the image takes instead.
-	Item(Graphic),
-	/// What lies beneath content reading its backdrop, drawn in order, for which the markers stand around no markup.
-	/// The outline of the backdrop root's `clip`, a path in the document filled by the nonzero rule, cuts it as it's drawn, as it cuts what a copy of it would hold.
-	Beneath { clip: Option<BezPath>, drawn: Vec<DrawnContent> },
-}
-
-/// Content an SVG draws, which the GPU draws again into images of what lies beneath content drawn after it.
-#[derive(Clone)]
-pub struct DrawnContent {
-	items: Arc<dyn DrawnItems>,
-	/// How many of the items are drawn, since content drawn among them lies over only those before it.
-	pub(crate) count: usize,
-	/// Maps the user space the items are drawn in into the document.
-	user_to_document: DAffine2,
-	render_params: RenderParams,
-}
-
-impl DrawnContent {
-	/// The `items` drawn in a user space that `user_to_document` maps into the document, none of them drawn yet.
-	pub(crate) fn new(items: Arc<dyn DrawnItems>, user_to_document: DAffine2, render_params: &RenderParams) -> Self {
-		Self {
-			items,
-			count: 0,
-			user_to_document,
-			render_params: render_params.clone(),
-		}
-	}
-}
-
-/// A list of graphical content, or one item of it, whose first items the GPU can draw.
-pub(crate) trait DrawnItems: Send + Sync {
-	/// Draws the first `count` items into a scene of the document, from the user space that `transform` maps into it.
-	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams);
-}
-
-impl<T: Clone + Send + Sync + 'static> DrawnItems for List<T>
-where
-	List<T>: Render,
-{
-	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
-		if count >= self.len() {
-			return self.render_to_vello(scene, transform, render_params);
-		}
-
-		let first: List<T> = (0..count).filter_map(|index| self.clone_item(index)).collect();
-		first.render_to_vello(scene, transform, render_params);
-	}
-}
-
-impl DrawnItems for Graphic {
-	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
-		if count > 0 {
-			self.render_to_vello(scene, transform, render_params);
-		}
-	}
 }
 
 /// How an SVG draws the image the GPU rendered of an item of deferred content.
@@ -294,11 +230,6 @@ pub(crate) fn image_markers(id: u64) -> (String, String) {
 	(format!("<!--deferred-image-{id}-->"), format!("<!--/deferred-image-{id}-->"))
 }
 
-/// Whether the `markup` holds markers of markup standing in for an item of deferred content.
-pub(crate) fn holds_image_markers(markup: &str) -> bool {
-	markup.contains("<!--deferred-image-")
-}
-
 impl DeferredImage {
 	/// The image covering the part of the content's reach in a view that `document_to_view` maps the document into, spanning `view_size` pixels, with at most `max_pixels` across or down.
 	/// `None` if none of it lies in view.
@@ -321,25 +252,8 @@ impl DeferredImage {
 
 	/// Draws the content with its effects into a scene of the document, which the `layout` places in the image's pixels.
 	pub fn draw(&self, scene: &mut VelloSceneBuilder, layout: &DeferredImageLayout) {
-		let image_params = |render_params: &RenderParams| image_render_params(render_params, layout.document_to_pixels, layout.size);
-
-		match &self.content {
-			DeferredContent::Item(content) => content.render_to_vello(scene, self.user_to_document, &image_params(&self.render_params)),
-			DeferredContent::Beneath { clip, drawn } => {
-				// A clip rather than a layer, within which content reading what lies beneath it would find nothing
-				if let Some(clip) = clip {
-					scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, clip);
-				}
-
-				for drawn in drawn {
-					drawn.items.draw_first(drawn.count, scene, drawn.user_to_document, &image_params(&drawn.render_params));
-				}
-
-				if clip.is_some() {
-					scene.pop_layer();
-				}
-			}
-		}
+		self.content
+			.render_to_vello(scene, self.user_to_document, &image_render_params(&self.render_params, layout.document_to_pixels, layout.size));
 	}
 }
 

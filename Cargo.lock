@@ -6083,7 +6083,6 @@ dependencies = [
  "graphene-resource",
  "graphic-types",
  "kurbo",
- "linesweeper",
  "log",
  "num-traits",
  "parley",
