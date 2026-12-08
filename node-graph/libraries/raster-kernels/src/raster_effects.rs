@@ -1949,8 +1949,7 @@ mod tests {
 			blue: identity,
 			alpha: LevelsRecord { output_minimums: 50., ..identity },
 		}));
-		let make_opaque = Adjustment::MakeOpaque { strength: 100. };
-		for adjustment in [make_opaque.clone(), raised_alpha] {
+		for adjustment in [Adjustment::MakeOpaque, raised_alpha] {
 			let [empty, translucent, colored_without_alpha] = adjusted(std::slice::from_ref(&adjustment));
 			assert_eq!((empty, colored_without_alpha), ([0.; 4], [0.; 4]), "{adjustment:?}");
 			assert!(translucent[3] > 0.5, "{adjustment:?}");
@@ -1961,7 +1960,7 @@ mod tests {
 			alpha: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(1., 0.)]),
 			..Default::default()
 		}));
-		assert_eq!(adjusted(&[emptied, make_opaque]), [[0.; 4]; 3]);
+		assert_eq!(adjusted(&[emptied, Adjustment::MakeOpaque]), [[0.; 4]; 3]);
 	}
 
 	#[test]
