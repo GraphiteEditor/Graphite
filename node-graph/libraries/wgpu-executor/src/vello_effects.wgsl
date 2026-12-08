@@ -431,13 +431,14 @@ fn composite_beneath(@builtin(position) position: vec4<f32>) -> @location(0) vec
 
 // The paint mixed with the backdrop by a blend mode besides the component ones, numbered in the order `BlendMode` declares them
 fn blend(backdrop: vec3<f32>, paint: vec3<f32>, mode: u32) -> vec3<f32> {
+	let average = vec3<f32>(1. / 3.);
 	switch mode {
-		// Darker Color and Lighter Color keep whichever whole color has the lower or higher luma, the backdrop where they tie
+		// Darker Color and Lighter Color keep whichever whole color has the lower or higher mean
 		case 5u: {
-			return select(paint, backdrop, luma(backdrop) <= luma(paint));
+			return select(paint, backdrop, dot(backdrop, average) <= dot(paint, average));
 		}
 		case 10u: {
-			return select(paint, backdrop, luma(backdrop) >= luma(paint));
+			return select(paint, backdrop, dot(backdrop, average) >= dot(paint, average));
 		}
 		default: {
 			return vec3<f32>(blend_channel(backdrop.r, paint.r, mode), blend_channel(backdrop.g, paint.g, mode), blend_channel(backdrop.b, paint.b, mode));
@@ -503,7 +504,7 @@ fn blend_channel(backdrop: f32, paint: f32, mode: u32) -> f32 {
 			result = select(max(2. * paint - 1., backdrop), min(2. * paint, backdrop), paint <= 0.5);
 		}
 		case 17u: {
-			result = hard_mix(backdrop, paint, 1.);
+			result = select(1., 0., linear_light(backdrop, paint) < 0.5);
 		}
 		// Difference, Exclusion, Subtract, Divide
 		case 18u: {
@@ -544,11 +545,7 @@ fn color_burn(backdrop: f32, paint: f32) -> f32 {
 	return 1. - min((1. - backdrop) / paint, 1.);
 }
 
-// A black backdrop stays black, and any other turns white under white paint, as the W3C formula orders them
 fn color_dodge(backdrop: f32, paint: f32) -> f32 {
-	if abs(backdrop) <= BLEND_EDGE_TOLERANCE {
-		return 0.;
-	}
 	if abs(paint - 1.) <= BLEND_EDGE_TOLERANCE {
 		return 1.;
 	}
@@ -569,12 +566,6 @@ fn soft_light(backdrop: f32, paint: f32) -> f32 {
 
 fn linear_light(backdrop: f32, paint: f32) -> f32 {
 	return select(2. * paint - 1. + backdrop, 2. * paint + backdrop - 1., paint <= 0.5);
-}
-
-// Hard Mix of a paint at `strength`, unclamped, whose ramp steepens to a 256th wide at full strength, matching the CPU's `blend_hard_mix_at_strength`
-fn hard_mix(backdrop: f32, paint: f32, strength: f32) -> f32 {
-	let steepness = 255. * strength / 256.;
-	return (backdrop - steepness * (1. - paint)) / (1. - steepness);
 }
 
 // Hue, Saturation, Color, and Luminosity on gamma-encoded channels, as the compositing specification constructs them
