@@ -161,6 +161,22 @@ pub fn glow_alpha_limit(raw: f64, fades: bool) -> f64 {
 	}
 }
 
+/// The mean of an `alpha` offset by `noise` times a grain uniform from -1 to 1, held from 0 to `limit`, which a pixel spanning a great many cells of grain averages to.
+pub fn expected_grained_alpha(alpha: f64, noise: f64, limit: f64) -> f64 {
+	// Held at none or at the limit across the whole span of the grain, or without one
+	if noise <= 0. || alpha + noise <= 0. || alpha - limit >= noise {
+		return alpha.clamp(0., limit);
+	}
+
+	// Each end the span reaches past moves the mean by the triangle held there over the span, which is no larger than the noise
+	let below = (noise - alpha).max(0.);
+	let above = (alpha - limit + noise).max(0.);
+	alpha + below * (below / (4. * noise)) - above * (above / (4. * noise))
+}
+
+/// How many grain values, spread evenly from -1 to 1, a jittered gradient glow averages its expected color over, enough to follow a smooth gradient within a level.
+pub const JITTER_EXPECTATION_SAMPLES: usize = 32;
+
 /// How many evenly spaced samples of a glow's or outline's gradient the renderers look its colors up in, enough to follow it within a level.
 pub const GRADIENT_TABLE_SIZE: usize = 256;
 
@@ -200,11 +216,11 @@ impl GlowFill {
 		}
 	}
 
-	/// Whether the fill paints nothing anywhere.
-	pub fn is_invisible(&self) -> bool {
+	/// Whether the fill paints nothing anywhere, even with a glow's `noise` percentage, which raises a transparent gradient's alpha (but not its opacity or a solid color's).
+	pub fn is_invisible(&self, noise: f64) -> bool {
 		match self {
 			Self::Solid(color) => color.a() <= 0.,
-			Self::Gradient { visible, opacity, .. } => !visible || *opacity <= 0.,
+			Self::Gradient { visible, opacity, .. } => (!visible && noise == 0.) || *opacity <= 0.,
 		}
 	}
 
@@ -215,22 +231,83 @@ impl GlowFill {
 		Some((samples, *opacity))
 	}
 
+	/// How much each sample of a glow's grain offsets its alpha and moves its gradient's color, from its `noise` and `jitter` percentages, or `None` if the grain changes nothing.
+	pub fn grain_amounts(&self, noise: f64, jitter: f64) -> Option<[f64; 2]> {
+		// Only a gradient has colors to move
+		let jitter = if matches!(self, Self::Gradient { .. }) { jitter } else { 0. };
+		let amounts = [noise / 100., jitter / 100.];
+
+		(amounts != [0.; 2]).then_some(amounts)
+	}
+
 	/// The color with its alpha that a glow paints where its `strength` is, after its range and contour, given its `raw` strength before them.
-	/// For PSD interop, a gradient's own alpha is the glow's, held under [`glow_alpha_limit`] if the glow `fades` (as an outer one filled with a gradient does).
+	/// For PSD interop, a gradient's own alpha is the glow's, held under [`glow_alpha_limit`] if the glow `fades` (as an outer one filled with a gradient or noise does).
 	pub fn color_at(&self, strength: f64, raw: f64, fades: bool) -> Color {
-		match self {
-			Self::Solid(color) => color.with_alpha(color.a() * strength.clamp(0., 1.) as f32),
-			Self::Gradient { evaluator, opacity, .. } => {
-				let color = evaluator.evaluate(1. - strength);
-				color.with_alpha(color.a().clamp(0., glow_alpha_limit(raw, fades) as f32) * opacity)
+		self.grained_color_at(strength, raw, fades, [0.; 2], &[0.], 1.)
+	}
+
+	/// The color with its alpha that a glow roughened by grain paints where its `strength` is, as [`Self::color_at`] describes, from the grain's `samples` across the pixel, each from -1 to 1.
+	/// For PSD interop, each sample adds the noise of `amounts` times itself to the alpha before it's held, and moves a gradient's color (but not its alpha) the jitter times itself toward its start.
+	/// The pixel averages its samples, with their color and alpha's deviation from their expected values scaled by `deviation_scale`, for a pixel spanning more grain than it samples.
+	pub fn grained_color_at(&self, strength: f64, raw: f64, fades: bool, [noise, jitter]: [f64; 2], samples: &[f64], deviation_scale: f64) -> Color {
+		let limit = glow_alpha_limit(raw, fades);
+		let (clean, opacity) = match self {
+			Self::Solid(color) => (color.with_alpha(strength as f32), color.a()),
+			Self::Gradient { evaluator, opacity, .. } => (evaluator.evaluate(1. - strength), *opacity),
+		};
+		let alpha = clean.a() as f64;
+
+		// The sums over some grain of each sample's alpha, and of its gamma-encoded straight color weighted by that
+		let sums = |grains: &[f64]| {
+			let (mut alphas, mut colors) = (0., [0.; 3]);
+			for &grain in grains {
+				let sample_alpha = (alpha + noise * grain).clamp(0., limit);
+				let color = match self {
+					Self::Gradient { evaluator, .. } if jitter != 0. => evaluator.evaluate((1. - strength - jitter * grain).clamp(0., 1.)),
+					_ => clean,
+				};
+				let [red, green, blue, _] = color.to_gamma_srgb_channels();
+				for (sum, channel) in colors.iter_mut().zip([red, green, blue]) {
+					*sum += channel as f64 * sample_alpha;
+				}
+				alphas += sample_alpha;
+			}
+			(alphas, colors)
+		};
+		let (alphas, colors) = sums(samples);
+		let count = samples.len().max(1) as f64;
+
+		let expected = expected_grained_alpha(alpha, noise, limit);
+		let pixel_alpha = (expected + (alphas / count - expected) * deviation_scale).clamp(0., limit);
+
+		// The samples' color, and for a pixel spanning more grain than it samples, a jittered color expected over evenly spread grain, each weighted by its share of the pixel's alpha
+		let (mut weight, mut weighted) = (alphas / count * deviation_scale, colors.map(|channel| channel / count * deviation_scale));
+		if jitter != 0. && deviation_scale < 1. {
+			let evenly: [f64; JITTER_EXPECTATION_SAMPLES] = std::array::from_fn(|index| 2. * (index as f64 + 0.5) / JITTER_EXPECTATION_SAMPLES as f64 - 1.);
+			let (expected_alphas, expected_colors) = sums(&evenly);
+			if expected_alphas > 0. {
+				let expected_weight = expected * (1. - deviation_scale);
+				weight += expected_weight;
+				for (sum, channel) in weighted.iter_mut().zip(expected_colors) {
+					*sum += channel / expected_alphas * expected_weight;
+				}
 			}
 		}
+
+		let [red, green, blue] = match weight > 0. {
+			true => weighted.map(|channel| (channel / weight) as f32),
+			false => {
+				let [red, green, blue, _] = clean.to_gamma_srgb_channels();
+				[red, green, blue]
+			}
+		};
+		Color::from_gamma_srgb_channels(red, green, blue, pixel_alpha as f32 * opacity)
 	}
 }
 
 /// Whether a glow painted with `paint` paints nothing, as one with a paint other than a color or gradient does.
-pub fn glow_paints_nothing(paint: &Graphic) -> bool {
-	GlowFill::of(paint).is_none_or(|fill| fill.is_invisible())
+pub fn glow_paints_nothing(paint: &Graphic, noise: f64) -> bool {
+	GlowFill::of(paint).is_none_or(|fill| fill.is_invisible(noise))
 }
 
 /// Maps a shadow or glow's strength from 0 to 1 through its `range` percentage, which strengthens it so it reaches full strength at that fraction, and then its `contour`.
@@ -493,7 +570,7 @@ impl<'a> OutlineFill<'a> {
 	pub fn is_invisible(&self) -> bool {
 		match self {
 			Self::Solid(color) => color.a() <= 0.,
-			Self::ContourGradient(gradient) => gradient.is_invisible(),
+			Self::ContourGradient(gradient) => gradient.is_invisible(0.),
 			Self::Drawn(_) => false,
 		}
 	}
@@ -565,6 +642,12 @@ pub enum EffectOperation {
 		/// The percentage of the glow's strength at which it reaches full opacity.
 		range: f64,
 		contour: TransferCurve,
+		/// The percentage of grain roughening the glow's opacity.
+		noise: f64,
+		/// The percentage of grain scattering a gradient glow's colors along the gradient.
+		jitter: f64,
+		/// The random variation of the grain.
+		seed: i64,
 	},
 	InnerGlow {
 		/// A solid color with its opacity, or a gradient running from the content's edges inward (or from its center outward) across the glow.
@@ -578,6 +661,12 @@ pub enum EffectOperation {
 		/// The percentage of the glow's strength at which it reaches full opacity.
 		range: f64,
 		contour: TransferCurve,
+		/// The percentage of grain roughening the glow's opacity.
+		noise: f64,
+		/// The percentage of grain scattering a gradient glow's colors along the gradient.
+		jitter: f64,
+		/// The random variation of the grain.
+		seed: i64,
 	},
 	Satin {
 		color: Color,
@@ -667,7 +756,7 @@ impl EffectOperation {
 		match self {
 			Self::Blur { radius, .. } => *radius <= 0.,
 			Self::DropShadow { color, .. } | Self::InnerShadow { color, .. } | Self::Satin { color, .. } => color.a() <= 0.,
-			Self::OuterGlow { color, .. } | Self::InnerGlow { color, .. } => glow_paints_nothing(color),
+			Self::OuterGlow { color, noise, .. } | Self::InnerGlow { color, noise, .. } => glow_paints_nothing(color, *noise),
 			Self::Outline { paint, weight, contour_gradient, .. } => *weight <= 0. || OutlineFill::of(paint, *contour_gradient).is_none_or(|fill| fill.is_invisible()),
 			Self::BevelAndEmboss {
 				highlight_color,
@@ -729,8 +818,12 @@ impl EffectOperation {
 			} => {
 				[angle, distance, spread, size].into_iter().for_each(finite);
 			}
-			Self::OuterGlow { spread, size, range, .. } => [spread, size, range].into_iter().for_each(finite),
-			Self::InnerGlow { choke, size, range, .. } => [choke, size, range].into_iter().for_each(finite),
+			Self::OuterGlow {
+				spread, size, range, noise, jitter, ..
+			} => [spread, size, range, noise, jitter].into_iter().for_each(finite),
+			Self::InnerGlow {
+				choke, size, range, noise, jitter, ..
+			} => [choke, size, range, noise, jitter].into_iter().for_each(finite),
 			Self::Satin { angle, distance, size, .. } => [angle, distance, size].into_iter().for_each(finite),
 			Self::Outline { weight, .. } => finite(weight),
 			Self::BevelAndEmboss {
@@ -783,6 +876,9 @@ impl EffectOperation {
 				size: 0.,
 				range: 0.,
 				contour: TransferCurve::default(),
+				noise: 0.,
+				jitter: 0.,
+				seed: 0,
 			},
 			EffectKind::InnerGlow => Self::InnerGlow {
 				color: Graphic::default(),
@@ -793,6 +889,9 @@ impl EffectOperation {
 				size: 0.,
 				range: 0.,
 				contour: TransferCurve::default(),
+				noise: 0.,
+				jitter: 0.,
+				seed: 0,
 			},
 			EffectKind::Satin => Self::Satin {
 				color: Color::TRANSPARENT,
@@ -930,6 +1029,9 @@ impl EffectOperation {
 				size,
 				range,
 				contour,
+				noise,
+				jitter,
+				seed,
 			} => {
 				visitor.parameter("color", color, Graphic::from(glow_color));
 				visitor.parameter("blend_mode", blend_mode, BlendMode::Screen);
@@ -938,6 +1040,9 @@ impl EffectOperation {
 				visitor.parameter("size", size, 5.);
 				visitor.parameter("range", range, 50.);
 				visitor.parameter("contour", contour, TransferCurve::default());
+				visitor.parameter("noise", noise, 0.);
+				visitor.parameter("jitter", jitter, 0.);
+				visitor.parameter("seed", seed, 0);
 			}
 			Self::InnerGlow {
 				color,
@@ -948,6 +1053,9 @@ impl EffectOperation {
 				size,
 				range,
 				contour,
+				noise,
+				jitter,
+				seed,
 			} => {
 				visitor.parameter("color", color, Graphic::from(glow_color));
 				visitor.parameter("blend_mode", blend_mode, BlendMode::Screen);
@@ -957,6 +1065,9 @@ impl EffectOperation {
 				visitor.parameter("size", size, 5.);
 				visitor.parameter("range", range, 50.);
 				visitor.parameter("contour", contour, TransferCurve::default());
+				visitor.parameter("noise", noise, 0.);
+				visitor.parameter("jitter", jitter, 0.);
+				visitor.parameter("seed", seed, 0);
 			}
 			Self::Satin {
 				color,
@@ -1099,6 +1210,9 @@ mod tests {
 				size: 8.,
 				range: 30.,
 				contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::ONE]),
+				noise: 25.,
+				jitter: 10.,
+				seed: 7,
 			},
 			EffectOperation::InnerGlow {
 				color: Graphic::from(Gradient::new([0., 1.].map(|position| GradientStop {
@@ -1113,6 +1227,9 @@ mod tests {
 				size: 3.,
 				range: 50.,
 				contour: TransferCurve::default(),
+				noise: 25.,
+				jitter: 10.,
+				seed: 7,
 			},
 			EffectOperation::Satin {
 				color: Color::BLACK,
@@ -1310,6 +1427,140 @@ mod tests {
 		for x in [-0.5, 0., 1., 1.5] {
 			assert!((extended_contour(&straight, slopes, x) - x).abs() < 1e-6, "the straight contour at {x}");
 		}
+	}
+
+	#[test]
+	fn a_glows_noise_and_jitter_that_arent_finite_decode_as_zero() {
+		let row = Effect::new(&EffectOperation::InnerGlow {
+			color: Graphic::from(Color::BLACK),
+			blend_mode: BlendMode::Screen,
+			technique: GlowTechnique::Softer,
+			source: GlowSource::Edge,
+			choke: 0.,
+			size: 5.,
+			range: 50.,
+			contour: TransferCurve::default(),
+			noise: f64::NAN,
+			jitter: f64::INFINITY,
+			seed: 3,
+		});
+
+		let EffectOperation::InnerGlow { noise, jitter, seed, .. } = row.operation() else {
+			panic!("the row changed kind")
+		};
+		assert_eq!((noise, jitter, seed), (0., 0., 3));
+	}
+
+	#[test]
+	fn a_fading_glow_paints_nothing_where_its_raw_strength_isnt_a_number() {
+		let gradient = Graphic::from(Gradient::new([0., 1.].map(|position| GradientStop {
+			position,
+			midpoint: 0.5,
+			color: Color::from_rgbaf32_unchecked(1., position as f32, 0., 1.),
+		})));
+		let gradient = GlowFill::of(&gradient).expect("a gradient fills a glow");
+
+		for paint in [GlowFill::Solid(Color::BLACK), gradient] {
+			assert_eq!(paint.color_at(0.5, f64::NAN, true).a(), 0.);
+			assert_eq!(paint.grained_color_at(0.5, f64::NAN, true, [0.5, 0.5], &[0.25, -0.5], 1.).a(), 0.);
+		}
+	}
+
+	#[test]
+	fn the_expected_grained_alpha_is_its_mean_over_the_grain() {
+		// The held alpha averaged over grain spread evenly from -1 to 1
+		let mean = |alpha: f64, noise: f64, limit: f64| {
+			let count = 100_000;
+			let held = |index: usize| (alpha + noise * (2. * (index as f64 + 0.5) / count as f64 - 1.)).clamp(0., limit);
+			(0..count).map(held).sum::<f64>() / count as f64
+		};
+
+		// Held at neither end, at none, at full, at both, under limits below the alpha and of none, and without noise
+		let cases = [(0.5, 0.2, 1.), (0.1, 0.5, 1.), (1., 0.5, 1.), (0.5, 1., 1.), (0.8, 0.3, 0.4), (0.3, 0.6, 0.), (0.4, 0., 0.25)];
+		for (alpha, noise, limit) in cases {
+			let expected = expected_grained_alpha(alpha, noise, limit);
+			assert!((expected - mean(alpha, noise, limit)).abs() < 1e-6, "alpha {alpha}, noise {noise}, limit {limit}: {expected}");
+		}
+
+		// On a plateau, half the grain leaves it opaque and the rest fades it evenly by up to the noise
+		assert_eq!(expected_grained_alpha(1., 0.5, 1.), 0.875);
+	}
+
+	#[test]
+	fn the_expected_grained_alpha_keeps_its_alpha_under_noise_too_slight_to_move_it() {
+		// Held at full, at neither end, at the limit, and at none
+		for (alpha, limit) in [(1., 1.), (0.5, 1.), (0.3, 0.3), (0., 1.)] {
+			let expected = expected_grained_alpha(alpha, 1e-20, limit);
+			assert!((expected - alpha).abs() < 1e-12, "alpha {alpha}, limit {limit}: {expected}");
+		}
+	}
+
+	#[test]
+	fn noise_raises_a_glow_of_a_transparent_gradient_but_not_one_of_no_opacity() {
+		let transparent = |opacity: f64| {
+			let stops = [0., 1.].map(|position| GradientStop {
+				position,
+				midpoint: 0.5,
+				color: Color::RED.with_alpha(0.),
+			});
+			Graphic::from(Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_OPACITY, opacity))
+		};
+		let glows = |color: Graphic, noise: f64| {
+			let outer = EffectOperation::OuterGlow {
+				color: color.clone(),
+				blend_mode: BlendMode::Screen,
+				technique: GlowTechnique::Softer,
+				spread: 0.,
+				size: 5.,
+				range: 50.,
+				contour: TransferCurve::default(),
+				noise,
+				jitter: 0.,
+				seed: 0,
+			};
+			let inner = EffectOperation::InnerGlow {
+				color,
+				blend_mode: BlendMode::Screen,
+				technique: GlowTechnique::Softer,
+				source: GlowSource::Edge,
+				choke: 0.,
+				size: 5.,
+				range: 50.,
+				contour: TransferCurve::default(),
+				noise,
+				jitter: 0.,
+				seed: 0,
+			};
+			[outer, inner]
+		};
+
+		for glow in glows(transparent(1.), 0.) {
+			assert!(glow.changes_nothing(), "{glow:?} without noise");
+		}
+		for glow in glows(transparent(1.), 100.) {
+			assert!(!glow.changes_nothing(), "{glow:?} with noise");
+		}
+		// The paint's opacity, and a solid color's alpha, fade the glow after the noise
+		for glow in glows(transparent(0.), 100.).into_iter().chain(glows(Graphic::from(Color::TRANSPARENT), 100.)) {
+			assert!(glow.changes_nothing(), "{glow:?} of no opacity");
+		}
+	}
+
+	#[test]
+	fn a_jittered_gradient_glow_spanning_far_more_grain_than_it_samples_takes_its_expected_color() {
+		use core_types::list::ATTR_GRADIENT_SPACE;
+		use vector_types::gradient::GradientSpace;
+
+		// A gradient from black to white in gamma, so a color's gray is its place along it
+		let stops = [(0., Color::BLACK), (1., Color::WHITE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
+		let paint = Graphic::from(Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::RgbGamma));
+		let paint = GlowFill::of(&paint).expect("a gradient fills a glow");
+
+		// Full strength jittered fully has a mean gray of a quarter, from which samples all moved to the end deviate the most
+		let gray = |deviation_scale: f64| paint.grained_color_at(1., 1., false, [0., 1.], &[-1.; 16], deviation_scale).to_gamma_srgb_channels()[0];
+		assert!((gray(1.) - 1.).abs() < 1e-3, "{}", gray(1.));
+		assert!((gray(0.) - 0.25).abs() < 1e-3, "{}", gray(0.));
+		assert!((gray(0.25) - (0.25 + 0.75 * 0.25)).abs() < 1e-3, "{}", gray(0.25));
 	}
 
 	#[test]

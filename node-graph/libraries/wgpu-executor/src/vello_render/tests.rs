@@ -397,7 +397,7 @@ fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill
 
 	let effects = graphic_types::Effects::from_operations(effects);
 	render(size, |scene| {
-		scene.draw_effects(&effects, fill, Some(square), &mut draw_paint, &mut |scene| {
+		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, &mut draw_paint, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
 		});
 	})
@@ -461,6 +461,9 @@ fn outer_glow(color: core_types::Color, spread: f64, size: f64) -> graphic_types
 		size,
 		range: 100.,
 		contour: Default::default(),
+		noise: 0.,
+		jitter: 0.,
+		seed: 0,
 	}
 }
 
@@ -475,6 +478,9 @@ fn inner_glow(color: core_types::Color, source: graphic_types::GlowSource, choke
 		size,
 		range: 100.,
 		contour: Default::default(),
+		noise: 0.,
+		jitter: 0.,
+		seed: 0,
 	}
 }
 
@@ -571,6 +577,9 @@ fn precise_and_gradient_glows_fall_off_as_they_should() {
 		size: 10.,
 		range,
 		contour: Default::default(),
+		noise: 0.,
+		jitter: 0.,
+		seed: 0,
 	};
 
 	// A precise glow falls evenly with the distance from the edge, through about half strength just outside it, to nothing a unit past its size
@@ -862,8 +871,8 @@ fn nested_effects_groups_render_inside_out() {
 		gamma: false,
 	}]);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&shadow, 1., Some(square.inflate(12., 12.)), &mut |_, _| {}, &mut |scene| {
-			scene.draw_effects(&blur, 1., Some(square), &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&shadow, 1., Some(square.inflate(12., 12.)), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&blur, 1., Some(square), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
 				scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
 			});
 		});
@@ -1303,7 +1312,7 @@ fn effects_groups_carry_out_adjustments_like_their_kernels_map_colors() {
 		let effects = Effects::from_operations(run.iter().cloned().map(EffectOperation::Adjustment));
 		let draw = |scene: &mut VelloSceneBuilder| {
 			let bounds = Rect::new(0., 0., size.x as f64, size.y as f64);
-			scene.draw_effects(&effects, 1., Some(bounds), &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&effects, 1., Some(bounds), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
 				scene.draw_raster(raster.clone(), peniko::ImageSampler::new(), Affine::IDENTITY)
 			});
 		};
@@ -1332,7 +1341,7 @@ fn effects_groups_keep_the_empty_space_empty_when_an_adjustment_changes_alpha() 
 	let square = Rect::new(4., 4., 12., 12.);
 	let effects = Effects::from_operations([EffectOperation::Adjustment(Adjustment::MakeOpaque)]);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&effects, 1., Some(Rect::new(0., 0., 16., 16.)), &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&effects, 1., Some(Rect::new(0., 0., 16., 16.)), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::new([1., 1., 1., 0.5]), None, &square)
 		});
 	};
@@ -1560,8 +1569,8 @@ fn effects_groups_hand_on_their_results_at_more_than_8_bits() {
 	});
 	let bounds = Rect::new(0., 0., 16., 16.);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&stretch, 1., Some(bounds), &mut |_, _| {}, &mut |scene| {
-			scene.draw_effects(&fade, 1., Some(bounds), &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&stretch, 1., Some(bounds), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&fade, 1., Some(bounds), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
 				scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &bounds)
 			});
 		});
@@ -1603,7 +1612,7 @@ fn render_square_over_backdrop(effects: Vec<graphic_types::EffectOperation>, fil
 		if let Some(backdrop) = backdrop {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, backdrop, None, &Rect::new(0., 0., size.x as f64, size.y as f64));
 		}
-		scene.draw_effects(&effects, fill, Some(square), &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, content, None, &square)
 		});
 	})
@@ -1710,4 +1719,46 @@ fn satins_reshape_each_cast_by_the_contour_before_comparing_them() {
 			);
 		}
 	}
+}
+
+#[test]
+fn noise_roughens_a_glow_by_its_seed_while_a_glow_without_it_stays_smooth() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(128, 128);
+	let glow = |noise: f64, seed: i64| EffectOperation::OuterGlow {
+		color: core_types::Color::BLACK.into(),
+		blend_mode: core_types::blending::BlendMode::Normal,
+		technique: Default::default(),
+		spread: 0.,
+		size: 10.,
+		range: 100.,
+		contour: Default::default(),
+		noise,
+		jitter: 0.,
+		seed,
+	};
+	let column = |pixels: &[[u8; 4]]| (30..80).map(|y| pixel(pixels, size, 25, y)[3]).collect::<Vec<_>>();
+
+	// Along the straight edge, a smooth glow is the same all the way, and a noisy one varies from pixel to pixel
+	let Some(smooth) = render_square_with_effects(vec![glow(0., 0)], 1., 30., 80., size) else {
+		return;
+	};
+	let smooth = column(&smooth);
+	assert!(smooth[10..40].windows(2).all(|pair| pair[0] == pair[1]), "{smooth:?}");
+	let Some(noisy) = render_square_with_effects(vec![glow(50., 0)], 1., 30., 80., size) else {
+		return;
+	};
+	let noisy = column(&noisy);
+	assert!(noisy[10..40].windows(2).filter(|pair| pair[0] != pair[1]).count() > 10, "{noisy:?}");
+
+	// The same seed gives the same grain, and another seed other grain
+	let Some(again) = render_square_with_effects(vec![glow(50., 0)], 1., 30., 80., size) else {
+		return;
+	};
+	assert_eq!(column(&again), noisy);
+	let Some(reseeded) = render_square_with_effects(vec![glow(50., 1)], 1., 30., 80., size) else {
+		return;
+	};
+	assert_ne!(column(&reseeded), noisy);
 }

@@ -2,6 +2,7 @@ pub mod adjustment;
 pub mod appearance;
 pub mod artboard;
 pub mod effects;
+pub mod filters;
 pub mod generator;
 pub mod graphic;
 

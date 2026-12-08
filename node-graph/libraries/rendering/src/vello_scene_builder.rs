@@ -37,9 +37,9 @@ pub trait EffectsRenderer: Send {
 	/// Whether the GPU can carry out effects, without which effects groups draw their content faded by their fill.
 	fn renders_effects(&self) -> bool;
 
-	/// Renders the content `draw` draws, and each paint overlay's paint `draw_paint` draws by index, placed by `view` in textures of `size`, returning textures of the same size with `effects` carried out on it, premultiplied and gamma-encoded for Vello GPU to sample as they are.
+	/// Renders the content `draw` draws, and each of the effects' drawn paints `draw_paint` draws by index, placed by `view` in textures of `size`, returning textures of the same size with `effects` carried out on it, premultiplied and gamma-encoded for Vello GPU to sample as they are.
 	/// The last is the content with what lies beneath it blending normally, and any before it are shadows and glows beneath the content, from the bottom up, to blend by their modes onto what lies beneath.
-	/// `lengths_to_pixels` maps the effects' lengths onto the texture's pixels, and `fill` fades the content but not the shadows and glows cast from it.
+	/// `lengths_to_pixels` maps the effects' lengths onto the texture's pixels, `content_origin` is where the content's origin lies among them, and `fill` fades the content but not the shadows and glows cast from it.
 	#[expect(clippy::too_many_arguments)]
 	fn render_effects(
 		&mut self,
@@ -48,6 +48,7 @@ pub trait EffectsRenderer: Send {
 		effects: &Effects,
 		fill: f32,
 		lengths_to_pixels: DMat2,
+		content_origin: glam::DVec2,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(Texture, core_types::blending::BlendMode)>;
@@ -296,8 +297,18 @@ impl<'a> VelloSceneBuilder<'a> {
 	}
 
 	/// Draws the content `draw` draws with `effects` carried out on it, within `bounds` in the space of the drawn content (or everywhere for `None`), drawing again for each part of a split render.
-	/// `draw_paint` draws each paint overlay's paint by its index among them, and `fill` fades the content but not the shadows and glows cast from it.
-	pub fn draw_effects(&mut self, effects: &Effects, fill: f32, bounds: Option<Rect>, draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder), draw: &mut dyn FnMut(&mut VelloSceneBuilder)) {
+	/// `draw_paint` draws each of the effects' drawn paints by its index among them, `fill` fades the content but not the shadows and glows cast from it,
+	/// and `content_to_scene` places the content's own space in the space it's drawn in, which the glows' grain is fixed to.
+	#[expect(clippy::too_many_arguments)]
+	pub fn draw_effects(
+		&mut self,
+		effects: &Effects,
+		fill: f32,
+		bounds: Option<Rect>,
+		content_to_scene: glam::DAffine2,
+		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
+		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
+	) {
 		if !self.effects_renderer.as_ref().is_some_and(|renderer| renderer.renders_effects()) {
 			self.push_viewport_layer(peniko::Mix::Normal, fill);
 			draw(self);
@@ -327,7 +338,9 @@ impl<'a> VelloSceneBuilder<'a> {
 
 		let content_view = Affine::scale(resolution) * Affine::translate(-origin) * self.view;
 		let Some(renderer) = self.effects_renderer.as_deref_mut() else { return };
-		let layers = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, draw_paint, draw);
+		let content_origin = content_view * Point::new(content_to_scene.translation.x, content_to_scene.translation.y);
+		let content_origin = glam::DVec2::new(content_origin.x, content_origin.y);
+		let layers = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, content_origin, draw_paint, draw);
 
 		// Draw the result where the content was, each layer beneath the content blending by its mode onto what lies beneath it
 		for (texture, blend_mode) in layers {

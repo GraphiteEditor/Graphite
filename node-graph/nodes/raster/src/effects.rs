@@ -278,7 +278,7 @@ fn paint_with_placement<T: BoundingBox>(content: &Item<T>, paint: Graphic, has_t
 }
 
 /// Surrounds the input graphics with a soft glow of their silhouette.
-#[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), path(blending_nodes::effects), version(2))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), path(blending_nodes::effects), version(3))]
 fn outer_glow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to glow around.
@@ -299,7 +299,7 @@ fn outer_glow<T: ApplyEffect>(
 	spread: Item<f64>,
 	/// How far the glow reaches past the content's silhouette.
 	#[unit(" px")]
-	#[range]
+	#[slider]
 	#[hard(0..)]
 	#[soft(..250)]
 	#[default(5.)]
@@ -310,6 +310,19 @@ fn outer_glow<T: ApplyEffect>(
 	#[hard(1..100)]
 	#[default(50.)]
 	range: Item<f64>,
+	/// How much random grain, fixed in place on the content, scatters a gradient glow's colors along the gradient, leaving its opacity as it is.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	jitter: Item<f64>,
+	/// How much the same grain roughens the glow's opacity.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	noise: Item<f64>,
+	/// The random variation of the grain. The same seed always gives the same grain.
+	#[hard(0..)]
+	seed: Item<i64>,
 	/// Reshapes how the glow's strength falls off across its size.
 	contour: Item<TransferCurve>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
@@ -324,13 +337,16 @@ fn outer_glow<T: ApplyEffect>(
 			size: *size.element(),
 			range: *range.element(),
 			contour: contour.into_element(),
+			noise: *noise.element(),
+			jitter: *jitter.element(),
+			seed: *seed.element(),
 		},
 		pipeline,
 	)
 }
 
 /// Glows inward from the edges of the input graphics, or outward from their center.
-#[node_macro::node(category("Raster: Effect"), icon("NodeInnerGlow"), path(blending_nodes::effects), version(2))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeInnerGlow"), path(blending_nodes::effects), version(3))]
 fn inner_glow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to glow within.
@@ -353,7 +369,7 @@ fn inner_glow<T: ApplyEffect>(
 	choke: Item<f64>,
 	/// How far the glow reaches in from the content's edges.
 	#[unit(" px")]
-	#[range]
+	#[slider]
 	#[hard(0..)]
 	#[soft(..250)]
 	#[default(5.)]
@@ -364,6 +380,19 @@ fn inner_glow<T: ApplyEffect>(
 	#[hard(1..100)]
 	#[default(50.)]
 	range: Item<f64>,
+	/// How much random grain, fixed in place on the content, scatters a gradient glow's colors along the gradient, leaving its opacity as it is.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	jitter: Item<f64>,
+	/// How much the same grain roughens the glow's opacity.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	noise: Item<f64>,
+	/// The random variation of the grain. The same seed always gives the same grain.
+	#[hard(0..)]
+	seed: Item<i64>,
 	/// Reshapes how the glow's strength falls off across its size.
 	contour: Item<TransferCurve>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
@@ -379,6 +408,9 @@ fn inner_glow<T: ApplyEffect>(
 			size: *size.element(),
 			range: *range.element(),
 			contour: contour.into_element(),
+			noise: *noise.element(),
+			jitter: *jitter.element(),
+			seed: *seed.element(),
 		},
 		pipeline,
 	)
@@ -516,7 +548,7 @@ fn bevel_and_emboss<T: ApplyEffect + BoundingBox>(
 	soften: Item<f64>,
 	/// The direction the light comes from.
 	#[unit("°")]
-	#[range]
+	#[slider(wrap)]
 	#[soft(-180..180)]
 	#[default(120.)]
 	angle: Item<f64>,
