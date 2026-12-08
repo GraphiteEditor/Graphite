@@ -9,6 +9,7 @@ use graphic_types::graphic::{Graphic, IntoGraphicList, is_lone_anonymous_leaf};
 use graphic_types::{Artboard, Effects, Generator, Vector};
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
+use raster_kernels::adjustments::PreparedAdjustment;
 use raster_kernels::value_effects;
 use raster_types::{CPU, GPU, Raster};
 use std::cmp::Ordering;
@@ -1167,14 +1168,13 @@ fn colors_to_gradient(_: impl Ctx, colors: List<Graphic>) -> Item<Gradient> {
 /// Unwraps a gradient into a `Color[]` of its stops, keeping any `position` and `midpoint` attributes that place them along the ramp. Attributes belonging to the gradient as a whole (like spread and interpolation), rather than its individual color stops, are not preserved.
 #[node_macro::node(category("Gradient"), icon("NodeGradientToColors"), name("Gradient to Colors"))]
 fn gradient_to_colors(_: impl Ctx, gradient: Item<Gradient>) -> List<Color> {
-	// The effects the gradient carries, like adjustments and Blend Ifs, change each stop's color
-	let after_effects = gradient.attribute::<Effects>(ATTR_EFFECTS).map(value_effects::prepared_color_after_effects);
+	// The adjustments the gradient carries change each stop's color
+	let adjustments = gradient.attribute::<Effects>(ATTR_EFFECTS).map(value_effects::adjustments).unwrap_or_default();
+	let adjustments: Vec<PreparedAdjustment> = adjustments.iter().map(PreparedAdjustment::new).collect();
 
 	let mut colors = gradient.into_element().into_color_list();
-	if let Some(after_effects) = after_effects {
-		for color in colors.iter_element_values_mut() {
-			*color = after_effects(*color);
-		}
+	for color in colors.iter_element_values_mut() {
+		*color = adjustments.iter().fold(*color, |color, adjustment| adjustment.adjust(color));
 	}
 	colors
 }
@@ -1420,26 +1420,5 @@ mod test {
 
 		let restored = colors_to_gradient((), embed_colors(gradient_to_colors((), Item::new_from_element(gradient.clone()))));
 		assert_eq!(restored.element(), &gradient, "a default ramp should round trip without gaining attributes it never had");
-	}
-
-	#[test]
-	fn gradient_to_colors_fades_each_stop_by_the_blend_ifs_the_gradient_carries() {
-		use graphic_types::EffectOperation;
-		use graphic_types::blend_if::BlendIfRanges;
-
-		// Shown only where the gray is at least half
-		let mut hides_darks = BlendIfRanges::default();
-		hides_darks.content.gray.falloff_start = 50.;
-		hides_darks.content.gray.range_start = 50.;
-		let effects = Effects::from_operations([EffectOperation::BlendIf(Box::new(hides_darks))]);
-
-		let mut gradient = Gradient::from(vec![Color::BLACK, Color::WHITE]);
-		gradient.set_positions(&[0.25, 0.75]);
-		let colors = gradient_to_colors((), Item::new_from_element(gradient).with_attribute(ATTR_EFFECTS, effects));
-		assert_eq!(elements(&colors), [Color::BLACK.with_alpha(0.), Color::WHITE], "the dark stop should be hidden and the light one shown");
-
-		let mut expected = Gradient::from(vec![Color::BLACK.with_alpha(0.), Color::WHITE]);
-		expected.set_positions(&[0.25, 0.75]);
-		assert_eq!(colors_to_gradient((), embed_colors(colors)).element(), &expected, "each stop should keep its place");
 	}
 }

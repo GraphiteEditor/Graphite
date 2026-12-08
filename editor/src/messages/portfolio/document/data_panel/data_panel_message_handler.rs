@@ -35,8 +35,8 @@ use graphene_std::vector::style::{
 };
 use graphene_std::vector::{CurveType, Path, PointId, QRCodeErrorCorrectionLevel, SegmentId, Vector};
 use graphene_std::{
-	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, Color, ContextFeatures, ContextOverrides, Cover, Coverage, Effect, EffectKind, Effects, GlowSource,
-	GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution,
+	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, Color, ContextFeatures, ContextOverrides, Cover, Coverage, Effect, EffectKind, Effects, GlowSource, GlowTechnique, Graphic,
+	MaskMode, MinimumMaximumMode, NoiseDistribution,
 };
 use graphene_std::{DisplaceMode, RadialBlurMethod, WaveType};
 use kurbo::BezPath;
@@ -1277,7 +1277,6 @@ impl_table_item_layout_for_choice_enum!(
 	WarpStyle,
 	WaveType,
 	DisplaceMode,
-	BlendIfChannel,
 	EffectKind,
 	Generator,
 	GlowSource,
@@ -1473,7 +1472,6 @@ macro_rules! known_item_types {
 			WarpStyle,
 			WaveType,
 			DisplaceMode,
-			BlendIfChannel,
 			DashPattern,
 			BoxCorners,
 			TransferCurve,

@@ -878,22 +878,6 @@ pub struct SliderMarker {
 	/// Whether this marker follows its neighbors instead of bounding them, so they may drag past its drawn position.
 	#[serde(rename = "betweenNeighbors")]
 	between_neighbors: bool,
-	/// How this marker and the next may pass each other.
-	#[serde(rename = "overlapNext")]
-	overlap_next: MarkerOverlap,
-}
-
-/// How a slider marker and the next may pass each other, as split handles whose ranges may overlap.
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum MarkerOverlap {
-	/// Neither may pass the other.
-	#[default]
-	Never,
-	/// Each may pass the other but not the marker beyond it, so split handles' inner halves can overlap while the handles can't pass each other.
-	NextOnly,
-	/// The markers up to this one and those after it don't bound each other, so split handles can pass each other entirely.
-	Freely,
 }
 
 impl SliderMarker {
@@ -906,7 +890,6 @@ impl SliderMarker {
 			paired_with_next: false,
 			dashed_to_next: false,
 			between_neighbors: false,
-			overlap_next: MarkerOverlap::Never,
 		}
 	}
 
@@ -922,11 +905,6 @@ impl SliderMarker {
 
 	pub fn dash_to_next(mut self) -> Self {
 		self.dashed_to_next = true;
-		self
-	}
-
-	pub fn overlap_next(mut self, overlap: MarkerOverlap) -> Self {
-		self.overlap_next = overlap;
 		self
 	}
 }

@@ -41,7 +41,7 @@ use graphene_std::vector::style::{
 	build_transform_with_y_preservation,
 };
 use graphene_std::vector::{QRCodeErrorCorrectionLevel, VectorModification};
-use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Vector};
+use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Vector};
 use graphene_std::{DisplaceMode, RadialBlurMethod, WaveType};
 use graphene_std::{NodeParameter, ParameterRef};
 use math_parser::parser::{MessagePart, ParseError};
@@ -464,7 +464,6 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				Some(x) if id_is::<BevelDirection>(x) => enum_choice::<BevelDirection>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<BevelTechnique>(x) => enum_choice::<BevelTechnique>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<NoiseDistribution>(x) => enum_choice::<NoiseDistribution>().for_socket(default_info).inspector_row(),
-				Some(x) if id_is::<BlendIfChannel>(x) => enum_choice::<BlendIfChannel>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<QRCodeErrorCorrectionLevel>(x) => enum_choice::<QRCodeErrorCorrectionLevel>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<ScaleType>(x) => enum_choice::<ScaleType>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<InterpolationDistribution>(x) => enum_choice::<InterpolationDistribution>().for_socket(default_info).inspector_row(),
@@ -1917,8 +1916,6 @@ pub(crate) fn levels_inspector(node_id: NodeId, context: &mut NodeInspectorConte
 enum MarkerScale {
 	/// A 0..100 percentage, placed linearly.
 	Percent,
-	/// A 0..100 percentage of a channel's 256 levels, placed linearly and shown to a tenth, which tells neighboring levels apart.
-	LevelPercent,
 	/// A gamma of 0.01..9.99 running from 9.99 at the left to 0.01 at the right, logarithmic on each side of the 1 at its center.
 	Gamma,
 	/// A hue of 0..360 degrees, placed linearly on a track that wraps around.
@@ -1928,7 +1925,7 @@ enum MarkerScale {
 impl MarkerScale {
 	fn position(self, value: f64) -> f64 {
 		match self {
-			Self::Percent | Self::LevelPercent => value / 100.,
+			Self::Percent => value / 100.,
 			Self::Gamma if value >= 1. => 0.5 - 0.5 * value.log10() / 9.99_f64.log10(),
 			Self::Gamma => 0.5 + 0.5 * value.log10() / 0.01_f64.log10(),
 			Self::Degrees => {
@@ -1942,7 +1939,7 @@ impl MarkerScale {
 
 	fn value(self, position: f64) -> f64 {
 		match self {
-			Self::Percent | Self::LevelPercent => (position * 100.).clamp(0., 100.),
+			Self::Percent => (position * 100.).clamp(0., 100.),
 			Self::Gamma if position <= 0.5 => 9.99_f64.powf(1. - 2. * position).clamp(1., 9.99),
 			Self::Gamma => 0.01_f64.powf(2. * position - 1.).clamp(0.01, 1.),
 			Self::Degrees => (position * 360.).clamp(0., 360.),
@@ -1952,7 +1949,6 @@ impl MarkerScale {
 	fn number_input(self) -> NumberInput {
 		match self {
 			Self::Percent => NumberInput::default().mode_increment().unit("%").min(0.).max(100.).display_decimal_places(0),
-			Self::LevelPercent => NumberInput::default().mode_increment().unit("%").min(0.).max(100.).display_decimal_places(1),
 			Self::Gamma => NumberInput::default().mode_increment().min(0.01).max(9.99).display_decimal_places(2),
 			Self::Degrees => NumberInput::default().mode_increment().unit("°").min(0.).max(360.).display_decimal_places(0),
 		}
@@ -1977,8 +1973,6 @@ struct SliderSectionParam {
 	dash_to_next: bool,
 	/// Whether the marker takes its scale position within the span between its neighbors rather than the whole track, following them as they move.
 	between_neighbors: bool,
-	/// How the marker and the next parameter's marker may pass each other (see [`overlap_bounds`]).
-	overlap_next: MarkerOverlap,
 }
 
 impl SliderSectionParam {
@@ -1991,7 +1985,6 @@ impl SliderSectionParam {
 			pair_with_next: false,
 			dash_to_next: false,
 			between_neighbors: false,
-			overlap_next: MarkerOverlap::Never,
 		}
 	}
 
@@ -2009,52 +2002,11 @@ impl SliderSectionParam {
 		self.dash_to_next = true;
 		self
 	}
-
-	fn overlap_next(mut self, overlap: MarkerOverlap) -> Self {
-		self.overlap_next = overlap;
-		self
-	}
-}
-
-/// The span the marker at `index` may move within where markers may overlap their next (see [`MarkerOverlap`]).
-fn overlap_bounds(positions: &[f64], overlaps_next: &[MarkerOverlap], index: usize) -> (f64, f64) {
-	let overlap = |i: Option<usize>| i.and_then(|i| overlaps_next.get(i)).copied().unwrap_or_default();
-	let position = |i: Option<usize>| i.and_then(|i| positions.get(i)).copied();
-	let (previous, before_previous, next, after_next) = (index.checked_sub(1), index.checked_sub(2), Some(index + 1), Some(index + 2));
-	let mut lower = 0_f64;
-	let mut upper = 1_f64;
-
-	// A neighbor bounds the marker unless they overlap
-	if overlap(previous) == MarkerOverlap::Never
-		&& let Some(previous) = position(previous)
-	{
-		lower = lower.max(previous);
-	}
-	if overlap(Some(index)) == MarkerOverlap::Never
-		&& let Some(next) = position(next)
-	{
-		upper = upper.min(next);
-	}
-
-	// Past a neighbor overlapping only its next, the marker beyond bounds it too, unless either overlaps freely
-	let bounds_beyond = |near: MarkerOverlap, far: MarkerOverlap| (near == MarkerOverlap::NextOnly || far == MarkerOverlap::NextOnly) && near != MarkerOverlap::Freely && far != MarkerOverlap::Freely;
-	if bounds_beyond(overlap(previous), overlap(before_previous))
-		&& let Some(before_previous) = position(before_previous)
-	{
-		lower = lower.max(before_previous);
-	}
-	if bounds_beyond(overlap(Some(index)), overlap(next))
-		&& let Some(after_next) = position(after_next)
-	{
-		upper = upper.min(after_next);
-	}
-
-	(lower, upper)
 }
 
 /// Append a section of related parameters as rows: a shared slider over `track` (with one marker per non-exposed parameter) sits on the first non-exposed row
 /// alongside its 60px number input, and the remaining non-exposed rows show only their 60px number input. Exposed parameters render as the standard exposed-row display.
-/// Marker positions are clamped to non-decreasing display order so they never visually cross even if the underlying values do, except where they may overlap.
+/// Marker positions are clamped to non-decreasing display order so they never visually cross even if the underlying values do.
 fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorContext, track: &Gradient, params: &[SliderSectionParam], layout: &mut Vec<LayoutGroup>) {
 	// Snapshot exposure and values before the mutable-borrow loop
 	let exposure_and_value: Vec<(bool, f64)> = match get_document_node(node_id, context) {
@@ -2082,7 +2034,6 @@ fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorConte
 	let mut marker_scales = Vec::new();
 	let mut marker_positions = Vec::new();
 	let mut marker_between = Vec::new();
-	let mut marker_overlaps = Vec::new();
 	let mut marker_colors_and_links = Vec::new();
 	for (i, param) in params.iter().enumerate() {
 		let (exposed, value) = exposure_and_value[i];
@@ -2095,21 +2046,13 @@ fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorConte
 		marker_default_positions.push(param.scale.position(param.default_value));
 		marker_scales.push(param.scale);
 		marker_between.push(param.between_neighbors);
-		marker_overlaps.push(if next_has_marker { param.overlap_next } else { MarkerOverlap::Never });
 		marker_colors_and_links.push((param.handle_color, param.pair_with_next && next_has_marker, param.dash_to_next && next_has_marker));
 	}
 
 	// Enforce non-decreasing order so markers never visually cross, matching the node's algorithm where shadows takes precedence.
 	// A marker placed between its neighbors bounds nothing here and instead takes its scale position within their settled span.
 	let cyclic = params.iter().any(|param| param.scale.cyclic());
-	let overlapping = marker_overlaps.iter().any(|&overlap| overlap != MarkerOverlap::Never);
-	if overlapping {
-		// Markers allowed to overlap are held only past those they can't pass, each bounded by markers earlier in the list
-		for i in 0..marker_positions.len() {
-			let (lower, _) = overlap_bounds(&marker_positions, &marker_overlaps, i);
-			marker_positions[i] = marker_positions[i].max(lower);
-		}
-	} else if !cyclic {
+	if !cyclic {
 		let mut floor = 0.;
 		for (position, &between) in marker_positions.iter_mut().zip(&marker_between) {
 			if between {
@@ -2130,8 +2073,8 @@ fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorConte
 	let slider_markers: Vec<SliderMarker> = marker_positions
 		.iter()
 		.zip(&marker_colors_and_links)
-		.zip(marker_between.iter().zip(&marker_overlaps))
-		.map(|((&position, &(handle_color, paired, dashed)), (&between, &overlap))| {
+		.zip(&marker_between)
+		.map(|((&position, &(handle_color, paired, dashed)), &between)| {
 			let mut marker = SliderMarker::new(position, 0.5, handle_color);
 			if paired {
 				marker = marker.pair_with_next();
@@ -2142,7 +2085,6 @@ fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorConte
 			if between {
 				marker = marker.between_neighbors();
 			}
-			marker = marker.overlap_next(overlap);
 			marker
 		})
 		.collect();
@@ -2164,7 +2106,6 @@ fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorConte
 				let marker_scales = marker_scales.clone();
 				let marker_positions = marker_positions.clone();
 				let marker_between = marker_between.clone();
-				let marker_overlaps = marker_overlaps.clone();
 				move |update: &SliderInputUpdate| {
 					let i = match update {
 						SliderInputUpdate::MoveMarker { index, .. } | SliderInputUpdate::ResetMarker { index } => *index as usize,
@@ -2179,13 +2120,8 @@ fn build_shared_slider_section(node_id: NodeId, context: &mut NodeInspectorConte
 					// The span the marker's scale maps onto: its neighbors' positions when placed between them, otherwise the track between the
 					// nearest markers that bound it, which a marker placed between its neighbors never does
 					let bounding = |j: usize| between || !marker_between[j];
-					let (left, right) = if overlapping {
-						overlap_bounds(&marker_positions, &marker_overlaps, i)
-					} else {
-						let left = (0..i).rev().find(|&j| bounding(j)).map_or(0., |j| marker_positions[j]);
-						let right = (i + 1..marker_positions.len()).find(|&j| bounding(j)).map_or(1., |j| marker_positions[j]);
-						(left, right)
-					};
+					let left = (0..i).rev().find(|&j| bounding(j)).map_or(0., |j| marker_positions[j]);
+					let right = (i + 1..marker_positions.len()).find(|&j| bounding(j)).map_or(1., |j| marker_positions[j]);
 
 					let scale_position = match update {
 						SliderInputUpdate::MoveMarker { position, .. } if between => {
@@ -2607,105 +2543,6 @@ pub(crate) fn threshold_inspector(node_id: NodeId, context: &mut NodeInspectorCo
 	let mut layout = Vec::with_capacity(2);
 	build_shared_slider_section(node_id, context, &bw_track(), &params, &mut layout);
 
-	layout
-}
-
-pub(crate) fn blend_if_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> Vec<LayoutGroup> {
-	use graphene_std::blending_nodes::blend_if::blend_if::*;
-
-	let channel = enum_choice::<BlendIfChannel>()
-		.for_socket(ParameterWidgetsInfo::new(node_id, ChannelInput, true, context))
-		.inspector_row();
-
-	let channel_value = match get_document_node(node_id, context).ok().and_then(|document_node| document_node.input_value(ChannelInput).cloned()) {
-		Some(TaggedValue::BlendIfChannel(channel)) => channel,
-		_ => BlendIfChannel::Gray,
-	};
-	let ([content, underlying], track_color): ([[ParameterRef; 4]; 2], Color) = match channel_value {
-		BlendIfChannel::Gray => (
-			[
-				[
-					ContentFalloffStartInput.into(),
-					ContentRangeStartInput.into(),
-					ContentRangeEndInput.into(),
-					ContentFalloffEndInput.into(),
-				],
-				[
-					UnderlyingFalloffStartInput.into(),
-					UnderlyingRangeStartInput.into(),
-					UnderlyingRangeEndInput.into(),
-					UnderlyingFalloffEndInput.into(),
-				],
-			],
-			Color::WHITE,
-		),
-		BlendIfChannel::Red => (
-			[
-				[
-					RedContentFalloffStartInput.into(),
-					RedContentRangeStartInput.into(),
-					RedContentRangeEndInput.into(),
-					RedContentFalloffEndInput.into(),
-				],
-				[
-					RedUnderlyingFalloffStartInput.into(),
-					RedUnderlyingRangeStartInput.into(),
-					RedUnderlyingRangeEndInput.into(),
-					RedUnderlyingFalloffEndInput.into(),
-				],
-			],
-			Color::RED,
-		),
-		BlendIfChannel::Green => (
-			[
-				[
-					GreenContentFalloffStartInput.into(),
-					GreenContentRangeStartInput.into(),
-					GreenContentRangeEndInput.into(),
-					GreenContentFalloffEndInput.into(),
-				],
-				[
-					GreenUnderlyingFalloffStartInput.into(),
-					GreenUnderlyingRangeStartInput.into(),
-					GreenUnderlyingRangeEndInput.into(),
-					GreenUnderlyingFalloffEndInput.into(),
-				],
-			],
-			Color::GREEN,
-		),
-		BlendIfChannel::Blue => (
-			[
-				[
-					BlueContentFalloffStartInput.into(),
-					BlueContentRangeStartInput.into(),
-					BlueContentRangeEndInput.into(),
-					BlueContentFalloffEndInput.into(),
-				],
-				[
-					BlueUnderlyingFalloffStartInput.into(),
-					BlueUnderlyingRangeStartInput.into(),
-					BlueUnderlyingRangeEndInput.into(),
-					BlueUnderlyingFalloffEndInput.into(),
-				],
-			],
-			Color::BLUE,
-		),
-	};
-
-	// Each side's range runs along its channel's levels as a black split handle joined to a white one, with the fully shown range dashed between them
-	let track = Gradient::from(vec![Color::BLACK, track_color]);
-	let mut layout = vec![channel];
-	for [falloff_start, range_start, range_end, falloff_end] in [content, underlying] {
-		let params = [
-			SliderSectionParam::new(falloff_start, Color::BLACK, 0., MarkerScale::LevelPercent).pair_with_next(),
-			SliderSectionParam::new(range_start, Color::BLACK, 0., MarkerScale::LevelPercent)
-				.dash_to_next()
-				.overlap_next(MarkerOverlap::Freely),
-			SliderSectionParam::new(range_end, Color::WHITE, 100., MarkerScale::LevelPercent).pair_with_next(),
-			SliderSectionParam::new(falloff_end, Color::WHITE, 100., MarkerScale::LevelPercent),
-		];
-		build_shared_slider_section(node_id, context, &track, &params, &mut layout);
-	}
 	layout
 }
 
