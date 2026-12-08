@@ -189,6 +189,40 @@ fn a_value_edit_changes_the_keys_downstream_of_it_only() {
 	assert_eq!(second_after, second_before);
 }
 
+fn context_at(graph: &GraphRuntime, document: &DocumentHandle, node: u64) -> Option<Context<'static>> {
+	let output = graph.output_at(document, &[NodeId(node)], 0)?;
+	graph.last_context(document, output).ok().flatten()
+}
+
+#[test]
+fn a_value_edit_keeps_the_instances_it_does_not_reach() {
+	let mut network = two_sums();
+	network.nodes.get_mut(&DocumentNodeId(0)).expect("the sum has an add node").inputs[0] = NodeInput::node(DocumentNodeId(1), 0);
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &network).expect("the document imports");
+	graph.update();
+	let context = OwnedContextImpl::default().with_real_time(1.).into_context();
+	graph.execute(&document, &context).expect("the document executes");
+
+	set_first_value(&mut graph, &document, 10.);
+
+	assert!(context_at(&graph, &document, 0).is_none());
+	assert!(context_at(&graph, &document, 1).is_some_and(|kept| same_context(&kept, &context)));
+}
+
+#[test]
+fn documents_with_equal_nodes_and_values_share_their_instances() {
+	let mut graph = graph_runtime();
+	let [executed, other] = [summing(&mut graph, 2., 3.), summing(&mut graph, 2., 3.)];
+	graph.update();
+	let context = OwnedContextImpl::default().with_real_time(1.).into_context();
+
+	graph.execute(&executed, &context).expect("the document executes");
+
+	assert!(context_at(&graph, &other, 0).is_some_and(|shared| same_context(&shared, &context)));
+}
+
 #[test]
 fn documents_with_equal_nodes_and_values_share_their_keys() {
 	let mut graph = graph_runtime();

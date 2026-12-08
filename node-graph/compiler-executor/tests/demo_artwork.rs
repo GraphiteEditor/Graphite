@@ -15,7 +15,7 @@ use graphene_compiler::ids::{DocumentId, NetworkLocation};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler_adapter::{ImportRules, import_document, value_injection};
-use graphene_compiler_executor::{Executor, RuntimeRegistry};
+use graphene_compiler_executor::{Executor, InstancePool, RuntimeRegistry};
 use graphene_std::{Artboard, Graphic};
 use interpreted_executor::dynamic_executor::DynamicExecutor;
 use interpreted_executor::node_registry::NODE_REGISTRY;
@@ -139,7 +139,7 @@ fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, 
 	}
 
 	let mut executor = Executor::new(registry);
-	executor.rebuild(&compiled, &snapshot).map_err(|error| format!("{error:?}"))?;
+	executor.rebuild(&compiled, &snapshot, &mut InstancePool::default()).map_err(|error| format!("{error:?}"))?;
 	let output = compiled.exports.first().copied().flatten().ok_or("the root export does not lower")?;
 	executor.evaluate(output, &context()).map(Outcome::from).map_err(|error| format!("{error:?}"))
 }
