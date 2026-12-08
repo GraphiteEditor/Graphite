@@ -110,7 +110,7 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 		Ok(Raster::<GPU>::new_gpu(texture))
 	};
 
-	let mut pass = EffectsPass::new(raster, grown_size, DAffine2::from_translation(-margin), fill, lengths_to_pixels, pipeline)?;
+	let mut pass = EffectsPass::new(raster, grown_size, DAffine2::from_translation(-margin), fill, lengths_to_pixels, pipeline)?.with_content_origin(content_to_pixels.translation);
 	for operation in operations {
 		pass.apply(operation, &mut render_paint)?;
 	}
@@ -122,17 +122,19 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 
 /// Carries out `operations` in order on `content`, premultiplied gamma-encoded as Vello GPU renders it, in the pixels `lengths_to_pixels` maps the effects' lengths onto,
 /// into rasters of its size and of `format` that are premultiplied and gamma-encoded too, for Vello GPU to sample as they are, as [`EffectsPass::finish_layers`] gives them.
-/// `fill` fades the content but not the shadows and glows cast from it, and `render_paint` renders each of the effects' drawn paints, by its index among them (see [`EffectOperation::drawn_paints`]), over the same pixels.
+/// `fill` fades the content but not the shadows and glows cast from it, `content_origin` places the content's origin among the pixels to fix the glows' grain to it,
+/// and `render_paint` renders each of the effects' drawn paints, by its index among them (see [`EffectOperation::drawn_paints`]), over the same pixels.
 pub fn apply_effects(
 	content: Raster<GPU>,
 	operations: impl IntoIterator<Item = EffectOperation>,
 	fill: f32,
 	lengths_to_pixels: DMat2,
+	content_origin: DVec2,
 	format: wgpu::TextureFormat,
 	render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>,
 	pipeline: &WgpuPipelineCache,
 ) -> Result<Vec<(Raster<GPU>, BlendMode)>, NodeError> {
-	let mut pass = EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?;
+	let mut pass = EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?.with_content_origin(content_origin);
 	for operation in operations {
 		pass.apply(&operation, render_paint)?;
 	}
@@ -143,6 +145,8 @@ pub fn apply_effects(
 pub struct EffectsPass<'a> {
 	pipeline: &'a WgpuPipelineCache,
 	lengths_to_pixels: DMat2,
+	/// Where the content's origin lies among the pixels, which fixes the grain of the glows to it.
+	content_origin: DVec2,
 	size: UVec2,
 	/// The content at full strength, which casts every silhouette.
 	full: Raster<GPU>,
@@ -185,10 +189,21 @@ impl<'a> EffectsPass<'a> {
 		Ok(Self::with_images(content, filled, fill, size, lengths_to_pixels, pipeline))
 	}
 
+	/// The pass with the content's origin at `content_origin` among its pixels, where the grain of the glows is fixed.
+	pub fn with_content_origin(self, content_origin: DVec2) -> Self {
+		Self { content_origin, ..self }
+	}
+
+	/// Where the pixels lie in the effect space, measured in document lengths from the content's origin, where random fields lie.
+	fn pixels_to_effect(&self) -> DAffine2 {
+		DAffine2::from_mat2(self.lengths_to_pixels.inverse()) * DAffine2::from_translation(-self.content_origin)
+	}
+
 	fn with_images(full: Raster<GPU>, filled: Option<Raster<GPU>>, fill: f32, size: UVec2, lengths_to_pixels: DMat2, pipeline: &'a WgpuPipelineCache) -> Self {
 		Self {
 			pipeline,
 			lengths_to_pixels,
+			content_origin: DVec2::ZERO,
 			size,
 			full,
 			filled,
@@ -258,15 +273,21 @@ impl<'a> EffectsPass<'a> {
 				size,
 				range,
 				ref contour,
+				noise,
+				jitter,
+				seed,
 			} => {
 				let Some(fill) = GlowFill::of(color) else { return Ok(()) };
 				let silhouette = self.silhouette(DVec2::ZERO, false)?;
 				let raw = self.cast_strength(silhouette, size * length_scale, spread, technique, length_scale)?;
 				let strength = self.shaped(raw.clone(), range, contour)?;
 
-				// For PSD interop, a gradient glow fades out where its raw strength is faint
-				let fades = matches!(fill, GlowFill::Gradient { .. });
-				let tinted = self.glow_tint(&fill, &strength, &raw, fades)?;
+				// For PSD interop, a glow filled with a gradient or roughened by noise fades out where its raw strength is faint
+				let fades = matches!(fill, GlowFill::Gradient { .. }) || noise > 0.;
+				let tinted = match GlowGrain::new(&fill, noise, jitter, seed, fades, self.pixels_to_effect()) {
+					Some(grain) => self.run(&grain, &[&strength, &raw, &strength])?,
+					None => self.glow_tint(&fill, &strength, &raw, fades)?,
+				};
 				self.accumulate_tinted(tinted, blend_mode, true)?;
 			}
 			EffectOperation::InnerShadow {
@@ -293,6 +314,9 @@ impl<'a> EffectsPass<'a> {
 				size,
 				range,
 				ref contour,
+				noise,
+				jitter,
+				seed,
 			} => {
 				let Some(fill) = GlowFill::of(color) else { return Ok(()) };
 				let outside = self.silhouette(DVec2::ZERO, true)?;
@@ -304,8 +328,19 @@ impl<'a> EffectsPass<'a> {
 					strength = self.run(&InvertCoverage {}, &[&strength])?;
 				}
 
-				// An inner glow doesn't fade, since the content bounds it
-				let tinted = self.glow_tint(&fill, &strength, &strength, false)?;
+				// An inner glow doesn't fade, since the content bounds it. For PSD interop, an edge glow's grain reaches a pixel past its size into the content,
+				// measured half a pixel farther so rounding can't decide it.
+				let tinted = match GlowGrain::new(&fill, noise, jitter, seed, false, self.pixels_to_effect()) {
+					Some(grain) => match source {
+						GlowSource::Edge => {
+							let reach = (size + 1.) * length_scale + 0.5;
+							let to_outside = self.nearest_seeds(&self.full, reach + 1., true)?;
+							self.run(&grain.within(reach), &[&strength, &strength, &to_outside])?
+						}
+						GlowSource::Center => self.run(&grain, &[&strength, &strength, &strength])?,
+					},
+					None => self.glow_tint(&fill, &strength, &strength, false)?,
+				};
 				self.shade_within_tinted(&tinted, blend_mode)?;
 			}
 			EffectOperation::Satin {

@@ -5,7 +5,9 @@ use crate::{Lut1d, RasterKernel, Wgsl, gpu_param_enum, gpu_params};
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::transfer_curve::TransferCurve;
+use glam::DAffine2;
 use graphic_types::effects::{GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill};
+use graphic_types::filters::{FieldSampling, RandomField};
 
 /// A color as the premultiplied, gamma-encoded channels the passes work with, carried in a [`Color`] to be passed to them.
 pub fn premultiplied_gamma_channels(color: Color) -> Color {
@@ -521,5 +523,106 @@ impl RasterKernel for PaintBand {
 	const INPUTS: usize = 2;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(include_str!("wgsl/effect_paint_band.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// A glow roughened by grain from its strength after its range and contour (input 0) and before them (input 1), as [`GlowFill::grained_color_at`] paints it.
+	/// The grain is one random value per cell of the effect space, sampled across each texel as `FieldSampling` places them, and reaches only the texels
+	/// within `reach` of the content's edge by their nearest seeds outside it (input 2) if `limited`.
+	#[derive(Clone)]
+	pub struct GlowGrain {
+		pub gradient: Lut1d,
+		pub is_gradient: bool,
+		/// A solid fill's straight gamma-encoded color, with its alpha.
+		pub color: Color,
+		/// A gradient fill's opacity.
+		pub opacity: f32,
+		pub fades: bool,
+		pub fade: f32,
+		pub noise: f32,
+		pub jitter: f32,
+		pub deviation_scale: f32,
+		pub origin_cell_x: i32,
+		pub origin_cell_y: i32,
+		pub origin_fraction_x: f32,
+		pub origin_fraction_y: f32,
+		pub axis_x_x: f32,
+		pub axis_x_y: f32,
+		pub axis_y_x: f32,
+		pub axis_y_y: f32,
+		pub count_x: u32,
+		pub count_y: u32,
+		pub spread_x: f32,
+		pub spread_y: f32,
+		pub seed: u32,
+		pub limited: bool,
+		pub reach: f32,
+	}
+}
+
+impl GlowGrain {
+	/// The kernel roughening a glow filled by `fill` with its `noise` and `jitter` percentages and `seed`, held under its fade if it `fades`,
+	/// on texels `pixels_to_effect` places in the effect space, or `None` if the grain changes nothing.
+	pub fn new(fill: &GlowFill, noise: f64, jitter: f64, seed: i64, fades: bool, pixels_to_effect: DAffine2) -> Option<Self> {
+		let [noise, jitter] = fill.grain_amounts(noise, jitter)?;
+		let sampling = FieldSampling::new(pixels_to_effect);
+		let (gradient, opacity) = match fill.gradient_samples(GRADIENT_TABLE_SIZE) {
+			Some((samples, opacity)) => (
+				samples.into_iter().map(|[red, green, blue, alpha]| Color::from_rgbaf32_unchecked(red, green, blue, alpha)).collect(),
+				opacity,
+			),
+			None => (vec![Color::TRANSPARENT], 1.),
+		};
+		let color = match fill {
+			GlowFill::Solid(color) => {
+				let [red, green, blue, alpha] = color.to_gamma_srgb_channels();
+				Color::from_rgbaf32_unchecked(red, green, blue, alpha)
+			}
+			GlowFill::Gradient { .. } => Color::TRANSPARENT,
+		};
+
+		Some(Self {
+			gradient: Lut1d(gradient),
+			is_gradient: matches!(fill, GlowFill::Gradient { .. }),
+			color,
+			opacity,
+			fades,
+			fade: GRADIENT_GLOW_FADE as f32,
+			noise: noise as f32,
+			jitter: jitter as f32,
+			deviation_scale: sampling.deviation_scale as f32,
+			origin_cell_x: sampling.origin_cell.x,
+			origin_cell_y: sampling.origin_cell.y,
+			origin_fraction_x: sampling.origin_fraction.x as f32,
+			origin_fraction_y: sampling.origin_fraction.y as f32,
+			axis_x_x: sampling.pixel_axes.x_axis.x as f32,
+			axis_x_y: sampling.pixel_axes.x_axis.y as f32,
+			axis_y_x: sampling.pixel_axes.y_axis.x as f32,
+			axis_y_y: sampling.pixel_axes.y_axis.y as f32,
+			count_x: sampling.counts.x,
+			count_y: sampling.counts.y,
+			spread_x: sampling.spreads.x as f32,
+			spread_y: sampling.spreads.y as f32,
+			seed: RandomField::GlowGrain.seed(seed),
+			limited: false,
+			reach: 0.,
+		})
+	}
+
+	/// The grain kept to texels no farther than `reach` texels from the content's edge.
+	pub fn within(self, reach: f64) -> Self {
+		Self {
+			limited: true,
+			reach: reach as f32,
+			..self
+		}
+	}
+}
+
+impl RasterKernel for GlowGrain {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_glow_grain.wgsl"))
 	}
 }

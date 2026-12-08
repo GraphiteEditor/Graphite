@@ -2275,6 +2275,26 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		inputs_count += 1;
 	}
 
+	// 'Outer Glow' gained Jitter, Noise, and a seed before its contour, set to none to keep the glow smooth
+	if reference == DefinitionIdentifier::ProtoNode(outer_glow::IDENTIFIER) && inputs_count == 8 {
+		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+
+		for (index, input) in old_inputs.into_iter().take(8).enumerate() {
+			let index = if index == 7 { 10 } else { index };
+			document.network_interface.set_input(&InputConnector::node_at_index(*node_id, index), input, network_path);
+		}
+		let smooth = [TaggedValue::Number(0.), TaggedValue::Number(0.), TaggedValue::Integer(0)];
+		for (index, value) in (7..).zip(smooth) {
+			document
+				.network_interface
+				.set_input(&InputConnector::node_at_index(*node_id, index), NodeInput::value(value, false), network_path);
+		}
+
+		inputs_count = 11;
+	}
+
 	// Upgrade the legacy 4-input Fill node (content, fill: Fill, _backup_color, _backup_gradient: Gradient) to the value-model
 	// 7-input shape (content, fill: generic paint list, _backup_color, _backup_gradient, _gradient_form, _has_transform, _transform).
 	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector_nodes::fill::IDENTIFIER) && inputs_count == 4 {
@@ -6331,6 +6351,10 @@ mod tests {
 		let mut document = DocumentMessageHandler::default();
 		for (index, (identifier, count)) in saved_nodes.iter().enumerate() {
 			let mut inputs = template(identifier).inputs;
+			// Outer Glow's grain inputs came later, ahead of its contour
+			if *identifier == outer_glow::IDENTIFIER {
+				inputs.drain(7..10);
+			}
 			inputs.remove(2);
 			inputs.truncate(*count);
 			for (input_index, input) in inputs.iter_mut().enumerate() {
@@ -6354,7 +6378,8 @@ mod tests {
 			let name = identifier.as_str();
 			assert_eq!(node.inputs.len(), template(identifier).inputs.len(), "{name} should take the current shape");
 			assert_eq!(node.inputs[2], NodeInput::value(TaggedValue::BlendMode(BlendMode::Normal), false), "{name} should blend normally");
-			let shifted = count + 1;
+			// Outer Glow's contour, its last saved input, moves past its grain to the end
+			let shifted = if *identifier == outer_glow::IDENTIFIER { *count } else { count + 1 };
 			for (input_index, input) in node.inputs.iter().enumerate().take(shifted).skip(3) {
 				if let Some(TaggedValue::Number(number)) = input.as_value() {
 					assert_eq!(*number, (input_index - 1) as f64, "{name} should move its input {} past the blend mode", input_index - 1);
@@ -6362,4 +6387,43 @@ mod tests {
 			}
 		}
 	}
+
+	#[test]
+	fn outer_glows_from_before_their_grain_open_smooth() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+		use graphene_std::raster_nodes::effects::outer_glow;
+
+		let definition = resolve_document_node_type(&DefinitionIdentifier::ProtoNode(outer_glow::IDENTIFIER)).expect("the Outer Glow definition should exist");
+		let template = definition.default_node_template();
+
+		// One saved before its blend mode and one saved after it, but before its grain
+		let mut document = DocumentMessageHandler::default();
+		for (index, before_blend_mode) in [true, false].into_iter().enumerate() {
+			let mut inputs = template.inputs.clone();
+			// Saved without the pipeline the spike's node takes last, which migrating adds back
+			inputs.pop();
+			inputs.drain(7..10);
+			if before_blend_mode {
+				inputs.remove(2);
+			}
+
+			let node_template = NodeTemplate {
+				implementation: NodeTemplateImplementation::ProtoNode(outer_glow::IDENTIFIER),
+				inputs,
+				..Default::default()
+			};
+			document.network_interface.insert_node(NodeId(index as u64 + 1), node_template, &[]);
+		}
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+
+		let smooth = [TaggedValue::Number(0.), TaggedValue::Number(0.), TaggedValue::Integer(0)].map(|value| NodeInput::value(value, false));
+		for index in 0..2 {
+			let node = opened.network_interface.document_node(&NodeId(index + 1), &[]).expect("the node should still exist");
+			assert_eq!(node.inputs.len(), 12, "the eleven inputs and the pipeline");
+			assert_eq!(node.inputs[7..10], smooth, "the glow should open without grain");
+		}
+	}
+
 }

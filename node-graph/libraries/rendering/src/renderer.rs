@@ -334,7 +334,7 @@ impl ItemCompositing<'_> {
 		};
 
 		let bounds = bounds.map(|[min, max]| kurbo::Rect::new(min.x, min.y, max.x, max.y));
-		scene.draw_effects(effects, fill, bounds, &mut draw_paint, &mut draw);
+		scene.draw_effects(effects, fill, bounds, paint_transform, &mut draw_paint, &mut draw);
 	}
 
 	/// The opacity for content drawn without the effects group, as SVG draws content its filter can't apply to.
@@ -895,12 +895,14 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				size,
 				range,
 				ref contour,
+				noise,
 				..
 			} => {
 				let Some(fill) = graphic_types::GlowFill::of(&color) else { continue };
 				let raw = primitives.cast_strength(&full, size * length_scale, spread);
 				let strength = primitives.shaped(&raw, range, contour);
-				let fades = matches!(fill, graphic_types::GlowFill::Gradient { .. });
+				// SVG has no grain, which it leaves out, but noise still fades the glow where its raw strength is faint
+				let fades = matches!(fill, graphic_types::GlowFill::Gradient { .. }) || noise > 0.;
 				let tinted = primitives.glow_tint(&fill, &strength, &raw, fades);
 				primitives.place_beneath(&mut beneath, tinted, blend_mode, true);
 			}
@@ -4927,6 +4929,9 @@ mod tests {
 			size: 2.,
 			range: 100.,
 			contour: Default::default(),
+			noise: 0.,
+			jitter: 0.,
+			seed: 0,
 		});
 		assert!(
 			inner_glow.contains(r#"operator="out""#) && inner_glow.contains(r#"operator="dilate" radius="1""#) && inner_glow.contains(invert),
@@ -4947,6 +4952,9 @@ mod tests {
 			size: 4.,
 			range: 50.,
 			contour: Default::default(),
+			noise: 0.,
+			jitter: 0.,
+			seed: 0,
 		};
 		let gradient_glow = filter(glow(Graphic::from(gradient)));
 		assert!(
@@ -5112,6 +5120,7 @@ mod tests {
 				_: &Effects,
 				_: f32,
 				_: DMat2,
+				_: DVec2,
 				_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 				_: &mut dyn FnMut(&mut VelloSceneBuilder),
 			) -> Vec<(graphic_types::raster_types::Texture, BlendMode)> {
