@@ -946,8 +946,10 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				let offset = document_to_user * shadow_offset(angle, distance);
 				let forward = primitives.silhouette(&full, offset, false);
 				let forward = primitives.cast_strength(&forward, size * length_scale, 0.);
+				let forward = primitives.shaped(&forward, 100., contour);
 				let backward = primitives.silhouette(&full, -offset, false);
 				let backward = primitives.cast_strength(&backward, size * length_scale, 0.);
+				let backward = primitives.shaped(&backward, 100., contour);
 
 				// The difference either way, each clamped at zero, adds up to its absolute value
 				let difference = |primitives: &mut SvgFilterPrimitives, first: &str, second: &str| {
@@ -958,7 +960,6 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				if invert {
 					strength = primitives.push("feComponentTransfer", &format!(r#"in="{strength}""#), r#"<feFuncA type="linear" slope="-1" intercept="1" />"#);
 				}
-				let strength = primitives.shaped(&strength, 100., contour);
 				primitives.shade_within(&mut full, &mut filled, &strength, color, blend_mode);
 			}
 			EffectOperation::Outline {
