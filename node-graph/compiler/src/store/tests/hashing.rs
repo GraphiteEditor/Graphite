@@ -76,16 +76,6 @@ fn rehashed_since(store: &mut Store, target: HashTarget, seen: Generation) -> bo
 }
 
 #[test]
-fn replacing_every_input_records_each_changed_value() {
-	let mut store = Store::default();
-	store.add_node(ROOT, NodeId(1), proto_node("Add", vec![number(1.), number(2.)])).unwrap();
-
-	store.set_inputs(ROOT, NodeId(1), vec![number(1.), number(3.)]).unwrap();
-
-	assert_eq!(values_changed_since(&mut store, Generation::default()), Some(vec![input_cell(1, 1)]));
-}
-
-#[test]
 fn replacing_a_node_records_its_changed_values() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();

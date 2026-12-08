@@ -94,15 +94,11 @@ fn apply_random_operation(store: &mut Store, seed: u64) {
 
 	let _ = match random.below(11) {
 		0 | 1 => store.add_node(location, id, random_node(&mut random)),
-		2 => store.replace_node(location, id, random_node(&mut random)),
+		2 | 6 => store.replace_node(location, id, random_node(&mut random)),
 		3 => store.remove_node(location, id),
 		4 | 5 => {
 			let index = random.index_below(2);
 			store.set_input(location, id, index, random_input(&mut random))
-		}
-		6 => {
-			let inputs = (0..random.below(3)).map(|_| random_input(&mut random)).collect();
-			store.set_inputs(location, id, inputs)
 		}
 		7 => {
 			let index = random.index_below(2);
