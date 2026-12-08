@@ -188,7 +188,7 @@ impl GraphRuntime {
 			document.output = if compiled.errors.is_empty() {
 				document
 					.executor
-					.rebuild(&compiled, &snapshot, &mut self.pool)
+					.update(&compiled, &snapshot, &mut self.pool)
 					.map_err(UpdateError::Build)
 					.and_then(|()| compiled.exports.first().copied().flatten().ok_or(UpdateError::NoOutput))
 			} else {

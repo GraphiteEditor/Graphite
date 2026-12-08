@@ -4,6 +4,7 @@ use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
 use graphene_compiler::compile::CompileErrorKind;
+use graphene_compiler::description::InputDescription;
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::value_input;
 use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues, InstanceKey, UpdateError};
@@ -209,6 +210,42 @@ fn a_value_edit_keeps_the_instances_it_does_not_reach() {
 
 	assert!(context_at(&graph, &document, 0).is_none());
 	assert!(context_at(&graph, &document, 1).is_some_and(|kept| same_context(&kept, &context)));
+}
+
+fn chained_sums(first: f64, second: f64, wired: bool) -> NodeNetwork {
+	let mut network = two_sums();
+	let inputs = &mut network.nodes.get_mut(&DocumentNodeId(1)).expect("the second sum has an add node").inputs;
+	inputs[0] = NodeInput::value(TaggedValue::Number(first), false);
+	inputs[1] = NodeInput::value(TaggedValue::Number(second), false);
+	if wired {
+		network.nodes.get_mut(&DocumentNodeId(0)).expect("the first sum has an add node").inputs[0] = NodeInput::node(DocumentNodeId(1), 0);
+	}
+	network
+}
+
+#[test]
+fn edits_through_the_sink_reach_the_same_instances_as_a_fresh_build() {
+	let mut graph = graph_runtime();
+	let edited = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&edited, &chained_sums(1., 1., false)).expect("the document imports");
+	graph.update();
+
+	graph
+		.edit_document(&edited, |sink| {
+			sink.set_input(NetworkLocation::Root, NodeId(1), 0, value_input(TaggedValue::Number(4.)))?;
+			sink.set_input(NetworkLocation::Root, NodeId(0), 0, InputDescription::Node { node: NodeId(1), output: 0 })
+		})
+		.expect("the inputs exist");
+	graph.update();
+
+	let mut fresh_graph = graph_runtime();
+	let fresh = fresh_graph.add_document(Environment::Raw).expect("the document is added");
+	fresh_graph.replace_document(&fresh, &chained_sums(4., 1., true)).expect("the document imports");
+	fresh_graph.update();
+
+	let keys = |graph: &GraphRuntime, document: &DocumentHandle| [0, 1].map(|node| graph.output_at(document, &[NodeId(node)], 0).and_then(|output| graph.key(document, output)));
+	assert_eq!(keys(&graph, &edited), keys(&fresh_graph, &fresh));
+	assert_eq!(result(&graph, &edited), result(&fresh_graph, &fresh));
 }
 
 #[test]

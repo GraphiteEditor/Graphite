@@ -48,6 +48,7 @@ pub struct CompiledGraph<'cache> {
 	pub warnings: Vec<CompileError>,
 	pub lowered_nodes: usize,
 	pub lowered_protos: Vec<LoweredProto>,
+	pub arena_generation: u64,
 }
 
 impl CompiledGraph<'_> {

@@ -103,7 +103,8 @@ impl<'store> Snapshot<'store> {
 		self.store.graph.node_count()
 	}
 
-	pub(crate) fn store_id(self) -> StoreId {
+	#[must_use]
+	pub fn store_id(self) -> StoreId {
 		self.store.id
 	}
 

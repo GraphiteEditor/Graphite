@@ -56,7 +56,7 @@ pub struct TypeId(pub(crate) u32);
 pub(crate) struct NameId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct StoreId(u64);
+pub struct StoreId(u64);
 
 impl StoreId {
 	pub(crate) fn unique() -> Self {

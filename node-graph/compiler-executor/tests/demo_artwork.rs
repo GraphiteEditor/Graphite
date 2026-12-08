@@ -139,7 +139,7 @@ fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, 
 	}
 
 	let mut executor = Executor::new(registry);
-	executor.rebuild(&compiled, &snapshot, &mut InstancePool::default()).map_err(|error| format!("{error:?}"))?;
+	executor.update(&compiled, &snapshot, &mut InstancePool::default()).map_err(|error| format!("{error:?}"))?;
 	let output = compiled.exports.first().copied().flatten().ok_or("the root export does not lower")?;
 	executor.evaluate(output, &context()).map(Outcome::from).map_err(|error| format!("{error:?}"))
 }

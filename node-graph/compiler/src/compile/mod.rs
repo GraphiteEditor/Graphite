@@ -51,6 +51,7 @@ pub struct CompileCache {
 	translations: FxHashMap<StoreId, IdTranslation>,
 	slots_by_root: FxHashMap<StoreId, SlotCache>,
 	flush_threshold: usize,
+	arena_generation: u64,
 }
 
 impl CompileCache {
@@ -76,6 +77,7 @@ impl CompileCache {
 			translations: FxHashMap::default(),
 			slots_by_root: FxHashMap::default(),
 			flush_threshold: DEFAULT_FLUSH_THRESHOLD,
+			arena_generation: 0,
 		}
 	}
 
@@ -90,6 +92,7 @@ impl CompileCache {
 		}
 
 		self.builder.clear_nodes();
+		self.arena_generation += 1;
 		self.context_analysis.clear();
 		self.modification_constants.clear();
 		for slots in self.slots_by_root.values_mut() {
@@ -146,5 +149,6 @@ pub fn compile<'cache>(root: DocumentId, documents: &impl DocumentSnapshots, cac
 		warnings: lowered.warnings,
 		lowered_nodes: lowered.lowered_nodes,
 		lowered_protos: lowered.lowered_protos,
+		arena_generation: cache.arena_generation,
 	}
 }

@@ -16,6 +16,7 @@ use graph_craft::document::value::{TaggedValue, UpcastNode};
 use graphene_compiler::compile::CompiledGraph;
 use graphene_compiler::content_hash::{ContentHash, ContentHasher};
 use graphene_compiler::description::Reflection;
+use graphene_compiler::ids::{DocumentId, Generation, StoreId, ValueCell};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind, Parameter, ParameterId, ReflectedPath};
 use graphene_compiler::link::DocumentSnapshots;
 use graphene_compiler::registry::RegistryDescription;
@@ -23,6 +24,7 @@ use graphene_compiler_adapter::{ImportRules, RuntimeTypes, reflected_source_id, 
 use interpreted_executor::dynamic_executor::{ObservedNode, SharedObservedNode};
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use rustc_hash::FxHashMap;
+use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::sync::{Arc, Weak};
 
@@ -68,6 +70,7 @@ pub fn registry_import_rules() -> ImportRules {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildError {
 	MissingConstructor(IrNodeId),
+	MissingInput(IrNodeId),
 	MissingValue(IrNodeId),
 	UnsupportedValue(IrNodeId),
 }
@@ -101,13 +104,41 @@ impl InstancePool {
 	}
 }
 
+struct Entry {
+	instance: SharedObservedNode,
+	key: InstanceKey,
+	built: u64,
+	references: u32,
+	consumers: Vec<IrNodeId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SeenValues {
+	store: StoreId,
+	generation: Generation,
+}
+
+impl SeenValues {
+	fn of(documents: &impl DocumentSnapshots, document: DocumentId) -> Option<Self> {
+		let snapshot = documents.snapshot(document)?;
+		Some(Self {
+			store: snapshot.store_id(),
+			generation: snapshot.generation(),
+		})
+	}
+}
+
 pub struct Executor {
 	constructors: Arc<[NodeConstructor]>,
-	instances: Vec<SharedObservedNode>,
-	keys: Vec<InstanceKey>,
-	positions: FxHashMap<IrNodeId, usize>,
-	nodes_by_key: FxHashMap<InstanceKey, IrNodeId>,
-	sources: Vec<SourceId>,
+	entries: FxHashMap<IrNodeId, Entry>,
+	exports: Vec<IrNodeId>,
+	parameters: FxHashMap<(DocumentId, ValueCell), Vec<IrNodeId>>,
+	seen_values: FxHashMap<DocumentId, Option<SeenValues>>,
+	nodes_by_key: FxHashMap<InstanceKey, Vec<IrNodeId>>,
+	sources: FxHashMap<IrNodeId, SourceId>,
+	arena_generation: Option<u64>,
+	next_built: u64,
+	released: Vec<(u64, SharedObservedNode)>,
 }
 
 impl Executor {
@@ -115,62 +146,210 @@ impl Executor {
 	pub fn new(registry: &RuntimeRegistry) -> Self {
 		Self {
 			constructors: Arc::clone(&registry.constructors),
-			instances: Vec::new(),
-			keys: Vec::new(),
-			positions: FxHashMap::default(),
+			entries: FxHashMap::default(),
+			exports: Vec::new(),
+			parameters: FxHashMap::default(),
+			seen_values: FxHashMap::default(),
 			nodes_by_key: FxHashMap::default(),
-			sources: Vec::new(),
+			sources: FxHashMap::default(),
+			arena_generation: None,
+			next_built: 0,
+			released: Vec::new(),
 		}
 	}
 
 	#[must_use]
 	pub fn key(&self, node: IrNodeId) -> Option<InstanceKey> {
-		self.positions.get(&node).map(|&position| self.keys[position])
+		self.entries.get(&node).map(|entry| entry.key)
 	}
 
 	#[must_use]
 	pub fn node_with_key(&self, key: InstanceKey) -> Option<IrNodeId> {
-		self.nodes_by_key.get(&key).copied()
+		self.nodes_by_key.get(&key)?.first().copied()
 	}
 
-	pub fn rebuild(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
-		let previous = std::mem::take(&mut self.instances);
-		self.clear();
+	pub fn update(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+		if self.arena_generation != Some(compiled.arena_generation) {
+			self.clear();
+			self.arena_generation = Some(compiled.arena_generation);
+		}
 
-		let built = self.build(compiled, documents, pool);
-		drop_newest_first(previous);
+		let updated = self.apply(compiled, documents, pool);
+		if updated.is_err() {
+			self.clear();
+		}
+		self.drop_released();
 		pool.release_dropped();
-		built
+		updated
 	}
 
-	fn build(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
-		let mut pending: Vec<(IrNodeId, bool)> = compiled.exports.iter().flatten().map(|&export| (export, false)).collect();
+	fn apply(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+		let changed = self.changed_parameters(documents);
+		self.propagate(changed, compiled, documents, pool)?;
+
+		let exports: Vec<IrNodeId> = compiled.exports.iter().flatten().copied().collect();
+		for &export in &exports {
+			self.build_missing(export, compiled, documents, pool)?;
+		}
+		for &export in &exports {
+			if let Some(entry) = self.entries.get_mut(&export) {
+				entry.references += 1;
+			}
+		}
+		for export in std::mem::replace(&mut self.exports, exports) {
+			self.release(export, compiled);
+		}
+
+		for (&document, seen) in &mut self.seen_values {
+			*seen = SeenValues::of(documents, document);
+		}
+		Ok(())
+	}
+
+	fn changed_parameters(&self, documents: &impl DocumentSnapshots) -> BTreeSet<IrNodeId> {
+		let mut changed = BTreeSet::new();
+		for (&document, &seen) in &self.seen_values {
+			let snapshot = documents.snapshot(document);
+			let cells: Option<Vec<ValueCell>> = snapshot
+				.zip(seen)
+				.filter(|(snapshot, seen)| snapshot.store_id() == seen.store)
+				.and_then(|(snapshot, seen)| Some(snapshot.values_changed_since(seen.generation)?.collect()));
+
+			match cells {
+				Some(cells) => changed.extend(cells.iter().filter_map(|&cell| self.parameters.get(&(document, cell))).flatten()),
+				None => changed.extend(self.parameters.iter().filter(|((of, _), _)| *of == document).flat_map(|(_, nodes)| nodes)),
+			}
+		}
+		changed
+	}
+
+	fn propagate(&mut self, mut pending: BTreeSet<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+		while let Some(node) = pending.pop_first() {
+			let Some(previous_key) = self.key(node) else { continue };
+			let key = match self.instance_key(compiled, documents, node) {
+				Ok(key) => key,
+				Err(BuildError::MissingValue(_)) => continue,
+				Err(error) => return Err(error),
+			};
+			if key == previous_key {
+				continue;
+			}
+
+			let instance = self.pooled_instance(key, compiled, documents, node, pool)?;
+			self.unindex_key(previous_key, node);
+			self.nodes_by_key.entry(key).or_default().push(node);
+			let built = self.next_built();
+			let Some(entry) = self.entries.get_mut(&node) else { continue };
+			let previous = std::mem::replace(&mut entry.instance, instance);
+			self.released.push((entry.built, previous));
+			entry.built = built;
+			entry.key = key;
+			pending.extend(entry.consumers.iter().copied());
+		}
+		Ok(())
+	}
+
+	fn build_missing(&mut self, root: IrNodeId, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+		let mut pending = vec![(root, false)];
 		while let Some((node, inputs_built)) = pending.pop() {
-			if self.positions.contains_key(&node) {
+			if self.entries.contains_key(&node) {
 				continue;
 			}
 			if !inputs_built {
 				pending.push((node, true));
-				pending.extend(compiled.inputs(node).iter().map(|&input| (input, false)));
+				pending.extend(compiled.inputs(node).iter().filter(|input| !self.entries.contains_key(input)).map(|&input| (input, false)));
 				continue;
 			}
 
 			let key = self.instance_key(compiled, documents, node)?;
-			self.sources.extend(reflected_source(compiled, node));
-			let instance = if let Some(instance) = pool.get(key) {
-				instance
-			} else {
-				let instance = self.instance(compiled, documents, node)?;
-				pool.insert(key, &instance);
-				instance
-			};
+			let instance = self.pooled_instance(key, compiled, documents, node, pool)?;
+			for input in compiled.inputs(node) {
+				if let Some(entry) = self.entries.get_mut(input) {
+					entry.references += 1;
+					entry.consumers.push(node);
+				}
+			}
+			if let IrNodeKind::Parameter(parameter) = compiled.node(node).kind {
+				let Parameter { document, cell } = compiled.parameter(parameter);
+				self.parameters.entry((document, cell)).or_default().push(node);
+				self.seen_values.entry(document).or_insert_with(|| SeenValues::of(documents, document));
+			}
+			if let Some(source) = reflected_source(compiled, node) {
+				self.sources.insert(node, source);
+			}
 
-			self.positions.insert(node, self.instances.len());
-			self.nodes_by_key.insert(key, node);
-			self.instances.push(instance);
-			self.keys.push(key);
+			self.nodes_by_key.entry(key).or_default().push(node);
+			let built = self.next_built();
+			self.entries.insert(
+				node,
+				Entry {
+					instance,
+					key,
+					built,
+					references: 0,
+					consumers: Vec::new(),
+				},
+			);
 		}
 		Ok(())
+	}
+
+	fn release(&mut self, node: IrNodeId, compiled: &CompiledGraph) {
+		let mut pending = vec![node];
+		while let Some(node) = pending.pop() {
+			let Some(entry) = self.entries.get_mut(&node) else { continue };
+			entry.references = entry.references.saturating_sub(1);
+			if entry.references > 0 {
+				continue;
+			}
+			let Some(entry) = self.entries.remove(&node) else { continue };
+
+			self.released.push((entry.built, entry.instance));
+			self.unindex_key(entry.key, node);
+			self.sources.remove(&node);
+			if let IrNodeKind::Parameter(parameter) = compiled.node(node).kind {
+				let Parameter { document, cell } = compiled.parameter(parameter);
+				if let Some(nodes) = self.parameters.get_mut(&(document, cell)) {
+					nodes.retain(|&parameter_node| parameter_node != node);
+				}
+			}
+			for &input in compiled.inputs(node) {
+				if let Some(input_entry) = self.entries.get_mut(&input)
+					&& let Some(position) = input_entry.consumers.iter().position(|&consumer| consumer == node)
+				{
+					input_entry.consumers.swap_remove(position);
+				}
+				pending.push(input);
+			}
+		}
+	}
+
+	fn pooled_instance(&self, key: InstanceKey, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId, pool: &mut InstancePool) -> Result<SharedObservedNode, BuildError> {
+		if let Some(instance) = pool.get(key) {
+			return Ok(instance);
+		}
+		let instance = self.instance(compiled, documents, node)?;
+		pool.insert(key, &instance);
+		Ok(instance)
+	}
+
+	fn unindex_key(&mut self, key: InstanceKey, node: IrNodeId) {
+		if let Some(nodes) = self.nodes_by_key.get_mut(&key) {
+			nodes.retain(|&indexed| indexed != node);
+			if nodes.is_empty() {
+				self.nodes_by_key.remove(&key);
+			}
+		}
+	}
+
+	fn next_built(&mut self) -> u64 {
+		self.next_built += 1;
+		self.next_built
+	}
+
+	fn drop_released(&mut self) {
+		self.released.sort_unstable_by_key(|&(built, _)| built);
+		while self.released.pop().is_some() {}
 	}
 
 	pub fn evaluate<Input: 'static + WasmNotSend>(&self, output: IrNodeId, input: &Input) -> Result<Poll<Any>, ExecutionError> {
@@ -186,7 +365,7 @@ impl Executor {
 	}
 
 	fn built(&self, node: IrNodeId) -> Result<&ObservedNode, ExecutionError> {
-		self.positions.get(&node).map(|&position| &*self.instances[position]).ok_or(ExecutionError::NotBuilt(node))
+		self.entries.get(&node).map(|entry| &*entry.instance).ok_or(ExecutionError::NotBuilt(node))
 	}
 
 	pub fn execute<Input: 'static + WasmNotSend>(&self, output: IrNodeId, input: &Input) -> Result<Poll<TaggedValue>, ExecutionError> {
@@ -204,9 +383,8 @@ impl Executor {
 		})
 	}
 
-	#[must_use]
-	pub fn sources(&self) -> &[SourceId] {
-		&self.sources
+	pub fn sources(&self) -> impl Iterator<Item = &SourceId> {
+		self.sources.values()
 	}
 
 	fn instance(&self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<SharedObservedNode, BuildError> {
@@ -216,8 +394,8 @@ impl Executor {
 				let inputs = compiled
 					.inputs(node)
 					.iter()
-					.map(|input| Arc::clone(&self.instances[self.positions[input]]) as SharedNodeContainer)
-					.collect();
+					.map(|input| Ok(Arc::clone(&self.entries.get(input).ok_or(BuildError::MissingInput(*input))?.instance) as SharedNodeContainer))
+					.collect::<Result<_, BuildError>>()?;
 				Ok(ObservedNode::new(constructor(inputs)))
 			}
 			IrNodeKind::Parameter(parameter) => Ok(upcast(parameter_value(compiled, documents, node, parameter)?.clone())),
@@ -240,33 +418,31 @@ impl Executor {
 			let value = parameter_value(compiled, documents, node, parameter)?;
 			return Ok(InstanceKey(ContentHash::of(&("Parameter", ir_node.ty, value.hash_code())).0[0]));
 		}
-		Ok(self.key_from_inputs(compiled, node))
+		self.key_from_inputs(compiled, node)
 	}
 
-	fn key_from_inputs(&self, compiled: &CompiledGraph, node: IrNodeId) -> InstanceKey {
+	fn key_from_inputs(&self, compiled: &CompiledGraph, node: IrNodeId) -> Result<InstanceKey, BuildError> {
 		let mut hasher = ContentHasher::default();
 		let ir_node = compiled.node(node);
 		match ir_node.kind {
 			IrNodeKind::Proto { implementation, .. } => ("Proto", implementation, ir_node.ty).hash(&mut hasher),
 			IrNodeKind::Parameter(_) | IrNodeKind::Constant(_) | IrNodeKind::Reflection(_) => compiled.content_hash(node).hash(&mut hasher),
 		}
-		for input in compiled.inputs(node) {
-			self.keys[self.positions[input]].hash(&mut hasher);
+		for &input in compiled.inputs(node) {
+			self.key(input).ok_or(BuildError::MissingInput(input))?.hash(&mut hasher);
 		}
-		InstanceKey(hasher.finish_content().0[0])
+		Ok(InstanceKey(hasher.finish_content().0[0]))
 	}
 
 	fn clear(&mut self) {
-		self.sources.clear();
-		self.positions.clear();
+		self.released.extend(self.entries.drain().map(|(_, entry)| (entry.built, entry.instance)));
+		self.exports.clear();
+		self.parameters.clear();
+		self.seen_values.clear();
 		self.nodes_by_key.clear();
-		self.keys.clear();
-		drop_newest_first(std::mem::take(&mut self.instances));
+		self.sources.clear();
+		self.drop_released();
 	}
-}
-
-fn drop_newest_first(mut instances: Vec<SharedObservedNode>) {
-	while instances.pop().is_some() {}
 }
 
 fn parameter_value<'documents>(
