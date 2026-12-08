@@ -133,7 +133,7 @@ impl GraphExecutor for GraphRuntimeExecutor {
 	}
 
 	fn take_type_deltas(&mut self) -> Option<ResolvedDocumentNodeTypesDelta> {
-		None
+		self.runtime.as_mut()?.take_type_deltas()
 	}
 
 	fn node_at(&self, graph: &GraphHandle, path: &[NodeId]) -> Option<NodeKey> {

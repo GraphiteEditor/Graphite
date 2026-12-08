@@ -17,7 +17,7 @@ use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::MemoHash;
 use graphene_std::render_node::{create_context, render_intermediate};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
-use interpreted_executor::dynamic_executor::DynamicExecutor;
+use interpreted_executor::dynamic_executor::{DynamicExecutor, NodeTypes};
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use preprocessor::Preprocessor;
 use rustc_hash::FxHashMap;
@@ -309,6 +309,74 @@ fn document_paths_inside_the_render_environment_find_the_nodes_of_the_raw_docume
 
 	assert!(in_environment.values().all(|&found| found));
 	assert_eq!(in_environment, alone);
+}
+
+fn old_types(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Preprocessor) -> BTreeMap<Vec<u64>, NodeTypes> {
+	let mut executor = DynamicExecutor::default();
+	executor.insert(old_wrapped(document, runtime, preprocessor)).expect("the wrapped demo builds");
+	let delta = executor.take_type_deltas().unwrap_or_default();
+	let in_document = |path: &[DocumentNodeId]| path.first().is_some_and(|node| node.0 > u64::from(u32::MAX));
+	delta
+		.add
+		.into_iter()
+		.filter(|(path, _)| in_document(path))
+		.map(|(path, types)| (path.iter().map(|node| node.0).collect(), types))
+		.collect()
+}
+
+fn new_types(document: &NodeNetwork, runtime: RuntimeHandle) -> BTreeMap<Vec<u64>, NodeTypes> {
+	let host = HostValues {
+		editor_api: Arc::default(),
+		runtime,
+		resources: ResourceTable::default(),
+	};
+	let mut graph = GraphRuntime::new(host).expect("the host values inject");
+	let handle = graph.add_document(Environment::Render).expect("the render environment builds");
+	graph.replace_document(&handle, document).expect("the demo imports");
+	graph.update();
+	let delta = graph.take_type_deltas().unwrap_or_default();
+	delta.add.into_iter().map(|(path, types)| (path.iter().map(|node| node.0).collect(), types)).collect()
+}
+
+#[test]
+fn the_new_compiler_reports_the_types_the_old_one_does() {
+	let preprocessor = Preprocessor::new();
+	let runtime = AsyncRuntime::new(Arc::new(NoSpawner)).handle();
+
+	let mut mismatched = Vec::new();
+	for name in DEMO_ART {
+		let document = open_demo(name);
+		let old = old_types(document.clone(), runtime.clone(), &preprocessor);
+		let new = new_types(&document, runtime.clone());
+
+		let old_nullification = |path: &Vec<u64>| path.last() == Some(&10);
+		let old_memoize_of = |old: &NodeTypes, new: &NodeTypes| old.inputs.len() == 2 && old.inputs[1].nested_type() == old.output.nested_type() && old.output == new.output;
+
+		let only_old: Vec<_> = old.keys().filter(|path| !new.contains_key(*path) && !old_nullification(path)).collect();
+		let differing: Vec<_> = old
+			.iter()
+			.filter(|(path, types)| new.get(*path).is_some_and(|new| new != *types && !old_memoize_of(types, new)))
+			.collect();
+		println!(
+			"{name}: old {}, new {}, unexpectedly only old {}, unexpectedly differing {}",
+			old.len(),
+			new.len(),
+			only_old.len(),
+			differing.len()
+		);
+		for (path, types) in differing.iter().take(3) {
+			println!("  {path:?}\n    old {types:?}\n    new {:?}", new[*path]);
+		}
+		for path in only_old.iter().take(3) {
+			println!("  only old {path:?} {:?}", old[*path]);
+		}
+
+		if !only_old.is_empty() || !differing.is_empty() {
+			mismatched.push(name);
+		}
+	}
+
+	assert_eq!(mismatched, Vec::<&str>::new());
 }
 
 fn expected_new_cache_points(name: &str, old: CachePoints) -> CachePoints {

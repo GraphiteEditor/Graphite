@@ -4,14 +4,15 @@ use core_types::runtime::RuntimeHandle;
 use core_types::{Context, ContextFeatures, Poll, SourceId};
 use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::application_io::resource::ResourceTable;
-use graph_craft::document::NodeNetwork;
 use graph_craft::document::value::TaggedValue;
+use graph_craft::document::{NodeId as DocumentNodeId, NodeNetwork};
 use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{Annotating, Expanding, RegistryAnnotation, RegistryExpansion, context_features, import_document, value_injection};
+use graphene_compiler_adapter::{Annotating, Expanding, RegistryAnnotation, RegistryExpansion, RuntimeTypes, context_features, import_document, value_injection};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
+use interpreted_executor::dynamic_executor::{NodeTypes, ResolvedDocumentNodeTypesDelta};
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Weak};
 
@@ -53,13 +54,17 @@ pub enum UpdateError {
 	NoOutput,
 }
 
+type TypedPath = Box<[DocumentNodeId]>;
+
 struct OpenDocument {
 	handle: Weak<DocumentId>,
 	environment: Option<DocumentId>,
 	changed: bool,
+	replaced: bool,
 	executor: Executor,
 	output: Result<IrNodeId, UpdateError>,
 	warnings: Vec<LocatedError>,
+	types: FxHashMap<TypedPath, NodeTypes>,
 }
 
 pub struct GraphRuntime {
@@ -71,6 +76,7 @@ pub struct GraphRuntime {
 	documents: FxHashMap<DocumentId, OpenDocument>,
 	next_document: u64,
 	host: Option<HostValues>,
+	type_changes: FxHashMap<TypedPath, Option<NodeTypes>>,
 }
 
 impl GraphRuntime {
@@ -86,6 +92,7 @@ impl GraphRuntime {
 			documents: FxHashMap::default(),
 			next_document: HOST.0 + 1,
 			host: None,
+			type_changes: FxHashMap::default(),
 		};
 
 		runtime.workspace.set_host(Some(HOST));
@@ -137,9 +144,11 @@ impl GraphRuntime {
 			handle: Arc::downgrade(&handle.0),
 			environment,
 			changed: true,
+			replaced: false,
 			executor: Executor::new(&self.registry),
 			output: Err(UpdateError::NoOutput),
 			warnings: Vec::new(),
+			types: FxHashMap::default(),
 		};
 		self.documents.insert(document, open);
 		Ok(handle)
@@ -152,6 +161,9 @@ impl GraphRuntime {
 		let (expansion, annotation) = (&self.expansion, &self.annotation);
 		self.workspace.edit_document(id, |sink| import_document(sink, expansion, annotation, network))?;
 		self.mark_changed(id);
+		if let Some(open) = self.documents.get_mut(&id) {
+			open.replaced = true;
+		}
 		Ok(())
 	}
 
@@ -175,6 +187,7 @@ impl GraphRuntime {
 			document.changed = false;
 			let located = |errors: &[CompileError]| errors.iter().map(|error| located_error(error, &compiled, &snapshot)).collect();
 			document.warnings = located(&compiled.warnings);
+			record_types(document, reported_types(&compiled, id, &self.registry.types), &mut self.type_changes);
 
 			document.output = if compiled.errors.is_empty() {
 				document
@@ -186,6 +199,21 @@ impl GraphRuntime {
 				Err(UpdateError::Compile(located(&compiled.errors)))
 			};
 		}
+	}
+
+	pub fn take_type_deltas(&mut self) -> Option<ResolvedDocumentNodeTypesDelta> {
+		if self.type_changes.is_empty() {
+			return None;
+		}
+
+		let mut delta = ResolvedDocumentNodeTypesDelta::default();
+		for (path, types) in self.type_changes.drain() {
+			match types {
+				Some(types) => delta.add.push((path, types)),
+				None => delta.remove.push(path),
+			}
+		}
+		Some(delta)
 	}
 
 	pub fn execute(&self, document: &DocumentHandle, context: &Context<'static>) -> Result<Poll<TaggedValue>, ExecutionError> {
@@ -294,13 +322,45 @@ impl GraphRuntime {
 	}
 }
 
+fn reported_types(compiled: &CompiledGraph, document: DocumentId, types: &RuntimeTypes) -> FxHashMap<TypedPath, NodeTypes> {
+	let mut reported = FxHashMap::default();
+	for proto in compiled.lowered_protos.iter().filter(|proto| proto.document == document) {
+		let path: TypedPath = proto.path.iter().map(|node| DocumentNodeId(node.0)).collect();
+		reported.entry(path).or_insert_with(|| {
+			let inputs = std::iter::once(proto.call_argument).chain(proto.inputs.iter().copied());
+			NodeTypes {
+				inputs: inputs.map(|ty| types.runtime_type(compiled, ty)).collect(),
+				output: types.runtime_type(compiled, proto.output),
+			}
+		});
+	}
+	reported
+}
+
+fn record_types(document: &mut OpenDocument, reported: FxHashMap<TypedPath, NodeTypes>, type_changes: &mut FxHashMap<TypedPath, Option<NodeTypes>>) {
+	if std::mem::take(&mut document.replaced) {
+		let removed: Vec<TypedPath> = document.types.keys().filter(|path| !reported.contains_key(*path)).cloned().collect();
+		for path in removed {
+			document.types.remove(&path);
+			type_changes.insert(path, None);
+		}
+	}
+
+	for (path, types) in reported {
+		if document.types.get(&path) != Some(&types) {
+			type_changes.insert(path.clone(), Some(types.clone()));
+			document.types.insert(path, types);
+		}
+	}
+}
+
 fn located_error(error: &CompileError, compiled: &CompiledGraph, snapshot: &WorkspaceSnapshot) -> LocatedError {
+	let document = snapshot.document(error.document);
 	let mut path = compiled.instance_path(error.instance).unwrap_or_default();
-	path.extend(error.reading_node);
-	let identifier = error
-		.reading_node
-		.and_then(|node| snapshot.document(error.document)?.proto_identifier(error.network, node))
-		.map(str::to_string);
+	if !document.is_some_and(|document| document.collapses_paths(error.network)) {
+		path.extend(error.reading_node);
+	}
+	let identifier = error.reading_node.and_then(|node| document?.proto_identifier(error.network, node)).map(str::to_string);
 
 	LocatedError { path, identifier, kind: error.kind }
 }

@@ -47,6 +47,10 @@ impl<Sink: GraphSink + ?Sized, Annotator: NodeAnnotation + ?Sized> GraphSink for
 		self.sink.remove_network(network)
 	}
 
+	fn set_paths_collapsed(&mut self, network: NetworkId, collapsed: bool) -> Result<(), SinkError> {
+		self.sink.set_paths_collapsed(network, collapsed)
+	}
+
 	fn add_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError> {
 		let description = self.annotated(description);
 		self.sink.add_node(network, node, description)

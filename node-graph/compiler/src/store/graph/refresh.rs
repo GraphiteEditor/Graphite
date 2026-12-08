@@ -162,6 +162,7 @@ impl Graph {
 				injections.sort_unstable_by_key(|&(key, ..)| key.0);
 				("ScopeInjections", injections).hash(&mut hasher);
 				("ConstantImports", network.constant_imports).hash(&mut hasher);
+				("CollapsesPaths", network.collapses_paths).hash(&mut hasher);
 			}
 		}
 

@@ -120,6 +120,16 @@ impl Graph {
 		Ok(())
 	}
 
+	pub(crate) fn set_paths_collapsed(&mut self, id: NetworkId, collapsed: bool) -> Result<(), SinkError> {
+		let location = NetworkLocation::Definition(id);
+		let network = self.network_mut(location)?;
+		if network.collapses_paths != collapsed {
+			network.collapses_paths = collapsed;
+			self.dirty.push(HashTarget::Network(location));
+		}
+		Ok(())
+	}
+
 	pub(crate) fn remove_network(&mut self, id: NetworkId) -> Result<(), SinkError> {
 		if self.implementers.contains_key(&id) {
 			return Err(SinkError::NetworkInUse(id));

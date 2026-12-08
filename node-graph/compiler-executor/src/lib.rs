@@ -19,7 +19,7 @@ use graphene_compiler::description::Reflection;
 use graphene_compiler::ir::{IrNodeId, IrNodeKind, Parameter, ReflectedPath};
 use graphene_compiler::link::DocumentSnapshots;
 use graphene_compiler::registry::RegistryDescription;
-use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, reflected_source_id, registry_description};
+use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, RuntimeTypes, reflected_source_id, registry_description};
 use interpreted_executor::dynamic_executor::{ObservedNode, SharedObservedNode};
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use rustc_hash::FxHashMap;
@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 pub struct RuntimeRegistry {
 	pub description: RegistryDescription,
+	pub types: RuntimeTypes,
 	constructors: Arc<[NodeConstructor]>,
 }
 
@@ -43,6 +44,7 @@ impl RuntimeRegistry {
 
 		Self {
 			description: registry_description(&concrete!(Context), signatures, node_metadata.iter()),
+			types: RuntimeTypes::new(rows.iter().map(|&(_, types, _)| types)),
 			constructors: rows.iter().map(|&(_, _, constructor)| constructor).collect(),
 		}
 	}

@@ -77,6 +77,11 @@ impl<'store> Snapshot<'store> {
 	}
 
 	#[must_use]
+	pub fn collapses_paths(self, location: NetworkLocation) -> bool {
+		self.network(location).is_some_and(|network| network.collapses_paths)
+	}
+
+	#[must_use]
 	pub fn proto_identifier(&self, location: NetworkLocation, node: NodeId) -> Option<&'store str> {
 		match self.node(location, node)?.implementation {
 			Implementation::ProtoNode(identifier) => Some(self.identifier(identifier)),
@@ -254,6 +259,10 @@ impl GraphSink for Store {
 
 	fn remove_network(&mut self, id: NetworkId) -> Result<(), SinkError> {
 		self.graph.remove_network(id)
+	}
+
+	fn set_paths_collapsed(&mut self, id: NetworkId, collapsed: bool) -> Result<(), SinkError> {
+		self.graph.set_paths_collapsed(id, collapsed)
 	}
 
 	fn add_node(&mut self, location: NetworkLocation, id: NodeId, description: NodeDescription) -> Result<(), SinkError> {
