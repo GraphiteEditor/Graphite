@@ -315,7 +315,7 @@ fn satin<T>(
 	#[soft(..250)]
 	#[default(14.)]
 	size: Item<f64>,
-	/// Reshapes how each cast of the silhouette falls off across its size, before the two are compared.
+	/// Reshapes the shading's strength across the bands.
 	contour: Item<TransferCurve>,
 	/// Shade where the bands overlap rather than where they don't.
 	#[default(true)]
