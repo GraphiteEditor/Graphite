@@ -3,7 +3,6 @@
 
 use crate::effect_kernels::Plane;
 use core_types::blending::BlendMode;
-use core_types::color::BLEND_EDGE_TOLERANCE;
 
 /// The premultiplied gamma-encoded `layer` blended by the mode onto the layers `below` it. O(width × height).
 pub fn blend_layer(layer: &Plane<[f32; 4]>, below: &Plane<[f32; 4]>, blend_mode: BlendMode) -> Plane<[f32; 4]> {
@@ -57,8 +56,8 @@ fn blend_channel(backdrop: f32, source: f32, blend_mode: BlendMode) -> f32 {
 		BlendMode::Overlay => hard_light(source, backdrop),
 		BlendMode::Darken => backdrop.min(source),
 		BlendMode::Lighten => backdrop.max(source),
-		BlendMode::ColorDodge if backdrop <= BLEND_EDGE_TOLERANCE => 0.,
-		BlendMode::ColorDodge if source >= 1. - BLEND_EDGE_TOLERANCE => 1.,
+		BlendMode::ColorDodge if backdrop <= 0. => 0.,
+		BlendMode::ColorDodge if source >= 1. => 1.,
 		BlendMode::ColorDodge => (backdrop / (1. - source)).min(1.),
 		BlendMode::ColorBurn if backdrop >= 1. => 1.,
 		BlendMode::ColorBurn if source <= 0. => 0.,
