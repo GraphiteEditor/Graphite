@@ -113,7 +113,18 @@ impl RuntimeInner {
 	}
 }
 
-pub struct Slots<T>(Arc<Mutex<HashMap<u64, Slot<T>>>>);
+pub struct Slots<T>(Arc<Mutex<SlotTable<T>>>);
+
+struct SlotTable<T> {
+	slots: HashMap<u64, Slot<T>>,
+	generation: u64,
+}
+
+impl<T> Default for SlotTable<T> {
+	fn default() -> Self {
+		Self { slots: HashMap::new(), generation: 0 }
+	}
+}
 
 enum Slot<T> {
 	Ready(Poll<T>),
@@ -125,6 +136,14 @@ impl<T> Drop for Slot<T> {
 		if let Slot::Pending(task) = self {
 			task.abort();
 		}
+	}
+}
+
+impl<T> Slots<T> {
+	pub fn clear(&self) {
+		let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		table.slots.clear();
+		table.generation += 1;
 	}
 }
 
@@ -151,37 +170,47 @@ impl<T: Clone + WasmNotSend + 'static> Slots<T> {
 	where
 		F: Future<Output = Poll<T>> + WasmNotSend + 'static,
 	{
-		match self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
-			Some(Slot::Ready(landed)) => return landed.clone(),
-			Some(Slot::Pending(_)) => return placeholder.map_or(Poll::Pending, Poll::Partial),
-			None => {}
-		}
+		let generation = {
+			let table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+			match table.slots.get(&key) {
+				Some(Slot::Ready(landed)) => return landed.clone(),
+				Some(Slot::Pending(_)) => return placeholder.map_or(Poll::Pending, Poll::Partial),
+				None => table.generation,
+			}
+		};
 
 		// Fast path for futures that are ready immediately
 		// TODO(Timon): check if this would ever cause a problem; running a future on the graph executor thread might also be a bit wierd
 		let mut future = Box::pin(future());
 		if let std::task::Poll::Ready(state) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-			self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Slot::Ready(state.clone()));
+			self.0.lock().unwrap_or_else(PoisonError::into_inner).slots.insert(key, Slot::Ready(state.clone()));
 			return state;
 		}
 
 		let (handle, registration) = AbortHandle::new_pair();
-		let slots = Arc::downgrade(&self.0);
+		let table = Arc::downgrade(&self.0);
 		runtime.spawn(
 			source,
 			Box::pin(async move {
 				if let Ok(state) = Abortable::new(future, registration).await
-					&& let Some(slots) = slots.upgrade()
+					&& let Some(table) = table.upgrade()
 				{
-					slots.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Slot::Ready(state));
+					let mut table = table.lock().unwrap_or_else(PoisonError::into_inner);
+					if table.generation == generation {
+						table.slots.insert(key, Slot::Ready(state));
+					}
 				}
 			}),
 		);
-		let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-		match slots.get(&key) {
+		let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		match table.slots.get(&key) {
 			Some(Slot::Ready(landed)) => landed.clone(),
+			_ if table.generation != generation => {
+				handle.abort();
+				placeholder.map_or(Poll::Pending, Poll::Partial)
+			}
 			_ => {
-				slots.insert(key, Slot::Pending(handle));
+				table.slots.insert(key, Slot::Pending(handle));
 				placeholder.map_or(Poll::Pending, Poll::Partial)
 			}
 		}

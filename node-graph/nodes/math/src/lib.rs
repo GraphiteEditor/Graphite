@@ -63,6 +63,8 @@ type ParsedSource = Option<(String, Result<Arc<ast::Node>, String>)>;
 #[derive(Debug, Clone, Default)]
 pub struct ParseCache(Arc<Mutex<ParsedSource>>);
 
+impl core_types::ResetData for ParseCache {}
+
 impl ParseCache {
 	/// The parse tree of `source`, or why it isn't a valid math expression.
 	fn parse(&self, source: &str) -> Result<Arc<ast::Node>, MathExpressionError> {
