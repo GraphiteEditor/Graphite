@@ -362,6 +362,19 @@ fn faded_by_shares(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
 // For PSD interop, how many standard deviations Gaussian noise reaches, matching the CPU's
 const GAUSSIAN_NOISE_LIMIT: f32 = 3.5;
 
+// PCG3D from Jarzynski and Olano's "Hash Functions for GPU Rendering", matching the CPU's
+fn pcg3d(input: vec3<u32>) -> vec3<u32> {
+	var v = input * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> vec3<u32>(16u);
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return v;
+}
+
 // Values strictly between 0 and 1 from the top 23 bits of each hash, which an f32 holds exactly with the half added, matching the CPU's `unit_interval`
 fn unit_interval(hash: vec3<u32>) -> vec3<f32> {
 	return (vec3<f32>(hash >> vec3<u32>(9u)) + 0.5) / 8388608.;
