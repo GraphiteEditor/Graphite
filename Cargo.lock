@@ -5807,7 +5807,6 @@ dependencies = [
  "glam",
  "graphene-resource",
  "graphic-types",
- "half",
  "log",
  "raster-types",
  "thiserror 2.0.21",
