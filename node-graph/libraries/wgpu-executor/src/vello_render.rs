@@ -389,7 +389,7 @@ impl EffectsRenderer for RenderContext<'_> {
 			layers,
 			fill,
 			opacity,
-			effect_to_pixels,
+			effect_to_pixels.matrix2,
 			&paint_textures,
 			capture,
 		);
