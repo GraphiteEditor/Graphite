@@ -19,6 +19,8 @@ pub struct PipelineCache {
 	executor: Arc<OnceLock<WgpuExecutor>>,
 }
 
+impl core_types::ResetData for PipelineCache {}
+
 impl PipelineCache {
 	pub(super) fn init<P: Pipeline>(&self, executor: &WgpuExecutor) {
 		self.executor.get_or_init(|| executor.clone());

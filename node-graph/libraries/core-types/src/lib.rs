@@ -52,9 +52,20 @@ pub trait Node<Input: ?Sized> {
 	type Output;
 	/// Evaluates the node with the single specified input.
 	fn eval(&self, input: &Input) -> Poll<Self::Output>;
+	fn reset(&self) {}
 	/// Returns the name of the node for diagnostic purposes.
 	fn node_name(&self) -> &'static str {
 		std::any::type_name::<Self>()
+	}
+}
+
+pub trait ResetData {
+	fn reset_data(&self) {}
+}
+
+impl<T> ResetData for std::sync::Arc<std::sync::Mutex<Option<T>>> {
+	fn reset_data(&self) {
+		*self.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 	}
 }
 
