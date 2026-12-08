@@ -85,30 +85,45 @@ pub enum ExecutionError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InstanceKey(pub u64);
 
+struct PooledInstance {
+	instance: Weak<ObservedNode>,
+	users: u32,
+}
+
 #[derive(Default)]
 pub struct InstancePool {
-	instances: FxHashMap<InstanceKey, Weak<ObservedNode>>,
+	instances: FxHashMap<InstanceKey, PooledInstance>,
 }
 
 impl InstancePool {
-	fn get(&self, key: InstanceKey) -> Option<SharedObservedNode> {
-		self.instances.get(&key)?.upgrade()
+	fn acquire(&mut self, key: InstanceKey) -> Option<SharedObservedNode> {
+		let pooled = self.instances.get_mut(&key)?;
+		let instance = pooled.instance.upgrade()?;
+		pooled.users += 1;
+		Some(instance)
 	}
 
 	fn insert(&mut self, key: InstanceKey, instance: &SharedObservedNode) {
-		self.instances.insert(key, Arc::downgrade(instance));
+		let pooled = PooledInstance {
+			instance: Arc::downgrade(instance),
+			users: 1,
+		};
+		self.instances.insert(key, pooled);
 	}
 
-	fn release_dropped(&mut self) {
-		self.instances.retain(|_, instance| instance.strong_count() > 0);
-	}
-
-	fn forget_dropped(&mut self, keys: impl IntoIterator<Item = InstanceKey>) {
+	fn release(&mut self, keys: impl IntoIterator<Item = InstanceKey>) {
 		for key in keys {
-			if self.instances.get(&key).is_some_and(|instance| instance.strong_count() == 0) {
+			let Some(pooled) = self.instances.get_mut(&key) else { continue };
+			pooled.users = pooled.users.saturating_sub(1);
+			if pooled.users == 0 {
 				self.instances.remove(&key);
 			}
 		}
+	}
+
+	#[must_use]
+	pub fn users(&self, key: InstanceKey) -> u32 {
+		self.instances.get(&key).map_or(0, |pooled| pooled.users)
 	}
 }
 
@@ -192,8 +207,13 @@ impl Executor {
 		if updated.is_err() {
 			self.clear();
 		}
-		pool.forget_dropped(self.drop_released());
+		pool.release(self.drop_released());
 		updated
+	}
+
+	pub fn release_instances(&mut self, pool: &mut InstancePool) {
+		self.clear();
+		pool.release(self.drop_released());
 	}
 
 	fn apply(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
@@ -346,7 +366,7 @@ impl Executor {
 	}
 
 	fn pooled_instance(&self, key: InstanceKey, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId, pool: &mut InstancePool) -> Result<SharedObservedNode, BuildError> {
-		if let Some(instance) = pool.get(key) {
+		if let Some(instance) = pool.acquire(key) {
 			return Ok(instance);
 		}
 		let instance = self.instance(compiled, documents, node)?;
