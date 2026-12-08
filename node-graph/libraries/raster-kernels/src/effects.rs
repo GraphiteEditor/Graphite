@@ -273,6 +273,8 @@ gpu_param_enum!(u32: BevelLighting);
 
 gpu_params! {
 	/// How a bevel's surface (input 0, its height plus a half) rising `rise` texels per unit of height is lit by the unit vector `light` toward the light, as the `amount` says.
+	/// If it `reshapes`, the `slope_contour` reshapes the height across the `range` fraction of a slope of the `style` (0 inner, 1 outer, 2 emboss), continued past its ends
+	/// along `start_slope` and `end_slope`. The texture (input 1, straight linear) sinks it by its gray times `texture_depth`. If `antialiased`, nine samples across each texel are averaged.
 	#[derive(Clone)]
 	pub struct BevelLit {
 		pub rise: f32,
@@ -280,14 +282,58 @@ gpu_params! {
 		pub light_y: f32,
 		pub light_z: f32,
 		pub amount: BevelLighting,
+		pub reshapes: bool,
+		pub style: u32,
+		pub range: f32,
+		pub start_slope: f32,
+		pub end_slope: f32,
+		pub texture_depth: f32,
+		pub antialiased: bool,
+		pub slope_contour: Lut1d,
 	}
 }
 
 impl RasterKernel for BevelLit {
-	const INPUTS: usize = 1;
+	const INPUTS: usize = 2;
 	fn wgsl() -> Wgsl {
-		Wgsl::function(include_str!("wgsl/effect_bevel_lit.wgsl"))
+		Wgsl::function(format!("{}\n{}", include_str!("wgsl/effect_bevel_amount_of.wgsl"), include_str!("wgsl/effect_bevel_lit.wgsl")))
 	}
+}
+
+gpu_params! {
+	/// A bevel's highlight, or if `shadow` its shadow, from how much brighter than flat ground of brightness `light_z` it's lit (input 0), reshaped by the `gloss_contour` if `glossy`,
+	/// averaged across each texel if `antialiased`, and held under the height above the foot (input 1, the height plus a half) over the `fade` if it `fades`.
+	#[derive(Clone)]
+	pub struct BevelAmount {
+		pub light_z: f32,
+		pub shadow: bool,
+		pub glossy: bool,
+		pub antialiased: bool,
+		pub fades: bool,
+		pub fade: f32,
+		pub gloss_contour: Lut1d,
+	}
+}
+
+impl RasterKernel for BevelAmount {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(format!("{}\n{}", include_str!("wgsl/effect_bevel_amount_of.wgsl"), include_str!("wgsl/effect_bevel_amount.wgsl")))
+	}
+}
+
+/// A contour's values from 0 to 1 at [`CONTOUR_TABLE_SIZE`] evenly spaced places across 0 to 1, in the alpha channel of a table a kernel interpolates, or two entries of a straight line if it's the identity.
+pub fn contour_table(contour: &TransferCurve) -> Lut1d {
+	if contour.is_identity() {
+		return Lut1d(vec![Color::TRANSPARENT, Color::BLACK]);
+	}
+	let evaluator = contour.evaluator();
+	let last = (CONTOUR_TABLE_SIZE - 1) as f64;
+	Lut1d(
+		(0..CONTOUR_TABLE_SIZE)
+			.map(|index| Color::from_rgbaf32_unchecked(0., 0., 0., evaluator.evaluate(index as f64 / last).clamp(0., 1.) as f32))
+			.collect(),
+	)
 }
 
 gpu_params! {

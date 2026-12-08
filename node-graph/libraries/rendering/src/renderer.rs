@@ -997,7 +997,7 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 					primitives.place_within(&mut full, &mut filled, &tinted, blend_mode);
 				}
 			}
-			// SVG measures no distances from edges, so a chiseled bevel's slopes are rounded like a smooth one's
+			// SVG measures no distances from edges, so a chiseled bevel's slopes are rounded like a smooth one's, and it leaves out the contours and the texture it has no counterpart for
 			EffectOperation::BevelAndEmboss {
 				style,
 				depth,
@@ -1012,6 +1012,10 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				shadow_blend_mode,
 				..
 			} => {
+				// The texture's markup is skipped, which the filter can't sink a surface by
+				if effect.drawn_paints().next().is_some() {
+					paints.next();
+				}
 				let size = size * length_scale;
 				if size < 0.01 {
 					continue;
@@ -4985,6 +4989,13 @@ mod tests {
 			highlight_blend_mode: core_types::blending::BlendMode::Normal,
 			shadow_color: Color::BLACK,
 			shadow_blend_mode: core_types::blending::BlendMode::Normal,
+			texture: Default::default(),
+			texture_depth: 100.,
+			slope_range: 100.,
+			gloss_antialiased: false,
+			slope_antialiased: false,
+			gloss_contour: Default::default(),
+			slope_contour: Default::default(),
 		};
 		let mut bevel_defs = String::new();
 		write_svg_effects_filter(&mut bevel_defs, &Effects::from_operations([bevel]), 1., [DVec2::ZERO, DVec2::splat(10.)], DAffine2::IDENTITY, 2., &[]).unwrap();
