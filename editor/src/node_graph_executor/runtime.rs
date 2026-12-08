@@ -152,10 +152,7 @@ pub struct ExportConfig {
 
 impl NodeRuntime {
 	pub fn new(receiver: Receiver<GraphRuntimeRequest>, sender: Sender<NodeGraphUpdate>, editor_wake: Wake) -> Self {
-		#[cfg(not(test))]
 		let mut executor: Box<dyn GraphExecutor> = Box::new(graph_executor::GraphRuntimeExecutor::default());
-		#[cfg(test)]
-		let mut executor: Box<dyn GraphExecutor> = Box::new(graph_executor::LegacyGraphExecutor::default());
 		let viewport = executor.add_graph(Environment::Render);
 		let graph_ui = executor.add_graph(Environment::Raw);
 
@@ -1096,7 +1093,7 @@ mod tests {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
 		use graph_craft::application_io::resource::ResourceId;
-		use graphene_std::platform_application_io::{MissingResourceError, ResolveResourceError};
+		use graphene_std::platform_application_io::ResolveResourceError;
 		use graphene_std::raster_nodes::std_nodes::image;
 
 		let mut editor = editor().await;
@@ -1118,11 +1115,7 @@ mod tests {
 		assert!(evaluated(&mut editor));
 
 		let errors = editor.portfolio_message_handler_mut().executor.take_evaluation_errors().unwrap();
-		let missing = |error: &(dyn std::error::Error + Send + Sync + 'static)| {
-			let legacy = error.is::<MissingResourceError>();
-			let new_compiler = matches!(error.downcast_ref::<ResolveResourceError>(), Some(ResolveResourceError::Missing(_)));
-			legacy || new_compiler
-		};
+		let missing = |error: &(dyn std::error::Error + Send + Sync + 'static)| matches!(error.downcast_ref::<ResolveResourceError>(), Some(ResolveResourceError::Missing(_)));
 		assert!(
 			errors.iter().any(|(error, trace)| missing(error) && trace.iter().flatten().any(|path| **path == [image_node])),
 			"{errors:?}"
