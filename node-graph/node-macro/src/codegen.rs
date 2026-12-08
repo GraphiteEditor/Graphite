@@ -592,6 +592,16 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		NodeOutputTier::Interrupt | NodeOutputTier::Poll => unreachable!("Validation rejects async nodes returning `Interrupt` or `Poll`"),
 	};
 
+	let slots_reset = parsed.is_async.then(|| quote!(self.slots.clear();));
+	let reset_impl = (!data_field_names.is_empty() || parsed.is_async).then(|| {
+		quote! {
+			fn reset(&self) {
+				#(#core_types::ResetData::reset_data(&self.#data_field_names);)*
+				#slots_reset
+			}
+		}
+	});
+
 	let eval_impl = if parsed.is_async {
 		let declared_field_names: Vec<_> = fields.iter().filter(|field| !field.is_data_field).map(|field| &field.pat_ident.ident).collect();
 		let placeholder = match &attributes.placeholder {
@@ -602,6 +612,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		let data_clones = data_field_names.iter().map(|name| quote!(let #name = self.#name.clone();));
 		let landed_call = landed(quote!(self::#fn_name(__context #(, &#data_field_names)* #(, #regular_field_names)*).await));
 		quote! {
+			#reset_impl
 			type Output = #output;
 			#[inline]
 			fn eval(&self, __input: &#input_type) -> #core_types::Poll<Self::Output> {
@@ -636,6 +647,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		}
 	} else {
 		quote! {
+			#reset_impl
 			type Output = #output;
 			#[inline]
 			fn eval(&self, __input: &#input_type) -> #core_types::Poll<Self::Output> {
@@ -715,6 +727,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 
 		let slot_call = lift_slot(quote!(self::#fn_name(__slot_context #(, &self.#data_field_names)* #(, #per_slot_args)*)));
 		quote! {
+			#reset_impl
 			type Output = #mapped_output_type;
 			#[inline]
 			#[allow(clippy::clone_on_copy)]
@@ -787,6 +800,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 
 		let slot_call = lift_slot(quote!(self::#fn_name(__input.clone() #(, &self.#data_field_names)* #(, #per_slot_args)*)));
 		quote! {
+			#reset_impl
 			type Output = #list_content_output_type;
 			#[inline]
 			#[allow(clippy::clone_on_copy)]

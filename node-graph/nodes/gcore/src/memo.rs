@@ -95,4 +95,16 @@ mod tests {
 		assert_eq!(memo.eval(&()), first);
 		assert_eq!(evaluations.load(Ordering::Relaxed), 1);
 	}
+
+	#[test]
+	fn a_reset_evaluates_the_memoized_input_again() {
+		let evaluations = Arc::new(AtomicU32::new(0));
+		let memo = MemoizeNode::new(StandIn(evaluations.clone()));
+
+		memo.eval(&());
+		memo.reset();
+		memo.eval(&());
+
+		assert_eq!(evaluations.load(Ordering::Relaxed), 2);
+	}
 }

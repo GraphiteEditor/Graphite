@@ -10,7 +10,7 @@ use graphic_types::raster_types::{Texture, TextureWeakRef};
 use rendering::{RenderOutputType as RenderOutputTypeRequest, RenderParams};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use vector_types::vector::style::RenderMode;
 use wgpu_executor::WgpuExecutor;
 
@@ -102,6 +102,12 @@ impl CacheKey {
 
 #[derive(Clone, Default, dyn_any::DynAny, Debug)]
 pub struct TileCache(Arc<Mutex<TileCacheImpl>>);
+
+impl core_types::ResetData for TileCache {
+	fn reset_data(&self) {
+		*self.0.lock().unwrap_or_else(PoisonError::into_inner) = TileCacheImpl::default();
+	}
+}
 
 impl TileCache {
 	pub fn query(&self, viewport_bounds: &AxisAlignedBbox, cache_key: &CacheKey, max_region_size: u32) -> CacheQuery {

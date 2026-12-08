@@ -394,6 +394,10 @@ where
 			.unwrap_or_else(|| panic!("DynAnyNode Input: expected {} in:\n{}", std::any::type_name::<I>(), std::any::type_name::<N>()));
 		self.node.eval(input).map(|output| Box::new(output) as Any)
 	}
+
+	fn reset(&self) {
+		self.node.reset();
+	}
 }
 impl<I, O, N> DynAnyNode<I, O, N> {
 	pub const fn new(node: N) -> Self {

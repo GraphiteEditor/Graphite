@@ -13,6 +13,12 @@ use wgpu_executor::WgpuExecutor;
 #[derive(Clone, Debug, Default)]
 pub struct SvgInViewSlot(Arc<Mutex<Option<SvgInView>>>);
 
+impl core_types::ResetData for SvgInViewSlot {
+	fn reset_data(&self) {
+		core_types::ResetData::reset_data(&self.0);
+	}
+}
+
 struct SvgInView {
 	content: Weak<dyn Render + Send + Sync>,
 	/// Hashes the render parameters, which hold the view.
@@ -63,6 +69,12 @@ impl SvgInViewSlot {
 /// A render of other content or for another view replaces it, cancelling the readback still underway for the one it replaced.
 #[derive(Clone, Debug, Default)]
 pub struct SvgReadbackSlot(Arc<Mutex<Option<SvgReadback>>>);
+
+impl core_types::ResetData for SvgReadbackSlot {
+	fn reset_data(&self) {
+		core_types::ResetData::reset_data(&self.0);
+	}
+}
 
 #[derive(Debug)]
 struct SvgReadback {

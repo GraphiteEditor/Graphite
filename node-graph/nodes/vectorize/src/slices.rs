@@ -12,6 +12,12 @@ use std::time::Duration;
 #[derive(Clone, Default)]
 pub struct TraceSlot(Arc<Mutex<Option<Trace>>>);
 
+impl core_types::ResetData for TraceSlot {
+	fn reset_data(&self) {
+		core_types::ResetData::reset_data(&self.0);
+	}
+}
+
 impl std::fmt::Debug for TraceSlot {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("TraceSlot").finish_non_exhaustive()
