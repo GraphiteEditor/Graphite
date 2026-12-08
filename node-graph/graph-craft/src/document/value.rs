@@ -545,6 +545,7 @@ tagged_value! {
 	TonalRange(raster_nodes::adjustments::TonalRange),
 	AdjustmentChannel(raster_nodes::adjustments::AdjustmentChannel),
 	HueSaturationRange(raster_nodes::adjustments::HueSaturationRange),
+	GlowTechnique(graphic_types::GlowTechnique),
 	GlowSource(graphic_types::GlowSource),
 	BevelStyle(graphic_types::BevelStyle),
 	BevelDirection(graphic_types::BevelDirection),

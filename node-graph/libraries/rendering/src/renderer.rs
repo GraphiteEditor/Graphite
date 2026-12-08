@@ -659,9 +659,46 @@ impl SvgFilterPrimitives {
 		self.push("feComposite", &format!(r#"in="{flood}" in2="{coverage}" operator="in""#), "")
 	}
 
+	/// A glow filled by `fill` where its `strength` in the alpha channel is, after its range and contour, given its `raw` strength before them, held under its fade if it `fades`.
+	/// A gradient is looked up by tables of its samples. SVG can't take the least of two images, so the fade multiplies the gradient's alpha rather than holding it under the fade.
+	fn glow_tint(&mut self, fill: &graphic_types::GlowFill, strength: &str, raw: &str, fades: bool) -> String {
+		use graphic_types::effects::{GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE};
+
+		let Some((samples, opacity)) = fill.gradient_samples(GRADIENT_TABLE_SIZE) else {
+			let graphic_types::GlowFill::Solid(color) = fill else {
+				unreachable!("a gradient fill has samples")
+			};
+			return self.tint(strength, *color);
+		};
+
+		// The strength spread into every channel, then each channel looked up at the gradient's position one less the strength
+		let spread = self.push("feColorMatrix", &format!(r#"in="{strength}" type="matrix" values="0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0""#), "");
+		let table = |channel: usize, scale: f32| samples.iter().rev().map(|sample| format!("{:.4}", sample[channel] * scale)).collect::<Vec<_>>().join(" ");
+		let functions = format!(
+			r#"<feFuncR type="table" tableValues="{}" /><feFuncG type="table" tableValues="{}" /><feFuncB type="table" tableValues="{}" /><feFuncA type="table" tableValues="{}" />"#,
+			table(0, 1.),
+			table(1, 1.),
+			table(2, 1.),
+			table(3, opacity)
+		);
+		let tinted = self.push("feComponentTransfer", &format!(r#"in="{spread}""#), &functions);
+		if !fades {
+			return tinted;
+		}
+
+		let slope = 1. / GRADIENT_GLOW_FADE;
+		let limit = self.push("feComponentTransfer", &format!(r#"in="{raw}""#), &format!(r#"<feFuncA type="linear" slope="{slope}" />"#));
+		self.push("feComposite", &format!(r#"in="{tinted}" in2="{limit}" operator="in""#), "")
+	}
+
 	/// Stacks the coverage, tinted `color`, over the shadows and glows already `beneath` the content.
 	fn shade_beneath(&mut self, beneath: &mut SvgBeneath, coverage: &str, color: Color, knocks_out: bool) {
 		let tinted = self.tint(coverage, color);
+		self.place_beneath(beneath, tinted, knocks_out);
+	}
+
+	/// Stacks a `tinted` image over the shadows and glows already `beneath` the content.
+	fn place_beneath(&mut self, beneath: &mut SvgBeneath, tinted: String, knocks_out: bool) {
 		let stack = if knocks_out { &mut beneath.knocked_out } else { &mut beneath.shown_through };
 		*stack = Some(match stack.take() {
 			Some(stack) => self.push("feComposite", &format!(r#"in="{tinted}" in2="{stack}" operator="over""#), ""),
@@ -672,6 +709,11 @@ impl SvgFilterPrimitives {
 	/// Places the coverage, tinted `color`, over both the full-strength content and the faded fill, within the content so it stays visible over a faded fill.
 	fn shade_within(&mut self, full_content: &mut String, filled: &mut Option<String>, coverage: &str, color: Color) {
 		let tinted = self.tint(coverage, color);
+		self.place_within(full_content, filled, &tinted);
+	}
+
+	/// Places a `tinted` image over both the full-strength content and the faded fill, within the content so it stays visible over a faded fill.
+	fn place_within(&mut self, full_content: &mut String, filled: &mut Option<String>, tinted: &str) {
 		let within = self.push("feComposite", &format!(r#"in="{tinted}" in2="{full_content}" operator="in""#), "");
 
 		let mut over = |image: &str| {
@@ -837,9 +879,21 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				let strength = primitives.shaped(&strength, 100., contour);
 				primitives.shade_beneath(&mut beneath, &strength, color, knockout);
 			}
-			EffectOperation::OuterGlow { color, spread, size } => {
-				let strength = primitives.cast_strength(&full, size * length_scale, spread);
-				primitives.shade_beneath(&mut beneath, &strength, color, true);
+			// SVG measures no distances, so a precise glow softens like a blur too
+			EffectOperation::OuterGlow {
+				color,
+				spread,
+				size,
+				range,
+				ref contour,
+				..
+			} => {
+				let Some(fill) = graphic_types::GlowFill::of(&color) else { continue };
+				let raw = primitives.cast_strength(&full, size * length_scale, spread);
+				let strength = primitives.shaped(&raw, range, contour);
+				let fades = matches!(fill, graphic_types::GlowFill::Gradient { .. });
+				let tinted = primitives.glow_tint(&fill, &strength, &raw, fades);
+				primitives.place_beneath(&mut beneath, tinted, true);
 			}
 			EffectOperation::InnerShadow {
 				color,
@@ -854,13 +908,24 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				let strength = primitives.shaped(&strength, 100., contour);
 				primitives.shade_within(&mut full, &mut filled, &strength, color);
 			}
-			EffectOperation::InnerGlow { color, source, choke, size } => {
+			EffectOperation::InnerGlow {
+				color,
+				source,
+				choke,
+				size,
+				range,
+				ref contour,
+				..
+			} => {
+				let Some(fill) = graphic_types::GlowFill::of(&color) else { continue };
 				let outside = primitives.silhouette(&full, DVec2::ZERO, true);
-				let mut strength = primitives.cast_strength(&outside, size * length_scale, choke);
+				let strength = primitives.cast_strength(&outside, size * length_scale, choke);
+				let mut strength = primitives.shaped(&strength, range, contour);
 				if source == GlowSource::Center {
 					strength = primitives.push("feComponentTransfer", &format!(r#"in="{strength}""#), r#"<feFuncA type="linear" slope="-1" intercept="1" />"#);
 				}
-				primitives.shade_within(&mut full, &mut filled, &strength, color);
+				let tinted = primitives.glow_tint(&fill, &strength, &strength, false);
+				primitives.place_within(&mut full, &mut filled, &tinted);
 			}
 			EffectOperation::Satin {
 				color,
@@ -4801,15 +4866,40 @@ mod tests {
 
 		// A glow from the center is the inverse of one from the edges, cast from the area outside the content
 		let inner_glow = filter(EffectOperation::InnerGlow {
-			color: Color::WHITE,
+			color: Graphic::from(Color::WHITE),
+			technique: Default::default(),
 			source: GlowSource::Center,
 			choke: 50.,
 			size: 2.,
+			range: 100.,
+			contour: Default::default(),
 		});
 		assert!(
 			inner_glow.contains(r#"operator="out""#) && inner_glow.contains(r#"operator="dilate" radius="1""#) && inner_glow.contains(invert),
 			"{inner_glow}"
 		);
+
+		// A gradient glow looks its colors up from the strength, fading where its raw strength is faint, while a paint other than a color or gradient glows with nothing
+		let gradient = Gradient::new([0., 1.].map(|position| vector_types::GradientStop {
+			position,
+			midpoint: 0.5,
+			color: Color::from_rgbaf32_unchecked(1., position as f32, 0., 1.),
+		}));
+		let glow = |color| EffectOperation::OuterGlow {
+			color,
+			technique: Default::default(),
+			spread: 0.,
+			size: 4.,
+			range: 50.,
+			contour: Default::default(),
+		};
+		let gradient_glow = filter(glow(Graphic::from(gradient)));
+		assert!(
+			gradient_glow.contains(r#"<feFuncR type="table""#) && gradient_glow.contains(r#"<feFuncA type="linear" slope="8.333333333333334" />"#),
+			"{gradient_glow}"
+		);
+		let image_glow = filter(glow(Graphic::Vector(Box::new(Item::new_from_element(Vector::default())))));
+		assert!(!image_glow.contains("feGaussianBlur"), "{image_glow}");
 
 		// Satin takes the difference both ways between two opposite casts
 		let satin = filter(EffectOperation::Satin {

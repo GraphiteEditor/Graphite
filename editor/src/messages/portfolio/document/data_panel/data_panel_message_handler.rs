@@ -32,7 +32,7 @@ use graphene_std::vector::style::{
 	DashPattern, FillChoice, GradientForm, GradientHueDirection, GradientInterpolation, GradientRamp, GradientSettings, GradientSpace, GradientSpread, StrokeAlign, StrokeCap, StrokeJoin,
 };
 use graphene_std::vector::{CurveType, Path, PointId, QRCodeErrorCorrectionLevel, SegmentId, Vector};
-use graphene_std::{Appearance, Artboard, BevelDirection, BevelStyle, Color, ContextFeatures, ContextOverrides, Cover, Coverage, Effect, EffectKind, Effects, GlowSource, Graphic};
+use graphene_std::{Appearance, Artboard, BevelDirection, BevelStyle, Color, ContextFeatures, ContextOverrides, Cover, Coverage, Effect, EffectKind, Effects, GlowSource, GlowTechnique, Graphic};
 use kurbo::BezPath;
 use std::any::Any;
 use std::ops::Range;
@@ -1262,6 +1262,7 @@ impl_table_item_layout_for_choice_enum!(
 	BevelStyle,
 	EffectKind,
 	GlowSource,
+	GlowTechnique,
 	GradientForm,
 	GradientSpread,
 	GradientSpace,
@@ -1436,6 +1437,7 @@ macro_rules! known_item_types {
 			Effect,
 			EffectKind,
 			GlowSource,
+			GlowTechnique,
 			BevelStyle,
 			BevelDirection,
 			DashPattern,

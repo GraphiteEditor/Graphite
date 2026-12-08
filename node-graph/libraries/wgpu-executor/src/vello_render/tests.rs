@@ -454,6 +454,31 @@ fn satin(color: core_types::Color, offset: glam::DVec2, size: f64, invert: bool)
 	}
 }
 
+/// A softer outer glow of `color`, of `size` with its `spread` percentage hardened, at its full range so it falls off as its strength does.
+fn outer_glow(color: core_types::Color, spread: f64, size: f64) -> graphic_types::EffectOperation {
+	graphic_types::EffectOperation::OuterGlow {
+		color: graphic_types::Graphic::from(color),
+		technique: Default::default(),
+		spread,
+		size,
+		range: 100.,
+		contour: Default::default(),
+	}
+}
+
+/// A softer inner glow of `color` from its `source`, of `size` with its `choke` percentage hardened, at its full range so it falls off as its strength does.
+fn inner_glow(color: core_types::Color, source: graphic_types::GlowSource, choke: f64, size: f64) -> graphic_types::EffectOperation {
+	graphic_types::EffectOperation::InnerGlow {
+		color: graphic_types::Graphic::from(color),
+		technique: Default::default(),
+		source,
+		choke,
+		size,
+		range: 100.,
+		contour: Default::default(),
+	}
+}
+
 /// The standard normal cumulative distribution, from the Abramowitz and Stegun approximation of the error function, accurate to 1e-7.
 fn normal_cdf(x: f64) -> f64 {
 	let z = x.abs() / std::f64::consts::SQRT_2;
@@ -493,7 +518,6 @@ fn gaussian_blur_follows_the_normal_distribution() {
 fn shadows_and_glows_fall_where_they_should() {
 	use core_types::Color as GraphicColor;
 	use glam::DVec2;
-	use graphic_types::EffectOperation;
 
 	let size = UVec2::new(128, 128);
 	let black = GraphicColor::BLACK;
@@ -523,11 +547,7 @@ fn shadows_and_glows_fall_where_they_should() {
 	assert_eq!(pixel(&pixels, size, 25, 50)[3], 0, "outside");
 
 	// A glow grown by its spread surrounds the content evenly
-	let glow = EffectOperation::OuterGlow {
-		color: GraphicColor::from_rgbaf32_unchecked(1., 0., 0., 1.),
-		spread: 100.,
-		size: 5.,
-	};
+	let glow = outer_glow(GraphicColor::from_rgbaf32_unchecked(1., 0., 0., 1.), 100., 5.);
 	let Some(pixels) = render_square_with_effects(vec![glow], 1., 30., 80., size) else { return };
 	for (x, y) in [(27, 55), (82, 55), (55, 27), (55, 82)] {
 		assert_eq!(pixel(&pixels, size, x, y), [255, 0, 0, 255], "glow at ({x}, {y})");
@@ -535,6 +555,51 @@ fn shadows_and_glows_fall_where_they_should() {
 	for (x, y) in [(23, 55), (87, 55)] {
 		assert_eq!(pixel(&pixels, size, x, y)[3], 0, "past the glow at ({x}, {y})");
 	}
+}
+
+#[test]
+fn precise_and_gradient_glows_fall_off_as_they_should() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::vector_types::gradient::{Gradient, GradientStop};
+	use graphic_types::{EffectOperation, GlowTechnique};
+
+	let size = UVec2::new(128, 128);
+	let glow = |color: graphic_types::Graphic, technique, range| EffectOperation::OuterGlow {
+		color,
+		technique,
+		spread: 0.,
+		size: 10.,
+		range,
+		contour: Default::default(),
+	};
+
+	// A precise glow falls evenly with the distance from the edge, through about half strength just outside it, to nothing a unit past its size
+	let Some(pixels) = render_square_with_effects(vec![glow(GraphicColor::BLACK.into(), GlowTechnique::Precise, 100.)], 1., 30., 80., size) else {
+		return;
+	};
+	let alphas: Vec<u8> = (17..30).rev().map(|x| pixel(&pixels, size, x, 55)[3]).collect();
+	assert!((100..=130).contains(&alphas[0]), "about half strength just outside the edge: {alphas:?}");
+	assert!(alphas.windows(2).all(|pair| pair[0] >= pair[1]), "falling away from the edge: {alphas:?}");
+	assert!(alphas[5] > 40 && alphas[5] < alphas[0], "still glowing halfway: {alphas:?}");
+	assert_eq!(alphas[12], 0, "nothing past the size: {alphas:?}");
+
+	// A gradient glow, denser by its range, runs from its start at the edge, where it's strongest, toward its end farther out
+	let stops = [(0., GraphicColor::RED), (1., GraphicColor::BLUE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
+	let Some(pixels) = render_square_with_effects(vec![glow(Gradient::new(stops).into(), GlowTechnique::Precise, 50.)], 1., 30., 80., size) else {
+		return;
+	};
+	let [red, _, blue, alpha] = pixel(&pixels, size, 29, 55);
+	assert!(red > blue && alpha > 200, "the start by the edge: {:?}", pixel(&pixels, size, 29, 55));
+	let [red, _, blue, alpha] = pixel(&pixels, size, 23, 55);
+	assert!(blue > red && alpha > 0, "toward the end farther out: {:?}", pixel(&pixels, size, 23, 55));
+	assert_eq!(pixel(&pixels, size, 17, 55)[3], 0, "faded out where the strength is faint");
+
+	// A glow painted with anything other than a color or gradient paints nothing
+	let vector = graphic_types::Graphic::Vector(Box::new(core_types::list::Item::new_from_element(graphic_types::Vector::default())));
+	let Some(pixels) = render_square_with_effects(vec![glow(vector, GlowTechnique::Softer, 100.)], 1., 30., 80., size) else {
+		return;
+	};
+	assert_eq!(pixel(&pixels, size, 28, 55)[3], 0, "no glow");
 }
 
 #[test]
@@ -550,12 +615,7 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	let (white, clear) = ([255, 255, 255, 255], 0);
 
 	// A hard inner glow from the edges covers a band inside them, and one from the center covers the rest
-	let inner_glow = |source| EffectOperation::InnerGlow {
-		color: black,
-		source,
-		choke: 100.,
-		size: 3.,
-	};
+	let inner_glow = |source| inner_glow(black, source, 100., 3.);
 	let Some(pixels) = render_square(inner_glow(GlowSource::Edge)) else { return };
 	assert_eq!(pixel(&pixels, size, 31, 55), [0, 0, 0, 255], "the edge glows");
 	assert_eq!(pixel(&pixels, size, 55, 55), white, "the center doesn't");
@@ -848,26 +908,9 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 		vec![blur(5.5, true, false)],
 		vec![drop_shadow(shadow_color, DVec2::new(6.5, -3.), 6., 33.)],
 		vec![inner_shadow(shadow_color, DVec2::new(4., 4.), 3., 0.)],
-		vec![
-			EffectOperation::OuterGlow {
-				color: shadow_color,
-				spread: 50.,
-				size: 9.,
-			},
-			blur(2., false, false),
-		],
-		vec![EffectOperation::InnerGlow {
-			color: shadow_color,
-			source: GlowSource::Edge,
-			choke: 30.,
-			size: 7.,
-		}],
-		vec![EffectOperation::InnerGlow {
-			color: shadow_color,
-			source: GlowSource::Center,
-			choke: 0.,
-			size: 8.,
-		}],
+		vec![outer_glow(shadow_color, 50., 9.), blur(2., false, false)],
+		vec![inner_glow(shadow_color, GlowSource::Edge, 30., 7.)],
+		vec![inner_glow(shadow_color, GlowSource::Center, 0., 8.)],
 		vec![satin(shadow_color, DVec2::new(7., 3.), 6., true)],
 		vec![satin(shadow_color, DVec2::new(-4., 9.), 3., false)],
 		vec![EffectOperation::Outline {
