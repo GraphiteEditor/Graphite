@@ -97,10 +97,6 @@ impl<Sink: GraphSink + ?Sized, Expander: NodeExpansion + ?Sized> GraphSink for E
 		self.sink.set_input(network, node, index, input)
 	}
 
-	fn set_inputs(&mut self, network: NetworkLocation, node: NodeId, inputs: Vec<InputDescription>) -> Result<(), SinkError> {
-		self.sink.set_inputs(network, node, inputs)
-	}
-
 	fn set_export(&mut self, network: NetworkLocation, index: u32, export: Option<InputDescription>) -> Result<(), SinkError> {
 		self.sink.set_export(network, index, export)
 	}

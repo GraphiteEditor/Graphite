@@ -302,13 +302,6 @@ impl GraphSink for Store {
 		self.graph.edit_inputs(location, id, |inputs| inputs[position] = input)
 	}
 
-	fn set_inputs(&mut self, location: NetworkLocation, id: NodeId, descriptions: Vec<InputDescription>) -> Result<(), SinkError> {
-		self.graph.node(location, id)?;
-
-		let replacement: Vec<Input> = descriptions.into_iter().map(|description| self.input_from(description)).collect();
-		self.graph.edit_inputs(location, id, |inputs| *inputs = replacement)
-	}
-
 	fn set_export(&mut self, location: NetworkLocation, index: u32, description: Option<InputDescription>) -> Result<(), SinkError> {
 		let position = index as usize;
 		let export_count = self.graph.network(location)?.exports.len();

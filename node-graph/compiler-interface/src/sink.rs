@@ -31,7 +31,6 @@ pub trait GraphSink {
 	fn remove_node(&mut self, network: NetworkLocation, node: NodeId) -> Result<(), SinkError>;
 
 	fn set_input(&mut self, network: NetworkLocation, node: NodeId, index: u32, input: InputDescription) -> Result<(), SinkError>;
-	fn set_inputs(&mut self, network: NetworkLocation, node: NodeId, inputs: Vec<InputDescription>) -> Result<(), SinkError>;
 	fn set_export(&mut self, network: NetworkLocation, index: u32, export: Option<InputDescription>) -> Result<(), SinkError>;
 	fn set_scope_injection(&mut self, network: NetworkLocation, key: String, injection: Option<ScopeInjection>) -> Result<(), SinkError>;
 
