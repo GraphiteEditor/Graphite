@@ -300,7 +300,7 @@ impl Adjustment {
 pub enum DesaturateMethod {
 	/// Light level of the color, the Y (luminance) of Rec. 709, which weights the linear-light RGB channels by `0.2126, 0.7152, 0.0722`.
 	///
-	/// Accessibility contrast ratios use this.
+	/// Accessibility contrast ratios and SVG luminance masks use this.
 	#[default]
 	#[label("Luminance (Rec. 709)")]
 	#[cfg_attr(feature = "serde", serde(alias = "SRGB"))]

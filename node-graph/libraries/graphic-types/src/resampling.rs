@@ -1076,10 +1076,10 @@ pub enum DisplaceMode {
 /// For PSD interop, the 8-bit level of a displacement map's luminance that moves nothing, which black lies the farthest from.
 pub const DISPLACEMENT_NEUTRAL_LEVEL: f64 = 128.;
 
-/// The share of its distance that a displacement map's premultiplied gamma-encoded `color` moves the content, by its luminance as an SVG luminance mask reads it:
+/// The share of its distance that a displacement map's premultiplied gamma-encoded `color` moves the content, by its luminance as a mask reads it:
 /// -1 at black, none at the neutral level, and 127/128 at white. Where the map is translucent it's seen over the neutral level.
 pub fn displacement_amount(color: [f32; 4]) -> f64 {
-	let luminance = mask_coverage(color, MaskMode::LuminanceSvg) as f64;
+	let luminance = mask_coverage(color, MaskMode::Luminance) as f64;
 	let level = luminance * 255. + DISPLACEMENT_NEUTRAL_LEVEL * (1. - color[3] as f64);
 	(level - DISPLACEMENT_NEUTRAL_LEVEL) / DISPLACEMENT_NEUTRAL_LEVEL
 }
@@ -2849,7 +2849,7 @@ mod tests {
 		assert!((displacement_amount([0., 0., 0., 1.]) + 1.).abs() < 1e-5);
 		assert_eq!(displacement_amount([0., 0., 0., 0.]), 0.);
 
-		// A color moves the content by its luminance, as an SVG luminance mask reads it, and a pixel reads from the opposite way
+		// A color moves the content by its luminance, as a mask reads it, and a pixel reads from the opposite way
 		let red = displacement_amount([1., 0., 0., 1.]);
 		assert!((red - (0.2125 * 255. - DISPLACEMENT_NEUTRAL_LEVEL) / DISPLACEMENT_NEUTRAL_LEVEL).abs() < 1e-5);
 		assert_eq!(map_displacement([1., 0., 0., 1.], DVec2::new(10., -4.)), DVec2::new(10., -4.) * -red);

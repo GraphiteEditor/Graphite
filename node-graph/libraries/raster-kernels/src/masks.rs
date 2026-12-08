@@ -90,7 +90,7 @@ pub(crate) fn masked_radius_blur_codes(colors: &[Color]) -> Vec<u8> {
 pub(crate) fn masked_box_blur_luminances(colors: &[Color]) -> Vec<f32> {
 	let luminance = |color: Color| {
 		let [red, green, blue, alpha] = color.to_gamma_srgb_channels();
-		mask_coverage([red * alpha, green * alpha, blue * alpha, alpha], MaskMode::LuminanceSvg).clamp(0., 1.)
+		mask_coverage([red * alpha, green * alpha, blue * alpha, alpha], MaskMode::Luminance).clamp(0., 1.)
 	};
 	colors.iter().map(|&color| half::f16::from_f32(luminance(color)).to_f32()).collect()
 }
