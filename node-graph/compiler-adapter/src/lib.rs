@@ -9,13 +9,15 @@ mod inputs;
 mod metadata;
 mod nodes;
 mod nullification;
+mod padding;
 mod registry;
 mod types;
 
 pub use annotation::{Annotating, NodeAnnotation, RegistryAnnotation};
 pub use expansion::{Expanding, Expansion, NodeExpansion, RegistryExpansion};
-pub use import::{import_document, import_environment};
+pub use import::{ImportRules, import_document, import_environment};
 pub use inputs::{value_injection, value_input};
 pub use nullification::{context_features, reflected_source_id};
+pub use padding::{InputPadding, PadInputs, RegistryInputPadding};
 pub use registry::registry_description;
 pub use types::{RuntimeTypes, type_description};

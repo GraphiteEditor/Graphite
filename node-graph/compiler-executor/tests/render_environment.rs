@@ -10,7 +10,7 @@ use graph_craft::util::DEMO_ART;
 use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
-use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, import_document, value_injection};
+use graphene_compiler_adapter::{ImportRules, import_document, value_injection};
 use graphene_compiler_executor::{Environment, GraphRuntime, HostValues, RuntimeRegistry, add_render_environment, registry_import_rules};
 use graphene_std::application_io::RenderConfig;
 use graphene_std::graphene_core::context_modification::context_modification;
@@ -85,10 +85,9 @@ fn with_new_environment<Result>(
 	document: &NodeNetwork,
 	runtime: RuntimeHandle,
 	registry: &RuntimeRegistry,
-	rules: &(RegistryExpansion, RegistryAnnotation),
+	rules: &ImportRules,
 	inspect: impl FnOnce(&CompiledGraph, &WorkspaceSnapshot) -> Result,
 ) -> Result {
-	let (expansion, annotation) = rules;
 	let host_values = [
 		("editor-api", TaggedValue::EditorApi(Arc::new(PlatformEditorApi::default()))),
 		("runtime", TaggedValue::Runtime(runtime)),
@@ -108,11 +107,9 @@ fn with_new_environment<Result>(
 		})
 		.expect("the host values inject");
 	workspace.set_host(Some(HOST));
+	workspace.edit_document(DOCUMENT, |sink| import_document(sink, rules, document)).expect("the demo imports");
 	workspace
-		.edit_document(DOCUMENT, |sink| import_document(sink, expansion, annotation, document))
-		.expect("the demo imports");
-	workspace
-		.edit_document(ENVIRONMENT, |sink| add_render_environment(sink, expansion, annotation, linked))
+		.edit_document(ENVIRONMENT, |sink| add_render_environment(sink, rules, linked))
 		.expect("the render environment builds");
 
 	let snapshot = workspace.refresh();
@@ -122,7 +119,7 @@ fn with_new_environment<Result>(
 	inspect(&compiled, &snapshot)
 }
 
-fn new_cache_points(document: &NodeNetwork, runtime: RuntimeHandle, registry: &RuntimeRegistry, rules: &(RegistryExpansion, RegistryAnnotation)) -> CachePoints {
+fn new_cache_points(document: &NodeNetwork, runtime: RuntimeHandle, registry: &RuntimeRegistry, rules: &ImportRules) -> CachePoints {
 	with_new_environment(document, runtime, registry, rules, |compiled, _| {
 		let data_of = |identifier: ProtoNodeIdentifier| {
 			let reader = find_proto(compiled, identifier.as_str()).expect("the environment has the node");

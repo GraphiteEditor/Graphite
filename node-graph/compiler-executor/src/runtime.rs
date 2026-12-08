@@ -10,7 +10,7 @@ use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, C
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{Annotating, Expanding, RegistryAnnotation, RegistryExpansion, RuntimeTypes, context_features, import_document, value_injection};
+use graphene_compiler_adapter::{ImportRules, RuntimeTypes, context_features, import_document, value_injection};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use interpreted_executor::dynamic_executor::{NodeTypes, ResolvedDocumentNodeTypesDelta};
 use rustc_hash::FxHashMap;
@@ -69,8 +69,7 @@ struct OpenDocument {
 
 pub struct GraphRuntime {
 	registry: RuntimeRegistry,
-	expansion: RegistryExpansion,
-	annotation: RegistryAnnotation,
+	rules: ImportRules,
 	workspace: Workspace,
 	cache: CompileCache,
 	documents: FxHashMap<DocumentId, OpenDocument>,
@@ -82,12 +81,10 @@ pub struct GraphRuntime {
 impl GraphRuntime {
 	pub fn new(host: HostValues) -> Result<Self, SinkError> {
 		let registry = RuntimeRegistry::new();
-		let (expansion, annotation) = registry_import_rules();
 		let mut runtime = Self {
 			cache: CompileCache::new(&registry.description),
 			registry,
-			expansion,
-			annotation,
+			rules: registry_import_rules(),
 			workspace: Workspace::default(),
 			documents: FxHashMap::default(),
 			next_document: HOST.0 + 1,
@@ -132,8 +129,8 @@ impl GraphRuntime {
 					document,
 					network: NetworkLocation::Root,
 				};
-				let (expansion, annotation) = (&self.expansion, &self.annotation);
-				self.workspace.edit_document(id, |sink| add_render_environment(sink, expansion, annotation, linked))?;
+				let rules = &self.rules;
+				self.workspace.edit_document(id, |sink| add_render_environment(sink, rules, linked))?;
 				Some(id)
 			}
 			Environment::Raw => None,
@@ -158,8 +155,8 @@ impl GraphRuntime {
 		let id = *document.0;
 		self.release_store(id);
 
-		let (expansion, annotation) = (&self.expansion, &self.annotation);
-		self.workspace.edit_document(id, |sink| import_document(sink, expansion, annotation, network))?;
+		let rules = &self.rules;
+		self.workspace.edit_document(id, |sink| import_document(sink, rules, network))?;
 		self.mark_changed(id);
 		if let Some(open) = self.documents.get_mut(&id) {
 			open.replaced = true;
@@ -169,11 +166,8 @@ impl GraphRuntime {
 
 	pub fn edit_document<Output>(&mut self, document: &DocumentHandle, edit: impl FnOnce(&mut dyn GraphSink) -> Output) -> Output {
 		let id = *document.0;
-		let (expansion, annotation) = (&self.expansion, &self.annotation);
-		let output = self.workspace.edit_document(id, |sink| {
-			let mut annotating = Annotating::new(sink, annotation);
-			edit(&mut Expanding::new(&mut annotating, expansion))
-		});
+		let rules = &self.rules;
+		let output = self.workspace.edit_document(id, |sink| rules.apply(sink, edit));
 		self.mark_changed(id);
 		output
 	}
