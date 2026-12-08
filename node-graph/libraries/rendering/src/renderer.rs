@@ -32,7 +32,7 @@ use graphic_types::vector_types::vector::style::{RenderMode, StrokeAlign, Stroke
 use graphic_types::vector_types::vector::{
 	GeometryCache, Path, PlacedContours, contour_bezpaths, contours_bounding_box, contours_stroke_inclusive_bounding_box, edit_item_geometry, edit_list_row_geometry, no_paths,
 };
-use graphic_types::{Adjustment, Appearance, Artboard, BevelStyle, Cover, Coverage, EffectOperation, Effects, FillAndStroke, Graphic, Vector, fitted_paint};
+use graphic_types::{Adjustment, Appearance, Artboard, BevelStyle, Cover, Coverage, Effects, FillAndStroke, Graphic, Vector, fitted_paint};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Shape};
 use num_traits::Zero;
 use raster_kernels::adjustments::{adjust_color, adjusted_raster, leading_adjustments, preserves_alpha};
@@ -320,10 +320,7 @@ impl ItemCompositing<'_> {
 		let paint_params = render_params.for_pattern();
 		let paints: Vec<(Graphic, DAffine2)> = effects
 			.operations()
-			.filter_map(|operation| match operation {
-				EffectOperation::PaintOverlay { paint, .. } => Some(paint),
-				_ => None,
-			})
+			.flat_map(|operation| operation.drawn_paints().cloned().collect::<Vec<_>>())
 			.map(|paint| match bounds.and_then(|bounds| fitted_paint(&paint, bounds)) {
 				Some(fitted) => (fitted, DAffine2::IDENTITY),
 				None => (paint, transform),
@@ -388,14 +385,11 @@ impl ItemCompositing<'_> {
 		// Effects change nothing visible about content without edges, like a color or gradient layer filling everything
 		let RenderBoundingBox::Rectangle(bounds) = bounds() else { return None };
 
-		// The paint overlays' paints that aren't solid colors, drawn as markup in the user space, where the content's bounds fit those without a placement
+		// The effects' drawn paints, as markup in the user space, where the content's bounds fit those without a placement
 		let paint_params = render_params.for_pattern();
 		let paints: Vec<String> = effects
 			.operations()
-			.filter_map(|operation| match operation {
-				EffectOperation::PaintOverlay { paint, .. } => Some(paint),
-				_ => None,
-			})
+			.flat_map(|operation| operation.drawn_paints().cloned().collect::<Vec<_>>())
 			.map(|paint| {
 				let paint = fitted_paint(&paint, bounds).unwrap_or(paint);
 				let mut paint_render = SvgRender::new();
@@ -967,15 +961,40 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				let strength = primitives.shaped(&strength, 100., contour);
 				primitives.shade_within(&mut full, &mut filled, &strength, color, blend_mode);
 			}
-			EffectOperation::Outline { color, blend_mode, weight, align } => {
+			EffectOperation::Outline {
+				ref paint,
+				blend_mode,
+				weight,
+				align,
+				contour_gradient,
+			} => {
+				let Some(fill) = graphic_types::OutlineFill::of(paint, contour_gradient) else { continue };
+
+				// A drawn paint is embedded as an image cut to the bands. SVG measures no distances from edges, so a contour gradient paints its middle color across the outline.
+				let drawn = match fill {
+					graphic_types::OutlineFill::Drawn(_) => match paints.next() {
+						Some(markup) => Some(primitives.paint_image(markup, region)),
+						None => continue,
+					},
+					_ => None,
+				};
+				let painted = |primitives: &mut SvgFilterPrimitives, band: &str| match (&fill, &drawn) {
+					(graphic_types::OutlineFill::Solid(color), _) => primitives.tint(band, *color),
+					(_, Some(drawn)) => primitives.push("feComposite", &format!(r#"in="{drawn}" in2="{band}" operator="in""#), ""),
+					(graphic_types::OutlineFill::ContourGradient(gradient), _) => primitives.tint(band, gradient.color_at(0.5, 1., false)),
+					_ => band.to_string(),
+				};
+
 				let (outside, inside) = outline_extents(weight * length_scale, align);
 				if outside >= 0.01 {
-					let coverage = primitives.edge_band(&full, outside, false);
-					primitives.shade_beneath(&mut beneath, &coverage, color, blend_mode, true);
+					let band = primitives.edge_band(&full, outside, false);
+					let tinted = painted(&mut primitives, &band);
+					primitives.place_beneath(&mut beneath, tinted, blend_mode, true);
 				}
 				if inside >= 0.01 {
-					let coverage = primitives.edge_band(&full, inside, true);
-					primitives.shade_within(&mut full, &mut filled, &coverage, color, blend_mode);
+					let band = primitives.edge_band(&full, inside, true);
+					let tinted = painted(&mut primitives, &band);
+					primitives.place_within(&mut full, &mut filled, &tinted, blend_mode);
 				}
 			}
 			// SVG measures no distances from edges, so a chiseled bevel's slopes are rounded like a smooth one's
@@ -4943,10 +4962,11 @@ mod tests {
 
 		// A centered outline draws half its weight on each side, outside beneath the content and inside within it
 		let outline = filter(EffectOperation::Outline {
-			color: Color::BLACK,
+			paint: Color::BLACK.into(),
 			blend_mode: core_types::blending::BlendMode::Normal,
 			weight: 4.,
 			align: StrokeAlign::Center,
+			contour_gradient: false,
 		});
 		assert_eq!(outline.matches(r#"stdDeviation="1""#).count(), 2, "{outline}");
 		assert_eq!(outline.matches(r#"k2="1" k3="1""#).count(), 2, "placed within the content, then above what lies beneath it: {outline}");

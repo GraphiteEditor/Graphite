@@ -430,3 +430,50 @@ impl RasterKernel for GlowTint {
 		Wgsl::function(include_str!("wgsl/effect_glow_tint.wgsl"))
 	}
 }
+
+gpu_params! {
+	/// A band's coverage (input 0) of a contour gradient run across an outline, from each texel's nearest seeds inside the content (input 1) and outside it (input 2):
+	/// its place starts `start` texels past the edge and spans `span` inward, looked up in the `gradient`'s straight gamma-encoded samples and faded by its `opacity`.
+	#[derive(Clone)]
+	pub struct ContourGradientBand {
+		pub gradient: Lut1d,
+		pub opacity: f32,
+		pub start: f32,
+		pub span: f32,
+	}
+}
+
+impl ContourGradientBand {
+	/// The kernel painting a band with the `fill`'s gradient from `start` and across `span` texels, or `None` for a solid fill.
+	pub fn new(fill: &GlowFill, start: f64, span: f64) -> Option<Self> {
+		let (samples, opacity) = fill.gradient_samples(GRADIENT_TABLE_SIZE)?;
+		let entries = samples.into_iter().map(|[red, green, blue, alpha]| Color::from_rgbaf32_unchecked(red, green, blue, alpha)).collect();
+
+		Some(Self {
+			gradient: Lut1d(entries),
+			opacity,
+			start: start as f32,
+			span: span as f32,
+		})
+	}
+}
+
+impl RasterKernel for ContourGradientBand {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_contour_gradient_band.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// A band's coverage (input 0) of a straight-alpha linear-light paint (input 1).
+	#[derive(Clone)]
+	pub struct PaintBand {}
+}
+
+impl RasterKernel for PaintBand {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_paint_band.wgsl"))
+	}
+}

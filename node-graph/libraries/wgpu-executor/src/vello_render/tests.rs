@@ -387,12 +387,9 @@ fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill
 
 	let square = Rect::new(min, min, max, max);
 
-	// The paint overlays' paints, drawn as the renderer does for content placed in the scene's space
+	// The effects' drawn paints, drawn as the renderer does for content placed in the scene's space
 	let paints: Vec<graphic_types::Graphic> = (effects.iter())
-		.filter_map(|operation| match operation {
-			graphic_types::EffectOperation::PaintOverlay { paint, .. } => Some(paint),
-			_ => None,
-		})
+		.flat_map(|operation| operation.drawn_paints())
 		.map(|paint| graphic_types::fitted_paint(paint, [glam::DVec2::splat(min), glam::DVec2::splat(max)]).unwrap_or_else(|| paint.clone()))
 		.collect();
 	let mut draw_paint = |index: usize, scene: &mut VelloSceneBuilder| {
@@ -612,6 +609,7 @@ fn precise_and_gradient_glows_fall_off_as_they_should() {
 fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	use core_types::Color as GraphicColor;
 	use glam::DVec2;
+	use graphic_types::vector_types::gradient::{Gradient, GradientStop};
 	use graphic_types::vector_types::vector::style::StrokeAlign;
 	use graphic_types::{BevelDirection, BevelStyle, EffectOperation, GlowSource};
 
@@ -639,10 +637,11 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 
 	// An outline outside the edge rounds the corners it grows around, and one inside stays within the content
 	let outline = |align| EffectOperation::Outline {
-		color: black,
+		paint: black.into(),
 		blend_mode: core_types::blending::BlendMode::Normal,
 		weight: 5.,
 		align,
+		contour_gradient: false,
 	};
 	let Some(pixels) = render_square(outline(StrokeAlign::Outside)) else { return };
 	assert_eq!(pixel(&pixels, size, 26, 55), [0, 0, 0, 255], "within the weight of the edge");
@@ -654,6 +653,41 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	assert_eq!(pixel(&pixels, size, 32, 55), [0, 0, 0, 255], "inside the edge");
 	assert_eq!(pixel(&pixels, size, 40, 55), white, "past the weight inside");
 	assert_eq!(pixel(&pixels, size, 28, 55)[3], clear, "nothing outside");
+
+	// A contour gradient starts at the outline's outer edge and ends at its inner edge, around the corners too
+	let stops = [(0., GraphicColor::RED), (1., GraphicColor::BLUE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
+	let contour_gradient = EffectOperation::Outline {
+		paint: Gradient::new(stops).into(),
+		blend_mode: core_types::blending::BlendMode::Normal,
+		weight: 10.,
+		align: StrokeAlign::Center,
+		contour_gradient: true,
+	};
+	let at_start = |[red, _, blue, alpha]: [u8; 4]| red as i32 > blue as i32 + 100 && alpha == 255;
+	let at_end = |[red, _, blue, alpha]: [u8; 4]| blue as i32 > red as i32 + 100 && alpha == 255;
+	let Some(pixels) = render_square(contour_gradient) else { return };
+	for (x, y) in [(25, 55), (55, 84), (27, 27)] {
+		assert!(at_start(pixel(&pixels, size, x, y)), "the start at the outer edge ({x}, {y}): {:?}", pixel(&pixels, size, x, y));
+	}
+	for (x, y) in [(34, 55), (55, 75), (33, 33)] {
+		assert!(at_end(pixel(&pixels, size, x, y)), "the end at the inner edge ({x}, {y}): {:?}", pixel(&pixels, size, x, y));
+	}
+	assert_eq!(pixel(&pixels, size, 55, 55), white, "the content within the outline");
+
+	// A gradient placed from 20 to 90 runs across the content and the outline's reach outside it
+	let across_outline = DAffine2::from_translation(glam::DVec2::splat(20.)) * DAffine2::from_scale(glam::DVec2::splat(70.));
+	let placed = EffectOperation::Outline {
+		paint: core_types::list::Item::new_from_element(Gradient::new(stops))
+			.with_attribute(core_types::ATTR_TRANSFORM, across_outline)
+			.into(),
+		blend_mode: core_types::blending::BlendMode::Normal,
+		weight: 10.,
+		align: StrokeAlign::Outside,
+		contour_gradient: false,
+	};
+	let Some(pixels) = render_square(placed) else { return };
+	assert!(at_start(pixel(&pixels, size, 21, 55)), "the start at the outline's left edge: {:?}", pixel(&pixels, size, 21, 55));
+	assert!(at_end(pixel(&pixels, size, 88, 55)), "the end at its right edge: {:?}", pixel(&pixels, size, 88, 55));
 
 	// Lit from the upper left, a raised bevel's top slope catches the highlight and its bottom slope falls into shadow, which swap when it sinks
 	let bevel = |style, direction| EffectOperation::BevelAndEmboss {
@@ -958,22 +992,25 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 		vec![satin(shadow_color, DVec2::new(7., 3.), 6., true)],
 		vec![satin(shadow_color, DVec2::new(-4., 9.), 3., false)],
 		vec![EffectOperation::Outline {
-			color: shadow_color,
+			paint: shadow_color.into(),
 			blend_mode: core_types::blending::BlendMode::Normal,
 			weight: 6.,
 			align: StrokeAlign::Outside,
+			contour_gradient: false,
 		}],
 		vec![EffectOperation::Outline {
-			color: shadow_color,
+			paint: shadow_color.into(),
 			blend_mode: core_types::blending::BlendMode::Normal,
 			weight: 5.,
 			align: StrokeAlign::Inside,
+			contour_gradient: false,
 		}],
 		vec![EffectOperation::Outline {
-			color: shadow_color,
+			paint: shadow_color.into(),
 			blend_mode: core_types::blending::BlendMode::Normal,
 			weight: 9.,
 			align: StrokeAlign::Center,
+			contour_gradient: false,
 		}],
 		vec![bevel(BevelStyle::InnerBevel, BevelDirection::Up, 8., 0.)],
 		vec![bevel(BevelStyle::OuterBevel, BevelDirection::Down, 6., 2.)],
@@ -1484,10 +1521,11 @@ fn outlines_place_antialiased_edges_by_their_coverage() {
 	// The square's left edge runs through the middle of a column of pixels, so an outline 5 pixels wide outside it ends through the middle of another
 	let size = UVec2::new(128, 128);
 	let outline = EffectOperation::Outline {
-		color: GraphicColor::BLACK,
+		paint: GraphicColor::BLACK.into(),
 		blend_mode: core_types::blending::BlendMode::Normal,
 		weight: 5.,
 		align: StrokeAlign::Outside,
+		contour_gradient: false,
 	};
 	let Some(pixels) = render_square_with_effects(vec![outline], 1., 30.5, 80.5, size) else { return };
 
