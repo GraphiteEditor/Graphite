@@ -1745,7 +1745,6 @@ impl EffectOperation {
 			| Self::HighPass { .. }
 			| Self::AddNoise { .. }
 			| Self::Dissolve { .. }
-			| Self::BackgroundBlur { .. }
 			| Self::Adjustment(_) => false,
 		}
 	}
