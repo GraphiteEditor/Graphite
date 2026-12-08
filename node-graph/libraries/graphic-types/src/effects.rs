@@ -10,6 +10,7 @@ use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
 use core_types::graphene_hash::CacheHash;
 use core_types::list::{ATTR_EFFECTS, Item, List};
+use core_types::transfer_curve::TransferCurve;
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2, DVec3};
 use std::fmt::Debug;
@@ -107,6 +108,30 @@ pub enum GlowSource {
 	Center,
 }
 
+/// The offset a shadow cast by light from `angle` (in degrees counterclockwise from the right) falls at `distance` from the content, in the document's y-down space.
+pub fn shadow_offset(angle: f64, distance: f64) -> DVec2 {
+	let angle = angle.to_radians();
+	DVec2::new(-angle.cos(), angle.sin()) * distance
+}
+
+/// How a shadow or glow of `size` splits into the round grow its `spread` percentage hardens and the tent blur softening the rest, both lengths in the same units.
+/// The grow is whole units, and a tent narrower than two units widens to two, so that any softening shows.
+pub fn grow_and_tent(size: f64, spread: f64) -> (f64, f64) {
+	let size = size.max(0.);
+	let grow = (size * spread.clamp(0., 100.) / 100. + 0.5).floor().min(size);
+	let tent = size - grow;
+
+	// Narrower tents are scaled up to two units, joining the identity at zero without a jump
+	let tent = if tent >= 2. { tent } else { (2. * tent).min(2.) };
+	(grow, tent)
+}
+
+/// Maps a shadow or glow's strength from 0 to 1 through its `range` percentage, which strengthens it so it reaches full strength at that fraction, and then its `contour`.
+pub fn shape_strength(strength: f64, range: f64, contour: &impl Fn(f64) -> f64) -> f64 {
+	let range = range.clamp(1., 100.) / 100.;
+	contour((strength / range).clamp(0., 1.)).clamp(0., 1.)
+}
+
 /// Which slopes a bevel shapes from the content's edges.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -190,10 +215,11 @@ impl Effect {
 		*self.0.element()
 	}
 
-	/// Decodes the parameters into an [`EffectOperation`], falling back to the default for any absent attribute.
+	/// Decodes the parameters into an [`EffectOperation`], falling back to the default for any absent attribute and to zero for any length that isn't finite.
 	pub fn operation(&self) -> EffectOperation {
 		let mut operation = EffectOperation::placeholder(self.kind());
 		operation.visit_parameters(&mut ReadParameters(&self.0));
+		let operation = operation.with_finite_lengths();
 
 		// A solid paint mixes the same into every pixel, so the renderers carry it out with the other adjustments
 		match operation {
@@ -289,35 +315,47 @@ pub enum EffectOperation {
 		gamma: bool,
 	},
 	DropShadow {
+		/// With the shadow's opacity.
 		color: Color,
-		offset: DVec2,
-		blur: f64,
+		/// The direction the light comes from, in degrees counterclockwise from the right.
+		angle: f64,
+		distance: f64,
+		/// The percentage of the size that hardens into a grow of the silhouette rather than softening.
 		spread: f64,
+		size: f64,
+		contour: TransferCurve,
+		/// Whether the content hides the shadow where it covers it, even where a fill fades the content.
+		knockout: bool,
 	},
 	InnerShadow {
 		color: Color,
-		offset: DVec2,
-		blur: f64,
-		spread: f64,
+		angle: f64,
+		distance: f64,
+		/// The percentage of the size that hardens into a grow inward from the edges rather than softening.
+		choke: f64,
+		size: f64,
+		contour: TransferCurve,
 	},
 	OuterGlow {
 		color: Color,
-		blur: f64,
 		spread: f64,
+		size: f64,
 	},
 	InnerGlow {
 		color: Color,
-		blur: f64,
-		/// How far the glow grows into the content before it softens.
-		choke: f64,
 		source: GlowSource,
+		/// The percentage of the size that hardens into a grow inward from the edges rather than softening.
+		choke: f64,
+		size: f64,
 	},
 	Satin {
 		color: Color,
-		/// How far each of the two casts of the silhouette is moved, in opposite directions.
-		offset: DVec2,
-		blur: f64,
+		/// The direction each of the two casts of the silhouette is moved along, one each way, in degrees counterclockwise from the right.
+		angle: f64,
+		distance: f64,
+		size: f64,
 		invert: bool,
+		contour: TransferCurve,
 	},
 	Outline {
 		color: Color,
@@ -391,15 +429,44 @@ impl EffectOperation {
 		// A Gaussian is negligible past three standard deviations
 		match self {
 			Self::Blur { radius, .. } => 3. * radius.max(0.),
-			Self::DropShadow { offset, blur, spread, .. } => offset.length() + spread.max(0.) + 3. * blur.max(0.),
-			Self::InnerShadow { offset, blur, .. } => offset.length() + 3. * blur.max(0.),
-			Self::OuterGlow { blur, spread, .. } => spread.max(0.) + 3. * blur.max(0.),
-			Self::InnerGlow { blur, choke, .. } => choke.max(0.) + 3. * blur.max(0.),
-			Self::Satin { offset, blur, .. } => offset.length() + 3. * blur.max(0.),
+			// An inner shadow paints within the content but reads this far out to find the edges it casts from.
+			// Shadows and glows end within their size, past which a precise glow fades over one more unit.
+			Self::DropShadow { distance, size, .. } | Self::InnerShadow { distance, size, .. } => distance.abs() + size.max(0.) + 1.,
+			Self::OuterGlow { size, .. } => size.max(0.) + 1.,
+			Self::InnerGlow { size, .. } => size.max(0.) + 1.,
+			Self::Satin { distance, size, .. } => distance.abs() + size.max(0.) + 1.,
 			Self::Outline { weight, .. } => weight.max(0.),
 			Self::BevelAndEmboss { size, soften, .. } => size.max(0.) + 3. * (soften.max(0.) + bevel_smoothing(*size)),
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => 0.,
 		}
+	}
+
+	/// This operation with each length that isn't finite (like one computed by dividing by zero) made zero, since no renderer can carry it out.
+	fn with_finite_lengths(mut self) -> Self {
+		let finite = |length: &mut f64| {
+			if !length.is_finite() {
+				*length = 0.;
+			}
+		};
+
+		match &mut self {
+			Self::Blur { radius, .. } => finite(radius),
+			Self::DropShadow { angle, distance, spread, size, .. }
+			| Self::InnerShadow {
+				angle, distance, choke: spread, size, ..
+			} => {
+				[angle, distance, spread, size].into_iter().for_each(finite);
+			}
+			Self::OuterGlow { spread, size, .. } => [spread, size].into_iter().for_each(finite),
+			Self::InnerGlow { choke, size, .. } => [choke, size].into_iter().for_each(finite),
+			Self::Satin { angle, distance, size, .. } => [angle, distance, size].into_iter().for_each(finite),
+			Self::Outline { weight, .. } => finite(weight),
+			Self::BevelAndEmboss {
+				depth, size, soften, angle, altitude, ..
+			} => [depth, size, soften, angle, altitude].into_iter().for_each(finite),
+			Self::PaintOverlay { .. } | Self::Adjustment(_) => {}
+		}
+		self
 	}
 
 	/// An operation of this kind with arbitrary parameters, for a visitor to fill in.
@@ -412,32 +479,39 @@ impl EffectOperation {
 			},
 			EffectKind::DropShadow => Self::DropShadow {
 				color: Color::TRANSPARENT,
-				offset: DVec2::ZERO,
-				blur: 0.,
+				angle: 0.,
+				distance: 0.,
 				spread: 0.,
+				size: 0.,
+				contour: TransferCurve::default(),
+				knockout: false,
 			},
 			EffectKind::InnerShadow => Self::InnerShadow {
 				color: Color::TRANSPARENT,
-				offset: DVec2::ZERO,
-				blur: 0.,
-				spread: 0.,
+				angle: 0.,
+				distance: 0.,
+				choke: 0.,
+				size: 0.,
+				contour: TransferCurve::default(),
 			},
 			EffectKind::OuterGlow => Self::OuterGlow {
 				color: Color::TRANSPARENT,
-				blur: 0.,
 				spread: 0.,
+				size: 0.,
 			},
 			EffectKind::InnerGlow => Self::InnerGlow {
 				color: Color::TRANSPARENT,
-				blur: 0.,
-				choke: 0.,
 				source: GlowSource::default(),
+				choke: 0.,
+				size: 0.,
 			},
 			EffectKind::Satin => Self::Satin {
 				color: Color::TRANSPARENT,
-				offset: DVec2::ZERO,
-				blur: 0.,
+				angle: 0.,
+				distance: 0.,
+				size: 0.,
 				invert: false,
+				contour: TransferCurve::default(),
 			},
 			EffectKind::Outline => Self::Outline {
 				color: Color::TRANSPARENT,
@@ -499,35 +573,74 @@ impl EffectOperation {
 	}
 
 	/// Visits each parameter with the attribute it rides and its implicit default, the one listing that writing and reading rows share.
+	/// For PSD interop, the defaults are those of layer styles, so imported ones that leave a setting out read the same.
 	fn visit_parameters(&mut self, visitor: &mut impl ParameterVisitor) {
+		let shadow_color = Color::from(SRGBA8::new(0, 0, 0, 0xbf));
+		let glow_color = Color::from(SRGBA8::new(0xff, 0xff, 0xbe, 0xbf));
+
 		match self {
 			Self::Blur { radius, box_blur, gamma } => {
 				visitor.parameter("radius", radius, 0.);
 				visitor.parameter("box_blur", box_blur, false);
 				visitor.parameter("gamma", gamma, false);
 			}
-			Self::DropShadow { color, offset, blur, spread } | Self::InnerShadow { color, offset, blur, spread } => {
-				visitor.parameter("color", color, Color::from(SRGBA8::new(0, 0, 0, 0x80)));
-				visitor.parameter("offset", offset, DVec2::splat(4.));
-				visitor.parameter("blur", blur, 4.);
+			Self::DropShadow {
+				color,
+				angle,
+				distance,
+				spread,
+				size,
+				contour,
+				knockout,
+			} => {
+				visitor.parameter("color", color, shadow_color);
+				visitor.parameter("angle", angle, 120.);
+				visitor.parameter("distance", distance, 5.);
 				visitor.parameter("spread", spread, 0.);
+				visitor.parameter("size", size, 5.);
+				visitor.parameter("contour", contour, TransferCurve::default());
+				visitor.parameter("knockout", knockout, true);
 			}
-			Self::OuterGlow { color, blur, spread } => {
-				visitor.parameter("color", color, Color::from(SRGBA8::new(0xff, 0xff, 0xbe, 0xbf)));
-				visitor.parameter("blur", blur, 8.);
-				visitor.parameter("spread", spread, 0.);
-			}
-			Self::InnerGlow { color, blur, choke, source } => {
-				visitor.parameter("color", color, Color::from(SRGBA8::new(0xff, 0xff, 0xbe, 0xbf)));
-				visitor.parameter("blur", blur, 8.);
+			Self::InnerShadow {
+				color,
+				angle,
+				distance,
+				choke,
+				size,
+				contour,
+			} => {
+				visitor.parameter("color", color, shadow_color);
+				visitor.parameter("angle", angle, 120.);
+				visitor.parameter("distance", distance, 5.);
 				visitor.parameter("choke", choke, 0.);
-				visitor.parameter("source", source, GlowSource::default());
+				visitor.parameter("size", size, 5.);
+				visitor.parameter("contour", contour, TransferCurve::default());
 			}
-			Self::Satin { color, offset, blur, invert } => {
+			Self::OuterGlow { color, spread, size } => {
+				visitor.parameter("color", color, glow_color);
+				visitor.parameter("spread", spread, 0.);
+				visitor.parameter("size", size, 5.);
+			}
+			Self::InnerGlow { color, source, choke, size } => {
+				visitor.parameter("color", color, glow_color);
+				visitor.parameter("source", source, GlowSource::default());
+				visitor.parameter("choke", choke, 0.);
+				visitor.parameter("size", size, 5.);
+			}
+			Self::Satin {
+				color,
+				angle,
+				distance,
+				size,
+				invert,
+				contour,
+			} => {
 				visitor.parameter("color", color, Color::from(SRGBA8::new(0, 0, 0, 0x80)));
-				visitor.parameter("offset", offset, DVec2::new(10., 4.));
-				visitor.parameter("blur", blur, 14.);
+				visitor.parameter("angle", angle, 19.);
+				visitor.parameter("distance", distance, 11.);
+				visitor.parameter("size", size, 14.);
 				visitor.parameter("invert", invert, true);
+				visitor.parameter("contour", contour, TransferCurve::default());
 			}
 			Self::Outline { color, weight, align } => {
 				visitor.parameter("color", color, Color::BLACK);
@@ -610,26 +723,30 @@ mod tests {
 			EffectOperation::default_for(EffectKind::DropShadow),
 			EffectOperation::InnerShadow {
 				color: Color::RED,
-				offset: DVec2::new(-2., 3.),
-				blur: 1.,
-				spread: 5.,
+				angle: 30.,
+				distance: 3.,
+				choke: 25.,
+				size: 6.,
+				contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::ONE]),
 			},
 			EffectOperation::OuterGlow {
 				color: Color::BLUE,
-				blur: 8.,
-				spread: 2.,
+				spread: 10.,
+				size: 8.,
 			},
 			EffectOperation::InnerGlow {
 				color: Color::GREEN,
-				blur: 3.,
-				choke: 1.,
 				source: GlowSource::Center,
+				choke: 20.,
+				size: 3.,
 			},
 			EffectOperation::Satin {
 				color: Color::BLACK,
-				offset: DVec2::new(5., -6.),
-				blur: 2.,
+				angle: 45.,
+				distance: 6.,
+				size: 2.,
 				invert: false,
+				contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::ONE]),
 			},
 			EffectOperation::Outline {
 				color: Color::RED,
@@ -733,9 +850,12 @@ mod tests {
 	fn effects_that_change_nothing_reach_nowhere() {
 		let shadow = EffectOperation::DropShadow {
 			color: Color::TRANSPARENT,
-			offset: DVec2::new(10., 0.),
-			blur: 5.,
-			spread: 2.,
+			angle: 180.,
+			distance: 10.,
+			spread: 20.,
+			size: 5.,
+			contour: TransferCurve::default(),
+			knockout: true,
 		};
 		let blur = EffectOperation::Blur {
 			radius: 4.,
@@ -750,5 +870,44 @@ mod tests {
 		let blurred = Effects::from_operations([shadow, blur]);
 		assert!(!blurred.changes_nothing());
 		assert_eq!(blurred.reach(), 12., "only the blur reaches past the content");
+	}
+
+	#[test]
+	fn lengths_that_arent_finite_decode_as_zero() {
+		let row = Effect::new(&EffectOperation::DropShadow {
+			color: Color::BLACK,
+			angle: 90.,
+			distance: f64::NAN,
+			spread: 3.,
+			size: f64::INFINITY,
+			contour: TransferCurve::default(),
+			knockout: true,
+		});
+
+		let EffectOperation::DropShadow { distance, spread, size, .. } = row.operation() else {
+			panic!("the row changed kind")
+		};
+		assert_eq!((distance, spread, size), (0., 3., 0.));
+	}
+
+	#[test]
+	fn shadows_fall_away_from_the_light() {
+		// Light from the upper left casts the shadow down and to the right
+		let offset = shadow_offset(120., 10.);
+		assert!((offset - DVec2::new(5., 10. * 60_f64.to_radians().sin())).length() < 1e-9);
+		assert!((shadow_offset(90., 5.) - DVec2::new(0., 5.)).length() < 1e-9);
+	}
+
+	#[test]
+	fn spread_hardens_whole_units_of_the_size() {
+		assert_eq!(grow_and_tent(16., 0.), (0., 16.));
+		assert_eq!(grow_and_tent(16., 50.), (8., 8.));
+		// Growing by 3.3 rounds to 3, and by 3.5 rounds up to 4
+		assert_eq!(grow_and_tent(10., 33.), (3., 7.));
+		assert_eq!(grow_and_tent(7., 50.), (4., 3.));
+		assert_eq!(grow_and_tent(16., 100.), (16., 0.));
+		// A tent of one unit softens like one of two
+		assert_eq!(grow_and_tent(1., 0.), (0., 2.));
+		assert_eq!(grow_and_tent(3., 50.), (2., 2.));
 	}
 }

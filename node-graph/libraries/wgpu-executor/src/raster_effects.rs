@@ -2,19 +2,20 @@
 //! for the renderer drawing an effects group and for the nodes and the Eager node carrying out a raster's effects into its pixels.
 
 use crate::WgpuPipelineCache;
-use crate::raster_kernel::{MAX_FRAME_SIDE, adjust_raster, blur_raster, run_raster_kernel, run_raster_kernel_with_format};
+use crate::raster_kernel::{MAX_FRAME_SIDE, adjust_raster, blur_raster, blur_raster_shaped, run_raster_kernel, run_raster_kernel_with_format};
 use crate::shader_runtime::raster_kernel_runtime::RasterKernelInput;
 use core_types::list::{ATTR_EFFECTS, Item};
 use core_types::math::quad::Quad;
 use core_types::ops::Convert;
+use core_types::transfer_curve::TransferCurve;
 use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
-use graphic_types::effects::{bevel_light, bevel_smoothing, fitted_paint, outline_extents};
+use graphic_types::effects::{bevel_light, bevel_smoothing, fitted_paint, grow_and_tent, outline_extents, shadow_offset};
 use graphic_types::{Adjustment, BevelDirection, EffectOperation, Effects, GlowSource, Graphic};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
-use raster_kernels::blur::BlurSpace;
+use raster_kernels::blur::{BlurShape, BlurSpace};
 use raster_kernels::effects::*;
 use raster_types::{CPU, GPU, Raster, Storage};
 use rendering::vello_scene_builder::VelloSceneBuilder;
@@ -156,6 +157,8 @@ pub struct EffectsPass<'a> {
 	adjustments: Vec<Adjustment>,
 	/// How many paint overlays have been carried out.
 	paint_overlays: usize,
+	/// How much the fill fades the content but not the shadows and glows cast from it.
+	fill: f32,
 }
 
 impl<'a> EffectsPass<'a> {
@@ -165,7 +168,7 @@ impl<'a> EffectsPass<'a> {
 		let full = encode(1.)?;
 		let filled = if fill < 1. { Some(encode(fill)?) } else { None };
 
-		Ok(Self::with_images(full, filled, size, lengths_to_pixels, pipeline))
+		Ok(Self::with_images(full, filled, fill, size, lengths_to_pixels, pipeline))
 	}
 
 	/// Starts the effects of `content` already in the channels the kernels work with, as Vello GPU renders it, whose pixels `lengths_to_pixels` maps the effects' lengths onto.
@@ -182,10 +185,10 @@ impl<'a> EffectsPass<'a> {
 			false => None,
 		};
 
-		Ok(Self::with_images(content, filled, size, lengths_to_pixels, pipeline))
+		Ok(Self::with_images(content, filled, fill, size, lengths_to_pixels, pipeline))
 	}
 
-	fn with_images(full: Raster<GPU>, filled: Option<Raster<GPU>>, size: UVec2, lengths_to_pixels: DMat2, pipeline: &'a WgpuPipelineCache) -> Self {
+	fn with_images(full: Raster<GPU>, filled: Option<Raster<GPU>>, fill: f32, size: UVec2, lengths_to_pixels: DMat2, pipeline: &'a WgpuPipelineCache) -> Self {
 		Self {
 			pipeline,
 			lengths_to_pixels,
@@ -195,6 +198,7 @@ impl<'a> EffectsPass<'a> {
 			beneath: None,
 			adjustments: Vec::new(),
 			paint_overlays: 0,
+			fill,
 		}
 	}
 
@@ -224,9 +228,9 @@ impl<'a> EffectsPass<'a> {
 				// What lies beneath blurs together with the content
 				if let Some(beneath) = self.beneath.take() {
 					if let Some(filled) = &self.filled {
-						self.filled = Some(self.composite_beneath(filled, &beneath, &self.full)?);
+						self.filled = Some(self.composite_beneath(filled, &beneath)?);
 					}
-					self.full = self.composite_beneath(&self.full, &beneath, &self.full)?;
+					self.full = self.composite_beneath(&self.full, &beneath)?;
 				}
 
 				self.full = self.blur_image(&self.full, radius, box_blur, gamma)?;
@@ -234,37 +238,71 @@ impl<'a> EffectsPass<'a> {
 					self.filled = Some(self.blur_image(filled, radius, box_blur, gamma)?);
 				}
 			}
-			EffectOperation::DropShadow { color, offset, blur, spread } => {
-				let coverage = self.cast(lengths_to_pixels * offset, blur * length_scale, spread * length_scale, false)?;
-				self.accumulate(&coverage, color)?;
+			EffectOperation::DropShadow {
+				color,
+				angle,
+				distance,
+				spread,
+				size,
+				ref contour,
+				knockout,
+			} => {
+				let silhouette = self.silhouette(lengths_to_pixels * shadow_offset(angle, distance), false)?;
+				let strength = self.cast_strength(silhouette, size * length_scale, spread)?;
+				let strength = self.shaped(strength, 100., contour)?;
+				self.accumulate(&strength, color, knockout)?;
 			}
-			EffectOperation::OuterGlow { color, blur, spread } => {
-				let coverage = self.cast(DVec2::ZERO, blur * length_scale, spread * length_scale, false)?;
-				self.accumulate(&coverage, color)?;
+			EffectOperation::OuterGlow { color, spread, size } => {
+				let silhouette = self.silhouette(DVec2::ZERO, false)?;
+				let strength = self.cast_strength(silhouette, size * length_scale, spread)?;
+				self.accumulate(&strength, color, true)?;
 			}
-			EffectOperation::InnerShadow { color, offset, blur, spread } => {
-				let coverage = self.cast(lengths_to_pixels * offset, blur * length_scale, spread * length_scale, true)?;
-				self.shade_within(&coverage, color)?;
+			EffectOperation::InnerShadow {
+				color,
+				angle,
+				distance,
+				choke,
+				size,
+				ref contour,
+			} => {
+				// Cast from the area outside the content, which the margin and anything moved in from past it belong to
+				let outside = self.silhouette(lengths_to_pixels * shadow_offset(angle, distance), true)?;
+				let strength = self.cast_strength(outside, size * length_scale, choke)?;
+				let strength = self.shaped(strength, 100., contour)?;
+				self.shade_within(&strength, color)?;
 			}
-			EffectOperation::InnerGlow { color, blur, choke, source } => {
-				let mut coverage = self.cast(DVec2::ZERO, blur * length_scale, choke * length_scale, true)?;
+			EffectOperation::InnerGlow { color, source, choke, size } => {
+				// A glow from the center is strongest where the glow from the edges is weakest
+				let outside = self.silhouette(DVec2::ZERO, true)?;
+				let mut strength = self.cast_strength(outside, size * length_scale, choke)?;
 				if source == GlowSource::Center {
-					coverage = self.run(&InvertCoverage {}, &[&coverage])?;
+					strength = self.run(&InvertCoverage {}, &[&strength])?;
 				}
-				self.shade_within(&coverage, color)?;
+				self.shade_within(&strength, color)?;
 			}
-			EffectOperation::Satin { color, offset, blur, invert } => {
-				let offset = lengths_to_pixels * offset;
-				let forward = self.cast(offset, blur * length_scale, 0., false)?;
-				let backward = self.cast(-offset, blur * length_scale, 0., false)?;
-				let coverage = self.run(&SatinShading { invert }, &[&forward, &backward])?;
-				self.shade_within(&coverage, color)?;
+			EffectOperation::Satin {
+				color,
+				angle,
+				distance,
+				size,
+				invert,
+				ref contour,
+			} => {
+				// The difference between the silhouette cast both ways along the offset, softened by the size
+				let offset = lengths_to_pixels * shadow_offset(angle, distance);
+				let forward = self.silhouette(offset, false)?;
+				let forward = self.cast_strength(forward, size * length_scale, 0.)?;
+				let backward = self.silhouette(-offset, false)?;
+				let backward = self.cast_strength(backward, size * length_scale, 0.)?;
+				let strength = self.run(&SatinShading { invert }, &[&forward, &backward])?;
+				let strength = self.shaped(strength, 100., contour)?;
+				self.shade_within(&strength, color)?;
 			}
 			EffectOperation::Outline { color, weight, align } => {
 				let (outside, inside) = outline_extents(weight * length_scale, align);
 				if outside >= NEGLIGIBLE_LENGTH {
 					let coverage = self.edge_band(outside, false)?;
-					self.accumulate(&coverage, color)?;
+					self.accumulate(&coverage, color, true)?;
 				}
 				if inside >= NEGLIGIBLE_LENGTH {
 					let coverage = self.edge_band(inside, true)?;
@@ -288,8 +326,8 @@ impl<'a> EffectsPass<'a> {
 				}
 
 				// The surface's height, rounded by a blur, lit from the light's direction into its highlights and shadows
-				let to_inside = self.nearest_across_edge(size, false)?;
-				let to_outside = self.nearest_across_edge(size, true)?;
+				let to_inside = self.nearest_seeds(&self.full, size, false)?;
+				let to_outside = self.nearest_seeds(&self.full, size, true)?;
 				let kernel = BevelHeight {
 					size: size as f32,
 					style: style as u32,
@@ -315,7 +353,7 @@ impl<'a> EffectsPass<'a> {
 						coverage = blur_raster(&coverage, soften, false, BlurSpace::Premultiplied, self.pipeline)?;
 					}
 
-					self.accumulate(&coverage, color)?;
+					self.accumulate(&coverage, color, true)?;
 					self.shade_within(&coverage, color)?;
 				}
 			}
@@ -343,7 +381,7 @@ impl<'a> EffectsPass<'a> {
 		self.adjust()?;
 		let shown = self.filled.as_ref().unwrap_or(&self.full);
 		let result = match &self.beneath {
-			Some(beneath) => self.composite_beneath(shown, beneath, &self.full)?,
+			Some(beneath) => self.composite_beneath(shown, beneath)?,
 			None => shown.clone(),
 		};
 		self.run(&EffectDecode {}, &[&result])
@@ -354,7 +392,7 @@ impl<'a> EffectsPass<'a> {
 		self.adjust()?;
 		let shown = self.filled.as_ref().unwrap_or(&self.full);
 		match &self.beneath {
-			Some(beneath) => self.run_into(&CompositeBeneath {}, &[shown, beneath, &self.full], format),
+			Some(beneath) => self.run_into(&CompositeBeneath {}, &[shown, beneath], format),
 			None if shown.texture().is_some_and(|texture| texture.format() == format) => Ok(shown.clone()),
 			None => self.run_into(&Fade { amount: 1. }, &[shown], format),
 		}
@@ -421,59 +459,57 @@ impl<'a> EffectsPass<'a> {
 		self.run(&EffectEncode { amount: 1. }, &[&blurred])
 	}
 
-	/// The coverage of the content's silhouette (or of the area outside it, if `inverse`), cast by `offset`, grown by `spread` and softened by `blur`, all in pixels.
-	fn cast(&self, offset: DVec2, blur: f64, spread: f64, inverse: bool) -> Result<Raster<GPU>, NodeError> {
+	/// The coverage of the content's silhouette (or of the area outside it, if `inverse`), cast by `offset` pixels.
+	fn silhouette(&self, offset: DVec2, inverse: bool) -> Result<Raster<GPU>, NodeError> {
 		let input = RasterKernelInput {
 			raster: &self.full,
 			output_to_texel: DAffine2::from_translation(-offset),
 		};
-		let mut coverage = run_raster_kernel(&CastSilhouette { inverse }, vec![input], self.size, self.pipeline)?;
-
-		if spread >= NEGLIGIBLE_LENGTH {
-			coverage = self.dilate(coverage, spread)?;
-		}
-		if blur >= NEGLIGIBLE_LENGTH {
-			coverage = blur_raster(&coverage, blur, false, BlurSpace::Premultiplied, self.pipeline)?;
-		}
-
-		Ok(coverage)
+		run_raster_kernel(&CastSilhouette { inverse }, vec![input], self.size, self.pipeline)
 	}
 
-	/// Grows the shapes in `coverage` by `distance` pixels along each axis, in a square like SVG's `feMorphology`.
-	fn dilate(&self, coverage: Raster<GPU>, distance: f64) -> Result<Raster<GPU>, NodeError> {
-		// Steps that double, then the remainder, so each pass grows the shapes by up to as much as all the passes before it
-		let mut steps = Vec::new();
-		let (mut covered, mut step) = (0., 1.);
-		while covered + step <= distance {
-			steps.push(step);
-			covered += step;
-			step *= 2.;
-		}
-		if distance - covered >= NEGLIGIBLE_LENGTH {
-			steps.push(distance - covered);
-		}
+	/// The strength from 0 to 1 of a shadow or glow cast from a `silhouette`'s coverage before its range and contour shape it, shaped for PSD interop:
+	/// grown by the `spread` percentage of its `size` (in pixels), softened over the rest by a tent blur.
+	fn cast_strength(&self, silhouette: Raster<GPU>, size: f64, spread: f64) -> Result<Raster<GPU>, NodeError> {
+		let (grow, tent) = grow_and_tent(size, spread);
 
-		let mut coverage = coverage;
-		for step in steps {
-			for axis in [DVec2::X, DVec2::Y] {
-				let placed = |offset: DVec2| RasterKernelInput {
-					raster: &coverage,
-					output_to_texel: DAffine2::from_translation(offset),
-				};
-				let inputs = vec![placed(DVec2::ZERO), placed(-axis * step), placed(axis * step)];
-				coverage = run_raster_kernel(&Dilate {}, inputs, self.size, self.pipeline)?;
-			}
+		let mut strength = silhouette;
+		if grow >= NEGLIGIBLE_LENGTH {
+			strength = self.grow(&strength, grow)?;
 		}
-
-		Ok(coverage)
+		if tent >= NEGLIGIBLE_LENGTH {
+			strength = blur_raster_shaped(&strength, tent, BlurShape::Tent, BlurSpace::Premultiplied, self.pipeline)?;
+		}
+		Ok(strength)
 	}
 
-	/// Stacks a silhouette's coverage, tinted `color`, over what lies beneath the content so far.
-	fn accumulate(&mut self, coverage: &Raster<GPU>, color: Color) -> Result<(), NodeError> {
+	/// The `strength` from 0 to 1 at each pixel, strengthened by the `range` percentage and reshaped by the `contour`.
+	fn shaped(&self, strength: Raster<GPU>, range: f64, contour: &TransferCurve) -> Result<Raster<GPU>, NodeError> {
+		match ShapeStrength::new(range, contour) {
+			Some(kernel) => self.run(&kernel, &[&strength]),
+			None => Ok(strength),
+		}
+	}
+
+	/// The shapes in `coverage` grown by `distance` pixels, measured in straight lines so it rounds corners, with the grown edge fading out over one pixel.
+	fn grow(&self, coverage: &Raster<GPU>, distance: f64) -> Result<Raster<GPU>, NodeError> {
+		let nearest = self.nearest_seeds(coverage, distance + 1., false)?;
+		self.run(&EdgeBand { width: distance as f32 }, &[&nearest])
+	}
+
+	/// Stacks a silhouette's coverage, tinted `color`, over what lies beneath the content so far, hidden behind the content where it covers it if `knocks_out`.
+	fn accumulate(&mut self, coverage: &Raster<GPU>, color: Color, knocks_out: bool) -> Result<(), NodeError> {
 		let color = premultiplied_gamma_channels(color);
+		let mut tinted = self.run(&Tint { color }, &[coverage])?;
+
+		// The faded content shows what lies beneath through it, which a knockout hides where the content covers it at full strength
+		if knocks_out && self.fill < 1. {
+			tinted = self.run(&KnockOut { fill: self.fill }, &[&tinted, &self.full])?;
+		}
+
 		self.beneath = Some(match &self.beneath {
-			Some(beneath) => self.run(&Accumulate { color }, &[beneath, coverage])?,
-			None => self.run(&Tint { color }, &[coverage])?,
+			Some(beneath) => self.composite_beneath(&tinted, beneath)?,
+			None => tinted,
 		});
 		Ok(())
 	}
@@ -490,21 +526,21 @@ impl<'a> EffectsPass<'a> {
 		Ok(())
 	}
 
-	/// The image with the shadows and glows `beneath` placed under it, knocked out by the full-strength content.
-	fn composite_beneath(&self, image: &Raster<GPU>, beneath: &Raster<GPU>, full_content: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
-		self.run(&CompositeBeneath {}, &[image, beneath, full_content])
+	/// The image with the shadows and glows `beneath` placed under it, each already knocked out as far as the content hides it.
+	fn composite_beneath(&self, image: &Raster<GPU>, beneath: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
+		self.run(&CompositeBeneath {}, &[image, beneath])
 	}
 
 	/// The coverage of the band reaching `width` pixels from the content's silhouette edge, outward or (if `inward`) inward, measured in straight lines so it rounds corners.
 	fn edge_band(&self, width: f64, inward: bool) -> Result<Raster<GPU>, NodeError> {
-		let nearest = self.nearest_across_edge(width, inward)?;
+		let nearest = self.nearest_seeds(&self.full, width, inward)?;
 		self.run(&EdgeBand { width: width as f32 }, &[&nearest])
 	}
 
-	/// Each texel's offset to the nearest texel across the content's silhouette edge: outside it if `inward`, or inside it otherwise, in the layout [`JumpFloodStep`] keeps.
+	/// Each texel's offset to the nearest texel across the edge of the shapes in `coverage`: outside them if `inward`, or inside them otherwise, in the layout [`JumpFloodStep`] keeps.
 	/// Jump flooding finds them in a pass for each halving of a step that starts past `reach`, so farther texels may find none.
-	fn nearest_across_edge(&self, reach: f64, inward: bool) -> Result<Raster<GPU>, NodeError> {
-		let mut nearest = self.run(&JumpFloodSeed { inward }, &[&self.full])?;
+	fn nearest_seeds(&self, coverage: &Raster<GPU>, reach: f64, inward: bool) -> Result<Raster<GPU>, NodeError> {
+		let mut nearest = self.run(&JumpFloodSeed { inward }, &[coverage])?;
 
 		let mut step = (reach.max(0.).ceil() as u32 + 1).next_power_of_two() as i32;
 		while step >= 1 {

@@ -17,9 +17,9 @@ use core_types::math::quad::Quad;
 use core_types::transform::Footprint;
 use core_types::uuid::{NodeId, generate_uuid};
 use core_types::{
-	ATTR_BACKGROUND, ATTR_BLEND_MODE, ATTR_CLIP, ATTR_CLIPPING_MASK, ATTR_DIMENSIONS, ATTR_EDITOR_CLICK_TARGET, ATTR_EDITOR_FOOTPRINT_AREAS, ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_EDITOR_TEXT_FRAME,
-	ATTR_EFFECTS, ATTR_FONT, ATTR_FONT_SIZE, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_FORM, ATTR_GRADIENT_START_CURVATURE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT, ATTR_LINE_HEIGHT, ATTR_LOCATION,
-	ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TEXT_ALIGN, ATTR_TRANSFORM,
+	ATTR_BACKGROUND, ATTR_BLEND_MODE, ATTR_CLIP, ATTR_CLIPPING_MASK, ATTR_DIMENSIONS, ATTR_EDITOR_CLICK_TARGET, ATTR_EDITOR_FOOTPRINT_AREAS, ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS,
+	ATTR_EDITOR_TEXT_FRAME, ATTR_EFFECTS, ATTR_FONT, ATTR_FONT_SIZE, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_FORM, ATTR_GRADIENT_START_CURVATURE, ATTR_LETTER_SPACING, ATTR_LETTER_TILT,
+	ATTR_LINE_HEIGHT, ATTR_LOCATION, ATTR_MAX_HEIGHT, ATTR_MAX_WIDTH, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TEXT_ALIGN, ATTR_TRANSFORM,
 };
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2};
@@ -466,6 +466,19 @@ fn render_svg_through_filter(render: &mut SvgRender, filter: Option<String>, opa
 	);
 }
 
+/// The shadows and glows an SVG filter stacks beneath the content: those the content knocks out where it covers them, and those it shows through its faded fill.
+#[derive(Default)]
+struct SvgBeneath {
+	knocked_out: Option<String>,
+	shown_through: Option<String>,
+}
+
+impl SvgBeneath {
+	fn is_empty(&self) -> bool {
+		self.knocked_out.is_none() && self.shown_through.is_none()
+	}
+}
+
 /// Builds the primitives of an SVG filter, naming each result so later primitives can take it as an input.
 #[derive(Default)]
 struct SvgFilterPrimitives {
@@ -493,8 +506,8 @@ impl SvgFilterPrimitives {
 		self.push("feComposite", &format!(r#"in="{first}" in2="{second}" operator="arithmetic" k2="1" k3="1""#), "")
 	}
 
-	/// The coverage of the content's silhouette (or of the area outside it, if `inverse`), cast by `offset`, grown by `spread` and softened by `blur`, all in user units.
-	fn cast(&mut self, full_content: &str, offset: DVec2, blur: f64, spread: f64, inverse: bool) -> String {
+	/// The coverage of the content's silhouette (or of the area outside it, if `inverse`), cast by `offset` in user units.
+	fn silhouette(&mut self, full_content: &str, offset: DVec2, inverse: bool) -> String {
 		let mut coverage = match offset == DVec2::ZERO {
 			true => full_content.to_string(),
 			false => self.push("feOffset", &format!(r#"in="{full_content}" dx="{}" dy="{}""#, offset.x, offset.y), ""),
@@ -503,13 +516,41 @@ impl SvgFilterPrimitives {
 			let opaque = self.push("feFlood", r#"flood-opacity="1""#, "");
 			coverage = self.push("feComposite", &format!(r#"in="{opaque}" in2="{coverage}" operator="out""#), "");
 		}
-		if spread >= 0.01 {
-			coverage = self.push("feMorphology", &format!(r#"in="{coverage}" operator="dilate" radius="{spread}""#), "");
-		}
-		if blur >= 0.01 {
-			coverage = self.push("feGaussianBlur", &format!(r#"in="{coverage}" stdDeviation="{blur}""#), "");
-		}
 		coverage
+	}
+
+	/// The strength of a shadow or glow cast from a `silhouette`'s coverage, grown by the `spread` percentage of its `size` and softened over the rest, all in user units.
+	/// SVG grows shapes only in squares and blurs only by Gaussians, so the grow is a square one and the tent blur softening the rest is the Gaussian of the same variance.
+	fn cast_strength(&mut self, silhouette: &str, size: f64, spread: f64) -> String {
+		let (grow, tent) = graphic_types::effects::grow_and_tent(size, spread);
+
+		let mut strength = silhouette.to_string();
+		if grow >= 0.01 {
+			strength = self.push("feMorphology", &format!(r#"in="{strength}" operator="dilate" radius="{grow}""#), "");
+		}
+		if tent >= 0.01 {
+			strength = self.push("feGaussianBlur", &format!(r#"in="{strength}" stdDeviation="{}""#, tent / 6_f64.sqrt()), "");
+		}
+		strength
+	}
+
+	/// The `strength` in the alpha channel strengthened by the `range` percentage and reshaped by the `contour`, as a table close enough to stray less than a level from them.
+	fn shaped(&mut self, strength: &str, range: f64, contour: &core_types::transfer_curve::TransferCurve) -> String {
+		if range >= 100. && contour.is_identity() {
+			return strength.to_string();
+		}
+
+		const TABLE_SIZE: usize = 256;
+		let evaluator = contour.evaluator();
+		let table: Vec<String> = (0..TABLE_SIZE)
+			.map(|index| graphic_types::effects::shape_strength(index as f64 / (TABLE_SIZE - 1) as f64, range, &|value| evaluator.evaluate(value)))
+			.map(|value| format!("{value:.4}"))
+			.collect();
+		self.push(
+			"feComponentTransfer",
+			&format!(r#"in="{strength}""#),
+			&format!(r#"<feFuncA type="table" tableValues="{}" />"#, table.join(" ")),
+		)
 	}
 
 	/// The coverage of the band reaching `width` user units from the silhouette's edge, outward or (if `inward`) inward.
@@ -519,7 +560,8 @@ impl SvgFilterPrimitives {
 		const THRESHOLD: f64 = 0.022_750_13;
 		const FALLOFF: f64 = 0.053_990_97;
 
-		let silhouette = self.cast(full_content, DVec2::ZERO, width / 2., 0., inward);
+		let silhouette = self.silhouette(full_content, DVec2::ZERO, inward);
+		let silhouette = self.push("feGaussianBlur", &format!(r#"in="{silhouette}" stdDeviation="{}""#, width / 2.), "");
 		let slope = width / 2. / FALLOFF;
 		let intercept = 0.5 - slope * THRESHOLD;
 		self.push(
@@ -618,12 +660,13 @@ impl SvgFilterPrimitives {
 	}
 
 	/// Stacks the coverage, tinted `color`, over the shadows and glows already `beneath` the content.
-	fn shade_beneath(&mut self, beneath: Option<String>, coverage: &str, color: Color) -> String {
+	fn shade_beneath(&mut self, beneath: &mut SvgBeneath, coverage: &str, color: Color, knocks_out: bool) {
 		let tinted = self.tint(coverage, color);
-		match beneath {
-			Some(beneath) => self.push("feComposite", &format!(r#"in="{tinted}" in2="{beneath}" operator="over""#), ""),
+		let stack = if knocks_out { &mut beneath.knocked_out } else { &mut beneath.shown_through };
+		*stack = Some(match stack.take() {
+			Some(stack) => self.push("feComposite", &format!(r#"in="{tinted}" in2="{stack}" operator="over""#), ""),
 			None => tinted,
-		}
+		});
 	}
 
 	/// Places the coverage, tinted `color`, over both the full-strength content and the faded fill, within the content so it stays visible over a faded fill.
@@ -639,10 +682,18 @@ impl SvgFilterPrimitives {
 		*full_content = over(full_content);
 	}
 
-	/// The image with the shadows and glows `beneath` it, knocked out by the full-strength content so a faded fill doesn't reveal them.
-	fn composite_beneath(&mut self, image: &str, beneath: &str, full_content: &str) -> String {
-		let knocked_out = self.push("feComposite", &format!(r#"in="{beneath}" in2="{full_content}" operator="out""#), "");
-		self.add(image, &knocked_out)
+	/// The image with the shadows and glows `beneath` it: those knocked out hidden behind the full-strength content so a faded fill doesn't reveal them, and the others showing through the fill.
+	/// SVG keeps the two apart, so a shadow without knockout lies beneath the knocked out ones wherever they overlap, whatever their order.
+	fn composite_beneath(&mut self, image: &str, beneath: &SvgBeneath, full_content: &str) -> String {
+		let mut image = image.to_string();
+		if let Some(knocked_out) = &beneath.knocked_out {
+			let knocked_out = self.push("feComposite", &format!(r#"in="{knocked_out}" in2="{full_content}" operator="out""#), "");
+			image = self.add(&image, &knocked_out);
+		}
+		if let Some(shown_through) = &beneath.shown_through {
+			image = self.push("feComposite", &format!(r#"in="{image}" in2="{shown_through}" operator="over""#), "");
+		}
+		image
 	}
 
 	/// The image with `adjustment` applied where SVG's color primitives can express it, or left as it is where they can't.
@@ -726,7 +777,7 @@ impl SvgFilterPrimitives {
 /// `bounds` is the content's extent in the filtered group's user space, which `user_to_document` maps into the document space the effects' lengths are measured in.
 /// `pixel_scale` is how many output pixels span a document unit, and `paints` holds the markup of the paint overlays' paints that aren't solid colors, in order.
 fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32, bounds: [DVec2; 2], user_to_document: DAffine2, pixel_scale: f64, paints: &[String]) -> Option<String> {
-	use graphic_types::effects::{bevel_light, outline_extents};
+	use graphic_types::effects::{bevel_light, outline_extents, shadow_offset};
 	use graphic_types::{BevelDirection, EffectOperation, GlowSource};
 
 	let determinant = user_to_document.matrix2.determinant();
@@ -747,7 +798,7 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 	let mut full = "SourceGraphic".to_string();
 	let mut filled = (fill < 1.).then(|| primitives.push("feComponentTransfer", r#"in="SourceGraphic""#, &format!(r#"<feFuncA type="linear" slope="{fill}" />"#)));
 	// The shadows and glows stacked beneath the content
-	let mut beneath: Option<String> = None;
+	let mut beneath = SvgBeneath::default();
 
 	for effect in effects.operations() {
 		match effect {
@@ -758,7 +809,8 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				}
 
 				// What lies beneath blurs together with the content
-				if let Some(beneath) = beneath.take() {
+				let beneath = std::mem::take(&mut beneath);
+				if !beneath.is_empty() {
 					filled = filled.map(|filled| primitives.composite_beneath(&filled, &beneath, &full));
 					full = primitives.composite_beneath(&full, &beneath, &full);
 				}
@@ -771,46 +823,76 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				filled = filled.map(|filled| primitives.push("feGaussianBlur", &attributes(&filled), ""));
 				full = primitives.push("feGaussianBlur", &attributes(&full), "");
 			}
-			EffectOperation::DropShadow { color, offset, blur, spread } => {
-				let coverage = primitives.cast(&full, document_to_user * offset, blur * length_scale, spread * length_scale, false);
-				beneath = Some(primitives.shade_beneath(beneath, &coverage, color));
+			EffectOperation::DropShadow {
+				color,
+				angle,
+				distance,
+				spread,
+				size,
+				ref contour,
+				knockout,
+			} => {
+				let silhouette = primitives.silhouette(&full, document_to_user * shadow_offset(angle, distance), false);
+				let strength = primitives.cast_strength(&silhouette, size * length_scale, spread);
+				let strength = primitives.shaped(&strength, 100., contour);
+				primitives.shade_beneath(&mut beneath, &strength, color, knockout);
 			}
-			EffectOperation::OuterGlow { color, blur, spread } => {
-				let coverage = primitives.cast(&full, DVec2::ZERO, blur * length_scale, spread * length_scale, false);
-				beneath = Some(primitives.shade_beneath(beneath, &coverage, color));
+			EffectOperation::OuterGlow { color, spread, size } => {
+				let strength = primitives.cast_strength(&full, size * length_scale, spread);
+				primitives.shade_beneath(&mut beneath, &strength, color, true);
 			}
-			EffectOperation::InnerShadow { color, offset, blur, spread } => {
-				let coverage = primitives.cast(&full, document_to_user * offset, blur * length_scale, spread * length_scale, true);
-				primitives.shade_within(&mut full, &mut filled, &coverage, color);
+			EffectOperation::InnerShadow {
+				color,
+				angle,
+				distance,
+				choke,
+				size,
+				ref contour,
+			} => {
+				let outside = primitives.silhouette(&full, document_to_user * shadow_offset(angle, distance), true);
+				let strength = primitives.cast_strength(&outside, size * length_scale, choke);
+				let strength = primitives.shaped(&strength, 100., contour);
+				primitives.shade_within(&mut full, &mut filled, &strength, color);
 			}
-			EffectOperation::InnerGlow { color, blur, choke, source } => {
-				let mut coverage = primitives.cast(&full, DVec2::ZERO, blur * length_scale, choke * length_scale, true);
+			EffectOperation::InnerGlow { color, source, choke, size } => {
+				let outside = primitives.silhouette(&full, DVec2::ZERO, true);
+				let mut strength = primitives.cast_strength(&outside, size * length_scale, choke);
 				if source == GlowSource::Center {
-					coverage = primitives.push("feComponentTransfer", &format!(r#"in="{coverage}""#), r#"<feFuncA type="linear" slope="-1" intercept="1" />"#);
+					strength = primitives.push("feComponentTransfer", &format!(r#"in="{strength}""#), r#"<feFuncA type="linear" slope="-1" intercept="1" />"#);
 				}
-				primitives.shade_within(&mut full, &mut filled, &coverage, color);
+				primitives.shade_within(&mut full, &mut filled, &strength, color);
 			}
-			EffectOperation::Satin { color, offset, blur, invert } => {
-				let offset = document_to_user * offset;
-				let forward = primitives.cast(&full, offset, blur * length_scale, 0., false);
-				let backward = primitives.cast(&full, -offset, blur * length_scale, 0., false);
+			EffectOperation::Satin {
+				color,
+				angle,
+				distance,
+				size,
+				invert,
+				ref contour,
+			} => {
+				let offset = document_to_user * shadow_offset(angle, distance);
+				let forward = primitives.silhouette(&full, offset, false);
+				let forward = primitives.cast_strength(&forward, size * length_scale, 0.);
+				let backward = primitives.silhouette(&full, -offset, false);
+				let backward = primitives.cast_strength(&backward, size * length_scale, 0.);
 
 				// The difference either way, each clamped at zero, adds up to its absolute value
 				let difference = |primitives: &mut SvgFilterPrimitives, first: &str, second: &str| {
 					primitives.push("feComposite", &format!(r#"in="{first}" in2="{second}" operator="arithmetic" k2="1" k3="-1""#), "")
 				};
 				let (ahead, behind) = (difference(&mut primitives, &forward, &backward), difference(&mut primitives, &backward, &forward));
-				let mut coverage = primitives.add(&ahead, &behind);
+				let mut strength = primitives.add(&ahead, &behind);
 				if invert {
-					coverage = primitives.push("feComponentTransfer", &format!(r#"in="{coverage}""#), r#"<feFuncA type="linear" slope="-1" intercept="1" />"#);
+					strength = primitives.push("feComponentTransfer", &format!(r#"in="{strength}""#), r#"<feFuncA type="linear" slope="-1" intercept="1" />"#);
 				}
-				primitives.shade_within(&mut full, &mut filled, &coverage, color);
+				let strength = primitives.shaped(&strength, 100., contour);
+				primitives.shade_within(&mut full, &mut filled, &strength, color);
 			}
 			EffectOperation::Outline { color, weight, align } => {
 				let (outside, inside) = outline_extents(weight * length_scale, align);
 				if outside >= 0.01 {
 					let coverage = primitives.edge_band(&full, outside, false);
-					beneath = Some(primitives.shade_beneath(beneath, &coverage, color));
+					primitives.shade_beneath(&mut beneath, &coverage, color, true);
 				}
 				if inside >= 0.01 {
 					let coverage = primitives.edge_band(&full, inside, true);
@@ -842,7 +924,7 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 						coverage = primitives.push("feGaussianBlur", &format!(r#"in="{coverage}" stdDeviation="{soften}""#), "");
 					}
 
-					beneath = Some(primitives.shade_beneath(beneath, &coverage, color));
+					primitives.shade_beneath(&mut beneath, &coverage, color, true);
 					primitives.shade_within(&mut full, &mut filled, &coverage, color);
 				}
 			}
@@ -867,11 +949,11 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 
 	// The filter's result is its last primitive's, so finish with the image shown
 	let shown = filled.unwrap_or_else(|| full.clone());
-	match beneath {
-		Some(beneath) => {
+	match beneath.is_empty() {
+		false => {
 			primitives.composite_beneath(&shown, &beneath, &full);
 		}
-		None => {
+		true => {
 			primitives.push("feOffset", &format!(r#"in="{shown}""#), "");
 		}
 	}
@@ -4658,9 +4740,12 @@ mod tests {
 
 		let shadow = EffectOperation::DropShadow {
 			color: Color::BLACK,
-			offset: DVec2::new(4., 0.),
-			blur: 2.,
+			angle: 180.,
+			distance: 4.,
 			spread: 0.,
+			size: 5.,
+			contour: Default::default(),
+			knockout: true,
 		};
 		let mut defs = String::new();
 
@@ -4676,8 +4761,11 @@ mod tests {
 		)
 		.unwrap();
 
-		assert!(defs.contains(r#"dx="2" dy="0""#), "{defs}");
-		assert!(defs.contains(r#"stdDeviation="1""#), "{defs}");
+		assert!(defs.contains(r#"dx="2""#), "{defs}");
+		assert!(
+			defs.contains(&format!(r#"stdDeviation="{}""#, 2.5 / 6_f64.sqrt())),
+			"the tent of the 2.5 unit size becomes a Gaussian of its variance: {defs}"
+		);
 		assert!(defs.contains(r#"x="-5" y="-5" width="20" height="20""#), "{defs}");
 	}
 
@@ -4714,9 +4802,9 @@ mod tests {
 		// A glow from the center is the inverse of one from the edges, cast from the area outside the content
 		let inner_glow = filter(EffectOperation::InnerGlow {
 			color: Color::WHITE,
-			blur: 2.,
-			choke: 1.,
 			source: GlowSource::Center,
+			choke: 50.,
+			size: 2.,
 		});
 		assert!(
 			inner_glow.contains(r#"operator="out""#) && inner_glow.contains(r#"operator="dilate" radius="1""#) && inner_glow.contains(invert),
@@ -4726,11 +4814,13 @@ mod tests {
 		// Satin takes the difference both ways between two opposite casts
 		let satin = filter(EffectOperation::Satin {
 			color: Color::BLACK,
-			offset: DVec2::new(3., 0.),
-			blur: 1.,
+			angle: 180.,
+			distance: 3.,
+			size: 1.,
 			invert: false,
+			contour: Default::default(),
 		});
-		assert!(satin.contains(r#"dx="3" dy="0""#) && satin.contains(r#"dx="-3" dy="-0""#), "{satin}");
+		assert!(satin.contains(r#"dx="3""#) && satin.contains(r#"dx="-3""#), "{satin}");
 		assert_eq!(satin.matches(r#"k2="1" k3="-1""#).count(), 2, "{satin}");
 
 		// A centered outline draws half its weight on each side, outside beneath the content and inside within it
