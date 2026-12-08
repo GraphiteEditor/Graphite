@@ -115,7 +115,7 @@ fn motion_unshear(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f
 	return clipped(sum);
 }
 
-// The frame of an effect relative to the content's extent, which `taps[0..4]` hold
+// The frame of an effect, like a warp's square, which `taps[0..4]` hold
 struct Frame {
 	// The map from texels into the frame's local space, measured in the effect space's units from its center
 	texels_to_local: mat3x2<f32>,
@@ -292,7 +292,7 @@ fn frame_warp(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 	for (var side = 0; side < 2; side++) {
 		let weight = select(1. - toward_far, toward_far, side == 1);
 		if weight > 0. {
-			read += sample_bilinear_on_side(frame, transform_point(frame.local_to_texels, select(near, far, side == 1)), texel_extent, half_texel, true).color * weight;
+			read += sample_bilinear_on_side(frame, transform_point(frame.local_to_texels, select(near, far, side == 1)), texel_extent, half_texel) * weight;
 		}
 	}
 
@@ -301,25 +301,10 @@ fn frame_warp(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 	return held_at_opaque(read) * fade * coverage;
 }
 
-// Where a texel outside a frame (`half` its size) reads from a `point` in its local space, kept out of the frame: a point within a texel's `extent` of it moves out past its nearest side, that far beyond, matching the CPU's `pushed_out_of_frame`
-fn pushed_out_of_frame(point: vec2<f32>, half: vec2<f32>, extent: vec2<f32>) -> vec2<f32> {
-	let gap = half + extent - abs(point);
-	if any(gap <= vec2<f32>(0.)) {
-		return point;
-	}
-	let past = select(vec2<f32>(1.), vec2<f32>(-1.), point < vec2<f32>(0.)) * (half + extent);
-	if gap.x < gap.y {
-		return vec2<f32>(past.x, point.y);
-	}
-	return vec2<f32>(point.x, past.y);
-}
-
-// Whether the frame covers wholly (if `within`) or not at all the texel at `texel`, which reaches `texel_extent` along its sides
-fn texel_on_side(frame: Frame, texel: vec2<f32>, texel_extent: vec2<f32>, within: bool) -> bool {
+// Whether the texel at `texel`, which reaches `texel_extent` along the frame's sides, lies on the frame's side of its edge, which covers it wholly
+fn texel_on_side(frame: Frame, texel: vec2<f32>, texel_extent: vec2<f32>) -> bool {
 	let covered = frame_coverage(transform_point(frame.texels_to_local, texel + 0.5), frame.half_size, texel_extent);
-	let coverage = covered.x * covered.y;
-	let untouched = coverage < UNTOUCHED_COVERAGE;
-	return select(untouched, coverage > 1. - UNTOUCHED_COVERAGE, within);
+	return covered.x * covered.y > 1. - UNTOUCHED_COVERAGE;
 }
 
 // Whether the frame touches the texel at `texel` (its corner), which it does unless an axis of either separates them: the frame's, along which the texel reaches `texel_extent`, or the texel's, along which the frame spans its bounding box
@@ -330,16 +315,10 @@ fn frame_touches_texel(frame: Frame, texel: vec2<f32>, texel_extent: vec2<f32>) 
 	return all(min(along_frame, along_texels) >= vec2<f32>(UNTOUCHED_COVERAGE));
 }
 
-// A read kept on one side of the frame's edge, and the share of what lies past the frame beside it to take back out of it (see `sample_bilinear_on_side`)
-struct SideRead {
-	color: vec4<f32>,
-	beside_share: f32,
-}
-
-// The source at a point in texels interpolated as `sample_bilinear` does, but only between the texels on one side of the frame's edge (see `texel_on_side`), matching the CPU's `sample_bilinear_on_side`.
+// The source at a point in texels interpolated as `sample_bilinear` does, but only between the texels on the frame's side of its edge (see `texel_on_side`), matching the CPU's `sample_bilinear_on_side`.
 // The texels the edge cuts through hold the content's own edge, so they're left out. Where all four are, as at a corner, the nearest texel on that side stands in.
-// Content too thin to cover any texel wholly is instead unmixed from what lies past the frame beside it in the texels the frame touches, which the caller takes out by the share this gives.
-fn sample_bilinear_on_side(frame: Frame, point: vec2<f32>, texel_extent: vec2<f32>, half_texel: vec2<f32>, within: bool) -> SideRead {
+// Content too thin to cover any texel wholly is instead unmixed from the transparency beside it in the texels the frame touches.
+fn sample_bilinear_on_side(frame: Frame, point: vec2<f32>, texel_extent: vec2<f32>, half_texel: vec2<f32>) -> vec4<f32> {
 	let position = point - 0.5;
 	let base = floor(position);
 	let fraction = position - base;
@@ -349,14 +328,13 @@ fn sample_bilinear_on_side(frame: Frame, point: vec2<f32>, texel_extent: vec2<f3
 	// The texels the frame touches, with its coverage of each (`half_texel` half of one along its sides), for content too thin to cover any wholly
 	var bilinear_sum = vec4<f32>(0.);
 	var covered = 0.;
-	var touched = 0.;
 	for (var corner = 0; corner < 4; corner++) {
 		let offset = vec2<f32>(f32(corner % 2), f32(corner / 2));
 		let weights = mix(1. - fraction, fraction, offset);
 		let weight = weights.x * weights.y;
 		let texel = base + offset;
 		let color = texel_or_transparent(vec2<i32>(texel));
-		if weight > 0. && texel_on_side(frame, texel, texel_extent, within) {
+		if weight > 0. && texel_on_side(frame, texel, texel_extent) {
 			sum += color * weight;
 			total += weight;
 		}
@@ -365,11 +343,10 @@ fn sample_bilinear_on_side(frame: Frame, point: vec2<f32>, texel_extent: vec2<f3
 			let coverage = frame_coverage(transform_point(frame.texels_to_local, texel + 0.5), frame.half_size, half_texel);
 			bilinear_sum += color * weight;
 			covered += coverage.x * coverage.y * weight;
-			touched += weight;
 		}
 	}
 	if total > 0. {
-		return SideRead(sum / total, 0.);
+		return sum / total;
 	}
 
 	// The nearest texel on the side among the 16 around the point, the first of those equally near
@@ -379,21 +356,21 @@ fn sample_bilinear_on_side(frame: Frame, point: vec2<f32>, texel_extent: vec2<f3
 		for (var x = -1; x <= 2; x++) {
 			let texel = base + vec2<f32>(f32(x), f32(y));
 			let distance_squared = dot(texel + 0.5 - point, texel + 0.5 - point);
-			if texel_on_side(frame, texel, texel_extent, within) && (nearest_distance < 0. || distance_squared < nearest_distance) {
+			if texel_on_side(frame, texel, texel_extent) && (nearest_distance < 0. || distance_squared < nearest_distance) {
 				nearest = texel_or_transparent(vec2<i32>(texel));
 				nearest_distance = distance_squared;
 			}
 		}
 	}
 	if nearest_distance >= 0. {
-		return SideRead(nearest, 0.);
+		return nearest;
 	}
-	if !within || covered <= 0. {
-		return SideRead(vec4<f32>(0.), 0.);
+	if covered <= 0. {
+		return vec4<f32>(0.);
 	}
 
-	// Each texel the frame touches mixes the content with what lies beside it by its coverage, so that mix is undone
-	return SideRead(bilinear_sum / covered, (touched - covered) / covered);
+	// Each texel the frame touches mixes the content with the transparency beside it by its coverage, so that mix is undone
+	return bilinear_sum / covered;
 }
 
 // Premultiplied channels kept from going negative, scaled down to opaque past it, and with the color held within the alpha, matching the CPU's `held_at_opaque`
@@ -401,140 +378,4 @@ fn held_at_opaque(color: vec4<f32>) -> vec4<f32> {
 	let kept = max(color, vec4<f32>(0.));
 	let scaled = kept / max(kept.a, 1.);
 	return min(scaled, vec4<f32>(scaled.a));
-}
-
-// Matching `DISPLACEMENT_NEUTRAL_LEVEL`
-const DISPLACEMENT_NEUTRAL_LEVEL: f32 = 128.;
-
-// A wave's undulation at `cycles` into it, from -1 to 1, for its type (0 sine, 1 triangle, 2 square), matching the CPU's `wave_shape`
-fn wave_shape(wave_type: u32, cycles: f32) -> f32 {
-	let phase = fract(cycles);
-	if wave_type == 0u {
-		return sin(2. * PI * phase);
-	}
-	if wave_type == 1u {
-		return 1. - 4. * abs(fract(phase + 0.25) - 0.5);
-	}
-	return select(-1., 1., phase < 0.5);
-}
-
-// How far a procedural field moves the point `local` (in the frame's local space, with each phase at the frame's center), matching the CPU's `DisplacementField::displacer`:
-// for `values.w` 1, a ripple with `values.x` the amplitude of each of its waves in `taps[5..9]`, and for 2, a wave with its settings in `taps[5..7]`, its seed in `tap_count`, and its generators' phases two to a tap from `taps[7]`
-fn field_displacement(local: vec2<f32>) -> vec2<f32> {
-	var moved = vec2<f32>(0.);
-	if u32(parameters.values.w) == 1u {
-		for (var wave = 0; wave < 4; wave++) {
-			let settings = parameters.taps[5 + wave];
-			moved += settings.xy * cos(2. * PI * fract(dot(settings.xy, local) * settings.z + settings.w));
-		}
-		return moved * parameters.values.x;
-	}
-
-	let ranges = parameters.taps[5];
-	let settings = parameters.taps[6];
-	let seed = parameters.tap_count;
-	for (var generator = 0u; generator < u32(settings.z); generator++) {
-		let fractions = pcg3d(vec3<u32>(seed, generator, 0u));
-		let wavelength = ranges.x + (ranges.y - ranges.x) * hash_fraction(fractions.x);
-		let amplitude = ranges.z + (ranges.w - ranges.z) * hash_fraction(fractions.y);
-		if wavelength == 0. {
-			continue;
-		}
-		let pair = parameters.taps[7u + generator / 2u];
-		let phases = select(pair.xy, pair.zw, generator % 2u == 1u);
-
-		let wave_type = u32(settings.w);
-		moved += vec2<f32>(wave_shape(wave_type, local.y / wavelength + phases.x), wave_shape(wave_type, local.x / wavelength + phases.y)) * amplitude;
-	}
-	return moved * settings.xy;
-}
-
-// How many levels past the neutral one a displacement map's premultiplied texel lies, by the luminance a mask reads, seen over the neutral level where it's translucent, matching the CPU's `displacement_amount`
-fn displacement_map_levels(map: vec4<f32>) -> f32 {
-	let luminance = clamp(dot(map.rgb, MASK_LUMINANCE_WEIGHTS), 0., 1.);
-	return luminance * 255. + DISPLACEMENT_NEUTRAL_LEVEL * (1. - map.a) - DISPLACEMENT_NEUTRAL_LEVEL;
-}
-
-// How far a displacement moves the texel at `texel`, at `local` in the frame's local space: for `values.w` 0, by the displacement map there in `secondary`, and a second in `content` if `taps[5].z` is 1,
-// each level past the neutral one moving the source `values.xy` and `taps[5].xy` units of the frame's local space, or else by a procedural field
-fn displacement_at(texel: vec2<i32>, local: vec2<f32>) -> vec2<f32> {
-	if u32(parameters.values.w) == 0u {
-		var moved = displacement_map_levels(textureLoad(secondary, texel, 0)) * parameters.values.xy;
-		if parameters.taps[5].z > 0.5 {
-			moved += displacement_map_levels(textureLoad(content, texel, 0)) * parameters.taps[5].xy;
-		}
-		return moved;
-	}
-	return field_displacement(local);
-}
-
-// Moves each texel by a displacement, reading past the frame by the edge mode `values.z` (0 pad, 1 reflect, 2 repeat, 3 clear, a texel reaching `taps[4].zw` along the frame's sides and half of one `taps[4].xy`), matching the CPU's `displaced`.
-// The modes that keep the content within the frame keep what lies outside it there too, moved by the same displacement, and mix the texels the frame's edge cuts through by how much of them it covers.
-@fragment
-fn displace(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-	let frame = frame_parameters();
-	let texel = vec2<i32>(position.xy);
-	let local = transform_point(frame.texels_to_local, position.xy);
-	let half = frame.half_size;
-	let half_texel = parameters.taps[4].xy;
-	let mode = u32(parameters.values.z);
-	if mode == 3u {
-		return sample_bilinear(transform_point(frame.local_to_texels, local + displacement_at(texel, local)));
-	}
-
-	let covered = frame_coverage(local, half, half_texel);
-	let coverage = covered.x * covered.y;
-	var read = vec4<f32>(0.);
-	var beside_share = 0.;
-	if coverage >= NEGLIGIBLE_COVERAGE {
-		// The reads kept within the frame lie a texel's extent in from its sides, which a turned texel reaches farther along than half a texel
-		let within = clamp(local, -half, half);
-		let point = within + displacement_at(texel, within);
-		let inset = min(parameters.taps[4].zw, half);
-		let low = -half + inset;
-		let high = half - inset;
-		var near = clamp(point, low, high);
-		var far = near;
-		var toward_far = vec2<f32>(0.);
-		if mode == 1u {
-			// Folded back and forth across the frame, which repeats over twice its size, matching the CPU's `source_within_frame`
-			let period = 4. * half;
-			near = clamp(half - abs(point + half - floor((point + half) / period) * period - 2. * half), low, high);
-			far = near;
-		}
-		if mode == 2u {
-			// Within a texel's extent of a side, a wrapped source mixes the texels just inside it with those just inside the opposite side, matching the CPU's `wrapped_across_sides`
-			let wrapped = point + half - floor((point + half) / (2. * half)) * (2. * half) - half;
-			let above = wrapped > high;
-			let below = wrapped < low;
-			near = select(select(wrapped, low, below), high, above);
-			far = select(select(wrapped, high, below), low, above);
-			toward_far = select(select(vec2<f32>(0.), (low - wrapped) / (2. * inset), below), (wrapped - high) / (2. * inset), above);
-		}
-
-		// Up to four reads mixed across the sides, taking turns through one call so the shader compiles quickly
-		for (var corner = 0; corner < 4; corner++) {
-			let toward = vec2<f32>(f32(corner % 2), f32(corner / 2));
-			let weights = mix(1. - toward_far, toward_far, toward);
-			let weight = weights.x * weights.y;
-			if weight > 0. {
-				let side_read = sample_bilinear_on_side(frame, transform_point(frame.local_to_texels, mix(near, far, toward)), parameters.taps[4].zw, half_texel, true);
-				read += side_read.color * weight;
-				beside_share += side_read.beside_share * weight;
-			}
-		}
-	}
-
-	// What lies past the frame, read after the reads within, as those of content too thin to cover any texel wholly take it back out
-	var outside = vec4<f32>(0.);
-	if coverage < 1. || beside_share > 0. {
-		let pushed = pushed_out_of_frame(local + displacement_at(texel, local), half, parameters.taps[4].zw);
-		outside = sample_bilinear_on_side(frame, transform_point(frame.local_to_texels, pushed), parameters.taps[4].zw, half_texel, false).color;
-	}
-	if coverage < NEGLIGIBLE_COVERAGE {
-		return outside;
-	}
-
-	read = held_at_opaque(read - outside * beside_share);
-	return mix(outside, read, coverage);
 }

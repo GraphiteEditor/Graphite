@@ -369,7 +369,7 @@ impl EffectsRenderer for RenderContext<'_> {
 		self.render_area(draw, view, size, &content_texture, TargetAlpha::Premultiplied);
 
 		// The effects' drawn paints, each rendered over the same pixels as the content
-		let paint_count = effects.operations().map(|operation| operation.drawn_paints().count()).sum();
+		let paint_count = effects.operations().filter(|operation| operation.drawn_paint().is_some()).count();
 		let paint_textures: Vec<wgpu::Texture> = (0..paint_count)
 			.map(|index| {
 				let paint_texture = self.canvas.effect_textures.acquire(self.executor, size, self.renderer.precise_format);
