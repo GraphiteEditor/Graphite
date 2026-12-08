@@ -691,29 +691,38 @@ impl SvgFilterPrimitives {
 		self.push("feComposite", &format!(r#"in="{tinted}" in2="{limit}" operator="in""#), "")
 	}
 
-	/// Stacks the coverage, tinted `color`, over the shadows and glows already `beneath` the content.
-	fn shade_beneath(&mut self, beneath: &mut SvgBeneath, coverage: &str, color: Color, knocks_out: bool) {
+	/// Stacks the coverage, tinted `color`, over the shadows and glows already `beneath` the content by `blend_mode`.
+	fn shade_beneath(&mut self, beneath: &mut SvgBeneath, coverage: &str, color: Color, blend_mode: BlendMode, knocks_out: bool) {
 		let tinted = self.tint(coverage, color);
-		self.place_beneath(beneath, tinted, knocks_out);
+		self.place_beneath(beneath, tinted, blend_mode, knocks_out);
 	}
 
-	/// Stacks a `tinted` image over the shadows and glows already `beneath` the content.
-	fn place_beneath(&mut self, beneath: &mut SvgBeneath, tinted: String, knocks_out: bool) {
+	/// Stacks a `tinted` image over the shadows and glows already `beneath` the content, blended onto them by `blend_mode`.
+	/// Filters can't read what lies beneath the filtered group, so the shadows and glows blend with each other by their modes but over nothing.
+	fn place_beneath(&mut self, beneath: &mut SvgBeneath, tinted: String, blend_mode: BlendMode, knocks_out: bool) {
 		let stack = if knocks_out { &mut beneath.knocked_out } else { &mut beneath.shown_through };
-		*stack = Some(match stack.take() {
-			Some(stack) => self.push("feComposite", &format!(r#"in="{tinted}" in2="{stack}" operator="over""#), ""),
-			None => tinted,
+		*stack = Some(match (stack.take(), blend_mode.to_svg_style_name()) {
+			(Some(stack), Some(mode)) if blend_mode != BlendMode::Normal => self.push("feBlend", &format!(r#"in="{tinted}" in2="{stack}" mode="{mode}""#), ""),
+			(Some(stack), _) => self.push("feComposite", &format!(r#"in="{tinted}" in2="{stack}" operator="over""#), ""),
+			(None, _) => tinted,
 		});
 	}
 
-	/// Places the coverage, tinted `color`, over both the full-strength content and the faded fill, within the content so it stays visible over a faded fill.
-	fn shade_within(&mut self, full_content: &mut String, filled: &mut Option<String>, coverage: &str, color: Color) {
+	/// Places the coverage, tinted `color`, over both the full-strength content and the faded fill, within the content, mixed with its colors by `blend_mode`.
+	fn shade_within(&mut self, full_content: &mut String, filled: &mut Option<String>, coverage: &str, color: Color, blend_mode: BlendMode) {
 		let tinted = self.tint(coverage, color);
-		self.place_within(full_content, filled, &tinted);
+		self.place_within(full_content, filled, &tinted, blend_mode);
 	}
 
-	/// Places a `tinted` image over both the full-strength content and the faded fill, within the content so it stays visible over a faded fill.
-	fn place_within(&mut self, full_content: &mut String, filled: &mut Option<String>, tinted: &str) {
+	/// Places a `tinted` image over both the full-strength content and the faded fill, within the content so it stays visible over a faded fill, mixed with its colors by `blend_mode`.
+	/// A piece blending by a mode is kept within each image's own alpha instead, which a faded fill fades it by.
+	fn place_within(&mut self, full_content: &mut String, filled: &mut Option<String>, tinted: &str, blend_mode: BlendMode) {
+		if blend_mode != BlendMode::Normal {
+			*filled = filled.as_deref().map(|filled| self.overlay(filled, tinted, blend_mode));
+			*full_content = self.overlay(full_content, tinted, blend_mode);
+			return;
+		}
+
 		let within = self.push("feComposite", &format!(r#"in="{tinted}" in2="{full_content}" operator="in""#), "");
 
 		let mut over = |image: &str| {
@@ -867,6 +876,7 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 			}
 			EffectOperation::DropShadow {
 				color,
+				blend_mode,
 				angle,
 				distance,
 				spread,
@@ -877,11 +887,12 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				let silhouette = primitives.silhouette(&full, document_to_user * shadow_offset(angle, distance), false);
 				let strength = primitives.cast_strength(&silhouette, size * length_scale, spread);
 				let strength = primitives.shaped(&strength, 100., contour);
-				primitives.shade_beneath(&mut beneath, &strength, color, knockout);
+				primitives.shade_beneath(&mut beneath, &strength, color, blend_mode, knockout);
 			}
 			// SVG measures no distances, so a precise glow softens like a blur too
 			EffectOperation::OuterGlow {
 				color,
+				blend_mode,
 				spread,
 				size,
 				range,
@@ -893,10 +904,11 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				let strength = primitives.shaped(&raw, range, contour);
 				let fades = matches!(fill, graphic_types::GlowFill::Gradient { .. });
 				let tinted = primitives.glow_tint(&fill, &strength, &raw, fades);
-				primitives.place_beneath(&mut beneath, tinted, true);
+				primitives.place_beneath(&mut beneath, tinted, blend_mode, true);
 			}
 			EffectOperation::InnerShadow {
 				color,
+				blend_mode,
 				angle,
 				distance,
 				choke,
@@ -906,10 +918,11 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				let outside = primitives.silhouette(&full, document_to_user * shadow_offset(angle, distance), true);
 				let strength = primitives.cast_strength(&outside, size * length_scale, choke);
 				let strength = primitives.shaped(&strength, 100., contour);
-				primitives.shade_within(&mut full, &mut filled, &strength, color);
+				primitives.shade_within(&mut full, &mut filled, &strength, color, blend_mode);
 			}
 			EffectOperation::InnerGlow {
 				color,
+				blend_mode,
 				source,
 				choke,
 				size,
@@ -925,10 +938,11 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 					strength = primitives.push("feComponentTransfer", &format!(r#"in="{strength}""#), r#"<feFuncA type="linear" slope="-1" intercept="1" />"#);
 				}
 				let tinted = primitives.glow_tint(&fill, &strength, &strength, false);
-				primitives.place_within(&mut full, &mut filled, &tinted);
+				primitives.place_within(&mut full, &mut filled, &tinted, blend_mode);
 			}
 			EffectOperation::Satin {
 				color,
+				blend_mode,
 				angle,
 				distance,
 				size,
@@ -951,17 +965,17 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 					strength = primitives.push("feComponentTransfer", &format!(r#"in="{strength}""#), r#"<feFuncA type="linear" slope="-1" intercept="1" />"#);
 				}
 				let strength = primitives.shaped(&strength, 100., contour);
-				primitives.shade_within(&mut full, &mut filled, &strength, color);
+				primitives.shade_within(&mut full, &mut filled, &strength, color, blend_mode);
 			}
-			EffectOperation::Outline { color, weight, align } => {
+			EffectOperation::Outline { color, blend_mode, weight, align } => {
 				let (outside, inside) = outline_extents(weight * length_scale, align);
 				if outside >= 0.01 {
 					let coverage = primitives.edge_band(&full, outside, false);
-					primitives.shade_beneath(&mut beneath, &coverage, color, true);
+					primitives.shade_beneath(&mut beneath, &coverage, color, blend_mode, true);
 				}
 				if inside >= 0.01 {
 					let coverage = primitives.edge_band(&full, inside, true);
-					primitives.shade_within(&mut full, &mut filled, &coverage, color);
+					primitives.shade_within(&mut full, &mut filled, &coverage, color, blend_mode);
 				}
 			}
 			EffectOperation::BevelAndEmboss {
@@ -989,8 +1003,8 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 						coverage = primitives.push("feGaussianBlur", &format!(r#"in="{coverage}" stdDeviation="{soften}""#), "");
 					}
 
-					primitives.shade_beneath(&mut beneath, &coverage, color, true);
-					primitives.shade_within(&mut full, &mut filled, &coverage, color);
+					primitives.shade_beneath(&mut beneath, &coverage, color, BlendMode::Normal, true);
+					primitives.shade_within(&mut full, &mut filled, &coverage, color, BlendMode::Normal);
 				}
 			}
 			EffectOperation::PaintOverlay { blend_mode, opacity, .. } => {
@@ -4805,6 +4819,7 @@ mod tests {
 
 		let shadow = EffectOperation::DropShadow {
 			color: Color::BLACK,
+			blend_mode: core_types::blending::BlendMode::Normal,
 			angle: 180.,
 			distance: 4.,
 			spread: 0.,
@@ -4867,6 +4882,7 @@ mod tests {
 		// A glow from the center is the inverse of one from the edges, cast from the area outside the content
 		let inner_glow = filter(EffectOperation::InnerGlow {
 			color: Graphic::from(Color::WHITE),
+			blend_mode: core_types::blending::BlendMode::Normal,
 			technique: Default::default(),
 			source: GlowSource::Center,
 			choke: 50.,
@@ -4887,6 +4903,7 @@ mod tests {
 		}));
 		let glow = |color| EffectOperation::OuterGlow {
 			color,
+			blend_mode: core_types::blending::BlendMode::Normal,
 			technique: Default::default(),
 			spread: 0.,
 			size: 4.,
@@ -4904,6 +4921,7 @@ mod tests {
 		// Satin takes the difference both ways between two opposite casts
 		let satin = filter(EffectOperation::Satin {
 			color: Color::BLACK,
+			blend_mode: core_types::blending::BlendMode::Normal,
 			angle: 180.,
 			distance: 3.,
 			size: 1.,
@@ -4916,6 +4934,7 @@ mod tests {
 		// A centered outline draws half its weight on each side, outside beneath the content and inside within it
 		let outline = filter(EffectOperation::Outline {
 			color: Color::BLACK,
+			blend_mode: core_types::blending::BlendMode::Normal,
 			weight: 4.,
 			align: StrokeAlign::Center,
 		});
@@ -5046,7 +5065,7 @@ mod tests {
 				_: DMat2,
 				_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 				_: &mut dyn FnMut(&mut VelloSceneBuilder),
-			) -> graphic_types::raster_types::Texture {
+			) -> Vec<(graphic_types::raster_types::Texture, BlendMode)> {
 				panic!("the vector is drawn through an effects group");
 			}
 
