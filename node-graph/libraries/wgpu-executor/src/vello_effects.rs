@@ -428,13 +428,9 @@ impl EffectPasses {
 					size,
 					range,
 					ref contour,
-					noise,
-					jitter,
-					seed,
 					..
 				} => {
 					let Some(paint) = GlowFill::of(color) else { continue };
-					let grain = styles::GlowGrain::new(&paint, noise, jitter, seed, effect_to_pixels);
 					let full_content = full.as_ref().unwrap_or(content);
 					let silhouette = recorder.silhouette(full_content, DVec2::ZERO, false);
 					let raw = recorder.cast_strength(silhouette, size, spread, technique, length_scale);
@@ -443,12 +439,8 @@ impl EffectPasses {
 
 					// A solid color tints the coverage as it stacks, but a gradient paints each pixel its own color, which a map captures whole
 					let (coverage, color) = match paint {
-						// For PSD interop, a noisy solid glow fades out like a gradient one
-						GlowFill::Solid(color) => match &grain {
-							Some(grain) => (recorder.grained_glow_strength(strength, &raw, true, grain), Some(color)),
-							None => (recorder.scale(strength, 1.), Some(color)),
-						},
-						GlowFill::Gradient { .. } => match recorder.gradient_glow_tint(&paint, strength, &raw, true, grain.as_ref()) {
+						GlowFill::Solid(color) => (recorder.scale(strength, 1.), Some(color)),
+						GlowFill::Gradient { .. } => match recorder.gradient_glow_tint(&paint, strength, &raw, true) {
 							Some(tinted) => (tinted, None),
 							None => continue,
 						},
@@ -483,46 +475,27 @@ impl EffectPasses {
 					size,
 					range,
 					ref contour,
-					noise,
-					jitter,
-					seed,
 				} => {
 					let Some(paint) = GlowFill::of(color) else { continue };
-					let mut grain = styles::GlowGrain::new(&paint, noise, jitter, seed, effect_to_pixels);
-					let outside = recorder.silhouette(full.as_ref().unwrap_or(content), DVec2::ZERO, true);
-
-					// For PSD interop, an edge glow's grain reaches a pixel past its size into the content, measured half a pixel farther so rounding can't decide it
-					let distances = match (&mut grain, source) {
-						(Some(grain), GlowSource::Edge) => {
-							let reach = (size + 1.) * length_scale + 0.5;
-							grain.reach = Some(reach);
-							Some(recorder.distances(&outside, reach + 1., Seeds::Covered))
-						}
-						_ => None,
-					};
 
 					// A glow from the center is strongest where the glow from the edges is weakest
+					let outside = recorder.silhouette(full.as_ref().unwrap_or(content), DVec2::ZERO, true);
 					let mut strength = recorder.cast(outside, size, choke, technique, range, contour, length_scale);
 					if source == GlowSource::Center {
 						let inverted = recorder.run("invert_coverage", COVERAGE_FORMAT, recorder.size, &strength, None, None, Parameters::default());
 						recorder.replace(&mut strength, inverted);
 					}
 
-					// A gradient paints each pixel its own color, which a map captures whole, and an inner glow doesn't fade, since the content bounds it
+					// A gradient paints each pixel its own color, which a map captures whole, and doesn't fade since the content bounds it
 					let destination = layered.then_some((&mut pieces, piece(0)));
 					match paint {
 						GlowFill::Solid(color) => {
-							if let Some(grain) = &grain {
-								let grained = recorder.grained_glow_strength(&strength, distances.as_ref().unwrap_or(&strength), false, grain);
-								recorder.replace(&mut strength, grained);
-							}
-							distances.into_iter().for_each(|texture| recorder.textures.release(texture));
 							capture_plane(&mut recorder, 0, &strength, false);
 							recorder.place_within(destination, content, &mut full, &mut filled, strength, Some(color), blend_mode);
 						}
 						GlowFill::Gradient { .. } => {
-							let tinted = recorder.gradient_glow_tint(&paint, &strength, distances.as_ref().unwrap_or(&strength), false, grain.as_ref());
-							[Some(strength), distances].into_iter().flatten().for_each(|texture| recorder.textures.release(texture));
+							let tinted = recorder.gradient_glow_tint(&paint, &strength, &strength, false);
+							recorder.textures.release(strength);
 							let Some(tinted) = tinted else { continue };
 							capture_plane(&mut recorder, 0, &tinted, true);
 							recorder.place_within(destination, content, &mut full, &mut filled, tinted, None, blend_mode);
@@ -1487,20 +1460,17 @@ impl PassRecorder<'_> {
 	}
 
 	/// The premultiplied color a glow filled with the gradient in `paint` paints at each pixel, from its `strength` after range and contour and its `raw` strength before them.
-	/// An outer glow `fades` out with its raw strength (the `content`), and a `grain` roughens it, kept within the reach that an inner glow's distances (then the `content`) give.
-	/// Matches the CPU's `glow_tint`.
-	fn gradient_glow_tint(&mut self, paint: &GlowFill, strength: &wgpu::Texture, content: &wgpu::Texture, fades: bool, grain: Option<&styles::GlowGrain>) -> Option<wgpu::Texture> {
+	/// An outer glow `fades` out with its raw strength, matching the CPU's `glow_tint`.
+	fn gradient_glow_tint(&mut self, paint: &GlowFill, strength: &wgpu::Texture, raw: &wgpu::Texture, fades: bool) -> Option<wgpu::Texture> {
 		let (samples, opacity) = paint.gradient_samples(GRADIENT_SAMPLES as usize)?;
 		let samples: Vec<half::f16> = samples.into_iter().flatten().map(half::f16::from_f32).collect();
 		let samples = self.row_texture("vello_effects_gradient", wgpu::TextureFormat::Rgba16Float, GRADIENT_SAMPLES, bytemuck::cast_slice(&samples));
 
 		let parameters = Parameters {
-			values: [if fades { 1. } else { 0. }, GRADIENT_GLOW_FADE as f32, opacity, grain.map_or(0., |grain| grain.amounts[0] as f32)],
-			amount: grain.map_or(0., |grain| grain.amounts[1] as f32),
-			taps: grain.map_or([[0.; 4]; PARAMETER_TAPS], styles::GlowGrain::taps),
+			values: [if fades { 1. } else { 0. }, GRADIENT_GLOW_FADE as f32, opacity, 0.],
 			..Default::default()
 		};
-		Some(self.run("gradient_glow_tint", WORKING_FORMAT, self.size, strength, Some(&samples), Some(content), parameters))
+		Some(self.run("gradient_glow_tint", WORKING_FORMAT, self.size, strength, Some(&samples), Some(raw), parameters))
 	}
 
 	/// Each pixel's distance from the `seeds` in `seed_values`, matching the CPU's distance passes, or far past `reach` pixels.

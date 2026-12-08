@@ -579,9 +579,6 @@ fn shadows_and_glows_fall_where_they_should() {
 		size: 5.,
 		range: 50.,
 		contour: Default::default(),
-		noise: 0.,
-		jitter: 0.,
-		seed: 0,
 	};
 	let Some(pixels) = render_square_with_effects(vec![glow], 1., 30., 80., size) else { return };
 	for (x, y) in [(27, 55), (82, 55), (55, 27), (55, 82)] {
@@ -614,9 +611,6 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 		size: 3.,
 		range: 100.,
 		contour: Default::default(),
-		noise: 0.,
-		jitter: 0.,
-		seed: 0,
 	};
 	let Some(pixels) = render_square(inner_glow(GlowSource::Edge)) else { return };
 	assert_eq!(pixel(&pixels, size, 31, 55), [0, 0, 0, 255], "the edge glows");
@@ -1890,9 +1884,6 @@ fn a_trailing_mask_fades_a_glow_that_still_screens_what_lies_beneath() {
 		size: 5.,
 		range: 50.,
 		contour: Default::default(),
-		noise: 0.,
-		jitter: 0.,
-		seed: 0,
 	};
 
 	// At 60% density, a mask that's black over the square's left half and absent past the square shows 40% there, and all of the right half
@@ -2307,20 +2298,9 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		size,
 		range,
 		contour,
-		noise: 0.,
-		jitter: 0.,
-		seed: 0,
 	};
 	let glow = |technique, spread, size, range, contour| gradient_glow(shadow_color.into(), technique, spread, size, range, contour);
 	let stop = |position, color| GradientStop { position, midpoint: 0.5, color };
-	// A glow roughened by `noise` and, for a gradient, scattered along it by `jitter`
-	let grained = |glow: EffectOperation, noise_amount: f64, jitter_amount: f64| {
-		let mut glow = glow;
-		if let EffectOperation::OuterGlow { noise, jitter, .. } | EffectOperation::InnerGlow { noise, jitter, .. } = &mut glow {
-			(*noise, *jitter) = (noise_amount, jitter_amount);
-		}
-		glow
-	};
 	let fading = Graphic::from(Gradient::new([
 		stop(0., GraphicColor::from_rgbaf32_unchecked(1., 0.9, 0.2, 1.)),
 		stop(0.4, GraphicColor::from_rgbaf32_unchecked(0.9, 0.2, 0.1, 0.8)),
@@ -2369,72 +2349,6 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		vec![glow(GlowTechnique::Precise, 0., 12., 75., bow.clone())],
 		vec![glow(GlowTechnique::Precise, 50., 16., 100., TransferCurve::default())],
 		vec![glow(GlowTechnique::Precise, 80., 10., 100., TransferCurve::default())],
-		// Grain fixed to the content roughens a glow's opacity, and scatters a gradient glow's colors along it
-		vec![grained(glow(GlowTechnique::Precise, 100., 12., 100., TransferCurve::default()), 60., 0.)],
-		vec![grained(glow(GlowTechnique::Softer, 0., 10., 50., TransferCurve::default()), 100., 0.)],
-		vec![grained(gradient_glow(fading.clone(), GlowTechnique::Precise, 0., 14., 75., TransferCurve::default()), 40., 50.)],
-		vec![grained(
-			EffectOperation::InnerGlow {
-				color: shadow_color.into(),
-				blend_mode: BlendMode::Normal,
-				technique: GlowTechnique::Precise,
-				source: GlowSource::Edge,
-				choke: 0.,
-				size: 12.,
-				range: 100.,
-				contour: TransferCurve::default(),
-				noise: 0.,
-				jitter: 0.,
-				seed: 0,
-			},
-			50.,
-			0.,
-		)],
-		vec![grained(
-			EffectOperation::InnerGlow {
-				color: inner_gradient.clone(),
-				blend_mode: BlendMode::Normal,
-				technique: GlowTechnique::Softer,
-				source: GlowSource::Edge,
-				choke: 0.,
-				size: 12.,
-				range: 100.,
-				contour: TransferCurve::default(),
-				noise: 0.,
-				jitter: 0.,
-				seed: 0,
-			},
-			30.,
-			60.,
-		)],
-		// Jitter alone, and noisy inner glows reshaped by a range and a contour, from the edges and the center, with other seeds
-		vec![grained(gradient_glow(opaque.clone(), GlowTechnique::Softer, 20., 12., 100., TransferCurve::default()), 0., 80.)],
-		vec![EffectOperation::InnerGlow {
-			color: shadow_color.into(),
-			blend_mode: BlendMode::Normal,
-			technique: GlowTechnique::Precise,
-			source: GlowSource::Edge,
-			choke: 10.,
-			size: 12.,
-			range: 50.,
-			contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.25, 0.75), DVec2::ONE]),
-			noise: 70.,
-			jitter: 0.,
-			seed: 3,
-		}],
-		vec![EffectOperation::InnerGlow {
-			color: shadow_color.into(),
-			blend_mode: BlendMode::Normal,
-			technique: GlowTechnique::Precise,
-			source: GlowSource::Center,
-			choke: 10.,
-			size: 12.,
-			range: 60.,
-			contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.25, 0.75), DVec2::ONE]),
-			noise: 50.,
-			jitter: 0.,
-			seed: 5,
-		}],
 		vec![glow(GlowTechnique::Softer, 0., 6., 50., bow.clone())],
 		vec![gradient_glow(fading.clone(), GlowTechnique::Precise, 0., 14., 75., TransferCurve::default())],
 		vec![gradient_glow(opaque.clone(), GlowTechnique::Softer, 25., 12., 50., bow.clone())],
@@ -2447,9 +2361,6 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 			size: 7.,
 			range: 50.,
 			contour: TransferCurve::default(),
-			noise: 0.,
-			jitter: 0.,
-			seed: 0,
 		}],
 		vec![EffectOperation::InnerGlow {
 			color: shadow_color.into(),
@@ -2460,9 +2371,6 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 			size: 10.,
 			range: 75.,
 			contour: TransferCurve::default(),
-			noise: 0.,
-			jitter: 0.,
-			seed: 0,
 		}],
 		vec![EffectOperation::Satin {
 			color: shadow_color,
@@ -2510,9 +2418,6 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 			size: 9.,
 			range: 50.,
 			contour: TransferCurve::default(),
-			noise: 0.,
-			jitter: 0.,
-			seed: 0,
 		}],
 		vec![bevel(BevelStyle::InnerBevel, BevelTechnique::Smooth, BevelDirection::Up, 8., 0.)],
 		vec![bevel(BevelStyle::OuterBevel, BevelTechnique::ChiselHard, BevelDirection::Down, 6., 2.)],
@@ -2687,9 +2592,6 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		size: 7.,
 		range: 50.,
 		contour: TransferCurve::default(),
-		noise: 0.,
-		jitter: 0.,
-		seed: 0,
 	};
 	let masked_radius_blur = |radius_mask: &Graphic, radius, box_blur, gamma| EffectOperation::Blur {
 		radius_mask: radius_mask.clone(),
@@ -2978,8 +2880,6 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 					..
 				}) => 8,
 				Some(operation @ EffectOperation::Outline { .. }) if operation.drawn_paints().next().is_some() => 3,
-				// A noisy outer glow fades by its raw strength over 0.12, which amplifies eightfold the rounding of that strength where it falls steeply, across a full spread's last pixel
-				Some(EffectOperation::OuterGlow { noise, spread, .. }) if *noise > 0. && *spread >= 100. => 8,
 				// A texture's paint rounds to eight bits, which the two renderers can land a level apart, moving the surface by its depth times its span over 255
 				Some(EffectOperation::BevelAndEmboss { texture, .. }) if !matches!(texture, Graphic::None(_)) => 6,
 				// A slope contour steeper than a straight line amplifies the rounding of the GPU's half-float heights
@@ -4348,145 +4248,6 @@ fn adjustments_leave_the_empty_space_around_content_empty() {
 		assert_eq!(pixel(&pixels, size, 64, 64)[3], alpha_within, "{name} within the content");
 		assert_eq!(pixel(&pixels, size, 42, 42), [0; 4], "{name} within the content's bounds");
 		assert_eq!(pixel(&pixels, size, 4, 4), [0; 4], "{name} past the content's bounds");
-	}
-}
-
-#[test]
-fn grained_glows_match_the_cpu_zoomed_in_and_out() {
-	use core_types::ATTR_TRANSFORM;
-	use core_types::Color as GraphicColor;
-	use core_types::list::Item;
-	use core_types::transfer_curve::TransferCurve;
-	use glam::DVec2;
-	use graphic_types::raster_types::{Image, Raster};
-	use graphic_types::vector_types::gradient::{Gradient, GradientStop};
-	use graphic_types::{EffectOperation, Effects, GlowSource, GlowTechnique, Graphic};
-	use raster_kernels::evaluate_raster_effects;
-
-	let (min, max) = (24., 56.);
-	let stop = |position, color| GradientStop { position, midpoint: 0.5, color };
-	let fading = Graphic::from(Gradient::new([
-		stop(0., GraphicColor::from_rgbaf32_unchecked(1., 0.9, 0.2, 1.)),
-		stop(1., GraphicColor::from_rgbaf32_unchecked(0.2, 0., 0.6, 0.3)),
-	]));
-	let transparent = Graphic::from(Gradient::new([
-		stop(0., GraphicColor::from_rgbaf32_unchecked(0.9, 0.1, 0.3, 0.)),
-		stop(1., GraphicColor::from_rgbaf32_unchecked(0.1, 0.6, 0.9, 0.)),
-	]));
-	let glows = [
-		EffectOperation::OuterGlow {
-			color: GraphicColor::from_rgbaf32_unchecked(0.1, 0.2, 0.8, 0.75).into(),
-			blend_mode: BlendMode::Normal,
-			technique: GlowTechnique::Precise,
-			spread: 30.,
-			size: 8.,
-			range: 100.,
-			contour: TransferCurve::default(),
-			noise: 60.,
-			jitter: 0.,
-			seed: 2,
-		},
-		EffectOperation::InnerGlow {
-			color: fading,
-			blend_mode: BlendMode::Normal,
-			technique: GlowTechnique::Precise,
-			source: GlowSource::Edge,
-			choke: 0.,
-			size: 8.,
-			range: 100.,
-			contour: TransferCurve::default(),
-			noise: 40.,
-			jitter: 50.,
-			seed: 0,
-		},
-		// Shown only by its noise, with its colors jittered
-		EffectOperation::OuterGlow {
-			color: transparent,
-			blend_mode: BlendMode::Normal,
-			technique: GlowTechnique::Precise,
-			spread: 50.,
-			size: 8.,
-			range: 100.,
-			contour: TransferCurve::default(),
-			noise: 100.,
-			jitter: 40.,
-			seed: 5,
-		},
-		// Noise too slight to change anything in 32-bit floats
-		EffectOperation::OuterGlow {
-			color: GraphicColor::from_rgbaf32_unchecked(0.1, 0.2, 0.8, 0.75).into(),
-			blend_mode: BlendMode::Normal,
-			technique: GlowTechnique::Precise,
-			spread: 100.,
-			size: 8.,
-			range: 100.,
-			contour: TransferCurve::default(),
-			noise: 0.000001,
-			jitter: 0.,
-			seed: 2,
-		},
-	];
-
-	let zooms = [
-		// Twice and half as many pixels as document pixels, with the render's corner at negative document pixels so the grain's cells there are negative too
-		(2., DVec2::new(10., 6.), 160),
-		(0.5, DVec2::new(4., 2.), 48),
-		// An eighth as many, where each pixel spans more grain than it samples
-		(0.125, DVec2::new(3., 2.), 16),
-		// The render cutting off the content's upper left, so it starts partway into the grain
-		(2., DVec2::new(-70., -60.), 160),
-	];
-	for (scale, offset, side) in zooms {
-		for glow in glows.clone() {
-			let effects = Effects::from_operations([glow.clone()]);
-			let size = UVec2::splat(side);
-			let square = Rect::new(min, min, max, max);
-			// The grain lies in the effect space, which has its origin at the content's, the square's corner
-			let effect_space = DAffine2::from_translation(DVec2::splat(min));
-			let Some(gpu) = render(size, |scene| {
-				scene.draw_placed(Affine::translate((offset.x, offset.y)) * Affine::scale(scale), |scene| {
-					scene.draw_effects(&effects, 1., 1., BlendMode::Normal, true, Some(square), effect_space, None, &mut |_, _| {}, &mut |scene| {
-						scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
-					});
-				});
-			}) else {
-				return;
-			};
-
-			// The same square as a raster at the same pixels per document pixel
-			let pixels = ((max - min) * scale) as u32;
-			let mut item = Item::new_from_element(Raster::new_cpu(Image::new(pixels, pixels, GraphicColor::WHITE)))
-				.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(min)) * DAffine2::from_scale(DVec2::splat(max - min)));
-			graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&glow));
-			let evaluated = evaluate_raster_effects(item);
-			let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
-			let raster = evaluated.element();
-			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
-
-			let mut worst = 0;
-			for y in 0..size.y {
-				for x in 0..size.x {
-					let document = (DVec2::new(x as f64 + 0.5, y as f64 + 0.5) - offset) / scale;
-					let point = document_to_pixels.transform_point2(document).floor();
-					let inside = point.x >= 0. && point.y >= 0. && point.x < raster.width as f64 && point.y < raster.height as f64;
-					let cpu = match inside {
-						true => {
-							let [red, green, blue, alpha] = raster.data[(point.y as u32 * raster.width + point.x as u32) as usize].to_gamma_srgb_channels();
-							[red * alpha, green * alpha, blue * alpha, alpha].map(|channel| channel * 255.)
-						}
-						false => [0.; 4],
-					};
-
-					let gpu = pixel(&gpu, size, x, y);
-					let gpu_alpha = gpu[3] as f32 / 255.;
-					for channel in 0..4 {
-						let gpu_channel = if channel == 3 { gpu[3] as f32 } else { gpu[channel] as f32 * gpu_alpha };
-						worst = worst.max((cpu[channel] - gpu_channel).abs().round() as u32);
-					}
-				}
-			}
-			assert!(worst <= 2, "{effects:?} at {scale} pixels per document pixel differs from the GPU by up to {worst} levels");
-		}
 	}
 }
 

@@ -289,7 +289,7 @@ fn glow_paint(paint: Item<Graphic>) -> Graphic {
 }
 
 /// Surrounds the input graphics with a soft glow of their silhouette.
-#[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), version(3))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), version(2))]
 fn outer_glow<T>(
 	_: impl Ctx,
 	/// The content to glow around.
@@ -310,7 +310,7 @@ fn outer_glow<T>(
 	spread: Item<f64>,
 	/// How far the glow reaches past the content's silhouette.
 	#[unit(" px")]
-	#[slider]
+	#[range]
 	#[hard(0..)]
 	#[soft(..250)]
 	#[default(5.)]
@@ -321,19 +321,6 @@ fn outer_glow<T>(
 	#[hard(1..100)]
 	#[default(50.)]
 	range: Item<f64>,
-	/// How much random grain, fixed in place on the content, scatters a gradient glow's colors along the gradient, leaving its opacity as it is.
-	#[unit("%")]
-	#[range]
-	#[hard(0..100)]
-	jitter: Item<f64>,
-	/// How much the same grain roughens the glow's opacity.
-	#[unit("%")]
-	#[range]
-	#[hard(0..100)]
-	noise: Item<f64>,
-	/// The random variation of the grain. The same seed always gives the same grain.
-	#[hard(0..)]
-	seed: Item<i64>,
 	/// Reshapes how the glow's strength falls off across its size.
 	contour: Item<TransferCurve>,
 ) -> Item<T> {
@@ -348,16 +335,13 @@ fn outer_glow<T>(
 			size: *size.element(),
 			range: *range.element(),
 			contour: contour.into_element(),
-			noise: *noise.element(),
-			jitter: *jitter.element(),
-			seed: *seed.element(),
 		}),
 	);
 	content
 }
 
 /// Glows inward from the edges of the input graphics, or outward from their center.
-#[node_macro::node(category("Raster: Effect"), icon("NodeInnerGlow"), version(3))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeInnerGlow"), version(2))]
 fn inner_glow<T>(
 	_: impl Ctx,
 	/// The content to glow within.
@@ -380,7 +364,7 @@ fn inner_glow<T>(
 	choke: Item<f64>,
 	/// How far the glow reaches in from the content's edges.
 	#[unit(" px")]
-	#[slider]
+	#[range]
 	#[hard(0..)]
 	#[soft(..250)]
 	#[default(5.)]
@@ -391,19 +375,6 @@ fn inner_glow<T>(
 	#[hard(1..100)]
 	#[default(50.)]
 	range: Item<f64>,
-	/// How much random grain, fixed in place on the content, scatters a gradient glow's colors along the gradient, leaving its opacity as it is.
-	#[unit("%")]
-	#[range]
-	#[hard(0..100)]
-	jitter: Item<f64>,
-	/// How much the same grain roughens the glow's opacity.
-	#[unit("%")]
-	#[range]
-	#[hard(0..100)]
-	noise: Item<f64>,
-	/// The random variation of the grain. The same seed always gives the same grain.
-	#[hard(0..)]
-	seed: Item<i64>,
 	/// Reshapes how the glow's strength falls off across its size.
 	contour: Item<TransferCurve>,
 ) -> Item<T> {
@@ -419,9 +390,6 @@ fn inner_glow<T>(
 			size: *size.element(),
 			range: *range.element(),
 			contour: contour.into_element(),
-			noise: *noise.element(),
-			jitter: *jitter.element(),
-			seed: *seed.element(),
 		}),
 	);
 	content
@@ -558,8 +526,9 @@ fn bevel_and_emboss<T: PaintFitBounds>(
 	#[soft(..16)]
 	soften: Item<f64>,
 	/// The direction the light comes from.
+	#[widget(ParsedWidgetOverride::Custom = "wrapping_range_slider")]
 	#[unit("°")]
-	#[slider(wrap)]
+	#[range]
 	#[soft(-180..180)]
 	#[default(120.)]
 	angle: Item<f64>,

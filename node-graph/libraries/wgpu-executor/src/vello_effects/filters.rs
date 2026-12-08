@@ -31,7 +31,7 @@ fn sobel_taps(lengths_to_pixels: DMat2) -> [[f32; 4]; 8] {
 }
 
 /// The parameters placing a random field's samples in each texel as `sampling` describes, matching the shader's `field_values`, with its integers split into exact halves.
-pub(super) fn field_parameters(sampling: &FieldSampling, first_seed: u32, second_seed: u32) -> Parameters {
+fn field_parameters(sampling: &FieldSampling, first_seed: u32, second_seed: u32) -> Parameters {
 	let halves = |value: u32| [(value & 0xffff) as f32, (value >> 16) as f32];
 	let axes = sampling.pixel_axes;
 

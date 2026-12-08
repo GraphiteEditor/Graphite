@@ -1,12 +1,10 @@
-//! The GPU passes of the layer styles' finer options: the outline's paints, the bevel's contour and texture, and the glows' grain.
+//! The GPU passes of the layer styles' finer options: the outline's paints, and the bevel's contour and texture.
 
-use super::filters::field_parameters;
 use super::{COVERAGE_FORMAT, GRADIENT_SAMPLES, PARAMETER_TAPS, Parameters, PassRecorder, Seeds, WORKING_FORMAT};
 use core_types::transfer_curve::TransferCurve;
-use glam::{DAffine2, DVec2, DVec3};
+use glam::{DVec2, DVec3};
 use graphic_types::BevelStyle;
-use graphic_types::effects::{BEVEL_FOOT_FADE, GRADIENT_GLOW_FADE, GlowFill, JITTER_EXPECTATION_SAMPLES, contour_end_slopes, slope_contour_reshapes};
-use graphic_types::filters::{FieldSampling, RandomField};
+use graphic_types::effects::{BEVEL_FOOT_FADE, GlowFill, contour_end_slopes, slope_contour_reshapes};
 use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
 
 /// An outline's coverage outside the content's edge and inside it, where it reaches, and each pixel's place across it for a contour gradient.
@@ -97,63 +95,7 @@ pub(super) struct BevelSurface<'a> {
 	pub texture_depth: f64,
 }
 
-/// The first tap [`field_parameters`] leaves free, which holds a grain's own parameters.
-const GRAIN_TAP: usize = 5;
-
-/// The random grain roughening a glow, matching the CPU's `GlowGrain`.
-pub(super) struct GlowGrain {
-	/// Where each texel samples the grain, fixed to the cells of the effect space.
-	sampling: FieldSampling,
-	/// The field of the grain that the glow's seed gives.
-	field: u32,
-	/// How much each sample offsets the alpha (the noise) and moves a gradient's color (the jitter).
-	pub amounts: [f64; 2],
-	/// How far from the content's edge the grain reaches, in texels as the distance passes measure them, if not everywhere.
-	pub reach: Option<f64>,
-}
-
-impl GlowGrain {
-	/// The grain roughening a glow filled with `paint` by the `noise` and `jitter` percentages with its `seed`, on texels that `effect_to_pixels` places the effect space on.
-	/// `None` if it changes nothing, or if the texels collapse the effect space, where they can't sample it.
-	pub fn new(paint: &GlowFill, noise: f64, jitter: f64, seed: i64, effect_to_pixels: DAffine2) -> Option<Self> {
-		let amounts = paint.grain_amounts(noise, jitter)?;
-		if !effect_to_pixels.matrix2.determinant().is_normal() {
-			return None;
-		}
-
-		Some(Self {
-			sampling: FieldSampling::new(effect_to_pixels.inverse()),
-			field: RandomField::GlowGrain.seed(seed),
-			amounts,
-			reach: None,
-		})
-	}
-
-	/// The [`field_parameters`] of the grain's field, then a tap of the grain's own, matching the shader's `grained_alpha`, `grain_reaches`, and `gradient_glow_tint`.
-	pub fn taps(&self) -> [[f32; 4]; PARAMETER_TAPS] {
-		let mut taps = field_parameters(&self.sampling, self.field, 0).taps;
-		taps[GRAIN_TAP] = [
-			self.sampling.deviation_scale as f32,
-			if self.reach.is_some() { 1. } else { 0. },
-			self.reach.unwrap_or_default() as f32,
-			JITTER_EXPECTATION_SAMPLES as f32,
-		];
-		taps
-	}
-}
-
 impl PassRecorder<'_> {
-	/// A glow's `strength` roughened by the `grain`, held under the fade of its raw strength (the `content`) if it `fades`, and kept within the reach that an inner glow's distances (then the `content`) give.
-	/// Matches the CPU's `GlowFill::grained_color_at`.
-	pub(super) fn grained_glow_strength(&mut self, strength: &wgpu::Texture, content: &wgpu::Texture, fades: bool, grain: &GlowGrain) -> wgpu::Texture {
-		let parameters = Parameters {
-			values: [grain.amounts[0] as f32, if fades { GRADIENT_GLOW_FADE as f32 } else { 0. }, 0., 0.],
-			taps: grain.taps(),
-			..Default::default()
-		};
-		self.run("grained_glow_strength", COVERAGE_FORMAT, self.size, strength, None, Some(content), parameters)
-	}
-
 	/// How much brighter than flat ground the `light` lights each texel of a bevel's surface, negative where darker, with its `height` running from -0.5 at its slopes' foot to 0.5 at their top.
 	/// The slopes rise `rise` texels as the `surface` options shape them. Matches the CPU's `bevel_shading` before its gloss contour.
 	/// With `direct` as `Some(shadow)`, it's instead the highlight, or if `shadow` the shadow, that makes without a gloss contour or a fade at the foot.

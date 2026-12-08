@@ -907,23 +907,6 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 		.transpose()?
 		.unwrap_or_default();
 
-	// The `#[slider]` marker puts a slider beside the number input, which `#[slider(wrap)]` makes wrap a typed number past its ends back into them
-	let slider = extract_attribute(attrs, "slider");
-	let widget_override = match slider {
-		None => widget_override,
-		Some(attr) if !matches!(widget_override, ParsedWidgetOverride::None) => {
-			return Err(Error::new_spanned(attr, format!("Argument '{ident}' can't take both `slider` and `widget`")));
-		}
-		Some(attr) => {
-			let name = match &attr.meta {
-				Meta::Path(_) => "slider",
-				Meta::List(_) if attr.parse_args::<Ident>().is_ok_and(|mode| mode == "wrap") => "wrapping_slider",
-				_ => return Err(Error::new_spanned(attr, format!("Invalid `slider` value for argument '{ident}', which takes nothing or `wrap`"))),
-			};
-			ParsedWidgetOverride::Custom(LitStr::new(name, attr.span()))
-		}
-	};
-
 	let exposed = extract_attribute(attrs, "expose").is_some();
 
 	// The `#[constant]` marker makes the compiler reject inputs not fed by a value known at compile time
@@ -1012,16 +995,7 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 	let number_hard_max = number_hard_bounds.as_ref().and_then(|range| range.end.clone());
 
 	// The `#[range]` marker selects the slider widget; its extent is derived from the soft (then hard) bounds.
-	let number_mode_range = extract_attribute(attrs, "range").is_some() || slider.is_some();
-
-	// A wrapping slider's period is its soft range
-	let wraps = matches!(&widget_override, ParsedWidgetOverride::Custom(name) if name.value() == "wrapping_slider");
-	if let Some(attr) = slider.filter(|_| wraps && (number_soft_min.is_none() || number_soft_max.is_none())) {
-		return Err(Error::new_spanned(
-			attr,
-			format!("`slider(wrap)` on argument '{ident}' needs #[soft] bounds at both ends, which set its period"),
-		));
-	}
+	let number_mode_range = extract_attribute(attrs, "range").is_some();
 
 	let unit = extract_attribute(attrs, "unit")
 		.map(|attr| attr.parse_args::<LitStr>().map_err(|_e| Error::new_spanned(attr, "Expected a unit type as string".to_string())))
