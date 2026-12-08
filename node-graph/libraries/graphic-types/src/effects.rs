@@ -4,17 +4,19 @@
 
 use crate::Graphic;
 use crate::adjustment::Adjustment;
-use core_types::ATTR_TRANSFORM;
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
 use core_types::graphene_hash::CacheHash;
 use core_types::list::{ATTR_EFFECTS, Item, List};
 use core_types::transfer_curve::TransferCurve;
+use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM};
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2, DVec3};
 use std::fmt::Debug;
+use vector_types::gradient::GradientEvaluator;
 use vector_types::vector::style::StrokeAlign;
+use vector_types::{Gradient, GradientSettings};
 
 /// The image operation an [`Effect`] carries out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, CacheHash)]
@@ -95,6 +97,19 @@ impl std::fmt::Display for EffectKind {
 	}
 }
 
+/// How a glow fades away from the content's edges.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
+#[widget(Radio)]
+pub enum GlowTechnique {
+	/// Fades like a blur of the content, rounding away its finer details.
+	#[default]
+	Softer,
+	/// Fades evenly with the distance from the content's edges, following its details.
+	Precise,
+}
+
 /// Where an inner glow starts from.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -124,6 +139,98 @@ pub fn grow_and_tent(size: f64, spread: f64) -> (f64, f64) {
 	// Narrower tents are scaled up to two units, joining the identity at zero without a jump
 	let tent = if tent >= 2. { tent } else { (2. * tent).min(2.) };
 	(grow, tent)
+}
+
+/// The strength, from 0 to 1, of a precise glow at `distance` from the content (zero within it), given the `grow` and `size` it was cast with, all in the same units.
+/// It falls in a straight line through half strength at the grown edge, reaching nothing a unit past the size.
+pub fn precise_falloff(distance: f64, grow: f64, size: f64) -> f64 {
+	(0.5 - 0.5 * (distance - grow) / (size - grow + 1.)).clamp(0., 1.)
+}
+
+/// For PSD interop, an outer glow filled with a gradient fades out once its strength before range and contour falls below this.
+pub const GRADIENT_GLOW_FADE: f64 = 0.12;
+
+/// The most a glow's alpha reaches where its `raw` strength (before range and contour) is: all of it, or for PSD interop, if it `fades`, no more than its raw strength over [`GRADIENT_GLOW_FADE`].
+pub fn glow_alpha_limit(raw: f64, fades: bool) -> f64 {
+	let limit = raw / GRADIENT_GLOW_FADE;
+	match fades {
+		// A limit that isn't a number would panic each clamp it bounds
+		true if limit.is_nan() => 0.,
+		true => limit.clamp(0., 1.),
+		false => 1.,
+	}
+}
+
+/// How many evenly spaced samples of a glow's or outline's gradient the renderers look its colors up in, enough to follow it within a level.
+pub const GRADIENT_TABLE_SIZE: usize = 256;
+
+/// What fills a glow: a solid color its strength fades, or a gradient its strength runs across, from the gradient's start at full strength to its end at none.
+pub enum GlowFill {
+	Solid(Color),
+	Gradient {
+		evaluator: Box<GradientEvaluator>,
+		visible: bool,
+		/// The gradient item's opacity, which fades the glow after the gradient's own alpha.
+		opacity: f32,
+	},
+}
+
+impl GlowFill {
+	/// The fill a glow's `paint` makes, or `None` for a paint other than a color or a gradient, which fills nothing.
+	pub fn of(paint: &Graphic) -> Option<Self> {
+		// Faded by the paint's opacity attributes, like any paint
+		let opacity = |item_opacity: Option<&f64>, fill_opacity: Option<&f64>| (item_opacity.copied().unwrap_or(1.) * fill_opacity.copied().unwrap_or(1.)) as f32;
+		let solid = |item: &Item<Color>| {
+			let color = *item.element();
+			Self::Solid(color.with_alpha(color.a() * opacity(item.attribute(ATTR_OPACITY), item.attribute(ATTR_OPACITY_FILL))))
+		};
+		// A gradient without stops reads as black
+		let gradient = |item: &Item<Gradient>| Self::Gradient {
+			evaluator: Box::new(item.element().evaluator(GradientSettings::from_item_attributes(item))),
+			visible: item.element().is_empty() || item.element().0.iter_element_values().any(|stop| stop.a() > 0.),
+			opacity: opacity(item.attribute(ATTR_OPACITY), item.attribute(ATTR_OPACITY_FILL)),
+		};
+
+		match paint {
+			Graphic::Color(item) => Some(solid(item)),
+			Graphic::ColorList(list) => list.clone_item(0).map(|item| solid(&item)),
+			Graphic::Gradient(item) => Some(gradient(item)),
+			Graphic::GradientList(list) => list.clone_item(0).map(|item| gradient(&item)),
+			_ => None,
+		}
+	}
+
+	/// Whether the fill paints nothing anywhere.
+	pub fn is_invisible(&self) -> bool {
+		match self {
+			Self::Solid(color) => color.a() <= 0.,
+			Self::Gradient { visible, opacity, .. } => !visible || *opacity <= 0.,
+		}
+	}
+
+	/// For a gradient, its straight gamma-encoded colors with alpha at `count` evenly spaced positions from its start to its end, and its opacity.
+	pub fn gradient_samples(&self, count: usize) -> Option<(Vec<[f32; 4]>, f32)> {
+		let Self::Gradient { evaluator, opacity, .. } = self else { return None };
+		let samples = (0..count).map(|index| evaluator.evaluate(index as f64 / (count - 1).max(1) as f64).to_gamma_srgb_channels()).collect();
+		Some((samples, *opacity))
+	}
+
+	/// The color with its alpha that a glow paints where its `strength` is, after its range and contour, given its `raw` strength before them.
+	/// For PSD interop, a gradient's own alpha is the glow's, held under [`glow_alpha_limit`] if the glow `fades` (as an outer one filled with a gradient does).
+	pub fn color_at(&self, strength: f64, raw: f64, fades: bool) -> Color {
+		match self {
+			Self::Solid(color) => color.with_alpha(color.a() * strength.clamp(0., 1.) as f32),
+			Self::Gradient { evaluator, opacity, .. } => {
+				let color = evaluator.evaluate(1. - strength);
+				color.with_alpha(color.a().clamp(0., glow_alpha_limit(raw, fades) as f32) * opacity)
+			}
+		}
+	}
+}
+
+/// Whether a glow painted with `paint` paints nothing, as one with a paint other than a color or gradient does.
+pub fn glow_paints_nothing(paint: &Graphic) -> bool {
+	GlowFill::of(paint).is_none_or(|fill| fill.is_invisible())
 }
 
 /// Maps a shadow or glow's strength from 0 to 1 through its `range` percentage, which strengthens it so it reaches full strength at that fraction, and then its `contour`.
@@ -337,16 +444,26 @@ pub enum EffectOperation {
 		contour: TransferCurve,
 	},
 	OuterGlow {
-		color: Color,
+		/// A solid color with its opacity, or a gradient running from the content's edge outward across the glow. Any other paint fills nothing.
+		color: Graphic,
+		technique: GlowTechnique,
 		spread: f64,
 		size: f64,
+		/// The percentage of the glow's strength at which it reaches full opacity.
+		range: f64,
+		contour: TransferCurve,
 	},
 	InnerGlow {
-		color: Color,
+		/// A solid color with its opacity, or a gradient running from the content's edges inward (or from its center outward) across the glow.
+		color: Graphic,
+		technique: GlowTechnique,
 		source: GlowSource,
 		/// The percentage of the size that hardens into a grow inward from the edges rather than softening.
 		choke: f64,
 		size: f64,
+		/// The percentage of the glow's strength at which it reaches full opacity.
+		range: f64,
+		contour: TransferCurve,
 	},
 	Satin {
 		color: Color,
@@ -414,7 +531,8 @@ impl EffectOperation {
 	pub fn changes_nothing(&self) -> bool {
 		match self {
 			Self::Blur { radius, .. } => *radius <= 0.,
-			Self::DropShadow { color, .. } | Self::InnerShadow { color, .. } | Self::OuterGlow { color, .. } | Self::InnerGlow { color, .. } | Self::Satin { color, .. } => color.a() <= 0.,
+			Self::DropShadow { color, .. } | Self::InnerShadow { color, .. } | Self::Satin { color, .. } => color.a() <= 0.,
+			Self::OuterGlow { color, .. } | Self::InnerGlow { color, .. } => glow_paints_nothing(color),
 			Self::Outline { color, weight, .. } => color.a() <= 0. || *weight <= 0.,
 			Self::BevelAndEmboss {
 				size, highlight_color, shadow_color, ..
@@ -457,8 +575,8 @@ impl EffectOperation {
 			} => {
 				[angle, distance, spread, size].into_iter().for_each(finite);
 			}
-			Self::OuterGlow { spread, size, .. } => [spread, size].into_iter().for_each(finite),
-			Self::InnerGlow { choke, size, .. } => [choke, size].into_iter().for_each(finite),
+			Self::OuterGlow { spread, size, range, .. } => [spread, size, range].into_iter().for_each(finite),
+			Self::InnerGlow { choke, size, range, .. } => [choke, size, range].into_iter().for_each(finite),
 			Self::Satin { angle, distance, size, .. } => [angle, distance, size].into_iter().for_each(finite),
 			Self::Outline { weight, .. } => finite(weight),
 			Self::BevelAndEmboss {
@@ -495,15 +613,21 @@ impl EffectOperation {
 				contour: TransferCurve::default(),
 			},
 			EffectKind::OuterGlow => Self::OuterGlow {
-				color: Color::TRANSPARENT,
+				color: Graphic::default(),
+				technique: GlowTechnique::default(),
 				spread: 0.,
 				size: 0.,
+				range: 0.,
+				contour: TransferCurve::default(),
 			},
 			EffectKind::InnerGlow => Self::InnerGlow {
-				color: Color::TRANSPARENT,
+				color: Graphic::default(),
+				technique: GlowTechnique::default(),
 				source: GlowSource::default(),
 				choke: 0.,
 				size: 0.,
+				range: 0.,
+				contour: TransferCurve::default(),
 			},
 			EffectKind::Satin => Self::Satin {
 				color: Color::TRANSPARENT,
@@ -616,16 +740,37 @@ impl EffectOperation {
 				visitor.parameter("size", size, 5.);
 				visitor.parameter("contour", contour, TransferCurve::default());
 			}
-			Self::OuterGlow { color, spread, size } => {
-				visitor.parameter("color", color, glow_color);
+			Self::OuterGlow {
+				color,
+				technique,
+				spread,
+				size,
+				range,
+				contour,
+			} => {
+				visitor.parameter("color", color, Graphic::from(glow_color));
+				visitor.parameter("technique", technique, GlowTechnique::default());
 				visitor.parameter("spread", spread, 0.);
 				visitor.parameter("size", size, 5.);
+				visitor.parameter("range", range, 50.);
+				visitor.parameter("contour", contour, TransferCurve::default());
 			}
-			Self::InnerGlow { color, source, choke, size } => {
-				visitor.parameter("color", color, glow_color);
+			Self::InnerGlow {
+				color,
+				technique,
+				source,
+				choke,
+				size,
+				range,
+				contour,
+			} => {
+				visitor.parameter("color", color, Graphic::from(glow_color));
+				visitor.parameter("technique", technique, GlowTechnique::default());
 				visitor.parameter("source", source, GlowSource::default());
 				visitor.parameter("choke", choke, 0.);
 				visitor.parameter("size", size, 5.);
+				visitor.parameter("range", range, 50.);
+				visitor.parameter("contour", contour, TransferCurve::default());
 			}
 			Self::Satin {
 				color,
@@ -730,15 +875,25 @@ mod tests {
 				contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::ONE]),
 			},
 			EffectOperation::OuterGlow {
-				color: Color::BLUE,
+				color: Graphic::from(Color::BLUE),
+				technique: GlowTechnique::Precise,
 				spread: 10.,
 				size: 8.,
+				range: 30.,
+				contour: TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::ONE]),
 			},
 			EffectOperation::InnerGlow {
-				color: Color::GREEN,
+				color: Graphic::from(Gradient::new([0., 1.].map(|position| GradientStop {
+					position,
+					midpoint: 0.5,
+					color: Color::from_rgbaf32_unchecked(position as f32, 1., 0., 1.),
+				}))),
+				technique: GlowTechnique::Softer,
 				source: GlowSource::Center,
 				choke: 20.,
 				size: 3.,
+				range: 50.,
+				contour: TransferCurve::default(),
 			},
 			EffectOperation::Satin {
 				color: Color::BLACK,

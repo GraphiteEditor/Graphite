@@ -12,7 +12,7 @@ use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::effects::{bevel_light, bevel_smoothing, fitted_paint, grow_and_tent, outline_extents, shadow_offset};
-use graphic_types::{Adjustment, BevelDirection, EffectOperation, Effects, GlowSource, Graphic};
+use graphic_types::{Adjustment, BevelDirection, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
 use raster_kernels::blur::{BlurShape, BlurSpace};
@@ -248,14 +248,27 @@ impl<'a> EffectsPass<'a> {
 				knockout,
 			} => {
 				let silhouette = self.silhouette(lengths_to_pixels * shadow_offset(angle, distance), false)?;
-				let strength = self.cast_strength(silhouette, size * length_scale, spread)?;
+				let strength = self.cast_strength(silhouette, size * length_scale, spread, GlowTechnique::Softer, length_scale)?;
 				let strength = self.shaped(strength, 100., contour)?;
 				self.accumulate(&strength, color, knockout)?;
 			}
-			EffectOperation::OuterGlow { color, spread, size } => {
+			EffectOperation::OuterGlow {
+				ref color,
+				technique,
+				spread,
+				size,
+				range,
+				ref contour,
+			} => {
+				let Some(fill) = GlowFill::of(color) else { return Ok(()) };
 				let silhouette = self.silhouette(DVec2::ZERO, false)?;
-				let strength = self.cast_strength(silhouette, size * length_scale, spread)?;
-				self.accumulate(&strength, color, true)?;
+				let raw = self.cast_strength(silhouette, size * length_scale, spread, technique, length_scale)?;
+				let strength = self.shaped(raw.clone(), range, contour)?;
+
+				// For PSD interop, a gradient glow fades out where its raw strength is faint
+				let fades = matches!(fill, GlowFill::Gradient { .. });
+				let tinted = self.glow_tint(&fill, &strength, &raw, fades)?;
+				self.accumulate_tinted(tinted, true)?;
 			}
 			EffectOperation::InnerShadow {
 				color,
@@ -267,18 +280,32 @@ impl<'a> EffectsPass<'a> {
 			} => {
 				// Cast from the area outside the content, which the margin and anything moved in from past it belong to
 				let outside = self.silhouette(lengths_to_pixels * shadow_offset(angle, distance), true)?;
-				let strength = self.cast_strength(outside, size * length_scale, choke)?;
+				let strength = self.cast_strength(outside, size * length_scale, choke, GlowTechnique::Softer, length_scale)?;
 				let strength = self.shaped(strength, 100., contour)?;
 				self.shade_within(&strength, color)?;
 			}
-			EffectOperation::InnerGlow { color, source, choke, size } => {
-				// A glow from the center is strongest where the glow from the edges is weakest
+			EffectOperation::InnerGlow {
+				ref color,
+				technique,
+				source,
+				choke,
+				size,
+				range,
+				ref contour,
+			} => {
+				let Some(fill) = GlowFill::of(color) else { return Ok(()) };
 				let outside = self.silhouette(DVec2::ZERO, true)?;
-				let mut strength = self.cast_strength(outside, size * length_scale, choke)?;
+				let strength = self.cast_strength(outside, size * length_scale, choke, technique, length_scale)?;
+				let mut strength = self.shaped(strength, range, contour)?;
+
+				// A glow from the center is strongest where the glow from the edges is weakest
 				if source == GlowSource::Center {
 					strength = self.run(&InvertCoverage {}, &[&strength])?;
 				}
-				self.shade_within(&strength, color)?;
+
+				// An inner glow doesn't fade, since the content bounds it
+				let tinted = self.glow_tint(&fill, &strength, &strength, false)?;
+				self.shade_within_tinted(&tinted)?;
 			}
 			EffectOperation::Satin {
 				color,
@@ -291,9 +318,9 @@ impl<'a> EffectsPass<'a> {
 				// The difference between the silhouette cast both ways along the offset, softened by the size
 				let offset = lengths_to_pixels * shadow_offset(angle, distance);
 				let forward = self.silhouette(offset, false)?;
-				let forward = self.cast_strength(forward, size * length_scale, 0.)?;
+				let forward = self.cast_strength(forward, size * length_scale, 0., GlowTechnique::Softer, length_scale)?;
 				let backward = self.silhouette(-offset, false)?;
-				let backward = self.cast_strength(backward, size * length_scale, 0.)?;
+				let backward = self.cast_strength(backward, size * length_scale, 0., GlowTechnique::Softer, length_scale)?;
 				let strength = self.run(&SatinShading { invert }, &[&forward, &backward])?;
 				let strength = self.shaped(strength, 100., contour)?;
 				self.shade_within(&strength, color)?;
@@ -469,9 +496,20 @@ impl<'a> EffectsPass<'a> {
 	}
 
 	/// The strength from 0 to 1 of a shadow or glow cast from a `silhouette`'s coverage before its range and contour shape it, shaped for PSD interop:
-	/// grown by the `spread` percentage of its `size` (in pixels), softened over the rest by a tent blur.
-	fn cast_strength(&self, silhouette: Raster<GPU>, size: f64, spread: f64) -> Result<Raster<GPU>, NodeError> {
+	/// grown by the `spread` percentage of its `size` (in pixels), softened over the rest by the `technique`, with `unit` pixels to a document unit.
+	fn cast_strength(&self, silhouette: Raster<GPU>, size: f64, spread: f64, technique: GlowTechnique, unit: f64) -> Result<Raster<GPU>, NodeError> {
 		let (grow, tent) = grow_and_tent(size, spread);
+
+		if technique == GlowTechnique::Precise {
+			// Falls evenly with the straight-line distance from the content, measured as far as it reaches
+			let nearest = self.nearest_seeds(&silhouette, (size + unit).max(grow + 3.), false)?;
+			let kernel = PreciseFalloff {
+				grow: grow as f32,
+				size: size as f32,
+				unit: unit as f32,
+			};
+			return self.run(&kernel, &[&nearest]);
+		}
 
 		let mut strength = silhouette;
 		if grow >= NEGLIGIBLE_LENGTH {
@@ -497,12 +535,31 @@ impl<'a> EffectsPass<'a> {
 		self.run(&EdgeBand { width: distance as f32 }, &[&nearest])
 	}
 
+	/// A coverage tinted `color`, premultiplied as the passes work with.
+	fn tint(&self, coverage: &Raster<GPU>, color: Color) -> Result<Raster<GPU>, NodeError> {
+		let color = premultiplied_gamma_channels(color);
+		self.run(&Tint { color }, &[coverage])
+	}
+
+	/// A glow filled by `fill` where its `strength` (after its range and contour) is, given its `raw` strength before them, held under its fade if it `fades`.
+	fn glow_tint(&self, fill: &GlowFill, strength: &Raster<GPU>, raw: &Raster<GPU>, fades: bool) -> Result<Raster<GPU>, NodeError> {
+		match (fill, GlowTint::new(fill, fades)) {
+			(_, Some(kernel)) => self.run(&kernel, &[strength, raw]),
+			(GlowFill::Solid(color), None) => self.tint(strength, *color),
+			(GlowFill::Gradient { .. }, None) => unreachable!("a gradient fill has samples"),
+		}
+	}
+
 	/// Stacks a silhouette's coverage, tinted `color`, over what lies beneath the content so far, hidden behind the content where it covers it if `knocks_out`.
 	fn accumulate(&mut self, coverage: &Raster<GPU>, color: Color, knocks_out: bool) -> Result<(), NodeError> {
-		let color = premultiplied_gamma_channels(color);
-		let mut tinted = self.run(&Tint { color }, &[coverage])?;
+		let tinted = self.tint(coverage, color)?;
+		self.accumulate_tinted(tinted, knocks_out)
+	}
 
+	/// Stacks a premultiplied `tinted` image over what lies beneath the content so far, hidden behind the content where it covers it if `knocks_out`.
+	fn accumulate_tinted(&mut self, tinted: Raster<GPU>, knocks_out: bool) -> Result<(), NodeError> {
 		// The faded content shows what lies beneath through it, which a knockout hides where the content covers it at full strength
+		let mut tinted = tinted;
 		if knocks_out && self.fill < 1. {
 			tinted = self.run(&KnockOut { fill: self.fill }, &[&tinted, &self.full])?;
 		}
@@ -516,13 +573,17 @@ impl<'a> EffectsPass<'a> {
 
 	/// Places a silhouette's coverage, tinted `color`, over both the full-strength content and the faded fill, within the content.
 	fn shade_within(&mut self, coverage: &Raster<GPU>, color: Color) -> Result<(), NodeError> {
-		let kernel = CompositeWithin {
-			color: premultiplied_gamma_channels(color),
-		};
+		let tinted = self.tint(coverage, color)?;
+		self.shade_within_tinted(&tinted)
+	}
+
+	/// Places a premultiplied `tinted` image over both the full-strength content and the faded fill, within the content.
+	fn shade_within_tinted(&mut self, tinted: &Raster<GPU>) -> Result<(), NodeError> {
+		let kernel = CompositeWithin {};
 		if let Some(filled) = &self.filled {
-			self.filled = Some(self.run(&kernel, &[filled, coverage, &self.full])?);
+			self.filled = Some(self.run(&kernel, &[filled, tinted, &self.full])?);
 		}
-		self.full = self.run(&kernel, &[&self.full, coverage, &self.full])?;
+		self.full = self.run(&kernel, &[&self.full, tinted, &self.full])?;
 		Ok(())
 	}
 

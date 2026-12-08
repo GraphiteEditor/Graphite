@@ -5,6 +5,7 @@ use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::transfer_curve::TransferCurve;
+use graphic_types::effects::{GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill};
 
 /// A color as the premultiplied, gamma-encoded channels the passes work with, carried in a [`Color`] to be passed to them.
 pub fn premultiplied_gamma_channels(color: Color) -> Color {
@@ -114,11 +115,9 @@ impl RasterKernel for Accumulate {
 }
 
 gpu_params! {
-	/// The image with a silhouette's coverage, tinted `color` (given as [`premultiplied_gamma_channels`]), placed over it within the full-strength content.
+	/// The image with a tinted silhouette, premultiplied as the passes work with, placed over it within the full-strength content.
 	#[derive(Clone)]
-	pub struct CompositeWithin {
-		pub color: Color,
-	}
+	pub struct CompositeWithin {}
 }
 
 impl RasterKernel for CompositeWithin {
@@ -337,5 +336,55 @@ impl RasterKernel for ShapeStrength {
 	const INPUTS: usize = 1;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(include_str!("wgsl/effect_shape_strength.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// A precise glow's strength from 0 to 1 by each texel's distance to its nearest seed, through half at the grown edge `grow` texels out and to none `unit` texels past the `size`.
+	#[derive(Clone)]
+	pub struct PreciseFalloff {
+		pub grow: f32,
+		pub size: f32,
+		pub unit: f32,
+	}
+}
+
+impl RasterKernel for PreciseFalloff {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_precise_falloff.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// A gradient glow's color from its strength after its range and contour (input 0) and before them (input 1), from the `gradient`'s straight gamma-encoded samples.
+	#[derive(Clone)]
+	pub struct GlowTint {
+		pub gradient: Lut1d,
+		pub opacity: f32,
+		pub fades: bool,
+		pub fade: f32,
+	}
+}
+
+impl GlowTint {
+	/// The kernel tinting a glow with the `fill`'s gradient, held under its fade if it `fades`, or `None` for a solid fill, which [`Tint`] tints.
+	pub fn new(fill: &GlowFill, fades: bool) -> Option<Self> {
+		let (samples, opacity) = fill.gradient_samples(GRADIENT_TABLE_SIZE)?;
+		let entries = samples.into_iter().map(|[red, green, blue, alpha]| Color::from_rgbaf32_unchecked(red, green, blue, alpha)).collect();
+
+		Some(Self {
+			gradient: Lut1d(entries),
+			opacity,
+			fades,
+			fade: GRADIENT_GLOW_FADE as f32,
+		})
+	}
+}
+
+impl RasterKernel for GlowTint {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_glow_tint.wgsl"))
 	}
 }

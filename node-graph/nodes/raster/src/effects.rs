@@ -4,7 +4,7 @@ use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_OPACITY_FILL, CacheHash, Color, Ctx, Interrupt, NodeError};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::{Adjustment, BevelDirection, BevelStyle, Effect, EffectOperation, Effects, GlowSource, Graphic, Vector, stamp_effect};
+use graphic_types::{Adjustment, BevelDirection, BevelStyle, Effect, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, Vector, stamp_effect};
 use raster_kernels::adjustments::{adjust_color, adjust_gradient, preserves_alpha};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -216,6 +216,11 @@ fn inner_shadow<T: ApplyEffect>(
 	)
 }
 
+/// A glow's color or gradient paint, without the wire envelope's attributes, which would nest it as a group.
+fn glow_paint(paint: Item<Graphic>) -> Graphic {
+	paint.into_element()
+}
+
 /// Surrounds the input graphics with a soft glow of their silhouette.
 #[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), path(blending_nodes::effects))]
 fn outer_glow<T: ApplyEffect>(
@@ -223,9 +228,11 @@ fn outer_glow<T: ApplyEffect>(
 	/// The content to glow around.
 	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
 	content: Item<T>,
-	/// The glow's color, with its opacity.
+	/// The glow's color with its opacity, or a gradient that runs from the content's edge outward across the glow.
 	#[default("#ffffbebf")]
-	color: Item<Color>,
+	color: Item<Graphic>,
+	/// Whether the glow fades like a blur or evenly with the distance from the content.
+	technique: Item<GlowTechnique>,
 	/// How much of the size hardens the glow by growing its edge outward, rather than softening it.
 	#[unit("%")]
 	#[range]
@@ -238,14 +245,25 @@ fn outer_glow<T: ApplyEffect>(
 	#[soft(..250)]
 	#[default(5.)]
 	size: Item<f64>,
+	/// The share of the glow's strength at which it reaches full opacity, so a lower range makes it denser.
+	#[unit("%")]
+	#[range]
+	#[hard(1..100)]
+	#[default(50.)]
+	range: Item<f64>,
+	/// Reshapes how the glow's strength falls off across its size.
+	contour: Item<TransferCurve>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	apply_effect(
 		content,
 		EffectOperation::OuterGlow {
-			color: *color.element(),
+			color: glow_paint(color),
+			technique: *technique.element(),
 			spread: *spread.element(),
 			size: *size.element(),
+			range: *range.element(),
+			contour: contour.into_element(),
 		},
 		pipeline,
 	)
@@ -258,9 +276,11 @@ fn inner_glow<T: ApplyEffect>(
 	/// The content to glow within.
 	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
 	content: Item<T>,
-	/// The glow's color, with its opacity.
+	/// The glow's color with its opacity, or a gradient that runs from the content's edges inward (or from its center outward) across the glow.
 	#[default("#ffffbebf")]
-	color: Item<Color>,
+	color: Item<Graphic>,
+	/// Whether the glow fades like a blur or evenly with the distance from the content's edges.
+	technique: Item<GlowTechnique>,
 	/// Whether the glow starts from the edges or the center.
 	source: Item<GlowSource>,
 	/// How much of the size hardens the glow by growing its edge inward, rather than softening it.
@@ -275,15 +295,26 @@ fn inner_glow<T: ApplyEffect>(
 	#[soft(..250)]
 	#[default(5.)]
 	size: Item<f64>,
+	/// The share of the glow's strength at which it reaches full opacity, so a lower range makes it denser.
+	#[unit("%")]
+	#[range]
+	#[hard(1..100)]
+	#[default(50.)]
+	range: Item<f64>,
+	/// Reshapes how the glow's strength falls off across its size.
+	contour: Item<TransferCurve>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	apply_effect(
 		content,
 		EffectOperation::InnerGlow {
-			color: *color.element(),
+			color: glow_paint(color),
+			technique: *technique.element(),
 			source: *source.element(),
 			choke: *choke.element(),
 			size: *size.element(),
+			range: *range.element(),
+			contour: contour.into_element(),
 		},
 		pipeline,
 	)
