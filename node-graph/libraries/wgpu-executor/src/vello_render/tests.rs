@@ -1644,3 +1644,55 @@ fn effects_blend_by_their_modes_onto_what_lies_beneath() {
 	assert!(close(pixel(&pixels, size, 33, 55), [0, 255, 0, 255]), "green multiplies yellow: {:?}", pixel(&pixels, size, 33, 55));
 	assert_eq!(pixel(&pixels, size, 55, 55), [255, 255, 0, 255], "the content past the shadow");
 }
+
+#[test]
+fn satins_reshape_each_cast_by_the_contour_before_comparing_them() {
+	use core_types::list::Item;
+	use core_types::transfer_curve::TransferCurve;
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use glam::DVec2;
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::{Effect, EffectOperation, stamp_effect};
+	use rendering::{Render, RenderParams};
+
+	// Columns of white content at these alphas, unsoftened, so the casts a pixel to each side of the opaque columns 1, 3, 4, 5, and 7
+	// take the alphas 0.25 and 0.5, 0.5 and 1, 1 and 1, 1 and 0, and 0 and 0.25
+	let alphas = [0.25, 1., 0.5, 1., 1., 1., 0., 1., 0.25];
+	let opaque_columns = [1, 3, 4, 5, 7];
+	let (width, height) = (alphas.len() as u32, 3);
+	let data: Vec<GraphicColor> = (0..width * height).map(|index| GraphicColor::WHITE.with_alpha(alphas[(index % width) as usize])).collect();
+	let corner = UVec2::new(12, 6);
+	let size = UVec2::new(32, 16);
+
+	// An arch from nothing up to full at the middle and back, 3x - 4x³ over its first half, which takes 0.25 to 0.6875 and both 0 and 1 to 0
+	let arch = TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::X]);
+
+	for (invert, strengths) in [(false, [0.3125, 1., 0., 0., 0.6875]), (true, [0.6875, 0., 1., 1., 0.3125])] {
+		let satin = EffectOperation::Satin {
+			color: GraphicColor::BLACK,
+			blend_mode: core_types::blending::BlendMode::Normal,
+			angle: 0.,
+			distance: 1.,
+			size: 0.,
+			invert,
+			contour: arch.clone(),
+		};
+		let placement = DAffine2::from_translation(corner.as_dvec2()) * DAffine2::from_scale(DVec2::new(width as f64, height as f64));
+		let mut item = Item::new_from_element(Raster::new_cpu(Image { width, height, data: data.clone() })).with_attribute(ATTR_TRANSFORM, placement);
+		stamp_effect(&mut item, Effect::new(&satin));
+
+		// Black shading over opaque white leaves 1 minus its strength
+		let graphic = graphic_types::Graphic::RasterCPU(Box::new(item));
+		let Some(gpu) = render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+			return;
+		};
+		for (column, strength) in opaque_columns.into_iter().zip(strengths) {
+			let shaded = pixel(&gpu, size, corner.x + column, corner.y + 1);
+			let expected = ((1. - strength) * 255_f64).round() as u8;
+			assert!(
+				shaded[0].abs_diff(expected) <= 2 && shaded[3] == 255,
+				"with invert {invert}, the GPU shades column {column} to {shaded:?} rather than {expected}"
+			);
+		}
+	}
+}

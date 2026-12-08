@@ -323,14 +323,15 @@ impl<'a> EffectsPass<'a> {
 				invert,
 				ref contour,
 			} => {
-				// The difference between the silhouette cast both ways along the offset, softened by the size
+				// For PSD interop, the difference between the silhouette cast both ways along the offset, each softened by the size and reshaped by the contour first
 				let offset = lengths_to_pixels * shadow_offset(angle, distance);
 				let forward = self.silhouette(offset, false)?;
 				let forward = self.cast_strength(forward, size * length_scale, 0., GlowTechnique::Softer, length_scale)?;
+				let forward = self.shaped(forward, 100., contour)?;
 				let backward = self.silhouette(-offset, false)?;
 				let backward = self.cast_strength(backward, size * length_scale, 0., GlowTechnique::Softer, length_scale)?;
+				let backward = self.shaped(backward, 100., contour)?;
 				let strength = self.run(&SatinShading { invert }, &[&forward, &backward])?;
-				let strength = self.shaped(strength, 100., contour)?;
 				self.shade_within(&strength, color, blend_mode)?;
 			}
 			EffectOperation::Outline {
