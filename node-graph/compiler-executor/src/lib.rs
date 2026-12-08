@@ -9,8 +9,9 @@ pub use runtime::{DocumentHandle, Environment, GraphRuntime, HostValues, Located
 
 use core_types::list::NodeIdPath;
 use core_types::memo::MemoHash;
+use core_types::registry::AnyInput;
 use core_types::registry::{Any, NODE_METADATA, NodeConstructor, SharedNode, SharedNodeContainer};
-use core_types::{Context, NodeIOTypes, Poll, ProtoNodeIdentifier, SourceId, WasmNotSend, concrete};
+use core_types::{Context, Node, NodeIOTypes, Poll, ProtoNodeIdentifier, SourceId, WasmNotSend, concrete};
 use graph_craft::document::NodeId as DocumentNodeId;
 use graph_craft::document::value::{TaggedValue, UpcastNode};
 use graphene_compiler::compile::CompiledGraph;
@@ -23,10 +24,10 @@ use graphene_compiler::registry::RegistryDescription;
 use graphene_compiler_adapter::{ImportRules, RuntimeTypes, reflected_source_id, registry_description};
 use interpreted_executor::dynamic_executor::{ObservedNode, SharedObservedNode};
 use interpreted_executor::node_registry::NODE_REGISTRY;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::hash::Hash;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 pub struct RuntimeRegistry {
 	pub description: RegistryDescription,
@@ -85,8 +86,26 @@ pub enum ExecutionError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InstanceKey(pub u64);
 
+type ValueLock = Arc<RwLock<MemoHash<TaggedValue>>>;
+
+struct ParameterNode(ValueLock);
+
+impl Node<AnyInput> for ParameterNode {
+	type Output = Any;
+
+	fn eval(&self, _: &AnyInput) -> Poll<Any> {
+		Poll::Final((**self.0.read().unwrap_or_else(PoisonError::into_inner)).clone().to_dynany())
+	}
+}
+
+struct Built {
+	instance: SharedObservedNode,
+	value: Option<ValueLock>,
+}
+
 struct PooledInstance {
 	instance: Weak<ObservedNode>,
+	value: Option<ValueLock>,
 	users: u32,
 }
 
@@ -103,12 +122,19 @@ impl InstancePool {
 		Some(instance)
 	}
 
-	fn insert(&mut self, key: InstanceKey, instance: &SharedObservedNode) {
+	fn insert(&mut self, key: InstanceKey, built: Built) -> SharedObservedNode {
 		let pooled = PooledInstance {
-			instance: Arc::downgrade(instance),
+			instance: Arc::downgrade(&built.instance),
+			value: built.value,
 			users: 1,
 		};
 		self.instances.insert(key, pooled);
+		built.instance
+	}
+
+	fn rekey(&mut self, previous: InstanceKey, key: InstanceKey) -> Option<&PooledInstance> {
+		let pooled = self.instances.remove(&previous)?;
+		Some(self.instances.entry(key).insert_entry(pooled).into_mut())
 	}
 
 	fn release(&mut self, keys: impl IntoIterator<Item = InstanceKey>) {
@@ -257,6 +283,7 @@ impl Executor {
 	}
 
 	fn propagate(&mut self, mut pending: BTreeSet<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+		let mut replaced = FxHashSet::default();
 		while let Some(node) = pending.pop_first() {
 			let Some(previous_key) = self.key(node) else { continue };
 			let key = match self.instance_key(compiled, documents, node) {
@@ -268,21 +295,43 @@ impl Executor {
 				continue;
 			}
 
-			let instance = self.pooled_instance(key, compiled, documents, node, pool)?;
+			let inputs_kept = compiled.inputs(node).iter().all(|input| !replaced.contains(input));
+			if inputs_kept && pool.users(key) == 0 && pool.users(previous_key) == 1 {
+				self.update_in_place(compiled, documents, node, previous_key, key, pool)?;
+			} else {
+				self.replace_instance(compiled, documents, node, previous_key, key, pool)?;
+				replaced.insert(node);
+			}
+
 			self.unindex_key(previous_key, node);
 			self.nodes_by_key.entry(key).or_default().push(node);
-			let built = self.next_built();
 			let Some(entry) = self.entries.get_mut(&node) else { continue };
-			let previous = std::mem::replace(&mut entry.instance, instance);
-			self.released.push(Released {
-				built: entry.built,
-				key: previous_key,
-				instance: previous,
-			});
-			entry.built = built;
 			entry.key = key;
 			pending.extend(entry.consumers.iter().copied());
 		}
+		Ok(())
+	}
+
+	fn replace_instance(
+		&mut self,
+		compiled: &CompiledGraph,
+		documents: &impl DocumentSnapshots,
+		node: IrNodeId,
+		previous_key: InstanceKey,
+		key: InstanceKey,
+		pool: &mut InstancePool,
+	) -> Result<(), BuildError> {
+		let instance = self.pooled_instance(key, compiled, documents, node, pool)?;
+		let built = self.next_built();
+		let Some(entry) = self.entries.get_mut(&node) else { return Ok(()) };
+
+		let previous = std::mem::replace(&mut entry.instance, instance);
+		self.released.push(Released {
+			built: entry.built,
+			key: previous_key,
+			instance: previous,
+		});
+		entry.built = built;
 		Ok(())
 	}
 
@@ -369,9 +418,33 @@ impl Executor {
 		if let Some(instance) = pool.acquire(key) {
 			return Ok(instance);
 		}
-		let instance = self.instance(compiled, documents, node)?;
-		pool.insert(key, &instance);
-		Ok(instance)
+		Ok(pool.insert(key, self.instance(compiled, documents, node)?))
+	}
+
+	fn update_in_place(
+		&self,
+		compiled: &CompiledGraph,
+		documents: &impl DocumentSnapshots,
+		node: IrNodeId,
+		previous_key: InstanceKey,
+		key: InstanceKey,
+		pool: &mut InstancePool,
+	) -> Result<(), BuildError> {
+		let value = match compiled.node(node).kind {
+			IrNodeKind::Parameter(parameter) => Some(parameter_value(compiled, documents, node, parameter)?.clone()),
+			_ => None,
+		};
+		let Some(pooled) = pool.rekey(previous_key, key) else { return Ok(()) };
+
+		match (value, &pooled.value) {
+			(Some(value), Some(lock)) => *lock.write().unwrap_or_else(PoisonError::into_inner) = value,
+			_ => {
+				if let Some(entry) = self.entries.get(&node) {
+					entry.instance.node().reset();
+				}
+			}
+		}
+		Ok(())
 	}
 
 	fn unindex_key(&mut self, key: InstanceKey, node: IrNodeId) {
@@ -433,8 +506,8 @@ impl Executor {
 		self.sources.values()
 	}
 
-	fn instance(&self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<SharedObservedNode, BuildError> {
-		match compiled.node(node).kind {
+	fn instance(&self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<Built, BuildError> {
+		let instance = match compiled.node(node).kind {
 			IrNodeKind::Proto { implementation, .. } => {
 				let constructor = self.constructors.get(implementation.0 as usize).ok_or(BuildError::MissingConstructor(node))?;
 				let inputs = compiled
@@ -442,10 +515,14 @@ impl Executor {
 					.iter()
 					.map(|input| Ok(Arc::clone(&self.entries.get(input).ok_or(BuildError::MissingInput(*input))?.instance) as SharedNodeContainer))
 					.collect::<Result<_, BuildError>>()?;
-				Ok(ObservedNode::new(constructor(inputs)))
+				ObservedNode::new(constructor(inputs))
 			}
-			IrNodeKind::Parameter(parameter) => Ok(upcast(parameter_value(compiled, documents, node, parameter)?.clone())),
-			IrNodeKind::Constant(constant) => Ok(upcast(memo_value(compiled.constant(constant), node)?.clone())),
+			IrNodeKind::Parameter(parameter) => {
+				let value = Arc::new(RwLock::new(parameter_value(compiled, documents, node, parameter)?.clone()));
+				let instance = ObservedNode::new(Box::new(ParameterNode(Arc::clone(&value))));
+				return Ok(Built { instance, value: Some(value) });
+			}
+			IrNodeKind::Constant(constant) => upcast(memo_value(compiled.constant(constant), node)?.clone()),
 			IrNodeKind::Reflection(reflection) => {
 				let ReflectedPath { reflection, path, adapted_input } = compiled.reflection(reflection);
 				let value = match reflection {
@@ -453,9 +530,10 @@ impl Executor {
 					Reflection::SourceId => TaggedValue::SourceId(reflected_source_id(path, *adapted_input)),
 					Reflection::ContextDependencies => return Err(BuildError::UnsupportedValue(node)),
 				};
-				Ok(upcast(MemoHash::new(value)))
+				upcast(MemoHash::new(value))
 			}
-		}
+		};
+		Ok(Built { instance, value: None })
 	}
 
 	fn instance_key(&self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<InstanceKey, BuildError> {

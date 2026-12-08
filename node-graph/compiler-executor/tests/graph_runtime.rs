@@ -9,6 +9,7 @@ use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::value_input;
 use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues, InstanceKey, UpdateError};
 use graphene_std::math_nodes::add;
+use graphene_std::memo::memoize;
 use graphene_std::ops::passthrough;
 use graphene_std::uuid::NodeId as DocumentNodeId;
 use std::sync::Arc;
@@ -208,7 +209,6 @@ fn a_value_edit_keeps_the_instances_it_does_not_reach() {
 
 	set_first_value(&mut graph, &document, 10.);
 
-	assert!(context_at(&graph, &document, 0).is_none());
 	assert!(context_at(&graph, &document, 1).is_some_and(|kept| same_context(&kept, &context)));
 }
 
@@ -271,6 +271,27 @@ fn documents_with_equal_nodes_and_values_share_their_keys() {
 	assert!(first.is_some());
 	assert_eq!(first, same);
 	assert_ne!(first, other);
+}
+
+#[test]
+fn a_value_edit_reaches_the_output_through_a_memoize() {
+	let memoize = DocumentNode {
+		implementation: DocumentNodeImplementation::ProtoNode(memoize::IDENTIFIER),
+		inputs: vec![NodeInput::node(DocumentNodeId(0), 0)],
+		..Default::default()
+	};
+	let mut network = sum_of(2., 3.);
+	network.nodes.insert(DocumentNodeId(1), memoize);
+	network.exports = vec![NodeInput::node(DocumentNodeId(1), 0)];
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &network).expect("the document imports");
+	graph.update();
+	let before = result(&graph, &document);
+
+	set_first_value(&mut graph, &document, 10.);
+
+	assert_eq!((before, result(&graph, &document)), (sum(5.), sum(12.)));
 }
 
 #[test]
