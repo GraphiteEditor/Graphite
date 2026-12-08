@@ -20,8 +20,8 @@ use graphic_types::Graphic;
 use graphic_types::adjustment::Adjustment;
 use graphic_types::effect_layers::{EffectLayers, LayerPart, PiecePlace};
 use graphic_types::effects::{
-	BevelDirection, BevelStyle, BevelTechnique, EffectCapture, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, OutlineFill, bevel_light, contour_gradient_span, effect_space,
-	grow_and_tent, outline_extents, precise_falloff, shadow_offset, shape_strength, spans_along_axes,
+	BevelDirection, BevelStyle, BevelTechnique, EffectCapture, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, OutlineFill, bevel_light, continued_map_pixels, contour_gradient_span,
+	effect_space, fitted_paint, grow_and_tent, outline_extents, precise_falloff, shadow_offset, shape_strength, spans_along_axes,
 };
 use graphic_types::filters::sharpens_coverage;
 use graphic_types::generator::GeneratorPattern;
@@ -70,6 +70,33 @@ pub fn adjusted_raster(raster: &Raster<CPU>, adjustments: &[Adjustment]) -> Rast
 		adjustments.iter().for_each(|adjustment| adjust_colors(adjustment, &mut image.data));
 		Raster::new_cpu(image)
 	})
+}
+
+/// The pixels a masked radius blur's image map continues past its edges with, and the opacity fading them: the image with its own adjustments carried out, since they act on each pixel alone.
+/// `None` for a map with other effects, or with adjustments changing alpha that its fill would fade first, which can't continue that way.
+pub fn continued_map_raster(item: &Item<Raster<CPU>>) -> Option<(Raster<CPU>, f32)> {
+	let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.);
+	let opacity = (item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) * fill) as f32;
+	let adjustments = item.attribute::<Effects>(ATTR_EFFECTS).map_or(Some(Vec::new()), |effects| {
+		(effects.operations().filter(|operation| !operation.changes_nothing()))
+			.map(|operation| match operation {
+				EffectOperation::Adjustment(adjustment) if !matches!(adjustment, Adjustment::ColorOverlay { .. }) => Some(adjustment),
+				_ => None,
+			})
+			.collect::<Option<Vec<_>>>()
+	})?;
+
+	// A fill fades the image before its adjustments, so with one, only those keeping alpha commute with it
+	if fill < 1. && !adjustments.iter().all(crate::adjustments::preserves_alpha) {
+		return None;
+	}
+
+	let raster = if adjustments.is_empty() {
+		item.element().clone()
+	} else {
+		adjusted_raster(item.element(), &adjustments)
+	};
+	Some((raster, opacity))
 }
 
 /// The image of the `effects` carried out on `raster`, which `transform` places in the document, with the transform placing that larger image.
@@ -204,7 +231,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				if (radius * pixels_per_length).max_element() < NEGLIGIBLE_LENGTH {
 					continue;
 				}
-				let Some(map_colors) = drawn_paint_colors(operation, transform, size, (margin_x, margin_y), full.width, full.height) else {
+				let Some(map_colors) = drawn_paint_colors(operation, transform, size, effect_to_pixels, (margin_x, margin_y), full.width, full.height) else {
 					continue;
 				};
 				merge_beneath(&mut full, &mut filled, &mut beneath);
@@ -336,7 +363,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 					OutlineFill::Solid(_) => None,
 					OutlineFill::Drawn(_) => {
 						// TODO: A paint the CPU can't draw leaves the outline out (see `drawn_paint_colors`)
-						let Some(colors) = drawn_paint_colors(operation, transform, size, (margin_x, margin_y), full.width, full.height) else {
+						let Some(colors) = drawn_paint_colors(operation, transform, size, effect_to_pixels, (margin_x, margin_y), full.width, full.height) else {
 							continue;
 						};
 						Some(Plane {
@@ -394,7 +421,8 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				}
 				let image_size = DVec2::new(width as f64, height as f64);
 				// TODO: A texture the CPU can't draw leaves the surface untextured (see `drawn_paint_colors`)
-				let texture = drawn_paint_colors(operation, transform, image_size, (margin_x, margin_y), full.width, full.height).map(|colors| styles::texture_grays(colors, full.width, full.height));
+				let texture = drawn_paint_colors(operation, transform, image_size, effect_to_pixels, (margin_x, margin_y), full.width, full.height)
+					.map(|colors| styles::texture_grays(colors, full.width, full.height));
 
 				// The surface's height, reshaped by the contour and sunk by the texture, lit from the light's direction into its highlights and shadows
 				let (height, rise) = bevel_height(&full.map(|[_, _, _, alpha]| alpha), style, technique, bevel_size);
@@ -445,7 +473,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 			}
 			EffectOperation::PaintOverlay { blend_mode, opacity, .. } => {
 				// TODO: A paint the CPU can't draw leaves the overlay out (see `drawn_paint_colors`)
-				let Some(paint_colors) = drawn_paint_colors(operation, transform, size, (margin_x, margin_y), full.width, full.height) else {
+				let Some(paint_colors) = drawn_paint_colors(operation, transform, size, effect_to_pixels, (margin_x, margin_y), full.width, full.height) else {
 					continue;
 				};
 
@@ -472,7 +500,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				let (read_width, read_height) = (full.width + 2 * read_x, full.height + 2 * read_y);
 
 				// TODO: A mask graphic the CPU can't draw, like a vector shape, leaves the content unmasked (see `drawn_paint_colors`)
-				let Some(mask_colors) = drawn_paint_colors(operation, transform, size, (margin_x + read_x, margin_y + read_y), read_width, read_height) else {
+				let Some(mask_colors) = drawn_paint_colors(operation, transform, size, effect_to_pixels, (margin_x + read_x, margin_y + read_y), read_width, read_height) else {
 					continue;
 				};
 				let strength = mask_strength(&mask_colors, read_width, read_height, mode, density, feather, invert, pixels_per_length);
@@ -993,10 +1021,16 @@ fn bevel_height(silhouette: &Plane<f32>, style: BevelStyle, technique: BevelTech
 }
 
 /// The color of the operation's drawn paint at each pixel's center in an image `width` by `height`, which is the image of `size` pixels that `transform` places grown by `margin` on each side.
-/// A paint following the content is placed with it. `None` if the operation has no paint the CPU can draw.
-fn drawn_paint_colors(operation: &EffectOperation, transform: DAffine2, size: DVec2, (margin_x, margin_y): (usize, usize), width: usize, height: usize) -> Option<Vec<Color>> {
+/// A paint without its own placement is fitted to the bounds [`EffectOperation::drawn_paint_bounds`] gives, whose lengths `effect_to_pixels` maps, and one following the content is placed with it.
+/// `None` if the operation has no paint the CPU can draw.
+#[allow(clippy::too_many_arguments)]
+fn drawn_paint_colors(operation: &EffectOperation, transform: DAffine2, size: DVec2, effect_to_pixels: DMat2, (margin_x, margin_y): (usize, usize), width: usize, height: usize) -> Option<Vec<Color>> {
 	let paint = operation.drawn_paint()?;
-	let placement = match operation.drawn_paint_follows_content() {
+	let corners = [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE].map(|corner| transform.transform_point2(corner));
+	let content_bounds = [corners.into_iter().reduce(DVec2::min)?, corners.into_iter().reduce(DVec2::max)?];
+	let length_spans = spans_along_axes(transform.matrix2 * DMat2::from_diagonal(size.recip()) * effect_to_pixels);
+	let fitted = fitted_paint(paint, operation.drawn_paint_bounds(content_bounds, length_spans));
+	let placement = match fitted.is_none() && operation.drawn_paint_follows_content() {
 		true => transform,
 		false => DAffine2::IDENTITY,
 	};
@@ -1004,11 +1038,32 @@ fn drawn_paint_colors(operation: &EffectOperation, transform: DAffine2, size: DV
 		return None;
 	}
 
-	// TODO: The CPU can't draw vector, text, GPU image, or effected group paints, so pixel-reading nodes get their content unmasked, unpainted, untextured, or unblurred.
-	// Fix by porting this baking's callers to read Vello's renders back to the CPU, then deleting this baking.
-	let Some(sample_paint) = paint_sampler(paint) else {
-		log::warn!("An effect's paint is left out of the pixels, since only the renderers can draw a graphic of its kind");
-		return None;
+	// A blur's radius mask image continues its edge pixels across the whole image, as the GPU pads it, so it blurs everything the effects before it paint past the content
+	let continued = match paint {
+		Graphic::RasterCPU(map) if matches!(operation, EffectOperation::Blur { .. }) => {
+			let size = DVec2::new(map.element().width as f64, map.element().height as f64);
+			continued_map_pixels(paint, size, content_bounds).zip(continued_map_raster(map))
+		}
+		_ => None,
+	};
+	let sample_paint: Box<dyn Fn(DVec2) -> Color + Sync + '_> = match continued {
+		Some((map_pixels, (raster, opacity))) => {
+			let to_pixels = map_pixels.inverse();
+			let last_center = DVec2::new(raster.width as f64, raster.height as f64) - 0.5;
+			Box::new(move |point| {
+				let color = sample_bilinear_gamma(&raster, to_pixels.transform_point2(point).clamp(DVec2::splat(0.5), last_center));
+				color.with_alpha(color.a() * opacity)
+			})
+		}
+		// TODO: The CPU can't draw vector, text, GPU image, or effected group paints, so pixel-reading nodes get their content unmasked, unpainted, untextured, or unblurred.
+		// Fix by porting this baking's callers to read Vello's renders back to the CPU, then deleting this baking.
+		None => match paint_sampler(fitted.as_ref().unwrap_or(paint)) {
+			Some(sample_paint) => sample_paint,
+			None => {
+				log::warn!("An effect's paint is left out of the pixels, since only the renderers can draw a graphic of its kind");
+				return None;
+			}
+		},
 	};
 
 	// The paint at each pixel's center, in the space the paint is placed in
@@ -1200,7 +1255,7 @@ mod tests {
 	fn a_feathered_mask_reads_past_the_image_without_growing_it() {
 		use graphic_types::MaskMode;
 
-		// A white image of 10 by 10 pixels at a pixel per unit, masked by a white image across the raster's own unit square, which covers it and no further
+		// A white image of 10 by 10 pixels at a pixel per unit, masked by a white image without a placement, which stretches across it and no further
 		let mask = EffectOperation::Mask {
 			mask: Graphic::from(Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)))),
 			mode: MaskMode::Luminance,
@@ -1272,10 +1327,9 @@ mod tests {
 			knockout: false,
 		};
 
-		// A coarse white map and a fine one, placed in the content's own space over it and its shadow with 20 pixels to spare on every side
-		let past_shadow = DAffine2::from_translation(DVec2::splat(-1.)) * DAffine2::from_scale(DVec2::splat(5.));
+		// A coarse white map, and a fine one 1024 pixels across the content, where 512 of its pixels past its side reach only 10 pixels past the content
 		for (map_width, map_height) in [(2, 2), (1024, 1)] {
-			let white = Graphic::from(Item::new_from_element(Raster::new_cpu(Image::new(map_width, map_height, Color::WHITE))).with_attribute(ATTR_TRANSFORM, past_shadow));
+			let white = Graphic::from(Item::new_from_element(Raster::new_cpu(Image::new(map_width, map_height, Color::WHITE))));
 			let blur = EffectOperation::Blur {
 				radius_mask: white,
 				radius: 3.,
@@ -1291,7 +1345,7 @@ mod tests {
 			let (width, height) = (raster.width as usize, raster.height as usize);
 			let alpha = |x: usize| raster.data[(height / 2) * width + x].a();
 
-			// The white map reaches past the shadow, so the shadow's far edge is soft
+			// The white map blurs everywhere, so the shadow's far edge is soft
 			let far_edge = (width - 20) / 2 + 50;
 			let soft = (far_edge - 4..far_edge + 4).filter(|&x| (0.05..0.95).contains(&alpha(x))).count();
 			assert!(soft >= 4, "only {soft} pixels soften the shadow's far edge with a map {map_width} by {map_height}");
@@ -1547,18 +1601,17 @@ mod tests {
 		use graphic_types::{Effect, stamp_effect};
 		use vector_types::gradient::GradientStop;
 
-		// A black to white gradient, inverted by its own effect, painted across a raster two pixels wide
+		// A black to white gradient, inverted by its own effect, painted over a raster two pixels wide
 		let gradient = Gradient::new([0., 1.].map(|position| GradientStop {
 			position,
 			midpoint: 0.5,
 			color: Color::from_rgbaf32_unchecked(position as f32, position as f32, position as f32, 1.),
 		}));
-		let placement = DAffine2::from_scale(DVec2::new(2., 1.));
-		let mut paint = Item::new_from_element(gradient).with_attribute(ATTR_TRANSFORM, placement);
+		let mut paint = Item::new_from_element(gradient);
 		stamp_effect(&mut paint, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 
 		let raster = Raster::new_cpu(Image::new(2, 1, Color::WHITE));
-		let mut item = Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, placement);
+		let mut item = Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(2., 1.)));
 		let overlay = EffectOperation::PaintOverlay {
 			paint: Graphic::Gradient(paint),
 			blend_mode: BlendMode::Normal,
