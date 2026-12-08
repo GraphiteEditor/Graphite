@@ -213,11 +213,11 @@ impl EffectOperation {
 		}
 	}
 
-	/// Whether this operation takes the content's frame, which effects relative to its extent measure from, unless it changes nothing.
+	/// Whether this operation takes the content's frame, which a motion blur measures its shears from, unless it changes nothing.
 	pub fn takes_frame(&self) -> bool {
 		match self {
-			Self::MotionBlur { .. }
-			| Self::RadialBlur { .. }
+			Self::MotionBlur { .. } => !self.changes_nothing(),
+			Self::RadialBlur { .. }
 			| Self::DropShadow { .. }
 			| Self::InnerShadow { .. }
 			| Self::OuterGlow { .. }
