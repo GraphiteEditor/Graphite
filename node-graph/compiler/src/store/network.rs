@@ -57,6 +57,7 @@ pub(crate) struct Network {
 	pub(crate) scope_injections: FxHashMap<IdentifierId, Injection>,
 	pub(crate) consumers: MultiMap<NodeId, NodeId>,
 	pub(crate) constant_imports: u64,
+	pub(crate) collapses_paths: bool,
 	pub(crate) hash: Option<ContentHash>,
 	pub(crate) rehashed_at: Generation,
 }

@@ -49,6 +49,7 @@ impl<'a, Sink: GraphSink + ?Sized, Expander: NodeExpansion + ?Sized> Expanding<'
 			Err(SinkError::NetworkExists(_)) => return Ok(()),
 			added => added?,
 		}
+		self.sink.set_paths_collapsed(network, true)?;
 
 		let location = NetworkLocation::Definition(network);
 		for (id, node) in expansion.nodes {
@@ -72,6 +73,10 @@ impl<Sink: GraphSink + ?Sized, Expander: NodeExpansion + ?Sized> GraphSink for E
 
 	fn remove_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
 		self.sink.remove_network(network)
+	}
+
+	fn set_paths_collapsed(&mut self, network: NetworkId, collapsed: bool) -> Result<(), SinkError> {
+		self.sink.set_paths_collapsed(network, collapsed)
 	}
 
 	fn add_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError> {

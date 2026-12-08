@@ -63,7 +63,11 @@ impl<'s> Lowering<'_, 's> {
 	pub(super) fn document_path(&self, instance: InstanceId, node: Option<NodeId>) -> Box<[NodeId]> {
 		let mut path: Vec<NodeId> = self.ancestors_and_self(instance).filter_map(|id| self.instance(id).path_segment).collect();
 		path.reverse();
-		path.extend(node);
+
+		let source = self.instance(instance).source;
+		if !source.snapshot.collapses_paths(source.location) {
+			path.extend(node);
+		}
 		path.into_boxed_slice()
 	}
 

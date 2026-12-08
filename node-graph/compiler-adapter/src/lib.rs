@@ -18,4 +18,4 @@ pub use import::{import_document, import_environment};
 pub use inputs::{value_injection, value_input};
 pub use nullification::{context_features, reflected_source_id};
 pub use registry::registry_description;
-pub use types::type_description;
+pub use types::{RuntimeTypes, type_description};
