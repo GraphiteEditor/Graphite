@@ -19,7 +19,7 @@ use graphene_compiler::description::Reflection;
 use graphene_compiler::ir::{IrNodeId, IrNodeKind, Parameter, ReflectedPath};
 use graphene_compiler::link::DocumentSnapshots;
 use graphene_compiler::registry::RegistryDescription;
-use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, RuntimeTypes, reflected_source_id, registry_description};
+use graphene_compiler_adapter::{ImportRules, RuntimeTypes, reflected_source_id, registry_description};
 use interpreted_executor::dynamic_executor::{ObservedNode, SharedObservedNode};
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use rustc_hash::FxHashMap;
@@ -57,12 +57,12 @@ impl Default for RuntimeRegistry {
 }
 
 #[must_use]
-pub fn registry_import_rules() -> (RegistryExpansion, RegistryAnnotation) {
+pub fn registry_import_rules() -> ImportRules {
 	let signatures = NODE_REGISTRY
 		.iter()
 		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
 	let node_metadata = NODE_METADATA.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-	(RegistryExpansion::new(signatures, node_metadata.iter()), RegistryAnnotation::new(node_metadata.iter()))
+	ImportRules::new(signatures, node_metadata.iter())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

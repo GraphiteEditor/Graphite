@@ -14,7 +14,7 @@ use graphene_compiler::compile::{CompileCache, compile};
 use graphene_compiler::ids::{DocumentId, NetworkLocation};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
-use graphene_compiler_adapter::{RegistryAnnotation, RegistryExpansion, import_document, value_injection};
+use graphene_compiler_adapter::{ImportRules, import_document, value_injection};
 use graphene_compiler_executor::{Executor, RuntimeRegistry};
 use graphene_std::{Artboard, Graphic};
 use interpreted_executor::dynamic_executor::DynamicExecutor;
@@ -119,9 +119,9 @@ fn old_outcome(document: NodeNetwork, host: &Host, preprocessor: &Preprocessor) 
 	Ok(instance.eval(&context()).into())
 }
 
-fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, rules: &(RegistryExpansion, RegistryAnnotation)) -> Result<Outcome, String> {
+fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, rules: &ImportRules) -> Result<Outcome, String> {
 	let mut store = Store::default();
-	import_document(&mut store, &rules.0, &rules.1, document).map_err(|error| error.to_string())?;
+	import_document(&mut store, rules, document).map_err(|error| error.to_string())?;
 	for (key, value) in host.values() {
 		store
 			.set_scope_injection(NetworkLocation::Root, key.to_string(), Some(value_injection(value)))
@@ -144,12 +144,12 @@ fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, 
 	executor.evaluate(output, &context()).map(Outcome::from).map_err(|error| format!("{error:?}"))
 }
 
-fn import_rules() -> (RegistryExpansion, RegistryAnnotation) {
+fn import_rules() -> ImportRules {
 	let signatures = NODE_REGISTRY
 		.iter()
 		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
 	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
-	(RegistryExpansion::new(signatures, node_metadata.iter()), RegistryAnnotation::new(node_metadata.iter()))
+	ImportRules::new(signatures, node_metadata.iter())
 }
 
 #[test]

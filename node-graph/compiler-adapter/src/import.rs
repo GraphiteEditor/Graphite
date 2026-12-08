@@ -1,39 +1,64 @@
-use crate::annotation::{Annotating, NodeAnnotation};
-use crate::expansion::{Expanding, NodeExpansion};
+use crate::annotation::{Annotating, RegistryAnnotation};
+use crate::expansion::{Expanding, RegistryExpansion};
 use crate::inputs::input_description;
 use crate::nodes::node_description;
+use crate::padding::{PadInputs, RegistryInputPadding};
 use crate::types::type_description;
+use core_types::registry::NodeMetadata;
+use core_types::{NodeIOTypes, ProtoNodeIdentifier};
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId as DocumentNodeId, NodeNetwork};
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{ImplementationDescription, ScopeInjection};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 
-pub fn import_document(sink: &mut (impl GraphSink + ?Sized), expansion: &(impl NodeExpansion + ?Sized), annotation: &(impl NodeAnnotation + ?Sized), document: &NodeNetwork) -> Result<(), SinkError> {
-	let mut annotating = Annotating::new(sink, annotation);
-	Importer {
-		sink: &mut Expanding::new(&mut annotating, expansion),
-		path: Vec::new(),
-		linked_node: None,
-	}
-	.import(document)
+/// The registry's rules that bring graph changes in line with the nodes it implements, applied as sink middleware.
+pub struct ImportRules {
+	pub padding: RegistryInputPadding,
+	pub expansion: RegistryExpansion,
+	pub annotation: RegistryAnnotation,
 }
 
-pub fn import_environment(
-	sink: &mut (impl GraphSink + ?Sized),
-	expansion: &(impl NodeExpansion + ?Sized),
-	annotation: &(impl NodeAnnotation + ?Sized),
-	environment: &NodeNetwork,
-	document_node: &[DocumentNodeId],
-	document: Link,
-) -> Result<(), SinkError> {
-	let mut annotating = Annotating::new(sink, annotation);
-	Importer {
-		sink: &mut Expanding::new(&mut annotating, expansion),
-		path: Vec::new(),
-		linked_node: Some(LinkedNode { path: document_node, link: document }),
+impl ImportRules {
+	pub fn new<'a>(
+		signatures: impl IntoIterator<Item = (&'a ProtoNodeIdentifier, &'a NodeIOTypes)> + Clone,
+		metadata: impl IntoIterator<Item = (&'a ProtoNodeIdentifier, &'a NodeMetadata)> + Clone,
+	) -> Self {
+		Self {
+			padding: RegistryInputPadding::new(signatures.clone(), metadata.clone()),
+			expansion: RegistryExpansion::new(signatures, metadata.clone()),
+			annotation: RegistryAnnotation::new(metadata),
+		}
 	}
-	.import(environment)
+
+	/// Runs `edit` on `sink` wrapped in every rule, in the order padding, expansion, annotation.
+	pub fn apply<Output>(&self, sink: &mut (impl GraphSink + ?Sized), edit: impl FnOnce(&mut dyn GraphSink) -> Output) -> Output {
+		let mut annotating = Annotating::new(sink, &self.annotation);
+		let mut expanding = Expanding::new(&mut annotating, &self.expansion);
+		edit(&mut PadInputs::new(&mut expanding, &self.padding))
+	}
+}
+
+pub fn import_document(sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, document: &NodeNetwork) -> Result<(), SinkError> {
+	rules.apply(sink, |sink| {
+		Importer {
+			sink,
+			path: Vec::new(),
+			linked_node: None,
+		}
+		.import(document)
+	})
+}
+
+pub fn import_environment(sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, environment: &NodeNetwork, document_node: &[DocumentNodeId], document: Link) -> Result<(), SinkError> {
+	rules.apply(sink, |sink| {
+		Importer {
+			sink,
+			path: Vec::new(),
+			linked_node: Some(LinkedNode { path: document_node, link: document }),
+		}
+		.import(environment)
+	})
 }
 
 struct LinkedNode<'a> {
