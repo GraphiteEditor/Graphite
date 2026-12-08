@@ -108,7 +108,6 @@ fn step_function(kind: StepKind) -> (&'static str, Option<[Encoding; 2]>) {
 		StepKind::PhotoFilter => ("photo_filter", Some([Gamma, Gamma])),
 		StepKind::ColorLookup => ("color_lookup", Some([Gamma, Gamma])),
 		StepKind::ColorOverlay => ("color_overlay", Some([Gamma, Gamma])),
-		StepKind::Solarize => ("solarize", Some([Gamma, Gamma])),
 	}
 }
 
