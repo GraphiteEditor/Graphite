@@ -1655,10 +1655,10 @@ fn write_svg_effects_filter_on_lattice(
 		.iter()
 		.any(|part| matches!(part, LayerPart::Piece(piece) if piece.place == PiecePlace::IntoContent { over: true }));
 
-	// A glow's solid color tints its maps, a gradient's maps come tinted (so it has no color), and a fill that paints nothing (even with the glow's `noise`) has neither
-	let glow_color = |paint: &Graphic, noise: f64| match GlowFill::of(paint)? {
+	// A glow's solid color tints its maps, a gradient's maps come tinted (so it has no color), and a fill that paints nothing has neither
+	let glow_color = |paint: &Graphic| match GlowFill::of(paint)? {
 		GlowFill::Solid(color) => Some(Some(color)),
-		fill => (!fill.is_invisible(noise)).then_some(None),
+		fill => (!fill.is_invisible()).then_some(None),
 	};
 
 	// The coverage planes that the GPU works out for an effect, each shading within the content or beneath it, in a color (or none, for a map already tinted) mixed by a blend mode
@@ -1743,11 +1743,11 @@ fn write_svg_effects_filter_on_lattice(
 			}
 			EffectOperation::DropShadow { color, .. } => shade(BENEATH, Some(color), BlendMode::Normal),
 			EffectOperation::InnerShadow { color, blend_mode, .. } | EffectOperation::Satin { color, blend_mode, .. } => shade(WITHIN, Some(color), blend_mode),
-			EffectOperation::OuterGlow { color, noise, .. } => match glow_color(&color, noise) {
+			EffectOperation::OuterGlow { color, .. } => match glow_color(&color) {
 				Some(color) => shade(BENEATH, color, BlendMode::Normal),
 				None => continue,
 			},
-			EffectOperation::InnerGlow { color, blend_mode, noise, .. } => match glow_color(&color, noise) {
+			EffectOperation::InnerGlow { color, blend_mode, .. } => match glow_color(&color) {
 				Some(color) => shade(WITHIN, color, blend_mode),
 				None => continue,
 			},
@@ -6888,33 +6888,6 @@ mod tests {
 			linear_burn_defs.contains(r#"operator="arithmetic" k1="0" k2="1" k3="1" k4="-1""#) && !linear_burn_defs.contains("feBlend"),
 			"{linear_burn_defs}"
 		);
-	}
-
-	#[test]
-	fn svg_effects_filters_map_glows_of_a_transparent_gradient_only_with_noise() {
-		use graphic_types::{EffectKind, EffectOperation};
-		use vector_types::GradientStop;
-
-		// The planes of the maps the GPU renders for a glow of a gradient transparent throughout, roughened by `noise`
-		let planes = |kind, noise| {
-			let stops = [0., 1.].map(|position| GradientStop {
-				position,
-				midpoint: 0.5,
-				color: Color::RED.with_alpha(0.),
-			});
-			let mut glow = EffectOperation::default_for(kind);
-			if let EffectOperation::OuterGlow { color, noise: amount, .. } | EffectOperation::InnerGlow { color, noise: amount, .. } = &mut glow {
-				(*color, *amount) = (Graphic::from(Gradient::new(stops)), noise);
-			}
-			let filters = write_filters(&mut String::new(), &Effects::from_operations([glow]), 1., [DVec2::ZERO, DVec2::splat(10.)], 0, &[]);
-			filters.iter().flat_map(|filter| filter.maps.iter().map(|map| map.capture.plane)).collect::<Vec<_>>()
-		};
-
-		// The noise's grain raises the gradient's alpha where nothing else does
-		for kind in [EffectKind::OuterGlow, EffectKind::InnerGlow] {
-			assert!(planes(kind, 0.).is_empty(), "{kind:?} without noise");
-			assert_eq!(planes(kind, 100.), [0], "{kind:?} with noise");
-		}
 	}
 
 	#[test]

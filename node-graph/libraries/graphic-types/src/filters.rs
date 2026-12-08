@@ -302,21 +302,12 @@ pub enum RandomField {
 	NoiseAngles,
 	/// Dissolve's two thresholds, for the opacity and for the coverage.
 	Dissolve,
-	/// The grain a glow's noise and jitter share.
-	GlowGrain,
 }
 
 impl RandomField {
 	/// The value hashed with each cell for this field of the `seed`.
 	pub fn seed(self, seed: i64) -> u32 {
-		// Each seed spreads across four fields, and all four are taken
-		let offset = match self {
-			Self::NoiseOffsets => 0,
-			Self::NoiseAngles => 1,
-			Self::Dissolve => 2,
-			Self::GlowGrain => 3,
-		};
-		(seed as u32).wrapping_mul(4).wrapping_add(offset)
+		(seed as u32).wrapping_mul(4).wrapping_add(self as u32)
 	}
 }
 

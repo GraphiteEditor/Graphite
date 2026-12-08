@@ -1,15 +1,13 @@
-//! The CPU steps of the layer styles' finer options: the outline's paints, the bevel's contour and texture, and the glows' grain.
+//! The CPU steps of the layer styles' finer options: the outline's paints, and the bevel's contour and texture.
 
 use crate::effect_kernels::{NEGLIGIBLE_LENGTH, Plane};
-use crate::filter_kernels::field_values;
 use core_types::Color;
 use core_types::transfer_curve::{TransferCurve, TransferCurveEvaluator};
-use glam::{DAffine2, DVec2, DVec3};
+use glam::{DVec2, DVec3};
 use graphic_types::effects::{
 	ANTIALIASED_CONTOUR_OFFSETS, BEVEL_FOOT_FADE, BevelStyle, GRADIENT_TABLE_SIZE, GlowFill, bevel_lighting, bevel_lit, contour_end_slopes, contour_gradient_position, extended_contour,
 	slope_contour_input, slope_contour_reshapes, texture_gray,
 };
-use graphic_types::filters::{FieldSampling, MAX_FIELD_SAMPLES_PER_AXIS, RandomField};
 use raster_types::parallel_rows::fill_rows;
 
 /// An outline's coverage outside the content's edge and inside it, where it reaches, and each pixel's place across it for a contour gradient.
@@ -175,54 +173,4 @@ pub(super) fn bevel_shading(height: &Plane<f32>, surface: &BevelSurface, rise: f
 /// For PSD interop, that keeps the flat ground they shade from reaching past the foot.
 pub(super) fn foot_faded(amounts: [Plane<f32>; 2], height: &Plane<f32>) -> [Plane<f32>; 2] {
 	amounts.map(|amount| amount.zip(height, |amount, height| amount.min((height + 0.5) / BEVEL_FOOT_FADE as f32)))
-}
-
-/// The most samples of grain a pixel takes.
-const MAX_GRAIN_SAMPLES: usize = (MAX_FIELD_SAMPLES_PER_AXIS * MAX_FIELD_SAMPLES_PER_AXIS) as usize;
-
-/// The random grain roughening a glow, as [`GlowFill::grained_color_at`] takes it.
-pub(super) struct GlowGrain {
-	/// Where each pixel samples the grain, fixed to the cells of the effect space.
-	pub sampling: FieldSampling,
-	/// The field of the grain that the glow's seed gives.
-	field: u32,
-	/// How much each sample offsets the alpha (the noise) and moves a gradient's color (the jitter).
-	pub amounts: [f64; 2],
-	/// Which pixels the grain reaches, if not all of them.
-	reaches: Option<Vec<bool>>,
-}
-
-impl GlowGrain {
-	/// The grain roughening a glow filled with `paint` by the `noise` and `jitter` percentages with its `seed`, on a plane that `plane_to_effect` places in the effect space, or `None` if it changes nothing.
-	pub fn new(paint: &GlowFill, noise: f64, jitter: f64, seed: i64, plane_to_effect: DAffine2) -> Option<Self> {
-		let amounts = paint.grain_amounts(noise, jitter)?;
-
-		Some(Self {
-			sampling: FieldSampling::new(plane_to_effect),
-			field: RandomField::GlowGrain.seed(seed),
-			amounts,
-			reaches: None,
-		})
-	}
-
-	/// The grain kept to the pixels no farther than `reach` from the content's edge, given each pixel's `distances` to it as [`Plane::distances_to_silhouette`] measures them.
-	pub fn within(self, distances: &Plane<f32>, reach: f32) -> Self {
-		let reaches = Some(distances.data.iter().map(|&distance| distance <= reach).collect());
-		Self { reaches, ..self }
-	}
-
-	/// The grain's samples from -1 to 1 at the pixel in column and row `pixel` (`index` in its plane), as many as the sampling takes, or `None` past its reach.
-	pub fn samples(&self, pixel: [usize; 2], index: usize) -> Option<([f64; MAX_GRAIN_SAMPLES], usize)> {
-		if self.reaches.as_ref().is_some_and(|reaches| !reaches[index]) {
-			return None;
-		}
-
-		let mut samples = [0.; MAX_GRAIN_SAMPLES];
-		let mut count = 0;
-		for cell in self.sampling.sample_cells(pixel).take(MAX_GRAIN_SAMPLES) {
-			samples[count] = 2. * field_values(cell, self.field)[0] as f64 - 1.;
-			count += 1;
-		}
-		Some((samples, count))
-	}
 }
