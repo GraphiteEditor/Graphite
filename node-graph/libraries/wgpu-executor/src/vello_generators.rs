@@ -1,14 +1,12 @@
 //! The GPU pass that renders tiles of generators' patterns, matching the CPU's renders of them.
 
-use crate::WgpuExecutor;
 use crate::vello_render::TEXTURE_FORMAT;
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec2, UVec2};
+use glam::DVec2;
 use graphic_types::generator::{
 	CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, GeneratorPattern, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseSettings, NoiseType,
 };
 use raster_kernels::mandelbrot::{MandelbrotSetup, ReferenceOrbit, resolves_in_32_bits};
-use raster_types::Texture;
 use std::iter::zip;
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
@@ -272,7 +270,7 @@ impl Tile {
 }
 
 /// The texture holding a reference orbit's values and their raisings for the Mandelbrot shader, in rows of `REFERENCE_ROW_LENGTH`, or one empty texel without one.
-fn reference_texture(executor: &WgpuExecutor, queue: &wgpu::Queue, reference: Option<&ReferenceOrbit>) -> Texture {
+fn reference_texture(device: &wgpu::Device, queue: &wgpu::Queue, reference: Option<&ReferenceOrbit>) -> wgpu::Texture {
 	let (values, raised_values) = reference.map_or((&[][..], &[][..]), |reference| (&reference.values[..], &reference.raised_values[..]));
 	let (width, height) = (values.len().clamp(1, REFERENCE_ROW_LENGTH), values.len().div_ceil(REFERENCE_ROW_LENGTH).max(1));
 
@@ -281,18 +279,25 @@ fn reference_texture(executor: &WgpuExecutor, queue: &wgpu::Queue, reference: Op
 		*texel = [value.x, value.y, raised.x, raised.y];
 	}
 
-	let texture = executor.request_texture_with_format(UVec2::new(width as u32, height as u32), wgpu::TextureFormat::Rgba32Float);
-	queue.write_texture(
-		texture.as_image_copy(),
-		bytemuck::cast_slice(&texels),
-		wgpu::TexelCopyBufferLayout {
-			offset: 0,
-			bytes_per_row: Some(width as u32 * size_of::<[f32; 4]>() as u32),
-			rows_per_image: Some(height as u32),
+	device.create_texture_with_data(
+		queue,
+		&wgpu::TextureDescriptor {
+			label: Some("vello_generator_reference_orbit"),
+			size: wgpu::Extent3d {
+				width: width as u32,
+				height: height as u32,
+				depth_or_array_layers: 1,
+			},
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: wgpu::TextureFormat::Rgba32Float,
+			usage: wgpu::TextureUsages::TEXTURE_BINDING,
+			view_formats: &[],
 		},
-		texture.size(),
-	);
-	texture
+		wgpu::util::TextureDataOrder::LayerMajor,
+		bytemuck::cast_slice(&texels),
+	)
 }
 
 /// The pipelines of the pass, one for each shader.
@@ -381,24 +386,26 @@ impl GeneratorPasses {
 	}
 
 	/// A texture for square tiles `pixels` across to be rendered into, with the mip levels they're drawn from.
-	pub(crate) fn tile_texture(executor: &WgpuExecutor, pixels: u32) -> Texture {
-		executor.request_texture_with_mips(UVec2::splat(pixels), TEXTURE_FORMAT, TILE_MIP_LEVELS)
+	pub(crate) fn tile_texture(device: &wgpu::Device, pixels: u32) -> wgpu::Texture {
+		device.create_texture(&wgpu::TextureDescriptor {
+			label: Some("vello_generator_tile"),
+			size: wgpu::Extent3d {
+				width: pixels,
+				height: pixels,
+				depth_or_array_layers: 1,
+			},
+			mip_level_count: TILE_MIP_LEVELS,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: TEXTURE_FORMAT,
+			usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+			view_formats: &[],
+		})
 	}
 
 	/// Records the rendering of a square tile of `pattern` into the top mip level of `texture`, with its top left corner at `corner` of the pattern's space and pixels `texel` units across.
 	#[allow(clippy::too_many_arguments)]
-	pub(crate) fn render_tile(
-		&self,
-		executor: &WgpuExecutor,
-		queue: &wgpu::Queue,
-		encoder: &mut wgpu::CommandEncoder,
-		held: &mut Vec<Texture>,
-		texture: &wgpu::Texture,
-		pattern: &GeneratorPattern,
-		corner: DVec2,
-		texel: f64,
-	) {
-		let device = &executor.context().device;
+	pub(crate) fn render_tile(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, pattern: &GeneratorPattern, corner: DVec2, texel: f64) {
 		let tile = Tile::new(pattern, corner, texel, texture.width());
 		let (pipeline, bind_group_layout) = self.pipeline(device, tile.shader);
 
@@ -407,12 +414,7 @@ impl GeneratorPasses {
 			contents: &tile.parameters,
 			usage: wgpu::BufferUsages::UNIFORM,
 		});
-		let reference_view = (tile.shader == Shader::Mandelbrot).then(|| {
-			let reference = reference_texture(executor, queue, tile.reference.as_ref());
-			let view = reference.create_view(&wgpu::TextureViewDescriptor::default());
-			held.push(reference);
-			view
-		});
+		let reference_view = (tile.shader == Shader::Mandelbrot).then(|| reference_texture(device, queue, tile.reference.as_ref()).create_view(&wgpu::TextureViewDescriptor::default()));
 		let mut entries = vec![wgpu::BindGroupEntry {
 			binding: 0,
 			resource: buffer.as_entire_binding(),
