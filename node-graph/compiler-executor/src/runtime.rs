@@ -319,12 +319,16 @@ impl GraphRuntime {
 			.map(|(&id, document)| (id, document.environment))
 			.collect();
 
+		let released_any = !dropped.is_empty();
 		for (id, environment) in dropped {
 			self.documents.remove(&id);
 			self.release_store(id);
 			if let Some(environment) = environment {
 				self.release_store(environment);
 			}
+		}
+		if released_any {
+			self.pool.release_dropped();
 		}
 	}
 }
