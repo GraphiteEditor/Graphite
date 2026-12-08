@@ -161,3 +161,9 @@ fn mandelbrot(
 	settings.stamp(&mut generator);
 	generator
 }
+
+/// Type-asserts a value to be raster data.
+#[node_macro::node(category("Data: Type Assertion"))]
+fn as_raster(_: impl Ctx, value: Item<Raster<CPU>>) -> Item<Raster<CPU>> {
+	value
+}
