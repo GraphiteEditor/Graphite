@@ -3,7 +3,7 @@
 use crate::mandelbrot::{MandelbrotSetup, resolves_in_32_bits};
 use core_types::Color;
 use glam::{DVec2, IVec2};
-use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, GeneratorPattern, NoiseSettings, NoiseType, hash_fraction, pcg3d};
+use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, GeneratorPattern, NoiseSettings, NoiseType};
 use raster_types::parallel_rows::fill_rows;
 use raster_types::{Image, ImageError};
 
@@ -170,7 +170,22 @@ impl NoiseSampler {
 /// A random value from 0 to 1 for each cell of a grid, the same for the same seed and cell. In 32-bit math, which a GPU can match.
 fn white_noise(seed: i32, cell: IVec2) -> f32 {
 	let [hash, _, _] = pcg3d([cell.x as u32, cell.y as u32, seed as u32]);
-	hash_fraction(hash)
+
+	// The top 24 bits, which an f32 holds exactly
+	(hash >> 8) as f32 / (1_u32 << 24) as f32
+}
+
+/// PCG3D from Jarzynski and Olano's "Hash Functions for GPU Rendering", which spreads every input bit across the result.
+pub(crate) fn pcg3d(input: [u32; 3]) -> [u32; 3] {
+	let mix = |[x, y, z]: [u32; 3]| {
+		let x = x.wrapping_add(y.wrapping_mul(z));
+		let y = y.wrapping_add(z.wrapping_mul(x));
+		let z = z.wrapping_add(x.wrapping_mul(y));
+		[x, y, z]
+	};
+
+	let v = mix(input.map(|value| value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)));
+	mix(v.map(|value| value ^ (value >> 16)))
 }
 
 #[cfg(test)]

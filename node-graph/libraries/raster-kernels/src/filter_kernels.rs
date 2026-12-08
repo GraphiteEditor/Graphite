@@ -1,13 +1,13 @@
 //! The pixel filters on the CPU, which mirror the renderer's GPU passes on premultiplied gamma-encoded channels.
 
 use crate::effect_kernels::{BlurKernel, Plane};
+use crate::generators::pcg3d;
 use glam::{DAffine2, DMat2, DVec2, IVec2};
 use graphic_types::effects::spans_along_axes;
 use graphic_types::filters::{
 	Convolution, FieldSampling, GAUSSIAN_NOISE_LIMIT, HIGH_PASS_GRAY, NoiseDistribution, RandomField, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, average_weight,
 	edge_gain, fill_shifts, neighborhood_radii, noise_extent, unsharp, unsharp_change,
 };
-use graphic_types::generator::pcg3d;
 use graphic_types::{EffectOperation, MinimumMaximumMode};
 use raster_types::parallel_rows::fill_rows;
 

@@ -7,7 +7,7 @@ use crate::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH
 use crate::generators::pattern_sampler;
 use crate::layer_blending::blend_layer;
 use crate::masks::{feather_strength, mask_strength, masked, masked_box_blur_luminances, masked_radius_blur, masked_radius_blur_codes, variable_box_blur};
-use crate::resample_kernels::{MotionBlurShear, frame_warped, motion_blurred, radial_blurred};
+use crate::resample_kernels::{MotionBlurShear, motion_blurred, radial_blurred};
 use crate::value_effects::{adjustments, evaluate_gradient_effects, filled_color};
 use core_types::FallibleVec2Operations;
 use core_types::blending::BlendMode;
@@ -26,7 +26,7 @@ use graphic_types::effects::{
 use graphic_types::filters::sharpens_coverage;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::masks::masked_radius_blur_levels;
-use graphic_types::resampling::{FrameWarp, RadialBlur, warp_frame};
+use graphic_types::resampling::RadialBlur;
 use raster_types::parallel_rows::fill_rows;
 use raster_types::{CPU, Image, Raster};
 use std::collections::HashMap;
@@ -169,9 +169,6 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 		// TODO: Unlike the GPU and SVG, this ignores skew, and the distance-based effects (spread, choke, Precise, Outline, Bevel & Emboss, Feather) average the axes' scales.
 		// Delete this baking once its callers read back the GPU's renders, which are exact.
 		let pixels_per_length = spans_along_axes(effect_to_pixels);
-
-		// The effect space placed on the plane, past its margin
-		let effect_to_plane = DAffine2::from_translation(DVec2::new(margin_x as f64, margin_y as f64)) * DAffine2::from_mat2(effect_to_pixels);
 
 		// A layered effect's coverages become pieces, which the content knocks out once its layer is drawn, and a flattened one is knocked out by the faded content now
 		let layered = index >= layers.flattened;
@@ -519,37 +516,19 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				full = in_light(full, !gamma, |plane| motion_blurred(&plane, &shear));
 				filled = filled.map(|filled| in_light(filled, !gamma, |plane| motion_blurred(&plane, &shear)));
 			}
-			EffectOperation::RadialBlur { method, amount, transform, gamma } => {
+			EffectOperation::RadialBlur { method, amount, center, gamma } => {
 				if !effect_to_pixels.determinant().is_normal() {
 					continue;
 				}
 
 				// The effect space's origin is the content's, at the image's corner past the margin
-				let blur = RadialBlur::new(method, amount, transform);
+				let effect_to_plane = DAffine2::from_translation(DVec2::new(margin_x as f64, margin_y as f64)) * DAffine2::from_mat2(effect_to_pixels);
+				let blur = RadialBlur::new(method, amount, center);
 				let pixels_per_length = effect_to_pixels.determinant().abs().sqrt();
 
 				merge_beneath(&mut full, &mut filled, &mut beneath);
 				full = in_light(full, !gamma, |plane| radial_blurred(&plane, &blur, effect_to_plane, pixels_per_length));
 				filled = filled.map(|filled| in_light(filled, !gamma, |plane| radial_blurred(&plane, &blur, effect_to_plane, pixels_per_length)));
-			}
-			EffectOperation::Twirl { .. } | EffectOperation::Pinch { .. } | EffectOperation::Spherize { .. } | EffectOperation::PolarCoordinates { .. } => {
-				// The frame the warp's transform places from the content's origin, at the image's corner past the margin
-				let Some((warp, transform)) = FrameWarp::of(operation) else { continue };
-				let square = warp_frame(transform, effect_to_plane);
-				let clears = matches!(warp, FrameWarp::Polar { .. });
-				if square.is_none() && !clears {
-					continue;
-				}
-
-				merge_beneath(&mut full, &mut filled, &mut beneath);
-
-				// Where its square collapses, Polar Coordinates clears everything
-				let warped = |plane: &Plane<[f32; 4]>| match &square {
-					Some(square) => frame_warped(plane, &warp, square),
-					None => Plane::new(plane.width, plane.height),
-				};
-				full = warped(&full);
-				filled = filled.map(|filled| warped(&filled));
 			}
 			EffectOperation::Adjustment(ref adjustment) => {
 				merge_beneath(&mut full, &mut filled, &mut beneath);
@@ -1353,17 +1332,11 @@ mod tests {
 			distance: 7.,
 			gamma: false,
 		};
-		let spin = |transform| EffectOperation::RadialBlur {
+		let spin = EffectOperation::RadialBlur {
 			method: graphic_types::RadialBlurMethod::Spin,
 			amount: 20.,
-			transform,
+			center: DVec2::new(14.4, 10.8),
 			gamma: false,
-		};
-		let center = DAffine2::from_translation(DVec2::new(14.4, 10.8));
-		let oblong = center * DAffine2::from_angle(0.4) * DAffine2::from_scale(DVec2::new(3., 1.));
-		let twirl = EffectOperation::Twirl {
-			angle: 90.,
-			transform: DAffine2::from_translation(DVec2::splat(12.)) * DAffine2::from_scale(DVec2::new(16., 10.)),
 		};
 
 		// A white square in the middle of a black image, with the blur stamped before a later transform places it
@@ -1378,7 +1351,7 @@ mod tests {
 		};
 
 		// Each of the image's pixels blurs alike however the later transform scales and turns it
-		for operation in [motion, spin(center), spin(oblong), twirl] {
+		for operation in [motion, spin] {
 			let still = evaluated(&operation, DAffine2::IDENTITY);
 			for later in [DAffine2::from_scale(DVec2::splat(3.)), DAffine2::from_angle(0.7)] {
 				let placed = evaluated(&operation, later);
@@ -1397,7 +1370,7 @@ mod tests {
 		let spin = EffectOperation::RadialBlur {
 			method: graphic_types::RadialBlurMethod::Spin,
 			amount: 90.,
-			transform: DAffine2::from_translation(DVec2::splat(5.5)),
+			center: DVec2::splat(5.5),
 			gamma: false,
 		};
 		let evaluated = |stamped_at: DAffine2, placed_at: DAffine2| {
@@ -1665,46 +1638,6 @@ mod tests {
 	}
 
 	#[test]
-	fn rows_that_change_nothing_leave_the_effects_around_them_as_they_are() {
-		use graphic_types::EffectKind;
-
-		let evaluate = |operations: Vec<EffectOperation>| {
-			let item = Item::new_from_element(Raster::new_cpu(Image::new(16, 16, Color::WHITE)))
-				.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(16.)))
-				.with_attribute(ATTR_EFFECTS, Effects::from_operations(operations));
-			evaluate_raster_effects(item).element().data.clone()
-		};
-		let shadow = EffectOperation::default_for(EffectKind::DropShadow);
-		let inner_shadow = EffectOperation::default_for(EffectKind::InnerShadow);
-		let blur = EffectOperation::Blur {
-			radius_mask: Default::default(),
-			radius: 2.,
-			box_blur: false,
-			gamma: false,
-		};
-
-		// The shadow stays beneath the content until the blur, so the inner shadow casts from the content alone
-		let expected = evaluate(vec![shadow.clone(), inner_shadow.clone(), blur.clone()]);
-		let minimum = EffectOperation::MinimumMaximum {
-			radius: 0.,
-			mode: graphic_types::MinimumMaximumMode::Minimum,
-		};
-		// A twirl through no angle, or within a circle collapsed onto a line
-		let still_twirl = EffectOperation::Twirl {
-			angle: 0.,
-			transform: DAffine2::from_scale(DVec2::splat(10.)),
-		};
-		let flat_twirl = EffectOperation::Twirl {
-			angle: 90.,
-			transform: DAffine2::from_scale(DVec2::new(10., 0.)),
-		};
-		for nothing in [minimum, still_twirl, flat_twirl] {
-			let actual = evaluate(vec![shadow.clone(), nothing.clone(), inner_shadow.clone(), blur.clone()]);
-			assert!(actual == expected, "{nothing:?} changed the result");
-		}
-	}
-
-	#[test]
 	fn interior_pieces_stack_within_the_contents_share_over_nothing() {
 		use crate::layer_blending::blend_pixel;
 
@@ -1738,28 +1671,6 @@ mod tests {
 			let expected = [0, 1, 2].map(|channel| stacked[channel] / stacked[3]);
 			let close = [red, green, blue].iter().zip(expected).all(|(actual, expected)| (actual - expected).abs() < 2e-3) && (actual_alpha - expected_alpha).abs() < 2e-3;
 			assert!(close, "{blend_mode:?} at fill {fill}: {:?} against {expected:?} at {expected_alpha}", [red, green, blue, actual_alpha]);
-		}
-	}
-
-	#[test]
-	fn wrapping_holds_up_on_rasters_one_pixel_across() {
-		// Wrapping within the square of the raster's own frame
-		let wrap = EffectOperation::PolarCoordinates {
-			inverse: false,
-			transform: DAffine2::from_translation(DVec2::splat(0.5)),
-		};
-
-		// Strips at scales and turns where roundoff can put half a pixel past half the frame
-		for (width, height) in [(1, 7), (7, 1)] {
-			for index in 0..40 {
-				let size = DVec2::new(width as f64, height as f64) * (0.3 + index as f64 * 0.71);
-				let transform = DAffine2::from_scale_angle_translation(size, index as f64 * 0.37, DVec2::new(index as f64 * 1.3, -2.1));
-				let item = Item::new_from_element(Raster::new_cpu(Image::new(width, height, Color::WHITE)))
-					.with_attribute(ATTR_TRANSFORM, transform)
-					.with_attribute(ATTR_EFFECTS, Effects::from_operations([wrap.clone()]));
-				let evaluated = evaluate_raster_effects(item);
-				assert!(evaluated.element().data.iter().all(|color| color.a().is_finite()), "{width} by {height} at {index}");
-			}
 		}
 	}
 }

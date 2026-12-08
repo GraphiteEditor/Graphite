@@ -282,15 +282,7 @@ pub fn is_pixel_filter(operation: &EffectOperation) -> bool {
 	match operation {
 		// TODO: Make a mask between other effects fade each layer drawn before it too, as the trailing masks do, rather than flattening those layers.
 		// TODO: Likewise for a trailing feather, faded by the footprint of every layer drawn together (not the content's alone, which would erase shadows past it).
-		EffectOperation::Blur { .. }
-		| EffectOperation::MotionBlur { .. }
-		| EffectOperation::RadialBlur { .. }
-		| EffectOperation::Twirl { .. }
-		| EffectOperation::Pinch { .. }
-		| EffectOperation::Spherize { .. }
-		| EffectOperation::PolarCoordinates { .. }
-		| EffectOperation::Mask { .. }
-		| EffectOperation::Feather { .. } => true,
+		EffectOperation::Blur { .. } | EffectOperation::MotionBlur { .. } | EffectOperation::RadialBlur { .. } | EffectOperation::Mask { .. } | EffectOperation::Feather { .. } => true,
 		operation if crate::filters::is_filter(operation) => true,
 		EffectOperation::Adjustment(adjustment) => !matches!(adjustment, Adjustment::ColorOverlay { .. }),
 		_ => false,
@@ -390,10 +382,6 @@ fn pieces(index: usize, operation: &EffectOperation) -> Vec<(EffectPiece, BlendM
 		EffectOperation::Blur { .. }
 		| EffectOperation::MotionBlur { .. }
 		| EffectOperation::RadialBlur { .. }
-		| EffectOperation::Twirl { .. }
-		| EffectOperation::Pinch { .. }
-		| EffectOperation::Spherize { .. }
-		| EffectOperation::PolarCoordinates { .. }
 		| EffectOperation::Mask { .. }
 		| EffectOperation::Feather { .. }
 		| EffectOperation::ConvolutionKernel { .. }

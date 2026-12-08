@@ -315,21 +315,3 @@ impl GeneratorPattern {
 		Self::decode(*item.element(), &|key| item.attributes().get_any(key))
 	}
 }
-
-/// PCG3D from Jarzynski and Olano's "Hash Functions for GPU Rendering", which spreads every input bit across the result.
-pub fn pcg3d(input: [u32; 3]) -> [u32; 3] {
-	let mix = |[x, y, z]: [u32; 3]| {
-		let x = x.wrapping_add(y.wrapping_mul(z));
-		let y = y.wrapping_add(z.wrapping_mul(x));
-		let z = z.wrapping_add(x.wrapping_mul(y));
-		[x, y, z]
-	};
-
-	let v = mix(input.map(|value| value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)));
-	mix(v.map(|value| value ^ (value >> 16)))
-}
-
-/// A hash's top 24 bits as a fraction from 0 to 1, which an f32 holds exactly.
-pub fn hash_fraction(hash: u32) -> f32 {
-	(hash >> 8) as f32 / (1_u32 << 24) as f32
-}
