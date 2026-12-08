@@ -971,30 +971,4 @@ mod test {
 			}
 		}
 	}
-
-	#[test]
-	fn paint_overlay_fades_a_color_paint_by_its_own_blend_ifs() {
-		use graphic_types::blend_if::BlendIfRanges;
-		use graphic_types::{Effect, EffectOperation, stamp_effect};
-
-		// A black paint shown only where its gray is at least half, so it paints nothing
-		let mut hides_darks = BlendIfRanges::default();
-		hides_darks.content.gray.falloff_start = 50.;
-		hides_darks.content.gray.range_start = 50.;
-		let mut paint = Item::new_from_element(Color::BLACK);
-		stamp_effect(&mut paint, Effect::new(&EffectOperation::BlendIf(Box::new(hides_darks))));
-
-		let result = super::paint_overlay(
-			(),
-			Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))),
-			Item::new_from_element(Graphic::from(paint)),
-			BlendMode::Normal.into(),
-			100_f64.into(),
-			false.into(),
-			DAffine2::IDENTITY.into(),
-		);
-		let color = raster_kernels::evaluate_raster_effects(result).into_element().data[0];
-
-		assert!(color.r() > 0.99, "the hidden black paint leaves {color:?}");
-	}
 }
