@@ -31,7 +31,7 @@ fn mask<T>(
 	/// The content to mask.
 	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
-	/// The graphics that show the content by their brightness or opacity, together as one.
+	/// The graphics that show the content by their brightness or opacity, together as one. A gradient or image without its own placement stretches across the content.
 	///
 	/// The mask moves with the content when it is transformed afterward.
 	#[expose]

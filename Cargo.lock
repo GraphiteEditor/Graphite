@@ -590,7 +590,6 @@ dependencies = [
  "node-macro",
  "raster-kernels",
  "serde",
- "text-nodes",
  "vector-types",
 ]
 
