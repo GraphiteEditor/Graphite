@@ -9,7 +9,7 @@ use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::effect_layers::{EffectLayers, EffectPiece, LayerPart, PiecePlace, is_pixel_filter};
 use graphic_types::effects::{EffectCapture, GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill, OutlineFill, bevel_light, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset};
 use graphic_types::masks::{mask_feather_sigma, masked_radius_blur_levels};
-use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, RadialBlur, warp_frame};
+use graphic_types::resampling::{EffectFrame, FrameWarp, RadialBlur, warp_frame};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowSource, GlowTechnique};
 use raster_kernels::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH, chamfer_passes};
 use raster_kernels::resample_kernels::MotionBlurShear;
@@ -21,8 +21,6 @@ mod filters;
 mod masks;
 mod resample;
 mod styles;
-
-use resample::Displacement;
 
 /// The format of the images the passes produce, with the precision to keep soft gradients smooth.
 pub(crate) const WORKING_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -228,7 +226,7 @@ impl EffectPasses {
 
 	/// Carries out `effects` on `content`, a texture of premultiplied pixels, returning each of the `layers` they draw in a pooled texture of [`WORKING_FORMAT`] the same size, with the mode it blends by.
 	/// `effect_to_pixels` places the effects' space on the texture's pixels, `fill` fades the content but not the shadows and glows cast from it, and `opacity` fades the layers.
-	/// The `frame`, in the texture's pixels, is the content's extent, which displacements take as their own.
+	/// The `frame`, in the texture's pixels, is what effects relative to the content's extent take as their own.
 	/// `paints` holds the effects' drawn paints in order, each rendered over the same pixels as the content.
 	/// With a `capture`, the only result is instead that effect's coverage, as black with it in alpha, or the share [`EffectCapture::THROUGH_MASK`] names.
 	#[expect(clippy::too_many_arguments)]
@@ -243,7 +241,8 @@ impl EffectPasses {
 		fill: f32,
 		opacity: f32,
 		effect_to_pixels: DAffine2,
-		frame: Option<EffectFrame>,
+		// Used by the frame-taking effects in the next PRs
+		#[allow(unused_variables)] frame: Option<EffectFrame>,
 		paints: &[wgpu::Texture],
 		capture: Option<EffectCapture>,
 	) -> Vec<(wgpu::Texture, BlendMode)> {
@@ -585,7 +584,7 @@ impl EffectPasses {
 					texture_depth,
 					..
 				} => {
-					let texture = match operation.drawn_paints().next() {
+					let texture = match operation.drawn_paint() {
 						Some(_) => match paints.next() {
 							Some(texture) => Some(texture),
 							None => continue,
@@ -762,30 +761,6 @@ impl EffectPasses {
 					};
 					full = Some(warped(&mut recorder, unwarped));
 					filled = filled.map(|filled| warped(&mut recorder, filled));
-				}
-				EffectOperation::Ripple { .. } | EffectOperation::Wave { .. } => {
-					let (Some(frame), Some((field, edge_mode))) = (&frame, DisplacementField::of(operation)) else {
-						continue;
-					};
-
-					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
-					let undisplaced = full.take().unwrap_or_else(|| recorder.scale(content, 1.));
-					full = Some(recorder.displace(undisplaced, Displacement::Field(field), frame, edge_mode));
-					filled = filled.map(|filled| recorder.displace(filled, Displacement::Field(field), frame, edge_mode));
-				}
-				EffectOperation::Displace { edge_mode, .. } => {
-					// Each of the maps is taken from the paints even without a frame, so those after stay matched to their operations
-					let movements: Vec<DVec2> = operation.displacement_maps().into_iter().flatten().map(|(_, movement)| movement).collect();
-					let maps: Vec<(&wgpu::Texture, DVec2)> = paints.by_ref().take(movements.len()).zip(movements.iter().copied()).collect();
-					if maps.len() < movements.len() {
-						continue;
-					}
-					let Some(frame) = &frame else { continue };
-
-					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
-					let undisplaced = full.take().unwrap_or_else(|| recorder.scale(content, 1.));
-					full = Some(recorder.displace(undisplaced, Displacement::Maps(&maps), frame, edge_mode));
-					filled = filled.map(|filled| recorder.displace(filled, Displacement::Maps(&maps), frame, edge_mode));
 				}
 				EffectOperation::Adjustment(_) => {
 					// A run of adjustments is carried out from its first row, in a pass for each standalone step and one for the steps between them
@@ -1166,7 +1141,7 @@ fn changes_nothing(operation: &EffectOperation, length_scale: f64) -> bool {
 		EffectOperation::BevelAndEmboss { size, gloss_contour, .. } => size * length_scale < NEGLIGIBLE_LENGTH && gloss_contour.is_identity(),
 		_ => false,
 	};
-	operation.changes_nothing() || (too_slight && operation.drawn_paints().next().is_none())
+	operation.changes_nothing() || (too_slight && operation.drawn_paint().is_none())
 }
 
 /// Which pixels seed a distance pass, and how far from each one its edge lies.

@@ -555,8 +555,6 @@ tagged_value! {
 	BevelTechnique(graphic_types::BevelTechnique),
 	NoiseDistribution(graphic_types::NoiseDistribution),
 	RadialBlurMethod(graphic_types::RadialBlurMethod),
-	WaveType(graphic_types::WaveType),
-	DisplaceMode(graphic_types::DisplaceMode),
 	GridType(vector::misc::GridType),
 	GridTopology(vector::misc::GridTopology),
 	ArcType(vector::misc::ArcType),
@@ -732,22 +730,6 @@ impl TaggedValue {
 			None
 		}
 
-		fn to_gradient_spread(input: &str) -> Option<vector::style::GradientSpread> {
-			use vector::style::GradientSpread;
-
-			let Some(("GradientSpread", variant)) = input.split_once("::").map(|(first, second)| (first.trim(), second.trim())) else {
-				log::error!("Invalid GradientSpread default type: {input}");
-				return None;
-			};
-			let spread = [GradientSpread::Pad, GradientSpread::Reflect, GradientSpread::Repeat, GradientSpread::Clear]
-				.into_iter()
-				.find(|spread| format!("{spread:?}") == variant);
-			if spread.is_none() {
-				log::error!("Invalid GradientSpread default type variant: {input}");
-			}
-			spread
-		}
-
 		fn to_blend_mode(input: &str) -> Option<core_types::blending::BlendMode> {
 			use core_types::blending::BlendMode;
 
@@ -791,7 +773,6 @@ impl TaggedValue {
 					() if ty == TypeId::of::<Footprint>() => to_footprint(string).map(TaggedValue::Footprint)?,
 					() if ty == TypeId::of::<vector::style::StrokeAlign>() => to_stroke_align(string).map(TaggedValue::StrokeAlign)?,
 					() if ty == TypeId::of::<core_types::blending::BlendMode>() => to_blend_mode(string).map(TaggedValue::BlendMode)?,
-					() if ty == TypeId::of::<vector::style::GradientSpread>() => to_gradient_spread(string).map(TaggedValue::GradientSpread)?,
 					() if ty == TypeId::of::<DashPattern>() => TaggedValue::DashPattern(core_types::misc::parse_f64_list(string)),
 					() if ty == TypeId::of::<BoxCorners>() => TaggedValue::BoxCorners(core_types::misc::parse_f64_list(string)),
 					_ => {

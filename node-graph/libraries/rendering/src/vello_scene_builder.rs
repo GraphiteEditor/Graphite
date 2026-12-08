@@ -435,19 +435,11 @@ impl<'a> VelloSceneBuilder<'a> {
 		let length_scale = lengths_to_frame.determinant().abs().sqrt();
 		let (reach, working_reach) = (reach * length_scale, (reach + effects.working_reach() - effects.required_reach()) * length_scale);
 
-		// Effects relative to the content's extent take its frame, measured in their effect space
-		let effect_to_frame = device_to_frame * effect_to_device;
-		let effect_frame = effect_frame.and_then(|frame| EffectFrame::new(effect_space.inverse() * frame, effect_to_frame));
-
-		// The content and what its effects read past it, reaching into the viewport and rounded out to whole pixels of the frame, and its effect frame where effects paint anywhere in it.
+		// The content and what its effects read past it, reaching into the viewport and rounded out to whole pixels of the frame.
 		// Past the view, what they read without painting or reading around each pixel (like a mask's feather) is kept as far as it fits without lowering the resolution.
 		let viewport = Rect::new(0., 0., self.width() as f64, self.height() as f64);
 		let viewport_in_frame = Affine::new(device_to_frame.to_cols_array()).transform_rect_bbox(viewport);
-		let mut content_bounds = bounds.map_or(viewport_in_frame, |bounds| document_to_frame.transform_rect_bbox(bounds));
-		if let Some(frame) = effect_frame.filter(|_| bounds.is_some() && effects.paint_across_frame()) {
-			let [min, max] = frame.pixel_bounds();
-			content_bounds = content_bounds.union(Rect::new(min.x, min.y, max.x, max.y));
-		}
+		let content_bounds = bounds.map_or(viewport_in_frame, |bounds| document_to_frame.transform_rect_bbox(bounds));
 		let max_size = self.max_texture_size.min(u16::MAX as u32);
 		let max_area = MAX_EFFECTS_AREA_PER_VIEWPORT_AREA * viewport.area();
 		let painted_region = content_bounds.inflate(working_reach, working_reach).intersect(viewport_in_frame.inflate(reach, reach));
@@ -457,10 +449,14 @@ impl<'a> VelloSceneBuilder<'a> {
 			.intersect(viewport_in_frame.inflate(read_past_view, read_past_view))
 			.expand();
 
+		// Effects relative to the content's extent take its frame, measured in their effect space
+		let effect_to_frame = device_to_frame * effect_to_device;
+		let effect_frame = effect_frame.and_then(|frame| EffectFrame::new(effect_space.inverse() * frame, effect_to_frame));
+
 		// Some read beyond the region, like a radial blur along its arcs, and content without bounds lies wherever they read
 		let visible = content_bounds.inflate(reach, reach).intersect(viewport_in_frame);
 		let corners = |rect: Rect| [DVec2::new(rect.x0, rect.y0), DVec2::new(rect.x1, rect.y1)];
-		if let Some([min, max]) = effects.source_region(corners(visible), effect_frame.as_ref(), effect_to_frame) {
+		if let Some([min, max]) = effects.source_region(corners(visible), effect_to_frame) {
 			if !(visible.width() > 0. && visible.height() > 0.) {
 				return;
 			}

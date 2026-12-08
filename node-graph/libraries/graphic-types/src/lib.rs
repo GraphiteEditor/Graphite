@@ -27,7 +27,7 @@ pub use filters::NoiseDistribution;
 pub use generator::Generator;
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};
 pub use masks::MaskMode;
-pub use resampling::{DisplaceMode, RadialBlurMethod, WaveType};
+pub use resampling::RadialBlurMethod;
 
 pub mod migrations {
 	use crate::Vector;

@@ -1055,7 +1055,6 @@ impl NodeGraphExecutor {
 			vector_data,
 			appearance_attributes,
 			effects_reach,
-			effects_frames,
 			backgrounds: _,
 		} = render_output.metadata;
 
@@ -1076,7 +1075,7 @@ impl NodeGraphExecutor {
 		responses.add(DocumentMessage::UpdateClipTargets { clip_targets });
 		responses.add(DocumentMessage::UpdateVectorData { vector_data });
 		responses.add(DocumentMessage::UpdateAppearanceAttributes { appearance_attributes });
-		responses.add(DocumentMessage::UpdateEffectsReach { effects_reach, effects_frames });
+		responses.add(DocumentMessage::UpdateEffectsReach { effects_reach });
 		responses.add(DocumentMessage::RenderScrollbars);
 		responses.add(DocumentMessage::RenderRulers);
 		responses.add(OverlaysMessage::Draw);
