@@ -15,8 +15,9 @@ use std::hint::black_box;
 use std::sync::Arc;
 use wgpu_executor::{WgpuContextBuilder, WgpuExecutor};
 
-/// Small enough to keep Valgrind runs short, since the full-frame passes scale with it.
-pub const VIEWPORT: UVec2 = UVec2::new(960, 540);
+/// Lavapipe rasterizes on the CPU, so the passes over the whole viewport cost far more relative to the rest than on the GPUs the editor runs on.
+/// A small viewport keeps them from drowning out the work that depends on the document.
+pub const VIEWPORT: UVec2 = UVec2::new(480, 270);
 
 /// Measures only what runs between [`callgrind::start`] and [`callgrind::stop`], on every thread,
 /// since the device works on its own queue thread, which the default entry point (collecting on the benchmark's thread alone) would leave out.
