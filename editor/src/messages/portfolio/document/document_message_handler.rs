@@ -4121,7 +4121,7 @@ impl DocumentMessageHandler {
 			})
 			.unwrap_or((None, None, None));
 
-		let blend_mode_menu_entries = BlendMode::list()
+		let blend_mode_menu_entries = BlendMode::list_svg_subset()
 			.iter()
 			.map(|modes| {
 				modes
@@ -4138,7 +4138,7 @@ impl DocumentMessageHandler {
 
 		let widgets = vec![
 			DropdownInput::new(blend_mode_menu_entries)
-				.selected_index(blend_mode.and_then(|blend_mode| blend_mode.index_in_list()).map(|index| index as u32))
+				.selected_index(blend_mode.and_then(|blend_mode| blend_mode.index_in_list_svg_subset()).map(|index| index as u32))
 				.disabled(disabled)
 				.draw_icon(false)
 				.sizing(WidgetSizing::default().grow(false))
