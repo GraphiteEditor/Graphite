@@ -359,6 +359,10 @@ impl<'a, 's> Lowering<'a, 's> {
 			self.passes.warnings.push(warning);
 		}
 		self.record_lowered_proto(task, &plan);
+
+		let arena = self.passes.construction.builder.arena();
+		let received: Vec<Option<IrNodeId>> = arena.inputs(arena.node(node)).iter().copied().map(Some).collect();
+		self.slots.record_inputs(self.slot_key(task), &received);
 		Some(node)
 	}
 
