@@ -4,7 +4,7 @@ use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_OPACITY_FILL, CacheHash, Color, Ctx, Interrupt, NodeError};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::{Adjustment, BevelDirection, BevelStyle, Effect, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, Vector, stamp_effect};
+use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, Vector, stamp_effect};
 use raster_kernels::adjustments::{adjust_color, adjust_gradient, preserves_alpha};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -434,6 +434,8 @@ fn bevel_and_emboss<T: ApplyEffect>(
 	content: Item<T>,
 	/// Where the slope lies: inside the edge, outside it, across it, or across it with the edge pressed in.
 	style: Item<BevelStyle>,
+	/// Whether the slope is rounded like a blur, or straight and following the content's details.
+	technique: Item<BevelTechnique>,
 	/// How steep the slope is.
 	#[unit("%")]
 	#[range]
@@ -471,15 +473,22 @@ fn bevel_and_emboss<T: ApplyEffect>(
 	/// The highlight's color, with its opacity.
 	#[default("#ffffffbf")]
 	highlight_color: Item<Color>,
+	/// How the highlight mixes with the colors beneath it.
+	#[default(BlendMode::Screen)]
+	highlight_blend_mode: Item<BlendMode>,
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
 	shadow_color: Item<Color>,
+	/// How the shadow mixes with the colors beneath it.
+	#[default(BlendMode::Multiply)]
+	shadow_blend_mode: Item<BlendMode>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	apply_effect(
 		content,
 		EffectOperation::BevelAndEmboss {
 			style: *style.element(),
+			technique: *technique.element(),
 			depth: *depth.element(),
 			direction: *direction.element(),
 			size: *size.element(),
@@ -487,7 +496,9 @@ fn bevel_and_emboss<T: ApplyEffect>(
 			angle: *angle.element(),
 			altitude: *altitude.element(),
 			highlight_color: *highlight_color.element(),
+			highlight_blend_mode: *highlight_blend_mode.element(),
 			shadow_color: *shadow_color.element(),
+			shadow_blend_mode: *shadow_blend_mode.element(),
 		},
 		pipeline,
 	)

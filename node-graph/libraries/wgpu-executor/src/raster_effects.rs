@@ -12,8 +12,8 @@ use core_types::transfer_curve::TransferCurve;
 use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
-use graphic_types::effects::{bevel_light, bevel_smoothing, fitted_paint, grow_and_tent, outline_extents, shadow_offset};
-use graphic_types::{Adjustment, BevelDirection, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic};
+use graphic_types::effects::{bevel_light, bevel_span, fitted_paint, grow_and_tent, outline_extents, shadow_offset};
+use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
 use raster_kernels::blur::{BlurShape, BlurSpace};
@@ -344,6 +344,7 @@ impl<'a> EffectsPass<'a> {
 			}
 			EffectOperation::BevelAndEmboss {
 				style,
+				technique,
 				depth,
 				direction,
 				size,
@@ -351,43 +352,55 @@ impl<'a> EffectsPass<'a> {
 				angle,
 				altitude,
 				highlight_color,
+				highlight_blend_mode,
 				shadow_color,
+				shadow_blend_mode,
 			} => {
-				let (size, soften) = (size * length_scale, soften * length_scale);
+				let size = size * length_scale;
 				if size < NEGLIGIBLE_LENGTH {
 					return Ok(());
 				}
 
-				// The surface's height, rounded by a blur, lit from the light's direction into its highlights and shadows
-				let to_inside = self.nearest_seeds(&self.full, size, false)?;
-				let to_outside = self.nearest_seeds(&self.full, size, true)?;
-				let kernel = BevelHeight {
-					size: size as f32,
-					style: style as u32,
-				};
-				let mut height = self.run(&kernel, &[&to_inside, &to_outside])?;
-				if bevel_smoothing(size) >= NEGLIGIBLE_LENGTH {
-					height = blur_raster(&height, bevel_smoothing(size), false, BlurSpace::Premultiplied, self.pipeline)?;
-				}
-				let slope = (depth / 100. * size * if direction == BevelDirection::Down { -1. } else { 1. }) as f32;
-				let light = bevel_light(angle, altitude, lengths_to_pixels).as_vec3();
-
-				// Their parts outside the content lie beneath it, and those inside are placed over it
-				for (shadow, color) in [(false, highlight_color), (true, shadow_color)] {
-					let kernel = BevelShading {
-						slope,
-						light_x: light.x,
-						light_y: light.y,
-						light_z: light.z,
-						shadow,
+				// The surface's height, lit from the light's direction into its highlights and shadows
+				let (height, rise) = self.bevel_height(style, technique, size)?;
+				let rise = rise * depth / 100. * if direction == BevelDirection::Down { -1. } else { 1. };
+				let light = bevel_light(angle, altitude, lengths_to_pixels);
+				let (_, soften) = grow_and_tent(soften * length_scale, 0.);
+				let amounts = |pass: &Self, rise: f64| -> Result<[Raster<GPU>; 2], NodeError> {
+					let amount = |lighting| {
+						let kernel = BevelLit {
+							rise: rise as f32,
+							light_x: light.x as f32,
+							light_y: light.y as f32,
+							light_z: light.z as f32,
+							amount: lighting,
+						};
+						let amount = pass.run(&kernel, &[&height])?;
+						match soften >= NEGLIGIBLE_LENGTH {
+							true => blur_raster_shaped(&amount, soften, BlurShape::Tent, BlurSpace::Premultiplied, pass.pipeline),
+							false => Ok(amount),
+						}
 					};
-					let mut coverage = self.run(&kernel, &[&height])?;
-					if soften >= NEGLIGIBLE_LENGTH {
-						coverage = blur_raster(&coverage, soften, false, BlurSpace::Premultiplied, self.pipeline)?;
-					}
+					Ok([amount(BevelLighting::Highlight)?, amount(BevelLighting::Shadow)?])
+				};
 
-					self.accumulate(&coverage, color, BlendMode::Normal, true)?;
-					self.shade_within(&coverage, color, BlendMode::Normal)?;
+				// The slopes inside the content are lit over it, and those outside lie beneath it, mirrored for a pillow so they rise away from the edge
+				let colors = [(highlight_color, highlight_blend_mode), (shadow_color, shadow_blend_mode)];
+				let inside = match style {
+					BevelStyle::OuterBevel => None,
+					_ => Some(amounts(self, rise)?),
+				};
+				let outside = match style {
+					BevelStyle::InnerBevel => None,
+					BevelStyle::Emboss => inside.clone(),
+					BevelStyle::OuterBevel => Some(amounts(self, rise)?),
+					BevelStyle::PillowEmboss => Some(amounts(self, -rise)?),
+				};
+				for (amount, (color, blend_mode)) in inside.iter().flatten().zip(colors) {
+					self.shade_within(amount, color, blend_mode)?;
+				}
+				for (amount, (color, blend_mode)) in outside.iter().flatten().zip(colors) {
+					self.accumulate(amount, color, blend_mode, true)?;
 				}
 			}
 			EffectOperation::PaintOverlay { ref paint, blend_mode, opacity } => {
@@ -636,6 +649,41 @@ impl<'a> EffectsPass<'a> {
 	/// The image with the shadows and glows `beneath` placed under it, each already knocked out as far as the content hides it.
 	fn composite_beneath(&self, image: &Raster<GPU>, beneath: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
 		self.run(&CompositeBeneath {}, &[image, beneath])
+	}
+
+	/// A bevel's height plus a half, from 0 at its slopes' foot to 1 on their top, over the `style`'s slopes `size` pixels wide shaped by the `technique`, with how many pixels they rise.
+	/// Smooth slopes are a tent blur of the silhouette, and chiseled ones rise evenly with the distance from its edge.
+	fn bevel_height(&self, style: BevelStyle, technique: BevelTechnique, size: f64) -> Result<(Raster<GPU>, f64), NodeError> {
+		let span = bevel_span(size, style);
+		let silhouette = self.silhouette(DVec2::ZERO, false)?;
+
+		// Slopes too narrow to see leave a flat surface, of the coverage
+		if span < NEGLIGIBLE_LENGTH {
+			return Ok((silhouette, 0.));
+		}
+
+		if technique == BevelTechnique::Smooth {
+			let (_, tent) = grow_and_tent(span, 0.);
+			return Ok((blur_raster_shaped(&silhouette, tent, BlurShape::Tent, BlurSpace::Premultiplied, self.pipeline)?, span));
+		}
+
+		// For PSD interop, the slope continues through the edge from 0 at the first pixel outside, and levels off a pixel past its span having risen half the span.
+		// The height spans only the part across the edge the style lights.
+		let near = if technique == BevelTechnique::ChiselSoft { 3. } else { 2. };
+		let (low, high) = match style {
+			BevelStyle::InnerBevel => (-near, span + 1.),
+			BevelStyle::OuterBevel => (-span - 1., near),
+			BevelStyle::Emboss | BevelStyle::PillowEmboss => (-span - 1., span + 1.),
+		};
+		let to_outside = self.nearest_seeds(&silhouette, high + 1., true)?;
+		let to_inside = self.nearest_seeds(&silhouette, -low + 1., false)?;
+		let kernel = ChiselHeight {
+			low: low as f32,
+			high: high as f32,
+			reach: (span + 1.) as f32,
+			soft: technique == BevelTechnique::ChiselSoft,
+		};
+		Ok((self.run(&kernel, &[&to_outside, &to_inside])?, span))
 	}
 
 	/// The coverage of the band reaching `width` pixels from the content's silhouette edge, outward or (if `inward`) inward, measured in straight lines so it rounds corners.

@@ -269,9 +269,39 @@ pub enum BevelDirection {
 	Down,
 }
 
-/// The deviation of the blur that rounds a bevel's slopes of `size`, in the same units.
-pub fn bevel_smoothing(size: f64) -> f64 {
-	size.max(0.) / 4.
+/// How a bevel shapes its slopes from the content's edges.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
+#[widget(Radio)]
+pub enum BevelTechnique {
+	/// Rounded slopes, like a blur of the content, which soften its finer details.
+	#[default]
+	Smooth,
+	/// Straight slopes measured from the edges, which follow the content's details.
+	ChiselHard,
+	/// Straight slopes like Chisel Hard, eased at their edges.
+	ChiselSoft,
+}
+
+/// How wide a bevel's slopes of `size` are on each side they span: the whole size for an inner or outer bevel, and half of it for an emboss.
+pub fn bevel_span(size: f64, style: BevelStyle) -> f64 {
+	match style {
+		BevelStyle::InnerBevel | BevelStyle::OuterBevel => size,
+		BevelStyle::Emboss | BevelStyle::PillowEmboss => size / 2.,
+	}
+}
+
+/// How lit a bevel's surface sloping up by `gradient` (its rise per unit along each axis) is by the `light`, from 0 facing away from it to 1 facing it.
+pub fn bevel_lit(gradient: DVec2, light: DVec3) -> f64 {
+	(-gradient).extend(1.).normalize().dot(light).clamp(0., 1.)
+}
+
+/// A bevel's highlight and shadow from 0 to 1, from how much brighter its surface is lit than a flat surface's brightness `light_z`, negative where it's darker.
+pub fn bevel_lighting(brighter: f64, light_z: f64) -> (f64, f64) {
+	let highlight = if light_z < 1. { brighter / (1. - light_z) } else { 0. };
+	let shadow = if light_z > 0. { -brighter / light_z } else { 0. };
+	(highlight.clamp(0., 1.), shadow.clamp(0., 1.))
 }
 
 /// The unit vector toward a bevel's light from its `angle` and `altitude` in degrees, with `lengths_to_target` mapping document directions into the y-down space it's lit in.
@@ -487,6 +517,8 @@ pub enum EffectOperation {
 	},
 	BevelAndEmboss {
 		style: BevelStyle,
+		/// Whether the slopes are rounded like a blur or straight, measured from the edges.
+		technique: BevelTechnique,
 		/// How steep the slopes are, as a percentage.
 		depth: f64,
 		direction: BevelDirection,
@@ -499,7 +531,9 @@ pub enum EffectOperation {
 		/// How high the light is above the surface, in degrees from flat to straight overhead.
 		altitude: f64,
 		highlight_color: Color,
+		highlight_blend_mode: BlendMode,
 		shadow_color: Color,
+		shadow_blend_mode: BlendMode,
 	},
 	/// Paints over the content with a paint other than a solid color, since a solid one decodes into the color overlay adjustment instead.
 	PaintOverlay {
@@ -560,7 +594,7 @@ impl EffectOperation {
 			Self::InnerGlow { size, .. } => size.max(0.) + 1.,
 			Self::Satin { distance, size, .. } => distance.abs() + size.max(0.) + 1.,
 			Self::Outline { weight, .. } => weight.max(0.),
-			Self::BevelAndEmboss { size, soften, .. } => size.max(0.) + 3. * (soften.max(0.) + bevel_smoothing(*size)),
+			Self::BevelAndEmboss { size, soften, .. } => size.max(0.) + soften.max(0.) + 2.,
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -656,6 +690,7 @@ impl EffectOperation {
 			},
 			EffectKind::BevelAndEmboss => Self::BevelAndEmboss {
 				style: BevelStyle::default(),
+				technique: BevelTechnique::default(),
 				depth: 0.,
 				direction: BevelDirection::default(),
 				size: 0.,
@@ -663,7 +698,9 @@ impl EffectOperation {
 				angle: 0.,
 				altitude: 0.,
 				highlight_color: Color::TRANSPARENT,
+				highlight_blend_mode: BlendMode::default(),
 				shadow_color: Color::TRANSPARENT,
+				shadow_blend_mode: BlendMode::default(),
 			},
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
@@ -817,6 +854,7 @@ impl EffectOperation {
 			}
 			Self::BevelAndEmboss {
 				style,
+				technique,
 				depth,
 				direction,
 				size,
@@ -824,9 +862,12 @@ impl EffectOperation {
 				angle,
 				altitude,
 				highlight_color,
+				highlight_blend_mode,
 				shadow_color,
+				shadow_blend_mode,
 			} => {
 				visitor.parameter("style", style, BevelStyle::default());
+				visitor.parameter("technique", technique, BevelTechnique::default());
 				visitor.parameter("depth", depth, 100.);
 				visitor.parameter("direction", direction, BevelDirection::default());
 				visitor.parameter("size", size, 5.);
@@ -834,7 +875,9 @@ impl EffectOperation {
 				visitor.parameter("angle", angle, 120.);
 				visitor.parameter("altitude", altitude, 30.);
 				visitor.parameter("highlight_color", highlight_color, Color::from(SRGBA8::new(0xff, 0xff, 0xff, 0xbf)));
+				visitor.parameter("highlight_blend_mode", highlight_blend_mode, BlendMode::Screen);
 				visitor.parameter("shadow_color", shadow_color, Color::from(SRGBA8::new(0, 0, 0, 0xbf)));
+				visitor.parameter("shadow_blend_mode", shadow_blend_mode, BlendMode::Multiply);
 			}
 			Self::PaintOverlay { paint, blend_mode, opacity } => {
 				visitor.parameter("paint", paint, Graphic::from(Color::BLACK));
@@ -938,6 +981,7 @@ mod tests {
 			},
 			EffectOperation::BevelAndEmboss {
 				style: BevelStyle::PillowEmboss,
+				technique: BevelTechnique::ChiselSoft,
 				depth: 250.,
 				direction: BevelDirection::Down,
 				size: 12.,
@@ -945,7 +989,9 @@ mod tests {
 				angle: -45.,
 				altitude: 60.,
 				highlight_color: Color::YELLOW,
+				highlight_blend_mode: BlendMode::Overlay,
 				shadow_color: Color::BLUE,
+				shadow_blend_mode: BlendMode::Normal,
 			},
 			EffectOperation::PaintOverlay {
 				paint: Graphic::from(Gradient::new([0., 1.].map(|position| GradientStop {

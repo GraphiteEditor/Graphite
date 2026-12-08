@@ -1,7 +1,7 @@
 //! The kernels of the passes that carry out an item's effects on the pixels of its content.
 //! They work on images of premultiplied gamma-encoded channels, as Vello GPU blends, and on coverage held in every channel.
 
-use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
+use crate::{Lut1d, RasterKernel, Wgsl, gpu_param_enum, gpu_params};
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::transfer_curve::TransferCurve;
@@ -234,39 +234,59 @@ impl RasterKernel for EdgeBand {
 		Wgsl::function(include_str!("wgsl/effect_edge_band.wgsl"))
 	}
 }
-
 gpu_params! {
-	/// A bevel's height from 0 to 1, from the two finished jump floods across the silhouette's edge. `style` is a [`graphic_types::BevelStyle`].
+	/// A chiseled bevel's height plus a half, from 0 at its slopes' foot to 1 on their top, from the nearest seeds outside the content (input 0) and inside it (input 1),
+	/// held from `low` to `high` texels across the edge and spanning twice `reach`. A `soft` chisel measures straight across the edge.
 	#[derive(Clone)]
-	pub struct BevelHeight {
-		pub size: f32,
-		pub style: u32,
+	pub struct ChiselHeight {
+		pub low: f32,
+		pub high: f32,
+		pub reach: f32,
+		pub soft: bool,
 	}
 }
 
-impl RasterKernel for BevelHeight {
+impl RasterKernel for ChiselHeight {
 	const INPUTS: usize = 2;
 	fn wgsl() -> Wgsl {
-		Wgsl::function(include_str!("wgsl/effect_bevel_height.wgsl"))
+		Wgsl::function(include_str!("wgsl/effect_chisel_height.wgsl"))
 	}
 }
 
+/// What [`BevelLit`] gives for each texel of a bevel's surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum BevelLighting {
+	/// How much brighter than flat ground it's lit, negative where darker.
+	Brighter,
+	Highlight,
+	Shadow,
+}
+
+impl From<BevelLighting> for u32 {
+	fn from(lighting: BevelLighting) -> Self {
+		lighting as u32
+	}
+}
+
+gpu_param_enum!(u32: BevelLighting);
+
 gpu_params! {
-	/// The coverage of a bevel's highlight, or if `shadow` of its shadow, from its height lit from the direction of the unit vector `light`.
+	/// How a bevel's surface (input 0, its height plus a half) rising `rise` texels per unit of height is lit by the unit vector `light` toward the light, as the `amount` says.
 	#[derive(Clone)]
-	pub struct BevelShading {
-		pub slope: f32,
+	pub struct BevelLit {
+		pub rise: f32,
 		pub light_x: f32,
 		pub light_y: f32,
 		pub light_z: f32,
-		pub shadow: bool,
+		pub amount: BevelLighting,
 	}
 }
 
-impl RasterKernel for BevelShading {
+impl RasterKernel for BevelLit {
 	const INPUTS: usize = 1;
 	fn wgsl() -> Wgsl {
-		Wgsl::function(include_str!("wgsl/effect_bevel_shading.wgsl"))
+		Wgsl::function(include_str!("wgsl/effect_bevel_lit.wgsl"))
 	}
 }
 

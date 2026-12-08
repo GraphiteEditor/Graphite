@@ -658,6 +658,7 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	// Lit from the upper left, a raised bevel's top slope catches the highlight and its bottom slope falls into shadow, which swap when it sinks
 	let bevel = |style, direction| EffectOperation::BevelAndEmboss {
 		style,
+		technique: Default::default(),
 		depth: 100.,
 		direction,
 		size: 5.,
@@ -665,7 +666,9 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 		angle: 120.,
 		altitude: 30.,
 		highlight_color: GraphicColor::RED,
+		highlight_blend_mode: core_types::blending::BlendMode::Normal,
 		shadow_color: GraphicColor::BLUE,
+		shadow_blend_mode: core_types::blending::BlendMode::Normal,
 	};
 	let reddish = |[red, green, blue, alpha]: [u8; 4]| red > 200 && green < 128 && blue < 128 && alpha > 128;
 	let bluish = |[red, green, blue, alpha]: [u8; 4]| blue > 200 && red < 128 && green < 128 && alpha > 128;
@@ -685,6 +688,33 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	assert!(reddish(pixel(&pixels, size, 55, 27)), "the top slope outside is highlighted: {:?}", pixel(&pixels, size, 55, 27));
 	assert!(bluish(pixel(&pixels, size, 55, 82)), "the bottom slope outside is shaded: {:?}", pixel(&pixels, size, 55, 82));
 	assert_eq!(pixel(&pixels, size, 55, 40), white, "the content inside is unlit");
+
+	// A light nearly overhead lights the flat top most, which it still shades none, so even the slope facing the light gets less and is faintly shaded
+	let mut overhead = bevel(BevelStyle::InnerBevel, BevelDirection::Up);
+	if let EffectOperation::BevelAndEmboss { altitude, .. } = &mut overhead {
+		*altitude = 88.;
+	}
+	let Some(pixels) = render_square(overhead) else { return };
+	assert_eq!(pixel(&pixels, size, 55, 55), white, "the flat top is unlit");
+	let [red, green, blue, alpha] = pixel(&pixels, size, 55, 32);
+	assert!(
+		alpha == 255 && blue == 255 && red == green && red < 255,
+		"the top slope is faintly shaded: {:?}",
+		pixel(&pixels, size, 55, 32)
+	);
+
+	// A hard chisel's slopes are straight, lit evenly across their width, and level off past it
+	let mut chisel = bevel(BevelStyle::InnerBevel, BevelDirection::Up);
+	if let EffectOperation::BevelAndEmboss { technique, .. } = &mut chisel {
+		*technique = graphic_types::BevelTechnique::ChiselHard;
+	}
+	let Some(pixels) = render_square(chisel) else { return };
+	assert_eq!(pixel(&pixels, size, 55, 32), pixel(&pixels, size, 55, 33), "evenly lit along the top slope");
+	let [red, green, blue, _] = pixel(&pixels, size, 55, 32);
+	assert!(red == 255 && green == blue && blue < 200, "the top slope is highlighted: {:?}", pixel(&pixels, size, 55, 32));
+	let [red, green, blue, _] = pixel(&pixels, size, 55, 77);
+	assert!(blue == 255 && red == green && red < 200, "the bottom slope is shaded: {:?}", pixel(&pixels, size, 55, 77));
+	assert_eq!(pixel(&pixels, size, 55, 40), white, "level past the slope");
 }
 
 #[test]
@@ -896,6 +926,7 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 	let blur = |radius, box_blur, gamma| EffectOperation::Blur { radius, box_blur, gamma };
 	let bevel = |style, direction, size, soften| EffectOperation::BevelAndEmboss {
 		style,
+		technique: Default::default(),
 		depth: 150.,
 		direction,
 		size,
@@ -903,7 +934,9 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 		angle: 120.,
 		altitude: 30.,
 		highlight_color: GraphicColor::from_rgbaf32_unchecked(1., 0.9, 0.2, 0.75),
+		highlight_blend_mode: core_types::blending::BlendMode::Normal,
 		shadow_color,
+		shadow_blend_mode: core_types::blending::BlendMode::Normal,
 	};
 	let identity = LevelsRecord {
 		shadows: 0.,
