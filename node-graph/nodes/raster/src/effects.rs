@@ -1,14 +1,16 @@
 use crate::raster_kernel::raster_kernel_pipeline;
 use core_types::blending::BlendMode;
+use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPACE, Item, List};
 use core_types::transfer_curve::TransferCurve;
-use core_types::{ATTR_OPACITY_FILL, CacheHash, Color, Ctx, Interrupt, NodeError};
+use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, CacheHash, Color, Ctx, Interrupt, NodeError};
+use glam::{DAffine2, DVec2};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, Vector, stamp_effect};
 use raster_kernels::adjustments::{adjust_color, adjust_gradient, preserves_alpha};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
-use vector_types::vector::style::StrokeAlign;
+use vector_types::vector::style::{StrokeAlign, initial_gradient_transform_for_bounding_box};
 use vector_types::{Gradient, GradientSettings};
 use wgpu_executor::WgpuPipelineCache;
 use wgpu_executor::raster_effects::{evaluate_raster_effects, upload_raster};
@@ -229,6 +231,52 @@ fn glow_paint(paint: Item<Graphic>) -> Graphic {
 	paint.into_element()
 }
 
+/// Places a gradient without a transform across the content's bounds in its own space, or by the node's explicit transform, as the Fill node does.
+/// Other paints, images among them, are drawn where they're placed in the content's own space.
+fn paint_with_placement<T: BoundingBox>(content: &Item<T>, paint: Graphic, has_transform: Item<bool>, transform: Item<DAffine2>) -> Graphic {
+	// TODO: Stop reading whether the gradient has a transform, since an absent attribute should mean the same as its default (identity).
+	// Like the Fill node's, this read tells a gradient picked in a widget, which needs placing, from a wired one placed by its own transform, until paint inputs can tell those apart by type.
+	let needs_transform = match &paint {
+		Graphic::Gradient(item) => item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
+		Graphic::GradientList(list) => list.iter_attribute_values::<DAffine2>(ATTR_TRANSFORM).is_none(),
+		_ => false,
+	};
+	if !needs_transform {
+		return paint;
+	}
+
+	let transform = if has_transform.into_element() {
+		transform.into_element()
+	} else {
+		// Effect paints lie in the content's own space, like a fill's
+		let [min, mut max] = match T::bounding_box_in_item(content, DAffine2::IDENTITY, false, false) {
+			RenderBoundingBox::Rectangle(bounds) => bounds,
+			_ => [DVec2::ZERO, DVec2::ONE],
+		};
+
+		// Match Fill's nonzero bounds so the gradient transform stays invertible
+		if max.x - min.x < 1e-10 {
+			max.x = min.x + 1.;
+		}
+		if max.y - min.y < 1e-10 {
+			max.y = min.y + 1.;
+		}
+		initial_gradient_transform_for_bounding_box([min, max])
+	};
+
+	let mut paint = paint;
+	match &mut paint {
+		Graphic::Gradient(item) => item.set_attribute(ATTR_TRANSFORM, transform),
+		Graphic::GradientList(list) => {
+			for value in list.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
+				*value = transform;
+			}
+		}
+		_ => {}
+	}
+	paint
+}
+
 /// Surrounds the input graphics with a soft glow of their silhouette.
 #[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), path(blending_nodes::effects), version(2))]
 fn outer_glow<T: ApplyEffect>(
@@ -390,13 +438,13 @@ fn satin<T: ApplyEffect>(
 }
 
 /// Paints a band along the edge of the input graphics, outside, inside, or centered on it.
-#[node_macro::node(category("Raster: Effect"), icon("NodeOutline"), path(blending_nodes::effects), version(3))]
-fn outline<T: ApplyEffect>(
+#[node_macro::node(category("Raster: Effect"), icon("NodeOutline"), path(blending_nodes::effects), version(4))]
+fn outline<T: ApplyEffect + BoundingBox>(
 	_: impl Ctx,
 	/// The content to outline.
 	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
 	content: Item<T>,
-	/// The color, gradient, image, or other graphic to paint the outline with. A gradient or image without its own placement stretches across the content and its outline.
+	/// The color, gradient, image, or other graphic to paint the outline with.
 	#[default(Color::BLACK)]
 	paint: Item<Graphic>,
 	/// How the outline mixes with the colors beneath it, or with the content's colors inside its edge.
@@ -413,13 +461,17 @@ fn outline<T: ApplyEffect>(
 	align: Item<StrokeAlign>,
 	/// Runs a gradient paint across the outline's width, from its outer edge to its inner edge, rather than by the gradient's own placement.
 	contour_gradient: Item<bool>,
+	#[widget(ParsedWidgetOverride::Hidden)] _has_transform: Item<bool>,
+	#[widget(ParsedWidgetOverride::Hidden)] _transform: Item<DAffine2>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
+	let paint = paint_with_placement(&content, glow_paint(paint), _has_transform, _transform);
+
 	// Stamped even with no paint, which draws nothing, so whether the content has effects doesn't depend on a value
 	apply_effect(
 		content,
 		EffectOperation::Outline {
-			paint: glow_paint(paint),
+			paint,
 			blend_mode: *blend_mode.element(),
 			weight: *weight.element(),
 			align: *align.element(),
@@ -430,8 +482,8 @@ fn outline<T: ApplyEffect>(
 }
 
 /// Raises the input graphics into a lit relief, with highlights on the slopes facing the light and shadows on those facing away.
-#[node_macro::node(name("Bevel & Emboss"), category("Raster: Effect"), icon("NodeBevelAndEmboss"), path(blending_nodes::effects), version(2))]
-fn bevel_and_emboss<T: ApplyEffect>(
+#[node_macro::node(name("Bevel & Emboss"), category("Raster: Effect"), icon("NodeBevelAndEmboss"), path(blending_nodes::effects), version(3))]
+fn bevel_and_emboss<T: ApplyEffect + BoundingBox>(
 	_: impl Ctx,
 	/// The content to raise.
 	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
@@ -508,8 +560,12 @@ fn bevel_and_emboss<T: ApplyEffect>(
 	gloss_contour: Item<TransferCurve>,
 	/// Reshapes the slope's profile, for ridges, grooves, and rounded or stepped edges.
 	slope_contour: Item<TransferCurve>,
+	#[widget(ParsedWidgetOverride::Hidden)] _has_texture_transform: Item<bool>,
+	#[widget(ParsedWidgetOverride::Hidden)] _texture_transform: Item<DAffine2>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
+	let texture = paint_with_placement(&content, glow_paint(texture), _has_texture_transform, _texture_transform);
+
 	apply_effect(
 		content,
 		EffectOperation::BevelAndEmboss {
@@ -525,7 +581,7 @@ fn bevel_and_emboss<T: ApplyEffect>(
 			highlight_blend_mode: *highlight_blend_mode.element(),
 			shadow_color: *shadow_color.element(),
 			shadow_blend_mode: *shadow_blend_mode.element(),
-			texture: glow_paint(texture),
+			texture,
 			texture_depth: *texture_depth.element(),
 			slope_range: *slope_range.element(),
 			gloss_antialiased: *gloss_antialiased.element(),
@@ -538,16 +594,16 @@ fn bevel_and_emboss<T: ApplyEffect>(
 }
 
 /// Paints over the input graphics within their shape, mixing the paint with their colors by a blend mode.
-#[node_macro::node(category("Raster: Effect"), icon("NodeColorOverlay"), path(blending_nodes::effects), version(2))]
-fn paint_overlay<T: ApplyEffect>(
+#[node_macro::node(category("Raster: Effect"), icon("NodeColorOverlay"), path(blending_nodes::effects), version(3))]
+fn paint_overlay<T: ApplyEffect + BoundingBox>(
 	_: impl Ctx,
 	/// The content to paint over.
 	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
 	content: Item<T>,
-	/// The color, gradient, image, or other graphic to paint with. A gradient or image without its own placement stretches across the content.
+	/// The color, gradient, image, or other graphic to paint with.
 	#[default(Color::BLACK)]
 	paint: Item<Graphic>,
-	/// How the paint mixes with the content's colors.
+	/// How the paint mixes with the content's colors, and with what shows through where the content is faded.
 	blend_mode: Item<BlendMode>,
 	/// How strongly the paint shows.
 	#[unit("%")]
@@ -555,6 +611,8 @@ fn paint_overlay<T: ApplyEffect>(
 	#[hard(0..100)]
 	#[default(100.)]
 	opacity: Item<f64>,
+	#[widget(ParsedWidgetOverride::Hidden)] _has_transform: Item<bool>,
+	#[widget(ParsedWidgetOverride::Hidden)] _transform: Item<DAffine2>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	let (blend_mode, opacity) = (blend_mode.into_element(), opacity.into_element());
@@ -567,7 +625,10 @@ fn paint_overlay<T: ApplyEffect>(
 			let color = *color.element();
 			T::apply_adjustment(content, Adjustment::ColorOverlay { color, blend_mode, opacity }, pipeline.element())?
 		}
-		paint => T::apply_effect(content, EffectOperation::PaintOverlay { paint, blend_mode, opacity }, pipeline.element())?,
+		paint => {
+			let paint = paint_with_placement(&content, paint, _has_transform, _transform);
+			T::apply_effect(content, EffectOperation::PaintOverlay { paint, blend_mode, opacity }, pipeline.element())?
+		}
 	})
 }
 
@@ -811,6 +872,8 @@ mod tests {
 			Item::new_from_element(Graphic::from(Color::GREEN)),
 			BlendMode::Multiply.into(),
 			100_f64.into(),
+			Item::default(),
+			Item::default(),
 			Item::default(),
 		);
 

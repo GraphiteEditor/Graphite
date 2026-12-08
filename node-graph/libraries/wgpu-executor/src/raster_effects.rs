@@ -6,15 +6,12 @@ use crate::raster_kernel::{MAX_FRAME_SIDE, adjust_raster, blur_raster, blur_rast
 use crate::shader_runtime::raster_kernel_runtime::RasterKernelInput;
 use core_types::blending::BlendMode;
 use core_types::list::{ATTR_EFFECTS, Item};
-use core_types::math::quad::Quad;
 use core_types::ops::Convert;
 use core_types::transfer_curve::TransferCurve;
 use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
-use graphic_types::effects::{
-	BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, fitted_paint, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes,
-};
+use graphic_types::effects::{BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
@@ -101,17 +98,14 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 	margin = margin.min(((DVec2::splat(MAX_FRAME_SIDE as f64) - size.as_dvec2()) / 2.).max(DVec2::ZERO).floor());
 	let grown_size = grown(margin).as_uvec2();
 
-	// A paint is placed in the space the raster's item is placed in, or fitted to the raster's extent there, and rendered over the grown raster's pixels
-	let parent_to_pixels = DAffine2::from_translation(margin) * DAffine2::from_scale(size.as_dvec2()) * placement.inverse();
-	let bounds = (placement * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box();
+	// A drawn paint lies in the raster item's own space, like a fill's, and is rendered over the grown raster's pixels
+	let content_to_pixels = DAffine2::from_translation(margin) * DAffine2::from_scale(size.as_dvec2()) * placement.inverse() * transform;
 	let mut render_paint = |_: usize, paint: &Graphic| {
 		let executor = pipeline.executor().ok_or_else(|| NodeError::new("A GPU is required to render a paint"))?;
-		let fitted = fitted_paint(paint, bounds);
-		let paint = fitted.as_ref().unwrap_or(paint);
 		let render_params = RenderParams::default().for_pattern();
 		let mut draw = |scene: &mut VelloSceneBuilder| paint.render_to_vello(scene, DAffine2::IDENTITY, &render_params);
 		let texture = executor
-			.render_vello_raster(grown_size, parent_to_pixels, &mut draw)
+			.render_vello_raster(grown_size, content_to_pixels, &mut draw)
 			.map_err(|error| NodeError::new(error.to_string()))?;
 		Ok(Raster::<GPU>::new_gpu(texture))
 	};

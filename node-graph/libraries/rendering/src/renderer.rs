@@ -32,7 +32,7 @@ use graphic_types::vector_types::vector::style::{RenderMode, StrokeAlign, Stroke
 use graphic_types::vector_types::vector::{
 	GeometryCache, Path, PlacedContours, contour_bezpaths, contours_bounding_box, contours_stroke_inclusive_bounding_box, edit_item_geometry, edit_list_row_geometry, no_paths,
 };
-use graphic_types::{Adjustment, Appearance, Artboard, BevelStyle, Cover, Coverage, Effects, FillAndStroke, Graphic, Vector, fitted_paint};
+use graphic_types::{Adjustment, Appearance, Artboard, BevelStyle, Cover, Coverage, Effects, FillAndStroke, Graphic, Vector};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Shape};
 use num_traits::Zero;
 use raster_kernels::adjustments::{adjust_color, adjusted_raster, leading_adjustments, preserves_alpha};
@@ -114,17 +114,20 @@ impl<'a, T> ItemRef<'a, T> {
 
 		let pixel_scale = render_params.viewport_zoom.unwrap_or(1.) * render_params.scale;
 		let pixel_scale = if pixel_scale.is_normal() && pixel_scale > 0. { pixel_scale } else { 1. };
+		let content_transform = self.attribute_cloned_or::<DAffine2>(ATTR_TRANSFORM, DAffine2::IDENTITY);
 
 		match effects {
 			Some(effects) => ItemCompositing {
 				opacity,
 				effects: Some((effects, fill)),
 				pixel_scale,
+				content_transform,
 			},
 			None => ItemCompositing {
 				opacity: opacity * fill,
 				effects: None,
 				pixel_scale,
+				content_transform,
 			},
 		}
 	}
@@ -251,6 +254,8 @@ struct ItemCompositing<'a> {
 	effects: Option<(&'a Effects, f32)>,
 	/// How many output pixels span a document unit, which SVG lighting measures the bevels' slopes across.
 	pixel_scale: f64,
+	/// The item's own transform, placing its content in the space it's placed in, where the effects' drawn paints lie like a fill's.
+	content_transform: DAffine2,
 }
 
 impl ItemCompositing<'_> {
@@ -289,11 +294,13 @@ impl ItemCompositing<'_> {
 				opacity: self.opacity * fill,
 				effects: None,
 				pixel_scale: self.pixel_scale,
+				content_transform: self.content_transform,
 			},
 			false => ItemCompositing {
 				opacity: self.opacity,
 				effects: Some((remaining, fill)),
 				pixel_scale: self.pixel_scale,
+				content_transform: self.content_transform,
 			},
 		}
 	}
@@ -316,19 +323,13 @@ impl ItemCompositing<'_> {
 			RenderBoundingBox::None => return draw(scene),
 		};
 
-		// A paint fitted to the content's bounds is placed in the scene's space they're measured in
+		// The effects' drawn paints lie in the content's own space, like a fill's, which the content's transform places in the scene's space
 		let paint_params = render_params.for_pattern();
-		let paints: Vec<(Graphic, DAffine2)> = effects
-			.operations()
-			.flat_map(|operation| operation.drawn_paints().cloned().collect::<Vec<_>>())
-			.map(|paint| match bounds.and_then(|bounds| fitted_paint(&paint, bounds)) {
-				Some(fitted) => (fitted, DAffine2::IDENTITY),
-				None => (paint, transform),
-			})
-			.collect();
+		let paint_transform = transform * self.content_transform;
+		let paints: Vec<Graphic> = effects.operations().flat_map(|operation| operation.drawn_paints().cloned().collect::<Vec<_>>()).collect();
 		let mut draw_paint = |index: usize, scene: &mut VelloSceneBuilder| {
-			if let Some((paint, transform)) = paints.get(index) {
-				paint.render_to_vello(scene, *transform, &paint_params);
+			if let Some(paint) = paints.get(index) {
+				paint.render_to_vello(scene, paint_transform, &paint_params);
 			}
 		};
 
@@ -385,13 +386,16 @@ impl ItemCompositing<'_> {
 		// Effects change nothing visible about content without edges, like a color or gradient layer filling everything
 		let RenderBoundingBox::Rectangle(bounds) = bounds() else { return None };
 
-		// The effects' drawn paints, as markup in the user space, where the content's bounds fit those without a placement
+		// The effects' drawn paints, as markup in the user space, lying in the content's own space like a fill's
 		let paint_params = render_params.for_pattern();
 		let paints: Vec<String> = effects
 			.operations()
 			.flat_map(|operation| operation.drawn_paints().cloned().collect::<Vec<_>>())
 			.map(|paint| {
-				let paint = fitted_paint(&paint, bounds).unwrap_or(paint);
+				let paint = match self.content_transform == DAffine2::IDENTITY {
+					true => paint,
+					false => Graphic::Graphic(Box::new(Item::new_from_element(paint).with_attribute(ATTR_TRANSFORM, self.content_transform))),
+				};
 				let mut paint_render = SvgRender::new();
 				paint_render.transform = render.transform;
 				paint.render_svg(&mut paint_render, &paint_params);

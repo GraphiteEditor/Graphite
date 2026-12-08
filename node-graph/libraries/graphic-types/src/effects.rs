@@ -10,9 +10,9 @@ use core_types::color::SRGBA8;
 use core_types::graphene_hash::CacheHash;
 use core_types::list::{ATTR_EFFECTS, Item, List};
 use core_types::transfer_curve::{TransferCurve, TransferCurveEvaluator};
-use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM};
+use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL};
 use dyn_any::DynAny;
-use glam::{DAffine2, DMat2, DVec2, DVec3};
+use glam::{DMat2, DVec2, DVec3};
 use std::fmt::Debug;
 use vector_types::gradient::GradientEvaluator;
 use vector_types::vector::style::StrokeAlign;
@@ -355,29 +355,6 @@ pub fn bevel_light(angle: f64, altitude: f64, lengths_to_target: DMat2) -> DVec3
 	(across * altitude.cos()).extend(altitude.sin())
 }
 
-/// An overlay's paint with its unit square fitted to `content_bounds`, the content's extent in the space it's drawn in, if it's a gradient or image without its own placement.
-pub fn fitted_paint(paint: &Graphic, content_bounds: [DVec2; 2]) -> Option<Graphic> {
-	let unplaced = match paint {
-		Graphic::Gradient(item) => item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
-		Graphic::RasterCPU(item) => item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
-		Graphic::RasterGPU(item) => item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
-		_ => false,
-	};
-	if !unplaced {
-		return None;
-	}
-
-	let fit = DAffine2::from_translation(content_bounds[0]) * DAffine2::from_scale(content_bounds[1] - content_bounds[0]);
-	let mut paint = paint.clone();
-	match &mut paint {
-		Graphic::Gradient(item) => item.set_attribute(ATTR_TRANSFORM, fit),
-		Graphic::RasterCPU(item) => item.set_attribute(ATTR_TRANSFORM, fit),
-		Graphic::RasterGPU(item) => item.set_attribute(ATTR_TRANSFORM, fit),
-		_ => {}
-	}
-	Some(paint)
-}
-
 /// One image operation of an [`Effects`] list: an [`EffectKind`] plus its parameters, carried as attributes on the inner item.
 /// Each parameter's attribute is named after the input of the node that stamps the kind. Attributes the kind doesn't take are ignored.
 #[derive(Clone, Debug, Default, PartialEq, CacheHash)]
@@ -655,7 +632,7 @@ pub enum EffectOperation {
 	},
 	/// Paints over the content with a paint other than a solid color, since a solid one decodes into the color overlay adjustment instead.
 	PaintOverlay {
-		/// Placed in the space the content's item is, or fitted to the content's bounds if it's a gradient or image without its own placement.
+		/// Lies in the content's own space, like a fill's.
 		paint: Graphic,
 		blend_mode: BlendMode,
 		/// Percent.
