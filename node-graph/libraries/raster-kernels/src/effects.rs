@@ -115,16 +115,38 @@ impl RasterKernel for Accumulate {
 }
 
 gpu_params! {
-	/// The image with a tinted silhouette, premultiplied as the passes work with, placed over it within the full-strength content.
+	/// The image with a tinted piece, premultiplied as the passes work with, placed over it within the full-strength content and mixed with its colors by `blend_mode`.
 	#[derive(Clone)]
-	pub struct CompositeWithin {}
+	pub struct CompositeWithin {
+		pub blend_mode: BlendMode,
+	}
 }
 
 impl RasterKernel for CompositeWithin {
 	const INPUTS: usize = 3;
 	fn wgsl() -> Wgsl {
-		Wgsl::function(include_str!("wgsl/effect_composite_within.wgsl"))
+		Wgsl::function(blended(include_str!("wgsl/effect_composite_within.wgsl")))
 	}
+}
+
+gpu_params! {
+	/// A layer (input 0) blended by `blend_mode` onto the layers below it (input 1), both premultiplied as the passes work with.
+	#[derive(Clone)]
+	pub struct BlendLayer {
+		pub blend_mode: BlendMode,
+	}
+}
+
+impl RasterKernel for BlendLayer {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(blended(include_str!("wgsl/effect_blend_layer.wgsl")))
+	}
+}
+
+/// A kernel's source preceded by the blend modes and [`blend_gamma`](../wgsl/effect_blend.wgsl) it calls.
+fn blended(kernel: &str) -> String {
+	format!("{}\n{}\n{kernel}", include_str!("wgsl/blending.wgsl"), include_str!("wgsl/effect_blend.wgsl"))
 }
 
 gpu_params! {

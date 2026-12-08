@@ -4,6 +4,7 @@
 use crate::WgpuPipelineCache;
 use crate::raster_kernel::{MAX_FRAME_SIDE, adjust_raster, blur_raster, blur_raster_shaped, run_raster_kernel, run_raster_kernel_with_format};
 use crate::shader_runtime::raster_kernel_runtime::RasterKernelInput;
+use core_types::blending::BlendMode;
 use core_types::list::{ATTR_EFFECTS, Item};
 use core_types::math::quad::Quad;
 use core_types::ops::Convert;
@@ -124,7 +125,7 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 }
 
 /// Carries out `operations` in order on `content`, premultiplied gamma-encoded as Vello GPU renders it, in the pixels `lengths_to_pixels` maps the effects' lengths onto,
-/// into a raster of its size and of `format` that is premultiplied and gamma-encoded too, for Vello GPU to sample as it is.
+/// into rasters of its size and of `format` that are premultiplied and gamma-encoded too, for Vello GPU to sample as they are, as [`EffectsPass::finish_layers`] gives them.
 /// `fill` fades the content but not the shadows and glows cast from it, and `render_paint` renders each paint overlay's paint, by its index among them, over the same pixels.
 pub fn apply_effects(
 	content: Raster<GPU>,
@@ -134,12 +135,12 @@ pub fn apply_effects(
 	format: wgpu::TextureFormat,
 	render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>,
 	pipeline: &WgpuPipelineCache,
-) -> Result<Raster<GPU>, NodeError> {
+) -> Result<Vec<(Raster<GPU>, BlendMode)>, NodeError> {
 	let mut pass = EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?;
 	for operation in operations {
 		pass.apply(&operation, render_paint)?;
 	}
-	pass.finish_premultiplied(format)
+	pass.finish_layers(format)
 }
 
 /// The images of an effects group, all of one size and in the premultiplied gamma-encoded channels the kernels work with, as its effects are carried out in turn.
@@ -151,8 +152,8 @@ pub struct EffectsPass<'a> {
 	full: Raster<GPU>,
 	/// The content faded by the fill, which shows in the result, when the fill fades it.
 	filled: Option<Raster<GPU>>,
-	/// The shadows and glows stacked beneath the content.
-	beneath: Option<Raster<GPU>>,
+	/// The shadows and glows stacked beneath the content, from the bottom up, each blending onto those below by its mode, with neighbors blending normally merged.
+	beneath: Vec<(BlendMode, Raster<GPU>)>,
 	/// The run of adjustments met since the last other effect, carried out together once that run ends.
 	adjustments: Vec<Adjustment>,
 	/// How many paint overlays have been carried out.
@@ -195,7 +196,7 @@ impl<'a> EffectsPass<'a> {
 			size,
 			full,
 			filled,
-			beneath: None,
+			beneath: Vec::new(),
 			adjustments: Vec::new(),
 			paint_overlays: 0,
 			fill,
@@ -226,7 +227,7 @@ impl<'a> EffectsPass<'a> {
 				}
 
 				// What lies beneath blurs together with the content
-				if let Some(beneath) = self.beneath.take() {
+				if let Some(beneath) = self.flattened_beneath()? {
 					if let Some(filled) = &self.filled {
 						self.filled = Some(self.composite_beneath(filled, &beneath)?);
 					}
@@ -240,6 +241,7 @@ impl<'a> EffectsPass<'a> {
 			}
 			EffectOperation::DropShadow {
 				color,
+				blend_mode,
 				angle,
 				distance,
 				spread,
@@ -250,10 +252,11 @@ impl<'a> EffectsPass<'a> {
 				let silhouette = self.silhouette(lengths_to_pixels * shadow_offset(angle, distance), false)?;
 				let strength = self.cast_strength(silhouette, size * length_scale, spread, GlowTechnique::Softer, length_scale)?;
 				let strength = self.shaped(strength, 100., contour)?;
-				self.accumulate(&strength, color, knockout)?;
+				self.accumulate(&strength, color, blend_mode, knockout)?;
 			}
 			EffectOperation::OuterGlow {
 				ref color,
+				blend_mode,
 				technique,
 				spread,
 				size,
@@ -268,10 +271,11 @@ impl<'a> EffectsPass<'a> {
 				// For PSD interop, a gradient glow fades out where its raw strength is faint
 				let fades = matches!(fill, GlowFill::Gradient { .. });
 				let tinted = self.glow_tint(&fill, &strength, &raw, fades)?;
-				self.accumulate_tinted(tinted, true)?;
+				self.accumulate_tinted(tinted, blend_mode, true)?;
 			}
 			EffectOperation::InnerShadow {
 				color,
+				blend_mode,
 				angle,
 				distance,
 				choke,
@@ -282,10 +286,11 @@ impl<'a> EffectsPass<'a> {
 				let outside = self.silhouette(lengths_to_pixels * shadow_offset(angle, distance), true)?;
 				let strength = self.cast_strength(outside, size * length_scale, choke, GlowTechnique::Softer, length_scale)?;
 				let strength = self.shaped(strength, 100., contour)?;
-				self.shade_within(&strength, color)?;
+				self.shade_within(&strength, color, blend_mode)?;
 			}
 			EffectOperation::InnerGlow {
 				ref color,
+				blend_mode,
 				technique,
 				source,
 				choke,
@@ -305,10 +310,11 @@ impl<'a> EffectsPass<'a> {
 
 				// An inner glow doesn't fade, since the content bounds it
 				let tinted = self.glow_tint(&fill, &strength, &strength, false)?;
-				self.shade_within_tinted(&tinted)?;
+				self.shade_within_tinted(&tinted, blend_mode)?;
 			}
 			EffectOperation::Satin {
 				color,
+				blend_mode,
 				angle,
 				distance,
 				size,
@@ -323,17 +329,17 @@ impl<'a> EffectsPass<'a> {
 				let backward = self.cast_strength(backward, size * length_scale, 0., GlowTechnique::Softer, length_scale)?;
 				let strength = self.run(&SatinShading { invert }, &[&forward, &backward])?;
 				let strength = self.shaped(strength, 100., contour)?;
-				self.shade_within(&strength, color)?;
+				self.shade_within(&strength, color, blend_mode)?;
 			}
-			EffectOperation::Outline { color, weight, align } => {
+			EffectOperation::Outline { color, blend_mode, weight, align } => {
 				let (outside, inside) = outline_extents(weight * length_scale, align);
 				if outside >= NEGLIGIBLE_LENGTH {
 					let coverage = self.edge_band(outside, false)?;
-					self.accumulate(&coverage, color, true)?;
+					self.accumulate(&coverage, color, blend_mode, true)?;
 				}
 				if inside >= NEGLIGIBLE_LENGTH {
 					let coverage = self.edge_band(inside, true)?;
-					self.shade_within(&coverage, color)?;
+					self.shade_within(&coverage, color, blend_mode)?;
 				}
 			}
 			EffectOperation::BevelAndEmboss {
@@ -380,8 +386,8 @@ impl<'a> EffectsPass<'a> {
 						coverage = blur_raster(&coverage, soften, false, BlurSpace::Premultiplied, self.pipeline)?;
 					}
 
-					self.accumulate(&coverage, color, true)?;
-					self.shade_within(&coverage, color)?;
+					self.accumulate(&coverage, color, BlendMode::Normal, true)?;
+					self.shade_within(&coverage, color, BlendMode::Normal)?;
 				}
 			}
 			EffectOperation::PaintOverlay { ref paint, blend_mode, opacity } => {
@@ -403,28 +409,62 @@ impl<'a> EffectsPass<'a> {
 		Ok(())
 	}
 
-	/// The straight-alpha raster of the content with its effects carried out: the image shown, with the shadows and glows beneath it.
+	/// The straight-alpha raster of the content with its effects carried out: the image shown, with the shadows and glows beneath it blended with each other by their modes over nothing.
 	pub fn finish(mut self) -> Result<Raster<GPU>, NodeError> {
 		self.adjust()?;
+		let beneath = self.flattened_beneath()?;
 		let shown = self.filled.as_ref().unwrap_or(&self.full);
-		let result = match &self.beneath {
-			Some(beneath) => self.composite_beneath(shown, beneath)?,
+		let result = match beneath {
+			Some(beneath) => self.composite_beneath(shown, &beneath)?,
 			None => shown.clone(),
 		};
 		self.run(&EffectDecode {}, &[&result])
 	}
 
-	/// The content with its effects carried out like [`Self::finish`], but left in the channels the kernels work with, in a raster of `format`.
-	pub fn finish_premultiplied(mut self, format: wgpu::TextureFormat) -> Result<Raster<GPU>, NodeError> {
+	/// The content with its effects carried out like [`Self::finish`], but left in the channels the kernels work with, in rasters of `format`.
+	/// The shadows and glows beneath the content that blend by a mode other than normal come first, from the bottom up, each with its mode,
+	/// for the renderer to blend onto what lies beneath the content, and the content with those blending normally beneath it comes last.
+	pub fn finish_layers(mut self, format: wgpu::TextureFormat) -> Result<Vec<(Raster<GPU>, BlendMode)>, NodeError> {
 		self.adjust()?;
+
+		// Neighbors blending normally were already merged, so only the topmost layer can join the content
+		let mut beneath = std::mem::take(&mut self.beneath);
+		let normal_under_content = beneath.pop_if(|(mode, _)| *mode == BlendMode::Normal).map(|(_, layer)| layer);
+
+		let mut layers = Vec::with_capacity(beneath.len() + 1);
+		for (mode, layer) in &beneath {
+			layers.push((self.into_format(layer, format)?, *mode));
+		}
+
 		let shown = self.filled.as_ref().unwrap_or(&self.full);
-		match &self.beneath {
-			Some(beneath) => self.run_into(&CompositeBeneath {}, &[shown, beneath], format),
-			None if shown.texture().is_some_and(|texture| texture.format() == format) => Ok(shown.clone()),
-			None => self.run_into(&Fade { amount: 1. }, &[shown], format),
+		let content = match &normal_under_content {
+			Some(beneath) => self.run_into(&CompositeBeneath {}, &[shown, beneath], format)?,
+			None => self.into_format(shown, format)?,
+		};
+		layers.push((content, BlendMode::Normal));
+		Ok(layers)
+	}
+
+	/// The image in a raster of `format`, as it is if it already has it.
+	fn into_format(&self, image: &Raster<GPU>, format: wgpu::TextureFormat) -> Result<Raster<GPU>, NodeError> {
+		match image.texture().is_some_and(|texture| texture.format() == format) {
+			true => Ok(image.clone()),
+			false => self.run_into(&Fade { amount: 1. }, &[image], format),
 		}
 	}
 
+	/// The shadows and glows beneath the content stacked into one image, each blended by its mode onto those before it over nothing.
+	fn flattened_beneath(&mut self) -> Result<Option<Raster<GPU>>, NodeError> {
+		let mut flattened: Option<Raster<GPU>> = None;
+		for (mode, layer) in std::mem::take(&mut self.beneath) {
+			flattened = Some(match flattened {
+				None => layer,
+				Some(below) if mode == BlendMode::Normal => self.composite_beneath(&layer, &below)?,
+				Some(below) => self.run(&BlendLayer { blend_mode: mode }, &[&layer, &below])?,
+			});
+		}
+		Ok(flattened)
+	}
 	/// Carries out the run of adjustments gathered since the last other effect, if any, on the content at full strength and faded by the fill.
 	fn adjust(&mut self) -> Result<(), NodeError> {
 		if self.adjustments.is_empty() {
@@ -550,43 +590,49 @@ impl<'a> EffectsPass<'a> {
 		}
 	}
 
-	/// Stacks a silhouette's coverage, tinted `color`, over what lies beneath the content so far, hidden behind the content where it covers it if `knocks_out`.
-	fn accumulate(&mut self, coverage: &Raster<GPU>, color: Color, knocks_out: bool) -> Result<(), NodeError> {
+	/// Stacks a silhouette's coverage, tinted `color`, over what lies beneath the content so far by `blend_mode`, hidden behind the content where it covers it if `knocks_out`.
+	fn accumulate(&mut self, coverage: &Raster<GPU>, color: Color, blend_mode: BlendMode, knocks_out: bool) -> Result<(), NodeError> {
 		let tinted = self.tint(coverage, color)?;
-		self.accumulate_tinted(tinted, knocks_out)
+		self.accumulate_tinted(tinted, blend_mode, knocks_out)
 	}
 
-	/// Stacks a premultiplied `tinted` image over what lies beneath the content so far, hidden behind the content where it covers it if `knocks_out`.
-	fn accumulate_tinted(&mut self, tinted: Raster<GPU>, knocks_out: bool) -> Result<(), NodeError> {
+	/// Stacks a premultiplied `tinted` image over what lies beneath the content so far by `blend_mode`, hidden behind the content where it covers it if `knocks_out`.
+	fn accumulate_tinted(&mut self, tinted: Raster<GPU>, blend_mode: BlendMode, knocks_out: bool) -> Result<(), NodeError> {
 		// The faded content shows what lies beneath through it, which a knockout hides where the content covers it at full strength
 		let mut tinted = tinted;
 		if knocks_out && self.fill < 1. {
 			tinted = self.run(&KnockOut { fill: self.fill }, &[&tinted, &self.full])?;
 		}
 
-		self.beneath = Some(match &self.beneath {
-			Some(beneath) => self.composite_beneath(&tinted, beneath)?,
-			None => tinted,
-		});
+		// A layer blending normally onto one that does too merges with it
+		match self.beneath.pop() {
+			Some((BlendMode::Normal, below)) if blend_mode == BlendMode::Normal => {
+				let merged = self.composite_beneath(&tinted, &below)?;
+				self.beneath.push((BlendMode::Normal, merged));
+			}
+			below => {
+				self.beneath.extend(below);
+				self.beneath.push((blend_mode, tinted));
+			}
+		}
 		Ok(())
 	}
 
-	/// Places a silhouette's coverage, tinted `color`, over both the full-strength content and the faded fill, within the content.
-	fn shade_within(&mut self, coverage: &Raster<GPU>, color: Color) -> Result<(), NodeError> {
+	/// Places a silhouette's coverage, tinted `color`, over both the full-strength content and the faded fill, within the content, mixed with its colors by `blend_mode`.
+	fn shade_within(&mut self, coverage: &Raster<GPU>, color: Color, blend_mode: BlendMode) -> Result<(), NodeError> {
 		let tinted = self.tint(coverage, color)?;
-		self.shade_within_tinted(&tinted)
+		self.shade_within_tinted(&tinted, blend_mode)
 	}
 
-	/// Places a premultiplied `tinted` image over both the full-strength content and the faded fill, within the content.
-	fn shade_within_tinted(&mut self, tinted: &Raster<GPU>) -> Result<(), NodeError> {
-		let kernel = CompositeWithin {};
+	/// Places a premultiplied `tinted` image over both the full-strength content and the faded fill, within the content, mixed with its colors by `blend_mode`.
+	fn shade_within_tinted(&mut self, tinted: &Raster<GPU>, blend_mode: BlendMode) -> Result<(), NodeError> {
+		let kernel = CompositeWithin { blend_mode };
 		if let Some(filled) = &self.filled {
 			self.filled = Some(self.run(&kernel, &[filled, tinted, &self.full])?);
 		}
 		self.full = self.run(&kernel, &[&self.full, tinted, &self.full])?;
 		Ok(())
 	}
-
 	/// The image with the shadows and glows `beneath` placed under it, each already knocked out as far as the content hides it.
 	fn composite_beneath(&self, image: &Raster<GPU>, beneath: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
 		self.run(&CompositeBeneath {}, &[image, beneath])

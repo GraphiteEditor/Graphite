@@ -419,6 +419,7 @@ fn drop_shadow(color: core_types::Color, offset: glam::DVec2, size: f64, spread:
 	let (angle, distance) = angle_and_distance(offset);
 	graphic_types::EffectOperation::DropShadow {
 		color,
+		blend_mode: core_types::blending::BlendMode::Normal,
 		angle,
 		distance,
 		spread,
@@ -433,6 +434,7 @@ fn inner_shadow(color: core_types::Color, offset: glam::DVec2, size: f64, choke:
 	let (angle, distance) = angle_and_distance(offset);
 	graphic_types::EffectOperation::InnerShadow {
 		color,
+		blend_mode: core_types::blending::BlendMode::Normal,
 		angle,
 		distance,
 		choke,
@@ -446,6 +448,7 @@ fn satin(color: core_types::Color, offset: glam::DVec2, size: f64, invert: bool)
 	let (angle, distance) = angle_and_distance(offset);
 	graphic_types::EffectOperation::Satin {
 		color,
+		blend_mode: core_types::blending::BlendMode::Normal,
 		angle,
 		distance,
 		size,
@@ -458,6 +461,7 @@ fn satin(color: core_types::Color, offset: glam::DVec2, size: f64, invert: bool)
 fn outer_glow(color: core_types::Color, spread: f64, size: f64) -> graphic_types::EffectOperation {
 	graphic_types::EffectOperation::OuterGlow {
 		color: graphic_types::Graphic::from(color),
+		blend_mode: core_types::blending::BlendMode::Normal,
 		technique: Default::default(),
 		spread,
 		size,
@@ -470,6 +474,7 @@ fn outer_glow(color: core_types::Color, spread: f64, size: f64) -> graphic_types
 fn inner_glow(color: core_types::Color, source: graphic_types::GlowSource, choke: f64, size: f64) -> graphic_types::EffectOperation {
 	graphic_types::EffectOperation::InnerGlow {
 		color: graphic_types::Graphic::from(color),
+		blend_mode: core_types::blending::BlendMode::Normal,
 		technique: Default::default(),
 		source,
 		choke,
@@ -566,6 +571,7 @@ fn precise_and_gradient_glows_fall_off_as_they_should() {
 	let size = UVec2::new(128, 128);
 	let glow = |color: graphic_types::Graphic, technique, range| EffectOperation::OuterGlow {
 		color,
+		blend_mode: core_types::blending::BlendMode::Normal,
 		technique,
 		spread: 0.,
 		size: 10.,
@@ -632,7 +638,12 @@ fn inner_glows_satins_outlines_and_bevels_fall_where_they_should() {
 	assert_eq!(pixel(&pixels, size, 75, 55), [0, 0, 0, 255], "the right band");
 
 	// An outline outside the edge rounds the corners it grows around, and one inside stays within the content
-	let outline = |align| EffectOperation::Outline { color: black, weight: 5., align };
+	let outline = |align| EffectOperation::Outline {
+		color: black,
+		blend_mode: core_types::blending::BlendMode::Normal,
+		weight: 5.,
+		align,
+	};
 	let Some(pixels) = render_square(outline(StrokeAlign::Outside)) else { return };
 	assert_eq!(pixel(&pixels, size, 26, 55), [0, 0, 0, 255], "within the weight of the edge");
 	assert_eq!(pixel(&pixels, size, 23, 55)[3], clear, "past the weight");
@@ -915,16 +926,19 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 		vec![satin(shadow_color, DVec2::new(-4., 9.), 3., false)],
 		vec![EffectOperation::Outline {
 			color: shadow_color,
+			blend_mode: core_types::blending::BlendMode::Normal,
 			weight: 6.,
 			align: StrokeAlign::Outside,
 		}],
 		vec![EffectOperation::Outline {
 			color: shadow_color,
+			blend_mode: core_types::blending::BlendMode::Normal,
 			weight: 5.,
 			align: StrokeAlign::Inside,
 		}],
 		vec![EffectOperation::Outline {
 			color: shadow_color,
+			blend_mode: core_types::blending::BlendMode::Normal,
 			weight: 9.,
 			align: StrokeAlign::Center,
 		}],
@@ -1438,6 +1452,7 @@ fn outlines_place_antialiased_edges_by_their_coverage() {
 	let size = UVec2::new(128, 128);
 	let outline = EffectOperation::Outline {
 		color: GraphicColor::BLACK,
+		blend_mode: core_types::blending::BlendMode::Normal,
 		weight: 5.,
 		align: StrokeAlign::Outside,
 	};
@@ -1447,4 +1462,69 @@ fn outlines_place_antialiased_edges_by_their_coverage() {
 	assert_eq!(alpha(26), 255, "within the outline");
 	assert!((alpha(25) - 128).abs() <= 8, "the outline's edge halves the pixel it runs through, not {}/255", alpha(25));
 	assert_eq!(alpha(24), 0, "past the outline");
+}
+
+/// Renders an opaque `content` square from (`min`, `min`) to (`max`, `max`) through `effects` with `fill`, over a `backdrop` color filling the render if there is one.
+fn render_square_over_backdrop(effects: Vec<graphic_types::EffectOperation>, fill: f32, backdrop: Option<Color>, content: Color, min: f64, max: f64, size: UVec2) -> Option<Vec<[u8; 4]>> {
+	let square = Rect::new(min, min, max, max);
+	let effects = graphic_types::Effects::from_operations(effects);
+	render(size, |scene| {
+		if let Some(backdrop) = backdrop {
+			scene.fill(Fill::NonZero, Affine::IDENTITY, backdrop, None, &Rect::new(0., 0., size.x as f64, size.y as f64));
+		}
+		scene.draw_effects(&effects, fill, Some(square), &mut |_, _| {}, &mut |scene| {
+			scene.fill(Fill::NonZero, Affine::IDENTITY, content, None, &square)
+		});
+	})
+}
+
+#[test]
+fn effects_blend_by_their_modes_onto_what_lies_beneath() {
+	use core_types::Color as GraphicColor;
+	use core_types::blending::BlendMode;
+	use glam::DVec2;
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(128, 128);
+	let (blue, green) = (GraphicColor::from_rgbaf32_unchecked(0., 0., 1., 1.), GraphicColor::from_rgbaf32_unchecked(0., 1., 0., 1.));
+	let red = Color::from_rgb8(255, 0, 0);
+	let close = |actual: [u8; 4], expected: [u8; 4]| actual.iter().zip(expected).all(|(&actual, expected)| actual.abs_diff(expected) <= 2);
+
+	// A blue shadow multiplying a red backdrop leaves black where it falls past the content, which still covers the backdrop
+	let mut shadow = drop_shadow(blue, DVec2::splat(10.), 0., 0.);
+	if let EffectOperation::DropShadow { blend_mode, .. } = &mut shadow {
+		*blend_mode = BlendMode::Multiply;
+	}
+	let Some(pixels) = render_square_over_backdrop(vec![shadow.clone()], 1., Some(red), Color::WHITE, 30., 80., size) else {
+		return;
+	};
+	assert!(
+		close(pixel(&pixels, size, 85, 85), [0, 0, 0, 255]),
+		"the shadow multiplies the backdrop: {:?}",
+		pixel(&pixels, size, 85, 85)
+	);
+	assert_eq!(pixel(&pixels, size, 50, 50), [255, 255, 255, 255], "the content covers it");
+	assert_eq!(pixel(&pixels, size, 20, 20), [255, 0, 0, 255], "the backdrop shows elsewhere");
+
+	// Over nothing, the multiplying shadow shows its own color
+	let Some(pixels) = render_square_over_backdrop(vec![shadow], 1., None, Color::WHITE, 30., 80., size) else {
+		return;
+	};
+	assert!(close(pixel(&pixels, size, 85, 85), [0, 0, 255, 255]), "the shadow alone: {:?}", pixel(&pixels, size, 85, 85));
+
+	// An inner shadow multiplying within the content tints it
+	let inner_shadow = EffectOperation::InnerShadow {
+		color: green,
+		blend_mode: BlendMode::Multiply,
+		angle: 180.,
+		distance: 10.,
+		choke: 0.,
+		size: 0.,
+		contour: Default::default(),
+	};
+	let Some(pixels) = render_square_over_backdrop(vec![inner_shadow], 1., Some(red), Color::from_rgb8(255, 255, 0), 30., 80., size) else {
+		return;
+	};
+	assert!(close(pixel(&pixels, size, 33, 55), [0, 255, 0, 255]), "green multiplies yellow: {:?}", pixel(&pixels, size, 33, 55));
+	assert_eq!(pixel(&pixels, size, 55, 55), [255, 255, 0, 255], "the content past the shadow");
 }

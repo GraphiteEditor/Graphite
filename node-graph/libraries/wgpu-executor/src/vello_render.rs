@@ -2,6 +2,7 @@ use crate::raster_effects::apply_effects;
 use crate::raster_kernel::adjust_raster;
 use crate::{WgpuExecutor, WgpuPipelineCache};
 use core_types::NodeError;
+use core_types::blending::BlendMode;
 use core_types::graphene_hash::CacheHash;
 use core_types::ops::Convert;
 use core_types::transform::Footprint;
@@ -374,7 +375,7 @@ impl EffectsRenderer for RenderContext<'_> {
 		lengths_to_pixels: DMat2,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
-	) -> Texture {
+	) -> Vec<(Texture, BlendMode)> {
 		// Rendered premultiplied at more than 8 bits, the channels the same kernels as a raster's own effects carry them out in, and handed back that way for Vello GPU to sample
 		let kernels = self.kernels;
 		let executor = self.executor;
@@ -390,14 +391,15 @@ impl EffectsRenderer for RenderContext<'_> {
 			Ok(Raster::<GPU>::new_gpu(paint))
 		};
 
+		let content_texture = || content.texture().cloned().expect("the content was rendered into a texture");
 		match apply_effects(content.clone(), effects.operations(), fill, lengths_to_pixels, format, &mut render_paint, kernels) {
-			Ok(result) => result
-				.texture()
-				.cloned()
-				.unwrap_or_else(|| content.texture().cloned().expect("the content was rendered into a texture")),
+			Ok(layers) => layers
+				.into_iter()
+				.map(|(layer, blend_mode)| (layer.texture().cloned().unwrap_or_else(content_texture), blend_mode))
+				.collect(),
 			Err(error) => {
 				log::error!("Failed to carry out effects: {error}");
-				content.texture().cloned().expect("the content was rendered into a texture")
+				vec![(content_texture(), BlendMode::Normal)]
 			}
 		}
 	}

@@ -111,7 +111,7 @@ fn blur<T: ApplyEffect>(
 }
 
 /// Casts a soft shadow of the input graphics' silhouette beneath them.
-#[node_macro::node(category("Raster: Effect"), icon("NodeDropShadow"), path(blending_nodes::effects))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeDropShadow"), path(blending_nodes::effects), version(2))]
 fn drop_shadow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content casting the shadow.
@@ -120,6 +120,9 @@ fn drop_shadow<T: ApplyEffect>(
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
 	color: Item<Color>,
+	/// How the shadow mixes with the colors beneath it.
+	#[default(BlendMode::Multiply)]
+	blend_mode: Item<BlendMode>,
 	/// The direction the light comes from, which the shadow falls away from.
 	#[unit("°")]
 	#[range]
@@ -154,6 +157,7 @@ fn drop_shadow<T: ApplyEffect>(
 		content,
 		EffectOperation::DropShadow {
 			color: *color.element(),
+			blend_mode: *blend_mode.element(),
 			angle: *angle.element(),
 			distance: *distance.element(),
 			spread: *spread.element(),
@@ -166,7 +170,7 @@ fn drop_shadow<T: ApplyEffect>(
 }
 
 /// Casts a soft shadow inward from the edges of the input graphics, as if they were cut out of the surface.
-#[node_macro::node(category("Raster: Effect"), icon("NodeInnerShadow"), path(blending_nodes::effects))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeInnerShadow"), path(blending_nodes::effects), version(2))]
 fn inner_shadow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content the shadow falls inside.
@@ -175,6 +179,9 @@ fn inner_shadow<T: ApplyEffect>(
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
 	color: Item<Color>,
+	/// How the shadow mixes with the content's colors, and with what shows through where the content is faded.
+	#[default(BlendMode::Multiply)]
+	blend_mode: Item<BlendMode>,
 	/// The direction the light comes from, which the edges facing it cast the shadow away from.
 	#[unit("°")]
 	#[range]
@@ -206,6 +213,7 @@ fn inner_shadow<T: ApplyEffect>(
 		content,
 		EffectOperation::InnerShadow {
 			color: *color.element(),
+			blend_mode: *blend_mode.element(),
 			angle: *angle.element(),
 			distance: *distance.element(),
 			choke: *choke.element(),
@@ -222,7 +230,7 @@ fn glow_paint(paint: Item<Graphic>) -> Graphic {
 }
 
 /// Surrounds the input graphics with a soft glow of their silhouette.
-#[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), path(blending_nodes::effects))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), path(blending_nodes::effects), version(2))]
 fn outer_glow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to glow around.
@@ -231,6 +239,9 @@ fn outer_glow<T: ApplyEffect>(
 	/// The glow's color with its opacity, or a gradient that runs from the content's edge outward across the glow.
 	#[default("#ffffbebf")]
 	color: Item<Graphic>,
+	/// How the glow mixes with the colors beneath it.
+	#[default(BlendMode::Screen)]
+	blend_mode: Item<BlendMode>,
 	/// Whether the glow fades like a blur or evenly with the distance from the content.
 	technique: Item<GlowTechnique>,
 	/// How much of the size hardens the glow by growing its edge outward, rather than softening it.
@@ -259,6 +270,7 @@ fn outer_glow<T: ApplyEffect>(
 		content,
 		EffectOperation::OuterGlow {
 			color: glow_paint(color),
+			blend_mode: *blend_mode.element(),
 			technique: *technique.element(),
 			spread: *spread.element(),
 			size: *size.element(),
@@ -270,7 +282,7 @@ fn outer_glow<T: ApplyEffect>(
 }
 
 /// Glows inward from the edges of the input graphics, or outward from their center.
-#[node_macro::node(category("Raster: Effect"), icon("NodeInnerGlow"), path(blending_nodes::effects))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeInnerGlow"), path(blending_nodes::effects), version(2))]
 fn inner_glow<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to glow within.
@@ -279,6 +291,9 @@ fn inner_glow<T: ApplyEffect>(
 	/// The glow's color with its opacity, or a gradient that runs from the content's edges inward (or from its center outward) across the glow.
 	#[default("#ffffbebf")]
 	color: Item<Graphic>,
+	/// How the glow mixes with the content's colors, and with what shows through where the content is faded.
+	#[default(BlendMode::Screen)]
+	blend_mode: Item<BlendMode>,
 	/// Whether the glow fades like a blur or evenly with the distance from the content's edges.
 	technique: Item<GlowTechnique>,
 	/// Whether the glow starts from the edges or the center.
@@ -309,6 +324,7 @@ fn inner_glow<T: ApplyEffect>(
 		content,
 		EffectOperation::InnerGlow {
 			color: glow_paint(color),
+			blend_mode: *blend_mode.element(),
 			technique: *technique.element(),
 			source: *source.element(),
 			choke: *choke.element(),
@@ -321,7 +337,7 @@ fn inner_glow<T: ApplyEffect>(
 }
 
 /// Shades the inside of the input graphics with soft, glossy bands that follow their shape.
-#[node_macro::node(category("Raster: Effect"), icon("NodeSatin"), path(blending_nodes::effects))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeSatin"), path(blending_nodes::effects), version(2))]
 fn satin<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to shade.
@@ -330,6 +346,9 @@ fn satin<T: ApplyEffect>(
 	/// The shading's color, with its opacity.
 	#[default("#00000080")]
 	color: Item<Color>,
+	/// How the shading mixes with the content's colors, and with what shows through where the content is faded.
+	#[default(BlendMode::Multiply)]
+	blend_mode: Item<BlendMode>,
 	/// The direction the two casts of the content's silhouette are moved along, one each way, which the bands run across.
 	#[unit("°")]
 	#[range]
@@ -359,6 +378,7 @@ fn satin<T: ApplyEffect>(
 		content,
 		EffectOperation::Satin {
 			color: *color.element(),
+			blend_mode: *blend_mode.element(),
 			angle: *angle.element(),
 			distance: *distance.element(),
 			size: *size.element(),
@@ -370,7 +390,7 @@ fn satin<T: ApplyEffect>(
 }
 
 /// Draws a band of color along the edge of the input graphics, outside, inside, or centered on it.
-#[node_macro::node(category("Raster: Effect"), icon("NodeOutline"), path(blending_nodes::effects))]
+#[node_macro::node(category("Raster: Effect"), icon("NodeOutline"), path(blending_nodes::effects), version(2))]
 fn outline<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to outline.
@@ -379,6 +399,8 @@ fn outline<T: ApplyEffect>(
 	/// The outline's color, with its opacity.
 	#[default(Color::BLACK)]
 	color: Item<Color>,
+	/// How the outline mixes with the colors beneath it, or with the content's colors inside its edge.
+	blend_mode: Item<BlendMode>,
 	/// How thick the outline is.
 	#[unit(" px")]
 	#[range]
@@ -395,6 +417,7 @@ fn outline<T: ApplyEffect>(
 		content,
 		EffectOperation::Outline {
 			color: *color.element(),
+			blend_mode: *blend_mode.element(),
 			weight: *weight.element(),
 			align: *align.element(),
 		},
@@ -572,6 +595,7 @@ mod tests {
 	fn shadow() -> EffectOperation {
 		EffectOperation::DropShadow {
 			color: Color::BLACK,
+			blend_mode: BlendMode::Normal,
 			angle: 180.,
 			distance: 2.,
 			spread: 0.,

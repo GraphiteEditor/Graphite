@@ -37,7 +37,8 @@ pub trait EffectsRenderer: Send {
 	/// Whether the GPU can carry out effects, without which effects groups draw their content faded by their fill.
 	fn renders_effects(&self) -> bool;
 
-	/// Renders the content `draw` draws, and each paint overlay's paint `draw_paint` draws by index, placed by `view` in textures of `size`, returning a texture of the same size with `effects` carried out on it, premultiplied and gamma-encoded for Vello GPU to sample as it is.
+	/// Renders the content `draw` draws, and each paint overlay's paint `draw_paint` draws by index, placed by `view` in textures of `size`, returning textures of the same size with `effects` carried out on it, premultiplied and gamma-encoded for Vello GPU to sample as they are.
+	/// The last is the content with what lies beneath it blending normally, and any before it are shadows and glows beneath the content, from the bottom up, to blend by their modes onto what lies beneath.
 	/// `lengths_to_pixels` maps the effects' lengths onto the texture's pixels, and `fill` fades the content but not the shadows and glows cast from it.
 	#[expect(clippy::too_many_arguments)]
 	fn render_effects(
@@ -49,7 +50,7 @@ pub trait EffectsRenderer: Send {
 		lengths_to_pixels: DMat2,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
-	) -> Texture;
+	) -> Vec<(Texture, core_types::blending::BlendMode)>;
 
 	/// A straight-alpha texture of the size of the CPU `raster`, with `adjustments` carried out on its pixels, kept for as long as they're drawn that way.
 	/// `None` if they can't be carried out.
@@ -326,18 +327,29 @@ impl<'a> VelloSceneBuilder<'a> {
 
 		let content_view = Affine::scale(resolution) * Affine::translate(-origin) * self.view;
 		let Some(renderer) = self.effects_renderer.as_deref_mut() else { return };
-		let result = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, draw_paint, draw);
+		let layers = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, draw_paint, draw);
 
-		// Draw the result where the content was
-		self.images.push(SceneImage::Premultiplied(result));
-		let id = TextureId(self.images.len() as u64 - 1);
-		self.scene.set_transform(Affine::translate(origin) * Affine::scale(1. / resolution));
-		self.scene.set_paint(PaintType::Image(Image {
-			image: ImageSource::external_texture(id, TextureRegion::Full, true),
-			sampler: peniko::ImageSampler::new(),
-		}));
-		self.scene.set_paint_transform(Affine::IDENTITY);
-		self.scene.fill_rect(&Rect::new(0., 0., size.x as f64, size.y as f64));
+		// Draw the result where the content was, each layer beneath the content blending by its mode onto what lies beneath it
+		for (texture, blend_mode) in layers {
+			let blends = blend_mode != core_types::blending::BlendMode::Normal;
+			if blends {
+				self.push_viewport_layer(crate::to_peniko::BlendModeExt::to_peniko(&blend_mode), 1.);
+			}
+
+			self.images.push(SceneImage::Premultiplied(texture));
+			let id = TextureId(self.images.len() as u64 - 1);
+			self.scene.set_transform(Affine::translate(origin) * Affine::scale(1. / resolution));
+			self.scene.set_paint(PaintType::Image(Image {
+				image: ImageSource::external_texture(id, TextureRegion::Full, true),
+				sampler: peniko::ImageSampler::new(),
+			}));
+			self.scene.set_paint_transform(Affine::IDENTITY);
+			self.scene.fill_rect(&Rect::new(0., 0., size.x as f64, size.y as f64));
+
+			if blends {
+				self.pop_layer();
+			}
+		}
 	}
 
 	fn draw_image_source(&mut self, source: ImageSource, sampler: peniko::ImageSampler, transform: Affine, (width, height): (u32, u32)) {
