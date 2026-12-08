@@ -182,3 +182,13 @@ fn mandelbrot(
 	settings.stamp(&mut generator);
 	generator
 }
+
+/// Type-asserts a value to be raster data.
+#[node_macro::node(category("Data: Type Assertion"))]
+fn as_raster(
+	_: impl Ctx,
+	/// The value to pass through as `Raster`, pinning down the type of a wire that could otherwise carry several kinds of content.
+	value: Item<Raster<CPU>>,
+) -> Item<Raster<CPU>> {
+	value
+}
