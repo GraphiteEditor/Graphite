@@ -1,4 +1,4 @@
-use crate::{BuildError, ExecutionError, Executor, InstanceKey, RuntimeRegistry, add_render_environment, registry_import_rules};
+use crate::{BuildError, ExecutionError, Executor, InstanceKey, InstancePool, RuntimeRegistry, add_render_environment, registry_import_rules};
 use core_types::registry::Any;
 use core_types::runtime::RuntimeHandle;
 use core_types::{Context, ContextFeatures, Poll, SourceId};
@@ -70,6 +70,7 @@ struct OpenDocument {
 pub struct GraphRuntime {
 	registry: RuntimeRegistry,
 	rules: ImportRules,
+	pool: InstancePool,
 	workspace: Workspace,
 	cache: CompileCache,
 	documents: FxHashMap<DocumentId, OpenDocument>,
@@ -85,6 +86,7 @@ impl GraphRuntime {
 			cache: CompileCache::new(&registry.description),
 			registry,
 			rules: registry_import_rules(),
+			pool: InstancePool::default(),
 			workspace: Workspace::default(),
 			documents: FxHashMap::default(),
 			next_document: HOST.0 + 1,
@@ -186,7 +188,7 @@ impl GraphRuntime {
 			document.output = if compiled.errors.is_empty() {
 				document
 					.executor
-					.rebuild(&compiled, &snapshot)
+					.rebuild(&compiled, &snapshot, &mut self.pool)
 					.map_err(UpdateError::Build)
 					.and_then(|()| compiled.exports.first().copied().flatten().ok_or(UpdateError::NoOutput))
 			} else {
