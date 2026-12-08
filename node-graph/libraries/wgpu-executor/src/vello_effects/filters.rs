@@ -50,7 +50,7 @@ pub(super) fn field_parameters(sampling: &FieldSampling, first_seed: u32, second
 fn field_passes(operation: &EffectOperation, effect_to_pixels: DAffine2) -> Option<(&'static str, &'static str, Parameters)> {
 	let sampling = FieldSampling::new(effect_to_pixels.inverse());
 	match *operation {
-		EffectOperation::Speckle {
+		EffectOperation::AddNoise {
 			amount,
 			distribution,
 			monochromatic,
@@ -67,7 +67,7 @@ fn field_passes(operation: &EffectOperation, effect_to_pixels: DAffine2) -> Opti
 				],
 				..field_parameters(&sampling, RandomField::NoiseOffsets.seed(seed), RandomField::NoiseAngles.seed(seed))
 			};
-			Some(("speckle_map", "speckle", parameters))
+			Some(("noise_map", "add_noise", parameters))
 		}
 		EffectOperation::Dissolve { opacity, seed } => {
 			let parameters = Parameters {

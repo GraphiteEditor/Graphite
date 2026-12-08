@@ -166,7 +166,7 @@ pub fn is_filter(operation: &EffectOperation) -> bool {
 			| EffectOperation::MinimumMaximum { .. }
 			| EffectOperation::Sharpen { .. }
 			| EffectOperation::HighPass { .. }
-			| EffectOperation::Speckle { .. }
+			| EffectOperation::AddNoise { .. }
 			| EffectOperation::Dissolve { .. }
 	)
 }
@@ -178,7 +178,7 @@ pub fn reads_neighbors(operation: &EffectOperation) -> bool {
 
 /// Whether the operation is a pixel filter combining each pixel with a random field fixed to the content, which changes endless content as much as any other.
 pub fn is_random_field_filter(operation: &EffectOperation) -> bool {
-	matches!(operation, EffectOperation::Speckle { .. } | EffectOperation::Dissolve { .. })
+	matches!(operation, EffectOperation::AddNoise { .. } | EffectOperation::Dissolve { .. })
 }
 
 /// Whether any of the effects is a pixel filter reading the pixels around each one that changes something, which reads endless content over the area in view.
@@ -277,7 +277,7 @@ pub fn fill_shifts(reach: i32) -> Vec<[i32; 2]> {
 	shifts
 }
 
-/// How the random offsets Speckle gives the colors are spread.
+/// How the random offsets Add Noise gives the colors are spread.
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
@@ -296,7 +296,7 @@ pub const GAUSSIAN_NOISE_LIMIT: f32 = 3.5;
 /// The random fields a seed gives, each hashed apart so the fields of one seed are unrelated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RandomField {
-	/// Speckle's offset for each color, or for Gaussian noise its first uniform value.
+	/// Add Noise's offset for each color, or for Gaussian noise its first uniform value.
 	NoiseOffsets,
 	/// Gaussian noise's second uniform value for each color, its angle.
 	NoiseAngles,
@@ -320,7 +320,7 @@ impl RandomField {
 	}
 }
 
-/// The largest offset Speckle of `amount` (a fraction) gives a color, as a fraction of full brightness, past which every color would be pushed to black or white anyway.
+/// The largest offset Add Noise of `amount` (a fraction) gives a color, as a fraction of full brightness, past which every color would be pushed to black or white anyway.
 pub fn noise_extent(amount: f64, distribution: NoiseDistribution) -> f64 {
 	let deviations = match distribution {
 		NoiseDistribution::Uniform => 1.,

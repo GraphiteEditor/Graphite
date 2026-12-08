@@ -1743,7 +1743,7 @@ impl EffectOperation {
 			| Self::MinimumMaximum { .. }
 			| Self::Sharpen { .. }
 			| Self::HighPass { .. }
-			| Self::Speckle { .. }
+			| Self::AddNoise { .. }
 			| Self::Dissolve { .. }
 			| Self::BackgroundBlur { .. }
 			| Self::BlendIf(_)
