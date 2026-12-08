@@ -8,7 +8,10 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 	return vec4<f32>(corner * 2. - 1., 0., 1.);
 }
 
-// A value from 0 to 1 written directly as the gray's gamma-encoded level, clamped to the range the CPU encodes, which takes NaN as 0
-fn gray_level(unclamped: f32) -> f32 {
-	return select(0., min(unclamped, 1.), unclamped >= 0.);
+// Clamped to the range the CPU encodes, which takes NaN as 0
+fn linear_to_srgb(unclamped: f32) -> f32 {
+	let linear = select(0., min(unclamped, 1.), unclamped >= 0.);
+	let low = linear * 12.92;
+	let high = 1.055 * pow(linear, 1. / 2.4) - 0.055;
+	return select(high, low, linear <= 0.0031308);
 }

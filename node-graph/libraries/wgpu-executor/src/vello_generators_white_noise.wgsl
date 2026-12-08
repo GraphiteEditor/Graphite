@@ -21,9 +21,9 @@ fn generate(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let hash = pcg3d(vec3<u32>(bitcast<vec2<u32>>(cell), bitcast<u32>(parameters.noise.seed)));
 
 	// The top 24 bits, which an f32 holds exactly
-	let value = f32(hash.x >> 8u) / 16777216.;
+	let luminance = f32(hash.x >> 8u) / 16777216.;
 
-	return vec4<f32>(vec3<f32>(gray_level(value)), 1.);
+	return vec4<f32>(vec3<f32>(linear_to_srgb(luminance)), 1.);
 }
 
 // PCG3D from Jarzynski and Olano's "Hash Functions for GPU Rendering", which spreads every input bit across the result

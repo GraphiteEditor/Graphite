@@ -1901,13 +1901,8 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 			continue;
 		};
 
-		// The primary input comes before the Clip toggle where there is one, and the noise settings follow it in the current inputs' order
+		// The noise settings follow the Clip toggle, in the same order as the current inputs after the primary one
 		if let Some(clip_index) = clip_index {
-			if *clip_index == 1
-				&& let Some(primary) = old_inputs.first()
-			{
-				document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), primary.clone(), network_path);
-			}
 			for (offset, input) in old_inputs.iter().skip(clip_index + 1).enumerate() {
 				document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 1 + offset), input.clone(), network_path);
 			}
@@ -1918,11 +1913,6 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		}
 		if *reference == DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::mandelbrot::IDENTIFIER) {
 			move_mandelbrot_to_old_origin(document, node_id, network_path);
-		}
-
-		// Only a Noise Pattern old enough to have the Clip toggle is surely from before it wrote gamma-encoded grays
-		if *reference == DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::noise_pattern::IDENTIFIER) {
-			read_noise_through_gamma_correction(document, node_id, network_path);
 		}
 	}
 
@@ -1996,9 +1986,6 @@ fn fill_square_with_pattern(document: &mut DocumentMessageHandler, pattern_node_
 		.and_then(|wires| wires.get(&OutputConnector::node(*pattern_node_id, 0)))
 		.cloned()
 		.unwrap_or_default();
-	if downstream_consumers.is_empty() {
-		return Some(());
-	}
 	let was_in_chain = document.network_interface.is_chain(pattern_node_id, network_path);
 
 	let template = |identifier| resolve_document_node_type(&DefinitionIdentifier::ProtoNode(identifier)).map(|definition| definition.default_node_template());
@@ -2095,48 +2082,6 @@ fn move_mandelbrot_to_old_origin(document: &mut DocumentMessageHandler, mandelbr
 	if let Some(position) = document.network_interface.position(mandelbrot_node_id, network_path) {
 		document.network_interface.set_absolute_position(&origin_transform_id, position, network_path);
 		document.network_interface.set_absolute_position(mandelbrot_node_id, position + IVec2::new(-7, 0), network_path);
-	}
-
-	Some(())
-}
-
-/// Keeps an old Noise Pattern's look now that it writes its value as the gray at that gamma-encoded level rather than as linear light,
-/// with a Gamma Correction at its default gamma of 2.2 turning the new gray back into about the old one wherever the pattern was read.
-fn read_noise_through_gamma_correction(document: &mut DocumentMessageHandler, noise_node_id: &NodeId, network_path: &[NodeId]) -> Option<()> {
-	let downstream_consumers: Vec<InputConnector> = document
-		.network_interface
-		.outward_wires(network_path)
-		.and_then(|wires| wires.get(&OutputConnector::node(*noise_node_id, 0)))
-		.cloned()
-		.unwrap_or_default();
-	if downstream_consumers.is_empty() {
-		return Some(());
-	}
-	let was_in_chain = document.network_interface.is_chain(noise_node_id, network_path);
-	let position = document.network_interface.position(noise_node_id, network_path);
-
-	let gamma_correction_template = resolve_document_node_type(&DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::adjustments::gamma_correction::IDENTIFIER))?.default_node_template();
-	let gamma_correction_id = NodeId::new();
-	document.network_interface.insert_node(gamma_correction_id, gamma_correction_template, network_path);
-
-	document
-		.network_interface
-		.set_input(&InputConnector::node_at_index(gamma_correction_id, 0), NodeInput::node(*noise_node_id, 0), network_path);
-	for consumer in &downstream_consumers {
-		document.network_interface.set_input(consumer, NodeInput::node(gamma_correction_id, 0), network_path);
-	}
-
-	// A disabled pattern passes its primary input through, so its Gamma Correction is disabled too
-	if !document.network_interface.is_visible(noise_node_id, network_path) {
-		document.network_interface.set_visibility(&gamma_correction_id, network_path, false);
-	}
-
-	// The Gamma Correction takes the pattern's place, and the pattern moves before it
-	if was_in_chain {
-		document.network_interface.force_set_upstream_to_chain(&gamma_correction_id, network_path);
-	} else if let Some(position) = position {
-		document.network_interface.set_absolute_position(&gamma_correction_id, position, network_path);
-		document.network_interface.set_absolute_position(noise_node_id, position + IVec2::new(-7, 0), network_path);
 	}
 
 	Some(())
@@ -6466,9 +6411,6 @@ mod tests {
 				assert_eq!(value(read, 1), Some(TaggedValue::DVec2(DVec2::new(2. / 3., 0.5))));
 				read = upstream(read, 0).expect("the origin transform should read the pattern");
 			}
-			if pattern == noise {
-				read = upstream(read, 0).expect("the Gamma Correction should read the pattern");
-			}
 			assert_eq!(read, pattern);
 		}
 
@@ -6480,130 +6422,6 @@ mod tests {
 			value(mandelbrot, graphene_std::raster_nodes::std_nodes::mandelbrot::ScaleInput::INDEX),
 			Some(TaggedValue::Number(1. / 3.))
 		);
-	}
-
-	// Noise Pattern once wrote its value as linear light, so whatever read an old one reads it through a Gamma Correction giving back about the old gray
-	#[tokio::test]
-	async fn old_noise_patterns_are_read_through_a_gamma_correction() {
-		use crate::messages::portfolio::document_storage_io::load_legacy_document;
-		use crate::test_utils::test_prelude::*;
-		use graph_craft::application_io::resource::HashMapResourceStorage;
-		use graphene_std::raster_nodes::adjustments::gamma_correction;
-		use graphene_std::raster_nodes::std_nodes::noise_pattern;
-		use graphene_std::transform_nodes::transform;
-
-		let proto = |identifier| DefinitionIdentifier::ProtoNode(identifier);
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-
-		// Old patterns read by two nodes and the export, in a layer's chain, disabled, and unread, plus a current one in the new look
-		let read_thrice = editor.create_node_by_name_at(proto(noise_pattern::IDENTIFIER), 0, 0).await;
-		let readers = [
-			editor.create_node_by_name_at(proto(transform::IDENTIFIER), 10, 0).await,
-			editor.create_node_by_name_at(proto(transform::IDENTIFIER), 10, 5).await,
-		];
-		let chained = editor.create_node_by_name_at(proto(noise_pattern::IDENTIFIER), 15, 20).await;
-		let layer = editor.create_node_by_name_at(DefinitionIdentifier::Network("Merge".into()), 20, 20).await;
-		let disabled = editor.create_node_by_name_at(proto(noise_pattern::IDENTIFIER), 0, 30).await;
-		let disabled_reader = editor.create_node_by_name_at(proto(transform::IDENTIFIER), 10, 30).await;
-		let disabled_primary = editor.create_node_by_name_at(proto(transform::IDENTIFIER), -10, 30).await;
-		let unread = editor.create_node_by_name_at(proto(noise_pattern::IDENTIFIER), 0, 40).await;
-		let unread_clipped = editor.create_node_by_name_at(proto(noise_pattern::IDENTIFIER), 0, 45).await;
-		let current = editor.create_node_by_name_at(proto(noise_pattern::IDENTIFIER), 0, 50).await;
-		let current_reader = editor.create_node_by_name_at(proto(transform::IDENTIFIER), 10, 50).await;
-
-		let interface = &mut editor.active_document_mut().network_interface;
-		for reader in readers {
-			interface.set_input(&InputConnector::node_at_index(reader, 0), NodeInput::node(read_thrice, 0), &[]);
-		}
-		interface.create_wire(&OutputConnector::primary_output(read_thrice), &InputConnector::Export(0), &[]);
-		interface.set_to_node_or_layer(&layer, &[], true);
-		interface.create_wire(&OutputConnector::primary_output(chained), &InputConnector::layer_secondary_input(layer), &[]);
-		interface.set_input(&InputConnector::node_at_index(disabled_reader, 0), NodeInput::node(disabled, 0), &[]);
-		interface.set_input(&InputConnector::node_at_index(disabled, 0), NodeInput::node(disabled_primary, 0), &[]);
-		interface.set_visibility(&disabled, &[], false);
-		interface.set_input(&InputConnector::node_at_index(current_reader, 0), NodeInput::node(current, 0), &[]);
-		assert!(interface.is_chain(&chained, &[]), "the pattern should be in the layer's chain: fixture is wrong");
-
-		// A pattern exported from a subgraph
-		let subgraph = editor.create_empty_subgraph_at(0, 60).await;
-		editor.enter_editable_network(subgraph).await;
-		editor.handle_message(NodeGraphMessage::AddPrimaryExport).await;
-		let nested = editor.create_node_by_name_at(proto(noise_pattern::IDENTIFIER), 10, 0).await;
-		editor
-			.handle_message(NodeGraphMessage::CreateWire {
-				output_connector: OutputConnector::primary_output(nested),
-				input_connector: InputConnector::Export(0),
-			})
-			.await;
-
-		// Save the old patterns as an older editor did, with their Clip toggle off except on one of the unread ones
-		let document = editor.active_document_mut();
-		let old_patterns = [
-			(read_thrice, vec![], false),
-			(chained, vec![], false),
-			(disabled, vec![], false),
-			(unread, vec![], false),
-			(unread_clipped, vec![], true),
-			(nested, vec![subgraph], false),
-		];
-		for (node_id, network_path, clip) in old_patterns {
-			let mut inputs = document.network_interface.document_node(&node_id, &network_path).unwrap().inputs.clone();
-			inputs.insert(1, NodeInput::value(TaggedValue::Bool(clip), false));
-			let mut legacy = NodeTemplate { inputs, ..Default::default() };
-			legacy.normalize_input_metadata();
-			document.network_interface.replace_inputs(&node_id, &network_path, &mut legacy);
-		}
-		let serialized = document.serialize_document();
-
-		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
-		let interface = &opened.network_interface;
-		let upstream = |connector: InputConnector, network_path: &[NodeId]| interface.upstream_output_connector(&connector, network_path).and_then(|output| output.node_id());
-
-		// The Gamma Correction a reader of `pattern` reads instead, at the default gamma and reading the pattern
-		let gamma_correction_between = |pattern: NodeId, reader: InputConnector, network_path: &[NodeId]| {
-			let inserted = upstream(reader, network_path).expect("the reader should read a node");
-			assert_eq!(interface.reference(&inserted, network_path), Some(proto(gamma_correction::IDENTIFIER)));
-
-			let node = interface.document_node(&inserted, network_path).unwrap();
-			assert_eq!(node.input_value(gamma_correction::GammaInput), Some(&TaggedValue::Number(2.2)));
-			assert_eq!(node.input_value(gamma_correction::InverseInput), Some(&TaggedValue::Bool(false)));
-			assert_eq!(upstream(InputConnector::node_at_index(inserted, 0), network_path), Some(pattern));
-			inserted
-		};
-
-		// Every reader of the pattern read three times shares one Gamma Correction, which takes the pattern's place with the pattern before it
-		let shared = gamma_correction_between(read_thrice, InputConnector::Export(0), &[]);
-		for reader in readers {
-			assert_eq!(upstream(InputConnector::node_at_index(reader, 0), &[]), Some(shared));
-		}
-		let position = |node_id: NodeId| interface.position(&node_id, &[]).expect("the node should have a position");
-		assert_eq!(position(read_thrice) + IVec2::new(7, 0), position(shared));
-
-		let in_chain = gamma_correction_between(chained, InputConnector::layer_secondary_input(layer), &[]);
-		assert!(interface.is_chain(&in_chain, &[]) && interface.is_chain(&chained, &[]), "the layer's chain should hold both");
-
-		// Only a disabled pattern's Gamma Correction is disabled too, and the pattern keeps the primary input it passes through
-		let behind_disabled = gamma_correction_between(disabled, InputConnector::node_at_index(disabled_reader, 0), &[]);
-		assert!(!interface.is_visible(&behind_disabled, &[]) && interface.is_visible(&shared, &[]));
-		assert_eq!(upstream(InputConnector::node_at_index(disabled, 0), &[]), Some(disabled_primary));
-
-		gamma_correction_between(nested, InputConnector::Export(0), &[subgraph]);
-		assert_eq!(upstream(InputConnector::node_at_index(current_reader, 0), &[]), Some(current));
-
-		// Unread patterns gain nothing reading them, clipped or not
-		let read = |pattern: NodeId| interface.document_network().nodes.values().any(|node| node.inputs.iter().any(|input| input.as_node() == Some(pattern)));
-		assert!(!read(unread) && !read(unread_clipped));
-
-		// Reopening the upgraded document, as restoring an autosave does, inserts no more
-		let gamma_corrections = |document: &DocumentMessageHandler| {
-			let implementation = DocumentNodeImplementation::ProtoNode(gamma_correction::IDENTIFIER);
-			let nodes = document.network_interface.document_network().recursive_nodes();
-			nodes.filter(|(_, node, _)| node.implementation == implementation).count()
-		};
-		assert_eq!(gamma_corrections(&opened), 4);
-		let reopened = load_legacy_document(opened.serialize_document(), &HashMapResourceStorage::new(), false).expect("the upgraded document should open");
-		assert_eq!(gamma_corrections(&reopened), 4);
 	}
 
 	// The demo draws its patterns through layers and adjustments, which must all take the generators the patterns now are
