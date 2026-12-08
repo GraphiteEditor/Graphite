@@ -2,7 +2,7 @@
 //! from `vello_adjustments.wgsl`, while the kinds that compilers struggle to build inside its loop each get a shader and pass of their own. Steps read their
 //! settings from a texture, so changing those recompiles nothing.
 
-use crate::vello_effects::{WORKING_FORMAT, pass_pipeline};
+use crate::vello_effects::{WORKING_FORMAT, full_target_pipeline};
 use core_types::graphene_hash::CacheHash;
 use graphic_types::Adjustment;
 use raster_kernels::adjustment_steps::{AdjustmentSteps, StepKind, shader_constants};
@@ -314,7 +314,7 @@ impl AdjustmentShaders {
 				label: Some("vello_adjustments"),
 				source: wgpu::ShaderSource::Wgsl(shader.source().into()),
 			});
-			pass_pipeline(device, &self.pipeline_layout, &module, "vertex", "adjust", format, None)
+			full_target_pipeline(device, &self.pipeline_layout, &module, "adjust", format)
 		}))
 		.clone()
 	}
