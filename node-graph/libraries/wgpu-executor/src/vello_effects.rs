@@ -845,7 +845,7 @@ impl EffectPasses {
 				| EffectOperation::MinimumMaximum { .. }
 				| EffectOperation::Sharpen { .. }
 				| EffectOperation::HighPass { .. }
-				| EffectOperation::Speckle { .. }
+				| EffectOperation::AddNoise { .. }
 				| EffectOperation::Dissolve { .. } => {
 					recorder.merge_beneath(content, &mut full, &mut filled, beneath.take());
 					let captured_plane = capture.filter(|capture| capture.index == index).map(|capture| capture.plane);

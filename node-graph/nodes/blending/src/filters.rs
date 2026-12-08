@@ -197,10 +197,10 @@ fn high_pass<T>(
 }
 
 /// Scatters random offsets across the colors of the input graphics, like film grain, fixed in place on the content.
-#[node_macro::node(category("Raster: Filter"), version(2))]
-fn speckle<T>(
+#[node_macro::node(category("Raster: Filter"))]
+fn add_noise<T>(
 	_: impl Ctx,
-	/// The content to speckle.
+	/// The content to add noise to.
 	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How strong the noise is, as a percentage of full brightness: the most a color shifts for uniform noise, or the standard deviation of its shifts for Gaussian noise.
@@ -221,7 +221,7 @@ fn speckle<T>(
 	let mut content = content;
 	stamp_effect(
 		&mut content,
-		Effect::new(&EffectOperation::Speckle {
+		Effect::new(&EffectOperation::AddNoise {
 			amount: *amount.element(),
 			distribution: *distribution.element(),
 			monochromatic: *monochromatic.element(),

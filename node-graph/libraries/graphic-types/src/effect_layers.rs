@@ -492,7 +492,7 @@ fn pieces(index: usize, operation: &EffectOperation) -> Vec<(EffectPiece, BlendM
 		| EffectOperation::MinimumMaximum { .. }
 		| EffectOperation::Sharpen { .. }
 		| EffectOperation::HighPass { .. }
-		| EffectOperation::Speckle { .. }
+		| EffectOperation::AddNoise { .. }
 		| EffectOperation::Dissolve { .. }
 		| EffectOperation::BlendIf(_)
 		| EffectOperation::Adjustment(_) => Vec::new(),

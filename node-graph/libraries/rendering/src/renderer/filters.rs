@@ -96,10 +96,10 @@ impl SvgFilterPrimitives {
 		match *operation {
 			// The Euclidean length of the gradient loses too much precision through the 8-bit results between primitives
 			EffectOperation::FindEdges => self.uncovered_map(image, capture, Surroundings::Matted(1.)),
-			EffectOperation::MinimumMaximum { .. } | EffectOperation::Speckle { .. } | EffectOperation::Dissolve { .. } if forked => self.map_showing(capture, image),
+			EffectOperation::MinimumMaximum { .. } | EffectOperation::AddNoise { .. } | EffectOperation::Dissolve { .. } if forked => self.map_showing(capture, image),
 			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius, mode == MinimumMaximumMode::Maximum),
 			// Random fields come from the GPU, one map for both the content and the fill since they don't depend on either
-			EffectOperation::Speckle { amount, distribution, .. } => self.speckle(image, noise_extent(amount / 100., distribution), EffectCapture { plane: 0, ..capture }),
+			EffectOperation::AddNoise { amount, distribution, .. } => self.add_noise(image, noise_extent(amount / 100., distribution), EffectCapture { plane: 0, ..capture }),
 			EffectOperation::Dissolve { .. } => self.dissolve(image, EffectCapture { plane: 0, ..capture }),
 			_ => image.to_string(),
 		}
@@ -124,7 +124,7 @@ impl SvgFilterPrimitives {
 			Some(convolution) => native && LatticeKernel::new(&convolution).is_some(),
 			None => matches!(
 				operation,
-				EffectOperation::MinimumMaximum { .. } | EffectOperation::Sharpen { .. } | EffectOperation::HighPass { .. } | EffectOperation::Speckle { .. } | EffectOperation::Dissolve { .. }
+				EffectOperation::MinimumMaximum { .. } | EffectOperation::Sharpen { .. } | EffectOperation::HighPass { .. } | EffectOperation::AddNoise { .. } | EffectOperation::Dissolve { .. }
 			),
 		}
 	}
@@ -275,9 +275,9 @@ impl SvgFilterPrimitives {
 		self.push("feColorMatrix", &format!(r#"in="{image}" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 255 0""#), "")
 	}
 
-	/// The image with each straight color offset by the noise in the GPU's map for `capture`, which holds offsets up to `extent` either way around middle gray, matching the GPU's `speckle`.
+	/// The image with each straight color offset by the noise in the GPU's map for `capture`, which holds offsets up to `extent` either way around middle gray, matching the GPU's `add_noise`.
 	/// Until the map is resolved, its middle gray offsets nothing.
-	fn speckle(&mut self, image: &str, extent: f64, capture: EffectCapture) -> String {
+	fn add_noise(&mut self, image: &str, extent: f64, capture: EffectCapture) -> String {
 		let colors = self.opaque_colors(image);
 		let noise = self.map_unresolved_as(capture, Color::from(SRGBA8::new(128, 128, 128, 255)));
 		let attributes = format!(r#"in="{colors}" in2="{noise}" operator="arithmetic" k2="1" k3="{}" k4="{}""#, 2. * extent, -extent);
@@ -719,8 +719,8 @@ mod tests {
 
 	#[test]
 	fn random_fields_come_from_the_gpu_combined_with_the_live_content() {
-		// Speckle adds the map's offsets, scaled out from middle gray to their extent, to the opaque colors within the live coverage
-		let noise = EffectOperation::Speckle {
+		// Add Noise adds the map's offsets, scaled out from middle gray to their extent, to the opaque colors within the live coverage
+		let noise = EffectOperation::AddNoise {
 			amount: 40.,
 			distribution: NoiseDistribution::Uniform,
 			monochromatic: false,
@@ -760,13 +760,13 @@ mod tests {
 		use core_types::list::{ATTR_EFFECTS, List};
 		use core_types::transform::Footprint;
 
-		// A color with Speckle after Levels draws through a filter over the view, with the noise's map and the Levels within it
+		// A color with Add Noise after Levels draws through a filter over the view, with the noise's map and the Levels within it
 		let levels = graphic_types::Adjustment::Exposure {
 			exposure: 1.,
 			offset: 0.,
 			gamma_correction: 1.,
 		};
-		let noise = EffectOperation::Speckle {
+		let noise = EffectOperation::AddNoise {
 			amount: 20.,
 			distribution: NoiseDistribution::Uniform,
 			monochromatic: false,
@@ -800,7 +800,7 @@ mod tests {
 
 		// A gradient mask without a transform lies across the color's own unit square, as on the GPU, rather than across the view
 		let stops = [(0., core_types::Color::BLACK), (1., core_types::Color::WHITE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
-		let noise = EffectOperation::Speckle {
+		let noise = EffectOperation::AddNoise {
 			amount: 20.,
 			distribution: NoiseDistribution::Uniform,
 			monochromatic: false,
