@@ -40,7 +40,7 @@ impl PassRecorder<'_> {
 		let vertices = 12 * (columns + rows) + 24 + 6 * columns * rows;
 
 		let format = texture.format();
-		let warped = self.textures.acquire(self.executor, self.size, format);
+		let warped = self.textures.acquire(self.device, self.size, format);
 		let view = |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
 		let reading = self.passes.bind_group(self.device, self.size, &view(&texture), None, None, parameters);
 		let mesh = (self.passes).pipeline_with(self.device, "warp_vertex", "warp_effect", format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));

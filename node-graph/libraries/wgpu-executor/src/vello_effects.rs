@@ -1,6 +1,5 @@
 //! The GPU passes that carry out an item's effects on its content, between rendering the content offscreen and drawing the result back.
 
-use crate::WgpuExecutor;
 use crate::vello_adjustments::{AdjustmentShaders, AdjustmentUploads, PassEncodings, PreparedPass};
 use bytemuck::{Pod, Zeroable};
 use core_types::Color;
@@ -15,7 +14,6 @@ use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, Halft
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowSource, GlowTechnique};
 use raster_kernels::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH, chamfer_passes};
 use raster_kernels::resample_kernels::MotionBlurShear;
-use raster_types::Texture;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use vello_gpu::kurbo::Affine;
@@ -51,6 +49,9 @@ const GRADIENT_SAMPLES: u32 = GRADIENT_TABLE_SIZE as u32;
 /// A filter kernel with more takes a pass for each part of them.
 const PARAMETER_TAPS: usize = 81;
 const _: () = assert!(PARAMETER_TAPS > 2 * raster_kernels::effect_kernels::MAX_KERNEL_REACH.div_ceil(2));
+
+/// How many renders a pooled texture survives unused before it is freed.
+const UNUSED_TEXTURE_RENDER_LIMIT: u64 = 3;
 
 /// The shader's parameters, laid out to match its `Parameters` struct.
 #[repr(C)]
@@ -274,7 +275,7 @@ impl EffectPasses {
 	#[expect(clippy::too_many_arguments)]
 	pub(crate) fn apply(
 		&self,
-		executor: &WgpuExecutor,
+		device: &wgpu::Device,
 		queue: &wgpu::Queue,
 		textures: &mut EffectTextures,
 		content: &wgpu::Texture,
@@ -288,10 +289,8 @@ impl EffectPasses {
 		backdrop: Option<(&wgpu::Texture, Affine)>,
 		capture: Option<EffectCapture>,
 	) -> Vec<(wgpu::Texture, BlendMode)> {
-		let device = &executor.context().device;
 		let mut recorder = PassRecorder {
 			passes: self,
-			executor,
 			device,
 			queue,
 			encoder: device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("vello_effects") }),
@@ -1013,7 +1012,7 @@ impl EffectPasses {
 					// The content at full strength is read only by an operation after the run, or shown as the result where no fill fades it
 					let full_is_read = filled.is_none() || position + run.len() < operations.len();
 
-					let prepared_passes = recorder.textures.prepare_adjustments(recorder.executor, queue, &run);
+					let prepared_passes = recorder.textures.prepare_adjustments(device, queue, &run);
 
 					// Each pass but the last hands its result on in the chained format, so splitting the run rounds nothing
 					for (index, prepared) in prepared_passes.iter().enumerate() {
@@ -1244,7 +1243,7 @@ impl EffectPasses {
 	#[expect(clippy::too_many_arguments)]
 	pub(crate) fn adjust_image(
 		&self,
-		executor: &WgpuExecutor,
+		device: &wgpu::Device,
 		queue: &wgpu::Queue,
 		textures: &mut EffectTextures,
 		image: &wgpu::Texture,
@@ -1253,10 +1252,8 @@ impl EffectPasses {
 		target: &wgpu::Texture,
 	) {
 		let size = UVec2::new(image.width(), image.height());
-		let device = &executor.context().device;
 		let mut recorder = PassRecorder {
 			passes: self,
-			executor,
 			device,
 			queue,
 			encoder: device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1288,20 +1285,19 @@ impl EffectPasses {
 		}
 		chained.into_iter().for_each(|texture| recorder.textures.release(texture));
 
-		self.record_mipmaps(executor, &mut recorder.encoder, recorder.textures, target);
+		self.record_mipmaps(device, &mut recorder.encoder, recorder.textures, target);
 		queue.submit([recorder.encoder.finish()]);
 	}
 
 	/// Records the averaging of each of `texture`'s smaller mip levels from the one above it, like the levels of an uploaded image.
 	/// Each is halved into a pooled texture and copied into place, since WebGL sets the levels read for a whole texture, so none is drawn into while another is read.
-	pub(crate) fn record_mipmaps(&self, executor: &WgpuExecutor, encoder: &mut wgpu::CommandEncoder, textures: &mut EffectTextures, texture: &wgpu::Texture) {
-		let device = &executor.context().device;
+	pub(crate) fn record_mipmaps(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, textures: &mut EffectTextures, texture: &wgpu::Texture) {
 		let format = texture.format();
 		let mut above: Option<wgpu::Texture> = None;
 
 		for index in 1..texture.mip_level_count() {
 			let level_size = UVec2::new(texture.width() >> index, texture.height() >> index).max(UVec2::ONE);
-			let level = textures.acquire(executor, level_size, format);
+			let level = textures.acquire(device, level_size, format);
 
 			// The first level reads the top one through a view of every level
 			let source = above.as_ref().unwrap_or(texture).create_view(&wgpu::TextureViewDescriptor::default());
@@ -1454,7 +1450,6 @@ fn premultiplied_gamma_channels(color: Color) -> [f32; 4] {
 /// Records the passes of one effects group, whose images all share one size.
 struct PassRecorder<'a> {
 	passes: &'a EffectPasses,
-	executor: &'a WgpuExecutor,
 	device: &'a wgpu::Device,
 	queue: &'a wgpu::Queue,
 	encoder: wgpu::CommandEncoder,
@@ -1475,7 +1470,7 @@ impl PassRecorder<'_> {
 		content: Option<&wgpu::Texture>,
 		parameters: Parameters,
 	) -> wgpu::Texture {
-		let target = self.textures.acquire(self.executor, size, format);
+		let target = self.textures.acquire(self.device, size, format);
 
 		let view = |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
 		let (source, secondary, content) = (view(source), secondary.map(view), content.map(view));
@@ -1623,7 +1618,7 @@ impl PassRecorder<'_> {
 	fn gradient_glow_tint(&mut self, paint: &GlowFill, strength: &wgpu::Texture, content: &wgpu::Texture, fades: bool, grain: Option<&styles::GlowGrain>) -> Option<wgpu::Texture> {
 		let (samples, opacity) = paint.gradient_samples(GRADIENT_SAMPLES as usize)?;
 		let samples: Vec<half::f16> = samples.into_iter().flatten().map(half::f16::from_f32).collect();
-		let samples = self.row_texture(wgpu::TextureFormat::Rgba16Float, GRADIENT_SAMPLES, bytemuck::cast_slice(&samples));
+		let samples = self.row_texture("vello_effects_gradient", wgpu::TextureFormat::Rgba16Float, GRADIENT_SAMPLES, bytemuck::cast_slice(&samples));
 
 		let parameters = Parameters {
 			values: [if fades { 1. } else { 0. }, GRADIENT_GLOW_FADE as f32, opacity, grain.map_or(0., |grain| grain.amounts[0] as f32)],
@@ -1678,17 +1673,27 @@ impl PassRecorder<'_> {
 		let samples: Vec<half::f16> = (0..CONTOUR_SAMPLES)
 			.map(|index| half::f16::from_f64(contour.evaluate(index as f64 / (CONTOUR_SAMPLES - 1) as f64).clamp(0., 1.)))
 			.collect();
-		self.row_texture(COVERAGE_FORMAT, CONTOUR_SAMPLES, bytemuck::cast_slice(&samples))
+		self.row_texture("vello_effects_contour", COVERAGE_FORMAT, CONTOUR_SAMPLES, bytemuck::cast_slice(&samples))
 	}
 
 	/// A texture one row of `width` texels tall holding `data` in the `format`, for shaders to interpolate between its samples.
-	fn row_texture(&mut self, format: wgpu::TextureFormat, width: u32, data: &[u8]) -> wgpu::Texture {
+	/// It's made fresh rather than pooled, since its upload runs ahead of the passes recorded before it that a pooled texture may still serve.
+	fn row_texture(&mut self, label: &str, format: wgpu::TextureFormat, width: u32, data: &[u8]) -> wgpu::Texture {
 		let extent = wgpu::Extent3d {
 			width,
 			height: 1,
 			depth_or_array_layers: 1,
 		};
-		let texture = self.executor.request_texture_with_format(UVec2::new(width, 1), format);
+		let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+			label: Some(label),
+			size: extent,
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format,
+			usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+			view_formats: &[],
+		});
 		self.queue.write_texture(
 			wgpu::TexelCopyTextureInfo {
 				texture: &texture,
@@ -1704,9 +1709,7 @@ impl PassRecorder<'_> {
 			},
 			extent,
 		);
-		let row = (*texture).clone();
-		self.textures.held.push(texture);
-		row
+		texture
 	}
 
 	/// The coverage (or tinted image) of what lies beneath, hidden behind the full-strength content where a `fill` below 1 (times the Blend If weight if any) fades the content that shows over it.
@@ -1915,7 +1918,7 @@ impl PassRecorder<'_> {
 	/// The image (of any format a shader can load from) with a pass of adjustments carried out on it into a texture of `format`, reading what was `prepared` for the pass,
 	/// in the `encodings` of its source and result.
 	fn adjust(&mut self, image: &wgpu::Texture, prepared: &PreparedPass, format: wgpu::TextureFormat, encodings: PassEncodings) -> wgpu::Texture {
-		let target = self.textures.acquire(self.executor, self.size, format);
+		let target = self.textures.acquire(self.device, self.size, format);
 
 		let view = |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
 		self.adjust_into(&view(&target), format, &view(image), prepared, encodings);
@@ -2011,11 +2014,11 @@ impl PassRecorder<'_> {
 	}
 }
 
-/// Textures for the effect passes and the content they work on, taken from the texture pool and held until the render ends.
+/// Textures for the effect passes and the content they work on, kept between renders for reuse at the same sizes.
 #[derive(Default)]
 pub(crate) struct EffectTextures {
-	held: Vec<Texture>,
-	released: Vec<wgpu::Texture>,
+	/// Each unused texture with the render it was last used in.
+	free: Vec<(wgpu::Texture, u64)>,
 	/// The uploads of recent runs of adjustments.
 	adjustments: AdjustmentUploads,
 	render_count: u64,
@@ -2026,32 +2029,43 @@ pub(crate) struct EffectTextures {
 
 impl EffectTextures {
 	/// What each pass carrying out a run of adjustments reads, as [`AdjustmentUploads::prepare`] gives it.
-	pub(crate) fn prepare_adjustments(&mut self, executor: &WgpuExecutor, queue: &wgpu::Queue, run: &[&Adjustment]) -> Vec<PreparedPass> {
-		self.adjustments.prepare(executor, queue, run, self.render_count, &mut self.held)
+	pub(crate) fn prepare_adjustments(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, run: &[&Adjustment]) -> Vec<PreparedPass> {
+		self.adjustments.prepare(device, queue, run, self.render_count)
 	}
 
-	pub(crate) fn acquire(&mut self, executor: &WgpuExecutor, size: UVec2, format: wgpu::TextureFormat) -> wgpu::Texture {
+	pub(crate) fn acquire(&mut self, device: &wgpu::Device, size: UVec2, format: wgpu::TextureFormat) -> wgpu::Texture {
 		let size = size.max(UVec2::ONE);
 		let matches = |texture: &wgpu::Texture| texture.width() == size.x && texture.height() == size.y && texture.format() == format;
-		if let Some(index) = self.released.iter().position(matches) {
-			return self.released.swap_remove(index);
+		if let Some(index) = self.free.iter().position(|(texture, _)| matches(texture)) {
+			return self.free.swap_remove(index).0;
 		}
 
-		let texture = executor.request_texture_with_format(size, format);
-		let acquired = (*texture).clone();
-		self.held.push(texture);
-		acquired
+		device.create_texture(&wgpu::TextureDescriptor {
+			label: Some("vello_effects_texture"),
+			size: wgpu::Extent3d {
+				width: size.x,
+				height: size.y,
+				depth_or_array_layers: 1,
+			},
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format,
+			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+			view_formats: &[],
+		})
 	}
 
 	/// Returns a texture to the pool once the passes recorded so far are done with it, since later passes are recorded and submitted after them.
 	pub(crate) fn release(&mut self, texture: wgpu::Texture) {
-		self.released.push(texture);
+		self.free.push((texture, self.render_count));
 	}
 
+	/// Frees the textures no recent render has used.
 	pub(crate) fn finish_render(&mut self) {
-		self.released.clear();
-		self.held.clear();
-		self.adjustments.finish_render(self.render_count);
+		let render_count = self.render_count;
+		self.free.retain(|(_, last_used)| render_count - last_used < UNUSED_TEXTURE_RENDER_LIMIT);
+		self.adjustments.finish_render(render_count);
 
 		self.render_count += 1;
 	}
@@ -2094,10 +2108,7 @@ mod tests {
 		use core_types::list::Item;
 		use graphic_types::vector_types::Gradient;
 
-		let Some(executor) = futures::executor::block_on(crate::WgpuContext::for_tests()).and_then(crate::WgpuExecutor::with_context) else {
-			return;
-		};
-		let context = executor.context();
+		let Some(context) = futures::executor::block_on(crate::WgpuContext::for_tests()) else { return };
 		let passes = EffectPasses::new(&context.device, &context.adapter);
 		if !passes.renders_working_formats {
 			return;
@@ -2135,12 +2146,12 @@ mod tests {
 		let effects = Effects::from_operations(operations);
 
 		let mut textures = EffectTextures::default();
-		let content = textures.acquire(&executor, UVec2::splat(16), wgpu::TextureFormat::Rgba8Unorm);
+		let content = textures.acquire(&context.device, UVec2::splat(16), wgpu::TextureFormat::Rgba8Unorm);
 		let queue = context.queue.lock();
 		let apply = |textures: &mut EffectTextures, effects: &Effects| {
 			textures.drawn_passes.clear();
 			let layers = EffectLayers::plan(effects, BlendMode::Normal, 1., false);
-			let results = passes.apply(&executor, &queue, textures, &content, effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&context.device, &queue, textures, &content, effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 		};
 		let draw = |textures: &mut EffectTextures| {
@@ -2162,7 +2173,7 @@ mod tests {
 			textures.drawn_passes.clear();
 			let effects = Effects::from_operations(operations);
 			let layers = EffectLayers::plan(&effects, BlendMode::Normal, fill, false);
-			let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, fill, 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, fill, 1., DAffine2::IDENTITY, None, &[], None, None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 			textures.drawn_passes.clone()
 		};
@@ -2193,10 +2204,7 @@ mod tests {
 	fn effects_blending_normally_at_a_full_fill_take_no_more_passes_when_layered() {
 		use graphic_types::effects::EffectKind;
 
-		let Some(executor) = futures::executor::block_on(crate::WgpuContext::for_tests()).and_then(crate::WgpuExecutor::with_context) else {
-			return;
-		};
-		let context = executor.context();
+		let Some(context) = futures::executor::block_on(crate::WgpuContext::for_tests()) else { return };
 		let passes = EffectPasses::new(&context.device, &context.adapter);
 		if !passes.renders_working_formats {
 			return;
@@ -2204,12 +2212,12 @@ mod tests {
 
 		let effects = Effects::from_operations([EffectOperation::default_for(EffectKind::DropShadow), EffectOperation::default_for(EffectKind::InnerShadow)]);
 		let mut textures = EffectTextures::default();
-		let content = textures.acquire(&executor, UVec2::splat(16), wgpu::TextureFormat::Rgba8Unorm);
+		let content = textures.acquire(&context.device, UVec2::splat(16), wgpu::TextureFormat::Rgba8Unorm);
 		let queue = context.queue.lock();
 		let mut drawn = |layered: bool| {
 			textures.drawn_passes.clear();
 			let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., layered);
-			let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 			textures.drawn_passes.clone()
 		};
@@ -2220,10 +2228,7 @@ mod tests {
 	fn a_bevel_without_a_gloss_contour_or_texture_lights_its_highlight_and_shadow_directly() {
 		use graphic_types::effects::EffectKind;
 
-		let Some(executor) = futures::executor::block_on(crate::WgpuContext::for_tests()).and_then(crate::WgpuExecutor::with_context) else {
-			return;
-		};
-		let context = executor.context();
+		let Some(context) = futures::executor::block_on(crate::WgpuContext::for_tests()) else { return };
 		let passes = EffectPasses::new(&context.device, &context.adapter);
 		if !passes.renders_working_formats {
 			return;
@@ -2231,10 +2236,10 @@ mod tests {
 
 		let effects = Effects::from_operations([EffectOperation::default_for(EffectKind::BevelAndEmboss)]);
 		let mut textures = EffectTextures::default();
-		let content = textures.acquire(&executor, UVec2::splat(16), wgpu::TextureFormat::Rgba8Unorm);
+		let content = textures.acquire(&context.device, UVec2::splat(16), wgpu::TextureFormat::Rgba8Unorm);
 		let queue = context.queue.lock();
 		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., false);
-		let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+		let results = passes.apply(&context.device, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
 		results.into_iter().for_each(|(result, _)| textures.release(result));
 
 		let drawn = |label: &str| textures.drawn_passes.iter().filter(|&&drawn| drawn == label).count();
@@ -2243,10 +2248,7 @@ mod tests {
 
 	#[test]
 	fn a_table_stays_uploaded_while_the_settings_beside_it_change() {
-		let Some(executor) = futures::executor::block_on(crate::WgpuContext::for_tests()).and_then(crate::WgpuExecutor::with_context) else {
-			return;
-		};
-		let context = executor.context();
+		let Some(context) = futures::executor::block_on(crate::WgpuContext::for_tests()) else { return };
 		let queue = context.queue.lock();
 
 		let lookup = Adjustment::ColorLookup {
@@ -2256,7 +2258,7 @@ mod tests {
 		let prepare = |textures: &mut EffectTextures, posterize_levels| {
 			let posterize = Adjustment::Posterize { levels: posterize_levels };
 			// Color Lookup's pass and then Posterize's, which share the run's tables
-			let mut prepared = textures.prepare_adjustments(&executor, &queue, &[&lookup, &posterize]);
+			let mut prepared = textures.prepare_adjustments(&context.device, &queue, &[&lookup, &posterize]);
 			prepared.pop().map(|prepared| (prepared.steps, prepared.tables))
 		};
 
@@ -2268,13 +2270,11 @@ mod tests {
 			panic!("The run reads its table")
 		};
 		assert!(first_steps == again_steps && first_table == again_table);
-		let Some((other_steps, _)) = prepare(&mut textures, 5) else { panic!("The run reads its table") };
-		assert!(other_steps != first_steps);
 		for levels in 5..20 {
-			let Some((_, Some(table))) = prepare(&mut textures, levels) else {
+			let Some((steps, Some(table))) = prepare(&mut textures, levels) else {
 				panic!("The run reads its table")
 			};
-			assert!(table == first_table);
+			assert!(steps != first_steps && table == first_table);
 			textures.finish_render();
 		}
 
