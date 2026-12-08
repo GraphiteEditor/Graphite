@@ -355,22 +355,6 @@ fn faded_by_shares(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
 	return vec4<f32>(colors * alpha, alpha);
 }
 
-// The fill's straight colors (`source`) at the full-strength content's coverage (`secondary`), or where the fill left none, that content's own, matching the CPU's `at_full_coverage`
-@fragment
-fn at_full_coverage(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-	let pixel = vec2<i32>(position.xy);
-	let filled = textureLoad(source, pixel, 0);
-	let full = textureLoad(secondary, pixel, 0);
-
-	var colors = vec3<f32>(0.);
-	if filled.a > 0. {
-		colors = filled.rgb / filled.a;
-	} else if full.a > 0. {
-		colors = full.rgb / full.a;
-	}
-	return vec4<f32>(colors * full.a, full.a);
-}
-
 // =============
 // Random fields
 // =============

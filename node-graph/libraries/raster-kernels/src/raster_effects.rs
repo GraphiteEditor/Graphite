@@ -7,7 +7,7 @@ use crate::effect_kernels::{BlurKernel, MAX_DIRECT_BOX_RADIUS, NEGLIGIBLE_LENGTH
 use crate::generators::pattern_sampler;
 use crate::layer_blending::blend_layer;
 use crate::masks::{feather_strength, mask_strength, masked, masked_box_blur_luminances, masked_radius_blur, masked_radius_blur_codes, variable_box_blur};
-use crate::resample_kernels::{MotionBlurShear, displaced, frame_warped, halftoned, motion_blurred, pixelated, radial_blurred};
+use crate::resample_kernels::{MotionBlurShear, displaced, frame_warped, motion_blurred, radial_blurred};
 use crate::value_effects::{adjusted_gradient, adjustments, evaluate_gradient_effects, filled_color};
 use crate::warp_kernels::WarpRasterizer;
 use core_types::FallibleVec2Operations;
@@ -27,7 +27,7 @@ use graphic_types::effects::{
 use graphic_types::filters::sharpens_coverage;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::masks::masked_radius_blur_levels;
-use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, HalftoneScreen, RadialBlur, map_displacement, warp_frame, warp_of};
+use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, RadialBlur, map_displacement, warp_frame, warp_of};
 use raster_types::parallel_rows::fill_rows;
 use raster_types::{CPU, Image, Raster};
 use std::collections::HashMap;
@@ -635,30 +635,6 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 				let displacement = |_, index: usize| displacements[index];
 				full = displaced(&full, displacement, frame, edge_mode);
 				filled = filled.map(|filled| displaced(&filled, displacement, frame, edge_mode));
-			}
-			EffectOperation::Pixelate { cell_size, offset } => {
-				// Cells no wider than a pixel along either axis hold a pixel each, so they change nothing
-				let Some(frame) = &frame else { continue };
-				if cell_size * pixels_per_length.max_element() <= 1. {
-					continue;
-				}
-
-				merge_beneath(&mut full, &mut filled, &mut beneath);
-				full = pixelated(&full, cell_size, offset, frame);
-				filled = filled.map(|filled| pixelated(&filled, cell_size, offset, frame));
-			}
-			EffectOperation::ColorHalftone { .. } => {
-				let Some(frame) = &frame else { continue };
-				let Some(screens) = HalftoneScreen::of(operation, frame) else { continue };
-
-				// Each pixel's share of the content that the fill left fades the printed dots, rather than printing the faded content's fainter dots
-				merge_beneath(&mut full, &mut filled, &mut beneath);
-				let shares = filled.as_ref().map(|filled| crate::filter_kernels::fill_shares(&full, filled));
-				let unfaded = filled.map(|filled| crate::filter_kernels::at_full_coverage(&filled, &full));
-				full = halftoned(&full, &screens, frame);
-				filled = unfaded
-					.zip(shares)
-					.map(|(unfaded, shares)| crate::filter_kernels::faded_by_shares(&halftoned(&unfaded, &screens, frame), &full, &shares));
 			}
 			EffectOperation::Adjustment(ref adjustment) => {
 				merge_beneath(&mut full, &mut filled, &mut beneath);
@@ -1988,77 +1964,6 @@ mod tests {
 		assert_eq!(adjusted(&[emptied, make_opaque]), [[0.; 4]; 3]);
 	}
 
-	/// Opaque content of `color` 24 pixels across at the `fill`, over shadows that it doesn't knock out, then printed as a color halftone of dots up to `radius` across.
-	/// Its shadows are an opaque black one exactly beneath it and, if `overlapping`, a translucent red one cast down and right over that.
-	fn halftone_over_shadows(color: Color, fill: f64, radius: f64, overlapping: bool) -> Item<Raster<CPU>> {
-		let shadow = |color: Color, distance: f64| EffectOperation::DropShadow {
-			color,
-			blend_mode: BlendMode::Normal,
-			angle: 135.,
-			distance,
-			spread: 0.,
-			size: 0.,
-			contour: Default::default(),
-			knockout: false,
-		};
-		let halftone = EffectOperation::ColorHalftone {
-			radius,
-			red_angle: 108.,
-			green_angle: 162.,
-			blue_angle: 90.,
-			offset: DVec2::ZERO,
-			phase: 0.,
-		};
-
-		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(24, 24, color)))
-			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(24.)))
-			.with_attribute(ATTR_OPACITY_FILL, fill);
-		let red = overlapping.then(|| shadow(Color::from_rgbaf32_unchecked(1., 0., 0., 0.6), 9.));
-		for operation in [shadow(Color::BLACK, 0.)].into_iter().chain(red).chain([halftone]) {
-			graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&operation));
-		}
-		item
-	}
-
-	#[test]
-	fn halftones_under_a_fill_print_the_colors_it_shows_over_what_lies_beneath() {
-		let premultiplied = |color: &Color| {
-			let [red, green, blue, alpha] = color.to_gamma_srgb_channels();
-			[red * alpha, green * alpha, blue * alpha, alpha]
-		};
-		let evaluated = |color: Color, fill: f64, radius: f64, overlapping: bool| evaluate_raster_effects(halftone_over_shadows(color, fill, radius, overlapping));
-		let evaluate = |color: Color, fill: f64, radius: f64, overlapping: bool| evaluated(color, fill, radius, overlapping).element().data.iter().map(premultiplied).collect::<Vec<_>>();
-		let assert_alike = |actual: Vec<[f32; 4]>, expected: Vec<[f32; 4]>, tolerance: f32, case: &str| {
-			for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
-				let close = (0..4).all(|channel| (actual[channel] - expected[channel]).abs() < tolerance);
-				assert!(close, "{case}, pixel {index} shows {actual:?} rather than {expected:?}");
-			}
-		};
-
-		// Dots too close together to print, which show their tone, and dots that print
-		for radius in [1., 3.] {
-			// At no fill, the halftone prints the shadows alone, whatever color the content would have been
-			let (white, black) = (evaluate(Color::WHITE, 0., radius, true), evaluate(Color::BLACK, 0., radius, true));
-			assert_alike(white, black, 1e-5, &format!("at radius {radius} and no fill, under white content rather than black"));
-
-			// Over the opaque shadow, a partial fill prints the colors it shows there, as content of those colors would at full strength
-			let gray = |scale: f32| Color::from_gamma_srgb_channels(0.8 * scale, 0.6 * scale, 0.4 * scale, 1.);
-			let (faded, darker) = (evaluate(gray(1.), 0.5, radius, false), evaluate(gray(0.5), 1., radius, false));
-			assert_alike(faded, darker, 1e-3, &format!("at radius {radius}, gray at half fill rather than half as bright at full fill"));
-		}
-
-		// Where the tone shows, white content at no fill shows the opaque black shadow beneath it, and the red one over that where it overlaps
-		let toned = evaluated(Color::WHITE, 0., 1., true);
-		let (raster, placement) = (toned.element(), toned.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM));
-		let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
-		for ([x, y], expected) in [([2, 2], [0., 0., 0., 1.]), ([20, 20], [0.6, 0., 0., 1.])] {
-			let pixel = document_to_pixels.transform_point2(DVec2::new(x as f64 + 0.5, y as f64 + 0.5)).floor();
-			let actual = premultiplied(&raster.data[pixel.y as usize * raster.width as usize + pixel.x as usize]);
-			let close = (0..4).all(|channel| (actual[channel] - expected[channel]).abs() < 1e-3);
-			assert!(close, "content pixel ({x}, {y}) shows {actual:?} rather than {expected:?}");
-		}
-	}
-
 	#[test]
 	fn rows_that_change_nothing_leave_the_effects_around_them_as_they_are() {
 		use graphic_types::EffectKind;
@@ -2199,45 +2104,6 @@ mod tests {
 				}
 			}
 		}
-	}
-
-	/// The halftone of a raster `width` by `height` of `color`, placed at `scale` pixels per document unit, with dots up to `radius` across at 45 degrees and the content faded by `fill`.
-	fn halftone_of(color: Color, (width, height): (u32, u32), scale: f64, radius: f64, fill: f64) -> Vec<Color> {
-		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(width, height, color)))
-			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(width as f64, height as f64) / scale))
-			.with_attribute(ATTR_OPACITY_FILL, fill);
-		let halftone = EffectOperation::ColorHalftone {
-			radius,
-			red_angle: 45.,
-			green_angle: 45.,
-			blue_angle: 45.,
-			offset: DVec2::ZERO,
-			phase: 0.,
-		};
-		graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&halftone));
-		evaluate_raster_effects(item).element().data.clone()
-	}
-
-	#[test]
-	fn halftones_print_nothing_on_white_and_fade_by_the_fill() {
-		// White prints no ink, even with dot centers off the pixel grid, where an empty dot's edge ramp would otherwise darken a speck
-		let white = halftone_of(Color::WHITE, (52, 52), 1.3, 6., 1.);
-		assert!(white.iter().all(|color| color.to_gamma_srgb_channels().iter().all(|&channel| channel > 0.999)));
-
-		// The fill fades the printed dots rather than printing fainter ones
-		let gray = Color::from_gamma_srgb_channels(0.4, 0.5, 0.6, 1.);
-		let (full, faded) = (halftone_of(gray, (41, 41), 1., 6., 1.), halftone_of(gray, (41, 41), 1., 6., 0.5));
-		for (full, faded) in full.iter().zip(&faded) {
-			assert!((full.a() * 0.5 - faded.a()).abs() < 1e-5 && (full.r() - faded.r()).abs() < 1e-4, "{full:?} faded to {faded:?}");
-		}
-	}
-
-	#[test]
-	fn halftones_too_fine_to_print_show_their_tone() {
-		// Dots a fraction of a pixel apart print the tone they average to, which for opaque content is the content
-		let gray = Color::from_gamma_srgb_channels(0.4, 0.5, 0.6, 1.);
-		let toned = halftone_of(gray, (64, 64), 1., 0.5, 1.);
-		assert!(toned.iter().all(|color| (color.r() - gray.r()).abs() < 1e-5 && (color.b() - gray.b()).abs() < 1e-5));
 	}
 
 	#[test]

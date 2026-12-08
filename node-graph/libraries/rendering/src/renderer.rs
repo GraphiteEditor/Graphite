@@ -1172,7 +1172,7 @@ fn finish_deferred_markup(
 fn svg_expresses(operation: &EffectOperation) -> bool {
 	match operation {
 		EffectOperation::Adjustment(adjustment) => svg_expresses_adjustment(adjustment),
-		// No primitive resamples as the GPU does: browsers displace with nearest-neighbor sampling, and nothing blurs along a line or averages a cell
+		// Browsers displace with nearest-neighbor sampling, which can't match the GPU's interpolation, and no primitive blurs along a line or arc
 		EffectOperation::MotionBlur { .. }
 		| EffectOperation::RadialBlur { .. }
 		| EffectOperation::Twirl { .. }
@@ -1182,9 +1182,7 @@ fn svg_expresses(operation: &EffectOperation) -> bool {
 		| EffectOperation::Warp { .. }
 		| EffectOperation::Ripple { .. }
 		| EffectOperation::Wave { .. }
-		| EffectOperation::Displace { .. }
-		| EffectOperation::Pixelate { .. }
-		| EffectOperation::ColorHalftone { .. } => false,
+		| EffectOperation::Displace { .. } => false,
 		_ => true,
 	}
 }
@@ -1932,9 +1930,7 @@ fn write_svg_effects_filter_on_lattice(
 			| EffectOperation::Warp { .. }
 			| EffectOperation::Ripple { .. }
 			| EffectOperation::Wave { .. }
-			| EffectOperation::Displace { .. }
-			| EffectOperation::Pixelate { .. }
-			| EffectOperation::ColorHalftone { .. } => continue,
+			| EffectOperation::Displace { .. } => continue,
 		};
 
 		for (plane, within, color, blend_mode) in planes {
@@ -7198,30 +7194,6 @@ mod tests {
 	}
 
 	#[test]
-	fn vello_groups_turned_past_their_nested_effects_carry_them_through_effects_relative_to_their_extent() {
-		use kurbo::Shape;
-
-		// A circle of radius 50 casting a shadow 5 past it, in a group turned 10 degrees, which puts its frame's corners 57.9 from the center along each axis, past the shadow
-		let mut circle = Vector::item_from_bezpath(&kurbo::Circle::new((0., 0.), 50.).to_path(0.1));
-		circle.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
-		circle.set_attribute(ATTR_EFFECTS, Effects::from_operations([drop_shadow(0., 4., 0.)]));
-		let mut group = Item::new_from_element(Graphic::VectorList(List::new_from_item(circle)));
-		group.set_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(200.)) * DAffine2::from_angle(10_f64.to_radians()));
-		let pixelate = graphic_types::EffectOperation::Pixelate { cell_size: 20., offset: DVec2::ZERO };
-		group.set_attribute(ATTR_EFFECTS, Effects::from_operations([pixelate]));
-
-		// Pixelate's cells holding the shadow reach a cell's diagonal past the frame, so its region covers that far past the frame's 116 across
-		let mut region_sizes = RegionSizes(Vec::new());
-		let mut scene = VelloSceneBuilder::new(400, 400, kurbo::Affine::IDENTITY, 4096).with_effects_renderer(&mut region_sizes);
-		List::new_from_item(group).render_to_vello(&mut scene, DAffine2::IDENTITY, &RenderParams::default());
-		drop(scene);
-		let [size] = region_sizes.0[..] else {
-			panic!("expected the group's region, got {:?}", region_sizes.0)
-		};
-		assert!(size.x as f64 >= 115.8 + 2. * 20. * std::f64::consts::SQRT_2, "{size}");
-	}
-
-	#[test]
 	fn svg_images_of_effects_relative_to_the_extent_reach_by_the_contents_size_in_the_document() {
 		// A zoom blur, which no filter expresses, toward the middle of a square 10 across in a group scaled 2 times, so it's 20 across in the document
 		let zoom = graphic_types::EffectOperation::RadialBlur {
@@ -8457,36 +8429,6 @@ mod tests {
 
 		assert_eq!(bounds, RenderBoundingBox::Rectangle([DVec2::new(26., 0.), DVec2::new(36., 10.)]));
 		assert!(duration.as_secs_f64() < 2., "the bounds took {duration:?}");
-	}
-
-	#[test]
-	fn drawn_bounds_grow_to_a_turned_frame_for_pixelate_but_not_a_halftone() {
-		use graphic_types::EffectOperation;
-
-		// A circle 10 across turned an eighth, with its frame's corners reaching √2 times as far as the circle does
-		let bounds_with = |effect: EffectOperation| {
-			let mut circle = Vector::item_from_bezpath(&kurbo::Circle::new((0., 0.), 5.).to_path(0.01));
-			circle.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
-			circle.set_attribute(ATTR_TRANSFORM, DAffine2::from_angle(std::f64::consts::FRAC_PI_4));
-			circle.set_attribute(ATTR_EFFECTS, Effects::from_operations([effect]));
-			match drawn_bounding_box(&Graphic::Vector(Box::new(circle)), DAffine2::IDENTITY) {
-				RenderBoundingBox::Rectangle([_, max]) => max.x,
-				_ => 0.,
-			}
-		};
-
-		// Pixelate's cells fill the frame's corners, while a halftone keeps each pixel's alpha, painting nothing there
-		let pixelated = bounds_with(EffectOperation::Pixelate { cell_size: 3., offset: DVec2::ZERO });
-		let halftone = bounds_with(EffectOperation::ColorHalftone {
-			radius: 3.,
-			red_angle: 108.,
-			green_angle: 162.,
-			blue_angle: 90.,
-			offset: DVec2::ZERO,
-			phase: 0.,
-		});
-		assert!((pixelated - 5. * std::f64::consts::SQRT_2).abs() < 0.01, "Pixelate draws to {pixelated}");
-		assert!((halftone - 5.).abs() < 0.01, "the halftone draws to {halftone}");
 	}
 
 	#[test]
