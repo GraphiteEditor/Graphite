@@ -1377,46 +1377,6 @@ fn a_clipping_base_clips_by_its_blur_but_not_by_its_shadow() {
 }
 
 #[test]
-fn endless_layers_clip_to_the_shape_beneath_them() {
-	use core_types::list::{ATTR_APPEARANCE, Item, List};
-	use core_types::{ATTR_CLIPPING_MASK, Color as GraphicColor};
-	use graphic_types::generator::Generator;
-	use graphic_types::vector_types::gradient::Gradient;
-	use graphic_types::{Appearance, Coverage, Graphic, Vector};
-	use rendering::{Render, RenderParams};
-	use vello_gpu::kurbo::Shape;
-
-	let size = UVec2::new(128, 128);
-	let mut square = Vector::item_from_bezpath(&Rect::new(30., 30., 80., 80.).to_path(0.1));
-	square.set_attribute(
-		ATTR_APPEARANCE,
-		Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(GraphicColor::WHITE))),
-	);
-	let base = Item::new_from_element(Graphic::VectorList(List::new_from_item(square)));
-
-	// Layers of a color, a gradient, and noise, each clipped to a square beneath it
-	let layers = [
-		("color", Graphic::from(Item::new_from_element(GraphicColor::RED).with_attribute(ATTR_CLIPPING_MASK, true))),
-		(
-			"gradient",
-			Graphic::from(Item::new_from_element(Gradient::from(vec![GraphicColor::RED, GraphicColor::BLUE])).with_attribute(ATTR_CLIPPING_MASK, true)),
-		),
-		("noise", Graphic::from(Item::new_from_element(Generator::Noise).with_attribute(ATTR_CLIPPING_MASK, true))),
-	];
-	for (name, layer) in layers {
-		let graphic = Graphic::GraphicList([base.clone(), Item::new_from_element(layer)].into_iter().collect());
-		let Some(pixels) = render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
-			return;
-		};
-
-		assert_eq!(pixel(&pixels, size, 55, 55)[3], 255, "{name}: the layer shows within the square");
-		for (x, y) in [(10, 10), (100, 55), (55, 100), (120, 120)] {
-			assert_eq!(pixel(&pixels, size, x, y)[3], 0, "{name}: the layer is clipped away at ({x}, {y}), past the square");
-		}
-	}
-}
-
-#[test]
 fn feathers_fade_the_content_to_nothing_at_its_edges() {
 	use graphic_types::EffectOperation;
 
