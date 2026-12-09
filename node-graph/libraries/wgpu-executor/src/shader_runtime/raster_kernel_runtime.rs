@@ -19,16 +19,18 @@ pub struct RasterKernelInput<'a> {
 
 /// How a lookup table is uploaded as a texture.
 trait LookupTexture {
-	fn data(&self) -> &[Color];
+	/// The texels, each four 32-bit floats.
+	fn data(&self) -> &[u8];
 	fn extent(&self) -> wgpu::Extent3d;
 	fn dimension(&self) -> (wgpu::TextureDimension, wgpu::TextureViewDimension);
 	fn content_hash(&self) -> u64;
 }
 
 impl LookupTexture for RasterKernelLookup<'_> {
-	fn data(&self) -> &[Color] {
+	fn data(&self) -> &[u8] {
 		match self {
-			Self::Lut1d(data) | Self::Lut3d { data, .. } => data,
+			Self::Lut1d(data) | Self::Lut3d { data, .. } => bytemuck::cast_slice::<Color, u8>(data),
+			Self::Table { data, .. } => bytemuck::cast_slice(data),
 		}
 	}
 
@@ -44,12 +46,17 @@ impl LookupTexture for RasterKernelLookup<'_> {
 				height: *size,
 				depth_or_array_layers: *size,
 			},
+			Self::Table { width, data } => wgpu::Extent3d {
+				width: *width,
+				height: data.len() as u32 / width,
+				depth_or_array_layers: 1,
+			},
 		}
 	}
 
 	fn dimension(&self) -> (wgpu::TextureDimension, wgpu::TextureViewDimension) {
 		match self {
-			Self::Lut1d(_) => (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2),
+			Self::Lut1d(_) | Self::Table { .. } => (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2),
 			Self::Lut3d { .. } => (wgpu::TextureDimension::D3, wgpu::TextureViewDimension::D3),
 		}
 	}
@@ -58,7 +65,7 @@ impl LookupTexture for RasterKernelLookup<'_> {
 		let mut hasher = DefaultHasher::new();
 		let extent = self.extent();
 		(extent.width, extent.height, extent.depth_or_array_layers, matches!(self, Self::Lut3d { .. })).hash(&mut hasher);
-		bytemuck::cast_slice::<Color, u8>(self.data()).hash(&mut hasher);
+		self.data().hash(&mut hasher);
 		hasher.finish()
 	}
 }
@@ -124,7 +131,7 @@ impl RasterKernelRuntime {
 		});
 		executor.context().queue.write_texture(
 			texture.as_image_copy(),
-			bytemuck::cast_slice(lookup.data()),
+			lookup.data(),
 			wgpu::TexelCopyBufferLayout {
 				offset: 0,
 				bytes_per_row: Some(16 * size.width),
@@ -312,7 +319,7 @@ fn create_pipeline(device: &wgpu::Device, args: &RasterKernelArgs<'_>, param_slo
 		immediate_size: 0,
 	});
 
-	let source = format!("{}\n{}\n\n{}", bindings_wgsl(param_slots, args), (args.wgsl)(), include_str!("raster_kernel_entry.wgsl"));
+	let source = shader_source(args, param_slots);
 	let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
 		label: Some(args.label),
 		source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -344,6 +351,11 @@ fn create_pipeline(device: &wgpu::Device, args: &RasterKernelArgs<'_>, param_slo
 	});
 
 	KernelPipeline { bind_group_layout, pipeline }
+}
+
+/// The whole WGSL module of a kernel's run, with its bindings and entry points, reading `param_slots` uniform slots of parameters.
+pub(crate) fn shader_source(args: &RasterKernelArgs<'_>, param_slots: usize) -> String {
+	format!("{}\n{}\n\n{}", bindings_wgsl(param_slots, args), (args.wgsl)(), include_str!("raster_kernel_entry.wgsl"))
 }
 
 /// The frame uniform: the output size, then for each input its affine's matrix columns, translation, and size.
@@ -387,6 +399,7 @@ fn bindings_wgsl(param_slots: usize, args: &RasterKernelArgs<'_>) -> String {
 }
 
 /// The `vec4<u32>` slot count holding `params` 32-bit values, at least one since WGSL arrays can't be empty.
-fn slots(params: usize) -> usize {
+/// The number of `vec4<u32>` uniform slots holding `params` 32-bit parameters.
+pub(crate) fn slots(params: usize) -> usize {
 	params.div_ceil(4).max(1)
 }

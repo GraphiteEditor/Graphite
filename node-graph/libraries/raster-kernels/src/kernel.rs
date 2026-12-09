@@ -191,10 +191,47 @@ impl GpuParamField for Lut3d {
 	}
 }
 
+/// The entries in each row of a [`Table`]'s texture, within the texture width every device supports.
+pub const TABLE_ROW_LENGTH: usize = 1024;
+
+/// A lookup field of entries read by their index, each four numbers rather than a color, read in WGSL by `fn <field>_load(index: u32) -> vec4<f32>`.
+///
+/// Holds at least one entry, padded out to whole rows of [`TABLE_ROW_LENGTH`] of its texture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table(Vec<[f32; 4]>);
+
+impl Table {
+	pub fn new(entries: impl IntoIterator<Item = [f32; 4]>) -> Self {
+		let mut entries: Vec<[f32; 4]> = entries.into_iter().collect();
+		let width = entries.len().clamp(1, TABLE_ROW_LENGTH);
+		entries.resize(entries.len().div_ceil(width).max(1) * width, [0.; 4]);
+		Self(entries)
+	}
+}
+
+impl GpuParamField for Table {
+	const SLOTS: usize = 0;
+	const LOOKUP: bool = true;
+	fn wgsl_type() -> String {
+		String::new()
+	}
+	fn write(&self, _: &mut Vec<u32>) {}
+	fn wgsl_read(_: usize) -> String {
+		String::new()
+	}
+	fn wgsl_lookup(field: &str, binding: usize) -> String {
+		include_str!("wgsl/table.wgsl").replace("TABLE", field).replace("BINDING", &binding.to_string())
+	}
+	fn lookup<'a>(&'a self, lookups: &mut Vec<RasterKernelLookup<'a>>) {
+		let width = self.0.len().min(TABLE_ROW_LENGTH) as u32;
+		lookups.push(RasterKernelLookup::Table { width, data: &self.0 });
+	}
+}
+
 /// Declares a struct usable as [`GpuParams`] and as a nested [`GpuParamField`], generating its packing and WGSL unpacking.
 ///
 /// The WGSL struct takes the Rust struct's name, so it must not collide with other WGSL names in the kernel.
-/// Lookup fields such as [`Lut1d`] and [`Lut3d`] stay out of the WGSL struct, read instead through accessors named after the field.
+/// Lookup fields such as [`Lut1d`], [`Lut3d`], and [`Table`] stay out of the WGSL struct, read instead through accessors named after the field.
 #[macro_export]
 macro_rules! gpu_params {
 	($(#[$attribute:meta])* $vis:vis struct $name:ident { $($(#[$field_attribute:meta])* $field_vis:vis $field:ident: $ty:ty),* $(,)? }) => {
@@ -376,6 +413,8 @@ pub enum RasterKernelLookup<'a> {
 	Lut1d(&'a [Color]),
 	/// A `size x size x size` 3D texture, its entries ordered with x fastest, then y, then z.
 	Lut3d { size: u32, data: &'a [Color] },
+	/// A `width x (entries / width)` 2D texture, its entries in rows.
+	Table { width: u32, data: &'a [[f32; 4]] },
 }
 
 /// Receives a [`RasterKernel`] whose type depends on what it was picked for, such as the pattern a generator renders.
