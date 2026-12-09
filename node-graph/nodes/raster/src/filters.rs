@@ -5,7 +5,7 @@ use crate::raster_kernel::raster_kernel_pipeline;
 use core_types::list::Item;
 use core_types::{Color, Ctx, Interrupt};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::{Adjustment, EffectOperation, Graphic, MinimumMaximumMode, Vector};
+use graphic_types::{Adjustment, EffectOperation, Graphic, MinimumMaximumMode, NoiseDistribution, Vector};
 use vector_types::Gradient;
 use wgpu_executor::WgpuPipelineCache;
 
@@ -187,4 +187,61 @@ fn high_pass<T: ApplyEffect>(
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	apply_effect(content, EffectOperation::HighPass { radius: *radius.element() }, pipeline)
+}
+
+/// Scatters random offsets across the colors of the input graphics, like film grain, fixed in place on the content.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters), version(2))]
+fn speckle<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to speckle.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// How strong the noise is, as a percentage of full brightness: the most a color shifts for uniform noise, or the standard deviation of its shifts for Gaussian noise.
+	#[unit("%")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..100)]
+	#[default(12.5)]
+	amount: Item<f64>,
+	/// How the shifts are spread: evenly up to the amount, or clustered around none so most are subtle and a few are strong.
+	distribution: Item<NoiseDistribution>,
+	/// Whether each pixel's colors all shift together, so the noise changes only their brightness.
+	monochromatic: Item<bool>,
+	/// The random variation of the noise. The same seed always gives the same noise.
+	#[hard(0..)]
+	seed: Item<i64>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	let operation = EffectOperation::Speckle {
+		amount: *amount.element(),
+		distribution: *distribution.element(),
+		monochromatic: *monochromatic.element(),
+		seed: *seed.element(),
+	};
+	apply_effect(content, operation, pipeline)
+}
+
+/// Shows a random scattering of the pixels of the input graphics fully opaque and hides the rest, showing more where the content is more opaque, fixed in place on the content.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
+fn dissolve<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to dissolve.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// The percentage of pixels shown where the content is fully opaque.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	#[default(50.)]
+	opacity: Item<f64>,
+	/// The random variation of the scattering. The same seed always gives the same scattering.
+	#[hard(0..)]
+	seed: Item<i64>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	let operation = EffectOperation::Dissolve {
+		opacity: *opacity.element(),
+		seed: *seed.element(),
+	};
+	apply_effect(content, operation, pipeline)
 }

@@ -19,6 +19,7 @@ pub use artboard::Artboard;
 pub use effects::{
 	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, MinimumMaximumMode, OutlineFill, linked_to_content, stamp_effect,
 };
+pub use filters::NoiseDistribution;
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};
 pub use masks::MaskMode;
 

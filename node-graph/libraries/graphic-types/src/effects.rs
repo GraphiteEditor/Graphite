@@ -4,7 +4,7 @@
 
 use crate::Graphic;
 use crate::adjustment::Adjustment;
-use crate::filters::Convolution;
+use crate::filters::{Convolution, NoiseDistribution};
 use crate::masks::{MaskMode, mask_feather_sigma};
 use core_types::Color;
 use core_types::blending::BlendMode;
@@ -58,6 +58,10 @@ pub enum EffectKind {
 	Sharpen,
 	/// Keeps only the fine details of the content around middle gray.
 	HighPass,
+	/// Scatters random offsets across the content's colors, like film grain.
+	Speckle,
+	/// Shows a random scattering of the content's pixels fully opaque and hides the rest.
+	Dissolve,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -101,6 +105,8 @@ impl std::fmt::Display for EffectKind {
 			Self::MinimumMaximum => "Minimum/Maximum",
 			Self::Sharpen => "Sharpen",
 			Self::HighPass => "High Pass",
+			Self::Speckle => "Speckle",
+			Self::Dissolve => "Dissolve",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -836,6 +842,19 @@ pub enum EffectOperation {
 	HighPass {
 		radius: f64,
 	},
+	Speckle {
+		/// Percent of full brightness.
+		amount: f64,
+		distribution: NoiseDistribution,
+		/// Whether each pixel's colors all take the same offset, so only their brightness changes.
+		monochromatic: bool,
+		seed: i64,
+	},
+	Dissolve {
+		/// Percent of the content that shows where it's fully opaque.
+		opacity: f64,
+		seed: i64,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -902,6 +921,8 @@ impl EffectOperation {
 			Self::MinimumMaximum { .. } => EffectKind::MinimumMaximum,
 			Self::Sharpen { .. } => EffectKind::Sharpen,
 			Self::HighPass { .. } => EffectKind::HighPass,
+			Self::Speckle { .. } => EffectKind::Speckle,
+			Self::Dissolve { .. } => EffectKind::Dissolve,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -928,7 +949,8 @@ impl EffectOperation {
 			Self::MinimumMaximum { radius, .. } => *radius <= 0.,
 			// The four neighbors lie a fixed distance away, so only the blur needs a radius
 			Self::Sharpen { amount, radius, edges_only, .. } => *amount <= 0. || (!*edges_only && *radius <= 0.),
-			Self::HighPass { .. } => false,
+			Self::HighPass { .. } | Self::Dissolve { .. } => false,
+			Self::Speckle { amount, .. } => *amount <= 0.,
 			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Adjustment(_) => false,
 		}
@@ -980,7 +1002,7 @@ impl EffectOperation {
 			// The Sobel taps' diagonal, then a faint pixel's nearest visible color within the square of a pixel around that, plus two pixels for rounding and copies between pixels
 			Self::Sharpen { edges_only: true, .. } => 2. * std::f64::consts::SQRT_2 + 2.,
 			Self::Sharpen { radius, .. } | Self::HighPass { radius } => 3. * radius.max(0.) + 1.,
-			Self::PaintOverlay { .. } | Self::Adjustment(_) => 0.,
+			Self::PaintOverlay { .. } | Self::Speckle { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
 
@@ -1023,6 +1045,8 @@ impl EffectOperation {
 			Self::Emboss { angle, height, amount } => [angle, height, amount].into_iter().for_each(finite),
 			Self::MinimumMaximum { radius, .. } | Self::HighPass { radius } => finite(radius),
 			Self::Sharpen { amount, radius, threshold, .. } => [amount, radius, threshold].into_iter().for_each(finite),
+			Self::Speckle { amount, .. } => finite(amount),
+			Self::Dissolve { opacity, .. } => finite(opacity),
 			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::Adjustment(_) => {}
 		}
 		self
@@ -1146,6 +1170,13 @@ impl EffectOperation {
 				edges_only: false,
 			},
 			EffectKind::HighPass => Self::HighPass { radius: 0. },
+			EffectKind::Speckle => Self::Speckle {
+				amount: 0.,
+				distribution: NoiseDistribution::default(),
+				monochromatic: false,
+				seed: 0,
+			},
+			EffectKind::Dissolve => Self::Dissolve { opacity: 0., seed: 0 },
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
 				blend_mode: BlendMode::default(),
@@ -1407,6 +1438,21 @@ impl EffectOperation {
 				visitor.parameter("edges_only", edges_only, false);
 			}
 			Self::HighPass { radius } => visitor.parameter("radius", radius, 10.),
+			Self::Speckle {
+				amount,
+				distribution,
+				monochromatic,
+				seed,
+			} => {
+				visitor.parameter("amount", amount, 12.5);
+				visitor.parameter("distribution", distribution, NoiseDistribution::default());
+				visitor.parameter("monochromatic", monochromatic, false);
+				visitor.parameter("seed", seed, 0);
+			}
+			Self::Dissolve { opacity, seed } => {
+				visitor.parameter("opacity", opacity, 50.);
+				visitor.parameter("seed", seed, 0);
+			}
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1553,6 +1599,13 @@ mod tests {
 				edges_only: true,
 			},
 			EffectOperation::HighPass { radius: 3. },
+			EffectOperation::Speckle {
+				amount: 30.,
+				distribution: NoiseDistribution::Gaussian,
+				monochromatic: true,
+				seed: 4,
+			},
+			EffectOperation::Dissolve { opacity: 25., seed: 9 },
 			EffectOperation::FindEdges,
 			EffectOperation::MinimumMaximum {
 				radius: 2.5,
@@ -1630,6 +1683,8 @@ mod tests {
 			Solarize,
 			Sharpen,
 			HighPass,
+			Speckle,
+			Dissolve,
 		];
 		for kind in kinds {
 			let operation = EffectOperation::default_for(kind);

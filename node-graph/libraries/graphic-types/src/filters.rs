@@ -1,7 +1,34 @@
 //! The definitions the filter effects share across renderers: each pixel filter as weighted copies of the content shifted by document lengths, which the GPU and SVG each carry out, and the random fields that grain is drawn from, fixed to the cells of the effect space.
 
 use crate::effects::EffectOperation;
+use core_types::graphene_hash::CacheHash;
+use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2, IVec2, UVec2};
+
+/// How the random offsets Speckle gives the colors are spread.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
+#[widget(Radio)]
+pub enum NoiseDistribution {
+	/// Every offset up to the amount is equally likely.
+	#[default]
+	Uniform,
+	/// Offsets cluster around none, with the amount as their standard deviation, so most are subtle and a few reach well past it.
+	Gaussian,
+}
+
+/// For PSD interop, how many standard deviations Gaussian noise reaches, where its tails are cut off.
+pub const GAUSSIAN_NOISE_LIMIT: f32 = 3.5;
+
+/// The largest offset Speckle of `amount` (a fraction) gives a color, as a fraction of full brightness, past which every color would be pushed to black or white anyway.
+pub fn noise_extent(amount: f64, distribution: NoiseDistribution) -> f64 {
+	let deviations = match distribution {
+		NoiseDistribution::Uniform => 1.,
+		NoiseDistribution::Gaussian => GAUSSIAN_NOISE_LIMIT as f64,
+	};
+	(amount.max(0.) * deviations).min(1.)
+}
 
 /// The random fields a seed gives, each hashed apart so the fields of one seed are unrelated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
