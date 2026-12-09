@@ -80,7 +80,6 @@ pub fn feather_parts(distance: f64) -> (f64, f64) {
 	(distance / 2., distance / 6.)
 }
 
-
 /// The most levels a masked radius blur interpolates between down to a document pixel, enough to halve from a radius of 1000 document pixels to one.
 pub const MASKED_RADIUS_BLUR_MAX_LEVELS: usize = 12;
 

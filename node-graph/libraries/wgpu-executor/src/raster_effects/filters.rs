@@ -1,15 +1,15 @@
 //! The passes of the pixel filters, which read the pixels around each one of the content and of what's drawn with it so far, with the kernels of `raster_kernels::filters`.
 
 use super::EffectsPass;
+use crate::raster_kernel::blur_raster;
 use core_types::NodeError;
 use glam::{DMat2, DVec2};
-use graphic_types::{EffectOperation, MinimumMaximumMode, NoiseDistribution};
-use crate::raster_kernel::blur_raster;
 use graphic_types::filters::{
 	Convolution, FieldSampling, RandomField, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, fill_shifts, neighborhood_radii, noise_extent, sharpens_coverage, unsharp,
 };
-use raster_kernels::blur::BlurSpace;
+use graphic_types::{EffectOperation, MinimumMaximumMode, NoiseDistribution};
 use raster_kernels::Lut1d;
+use raster_kernels::blur::BlurSpace;
 use raster_kernels::filters::*;
 use raster_types::{GPU, Raster};
 
@@ -261,11 +261,7 @@ impl EffectsPass<'_> {
 	}
 
 	/// Runs a pass for each run of at most [`MAX_TAPS_PER_PASS`] of the `taps`, each given its taps, how many they are, whether it adds to the result of those before (also given), and whether it's the last.
-	fn in_chunks(
-		&self,
-		taps: &[[f32; 4]],
-		mut pass: impl FnMut(&Self, Lut1d, u32, bool, bool, Option<&Raster<GPU>>) -> Result<Raster<GPU>, NodeError>,
-	) -> Result<Raster<GPU>, NodeError> {
+	fn in_chunks(&self, taps: &[[f32; 4]], mut pass: impl FnMut(&Self, Lut1d, u32, bool, bool, Option<&Raster<GPU>>) -> Result<Raster<GPU>, NodeError>) -> Result<Raster<GPU>, NodeError> {
 		let chunks: Vec<&[[f32; 4]]> = match taps.is_empty() {
 			true => vec![&[]],
 			false => taps.chunks(MAX_TAPS_PER_PASS).collect(),
