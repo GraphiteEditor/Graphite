@@ -6,6 +6,7 @@ use crate::Graphic;
 use crate::adjustment::Adjustment;
 use crate::filters::{Convolution, NoiseDistribution};
 use crate::masks::{MaskMode, mask_feather_sigma};
+use crate::resampling::{RadialBlur, RadialBlurMethod, collapses};
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
@@ -62,6 +63,10 @@ pub enum EffectKind {
 	Speckle,
 	/// Shows a random scattering of the content's pixels fully opaque and hides the rest.
 	Dissolve,
+	/// Smears the content along a line, as if it moved while being captured.
+	MotionBlur,
+	/// Smears the content along circles around a center, or along lines through it.
+	RadialBlur,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -107,6 +112,8 @@ impl std::fmt::Display for EffectKind {
 			Self::HighPass => "High Pass",
 			Self::Speckle => "Speckle",
 			Self::Dissolve => "Dissolve",
+			Self::MotionBlur => "Motion Blur",
+			Self::RadialBlur => "Radial Blur",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -560,9 +567,14 @@ impl Effects {
 		self.effects().map(Effect::operation)
 	}
 
-	/// How far past the content the effects together can paint, in document pixels.
+	/// How far past the content the effects together can paint, in document pixels, leaving out what a radial blur carries the content past it, which [`Self::reach_around`] measures from where the content lies.
 	pub fn reach(&self) -> f64 {
 		self.operations().filter(|operation| !operation.changes_nothing()).map(|operation| operation.reach()).sum()
+	}
+
+	/// How far past the content the effects together can paint, in document pixels, given the `corners` of the content's bounds in the effect space (document lengths from the content's origin).
+	pub fn reach_around(&self, corners: [DVec2; 4]) -> f64 {
+		operations_reach_around(&self.operations().collect::<Vec<_>>(), corners)
 	}
 
 	/// Whether every effect leaves the content as it is, so it draws as though it had none.
@@ -577,6 +589,15 @@ impl Effects {
 	pub fn is_empty(&self) -> bool {
 		self.0.is_empty()
 	}
+}
+
+/// How far past the content the `operations` carried out in order can paint, in document pixels, given the `corners` of the content's bounds in the effect space (document lengths from the content's origin).
+/// Each reaches past what those before it painted, which carries a radial blur farther from its center.
+pub fn operations_reach_around(operations: &[EffectOperation], corners: [DVec2; 4]) -> f64 {
+	operations
+		.iter()
+		.filter(|operation| !operation.changes_nothing())
+		.fold(0., |painted, operation| painted + operation.reach_around(corners, painted))
 }
 
 /// How far an outline of `weight` reaches outside the silhouette's edge and inside it, by where it's aligned.
@@ -855,6 +876,25 @@ pub enum EffectOperation {
 		opacity: f64,
 		seed: i64,
 	},
+	MotionBlur {
+		/// The direction of the line, in degrees counterclockwise from the right.
+		angle: f64,
+		/// How long the line each point is smeared along is, ignoring its sign.
+		distance: f64,
+		/// Whether to blend the colors with their gamma encoding rather than in linear light.
+		gamma: bool,
+	},
+	RadialBlur {
+		/// Whether the content spins around the center or zooms toward it.
+		method: RadialBlurMethod,
+		/// How far the blur smears, by the degrees of a spin or twice the percentage of the distance to the center of a zoom, up to 360.
+		amount: f64,
+		/// Places the unit circle (of diameter 1, centered at the origin) in the effect space, measured from its origin (the content's).
+		/// Its translation is the center the blur spins around or zooms toward, and a spin follows the ellipses it makes of circles around that center.
+		transform: DAffine2,
+		/// Whether to blend the colors with their gamma encoding rather than in linear light.
+		gamma: bool,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -923,6 +963,8 @@ impl EffectOperation {
 			Self::HighPass { .. } => EffectKind::HighPass,
 			Self::Speckle { .. } => EffectKind::Speckle,
 			Self::Dissolve { .. } => EffectKind::Dissolve,
+			Self::MotionBlur { .. } => EffectKind::MotionBlur,
+			Self::RadialBlur { .. } => EffectKind::RadialBlur,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -951,6 +993,9 @@ impl EffectOperation {
 			Self::Sharpen { amount, radius, edges_only, .. } => *amount <= 0. || (!*edges_only && *radius <= 0.),
 			Self::HighPass { .. } | Self::Dissolve { .. } => false,
 			Self::Speckle { amount, .. } => *amount <= 0.,
+			Self::MotionBlur { distance, .. } => *distance == 0.,
+			// A transform collapsing its circle onto a line leaves nothing to act within
+			Self::RadialBlur { amount, transform, .. } => *amount <= 0. || collapses(transform),
 			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Adjustment(_) => false,
 		}
@@ -978,6 +1023,15 @@ impl EffectOperation {
 		paint.into_iter()
 	}
 
+	/// How far past the content this operation can paint, or reads from, in document pixels, given the `corners` of the content's bounds in the effect space
+	/// and how far what the operations before it `painted` reaches past them. Only a radial blur reaches by where the content lies.
+	pub fn reach_around(&self, corners: [DVec2; 4], painted: f64) -> f64 {
+		match self {
+			Self::RadialBlur { method, amount, transform, .. } => RadialBlur::new(*method, *amount, *transform).reach_around(corners, painted),
+			_ => self.reach(),
+		}
+	}
+
 	/// How far past the content this operation can paint, or reads from, in document pixels.
 	pub fn reach(&self) -> f64 {
 		// A Gaussian is negligible past three standard deviations
@@ -1002,6 +1056,10 @@ impl EffectOperation {
 			// The Sobel taps' diagonal, then a faint pixel's nearest visible color within the square of a pixel around that, plus two pixels for rounding and copies between pixels
 			Self::Sharpen { edges_only: true, .. } => 2. * std::f64::consts::SQRT_2 + 2.,
 			Self::Sharpen { radius, .. } | Self::HighPass { radius } => 3. * radius.max(0.) + 1.,
+			// The line reaches half its length each way, past which its box leans half a pixel and its shears interpolate two pixels
+			Self::MotionBlur { distance, .. } => distance.abs() / 2. + 3.,
+			// It reaches as far as `Self::reach_around` measures from where the content lies
+			Self::RadialBlur { .. } => 0.,
 			Self::PaintOverlay { .. } | Self::Speckle { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -1047,6 +1105,13 @@ impl EffectOperation {
 			Self::Sharpen { amount, radius, threshold, .. } => [amount, radius, threshold].into_iter().for_each(finite),
 			Self::Speckle { amount, .. } => finite(amount),
 			Self::Dissolve { opacity, .. } => finite(opacity),
+			Self::MotionBlur { angle, distance, .. } => [angle, distance].into_iter().for_each(finite),
+			Self::RadialBlur { amount, transform, .. } => {
+				finite(amount);
+				let mut values = transform.to_cols_array();
+				values.iter_mut().for_each(finite);
+				*transform = DAffine2::from_cols_array(&values);
+			}
 			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::Adjustment(_) => {}
 		}
 		self
@@ -1177,6 +1242,17 @@ impl EffectOperation {
 				seed: 0,
 			},
 			EffectKind::Dissolve => Self::Dissolve { opacity: 0., seed: 0 },
+			EffectKind::MotionBlur => Self::MotionBlur {
+				angle: 0.,
+				distance: 0.,
+				gamma: false,
+			},
+			EffectKind::RadialBlur => Self::RadialBlur {
+				method: RadialBlurMethod::default(),
+				amount: 0.,
+				transform: DAffine2::IDENTITY,
+				gamma: false,
+			},
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
 				blend_mode: BlendMode::default(),
@@ -1453,6 +1529,17 @@ impl EffectOperation {
 				visitor.parameter("opacity", opacity, 50.);
 				visitor.parameter("seed", seed, 0);
 			}
+			Self::MotionBlur { angle, distance, gamma } => {
+				visitor.parameter("angle", angle, 0.);
+				visitor.parameter("distance", distance, 10.);
+				visitor.parameter("gamma", gamma, false);
+			}
+			Self::RadialBlur { method, amount, transform, gamma } => {
+				visitor.parameter("method", method, RadialBlurMethod::default());
+				visitor.parameter("amount", amount, 10.);
+				visitor.parameter("transform", transform, DAffine2::IDENTITY);
+				visitor.parameter("gamma", gamma, false);
+			}
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1606,6 +1693,17 @@ mod tests {
 				seed: 4,
 			},
 			EffectOperation::Dissolve { opacity: 25., seed: 9 },
+			EffectOperation::MotionBlur {
+				angle: 30.,
+				distance: -12.,
+				gamma: true,
+			},
+			EffectOperation::RadialBlur {
+				method: RadialBlurMethod::Zoom,
+				amount: 40.,
+				transform: DAffine2::from_scale_angle_translation(DVec2::new(2., 1.), 0.3, DVec2::new(5., -7.)),
+				gamma: false,
+			},
 			EffectOperation::FindEdges,
 			EffectOperation::MinimumMaximum {
 				radius: 2.5,
@@ -1685,6 +1783,8 @@ mod tests {
 			HighPass,
 			Speckle,
 			Dissolve,
+			MotionBlur,
+			RadialBlur,
 		];
 		for kind in kinds {
 			let operation = EffectOperation::default_for(kind);

@@ -2162,3 +2162,111 @@ fn speckle_and_dissolve_scatter_by_their_seeds() {
 	let shown = pixels.iter().filter(|pixel| pixel[3] == 255).count();
 	assert!((380..640).contains(&shown), "{shown} of 1024 pixels shown");
 }
+
+#[test]
+fn motion_blurs_smear_along_their_line_only() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(128, 128);
+	let motion_blur = |angle, distance| EffectOperation::MotionBlur { angle, distance, gamma: false };
+
+	// Smeared across by 10, the left edge ramps evenly over the line and a pixel, while the top edge stays hard
+	let Some(pixels) = render_square_with_effects(vec![motion_blur(0., 10.)], 1., 30., 80., size) else { return };
+	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
+	let ramp: Vec<u8> = (22..40).map(|x| pixel(&pixels, size, x, 55)[3]).collect();
+	assert!(ramp.windows(2).all(|pair| pair[0] <= pair[1]), "the edge ramps up: {ramp:?}");
+	assert!(pixel(&pixels, size, 25, 55)[3] > 0 && pixel(&pixels, size, 24, 55)[3] == 0, "the smear reaches half the line past the edge: {ramp:?}");
+	assert!(pixel(&pixels, size, 30, 55)[3].abs_diff(140) < 20, "halfway along the ramp: {ramp:?}");
+	assert_eq!(pixel(&pixels, size, 55, 29)[3], 0);
+	assert_eq!(pixel(&pixels, size, 55, 30), [255; 4]);
+
+	// Negative distances smear like positive ones, and opposite angles alike
+	let Some(negative) = render_square_with_effects(vec![motion_blur(0., -10.)], 1., 30., 80., size) else { return };
+	assert!(negative == pixels);
+	let Some(opposite) = render_square_with_effects(vec![motion_blur(180., 10.)], 1., 30., 80., size) else { return };
+	assert!(opposite == pixels);
+}
+
+#[test]
+fn skewed_motion_blurs_move_with_the_contents_origin() {
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::{ATTR_APPEARANCE, List};
+	use glam::{DMat2, DVec2, IVec2};
+	use graphic_types::{Appearance, Coverage, Effect, EffectOperation, Graphic, Vector, stamp_effect};
+	use rendering::{Render, RenderParams};
+	use vello_gpu::kurbo::Shape;
+
+	// A square around its origin, smeared along a slanted line, then skewed
+	let mut square = Vector::item_from_bezpath(&Rect::new(-16., -16., 16., 16.).to_path(0.1));
+	square.set_attribute(
+		ATTR_APPEARANCE,
+		Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(core_types::Color::WHITE))),
+	);
+	stamp_effect(
+		&mut square,
+		Effect::new(&EffectOperation::MotionBlur {
+			angle: 30.,
+			distance: 12.,
+			gamma: false,
+		}),
+	);
+	let skew = DAffine2::from_mat2(DMat2::from_cols(DVec2::X, DVec2::new(1.5, 1.)));
+
+	let size = UVec2::new(256, 160);
+	let draw_at = |origin: DVec2| {
+		let graphic = Graphic::Vector(Box::new(square.clone().with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(origin) * skew)));
+		render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+	};
+
+	let origin = DVec2::new(100., 70.);
+	let shift = IVec2::new(7, 3);
+	let (Some(before), Some(after)) = (draw_at(origin), draw_at(origin + shift.as_dvec2())) else {
+		return;
+	};
+	let smeared = before.iter().filter(|pixel| (8..248).contains(&pixel[3])).count();
+	assert!(smeared > 300, "the blur smears only {smeared} pixels");
+
+	// Its shears are measured from its origin, so the smear moves along with it
+	let mut worst = 0;
+	for y in 0..size.y - shift.y as u32 {
+		for x in 0..size.x - shift.x as u32 {
+			let (expected, actual) = (pixel(&before, size, x, y), pixel(&after, size, x + shift.x as u32, y + shift.y as u32));
+			worst = worst.max(expected.iter().zip(actual).map(|(&expected, actual)| expected.abs_diff(actual)).max().unwrap_or_default());
+		}
+	}
+	assert!(worst <= 1, "moved by {shift}, the smear differs by up to {worst} levels");
+}
+
+#[test]
+fn radial_blurs_spin_and_zoom_about_their_center_and_reach_where_the_content_lies() {
+	use graphic_types::{EffectOperation, RadialBlurMethod};
+
+	let size = UVec2::new(128, 128);
+	let radial_blur = |method, amount, center: glam::DVec2| EffectOperation::RadialBlur {
+		method,
+		amount,
+		transform: DAffine2::from_translation(center),
+		gamma: false,
+	};
+
+	// Spun about its own middle, the square's middle stays, and its corners sweep past its edges
+	let Some(pixels) = render_square_with_effects(vec![radial_blur(RadialBlurMethod::Spin, 30., glam::DVec2::splat(55.))], 1., 30., 80., size) else {
+		return;
+	};
+	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
+	assert!(pixel(&pixels, size, 75, 28)[3] > 0, "the spin sweeps the corners past the top edge");
+	assert!(pixel(&pixels, size, 31, 31)[3] < 255, "the corners thin out");
+
+	// Spun a quarter turn about the scene's origin, far from the square, it carries the square along an arc well past its bounds, which the effects group reaches
+	let Some(pixels) = render_square_with_effects(vec![radial_blur(RadialBlurMethod::Spin, 90., glam::DVec2::ZERO)], 1., 30., 80., size) else {
+		return;
+	};
+	assert!(pixel(&pixels, size, 77, 7)[3] > 0, "the arc reaches up toward the x axis");
+
+	// Zoomed toward its middle, the square spreads out from its edges
+	let Some(pixels) = render_square_with_effects(vec![radial_blur(RadialBlurMethod::Zoom, 20., glam::DVec2::splat(55.))], 1., 30., 80., size) else {
+		return;
+	};
+	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
+	assert!(pixel(&pixels, size, 29, 55)[3] > 0 && pixel(&pixels, size, 29, 55)[3] < 255, "the zoom spreads the edge");
+}

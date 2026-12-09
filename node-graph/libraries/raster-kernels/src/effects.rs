@@ -805,3 +805,16 @@ impl RasterKernel for VariableBox {
 		Wgsl::function(include_str!("wgsl/effect_variable_box.wgsl"))
 	}
 }
+
+gpu_params! {
+	/// Premultiplied linear-light channels as premultiplied gamma-encoded ones, back from [`PremultipliedLinear`].
+	#[derive(Clone)]
+	pub struct PremultipliedGamma {}
+}
+
+impl RasterKernel for PremultipliedGamma {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_premultiplied_gamma.wgsl"))
+	}
+}
