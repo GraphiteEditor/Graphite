@@ -47,6 +47,8 @@ use std::sync::Arc;
 use vector_types::gradient::{GradientSettings, GradientSpread};
 use vello_gpu::peniko;
 
+mod filters;
+
 /// A borrowed view of one item of ranked content: one index of a `List<T>`'s attributes, or a lone `Item<T>` reading its own envelope.
 /// Lets the per-item render logic serve both the list impls and the `Graphic` leaf variants without cloning.
 pub(crate) enum ItemRef<'a, T> {
@@ -858,11 +860,7 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				}
 
 				// What lies beneath blurs together with the content
-				let beneath = std::mem::take(&mut beneath);
-				if !beneath.is_empty() {
-					filled = filled.map(|filled| primitives.composite_beneath(&filled, &beneath, &full));
-					full = primitives.composite_beneath(&full, &beneath, &full);
-				}
+				primitives.merge_beneath(&mut full, &mut filled, &mut beneath);
 
 				// SVG has no box blur, so a box becomes the Gaussian of the same variance
 				let sigma = if box_blur { (radius * (radius + 1.) / 3.).sqrt() } else { radius };
@@ -1093,6 +1091,15 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				full = masked(&full);
 				beneath.knocked_out = beneath.knocked_out.as_deref().map(&mut masked);
 				beneath.shown_through = beneath.shown_through.as_deref().map(&mut masked);
+			}
+			EffectOperation::Feather { distance } => {
+				// What lies beneath fades together with the content
+				primitives.merge_beneath(&mut full, &mut filled, &mut beneath);
+
+				let strength = primitives.feather_strength(&full, distance * length_scale);
+				let mut faded = |image: &str| primitives.push("feComposite", &format!(r#"in="{image}" in2="{strength}" operator="in""#), "");
+				filled = filled.as_deref().map(&mut faded);
+				full = faded(&full);
 			}
 			EffectOperation::Adjustment(ref adjustment) => {
 				filled = filled.map(|filled| primitives.adjust(&filled, adjustment));

@@ -731,6 +731,27 @@ fn mask<T: ApplyEffect>(
 	)
 }
 
+/// Softens the edges of the input graphics inward, fading them out to nothing at their outlines.
+///
+/// The fade follows the outlines around curves and corners, and parts thinner than the distance fade away entirely.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::masks))]
+fn feather<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to feather.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// How far in from the edges the fade reaches full strength.
+	#[unit(" px")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..100)]
+	#[default(10.)]
+	distance: Item<f64>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	apply_effect(content, EffectOperation::Feather { distance: distance.into_element() }, pipeline)
+}
+
 /// Uploads an image to the GPU and carries out its effects into the pixels, at the image's own resolution, for what comes next to run on the GPU right away.
 #[node_macro::node(category("Raster"), icon("NodeUploadTexture"))]
 fn eager(

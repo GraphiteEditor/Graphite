@@ -43,6 +43,8 @@ pub enum EffectKind {
 	PaintOverlay,
 	/// Shows the content by a graphic's luminance or alpha, hiding it where the graphic is dark or transparent.
 	Mask,
+	/// Fades the content out toward its edges, following its outline around curves and corners.
+	Feather,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -78,6 +80,7 @@ impl std::fmt::Display for EffectKind {
 			Self::BevelAndEmboss => "Bevel & Emboss",
 			Self::PaintOverlay => "Paint Overlay",
 			Self::Mask => "Mask",
+			Self::Feather => "Feather",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -750,6 +753,11 @@ pub enum EffectOperation {
 		feather: f64,
 		invert: bool,
 	},
+	/// Multiplies the content by the strength [`crate::masks::feather_parts`] defines, after what lies beneath the content joins it.
+	Feather {
+		/// How far in from the edges the fade reaches full strength.
+		distance: f64,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -771,6 +779,7 @@ impl EffectOperation {
 			Self::BevelAndEmboss { .. } => EffectKind::BevelAndEmboss,
 			Self::PaintOverlay { .. } => EffectKind::PaintOverlay,
 			Self::Mask { .. } => EffectKind::Mask,
+			Self::Feather { .. } => EffectKind::Feather,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -791,6 +800,7 @@ impl EffectOperation {
 			} => (highlight_color.a() <= 0. && shadow_color.a() <= 0.) || (*size <= 0. && gloss_contour.is_identity()),
 			Self::PaintOverlay { opacity, .. } => *opacity <= 0.,
 			Self::Mask { density, .. } => *density <= 0.,
+			Self::Feather { distance } => *distance <= 0.,
 			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Adjustment(_) => false,
 		}
@@ -827,6 +837,8 @@ impl EffectOperation {
 			Self::BevelAndEmboss { size, soften, .. } => size.max(0.) + soften.max(0.) + 2.,
 			// A feather softens the mask past where it lies
 			Self::Mask { feather, .. } => 3. * mask_feather_sigma(*feather),
+			// A feather paints nothing past the content, but finds edges up to this far past it, which a render cut short there would miss
+			Self::Feather { distance } => distance.max(0.) + 1.,
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -866,6 +878,7 @@ impl EffectOperation {
 				..
 			} => [depth, size, soften, angle, altitude, texture_depth, slope_range].into_iter().for_each(finite),
 			Self::Mask { density, feather, .. } => [density, feather].into_iter().for_each(finite),
+			Self::Feather { distance } => finite(distance),
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => {}
 		}
 		self
@@ -967,6 +980,7 @@ impl EffectOperation {
 				feather: 0.,
 				invert: false,
 			},
+			EffectKind::Feather => Self::Feather { distance: 0. },
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
 				blend_mode: BlendMode::default(),
@@ -1189,6 +1203,7 @@ impl EffectOperation {
 				visitor.parameter("feather", feather, 0.);
 				visitor.parameter("invert", invert, false);
 			}
+			Self::Feather { distance } => visitor.parameter("distance", distance, 10.),
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1321,6 +1336,7 @@ mod tests {
 				blend_mode: BlendMode::Multiply,
 				opacity: 60.,
 			},
+			EffectOperation::Feather { distance: 4.5 },
 			EffectOperation::Adjustment(Adjustment::ColorOverlay {
 				color: Color::GREEN,
 				blend_mode: BlendMode::Screen,
@@ -1378,6 +1394,7 @@ mod tests {
 			ColorLookup,
 			PaintOverlay,
 			Mask,
+			Feather,
 		];
 		for kind in kinds {
 			let operation = EffectOperation::default_for(kind);

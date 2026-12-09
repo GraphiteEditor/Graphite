@@ -12,7 +12,7 @@ use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::effects::{BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes};
-use graphic_types::masks::{mask_density_line, mask_feather_sigma};
+use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, mask_density_line, mask_feather_sigma};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
@@ -239,12 +239,7 @@ impl<'a> EffectsPass<'a> {
 				}
 
 				// What lies beneath blurs together with the content
-				if let Some(beneath) = self.flattened_beneath()? {
-					if let Some(filled) = &self.filled {
-						self.filled = Some(self.composite_beneath(filled, &beneath)?);
-					}
-					self.full = self.composite_beneath(&self.full, &beneath)?;
-				}
+				self.merge_beneath()?;
 
 				self.full = self.blur_image(&self.full, radius, box_blur, gamma)?;
 				if let Some(filled) = &self.filled {
@@ -571,10 +566,46 @@ impl<'a> EffectsPass<'a> {
 					self.beneath.push((mode, masked));
 				}
 			}
+			EffectOperation::Feather { distance } => {
+				// What lies beneath fades together with the content
+				self.merge_beneath()?;
+
+				let strength = self.feather_strength(distance * length_scale)?;
+				let kernel = MaskApply { slope: 1., intercept: 0. };
+				self.full = self.run(&kernel, &[&self.full, &strength])?;
+				if let Some(filled) = &self.filled {
+					self.filled = Some(self.run(&kernel, &[filled, &strength])?);
+				}
+			}
 			EffectOperation::Adjustment(_) => unreachable!("adjustments are gathered into runs"),
 		}
 
 		Ok(())
+	}
+
+	/// Places what lies beneath under the full-strength content and the faded fill, so a filter after it (a blur, a feather, or a pixel filter) processes them together.
+	fn merge_beneath(&mut self) -> Result<(), NodeError> {
+		let Some(beneath) = self.flattened_beneath()? else { return Ok(()) };
+
+		if let Some(filled) = &self.filled {
+			self.filled = Some(self.composite_beneath(filled, &beneath)?);
+		}
+		self.full = self.composite_beneath(&self.full, &beneath)?;
+		Ok(())
+	}
+
+	/// How much a feather of `distance` pixels keeps of the full-strength content at each pixel, from 0 to 1 in every channel, as `feather_parts` defines it.
+	/// O(width × height × log(distance)).
+	fn feather_strength(&self, distance: f64) -> Result<Raster<GPU>, NodeError> {
+		let outside = self.run(&FeatherOutside { footprint_alpha: FEATHER_FOOTPRINT_ALPHA }, &[&self.full])?;
+		let (erosion, sigma) = feather_parts(distance);
+		let to_outside = self.nearest_seeds(&outside, erosion + 2., false)?;
+		let eroded = self.run(&FeatherErode { erosion: erosion as f32 }, &[&to_outside, &outside])?;
+
+		match sigma >= NEGLIGIBLE_LENGTH {
+			true => blur_raster(&eroded, sigma, false, BlurSpace::Premultiplied, self.pipeline),
+			false => Ok(eroded),
+		}
 	}
 
 	/// The straight-alpha raster of the content with its effects carried out: the image shown, with the shadows and glows beneath it blended with each other by their modes over nothing.

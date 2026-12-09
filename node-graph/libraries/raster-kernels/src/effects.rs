@@ -664,3 +664,34 @@ impl RasterKernel for MaskApply {
 		Wgsl::function(include_str!("wgsl/effect_mask_apply.wgsl"))
 	}
 }
+
+gpu_params! {
+	/// The coverage of the area outside the footprint of the content (input 0), where its alpha exceeds `footprint_alpha`, with its edge placed within the texels bordering it by their alpha,
+	/// as `feather_parts` describes it.
+	#[derive(Clone)]
+	pub struct FeatherOutside {
+		pub footprint_alpha: f32,
+	}
+}
+
+impl RasterKernel for FeatherOutside {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_feather_outside.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// How much the footprint eroded by `erosion` texels covers each texel, from its nearest seed outside the footprint (input 0) and the coverage of the area outside it (input 1).
+	#[derive(Clone)]
+	pub struct FeatherErode {
+		pub erosion: f32,
+	}
+}
+
+impl RasterKernel for FeatherErode {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_feather_erode.wgsl"))
+	}
+}
