@@ -615,8 +615,13 @@ pub fn stamp_effect<T>(item: &mut Item<T>, effect: Effect) {
 /// An effect's parameters decoded from its row, the form that renderers carry it out from. Lengths are in document pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EffectOperation {
+	/// Blurs the content after what lies beneath it joins it, evenly or as its radius mask varies the radius: by the interpolation between Gaussians [`crate::masks::masked_radius_blur_interpolation`] defines,
+	/// or as a box blur, by a box at each pixel as wide as its fraction of the radius.
 	Blur {
-		/// The standard deviation of the Gaussian, or the half width of the box.
+		/// Lies in the content's own space, so it moves with the content, with its luminance setting each point's fraction of the radius.
+		/// One that draws nothing, the default, blurs the whole content by the radius.
+		radius_mask: Graphic,
+		/// The standard deviation of the Gaussian, or the half width of the box, where the radius mask is white.
 		radius: f64,
 		/// Whether to average a box of pixels rather than weighting them by a Gaussian.
 		box_blur: bool,
@@ -806,12 +811,18 @@ impl EffectOperation {
 		}
 	}
 
-	/// The graphics this operation draws over the content's pixels, which renderers render for it in order: a paint overlay's paint or an outline's drawn paint.
+	/// Whether this is a blur varying its radius by a radius mask that draws something, rather than blurring the whole content evenly.
+	pub fn varies_blur_radius(&self) -> bool {
+		matches!(self, Self::Blur { radius_mask, .. } if !radius_mask.draws_nothing())
+	}
+
+	/// The graphics this operation draws over the content's pixels, which renderers render for it in order: a paint overlay's paint, an outline's drawn paint, a bevel's texture, a mask's graphic, or a blur's radius mask.
 	pub fn drawn_paints(&self) -> impl Iterator<Item = &Graphic> {
 		let paint = match self {
 			_ if self.changes_nothing() => None,
 			Self::PaintOverlay { paint, .. } => Some(paint),
 			Self::Mask { mask, .. } => Some(mask),
+			Self::Blur { radius_mask, .. } => self.varies_blur_radius().then_some(radius_mask),
 			Self::BevelAndEmboss { texture, .. } => (!matches!(texture, Graphic::None(_) | Graphic::NoneList(_))).then_some(texture),
 			Self::Outline { paint, contour_gradient, .. } => match OutlineFill::of(paint, *contour_gradient) {
 				Some(OutlineFill::Drawn(paint)) => Some(paint),
@@ -888,6 +899,7 @@ impl EffectOperation {
 	fn placeholder(kind: EffectKind) -> Self {
 		match kind {
 			EffectKind::Blur => Self::Blur {
+				radius_mask: Graphic::default(),
 				radius: 0.,
 				box_blur: false,
 				gamma: false,
@@ -1031,8 +1043,9 @@ impl EffectOperation {
 		let glow_color = Color::from(SRGBA8::new(0xff, 0xff, 0xbe, 0xbf));
 
 		match self {
-			Self::Blur { radius, box_blur, gamma } => {
+			Self::Blur { radius_mask, radius, box_blur, gamma } => {
 				visitor.parameter("radius", radius, 0.);
+				visitor.parameter("radius_mask", radius_mask, Graphic::default());
 				visitor.parameter("box_blur", box_blur, false);
 				visitor.parameter("gamma", gamma, false);
 			}
@@ -1247,6 +1260,7 @@ mod tests {
 	fn rows_round_trip_their_operations_eliding_defaults() {
 		let operations = [
 			EffectOperation::Blur {
+				radius_mask: Default::default(),
 				radius: 6.,
 				box_blur: true,
 				gamma: false,
@@ -1337,6 +1351,12 @@ mod tests {
 				opacity: 60.,
 			},
 			EffectOperation::Feather { distance: 4.5 },
+			EffectOperation::Blur {
+				radius_mask: Graphic::from(Color::WHITE),
+				radius: 3.,
+				box_blur: false,
+				gamma: true,
+			},
 			EffectOperation::Adjustment(Adjustment::ColorOverlay {
 				color: Color::GREEN,
 				blend_mode: BlendMode::Screen,
@@ -1425,6 +1445,7 @@ mod tests {
 			knockout: true,
 		};
 		let blur = EffectOperation::Blur {
+			radius_mask: Default::default(),
 			radius: 4.,
 			box_blur: false,
 			gamma: false,

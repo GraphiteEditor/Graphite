@@ -12,11 +12,11 @@ use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::effects::{BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes};
-use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, mask_density_line, mask_feather_sigma};
+use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, MaskMode, feather_parts, mask_density_line, mask_feather_sigma, masked_radius_blur_levels};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
-use raster_kernels::blur::{BlurShape, BlurSpace};
+use raster_kernels::blur::{BlurShape, BlurSpace, variable_box_scale};
 use raster_kernels::effects::*;
 use raster_types::{CPU, GPU, Raster, Storage};
 use rendering::vello_scene_builder::VelloSceneBuilder;
@@ -232,7 +232,23 @@ impl<'a> EffectsPass<'a> {
 		let length_scale = lengths_to_pixels.determinant().abs().sqrt();
 
 		match *operation {
-			EffectOperation::Blur { radius, box_blur, gamma } => {
+			EffectOperation::Blur {
+				ref radius_mask,
+				radius,
+				box_blur,
+				gamma,
+			} => {
+				// The radius mask is rendered over the same pixels, like any drawn paint
+				let radius_mask = match operation.varies_blur_radius() {
+					true => {
+						let rendered = render_paint(self.drawn_paints, radius_mask)?;
+						self.drawn_paints += 1;
+						Some(rendered)
+					}
+					false => None,
+				};
+
+				let document_radius = radius;
 				let radius = radius * length_scale;
 				if radius < NEGLIGIBLE_LENGTH {
 					return Ok(());
@@ -241,9 +257,24 @@ impl<'a> EffectsPass<'a> {
 				// What lies beneath blurs together with the content
 				self.merge_beneath()?;
 
-				self.full = self.blur_image(&self.full, radius, box_blur, gamma)?;
+				let Some(radius_mask) = radius_mask else {
+					self.full = self.blur_image(&self.full, radius, box_blur, gamma)?;
+					if let Some(filled) = &self.filled {
+						self.filled = Some(self.blur_image(filled, radius, box_blur, gamma)?);
+					}
+					return Ok(());
+				};
+
+				// The radius mask's luminance, as SVG's `luminanceToAlpha` weighs it, picks each texel's fraction of the radius
+				let luminance = self.run(&MaskCoverage::new(MaskMode::LuminanceSvg), &[&radius_mask])?;
+				let levels: Vec<f64> = masked_radius_blur_levels(document_radius, length_scale).into_iter().map(|level| level * length_scale).collect();
+				let blur = |pass: &Self, image: &Raster<GPU>| match box_blur {
+					true => pass.variable_box_blur(image, &luminance, radius, gamma),
+					false => pass.masked_radius_blur(image, &luminance, &levels, gamma),
+				};
+				self.full = blur(self, &self.full)?;
 				if let Some(filled) = &self.filled {
-					self.filled = Some(self.blur_image(filled, radius, box_blur, gamma)?);
+					self.filled = Some(blur(self, filled)?);
 				}
 			}
 			EffectOperation::DropShadow {
@@ -592,6 +623,68 @@ impl<'a> EffectsPass<'a> {
 		}
 		self.full = self.composite_beneath(&self.full, &beneath)?;
 		Ok(())
+	}
+
+	/// The `image` blurred at each texel by the interpolation between the Gaussian `levels` (in pixels) that the radius mask's `luminance` picks, in linear light unless `gamma`.
+	/// The levels are summed in gamma on purpose (see `masked_radius_blur_interpolation`).
+	fn masked_radius_blur(&self, image: &Raster<GPU>, luminance: &Raster<GPU>, levels: &[f64], gamma: bool) -> Result<Raster<GPU>, NodeError> {
+		let interpolation = self.run(&MaskedBlurInterpolation::new(levels), &[luminance])?;
+
+		let mut sum: Option<Raster<GPU>> = None;
+		for (index, &sigma) in levels.iter().enumerate() {
+			let blurred = match sigma >= NEGLIGIBLE_LENGTH {
+				true => self.blur_image(image, sigma, false, gamma)?,
+				false => image.clone(),
+			};
+			let kernel = MaskedBlurLevel {
+				level: index as u32,
+				accumulates: sum.is_some(),
+			};
+			let accumulated = self.run(&kernel, &[&blurred, &interpolation, sum.as_ref().unwrap_or(&blurred)])?;
+			sum = Some(accumulated);
+		}
+		Ok(sum.unwrap_or_else(|| image.clone()))
+	}
+
+	/// The `image` box blurred at each texel by its own half width, the fraction of `radius` pixels the radius mask's `luminance` gives, in linear light unless `gamma`.
+	/// Each box sums from running sums (a summed-area table) of whole-number counts, exact at any size, so it's O(width × height × log(width × height)) at any radius.
+	fn variable_box_blur(&self, image: &Raster<GPU>, luminance: &Raster<GPU>, radius: f64, gamma: bool) -> Result<Raster<GPU>, NodeError> {
+		let linear = !gamma;
+		let decoded = match linear {
+			true => Some(self.run(&PremultipliedLinear {}, &[image])?),
+			false => None,
+		};
+		let source = decoded.as_ref().unwrap_or(image);
+		let scale = variable_box_scale((self.size.x as usize) * (self.size.y as usize));
+
+		let mut blurred: Option<Raster<GPU>> = None;
+		for pair in 0..2 {
+			let sums = self.running_sums(source, pair, scale)?;
+			let kernel = VariableBox {
+				radius_x: radius as f32,
+				radius_y: radius as f32,
+				scale: scale as f32,
+				pair,
+				linear,
+			};
+			let next = self.run(&kernel, &[blurred.as_ref().unwrap_or(image), luminance, &sums])?;
+			blurred = Some(next);
+		}
+		Ok(blurred.expect("the box blurs two pairs of channels"))
+	}
+
+	/// The running sums (a summed-area table) of two channels of the `image`, red and green for `pair` 0 and blue and alpha for 1, counted in `scale` steps from 0 to 1.
+	/// Each pass sums blocks 16 times as long along an axis.
+	fn running_sums(&self, image: &Raster<GPU>, pair: u32, scale: f64) -> Result<Raster<GPU>, NodeError> {
+		let mut sums = self.run(&VariableBoxDigits { pair, scale: scale as f32 }, &[image])?;
+		for (vertical, length) in [(false, self.size.x), (true, self.size.y)] {
+			let mut block = 1;
+			while block < length {
+				sums = self.run(&VariableBoxRunningSums { block: block as i32, vertical }, &[&sums])?;
+				block *= 16;
+			}
+		}
+		Ok(sums)
 	}
 
 	/// How much a feather of `distance` pixels keeps of the full-strength content at each pixel, from 0 to 1 in every channel, as `feather_parts` defines it.

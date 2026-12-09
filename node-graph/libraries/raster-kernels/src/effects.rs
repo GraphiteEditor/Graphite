@@ -8,7 +8,7 @@ use core_types::transfer_curve::TransferCurve;
 use glam::DAffine2;
 use graphic_types::effects::{GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill};
 use graphic_types::filters::{FieldSampling, RandomField};
-use graphic_types::masks::MaskMode;
+use graphic_types::masks::{MaskMode, masked_radius_blur_interpolation};
 
 /// A color as the premultiplied, gamma-encoded channels the passes work with, carried in a [`Color`] to be passed to them.
 pub fn premultiplied_gamma_channels(color: Color) -> Color {
@@ -693,5 +693,115 @@ impl RasterKernel for FeatherErode {
 	const INPUTS: usize = 2;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(include_str!("wgsl/effect_feather_erode.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// Premultiplied gamma-encoded channels as premultiplied linear-light ones, which a box blur in linear light sums.
+	#[derive(Clone)]
+	pub struct PremultipliedLinear {}
+}
+
+impl RasterKernel for PremultipliedLinear {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_premultiplied_linear.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// The level below a masked radius blur's luminance (input 0, in alpha) and the share of the level above, from the `blends` table of each 8-bit code's,
+	/// in red and green, matching `masked_radius_blur_interpolation`.
+	#[derive(Clone)]
+	pub struct MaskedBlurInterpolation {
+		pub blends: Lut1d,
+	}
+}
+
+impl MaskedBlurInterpolation {
+	/// The kernel interpolating between the masked radius blur's `levels` (from `masked_radius_blur_levels`).
+	pub fn new(levels: &[f64]) -> Self {
+		let blends = (0..=255_u8)
+			.map(|code| {
+				let (below, above_parts) = masked_radius_blur_interpolation(code, levels);
+				Color::from_rgbaf32_unchecked(below as f32, above_parts as f32 / 255., 0., 0.)
+			})
+			.collect();
+		Self { blends: Lut1d(blends) }
+	}
+}
+
+impl RasterKernel for MaskedBlurInterpolation {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_masked_blur_interpolation.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// Adds a masked radius blur's `level` (input 0), weighed by its share of each texel's interpolation (input 1), to the sum so far (input 2) if it `accumulates`.
+	#[derive(Clone)]
+	pub struct MaskedBlurLevel {
+		pub level: u32,
+		pub accumulates: bool,
+	}
+}
+
+impl RasterKernel for MaskedBlurLevel {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_masked_blur_level.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// The counts of two channels of the image (red and green for `pair` 0, blue and alpha for 1) in `scale` steps from 0 to 1, as the low digits of a masked box blur's running sums.
+	#[derive(Clone)]
+	pub struct VariableBoxDigits {
+		pub pair: u32,
+		pub scale: f32,
+	}
+}
+
+impl RasterKernel for VariableBoxDigits {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_variable_box_digits.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// Adds to each texel's running sums those ending each `block` before it along x, or y if `vertical`, within a block 16 times as long.
+	#[derive(Clone)]
+	pub struct VariableBoxRunningSums {
+		pub block: i32,
+		pub vertical: bool,
+	}
+}
+
+impl RasterKernel for VariableBoxRunningSums {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_variable_box_running_sums.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// Box blurs two channels (red and green for `pair` 0, blue and alpha for 1, taking red and green from input 0) of each texel by its own half width,
+	/// the fraction of the radius in texels its map's luminance (input 1) gives, from the running sums (input 2) counting in `scale` steps, encoded to gamma in the second pass if `linear`.
+	#[derive(Clone)]
+	pub struct VariableBox {
+		pub radius_x: f32,
+		pub radius_y: f32,
+		pub scale: f32,
+		pub pair: u32,
+		pub linear: bool,
+	}
+}
+
+impl RasterKernel for VariableBox {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_variable_box.wgsl"))
 	}
 }
