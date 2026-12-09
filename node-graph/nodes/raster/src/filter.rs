@@ -57,3 +57,44 @@ impl RasterKernel for MedianWindow {
 		Wgsl::function(include_str!("wgsl/median_filter.wgsl"))
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use core_types::Color;
+	use core_types::ops::{Convert, ConvertAsync};
+	use core_types::transform::Footprint;
+	use raster_types::{CPU, Image};
+	use wgpu_executor::WgpuExecutor;
+	use wgpu_executor::shader_runtime::raster_kernel_runtime::RasterKernelRuntime;
+
+	async fn median_of_row(executor: &WgpuExecutor, pipeline: &WgpuPipelineCache, values: &[f32], radius: f64) -> Vec<f32> {
+		let data = values.iter().map(|&value| Color::from_rgbaf32_unchecked(value, value, value, 1.)).collect();
+		let image = Image {
+			width: values.len() as u32,
+			height: 1,
+			data,
+		};
+		let gpu: Raster<GPU> = Raster::<CPU>::new_cpu(image).convert(Footprint::DEFAULT, executor.clone());
+
+		let filtered = median_filter((), Item::new_from_element(gpu), radius.into(), Item::new_from_element(pipeline.clone())).unwrap();
+		let raster: Raster<CPU> = filtered.into_element().convert(Footprint::DEFAULT, executor.clone()).await;
+		raster.data.iter().map(|color| color.r()).collect()
+	}
+
+	// Both the small window's ranking and the wider window's digit by digit search, which every backend must compile, WebGL2's GLSL ES 3.0 included
+	#[test]
+	fn median_picks_the_middle_value_of_each_window() {
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			let small = median_of_row(&executor, &pipeline, &[0.1, 0.9, 0.5], 1.).await;
+			assert!((small[1] - 0.5).abs() < 1e-3, "{small:?}");
+
+			let wide = median_of_row(&executor, &pipeline, &[0.2, 0.8, 0.4, 0.6, 0.1], 2.).await;
+			assert!((wide[0] - 0.4).abs() < 1e-3 && (wide[2] - 0.4).abs() < 1e-3, "{wide:?}");
+		});
+	}
+}
