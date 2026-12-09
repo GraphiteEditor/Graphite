@@ -3,7 +3,7 @@
 //! Each renderer decodes the rows into [`EffectOperation`]s and carries them out its own way, at the resolution of each render.
 
 use crate::Graphic;
-use crate::adjustment::Adjustment;
+use crate::adjustment::{Adjustment, ChannelShuffle};
 use crate::blend_if::BlendIfRanges;
 use crate::filters::{Convolution, NoiseDistribution};
 use crate::masks::{MaskMode, mask_feather_sigma};
@@ -15,7 +15,7 @@ use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
 use core_types::graphene_hash::CacheHash;
-use core_types::list::{ATTR_EFFECTS, ATTR_OPACITY, ATTR_OPACITY_FILL, Item, List};
+use core_types::list::{ATTR_EFFECTS, ATTR_OPACITY, ATTR_OPACITY_FILL, Item, ItemAttributeValues, List};
 use core_types::transfer_curve::{TransferCurve, TransferCurveEvaluator};
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2, DVec3};
@@ -117,6 +117,8 @@ pub enum EffectKind {
 	PhotoFilter,
 	ColorLookup,
 	Solarize,
+	/// Takes each channel's level from another channel or a constant, as 'Into Channels' and 'From Channels' do.
+	ShuffleChannels,
 }
 
 impl std::fmt::Display for EffectKind {
@@ -175,6 +177,7 @@ impl std::fmt::Display for EffectKind {
 			Self::PhotoFilter => "Photo Filter",
 			Self::ColorLookup => "Color Lookup",
 			Self::Solarize => "Solarize",
+			Self::ShuffleChannels => "Shuffle Channels",
 		})
 	}
 }
@@ -846,10 +849,63 @@ pub fn contour_gradient_position(distance: f32, start: f32, span: f32) -> f32 {
 /// Appends an effect to the item's list, after those already applied to it, recording the item's transform at that point.
 /// Like a stroke's transform, it sets the space the effect's lengths and angles are measured in, so transforms applied later carry and scale the effect.
 pub fn stamp_effect<T>(item: &mut Item<T>, effect: Effect) {
-	let transform = stamped_transform(item.attribute_cloned_or_default(ATTR_TRANSFORM));
-	item.attribute_mut_or_insert_default::<Effects>(ATTR_EFFECTS)
-		.0
-		.push(Item::new_from_element(effect).with_attribute(ATTR_TRANSFORM, transform));
+	stamp_effect_on(item.attributes_mut(), effect);
+}
+
+/// Like [`stamp_effect`], given the item's attributes.
+pub fn stamp_effect_on(attributes: &mut ItemAttributeValues, effect: Effect) {
+	let transform = stamped_transform(attributes.get::<DAffine2>(ATTR_TRANSFORM).copied().unwrap_or_default());
+	let effects = attributes.get_or_insert_default_mut::<Effects>(ATTR_EFFECTS);
+
+	// A channel shuffle right after another merges into it, since the two make one shuffle
+	if let Some(shuffle) = channel_shuffle(&effect)
+		&& let Some(last) = effects.len().checked_sub(1).and_then(|index| effects.0.element_mut(index))
+		&& let Some(earlier) = channel_shuffle(last)
+	{
+		*last = Effect::new(&EffectOperation::Adjustment(Adjustment::ShuffleChannels(earlier.then(shuffle))));
+		return;
+	}
+
+	effects.0.push(Item::new_from_element(effect).with_attribute(ATTR_TRANSFORM, transform));
+}
+
+/// The channel shuffle the effect carries out, if it's one.
+fn channel_shuffle(effect: &Effect) -> Option<ChannelShuffle> {
+	if effect.kind() != EffectKind::ShuffleChannels {
+		return None;
+	}
+	match effect.operation() {
+		EffectOperation::Adjustment(Adjustment::ShuffleChannels(shuffle)) => Some(shuffle),
+		_ => None,
+	}
+}
+
+/// Gives `edit` the attributes of the item a graphic's effects go on.
+/// That's the one item the graphic holds, which keeps the handling of its own kind (an image's adjustments reach even its fully transparent pixels) and stays an image for 'Flatten Raster' to take out,
+/// unless the graphic's own effects or fill, which act before effects appended to the graphic, would then act after them.
+pub fn with_effects_holder<R>(graphic: &mut Item<Graphic>, edit: impl FnOnce(&mut ItemAttributeValues) -> R) -> R {
+	let envelope_has_effects = graphic.attribute::<Effects>(ATTR_EFFECTS).is_some_and(|effects| !effects.is_empty());
+	let envelope_acts_first = envelope_has_effects || graphic.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) != 1.;
+
+	if !envelope_acts_first && let Some(attributes) = lone_item_attributes(graphic.element_mut()) {
+		return edit(attributes);
+	}
+	edit(graphic.attributes_mut())
+}
+
+/// The attributes of the one item a graphic holds, or `None` if it holds a list.
+fn lone_item_attributes(graphic: &mut Graphic) -> Option<&mut ItemAttributeValues> {
+	Some(match graphic {
+		Graphic::Graphic(item) => item.attributes_mut(),
+		Graphic::Vector(item) => item.attributes_mut(),
+		Graphic::RasterCPU(item) => item.attributes_mut(),
+		Graphic::RasterGPU(item) => item.attributes_mut(),
+		Graphic::Color(item) => item.attributes_mut(),
+		Graphic::Gradient(item) => item.attributes_mut(),
+		Graphic::Generator(item) => item.attributes_mut(),
+		Graphic::Text(item) => item.attributes_mut(),
+		_ => return None,
+	})
 }
 
 /// The graphic a paint input's wire carries, without the attributes of its envelope but for the effects stamped on it, such as an adjustment applied to the paint as a graphic.
@@ -1886,6 +1942,7 @@ impl EffectOperation {
 			}),
 			EffectKind::ColorLookup => Self::Adjustment(Adjustment::ColorLookup { lut_file: Default::default() }),
 			EffectKind::Solarize => Self::Adjustment(Adjustment::Solarize),
+			EffectKind::ShuffleChannels => Self::Adjustment(Adjustment::ShuffleChannels(ChannelShuffle::IDENTITY)),
 		}
 	}
 
@@ -2899,6 +2956,7 @@ mod tests {
 			PhotoFilter,
 			ColorLookup,
 			Solarize,
+			ShuffleChannels,
 			PaintOverlay,
 		];
 		for kind in kinds {

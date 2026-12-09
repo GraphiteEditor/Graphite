@@ -541,8 +541,13 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		],
 	},
 	NodeReplacement {
-		node: graphene_std::raster_nodes::std_nodes::channels_to_image::IDENTIFIER,
+		node: graphene_std::raster_nodes::channels::into_channels::IDENTIFIER,
+		aliases: &["raster_nodes::adjustments::ImageToChannelsNode"],
+	},
+	NodeReplacement {
+		node: graphene_std::raster_nodes::channels::from_channels::IDENTIFIER,
 		aliases: &[
+			"raster_nodes::std_nodes::ChannelsToImageNode",
 			"raster_nodes::std_nodes::CombineChannelsNode",
 			"graphene_raster_nodes::std_nodes::CombineChannelsNode",
 			"graphene_std::raster::CombineChannelsNode",
@@ -1556,13 +1561,13 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		}
 	}
 
-	// The "Split Vec2", "Split Vector2", and "Split Channels" wrapper networks became the multi-output `vec2_to_numbers` and `image_to_channels` proto nodes.
+	// The "Split Vec2", "Split Vector2", and "Split Channels" wrapper networks became the multi-output `vec2_to_numbers` and `into_channels` proto nodes.
 	// A wrapper saved before these gained a hidden primary output had each field one output lower, so its wires shift up by one.
 	// Pre-pass for the same reason as the Brush, Transform, and Image migrations above: replacing the outer network impl orphans its child paths.
 	let split_wrapper_replacements = [
 		("Split Vec2", graphene_std::math_nodes::vec_2_to_numbers::IDENTIFIER),
 		("Split Vector2", graphene_std::math_nodes::vec_2_to_numbers::IDENTIFIER),
-		("Split Channels", graphene_std::raster_nodes::adjustments::image_to_channels::IDENTIFIER),
+		("Split Channels", graphene_std::raster_nodes::channels::into_channels::IDENTIFIER),
 	];
 	for (old_reference, new_identifier) in split_wrapper_replacements {
 		let split_nodes: Vec<(NodeId, Vec<NodeId>)> = document
@@ -1608,7 +1613,7 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		}
 	}
 
-	// The standalone "Extract XY" and "Extract Channel" nodes were removed in favor of the multi-output "Vec2 to Numbers" and "Image to Channels" nodes.
+	// The standalone "Extract XY" and "Extract Channel" nodes were removed in favor of the multi-output "Vec2 to Numbers" and "Into Channels" nodes.
 	// Convert each to its replacement, moving its downstream wires to the field output for the axis or channel it extracted.
 	const EXTRACT_XY: [&str; 2] = ["graphene_core::extract_xy::ExtractXyNode", "graphene_core::ops::ExtractXyNode"];
 	const EXTRACT_CHANNEL: [&str; 4] = [
@@ -1627,7 +1632,7 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 			if EXTRACT_XY.contains(&name) {
 				Some((*node_id, path, graphene_std::math_nodes::vec_2_to_numbers::IDENTIFIER, "Extract XY"))
 			} else if EXTRACT_CHANNEL.contains(&name) {
-				Some((*node_id, path, graphene_std::raster_nodes::adjustments::image_to_channels::IDENTIFIER, "Extract Channel"))
+				Some((*node_id, path, graphene_std::raster_nodes::channels::into_channels::IDENTIFIER, "Extract Channel"))
 			} else {
 				None
 			}

@@ -103,14 +103,15 @@ pub fn channel_curves(adjustment: &Adjustment, size: usize) -> Option<[Vec<f32>;
 }
 
 /// Whether every color keeps its alpha to within half an 8-bit level.
-/// Only a per-channel adjustment's alpha curve can change it, since the kernels of the others all keep alpha.
+/// A per-channel adjustment changes it by its alpha curve, and of the others, only a channel shuffle can.
 pub fn preserves_alpha(adjustment: &Adjustment) -> bool {
 	const LEVELS: usize = 256;
 
-	channel_curves(adjustment, LEVELS).is_none_or(|[.., alpha]| {
-		let identity = |index: usize| index as f32 / (LEVELS - 1) as f32;
-		alpha.iter().enumerate().all(|(index, value)| (value - identity(index)).abs() <= 0.5 / 255.)
-	})
+	let Some([.., alpha]) = channel_curves(adjustment, LEVELS) else {
+		return !adjustment.may_change_alpha();
+	};
+	let identity = |index: usize| index as f32 / (LEVELS - 1) as f32;
+	alpha.iter().enumerate().all(|(index, value)| (value - identity(index)).abs() <= 0.5 / 255.)
 }
 
 /// Receives the kernel carrying out an [`Adjustment`], which has its own type for each adjustment.
@@ -226,6 +227,8 @@ pub fn visit_kernel<V: AdjustmentVisitor>(adjustment: &Adjustment, visitor: V) -
 		}
 		Adjustment::Invert => visitor.visit(Invert),
 		Adjustment::Solarize => visitor.visit(Solarize),
+		Adjustment::ShuffleChannels(shuffle) if *shuffle == settings::ChannelShuffle::IDENTITY => visitor.unchanged(),
+		Adjustment::ShuffleChannels(shuffle) => visitor.visit(ShuffleChannels(*shuffle)),
 		Adjustment::Threshold { min_luminance, max_luminance } => visitor.visit(Threshold {
 			min_luminance: (min_luminance / 100.) as f32,
 			max_luminance: (max_luminance / 100.) as f32,
@@ -1121,6 +1124,21 @@ impl MapColor for Solarize {
 
 	fn encode_step(&self, steps: &mut AdjustmentSteps) {
 		steps.push(StepKind::Solarize, []);
+	}
+}
+
+/// Takes each channel's gamma-encoded level from another channel or a constant.
+struct ShuffleChannels(settings::ChannelShuffle);
+
+impl MapColor for ShuffleChannels {
+	fn map_cpu(&self, color: Color) -> Color {
+		let [red, green, blue, alpha] = self.0.apply(color.to_gamma_srgb_channels());
+		Color::from_gamma_srgb_channels(red, green, blue, alpha)
+	}
+
+	fn encode_step(&self, steps: &mut AdjustmentSteps) {
+		// Each source as its place in the order red, green, blue, alpha, 0, 1, which the shader picks it by
+		steps.push(StepKind::ShuffleChannels, [self.0.sources().map(|source| source as u32 as f32)]);
 	}
 }
 
@@ -2059,6 +2077,7 @@ mod tests {
 	fn adjustments_changing_alpha_are_known_to_without_running_their_kernels() {
 		use core_types::transfer_curve::TransferCurve;
 		use glam::DVec2;
+		use graphic_types::adjustment::ChannelSource;
 		use graphic_types::effects::{EffectKind, EffectOperation};
 
 		let kinds = [
@@ -2118,8 +2137,21 @@ mod tests {
 			curves(TransferCurve::default(), diagonal),
 		];
 
-		for adjustment in defaults.iter().chain(&settings) {
-			assert_eq!(adjustment.may_change_alpha(), !preserves_alpha(adjustment), "{adjustment:?}");
+		// A shuffle changes alpha exactly when the alpha takes another source
+		let shuffles = [
+			[ChannelSource::Red, ChannelSource::Blue, ChannelSource::Blue, ChannelSource::Alpha],
+			[ChannelSource::Alpha, ChannelSource::Alpha, ChannelSource::Alpha, ChannelSource::One],
+			[ChannelSource::Red, ChannelSource::Red, ChannelSource::Red, ChannelSource::Zero],
+			[ChannelSource::Blue, ChannelSource::Zero, ChannelSource::One, ChannelSource::Red],
+		]
+		.map(|sources| Adjustment::ShuffleChannels(settings::ChannelShuffle::from_sources(sources)));
+
+		// Each kernel, run on translucent and opaque colors, keeps their alpha exactly when the adjustment is known to
+		let colors = [Color::from_rgbaf32_unchecked(0.2, 0.5, 0.8, 0.4), Color::from_rgbaf32_unchecked(0.9, 0.1, 0.3, 1.)];
+		for adjustment in defaults.iter().chain(&settings).chain(&shuffles) {
+			let keeps_alpha = colors.iter().all(|color| (adjust_color(adjustment, *color).a() - color.a()).abs() <= 0.5 / 255.);
+			assert_eq!(adjustment.may_change_alpha(), !keeps_alpha, "{adjustment:?}");
+			assert_eq!(preserves_alpha(adjustment), keeps_alpha, "{adjustment:?}");
 		}
 	}
 }

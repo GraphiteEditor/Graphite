@@ -53,5 +53,10 @@ tsify = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Local dependencies
+rendering = { workspace = true }
+wgpu-executor = { workspace = true }
+
+# Workspace dependencies
 tokio = { workspace = true }
 futures = { workspace = true }

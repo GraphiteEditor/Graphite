@@ -17,8 +17,8 @@ use graphene_std::gradient::Gradient;
 use graphene_std::list::{INTERNAL_ATTRIBUTE_PREFIX, Item, List, NodeIdPath};
 use graphene_std::math::float_noise::round_away_float_noise;
 use graphene_std::raster::{
-	AdjustmentChannel, CellularDistanceFunction, CellularReturnType, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior,
-	NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
+	AdjustmentChannel, CellularDistanceFunction, CellularReturnType, ChannelSource, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, MandelbrotExterior, MandelbrotFractal,
+	MandelbrotInterior, NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
 };
 use graphene_std::raster_types::{CPU, GPU, Raster};
 use graphene_std::text::TextAlign;
@@ -425,6 +425,7 @@ macro_rules! inspectable_types {
 			List<PointSpacingType>,
 			List<StringCapitalization>,
 			List<TextDenomination>,
+			List<ChannelSource>,
 			List<DesaturateMethod>,
 			List<RedGreenBlue>,
 			List<RelativeAbsolute>,
@@ -486,6 +487,7 @@ macro_rules! inspectable_types {
 			Item<PointSpacingType>,
 			Item<StringCapitalization>,
 			Item<TextDenomination>,
+			Item<ChannelSource>,
 			Item<DesaturateMethod>,
 			Item<RedGreenBlue>,
 			Item<RelativeAbsolute>,
@@ -1301,6 +1303,7 @@ impl_table_item_layout_for_choice_enum!(
 	PointSpacingType,
 	StringCapitalization,
 	TextDenomination,
+	ChannelSource,
 	DesaturateMethod,
 	RedGreenBlue,
 	RelativeAbsolute,
@@ -1497,6 +1500,7 @@ macro_rules! known_item_types {
 			PointSpacingType,
 			StringCapitalization,
 			TextDenomination,
+			ChannelSource,
 			DesaturateMethod,
 			RedGreenBlue,
 			RelativeAbsolute,
