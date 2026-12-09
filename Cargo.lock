@@ -2714,7 +2714,6 @@ dependencies = [
  "math-nodes",
  "node-macro",
  "path-bool-nodes",
- "raster-kernels",
  "raster-nodes",
  "rendering",
  "repeat-nodes",
@@ -8130,7 +8129,6 @@ dependencies = [
  "log",
  "node-macro",
  "ollev",
- "raster-kernels",
  "raster-types",
  "vector-types",
 ]
