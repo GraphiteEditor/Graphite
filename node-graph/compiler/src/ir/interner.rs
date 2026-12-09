@@ -2,6 +2,8 @@ use super::{IrIdentifierId, IrNameId, IrTypeId};
 use crate::content_hash::ContentHash;
 use crate::description::TypeDescription;
 use crate::interner::Interner;
+use crate::types::{TypeHandle, TypeKind};
+use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IrType {
@@ -17,6 +19,7 @@ pub(crate) struct IrInterner {
 	identifiers: Interner<Box<str>, IrIdentifierId>,
 	names: Interner<Box<str>, IrNameId>,
 	types: Interner<IrType, IrTypeId>,
+	handles: FxHashMap<TypeHandle, IrTypeId>,
 }
 
 impl IrInterner {
@@ -49,6 +52,26 @@ impl IrInterner {
 			TypeDescription::List(element) => IrType::List(self.intern_description(element)),
 		};
 		self.intern_type(ty)
+	}
+
+	pub(crate) fn intern_handle(&mut self, handle: TypeHandle) -> IrTypeId {
+		if let Some(&id) = self.handles.get(&handle) {
+			return id;
+		}
+
+		let ty = match handle.kind() {
+			TypeKind::Generic(name) => IrType::Generic(self.intern_name(name)),
+			TypeKind::Concrete(name) => IrType::Concrete(self.intern_name(name)),
+			TypeKind::Function { argument, output } => IrType::Function {
+				argument: self.intern_handle(argument),
+				output: self.intern_handle(output),
+			},
+			TypeKind::Item(element) => IrType::Item(self.intern_handle(element)),
+			TypeKind::List(element) => IrType::List(self.intern_handle(element)),
+		};
+		let id = self.intern_type(ty);
+		self.handles.insert(handle, id);
+		id
 	}
 
 	pub(crate) fn function(&mut self, argument: IrTypeId, output: IrTypeId) -> IrTypeId {

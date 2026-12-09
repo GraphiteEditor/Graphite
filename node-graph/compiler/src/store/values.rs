@@ -1,5 +1,7 @@
 use crate::content_hash::ContentHash;
-use crate::ids::{TypeId, ValueSlot};
+use crate::description::{ConstantDescription, ValueDescription};
+use crate::ids::ValueSlot;
+use crate::types::TypeHandle;
 use std::any::Any;
 use std::sync::Arc;
 
@@ -10,10 +12,24 @@ pub(crate) enum Constant {
 }
 
 pub(crate) struct Value {
-	pub(crate) ty: TypeId,
+	pub(crate) ty: TypeHandle,
 	pub(crate) hash: ContentHash,
 	pub(crate) payload: Arc<dyn Any + Send + Sync>,
 	pub(crate) constant: Option<Constant>,
+}
+
+impl From<ValueDescription> for Value {
+	fn from(description: ValueDescription) -> Self {
+		Self {
+			ty: TypeHandle::from_description(&description.ty),
+			hash: description.hash,
+			payload: description.payload,
+			constant: description.constant.map(|constant| match constant {
+				ConstantDescription::Integer(integer) => Constant::Integer(integer),
+				ConstantDescription::Text(text) => Constant::Text(text.into()),
+			}),
+		}
+	}
 }
 
 #[derive(Default)]

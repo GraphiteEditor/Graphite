@@ -3,25 +3,22 @@ mod multimap;
 mod network;
 #[cfg(test)]
 mod tests;
-mod types;
 mod value_log;
 mod values;
 
 use crate::content_hash::ContentHash;
-use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription, ValueDescription};
-use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NameId, NetworkId, NetworkLocation, NodeId, StoreId, TypeId, ValueCell, ValueRole, ValueSlot};
+use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
+use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, StoreId, ValueCell, ValueRole, ValueSlot};
 use crate::interner::Interner;
 use crate::link::LinkedTargets;
 use crate::sink::{GraphSink, SinkError};
+use crate::types::TypeHandle;
 use graph::{Graph, HashContext};
 use network::{CompileMetadata, NodeAttributes};
 use std::any::Any;
 use std::sync::Arc;
-use types::TypeInterner;
 
 pub(crate) use network::{Implementation, Injection, Input, Network, Node, upstream_nodes};
-pub(crate) use types::Type;
-use values::Constant;
 
 pub(crate) use values::Value;
 
@@ -30,7 +27,6 @@ pub struct Store {
 	graph: Graph,
 	identifiers: Interner<Box<str>, IdentifierId>,
 	context_names: Interner<Box<str>, ContextNameId>,
-	types: TypeInterner,
 }
 
 impl Default for Store {
@@ -40,7 +36,6 @@ impl Default for Store {
 			graph: Graph::default(),
 			identifiers: Interner::default(),
 			context_names: Interner::default(),
-			types: TypeInterner::default(),
 		}
 	}
 }
@@ -140,14 +135,6 @@ impl<'store> Snapshot<'store> {
 		self.store.graph.value(slot)
 	}
 
-	pub(crate) fn ty(self, id: TypeId) -> Type {
-		self.store.types.get(id)
-	}
-
-	pub(crate) fn type_name(self, id: NameId) -> &'store str {
-		self.store.types.name(id)
-	}
-
 	pub(crate) fn identifier(self, id: IdentifierId) -> &'store str {
 		self.store.identifiers.get(id)
 	}
@@ -162,7 +149,6 @@ impl Store {
 		self.graph.refresh(&HashContext {
 			identifiers: &self.identifiers,
 			context_names: &self.context_names,
-			types: &self.types,
 			linked,
 		});
 		Snapshot { store: self }
@@ -195,30 +181,15 @@ impl Store {
 		}
 	}
 
-	fn value_from(&mut self, description: ValueDescription) -> Value {
-		Value {
-			ty: self.types.intern(description.ty),
-			hash: description.hash,
-			payload: description.payload,
-			constant: description.constant.map(|constant| match constant {
-				ConstantDescription::Integer(integer) => Constant::Integer(integer),
-				ConstantDescription::Text(text) => Constant::Text(text.into()),
-			}),
-		}
-	}
-
 	fn input_from(&mut self, description: InputDescription) -> Input {
 		match description {
 			InputDescription::Node { node, output } => Input::Node { node, output },
-			InputDescription::Value(value) => {
-				let value = self.value_from(value);
-				Input::Value(self.graph.insert_value(value))
-			}
+			InputDescription::Value(value) => Input::Value(self.graph.insert_value(value.into())),
 			InputDescription::Import { index } => Input::Import { index },
 			InputDescription::Scope(key) => Input::Scope(self.intern_identifier(key)),
 			InputDescription::Reflection { reflection, ty } => Input::Reflection {
 				reflection,
-				ty: self.types.intern(ty),
+				ty: TypeHandle::from_description(&ty),
 			},
 		}
 	}
@@ -234,7 +205,7 @@ impl Store {
 			implementation,
 			inputs: description.inputs.into_iter().map(|input| self.input_from(input)).collect(),
 			attributes: NodeAttributes {
-				call_argument: self.types.intern(description.call_argument),
+				call_argument: TypeHandle::from_description(&description.call_argument),
 				visible: description.visible,
 			},
 			compile_metadata: self.compile_metadata_from(description.compile_metadata),
@@ -295,8 +266,7 @@ impl GraphSink for Store {
 		}
 
 		if let InputDescription::Value(value) = description {
-			let value = self.value_from(value);
-			return self.graph.set_value_input(location, id, index, value);
+			return self.graph.set_value_input(location, id, index, value.into());
 		}
 
 		let input = self.input_from(description);
@@ -328,11 +298,11 @@ impl GraphSink for Store {
 
 		let key = self.intern_identifier(key);
 		let injection = injection.map(|injection| match injection {
-			ScopeInjection::Node { node, ty } => Injection::Node { node, ty: self.types.intern(ty) },
-			ScopeInjection::Value(value) => {
-				let value = self.value_from(value);
-				Injection::Value(self.graph.insert_value(value))
-			}
+			ScopeInjection::Node { node, ty } => Injection::Node {
+				node,
+				ty: TypeHandle::from_description(&ty),
+			},
+			ScopeInjection::Value(value) => Injection::Value(self.graph.insert_value(value.into())),
 		});
 		self.graph.set_scope_injection(location, key, injection)
 	}
@@ -344,7 +314,7 @@ impl GraphSink for Store {
 	fn set_call_argument(&mut self, location: NetworkLocation, id: NodeId, call_argument: TypeDescription) -> Result<(), SinkError> {
 		self.graph.node(location, id)?;
 
-		let call_argument = self.types.intern(call_argument);
+		let call_argument = TypeHandle::from_description(&call_argument);
 		self.graph.edit_attributes(location, id, |attributes| attributes.call_argument = call_argument)
 	}
 }

@@ -1,17 +1,15 @@
 use super::Graph;
 use crate::content_hash::{ContentHash, ContentHasher};
-use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, TypeId, ValueRole};
+use crate::ids::{ContextNameId, HashTarget, IdentifierId, Link, NetworkLocation, NodeId, ValueRole};
 use crate::interner::Interner;
 use crate::link::LinkedTargets;
 use crate::store::network::{Implementation, Injection, Input, Network, upstream_nodes};
-use crate::store::types::TypeInterner;
 use rustc_hash::FxHashSet;
 use std::hash::Hash;
 
 pub(crate) struct HashContext<'a> {
 	pub(crate) identifiers: &'a Interner<Box<str>, IdentifierId>,
 	pub(crate) context_names: &'a Interner<Box<str>, ContextNameId>,
-	pub(crate) types: &'a TypeInterner,
 	pub(crate) linked: &'a dyn LinkedTargets,
 }
 
@@ -29,10 +27,6 @@ impl HashContext<'_> {
 		hashes.sort_unstable_by_key(|hash| hash.0);
 		hashes.dedup();
 		hashes
-	}
-
-	fn ty(&self, id: TypeId) -> ContentHash {
-		self.types.content_hash(id)
 	}
 }
 
@@ -131,7 +125,7 @@ impl Graph {
 					Implementation::Network(network) => ("Network", self.network_hash(NetworkLocation::Definition(network))).hash(&mut hasher),
 					Implementation::Linked { link, transparent } => ("Linked", context.linked_network(link), transparent).hash(&mut hasher),
 				}
-				(context.ty(node.attributes.call_argument), node.attributes.visible).hash(&mut hasher);
+				(node.attributes.call_argument.content_hash(), node.attributes.visible).hash(&mut hasher);
 
 				let metadata = &node.compile_metadata;
 				(
@@ -157,7 +151,7 @@ impl Graph {
 				let mut injections: Vec<_> = network
 					.scope_injections
 					.iter()
-					.map(|(&key, &injection)| (context.identifier(key), self.injection_hash(location, injection, context)))
+					.map(|(&key, &injection)| (context.identifier(key), self.injection_hash(location, injection)))
 					.collect();
 				injections.sort_unstable_by_key(|&(key, ..)| key.0);
 				("ScopeInjections", injections).hash(&mut hasher);
@@ -211,21 +205,21 @@ impl Graph {
 		match *input {
 			Input::Node { node, output } => ContentHash::of(&("Node", self.node_hash(location, node), output)),
 			Input::Value(slot) => match (self.value(slot), role) {
-				(Some(value), ValueRole::Parameter) => ContentHash::of(&("Parameter", context.ty(value.ty))),
-				(Some(value), ValueRole::Constant) => ContentHash::of(&("Constant", context.ty(value.ty), value.hash)),
+				(Some(value), ValueRole::Parameter) => ContentHash::of(&("Parameter", value.ty.content_hash())),
+				(Some(value), ValueRole::Constant) => ContentHash::of(&("Constant", value.ty.content_hash(), value.hash)),
 				(None, _) => missing(),
 			},
 			Input::Import { index } => ContentHash::of(&("Import", index)),
 			Input::Scope(key) => ContentHash::of(&("Scope", context.identifier(key))),
-			Input::Reflection { reflection, ty } => ContentHash::of(&("Reflection", reflection, context.ty(ty))),
+			Input::Reflection { reflection, ty } => ContentHash::of(&("Reflection", reflection, ty.content_hash())),
 		}
 	}
 
-	fn injection_hash(&self, location: NetworkLocation, injection: Injection, context: &HashContext) -> ContentHash {
+	fn injection_hash(&self, location: NetworkLocation, injection: Injection) -> ContentHash {
 		match injection {
-			Injection::Node { node, ty } => ContentHash::of(&("Node", self.node_hash(location, node), context.ty(ty))),
+			Injection::Node { node, ty } => ContentHash::of(&("Node", self.node_hash(location, node), ty.content_hash())),
 			Injection::Value(slot) => match self.value(slot) {
-				Some(value) => ContentHash::of(&("Value", context.ty(value.ty), value.hash)),
+				Some(value) => ContentHash::of(&("Value", value.ty.content_hash(), value.hash)),
 				None => missing(),
 			},
 		}
