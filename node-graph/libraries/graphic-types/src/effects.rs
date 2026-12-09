@@ -6,7 +6,7 @@ use crate::Graphic;
 use crate::adjustment::Adjustment;
 use crate::filters::{Convolution, NoiseDistribution};
 use crate::masks::{MaskMode, mask_feather_sigma};
-use crate::resampling::{RadialBlur, RadialBlurMethod, collapses};
+use crate::resampling::{FrameWarp, RadialBlur, RadialBlurMethod, collapses, corners_in_order};
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
@@ -67,6 +67,14 @@ pub enum EffectKind {
 	MotionBlur,
 	/// Smears the content along circles around a center, or along lines through it.
 	RadialBlur,
+	/// Turns the content within a circle, the most at its center.
+	Twirl,
+	/// Squeezes the content toward the center of a circle, or pushes it out.
+	Pinch,
+	/// Bulges the content out from the center of a circle as if wrapped around a ball, or sinks it.
+	Spherize,
+	/// Wraps the content within a square around its center, or unwraps it.
+	PolarCoordinates,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -114,6 +122,10 @@ impl std::fmt::Display for EffectKind {
 			Self::Dissolve => "Dissolve",
 			Self::MotionBlur => "Motion Blur",
 			Self::RadialBlur => "Radial Blur",
+			Self::Twirl => "Twirl",
+			Self::Pinch => "Pinch",
+			Self::Spherize => "Spherize",
+			Self::PolarCoordinates => "Polar Coordinates",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -895,6 +907,30 @@ pub enum EffectOperation {
 		/// Whether to blend the colors with their gamma encoding rather than in linear light.
 		gamma: bool,
 	},
+	/// Acts within the ellipse its `transform` makes of the unit circle (of diameter 1, centered at the origin) in the effect space, like Pinch and Spherize.
+	Twirl {
+		/// Degrees, which the center turns through.
+		angle: f64,
+		transform: DAffine2,
+	},
+	Pinch {
+		/// Percent.
+		amount: f64,
+		transform: DAffine2,
+	},
+	/// If `cylindrical`, acts within an endless band as wide as the square around the ellipse, bending along the transform's x axis.
+	Spherize {
+		/// Percent.
+		amount: f64,
+		cylindrical: bool,
+		transform: DAffine2,
+	},
+	/// Wraps the square from -0.5 to 0.5 that its `transform` places in the effect space around the ellipse inscribed in it, clearing what lies outside the square.
+	PolarCoordinates {
+		/// Whether it unwraps the content from around the square's center rather than wrapping it around.
+		inverse: bool,
+		transform: DAffine2,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -965,6 +1001,10 @@ impl EffectOperation {
 			Self::Dissolve { .. } => EffectKind::Dissolve,
 			Self::MotionBlur { .. } => EffectKind::MotionBlur,
 			Self::RadialBlur { .. } => EffectKind::RadialBlur,
+			Self::Twirl { .. } => EffectKind::Twirl,
+			Self::Pinch { .. } => EffectKind::Pinch,
+			Self::Spherize { .. } => EffectKind::Spherize,
+			Self::PolarCoordinates { .. } => EffectKind::PolarCoordinates,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -994,8 +1034,12 @@ impl EffectOperation {
 			Self::HighPass { .. } | Self::Dissolve { .. } => false,
 			Self::Speckle { amount, .. } => *amount <= 0.,
 			Self::MotionBlur { distance, .. } => *distance == 0.,
-			// A transform collapsing its circle onto a line leaves nothing to act within
+			// A transform collapsing its circle or square onto a line leaves nothing to act within
 			Self::RadialBlur { amount, transform, .. } => *amount <= 0. || collapses(transform),
+			Self::Twirl { angle, transform } => *angle == 0. || collapses(transform),
+			Self::Pinch { amount, transform } | Self::Spherize { amount, transform, .. } => *amount == 0. || collapses(transform),
+			// It clears what lies outside its square, which is everything where the square collapses
+			Self::PolarCoordinates { .. } => false,
 			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Adjustment(_) => false,
 		}
@@ -1024,10 +1068,11 @@ impl EffectOperation {
 	}
 
 	/// How far past the content this operation can paint, or reads from, in document pixels, given the `corners` of the content's bounds in the effect space
-	/// and how far what the operations before it `painted` reaches past them. Only a radial blur reaches by where the content lies.
+	/// and how far what the operations before it `painted` reaches past them. Only a radial blur and a warp reach by where the content lies.
 	pub fn reach_around(&self, corners: [DVec2; 4], painted: f64) -> f64 {
 		match self {
 			Self::RadialBlur { method, amount, transform, .. } => RadialBlur::new(*method, *amount, *transform).reach_around(corners, painted),
+			_ if let Some((warp, transform)) = FrameWarp::of(self) => warp.reach_around(transform, corners_in_order(corners), painted),
 			_ => self.reach(),
 		}
 	}
@@ -1058,8 +1103,8 @@ impl EffectOperation {
 			Self::Sharpen { radius, .. } | Self::HighPass { radius } => 3. * radius.max(0.) + 1.,
 			// The line reaches half its length each way, past which its box leans half a pixel and its shears interpolate two pixels
 			Self::MotionBlur { distance, .. } => distance.abs() / 2. + 3.,
-			// It reaches as far as `Self::reach_around` measures from where the content lies
-			Self::RadialBlur { .. } => 0.,
+			// They reach as far as `Self::reach_around` measures from where the content lies
+			Self::RadialBlur { .. } | Self::Twirl { .. } | Self::Pinch { .. } | Self::Spherize { .. } | Self::PolarCoordinates { .. } => 0.,
 			Self::PaintOverlay { .. } | Self::Speckle { .. } | Self::Dissolve { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -1070,6 +1115,11 @@ impl EffectOperation {
 			if !length.is_finite() {
 				*length = 0.;
 			}
+		};
+		let finite_transform = |transform: &mut DAffine2| {
+			let mut values = transform.to_cols_array();
+			values.iter_mut().for_each(finite);
+			*transform = DAffine2::from_cols_array(&values);
 		};
 
 		match &mut self {
@@ -1108,10 +1158,17 @@ impl EffectOperation {
 			Self::MotionBlur { angle, distance, .. } => [angle, distance].into_iter().for_each(finite),
 			Self::RadialBlur { amount, transform, .. } => {
 				finite(amount);
-				let mut values = transform.to_cols_array();
-				values.iter_mut().for_each(finite);
-				*transform = DAffine2::from_cols_array(&values);
+				finite_transform(transform);
 			}
+			Self::Twirl { angle, transform } => {
+				finite(angle);
+				finite_transform(transform);
+			}
+			Self::Pinch { amount, transform } | Self::Spherize { amount, transform, .. } => {
+				finite(amount);
+				finite_transform(transform);
+			}
+			Self::PolarCoordinates { transform, .. } => finite_transform(transform),
 			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::Adjustment(_) => {}
 		}
 		self
@@ -1252,6 +1309,23 @@ impl EffectOperation {
 				amount: 0.,
 				transform: DAffine2::IDENTITY,
 				gamma: false,
+			},
+			EffectKind::Twirl => Self::Twirl {
+				angle: 0.,
+				transform: DAffine2::IDENTITY,
+			},
+			EffectKind::Pinch => Self::Pinch {
+				amount: 0.,
+				transform: DAffine2::IDENTITY,
+			},
+			EffectKind::Spherize => Self::Spherize {
+				amount: 0.,
+				cylindrical: false,
+				transform: DAffine2::IDENTITY,
+			},
+			EffectKind::PolarCoordinates => Self::PolarCoordinates {
+				inverse: false,
+				transform: DAffine2::IDENTITY,
 			},
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
@@ -1540,6 +1614,23 @@ impl EffectOperation {
 				visitor.parameter("transform", transform, DAffine2::IDENTITY);
 				visitor.parameter("gamma", gamma, false);
 			}
+			Self::Twirl { angle, transform } => {
+				visitor.parameter("angle", angle, 50.);
+				visitor.parameter("transform", transform, DAffine2::IDENTITY);
+			}
+			Self::Pinch { amount, transform } => {
+				visitor.parameter("amount", amount, 50.);
+				visitor.parameter("transform", transform, DAffine2::IDENTITY);
+			}
+			Self::Spherize { amount, cylindrical, transform } => {
+				visitor.parameter("amount", amount, 100.);
+				visitor.parameter("cylindrical", cylindrical, false);
+				visitor.parameter("transform", transform, DAffine2::IDENTITY);
+			}
+			Self::PolarCoordinates { inverse, transform } => {
+				visitor.parameter("inverse", inverse, false);
+				visitor.parameter("transform", transform, DAffine2::IDENTITY);
+			}
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1704,6 +1795,23 @@ mod tests {
 				transform: DAffine2::from_scale_angle_translation(DVec2::new(2., 1.), 0.3, DVec2::new(5., -7.)),
 				gamma: false,
 			},
+			EffectOperation::Twirl {
+				angle: -200.,
+				transform: DAffine2::from_scale_angle_translation(DVec2::new(80., 40.), 0.3, DVec2::new(5., 6.)),
+			},
+			EffectOperation::Pinch {
+				amount: -30.,
+				transform: DAffine2::from_scale(DVec2::splat(50.)),
+			},
+			EffectOperation::Spherize {
+				amount: 60.,
+				cylindrical: true,
+				transform: DAffine2::from_translation(DVec2::new(-3., 4.)) * DAffine2::from_angle(std::f64::consts::FRAC_PI_2),
+			},
+			EffectOperation::PolarCoordinates {
+				inverse: true,
+				transform: DAffine2::from_cols_array(&[30., 0., 10., 20., 15., 10.]),
+			},
 			EffectOperation::FindEdges,
 			EffectOperation::MinimumMaximum {
 				radius: 2.5,
@@ -1785,6 +1893,10 @@ mod tests {
 			Dissolve,
 			MotionBlur,
 			RadialBlur,
+			Twirl,
+			Pinch,
+			Spherize,
+			PolarCoordinates,
 		];
 		for kind in kinds {
 			let operation = EffectOperation::default_for(kind);

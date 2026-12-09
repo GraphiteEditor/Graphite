@@ -1,6 +1,7 @@
-//! Effects that resample the content from elsewhere than nearby, like blurs along lines and arcs, measured in the effect space:
+//! Effects that resample the content from elsewhere than nearby, like blurs along lines and arcs and warps within frames of reference, measured in the effect space:
 //! document lengths from the content's origin, along the document's axes.
 
+use crate::effects::{EffectOperation, Effects};
 use core_types::graphene_hash::CacheHash;
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2};
@@ -224,6 +225,549 @@ fn nearer_y_axis(vector: DVec2) -> Option<bool> {
 	((x - y).abs() > x.max(y) * 1e-9).then_some(y > x)
 }
 
+/// The placement of the unit square on `bounds` in a space that `transform` maps into another, which is the frame of content with those bounds in its own space.
+pub fn frame_of_bounds([min, max]: [DVec2; 2], transform: DAffine2) -> DAffine2 {
+	transform * DAffine2::from_translation(min) * DAffine2::from_scale(max - min)
+}
+
+/// The frame of reference of an effect, like the content's extent or a warp's square: a parallelogram placed in the pixels the effect runs on.
+/// Positions within it are measured in the effect space's units from its center along its sides, its local space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectFrame {
+	/// Places the frame's unit square in the pixels.
+	pub to_pixels: DAffine2,
+	/// How long the frame's sides are, in the effect space.
+	pub size: DVec2,
+	/// The effect space's origin, which is the content's, in the frame's local space. Procedural displacements measure their patterns from it.
+	pub origin: DVec2,
+}
+
+impl EffectFrame {
+	/// The frame with the unit square that `placement` puts in the effect space, in the pixels that `effect_to_pixels` maps that space into. `None` where it collapses.
+	pub fn new(placement: DAffine2, effect_to_pixels: DAffine2) -> Option<Self> {
+		let size = DVec2::new(placement.matrix2.x_axis.length(), placement.matrix2.y_axis.length());
+		let to_pixels = effect_to_pixels * placement;
+
+		// The placement is tested alone too, since a turned space can leave a rounding residue in the product where its own determinant is 0
+		if !placement.is_finite() || collapses(&placement) || collapses(&to_pixels) {
+			return None;
+		}
+
+		let origin = (placement.inverse().transform_point2(DVec2::ZERO) - DVec2::splat(0.5)) * size;
+		Some(Self { to_pixels, size, origin })
+	}
+
+	/// The bounding box of the frame in the pixels.
+	pub fn pixel_bounds(&self) -> [DVec2; 2] {
+		let corners = [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE].map(|corner| self.to_pixels.transform_point2(corner));
+		[corners.into_iter().reduce(DVec2::min).unwrap_or_default(), corners.into_iter().reduce(DVec2::max).unwrap_or_default()]
+	}
+
+	/// This frame in other pixels, which `transform` maps these pixels into.
+	pub fn placed(&self, transform: DAffine2) -> Self {
+		Self {
+			to_pixels: transform * self.to_pixels,
+			..*self
+		}
+	}
+
+	/// The map from the frame's local space into the pixels.
+	pub fn local_to_pixels(&self) -> DAffine2 {
+		self.to_pixels * DAffine2::from_translation(DVec2::splat(0.5)) * DAffine2::from_scale(self.size.recip())
+	}
+
+	/// The map from the pixels into the frame's local space.
+	pub fn pixels_to_local(&self) -> DAffine2 {
+		self.local_to_pixels().inverse()
+	}
+
+	/// Half a pixel along each of the frame's sides, in its local space.
+	pub fn half_pixel(&self) -> DVec2 {
+		let local_to_pixels = self.local_to_pixels().matrix2;
+		0.5 / DVec2::new(local_to_pixels.x_axis.length(), local_to_pixels.y_axis.length())
+	}
+
+	/// How far a pixel reaches from its center along each of the frame's sides, in its local space: half a pixel on an upright frame, and farther on a turned one, which its corners reach past.
+	pub fn pixel_extent(&self) -> DVec2 {
+		let pixels_to_local = self.pixels_to_local().matrix2;
+		0.5 * (pixels_to_local.x_axis.abs() + pixels_to_local.y_axis.abs())
+	}
+
+	/// Whether a point in the local space lies within the frame.
+	pub fn contains(&self, local: DVec2) -> bool {
+		let half = self.size / 2.;
+		local.x.abs() <= half.x && local.y.abs() <= half.y
+	}
+}
+
+/// For PSD interop, how much farther than itself the center of a full pinch reads from.
+pub const PINCH_STRENGTH: f64 = 100. / 128.;
+
+/// For PSD interop, the twirl angle in degrees matching PSD's whole-degree `angle`, which PSD turns by as if a radian were 57 degrees.
+pub fn twirl_angle_from_psd(angle: i32) -> f64 {
+	(angle as f64 / 57.).to_degrees()
+}
+
+/// The frame a warp acts within: the square from -0.5 to 0.5 that its `transform` places in the effect space, holding the ellipse it makes of the unit circle.
+/// It's placed in the pixels that `effect_to_pixels` maps that space into, and is `None` where it collapses.
+pub fn warp_frame(transform: DAffine2, effect_to_pixels: DAffine2) -> Option<EffectFrame> {
+	EffectFrame::new(transform * DAffine2::from_translation(DVec2::splat(-0.5)), effect_to_pixels)
+}
+
+/// How many sides the polygon around a warp's ellipse has, bounding where it paints to within half a percent of the ellipse's size.
+const ELLIPSE_BOUND_SIDES: usize = 32;
+
+/// How many pixels apart a warp's frame's opposite sides lie at least for tracing the boundary of a region within it to bound what the region reads.
+/// Across a thinner frame, the traced samples lie too far apart in it to follow the warp, like wrapping turning a whole revolution between two.
+const MIN_TRACED_FRAME_PIXELS: f64 = 2.;
+
+/// Where Spherize reads a point `distance` from its middle from, as a share of the way to its edge (from 0 to 1), for an `amount` bending fully at 1 or -1.
+/// Below -1 it reads past the edge, and above about 2.75 it reads across the middle, where it's negative.
+fn spherize_bend(distance: f64, amount: f64) -> f64 {
+	match amount >= 0. {
+		true => distance + amount * ((2. / std::f64::consts::PI) * distance.asin() - distance),
+		false => distance - amount * ((std::f64::consts::FRAC_PI_2 * distance).sin() - distance),
+	}
+}
+
+/// The most a Spherize cylinder of `amount` moves a point along its row, as a share of half its band's width, among points from `near` to `far` of the way out from the band's middle.
+/// The shift grows from none at the middle to its peak, where the bend's slope is 1, then falls back to none at the edge, so it's largest at the peak or the end nearer it.
+fn largest_bend_shift(amount: f64, near: f64, far: f64) -> f64 {
+	let steepest = 2. / std::f64::consts::PI;
+	let peak = if amount >= 0. { (1. - steepest * steepest).sqrt() } else { steepest * steepest.acos() };
+
+	let shift = |distance: f64| (spherize_bend(distance, amount) - distance).abs();
+	[near, far, peak.clamp(near, far)].into_iter().map(shift).fold(0., f64::max)
+}
+
+/// A warp within its frame (see [`warp_frame`]), which shows at each point the content from where [`FrameWarp::source`] maps it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FrameWarp {
+	/// Turns the content around the frame's center by up to an angle in radians, the most at the center and none at the edge of the ellipse inscribed in the frame, which turns as if it were a circle.
+	Twirl { angle: f64 },
+	/// Squeezes the content toward the frame's center within the ellipse inscribed in it, or pushes it out for a negative amount, as PSD does from -1 to 1. Past them, it grows stronger until it folds the content over, reading from past the ellipse or across its center.
+	Pinch { amount: f64 },
+	// For PSD interop, PSD's Normal mode is a sphere, its Horizontal Only is a cylinder, and its Vertical Only is a cylinder with the transform turned 90°
+	/// Bulges the content out from the frame's center within the ellipse inscribed in it, or sinks it for a negative amount, as PSD does from -1 to 1. Past them, it grows stronger until it folds the content over (see [`spherize_bend`]).
+	/// If `cylindrical`, it bends only along the frame's x axis, within a band as wide as the frame.
+	Spherize { amount: f64, cylindrical: bool },
+	/// Wraps the content around the frame's center, its top edge gathering at the center and its bottom edge running around the rim, or unwraps it from there if `inverse`. It clears what lies outside the frame.
+	Polar { inverse: bool },
+}
+
+impl FrameWarp {
+	/// The warp an operation carries out, if it's one of the frame warps, with the transform placing its frame (see [`warp_frame`]).
+	pub fn of(operation: &EffectOperation) -> Option<(Self, DAffine2)> {
+		Some(match *operation {
+			EffectOperation::Twirl { angle, transform } => (Self::Twirl { angle: angle.to_radians() }, transform),
+			EffectOperation::Pinch { amount, transform } => (Self::Pinch { amount: amount / 100. }, transform),
+			EffectOperation::Spherize { amount, cylindrical, transform } => (Self::Spherize { amount: amount / 100., cylindrical }, transform),
+			EffectOperation::PolarCoordinates { inverse, transform } => (Self::Polar { inverse }, transform),
+			_ => return None,
+		})
+	}
+
+	/// How far past the content the warp can paint in the effect space, on top of what's `painted` past the `corners` of its bounds there (in order around them), given the `transform` placing its frame there.
+	/// Unwrapping paints across the frame, a cylinder across its band along the rows through what's painted, and the others within its ellipse, bounded by a polygon around it.
+	pub fn reach_around(&self, transform: DAffine2, corners: [DVec2; 4], painted: f64) -> f64 {
+		// A collapsed frame paints nothing
+		if collapses(&transform) {
+			return 0.;
+		}
+
+		let outline: Vec<DVec2> = match *self {
+			Self::Polar { inverse: true } => [DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y].map(|corner| corner - 0.5).to_vec(),
+			Self::Spherize { cylindrical: true, .. } => {
+				// The band's rows from the first through what's painted to the last, in the frame's unit square
+				let to_unit = transform.inverse();
+				let rows = corners.map(|corner| to_unit.transform_point2(corner).y);
+				let spread = painted * to_unit.matrix2.row(1).length();
+				let first = rows.into_iter().fold(f64::INFINITY, f64::min) - spread;
+				let last = rows.into_iter().fold(f64::NEG_INFINITY, f64::max) + spread;
+
+				vec![DVec2::new(-0.5, first), DVec2::new(0.5, first), DVec2::new(-0.5, last), DVec2::new(0.5, last)]
+			}
+			_ => {
+				// Its corners lie half a side's turn off the axes, so those beside each axis lie on the frame's sides rather than past them
+				let sides = ELLIPSE_BOUND_SIDES as f64;
+				let radius = 0.5 / (std::f64::consts::PI / sides).cos();
+				let corner = |index: usize| DVec2::from_angle(std::f64::consts::TAU * (index as f64 + 0.5) / sides) * radius;
+				(0..ELLIPSE_BOUND_SIDES).map(corner).collect()
+			}
+		};
+
+		outline.into_iter().map(|point| distance_outside(transform.transform_point2(point), corners)).fold(0., f64::max)
+	}
+
+	/// The part of its input, in pixels, that the warp reads to produce `output` (in pixels), within its `frame` there.
+	pub fn source_region(&self, output: [DVec2; 2], frame: &EffectFrame) -> [DVec2; 2] {
+		let (to_local, to_pixels) = (frame.pixels_to_local(), frame.local_to_pixels());
+
+		let read = match *self {
+			// Each row of a cylinder's band reads from along itself, however far the band runs past the frame
+			Self::Spherize { cylindrical: true, amount } => {
+				let half = frame.size.x / 2.;
+				let [min, max] = local_bounds(output, to_local);
+				if min.x >= half || max.x <= -half {
+					return output;
+				}
+
+				// How far out from the band's middle the output reaches across it, within the band
+				let (low, high) = (min.x.max(-half) / half, max.x.min(half) / half);
+				let near = if low <= 0. && high >= 0. { 0. } else { low.abs().min(high.abs()) };
+				let far = low.abs().max(high.abs());
+
+				// It moves those points along their rows by at most the bend's largest shift among them, plus a pixel that interpolating reads past it
+				let shift = largest_bend_shift(amount, near, far) * half;
+				let reach = (to_pixels.matrix2.x_axis * shift).abs() + 1.;
+				[output[0] - reach, output[1] + reach]
+			}
+			Self::Pinch { .. } | Self::Spherize { cylindrical: false, .. } => match self.radial_source_region(output, frame) {
+				Some(read) => read,
+				None => return output,
+			},
+			_ => {
+				// Only the output within a pixel of the frame reads elsewhere, as past it the content stays as it is or clears
+				let [frame_min, frame_max] = frame.pixel_bounds();
+				let within = intersection(output, [frame_min - 1., frame_max + 1.]);
+				if within[0].cmpgt(within[1]).any() {
+					return output;
+				}
+
+				// Where the warp tears, or across a frame too thin for the traced samples to follow how fast the warp changes, the boundary doesn't bound what it reads, which may lie anywhere in the frame.
+				// How thin it is is the least distance between its opposite sides, its area over the length of the longest side.
+				let sides = frame.to_pixels.matrix2;
+				let thin = sides.determinant().abs() / sides.x_axis.length().max(sides.y_axis.length()) < MIN_TRACED_FRAME_PIXELS;
+
+				// Wrapping also reads across the seam where its source lies within a pixel's extent of the left or right side, which happens less than 2π extents from the seam.
+				let seam_reach = DVec2::X * std::f64::consts::TAU * frame.pixel_extent().x;
+				let [min, max] = local_bounds(within, to_local);
+				if thin || self.tears_within([min - seam_reach, max + seam_reach]) {
+					frame.pixel_bounds()
+				} else {
+					let read = traced_bounds(within, |point, include| include(to_pixels.transform_point2(self.source(to_local.transform_point2(point), frame.size))));
+					match self {
+						Self::Polar { .. } => intersection(read, frame.pixel_bounds()),
+						_ => read,
+					}
+				}
+			}
+		};
+
+		// A read that misses the frame adds nothing
+		match read[0].cmple(read[1]).all() {
+			true => union(output, read),
+			false => output,
+		}
+	}
+
+	/// The part of its input, in pixels, that a radial warp (Pinch, or Spherize as a sphere) reads to produce `output` (in pixels) within its ellipse, or `None` where the output misses the ellipse.
+	/// Each point reads its offset from the center scaled, so the reads lie both along the output's directions (or the opposite ones) as far as its distances read from, and within its corners scaled alike.
+	fn radial_source_region(&self, output: [DVec2; 2], frame: &EffectFrame) -> Option<[DVec2; 2]> {
+		// The output's corners, and where they lie where the ellipse is the unit circle
+		let half = frame.size / 2.;
+		let to_circle = DAffine2::from_scale(half.recip()) * frame.pixels_to_local();
+		let [min, max] = output;
+		let pixel_corners = [min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
+		let corners = pixel_corners.map(|corner| to_circle.transform_point2(corner));
+
+		// How far from the center the output spans within the ellipse, past which the content stays as it is
+		let nearest = distance_outside(DVec2::ZERO, corners);
+		let farthest = corners.into_iter().map(DVec2::length).fold(0., f64::max).min(1.);
+		if nearest >= 1. {
+			return None;
+		}
+
+		// The output's corners scaled about the center as much as the nearest and farthest points scale theirs, which bound how much those between do
+		let center = frame.local_to_pixels().transform_point2(DVec2::ZERO);
+		let scales = [nearest, farthest].map(|distance| self.radial_scale(distance));
+		let scaled = pixel_corners.into_iter().flat_map(|corner| scales.map(|scale| center + (corner - center) * scale));
+		let within_scaled_corners = scaled.fold([DVec2::INFINITY, DVec2::NEG_INFINITY], |[low, high], point| [low.min(point), high.max(point)]);
+
+		// The least and most distances those read from, negative across the center, at the ends or where the warp turns back between them
+		let turning_points = self.radial_turning_points().into_iter().filter(|distance| (nearest..=farthest).contains(distance));
+		let reads = [nearest, farthest].into_iter().chain(turning_points).map(|distance| self.radial_read(distance));
+		let (least, most) = reads.fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), read| (least.min(read), most.max(read)));
+
+		// The directions the output spans from the center: all of them around a center within it, or else those between its corners, less than half a turn apart
+		let (start, span) = match nearest > 0. {
+			true => {
+				let middle = corners.into_iter().sum::<DVec2>() / 4.;
+				let angles = corners.map(|corner| middle.perp_dot(corner).atan2(middle.dot(corner)));
+				let first = angles.into_iter().fold(f64::INFINITY, f64::min);
+				let last = angles.into_iter().fold(f64::NEG_INFINITY, f64::max);
+				(middle.to_angle() + first, last - first)
+			}
+			false => (0., std::f64::consts::TAU),
+		};
+
+		// Points at the least and most distances along those directions, also pushed out so the polygon through them holds the arcs between
+		let steps = (span / std::f64::consts::TAU * ELLIPSE_BOUND_SIDES as f64).ceil().max(1.);
+		let outward = 1. / (span / steps / 2.).cos();
+		let to_pixels = frame.local_to_pixels() * DAffine2::from_scale(half);
+		let mut along_directions = [DVec2::INFINITY, DVec2::NEG_INFINITY];
+		for step in 0..=steps as usize {
+			let direction = DVec2::from_angle(start + span * step as f64 / steps);
+			for distance in [least, least * outward, most, most * outward] {
+				let point = to_pixels.transform_point2(direction * distance);
+				along_directions = [along_directions[0].min(point), along_directions[1].max(point)];
+			}
+		}
+
+		// Where both bounds hold, plus a pixel that interpolating reads past them
+		let [low, high] = intersection(along_directions, within_scaled_corners);
+		Some([low - 1., high + 1.])
+	}
+
+	/// How many times its offset from the center a radial warp (Pinch, or Spherize as a sphere) reads a point `distance` from the center at, which only rises or only falls out from the center.
+	fn radial_scale(&self, distance: f64) -> f64 {
+		match *self {
+			Self::Pinch { amount } => 1. + amount * PINCH_STRENGTH * (1. - distance * distance).powi(2),
+			// At the center, where it can't divide, its limit there (the bend's slope)
+			Self::Spherize { amount, .. } if distance == 0. => match amount >= 0. {
+				true => 1. + amount * (std::f64::consts::FRAC_2_PI - 1.),
+				false => 1. - amount * (std::f64::consts::FRAC_PI_2 - 1.),
+			},
+			Self::Spherize { amount, .. } => spherize_bend(distance, amount) / distance,
+			_ => 1.,
+		}
+	}
+
+	/// How far from the center a radial warp (Pinch, or Spherize as a sphere) reads a point `distance` from it, both as shares of the way to the ellipse's rim, which is negative across the center.
+	fn radial_read(&self, distance: f64) -> f64 {
+		match *self {
+			Self::Pinch { amount } => distance * (1. + amount * PINCH_STRENGTH * (1. - distance * distance).powi(2)),
+			Self::Spherize { amount, .. } => spherize_bend(distance, amount),
+			_ => distance,
+		}
+	}
+
+	/// The distances from the center where a radial warp's read distance (see [`Self::radial_read`]) turns back, which it does only past an amount of 1 or -1.
+	fn radial_turning_points(&self) -> Vec<f64> {
+		match *self {
+			// Where the slope 1 + s(1 - u)(1 - 5u) is zero, for its strength s and the squared distance u
+			Self::Pinch { amount } => {
+				let strength = amount * PINCH_STRENGTH;
+				let discriminant = 16. * strength * strength - 20. * strength;
+				if strength == 0. || discriminant < 0. {
+					return Vec::new();
+				}
+
+				let squared_distances = [-1., 1.].map(|sign| (6. * strength + sign * discriminant.sqrt()) / (10. * strength));
+				squared_distances.into_iter().filter(|squared| (0. ..=1.).contains(squared)).map(f64::sqrt).collect()
+			}
+			// Where the bend's slope is zero, at √(1 - d²) = (2/π)a/(a - 1) for an amount a above 1, or cos(πd/2) = (2/π)(1 + 1/a) below -1
+			Self::Spherize { amount, .. } if amount > 1. => {
+				let root = std::f64::consts::FRAC_2_PI * amount / (amount - 1.);
+				if root <= 1. { vec![(1. - root * root).sqrt()] } else { Vec::new() }
+			}
+			Self::Spherize { amount, .. } if amount < -1. => vec![std::f64::consts::FRAC_2_PI * (std::f64::consts::FRAC_2_PI * (1. + 1. / amount)).acos()],
+			_ => Vec::new(),
+		}
+	}
+
+	/// Whether the warp tears within a region of the frame's local space (between `min` and `max`), so the region's boundary doesn't bound where its points read from.
+	/// Only wrapping around the center tears, at the center and along the seam straight up from it, where the frame's left and right edges meet.
+	pub fn tears_within(&self, [min, max]: [DVec2; 2]) -> bool {
+		let Self::Polar { inverse: false } = self else { return false };
+		min.x <= 0. && max.x >= 0. && min.y <= 0.
+	}
+
+	/// A number identifying the warp to the shaders, followed by its two settings.
+	pub fn shader_parameters(&self) -> [f32; 3] {
+		match *self {
+			Self::Twirl { angle } => [0., angle as f32, 0.],
+			Self::Pinch { amount } => [1., (amount * PINCH_STRENGTH) as f32, 0.],
+			Self::Spherize { amount, cylindrical } => [2., amount as f32, cylindrical as u32 as f32],
+			Self::Polar { inverse } => [3., inverse as u32 as f32, 0.],
+		}
+	}
+
+	/// Where the point at `local` (in the local space of a frame `size` across) reads the content from, in the same space.
+	pub fn source(&self, local: DVec2, size: DVec2) -> DVec2 {
+		let half = size / 2.;
+		let normalized = local / half;
+
+		match *self {
+			Self::Twirl { angle } => {
+				// For PSD interop, the turn falls off with the square of the distance from the center
+				let distance = normalized.length();
+				if distance >= 1. {
+					return local;
+				}
+				DVec2::from_angle(-angle * (1. - distance).powi(2)).rotate(normalized) * half
+			}
+			Self::Pinch { amount } => {
+				let distance_squared = normalized.length_squared();
+				if distance_squared >= 1. {
+					return local;
+				}
+				local * (1. + amount * PINCH_STRENGTH * (1. - distance_squared).powi(2))
+			}
+			Self::Spherize { amount, cylindrical } => {
+				let bend = |distance: f64| spherize_bend(distance, amount);
+				match cylindrical {
+					false => {
+						let distance = normalized.length();
+						if distance >= 1. || distance <= 0. {
+							return local;
+						}
+						local * (bend(distance) / distance)
+					}
+					// It bends each row within a band as wide as the frame, running endlessly past its top and bottom
+					true => {
+						if normalized.x.abs() >= 1. {
+							return local;
+						}
+						DVec2::new(normalized.x.signum() * bend(normalized.x.abs()) * half.x, local.y)
+					}
+				}
+			}
+			// The angle counterclockwise from straight down runs across, and the distance from the center runs down
+			Self::Polar { inverse: false } => {
+				let angle = normalized.x.atan2(normalized.y);
+				DVec2::new(angle / std::f64::consts::PI, normalized.length() * 2. - 1.) * half
+			}
+			Self::Polar { inverse: true } => {
+				let angle = normalized.x * std::f64::consts::PI;
+				let distance = (normalized.y + 1.) / 2.;
+				DVec2::new(angle.sin(), angle.cos()) * distance * half
+			}
+		}
+	}
+}
+
+/// How many samples per side of a region its boundary is traced with to find what an effect reading from beyond its reach reads.
+const TRACED_SAMPLES_PER_SIDE: usize = 64;
+
+/// The bounding box, in pixels, of the points that `sources` gives for each of many points along the boundary of `region` (in pixels), padded to cover what the samples between them miss.
+fn traced_bounds(region: [DVec2; 2], sources: impl Fn(DVec2, &mut dyn FnMut(DVec2))) -> [DVec2; 2] {
+	let [min, max] = region;
+	let corners = [min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
+
+	let mut bounds = [DVec2::INFINITY, DVec2::NEG_INFINITY];
+	let mut include = |point: DVec2| {
+		if point.is_finite() {
+			bounds = [bounds[0].min(point), bounds[1].max(point)];
+		}
+	};
+	for side in 0..4 {
+		let (start, end) = (corners[side], corners[(side + 1) % 4]);
+		for step in 0..TRACED_SAMPLES_PER_SIDE {
+			sources(start.lerp(end, step as f64 / TRACED_SAMPLES_PER_SIDE as f64), &mut include);
+		}
+	}
+	if !(bounds[0].x <= bounds[1].x && bounds[0].y <= bounds[1].y) {
+		return region;
+	}
+
+	// Between neighboring samples, the traced curve strays little from the straight line through them
+	let margin = 2. + 0.02 * (bounds[1] - bounds[0]).max_element();
+	[bounds[0] - margin, bounds[1] + margin]
+}
+
+fn union([a_min, a_max]: [DVec2; 2], [b_min, b_max]: [DVec2; 2]) -> [DVec2; 2] {
+	[a_min.min(b_min), a_max.max(b_max)]
+}
+
+/// Where two boxes overlap, which is empty (its minimum past its maximum) where they don't.
+fn intersection([a_min, a_max]: [DVec2; 2], [b_min, b_max]: [DVec2; 2]) -> [DVec2; 2] {
+	[a_min.max(b_min), a_max.min(b_max)]
+}
+
+/// The bounding box of a box carried through `transform`, like one in pixels carried into a frame's local space.
+fn local_bounds([min, max]: [DVec2; 2], transform: DAffine2) -> [DVec2; 2] {
+	let corners = [min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)].map(|corner| transform.transform_point2(corner));
+	[corners.into_iter().reduce(DVec2::min).unwrap_or_default(), corners.into_iter().reduce(DVec2::max).unwrap_or_default()]
+}
+
+/// How far a `point` lies outside the parallelogram with these `corners` in order around it, or 0 within it.
+fn distance_outside(point: DVec2, corners: [DVec2; 4]) -> f64 {
+	signed_distance_outside(point, corners).max(0.)
+}
+
+/// How far a `point` lies outside the parallelogram with these `corners` in order around it, or less than 0 by how far it lies within it.
+fn signed_distance_outside(point: DVec2, corners: [DVec2; 4]) -> f64 {
+	let to_edge = |index: usize| {
+		let (start, end) = (corners[index], corners[(index + 1) % 4]);
+		let along = (end - start).length_squared();
+		let share = if along > 0. { ((point - start).dot(end - start) / along).clamp(0., 1.) } else { 0. };
+		point.distance(start + (end - start) * share)
+	};
+	let distance = (0..4).map(to_edge).fold(f64::INFINITY, f64::min);
+
+	// Within a parallelogram that doesn't collapse, the point lies on the same side of each edge
+	let sides: [f64; 4] = std::array::from_fn(|index| (corners[(index + 1) % 4] - corners[index]).perp_dot(point - corners[index]));
+	let within = sides.iter().all(|&side| side > 0.) || sides.iter().all(|&side| side < 0.);
+	if within { -distance } else { distance }
+}
+
+/// The corners of a parallelogram as [`EffectOperation::reach_around`] takes them (its first, then those along its first side and its second, then the opposite one), in order around it.
+pub fn corners_in_order([first, along_x, along_y, opposite]: [DVec2; 4]) -> [DVec2; 4] {
+	[first, along_x, opposite, along_y]
+}
+
+impl RadialBlur {
+	/// The part of its input, in pixels, that the blur reads to produce `output` (in pixels), given the map from the effect space into the pixels and how many pixels each unit of that space spans.
+	pub fn source(&self, output: [DVec2; 2], effect_to_pixels: DAffine2, pixels_per_length: f64) -> [DVec2; 2] {
+		let pixels_to_effect = effect_to_pixels.inverse();
+
+		// A spin turns the region rigidly and a zoom scales it, so its boundary's samples bound all of them
+		let read = traced_bounds(output, |point, include| {
+			let point = pixels_to_effect.transform_point2(point);
+			let steps = self.sample_count(point, pixels_per_length).clamp(2, 33) - 1;
+			for step in 0..=steps {
+				include(effect_to_pixels.transform_point2(self.point_along(point, step as f64 / steps as f64 - 0.5)));
+			}
+		});
+
+		union(output, read)
+	}
+}
+
+impl Effects {
+	/// The region, in pixels, that the content has to be rendered over so the effects can produce the `visible` part of their result (in pixels), if any of them reads from beyond its reach,
+	/// as a radial blur reads along its arcs and lines and a warp within its own frame. `effect_to_pixels` maps the effect space into the pixels.
+	/// The stages before each effect may need different regions, all of which the result covers, since the effects' passes share one image.
+	pub fn source_region(&self, visible: [DVec2; 2], effect_to_pixels: DAffine2) -> Option<[DVec2; 2]> {
+		let operations: Vec<EffectOperation> = self.operations().filter(|operation| !operation.changes_nothing()).collect();
+		let reads_beyond_reach = |operation: &EffectOperation| matches!(operation, EffectOperation::RadialBlur { .. }) || operation.is_warp();
+		if !operations.iter().any(reads_beyond_reach) {
+			return None;
+		}
+
+		let pixels_per_length = effect_to_pixels.matrix2.determinant().abs().sqrt();
+		let spans = DVec2::new(effect_to_pixels.matrix2.row(0).length(), effect_to_pixels.matrix2.row(1).length());
+
+		// Folded backward from the visible result, each effect needing what it reads to produce the region the next one needs
+		let mut region = visible;
+		let mut covered = visible;
+		for operation in operations.iter().rev() {
+			region = match operation {
+				EffectOperation::RadialBlur { method, amount, transform, .. } => RadialBlur::new(*method, *amount, *transform).source(region, effect_to_pixels, pixels_per_length),
+				_ if let Some((warp, transform)) = FrameWarp::of(operation) => match warp_frame(transform, effect_to_pixels) {
+					Some(square) => warp.source_region(region, &square),
+					None => region,
+				},
+				_ => {
+					let reach = operation.reach() * spans;
+					[region[0] - reach, region[1] + reach]
+				}
+			};
+			covered = union(covered, region);
+		}
+
+		Some(covered)
+	}
+}
+
+impl EffectOperation {
+	/// Whether this is a warp acting within the frame its own transform places (see [`warp_frame`]), like a twirl.
+	pub fn is_warp(&self) -> bool {
+		FrameWarp::of(self).is_some()
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -264,5 +808,263 @@ mod tests {
 		// A zoom of 10 spans a twentieth of each distance, half of it outward
 		let zoom = RadialBlur::new(RadialBlurMethod::Zoom, 10., DAffine2::IDENTITY);
 		assert!((zoom.reach_around([DVec2::new(100., 0.); 4], 0.) - 100. * 0.025 / 0.975).abs() < 1e-9);
+	}
+
+	/// The corners of the box from `min` to `max` as [`Effects::reach_around`] takes them.
+	fn box_corners([min, max]: [DVec2; 2]) -> [DVec2; 4] {
+		[min, DVec2::new(max.x, min.y), DVec2::new(min.x, max.y), max]
+	}
+
+	#[test]
+	fn warps_reach_as_far_as_their_ellipse_or_square_lies_past_the_content() {
+		let reach = |operation: EffectOperation| Effects::from_operations([operation]).reach_around(box_corners([DVec2::ZERO, DVec2::splat(100.)]));
+		let twirl = |transform| EffectOperation::Twirl { angle: 90., transform };
+		let unwrap = |transform| EffectOperation::PolarCoordinates { inverse: true, transform };
+
+		// On the frame of content 100 across, nothing is painted past it
+		let on_frame = DAffine2::from_translation(DVec2::splat(50.)) * DAffine2::from_scale(DVec2::splat(100.));
+		assert!(reach(twirl(on_frame)) < 1e-9 && reach(unwrap(on_frame)) < 1e-9);
+
+		// Twice as large, the ellipse reaches 50 past the content's sides, as a polygon around it bounds it, and the square reaches as far as its corners
+		let twice = DAffine2::from_translation(DVec2::splat(50.)) * DAffine2::from_scale(DVec2::splat(200.));
+		let twirled = reach(twirl(twice));
+		assert!((50. - 1e-9..50.5).contains(&twirled), "the twirl reaches {twirled}");
+		assert!((reach(unwrap(twice)) - 50. * std::f64::consts::SQRT_2).abs() < 1e-9);
+
+		// The identity places a circle 1 across at the content's corner, and a transform collapsing it onto a line paints nothing, which changes nothing unless it clears what's outside
+		assert!(reach(twirl(DAffine2::IDENTITY)) < 0.51);
+		let collapsed = DAffine2::from_scale(DVec2::new(100., 0.));
+		assert!(twirl(collapsed).changes_nothing() && reach(twirl(collapsed)) == 0.);
+		assert!(!unwrap(collapsed).changes_nothing() && reach(unwrap(collapsed)) == 0.);
+
+		// A band bends only across its rows, so upright or turned a quarter, one as wide as the content paints nothing past it however short its square, and one twice as wide reaches 50 past its sides
+		let band = |width: f64, angle: f64| EffectOperation::Spherize {
+			amount: 100.,
+			cylindrical: true,
+			transform: DAffine2::from_translation(DVec2::splat(50.)) * DAffine2::from_angle(angle) * DAffine2::from_scale(DVec2::new(width, 20.)),
+		};
+		for angle in [0., std::f64::consts::FRAC_PI_2] {
+			assert!(reach(band(100., angle)) < 1e-9);
+			assert!((reach(band(200., angle)) - 50.).abs() < 1e-9);
+		}
+	}
+
+	#[test]
+	fn squares_collapsed_onto_a_line_stay_collapsed_in_a_turned_space() {
+		// A square of no area, which turning leaves a rounding residue of area in
+		let singular = DAffine2::from_cols_array(&[100., 200., 300., 600., 0., 0.]);
+		let turned = DAffine2::from_angle(0.1);
+		assert!(warp_frame(singular, turned).is_none());
+
+		// Polar Coordinates clears everything there, reading nothing past the view and painting nothing past the content
+		let visible = [DVec2::ZERO, DVec2::splat(100.)];
+		for inverse in [false, true] {
+			let polar = Effects::from_operations([EffectOperation::PolarCoordinates { inverse, transform: singular }]);
+			assert_eq!(polar.source_region(visible, turned), Some(visible));
+			assert_eq!(polar.reach_around(box_corners(visible)), 0.);
+		}
+	}
+
+	#[test]
+	fn warps_read_nothing_more_for_a_view_missing_their_frame() {
+		// A view 100 across, with each warp's square 100 across lying far to its left
+		let visible = [DVec2::ZERO, DVec2::splat(100.)];
+		let far_left = DAffine2::from_translation(DVec2::new(-9950., 50.)) * DAffine2::from_scale(DVec2::splat(100.));
+		let warps = [
+			EffectOperation::Twirl { angle: 90., transform: far_left },
+			EffectOperation::Pinch { amount: 1000., transform: far_left },
+			EffectOperation::Spherize {
+				amount: -300.,
+				cylindrical: false,
+				transform: far_left,
+			},
+			EffectOperation::Spherize {
+				amount: 100.,
+				cylindrical: true,
+				transform: far_left,
+			},
+		];
+		for warp in warps {
+			let region = Effects::from_operations([warp.clone()]).source_region(visible, DAffine2::IDENTITY);
+			assert_eq!(region, Some(visible), "{warp:?} reads beyond the view");
+		}
+	}
+
+	/// Whether the region a warp's `operation` needs for the `visible` part of its result (with the effect space on the pixels) holds where each of many points across that part reads from.
+	fn source_region_holds_every_read(operation: &EffectOperation, visible: [DVec2; 2]) -> Result<(), String> {
+		let Some([min, max]) = Effects::from_operations([operation.clone()]).source_region(visible, DAffine2::IDENTITY) else {
+			return Err("no region".to_string());
+		};
+		let Some((warp, transform)) = FrameWarp::of(operation) else {
+			return Err(format!("{operation:?} is no warp"));
+		};
+		let Some(frame) = warp_frame(transform, DAffine2::IDENTITY) else {
+			return Err(format!("{operation:?} collapses"));
+		};
+
+		for (x, y) in (0..=200).flat_map(|y| (0..=200).map(move |x| (x, y))) {
+			let point = visible[0] + (visible[1] - visible[0]) * DVec2::new(x as f64, y as f64) / 200.;
+			let local = frame.pixels_to_local().transform_point2(point);
+			let source = warp.source(local, frame.size);
+			// Neither Polar Coordinates past its frame, which clears, nor a point reading itself reads anything
+			if (matches!(warp, FrameWarp::Polar { .. }) && !frame.contains(local)) || source == local {
+				continue;
+			}
+			let read = frame.local_to_pixels().transform_point2(source);
+			if read.cmplt(min).any() || read.cmpgt(max).any() {
+				return Err(format!("{point} reads {read}, past the region from {min} to {max}"));
+			}
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn bands_read_along_their_rows_however_far_they_run_past_the_frame() {
+		let visible = [DVec2::ZERO, DVec2::new(100., 1000.)];
+		let band = |amount, transform| EffectOperation::Spherize { amount, cylindrical: true, transform };
+
+		// A band 1000 wide with its square far below the view, and one 2000 wide turned an eighth, crossing the view far from its square's middle, each bent at any strength
+		let upright = DAffine2::from_translation(DVec2::new(500., 2000.)) * DAffine2::from_scale(DVec2::new(1000., 10.));
+		let turned = DAffine2::from_translation(DVec2::new(500., 900.)) * DAffine2::from_angle(std::f64::consts::FRAC_PI_4) * DAffine2::from_scale(DVec2::new(2000., 4.));
+		for (amount, transform) in [100., -100., -300., 400., 1000.].into_iter().flat_map(|amount| [upright, turned].map(|transform| (amount, transform))) {
+			if let Err(error) = source_region_holds_every_read(&band(amount, transform), visible) {
+				panic!("{amount} {transform}: {error}");
+			}
+		}
+	}
+
+	#[test]
+	fn wrapping_within_a_frame_too_thin_to_trace_reads_across_it() {
+		// A square a thirtieth of a pixel wide and 1000 tall, which successive traced samples across the view would cross a whole revolution apart
+		let unwrap = EffectOperation::PolarCoordinates {
+			inverse: true,
+			transform: DAffine2::from_translation(DVec2::new(31.5 - (2. / 63.) / 4., -400.)) * DAffine2::from_scale(DVec2::new(2. / 63., 1000.)),
+		};
+		let visible = [DVec2::ZERO, DVec2::splat(100.)];
+		if let Err(error) = source_region_holds_every_read(&unwrap, visible) {
+			panic!("{error}");
+		}
+
+		// The view's middle column reads from as far up as the square's middle
+		let Some([min, _]) = Effects::from_operations([unwrap]).source_region(visible, DAffine2::IDENTITY) else {
+			panic!("the wrap should read beyond the view");
+		};
+		assert!(min.y <= -400., "the region starts at {min}");
+	}
+
+	#[test]
+	fn wrapping_reads_across_the_seam_for_views_just_beside_it() {
+		// A square from 0 to 100 with its seam running straight up from its middle, and views ending just left of the seam and starting just right of it
+		let wrap = Effects::from_operations([EffectOperation::PolarCoordinates {
+			inverse: false,
+			transform: DAffine2::from_translation(DVec2::splat(50.)) * DAffine2::from_scale(DVec2::splat(100.)),
+		}]);
+		let left = [DVec2::ZERO, DVec2::new(49.5, 100.)];
+		let right = [DVec2::new(50.5, 0.), DVec2::splat(100.)];
+
+		// Beside the seam, each mixes in reads just inside the square's opposite side
+		let (Some([_, left_max]), Some([right_min, _])) = (wrap.source_region(left, DAffine2::IDENTITY), wrap.source_region(right, DAffine2::IDENTITY)) else {
+			panic!("the wrap should read beyond the views");
+		};
+		assert!(left_max.x >= 100., "the view left of the seam reads only up to {left_max}");
+		assert!(right_min.x <= 0., "the view right of the seam reads only from {right_min}");
+	}
+
+	/// Pinches and spheres past full strength, which fold the content over, reading from past the ellipse or across its center, within the circle that `transform` places.
+	fn folding_warps(transform: DAffine2) -> [EffectOperation; 7] {
+		let pinch = |amount| EffectOperation::Pinch { amount, transform };
+		let sphere = |amount| EffectOperation::Spherize {
+			amount,
+			cylindrical: false,
+			transform,
+		};
+		[pinch(1000.), pinch(300.), pinch(-500.), pinch(-1000.), sphere(-300.), sphere(600.), sphere(1000.)]
+	}
+
+	#[test]
+	fn warps_past_full_strength_read_from_past_their_ellipse_within_their_source_region() {
+		// Circles 40 across about the middle of a view 100 across, upright or turned and slanted, seen whole, across the rim's right side, off the center, or about it
+		let upright = DAffine2::from_translation(DVec2::splat(50.)) * DAffine2::from_scale(DVec2::splat(40.));
+		let slanted = DAffine2::from_translation(DVec2::splat(50.)) * DAffine2::from_angle(0.7) * DAffine2::from_cols_array(&[40., 0., 15., 25., 0., 0.]);
+		let views = [
+			[DVec2::ZERO, DVec2::splat(100.)],
+			[DVec2::new(62., 40.), DVec2::new(75., 60.)],
+			[DVec2::new(55., 55.), DVec2::new(65., 62.)],
+			[DVec2::new(45., 44.), DVec2::new(52., 58.)],
+		];
+
+		for transform in [upright, slanted] {
+			for warp in folding_warps(transform) {
+				for visible in views {
+					if let Err(error) = source_region_holds_every_read(&warp, visible) {
+						panic!("{warp:?} seen from {} to {}: {error}", visible[0], visible[1]);
+					}
+				}
+			}
+		}
+
+		// Each reads from past the rim or across the center, along the line through it
+		for operation in folding_warps(upright) {
+			let Some((warp, _)) = FrameWarp::of(&operation) else { continue };
+			let reads = (0..=1000).map(|step| warp.source(DVec2::new(step as f64 / 1000., 0.), DVec2::splat(2.)).x);
+			let (least, most) = reads.fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), read| (least.min(read), most.max(read)));
+			assert!(least < -0.1 || most > 1.1, "{operation:?} reads only from {least} to {most} of the way to the rim");
+		}
+	}
+
+	#[test]
+	fn twirls_turn_the_ellipse_in_the_frame_as_if_it_were_a_circle() {
+		let warp = FrameWarp::Twirl { angle: std::f64::consts::FRAC_PI_2 };
+		let size = DVec2::new(200., 100.);
+
+		// Past the ellipse inscribed in the frame nothing turns, and halfway out the turn is a quarter of the full angle, squashed with the ellipse
+		assert_eq!(warp.source(DVec2::new(70., 40.), size), DVec2::new(70., 40.));
+		let source = warp.source(DVec2::new(50., 0.), size);
+		let turned = DVec2::from_angle(-std::f64::consts::FRAC_PI_8) * 0.5 * size / 2.;
+		assert!((source - turned).length() < 1e-9, "{source}");
+
+		// For PSD interop, a radian turns 57 degrees
+		assert!((twirl_angle_from_psd(57) - 1_f64.to_degrees()).abs() < 1e-9);
+	}
+
+	#[test]
+	fn pinches_read_farthest_out_at_the_center() {
+		let warp = FrameWarp::Pinch { amount: 1. };
+		let size = DVec2::splat(200.);
+
+		let near_center = DVec2::new(1., 0.);
+		let source = warp.source(near_center, size);
+		assert!((source.x - (1. + PINCH_STRENGTH * (1. - 1e-4_f64).powi(2))).abs() < 1e-9, "{source}");
+		assert_eq!(warp.source(DVec2::new(80., 70.), size), DVec2::new(80., 70.));
+	}
+
+	#[test]
+	fn polar_coordinates_wrap_and_unwrap_as_inverses() {
+		let size = DVec2::new(100., 80.);
+		let wrap = FrameWarp::Polar { inverse: false };
+		let unwrap = FrameWarp::Polar { inverse: true };
+
+		// The center shows the top edge, straight down from it the middle, and to its right three quarters across
+		assert!((wrap.source(DVec2::ZERO, size).y + 40.).abs() < 1e-9);
+		assert!(wrap.source(DVec2::new(0., 20.), size).x.abs() < 1e-9);
+		assert!((wrap.source(DVec2::new(25., 0.), size).x - 25.).abs() < 1e-9);
+		for point in [DVec2::new(10., -20.), DVec2::new(-30., 15.), DVec2::new(45., 39.)] {
+			let round_trip = wrap.source(unwrap.source(point, size), size);
+			assert!((round_trip - point).length() < 1e-9, "{point} comes back as {round_trip}");
+		}
+	}
+
+	#[test]
+	fn frames_map_their_local_space_from_the_middle() {
+		// A frame 40 by 20 at (10, 30) in the effect space, on pixels at twice the scale
+		let placement = DAffine2::from_translation(DVec2::new(10., 30.)) * DAffine2::from_scale(DVec2::new(40., 20.));
+		let frame = EffectFrame::new(placement, DAffine2::from_scale(DVec2::splat(2.))).unwrap();
+		assert_eq!(frame.size, DVec2::new(40., 20.));
+		assert_eq!(frame.local_to_pixels().transform_point2(DVec2::ZERO), DVec2::new(60., 80.));
+		assert_eq!(frame.pixels_to_local().transform_point2(DVec2::new(20., 60.)), DVec2::new(-20., -10.));
+		assert_eq!(frame.half_pixel(), DVec2::splat(0.25));
+
+		// The content's origin lies left of and above the frame's middle
+		assert_eq!(frame.origin, DVec2::new(-30., -40.));
 	}
 }

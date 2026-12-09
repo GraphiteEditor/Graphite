@@ -654,4 +654,21 @@ mod tests {
 		);
 		assert!(!radial_blur.contains("feGaussianBlur"), "{radial_blur}");
 	}
+
+	#[test]
+	fn svg_leaves_frame_warps_out() {
+		let transform = glam::DAffine2::from_scale(DVec2::splat(10.));
+		let warps = vec![
+			EffectOperation::Twirl { angle: 90., transform },
+			EffectOperation::Pinch { amount: 50., transform },
+			EffectOperation::Spherize {
+				amount: 100.,
+				cylindrical: false,
+				transform,
+			},
+			EffectOperation::PolarCoordinates { inverse: false, transform },
+		];
+		let defs = filter_defs(warps, 1.);
+		assert!(!defs.contains("feDisplacementMap") && !defs.contains("feGaussianBlur"), "{defs}");
+	}
 }

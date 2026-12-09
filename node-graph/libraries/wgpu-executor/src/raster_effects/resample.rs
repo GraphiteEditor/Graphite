@@ -2,9 +2,10 @@
 
 use super::EffectsPass;
 use core_types::NodeError;
-use graphic_types::resampling::{MotionBlurShear, RadialBlur};
-use raster_kernels::effects::{PremultipliedGamma, PremultipliedLinear};
-use raster_kernels::resample::{MotionBlurPass, RadialBlurPass};
+use glam::DAffine2;
+use graphic_types::resampling::{FrameWarp, MotionBlurShear, RadialBlur, warp_frame};
+use raster_kernels::effects::{Fade, PremultipliedGamma, PremultipliedLinear};
+use raster_kernels::resample::{FrameWarpPass, MotionBlurPass, RadialBlurPass};
 use raster_types::{GPU, Raster};
 
 impl EffectsPass<'_> {
@@ -47,5 +48,23 @@ impl EffectsPass<'_> {
 	pub(super) fn radial_blur(&mut self, blur: &RadialBlur, gamma: bool) -> Result<(), NodeError> {
 		let kernel = RadialBlurPass::new(blur, self.pixels_to_effect().inverse());
 		self.resample(gamma, |pass, image| pass.run(&kernel, &[image]))
+	}
+}
+
+impl EffectsPass<'_> {
+	/// Warps the content within the frame its `transform` places in the effect space, measured from the content's origin, in the channels the passes keep, as PSD warps.
+	/// Where the frame collapses, the warps leave the content as it is, except Polar Coordinates, which clears everything outside its frame.
+	pub(super) fn frame_warp(&mut self, warp: &FrameWarp, transform: DAffine2) -> Result<(), NodeError> {
+		let square = warp_frame(transform, self.pixels_to_effect().inverse());
+		let clears = matches!(warp, FrameWarp::Polar { .. });
+
+		match square {
+			Some(square) => {
+				let kernel = FrameWarpPass::new(warp, &square);
+				self.resample(true, |pass, image| pass.run(&kernel, &[image]))
+			}
+			None if clears => self.resample(true, |pass, image| pass.run(&Fade { amount: 0. }, &[image])),
+			None => Ok(()),
+		}
 	}
 }
