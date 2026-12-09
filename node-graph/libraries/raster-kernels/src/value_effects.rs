@@ -5,7 +5,7 @@ use crate::adjustments::{PreparedAdjustment, adjust_color};
 use crate::blending::overlay_paint;
 use core_types::Color;
 use core_types::graphene_hash::CacheHash;
-use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPACE, Item};
+use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPACE, ATTR_OPACITY, ATTR_OPACITY_FILL, Item};
 use graphic_types::adjustment::Adjustment;
 use graphic_types::blend_if::{ChannelRanges, blend_ifs_acting_before, fades_content};
 use graphic_types::effects::{EffectOperation, Effects};
@@ -273,7 +273,7 @@ pub fn gradient_after_effects(gradient: &Gradient, settings: GradientSettings, e
 	adjusted_gradient_with_blend_ifs(gradient, settings, &adjustments(effects), &content_blend_ifs(effects), 1.)
 }
 
-/// The color with its effects carried out as [`color_after_effects`] does and consumed, for nodes that read the color.
+/// The color with its effects carried out as [`color_after_effects`] does and consumed, though not its opacity (see [`evaluate_color_parameter`]).
 /// A color without the effects attribute is returned as it is.
 pub fn evaluate_color_effects(item: Item<Color>) -> Item<Color> {
 	let Some(color) = item.attribute::<Effects>(ATTR_EFFECTS).map(|effects| color_after_effects(*item.element(), effects)) else {
@@ -283,6 +283,27 @@ pub fn evaluate_color_effects(item: Item<Color>) -> Item<Color> {
 	let mut item = item;
 	*item.element_mut() = color;
 	item.remove_attribute::<Effects>(ATTR_EFFECTS);
+	item
+}
+
+/// The color as the renderers show it, for a node reading it as a parameter: its effects carried out over it faded by its fill, then its opacity fading it all, each consumed.
+/// Every node reading one color goes through this, so those attributes mean the same to all of them.
+pub fn evaluate_color_parameter(item: Item<Color>) -> Item<Color> {
+	let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
+	let opacity = item.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32;
+	let (adjustments, blend_ifs) = item
+		.attribute::<Effects>(ATTR_EFFECTS)
+		.map(|effects| (adjustments(effects), content_blend_ifs(effects)))
+		.unwrap_or_default();
+
+	let shown = filled_color_with_blend_ifs(*item.element(), &adjustments, &blend_ifs, fill);
+	let mut item = item;
+	*item.element_mut() = shown.with_alpha(shown.a() * opacity);
+
+	// Consumed so a node passing the item on doesn't get them carried out twice where it's drawn
+	item.remove_attribute::<Effects>(ATTR_EFFECTS);
+	item.remove_attribute::<f64>(ATTR_OPACITY);
+	item.remove_attribute::<f64>(ATTR_OPACITY_FILL);
 	item
 }
 
@@ -349,6 +370,21 @@ mod tests {
 
 		// At half fill, the overlay covers half and the faded black shows through a quarter
 		assert!(close(gamma(filled_color(Color::BLACK, &half_white, 0.5)), [2. / 3., 2. / 3., 2. / 3., 0.75]));
+	}
+
+	#[test]
+	fn a_color_parameters_fill_fades_it_beneath_its_paint_overlays_and_its_opacity_over_them() {
+		let red = EffectOperation::Adjustment(Adjustment::ColorOverlay {
+			color: Color::RED,
+			blend_mode: BlendMode::Normal,
+			opacity: 100.,
+		});
+		let unfilled = Item::new_from_element(Color::BLACK)
+			.with_attribute(ATTR_EFFECTS, Effects::from_operations([red]))
+			.with_attribute(ATTR_OPACITY_FILL, 0_f64);
+
+		assert!(close(gamma(*evaluate_color_parameter(unfilled.clone()).element()), [1., 0., 0., 1.]));
+		assert!(close(gamma(*evaluate_color_parameter(unfilled.with_attribute(ATTR_OPACITY, 0.5_f64)).element()), [1., 0., 0., 0.5]));
 	}
 
 	#[test]

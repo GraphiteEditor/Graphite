@@ -4881,11 +4881,11 @@ fn gpu_color_adjustments_match_the_cpu_kernels() {
 
 	let desaturate = |method| Adjustment::Desaturate { method };
 
-	let black_and_white = |weights: [f64; 6], use_tint| {
+	let black_and_white = |weights: [f64; 6], use_tint, tint_alpha| {
 		let [reds, yellows, greens, cyans, blues, magentas] = weights;
 		Adjustment::BlackAndWhite(BlackAndWhiteSettings {
 			use_tint,
-			tint: Color::from_gamma_srgb_channels(0.88, 0.83, 0.7, 1.),
+			tint: Color::from_gamma_srgb_channels(0.88, 0.83, 0.7, tint_alpha),
 			reds,
 			yellows,
 			greens,
@@ -4982,8 +4982,9 @@ fn gpu_color_adjustments_match_the_cpu_kernels() {
 		("Desaturate by the channels' minimum", desaturate(DesaturateMethod::ChannelsMinimum)),
 		("Desaturate by the channels' maximum", desaturate(DesaturateMethod::ChannelsMaximum)),
 		("Desaturate by HSL lightness", desaturate(DesaturateMethod::LightnessHsl)),
-		("Black & White", black_and_white([40., 60., 40., 60., 20., 80.], false)),
-		("Black & White tinted at extreme weights", black_and_white([300., -200., 150., -50., 250., -100.], true)),
+		("Black & White", black_and_white([40., 60., 40., 60., 20., 80.], false, 1.)),
+		("Black & White tinted at extreme weights", black_and_white([300., -200., 150., -50., 250., -100.], true, 1.)),
+		("Black & White with a half-transparent tint", black_and_white([40., 60., 40., 60., 20., 80.], true, 0.5)),
 		("Hue/Saturation", hue_saturation(sliders(25., 30., 5.), false, [sliders(-15., 40., 0.), zero, zero, zero, zero, zero])),
 		(
 			"Hue/Saturation by range at extremes",
@@ -5035,6 +5036,7 @@ fn gpu_color_adjustments_match_the_cpu_kernels() {
 		("Photo Filter", photo_filter(warming, 25., true)),
 		("Photo Filter at full density", photo_filter(cooling, 100., false)),
 		("Photo Filter at full density preserving luminosity", photo_filter(cooling, 100., true)),
+		("Photo Filter with a half-transparent color", photo_filter(cooling.with_alpha(0.5), 100., false)),
 	];
 	let mut runs: Vec<(String, Vec<Adjustment>)> = runs.into_iter().map(|(name, adjustment)| (name.to_string(), vec![adjustment])).collect();
 

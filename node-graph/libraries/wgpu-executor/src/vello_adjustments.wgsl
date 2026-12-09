@@ -604,8 +604,11 @@ fn black_and_white(color: vec4<f32>, at: u32) -> vec4<f32> {
 	}
 
 	// The tint takes on the gray's luminosity the way the Luminosity blend mode would
-	let tint = to_gamma(step_texel(at + 2u)).rgb;
-	return vec4<f32>(set_luminosity(tint, luma_rec_601_fixed_point(tint), luminance), color.a);
+	let tint = to_gamma(step_texel(at + 2u));
+	let tinted = set_luminosity(tint.rgb, luma_rec_601_fixed_point(tint.rgb), luminance);
+
+	// A translucent tint fades toward the untinted gray, which a fully transparent one leaves as it is
+	return vec4<f32>(mix(vec3<f32>(luminance), tinted, tint.a), color.a);
 }
 
 // HSL of gamma-encoded channels as hue in degrees, saturation, and lightness, matching `gamma_rgb_to_hsl`
