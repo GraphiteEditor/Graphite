@@ -1762,3 +1762,81 @@ fn noise_roughens_a_glow_by_its_seed_while_a_glow_without_it_stays_smooth() {
 	};
 	assert_ne!(column(&reseeded), noisy);
 }
+
+#[test]
+fn masks_show_the_content_where_their_graphic_is_light_or_opaque() {
+	use core_types::Color as GraphicColor;
+	use core_types::list::Item;
+	use glam::DVec2;
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::{EffectOperation, Graphic, MaskMode};
+
+	let size = UVec2::new(128, 128);
+	let white = [255, 255, 255, 255];
+
+	// An image placed across the square with a pixel for each of its columns, so its left half covers the square's left half without interpolation
+	let across_square = DAffine2::from_translation(DVec2::splat(30.)) * DAffine2::from_scale(DVec2::splat(50.));
+	let halves = |left: GraphicColor, right: GraphicColor| {
+		let data = (0..50).map(|column| if column < 25 { left } else { right }).collect();
+		Graphic::from(Item::new_from_element(Raster::new_cpu(Image { width: 50, height: 1, data })).with_attribute(core_types::ATTR_TRANSFORM, across_square))
+	};
+	let mask = |mask, mode, density, feather, invert| EffectOperation::Mask { mask, mode, density, feather, invert };
+	let render = |effects| render_square_with_effects(effects, 1., 30., 80., size);
+
+	let Some(pixels) = render(vec![mask(halves(GraphicColor::BLACK, GraphicColor::WHITE), MaskMode::Luminance, 100., 0., false)]) else {
+		return;
+	};
+	assert_eq!(pixel(&pixels, size, 40, 55)[3], 0, "black hides the content");
+	assert_eq!(pixel(&pixels, size, 70, 55), white, "white shows it");
+
+	let Some(pixels) = render(vec![mask(halves(GraphicColor::BLACK, GraphicColor::WHITE), MaskMode::Luminance, 100., 0., true)]) else {
+		return;
+	};
+	assert_eq!(pixel(&pixels, size, 40, 55), white, "inverted, black shows the content");
+	assert_eq!(pixel(&pixels, size, 70, 55)[3], 0, "inverted, white hides it");
+
+	let Some(pixels) = render(vec![mask(halves(GraphicColor::BLACK, GraphicColor::WHITE), MaskMode::Luminance, 50., 0., false)]) else {
+		return;
+	};
+	assert!(pixel(&pixels, size, 40, 55)[3].abs_diff(128) <= 1, "half the density half hides it: {:?}", pixel(&pixels, size, 40, 55));
+
+	// By alpha, transparent hides the content where an opaque black shows it
+	let Some(pixels) = render(vec![mask(halves(GraphicColor::TRANSPARENT, GraphicColor::BLACK), MaskMode::Alpha, 100., 0., false)]) else {
+		return;
+	};
+	assert_eq!(pixel(&pixels, size, 40, 55)[3], 0, "transparent hides it");
+	assert_eq!(pixel(&pixels, size, 70, 55), white, "opaque shows it");
+
+	// Each luminance mode shows the content by its own weights of pure red, green, and blue
+	for (mode, levels) in [(MaskMode::Luminance, [77, 150, 28]), (MaskMode::LuminanceSvg, [54, 182, 18])] {
+		for (primary, level) in [GraphicColor::RED, GraphicColor::GREEN, GraphicColor::BLUE].into_iter().zip(levels) {
+			let Some(pixels) = render(vec![mask(halves(primary, primary), mode, 100., 0., false)]) else {
+				return;
+			};
+			let shown = pixel(&pixels, size, 55, 55)[3];
+			assert!(shown.abs_diff(level) <= 1, "{mode:?} shows {shown} of the content by {primary:?} rather than {level}");
+		}
+	}
+
+	// A feather softens the mask's edge at the middle of the square by a Gaussian
+	let Some(pixels) = render(vec![mask(halves(GraphicColor::BLACK, GraphicColor::WHITE), MaskMode::Luminance, 100., 4., false)]) else {
+		return;
+	};
+	for x in [48, 52, 54, 55, 58, 62] {
+		let expected = normal_cdf((x as f64 + 0.5 - 55.) / 4.);
+		let actual = pixel(&pixels, size, x, 55)[3] as f64 / 255.;
+		assert!((expected - actual).abs() < 0.03, "at {x} the feathered mask shows {actual} rather than {expected}");
+	}
+
+	// A mask before a shadow shapes the shadow, and one after it hides the shadow too
+	let shadow = drop_shadow(GraphicColor::BLACK, DVec2::new(-10., 0.), 0., 0.);
+	let left_hidden = || mask(halves(GraphicColor::BLACK, GraphicColor::WHITE), MaskMode::Luminance, 100., 0., false);
+	let Some(pixels) = render(vec![left_hidden(), shadow.clone()]) else { return };
+	assert_eq!(pixel(&pixels, size, 50, 55), [0, 0, 0, 255], "the shown half casts its shadow over the hidden half");
+	assert_eq!(pixel(&pixels, size, 40, 55)[3], 0, "the hidden half casts none");
+	assert_eq!(pixel(&pixels, size, 60, 55), white, "the shown half covers its shadow");
+	let Some(pixels) = render(vec![shadow, left_hidden()]) else { return };
+	assert_eq!(pixel(&pixels, size, 50, 55)[3], 0, "the mask hides the shadow with the content");
+	assert_eq!(pixel(&pixels, size, 25, 55)[3], 0, "and past the content, which the mask graphic doesn't cover");
+	assert_eq!(pixel(&pixels, size, 60, 55), white, "the shown half stays");
+}

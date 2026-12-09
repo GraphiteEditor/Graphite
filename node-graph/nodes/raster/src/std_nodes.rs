@@ -41,40 +41,6 @@ fn channels_to_image(
 	Ok(Item::from_parts(raster.with_coverage(red_transform.inverse() * frame.transform), attributes))
 }
 
-#[node_macro::node(category("Raster"), icon("NodeMask"), memoize)]
-fn mask(
-	_: impl Ctx,
-	/// The image to be masked.
-	image: Item<Raster<GPU>>,
-	/// The stencil to be used for masking.
-	#[expose]
-	stencil: Item<Raster<GPU>>,
-	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
-) -> Result<Item<Raster<GPU>>, Interrupt> {
-	// The stencil is sampled bilinearly where each image pixel's center lies, extending its edge pixels beyond it
-	if image.element().is_empty() || stencil.element().is_empty() {
-		return Ok(image);
-	}
-
-	let (image_size, image_transform) = raster_placement(&image);
-	let (stencil_size, stencil_transform) = raster_placement(&stencil);
-	if image_transform.matrix2.determinant() == 0. || stencil_transform.matrix2.determinant() == 0. {
-		return Ok(image);
-	}
-
-	let frame = KernelFrame::new(image_size, image_transform, &[(image_size, image_transform), (stencil_size, stencil_transform)]);
-	let to_stencil = frame.output_to_texel[1];
-	let kernel = MaskStencil {
-		stencil_axes: to_stencil.matrix2.to_cols_array().map(|value| value as f32),
-		stencil_translation: to_stencil.translation.to_array().map(|value| value as f32),
-	};
-	let raster = run_raster_kernel(&kernel, frame.kernel_inputs(&[image.element(), stencil.element()]), frame.size, pipeline.element())?;
-
-	let coverage = image.element().coverage();
-	let (_, attributes) = image.into_parts();
-	Ok(Item::from_parts(raster.with_coverage(coverage), attributes))
-}
-
 #[node_macro::node(category(""))]
 fn extend_image_to_bounds(
 	_: impl Ctx,
@@ -130,42 +96,6 @@ impl RasterKernel for CombineChannels {
 			let alpha = select(input_3_at(coord), vec4<f32>(1.), any(input_3_size() == vec2<i32>(0)));
 			return vec4<f32>(luminance_rec_709(red) * red.a, luminance_rec_709(green) * green.a, luminance_rec_709(blue) * blue.a, luminance_rec_709(alpha) * alpha.a);
 			"#,
-		)
-	}
-}
-
-gpu_params! {
-	#[derive(Clone)]
-	struct MaskStencil {
-		stencil_axes: [f32; 4],
-		stencil_translation: [f32; 2],
-	}
-}
-
-impl RasterKernel for MaskStencil {
-	const INPUTS: usize = 2;
-	fn wgsl() -> Wgsl {
-		Wgsl::function(
-			r#"
-fn stencil_luminance(texel: vec2<i32>) -> f32 {
-	return luminance_rec_709(input_1_load(texel));
-}
-
-fn kernel(coord: vec2<i32>) -> vec4<f32> {
-	let parameters = params();
-	let axes = parameters.stencil_axes;
-	let translation = parameters.stencil_translation;
-	let center = vec2<f32>(coord) + 0.5;
-	let texel = vec2<f32>(axes[0], axes[1]) * center.x + vec2<f32>(axes[2], axes[3]) * center.y + vec2<f32>(translation[0], translation[1]) - 0.5;
-	let base = floor(texel);
-	let t = texel - base;
-	let corner = vec2<i32>(base);
-	let top = mix(stencil_luminance(corner), stencil_luminance(corner + vec2<i32>(1, 0)), t.x);
-	let bottom = mix(stencil_luminance(corner + vec2<i32>(0, 1)), stencil_luminance(corner + vec2<i32>(1, 1)), t.x);
-	let color = input_0_load(coord);
-	return vec4<f32>(color.rgb, color.a * mix(top, bottom, t.y));
-}
-"#,
 		)
 	}
 }

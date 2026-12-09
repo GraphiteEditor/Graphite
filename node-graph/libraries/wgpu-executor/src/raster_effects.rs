@@ -12,6 +12,7 @@ use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::effects::{BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes};
+use graphic_types::masks::{mask_density_line, mask_feather_sigma};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
@@ -540,6 +541,34 @@ impl<'a> EffectsPass<'a> {
 				self.full = self.run(&overlay, &[&self.full, &paint])?;
 				if let Some(filled) = &self.filled {
 					self.filled = Some(self.run(&overlay, &[filled, &paint])?);
+				}
+			}
+			EffectOperation::Mask {
+				ref mask,
+				mode,
+				density,
+				feather,
+				invert,
+			} => {
+				let rendered = render_paint(self.drawn_paints, mask)?;
+				self.drawn_paints += 1;
+
+				// The mask's coverage, softened by its feather, shows the content and what lies beneath it alike, mapped by the density
+				let mut coverage = self.run(&MaskCoverage::new(mode), &[&rendered])?;
+				let sigma = mask_feather_sigma(feather) * length_scale;
+				if sigma >= NEGLIGIBLE_LENGTH {
+					coverage = blur_raster(&coverage, sigma, false, BlurSpace::Premultiplied, self.pipeline)?;
+				}
+				let (slope, intercept) = mask_density_line(density, invert);
+				let kernel = MaskApply { slope, intercept };
+
+				self.full = self.run(&kernel, &[&self.full, &coverage])?;
+				if let Some(filled) = &self.filled {
+					self.filled = Some(self.run(&kernel, &[filled, &coverage])?);
+				}
+				for (mode, layer) in std::mem::take(&mut self.beneath) {
+					let masked = self.run(&kernel, &[&layer, &coverage])?;
+					self.beneath.push((mode, masked));
 				}
 			}
 			EffectOperation::Adjustment(_) => unreachable!("adjustments are gathered into runs"),

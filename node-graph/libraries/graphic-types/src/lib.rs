@@ -5,6 +5,7 @@ pub mod effects;
 pub mod filters;
 pub mod generator;
 pub mod graphic;
+pub mod masks;
 
 // Re-export all transitive dependencies so downstream crates only need to depend on graphic-types
 pub use core_types;
@@ -15,8 +16,9 @@ pub use vector_types;
 pub use adjustment::Adjustment;
 pub use appearance::{Appearance, Cover, CoverPlacement, Coverage, FillAndStroke, stamp_coverage};
 pub use artboard::Artboard;
-pub use effects::{BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, OutlineFill, stamp_effect};
+pub use effects::{BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, OutlineFill, linked_to_content, stamp_effect};
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};
+pub use masks::MaskMode;
 
 pub mod migrations {
 	use crate::Vector;
