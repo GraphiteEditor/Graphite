@@ -2,6 +2,7 @@ use crate::clip::clipped_to;
 use crate::{bezpath, graphic_list};
 use core_types::Color;
 use core_types::list::{ATTR_APPEARANCE, ATTR_PAINT, Item, List};
+use graphic_types::masks::{MaskMode, mask_coverage};
 use graphic_types::{Appearance, CoverPlacement, Coverage, Graphic, Vector, stamp_coverage};
 use usvg::tiny_skia_path::PathBuilder;
 
@@ -50,5 +51,5 @@ fn luminance_to_alpha(content: &mut List<Graphic>) {
 
 fn luminance_as_alpha(color: Color) -> Color {
 	let [red, green, blue, alpha] = color.to_gamma_srgb_channels();
-	Color::BLACK.with_alpha((0.2126 * red + 0.7152 * green + 0.0722 * blue) * alpha)
+	Color::BLACK.with_alpha(mask_coverage([red * alpha, green * alpha, blue * alpha, alpha], MaskMode::LuminanceSvg))
 }
