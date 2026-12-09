@@ -3,7 +3,7 @@
 
 use crate::{RasterKernel, Wgsl, gpu_params};
 use glam::DAffine2;
-use graphic_types::resampling::{MotionBlurShear, RadialBlur, RadialBlurMethod};
+use graphic_types::resampling::{EffectFrame, FrameWarp, MotionBlurShear, RadialBlur, RadialBlurMethod};
 
 /// A resampling kernel's source preceded by the helpers the resampling passes share.
 fn with_resampling(kernel: &str) -> String {
@@ -81,5 +81,56 @@ impl RasterKernel for RadialBlurPass {
 	const INPUTS: usize = 1;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(with_resampling(include_str!("wgsl/resample_radial.wgsl")))
+	}
+}
+
+/// A resampling kernel's source preceded by the helpers the resampling passes share and those of the passes acting relative to a frame.
+fn with_frame(kernel: &str) -> String {
+	with_resampling(&format!("{}\n{kernel}", include_str!("wgsl/resample_frame.wgsl")))
+}
+
+/// The columns of an affine map, in single precision.
+fn columns(transform: DAffine2) -> [f32; 6] {
+	transform.to_cols_array().map(|value| value as f32)
+}
+
+gpu_params! {
+	/// A warp within its frame (see [`FrameWarp`]): `kind` 0 for Twirl, 1 Pinch, 2 Spherize, and 3 Polar Coordinates, with its settings in `setting` and `mode`.
+	/// `texels_to_local` and `local_to_texels` carry texel positions into the frame's local space and back, each as the columns of an affine map, and `half_size` is half its size there.
+	/// A texel reaches `texel_extent` along the frame's sides, and half of one spans `half_texel`.
+	#[derive(Clone)]
+	pub struct FrameWarpPass {
+		pub kind: u32,
+		pub setting: f32,
+		pub mode: f32,
+		pub texels_to_local: [f32; 6],
+		pub local_to_texels: [f32; 6],
+		pub half_size: [f32; 2],
+		pub half_texel: [f32; 2],
+		pub texel_extent: [f32; 2],
+	}
+}
+
+impl FrameWarpPass {
+	/// The pass of the `warp` within its `frame`, placed in the texels.
+	pub fn new(warp: &FrameWarp, frame: &EffectFrame) -> Self {
+		let [kind, setting, mode] = warp.shader_parameters();
+		Self {
+			kind: kind as u32,
+			setting,
+			mode,
+			texels_to_local: columns(frame.pixels_to_local()),
+			local_to_texels: columns(frame.local_to_pixels()),
+			half_size: (frame.size / 2.).as_vec2().to_array(),
+			half_texel: frame.half_pixel().as_vec2().to_array(),
+			texel_extent: frame.pixel_extent().as_vec2().to_array(),
+		}
+	}
+}
+
+impl RasterKernel for FrameWarpPass {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_frame(include_str!("wgsl/resample_frame_warp.wgsl")))
 	}
 }

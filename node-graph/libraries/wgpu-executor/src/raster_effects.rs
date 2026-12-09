@@ -15,7 +15,7 @@ use graphic_types::effects::{
 	BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, operations_reach_around, outline_extents, shadow_offset, slope_contour_reshapes,
 };
 use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, MaskMode, feather_parts, mask_density_line, mask_feather_sigma, masked_radius_blur_levels};
-use graphic_types::resampling::RadialBlur;
+use graphic_types::resampling::{FrameWarp, RadialBlur};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
@@ -615,6 +615,11 @@ impl<'a> EffectsPass<'a> {
 			| EffectOperation::Dissolve { .. } => self.filter(operation)?,
 			EffectOperation::MotionBlur { angle, distance, gamma } => self.motion_blur(angle, distance, gamma)?,
 			EffectOperation::RadialBlur { method, amount, transform, gamma } => self.radial_blur(&RadialBlur::new(method, amount, transform), gamma)?,
+			EffectOperation::Twirl { .. } | EffectOperation::Pinch { .. } | EffectOperation::Spherize { .. } | EffectOperation::PolarCoordinates { .. } => {
+				if let Some((warp, transform)) = FrameWarp::of(operation) {
+					self.frame_warp(&warp, transform)?;
+				}
+			}
 			EffectOperation::Feather { distance } => {
 				// What lies beneath fades together with the content
 				self.merge_beneath()?;

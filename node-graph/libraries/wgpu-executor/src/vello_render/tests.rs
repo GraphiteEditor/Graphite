@@ -2291,3 +2291,130 @@ fn radial_blurs_spin_and_zoom_about_their_center_and_reach_where_the_content_lie
 	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
 	assert!(pixel(&pixels, size, 29, 55)[3] > 0 && pixel(&pixels, size, 29, 55)[3] < 255, "the zoom spreads the edge");
 }
+
+/// The renders of a white square from 30 to 80 without effects and with each of `effects`.
+fn square_without_and_with(effects: impl IntoIterator<Item = graphic_types::EffectOperation>, size: UVec2) -> Option<(Vec<[u8; 4]>, Vec<Vec<[u8; 4]>>)> {
+	let plain = render_square_with_effects(Vec::new(), 1., 30., 80., size)?;
+	let warped = effects
+		.into_iter()
+		.map(|effect| render_square_with_effects(vec![effect], 1., 30., 80., size))
+		.collect::<Option<Vec<_>>>()?;
+	Some((plain, warped))
+}
+
+#[test]
+fn frame_warps_change_only_what_lies_within_their_ellipse() {
+	use graphic_types::EffectOperation;
+
+	// A circle 60 across about the square's middle, which reaches past its sides' middles but not its corners
+	let size = UVec2::new(112, 112);
+	let transform = DAffine2::from_translation(glam::DVec2::splat(55.)) * DAffine2::from_scale(glam::DVec2::splat(60.));
+	let sphere = |cylindrical| EffectOperation::Spherize { amount: 100., cylindrical, transform };
+	let warps = [EffectOperation::Twirl { angle: 300., transform }, EffectOperation::Pinch { amount: 100., transform }, sphere(false)];
+	let Some((plain, warped)) = square_without_and_with(warps.clone(), size) else { return };
+
+	for (warp, pixels) in warps.iter().zip(&warped) {
+		// Past the ellipse, the content stays as it is, and the square's opaque middle stays opaque however it moves within it
+		for (x, y) in [(31, 31), (78, 78), (10, 55), (100, 100)] {
+			assert_eq!(pixel(pixels, size, x, y), pixel(&plain, size, x, y), "{warp:?} changes ({x}, {y}) past its ellipse");
+		}
+		assert_eq!(pixel(pixels, size, 55, 55), [255; 4], "{warp:?}");
+	}
+
+	// Twirled, the square's sides turn round within the circle, where it crosses them
+	let twirled = &warped[0];
+	let changed = (0..size.y)
+		.flat_map(|y| (0..size.x).map(move |x| (x, y)))
+		.filter(|&(x, y)| pixel(twirled, size, x, y) != pixel(&plain, size, x, y))
+		.count();
+	assert!(changed > 50, "the twirl changes only {changed} pixels");
+}
+
+#[test]
+fn polar_coordinates_clear_everything_outside_their_square_and_unwrap_across_it() {
+	use graphic_types::EffectOperation;
+
+	// A square from 10 to 110, larger than the content from 30 to 80
+	let size = UVec2::new(128, 128);
+	let transform = DAffine2::from_translation(glam::DVec2::splat(60.)) * DAffine2::from_scale(glam::DVec2::splat(100.));
+	let Some((_, warped)) = square_without_and_with([true, false].map(|inverse| EffectOperation::PolarCoordinates { inverse, transform }), size) else {
+		return;
+	};
+	let (unwrapped, wrapped) = (&warped[0], &warped[1]);
+
+	// Unwrapped, the top rows show the square's center, which the content covers, painting far past the content's bounds, and past the square nothing shows
+	for x in [12, 20, 60, 100, 108] {
+		assert!(pixel(unwrapped, size, x, 13)[3] > 200, "({x}, 13) shows {:?}", pixel(unwrapped, size, x, 13));
+	}
+	assert_eq!(pixel(unwrapped, size, 5, 5)[3], 0);
+	assert_eq!(pixel(unwrapped, size, 120, 60)[3], 0);
+
+	// Wrapped, the center shows the square's top edge, which lies past the content, and the rim its bottom edge
+	assert_eq!(pixel(wrapped, size, 60, 60)[3], 0);
+	assert_eq!(pixel(wrapped, size, 5, 5)[3], 0);
+}
+
+#[test]
+fn frame_warps_within_a_collapsed_transform_change_nothing_unless_they_clear_it() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(112, 112);
+	let collapsed = DAffine2::from_scale(glam::DVec2::new(100., 0.));
+	let warps = [
+		EffectOperation::Twirl { angle: 90., transform: collapsed },
+		EffectOperation::Pinch { amount: 50., transform: collapsed },
+		EffectOperation::PolarCoordinates { inverse: false, transform: collapsed },
+	];
+	let Some((plain, warped)) = square_without_and_with(warps, size) else { return };
+	assert!(warped[0] == plain && warped[1] == plain);
+	assert!(warped[2].iter().all(|pixel| pixel[3] == 0), "Polar Coordinates clears everything outside its collapsed square");
+}
+
+#[test]
+fn gpu_rasters_carry_out_frame_warps_into_their_pixels_growing_to_hold_what_they_paint_past_them() {
+	use crate::WgpuPipelineCache;
+	use crate::raster_effects::evaluate_raster_effects;
+	use crate::shader_runtime::raster_kernel_runtime::RasterKernelRuntime;
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::{ATTR_EFFECTS, Item};
+	use core_types::ops::{Convert, ConvertAsync};
+	use core_types::transform::Footprint;
+	use graphic_types::raster_types::Storage;
+	use graphic_types::raster_types::{CPU, GPU, Image, Raster};
+	use graphic_types::{EffectOperation, Effects};
+
+	let Some(executor) = executor() else { return };
+	let pipeline = WgpuPipelineCache::default();
+	executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+	// A white image 20 across at (40, 40), unwrapped within a square 60 across about its middle, which reaches 20 past each of its sides
+	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(20, 20, core_types::Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
+	let placement = DAffine2::from_translation(glam::DVec2::splat(40.)) * DAffine2::from_scale(glam::DVec2::splat(20.));
+	let unwrap = EffectOperation::PolarCoordinates {
+		inverse: true,
+		transform: DAffine2::from_translation(glam::DVec2::splat(10.)) * DAffine2::from_scale(glam::DVec2::splat(60.)),
+	};
+	let item = Item::new_from_element(uploaded)
+		.with_attribute(ATTR_TRANSFORM, placement)
+		.with_attribute(ATTR_EFFECTS, Effects::from_operations([unwrap]));
+
+	let evaluated = evaluate_raster_effects(item, &pipeline).unwrap();
+	let raster = evaluated.element();
+	let coverage = raster.coverage();
+	// Its coverage is measured in units of the image, 20 across, and the margin reaches as far as the square's corners lie past the image's
+	assert!(
+		coverage.matrix2.x_axis.x >= 3.,
+		"the raster grows to at least its square's width, not {} times the image's",
+		coverage.matrix2.x_axis.x
+	);
+
+	// The top row of the square shows its center, which the image covers, all the way across, with the square lying as far in from the raster's sides as the margin reaches past its own
+	let size = raster.size();
+	let cpu: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(Footprint::DEFAULT, executor.clone()));
+	let inset = (size.x - 20) / 2 - 20;
+	let row = inset as usize + 1;
+	for x in [inset + 2, size.x / 2, size.x - inset - 3] {
+		let color = cpu.data[row * size.x as usize + x as usize];
+		assert!(color.a() > 0.8, "({x}, {row}) shows {color:?}");
+	}
+}

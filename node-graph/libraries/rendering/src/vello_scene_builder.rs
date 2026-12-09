@@ -331,7 +331,24 @@ impl<'a> VelloSceneBuilder<'a> {
 		// The content reaching into the viewport, rounded out to whole pixels
 		let viewport = Rect::new(0., 0., self.width() as f64, self.height() as f64);
 		let content_bounds = bounds.map_or(viewport, |bounds| self.view.transform_rect_bbox(bounds));
-		let region = content_bounds.inflate(reach, reach).intersect(viewport.inflate(reach, reach)).expand();
+		let mut region = content_bounds.inflate(reach, reach).intersect(viewport.inflate(reach, reach)).expand();
+
+		// Some read beyond their reach, like a warp within its frame or a radial blur along its arcs, so the content is rendered wherever they read to produce what's in view
+		let content_origin = self.view * Point::new(content_to_scene.translation.x, content_to_scene.translation.y);
+		let effect_to_device = glam::DAffine2::from_mat2_translation(lengths_to_device, glam::DVec2::new(content_origin.x, content_origin.y));
+		let visible = content_bounds.inflate(reach, reach).intersect(viewport);
+		let corners = |rect: Rect| [glam::DVec2::new(rect.x0, rect.y0), glam::DVec2::new(rect.x1, rect.y1)];
+		if let Some([min, max]) = effects.source_region(corners(visible), effect_to_device) {
+			if !(visible.width() > 0. && visible.height() > 0.) {
+				return;
+			}
+			let source = Rect::new(min.x, min.y, max.x, max.y);
+			region = match bounds {
+				Some(_) => source.intersect(content_bounds.inflate(reach, reach)),
+				None => source,
+			}
+			.expand();
+		}
 		if !(region.width() > 0. && region.height() > 0.) {
 			return;
 		}

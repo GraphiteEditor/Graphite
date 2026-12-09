@@ -1156,8 +1156,8 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				filled = filled.map(|filled| primitives.push("feGaussianBlur", &attributes(&filled), ""));
 				full = primitives.push("feGaussianBlur", &attributes(&full), "");
 			}
-			// SVG can't sample along arcs or lines through a point, so a radial blur is left out
-			EffectOperation::RadialBlur { .. } => {}
+			// SVG can't sample along arcs or lines through a point, or warp within a frame (its feDisplacementMap samples the nearest pixel, and only within its map's reach), so these are left out
+			EffectOperation::RadialBlur { .. } | EffectOperation::Twirl { .. } | EffectOperation::Pinch { .. } | EffectOperation::Spherize { .. } | EffectOperation::PolarCoordinates { .. } => {}
 			EffectOperation::Adjustment(ref adjustment) => {
 				filled = filled.map(|filled| primitives.adjust(&filled, adjustment));
 				full = primitives.adjust(&full, adjustment);
