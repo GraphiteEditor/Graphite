@@ -1089,6 +1089,42 @@ pub fn document_migration_reset_node_definition(document_serialized_content: &st
 	false
 }
 
+/// Whether a document was saved before node data became ranked as items and lists, since every save since then writes structural `Item` and `List` types.
+pub fn document_migration_predates_ranked_types(document_serialized_content: &str) -> bool {
+	!document_serialized_content.contains("\"Item\":{") && !document_serialized_content.contains("\"List\":{")
+}
+
+/// Before ranked types, 'Dimensions' measured the combined bounds of all the vector items it was given, but now it measures each item on its own.
+/// Feeding a wired input through an inserted 'Combine Paths' merges those items into one, so the measurement stays a single combined value.
+pub fn document_migration_combine_dimensions_input(document: &mut DocumentMessageHandler) {
+	let wired_dimensions_nodes = document
+		.network_interface
+		.document_network()
+		.recursive_nodes()
+		.filter(|(_, node, _)| matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::vector::dimensions::IDENTIFIER))
+		.filter(|(_, node, _)| matches!(node.inputs.first(), Some(NodeInput::Node { .. } | NodeInput::Import { .. })))
+		.map(|(node_id, _, network_path)| (*node_id, network_path))
+		.collect::<Vec<_>>();
+
+	for (node_id, network_path) in wired_dimensions_nodes {
+		let Some(combine_paths_definition) = resolve_proto_node_type(graphene_std::vector::combine_paths::IDENTIFIER) else {
+			log::error!("Could not resolve the Combine Paths node while migrating Dimensions node {node_id}");
+			return;
+		};
+
+		let combine_paths_id = NodeId::new();
+		document
+			.network_interface
+			.insert_node(combine_paths_id, combine_paths_definition.default_node_template(), &network_path);
+		if let Some(position) = document.network_interface.position(&node_id, &network_path) {
+			document.network_interface.place_at(&combine_paths_id, position + IVec2::new(-7, 0), &network_path);
+		}
+		document
+			.network_interface
+			.insert_node_between(&combine_paths_id, &InputConnector::node_at_index(node_id, 0), 0, &network_path);
+	}
+}
+
 pub fn document_migration_replace_resources_referenced_by_hash(document_serialized_content: String) -> (String, HashMap<ResourceHash, ResourceId>) {
 	fn collect_resources_referenced_by_hash(s: &str) -> HashMap<ResourceHash, Vec<Range<usize>>> {
 		let mut out: HashMap<ResourceHash, Vec<Range<usize>>> = HashMap::new();
@@ -5204,6 +5240,45 @@ mod tests {
 				"a document referencing `{alias}` should reset its layer definitions"
 			);
 		}
+	}
+
+	#[test]
+	fn dimensions_saved_before_ranked_types_measures_its_combined_input() {
+		use graphene_std::vector::generator_nodes::rectangle;
+		use graphene_std::vector::{combine_paths, dimensions};
+
+		let template = |identifier| {
+			resolve_document_node_type(&DefinitionIdentifier::ProtoNode(identifier))
+				.expect("the definition should exist")
+				.default_node_template()
+		};
+		let mut wired_dimensions = template(dimensions::IDENTIFIER);
+		wired_dimensions.inputs[0] = NodeInput::node(NodeId(0), 0);
+		let unwired_dimensions = template(dimensions::IDENTIFIER);
+
+		let nodes = vec![(NodeId(0), template(rectangle::IDENTIFIER)), (NodeId(1), wired_dimensions), (NodeId(2), unwired_dimensions.clone())];
+		let unchanged_ids = nodes.iter().map(|(node_id, _)| (*node_id, *node_id)).collect();
+		let mut document = DocumentMessageHandler::default();
+		document.network_interface.insert_node_group(nodes, unchanged_ids, &[]);
+
+		// A document saved by this build carries ranked types, so it is never mistaken for one saved before them
+		assert!(!document_migration_predates_ranked_types(&document.serialize_document()));
+		assert!(document_migration_predates_ranked_types(
+			r#"{"import_type":{"Concrete":{"name":"core_types::list::List<vector_types::vector::vector_types::Vector>"}}}"#
+		));
+
+		document_migration_combine_dimensions_input(&mut document);
+		let node = |node_id| document.network_interface.document_node(&node_id, &[]).expect("the node should exist");
+
+		let NodeInput::Node { node_id: combine_paths_id, .. } = node(NodeId(1)).inputs[0] else {
+			panic!("the wired Dimensions node should read from an inserted node");
+		};
+		let combine_paths_node = node(combine_paths_id);
+		assert_eq!(combine_paths_node.implementation, DocumentNodeImplementation::ProtoNode(combine_paths::IDENTIFIER));
+		assert_eq!(combine_paths_node.inputs[0], NodeInput::node(NodeId(0), 0));
+
+		assert_eq!(node(NodeId(2)).inputs, unwired_dimensions.inputs, "an unwired Dimensions node has nothing to combine");
+		assert!(document.network_interface.validate_invariants().is_empty());
 	}
 
 	// The Text node produced geometry until it became a string source, so every shape it ever had must reach the

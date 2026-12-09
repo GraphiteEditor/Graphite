@@ -397,9 +397,10 @@ async fn build_document_from_storage(gdd: GddV1, byte_store: &ResourcesHandle, d
 pub(super) fn load_legacy_document(document_serialized_content: String, byte_store: &impl ResourceStorage, reset_node_definitions_on_open: bool) -> Result<DocumentMessageHandler, EditorError> {
 	// Upgrade the document being opened to use fresh copies of all nodes
 	let reset_node_definitions_on_open = reset_node_definitions_on_open || document_migration_reset_node_definition(&document_serialized_content);
+	let predates_ranked_types = document_migration_predates_ranked_types(&document_serialized_content);
 	// Upgrade the document being opened with string replacements on the original JSON
 	let document_serialized_content = document_migration_string_preprocessing(document_serialized_content);
-	// Upgrade resources from being referend by hash to beeing referened by ID
+	// Upgrade resources from being referenced by hash to being referenced by ID
 	let (document_serialized_content, resource_hash_to_id_migration_map) = document_migration_replace_resources_referenced_by_hash(document_serialized_content);
 
 	let mut document = DocumentMessageHandler::deserialize_document(&document_serialized_content)?;
@@ -407,6 +408,9 @@ pub(super) fn load_legacy_document(document_serialized_content: String, byte_sto
 
 	// Upgrade the document's nodes to be compatible with the latest version
 	document_migration_upgrades(&mut document, reset_node_definitions_on_open);
+	if predates_ranked_types {
+		document_migration_combine_dimensions_input(&mut document);
+	}
 
 	// Load the document's embedded resources into the resource storage
 	std::mem::take(&mut document.resources.embedded).into_iter().for_each(|(hash, resource)| {
