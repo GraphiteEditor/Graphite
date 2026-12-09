@@ -599,7 +599,7 @@ impl<'a> EffectsPass<'a> {
 					self.beneath.push((mode, masked));
 				}
 			}
-			EffectOperation::ConvolutionKernel { .. } | EffectOperation::Emboss { .. } | EffectOperation::FindEdges | EffectOperation::MinimumMaximum { .. } => self.filter(operation)?,
+			EffectOperation::ConvolutionKernel { .. } | EffectOperation::Emboss { .. } | EffectOperation::FindEdges | EffectOperation::MinimumMaximum { .. } | EffectOperation::Sharpen { .. } | EffectOperation::HighPass { .. } => self.filter(operation)?,
 			EffectOperation::Feather { distance } => {
 				// What lies beneath fades together with the content
 				self.merge_beneath()?;

@@ -54,6 +54,10 @@ pub enum EffectKind {
 	FindEdges,
 	/// Spreads the darkest or lightest colors around each pixel.
 	MinimumMaximum,
+	/// Sharpens the content by exaggerating how much each pixel differs from a blur of those around it.
+	Sharpen,
+	/// Keeps only the fine details of the content around middle gray.
+	HighPass,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -95,6 +99,8 @@ impl std::fmt::Display for EffectKind {
 			Self::Emboss => "Emboss",
 			Self::FindEdges => "Find Edges",
 			Self::MinimumMaximum => "Minimum/Maximum",
+			Self::Sharpen => "Sharpen",
+			Self::HighPass => "High Pass",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -817,6 +823,19 @@ pub enum EffectOperation {
 		radius: f64,
 		mode: MinimumMaximumMode,
 	},
+	Sharpen {
+		/// Percent.
+		amount: f64,
+		/// The standard deviation of the Gaussian blur the content is compared against, which Edges Only ignores.
+		radius: f64,
+		/// On a scale of 0 to 255.
+		threshold: f64,
+		/// Whether the content is compared against its four nearest neighbors only along edges, as [`crate::filters::edge_gain`] ramps it, rather than against the blur.
+		edges_only: bool,
+	},
+	HighPass {
+		radius: f64,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -881,6 +900,8 @@ impl EffectOperation {
 			Self::Emboss { .. } => EffectKind::Emboss,
 			Self::FindEdges => EffectKind::FindEdges,
 			Self::MinimumMaximum { .. } => EffectKind::MinimumMaximum,
+			Self::Sharpen { .. } => EffectKind::Sharpen,
+			Self::HighPass { .. } => EffectKind::HighPass,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -905,6 +926,9 @@ impl EffectOperation {
 			Self::ConvolutionKernel { .. } => self.convolution().is_none(),
 			Self::Emboss { .. } | Self::FindEdges => false,
 			Self::MinimumMaximum { radius, .. } => *radius <= 0.,
+			// The four neighbors lie a fixed distance away, so only the blur needs a radius
+			Self::Sharpen { amount, radius, edges_only, .. } => *amount <= 0. || (!*edges_only && *radius <= 0.),
+			Self::HighPass { .. } => false,
 			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Adjustment(_) => false,
 		}
@@ -953,6 +977,9 @@ impl EffectOperation {
 			// The Sobel taps' diagonal, which a rotation can turn along an axis, plus two pixels for rounding and copies between pixels
 			Self::FindEdges => std::f64::consts::SQRT_2 + 2.,
 			Self::MinimumMaximum { radius, .. } => radius.max(0.).ceil() + 1.,
+			// The Sobel taps' diagonal, then a faint pixel's nearest visible color within the square of a pixel around that, plus two pixels for rounding and copies between pixels
+			Self::Sharpen { edges_only: true, .. } => 2. * std::f64::consts::SQRT_2 + 2.,
+			Self::Sharpen { radius, .. } | Self::HighPass { radius } => 3. * radius.max(0.) + 1.,
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -994,7 +1021,8 @@ impl EffectOperation {
 			Self::Mask { density, feather, .. } => [density, feather].into_iter().for_each(finite),
 			Self::Feather { distance } => finite(distance),
 			Self::Emboss { angle, height, amount } => [angle, height, amount].into_iter().for_each(finite),
-			Self::MinimumMaximum { radius, .. } => finite(radius),
+			Self::MinimumMaximum { radius, .. } | Self::HighPass { radius } => finite(radius),
+			Self::Sharpen { amount, radius, threshold, .. } => [amount, radius, threshold].into_iter().for_each(finite),
 			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::Adjustment(_) => {}
 		}
 		self
@@ -1111,6 +1139,13 @@ impl EffectOperation {
 				radius: 0.,
 				mode: MinimumMaximumMode::default(),
 			},
+			EffectKind::Sharpen => Self::Sharpen {
+				amount: 0.,
+				radius: 0.,
+				threshold: 0.,
+				edges_only: false,
+			},
+			EffectKind::HighPass => Self::HighPass { radius: 0. },
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
 				blend_mode: BlendMode::default(),
@@ -1360,6 +1395,18 @@ impl EffectOperation {
 				visitor.parameter("radius", radius, 1.);
 				visitor.parameter("mode", mode, MinimumMaximumMode::default());
 			}
+			Self::Sharpen {
+				amount,
+				radius,
+				threshold,
+				edges_only,
+			} => {
+				visitor.parameter("amount", amount, 50.);
+				visitor.parameter("radius", radius, 1.);
+				visitor.parameter("threshold", threshold, 0.);
+				visitor.parameter("edges_only", edges_only, false);
+			}
+			Self::HighPass { radius } => visitor.parameter("radius", radius, 10.),
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1499,6 +1546,13 @@ mod tests {
 				height: 6.5,
 				amount: 300.,
 			},
+			EffectOperation::Sharpen {
+				amount: 120.,
+				radius: 2.,
+				threshold: 4.,
+				edges_only: true,
+			},
+			EffectOperation::HighPass { radius: 3. },
 			EffectOperation::FindEdges,
 			EffectOperation::MinimumMaximum {
 				radius: 2.5,
@@ -1574,6 +1628,8 @@ mod tests {
 			FindEdges,
 			MinimumMaximum,
 			Solarize,
+			Sharpen,
+			HighPass,
 		];
 		for kind in kinds {
 			let operation = EffectOperation::default_for(kind);
