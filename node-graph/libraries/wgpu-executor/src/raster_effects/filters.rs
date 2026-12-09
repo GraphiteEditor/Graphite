@@ -3,8 +3,8 @@
 use super::EffectsPass;
 use core_types::NodeError;
 use glam::{DMat2, DVec2};
-use graphic_types::EffectOperation;
-use graphic_types::filters::{Convolution, Surroundings, VISIBLE_ALPHA, fill_shifts, sharpens_coverage};
+use graphic_types::{EffectOperation, MinimumMaximumMode};
+use graphic_types::filters::{Convolution, SOBEL_TAPS, Surroundings, VISIBLE_ALPHA, fill_shifts, neighborhood_radii, sharpens_coverage};
 use raster_kernels::Lut1d;
 use raster_kernels::filters::*;
 use raster_types::{GPU, Raster};
@@ -58,7 +58,92 @@ impl EffectsPass<'_> {
 		if let Some(convolution) = operation.convolution() {
 			return self.convolved(image, full, &convolution);
 		}
-		Ok(image.clone())
+
+		match *operation {
+			EffectOperation::FindEdges => self.find_edges(image),
+			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius, mode == MinimumMaximumMode::Maximum),
+			_ => Ok(image.clone()),
+		}
+	}
+
+	/// The `image` with each channel of its colors matted over white darkened by the length of its Sobel gradient, lifted back off the white within its coverage.
+	fn find_edges(&self, image: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
+		let colors = self.run(&MatteColors { gray: 1. }, &[image])?;
+		let taps: Vec<[f32; 4]> = SOBEL_TAPS
+			.iter()
+			.map(|&(shift, [across, down])| {
+				let shift = self.lengths_to_pixels * shift;
+				[shift.x as f32, shift.y as f32, across as f32, down as f32]
+			})
+			.collect();
+		let edges = self.run(
+			&FindEdges {
+				count: taps.len() as u32,
+				taps: taps_table(&taps),
+			},
+			&[&colors],
+		)?;
+		self.run(&Uncover { gray: 1. }, &[&edges, image])
+	}
+
+	/// The `image` with each texel's color the lightest (or unless `maximum`, the darkest) in the square of `radius` document pixels around it, and its coverage the opposite extreme.
+	/// O(width × height × log radius), with the radius along each axis at most the image's size along it.
+	fn neighborhood_extreme(&self, image: &Raster<GPU>, radius: f64, maximum: bool) -> Result<Raster<GPU>, NodeError> {
+		let spans = DVec2::new(self.lengths_to_pixels.row(0).length(), self.lengths_to_pixels.row(1).length());
+		let ([near_x, far_x], fraction) = neighborhood_radii(radius, spans.x);
+		let ([near_y, far_y], _) = neighborhood_radii(radius, spans.y);
+		if near_x.max(near_y) == 0 && (fraction <= 0. || far_x.max(far_y) == 0) {
+			return Ok(image.clone());
+		}
+
+		// A square reaching past the image along an axis holds the same texels as one reaching just across it
+		let [near_x, far_x] = [near_x, far_x].map(|radius| radius.min(self.size.x));
+		let [near_y, far_y] = [near_y, far_y].map(|radius| radius.min(self.size.y));
+
+		// The larger square's extremes grow from the smaller one's, which the finish reads in their place if the two squares are the same
+		let prepared = self.run(&NeighborhoodPrepare { maximum }, &[image])?;
+		let near = self.extremes_in_squares(&prepared, [0, 0], [near_x, near_y], maximum)?.unwrap_or(prepared);
+		let far = match fraction > 0. {
+			true => self.extremes_in_squares(&near, [near_x, near_y], [far_x, far_y], maximum)?,
+			false => None,
+		};
+
+		let kernel = NeighborhoodFinish { fraction: fraction as f32, maximum };
+		self.run(&kernel, &[&near, far.as_ref().unwrap_or(&near)])
+	}
+
+	/// The extremes of each rectangle reaching `to` texels across and down from each texel, from the `extremes` of those reaching `from`, along the rows then the columns,
+	/// or `None` if they already reach as far. Each axis takes passes logarithmic in its reach, each reading two texels after a first one reading a few.
+	fn extremes_in_squares(&self, extremes: &Raster<GPU>, from: [u32; 2], to: [u32; 2], maximum: bool) -> Result<Option<Raster<GPU>>, NodeError> {
+		let mut widened: Option<Raster<GPU>> = None;
+		for (vertical, from, to) in [(false, from[0], to[0]), (true, from[1], to[1])] {
+			let mut reach = from;
+			for radius in widened_radii(from, to) {
+				// A window grows from nothing by reading each texel it reaches, then from the two windows either side spanning it
+				let source = widened.as_ref().unwrap_or(extremes);
+				let next = match reach == 0 {
+					true => self.run(
+						&NeighborhoodExtreme {
+							distance: radius as i32,
+							vertical,
+							maximum,
+						},
+						&[source],
+					)?,
+					false => self.run(
+						&NeighborhoodWiden {
+							distance: (radius - reach) as i32,
+							vertical,
+							maximum,
+						},
+						&[source],
+					)?,
+				};
+				widened = Some(next);
+				reach = radius;
+			}
+		}
+		Ok(widened)
 	}
 
 	/// Runs a pass for each run of at most [`MAX_TAPS_PER_PASS`] of the `taps`, each given its taps, how many they are, whether it adds to the result of those before (also given), and whether it's the last.
@@ -135,5 +220,52 @@ impl EffectsPass<'_> {
 			};
 			pass.run(&kernel, &[image, full, found.unwrap_or(image)])
 		})
+	}
+}
+
+/// The most texels a neighborhood's first pass reads each way, beyond which each further pass at most doubles its reach by reading two texels.
+const MAX_FIRST_NEIGHBORHOOD_PASS_RADIUS: u32 = 8;
+
+/// The radii a window of extremes widens through from `from` texels each way to `to`, each at most double the one before it, or from none, at most [`MAX_FIRST_NEIGHBORHOOD_PASS_RADIUS`].
+/// Each is the next one halved and rounded up, so their count is logarithmic in `to`.
+fn widened_radii(from: u32, to: u32) -> Vec<u32> {
+	let mut radii = Vec::new();
+	let mut radius = to;
+	while radius > from {
+		radii.push(radius);
+
+		let reached_from = if from == 0 { MAX_FIRST_NEIGHBORHOOD_PASS_RADIUS } else { from.saturating_mul(2) };
+		if radius <= reached_from {
+			break;
+		}
+		radius = radius.div_ceil(2);
+	}
+	radii.reverse();
+	radii
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn each_neighborhood_pass_at_most_doubles_the_reach_before_it() {
+		for from in [0, 1, 2, 5, 8, 100] {
+			for to in from..from + 1000 {
+				let radii = widened_radii(from, to);
+				assert_eq!(radii.last().copied().unwrap_or(from), to, "from {from} to {to}");
+
+				let mut reach = from;
+				for radius in radii {
+					let most = if reach == 0 { MAX_FIRST_NEIGHBORHOOD_PASS_RADIUS } else { 2 * reach };
+					assert!(reach < radius && radius <= most, "from {from} to {to}, {reach} widens to {radius}");
+					reach = radius;
+				}
+			}
+		}
+
+		// A first pass of 7 texels each way, then six doublings
+		assert_eq!(widened_radii(0, 400), [7, 13, 25, 50, 100, 200, 400]);
+		assert_eq!(widened_radii(400, 404), [404]);
 	}
 }

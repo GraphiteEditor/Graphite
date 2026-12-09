@@ -173,6 +173,37 @@ impl Convolution {
 		}
 	}
 
+	/// For PSD interop, emboss's difference between two samples `height` pixels apart along the direction the light comes from at `angle` degrees, scaled by the `amount` percentage and lifted to middle gray.
+	/// Each sample spreads over the pixels less than a pixel from it, weighted by how far short of a pixel they lie.
+	pub fn emboss(angle: f64, height: f64, amount: f64) -> Self {
+		// The direction without the rounding left by sines and cosines of right angles, so samples on whole pixels land exactly on them
+		let angle = angle.to_radians();
+		let without_rounding = |value: f64| if value.abs() < 1e-12 { 0. } else { value };
+		let half = DVec2::new(without_rounding(angle.cos()), without_rounding(-angle.sin())) * height.max(0.) / 2.;
+		let spread = |shift: DVec2| (1. - shift.length()).max(0.);
+
+		// Only the four pixels around each sample are less than a pixel from it, whatever the height. O(1).
+		let mut shifts: Vec<DVec2> = [half, -half]
+			.into_iter()
+			.flat_map(|sample| [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE].map(|corner| sample.floor() + corner))
+			.collect();
+		shifts.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+		shifts.dedup();
+		let taps = shifts
+			.into_iter()
+			.map(|shift| (shift, (spread(shift - half) - spread(shift + half)) * amount / 100.))
+			.filter(|(_, weight)| weight.abs() > 1e-12)
+			.collect();
+
+		Self {
+			taps,
+			divisor: 1.,
+			offset: 0.5,
+			surroundings: Surroundings::Matted(0.5),
+			weighs_coverage: false,
+		}
+	}
+
 	/// How far from a pixel the farthest copy reads along either axis, in document pixels.
 	pub fn reach(&self) -> f64 {
 		self.taps.iter().map(|(shift, _)| shift.abs().max_element()).fold(0., f64::max)
@@ -233,6 +264,25 @@ fn kept_weights(weights: &[f64], columns: usize) -> impl Iterator<Item = (DVec2,
 		let weight = *weights.get((row + start[1]) * full[0] + column + start[0])?;
 		Some((DVec2::new(column as f64 - center[0], row as f64 - center[1]), weight))
 	})
+}
+
+/// For PSD interop, the shifts Find Edges reads its Sobel gradient from, in document pixels, with their weights across and down.
+pub const SOBEL_TAPS: [(DVec2, [f64; 2]); 8] = [
+	(DVec2::new(-1., -1.), [-1., -1.]),
+	(DVec2::new(0., -1.), [0., -2.]),
+	(DVec2::new(1., -1.), [1., -1.]),
+	(DVec2::new(-1., 0.), [-2., 0.]),
+	(DVec2::new(1., 0.), [2., 0.]),
+	(DVec2::new(-1., 1.), [-1., 1.]),
+	(DVec2::new(0., 1.), [0., 2.]),
+	(DVec2::new(1., 1.), [1., 1.]),
+];
+
+/// The whole radii a neighborhood minimum or maximum of `radius` document pixels mixes between, measured in pixels by `pixels_per_length`, with how far it lies toward the larger.
+pub fn neighborhood_radii(radius: f64, pixels_per_length: f64) -> ([u32; 2], f64) {
+	let radius = radius.max(0.);
+	let whole = |radius: f64| (radius * pixels_per_length).round() as u32;
+	([whole(radius.floor()), whole(radius.ceil())], radius.fract())
 }
 
 /// Whether the filter sharpens or otherwise weighs the content's coverage, so a fill must fade its result rather than its input.
@@ -328,6 +378,21 @@ mod tests {
 
 		let side = MAX_KERNEL_SIDE + 2;
 		assert_eq!(automatic_scale(&vec![1.; side * side], side), (MAX_KERNEL_SIDE * MAX_KERNEL_SIDE) as f64);
+	}
+
+	#[test]
+	fn emboss_differences_samples_spread_around_the_light_direction() {
+		// Light from the right at a height of 2 samples a pixel to each side, each exactly on one pixel
+		let emboss = Convolution::emboss(0., 2., 100.);
+		assert_eq!(emboss.taps, vec![(DVec2::new(-1., 0.), -1.), (DVec2::new(1., 0.), 1.)]);
+		assert_eq!(emboss.offset, 0.5);
+
+		// Halfway between pixels, each sample spreads over the two beside it
+		let between = Convolution::emboss(90., 1., 200.);
+		let weight = |shift: DVec2| between.taps.iter().find(|(tap, _)| *tap == shift).map_or(0., |(_, weight)| *weight);
+		assert!((weight(DVec2::new(0., -1.)) - 1.).abs() < 1e-12);
+		assert!((weight(DVec2::ZERO)).abs() < 1e-12);
+		assert!((weight(DVec2::new(0., 1.)) + 1.).abs() < 1e-12);
 	}
 
 	#[test]

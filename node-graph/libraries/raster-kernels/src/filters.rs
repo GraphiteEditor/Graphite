@@ -136,3 +136,90 @@ impl RasterKernel for FadedByShares {
 		Wgsl::function(include_str!("wgsl/filter_faded_by_shares.wgsl"))
 	}
 }
+
+gpu_params! {
+	/// For PSD interop, each channel of the colors matted over white darkened by the length of its Sobel gradient, read beyond the edges as white,
+	/// from the first `count` of the `taps`, each its shift in texels with its weights across and down.
+	#[derive(Clone)]
+	pub struct FindEdges {
+		pub count: u32,
+		pub taps: Lut1d,
+	}
+}
+
+impl RasterKernel for FindEdges {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_taps(include_str!("wgsl/filter_find_edges.wgsl")))
+	}
+}
+
+/// A neighborhood kernel's source preceded by the helpers the neighborhood passes share.
+fn with_neighborhood(kernel: &str) -> String {
+	format!("{}\n{kernel}", include_str!("wgsl/filter_neighborhood.wgsl"))
+}
+
+gpu_params! {
+	/// The colors and coverage a neighborhood `maximum` or minimum works on: the straight colors of covered texels for the maximum, or the colors matted over white for the minimum.
+	#[derive(Clone)]
+	pub struct NeighborhoodPrepare {
+		pub maximum: bool,
+	}
+}
+
+impl RasterKernel for NeighborhoodPrepare {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_neighborhood(include_str!("wgsl/filter_neighborhood_prepare.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// The extremes over `distance` texels each way along x, or y if `vertical`, read one by one: the colors' `maximum` or minimum, and the opposite of the coverages.
+	#[derive(Clone)]
+	pub struct NeighborhoodExtreme {
+		pub distance: i32,
+		pub vertical: bool,
+		pub maximum: bool,
+	}
+}
+
+impl RasterKernel for NeighborhoodExtreme {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_neighborhood(include_str!("wgsl/filter_neighborhood_extreme.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// The extremes widened by `distance` texels each way along x, or y if `vertical`, from the two windows that far to either side.
+	#[derive(Clone)]
+	pub struct NeighborhoodWiden {
+		pub distance: i32,
+		pub vertical: bool,
+		pub maximum: bool,
+	}
+}
+
+impl RasterKernel for NeighborhoodWiden {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_neighborhood(include_str!("wgsl/filter_neighborhood_widen.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// The extremes (input 0) back as premultiplied colors, mixed toward those of the next whole radius (input 1) by the `fraction`.
+	#[derive(Clone)]
+	pub struct NeighborhoodFinish {
+		pub fraction: f32,
+		pub maximum: bool,
+	}
+}
+
+impl RasterKernel for NeighborhoodFinish {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_neighborhood(include_str!("wgsl/filter_neighborhood_finish.wgsl")))
+	}
+}

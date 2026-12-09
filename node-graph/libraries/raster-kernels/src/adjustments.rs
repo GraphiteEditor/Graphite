@@ -125,6 +125,7 @@ pub fn visit_kernel<V: AdjustmentVisitor>(adjustment: &Adjustment, visitor: V) -
 			})
 		}
 		Adjustment::Invert => visitor.visit(&Invert {}),
+		Adjustment::Solarize => visitor.visit(&Solarize {}),
 		Adjustment::Threshold { min_luminance, max_luminance } => visitor.visit(&Threshold {
 			min_luminance: (min_luminance / 100.) as f32,
 			max_luminance: (max_luminance / 100.) as f32,
@@ -1118,6 +1119,27 @@ impl MapColor for Invert {
 			r#"
 			let channels = to_gamma_srgb_channels(color);
 			return from_gamma_srgb_channels(vec4<f32>(1. - channels.rgb, channels.a));
+			"#,
+		)
+	}
+}
+
+gpu_params! {
+	/// For PSD interop, inverts each channel past middle gray, folding it back down.
+	#[derive(Clone)]
+	struct Solarize {}
+}
+
+impl MapColor for Solarize {
+	fn map_cpu(&self, color: Color) -> Color {
+		color.map_gamma_rgb(|channel| channel.min(1. - channel))
+	}
+
+	fn wgsl() -> Wgsl {
+		Wgsl::body(
+			r#"
+			let channels = to_gamma_srgb_channels(color);
+			return from_gamma_srgb_channels(vec4<f32>(min(channels.rgb, 1. - channels.rgb), channels.a));
 			"#,
 		)
 	}

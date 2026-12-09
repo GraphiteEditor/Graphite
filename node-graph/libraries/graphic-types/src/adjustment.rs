@@ -84,6 +84,7 @@ pub enum Adjustment {
 		/// Percent.
 		opacity: f64,
 	},
+	Solarize,
 }
 
 impl Adjustment {
@@ -100,6 +101,7 @@ impl Adjustment {
 				| Self::Posterize { .. }
 				| Self::Exposure { .. }
 				| Self::ColorBalance(_)
+				| Self::Solarize
 		)
 	}
 
@@ -125,6 +127,7 @@ impl Adjustment {
 			Self::PhotoFilter { .. } => EffectKind::PhotoFilter,
 			Self::ColorLookup { .. } => EffectKind::ColorLookup,
 			Self::ColorOverlay { .. } => EffectKind::PaintOverlay,
+			Self::Solarize => EffectKind::Solarize,
 		}
 	}
 
@@ -137,7 +140,7 @@ impl Adjustment {
 				visitor.parameter("inverse", inverse, false);
 			}
 			Self::MakeOpaque { strength } => visitor.parameter("strength", strength, 100.),
-			Self::Invert => {}
+			Self::Invert | Self::Solarize => {}
 			Self::BrightnessContrast {
 				brightness,
 				contrast,
