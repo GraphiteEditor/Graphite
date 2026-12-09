@@ -5,7 +5,7 @@ use crate::raster_kernel::raster_kernel_pipeline;
 use core_types::list::Item;
 use core_types::{Color, Ctx, Interrupt};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::{EffectOperation, Graphic, Vector};
+use graphic_types::{Adjustment, EffectOperation, Graphic, MinimumMaximumMode, Vector};
 use vector_types::Gradient;
 use wgpu_executor::WgpuPipelineCache;
 
@@ -40,5 +40,91 @@ fn convolution_kernel<T: ApplyEffect>(
 ) -> Result<Item<T>, Interrupt> {
 	let scale = has_scale.element().then_some(*scale.element());
 	let operation = EffectOperation::convolution_kernel(kernel.element(), scale, *offset.element(), *apply_to_alpha.element());
+	apply_effect(content, operation, pipeline)
+}
+
+/// Turns the input graphics gray and raises their edges in relief, as if lit from one side, with each color showing where it changes.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
+fn emboss<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to emboss.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// The direction the light comes from, counterclockwise from the right. An edge comes out light where the content is lighter on its side toward the light, so light shapes look pressed in and dark ones raised.
+	#[unit("°")]
+	#[range]
+	#[soft(-180..180)]
+	#[default(135.)]
+	angle: Item<f64>,
+	/// How far the relief reaches across each edge.
+	#[unit(" px")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..10)]
+	#[default(3.)]
+	height: Item<f64>,
+	/// How strongly the edges stand out from the gray.
+	#[unit("%")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..500)]
+	#[default(100.)]
+	amount: Item<f64>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	let operation = EffectOperation::Emboss {
+		angle: *angle.element(),
+		height: *height.element(),
+		amount: *amount.element(),
+	};
+	apply_effect(content, operation, pipeline)
+}
+
+/// Traces the edges of the input graphics in dark lines over white, darker where their colors change more steeply.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
+fn find_edges<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to trace the edges of.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	apply_effect(content, EffectOperation::FindEdges, pipeline)
+}
+
+/// Inverts each color channel of the input graphics past its midpoint, so both its darkest and lightest values turn dark, like film exposed to light while developing.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
+fn solarize<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to solarize.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	Ok(T::apply_adjustment(content, Adjustment::Solarize, pipeline.element())?)
+}
+
+/// Spreads the darkest or lightest colors of the input graphics, giving each pixel the darkest or lightest color in a square around it, separately for each channel.
+#[node_macro::node(name("Minimum/Maximum"), category("Raster: Filter"), path(blending_nodes::filters))]
+fn minimum_maximum<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to spread the darkest or lightest colors of.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// Whether the darkest or the lightest colors spread.
+	mode: Item<MinimumMaximumMode>,
+	/// How far the square around each pixel reaches.
+	#[unit(" px")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..100)]
+	#[default(1.)]
+	radius: Item<f64>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	let operation = EffectOperation::MinimumMaximum {
+		radius: *radius.element(),
+		mode: *mode.element(),
+	};
 	apply_effect(content, operation, pipeline)
 }

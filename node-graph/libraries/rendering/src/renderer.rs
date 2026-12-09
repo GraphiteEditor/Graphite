@@ -839,7 +839,7 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 	let length_scale = determinant.abs().sqrt().recip();
 
 	// The filter covers how far the effects reach past the content
-	let reach = effects.reach() * length_scale;
+	let reach = (effects.reach() + filters::svg_region_reach_beyond(effects)) * length_scale;
 	let region = [bounds[0] - reach, bounds[1] + reach];
 
 	let mut primitives = SvgFilterPrimitives::default();
@@ -1124,7 +1124,7 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				filled = filled.as_deref().map(&mut faded);
 				full = faded(&full);
 			}
-			EffectOperation::ConvolutionKernel { .. } => {
+			EffectOperation::ConvolutionKernel { .. } | EffectOperation::Emboss { .. } | EffectOperation::FindEdges | EffectOperation::MinimumMaximum { .. } => {
 				if effect.changes_nothing() {
 					continue;
 				}

@@ -48,6 +48,12 @@ pub enum EffectKind {
 	Feather,
 	/// Recolors each pixel from the pixels around it, weighted by a kernel of numbers.
 	ConvolutionKernel,
+	/// Grays the content and raises its edges in relief, as if lit from one side.
+	Emboss,
+	/// Traces the content's edges in dark lines over white.
+	FindEdges,
+	/// Spreads the darkest or lightest colors around each pixel.
+	MinimumMaximum,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -68,6 +74,7 @@ pub enum EffectKind {
 	ColorBalance,
 	PhotoFilter,
 	ColorLookup,
+	Solarize,
 }
 
 impl std::fmt::Display for EffectKind {
@@ -85,6 +92,9 @@ impl std::fmt::Display for EffectKind {
 			Self::Mask => "Mask",
 			Self::Feather => "Feather",
 			Self::ConvolutionKernel => "Convolution Kernel",
+			Self::Emboss => "Emboss",
+			Self::FindEdges => "Find Edges",
+			Self::MinimumMaximum => "Minimum/Maximum",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -104,6 +114,7 @@ impl std::fmt::Display for EffectKind {
 			Self::ColorBalance => "Color Balance",
 			Self::PhotoFilter => "Photo Filter",
 			Self::ColorLookup => "Color Lookup",
+			Self::Solarize => "Solarize",
 		})
 	}
 }
@@ -132,6 +143,19 @@ pub enum GlowSource {
 	Edge,
 	/// Glows outward from the center.
 	Center,
+}
+
+/// Which extreme of the colors around each pixel a Minimum/Maximum spreads.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
+#[widget(Radio)]
+pub enum MinimumMaximumMode {
+	/// Spreads the darkest colors, growing the content's coverage by the radius.
+	#[default]
+	Minimum,
+	/// Spreads the lightest colors, shrinking the content's coverage by the radius.
+	Maximum,
 }
 
 /// The offset a shadow cast by light from `angle` (in degrees counterclockwise from the right) falls at `distance` from the content, in the document's y-down space.
@@ -779,6 +803,20 @@ pub enum EffectOperation {
 		/// Whether the content's coverage is weighed by the kernel too, rather than kept.
 		apply_to_alpha: bool,
 	},
+	Emboss {
+		/// The direction the light comes from, in degrees counterclockwise from the right.
+		angle: f64,
+		/// How far apart the two samples are, the difference between them showing as relief.
+		height: f64,
+		/// Percent.
+		amount: f64,
+	},
+	FindEdges,
+	MinimumMaximum {
+		/// How many pixels the square neighborhood reaches out from its center.
+		radius: f64,
+		mode: MinimumMaximumMode,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -821,6 +859,7 @@ impl EffectOperation {
 				};
 				(!weights.is_empty() && !convolution.is_identity()).then_some(convolution)
 			}
+			Self::Emboss { angle, height, amount } => Some(Convolution::emboss(*angle, *height, *amount)),
 			_ => None,
 		}
 	}
@@ -839,6 +878,9 @@ impl EffectOperation {
 			Self::Mask { .. } => EffectKind::Mask,
 			Self::Feather { .. } => EffectKind::Feather,
 			Self::ConvolutionKernel { .. } => EffectKind::ConvolutionKernel,
+			Self::Emboss { .. } => EffectKind::Emboss,
+			Self::FindEdges => EffectKind::FindEdges,
+			Self::MinimumMaximum { .. } => EffectKind::MinimumMaximum,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -861,6 +903,8 @@ impl EffectOperation {
 			Self::Mask { density, .. } => *density <= 0.,
 			Self::Feather { distance } => *distance <= 0.,
 			Self::ConvolutionKernel { .. } => self.convolution().is_none(),
+			Self::Emboss { .. } | Self::FindEdges => false,
+			Self::MinimumMaximum { radius, .. } => *radius <= 0.,
 			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Adjustment(_) => false,
 		}
@@ -905,7 +949,10 @@ impl EffectOperation {
 			Self::Mask { feather, .. } => 3. * mask_feather_sigma(*feather),
 			// A feather paints nothing past the content, but finds edges up to this far past it, which a render cut short there would miss
 			Self::Feather { distance } => distance.max(0.) + 1.,
-			Self::ConvolutionKernel { .. } => self.convolution().map_or(0., |convolution| convolution.read_reach()),
+			Self::ConvolutionKernel { .. } | Self::Emboss { .. } => self.convolution().map_or(0., |convolution| convolution.read_reach()),
+			// The Sobel taps' diagonal, which a rotation can turn along an axis, plus two pixels for rounding and copies between pixels
+			Self::FindEdges => std::f64::consts::SQRT_2 + 2.,
+			Self::MinimumMaximum { radius, .. } => radius.max(0.).ceil() + 1.,
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -946,7 +993,9 @@ impl EffectOperation {
 			} => [depth, size, soften, angle, altitude, texture_depth, slope_range].into_iter().for_each(finite),
 			Self::Mask { density, feather, .. } => [density, feather].into_iter().for_each(finite),
 			Self::Feather { distance } => finite(distance),
-			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::Adjustment(_) => {}
+			Self::Emboss { angle, height, amount } => [angle, height, amount].into_iter().for_each(finite),
+			Self::MinimumMaximum { radius, .. } => finite(radius),
+			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::FindEdges | Self::Adjustment(_) => {}
 		}
 		self
 	}
@@ -1056,6 +1105,12 @@ impl EffectOperation {
 				offset: 0.,
 				apply_to_alpha: false,
 			},
+			EffectKind::Emboss => Self::Emboss { angle: 0., height: 0., amount: 0. },
+			EffectKind::FindEdges => Self::FindEdges,
+			EffectKind::MinimumMaximum => Self::MinimumMaximum {
+				radius: 0.,
+				mode: MinimumMaximumMode::default(),
+			},
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
 				blend_mode: BlendMode::default(),
@@ -1096,6 +1151,7 @@ impl EffectOperation {
 				preserve_luminosity: false,
 			}),
 			EffectKind::ColorLookup => Self::Adjustment(Adjustment::ColorLookup { lut_file: Default::default() }),
+			EffectKind::Solarize => Self::Adjustment(Adjustment::Solarize),
 		}
 	}
 
@@ -1293,6 +1349,17 @@ impl EffectOperation {
 				visitor.parameter("offset", offset, 0.);
 				visitor.parameter("apply_to_alpha", apply_to_alpha, false);
 			}
+			// For PSD interop, the defaults are those of the filters' dialogs
+			Self::Emboss { angle, height, amount } => {
+				visitor.parameter("angle", angle, 135.);
+				visitor.parameter("height", height, 3.);
+				visitor.parameter("amount", amount, 100.);
+			}
+			Self::FindEdges => {}
+			Self::MinimumMaximum { radius, mode } => {
+				visitor.parameter("radius", radius, 1.);
+				visitor.parameter("mode", mode, MinimumMaximumMode::default());
+			}
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1427,6 +1494,16 @@ mod tests {
 				opacity: 60.,
 			},
 			EffectOperation::Feather { distance: 4.5 },
+			EffectOperation::Emboss {
+				angle: -20.,
+				height: 6.5,
+				amount: 300.,
+			},
+			EffectOperation::FindEdges,
+			EffectOperation::MinimumMaximum {
+				radius: 2.5,
+				mode: MinimumMaximumMode::Maximum,
+			},
 			EffectOperation::convolution_kernel("0 1\n1 2", Some(4.), 12., true),
 			EffectOperation::Blur {
 				radius_mask: Graphic::from(Color::WHITE),
@@ -1493,6 +1570,10 @@ mod tests {
 			Mask,
 			Feather,
 			ConvolutionKernel,
+			Emboss,
+			FindEdges,
+			MinimumMaximum,
+			Solarize,
 		];
 		for kind in kinds {
 			let operation = EffectOperation::default_for(kind);

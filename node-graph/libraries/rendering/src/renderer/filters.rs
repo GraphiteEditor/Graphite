@@ -2,8 +2,8 @@
 
 use super::{SvgBeneath, SvgFilterPrimitives};
 use glam::DVec2;
-use graphic_types::filters::{Convolution, Surroundings, fill_shifts};
-use graphic_types::{EffectOperation, MaskMode};
+use graphic_types::filters::{Convolution, SOBEL_TAPS, Surroundings, fill_shifts};
+use graphic_types::{EffectOperation, Effects, MaskMode, MinimumMaximumMode};
 use std::collections::BTreeMap;
 use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, masked_radius_blur_weight};
 
@@ -156,8 +156,96 @@ impl SvgFilterPrimitives {
 			return self.uncover(&convolved, coverage.as_deref().unwrap_or(image), convolution.surroundings);
 		}
 
-		image.to_string()
+		match *operation {
+			EffectOperation::FindEdges => self.find_edges(image, unit),
+			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius * unit, mode == MinimumMaximumMode::Maximum),
+			_ => image.to_string(),
+		}
 	}
+
+	/// The image's colors matted over white, each channel darkened by the length of its Sobel gradient, lifted back off the white within its coverage, `unit` user units to a document pixel.
+	/// SVG convolves only into clamped results, so each gradient is the sum of the kernel's parts either way, squared and summed by composites and its square root taken by a gamma transfer,
+	/// all through the 8 bits a browser keeps between primitives, which the GPU's result is more precise than.
+	fn find_edges(&mut self, image: &str, unit: f64) -> String {
+		let colors = self.over_gray(image, 1.);
+		let sobel = |primitives: &mut Self, weight: fn(&[f64; 2]) -> f64, sign: f64| {
+			let taps = SOBEL_TAPS.iter().map(|(shift, weights)| (*shift, weight(weights) * sign)).collect();
+			let convolution = Convolution {
+				taps,
+				divisor: 1.,
+				offset: 0.,
+				surroundings: Surroundings::Matted(1.),
+				weighs_coverage: false,
+			};
+			let kernel = LatticeKernel::new(&convolution);
+			primitives.push("feConvolveMatrix", &format!(r#"{} preserveAlpha="true""#, kernel.attributes(&colors, unit)), "")
+		};
+		let squared_length = |primitives: &mut Self, weight: fn(&[f64; 2]) -> f64| {
+			let positive = sobel(primitives, weight, 1.);
+			let negative = sobel(primitives, weight, -1.);
+			let length = primitives.add(&positive, &negative);
+			primitives.push("feComposite", &format!(r#"in="{length}" in2="{length}" operator="arithmetic" k1="1""#), "")
+		};
+		let across = squared_length(self, |[across, _]| *across);
+		let down = squared_length(self, |[_, down]| *down);
+		let squared = self.add(&across, &down);
+
+		// The length is the square root, which darkens white, with an alpha of 1 since the matted colors are opaque
+		let functions = ["R", "G", "B"].map(|channel| format!(r#"<feFunc{channel} type="gamma" amplitude="-1" exponent="0.5" offset="1" />"#)).concat();
+		let edges = self.push("feComponentTransfer", &format!(r#"in="{squared}""#), &(functions + r#"<feFuncA type="linear" slope="0" intercept="1" />"#));
+		self.uncover(&edges, image, Surroundings::Matted(1.))
+	}
+
+	/// The image with each pixel's color the lightest (or unless `maximum`, the darkest) in the square of `radius` user units around it, and its coverage the opposite extreme,
+	/// matching the GPU's neighborhood extreme, by `feMorphology` of the opaque colors and of the coverage.
+	fn neighborhood_extreme(&mut self, image: &str, radius: f64, maximum: bool) -> String {
+		let radius = radius.max(0.);
+		let (colors_operator, coverage_operator) = if maximum { ("dilate", "erode") } else { ("erode", "dilate") };
+
+		let extreme_within = |primitives: &mut Self, whole_radius: f64| {
+			if whole_radius <= 0. {
+				return image.to_string();
+			}
+			let radius = format!(r#"radius="{whole_radius} {whole_radius}""#);
+
+			// The maximum spreads every covered pixel's straight color made opaque, and the minimum the colors matted over white, lifted back off within the grown coverage
+			let colors = match maximum {
+				true => primitives.opaque_colors(image),
+				false => primitives.over_gray(image, 1.),
+			};
+			let colors = primitives.push("feMorphology", &format!(r#"in="{colors}" operator="{colors_operator}" {radius}"#), "");
+			let coverage = primitives.push("feMorphology", &format!(r#"in="{image}" operator="{coverage_operator}" {radius}"#), "");
+			match maximum {
+				true => primitives.push("feComposite", &format!(r#"in="{colors}" in2="{coverage}" operator="in""#), ""),
+				false => primitives.uncover(&colors, &coverage, Surroundings::Matted(1.)),
+			}
+		};
+
+		let near = extreme_within(self, radius.floor());
+		let fraction = radius.fract();
+		if fraction <= 0. {
+			return near;
+		}
+		let far = extreme_within(self, radius.ceil());
+		self.push("feComposite", &format!(r#"in="{near}" in2="{far}" operator="arithmetic" k2="{}" k3="{fraction}""#, 1. - fraction), "")
+	}
+}
+
+/// How much farther than the effects reach an SVG filter's region must extend, in document pixels, since a minimum's erosion of the colors reads past the region as black.
+pub(super) fn svg_region_reach_beyond(effects: &Effects) -> f64 {
+	effects
+		.operations()
+		.map(|operation| match operation {
+			EffectOperation::MinimumMaximum {
+				radius,
+				mode: MinimumMaximumMode::Minimum,
+			} => radius.max(0.).ceil(),
+			_ => 0.,
+		})
+		.sum()
+}
+
+impl SvgFilterPrimitives {
 
 	/// The image's straight colors as the filters read them, opaque where there's one, with faint pixels taking the nearest visible color within `reach` document pixels, `unit` user units each.
 	/// Copies with the visible pixels made opaque and the rest left out stack nearest on top, so each pixel shows the first visible one exactly.
@@ -297,5 +385,26 @@ mod tests {
 		assert_eq!(matrix_of("1 2 3"), ["3 1", "3 2 1", "1", "0"]);
 		assert_eq!(matrix_of("1\n2\n3"), ["1 3", "3 2 1", "0", "1"]);
 		assert_eq!(matrix_of("1 2\n3 4"), ["2 2", "4 3 2 1", "1", "1"]);
+	}
+
+	#[test]
+	fn svg_stylize_filters_convolve_morph_and_take_square_roots() {
+		use graphic_types::MinimumMaximumMode;
+
+		// Emboss is a convolution over middle gray, lifted back off it
+		let emboss = filter_defs(vec![EffectOperation::Emboss { angle: 0., height: 2., amount: 100. }], 1.);
+		assert!(emboss.contains(r#"flood-color="rgb(50%, 50%, 50%)""#) && emboss.contains(r#"kernelMatrix="1 0 -1""#), "{emboss}");
+
+		// Find Edges sums squared Sobel gradients either way and takes their square root
+		let edges = filter_defs(vec![EffectOperation::FindEdges], 1.);
+		assert_eq!(edges.matches("feConvolveMatrix").count(), 4, "{edges}");
+		assert!(edges.contains(r#"type="gamma" amplitude="-1" exponent="0.5" offset="1""#), "{edges}");
+
+		// A fractional radius mixes the morphologies of the whole radii either side, and a minimum widens the region past its erosion
+		let maximum = filter_defs(vec![EffectOperation::MinimumMaximum { radius: 1.5, mode: MinimumMaximumMode::Maximum }], 1.);
+		assert!(maximum.contains(r#"operator="dilate" radius="1 1""#) && maximum.contains(r#"operator="erode" radius="2 2""#), "{maximum}");
+		assert!(maximum.contains(r#"k2="0.5" k3="0.5""#), "{maximum}");
+		let minimum = filter_defs(vec![EffectOperation::MinimumMaximum { radius: 3., mode: MinimumMaximumMode::Minimum }], 1.);
+		assert!(minimum.contains(r#"x="-7" y="-7" width="24" height="24""#), "{minimum}");
 	}
 }

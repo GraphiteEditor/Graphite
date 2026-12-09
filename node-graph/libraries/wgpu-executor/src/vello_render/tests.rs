@@ -2026,3 +2026,47 @@ fn convolution_kernels_applied_to_alpha_spread_the_coverage_too() {
 	let Some(faded) = render_square_with_effects(vec![average], 0.5, 30., 80., size) else { return };
 	assert!(pixel(&faded, size, 30, 55)[3].abs_diff(85) <= 1, "the faded edge is {:?}", pixel(&faded, size, 30, 55));
 }
+
+#[test]
+fn stylize_filters_show_the_silhouette_and_move_its_coverage() {
+	use graphic_types::{EffectOperation, MinimumMaximumMode};
+
+	let size = UVec2::new(128, 128);
+	let render_square = |effect| render_square_with_effects(vec![effect], 1., 30., 80., size);
+	let minimum_maximum = |radius, mode| EffectOperation::MinimumMaximum { radius, mode };
+
+	// Embossed with the light from the left, the flat inside is middle gray, and the edges show against the gray matted beyond them, dark on the left and light on the right
+	let emboss = EffectOperation::Emboss {
+		angle: 180.,
+		height: 2.,
+		amount: 100.,
+	};
+	let Some(pixels) = render_square(emboss) else { return };
+	let inside = pixel(&pixels, size, 55, 55);
+	assert!(inside[..3].iter().all(|channel| (127..=128).contains(channel)) && inside[3] == 255, "the flat inside is {inside:?}");
+	assert!(pixel(&pixels, size, 30, 55)[0] < 128 && pixel(&pixels, size, 79, 55)[0] > 128, "the edges in relief");
+	assert_eq!(pixel(&pixels, size, 28, 55)[3], 0, "nothing outside");
+
+	// Finding the edges of white matted over white leaves it white, keeping its coverage
+	let Some(pixels) = render_square(EffectOperation::FindEdges) else { return };
+	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
+	assert_eq!(pixel(&pixels, size, 30, 55), [255; 4]);
+	assert_eq!(pixel(&pixels, size, 29, 55)[3], 0);
+
+	// The neighborhood maximum of the white square shrinks it, and the minimum grows it
+	let Some(pixels) = render_square(minimum_maximum(3., MinimumMaximumMode::Maximum)) else { return };
+	assert_eq!(pixel(&pixels, size, 32, 55)[3], 0, "within the radius of the edge");
+	assert_eq!(pixel(&pixels, size, 33, 55), [255; 4]);
+	let Some(pixels) = render_square(minimum_maximum(3., MinimumMaximumMode::Minimum)) else { return };
+	assert_eq!(pixel(&pixels, size, 27, 55), [255; 4], "within the radius past the edge");
+	assert_eq!(pixel(&pixels, size, 26, 55)[3], 0);
+
+	// Widened over several passes, a large radius grows the square as far
+	let Some(pixels) = render_square(minimum_maximum(20., MinimumMaximumMode::Minimum)) else { return };
+	assert_eq!(pixel(&pixels, size, 10, 55), [255; 4]);
+	assert_eq!(pixel(&pixels, size, 9, 55)[3], 0);
+
+	// Solarizing white folds it back down to black
+	let Some(pixels) = render_square(EffectOperation::Adjustment(graphic_types::Adjustment::Solarize)) else { return };
+	assert_eq!(pixel(&pixels, size, 55, 55), [0, 0, 0, 255]);
+}

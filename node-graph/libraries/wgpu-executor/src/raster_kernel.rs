@@ -401,6 +401,7 @@ mod tests {
 				magentas: hue_range(285.),
 			})),
 			Adjustment::Invert,
+			Adjustment::Solarize,
 			Adjustment::GradientMap {
 				gradient: Item::new_from_element(gradient),
 				reverse: true,

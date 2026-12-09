@@ -550,6 +550,7 @@ tagged_value! {
 	BevelStyle(graphic_types::BevelStyle),
 	BevelTechnique(graphic_types::BevelTechnique),
 	MaskMode(graphic_types::MaskMode),
+	MinimumMaximumMode(graphic_types::MinimumMaximumMode),
 	BevelDirection(graphic_types::BevelDirection),
 	GridType(vector::misc::GridType),
 	GridTopology(vector::misc::GridTopology),
