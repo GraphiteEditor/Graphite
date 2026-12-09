@@ -5130,9 +5130,12 @@ mod tests {
 		assert!(invert.contains(r#"<feComponentTransfer in="SourceGraphic" color-interpolation-filters="sRGB""#), "{invert}");
 		assert!(invert.contains(r#"<feFuncR type="table" tableValues="1.0000 0.9961"#), "{invert}");
 
-		// Making the content opaque leaves the empty space around it empty
-		let make_opaque = filter(Adjustment::MakeOpaque);
-		assert!(make_opaque.contains(r#"<feFuncA type="table" tableValues="0.0000 1.0000"#), "{make_opaque}");
+		// Making the content opaque leaves the empty space around it empty, and a partial strength lifts alpha partway
+		let make_opaque = |strength| filter(Adjustment::MakeOpaque { strength });
+		let full = make_opaque(100.);
+		assert!(full.contains(r#"<feFuncA type="table" tableValues="0.0000 1.0000"#), "{full}");
+		let half = make_opaque(50.);
+		assert!(half.contains(r#"<feFuncA type="table" tableValues="0.0000 0.5020 0.5039"#), "{half}");
 
 		// A luma in linear light is a matrix there
 		let desaturate = filter(Adjustment::Desaturate {

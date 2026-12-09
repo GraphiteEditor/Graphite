@@ -343,7 +343,8 @@ mod tests {
 				method: DesaturateMethod::LightnessOkLab,
 			},
 			Adjustment::GammaCorrection { gamma: 1.8, inverse: false },
-			Adjustment::MakeOpaque,
+			Adjustment::MakeOpaque { strength: 100. },
+			Adjustment::MakeOpaque { strength: 40. },
 			Adjustment::BrightnessContrast {
 				brightness: 40.,
 				contrast: 30.,
