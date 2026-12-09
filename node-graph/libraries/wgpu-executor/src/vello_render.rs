@@ -304,10 +304,32 @@ impl RenderContext<'_> {
 					let alpha_conversion = &self.renderer.alpha_conversion;
 					alpha_conversion.premultiply(device, &mut encoder, &source_view, loads_linear_light, &level_view(0));
 
-					// Each mipmap level halves the one before it, so a minified image averages its pixels rather than skipping over them
+					// Each mipmap level halves the one before it, so a minified image averages its pixels rather than skipping over them.
+					// Each is halved into a texture of its own and copied into place, since WebGL sets the levels read for a whole texture, so none is drawn into while another is read.
+					let mut above: Option<Texture> = None;
 					for level in 1..level_count {
-						alpha_conversion.halve(device, &mut encoder, &level_view(level - 1), &level_view(level));
+						let level_size = UVec2::new(premultiplied.width() >> level, premultiplied.height() >> level).max(UVec2::ONE);
+						let halved = executor.request_texture_with_format(level_size, TEXTURE_FORMAT);
+
+						// The first level reads the top one through a view of every level
+						let source_view = above.as_ref().unwrap_or(&premultiplied).create_view(&wgpu::TextureViewDescriptor::default());
+						alpha_conversion.halve(device, &mut encoder, &source_view, &halved.create_view(&wgpu::TextureViewDescriptor::default()));
+
+						let destination = wgpu::TexelCopyTextureInfo {
+							mip_level: level,
+							..premultiplied.as_image_copy()
+						};
+						let extent = wgpu::Extent3d {
+							width: level_size.x,
+							height: level_size.y,
+							depth_or_array_layers: 1,
+						};
+						encoder.copy_texture_to_texture(halved.as_image_copy(), destination, extent);
+
+						// Held until the render is submitted, so the texture pool doesn't hand it out again before the copy runs
+						held.extend(above.replace(halved));
 					}
+					held.extend(above);
 
 					let view = premultiplied.create_view(&wgpu::TextureViewDescriptor::default());
 					held.push(premultiplied);
