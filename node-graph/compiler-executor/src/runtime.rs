@@ -1,7 +1,7 @@
 use crate::{BuildError, ExecutionError, Executor, InstanceKey, InstancePool, RuntimeRegistry, add_render_environment, registry_import_rules};
 use core_types::registry::Any;
 use core_types::runtime::RuntimeHandle;
-use core_types::{Context, ContextFeatures, Poll, SourceId};
+use core_types::{Context, ContextFeatures, Poll, SourceId, Type};
 use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
@@ -10,7 +10,7 @@ use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, C
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{ImportRules, RuntimeTypes, context_features, import_document, value_injection};
+use graphene_compiler_adapter::{ImportRules, context_features, import_document, value_injection};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use interpreted_executor::dynamic_executor::{NodeTypes, ResolvedDocumentNodeTypesDelta};
 use rustc_hash::FxHashMap;
@@ -183,7 +183,7 @@ impl GraphRuntime {
 			document.changed = false;
 			let located = |errors: &[CompileError]| errors.iter().map(|error| located_error(error, &compiled, &snapshot)).collect();
 			document.warnings = located(&compiled.warnings);
-			record_types(document, reported_types(&compiled, id, &self.registry.types), &mut self.type_changes);
+			record_types(document, reported_types(&compiled, id, &self.registry), &mut self.type_changes);
 
 			document.output = if compiled.errors.is_empty() {
 				document
@@ -336,16 +336,17 @@ impl GraphRuntime {
 	}
 }
 
-fn reported_types(compiled: &CompiledGraph, document: DocumentId, types: &RuntimeTypes) -> FxHashMap<TypedPath, NodeTypes> {
+fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &RuntimeRegistry) -> FxHashMap<TypedPath, NodeTypes> {
+	let types = &registry.types;
+	let context = types.runtime_type(registry.description.context);
+	let evaluated = |ty| Type::Fn(Box::new(context.clone()), Box::new(types.runtime_type(ty)));
+
 	let mut reported = FxHashMap::default();
 	for proto in compiled.lowered_protos.iter().filter(|proto| proto.document == document) {
 		let path: TypedPath = proto.path.iter().map(|node| DocumentNodeId(node.0)).collect();
-		reported.entry(path).or_insert_with(|| {
-			let inputs = std::iter::once(proto.call_argument).chain(proto.inputs.iter().copied());
-			NodeTypes {
-				inputs: inputs.map(|ty| types.runtime_type(ty)).collect(),
-				output: types.runtime_type(proto.output),
-			}
+		reported.entry(path).or_insert_with(|| NodeTypes {
+			inputs: std::iter::once(context.clone()).chain(proto.inputs.iter().map(|&input| evaluated(input))).collect(),
+			output: types.runtime_type(proto.output),
 		});
 	}
 	reported

@@ -1,6 +1,6 @@
 use crate::compile::registry::{AdapterEdge, Registry};
 use crate::registry::AdapterKind;
-use crate::types::{TypeHandle, TypeKind};
+use crate::types::TypeHandle;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -18,13 +18,13 @@ pub(crate) struct InputAdapters {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Coercion {
-	pub(crate) node_type: TypeHandle,
+	pub(crate) input_type: TypeHandle,
 	pub(crate) adapters: InputAdapters,
 }
 
 pub(crate) struct Coercions {
 	cheapest_first: Box<[Coercion]>,
-	by_node_type: FxHashMap<TypeHandle, Coercion>,
+	by_input_type: FxHashMap<TypeHandle, Coercion>,
 }
 
 pub(crate) type CoercionCache = FxHashMap<TypeHandle, Arc<Coercions>>;
@@ -34,8 +34,8 @@ impl Coercions {
 		&self.cheapest_first
 	}
 
-	pub(crate) fn to(&self, node_type: TypeHandle) -> Option<Coercion> {
-		self.by_node_type.get(&node_type).copied()
+	pub(crate) fn to(&self, input_type: TypeHandle) -> Option<Coercion> {
+		self.by_input_type.get(&input_type).copied()
 	}
 }
 
@@ -70,41 +70,39 @@ pub(crate) fn coercions_of(cache: &mut CoercionCache, registry: &Registry, provi
 
 fn reachable_coercions(registry: &Registry, provided: TypeHandle) -> Arc<Coercions> {
 	let mut coercions = vec![Coercion {
-		node_type: provided,
+		input_type: provided,
 		adapters: InputAdapters::default(),
 	}];
 
-	if let TypeKind::Function { output: wire, .. } = provided.kind() {
-		for (first, second) in [(AdapterKind::Conversion, AdapterKind::Rank), (AdapterKind::Rank, AdapterKind::Conversion)] {
-			for first_step in adapter_edges(registry, wire, first) {
-				coercions.push(adapted(first_step, None));
-				for second_step in adapter_edges(registry, first_step.output, second) {
-					coercions.push(adapted(first_step, Some(second_step)));
-				}
+	for (first, second) in [(AdapterKind::Conversion, AdapterKind::Rank), (AdapterKind::Rank, AdapterKind::Conversion)] {
+		for first_step in adapter_edges(registry, provided, first) {
+			coercions.push(adapted(first_step, None));
+			for second_step in adapter_edges(registry, first_step.output, second) {
+				coercions.push(adapted(first_step, Some(second_step)));
 			}
 		}
 	}
 
 	coercions.sort_by_key(|coercion| coercion.adapters.cost());
-	let mut by_node_type = FxHashMap::default();
+	let mut by_input_type = FxHashMap::default();
 	coercions.retain(|coercion| {
-		let first_to_its_node_type = !by_node_type.contains_key(&coercion.node_type);
-		if first_to_its_node_type {
-			by_node_type.insert(coercion.node_type, *coercion);
+		let first_to_its_input_type = !by_input_type.contains_key(&coercion.input_type);
+		if first_to_its_input_type {
+			by_input_type.insert(coercion.input_type, *coercion);
 		}
-		first_to_its_node_type
+		first_to_its_input_type
 	});
 
 	Arc::new(Coercions {
 		cheapest_first: coercions.into(),
-		by_node_type,
+		by_input_type,
 	})
 }
 
 fn adapted(first: AdapterEdge, second: Option<AdapterEdge>) -> Coercion {
 	let last = second.unwrap_or(first);
 	Coercion {
-		node_type: last.node_type,
+		input_type: last.output,
 		adapters: InputAdapters { steps: [Some(first), second] },
 	}
 }

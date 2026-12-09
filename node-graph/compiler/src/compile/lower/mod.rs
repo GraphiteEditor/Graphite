@@ -11,7 +11,6 @@ use crate::ids::{DocumentId, Generation, IdentifierId, NetworkLocation, NodeId, 
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
-use crate::types::TypeKind;
 use adapters::ImplicitSite;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use scopes::GlobalState;
@@ -336,7 +335,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			return None;
 		}
 
-		let plan = match self.passes.plan_proto(source.snapshot, identifier, node.attributes.call_argument, inputs) {
+		let plan = match self.passes.plan_proto(source.snapshot, identifier, inputs) {
 			Ok(plan) => plan?,
 			Err(kind) => {
 				self.report_at(task, kind);
@@ -368,15 +367,11 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn record_lowered_proto(&mut self, task: Task, plan: &ProtoPlan) {
-		let TypeKind::Function { argument, output } = plan.node_type().kind() else {
-			return;
-		};
 		self.lowered_protos.push(LoweredProto {
 			document: self.instance(task.instance).source.document,
 			path: self.document_path(task.instance, Some(task.node)),
-			call_argument: argument,
 			inputs: Arc::clone(plan.input_types()),
-			output,
+			output: plan.output(),
 		});
 	}
 

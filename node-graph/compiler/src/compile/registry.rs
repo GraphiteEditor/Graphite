@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 pub(crate) struct Signature {
 	pub(crate) implementation: ImplementationId,
-	pub(crate) call_argument: TypeHandle,
 	pub(crate) inputs: Box<[TypeHandle]>,
 	pub(crate) concrete_inputs: Box<[bool]>,
 	pub(crate) output: TypeHandle,
@@ -38,7 +37,6 @@ pub(crate) struct AdapterEdge {
 	pub(crate) adapter: AdapterIndex,
 	pub(crate) implementation: ImplementationId,
 	pub(crate) output: TypeHandle,
-	pub(crate) node_type: TypeHandle,
 	pub(crate) context_use: ContextUse,
 }
 
@@ -49,8 +47,6 @@ pub(crate) struct NullificationBuiltins {
 }
 
 pub(crate) struct Registry {
-	pub(crate) context: TypeHandle,
-	pub(crate) unit_type: TypeHandle,
 	pub(crate) feature_names: ContextFeatureNames,
 	pub(crate) nullification: Option<NullificationBuiltins>,
 	signatures: FxHashMap<IrIdentifierId, Vec<Signature>>,
@@ -64,7 +60,6 @@ pub(crate) struct Registry {
 
 pub(crate) struct GlobalInjection {
 	pub(crate) identifier: IrIdentifierId,
-	pub(crate) call_argument: TypeHandle,
 	pub(crate) inputs: Box<[ImplicitInput]>,
 }
 
@@ -75,10 +70,9 @@ impl Registry {
 		let mut signatures: FxHashMap<IrIdentifierId, Vec<Signature>> = FxHashMap::default();
 		for (index, signature) in (0..).zip(&description.signatures) {
 			let identifier = interner.intern_identifier(&signature.identifier);
-			let inputs: Box<[TypeHandle]> = signature.inputs.as_slice().into();
+			let inputs: Box<[TypeHandle]> = signature.inputs.iter().map(|&input| evaluated_output(input)).collect();
 			signatures.entry(identifier).or_default().push(Signature {
 				implementation: ImplementationId(index),
-				call_argument: signature.call_argument,
 				concrete_inputs: inputs.iter().map(|&input| !contains_generic(input)).collect(),
 				inputs,
 				output: signature.output,
@@ -112,8 +106,6 @@ impl Registry {
 		let global_injections = description.global_injections.iter().map(|injection| intern_global_injection(injection, interner)).collect();
 
 		Self {
-			context: description.context,
-			unit_type: TypeHandle::concrete("()"),
 			feature_names,
 			nullification,
 			signatures,
@@ -132,10 +124,6 @@ impl Registry {
 
 	pub(crate) fn context_use(&self, identifier: IrIdentifierId) -> ContextUse {
 		self.context_uses.get(&identifier).copied().unwrap_or_default()
-	}
-
-	pub(crate) fn value_node_type(&self, value_type: TypeHandle) -> TypeHandle {
-		TypeHandle::function(self.context, value_type)
 	}
 
 	pub(crate) fn signatures(&self, identifier: IrIdentifierId) -> &[Signature] {
@@ -162,7 +150,7 @@ impl Registry {
 }
 
 fn index_exact_matches(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>) -> FxHashMap<IrIdentifierId, ExactMatches> {
-	let fully_concrete = |signature: &Signature| signature.concrete_inputs.iter().all(|&concrete| concrete) && !contains_generic(signature.call_argument) && !contains_generic(signature.output);
+	let fully_concrete = |signature: &Signature| signature.concrete_inputs.iter().all(|&concrete| concrete) && !contains_generic(signature.output);
 
 	signatures
 		.iter()
@@ -175,6 +163,13 @@ fn index_exact_matches(signatures: &FxHashMap<IrIdentifierId, Vec<Signature>>) -
 			(identifier, by_inputs)
 		})
 		.collect()
+}
+
+fn evaluated_output(input: TypeHandle) -> TypeHandle {
+	match input.kind() {
+		TypeKind::Function { output, .. } => output,
+		_ => input,
+	}
 }
 
 fn contains_generic(ty: TypeHandle) -> bool {
@@ -196,7 +191,6 @@ fn intern_adapter(description: &AdapterDescription) -> Adapter {
 fn intern_global_injection(description: &GlobalInjectionDescription, interner: &mut IrInterner) -> (Box<str>, GlobalInjection) {
 	let injection = GlobalInjection {
 		identifier: interner.intern_identifier(&description.identifier),
-		call_argument: description.call_argument,
 		inputs: description.inputs.iter().map(implicit_input).collect(),
 	};
 	(description.key.as_str().into(), injection)
@@ -224,11 +218,10 @@ fn index_adapter_edges(
 
 	for (index, (&identifier, adapter)) in (0..).zip(adapter_identifiers.iter().zip(adapters)) {
 		for signature in signatures.get(&identifier).into_iter().flatten() {
-			let Some((&adapted_input, secondary_inputs)) = signature.inputs.split_first() else { continue };
+			let Some((&adapted_wire, secondary_inputs)) = signature.inputs.split_first() else { continue };
 			if secondary_inputs.len() != adapter.secondary_inputs.len() {
 				continue;
 			}
-			let TypeKind::Function { output: adapted_wire, .. } = adapted_input.kind() else { continue };
 			if adapted_wire == signature.output {
 				continue;
 			}
@@ -240,7 +233,6 @@ fn index_adapter_edges(
 				adapter: AdapterIndex(index),
 				implementation: signature.implementation,
 				output: signature.output,
-				node_type: TypeHandle::function(signature.call_argument, signature.output),
 				context_use: context_uses.get(&identifier).copied().unwrap_or_default(),
 			});
 		}

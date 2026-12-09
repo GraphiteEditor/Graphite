@@ -35,12 +35,10 @@ pub(crate) struct Passes<'a> {
 impl Passes<'_> {
 	pub(crate) fn build_value(&mut self, snapshot: Snapshot, document: DocumentId, slot: ValueSlot, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let value = snapshot.value(slot).ok_or(CompileErrorKind::MissingValue)?;
-		let ty = self.typing.registry.value_node_type(value.ty);
-
 		let builder = &mut *self.construction.builder;
 		let node = match role {
-			ValueRole::Parameter => builder.parameter(ty, document, cell),
-			ValueRole::Constant => builder.constant(ty, value.payload.clone(), value.hash),
+			ValueRole::Parameter => builder.parameter(value.ty, document, cell),
+			ValueRole::Constant => builder.constant(value.ty, value.payload.clone(), value.hash),
 		};
 		self.context.record_value(node);
 		Ok(Some(node))
@@ -60,8 +58,7 @@ impl Passes<'_> {
 			return self.build_output_dependencies(ContextUse::default(), &[]);
 		}
 
-		let ty = self.typing.registry.value_node_type(reflected_type);
-		let node = self.construction.builder.reflection(reflection, ty, path, adapted_input);
+		let node = self.construction.builder.reflection(reflection, reflected_type, path, adapted_input);
 		match reflection {
 			Reflection::SourceId => self.context.record_source(node),
 			Reflection::NodePath | Reflection::ContextDependencies => self.context.record_value(node),
@@ -75,26 +72,25 @@ impl Passes<'_> {
 	}
 
 	pub(crate) fn build_adapter_constant(&mut self, value_type: TypeHandle, hash: ContentHash, payload: Arc<dyn Any + Send + Sync>) -> IrNodeId {
-		let ty = self.typing.registry.value_node_type(value_type);
-		let node = self.construction.builder.constant(ty, payload, hash);
+		let node = self.construction.builder.constant(value_type, payload, hash);
 		self.context.record_value(node);
 		node
 	}
 
 	#[inline]
-	pub(crate) fn plan_proto(&mut self, snapshot: Snapshot, identifier: IdentifierId, call_argument: TypeHandle, inputs: &[Option<IrNodeId>]) -> Result<Option<ProtoPlan>, CompileErrorKind> {
+	pub(crate) fn plan_proto(&mut self, snapshot: Snapshot, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Result<Option<ProtoPlan>, CompileErrorKind> {
 		let Some(inputs) = inputs.iter().copied().collect::<Option<Vec<IrNodeId>>>() else {
 			return Ok(None);
 		};
 
 		let identifier = self.construction.translate_identifier(snapshot, identifier);
-		self.plan_ir(identifier, call_argument, inputs).map(Some)
+		self.plan_ir(identifier, inputs).map(Some)
 	}
 
 	#[inline]
-	pub(crate) fn plan_ir(&mut self, identifier: IrIdentifierId, call_argument: TypeHandle, inputs: Vec<IrNodeId>) -> Result<ProtoPlan, CompileErrorKind> {
+	pub(crate) fn plan_ir(&mut self, identifier: IrIdentifierId, inputs: Vec<IrNodeId>) -> Result<ProtoPlan, CompileErrorKind> {
 		let input_types: Vec<_> = inputs.iter().map(|&input| self.construction.node_type(input)).collect();
-		let selection = self.typing.select(identifier, call_argument, &input_types)?;
+		let selection = self.typing.select(identifier, &input_types)?;
 
 		Ok(ProtoPlan { identifier, selection, inputs })
 	}
@@ -111,12 +107,12 @@ impl Passes<'_> {
 				let (own, rest) = unassigned.split_at(registry.secondary_inputs(adapter).len());
 				unassigned = rest;
 				let mut inputs_of_adapter: Vec<IrNodeId> = std::iter::once(adapted).chain(own.iter().copied()).collect();
-				adapted = self.build_proto(adapter.identifier, adapter.implementation, adapter.node_type, adapter.context_use, &mut inputs_of_adapter)?;
+				adapted = self.build_proto(adapter.identifier, adapter.implementation, adapter.output, adapter.context_use, &mut inputs_of_adapter)?;
 			}
 			adapted_inputs.push(adapted);
 		}
 		let selection = &plan.selection;
-		self.build_proto(plan.identifier, selection.implementation, selection.node_type, selection.context_use, &mut adapted_inputs)
+		self.build_proto(plan.identifier, selection.implementation, selection.output, selection.context_use, &mut adapted_inputs)
 	}
 
 	pub(crate) fn is_compile_time_constant(&self, mut node: IrNodeId) -> bool {
@@ -146,14 +142,14 @@ impl Passes<'_> {
 		&mut self,
 		identifier: IrIdentifierId,
 		implementation: ImplementationId,
-		node_type: TypeHandle,
+		output: TypeHandle,
 		context_use: ContextUse,
 		inputs: &mut [IrNodeId],
 	) -> Result<IrNodeId, CompileErrorKind> {
 		let of_inputs = self.context.dependencies_of(inputs);
 		self.nullify_inputs(inputs, context_use, of_inputs)?;
 
-		let node = self.construction.builder.proto(identifier, implementation, node_type, inputs);
+		let node = self.construction.builder.proto(identifier, implementation, output, inputs);
 		self.context.record_proto(node, context_use, of_inputs);
 		Ok(node)
 	}
@@ -170,8 +166,8 @@ impl ProtoPlan {
 		self.selection.has_secondary_inputs
 	}
 
-	pub(crate) fn node_type(&self) -> TypeHandle {
-		self.selection.node_type
+	pub(crate) fn output(&self) -> TypeHandle {
+		self.selection.output
 	}
 
 	pub(crate) fn input_types(&self) -> &Arc<[TypeHandle]> {

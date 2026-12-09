@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(crate) struct Selection {
 	pub(crate) implementation: ImplementationId,
-	pub(crate) node_type: TypeHandle,
+	pub(crate) output: TypeHandle,
 	pub(crate) input_types: Arc<[TypeHandle]>,
 	pub(crate) input_adapters: Arc<[InputAdapters]>,
 	pub(crate) has_secondary_inputs: bool,
@@ -26,7 +26,6 @@ impl Selection {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SelectionKey {
 	identifier: IrIdentifierId,
-	call_argument: TypeHandle,
 	inputs: Box<[TypeHandle]>,
 }
 
@@ -40,7 +39,6 @@ pub(crate) struct Typing<'a> {
 
 struct Candidate {
 	implementation: ImplementationId,
-	call_argument: TypeHandle,
 	output: TypeHandle,
 	inputs: Vec<Coercion>,
 	cost: Cost,
@@ -52,23 +50,19 @@ struct SignatureMatcher {
 }
 
 impl Typing<'_> {
-	pub(crate) fn select(&mut self, identifier: IrIdentifierId, call_argument: TypeHandle, inputs: &[TypeHandle]) -> Result<Selection, CompileErrorKind> {
-		let key = SelectionKey {
-			identifier,
-			call_argument,
-			inputs: inputs.into(),
-		};
+	pub(crate) fn select(&mut self, identifier: IrIdentifierId, inputs: &[TypeHandle]) -> Result<Selection, CompileErrorKind> {
+		let key = SelectionKey { identifier, inputs: inputs.into() };
 		if let Some(selection) = self.selections.get(&key) {
 			return selection.clone();
 		}
 
-		let selection = self.resolve(identifier, call_argument, inputs);
+		let selection = self.resolve(identifier, inputs);
 		self.selections.insert(key, selection.clone());
 		selection
 	}
 
-	fn resolve(&mut self, identifier: IrIdentifierId, call_argument: TypeHandle, inputs: &[TypeHandle]) -> Result<Selection, CompileErrorKind> {
-		if let Some(selection) = self.exact_selection(identifier, call_argument, inputs) {
+	fn resolve(&mut self, identifier: IrIdentifierId, inputs: &[TypeHandle]) -> Result<Selection, CompileErrorKind> {
+		if let Some(selection) = self.exact_selection(identifier, inputs) {
 			return Ok(selection);
 		}
 
@@ -77,10 +71,10 @@ impl Typing<'_> {
 			.registry
 			.signatures(identifier)
 			.iter()
-			.filter_map(|signature| SignatureMatcher::default().candidate(signature, call_argument, &input_coercions))
+			.filter_map(|signature| SignatureMatcher::default().candidate(signature, &input_coercions))
 			.collect();
 
-		let chosen = choose(&candidates, self.registry.unit_type)?;
+		let chosen = choose(&candidates)?;
 		let has_secondary_inputs = chosen
 			.inputs
 			.iter()
@@ -88,8 +82,8 @@ impl Typing<'_> {
 			.any(|adapter| !self.registry.secondary_inputs(adapter).is_empty());
 		Ok(Selection {
 			implementation: chosen.implementation,
-			node_type: TypeHandle::function(chosen.call_argument, chosen.output),
-			input_types: chosen.inputs.iter().map(|coercion| coercion.node_type).collect(),
+			output: chosen.output,
+			input_types: chosen.inputs.iter().map(|coercion| coercion.input_type).collect(),
 			input_adapters: chosen.inputs.iter().map(|coercion| coercion.adapters).collect(),
 			has_secondary_inputs,
 			context_use: self.registry.context_use(identifier),
@@ -98,12 +92,8 @@ impl Typing<'_> {
 }
 
 impl Typing<'_> {
-	fn exact_selection(&self, identifier: IrIdentifierId, call_argument: TypeHandle, inputs: &[TypeHandle]) -> Option<Selection> {
-		let accepts_any_call_argument = matches!(call_argument.kind(), TypeKind::Generic(_));
-		let mut matching = self
-			.registry
-			.exact_matches(identifier, inputs)?
-			.filter(|signature| accepts_any_call_argument || signature.call_argument == call_argument);
+	fn exact_selection(&self, identifier: IrIdentifierId, inputs: &[TypeHandle]) -> Option<Selection> {
+		let mut matching = self.registry.exact_matches(identifier, inputs)?;
 		let signature = matching.next()?;
 		if matching.next().is_some() {
 			return None;
@@ -111,7 +101,7 @@ impl Typing<'_> {
 
 		Some(Selection {
 			implementation: signature.implementation,
-			node_type: TypeHandle::function(signature.call_argument, signature.output),
+			output: signature.output,
 			input_types: inputs.into(),
 			input_adapters: inputs.iter().map(|_| InputAdapters::default()).collect(),
 			has_secondary_inputs: false,
@@ -120,7 +110,7 @@ impl Typing<'_> {
 	}
 }
 
-fn choose(candidates: &[Candidate], unit_type: TypeHandle) -> Result<&Candidate, CompileErrorKind> {
+fn choose(candidates: &[Candidate]) -> Result<&Candidate, CompileErrorKind> {
 	let Some(lowest_cost) = candidates.iter().map(|candidate| candidate.cost).min() else {
 		return Err(CompileErrorKind::NoImplementation);
 	};
@@ -128,18 +118,13 @@ fn choose(candidates: &[Candidate], unit_type: TypeHandle) -> Result<&Candidate,
 
 	match cheapest.as_slice() {
 		[only] => Ok(only),
-		[first, second] if first.call_argument != second.call_argument => cheapest
-			.iter()
-			.find(|candidate| candidate.call_argument == unit_type)
-			.copied()
-			.ok_or(CompileErrorKind::AmbiguousImplementation),
 		_ => Err(CompileErrorKind::AmbiguousImplementation),
 	}
 }
 
 impl SignatureMatcher {
-	fn candidate(mut self, signature: &Signature, call_argument: TypeHandle, input_coercions: &[Arc<Coercions>]) -> Option<Candidate> {
-		if signature.inputs.len() != input_coercions.len() || !self.accepts_call_argument(signature.call_argument, call_argument) {
+	fn candidate(mut self, signature: &Signature, input_coercions: &[Arc<Coercions>]) -> Option<Candidate> {
+		if signature.inputs.len() != input_coercions.len() {
 			return None;
 		}
 
@@ -152,19 +137,14 @@ impl SignatureMatcher {
 			.collect::<Option<_>>()?;
 		Some(Candidate {
 			implementation: signature.implementation,
-			call_argument: self.substitute(signature.call_argument).unwrap_or(signature.call_argument),
 			output: self.substitute(signature.output)?,
 			cost: Cost::total(&inputs),
 			inputs,
 		})
 	}
 
-	fn accepts_call_argument(&mut self, signature_call_argument: TypeHandle, call_argument: TypeHandle) -> bool {
-		matches!(call_argument.kind(), TypeKind::Generic(_)) || self.unify(signature_call_argument, call_argument)
-	}
-
 	fn first_unifying(&mut self, expected: TypeHandle, coercions: &Coercions) -> Option<Coercion> {
-		coercions.cheapest_first().iter().find(|coercion| self.unify_or_roll_back(expected, coercion.node_type)).copied()
+		coercions.cheapest_first().iter().find(|coercion| self.unify_or_roll_back(expected, coercion.input_type)).copied()
 	}
 
 	fn unify_or_roll_back(&mut self, expected: TypeHandle, provided: TypeHandle) -> bool {
