@@ -1,7 +1,7 @@
 use crate::inputs::reflection;
 use crate::metadata::{compile_metadata_description, registry_compile_metadata};
 use crate::nullification::nullification_description;
-use crate::types::type_description;
+use crate::types::type_handle;
 use core_types::registry::{AdapterKind as RegistryAdapterKind, FieldMetadata, NodeMetadata, RegistryValueSource};
 use core_types::{NodeIOTypes, ProtoNodeIdentifier, Type};
 use graph_craft::document::DocumentNodeMetadata;
@@ -16,7 +16,7 @@ pub fn registry_description<'a>(
 	let metadata: Vec<(&ProtoNodeIdentifier, &NodeMetadata)> = metadata.into_iter().collect();
 
 	RegistryDescription {
-		context: type_description(context),
+		context: type_handle(context),
 		signatures: signatures.iter().map(|&(identifier, types)| signature_description(identifier, types)).collect(),
 		nodes: metadata.iter().map(|&(identifier, metadata)| node_metadata_description(identifier, metadata)).collect(),
 		nullification: Some(nullification_description()),
@@ -35,7 +35,7 @@ fn global_injection_description(identifier: &ProtoNodeIdentifier, metadata: &Nod
 	Some(GlobalInjectionDescription {
 		key: identifier.as_str().to_string(),
 		identifier: identifier.as_str().to_string(),
-		call_argument: type_description(&types.call_argument),
+		call_argument: type_handle(&types.call_argument),
 		inputs,
 	})
 }
@@ -43,9 +43,9 @@ fn global_injection_description(identifier: &ProtoNodeIdentifier, metadata: &Nod
 fn signature_description(identifier: &ProtoNodeIdentifier, types: &NodeIOTypes) -> SignatureDescription {
 	SignatureDescription {
 		identifier: identifier.as_str().to_string(),
-		call_argument: type_description(&types.call_argument),
-		inputs: types.inputs.iter().map(type_description).collect(),
-		output: type_description(&types.return_value),
+		call_argument: type_handle(&types.call_argument),
+		inputs: types.inputs.iter().map(type_handle).collect(),
+		output: type_handle(&types.return_value),
 	}
 }
 
@@ -79,6 +79,6 @@ fn implicit_input_description(field: &FieldMetadata) -> Option<ImplicitInputDesc
 fn reflection_input(metadata: &DocumentNodeMetadata) -> ImplicitInputDescription {
 	ImplicitInputDescription::Reflection {
 		reflection: reflection(metadata),
-		ty: type_description(&metadata.ty()),
+		ty: type_handle(&metadata.ty()),
 	}
 }

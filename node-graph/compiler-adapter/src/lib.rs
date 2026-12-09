@@ -20,4 +20,4 @@ pub use inputs::{value_injection, value_input};
 pub use nullification::{context_features, reflected_source_id};
 pub use padding::{InputPadding, PadInputs, RegistryInputPadding};
 pub use registry::registry_description;
-pub use types::{RuntimeTypes, type_description};
+pub use types::{RuntimeTypes, type_handle};

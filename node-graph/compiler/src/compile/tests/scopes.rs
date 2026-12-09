@@ -8,7 +8,7 @@ const PARENT: NetworkLocation = NetworkLocation::Definition(PARENT_ID);
 fn inject(store: &mut Store, location: NetworkLocation, node: u64) {
 	let injection = ScopeInjection::Node {
 		node: NodeId(node),
-		ty: TypeDescription::Concrete("f64".to_string()),
+		ty: concrete("f64"),
 	};
 	store.set_scope_injection(location, "number".to_string(), Some(injection)).unwrap();
 }
@@ -99,7 +99,7 @@ fn an_injected_node_reading_another_injection_lowers_after_it() {
 		for (key, node) in [(inner_key, 1), (outer_key, 2)] {
 			let injection = ScopeInjection::Node {
 				node: NodeId(node),
-				ty: TypeDescription::Concrete("f64".to_string()),
+				ty: concrete("f64"),
 			};
 			store.set_scope_injection(ROOT, key.to_string(), Some(injection)).unwrap();
 		}

@@ -7,18 +7,19 @@ use graph_craft::util::DEMO_ART;
 use graphene_compiler::Store;
 use graphene_compiler::compile::{CompileCache, PreparedRegistry, compile};
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::description::{InputDescription, TypeDescription, ValueDescription};
+use graphene_compiler::description::{InputDescription, ValueDescription};
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::registry::RegistryDescription;
 use graphene_compiler::sink::GraphSink;
+use graphene_compiler::types::TypeHandle;
 use std::hint::black_box;
 use std::sync::Arc;
 use support::{DOCUMENT, ImportRules, imported, open_demo, real_import_rules, real_registry};
 
 fn number(value: u64) -> InputDescription {
 	InputDescription::Value(ValueDescription {
-		ty: TypeDescription::Item(Box::new(TypeDescription::Concrete("f64".to_string()))),
+		ty: TypeHandle::item(TypeHandle::concrete("f64")),
 		hash: ContentHash([value, 0]),
 		#[expect(clippy::cast_precision_loss, reason = "only distinct benchmark values are needed")]
 		payload: Arc::new(value as f64),

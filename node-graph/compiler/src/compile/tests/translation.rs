@@ -1,11 +1,10 @@
 use super::*;
-use crate::types::TypeHandle;
 
-fn list_of(element: &str) -> TypeDescription {
-	TypeDescription::List(Box::new(TypeDescription::Concrete(element.to_string())))
+fn list_of(element: &str) -> TypeHandle {
+	TypeHandle::list(concrete(element))
 }
 
-fn node_with_call_argument(call_argument: TypeDescription) -> NodeDescription {
+fn node_with_call_argument(call_argument: TypeHandle) -> NodeDescription {
 	NodeDescription {
 		call_argument,
 		..proto_node("Node", Vec::new())

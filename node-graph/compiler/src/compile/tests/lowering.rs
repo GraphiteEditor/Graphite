@@ -279,7 +279,7 @@ fn a_reflection_input_lowers_to_the_document_path_of_its_reader() {
 	store.add_network(DEFINITION_ID).unwrap();
 	let node_path = InputDescription::Reflection {
 		reflection: Reflection::NodePath,
-		ty: TypeDescription::Concrete("NodeIdPath".to_string()),
+		ty: concrete("NodeIdPath"),
 	};
 	store.add_node(DEFINITION, NodeId(1), proto_node("Monitor", vec![node_path])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();

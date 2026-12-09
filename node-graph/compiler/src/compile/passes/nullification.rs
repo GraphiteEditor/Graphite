@@ -6,7 +6,6 @@ use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::NullificationBuiltins;
 use crate::ir::{IrIdentifierId, IrNodeId, IrNodeKind};
 use crate::registry::ReflectedSource;
-use crate::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]
@@ -96,8 +95,7 @@ impl Passes<'_> {
 			.collect();
 		let description = (builtins.modification)(&feature_names, &sources);
 
-		let value_type = TypeHandle::from_description(&description.ty);
-		let node = self.build_adapter_constant(value_type, description.hash, description.payload);
+		let node = self.build_adapter_constant(description.ty, description.hash, description.payload);
 		self.modification_constants.by_dependencies.insert(dependencies, node);
 		node
 	}

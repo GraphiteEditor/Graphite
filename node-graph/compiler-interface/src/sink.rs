@@ -1,5 +1,6 @@
-use crate::description::{InputDescription, NodeDescription, ScopeInjection, TypeDescription};
+use crate::description::{InputDescription, NodeDescription, ScopeInjection};
 use crate::ids::{NetworkId, NetworkLocation, NodeId};
+use crate::types::TypeHandle;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SinkError {
@@ -35,5 +36,5 @@ pub trait GraphSink {
 	fn set_scope_injection(&mut self, network: NetworkLocation, key: String, injection: Option<ScopeInjection>) -> Result<(), SinkError>;
 
 	fn set_visibility(&mut self, network: NetworkLocation, node: NodeId, visible: bool) -> Result<(), SinkError>;
-	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeDescription) -> Result<(), SinkError>;
+	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeHandle) -> Result<(), SinkError>;
 }

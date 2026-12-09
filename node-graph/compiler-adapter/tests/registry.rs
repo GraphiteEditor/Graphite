@@ -2,9 +2,9 @@ use core_types::memo::MemoHash;
 use core_types::registry::NODE_METADATA;
 use core_types::{Context, ContextFeatures, concrete};
 use graph_craft::document::value::TaggedValue;
-use graphene_compiler::description::TypeDescription;
 use graphene_compiler::ids::NodeId;
 use graphene_compiler::registry::{ReflectedSource, RegistryDescription};
+use graphene_compiler::types::TypeKind;
 use graphene_compiler_adapter::registry_description;
 use interpreted_executor::node_registry::NODE_REGISTRY;
 
@@ -69,5 +69,5 @@ fn the_modification_keeps_the_named_features_and_one_generation_per_source() {
 	};
 	assert_eq!(modification.features, ContextFeatures::FOOTPRINT | ContextFeatures::INDEX);
 	assert_eq!(modification.sources.len(), 2);
-	assert!(matches!(description.ty, TypeDescription::Item(element) if matches!(*element, TypeDescription::Concrete(ref name) if name.ends_with("ContextModification"))));
+	assert!(matches!(description.ty.kind(), TypeKind::Item(element) if matches!(element.kind(), TypeKind::Concrete(name) if name.ends_with("ContextModification"))));
 }

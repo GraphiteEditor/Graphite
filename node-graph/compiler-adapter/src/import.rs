@@ -3,7 +3,7 @@ use crate::expansion::{Expanding, RegistryExpansion};
 use crate::inputs::input_description;
 use crate::nodes::node_description;
 use crate::padding::{PadInputs, RegistryInputPadding};
-use crate::types::type_description;
+use crate::types::type_handle;
 use core_types::registry::NodeMetadata;
 use core_types::{NodeIOTypes, ProtoNodeIdentifier};
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId as DocumentNodeId, NodeNetwork};
@@ -103,7 +103,7 @@ impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
 		for (key, (node, ty)) in &network.scope_injections {
 			let injection = ScopeInjection::Node {
 				node: NodeId(node.0),
-				ty: type_description(ty),
+				ty: type_handle(ty),
 			};
 			self.sink.set_scope_injection(location, key.clone(), Some(injection))?;
 		}

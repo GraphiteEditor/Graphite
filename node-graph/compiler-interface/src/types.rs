@@ -1,5 +1,4 @@
 use crate::content_hash::ContentHash;
-use crate::description::TypeDescription;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -95,17 +94,6 @@ impl TypeHandle {
 	#[must_use]
 	pub fn list(element: Self) -> Self {
 		with_table(|table| table.intern(TypeKind::List(element)))
-	}
-
-	#[must_use]
-	pub fn from_description(description: &TypeDescription) -> Self {
-		match description {
-			TypeDescription::Generic(name) => Self::generic(name),
-			TypeDescription::Concrete(name) => Self::concrete(name),
-			TypeDescription::Function { argument, output } => Self::function(Self::from_description(argument), Self::from_description(output)),
-			TypeDescription::Item(element) => Self::item(Self::from_description(element)),
-			TypeDescription::List(element) => Self::list(Self::from_description(element)),
-		}
 	}
 
 	#[must_use]

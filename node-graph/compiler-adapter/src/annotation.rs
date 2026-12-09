@@ -1,9 +1,10 @@
 use crate::metadata::{compile_metadata_description, registry_compile_metadata};
 use core_types::registry::NodeMetadata;
 use core_types::{NodeCompileMetadata, ProtoNodeIdentifier};
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::sink::{GraphSink, SinkError};
+use graphene_compiler::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
 /// Provides the compile metadata of nodes whose descriptions carry none of their own.
@@ -81,7 +82,7 @@ impl<Sink: GraphSink + ?Sized, Annotator: NodeAnnotation + ?Sized> GraphSink for
 		self.sink.set_visibility(network, node, visible)
 	}
 
-	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeDescription) -> Result<(), SinkError> {
+	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
 		self.sink.set_call_argument(network, node, call_argument)
 	}
 }

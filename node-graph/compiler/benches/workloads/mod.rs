@@ -1,9 +1,10 @@
 use graphene_compiler::Store;
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, TypeDescription, ValueDescription};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ValueDescription};
 use graphene_compiler::ids::{DocumentId, NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription, RegistryDescription, SignatureDescription};
 use graphene_compiler::sink::GraphSink;
+use graphene_compiler::types::TypeHandle;
 use std::sync::Arc;
 
 pub const DOCUMENT: DocumentId = DocumentId(0);
@@ -34,22 +35,19 @@ pub fn registry() -> RegistryDescription {
 	}
 }
 
-fn concrete(name: &str) -> TypeDescription {
-	TypeDescription::Concrete(name.to_string())
+fn concrete(name: &str) -> TypeHandle {
+	TypeHandle::concrete(name)
 }
 
-fn item(element: &str) -> TypeDescription {
-	TypeDescription::Item(Box::new(concrete(element)))
+fn item(element: &str) -> TypeHandle {
+	TypeHandle::item(concrete(element))
 }
 
-fn wire(output: TypeDescription) -> TypeDescription {
-	TypeDescription::Function {
-		argument: Box::new(concrete("Context")),
-		output: Box::new(output),
-	}
+fn wire(output: TypeHandle) -> TypeHandle {
+	TypeHandle::function(concrete("Context"), output)
 }
 
-fn signature(identifier: &str, inputs: Vec<TypeDescription>, output: TypeDescription) -> SignatureDescription {
+fn signature(identifier: &str, inputs: Vec<TypeHandle>, output: TypeHandle) -> SignatureDescription {
 	SignatureDescription {
 		identifier: identifier.to_string(),
 		call_argument: concrete("Context"),
@@ -58,7 +56,7 @@ fn signature(identifier: &str, inputs: Vec<TypeDescription>, output: TypeDescrip
 	}
 }
 
-fn value(ty: TypeDescription, content: u64) -> InputDescription {
+fn value(ty: TypeHandle, content: u64) -> InputDescription {
 	InputDescription::Value(ValueDescription {
 		ty,
 		hash: ContentHash([content, 0]),

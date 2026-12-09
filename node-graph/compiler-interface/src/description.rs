@@ -1,15 +1,8 @@
 use crate::content_hash::ContentHash;
 use crate::ids::{Link, NetworkId, NodeId};
+use crate::types::TypeHandle;
 use std::any::Any;
 use std::sync::Arc;
-
-pub enum TypeDescription {
-	Generic(String),
-	Concrete(String),
-	Function { argument: Box<TypeDescription>, output: Box<TypeDescription> },
-	Item(Box<TypeDescription>),
-	List(Box<TypeDescription>),
-}
 
 pub enum ConstantDescription {
 	Integer(i64),
@@ -17,7 +10,7 @@ pub enum ConstantDescription {
 }
 
 pub struct ValueDescription {
-	pub ty: TypeDescription,
+	pub ty: TypeHandle,
 	pub hash: ContentHash,
 	pub payload: Arc<dyn Any + Send + Sync>,
 	pub constant: Option<ConstantDescription>,
@@ -35,7 +28,7 @@ pub enum InputDescription {
 	Value(ValueDescription),
 	Import { index: u32 },
 	Scope(String),
-	Reflection { reflection: Reflection, ty: TypeDescription },
+	Reflection { reflection: Reflection, ty: TypeHandle },
 }
 
 pub enum ImplementationDescription {
@@ -45,7 +38,7 @@ pub enum ImplementationDescription {
 }
 
 pub enum ScopeInjection {
-	Node { node: NodeId, ty: TypeDescription },
+	Node { node: NodeId, ty: TypeHandle },
 	Value(ValueDescription),
 }
 
@@ -61,7 +54,7 @@ pub struct CompileMetadataDescription {
 pub struct NodeDescription {
 	pub implementation: ImplementationDescription,
 	pub inputs: Vec<InputDescription>,
-	pub call_argument: TypeDescription,
+	pub call_argument: TypeHandle,
 	pub visible: bool,
 	pub compile_metadata: CompileMetadataDescription,
 }

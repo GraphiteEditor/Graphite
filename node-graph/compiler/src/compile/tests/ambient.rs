@@ -3,11 +3,11 @@ use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
 use crate::description::{Reflection, ScopeInjection};
 use crate::registry::{AdapterDescription, AdapterKind, ImplicitInputDescription, NodeMetadataDescription};
 
-fn item(element: &str) -> TypeDescription {
-	TypeDescription::Item(Box::new(concrete(element)))
+fn item(element: &str) -> TypeHandle {
+	TypeHandle::item(concrete(element))
 }
 
-fn signature(identifier: &str, inputs: Vec<TypeDescription>, output: TypeDescription) -> SignatureDescription {
+fn signature(identifier: &str, inputs: Vec<TypeHandle>, output: TypeHandle) -> SignatureDescription {
 	SignatureDescription {
 		identifier: identifier.to_string(),
 		call_argument: concrete("Context"),

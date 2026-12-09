@@ -1,12 +1,13 @@
-use crate::description::{CompileMetadataDescription, Reflection, TypeDescription, ValueDescription};
+use crate::description::{CompileMetadataDescription, Reflection, ValueDescription};
 use crate::ids::NodeId;
+use crate::types::TypeHandle;
 use std::sync::Arc;
 
 pub struct SignatureDescription {
 	pub identifier: String,
-	pub call_argument: TypeDescription,
-	pub inputs: Vec<TypeDescription>,
-	pub output: TypeDescription,
+	pub call_argument: TypeHandle,
+	pub inputs: Vec<TypeHandle>,
+	pub output: TypeHandle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,7 +19,7 @@ pub enum AdapterKind {
 pub enum ImplicitInputDescription {
 	Scope(String),
 	Value(ValueDescription),
-	Reflection { reflection: Reflection, ty: TypeDescription },
+	Reflection { reflection: Reflection, ty: TypeHandle },
 }
 
 pub struct AdapterDescription {
@@ -48,12 +49,12 @@ pub struct NullificationDescription {
 pub struct GlobalInjectionDescription {
 	pub key: String,
 	pub identifier: String,
-	pub call_argument: TypeDescription,
+	pub call_argument: TypeHandle,
 	pub inputs: Vec<ImplicitInputDescription>,
 }
 
 pub struct RegistryDescription {
-	pub context: TypeDescription,
+	pub context: TypeHandle,
 	pub signatures: Vec<SignatureDescription>,
 	pub nodes: Vec<NodeMetadataDescription>,
 	pub nullification: Option<NullificationDescription>,

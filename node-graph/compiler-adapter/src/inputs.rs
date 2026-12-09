@@ -1,4 +1,4 @@
-use crate::types::type_description;
+use crate::types::type_handle;
 use core_types::memo::MemoHash;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeMetadata, NodeInput};
@@ -18,7 +18,7 @@ pub(crate) fn input_description(input: &NodeInput, role: ValueRole) -> InputDesc
 		NodeInput::Scope(key) => InputDescription::Scope(key.to_string()),
 		NodeInput::Reflection(metadata) => InputDescription::Reflection {
 			reflection: reflection(metadata),
-			ty: type_description(&metadata.ty()),
+			ty: type_handle(&metadata.ty()),
 		},
 	}
 }
@@ -35,7 +35,7 @@ pub fn value_injection(value: TaggedValue) -> ScopeInjection {
 
 pub(crate) fn value_description(tagged_value: &MemoHash<TaggedValue>, role: ValueRole) -> ValueDescription {
 	ValueDescription {
-		ty: type_description(&tagged_value.ty()),
+		ty: type_handle(&tagged_value.ty()),
 		hash: ContentHash::of(&tagged_value.hash_code()),
 		payload: Arc::new(tagged_value.clone()),
 		constant: match role {

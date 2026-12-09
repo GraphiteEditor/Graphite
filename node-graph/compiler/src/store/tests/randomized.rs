@@ -44,7 +44,7 @@ fn random_value(random: &mut Random) -> InputDescription {
 	let content = random.below(3);
 	let ty = if random.below(4) == 0 { "u32" } else { "f64" };
 	InputDescription::Value(ValueDescription {
-		ty: TypeDescription::Concrete(ty.to_string()),
+		ty: TypeHandle::concrete(ty),
 		hash: ContentHash([content, 0]),
 		payload: Arc::new(content),
 		constant: None,
@@ -109,7 +109,7 @@ fn apply_random_operation(store: &mut Store, seed: u64) {
 			let injection = match random.below(3) {
 				0 => Some(ScopeInjection::Node {
 					node: id,
-					ty: TypeDescription::Concrete("f64".to_string()),
+					ty: TypeHandle::concrete("f64"),
 				}),
 				1 => match random_value(&mut random) {
 					InputDescription::Value(value) => Some(ScopeInjection::Value(value)),

@@ -7,7 +7,7 @@ const ROOT: NetworkLocation = NetworkLocation::Root;
 fn injection(node: u64) -> ScopeInjection {
 	ScopeInjection::Node {
 		node: NodeId(node),
-		ty: TypeDescription::Concrete("f64".to_string()),
+		ty: TypeHandle::concrete("f64"),
 	}
 }
 

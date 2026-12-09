@@ -1,6 +1,6 @@
 use crate::inputs::input_description;
 use crate::metadata::compile_metadata_description;
-use crate::types::type_description;
+use crate::types::type_handle;
 use graph_craft::document::DocumentNode;
 use graphene_compiler::description::{ImplementationDescription, NodeDescription};
 use graphene_compiler::ids::ValueRole;
@@ -14,7 +14,7 @@ pub(crate) fn node_description(node: &DocumentNode, implementation: Implementati
 	NodeDescription {
 		implementation,
 		inputs: node.inputs.iter().enumerate().map(|(index, input)| input_description(input, role(index))).collect(),
-		call_argument: type_description(&node.call_argument),
+		call_argument: type_handle(&node.call_argument),
 		visible: node.visible,
 		compile_metadata: compile_metadata_description(node.compile_metadata.as_ref()),
 	}
