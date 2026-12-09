@@ -535,6 +535,22 @@ mod tests {
 	}
 
 	#[test]
+	fn noise_values_show_as_the_gray_at_that_gamma_encoded_level() {
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			// White noise spreads its values evenly from 0 to 1, so their gamma-encoded grays average to middle gray, rather than to its linear light
+			let pattern = noise(3, NoiseType::WhiteNoise, FractalType::None);
+			let pixels = render(&executor, &pipeline, &pattern, [DVec2::ZERO, DVec2::splat(64.)], 64).await;
+			let mean = pixels.iter().map(|color| color.to_gamma_srgb_channels()[0]).sum::<f32>() / pixels.len() as f32;
+			assert!((mean - 0.5).abs() < 0.03, "the grays average to {mean}");
+			assert!(pixels.iter().all(|color| color.r() == color.g() && color.g() == color.b() && color.a() == 1.));
+		});
+	}
+
+	#[test]
 	fn renders_of_overlapping_areas_agree_where_they_overlap() {
 		futures::executor::block_on(async {
 			let Some(executor) = WgpuExecutor::new().await else { return };
