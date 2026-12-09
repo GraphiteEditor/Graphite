@@ -223,3 +223,74 @@ impl RasterKernel for NeighborhoodFinish {
 		Wgsl::function(with_neighborhood(include_str!("wgsl/filter_neighborhood_finish.wgsl")))
 	}
 }
+
+/// An unsharp kernel's source preceded by the helpers of unsharp masking.
+fn with_unsharp(kernel: &str) -> String {
+	format!("{}\n{kernel}", include_str!("wgsl/filter_unsharp.wgsl"))
+}
+
+gpu_params! {
+	/// The straight colors of the image (input 0) made opaque where the full-strength content (input 1) covers them at least `least_alpha`, and the rest left out.
+	#[derive(Clone)]
+	pub struct VisibleOnly {
+		pub least_alpha: f32,
+	}
+}
+
+impl RasterKernel for VisibleOnly {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/filter_visible_only.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// For PSD interop, the share of its change Edges Only makes in each channel, by the length of its Sobel gradient read on the continued colors (input 0) and the image's coverage (input 1),
+	/// from the first `count` of the `taps`, each its shift in texels with its weights across and down.
+	#[derive(Clone)]
+	pub struct EdgeGains {
+		pub count: u32,
+		pub taps: Lut1d,
+	}
+}
+
+impl RasterKernel for EdgeGains {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(format!("{}\n{}", include_str!("wgsl/filter_unsharp.wgsl"), with_taps(include_str!("wgsl/filter_edge_gains.wgsl"))))
+	}
+}
+
+gpu_params! {
+	/// What unsharp masking compares the image (input 0) against for Edges Only: its straight colors moved toward their neighbors' visible average (input 1) by their edge gains (input 2),
+	/// or for the `coverage`, its coverage moved toward its neighbors' average.
+	#[derive(Clone)]
+	pub struct EdgesOnlyAverage {
+		pub coverage: bool,
+	}
+}
+
+impl RasterKernel for EdgesOnlyAverage {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_unsharp(include_str!("wgsl/filter_edges_only_average.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// Sharpens the straight colors and coverage of the image (input 0) against the blur of its visible colors (input 1) and of its coverage (input 2) by the `amount` and `threshold` fractions,
+	/// or for a `high_pass`, keeps the colors' difference from their blur around middle gray.
+	#[derive(Clone)]
+	pub struct UnsharpMask {
+		pub amount: f32,
+		pub threshold: f32,
+		pub high_pass: bool,
+	}
+}
+
+impl RasterKernel for UnsharpMask {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_unsharp(include_str!("wgsl/filter_unsharp_mask.wgsl")))
+	}
+}

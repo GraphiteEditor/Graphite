@@ -128,3 +128,63 @@ fn minimum_maximum<T: ApplyEffect>(
 	};
 	apply_effect(content, operation, pipeline)
 }
+
+// TODO: For PSD interop, import the Sharpen and Sharpen More filters as 'Convolution Kernel' nodes with Apply to Alpha and the automatic Scale, since both kernels sum to 4.
+// Sharpen's rows are `0 -1 0`, `-1 8 -1`, `0 -1 0`, and Sharpen More's `-1 -1 -1`, `-1 12 -1`, `-1 -1 -1`. Sharpen Edges is this node at 100% with Edges Only.
+/// Sharpens the input graphics by exaggerating how much each pixel differs from a blur of the pixels around it, deepening the contrast along edges and details.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters), inspector("sharpen_inspector"))]
+fn sharpen<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to sharpen.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// How much each pixel's difference is exaggerated.
+	#[unit("%")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..500)]
+	#[default(50.)]
+	amount: Item<f64>,
+	/// How far the blur reaches, which sets how wide the details are that get sharpened.
+	#[unit(" px")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..250)]
+	#[default(1.)]
+	radius: Item<f64>,
+	/// How much each exaggerated difference is softened toward none, in levels out of 255, so faint details like noise and grain stay as they are.
+	#[range]
+	#[hard(0..)]
+	#[soft(..255)]
+	threshold: Item<f64>,
+	/// Whether only edges are sharpened, fading in from soft edges to full strength at strong ones, so smooth areas and noise stay as they are. Each pixel is compared against the four beside, above, and below it, in place of the blur.
+	edges_only: Item<bool>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	let operation = EffectOperation::Sharpen {
+		amount: *amount.element(),
+		radius: *radius.element(),
+		threshold: *threshold.element(),
+		edges_only: *edges_only.element(),
+	};
+	apply_effect(content, operation, pipeline)
+}
+
+/// Keeps only the fine details of the input graphics, how much each pixel differs from a blur of those around it, around middle gray where they're flat.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
+fn high_pass<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to keep the details of.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// How far the blur reaches, so details narrower than this are kept.
+	#[unit(" px")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..250)]
+	#[default(10.)]
+	radius: Item<f64>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	apply_effect(content, EffectOperation::HighPass { radius: *radius.element() }, pipeline)
+}

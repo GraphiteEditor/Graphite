@@ -2079,3 +2079,39 @@ fn stylize_filters_show_the_silhouette_and_move_its_coverage() {
 	let Some(pixels) = render_square(EffectOperation::Adjustment(graphic_types::Adjustment::Solarize)) else { return };
 	assert_eq!(pixel(&pixels, size, 55, 55), [0, 0, 0, 255]);
 }
+
+#[test]
+fn sharpens_and_high_passes_compare_each_pixel_against_the_blur_around_it() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(128, 128);
+	let render_square = |effect| render_square_with_effects(vec![effect], 1., 30., 80., size);
+	let sharpen = |radius, edges_only| EffectOperation::Sharpen {
+		amount: 100.,
+		radius,
+		threshold: 0.,
+		edges_only,
+	};
+
+	// A high pass leaves flat colors at middle gray, keeping the coverage, and the colors continue past the edges so the silhouette shows no detail
+	let Some(pixels) = render_square(EffectOperation::HighPass { radius: 4. }) else { return };
+	for x in [30, 55, 79] {
+		let shown = pixel(&pixels, size, x, 55);
+		assert!(shown[..3].iter().all(|channel| channel.abs_diff(128) <= 1) && shown[3] == 255, "at {x} the high pass is {shown:?}");
+	}
+	assert_eq!(pixel(&pixels, size, 29, 55)[3], 0);
+
+	// Sharpening keeps the flat white and sharpens the coverage, which stays hard rather than spreading past the edge
+	let Some(pixels) = render_square(sharpen(2., false)) else { return };
+	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
+	assert_eq!(pixel(&pixels, size, 30, 55), [255; 4]);
+	assert_eq!(pixel(&pixels, size, 29, 55)[3], 0);
+
+	// Edges Only, comparing against the four neighbors, leaves the flat inside as it is
+	let Some(pixels) = render_square(sharpen(0., true)) else { return };
+	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
+
+	// Under a fill, the sharpened result fades by the share of the coverage the fill left
+	let Some(pixels) = render_square_with_effects(vec![sharpen(2., false)], 0.5, 30., 80., size) else { return };
+	assert!(pixel(&pixels, size, 55, 55)[3].abs_diff(128) <= 1, "the faded inside is {:?}", pixel(&pixels, size, 55, 55));
+}

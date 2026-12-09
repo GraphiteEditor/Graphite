@@ -2,7 +2,7 @@
 
 use super::{SvgBeneath, SvgFilterPrimitives};
 use glam::DVec2;
-use graphic_types::filters::{Convolution, SOBEL_TAPS, Surroundings, fill_shifts};
+use graphic_types::filters::{AVERAGE_VISIBILITY_RAMP, Convolution, HIGH_PASS_GRAY, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, fill_shifts, unsharp, unsharp_change};
 use graphic_types::{EffectOperation, Effects, MaskMode, MinimumMaximumMode};
 use std::collections::BTreeMap;
 use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, masked_radius_blur_weight};
@@ -156,11 +156,104 @@ impl SvgFilterPrimitives {
 			return self.uncover(&convolved, coverage.as_deref().unwrap_or(image), convolution.surroundings);
 		}
 
+		if let Some((blur, sharpening)) = unsharp(operation) {
+			return self.unsharp_mask(image, blur, sharpening, unit);
+		}
+
 		match *operation {
 			EffectOperation::FindEdges => self.find_edges(image, unit),
 			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius * unit, mode == MinimumMaximumMode::Maximum),
 			_ => image.to_string(),
 		}
+	}
+
+	/// The image with each straight color and its coverage sharpened against the `blur` around it, `unit` user units to a document pixel, by the amount and threshold fractions in `sharpening`,
+	/// or with none, a high pass of its colors, matching the GPU's unsharp mask.
+	/// Edges Only needs the length of each channel's gradient, which loses too much precision through the 8 bits a browser keeps between primitives, so here it compares against the four neighbors' average everywhere.
+	fn unsharp_mask(&mut self, image: &str, blur: UnsharpBlur, sharpening: Option<[f64; 2]>, unit: f64) -> String {
+		let neighbors = LatticeKernel::new(&Convolution {
+			taps: SHARPEN_NEIGHBORS.map(|shift| (shift, 0.25)).to_vec(),
+			divisor: 1.,
+			offset: 0.,
+			surroundings: Surroundings::Continued,
+			weighs_coverage: true,
+		});
+		let blur = |primitives: &mut Self, input: &str| match blur {
+			UnsharpBlur::Gaussian(radius) => {
+				let sigma = radius.max(0.) * unit;
+				primitives.push("feGaussianBlur", &format!(r#"in="{input}" stdDeviation="{sigma} {sigma}""#), "")
+			}
+			UnsharpBlur::EdgeNeighbors => primitives.push("feConvolveMatrix", &neighbors.attributes(input, unit), ""),
+		};
+		let matrix = |primitives: &mut Self, input: &str, values: &str| primitives.push("feColorMatrix", &format!(r#"in="{input}" type="matrix" values="{values}""#), "");
+		let arithmetic = |primitives: &mut Self, first: &str, second: &str, [k2, k3, k4]: [f64; 3]| {
+			primitives.push("feComposite", &format!(r#"in="{first}" in2="{second}" operator="arithmetic" k2="{k2}" k3="{k3}" k4="{k4}""#), "")
+		};
+		// Linear transfers stay exact through the truncation browsers round their results by
+		let inverted = |primitives: &mut Self, input: &str| {
+			let functions = ["R", "G", "B"].map(|channel| format!(r#"<feFunc{channel} type="linear" slope="-1" intercept="1" />"#)).concat();
+			primitives.push("feComponentTransfer", &format!(r#"in="{input}""#), &functions)
+		};
+
+		// The average of the visible colors alone, as the blur of them made opaque among the rest left out, divided by its alpha.
+		// Where too little of the blur lands on visible colors to know their average, it eases into the pixel's own color.
+		let visible = matrix(self, image, "1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 255 -15");
+		let blurred = blur(self, &visible);
+		let [start, end] = AVERAGE_VISIBILITY_RAMP.map(f64::from);
+		let weighted = matrix(self, &blurred, &format!("1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 {} {}", 1. / (end - start), -start / (end - start)));
+		let own = matrix(self, image, "1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 255 0");
+		let average = self.push("feComposite", &format!(r#"in="{weighted}" in2="{own}" operator="over""#), "");
+
+		// A high pass is the colors less their average, around middle gray, which adding the inverted average reaches with an alpha clamped back to full
+		let Some([amount, threshold]) = sharpening else {
+			let inverted_average = inverted(self, &average);
+			let detail = arithmetic(self, &own, &inverted_average, [1., 1., HIGH_PASS_GRAY as f64 - 1.]);
+			return self.push("feComposite", &format!(r#"in="{detail}" in2="{image}" operator="in""#), "");
+		};
+
+		// The coverage sharpens the same way against its own blur, carried as an opaque gray then returned to alpha
+		let coverage_gray = matrix(self, image, "0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 1");
+		let blurred_coverage = blur(self, image);
+		let blurred_gray = matrix(self, &blurred_coverage, "0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 1");
+		let to_alpha = |primitives: &mut Self, gray: &str| matrix(primitives, gray, "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0");
+
+		// Without a threshold, the change is the difference scaled by the amount, so one composite adds it back with nothing rounded between
+		if threshold <= 0. {
+			let colors = arithmetic(self, &own, &average, [1. + amount, -amount, 0.]);
+			let sharpened_gray = arithmetic(self, &coverage_gray, &blurred_gray, [1. + amount, -amount, 0.]);
+			let coverage = to_alpha(self, &sharpened_gray);
+			return self.push("feComposite", &format!(r#"in="{colors}" in2="{coverage}" operator="in""#), "");
+		}
+
+		// The difference from the average, centered on level 128 and widened as far as it can be before the change it makes saturates, then mapped through the change by tables and added back.
+		// Each table value lies a quarter level above the level it means, which the browser's truncation keeps.
+		// Its scale is whole 128ths and its offset whole levels, as Firefox rounds them, with a zero difference landing under half a level above 128.
+		let ideal_count = ((amount / (1. + threshold)).max(1.) * 127. / 255. * 128.).floor() as i64;
+		let count = (65..=ideal_count.max(65)).rev().find(|count| count % 128 == 0 || count % 128 > 64).unwrap_or(65);
+		let scale = count as f64 / 128.;
+		let widening = scale * 255. / 127.;
+		let offset = (128. - (255. * scale).floor()) / 255.;
+		let table: String = (0..256)
+			.map(|level| {
+				let difference = (level as f64 - 128.) / 127. / widening;
+				let change = unsharp_change(difference as f32, amount as f32, threshold as f32).clamp(-1., 1.) as f64;
+				format!("{:.5}", ((128. + change * 127.).round() + 0.25) / 255.)
+			})
+			.collect::<Vec<_>>()
+			.join(" ");
+		let sharpen = |primitives: &mut Self, own: &str, inverted_average: &str, channels: &[&str]| {
+			let difference = arithmetic(primitives, own, inverted_average, [scale, scale, offset]);
+			let functions = channels.iter().map(|channel| format!(r#"<feFunc{channel} type="table" tableValues="{table}" />"#)).collect::<String>();
+			let change = primitives.push("feComponentTransfer", &format!(r#"in="{difference}""#), &functions);
+			arithmetic(primitives, own, &change, [1., 255. / 127., -128. / 127.])
+		};
+		let inverted_average = inverted(self, &average);
+		let colors = sharpen(self, &own, &inverted_average, &["R", "G", "B"]);
+		let inverted_blurred_gray = inverted(self, &blurred_gray);
+		let sharpened_gray = sharpen(self, &coverage_gray, &inverted_blurred_gray, &["R"]);
+		let coverage = to_alpha(self, &sharpened_gray);
+
+		self.push("feComposite", &format!(r#"in="{colors}" in2="{coverage}" operator="in""#), "")
 	}
 
 	/// The image's colors matted over white, each channel darkened by the length of its Sobel gradient, lifted back off the white within its coverage, `unit` user units to a document pixel.
@@ -406,5 +499,30 @@ mod tests {
 		assert!(maximum.contains(r#"k2="0.5" k3="0.5""#), "{maximum}");
 		let minimum = filter_defs(vec![EffectOperation::MinimumMaximum { radius: 3., mode: MinimumMaximumMode::Minimum }], 1.);
 		assert!(minimum.contains(r#"x="-7" y="-7" width="24" height="24""#), "{minimum}");
+	}
+
+	#[test]
+	fn svg_sharpens_and_high_passes_compare_against_the_blur_of_the_visible_colors() {
+		// A high pass adds the inverted average to the colors around middle gray
+		let high_pass = filter_defs(vec![EffectOperation::HighPass { radius: 3. }], 1.);
+		assert!(high_pass.contains(r#"stdDeviation="3 3""#) && high_pass.contains(r#"k4="-0.49803918"#), "{high_pass}");
+
+		// Without a threshold, sharpening scales the difference by the amount in one composite for the colors and one for the coverage
+		let sharpen = |threshold, edges_only| {
+			let operation = EffectOperation::Sharpen {
+				amount: 150.,
+				radius: 2.,
+				threshold,
+				edges_only,
+			};
+			filter_defs(vec![operation], 1.)
+		};
+		let plain = sharpen(0., false);
+		assert_eq!(plain.matches(r#"k2="2.5" k3="-1.5""#).count(), 2, "{plain}");
+
+		// A threshold maps the difference through a table, and Edges Only averages the four neighbors in place of the blur
+		assert!(sharpen(10., false).contains(r#"type="table""#));
+		let edges_only = sharpen(0., true);
+		assert!(edges_only.contains(r#"kernelMatrix="0 0.25 0 0.25 0 0.25 0 0.25 0""#) && !edges_only.contains("feGaussianBlur"), "{edges_only}");
 	}
 }

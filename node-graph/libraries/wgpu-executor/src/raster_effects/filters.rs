@@ -4,7 +4,9 @@ use super::EffectsPass;
 use core_types::NodeError;
 use glam::{DMat2, DVec2};
 use graphic_types::{EffectOperation, MinimumMaximumMode};
-use graphic_types::filters::{Convolution, SOBEL_TAPS, Surroundings, VISIBLE_ALPHA, fill_shifts, neighborhood_radii, sharpens_coverage};
+use crate::raster_kernel::blur_raster;
+use graphic_types::filters::{Convolution, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, fill_shifts, neighborhood_radii, sharpens_coverage, unsharp};
+use raster_kernels::blur::BlurSpace;
 use raster_kernels::Lut1d;
 use raster_kernels::filters::*;
 use raster_types::{GPU, Raster};
@@ -59,6 +61,11 @@ impl EffectsPass<'_> {
 			return self.convolved(image, full, &convolution);
 		}
 
+		if let Some((blur, sharpening)) = unsharp(operation) {
+			let sharpening = sharpening.map(|[amount, threshold]| [amount as f32, threshold as f32]);
+			return self.unsharp_mask(image, full, blur, sharpening);
+		}
+
 		match *operation {
 			EffectOperation::FindEdges => self.find_edges(image),
 			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius, mode == MinimumMaximumMode::Maximum),
@@ -66,16 +73,91 @@ impl EffectsPass<'_> {
 		}
 	}
 
-	/// The `image` with each channel of its colors matted over white darkened by the length of its Sobel gradient, lifted back off the white within its coverage.
-	fn find_edges(&self, image: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
-		let colors = self.run(&MatteColors { gray: 1. }, &[image])?;
-		let taps: Vec<[f32; 4]> = SOBEL_TAPS
+	/// The `image` with each straight color and its coverage sharpened against the `blur` around it, by the amount and threshold fractions in `sharpening`,
+	/// or with none, a high pass of its colors, those visible judged by the `full`-strength content.
+	fn unsharp_mask(&self, image: &Raster<GPU>, full: &Raster<GPU>, blur: UnsharpBlur, sharpening: Option<[f32; 2]>) -> Result<Raster<GPU>, NodeError> {
+		let visible = self.run(&VisibleOnly { least_alpha: VISIBLE_ALPHA }, &[image, full])?;
+
+		// A high pass keeps the coverage, so only unsharp masking blurs it
+		let (blurred_colors, blurred_coverage) = match blur {
+			UnsharpBlur::Gaussian(radius) => {
+				let sigma = radius.max(0.) * self.lengths_to_pixels.determinant().abs().sqrt();
+				let blurred_colors = blur_raster(&visible, sigma, false, BlurSpace::Premultiplied, self.pipeline)?;
+				let blurred_coverage = match sharpening {
+					Some(_) => Some(blur_raster(image, sigma, false, BlurSpace::Premultiplied, self.pipeline)?),
+					None => None,
+				};
+				(blurred_colors, blurred_coverage)
+			}
+			UnsharpBlur::EdgeNeighbors => {
+				let gains = self.edge_gains(image, full)?;
+				let neighbors = self.neighbors_average(&visible)?;
+				let blurred_colors = self.run(&EdgesOnlyAverage { coverage: false }, &[image, &neighbors, &gains])?;
+				let blurred_coverage = match sharpening {
+					Some(_) => {
+						let neighbors = self.neighbors_average(image)?;
+						Some(self.run(&EdgesOnlyAverage { coverage: true }, &[image, &neighbors, &gains])?)
+					}
+					None => None,
+				};
+				(blurred_colors, blurred_coverage)
+			}
+		};
+
+		let [amount, threshold] = sharpening.unwrap_or_default();
+		let kernel = UnsharpMask {
+			amount,
+			threshold,
+			high_pass: sharpening.is_none(),
+		};
+		self.run(&kernel, &[image, &blurred_colors, blurred_coverage.as_ref().unwrap_or(image)])
+	}
+
+	/// For PSD interop, the share of its change Edges Only makes in each channel of each texel, the edge gain of the channel's Sobel gradient there.
+	/// The colors are read continued past those visible in the `full`-strength content, and the coverage with none beyond it.
+	fn edge_gains(&self, image: &Raster<GPU>, full: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
+		// A faint texel the gradient reads finds its nearest visible color within the square of a pixel around it
+		let colors = self.visible_colors(image, full, 1.)?;
+		let taps = self.sobel_taps();
+		let kernel = EdgeGains {
+			count: taps.len() as u32,
+			taps: taps_table(&taps),
+		};
+		self.run(&kernel, &[&colors, image])
+	}
+
+	/// The average in every channel of each texel's four nearest neighbors ([`SHARPEN_NEIGHBORS`]), with none beyond the edges.
+	fn neighbors_average(&self, texture: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
+		let taps: Vec<[f32; 4]> = SHARPEN_NEIGHBORS
+			.map(|shift| {
+				let shift = self.lengths_to_pixels * shift;
+				[shift.x as f32, shift.y as f32, 0.25, 0.]
+			})
+			.to_vec();
+		let kernel = SumTaps {
+			count: taps.len() as u32,
+			accumulate: false,
+			last: true,
+			taps: taps_table(&taps),
+		};
+		self.run(&kernel, &[texture, texture])
+	}
+
+	/// The [`SOBEL_TAPS`] mapped onto texels, with their weights across and down.
+	fn sobel_taps(&self) -> Vec<[f32; 4]> {
+		SOBEL_TAPS
 			.iter()
 			.map(|&(shift, [across, down])| {
 				let shift = self.lengths_to_pixels * shift;
 				[shift.x as f32, shift.y as f32, across as f32, down as f32]
 			})
-			.collect();
+			.collect()
+	}
+
+	/// The `image` with each channel of its colors matted over white darkened by the length of its Sobel gradient, lifted back off the white within its coverage.
+	fn find_edges(&self, image: &Raster<GPU>) -> Result<Raster<GPU>, NodeError> {
+		let colors = self.run(&MatteColors { gray: 1. }, &[image])?;
+		let taps = self.sobel_taps();
 		let edges = self.run(
 			&FindEdges {
 				count: taps.len() as u32,
