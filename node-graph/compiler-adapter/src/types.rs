@@ -1,9 +1,12 @@
 use core_types::NodeIOTypes;
 use graph_craft::Type;
 use graph_craft::TypeDescriptor;
+use graph_craft::document::value::TaggedValue;
 use graphene_compiler::types::{TypeHandle, TypeKind};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
+use std::mem::Discriminant;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[must_use]
 pub fn type_handle(ty: &Type) -> TypeHandle {
@@ -14,6 +17,18 @@ pub fn type_handle(ty: &Type) -> TypeHandle {
 		Type::Item(element) => TypeHandle::item(type_handle(element)),
 		Type::List(element) => TypeHandle::list(type_handle(element)),
 	}
+}
+
+pub(crate) fn value_type(value: &TaggedValue) -> TypeHandle {
+	static TYPES_BY_VARIANT: LazyLock<Mutex<FxHashMap<Discriminant<TaggedValue>, TypeHandle>>> = LazyLock::new(Mutex::default);
+
+	if matches!(value, TaggedValue::TypeDefault(_) | TaggedValue::GraphUi(_)) {
+		return type_handle(&value.ty());
+	}
+
+	let variant = std::mem::discriminant(value);
+	let mut types_by_variant = TYPES_BY_VARIANT.lock().unwrap_or_else(PoisonError::into_inner);
+	*types_by_variant.entry(variant).or_insert_with(|| type_handle(&value.ty()))
 }
 
 /// Turns compiled types back into runtime types, keeping the type IDs of the concrete types the registry knows.
