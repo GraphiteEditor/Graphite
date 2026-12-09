@@ -318,7 +318,15 @@ impl<'a> VelloSceneBuilder<'a> {
 
 		let [a, b, c, d, _, _] = self.view.as_coeffs();
 		let lengths_to_device = DMat2::from_cols_array(&[a, b, c, d]);
-		let reach = effects.reach() * lengths_to_device.determinant().abs().sqrt();
+		// A radial blur reaches by where the content lies from its origin, which the corners of its bounds give in the effect space
+		let document_reach = match bounds {
+			Some(bounds) => {
+				let corners = [(bounds.x0, bounds.y0), (bounds.x1, bounds.y0), (bounds.x0, bounds.y1), (bounds.x1, bounds.y1)];
+				effects.reach_around(corners.map(|(x, y)| glam::DVec2::new(x, y) - content_to_scene.translation))
+			}
+			None => effects.reach(),
+		};
+		let reach = document_reach * lengths_to_device.determinant().abs().sqrt();
 
 		// The content reaching into the viewport, rounded out to whole pixels
 		let viewport = Rect::new(0., 0., self.width() as f64, self.height() as f64);

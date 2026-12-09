@@ -261,9 +261,10 @@ struct ItemCompositing<'a> {
 }
 
 impl ItemCompositing<'_> {
-	/// How far the effects reach past the content, in document pixels.
-	fn reach(&self) -> f64 {
-		self.effects.map_or(0., |(effects, _)| effects.reach())
+	/// How far the effects reach past the content, in document pixels, given the content's `bounds` in the scene's space and where its origin lies there, which a radial blur reaches by.
+	fn reach_around(&self, [min, max]: [DVec2; 2], content_origin: DVec2) -> f64 {
+		let corners = [min, DVec2::new(max.x, min.y), DVec2::new(min.x, max.y), max].map(|corner| corner - content_origin);
+		self.effects.map_or(0., |(effects, _)| effects.reach_around(corners))
 	}
 
 	/// The adjustments at the start of the effects, which can be carried out on the content's own colors ahead of the rest.
@@ -1134,6 +1135,22 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				filled = filled.map(|filled| primitives.filter(&filled, &effect, length_scale));
 				full = primitives.filter(&full, &effect, length_scale);
 			}
+			// SVG can't shear within a filter, so the line becomes the Gaussian of the same variance along each axis it spans, which is exact only along an axis
+			EffectOperation::MotionBlur { angle, distance, gamma } => {
+				if effect.changes_nothing() {
+					continue;
+				}
+
+				primitives.merge_beneath(&mut full, &mut filled, &mut beneath);
+				let line = document_to_user * DVec2::from_angle(-angle.to_radians()) * distance.abs();
+				let sigma = line.abs() / 12_f64.sqrt();
+				let space = if gamma { "sRGB" } else { "linearRGB" };
+				let attributes = |input: &str| format!(r#"in="{input}" stdDeviation="{} {}" color-interpolation-filters="{space}""#, sigma.x, sigma.y);
+				filled = filled.map(|filled| primitives.push("feGaussianBlur", &attributes(&filled), ""));
+				full = primitives.push("feGaussianBlur", &attributes(&full), "");
+			}
+			// SVG can't sample along arcs or lines through a point, so a radial blur is left out
+			EffectOperation::RadialBlur { .. } => {}
 			EffectOperation::Adjustment(ref adjustment) => {
 				filled = filled.map(|filled| primitives.adjust(&filled, adjustment));
 				full = primitives.adjust(&full, adjustment);
@@ -2030,7 +2047,7 @@ fn render_graphic_item_to_vello<'a>(
 		RenderBoundingBox::None
 	};
 	let layer_rect = match bounds {
-		RenderBoundingBox::Rectangle(bounds) => Some(inflate_bounds(bounds, compositing.reach())),
+		RenderBoundingBox::Rectangle(bounds) => Some(inflate_bounds(bounds, compositing.reach_around(bounds, transform.translation))),
 		_ => None,
 	};
 
@@ -2934,6 +2951,11 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 	}
 }
 
+/// Where the origin of an item's content lies in the space its parent's `transform` maps into, which a radial blur among its effects reaches by.
+fn item_origin<T>(item: ItemRef<'_, T>, transform: DAffine2) -> DVec2 {
+	(transform * item.attribute_cloned_or::<DAffine2>(ATTR_TRANSFORM, DAffine2::IDENTITY)).translation
+}
+
 /// Whether `bounds` placed by `transform` overlaps the scene once widened by `inflation`, measured in the space `inflation_transform` maps from, and by its effects' `reach`, measured in the scene's space.
 fn overlaps_scene(scene: &VelloSceneBuilder, bounds: [DVec2; 2], transform: DAffine2, inflation: f64, inflation_transform: DAffine2, reach: f64) -> bool {
 	let view = DAffine2::from_cols_array(&scene.view().as_coeffs());
@@ -3021,7 +3043,9 @@ fn render_vector_item_to_vello(
 
 	// Vello only culls after expanding strokes and flattening paths, so an item outside the scene is skipped before any of that work
 	let stroke_inflation = stroke.map_or(0., |stroke| stroke.max_aabb_inflation(true)).max(get_outline_styles(render_params).0.width);
-	if !overlaps_scene(scene, layer_bounds, multiplied_transform, stroke_inflation, element_transform, compositing.reach()) {
+	// A radial blur reaches by where the content lies from its origin
+	let effects_reach = compositing.reach_around((multiplied_transform * Quad::from_box(layer_bounds)).bounding_box(), multiplied_transform.translation);
+	if !overlaps_scene(scene, layer_bounds, multiplied_transform, stroke_inflation, element_transform, effects_reach) {
 		if next_clips && clip_masker.is_none() {
 			*clip_masker = Some(List::new_from_item(Item::from_parts(element.clone(), item.clone_item_attributes())));
 		} else if clip_masker.is_some() && !next_clips {
@@ -3053,7 +3077,7 @@ fn render_vector_item_to_vello(
 
 	// The layers also cover what the effects paint past the content, which reaches a length in the scene's space
 	let effects_inflation = match singular_values(multiplied_transform) {
-		(_, smallest_scale) if smallest_scale > 0. => compositing.reach() / smallest_scale,
+		(_, smallest_scale) if smallest_scale > 0. => effects_reach / smallest_scale,
 		_ => 0.,
 	};
 	let layer_rect_with_effects = |layer_rect: kurbo::Rect| layer_rect.inflate(effects_inflation, effects_inflation);
@@ -3782,7 +3806,7 @@ fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut V
 		&& let RenderBoundingBox::Rectangle(bounds) = whole_bounds()
 	{
 		let blending = peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver);
-		let rect = inflate_bounds(bounds, compositing.reach());
+		let rect = inflate_bounds(bounds, compositing.reach_around(bounds, item_origin(item, transform)));
 		scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &rect);
 		layer = true;
 	}
@@ -3941,7 +3965,7 @@ fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Raster<GPU>>, scene: &mut V
 		&& let RenderBoundingBox::Rectangle(bounds) = whole_bounds()
 	{
 		let blending = peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver);
-		let rect = inflate_bounds(bounds, compositing.reach());
+		let rect = inflate_bounds(bounds, compositing.reach_around(bounds, item_origin(item, transform)));
 		scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &rect);
 		layer = true;
 	}
@@ -4643,8 +4667,10 @@ fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBu
 		let needs_layer = opacity < 1. || blend_mode_attr != BlendMode::default();
 		if needs_layer {
 			let blending = peniko::BlendMode::new(blend_mode_attr.to_peniko(), peniko::Compose::SrcOver);
-			let reach = compositing.reach();
-			scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &transformed_bounds().inflate(reach, reach));
+			let bounds = transformed_bounds();
+			let document_bounds = [DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)];
+			let reach = compositing.reach_around(document_bounds, DVec2::new(affine.translation().x, affine.translation().y));
+			scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &bounds.inflate(reach, reach));
 		}
 
 		let tilt_tan = letter_tilt.to_radians().tan();

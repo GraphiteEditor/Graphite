@@ -11,7 +11,8 @@ use core_types::transfer_curve::TransferCurve;
 use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
-use graphic_types::effects::{BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes};
+use graphic_types::effects::{BEVEL_FOOT_FADE, operations_reach_around, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes};
+use graphic_types::resampling::RadialBlur;
 use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, MaskMode, feather_parts, mask_density_line, mask_feather_sigma, masked_radius_blur_levels};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
@@ -23,6 +24,7 @@ use rendering::vello_scene_builder::VelloSceneBuilder;
 use rendering::{Render, RenderParams};
 
 mod filters;
+mod resample;
 
 /// Blurs and spreads shorter than this, in pixels, leave no visible trace.
 pub const NEGLIGIBLE_LENGTH: f64 = 0.01;
@@ -88,7 +90,9 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 
 	// Lengths in the document map onto the raster's own pixels, through which the margin the effects cast into is measured along each axis
 	let lengths_to_pixels = DMat2::from_diagonal(size.as_dvec2()) * placement.matrix2.inverse();
-	let reach: f64 = operations.iter().map(EffectOperation::reach).sum();
+	// A radial blur reaches by where the raster lies from the content's origin, which its corners give in the effect space
+	let corners = [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE].map(|corner| placement.transform_point2(corner) - transform.translation);
+	let reach = operations_reach_around(operations, corners);
 	let pixels_along = |row: DVec2| reach * row.length();
 	let mut margin = DVec2::new(pixels_along(lengths_to_pixels.row(0)), pixels_along(lengths_to_pixels.row(1))).ceil();
 
@@ -602,6 +606,8 @@ impl<'a> EffectsPass<'a> {
 			EffectOperation::ConvolutionKernel { .. } | EffectOperation::Emboss { .. } | EffectOperation::FindEdges | EffectOperation::MinimumMaximum { .. } | EffectOperation::Sharpen { .. } | EffectOperation::HighPass { .. } | EffectOperation::Speckle { .. } | EffectOperation::Dissolve { .. } => {
 				self.filter(operation)?
 			}
+			EffectOperation::MotionBlur { angle, distance, gamma } => self.motion_blur(angle, distance, gamma)?,
+			EffectOperation::RadialBlur { method, amount, transform, gamma } => self.radial_blur(&RadialBlur::new(method, amount, transform), gamma)?,
 			EffectOperation::Feather { distance } => {
 				// What lies beneath fades together with the content
 				self.merge_beneath()?;

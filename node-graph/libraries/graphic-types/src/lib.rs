@@ -6,6 +6,7 @@ pub mod filters;
 pub mod generator;
 pub mod graphic;
 pub mod masks;
+pub mod resampling;
 
 // Re-export all transitive dependencies so downstream crates only need to depend on graphic-types
 pub use core_types;
@@ -22,6 +23,7 @@ pub use effects::{
 pub use filters::NoiseDistribution;
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};
 pub use masks::MaskMode;
+pub use resampling::RadialBlurMethod;
 
 pub mod migrations {
 	use crate::Vector;

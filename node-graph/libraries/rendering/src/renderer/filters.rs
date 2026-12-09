@@ -602,4 +602,21 @@ mod tests {
 		let dissolve = filter_defs(vec![EffectOperation::Dissolve { opacity: 50., seed: 2 }], 1.);
 		assert!(dissolve.contains(r#"seed="2""#) && dissolve.contains(r#"type="discrete""#), "{dissolve}");
 	}
+
+	#[test]
+	fn svg_motion_blurs_blur_along_each_axis_their_line_spans_and_radial_blurs_leave_the_content_as_it_is() {
+		let motion_blur = filter_defs(vec![EffectOperation::MotionBlur { angle: 0., distance: -12., gamma: false }], 1.);
+		assert!(motion_blur.contains(r#"stdDeviation="3.4641"#) && motion_blur.contains(r#" 0" color-interpolation-filters="linearRGB""#), "{motion_blur}");
+
+		let radial_blur = filter_defs(
+			vec![EffectOperation::RadialBlur {
+				method: graphic_types::RadialBlurMethod::Spin,
+				amount: 30.,
+				transform: glam::DAffine2::IDENTITY,
+				gamma: false,
+			}],
+			1.,
+		);
+		assert!(!radial_blur.contains("feGaussianBlur"), "{radial_blur}");
+	}
 }
