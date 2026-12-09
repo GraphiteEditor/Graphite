@@ -2504,21 +2504,22 @@ fn render_graphic_item_to_vello<'a>(
 			*mask_element_and_transform = None;
 		}
 
-		if let Some(rect) = layer_rect {
-			scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, 1., kurbo::Affine::IDENTITY, &rect);
+		// Content without edges, like a color or gradient layer, is clipped in layers covering the whole render
+		let push_layer = |scene: &mut VelloSceneBuilder, blend_mode: peniko::BlendMode| match layer_rect {
+			Some(rect) => scene.push_layer(peniko::Fill::NonZero, blend_mode, 1., kurbo::Affine::IDENTITY, &rect),
+			None => scene.push_viewport_layer(blend_mode, 1.),
+		};
+		let clipped = layer_rect.is_some() || matches!(bounds, RenderBoundingBox::Infinite);
+
+		if clipped {
+			push_layer(scene, peniko::Mix::Normal.into());
 			mask_element.render_to_vello(scene, transform_mask, &render_params.for_clipper());
-			scene.push_layer(
-				peniko::Fill::NonZero,
-				peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn),
-				1.,
-				kurbo::Affine::IDENTITY,
-				&rect,
-			);
+			push_layer(scene, peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn));
 		}
 
 		draw_content(scene);
 
-		if layer_rect.is_some() {
+		if clipped {
 			scene.pop_layer();
 			scene.pop_layer();
 		}
