@@ -1840,3 +1840,46 @@ fn masks_show_the_content_where_their_graphic_is_light_or_opaque() {
 	assert_eq!(pixel(&pixels, size, 25, 55)[3], 0, "and past the content, which the mask graphic doesn't cover");
 	assert_eq!(pixel(&pixels, size, 60, 55), white, "the shown half stays");
 }
+
+#[test]
+fn feathers_fade_the_content_to_nothing_at_its_edges() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(128, 128);
+	let distance = 12.;
+	let Some(pixels) = render_square_with_effects(vec![EffectOperation::Feather { distance }], 1., 30., 80., size) else {
+		return;
+	};
+
+	// Across the left edge, on the middle row, the strength rises along the normal curve from the edge to the distance, halfway at half the distance
+	for x in 30..48 {
+		let depth = x as f64 + 0.5 - 30.;
+		let expected = normal_cdf((depth - distance / 2.) / (distance / 6.));
+		let actual = pixel(&pixels, size, x, 55)[3] as f64 / 255.;
+		assert!((expected - actual).abs() < 0.03, "at {depth} in from the edge the feather keeps {actual} rather than {expected}");
+	}
+	assert_eq!(pixel(&pixels, size, 29, 55)[3], 0, "nothing outside");
+	assert_eq!(pixel(&pixels, size, 55, 55), [255, 255, 255, 255], "the middle is untouched");
+	assert!(pixel(&pixels, size, 31, 31)[3] <= 1, "the corner fades to nothing");
+}
+
+#[test]
+fn feathers_fade_thin_parts_away_and_follow_the_full_strength_footprint_under_a_fill() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(128, 128);
+	let feather = || vec![EffectOperation::Feather { distance: 12. }];
+
+	// A square thinner than the distance fades away entirely
+	let Some(pixels) = render_square_with_effects(feather(), 1., 50., 56., size) else { return };
+	assert!(pixel(&pixels, size, 53, 53)[3] <= 2, "the thin square keeps {:?}", pixel(&pixels, size, 53, 53));
+
+	// Faded by its fill, the content is feathered as its full-strength footprint is, at the strength the fill leaves
+	let Some(opaque) = render_square_with_effects(feather(), 1., 30., 80., size) else { return };
+	let Some(faded) = render_square_with_effects(feather(), 0.4, 30., 80., size) else { return };
+	for x in 30..48 {
+		let expected = pixel(&opaque, size, x, 55)[3] as f64 * 0.4;
+		let actual = pixel(&faded, size, x, 55)[3] as f64;
+		assert!((expected - actual).abs() <= 2., "at {x} the faded content keeps {actual} rather than {expected}");
+	}
+}
