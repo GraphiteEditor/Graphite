@@ -1,5 +1,8 @@
 use core_types::list::{ATTR_APPEARANCE, Item, List};
-use core_types::{ATTR_BLEND_MODE, ATTR_EFFECTS, ATTR_GRADIENT_FORM, ATTR_GRADIENT_SPACE, ATTR_GRADIENT_SPREAD, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, BlendMode, Color};
+use core_types::{
+	ATTR_BLEND_MODE, ATTR_EFFECTS, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_SPACE, ATTR_GRADIENT_SPREAD, ATTR_GRADIENT_START_CURVATURE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, BlendMode,
+	Color,
+};
 use glam::{DAffine2, DVec2};
 use graphic_types::effects::shadow_offset;
 use graphic_types::raster_types::{Image, Raster};
@@ -177,7 +180,11 @@ fn a_bounding_box_radial_gradient_on_a_wide_shape_is_placed_as_an_ellipse() -> R
 	let content = converted(r#"<radialGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient><rect width="8" height="4" fill="url(#g)"/>"#)?;
 
 	let gradient = gradient_of(&content, Cover::Fill);
-	assert_eq!(gradient.and_then(|gradient| gradient.attribute::<GradientForm>(ATTR_GRADIENT_FORM)), Some(&GradientForm::Radial));
+	let curvature = |key| gradient.and_then(|gradient| gradient.attribute::<f64>(key)).copied();
+	assert_eq!(
+		[curvature(ATTR_GRADIENT_START_CURVATURE), curvature(ATTR_GRADIENT_END_CURVATURE)],
+		GradientForm::Radial.curvatures().map(Some)
+	);
 	assert_eq!(
 		gradient.and_then(|gradient| gradient.attribute::<DAffine2>(ATTR_TRANSFORM)),
 		Some(&DAffine2::from_cols(DVec2::new(4., 0.), DVec2::new(0., 2.), DVec2::new(4., 2.)))

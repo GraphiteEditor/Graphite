@@ -29,6 +29,8 @@ const DAILY_LIMIT_PER_CONTRIBUTOR = 40;
 const MAX_RUN_PAGES = 10;
 // The workflow step that fails only when a run reached a verdict against its title, by the end of its name
 const VERDICT_STEP_NAME = "Fail for the title's verdict";
+// The workflow step that passes a run whose title changed while it ran, without a verdict, by the end of its name
+const SUPERSEDED_STEP_NAME = "Pass for a newer run's review";
 const MAX_VERDICT_LOOKUPS = 5;
 
 // How much of the PR's changes accompany the title, which keeps the message under about 20,000 tokens
@@ -175,14 +177,15 @@ async function listBranchRuns(workflowId: number, before?: number): Promise<Work
 	return newestFirst(runs);
 }
 
-// The newest of the finished runs that reached a verdict on its title, skipping failures that didn't (such as when GitHub or the review service couldn't be reached)
+// The newest finished run that reached a verdict on its title, skipping those that didn't (as when a service was unreachable or the title changed mid-run)
 async function latestVerdictRun(finishedRunsNewestFirst: WorkflowRun[]): Promise<WorkflowRun | undefined> {
 	for (let i = 0; i < Math.min(finishedRunsNewestFirst.length, MAX_VERDICT_LOOKUPS); i++) {
 		const run = finishedRunsNewestFirst[i];
-		if (run.conclusion === "success") return run;
 
 		const { jobs } = await github<{ jobs: { steps?: { name: string; conclusion: string | null }[] }[] }>("GET", `/repos/${repository}/actions/runs/${run.id}/jobs`);
 		const steps = jobs.flatMap((job) => job.steps || []);
+		if (steps.some((step) => step.name.endsWith(SUPERSEDED_STEP_NAME) && step.conclusion === "success")) continue;
+		if (run.conclusion === "success") return run;
 		if (steps.some((step) => step.name.endsWith(VERDICT_STEP_NAME) && step.conclusion === "failure")) return run;
 	}
 

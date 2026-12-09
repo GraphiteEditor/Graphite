@@ -10,8 +10,8 @@ use graph_craft::concrete;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId, NodeInput, NodeNetwork};
 use graphene_std::transform_nodes::transform;
+use graphene_std::vector::GradientRamp;
 use graphene_std::vector::generator_nodes::rectangle;
-use graphene_std::vector::{GradientForm, GradientRamp};
 use graphene_std::vector_nodes::fill;
 use graphene_std::{Color, Context};
 use gungraun::prelude::*;
@@ -131,7 +131,9 @@ fn with_rectangle(mut network: NodeNetwork) -> NodeNetwork {
 			value(TaggedValue::Color(color)),
 			value(TaggedValue::Color(color)),
 			value(TaggedValue::GradientRamp(GradientRamp::default())),
-			value(TaggedValue::GradientForm(GradientForm::Linear)),
+			// Start and end curvatures, both flat for a linear gradient
+			value(TaggedValue::Number(0.)),
+			value(TaggedValue::Number(0.)),
 			value(TaggedValue::Bool(false)),
 			value(TaggedValue::DAffine2(DAffine2::IDENTITY)),
 		],

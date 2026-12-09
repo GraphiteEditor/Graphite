@@ -1,6 +1,6 @@
 use crate::{affine, color};
 use core_types::list::{ATTR_POSITION, Item};
-use core_types::{ATTR_GRADIENT_FORM, ATTR_GRADIENT_SPACE, ATTR_GRADIENT_SPREAD, ATTR_TRANSFORM};
+use core_types::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_SPACE, ATTR_GRADIENT_SPREAD, ATTR_GRADIENT_START_CURVATURE, ATTR_TRANSFORM};
 use glam::{DAffine2, DVec2};
 use graphic_types::Graphic;
 use graphic_types::vector_types::{Gradient, GradientForm, GradientSpace, GradientSpread};
@@ -31,7 +31,9 @@ fn paint(gradient: &usvg::BaseGradient, form: GradientForm, unit_placement: DAff
 	let mut item = Item::new_from_element(Gradient(stops)).with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::RgbGamma);
 
 	if form != GradientForm::default() {
-		item.set_attribute(ATTR_GRADIENT_FORM, form);
+		let [start_curvature, end_curvature] = form.curvatures();
+		item.set_attribute(ATTR_GRADIENT_START_CURVATURE, start_curvature);
+		item.set_attribute(ATTR_GRADIENT_END_CURVATURE, end_curvature);
 	}
 	let spread = match gradient.spread_method() {
 		usvg::SpreadMethod::Pad => GradientSpread::Pad,
