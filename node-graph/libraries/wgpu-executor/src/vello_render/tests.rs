@@ -2115,3 +2115,50 @@ fn sharpens_and_high_passes_compare_each_pixel_against_the_blur_around_it() {
 	let Some(pixels) = render_square_with_effects(vec![sharpen(2., false)], 0.5, 30., 80., size) else { return };
 	assert!(pixel(&pixels, size, 55, 55)[3].abs_diff(128) <= 1, "the faded inside is {:?}", pixel(&pixels, size, 55, 55));
 }
+
+#[test]
+fn speckle_and_dissolve_scatter_by_their_seeds() {
+	use graphic_types::{EffectOperation, NoiseDistribution};
+
+	let size = UVec2::new(64, 64);
+	let render_square = |effect| render_square_with_effects(vec![effect], 1., 16., 48., size);
+	let speckle = |seed| EffectOperation::Speckle {
+		amount: 40.,
+		distribution: NoiseDistribution::Uniform,
+		monochromatic: false,
+		seed,
+	};
+	let inside = |pixels: &[[u8; 4]]| (16..48).flat_map(|y| (16..48).map(move |x| (x, y))).map(|(x, y)| pixel(pixels, size, x, y)).collect::<Vec<_>>();
+
+	// Noise over white can only darken it, scattering about half the pixels down by up to the amount and keeping the coverage
+	let Some(noisy) = render_square(speckle(3)) else { return };
+	let pixels = inside(&noisy);
+	assert!(pixels.iter().all(|pixel| pixel[3] == 255 && pixel[0] >= 255 - 103), "the noise reaches past the amount");
+	let darkened = pixels.iter().filter(|pixel| pixel[0] < 250).count();
+	assert!((300..800).contains(&darkened), "{darkened} of 1024 pixels darkened");
+	assert_eq!(pixel(&noisy, size, 15, 30)[3], 0, "nothing outside");
+
+	// The same seed gives the same noise, and another seed other noise
+	let Some(again) = render_square(speckle(3)) else { return };
+	assert!(again == noisy);
+	let Some(reseeded) = render_square(speckle(4)) else { return };
+	assert!(reseeded != noisy);
+
+	// Monochromatic noise shifts every channel alike
+	let Some(gray) = render_square(EffectOperation::Speckle {
+		amount: 40.,
+		distribution: NoiseDistribution::Gaussian,
+		monochromatic: true,
+		seed: 1,
+	}) else {
+		return;
+	};
+	assert!(inside(&gray).iter().all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]));
+
+	// Dissolve shows about half the opaque content fully and hides the rest
+	let Some(dissolved) = render_square(EffectOperation::Dissolve { opacity: 50., seed: 0 }) else { return };
+	let pixels = inside(&dissolved);
+	assert!(pixels.iter().all(|pixel| pixel[3] == 0 || *pixel == [255; 4]));
+	let shown = pixels.iter().filter(|pixel| pixel[3] == 255).count();
+	assert!((380..640).contains(&shown), "{shown} of 1024 pixels shown");
+}

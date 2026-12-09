@@ -3,9 +3,11 @@
 use super::EffectsPass;
 use core_types::NodeError;
 use glam::{DMat2, DVec2};
-use graphic_types::{EffectOperation, MinimumMaximumMode};
+use graphic_types::{EffectOperation, MinimumMaximumMode, NoiseDistribution};
 use crate::raster_kernel::blur_raster;
-use graphic_types::filters::{Convolution, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, fill_shifts, neighborhood_radii, sharpens_coverage, unsharp};
+use graphic_types::filters::{
+	Convolution, FieldSampling, RandomField, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, fill_shifts, neighborhood_radii, noise_extent, sharpens_coverage, unsharp,
+};
 use raster_kernels::blur::BlurSpace;
 use raster_kernels::Lut1d;
 use raster_kernels::filters::*;
@@ -69,6 +71,36 @@ impl EffectsPass<'_> {
 		match *operation {
 			EffectOperation::FindEdges => self.find_edges(image),
 			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius, mode == MinimumMaximumMode::Maximum),
+			// The random fields lie in the effect space, fixed to the content by its origin among the pixels
+			EffectOperation::Speckle {
+				amount,
+				distribution,
+				monochromatic,
+				seed,
+			} => {
+				let sampling = FieldSampling::new(self.pixels_to_effect());
+				let amount = amount / 100.;
+				let kernel = Speckle {
+					amount: (amount * sampling.deviation_scale) as f32,
+					extent: noise_extent(amount, distribution) as f32,
+					gaussian: distribution == NoiseDistribution::Gaussian,
+					monochromatic,
+					offsets_seed: RandomField::NoiseOffsets.seed(seed),
+					angles_seed: RandomField::NoiseAngles.seed(seed),
+					sampling: RandomFieldSampling::new(&sampling),
+				};
+				self.run(&kernel, &[image])
+			}
+			EffectOperation::Dissolve { opacity, seed } => {
+				let sampling = FieldSampling::new(self.pixels_to_effect());
+				let kernel = Dissolve {
+					opacity: (opacity / 100.) as f32,
+					deviation_scale: sampling.deviation_scale as f32,
+					seed: RandomField::Dissolve.seed(seed),
+					sampling: RandomFieldSampling::new(&sampling),
+				};
+				self.run(&kernel, &[image])
+			}
 			_ => Ok(image.clone()),
 		}
 	}

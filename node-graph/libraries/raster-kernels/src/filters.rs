@@ -3,6 +3,7 @@
 
 use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
 use core_types::Color;
+use graphic_types::filters::FieldSampling;
 
 /// The most taps one pass of a filter reads, the most entries a lookup table holds, beyond which further passes add to the sums of those before.
 pub const MAX_TAPS_PER_PASS: usize = 4096;
@@ -292,5 +293,89 @@ impl RasterKernel for UnsharpMask {
 	const INPUTS: usize = 3;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(with_unsharp(include_str!("wgsl/filter_unsharp_mask.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// Where each texel reads a random field of one value per cell of the effect space, as `FieldSampling` places them, which fixes the field to the content.
+	#[derive(Clone)]
+	pub struct RandomFieldSampling {
+		pub origin_cell_x: i32,
+		pub origin_cell_y: i32,
+		pub origin_fraction_x: f32,
+		pub origin_fraction_y: f32,
+		pub axis_x_x: f32,
+		pub axis_x_y: f32,
+		pub axis_y_x: f32,
+		pub axis_y_y: f32,
+		pub count_x: u32,
+		pub count_y: u32,
+		pub spread_x: f32,
+		pub spread_y: f32,
+	}
+}
+
+impl RandomFieldSampling {
+	pub fn new(sampling: &FieldSampling) -> Self {
+		Self {
+			origin_cell_x: sampling.origin_cell.x,
+			origin_cell_y: sampling.origin_cell.y,
+			origin_fraction_x: sampling.origin_fraction.x as f32,
+			origin_fraction_y: sampling.origin_fraction.y as f32,
+			axis_x_x: sampling.pixel_axes.x_axis.x as f32,
+			axis_x_y: sampling.pixel_axes.x_axis.y as f32,
+			axis_y_x: sampling.pixel_axes.y_axis.x as f32,
+			axis_y_y: sampling.pixel_axes.y_axis.y as f32,
+			count_x: sampling.counts.x,
+			count_y: sampling.counts.y,
+			spread_x: sampling.spreads.x as f32,
+			spread_y: sampling.spreads.y as f32,
+		}
+	}
+}
+
+/// A random field kernel's source preceded by the helpers reading the fields.
+fn with_random_field(kernel: &str) -> String {
+	format!("{}\n{kernel}", include_str!("wgsl/filter_random_field.wgsl"))
+}
+
+gpu_params! {
+	/// Each straight color offset by noise and clamped, keeping the coverage: noise averaged over each texel's samples (`gaussian` or uniform), the same for every color if `monochromatic`,
+	/// scaled by the `amount` and held within the `extent` either way, drawn from the fields of the `offsets_seed` and for Gaussian noise the `angles_seed`.
+	#[derive(Clone)]
+	pub struct Speckle {
+		pub amount: f32,
+		pub extent: f32,
+		pub gaussian: bool,
+		pub monochromatic: bool,
+		pub offsets_seed: u32,
+		pub angles_seed: u32,
+		pub sampling: RandomFieldSampling,
+	}
+}
+
+impl RasterKernel for Speckle {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_random_field(include_str!("wgsl/filter_speckle.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// The content shown fully opaque by the share of each texel's samples passing the `opacity` (deviating from it less by the `deviation_scale`) where its coverage passes a random threshold,
+	/// and hidden elsewhere, drawn from the field of the `seed`.
+	#[derive(Clone)]
+	pub struct Dissolve {
+		pub opacity: f32,
+		pub deviation_scale: f32,
+		pub seed: u32,
+		pub sampling: RandomFieldSampling,
+	}
+}
+
+impl RasterKernel for Dissolve {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_random_field(include_str!("wgsl/filter_dissolve.wgsl")))
 	}
 }

@@ -2,7 +2,7 @@
 
 use super::{SvgBeneath, SvgFilterPrimitives};
 use glam::DVec2;
-use graphic_types::filters::{AVERAGE_VISIBILITY_RAMP, Convolution, HIGH_PASS_GRAY, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, fill_shifts, unsharp, unsharp_change};
+use graphic_types::filters::{AVERAGE_VISIBILITY_RAMP, Convolution, HIGH_PASS_GRAY, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, fill_shifts, noise_extent, unsharp, unsharp_change};
 use graphic_types::{EffectOperation, Effects, MaskMode, MinimumMaximumMode};
 use std::collections::BTreeMap;
 use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, masked_radius_blur_weight};
@@ -163,8 +163,63 @@ impl SvgFilterPrimitives {
 		match *operation {
 			EffectOperation::FindEdges => self.find_edges(image, unit),
 			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius * unit, mode == MinimumMaximumMode::Maximum),
+			EffectOperation::Speckle {
+				amount,
+				distribution,
+				monochromatic,
+				seed,
+			} => self.speckle(image, noise_extent(amount / 100., distribution), monochromatic, seed, unit),
+			EffectOperation::Dissolve { opacity, seed } => self.dissolve(image, opacity / 100., seed, unit),
 			_ => image.to_string(),
 		}
+	}
+
+	/// Noise of about one value per document pixel, `unit` user units across, in each channel from about 0.25 to 0.75 around middle gray.
+	/// SVG's only noise is `feTurbulence`, whose values its seed varies but which neither the GPU's random fields nor their even spread can be drawn from, so this stands in for them.
+	fn noise(&mut self, seed: i64, unit: f64) -> String {
+		let frequency = 1. / unit.max(1e-6);
+		self.push(
+			"feTurbulence",
+			&format!(r#"type="fractalNoise" baseFrequency="{frequency}" numOctaves="1" seed="{}" stitchTiles="noStitch""#, seed.clamp(0, i32::MAX as i64)),
+			"",
+		)
+	}
+
+	/// The image with each straight color offset by noise up to `extent` either way, the same for every color if `monochromatic`, approximating the GPU's Speckle (see [`Self::noise`]).
+	fn speckle(&mut self, image: &str, extent: f64, monochromatic: bool, seed: i64, unit: f64) -> String {
+		let mut noise = self.noise(seed, unit);
+		if monochromatic {
+			noise = self.push("feColorMatrix", &format!(r#"in="{noise}" type="matrix" values="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 1""#), "");
+		}
+
+		// The noise from 0.25 to 0.75 stretched to offsets from the negative to the positive extent
+		let colors = self.opaque_colors(image);
+		let attributes = format!(r#"in="{colors}" in2="{noise}" operator="arithmetic" k2="1" k3="{}" k4="{}""#, 4. * extent, -2. * extent);
+		let noisy = self.push("feComposite", &attributes, "");
+		self.push("feComposite", &format!(r#"in="{noisy}" in2="{image}" operator="in""#), "")
+	}
+
+	/// The image shown fully opaque where the noise falls below its share for the `opacity`, and hidden elsewhere, approximating the GPU's Dissolve (see [`Self::noise`]).
+	/// SVG can't compare the coverage against a random threshold, so every covered pixel takes part, rather than more of those more opaque.
+	fn dissolve(&mut self, image: &str, opacity: f64, seed: i64, unit: f64) -> String {
+		let noise = self.noise(seed, unit);
+
+		// Shown where the noise in red falls below the opacity's place across its spread from 0.25 to 0.75
+		let cutoff = 0.25 + 0.5 * opacity.clamp(0., 1.);
+		let steps: Vec<&str> = (0..256).map(|level| if (level as f64 + 0.5) / 256. < cutoff { "1" } else { "0" }).collect();
+		let field = self.push(
+			"feColorMatrix",
+			&format!(r#"in="{noise}" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0""#),
+			"",
+		);
+		let shown = self.push("feComponentTransfer", &format!(r#"in="{field}""#), &format!(r#"<feFuncA type="discrete" tableValues="{}" />"#, steps.join(" ")));
+
+		// The covered pixels made opaque, kept where the field shows them
+		let passing = ["0"].into_iter().chain(std::iter::repeat_n("1", 255)).collect::<Vec<_>>().join(" ");
+		let covered = self.push("feComponentTransfer", &format!(r#"in="{image}""#), &format!(r#"<feFuncA type="discrete" tableValues="{passing}" />"#));
+		let covered = self.push("feComposite", &format!(r#"in="{covered}" in2="{shown}" operator="in""#), "");
+		let colors = self.opaque_colors(image);
+		self.push("feComposite", &format!(r#"in="{colors}" in2="{covered}" operator="in""#), "")
 	}
 
 	/// The image with each straight color and its coverage sharpened against the `blur` around it, `unit` user units to a document pixel, by the amount and threshold fractions in `sharpening`,
@@ -524,5 +579,27 @@ mod tests {
 		assert!(sharpen(10., false).contains(r#"type="table""#));
 		let edges_only = sharpen(0., true);
 		assert!(edges_only.contains(r#"kernelMatrix="0 0.25 0 0.25 0 0.25 0 0.25 0""#) && !edges_only.contains("feGaussianBlur"), "{edges_only}");
+	}
+
+	#[test]
+	fn svg_speckle_and_dissolve_stand_in_turbulence_for_the_random_fields() {
+		use graphic_types::NoiseDistribution;
+
+		// The noise from a quarter to three quarters becomes offsets up to the amount either way
+		let speckle = filter_defs(
+			vec![EffectOperation::Speckle {
+				amount: 25.,
+				distribution: NoiseDistribution::Uniform,
+				monochromatic: false,
+				seed: 7,
+			}],
+			1.,
+		);
+		assert!(speckle.contains(r#"type="fractalNoise" baseFrequency="1" numOctaves="1" seed="7""#), "{speckle}");
+		assert!(speckle.contains(r#"k2="1" k3="1" k4="-0.5""#), "{speckle}");
+
+		// Dissolve keeps the covered pixels where the noise falls below its cutoff
+		let dissolve = filter_defs(vec![EffectOperation::Dissolve { opacity: 50., seed: 2 }], 1.);
+		assert!(dissolve.contains(r#"seed="2""#) && dissolve.contains(r#"type="discrete""#), "{dissolve}");
 	}
 }
