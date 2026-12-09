@@ -386,6 +386,8 @@ fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill
 	use rendering::{Render, RenderParams};
 
 	let square = Rect::new(min, min, max, max);
+	// Its frame, which the effects relative to its extent take
+	let frame = DAffine2::from_translation(glam::DVec2::splat(min)) * DAffine2::from_scale(glam::DVec2::splat(max - min));
 
 	// The effects' drawn paints, drawn as the renderer does for content placed in the scene's space
 	let paints: Vec<graphic_types::Graphic> = (effects.iter()).flat_map(|operation| operation.drawn_paints()).cloned().collect();
@@ -397,7 +399,7 @@ fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill
 
 	let effects = graphic_types::Effects::from_operations(effects);
 	render(size, |scene| {
-		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, &mut draw_paint, &mut |scene| {
+		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, Some(frame), &mut draw_paint, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
 		});
 	})
@@ -873,8 +875,8 @@ fn nested_effects_groups_render_inside_out() {
 		gamma: false,
 	}]);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&shadow, 1., Some(square.inflate(12., 12.)), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
-			scene.draw_effects(&blur, 1., Some(square), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&shadow, 1., Some(square.inflate(12., 12.)), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&blur, 1., Some(square), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
 				scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
 			});
 		});
@@ -1319,7 +1321,7 @@ fn effects_groups_carry_out_adjustments_like_their_kernels_map_colors() {
 		let effects = Effects::from_operations(run.iter().cloned().map(EffectOperation::Adjustment));
 		let draw = |scene: &mut VelloSceneBuilder| {
 			let bounds = Rect::new(0., 0., size.x as f64, size.y as f64);
-			scene.draw_effects(&effects, 1., Some(bounds), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&effects, 1., Some(bounds), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
 				scene.draw_raster(raster.clone(), peniko::ImageSampler::new(), Affine::IDENTITY)
 			});
 		};
@@ -1348,7 +1350,7 @@ fn effects_groups_keep_the_empty_space_empty_when_an_adjustment_changes_alpha() 
 	let square = Rect::new(4., 4., 12., 12.);
 	let effects = Effects::from_operations([EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. })]);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&effects, 1., Some(Rect::new(0., 0., 16., 16.)), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&effects, 1., Some(Rect::new(0., 0., 16., 16.)), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::new([1., 1., 1., 0.5]), None, &square)
 		});
 	};
@@ -1585,8 +1587,8 @@ fn effects_groups_hand_on_their_results_at_more_than_8_bits() {
 	});
 	let bounds = Rect::new(0., 0., 16., 16.);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&stretch, 1., Some(bounds), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
-			scene.draw_effects(&fade, 1., Some(bounds), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&stretch, 1., Some(bounds), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&fade, 1., Some(bounds), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
 				scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &bounds)
 			});
 		});
@@ -1628,7 +1630,7 @@ fn render_square_over_backdrop(effects: Vec<graphic_types::EffectOperation>, fil
 		if let Some(backdrop) = backdrop {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, backdrop, None, &Rect::new(0., 0., size.x as f64, size.y as f64));
 		}
-		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, content, None, &square)
 		});
 	})
@@ -2417,4 +2419,143 @@ fn gpu_rasters_carry_out_frame_warps_into_their_pixels_growing_to_hold_what_they
 		let color = cpu.data[row * size.x as usize + x as usize];
 		assert!(color.a() > 0.8, "({x}, {row}) shows {color:?}");
 	}
+}
+
+#[test]
+fn displacements_kept_within_the_frame_leave_uniform_content_as_it_is() {
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectOperation, WaveType};
+
+	let size = UVec2::new(112, 112);
+	let ripple = |edge_mode| EffectOperation::Ripple { amount: 300., size: 16., edge_mode };
+	let wave = |edge_mode| EffectOperation::Wave {
+		wave_type: WaveType::Triangle,
+		total_generators: 5,
+		wavelength_min: 20.,
+		wavelength_max: 60.,
+		amplitude_min: 4.,
+		amplitude_max: 12.,
+		horizontal_scale: 100.,
+		vertical_scale: 100.,
+		edge_mode,
+		seed: 3,
+	};
+	let modes = [GradientSpread::Pad, GradientSpread::Reflect, GradientSpread::Repeat];
+	let displacements = modes.into_iter().flat_map(|mode| [ripple(mode), wave(mode)]);
+	let Some((plain, displaced)) = square_without_and_with(displacements, size) else { return };
+
+	// The white square reads only within itself, so it stays as it was
+	for pixels in &displaced {
+		let worst = pixels
+			.iter()
+			.zip(&plain)
+			.map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or_default())
+			.max()
+			.unwrap_or_default();
+		assert!(worst <= 2, "a displacement kept within the frame changes uniform content by {worst} levels");
+	}
+}
+
+#[test]
+fn clear_displacements_move_the_contents_edges_past_its_bounds() {
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectOperation, WaveType};
+
+	let size = UVec2::new(112, 112);
+	let ripple = EffectOperation::Ripple {
+		amount: 300.,
+		size: 16.,
+		edge_mode: GradientSpread::Clear,
+	};
+	let wave = EffectOperation::Wave {
+		wave_type: WaveType::Sine,
+		total_generators: 5,
+		wavelength_min: 20.,
+		wavelength_max: 60.,
+		amplitude_min: 4.,
+		amplitude_max: 12.,
+		horizontal_scale: 100.,
+		vertical_scale: 100.,
+		edge_mode: GradientSpread::Clear,
+		seed: 3,
+	};
+	let Some((plain, displaced)) = square_without_and_with([ripple, wave], size) else { return };
+
+	for pixels in &displaced {
+		// Somewhere past the square's sides the content moves in, and somewhere within them it moves away
+		let outside = (0..size.y)
+			.flat_map(|y| (0..size.x).map(move |x| (x, y)))
+			.filter(|&(x, y)| !(30..80).contains(&x) || !(30..80).contains(&y));
+		let painted_outside = outside.filter(|&(x, y)| pixel(pixels, size, x, y)[3] > 128).count();
+		let cleared_inside = (30..80).flat_map(|y| (30..80).map(move |x| (x, y))).filter(|&(x, y)| pixel(pixels, size, x, y)[3] < 128).count();
+		assert!(painted_outside > 20 && cleared_inside > 20, "{painted_outside} pixels painted outside, {cleared_inside} cleared inside");
+		assert_eq!(pixel(pixels, size, 2, 2), pixel(&plain, size, 2, 2));
+	}
+}
+
+#[test]
+fn displacement_maps_move_the_content_by_their_luminance_along_the_angle() {
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{DisplaceMode, EffectOperation, Graphic};
+
+	let size = UVec2::new(112, 112);
+	let displace = |map: core_types::Color, mode, angle| EffectOperation::Displace {
+		mode,
+		displacement: Graphic::from(map),
+		angle,
+		distance: 10.,
+		x_displacement: Graphic::from(map),
+		y_displacement: Graphic::from(map),
+		offset: glam::DVec2::new(10., -10.),
+		edge_mode: GradientSpread::Clear,
+	};
+	let effects = [
+		displace(core_types::Color::WHITE, DisplaceMode::Angle, 0.),
+		displace(core_types::Color::BLACK, DisplaceMode::Angle, 0.),
+		displace(core_types::Color::WHITE, DisplaceMode::XAndY, 0.),
+	];
+	let Some((_, displaced)) = square_without_and_with(effects, size) else { return };
+
+	// A white map moves the square almost 10 right, and a black one 10 left
+	let (right, left, right_and_up) = (&displaced[0], &displaced[1], &displaced[2]);
+	assert!(pixel(right, size, 87, 55)[3] > 200 && pixel(right, size, 37, 55)[3] < 50, "the square moves right");
+	assert!(pixel(left, size, 22, 55)[3] > 200 && pixel(left, size, 72, 55)[3] < 50, "the square moves left");
+
+	// In X and Y mode, the second map moves it by the offset's negative height, up
+	assert!(pixel(right_and_up, size, 87, 22)[3] > 200 && pixel(right_and_up, size, 87, 75)[3] < 50, "the square moves right and up");
+}
+
+#[test]
+fn gpu_rasters_take_their_own_extent_as_the_frame_of_displacements() {
+	use crate::WgpuPipelineCache;
+	use crate::raster_effects::evaluate_raster_effects;
+	use crate::shader_runtime::raster_kernel_runtime::RasterKernelRuntime;
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::{ATTR_EFFECTS, Item};
+	use core_types::ops::{Convert, ConvertAsync};
+	use core_types::transform::Footprint;
+	use graphic_types::raster_types::{CPU, GPU, Image, Raster};
+	use graphic_types::vector_types::GradientSpread;
+	use graphic_types::{EffectOperation, Effects};
+
+	let Some(executor) = executor() else { return };
+	let pipeline = WgpuPipelineCache::default();
+	executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+	// A white image 40 across, rippled with its edge pixels padding what moves in, which keeps it as it was and grows it none
+	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(40, 40, core_types::Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
+	let ripple = EffectOperation::Ripple {
+		amount: 500.,
+		size: 16.,
+		edge_mode: GradientSpread::Pad,
+	};
+	let placement = DAffine2::from_translation(glam::DVec2::splat(10.)) * DAffine2::from_scale(glam::DVec2::splat(40.));
+	let item = Item::new_from_element(uploaded)
+		.with_attribute(ATTR_TRANSFORM, placement)
+		.with_attribute(ATTR_EFFECTS, Effects::from_operations([ripple]));
+
+	let evaluated = evaluate_raster_effects(item, &pipeline).unwrap();
+	assert_eq!(evaluated.element().size(), UVec2::new(40, 40));
+	let cpu: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(Footprint::DEFAULT, executor.clone()));
+	assert!(cpu.data.iter().all(|color| color.a() > 0.99), "the padded ripple leaves no gaps");
 }

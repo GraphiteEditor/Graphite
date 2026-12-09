@@ -553,6 +553,8 @@ tagged_value! {
 	MinimumMaximumMode(graphic_types::MinimumMaximumMode),
 	NoiseDistribution(graphic_types::NoiseDistribution),
 	RadialBlurMethod(graphic_types::RadialBlurMethod),
+	WaveType(graphic_types::WaveType),
+	DisplaceMode(graphic_types::DisplaceMode),
 	BevelDirection(graphic_types::BevelDirection),
 	GridType(vector::misc::GridType),
 	GridTopology(vector::misc::GridTopology),

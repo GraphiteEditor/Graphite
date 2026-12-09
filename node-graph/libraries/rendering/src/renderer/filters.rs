@@ -656,9 +656,27 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_leaves_frame_warps_out() {
+	fn svg_leaves_warps_and_displacements_out() {
+		use graphic_types::vector_types::GradientSpread;
+		use graphic_types::{DisplaceMode, Graphic};
+
 		let transform = glam::DAffine2::from_scale(DVec2::splat(10.));
 		let warps = vec![
+			EffectOperation::Ripple {
+				amount: 100.,
+				size: 16.,
+				edge_mode: GradientSpread::Pad,
+			},
+			EffectOperation::Displace {
+				mode: DisplaceMode::Angle,
+				displacement: Graphic::from(core_types::Color::WHITE),
+				angle: 0.,
+				distance: 10.,
+				x_displacement: Graphic::default(),
+				y_displacement: Graphic::default(),
+				offset: DVec2::ZERO,
+				edge_mode: GradientSpread::Clear,
+			},
 			EffectOperation::Twirl { angle: 90., transform },
 			EffectOperation::Pinch { amount: 50., transform },
 			EffectOperation::Spherize {

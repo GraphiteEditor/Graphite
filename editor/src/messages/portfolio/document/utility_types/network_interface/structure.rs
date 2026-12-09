@@ -207,8 +207,9 @@ impl NodeNetworkInterface {
 	}
 
 	/// Update how far each layer's effects paint past its content.
-	pub fn update_effects_reach(&mut self, new_layer_effects_reach: HashMap<LayerNodeIdentifier, f64>) {
+	pub fn update_effects_reach(&mut self, new_layer_effects_reach: HashMap<LayerNodeIdentifier, f64>, new_layer_effects_frames: HashMap<LayerNodeIdentifier, [DVec2; 2]>) {
 		self.document_metadata.layer_effects_reach = new_layer_effects_reach;
+		self.document_metadata.layer_effects_frames = new_layer_effects_frames;
 	}
 }
 

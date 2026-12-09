@@ -18,12 +18,13 @@ pub use adjustment::Adjustment;
 pub use appearance::{Appearance, Cover, CoverPlacement, Coverage, FillAndStroke, stamp_coverage};
 pub use artboard::Artboard;
 pub use effects::{
-	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, MinimumMaximumMode, OutlineFill, linked_to_content, stamp_effect,
+	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, MinimumMaximumMode, OutlineFill, linked_to_content,
+	paint_with_envelope_effects, stamp_effect,
 };
 pub use filters::NoiseDistribution;
 pub use graphic::{Graphic, IntoGraphicList, TryFromGraphic, Vector};
 pub use masks::MaskMode;
-pub use resampling::RadialBlurMethod;
+pub use resampling::{DisplaceMode, RadialBlurMethod, WaveType};
 
 pub mod migrations {
 	use crate::Vector;

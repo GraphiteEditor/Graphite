@@ -3,9 +3,10 @@
 use super::EffectsPass;
 use core_types::NodeError;
 use glam::DAffine2;
-use graphic_types::resampling::{FrameWarp, MotionBlurShear, RadialBlur, warp_frame};
+use graphic_types::resampling::{DisplacementField, FrameWarp, MotionBlurShear, RadialBlur, warp_frame};
+use graphic_types::{EffectOperation, Graphic};
 use raster_kernels::effects::{Fade, PremultipliedGamma, PremultipliedLinear};
-use raster_kernels::resample::{FrameWarpPass, MotionBlurPass, RadialBlurPass};
+use raster_kernels::resample::{DisplacePass, FrameWarpPass, MotionBlurPass, RadialBlurPass};
 use raster_types::{GPU, Raster};
 
 impl EffectsPass<'_> {
@@ -66,5 +67,29 @@ impl EffectsPass<'_> {
 			None if clears => self.resample(true, |pass, image| pass.run(&Fade { amount: 0. }, &[image])),
 			None => Ok(()),
 		}
+	}
+}
+
+impl EffectsPass<'_> {
+	/// Moves each point of the content by a displacement relative to the content's frame: a procedural field, or the maps `render_paint` renders over the same pixels.
+	/// Without a frame, nothing moves, though the maps are still rendered so those of the effects after stay matched to them.
+	pub(super) fn displace(&mut self, operation: &EffectOperation, render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>) -> Result<(), NodeError> {
+		let mut maps = Vec::new();
+		for (map, movement) in operation.displacement_maps().into_iter().flatten() {
+			maps.push((render_paint(self.drawn_paints, map)?, movement));
+			self.drawn_paints += 1;
+		}
+		let Some(frame) = self.frame else { return Ok(()) };
+
+		let kernel = match (DisplacementField::of(operation), operation) {
+			(Some((field, edge_mode)), _) => DisplacePass::field(&field, &frame, edge_mode),
+			(None, EffectOperation::Displace { edge_mode, .. }) => DisplacePass::maps(&maps.iter().map(|(_, movement)| *movement).collect::<Vec<_>>(), &frame, *edge_mode),
+			_ => return Ok(()),
+		};
+		self.resample(true, |pass, image| {
+			let first = maps.first().map_or(image, |(map, _)| map);
+			let second = maps.get(1).map_or(image, |(map, _)| map);
+			pass.run(&kernel, &[image, first, second])
+		})
 	}
 }

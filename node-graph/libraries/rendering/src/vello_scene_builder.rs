@@ -1,5 +1,6 @@
 use glam::{DMat2, UVec2};
 use graphic_types::raster_types::{CPU, Raster, Texture};
+use graphic_types::resampling::EffectFrame;
 use graphic_types::{Adjustment, Effects};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
 use std::borrow::Cow;
@@ -40,6 +41,7 @@ pub trait EffectsRenderer: Send {
 	/// Renders the content `draw` draws, and each of the effects' drawn paints `draw_paint` draws by index, placed by `view` in textures of `size`, returning textures of the same size with `effects` carried out on it, premultiplied and gamma-encoded for Vello GPU to sample as they are.
 	/// The last is the content with what lies beneath it blending normally, and any before it are shadows and glows beneath the content, from the bottom up, to blend by their modes onto what lies beneath.
 	/// `lengths_to_pixels` maps the effects' lengths onto the texture's pixels, `content_origin` is where the content's origin lies among them, and `fill` fades the content but not the shadows and glows cast from it.
+	/// The `frame` places the content's extent among the pixels, for the effects relative to it.
 	#[expect(clippy::too_many_arguments)]
 	fn render_effects(
 		&mut self,
@@ -49,6 +51,7 @@ pub trait EffectsRenderer: Send {
 		fill: f32,
 		lengths_to_pixels: DMat2,
 		content_origin: glam::DVec2,
+		frame: Option<EffectFrame>,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(Texture, core_types::blending::BlendMode)>;
@@ -299,6 +302,7 @@ impl<'a> VelloSceneBuilder<'a> {
 	/// Draws the content `draw` draws with `effects` carried out on it, within `bounds` in the space of the drawn content (or everywhere for `None`), drawing again for each part of a split render.
 	/// `draw_paint` draws each of the effects' drawn paints by its index among them, `fill` fades the content but not the shadows and glows cast from it,
 	/// and `content_to_scene` places the content's own space in the space it's drawn in, which the glows' grain is fixed to.
+	/// The `frame` places the unit square on the content's bounds in its own space, carried through its transform into the space it's drawn in, for the effects relative to the content's extent.
 	#[expect(clippy::too_many_arguments)]
 	pub fn draw_effects(
 		&mut self,
@@ -306,6 +310,7 @@ impl<'a> VelloSceneBuilder<'a> {
 		fill: f32,
 		bounds: Option<Rect>,
 		content_to_scene: glam::DAffine2,
+		frame: Option<glam::DAffine2>,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) {
@@ -329,16 +334,25 @@ impl<'a> VelloSceneBuilder<'a> {
 		let reach = document_reach * lengths_to_device.determinant().abs().sqrt();
 
 		// The content reaching into the viewport, rounded out to whole pixels
-		let viewport = Rect::new(0., 0., self.width() as f64, self.height() as f64);
-		let content_bounds = bounds.map_or(viewport, |bounds| self.view.transform_rect_bbox(bounds));
-		let mut region = content_bounds.inflate(reach, reach).intersect(viewport.inflate(reach, reach)).expand();
-
-		// Some read beyond their reach, like a warp within its frame or a radial blur along its arcs, so the content is rendered wherever they read to produce what's in view
 		let content_origin = self.view * Point::new(content_to_scene.translation.x, content_to_scene.translation.y);
 		let effect_to_device = glam::DAffine2::from_mat2_translation(lengths_to_device, glam::DVec2::new(content_origin.x, content_origin.y));
+
+		// The content's frame, measured in the effect space from the content's origin, placed in the device's pixels
+		let effect_frame = frame.and_then(|frame| EffectFrame::new(glam::DAffine2::from_translation(-content_to_scene.translation) * frame, effect_to_device));
+
+		// The content reaching into the viewport, and its frame where the effects paint anywhere in it, rounded out to whole pixels
+		let viewport = Rect::new(0., 0., self.width() as f64, self.height() as f64);
+		let mut content_bounds = bounds.map_or(viewport, |bounds| self.view.transform_rect_bbox(bounds));
+		if let Some(frame) = effect_frame.filter(|_| bounds.is_some() && effects.paint_across_frame()) {
+			let [min, max] = frame.pixel_bounds();
+			content_bounds = content_bounds.union(Rect::new(min.x, min.y, max.x, max.y));
+		}
+		let mut region = content_bounds.inflate(reach, reach).intersect(viewport.inflate(reach, reach)).expand();
+
+		// Some read beyond their reach, like a warp within its frame, a radial blur along its arcs, or a displacement across the content's frame, so the content is rendered wherever they read to produce what's in view
 		let visible = content_bounds.inflate(reach, reach).intersect(viewport);
 		let corners = |rect: Rect| [glam::DVec2::new(rect.x0, rect.y0), glam::DVec2::new(rect.x1, rect.y1)];
-		if let Some([min, max]) = effects.source_region(corners(visible), effect_to_device) {
+		if let Some([min, max]) = effects.source_region(corners(visible), effect_frame.as_ref(), effect_to_device) {
 			if !(visible.width() > 0. && visible.height() > 0.) {
 				return;
 			}
@@ -365,7 +379,9 @@ impl<'a> VelloSceneBuilder<'a> {
 		let Some(renderer) = self.effects_renderer.as_deref_mut() else { return };
 		let content_origin = content_view * Point::new(content_to_scene.translation.x, content_to_scene.translation.y);
 		let content_origin = glam::DVec2::new(content_origin.x, content_origin.y);
-		let layers = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, content_origin, draw_paint, draw);
+		let frame_in_texture =
+			effect_frame.map(|frame| frame.placed(glam::DAffine2::from_scale(glam::DVec2::splat(resolution)) * glam::DAffine2::from_translation(-glam::DVec2::new(origin.x, origin.y))));
+		let layers = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, content_origin, frame_in_texture, draw_paint, draw);
 
 		// Draw the result where the content was, each layer beneath the content blending by its mode onto what lies beneath it
 		for (texture, blend_mode) in layers {

@@ -15,7 +15,7 @@ use graphic_types::effects::{
 	BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, operations_reach_around, outline_extents, shadow_offset, slope_contour_reshapes,
 };
 use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, MaskMode, feather_parts, mask_density_line, mask_feather_sigma, masked_radius_blur_levels};
-use graphic_types::resampling::{FrameWarp, RadialBlur};
+use graphic_types::resampling::{EffectFrame, FrameWarp, RadialBlur};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
@@ -119,7 +119,12 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 		Ok(Raster::<GPU>::new_gpu(texture))
 	};
 
-	let mut pass = EffectsPass::new(raster, grown_size, DAffine2::from_translation(-margin), fill, lengths_to_pixels, pipeline)?.with_content_origin(content_to_pixels.translation);
+	// The raster's extent, measured in the effect space from the content's origin, is the frame displacements take
+	let effect_to_pixels = DAffine2::from_mat2_translation(lengths_to_pixels, content_to_pixels.translation);
+	let frame = EffectFrame::new(DAffine2::from_translation(-transform.translation) * placement, effect_to_pixels);
+	let mut pass = EffectsPass::new(raster, grown_size, DAffine2::from_translation(-margin), fill, lengths_to_pixels, pipeline)?
+		.with_content_origin(content_to_pixels.translation)
+		.with_frame(frame);
 	for operation in operations {
 		pass.apply(operation, &mut render_paint)?;
 	}
@@ -131,7 +136,7 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 
 /// Carries out `operations` in order on `content`, premultiplied gamma-encoded as Vello GPU renders it, in the pixels `lengths_to_pixels` maps the effects' lengths onto,
 /// into rasters of its size and of `format` that are premultiplied and gamma-encoded too, for Vello GPU to sample as they are, as [`EffectsPass::finish_layers`] gives them.
-/// `fill` fades the content but not the shadows and glows cast from it, `content_origin` places the content's origin among the pixels to fix the glows' grain to it,
+/// `fill` fades the content but not the shadows and glows cast from it, `content_origin` places the content's origin among the pixels to fix the glows' grain to it, `frame` places its extent among them for displacements,
 /// and `render_paint` renders each of the effects' drawn paints, by its index among them (see [`EffectOperation::drawn_paints`]), over the same pixels.
 pub fn apply_effects(
 	content: Raster<GPU>,
@@ -139,11 +144,14 @@ pub fn apply_effects(
 	fill: f32,
 	lengths_to_pixels: DMat2,
 	content_origin: DVec2,
+	frame: Option<EffectFrame>,
 	format: wgpu::TextureFormat,
 	render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>,
 	pipeline: &WgpuPipelineCache,
 ) -> Result<Vec<(Raster<GPU>, BlendMode)>, NodeError> {
-	let mut pass = EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?.with_content_origin(content_origin);
+	let mut pass = EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?
+		.with_content_origin(content_origin)
+		.with_frame(frame);
 	for operation in operations {
 		pass.apply(&operation, render_paint)?;
 	}
@@ -156,6 +164,8 @@ pub struct EffectsPass<'a> {
 	lengths_to_pixels: DMat2,
 	/// Where the content's origin lies among the pixels, which fixes the grain of the glows to it.
 	content_origin: DVec2,
+	/// The content's extent among the pixels, its bounds in its own space carried through its transform, which displacements take as their frame.
+	frame: Option<EffectFrame>,
 	size: UVec2,
 	/// The content at full strength, which casts every silhouette.
 	full: Raster<GPU>,
@@ -203,6 +213,11 @@ impl<'a> EffectsPass<'a> {
 		Self { content_origin, ..self }
 	}
 
+	/// The pass with the content's extent among its pixels, which displacements take as their frame.
+	pub fn with_frame(self, frame: Option<EffectFrame>) -> Self {
+		Self { frame, ..self }
+	}
+
 	/// Where the pixels lie in the effect space, measured in document lengths from the content's origin, where random fields lie.
 	fn pixels_to_effect(&self) -> DAffine2 {
 		DAffine2::from_mat2(self.lengths_to_pixels.inverse()) * DAffine2::from_translation(-self.content_origin)
@@ -213,6 +228,7 @@ impl<'a> EffectsPass<'a> {
 			pipeline,
 			lengths_to_pixels,
 			content_origin: DVec2::ZERO,
+			frame: None,
 			size,
 			full,
 			filled,
@@ -615,6 +631,7 @@ impl<'a> EffectsPass<'a> {
 			| EffectOperation::Dissolve { .. } => self.filter(operation)?,
 			EffectOperation::MotionBlur { angle, distance, gamma } => self.motion_blur(angle, distance, gamma)?,
 			EffectOperation::RadialBlur { method, amount, transform, gamma } => self.radial_blur(&RadialBlur::new(method, amount, transform), gamma)?,
+			EffectOperation::Ripple { .. } | EffectOperation::Wave { .. } | EffectOperation::Displace { .. } => self.displace(operation, render_paint)?,
 			EffectOperation::Twirl { .. } | EffectOperation::Pinch { .. } | EffectOperation::Spherize { .. } | EffectOperation::PolarCoordinates { .. } => {
 				if let Some((warp, transform)) = FrameWarp::of(operation) {
 					self.frame_warp(&warp, transform)?;
