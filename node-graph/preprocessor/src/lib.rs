@@ -1034,7 +1034,20 @@ mod tests {
 					(
 						NodeId(0),
 						DocumentNode {
-							inputs: vec![NodeInput::scope(raster_kernel_pipeline::IDENTIFIER)],
+							inputs: vec![
+								NodeInput::value(TaggedValue::None, false),
+								NodeInput::value(TaggedValue::MandelbrotFractal(Default::default()), false),
+								NodeInput::value(TaggedValue::MandelbrotExterior(Default::default()), false),
+								NodeInput::value(TaggedValue::MandelbrotInterior(Default::default()), false),
+								NodeInput::value(TaggedValue::Integer(1), false),
+								NodeInput::value(TaggedValue::Number(100.), false),
+								NodeInput::value(TaggedValue::Integer(256), false),
+								NodeInput::value(TaggedValue::Number(2.), false),
+								NodeInput::value(TaggedValue::Number(0.), false),
+								NodeInput::value(TaggedValue::DVec2(glam::DVec2::ZERO), false),
+								NodeInput::value(TaggedValue::DVec2(glam::DVec2::new(-0.8, 0.156)), false),
+								NodeInput::scope(raster_kernel_pipeline::IDENTIFIER),
+							],
 							implementation: DocumentNodeImplementation::ProtoNode(mandelbrot::IDENTIFIER),
 							..Default::default()
 						},

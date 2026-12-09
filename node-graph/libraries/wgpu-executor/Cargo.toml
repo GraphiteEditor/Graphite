@@ -39,3 +39,5 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 graphene-resource = { workspace = true }
+# Turns on the shader translators of every backend for the tests, whichever of them the platform's own backends build with
+naga = { version = "30.0", features = ["wgsl-in", "glsl-out", "hlsl-out", "msl-out", "spv-out"] }

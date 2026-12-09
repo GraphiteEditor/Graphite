@@ -16,7 +16,7 @@ use graphic_types::adjustment::{
 	LevelsRecord, LevelsSettings, SelectiveColorInks, SelectiveColorSettings,
 };
 pub use graphic_types::adjustment::{DesaturateMethod, RelativeAbsolute, SelectiveColorChoice};
-pub use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, NoiseType};
+pub use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseType};
 use graphic_types::{Graphic, Vector};
 use num_enum::{FromPrimitive, IntoPrimitive};
 use raster_kernels::color_lookup_table::parse_cached;

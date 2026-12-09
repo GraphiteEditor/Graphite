@@ -275,6 +275,7 @@ pub fn union_frame(inputs: &[(UVec2, DAffine2)]) -> Option<KernelFrame> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::shader_runtime::raster_kernel_runtime::RasterKernelArgs;
 	use core_types::Color;
 	use core_types::blending::BlendMode;
 	use core_types::ops::{Convert, ConvertAsync};
@@ -282,9 +283,12 @@ mod tests {
 	use core_types::transform::Footprint;
 	use graphene_resource::Resource;
 	use graphic_types::adjustment::*;
-	use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, NoiseSettings, NoiseType};
+	use graphic_types::generator::{
+		CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, MandelbrotSettings, NoiseSettings, NoiseType,
+	};
 	use graphic_types::vector_types::{Gradient, GradientStop};
 	use raster_kernels::adjustments::adjust_color;
+	use raster_kernels::mandelbrot::{MandelbrotSetup, resolves_in_32_bits};
 	use raster_types::{CPU, Image};
 
 	fn levels_record(shadows: f64, midtones: f64, highlights: f64) -> LevelsRecord {
@@ -692,6 +696,207 @@ mod tests {
 			let luminances: Vec<f32> = coarse.iter().map(|color| color.r()).collect();
 			assert!(luminances.iter().any(|&value| value < 0.5) && luminances.iter().any(|&value| value > 0.5));
 			assert_ne!(render(&executor, &pipeline, &white_noise(4), area, 4).await, coarse);
+		});
+	}
+
+	/// Translates `source` to the shading language of every backend, with the GLSL ES the web build's WebGL2 backend runs written for each entry point.
+	fn translate(source: &str) {
+		let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+		let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+			.validate(&module)
+			.unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+
+		// GLSL ES 3.0
+		let options = naga::back::glsl::Options {
+			version: naga::back::glsl::Version::Embedded { version: 300, is_webgl: true },
+			..Default::default()
+		};
+		for (shader_stage, entry_point) in [(naga::ShaderStage::Vertex, "vertex"), (naga::ShaderStage::Fragment, "fragment")] {
+			let pipeline_options = naga::back::glsl::PipelineOptions {
+				shader_stage,
+				entry_point: entry_point.to_string(),
+				multiview: None,
+			};
+			let mut glsl = String::new();
+			let written = naga::back::glsl::Writer::new(&mut glsl, &module, &info, &options, &pipeline_options, naga::proc::BoundsCheckPolicies::default()).and_then(|mut writer| writer.write());
+			assert!(written.is_ok(), "the {entry_point} entry point doesn't translate to GLSL: {written:?}");
+		}
+
+		// HLSL, which Direct3D compiles natively and ANGLE's D3D11 backend compiles by way of GLSL
+		let mut hlsl = String::new();
+		let written = naga::back::hlsl::Writer::new(&mut hlsl, &Default::default(), &Default::default()).write(&module, &info, None);
+		assert!(written.is_ok(), "the shader doesn't translate to HLSL: {written:?}");
+
+		// MSL for Metal, without the bindings a pipeline's layout would map, and SPIR-V for Vulkan
+		let options = naga::back::msl::Options {
+			fake_missing_bindings: true,
+			..Default::default()
+		};
+		let written = naga::back::msl::write_string(&module, &info, &options, &Default::default());
+		assert!(written.is_ok(), "the shader doesn't translate to MSL: {:?}", written.err());
+
+		let written = naga::back::spv::write_vec(&module, &info, &Default::default(), None);
+		assert!(written.is_ok(), "the shader doesn't translate to SPIR-V: {:?}", written.err());
+	}
+
+	/// The whole shader module the kernel rendering `pattern` runs with, as the runtime compiles it.
+	fn generator_shader_source(pattern: &GeneratorPattern) -> String {
+		struct ShaderSource;
+
+		impl RasterKernelVisitor for ShaderSource {
+			type Output = String;
+
+			fn visit<K: RasterKernel>(self, kernel: &K) -> String {
+				let gpu_params = kernel.to_params();
+				let mut params = Vec::new();
+				gpu_params.write(&mut params);
+				let args = RasterKernelArgs {
+					kernel: TypeId::of::<K>(),
+					label: type_name::<K>(),
+					wgsl: raster_kernel_module::<K>,
+					params: params.clone(),
+					inputs: Vec::new(),
+					lookups: gpu_params.lookups(),
+					filtered: K::FILTERED,
+					output_size: UVec2::ONE,
+					output_format: crate::RASTER_FORMAT,
+				};
+				crate::shader_runtime::raster_kernel_runtime::shader_source(&args, crate::shader_runtime::raster_kernel_runtime::slots(params.len()))
+			}
+		}
+
+		visit_generator_kernel(pattern, [DVec2::ZERO, DVec2::ONE], UVec2::ONE, ShaderSource)
+	}
+
+	// Each generator's module on its own, as a pipeline compiles it
+	#[test]
+	fn every_generator_shader_translates_for_every_backend() {
+		let patterns = [
+			noise(0, NoiseType::Perlin, FractalType::FBm),
+			noise(0, NoiseType::WhiteNoise, FractalType::None),
+			GeneratorPattern::Mandelbrot(MandelbrotSettings::default()),
+		];
+		for pattern in patterns {
+			translate(&generator_shader_source(&pattern));
+		}
+	}
+
+	/// The Mandelbrot `settings` rendered across `area` of the pattern's space into `size` by `size` pixels, and the CPU's samples at the same pixels' centers,
+	/// following the same reference orbit, each as its gamma-encoded level.
+	async fn mandelbrot_levels(executor: &WgpuExecutor, pipeline: &WgpuPipelineCache, settings: &MandelbrotSettings, area: [DVec2; 2], size: u32) -> (Vec<u8>, Vec<u8>) {
+		let drawn = render(executor, pipeline, &GeneratorPattern::Mandelbrot(settings.clone()), area, size).await;
+		let drawn = drawn.iter().map(|color| (color.to_gamma_srgb_channels()[0].clamp(0., 1.) * 255.).round() as u8).collect();
+
+		let setup = MandelbrotSetup::new(settings);
+		let plane_area = area.map(|point| setup.plane_point(point));
+		let texel = ((plane_area[1] - plane_area[0]) / size as f64).min_element();
+		let reference = setup.reference_orbit(plane_area, texel).filter(|reference| reference.values.len() >= 2);
+		let interior_test = setup.has_interior_test() && resolves_in_32_bits(plane_area, texel);
+		let pixel_size = (area[1] - area[0]) / size as f64;
+		let sampled = (0..size * size)
+			.map(|index| {
+				let center = area[0] + (DVec2::new((index % size) as f64, (index / size) as f64) + 0.5) * pixel_size;
+				let brightness = setup.sample(setup.plane_point(center), reference.as_ref(), interior_test);
+				(brightness.clamp(0., 1.) * 255.).round() as u8
+			})
+			.collect();
+
+		(drawn, sampled)
+	}
+
+	/// How many levels apart are by more than 2, and the most any are apart.
+	fn level_differences(drawn: &[u8], sampled: &[u8]) -> (usize, u8) {
+		let differences = drawn.iter().zip(sampled).map(|(drawn, sampled)| drawn.abs_diff(*sampled));
+		(differences.clone().filter(|&difference| difference > 2).count(), differences.max().unwrap_or(0))
+	}
+
+	#[test]
+	fn every_mandelbrot_setting_renders_on_the_gpu_like_on_the_cpu() {
+		use core_types::choice_type::ChoiceTypeStatic;
+
+		fn every<T: ChoiceTypeStatic + 'static>() -> impl Iterator<Item = T> {
+			T::list().iter().flat_map(|section| section.iter().map(|(variant, _)| *variant))
+		}
+
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			// A power-of-two scale, so the pixels compared line up at the power-of-two zooms below
+			let scale = 1024.;
+
+			// Each fractal, interior, and exterior, and every other setting away from its default
+			let base = || MandelbrotSettings { scale, ..Default::default() };
+			let variations = (every::<MandelbrotFractal>().map(|fractal| MandelbrotSettings { fractal, ..base() }))
+				.chain(every::<MandelbrotExterior>().map(|exterior| MandelbrotSettings { exterior, ..base() }))
+				.chain(every::<MandelbrotInterior>().map(|interior| MandelbrotSettings { interior, ..base() }))
+				.chain([50., 100.].map(|mandelbrot_to_julia| MandelbrotSettings { mandelbrot_to_julia, ..base() }))
+				.chain([3., 2.5].map(|power| MandelbrotSettings { power, ..base() }))
+				.chain([32, 1000].map(|iterations| MandelbrotSettings { iterations, ..base() }))
+				.chain([MandelbrotSettings {
+					mandelbrot_to_julia: 100.,
+					julia_slice: DVec2::new(0.285, 0.01),
+					..base()
+				}])
+				.chain([0., 50.].map(|mandelbrot_to_julia| MandelbrotSettings {
+					mandelbrot_slice: DVec2::new(0.3, -0.2),
+					mandelbrot_to_julia,
+					..base()
+				}))
+				.chain([MandelbrotExterior::Tendrils, MandelbrotExterior::Rays].map(|exterior| MandelbrotSettings { exterior, frequency: 2, ..base() }));
+
+			// The plane from -2 to 2 across the pixels compared, where 32-bit rounding may tip points on the set's ragged edge into escaping at another iteration
+			let area = [DVec2::splat(-2. * scale), DVec2::splat(2. * scale)];
+			for settings in variations {
+				let (drawn, sampled) = mandelbrot_levels(&executor, &pipeline, &settings, area, 64).await;
+				let (mismatched, _) = level_differences(&drawn, &sampled);
+				assert!(mismatched <= 120, "{mismatched} pixels differ from the CPU's samples with {settings:?}");
+			}
+
+			// Pixels 2^-28 of a unit of the plane across, too fine for 32-bit floats without a reference orbit, on the edge of the set's second largest bulb
+			let corner = DVec2::new(-1.25 * scale, 0.);
+			let (drawn, sampled) = mandelbrot_levels(&executor, &pipeline, &base(), [corner, corner + 64. * scale / 2_f64.powi(28)], 64).await;
+			let (_, worst) = level_differences(&drawn, &sampled);
+			assert!(worst <= 2, "deep zooms differ from the CPU's samples by up to {worst} levels");
+		});
+	}
+
+	#[test]
+	fn deep_mandelbrot_renders_follow_their_reference_orbits_like_the_cpu() {
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			// Pixels 2^-32 of a unit of the plane across, on the edges of the sets with powers of 2 and 2.5 at 256 iterations, and across the seam of the Tricorn's with a power of 2.5
+			// on the negative real axis. Rounding, especially by Direct3D's transcendental functions, may tip a few points on the edges into escaping at another iteration.
+			let views = [
+				(MandelbrotFractal::ClassicMandelbrot, 2., DVec2::new(0.139_355_853_002_853_52, 0.613_550_669_256_420_2)),
+				(MandelbrotFractal::ClassicMandelbrot, 2.5, DVec2::new(0.172_648_565_655_390_94, 0.688_459_272_724_629_5)),
+				(MandelbrotFractal::Tricorn, 2.5, DVec2::new(-0.863_244_635_611_779_1, 0.)),
+			];
+			for (fractal, power, center) in views {
+				let settings = MandelbrotSettings {
+					fractal,
+					power,
+					scale: 1.,
+					..Default::default()
+				};
+				let (pixels, texel) = (64, 2_f64.powi(-32));
+				let corner = center - texel * (pixels / 2) as f64;
+				let area = [corner, corner + texel * pixels as f64];
+
+				let setup = MandelbrotSetup::new(&settings);
+				assert!(
+					setup.reference_orbit(area, texel).is_some_and(|reference| reference.values.len() >= 2),
+					"{fractal:?} with a power of {power} has no reference orbit"
+				);
+
+				let (drawn, sampled) = mandelbrot_levels(&executor, &pipeline, &settings, area, pixels).await;
+				let (mismatched, _) = level_differences(&drawn, &sampled);
+				assert!(mismatched <= 128, "{mismatched} pixels differ from the CPU's samples for {fractal:?} with a power of {power}");
+			}
 		});
 	}
 }

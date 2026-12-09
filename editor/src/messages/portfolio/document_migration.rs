@@ -4466,6 +4466,38 @@ mod tests {
 		}
 	}
 
+	// An old Mandelbrot is read through the unit square it was cut off at, with its settings at a third of a unit's scale and a Transform moving its pattern back to where that square put the plane's origin
+	#[test]
+	fn the_demos_mandelbrot_keeps_its_old_square_and_origin() {
+		use crate::messages::portfolio::document::storage_tests::test_support::open_demo;
+		use graphene_std::NodeParameter;
+		use graphene_std::raster_nodes::std_nodes::mandelbrot;
+
+		let document = open_demo("marbled-mandelbrot.graphite");
+		let interface = &document.network_interface;
+		let mandelbrots: Vec<_> = (interface.document_network().recursive_nodes())
+			.filter(|(node_id, _, path)| interface.reference(node_id, path) == Some(DefinitionIdentifier::ProtoNode(mandelbrot::IDENTIFIER)))
+			.collect();
+		assert!(!mandelbrots.is_empty(), "the demo draws a Mandelbrot");
+
+		for (node_id, node, path) in mandelbrots {
+			assert_eq!(node.inputs.len(), 11);
+			assert_eq!(node.inputs[mandelbrot::ScaleInput::INDEX].as_value(), Some(&TaggedValue::Number(1. / 3.)));
+
+			// The Transform moving the pattern back to the old origin reads it, and the Transform moving it onto the square reads that
+			let readers = |id: NodeId| -> Vec<(NodeId, &DocumentNode)> {
+				(interface.document_network().recursive_nodes())
+					.filter(|(_, reader, reader_path)| *reader_path == path && reader.inputs.iter().any(|input| input.as_node() == Some(id)))
+					.map(|(reader_id, reader, _)| (*reader_id, reader))
+					.collect()
+			};
+			let [(origin_id, origin)] = readers(*node_id)[..] else { panic!("one node reads the Mandelbrot") };
+			assert_eq!(origin.inputs[1].as_value(), Some(&TaggedValue::DVec2(DVec2::new(2. / 3., 0.5))));
+			let [(_, paint)] = readers(origin_id)[..] else { panic!("one node reads the moved Mandelbrot") };
+			assert_eq!(paint.inputs[1].as_value(), Some(&TaggedValue::DVec2(DVec2::splat(-0.5))));
+		}
+	}
+
 	// The retired "Paint Order" input is migrated by rebuilding the Stroke node's inputs and then reordering it with its Fill node
 	#[tokio::test]
 	async fn opening_a_stroke_with_a_retired_paint_order_keeps_the_layer_chain() {
