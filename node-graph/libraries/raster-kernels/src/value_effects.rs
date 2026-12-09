@@ -258,9 +258,24 @@ pub fn adjusted_gradient_with_blend_ifs(
 	Some((resampled, resampled_settings))
 }
 
+/// Whether [`color_after_effects`] and [`gradient_after_effects`] carry out every one of the effects, since each changes every color on its own:
+/// an adjustment, a Blend If reading only the value's own colors, or an effect that changes nothing.
+pub fn carries_out_every_effect(effects: &Effects) -> bool {
+	effects.operations().all(|operation| match operation {
+		EffectOperation::Adjustment(_) => true,
+		EffectOperation::BlendIf(ranges) => ranges.underlying.show_everything(),
+		_ => operation.changes_nothing(),
+	})
+}
+
 /// The color with the adjustments among the effects carried out on it, faded by each Blend If where it reads the color, for the paints and nodes that read the value.
 pub fn color_after_effects(color: Color, effects: &Effects) -> Color {
-	filled_color_with_blend_ifs(color, &adjustments(effects), &content_blend_ifs(effects), 1.)
+	filled_color_after_effects(color, effects, 1.)
+}
+
+/// Like [`color_after_effects`], carried out over the color faded by a `fill`, which leaves the paint overlays among them at full strength, as the renderers fade content.
+pub fn filled_color_after_effects(color: Color, effects: &Effects, fill: f32) -> Color {
+	filled_color_with_blend_ifs(color, &adjustments(effects), &content_blend_ifs(effects), fill)
 }
 
 /// Carries out the effects on any number of colors as [`color_after_effects`] does on one, with each adjustment's kernel prepared once.
@@ -270,7 +285,12 @@ pub fn prepared_color_after_effects(effects: &Effects) -> Box<dyn Fn(Color) -> C
 
 /// The gradient with the effects carried out along its ramp as [`color_after_effects`] carries them out on a color, with the settings to read the result with, or `None` with nothing to carry out.
 pub fn gradient_after_effects(gradient: &Gradient, settings: GradientSettings, effects: &Effects) -> Option<(Gradient, GradientSettings)> {
-	adjusted_gradient_with_blend_ifs(gradient, settings, &adjustments(effects), &content_blend_ifs(effects), 1.)
+	filled_gradient_after_effects(gradient, settings, effects, 1.)
+}
+
+/// Like [`gradient_after_effects`], carried out along the ramp faded by a `fill` as [`filled_color_after_effects`] carries them out on a color.
+pub fn filled_gradient_after_effects(gradient: &Gradient, settings: GradientSettings, effects: &Effects, fill: f32) -> Option<(Gradient, GradientSettings)> {
+	adjusted_gradient_with_blend_ifs(gradient, settings, &adjustments(effects), &content_blend_ifs(effects), fill)
 }
 
 /// The color with its effects carried out as [`color_after_effects`] does and consumed, though not its opacity (see [`evaluate_color_parameter`]).

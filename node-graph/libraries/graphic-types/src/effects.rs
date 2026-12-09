@@ -454,6 +454,17 @@ impl Effects {
 		self.operations().all(|operation| operation.changes_nothing())
 	}
 
+	/// Whether the effects might change the content's alpha, as any but an adjustment keeping it (see [`Adjustment::may_change_alpha`]) can unless it changes nothing.
+	pub fn may_change_alpha(&self) -> bool {
+		self.operations().any(|operation| {
+			!operation.changes_nothing()
+				&& match &operation {
+					EffectOperation::Adjustment(adjustment) => adjustment.may_change_alpha(),
+					_ => true,
+				}
+		})
+	}
+
 	/// The effects of the given range of rows decoded into operations, in order.
 	pub fn operations_in(&self, rows: Range<usize>) -> impl Iterator<Item = EffectOperation> + '_ {
 		self.effects().skip(rows.start).take(rows.len()).map(Effect::operation)

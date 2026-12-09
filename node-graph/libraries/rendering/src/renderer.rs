@@ -51,7 +51,8 @@ use num_traits::Zero;
 use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
 use raster_kernels::raster_effects::adjusted_raster;
 use raster_kernels::value_effects::{
-	BlendIfStep, adjusted_color, adjusted_gradient, adjusted_gradient_with_blend_ifs, blend_ifs_span_runs, color_after_effects, filled_color_with_blend_ifs, gradient_after_effects,
+	BlendIfStep, adjusted_color, adjusted_gradient, adjusted_gradient_with_blend_ifs, blend_ifs_span_runs, carries_out_every_effect, filled_color_after_effects, filled_color_with_blend_ifs,
+	filled_gradient_after_effects,
 };
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -120,12 +121,12 @@ impl<'a, T> ItemRef<'a, T> {
 		}
 	}
 
-	/// The alpha multiplier this item's opacity attributes apply when it serves as a paint.
-	/// Fill opacity fades a paint just as opacity does, but a masker drops it so it cannot reach the content clipped to it.
-	pub(crate) fn paint_opacity(self, for_mask: bool) -> f32 {
-		let opacity_fill = if for_mask { 1. } else { self.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) };
+	/// The fill and opacity this item's opacity attributes fade it by when it serves as a paint, the fill before its effects and the opacity after them, as for any content.
+	/// A masker drops the fill so it cannot reach the content clipped to it.
+	pub(crate) fn paint_fill_and_opacity(self, for_mask: bool) -> (f32, f32) {
+		let fill = if for_mask { 1. } else { self.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) };
 
-		(self.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) * opacity_fill) as f32
+		(fill as f32, self.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.) as f32)
 	}
 
 	/// How the item's opacity attributes and effects apply as it renders, with `content_transform` placing its content in the space it's drawn in.
@@ -539,6 +540,7 @@ impl ItemCompositing<'_> {
 		// The color a solid paint draws, which is `None` for no paint, or no color at all for a paint that isn't solid
 		let solid_color = |paint: Option<&Graphic>| match paint {
 			None | Some(Graphic::None(_) | Graphic::NoneList(_)) => Some(None),
+			Some(paint) if !paint_draws_by_its_colors(paint) => None,
 			Some(Graphic::Color(item)) => Some(faded_paint_color(ItemRef::Item(item), for_mask)),
 			Some(Graphic::ColorList(list)) => Some(composite_paint_colors(list, for_mask)),
 			Some(_) => None,
@@ -2630,25 +2632,60 @@ fn rect_bounds(rect: kurbo::Rect) -> RenderBoundingBox {
 	RenderBoundingBox::Rectangle([DVec2::new(rect.x0, rect.y0), DVec2::new(rect.x1, rect.y1)])
 }
 
-/// The color one paint item contributes, with its effects carried out (see [`color_after_effects`]) and faded by its opacity attributes.
-pub(crate) fn faded_paint_color(item: ItemRef<'_, Color>, for_mask: bool) -> Option<Color> {
-	let mut color = *item.element()?;
-	if let Some(effects) = item.attribute::<Effects>(ATTR_EFFECTS) {
-		color = color_after_effects(color, effects);
+/// Whether a solid or gradient paint draws by its colors, with each item's effects carried out on them (see [`faded_paint_color`] and [`painted_gradient`]), which is exact
+/// only where every effect changes each color on its own. Any other paint renders as content with its whole effect stack, clipped to the shape.
+pub(crate) fn paint_draws_by_its_colors(paint: &Graphic) -> bool {
+	match paint {
+		// Stacked gradients can't composite into one brush
+		Graphic::GradientList(list) if list.len() > 1 => false,
+		Graphic::Color(_) | Graphic::ColorList(_) | Graphic::Gradient(_) | Graphic::GradientList(_) => !paint_has_effects_beyond_its_colors(paint),
+		_ => false,
 	}
-
-	Some(color.with_alpha(color.a() * item.paint_opacity(for_mask)))
 }
 
-/// The ramp one gradient paint item contributes, with its effects carried out along it (see [`gradient_after_effects`]), and the settings to read it with.
-pub(crate) fn painted_gradient(item: ItemRef<'_, Gradient>) -> Option<(Cow<'_, Gradient>, GradientSettings)> {
+/// Whether an item of a solid or gradient paint has an effect that doesn't change each color on its own (see [`carries_out_every_effect`]).
+fn paint_has_effects_beyond_its_colors(paint: &Graphic) -> bool {
+	fn beyond_colors(effects: Option<&Effects>) -> bool {
+		effects.is_some_and(|effects| !carries_out_every_effect(effects))
+	}
+	fn list_beyond_colors<T>(list: &List<T>) -> bool {
+		(0..list.len()).any(|index| beyond_colors(list.attribute(ATTR_EFFECTS, index)))
+	}
+
+	match paint {
+		Graphic::Color(item) => beyond_colors(item.attribute(ATTR_EFFECTS)),
+		Graphic::Gradient(item) => beyond_colors(item.attribute(ATTR_EFFECTS)),
+		Graphic::ColorList(list) => list_beyond_colors(list),
+		Graphic::GradientList(list) => list_beyond_colors(list),
+		_ => false,
+	}
+}
+
+/// The color one paint item contributes, faded by its fill with its effects carried out over that (see [`filled_color_after_effects`]), then faded by its opacity.
+pub(crate) fn faded_paint_color(item: ItemRef<'_, Color>, for_mask: bool) -> Option<Color> {
+	let color = *item.element()?;
+	let (fill, opacity) = item.paint_fill_and_opacity(for_mask);
+
+	let filled = match item.attribute::<Effects>(ATTR_EFFECTS) {
+		Some(effects) => filled_color_after_effects(color, effects, fill),
+		None => color.with_alpha(color.a() * fill),
+	};
+	Some(filled.with_alpha(filled.a() * opacity))
+}
+
+/// The ramp one gradient paint item contributes, faded by its fill with its effects carried out along it (see [`filled_gradient_after_effects`]), the settings to read it with,
+/// and the opacity left to fade it by, which takes the fill too where there was nothing to carry out along the ramp.
+pub(crate) fn painted_gradient(item: ItemRef<'_, Gradient>, for_mask: bool) -> Option<(Cow<'_, Gradient>, GradientSettings, f32)> {
 	let gradient = item.element()?;
 	let settings = gradient_settings_from_item(item);
+	let (fill, opacity) = item.paint_fill_and_opacity(for_mask);
 
-	let adjusted = item.attribute::<Effects>(ATTR_EFFECTS).and_then(|effects| gradient_after_effects(gradient, settings, effects));
+	let adjusted = item
+		.attribute::<Effects>(ATTR_EFFECTS)
+		.and_then(|effects| filled_gradient_after_effects(gradient, settings, effects, fill));
 	Some(match adjusted {
-		Some((gradient, settings)) => (Cow::Owned(gradient), settings),
-		None => (Cow::Borrowed(gradient), settings),
+		Some((gradient, settings)) => (Cow::Owned(gradient), settings, opacity),
+		None => (Cow::Borrowed(gradient), settings, opacity * fill),
 	})
 }
 
@@ -2917,6 +2954,8 @@ pub struct RenderParams {
 	pub canvas_image_scale: f64,
 	/// The nearest ancestor's appearance, cascading to items that lack their own.
 	pub inherited_appearance: Option<Appearance>,
+	/// The frame in the document of the shape a paint fills, within which endless content painting it is seen and has its effects carried out.
+	pub paint_frame: Option<DAffine2>,
 }
 
 impl RenderParams {
@@ -3126,6 +3165,24 @@ fn svg_only_approximates(paint: &Graphic) -> bool {
 		Graphic::GraphicList(list) => list.iter_element_values().any(svg_only_approximates),
 		_ => false,
 	}
+}
+
+/// Whether a solid or gradient paint rendering as content (see [`paint_draws_by_its_colors`]) takes maps or images from the GPU for its effects, which can't reach the pattern it paints through.
+/// Found by rendering it as content in the document, placed by `content_transform` in the current user space.
+fn svg_paint_needs_the_gpu(paint: &Graphic, render: &SvgRender, content_transform: DAffine2, render_params: &RenderParams) -> bool {
+	if !paint_has_effects_beyond_its_colors(paint) || !render.images_replace_markup(render_params) {
+		return false;
+	}
+
+	let mut content = SvgRender::new();
+	content.transform = render.transform * content_transform;
+	content.ancestors_reach = render.ancestors_reach;
+	let paint_render_params = RenderParams {
+		inherited_appearance: None,
+		..render_params.clone()
+	};
+	paint.render_svg(&mut content, &paint_render_params);
+	!content.effect_maps.is_empty() || !content.deferred_images.is_empty()
 }
 
 /// Maps a gradient's `transform` into the frame handed to the renderer: most shapes keep the full matrix (so a
@@ -3575,9 +3632,9 @@ fn apollonian_geometry(parameters: &GradientApollonian) -> vello_gpu::PencilGeom
 }
 
 /// How Vello draws one gradient paint item, in the space `multiplied_transform` places it in.
-/// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_opacity`] explains.
+/// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_fill_and_opacity`] explains.
 fn create_gradient_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transform: &DAffine2, for_mask: bool) -> Option<VelloGradientPaint> {
-	let (stops, settings) = painted_gradient(gradient_item)?;
+	let (stops, settings, paint_opacity) = painted_gradient(gradient_item, for_mask)?;
 
 	let shape = gradient_shape(gradient_item);
 	let gradient_transform: DAffine2 = gradient_item.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -3585,7 +3642,6 @@ fn create_gradient_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transf
 	let mut samples = spread_adjusted_samples(&stops, settings, shape.reaches_before_start());
 	with_two_stops_at_least(shape, &mut samples);
 
-	let paint_opacity = gradient_item.paint_opacity(for_mask);
 	if paint_opacity < 1. {
 		// A stopless ramp gets its black stop downstream, too late to be faded, so it needs one here instead
 		if samples.is_empty() {
@@ -3864,7 +3920,11 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 	if next_clips && mask_state.is_none() {
 		let uuid = generate_uuid();
 		let (base, nested) = clipping_base(element, transform, item.attribute::<Effects>(ATTR_EFFECTS));
-		let mask_type = if base.can_reduce_to_clip_path() { MaskType::Clip } else { MaskType::Mask };
+		let mask_type = if base.can_reduce_to_clip_path(render_params.inherited_appearance.as_ref()) {
+			MaskType::Clip
+		} else {
+			MaskType::Mask
+		};
 
 		// A base nested to take the item's effects carries the item's transform itself
 		let base_transform = if nested { DAffine2::IDENTITY } else { transform };
@@ -4781,6 +4841,22 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 	let override_paint_order = can_draw_aligned_stroke && can_use_paint_order;
 	let use_face_fill = item.fills_faces();
 
+	// Fills drawn as paths of their own composite with the stroke's path as one shape, through a group taking its opacity and blend mode
+	if (needs_separate_alignment_fill || use_face_fill) && (opacity < 1. || blend_mode != BlendMode::default()) {
+		let group_attributes = |attributes: &mut SvgRenderAttrs| {
+			if opacity < 1. {
+				attributes.push("opacity", opacity.to_string());
+			}
+			if blend_mode != BlendMode::default() {
+				attributes.push("style", blend_mode.render());
+			}
+		};
+		render.parent_tag("g", group_attributes, |render| {
+			render_vector_shape_svg(item, vector, 1., BlendMode::default(), folded, render, render_params)
+		});
+		return;
+	}
+
 	if needs_separate_alignment_fill && !wants_stroke_below {
 		emit_svg_fill_path(
 			render,
@@ -4889,7 +4965,7 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 					let paint_bounds = match paint {
 						Graphic::Gradient(item) if gradient_draws_masked(ItemRef::Item(item)) => stroke_bounds_matrix,
 						Graphic::GradientList(list) if list.len() == 1 && gradient_draws_masked(ItemRef::ListItem(list, 0)) => stroke_bounds_matrix,
-						Graphic::Color(_) | Graphic::Gradient(_) | Graphic::ColorList(_) | Graphic::GradientList(_) => bounds_matrix,
+						Graphic::Color(_) | Graphic::Gradient(_) | Graphic::ColorList(_) | Graphic::GradientList(_) if paint_draws_by_its_colors(paint) => bounds_matrix,
 						_ => stroke_bounds_matrix,
 					};
 					paint.render(
@@ -4970,7 +5046,11 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 
 	if next_clips && clip_mask_state.is_none() {
 		let masker = Graphic::VectorList(vector_clipping_base(vector, item));
-		let mask_type = if masker.can_reduce_to_clip_path() { MaskType::Clip } else { MaskType::Mask };
+		let mask_type = if masker.can_reduce_to_clip_path(render_params.inherited_appearance.as_ref()) {
+			MaskType::Clip
+		} else {
+			MaskType::Mask
+		};
 		let uuid = generate_uuid();
 
 		let mut masker_svg = SvgRender::new();
@@ -5012,12 +5092,14 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 		None => compositing,
 	};
 
-	// A fill or drawn stroke SVG only approximates, like a gradient of Apollonian circles, takes the GPU's image of the item
+	// A fill or drawn stroke SVG only approximates, like a gradient of Apollonian circles or a paint with effects needing the GPU, takes the GPU's image of the item
+	let item_transform = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let approximates = |paint: &Graphic| svg_only_approximates(paint) || svg_paint_needs_the_gpu(paint, render, item_transform, render_params);
 	let svg_approximates_paint = render_params.render_mode != RenderMode::Outline
 		&& appearance().is_some_and(|appearance| {
 			let FillAndStroke { fill_paint, stroke_paint, stroke, .. } = appearance.fill_and_stroke();
 			let strokes = stroke.is_some_and(|stroke| stroke.weight() > 0.);
-			fill_paint.is_some_and(svg_only_approximates) || (strokes && stroke_paint.is_some_and(svg_only_approximates))
+			fill_paint.is_some_and(approximates) || (strokes && stroke_paint.is_some_and(approximates))
 		});
 	let compositing = ItemCompositing {
 		svg_approximates_paint,
@@ -5257,6 +5339,13 @@ fn render_vector_item_to_vello(
 
 	let use_layer = can_draw_aligned_stroke;
 
+	// A paint is seen within the shape it fills, or the stroke's outline for the stroke
+	let painting_within = |bounds: [DVec2; 2]| RenderParams {
+		paint_frame: Some(frame_of_bounds(bounds, multiplied_transform)),
+		..paint_render_params.clone()
+	};
+	let stroke_bounds = || element.stroke_inclusive_bounding_box_with_transform(element_paths, DAffine2::IDENTITY, stroke).unwrap_or(layer_bounds);
+
 	let do_fill_path = |scene: &mut VelloSceneBuilder, path: &kurbo::BezPath, fill_rule: peniko::Fill| {
 		let Some(paint) = fill_paint else { return };
 
@@ -5282,15 +5371,18 @@ fn render_vector_item_to_vello(
 			});
 		};
 
+		let by_colors = paint_draws_by_its_colors(paint);
 		match paint {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Color(item) => solid_fill(scene, faded_paint_color(ItemRef::Item(item), render_params.for_mask)),
-			Graphic::ColorList(list) => solid_fill(scene, composite_paint_colors(list, render_params.for_mask)),
-			Graphic::Gradient(item) => gradient_fill(scene, ItemRef::Item(item)),
-			// Stacked gradients cannot be composited into one brush, so they fall through to the clipped texture path
-			Graphic::GradientList(list) if list.len() <= 1 => gradient_fill(scene, ItemRef::ListItem(list, 0)),
+			Graphic::Color(item) if by_colors => solid_fill(scene, faded_paint_color(ItemRef::Item(item), render_params.for_mask)),
+			Graphic::ColorList(list) if by_colors => solid_fill(scene, composite_paint_colors(list, render_params.for_mask)),
+			Graphic::Gradient(item) if by_colors => gradient_fill(scene, ItemRef::Item(item)),
+			Graphic::GradientList(list) if by_colors => gradient_fill(scene, ItemRef::ListItem(list, 0)),
 			// Any other graphic content paints as a texture clipped to the path
-			Graphic::GradientList(_)
+			Graphic::Color(_)
+			| Graphic::ColorList(_)
+			| Graphic::Gradient(_)
+			| Graphic::GradientList(_)
 			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
 			| Graphic::RasterCPU(_)
@@ -5304,8 +5396,9 @@ fn render_vector_item_to_vello(
 			| Graphic::GraphicList(_)
 			| Graphic::TextList(_)
 			| Graphic::StrokeList(_) => {
-				scene.push_clip_layer(fill_rule, kurbo::Affine::new(element_transform.to_cols_array()), path);
-				paint.render_to_vello(scene, multiplied_transform, paint_render_params);
+				// The paint composites within its own layer, as in its SVG pattern, so its blend modes act on nothing beneath the shape
+				scene.push_layer(fill_rule, peniko::Mix::Normal, 1., kurbo::Affine::new(element_transform.to_cols_array()), path);
+				paint.render_to_vello(scene, multiplied_transform, &painting_within(layer_bounds));
 				scene.pop_layer();
 			}
 		};
@@ -5376,15 +5469,18 @@ fn render_vector_item_to_vello(
 			});
 		};
 
+		let by_colors = paint_draws_by_its_colors(paint);
 		match paint {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Color(item) => solid_stroke(scene, faded_paint_color(ItemRef::Item(item), render_params.for_mask)),
-			Graphic::ColorList(list) => solid_stroke(scene, composite_paint_colors(list, render_params.for_mask)),
-			Graphic::Gradient(item) => gradient_stroke(scene, ItemRef::Item(item)),
-			// Stacked gradients cannot be composited into one brush, so they fall through to the clipped texture path
-			Graphic::GradientList(list) if list.len() <= 1 => gradient_stroke(scene, ItemRef::ListItem(list, 0)),
+			Graphic::Color(item) if by_colors => solid_stroke(scene, faded_paint_color(ItemRef::Item(item), render_params.for_mask)),
+			Graphic::ColorList(list) if by_colors => solid_stroke(scene, composite_paint_colors(list, render_params.for_mask)),
+			Graphic::Gradient(item) if by_colors => gradient_stroke(scene, ItemRef::Item(item)),
+			Graphic::GradientList(list) if by_colors => gradient_stroke(scene, ItemRef::ListItem(list, 0)),
 			// Any other graphic content paints as a texture clipped to the stroked region
-			Graphic::GradientList(_)
+			Graphic::Color(_)
+			| Graphic::ColorList(_)
+			| Graphic::Gradient(_)
+			| Graphic::GradientList(_)
 			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
 			| Graphic::RasterCPU(_)
@@ -5400,8 +5496,9 @@ fn render_vector_item_to_vello(
 			| Graphic::StrokeList(_) => {
 				let stroked = placed.stroke_outline(&stroke, 0.01);
 
-				scene.push_clip_layer(peniko::Fill::NonZero, element_affine, &*stroked);
-				paint.render_to_vello(scene, multiplied_transform, paint_render_params);
+				// The paint composites within its own layer, as for the fill
+				scene.push_layer(peniko::Fill::NonZero, peniko::Mix::Normal, 1., element_affine, &*stroked);
+				paint.render_to_vello(scene, multiplied_transform, &painting_within(stroke_bounds()));
 				scene.pop_layer();
 			}
 		};
@@ -6325,10 +6422,10 @@ fn render_color_item_svg(item: ItemRef<'_, Color>, render: &mut SvgRender, rende
 	render_edgeless_color_svg(item, render, &compositing, color, render_params);
 }
 
-/// Whether endless content carries out its `effects` over the area in view rather than on its paint: for filters and warps, which change even a flat color,
-/// and for Blend Ifs spanning effect runs, which the paint's layers can't carry from one run to the next.
+/// Whether endless content carries out its `effects` over the area in view rather than on its paint: for those reading the pixels around each one (like filters, warps, blurs, and Pixelate),
+/// which change a ramp and some even a flat color, and for Blend Ifs spanning effect runs, which the paint's layers can't carry from one run to the next.
 fn carried_out_in_view(effects: &Effects) -> bool {
-	graphic_types::filters::has_filters(effects) || warps_change_endless_content(effects) || blend_ifs_span_runs(effects)
+	effects.operations().any(|operation| operation.reads_pixels_around() && !operation.changes_nothing()) || blend_ifs_span_runs(effects)
 }
 
 /// Whether any of the effects is a warp that changes something, which it does within its frame even to endless content.
@@ -6550,7 +6647,15 @@ fn draw_endless_item_with_effects(
 	if layer {
 		scene.push_viewport_layer(peniko::BlendMode::new(blend_mode.to_peniko(), peniko::Compose::SrcOver), compositing.opacity);
 	}
-	compositing.draw_with_effects(scene, parent_transform, render_params, || RenderBoundingBox::Infinite, || None, 0., draw);
+
+	// Effects relative to the content's extent, like Pixelate, take the region it's seen in, being the shape it paints or else the view
+	let view = scene.view().inverse().transform_rect_bbox(kurbo::Rect::new(0., 0., scene.width() as f64, scene.height() as f64));
+	let frame = (render_params.paint_frame).unwrap_or_else(|| frame_of_bounds([DVec2::new(view.x0, view.y0), DVec2::new(view.x1, view.y1)], DAffine2::IDENTITY));
+	let bounds = match render_params.paint_frame {
+		Some(frame) => RenderBoundingBox::Rectangle((frame * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box()),
+		None => RenderBoundingBox::Infinite,
+	};
+	compositing.draw_with_effects(scene, parent_transform, render_params, || bounds, || Some(frame), 0., draw);
 	if layer {
 		scene.pop_layer();
 	}
@@ -6622,26 +6727,33 @@ fn gradient_control_interior_is_clickable(gradient_form: GradientForm) -> bool {
 	gradient_form == GradientForm::Radial
 }
 
-/// For thumbnails the gradient fills a finite rect at the footprint's document space bounds, with a 1-unit margin to cover the `as u32` truncation of `Footprint::resolution`.
+/// For thumbnails the gradient fills a finite rect around the footprint's document area in the user space, with a 1-unit margin for the `as u32` truncation of `Footprint::resolution`.
 /// The viewBox crops the overshoot. Canvas rendering keeps the polyline path since Chrome rejects rects larger than ~20 million.
-fn gradient_thumbnail_rect(render_params: &RenderParams) -> Option<(DVec2, DVec2)> {
-	if render_params.thumbnail {
-		let truncated_size = render_params.footprint.resolution.as_dvec2();
-		let margin = DVec2::ONE;
-		Some((render_params.footprint.transform.translation - margin / 2., truncated_size + margin))
-	} else {
-		None
+fn gradient_thumbnail_rect(render: &SvgRender, render_params: &RenderParams) -> Option<(DVec2, DVec2)> {
+	if !render_params.thumbnail {
+		return None;
 	}
+
+	let truncated_size = render_params.footprint.resolution.as_dvec2();
+	let margin = DVec2::ONE;
+	let (min, size) = (render_params.footprint.transform.translation - margin / 2., truncated_size + margin);
+	if !render.transform.matrix2.determinant().is_normal() {
+		return Some((min, size));
+	}
+
+	// Content drawn in a space of its own, like a paint's pattern, takes the area mapped into that space
+	let [min, max] = (render.transform.inverse() * Quad::from_box([min, min + size])).bounding_box();
+	Some((min, max - min))
 }
 
 /// Emits one item of gradient content as SVG.
 fn render_gradient_item_svg(item: ItemRef<'_, Gradient>, render: &mut SvgRender, render_params: &RenderParams) {
-	render_gradient_item_svg_with_thumbnail_rect(item, gradient_thumbnail_rect(render_params), render, render_params);
+	render_gradient_item_svg_with_thumbnail_rect(item, gradient_thumbnail_rect(render, render_params), render, render_params);
 }
 
 impl Render for List<Gradient> {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
-		let thumbnail_rect = gradient_thumbnail_rect(render_params);
+		let thumbnail_rect = gradient_thumbnail_rect(render, render_params);
 
 		render_list_items_svg(self, render, render_params, |index, render| {
 			render_gradient_item_svg_with_thumbnail_rect(ItemRef::ListItem(self, index), thumbnail_rect, render, render_params)
@@ -12115,7 +12227,7 @@ mod tests {
 		// A gradient's dark start is hidden and its light end shown
 		let mut gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]));
 		stamp_effect(&mut gradient, blend_if());
-		let (ramp, settings) = painted_gradient(ItemRef::Item(&gradient)).expect("the Blend If fades the ramp");
+		let (ramp, settings, _) = painted_gradient(ItemRef::Item(&gradient), false).expect("the Blend If fades the ramp");
 		let close = |actual: Color, expected: Color| (actual.to_vec4() - expected.to_vec4()).abs().max_element() < 1e-6;
 		assert!(ramp.evaluate(0., settings).a() < 1e-6, "the start is hidden");
 		assert!(close(ramp.evaluate(1., settings), Color::WHITE), "the end shows");
@@ -12141,10 +12253,361 @@ mod tests {
 
 		let mut gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]));
 		stamp_effect(&mut gradient, invert());
-		let (ramp, settings) = painted_gradient(ItemRef::Item(&gradient)).unwrap();
+		let (ramp, settings, _) = painted_gradient(ItemRef::Item(&gradient), false).unwrap();
 		let close = |actual: Color, expected: Color| (actual.to_vec4() - expected.to_vec4()).abs().max_element() < 1e-6;
 		assert!(close(ramp.evaluate(0., settings), Color::WHITE), "the start turns white");
 		assert!(close(ramp.evaluate(1., settings), Color::BLACK), "the end turns black");
+	}
+
+	#[test]
+	fn paints_fade_by_their_fill_before_their_adjustments_and_by_their_opacity_after() {
+		use graphic_types::{Effect, EffectOperation, stamp_effect};
+
+		let close = |actual: Color, expected: Color| (actual.to_vec4() - expected.to_vec4()).abs().max_element() < 1e-6;
+		let make_opaque = || Effect::new(&EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. }));
+		let half_filled = |opacity: f64| Item::new_from_element(Color::RED).with_attribute(ATTR_OPACITY_FILL, 0.5).with_attribute(ATTR_OPACITY, opacity);
+
+		// Making a half-filled red opaque restores what the fill faded, though not what the opacity fades after it
+		let mut red = half_filled(1.);
+		stamp_effect(&mut red, make_opaque());
+		assert!(close(faded_paint_color(ItemRef::Item(&red), false).unwrap(), Color::RED));
+		let mut faded_red = half_filled(0.5);
+		stamp_effect(&mut faded_red, make_opaque());
+		assert!(close(faded_paint_color(ItemRef::Item(&faded_red), false).unwrap(), Color::RED.with_alpha(0.5)));
+
+		// Without effects, both fade it, though a masker drops the fill
+		assert!(close(faded_paint_color(ItemRef::Item(&half_filled(0.5)), false).unwrap(), Color::RED.with_alpha(0.25)));
+		assert!(close(faded_paint_color(ItemRef::Item(&half_filled(0.5)), true).unwrap(), Color::RED.with_alpha(0.5)));
+
+		// A gradient's ramp takes the fill where its effects are carried out along it, leaving only the opacity to fade it by, and otherwise leaves both
+		let half_filled_ramp = || Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_OPACITY_FILL, 0.5);
+		let mut opaque_ramp = half_filled_ramp();
+		stamp_effect(&mut opaque_ramp, make_opaque());
+		let (ramp, settings, opacity) = painted_gradient(ItemRef::Item(&opaque_ramp), false).unwrap();
+		assert!(ramp.evaluate(0.5, settings).a() > 1. - 1e-6 && opacity == 1., "{opacity}");
+		let plain_ramp = half_filled_ramp();
+		let (ramp, settings, opacity) = painted_gradient(ItemRef::Item(&plain_ramp), false).unwrap();
+		assert!(ramp.evaluate(0.5, settings).a() > 1. - 1e-6 && opacity == 0.5, "{opacity}");
+	}
+
+	/// A square 100 across covered by a `paint`.
+	fn square_covered_by(coverage: Coverage, paint: Graphic) -> List<Vector> {
+		use kurbo::Shape;
+
+		let mut square = Vector::item_from_bezpath(&kurbo::Rect::new(0., 0., 100., 100.).to_path(0.1));
+		square.set_attribute(ATTR_APPEARANCE, Appearance::new_single(coverage, paint));
+		List::new_from_item(square)
+	}
+
+	/// A paint of `element` with the effect `operations` stamped on it.
+	fn effected_paint<T>(element: T, operations: impl IntoIterator<Item = graphic_types::EffectOperation>) -> Item<T> {
+		Item::new_from_element(element).with_attribute(ATTR_EFFECTS, Effects::from_operations(operations))
+	}
+
+	fn speckle(amount: f64) -> graphic_types::EffectOperation {
+		graphic_types::EffectOperation::Speckle {
+			amount,
+			distribution: graphic_types::NoiseDistribution::Uniform,
+			monochromatic: false,
+			seed: 0,
+		}
+	}
+
+	#[test]
+	fn paints_draw_by_their_colors_only_where_every_effect_changes_each_color_alone() {
+		use graphic_types::EffectOperation;
+
+		let invert = EffectOperation::Adjustment(Adjustment::Invert);
+		let mut darks_hidden = BlendIfRanges::default();
+		darks_hidden.content.gray.falloff_start = 50.;
+		darks_hidden.content.gray.range_start = 50.;
+		let mut underlying_darks_hidden = BlendIfRanges::default();
+		underlying_darks_hidden.underlying.gray.falloff_start = 50.;
+		underlying_darks_hidden.underlying.gray.range_start = 50.;
+		let twirl = EffectOperation::Twirl {
+			angle: 90.,
+			transform: DAffine2::from_scale(DVec2::splat(100.)),
+		};
+		let pixelate = EffectOperation::Pixelate { cell_size: 10., offset: DVec2::ZERO };
+
+		// Adjustments, Blend Ifs reading the paint's own colors, and effects changing nothing keep to the fast path
+		for operations in [vec![], vec![invert.clone()], vec![EffectOperation::BlendIf(Box::new(darks_hidden)), invert.clone()], vec![speckle(0.)]] {
+			assert!(paint_draws_by_its_colors(&Graphic::Color(effected_paint(Color::BLACK, operations.clone()))), "{operations:?}");
+			assert!(paint_draws_by_its_colors(&Graphic::Gradient(effected_paint(Gradient::default(), operations))));
+		}
+
+		// Effects reading neighbors, positions, or what lies beneath don't, nor do lists holding a paint with one
+		for operation in [speckle(50.), twirl, pixelate, EffectOperation::BlendIf(Box::new(underlying_darks_hidden))] {
+			assert!(!paint_draws_by_its_colors(&Graphic::Color(effected_paint(Color::BLACK, [operation.clone()]))), "{operation:?}");
+			assert!(!paint_draws_by_its_colors(&Graphic::Gradient(effected_paint(Gradient::default(), [operation.clone()]))));
+
+			let colors: List<Color> = [Item::new_from_element(Color::WHITE), effected_paint(Color::BLACK, [operation])].into_iter().collect();
+			assert!(!paint_draws_by_its_colors(&Graphic::ColorList(colors)));
+		}
+
+		// So an inverted fill stays a plain color in SVG, without a pattern
+		let mut render = SvgRender::new();
+		square_covered_by(Coverage::new_fill(), Graphic::Color(effected_paint(Color::BLACK, [invert]))).render_svg(&mut render, &RenderParams::default());
+		let svg = render.svg.to_svg_string();
+		assert!(svg.contains(r##"fill="#ffffff""##) && !render.svg_defs.contains("<pattern"), "{svg}");
+	}
+
+	#[test]
+	fn svg_paints_with_effects_beyond_their_colors_render_as_content_clipped_to_the_shape() {
+		use glam::UVec2;
+		use graphic_types::EffectOperation;
+		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+
+		let in_view = RenderParams {
+			view: Some(Footprint {
+				resolution: UVec2::new(160, 160),
+				..Default::default()
+			}),
+			..Default::default()
+		};
+		let stroke = |align: StrokeAlign| Coverage::new_stroke(&Stroke { align, ..Stroke::new(10.) });
+		let coverages = || [Coverage::new_fill(), stroke(StrokeAlign::Center), stroke(StrokeAlign::Inside), stroke(StrokeAlign::Outside)];
+
+		// A grained color or a twirled gradient, which SVG's filters can't draw in a pattern, takes the GPU's image of the vector
+		let twirl = EffectOperation::Twirl {
+			angle: 180.,
+			transform: DAffine2::from_scale_angle_translation(DVec2::splat(100.), 0., DVec2::splat(50.)),
+		};
+		let gradient = || Gradient::from(vec![Color::BLACK, Color::WHITE]);
+		for paint in [Graphic::Color(effected_paint(Color::RED, [speckle(50.)])), Graphic::Gradient(effected_paint(gradient(), [twirl]))] {
+			for coverage in coverages() {
+				let images = deferred_images_of(Graphic::VectorList(square_covered_by(coverage, paint.clone())), &in_view);
+				assert!(
+					matches!(
+						&images[..],
+						[DeferredImage {
+							content: DeferredContent::Item(Graphic::Vector(_)),
+							..
+						}]
+					),
+					"{} images",
+					images.len()
+				);
+			}
+		}
+
+		// A masked gradient, which SVG draws, paints natively through a pattern holding the mask
+		let mut left_half = Vector::item_from_bezpath(&kurbo::Shape::to_path(&kurbo::Rect::new(0., 0., 50., 100.), 0.1));
+		left_half.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
+		let mask = EffectOperation::Mask {
+			mask: Graphic::VectorList(List::new_from_item(left_half)),
+			mode: graphic_types::MaskMode::Luminance,
+			density: 100.,
+			feather: 0.,
+			invert: false,
+		};
+		for coverage in coverages() {
+			let mut render = SvgRender::new();
+			square_covered_by(coverage, Graphic::Gradient(effected_paint(gradient(), [mask.clone()]))).render_svg(&mut render, &in_view);
+			let (svg, defs) = (render.svg.to_svg_string(), render.svg_defs);
+			assert!(render.deferred_images.is_empty() && render.effect_maps.is_empty(), "{svg}");
+			assert!(svg.contains(r##"="url(#pattern-"##) && defs.contains("<pattern") && defs.contains("<mask"), "{svg}\n{defs}");
+		}
+
+		// Where no image can replace markup, the grained color paints through a pattern spanning the stroke as well as the fill
+		let thumbnail = RenderParams { thumbnail: true, ..in_view };
+		let pattern_width = |coverage: Coverage| {
+			let mut render = SvgRender::new();
+			square_covered_by(coverage, Graphic::Color(effected_paint(Color::RED, [speckle(50.)]))).render_svg(&mut render, &thumbnail);
+			assert!(render.deferred_images.is_empty(), "{}", render.svg.to_svg_string());
+
+			let defs = render.svg_defs;
+			let pattern = &defs[defs.find("<pattern").expect("the paint draws through a pattern")..];
+			let width = pattern.split(r#"width=""#).nth(1).and_then(|rest| rest.split('"').next()).expect("the pattern has a width");
+			width.parse::<f64>().unwrap()
+		};
+		assert_eq!(pattern_width(Coverage::new_fill()), 100.);
+		for (align, stroked_width) in [(StrokeAlign::Center, 110.), (StrokeAlign::Inside, 100.), (StrokeAlign::Outside, 120.)] {
+			let width = pattern_width(stroke(align));
+			assert!(width >= stroked_width, "{align:?}: {width}");
+		}
+	}
+
+	#[test]
+	fn svg_endless_gradients_and_their_paints_blur_natively_and_pixelate_through_the_gpu() {
+		use glam::UVec2;
+		use graphic_types::EffectOperation;
+
+		let in_view = RenderParams {
+			view: Some(Footprint {
+				resolution: UVec2::new(160, 160),
+				..Default::default()
+			}),
+			..Default::default()
+		};
+		let blur = EffectOperation::Blur {
+			radius_mask: Graphic::default(),
+			radius: 4.,
+			box_blur: false,
+			gamma: false,
+		};
+		let pixelate = EffectOperation::Pixelate { cell_size: 10., offset: DVec2::ZERO };
+		let gradient = |operation: &EffectOperation| Graphic::Gradient(effected_paint(Gradient::from(vec![Color::BLACK, Color::WHITE]), [operation.clone()]));
+		let render_of = |graphic: Graphic| {
+			let mut render = SvgRender::new();
+			List::new_from_element(graphic).render_svg(&mut render, &in_view);
+			render
+		};
+
+		// A gradient layer and a square it fills blur by SVG's own filter
+		for graphic in [gradient(&blur), Graphic::VectorList(square_covered_by(Coverage::new_fill(), gradient(&blur)))] {
+			let render = render_of(graphic);
+			assert!(render.deferred_images.is_empty() && render.svg_defs.contains("feGaussianBlur"), "{}", render.svg_defs);
+		}
+
+		// SVG can't pixelate, so each takes the GPU's image of it
+		for graphic in [gradient(&pixelate), Graphic::VectorList(square_covered_by(Coverage::new_fill(), gradient(&pixelate)))] {
+			let images = render_of(graphic).deferred_images;
+			assert_eq!(images.len(), 1);
+		}
+	}
+
+	#[test]
+	fn svg_thumbnails_fill_the_patterns_of_moved_shapes_with_their_gradient_paints() {
+		use core_types::transform::RenderQuality;
+
+		// A square moved 500 across, filled by a blurred gradient through a pattern in the square's own space
+		let blur = graphic_types::EffectOperation::Blur {
+			radius_mask: Graphic::default(),
+			radius: 4.,
+			box_blur: false,
+			gamma: false,
+		};
+		let mut square = square_covered_by(Coverage::new_fill(), Graphic::Gradient(effected_paint(Gradient::from(vec![Color::BLACK, Color::WHITE]), [blur])));
+		square.set_attribute(ATTR_TRANSFORM, 0, DAffine2::from_translation(DVec2::new(500., 0.)));
+
+		let thumbnail = RenderParams {
+			footprint: Footprint::from_bounds([DVec2::new(500., 0.), DVec2::new(600., 100.)], RenderQuality::Full),
+			thumbnail: true,
+			..Default::default()
+		};
+		let mut render = SvgRender::new();
+		square.render_svg(&mut render, &thumbnail);
+		let defs = render.svg_defs;
+
+		// The gradient's rectangle covers the pattern's tile, from 0 to 100 in the square's space
+		let pattern = &defs[defs.find("<pattern").expect("the paint draws through a pattern")..];
+		let rect = &pattern[pattern.find("<rect").expect("the gradient fills a rectangle")..];
+		let attribute = |name: &str| -> f64 { rect.split(&format!(r#" {name}=""#)).nth(1).and_then(|rest| rest.split('"').next()).unwrap().parse().unwrap() };
+		let (x, width) = (attribute("x"), attribute("width"));
+		assert!(x <= 0. && x + width >= 100., "{rect}");
+	}
+
+	#[test]
+	fn svg_shortcuts_for_opaque_or_transparent_paints_look_past_effects_that_might_change_alpha() {
+		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+		use graphic_types::{CoverPlacement, EffectOperation};
+
+		let svg_of = |list: List<Vector>| {
+			let mut render = SvgRender::new();
+			list.render_svg(&mut render, &RenderParams::default());
+			(render.svg.to_svg_string(), render.svg_defs)
+		};
+
+		// Black faded away by a Blend If hiding the darks
+		let mut darks_hidden = BlendIfRanges::default();
+		darks_hidden.content.gray.falloff_start = 50.;
+		darks_hidden.content.gray.range_start = 50.;
+		let faded_black = || Graphic::Color(effected_paint(Color::BLACK, [EffectOperation::BlendIf(Box::new(darks_hidden))]));
+
+		// A clipping base filled with it masks what clips to it by its alpha, rather than clipping to its outline as if it were opaque
+		for (base_paint, clips) in [(Graphic::Color(Item::new_from_element(Color::BLACK)), true), (faded_black(), false)] {
+			let mut list = square_covered_by(Coverage::new_fill(), base_paint);
+			let clipped = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED)));
+			list.push(clipped.into_iter().next().unwrap().with_attribute(ATTR_CLIPPING_MASK, true));
+
+			let (svg, defs) = svg_of(list);
+			assert_eq!(defs.contains("<clipPath"), clips, "{svg}\n{defs}");
+			assert_eq!(defs.contains("<mask"), !clips, "{svg}\n{defs}");
+		}
+
+		// An outside stroke beneath it isn't hidden within the shape by drawing the fill over it, which would leave its inner half showing through
+		for (fill_paint, paint_order) in [(Graphic::Color(Item::new_from_element(Color::BLACK)), true), (faded_black(), false)] {
+			let mut list = square_covered_by(Coverage::new_fill(), fill_paint);
+			let red = Graphic::Color(Item::new_from_element(Color::RED));
+			let outside = Stroke {
+				align: StrokeAlign::Outside,
+				..Stroke::new(10.)
+			};
+			let mut appearance = list.attribute::<Appearance>(ATTR_APPEARANCE, 0).unwrap().clone();
+			appearance.replace_or_insert(Coverage::new_stroke(&outside), red, DAffine2::IDENTITY, CoverPlacement::Above);
+			list.set_attribute(ATTR_APPEARANCE, 0, appearance);
+
+			let (svg, defs) = svg_of(list);
+			assert_eq!(svg.contains("paint-order"), paint_order, "{svg}");
+			assert_eq!(defs.contains("alignment-"), !paint_order, "{svg}\n{defs}");
+		}
+
+		// A transparent stroke made opaque is drawn
+		let transparent_red = Color::from_rgbaf32_unchecked(1., 0., 0., 0.);
+		let made_opaque = Graphic::Color(effected_paint(transparent_red, [EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. })]));
+		let (svg, _) = svg_of(square_covered_by(Coverage::new_stroke(&Stroke::new(4.)), made_opaque));
+		assert!(svg.contains(r##"stroke="#ff0000""##), "{svg}");
+	}
+
+	#[test]
+	fn svg_fills_drawn_apart_from_an_aligned_stroke_share_the_shapes_opacity_and_blend_mode() {
+		use graphic_types::CoverPlacement;
+		use graphic_types::vector_types::vector::style::{Stroke, StrokeAlign};
+
+		// A translucent fill can't hide an outside stroke's inner half, so it's drawn as a path of its own
+		let mut list = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED.with_alpha(0.5))));
+		let outside = Stroke {
+			align: StrokeAlign::Outside,
+			..Stroke::new(10.)
+		};
+		let mut appearance = list.attribute::<Appearance>(ATTR_APPEARANCE, 0).unwrap().clone();
+		appearance.replace_or_insert(
+			Coverage::new_stroke(&outside),
+			Graphic::Color(Item::new_from_element(Color::BLUE)),
+			DAffine2::IDENTITY,
+			CoverPlacement::Above,
+		);
+		list.set_attribute(ATTR_APPEARANCE, 0, appearance);
+		list.set_attribute(ATTR_OPACITY, 0, 0.5);
+		list.set_attribute(ATTR_BLEND_MODE, 0, BlendMode::Multiply);
+
+		let mut render = SvgRender::new();
+		list.render_svg(&mut render, &RenderParams::default());
+		let svg = render.svg.to_svg_string();
+
+		// Both paths lie in one group taking the opacity and blend mode, which neither takes again
+		let group = &svg[svg.find("<g").expect("the paths are grouped")..];
+		assert!(group.matches("<path").count() == 2, "{svg}");
+		assert!(svg.matches(r#" opacity="0.5""#).count() == 1 && group.starts_with(r#"<g opacity="0.5""#), "{svg}");
+		assert!(svg.matches("multiply").count() == 1, "{svg}");
+	}
+
+	#[test]
+	fn svg_clipping_bases_filled_by_an_inherited_paint_clip_by_its_alpha() {
+		use graphic_types::EffectOperation;
+
+		// Black faded away by a Blend If hiding the darks, or plain opaque black
+		let mut darks_hidden = BlendIfRanges::default();
+		darks_hidden.content.gray.falloff_start = 50.;
+		darks_hidden.content.gray.range_start = 50.;
+		let faded_black = Graphic::Color(effected_paint(Color::BLACK, [EffectOperation::BlendIf(Box::new(darks_hidden))]));
+		let opaque_black = Graphic::Color(Item::new_from_element(Color::BLACK));
+
+		// A group's fill cascades to a square without its own, which a red square clips to
+		for (inherited_fill, clips) in [(opaque_black, true), (faded_black, false)] {
+			let mut squares = square_covered_by(Coverage::new_fill(), Graphic::default());
+			squares.set_attribute(ATTR_APPEARANCE, 0, Appearance::default());
+			let clipped = square_covered_by(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED)));
+			squares.push(clipped.into_iter().next().unwrap().with_attribute(ATTR_CLIPPING_MASK, true));
+			let group = Item::new_from_element(Graphic::VectorList(squares)).with_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), inherited_fill));
+
+			let mut render = SvgRender::new();
+			List::new_from_item(group).render_svg(&mut render, &RenderParams::default());
+			let (svg, defs) = (render.svg.to_svg_string(), render.svg_defs);
+			assert_eq!(defs.contains("<clipPath"), clips, "{svg}\n{defs}");
+			assert_eq!(defs.contains("<mask"), !clips, "{svg}\n{defs}");
+		}
 	}
 
 	#[test]
