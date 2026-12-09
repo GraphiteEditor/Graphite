@@ -5099,6 +5099,11 @@ fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, opacity: 
 		let stroke_attribute = if stroke_visible {
 			stroke_paint
 				.map(|paint| {
+					// SVG can't read a gradient along the paths, so the stroke is left out until the GPU's image of the item takes the place of its markup
+					if stroke_params.as_ref().is_some_and(|stroke| paints_along_path(stroke, paint)) {
+						return r#" stroke="none""#.to_string();
+					}
+
 					// Gradient should align with the fill path bbox so that a shared gradient lines up across fill and stroke.
 					// Only clipping-based paints and gradients drawn through masks need the stroke-inclusive bbox.
 					let paint_bounds = match paint {
@@ -5227,14 +5232,15 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 		None => compositing,
 	};
 
-	// A fill or drawn stroke SVG only approximates, like a gradient of Apollonian circles or a paint with effects needing the GPU, takes the GPU's image of the item
+	// A fill or drawn stroke SVG can't draw exactly, like Apollonian circles, a gradient along the path, or effects needing the GPU, takes the GPU's image of the item
 	let item_transform = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let approximates = |paint: &Graphic| svg_only_approximates(paint) || svg_paint_needs_the_gpu(paint, render, item_transform, render_params);
 	let svg_approximates_paint = render_params.render_mode != RenderMode::Outline
 		&& appearance().is_some_and(|appearance| {
 			let FillAndStroke { fill_paint, stroke_paint, stroke, .. } = appearance.fill_and_stroke();
-			let strokes = stroke.is_some_and(|stroke| stroke.weight() > 0.);
-			fill_paint.is_some_and(approximates) || (strokes && stroke_paint.is_some_and(approximates))
+			let drawn_stroke = stroke.filter(|stroke| stroke.weight() > 0.);
+			let stroke_approximates = |paint: &Graphic| approximates(paint) || drawn_stroke.as_ref().is_some_and(|stroke| paints_along_path(stroke, paint));
+			fill_paint.is_some_and(approximates) || (drawn_stroke.is_some() && stroke_paint.is_some_and(stroke_approximates))
 		});
 	let compositing = ItemCompositing {
 		svg_approximates_paint,
@@ -8287,6 +8293,45 @@ mod tests {
 		] {
 			assert!(images_of(square_painted(Coverage::new_fill(), curved_gradient(crossing, GradientModel::Apollonian)), &render_params).is_empty());
 		}
+	}
+
+	#[test]
+	fn svg_strokes_reading_gradients_along_their_paths_take_the_gpus_image() {
+		use graphic_types::vector_types::vector::style::Stroke;
+
+		let render_params = RenderParams::default();
+		let stroke = |paint_mapping| Coverage::new_stroke(&Stroke { paint_mapping, ..Stroke::new(4.) });
+		let images_of = |square: Item<Vector>| deferred_images_of(Graphic::VectorList(List::new_from_item(square)), &render_params);
+		let gradient = || Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]));
+
+		// A gradient read along the path takes an image of the vector, which the GPU renders
+		let images = images_of(square_painted(stroke(PaintMapping::Path), gradient()));
+		assert!(
+			matches!(
+				&images[..],
+				[DeferredImage {
+					content: DeferredContent::Item(Graphic::Vector(_)),
+					..
+				}]
+			),
+			"{} images",
+			images.len()
+		);
+
+		// Until that image takes its place, the markup leaves the stroke out, rather than drawing the gradient in the plane
+		let mut render = SvgRender::new();
+		List::new_from_element(Graphic::VectorList(List::new_from_item(square_painted(stroke(PaintMapping::Path), gradient())))).render_svg(&mut render, &render_params);
+		let svg = render.svg.to_svg_string();
+		assert!(svg.contains(r#"stroke="none""#) && !svg.contains("url(#"), "{svg}");
+
+		// In the plane, SVG draws the gradient itself, and a solid color stays in the plane even when mapped along the path
+		assert!(images_of(square_painted(stroke(PaintMapping::Plane), gradient())).is_empty());
+		let mut solid = Vector::item_from_bezpath(&kurbo::Shape::to_path(&kurbo::Rect::new(0., 0., 100., 100.), 0.1));
+		solid.set_attribute(
+			ATTR_APPEARANCE,
+			Appearance::new_single(stroke(PaintMapping::Path), Graphic::ColorList(List::new_from_element(Color::RED))),
+		);
+		assert!(images_of(solid).is_empty());
 	}
 
 	#[test]
