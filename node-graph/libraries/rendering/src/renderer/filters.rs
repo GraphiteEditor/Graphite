@@ -685,6 +685,14 @@ mod tests {
 				transform,
 			},
 			EffectOperation::PolarCoordinates { inverse: false, transform },
+			EffectOperation::Warp {
+				style: graphic_types::WarpStyle::Flag,
+				bend: 50.,
+				horizontal_distortion: 0.,
+				vertical_distortion: 0.,
+				vertical: false,
+				transform,
+			},
 		];
 		let defs = filter_defs(warps, 1.);
 		assert!(!defs.contains("feDisplacementMap") && !defs.contains("feGaussianBlur"), "{defs}");

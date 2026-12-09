@@ -1162,7 +1162,12 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				full = primitives.push("feGaussianBlur", &attributes(&full), "");
 			}
 			// SVG can't sample along arcs or lines through a point, or warp within a frame (its feDisplacementMap samples the nearest pixel, and only within its map's reach), so these are left out
-			EffectOperation::RadialBlur { .. } | EffectOperation::Twirl { .. } | EffectOperation::Pinch { .. } | EffectOperation::Spherize { .. } | EffectOperation::PolarCoordinates { .. } => {}
+			EffectOperation::RadialBlur { .. }
+			| EffectOperation::Twirl { .. }
+			| EffectOperation::Pinch { .. }
+			| EffectOperation::Spherize { .. }
+			| EffectOperation::PolarCoordinates { .. }
+			| EffectOperation::Warp { .. } => {}
 			// Nor can it displace by a procedural field, and feDisplacementMap samples the nearest pixel within a map's reach of each, so these are left out, a displacement still taking its maps from the paints
 			EffectOperation::Ripple { .. } | EffectOperation::Wave { .. } => {}
 			EffectOperation::Displace { .. } => effect.drawn_paints().for_each(|_| _ = paints.next()),

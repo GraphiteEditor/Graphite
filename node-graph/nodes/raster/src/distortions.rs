@@ -7,7 +7,7 @@ use core_types::{ATTR_TRANSFORM, Color, Ctx, Interrupt};
 use glam::{DAffine2, DVec2};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::resampling::MAX_WAVE_GENERATORS;
-use graphic_types::{DisplaceMode, EffectOperation, Graphic, RadialBlurMethod, Vector, WaveType, linked_to_content, paint_with_envelope_effects};
+use graphic_types::{DisplaceMode, EffectOperation, Graphic, RadialBlurMethod, Vector, WarpStyle, WaveType, linked_to_content, paint_with_envelope_effects};
 use vector_types::{Gradient, GradientSpread};
 use wgpu_executor::WgpuPipelineCache;
 
@@ -175,6 +175,51 @@ fn polar_coordinates<T: ApplyEffect>(
 ) -> Result<Item<T>, Interrupt> {
 	let operation = EffectOperation::PolarCoordinates {
 		inverse: *inverse.element(),
+		transform: *transform.element(),
+	};
+	apply_effect(content, operation, pipeline)
+}
+
+/// Bends the input graphics within a box into a preset shape, like an arc, a flag, or a fish, clearing everything outside the bent box.
+#[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
+#[allow(clippy::too_many_arguments)]
+fn warp<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to bend.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// The shape the box bends into.
+	style: Item<WarpStyle>,
+	/// Bends the box's left and right edges instead of its top and bottom.
+	vertical: Item<bool>,
+	/// How strongly the shape bends the box, the other way when negative.
+	#[unit("%")]
+	#[range]
+	#[hard(-100..100)]
+	#[default(50.)]
+	bend: Item<f64>,
+	/// How much taller the box's right side grows than its left, or the left than the right when negative, as if turned away in perspective.
+	#[unit("%")]
+	#[range]
+	#[hard(-100..100)]
+	horizontal_distortion: Item<f64>,
+	/// How much wider the box's bottom grows than its top, or the top than the bottom when negative, as if tipped away in perspective.
+	#[unit("%")]
+	#[range]
+	#[hard(-100..100)]
+	vertical_distortion: Item<f64>,
+	/// Places the box the content bends within, measured from the origin of the content's local coordinate space. By default, it's a square 500 px across centered at (250, 250).
+	#[unit(" px")]
+	#[default(250., 250., 500., 500.)]
+	transform: Item<DAffine2>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	let operation = EffectOperation::Warp {
+		style: *style.element(),
+		bend: *bend.element(),
+		horizontal_distortion: *horizontal_distortion.element(),
+		vertical_distortion: *vertical_distortion.element(),
+		vertical: *vertical.element(),
 		transform: *transform.element(),
 	};
 	apply_effect(content, operation, pipeline)

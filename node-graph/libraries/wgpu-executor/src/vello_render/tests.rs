@@ -2559,3 +2559,73 @@ fn gpu_rasters_take_their_own_extent_as_the_frame_of_displacements() {
 	let cpu: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(Footprint::DEFAULT, executor.clone()));
 	assert!(cpu.data.iter().all(|color| color.a() > 0.99), "the padded ripple leaves no gaps");
 }
+
+#[test]
+fn warps_without_bend_leave_their_square_as_it_is_and_clear_all_else() {
+	use graphic_types::{EffectOperation, WarpStyle};
+
+	// A square from 20 to 90 holding the content from 30 to 80, and one holding only its middle
+	let size = UVec2::new(112, 112);
+	let warp = |transform| EffectOperation::Warp {
+		style: WarpStyle::Arc,
+		bend: 0.,
+		horizontal_distortion: 0.,
+		vertical_distortion: 0.,
+		vertical: false,
+		transform,
+	};
+	let around = DAffine2::from_translation(glam::DVec2::splat(55.)) * DAffine2::from_scale(glam::DVec2::splat(70.));
+	let within = DAffine2::from_translation(glam::DVec2::splat(55.)) * DAffine2::from_scale(glam::DVec2::splat(20.));
+	let collapsed = DAffine2::from_scale(glam::DVec2::new(100., 0.));
+	let Some((plain, warped)) = square_without_and_with([warp(around), warp(within), warp(collapsed)], size) else {
+		return;
+	};
+
+	let worst = warped[0]
+		.iter()
+		.zip(&plain)
+		.map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or_default())
+		.max()
+		.unwrap_or_default();
+	assert!(worst <= 2, "an unbent warp around the content changes it by {worst} levels");
+
+	// Within the middle square the content stays, and past it the warp clears it
+	assert_eq!(pixel(&warped[1], size, 55, 55), [255; 4]);
+	assert_eq!(pixel(&warped[1], size, 35, 55)[3], 0);
+	assert!(warped[2].iter().all(|pixel| pixel[3] == 0), "a collapsed square clears everything");
+}
+
+#[test]
+fn warps_bend_the_content_into_their_style_past_its_bounds() {
+	use graphic_types::{EffectOperation, WarpStyle};
+
+	// The content's own frame bent into an arc, which lifts its corners past its top and its middle bottom up
+	let size = UVec2::new(112, 112);
+	let transform = DAffine2::from_translation(glam::DVec2::splat(55.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
+	let warp = |style, bend| EffectOperation::Warp {
+		style,
+		bend,
+		horizontal_distortion: 0.,
+		vertical_distortion: 0.,
+		vertical: false,
+		transform,
+	};
+	let Some((_, warped)) = square_without_and_with([warp(WarpStyle::Arc, 50.), warp(WarpStyle::Flag, 50.)], size) else {
+		return;
+	};
+
+	// The arc's ends swing out past the square's left and right sides, and its middle stays opaque
+	let arc = &warped[0];
+	let painted_outside = (0..size.y)
+		.flat_map(|y| (0..size.x).map(move |x| (x, y)))
+		.filter(|&(x, y)| !(29..81).contains(&x) && pixel(arc, size, x, y)[3] > 128)
+		.count();
+	assert!(painted_outside > 50, "the arc paints only {painted_outside} pixels past the square");
+	assert_eq!(pixel(arc, size, 55, 45), [255; 4]);
+
+	// The flag waves its top and bottom edges up and down
+	let flag = &warped[1];
+	let column_top = |x: u32| (0..size.y).find(|&y| pixel(flag, size, x, y)[3] > 128);
+	let (left, right) = (column_top(40), column_top(70));
+	assert!(left.zip(right).is_some_and(|(left, right)| left.abs_diff(right) > 4), "the flag's top lies at {left:?} and {right:?}");
+}

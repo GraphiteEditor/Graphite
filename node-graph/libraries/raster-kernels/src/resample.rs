@@ -4,7 +4,7 @@
 use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
 use core_types::Color;
 use glam::{DAffine2, DVec2};
-use graphic_types::resampling::{DISPLACEMENT_NEUTRAL_LEVEL, DisplacementField, EffectFrame, FrameWarp, MotionBlurShear, RadialBlur, RadialBlurMethod, WaveType};
+use graphic_types::resampling::{DISPLACEMENT_NEUTRAL_LEVEL, DisplacementField, EffectFrame, FrameWarp, MotionBlurShear, RadialBlur, RadialBlurMethod, WarpGrid, WaveType};
 use graphic_types::vector_types::GradientSpread;
 
 /// A resampling kernel's source preceded by the helpers the resampling passes share.
@@ -252,5 +252,53 @@ impl RasterKernel for DisplacePass {
 	const INPUTS: usize = 3;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(with_frame(include_str!("wgsl/resample_displace.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// A Warp carrying the content within its square through its patch (see [`WarpGrid`]), clearing all else. `controls` holds the patch's control points in texels, row by row,
+	/// `cells` how many cells across and down its grid spans, with each cell's bounds in `bounds` and the whole patch's in `hull`, and `orientation` the sign the patch turns by where it isn't turned over.
+	/// The content is read where `source` (the columns of an affine map) places the parameters, from the texels the square, placed as in [`FrameWarpPass`], covers.
+	#[derive(Clone)]
+	pub struct WarpPass {
+		pub orientation: f32,
+		pub cells: [u32; 2],
+		pub hull: [f32; 4],
+		pub source: [f32; 6],
+		pub texels_to_local: [f32; 6],
+		pub local_to_texels: [f32; 6],
+		pub half_size: [f32; 2],
+		pub half_texel: [f32; 2],
+		pub texel_extent: [f32; 2],
+		pub controls: Lut1d,
+		pub bounds: Lut1d,
+	}
+}
+
+impl WarpPass {
+	/// The pass of the Warp's `grid` within its `square`, both placed in the texels.
+	pub fn new(grid: &WarpGrid, square: &EffectFrame) -> Self {
+		let entry = |values: [f64; 4]| Color::from_rgbaf32_unchecked(values[0] as f32, values[1] as f32, values[2] as f32, values[3] as f32);
+		let [hull_min, hull_max] = grid.hull;
+		Self {
+			orientation: square.to_pixels.matrix2.determinant().signum() as f32,
+			cells: grid.cells,
+			hull: [hull_min.x, hull_min.y, hull_max.x, hull_max.y].map(|value| value as f32),
+			source: columns(square.to_pixels),
+			texels_to_local: columns(square.pixels_to_local()),
+			local_to_texels: columns(square.local_to_pixels()),
+			half_size: (square.size / 2.).as_vec2().to_array(),
+			half_texel: square.half_pixel().as_vec2().to_array(),
+			texel_extent: square.pixel_extent().as_vec2().to_array(),
+			controls: Lut1d(grid.patch.0.iter().flatten().map(|point| entry([point.x, point.y, 0., 0.])).collect()),
+			bounds: Lut1d(grid.bounds.iter().map(|[min, max]| entry([min.x, min.y, max.x, max.y])).collect()),
+		}
+	}
+}
+
+impl RasterKernel for WarpPass {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_frame(include_str!("wgsl/resample_warp.wgsl")))
 	}
 }

@@ -37,7 +37,7 @@ use graphene_std::{
 	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, Color, ContextFeatures, ContextOverrides, Cover, Coverage, Effect, EffectKind, Effects, GlowSource, GlowTechnique, Graphic,
 	MaskMode, MinimumMaximumMode, NoiseDistribution, RadialBlurMethod,
 };
-use graphene_std::{DisplaceMode, WaveType};
+use graphene_std::{DisplaceMode, WarpStyle, WaveType};
 use kurbo::BezPath;
 use std::any::Any;
 use std::ops::Range;
@@ -1275,6 +1275,7 @@ impl_table_item_layout_for_choice_enum!(
 	MinimumMaximumMode,
 	NoiseDistribution,
 	RadialBlurMethod,
+	WarpStyle,
 	WaveType,
 	DisplaceMode,
 	GradientForm,
@@ -1457,6 +1458,7 @@ macro_rules! known_item_types {
 			MinimumMaximumMode,
 			NoiseDistribution,
 			RadialBlurMethod,
+			WarpStyle,
 			WaveType,
 			DisplaceMode,
 			BevelStyle,
