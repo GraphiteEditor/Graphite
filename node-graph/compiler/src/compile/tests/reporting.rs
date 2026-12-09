@@ -1,14 +1,14 @@
 use super::*;
 use crate::compile::LoweredProto;
-use crate::ir::{IrType, IrTypeId};
+use crate::types::{TypeHandle, TypeKind};
 
-fn rendered(compiled: &CompiledGraph, ty: IrTypeId) -> String {
-	match compiled.ty(ty) {
-		IrType::Generic(name) => format!("{}?", compiled.type_name(name)),
-		IrType::Concrete(name) => compiled.type_name(name).to_string(),
-		IrType::Function { argument, output } => format!("{} -> {}", rendered(compiled, argument), rendered(compiled, output)),
-		IrType::Item(element) => format!("Item<{}>", rendered(compiled, element)),
-		IrType::List(element) => format!("List<{}>", rendered(compiled, element)),
+fn rendered(ty: TypeHandle) -> String {
+	match ty.kind() {
+		TypeKind::Generic(name) => format!("{name}?"),
+		TypeKind::Concrete(name) => name.to_string(),
+		TypeKind::Function { argument, output } => format!("{} -> {}", rendered(argument), rendered(output)),
+		TypeKind::Item(element) => format!("Item<{}>", rendered(element)),
+		TypeKind::List(element) => format!("List<{}>", rendered(element)),
 	}
 }
 
@@ -19,9 +19,9 @@ fn reported(compiled: &CompiledGraph) -> Vec<(Vec<u64>, String, Vec<String>, Str
 		.map(|proto: &LoweredProto| {
 			(
 				proto.path.iter().map(|node| node.0).collect(),
-				rendered(compiled, proto.call_argument),
-				proto.inputs.iter().map(|&input| rendered(compiled, input)).collect(),
-				rendered(compiled, proto.output),
+				rendered(proto.call_argument),
+				proto.inputs.iter().map(|&input| rendered(input)).collect(),
+				rendered(proto.output),
 			)
 		})
 		.collect();

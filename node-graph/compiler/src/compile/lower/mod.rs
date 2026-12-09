@@ -8,9 +8,10 @@ use super::passes::{Passes, ProtoPlan};
 use super::slots::{InstanceKey, InstancePathId, Outputs, SlotCache, SlotKey};
 use crate::description::Reflection;
 use crate::ids::{DocumentId, Generation, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole};
-use crate::ir::{IrNodeId, IrType};
+use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
+use crate::types::TypeKind;
 use adapters::ImplicitSite;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use scopes::GlobalState;
@@ -367,7 +368,7 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn record_lowered_proto(&mut self, task: Task, plan: &ProtoPlan) {
-		let IrType::Function { argument, output } = self.passes.construction.builder.interner().ty(plan.node_type()) else {
+		let TypeKind::Function { argument, output } = plan.node_type().kind() else {
 			return;
 		};
 		self.lowered_protos.push(LoweredProto {

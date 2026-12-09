@@ -1,7 +1,8 @@
 use super::slots::{InstancePathId, SlotCache};
 use crate::content_hash::ContentHash;
 use crate::ids::{DocumentId, NetworkLocation, NodeId};
-use crate::ir::{ConstantId, IrBuilder, IrIdentifierId, IrNameId, IrNode, IrNodeId, IrType, IrTypeId, Parameter, ParameterId, ReflectedPath, ReflectionId};
+use crate::ir::{ConstantId, IrBuilder, IrIdentifierId, IrNode, IrNodeId, Parameter, ParameterId, ReflectedPath, ReflectionId};
+use crate::types::TypeHandle;
 use std::any::Any;
 use std::sync::Arc;
 
@@ -26,9 +27,9 @@ pub enum CompileErrorKind {
 pub struct LoweredProto {
 	pub document: DocumentId,
 	pub path: Box<[NodeId]>,
-	pub call_argument: IrTypeId,
-	pub inputs: Arc<[IrTypeId]>,
-	pub output: IrTypeId,
+	pub call_argument: TypeHandle,
+	pub inputs: Arc<[TypeHandle]>,
+	pub output: TypeHandle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,15 +103,5 @@ impl CompiledGraph<'_> {
 	#[must_use]
 	pub fn identifier(&self, id: IrIdentifierId) -> &str {
 		self.builder.interner().identifier(id)
-	}
-
-	#[must_use]
-	pub fn type_name(&self, id: IrNameId) -> &str {
-		self.builder.interner().name(id)
-	}
-
-	#[must_use]
-	pub fn ty(&self, id: IrTypeId) -> IrType {
-		self.builder.interner().ty(id)
 	}
 }

@@ -6,6 +6,7 @@ use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::NullificationBuiltins;
 use crate::ir::{IrIdentifierId, IrNodeId, IrNodeKind};
 use crate::registry::ReflectedSource;
+use crate::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]
@@ -60,7 +61,7 @@ impl Passes<'_> {
 		let call_argument = self.typing.registry.context;
 		let selection = self
 			.typing
-			.select(self.construction.interner_mut(), identifier, call_argument, &input_types)
+			.select(identifier, call_argument, &input_types)
 			.ok()
 			.filter(Selection::needs_no_adapters)
 			.ok_or(CompileErrorKind::NoNullificationImplementation)?;
@@ -95,7 +96,7 @@ impl Passes<'_> {
 			.collect();
 		let description = (builtins.modification)(&feature_names, &sources);
 
-		let value_type = self.construction.interner_mut().intern_description(&description.ty);
+		let value_type = TypeHandle::from_description(&description.ty);
 		let node = self.build_adapter_constant(value_type, description.hash, description.payload);
 		self.modification_constants.by_dependencies.insert(dependencies, node);
 		node

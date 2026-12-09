@@ -5,8 +5,9 @@ use core_types::ProtoNodeIdentifier;
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::ir::{IrNodeId, IrNodeKind, IrType, IrTypeId};
+use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::SingleDocument;
+use graphene_compiler::types::{TypeHandle, TypeKind};
 use rustc_hash::FxHashSet;
 use support::{DOCUMENT, imported, open_demo, real_import_rules, real_registry};
 
@@ -68,19 +69,19 @@ fn selection_fingerprint(compiled: &CompiledGraph, reachable: &FxHashSet<IrNodeI
 		.filter_map(|&id| {
 			let node = compiled.node(id);
 			let IrNodeKind::Proto { identifier, .. } = node.kind else { return None };
-			Some(format!("{}: {}", compiled.identifier(identifier), type_name(compiled, node.ty)))
+			Some(format!("{}: {}", compiled.identifier(identifier), type_name(node.ty)))
 		})
 		.collect();
 	selections.sort();
 	ContentHash::of(&selections).0[0]
 }
 
-fn type_name(compiled: &CompiledGraph, ty: IrTypeId) -> String {
-	match compiled.ty(ty) {
-		IrType::Generic(name) => format!("'{}", compiled.type_name(name)),
-		IrType::Concrete(name) => compiled.type_name(name).to_string(),
-		IrType::Function { argument, output } => format!("{} -> {}", type_name(compiled, argument), type_name(compiled, output)),
-		IrType::Item(element) => format!("Item<{}>", type_name(compiled, element)),
-		IrType::List(element) => format!("List<{}>", type_name(compiled, element)),
+fn type_name(ty: TypeHandle) -> String {
+	match ty.kind() {
+		TypeKind::Generic(name) => format!("'{name}"),
+		TypeKind::Concrete(name) => name.to_string(),
+		TypeKind::Function { argument, output } => format!("{} -> {}", type_name(argument), type_name(output)),
+		TypeKind::Item(element) => format!("Item<{}>", type_name(element)),
+		TypeKind::List(element) => format!("List<{}>", type_name(element)),
 	}
 }
