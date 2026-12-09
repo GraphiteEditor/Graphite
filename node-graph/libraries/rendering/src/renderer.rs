@@ -853,7 +853,14 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 
 	for effect in effects.operations() {
 		match effect {
-			EffectOperation::Blur { radius, box_blur, gamma } => {
+			EffectOperation::Blur { radius, box_blur, gamma, .. } => {
+				// The radius mask's markup, which comes next among the drawn paints for a blur varying its radius
+				let radius_mask = match effect.drawn_paints().next() {
+					Some(_) => paints.next(),
+					None => None,
+				};
+
+				let document_radius = radius;
 				let radius = radius * length_scale;
 				if radius < 0.01 {
 					continue;
@@ -863,8 +870,24 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				primitives.merge_beneath(&mut full, &mut filled, &mut beneath);
 
 				// SVG has no box blur, so a box becomes the Gaussian of the same variance
-				let sigma = if box_blur { (radius * (radius + 1.) / 3.).sqrt() } else { radius };
+				let box_sigma = |radius: f64| (radius * (radius + 1.) / 3.).sqrt();
+				let sigma = if box_blur { box_sigma(radius) } else { radius };
 				let space = if gamma { "sRGB" } else { "linearRGB" };
+
+				// A radius mask's luminance interpolates between Gaussian levels as the GPU's does. No SVG primitive sizes a box by each pixel, so a box varies its Gaussian of the same variance.
+				if let Some(markup) = radius_mask {
+					let image = primitives.paint_image(markup, region);
+					let luminance = primitives.mask_coverage(&image, graphic_types::MaskMode::LuminanceSvg);
+					let levels: Vec<f64> = graphic_types::masks::masked_radius_blur_levels(document_radius, pixel_scale)
+						.into_iter()
+						.map(|level| level * length_scale)
+						.map(|level| if box_blur { box_sigma(level) } else { level })
+						.collect();
+					let weights = primitives.masked_radius_blur_weights(&luminance, &levels);
+					filled = filled.map(|filled| primitives.masked_radius_blur(&filled, &weights, &levels, gamma));
+					full = primitives.masked_radius_blur(&full, &weights, &levels, gamma);
+					continue;
+				}
 				let attributes = |input: &str| format!(r#"in="{input}" stdDeviation="{sigma}" color-interpolation-filters="{space}""#);
 
 				filled = filled.map(|filled| primitives.push("feGaussianBlur", &attributes(&filled), ""));
@@ -4936,6 +4959,7 @@ mod tests {
 		use graphic_types::EffectOperation;
 
 		let blur = EffectOperation::Blur {
+			radius_mask: Default::default(),
 			radius: 3.,
 			box_blur: false,
 			gamma: false,
@@ -5222,6 +5246,7 @@ mod tests {
 		stamp_effect(
 			&mut item,
 			Effect::new(&EffectOperation::Blur {
+				radius_mask: Default::default(),
 				radius: 1.,
 				box_blur: false,
 				gamma: false,

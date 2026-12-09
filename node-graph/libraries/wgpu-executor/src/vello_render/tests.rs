@@ -502,6 +502,7 @@ fn gaussian_blur_follows_the_normal_distribution() {
 	// Small kernels run directly, and larger ones on halved textures
 	for sigma in [2., 6., 20.] {
 		let blur = EffectOperation::Blur {
+			radius_mask: Default::default(),
 			radius: sigma,
 			box_blur: false,
 			gamma: false,
@@ -866,6 +867,7 @@ fn nested_effects_groups_render_inside_out() {
 	// A hard shadow around a group whose content is itself a blurred square
 	let shadow = Effects::from_operations([drop_shadow(GraphicColor::BLACK, DVec2::new(20., 0.), 0., 0.)]);
 	let blur = Effects::from_operations([EffectOperation::Blur {
+		radius_mask: Default::default(),
 		radius: 3.,
 		box_blur: false,
 		gamma: false,
@@ -1004,7 +1006,12 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 	let size = UVec2::new(160, 160);
 	let (min, max) = (50, 100);
 	let shadow_color = GraphicColor::from_rgbaf32_unchecked(0.1, 0.2, 0.8, 0.75);
-	let blur = |radius, box_blur, gamma| EffectOperation::Blur { radius, box_blur, gamma };
+	let blur = |radius, box_blur, gamma| EffectOperation::Blur {
+		radius_mask: Default::default(),
+		radius,
+		box_blur,
+		gamma,
+	};
 	let bevel = |style, direction, size, soften| EffectOperation::BevelAndEmboss {
 		style,
 		technique: Default::default(),
@@ -1881,5 +1888,94 @@ fn feathers_fade_thin_parts_away_and_follow_the_full_strength_footprint_under_a_
 		let expected = pixel(&opaque, size, x, 55)[3] as f64 * 0.4;
 		let actual = pixel(&faded, size, x, 55)[3] as f64;
 		assert!((expected - actual).abs() <= 2., "at {x} the faded content keeps {actual} rather than {expected}");
+	}
+}
+
+#[test]
+fn masked_radius_blurs_blur_as_much_as_their_map_is_bright() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::{EffectOperation, Graphic};
+
+	let size = UVec2::new(160, 160);
+	let radius = 8.;
+	let masked_by = |radius_mask: Graphic, box_blur: bool| EffectOperation::Blur {
+		radius_mask,
+		radius,
+		box_blur,
+		gamma: false,
+	};
+	let masked_by_color = |radius_mask: GraphicColor| masked_by(Graphic::from(radius_mask), false);
+	let render = |effect| render_square_with_effects(vec![effect], 1., 50., 110., size);
+	let column = |pixels: &[[u8; 4]], x: u32| pixel(pixels, size, x, 80)[3] as f64 / 255.;
+
+	// A white map blurs fully, the same as a blur of the radius
+	let Some(white) = render(masked_by_color(GraphicColor::WHITE)) else { return };
+	for x in 30..70 {
+		let expected = normal_cdf((x as f64 + 0.5 - 50.) / radius);
+		assert!((column(&white, x) - expected).abs() < 0.03, "at {x} a white map blurs to {} rather than {expected}", column(&white, x));
+	}
+
+	// Likewise as a box blur, the same as an even box blur of the radius
+	let Some(white_box) = render(masked_by(Graphic::from(GraphicColor::WHITE), true)) else { return };
+	let Some(even_box) = render(masked_by(Graphic::default(), true)) else { return };
+	for x in 30..70 {
+		assert!(
+			(column(&white_box, x) - column(&even_box, x)).abs() <= 1. / 255.,
+			"at {x} a white map's box blur differs from an even one: {} against {}",
+			column(&white_box, x),
+			column(&even_box, x)
+		);
+	}
+
+	// A black map leaves the content sharp
+	let Some(black) = render(masked_by_color(GraphicColor::BLACK)) else { return };
+	assert_eq!(column(&black, 49), 0.);
+	assert_eq!(column(&black, 50), 1.);
+
+	// A middle gray blurs about as much as a blur of the fraction of the radius its luminance gives, which the interpolation between levels approximates
+	let gray = GraphicColor::from_gamma_srgb_channels(0.4, 0.4, 0.4, 1.);
+	let Some(pixels) = render(masked_by_color(gray)) else { return };
+	for x in 40..60 {
+		let expected = normal_cdf((x as f64 + 0.5 - 50.) / (0.4 * radius));
+		assert!(
+			(column(&pixels, x) - expected).abs() < 0.06,
+			"at {x} a gray map blurs to {} rather than about {expected}",
+			column(&pixels, x)
+		);
+	}
+
+	// A gray map's box blur averages a box of the same fraction of the radius around each pixel
+	let Some(pixels) = render(masked_by(Graphic::from(gray), true)) else { return };
+	let half_width = (0.4 * radius) as i64 as f64;
+	for x in 40..60 {
+		let expected = ((x as f64 - 50. + half_width + 1.) / (2. * half_width + 1.)).clamp(0., 1.);
+		assert!((column(&pixels, x) - expected).abs() < 0.08, "at {x} a gray map box blurs to {} rather than about {expected}", column(&pixels, x));
+	}
+}
+
+#[test]
+fn blurs_without_a_radius_mask_drawing_something_blur_evenly() {
+	use core_types::Color as GraphicColor;
+	use core_types::list::{Item, List};
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::{Effect, EffectOperation, Graphic};
+
+	let size = UVec2::new(160, 160);
+	let blur = |radius_mask: Graphic| EffectOperation::Blur {
+		radius_mask,
+		radius: 8.,
+		box_blur: false,
+		gamma: false,
+	};
+	let render = |radius_mask| render_square_with_effects(vec![blur(radius_mask)], 1., 50., 110., size);
+
+	// A radius mask left out of the row, and those the row carries that draw nothing, render the very same even blur
+	let Some(plain) = render(Graphic::default()) else { return };
+	let no_pixels = Graphic::from(Item::new_from_element(Raster::new_cpu(Image::new(0, 0, GraphicColor::WHITE))));
+	let nested_nothing = Graphic::Graphic(Box::new(Item::new_from_element(Graphic::default())));
+	for radius_mask in [Graphic::GraphicList(List::new()), no_pixels, nested_nothing] {
+		assert!(Effect::new(&blur(radius_mask.clone())).0.attribute::<Graphic>("radius_mask").is_some());
+		let Some(pixels) = render(radius_mask) else { return };
+		assert!(pixels == plain, "a radius mask drawing nothing changes the blur");
 	}
 }

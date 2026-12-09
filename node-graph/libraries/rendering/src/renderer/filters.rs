@@ -1,7 +1,8 @@
 //! The SVG filter primitives carrying out the filter effects like the GPU passes do, as far as SVG can express them.
 
 use super::{SvgBeneath, SvgFilterPrimitives};
-use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts};
+use graphic_types::MaskMode;
+use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, masked_radius_blur_weight};
 
 impl SvgFilterPrimitives {
 	/// Places what lies `beneath` under the full-strength content and the faded fill, so a filter after it (a blur, a feather, or a pixel filter) processes them together.
@@ -38,6 +39,60 @@ impl SvgFilterPrimitives {
 		}
 		strength
 	}
+
+	/// The `mode`'s coverage of a mask graphic's `image`, in the alpha of the result, by the mode's weights of its premultiplied gamma-encoded channels.
+	pub(super) fn mask_coverage(&mut self, image: &str, mode: MaskMode) -> String {
+		let [red, green, blue, alpha] = mode.channel_weights();
+		if alpha > 0. {
+			return image.to_string();
+		}
+
+		let luminance = self.push(
+			"feColorMatrix",
+			&format!(r#"in="{image}" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {red} {green} {blue} 0 0""#),
+			"",
+		);
+		self.push("feComposite", &format!(r#"in="{luminance}" in2="{image}" operator="in""#), "")
+	}
+
+	/// Each level's parts of a masked radius blur's interpolation, in the alpha of its result, from the radius mask's `luminance` (in alpha) for the `levels` of its radius, matching `masked_radius_blur_interpolation`.
+	pub(super) fn masked_radius_blur_weights(&mut self, luminance: &str, levels: &[f64]) -> Vec<String> {
+		(0..levels.len())
+			.map(|level| {
+				// A quarter of a level past each whole one lands on it whether a browser rounds or truncates, and none stays exactly none for one that doesn't
+				let table = (0..=255_u8)
+					.map(|code| {
+						let weight = masked_radius_blur_weight(level, code, levels) as f64;
+						let biased = if weight > 0. { weight + 0.25 } else { 0. };
+						format!("{:.6}", (biased / 255.).min(1.))
+					})
+					.collect::<Vec<_>>()
+					.join(" ");
+				self.push("feComponentTransfer", &format!(r#"in="{luminance}""#), &format!(r#"<feFuncA type="table" tableValues="{table}" />"#))
+			})
+			.collect()
+	}
+
+	/// The `image` blurred by each of a masked radius blur's Gaussian `levels` (in user units) weighed by its `weights` and summed, matching the GPU's masked radius blur.
+	/// The levels blur in gamma if `gamma` and in linear light otherwise, and are weighed and summed in gamma, the filter's own space, on purpose (see `masked_radius_blur_interpolation`).
+	pub(super) fn masked_radius_blur(&mut self, image: &str, weights: &[String], levels: &[f64], gamma: bool) -> String {
+		let space = if gamma { "sRGB" } else { "linearRGB" };
+
+		let mut sum: Option<String> = None;
+		for (&sigma, weight) in levels.iter().zip(weights) {
+			let blurred = match sigma >= 0.01 {
+				true => self.push("feGaussianBlur", &format!(r#"in="{image}" stdDeviation="{sigma}" color-interpolation-filters="{space}""#), ""),
+				false => image.to_string(),
+			};
+			let weighted = self.push("feComposite", &format!(r#"in="{blurred}" in2="{weight}" operator="in""#), "");
+
+			sum = Some(match sum {
+				Some(sum) => self.add(&sum, &weighted),
+				None => weighted,
+			});
+		}
+		sum.unwrap_or_else(|| image.to_string())
+	}
 }
 
 #[cfg(test)]
@@ -61,5 +116,29 @@ mod tests {
 		assert!(defs.contains(r#"operator="erode" radius="5.5""#), "{defs}");
 		assert!(defs.contains(r#"stdDeviation="2""#), "{defs}");
 		assert_eq!(defs.matches(r#"operator="in""#).count(), 2, "{defs}");
+	}
+
+	#[test]
+	fn svg_masked_radius_blurs_interpolate_their_levels_by_the_luminance_of_their_radius_mask() {
+		use core_types::Color;
+		use graphic_types::Graphic;
+
+		let blur = EffectOperation::Blur {
+			radius_mask: Graphic::from(Color::WHITE),
+			radius: 8.,
+			box_blur: false,
+			gamma: false,
+		};
+		let mut defs = String::new();
+		let paints = [r#"<rect width="10" height="10" fill="white" />"#.to_string()];
+		write_svg_effects_filter(&mut defs, &Effects::from_operations([blur]), 1., [DVec2::ZERO, DVec2::splat(10.)], DAffine2::IDENTITY, 1., &paints).unwrap();
+
+		// The radius mask is drawn as an image, its luminance weighing each of the levels 0, 1, 2, 4, and 8 by a table, and the weighted blurs summed
+		assert!(defs.contains("feImage"), "{defs}");
+		assert!(defs.contains("0.2125 0.7154 0.0721"), "{defs}");
+		assert_eq!(defs.matches(r#"<feFuncA type="table""#).count(), 5, "{defs}");
+		for sigma in [1, 2, 4, 8] {
+			assert!(defs.contains(&format!(r#"stdDeviation="{sigma}" color-interpolation-filters="linearRGB""#)), "{defs}");
+		}
 	}
 }

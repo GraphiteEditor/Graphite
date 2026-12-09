@@ -83,27 +83,38 @@ fn apply_effect<T: ApplyEffect>(content: Item<T>, operation: EffectOperation, pi
 }
 
 /// Blurs the input graphics, whether vector shapes, images, or text.
-#[node_macro::node(category("Raster: Filter"), icon("NodeBlur"), path(blending_nodes::effects), version(2))]
+///
+/// A radius mask varies the blur across the content, such as along a gradient fading from sharp to blurry.
+#[node_macro::node(category("Raster: Filter"), icon("NodeBlur"), path(blending_nodes::effects), version(3))]
 fn blur<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to blur.
 	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
 	content: Item<T>,
-	/// How far the blur spreads each point of the content.
+	/// How far the blur spreads each point of the content (where the radius mask is white, if there is one).
 	#[unit(" px")]
 	#[range]
 	#[hard(0..)]
 	#[soft(..100)]
 	radius: Item<f64>,
+	/// Optional graphics that vary the radius by their brightness, together as one, from no blur where black or transparent to the full radius where white.
+	///
+	/// The radius mask moves with the content when it is transformed afterward.
+	radius_mask: List<Graphic>,
 	/// Use a box kernel instead of a circular Gaussian kernel, which averages evenly and leaves boxy artifacts.
 	box_blur: Item<bool>,
 	/// Opt to incorrectly blend the colors in gamma space for compatibility with the results from other software.
 	gamma: Item<bool>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
+	// No radius mask, or one drawing nothing, leaves the empty default out of the row, blurring the whole content evenly
+	let content_placement = content.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
+	let radius_mask = single_graphic(radius_mask).map(|radius_mask| linked_to_content(radius_mask, content_placement)).unwrap_or_default();
+
 	apply_effect(
 		content,
 		EffectOperation::Blur {
+			radius_mask,
 			radius: *radius.element(),
 			box_blur: *box_blur.element(),
 			gamma: *gamma.element(),
@@ -943,6 +954,7 @@ mod tests {
 			let blurred = Raster::<CPU>::apply_effect(
 				item,
 				EffectOperation::Blur {
+					radius_mask: Default::default(),
 					radius: 1.,
 					box_blur: false,
 					gamma: false,

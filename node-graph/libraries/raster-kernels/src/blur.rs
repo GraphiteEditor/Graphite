@@ -5,6 +5,13 @@ use crate::{RasterKernel, ToGpuParams, Wgsl, gpu_param_enum, gpu_params};
 /// The farthest texel from the center a blur pass weighs, beyond which the image is first halved until the kernel fits.
 pub const MAX_BLUR_REACH: i32 = 64;
 
+/// How many steps from 0 to 1 a box blur varying its radius by a mask counts each channel of an image of `pixels` in, up to 16 times full brightness.
+/// The running sums of those counts then stay exact in f32 digits (see `RUNNING_SUM_DIGIT` in `effect_variable_box.wgsl`): 2^12 up to 8192 by 8192 pixels, halving for each doubling past it.
+pub fn variable_box_scale(pixels: usize) -> f64 {
+	let pixel_bits = (pixels.max(1) as f64).log2().ceil();
+	2_f64.powf((38. - pixel_bits).clamp(0., 12.))
+}
+
 /// The radius of a blur over texels `scale` image pixels wide, and the farthest texel from the center it weighs.
 ///
 /// A box covers its whole texels and a fraction of the texel at each end, which keeps the window as wide as the whole pixel window of the unhalved image once halved,
