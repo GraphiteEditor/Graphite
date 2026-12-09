@@ -1,6 +1,7 @@
 use super::DocumentNodeDefinition;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
-use crate::messages::portfolio::document::utility_types::network_interface::{InputMetadata, NodeTemplate, NodeTemplateImplementation, WidgetOverride};
+use crate::messages::portfolio::document::utility_types::network_interface::{InputMetadata, NodeTemplate, NodeTemplateImplementation, NodeTypePersistentMetadata, WidgetOverride};
+use glam::IVec2;
 use graphene_std::registry::*;
 use graphene_std::*;
 use std::collections::{HashMap, HashSet};
@@ -32,6 +33,12 @@ pub(super) fn post_process_nodes(custom: Vec<DocumentNodeDefinition>) -> HashMap
 		} = metadata;
 
 		let implementations = node_registry.get(id).unwrap_or(&empty_implementations);
+
+		// The nodes placing their content over the stack below them, which they read, are made as layers of that stack (see `interpreted_executor::layer_paths::added_input`)
+		let node_type_metadata = match interpreted_executor::layer_paths::added_input(id).is_some() && *id != graphene_std::graphic::extend::IDENTIFIER {
+			true => NodeTypePersistentMetadata::layer(IVec2::ZERO),
+			false => NodeTypePersistentMetadata::default(),
+		};
 
 		let first_node_io = implementations.first().map(|(_, node_io)| node_io).unwrap_or(const { &NodeIOTypes::empty() });
 
@@ -86,6 +93,7 @@ pub(super) fn post_process_nodes(custom: Vec<DocumentNodeDefinition>) -> HashMap
 						})
 						.collect(),
 					output_names,
+					node_type_metadata,
 					..Default::default()
 				},
 				category,

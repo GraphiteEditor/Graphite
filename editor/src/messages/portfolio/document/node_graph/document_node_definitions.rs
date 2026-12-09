@@ -675,6 +675,7 @@ fn static_node_inspector() -> NodeInspector {
 	map.insert("hue_saturation_inspector".to_string(), Box::new(node_inspector::hue_saturation_inspector));
 	map.insert("black_and_white_inspector".to_string(), Box::new(node_inspector::black_and_white_inspector));
 	map.insert("threshold_inspector".to_string(), Box::new(node_inspector::threshold_inspector));
+	map.insert("blend_if_inspector".to_string(), Box::new(node_inspector::blend_if_inspector));
 	map.insert("vibrance_inspector".to_string(), Box::new(node_inspector::vibrance_inspector));
 	map.insert("color_balance_inspector".to_string(), Box::new(node_inspector::color_balance_inspector));
 	map.insert("fill_inspector".to_string(), Box::new(node_inspector::fill_inspector));

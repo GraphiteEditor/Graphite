@@ -1,4 +1,5 @@
 pub mod any;
+pub mod blend_if;
 pub mod platform_application_io;
 pub mod poll_debug;
 pub mod render_background;
@@ -14,8 +15,8 @@ pub use graphene_core;
 pub use graphene_core::debug;
 pub use graphic_nodes;
 pub use graphic_types::{
-	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, Cover, CoverPlacement, Coverage, Effect, EffectKind, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, MaskMode,
-	MinimumMaximumMode, NoiseDistribution, RadialBlurMethod, Vector, stamp_coverage,
+	Appearance, Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, Cover, CoverPlacement, Coverage, Effect, EffectKind, EffectOperation, Effects, GlowSource, GlowTechnique,
+	Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, RadialBlurMethod, Vector, stamp_coverage,
 };
 pub use graphic_types::{DisplaceMode, WarpStyle, WaveType};
 pub use math_nodes;
