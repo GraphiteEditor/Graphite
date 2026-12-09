@@ -1,6 +1,6 @@
 use crate::dial_gradient::{LINEAR_DIALS, PencilParameters, RADIAL_DIALS, SvgApproximation};
 use crate::render_ext::{PaintTarget, RenderExt};
-use crate::to_peniko::{BlendModeExt, ToPenikoColor};
+use crate::to_peniko::ToPenikoColor;
 use crate::vello_scene_builder::{SceneBrush, VelloSceneBuilder};
 use core_types::CacheHash;
 use core_types::FallibleVec2Operations;
@@ -119,18 +119,32 @@ impl<'a, T> ItemRef<'a, T> {
 		let pixel_scale = if pixel_scale.is_normal() && pixel_scale > 0. { pixel_scale } else { 1. };
 		let content_transform = self.attribute_cloned_or::<DAffine2>(ATTR_TRANSFORM, DAffine2::IDENTITY);
 
+		// A fill moving the content toward its blend mode's neutral color leaves the content at full strength, for its layer to blend by that fill onto what lies beneath
+		let blend_mode = match render_params.render_mode {
+			RenderMode::Outline => BlendMode::Normal,
+			_ => self.attribute_cloned_or_default::<BlendMode>(ATTR_BLEND_MODE),
+		};
+		let (fill, blend_fill) = match fill < 1. && blend_mode.fill_moves_layer_toward_neutral() {
+			true => (1., fill),
+			false => (fill, 1.),
+		};
+
 		match effects {
 			Some(effects) => ItemCompositing {
 				opacity,
 				effects: Some((effects, fill)),
 				pixel_scale,
 				content_transform,
+				blend_mode,
+				blend_fill,
 			},
 			None => ItemCompositing {
 				opacity: opacity * fill,
 				effects: None,
 				pixel_scale,
 				content_transform,
+				blend_mode,
+				blend_fill,
 			},
 		}
 	}
@@ -259,6 +273,10 @@ struct ItemCompositing<'a> {
 	pixel_scale: f64,
 	/// The item's own transform, placing its content in the space it's placed in, where the effects' drawn paints lie like a fill's.
 	content_transform: DAffine2,
+	/// The mode the item's layer blends by onto what lies beneath it.
+	blend_mode: BlendMode,
+	/// The fill moving the item's layer toward its blend mode's neutral color (see [`BlendMode::fill_moves_layer_toward_neutral`]), left out of the fill fading the content, or 1.
+	blend_fill: f32,
 }
 
 impl ItemCompositing<'_> {
@@ -299,12 +317,16 @@ impl ItemCompositing<'_> {
 				effects: None,
 				pixel_scale: self.pixel_scale,
 				content_transform: self.content_transform,
+				blend_mode: self.blend_mode,
+				blend_fill: self.blend_fill,
 			},
 			false => ItemCompositing {
 				opacity: self.opacity,
 				effects: Some((remaining, fill)),
 				pixel_scale: self.pixel_scale,
 				content_transform: self.content_transform,
+				blend_mode: self.blend_mode,
+				blend_fill: self.blend_fill,
 			},
 		}
 	}
@@ -450,6 +472,46 @@ fn nested_effects_reach(graphic: &Graphic) -> f64 {
 		Graphic::ColorList(list) => list_reach(list, |_| 0.),
 		Graphic::GradientList(list) => list_reach(list, |_| 0.),
 		Graphic::TextList(list) => list_reach(list, |_| 0.),
+	}
+}
+
+/// Draws an item of content in SVG with `draw`, which a layer blends by its mode onto a copy of the markup beneath it where SVG's `mix-blend-mode` lacks the mode
+/// (see [`BlendMode::layer_reads_backdrop`]), as the GPU blends it onto an image of what lies beneath. The item draws itself normally then (see [`SvgRender::item_blend_mode`]).
+/// Content without bounds, or with nothing beneath it, draws normally, faded by a fill moving it toward the mode's neutral color.
+fn render_item_svg_blending<T: BoundingBox>(item: ItemRef<'_, T>, render: &mut SvgRender, render_params: &RenderParams, draw: impl FnOnce(&mut SvgRender)) {
+	let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+	let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.).clamp(0., 1.);
+	let blends = !render_params.for_mask && render_params.render_mode != RenderMode::Outline && blend_mode.layer_reads_backdrop(fill as f32);
+
+	let outer_blend_handled = std::mem::replace(&mut render.blend_handled, blends);
+	if !blends {
+		draw(render);
+		render.blend_handled = outer_blend_handled;
+		return;
+	}
+
+	// The region the layer covers in the current user space, grown by how far its effects reach
+	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let bounds = match item {
+		ItemRef::ListItem(list, index) => T::bounding_box_in_list(list, index, item_transform, true, false),
+		ItemRef::Item(item) => item.bounding_box(DAffine2::IDENTITY, true),
+	};
+	let reach = item.attribute::<Effects>(ATTR_EFFECTS).map_or(0., Effects::reach) / render.transform.matrix2.determinant().abs().sqrt().max(f64::EPSILON);
+	let region = match bounds {
+		RenderBoundingBox::Rectangle([min, max]) => Some([min - DVec2::splat(reach), max + DVec2::splat(reach)]),
+		_ => None,
+	};
+
+	let strength = if blend_mode.fill_moves_layer_toward_neutral() { fill } else { 1. };
+	let blend = region.map(|region| crate::svg_layer_blend::SvgLayerBlend::new(render, blend_mode, region, strength));
+	let start = render.svg.len();
+	draw(render);
+	render.blend_handled = outer_blend_handled;
+
+	let blended = blend.is_some_and(|blend| crate::svg_layer_blend::wrap_blended_layer(render, &blend, 1., start));
+	if !blended && strength < 1. {
+		render.svg.insert(start, format!(r#"<g opacity="{strength}">"#).into());
+		render.svg.push("</g>".into());
 	}
 }
 
@@ -649,10 +711,127 @@ impl SvgFilterPrimitives {
 
 	/// The image with the paint mixed over its colors by the blend mode, keeping its alpha.
 	fn overlay(&mut self, image: &str, paint: &str, blend_mode: BlendMode) -> String {
-		// SVG has no counterpart for some blend modes, which paint normally instead
+		// The modes `feBlend` lacks are built from other primitives, mixing the image's color toward the blend as far as the paint covers it
+		if blend_mode.to_svg_style_name().is_none()
+			&& let Some((_, blended)) = self.opaque_blend(image, paint, blend_mode, "sRGB")
+		{
+			let blended = self.push("feComposite", &format!(r#"in="{blended}" in2="{paint}" operator="in""#), "");
+			let within = self.push("feComposite", &format!(r#"in="{blended}" in2="{image}" operator="in""#), "");
+			let uncovered = self.push("feComposite", &format!(r#"in="{image}" in2="{paint}" operator="out""#), "");
+			return self.add(&within, &uncovered);
+		}
+
 		let mode = blend_mode.to_svg_style_name().unwrap_or("normal");
 		let blended = self.push("feBlend", &format!(r#"in="{paint}" in2="{image}" mode="{mode}""#), "");
 		self.push("feComposite", &format!(r#"in="{blended}" in2="{image}" operator="atop""#), "")
+	}
+
+	/// The `source` blended over the `backdrop` by the mode, by the W3C's general formula: the blend where both cover, and each alone where only it does.
+	/// The modes `feBlend` lacks are built from other primitives.
+	fn blend_over(&mut self, source: &str, backdrop: &str, blend_mode: BlendMode) -> String {
+		if let Some(mode) = blend_mode.to_svg_style_name() {
+			return self.push("feBlend", &format!(r#"in="{source}" in2="{backdrop}" mode="{mode}""#), "");
+		}
+		let Some((_, blended)) = self.opaque_blend(backdrop, source, blend_mode, "sRGB") else {
+			return self.push("feComposite", &format!(r#"in="{source}" in2="{backdrop}" operator="over""#), "");
+		};
+
+		let in_source = self.push("feComposite", &format!(r#"in="{blended}" in2="{source}" operator="in""#), "");
+		let both = self.push("feComposite", &format!(r#"in="{in_source}" in2="{backdrop}" operator="in""#), "");
+		let source_alone = self.push("feComposite", &format!(r#"in="{source}" in2="{backdrop}" operator="out""#), "");
+		let backdrop_alone = self.push("feComposite", &format!(r#"in="{backdrop}" in2="{source}" operator="out""#), "");
+		let sum = self.add(&both, &source_alone);
+		self.add(&sum, &backdrop_alone)
+	}
+
+	/// Opaque copies of the `image` and `paint` blended by the mode in the color `space` ("sRGB" or "linearRGB"), along with the image's opaque copy, or `None` for a mode that mixes no color.
+	/// The modes SVG lacks are built from other primitives.
+	fn opaque_blend(&mut self, image: &str, paint: &str, blend_mode: BlendMode, space: &str) -> Option<(String, String)> {
+		use BlendMode::*;
+
+		let space = format!(r#"color-interpolation-filters="{space}""#);
+		let arithmetic = |primitives: &mut Self, first: &str, second: &str, [k1, k2, k3, k4]: [f64; 4]| {
+			primitives.push(
+				"feComposite",
+				&format!(r#"in="{first}" in2="{second}" operator="arithmetic" k1="{k1}" k2="{k2}" k3="{k3}" k4="{k4}" {space}"#),
+				"",
+			)
+		};
+		let transfer = |primitives: &mut Self, input: &str, function: &str| {
+			let functions = ["R", "G", "B"].map(|channel| format!("<feFunc{channel} {function} />")).concat();
+			primitives.push("feComponentTransfer", &format!(r#"in="{input}" {space}"#), &functions)
+		};
+		let blend = |primitives: &mut Self, source: &str, backdrop: &str, mode: &str| primitives.push("feBlend", &format!(r#"in="{source}" in2="{backdrop}" mode="{mode}" {space}"#), "");
+		let composite = |primitives: &mut Self, first: &str, second: &str, operator: &str| primitives.push("feComposite", &format!(r#"in="{first}" in2="{second}" operator="{operator}" {space}"#), "");
+
+		// Straight colors made opaque, so every primitive below blends whole colors
+		let opaque = |primitives: &mut Self, input: &str| primitives.push("feColorMatrix", &format!(r#"in="{input}" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 1" {space}"#), "");
+		let backdrop = opaque(self, image);
+		let source = opaque(self, paint);
+		let doubled = |primitives: &mut Self| transfer(primitives, &source, r#"type="linear" slope="2""#);
+		let doubled_less_one = |primitives: &mut Self| transfer(primitives, &source, r#"type="linear" slope="2" intercept="-1""#);
+
+		// Whichever of the backdrop or source has the lower luma, or the higher if `lighter`
+		let pick_by_luma = |primitives: &mut Self, lighter: bool| {
+			let luma = |primitives: &mut Self, input: &str| {
+				primitives.push(
+					"feColorMatrix",
+					&format!(r#"in="{input}" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.3 0.59 0.11 0 0" {space}"#),
+					"",
+				)
+			};
+			let (backdrop_luma, source_luma) = (luma(primitives, &backdrop), luma(primitives, &source));
+			// Half the difference past a middle, in alpha, which a step turns into where the backdrop wins
+			let difference = arithmetic(primitives, &backdrop_luma, &source_luma, [0., 0.5, -0.5, 0.5]);
+			let steps = if lighter { "0 1" } else { "1 0" };
+			let backdrop_wins = primitives.push(
+				"feComponentTransfer",
+				&format!(r#"in="{difference}" {space}"#),
+				&format!(r#"<feFuncA type="discrete" tableValues="{steps}" />"#),
+			);
+			let kept = composite(primitives, &backdrop, &backdrop_wins, "in");
+			let taken = composite(primitives, &source, &backdrop_wins, "out");
+			arithmetic(primitives, &kept, &taken, [0., 1., 1., 0.])
+		};
+
+		let blended = match blend_mode {
+			BlendMode::LinearBurn => arithmetic(self, &source, &backdrop, [0., 1., 1., -1.]),
+			BlendMode::LinearDodge => arithmetic(self, &source, &backdrop, [0., 1., 1., 0.]),
+			BlendMode::LinearLight => arithmetic(self, &source, &backdrop, [0., 2., 1., -1.]),
+			// The backdrop less the source is one less the inverted backdrop plus the source, which clips at zero where it should
+			BlendMode::Subtract => {
+				let inverted = transfer(self, &backdrop, r#"type="table" tableValues="1 0""#);
+				let sum = arithmetic(self, &source, &inverted, [0., 1., 1., 0.]);
+				transfer(self, &sum, r#"type="table" tableValues="1 0""#)
+			}
+			BlendMode::PinLight => {
+				let (doubled, doubled_less_one) = (doubled(self), doubled_less_one(self));
+				let darkened = blend(self, &doubled, &backdrop, "darken");
+				blend(self, &doubled_less_one, &darkened, "lighten")
+			}
+			// A ramp a 256th wide around where the channels sum to 1
+			BlendMode::HardMix => arithmetic(self, &source, &backdrop, [0., 255., 256., -255.]),
+			// Color Burn by twice the source where it's dark, and Color Dodge by twice it less one where it's light
+			BlendMode::VividLight => {
+				let (doubled, doubled_less_one) = (doubled(self), doubled_less_one(self));
+				let burned = blend(self, &doubled, &backdrop, "color-burn");
+				let dodged = blend(self, &doubled_less_one, &backdrop, "color-dodge");
+				let light = transfer(self, &source, r#"type="discrete" tableValues="0 1""#);
+				let dark = transfer(self, &source, r#"type="discrete" tableValues="1 0""#);
+				let burned = arithmetic(self, &burned, &dark, [1., 0., 0., 0.]);
+				let dodged = arithmetic(self, &dodged, &light, [1., 0., 0., 0.]);
+				arithmetic(self, &burned, &dodged, [0., 1., 1., 0.])
+			}
+			BlendMode::DarkerColor => pick_by_luma(self, false),
+			BlendMode::LighterColor => pick_by_luma(self, true),
+			// Dividing by the paint is Color Dodge by its inverse, which keeps black backdrops black just as Divide does
+			Divide => {
+				let inverted = transfer(self, &source, r#"type="table" tableValues="1 0""#);
+				blend(self, &inverted, &backdrop, "color-dodge")
+			}
+			_ => blend(self, &source, &backdrop, blend_mode.to_svg_style_name()?),
+		};
+		Some((backdrop, blended))
 	}
 
 	/// The coverage tinted `color`.
@@ -707,10 +886,10 @@ impl SvgFilterPrimitives {
 	/// Filters can't read what lies beneath the filtered group, so the shadows and glows blend with each other by their modes but over nothing.
 	fn place_beneath(&mut self, beneath: &mut SvgBeneath, tinted: String, blend_mode: BlendMode, knocks_out: bool) {
 		let stack = if knocks_out { &mut beneath.knocked_out } else { &mut beneath.shown_through };
-		*stack = Some(match (stack.take(), blend_mode.to_svg_style_name()) {
-			(Some(stack), Some(mode)) if blend_mode != BlendMode::Normal => self.push("feBlend", &format!(r#"in="{tinted}" in2="{stack}" mode="{mode}""#), ""),
-			(Some(stack), _) => self.push("feComposite", &format!(r#"in="{tinted}" in2="{stack}" operator="over""#), ""),
-			(None, _) => tinted,
+		*stack = Some(match stack.take() {
+			Some(stack) if blend_mode != BlendMode::Normal => self.blend_over(&tinted, &stack, blend_mode),
+			Some(stack) => self.push("feComposite", &format!(r#"in="{tinted}" in2="{stack}" operator="over""#), ""),
+			None => tinted,
 		});
 	}
 
@@ -1274,6 +1453,25 @@ pub struct SvgRender {
 	/// The images drawn to canvases rather than embedded, by the canvas ID their placeholders name.
 	pub image_data: HashMap<u64, CanvasImage>,
 	indent: usize,
+	/// The groups open around what's drawn next, from the outermost in, where what's drawn so far inside each lies beneath what's drawn next.
+	pub(crate) open_groups: Vec<OpenGroup>,
+	/// The user space of the render's own content, outside every group, once it begins.
+	root_user_to_document: Option<DAffine2>,
+	/// Whether the attributes of the tag being opened isolate its content, and whether they transform it.
+	opening: (bool, bool),
+	/// Whether the item being drawn has its blend mode carried out by a layer blending onto a copy of what lies beneath it (see [`crate::svg_layer_blend`]), so it draws normally itself.
+	pub(crate) blend_handled: bool,
+}
+
+/// A group an SVG render has open, where the content drawn so far inside it lies beneath what's drawn next.
+pub(crate) struct OpenGroup {
+	name: SvgSegment,
+	/// Where the group's content starts among the render's segments.
+	content_start: usize,
+	/// Whether the group isolates what's drawn inside it from what lies beneath it, as opacity, a filter, a mask, a clip path, or a blend mode does.
+	isolates: bool,
+	/// Maps the user space of the group's content into the document, once its content begins.
+	user_to_document: Option<DAffine2>,
 }
 
 impl SvgRender {
@@ -1284,7 +1482,69 @@ impl SvgRender {
 			transform: DAffine2::IDENTITY,
 			image_data: HashMap::new(),
 			indent: 0,
+			open_groups: Vec::new(),
+			root_user_to_document: None,
+			opening: (false, false),
+			blend_handled: false,
 		}
+	}
+
+	/// The mode an item with the blend mode `blend_mode` draws itself in: normal where its layer blends onto a copy of what lies beneath it instead.
+	pub(crate) fn item_blend_mode(&self, blend_mode: BlendMode) -> BlendMode {
+		if self.blend_handled { BlendMode::Normal } else { blend_mode }
+	}
+
+	/// Notes that the content of the innermost open group (or of the render itself) has begun, in the user space in place now.
+	fn note_user_space(&mut self) {
+		let user_space = match self.open_groups.last_mut() {
+			Some(group) => &mut group.user_to_document,
+			None => &mut self.root_user_to_document,
+		};
+		user_space.get_or_insert(self.transform);
+	}
+
+	/// Markup copying what's drawn so far beneath what's drawn next, placed in the current user space, or `None` if nothing is.
+	/// Per the W3C's Backdrop Root, it's everything drawn since the start of the innermost group that isolates what's drawn next, or since the start of the render.
+	/// The groups opened since then are closed in the copy, and each earlier layer blended onto its own copy is referenced rather than copied again.
+	pub(crate) fn backdrop_copy(&mut self) -> Option<String> {
+		self.note_user_space();
+
+		let root = self.open_groups.iter().rposition(|group| group.isolates);
+		let (content_start, root_to_document) = match root {
+			Some(root) => (self.open_groups[root].content_start, self.open_groups[root].user_to_document?),
+			None => (0, self.root_user_to_document?),
+		};
+
+		let mut markup = String::new();
+		for segment in &self.svg[content_start..] {
+			match segment {
+				SvgSegment::Slice(slice) => markup.push_str(slice),
+				SvgSegment::String(string) => markup.push_str(string),
+				SvgSegment::Blended { id, .. } => markup.push_str(&format!(r##"<use href="#{id}" />"##)),
+			}
+		}
+		// Groups alone, like those open around what's drawn next, draw nothing
+		let draws_something = markup.split('<').skip(1).any(|tag| !(tag.starts_with("g ") || tag.starts_with("g>") || tag.starts_with("/g>")));
+		if !draws_something {
+			return None;
+		}
+		let after_root = root.map_or(0, |root| root + 1);
+		for group in self.open_groups[after_root..].iter().rev() {
+			markup.push_str("</");
+			markup.push_str(group.name.as_str());
+			markup.push('>');
+		}
+
+		// The copy lies in the root's user space, which the current user space may be placed in differently
+		if self.transform.matrix2.determinant() == 0. {
+			return None;
+		}
+		let root_to_current = self.transform.inverse() * root_to_document;
+		let matrix = format_transform_matrix(root_to_current);
+		Some(match matrix.is_empty() {
+			true => markup,
+			false => format!(r#"<g transform="{matrix}">{markup}</g>"#),
+		})
 	}
 
 	pub fn indent(&mut self) {
@@ -1341,16 +1601,28 @@ impl SvgRender {
 
 	pub fn parent_tag(&mut self, name: impl Into<SvgSegment>, attributes: impl FnOnce(&mut SvgRenderAttrs), inner: impl FnOnce(&mut Self)) {
 		let name = name.into();
+		self.note_user_space();
 		self.indent();
 		self.svg.push("<".into());
 		self.svg.push(name.clone());
 		// Wraps `self` in a newtype (1-tuple) which is then mutated by the `attributes` closure
+		self.opening = (false, false);
 		attributes(&mut SvgRenderAttrs(self));
 		self.svg.push(">".into());
 		let length = self.svg.len();
+
+		// A group transforming its content begins its user space once its content does
+		let (isolates, transforms) = std::mem::take(&mut self.opening);
+		self.open_groups.push(OpenGroup {
+			name: name.clone(),
+			content_start: length,
+			isolates,
+			user_to_document: (!transforms).then_some(self.transform),
+		});
 		self.indent += 1;
 		inner(self);
 		self.indent -= 1;
+		self.open_groups.pop();
 		if self.svg.len() != length {
 			self.indent();
 			self.svg.push("</".into());
@@ -1376,7 +1648,7 @@ impl From<&SvgRenderOutput> for SvgRender {
 			svg_defs: value.svg_defs.clone(),
 			transform: DAffine2::IDENTITY,
 			image_data: value.image_data.clone(),
-			indent: 0,
+			..Self::new()
 		}
 	}
 }
@@ -1949,7 +2221,7 @@ unsafe impl dyn_any::StaticType for dyn Render + Send + Sync {
 fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_state: &mut Option<(u64, MaskType)>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(element) = item.element() else { return };
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+	let blend_mode = render.item_blend_mode(item.attribute_cloned_or_default(ATTR_BLEND_MODE));
 	// This item's declared appearance (if any) cascades to descendants lacking their own
 	let child_render_params = item
 		.attribute::<Appearance>(ATTR_APPEARANCE)
@@ -2060,10 +2332,6 @@ fn render_graphic_item_to_vello<'a>(
 	let render_params = child_render_params.as_ref().unwrap_or(render_params);
 	let compositing = item.compositing(render_params);
 
-	let blend_mode = match render_params.render_mode {
-		RenderMode::Outline => peniko::Mix::Normal,
-		_ => blend_mode_attr.to_peniko(),
-	};
 	let needs_layer = compositing.opacity < 1. || (render_params.render_mode != RenderMode::Outline && blend_mode_attr != BlendMode::default());
 
 	// The bounds are only worth finding for the layers or effects group that need them
@@ -2077,17 +2345,17 @@ fn render_graphic_item_to_vello<'a>(
 		_ => None,
 	};
 
-	let layer = if needs_layer && let Some(rect) = layer_rect {
-		scene.push_layer(
-			peniko::Fill::NonZero,
-			peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver),
-			compositing.opacity,
-			kurbo::Affine::IDENTITY,
-			&rect,
-		);
-		true
-	} else {
-		false
+	// Content without bounds, like a color or gradient layer in the group, blends across the whole scene
+	let layer = match (needs_layer, layer_rect, &bounds) {
+		(true, Some(rect), _) => {
+			scene.push_blend_layer(compositing.blend_mode, compositing.blend_fill, compositing.opacity, Some((kurbo::Affine::IDENTITY, &rect)));
+			true
+		}
+		(true, None, RenderBoundingBox::Infinite) => {
+			scene.push_blend_layer(compositing.blend_mode, compositing.blend_fill, compositing.opacity, None);
+			true
+		}
+		_ => false,
 	};
 
 	// The effects group also covers how far the effects nested inside reach past the content
@@ -2270,13 +2538,34 @@ impl Render for Graphic {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		match self {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
-			Graphic::Graphic(item) => render_graphic_item_svg(ItemRef::Item(item), false, &mut None, render, render_params),
-			Graphic::Vector(item) => render_vector_item_svg(ItemRef::Item(item), false, &mut None, render, render_params),
-			Graphic::RasterCPU(item) => render_raster_cpu_item_svg(ItemRef::Item(item), render, render_params),
-			Graphic::RasterGPU(item) => render_raster_gpu_item_svg(ItemRef::Item(item), render, render_params),
-			Graphic::Color(item) => render_color_item_svg(ItemRef::Item(item), render, render_params),
-			Graphic::Gradient(item) => render_gradient_item_svg(ItemRef::Item(item), render, render_params),
-			Graphic::Text(item) => render_text_item_svg(ItemRef::Item(item), render, render_params),
+			Graphic::Graphic(item) => {
+				let item = ItemRef::Item(item);
+				render_item_svg_blending(item, render, render_params, |render| render_graphic_item_svg(item, false, &mut None, render, render_params))
+			}
+			Graphic::Vector(item) => {
+				let item = ItemRef::Item(item);
+				render_item_svg_blending(item, render, render_params, |render| render_vector_item_svg(item, false, &mut None, render, render_params))
+			}
+			Graphic::RasterCPU(item) => {
+				let item = ItemRef::Item(item);
+				render_item_svg_blending(item, render, render_params, |render| render_raster_cpu_item_svg(item, render, render_params))
+			}
+			Graphic::RasterGPU(item) => {
+				let item = ItemRef::Item(item);
+				render_item_svg_blending(item, render, render_params, |render| render_raster_gpu_item_svg(item, render, render_params))
+			}
+			Graphic::Color(item) => {
+				let item = ItemRef::Item(item);
+				render_item_svg_blending(item, render, render_params, |render| render_color_item_svg(item, render, render_params))
+			}
+			Graphic::Gradient(item) => {
+				let item = ItemRef::Item(item);
+				render_item_svg_blending(item, render, render_params, |render| render_gradient_item_svg(item, render, render_params))
+			}
+			Graphic::Text(item) => {
+				let item = ItemRef::Item(item);
+				render_item_svg_blending(item, render, render_params, |render| render_text_item_svg(item, render, render_params))
+			}
 			Graphic::GraphicList(list) => list.render_svg(render, render_params),
 			Graphic::VectorList(list) => list.render_svg(render, render_params),
 			Graphic::RasterCPUList(list) => list.render_svg(render, render_params),
@@ -2663,7 +2952,8 @@ impl Render for List<Graphic> {
 
 		for index in 0..self.len() {
 			let next_clips = index + 1 < self.len() && self.element(index + 1).unwrap().had_clip_enabled();
-			render_graphic_item_svg(ItemRef::ListItem(self, index), next_clips, &mut mask_state, render, render_params);
+			let item = ItemRef::ListItem(self, index);
+			render_item_svg_blending(item, render, render_params, |render| render_graphic_item_svg(item, next_clips, &mut mask_state, render, render_params));
 		}
 	}
 
@@ -2716,7 +3006,11 @@ impl Render for List<Graphic> {
 fn render_vector_shape_svg(item: ItemRef<'_, Vector>, vector: &Vector, filtered: bool, folded: Option<&FoldedPaints>, render: &mut SvgRender, render_params: &RenderParams) {
 	let paths = item.attribute::<List<Path>>(ATTR_PATHS).unwrap_or_else(|| no_paths());
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let blend_mode_attr: BlendMode = if filtered { BlendMode::default() } else { item.attribute_cloned_or_default(ATTR_BLEND_MODE) };
+	let blend_mode_attr: BlendMode = if filtered {
+		BlendMode::default()
+	} else {
+		render.item_blend_mode(item.attribute_cloned_or_default(ATTR_BLEND_MODE))
+	};
 	let opacity = if filtered { 1. } else { item.compositing(render_params).opacity_without_effects() };
 
 	// The item's own declared appearance wins over one cascading down from an ancestor
@@ -2977,7 +3271,7 @@ fn render_vector_item_svg(item: ItemRef<'_, Vector>, next_clips: bool, clip_mask
 				.map_or(RenderBoundingBox::None, RenderBoundingBox::Rectangle)
 		});
 		let filtered = filter.is_some();
-		let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+		let blend_mode = render.item_blend_mode(item.attribute_cloned_or_default(ATTR_BLEND_MODE));
 
 		render_svg_through_filter(render, filter, compositing.opacity, blend_mode, |render| {
 			render_vector_shape_svg(item, vector, filtered, folded.as_ref(), render, render_params)
@@ -3067,10 +3361,6 @@ fn render_vector_item_to_vello(
 	let element_affine = Affine::new(element_transform.to_cols_array());
 
 	// If we're using opacity or a blend mode, we need to push a layer
-	let blend_mode = match render_params.render_mode {
-		RenderMode::Outline => peniko::Mix::Normal,
-		_ => blend_mode_attr.to_peniko(),
-	};
 	let mut layer = false;
 
 	// Whether the renderer will engage the stroke-alignment compositing trick (non-Center align on a fully closed path).
@@ -3124,13 +3414,7 @@ fn render_vector_item_to_vello(
 
 	if needs_blend_layer && let Some((layer_affine, layer_rect)) = layer_geometry {
 		layer = true;
-		scene.push_layer(
-			peniko::Fill::NonZero,
-			peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver),
-			opacity,
-			layer_affine,
-			&layer_rect_with_effects(layer_rect),
-		);
+		scene.push_blend_layer(compositing.blend_mode, compositing.blend_fill, opacity, Some((layer_affine, &layer_rect_with_effects(layer_rect))));
 	}
 
 	// Pushed inside the blend layer so the mask cuts this item's own paint rather than the composited result
@@ -3535,7 +3819,10 @@ impl Render for List<Vector> {
 		for index in 0..self.len() {
 			// A clip-flagged item is masked by its nearest preceding unflagged sibling, which a consecutive run shares
 			let next_clips = index + 1 < self.len() && self.attribute_cloned_or_default::<bool>(ATTR_CLIPPING_MASK, index + 1);
-			render_vector_item_svg(ItemRef::ListItem(self, index), next_clips, &mut clip_mask_state, render, render_params);
+			let item = ItemRef::ListItem(self, index);
+			render_item_svg_blending(item, render, render_params, |render| {
+				render_vector_item_svg(item, next_clips, &mut clip_mask_state, render, render_params)
+			});
 		}
 	}
 
@@ -3719,7 +4006,7 @@ fn render_raster_gpu_item_svg(item: ItemRef<'_, Raster<GPU>>, render: &mut SvgRe
 fn render_raster_image_svg<T>(item: ItemRef<'_, T>, image: &Raster<CPU>, coverage: DAffine2, render: &mut SvgRender, render_params: &RenderParams) {
 	let item_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let transform = item_transform * coverage;
-	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+	let blend_mode_attr = render.item_blend_mode(item.attribute_cloned_or_default(ATTR_BLEND_MODE));
 	let compositing = item.compositing(render_params);
 
 	if image.data.is_empty() {
@@ -3831,7 +4118,6 @@ fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut V
 
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params);
-	let blend_mode = blend_mode_attr.to_peniko();
 
 	// Leading adjustments are carried out on a texture of the image as it's drawn, rather than on a render of it in an effects group
 	let mut remaining_effects = Effects::default();
@@ -3854,9 +4140,8 @@ fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut V
 	if (opacity < 1. || (render_params.render_mode != RenderMode::Outline && blend_mode_attr != BlendMode::default()))
 		&& let RenderBoundingBox::Rectangle(bounds) = whole_bounds()
 	{
-		let blending = peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver);
 		let rect = inflate_bounds(bounds, compositing.reach_around(bounds, item_origin(item, transform)));
-		scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &rect);
+		scene.push_blend_layer(compositing.blend_mode, compositing.blend_fill, opacity, Some((kurbo::Affine::IDENTITY, &rect)));
 		layer = true;
 	}
 
@@ -3938,7 +4223,8 @@ fn add_unit_square_click_target(transform: DAffine2, click_targets: &mut Vec<Cli
 impl Render for List<Raster<CPU>> {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_raster_cpu_item_svg(ItemRef::ListItem(self, index), render, render_params);
+			let item = ItemRef::ListItem(self, index);
+			render_item_svg_blending(item, render, render_params, |render| render_raster_cpu_item_svg(item, render, render_params));
 		}
 	}
 
@@ -3962,7 +4248,8 @@ impl Render for List<Raster<CPU>> {
 impl Render for List<Raster<GPU>> {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_raster_gpu_item_svg(ItemRef::ListItem(self, index), render, render_params);
+			let item = ItemRef::ListItem(self, index);
+			render_item_svg_blending(item, render, render_params, |render| render_raster_gpu_item_svg(item, render, render_params));
 		}
 	}
 
@@ -4004,10 +4291,6 @@ fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Raster<GPU>>, scene: &mut V
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params);
 	let clip_attr: bool = item.attribute_cloned_or_default(ATTR_CLIPPING_MASK);
-	let blend_mode = match render_params.render_mode {
-		RenderMode::Outline => peniko::Mix::Normal,
-		_ => blend_mode_attr.to_peniko(),
-	};
 
 	let mut layer = false;
 
@@ -4020,9 +4303,8 @@ fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Raster<GPU>>, scene: &mut V
 	if (render_params.render_mode != RenderMode::Outline && any_nondefault)
 		&& let RenderBoundingBox::Rectangle(bounds) = whole_bounds()
 	{
-		let blending = peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver);
 		let rect = inflate_bounds(bounds, compositing.reach_around(bounds, item_origin(item, transform)));
-		scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &rect);
+		scene.push_blend_layer(compositing.blend_mode, compositing.blend_fill, opacity, Some((kurbo::Affine::IDENTITY, &rect)));
 		layer = true;
 	}
 
@@ -4075,7 +4357,8 @@ impl Render for List<brush_types::Stroke> {
 impl Render for List<Color> {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_color_item_svg(ItemRef::ListItem(self, index), render, render_params);
+			let item = ItemRef::ListItem(self, index);
+			render_item_svg_blending(item, render, render_params, |render| render_color_item_svg(item, render, render_params));
 		}
 	}
 
@@ -4089,7 +4372,7 @@ impl Render for List<Color> {
 /// Emits one item of color content as SVG, painting a stand-in for an infinite background.
 fn render_color_item_svg(item: ItemRef<'_, Color>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(color) = item.element() else { return };
-	let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+	let blend_mode = render.item_blend_mode(item.attribute_cloned_or_default(ATTR_BLEND_MODE));
 	let opacity_attr: f64 = item.attribute_cloned_or(ATTR_OPACITY, 1.);
 	let opacity_fill_attr: f64 = item.attribute_cloned_or(ATTR_OPACITY_FILL, 1.);
 	render.leaf_tag("polyline", |attributes| {
@@ -4120,14 +4403,13 @@ fn render_color_item_to_vello(item: ItemRef<'_, Color>, scene: &mut VelloSceneBu
 	let Some(color) = item.element() else { return };
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params);
-	let blend_mode = blend_mode_attr.to_peniko();
 	let opacity = compositing.opacity;
 
 	let vello_color = SRGBA8::from(*color).to_peniko_color();
 
 	let mut layer = false;
 	if opacity < 1. || blend_mode_attr != BlendMode::default() {
-		scene.push_viewport_layer(peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver), opacity);
+		scene.push_blend_layer(compositing.blend_mode, compositing.blend_fill, opacity, None);
 		layer = true;
 	}
 
@@ -4197,7 +4479,10 @@ impl Render for List<Gradient> {
 		let thumbnail_rect = gradient_thumbnail_rect(render_params);
 
 		for index in 0..self.len() {
-			render_gradient_item_svg_with_thumbnail_rect(ItemRef::ListItem(self, index), thumbnail_rect, render, render_params);
+			let item = ItemRef::ListItem(self, index);
+			render_item_svg_blending(item, render, render_params, |render| {
+				render_gradient_item_svg_with_thumbnail_rect(item, thumbnail_rect, render, render_params)
+			});
 		}
 	}
 
@@ -4228,7 +4513,7 @@ impl Render for List<Gradient> {
 fn render_gradient_item_svg_with_thumbnail_rect(item: ItemRef<'_, Gradient>, thumbnail_rect: Option<(DVec2, DVec2)>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(gradient) = item.element() else { return };
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let blend_mode: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+	let blend_mode = render.item_blend_mode(item.attribute_cloned_or_default(ATTR_BLEND_MODE));
 	let opacity_attr: f64 = item.attribute_cloned_or(ATTR_OPACITY, 1.);
 	let opacity_fill_attr: f64 = item.attribute_cloned_or(ATTR_OPACITY_FILL, 1.);
 	let shape = GradientShape::of(item);
@@ -4309,7 +4594,6 @@ fn render_gradient_item_to_vello(item: ItemRef<'_, Gradient>, scene: &mut VelloS
 		let compositing = item.compositing(render_params);
 		let gradient_transform = parent_transform * transform;
 
-		let blend_mode = blend_mode_attr.to_peniko();
 		let opacity = compositing.opacity;
 
 		let settings = gradient_settings_from_item(item);
@@ -4319,7 +4603,7 @@ fn render_gradient_item_to_vello(item: ItemRef<'_, Gradient>, scene: &mut VelloS
 
 		let mut layer = false;
 		if opacity < 1. || blend_mode_attr != BlendMode::default() {
-			scene.push_viewport_layer(peniko::BlendMode::new(blend_mode, peniko::Compose::SrcOver), opacity);
+			scene.push_blend_layer(compositing.blend_mode, compositing.blend_fill, opacity, None);
 			layer = true;
 		}
 
@@ -4599,7 +4883,7 @@ fn render_text_item_svg(item: ItemRef<'_, String>, render: &mut SvgRender, rende
 
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let compositing = item.compositing(render_params);
-	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
+	let blend_mode_attr = render.item_blend_mode(item.attribute_cloned_or_default(ATTR_BLEND_MODE));
 	let font: Resource = {
 		let f: Resource = item.attribute_cloned_or_default(ATTR_FONT);
 		if f.is_empty() { text_nodes::FALLBACK_FONT_RESOURCE.clone() } else { f }
@@ -4735,11 +5019,10 @@ fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBu
 
 		let needs_layer = opacity < 1. || blend_mode_attr != BlendMode::default();
 		if needs_layer {
-			let blending = peniko::BlendMode::new(blend_mode_attr.to_peniko(), peniko::Compose::SrcOver);
 			let bounds = transformed_bounds();
 			let document_bounds = [DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)];
 			let reach = compositing.reach_around(document_bounds, DVec2::new(affine.translation().x, affine.translation().y));
-			scene.push_layer(peniko::Fill::NonZero, blending, opacity, kurbo::Affine::IDENTITY, &bounds.inflate(reach, reach));
+			scene.push_blend_layer(compositing.blend_mode, compositing.blend_fill, opacity, Some((kurbo::Affine::IDENTITY, &bounds.inflate(reach, reach))));
 		}
 
 		let tilt_tan = letter_tilt.to_radians().tan();
@@ -4817,7 +5100,8 @@ fn add_text_item_click_targets(item: ItemRef<'_, String>, click_targets: &mut Ve
 impl Render for List<String> {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_text_item_svg(ItemRef::ListItem(self, index), render, render_params);
+			let item = ItemRef::ListItem(self, index);
+			render_item_svg_blending(item, render, render_params, |render| render_text_item_svg(item, render, render_params));
 		}
 	}
 
@@ -4842,6 +5126,21 @@ impl Render for List<String> {
 pub enum SvgSegment {
 	Slice(&'static str),
 	String(String),
+	/// A layer's blend onto a copy of what lies beneath it, which copies of what lies beneath later content reference by its `id` rather than copy again (see [`crate::svg_layer_blend`]).
+	Blended {
+		id: String,
+		markup: String,
+	},
+}
+
+impl SvgSegment {
+	pub fn as_str(&self) -> &str {
+		match self {
+			SvgSegment::Slice(slice) => slice,
+			SvgSegment::String(string) => string,
+			SvgSegment::Blended { markup, .. } => markup,
+		}
+	}
 }
 
 impl From<String> for SvgSegment {
@@ -4864,10 +5163,7 @@ impl RenderSvgSegmentList for Vec<SvgSegment> {
 	fn to_svg_string(&self) -> String {
 		let mut result = String::new();
 		for segment in self.iter() {
-			result.push_str(match segment {
-				SvgSegment::Slice(x) => x,
-				SvgSegment::String(x) => x,
-			});
+			result.push_str(segment.as_str());
 		}
 		result
 	}
@@ -4884,7 +5180,18 @@ impl SvgRenderAttrs<'_> {
 		self.0.svg.push("\"".into());
 	}
 	pub fn push(&mut self, name: impl Into<SvgSegment>, value: impl Into<SvgSegment>) {
-		self.push_complex(name, move |renderer| renderer.svg.push(value.into()));
+		let (name, value) = (name.into(), value.into());
+
+		// Whether the attribute makes the group it's on isolate its content, which the content inside it blends within, or transforms its content
+		let (isolates, transforms) = &mut self.0.opening;
+		match name.as_str() {
+			"opacity" | "filter" | "mask" | "clip-path" => *isolates = true,
+			"style" if (value.as_str().contains("mix-blend-mode") && !value.as_str().contains("mix-blend-mode: normal")) || value.as_str().contains("isolation") => *isolates = true,
+			"transform" => *transforms = true,
+			_ => {}
+		}
+
+		self.push_complex(name, move |renderer| renderer.svg.push(value));
 	}
 	pub fn push_val(&mut self, value: impl Into<SvgSegment>) {
 		self.0.svg.push(value.into());
@@ -5380,5 +5687,60 @@ mod tests {
 		let [red, green, blue, _] = canvas.raster.data[0].to_gamma_srgb_channels();
 		assert!((red - green).abs() < 1e-3 && (green - blue).abs() < 1e-3, "expected gray, got {:?}", [red, green, blue]);
 		assert_eq!(render_canvas_images().keys().collect::<Vec<_>>(), first.keys().collect::<Vec<_>>());
+	}
+
+	/// A list of 10 by 10 squares filled with each color, in the blend mode at the fill given with it, each moved 5 right of the one before.
+	fn blended_squares(squares: &[(Color, BlendMode, f64)]) -> List<Graphic> {
+		squares
+			.iter()
+			.enumerate()
+			.map(|(index, &(color, blend_mode, fill))| {
+				let mut item = Vector::item_from_bezpath(&kurbo::Rect::new(0., 0., 10., 10.).to_path(0.1));
+				item.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(color))));
+				item.set_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(5. * index as f64, 0.)));
+				item.set_attribute(ATTR_BLEND_MODE, blend_mode);
+				item.set_attribute(ATTR_OPACITY_FILL, fill);
+				Item::new_from_element(Graphic::VectorList(List::new_from_item(item)))
+			})
+			.collect()
+	}
+
+	#[test]
+	fn svg_layers_in_modes_css_lacks_blend_onto_a_copy_of_what_lies_beneath() {
+		let render_list = |list: &List<Graphic>| {
+			let mut render = SvgRender::new();
+			list.render_svg(&mut render, &RenderParams::default());
+			(render.svg.to_svg_string(), render.svg_defs)
+		};
+		let gray = Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.);
+		let orange = Color::from_gamma_srgb_channels(1., 0.5, 0., 1.);
+
+		// A Linear Dodge layer over a gray one draws itself normally, with its blend built over a copy of the gray square
+		let (svg, defs) = render_list(&blended_squares(&[(gray, BlendMode::Normal, 1.), (orange, BlendMode::LinearDodge, 1.)]));
+		assert!(
+			!svg.contains("mix-blend-mode: plus") && svg.contains("layer-blend-result-") && defs.contains("layer-blend-recolor-"),
+			"{svg}"
+		);
+		let copies = svg.matches(r##"fill="#808080""##).count();
+		assert!(copies >= 2, "the gray square is drawn and copied beneath the blend: {svg}");
+
+		// A second blended layer references the first's blend in its copy rather than copying it again
+		let (svg, _) = render_list(&blended_squares(&[
+			(gray, BlendMode::Normal, 1.),
+			(orange, BlendMode::LinearDodge, 1.),
+			(gray, BlendMode::Subtract, 1.),
+		]));
+		assert_eq!(svg.matches("<g id=\"layer-blend-result-").count(), 2, "{svg}");
+		assert!(svg.contains(r##"<use href="#layer-blend-result-"##), "{svg}");
+
+		// With nothing beneath, a layer draws as it is, faded by a fill it would move toward neutral, and a mode CSS has draws natively at a full fill
+		let (svg, _) = render_list(&blended_squares(&[(orange, BlendMode::LinearDodge, 0.5)]));
+		assert!(!svg.contains("layer-blend-result-") && svg.contains(r#"<g opacity="0.5">"#), "{svg}");
+		let (svg, _) = render_list(&blended_squares(&[(gray, BlendMode::Normal, 1.), (orange, BlendMode::ColorDodge, 1.)]));
+		assert!(!svg.contains("layer-blend-result-") && svg.contains("mix-blend-mode: color-dodge"), "{svg}");
+
+		// Below a full fill, Color Dodge blends onto the copy too, leaving its fill to the blend
+		let (svg, _) = render_list(&blended_squares(&[(gray, BlendMode::Normal, 1.), (orange, BlendMode::ColorDodge, 0.5)]));
+		assert!(svg.contains("layer-blend-result-") && svg.contains("layer-blend-fill-shown-"), "{svg}");
 	}
 }

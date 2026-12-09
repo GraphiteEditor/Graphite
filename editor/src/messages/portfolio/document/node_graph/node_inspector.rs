@@ -1328,7 +1328,7 @@ pub fn blend_mode_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Layout
 		return LayoutGroup::row(vec![]);
 	};
 	if let Some(&TaggedValue::BlendMode(blend_mode)) = input.as_non_exposed_value() {
-		let entries = BlendMode::list_svg_subset()
+		let entries = BlendMode::list()
 			.iter()
 			.map(|category| {
 				category
@@ -1345,9 +1345,7 @@ pub fn blend_mode_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Layout
 
 		widgets.extend_from_slice(&[
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			DropdownInput::new(entries)
-				.selected_index(blend_mode.index_in_list_svg_subset().map(|index| index as u32))
-				.widget_instance(),
+			DropdownInput::new(entries).selected_index(blend_mode.index_in_list().map(|index| index as u32)).widget_instance(),
 		]);
 	}
 	LayoutGroup::row(widgets).with_tooltip_description("Formula used for blending.")

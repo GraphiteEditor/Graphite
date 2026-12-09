@@ -59,6 +59,19 @@ pub trait EffectsRenderer: Send {
 	/// A straight-alpha texture of the size of the CPU `raster`, with `adjustments` carried out on its pixels, kept for as long as they're drawn that way.
 	/// `None` if they can't be carried out.
 	fn adjust_raster(&mut self, raster: &Raster<CPU>, adjustments: &[Adjustment]) -> Option<Texture>;
+
+	/// Renders a drawn `scene`, with the `images` it draws, into a premultiplied gamma-encoded texture of its size for Vello GPU to sample as it is.
+	/// A failed render hands the scene back as it was drawn.
+	fn render_drawn(&mut self, scene: vello_gpu::Scene, _images: &[SceneImage], _max_texture_size: u32) -> Result<Texture, vello_gpu::Scene> {
+		Err(scene)
+	}
+
+	/// The premultiplied `layer` blended by `blend_mode` onto the premultiplied `backdrop` beneath it, as what the layer then draws normally over it, in a texture of the layer's size.
+	/// `layer_to_backdrop` places the layer's pixels among the backdrop's, and `strength` moves the layer toward the mode's neutral color where it does that
+	/// (see [`BlendMode::strength_moves_toward_neutral`](core_types::blending::BlendMode::strength_moves_toward_neutral)).
+	fn blend_onto_backdrop(&mut self, _layer: &Texture, _backdrop: &Texture, _layer_to_backdrop: glam::DAffine2, _blend_mode: core_types::blending::BlendMode, _strength: f32) -> Option<Texture> {
+		None
+	}
 }
 
 /// What a fill or stroke paints with.
@@ -121,10 +134,29 @@ enum ImageKey {
 	Premultiplied(Texture),
 }
 
-#[derive(Debug)]
 enum Pushed {
 	Layer,
-	Clip,
+	/// A clip, kept so it can begin again in a scene continuing from an image of what's drawn so far (see [`VelloSceneBuilder::backdrop`]).
+	Clip {
+		path: BezPath,
+		transform: Affine,
+		fill_rule: Fill,
+	},
+	/// A layer blending by a mode Vello's layers lack, drawn into a scene of its own until it ends.
+	Blended(Box<BlendedLayer>),
+}
+
+/// A layer blending by a mode Vello's layers lack, which its content is drawn apart from, holding the scene it's drawn over to continue once it ends.
+struct BlendedLayer {
+	scene: vello_gpu::Scene,
+	images: Vec<SceneImage>,
+	image_ids: HashMap<ImageKey, TextureId>,
+	blend_mode: core_types::blending::BlendMode,
+	/// The fill moving the layer toward the mode's neutral color, or 1.
+	strength: f32,
+	alpha: f32,
+	/// Whether the layer's content is cut to a clip, which ends with it.
+	clipped: bool,
 }
 
 impl std::fmt::Debug for VelloSceneBuilder<'_> {
@@ -230,6 +262,48 @@ impl<'a> VelloSceneBuilder<'a> {
 		self.scene.fill_rect(&Rect::new(0., 0., self.width() as f64, self.height() as f64));
 	}
 
+	/// Begins an isolated layer blending by `blend_mode` at `alpha`, clipped to `clip` given in the space of `transform`, or covering the whole scene without one. Must be balanced by [`Self::pop_layer`].
+	/// A layer in a mode Vello's layers lack, or at a `fill` below full moving it toward the mode's neutral color (see [`BlendMode::layer_reads_backdrop`]), is drawn apart
+	/// and blended onto an image of what lies beneath it. Where nothing beneath can be read, it draws normally, faded by such a fill.
+	///
+	/// [`BlendMode::layer_reads_backdrop`]: core_types::blending::BlendMode::layer_reads_backdrop
+	pub fn push_blend_layer(&mut self, blend_mode: core_types::blending::BlendMode, fill: f32, alpha: f32, clip: Option<(Affine, &Rect)>) {
+		use crate::to_peniko::BlendModeExt;
+
+		let push = |builder: &mut Self, mix: peniko::Mix, alpha: f32| match clip {
+			Some((transform, clip)) => builder.push_layer(Fill::NonZero, BlendMode::new(mix, peniko::Compose::SrcOver), alpha, transform, clip),
+			None => builder.push_viewport_layer(BlendMode::new(mix, peniko::Compose::SrcOver), alpha),
+		};
+
+		let strength = if blend_mode.fill_moves_layer_toward_neutral() { fill.clamp(0., 1.) } else { 1. };
+		if !blend_mode.layer_reads_backdrop(strength) {
+			return push(self, blend_mode.to_peniko(), alpha);
+		}
+		if !self.backdrop_readable() {
+			return push(self, peniko::Mix::Normal, alpha * strength);
+		}
+
+		// The content is drawn into a scene of its own, which the scene drawn so far waits under until the layer ends
+		let fresh = vello_gpu::Scene::new(self.width(), self.height());
+		let scene = std::mem::replace(&mut self.scene, fresh);
+		let images = std::mem::take(&mut self.images);
+		let image_ids = std::mem::take(&mut self.image_ids);
+		if let Some((transform, clip)) = clip {
+			self.scene.set_transform(self.view * transform);
+			self.scene.set_fill_rule(Fill::NonZero);
+			self.scene.push_clip_path(&finite_path(&clip.to_path(SHAPE_TOLERANCE)));
+		}
+		self.pushed.push(Pushed::Blended(Box::new(BlendedLayer {
+			scene,
+			images,
+			image_ids,
+			blend_mode,
+			strength,
+			alpha,
+			clipped: clip.is_some(),
+		})));
+	}
+
 	/// Begins an isolated layer clipped to `clip`, given in the space of `transform`. Must be balanced by [`Self::pop_layer`].
 	pub fn push_layer(&mut self, fill_rule: Fill, blend_mode: impl Into<BlendMode>, alpha: f32, transform: Affine, clip: &impl Shape) {
 		self.scene.set_transform(self.view * transform);
@@ -247,19 +321,127 @@ impl<'a> VelloSceneBuilder<'a> {
 
 	/// Clips the content that follows to `clip`, given in the space of `transform`, without isolating it. Must be balanced by [`Self::pop_layer`].
 	pub fn push_clip_layer(&mut self, fill_rule: Fill, transform: Affine, clip: &impl Shape) {
-		self.scene.set_transform(self.view * transform);
+		let transform = self.view * transform;
+		let path = finite_path(&clip.to_path(SHAPE_TOLERANCE)).into_owned();
+		self.scene.set_transform(transform);
 		self.scene.set_fill_rule(fill_rule);
-		self.scene.push_clip_path(&finite_path(&clip.to_path(SHAPE_TOLERANCE)));
-		self.pushed.push(Pushed::Clip);
+		self.scene.push_clip_path(&path);
+		self.pushed.push(Pushed::Clip { path, transform, fill_rule });
 	}
 
 	/// Ends the most recent layer or clip.
 	pub fn pop_layer(&mut self) {
 		match self.pushed.pop() {
 			Some(Pushed::Layer) => self.scene.pop_layer(),
-			Some(Pushed::Clip) => self.scene.pop_clip(),
+			Some(Pushed::Clip { .. }) => self.scene.pop_clip(),
+			Some(Pushed::Blended(layer)) => self.end_blended_layer(*layer),
 			None => log::error!("A scene ends a layer or clip it never began"),
 		}
+	}
+
+	/// Ends a layer blending by a mode Vello's layers lack: renders its content, continues the scene it's drawn over, and draws the content there blended onto an image of what lies beneath it.
+	fn end_blended_layer(&mut self, layer: BlendedLayer) {
+		if layer.clipped {
+			self.scene.pop_clip();
+		}
+		let content = std::mem::replace(&mut self.scene, layer.scene);
+		let content_images = std::mem::replace(&mut self.images, layer.images);
+		self.image_ids = layer.image_ids;
+
+		let max_texture_size = self.max_texture_size;
+		let Some(renderer) = self.effects_renderer.as_deref_mut() else { return };
+		let Ok(content) = renderer.render_drawn(content, &content_images, max_texture_size) else {
+			log::error!("Failed to render a layer blending by {}", layer.blend_mode);
+			return;
+		};
+
+		// Over nothing readable, the layer shows as it is, faded by a fill it would otherwise move toward neutral
+		let blended = self.backdrop().and_then(|backdrop| {
+			let renderer = self.effects_renderer.as_deref_mut()?;
+			renderer.blend_onto_backdrop(&content, &backdrop, glam::DAffine2::IDENTITY, layer.blend_mode, layer.strength)
+		});
+		let (texture, alpha) = match blended {
+			Some(blended) => (blended, layer.alpha),
+			None => (content, layer.alpha * layer.strength),
+		};
+		self.draw_premultiplied(texture, Affine::IDENTITY, alpha);
+	}
+
+	/// Draws a premultiplied texture Vello GPU samples as it is, its pixels placed in the scene's by `transform`, faded by `alpha`.
+	fn draw_premultiplied(&mut self, texture: Texture, transform: Affine, alpha: f32) {
+		let (width, height) = (texture.width() as f64, texture.height() as f64);
+		if alpha < 1. {
+			self.push_viewport_layer(peniko::Mix::Normal, alpha);
+		}
+
+		self.images.push(SceneImage::Premultiplied(texture));
+		let id = TextureId(self.images.len() as u64 - 1);
+		self.scene.set_transform(transform);
+		self.scene.set_paint(PaintType::Image(Image {
+			image: ImageSource::external_texture(id, TextureRegion::Full, true),
+			sampler: peniko::ImageSampler::new(),
+		}));
+		self.scene.set_paint_transform(Affine::IDENTITY);
+		self.scene.fill_rect(&Rect::new(0., 0., width, height));
+
+		if alpha < 1. {
+			self.pop_layer();
+		}
+	}
+
+	/// The layers and clips begun since the scene being drawn began, from the most recent back, which is the whole render or a layer drawn apart for its blend mode (see [`Self::push_blend_layer`]).
+	fn pushed_in_scene(&self) -> impl Iterator<Item = &Pushed> {
+		self.pushed.iter().rev().take_while(|pushed| !matches!(pushed, Pushed::Blended(_)))
+	}
+
+	/// Whether content drawn now can read what lies beneath it, which it can't inside an isolated layer of Vello's own, where what lies beneath is only the part inside the layer, or without a renderer.
+	/// A layer drawn apart for its blend mode begins a scene of its own, whose content reads only what lies beneath within it.
+	fn backdrop_readable(&self) -> bool {
+		self.effects_renderer.as_ref().is_some_and(|renderer| renderer.renders_effects()) && !self.pushed_in_scene().any(|pushed| matches!(pushed, Pushed::Layer))
+	}
+
+	/// What's drawn so far, which lies beneath what's drawn next, in a premultiplied texture the size of the scene, or `None` where it can't be read (see [`Self::backdrop_readable`]).
+	/// The scene is rendered so far and continues from an image of that render.
+	fn backdrop(&mut self) -> Option<Texture> {
+		if !self.backdrop_readable() {
+			return None;
+		}
+
+		// The clips end for the render, then begin again in the scene continuing it
+		let open_clips = self.pushed_in_scene().count();
+		(0..open_clips).for_each(|_| self.scene.pop_clip());
+
+		let (width, height) = (self.width(), self.height());
+		let max_texture_size = self.max_texture_size;
+		let drawn = std::mem::replace(&mut self.scene, vello_gpu::Scene::new(width, height));
+		let renderer = self.effects_renderer.as_deref_mut()?;
+		let backdrop = match renderer.render_drawn(drawn, &self.images, max_texture_size) {
+			Ok(backdrop) => {
+				self.images.clear();
+				self.image_ids.clear();
+				self.draw_premultiplied(backdrop.clone(), Affine::IDENTITY, 1.);
+				Some(backdrop)
+			}
+			// A failed render leaves the scene to go on drawing what it drew
+			Err(drawn) => {
+				self.scene = drawn;
+				None
+			}
+		};
+
+		let clips: Vec<(BezPath, Affine, Fill)> = (self.pushed_in_scene())
+			.filter_map(|pushed| match pushed {
+				Pushed::Clip { path, transform, fill_rule } => Some((path.clone(), *transform, *fill_rule)),
+				_ => None,
+			})
+			.collect();
+		for (path, transform, fill_rule) in clips.into_iter().rev() {
+			self.scene.set_transform(transform);
+			self.scene.set_fill_rule(fill_rule);
+			self.scene.push_clip_path(&path);
+		}
+
+		backdrop
 	}
 
 	/// Draws an image's rectangle of pixels, from the origin to its width and height, placed by `transform`.
@@ -383,23 +565,25 @@ impl<'a> VelloSceneBuilder<'a> {
 			effect_frame.map(|frame| frame.placed(glam::DAffine2::from_scale(glam::DVec2::splat(resolution)) * glam::DAffine2::from_translation(-glam::DVec2::new(origin.x, origin.y))));
 		let layers = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, content_origin, frame_in_texture, draw_paint, draw);
 
-		// Draw the result where the content was, each layer beneath the content blending by its mode onto what lies beneath it
+		// Draw the result where the content was, each layer beneath the content blending by its mode onto what lies beneath it,
+		// one in a mode Vello's layers lack onto an image of what lies beneath, drawn normally where that can't be read
+		let texture_to_scene = Affine::translate(origin) * Affine::scale(1. / resolution);
 		for (texture, blend_mode) in layers {
+			if blend_mode.reads_backdrop() {
+				let texture_to_backdrop = glam::DAffine2::from_cols_array(&texture_to_scene.as_coeffs());
+				let blended = self.backdrop().and_then(|backdrop| {
+					let renderer = self.effects_renderer.as_deref_mut()?;
+					renderer.blend_onto_backdrop(&texture, &backdrop, texture_to_backdrop, blend_mode, 1.)
+				});
+				self.draw_premultiplied(blended.unwrap_or(texture), texture_to_scene, 1.);
+				continue;
+			}
+
 			let blends = blend_mode != core_types::blending::BlendMode::Normal;
 			if blends {
 				self.push_viewport_layer(crate::to_peniko::BlendModeExt::to_peniko(&blend_mode), 1.);
 			}
-
-			self.images.push(SceneImage::Premultiplied(texture));
-			let id = TextureId(self.images.len() as u64 - 1);
-			self.scene.set_transform(Affine::translate(origin) * Affine::scale(1. / resolution));
-			self.scene.set_paint(PaintType::Image(Image {
-				image: ImageSource::external_texture(id, TextureRegion::Full, true),
-				sampler: peniko::ImageSampler::new(),
-			}));
-			self.scene.set_paint_transform(Affine::IDENTITY);
-			self.scene.fill_rect(&Rect::new(0., 0., size.x as f64, size.y as f64));
-
+			self.draw_premultiplied(texture, texture_to_scene, 1.);
 			if blends {
 				self.pop_layer();
 			}

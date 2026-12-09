@@ -2719,3 +2719,107 @@ fn color_halftones_print_dots_as_dark_as_each_channel() {
 	};
 	assert_eq!(pixel(&tone, size, 50, 50), pixel(&tone, size, 61, 67));
 }
+
+/// Straight 8-bit gamma-encoded channels premultiplied, as the CPU's layer blending takes them.
+fn premultiplied_levels([red, green, blue, alpha]: [u8; 4]) -> [f32; 4] {
+	let alpha = alpha as f32 / 255.;
+	[red as f32 / 255. * alpha, green as f32 / 255. * alpha, blue as f32 / 255. * alpha, alpha]
+}
+
+/// A premultiplied pixel as straight 8-bit levels, unrounded.
+fn straight_levels([red, green, blue, alpha]: [f32; 4]) -> [f32; 4] {
+	let unpremultiplied = |channel: f32| if alpha > 0. { channel / alpha * 255. } else { 0. };
+	[unpremultiplied(red), unpremultiplied(green), unpremultiplied(blue), alpha * 255.]
+}
+
+#[test]
+fn layers_in_modes_vello_lacks_blend_onto_what_lies_beneath_as_on_the_cpu() {
+	use core_types::blending::BlendMode;
+	use raster_kernels::layer_blending::blend_layer_pixel;
+
+	let size = UVec2::new(64, 32);
+	let opaque_backdrop = [51, 153, 115, 255];
+	let translucent_backdrop = [217, 26, 128, 128];
+	let layer = [217, 77, 153, 191];
+	let color = |[red, green, blue, alpha]: [u8; 4]| Color::from_rgba8(red, green, blue, alpha);
+
+	let reading = BlendMode::list().into_iter().flatten().copied().filter(BlendMode::reads_backdrop).map(|blend_mode| (blend_mode, 1.));
+	let below_full_fill = [BlendMode::ColorDodge, BlendMode::ColorBurn, BlendMode::LinearDodge, BlendMode::HardMix].map(|blend_mode| (blend_mode, 0.4));
+	for (blend_mode, fill) in reading.chain(below_full_fill) {
+		// An opaque backdrop on the left, a translucent one on the right, and the layer over both
+		let Some(pixels) = render(size, |scene| {
+			scene.fill(Fill::NonZero, Affine::IDENTITY, color(opaque_backdrop), None, &Rect::new(0., 0., 32., 32.));
+			scene.fill(Fill::NonZero, Affine::IDENTITY, color(translucent_backdrop), None, &Rect::new(32., 0., 64., 32.));
+			scene.push_blend_layer(blend_mode, fill, 1., Some((Affine::IDENTITY, &Rect::new(0., 0., 64., 32.))));
+			scene.fill(Fill::NonZero, Affine::IDENTITY, color(layer), None, &Rect::new(8., 8., 56., 24.));
+			scene.pop_layer();
+		}) else {
+			return;
+		};
+
+		for (backdrop, x) in [(opaque_backdrop, 16), (translucent_backdrop, 48)] {
+			let expected = straight_levels(blend_layer_pixel(premultiplied_levels(layer), premultiplied_levels(backdrop), blend_mode, fill));
+			let rendered = pixel(&pixels, size, x, 16);
+			for channel in 0..4 {
+				assert!(
+					(rendered[channel] as f32 - expected[channel]).abs() <= 3.,
+					"{blend_mode} at fill {fill} over {backdrop:?}: {rendered:?} rather than {expected:?}"
+				);
+			}
+		}
+	}
+}
+
+#[test]
+fn layers_in_modes_vello_lacks_draw_normally_where_nothing_beneath_can_be_read() {
+	use core_types::blending::BlendMode;
+
+	let size = UVec2::new(16, 16);
+	let square = Rect::new(0., 0., 16., 16.);
+
+	// Inside an isolated layer of Vello's own, a Linear Dodge layer draws normally, faded by the fill it would otherwise move toward black
+	let Some(pixels) = render(size, |scene| {
+		scene.fill(Fill::NonZero, Affine::IDENTITY, BLUE, None, &square);
+		scene.push_layer(Fill::NonZero, peniko::Mix::Multiply, 1., Affine::IDENTITY, &square);
+		scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square);
+		scene.push_blend_layer(BlendMode::LinearDodge, 0.5, 1., Some((Affine::IDENTITY, &square)));
+		scene.fill(Fill::NonZero, Affine::IDENTITY, RED, None, &square);
+		scene.pop_layer();
+		scene.pop_layer();
+	}) else {
+		return;
+	};
+
+	// Half the red over the white, multiplied onto the blue, where adding it to the white would leave the blue whole
+	let [red, green, blue, alpha] = pixel(&pixels, size, 8, 8);
+	assert!(red == 0 && green == 0 && blue.abs_diff(128) <= 2 && alpha == 255, "{:?}", [red, green, blue, alpha]);
+}
+
+#[test]
+fn shadows_in_modes_vello_lacks_blend_onto_what_lies_beneath() {
+	use core_types::blending::BlendMode;
+
+	// A gray backdrop with a white square casting a hard Linear Burn shadow of half gray down and to the right
+	let size = UVec2::new(64, 64);
+	let gray = core_types::Color::from_rgbaf32_unchecked(0.5, 0.5, 0.5, 1.);
+	let mut shadow = drop_shadow(gray, glam::DVec2::splat(16.), 0., 0.);
+	if let graphic_types::EffectOperation::DropShadow { blend_mode, .. } = &mut shadow {
+		*blend_mode = BlendMode::LinearBurn;
+	}
+	let effects = graphic_types::Effects::from_operations([shadow]);
+	let square = Rect::new(8., 8., 32., 32.);
+	let backdrop = Color::from_rgb8(153, 153, 153);
+	let Some(pixels) = render(size, |scene| {
+		scene.fill(Fill::NonZero, Affine::IDENTITY, backdrop, None, &Rect::new(0., 0., 64., 64.));
+		scene.draw_effects(&effects, 1., Some(square), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
+		});
+	}) else {
+		return;
+	};
+
+	// Linear Burn of the backdrop by the shadow's gray, which normal compositing would leave lighter
+	let expected = (153. / 255. + 188. / 255. - 1.) * 255.;
+	let shaded = pixel(&pixels, size, 44, 44);
+	assert!((shaded[0] as f32 - expected).abs() <= 3., "{shaded:?} rather than {expected}");
+}

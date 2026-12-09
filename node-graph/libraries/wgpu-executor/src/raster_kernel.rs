@@ -509,6 +509,48 @@ mod tests {
 		});
 	}
 
+	#[test]
+	fn every_blend_mode_overlays_alike_on_the_cpu_and_gpu() {
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			// A row of grays from black to white, overlaid by colors across both halves of the modes splitting at middle gray, like Vivid Light,
+			// with Hard Mix left out for its steep ramp where the channels sum to one
+			let steps = 11;
+			let backdrops: Vec<Color> = (0..steps)
+				.map(|step| step as f32 / (steps - 1) as f32)
+				.map(|value| Color::from_rgbaf32_unchecked(value, value, value, 1.))
+				.collect();
+			let image: Raster<GPU> = Raster::new_cpu(Image {
+				width: steps,
+				height: 1,
+				data: backdrops.clone(),
+			})
+			.convert(Footprint::DEFAULT, executor.clone());
+
+			let modes = BlendMode::list().into_iter().flatten().copied();
+			for blend_mode in modes.filter(|blend_mode| *blend_mode != BlendMode::HardMix) {
+				for source in [0., 0.1, 0.25, 0.4, 0.6, 0.75, 0.9, 1.] {
+					let adjustment = Adjustment::ColorOverlay {
+						color: Color::from_rgbaf32_unchecked(source, source * 0.8, source * 0.6, 1.),
+						blend_mode,
+						opacity: 100.,
+					};
+					let adjusted = adjust_raster(&adjustment, image.clone(), &pipeline).unwrap();
+					let adjusted: Raster<CPU> = adjusted.convert(Footprint::DEFAULT, executor.clone()).await;
+
+					for (color, actual) in backdrops.iter().zip(&adjusted.data().data) {
+						let expected = adjust_color(&adjustment, *color);
+						let difference = (expected.to_vec4() - actual.to_vec4()).abs().max_element();
+						assert!(difference < 2e-3, "{blend_mode} of {source} over {color:?} gives {actual:?} on the GPU but {expected:?} on the CPU");
+					}
+				}
+			}
+		});
+	}
+
 	fn noise(seed: i64, noise_type: NoiseType, fractal_type: FractalType) -> GeneratorPattern {
 		GeneratorPattern::Noise(NoiseSettings {
 			seed,

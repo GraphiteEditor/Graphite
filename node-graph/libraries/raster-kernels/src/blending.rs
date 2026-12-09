@@ -27,3 +27,20 @@ impl MapColor for ColorOverlay {
 		Wgsl::function(format!("{}\n{}", include_str!("wgsl/blending.wgsl"), include_str!("wgsl/color_overlay.wgsl")))
 	}
 }
+
+/// The blend mode's mix of straight gamma-encoded `backdrop` and `paint` colors, as layers and the effects' pieces blend, matching the GPU's `blend_gamma`.
+pub fn blend_gamma(backdrop: [f32; 3], paint: [f32; 3], blend_mode: BlendMode) -> [f32; 3] {
+	match blend_mode {
+		// The component modes encode the colors they're given themselves
+		BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity => {
+			let color = |[red, green, blue]: [f32; 3]| Color::from_gamma_srgb_channels(red, green, blue, 1.);
+			let [red, green, blue, _] = apply_blend_mode(color(paint), color(backdrop), blend_mode).to_gamma_srgb_channels();
+			[red, green, blue]
+		}
+		_ => {
+			let color = |[red, green, blue]: [f32; 3]| Color::from_rgbaf32_unchecked(red, green, blue, 1.);
+			let blended = apply_blend_mode(color(paint), color(backdrop), blend_mode);
+			[blended.r(), blended.g(), blended.b()].map(|channel| channel.clamp(0., 1.))
+		}
+	}
+}

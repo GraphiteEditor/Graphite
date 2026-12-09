@@ -1,3 +1,6 @@
+// How close to black or white a channel must be for the blend modes with a hard edge there (Color Burn, Color Dodge, and Divide) to treat it as exactly that, matching the CPU's `BLEND_EDGE_TOLERANCE`
+const BLEND_EDGE_TOLERANCE: f32 = 1e-6;
+
 const BLEND_MODE_NORMAL: i32 = 0;
 const BLEND_MODE_DARKEN: i32 = 1;
 const BLEND_MODE_MULTIPLY: i32 = 2;
@@ -41,9 +44,9 @@ fn blend_darken(c_b: f32, c_s: f32) -> f32 {
 }
 
 fn blend_color_burn(c_b: f32, c_s: f32) -> f32 {
-	if c_b == 1. {
+	if abs(c_b - 1.) <= BLEND_EDGE_TOLERANCE {
 		return 1.;
-	} else if c_s == 0. {
+	} else if abs(c_s) <= BLEND_EDGE_TOLERANCE {
 		return 0.;
 	}
 	return 1. - min((1. - c_b) / c_s, 1.);
@@ -54,7 +57,7 @@ fn blend_linear_burn(c_b: f32, c_s: f32) -> f32 {
 }
 
 fn blend_darker_color(color: vec4<f32>, other: vec4<f32>) -> vec4<f32> {
-	let darker = select(other, color, average_rgb_channels(color) <= average_rgb_channels(other));
+	let darker = select(other, color, luma_rec_601_rounded(color.rgb) <= luma_rec_601_rounded(other.rgb));
 
 	return vec4<f32>(darker.rgb, other.a);
 }
@@ -67,8 +70,12 @@ fn blend_lighten(c_b: f32, c_s: f32) -> f32 {
 	return max(c_s, c_b);
 }
 
+// A black backdrop stays black, and any other turns white under a white source, as the W3C formula orders them
 fn blend_color_dodge(c_b: f32, c_s: f32) -> f32 {
-	if c_s == 1. {
+	if abs(c_b) <= BLEND_EDGE_TOLERANCE {
+		return 0.;
+	}
+	if abs(c_s - 1.) <= BLEND_EDGE_TOLERANCE {
 		return 1.;
 	}
 	return min(c_b / (1. - c_s), 1.);
@@ -79,7 +86,7 @@ fn blend_linear_dodge(c_b: f32, c_s: f32) -> f32 {
 }
 
 fn blend_lighter_color(color: vec4<f32>, other: vec4<f32>) -> vec4<f32> {
-	let lighter = select(other, color, average_rgb_channels(color) >= average_rgb_channels(other));
+	let lighter = select(other, color, luma_rec_601_rounded(color.rgb) >= luma_rec_601_rounded(other.rgb));
 
 	return vec4<f32>(lighter.rgb, other.a);
 }
@@ -110,9 +117,9 @@ fn blend_overlay(c_b: f32, c_s: f32) -> f32 {
 
 fn blend_vivid_light(c_b: f32, c_s: f32) -> f32 {
 	if c_s <= 0.5 {
-		return blend_color_burn(2. * c_s, c_b);
+		return blend_color_burn(c_b, 2. * c_s);
 	}
-	return blend_color_dodge(2. * c_s - 1., c_b);
+	return blend_color_dodge(c_b, 2. * c_s - 1.);
 }
 
 fn blend_linear_light(c_b: f32, c_s: f32) -> f32 {
@@ -129,8 +136,15 @@ fn blend_pin_light(c_b: f32, c_s: f32) -> f32 {
 	return blend_lighten(2. * c_s - 1., c_b);
 }
 
+// White where the channels sum to at least 1 and black below, along a ramp a 256th wide at full strength, matching the CPU's `blend_hard_mix`
 fn blend_hard_mix(c_b: f32, c_s: f32) -> f32 {
-	return select(1., 0., blend_linear_light(c_b, c_s) < 0.5);
+	return blend_hard_mix_at_strength(c_b, c_s, 1.);
+}
+
+// Hard Mix of a paint at `strength`, unclamped, whose ramp steepens from none (the backdrop as it is) to a 256th wide at full strength, matching the CPU's `blend_hard_mix_at_strength`
+fn blend_hard_mix_at_strength(c_b: f32, c_s: f32, strength: f32) -> f32 {
+	let steepness = 255. * strength / 256.;
+	return (c_b - steepness * (1. - c_s)) / (1. - steepness);
 }
 
 fn blend_difference(c_b: f32, c_s: f32) -> f32 {
@@ -145,8 +159,12 @@ fn blend_subtract(c_b: f32, c_s: f32) -> f32 {
 	return c_b - c_s;
 }
 
+// A black backdrop stays black, and any other turns white when divided by black
 fn blend_divide(c_b: f32, c_s: f32) -> f32 {
-	if c_b == 0. {
+	if c_b <= BLEND_EDGE_TOLERANCE {
+		return 0.;
+	}
+	if c_s <= BLEND_EDGE_TOLERANCE {
 		return 1.;
 	}
 	return c_b / c_s;

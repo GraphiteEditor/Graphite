@@ -9,6 +9,7 @@ pub mod effects;
 pub mod filters;
 pub mod generators;
 mod kernel;
+pub mod layer_blending;
 pub mod resample;
 
 pub use kernel::*;
