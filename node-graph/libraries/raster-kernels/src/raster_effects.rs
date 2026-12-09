@@ -550,6 +550,16 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 			}
 			// An image of its own has nothing beneath it to blur, or for Blend If to read, which fades the content where it acts
 			EffectOperation::BackgroundBlur { .. } | EffectOperation::BlendIf(_) => {}
+			EffectOperation::Median { radius } => {
+				merge_beneath(&mut full, &mut filled, &mut beneath);
+				let origin = DVec2::new(margin_x as f64, margin_y as f64);
+				let median = |plane: &Plane<[f32; 4]>| {
+					let image = [margin_x..margin_x + width, margin_y..margin_y + height];
+					crate::filter_kernels::median_on_content_grid(plane, radius, pixels_per_length, origin, image)
+				};
+				full = median(&full);
+				filled = filled.map(|filled| median(&filled));
+			}
 			// A solid paint overlay paints within the content alone, like any other paint overlay
 			EffectOperation::Adjustment(Adjustment::ColorOverlay { color, blend_mode, opacity }) => {
 				let painted = premultiplied_gamma_channels(color.with_alpha(color.a() * (opacity / 100.) as f32));

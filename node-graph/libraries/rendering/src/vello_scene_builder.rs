@@ -584,9 +584,12 @@ impl<'a> VelloSceneBuilder<'a> {
 			square && !operation.changes_nothing()
 		});
 		let follows_viewport = is_similarity(effect_to_device.matrix2) && (!has_square_kernel || is_axis_aligned(effect_to_device.matrix2));
-		let (frame_to_device, lengths_to_frame) = match follows_viewport {
-			true => (DAffine2::IDENTITY, effect_to_device.matrix2),
-			false => {
+		// Effects that don't commute with resampling, like a median, work on the content's own grid of a texel to each unit of the effect space, then resample to the view
+		let content_grid_resolution = effects.content_grid_resolution();
+		let (frame_to_device, lengths_to_frame) = match (content_grid_resolution, follows_viewport) {
+			(Some(_), _) => (effect_to_device, DMat2::IDENTITY),
+			(None, true) => (DAffine2::IDENTITY, effect_to_device.matrix2),
+			(None, false) => {
 				let density = largest_stretch(effect_to_device.matrix2);
 				(effect_to_device * DAffine2::from_scale(DVec2::splat(1. / density)), DMat2::from_diagonal(DVec2::splat(density)))
 			}
@@ -647,7 +650,15 @@ impl<'a> VelloSceneBuilder<'a> {
 
 		// A region too large for one texture, or for its memory, renders at a lower resolution, which the blurs and shadows that make it so large hide.
 		// Its size rounds up to a size class so a group that moves between renders keeps reusing the same textures.
-		let resolution = (max_size as f64 / region.width().max(region.height())).min((max_area / region.area()).sqrt()).min(1.);
+		let resolution = (max_size as f64 / region.width().max(region.height())).min((max_area / region.area()).sqrt());
+		let resolution = resolution.min(content_grid_resolution.unwrap_or(1.)).min(1.);
+
+		// A coarsened content grid keeps its texels on one lattice of the effect space, so they don't slide across the content as the view pans
+		if content_grid_resolution.is_some() && resolution < 1. {
+			let snap = |coordinate: f64| (coordinate * resolution).floor() / resolution;
+			region = Rect::new(snap(region.x0), snap(region.y0), region.x1, region.y1);
+		}
+
 		let size_along = |length: f64| ((length * resolution).ceil() as u32).next_multiple_of(EFFECTS_SIZE_CLASS).min(max_size);
 		let size = UVec2::new(size_along(region.width()), size_along(region.height()));
 		let origin = region.origin().to_vec2();

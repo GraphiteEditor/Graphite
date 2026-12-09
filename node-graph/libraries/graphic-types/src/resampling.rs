@@ -1715,10 +1715,10 @@ impl EffectOperation {
 		FrameWarp::of(self).is_some() || warp_of(self).is_some()
 	}
 
-	/// Whether this operation takes the content's frame, which displacements and lattices measure from, unless it changes nothing.
+	/// Whether this operation takes the content's frame, which displacements and lattices measure from and a median reads within, unless it changes nothing.
 	pub fn takes_frame(&self) -> bool {
 		match self {
-			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } | Self::Pixelate { .. } | Self::ColorHalftone { .. } => !self.changes_nothing(),
+			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } | Self::Pixelate { .. } | Self::ColorHalftone { .. } | Self::Median { .. } => !self.changes_nothing(),
 			Self::Twirl { .. }
 			| Self::Pinch { .. }
 			| Self::Spherize { .. }

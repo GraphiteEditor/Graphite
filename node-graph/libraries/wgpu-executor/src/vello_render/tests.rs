@@ -4871,6 +4871,191 @@ fn gpu_neighborhood_extremes_match_the_cpu_kernels() {
 	assert!(strays.is_empty(), "{}", strays.join("\n"));
 }
 
+/// The exact result of a Median of `radius` whole texels on premultiplied `texels` (`width` across) with nothing past their edges: the upper median of each window's alphas,
+/// and of each straight color among the texels with coverage, which the passes hold as half floats. O(texels × radius² log radius).
+fn median_reference(texels: &[[f32; 4]], width: usize, radius: isize) -> Vec<[f32; 4]> {
+	use half::f16;
+
+	let height = (texels.len() / width) as isize;
+	let straight: Vec<[f32; 4]> = (texels.iter())
+		.map(|&[red, green, blue, alpha]| match alpha > 0. {
+			true => [red / alpha, green / alpha, blue / alpha, alpha].map(|value| f16::from_f32(value).to_f32()),
+			false => [0.; 4],
+		})
+		.collect();
+	let upper_median = |mut values: Vec<f32>| {
+		values.sort_by(f32::total_cmp);
+		values[values.len() / 2]
+	};
+
+	(0..texels.len())
+		.map(|index| {
+			let (x, y) = ((index % width) as isize, (index / width) as isize);
+			let mut alphas = Vec::new();
+			let mut colors: [Vec<f32>; 3] = Default::default();
+			for (shift_x, shift_y) in (-radius..=radius).flat_map(|shift_y| (-radius..=radius).map(move |shift_x| (shift_x, shift_y))) {
+				let (read_x, read_y) = (x + shift_x, y + shift_y);
+				let within = (0..width as isize).contains(&read_x) && (0..height).contains(&read_y);
+				let texel = if within { straight[(read_y * width as isize + read_x) as usize] } else { [0.; 4] };
+				alphas.push(texel[3]);
+				if texel[3] > 0. {
+					colors.iter_mut().zip(texel).for_each(|(channel, value)| channel.push(value));
+				}
+			}
+
+			let alpha = upper_median(alphas);
+			if alpha <= 0. || colors[0].is_empty() {
+				return [0.; 4];
+			}
+			let [red, green, blue] = colors.map(upper_median);
+			[red * alpha, green * alpha, blue * alpha, alpha]
+		})
+		.collect()
+}
+
+#[test]
+fn gpu_medians_match_the_exact_reference() {
+	use graphic_types::{EffectOperation, Effects};
+	use half::f16;
+
+	// Random colors, opaque but for a fully transparent band and a translucent one, so some windows rank colors among fewer texels than alphas
+	let (width, height) = (37, 23);
+	let texels: Vec<[f16; 4]> = (0..width * height)
+		.map(|index| {
+			let (x, y) = (index % width, index / width);
+			let alpha = match (x, y) {
+				(10..14, _) => 0.,
+				(_, 5..8) => 0.4,
+				_ => 1.,
+			};
+			let random = |seed: u32| ((index as u32).wrapping_mul(2_654_435_761).wrapping_add(seed.wrapping_mul(40_503)) >> 24) as f32 / 255.;
+			[random(1) * alpha, random(2) * alpha, random(3) * alpha, alpha].map(f16::from_f32)
+		})
+		.collect();
+	let unrounded: Vec<[f32; 4]> = texels.iter().map(|texel| texel.map(f16::to_f32)).collect();
+
+	let mut strays = Vec::new();
+	for radius in [1, 2, 3, 6] {
+		let effects = Effects::from_operations([EffectOperation::Median { radius: radius as f64 + 0.5 }]);
+		let Some(gpu) = gpu_effect_texels(&effects, &texels, width, &[]) else { return };
+		let reference = median_reference(&unrounded, width, radius);
+
+		// In 8-bit levels, within the rounding of half floats
+		let levels = (gpu.iter().zip(&reference))
+			.flat_map(|(gpu, reference)| (0..4).map(|channel| (gpu[channel] - reference[channel]).abs() * 255.))
+			.fold(0_f32, f32::max);
+		if levels > 0.5 {
+			strays.push(format!("a median of radius {radius} strays from the exact one by {levels} levels"));
+		}
+	}
+	assert!(strays.is_empty(), "{}", strays.join("\n"));
+}
+
+#[test]
+fn medians_work_on_an_images_own_pixels_at_any_zoom() {
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::{Item, List};
+	use glam::DVec2;
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::{Effect, EffectOperation, stamp_effect};
+	use rendering::{Render, RenderParams};
+
+	// A square of 2×2 white pixels on black, which a median of radius 1 removes, since it fills under half of each 3×3 window
+	let mut image = Image::new(6, 6, core_types::Color::BLACK);
+	for (x, y) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+		image.data[y * 6 + x] = core_types::Color::WHITE;
+	}
+	let mut item = Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(6.)));
+	stamp_effect(&mut item, Effect::new(&EffectOperation::Median { radius: 1. }));
+	let list = List::new_from_item(item);
+
+	// Zoomed in, a median of the view's pixels would keep the square, which then fills most of each window
+	for zoom in [1., 4.] {
+		let size = UVec2::splat((6. * zoom) as u32);
+		let view = DAffine2::from_scale(DVec2::splat(zoom));
+		let Some(pixels) = render_in_view(size, view, |scene| list.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+			return;
+		};
+		let center = (3. * zoom) as u32;
+		assert_eq!(pixel(&pixels, size, center, center), [0, 0, 0, 255], "at a zoom of {zoom}");
+	}
+}
+
+#[test]
+fn medians_read_within_an_images_rectangle() {
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::{Item, List};
+	use glam::DVec2;
+	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::{Effect, EffectOperation, stamp_effect};
+	use rendering::{Render, RenderParams};
+
+	// An opaque white image a pixel in from the render's corner
+	let placement = DAffine2::from_scale_angle_translation(DVec2::splat(8.), 0., DVec2::ONE);
+	let mut item = Item::new_from_element(Raster::new_cpu(Image::new(8, 8, core_types::Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
+	stamp_effect(&mut item, Effect::new(&EffectOperation::Median { radius: 2. }));
+	let list = List::new_from_item(item);
+
+	let size = UVec2::splat(10);
+	let Some(pixels) = render(size, |scene| list.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+		return;
+	};
+
+	// Its corners keep their pixels, read as if the image were all there is, and nothing spreads past it
+	assert_eq!(pixel(&pixels, size, 1, 1), [255; 4]);
+	assert_eq!(pixel(&pixels, size, 8, 8), [255; 4]);
+	assert_eq!(pixel(&pixels, size, 0, 0)[3], 0);
+	assert_eq!(pixel(&pixels, size, 9, 4)[3], 0);
+}
+
+#[test]
+fn a_median_baked_for_pixel_readers_matches_its_gpu_render() {
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::{Item, List};
+	use glam::DVec2;
+	use graphic_types::raster_types::{CPU, Image, Raster};
+	use graphic_types::{Effect, EffectOperation, stamp_effect};
+	use rendering::{Render, RenderParams};
+
+	// Random colors with a fully transparent band, a pixel in from the render's corner, on the content's own grid and on one coarsened past its largest radius
+	let (width, height) = (40, 30);
+	let data = (0..width * height)
+		.map(|index| {
+			let random = |seed: u32| ((index as u32).wrapping_mul(2_654_435_761).wrapping_add(seed.wrapping_mul(40_503)) >> 24) as f32 / 255.;
+			let alpha = if (12..16).contains(&(index % width)) { 0. } else { 1. };
+			core_types::Color::from_gamma_srgb_channels(random(1), random(2), random(3), alpha)
+		})
+		.collect();
+	let placement = DAffine2::from_scale_angle_translation(DVec2::new(width as f64, height as f64), 0., DVec2::ONE);
+	let image = Item::new_from_element(Raster::new_cpu(Image {
+		width: width as u32,
+		height: height as u32,
+		data,
+	}))
+	.with_attribute(ATTR_TRANSFORM, placement);
+
+	let size = UVec2::new(width as u32 + 2, height as u32 + 2);
+	let draw = |item: Item<Raster<CPU>>| {
+		let list = List::new_from_item(item);
+		render(size, |scene| list.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+	};
+	for radius in [2., 20.] {
+		let mut item = image.clone();
+		stamp_effect(&mut item, Effect::new(&EffectOperation::Median { radius }));
+
+		// A reader bakes the effect into the image's pixels, which must draw as the GPU draws the effect
+		let baked = raster_kernels::evaluate_raster_effects(item.clone());
+		let (Some(gpu), Some(baked)) = (draw(item), draw(baked)) else { return };
+		// Compared premultiplied, since the straight colors of nearly transparent pixels read back in steps as coarse as their alpha, within the rounding of half floats and 8 bits
+		let premultiplied = |[red, green, blue, alpha]: [u8; 4]| [red, green, blue].map(|channel| channel as f32 * alpha as f32 / 255.).into_iter().chain([alpha as f32]);
+		let stray = (gpu.iter().zip(&baked))
+			.flat_map(|(gpu, baked)| premultiplied(*gpu).zip(premultiplied(*baked)).map(|(gpu, baked)| (gpu - baked).abs()))
+			.fold(0_f32, f32::max);
+		assert!(stray <= 3., "a median of radius {radius} baked strays from its GPU render by {stray} levels");
+		assert_ne!(baked, draw(image.clone()).unwrap_or_default(), "the median changes the pixels");
+	}
+}
+
 /// Colors across the RGB cube, among them black, white, grays, and saturated and near-black colors, each opaque, with some also translucent or fully transparent.
 fn adjustment_test_colors() -> Vec<core_types::Color> {
 	const LEVELS: [f32; 12] = [0., 1. / 255., 4. / 255., 0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95, 254. / 255., 1.];
