@@ -11,9 +11,11 @@ use core_types::transfer_curve::TransferCurve;
 use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
-use graphic_types::effects::{BEVEL_FOOT_FADE, operations_reach_around, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset, slope_contour_reshapes};
-use graphic_types::resampling::RadialBlur;
+use graphic_types::effects::{
+	BEVEL_FOOT_FADE, bevel_light, bevel_span, contour_end_slopes, contour_gradient_span, grow_and_tent, operations_reach_around, outline_extents, shadow_offset, slope_contour_reshapes,
+};
 use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, MaskMode, feather_parts, mask_density_line, mask_feather_sigma, masked_radius_blur_levels};
+use graphic_types::resampling::RadialBlur;
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowFill, GlowSource, GlowTechnique, Graphic, OutlineFill};
 use raster_kernels::RasterKernel;
 use raster_kernels::adjustments::{leading_adjustments, preserves_alpha};
@@ -603,9 +605,14 @@ impl<'a> EffectsPass<'a> {
 					self.beneath.push((mode, masked));
 				}
 			}
-			EffectOperation::ConvolutionKernel { .. } | EffectOperation::Emboss { .. } | EffectOperation::FindEdges | EffectOperation::MinimumMaximum { .. } | EffectOperation::Sharpen { .. } | EffectOperation::HighPass { .. } | EffectOperation::Speckle { .. } | EffectOperation::Dissolve { .. } => {
-				self.filter(operation)?
-			}
+			EffectOperation::ConvolutionKernel { .. }
+			| EffectOperation::Emboss { .. }
+			| EffectOperation::FindEdges
+			| EffectOperation::MinimumMaximum { .. }
+			| EffectOperation::Sharpen { .. }
+			| EffectOperation::HighPass { .. }
+			| EffectOperation::Speckle { .. }
+			| EffectOperation::Dissolve { .. } => self.filter(operation)?,
 			EffectOperation::MotionBlur { angle, distance, gamma } => self.motion_blur(angle, distance, gamma)?,
 			EffectOperation::RadialBlur { method, amount, transform, gamma } => self.radial_blur(&RadialBlur::new(method, amount, transform), gamma)?,
 			EffectOperation::Feather { distance } => {
@@ -701,7 +708,12 @@ impl<'a> EffectsPass<'a> {
 	/// How much a feather of `distance` pixels keeps of the full-strength content at each pixel, from 0 to 1 in every channel, as `feather_parts` defines it.
 	/// O(width × height × log(distance)).
 	fn feather_strength(&self, distance: f64) -> Result<Raster<GPU>, NodeError> {
-		let outside = self.run(&FeatherOutside { footprint_alpha: FEATHER_FOOTPRINT_ALPHA }, &[&self.full])?;
+		let outside = self.run(
+			&FeatherOutside {
+				footprint_alpha: FEATHER_FOOTPRINT_ALPHA,
+			},
+			&[&self.full],
+		)?;
 		let (erosion, sigma) = feather_parts(distance);
 		let to_outside = self.nearest_seeds(&outside, erosion + 2., false)?;
 		let eroded = self.run(&FeatherErode { erosion: erosion as f32 }, &[&to_outside, &outside])?;

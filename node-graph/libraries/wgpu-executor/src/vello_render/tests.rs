@@ -1958,7 +1958,11 @@ fn masked_radius_blurs_blur_as_much_as_their_map_is_bright() {
 	let half_width = (0.4 * radius) as i64 as f64;
 	for x in 40..60 {
 		let expected = ((x as f64 - 50. + half_width + 1.) / (2. * half_width + 1.)).clamp(0., 1.);
-		assert!((column(&pixels, x) - expected).abs() < 0.08, "at {x} a gray map box blurs to {} rather than about {expected}", column(&pixels, x));
+		assert!(
+			(column(&pixels, x) - expected).abs() < 0.08,
+			"at {x} a gray map box blurs to {} rather than about {expected}",
+			column(&pixels, x)
+		);
 	}
 }
 
@@ -2025,7 +2029,9 @@ fn convolution_kernels_applied_to_alpha_spread_the_coverage_too() {
 
 	// An even average of three across spreads the square a pixel past its edge at a third of its coverage
 	let average = EffectOperation::convolution_kernel("1 1 1", None, 0., true);
-	let Some(pixels) = render_square_with_effects(vec![average.clone()], 1., 30., 80., size) else { return };
+	let Some(pixels) = render_square_with_effects(vec![average.clone()], 1., 30., 80., size) else {
+		return;
+	};
 	let edge = pixel(&pixels, size, 29, 55);
 	assert!(edge[3].abs_diff(85) <= 1, "past the edge the coverage spreads to {edge:?}");
 	assert!(pixel(&pixels, size, 30, 55)[3].abs_diff(170) <= 1);
@@ -2076,7 +2082,9 @@ fn stylize_filters_show_the_silhouette_and_move_its_coverage() {
 	assert_eq!(pixel(&pixels, size, 9, 55)[3], 0);
 
 	// Solarizing white folds it back down to black
-	let Some(pixels) = render_square(EffectOperation::Adjustment(graphic_types::Adjustment::Solarize)) else { return };
+	let Some(pixels) = render_square(EffectOperation::Adjustment(graphic_types::Adjustment::Solarize)) else {
+		return;
+	};
 	assert_eq!(pixel(&pixels, size, 55, 55), [0, 0, 0, 255]);
 }
 
@@ -2112,7 +2120,9 @@ fn sharpens_and_high_passes_compare_each_pixel_against_the_blur_around_it() {
 	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
 
 	// Under a fill, the sharpened result fades by the share of the coverage the fill left
-	let Some(pixels) = render_square_with_effects(vec![sharpen(2., false)], 0.5, 30., 80., size) else { return };
+	let Some(pixels) = render_square_with_effects(vec![sharpen(2., false)], 0.5, 30., 80., size) else {
+		return;
+	};
 	assert!(pixel(&pixels, size, 55, 55)[3].abs_diff(128) <= 1, "the faded inside is {:?}", pixel(&pixels, size, 55, 55));
 }
 
@@ -2156,7 +2166,9 @@ fn speckle_and_dissolve_scatter_by_their_seeds() {
 	assert!(inside(&gray).iter().all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]));
 
 	// Dissolve shows about half the opaque content fully and hides the rest
-	let Some(dissolved) = render_square(EffectOperation::Dissolve { opacity: 50., seed: 0 }) else { return };
+	let Some(dissolved) = render_square(EffectOperation::Dissolve { opacity: 50., seed: 0 }) else {
+		return;
+	};
 	let pixels = inside(&dissolved);
 	assert!(pixels.iter().all(|pixel| pixel[3] == 0 || *pixel == [255; 4]));
 	let shown = pixels.iter().filter(|pixel| pixel[3] == 255).count();
@@ -2171,19 +2183,28 @@ fn motion_blurs_smear_along_their_line_only() {
 	let motion_blur = |angle, distance| EffectOperation::MotionBlur { angle, distance, gamma: false };
 
 	// Smeared across by 10, the left edge ramps evenly over the line and a pixel, while the top edge stays hard
-	let Some(pixels) = render_square_with_effects(vec![motion_blur(0., 10.)], 1., 30., 80., size) else { return };
+	let Some(pixels) = render_square_with_effects(vec![motion_blur(0., 10.)], 1., 30., 80., size) else {
+		return;
+	};
 	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
 	let ramp: Vec<u8> = (22..40).map(|x| pixel(&pixels, size, x, 55)[3]).collect();
 	assert!(ramp.windows(2).all(|pair| pair[0] <= pair[1]), "the edge ramps up: {ramp:?}");
-	assert!(pixel(&pixels, size, 25, 55)[3] > 0 && pixel(&pixels, size, 24, 55)[3] == 0, "the smear reaches half the line past the edge: {ramp:?}");
+	assert!(
+		pixel(&pixels, size, 25, 55)[3] > 0 && pixel(&pixels, size, 24, 55)[3] == 0,
+		"the smear reaches half the line past the edge: {ramp:?}"
+	);
 	assert!(pixel(&pixels, size, 30, 55)[3].abs_diff(140) < 20, "halfway along the ramp: {ramp:?}");
 	assert_eq!(pixel(&pixels, size, 55, 29)[3], 0);
 	assert_eq!(pixel(&pixels, size, 55, 30), [255; 4]);
 
 	// Negative distances smear like positive ones, and opposite angles alike
-	let Some(negative) = render_square_with_effects(vec![motion_blur(0., -10.)], 1., 30., 80., size) else { return };
+	let Some(negative) = render_square_with_effects(vec![motion_blur(0., -10.)], 1., 30., 80., size) else {
+		return;
+	};
 	assert!(negative == pixels);
-	let Some(opposite) = render_square_with_effects(vec![motion_blur(180., 10.)], 1., 30., 80., size) else { return };
+	let Some(opposite) = render_square_with_effects(vec![motion_blur(180., 10.)], 1., 30., 80., size) else {
+		return;
+	};
 	assert!(opposite == pixels);
 }
 

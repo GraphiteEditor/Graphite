@@ -3,9 +3,9 @@
 use super::{SvgBeneath, SvgFilterPrimitives};
 use glam::DVec2;
 use graphic_types::filters::{AVERAGE_VISIBILITY_RAMP, Convolution, HIGH_PASS_GRAY, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, fill_shifts, noise_extent, unsharp, unsharp_change};
+use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, masked_radius_blur_weight};
 use graphic_types::{EffectOperation, Effects, MaskMode, MinimumMaximumMode};
 use std::collections::BTreeMap;
-use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, masked_radius_blur_weight};
 
 impl SvgFilterPrimitives {
 	/// Places what lies `beneath` under the full-strength content and the faded fill, so a filter after it (a blur, a feather, or a pixel filter) processes them together.
@@ -98,7 +98,6 @@ impl SvgFilterPrimitives {
 	}
 }
 
-
 /// The most weights an `feConvolveMatrix` kernel holds before browsers carry it out with less precision, past which faint pixels don't take the nearest visible colors either.
 const MAX_PRECISE_KERNEL_AREA: usize = 25;
 
@@ -180,7 +179,10 @@ impl SvgFilterPrimitives {
 		let frequency = 1. / unit.max(1e-6);
 		self.push(
 			"feTurbulence",
-			&format!(r#"type="fractalNoise" baseFrequency="{frequency}" numOctaves="1" seed="{}" stitchTiles="noStitch""#, seed.clamp(0, i32::MAX as i64)),
+			&format!(
+				r#"type="fractalNoise" baseFrequency="{frequency}" numOctaves="1" seed="{}" stitchTiles="noStitch""#,
+				seed.clamp(0, i32::MAX as i64)
+			),
 			"",
 		)
 	}
@@ -207,12 +209,12 @@ impl SvgFilterPrimitives {
 		// Shown where the noise in red falls below the opacity's place across its spread from 0.25 to 0.75
 		let cutoff = 0.25 + 0.5 * opacity.clamp(0., 1.);
 		let steps: Vec<&str> = (0..256).map(|level| if (level as f64 + 0.5) / 256. < cutoff { "1" } else { "0" }).collect();
-		let field = self.push(
-			"feColorMatrix",
-			&format!(r#"in="{noise}" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0""#),
-			"",
+		let field = self.push("feColorMatrix", &format!(r#"in="{noise}" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0""#), "");
+		let shown = self.push(
+			"feComponentTransfer",
+			&format!(r#"in="{field}""#),
+			&format!(r#"<feFuncA type="discrete" tableValues="{}" />"#, steps.join(" ")),
 		);
-		let shown = self.push("feComponentTransfer", &format!(r#"in="{field}""#), &format!(r#"<feFuncA type="discrete" tableValues="{}" />"#, steps.join(" ")));
 
 		// The covered pixels made opaque, kept where the field shows them
 		let passing = ["0"].into_iter().chain(std::iter::repeat_n("1", 255)).collect::<Vec<_>>().join(" ");
@@ -339,8 +341,14 @@ impl SvgFilterPrimitives {
 		let squared = self.add(&across, &down);
 
 		// The length is the square root, which darkens white, with an alpha of 1 since the matted colors are opaque
-		let functions = ["R", "G", "B"].map(|channel| format!(r#"<feFunc{channel} type="gamma" amplitude="-1" exponent="0.5" offset="1" />"#)).concat();
-		let edges = self.push("feComponentTransfer", &format!(r#"in="{squared}""#), &(functions + r#"<feFuncA type="linear" slope="0" intercept="1" />"#));
+		let functions = ["R", "G", "B"]
+			.map(|channel| format!(r#"<feFunc{channel} type="gamma" amplitude="-1" exponent="0.5" offset="1" />"#))
+			.concat();
+		let edges = self.push(
+			"feComponentTransfer",
+			&format!(r#"in="{squared}""#),
+			&(functions + r#"<feFuncA type="linear" slope="0" intercept="1" />"#),
+		);
 		self.uncover(&edges, image, Surroundings::Matted(1.))
 	}
 
@@ -394,7 +402,6 @@ pub(super) fn svg_region_reach_beyond(effects: &Effects) -> f64 {
 }
 
 impl SvgFilterPrimitives {
-
 	/// The image's straight colors as the filters read them, opaque where there's one, with faint pixels taking the nearest visible color within `reach` document pixels, `unit` user units each.
 	/// Copies with the visible pixels made opaque and the rest left out stack nearest on top, so each pixel shows the first visible one exactly.
 	fn visible_colors(&mut self, image: &str, reach: f64, unit: f64) -> String {
@@ -549,10 +556,25 @@ mod tests {
 		assert!(edges.contains(r#"type="gamma" amplitude="-1" exponent="0.5" offset="1""#), "{edges}");
 
 		// A fractional radius mixes the morphologies of the whole radii either side, and a minimum widens the region past its erosion
-		let maximum = filter_defs(vec![EffectOperation::MinimumMaximum { radius: 1.5, mode: MinimumMaximumMode::Maximum }], 1.);
-		assert!(maximum.contains(r#"operator="dilate" radius="1 1""#) && maximum.contains(r#"operator="erode" radius="2 2""#), "{maximum}");
+		let maximum = filter_defs(
+			vec![EffectOperation::MinimumMaximum {
+				radius: 1.5,
+				mode: MinimumMaximumMode::Maximum,
+			}],
+			1.,
+		);
+		assert!(
+			maximum.contains(r#"operator="dilate" radius="1 1""#) && maximum.contains(r#"operator="erode" radius="2 2""#),
+			"{maximum}"
+		);
 		assert!(maximum.contains(r#"k2="0.5" k3="0.5""#), "{maximum}");
-		let minimum = filter_defs(vec![EffectOperation::MinimumMaximum { radius: 3., mode: MinimumMaximumMode::Minimum }], 1.);
+		let minimum = filter_defs(
+			vec![EffectOperation::MinimumMaximum {
+				radius: 3.,
+				mode: MinimumMaximumMode::Minimum,
+			}],
+			1.,
+		);
 		assert!(minimum.contains(r#"x="-7" y="-7" width="24" height="24""#), "{minimum}");
 	}
 
@@ -578,7 +600,10 @@ mod tests {
 		// A threshold maps the difference through a table, and Edges Only averages the four neighbors in place of the blur
 		assert!(sharpen(10., false).contains(r#"type="table""#));
 		let edges_only = sharpen(0., true);
-		assert!(edges_only.contains(r#"kernelMatrix="0 0.25 0 0.25 0 0.25 0 0.25 0""#) && !edges_only.contains("feGaussianBlur"), "{edges_only}");
+		assert!(
+			edges_only.contains(r#"kernelMatrix="0 0.25 0 0.25 0 0.25 0 0.25 0""#) && !edges_only.contains("feGaussianBlur"),
+			"{edges_only}"
+		);
 	}
 
 	#[test]
@@ -605,8 +630,18 @@ mod tests {
 
 	#[test]
 	fn svg_motion_blurs_blur_along_each_axis_their_line_spans_and_radial_blurs_leave_the_content_as_it_is() {
-		let motion_blur = filter_defs(vec![EffectOperation::MotionBlur { angle: 0., distance: -12., gamma: false }], 1.);
-		assert!(motion_blur.contains(r#"stdDeviation="3.4641"#) && motion_blur.contains(r#" 0" color-interpolation-filters="linearRGB""#), "{motion_blur}");
+		let motion_blur = filter_defs(
+			vec![EffectOperation::MotionBlur {
+				angle: 0.,
+				distance: -12.,
+				gamma: false,
+			}],
+			1.,
+		);
+		assert!(
+			motion_blur.contains(r#"stdDeviation="3.4641"#) && motion_blur.contains(r#" 0" color-interpolation-filters="linearRGB""#),
+			"{motion_blur}"
+		);
 
 		let radial_blur = filter_defs(
 			vec![EffectOperation::RadialBlur {
