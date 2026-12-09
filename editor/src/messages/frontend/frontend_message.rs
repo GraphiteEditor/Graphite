@@ -160,6 +160,13 @@ pub enum FrontendMessage {
 	UpdateHistoryPanel {
 		state: crate::messages::portfolio::history::utility_types::HistoryPanelState,
 	},
+	/// A History panel step's captured image as straight RGBA pixels.
+	UpdateHistoryThumbnailPixels {
+		id: String,
+		width: u32,
+		height: u32,
+		pixels: serde_bytes::ByteBuf,
+	},
 	UpdateContextMenuInformation {
 		#[serde(rename = "contextMenuInformation")]
 		context_menu_information: Option<ContextMenuInformation>,
