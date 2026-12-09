@@ -72,31 +72,32 @@ impl BlendMode {
 		]
 	}
 
-	/// The subset of [`BlendMode::list()`] that is supported by SVG.
-	pub fn list_svg_subset() -> [&'static [BlendMode]; 6] {
-		use BlendMode::*;
-		[
-			// Normal group
-			&[Normal],
-			// Darken group
-			&[Darken, Multiply, ColorBurn],
-			// Lighten group
-			&[Lighten, Screen, ColorDodge],
-			// Contrast group
-			&[Overlay, SoftLight, HardLight],
-			// Inversion group
-			&[Difference, Exclusion],
-			// Component group
-			&[Hue, Saturation, Color, Luminosity],
-		]
-	}
-
 	pub fn index_in_list(&self) -> Option<usize> {
 		Self::list().iter().flat_map(|x| x.iter()).position(|&blend_mode| blend_mode == *self)
 	}
 
-	pub fn index_in_list_svg_subset(&self) -> Option<usize> {
-		Self::list_svg_subset().iter().flat_map(|x| x.iter()).position(|&blend_mode| blend_mode == *self)
+	/// Whether a layer in this mode reads what lies beneath it to blend, since neither SVG's `mix-blend-mode` nor Vello's layers have the mode.
+	/// The alpha-only utility modes, hidden from the list, draw layers normally.
+	pub fn reads_backdrop(&self) -> bool {
+		self.to_svg_style_name().is_none() && !matches!(self, BlendMode::Erase | BlendMode::Restore | BlendMode::MultiplyAlpha)
+	}
+
+	/// Whether a paint's strength (an effect's opacity, or a layer's fill) moves its color toward the mode's neutral color, which then blends at full strength, rather than fading the blend, for PSD interop.
+	pub fn strength_moves_toward_neutral(&self) -> bool {
+		use BlendMode::*;
+		matches!(self, ColorDodge | LinearDodge | ColorBurn | LinearBurn | VividLight | LinearLight | HardMix)
+	}
+
+	/// Whether a layer's fill moves its content toward the mode's neutral color (see [`Self::strength_moves_toward_neutral`]) rather than fading it, for PSD interop.
+	/// The layer then reads what lies beneath it to blend (see [`Self::layer_reads_backdrop`]).
+	pub fn fill_moves_layer_toward_neutral(&self) -> bool {
+		self.strength_moves_toward_neutral()
+	}
+
+	/// Whether a layer in this mode at this `fill` reads what lies beneath it to blend: in a mode neither SVG's `mix-blend-mode` nor Vello's layers have,
+	/// or below a full fill moving it toward the mode's neutral color, which Color Dodge and Color Burn layers otherwise blend natively without.
+	pub fn layer_reads_backdrop(&self, fill: f32) -> bool {
+		self.reads_backdrop() || (fill < 1. && self.fill_moves_layer_toward_neutral())
 	}
 
 	/// Convert the enum to the CSS string for the blend mode.
@@ -130,11 +131,14 @@ impl BlendMode {
 	}
 
 	/// Renders the blend mode CSS style declaration.
+	/// A mode CSS lacks, which layers read what lies beneath to blend by, draws normally where nothing beneath can be read, as for content without bounds.
 	pub fn render(&self) -> String {
 		format!(
 			r#" mix-blend-mode: {};"#,
 			self.to_svg_style_name().unwrap_or_else(|| {
-				log::warn!("Unsupported blend mode {self:?}");
+				if !self.reads_backdrop() {
+					log::warn!("Unsupported blend mode {self:?}");
+				}
 				"normal"
 			})
 		)
@@ -156,7 +160,7 @@ impl Display for BlendMode {
 			BlendMode::Lighten => write!(f, "Lighten"),
 			BlendMode::Screen => write!(f, "Screen"),
 			BlendMode::ColorDodge => write!(f, "Color Dodge"),
-			BlendMode::LinearDodge => write!(f, "Linear Dodge"),
+			BlendMode::LinearDodge => write!(f, "Linear Dodge (Add)"),
 			BlendMode::LighterColor => write!(f, "Lighter Color"),
 			// Contrast group
 			BlendMode::Overlay => write!(f, "Overlay"),
@@ -247,9 +251,64 @@ pub fn apply_blend_mode(foreground: Color, background: Color, blend_mode: BlendM
 	}
 }
 
+/// How strongly a layer whose fill moves it toward neutral (see [`BlendMode::fill_moves_layer_toward_neutral`]) shows over a backdrop of `backdrop_alpha`: fully over an opaque one,
+/// by its `fill` over nothing, and between, the harmonic mean of the two weighted by that alpha, which shows nothing at no fill.
+pub fn layer_fill_shown(backdrop_alpha: f32, fill: f32) -> f32 {
+	let weighted = (1. - backdrop_alpha) + backdrop_alpha * fill;
+	if weighted <= 0. { 0. } else { (fill / weighted).min(1.) }
+}
+
+/// Like [`apply_blend_mode`], with the foreground at `strength` (from 0 to 1) moved toward the mode's neutral color where it does that (see [`BlendMode::strength_moves_toward_neutral`]),
+/// for the caller to composite at full strength. Other modes take the foreground as it is, for the caller to fade the blend by the strength.
+pub fn apply_blend_mode_at_strength(foreground: Color, background: Color, blend_mode: BlendMode, strength: f32) -> Color {
+	let toward = |neutral: f32| {
+		let moved = |channel: f32| neutral + strength * (channel - neutral);
+		Color::from_rgbaf32_unchecked(moved(foreground.r()), moved(foreground.g()), moved(foreground.b()), foreground.a())
+	};
+
+	match blend_mode {
+		BlendMode::ColorDodge | BlendMode::LinearDodge => apply_blend_mode(toward(0.), background, blend_mode),
+		BlendMode::ColorBurn | BlendMode::LinearBurn => apply_blend_mode(toward(1.), background, blend_mode),
+		BlendMode::VividLight | BlendMode::LinearLight => apply_blend_mode(toward(0.5), background, blend_mode),
+		BlendMode::HardMix => background.blend_rgb(foreground, |backdrop, source| Color::blend_hard_mix_at_strength(backdrop, source, strength)),
+		_ => apply_blend_mode(foreground, background, blend_mode),
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn blend_modes_with_a_hard_edge_take_a_channel_a_hair_off_black_or_white_as_it() {
+		// Color Burn keeps a white backdrop white under any source, and gives black for a black source otherwise
+		for backdrop in [1., 1. - 1e-7, 1. + 2e-7] {
+			assert_eq!(Color::blend_color_burn(backdrop, 0.), 1., "a backdrop of {backdrop}");
+		}
+		for source in [0., 1e-7, -1e-7] {
+			assert_eq!(Color::blend_color_burn(0.5, source), 0., "a source of {source}");
+		}
+
+		// Color Dodge, like Divide, keeps a black backdrop black under any source, even white, and turns any other white under a white source.
+		// Divide also turns any other white under a black source.
+		for backdrop in [0., 1e-7, -1e-7] {
+			assert_eq!(Color::blend_color_dodge(backdrop, 1.), 0., "a backdrop of {backdrop}");
+		}
+		for source in [1., 1. - 1e-7, 1. + 2e-7] {
+			assert_eq!(Color::blend_color_dodge(0.5, source), 1., "a source of {source}");
+		}
+		for backdrop in [0., 1e-7, -1e-7] {
+			assert_eq!(Color::blend_divide(backdrop, 0.5), 0., "a backdrop of {backdrop}");
+		}
+		for source in [0., 1e-7, -1e-7] {
+			assert_eq!(Color::blend_divide(0.5, source), 1., "a source of {source}");
+		}
+
+		// Past the tolerance the modes follow their formulas
+		assert!((Color::blend_color_burn(0.99, 0.5) - 0.98).abs() < 1e-6);
+		assert!((Color::blend_color_dodge(0.25, 0.5) - 0.5).abs() < 1e-6);
+		assert!((Color::blend_divide(0.25, 0.5) - 0.5).abs() < 1e-6);
+	}
 
 	#[test]
 	fn overlay_is_hard_light_with_swapped_operands() {
@@ -310,6 +369,65 @@ mod tests {
 
 		assert!((blended.r() - 0.4).abs() < 1e-5, "red was {}", blended.r());
 		assert!((blended.a() - 1.).abs() < 1e-5, "alpha was {}", blended.a());
+	}
+
+	#[test]
+	fn darker_and_lighter_color_pick_the_whole_color_by_luma() {
+		// Blue's luma (0.11) is below the gray's (0.3), though its mean channel (a third) is above it
+		let blue = Color::from_rgbaf32_unchecked(0., 0., 1., 1.);
+		let gray = Color::from_rgbaf32_unchecked(0.3, 0.3, 0.3, 1.);
+
+		assert_eq!(apply_blend_mode(gray, blue, BlendMode::DarkerColor), blue);
+		assert_eq!(apply_blend_mode(gray, blue, BlendMode::LighterColor), gray);
+		assert_eq!(apply_blend_mode(blue, gray, BlendMode::DarkerColor), blue);
+
+		// Where the lumas tie, the backdrop stays, with the paint's alpha
+		let tied = Color::from_rgbaf32_unchecked(0.3, 0.3, 0.3, 0.5);
+		assert_eq!(apply_blend_mode(tied, gray, BlendMode::DarkerColor), gray.with_alpha(0.5));
+	}
+
+	#[test]
+	fn hard_mix_ramps_steeper_with_strength_to_a_256th_wide_where_the_channels_sum_to_one() {
+		let hard_mix = |backdrop: f32, source: f32, strength: f32| Color::blend_hard_mix_at_strength(backdrop, source, strength).clamp(0., 1.);
+
+		// At full strength, white past a sum of 1 and black short of it, even a level away
+		assert_eq!(hard_mix(0.6, 0.5, 1.), 1.);
+		assert_eq!(hard_mix(0.5, 0.49, 1.), 0.);
+		assert_eq!(hard_mix(0.5, 0.51, 1.), 1.);
+
+		// For PSD interop, half a fill gives clamp(2b - 1 + s), and no strength leaves the backdrop as it is
+		for (backdrop, source) in [(0.5, 0.3), (0.4, 0.4), (0.7, 0.1)] {
+			let half = hard_mix(backdrop, source, 128. / 255.);
+			assert!((half - (2. * backdrop - 1. + source).clamp(0., 1.)).abs() < 0.01, "{backdrop}, {source}: {half}");
+			assert_eq!(hard_mix(backdrop, source, 0.), backdrop);
+		}
+	}
+
+	#[test]
+	fn strength_moves_a_paint_toward_the_modes_neutral_color() {
+		let backdrop = Color::from_rgbaf32_unchecked(0.4, 0.4, 0.4, 1.);
+		let paint = Color::from_rgbaf32_unchecked(0.8, 0.8, 0.8, 1.);
+		let at_half = |blend_mode: BlendMode| apply_blend_mode_at_strength(paint, backdrop, blend_mode, 0.5).r();
+
+		// Half the paint added, the paint halfway to white burned in, and the paint halfway to middle gray lighting
+		assert!((at_half(BlendMode::LinearDodge) - 0.8).abs() < 1e-6, "{}", at_half(BlendMode::LinearDodge));
+		assert!((at_half(BlendMode::LinearBurn) - 0.3).abs() < 1e-6, "{}", at_half(BlendMode::LinearBurn));
+		assert!((at_half(BlendMode::LinearLight) - 0.7).abs() < 1e-6, "{}", at_half(BlendMode::LinearLight));
+
+		// The modes whose strength fades their blend take the paint as it is
+		assert_eq!(at_half(BlendMode::Subtract), apply_blend_mode(paint, backdrop, BlendMode::Subtract).r());
+
+		// Layers read what lies beneath for the ten modes CSS lacks, of which five move their content toward neutral by their fill
+		let reading: Vec<BlendMode> = BlendMode::list().into_iter().flatten().copied().filter(BlendMode::reads_backdrop).collect();
+		assert_eq!(reading.len(), 10);
+		assert_eq!(reading.iter().filter(|blend_mode| blend_mode.fill_moves_layer_toward_neutral()).count(), 5);
+		assert!(!BlendMode::Erase.reads_backdrop());
+
+		// Color Dodge and Color Burn do too below a full fill, which they otherwise blend natively at
+		for blend_mode in [BlendMode::ColorDodge, BlendMode::ColorBurn] {
+			assert!(!blend_mode.reads_backdrop() && !blend_mode.layer_reads_backdrop(1.) && blend_mode.layer_reads_backdrop(0.5) && blend_mode.layer_reads_backdrop(0.));
+		}
+		assert!(!BlendMode::Multiply.layer_reads_backdrop(0.5) && BlendMode::LinearBurn.layer_reads_backdrop(1.));
 	}
 
 	#[test]

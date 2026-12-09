@@ -448,6 +448,47 @@ impl EffectsRenderer for RenderContext<'_> {
 			}
 		}
 	}
+
+	fn render_drawn(&mut self, scene: vello_gpu::Scene, images: &[SceneImage], max_texture_size: u32) -> Result<Texture, vello_gpu::Scene> {
+		let size = UVec2::new(scene.width() as u32, scene.height() as u32);
+		let target = self.executor.request_texture_with_format(size, self.renderer.precise_format);
+
+		match self.submit((scene, images.to_vec()), max_texture_size, &target, TargetAlpha::Premultiplied) {
+			Ok(()) => Ok(target),
+			// The render leaves its scene as it was drawn with the spare ones
+			Err(error) => {
+				log::error!("Vello GPU failed to render content blending by a mode, or what lies beneath it: {error}");
+				let (width, height) = (size.x as u16, size.y as u16);
+				Err(self.canvas.spare_scenes.pop().unwrap_or_else(|| vello_gpu::Scene::new(width, height)))
+			}
+		}
+	}
+
+	fn blend_onto_backdrop(&mut self, layer: &Texture, backdrop: &Texture, layer_to_backdrop: glam::DAffine2, blend_mode: BlendMode, strength: f32) -> Option<Texture> {
+		use crate::raster_kernel::run_raster_kernel_with_format;
+		use crate::shader_runtime::raster_kernel_runtime::RasterKernelInput;
+		use raster_kernels::effects::BlendOntoBackdrop;
+
+		let (layer, backdrop) = (Raster::<GPU>::new_gpu(layer.clone()), Raster::<GPU>::new_gpu(backdrop.clone()));
+		let inputs = vec![
+			RasterKernelInput {
+				raster: &layer,
+				output_to_texel: glam::DAffine2::IDENTITY,
+			},
+			RasterKernelInput {
+				raster: &backdrop,
+				output_to_texel: layer_to_backdrop,
+			},
+		];
+		let kernel = BlendOntoBackdrop { blend_mode, strength };
+		match run_raster_kernel_with_format(&kernel, inputs, layer.size(), self.renderer.precise_format, self.kernels) {
+			Ok(blended) => blended.texture().cloned(),
+			Err(error) => {
+				log::error!("Failed to blend a layer by {blend_mode}: {error}");
+				None
+			}
+		}
+	}
 }
 
 /// Leaves `target` transparent.

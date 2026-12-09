@@ -147,6 +147,23 @@ impl RasterKernel for BlendLayer {
 	}
 }
 
+gpu_params! {
+	/// A layer (input 0) blended by `blend_mode` onto what lies beneath it (input 1), both premultiplied as the passes work with, as what the layer then draws normally over it.
+	/// The `strength` (from 0 to 1) moves the layer toward the mode's neutral color where it does that (see [`BlendMode::strength_moves_toward_neutral`]), and should be 1 for other modes.
+	#[derive(Clone)]
+	pub struct BlendOntoBackdrop {
+		pub blend_mode: BlendMode,
+		pub strength: f32,
+	}
+}
+
+impl RasterKernel for BlendOntoBackdrop {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(blended(include_str!("wgsl/effect_blend_onto_backdrop.wgsl")))
+	}
+}
+
 /// A kernel's source preceded by the blend modes and [`blend_gamma`](../wgsl/effect_blend.wgsl) it calls.
 fn blended(kernel: &str) -> String {
 	format!("{}\n{}\n{kernel}", include_str!("wgsl/blending.wgsl"), include_str!("wgsl/effect_blend.wgsl"))

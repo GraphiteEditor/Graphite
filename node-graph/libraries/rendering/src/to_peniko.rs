@@ -42,7 +42,8 @@ impl BlendModeExt for BlendMode {
 			BlendMode::Saturation => peniko::Mix::Saturation,
 			BlendMode::Color => peniko::Mix::Color,
 			BlendMode::Luminosity => peniko::Mix::Luminosity,
-			_ => todo!(),
+			// Vello lacks the rest, so they draw normally, and layers in those blend onto an image of what lies beneath (see `BlendMode::reads_backdrop`)
+			_ => peniko::Mix::Normal,
 		}
 	}
 }
