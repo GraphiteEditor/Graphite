@@ -78,7 +78,7 @@ impl ApplyEffect for Raster<GPU> {
 	}
 }
 
-fn apply_effect<T: ApplyEffect>(content: Item<T>, operation: EffectOperation, pipeline: Item<WgpuPipelineCache>) -> Result<Item<T>, Interrupt> {
+pub(crate) fn apply_effect<T: ApplyEffect>(content: Item<T>, operation: EffectOperation, pipeline: Item<WgpuPipelineCache>) -> Result<Item<T>, Interrupt> {
 	Ok(T::apply_effect(content, operation, pipeline.element())?)
 }
 

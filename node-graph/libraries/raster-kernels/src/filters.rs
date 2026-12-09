@@ -1,0 +1,138 @@
+//! The kernels of the pixel filters, which read the pixels around each one of the content's premultiplied gamma-encoded image, as the effects' passes work with.
+//! Their taps, each a shift in texels with its weights, are a lookup table so a kernel of any size runs in passes of up to [`MAX_TAPS_PER_PASS`].
+
+use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
+use core_types::Color;
+
+/// The most taps one pass of a filter reads, the most entries a lookup table holds, beyond which further passes add to the sums of those before.
+pub const MAX_TAPS_PER_PASS: usize = 4096;
+
+/// The `taps` (each a shift in texels and two weights) as the lookup table a filter's pass reads, holding an unweighted one where there are none since a table can't be empty.
+pub fn taps_table(taps: &[[f32; 4]]) -> Lut1d {
+	match taps.is_empty() {
+		true => Lut1d(vec![Color::TRANSPARENT]),
+		false => Lut1d(taps.iter().map(|&[x, y, z, w]| Color::from_rgbaf32_unchecked(x, y, z, w)).collect()),
+	}
+}
+
+/// A kernel's source preceded by the helpers the filters share for reading their taps and colors.
+fn with_taps(kernel: &str) -> String {
+	format!("{}\n{kernel}", include_str!("wgsl/filter_taps.wgsl"))
+}
+
+gpu_params! {
+	/// Each texel's straight color as the filters read it, with an alpha of 1 where there is one: its own if the full-strength content (input 1) covers it at least `least_alpha`,
+	/// otherwise that of the first such texel among the first `count` of the `taps`, or failing that (in the `last` pass) its own. A pass that will `accumulate` keeps what earlier ones found (input 2).
+	#[derive(Clone)]
+	pub struct VisibleColors {
+		pub least_alpha: f32,
+		pub count: u32,
+		pub accumulate: bool,
+		pub last: bool,
+		pub taps: Lut1d,
+	}
+}
+
+impl RasterKernel for VisibleColors {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_taps(include_str!("wgsl/filter_visible_colors.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// The content composited over an opaque gray of level `gray`, which a matted filter reads.
+	#[derive(Clone)]
+	pub struct MatteColors {
+		pub gray: f32,
+	}
+}
+
+impl RasterKernel for MatteColors {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/filter_matte_colors.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// The weighted sum of the opaque colors (input 0) read the first `count` of the `taps` away, raised by the `offset` and clamped in the `last` pass,
+	/// reading beyond the edges nothing or with `beyond` at or above 0 the gray of that level. A pass that will `accumulate` adds to the sums before it (input 1).
+	#[derive(Clone)]
+	pub struct ConvolveTaps {
+		pub offset: f32,
+		pub beyond: f32,
+		pub count: u32,
+		pub accumulate: bool,
+		pub last: bool,
+		pub taps: Lut1d,
+	}
+}
+
+impl RasterKernel for ConvolveTaps {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_taps(include_str!("wgsl/filter_convolve_taps.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// Every channel of the texels (input 0) read the first `count` of the `taps` away, each weighted by its z, with none beyond the edges, clamped in the `last` pass.
+	/// A pass that will `accumulate` adds to the sums before it (input 1).
+	#[derive(Clone)]
+	pub struct SumTaps {
+		pub count: u32,
+		pub accumulate: bool,
+		pub last: bool,
+		pub taps: Lut1d,
+	}
+}
+
+impl RasterKernel for SumTaps {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_taps(include_str!("wgsl/filter_sum_taps.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// Filtered opaque colors (input 0) given the image's coverage (input 1): premultiplied by it, or with `gray` at or above 0, lifted off the gray of that level they were filtered over.
+	#[derive(Clone)]
+	pub struct Uncover {
+		pub gray: f32,
+	}
+}
+
+impl RasterKernel for Uncover {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/filter_uncover.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// Each texel's share of the full-strength content's coverage (input 1) that the faded fill (input 0) left.
+	#[derive(Clone)]
+	pub struct FillShares {}
+}
+
+impl RasterKernel for FillShares {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/filter_fill_shares.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// The fill's filtered colors (input 0) at the coverage of the full-strength content's filtered result (input 1) scaled by each texel's share of it (input 2),
+	/// for a filter that sharpens the coverage, which a fill fades the result of rather than the input.
+	#[derive(Clone)]
+	pub struct FadedByShares {}
+}
+
+impl RasterKernel for FadedByShares {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/filter_faded_by_shares.wgsl"))
+	}
+}
