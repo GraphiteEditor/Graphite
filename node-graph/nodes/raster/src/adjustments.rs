@@ -11,7 +11,7 @@ use graphic_types::adjustment::{
 	Adjustment, BlackAndWhiteSettings, ChannelMixerRow, ChannelMixerSettings, ColorBalanceSettings, ColorBalanceShifts, CurvesSettings, HueRangeSettings, HueSaturationSettings, HueSaturationSliders,
 	LevelsRecord, LevelsSettings, SelectiveColorInks, SelectiveColorSettings,
 };
-pub use graphic_types::adjustment::{DesaturateMethod, RelativeAbsolute};
+pub use graphic_types::adjustment::{ChannelSource, DesaturateMethod, RelativeAbsolute};
 pub use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseType};
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, Vector, stamp_effect};
 use raster_kernels::{evaluate_color_parameter, evaluate_gradient_effects};

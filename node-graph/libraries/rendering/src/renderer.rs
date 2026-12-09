@@ -1755,7 +1755,7 @@ fn svg_expresses_adjustment(adjustment: &Adjustment) -> bool {
 	use graphic_types::adjustment::DesaturateMethod;
 
 	match adjustment {
-		Adjustment::Threshold { .. } | Adjustment::GradientMap { .. } | Adjustment::ChannelMixer(_) | Adjustment::ColorOverlay { .. } | Adjustment::AlphaToGray => true,
+		Adjustment::Threshold { .. } | Adjustment::GradientMap { .. } | Adjustment::ChannelMixer(_) | Adjustment::ColorOverlay { .. } | Adjustment::ShuffleChannels(_) => true,
 		Adjustment::Desaturate { method } => matches!(
 			method,
 			DesaturateMethod::LuminanceRec709 | DesaturateMethod::ChannelsAverage | DesaturateMethod::LumaRec709 | DesaturateMethod::LumaRec601
@@ -2095,9 +2095,28 @@ impl SvgFilterPrimitives {
 				};
 				self.push("feColorMatrix", &format!(r#"in="{image}" color-interpolation-filters="{space}" {}"#, matrix([weights; 3])), "")
 			}
-			Adjustment::AlphaToGray => {
-				let values = "0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0";
-				self.push("feColorMatrix", &format!(r#"{} type="matrix" values="{values}""#, in_gamma(image)), "")
+			Adjustment::ShuffleChannels(shuffle) => {
+				use graphic_types::adjustment::ChannelSource;
+
+				let row = |source: ChannelSource| match source {
+					ChannelSource::Red => "1 0 0 0 0",
+					ChannelSource::Green => "0 1 0 0 0",
+					ChannelSource::Blue => "0 0 1 0 0",
+					ChannelSource::Alpha => "0 0 0 1 0",
+					ChannelSource::Zero => "0 0 0 0 0",
+					ChannelSource::One => "0 0 0 0 1",
+				};
+
+				// An opaque alpha is left to a transfer that keeps fully transparent pixels empty, as on the GPU
+				let opaque = shuffle.alpha == ChannelSource::One;
+				let alpha_row = row(if opaque { ChannelSource::Alpha } else { shuffle.alpha });
+				let values = [row(shuffle.red), row(shuffle.green), row(shuffle.blue), alpha_row].join(" ");
+				let shuffled = self.push("feColorMatrix", &format!(r#"{} type="matrix" values="{values}""#, in_gamma(image)), "");
+				if !opaque {
+					return shuffled;
+				}
+				// Steep enough that any alpha above zero becomes opaque, whatever the precision of the filter's alpha
+				self.push("feComponentTransfer", &in_gamma(&shuffled), r#"<feFuncA type="linear" slope="1000000" />"#)
 			}
 			// TODO: Express the other cross-channel adjustments, which no SVG primitive covers exactly
 			_ => image.to_string(),
@@ -8545,7 +8564,7 @@ mod tests {
 
 	#[test]
 	fn svg_effects_filters_express_adjustments_where_svg_can() {
-		use graphic_types::adjustment::DesaturateMethod;
+		use graphic_types::adjustment::{ChannelShuffle, ChannelSource, DesaturateMethod};
 		use graphic_types::{Adjustment, EffectOperation};
 
 		let filter = |adjustment| {
@@ -8576,6 +8595,14 @@ mod tests {
 			desaturate.contains(r#"color-interpolation-filters="linearRGB" type="matrix" values="0.2126 0.7152 0.0722 0 0"#),
 			"{desaturate}"
 		);
+
+		// A shuffle is a matrix moving channels, and like Make Opaque, an opaque alpha leaves the empty space around the content empty
+		let shuffle = |sources| filter(Adjustment::ShuffleChannels(ChannelShuffle::from_sources(sources)));
+		let gray = shuffle([ChannelSource::Green, ChannelSource::Green, ChannelSource::Green, ChannelSource::One]);
+		assert!(gray.contains(r#"type="matrix" values="0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 1 0""#), "{gray}");
+		assert!(gray.contains(r#"<feFuncA type="linear" slope="1000000" />"#), "{gray}");
+		let swapped = shuffle([ChannelSource::Blue, ChannelSource::Green, ChannelSource::Red, ChannelSource::Alpha]);
+		assert!(swapped.contains(r#"values="0 0 1 0 0 0 1 0 0 0 1 0 0 0 0 0 0 0 1 0""#) && !swapped.contains("feFuncA"), "{swapped}");
 
 		// One no primitive expresses passes the content through unchanged
 		let vibrance = filter(Adjustment::Vibrance { vibrance: 50., saturation: 0. });

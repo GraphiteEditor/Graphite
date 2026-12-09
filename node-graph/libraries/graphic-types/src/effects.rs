@@ -3,7 +3,7 @@
 //! Each renderer decodes the rows into [`EffectOperation`]s and carries them out its own way, at the resolution of each render.
 
 use crate::Graphic;
-use crate::adjustment::Adjustment;
+use crate::adjustment::{Adjustment, ChannelShuffle};
 use crate::blend_if::BlendIfRanges;
 use crate::filters::{Convolution, NoiseDistribution};
 use crate::masks::{MaskMode, mask_feather_sigma};
@@ -117,8 +117,8 @@ pub enum EffectKind {
 	PhotoFilter,
 	ColorLookup,
 	Solarize,
-	/// Shows the content's alpha as a gray, as 'Into Channels' does for its alpha output.
-	AlphaToGray,
+	/// Takes each channel's level from another channel or a constant, as 'Into Channels' and 'From Channels' do.
+	ShuffleChannels,
 }
 
 impl std::fmt::Display for EffectKind {
@@ -177,7 +177,7 @@ impl std::fmt::Display for EffectKind {
 			Self::PhotoFilter => "Photo Filter",
 			Self::ColorLookup => "Color Lookup",
 			Self::Solarize => "Solarize",
-			Self::AlphaToGray => "Alpha to Gray",
+			Self::ShuffleChannels => "Shuffle Channels",
 		})
 	}
 }
@@ -855,10 +855,29 @@ pub fn stamp_effect<T>(item: &mut Item<T>, effect: Effect) {
 /// Like [`stamp_effect`], given the item's attributes.
 pub fn stamp_effect_on(attributes: &mut ItemAttributeValues, effect: Effect) {
 	let transform = stamped_transform(attributes.get::<DAffine2>(ATTR_TRANSFORM).copied().unwrap_or_default());
-	attributes
-		.get_or_insert_default_mut::<Effects>(ATTR_EFFECTS)
-		.0
-		.push(Item::new_from_element(effect).with_attribute(ATTR_TRANSFORM, transform));
+	let effects = attributes.get_or_insert_default_mut::<Effects>(ATTR_EFFECTS);
+
+	// A channel shuffle right after another merges into it, since the two make one shuffle
+	if let Some(shuffle) = channel_shuffle(&effect)
+		&& let Some(last) = effects.len().checked_sub(1).and_then(|index| effects.0.element_mut(index))
+		&& let Some(earlier) = channel_shuffle(last)
+	{
+		*last = Effect::new(&EffectOperation::Adjustment(Adjustment::ShuffleChannels(earlier.then(shuffle))));
+		return;
+	}
+
+	effects.0.push(Item::new_from_element(effect).with_attribute(ATTR_TRANSFORM, transform));
+}
+
+/// The channel shuffle the effect carries out, if it's one.
+fn channel_shuffle(effect: &Effect) -> Option<ChannelShuffle> {
+	if effect.kind() != EffectKind::ShuffleChannels {
+		return None;
+	}
+	match effect.operation() {
+		EffectOperation::Adjustment(Adjustment::ShuffleChannels(shuffle)) => Some(shuffle),
+		_ => None,
+	}
 }
 
 /// The graphic a paint input's wire carries, without the attributes of its envelope but for the effects stamped on it, such as an adjustment applied to the paint as a graphic.
@@ -1895,7 +1914,7 @@ impl EffectOperation {
 			}),
 			EffectKind::ColorLookup => Self::Adjustment(Adjustment::ColorLookup { lut_file: Default::default() }),
 			EffectKind::Solarize => Self::Adjustment(Adjustment::Solarize),
-			EffectKind::AlphaToGray => Self::Adjustment(Adjustment::AlphaToGray),
+			EffectKind::ShuffleChannels => Self::Adjustment(Adjustment::ShuffleChannels(ChannelShuffle::IDENTITY)),
 		}
 	}
 
@@ -2909,7 +2928,7 @@ mod tests {
 			PhotoFilter,
 			ColorLookup,
 			Solarize,
-			AlphaToGray,
+			ShuffleChannels,
 			PaintOverlay,
 		];
 		for kind in kinds {

@@ -3,7 +3,7 @@ use core_types::context::Ctx;
 use core_types::list::{ATTR_EFFECTS, Item, ItemAttributeValues, List};
 use core_types::{ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_OPACITY, ATTR_OPACITY_FILL};
 use glam::DAffine2;
-use graphic_types::adjustment::{Adjustment, ChannelMixerRow, ChannelMixerSettings};
+use graphic_types::adjustment::{Adjustment, ChannelShuffle, ChannelSource};
 use graphic_types::{Effect, EffectOperation, Effects, Graphic, MaskMode, linked_to_content, stamp_effect_on};
 
 /// The red, green, blue, and alpha channels of a graphic, split into separate node outputs.
@@ -24,19 +24,18 @@ pub struct Channels {
 /// Only the alpha channel holds the graphic's transparency, so masking the graphic by one of its color channels counts that transparency once.
 #[node_macro::node(category("Raster"), icon("NodeImageToChannels"), version(2))]
 fn into_channels(_: impl Ctx, content: Item<Graphic>) -> Channels {
-	// Each output is the content grayed to one opaque channel by adjustments carried out wherever it's rendered or read
-	let channel = |grays: &[Adjustment]| {
+	// Each output is the content grayed to one opaque channel by a shuffle carried out wherever it's rendered or read
+	let channel = |source: ChannelSource| {
 		let mut channel = content.clone();
-		with_effects_holder(&mut channel, |attributes| grays.iter().for_each(|gray| stamp_adjustment(attributes, gray.clone())));
+		with_effects_holder(&mut channel, |attributes| stamp_shuffle(attributes, [source, source, source, ChannelSource::One]));
 		channel
 	};
-	let opaque = Adjustment::MakeOpaque { strength: 100. };
 
 	Channels {
-		red: channel(&[channel_gray([100., 0., 0.]), opaque.clone()]),
-		green: channel(&[channel_gray([0., 100., 0.]), opaque.clone()]),
-		blue: channel(&[channel_gray([0., 0., 100.]), opaque.clone()]),
-		alpha: channel(&[Adjustment::AlphaToGray, opaque]),
+		red: channel(ChannelSource::Red),
+		green: channel(ChannelSource::Green),
+		blue: channel(ChannelSource::Blue),
+		alpha: channel(ChannelSource::Alpha),
 	}
 }
 
@@ -65,22 +64,25 @@ fn from_channels(
 	let [red, green, blue, alpha] = [red, green, blue, alpha].map(present);
 
 	// The alpha masks the group as any mask graphic does, by a gray of its red channel, so its own transparency counts too
+	let red_gray = [ChannelSource::Red, ChannelSource::Red, ChannelSource::Red, ChannelSource::Alpha];
 	let mask = alpha.clone().map(|mut alpha| {
-		with_effects_holder(&mut alpha, |attributes| stamp_adjustment(attributes, channel_gray([100., 0., 0.])));
+		with_effects_holder(&mut alpha, |attributes| stamp_shuffle(attributes, red_gray));
 		alpha
 	});
 
 	// Each input made opaque, keeping only its own color channel, or none for the alpha so the group covers it too
-	let opaque = |channel: Item<Graphic>, keep: Adjustment| {
-		let mut channel = without_compositing(channel);
-		with_effects_holder(&mut channel, |attributes| {
-			stamp_adjustment(attributes, Adjustment::MakeOpaque { strength: 100. });
-			stamp_adjustment(attributes, keep);
-		});
-		channel
-	};
-	let kept = [Some(0), Some(1), Some(2), None].map(kept_channel);
-	let channels = [red, green, blue, alpha].into_iter().zip(kept).filter_map(|(channel, keep)| Some(opaque(channel?, keep)));
+	let (zero, one) = (ChannelSource::Zero, ChannelSource::One);
+	let kept = [
+		[ChannelSource::Red, zero, zero, one],
+		[zero, ChannelSource::Green, zero, one],
+		[zero, zero, ChannelSource::Blue, one],
+		[zero, zero, zero, one],
+	];
+	let channels = [red, green, blue, alpha].into_iter().zip(kept).filter_map(|(channel, kept)| {
+		let mut channel = without_compositing(channel?);
+		with_effects_holder(&mut channel, |attributes| stamp_shuffle(attributes, kept));
+		Some(channel)
+	});
 
 	// Each channel adds onto those before it, holding none of their channels, so the group covers every input
 	let mut group = List::default();
@@ -127,32 +129,6 @@ fn without_compositing(mut graphic: Item<Graphic>) -> Item<Graphic> {
 	graphic
 }
 
-/// A Channel Mixer keeping only the red, green, or blue channel by its `index`, or none for black.
-fn kept_channel(index: Option<usize>) -> Adjustment {
-	let row = |row_index: usize| {
-		let weight = |channel: usize| if index == Some(row_index) && channel == row_index { 100. } else { 0. };
-		ChannelMixerRow {
-			red: weight(0),
-			green: weight(1),
-			blue: weight(2),
-			constant: 0.,
-		}
-	};
-
-	Adjustment::ChannelMixer(Box::new(ChannelMixerSettings {
-		monochrome: false,
-		monochrome_mix: ChannelMixerRow {
-			red: 40.,
-			green: 40.,
-			blue: 20.,
-			constant: 0.,
-		},
-		red: row(0),
-		green: row(1),
-		blue: row(2),
-	}))
-}
-
 /// Gives `edit` the attributes of the item a graphic's effects go on.
 /// That's the one item the graphic holds, which keeps the handling of its own kind (an image's adjustments reach even its fully transparent pixels) and stays an image for 'Flatten Raster' to take out,
 /// unless the graphic's own effects or fill, which act before effects appended to the graphic, would then act after them.
@@ -181,23 +157,10 @@ fn lone_item_attributes(graphic: &mut Graphic) -> Option<&mut ItemAttributeValue
 	})
 }
 
-/// Stamps the adjustment onto the effects in these attributes.
-fn stamp_adjustment(attributes: &mut ItemAttributeValues, adjustment: Adjustment) {
-	stamp_effect_on(attributes, Effect::new(&EffectOperation::Adjustment(adjustment)));
-}
-
-/// A monochrome Channel Mixer graying each color by its red, green, and blue channels weighted by the `weights` in percent.
-fn channel_gray(weights: [f64; 3]) -> Adjustment {
-	let row = |[red, green, blue]: [f64; 3]| ChannelMixerRow { red, green, blue, constant: 0. };
-
-	// The rows a monochrome mixer ignores keep the node's defaults, so they stamp nothing
-	Adjustment::ChannelMixer(Box::new(ChannelMixerSettings {
-		monochrome: true,
-		monochrome_mix: row(weights),
-		red: row([100., 0., 0.]),
-		green: row([0., 100., 0.]),
-		blue: row([0., 0., 100.]),
-	}))
+/// Stamps a shuffle taking red, green, blue, and alpha from the given `sources` onto the effects in these attributes.
+fn stamp_shuffle(attributes: &mut ItemAttributeValues, sources: [ChannelSource; 4]) {
+	let shuffle = Adjustment::ShuffleChannels(ChannelShuffle::from_sources(sources));
+	stamp_effect_on(attributes, Effect::new(&EffectOperation::Adjustment(shuffle)));
 }
 
 #[cfg(test)]
@@ -307,19 +270,19 @@ mod tests {
 
 	#[test]
 	fn into_channels_adjusts_a_graphic_by_its_envelope_where_its_fill_acts_first() {
-		use graphic_types::EffectKind::{AlphaToGray, MakeOpaque};
+		use graphic_types::EffectKind::ShuffleChannels;
 
 		let kinds = |effects: Option<&Effects>| effects.map_or(Vec::new(), |effects| effects.effects().map(|effect| effect.kind()).collect::<Vec<_>>());
 
 		// A placement alone leaves the image within to take the effects, so a placement left at its default acts as no placement
 		let placed = image(&[Color::WHITE]).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(3., 0.)));
 		let Channels { alpha, .. } = into_channels((), placed);
-		assert_eq!(kinds(lone_image(&alpha).attribute(ATTR_EFFECTS)), [AlphaToGray, MakeOpaque]);
+		assert_eq!(kinds(lone_image(&alpha).attribute(ATTR_EFFECTS)), [ShuffleChannels]);
 
 		// The envelope's fill fades the image before the effects appended to the graphic, so they go on the envelope
 		let faded = image(&[Color::WHITE]).with_attribute(ATTR_OPACITY_FILL, 0.5);
 		let Channels { alpha, .. } = into_channels((), faded);
-		assert_eq!(kinds(alpha.attribute(ATTR_EFFECTS)), [AlphaToGray, MakeOpaque]);
+		assert_eq!(kinds(alpha.attribute(ATTR_EFFECTS)), [ShuffleChannels]);
 		assert!(lone_image(&alpha).attribute::<Effects>(ATTR_EFFECTS).is_none(), "the image within is left alone");
 	}
 
@@ -345,7 +308,7 @@ mod tests {
 	#[test]
 	fn from_channels_groups_each_input_keeping_only_its_own_channel() {
 		use core_types::ATTR_OPACITY;
-		use graphic_types::EffectKind::{ChannelMixer, MakeOpaque, Mask};
+		use graphic_types::EffectKind::{MakeOpaque, Mask, ShuffleChannels};
 
 		let gray = |value: f32| filled(2, Color::from_rgbaf32_unchecked(value, value, value, 1.), 0.);
 		let kinds = |effects: Option<&Effects>| effects.map_or(Vec::new(), |effects| effects.effects().map(|effect| effect.kind()).collect::<Vec<_>>());
@@ -365,7 +328,7 @@ mod tests {
 			assert_eq!(blend_mode, if index == 0 { BlendMode::Normal } else { BlendMode::LinearDodge });
 			assert_eq!(member.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.), 1.);
 			let Graphic::RasterCPU(raster) = member.element() else { panic!("expected an image") };
-			assert_eq!(kinds(raster.attribute(ATTR_EFFECTS)), [MakeOpaque, ChannelMixer]);
+			assert_eq!(kinds(raster.attribute(ATTR_EFFECTS)), [ShuffleChannels]);
 		}
 		assert_eq!(kinds(result.attribute(ATTR_EFFECTS)), [Mask]);
 
@@ -375,6 +338,28 @@ mod tests {
 		let alpha = from_channels((), (), Item::default(), Item::default(), Item::default(), gray(0.5));
 		assert_eq!((members(&alpha).len(), kinds(alpha.attribute(ATTR_EFFECTS))), (1, vec![Mask]));
 		assert!(from_channels((), (), Item::default(), Item::default(), Item::default(), Item::default()).element().draws_nothing());
+	}
+
+	#[test]
+	fn a_channel_split_and_recombined_carries_one_shuffle() {
+		// The green output's shuffle to an opaque gray, then the green input's to only its own channel, merge into one
+		let Channels { green, .. } = into_channels((), image(&[Color::WHITE]));
+		let result = from_channels((), (), Item::default(), green, Item::default(), Item::default());
+		let Graphic::GraphicList(group) = result.element() else { panic!("expected a group") };
+		let Some(Graphic::RasterCPU(raster)) = group.clone_item(0).map(Item::into_element) else {
+			panic!("expected an image")
+		};
+
+		let effects = raster.attribute::<Effects>(ATTR_EFFECTS).cloned().unwrap_or_default();
+		let shuffles: Vec<_> = effects
+			.operations()
+			.map(|operation| match operation {
+				EffectOperation::Adjustment(Adjustment::ShuffleChannels(shuffle)) => shuffle,
+				operation => panic!("{operation:?} isn't a shuffle"),
+			})
+			.collect();
+		let only_green = [ChannelSource::Zero, ChannelSource::Green, ChannelSource::Zero, ChannelSource::One];
+		assert_eq!(shuffles, [ChannelShuffle::from_sources(only_green)]);
 	}
 
 	#[test]

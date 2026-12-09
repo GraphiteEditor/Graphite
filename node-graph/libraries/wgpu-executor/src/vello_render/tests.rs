@@ -5214,6 +5214,7 @@ fn gpu_color_adjustments_match_the_cpu_kernels() {
 	};
 
 	let photo_filter = |color, density, preserve_luminosity| Adjustment::PhotoFilter { color, density, preserve_luminosity };
+	let shuffle = |sources| Adjustment::ShuffleChannels(ChannelShuffle::from_sources(sources));
 	let warming = Color::from_gamma_srgb_channels(0.925, 0.541, 0., 1.);
 	let cooling = Color::from_gamma_srgb_channels(0., 0.42, 1., 1.);
 
@@ -5281,19 +5282,25 @@ fn gpu_color_adjustments_match_the_cpu_kernels() {
 		("Photo Filter at full density", photo_filter(cooling, 100., false)),
 		("Photo Filter at full density preserving luminosity", photo_filter(cooling, 100., true)),
 		("Photo Filter with a half-transparent color", photo_filter(cooling.with_alpha(0.5), 100., false)),
-		("Alpha to Gray", Adjustment::AlphaToGray),
+		(
+			"Shuffle Channels keeping the alpha",
+			shuffle([ChannelSource::Blue, ChannelSource::Alpha, ChannelSource::Red, ChannelSource::Alpha]),
+		),
+		(
+			"Shuffle Channels with constants",
+			shuffle([ChannelSource::Zero, ChannelSource::Green, ChannelSource::One, ChannelSource::Red]),
+		),
+		// The opaque grays of one channel each that 'Into Channels' outputs
+		(
+			"Green as an opaque gray",
+			shuffle([ChannelSource::Green, ChannelSource::Green, ChannelSource::Green, ChannelSource::One]),
+		),
+		(
+			"Alpha as an opaque gray",
+			shuffle([ChannelSource::Alpha, ChannelSource::Alpha, ChannelSource::Alpha, ChannelSource::One]),
+		),
 	];
 	let mut runs: Vec<(String, Vec<Adjustment>)> = runs.into_iter().map(|(name, adjustment)| (name.to_string(), vec![adjustment])).collect();
-
-	// The opaque grays of one channel each that 'Into Channels' outputs
-	let opaque = Adjustment::MakeOpaque { strength: 100. };
-	let green_gray = Adjustment::ChannelMixer(Box::new(ChannelMixerSettings {
-		monochrome: true,
-		monochrome_mix: row(0., 100., 0., 0.),
-		..Default::default()
-	}));
-	runs.push(("Green as an opaque gray".to_string(), vec![green_gray, opaque.clone()]));
-	runs.push(("Alpha as an opaque gray".to_string(), vec![Adjustment::AlphaToGray, opaque]));
 
 	// Every blend mode, overlaying an opaque color and a translucent one, each with a luma apart from every test color's, which Darker Color and Lighter Color compare, and off Hard Mix's steep ramp over them
 	for blend_mode in BlendMode::list().into_iter().flatten().chain(&[BlendMode::Erase, BlendMode::Restore, BlendMode::MultiplyAlpha]) {
