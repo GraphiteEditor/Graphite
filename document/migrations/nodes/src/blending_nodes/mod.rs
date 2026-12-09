@@ -1,5 +1,6 @@
 //! Migrations of the nodes in `blending_nodes`.
 
+mod backdrop_readers_v1;
 mod bevel_and_emboss_v1;
 mod bevel_and_emboss_v2;
 mod blur_v2;

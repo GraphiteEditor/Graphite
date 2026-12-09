@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod backdrop_layer_tests;
+#[cfg(test)]
 mod clipping_tests;
 #[cfg(test)]
 pub(crate) mod document_diff;

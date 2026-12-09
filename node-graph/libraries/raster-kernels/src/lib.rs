@@ -2,6 +2,7 @@
 //! Running them on rasters is the job of `wgpu-executor`.
 
 pub mod adjustments;
+pub mod blend_if;
 pub mod blending;
 pub mod blur;
 pub mod color_lookup_table;

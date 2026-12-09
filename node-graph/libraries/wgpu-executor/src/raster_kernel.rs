@@ -551,6 +551,64 @@ mod tests {
 		});
 	}
 
+	#[test]
+	fn blend_if_shows_the_content_by_its_own_levels_and_those_beneath_it() {
+		use graphic_types::blend_if::BlendIfRanges;
+		use raster_kernels::blend_if::BlendIfComposite;
+
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			// Middle gray over black, white, nothing, and half gray, then white over white
+			let gray = Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.);
+			let half_gray = Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.);
+			let content = [gray, gray, gray, gray, Color::WHITE];
+			let backdrop = [Color::BLACK, Color::WHITE, Color::TRANSPARENT, half_gray, Color::WHITE];
+			let upload = |colors: &[Color]| -> Raster<GPU> {
+				Raster::new_cpu(Image {
+					width: colors.len() as u32,
+					height: 1,
+					data: colors.to_vec(),
+				})
+				.convert(Footprint::DEFAULT, executor.clone())
+			};
+			let (content, backdrop) = (upload(&content), upload(&backdrop));
+
+			// Shown where what lies beneath is lighter than 40% and the content darker than 60%
+			let mut ranges = BlendIfRanges::default();
+			(ranges.underlying.gray.falloff_start, ranges.underlying.gray.range_start) = (40., 40.);
+			(ranges.content.gray.range_end, ranges.content.gray.falloff_end) = (60., 60.);
+			let composite = |blend_mode: BlendMode| {
+				let kernel = BlendIfComposite { ranges, blend_mode, strength: 1. };
+				let inputs = [&content, &backdrop].map(|raster| RasterKernelInput {
+					raster,
+					output_to_texel: DAffine2::IDENTITY,
+				});
+				run_raster_kernel(&kernel, inputs.into(), content.size(), &pipeline).unwrap()
+			};
+
+			let normal: Raster<CPU> = composite(BlendMode::Normal).convert(Footprint::DEFAULT, executor.clone()).await;
+			let alphas: Vec<f32> = normal.data().data.iter().map(|color| (color.a() * 100.).round() / 100.).collect();
+			assert_eq!(
+				alphas,
+				[0., 1., 1., 1., 0.],
+				"hidden over black, shown over white, nothing, and the gray, and hidden where the content is white"
+			);
+			let shown = normal.data().data[1];
+			assert!(
+				(shown.to_vec4() - gray.to_vec4()).abs().max_element() < 2e-3,
+				"the content draws as it is in the normal mode: {shown:?}"
+			);
+
+			// The content blends by its mode where it shows, here multiplying the half gray beneath it
+			let multiplied: Raster<CPU> = composite(BlendMode::Multiply).convert(Footprint::DEFAULT, executor.clone()).await;
+			let [red, ..] = multiplied.data().data[3].to_gamma_srgb_channels();
+			assert!((red - 0.25).abs() < 4e-3, "half gray multiplied by half gray: {red}");
+		});
+	}
+
 	fn noise(seed: i64, noise_type: NoiseType, fractal_type: FractalType) -> GeneratorPattern {
 		GeneratorPattern::Noise(NoiseSettings {
 			seed,

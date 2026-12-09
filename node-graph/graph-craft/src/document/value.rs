@@ -550,6 +550,7 @@ tagged_value! {
 	BevelStyle(graphic_types::BevelStyle),
 	BevelTechnique(graphic_types::BevelTechnique),
 	MaskMode(graphic_types::MaskMode),
+	BlendIfChannel(graphic_types::BlendIfChannel),
 	MinimumMaximumMode(graphic_types::MinimumMaximumMode),
 	NoiseDistribution(graphic_types::NoiseDistribution),
 	RadialBlurMethod(graphic_types::RadialBlurMethod),

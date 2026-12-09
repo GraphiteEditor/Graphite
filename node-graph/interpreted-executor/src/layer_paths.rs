@@ -5,6 +5,8 @@ use graph_craft::ProtoNodeIdentifier;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, DocumentNodeMetadata, NodeId, NodeInput, NodeNetwork};
 use graphene_std::NodeParameter;
+use graphene_std::blend_if::blend_if;
+use graphene_std::blending_nodes::backdrop::background_blur;
 use graphene_std::graphic::{extend, write_layer_path};
 use graphene_std::list::NodeIdPath;
 use std::collections::HashMap;
@@ -12,8 +14,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What a layer adds to the document, which is what its thumbnail shows and what its path is written onto.
 pub enum LayerContent {
-	/// What the Extend node the layer ends in is given to add, with the path of the network the node is in.
-	Added { network_path: Vec<NodeId>, extend: NodeId },
+	/// What the node the layer ends in, which places it over the stack it's given (see [`added_input`]), is given to add at its `input`, with the path of the network the node is in.
+	Added { network_path: Vec<NodeId>, extend: NodeId, input: usize },
 	/// Everything the layer outputs, from the node at this path.
 	Output(Vec<NodeId>),
 }
@@ -27,22 +29,40 @@ pub fn layer_content(layer_path: &[NodeId], network: &NodeNetwork) -> Option<Lay
 
 	let (node_id, network_path) = output.split_last()?;
 	let node = network.nested_network(network_path)?.nodes.get(node_id)?;
-	if node.implementation != DocumentNodeImplementation::ProtoNode(extend::IDENTIFIER) {
+	let DocumentNodeImplementation::ProtoNode(identifier) = &node.implementation else {
 		return Some(LayerContent::Output(output));
-	}
+	};
+	let Some(input) = added_input(identifier) else {
+		return Some(LayerContent::Output(output));
+	};
 
 	Some(LayerContent::Added {
 		network_path: network_path.to_vec(),
 		extend: *node_id,
+		input,
 	})
+}
+
+/// The input a proto node placing what it's given over the stack below it takes that content at, like an Extend node or the nodes reading what lies beneath their content,
+/// which take that as their primary input. Their outputs hold the stack below as it is, so only what they're given carries the layer's path.
+pub fn added_input(identifier: &ProtoNodeIdentifier) -> Option<usize> {
+	if *identifier == extend::IDENTIFIER {
+		Some(extend::NewInput::INDEX)
+	} else if *identifier == background_blur::IDENTIFIER {
+		Some(background_blur::ContentInput::INDEX)
+	} else if *identifier == blend_if::IDENTIFIER {
+		Some(blend_if::ContentInput::INDEX)
+	} else {
+		None
+	}
 }
 
 impl LayerContent {
 	/// The path of the node producing the content once compiled.
 	pub fn source(&self, network: &NodeNetwork) -> Option<Vec<NodeId>> {
 		match self {
-			Self::Added { network_path, extend } => {
-				let added = network.nested_network(network_path)?.nodes.get(extend)?.inputs.get(extend::NewInput::INDEX)?;
+			Self::Added { network_path, extend, input } => {
+				let added = network.nested_network(network_path)?.nodes.get(extend)?.inputs.get(*input)?;
 				network.input_source(network_path, added)
 			}
 			Self::Output(output) => Some(output.clone()),
@@ -63,7 +83,7 @@ pub fn write_layer_paths(network: &mut NodeNetwork, layer_paths: &[Vec<NodeId>])
 		// An Extend node nested deeper than the layer may be in a network that other layers share.
 		// So the writer goes after the layer's output, and the Extend node only decides if the content can carry the path.
 		let content = match content {
-			LayerContent::Added { network_path, extend } if network_path.len() > layer_path.len() => LayerContent::Output([network_path.as_slice(), &[extend]].concat()),
+			LayerContent::Added { network_path, extend, .. } if network_path.len() > layer_path.len() => LayerContent::Output([network_path.as_slice(), &[extend]].concat()),
 			content => content,
 		};
 
@@ -74,11 +94,11 @@ pub fn write_layer_paths(network: &mut NodeNetwork, layer_paths: &[Vec<NodeId>])
 
 		match content {
 			// The writer goes between the Extend node and what it's given to add, inside the layer or beside it if the layer is that node
-			LayerContent::Added { network_path, extend } => {
+			LayerContent::Added { network_path, extend, input } => {
 				let writer = layer_path_writer_id(extend);
 				let layer_beside = if network_path.len() == layer_path.len() { Vec::new() } else { vec![*layer] };
 				let Some(holder) = network_mut(network, &network_path) else { continue };
-				let Some(added) = holder.nodes.get_mut(&extend).and_then(|node| node.inputs.get_mut(extend::NewInput::INDEX)) else {
+				let Some(added) = holder.nodes.get_mut(&extend).and_then(|node| node.inputs.get_mut(input)) else {
 					continue;
 				};
 
@@ -312,5 +332,34 @@ mod tests {
 		write_layer_paths(&mut network, &[vec![NodeId(10)]]);
 
 		assert_eq!(network, unchanged);
+	}
+
+	// A layer reading what lies beneath its content takes the stack below as its primary input, which keeps its own layer paths, so only its content takes the layer's
+	#[test]
+	fn layers_reading_what_lies_beneath_write_their_path_onto_their_content_alone() {
+		let rectangle = || proto_node(graphene_std::vector::generator_nodes::rectangle::IDENTIFIER, Vec::new());
+		for (identifier, input_count) in [(background_blur::IDENTIFIER, 5), (blend_if::IDENTIFIER, 35)] {
+			let below = NodeInput::node(NodeId(5), 0);
+			let mut inputs = vec![below.clone(), NodeInput::node(NodeId(11), 0)];
+			inputs.resize(input_count, NodeInput::value(TaggedValue::None, false));
+			let mut network = NodeNetwork {
+				exports: vec![NodeInput::node(NodeId(10), 0)],
+				nodes: [(NodeId(5), rectangle()), (NodeId(10), proto_node(identifier.clone(), inputs)), (NodeId(11), rectangle())]
+					.into_iter()
+					.collect(),
+				..Default::default()
+			};
+
+			write_layer_paths(&mut network, &[vec![NodeId(10)]]);
+
+			let layer = &network.nodes[&NodeId(10)];
+			assert_eq!(layer.inputs[0], below, "{identifier}: the stack below is left as it is");
+			assert_eq!(
+				layer.inputs[1],
+				NodeInput::node(layer_path_writer_id(NodeId(10)), 0),
+				"{identifier}: the content takes the layer's path"
+			);
+			assert_eq!(network.exports, [NodeInput::node(NodeId(10), 0)], "{identifier}: nothing is written onto the whole stack");
+		}
 	}
 }

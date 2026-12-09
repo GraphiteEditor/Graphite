@@ -42,6 +42,7 @@ vello = ["gpu"]
 dyn-any = { workspace = true }
 graph-craft = { workspace = true }
 wgpu-executor = { workspace = true }
+raster-kernels = { workspace = true }
 core-types = { workspace = true }
 vector-types = { workspace = true }
 graphic-types = { workspace = true }
