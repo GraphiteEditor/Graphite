@@ -343,8 +343,8 @@ fn reported_types(compiled: &CompiledGraph, document: DocumentId, types: &Runtim
 		reported.entry(path).or_insert_with(|| {
 			let inputs = std::iter::once(proto.call_argument).chain(proto.inputs.iter().copied());
 			NodeTypes {
-				inputs: inputs.map(|ty| types.runtime_type(compiled, ty)).collect(),
-				output: types.runtime_type(compiled, proto.output),
+				inputs: inputs.map(|ty| types.runtime_type(ty)).collect(),
+				output: types.runtime_type(proto.output),
 			}
 		});
 	}

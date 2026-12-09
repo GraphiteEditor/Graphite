@@ -2,7 +2,7 @@ use super::*;
 use crate::compile::{CompileError, CompileErrorKind, InstancePathId, PreparedRegistry};
 use crate::description::Reflection;
 use crate::ids::ValueCell;
-use crate::ir::IrType;
+use crate::types::TypeKind;
 
 fn input_error(instance: InstancePathId, network: NetworkLocation, reading_node: u64, kind: CompileErrorKind) -> CompileError {
 	CompileError {
@@ -267,10 +267,10 @@ fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection
 	let reader = compiled.exports[export]?;
 	let reflected = compiled.node(compiled.inputs(reader)[0]);
 	let IrNodeKind::Reflection(reflection) = reflected.kind else { return None };
-	let IrType::Function { output, .. } = compiled.ty(reflected.ty) else { return None };
-	let IrType::Concrete(name) = compiled.ty(output) else { return None };
+	let TypeKind::Function { output, .. } = reflected.ty.kind() else { return None };
+	let TypeKind::Concrete(name) = output.kind() else { return None };
 	let reflected_path = compiled.reflection(reflection);
-	Some((reflected_path.reflection, compiled.type_name(name).to_string(), reflected_path.path.to_vec()))
+	Some((reflected_path.reflection, name.to_string(), reflected_path.path.to_vec()))
 }
 
 #[test]

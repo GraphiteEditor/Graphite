@@ -2,15 +2,16 @@ use super::coercion::{Coercion, CoercionCache, Coercions, Cost, InputAdapters, c
 use crate::compile::context::ContextUse;
 use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::{Registry, Signature};
-use crate::ir::{ImplementationId, IrIdentifierId, IrInterner, IrNameId, IrType, IrTypeId};
+use crate::ir::{ImplementationId, IrIdentifierId};
+use crate::types::{TypeHandle, TypeKind};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Selection {
 	pub(crate) implementation: ImplementationId,
-	pub(crate) node_type: IrTypeId,
-	pub(crate) input_types: Arc<[IrTypeId]>,
+	pub(crate) node_type: TypeHandle,
+	pub(crate) input_types: Arc<[TypeHandle]>,
 	pub(crate) input_adapters: Arc<[InputAdapters]>,
 	pub(crate) has_secondary_inputs: bool,
 	pub(crate) context_use: ContextUse,
@@ -25,8 +26,8 @@ impl Selection {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SelectionKey {
 	identifier: IrIdentifierId,
-	call_argument: IrTypeId,
-	inputs: Box<[IrTypeId]>,
+	call_argument: TypeHandle,
+	inputs: Box<[TypeHandle]>,
 }
 
 pub(crate) type SelectionCache = FxHashMap<SelectionKey, Result<Selection, CompileErrorKind>>;
@@ -39,19 +40,19 @@ pub(crate) struct Typing<'a> {
 
 struct Candidate {
 	implementation: ImplementationId,
-	call_argument: IrTypeId,
-	output: IrTypeId,
+	call_argument: TypeHandle,
+	output: TypeHandle,
 	inputs: Vec<Coercion>,
 	cost: Cost,
 }
 
-struct SignatureMatcher<'a> {
-	interner: &'a mut IrInterner,
-	bindings: Vec<(IrNameId, IrTypeId)>,
+#[derive(Default)]
+struct SignatureMatcher {
+	bindings: Vec<(&'static str, TypeHandle)>,
 }
 
 impl Typing<'_> {
-	pub(crate) fn select(&mut self, interner: &mut IrInterner, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Result<Selection, CompileErrorKind> {
+	pub(crate) fn select(&mut self, identifier: IrIdentifierId, call_argument: TypeHandle, inputs: &[TypeHandle]) -> Result<Selection, CompileErrorKind> {
 		let key = SelectionKey {
 			identifier,
 			call_argument,
@@ -61,22 +62,22 @@ impl Typing<'_> {
 			return selection.clone();
 		}
 
-		let selection = self.resolve(interner, identifier, call_argument, inputs);
+		let selection = self.resolve(identifier, call_argument, inputs);
 		self.selections.insert(key, selection.clone());
 		selection
 	}
 
-	fn resolve(&mut self, interner: &mut IrInterner, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Result<Selection, CompileErrorKind> {
-		if let Some(selection) = self.exact_selection(interner, identifier, call_argument, inputs) {
+	fn resolve(&mut self, identifier: IrIdentifierId, call_argument: TypeHandle, inputs: &[TypeHandle]) -> Result<Selection, CompileErrorKind> {
+		if let Some(selection) = self.exact_selection(identifier, call_argument, inputs) {
 			return Ok(selection);
 		}
 
-		let input_coercions: Vec<Arc<Coercions>> = inputs.iter().map(|&provided| coercions_of(self.coercions, self.registry, interner, provided)).collect();
+		let input_coercions: Vec<Arc<Coercions>> = inputs.iter().map(|&provided| coercions_of(self.coercions, self.registry, provided)).collect();
 		let candidates: Vec<Candidate> = self
 			.registry
 			.signatures(identifier)
 			.iter()
-			.filter_map(|signature| SignatureMatcher::new(interner).candidate(signature, call_argument, &input_coercions))
+			.filter_map(|signature| SignatureMatcher::default().candidate(signature, call_argument, &input_coercions))
 			.collect();
 
 		let chosen = choose(&candidates, self.registry.unit_type)?;
@@ -87,7 +88,7 @@ impl Typing<'_> {
 			.any(|adapter| !self.registry.secondary_inputs(adapter).is_empty());
 		Ok(Selection {
 			implementation: chosen.implementation,
-			node_type: interner.function(chosen.call_argument, chosen.output),
+			node_type: TypeHandle::function(chosen.call_argument, chosen.output),
 			input_types: chosen.inputs.iter().map(|coercion| coercion.node_type).collect(),
 			input_adapters: chosen.inputs.iter().map(|coercion| coercion.adapters).collect(),
 			has_secondary_inputs,
@@ -97,8 +98,8 @@ impl Typing<'_> {
 }
 
 impl Typing<'_> {
-	fn exact_selection(&self, interner: &mut IrInterner, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: &[IrTypeId]) -> Option<Selection> {
-		let accepts_any_call_argument = matches!(interner.ty(call_argument), IrType::Generic(_));
+	fn exact_selection(&self, identifier: IrIdentifierId, call_argument: TypeHandle, inputs: &[TypeHandle]) -> Option<Selection> {
+		let accepts_any_call_argument = matches!(call_argument.kind(), TypeKind::Generic(_));
 		let mut matching = self
 			.registry
 			.exact_matches(identifier, inputs)?
@@ -110,7 +111,7 @@ impl Typing<'_> {
 
 		Some(Selection {
 			implementation: signature.implementation,
-			node_type: interner.function(signature.call_argument, signature.output),
+			node_type: TypeHandle::function(signature.call_argument, signature.output),
 			input_types: inputs.into(),
 			input_adapters: inputs.iter().map(|_| InputAdapters::default()).collect(),
 			has_secondary_inputs: false,
@@ -119,7 +120,7 @@ impl Typing<'_> {
 	}
 }
 
-fn choose(candidates: &[Candidate], unit_type: IrTypeId) -> Result<&Candidate, CompileErrorKind> {
+fn choose(candidates: &[Candidate], unit_type: TypeHandle) -> Result<&Candidate, CompileErrorKind> {
 	let Some(lowest_cost) = candidates.iter().map(|candidate| candidate.cost).min() else {
 		return Err(CompileErrorKind::NoImplementation);
 	};
@@ -136,12 +137,8 @@ fn choose(candidates: &[Candidate], unit_type: IrTypeId) -> Result<&Candidate, C
 	}
 }
 
-impl<'a> SignatureMatcher<'a> {
-	fn new(interner: &'a mut IrInterner) -> Self {
-		Self { interner, bindings: Vec::new() }
-	}
-
-	fn candidate(mut self, signature: &Signature, call_argument: IrTypeId, input_coercions: &[Arc<Coercions>]) -> Option<Candidate> {
+impl SignatureMatcher {
+	fn candidate(mut self, signature: &Signature, call_argument: TypeHandle, input_coercions: &[Arc<Coercions>]) -> Option<Candidate> {
 		if signature.inputs.len() != input_coercions.len() || !self.accepts_call_argument(signature.call_argument, call_argument) {
 			return None;
 		}
@@ -162,15 +159,15 @@ impl<'a> SignatureMatcher<'a> {
 		})
 	}
 
-	fn accepts_call_argument(&mut self, signature_call_argument: IrTypeId, call_argument: IrTypeId) -> bool {
-		matches!(self.interner.ty(call_argument), IrType::Generic(_)) || self.unify(signature_call_argument, call_argument)
+	fn accepts_call_argument(&mut self, signature_call_argument: TypeHandle, call_argument: TypeHandle) -> bool {
+		matches!(call_argument.kind(), TypeKind::Generic(_)) || self.unify(signature_call_argument, call_argument)
 	}
 
-	fn first_unifying(&mut self, expected: IrTypeId, coercions: &Coercions) -> Option<Coercion> {
+	fn first_unifying(&mut self, expected: TypeHandle, coercions: &Coercions) -> Option<Coercion> {
 		coercions.cheapest_first().iter().find(|coercion| self.unify_or_roll_back(expected, coercion.node_type)).copied()
 	}
 
-	fn unify_or_roll_back(&mut self, expected: IrTypeId, provided: IrTypeId) -> bool {
+	fn unify_or_roll_back(&mut self, expected: TypeHandle, provided: TypeHandle) -> bool {
 		let bound_before = self.bindings.len();
 		let unified = self.unify(expected, provided);
 		if !unified {
@@ -179,38 +176,34 @@ impl<'a> SignatureMatcher<'a> {
 		unified
 	}
 
-	fn unify(&mut self, signature_type: IrTypeId, provided: IrTypeId) -> bool {
-		match (self.interner.ty(signature_type), self.interner.ty(provided)) {
-			(_, IrType::Generic(_)) => false,
-			(IrType::Generic(name), _) => self.bind_consistently(name, provided),
-			(IrType::Concrete(signature_name), IrType::Concrete(provided_name)) => signature_name == provided_name,
+	fn unify(&mut self, signature_type: TypeHandle, provided: TypeHandle) -> bool {
+		match (signature_type.kind(), provided.kind()) {
+			(_, TypeKind::Generic(_)) => false,
+			(TypeKind::Generic(name), _) => self.bind_consistently(name, provided),
+			(TypeKind::Concrete(_), TypeKind::Concrete(_)) => signature_type == provided,
 			(
-				IrType::Function { argument, output },
-				IrType::Function {
+				TypeKind::Function { argument, output },
+				TypeKind::Function {
 					argument: provided_argument,
 					output: provided_output,
 				},
 			) => self.unify(argument, provided_argument) && self.unify(output, provided_output),
-			(IrType::Item(element), IrType::Item(provided_element)) | (IrType::List(element), IrType::List(provided_element)) => self.unify(element, provided_element),
+			(TypeKind::Item(element), TypeKind::Item(provided_element)) | (TypeKind::List(element), TypeKind::List(provided_element)) => self.unify(element, provided_element),
 			_ => false,
 		}
 	}
 
-	fn substitute(&mut self, ty: IrTypeId) -> Option<IrTypeId> {
-		let substituted = match self.interner.ty(ty) {
-			IrType::Generic(name) => return self.binding(name),
-			IrType::Concrete(_) => return Some(ty),
-			IrType::Function { argument, output } => IrType::Function {
-				argument: self.substitute(argument)?,
-				output: self.substitute(output)?,
-			},
-			IrType::Item(element) => IrType::Item(self.substitute(element)?),
-			IrType::List(element) => IrType::List(self.substitute(element)?),
-		};
-		Some(self.interner.intern_type(substituted))
+	fn substitute(&self, ty: TypeHandle) -> Option<TypeHandle> {
+		match ty.kind() {
+			TypeKind::Generic(name) => self.binding(name),
+			TypeKind::Concrete(_) => Some(ty),
+			TypeKind::Function { argument, output } => Some(TypeHandle::function(self.substitute(argument)?, self.substitute(output)?)),
+			TypeKind::Item(element) => Some(TypeHandle::item(self.substitute(element)?)),
+			TypeKind::List(element) => Some(TypeHandle::list(self.substitute(element)?)),
+		}
 	}
 
-	fn bind_consistently(&mut self, name: IrNameId, ty: IrTypeId) -> bool {
+	fn bind_consistently(&mut self, name: &'static str, ty: TypeHandle) -> bool {
 		if let Some(bound) = self.binding(name) {
 			return bound == ty;
 		}
@@ -219,7 +212,7 @@ impl<'a> SignatureMatcher<'a> {
 		true
 	}
 
-	fn binding(&self, name: IrNameId) -> Option<IrTypeId> {
+	fn binding(&self, name: &'static str) -> Option<TypeHandle> {
 		self.bindings.iter().find(|&&(bound, _)| bound == name).map(|&(_, ty)| ty)
 	}
 }

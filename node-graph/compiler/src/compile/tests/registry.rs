@@ -1,6 +1,7 @@
 use super::*;
 use crate::compile::registry::AdapterEdge;
 use crate::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription};
+use crate::types::TypeHandle;
 
 fn item(element: &str) -> TypeDescription {
 	TypeDescription::Item(Box::new(concrete(element)))
@@ -24,13 +25,13 @@ fn adapter_node(identifier: &str, kind: AdapterKind) -> NodeMetadataDescription 
 }
 
 fn edges_from(cache: &mut CompileCache, wire: &TypeDescription) -> Vec<(AdapterKind, String)> {
-	let wire = cache.builder.interner_mut().intern_description(wire);
+	let wire = TypeHandle::from_description(wire);
 	let edges: Vec<AdapterEdge> = cache.registry.adapter_edges_from(wire).to_vec();
 	edges.into_iter().map(|edge| (edge.kind, cache.builder.interner().identifier(edge.identifier).to_string())).collect()
 }
 
 fn lossy_by_conversion(cache: &mut CompileCache, wire: &TypeDescription) -> Vec<(String, bool)> {
-	let wire = cache.builder.interner_mut().intern_description(wire);
+	let wire = TypeHandle::from_description(wire);
 	let mut conversions: Vec<(String, bool)> = cache
 		.registry
 		.adapter_edges_from(wire)

@@ -1,7 +1,8 @@
 use super::*;
 use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
-use crate::ir::{ImplementationId, IrType};
+use crate::ir::ImplementationId;
 use crate::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription};
+use crate::types::TypeKind;
 
 fn signature(identifier: &str, call_argument: &str, inputs: &[TypeDescription], output: TypeDescription) -> SignatureDescription {
 	SignatureDescription {
@@ -68,9 +69,9 @@ fn typed(store: &mut Store, cache: &mut CompileCache) -> Typed {
 			IrNodeKind::Proto { implementation, .. } => Some(implementation),
 			_ => None,
 		});
-		let output = exported.and_then(|node| match compiled.ty(node.ty) {
-			IrType::Function { output, .. } => match compiled.ty(output) {
-				IrType::Concrete(name) => Some(compiled.type_name(name).to_string()),
+		let output = exported.and_then(|node| match node.ty.kind() {
+			TypeKind::Function { output, .. } => match output.kind() {
+				TypeKind::Concrete(name) => Some(name.to_string()),
 				_ => None,
 			},
 			_ => None,

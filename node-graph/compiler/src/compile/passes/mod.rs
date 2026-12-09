@@ -16,7 +16,7 @@ use super::registry::{ImplicitInput, Registry};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{DocumentId, IdentifierId, NodeId, ValueCell, ValueRole, ValueSlot};
-use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrNodeKind, IrTypeId};
+use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrNodeKind};
 use crate::store::Snapshot;
 use crate::types::TypeHandle;
 use std::any::Any;
@@ -35,8 +35,7 @@ pub(crate) struct Passes<'a> {
 impl Passes<'_> {
 	pub(crate) fn build_value(&mut self, snapshot: Snapshot, document: DocumentId, slot: ValueSlot, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let value = snapshot.value(slot).ok_or(CompileErrorKind::MissingValue)?;
-		let value_type = self.construction.translate_type(value.ty);
-		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), value_type);
+		let ty = self.typing.registry.value_node_type(value.ty);
 
 		let builder = &mut *self.construction.builder;
 		let node = match role {
@@ -49,21 +48,19 @@ impl Passes<'_> {
 
 	pub(crate) fn build_injected_value(&mut self, snapshot: Snapshot, slot: ValueSlot) -> Result<IrNodeId, CompileErrorKind> {
 		let value = snapshot.value(slot).ok_or(CompileErrorKind::MissingValue)?;
-		let value_type = self.construction.translate_type(value.ty);
-		Ok(self.build_adapter_constant(value_type, value.hash, value.payload.clone()))
+		Ok(self.build_adapter_constant(value.ty, value.hash, value.payload.clone()))
 	}
 
 	pub(crate) fn build_reflection(&mut self, reflection: Reflection, ty: TypeHandle, path: Box<[NodeId]>) -> Result<IrNodeId, CompileErrorKind> {
-		let reflected_type = self.construction.translate_type(ty);
-		self.build_adapter_reflection(reflection, reflected_type, path, None)
+		self.build_adapter_reflection(reflection, ty, path, None)
 	}
 
-	pub(crate) fn build_adapter_reflection(&mut self, reflection: Reflection, reflected_type: IrTypeId, path: Box<[NodeId]>, adapted_input: Option<u32>) -> Result<IrNodeId, CompileErrorKind> {
+	pub(crate) fn build_adapter_reflection(&mut self, reflection: Reflection, reflected_type: TypeHandle, path: Box<[NodeId]>, adapted_input: Option<u32>) -> Result<IrNodeId, CompileErrorKind> {
 		if reflection == Reflection::ContextDependencies {
 			return self.build_output_dependencies(ContextUse::default(), &[]);
 		}
 
-		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), reflected_type);
+		let ty = self.typing.registry.value_node_type(reflected_type);
 		let node = self.construction.builder.reflection(reflection, ty, path, adapted_input);
 		match reflection {
 			Reflection::SourceId => self.context.record_source(node),
@@ -77,8 +74,8 @@ impl Passes<'_> {
 		self.typing.registry.context_use(identifier)
 	}
 
-	pub(crate) fn build_adapter_constant(&mut self, value_type: IrTypeId, hash: ContentHash, payload: Arc<dyn Any + Send + Sync>) -> IrNodeId {
-		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), value_type);
+	pub(crate) fn build_adapter_constant(&mut self, value_type: TypeHandle, hash: ContentHash, payload: Arc<dyn Any + Send + Sync>) -> IrNodeId {
+		let ty = self.typing.registry.value_node_type(value_type);
 		let node = self.construction.builder.constant(ty, payload, hash);
 		self.context.record_value(node);
 		node
@@ -91,14 +88,13 @@ impl Passes<'_> {
 		};
 
 		let identifier = self.construction.translate_identifier(snapshot, identifier);
-		let call_argument = self.construction.translate_type(call_argument);
 		self.plan_ir(identifier, call_argument, inputs).map(Some)
 	}
 
 	#[inline]
-	pub(crate) fn plan_ir(&mut self, identifier: IrIdentifierId, call_argument: IrTypeId, inputs: Vec<IrNodeId>) -> Result<ProtoPlan, CompileErrorKind> {
+	pub(crate) fn plan_ir(&mut self, identifier: IrIdentifierId, call_argument: TypeHandle, inputs: Vec<IrNodeId>) -> Result<ProtoPlan, CompileErrorKind> {
 		let input_types: Vec<_> = inputs.iter().map(|&input| self.construction.node_type(input)).collect();
-		let selection = self.typing.select(self.construction.interner_mut(), identifier, call_argument, &input_types)?;
+		let selection = self.typing.select(identifier, call_argument, &input_types)?;
 
 		Ok(ProtoPlan { identifier, selection, inputs })
 	}
@@ -150,7 +146,7 @@ impl Passes<'_> {
 		&mut self,
 		identifier: IrIdentifierId,
 		implementation: ImplementationId,
-		node_type: IrTypeId,
+		node_type: TypeHandle,
 		context_use: ContextUse,
 		inputs: &mut [IrNodeId],
 	) -> Result<IrNodeId, CompileErrorKind> {
@@ -174,11 +170,11 @@ impl ProtoPlan {
 		self.selection.has_secondary_inputs
 	}
 
-	pub(crate) fn node_type(&self) -> IrTypeId {
+	pub(crate) fn node_type(&self) -> TypeHandle {
 		self.selection.node_type
 	}
 
-	pub(crate) fn input_types(&self) -> &Arc<[IrTypeId]> {
+	pub(crate) fn input_types(&self) -> &Arc<[TypeHandle]> {
 		&self.selection.input_types
 	}
 

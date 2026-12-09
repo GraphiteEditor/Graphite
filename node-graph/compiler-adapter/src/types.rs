@@ -1,9 +1,8 @@
 use core_types::NodeIOTypes;
 use graph_craft::Type;
 use graph_craft::TypeDescriptor;
-use graphene_compiler::compile::CompiledGraph;
 use graphene_compiler::description::TypeDescription;
-use graphene_compiler::ir::{IrType, IrTypeId};
+use graphene_compiler::types::{TypeHandle, TypeKind};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 
@@ -53,20 +52,20 @@ impl RuntimeTypes {
 	}
 
 	#[must_use]
-	pub fn runtime_type(&self, compiled: &CompiledGraph, ty: IrTypeId) -> Type {
-		match compiled.ty(ty) {
-			IrType::Generic(name) => Type::Generic(Cow::Owned(compiled.type_name(name).to_string())),
-			IrType::Concrete(name) => Type::Concrete(self.descriptor(compiled.type_name(name))),
-			IrType::Function { argument, output } => Type::Fn(Box::new(self.runtime_type(compiled, argument)), Box::new(self.runtime_type(compiled, output))),
-			IrType::Item(element) => Type::Item(Box::new(self.runtime_type(compiled, element))),
-			IrType::List(element) => Type::List(Box::new(self.runtime_type(compiled, element))),
+	pub fn runtime_type(&self, ty: TypeHandle) -> Type {
+		match ty.kind() {
+			TypeKind::Generic(name) => Type::Generic(Cow::Borrowed(name)),
+			TypeKind::Concrete(name) => Type::Concrete(self.descriptor(name)),
+			TypeKind::Function { argument, output } => Type::Fn(Box::new(self.runtime_type(argument)), Box::new(self.runtime_type(output))),
+			TypeKind::Item(element) => Type::Item(Box::new(self.runtime_type(element))),
+			TypeKind::List(element) => Type::List(Box::new(self.runtime_type(element))),
 		}
 	}
 
-	fn descriptor(&self, name: &str) -> TypeDescriptor {
-		self.concrete.get(name).cloned().unwrap_or_else(|| TypeDescriptor {
+	fn descriptor(&self, name: &'static str) -> TypeDescriptor {
+		self.concrete.get(name).cloned().unwrap_or(TypeDescriptor {
 			id: None,
-			name: Cow::Owned(name.to_string()),
+			name: Cow::Borrowed(name),
 			size: 0,
 			align: 0,
 		})

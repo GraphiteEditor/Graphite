@@ -1,14 +1,13 @@
 mod builder;
 mod interner;
 
-pub use interner::IrType;
-
 pub(crate) use builder::IrBuilder;
 pub(crate) use interner::IrInterner;
 
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{DocumentId, NodeId, ValueCell};
+use crate::types::TypeHandle;
 use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::sync::Arc;
@@ -21,12 +20,6 @@ impl IrNodeId {
 		self.0 as usize
 	}
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct IrTypeId(pub(crate) u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct IrNameId(pub(crate) u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IrIdentifierId(pub(crate) u32);
@@ -53,7 +46,7 @@ pub enum IrNodeKind {
 
 pub struct IrNode {
 	pub kind: IrNodeKind,
-	pub ty: IrTypeId,
+	pub ty: TypeHandle,
 	input_start: u32,
 	input_count: u32,
 }
@@ -82,7 +75,7 @@ pub(crate) struct IrArena {
 }
 
 impl IrArena {
-	fn intern(&mut self, content_hash: ContentHash, ty: IrTypeId, inputs: &[IrNodeId], kind: impl FnOnce(&mut Self) -> IrNodeKind) -> IrNodeId {
+	fn intern(&mut self, content_hash: ContentHash, ty: TypeHandle, inputs: &[IrNodeId], kind: impl FnOnce(&mut Self) -> IrNodeKind) -> IrNodeId {
 		if let Some(&id) = self.ids.get(&content_hash) {
 			return id;
 		}

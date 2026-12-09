@@ -1,6 +1,6 @@
 use crate::compile::registry::{AdapterEdge, Registry};
-use crate::ir::{IrInterner, IrType, IrTypeId};
 use crate::registry::AdapterKind;
+use crate::types::{TypeHandle, TypeKind};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -18,23 +18,23 @@ pub(crate) struct InputAdapters {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Coercion {
-	pub(crate) node_type: IrTypeId,
+	pub(crate) node_type: TypeHandle,
 	pub(crate) adapters: InputAdapters,
 }
 
 pub(crate) struct Coercions {
 	cheapest_first: Box<[Coercion]>,
-	by_node_type: FxHashMap<IrTypeId, Coercion>,
+	by_node_type: FxHashMap<TypeHandle, Coercion>,
 }
 
-pub(crate) type CoercionCache = FxHashMap<IrTypeId, Arc<Coercions>>;
+pub(crate) type CoercionCache = FxHashMap<TypeHandle, Arc<Coercions>>;
 
 impl Coercions {
 	pub(crate) fn cheapest_first(&self) -> &[Coercion] {
 		&self.cheapest_first
 	}
 
-	pub(crate) fn to(&self, node_type: IrTypeId) -> Option<Coercion> {
+	pub(crate) fn to(&self, node_type: TypeHandle) -> Option<Coercion> {
 		self.by_node_type.get(&node_type).copied()
 	}
 }
@@ -64,17 +64,17 @@ impl InputAdapters {
 	}
 }
 
-pub(crate) fn coercions_of(cache: &mut CoercionCache, registry: &Registry, interner: &IrInterner, provided: IrTypeId) -> Arc<Coercions> {
-	cache.entry(provided).or_insert_with(|| reachable_coercions(registry, interner, provided)).clone()
+pub(crate) fn coercions_of(cache: &mut CoercionCache, registry: &Registry, provided: TypeHandle) -> Arc<Coercions> {
+	cache.entry(provided).or_insert_with(|| reachable_coercions(registry, provided)).clone()
 }
 
-fn reachable_coercions(registry: &Registry, interner: &IrInterner, provided: IrTypeId) -> Arc<Coercions> {
+fn reachable_coercions(registry: &Registry, provided: TypeHandle) -> Arc<Coercions> {
 	let mut coercions = vec![Coercion {
 		node_type: provided,
 		adapters: InputAdapters::default(),
 	}];
 
-	if let IrType::Function { output: wire, .. } = interner.ty(provided) {
+	if let TypeKind::Function { output: wire, .. } = provided.kind() {
 		for (first, second) in [(AdapterKind::Conversion, AdapterKind::Rank), (AdapterKind::Rank, AdapterKind::Conversion)] {
 			for first_step in adapter_edges(registry, wire, first) {
 				coercions.push(adapted(first_step, None));
@@ -109,6 +109,6 @@ fn adapted(first: AdapterEdge, second: Option<AdapterEdge>) -> Coercion {
 	}
 }
 
-fn adapter_edges(registry: &Registry, wire: IrTypeId, kind: AdapterKind) -> impl Iterator<Item = AdapterEdge> + '_ {
+fn adapter_edges(registry: &Registry, wire: TypeHandle, kind: AdapterKind) -> impl Iterator<Item = AdapterEdge> + '_ {
 	registry.adapter_edges_from(wire).iter().filter(move |edge| edge.kind == kind).copied()
 }
