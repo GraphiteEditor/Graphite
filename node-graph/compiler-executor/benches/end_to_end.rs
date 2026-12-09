@@ -14,6 +14,7 @@ use preprocessor::Preprocessor;
 use std::hint::black_box;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 struct NoSpawner;
 
@@ -143,6 +144,37 @@ fn cold_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], runtim
 	group.finish();
 }
 
+fn warm_graph_runtime(demos: &[(&str, NodeNetwork)], runtime: &RuntimeHandle) -> GraphRuntime {
+	let mut graph = graph_runtime(runtime);
+	for (_, document) in demos {
+		drop(compiled_document(&mut graph, document));
+	}
+	graph.update();
+	graph
+}
+
+fn warm_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], runtime: &RuntimeHandle) {
+	let mut group = criterion.benchmark_group("end to end warm compile");
+	let mut graph = warm_graph_runtime(demos, runtime);
+	for (name, document) in demos {
+		group.bench_function(format!("{name}/new"), |bencher| {
+			bencher.iter_custom(|iterations| {
+				let mut elapsed = Duration::ZERO;
+				for _ in 0..iterations {
+					let start = Instant::now();
+					let handle = black_box(compiled_document(&mut graph, document));
+					elapsed += start.elapsed();
+
+					drop(handle);
+					graph.update();
+				}
+				elapsed
+			});
+		});
+	}
+	group.finish();
+}
+
 fn edit_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], runtime: &RuntimeHandle, preprocessor: &Preprocessor) {
 	let mut group = criterion.benchmark_group("end to end edit");
 	for (name, document) in demos {
@@ -182,6 +214,7 @@ fn end_to_end(criterion: &mut Criterion) {
 	let demos: Vec<(&str, NodeNetwork)> = DEMO_ART.iter().map(|&name| (name, open_demo(name))).collect();
 
 	cold_benches(criterion, &demos, &runtime, &preprocessor);
+	warm_benches(criterion, &demos, &runtime);
 	edit_benches(criterion, &demos, &runtime, &preprocessor);
 }
 
