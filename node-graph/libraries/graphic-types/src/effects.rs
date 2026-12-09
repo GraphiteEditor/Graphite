@@ -17,6 +17,7 @@ use core_types::transfer_curve::{TransferCurve, TransferCurveEvaluator};
 use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL};
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2, DVec3};
+use std::borrow::Cow;
 use std::fmt::Debug;
 use vector_types::gradient::GradientEvaluator;
 use vector_types::vector::style::StrokeAlign;
@@ -109,6 +110,43 @@ pub enum EffectKind {
 	PhotoFilter,
 	ColorLookup,
 	Solarize,
+}
+
+impl EffectKind {
+	/// Whether the effect casts pieces from the content or lays them over it, like a shadow, a glow, a satin, an outline, a bevel, or a paint overlay, rather than processing the content's own image.
+	pub fn casts_from_content(self) -> bool {
+		use EffectKind::*;
+		matches!(self, DropShadow | InnerShadow | OuterGlow | InnerGlow | Satin | Outline | BevelAndEmboss | PaintOverlay)
+	}
+
+	/// Whether the effect processes the pixels of everything drawn with the content so far, merging the pieces cast before it into the content's image,
+	/// as a blur, a feather, a pixel filter, or a resampling does, unlike an adjustment or a mask, which process each image on its own.
+	pub fn merges_into_content(self) -> bool {
+		!self.casts_from_content() && self != EffectKind::Mask && !self.is_adjustment()
+	}
+
+	/// Whether the effect is an adjustment, changing each color of the content on its own.
+	pub fn is_adjustment(self) -> bool {
+		use EffectKind::*;
+		matches!(
+			self,
+			Desaturate
+				| GammaCorrection
+				| MakeOpaque | BrightnessContrast
+				| Levels | Curves
+				| BlackAndWhite
+				| HueSaturation
+				| Invert | Threshold
+				| GradientMap
+				| Vibrance | ChannelMixer
+				| SelectiveColor
+				| Posterize | Exposure
+				| ColorBalance
+				| PhotoFilter
+				| ColorLookup
+				| Solarize
+		)
+	}
 }
 
 impl std::fmt::Display for EffectKind {
@@ -641,6 +679,23 @@ impl Effects {
 	/// Whether every effect leaves the content as it is, so it draws as though it had none.
 	pub fn changes_nothing(&self) -> bool {
 		self.operations().all(|operation| operation.changes_nothing())
+	}
+
+	/// The effects carried out in the content's own image, which make a clipping base's shape: every row through the last that merges the pieces cast before it into that image
+	/// (see [`EffectKind::merges_into_content`]), then the rows after it that process the content's image rather than casting pieces from it or laying them over it.
+	/// Those pieces don't shape a clip, for PSD interop. Borrowed if nothing is left out.
+	pub fn content_image(&self) -> Cow<'_, Effects> {
+		let operations: Vec<EffectOperation> = self.operations().collect();
+		let merged = (operations.iter())
+			.rposition(|operation| !operation.changes_nothing() && operation.kind().merges_into_content())
+			.map_or(0, |index| index + 1);
+		let cast_after = |index: &usize| operations[*index].kind().casts_from_content() && !operations[*index].changes_nothing();
+		if !(merged..operations.len()).any(|index| cast_after(&index)) {
+			return Cow::Borrowed(self);
+		}
+
+		let kept = (0..operations.len()).filter(|index| *index < merged || !cast_after(index));
+		Cow::Owned(Effects(kept.filter_map(|index| self.0.clone_item(index)).collect()))
 	}
 
 	pub fn len(&self) -> usize {
@@ -2001,6 +2056,40 @@ impl ParameterVisitor for ReadParameters<'_> {
 mod tests {
 	use super::*;
 	use vector_types::{Gradient, GradientStop};
+
+	#[test]
+	fn content_images_keep_the_filters_and_what_they_merge_but_not_the_pieces_cast_around_them() {
+		let blur = EffectOperation::Blur {
+			radius_mask: Graphic::default(),
+			radius: 2.,
+			box_blur: false,
+			gamma: false,
+		};
+		let mut shadow = EffectOperation::default_for(EffectKind::DropShadow);
+		if let EffectOperation::DropShadow { color, .. } = &mut shadow {
+			*color = Color::RED;
+		}
+		let mask = EffectOperation::Mask {
+			mask: Graphic::from(Color::WHITE),
+			mode: MaskMode::Alpha,
+			density: 100.,
+			feather: 0.,
+			invert: false,
+		};
+		let kinds = |operations: Vec<EffectOperation>| -> Vec<EffectKind> { Effects::from_operations(operations).content_image().operations().map(|operation| operation.kind()).collect() };
+
+		// A shadow is cast from the content, unless a later filter merges it into the content's image
+		assert!(kinds(vec![shadow.clone()]).is_empty());
+		assert_eq!(kinds(vec![blur.clone(), shadow.clone()]), [EffectKind::Blur]);
+		let merged = Effects::from_operations([shadow.clone(), blur.clone()]);
+		assert!(matches!(merged.content_image(), Cow::Borrowed(_)));
+
+		// Masks and adjustments process the content's image wherever they lie, and a shadow cast between them is left out
+		assert_eq!(kinds(vec![shadow.clone(), mask.clone()]), [EffectKind::Mask]);
+		let invert = EffectOperation::Adjustment(Adjustment::Invert);
+		let filtered = vec![mask.clone(), shadow.clone(), blur, invert, shadow, mask];
+		assert_eq!(kinds(filtered), [EffectKind::Mask, EffectKind::DropShadow, EffectKind::Blur, EffectKind::Invert, EffectKind::Mask]);
+	}
 
 	#[test]
 	fn rows_round_trip_their_operations_eliding_defaults() {

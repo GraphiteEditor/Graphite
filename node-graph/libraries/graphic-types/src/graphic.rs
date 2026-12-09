@@ -584,11 +584,16 @@ impl Graphic {
 	}
 
 	pub fn can_reduce_to_clip_path(&self) -> bool {
+		// Effects that change something (like a blur or a mask, which shape a clip) are more than an outline can express
+		let no_effects = |effects: Option<&crate::Effects>| effects.is_none_or(crate::Effects::changes_nothing);
 		match self {
-			Graphic::Vector(item) => vector_can_reduce_to_clip_path(item.attribute_cloned_or(ATTR_OPACITY, 1.), item.attribute::<Appearance>(ATTR_APPEARANCE)),
-			Graphic::VectorList(list) => {
-				(0..list.len()).all(|index| vector_can_reduce_to_clip_path(list.attribute_cloned_or(ATTR_OPACITY, index, 1.), list.attribute::<Appearance>(ATTR_APPEARANCE, index)))
+			Graphic::Vector(item) => {
+				no_effects(item.attribute(core_types::list::ATTR_EFFECTS)) && vector_can_reduce_to_clip_path(item.attribute_cloned_or(ATTR_OPACITY, 1.), item.attribute::<Appearance>(ATTR_APPEARANCE))
 			}
+			Graphic::VectorList(list) => (0..list.len()).all(|index| {
+				no_effects(list.attribute(core_types::list::ATTR_EFFECTS, index))
+					&& vector_can_reduce_to_clip_path(list.attribute_cloned_or(ATTR_OPACITY, index, 1.), list.attribute::<Appearance>(ATTR_APPEARANCE, index))
+			}),
 			_ => false,
 		}
 	}
