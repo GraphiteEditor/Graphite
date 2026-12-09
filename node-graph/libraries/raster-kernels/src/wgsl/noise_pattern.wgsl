@@ -25,6 +25,8 @@ fn kernel(coord: vec2<i32>) -> vec4<f32> {
 		fnlDomainWarp2D(state, &x, &y);
 	}
 
-	let luminance = (fnlGetNoise2D(state, x, y) + 1.) * 0.5;
-	return vec4<f32>(vec3<f32>(luminance), 1.);
+	// The value from 0 to 1 is the gray at that gamma-encoded level, so 0.5 shows as middle gray, clamped as the CPU encodes it, which takes NaN as 0
+	let value = (fnlGetNoise2D(state, x, y) + 1.) * 0.5;
+	let level = select(0., min(value, 1.), value >= 0.);
+	return vec4<f32>(srgb_to_linear(vec3<f32>(level)), 1.);
 }
