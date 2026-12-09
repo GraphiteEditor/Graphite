@@ -1,6 +1,6 @@
 use crate::renderer::{
-	ItemRef, RenderParams, SvgGradientLayer, composite_paint_colors, faded_paint_color, format_transform_matrix, gradient_placement, gradient_shape, painted_gradient, spread_adjusted_samples,
-	svg_gradient_standard, transform_is_invertible, with_two_stops_at_least, write_svg_gradient_paint,
+	ItemRef, RenderParams, SvgGradientLayer, composite_paint_colors, faded_paint_color, format_transform_matrix, gradient_placement, gradient_shape, paint_draws_by_its_colors, painted_gradient,
+	spread_adjusted_samples, svg_gradient_standard, transform_is_invertible, with_two_stops_at_least, write_svg_gradient_paint,
 };
 use crate::{Render, RenderSvgSegmentList, SvgRender};
 use core_types::color::SRGBA8;
@@ -88,7 +88,7 @@ impl RenderExt for List<Color> {
 
 /// Adds one gradient item's paint server into `svg_defs` and returns its ID, or `None` when the item is absent or paints nothing.
 /// One painted through a mask fills a pattern spanning `bounds`, which `stroke_transform` places in the painted element's space.
-/// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_opacity`] explains.
+/// `for_mask` keeps the fill opacity at full, as [`ItemRef::paint_fill_and_opacity`] explains.
 fn render_gradient_paint(
 	item: Option<ItemRef<'_, Gradient>>,
 	svg_defs: &mut String,
@@ -101,14 +101,13 @@ fn render_gradient_paint(
 	let mut stop = String::new();
 
 	let item = item?;
-	let (stops, settings) = painted_gradient(item)?;
+	let (stops, settings, paint_opacity) = painted_gradient(item, for_mask)?;
 	let shape = gradient_shape(item);
 	let local_gradient_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 
 	let mut samples = spread_adjusted_samples(&stops, settings, shape.reaches_before_start());
 	with_two_stops_at_least(shape, &mut samples);
 
-	let paint_opacity = item.paint_opacity(for_mask);
 	if paint_opacity < 1. {
 		for (_, color, _) in &mut samples {
 			*color = color.with_alpha(color.a() * paint_opacity);
@@ -303,10 +302,11 @@ impl RenderExt for Graphic {
 		target: PaintTarget,
 	) -> Self::Output {
 		let paint_attr = target.paint_attr();
+		let by_colors = paint_draws_by_its_colors(self);
 
 		match self {
-			Graphic::Color(item) => render_color_paint(faded_paint_color(ItemRef::Item(item), render_params.for_mask), target),
-			Graphic::ColorList(color_list) => color_list.render(
+			Graphic::Color(item) if by_colors => render_color_paint(faded_paint_color(ItemRef::Item(item), render_params.for_mask), target),
+			Graphic::ColorList(color_list) if by_colors => color_list.render(
 				svg_defs,
 				user_to_document,
 				paint_reach,
@@ -317,11 +317,11 @@ impl RenderExt for Graphic {
 				render_params,
 				target,
 			),
-			Graphic::Gradient(item) => render_gradient_paint(Some(ItemRef::Item(item)), svg_defs, item_transform, element_transform, stroke_transform, bounds, render_params.for_mask)
+			Graphic::Gradient(item) if by_colors => render_gradient_paint(Some(ItemRef::Item(item)), svg_defs, item_transform, element_transform, stroke_transform, bounds, render_params.for_mask)
 				.map(|gradient_id| format!(r##" {paint_attr}="url(#{gradient_id})""##))
 				.unwrap_or_else(|| format!(r#" {paint_attr}="none""#)),
 			// One gradient resolves to a paint server; stacking several needs them composited, which only the pattern below can do
-			Graphic::GradientList(gradient_list) if gradient_list.len() <= 1 => gradient_list
+			Graphic::GradientList(gradient_list) if by_colors => gradient_list
 				.render(
 					svg_defs,
 					user_to_document,
@@ -336,7 +336,10 @@ impl RenderExt for Graphic {
 				.map(|gradient_id| format!(r##" {paint_attr}="url(#{gradient_id})""##))
 				.unwrap_or_else(|| format!(r#" {paint_attr}="none""#)),
 			Graphic::None(_) | Graphic::NoneList(_) => format!(r#" {paint_attr}="none""#),
-			Graphic::Graphic(_)
+			Graphic::Color(_)
+			| Graphic::ColorList(_)
+			| Graphic::Gradient(_)
+			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
 			| Graphic::RasterCPU(_)
 			| Graphic::RasterGPU(_)

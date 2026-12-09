@@ -115,6 +115,16 @@ impl Adjustment {
 		}
 	}
 
+	/// Whether the adjustment might change a color's alpha, which only Make Opaque and the alpha records of Levels and Curves do.
+	pub fn may_change_alpha(&self) -> bool {
+		match self {
+			Self::MakeOpaque { .. } => true,
+			Self::Levels(settings) => !settings.alpha.is_identity(),
+			Self::Curves(settings) => !settings.alpha.is_identity(),
+			_ => false,
+		}
+	}
+
 	/// Whether each channel of the result depends only on the same channel of the color, making the adjustment four curves.
 	pub fn is_per_channel(&self) -> bool {
 		matches!(
@@ -486,6 +496,20 @@ fn grouped_key(group: &str, parameter: &str) -> String {
 }
 
 impl LevelsRecord {
+	/// The record leaving every value as it is, as its node's defaults do.
+	pub const IDENTITY: Self = Self {
+		shadows: 0.,
+		midtones: 1.,
+		highlights: 100.,
+		output_minimums: 0.,
+		output_maximums: 100.,
+	};
+
+	/// Whether the record leaves every value as it is.
+	pub fn is_identity(&self) -> bool {
+		*self == Self::IDENTITY
+	}
+
 	fn visit_parameters(&mut self, visitor: &mut impl ParameterVisitor, group: &str) {
 		visitor.parameter(&grouped_key(group, "shadows"), &mut self.shadows, 0.);
 		visitor.parameter(&grouped_key(group, "midtones"), &mut self.midtones, 1.);
