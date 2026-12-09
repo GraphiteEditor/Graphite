@@ -297,7 +297,7 @@ fn a_scope_injection_reaches_its_implementer() {
 	store.add_node(ROOT, NodeId(3), network_node(NetworkId(7))).unwrap();
 	let injection = |node| ScopeInjection::Node {
 		node: NodeId(node),
-		ty: TypeDescription::Concrete("f64".to_string()),
+		ty: TypeHandle::concrete("f64"),
 	};
 	store.set_scope_injection(DEFINITION, "number".to_string(), Some(injection(1))).unwrap();
 	let implementer = node_hash(&mut store, ROOT, 3);

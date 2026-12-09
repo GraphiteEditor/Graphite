@@ -21,7 +21,7 @@ pub(crate) struct Value {
 impl From<ValueDescription> for Value {
 	fn from(description: ValueDescription) -> Self {
 		Self {
-			ty: TypeHandle::from_description(&description.ty),
+			ty: description.ty,
 			hash: description.hash,
 			payload: description.payload,
 			constant: description.constant.map(|constant| match constant {

@@ -15,12 +15,13 @@ mod typing;
 use super::{CompileCache, CompiledGraph, compile};
 use crate::Store;
 use crate::content_hash::ContentHash;
-use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, TypeDescription, ValueDescription};
+use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ValueDescription};
 use crate::ids::{DocumentId, NetworkId, NetworkLocation, NodeId};
 use crate::ir::{IrNodeId, IrNodeKind};
 use crate::link::{NoLinks, SingleDocument};
 use crate::registry::{RegistryDescription, SignatureDescription};
 use crate::sink::GraphSink;
+use crate::types::TypeHandle;
 use std::sync::Arc;
 
 const DOCUMENT: DocumentId = DocumentId(1);
@@ -48,22 +49,19 @@ const TEST_IDENTIFIERS: [&str; 18] = [
 	"Value",
 ];
 
-fn concrete(name: &str) -> TypeDescription {
-	TypeDescription::Concrete(name.to_string())
+fn concrete(name: &str) -> TypeHandle {
+	TypeHandle::concrete(name)
 }
 
-fn context_function(output: TypeDescription) -> TypeDescription {
-	TypeDescription::Function {
-		argument: Box::new(concrete("Context")),
-		output: Box::new(output),
-	}
+fn context_function(output: TypeHandle) -> TypeHandle {
+	TypeHandle::function(concrete("Context"), output)
 }
 
 fn generic_signature(identifier: &str, input_count: usize) -> SignatureDescription {
 	SignatureDescription {
 		identifier: identifier.to_string(),
 		call_argument: concrete("Context"),
-		inputs: (0..input_count).map(|index| context_function(TypeDescription::Generic(format!("T{index}")))).collect(),
+		inputs: (0..input_count).map(|index| context_function(TypeHandle::generic(&format!("T{index}")))).collect(),
 		output: concrete("Number"),
 	}
 }
@@ -90,7 +88,7 @@ fn node(implementation: ImplementationDescription, inputs: Vec<InputDescription>
 	NodeDescription {
 		implementation,
 		inputs,
-		call_argument: TypeDescription::Concrete("Context".to_string()),
+		call_argument: concrete("Context"),
 		visible: true,
 		compile_metadata: CompileMetadataDescription::default(),
 	}
@@ -106,7 +104,7 @@ fn network_node(network: NetworkId, inputs: Vec<InputDescription>) -> NodeDescri
 
 fn number(value: f64) -> InputDescription {
 	InputDescription::Value(ValueDescription {
-		ty: TypeDescription::Concrete("f64".to_string()),
+		ty: concrete("f64"),
 		hash: ContentHash([value.to_bits(), 0]),
 		payload: Arc::new(value),
 		constant: None,
@@ -115,7 +113,7 @@ fn number(value: f64) -> InputDescription {
 
 fn text_constant(text: &str) -> InputDescription {
 	InputDescription::Value(ValueDescription {
-		ty: TypeDescription::Concrete("String".to_string()),
+		ty: concrete("String"),
 		hash: ContentHash::of(&text),
 		payload: Arc::new(text.to_string()),
 		constant: Some(ConstantDescription::Text(text.to_string())),

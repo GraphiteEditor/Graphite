@@ -1,23 +1,21 @@
 use super::*;
 use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, InstancePathId, compile};
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, Reflection, ScopeInjection, TypeDescription, ValueDescription};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, Reflection, ScopeInjection, ValueDescription};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::registry::{NodeMetadataDescription, NullificationDescription, ReflectedSource, RegistryDescription, SignatureDescription};
+use graphene_compiler::types::TypeHandle;
 use std::sync::Arc;
 
 const DEFINITION: NetworkLocation = NetworkLocation::Definition(NetworkId(7));
 
 fn test_cache() -> CompileCache {
-	let context = || TypeDescription::Concrete("Context".to_string());
+	let context = || TypeHandle::concrete("Context");
 	let reads_one_input = |identifier: &str| SignatureDescription {
 		identifier: identifier.to_string(),
 		call_argument: context(),
-		inputs: vec![TypeDescription::Function {
-			argument: Box::new(context()),
-			output: Box::new(TypeDescription::Generic("T".to_string())),
-		}],
-		output: TypeDescription::Concrete("Number".to_string()),
+		inputs: vec![TypeHandle::function(context(), TypeHandle::generic("T"))],
+		output: TypeHandle::concrete("Number"),
 	};
 	let reads_nothing = |identifier: &str| SignatureDescription {
 		inputs: Vec::new(),
@@ -42,7 +40,7 @@ fn node(implementation: ImplementationDescription) -> NodeDescription {
 	NodeDescription {
 		implementation,
 		inputs: Vec::new(),
-		call_argument: TypeDescription::Concrete("Context".to_string()),
+		call_argument: TypeHandle::concrete("Context"),
 		visible: true,
 		compile_metadata: CompileMetadataDescription::default(),
 	}
@@ -90,7 +88,7 @@ fn add_scope_reader(workspace: &mut Workspace, document: u64, id: u64) {
 fn inject_number(workspace: &mut Workspace, document: u64, node: u64) {
 	let injection = ScopeInjection::Node {
 		node: NodeId(node),
-		ty: TypeDescription::Concrete("f64".to_string()),
+		ty: TypeHandle::concrete("f64"),
 	};
 	workspace
 		.edit_document(DocumentId(document), |sink| sink.set_scope_injection(NetworkLocation::Root, "number".to_string(), Some(injection)))
@@ -334,7 +332,7 @@ fn a_document_reads_a_node_injected_by_the_host() {
 fn a_document_reads_a_value_injected_by_the_host() {
 	let mut workspace = Workspace::default();
 	let number = graphene_compiler::description::ValueDescription {
-		ty: TypeDescription::Concrete("f64".to_string()),
+		ty: TypeHandle::concrete("f64"),
 		hash: ContentHash([2, 0]),
 		payload: std::sync::Arc::new(2_f64),
 		constant: None,
@@ -415,13 +413,10 @@ fn replacing_the_host_store_rebinds_the_reused_reader() {
 }
 
 fn nullifying_cache() -> CompileCache {
-	let context = || TypeDescription::Concrete("Context".to_string());
-	let generic = || TypeDescription::Generic("T".to_string());
-	let reading = |output: TypeDescription| TypeDescription::Function {
-		argument: Box::new(context()),
-		output: Box::new(output),
-	};
-	let signature = |identifier: &str, inputs: Vec<TypeDescription>, output: TypeDescription| SignatureDescription {
+	let context = || TypeHandle::concrete("Context");
+	let generic = || TypeHandle::generic("T");
+	let reading = |output: TypeHandle| TypeHandle::function(context(), output);
+	let signature = |identifier: &str, inputs: Vec<TypeHandle>, output: TypeHandle| SignatureDescription {
 		identifier: identifier.to_string(),
 		call_argument: context(),
 		inputs,
@@ -438,14 +433,14 @@ fn nullifying_cache() -> CompileCache {
 	let modification = |features: &[&str], _: &[ReflectedSource]| {
 		let features = features.join(",");
 		ValueDescription {
-			ty: TypeDescription::Concrete("Modification".to_string()),
+			ty: TypeHandle::concrete("Modification"),
 			hash: ContentHash::of(&features),
 			payload: Arc::new(features),
 			constant: None,
 		}
 	};
 
-	let number = || TypeDescription::Concrete("Number".to_string());
+	let number = || TypeHandle::concrete("Number");
 	CompileCache::new(&RegistryDescription {
 		context: context(),
 		signatures: vec![
@@ -453,11 +448,7 @@ fn nullifying_cache() -> CompileCache {
 			signature("Index", Vec::new(), number()),
 			signature("Unrelated", Vec::new(), number()),
 			signature("Memoize", vec![reading(generic())], generic()),
-			signature(
-				"ContextModification",
-				vec![reading(generic()), reading(TypeDescription::Concrete("Modification".to_string()))],
-				generic(),
-			),
+			signature("ContextModification", vec![reading(generic()), reading(TypeHandle::concrete("Modification"))], generic()),
 		],
 		nodes: vec![features("Footprint", "footprint"), features("Index", "index")],
 		nullification: Some(NullificationDescription {
@@ -478,7 +469,7 @@ fn host_nullifying_linked_document(workspace: &mut Workspace) {
 		reads(3),
 		InputDescription::Reflection {
 			reflection: Reflection::ContextDependencies,
-			ty: TypeDescription::Concrete("Modification".to_string()),
+			ty: TypeHandle::concrete("Modification"),
 		},
 	]);
 
@@ -537,7 +528,7 @@ fn reflected_path_through_link(transparent: bool) -> Vec<NodeId> {
 	let mut reader = node(ImplementationDescription::ProtoNode("Reader".to_string()));
 	reader.inputs.push(InputDescription::Reflection {
 		reflection: Reflection::NodePath,
-		ty: TypeDescription::Concrete("NodeIdPath".to_string()),
+		ty: TypeHandle::concrete("NodeIdPath"),
 	});
 	workspace.edit_document(DocumentId(2), |sink| sink.add_node(NetworkLocation::Root, NodeId(7), reader)).unwrap();
 	export_node(&mut workspace, 2, NetworkLocation::Root, 7);

@@ -12,7 +12,7 @@ fn proto_node(identifier: &str, inputs: Vec<InputDescription>) -> NodeDescriptio
 	NodeDescription {
 		implementation: ImplementationDescription::ProtoNode(identifier.to_string()),
 		inputs,
-		call_argument: TypeDescription::Concrete("Context".to_string()),
+		call_argument: TypeHandle::concrete("Context"),
 		visible: true,
 		compile_metadata: CompileMetadataDescription::default(),
 	}
@@ -27,7 +27,7 @@ fn network_node(network: NetworkId) -> NodeDescription {
 
 fn number(value: f64) -> InputDescription {
 	InputDescription::Value(ValueDescription {
-		ty: TypeDescription::Concrete("f64".to_string()),
+		ty: TypeHandle::concrete("f64"),
 		hash: ContentHash([value.to_bits(), 0]),
 		payload: Arc::new(value),
 		constant: None,

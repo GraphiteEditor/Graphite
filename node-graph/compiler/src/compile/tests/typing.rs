@@ -4,30 +4,17 @@ use crate::ir::ImplementationId;
 use crate::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription};
 use crate::types::TypeKind;
 
-fn signature(identifier: &str, call_argument: &str, inputs: &[TypeDescription], output: TypeDescription) -> SignatureDescription {
+fn signature(identifier: &str, call_argument: &str, inputs: &[TypeHandle], output: TypeHandle) -> SignatureDescription {
 	SignatureDescription {
 		identifier: identifier.to_string(),
 		call_argument: concrete(call_argument),
-		inputs: inputs.iter().map(|input| context_function(clone_type(input))).collect(),
+		inputs: inputs.iter().map(|&input| context_function(input)).collect(),
 		output,
 	}
 }
 
-fn clone_type(ty: &TypeDescription) -> TypeDescription {
-	match ty {
-		TypeDescription::Generic(name) => TypeDescription::Generic(name.clone()),
-		TypeDescription::Concrete(name) => TypeDescription::Concrete(name.clone()),
-		TypeDescription::Function { argument, output } => TypeDescription::Function {
-			argument: Box::new(clone_type(argument)),
-			output: Box::new(clone_type(output)),
-		},
-		TypeDescription::Item(element) => TypeDescription::Item(Box::new(clone_type(element))),
-		TypeDescription::List(element) => TypeDescription::List(Box::new(clone_type(element))),
-	}
-}
-
-fn generic(name: &str) -> TypeDescription {
-	TypeDescription::Generic(name.to_string())
+fn generic(name: &str) -> TypeHandle {
+	TypeHandle::generic(name)
 }
 
 fn cache_with(signatures: Vec<SignatureDescription>) -> CompileCache {
@@ -176,8 +163,8 @@ fn equal_selections_are_resolved_once() {
 	assert_eq!(cache.selections.len(), 1);
 }
 
-fn list_of(element: &str) -> TypeDescription {
-	TypeDescription::List(Box::new(concrete(element)))
+fn list_of(element: &str) -> TypeHandle {
+	TypeHandle::list(concrete(element))
 }
 
 fn adapter(identifier: &str, kind: AdapterKind) -> NodeMetadataDescription {

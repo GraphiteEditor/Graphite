@@ -2,7 +2,7 @@ use core_types::{Context, ContextModification, ProtoNodeIdentifier, SourceId, Ty
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, Reflection};
 use graphene_compiler::ids::{Link, NetworkLocation, NodeId};
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{ImportRules, type_description};
+use graphene_compiler_adapter::{ImportRules, type_handle};
 use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::memoize;
 use graphene_std::platform_application_io::wgpu_executor;
@@ -49,7 +49,7 @@ fn node(implementation: ImplementationDescription, inputs: Vec<InputDescription>
 	NodeDescription {
 		implementation,
 		inputs,
-		call_argument: type_description(&concrete!(Context)),
+		call_argument: type_handle(&concrete!(Context)),
 		visible: true,
 		compile_metadata: CompileMetadataDescription::default(),
 	}
@@ -68,5 +68,5 @@ fn scope(identifier: &ProtoNodeIdentifier) -> InputDescription {
 }
 
 fn reflected(reflection: Reflection, ty: &Type) -> InputDescription {
-	InputDescription::Reflection { reflection, ty: type_description(ty) }
+	InputDescription::Reflection { reflection, ty: type_handle(ty) }
 }

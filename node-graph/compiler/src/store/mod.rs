@@ -7,7 +7,7 @@ mod value_log;
 mod values;
 
 use crate::content_hash::ContentHash;
-use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
+use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, StoreId, ValueCell, ValueRole, ValueSlot};
 use crate::interner::Interner;
 use crate::link::LinkedTargets;
@@ -187,10 +187,7 @@ impl Store {
 			InputDescription::Value(value) => Input::Value(self.graph.insert_value(value.into())),
 			InputDescription::Import { index } => Input::Import { index },
 			InputDescription::Scope(key) => Input::Scope(self.intern_identifier(key)),
-			InputDescription::Reflection { reflection, ty } => Input::Reflection {
-				reflection,
-				ty: TypeHandle::from_description(&ty),
-			},
+			InputDescription::Reflection { reflection, ty } => Input::Reflection { reflection, ty },
 		}
 	}
 
@@ -205,7 +202,7 @@ impl Store {
 			implementation,
 			inputs: description.inputs.into_iter().map(|input| self.input_from(input)).collect(),
 			attributes: NodeAttributes {
-				call_argument: TypeHandle::from_description(&description.call_argument),
+				call_argument: description.call_argument,
 				visible: description.visible,
 			},
 			compile_metadata: self.compile_metadata_from(description.compile_metadata),
@@ -298,10 +295,7 @@ impl GraphSink for Store {
 
 		let key = self.intern_identifier(key);
 		let injection = injection.map(|injection| match injection {
-			ScopeInjection::Node { node, ty } => Injection::Node {
-				node,
-				ty: TypeHandle::from_description(&ty),
-			},
+			ScopeInjection::Node { node, ty } => Injection::Node { node, ty },
 			ScopeInjection::Value(value) => Injection::Value(self.graph.insert_value(value.into())),
 		});
 		self.graph.set_scope_injection(location, key, injection)
@@ -311,10 +305,9 @@ impl GraphSink for Store {
 		self.graph.edit_attributes(location, id, |attributes| attributes.visible = visible)
 	}
 
-	fn set_call_argument(&mut self, location: NetworkLocation, id: NodeId, call_argument: TypeDescription) -> Result<(), SinkError> {
+	fn set_call_argument(&mut self, location: NetworkLocation, id: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
 		self.graph.node(location, id)?;
 
-		let call_argument = TypeHandle::from_description(&call_argument);
 		self.graph.edit_attributes(location, id, |attributes| attributes.call_argument = call_argument)
 	}
 }

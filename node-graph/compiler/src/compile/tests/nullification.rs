@@ -6,8 +6,8 @@ use crate::registry::{NodeMetadataDescription, NullificationDescription, Reflect
 const MEMOIZE: &str = "Memoize";
 const CONTEXT_MODIFICATION: &str = "ContextModification";
 
-fn generic_function(name: &str) -> TypeDescription {
-	context_function(TypeDescription::Generic(name.to_string()))
+fn generic_function(name: &str) -> TypeHandle {
+	context_function(TypeHandle::generic(name))
 }
 
 fn wrapper_signatures() -> [SignatureDescription; 2] {
@@ -16,13 +16,13 @@ fn wrapper_signatures() -> [SignatureDescription; 2] {
 			identifier: MEMOIZE.to_string(),
 			call_argument: concrete("Context"),
 			inputs: vec![generic_function("T")],
-			output: TypeDescription::Generic("T".to_string()),
+			output: TypeHandle::generic("T"),
 		},
 		SignatureDescription {
 			identifier: CONTEXT_MODIFICATION.to_string(),
 			call_argument: concrete("Context"),
 			inputs: vec![generic_function("T"), context_function(concrete("Modification"))],
-			output: TypeDescription::Generic("T".to_string()),
+			output: TypeHandle::generic("T"),
 		},
 	]
 }

@@ -1,13 +1,12 @@
 use super::*;
 use crate::compile::registry::AdapterEdge;
 use crate::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription};
-use crate::types::TypeHandle;
 
-fn item(element: &str) -> TypeDescription {
-	TypeDescription::Item(Box::new(concrete(element)))
+fn item(element: &str) -> TypeHandle {
+	TypeHandle::item(concrete(element))
 }
 
-fn adapter_row(identifier: &str, from: TypeDescription, to: TypeDescription) -> SignatureDescription {
+fn adapter_row(identifier: &str, from: TypeHandle, to: TypeHandle) -> SignatureDescription {
 	SignatureDescription {
 		identifier: identifier.to_string(),
 		call_argument: concrete("Context"),
@@ -24,14 +23,12 @@ fn adapter_node(identifier: &str, kind: AdapterKind) -> NodeMetadataDescription 
 	}
 }
 
-fn edges_from(cache: &mut CompileCache, wire: &TypeDescription) -> Vec<(AdapterKind, String)> {
-	let wire = TypeHandle::from_description(wire);
+fn edges_from(cache: &mut CompileCache, wire: TypeHandle) -> Vec<(AdapterKind, String)> {
 	let edges: Vec<AdapterEdge> = cache.registry.adapter_edges_from(wire).to_vec();
 	edges.into_iter().map(|edge| (edge.kind, cache.builder.interner().identifier(edge.identifier).to_string())).collect()
 }
 
-fn lossy_by_conversion(cache: &mut CompileCache, wire: &TypeDescription) -> Vec<(String, bool)> {
-	let wire = TypeHandle::from_description(wire);
+fn lossy_by_conversion(cache: &mut CompileCache, wire: TypeHandle) -> Vec<(String, bool)> {
 	let mut conversions: Vec<(String, bool)> = cache
 		.registry
 		.adapter_edges_from(wire)
@@ -56,8 +53,8 @@ fn conversions_on_a_cycle_are_lossy_and_others_lose_purity() {
 		global_injections: Vec::new(),
 	});
 
-	assert_eq!(lossy_by_conversion(&mut cache, &item("f64")), [("Format".to_string(), false), ("Truncate".to_string(), true)]);
-	assert_eq!(lossy_by_conversion(&mut cache, &item("i64")), [("Widen".to_string(), true)]);
+	assert_eq!(lossy_by_conversion(&mut cache, item("f64")), [("Format".to_string(), false), ("Truncate".to_string(), true)]);
+	assert_eq!(lossy_by_conversion(&mut cache, item("i64")), [("Widen".to_string(), true)]);
 }
 
 #[test]
@@ -67,7 +64,7 @@ fn adapter_rows_are_indexed_by_the_wire_they_adapt() {
 		signatures: vec![
 			adapter_row("ToText", item("f64"), item("String")),
 			adapter_row("ToText", item("String"), item("String")),
-			adapter_row("Raise", item("f64"), TypeDescription::List(Box::new(concrete("f64")))),
+			adapter_row("Raise", item("f64"), TypeHandle::list(concrete("f64"))),
 			adapter_row("Ordinary", item("f64"), item("Color")),
 		],
 		nodes: vec![adapter_node("ToText", AdapterKind::Conversion), adapter_node("Raise", AdapterKind::Rank)],
@@ -75,9 +72,9 @@ fn adapter_rows_are_indexed_by_the_wire_they_adapt() {
 		global_injections: Vec::new(),
 	});
 
-	let mut from_number = edges_from(&mut cache, &item("f64"));
+	let mut from_number = edges_from(&mut cache, item("f64"));
 	from_number.sort_by(|first, second| first.1.cmp(&second.1));
 
 	assert_eq!(from_number, [(AdapterKind::Rank, "Raise".to_string()), (AdapterKind::Conversion, "ToText".to_string())]);
-	assert_eq!(edges_from(&mut cache, &item("String")), []);
+	assert_eq!(edges_from(&mut cache, item("String")), []);
 }

@@ -1,10 +1,11 @@
-use crate::types::type_description;
+use crate::types::type_handle;
 use core_types::registry::{DestructureMetadata, NodeMetadata};
 use core_types::{Context, NodeIOTypes, ProtoNodeIdentifier, Type, concrete, generic};
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::sink::{GraphSink, SinkError};
+use graphene_compiler::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
 /// Replaces nodes implemented by an identifier with a network, such as the node followed by a cache.
@@ -109,7 +110,7 @@ impl<Sink: GraphSink + ?Sized, Expander: NodeExpansion + ?Sized> GraphSink for E
 		self.sink.set_visibility(network, node, visible)
 	}
 
-	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeDescription) -> Result<(), SinkError> {
+	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
 		self.sink.set_call_argument(network, node, call_argument)
 	}
 }
@@ -195,7 +196,7 @@ fn proto_node(identifier: &str, inputs: Vec<InputDescription>, call_argument: &T
 	NodeDescription {
 		implementation: ImplementationDescription::ProtoNode(identifier.to_string()),
 		inputs,
-		call_argument: type_description(call_argument),
+		call_argument: type_handle(call_argument),
 		visible: true,
 		compile_metadata: CompileMetadataDescription::default(),
 	}

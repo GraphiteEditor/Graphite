@@ -3,9 +3,10 @@ use core_types::registry::{FieldMetadata, NodeMetadata, RegistryValueSource};
 use core_types::{NodeIOTypes, ProtoNodeIdentifier, Type};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeMetadata, NodeInput};
-use graphene_compiler::description::{ImplementationDescription, InputDescription, NodeDescription, ScopeInjection, TypeDescription};
+use graphene_compiler::description::{ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
+use graphene_compiler::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
 /// Provides the inputs nodes currently declare, so nodes saved with fewer or more inputs can be brought in line.
@@ -83,7 +84,7 @@ impl<Sink: GraphSink + ?Sized, Padding: InputPadding + ?Sized> GraphSink for Pad
 		self.sink.set_visibility(network, node, visible)
 	}
 
-	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeDescription) -> Result<(), SinkError> {
+	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
 		self.sink.set_call_argument(network, node, call_argument)
 	}
 }

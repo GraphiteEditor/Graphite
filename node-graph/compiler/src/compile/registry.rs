@@ -75,13 +75,13 @@ impl Registry {
 		let mut signatures: FxHashMap<IrIdentifierId, Vec<Signature>> = FxHashMap::default();
 		for (index, signature) in (0..).zip(&description.signatures) {
 			let identifier = interner.intern_identifier(&signature.identifier);
-			let inputs: Box<[TypeHandle]> = signature.inputs.iter().map(TypeHandle::from_description).collect();
+			let inputs: Box<[TypeHandle]> = signature.inputs.as_slice().into();
 			signatures.entry(identifier).or_default().push(Signature {
 				implementation: ImplementationId(index),
-				call_argument: TypeHandle::from_description(&signature.call_argument),
+				call_argument: signature.call_argument,
 				concrete_inputs: inputs.iter().map(|&input| !contains_generic(input)).collect(),
 				inputs,
-				output: TypeHandle::from_description(&signature.output),
+				output: signature.output,
 			});
 		}
 
@@ -112,7 +112,7 @@ impl Registry {
 		let global_injections = description.global_injections.iter().map(|injection| intern_global_injection(injection, interner)).collect();
 
 		Self {
-			context: TypeHandle::from_description(&description.context),
+			context: description.context,
 			unit_type: TypeHandle::concrete("()"),
 			feature_names,
 			nullification,
@@ -196,7 +196,7 @@ fn intern_adapter(description: &AdapterDescription) -> Adapter {
 fn intern_global_injection(description: &GlobalInjectionDescription, interner: &mut IrInterner) -> (Box<str>, GlobalInjection) {
 	let injection = GlobalInjection {
 		identifier: interner.intern_identifier(&description.identifier),
-		call_argument: TypeHandle::from_description(&description.call_argument),
+		call_argument: description.call_argument,
 		inputs: description.inputs.iter().map(implicit_input).collect(),
 	};
 	(description.key.as_str().into(), injection)
@@ -206,14 +206,11 @@ fn implicit_input(description: &ImplicitInputDescription) -> ImplicitInput {
 	match description {
 		ImplicitInputDescription::Scope(key) => ImplicitInput::Scope(key.as_str().into()),
 		ImplicitInputDescription::Value(value) => ImplicitInput::Value {
-			ty: TypeHandle::from_description(&value.ty),
+			ty: value.ty,
 			hash: value.hash,
 			payload: value.payload.clone(),
 		},
-		ImplicitInputDescription::Reflection { reflection, ty } => ImplicitInput::Reflection {
-			reflection: *reflection,
-			ty: TypeHandle::from_description(ty),
-		},
+		ImplicitInputDescription::Reflection { reflection, ty } => ImplicitInput::Reflection { reflection: *reflection, ty: *ty },
 	}
 }
 
