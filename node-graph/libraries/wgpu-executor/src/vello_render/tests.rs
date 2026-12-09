@@ -7,6 +7,7 @@ use crate::WgpuExecutor;
 use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
 use graphic_types::MinimumMaximumMode;
+use graphic_types::vector_types::gradient::{GradientModel, GradientSpread};
 use rendering::vello_scene_builder::VelloSceneBuilder;
 use vello_gpu::kurbo::{Affine, BezPath, Line, ParamCurve, PathSeg, Point, Rect, Stroke, Vec2};
 use vello_gpu::peniko::{self, Color, Fill};
@@ -367,6 +368,304 @@ fn degenerate_strokes_render() {
 	};
 
 	let Some(_) = render(size, draw) else { return };
+}
+
+/// A gradient from black to white read in gamma, placed by `placement`, with these curvatures and model, or none if `None`.
+fn curved_black_to_white_gradient(placement: DAffine2, curvatures: Option<[f64; 2]>, model: GradientModel) -> graphic_types::Graphic {
+	use core_types::list::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_SPACE, ATTR_GRADIENT_START_CURVATURE, Item};
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use graphic_types::vector_types::gradient::{Gradient, GradientSpace};
+
+	let mut item = Item::new_from_element(Gradient::from(vec![GraphicColor::BLACK, GraphicColor::WHITE]))
+		.with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::RgbGamma)
+		.with_attribute(ATTR_TRANSFORM, placement);
+	if let Some([start, end]) = curvatures {
+		item.set_attribute(ATTR_GRADIENT_START_CURVATURE, start);
+		item.set_attribute(ATTR_GRADIENT_END_CURVATURE, end);
+		item.set_attribute(ATTR_GRADIENT_MODEL, model);
+	}
+	graphic_types::Graphic::Gradient(item)
+}
+
+#[test]
+fn curved_gradients_match_their_cpu_evaluation() {
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient_standard::radius_curvature;
+	use std::fmt::Write;
+
+	// Gradient space spans 4 units across the render, with the gradient line from (60, 100) to (110, 100), and then sheared
+	let placements = [
+		DAffine2::from_scale_angle_translation(DVec2::splat(50.), 0., DVec2::new(60., 100.)),
+		DAffine2::from_cols(DVec2::new(50., 10.), DVec2::new(15., 35.), DVec2::new(60., 100.)),
+	];
+
+	let radius = radius_curvature;
+	let settings = [
+		([-1., radius(0.75)], "a focal point inside the end circle, off its center"),
+		([radius(0.2), radius(1.5)], "a focal circle nested inside the end circle"),
+		([radius(2.), radius(-0.5)], "an end circle nested inside the start circle"),
+		([radius(0.6), radius(0.6)], "crossing circles"),
+		([0.5, 0.25], "crossing circles of different sizes"),
+		([radius(-0.3), radius(-0.3)], "separate circles of the same size"),
+		([radius(-0.2), radius(-0.4)], "separate circles of different sizes"),
+		([-1., radius(-0.4)], "a focal point outside the end circle"),
+		([-1., -1.], "two points"),
+		([radius(0.5), radius(0.5)], "identical circles"),
+		([radius(0.3), radius(2500.)], "an end nearly a line"),
+		([radius(0.8), 0.], "an end line beside a start circle reaching past the end"),
+		([radius(-0.4), 0.], "an end line beside a start circle bowing away"),
+		([0., radius(2.)], "a start line beside an end circle reaching past the start"),
+		([radius(1.), radius(0.5)], "internally tangent circles"),
+		([radius(3000.), radius(-4000.)], "both ends nearly flat around an apex"),
+		([radius(-3000.), radius(3000.)], "both ends nearly flat, bowing apart"),
+		([7e-31, 0.3], "a start nearly too flat to draw as a circle"),
+		([4e-309, -1e-300], "both ends past computing as circles"),
+	];
+
+	let mut report = String::new();
+	for (curvatures, setting) in settings {
+		for placement in placements {
+			let Some(line) = compare_curved_gradient_with_cpu(curvatures, placement, GradientSpread::Pad, setting) else {
+				return;
+			};
+			let _ = writeln!(report, "{line}");
+		}
+	}
+	eprintln!("{report}");
+}
+
+#[test]
+fn far_and_wide_curved_ramps_match_their_cpu_evaluation() {
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient_standard::radius_curvature;
+
+	// Equal radii of a million ramp from 2 million to the end point, where t reaches 1 exactly, so Clear clears and Repeat restarts just past it
+	let placement = DAffine2::from_scale_angle_translation(DVec2::splat(50.), 0., DVec2::new(60., 100.));
+	for spread in [GradientSpread::Clear, GradientSpread::Repeat] {
+		let curvatures = [radius_curvature(1e6), radius_curvature(1e6)];
+		let Some(line) = compare_curved_gradient_with_cpu(curvatures, placement, spread, "equal radii of a million") else {
+			return;
+		};
+		eprintln!("{line}");
+	}
+
+	// A ramp a gradient length wide, 200,000 gradient lengths before the start, drawn across 100 pixels
+	let placement = DAffine2::from_scale_angle_translation(DVec2::splat(100.), 0., DVec2::new(100. * 200_000., 100.));
+	let curvatures = [radius_curvature(-1e5), radius_curvature(1e5)];
+	let Some(line) = compare_curved_gradient_with_cpu(curvatures, placement, GradientSpread::Pad, "a ramp 200,000 back") else {
+		return;
+	};
+	eprintln!("{line}");
+}
+
+/// Renders a black to white gradient with these curvatures, placed by `placement` and read with `spread`, into a 200 by 200 view, and checks
+/// each pixel against the CPU's evaluation, returning a line describing how they compare, or `None` without a GPU.
+fn compare_curved_gradient_with_cpu(curvatures: [f64; 2], placement: DAffine2, spread: GradientSpread, setting: &str) -> Option<String> {
+	use core_types::list::ATTR_GRADIENT_SPREAD;
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient_standard::GradientStandard;
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(200, 200);
+	let graphic = match curved_black_to_white_gradient(placement, Some(curvatures), GradientModel::Standard) {
+		graphic_types::Graphic::Gradient(item) => graphic_types::Graphic::Gradient(item.with_attribute(ATTR_GRADIENT_SPREAD, spread)),
+		graphic => graphic,
+	};
+	let pixels = render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))?;
+
+	// The CPU's level at a point on the screen, or `None` where it's unpainted
+	let gradient = GradientStandard::new(curvatures[0], curvatures[1]);
+	let to_gradient = placement.inverse();
+	let level_at = |point: DVec2| {
+		let t = gradient.t(to_gradient.transform_point2(point))?;
+		let position = match spread {
+			GradientSpread::Clear if !(0. ..=1.).contains(&t) => return None,
+			GradientSpread::Repeat if t.is_infinite() => (t > 0.) as u8 as f64,
+			GradientSpread::Repeat => t - t.floor(),
+			_ => t.clamp(0., 1.),
+		};
+		Some((position * 255.).round() as i32)
+	};
+	let center = |x: i32, y: i32| DVec2::new(x as f64 + 0.5, y as f64 + 0.5);
+	let expected = |x: i32, y: i32| level_at(center(x, y));
+
+	// Each pixel takes the level at its center, except that one beside a step in the ramp or an edge of the painted area may land anywhere between its neighbors' levels
+	let (mut worst, mut beside_steps, mut out_of_range, mut disagreements) = (0, 0, Vec::new(), 0);
+	for y in 1..size.y as i32 - 1 {
+		for x in 1..size.x as i32 - 1 {
+			let neighborhood: Vec<Option<i32>> = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy))).map(|(x, y)| expected(x, y)).collect();
+			let painted_neighbors = neighborhood.iter().filter(|level| level.is_some()).count();
+			let levels = neighborhood.iter().flatten();
+			let (lowest, highest) = (*levels.clone().min().unwrap_or(&0), *levels.max().unwrap_or(&255));
+			let [red, _, _, alpha] = pixel(&pixels, size, x as u32, y as u32);
+			let red = red as i32;
+
+			match (alpha, expected(x, y)) {
+				(0, None) => {}
+				(255, Some(level)) if painted_neighbors == 9 && highest - lowest <= 32 => worst = worst.max((red - level).abs()),
+				(255, Some(_)) => {
+					beside_steps += 1;
+
+					// A center on a step (to within single precision) may take either side's level, which a sliver thinner than a pixel can hide from every neighbor
+					let nudged = [DVec2::X, -DVec2::X, DVec2::Y, -DVec2::Y].map(|direction| level_at(center(x, y) + direction * 1e-3));
+					let (lowest, highest) = nudged.iter().flatten().fold((lowest, highest), |(lowest, highest), &level| (lowest.min(level), highest.max(level)));
+
+					if red < lowest - 3 || red > highest + 3 {
+						let point = to_gradient.transform_point2(center(x, y));
+						out_of_range.push(format!("pixel ({x}, {y}) at {point} is {red} beside {lowest} to {highest}"));
+					}
+				}
+				_ if painted_neighbors != 0 && painted_neighbors != 9 => {}
+				_ => disagreements += 1,
+			}
+		}
+	}
+
+	let context = format!("{setting} {curvatures:?}, {spread:?}, placed by {placement:?}");
+	assert!(worst <= 3, "{context}: up to {worst} levels from the CPU");
+	assert!(out_of_range.is_empty(), "{context}: pixels beside steps out of their neighbors' range: {out_of_range:?}");
+	assert_eq!(disagreements, 0, "{context}: pixels disagreeing with the CPU on being painted");
+	Some(format!(
+		"{context}: within {worst} levels, {beside_steps} pixels beside steps in their neighbors' range, {disagreements} disagree on being painted"
+	))
+}
+
+#[test]
+fn apollonian_gradients_match_their_cpu_evaluation() {
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient_standard::GradientShape;
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(200, 200);
+	// Gradient space spans 4 units across the render, with the gradient line from (60, 100) to (110, 100)
+	let placement = DAffine2::from_scale_angle_translation(DVec2::splat(50.), 0., DVec2::new(60., 100.));
+
+	for curvatures in [
+		[1., 0.6],
+		[0.6, 0.6],
+		[-0.5, 0.2952],
+		[1., 1.],
+		[0.5, 0.25],
+		[0.3, -0.3],
+		[0.8, 1.],
+		[0.9, 0.2],
+		[0.9, 0.9],
+		[0.001, 0.8],
+		// The outer arc through infinity, with the band offset from the start and with the wrap's t negative
+		[0.9, 0.6],
+		[0.6, 1.],
+	] {
+		let GradientShape::Apollonian(parameters) = GradientShape::new(curvatures[0], curvatures[1], GradientModel::Apollonian, placement) else {
+			panic!("curvatures {curvatures:?} should draw Apollonian circles");
+		};
+		let graphic = curved_black_to_white_gradient(placement, Some(curvatures), GradientModel::Apollonian);
+		let Some(pixels) = render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+			return;
+		};
+
+		let mut worst = 0_i32;
+		for y in (5..195).step_by(10) {
+			for x in (5..195).step_by(10) {
+				let point = placement.inverse().transform_point2(DVec2::new(x as f64 + 0.5, y as f64 + 0.5));
+				let expected = (parameters.t(point).clamp(0., 1.) * 255.).round() as i32;
+				worst = worst.max((expected - pixel(&pixels, size, x, y)[0] as i32).abs());
+			}
+		}
+		assert!(worst <= 3, "curvatures {curvatures:?} differ from the CPU evaluation by up to {worst} levels");
+	}
+}
+
+#[test]
+fn one_stop_curved_gradients_leave_their_gaps_unpainted() {
+	use core_types::list::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE, Item};
+	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient::Gradient;
+	use graphic_types::vector_types::gradient_standard::radius_curvature;
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(200, 200);
+	let placement = DAffine2::from_scale_angle_translation(DVec2::splat(50.), 0., DVec2::new(60., 100.));
+
+	// Crossing circles of radius 0.6, whose cone paints the strip within 0.6 of the gradient line, in one half-transparent red stop
+	let item = Item::new_from_element(Gradient::from(vec![GraphicColor::from_rgbaf32_unchecked(1., 0., 0., 0.5)]))
+		.with_attribute(ATTR_TRANSFORM, placement)
+		.with_attribute(ATTR_GRADIENT_START_CURVATURE, radius_curvature(0.6))
+		.with_attribute(ATTR_GRADIENT_END_CURVATURE, radius_curvature(0.6));
+	let graphic = graphic_types::Graphic::Gradient(item);
+	let Some(pixels) = render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+		return;
+	};
+
+	// At (0.5, 0) on the cone and (0.5, 1) in its gap
+	let (on_cone, in_gap) = (pixel(&pixels, size, 85, 100)[3], pixel(&pixels, size, 85, 150)[3]);
+	assert!(on_cone.abs_diff(128) <= 1, "on the cone: alpha {on_cone}");
+	assert_eq!(in_gap, 0, "in the gap: alpha {in_gap}");
+}
+
+#[test]
+fn gradient_presets_render_on_the_gpu_as_their_forms_did() {
+	use glam::DVec2;
+	use graphic_types::vector_types::GradientForm;
+	use rendering::{Render, RenderParams};
+
+	let size = UVec2::new(160, 120);
+	let placement = DAffine2::from_cols(DVec2::new(40., 10.), DVec2::new(-12., 30.), DVec2::new(70., 55.));
+	let render_graphic = |graphic: &graphic_types::Graphic| render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()));
+
+	for form in [GradientForm::Linear, GradientForm::Radial] {
+		// The brush each form was drawn with before curvatures: the unit line placed without shear, or the unit circle placed as is
+		let (kind, brush_placement): (peniko::GradientKind, DAffine2) = match form {
+			GradientForm::Linear => {
+				let line = placement.matrix2.x_axis.project_onto(placement.matrix2.y_axis.perp());
+				let desheared = DAffine2::from_cols(line, line.perp(), placement.translation);
+				(
+					peniko::LinearGradientPosition {
+						start: Point::ORIGIN,
+						end: Point::new(1., 0.),
+					}
+					.into(),
+					desheared,
+				)
+			}
+			GradientForm::Radial => (
+				peniko::RadialGradientPosition {
+					start_center: Point::ORIGIN,
+					start_radius: 0.,
+					end_center: Point::ORIGIN,
+					end_radius: 1.,
+				}
+				.into(),
+				placement,
+			),
+		};
+		let brush = peniko::Brush::Gradient(
+			peniko::Gradient {
+				kind,
+				interpolation_alpha_space: peniko::InterpolationAlphaSpace::Unpremultiplied,
+				..Default::default()
+			}
+			.with_stops([Color::from_rgb8(0, 0, 0), Color::from_rgb8(255, 255, 255)]),
+		);
+		let Some(by_brush) = render(size, |scene| scene.fill_viewport(&brush, Some(Affine::new(brush_placement.to_cols_array())))) else {
+			return;
+		};
+
+		// Its curvatures draw those pixels under either model, and absent curvatures are the linear form's
+		let absent = (form == GradientForm::Linear).then_some((None, GradientModel::Apollonian));
+		for (curvatures, model) in [(Some(form.curvatures()), GradientModel::Standard), (Some(form.curvatures()), GradientModel::Apollonian)]
+			.into_iter()
+			.chain(absent)
+		{
+			let Some(by_curvatures) = render_graphic(&curved_black_to_white_gradient(placement, curvatures, model)) else {
+				return;
+			};
+			assert!(
+				by_curvatures == by_brush,
+				"{form:?} with curvatures {curvatures:?} and the {model:?} model should draw the pixels of its brush from before curvatures"
+			);
+		}
+	}
 }
 
 /// Renders an opaque white square from (`min`, `min`) to (`max`, `max`) through `effects` with `fill`.
@@ -3488,8 +3787,8 @@ fn captured_box_blurs_hold_their_results_for_svg_however_slight() {
 fn cpu_evaluated_effects_match_the_gpu_passes() {
 	use core_types::Color as GraphicColor;
 	use core_types::blending::BlendMode;
-	use core_types::list::ATTR_GRADIENT_FORM;
 	use core_types::list::Item;
+	use core_types::list::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_START_CURVATURE};
 	use core_types::transfer_curve::TransferCurve;
 	use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM};
 	use glam::DVec2;
@@ -3799,17 +4098,30 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		blend_mode: BlendMode::Normal,
 		opacity: 100.,
 	});
-	let gradient = |form: GradientForm, transform: DAffine2| {
+	let gradient_item = |transform: DAffine2| {
 		let stops = [(0., [0.9, 0.1, 0.4, 1.]), (0.5, [0.2, 0.3, 0.9, 0.5]), (1., [1., 0.9, 0.7, 1.])].map(|(position, [red, green, blue, alpha])| GradientStop {
 			position,
 			midpoint: 0.5,
 			color: GraphicColor::from_rgbaf32_unchecked(red, green, blue, alpha),
 		});
-		let item = Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_TRANSFORM, transform);
-		Graphic::from(item.with_attribute(ATTR_GRADIENT_FORM, form))
+		Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_TRANSFORM, transform)
+	};
+	let gradient = |form: GradientForm, transform: DAffine2| {
+		let [start_curvature, end_curvature] = form.curvatures();
+		Graphic::from(
+			gradient_item(transform)
+				.with_attribute(ATTR_GRADIENT_START_CURVATURE, start_curvature)
+				.with_attribute(ATTR_GRADIENT_END_CURVATURE, end_curvature),
+		)
 	};
 	let linear = gradient(GradientForm::Linear, DAffine2::from_translation(DVec2::new(45., 60.)) * DAffine2::from_scale(DVec2::splat(60.)));
 	let radial = gradient(GradientForm::Radial, DAffine2::from_translation(DVec2::splat(75.)) * DAffine2::from_scale(DVec2::splat(30.)));
+	// Curvatures between the two forms, with crossing end circles whose cone leaves gaps unpainted, and the same curvatures drawn as Apollonian circles
+	let curved_item = gradient_item(DAffine2::from_translation(DVec2::new(55., 70.)) * DAffine2::from_scale(DVec2::splat(30.)))
+		.with_attribute(ATTR_GRADIENT_START_CURVATURE, 0.5)
+		.with_attribute(ATTR_GRADIENT_END_CURVATURE, 0.25);
+	let curved = Graphic::from(curved_item.clone());
+	let apollonian = Graphic::from(curved_item.with_attribute(ATTR_GRADIENT_MODEL, GradientModel::Apollonian));
 
 	// A checkerboard spanning the render from `start` to `end` with a pixel for each of the render's, so sampling it needs no interpolation
 	let checkerboard = |start: u32, end: u32| {
@@ -3850,11 +4162,15 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		overlay(&linear, BlendMode::Normal, 40.),
 		overlay(&radial, BlendMode::Multiply, 100.),
 		overlay(&checker, BlendMode::Screen, 100.),
+		overlay(&curved, BlendMode::Normal, 100.),
+		overlay(&apollonian, BlendMode::Normal, 100.),
 	]);
 	// Outlines drawn with paints placed on their own, the image covering the outline as well as the content
 	paint_cases.extend([
 		vec![outline(linear.clone(), 6., StrokeAlign::Outside, false)],
 		vec![outline(radial.clone(), 8., StrokeAlign::Center, false)],
+		vec![outline(curved.clone(), 8., StrokeAlign::Center, false)],
+		vec![outline(apollonian.clone(), 8., StrokeAlign::Center, false)],
 		vec![outline(checkerboard(min - 10, max + 10), 9., StrokeAlign::Center, false)],
 	]);
 	// Bevels with gloss contours, contours, and textures
@@ -3975,6 +4291,7 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 		vec![mask(&mask_image, MaskMode::Alpha, 70., 3., true)],
 		vec![mask(&linear, MaskMode::Luminance, 100., 6., false)],
 		vec![mask(&radial, MaskMode::Alpha, 100., 0., false)],
+		vec![mask(&curved, MaskMode::Luminance, 100., 0., false)],
 		vec![mask(&mask_image, MaskMode::Luminance, 100., 2., false), mask_shadow.clone()],
 		vec![mask_shadow.clone(), mask(&linear, MaskMode::Luminance, 80., 0., true)],
 		vec![blur(2., false, false), mask(&radial, MaskMode::Luminance, 100., 1.5, false), mask_shadow.clone()],

@@ -685,7 +685,7 @@ fn paint_overlay<T: PaintFitBounds>(
 mod test {
 	use core_types::blending::BlendMode;
 	use core_types::list::{ATTR_EFFECTS, Item};
-	use core_types::{ATTR_GRADIENT_FORM, ATTR_TRANSFORM, Color};
+	use core_types::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE, ATTR_TRANSFORM, Color};
 	use glam::{DAffine2, DVec2};
 	use graphic_types::raster_types::{Image, Raster};
 	use graphic_types::{Effects, Graphic};
@@ -825,7 +825,10 @@ mod test {
 	}
 
 	fn gradient_paints(transform: Option<DAffine2>, form: GradientForm) -> [Graphic; 2] {
-		let mut gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_GRADIENT_FORM, form);
+		let [start_curvature, end_curvature] = form.curvatures();
+		let mut gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE]))
+			.with_attribute(ATTR_GRADIENT_START_CURVATURE, start_curvature)
+			.with_attribute(ATTR_GRADIENT_END_CURVATURE, end_curvature);
 		if let Some(transform) = transform {
 			gradient.set_attribute(ATTR_TRANSFORM, transform);
 		}

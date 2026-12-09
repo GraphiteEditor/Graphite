@@ -37,8 +37,8 @@ use graphene_std::vector::misc::{
 	ArcType, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod, WeldMethod,
 };
 use graphene_std::vector::style::{
-	FillChoice, Gradient, GradientForm, GradientHueDirection, GradientInterpolation, GradientRamp, GradientSettings, GradientSpace, GradientSpread, GradientStops, StrokeAlign, StrokeCap, StrokeJoin,
-	build_transform_with_y_preservation,
+	FillChoice, Gradient, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientRamp, GradientSettings, GradientSpace, GradientSpread, GradientStops, StrokeAlign,
+	StrokeCap, StrokeJoin, build_transform_with_y_preservation,
 };
 use graphene_std::vector::{QRCodeErrorCorrectionLevel, VectorModification};
 use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Vector};
@@ -254,6 +254,23 @@ pub(crate) struct ParameterOptions {
 	pub step: Option<f64>,
 }
 
+impl From<&graphene_std::registry::FieldMetadata> for ParameterOptions {
+	fn from(field: &graphene_std::registry::FieldMetadata) -> Self {
+		Self {
+			soft_min: field.number_soft_min,
+			soft_max: field.number_soft_max,
+			hard_min: field.number_hard_min,
+			hard_max: field.number_hard_max,
+			slider: field.number_mode_range,
+			multiline: field.multiline,
+			progression: field.progression,
+			unit: field.unit,
+			display_decimal_places: field.number_display_decimal_places,
+			step: field.number_step,
+		}
+	}
+}
+
 /// The values a range slider's two ends map to linearly and the one its double-click restores, if known.
 #[derive(Clone, Copy)]
 pub struct SliderRange {
@@ -417,6 +434,7 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				// AUTO-GENERATED ENUM TYPES
 				// =========================
 				Some(x) if id_is::<GradientForm>(x) => enum_choice::<GradientForm>().for_socket(default_info).inspector_row(),
+				Some(x) if id_is::<GradientModel>(x) => enum_choice::<GradientModel>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GradientSpread>(x) => enum_choice::<GradientSpread>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GradientSpace>(x) => enum_choice::<GradientSpace>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GradientHueDirection>(x) => enum_choice::<GradientHueDirection>().for_socket(default_info).inspector_row(),
@@ -3286,6 +3304,80 @@ pub(crate) fn string_capitalization_inspector(node_id: NodeId, context: &mut Nod
 	vec![capitalization, LayoutGroup::row(joiner_widgets), LayoutGroup::row(joiner_preset_buttons)]
 }
 
+pub(crate) fn gradient_curvature_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> Vec<LayoutGroup> {
+	use graphene_std::math_nodes::gradient_curvature::*;
+
+	// The curvatures set in the panel, or `None` when either is fed from the graph, so it can't take a preset
+	let curvatures = match get_document_node(node_id, context) {
+		Ok(document_node) => graph_modification_utils::gradient_curvature_values(document_node),
+		Err(err) => {
+			log::error!("Could not get document node in gradient_curvature_inspector: {err}");
+			return Vec::new();
+		}
+	};
+
+	// Each form's button sets both curvatures to the form's own, and stands out while they make that form
+	let mut form = vec![
+		TextLabel::new("Form")
+			.tooltip_label("Form")
+			.tooltip_description("Sets both curvatures to those of a standard gradient form.")
+			.widget_instance(),
+	];
+	add_blank_assist(&mut form);
+	form.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
+	for (label, gradient_form, tooltip) in [
+		("Linear", GradientForm::Linear, "Sets both curvatures to 0, making straight contours."),
+		(
+			"Radial",
+			GradientForm::Radial,
+			"Sets the start curvature to -1 and the end curvature to 0.5, making circles around the start.",
+		),
+	] {
+		let [start, end] = gradient_form.curvatures();
+		form.push(
+			TextButton::new(label)
+				.tooltip_description(tooltip)
+				.emphasized(curvatures.and_then(GradientForm::from_curvatures) == Some(gradient_form))
+				.disabled(curvatures.is_none())
+				.on_update(move |_: &TextButton| Message::Batched {
+					messages: Box::new([
+						NodeGraphMessage::SetInputValue {
+							node_id,
+							input_index: StartCurvatureInput::INDEX,
+							value: TaggedValue::Number(start).into(),
+						}
+						.into(),
+						NodeGraphMessage::SetInputValue {
+							node_id,
+							input_index: EndCurvatureInput::INDEX,
+							value: TaggedValue::Number(end).into(),
+						}
+						.into(),
+					]),
+				})
+				.on_commit(commit_value)
+				.widget_instance(),
+		);
+	}
+
+	// The same sliders the parameters would get without this panel
+	let options = |index: usize| {
+		let registry = graphene_std::registry::NODE_METADATA.lock().ok();
+		let field = registry.as_ref().and_then(|registry| registry.get(&IDENTIFIER)).and_then(|metadata| metadata.fields.get(index));
+		field.map(ParameterOptions::from).unwrap_or_default()
+	};
+	let mut row = |index: usize, ty: Type| {
+		context
+			.call_widget_override(&node_id, index)
+			.unwrap_or_else(|| inspector_row_from_type(node_id, index, &ty, options(index), context).unwrap_or_else(|rows| rows))
+	};
+
+	let mut layout = vec![LayoutGroup::row(form)];
+	layout.extend(row(StartCurvatureInput::INDEX, concrete!(f64)));
+	layout.extend(row(EndCurvatureInput::INDEX, concrete!(f64)));
+	layout
+}
+
 pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> Vec<LayoutGroup> {
 	use graphene_std::vector::generator_nodes::rectangle::*;
 
@@ -3443,18 +3535,7 @@ pub(crate) fn generate_node_inspector(node_id: NodeId, context: &mut NodeInspect
 							.get(&proto_node_identifier)
 							.and_then(|metadata| metadata.fields.get(input_index))
 						{
-							options = ParameterOptions {
-								soft_min: field.number_soft_min,
-								soft_max: field.number_soft_max,
-								hard_min: field.number_hard_min,
-								hard_max: field.number_hard_max,
-								slider: field.number_mode_range,
-								multiline: field.multiline,
-								progression: field.progression,
-								unit: field.unit,
-								display_decimal_places: field.number_display_decimal_places,
-								step: field.number_step,
-							};
+							options = ParameterOptions::from(field);
 							default_type = field.default_type.clone();
 						}
 
@@ -3843,9 +3924,25 @@ pub(crate) fn fill_inspector(node_id: NodeId, context: &mut NodeInspectorContext
 		let entries = [GradientForm::Linear, GradientForm::Radial]
 			.iter()
 			.map(|&gradient_form| {
+				let [start, end] = gradient_form.curvatures();
 				RadioEntryData::new(format!("{:?}", gradient_form))
 					.label(gradient_form.to_string())
-					.on_update(update_value(move |_| TaggedValue::GradientForm(gradient_form), node_id, GradientFormInput))
+					.on_update(move |_| Message::Batched {
+						messages: Box::new([
+							NodeGraphMessage::SetInputValue {
+								node_id,
+								input_index: StartCurvatureInput::INDEX,
+								value: TaggedValue::Number(start).into(),
+							}
+							.into(),
+							NodeGraphMessage::SetInputValue {
+								node_id,
+								input_index: EndCurvatureInput::INDEX,
+								value: TaggedValue::Number(end).into(),
+							}
+							.into(),
+						]),
+					})
 					.on_commit(commit_value)
 			})
 			.collect();

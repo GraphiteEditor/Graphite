@@ -21,7 +21,7 @@ use graphene_std::text::{TextAlign, TypesettingConfig};
 use graphene_std::transform::ScaleType;
 use graphene_std::uuid::NodeId;
 use graphene_std::vector::graphic_types;
-use graphene_std::vector::style::{GradientRamp, GradientSpread, PaintOrder, StrokeAlign};
+use graphene_std::vector::style::{GradientForm, GradientRamp, GradientSpread, PaintOrder, StrokeAlign};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::ops::Range;
@@ -182,10 +182,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		],
 	},
 	NodeReplacement {
-		node: graphene_std::graphic::read_attribute_gradient_form::IDENTIFIER,
-		aliases: &["graphic_nodes::graphic::ReadAttributeGradientTypeNode"],
-	},
-	NodeReplacement {
 		node: graphene_std::graphic::read_attribute_gradient_spread::IDENTIFIER,
 		aliases: &["graphic_nodes::graphic::ReadAttributeSpreadMethodNode"],
 	},
@@ -300,10 +296,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 	NodeReplacement {
 		node: graphene_std::math_nodes::footprint_value::IDENTIFIER,
 		aliases: &["graphene_math_nodes::FootprintValueNode", "graphene_core::ops::FootprintValueNode"],
-	},
-	NodeReplacement {
-		node: graphene_std::math_nodes::gradient_form::IDENTIFIER,
-		aliases: &["math_nodes::GradientTypeNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::math_nodes::gradient_spread::IDENTIFIER,
@@ -1689,6 +1681,52 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		}
 	}
 
+	// The "Gradient Form" node was replaced by "Gradient Curvature", with its two curvatures taking the presets of the form it set
+	const GRADIENT_FORM: [&str; 2] = ["math_nodes::GradientFormNode", "math_nodes::GradientTypeNode"];
+	let gradient_form_nodes: Vec<(NodeId, Vec<NodeId>)> = document
+		.network_interface
+		.document_network()
+		.recursive_nodes()
+		.filter_map(|(node_id, node, path)| {
+			let DocumentNodeImplementation::ProtoNode(identifier) = &node.implementation else { return None };
+			GRADIENT_FORM.contains(&identifier.as_str().split('<').next().unwrap_or_default()).then_some((*node_id, path))
+		})
+		.collect();
+	for (node_id, network_path) in &gradient_form_nodes {
+		let Some(definition) = resolve_document_node_type(&DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_curvature::IDENTIFIER)) else {
+			continue;
+		};
+		let mut node_template = definition.default_node_template();
+
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		let Some(old_inputs) = document.network_interface.replace_inputs(node_id, network_path, &mut node_template) else {
+			continue;
+		};
+		reset_default_display_name(document, node_id, network_path, "Gradient Form");
+
+		if let Some(input) = old_inputs.first() {
+			document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), input.clone(), network_path);
+		}
+
+		let [start, end] = match old_inputs.get(1).and_then(|input| input.as_value()) {
+			Some(TaggedValue::GradientForm(GradientForm::Radial)) => GradientForm::Radial.curvatures(),
+			Some(TaggedValue::GradientForm(GradientForm::Linear)) => GradientForm::Linear.curvatures(),
+			_ => {
+				log::warn!("Old \"Gradient Form\" node {node_id} has no fixed form to migrate, so it becomes linear");
+				GradientForm::Linear.curvatures()
+			}
+		};
+
+		// The curvatures stay shown in the graph where an exposed or wired form was
+		let exposed = old_inputs.get(1).is_some_and(NodeInput::is_exposed);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(*node_id, 1), NodeInput::value(TaggedValue::Number(start), exposed), network_path);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(*node_id, 2), NodeInput::value(TaggedValue::Number(end), exposed), network_path);
+	}
+
 	// "Position on Path" and "Tangent on Path" were merged into the multi-output "Evaluate Path" node, with position at output 0 and tangent direction at output 1.
 	// Tangent instances get an "Inverse Tangent" node inserted to turn that direction back into the angle their downstream wires expect.
 	const POSITION_ON_PATH: &str = "graphene_core::vector::PositionOnPathNode";
@@ -2494,6 +2532,18 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
 		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
 
+		// The 7-input shape's own gradient metadata defaults, which the steps after this one read until the legacy fill's values replace them below
+		let metadata_defaults = [
+			TaggedValue::GradientForm(GradientForm::Linear),
+			TaggedValue::Bool(false),
+			TaggedValue::DAffine2(glam::DAffine2::IDENTITY),
+		];
+		for (index, value) in (4..).zip(metadata_defaults) {
+			document
+				.network_interface
+				.set_input(&InputConnector::node_at_index(*node_id, index), NodeInput::value(value, false), network_path);
+		}
+
 		// Content: no change
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), old_inputs[0].clone(), network_path);
 
@@ -2637,8 +2687,11 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		inputs_count = 7;
 	}
 
-	// The Fill node's `_spread_method` input moved into the `GradientRamp` value's own `gradient_spread` field
-	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::fill::IDENTIFIER) && inputs_count == 8 {
+	// The Fill node's `_spread_method` input moved into the `GradientRamp` value's own `gradient_spread` field. The modern shape is also 8 inputs,
+	// so this era is told apart by its form at 4 or its spread at 5, either of which may be wired, where the modern shape holds curvatures.
+	let value_at = |index: usize| node.inputs.get(index).and_then(|input| input.as_value());
+	let is_spread_method_fill = inputs_count == 8 && (matches!(value_at(4), Some(TaggedValue::GradientForm(_))) || matches!(value_at(5), Some(TaggedValue::GradientSpread(_))));
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::fill::IDENTIFIER) && is_spread_method_fill {
 		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
 		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
 
@@ -2659,6 +2712,36 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 6), old_inputs[7].clone(), network_path);
 
 		inputs_count = 7;
+	}
+
+	// The Fill node gives its gradient paint the curvatures of a form in place of its `_gradient_form` input, and they stay shown in the graph where the form was
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::fill::IDENTIFIER) && inputs_count == 7 {
+		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
+		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+
+		// Content, paint, and backups keep their places, and the transform inputs move past the second curvature
+		for (index, input) in old_inputs.iter().enumerate().take(7) {
+			let index = match index {
+				4 => continue,
+				5.. => index + 1,
+				_ => index,
+			};
+			document.network_interface.set_input(&InputConnector::node_at_index(*node_id, index), input.clone(), network_path);
+		}
+
+		let form = old_inputs.get(4);
+		let curvatures = match form.and_then(|input| input.as_value()) {
+			Some(TaggedValue::GradientForm(form)) => form.curvatures(),
+			_ => GradientForm::Linear.curvatures(),
+		};
+		let exposed = form.is_some_and(NodeInput::is_exposed);
+		for (index, curvature) in (4..).zip(curvatures) {
+			document
+				.network_interface
+				.set_input(&InputConnector::node_at_index(*node_id, index), NodeInput::value(TaggedValue::Number(curvature), exposed), network_path);
+		}
+
+		inputs_count = 8;
 	}
 
 	// Upgrade Stroke node to reorder parameters and add "Align" (#2644)
@@ -4116,6 +4199,20 @@ fn migrate_removed_catalog_definitions(node_id: &NodeId, node: &DocumentNode, ne
 		}
 	}
 
+	// The removed Read Attribute Gradient Form node, under either of its names, degrades to a passthrough of its content
+	if let Some(DefinitionIdentifier::ProtoNode(identifier)) = document.network_interface.reference(node_id, network_path)
+		&& ["::ReadAttributeGradientFormNode", "::ReadAttributeGradientTypeNode"]
+			.iter()
+			.any(|name| identifier.as_str().ends_with(name))
+	{
+		let mut node_template = resolve_proto_node_type(graphene_std::ops::passthrough::IDENTIFIER)?.default_node_template();
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+		if let Some(content) = old_inputs.first() {
+			document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), content.clone(), network_path);
+		}
+	}
+
 	// The removed Upload Texture node, in its proto node or older wrapper network form, degrades to a passthrough of its content
 	let is_upload_texture = match document.network_interface.reference(node_id, network_path) {
 		Some(DefinitionIdentifier::Network(name)) => name == "Upload Texture",
@@ -4878,6 +4975,40 @@ mod tests {
 		);
 	}
 
+	// Read Attribute Gradient Form, under either of its names, opens as a passthrough of its content
+	#[test]
+	fn read_attribute_gradient_form_opens_as_a_passthrough() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+
+		let content = NodeInput::value(TaggedValue::Color(Color::RED), false);
+		let name = NodeInput::value(TaggedValue::String("gradient_form".into()), false);
+		let identifiers = ["graphic_nodes::graphic::ReadAttributeGradientFormNode", "graphic_nodes::graphic::ReadAttributeGradientTypeNode"];
+
+		let nodes = identifiers
+			.iter()
+			.enumerate()
+			.map(|(index, &identifier)| {
+				let node_template = NodeTemplate {
+					implementation: NodeTemplateImplementation::ProtoNode(ProtoNodeIdentifier::new(identifier)),
+					inputs: vec![content.clone(), name.clone()],
+					..Default::default()
+				};
+				(NodeId(index as u64), node_template)
+			})
+			.collect::<Vec<_>>();
+		let unchanged_ids = nodes.iter().map(|(node_id, _)| (*node_id, *node_id)).collect();
+		let mut document = DocumentMessageHandler::default();
+		document.network_interface.insert_node_group(nodes, unchanged_ids, &[]);
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		for (index, identifier) in identifiers.iter().enumerate() {
+			let node = opened.network_interface.document_node(&NodeId(index as u64), &[]).expect("the node should still exist");
+			assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER), "{identifier}");
+			assert_eq!(node.inputs, [content.clone()], "{identifier}");
+		}
+	}
+
 	// Migrating a Merge network's coercion nodes by alias would leave a reducer in the primary slot, so every alias must reset instead
 	#[test]
 	fn every_into_group_alias_resets_the_merge_definition() {
@@ -5438,6 +5569,204 @@ mod tests {
 		let migrated = &document.network_interface.document_network().nodes[&node_id].inputs[1];
 		assert_eq!(migrated.as_value(), Some(&TaggedValue::TypeDefault(item!(Resource))), "the bare default should become the item default");
 		assert!(matches!(migrated, NodeInput::Value { exposed: true, .. }), "the exposed flag should be kept");
+	}
+
+	#[test]
+	fn gradient_form_nodes_become_gradient_curvature_presets() {
+		use crate::messages::portfolio::document::utility_types::network_interface::NodeTemplate;
+
+		// Curvatures stay shown in the graph where an exposed form was
+		let (source_id, form_id) = (NodeId(1), NodeId(2));
+		for (identifier, form, curvatures, exposed) in [
+			("math_nodes::GradientFormNode", GradientForm::Radial, [-1., 0.5], false),
+			("math_nodes::GradientTypeNode", GradientForm::Linear, [0., 0.], false),
+			("math_nodes::GradientFormNode", GradientForm::Radial, [-1., 0.5], true),
+		] {
+			let mut document = DocumentMessageHandler::default();
+			let placeholder = || NodeInput::value(TaggedValue::None, false);
+			document.network_interface.insert_node(
+				source_id,
+				NodeTemplate {
+					inputs: vec![placeholder()],
+					..Default::default()
+				},
+				&[],
+			);
+			document.network_interface.insert_node(
+				form_id,
+				NodeTemplate {
+					implementation: NodeTemplateImplementation::ProtoNode(ProtoNodeIdentifier::new(identifier)),
+					inputs: vec![placeholder(); 2],
+					..Default::default()
+				},
+				&[],
+			);
+			document.network_interface.set_input(&InputConnector::node_at_index(form_id, 0), NodeInput::node(source_id, 0), &[]);
+			document
+				.network_interface
+				.set_input(&InputConnector::node_at_index(form_id, 1), NodeInput::value(TaggedValue::GradientForm(form), exposed), &[]);
+			migrate(&mut document);
+
+			let node = &document.network_interface.document_network().nodes[&form_id];
+			assert!(matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::math_nodes::gradient_curvature::IDENTIFIER));
+			assert_eq!(node.inputs.first(), Some(&NodeInput::node(source_id, 0)), "the gradient feeding {identifier} should stay wired");
+
+			let curvature = |index: usize| node.inputs.get(index).and_then(|input| input.as_value()).cloned();
+			assert_eq!(
+				[curvature(1), curvature(2)],
+				curvatures.map(|curvature| Some(TaggedValue::Number(curvature))),
+				"{form:?} should become its curvature presets"
+			);
+			assert_eq!(
+				[1, 2].map(|index| node.inputs[index].is_exposed()),
+				[exposed; 2],
+				"{form:?} exposed {exposed} should leave its curvatures so"
+			);
+			assert_eq!(node.inputs.len(), 3, "{form:?} should take the curvature node's gradient and two curvatures");
+		}
+	}
+
+	// An eight-input Fill from when the spread was an input of its own, here wired, opens with its form's curvatures and keeps its placement
+	#[test]
+	fn eight_input_fills_with_a_wired_spread_take_their_form_as_curvatures() {
+		use crate::messages::portfolio::document::utility_types::network_interface::NodeTemplate;
+		use glam::DAffine2;
+
+		let (source_id, fill_id) = (NodeId(1), NodeId(2));
+		let placement = DAffine2::from_scale_angle_translation(DVec2::new(40., 25.), 0.3, DVec2::new(60., 45.));
+		let ramp = || NodeInput::value(TaggedValue::GradientRamp(GradientRamp::default()), false);
+		let old_inputs = vec![
+			NodeInput::value(TaggedValue::None, false),
+			ramp(),
+			NodeInput::value(TaggedValue::Color(Color::BLACK), false),
+			ramp(),
+			NodeInput::value(TaggedValue::GradientForm(GradientForm::Radial), false),
+			NodeInput::value(TaggedValue::None, false),
+			NodeInput::value(TaggedValue::Bool(true), false),
+			NodeInput::value(TaggedValue::DAffine2(placement), false),
+		];
+
+		let mut document = DocumentMessageHandler::default();
+		let source = NodeTemplate {
+			inputs: vec![NodeInput::value(TaggedValue::None, false)],
+			..Default::default()
+		};
+		document.network_interface.insert_node(source_id, source, &[]);
+		let fill = NodeTemplate {
+			implementation: NodeTemplateImplementation::ProtoNode(graphene_std::vector::fill::IDENTIFIER),
+			inputs: old_inputs,
+			..Default::default()
+		};
+		document.network_interface.insert_node(fill_id, fill, &[]);
+		document.network_interface.set_input(&InputConnector::node_at_index(fill_id, 5), NodeInput::node(source_id, 0), &[]);
+		migrate(&mut document);
+
+		let node = &document.network_interface.document_network().nodes[&fill_id];
+		let values: Vec<_> = node.inputs[4..].iter().map(|input| input.as_value().cloned()).collect();
+		let expected = [TaggedValue::Number(-1.), TaggedValue::Number(0.5), TaggedValue::Bool(true), TaggedValue::DAffine2(placement)].map(Some);
+		assert_eq!(values, expected, "the form should become its curvatures before the placement");
+	}
+
+	// A Fill that held the radial form in its input before the transform ones opens with that form's curvatures, painting as a Fill given the form now does
+	#[tokio::test]
+	async fn fills_of_the_radial_form_paint_the_same_once_migrated() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::NodeGraphLayer;
+		use crate::test_utils::test_prelude::*;
+		use glam::DAffine2;
+		use graphene_std::graphic::extend;
+		use graphene_std::list::Item;
+		use graphene_std::renderer::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
+		use graphene_std::vector::fill;
+		use graphene_std::vector::style::Gradient;
+		use graphene_std::vector_types::gradient_standard::GradientShape;
+		use graphene_std::{Appearance, Cover, Graphic};
+
+		// The SVG of the document's one layer, its IDs numbered by their order of appearance, and the shape the CPU samples its fill's gradient as
+		async fn painted(editor: &mut EditorTestUtils) -> (String, Option<GradientShape>) {
+			let instrumented = editor.eval_graph_until_finished().await.expect("the graph evaluates");
+			let layer = instrumented
+				.grab_all_input::<extend::NewInput, Item<Graphic>>(&editor.runtime)
+				.next()
+				.expect("the layer is extended onto the root");
+
+			let mut render = SvgRender::new();
+			layer.element().render_svg(&mut render, &RenderParams::default());
+			let mut markup = format!("{}{}", render.svg_defs, render.svg.to_svg_string());
+			let mut index = 0;
+			while let Some(found) = markup.find(r#"id=""#) {
+				let start = found + r#"id=""#.len();
+				let id = markup[start..start + markup[start..].find('"').unwrap_or_default()].to_string();
+				markup = markup.replace(&format!(r#"id="{id}""#), &format!(r#"ID="{index}""#)).replace(&format!("#{id}"), &format!("#{index}"));
+				index += 1;
+			}
+
+			let shape = match layer.element() {
+				Graphic::VectorList(vectors) => match vectors
+					.attribute::<Appearance>(graphene_std::list::ATTR_APPEARANCE, 0)
+					.and_then(|appearance| appearance.first_paint_of(Cover::Fill))
+				{
+					Some(Graphic::Gradient(gradient)) => Some(GradientShape::new(
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_START_CURVATURE),
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_END_CURVATURE),
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_MODEL),
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_TRANSFORM),
+					)),
+					_ => None,
+				},
+				_ => None,
+			};
+			(markup.replace(r#"ID=""#, r#"id=""#), shape)
+		}
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(10., 20., 110., 70.).await;
+		let layer = editor.active_document().metadata().all_layers().next().expect("the rectangle is a layer");
+		let placement = DAffine2::from_scale_angle_translation(DVec2::new(40., 25.), 0.3, DVec2::new(60., 45.));
+		editor
+			.handle_message(GraphOperationMessage::FillGradientSet {
+				layer,
+				gradient: Gradient::from(vec![Color::BLACK, Color::WHITE]),
+				gradient_form: Some(GradientForm::Radial),
+				gradient_settings: Default::default(),
+				transform: Some(placement),
+			})
+			.await;
+
+		// The radial form's curvatures draw the unit circle it always drew, and the CPU samples it as the form
+		let (curved_svg, curved_shape) = painted(&mut editor).await;
+		assert!(curved_svg.contains(r#"gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1""#), "{curved_svg}");
+		assert_eq!(curved_shape, Some(GradientShape::Radial));
+
+		// The same document saved with the form, under the name it had before 'Gradient Type' became 'Gradient Form', in place of the curvatures
+		let document = editor.active_document_mut();
+		let fill_id = NodeGraphLayer::new(layer, &document.network_interface)
+			.upstream_node_id_from_protonode(fill::IDENTIFIER)
+			.expect("the layer has a Fill");
+		let inputs = document.network_interface.document_network().nodes[&fill_id].inputs.clone();
+		let curvatures = [4, 5].map(|index| inputs[index].as_value().cloned());
+		assert_eq!(curvatures, GradientForm::Radial.curvatures().map(|curvature| Some(TaggedValue::Number(curvature))));
+
+		let form = NodeInput::value(TaggedValue::GradientForm(GradientForm::Radial), false);
+		let mut old_inputs = NodeTemplate {
+			inputs: [&inputs[..4], &[form], &inputs[6..]].concat(),
+			..Default::default()
+		};
+		document.network_interface.replace_inputs(&fill_id, &[], &mut old_inputs);
+		let serialized = document.serialize_document();
+		assert_eq!(serialized.matches(r#"{"GradientForm":"Radial"}"#).count(), 1, "the form should be saved once");
+		let serialized = serialized.replace(r#"{"GradientForm":"Radial"}"#, r#"{"GradientType":"Radial"}"#);
+
+		editor
+			.handle_message(PortfolioMessage::OpenLegacyDocumentFile {
+				document_name: Some("Migrated".into()),
+				document_path: None,
+				document_serialized_content: serialized,
+			})
+			.await;
+		let (migrated_svg, migrated_shape) = painted(&mut editor).await;
+		assert_eq!(migrated_svg, curved_svg);
+		assert_eq!(migrated_shape, curved_shape);
 	}
 
 	#[test]
