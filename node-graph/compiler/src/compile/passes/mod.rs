@@ -15,9 +15,10 @@ use super::output::{CompileError, CompileErrorKind};
 use super::registry::{ImplicitInput, Registry};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
-use crate::ids::{DocumentId, IdentifierId, NodeId, TypeId, ValueCell, ValueRole, ValueSlot};
+use crate::ids::{DocumentId, IdentifierId, NodeId, ValueCell, ValueRole, ValueSlot};
 use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrNodeKind, IrTypeId};
 use crate::store::Snapshot;
+use crate::types::TypeHandle;
 use std::any::Any;
 use std::sync::Arc;
 use typing::Selection;
@@ -34,7 +35,7 @@ pub(crate) struct Passes<'a> {
 impl Passes<'_> {
 	pub(crate) fn build_value(&mut self, snapshot: Snapshot, document: DocumentId, slot: ValueSlot, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let value = snapshot.value(slot).ok_or(CompileErrorKind::MissingValue)?;
-		let value_type = self.construction.translate_type(snapshot, value.ty);
+		let value_type = self.construction.translate_type(value.ty);
 		let ty = self.typing.registry.value_node_type(self.construction.interner_mut(), value_type);
 
 		let builder = &mut *self.construction.builder;
@@ -48,12 +49,12 @@ impl Passes<'_> {
 
 	pub(crate) fn build_injected_value(&mut self, snapshot: Snapshot, slot: ValueSlot) -> Result<IrNodeId, CompileErrorKind> {
 		let value = snapshot.value(slot).ok_or(CompileErrorKind::MissingValue)?;
-		let value_type = self.construction.translate_type(snapshot, value.ty);
+		let value_type = self.construction.translate_type(value.ty);
 		Ok(self.build_adapter_constant(value_type, value.hash, value.payload.clone()))
 	}
 
-	pub(crate) fn build_reflection(&mut self, snapshot: Snapshot, reflection: Reflection, ty: TypeId, path: Box<[NodeId]>) -> Result<IrNodeId, CompileErrorKind> {
-		let reflected_type = self.construction.translate_type(snapshot, ty);
+	pub(crate) fn build_reflection(&mut self, reflection: Reflection, ty: TypeHandle, path: Box<[NodeId]>) -> Result<IrNodeId, CompileErrorKind> {
+		let reflected_type = self.construction.translate_type(ty);
 		self.build_adapter_reflection(reflection, reflected_type, path, None)
 	}
 
@@ -84,13 +85,13 @@ impl Passes<'_> {
 	}
 
 	#[inline]
-	pub(crate) fn plan_proto(&mut self, snapshot: Snapshot, identifier: IdentifierId, call_argument: TypeId, inputs: &[Option<IrNodeId>]) -> Result<Option<ProtoPlan>, CompileErrorKind> {
+	pub(crate) fn plan_proto(&mut self, snapshot: Snapshot, identifier: IdentifierId, call_argument: TypeHandle, inputs: &[Option<IrNodeId>]) -> Result<Option<ProtoPlan>, CompileErrorKind> {
 		let Some(inputs) = inputs.iter().copied().collect::<Option<Vec<IrNodeId>>>() else {
 			return Ok(None);
 		};
 
 		let identifier = self.construction.translate_identifier(snapshot, identifier);
-		let call_argument = self.construction.translate_type(snapshot, call_argument);
+		let call_argument = self.construction.translate_type(call_argument);
 		self.plan_ir(identifier, call_argument, inputs).map(Some)
 	}
 

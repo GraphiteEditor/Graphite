@@ -1,6 +1,5 @@
 use super::*;
-use crate::compile::translation::IdTranslation;
-use crate::ir::{IrInterner, IrTypeId};
+use crate::types::TypeHandle;
 
 fn list_of(element: &str) -> TypeDescription {
 	TypeDescription::List(Box::new(TypeDescription::Concrete(element.to_string())))
@@ -13,23 +12,19 @@ fn node_with_call_argument(call_argument: TypeDescription) -> NodeDescription {
 	}
 }
 
-fn translated_call_argument(store: &mut Store, node: u64, translation: &mut IdTranslation, interner: &mut IrInterner) -> IrTypeId {
+fn call_argument(store: &mut Store, node: u64) -> TypeHandle {
 	let snapshot = store.snapshot(&NoLinks);
-	let call_argument = snapshot.node(ROOT, NodeId(node)).unwrap().attributes.call_argument;
-	translation.ty(call_argument, snapshot, interner)
+	snapshot.node(ROOT, NodeId(node)).unwrap().attributes.call_argument
 }
 
 #[test]
-fn equal_types_from_different_stores_translate_to_one_ir_type() {
-	let mut interner = IrInterner::default();
+fn equal_types_from_different_stores_share_one_handle() {
 	let mut first = Store::default();
 	first.add_node(ROOT, NodeId(1), node_with_call_argument(list_of("f64"))).unwrap();
 	let mut second = Store::default();
 	second.add_node(ROOT, NodeId(1), node_with_call_argument(list_of("Color"))).unwrap();
 	second.add_node(ROOT, NodeId(2), node_with_call_argument(list_of("f64"))).unwrap();
 
-	let from_first = translated_call_argument(&mut first, 1, &mut IdTranslation::default(), &mut interner);
-	let from_second = translated_call_argument(&mut second, 2, &mut IdTranslation::default(), &mut interner);
-
-	assert_eq!(from_first, from_second);
+	assert_eq!(call_argument(&mut first, 1), call_argument(&mut second, 2));
+	assert_ne!(call_argument(&mut second, 1), call_argument(&mut second, 2));
 }

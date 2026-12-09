@@ -128,7 +128,6 @@ fn rehash_everything(store: &mut Store, order: RehashOrder, linked: &impl Linked
 	let context = HashContext {
 		identifiers: &store.identifiers,
 		context_names: &store.context_names,
-		types: &store.types,
 		linked,
 	};
 	store.graph.rehash_everything(order, &context);

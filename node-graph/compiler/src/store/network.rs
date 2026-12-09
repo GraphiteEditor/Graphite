@@ -1,7 +1,8 @@
 use super::multimap::MultiMap;
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
-use crate::ids::{ContextNameId, Generation, IdentifierId, Link, NetworkId, NodeId, TypeId, ValueRole, ValueSlot};
+use crate::ids::{ContextNameId, Generation, IdentifierId, Link, NetworkId, NodeId, ValueRole, ValueSlot};
+use crate::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,12 +18,12 @@ pub(crate) enum Input {
 	Value(ValueSlot),
 	Import { index: u32 },
 	Scope(IdentifierId),
-	Reflection { reflection: Reflection, ty: TypeId },
+	Reflection { reflection: Reflection, ty: TypeHandle },
 }
 
 #[derive(Debug)]
 pub(crate) struct NodeAttributes {
-	pub(crate) call_argument: TypeId,
+	pub(crate) call_argument: TypeHandle,
 	pub(crate) visible: bool,
 }
 
@@ -64,7 +65,7 @@ pub(crate) struct Network {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Injection {
-	Node { node: NodeId, ty: TypeId },
+	Node { node: NodeId, ty: TypeHandle },
 	Value(ValueSlot),
 }
 

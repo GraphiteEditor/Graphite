@@ -1,5 +1,5 @@
 use crate::content_hash::ContentHash;
-use crate::ids::{ContextNameId, IdentifierId, NameId, TypeId};
+use crate::ids::{ContextNameId, IdentifierId};
 use crate::ir::{IrIdentifierId, IrNameId, IrTypeId};
 use rustc_hash::FxHashMap;
 use std::borrow::Borrow;
@@ -26,7 +26,7 @@ macro_rules! interned_ids {
 	};
 }
 
-interned_ids!(IdentifierId, TypeId, ContextNameId, NameId, IrIdentifierId, IrNameId, IrTypeId);
+interned_ids!(IdentifierId, ContextNameId, IrIdentifierId, IrNameId, IrTypeId);
 
 pub(crate) struct Interner<Value, Id> {
 	ids: FxHashMap<Value, Id>,

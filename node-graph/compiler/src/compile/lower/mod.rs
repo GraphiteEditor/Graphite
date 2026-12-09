@@ -420,7 +420,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			Input::Scope(key) => self.scope_binding(instance, source.snapshot.identifier(key)),
 			Input::Reflection { reflection, ty } => {
 				let path = self.document_path(instance, cell.node());
-				self.passes.build_reflection(source.snapshot, reflection, ty, path).map(Some)
+				self.passes.build_reflection(reflection, ty, path).map(Some)
 			}
 		}
 	}
