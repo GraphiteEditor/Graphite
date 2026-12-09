@@ -113,13 +113,19 @@ impl MapColor for ExtractChannel {
 	}
 }
 
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"))]
+#[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"), version(2))]
 fn make_opaque<T: ApplyEffect>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
+	/// How far translucent parts move toward full opacity, keeping their colors, from unchanged at 0% to fully opaque at 100%.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	#[default(100.)]
+	strength: Item<f64>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	adjust(input, Adjustment::MakeOpaque, pipeline)
+	adjust(input, Adjustment::MakeOpaque { strength: strength.into_element() }, pipeline)
 }
 
 // Aims for interoperable compatibility with:

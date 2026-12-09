@@ -22,7 +22,10 @@ pub enum Adjustment {
 		gamma: f64,
 		inverse: bool,
 	},
-	MakeOpaque,
+	MakeOpaque {
+		/// Percent.
+		strength: f64,
+	},
 	BrightnessContrast {
 		/// Percent.
 		brightness: f64,
@@ -89,7 +92,7 @@ impl Adjustment {
 		matches!(
 			self,
 			Self::GammaCorrection { .. }
-				| Self::MakeOpaque
+				| Self::MakeOpaque { .. }
 				| Self::BrightnessContrast { .. }
 				| Self::Levels(_)
 				| Self::Curves(_)
@@ -104,7 +107,7 @@ impl Adjustment {
 		match self {
 			Self::Desaturate { .. } => EffectKind::Desaturate,
 			Self::GammaCorrection { .. } => EffectKind::GammaCorrection,
-			Self::MakeOpaque => EffectKind::MakeOpaque,
+			Self::MakeOpaque { .. } => EffectKind::MakeOpaque,
 			Self::BrightnessContrast { .. } => EffectKind::BrightnessContrast,
 			Self::Levels(_) => EffectKind::Levels,
 			Self::Curves(_) => EffectKind::Curves,
@@ -133,7 +136,8 @@ impl Adjustment {
 				visitor.parameter("gamma", gamma, 2.2);
 				visitor.parameter("inverse", inverse, false);
 			}
-			Self::MakeOpaque | Self::Invert => {}
+			Self::MakeOpaque { strength } => visitor.parameter("strength", strength, 100.),
+			Self::Invert => {}
 			Self::BrightnessContrast {
 				brightness,
 				contrast,

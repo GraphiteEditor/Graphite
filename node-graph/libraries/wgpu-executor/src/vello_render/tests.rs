@@ -1339,7 +1339,7 @@ fn effects_groups_keep_the_empty_space_empty_when_an_adjustment_changes_alpha() 
 	// A half-transparent square made opaque, around which nothing should appear
 	let size = UVec2::new(16, 16);
 	let square = Rect::new(4., 4., 12., 12.);
-	let effects = Effects::from_operations([EffectOperation::Adjustment(Adjustment::MakeOpaque)]);
+	let effects = Effects::from_operations([EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. })]);
 	let draw = |scene: &mut VelloSceneBuilder| {
 		scene.draw_effects(&effects, 1., Some(Rect::new(0., 0., 16., 16.)), DAffine2::IDENTITY, &mut |_, _| {}, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::new([1., 1., 1., 0.5]), None, &square)
@@ -1372,7 +1372,7 @@ fn evaluating_leading_adjustments_keeps_the_colors_of_transparent_pixels() {
 	// A color hidden under full transparency, which only the straight colors of the raster itself keep for Make Opaque to reveal
 	let hidden = GraphicColor::from_rgbaf32_unchecked(0.8, 0.4, 0.2, 0.);
 	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(2, 2, hidden)).convert(Footprint::DEFAULT, executor.clone());
-	let effects = Effects::from_operations([Adjustment::MakeOpaque, Adjustment::Invert].map(EffectOperation::Adjustment));
+	let effects = Effects::from_operations([Adjustment::MakeOpaque { strength: 100. }, Adjustment::Invert].map(EffectOperation::Adjustment));
 	let item = Item::new_from_element(uploaded).with_attribute(ATTR_EFFECTS, effects);
 
 	let evaluated = evaluate_raster_effects(item, &pipeline).unwrap();
@@ -1508,7 +1508,7 @@ fn images_reveal_the_colors_of_transparent_pixels_when_adjusted() {
 	// A color hidden under full transparency, which a premultiplied render of the image in an effects group would lose
 	let size = UVec2::new(4, 4);
 	let hidden = core_types::Color::from_rgbaf32_unchecked(0.8, 0.4, 0.2, 0.);
-	let effects = Effects::from_operations([Adjustment::MakeOpaque, Adjustment::Invert].map(EffectOperation::Adjustment));
+	let effects = Effects::from_operations([Adjustment::MakeOpaque { strength: 100. }, Adjustment::Invert].map(EffectOperation::Adjustment));
 	let image = List::new_from_item(
 		Item::new_from_element(Raster::new_cpu(Image::new(size.x, size.y, hidden)))
 			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)))

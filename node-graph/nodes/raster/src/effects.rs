@@ -931,7 +931,7 @@ mod tests {
 			.unwrap();
 
 			// The pixels wait for the stamps, with the adjustment after the blur
-			let adjusted = Raster::<CPU>::apply_adjustment(blurred, Adjustment::MakeOpaque, &pipeline).unwrap();
+			let adjusted = Raster::<CPU>::apply_adjustment(blurred, Adjustment::MakeOpaque { strength: 100. }, &pipeline).unwrap();
 			assert_eq!(adjusted.attribute::<Effects>(ATTR_EFFECTS).map(Effects::len), Some(2));
 			assert_eq!(adjusted.element().data[0], Color::TRANSPARENT);
 

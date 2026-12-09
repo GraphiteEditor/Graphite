@@ -2904,6 +2904,18 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		inputs_count = 3;
 	}
 
+	// Make Opaque gained a Strength input, set to 100% to keep making the content fully opaque
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::adjustments::make_opaque::IDENTIFIER) && inputs_count == 1 {
+		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), old_inputs[0].clone(), network_path);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(*node_id, 1), NodeInput::value(TaggedValue::Number(100.), false), network_path);
+		inputs_count = 2;
+	}
+
 	// The removed "Brightness/Contrast Classic" node had no Use Classic input, so its three inputs become the unified node with the toggle on
 	if reference == DefinitionIdentifier::ProtoNode(graphene_std::raster::brightness_contrast::IDENTIFIER) && inputs_count == 3 {
 		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
@@ -6441,6 +6453,33 @@ mod tests {
 			assert_eq!(node.inputs.len(), 12, "the eleven inputs and the pipeline");
 			assert_eq!(node.inputs[7..10], smooth, "the glow should open without grain");
 		}
+	}
+
+	#[test]
+	fn make_opaques_from_before_their_strength_open_fully_opaque() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+		use graphene_std::raster_nodes::adjustments::make_opaque;
+
+		let definition = resolve_document_node_type(&DefinitionIdentifier::ProtoNode(make_opaque::IDENTIFIER)).expect("the Make Opaque definition should exist");
+		let mut inputs = definition.default_node_template().inputs;
+		inputs.truncate(1);
+		let content = inputs.clone();
+
+		// Saved with its content alone, before its strength
+		let mut document = DocumentMessageHandler::default();
+		let node_template = NodeTemplate {
+			implementation: NodeTemplateImplementation::ProtoNode(make_opaque::IDENTIFIER),
+			inputs,
+			..Default::default()
+		};
+		document.network_interface.insert_node(NodeId(1), node_template, &[]);
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+
+		let node = opened.network_interface.document_node(&NodeId(1), &[]).expect("the node should still exist");
+		assert_eq!(node.inputs[..1], content, "Make Opaque should keep its content");
+		assert_eq!(node.inputs[1..2], [NodeInput::value(TaggedValue::Number(100.), false)], "Make Opaque should open at full strength");
 	}
 
 }

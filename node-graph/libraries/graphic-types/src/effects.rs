@@ -791,6 +791,7 @@ impl EffectOperation {
 			} => (highlight_color.a() <= 0. && shadow_color.a() <= 0.) || (*size <= 0. && gloss_contour.is_identity()),
 			Self::PaintOverlay { opacity, .. } => *opacity <= 0.,
 			Self::Mask { density, .. } => *density <= 0.,
+			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Adjustment(_) => false,
 		}
 	}
@@ -973,7 +974,7 @@ impl EffectOperation {
 			},
 			EffectKind::Desaturate => Self::Adjustment(Adjustment::Desaturate { method: Default::default() }),
 			EffectKind::GammaCorrection => Self::Adjustment(Adjustment::GammaCorrection { gamma: 0., inverse: false }),
-			EffectKind::MakeOpaque => Self::Adjustment(Adjustment::MakeOpaque),
+			EffectKind::MakeOpaque => Self::Adjustment(Adjustment::MakeOpaque { strength: 0. }),
 			EffectKind::BrightnessContrast => Self::Adjustment(Adjustment::BrightnessContrast {
 				brightness: 0.,
 				contrast: 0.,
