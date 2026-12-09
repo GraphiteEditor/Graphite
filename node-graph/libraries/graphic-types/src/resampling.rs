@@ -5,6 +5,7 @@ use crate::Graphic;
 use crate::effects::{EffectOperation, Effects};
 use crate::filters::pcg3d;
 use crate::masks::{MaskMode, mask_coverage};
+use crate::warp::{Warp, WarpMesh};
 use core_types::graphene_hash::CacheHash;
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2};
@@ -753,6 +754,10 @@ impl Effects {
 					Some(square) => warp.source_region(region, &square),
 					None => region,
 				},
+				_ if let Some((warp, transform)) = warp_of(operation) => match warp_frame(transform, effect_to_pixels) {
+					Some(square) => warp_source_region(&warp.mesh(square.size), &square, region),
+					None => region,
+				},
 				_ if let Some(frame) = frame.filter(|_| operation.reads_across_frame()) => operation.source_across_frame(region, frame, pixels_per_length),
 				_ => {
 					let reach = operation.reach() * spans;
@@ -777,9 +782,9 @@ impl Effects {
 }
 
 impl EffectOperation {
-	/// Whether this is a warp acting within the frame its own transform places (see [`warp_frame`]), like a twirl.
+	/// Whether this is a warp acting within the frame its own transform places (see [`warp_frame`]), like a twirl or a Warp.
 	pub fn is_warp(&self) -> bool {
-		FrameWarp::of(self).is_some()
+		FrameWarp::of(self).is_some() || warp_of(self).is_some()
 	}
 }
 
@@ -1128,6 +1133,181 @@ impl EffectOperation {
 			_ => [None, None],
 		}
 	}
+}
+
+/// The [`Warp`] that `operation`, if a Warp, bends its square by, from its percentages, with the transform placing its square (see [`warp_frame`]).
+pub fn warp_of(operation: &EffectOperation) -> Option<(Warp, DAffine2)> {
+	let EffectOperation::Warp {
+		style,
+		bend,
+		horizontal_distortion,
+		vertical_distortion,
+		vertical,
+		transform,
+	} = *operation
+	else {
+		return None;
+	};
+
+	let warp = Warp {
+		style,
+		bend: bend / 100.,
+		horizontal_distortion: horizontal_distortion / 100.,
+		vertical_distortion: vertical_distortion / 100.,
+		vertical,
+	};
+	Some((warp, transform))
+}
+
+/// About how many texels long a Warp's cells are, which each texel searches for the parameters the patch carries onto it from their middles, short enough for Newton's method to converge there, unless the grid reaches its most cells.
+pub const WARP_CELL_TEXELS: f64 = 32.;
+
+/// The most cells across or down a Warp's grid, which bounds how many each texel searches.
+pub const MAX_WARP_CELLS: u32 = 16;
+
+/// How far past where the patch carries a Warp's square its fringe reaches, in pixels, reading the content at the square's sides and corners:
+/// past a corner, a pixel along each side, as many times as far as the miter limit allows, at most.
+const WARP_FRINGE_PIXELS: f64 = 2. * WARP_MITER_LIMIT;
+
+/// How many times sharper than the square's own a corner of a Warp's patch may be for its fringe to miter past the corner, which reaches as many times as far past it at most.
+pub const WARP_MITER_LIMIT: f64 = 2.;
+
+/// The most cells the search for what a Warp reads looks at.
+const WARP_SOURCE_CELLS: usize = 16_384;
+
+/// A Warp's patch carried into the pixels of its square, cut into a grid of cells, each with the bounds of its control points grown by the fringe its edge fades across.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WarpGrid {
+	/// The patch in pixels, over the square's parameters (s, t).
+	pub patch: WarpMesh,
+	/// How many cells across and down the grid spans.
+	pub cells: [u32; 2],
+	/// The bounds of each cell's control points in pixels, row by row, grown by the fringe.
+	pub bounds: Vec<[DVec2; 2]>,
+	/// The bounds of the whole patch's control points, grown by the fringe.
+	pub hull: [DVec2; 2],
+}
+
+impl WarpGrid {
+	/// The grid of the `mesh` (as fractions of the `square`) in the pixels the square is placed in.
+	pub fn new(mesh: &WarpMesh, square: &EffectFrame) -> Option<Self> {
+		let patch = mesh.transformed(square.to_pixels);
+		if !patch.0.iter().flatten().all(|point| point.is_finite()) {
+			return None;
+		}
+
+		// Cells short enough along each parameter for the longest its tangent grows over the patch
+		let lengths = patch.tangent_bounds();
+		let count = |length: f64| (length / WARP_CELL_TEXELS).ceil().clamp(1., MAX_WARP_CELLS as f64) as u32;
+		let cells = [count(lengths.x), count(lengths.y)];
+
+		let size = DVec2::new(cells[0] as f64, cells[1] as f64).recip();
+		let grow = |[min, max]: [DVec2; 2]| [min - WARP_FRINGE_PIXELS, max + WARP_FRINGE_PIXELS];
+		let bounds = (0..cells[0] * cells[1])
+			.map(|index| {
+				let start = DVec2::new((index % cells[0]) as f64, (index / cells[0]) as f64) * size;
+				grow(patch.over(start, start + size).hull_bounds())
+			})
+			.collect();
+		Some(Self {
+			hull: grow(patch.hull_bounds()),
+			patch,
+			cells,
+			bounds,
+		})
+	}
+}
+
+/// The bounding box, in pixels, of where the Warp of the `mesh` (as fractions of the `square`) reads from to produce the `output` region (in pixels), unclamped and possibly empty.
+/// Cells of the square are kept where the box around their part of the patch meets the output or its fringe, the largest split first until small beside it, so every layer of a fold counts and the budget ends on cells of one size.
+/// O(cells in the output × log of them).
+fn warp_source(mesh: &WarpMesh, square: &EffectFrame, output: [DVec2; 2]) -> [DVec2; 2] {
+	let in_pixels = mesh.transformed(square.to_pixels);
+	let output = [output[0] - WARP_FRINGE_PIXELS, output[1] + WARP_FRINGE_PIXELS];
+	let leaf_size = ((output[1] - output[0]).max_element() / 8.).max(1.);
+	let source_of = |(start, end): (DVec2, DVec2)| local_bounds([start, end], square.to_pixels);
+
+	// Cells queued by the size of their source, largest first, since the bits of a float that isn't negative order as it does
+	let mut cells: Vec<(DVec2, DVec2)> = Vec::new();
+	let mut queue = std::collections::BinaryHeap::new();
+	let enqueue = |cells: &mut Vec<(DVec2, DVec2)>, queue: &mut std::collections::BinaryHeap<(u64, usize)>, cell: (DVec2, DVec2)| {
+		let [min, max] = source_of(cell);
+		cells.push(cell);
+		queue.push(((max - min).max_element().max(0.).to_bits(), cells.len() - 1));
+	};
+	enqueue(&mut cells, &mut queue, (DVec2::ZERO, DVec2::ONE));
+
+	let mut read = [DVec2::INFINITY, DVec2::NEG_INFINITY];
+	let mut looked = 0;
+	while let Some((_, index)) = queue.pop() {
+		let (start, end) = cells[index];
+		looked += 1;
+		let [min, max] = in_pixels.over(start, end).hull_bounds();
+		if !(min.cmple(output[1]).all() && max.cmpge(output[0]).all()) {
+			continue;
+		}
+
+		let source = source_of((start, end));
+		if (source[1] - source[0]).max_element() <= leaf_size || looked + queue.len() >= WARP_SOURCE_CELLS {
+			read = union(read, source);
+			continue;
+		}
+
+		let middle = (start + end) / 2.;
+		for cell in [
+			(start, middle),
+			(DVec2::new(middle.x, start.y), DVec2::new(end.x, middle.y)),
+			(DVec2::new(start.x, middle.y), DVec2::new(middle.x, end.y)),
+			(middle, end),
+		] {
+			enqueue(&mut cells, &mut queue, cell);
+		}
+	}
+
+	// Each texel interpolates the pixels around its source, or the nearest the square covers among the 16 around it, up to two past it
+	[read[0] - 2., read[1] + 2.]
+}
+
+/// The part of its input, in pixels, that the Warp of the `mesh` (as fractions of the `square`) reads to produce `output` (in pixels):
+/// what the patch carries there from within the square, which reads only the pixels the square covers, along with the output itself, as Polar Coordinates also counts it though it clears there.
+pub fn warp_source_region(mesh: &WarpMesh, square: &EffectFrame, output: [DVec2; 2]) -> [DVec2; 2] {
+	let [square_min, square_max] = square.pixel_bounds();
+	let read = intersection(warp_source(mesh, square, output), [square_min - 1., square_max + 1.]);
+
+	// A read that misses the square adds nothing
+	match read[0].cmple(read[1]).all() {
+		true => union(output, read),
+		false => output,
+	}
+}
+
+/// How many cells across and down a warp's patch splits into to bound it, so their control points hug it closely.
+const WARP_REACH_CELLS: u32 = 8;
+
+/// How far past where its patch carries its square's sides, in the effect space, a Warp's edge fades at most, which its reach counts: the pixel it fades across, at a pixel per unit or more.
+const WARP_FADE: f64 = 1.;
+
+/// How far past the parallelogram with these `corners` (the content's bounds in the effect space, in order around them) the `warp` paints within the square its `transform` places there.
+/// It paints within the patch over the square, so within the control points of the patch over each of many cells, and its edge fades past it by at most the fade, or past a corner, as many times as the miter limit allows. O(cells).
+pub fn warp_reach_around(warp: &Warp, transform: DAffine2, corners: [DVec2; 4]) -> f64 {
+	let placement = transform * DAffine2::from_translation(DVec2::splat(-0.5));
+	if collapses(&placement) {
+		return 0.;
+	}
+
+	// The warp bends the shape its square has in the effect space, as the renderers' meshes do
+	let mesh = warp.mesh(DVec2::new(placement.matrix2.x_axis.length(), placement.matrix2.y_axis.length())).transformed(placement);
+
+	// The signed distance past a convex shape is convex, so over the hull of each part's control points it's greatest at one of them
+	let cell = 1. / WARP_REACH_CELLS as f64;
+	let farthest = (0..WARP_REACH_CELLS * WARP_REACH_CELLS)
+		.flat_map(|index| {
+			let corner = cell * DVec2::new((index % WARP_REACH_CELLS) as f64, (index / WARP_REACH_CELLS) as f64);
+			mesh.over(corner, corner + cell).0.into_iter().flatten()
+		})
+		.map(|point| signed_distance_outside(point, corners))
+		.fold(f64::NEG_INFINITY, f64::max);
+	(farthest + WARP_FADE * WARP_MITER_LIMIT).max(0.)
 }
 
 #[cfg(test)]
@@ -1645,5 +1825,128 @@ mod tests {
 		// Past a whole frame beyond a side, the mirrored copy turns back again, and within half a pixel of a side, it reads the edge pixels
 		assert!((source_within_frame(GradientSpread::Reflect, DVec2::new(170., 95.), size, half_pixel) - DVec2::new(-30., -5.)).length() < 1e-9);
 		assert_eq!(source_within_frame(GradientSpread::Reflect, DVec2::new(50.2, -25.3), size, half_pixel), DVec2::new(49.5, -24.5));
+	}
+
+	fn warp_effect(style: crate::warp::WarpStyle, bend: f64, transform: DAffine2) -> EffectOperation {
+		EffectOperation::Warp {
+			style,
+			bend,
+			horizontal_distortion: 0.,
+			vertical_distortion: 0.,
+			vertical: false,
+			transform,
+		}
+	}
+
+	/// The transform placing a Warp's square on the unit square that `placement` places, as on the frame of content it places.
+	fn square_on(placement: DAffine2) -> DAffine2 {
+		placement * DAffine2::from_translation(DVec2::splat(0.5))
+	}
+
+	/// The Warp's mesh (as fractions of its square) and the transform placing its square's unit square, which spans 0 to 1.
+	fn warp_mesh_and_placement(operation: &EffectOperation) -> (WarpMesh, DAffine2) {
+		let (warp, transform) = warp_of(operation).unwrap();
+		let placement = transform * DAffine2::from_translation(DVec2::splat(-0.5));
+		(warp.mesh(DVec2::new(placement.matrix2.x_axis.length(), placement.matrix2.y_axis.length())), placement)
+	}
+
+	#[test]
+	fn warp_effects_reach_as_far_as_their_bent_square_lies_past_the_content() {
+		use crate::warp::WarpStyle::*;
+
+		// The farthest past the box's corners that the patch carries a point of its square, found from a dense grid of them, which the fade past it adds to
+		let farthest = |operation: &EffectOperation, corners: [DVec2; 4]| {
+			let (mesh, placement) = warp_mesh_and_placement(operation);
+			(0..201 * 201)
+				.map(|index| DVec2::new((index % 201) as f64, (index / 201) as f64) / 200.)
+				.map(|uv| distance_outside(placement.transform_point2(mesh.point(uv)), corners))
+				.fold(0., f64::max)
+		};
+
+		// Banners upright and turned, bent either way within squares on their frames, reach past their bounds as far as the bend carries the square, and not much farther
+		let banner = DVec2::new(400., 100.);
+		let styles = [Arc, ArcLower, ArcUpper, Arch, Bulge, ShellLower, ShellUpper, Flag, Wave, Fish, Rise, Fisheye, Inflate, Squeeze, Twist];
+		let placements = [
+			DAffine2::from_scale(banner),
+			DAffine2::from_angle(0.7) * DAffine2::from_scale(banner),
+			DAffine2::from_angle(-2.) * DAffine2::from_scale(DVec2::new(100., 400.)),
+		];
+		for (style, placement, bend) in styles
+			.into_iter()
+			.flat_map(|style| placements.into_iter().flat_map(move |placement| [50., -50.].map(|bend| (style, placement, bend))))
+		{
+			let operation = warp_effect(style, bend, square_on(placement));
+			let corners = [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE].map(|corner| placement.transform_point2(corner));
+			let reach = Effects::from_operations([operation.clone()]).reach_around(corners);
+
+			let actual = farthest(&operation, corners_in_order(corners));
+			assert!(actual <= reach + 1e-9, "{style:?} at {bend} reaches {actual}, past the reach of {reach}");
+			assert!(reach <= 1.15 * actual + 3., "{style:?} at {bend} reaches {actual}, far short of the reach of {reach}");
+		}
+
+		// The identity places a square 1 across at the content's corner, and a transform collapsing it onto a line paints nothing, clearing everything
+		let reach = |operation: EffectOperation| Effects::from_operations([operation]).reach_around(box_corners([DVec2::ZERO, DVec2::splat(100.)]));
+		let identity = reach(warp_effect(Arc, 50., DAffine2::IDENTITY));
+		assert!(identity < 8., "the square 1 across reaches {identity}");
+		let collapsed = warp_effect(Arc, 50., DAffine2::from_scale(DVec2::new(100., 0.)));
+		assert!(!collapsed.changes_nothing() && reach(collapsed) == 0.);
+	}
+
+	#[test]
+	fn warp_effects_read_wherever_their_patch_carries_the_view_from() {
+		use crate::warp::WarpStyle;
+
+		// Only the top of an arc bent far above its square from (100, 100) to (300, 200) is in view, which it carries from the square's top half
+		let transform = DAffine2::from_translation(DVec2::new(200., 150.)) * DAffine2::from_scale(DVec2::new(200., 100.));
+		let arc = warp_effect(WarpStyle::Arc, 90., transform);
+		let visible = [DVec2::new(150., 0.), DVec2::new(250., 60.)];
+		let [min, max] = Effects::from_operations([arc.clone()]).source_region(visible, None, DAffine2::IDENTITY).unwrap();
+
+		let square = warp_frame(transform, DAffine2::IDENTITY).unwrap();
+		let mesh = warp_of(&arc).unwrap().0.mesh(square.size);
+		for index in 0..41 * 41 {
+			let uv = DVec2::new((index % 41) as f64, (index / 41) as f64) / 40.;
+			let landed = square.to_pixels.transform_point2(mesh.point(uv));
+			if landed.cmpge(visible[0]).all() && landed.cmple(visible[1]).all() {
+				let source = square.to_pixels.transform_point2(uv);
+				assert!(
+					source.cmpge(min).all() && source.cmple(max).all(),
+					"{uv} lands in view at {landed} but reads from {source}, outside {min} to {max}"
+				);
+			}
+		}
+		assert!(max.y < 175., "the region reads to {max}, past the square's bottom quarter");
+
+		// Below the square, a flag reads no farther down than the fade past its bottom side
+		let flag = warp_of(&warp_effect(WarpStyle::Flag, 30., transform)).unwrap().0.mesh(square.size);
+		let [_, read] = warp_source(&flag, &square, [DVec2::new(150., 200.), DVec2::new(250., 240.)]);
+		assert!(read.y < 204., "below the square, it reads down to {read}");
+	}
+
+	#[test]
+	fn warp_grids_hold_the_patch_within_their_cells_bounds() {
+		use crate::warp::{Warp, WarpStyle};
+
+		let square = warp_frame(DAffine2::from_translation(DVec2::new(200., 150.)) * DAffine2::from_scale(DVec2::new(200., 100.)), DAffine2::IDENTITY).unwrap();
+		let warp = Warp {
+			style: WarpStyle::Twist,
+			bend: 0.8,
+			horizontal_distortion: 0.3,
+			vertical_distortion: -0.2,
+			vertical: false,
+		};
+		let grid = WarpGrid::new(&warp.mesh(square.size), &square).unwrap();
+		assert!(grid.cells.iter().all(|&cells| (1..=MAX_WARP_CELLS).contains(&cells)));
+
+		// Each point of the patch lies within the bounds of the cell holding its parameters
+		for index in 0..=40 * 40 {
+			let st = DVec2::new((index % 41) as f64, (index / 41) as f64) / 40.;
+			let cell = (st * DVec2::new(grid.cells[0] as f64, grid.cells[1] as f64))
+				.floor()
+				.min(DVec2::new(grid.cells[0] as f64 - 1., grid.cells[1] as f64 - 1.));
+			let [min, max] = grid.bounds[cell.y as usize * grid.cells[0] as usize + cell.x as usize];
+			let point = grid.patch.point(st);
+			assert!(point.cmpge(min).all() && point.cmple(max).all(), "{st} lands at {point}, outside its cell's bounds from {min} to {max}");
+		}
 	}
 }

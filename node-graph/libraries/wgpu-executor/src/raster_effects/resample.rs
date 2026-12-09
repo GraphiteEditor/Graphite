@@ -3,10 +3,11 @@
 use super::EffectsPass;
 use core_types::NodeError;
 use glam::DAffine2;
-use graphic_types::resampling::{DisplacementField, FrameWarp, MotionBlurShear, RadialBlur, warp_frame};
+use graphic_types::resampling::{DisplacementField, FrameWarp, MotionBlurShear, RadialBlur, WarpGrid, warp_frame};
+use graphic_types::warp::Warp;
 use graphic_types::{EffectOperation, Graphic};
 use raster_kernels::effects::{Fade, PremultipliedGamma, PremultipliedLinear};
-use raster_kernels::resample::{DisplacePass, FrameWarpPass, MotionBlurPass, RadialBlurPass};
+use raster_kernels::resample::{DisplacePass, FrameWarpPass, MotionBlurPass, RadialBlurPass, WarpPass};
 use raster_types::{GPU, Raster};
 
 impl EffectsPass<'_> {
@@ -91,5 +92,19 @@ impl EffectsPass<'_> {
 			let second = maps.get(1).map_or(image, |(map, _)| map);
 			pass.run(&kernel, &[image, first, second])
 		})
+	}
+}
+
+impl EffectsPass<'_> {
+	/// Carries the content within the square the Warp's `transform` places in the effect space, measured from the content's origin, through its patch, clearing all else.
+	pub(super) fn warp(&mut self, warp: &Warp, transform: DAffine2) -> Result<(), NodeError> {
+		// Where its square collapses, or its patch can't be placed, it clears everything
+		let square = warp_frame(transform, self.pixels_to_effect().inverse());
+		let pass = square.and_then(|square| WarpGrid::new(&warp.mesh(square.size), &square).map(|grid| WarpPass::new(&grid, &square)));
+
+		match pass {
+			Some(kernel) => self.resample(true, |pass, image| pass.run(&kernel, &[image])),
+			None => self.resample(true, |pass, image| pass.run(&Fade { amount: 0. }, &[image])),
+		}
 	}
 }

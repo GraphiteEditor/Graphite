@@ -553,6 +553,7 @@ tagged_value! {
 	MinimumMaximumMode(graphic_types::MinimumMaximumMode),
 	NoiseDistribution(graphic_types::NoiseDistribution),
 	RadialBlurMethod(graphic_types::RadialBlurMethod),
+	WarpStyle(graphic_types::WarpStyle),
 	WaveType(graphic_types::WaveType),
 	DisplaceMode(graphic_types::DisplaceMode),
 	BevelDirection(graphic_types::BevelDirection),
