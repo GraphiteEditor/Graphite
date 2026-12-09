@@ -231,6 +231,17 @@ fn bytes_to_image(_: impl Ctx, data: Item<Resource>) -> Result<Item<Raster<CPU>>
 	Ok(Item::new_from_element(Raster::new_cpu(image)))
 }
 
+/// Converts SVG to graphics.
+#[node_macro::node(category("Graphic"), icon("NodeBytesToImage"), name("SVG to Graphic"))]
+fn svg_to_graphic(_: impl Ctx, #[name("SVG")] svg: Item<String>) -> Result<List<Graphic>, svg_convert::Error> {
+	let svg = svg.into_element();
+	if svg.trim().is_empty() {
+		return Ok(List::new());
+	}
+
+	svg_convert::convert(&svg, &svg_convert::Options::default())
+}
+
 /// Renders a view of the input graphics within an area defined by the *Footprint*, producing a raster image.
 #[node_macro::node(category("Raster"), icon("NodeRasterize"), placeholder = pending_raster, keep_previous, version(2))]
 async fn rasterize(
@@ -341,6 +352,24 @@ mod tests {
 	use super::*;
 	use core_types::Color;
 	use glam::DVec2;
+
+	#[test]
+	fn svg_to_graphic_converts_nothing_from_blank_text() {
+		let converted = svg_to_graphic((), Item::new_from_element(" \n".to_string()));
+		assert!(converted.is_ok_and(|content| content.is_empty()));
+	}
+
+	#[test]
+	fn svg_to_graphic_converts_each_shape_of_the_svg() {
+		let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/><circle r="2"/></svg>"#;
+		let converted = svg_to_graphic((), Item::new_from_element(svg.to_string()));
+		assert_eq!(converted.map(|content| content.len()).ok(), Some(2));
+	}
+
+	#[test]
+	fn svg_to_graphic_reports_malformed_svg() {
+		assert!(svg_to_graphic((), Item::new_from_element("<svg".to_string())).is_err());
+	}
 
 	#[tokio::test]
 	async fn rasterize_renders_the_footprint_area_at_its_resolution() {
