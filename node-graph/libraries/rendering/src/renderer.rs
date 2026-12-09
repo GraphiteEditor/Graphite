@@ -1170,6 +1170,8 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 			| EffectOperation::Warp { .. } => {}
 			// Nor can it displace by a procedural field, and feDisplacementMap samples the nearest pixel within a map's reach of each, so these are left out, a displacement still taking its maps from the paints
 			EffectOperation::Ripple { .. } | EffectOperation::Wave { .. } => {}
+			// Nor can it average the content over cells or print it as dots of ink, so these are left out
+			EffectOperation::Pixelate { .. } | EffectOperation::ColorHalftone { .. } => {}
 			EffectOperation::Displace { .. } => effect.drawn_paints().for_each(|_| _ = paints.next()),
 			EffectOperation::Adjustment(ref adjustment) => {
 				filled = filled.map(|filled| primitives.adjust(&filled, adjustment));

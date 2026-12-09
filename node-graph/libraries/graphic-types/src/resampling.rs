@@ -1059,18 +1059,22 @@ impl EffectOperation {
 	pub fn reads_across_frame(&self) -> bool {
 		match self {
 			Self::Ripple { edge_mode, .. } | Self::Wave { edge_mode, .. } | Self::Displace { edge_mode, .. } => confines_to_frame(*edge_mode),
+			Self::Pixelate { .. } | Self::ColorHalftone { .. } => true,
 			_ => false,
 		}
 	}
 
 	/// Whether this operation can paint anywhere in the content's frame, like a displacement moving content into corners of the frame that a turned item's own bounds leave out.
 	pub fn paints_across_frame(&self) -> bool {
-		matches!(self, Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. })
+		matches!(self, Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } | Self::Pixelate { .. })
 	}
 
-	/// Whether this operation takes the content's frame, which displacements measure from, unless it changes nothing.
+	/// Whether this operation takes the content's frame, which displacements and lattices measure from, unless it changes nothing.
 	pub fn takes_frame(&self) -> bool {
-		matches!(self, Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. }) && !self.changes_nothing()
+		matches!(
+			self,
+			Self::Ripple { .. } | Self::Wave { .. } | Self::Displace { .. } | Self::Pixelate { .. } | Self::ColorHalftone { .. }
+		) && !self.changes_nothing()
 	}
 
 	/// The part of its input, in pixels, that this frame-relative operation reads to produce `output` (in pixels), given the content's `frame`.
@@ -1088,6 +1092,8 @@ impl EffectOperation {
 					_ => near,
 				}
 			}
+			// A pixelation reads the cells or dots around the output
+			_ if let Some(read) = self.pixelation_reach(frame) => [output[0] - read, output[1] + read],
 			_ => frame.pixel_bounds(),
 		};
 
@@ -1308,6 +1314,249 @@ pub fn warp_reach_around(warp: &Warp, transform: DAffine2, corners: [DVec2; 4]) 
 		.map(|point| signed_distance_outside(point, corners))
 		.fold(f64::NEG_INFINITY, f64::max);
 	(farthest + WARP_FADE * WARP_MITER_LIMIT).max(0.)
+}
+
+/// The most pixels a pixelation averages for one of its cells or dots, past which it samples them evenly spread, so a vast cell at a deep zoom stays affordable.
+pub const MAX_AVERAGED_PIXELS: f64 = 65_536.;
+
+/// For PSD interop, the area of a disc of `radius` clipped to the square cell `side` across that it's centered in.
+pub fn disc_in_cell_area(radius: f64, side: f64) -> f64 {
+	let half = side / 2.;
+	if radius <= half {
+		return std::f64::consts::PI * radius * radius;
+	}
+	if radius >= half * std::f64::consts::SQRT_2 {
+		return side * side;
+	}
+
+	// The disc less the four segments past the cell's sides
+	let segment = radius * radius * (half / radius).acos() - half * (radius * radius - half * half).sqrt();
+	std::f64::consts::PI * radius * radius - 4. * segment
+}
+
+/// How many times the interval holding a halftone dot's radius halves, which places it to within a millionth of its cell.
+pub const HALFTONE_RADIUS_ITERATIONS: u32 = 20;
+
+/// For PSD interop, the radius of a halftone dot covering the `ink` share (from 0 to 1) of the square cell `side` across that clips it.
+pub fn halftone_dot_radius(ink: f64, side: f64) -> f64 {
+	let largest = side / 2. * std::f64::consts::SQRT_2;
+	if ink <= 0. {
+		return 0.;
+	}
+	if ink >= 1. {
+		return largest;
+	}
+
+	// The clipped area grows with the radius, so halving the interval homes in on it. O(iterations).
+	let target = ink * side * side;
+	let (mut low, mut high) = (0., largest);
+	for _ in 0..HALFTONE_RADIUS_ITERATIONS {
+		let middle = (low + high) / 2.;
+		if disc_in_cell_area(middle, side) < target {
+			low = middle;
+		} else {
+			high = middle;
+		}
+	}
+	(low + high) / 2.
+}
+
+/// How far halftone dot centers nudge before they snap, keeping PSD's rule that ties round up and zero counts as positive.
+/// Integer radii put lattice points on exact ties, which rounding in 32 or 64 bits would otherwise decide differently.
+pub const HALFTONE_SNAP_NUDGE: f64 = 1. / 1024.;
+
+/// How far, in cells (up to [`MAX_TIE_NUDGE_PIXELS`]), a point nudges toward the frame's far corner before finding its Pixelate cell, so a cell boundary on a pixel center falls the same way however rounding goes.
+pub const PIXELATE_TIE_NUDGE: f64 = 1. / 1024.;
+
+/// How far, in a halftone dot's box widths (up to [`MAX_TIE_NUDGE_PIXELS`]), a point nudges toward the frame's far corner before finding whether the box holds it, so a box side on a pixel center falls the same way however rounding goes.
+pub const HALFTONE_BOX_NUDGE: f64 = 1. / 1024.;
+
+/// The farthest, in pixels along each of the frame's sides, that a point nudges to settle a tie, so a large cell or box's nudge doesn't carry a pixel center onto its side.
+pub const MAX_TIE_NUDGE_PIXELS: f64 = 1. / 16.;
+
+/// How far a point nudges toward the frame's far corner along each of its sides, in its local space, before finding which Pixelate cell or halftone dot box `extent` across holds it.
+/// It's the `share` of the extent, up to [`MAX_TIE_NUDGE_PIXELS`] in the pixels of the `frame`.
+pub fn tie_nudge(extent: f64, share: f64, frame: &EffectFrame) -> DVec2 {
+	DVec2::splat(extent * share).min(2. * MAX_TIE_NUDGE_PIXELS * frame.half_pixel())
+}
+
+/// The least spacing of halftone dots on screen, in pixels, below which the dots print the tone they'd average to, since too few pixels lie in each dot to ink it.
+pub const MIN_HALFTONE_PITCH: f64 = 2.;
+
+/// How many subsamples across and down a color halftone takes in each pixel to find how much of it the dots cover.
+pub const HALFTONE_SUBSAMPLES: u32 = 4;
+
+/// The farthest a halftone dot snaps from its lattice point, in the effect space, which is under one and a half units along each axis where its coordinate from the content's origin is negative.
+const HALFTONE_SNAP_REACH: f64 = 1.5 * std::f64::consts::SQRT_2;
+
+/// The most cells of a halftone's table past the nearest that a pixel looks through for dots, past which they print their tone.
+/// Only frames with sides under about 10° apart need more.
+pub const MAX_HALFTONE_NEIGHBORHOOD: i64 = 4;
+
+/// The least spacing of halftone dots in the effect space, below which they print their tone.
+pub const MIN_HALFTONE_SPACING: f64 = 1. / 1024.;
+
+/// For PSD interop, a color halftone's screen for one channel: a square lattice of dots, one for each cell a radius times √2 across, turned by the channel's angle about its `offset`.
+/// Its points are measured from the content's origin along the frame's sides, as local coordinates less the frame's `origin`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HalftoneScreen {
+	/// How far apart the dots are, in the effect space.
+	pub side: f64,
+	/// The cosine and sine of the lattice's turn.
+	pub turn: DVec2,
+	/// The point the lattice turns about, from the content's origin.
+	pub offset: DVec2,
+	/// How far the lattice's points lie past the `offset` along both of its axes, as a share of `side`.
+	pub phase: f64,
+}
+
+impl HalftoneScreen {
+	/// The screen of dots up to `radius` across for a channel at `angle` (in degrees clockwise, with the local space's y axis pointing down), turned about `offset`, with its points the `phase` share of their spacing past it along both of its axes.
+	pub fn new(radius: f64, angle: f64, offset: DVec2, phase: f64) -> Self {
+		Self {
+			side: radius * std::f64::consts::SQRT_2,
+			turn: DVec2::from_angle(angle.to_radians()),
+			offset,
+			phase,
+		}
+	}
+
+	/// The screens of the red, green, and blue channels, if the operation is a color halftone.
+	pub fn of(operation: &EffectOperation) -> Option<[Self; 3]> {
+		let EffectOperation::ColorHalftone {
+			radius,
+			red_angle,
+			green_angle,
+			blue_angle,
+			offset,
+			phase,
+		} = *operation
+		else {
+			return None;
+		};
+		Some([red_angle, green_angle, blue_angle].map(|angle| Self::new(radius, angle, offset, phase / 100.)))
+	}
+
+	/// Whether the dots print in the pixels of the `frame`, rather than the tone they'd average to.
+	/// They print where they lie far enough apart on screen to ink, and few enough cells around each pixel hold those reaching it.
+	pub fn prints_dots(&self, frame: &EffectFrame) -> bool {
+		// The closest any two lattice points can lie on screen, at any turn of the lattice and skew of the frame
+		let (least_stretch, _) = stretches(frame.local_to_pixels().matrix2);
+		let pitch = self.side * least_stretch;
+		pitch >= MIN_HALFTONE_PITCH && self.side >= MIN_HALFTONE_SPACING && self.neighborhood(frame) <= MAX_HALFTONE_NEIGHBORHOOD
+	}
+
+	/// How many lattice cells past the one nearest a pixel's center along the lattice's axes can hold a dot reaching the pixel, given the pixels of the `frame`.
+	/// A dot snaps away from its lattice point to a whole unit, then reaches as far as its largest radius, and the pixel's subsamples reach as far as a pixel around its center.
+	pub fn neighborhood(&self, frame: &EffectFrame) -> i64 {
+		let pixels_to_local = frame.pixels_to_local().matrix2;
+		let pixel_reach = (pixels_to_local.x_axis.length() + pixels_to_local.y_axis.length()) / 2.;
+
+		// The cell `n` past the nearest along an axis lies at least `n - 0.5` of them from the pixel's center
+		let cells = (HALFTONE_SNAP_REACH + pixel_reach) / self.side + std::f64::consts::FRAC_1_SQRT_2 - 0.5;
+		cells.ceil().max(1.) as i64
+	}
+
+	/// Where the lattice point of `cell` lies from the content's origin, before its dot snaps to a whole unit.
+	pub fn lattice_point(&self, [i, j]: [i64; 2]) -> DVec2 {
+		let along = self.side * (DVec2::new(i as f64, j as f64) + self.phase);
+		self.offset + DVec2::new(along.x * self.turn.x - along.y * self.turn.y, along.x * self.turn.y + along.y * self.turn.x)
+	}
+
+	/// The coordinates along the lattice's axes, in cells, of a `point` from the content's origin.
+	fn lattice_coordinates(&self, point: DVec2) -> DVec2 {
+		let from_offset = point - self.offset;
+		let along = DVec2::new(from_offset.x * self.turn.x + from_offset.y * self.turn.y, -from_offset.x * self.turn.y + from_offset.y * self.turn.x);
+		along / self.side - self.phase
+	}
+
+	/// The lattice cell of the dot nearest along the lattice's axes to a `point` from the content's origin.
+	pub fn cell_at(&self, point: DVec2) -> [i64; 2] {
+		self.lattice_coordinates(point).round().to_array().map(|cell| cell as i64)
+	}
+
+	/// The center of the dot of lattice `cell`, from the content's origin, on the whole unit that for PSD interop is the nearest one (a unit farther out where that's negative).
+	pub fn dot_center(&self, cell: [i64; 2]) -> DVec2 {
+		let nudged = self.lattice_point(cell) + HALFTONE_SNAP_NUDGE;
+		nudged.map(|coordinate| {
+			let whole = coordinate.floor();
+			let past_half = if coordinate - whole >= 0.5 { 1. } else { 0. };
+			if whole < 0. { whole + past_half - 1. } else { whole + past_half }
+		})
+	}
+
+	/// The first lattice cell that the pixels of an image `width` by `height` in the `frame` may lie nearest, and how many cells across and down from it they span,
+	/// with one more around each side than a pixel looks through past its nearest (see [`Self::neighborhood`]).
+	pub fn cells(&self, width: f64, height: f64, frame: &EffectFrame) -> ([i64; 2], [usize; 2]) {
+		let to_local = frame.pixels_to_local();
+		let corners = [DVec2::ZERO, DVec2::new(width, 0.), DVec2::new(0., height), DVec2::new(width, height)];
+		let cells = corners.map(|corner| self.cell_at(to_local.transform_point2(corner) - frame.origin));
+		let margin = self.neighborhood(frame).saturating_add(1);
+
+		let first = [0, 1].map(|axis| cells.iter().map(|cell| cell[axis]).min().unwrap_or_default().saturating_sub(margin));
+		let last = [0, 1].map(|axis| cells.iter().map(|cell| cell[axis]).max().unwrap_or_default().saturating_add(margin));
+		(
+			first,
+			[0, 1].map(|axis| usize::try_from(last[axis].saturating_sub(first[axis]).saturating_add(1)).unwrap_or(usize::MAX)),
+		)
+	}
+}
+
+/// For PSD interop, the angle in degrees that a color halftone screen's whole-degree `angle` turns by, a little more than it since PSD converts it to radians by a fixed-point factor.
+pub fn halftone_angle_from_psd(angle: i32) -> f64 {
+	(angle as f64 * 1144. / 65_536.).to_degrees()
+}
+
+/// For PSD interop, the `offset` and `phase` (in percent) of a color halftone with dots up to `radius` across that places its screens as PSD does on content `size` across with its origin at the corner of its bounds.
+/// PSD turns each screen about the bounds' center, with the screen's first dot half their diagonal from there along both of its axes.
+pub fn halftone_placement_from_psd(size: DVec2, radius: f64) -> (DVec2, f64) {
+	let spacing = radius * std::f64::consts::SQRT_2;
+	(size / 2., 100. * (-(size.length() / 2.) / spacing).rem_euclid(1.))
+}
+
+/// The most cells a pixelation's tables hold, past which Pixelate leaves the content as it is and a halftone prints its tone, since they'd far outnumber the pixels.
+pub const MAX_PIXELATION_TABLE_CELLS: usize = 4_194_304;
+
+/// The first Pixelate cell of `cell_size` with a corner at `offset` (from the content's origin) that the pixels of an image `width` by `height` in the `frame` may lie in, past it or within it, and how many cells across and down from it they span.
+pub fn pixelate_cells(cell_size: f64, offset: DVec2, width: f64, height: f64, frame: &EffectFrame) -> ([i64; 2], [usize; 2]) {
+	let to_local = frame.pixels_to_local();
+	let corners = [DVec2::ZERO, DVec2::new(width, 0.), DVec2::new(0., height), DVec2::new(width, height)];
+	let cells = corners.map(|corner| ((to_local.transform_point2(corner) - frame.origin - offset) / cell_size).floor());
+
+	let first = cells.into_iter().reduce(DVec2::min).unwrap_or_default() - 1.;
+	let last = cells.into_iter().reduce(DVec2::max).unwrap_or_default() + 1.;
+	let count = (last - first + 1.).max(DVec2::ONE);
+	if !(first.is_finite() && count.is_finite()) || count.x * count.y > MAX_PIXELATION_TABLE_CELLS as f64 {
+		return ([0; 2], [usize::MAX; 2]);
+	}
+	([first.x as i64, first.y as i64], [count.x as usize, count.y as usize])
+}
+
+impl EffectOperation {
+	/// How far a pixelation reads around each point along each axis of the pixels its `frame` lies in: across a Pixelate cell, or the square of each halftone dot reaching the point.
+	/// Cells and squares lie along the frame's sides, which a skew leaves at any angle to each other, so each side's own extent along the axes adds up.
+	fn pixelation_reach(&self, frame: &EffectFrame) -> Option<DVec2> {
+		let local_to_pixels = frame.local_to_pixels().matrix2;
+		let rows = [local_to_pixels.row(0), local_to_pixels.row(1)];
+
+		// How far along each axis a unit square and a unit disc in the local space reach from their center
+		let square = DVec2::from_array(rows.map(|row| row.abs().element_sum()));
+		let disc = DVec2::from_array(rows.map(|row| row.length()));
+		// A pixel the frame's side passes near reads around its center mirrored or clamped across that side, within its extent
+		let pixel = DVec2::from_array(rows.map(|row| row.abs().dot(frame.pixel_extent())));
+
+		let read = match *self {
+			Self::Pixelate { cell_size, .. } => cell_size.max(0.) * square,
+			// A dot reaching a pixel lies within its largest radius and the pixel's reach of the pixel's center, and its ink comes from its square
+			Self::ColorHalftone { radius, .. } => {
+				let pixels_to_local = frame.pixels_to_local().matrix2;
+				let pixel_reach = (pixels_to_local.x_axis.length() + pixels_to_local.y_axis.length()) / 2.;
+				(radius.max(0.) + pixel_reach) * disc + radius.max(0.) * square
+			}
+			_ => return None,
+		};
+		Some(read + pixel + 1.)
+	}
 }
 
 #[cfg(test)]
@@ -1948,5 +2197,41 @@ mod tests {
 			let point = grid.patch.point(st);
 			assert!(point.cmpge(min).all() && point.cmple(max).all(), "{st} lands at {point}, outside its cell's bounds from {min} to {max}");
 		}
+	}
+
+	#[test]
+	fn halftone_dots_cover_their_share_of_the_cell() {
+		let side = 8. * std::f64::consts::SQRT_2;
+		for ink in [0.1, 0.5, 0.75, 0.95] {
+			let covered = disc_in_cell_area(halftone_dot_radius(ink, side), side);
+			assert!((covered - ink * side * side).abs() < 1e-3, "ink {ink} covers {covered}");
+		}
+
+		// Full ink reaches the cell corners, and none draws no dot
+		assert!((halftone_dot_radius(1., side) - 8.).abs() < 1e-9);
+		assert_eq!(halftone_dot_radius(0., side), 0.);
+	}
+
+	#[test]
+	fn psd_halftone_angles_turn_a_little_farther() {
+		assert!((halftone_angle_from_psd(90) - 90.0142).abs() < 1e-4);
+		assert_eq!(halftone_angle_from_psd(0), 0.);
+	}
+
+	#[test]
+	fn halftone_dots_snap_to_the_nearest_whole_unit_and_one_farther_out_where_negative() {
+		let screen = HalftoneScreen::new(4., 0., DVec2::new(10.4, -10.4), 0.);
+		assert_eq!(screen.dot_center([0, 0]), DVec2::new(10., -11.));
+		assert_eq!(screen.cell_at(screen.lattice_point([3, -2])), [3, -2]);
+	}
+
+	#[test]
+	fn pixelate_cells_span_the_image_with_a_cell_to_spare_each_way() {
+		let frame = EffectFrame::new(DAffine2::from_scale(DVec2::splat(100.)), DAffine2::IDENTITY).unwrap();
+		let (first, count) = pixelate_cells(10., DVec2::ZERO, 100., 100., &frame);
+		assert_eq!((first, count), ([-1, -1], [13, 13]));
+
+		// Cells too small for the table leave the content as it is
+		assert_eq!(pixelate_cells(1e-3, DVec2::ZERO, 100., 100., &frame).1, [usize::MAX; 2]);
 	}
 }
