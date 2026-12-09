@@ -6,7 +6,7 @@ use crate::messages::portfolio::document::node_graph::document_node_definitions:
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, NodeTemplate, NodeTemplateImplementation, OutputConnector};
 use crate::messages::prelude::DocumentMessageHandler;
-use glam::{DVec2, IVec2};
+use glam::{DAffine2, DVec2, IVec2};
 use graph_craft::application_io::resource::{DataSource, Resource, ResourceHash, ResourceId};
 use graph_craft::document::DocumentNode;
 use graph_craft::document::{DocumentNodeImplementation, NodeInput, value::TaggedValue};
@@ -294,10 +294,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["graphene_math_nodes::FloorNode", "graphene_core::ops::FloorNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::math_nodes::footprint_value::IDENTIFIER,
-		aliases: &["graphene_math_nodes::FootprintValueNode", "graphene_core::ops::FootprintValueNode"],
-	},
-	NodeReplacement {
 		node: graphene_std::math_nodes::gradient_spread::IDENTIFIER,
 		aliases: &["math_nodes::SpreadMethodNode"],
 	},
@@ -563,10 +559,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 			"graphene_core::raster::adjustments::ExposureNode",
 			"graphene_core::raster::ExposureNode",
 		],
-	},
-	NodeReplacement {
-		node: graphene_std::raster_nodes::std_nodes::extend_image_to_bounds::IDENTIFIER,
-		aliases: &["graphene_raster_nodes::std_nodes::ExtendImageToBoundsNode", "graphene_std::raster::ExtendImageToBoundsNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::raster_nodes::adjustments::gamma_correction::IDENTIFIER,
@@ -1822,6 +1814,7 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 	for (node_id, node, network_path) in &nodes {
 		migrate_node(node_id, node, network_path, document, reset_node_definitions_on_open);
 	}
+	remove_footprint_value_nodes(document);
 	create_layer_stacks(document);
 	follow_segments_turned_on_load(document);
 
@@ -2178,6 +2171,100 @@ fn read_noise_through_gamma_correction(document: &mut DocumentMessageHandler, no
 	}
 
 	Some(())
+}
+
+/// Whether a node is a removed 'Footprint Value' node, under any identifier it had.
+fn is_footprint_value(node: &DocumentNode) -> bool {
+	matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if identifier.as_str().ends_with("::FootprintValueNode"))
+}
+
+/// Sets an upgraded Rasterize node's area transform and resolution from the footprint it took, stored or from a 'Footprint Value' node (even
+/// through reroutes) whose inputs it takes over. Any other wire can't be read before it runs, so it leaves the defaults, shown in the graph.
+fn set_rasterize_area_from_footprint(document: &mut DocumentMessageHandler, node_id: &NodeId, network_path: &[NodeId], footprint: &NodeInput) -> Option<()> {
+	use graphene_std::math_nodes::multiply;
+
+	// A footprint's transform placed a unit square anchored at its corner, where the area's is centered on its origin
+	let corner_to_center = DAffine2::from_translation(DVec2::splat(0.5));
+	let (transform_connector, resolution_connector) = (InputConnector::node_at_index(*node_id, 1), InputConnector::node_at_index(*node_id, 2));
+
+	// Reroutes pass the footprint along unchanged, and a cycle of them leads nowhere else
+	let mut footprint = footprint.clone();
+	let mut visited = HashSet::new();
+	while let NodeInput::Node { node_id: source, output_index: 0 } = footprint
+		&& visited.insert(source)
+		&& let Some(reroute) = document.network_interface.document_node(&source, network_path)
+		&& matches!(&reroute.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::ops::passthrough::IDENTIFIER)
+		&& let Some(content) = reroute.inputs.first()
+	{
+		footprint = content.clone();
+	}
+
+	match &footprint {
+		// A stored footprint loads as its transform's six numbers then its resolution's two
+		NodeInput::Value { tagged_value, exposed } => {
+			let TaggedValue::Numbers(numbers) = &**tagged_value else { return None };
+			let &[x_axis_x, x_axis_y, y_axis_x, y_axis_y, translation_x, translation_y, width, height] = numbers.as_slice() else {
+				return None;
+			};
+
+			let transform = DAffine2::from_cols_array(&[x_axis_x, x_axis_y, y_axis_x, y_axis_y, translation_x, translation_y]) * corner_to_center;
+			let resolution = DVec2::new(width, height);
+			document
+				.network_interface
+				.set_input(&transform_connector, NodeInput::value(TaggedValue::DAffine2(transform), *exposed), network_path);
+			document
+				.network_interface
+				.set_input(&resolution_connector, NodeInput::value(TaggedValue::DVec2(resolution), *exposed), network_path);
+		}
+		NodeInput::Node { node_id: source, output_index: 0 } if document.network_interface.document_node(source, network_path).is_some_and(is_footprint_value) => {
+			let footprint_value = document.network_interface.document_node(source, network_path)?;
+			let (transform, resolution) = (footprint_value.inputs.get(1)?.clone(), footprint_value.inputs.get(2)?.clone());
+			document.network_interface.set_input(&resolution_connector, resolution, network_path);
+
+			match transform {
+				NodeInput::Value { tagged_value, exposed } => {
+					let &TaggedValue::DAffine2(transform) = &*tagged_value else { return None };
+					let transform = NodeInput::value(TaggedValue::DAffine2(transform * corner_to_center), exposed);
+					document.network_interface.set_input(&transform_connector, transform, network_path);
+				}
+				// A wired transform goes through a Multiply node moving its unit square's anchor to the center
+				wire => {
+					document.network_interface.set_input(&transform_connector, wire, network_path);
+
+					let multiply_id = NodeId::new();
+					document
+						.network_interface
+						.insert_node(multiply_id, resolve_proto_node_type(multiply::IDENTIFIER)?.default_node_template(), network_path);
+					let multiplicand = NodeInput::value(TaggedValue::DAffine2(corner_to_center), false);
+					document.network_interface.set_input(&InputConnector::node_at_index(multiply_id, 1), multiplicand, network_path);
+					document.network_interface.insert_node_before_input(&multiply_id, &transform_connector, network_path);
+				}
+			}
+		}
+		_ => {
+			for connector in [transform_connector, resolution_connector] {
+				let default = document.network_interface.input_from_connector(&connector, network_path)?.as_value()?.clone();
+				document.network_interface.set_input(&connector, NodeInput::value(default, true), network_path);
+			}
+		}
+	}
+
+	Some(())
+}
+
+/// Deletes every 'Footprint Value' node once the Rasterize nodes it fed have taken over its inputs, disconnecting whatever else it fed.
+fn remove_footprint_value_nodes(document: &mut DocumentMessageHandler) {
+	let footprint_value_nodes: Vec<(NodeId, Vec<NodeId>)> = document
+		.network_interface
+		.document_network()
+		.recursive_nodes()
+		.filter(|(_, node, _)| is_footprint_value(node))
+		.map(|(node_id, _, path)| (*node_id, path))
+		.collect();
+
+	for (node_id, network_path) in footprint_value_nodes {
+		document.network_interface.delete_nodes(vec![node_id], false, &network_path);
+	}
 }
 
 /// Converts a legacy stroke dash input (a `List<f64>`, single `f64`, or comma/space separated `String`) to the `DashPattern` value type.
@@ -3158,6 +3245,16 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 			.network_interface
 			.set_input(&InputConnector::node_at_index(*node_id, 1), NodeInput::value(TaggedValue::Number(100.), false), network_path);
 		inputs_count = 2;
+	}
+
+	// Rasterize, like the wrapper network collapsed into it above, took a footprint where it now takes an area transform and a resolution
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::platform_application_io::rasterize::IDENTIFIER) && matches!(inputs_count, 2 | 3) {
+		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), node.inputs[0].clone(), network_path);
+		set_rasterize_area_from_footprint(document, node_id, network_path, &node.inputs[1]);
+		inputs_count = 4;
 	}
 
 	// The removed "Brightness/Contrast Classic" node had no Use Classic input, so its three inputs become the unified node with the toggle on
@@ -4719,11 +4816,8 @@ mod tests {
 		let node_id = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER), 0, 0).await;
 		let document = editor.active_document_mut();
 
-		let footprint = Footprint {
-			resolution: glam::UVec2::new(64, 32),
-			..Default::default()
-		};
-		let footprint_input = NodeInput::value(TaggedValue::Footprint(footprint), false);
+		// A footprint can't be written any more, so a placeholder value stands in for it until the document is serialized
+		let placeholder = NodeInput::value(TaggedValue::String("footprint placeholder".into()), false);
 
 		// Save the node as the network that drew into a browser canvas, which took only the artwork and footprint
 		let canvas_network = NodeNetworkTemplate {
@@ -4741,25 +4835,109 @@ mod tests {
 			..Default::default()
 		};
 		let mut legacy = NodeTemplate {
-			inputs: vec![NodeInput::type_default(list!(graphic_types::Graphic), true), footprint_input.clone()],
+			inputs: vec![NodeInput::type_default(list!(graphic_types::Graphic), true), placeholder],
 			implementation: NodeTemplateImplementation::Network(canvas_network),
 			..Default::default()
 		};
 		document.network_interface.replace_implementation(&node_id, &[], &mut legacy);
 		document.network_interface.replace_inputs(&node_id, &[], &mut legacy);
 		document.network_interface.set_reference(&node_id, &[], Some("Rasterize".into()));
+
+		// A 64 by 32 pixel footprint over the 500 by 250 px rectangle from (-20, 40)
+		let placeholder = r#"{"String":"footprint placeholder"}"#;
+		let footprint = r#"{"Footprint":{"transform":[500.0,0.0,0.0,250.0,-20.0,40.0],"resolution":[64,32],"quality":"Full"}}"#;
 		let serialized = document.serialize_document();
+		assert!(serialized.contains(placeholder), "the placeholder should be serialized as expected");
+		let serialized = serialized.replace(placeholder, footprint);
 
 		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
 		let interface = &opened.network_interface;
 		assert_eq!(interface.reference(&node_id, &[]), Some(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER)));
+
+		// The area's unit square is centered on its origin, so its translation is the rectangle's center
+		let area = DAffine2::from_scale_angle_translation(DVec2::new(500., 250.), 0., DVec2::new(230., 165.));
+		let input = |index| interface.input_from_connector(&InputConnector::node_at_index(node_id, index), &[]).cloned();
+		assert_eq!(input(1), Some(NodeInput::value(TaggedValue::DAffine2(area), false)), "the footprint should cover the same area");
 		assert_eq!(
-			interface.input_from_connector(&InputConnector::node_at_index(node_id, 1), &[]),
-			Some(&footprint_input),
-			"the footprint should carry over"
+			input(2),
+			Some(NodeInput::value(TaggedValue::DVec2(DVec2::new(64., 32.)), false)),
+			"the footprint should keep its resolution"
 		);
+
 		let definition_inputs = resolve_proto_node_type(rasterize::IDENTIFIER).expect("Rasterize should have a definition").node_template.inputs.len();
 		assert_eq!(interface.number_of_inputs(&node_id, &[]), definition_inputs, "the node should gain the inputs the compiler fills in");
+	}
+
+	#[tokio::test]
+	async fn opening_footprint_value_nodes_folds_them_into_the_rasterize_nodes_they_fed() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use crate::test_utils::test_prelude::*;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+		use graphene_std::platform_application_io::rasterize;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let literal_rasterize = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER), 0, 0).await;
+		let wired_rasterize = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER), 0, 10).await;
+		let transform_source = editor
+			.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER), -20, 10)
+			.await;
+		let reroute = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER), -5, 10).await;
+		let document = editor.active_document_mut();
+
+		let footprint_transform = DAffine2::from_scale_angle_translation(DVec2::new(300., 200.), 0., DVec2::new(10., 20.));
+		let footprint_value = NodeTemplate {
+			implementation: NodeTemplateImplementation::ProtoNode(ProtoNodeIdentifier::new("math_nodes::FootprintValueNode")),
+			inputs: vec![
+				NodeInput::value(TaggedValue::None, false),
+				NodeInput::value(TaggedValue::DAffine2(footprint_transform), false),
+				NodeInput::value(TaggedValue::DVec2(DVec2::new(30., 20.)), false),
+			],
+			..Default::default()
+		};
+		let (literal_footprint, wired_footprint) = (NodeId(1), NodeId(2));
+		document.network_interface.insert_node(literal_footprint, footprint_value.clone(), &[]);
+		document.network_interface.insert_node(wired_footprint, footprint_value, &[]);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(wired_footprint, 1), NodeInput::node(transform_source, 0), &[]);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(reroute, 0), NodeInput::node(wired_footprint, 0), &[]);
+
+		// Each Rasterize node as saved before its area and resolution, taking the artwork, the footprint, and the executor
+		let definition = resolve_proto_node_type(rasterize::IDENTIFIER).expect("Rasterize should have a definition");
+		let executor = definition.node_template.inputs.last().cloned().expect("Rasterize should take the executor");
+		for (rasterize_node, footprint_node) in [(literal_rasterize, literal_footprint), (wired_rasterize, reroute)] {
+			let mut old_inputs = NodeTemplate {
+				inputs: vec![NodeInput::type_default(list!(graphic_types::Graphic), true), NodeInput::node(footprint_node, 0), executor.clone()],
+				..Default::default()
+			};
+			document.network_interface.replace_inputs(&rasterize_node, &[], &mut old_inputs);
+		}
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let interface = &opened.network_interface;
+		let input = |node, index| interface.input_from_connector(&InputConnector::node_at_index(node, index), &[]).cloned();
+
+		assert!(interface.document_node(&literal_footprint, &[]).is_none(), "the Footprint Value node should be removed");
+		assert!(interface.document_node(&wired_footprint, &[]).is_none(), "the Footprint Value node should be removed");
+
+		let corner_to_center = DAffine2::from_translation(DVec2::splat(0.5));
+		let resolution = Some(NodeInput::value(TaggedValue::DVec2(DVec2::new(30., 20.)), false));
+		assert_eq!(
+			input(literal_rasterize, 1),
+			Some(NodeInput::value(TaggedValue::DAffine2(footprint_transform * corner_to_center), false))
+		);
+		assert_eq!(input(literal_rasterize, 2), resolution);
+
+		// The wired transform reaches the area through a Multiply node centering its unit square
+		let Some(NodeInput::Node { node_id: multiply, output_index: 0 }) = input(wired_rasterize, 1) else {
+			panic!("the wired transform should reach the area through a node");
+		};
+		assert_eq!(input(multiply, 0), Some(NodeInput::node(transform_source, 0)));
+		assert_eq!(input(multiply, 1), Some(NodeInput::value(TaggedValue::DAffine2(corner_to_center), false)));
+		assert_eq!(input(wired_rasterize, 2), resolution);
 	}
 
 	#[tokio::test]

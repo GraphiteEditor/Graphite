@@ -1,6 +1,5 @@
 use core_types::context::{CloneVarArgs, ExtractAll};
 use core_types::list::{Bundle, Item, List};
-use core_types::transform::Footprint;
 use core_types::{Color, Ctx, OwnedContextImpl, num_traits};
 use core_types::{Context, Interrupt};
 use glam::{DAffine2, DMat2, DVec2};
@@ -2080,24 +2079,6 @@ fn evaluate_gradient(
 	let settings = vector_types::GradientSettings::from(&gradient);
 	let color = gradient.element().evaluate(*position.element(), settings);
 	Item::new_from_element(color)
-}
-
-/// Constructs a footprint value which may be set to any transformation of a unit square describing a render area, and a render resolution at least 1x1 integer pixels.
-#[node_macro::node(category("Value"), icon("NodeFootprintValue"))]
-fn footprint_value(
-	_: impl Ctx,
-	_primary: (),
-	transform: Item<DAffine2>,
-	#[unit(" px")]
-	#[hard(1..)]
-	#[default(100., 100.)]
-	resolution: Item<DVec2>,
-) -> Item<Footprint> {
-	Item::new_from_element(Footprint {
-		transform: *transform.element(),
-		resolution: resolution.element().as_uvec2(),
-		..Default::default()
-	})
 }
 
 /// Composes a vec2 from its X and Y components.

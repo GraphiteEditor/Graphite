@@ -31,7 +31,7 @@ use graphene_std::raster_types::{CPU, GPU, Image, Raster};
 use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
-use graphene_std::transform::{Footprint, ReferencePoint, ScaleType, Transform};
+use graphene_std::transform::{ReferencePoint, ScaleType, Transform};
 use graphene_std::vector::misc::BooleanOperation;
 use graphene_std::vector::misc::{
 	ArcType, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod, WeldMethod,
@@ -421,7 +421,6 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				// ============
 				Some(x) if id_is::<Font>(x) => font_widget(default_info),
 				Some(x) if id_is::<TransferCurve>(x) => transfer_curve_widget(default_info),
-				Some(x) if id_is::<Footprint>(x) => footprint_widget(default_info, &mut extra_widgets),
 				Some(x) if id_is::<Box<VectorModification>>(x) => vector_modification_widget(default_info).into(),
 				Some(x) if id_is::<Image<Color>>(x) => image_data_widget(default_info).into(),
 				Some(x) if id_is::<Resource>(x) => resource_widget(default_info, Vec::new()).into(),
@@ -675,142 +674,6 @@ pub fn image_data_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Vec<Wi
 	}
 
 	widgets
-}
-
-pub fn footprint_widget(parameter_widgets_info: ParameterWidgetsInfo, extra_widgets: &mut Vec<LayoutGroup>) -> LayoutGroup {
-	let ParameterWidgetsInfo { document_node, node_id, index, .. } = parameter_widgets_info;
-
-	let mut location_widgets = start_widgets(&parameter_widgets_info);
-	location_widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-
-	let mut scale_widgets = vec![TextLabel::new("").widget_instance()];
-	add_blank_assist(&mut scale_widgets);
-	scale_widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-
-	let mut resolution_widgets = vec![TextLabel::new("").widget_instance()];
-	add_blank_assist(&mut resolution_widgets);
-	resolution_widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-
-	let Some(document_node) = document_node else { return LayoutGroup::default() };
-	let Some(input) = document_node.inputs.get(index) else {
-		log::warn!("A widget failed to be built because its node's input index is invalid.");
-		return Vec::new().into();
-	};
-
-	if let Some(&TaggedValue::Footprint(footprint)) = input.as_non_exposed_value() {
-		let top_left = footprint.transform.transform_point2(DVec2::ZERO);
-		let bounds = footprint.scale();
-		let oversample = footprint.resolution.as_dvec2() / bounds;
-
-		location_widgets.extend_from_slice(&[
-			NumberInput::new(Some(top_left.x))
-				.label("X")
-				.unit(" px")
-				.on_update(parameter_widgets_info.update_value(move |x: &NumberInput| {
-					let (offset, scale) = {
-						let diff = DVec2::new(top_left.x - x.value.unwrap_or_default(), 0.);
-						(top_left - diff, bounds)
-					};
-
-					let footprint = Footprint {
-						transform: DAffine2::from_scale_angle_translation(scale, 0., offset),
-						resolution: (oversample * scale).as_uvec2(),
-						..footprint
-					};
-
-					TaggedValue::Footprint(footprint)
-				}))
-				.on_commit(commit_value)
-				.widget_instance(),
-			Separator::new(SeparatorStyle::Related).widget_instance(),
-			NumberInput::new(Some(top_left.y))
-				.label("Y")
-				.unit(" px")
-				.on_update(parameter_widgets_info.update_value(move |x: &NumberInput| {
-					let (offset, scale) = {
-						let diff = DVec2::new(0., top_left.y - x.value.unwrap_or_default());
-						(top_left - diff, bounds)
-					};
-
-					let footprint = Footprint {
-						transform: DAffine2::from_scale_angle_translation(scale, 0., offset),
-						resolution: (oversample * scale).as_uvec2(),
-						..footprint
-					};
-
-					TaggedValue::Footprint(footprint)
-				}))
-				.on_commit(commit_value)
-				.widget_instance(),
-		]);
-
-		scale_widgets.extend_from_slice(&[
-			NumberInput::new(Some(bounds.x))
-				.label("W")
-				.unit(" px")
-				.on_update(update_value_at_index(
-					move |x: &NumberInput| {
-						let (offset, scale) = (top_left, DVec2::new(x.value.unwrap_or_default(), bounds.y));
-
-						let footprint = Footprint {
-							transform: DAffine2::from_scale_angle_translation(scale, 0., offset),
-							resolution: (oversample * scale).as_uvec2(),
-							..footprint
-						};
-
-						TaggedValue::Footprint(footprint)
-					},
-					node_id,
-					index,
-				))
-				.on_commit(commit_value)
-				.widget_instance(),
-			Separator::new(SeparatorStyle::Related).widget_instance(),
-			NumberInput::new(Some(bounds.y))
-				.label("H")
-				.unit(" px")
-				.on_update(update_value_at_index(
-					move |x: &NumberInput| {
-						let (offset, scale) = (top_left, DVec2::new(bounds.x, x.value.unwrap_or_default()));
-
-						let footprint = Footprint {
-							transform: DAffine2::from_scale_angle_translation(scale, 0., offset),
-							resolution: (oversample * scale).as_uvec2(),
-							..footprint
-						};
-
-						TaggedValue::Footprint(footprint)
-					},
-					node_id,
-					index,
-				))
-				.on_commit(commit_value)
-				.widget_instance(),
-		]);
-
-		resolution_widgets.push(
-			NumberInput::new(Some((footprint.resolution.as_dvec2() / bounds).x * 100.))
-				.label("Resolution")
-				.mode_range()
-				.min(0.)
-				.range_min(Some(1.))
-				.range_max(Some(100.))
-				.unit("%")
-				.on_update(parameter_widgets_info.update_value(move |x: &NumberInput| {
-					let resolution = (bounds * x.value.unwrap_or(100.) / 100.).as_uvec2().max((1, 1).into()).min((4000, 4000).into());
-
-					let footprint = Footprint { resolution, ..footprint };
-					TaggedValue::Footprint(footprint)
-				}))
-				.on_commit(commit_value)
-				.widget_instance(),
-		);
-	}
-
-	let widgets = [LayoutGroup::row(location_widgets), LayoutGroup::row(scale_widgets), LayoutGroup::row(resolution_widgets)];
-	let (last, rest) = widgets.split_last().expect("Footprint widget should return multiple rows");
-	*extra_widgets = rest.to_vec();
-	last.clone()
 }
 
 /// The X, Y, rotation, W, and H of a transform input. W and H show as a multiplier, or with the parameter's `size_unit` (like " px") where it declares one, for a transform scaling a shape of unit size.
