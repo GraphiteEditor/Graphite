@@ -102,7 +102,7 @@ impl Lowering<'_, '_> {
 			inputs.push(lowered);
 		}
 
-		let plan = self.passes.plan_ir(global.identifier, global.call_argument, inputs)?;
+		let plan = self.passes.plan_ir(global.identifier, inputs)?;
 		self.build_plan(site, &plan)
 	}
 }

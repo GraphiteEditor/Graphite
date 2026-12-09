@@ -12,14 +12,13 @@ fn rendered(ty: TypeHandle) -> String {
 	}
 }
 
-fn reported(compiled: &CompiledGraph) -> Vec<(Vec<u64>, String, Vec<String>, String)> {
+fn reported(compiled: &CompiledGraph) -> Vec<(Vec<u64>, Vec<String>, String)> {
 	let mut reported: Vec<_> = compiled
 		.lowered_protos
 		.iter()
 		.map(|proto: &LoweredProto| {
 			(
 				proto.path.iter().map(|node| node.0).collect(),
-				rendered(proto.call_argument),
 				proto.inputs.iter().map(|&input| rendered(input)).collect(),
 				rendered(proto.output),
 			)
@@ -46,12 +45,11 @@ fn a_compile_reports_the_path_and_selected_types_of_each_lowered_proto() {
 
 	let reported = compiled(&mut store, reported);
 
-	let number_function = "Context -> Number".to_string();
 	assert_eq!(
 		reported,
 		[
-			(vec![2], "Context".to_string(), vec!["Context -> f64".to_string()], "Number".to_string()),
-			(vec![3, 1], "Context".to_string(), vec![number_function], "Number".to_string()),
+			(vec![2], vec!["f64".to_string()], "Number".to_string()),
+			(vec![3, 1], vec!["Number".to_string()], "Number".to_string()),
 		]
 	);
 }

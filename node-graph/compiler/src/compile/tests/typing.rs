@@ -57,10 +57,7 @@ fn typed(store: &mut Store, cache: &mut CompileCache) -> Typed {
 			_ => None,
 		});
 		let output = exported.and_then(|node| match node.ty.kind() {
-			TypeKind::Function { output, .. } => match output.kind() {
-				TypeKind::Concrete(name) => Some(name.to_string()),
-				_ => None,
-			},
+			TypeKind::Concrete(name) => Some(name.to_string()),
 			_ => None,
 		});
 		Typed {
@@ -132,21 +129,6 @@ fn two_signatures_matching_alike_are_ambiguous() {
 	let typed = typed(&mut store_reading("Scale", vec![number(1.)]), &mut cache);
 
 	assert_eq!(typed.errors, reported_on_node_1(CompileErrorKind::AmbiguousImplementation));
-}
-
-#[test]
-fn of_two_call_arguments_the_unit_type_wins() {
-	let mut cache = cache_with(vec![signature("Source", "Context", &[], concrete("f64")), signature("Source", "()", &[], concrete("f64"))]);
-	let mut store = Store::default();
-	let mut source = proto_node("Source", vec![]);
-	source.call_argument = generic("T");
-	store.add_node(ROOT, NodeId(1), source).unwrap();
-	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
-
-	let typed = typed(&mut store, &mut cache);
-
-	assert_eq!(typed.errors, []);
-	assert_eq!(typed.implementation, Some(ImplementationId(1)));
 }
 
 #[test]

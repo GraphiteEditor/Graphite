@@ -57,15 +57,14 @@ impl Passes<'_> {
 
 	fn build_wrapper(&mut self, identifier: IrIdentifierId, inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {
 		let input_types: Vec<_> = inputs.iter().map(|&input| self.construction.node_type(input)).collect();
-		let call_argument = self.typing.registry.context;
 		let selection = self
 			.typing
-			.select(identifier, call_argument, &input_types)
+			.select(identifier, &input_types)
 			.ok()
 			.filter(Selection::needs_no_adapters)
 			.ok_or(CompileErrorKind::NoNullificationImplementation)?;
 
-		let node = self.construction.builder.proto(identifier, selection.implementation, selection.node_type, inputs);
+		let node = self.construction.builder.proto(identifier, selection.implementation, selection.output, inputs);
 		let of_inputs = self.context.dependencies_of(inputs);
 		self.context.record_proto(node, selection.context_use, of_inputs);
 		Ok(node)
