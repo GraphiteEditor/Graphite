@@ -3023,7 +3023,7 @@ pub(crate) fn spiral_inspector(node_id: NodeId, context: &mut NodeInspectorConte
 
 	let angular_resolution = number_widget(
 		ParameterWidgetsInfo::new(node_id, AngularResolutionInput, true, context),
-		NumberInput::default().min(1.).max(180.).unit("°"),
+		NumberInput::default().min(0.).max(180.).range_min(Some(1.)).unit("°"),
 	);
 
 	widgets.push(LayoutGroup::row(angular_resolution));
