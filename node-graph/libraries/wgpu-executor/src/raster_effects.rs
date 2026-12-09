@@ -632,6 +632,8 @@ impl<'a> EffectsPass<'a> {
 			EffectOperation::MotionBlur { angle, distance, gamma } => self.motion_blur(angle, distance, gamma)?,
 			EffectOperation::RadialBlur { method, amount, transform, gamma } => self.radial_blur(&RadialBlur::new(method, amount, transform), gamma)?,
 			EffectOperation::Ripple { .. } | EffectOperation::Wave { .. } | EffectOperation::Displace { .. } => self.displace(operation, render_paint)?,
+			EffectOperation::Pixelate { cell_size, offset } => self.pixelate(cell_size, offset)?,
+			EffectOperation::ColorHalftone { .. } => self.color_halftone(operation)?,
 			EffectOperation::Warp { .. } => {
 				if let Some((warp, transform)) = warp_of(operation) {
 					self.warp(&warp, transform)?;

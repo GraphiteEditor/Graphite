@@ -2629,3 +2629,93 @@ fn warps_bend_the_content_into_their_style_past_its_bounds() {
 	let (left, right) = (column_top(40), column_top(70));
 	assert!(left.zip(right).is_some_and(|(left, right)| left.abs_diff(right) > 4), "the flag's top lies at {left:?} and {right:?}");
 }
+
+/// The square from 30 to 80 drawn by `draw` with `effects`, its frame being its own bounds.
+fn render_drawn_square_with_effects(effects: Vec<graphic_types::EffectOperation>, size: UVec2, mut draw: impl FnMut(&mut VelloSceneBuilder)) -> Option<Vec<[u8; 4]>> {
+	let square = Rect::new(30., 30., 80., 80.);
+	let frame = DAffine2::from_translation(glam::DVec2::splat(30.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
+	let effects = graphic_types::Effects::from_operations(effects);
+	render(size, |scene| scene.draw_effects(&effects, 1., Some(square), DAffine2::IDENTITY, Some(frame), &mut |_, _| {}, &mut draw))
+}
+
+#[test]
+fn pixelates_fill_each_cell_with_its_average_cut_by_the_contents_edges() {
+	use graphic_types::EffectOperation;
+
+	// Red on the left of 57 and blue on its right, broken into cells 10 across from the content's origin
+	let size = UVec2::new(112, 112);
+	let draw = |scene: &mut VelloSceneBuilder| {
+		scene.fill(Fill::NonZero, Affine::IDENTITY, RED, None, &Rect::new(30., 30., 57., 80.));
+		scene.fill(Fill::NonZero, Affine::IDENTITY, BLUE, None, &Rect::new(57., 30., 80., 80.));
+	};
+	let pixelate = |cell_size, offset| EffectOperation::Pixelate { cell_size, offset };
+	let Some(pixels) = render_drawn_square_with_effects(vec![pixelate(10., glam::DVec2::ZERO)], size, draw) else {
+		return;
+	};
+
+	// The cell from 50 to 60 mixes them evenly through, while those to either side keep their own
+	let mixed = pixel(&pixels, size, 51, 55);
+	assert_eq!(mixed, pixel(&pixels, size, 58, 55));
+	// Seven tenths of it are red and three blue, averaged as the effects keep their channels, gamma-encoded
+	assert!(
+		mixed[0].abs_diff(178) <= 2 && mixed[2].abs_diff(76) <= 2 && mixed[3] == 255,
+		"the cell mixes red and blue into {mixed:?}"
+	);
+	assert_eq!(pixel(&pixels, size, 45, 45), [255, 0, 0, 255]);
+	assert_eq!(pixel(&pixels, size, 65, 65), [0, 0, 255, 255]);
+
+	// Past the content's edges nothing is painted, and an offset moves the grid
+	assert_eq!(pixel(&pixels, size, 25, 55)[3], 0);
+	let Some(shifted) = render_drawn_square_with_effects(vec![pixelate(10., glam::DVec2::new(5., 0.))], size, draw) else {
+		return;
+	};
+	assert_eq!(pixel(&shifted, size, 56, 55), pixel(&shifted, size, 63, 55));
+	assert_ne!(pixel(&shifted, size, 56, 55), pixel(&shifted, size, 51, 55));
+}
+
+#[test]
+fn color_halftones_print_dots_as_dark_as_each_channel() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(112, 112);
+	let fill_with = |color: Color| {
+		move |scene: &mut VelloSceneBuilder| {
+			scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &Rect::new(30., 30., 80., 80.));
+		}
+	};
+	let halftone = |radius| EffectOperation::ColorHalftone {
+		radius,
+		red_angle: 108.,
+		green_angle: 162.,
+		blue_angle: 90.,
+		offset: glam::DVec2::ZERO,
+		phase: 0.,
+	};
+
+	// White prints no ink, and black inks the whole ground
+	let Some(white) = render_drawn_square_with_effects(vec![halftone(4.)], size, fill_with(Color::WHITE)) else {
+		return;
+	};
+	assert!((30..80).all(|x| pixel(&white, size, x, 55) == [255; 4]), "white stays white");
+	let Some(black) = render_drawn_square_with_effects(vec![halftone(4.)], size, fill_with(Color::BLACK)) else {
+		return;
+	};
+	let black_mean = (34..76).map(|x| pixel(&black, size, x, 55)[0] as f64).sum::<f64>() / 42.;
+	assert!(black_mean < 40., "black inks nearly all of it, leaving {black_mean} on average");
+
+	// Middle gray prints dots of ink with white between them, darker on average than white and lighter than black
+	let Some(gray) = render_drawn_square_with_effects(vec![halftone(4.)], size, fill_with(Color::from_rgb8(128, 128, 128))) else {
+		return;
+	};
+	let reds: Vec<u8> = (32..78).flat_map(|y| (32..78).map(move |x| (x, y))).map(|(x, y)| pixel(&gray, size, x, y)[0]).collect();
+	let (darkest, lightest) = (reds.iter().min().copied().unwrap_or_default(), reds.iter().max().copied().unwrap_or_default());
+	let mean = reds.iter().map(|&red| red as f64).sum::<f64>() / reds.len() as f64;
+	assert!(darkest < 40 && lightest > 215, "the dots range from {darkest} to {lightest}");
+	assert!((60. ..200.).contains(&mean), "they average {mean}");
+
+	// Dots too close together to print show the tone they'd average to
+	let Some(tone) = render_drawn_square_with_effects(vec![halftone(0.5)], size, fill_with(Color::from_rgb8(128, 128, 128))) else {
+		return;
+	};
+	assert_eq!(pixel(&tone, size, 50, 50), pixel(&tone, size, 61, 67));
+}

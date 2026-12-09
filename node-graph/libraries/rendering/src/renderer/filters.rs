@@ -656,7 +656,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_leaves_warps_and_displacements_out() {
+	fn svg_leaves_warps_displacements_and_pixelations_out() {
 		use graphic_types::vector_types::GradientSpread;
 		use graphic_types::{DisplaceMode, Graphic};
 
@@ -692,6 +692,15 @@ mod tests {
 				vertical_distortion: 0.,
 				vertical: false,
 				transform,
+			},
+			EffectOperation::Pixelate { cell_size: 4., offset: DVec2::ZERO },
+			EffectOperation::ColorHalftone {
+				radius: 4.,
+				red_angle: 108.,
+				green_angle: 162.,
+				blue_angle: 90.,
+				offset: DVec2::ZERO,
+				phase: 0.,
 			},
 		];
 		let defs = filter_defs(warps, 1.);

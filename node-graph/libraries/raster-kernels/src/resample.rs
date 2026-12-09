@@ -4,7 +4,10 @@
 use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
 use core_types::Color;
 use glam::{DAffine2, DVec2};
-use graphic_types::resampling::{DISPLACEMENT_NEUTRAL_LEVEL, DisplacementField, EffectFrame, FrameWarp, MotionBlurShear, RadialBlur, RadialBlurMethod, WarpGrid, WaveType};
+use graphic_types::resampling::{
+	DISPLACEMENT_NEUTRAL_LEVEL, DisplacementField, EffectFrame, FrameWarp, HALFTONE_BOX_NUDGE, HalftoneScreen, MotionBlurShear, PIXELATE_TIE_NUDGE, RadialBlur, RadialBlurMethod, WarpGrid, WaveType,
+	tie_nudge,
+};
 use graphic_types::vector_types::GradientSpread;
 
 /// A resampling kernel's source preceded by the helpers the resampling passes share.
@@ -300,5 +303,163 @@ impl RasterKernel for WarpPass {
 	const INPUTS: usize = 1;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(with_frame(include_str!("wgsl/resample_warp.wgsl")))
+	}
+}
+
+/// A pixelation kernel's source preceded by the helpers of the passes acting relative to a frame and those of the pixelations.
+fn with_pixelation(kernel: &str) -> String {
+	with_frame(&format!("{}\n{kernel}", include_str!("wgsl/resample_pixelation.wgsl")))
+}
+
+/// A halftone kernel's source preceded by the helpers of the pixelations and those of the screens of dots.
+fn with_screens(kernel: &str) -> String {
+	with_pixelation(&format!("{}\n{kernel}", include_str!("wgsl/resample_halftone_screens.wgsl")))
+}
+
+macro_rules! pixelate_kernel {
+	($(#[$attribute:meta])* $name:ident, $inputs:literal, $wgsl:literal) => {
+		gpu_params! {
+			$(#[$attribute])*
+			#[derive(Clone)]
+			pub struct $name {
+				pub cell_size: f32,
+				pub corner: [f32; 2],
+				pub nudge: [f32; 2],
+				pub first: [i32; 2],
+				pub count: [u32; 2],
+				pub texels_to_local: [f32; 6],
+				pub local_to_texels: [f32; 6],
+				pub half_size: [f32; 2],
+			}
+		}
+
+		impl $name {
+			/// The pass of Pixelate's cells of `cell_size` with a corner at `offset` from the content's origin, along the sides of the `frame` placed in the texels, the table of averages holding the cells from `first` that `count` spans.
+			pub fn new(cell_size: f64, offset: DVec2, frame: &EffectFrame, first: [i64; 2], count: [usize; 2]) -> Self {
+				Self {
+					cell_size: cell_size as f32,
+					corner: (frame.origin + offset).as_vec2().to_array(),
+					nudge: tie_nudge(cell_size, PIXELATE_TIE_NUDGE, frame).as_vec2().to_array(),
+					first: first.map(|cell| cell as i32),
+					count: count.map(|cells| cells as u32),
+					texels_to_local: columns(frame.pixels_to_local()),
+					local_to_texels: columns(frame.local_to_pixels()),
+					half_size: (frame.size / 2.).as_vec2().to_array(),
+				}
+			}
+		}
+
+		impl RasterKernel for $name {
+			const INPUTS: usize = $inputs;
+			fn wgsl() -> Wgsl {
+				Wgsl::function(with_pixelation(include_str!($wgsl)))
+			}
+		}
+	};
+}
+
+pixelate_kernel!(
+	/// The table of the average of the content (input 0) within each of Pixelate's cells, those within the frame in its first `count` rows and those past it in the rest, a negative alpha marking a cell holding no texels.
+	PixelateAverages,
+	1,
+	"wgsl/resample_pixelate_averages.wgsl"
+);
+
+pixelate_kernel!(
+	/// Each texel of the content (input 0) filled with its cell's average from the table (input 1) that [`PixelateAverages`] gives.
+	PixelatePass,
+	2,
+	"wgsl/resample_pixelate.wgsl"
+);
+
+macro_rules! halftone_kernel {
+	($(#[$attribute:meta])* $name:ident, $inputs:literal, $wgsl:literal) => {
+		gpu_params! {
+			$(#[$attribute])*
+			#[derive(Clone)]
+			pub struct $name {
+				pub side: f32,
+				pub phase: f32,
+				pub neighborhood: u32,
+				pub turns: [f32; 6],
+				pub first: [i32; 6],
+				pub count: [u32; 2],
+				pub offset: [f32; 2],
+				pub origin: [f32; 2],
+				pub nudge: [f32; 2],
+				pub texels_to_local: [f32; 6],
+				pub local_to_texels: [f32; 6],
+				pub half_size: [f32; 2],
+			}
+		}
+
+		impl $name {
+			/// The pass of the red, green, and blue `screens`, along the sides of the `frame` placed in the texels, with the table of dots holding each screen's cells from its `first` that `count` spans.
+			pub fn new(screens: &[HalftoneScreen; 3], frame: &EffectFrame, first: [[i64; 2]; 3], count: [usize; 2]) -> Self {
+				let [screen, ..] = screens;
+				Self {
+					side: screen.side as f32,
+					phase: screen.phase as f32,
+					neighborhood: screens.iter().map(|screen| screen.neighborhood(frame)).max().unwrap_or(1) as u32,
+					turns: std::array::from_fn(|index| screens[index / 2].turn[index % 2] as f32),
+					first: std::array::from_fn(|index| first[index / 2][index % 2] as i32),
+					count: count.map(|cells| cells as u32),
+					offset: screen.offset.as_vec2().to_array(),
+					origin: frame.origin.as_vec2().to_array(),
+					nudge: tie_nudge(screen.side * std::f64::consts::SQRT_2, HALFTONE_BOX_NUDGE, frame).as_vec2().to_array(),
+					texels_to_local: columns(frame.pixels_to_local()),
+					local_to_texels: columns(frame.local_to_pixels()),
+					half_size: (frame.size / 2.).as_vec2().to_array(),
+				}
+			}
+		}
+
+		impl RasterKernel for $name {
+			const INPUTS: usize = $inputs;
+			fn wgsl() -> Wgsl {
+				Wgsl::function(with_screens(include_str!($wgsl)))
+			}
+		}
+	};
+}
+
+halftone_kernel!(
+	/// The table of each screen's dots, a screen's `count` rows after another's: each dot's center in the frame's local space and its radii within the frame and past it, from the content (input 0).
+	HalftoneDots,
+	1,
+	"wgsl/resample_halftone_dots.wgsl"
+);
+
+halftone_kernel!(
+	/// The content (input 0) printed as the dots in the table (input 1) that [`HalftoneDots`] gives.
+	HalftonePass,
+	2,
+	"wgsl/resample_halftone.wgsl"
+);
+
+gpu_params! {
+	/// The tone a color halftone's dots average to, each channel of the content (input 0) over white, for dots too close together to print.
+	#[derive(Clone)]
+	pub struct HalftoneTone {}
+}
+
+impl RasterKernel for HalftoneTone {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/resample_halftone_tone.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// The fill's straight colors (input 0) at the full-strength content's coverage (input 1), or where the fill left none, that content's own,
+	/// for a filter reading colors over white (like a halftone) to read undimmed by the fill.
+	#[derive(Clone)]
+	pub struct AtFullCoverage {}
+}
+
+impl RasterKernel for AtFullCoverage {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/filter_at_full_coverage.wgsl"))
 	}
 }
