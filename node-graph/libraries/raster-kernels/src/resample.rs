@@ -1,9 +1,11 @@
 //! The kernels of the effects that resample the content from elsewhere than nearby, like blurs along lines and arcs,
 //! on the content's premultiplied image, as the effects' passes work with it. Their shared helpers in `wgsl/resample.wgsl` read the input past its edges as transparency.
 
-use crate::{RasterKernel, Wgsl, gpu_params};
-use glam::DAffine2;
-use graphic_types::resampling::{EffectFrame, FrameWarp, MotionBlurShear, RadialBlur, RadialBlurMethod};
+use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
+use core_types::Color;
+use glam::{DAffine2, DVec2};
+use graphic_types::resampling::{DISPLACEMENT_NEUTRAL_LEVEL, DisplacementField, EffectFrame, FrameWarp, MotionBlurShear, RadialBlur, RadialBlurMethod, WaveType};
+use graphic_types::vector_types::GradientSpread;
 
 /// A resampling kernel's source preceded by the helpers the resampling passes share.
 fn with_resampling(kernel: &str) -> String {
@@ -132,5 +134,123 @@ impl RasterKernel for FrameWarpPass {
 	const INPUTS: usize = 1;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(with_frame(include_str!("wgsl/resample_frame_warp.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// A displacement relative to the content's frame (see [`DisplacementField`] and [`graphic_types::EffectOperation::displacement_maps`]), reading past the frame by its `edge_mode` (0 pad, 1 reflect, 2 repeat, 3 clear).
+	/// With `field` 0, it moves each texel by the displacement maps (inputs 1, and 2 if `maps` is 2) drawn over the same pixels, each level of a map's luminance past the neutral one moving the source `first` or `second` units of the frame's local space.
+	/// With `field` 1, a ripple sums the `count` plane waves in `waves` (each its direction, frequency, and phase), each moving points `strength` at most, and with 2, a wave sums the `count` generators in `waves`
+	/// (each its wavelength, amplitude, and phases across and down) of the `wave_type` (0 sine, 1 triangle, 2 square), scaled by `scale`.
+	/// The frame is placed as in [`FrameWarpPass`].
+	#[derive(Clone)]
+	pub struct DisplacePass {
+		pub field: u32,
+		pub edge_mode: u32,
+		pub maps: u32,
+		pub count: u32,
+		pub wave_type: u32,
+		pub strength: f32,
+		pub first: [f32; 2],
+		pub second: [f32; 2],
+		pub scale: [f32; 2],
+		pub texels_to_local: [f32; 6],
+		pub local_to_texels: [f32; 6],
+		pub half_size: [f32; 2],
+		pub half_texel: [f32; 2],
+		pub texel_extent: [f32; 2],
+		pub waves: Lut1d,
+	}
+}
+
+impl DisplacePass {
+	fn new(frame: &EffectFrame, edge_mode: GradientSpread) -> Self {
+		// The code the shader knows the edge mode by
+		let edge_mode = match edge_mode {
+			GradientSpread::Pad => 0,
+			GradientSpread::Reflect => 1,
+			GradientSpread::Repeat => 2,
+			GradientSpread::Clear => 3,
+		};
+		Self {
+			field: 0,
+			edge_mode,
+			maps: 0,
+			count: 0,
+			wave_type: 0,
+			strength: 0.,
+			first: [0.; 2],
+			second: [0.; 2],
+			scale: [0.; 2],
+			texels_to_local: columns(frame.pixels_to_local()),
+			local_to_texels: columns(frame.local_to_pixels()),
+			half_size: (frame.size / 2.).as_vec2().to_array(),
+			half_texel: frame.half_pixel().as_vec2().to_array(),
+			texel_extent: frame.pixel_extent().as_vec2().to_array(),
+			waves: Lut1d(vec![Color::TRANSPARENT]),
+		}
+	}
+
+	/// The pass moving the content by the maps drawn over the same pixels, each with how far it moves the content where its amount is 1, in the `frame`'s local space.
+	pub fn maps(movements: &[DVec2], frame: &EffectFrame, edge_mode: GradientSpread) -> Self {
+		// How far the source lies from each texel for each level of a map's luminance past the neutral one
+		let per_level = |movement: Option<&DVec2>| movement.map_or([0.; 2], |movement| (-*movement / DISPLACEMENT_NEUTRAL_LEVEL).as_vec2().to_array());
+		Self {
+			maps: movements.len().min(2) as u32,
+			first: per_level(movements.first()),
+			second: per_level(movements.get(1)),
+			..Self::new(frame, edge_mode)
+		}
+	}
+
+	/// The pass moving the content by the procedural `field`, measured from the content's origin in the `frame`.
+	pub fn field(field: &DisplacementField, frame: &EffectFrame, edge_mode: GradientSpread) -> Self {
+		let entry = |values: [f64; 4]| Color::from_rgbaf32_unchecked(values[0] as f32, values[1] as f32, values[2] as f32, values[3] as f32);
+		match *field {
+			DisplacementField::Ripple { wavelength, amplitude } => {
+				let waves: Vec<Color> = DisplacementField::ripple_waves(wavelength, frame.origin)
+					.map(|(direction, frequency, phase)| entry([direction.x, direction.y, frequency, phase]))
+					.collect();
+				Self {
+					field: 1,
+					count: waves.len() as u32,
+					strength: DisplacementField::ripple_wave_amplitude(amplitude) as f32,
+					waves: Lut1d(waves),
+					..Self::new(frame, edge_mode)
+				}
+			}
+			DisplacementField::Wave {
+				wave_type,
+				total_generators,
+				wavelength,
+				amplitude,
+				scale,
+				seed,
+			} => {
+				let generators: Vec<Color> = DisplacementField::wave_generators(seed, total_generators, wavelength, amplitude, frame.origin)
+					.map(|(wavelength, amplitude, [across, down])| entry([wavelength as f64, amplitude as f64, across, down]))
+					.collect();
+				let wave_type = match wave_type {
+					WaveType::Sine => 0,
+					WaveType::Triangle => 1,
+					WaveType::Square => 2,
+				};
+				Self {
+					field: 2,
+					count: generators.len() as u32,
+					wave_type,
+					scale: scale.as_vec2().to_array(),
+					waves: if generators.is_empty() { Lut1d(vec![Color::TRANSPARENT]) } else { Lut1d(generators) },
+					..Self::new(frame, edge_mode)
+				}
+			}
+		}
+	}
+}
+
+impl RasterKernel for DisplacePass {
+	const INPUTS: usize = 3;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_frame(include_str!("wgsl/resample_displace.wgsl")))
 	}
 }

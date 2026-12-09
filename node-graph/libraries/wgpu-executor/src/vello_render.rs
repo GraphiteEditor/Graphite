@@ -396,6 +396,7 @@ impl EffectsRenderer for RenderContext<'_> {
 		fill: f32,
 		lengths_to_pixels: DMat2,
 		content_origin: glam::DVec2,
+		frame: Option<graphic_types::resampling::EffectFrame>,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(Texture, BlendMode)> {
@@ -415,7 +416,17 @@ impl EffectsRenderer for RenderContext<'_> {
 		};
 
 		let content_texture = || content.texture().cloned().expect("the content was rendered into a texture");
-		match apply_effects(content.clone(), effects.operations(), fill, lengths_to_pixels, content_origin, format, &mut render_paint, kernels) {
+		match apply_effects(
+			content.clone(),
+			effects.operations(),
+			fill,
+			lengths_to_pixels,
+			content_origin,
+			frame,
+			format,
+			&mut render_paint,
+			kernels,
+		) {
 			Ok(layers) => layers
 				.into_iter()
 				.map(|(layer, blend_mode)| (layer.texture().cloned().unwrap_or_else(content_texture), blend_mode))

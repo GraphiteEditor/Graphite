@@ -25,6 +25,7 @@ use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2};
 use graphene_resource::Resource;
 use graphic_types::raster_types::{CPU, GPU, Raster, Storage, Texture};
+use graphic_types::resampling::frame_of_bounds;
 use graphic_types::vector_types::gradient::{Gradient, GradientForm, wrapped_dial};
 use graphic_types::vector_types::vector::click_target::{ClickTarget, FreePoint, TargetPath};
 use graphic_types::vector_types::vector::misc::dvec2_to_point;
@@ -310,12 +311,15 @@ impl ItemCompositing<'_> {
 
 	/// Draws the content `draw` draws through the effects group, given the content's bounds in the scene's space. Rendering a split scene calls `draw` again for each part.
 	/// `transform` maps the space the content's item is placed in, where the paint overlays' paints are placed too, into the scene's space.
+	/// The `frame` places the unit square on the content's bounds in its own space, carried into the scene's space, for the effects relative to the content's extent, which alone find it.
+	#[allow(clippy::too_many_arguments)]
 	fn draw_with_effects(
 		&self,
 		scene: &mut VelloSceneBuilder,
 		transform: DAffine2,
 		render_params: &RenderParams,
 		bounds: impl FnOnce() -> RenderBoundingBox,
+		frame: impl FnOnce() -> Option<DAffine2>,
 		mut draw: impl FnMut(&mut VelloSceneBuilder),
 	) {
 		let Some((effects, fill)) = self.effects else { return draw(scene) };
@@ -337,7 +341,8 @@ impl ItemCompositing<'_> {
 		};
 
 		let bounds = bounds.map(|[min, max]| kurbo::Rect::new(min.x, min.y, max.x, max.y));
-		scene.draw_effects(effects, fill, bounds, paint_transform, &mut draw_paint, &mut draw);
+		let frame = effects.any_takes_frame().then(frame).flatten();
+		scene.draw_effects(effects, fill, bounds, paint_transform, frame, &mut draw_paint, &mut draw);
 	}
 
 	/// The opacity for content drawn without the effects group, as SVG draws content its filter can't apply to.
@@ -1158,6 +1163,9 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 			}
 			// SVG can't sample along arcs or lines through a point, or warp within a frame (its feDisplacementMap samples the nearest pixel, and only within its map's reach), so these are left out
 			EffectOperation::RadialBlur { .. } | EffectOperation::Twirl { .. } | EffectOperation::Pinch { .. } | EffectOperation::Spherize { .. } | EffectOperation::PolarCoordinates { .. } => {}
+			// Nor can it displace by a procedural field, and feDisplacementMap samples the nearest pixel within a map's reach of each, so these are left out, a displacement still taking its maps from the paints
+			EffectOperation::Ripple { .. } | EffectOperation::Wave { .. } => {}
+			EffectOperation::Displace { .. } => effect.drawn_paints().for_each(|_| _ = paints.next()),
 			EffectOperation::Adjustment(ref adjustment) => {
 				filled = filled.map(|filled| primitives.adjust(&filled, adjustment));
 				full = primitives.adjust(&full, adjustment);
@@ -1829,6 +1837,8 @@ pub struct RenderMetadata {
 	pub appearance_attributes: HashMap<NodeId, Arc<Appearance>>,
 	/// Per-layer distance its effects paint past its content, in document pixels, for layers with effects.
 	pub effects_reach: HashMap<NodeId, f64>,
+	/// Per-layer bounding box of the frame that its effects paint anywhere in, in document pixels, for layers with such effects.
+	pub effects_frames: HashMap<NodeId, [DVec2; 2]>,
 	pub backgrounds: Vec<Background>,
 }
 
@@ -1859,6 +1869,7 @@ impl RenderMetadata {
 			vector_data,
 			appearance_attributes,
 			effects_reach,
+			effects_frames,
 			backgrounds,
 		} = self;
 		upstream_footprints.extend(other.upstream_footprints.iter());
@@ -1873,6 +1884,7 @@ impl RenderMetadata {
 		vector_data.extend(other.vector_data.iter().map(|(id, data)| (*id, data.clone())));
 		appearance_attributes.extend(other.appearance_attributes.iter().map(|(id, data)| (*id, data.clone())));
 		effects_reach.extend(other.effects_reach.iter());
+		effects_frames.extend(other.effects_frames.iter());
 
 		// TODO: Find a better non O(n^2) way to merge backgrounds
 		for background in &other.backgrounds {
@@ -2077,7 +2089,14 @@ fn render_graphic_item_to_vello<'a>(
 		bounds => bounds,
 	};
 	let draw_content = |scene: &mut VelloSceneBuilder| {
-		compositing.draw_with_effects(scene, parent_transform, render_params, effects_bounds, |scene| element.render_to_vello(scene, transform, render_params));
+		// The frame is the group's bounds in its own space, without what nested effects reach past them
+		let frame = || match element.bounding_box(DAffine2::IDENTITY, true) {
+			RenderBoundingBox::Rectangle(bounds) => Some(frame_of_bounds(bounds, transform)),
+			_ => None,
+		};
+		compositing.draw_with_effects(scene, parent_transform, render_params, effects_bounds, frame, |scene| {
+			element.render_to_vello(scene, transform, render_params)
+		});
 	};
 
 	if next_clips && mask_element_and_transform.is_none() {
@@ -2132,6 +2151,13 @@ fn collect_graphic_item_metadata(item: ItemRef<'_, Graphic>, metadata: &mut Rend
 		let reach = item.attribute::<Effects>(ATTR_EFFECTS).map_or(0., Effects::reach) + nested_effects_reach(element);
 		if reach > 0. {
 			metadata.effects_reach.insert(layer, reach);
+		}
+
+		// Effects painting anywhere in the content's frame reach into corners of it that a turned item's own bounds leave out
+		if item.attribute::<Effects>(ATTR_EFFECTS).is_some_and(Effects::paint_across_frame)
+			&& let RenderBoundingBox::Rectangle(local) = element.bounding_box(DAffine2::IDENTITY, true)
+		{
+			metadata.effects_frames.insert(layer, (footprint.transform * Quad::from_box(local)).bounding_box());
 		}
 	}
 
@@ -3282,7 +3308,16 @@ fn render_vector_item_to_vello(
 		}
 		_ => {
 			let effects_bounds = || layer_geometry.map_or(RenderBoundingBox::None, |(layer_affine, layer_rect)| rect_bounds(layer_affine.transform_rect_bbox(layer_rect)));
-			compositing.draw_with_effects(scene, parent_transform, render_params, effects_bounds, |scene| {
+			// The frame is the shape's bounds in its own space, carried through its transform
+			let frame = || {
+				layer_geometry.map(|(layer_affine, layer_rect)| {
+					frame_of_bounds(
+						[DVec2::new(layer_rect.x0, layer_rect.y0), DVec2::new(layer_rect.x1, layer_rect.y1)],
+						DAffine2::from_cols_array(&layer_affine.as_coeffs()),
+					)
+				})
+			};
+			compositing.draw_with_effects(scene, parent_transform, render_params, effects_bounds, frame, |scene| {
 				if use_layer {
 					let cloned_element = element.clone();
 
@@ -3835,13 +3870,20 @@ fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut V
 	let sampler = peniko::ImageSampler::new().with_extend(peniko::Extend::Pad);
 
 	let item_bounds = || RenderBoundingBox::Rectangle((transform * transform_attribute * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box());
-	compositing.draw_with_effects(scene, transform, render_params, item_bounds, |scene| {
-		let image_transform = kurbo::Affine::new(image_transform.to_cols_array());
-		match &adjusted_texture {
-			Some(texture) => scene.draw_texture(texture.clone(), sampler, image_transform),
-			None => scene.draw_raster(image.clone(), sampler, image_transform),
-		}
-	});
+	compositing.draw_with_effects(
+		scene,
+		transform,
+		render_params,
+		item_bounds,
+		|| Some(transform * transform_attribute),
+		|scene| {
+			let image_transform = kurbo::Affine::new(image_transform.to_cols_array());
+			match &adjusted_texture {
+				Some(texture) => scene.draw_texture(texture.clone(), sampler, image_transform),
+				None => scene.draw_raster(image.clone(), sampler, image_transform),
+			}
+		},
+	);
 
 	if layer {
 		scene.pop_layer();
@@ -3998,9 +4040,14 @@ fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Raster<GPU>>, scene: &mut V
 	let image_transform = transform * transform_attribute * coverage * DAffine2::from_scale(1. / DVec2::new(width as f64, height as f64));
 
 	let item_bounds = || RenderBoundingBox::Rectangle((transform * transform_attribute * coverage * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box());
-	compositing.draw_with_effects(scene, transform, render_params, item_bounds, |scene| {
-		scene.draw_texture(texture.clone(), sampler, kurbo::Affine::new(image_transform.to_cols_array()))
-	});
+	compositing.draw_with_effects(
+		scene,
+		transform,
+		render_params,
+		item_bounds,
+		|| Some(transform * transform_attribute * coverage),
+		|scene| scene.draw_texture(texture.clone(), sampler, kurbo::Affine::new(image_transform.to_cols_array())),
+	);
 
 	if layer {
 		scene.pop_layer()
@@ -4077,7 +4124,14 @@ fn render_color_item_to_vello(item: ItemRef<'_, Color>, scene: &mut VelloSceneBu
 		layer = true;
 	}
 
-	compositing.draw_with_effects(scene, parent_transform, render_params, || RenderBoundingBox::Infinite, |scene| scene.fill_viewport(vello_color, None));
+	compositing.draw_with_effects(
+		scene,
+		parent_transform,
+		render_params,
+		|| RenderBoundingBox::Infinite,
+		|| None,
+		|scene| scene.fill_viewport(vello_color, None),
+	);
 
 	if layer {
 		scene.pop_layer();
@@ -4267,6 +4321,7 @@ fn render_gradient_item_to_vello(item: ItemRef<'_, Gradient>, scene: &mut VelloS
 			parent_transform,
 			render_params,
 			|| RenderBoundingBox::Infinite,
+			|| None,
 			|scene| scene.fill_viewport(fill.clone(), Some(brush_transform)),
 		);
 
@@ -4687,6 +4742,11 @@ fn render_text_item_to_vello(item: ItemRef<'_, String>, scene: &mut VelloSceneBu
 			transform,
 			render_params,
 			|| rect_bounds(transformed_bounds()),
+			|| {
+				let alignment_width = max_width.map(|w| w as f32).unwrap_or_else(|| layout.full_width());
+				let layout_bounds = [DVec2::ZERO, DVec2::new(alignment_width as f64, layout.height() as f64)];
+				Some(frame_of_bounds(layout_bounds, DAffine2::from_cols_array(&affine.as_coeffs())))
+			},
 			|scene| {
 				text_nodes::for_each_styled_glyph_run(&layout, text, typesetting, |glyph_run, x_offset, space_extra| {
 					draw_glyph_run_to_bezpaths(glyph_run, x_offset, space_extra, tilt_tan, |bez_path| {
@@ -5262,6 +5322,7 @@ mod tests {
 				_: f32,
 				_: DMat2,
 				_: DVec2,
+				_: Option<graphic_types::resampling::EffectFrame>,
 				_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 				_: &mut dyn FnMut(&mut VelloSceneBuilder),
 			) -> Vec<(graphic_types::raster_types::Texture, BlendMode)> {
