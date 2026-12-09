@@ -4,6 +4,7 @@
 
 use crate::Graphic;
 use crate::adjustment::Adjustment;
+use crate::masks::{MaskMode, mask_feather_sigma};
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::color::SRGBA8;
@@ -12,7 +13,7 @@ use core_types::list::{ATTR_EFFECTS, Item, List};
 use core_types::transfer_curve::{TransferCurve, TransferCurveEvaluator};
 use core_types::{ATTR_OPACITY, ATTR_OPACITY_FILL};
 use dyn_any::DynAny;
-use glam::{DMat2, DVec2, DVec3};
+use glam::{DAffine2, DMat2, DVec2, DVec3};
 use std::fmt::Debug;
 use vector_types::gradient::GradientEvaluator;
 use vector_types::vector::style::StrokeAlign;
@@ -40,6 +41,8 @@ pub enum EffectKind {
 	BevelAndEmboss,
 	/// Paints over the content within its silhouette, mixing with its colors by a blend mode. A solid color paint is the color overlay adjustment.
 	PaintOverlay,
+	/// Shows the content by a graphic's luminance or alpha, hiding it where the graphic is dark or transparent.
+	Mask,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -74,6 +77,7 @@ impl std::fmt::Display for EffectKind {
 			Self::Outline => "Outline",
 			Self::BevelAndEmboss => "Bevel & Emboss",
 			Self::PaintOverlay => "Paint Overlay",
+			Self::Mask => "Mask",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -432,6 +436,14 @@ pub fn bevel_light(angle: f64, altitude: f64, lengths_to_target: DMat2) -> DVec3
 	(across * altitude.cos()).extend(altitude.sin())
 }
 
+/// The `graphic` expressed in the own space of content placed by `placement`, for a drawn graphic that stays where it was when stamped but follows transforms applied afterward, like a mask's.
+pub fn linked_to_content(graphic: Graphic, placement: DAffine2) -> Graphic {
+	if placement == DAffine2::IDENTITY || !placement.matrix2.determinant().is_normal() {
+		return graphic;
+	}
+	Graphic::Graphic(Box::new(Item::new_from_element(graphic).with_attribute(core_types::ATTR_TRANSFORM, placement.inverse())))
+}
+
 /// One image operation of an [`Effects`] list: an [`EffectKind`] plus its parameters, carried as attributes on the inner item.
 /// Each parameter's attribute is named after the input of the node that stamps the kind. Attributes the kind doesn't take are ignored.
 #[derive(Clone, Debug, Default, PartialEq, CacheHash)]
@@ -727,6 +739,17 @@ pub enum EffectOperation {
 		/// Percent.
 		opacity: f64,
 	},
+	/// Shows the content by a graphic's luminance or alpha, hiding it where the graphic is dark or transparent.
+	Mask {
+		/// Lies in the content's own space, like a paint.
+		mask: Graphic,
+		mode: MaskMode,
+		/// How fully the mask hides the content, as a percentage.
+		density: f64,
+		/// How far the mask's edges are softened.
+		feather: f64,
+		invert: bool,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -747,6 +770,7 @@ impl EffectOperation {
 			Self::Outline { .. } => EffectKind::Outline,
 			Self::BevelAndEmboss { .. } => EffectKind::BevelAndEmboss,
 			Self::PaintOverlay { .. } => EffectKind::PaintOverlay,
+			Self::Mask { .. } => EffectKind::Mask,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -766,6 +790,7 @@ impl EffectOperation {
 				..
 			} => (highlight_color.a() <= 0. && shadow_color.a() <= 0.) || (*size <= 0. && gloss_contour.is_identity()),
 			Self::PaintOverlay { opacity, .. } => *opacity <= 0.,
+			Self::Mask { density, .. } => *density <= 0.,
 			Self::Adjustment(_) => false,
 		}
 	}
@@ -775,6 +800,7 @@ impl EffectOperation {
 		let paint = match self {
 			_ if self.changes_nothing() => None,
 			Self::PaintOverlay { paint, .. } => Some(paint),
+			Self::Mask { mask, .. } => Some(mask),
 			Self::BevelAndEmboss { texture, .. } => (!matches!(texture, Graphic::None(_) | Graphic::NoneList(_))).then_some(texture),
 			Self::Outline { paint, contour_gradient, .. } => match OutlineFill::of(paint, *contour_gradient) {
 				Some(OutlineFill::Drawn(paint)) => Some(paint),
@@ -798,6 +824,8 @@ impl EffectOperation {
 			Self::Satin { distance, size, .. } => distance.abs() + size.max(0.) + 1.,
 			Self::Outline { weight, .. } => weight.max(0.) + 1.,
 			Self::BevelAndEmboss { size, soften, .. } => size.max(0.) + soften.max(0.) + 2.,
+			// A feather softens the mask past where it lies
+			Self::Mask { feather, .. } => 3. * mask_feather_sigma(*feather),
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -836,6 +864,7 @@ impl EffectOperation {
 				slope_range,
 				..
 			} => [depth, size, soften, angle, altitude, texture_depth, slope_range].into_iter().for_each(finite),
+			Self::Mask { density, feather, .. } => [density, feather].into_iter().for_each(finite),
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => {}
 		}
 		self
@@ -929,6 +958,13 @@ impl EffectOperation {
 				slope_antialiased: false,
 				gloss_contour: TransferCurve::default(),
 				slope_contour: TransferCurve::default(),
+			},
+			EffectKind::Mask => Self::Mask {
+				mask: Graphic::default(),
+				mode: MaskMode::default(),
+				density: 0.,
+				feather: 0.,
+				invert: false,
 			},
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
@@ -1145,6 +1181,13 @@ impl EffectOperation {
 				visitor.parameter("blend_mode", blend_mode, BlendMode::default());
 				visitor.parameter("opacity", opacity, 100.);
 			}
+			Self::Mask { mask, mode, density, feather, invert } => {
+				visitor.parameter("mask", mask, Graphic::default());
+				visitor.parameter("mode", mode, MaskMode::default());
+				visitor.parameter("density", density, 100.);
+				visitor.parameter("feather", feather, 0.);
+				visitor.parameter("invert", invert, false);
+			}
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1333,6 +1376,7 @@ mod tests {
 			PhotoFilter,
 			ColorLookup,
 			PaintOverlay,
+			Mask,
 		];
 		for kind in kinds {
 			let operation = EffectOperation::default_for(kind);

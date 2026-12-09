@@ -6,7 +6,7 @@ use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, CacheHash, Color, Ctx, Interrupt, NodeError};
 use glam::{DAffine2, DVec2};
 use graphic_types::raster_types::{CPU, GPU, Raster};
-use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, Vector, stamp_effect};
+use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, MaskMode, Vector, linked_to_content, stamp_effect};
 use raster_kernels::adjustments::{adjust_color, adjust_gradient, preserves_alpha};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -662,6 +662,73 @@ fn paint_overlay<T: ApplyEffect + BoundingBox>(
 			T::apply_effect(content, EffectOperation::PaintOverlay { paint, blend_mode, opacity }, pipeline.element())?
 		}
 	})
+}
+
+/// The graphics on a wire as one graphic, or `None` if they draw nothing, like an unconnected input.
+fn single_graphic(graphics: List<Graphic>) -> Option<Graphic> {
+	let graphic = match graphics.len() {
+		0 => return None,
+		// A lone graphic keeps whatever its wire put on its envelope, like a transform or opacity, by nesting within it
+		1 => {
+			let item = graphics.clone_item(0)?;
+			let enveloped = item.attributes().iter_any().next().is_some();
+			match enveloped {
+				true => Graphic::Graphic(Box::new(item)),
+				false => item.into_element(),
+			}
+		}
+		_ => Graphic::GraphicList(graphics),
+	};
+	(!matches!(graphic, Graphic::None(_) | Graphic::NoneList(_))).then_some(graphic)
+}
+
+/// Hides the input graphics where the mask graphic is dark or transparent, showing them where it is white or opaque.
+///
+/// A mask applied before shadows and glows shapes them, and one applied after them hides them as well.
+#[node_macro::node(category("Graphic"), icon("NodeMask"), path(blending_nodes::masks), version(2))]
+fn mask<T: ApplyEffect>(
+	_: impl Ctx,
+	/// The content to mask.
+	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
+	content: Item<T>,
+	/// The graphics that show the content by their brightness or opacity, together as one.
+	///
+	/// The mask moves with the content when it is transformed afterward.
+	#[expose]
+	mask: List<Graphic>,
+	/// Whether the mask's luminance or its alpha shows the content.
+	mode: Item<MaskMode>,
+	/// How fully the mask hides the content, so at 50% the parts it hides show at half strength.
+	#[unit("%")]
+	#[range]
+	#[hard(0..100)]
+	#[default(100.)]
+	density: Item<f64>,
+	/// How far the mask's edges are softened.
+	#[unit(" px")]
+	#[range]
+	#[hard(0..)]
+	#[soft(..250)]
+	feather: Item<f64>,
+	/// Shows the content where the mask would hide it, and hides it where the mask would show it.
+	invert: Item<bool>,
+	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	// No mask leaves the content as it is
+	let Some(mask) = single_graphic(mask) else { return Ok(content) };
+	let mask = linked_to_content(mask, content.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM));
+
+	apply_effect(
+		content,
+		EffectOperation::Mask {
+			mask,
+			mode: mode.into_element(),
+			density: density.into_element(),
+			feather: feather.into_element(),
+			invert: invert.into_element(),
+		},
+		pipeline,
+	)
 }
 
 /// Uploads an image to the GPU and carries out its effects into the pixels, at the image's own resolution, for what comes next to run on the GPU right away.

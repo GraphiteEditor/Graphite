@@ -8,6 +8,7 @@ use core_types::transfer_curve::TransferCurve;
 use glam::DAffine2;
 use graphic_types::effects::{GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill};
 use graphic_types::filters::{FieldSampling, RandomField};
+use graphic_types::masks::MaskMode;
 
 /// A color as the premultiplied, gamma-encoded channels the passes work with, carried in a [`Color`] to be passed to them.
 pub fn premultiplied_gamma_channels(color: Color) -> Color {
@@ -624,5 +625,42 @@ impl RasterKernel for GlowGrain {
 	const INPUTS: usize = 3;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(include_str!("wgsl/effect_glow_grain.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// How much a mask graphic (input 0, straight linear) shows the content, from its premultiplied gamma-encoded channels weighted by the `weights` of a [`MaskMode`].
+	#[derive(Clone)]
+	pub struct MaskCoverage {
+		pub weights: [f32; 4],
+	}
+}
+
+impl MaskCoverage {
+	pub fn new(mode: MaskMode) -> Self {
+		Self { weights: mode.channel_weights() }
+	}
+}
+
+impl RasterKernel for MaskCoverage {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_mask_coverage.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// An image (input 0) shown as much as a mask's coverage (input 1) mapped by `slope` and `intercept`, as `mask_density_line` gives them.
+	#[derive(Clone)]
+	pub struct MaskApply {
+		pub slope: f32,
+		pub intercept: f32,
+	}
+}
+
+impl RasterKernel for MaskApply {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_mask_apply.wgsl"))
 	}
 }

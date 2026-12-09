@@ -1059,6 +1059,41 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				filled = filled.map(|filled| primitives.overlay(&filled, &paint, blend_mode));
 				full = primitives.overlay(&full, &paint, blend_mode);
 			}
+			EffectOperation::Mask { mode, density, feather, invert, .. } => {
+				let Some(markup) = paints.next() else { continue };
+				let image = primitives.paint_image(markup, region);
+
+				// The mask's luminance or alpha, by the mode's weights of its premultiplied gamma-encoded channels
+				let [red, green, blue, alpha] = mode.channel_weights();
+				let mut coverage = match alpha > 0. {
+					true => image,
+					false => {
+						let luminance = primitives.push(
+							"feColorMatrix",
+							&format!(r#"in="{image}" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {red} {green} {blue} 0 0""#),
+							"",
+						);
+						primitives.push("feComposite", &format!(r#"in="{luminance}" in2="{image}" operator="in""#), "")
+					}
+				};
+				let sigma = graphic_types::masks::mask_feather_sigma(feather) * length_scale;
+				if sigma >= 0.01 {
+					coverage = primitives.push("feGaussianBlur", &format!(r#"in="{coverage}" stdDeviation="{sigma}""#), "");
+				}
+				let (slope, intercept) = graphic_types::masks::mask_density_line(density, invert);
+				let coverage = primitives.push(
+					"feComponentTransfer",
+					&format!(r#"in="{coverage}""#),
+					&format!(r#"<feFuncA type="linear" slope="{slope}" intercept="{intercept}" />"#),
+				);
+
+				// The mask shows the content and what lies beneath it alike
+				let mut masked = |image: &str| primitives.push("feComposite", &format!(r#"in="{image}" in2="{coverage}" operator="in""#), "");
+				filled = filled.as_deref().map(&mut masked);
+				full = masked(&full);
+				beneath.knocked_out = beneath.knocked_out.as_deref().map(&mut masked);
+				beneath.shown_through = beneath.shown_through.as_deref().map(&mut masked);
+			}
 			EffectOperation::Adjustment(ref adjustment) => {
 				filled = filled.map(|filled| primitives.adjust(&filled, adjustment));
 				full = primitives.adjust(&full, adjustment);
@@ -5039,6 +5074,35 @@ mod tests {
 		);
 		assert!(overlay_defs.contains(r#"<feFuncA type="linear" slope="0.5" />"#), "{overlay_defs}");
 		assert!(overlay_defs.contains(r#"mode="multiply""#) && overlay_defs.contains(r#"operator="atop""#), "{overlay_defs}");
+	}
+
+	#[test]
+	fn svg_effects_filters_mask_by_the_mode_feather_and_density() {
+		use graphic_types::{EffectOperation, MaskMode};
+
+		let filter = |mode, feather, density, invert| {
+			let mask = EffectOperation::Mask {
+				mask: Graphic::from(Color::WHITE),
+				mode,
+				density,
+				feather,
+				invert,
+			};
+			let mut defs = String::new();
+			let paints = [r#"<rect width="10" height="10" fill="white" />"#.to_string()];
+			write_svg_effects_filter(&mut defs, &Effects::from_operations([mask]), 1., [DVec2::ZERO, DVec2::splat(10.)], DAffine2::IDENTITY, 1., &paints).unwrap();
+			defs
+		};
+
+		// Luminance weighs the mask's channels into its alpha, which then multiplies the content's
+		let luminance = filter(MaskMode::Luminance, 2., 100., false);
+		assert!(luminance.contains(r#"values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.3 0.59 0.11 0 0""#), "{luminance}");
+		assert!(luminance.contains(r#"stdDeviation="2""#) && luminance.contains(r#"operator="in""#), "{luminance}");
+
+		// Alpha takes the mask's alpha as it is, and an inverted half density maps it from 1 down to a half
+		let alpha = filter(MaskMode::Alpha, 0., 50., true);
+		assert!(!alpha.contains("feColorMatrix"), "{alpha}");
+		assert!(alpha.contains(r#"<feFuncA type="linear" slope="-0.5" intercept="1" />"#), "{alpha}");
 	}
 
 	#[test]
