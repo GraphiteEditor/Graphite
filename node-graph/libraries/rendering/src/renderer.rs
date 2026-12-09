@@ -1,3 +1,4 @@
+use crate::charted_paint::ChartedGradient;
 use crate::deferred_image::{self, DeferredContent, DeferredImage, EffectMap};
 use crate::render_ext::{PaintTarget, RenderExt};
 use crate::svg_backdrop::{self, OpenGroup, OpenGroups};
@@ -42,9 +43,9 @@ use graphic_types::vector_types::gradient_apollonian::{AxisCircle, CrossingSelec
 use graphic_types::vector_types::gradient_standard::{AxisRamp, Cone, GradientShape, GradientStandard, HalfPlane, RampEnd};
 use graphic_types::vector_types::vector::click_target::{ClickTarget, FreePoint, TargetPath};
 use graphic_types::vector_types::vector::misc::dvec2_to_point;
-use graphic_types::vector_types::vector::style::{RenderMode, StrokeAlign, StrokeCap, StrokeJoin};
+use graphic_types::vector_types::vector::style::{PaintMapping, RenderMode, Stroke, StrokeAlign, StrokeCap, StrokeJoin};
 use graphic_types::vector_types::vector::{
-	GeometryCache, Path, PlacedContours, contour_bezpaths, contours_bounding_box, contours_stroke_inclusive_bounding_box, edit_item_geometry, edit_list_row_geometry, no_paths,
+	GeometryCache, Path, PathChart, PlacedContours, contour_bezpaths, contours_bounding_box, contours_stroke_inclusive_bounding_box, edit_item_geometry, edit_list_row_geometry, no_paths,
 };
 use graphic_types::{Adjustment, Appearance, Artboard, BevelStyle, Cover, Coverage, EffectOperation, Effects, FillAndStroke, Generator, Graphic, Vector};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Shape};
@@ -3764,6 +3765,33 @@ fn create_gradient_paint(gradient_item: ItemRef<'_, Gradient>, multiplied_transf
 	vello_gradient_paint(shape, &samples, settings.spread, multiplied_transform * gradient_transform)
 }
 
+/// Whether a stroke reads its paint along its paths, which only gradients drawn by their colors do, while other paints stay in the plane.
+fn paints_along_path(stroke: &Stroke, paint: &Graphic) -> bool {
+	stroke.paint_mapping == PaintMapping::Path && matches!(paint, Graphic::Gradient(_) | Graphic::GradientList(_)) && paint_draws_by_its_colors(paint)
+}
+
+/// How one gradient paint item reads along the stroke's paths that `chart` charts, its ramp faded by the paint's opacity as [`create_gradient_paint`] fades it.
+fn charted_gradient(gradient_item: ItemRef<'_, Gradient>, chart: Arc<PathChart>, for_mask: bool) -> Option<ChartedGradient> {
+	let (stops, settings, paint_opacity) = painted_gradient(gradient_item, for_mask)?;
+
+	// Caps reach before an open path's start, where Clear's guard clears them, and a stopless ramp paints black
+	let mut samples = spread_adjusted_samples(&stops, settings, GradientShape::Linear);
+	if samples.is_empty() {
+		samples.push((0., Color::BLACK, None));
+	}
+	let ramp = samples
+		.iter()
+		.map(|&(position, color, _)| (position, color.with_alpha(color.a() * paint_opacity).to_gamma_srgb_channels()))
+		.collect();
+
+	Some(ChartedGradient {
+		chart,
+		ramp,
+		spread: settings.spread,
+		direction: gradient_item.attribute_cloned_or_default(ATTR_GRADIENT_DIRECTION),
+	})
+}
+
 // TODO: Click targets can be removed from the render output, since the vector data is available in the vector modify data the editor observes on 'Path' nodes.
 // This will require that the transform for child layers into that layer space be calculated, or it could be returned from the RenderOutput instead of click targets.
 #[derive(Debug, Default, Clone, PartialEq, DynAny)]
@@ -5524,27 +5552,27 @@ fn render_vector_item_to_vello(
 
 	let do_stroke = |scene: &mut VelloSceneBuilder, width_scale: f64| {
 		let Some(paint) = stroke_paint else { return };
-		let Some(stroke) = stroke else { return };
+		let Some(stroke_style) = stroke else { return };
 
-		let cap = match stroke.cap {
+		let cap = match stroke_style.cap {
 			StrokeCap::Butt => Cap::Butt,
 			StrokeCap::Round => Cap::Round,
 			StrokeCap::Square => Cap::Square,
 		};
-		let join = match stroke.join {
+		let join = match stroke_style.join {
 			StrokeJoin::Miter => Join::Miter,
 			StrokeJoin::Bevel => Join::Bevel,
 			StrokeJoin::Round => Join::Round,
 		};
-		let dash_pattern = stroke.dash_lengths.iter().map(|l| l.max(0.)).collect();
+		let dash_pattern = stroke_style.dash_lengths.iter().map(|l| l.max(0.)).collect();
 		let stroke = kurbo::Stroke {
-			width: stroke.weight * width_scale,
-			miter_limit: stroke.join_miter_limit,
+			width: stroke_style.weight * width_scale,
+			miter_limit: stroke_style.join_miter_limit,
 			join,
 			start_cap: cap,
 			end_cap: cap,
 			dash_pattern,
-			dash_offset: stroke.dash_offset,
+			dash_offset: stroke_style.dash_offset,
 		};
 
 		if stroke.width <= 0. {
@@ -5559,7 +5587,18 @@ fn render_vector_item_to_vello(
 			let outline = placed.stroke_outline(&stroke, scene.stroke_tolerance(element_affine));
 			scene.fill_path(peniko::Fill::NonZero, element_affine, &brush, None, &outline);
 		};
+		let along_path = paints_along_path(stroke_style, paint);
 		let gradient_stroke = |scene: &mut VelloSceneBuilder, gradient_item: ItemRef<'_, Gradient>| {
+			// Read along the path, the ramp takes its position from the stroke's chart at each pixel
+			if along_path {
+				let chart = placed.path_chart(stroke_style, scene.flattening_tolerance(element_affine));
+				if let Some(gradient) = charted_gradient(gradient_item, chart, render_params.for_mask) {
+					let outline = placed.stroke_outline(&stroke, scene.stroke_tolerance(element_affine));
+					scene.fill_with_charted_gradient(element_affine, &outline, Arc::new(gradient));
+				}
+				return;
+			}
+
 			let Some(paint) = create_gradient_paint(gradient_item, &multiplied_transform, render_params.for_mask) else {
 				return;
 			};

@@ -1,3 +1,4 @@
+use crate::charted_paint::ChartedGradient;
 use crate::to_peniko::BlendModeExt;
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphene_hash::CacheHash;
@@ -10,6 +11,7 @@ use graphic_types::{Adjustment, EffectOperation, Effects};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 use vello_gpu::peniko::{self, BlendMode, BrushRef, Fill};
 use vello_gpu::{ApollonianGradient, Image, ImageSource, PaintType, PolarGradient, TextureId, TextureRegion};
 
@@ -161,6 +163,12 @@ pub enum SceneImage {
 	Rendered(wgpu::Texture),
 	/// One tile of a generator's pattern, rendered the first time it's drawn.
 	GeneratorTile { pattern: GeneratorPattern, tile: GeneratorTile },
+	/// A gradient read along a stroke's paths, rendered at each of its pixels, which `pixels_to_stroke` places in the chart's stroke space.
+	ChartedGradient {
+		gradient: Arc<ChartedGradient>,
+		pixels_to_stroke: DAffine2,
+		size: UVec2,
+	},
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -320,6 +328,50 @@ impl<'a> VelloSceneBuilder<'a> {
 		const TOLERANCE: f64 = 0.25;
 		let [a, _, _, d, _, _] = (self.view * transform).as_coeffs();
 		TOLERANCE / a.abs().max(d.abs()).max(1.)
+	}
+
+	/// The tolerance a path given in the space of `transform` is flattened at to stay within a quarter pixel of its curves.
+	pub fn flattening_tolerance(&self, transform: Affine) -> f64 {
+		let [a, b, c, d, _, _] = (self.view * transform).as_coeffs();
+		let stretch = largest_stretch(DMat2::from_cols(DVec2::new(a, b), DVec2::new(c, d)));
+		if stretch.is_normal() { 0.25 / stretch } else { 0.25 }
+	}
+
+	/// Fills a stroke's `outline`, given in the space of `transform`, with a `gradient` read along the stroke's paths, whose chart lies in the same space.
+	/// The renderer evaluates it at each pixel of the outline in view, as an image the outline is filled with.
+	pub fn fill_with_charted_gradient(&mut self, transform: Affine, outline: &BezPath, gradient: Arc<ChartedGradient>) {
+		let stroke_to_device = self.view * transform;
+		let [a, b, c, d, _, _] = stroke_to_device.as_coeffs();
+		if !self.drawing || !(a * d - b * c).is_normal() {
+			return;
+		}
+
+		// The outline's part in view, rounded out to whole pixels
+		let viewport = Rect::new(0., 0., self.width() as f64, self.height() as f64);
+		let area = stroke_to_device.transform_rect_bbox(outline.bounding_box()).intersect(viewport);
+		if !(area.width() > 0. && area.height() > 0.) {
+			return;
+		}
+		let area = area.expand();
+
+		// The image's pixels lie on the scene's own
+		let size = UVec2::new(area.width() as u32, area.height() as u32);
+		let pixels_to_stroke = stroke_to_device.inverse() * Affine::translate(area.origin().to_vec2());
+		self.images.push(SceneImage::ChartedGradient {
+			gradient,
+			pixels_to_stroke: DAffine2::from_cols_array(&pixels_to_stroke.as_coeffs()),
+			size,
+		});
+		let id = TextureId(self.images.len() as u64 - 1);
+
+		self.scene.set_transform(stroke_to_device);
+		self.scene.set_fill_rule(Fill::NonZero);
+		self.scene.set_paint(PaintType::Image(Image {
+			image: ImageSource::external_texture(id, TextureRegion::Full, true),
+			sampler: peniko::ImageSampler::new(),
+		}));
+		self.scene.set_paint_transform(pixels_to_stroke);
+		self.scene.fill_path(&finite_path(outline));
 	}
 
 	/// Fills a shape given in the space of `transform`, with the brush placed by `transform * brush_transform`.
@@ -794,6 +846,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			SceneImage::Texture(texture) => (texture.width(), texture.height()),
 			SceneImage::Rendered(texture) => (texture.width(), texture.height()),
 			SceneImage::GeneratorTile { .. } => (GeneratorTile::SAMPLES, GeneratorTile::SAMPLES),
+			SceneImage::ChartedGradient { size, .. } => (size.x, size.y),
 		};
 		if width == 0 || height == 0 {
 			return None;
@@ -807,6 +860,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			SceneImage::Texture(texture) => Some(ImageKey::Texture(texture.clone())),
 			SceneImage::Rendered(texture) => Some(ImageKey::Rendered(texture.clone())),
 			SceneImage::GeneratorTile { tile, .. } => Some(ImageKey::GeneratorTile(*tile)),
+			SceneImage::ChartedGradient { .. } => None,
 		};
 		let images = &mut self.images;
 		let mut add_image = move |image| {
