@@ -1,7 +1,10 @@
 //! The SVG filter primitives carrying out the filter effects like the GPU passes do, as far as SVG can express them.
 
 use super::{SvgBeneath, SvgFilterPrimitives};
-use graphic_types::MaskMode;
+use glam::DVec2;
+use graphic_types::filters::{Convolution, Surroundings, fill_shifts};
+use graphic_types::{EffectOperation, MaskMode};
+use std::collections::BTreeMap;
 use graphic_types::masks::{FEATHER_FOOTPRINT_ALPHA, feather_parts, masked_radius_blur_weight};
 
 impl SvgFilterPrimitives {
@@ -95,6 +98,127 @@ impl SvgFilterPrimitives {
 	}
 }
 
+
+/// The most weights an `feConvolveMatrix` kernel holds before browsers carry it out with less precision, past which faint pixels don't take the nearest visible colors either.
+const MAX_PRECISE_KERNEL_AREA: usize = 25;
+
+/// A convolution's kernel on the user space's lattice, its weights listed as the matrix of an `feConvolveMatrix` of `order` weights across and down, with the `target` cell on the pixel being found.
+struct LatticeKernel {
+	order: [usize; 2],
+	target: [usize; 2],
+	matrix: Vec<f64>,
+}
+
+impl LatticeKernel {
+	/// The kernel of `convolution`, its shifts in whole document pixels, which `kernelUnitLength` spans in the user space.
+	fn new(convolution: &Convolution) -> Self {
+		let mut weights: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+		for &(shift, weight) in &convolution.taps {
+			*weights.entry((shift.x.round() as i64, shift.y.round() as i64)).or_default() += weight / convolution.divisor;
+		}
+		weights.entry((0, 0)).or_default();
+
+		// The matrix spans the weights and the pixel being found, and is applied turned halfway around, so it lists the weights from the last shift to the first
+		let extent = |axis: fn(&(i64, i64)) -> i64| weights.keys().map(axis).fold((0, 0), |(least, most), value| (least.min(value), most.max(value)));
+		let [(least_x, most_x), (least_y, most_y)] = [extent(|&(x, _)| x), extent(|&(_, y)| y)];
+		let order = [(most_x - least_x + 1) as usize, (most_y - least_y + 1) as usize];
+		let mut matrix = vec![0.; order[0] * order[1]];
+		for (&(x, y), &weight) in &weights {
+			let cell = (y - least_y) as usize * order[0] + (x - least_x) as usize;
+			matrix[order[0] * order[1] - 1 - cell] = weight;
+		}
+
+		// The target is how far the kernel reads left of and above the pixel being found
+		let target = [-least_x as usize, -least_y as usize];
+		Self { order, target, matrix }
+	}
+
+	/// Whether browsers carry the kernel out precisely, and the faint pixels' stack of the nearest visible colors stays short.
+	fn is_precise(&self) -> bool {
+		self.order[0] * self.order[1] <= MAX_PRECISE_KERNEL_AREA
+	}
+
+	/// The attributes of an `feConvolveMatrix` carrying the kernel out over `input`, its cells `unit` user units apart.
+	fn attributes(&self, input: &str, unit: f64) -> String {
+		let ([columns, rows], [target_x, target_y]) = (self.order, self.target);
+		let matrix = self.matrix.iter().map(f64::to_string).collect::<Vec<_>>().join(" ");
+		format!(r#"in="{input}" order="{columns} {rows}" kernelMatrix="{matrix}" divisor="1" targetX="{target_x}" targetY="{target_y}" kernelUnitLength="{unit} {unit}" edgeMode="none""#)
+	}
+}
+
+impl SvgFilterPrimitives {
+	/// The image with a pixel filter carried out on it, `unit` user units to a document pixel, or as it is for any other operation.
+	pub(super) fn filter(&mut self, image: &str, operation: &EffectOperation, unit: f64) -> String {
+		if let Some(convolution) = operation.convolution() {
+			let kernel = LatticeKernel::new(&convolution);
+			let coverage = convolution.weighs_coverage.then(|| self.push("feConvolveMatrix", &kernel.attributes(image, unit), ""));
+			let convolved = self.convolve(image, &convolution, &kernel, unit);
+			return self.uncover(&convolved, coverage.as_deref().unwrap_or(image), convolution.surroundings);
+		}
+
+		image.to_string()
+	}
+
+	/// The image's straight colors as the filters read them, opaque where there's one, with faint pixels taking the nearest visible color within `reach` document pixels, `unit` user units each.
+	/// Copies with the visible pixels made opaque and the rest left out stack nearest on top, so each pixel shows the first visible one exactly.
+	fn visible_colors(&mut self, image: &str, reach: f64, unit: f64) -> String {
+		// The alpha row raises 16 levels and up to full and leaves out 15 and below, matching the GPU's threshold, and beneath it all the covered pixels made opaque
+		let opaque = |primitives: &mut Self, alpha_row: &str| {
+			let values = format!("1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 {alpha_row}");
+			primitives.push("feColorMatrix", &format!(r#"in="{image}" type="matrix" values="{values}""#), "")
+		};
+		let visible = opaque(self, "0 0 0 255 -15");
+		let covered = opaque(self, "0 0 0 255 0");
+
+		let mut layers = Vec::new();
+		for [x, y] in fill_shifts(reach.ceil() as i32).into_iter().skip(1) {
+			// Each copy moves against its shift, so the pixel it lands on reads the one the shift points to, written without negative zeros
+			let shift = -DVec2::new(x as f64, y as f64) * unit + DVec2::ZERO;
+			layers.push(self.push("feOffset", &format!(r#"in="{visible}" dx="{}" dy="{}""#, shift.x, shift.y), ""));
+		}
+		let layers = [vec![covered], layers.into_iter().rev().collect(), vec![visible]].concat();
+
+		let nodes: String = layers.iter().map(|layer| format!(r#"<feMergeNode in="{layer}" />"#)).collect();
+		self.push("feMerge", "", &nodes)
+	}
+
+	/// The opaque colors of the image convolved by an `feConvolveMatrix` of the `kernel` over the colors its surroundings describe, as the GPU's `convolved` does.
+	/// A kernel too large for browsers to carry out precisely reads the colors without continuing them past the visible ones.
+	fn convolve(&mut self, image: &str, convolution: &Convolution, kernel: &LatticeKernel, unit: f64) -> String {
+		let colors = match convolution.surroundings {
+			Surroundings::Continued if kernel.is_precise() => self.visible_colors(image, convolution.reach(), unit),
+			Surroundings::Continued => self.opaque_colors(image),
+			Surroundings::Matted(gray) => self.over_gray(image, gray),
+		};
+
+		let attributes = format!(r#"{} bias="{}" preserveAlpha="true""#, kernel.attributes(&colors, unit), convolution.offset);
+		self.push("feConvolveMatrix", &attributes, "")
+	}
+
+	/// The image composited over an opaque gray of level `gray`.
+	fn over_gray(&mut self, image: &str, gray: f64) -> String {
+		let percent = gray * 100.;
+		let flood = self.push("feFlood", &format!(r#"flood-color="rgb({percent}%, {percent}%, {percent}%)" flood-opacity="1""#), "");
+		self.push("feComposite", &format!(r#"in="{image}" in2="{flood}" operator="over""#), "")
+	}
+
+	/// The image's straight colors made opaque, for composites that combine colors without their coverage.
+	fn opaque_colors(&mut self, image: &str) -> String {
+		self.push("feColorMatrix", &format!(r#"in="{image}" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 255 0""#), "")
+	}
+
+	/// Filtered opaque `colors` given the image's coverage, as their `surroundings` describe, matching the GPU's `Uncover`.
+	fn uncover(&mut self, colors: &str, image: &str, surroundings: Surroundings) -> String {
+		let Surroundings::Matted(gray) = surroundings else {
+			return self.push("feComposite", &format!(r#"in="{colors}" in2="{image}" operator="in""#), "");
+		};
+		// The gray over the share the image leaves uncovered, taken off the opaque colors, which leaves the image's coverage as alpha and clamps as the GPU does
+		let values = format!("0 0 0 0 {gray} 0 0 0 0 {gray} 0 0 0 0 {gray} 0 0 0 -1 1");
+		let uncovered_gray = self.push("feColorMatrix", &format!(r#"in="{image}" type="matrix" values="{values}""#), "");
+		self.push("feComposite", &format!(r#"in="{colors}" in2="{uncovered_gray}" operator="arithmetic" k2="1" k3="-1""#), "")
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::super::write_svg_effects_filter;
@@ -140,5 +264,38 @@ mod tests {
 		for sigma in [1, 2, 4, 8] {
 			assert!(defs.contains(&format!(r#"stdDeviation="{sigma}" color-interpolation-filters="linearRGB""#)), "{defs}");
 		}
+	}
+
+	#[test]
+	fn svg_convolution_kernels_turn_their_kernels_around_over_the_visible_colors() {
+		let defs = filter_defs(vec![EffectOperation::convolution_kernel("0 0 0\n0 0 2\n0 0 0", Some(2.), 51., false)], 1.);
+
+		// The matrix spans the weight reading the pixel to the right and the pixel itself, turned around, over the stack of the nearest visible colors
+		assert!(
+			defs.contains(r#"<feColorMatrix in="SourceGraphic" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 255 -15""#),
+			"{defs}"
+		);
+		assert!(defs.contains("feMerge"), "{defs}");
+		assert!(
+			defs.contains(r#"order="2 1" kernelMatrix="1 0" divisor="1" targetX="0" targetY="0" kernelUnitLength="1 1" edgeMode="none" bias="0.2""#),
+			"{defs}"
+		);
+		assert!(defs.contains(r#"in2="SourceGraphic" operator="in""#), "{defs}");
+		assert!(!defs.contains("-0\""), "{defs}");
+	}
+
+	#[test]
+	fn svg_convolution_kernels_target_their_center_in_any_shape() {
+		// The order, the turned matrix, and the target of the `feConvolveMatrix` carrying out a kernel
+		let matrix_of = |text: &str| {
+			let defs = filter_defs(vec![EffectOperation::convolution_kernel(text, Some(1.), 0., false)], 1.);
+			let attribute = |name: &str| defs.split(&format!(r#" {name}=""#)).nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_string();
+			["order", "kernelMatrix", "targetX", "targetY"].map(attribute)
+		};
+
+		// A row lists its weights from the last, centered on its middle, as a column does down, and an even count centers after its middle
+		assert_eq!(matrix_of("1 2 3"), ["3 1", "3 2 1", "1", "0"]);
+		assert_eq!(matrix_of("1\n2\n3"), ["1 3", "3 2 1", "0", "1"]);
+		assert_eq!(matrix_of("1 2\n3 4"), ["2 2", "4 3 2 1", "1", "1"]);
 	}
 }

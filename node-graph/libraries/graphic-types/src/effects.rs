@@ -4,6 +4,7 @@
 
 use crate::Graphic;
 use crate::adjustment::Adjustment;
+use crate::filters::Convolution;
 use crate::masks::{MaskMode, mask_feather_sigma};
 use core_types::Color;
 use core_types::blending::BlendMode;
@@ -45,6 +46,8 @@ pub enum EffectKind {
 	Mask,
 	/// Fades the content out toward its edges, following its outline around curves and corners.
 	Feather,
+	/// Recolors each pixel from the pixels around it, weighted by a kernel of numbers.
+	ConvolutionKernel,
 	// The adjustments, which change each color of the content on its own, as their nodes of the same names do
 	Desaturate,
 	GammaCorrection,
@@ -81,6 +84,7 @@ impl std::fmt::Display for EffectKind {
 			Self::PaintOverlay => "Paint Overlay",
 			Self::Mask => "Mask",
 			Self::Feather => "Feather",
+			Self::ConvolutionKernel => "Convolution Kernel",
 			Self::Desaturate => "Desaturate",
 			Self::GammaCorrection => "Gamma Correction",
 			Self::MakeOpaque => "Make Opaque",
@@ -763,6 +767,18 @@ pub enum EffectOperation {
 		/// How far in from the edges the fade reaches full strength.
 		distance: f64,
 	},
+	ConvolutionKernel {
+		/// The weights row by row, centered on each pixel as [`Convolution::custom`] places them.
+		kernel: List<f64>,
+		/// How many weights each row of the kernel holds.
+		columns: u32,
+		/// What the weighted sum is divided by.
+		scale: f64,
+		/// On a scale of 0 to 255.
+		offset: f64,
+		/// Whether the content's coverage is weighed by the kernel too, rather than kept.
+		apply_to_alpha: bool,
+	},
 	Adjustment(Adjustment),
 }
 
@@ -770,6 +786,43 @@ impl EffectOperation {
 	/// The operation an effect of this kind carries out when its row gives none of its parameters, matching the defaults of the node that stamps it.
 	pub fn default_for(kind: EffectKind) -> Self {
 		Effect(Item::new_from_element(kind)).operation()
+	}
+
+	/// A convolution kernel of the weights `text` writes (see [`crate::filters::parse_kernel`]), its sums divided by `scale` and raised by `offset` levels out of 255, weighing the coverage too if `apply_to_alpha`.
+	/// Without a `scale`, it divides by the [`crate::filters::automatic_scale`].
+	pub fn convolution_kernel(text: &str, scale: Option<f64>, offset: f64, apply_to_alpha: bool) -> Self {
+		let (weights, columns) = crate::filters::parse_kernel(text);
+		let scale = scale.unwrap_or_else(|| crate::filters::automatic_scale(&weights, columns));
+
+		Self::ConvolutionKernel {
+			kernel: List::new_from_elements(weights),
+			columns: columns as u32,
+			scale,
+			offset,
+			apply_to_alpha,
+		}
+	}
+
+	/// The weighted sum of shifted copies of the content that a filter carries out, for the filters that are one.
+	pub fn convolution(&self) -> Option<Convolution> {
+		match self {
+			// An empty kernel, like the identity, leaves the content as it is
+			Self::ConvolutionKernel {
+				kernel,
+				columns,
+				scale,
+				offset,
+				apply_to_alpha,
+			} => {
+				let weights: Vec<f64> = kernel.iter_element_values().copied().collect();
+				let convolution = Convolution {
+					weighs_coverage: *apply_to_alpha,
+					..Convolution::custom(&weights, *columns as usize, *scale, *offset)
+				};
+				(!weights.is_empty() && !convolution.is_identity()).then_some(convolution)
+			}
+			_ => None,
+		}
 	}
 
 	pub fn kind(&self) -> EffectKind {
@@ -785,6 +838,7 @@ impl EffectOperation {
 			Self::PaintOverlay { .. } => EffectKind::PaintOverlay,
 			Self::Mask { .. } => EffectKind::Mask,
 			Self::Feather { .. } => EffectKind::Feather,
+			Self::ConvolutionKernel { .. } => EffectKind::ConvolutionKernel,
 			Self::Adjustment(adjustment) => adjustment.kind(),
 		}
 	}
@@ -806,6 +860,7 @@ impl EffectOperation {
 			Self::PaintOverlay { opacity, .. } => *opacity <= 0.,
 			Self::Mask { density, .. } => *density <= 0.,
 			Self::Feather { distance } => *distance <= 0.,
+			Self::ConvolutionKernel { .. } => self.convolution().is_none(),
 			Self::Adjustment(Adjustment::MakeOpaque { strength }) => *strength <= 0.,
 			Self::Adjustment(_) => false,
 		}
@@ -850,6 +905,7 @@ impl EffectOperation {
 			Self::Mask { feather, .. } => 3. * mask_feather_sigma(*feather),
 			// A feather paints nothing past the content, but finds edges up to this far past it, which a render cut short there would miss
 			Self::Feather { distance } => distance.max(0.) + 1.,
+			Self::ConvolutionKernel { .. } => self.convolution().map_or(0., |convolution| convolution.read_reach()),
 			Self::PaintOverlay { .. } | Self::Adjustment(_) => 0.,
 		}
 	}
@@ -890,7 +946,7 @@ impl EffectOperation {
 			} => [depth, size, soften, angle, altitude, texture_depth, slope_range].into_iter().for_each(finite),
 			Self::Mask { density, feather, .. } => [density, feather].into_iter().for_each(finite),
 			Self::Feather { distance } => finite(distance),
-			Self::PaintOverlay { .. } | Self::Adjustment(_) => {}
+			Self::PaintOverlay { .. } | Self::ConvolutionKernel { .. } | Self::Adjustment(_) => {}
 		}
 		self
 	}
@@ -993,6 +1049,13 @@ impl EffectOperation {
 				invert: false,
 			},
 			EffectKind::Feather => Self::Feather { distance: 0. },
+			EffectKind::ConvolutionKernel => Self::ConvolutionKernel {
+				kernel: List::new(),
+				columns: 0,
+				scale: 0.,
+				offset: 0.,
+				apply_to_alpha: false,
+			},
 			EffectKind::PaintOverlay => Self::PaintOverlay {
 				paint: Graphic::default(),
 				blend_mode: BlendMode::default(),
@@ -1217,6 +1280,19 @@ impl EffectOperation {
 				visitor.parameter("invert", invert, false);
 			}
 			Self::Feather { distance } => visitor.parameter("distance", distance, 10.),
+			Self::ConvolutionKernel {
+				kernel,
+				columns,
+				scale,
+				offset,
+				apply_to_alpha,
+			} => {
+				visitor.parameter("kernel", kernel, List::new_from_elements(vec![0., 0., 0., 0., 1., 0., 0., 0., 0.]));
+				visitor.parameter("columns", columns, 3);
+				visitor.parameter("scale", scale, 1.);
+				visitor.parameter("offset", offset, 0.);
+				visitor.parameter("apply_to_alpha", apply_to_alpha, false);
+			}
 			Self::Adjustment(adjustment) => adjustment.visit_parameters(visitor),
 		}
 	}
@@ -1351,6 +1427,7 @@ mod tests {
 				opacity: 60.,
 			},
 			EffectOperation::Feather { distance: 4.5 },
+			EffectOperation::convolution_kernel("0 1\n1 2", Some(4.), 12., true),
 			EffectOperation::Blur {
 				radius_mask: Graphic::from(Color::WHITE),
 				radius: 3.,
@@ -1415,6 +1492,7 @@ mod tests {
 			PaintOverlay,
 			Mask,
 			Feather,
+			ConvolutionKernel,
 		];
 		for kind in kinds {
 			let operation = EffectOperation::default_for(kind);

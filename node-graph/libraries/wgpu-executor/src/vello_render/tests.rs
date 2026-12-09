@@ -1979,3 +1979,50 @@ fn blurs_without_a_radius_mask_drawing_something_blur_evenly() {
 		assert!(pixels == plain, "a radius mask drawing nothing changes the blur");
 	}
 }
+
+#[test]
+fn convolution_kernels_read_colors_continuing_past_the_edges() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(128, 128);
+
+	// A difference across the white square finds no edge at its silhouette, since the colors beyond it continue, so the offset leaves middle gray within it
+	let difference = EffectOperation::convolution_kernel("-1 0 1", Some(1.), 128., false);
+	let Some(pixels) = render_square_with_effects(vec![difference], 1., 30., 80., size) else { return };
+	for x in [30, 55, 79] {
+		assert_eq!(pixel(&pixels, size, x, 55), [128, 128, 128, 255], "at x = {x}");
+	}
+	assert_eq!(pixel(&pixels, size, 28, 55)[3], 0, "the coverage stays as it is");
+
+	// An empty kernel, like an identity kernel, leaves the content as it is beside other effects
+	let empty = EffectOperation::convolution_kernel("", Some(1.), 0., false);
+	let blur = EffectOperation::Blur {
+		radius_mask: Default::default(),
+		radius: 1.,
+		box_blur: false,
+		gamma: false,
+	};
+	let Some(pixels) = render_square_with_effects(vec![empty, blur], 1., 30., 80., size) else {
+		return;
+	};
+	assert_eq!(pixel(&pixels, size, 55, 55), [255; 4]);
+}
+
+#[test]
+fn convolution_kernels_applied_to_alpha_spread_the_coverage_too() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(128, 128);
+
+	// An even average of three across spreads the square a pixel past its edge at a third of its coverage
+	let average = EffectOperation::convolution_kernel("1 1 1", None, 0., true);
+	let Some(pixels) = render_square_with_effects(vec![average.clone()], 1., 30., 80., size) else { return };
+	let edge = pixel(&pixels, size, 29, 55);
+	assert!(edge[3].abs_diff(85) <= 1, "past the edge the coverage spreads to {edge:?}");
+	assert!(pixel(&pixels, size, 30, 55)[3].abs_diff(170) <= 1);
+	assert_eq!(pixel(&pixels, size, 28, 55)[3], 0);
+
+	// The fill fades the spread result by the share of the coverage it left of the content where the content was, rather than spreading the faded content
+	let Some(faded) = render_square_with_effects(vec![average], 0.5, 30., 80., size) else { return };
+	assert!(pixel(&faded, size, 30, 55)[3].abs_diff(85) <= 1, "the faded edge is {:?}", pixel(&faded, size, 30, 55));
+}

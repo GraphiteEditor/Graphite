@@ -22,6 +22,8 @@ use raster_types::{CPU, GPU, Raster, Storage};
 use rendering::vello_scene_builder::VelloSceneBuilder;
 use rendering::{Render, RenderParams};
 
+mod filters;
+
 /// Blurs and spreads shorter than this, in pixels, leave no visible trace.
 pub const NEGLIGIBLE_LENGTH: f64 = 0.01;
 
@@ -597,6 +599,7 @@ impl<'a> EffectsPass<'a> {
 					self.beneath.push((mode, masked));
 				}
 			}
+			EffectOperation::ConvolutionKernel { .. } => self.filter(operation)?,
 			EffectOperation::Feather { distance } => {
 				// What lies beneath fades together with the content
 				self.merge_beneath()?;

@@ -1124,6 +1124,16 @@ fn write_svg_effects_filter(svg_defs: &mut String, effects: &Effects, fill: f32,
 				filled = filled.as_deref().map(&mut faded);
 				full = faded(&full);
 			}
+			EffectOperation::ConvolutionKernel { .. } => {
+				if effect.changes_nothing() {
+					continue;
+				}
+
+				// What lies beneath is filtered together with the content
+				primitives.merge_beneath(&mut full, &mut filled, &mut beneath);
+				filled = filled.map(|filled| primitives.filter(&filled, &effect, length_scale));
+				full = primitives.filter(&full, &effect, length_scale);
+			}
 			EffectOperation::Adjustment(ref adjustment) => {
 				filled = filled.map(|filled| primitives.adjust(&filled, adjustment));
 				full = primitives.adjust(&full, adjustment);

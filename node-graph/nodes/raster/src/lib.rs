@@ -4,6 +4,7 @@ pub use raster_kernels::color_lookup_table;
 pub mod dehaze;
 pub mod effects;
 pub mod filter;
+pub mod filters;
 pub mod image_color_palette;
 pub mod raster_kernel;
 pub mod std_nodes;
