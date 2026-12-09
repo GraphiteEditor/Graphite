@@ -1,10 +1,16 @@
+// Chooses per channel like `select`, which GLSL ES 3.0 can't do for integer vectors, so WebGL2 would fail to compile it
+fn select_u32(reject: vec4<u32>, accept: vec4<u32>, condition: vec4<bool>) -> vec4<u32> {
+	let mask = vec4<u32>(0u) - vec4<u32>(condition);
+	return reject ^ ((reject ^ accept) & mask);
+}
+
 fn total_order_key(value: vec4<f32>) -> vec4<u32> {
 	let bits = bitcast<vec4<u32>>(value);
-	return select(~bits, bits ^ vec4<u32>(0x80000000u), bits < vec4<u32>(0x80000000u));
+	return select_u32(~bits, bits ^ vec4<u32>(0x80000000u), bits < vec4<u32>(0x80000000u));
 }
 
 fn from_total_order_key(key: vec4<u32>) -> vec4<f32> {
-	return bitcast<vec4<f32>>(select(~key, key ^ vec4<u32>(0x80000000u), key >= vec4<u32>(0x80000000u)));
+	return bitcast<vec4<f32>>(select_u32(~key, key ^ vec4<u32>(0x80000000u), key >= vec4<u32>(0x80000000u)));
 }
 
 fn kernel(coord: vec2<i32>) -> vec4<f32> {
@@ -24,11 +30,11 @@ fn kernel(coord: vec2<i32>) -> vec4<f32> {
 				for (var y = start.y; y <= end.y; y++) {
 					for (var x = start.x; x <= end.x; x++) {
 						let key = total_order_key(input_0_load(vec2<i32>(x, y)));
-						below += select(vec4<u32>(0u), vec4<u32>(1u), key < candidate);
-						at_most += select(vec4<u32>(0u), vec4<u32>(1u), key <= candidate);
+						below += vec4<u32>(key < candidate);
+						at_most += vec4<u32>(key <= candidate);
 					}
 				}
-				median = select(median, select(median, candidate, middle < at_most), below <= middle);
+				median = select_u32(median, select_u32(median, candidate, middle < at_most), below <= middle);
 			}
 		}
 		return from_total_order_key(median);
@@ -42,12 +48,12 @@ fn kernel(coord: vec2<i32>) -> vec4<f32> {
 		for (var y = start.y; y <= end.y; y++) {
 			for (var x = start.x; x <= end.x; x++) {
 				let key = total_order_key(input_0_load(vec2<i32>(x, y)));
-				below_one += select(vec4<u32>(0u), vec4<u32>(1u), key < median + (1u << shift));
-				below_two += select(vec4<u32>(0u), vec4<u32>(1u), key < median + (2u << shift));
-				below_three += select(vec4<u32>(0u), vec4<u32>(1u), key < median + (3u << shift));
+				below_one += vec4<u32>(key < median + (1u << shift));
+				below_two += vec4<u32>(key < median + (2u << shift));
+				below_three += vec4<u32>(key < median + (3u << shift));
 			}
 		}
-		let digit = select(vec4<u32>(0u), vec4<u32>(1u), below_one <= middle) + select(vec4<u32>(0u), vec4<u32>(1u), below_two <= middle) + select(vec4<u32>(0u), vec4<u32>(1u), below_three <= middle);
+		let digit = vec4<u32>(below_one <= middle) + vec4<u32>(below_two <= middle) + vec4<u32>(below_three <= middle);
 		median += digit << vec4<u32>(shift);
 	}
 	return from_total_order_key(median);

@@ -320,6 +320,8 @@ fn create_pipeline(device: &wgpu::Device, args: &RasterKernelArgs<'_>, param_slo
 	});
 
 	let source = shader_source(args, param_slots);
+	#[cfg(debug_assertions)]
+	assert_compiles_for_webgl(&source, args.label);
 	let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
 		label: Some(args.label),
 		source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -351,6 +353,35 @@ fn create_pipeline(device: &wgpu::Device, args: &RasterKernelArgs<'_>, param_slo
 	});
 
 	KernelPipeline { bind_group_layout, pipeline }
+}
+
+/// Fails on WGSL that translates to GLSL which WebGL2 can't compile, even where this machine's own backend runs it.
+///
+/// Naga writes a `select` with a vector condition as GLSL's `mix`, which GLSL ES 3.0 only has for float vectors.
+#[cfg(debug_assertions)]
+fn assert_compiles_for_webgl(source: &str, label: &str) {
+	use naga::{Expression, ScalarKind, TypeInner};
+
+	// Invalid WGSL is left for wgpu to report
+	let Ok(module) = naga::front::wgsl::parse_str(source) else { return };
+	let Ok(info) = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module) else {
+		return;
+	};
+
+	let functions = module.functions.iter().map(|(handle, function)| (function, &info[handle]));
+	let entry_points = module.entry_points.iter().enumerate().map(|(index, entry_point)| (&entry_point.function, info.get_entry_point(index)));
+	for (function, function_info) in functions.chain(entry_points) {
+		for (handle, expression) in function.expressions.iter() {
+			let Expression::Select { condition, .. } = expression else { continue };
+			let vector_condition = matches!(function_info[*condition].ty.inner_with(&module.types), TypeInner::Vector { .. });
+			let chooses_floats = function_info[handle].ty.inner_with(&module.types).scalar_kind() == Some(ScalarKind::Float);
+			assert!(
+				!vector_condition || chooses_floats,
+				"the {label} kernel's shader {} chooses integers or booleans by a vector condition with `select`, which WebGL2 can't compile",
+				function.name.as_deref().unwrap_or("entry point")
+			);
+		}
+	}
 }
 
 /// The whole WGSL module of a kernel's run, with its bindings and entry points, reading `param_slots` uniform slots of parameters.

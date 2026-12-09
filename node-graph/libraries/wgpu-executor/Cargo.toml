@@ -36,6 +36,8 @@ vello_gpu = { workspace = true }
 bytemuck = { workspace = true }
 half = { workspace = true }
 thiserror = { workspace = true }
+# The version wgpu builds with, to check debug builds' kernel shaders compile for WebGL2
+naga = { version = "30.0", features = ["wgsl-in"] }
 
 [dev-dependencies]
 graphene-resource = { workspace = true }
