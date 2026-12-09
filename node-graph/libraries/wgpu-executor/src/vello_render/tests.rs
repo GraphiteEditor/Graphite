@@ -6881,7 +6881,7 @@ fn every_mandelbrot_setting_renders_on_the_gpu_like_on_the_cpu() {
 		T::list().iter().flat_map(|section| section.iter().map(|(variant, _)| *variant))
 	}
 
-	let GeneratorPattern::Mandelbrot(defaults) = GeneratorPattern::decode(Generator::Mandelbrot, &|_| None) else {
+	let Some(GeneratorPattern::Mandelbrot(defaults)) = GeneratorPattern::decode(Generator::Mandelbrot, &|_| None) else {
 		unreachable!()
 	};
 
@@ -6962,7 +6962,7 @@ fn deep_mandelbrot_tiles_follow_their_reference_orbits_like_the_cpu() {
 	use graphic_types::generator::*;
 	use raster_kernels::mandelbrot::MandelbrotSetup;
 
-	let GeneratorPattern::Mandelbrot(defaults) = GeneratorPattern::decode(Generator::Mandelbrot, &|_| None) else {
+	let Some(GeneratorPattern::Mandelbrot(defaults)) = GeneratorPattern::decode(Generator::Mandelbrot, &|_| None) else {
 		unreachable!()
 	};
 

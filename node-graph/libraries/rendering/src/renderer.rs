@@ -32,7 +32,7 @@ use graphic_types::blend_if::{BlendIfRanges, ChannelRanges, blend_ifs_acting_bef
 use graphic_types::effect_layers::{EffectLayers, LayerPart, PiecePlace, content_image_effects, effects_read_backdrop, is_pixel_filter, piece_blend_mode};
 use graphic_types::effects::{EffectCapture, GlowFill, effect_space, spans_along_axes};
 use graphic_types::filters::is_random_field_filter;
-use graphic_types::generator::GeneratorPattern;
+use graphic_types::generator::{ChannelsSettings, GeneratorPattern};
 use graphic_types::masks::{MaskMode, masked_radius_blur_levels};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::resampling::{EffectFrame, frame_of_bounds};
@@ -6120,6 +6120,12 @@ const MAX_GENERATOR_THUMBNAIL_PIXELS: f64 = 256.;
 /// Emits one item of generator content as SVG, as an image of the part in view at the view's resolution, through its effects as for other endless content.
 fn render_generator_item_svg(item: ItemRef<'_, Generator>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(&generator) = item.element() else { return };
+	if generator == Generator::Channels {
+		return channels_content(item).render_svg(render, render_params);
+	}
+	let Some(pattern) = GeneratorPattern::decode(generator, &|key| item.attribute_any(key)) else {
+		return;
+	};
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params, transform);
@@ -6133,7 +6139,6 @@ fn render_generator_item_svg(item: ItemRef<'_, Generator>, render: &mut SvgRende
 	) else {
 		return;
 	};
-	let pattern = GeneratorPattern::decode(generator, &|key| item.attribute_any(key));
 	let image = match raster_kernels::generators::render_pattern(&pattern, area, width, height) {
 		Ok(pixels) => Raster::new_cpu(pixels),
 		Err(error) => {
@@ -6195,14 +6200,26 @@ fn area_in_view(transform: DAffine2, reach: f64, render: &SvgRender, render_para
 	Some(([min, max], pixels.x as u32, pixels.y as u32))
 }
 
+/// The graphic a channels generator item's channels combine into, standing in its place with its transform, opacity, blend mode, and effects.
+fn channels_content(item: ItemRef<'_, Generator>) -> List<Graphic> {
+	let combined = ChannelsSettings::decode(&|key| item.attribute_any(key)).combined();
+	List::new_from_item(Item::from_parts(Graphic::Graphic(Box::new(combined)), item.clone_item_attributes()))
+}
+
 /// Draws one item of generator content into the Vello scene, which renders its pattern for each render at the resolution it needs.
 fn render_generator_item_to_vello(item: ItemRef<'_, Generator>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 	let Some(&generator) = item.element() else { return };
+	if generator == Generator::Channels {
+		return channels_content(item).render_to_vello(scene, transform, render_params);
+	}
 
 	// Outline mode shows only geometry, and a generator filling the plane has none
 	if let RenderMode::Outline = render_params.render_mode {
 		return;
 	}
+	let Some(pattern) = GeneratorPattern::decode(generator, &|key| item.attribute_any(key)) else {
+		return;
+	};
 
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let local_to_scene = transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
@@ -6220,7 +6237,6 @@ fn render_generator_item_to_vello(item: ItemRef<'_, Generator>, scene: &mut Vell
 		layer = true;
 	}
 
-	let pattern = GeneratorPattern::decode(generator, &|key| item.attribute_any(key));
 	compositing.draw_with_effects(
 		scene,
 		transform,
@@ -7302,11 +7318,22 @@ fn graphic_thumbnail_bounding_box(graphic: &Graphic, item_transform: DAffine2) -
 }
 
 /// A generator item's thumbnail bounds, framing the part of its pattern worth showing, like a fractal's body, or the whole plane for a pattern alike across it.
+/// One combining channels frames the graphics it combines, rather than the endless black they add onto.
 fn generator_thumbnail_bounding_box(item: ItemRef<'_, Generator>, transform: DAffine2) -> RenderBoundingBox {
 	let Some(&generator) = item.element() else { return RenderBoundingBox::None };
 	let item_transform = transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
 
-	let pattern = GeneratorPattern::decode(generator, &|key| item.attribute_any(key));
+	let Some(pattern) = GeneratorPattern::decode(generator, &|key| item.attribute_any(key)) else {
+		let ChannelsSettings { red, green, blue, alpha } = ChannelsSettings::decode(&|key| item.attribute_any(key));
+		let framed = [red, green, blue, alpha]
+			.iter()
+			.filter_map(|input| match graphic_thumbnail_bounding_box(input, item_transform) {
+				RenderBoundingBox::Rectangle(bounds) => Some(bounds),
+				_ => None,
+			})
+			.reduce(Quad::combine_bounds);
+		return framed.map_or_else(|| generator.thumbnail_bounding_box(item_transform, true), RenderBoundingBox::Rectangle);
+	};
 	match raster_kernels::generators::thumbnail_area(&pattern) {
 		Some(area) if item_transform.matrix2.determinant() != 0. => RenderBoundingBox::Rectangle((item_transform * Quad::from_box(area)).bounding_box()),
 		_ => generator.thumbnail_bounding_box(item_transform, true),
@@ -9486,6 +9513,24 @@ mod tests {
 		let gradient = Item::new_from_element(Gradient::from(vec![Color::BLACK, Color::WHITE])).with_attribute(ATTR_OPACITY_FILL, 0.5_f64);
 		let gradient = svg(Graphic::Gradient(gradient));
 		assert!(gradient.contains(r#"opacity="0.5""#), "{gradient}");
+	}
+
+	#[test]
+	fn a_channels_generators_thumbnail_frames_its_inputs() {
+		use graphic_types::raster_types::Image;
+
+		// A red input over 20 to 30, with the default endless white alpha, which frames nothing
+		let placement = DAffine2::from_scale_angle_translation(DVec2::splat(10.), 0., DVec2::splat(20.));
+		let red = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
+		let mut generator = Item::new_from_element(Generator::Channels);
+		ChannelsSettings {
+			red: Graphic::from(red),
+			..Default::default()
+		}
+		.stamp(&mut generator);
+
+		let bounds = graphic_thumbnail_bounding_box(&Graphic::Generator(generator), DAffine2::IDENTITY);
+		assert_eq!(bounds, RenderBoundingBox::Rectangle([DVec2::splat(20.), DVec2::splat(30.)]));
 	}
 
 	#[test]

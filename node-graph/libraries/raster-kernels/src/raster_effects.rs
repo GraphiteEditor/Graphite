@@ -1253,7 +1253,7 @@ fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + 
 		Graphic::Generator(item) => {
 			let opacity = paint_opacity(item);
 			let to_pattern = inverse(item.attribute_cloned_or_default(ATTR_TRANSFORM))?;
-			let sample = pattern_sampler(&GeneratorPattern::of_item(item));
+			let sample = pattern_sampler(&GeneratorPattern::of_item(item)?);
 			Some(Box::new(move |point| faded(sample(to_pattern.transform_point2(point)), opacity)))
 		}
 		Graphic::Gradient(item) => {

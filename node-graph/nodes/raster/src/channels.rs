@@ -1,10 +1,8 @@
-use core_types::blending::BlendMode;
 use core_types::context::Ctx;
-use core_types::list::{ATTR_EFFECTS, Item, ItemAttributeValues, List};
-use core_types::{ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_OPACITY, ATTR_OPACITY_FILL};
-use glam::DAffine2;
+use core_types::list::{Item, ItemAttributeValues};
 use graphic_types::adjustment::{Adjustment, ChannelShuffle, ChannelSource};
-use graphic_types::{Effect, EffectOperation, Effects, Graphic, MaskMode, linked_to_content, stamp_effect_on};
+use graphic_types::generator::{ChannelsSettings, Generator};
+use graphic_types::{Effect, EffectOperation, Graphic, stamp_effect_on, with_effects_holder};
 
 /// The red, green, blue, and alpha channels of a graphic, split into separate node outputs.
 #[derive(Debug, Clone, dyn_any::DynAny, node_macro::Destructure)]
@@ -39,9 +37,9 @@ fn into_channels(_: impl Ctx, content: Item<Graphic>) -> Channels {
 	}
 }
 
-/// Combines graphics into the red, green, blue, and alpha channels of one graphic. Each color channel comes from the same channel of its input, ignoring the input's transparency, and the alpha from the alpha input's red channel, so grayscale graphics like those from 'Into Channels' recombine exactly.
+/// Combines graphics into the red, green, blue, and alpha channels of one endless image. Each color channel comes from the same channel of its input as it shows over black, so a translucent input gives a dimmer channel, and the alpha comes from the alpha input's red channel in the same way. Grayscale graphics like those from 'Into Channels' recombine exactly.
 ///
-/// The inputs line up where they lie in the document, and the result covers them all, transparent where none lies. Unconnected color channels are black, and an unconnected alpha leaves the result opaque.
+/// The inputs line up where they lie in the document. Unconnected color channels are black, and an unconnected alpha leaves the result opaque.
 #[node_macro::node(category("Raster"), icon("NodeChannelsToImage"), version(2))]
 fn from_channels(
 	_: impl Ctx,
@@ -55,106 +53,31 @@ fn from_channels(
 	/// The graphic whose blue channel becomes the blue channel.
 	#[expose]
 	blue: Item<Graphic>,
-	/// The graphic whose red channel becomes the alpha, from transparent where it's black to opaque where it's white. As with a mask, the result is also transparent where this graphic is, including past its edges.
+	/// The graphic whose red channel becomes the alpha, from transparent where it's black to opaque where it's white. Past its edges, the result is transparent.
 	#[expose]
 	alpha: Item<Graphic>,
 ) -> Item<Graphic> {
-	// An unconnected channel arrives as a graphic drawing nothing, which counts as absent
-	let present = |channel: Item<Graphic>| (!channel.element().draws_nothing()).then_some(channel);
-	let [red, green, blue, alpha] = [red, green, blue, alpha].map(present);
-
-	// The alpha masks the group as any mask graphic does, by a gray of its red channel, so its own transparency counts too
-	let red_gray = [ChannelSource::Red, ChannelSource::Red, ChannelSource::Red, ChannelSource::Alpha];
-	let mask = alpha.clone().map(|mut alpha| {
-		with_effects_holder(&mut alpha, |attributes| stamp_shuffle(attributes, red_gray));
-		alpha
-	});
-
-	// Each input made opaque, keeping only its own color channel, or none for the alpha so the group covers it too
-	let (zero, one) = (ChannelSource::Zero, ChannelSource::One);
-	let kept = [
-		[ChannelSource::Red, zero, zero, one],
-		[zero, ChannelSource::Green, zero, one],
-		[zero, zero, ChannelSource::Blue, one],
-		[zero, zero, zero, one],
-	];
-	let channels = [red, green, blue, alpha].into_iter().zip(kept).filter_map(|(channel, kept)| {
-		let mut channel = without_compositing(channel?);
-		with_effects_holder(&mut channel, |attributes| stamp_shuffle(attributes, kept));
-		Some(channel)
-	});
-
-	// Each channel adds onto those before it, holding none of their channels, so the group covers every input
-	let mut group = List::default();
-	for (index, mut channel) in channels.enumerate() {
-		if index > 0 {
-			channel.set_attribute(ATTR_BLEND_MODE, BlendMode::LinearDodge);
-		}
-		group.push(channel);
-	}
-	if group.is_empty() {
-		return Item::default();
-	}
-	let mut result = Item::new_from_element(Graphic::GraphicList(group));
-
-	// The alpha's gray shows the group by its luminance, which for a gray is its level, or else the group is made opaque.
-	// Either effect also renders the group apart from what lies beneath, so its channels add only onto each other.
-	let effect = match mask {
-		Some(mask) => EffectOperation::Mask {
-			mask: linked_to_content(Graphic::Graphic(Box::new(mask)), DAffine2::IDENTITY),
-			mode: MaskMode::Luminance,
-			density: 100.,
-			feather: 0.,
-			invert: false,
-		},
-		None => EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. }),
+	// An unconnected input arrives as a graphic drawing nothing, which leaves its channel at the default
+	let ChannelsSettings {
+		red: default_red,
+		green: default_green,
+		blue: default_blue,
+		alpha: default_alpha,
+	} = ChannelsSettings::default();
+	let channel = |input: Item<Graphic>, default: Graphic| match input.element().draws_nothing() {
+		true => default,
+		false => Graphic::Graphic(Box::new(input)),
 	};
-	stamp_effect_on(result.attributes_mut(), Effect::new(&effect));
-
-	result
-}
-
-/// The graphic without the opacity, fill, blend mode, and clipping a channel takes no part in, on its envelope and the one item it may hold.
-fn without_compositing(mut graphic: Item<Graphic>) -> Item<Graphic> {
-	let strip = |attributes: &mut ItemAttributeValues| {
-		attributes.remove::<f64>(ATTR_OPACITY);
-		attributes.remove::<f64>(ATTR_OPACITY_FILL);
-		attributes.remove::<BlendMode>(ATTR_BLEND_MODE);
-		attributes.remove::<bool>(ATTR_CLIPPING_MASK);
+	let settings = ChannelsSettings {
+		red: channel(red, default_red),
+		green: channel(green, default_green),
+		blue: channel(blue, default_blue),
+		alpha: channel(alpha, default_alpha),
 	};
-	strip(graphic.attributes_mut());
-	if let Some(attributes) = lone_item_attributes(graphic.element_mut()) {
-		strip(attributes);
-	}
-	graphic
-}
 
-/// Gives `edit` the attributes of the item a graphic's effects go on.
-/// That's the one item the graphic holds, which keeps the handling of its own kind (an image's adjustments reach even its fully transparent pixels) and stays an image for 'Flatten Raster' to take out,
-/// unless the graphic's own effects or fill, which act before effects appended to the graphic, would then act after them.
-fn with_effects_holder<R>(graphic: &mut Item<Graphic>, edit: impl FnOnce(&mut ItemAttributeValues) -> R) -> R {
-	let envelope_has_effects = graphic.attribute::<Effects>(ATTR_EFFECTS).is_some_and(|effects| !effects.is_empty());
-	let envelope_acts_first = envelope_has_effects || graphic.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) != 1.;
-
-	if !envelope_acts_first && let Some(attributes) = lone_item_attributes(graphic.element_mut()) {
-		return edit(attributes);
-	}
-	edit(graphic.attributes_mut())
-}
-
-/// The attributes of the one item a graphic holds, or `None` if it holds a list.
-fn lone_item_attributes(graphic: &mut Graphic) -> Option<&mut ItemAttributeValues> {
-	Some(match graphic {
-		Graphic::Graphic(item) => item.attributes_mut(),
-		Graphic::Vector(item) => item.attributes_mut(),
-		Graphic::RasterCPU(item) => item.attributes_mut(),
-		Graphic::RasterGPU(item) => item.attributes_mut(),
-		Graphic::Color(item) => item.attributes_mut(),
-		Graphic::Gradient(item) => item.attributes_mut(),
-		Graphic::Generator(item) => item.attributes_mut(),
-		Graphic::Text(item) => item.attributes_mut(),
-		_ => return None,
-	})
+	let mut generator = Item::new_from_element(Generator::Channels);
+	settings.stamp(&mut generator);
+	Item::new_from_element(Graphic::Generator(generator))
 }
 
 /// Stamps a shuffle taking red, green, blue, and alpha from the given `sources` onto the effects in these attributes.
@@ -166,9 +89,11 @@ fn stamp_shuffle(attributes: &mut ItemAttributeValues, sources: [ChannelSource; 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use core_types::ATTR_TRANSFORM;
 	use core_types::color::Color;
-	use glam::{DVec2, UVec2};
+	use core_types::list::{ATTR_EFFECTS, List};
+	use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM};
+	use glam::{DAffine2, DVec2, UVec2};
+	use graphic_types::Effects;
 	use raster_types::{CPU, Image, Raster};
 
 	/// An image of `pixels` in one row, one pixel per document unit, embedded in a graphic as a wire of images embeds it.
@@ -306,60 +231,35 @@ mod tests {
 	}
 
 	#[test]
-	fn from_channels_groups_each_input_keeping_only_its_own_channel() {
-		use core_types::ATTR_OPACITY;
-		use graphic_types::EffectKind::{MakeOpaque, Mask, ShuffleChannels};
-
+	fn from_channels_outputs_one_generator_holding_its_inputs() {
 		let gray = |value: f32| filled(2, Color::from_rgbaf32_unchecked(value, value, value, 1.), 0.);
-		let kinds = |effects: Option<&Effects>| effects.map_or(Vec::new(), |effects| effects.effects().map(|effect| effect.kind()).collect::<Vec<_>>());
-		let members = |graphic: &Item<Graphic>| match graphic.element() {
-			Graphic::GraphicList(group) => group.clone(),
-			element => panic!("expected a group, found {element:?}"),
+		let settings = |result: Item<Graphic>| {
+			let Graphic::Generator(generator) = result.into_element() else { panic!("expected a generator") };
+			assert_eq!(*generator.element(), Generator::Channels);
+			ChannelsSettings::decode(&|key| generator.attributes().get_any(key))
 		};
 
-		// Each input in turn, made opaque with only its own channel, its opacity left out, and those after the first added on, all masked by the alpha
-		let mut red = gray(0.25);
-		red.set_attribute(ATTR_OPACITY, 0.5);
-		let result = from_channels((), (), red, gray(0.5), gray(0.75), gray(1.));
-		let group = members(&result);
-		assert_eq!(group.len(), 4);
-		for (index, member) in (0..group.len()).filter_map(|index| group.clone_item(index)).enumerate() {
-			let blend_mode = member.attribute_cloned_or_default::<BlendMode>(ATTR_BLEND_MODE);
-			assert_eq!(blend_mode, if index == 0 { BlendMode::Normal } else { BlendMode::LinearDodge });
-			assert_eq!(member.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.), 1.);
-			let Graphic::RasterCPU(raster) = member.element() else { panic!("expected an image") };
-			assert_eq!(kinds(raster.attribute(ATTR_EFFECTS)), [ShuffleChannels]);
-		}
-		assert_eq!(kinds(result.attribute(ATTR_EFFECTS)), [Mask]);
+		// Each input rides the generator as it is
+		let inputs = settings(from_channels((), (), gray(0.25), gray(0.5), gray(0.75), gray(1.)));
+		assert_eq!(inputs.red, Graphic::Graphic(Box::new(gray(0.25))));
+		assert_eq!(inputs.alpha, Graphic::Graphic(Box::new(gray(1.))));
 
-		// Without the alpha, the group is made opaque, and the alpha alone gives black it masks
-		let opaque = from_channels((), (), gray(0.25), Item::default(), Item::default(), Item::default());
-		assert_eq!((members(&opaque).len(), kinds(opaque.attribute(ATTR_EFFECTS))), (1, vec![MakeOpaque]));
-		let alpha = from_channels((), (), Item::default(), Item::default(), Item::default(), gray(0.5));
-		assert_eq!((members(&alpha).len(), kinds(alpha.attribute(ATTR_EFFECTS))), (1, vec![Mask]));
-		assert!(from_channels((), (), Item::default(), Item::default(), Item::default(), Item::default()).element().draws_nothing());
+		// Unconnected inputs leave the colors black and the alpha opaque
+		let unconnected = settings(from_channels((), (), Item::default(), Item::default(), Item::default(), Item::default()));
+		assert_eq!(unconnected, ChannelsSettings::default());
 	}
 
 	#[test]
-	fn a_channel_split_and_recombined_carries_one_shuffle() {
-		// The green output's shuffle to an opaque gray, then the green input's to only its own channel, merge into one
-		let Channels { green, .. } = into_channels((), image(&[Color::WHITE]));
-		let result = from_channels((), (), Item::default(), green, Item::default(), Item::default());
-		let Graphic::GraphicList(group) = result.element() else { panic!("expected a group") };
-		let Some(Graphic::RasterCPU(raster)) = group.clone_item(0).map(Item::into_element) else {
-			panic!("expected an image")
-		};
+	fn from_channels_dims_a_channel_by_its_inputs_transparency() {
+		use core_types::ATTR_OPACITY;
 
-		let effects = raster.attribute::<Effects>(ATTR_EFFECTS).cloned().unwrap_or_default();
-		let shuffles: Vec<_> = effects
-			.operations()
-			.map(|operation| match operation {
-				EffectOperation::Adjustment(Adjustment::ShuffleChannels(shuffle)) => shuffle,
-				operation => panic!("{operation:?} isn't a shuffle"),
-			})
-			.collect();
-		let only_green = [ChannelSource::Zero, ChannelSource::Green, ChannelSource::Zero, ChannelSource::One];
-		assert_eq!(shuffles, [ChannelShuffle::from_sources(only_green)]);
+		// White at half opacity gives half red, as it shows over black
+		let mut red = filled(2, Color::WHITE, 0.);
+		red.set_attribute(ATTR_OPACITY, 0.5);
+		let result = from_channels((), (), red, Item::default(), Item::default(), Item::default());
+
+		let Some(pixels) = rendered(&result, UVec2::splat(2)) else { return };
+		assert!(pixels[0][0].abs_diff(128) <= 1 && pixels[0][1..] == [0, 0, 255], "{:?}", pixels[0]);
 	}
 
 	#[test]
@@ -433,10 +333,10 @@ mod tests {
 	}
 
 	#[test]
-	fn from_channels_leaves_what_no_input_covers_transparent() {
+	fn from_channels_without_an_alpha_is_opaque_black_where_no_color_lies() {
 		let size = UVec2::new(12, 4);
 		let Some(pixels) = rendered(&red_and_green_apart(), size) else { return };
 		assert_eq!(pixels[(size.x + 1) as usize], [255, 0, 0, 255]);
-		assert_eq!(pixels[(size.x + 6) as usize][3], 0, "between the inputs");
+		assert_eq!(pixels[(size.x + 6) as usize], [0, 0, 0, 255], "between the inputs");
 	}
 }

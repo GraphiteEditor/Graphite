@@ -880,6 +880,34 @@ fn channel_shuffle(effect: &Effect) -> Option<ChannelShuffle> {
 	}
 }
 
+/// Gives `edit` the attributes of the item a graphic's effects go on.
+/// That's the one item the graphic holds, which keeps the handling of its own kind (an image's adjustments reach even its fully transparent pixels) and stays an image for 'Flatten Raster' to take out,
+/// unless the graphic's own effects or fill, which act before effects appended to the graphic, would then act after them.
+pub fn with_effects_holder<R>(graphic: &mut Item<Graphic>, edit: impl FnOnce(&mut ItemAttributeValues) -> R) -> R {
+	let envelope_has_effects = graphic.attribute::<Effects>(ATTR_EFFECTS).is_some_and(|effects| !effects.is_empty());
+	let envelope_acts_first = envelope_has_effects || graphic.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) != 1.;
+
+	if !envelope_acts_first && let Some(attributes) = lone_item_attributes(graphic.element_mut()) {
+		return edit(attributes);
+	}
+	edit(graphic.attributes_mut())
+}
+
+/// The attributes of the one item a graphic holds, or `None` if it holds a list.
+fn lone_item_attributes(graphic: &mut Graphic) -> Option<&mut ItemAttributeValues> {
+	Some(match graphic {
+		Graphic::Graphic(item) => item.attributes_mut(),
+		Graphic::Vector(item) => item.attributes_mut(),
+		Graphic::RasterCPU(item) => item.attributes_mut(),
+		Graphic::RasterGPU(item) => item.attributes_mut(),
+		Graphic::Color(item) => item.attributes_mut(),
+		Graphic::Gradient(item) => item.attributes_mut(),
+		Graphic::Generator(item) => item.attributes_mut(),
+		Graphic::Text(item) => item.attributes_mut(),
+		_ => return None,
+	})
+}
+
 /// The graphic a paint input's wire carries, without the attributes of its envelope but for the effects stamped on it, such as an adjustment applied to the paint as a graphic.
 /// Colors and gradients (each row of a list of them) take those effects after their own, staying solid or gradient paints, no paint stays none, and other paints nest as a group carrying them.
 pub fn paint_with_envelope_effects(paint: Item<Graphic>) -> Graphic {
