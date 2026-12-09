@@ -31,32 +31,35 @@ pub struct PathChart {
 
 /// One straight piece of a flattened contour.
 #[derive(Clone, Copy, Debug)]
-struct ChartPiece {
-	start: DVec2,
-	end: DVec2,
+pub struct ChartPiece {
+	pub start: DVec2,
+	pub end: DVec2,
 	/// Arc length along the contour where the piece starts.
-	arc_start: f64,
+	pub arc_start: f64,
 	/// Arc length the piece spans, scaled so a curve's pieces add up to the curve's exact arc length.
-	arc_span: f64,
-	contour: usize,
+	pub arc_span: f64,
+	/// The index of the piece's contour.
+	pub contour: usize,
 	/// Whether the piece begins an open contour, so the chart extends backward past its start through the cap.
-	extends_backward: bool,
+	pub extends_backward: bool,
 	/// Whether the piece ends an open contour, so the chart extends forward past its end through the cap.
-	extends_forward: bool,
+	pub extends_forward: bool,
 	/// The corner where the piece meets the next piece of its contour.
-	join: Option<ChartJoin>,
+	pub join: Option<ChartJoin>,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ChartJoin {
-	/// Unit direction of the next piece.
-	next_direction: DVec2,
+pub struct ChartJoin {
+	/// Unit direction the stroke arrives at the corner along, which is its segment's tangent where a segment ends.
+	pub incoming_direction: DVec2,
+	/// Unit direction the stroke leaves the corner along, which is the next segment's tangent where one begins.
+	pub next_direction: DVec2,
 	/// The shape the renderer draws the corner's outer wedge in.
-	kind: ChartJoinKind,
+	pub kind: ChartJoinKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChartJoinKind {
+pub enum ChartJoinKind {
 	/// Measured by distance from the corner.
 	Round,
 	/// Measured by the larger distance from the two pieces' lines.
@@ -66,15 +69,16 @@ enum ChartJoinKind {
 }
 
 #[derive(Clone, Debug)]
-struct ChartContour {
-	start: DVec2,
-	length: f64,
-	closed: bool,
+pub struct ChartContour {
+	pub start: DVec2,
+	pub length: f64,
+	pub closed: bool,
 	/// Offset toward the right side where `v` is 0.
-	band_start: f64,
-	pieces: Range<usize>,
+	pub band_start: f64,
+	/// The indices of the contour's pieces.
+	pub pieces: Range<usize>,
 	/// The sorted arc length intervals the stroke draws, or `None` when it draws all of a closed contour.
-	drawn: Option<Vec<(f64, f64)>>,
+	pub drawn: Option<Vec<(f64, f64)>>,
 }
 
 /// A contour flattened into straight pieces, before the chart's rules are attached to them.
@@ -90,6 +94,10 @@ struct FlatPiece {
 	arc_span: f64,
 	/// Whether the piece ends one of the path's segments, rather than ending inside a flattened curve.
 	ends_segment: bool,
+	/// Unit direction at the piece's start: its segment's tangent if it begins one, or else its own direction.
+	start_direction: DVec2,
+	/// Unit direction at the piece's end: its segment's tangent if it ends one, or else its own direction.
+	end_direction: DVec2,
 }
 
 impl PathChart {
@@ -128,15 +136,17 @@ impl PathChart {
 				} else {
 					flat_contour.pieces.get(index + 1)
 				};
+				// Between segments, the corner turns between their tangents as the stroker draws it, since a sharp miter's length is very sensitive to its angle
 				let join = next.map(|next| {
-					let next_direction = (next.end - next.start).normalize();
+					let incoming_direction = piece.end_direction;
+					let next_direction = next.start_direction;
 					let kind = match stroke.join {
 						_ if !piece.ends_segment => ChartJoinKind::Round,
 						StrokeJoin::Round => ChartJoinKind::Round,
 						StrokeJoin::Bevel => ChartJoinKind::Bevel,
 						// As kurbo strokes it, a miter longer than the limit times the stroke's weight falls back to a bevel
 						StrokeJoin::Miter => {
-							let turn_cosine = (piece.end - piece.start).normalize().dot(next_direction);
+							let turn_cosine = incoming_direction.dot(next_direction);
 							if 2. < (1. + turn_cosine) * stroke.join_miter_limit.powi(2) {
 								ChartJoinKind::Miter
 							} else {
@@ -144,7 +154,11 @@ impl PathChart {
 							}
 						}
 					};
-					ChartJoin { next_direction, kind }
+					ChartJoin {
+						incoming_direction,
+						next_direction,
+						kind,
+					}
 				});
 
 				chart.pieces.push(ChartPiece {
@@ -191,7 +205,16 @@ impl PathChart {
 	/// The `(u, v)` coordinates of `point`, given in stroke space, from the latest piece in path order that draws over it, or else from the nearest piece,
 	/// for points such as antialiased fringes that no piece draws over. `None` when there is no stroke to chart. O(pieces).
 	pub fn chart_at(&self, point: DVec2) -> Option<(f64, f64)> {
-		if self.width <= 0. || !self.width.is_finite() {
+		if !self.has_width() {
+			return None;
+		}
+
+		self.drawn_chart_at(point).or_else(|| self.nearest_coordinates(point))
+	}
+
+	/// The `(u, v)` coordinates of `point`, given in stroke space, from the latest piece in path order that draws over it, or `None` where none does. O(pieces).
+	pub fn drawn_chart_at(&self, point: DVec2) -> Option<(f64, f64)> {
+		if !self.has_width() {
 			return None;
 		}
 
@@ -205,8 +228,7 @@ impl PathChart {
 				charted = Some(coordinates);
 			}
 		}
-
-		charted.or_else(|| self.nearest_coordinates(point))
+		charted
 	}
 
 	/// The point in stroke space at `u` (clamped to 0 to 1) along the contour at the given index.
@@ -222,6 +244,75 @@ impl PathChart {
 		let piece = &pieces[index];
 		let along = ((arc - piece.arc_start) / piece.arc_span).clamp(0., 1.);
 		Some(piece.start.lerp(piece.end, along))
+	}
+
+	/// The straight pieces in path order, for a GPU pass charting the same pieces.
+	pub fn pieces(&self) -> &[ChartPiece] {
+		&self.pieces
+	}
+
+	pub fn contours(&self) -> &[ChartContour] {
+		&self.contours
+	}
+
+	/// The stroke's weight, across which `v` spans 0 to 1.
+	pub fn width(&self) -> f64 {
+		self.width
+	}
+
+	/// How far a cap reaches along the path past the end of an open contour or a dash.
+	pub fn cap_reach(&self) -> f64 {
+		self.cap_reach
+	}
+
+	/// Whether the caps reach [`Self::cap_reach`] in every direction from where the stroke ends, rather than across a square.
+	pub fn round_caps(&self) -> bool {
+		self.round_caps
+	}
+
+	/// Half the width the stroke is drawn at, which an aligned stroke doubles.
+	pub fn drawn_half_width(&self) -> f64 {
+		self.drawn_half_width
+	}
+
+	/// -1 where the stroke space mirrors the path's own space, which flips the side the right normal points to, or else 1.
+	pub fn side_sign(&self) -> f64 {
+		self.side_sign
+	}
+
+	/// Convex quadrilaterals holding all a piece charts and its fringes: its body reaching its half width past each end, covering caps and corners, and its corner's miter (or the body again).
+	/// Unlike a bounding box, these stay tight around a long miter.
+	pub fn piece_regions(&self, piece: &ChartPiece) -> [[DVec2; 4]; 2] {
+		let half_width = self.drawn_half_width;
+		let direction = (piece.end - piece.start).normalize_or_zero();
+		let normal = direction.perp() * half_width;
+
+		let back = piece.start - direction * half_width;
+		let forward = piece.end + direction * half_width;
+		let body = [back - normal, back + normal, forward + normal, forward - normal];
+		let Some(join) = piece.join.filter(|join| join.kind == ChartJoinKind::Miter) else {
+			return [body, body];
+		};
+
+		// A miter reaches out along the bisector of its two outer edges' normals, farther the sharper the corner turns
+		let incoming_normal = self.right_normal(join.incoming_direction);
+		let outgoing_normal = self.right_normal(join.next_direction);
+		let turn = join.next_direction.dot(incoming_normal);
+		let half_turn_cosine = ((1. + join.incoming_direction.dot(join.next_direction)) / 2.).max(0.).sqrt();
+		let tip_reach = half_width / half_turn_cosine;
+		let bisector = (incoming_normal + outgoing_normal).normalize_or_zero();
+		if turn == 0. || !tip_reach.is_finite() || bisector == DVec2::ZERO {
+			return [body, body];
+		}
+
+		let outer_side = -turn.signum();
+		let miter = [
+			piece.end,
+			piece.end + incoming_normal * outer_side * half_width,
+			piece.end + bisector * outer_side * tip_reach,
+			piece.end + outgoing_normal * outer_side * half_width,
+		];
+		[body, miter]
 	}
 
 	/// The body of the stroke around the piece, extended past an open contour's ends through its caps.
@@ -246,7 +337,7 @@ impl PathChart {
 	/// The whole wedge takes the corner's arc length, so colors fan around it.
 	fn join_coordinates(&self, piece: &ChartPiece, contour: &ChartContour, point: DVec2) -> Option<(f64, f64)> {
 		let join = piece.join?;
-		let incoming = (piece.end - piece.start).normalize();
+		let incoming = join.incoming_direction;
 		let outgoing = join.next_direction;
 
 		let offset = point - piece.end;
@@ -287,6 +378,11 @@ impl PathChart {
 		}
 
 		Some(self.coordinates(contour, arc, across))
+	}
+
+	/// Whether the stroke has a positive, finite weight for `v` to span.
+	fn has_width(&self) -> bool {
+		self.width > 0. && self.width.is_finite()
 	}
 
 	/// The coordinates from the nearest point on any piece, measured across that piece's line. O(pieces).
@@ -442,18 +538,55 @@ fn push_segment(contour: &mut FlatContour, segment: PathSeg, tolerance: f64) {
 	for pair in points.windows(2) {
 		let length = pair[0].distance(pair[1]);
 		if length > 0. {
+			let direction = (pair[1] - pair[0]) / length;
 			contour.pieces.push(FlatPiece {
 				start: pair[0],
 				end: pair[1],
 				arc_span: length * scale,
 				ends_segment: false,
+				start_direction: direction,
+				end_direction: direction,
 			});
 		}
 	}
-	if contour.pieces.len() > first_new_piece
-		&& let Some(last) = contour.pieces.last_mut()
+	if contour.pieces.len() == first_new_piece {
+		return;
+	}
+
+	// The segment's own pieces take its tangents at its ends, where its corners with its neighbors are drawn
+	let (start_tangent, end_tangent) = segment_tangents(segment);
+	if let Some(first) = contour.pieces.get_mut(first_new_piece)
+		&& start_tangent != DVec2::ZERO
 	{
+		first.start_direction = start_tangent;
+	}
+	if let Some(last) = contour.pieces.last_mut() {
 		last.ends_segment = true;
+		if end_tangent != DVec2::ZERO {
+			last.end_direction = end_tangent;
+		}
+	}
+}
+
+/// The unit tangents at a segment's start and end, as kurbo's stroker takes them to draw corners: from the nearest control point not lying on the end's anchor.
+fn segment_tangents(segment: PathSeg) -> (DVec2, DVec2) {
+	// Kurbo's threshold for a control point to lie on its anchor
+	const EPSILON: f64 = 1e-12;
+
+	let first_distinct = |differences: &[kurbo::Vec2]| {
+		let difference = differences.iter().find(|difference| difference.hypot2() > EPSILON).or(differences.last()).copied().unwrap_or_default();
+		DVec2::new(difference.x, difference.y).normalize_or_zero()
+	};
+	match segment {
+		PathSeg::Line(line) => {
+			let direction = first_distinct(&[line.p1 - line.p0]);
+			(direction, direction)
+		}
+		PathSeg::Quad(quad) => (first_distinct(&[quad.p1 - quad.p0, quad.p2 - quad.p0]), first_distinct(&[quad.p2 - quad.p1, quad.p2 - quad.p0])),
+		PathSeg::Cubic(cubic) => (
+			first_distinct(&[cubic.p1 - cubic.p0, cubic.p2 - cubic.p0, cubic.p3 - cubic.p0]),
+			first_distinct(&[cubic.p3 - cubic.p2, cubic.p3 - cubic.p1, cubic.p3 - cubic.p0]),
+		),
 	}
 }
 
@@ -546,6 +679,14 @@ mod tests {
 	}
 
 	#[test]
+	fn a_stroke_without_weight_charts_nothing() {
+		let chart = PathChart::new(&polyline(&[(0., 0.), (100., 0.)], false), &Stroke::new(0.), TOLERANCE);
+
+		assert_eq!(chart.chart_at(DVec2::new(50., 0.)), None);
+		assert_eq!(chart.drawn_chart_at(DVec2::new(50., 0.)), None);
+	}
+
+	#[test]
 	fn a_straight_line_runs_u_along_it_and_v_from_its_left_edge_to_its_right() {
 		let chart = PathChart::new(&polyline(&[(0., 0.), (100., 0.)], false), &Stroke::new(10.), TOLERANCE);
 
@@ -608,6 +749,55 @@ mod tests {
 		for fraction in [0.1, 0.5, 0.9, 0.999] {
 			let point = corner + bisector * tip_distance * fraction;
 			assert_chart(&chart, (point.x, point.y), (corner_u, 0.5 * (1. - fraction)));
+		}
+	}
+
+	#[test]
+	fn a_curves_sharp_corner_miters_out_to_the_strokers_tip() {
+		// A curve with its end handle on its anchor doubling back into a line, where its last flattened piece turns less sharply than its tangent
+		let corner = DVec2::new(110., 50.);
+		let mut path = BezPath::new();
+		path.move_to((195., 15.));
+		path.curve_to((175., 55.), (110., 50.), (110., 50.));
+		path.line_to((195., 70.));
+		let stroke = Stroke {
+			join_miter_limit: 100.,
+			..Stroke::new(10.)
+		};
+		let chart = PathChart::new(&path, &stroke, 0.5);
+
+		// The corner turns between the curve's tangent toward its anchor from its first handle and the line's direction
+		let Some(piece) = chart.pieces().iter().find(|piece| piece.join.is_some_and(|join| join.kind == ChartJoinKind::Miter)) else {
+			panic!("The corner should be mitered");
+		};
+		let Some(join) = piece.join else { return };
+		assert!(join.incoming_direction.abs_diff_eq((corner - DVec2::new(175., 55.)).normalize(), 1e-12));
+		assert!(join.next_direction.abs_diff_eq((DVec2::new(195., 70.) - corner).normalize(), 1e-12));
+
+		// The miter reaches the tip of kurbo's outline, its farthest point left, and charts all the way out to it
+		let outline = kurbo::stroke(
+			&path,
+			&kurbo::Stroke::new(10.).with_join(kurbo::Join::Miter).with_miter_limit(100.),
+			&kurbo::StrokeOpts::default(),
+			0.01,
+		);
+		let tip = outline
+			.elements()
+			.iter()
+			.filter_map(|element| element.end_point())
+			.map(point_to_dvec2)
+			.min_by(|a, b| a.x.total_cmp(&b.x))
+			.unwrap_or_default();
+		assert!(corner.distance(tip) > 50., "The tip at {tip} should lie far from the corner");
+		assert!(chart.piece_regions(piece)[1][2].abs_diff_eq(tip, 1e-6), "The miter's region should reach the tip at {tip}");
+
+		let corner_u = chart.drawn_chart_at(corner.lerp(tip, 0.5)).map(|(u, _)| u);
+		for fraction in [0.5, 0.9, 0.99] {
+			let charted = chart.drawn_chart_at(corner.lerp(tip, fraction));
+			assert!(
+				charted.is_some_and(|(u, v)| Some(u) == corner_u && (0.0..=1.).contains(&v)),
+				"{fraction} of the way to the tip charted at {charted:?}"
+			);
 		}
 	}
 

@@ -22,7 +22,7 @@ pub use flatten::{WorkingVector, vector_from_legacy_parts};
 pub use geometry::VectorGeometry;
 pub use geometry_cache::{GeometryCache, PlacedContours, SetVectorPaths, set_paths_at};
 pub use path::*;
-pub use path_chart::PathChart;
+pub use path_chart::{ChartContour, ChartJoin, ChartJoinKind, ChartPiece, PathChart};
 pub use reference_point::*;
 pub use vector_attributes::*;
 pub use vector_modification::*;
