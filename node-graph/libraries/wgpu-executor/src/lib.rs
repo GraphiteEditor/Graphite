@@ -12,7 +12,6 @@ mod vello_render;
 use crate::texture_cache::TextureCache;
 use crate::vello_render::VelloRenderer;
 pub use crate::vello_render::{MAX_LAYER_RENDER_SIZE, VelloCanvas};
-use anyhow::Result;
 use glam::{DAffine2, UVec2};
 use graphene_application_io::{ApplicationIo, EditorApi};
 use std::sync::Arc;
@@ -74,10 +73,10 @@ impl<'a, T: ApplicationIo<Executor = WgpuExecutor>> From<&'a EditorApi<T>> for &
 impl WgpuExecutor {
 	/// Renders the document scene `draw` draws, with its content placed by `view`, into a new texture of `size` with straight alpha.
 	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into.
-	pub fn render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture> {
+	pub fn render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture, RenderError> {
 		let limit = self.context().device.limits().max_texture_dimension_2d;
 		if size.x > limit || size.y > limit {
-			anyhow::bail!("Render size {size} exceeds the GPU's texture size limit of {limit}");
+			return Err(RenderError::TextureLimit { size, limit });
 		}
 
 		let texture = self.request_texture(size);
@@ -90,21 +89,21 @@ impl WgpuExecutor {
 	}
 
 	/// Renders a scene drawn beforehand, on a canvas the caller owns, into a new texture of the scene's size with straight alpha.
-	pub fn render_vello_scene_on_canvas(&self, canvas: &mut VelloCanvas, scene: VelloSceneBuilder) -> Result<Texture> {
+	pub fn render_vello_scene_on_canvas(&self, canvas: &mut VelloCanvas, scene: VelloSceneBuilder) -> Texture {
 		let texture = self.request_texture(UVec2::new(scene.width() as u32, scene.height() as u32));
 
 		self.inner.vello_renderer.render_scene(self, canvas, scene, &texture);
 
-		Ok(texture)
+		texture
 	}
 
 	/// Reads a texture's pixels back to the CPU, as tightly packed rows of the bytes its format stores, waiting on the GPU.
 	/// Fails in a browser, which hands over the pixels only once control returns to it.
-	pub fn read_texture_pixels(&self, texture: &wgpu::Texture) -> Result<Vec<u8>> {
+	pub fn read_texture_pixels(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, ReadbackError> {
 		let device = &self.context().device;
 		let (width, height) = (texture.width(), texture.height());
 		let Some(pixel_bytes) = texture.format().block_copy_size(None) else {
-			anyhow::bail!("The texture's format can't be read back");
+			return Err(ReadbackError::UnreadableFormat);
 		};
 		let row_bytes = width * pixel_bytes;
 		let padded_row_bytes = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -144,7 +143,7 @@ impl WgpuExecutor {
 			receiver.try_recv().ok().flatten()
 		};
 		let Some(mapping) = mapping else {
-			anyhow::bail!("The GPU didn't map the texture's pixels for reading");
+			return Err(ReadbackError::Unmapped);
 		};
 		mapping?;
 
@@ -204,3 +203,23 @@ impl WgpuExecutor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("No GPU is available")]
 pub struct NoGpuError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RenderError {
+	#[error("Render size {size} exceeds the GPU's texture size limit of {limit}")]
+	TextureLimit { size: UVec2, limit: u32 },
+	#[error("Render size {size} exceeds Vello GPU's limit")]
+	VelloLimit { size: UVec2 },
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ReadbackError {
+	#[error("The texture's format can't be read back")]
+	UnreadableFormat,
+	#[error("The GPU didn't map the texture's pixels for reading")]
+	Unmapped,
+	#[error(transparent)]
+	Map(#[from] wgpu::BufferAsyncError),
+	#[error(transparent)]
+	MappedRange(#[from] wgpu::MapRangeError),
+}

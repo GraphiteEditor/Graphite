@@ -26,7 +26,6 @@ node-macro = { workspace = true }
 
 # Workspace dependencies
 glam = { workspace = true }
-anyhow = { workspace = true }
 wgpu = { workspace = true }
 wgpu-sync = { workspace = true }
 futures = { workspace = true }

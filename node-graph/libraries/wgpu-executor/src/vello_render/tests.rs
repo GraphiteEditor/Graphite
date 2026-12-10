@@ -6768,13 +6768,13 @@ fn rasters_upload_once_across_scenes_until_modified() {
 
 	let mut canvas = crate::VelloCanvas::default();
 	for _ in 0..3 {
-		executor.render_vello_scene_on_canvas(&mut canvas, scene_drawing(&raster)).unwrap();
+		executor.render_vello_scene_on_canvas(&mut canvas, scene_drawing(&raster));
 	}
 	assert_eq!(canvas.images.textures.len(), 1, "a clone of the same pixels reuses their texture");
 
 	let mut modified = raster.clone();
 	modified.data_mut().data[0] = core_types::Color::BLACK;
-	executor.render_vello_scene_on_canvas(&mut canvas, scene_drawing(&modified)).unwrap();
+	executor.render_vello_scene_on_canvas(&mut canvas, scene_drawing(&modified));
 	assert_eq!(canvas.images.textures.len(), 2, "modified pixels get a texture of their own");
 }
 
@@ -6790,7 +6790,7 @@ fn textures_of_dropped_rasters_are_freed() {
 	for _ in 0..10 {
 		let mut scene = VelloSceneBuilder::new(64, 64, Affine::IDENTITY, max_texture_size);
 		scene.draw_raster(Raster::new_cpu(Image::new(8, 8, core_types::Color::WHITE)), Vec::new(), peniko::ImageSampler::new(), Affine::scale(8.));
-		executor.render_vello_scene_on_canvas(&mut canvas, scene).unwrap();
+		executor.render_vello_scene_on_canvas(&mut canvas, scene);
 	}
 	assert_eq!(canvas.images.textures.len(), 1, "only the texture of pixels that still exist stays");
 }
@@ -6937,7 +6937,7 @@ fn adjusted_images_remake_one_copy_as_their_adjustments_change() {
 	for amount in [0.1, 0.2, 0.3] {
 		let mut scene = new_scene();
 		scene.draw_raster(raster.clone(), vec![exposure(amount)], peniko::ImageSampler::new(), Affine::scale(8.));
-		executor.render_vello_scene_on_canvas(&mut canvas, scene).unwrap();
+		executor.render_vello_scene_on_canvas(&mut canvas, scene);
 	}
 	assert_eq!(copies(&canvas), 1, "each new run takes over the copy the last render drew");
 
@@ -6945,7 +6945,7 @@ fn adjusted_images_remake_one_copy_as_their_adjustments_change() {
 	let mut scene = new_scene();
 	scene.draw_raster(raster.clone(), vec![exposure(0.4)], peniko::ImageSampler::new(), Affine::scale(4.));
 	scene.draw_raster(raster.clone(), vec![Adjustment::Invert], peniko::ImageSampler::new(), Affine::scale(8.));
-	executor.render_vello_scene_on_canvas(&mut canvas, scene).unwrap();
+	executor.render_vello_scene_on_canvas(&mut canvas, scene);
 	assert_eq!(copies(&canvas), 2);
 }
 
@@ -7200,12 +7200,12 @@ fn generator_tiles_are_reused_across_a_pan() {
 		scene.draw_generator(&noise_pattern(), Affine::translate((offset, 0.)) * Affine::scale(2.));
 		scene
 	};
-	executor.render_vello_scene_on_canvas(&mut canvas, draw(0.)).unwrap();
+	executor.render_vello_scene_on_canvas(&mut canvas, draw(0.));
 	let first = tiles(&canvas);
-	executor.render_vello_scene_on_canvas(&mut canvas, draw(0.)).unwrap();
+	executor.render_vello_scene_on_canvas(&mut canvas, draw(0.));
 	assert_eq!(tiles(&canvas), first, "drawing the same view again renders no tiles");
 
-	executor.render_vello_scene_on_canvas(&mut canvas, draw(-100.)).unwrap();
+	executor.render_vello_scene_on_canvas(&mut canvas, draw(-100.));
 	let panned = tiles(&canvas) - first;
 	assert!(panned < first, "panning renders only the tiles newly in view, not all {first} again (rendered {panned})");
 }
