@@ -1317,3 +1317,72 @@ fn the_host_leaving_hands_the_role_to_the_lowest_synced_guest() {
 	assert_eq!(peers[0].session().history().count(), second, "with the step it missed");
 	assert_converged(0, &peers);
 }
+
+/// A delta whose stored `id` is not the hash of its identity fields is refused at the ingest boundary.
+/// Without that check a crafted `id` is taken on trust, and since history dedups on `id` it then shadows
+/// the genuine delta that hashes to it, so the victim's own edit is dropped as a duplicate.
+#[test]
+fn a_forged_delta_id_is_refused_from_the_host() {
+	let mut network = MockNetwork::new(0);
+	let mut peers = open_room(&mut network, 1, 0);
+	quiesce(&mut network, &mut peers);
+
+	// A real edit, retired and synced, so both peers share a history that verifies.
+	peers[0].stage(add_network(1));
+	peers[0].retire();
+	quiesce(&mut network, &mut peers);
+	let baseline = peers[1].session().history().count();
+	peers[1].session().verify_history().expect("the guest's baseline history must verify");
+
+	// The host forges a delta: a real parent and a real op, but an id that hashes nothing.
+	let head = peers[0].session().head_rev().expect("the host has a head");
+	let mut timestamp = peers[0].session().delta(head).expect("the head delta").timestamp;
+	timestamp.counter += 100;
+	let mut forged = Delta::new(Some(head), peers[0].peer, timestamp, add_network(4242), Vec::new());
+	forged.id = Rev::new(0xDEAD_BEEF).expect("a non-zero rev");
+	assert!(!forged.has_valid_id(), "the forged delta must not hash to its stored id");
+
+	peers[0].replica.broadcast_retired(&[forged], &[]).expect("broadcast the forged delta");
+	quiesce(&mut network, &mut peers);
+
+	let guest = peers[1].session();
+	assert!(!guest.registry().networks.contains_key(&NetworkId(4242)), "the forged op must not reach the registry");
+	assert_eq!(guest.history().count(), baseline, "the forged delta must not enter history");
+	assert_eq!(guest.head_rev(), Some(head), "the forged delta must not become the head");
+	guest.verify_history().expect("the guest's history must still verify");
+}
+
+/// The same refusal when the forging peer joined as an ordinary guest and took the host role through the
+/// protocol's own election, which is the position any peer can reach. Pairs with
+/// `the_host_leaving_hands_the_role_to_the_lowest_synced_guest`.
+#[test]
+fn a_forged_delta_id_is_refused_from_a_promoted_guest() {
+	let mut network = MockNetwork::new(0);
+	let mut peers = open_room(&mut network, 2, 0);
+	quiesce(&mut network, &mut peers);
+
+	peers[0].stage(add_network(1));
+	peers[0].retire();
+	quiesce(&mut network, &mut peers);
+	let baseline = peers[2].session().history().count();
+	peers[2].session().verify_history().expect("the baseline history must verify");
+
+	// The host leaves, and the lowest synced guest is elected in its place.
+	peers[0].depart(&mut network);
+	quiesce(&mut network, &mut peers);
+	assert_eq!(peers[1].replica.role(), Role::Host, "the former guest now holds the host role");
+
+	let head = peers[1].session().head_rev().expect("the new host has a head");
+	let mut timestamp = peers[1].session().delta(head).expect("the head delta").timestamp;
+	timestamp.counter += 100;
+	let mut forged = Delta::new(Some(head), peers[1].peer, timestamp, add_network(4242), Vec::new());
+	forged.id = Rev::new(0xFEED_FACE).expect("a non-zero rev");
+
+	peers[1].replica.broadcast_retired(&[forged], &[]).expect("broadcast the forged delta");
+	quiesce(&mut network, &mut peers);
+
+	let victim = peers[2].session();
+	assert!(!victim.registry().networks.contains_key(&NetworkId(4242)), "the forged op must not reach the registry");
+	assert_eq!(victim.history().count(), baseline, "the forged delta must not enter history");
+	victim.verify_history().expect("the victim's history must still verify");
+}
