@@ -67,7 +67,7 @@ impl WgpuExecutor {
 		let effects: Effects = item.attribute_cloned_or_default(ATTR_EFFECTS);
 		let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 		let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.);
-		let size = UVec2::new(item.element().width, item.element().height);
+		let size = UVec2::new(item.element().width(), item.element().height());
 
 		// Nothing to carry out, or nothing to carry it out on
 		if (effects.change_nothing() && fill >= 1.) || size.cmpeq(UVec2::ZERO).any() {
@@ -117,7 +117,7 @@ impl WgpuExecutor {
 	/// A render larger than the GPU's `limits` allow is drawn in tiles. When the whole image is too large to upload, each is drawn from a crop holding the pixels its effects work from past it.
 	async fn render_at_pixel_grid(&self, item: &Item<Raster<CPU>>, effects: &Effects, transform: DAffine2, margin: DVec2, limits: ReadbackLimits) -> anyhow::Result<Raster<CPU>> {
 		let image = item.element();
-		let size = UVec2::new(image.width, image.height);
+		let size = UVec2::new(image.width(), image.height());
 		let grown_size = size + 2 * margin.as_uvec2();
 		let document_to_pixels = DAffine2::from_translation(margin) * DAffine2::from_scale(size.as_dvec2()) * transform.inverse();
 
@@ -188,7 +188,7 @@ impl WgpuExecutor {
 
 				for row in 0..size_in_tile.y as usize {
 					let start = (origin.y as usize + row) * grown_size.x as usize + origin.x as usize;
-					let tile_row = &tile.data[row * size_in_tile.x as usize..(row + 1) * size_in_tile.x as usize];
+					let tile_row = &tile.unbaked_pixels().data[row * size_in_tile.x as usize..(row + 1) * size_in_tile.x as usize];
 					pixels.data[start..start + size_in_tile.x as usize].copy_from_slice(tile_row);
 				}
 			}
@@ -235,7 +235,7 @@ fn adjusted_without_render(item: &Item<Raster<CPU>>, effects: &Effects, fill: f6
 	// Under a partial fill, the leading adjustments all keep alpha, so fading after them matches fading before
 	let mut adjusted = adjusted_raster(item.element(), &adjustments);
 	if fill < 1. {
-		adjusted.data_mut().data.iter_mut().for_each(|color| *color = color.with_alpha(color.a() * fill as f32));
+		adjusted.unbaked_pixels_mut().data.iter_mut().for_each(|color| *color = color.with_alpha(color.a() * fill as f32));
 	}
 	Some(adjusted)
 }
@@ -244,7 +244,7 @@ fn adjusted_without_render(item: &Item<Raster<CPU>>, effects: &Effects, fill: f6
 /// The crop sits within a group taking the content's placement and effects, so the effects measure and place what they draw as for the whole image.
 fn cropped(content: &Item<Raster<CPU>>, start: UVec2, end: UVec2) -> List<Graphic> {
 	let image = content.element();
-	let (size, crop_size) = (UVec2::new(image.width, image.height), end.saturating_sub(start));
+	let (size, crop_size) = (UVec2::new(image.width(), image.height()), end.saturating_sub(start));
 	if crop_size.cmpeq(UVec2::ZERO).any() {
 		return List::new();
 	}
@@ -252,7 +252,7 @@ fn cropped(content: &Item<Raster<CPU>>, start: UVec2, end: UVec2) -> List<Graphi
 	let data = (start.y..end.y)
 		.flat_map(|y| {
 			let row = (y * size.x) as usize;
-			image.data[row + start.x as usize..row + end.x as usize].iter().copied()
+			image.unbaked_pixels().data[row + start.x as usize..row + end.x as usize].iter().copied()
 		})
 		.collect();
 	let crop = Image {
@@ -357,13 +357,13 @@ mod tests {
 	fn color_at(image: &Item<Raster<CPU>>, point: DVec2) -> Color {
 		let raster = image.element();
 		let transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);
-		let pixel = (transform.inverse().transform_point2(point) * DVec2::new(raster.width as f64, raster.height as f64)).floor();
+		let pixel = (transform.inverse().transform_point2(point) * DVec2::new(raster.width() as f64, raster.height() as f64)).floor();
 
-		let inside = pixel.cmpge(DVec2::ZERO).all() && pixel.x < raster.width as f64 && pixel.y < raster.height as f64;
+		let inside = pixel.cmpge(DVec2::ZERO).all() && pixel.x < raster.width() as f64 && pixel.y < raster.height() as f64;
 		if !inside {
 			return Color::TRANSPARENT;
 		}
-		raster.data[pixel.y as usize * raster.width as usize + pixel.x as usize]
+		raster.unbaked_pixels().data[pixel.y as usize * raster.width() as usize + pixel.x as usize]
 	}
 
 	fn is_black(color: Color) -> bool {
@@ -385,7 +385,7 @@ mod tests {
 		let image = image_of_pixels(TALL_PIXEL, |x, y| Color::from_rgbaf32_unchecked(x as f32 / 20., y as f32 / 20., 0.5, 0.25), &[]);
 		let read_back = block_on(executor.read_back(image.clone())).unwrap();
 
-		assert_eq!(*read_back.element().data(), *image.element().data());
+		assert_eq!(*read_back.element().unbaked_pixels(), *image.element().unbaked_pixels());
 		assert_eq!(
 			read_back.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM),
 			image.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM)
@@ -417,8 +417,8 @@ mod tests {
 		for image in [without_effects, with_no_effects] {
 			let read_back = block_on(executor.read_back(image.clone())).unwrap();
 
-			let faded: Vec<_> = image.element().data.iter().map(|color| color.with_alpha(0.5)).collect();
-			assert_eq!(read_back.element().data, faded);
+			let faded: Vec<_> = image.element().unbaked_pixels().data.iter().map(|color| color.with_alpha(0.5)).collect();
+			assert_eq!(read_back.element().unbaked_pixels().data, faded);
 			assert!(read_back.attribute::<Effects>(ATTR_EFFECTS).is_none());
 			assert!(read_back.attribute::<f64>(ATTR_OPACITY_FILL).is_none());
 
@@ -482,7 +482,7 @@ mod tests {
 		let image = image_of_pixels(DVec2::ONE, color, &operations);
 		let expected = adjusted_raster(image.element(), &adjustments);
 		let read_back = block_on(executor.read_back(image)).unwrap();
-		assert_eq!(*read_back.element().data(), *expected.data());
+		assert_eq!(*read_back.element().unbaked_pixels(), *expected.unbaked_pixels());
 		assert!(read_back.attribute::<Effects>(ATTR_EFFECTS).is_none());
 
 		// Inverting keeps alpha, so a partial fill fades the inverted colors, which stay beneath zero alpha
@@ -492,7 +492,7 @@ mod tests {
 		let inverted = adjusted_raster(image.element(), &[Adjustment::Invert]);
 		let read_back = block_on(executor.read_back(image)).unwrap();
 		assert!(read_back.attribute::<f64>(ATTR_OPACITY_FILL).is_none());
-		for (index, (color, inverted)) in read_back.element().data.iter().zip(&inverted.data().data).enumerate() {
+		for (index, (color, inverted)) in read_back.element().unbaked_pixels().data.iter().zip(&inverted.unbaked_pixels().data).enumerate() {
 			assert_eq!(*color, inverted.with_alpha(inverted.a() * 0.5), "pixel {index}");
 			assert!(color.r() + color.g() + color.b() > 0., "pixel {index} lost its color");
 		}
@@ -574,7 +574,8 @@ mod tests {
 	const ADJUSTMENT_TOLERANCE: u8 = 1;
 
 	/// Asserts that two images have the same size and 8-bit pixels within `tolerance` levels of each other.
-	fn assert_alike(actual: &Image<Color>, expected: &Image<Color>, tolerance: u8) {
+	fn assert_alike(actual: &Raster<CPU>, expected: &Raster<CPU>, tolerance: u8) {
+		let (actual, expected) = (actual.unbaked_pixels(), expected.unbaked_pixels());
 		assert_eq!((actual.width, actual.height), (expected.width, expected.height));
 		for (index, (actual, expected)) in actual.data.iter().zip(&expected.data).enumerate() {
 			let (SRGBA8 { red, green, blue, alpha }, wanted) = (SRGBA8::from(*actual), SRGBA8::from(*expected));
@@ -718,7 +719,7 @@ mod tests {
 		let invert = EffectOperation::Adjustment(graphic_types::Adjustment::Invert);
 		let inverted = image_of_pixels(DVec2::ONE, |_, _| Color::WHITE, &[invert, outline(0.)]);
 		let read_back = block_on(executor.read_back_within(inverted, without_effect_formats)).unwrap();
-		assert!(read_back.element().data.iter().all(|&color| is_black(color)));
+		assert!(read_back.element().unbaked_pixels().data.iter().all(|&color| is_black(color)));
 	}
 
 	#[test]

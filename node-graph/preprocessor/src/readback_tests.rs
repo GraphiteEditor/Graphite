@@ -1,4 +1,4 @@
-//! Node inputs marked `#[baked]`, which get the images wired into them with their pending effects carried out by the GPU.
+//! Node inputs taking `Pixels`, which get the images wired into them with their pending effects carried out by the GPU.
 
 use super::*;
 use core_types::blending::BlendMode;
@@ -9,7 +9,7 @@ use glam::{DAffine2, DVec2};
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::graphene_compiler::Compiler;
 use graphene_std::platform_application_io::Resource;
-use graphene_std::raster::{CPU, Image, Raster};
+use graphene_std::raster::{CPU, Image, Pixels, Raster};
 use graphene_std::vector::style::StrokeAlign;
 use graphic_types::{Adjustment, Effect, EffectOperation, Graphic, stamp_effect};
 use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
@@ -64,8 +64,14 @@ fn outline() -> EffectOperation {
 
 /// The image wired into it with its effects baked, as a reader for these tests.
 #[node_macro::node(category(""))]
-fn read_pixels(_: impl Ctx, #[baked] pixels: Item<Raster<CPU>>) -> Item<Raster<CPU>> {
-	pixels
+fn read_pixels(_: impl Ctx, pixels: Item<Pixels>) -> Item<Raster<CPU>> {
+	as_raster(pixels)
+}
+
+/// The read-back `pixels` as a raster again, so the readers output what an image wire carries.
+fn as_raster(pixels: Item<Pixels>) -> Item<Raster<CPU>> {
+	let (pixels, attributes) = pixels.into_parts();
+	Item::from_parts(pixels.into_raster(), attributes)
 }
 
 /// The size of each image `recorded_pixels` was given, which only one test reads.
@@ -73,10 +79,10 @@ static RECORDED_SIZES: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
 /// The image wired into it with its effects baked, as a reader recording the size of each image it's given.
 #[node_macro::node(category(""))]
-fn recorded_pixels(_: impl Ctx, #[baked] pixels: Item<Raster<CPU>>) -> Item<Raster<CPU>> {
+fn recorded_pixels(_: impl Ctx, pixels: Item<Pixels>) -> Item<Raster<CPU>> {
 	RECORDED_SIZES.lock().unwrap().push((pixels.element().width, pixels.element().height));
 
-	pixels
+	as_raster(pixels)
 }
 
 /// The image it's given, passed on as another node of a second output.
@@ -233,7 +239,10 @@ fn wire() -> NodeInput {
 
 /// The first pixel of each image, as the gamma-encoded red channel and alpha.
 fn first_pixels(images: &List<Raster<CPU>>) -> Vec<(f32, f32)> {
-	images.iter_element_values().map(|image| (image.data[0].r(), image.data[0].a())).collect()
+	images
+		.iter_element_values()
+		.map(|image| (image.unbaked_pixels().data[0].r(), image.unbaked_pixels().data[0].a()))
+		.collect()
 }
 
 #[test]
@@ -249,7 +258,7 @@ fn the_bake_takes_the_inputs_of_an_async_node() {
 	Preprocessor::new().preprocess(&mut network, &|_| None).expect("preprocessing should succeed");
 
 	let bakes: Vec<_> = (network.definitions.values().flat_map(|definition| definition.nodes.values()))
-		.filter(|node| node.implementation == DocumentNodeImplementation::ProtoNode(graphene_std::bake::BAKED_INPUT))
+		.filter(|node| node.implementation == DocumentNodeImplementation::ProtoNode(graphene_std::bake::PIXELS_ADAPTER))
 		.collect();
 	let [bake] = bakes.as_slice() else {
 		panic!("the reader's input should have one bake, but has {}", bakes.len())
@@ -270,7 +279,10 @@ fn an_item_wire_reads_back_the_image_with_its_effects() {
 
 	let (output, _) = compiled.evaluate(None);
 	let image = output.downcast::<Item<Raster<CPU>>>().expect("the reader should output an image");
-	assert!(image.element().data.iter().all(|color| *color == Color::WHITE), "the black image reads back inverted to white");
+	assert!(
+		image.element().unbaked_pixels().data.iter().all(|color| *color == Color::WHITE),
+		"the black image reads back inverted to white"
+	);
 }
 
 #[test]
@@ -302,7 +314,7 @@ fn an_unwired_input_reads_back_no_pixels() {
 
 	let (output, _) = compiled.evaluate(None);
 	let image = output.downcast::<Item<Raster<CPU>>>().expect("the reader should output an image");
-	assert!(image.element().data.is_empty());
+	assert!(image.element().unbaked_pixels().data.is_empty());
 }
 
 /// Evaluated under a series of contexts as a Repeat node does, the bake keeps a result for each, so evaluating them again neither waits nor reads back again.
@@ -315,7 +327,7 @@ fn the_read_back_finishes_under_each_context_in_turn_and_keeps_its_result() {
 		let (output, evaluations) = compiled.evaluate(Some(index));
 		let image = output.downcast::<Item<Raster<CPU>>>().expect("the reader should output an image");
 		let raster = image.element();
-		let middle = raster.data[(raster.height / 2 * raster.width + raster.width / 2) as usize];
+		let middle = raster.unbaked_pixels().data[(raster.height() / 2 * raster.width() + raster.width() / 2) as usize];
 		(raster.buffer_id(), middle.r(), evaluations)
 	};
 
@@ -459,23 +471,29 @@ fn outputs_equal(a: &core_types::registry::Any, b: &core_types::registry::Any) -
 	None
 }
 
-/// Every `#[baked]` node input, by its node's identifier and its index, besides this module's own readers.
-fn baked_inputs() -> Vec<(ProtoNodeIdentifier, usize)> {
-	let metadata_registry = core_types::registry::NODE_METADATA.lock().unwrap();
+/// Every node input taking `Pixels`, by its node's identifier and its index, besides this module's own readers.
+fn pixels_inputs() -> Vec<(ProtoNodeIdentifier, usize)> {
+	let takes_pixels = |ty: &Type| matches!(ty.nested_type(), Type::Item(element) | Type::List(element) if **element == concrete!(Pixels));
+	let node_registry = core_types::registry::NODE_REGISTRY.lock().unwrap();
 
-	let mut inputs: Vec<_> = (metadata_registry.iter())
+	let mut inputs: Vec<_> = (node_registry.iter())
 		.filter(|(identifier, _)| ![read_pixels::IDENTIFIER, recorded_pixels::IDENTIFIER].contains(*identifier))
-		.flat_map(|(identifier, metadata)| (metadata.fields.iter().enumerate()).filter(|(_, field)| field.baked).map(|(index, _)| (identifier.clone(), index)))
+		.flat_map(|(identifier, implementations)| {
+			let indices: std::collections::BTreeSet<usize> = (implementations.iter())
+				.flat_map(|(_, node_io)| node_io.inputs.iter().enumerate().filter(|(_, ty)| takes_pixels(ty)).map(|(index, _)| index))
+				.collect();
+			indices.into_iter().map(|index| (identifier.clone(), index))
+		})
 		.collect();
 	inputs.sort_by(|a, b| (a.0.as_str(), a.1).cmp(&(b.0.as_str(), b.1)));
 	inputs
 }
 
-/// Every `#[baked]` node input gets the image as drawn, so an image under an effect gives a different output than the image alone.
+/// Every node input taking `Pixels` gets the image as drawn, so an image under an effect gives a different output than the image alone.
 /// A node gaining such an input has to be added to the list below on purpose.
 #[test]
-fn every_baked_input_gets_the_image_with_its_effects() {
-	let inputs = baked_inputs();
+fn every_pixels_input_gets_the_image_with_its_effects() {
+	let inputs = pixels_inputs();
 	let identifiers: Vec<&str> = inputs.iter().map(|(identifier, _)| identifier.as_str()).collect();
 	let mut readers = [
 		graphene_std::platform_application_io::image_to_bytes::IDENTIFIER,
@@ -484,7 +502,7 @@ fn every_baked_input_gets_the_image_with_its_effects() {
 		graphene_std::vectorize_nodes::vectorize::IDENTIFIER,
 	];
 	readers.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-	assert_eq!(identifiers, readers.iter().map(ProtoNodeIdentifier::as_str).collect::<Vec<_>>(), "the nodes with baked inputs");
+	assert_eq!(identifiers, readers.iter().map(ProtoNodeIdentifier::as_str).collect::<Vec<_>>(), "the nodes taking `Pixels`");
 
 	for (identifier, index) in inputs {
 		let mut node_inputs = default_inputs(&identifier);
@@ -550,13 +568,13 @@ fn dehaze_reads_back_each_image_of_a_list() {
 	let Some(images) = evaluate_on_two_images::<List<Raster<CPU>>>(graphene_std::raster_nodes::dehaze::dehaze::IDENTIFIER, inputs) else {
 		return;
 	};
-	let sizes: Vec<_> = images.iter_element_values().map(|image| (image.width, image.height)).collect();
+	let sizes: Vec<_> = images.iter_element_values().map(|image| (image.width(), image.height())).collect();
 	assert_eq!(sizes, [(2, 2), (2, 2)]);
 
 	// Without any strength, the haze removal keeps each image's own read-back colors
 	let colors: Vec<_> = images
 		.iter_element_values()
-		.flat_map(|image| image.data.iter().map(|color| (color.r().round(), color.a().round())))
+		.flat_map(|image| image.unbaked_pixels().data.iter().map(|color| (color.r().round(), color.a().round())))
 		.collect();
 	assert_eq!(colors, [[(0., 1.); 4], [(1., 1.); 4]].concat(), "the black image stays black and the inverted one white");
 }

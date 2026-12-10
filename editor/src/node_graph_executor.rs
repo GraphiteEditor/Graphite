@@ -759,7 +759,7 @@ impl NodeGraphExecutor {
 					}
 				}
 				NodeGraphUpdate::EyedropperPreview(raster) => {
-					let (data, width, height) = raster.to_flat_u8();
+					let (data, width, height) = raster.unbaked_pixels().to_flat_u8();
 					responses.add(EyedropperToolMessage::PreviewImage { data, width, height });
 				}
 				NodeGraphUpdate::Observations(mut observations) => {
@@ -1029,7 +1029,7 @@ impl NodeGraphExecutor {
 					.into_iter()
 					.filter(|(id, _)| self.canvas_images_sent.insert(*id))
 					.map(|(id, canvas_image)| {
-						let image = canvas_image.raster.halved(canvas_image.halvings);
+						let image = canvas_image.raster.unbaked_pixels().halved(canvas_image.halvings);
 						RasterizedImage {
 							id,
 							width: image.width,

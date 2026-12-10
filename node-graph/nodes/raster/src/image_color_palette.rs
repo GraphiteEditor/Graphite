@@ -2,7 +2,7 @@ use color::{ColorSpace, Oklab};
 use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::{Item, List};
-use raster_types::{CPU, Raster};
+use raster_types::Pixels;
 use std::collections::BinaryHeap;
 use std::ops::{AddAssign, SubAssign};
 
@@ -18,8 +18,7 @@ const OKLAB_GAMUT_RANGES: [(f32, f32); 3] = [(0., 1.), (-0.24, 0.28), (-0.32, 0.
 fn image_color_palette(
 	_: impl Ctx,
 	/// The image to find colors in.
-	#[baked]
-	image: Item<Raster<CPU>>,
+	image: Item<Pixels>,
 	/// How many colors to find. Raising it adds a color at the end and may adjust one existing color, leaving the rest as they were.
 	#[default(4)]
 	#[hard(1..)]
@@ -226,7 +225,7 @@ fn table_index(position: [usize; 3]) -> usize {
 #[cfg(test)]
 mod test {
 	use super::*;
-	use raster_types::Image;
+	use raster_types::{Image, Raster};
 
 	fn palette(runs: &[(Color, usize)], count: i64) -> Vec<Color> {
 		let data = runs.iter().flat_map(|&(color, length)| std::iter::repeat_n(color, length)).collect::<Vec<_>>();
@@ -236,7 +235,8 @@ mod test {
 			data,
 		});
 
-		let palette = image_color_palette((), Item::new_from_element(image), Item::new_from_element(count));
+		// Made without effects, so its pixels need no baking
+		let palette = image_color_palette((), Item::new_from_element(Pixels::from_baked(image)), Item::new_from_element(count));
 		palette.iter_element_values().copied().collect()
 	}
 

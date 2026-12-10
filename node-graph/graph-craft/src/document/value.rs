@@ -11,7 +11,7 @@ pub use glam::{DAffine2, DVec2, IVec2, UVec2};
 use graphene_animation::AnimationCurve;
 use graphene_application_io::resource::ResourceHash;
 use graphene_application_io::resource::ResourceId;
-use graphic_types::raster_types::{CPU, Image, Raster};
+use graphic_types::raster_types::{CPU, Image, Pixels, Raster};
 use graphic_types::vector_types::vector::misc::BoxCorners;
 use graphic_types::vector_types::vector::style::DashPattern;
 use graphic_types::vector_types::vector::style::{Gradient, GradientRamp};
@@ -403,6 +403,9 @@ macro_rules! tagged_value {
 						None
 					}
 					Type::Fn(_, output) => TaggedValue::from_type(output),
+					// An unwired `Pixels` input holds an empty raster, which reaches the node through the same adapter as a wired one
+					Type::Item(element) if **element == concrete!(Pixels) => TaggedValue::from_type(&Type::Item(Box::new(concrete!(Raster<CPU>)))),
+					Type::List(element) if **element == concrete!(Pixels) => TaggedValue::from_type(&Type::List(Box::new(concrete!(Raster<CPU>)))),
 					// Element types with a dedicated variant use it directly (the variant's value is a rank-0 cell); the rest store the structural type
 					Type::Item(element) => TaggedValue::from_type(element).or_else(|| {
 						macro_rules! check {

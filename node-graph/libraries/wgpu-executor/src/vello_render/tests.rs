@@ -1236,7 +1236,7 @@ fn random_fields_match_the_cpu_zoomed_out_and_away_from_the_origin() {
 		// Compared premultiplied, so a nearly transparent pixel's color can't dominate
 		let evaluated = evaluate_raster_effects(item);
 		let mut worst = 0;
-		for (cpu, gpu) in evaluated.element().data.iter().zip(gpu.as_chunks::<4>().0) {
+		for (cpu, gpu) in evaluated.element().unbaked_pixels().data.iter().zip(gpu.as_chunks::<4>().0) {
 			let [red, green, blue, alpha] = cpu.to_gamma_srgb_channels();
 			let cpu = [red * alpha, green * alpha, blue * alpha, alpha].map(|channel| channel * 255.);
 			let gpu_alpha = gpu[3] as f32 / 255.;
@@ -4778,13 +4778,13 @@ fn cpu_evaluated_effects_match_the_gpu_passes() {
 			// Reads the evaluated image at the center of each render pixel through its grown placement
 			let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
 			let raster = evaluated.element();
-			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
+			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width() as f64, raster.height() as f64)) * placement.inverse();
 
 			let mut worst = 0;
 			for y in 0..size.y {
 				for x in 0..size.x {
 					let point = document_to_pixels.transform_point2(DVec2::new(x as f64 + 0.5, y as f64 + 0.5)).floor();
-					let cpu = raster.data[(point.y as u32 * raster.width + point.x as u32) as usize];
+					let cpu = raster.unbaked_pixels().data[(point.y as u32 * raster.width() + point.x as u32) as usize];
 					let [red, green, blue, alpha] = cpu.to_gamma_srgb_channels();
 					let cpu = [red * alpha, green * alpha, blue * alpha, alpha].map(|channel| channel * 255.);
 
@@ -6494,17 +6494,17 @@ fn grained_glows_match_the_cpu_zoomed_in_and_out() {
 			let evaluated = evaluate_raster_effects(item);
 			let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
 			let raster = evaluated.element();
-			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
+			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width() as f64, raster.height() as f64)) * placement.inverse();
 
 			let mut worst = 0;
 			for y in 0..size.y {
 				for x in 0..size.x {
 					let document = (DVec2::new(x as f64 + 0.5, y as f64 + 0.5) - offset) / scale;
 					let point = document_to_pixels.transform_point2(document).floor();
-					let inside = point.x >= 0. && point.y >= 0. && point.x < raster.width as f64 && point.y < raster.height as f64;
+					let inside = point.x >= 0. && point.y >= 0. && point.x < raster.width() as f64 && point.y < raster.height() as f64;
 					let cpu = match inside {
 						true => {
-							let [red, green, blue, alpha] = raster.data[(point.y as u32 * raster.width + point.x as u32) as usize].to_gamma_srgb_channels();
+							let [red, green, blue, alpha] = raster.unbaked_pixels().data[(point.y as u32 * raster.width() + point.x as u32) as usize].to_gamma_srgb_channels();
 							[red * alpha, green * alpha, blue * alpha, alpha].map(|channel| channel * 255.)
 						}
 						false => [0.; 4],
@@ -6575,13 +6575,13 @@ fn soft_chisels_on_translucent_content_match_the_cpu() {
 		let evaluated = evaluate_raster_effects(item);
 		let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
 		let raster = evaluated.element();
-		let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
+		let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width() as f64, raster.height() as f64)) * placement.inverse();
 
 		let mut worst = 0;
 		for y in 0..size.y {
 			for x in 0..size.x {
 				let point = document_to_pixels.transform_point2(DVec2::new(x as f64 + 0.5, y as f64 + 0.5)).floor();
-				let [red, green, blue, cpu_alpha] = raster.data[(point.y as u32 * raster.width + point.x as u32) as usize].to_gamma_srgb_channels();
+				let [red, green, blue, cpu_alpha] = raster.unbaked_pixels().data[(point.y as u32 * raster.width() + point.x as u32) as usize].to_gamma_srgb_channels();
 				let cpu = [red * cpu_alpha, green * cpu_alpha, blue * cpu_alpha, cpu_alpha].map(|channel| channel * 255.);
 
 				let gpu = pixel(&gpu, size, x, y);
@@ -6773,7 +6773,7 @@ fn rasters_upload_once_across_scenes_until_modified() {
 	assert_eq!(canvas.images.textures.len(), 1, "a clone of the same pixels reuses their texture");
 
 	let mut modified = raster.clone();
-	modified.data_mut().data[0] = core_types::Color::BLACK;
+	modified.unbaked_pixels_mut().data[0] = core_types::Color::BLACK;
 	executor.render_vello_scene_on_canvas(&mut canvas, scene_drawing(&modified)).unwrap();
 	assert_eq!(canvas.images.textures.len(), 2, "modified pixels get a texture of their own");
 }
@@ -7389,15 +7389,15 @@ fn cpu_differences(
 	let evaluated = raster_kernels::evaluate_raster_effects(item);
 	let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let raster = evaluated.element();
-	let document_to_pixels = DAffine2::from_scale(glam::DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse() * view.inverse();
+	let document_to_pixels = DAffine2::from_scale(glam::DVec2::new(raster.width() as f64, raster.height() as f64)) * placement.inverse() * view.inverse();
 
 	let mut differences = Vec::with_capacity((extent.x * extent.y) as usize);
 	for y in origin.y..origin.y + extent.y {
 		for x in origin.x..origin.x + extent.x {
 			let point = document_to_pixels.transform_point2(glam::DVec2::new(x as f64 + 0.5, y as f64 + 0.5)).floor();
-			let inside = point.x >= 0. && point.y >= 0. && point.x < raster.width as f64 && point.y < raster.height as f64;
+			let inside = point.x >= 0. && point.y >= 0. && point.x < raster.width() as f64 && point.y < raster.height() as f64;
 			let cpu = if inside {
-				raster.data[(point.y as u32 * raster.width + point.x as u32) as usize]
+				raster.unbaked_pixels().data[(point.y as u32 * raster.width() + point.x as u32) as usize]
 			} else {
 				core_types::Color::TRANSPARENT
 			};
@@ -9237,7 +9237,13 @@ fn angled_displacements_match_those_across_and_down_by_the_angles_components() {
 		let graphic = Graphic::RasterCPU(Box::new(checkered_raster(std::slice::from_ref(displace))));
 		render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
 	};
-	let cpu = |displace: &EffectOperation| raster_kernels::evaluate_raster_effects(checkered_raster(std::slice::from_ref(displace))).element().data.clone();
+	let cpu = |displace: &EffectOperation| {
+		raster_kernels::evaluate_raster_effects(checkered_raster(std::slice::from_ref(displace)))
+			.element()
+			.unbaked_pixels()
+			.data
+			.clone()
+	};
 
 	for (angled, components) in pairs {
 		let levels = |color: &core_types::Color| color.to_gamma_srgb_channels().map(|channel| channel * 255.);
@@ -11259,13 +11265,13 @@ fn blend_ifs_fade_the_content_by_its_tones_on_the_gpu_like_on_the_cpu() {
 			let evaluated = evaluate_raster_effects(item);
 			let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
 			let raster = evaluated.element();
-			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
+			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width() as f64, raster.height() as f64)) * placement.inverse();
 
 			let mut worst = 0;
 			for y in 0..size.y {
 				for x in 0..size.x {
 					let point = document_to_pixels.transform_point2(DVec2::new(x as f64 + 0.5, y as f64 + 0.5)).floor();
-					let [red, green, blue, alpha] = raster.data[(point.y as u32 * raster.width + point.x as u32) as usize].to_gamma_srgb_channels();
+					let [red, green, blue, alpha] = raster.unbaked_pixels().data[(point.y as u32 * raster.width() + point.x as u32) as usize].to_gamma_srgb_channels();
 					let cpu = [red * alpha, green * alpha, blue * alpha, alpha].map(|channel| channel * 255.);
 
 					// Compared premultiplied, so a nearly transparent pixel's color can't dominate

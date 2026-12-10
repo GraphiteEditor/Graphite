@@ -3,13 +3,13 @@ use core_types::list::Item;
 use image::{DynamicImage, GenericImage, GenericImageView, GrayImage, ImageBuffer, Luma, Rgba, RgbaImage};
 use ndarray::{Array2, ArrayBase, Dim, OwnedRepr};
 use raster_types::Image;
-use raster_types::{CPU, Raster};
+use raster_types::{CPU, Pixels, Raster};
 use std::cmp::{max, min};
 
 #[node_macro::node(category("Raster: Filter"), icon("NodeDehaze"), memoize)]
 fn dehaze(
 	_: impl Ctx,
-	#[baked] image_frame: Item<Raster<CPU>>,
+	image_frame: Item<Pixels>,
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
@@ -21,7 +21,7 @@ fn dehaze(
 	let (width, height) = (image.width, image.height);
 
 	// Prepare the image data for processing
-	let image_data = bytemuck::cast_vec(image.into_data().data);
+	let image_data = bytemuck::cast_vec(image.into_image().data);
 	let image_buffer = image::Rgba32FImage::from_raw(width, height, image_data).expect("Failed to convert internal image format into image-rs data type.");
 	let dynamic_image: DynamicImage = image_buffer.into();
 

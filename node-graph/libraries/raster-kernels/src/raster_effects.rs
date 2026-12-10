@@ -70,7 +70,7 @@ pub fn adjusted_raster(raster: &Raster<CPU>, adjustments: &[Adjustment]) -> Rast
 	let key = std::hash::Hasher::finish(&hasher);
 
 	raster.derived(key, |raster| {
-		let mut image = raster.data().clone();
+		let mut image = raster.unbaked_pixels().clone();
 		adjustments.iter().for_each(|adjustment| adjust_colors(adjustment, &mut image.data));
 		Raster::new_cpu(image)
 	})
@@ -106,7 +106,7 @@ fn adjusted_map_raster(item: &Item<Raster<CPU>>) -> Option<(Raster<CPU>, f32)> {
 /// The image of the `effects` carried out on `raster`, which `transform` places in the document, with the transform placing that larger image.
 /// Their layers are drawn over nothing, blending with each other by their modes. `None` when there's nothing to carry out, or the image is empty or its transform can't be inverted.
 fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: f32) -> Option<(Image<Color>, DAffine2)> {
-	let (width, height) = (raster.width as usize, raster.height as usize);
+	let (width, height) = (raster.width() as usize, raster.height() as usize);
 	if (effects.change_nothing() && fill >= 1.) || width == 0 || height == 0 || transform.matrix2.determinant() == 0. {
 		return None;
 	}
@@ -140,7 +140,7 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 		EffectOperation::Adjustment(adjustment) => Some(adjustment),
 		_ => None,
 	});
-	let mut colors = std::borrow::Cow::Borrowed(raster.data.as_slice());
+	let mut colors = std::borrow::Cow::Borrowed(raster.unbaked_pixels().data.as_slice());
 	let mut leading = 0;
 	for adjustment in leading_adjustments {
 		adjust_colors(adjustment, colors.to_mut());
@@ -150,8 +150,8 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 		let data = colors.iter().map(|color| color.with_alpha(color.a() * fill)).collect();
 		return Some((
 			Image {
-				width: raster.width,
-				height: raster.height,
+				width: raster.width(),
+				height: raster.height(),
 				data,
 			},
 			transform,
@@ -1351,9 +1351,9 @@ fn evaluated_image_sampler(item: &Item<Raster<CPU>>) -> Option<(impl Fn(DVec2) -
 	if placement.matrix2.determinant() == 0. {
 		return None;
 	}
-	let to_pixels = DAffine2::from_scale(DVec2::new(item.element().width as f64, item.element().height as f64)) * placement.inverse();
+	let to_pixels = DAffine2::from_scale(DVec2::new(item.element().width() as f64, item.element().height() as f64)) * placement.inverse();
 
-	Some((move |point| sample_bilinear_gamma(item.element(), to_pixels.transform_point2(point)), opacity))
+	Some((move |point| sample_bilinear_gamma(item.element().unbaked_pixels(), to_pixels.transform_point2(point)), opacity))
 }
 
 /// The `opacity` rounded to 8 bits, as a layer the GPU draws in holds it.
@@ -1402,10 +1402,12 @@ fn displacement_map_sampler(map: &Graphic) -> Option<Box<dyn Fn(DVec2) -> [f32; 
 				return Some(Box::new(move |point| premultiplied_gamma_channels(sample(point)).map(|channel| channel * opacity)));
 			};
 			let opacity = layer_opacity(opacity);
-			let to_pixels = item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM) * DAffine2::from_scale(DVec2::new(image.width as f64, image.height as f64).recip());
+			let to_pixels = item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM) * DAffine2::from_scale(DVec2::new(image.width() as f64, image.height() as f64).recip());
 			let to_pixels = (to_pixels.matrix2.determinant() != 0.).then(|| to_pixels.inverse())?;
 
-			Some(Box::new(move |point| sample_gamma(&image, to_pixels.transform_point2(point)).map(|channel| channel * opacity)))
+			Some(Box::new(move |point| {
+				sample_gamma(image.unbaked_pixels(), to_pixels.transform_point2(point)).map(|channel| channel * opacity)
+			}))
 		}
 		Graphic::Gradient(item) => {
 			// The GPU fades a gradient by its fill in the layer of its opacity, unless effects act on the ramp the fill fades
@@ -1577,7 +1579,7 @@ mod tests {
 				let image = Image::new(20, 20, Color::from_rgbaf32_unchecked(0.9, 0.3, 0.1, 1.));
 				let mut item = Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
 				graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&blur));
-				evaluate_raster_effects(item).element().data.clone()
+				evaluate_raster_effects(item).element().unbaked_pixels().data.clone()
 			};
 
 			let (plain, masked) = (blurred(Graphic::default()), blurred(Graphic::from(Color::WHITE)));
@@ -1624,10 +1626,10 @@ mod tests {
 		graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&mask));
 		let evaluated = evaluate_raster_effects(item);
 		let image = evaluated.element();
-		assert_eq!((image.width, image.height), (10, 10), "a mask paints nothing past the image");
+		assert_eq!((image.width(), image.height()), (10, 10), "a mask paints nothing past the image");
 
 		// The feather finds the mask's edge where the image ends, about 0.6 shown half a pixel within it, rather than an edge extended past it
-		let alpha_at = |x: u32, y: u32| image.data[(y * image.width + x) as usize].a();
+		let alpha_at = |x: u32, y: u32| image.unbaked_pixels().data[(y * image.width() + x) as usize].a();
 		assert!((0.5..0.7).contains(&alpha_at(0, 5)), "{}", alpha_at(0, 5));
 		assert!(alpha_at(5, 5) > 0.9, "{}", alpha_at(5, 5));
 	}
@@ -1699,9 +1701,9 @@ mod tests {
 			// The image's outermost pixels are clear, so none of the fade is cut at its edge
 			let evaluated = evaluate_raster_effects(item);
 			let raster = evaluated.element();
-			let (width, height) = (raster.width as usize, raster.height as usize);
+			let (width, height) = (raster.width() as usize, raster.height() as usize);
 			let outermost = (0..width * height).filter(|index| index % width == 0 || index % width == width - 1 || index / width == 0 || index / width == height - 1);
-			let worst = outermost.map(|index| raster.data[index].a()).fold(0., f32::max);
+			let worst = outermost.map(|index| raster.unbaked_pixels().data[index].a()).fold(0., f32::max);
 			assert!(worst < 1e-3, "{style:?} at {bend} ends at a hard edge with alpha {worst} on a {width} by {height} image");
 		}
 	}
@@ -1723,8 +1725,8 @@ mod tests {
 		let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
 		let raster = evaluated.element();
 
-		let across = |x: u32| placement.transform_point2(DVec2::new((x as f64 + 0.5) / raster.width as f64, 0.)).x;
-		let opaque_columns = (0..raster.width).filter(|&x| (0..raster.height).any(|y| raster.data[(y * raster.width + x) as usize].a() > 0.5));
+		let across = |x: u32| placement.transform_point2(DVec2::new((x as f64 + 0.5) / raster.width() as f64, 0.)).x;
+		let opaque_columns = (0..raster.width()).filter(|&x| (0..raster.height()).any(|y| raster.unbaked_pixels().data[(y * raster.width() + x) as usize].a() > 0.5));
 		let (left, right) = opaque_columns.fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), x| (left.min(across(x)), right.max(across(x))));
 		assert!((-1.0..10.).contains(&left) && (150.0..161.).contains(&right), "the arc spans {left} to {right}");
 	}
@@ -1759,8 +1761,8 @@ mod tests {
 			}
 			let evaluated = evaluate_raster_effects(item);
 			let raster = evaluated.element();
-			let (width, height) = (raster.width as usize, raster.height as usize);
-			let alpha = |x: usize| raster.data[(height / 2) * width + x].a();
+			let (width, height) = (raster.width() as usize, raster.height() as usize);
+			let alpha = |x: usize| raster.unbaked_pixels().data[(height / 2) * width + x].a();
 
 			// The white map reaches past the shadow, so the shadow's far edge is soft
 			let far_edge = (width - 20) / 2 + 50;
@@ -1785,7 +1787,7 @@ mod tests {
 			let mut item = Item::new_from_element(Raster::new_cpu(Image::new(32, 32, Color::from_rgbaf32_unchecked(0.5, 0.5, 0.5, 1.)))).with_attribute(ATTR_TRANSFORM, placement);
 			graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(operation));
 			item.set_attribute(ATTR_TRANSFORM, later * placement);
-			evaluate_raster_effects(item).element().data.clone()
+			evaluate_raster_effects(item).element().unbaked_pixels().data.clone()
 		};
 
 		// Each of the image's pixels takes the same part of the field wherever the later transform moves it and however it scales it
@@ -1824,7 +1826,7 @@ mod tests {
 			let mut item = Item::new_from_element(Raster::new_cpu(Image { width: 24, height: 24, data })).with_attribute(ATTR_TRANSFORM, placement);
 			graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(operation));
 			item.set_attribute(ATTR_TRANSFORM, later * placement);
-			evaluate_raster_effects(item).element().data.clone()
+			evaluate_raster_effects(item).element().unbaked_pixels().data.clone()
 		};
 
 		// Each of the image's pixels blurs alike however the later transform scales and turns it
@@ -1862,8 +1864,8 @@ mod tests {
 		let pixel_at = |item: &Item<Raster<CPU>>, point: DVec2| {
 			let raster = item.element();
 			let placement: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
-			let pixel = (DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse()).transform_point2(point);
-			raster.data[pixel.y as usize * raster.width as usize + pixel.x as usize]
+			let pixel = (DAffine2::from_scale(DVec2::new(raster.width() as f64, raster.height() as f64)) * placement.inverse()).transform_point2(point);
+			raster.unbaked_pixels().data[pixel.y as usize * raster.width() as usize + pixel.x as usize]
 		};
 
 		// The spin leaves the pixel at its center as it is and smears a little of it into its neighbors
@@ -1881,7 +1883,10 @@ mod tests {
 		let moved = DAffine2::from_translation(DVec2::new(37.5, -12.25)) * placement;
 		for stamped_at in [placement, moved] {
 			let blurred = evaluated(stamped_at, moved);
-			assert!(blurred.element().data == still.element().data, "stamped at {stamped_at}, the moved image blurs differently");
+			assert!(
+				blurred.element().unbaked_pixels().data == still.element().unbaked_pixels().data,
+				"stamped at {stamped_at}, the moved image blurs differently"
+			);
 		}
 	}
 
@@ -1906,9 +1911,9 @@ mod tests {
 		graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&outline));
 		let evaluated = evaluate_raster_effects(item);
 		let raster = evaluated.element();
-		let width = raster.width as usize;
+		let width = raster.width() as usize;
 		let margin = (width - 20) / 2;
-		let gray = |x: usize| raster.data[(margin + 10) * width + x].to_gamma_srgb_channels()[0];
+		let gray = |x: usize| raster.unbaked_pixels().data[(margin + 10) * width + x].to_gamma_srgb_channels()[0];
 
 		// The first pixel outside lies half a pixel past the edge, (7 - 0.5) / 8 across, and the band's last lies 5.5 past it
 		assert!((gray(margin - 1) - 207. / 255.).abs() < 1e-3, "the first pixel outside is {}", gray(margin - 1) * 255.);
@@ -1931,9 +1936,9 @@ mod tests {
 		graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&emboss));
 		let evaluated = evaluate_raster_effects(item);
 		let raster = evaluated.element();
-		let width = raster.width as usize;
+		let width = raster.width() as usize;
 		let margin = (width - 20) / 2;
-		let alpha = |x: usize| raster.data[(margin + 10) * width + x].a();
+		let alpha = |x: usize| raster.unbaked_pixels().data[(margin + 10) * width + x].a();
 
 		// An emboss of 10 spans 5 each way, so its slopes reach their foot 6 pixels out
 		assert!(alpha(margin - 3) > 0., "the slope beneath the content goes unshaded");
@@ -1987,12 +1992,12 @@ mod tests {
 		// The mean opacity of the glow's solid plateau, beside the content, and the clean and noisy renders
 		let plateau_mean = |pixels: u32| {
 			let (clean, noisy) = (glowing(0., pixels), glowing(50., pixels));
-			let width = clean.width as usize;
+			let width = clean.width() as usize;
 			let margin = (width - pixels as usize) / 2;
-			let plateau: Vec<usize> = (0..clean.data.len())
-				.filter(|&index| clean.data[index].a() > 0.999 && (index % width < margin || index % width >= width - margin))
+			let plateau: Vec<usize> = (0..clean.unbaked_pixels().data.len())
+				.filter(|&index| clean.unbaked_pixels().data[index].a() > 0.999 && (index % width < margin || index % width >= width - margin))
 				.collect();
-			let mean = plateau.iter().map(|&index| noisy.data[index].a() as f64).sum::<f64>() / plateau.len() as f64;
+			let mean = plateau.iter().map(|&index| noisy.unbaked_pixels().data[index].a() as f64).sum::<f64>() / plateau.len() as f64;
 			(mean, plateau.len(), clean, noisy)
 		};
 
@@ -2000,7 +2005,11 @@ mod tests {
 		let (mean, count, clean, noisy) = plateau_mean(40);
 		assert!(count > 500 && (mean - 0.875).abs() < 0.01, "{mean} over {count} pixels");
 		// Past the glow's reach, the noise adds nothing
-		assert!((0..clean.data.len()).filter(|&index| clean.data[index].a() == 0.).all(|index| noisy.data[index].a() == 0.));
+		assert!(
+			(0..clean.unbaked_pixels().data.len())
+				.filter(|&index| clean.unbaked_pixels().data[index].a() == 0.)
+				.all(|index| noisy.unbaked_pixels().data[index].a() == 0.)
+		);
 
 		// Zoomed out to four document pixels a pixel, each pixel averages its samples' opacities, keeping the same mean
 		let (mean, count, ..) = plateau_mean(10);
@@ -2031,14 +2040,14 @@ mod tests {
 
 		for scale in [1, 3] {
 			let (clean, noisy) = (glowing(0., scale), glowing(100., scale));
-			let width = clean.width as usize;
+			let width = clean.width() as usize;
 			let margin = (width - 40 * scale as usize) / 2;
 			// How many pixels the grain changes in the middle of the column at a depth in document pixels from the left edge
 			let ring = |depth: usize| {
 				(10 * scale as usize..30 * scale as usize)
 					.filter(|&offset| {
 						let index = (margin + offset) * width + margin + depth * scale as usize + scale as usize / 2;
-						clean.data[index] != noisy.data[index]
+						clean.unbaked_pixels().data[index] != noisy.unbaked_pixels().data[index]
 					})
 					.count()
 			};
@@ -2074,8 +2083,8 @@ mod tests {
 			let mut item = Item::new_from_element(Raster::new_cpu(Image::new(pixels, pixels, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(512.)));
 			graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&glow));
 			let raster = evaluate_raster_effects(item).element().clone();
-			let margin = (raster.width - pixels) as usize / 2;
-			move |x: usize, y: usize| raster.data[(margin + y) * raster.width as usize + margin + x].to_gamma_srgb_channels()
+			let margin = (raster.width() - pixels) as usize / 2;
+			move |x: usize, y: usize| raster.unbaked_pixels().data[(margin + y) * raster.width() as usize + margin + x].to_gamma_srgb_channels()
 		};
 
 		// Each pixel 32 wide away from the content's edge, against the average of the 32 by 32 pixels at full size it spans
@@ -2119,7 +2128,7 @@ mod tests {
 			let item = Item::new_from_element(Raster::new_cpu(Image::new(40, 40, Color::WHITE)))
 				.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(40.)))
 				.with_attribute(ATTR_EFFECTS, Effects::from_operations([glow]));
-			evaluate_raster_effects(item).element().data.clone()
+			evaluate_raster_effects(item).element().unbaked_pixels().data.clone()
 		};
 
 		// The grain raises about half the glow's pixels into view, each in the gradient's color
@@ -2149,8 +2158,8 @@ mod tests {
 
 		let evaluated = evaluate_raster_effects(item);
 		let raster = evaluated.element();
-		let width = raster.width as usize;
-		let pixel = |x: usize, y: usize| raster.data[y * width + x];
+		let width = raster.width() as usize;
+		let pixel = |x: usize, y: usize| raster.unbaked_pixels().data[y * width + x];
 
 		// The margin around the content lies outside it, which the shadow grows inward from
 		let margin = (width - 8) / 2;
@@ -2190,12 +2199,12 @@ mod tests {
 			let evaluated = evaluate_raster_effects(item);
 			let placement: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
 			let raster = evaluated.element();
-			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
+			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width() as f64, raster.height() as f64)) * placement.inverse();
 
 			// Black shading over opaque white leaves 1 minus its strength
 			for (column, expected) in opaque_columns.into_iter().zip(strengths) {
 				let point = document_to_pixels.transform_point2(DVec2::new(column as f64 + 0.5, 1.5)).floor();
-				let [red, _, _, alpha] = raster.data[point.y as usize * raster.width as usize + point.x as usize].to_gamma_srgb_channels();
+				let [red, _, _, alpha] = raster.unbaked_pixels().data[point.y as usize * raster.width() as usize + point.x as usize].to_gamma_srgb_channels();
 				let strength = 1. - red;
 				assert!(
 					(strength - expected).abs() < 1e-4 && alpha > 0.9999,
@@ -2231,7 +2240,7 @@ mod tests {
 
 		let evaluated = evaluate_raster_effects(item);
 		let raster = evaluated.element();
-		let (left, right) = (raster.data[0], raster.data[raster.width as usize - 1]);
+		let (left, right) = (raster.unbaked_pixels().data[0], raster.unbaked_pixels().data[raster.width() as usize - 1]);
 		assert!(left.r() > right.r(), "the inverted gradient runs from {left:?} to {right:?}");
 	}
 
@@ -2256,7 +2265,7 @@ mod tests {
 		};
 		stamp_effect(&mut item, Effect::new(&overlay));
 
-		let color = evaluate_raster_effects(item).element().data[0];
+		let color = evaluate_raster_effects(item).element().unbaked_pixels().data[0];
 		assert!(color.r() > 0.05 && color.r() < 0.95, "half the black paint leaves {color:?}");
 	}
 
@@ -2340,7 +2349,15 @@ mod tests {
 			[red * alpha, green * alpha, blue * alpha, alpha]
 		};
 		let evaluated = |color: Color, fill: f64, radius: f64, overlapping: bool| evaluate_raster_effects(halftone_over_shadows(color, fill, radius, overlapping));
-		let evaluate = |color: Color, fill: f64, radius: f64, overlapping: bool| evaluated(color, fill, radius, overlapping).element().data.iter().map(premultiplied).collect::<Vec<_>>();
+		let evaluate = |color: Color, fill: f64, radius: f64, overlapping: bool| {
+			evaluated(color, fill, radius, overlapping)
+				.element()
+				.unbaked_pixels()
+				.data
+				.iter()
+				.map(premultiplied)
+				.collect::<Vec<_>>()
+		};
 		let assert_alike = |actual: Vec<[f32; 4]>, expected: Vec<[f32; 4]>, tolerance: f32, case: &str| {
 			for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
 				let close = (0..4).all(|channel| (actual[channel] - expected[channel]).abs() < tolerance);
@@ -2363,10 +2380,10 @@ mod tests {
 		// Where the tone shows, white content at no fill shows the opaque black shadow beneath it, and the red one over that where it overlaps
 		let toned = evaluated(Color::WHITE, 0., 1., true);
 		let (raster, placement) = (toned.element(), toned.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM));
-		let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
+		let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width() as f64, raster.height() as f64)) * placement.inverse();
 		for ([x, y], expected) in [([2, 2], [0., 0., 0., 1.]), ([20, 20], [0.6, 0., 0., 1.])] {
 			let pixel = document_to_pixels.transform_point2(DVec2::new(x as f64 + 0.5, y as f64 + 0.5)).floor();
-			let actual = premultiplied(&raster.data[pixel.y as usize * raster.width as usize + pixel.x as usize]);
+			let actual = premultiplied(&raster.unbaked_pixels().data[pixel.y as usize * raster.width() as usize + pixel.x as usize]);
 			let close = (0..4).all(|channel| (actual[channel] - expected[channel]).abs() < 1e-3);
 			assert!(close, "content pixel ({x}, {y}) shows {actual:?} rather than {expected:?}");
 		}
@@ -2380,7 +2397,7 @@ mod tests {
 			let item = Item::new_from_element(Raster::new_cpu(Image::new(16, 16, Color::WHITE)))
 				.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(16.)))
 				.with_attribute(ATTR_EFFECTS, Effects::from_operations(operations));
-			evaluate_raster_effects(item).element().data.clone()
+			evaluate_raster_effects(item).element().unbaked_pixels().data.clone()
 		};
 		let shadow = EffectOperation::default_for(EffectKind::DropShadow);
 		let inner_shadow = EffectOperation::default_for(EffectKind::InnerShadow);
@@ -2438,7 +2455,7 @@ mod tests {
 			let item = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, color)))
 				.with_attribute(ATTR_EFFECTS, Effects::from_operations([overlay]))
 				.with_attribute(ATTR_OPACITY_FILL, fill as f64);
-			let [red, green, blue, actual_alpha] = evaluate_raster_effects(item).element().data[0].to_gamma_srgb_channels();
+			let [red, green, blue, actual_alpha] = evaluate_raster_effects(item).element().unbaked_pixels().data[0].to_gamma_srgb_channels();
 
 			// For PSD interop, the faded content and the piece stack as layers over nothing within the share, which then scales the stack
 			let faded = content.map(|channel| channel * fill).into_iter().chain([fill]).collect::<Vec<_>>();
@@ -2508,7 +2525,7 @@ mod tests {
 						.with_attribute(ATTR_TRANSFORM, transform)
 						.with_attribute(ATTR_EFFECTS, Effects::from_operations([operation.clone()]));
 					let evaluated = evaluate_raster_effects(item);
-					assert!(evaluated.element().data.iter().all(|color| color.a().is_finite()), "{operation:?} at {index}");
+					assert!(evaluated.element().unbaked_pixels().data.iter().all(|color| color.a().is_finite()), "{operation:?} at {index}");
 				}
 			}
 		}
@@ -2528,7 +2545,7 @@ mod tests {
 			phase: 0.,
 		};
 		graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&halftone));
-		evaluate_raster_effects(item).element().data.clone()
+		evaluate_raster_effects(item).element().unbaked_pixels().data.clone()
 	}
 
 	#[test]
@@ -2571,7 +2588,7 @@ mod tests {
 			.for_each(|operation| graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(operation)));
 
 		let evaluated = evaluate_raster_effects(item);
-		assert!(evaluated.element().data.iter().all(|color| color.a() < 1e-5));
+		assert!(evaluated.element().unbaked_pixels().data.iter().all(|color| color.a() < 1e-5));
 	}
 
 	#[test]
@@ -2596,7 +2613,7 @@ mod tests {
 		.for_each(|operation| graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(operation)));
 
 		let evaluated = evaluate_raster_effects(item);
-		assert!(evaluated.element().data.iter().all(|color| color.a() < 1e-5));
+		assert!(evaluated.element().unbaked_pixels().data.iter().all(|color| color.a() < 1e-5));
 	}
 
 	#[test]
@@ -2631,7 +2648,7 @@ mod tests {
 				);
 
 			let evaluated = evaluate_raster_effects(item);
-			let alphas: Vec<f32> = evaluated.element().data.iter().map(|color| color.a()).collect();
+			let alphas: Vec<f32> = evaluated.element().unbaked_pixels().data.iter().map(|color| color.a()).collect();
 			assert!(
 				alphas.iter().all(|&alpha| alpha > 0.999),
 				"the least alpha with {edge_mode:?} is {}",
@@ -2664,7 +2681,7 @@ mod tests {
 		graphic_types::stamp_effect(&mut item, graphic_types::Effect::new(&displace));
 
 		let evaluated = evaluate_raster_effects(item);
-		evaluated.element().data.iter().map(|color| color.to_gamma_srgb_channels()[0]).collect()
+		evaluated.element().unbaked_pixels().data.iter().map(|color| color.to_gamma_srgb_channels()[0]).collect()
 	}
 
 	#[test]

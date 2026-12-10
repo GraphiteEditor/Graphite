@@ -499,7 +499,7 @@ impl NodeRuntime {
 		if let Some(RenderOutput { data, .. }) = result.render_output()
 			&& let RenderOutputType::Texture(texture) = data
 		{
-			let (buffer, width, height) = self.read_back(texture.clone()).await.to_flat_u8();
+			let (buffer, width, height) = self.read_back(texture.clone()).await.unbaked_pixels().to_flat_u8();
 			*data = RenderOutputType::Buffer { data: buffer, width, height };
 		}
 		self.send_export(id, result);

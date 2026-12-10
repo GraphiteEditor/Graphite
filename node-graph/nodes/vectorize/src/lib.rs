@@ -9,7 +9,7 @@ use core_types::runtime::Runtime;
 use core_types::{ATTR_TRANSFORM, CacheHash, Ctx, Poll, RuntimeHandle, SourceId};
 use glam::{DAffine2, DVec2};
 use graphic_types::Graphic;
-use raster_types::{CPU, Raster};
+use raster_types::Pixels;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
@@ -41,8 +41,7 @@ const BROWSER_MAX_MEGABYTES: f64 = 1000.;
 fn vectorize(
 	_: impl Ctx,
 	/// The image to trace.
-	#[baked]
-	image: Item<Raster<CPU>>,
+	image: Item<Pixels>,
 	/// How much detail to keep, as a multiple of the default level read from how busy the image is. Higher values spend more segments on smaller features.
 	#[default(1.)]
 	#[hard(0.01..)]
@@ -107,7 +106,7 @@ fn vectorize(
 }
 
 /// Runs one slice of the trace held in `slot`, starting a new trace if `slot` holds none for these inputs.
-fn trace_slice(image: &Item<Raster<CPU>>, detail: f64, tolerance: f64, stages: ollev::Stages, max_pixels: Option<usize>, slot: &TraceSlot, slice: Duration) -> Poll<List<Graphic>> {
+fn trace_slice(image: &Item<Pixels>, detail: f64, tolerance: f64, stages: ollev::Stages, max_pixels: Option<usize>, slot: &TraceSlot, slice: Duration) -> Poll<List<Graphic>> {
 	if image.element().width == 0 || image.element().height == 0 {
 		slot.clear();
 		return Poll::Final(List::new());
@@ -152,23 +151,24 @@ mod test {
 	use super::*;
 	use core_types::Color;
 	use core_types::runtime::{AsyncRuntime, Spawn, Task};
-	use raster_types::Image;
+	use raster_types::{Image, Raster};
 	use std::sync::{Arc, Mutex};
 	use std::task::{Context, Waker};
 
 	/// An image of `width` by `height` pixels colored by `color` at each pixel's column and row.
-	fn raster(width: u32, height: u32, color: impl Fn(u32, u32) -> Color) -> Item<Raster<CPU>> {
+	fn raster(width: u32, height: u32, color: impl Fn(u32, u32) -> Color) -> Item<Pixels> {
 		let data = (0..width * height).map(|index| color(index % width, index / width)).collect();
-		Item::new_from_element(Raster::new_cpu(Image { width, height, data }))
+		// Made without effects, so its pixels need no baking
+		Item::new_from_element(Pixels::from_baked(Raster::new_cpu(Image { width, height, data })))
 	}
 
 	/// One slice of `image` traced at default settings by the node holding `slot`.
-	fn slice(image: &Item<Raster<CPU>>, slot: &TraceSlot) -> Poll<List<Graphic>> {
+	fn slice(image: &Item<Pixels>, slot: &TraceSlot) -> Poll<List<Graphic>> {
 		trace_slice(image, 1., 1., ollev::Stages::ALL, None, slot, SLICE)
 	}
 
 	/// The shapes traced from `image` at `detail` and `tolerance` by a node of its own, slice by slice.
-	fn trace(image: &Item<Raster<CPU>>, detail: f64, tolerance: f64) -> List<Graphic> {
+	fn trace(image: &Item<Pixels>, detail: f64, tolerance: f64) -> List<Graphic> {
 		let slot = TraceSlot::default();
 		loop {
 			match trace_slice(image, detail, tolerance, ollev::Stages::ALL, None, &slot, SLICE) {
@@ -182,7 +182,7 @@ mod test {
 	const DARK: Color = Color::from_rgbaf32_unchecked(0.05, 0.1, 0.4, 1.);
 
 	/// A dark ring from `inner` to `inner + width` pixels out from the middle of a light square of `size` pixels.
-	fn ring(size: u32, inner: f64, width: f64) -> Item<Raster<CPU>> {
+	fn ring(size: u32, inner: f64, width: f64) -> Item<Pixels> {
 		let center = size as f64 / 2.;
 		raster(size, size, |x, y| {
 			let distance = DVec2::new(x as f64 + 0.5, y as f64 + 0.5).distance(DVec2::splat(center));
@@ -226,7 +226,7 @@ mod test {
 	}
 
 	/// Shapes partly over one another: rings, a disc and a ramp, enough to keep a trace busy for many short slices.
-	fn busy(size: u32) -> Item<Raster<CPU>> {
+	fn busy(size: u32) -> Item<Pixels> {
 		let center = DVec2::splat(size as f64 / 2.);
 		raster(size, size, |x, y| {
 			let point = DVec2::new(x as f64 + 0.5, y as f64 + 0.5);
@@ -349,7 +349,7 @@ mod test {
 	const SOURCE: SourceId = SourceId(7);
 
 	/// One evaluation of the node holding `slot` on `image`, with every stage on.
-	fn evaluate(slot: &TraceSlot, image: &Item<Raster<CPU>>, runtime: &AsyncRuntime) -> Poll<List<Graphic>> {
+	fn evaluate(slot: &TraceSlot, image: &Item<Pixels>, runtime: &AsyncRuntime) -> Poll<List<Graphic>> {
 		let one = || Item::new_from_element(1.);
 		let on = || Item::new_from_element(true);
 		vectorize(

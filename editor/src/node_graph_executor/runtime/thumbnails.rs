@@ -195,7 +195,7 @@ impl Thumbnails {
 	#[cfg(all(target_family = "wasm", feature = "wasm"))]
 	async fn show_atlas(&mut self, layout: &ThumbnailAtlasLayout, shown: &[(usize, NodeId)], atlas: Texture, executor: &wgpu_executor::WgpuExecutor, responses: &mut VecDeque<FrontendMessage>) {
 		let raster = Raster::new_gpu(atlas).convert(Footprint::BOUNDLESS, executor.clone()).await;
-		let (pixels, _, _) = raster.to_flat_u8();
+		let (pixels, _, _) = raster.unbaked_pixels().to_flat_u8();
 
 		for &(index, layer) in shown {
 			let cell_pixels = layout.cell_pixels(&pixels, index);
@@ -215,7 +215,7 @@ impl Thumbnails {
 	#[cfg(not(all(target_family = "wasm", feature = "wasm")))]
 	async fn show_atlas(&mut self, layout: &ThumbnailAtlasLayout, shown: &[(usize, NodeId)], atlas: Texture, executor: &wgpu_executor::WgpuExecutor, responses: &mut VecDeque<FrontendMessage>) {
 		let raster = Raster::new_gpu(atlas).convert(Footprint::BOUNDLESS, executor.clone()).await;
-		let (pixels, _, _) = raster.to_flat_u8();
+		let (pixels, _, _) = raster.unbaked_pixels().to_flat_u8();
 
 		for &(index, layer) in shown {
 			self.sent.insert(layer);

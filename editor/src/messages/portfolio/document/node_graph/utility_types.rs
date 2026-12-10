@@ -38,6 +38,8 @@ impl FrontendGraphDataType {
 			// A generator draws pixels like an image, at whatever resolution is needed
 			"Generator" => Self::Raster,
 			raster if raster.starts_with("Raster") => Self::Raster,
+			// A node reading pixels takes an image wire, which reaches it with its effects carried out
+			"Pixels" => Self::Raster,
 			_ => Self::General,
 		}
 	}

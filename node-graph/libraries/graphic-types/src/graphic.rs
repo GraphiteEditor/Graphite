@@ -777,7 +777,7 @@ impl Graphic {
 	pub fn draws_nothing(&self) -> bool {
 		use raster_types::Storage;
 
-		let no_pixels = |raster: &Raster<CPU>| raster.width == 0 || raster.height == 0;
+		let no_pixels = |raster: &Raster<CPU>| raster.width() == 0 || raster.height() == 0;
 		match self {
 			Graphic::Graphic(item) => item.element().draws_nothing(),
 			Graphic::GraphicList(list) => list.iter_element_values().all(Graphic::draws_nothing),

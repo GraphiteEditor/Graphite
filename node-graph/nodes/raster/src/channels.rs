@@ -137,7 +137,7 @@ mod tests {
 		for (channel, output) in [red, green, blue, alpha].into_iter().enumerate() {
 			assert_eq!(output.attributes().iter_any().count(), 0, "the envelope stays empty");
 			let raster = lone_image(&output);
-			assert_eq!(raster.element().data, pixels, "the pixels are left alone");
+			assert_eq!(raster.element().unbaked_pixels().data, pixels, "the pixels are left alone");
 			let effects = raster.attribute::<Effects>(ATTR_EFFECTS).cloned().unwrap_or_default();
 
 			for pixel in pixels {

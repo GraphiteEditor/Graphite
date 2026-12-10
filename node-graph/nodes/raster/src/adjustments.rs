@@ -1466,7 +1466,13 @@ mod tests {
 
 		let desaturated = raster_kernels::evaluate_raster_effects(desaturate((), square, DesaturateMethod::default().into()));
 
-		let shaded = desaturated.element().data.iter().filter(|pixel| pixel.a() > 0.5 && pixel.r() < 0.99).collect::<Vec<_>>();
+		let shaded = desaturated
+			.element()
+			.unbaked_pixels()
+			.data
+			.iter()
+			.filter(|pixel| pixel.a() > 0.5 && pixel.r() < 0.99)
+			.collect::<Vec<_>>();
 		assert!(!shaded.is_empty(), "the shadow was carried out");
 		assert!(shaded.iter().all(|pixel| (pixel.r() - pixel.g()).abs() < 0.01), "the shadow stayed red");
 	}
@@ -2169,8 +2175,8 @@ mod tests {
 		// Just outside the square, the blur's faint white becomes opaque white, where making it opaque first would have blurred in black
 		let transform: DAffine2 = result.attribute_cloned_or_default(ATTR_TRANSFORM);
 		let raster = result.element();
-		let pixel = (DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * transform.inverse()).transform_point2(DVec2::new(4.5, 10.5));
-		let color = raster.data[pixel.y as usize * raster.width as usize + pixel.x as usize];
+		let pixel = (DAffine2::from_scale(DVec2::new(raster.width() as f64, raster.height() as f64)) * transform.inverse()).transform_point2(DVec2::new(4.5, 10.5));
+		let color = raster.unbaked_pixels().data[pixel.y as usize * raster.width() as usize + pixel.x as usize];
 		assert_eq!(color.a(), 1.);
 		assert!(color.r() > 0.99 && color.g() > 0.99 && color.b() > 0.99, "expected white, got {color:?}");
 	}

@@ -11,7 +11,7 @@ pub use graph_craft::document::value::RenderOutputType;
 #[cfg(target_family = "wasm")]
 pub use graphene_canvas_utils as canvas_utils;
 use graphic_types::Graphic;
-use graphic_types::raster_types::{CPU, Raster};
+use graphic_types::raster_types::{CPU, Pixels, Raster};
 use graphic_types::raster_types::{Image, ImageError};
 use rendering::{Render, RenderParams};
 use std::sync::Arc;
@@ -171,7 +171,7 @@ fn string_to_bytes(_: impl Ctx, string: Item<String>) -> Item<Resource> {
 
 /// Converts extracted raw RGBA pixel data from an input image. Each pixel becomes 4 sequential bytes. Useful for transmission over HTTP or writing to files.
 #[node_macro::node(category("Data: I/O"), icon("NodeImageToBytes"), name("Image to Bytes"))]
-fn image_to_bytes(_: impl Ctx, #[baked] image: Item<Raster<CPU>>) -> Item<Resource> {
+fn image_to_bytes(_: impl Ctx, image: Item<Pixels>) -> Item<Resource> {
 	let bytes: Vec<u8> = image
 		.element()
 		.data
@@ -369,7 +369,7 @@ mod tests {
 		let area = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), 0., DVec2::splat(500.));
 		let output = rasterize_with_vello(left_half_red(), area, UVec2::splat(4), executor).await.expect("Rasterize should render");
 
-		let image = output.iter_element_values().next().expect("Rasterize should output one image").data();
+		let image = output.iter_element_values().next().expect("Rasterize should output one image").unbaked_pixels();
 		assert_eq!((image.width, image.height), (4, 4));
 		assert_first_row_red_up_to(image, 2);
 	}
@@ -382,7 +382,7 @@ mod tests {
 		let area = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), std::f64::consts::FRAC_PI_2, DVec2::splat(500.));
 		let output = rasterize_with_vello(left_half_red(), area, UVec2::splat(4), executor).await.expect("Rasterize should render");
 
-		let image = output.iter_element_values().next().expect("Rasterize should output one image").data();
+		let image = output.iter_element_values().next().expect("Rasterize should output one image").unbaked_pixels();
 		for y in 0..image.height {
 			for x in 0..image.width {
 				let red = image.data[(y * image.width + x) as usize].a() > 0.5;
@@ -404,7 +404,7 @@ mod tests {
 
 		assert_eq!(output.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, 0), footprint_transform);
 
-		let image = output.element(0).expect("Rasterize should output one image").data();
+		let image = output.element(0).expect("Rasterize should output one image").unbaked_pixels();
 		assert_eq!((image.width, image.height), (4, 2));
 		assert_first_row_red_up_to(image, 2);
 	}

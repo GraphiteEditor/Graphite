@@ -199,11 +199,11 @@ impl Preprocessor {
 		let node_registry = core_types::registry::NODE_REGISTRY.lock().unwrap();
 		let node_metadata = core_types::registry::NODE_METADATA.lock().unwrap();
 
-		// The node baking an input is async, so it takes the executor, runtime, and source ID after the wire
+		// The adapter baking an image into `Pixels` is async, so it takes the executor, runtime, and source ID after the wire
 		let bake_environment: Vec<NodeInput> = match node_metadata.get(&bake::bake::IDENTIFIER) {
 			Some(metadata) => node_inputs(&metadata.fields, const { &NodeIOTypes::empty() }).into_iter().skip(1).collect(),
 			None => {
-				error!("The node baking `#[baked]` inputs has no metadata, so it can't be given its executor, runtime, and source ID");
+				error!("The adapter baking images into `Pixels` has no metadata, so it can't be given its executor, runtime, and source ID");
 				Vec::new()
 			}
 		};
@@ -265,17 +265,14 @@ impl Preprocessor {
 				.take(input_count)
 				.enumerate()
 				.map(|(i, inputs)| {
-					// A `#[baked]` input gets the image wired into it through the node carrying out its pending effects, rather than an input adapter
-					let baked = fields.get(i).is_some_and(|field| field.baked);
-					let converter = if baked { Some(bake::BAKED_INPUT) } else { input_adapter_identifier(inputs, into_node_registry) };
-
-					if let Some(converter) = converter {
+					if let Some(converter) = input_adapter_identifier(inputs, into_node_registry) {
 						generated_nodes += 1;
 						let mut original_location = OriginalLocation::default();
 						original_location.auto_convert_index = Some(i);
 
 						let mut converter_inputs = vec![NodeInput::import(generic!(X), i)];
-						if baked {
+						// A `Pixels` input gets the image wired into it through the adapter carrying out its pending effects on the GPU
+						if converter == bake::PIXELS_ADAPTER {
 							converter_inputs.extend(bake_environment.iter().cloned());
 						}
 

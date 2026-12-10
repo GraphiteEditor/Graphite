@@ -5932,7 +5932,7 @@ fn render_raster_cpu_item_svg(item: ItemRef<'_, Raster<CPU>>, render: &mut SvgRe
 	let compositing = item.compositing(render_params, transform);
 	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
-	if image.data.is_empty() {
+	if image.width() == 0 || image.height() == 0 {
 		return;
 	}
 
@@ -5979,7 +5979,7 @@ pub(crate) fn render_raster_cpu_image_svg(image: &Raster<CPU>, transform: DAffin
 	if render_params.to_canvas() {
 		// An image drawn smaller than its pixels is sent at a resolution halved enough times to still cover each screen pixel
 		let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
-		let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
+		let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width() as f64, image.height() as f64));
 		let (largest_scale, _) = singular_values(image_to_screen);
 		let halvings = if largest_scale > 0. {
 			(1. / largest_scale).log2().floor().clamp(0., MAX_CANVAS_HALVINGS as f64) as u32
@@ -5993,7 +5993,7 @@ pub(crate) fn render_raster_cpu_image_svg(image: &Raster<CPU>, transform: DAffin
 		render.parent_tag(
 			"foreignObject",
 			|attributes| {
-				let size = DVec2::new(image.width as f64, image.height as f64);
+				let size = DVec2::new(image.width() as f64, image.height() as f64);
 
 				let matrix = transform * DAffine2::from_scale(1. / size);
 				let matrix = format_transform_matrix(matrix);
@@ -6052,7 +6052,7 @@ pub fn leading_raster_adjustments(item: &Item<Raster<CPU>>) -> Vec<Adjustment> {
 /// Draws one item of CPU raster content into the Vello scene.
 fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };
-	if image.data.is_empty() {
+	if image.width() == 0 || image.height() == 0 {
 		return;
 	}
 
@@ -6065,7 +6065,7 @@ fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut V
 	let mut remaining_effects = Effects::default();
 	let (leading_adjustments, split_compositing) = compositing.split_leading_adjustments(&mut remaining_effects);
 	let changes_alpha = leading_adjustments.iter().any(|adjustment| !raster_kernels::adjustments::preserves_alpha(adjustment));
-	let fits_texture_copy = image.width as u64 * image.height as u64 <= MAX_ADJUSTED_TEXTURE_PIXELS;
+	let fits_texture_copy = image.width() as u64 * image.height() as u64 <= MAX_ADJUSTED_TEXTURE_PIXELS;
 	let adjusted_image;
 	let (image, adjustments, compositing) = if leading_adjustments.is_empty() || !(changes_alpha || fits_texture_copy) {
 		(image, Vec::new(), compositing)
@@ -6105,7 +6105,7 @@ fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut V
 		return;
 	}
 
-	let image_transform = transform * transform_attribute * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
+	let image_transform = transform * transform_attribute * DAffine2::from_scale(1. / DVec2::new(image.width() as f64, image.height() as f64));
 	let sampler = peniko::ImageSampler::new().with_extend(peniko::Extend::Pad);
 
 	let item_bounds = || RenderBoundingBox::Rectangle((transform * transform_attribute * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box());
@@ -8665,7 +8665,7 @@ mod tests {
 		});
 		let (raster, adjustments) = drawn.expect("the image is drawn");
 		assert!(adjustments.is_empty(), "the texture takes no adjustments of its own");
-		assert_eq!(raster.data[0], raster_kernels::adjustments::adjust_color(&Adjustment::Invert, hidden.with_alpha(1.)));
+		assert_eq!(raster.unbaked_pixels().data[0], raster_kernels::adjustments::adjust_color(&Adjustment::Invert, hidden.with_alpha(1.)));
 	}
 
 	#[test]
@@ -9549,7 +9549,7 @@ mod tests {
 		let canvases = |render_params: &RenderParams| {
 			let mut render = SvgRender::new();
 			List::new_from_item(item.clone()).render_svg(&mut render, render_params);
-			render.image_data.values().map(|canvas| (canvas.raster.width, canvas.raster.height)).collect::<Vec<_>>()
+			render.image_data.values().map(|canvas| (canvas.raster.width(), canvas.raster.height())).collect::<Vec<_>>()
 		};
 
 		// Without a view to fit, a pattern filling the plane has no part to draw, so its markup depends on the view
@@ -9614,7 +9614,7 @@ mod tests {
 		};
 		let mut render = SvgRender::new();
 		List::new_from_item(with_effects(vec![blur])).render_svg(&mut render, &in_view);
-		let sizes: Vec<_> = render.image_data.values().map(|canvas| (canvas.raster.width, canvas.raster.height)).collect();
+		let sizes: Vec<_> = render.image_data.values().map(|canvas| (canvas.raster.width(), canvas.raster.height())).collect();
 		let grown = 25. + 2. * reach;
 		assert!(matches!(sizes[..], [(width, height)] if width == height && (width as f64 - grown).abs() <= 1.), "{sizes:?} for {grown}");
 		assert!(render.svg_defs.contains("<filter"), "{}", render.svg_defs);
@@ -9624,7 +9624,7 @@ mod tests {
 			let mut render = SvgRender::new();
 			List::new_from_item(with_effects(effects)).render_svg(&mut render, &in_view);
 			(
-				render.image_data.values().map(|canvas| (canvas.raster.width, canvas.raster.height)).collect::<Vec<_>>(),
+				render.image_data.values().map(|canvas| (canvas.raster.width(), canvas.raster.height())).collect::<Vec<_>>(),
 				render.svg_defs,
 			)
 		};
@@ -9754,7 +9754,7 @@ mod tests {
 		let group = Item::new_from_element(Graphic::GeneratorList(List::new_from_element(Generator::Mandelbrot))).with_attribute(ATTR_EFFECTS, Effects::from_operations([mask, blur]));
 		let mut render = SvgRender::new();
 		List::new_from_item(group).render_svg(&mut render, &render_params);
-		let sizes: Vec<_> = render.image_data.values().map(|canvas| (canvas.raster.width, canvas.raster.height)).collect();
+		let sizes: Vec<_> = render.image_data.values().map(|canvas| (canvas.raster.width(), canvas.raster.height())).collect();
 		let grown = (96. + 2. * reach, 64. + 2. * reach);
 		assert!(
 			matches!(sizes[..], [(width, height)] if (width as f64 - grown.0).abs() <= 1. && (height as f64 - grown.1).abs() <= 1.),
@@ -9794,7 +9794,7 @@ mod tests {
 		let [canvas] = first.values().collect::<Vec<_>>()[..] else {
 			panic!("expected one canvas, got {}", first.len())
 		};
-		let [red, green, blue, _] = canvas.raster.data[0].to_gamma_srgb_channels();
+		let [red, green, blue, _] = canvas.raster.unbaked_pixels().data[0].to_gamma_srgb_channels();
 		assert!((red - green).abs() < 1e-3 && (green - blue).abs() < 1e-3, "expected gray, got {:?}", [red, green, blue]);
 		assert_eq!(render_canvas_images().keys().collect::<Vec<_>>(), first.keys().collect::<Vec<_>>());
 	}

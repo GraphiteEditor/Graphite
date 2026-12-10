@@ -424,6 +424,8 @@ pub fn make_type_user_readable(ty: &str) -> String {
 		.replace("Option<Arc<OwnedContextImpl>>", "Context")
 		.replace("Raster<CPU>", "Raster")
 		.replace("Raster<GPU>", "Raster")
+		// A node reading pixels takes an image wire, which reaches it with its effects carried out
+		.replace("Pixels", "Raster")
 		.replace("DAffine2", "Transform")
 		.replace("Affine2", "Transform")
 		.replace("DVec2", "Vec2")

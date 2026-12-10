@@ -1000,10 +1000,10 @@ impl TableItemLayout for Raster<CPU> {
 		"Raster"
 	}
 	fn identifier(&self) -> String {
-		format!("Raster ({} x {})", self.width, self.height)
+		format!("Raster ({} x {})", self.width(), self.height())
 	}
 	fn value_page(&self, _data: &mut LayoutData) -> Vec<LayoutGroup> {
-		let raster = self.data();
+		let raster = self.unbaked_pixels();
 
 		if raster.width == 0 || raster.height == 0 {
 			let widgets = vec![TextLabel::new("Image has no area").widget_instance()];

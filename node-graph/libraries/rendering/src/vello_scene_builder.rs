@@ -778,7 +778,7 @@ impl<'a> VelloSceneBuilder<'a> {
 	fn image_source(&mut self, image: SceneImage) -> Option<(ImageSource, Affine, (u32, u32))> {
 		let (width, height) = match &image {
 			SceneImage::Pixels(data) => (data.width, data.height),
-			SceneImage::Raster { raster, .. } => (raster.width, raster.height),
+			SceneImage::Raster { raster, .. } => (raster.width(), raster.height()),
 			SceneImage::Texture(texture) => (texture.width(), texture.height()),
 			SceneImage::Rendered(texture) => (texture.width(), texture.height()),
 			SceneImage::GeneratorTile { .. } => (GeneratorTile::SAMPLES, GeneratorTile::SAMPLES),

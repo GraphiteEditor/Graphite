@@ -600,7 +600,7 @@ impl ImageTextures {
 						upload_pixels(executor, queue, data.data.data(), data.width, data.height, data.alpha_type, max_texture_size)?
 					}
 					SceneImage::Raster { raster, .. } => {
-						let (pixels, width, height) = raster.to_flat_u8();
+						let (pixels, width, height) = raster.unbaked_pixels().to_flat_u8();
 						upload_pixels(executor, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?
 					}
 					SceneImage::Rendered(_) | SceneImage::Texture(_) | SceneImage::GeneratorTile { .. } => return None,
@@ -681,7 +681,7 @@ impl ImageTextures {
 		let source = match image_texture.adjustment_source.as_ref().and_then(TextureWeakRef::upgrade) {
 			Some(source) => Some(source),
 			None => {
-				let source = upload_adjustment_source(executor, queue, raster.data(), max_texture_size);
+				let source = upload_adjustment_source(executor, queue, raster.unbaked_pixels(), max_texture_size);
 				image_texture.adjustment_source = source.as_ref().map(Texture::downgrade);
 				source
 			}

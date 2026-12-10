@@ -160,21 +160,13 @@ mod cpu {
 
 	impl Storage for Raster<CPU> {
 		fn is_empty(&self) -> bool {
-			self.height == 0 || self.width == 0
+			self.0.image.height == 0 || self.0.image.width == 0
 		}
 	}
 
 	impl Raster<CPU> {
 		pub fn new_cpu(image: Image<Color>) -> Self {
 			Self::new(CPU(Arc::new(Buffer { image, ..Default::default() })))
-		}
-
-		pub fn data(&self) -> &Image<Color> {
-			self
-		}
-
-		pub fn data_mut(&mut self) -> &mut Image<Color> {
-			self
 		}
 
 		/// A reference to these pixels that doesn't keep them in memory.
@@ -185,8 +177,34 @@ mod cpu {
 			}
 		}
 
-		/// The pixels, copied only if another clone shares them.
-		pub fn into_data(self) -> Image<Color> {
+		/// How many pixels wide the image is, before the effects pending on it grow it.
+		pub fn width(&self) -> u32 {
+			self.0.image.width
+		}
+
+		/// How many pixels tall the image is, before the effects pending on it grow it.
+		pub fn height(&self) -> u32 {
+			self.0.image.height
+		}
+
+		/// The pixels as they were made, without the effects and fill pending on the item holding them.
+		/// Only for code carrying out those effects itself, like the renderer. A node reading pixels takes `Pixels`, which has them carried out.
+		pub fn unbaked_pixels(&self) -> &Image<Color> {
+			&self.0.image
+		}
+
+		/// Like [`Self::unbaked_pixels`], to change them beneath the effects pending on them. Copies the pixels if another clone shares them,
+		/// and drops their ID, PNG encoding, and derived pixels since they may change.
+		pub fn unbaked_pixels_mut(&mut self) -> &mut Image<Color> {
+			let buffer = Arc::make_mut(&mut self.storage.0);
+			*buffer.id.get_mut() = 0;
+			buffer.png_data_url = OnceLock::new();
+			buffer.derived.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
+			&mut buffer.image
+		}
+
+		/// Like [`Self::unbaked_pixels`], copied only if another clone shares them.
+		pub fn into_unbaked_pixels(self) -> Image<Color> {
 			Arc::try_unwrap(self.storage.0).map_or_else(|shared| shared.image.clone(), |buffer| buffer.image)
 		}
 
@@ -198,7 +216,7 @@ mod cpu {
 					use base64::Engine;
 
 					let preamble = "data:image/png;base64,";
-					let png = self.to_png();
+					let png = self.0.image.to_png();
 					let mut url = String::with_capacity(preamble.len() + png.len().div_ceil(3) * 4);
 					url.push_str(preamble);
 					base64::engine::general_purpose::STANDARD.encode_string(png, &mut url);
@@ -225,25 +243,6 @@ mod cpu {
 		}
 	}
 
-	impl Deref for CPU {
-		type Target = Image<Color>;
-
-		fn deref(&self) -> &Self::Target {
-			&self.0.image
-		}
-	}
-
-	impl DerefMut for CPU {
-		/// Copies the pixels if another clone shares them, and drops their ID, PNG encoding, and derived pixels since they may change.
-		fn deref_mut(&mut self) -> &mut Self::Target {
-			let buffer = Arc::make_mut(&mut self.0);
-			*buffer.id.get_mut() = 0;
-			buffer.png_data_url = OnceLock::new();
-			buffer.derived.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
-			&mut buffer.image
-		}
-	}
-
 	impl<'de> serde::Deserialize<'de> for Raster<CPU> {
 		fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
 		where
@@ -258,7 +257,7 @@ mod cpu {
 		where
 			S: serde::Serializer,
 		{
-			self.data().serialize(serializer)
+			self.0.image.serialize(serializer)
 		}
 	}
 
@@ -274,20 +273,20 @@ mod cpu {
 			assert!(Arc::ptr_eq(&copy.storage.0, &original.storage.0));
 
 			// Modifying the copy leaves the original's pixels and ID untouched
-			copy.data_mut().data[0] = Color::WHITE;
+			copy.unbaked_pixels_mut().data[0] = Color::WHITE;
 			assert_ne!(copy.buffer_id(), original.buffer_id());
-			assert_eq!(original.data().data[0], Color::BLACK);
-			assert_eq!(copy.data().data[0], Color::WHITE);
+			assert_eq!(original.unbaked_pixels().data[0], Color::BLACK);
+			assert_eq!(copy.unbaked_pixels().data[0], Color::WHITE);
 		}
 
 		#[test]
 		fn modifying_unshared_pixels_takes_a_new_id_in_place() {
 			let mut raster = Raster::new_cpu(Image::new(2, 2, Color::BLACK));
-			let (id, pixels) = (raster.buffer_id(), raster.data().data.as_ptr());
+			let (id, pixels) = (raster.buffer_id(), raster.unbaked_pixels().data.as_ptr());
 
-			raster.data_mut().data[0] = Color::WHITE;
+			raster.unbaked_pixels_mut().data[0] = Color::WHITE;
 			assert_ne!(raster.buffer_id(), id, "caches keyed by the old ID must not see the new pixels");
-			assert_eq!(raster.data().data.as_ptr(), pixels, "pixels nothing else shares are modified without a copy");
+			assert_eq!(raster.unbaked_pixels().data.as_ptr(), pixels, "pixels nothing else shares are modified without a copy");
 		}
 
 		#[test]
@@ -302,7 +301,7 @@ mod cpu {
 			let second = raster.derived(2, derive);
 			assert_ne!(second.buffer_id(), first.buffer_id(), "another key derives anew");
 
-			raster.data_mut().data[0] = Color::WHITE;
+			raster.unbaked_pixels_mut().data[0] = Color::WHITE;
 			assert_ne!(raster.derived(2, derive).buffer_id(), second.buffer_id(), "modified pixels derive anew");
 		}
 
@@ -336,6 +335,37 @@ mod cpu {
 			assert_ne!(first.buffer_id(), second.buffer_id());
 			assert_eq!(first, second);
 		}
+	}
+}
+
+/// An image's pixels as it's drawn, with no effects or fill left pending on it, which is what a node reading pixels takes.
+/// A `Raster<CPU>` wired into an `Item<Pixels>` input has its effects carried out on the way, so a node can't read pixels without them.
+/// It only exists between that conversion and the node it feeds, never on a wire, where effects could be stamped on it again.
+#[derive(Clone, Debug, Default, PartialEq, DynAny, core_types::CacheHash)]
+pub struct Pixels(Raster<CPU>);
+
+impl Pixels {
+	/// The `raster` of an item with no effects or fill pending on it, as only the conversion carrying them out may vouch for.
+	pub fn from_baked(raster: Raster<CPU>) -> Self {
+		Self(raster)
+	}
+
+	/// The pixels as a raster again, for an output that may have effects stamped on it anew.
+	pub fn into_raster(self) -> Raster<CPU> {
+		self.0
+	}
+
+	/// The pixels, copied only if another clone shares them.
+	pub fn into_image(self) -> Image<Color> {
+		self.0.into_unbaked_pixels()
+	}
+}
+
+impl Deref for Pixels {
+	type Target = Image<Color>;
+
+	fn deref(&self) -> &Self::Target {
+		self.0.unbaked_pixels()
 	}
 }
 

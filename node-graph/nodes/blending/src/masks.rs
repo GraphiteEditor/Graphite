@@ -115,7 +115,7 @@ mod test {
 				0_f64.into(),
 				invert.into(),
 			);
-			raster_kernels::evaluate_raster_effects(result).into_element().data[0].a()
+			raster_kernels::evaluate_raster_effects(result).into_element().unbaked_pixels().data[0].a()
 		};
 
 		// Luminance is taken on gamma-encoded channels, so a middle gray shows half the content, as a PSD mask's gray level does
@@ -156,7 +156,13 @@ mod test {
 		let mirror = DAffine2::from_translation(DVec2::new(4., 0.)) * DAffine2::from_scale(DVec2::new(-1., 1.));
 		masked.set_attribute(ATTR_TRANSFORM, mirror * placement);
 
-		let alphas: Vec<f32> = raster_kernels::evaluate_raster_effects(masked).into_element().data.iter().map(|color| color.a().round()).collect();
+		let alphas: Vec<f32> = raster_kernels::evaluate_raster_effects(masked)
+			.into_element()
+			.unbaked_pixels()
+			.data
+			.iter()
+			.map(|color| color.a().round())
+			.collect();
 		assert_eq!(alphas, [0., 0., 1., 1.], "the mask hides the half of the image it covered before the transform");
 	}
 }

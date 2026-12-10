@@ -501,7 +501,7 @@ mod tests {
 		let black_through = |name: &str, rows: &[(EffectOperation, f64)]| {
 			let color = *evaluate_color_effects(stamped(Color::BLACK, rows)).element();
 			let raster = evaluate_raster_effects(stamped(Raster::new_cpu(Image::new(1, 1, Color::BLACK)), rows));
-			let pixel = raster.element().data.first().copied().unwrap_or(Color::TRANSPARENT);
+			let pixel = raster.element().unbaked_pixels().data.first().copied().unwrap_or(Color::TRANSPARENT);
 			let (color_channels, pixel_channels) = (premultiplied_gamma_channels(color), premultiplied_gamma_channels(pixel));
 			assert!(close(color_channels, pixel_channels), "black {name}: {color_channels:?} vs the raster's {pixel_channels:?}");
 			color
