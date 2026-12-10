@@ -383,10 +383,7 @@ impl NodeRuntime {
 		let Some(overlays) = &self.overlays else { return };
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor());
 		if let Some(executor) = executor {
-			self.overlays_texture = executor
-				.render_vello_scene_on_canvas(&mut self.overlays_canvas, overlays.render(&self.rendered_layers))
-				.inspect_err(|error| log::error!("Failed to render the overlays: {error:?}"))
-				.ok();
+			self.overlays_texture = Some(executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, overlays.render(&self.rendered_layers)));
 		}
 	}
 
@@ -476,10 +473,7 @@ impl NodeRuntime {
 					scene.draw_texture(overlays.clone(), ImageSampler::new(), overlays_to_frame);
 				}
 
-				executor
-					.render_vello_scene_on_canvas(&mut self.overlays_canvas, scene)
-					.inspect_err(|error| log::error!("Failed to draw the viewport's frame: {error:?}"))
-					.unwrap_or_else(|_| base.clone())
+				executor.render_vello_scene_on_canvas(&mut self.overlays_canvas, scene)
 			}
 		};
 

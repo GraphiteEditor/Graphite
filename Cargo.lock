@@ -1274,9 +1274,9 @@ dependencies = [
 name = "crate-hierarchy-viz"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "glob",
  "serde",
+ "thiserror 2.0.21",
  "toml 1.2.0+spec-1.1.0",
 ]
 
@@ -8609,7 +8609,6 @@ dependencies = [
 name = "wgpu-executor"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "bytemuck",
  "core-types",
  "dyn-any",
