@@ -264,16 +264,6 @@ impl NodeNetworkInterface {
 		layers
 	}
 
-	/// The width in grid cells of a layer's chain area: one cell plus a chain width per chained node, or zero for a layer without a displayed chain input.
-	pub fn chain_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> u32 {
-		if self.number_of_displayed_inputs(node_id, network_path) <= 1 {
-			return 0;
-		}
-
-		let chain_length = self.with_layout(network_path, |layout| layout.chain_length(node_id)).unwrap_or_default();
-		chain_length * NODE_CHAIN_WIDTH as u32 + 1
-	}
-
 	/// Check if the specified node id is connected to the output
 	pub fn connected_to_output(&self, target_node_id: &NodeId, network_path: &[NodeId]) -> bool {
 		self.query(network_path, "connected_to_output", |view| Ok(view.connected_to_output(target_node_id))).unwrap_or_default()
@@ -407,79 +397,49 @@ impl NodeNetworkInterface {
 	/// Creates a copy for each node by disconnecting nodes which are not connected to other copied nodes.
 	/// Returns an iterator of all persistent metadata for a node and their ids
 	pub fn copy_nodes<'a>(&'a self, new_ids: &'a HashMap<NodeId, NodeId>, network_path: &'a [NodeId]) -> impl Iterator<Item = (NodeId, NodeTemplate)> + 'a {
-		let mut new_nodes = new_ids
-			.iter()
-			.filter_map(|(node_id, &new)| {
-				self.create_node_template(node_id, network_path).and_then(|mut node_template| {
-					// TODO: Get downstream connections from all outputs
-					let Some(has_selected_node_downstream) = self.with_outward_wires(network_path, |outward_wires| {
-						outward_wires.get(&OutputConnector::primary_output(*node_id)).is_some_and(|outputs| {
-							outputs
-								.iter()
-								.any(|input_connector| input_connector.node_id().is_some_and(|upstream_id| new_ids.keys().any(|key| *key == upstream_id)))
-						})
-					}) else {
-						log::error!("Could not get outward wires in copy_nodes");
+		new_ids.iter().filter_map(move |(node_id, &new)| {
+			self.create_node_template(node_id, network_path).and_then(|mut node_template| {
+				// TODO: Get downstream connections from all outputs
+				let Some(has_selected_node_downstream) = self.with_outward_wires(network_path, |outward_wires| {
+					outward_wires.get(&OutputConnector::primary_output(*node_id)).is_some_and(|outputs| {
+						outputs
+							.iter()
+							.any(|input_connector| input_connector.node_id().is_some_and(|upstream_id| new_ids.contains_key(&upstream_id)))
+					})
+				}) else {
+					log::error!("Could not get outward wires in copy_nodes");
+					return None;
+				};
+				// If the copied node does not have a downstream connection to another copied node, then set the position to absolute
+				if !has_selected_node_downstream {
+					let Some(position) = self.position(node_id, network_path) else {
+						log::error!("Could not get position in create_node_template");
 						return None;
 					};
-					// If the copied node does not have a downstream connection to another copied node, then set the position to absolute
-					if !has_selected_node_downstream {
-						let Some(position) = self.position(node_id, network_path) else {
-							log::error!("Could not get position in create_node_template");
-							return None;
-						};
-						match &mut node_template.node_type_metadata {
-							NodeTypePersistentMetadata::Layer(layer_metadata) => layer_metadata.position = LayerPosition::Absolute(position),
-							NodeTypePersistentMetadata::Node(node_metadata) => node_metadata.position = NodePosition::Absolute(position),
-						};
-					}
-
-					// If a chain node does not have a selected downstream layer, then set the position to absolute
-					let downstream_layer = self.downstream_layer_for_chain_node(node_id, network_path);
-					if downstream_layer.is_none_or(|downstream_layer| new_ids.keys().all(|key| *key != downstream_layer)) {
-						let Some(position) = self.position(node_id, network_path) else {
-							log::error!("Could not get position in create_node_template");
-							return None;
-						};
-						node_template.node_type_metadata = NodeTypePersistentMetadata::Node(NodePersistentMetadata {
-							position: NodePosition::Absolute(position),
-						});
-					}
-
-					// Shift all absolute nodes 2 to the right and 2 down
-					// TODO: Remove 2x2 offset and replace with layout system to find space for new node
 					match &mut node_template.node_type_metadata {
-						NodeTypePersistentMetadata::Layer(layer_metadata) => {
-							if let LayerPosition::Absolute(position) = &mut layer_metadata.position {
-								*position += IVec2::new(2, 2)
-							}
-						}
-						NodeTypePersistentMetadata::Node(node_metadata) => {
-							if let NodePosition::Absolute(position) = &mut node_metadata.position {
-								*position += IVec2::new(2, 2)
-							}
+						NodeTypePersistentMetadata::Layer(layer_metadata) => layer_metadata.position = LayerPosition::Absolute(position),
+						NodeTypePersistentMetadata::Node(node_metadata) => node_metadata.position = NodePosition::Absolute(position),
+					};
+				}
+
+				// Shift all absolute nodes 2 to the right and 2 down
+				// TODO: Remove 2x2 offset and replace with layout system to find space for new node
+				match &mut node_template.node_type_metadata {
+					NodeTypePersistentMetadata::Layer(layer_metadata) => {
+						if let LayerPosition::Absolute(position) = &mut layer_metadata.position {
+							*position += IVec2::new(2, 2)
 						}
 					}
-
-					Some((new, *node_id, node_template))
-				})
-			})
-			.collect::<Vec<_>>();
-
-		for old_id in new_nodes.iter().map(|(_, old_id, _)| *old_id).collect::<Vec<_>>() {
-			// Try set all selected nodes upstream of a layer to be chain nodes
-			if self.is_layer(&old_id, network_path) {
-				for valid_upstream_chain_node in self.valid_upstream_chain_nodes(&InputConnector::layer_secondary_input(old_id), network_path) {
-					if let Some(node_template) = new_nodes.iter_mut().find_map(|(_, old_id, template)| (*old_id == valid_upstream_chain_node).then_some(template)) {
-						match &mut node_template.node_type_metadata {
-							NodeTypePersistentMetadata::Node(node_metadata) => node_metadata.position = NodePosition::chained(),
-							NodeTypePersistentMetadata::Layer(_) => log::error!("Node cannot be a layer"),
-						};
+					NodeTypePersistentMetadata::Node(node_metadata) => {
+						if let NodePosition::Absolute(position) = &mut node_metadata.position {
+							*position += IVec2::new(2, 2)
+						}
 					}
 				}
-			}
-		}
-		new_nodes.into_iter().map(move |(new, node_id, node)| (new, self.map_ids(node, &node_id, new_ids, network_path)))
+
+				Some((new, self.map_ids(node_template, node_id, new_ids, network_path)))
+			})
+		})
 	}
 
 	/// The table entries `templates` name, directly or through other entries, each listed after the entries it names.

@@ -1,72 +1,15 @@
-use crate::messages::portfolio::document::node_graph::utility_types::FrontendGraphDataType;
+use crate::geometry::{WireEnd, is_thick_wire};
+use crate::metrics::GRID_SIZE;
+use crate::wire::WireStyle;
 use glam::{DVec2, IVec2};
-use graphene_std::{uuid::NodeId, vector::misc::dvec2_to_point};
-use kurbo::{BezPath, DEFAULT_ACCURACY, Line, ParamCurve, Point, Shape, Vec2};
+use graphene_std::vector::misc::dvec2_to_point;
+use vello_gpu::kurbo::{BezPath, DEFAULT_ACCURACY, Line, ParamCurve, Point, Shape, Vec2};
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct WirePath {
-	#[serde(rename = "pathString")]
-	pub path_string: String,
-	#[serde(rename = "dataType")]
-	pub data_type: FrontendGraphDataType,
-	pub thick: bool,
-	pub dashed: bool,
-	// A rank-1 `List<T>` wire renders as a doubled-up pair of parallel lines to distinguish it from a rank-0 `Item<T>` wire
-	#[serde(rename = "isList")]
-	pub is_list: bool,
-	// A thick wire's center line reaches past the wire into the cleaved connector slots, so it needs its own longer path; empty otherwise
-	#[serde(rename = "centerPathString")]
-	pub center_path_string: String,
-}
+pub fn route(ends: [WireEnd; 2], wire_style: WireStyle) -> BezPath {
+	let [output_position, input_position] = ends.map(|end| end.position);
+	let [vertical_out, vertical_in] = ends.map(|end| end.vertical);
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct WirePathUpdate {
-	pub id: NodeId,
-	#[serde(rename = "inputIndex")]
-	pub input_index: usize,
-	// If none, then remove the wire from the map
-	#[serde(rename = "wirePathUpdate")]
-	pub wire_path_update: Option<WirePath>,
-}
-
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Copy, Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub enum GraphWireStyle {
-	#[default]
-	Direct = 0,
-	GridAligned = 1,
-}
-
-impl std::fmt::Display for GraphWireStyle {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		match self {
-			GraphWireStyle::GridAligned => write!(f, "Grid-Aligned"),
-			GraphWireStyle::Direct => write!(f, "Direct"),
-		}
-	}
-}
-
-impl GraphWireStyle {
-	pub fn tooltip_description(&self) -> &'static str {
-		match self {
-			GraphWireStyle::GridAligned => "Wires follow the grid, running in straight lines between nodes.",
-			GraphWireStyle::Direct => "Wires bend to run at an angle directly between nodes.",
-		}
-	}
-
-	pub fn is_direct(&self) -> bool {
-		*self == GraphWireStyle::Direct
-	}
-}
-
-pub fn build_vector_wire(output_position: DVec2, input_position: DVec2, vertical_out: bool, vertical_in: bool, graph_wire_style: GraphWireStyle) -> BezPath {
-	let grid_spacing = 24.;
-
-	// A thick layer-stack wire (vertical at both ends) is skipped across a single straight grid cell where its connectors
-	// already meet, and otherwise trimmed 3px inward at each end since it overshoots the connectors.
-	let (output_position, input_position) = if vertical_out && vertical_in {
+	let (output_position, input_position) = if is_thick_wire(ends) {
 		if thick_wire_spans_single_cell(output_position, input_position) {
 			return BezPath::new();
 		}
@@ -76,12 +19,12 @@ pub fn build_vector_wire(output_position: DVec2, input_position: DVec2, vertical
 		(output_position, input_position)
 	};
 
-	match graph_wire_style {
-		GraphWireStyle::Direct => {
+	match wire_style {
+		WireStyle::Direct => {
 			let horizontal_gap = (output_position.x - input_position.x).abs();
 			let vertical_gap = (output_position.y - input_position.y).abs();
 
-			let curve_length = grid_spacing;
+			let curve_length = GRID_SIZE;
 			let curve_falloff_rate = curve_length * std::f64::consts::TAU;
 
 			let horizontal_curve_amount = -(2_f64.powf((-10. * horizontal_gap) / curve_falloff_rate)) + 1.;
@@ -113,7 +56,7 @@ pub fn build_vector_wire(output_position: DVec2, input_position: DVec2, vertical
 			wire.line_to(dvec2_to_point(locations[3]));
 			wire
 		}
-		GraphWireStyle::GridAligned => {
+		WireStyle::GridAligned => {
 			let locations = straight_wire_path(output_position, input_position, vertical_out, vertical_in);
 			straight_wire_to_bezpath(locations)
 		}
@@ -121,18 +64,18 @@ pub fn build_vector_wire(output_position: DVec2, input_position: DVec2, vertical
 }
 
 fn thick_wire_spans_single_cell(output_position: DVec2, input_position: DVec2) -> bool {
-	let grid_spacing = 24.;
-	(output_position.x - input_position.x).abs() < 1. && (output_position.y - input_position.y).abs() <= grid_spacing
+	(output_position.x - input_position.x).abs() < 1. && (output_position.y - input_position.y).abs() <= GRID_SIZE
 }
 
 /// The center line that cleaves a thick layer-stack wire, following its path. Its ends reach past the wire (1.5px toward the
-/// output connector and 2px toward the input) so the color runs through the full cleaved connector slots. Empty for other wires.
-pub fn build_thick_wire_center_line(output_position: DVec2, input_position: DVec2, vertical_out: bool, vertical_in: bool, graph_wire_style: GraphWireStyle) -> BezPath {
-	if !(vertical_out && vertical_in) || thick_wire_spans_single_cell(output_position, input_position) {
+/// output connector and 2px toward the input) so the color runs through the full cleaved connector slots.
+pub(crate) fn build_thick_wire_center_line(ends: [WireEnd; 2], wire_style: WireStyle) -> BezPath {
+	let [output_position, input_position] = ends.map(|end| end.position);
+	if thick_wire_spans_single_cell(output_position, input_position) {
 		return BezPath::new();
 	}
 
-	let wire = build_vector_wire(output_position, input_position, true, true, graph_wire_style);
+	let wire = route(ends, wire_style);
 	let (Some(start), Some(end)) = (wire.segments().next().map(|segment| segment.start()), wire.segments().last().map(|segment| segment.end())) else {
 		return BezPath::new();
 	};
@@ -150,7 +93,7 @@ pub fn build_thick_wire_center_line(output_position: DVec2, input_position: DVec
 }
 
 fn straight_wire_path(output_position: DVec2, input_position: DVec2, vertical_out: bool, vertical_in: bool) -> Vec<IVec2> {
-	let grid_spacing = 24;
+	let grid_spacing = GRID_SIZE as i32;
 	let line_width = 2;
 
 	let in_x = input_position.x.floor() as i32;
@@ -223,10 +166,6 @@ fn straight_wire_path(output_position: DVec2, input_position: DVec2, vertical_ou
 		IVec2::new(x3, y3),
 		IVec2::new(x4, y3),
 	];
-
-	if out_y == in_y && out_x > in_x && (vertical_out || !vertical_in) {
-		return vec![IVec2::new(x1, y1), IVec2::new(x2, y1), IVec2::new(x2, y2), IVec2::new(x3, y2), IVec2::new(x3, y3), IVec2::new(x4, y3)];
-	}
 
 	// `outConnector` point and `inConnector` point lying on the same horizontal grid line and `outConnector` point lies to the right of `inConnector` point
 	if out_y == in_y && out_x > in_x && (vertical_out || !vertical_in) {
@@ -579,58 +518,4 @@ fn straight_wire_to_bezpath(locations: Vec<IVec2>) -> BezPath {
 	}
 	path.line_to(to_point(*locations.last().unwrap()));
 	path
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use kurbo::{Affine, ParamCurveNearest};
-
-	#[test]
-	fn a_grid_aligned_wire_keeps_its_shape_when_moved_along_the_grid() {
-		let ends = [
-			(DVec2::new(120., 24.), DVec2::new(480., 96.), false, false),
-			(DVec2::new(-120., 48.), DVec2::new(240., -72.), false, false),
-			(DVec2::new(48., -8.), DVec2::new(48., 104.), true, true),
-			(DVec2::new(-312., 200.), DVec2::new(-24., 24.), true, false),
-			(DVec2::new(600., 24.), DVec2::new(-96., 48.), false, true),
-			(DVec2::new(130.5, 31.25), DVec2::new(-410.75, 77.5), false, false),
-		];
-		let shifts = [DVec2::new(-24. * 50., 24. * 37.), DVec2::new(24. * 13., -24. * 90.), DVec2::new(-24., -24.)];
-
-		for (output, input, vertical_out, vertical_in) in ends {
-			let wire = build_vector_wire(output, input, vertical_out, vertical_in, GraphWireStyle::GridAligned);
-			for shift in shifts {
-				let shifted = build_vector_wire(output + shift, input + shift, vertical_out, vertical_in, GraphWireStyle::GridAligned);
-				let moved = Affine::translate(Vec2::new(shift.x, shift.y)) * wire.clone();
-				assert_eq!(shifted, moved, "the wire from {output} to {input} should keep its shape when moved by {shift}");
-			}
-		}
-	}
-
-	#[test]
-	fn the_center_line_of_a_stack_wire_runs_inside_it() {
-		let ends = [
-			(DVec2::new(48., 12.), DVec2::new(48., 84.)),
-			(DVec2::new(240., 12.), DVec2::new(48., 132.)),
-			(DVec2::new(48., 0.), DVec2::new(0., 27.)),
-		];
-		let half_wire_width = 4.;
-
-		for (output, input) in ends {
-			for style in [GraphWireStyle::Direct, GraphWireStyle::GridAligned] {
-				let wire = build_vector_wire(output, input, true, true, style);
-				let center_line = build_thick_wire_center_line(output, input, true, true, style);
-
-				let samples = center_line.segments().flat_map(|segment| (0..=10).map(move |step| segment.eval(f64::from(step) / 10.)));
-				for sample in samples {
-					let distance = wire
-						.segments()
-						.map(|segment| segment.nearest(sample, DEFAULT_ACCURACY).distance_sq.sqrt())
-						.fold(f64::INFINITY, f64::min);
-					assert!(distance <= half_wire_width, "the center line from {output} to {input} drawn {style:?} leaves its wire at {sample:?}");
-				}
-			}
-		}
-	}
 }

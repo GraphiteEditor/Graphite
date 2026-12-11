@@ -103,14 +103,15 @@ pub fn channel_curves(adjustment: &Adjustment, size: usize) -> Option<[Vec<f32>;
 }
 
 /// Whether every color keeps its alpha to within half an 8-bit level.
-/// Only a per-channel adjustment's alpha curve can change it, since the kernels of the others all keep alpha.
+/// A per-channel adjustment changes it by its alpha curve, and of the others, only a channel shuffle can.
 pub fn preserves_alpha(adjustment: &Adjustment) -> bool {
 	const LEVELS: usize = 256;
 
-	channel_curves(adjustment, LEVELS).is_none_or(|[.., alpha]| {
-		let identity = |index: usize| index as f32 / (LEVELS - 1) as f32;
-		alpha.iter().enumerate().all(|(index, value)| (value - identity(index)).abs() <= 0.5 / 255.)
-	})
+	let Some([.., alpha]) = channel_curves(adjustment, LEVELS) else {
+		return !adjustment.may_change_alpha();
+	};
+	let identity = |index: usize| index as f32 / (LEVELS - 1) as f32;
+	alpha.iter().enumerate().all(|(index, value)| (value - identity(index)).abs() <= 0.5 / 255.)
 }
 
 /// Receives the kernel carrying out an [`Adjustment`], which has its own type for each adjustment.
@@ -226,6 +227,8 @@ pub fn visit_kernel<V: AdjustmentVisitor>(adjustment: &Adjustment, visitor: V) -
 		}
 		Adjustment::Invert => visitor.visit(Invert),
 		Adjustment::Solarize => visitor.visit(Solarize),
+		Adjustment::ShuffleChannels(shuffle) if *shuffle == settings::ChannelShuffle::IDENTITY => visitor.unchanged(),
+		Adjustment::ShuffleChannels(shuffle) => visitor.visit(ShuffleChannels(*shuffle)),
 		Adjustment::Threshold { min_luminance, max_luminance } => visitor.visit(Threshold {
 			min_luminance: (min_luminance / 100.) as f32,
 			max_luminance: (max_luminance / 100.) as f32,
@@ -337,7 +340,8 @@ pub fn visit_kernel<V: AdjustmentVisitor>(adjustment: &Adjustment, visitor: V) -
 			visitor.visit(ColorBalance { red, green, blue })
 		}
 		Adjustment::PhotoFilter { color, density, preserve_luminosity } => {
-			let density = (density / 100.) as f32;
+			// A translucent filter color filters less, and a fully transparent one not at all
+			let density = (density / 100.) as f32 * color.a();
 
 			// The image is multiplied in XYZ by the filter color normalized to the white point, with density easing that multiplier toward 1
 			let filter_xyz = multiply_matrix(&SRGB_TO_XYZ_D50, [color.r(), color.g(), color.b()]);
@@ -812,11 +816,13 @@ impl MapColor for BlackAndWhite {
 		}
 
 		// The tint takes on the gray's luminosity the way the Luminosity blend mode would
-		let [tint_r, tint_g, tint_b, _] = tint.to_gamma_srgb_channels();
+		let [tint_r, tint_g, tint_b, tint_alpha] = tint.to_gamma_srgb_channels();
 		let tint_luma = luma_rec_601_fixed_point(tint_r, tint_g, tint_b);
-		let [tinted_r, tinted_g, tinted_b] = set_luminosity(tint_r, tint_g, tint_b, tint_luma, luminance);
+		let tinted = set_luminosity(tint_r, tint_g, tint_b, tint_luma, luminance);
 
-		Color::from_gamma_srgb_channels(tinted_r, tinted_g, tinted_b, alpha_part)
+		// A translucent tint fades toward the untinted gray, which a fully transparent one leaves as it is
+		let [r, g, b] = tinted.map(|channel| luminance + (channel - luminance) * tint_alpha);
+		Color::from_gamma_srgb_channels(r, g, b, alpha_part)
 	}
 
 	fn encode_step(&self, steps: &mut AdjustmentSteps) {
@@ -1118,6 +1124,21 @@ impl MapColor for Solarize {
 
 	fn encode_step(&self, steps: &mut AdjustmentSteps) {
 		steps.push(StepKind::Solarize, []);
+	}
+}
+
+/// Takes each channel's gamma-encoded level from another channel or a constant.
+struct ShuffleChannels(settings::ChannelShuffle);
+
+impl MapColor for ShuffleChannels {
+	fn map_cpu(&self, color: Color) -> Color {
+		let [red, green, blue, alpha] = self.0.apply(color.to_gamma_srgb_channels());
+		Color::from_gamma_srgb_channels(red, green, blue, alpha)
+	}
+
+	fn encode_step(&self, steps: &mut AdjustmentSteps) {
+		// Each source as its place in the order red, green, blue, alpha, 0, 1, which the shader picks it by
+		steps.push(StepKind::ShuffleChannels, [self.0.sources().map(|source| source as u32 as f32)]);
 	}
 }
 
@@ -2005,6 +2026,132 @@ mod tests {
 
 		for alpha in [f32::NAN, f32::INFINITY] {
 			assert_eq!(adjust_color(&make_opaque(100.), Color::from_rgbaf32_unchecked(0.8, 0.4, 0.2, alpha)).a(), 1.);
+		}
+	}
+
+	#[test]
+	fn a_translucent_photo_filter_color_scales_the_density_by_its_alpha() {
+		let photo_filter = |color, density| Adjustment::PhotoFilter {
+			color,
+			density,
+			preserve_luminosity: false,
+		};
+		let warming = Color::from_gamma_srgb_channels(0.925, 0.541, 0., 1.);
+
+		for color in COLORS {
+			assert_eq!(adjust_color(&photo_filter(warming.with_alpha(0.), 100.), color), adjust_color(&photo_filter(warming, 0.), color));
+			assert_eq!(adjust_color(&photo_filter(warming.with_alpha(0.5), 50.), color), adjust_color(&photo_filter(warming, 25.), color));
+		}
+	}
+
+	#[test]
+	fn a_translucent_black_and_white_tint_fades_toward_the_untinted_gray() {
+		let black_and_white = |use_tint, tint_alpha| {
+			Adjustment::BlackAndWhite(settings::BlackAndWhiteSettings {
+				use_tint,
+				tint: Color::from_gamma_srgb_channels(0.88, 0.83, 0.7, tint_alpha),
+				reds: 40.,
+				yellows: 60.,
+				greens: 40.,
+				cyans: 60.,
+				blues: 20.,
+				magentas: 80.,
+			})
+		};
+
+		for color in COLORS {
+			let gray = adjust_color(&black_and_white(false, 1.), color);
+			assert_eq!(adjust_color(&black_and_white(true, 0.), color), gray);
+
+			// Halfway in gamma between the gray and the fully tinted gray
+			let tinted = adjust_color(&black_and_white(true, 1.), color).to_gamma_srgb_channels();
+			let half = adjust_color(&black_and_white(true, 0.5), color).to_gamma_srgb_channels();
+			let gray = gray.to_gamma_srgb_channels();
+			for channel in 0..3 {
+				assert!((half[channel] - (gray[channel] + tinted[channel]) / 2.).abs() < 1e-5, "{half:?} between {gray:?} and {tinted:?}");
+			}
+		}
+	}
+
+	#[test]
+	fn adjustments_changing_alpha_are_known_to_without_running_their_kernels() {
+		use core_types::transfer_curve::TransferCurve;
+		use glam::DVec2;
+		use graphic_types::adjustment::ChannelSource;
+		use graphic_types::effects::{EffectKind, EffectOperation};
+
+		let kinds = [
+			EffectKind::Desaturate,
+			EffectKind::GammaCorrection,
+			EffectKind::MakeOpaque,
+			EffectKind::BrightnessContrast,
+			EffectKind::Levels,
+			EffectKind::Curves,
+			EffectKind::BlackAndWhite,
+			EffectKind::HueSaturation,
+			EffectKind::Invert,
+			EffectKind::Threshold,
+			EffectKind::GradientMap,
+			EffectKind::Vibrance,
+			EffectKind::ChannelMixer,
+			EffectKind::SelectiveColor,
+			EffectKind::Posterize,
+			EffectKind::Exposure,
+			EffectKind::ColorBalance,
+			EffectKind::PhotoFilter,
+			EffectKind::ColorLookup,
+			EffectKind::Solarize,
+		];
+		let defaults = kinds.map(|kind| match EffectOperation::default_for(kind) {
+			EffectOperation::Adjustment(adjustment) => adjustment,
+			operation => panic!("{kind} isn't an adjustment: {operation:?}"),
+		});
+
+		// Levels and Curves change alpha by their alpha records and curves, and nothing else of theirs
+		let identity = settings::LevelsRecord::IDENTITY;
+		let darkened = settings::LevelsRecord { output_maximums: 50., ..identity };
+		let levels = |composite, alpha| {
+			Adjustment::Levels(Box::new(settings::LevelsSettings {
+				composite,
+				red: identity,
+				green: identity,
+				blue: identity,
+				alpha,
+			}))
+		};
+		let curve = TransferCurve::new(vec![DVec2::ZERO, DVec2::new(1., 0.5)]);
+		let curves = |composite: TransferCurve, alpha: TransferCurve| {
+			Adjustment::Curves(Box::new(settings::CurvesSettings {
+				composite,
+				alpha,
+				..Default::default()
+			}))
+		};
+		// An alpha curve with points added along the diagonal still leaves alpha as it is
+		let diagonal = TransferCurve::new(vec![DVec2::ZERO, DVec2::splat(0.25), DVec2::splat(0.75), DVec2::ONE]);
+		let settings = [
+			levels(darkened, identity),
+			levels(identity, darkened),
+			curves(curve.clone(), TransferCurve::default()),
+			curves(TransferCurve::default(), curve),
+			curves(TransferCurve::default(), diagonal),
+		];
+
+		// A shuffle changes alpha exactly when the alpha takes another source
+		let shuffles = [
+			[ChannelSource::Red, ChannelSource::Blue, ChannelSource::Blue, ChannelSource::Alpha],
+			[ChannelSource::Alpha, ChannelSource::Alpha, ChannelSource::Alpha, ChannelSource::One],
+			[ChannelSource::Red, ChannelSource::Red, ChannelSource::Red, ChannelSource::Zero],
+			[ChannelSource::Blue, ChannelSource::Zero, ChannelSource::One, ChannelSource::Red],
+		]
+		.map(|sources| Adjustment::ShuffleChannels(settings::ChannelShuffle::from_sources(sources)));
+
+		// Each kernel, run on translucent and opaque colors, keeps their alpha exactly when the adjustment is known to
+		let colors = [Color::from_rgbaf32_unchecked(0.2, 0.5, 0.8, 0.4), Color::from_rgbaf32_unchecked(0.9, 0.1, 0.3, 1.)];
+		for adjustment in defaults.iter().chain(&settings).chain(&shuffles) {
+			let keeps_alpha = colors.iter().all(|color| (adjust_color(adjustment, *color).a() - color.a()).abs() <= 0.5 / 255.);
+			assert_eq!(adjustment.may_change_alpha(), !keeps_alpha, "{adjustment:?}");
+			assert_eq!(preserves_alpha(adjustment), keeps_alpha, "{adjustment:?}");
 		}
 	}
 }

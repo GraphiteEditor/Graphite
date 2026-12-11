@@ -1,9 +1,15 @@
 //! Procedural patterns described by their settings, rendered at whatever resolution is needed of whatever part is seen by the kernels of the `raster-kernels` crate.
 
+use crate::Graphic;
+use crate::adjustment::{Adjustment, ChannelShuffle, ChannelSource};
+use crate::effects::{Effect, EffectOperation, linked_to_content, stamp_effect, stamp_effect_on, with_effects_holder};
+use crate::masks::MaskMode;
 use crate::parameters::{ParameterVisitor, ReadParameters, StampParameters};
+use core_types::blending::BlendMode;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::graphene_hash::CacheHash;
-use core_types::list::Item;
+use core_types::list::{Item, List};
+use core_types::{ATTR_BLEND_MODE, Color};
 use dyn_any::DynAny;
 use glam::{DAffine2, DVec2};
 use std::any::Any;
@@ -243,6 +249,8 @@ pub enum Generator {
 	Noise,
 	/// A Mandelbrot-style fractal, with its space's origin at the complex plane's and the scale's number of units spanning one unit of the plane.
 	Mandelbrot,
+	/// The red, green, and blue channels of three graphics and the alpha of a fourth, combined into one image (see [`ChannelsSettings`]).
+	Channels,
 }
 
 impl std::fmt::Display for Generator {
@@ -250,7 +258,93 @@ impl std::fmt::Display for Generator {
 		f.write_str(match self {
 			Self::Noise => "Noise",
 			Self::Mandelbrot => "Mandelbrot",
+			Self::Channels => "Channels",
 		})
+	}
+}
+
+/// The graphics a channels generator combines, in its own space, which ride its item as attributes named after the 'From Channels' node's inputs.
+/// Each color channel is the same channel of its graphic as it shows over black, so a translucent graphic gives a dimmer channel, and the alpha is the red channel of its graphic shown the same way.
+#[derive(Debug, Clone, PartialEq, CacheHash)]
+pub struct ChannelsSettings {
+	pub red: Graphic,
+	pub green: Graphic,
+	pub blue: Graphic,
+	pub alpha: Graphic,
+}
+
+impl Default for ChannelsSettings {
+	/// Nothing for each color, leaving it black, and an endless white for the alpha, leaving the result opaque.
+	fn default() -> Self {
+		Self {
+			red: Graphic::default(),
+			green: Graphic::default(),
+			blue: Graphic::default(),
+			alpha: Graphic::from(Color::WHITE),
+		}
+	}
+}
+
+impl ChannelsSettings {
+	/// The settings of a channels generator, reading them with `attribute`, which looks one of the item's attributes up by key. Each setting the item lacks takes its default.
+	pub fn decode<'a>(attribute: &'a dyn Fn(&str) -> Option<&'a dyn Any>) -> Self {
+		let mut settings = Self::default();
+		settings.visit_parameters(&mut ReadParameters(attribute));
+		settings
+	}
+
+	/// Stamps every setting onto the generator's item, whatever its value, so which attributes the item carries doesn't depend on them.
+	pub fn stamp(&self, item: &mut Item<Generator>) {
+		self.clone().visit_parameters(&mut StampParameters(item));
+	}
+
+	fn visit_parameters(&mut self, visitor: &mut impl ParameterVisitor) {
+		let defaults = Self::default();
+		visitor.parameter("red", &mut self.red, defaults.red);
+		visitor.parameter("green", &mut self.green, defaults.green);
+		visitor.parameter("blue", &mut self.blue, defaults.blue);
+		visitor.parameter("alpha", &mut self.alpha, defaults.alpha);
+	}
+
+	/// The graphic the channels combine into, in the generator's own space, which the renderers draw in its place.
+	pub fn combined(&self) -> Item<Graphic> {
+		// Each input takes its shuffle where its own effects go, so on an image it merges with one from 'Into Channels' into a single adjustment of the pixels
+		let shuffled = |graphic: &Graphic, sources: [ChannelSource; 4]| {
+			let mut item = match graphic {
+				Graphic::Graphic(item) => item.as_ref().clone(),
+				graphic => Item::new_from_element(graphic.clone()),
+			};
+			let shuffle = Effect::new(&EffectOperation::Adjustment(Adjustment::ShuffleChannels(ChannelShuffle::from_sources(sources))));
+			with_effects_holder(&mut item, |attributes| stamp_effect_on(attributes, shuffle));
+			item
+		};
+
+		// Each color input keeps only its own channel and its alpha, so lightening an endless black with it adds that channel, dimmed by its transparency
+		let (zero, alpha) = (ChannelSource::Zero, ChannelSource::Alpha);
+		let mut group = List::new_from_element(Graphic::from(Color::BLACK));
+		let colors = [
+			(&self.red, [ChannelSource::Red, zero, zero, alpha]),
+			(&self.green, [zero, ChannelSource::Green, zero, alpha]),
+			(&self.blue, [zero, zero, ChannelSource::Blue, alpha]),
+		];
+		for (input, sources) in colors.into_iter().filter(|(input, _)| !input.draws_nothing()) {
+			let mut channel = shuffled(input, sources);
+			channel.set_attribute(ATTR_BLEND_MODE, BlendMode::Lighten);
+			group.push(channel);
+		}
+
+		// The alpha input's red masks the result, which also renders the group apart, so its channels add only onto each other
+		let mask = shuffled(&self.alpha, [ChannelSource::Red, ChannelSource::Red, ChannelSource::Red, alpha]);
+		let mut combined = Item::new_from_element(Graphic::GraphicList(group));
+		let mask = EffectOperation::Mask {
+			mask: linked_to_content(Graphic::Graphic(Box::new(mask)), DAffine2::IDENTITY),
+			mode: MaskMode::Luminance,
+			density: 100.,
+			feather: 0.,
+			invert: false,
+		};
+		stamp_effect(&mut combined, Effect::new(&mask));
+		combined
 	}
 }
 
@@ -293,25 +387,26 @@ impl NoiseSettings {
 }
 
 impl GeneratorPattern {
-	/// The pattern a generator draws, reading its settings with `attribute`, which looks one of the item's attributes up by key.
+	/// The pattern a generator draws, reading its settings with `attribute`, which looks one of the item's attributes up by key, or `None` for one combining graphics rather than drawing a pattern.
 	/// Each setting the item lacks takes its default.
-	pub fn decode<'a>(generator: Generator, attribute: &'a dyn Fn(&str) -> Option<&'a dyn Any>) -> Self {
+	pub fn decode<'a>(generator: Generator, attribute: &'a dyn Fn(&str) -> Option<&'a dyn Any>) -> Option<Self> {
 		match generator {
 			Generator::Noise => {
 				let mut settings = NoiseSettings::default();
 				settings.visit_parameters(&mut ReadParameters(attribute));
-				Self::Noise(settings)
+				Some(Self::Noise(settings))
 			}
 			Generator::Mandelbrot => {
 				let mut settings = MandelbrotSettings::default();
 				settings.visit_parameters(&mut ReadParameters(attribute));
-				Self::Mandelbrot(settings)
+				Some(Self::Mandelbrot(settings))
 			}
+			Generator::Channels => None,
 		}
 	}
 
-	/// The pattern a generator item draws.
-	pub fn of_item(item: &Item<Generator>) -> Self {
+	/// The pattern a generator item draws, if it draws one.
+	pub fn of_item(item: &Item<Generator>) -> Option<Self> {
 		Self::decode(*item.element(), &|key| item.attributes().get_any(key))
 	}
 }

@@ -1,17 +1,23 @@
 //! The GPU passes of the filter effects, matching the CPU's `filter_kernels`.
 
 use super::{PARAMETER_TAPS, Parameters, PassRecorder, SUMS_FORMAT, WORKING_FORMAT};
-use glam::{DAffine2, DMat2, DVec2};
-use graphic_types::effects::spans_along_axes;
+use glam::{DAffine2, DMat2, DVec2, UVec2};
+use graphic_types::effects::{MAX_MEDIAN_GRID_RADIUS, spans_along_axes};
 use graphic_types::filters::{
 	Convolution, FieldSampling, NoiseDistribution, RandomField, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, neighborhood_radii, noise_extent, sharpens_coverage, unsharp,
 };
+use graphic_types::resampling::EffectFrame;
 use graphic_types::{EffectOperation, MinimumMaximumMode};
 use raster_kernels::effect_kernels::BlurKernel;
 use raster_kernels::filter_kernels::pixel_fill_shifts;
 
 /// The most texels a neighborhood's first pass reads each way, beyond which each further pass at most doubles its reach by reading two texels.
 const MAX_FIRST_NEIGHBORHOOD_PASS_RADIUS: u32 = 8;
+
+/// How many bits a median ranks the values of half floats by: their 32-bit float bit patterns without the low 13 bits a half float leaves empty, which order as the values do.
+const MEDIAN_KEY_BITS: u32 = 18;
+/// How many bits of each median's key a median pass decides, by three thresholds for each channel.
+const MEDIAN_BITS_PER_PASS: u32 = 2;
 
 /// The `convolution`'s shifts mapped onto texels by `lengths_to_pixels`, with their weights divided by its divisor.
 fn convolution_taps(convolution: &Convolution, lengths_to_pixels: DMat2) -> Vec<[f32; 4]> {
@@ -454,6 +460,48 @@ impl PassRecorder<'_> {
 			}
 		}
 		widened
+	}
+
+	/// The image with each texel's alpha the median of those in the square of `radius` whole document pixels around it, and each straight color the median among those with coverage,
+	/// a texel inside the content's `frame` reading only those inside it. Exact, deciding two more bits of the medians' keys (see [`MEDIAN_KEY_BITS`]) a pass.
+	/// O(width × height × radius²), with the radius in texels at most [`MAX_MEDIAN_GRID_RADIUS`], past which the content's grid coarsens instead.
+	pub(super) fn median(&mut self, image: &wgpu::Texture, radius: f64, lengths_to_pixels: DMat2, frame: Option<&EffectFrame>) -> wgpu::Texture {
+		let radii = (spans_along_axes(lengths_to_pixels) * radius.max(0.).floor()).round().min(DVec2::splat(MAX_MEDIAN_GRID_RADIUS));
+		let radii = radii.as_uvec2().min(self.size);
+		if radii == UVec2::ZERO {
+			return self.scale(image, 1.);
+		}
+
+		let prepared = self.run("median_prepare", WORKING_FORMAT, self.size, image, None, None, Parameters::default());
+
+		// The frame's unit square, which a texel center within the frame lies in, placed on the texels
+		let (pixels_to_frame, clips) = match frame {
+			Some(frame) => (frame.to_pixels.inverse(), 1.),
+			None => (DAffine2::IDENTITY, 0.),
+		};
+		let [x_axis, y_axis] = [pixels_to_frame.matrix2.x_axis, pixels_to_frame.matrix2.y_axis].map(|axis| axis.as_vec2());
+
+		// Each pass decides more bits of every channel's median, carried between passes as whole numbers in 32-bit floats
+		let passes = MEDIAN_KEY_BITS / MEDIAN_BITS_PER_PASS;
+		let mut decided: Option<wgpu::Texture> = None;
+		for pass in 0..passes {
+			let last = pass + 1 == passes;
+			let lowest_bit = MEDIAN_KEY_BITS - MEDIAN_BITS_PER_PASS * (pass + 1);
+			let flag = |on: bool| if on { 1. } else { 0. };
+			let parameters = Parameters {
+				step: radii.as_vec2().to_array(),
+				offset: pixels_to_frame.translation.as_vec2().to_array(),
+				color: [x_axis.x, x_axis.y, y_axis.x, y_axis.y],
+				values: [lowest_bit as f32, flag(decided.is_some()), flag(last), clips],
+				..Default::default()
+			};
+			let format = if last { WORKING_FORMAT } else { SUMS_FORMAT };
+			let next = self.run("median_bisect", format, self.size, &prepared, None, decided.as_ref(), parameters);
+			self.replace_or_fill(&mut decided, next);
+		}
+
+		self.textures.release(prepared);
+		decided.unwrap_or_else(|| self.scale(image, 1.))
 	}
 }
 

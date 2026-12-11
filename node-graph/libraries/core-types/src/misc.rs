@@ -116,11 +116,18 @@ pub fn migrate_to_numbers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> 
 	enum NumbersFormat {
 		Array(Vec<f64>),
 		List(LegacyTable<f64>),
+		/// The removed `Footprint` value, stored only by 'Rasterize', for its upgrade to split back into its transform's six numbers then its resolution's two.
+		Footprint {
+			transform: [Option<f64>; 6],
+			resolution: [f64; 2],
+		},
 	}
 
 	Ok(match NumbersFormat::deserialize(deserializer)? {
 		NumbersFormat::Array(values) => values,
 		NumbersFormat::List(list) => list.element,
+		// A `null` saved in place of a NaN or infinite number loads as 0, like elsewhere
+		NumbersFormat::Footprint { transform, resolution } => transform.into_iter().map(Option::unwrap_or_default).chain(resolution).collect(),
 	})
 }
 

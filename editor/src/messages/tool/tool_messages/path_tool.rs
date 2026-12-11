@@ -18,7 +18,7 @@ use crate::messages::tool::common_functionality::auto_panning::AutoPanning;
 use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::common_functionality::pivot::{PivotGizmo, PivotGizmoType, PivotToolSource, pin_pivot_widget, pivot_gizmo_type_widget, pivot_reference_point_widget};
 use crate::messages::tool::common_functionality::shape_editor::{
-	ClosestSegment, ManipulatorAngle, OpposingHandleLengths, SelectedLayerState, SelectedPointsInfo, SelectionChange, SelectionShape, SelectionShapeType, ShapeState,
+	ClosestSegment, HandleSmoothness, OpposingHandleLengths, SelectedLayerState, SelectedPointsInfo, SelectionChange, SelectionShape, SelectionShapeType, ShapeState,
 };
 use crate::messages::tool::common_functionality::snap_session::{FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView, nudge_translation, snapping_hints};
 use crate::messages::tool::common_functionality::utility_functions::{calculate_segment_angle, fit_handles_to_segment_pair, make_path_editable_is_allowed};
@@ -88,8 +88,8 @@ pub enum PathToolMessage {
 		key: Key,
 	},
 	GrowSelection,
-	ManipulatorMakeHandlesFree,
-	ManipulatorMakeHandlesColinear,
+	ManipulatorMakeHandlesSharp,
+	ManipulatorMakeHandlesSmooth,
 	MouseDown {
 		extend_selection: Key,
 		lasso_select: Key,
@@ -102,23 +102,23 @@ pub enum PathToolMessage {
 		delta_y: f64,
 	},
 	PointerMove {
-		equidistant: Key,
-		toggle_colinear: Key,
+		symmetric: Key,
+		toggle_smooth: Key,
 		move_anchor_with_handles: Key,
 		snap_angle: Key,
 		lock_angle: Key,
 		delete_segment: Key,
-		break_colinear_molding: Key,
+		break_smooth_molding: Key,
 		segment_editing_modifier: Key,
 	},
 	PointerOutsideViewport {
-		equidistant: Key,
-		toggle_colinear: Key,
+		symmetric: Key,
+		toggle_smooth: Key,
 		move_anchor_with_handles: Key,
 		snap_angle: Key,
 		lock_angle: Key,
 		delete_segment: Key,
-		break_colinear_molding: Key,
+		break_smooth_molding: Key,
 		segment_editing_modifier: Key,
 	},
 	RightClick,
@@ -213,7 +213,7 @@ impl LayoutHolder for PathTool {
 		let (x, y) = coordinates.map(|point| (Some(point.x), Some(point.y))).unwrap_or((None, None));
 
 		let selection_status = &self.tool_data.selection_status;
-		let manipulator_angle = selection_status.angle();
+		let handle_smoothness = selection_status.handle_smoothness();
 
 		let x_location = NumberInput::new(x)
 			.unit(" px")
@@ -250,32 +250,29 @@ impl LayoutHolder for PathTool {
 		let related_seperator = Separator::new(SeparatorStyle::Related).widget_instance();
 		let unrelated_seperator = Separator::new(SeparatorStyle::Unrelated).widget_instance();
 
-		let colinear_handles_description = "Keep both handles unbent, each 180° apart, when moving either.";
-		let colinear_handles_state = manipulator_angle.and_then(|angle| match angle {
-			ManipulatorAngle::Colinear => Some(true),
-			ManipulatorAngle::Free => Some(false),
-			ManipulatorAngle::Mixed => None,
-		})
-		// TODO: Remove `unwrap_or_default` once checkboxes are capable of displaying a mixed state
-		.unwrap_or_default();
+		let smooth_handles_description = "Keep both handles unbent, each 180° apart, when moving either.";
+		let smooth_handles_state = handle_smoothness
+			.map(|smoothness| smoothness != HandleSmoothness::Sharp)
+			// TODO: Remove `unwrap_or_default` once checkboxes are capable of displaying a mixed state
+			.unwrap_or_default();
 		let checkbox_id = CheckboxId::new();
-		let colinear_handle_checkbox = CheckboxInput::new(colinear_handles_state)
-			.disabled(!self.tool_data.can_toggle_colinearity)
+		let smooth_handles_checkbox = CheckboxInput::new(smooth_handles_state)
+			.disabled(!self.tool_data.can_toggle_smoothness)
 			.on_update(|&CheckboxInput { checked, .. }| {
 				if checked {
-					PathToolMessage::ManipulatorMakeHandlesColinear.into()
+					PathToolMessage::ManipulatorMakeHandlesSmooth.into()
 				} else {
-					PathToolMessage::ManipulatorMakeHandlesFree.into()
+					PathToolMessage::ManipulatorMakeHandlesSharp.into()
 				}
 			})
-			.tooltip_label("Colinear Handles")
-			.tooltip_description(colinear_handles_description)
+			.tooltip_label("Smooth Handles")
+			.tooltip_description(smooth_handles_description)
 			.for_label(checkbox_id)
 			.widget_instance();
-		let colinear_handles_label = TextLabel::new("Colinear Handles")
-			.disabled(!self.tool_data.can_toggle_colinearity)
-			.tooltip_label("Colinear Handles")
-			.tooltip_description(colinear_handles_description)
+		let smooth_handles_label = TextLabel::new("Smooth Handles")
+			.disabled(!self.tool_data.can_toggle_smoothness)
+			.tooltip_label("Smooth Handles")
+			.tooltip_description(smooth_handles_description)
 			.for_checkbox(checkbox_id)
 			.widget_instance();
 
@@ -347,7 +344,7 @@ impl LayoutHolder for PathTool {
 			[pivot_gizmo_type_widget[0].clone(), pivot_gizmo_type_widget[2].clone()]
 		};
 
-		let has_something = !self.tool_data.saved_points_before_anchor_convert_smooth_sharp.is_empty();
+		let has_something = !self.tool_data.selection_before_retract_or_spread.is_empty();
 		let _pivot_reference = pivot_reference_point_widget(
 			has_something || !self.tool_data.pivot_gizmo.state.is_pivot(),
 			self.tool_data.pivot_gizmo.pivot.to_pivot_position(),
@@ -361,9 +358,9 @@ impl LayoutHolder for PathTool {
 			related_seperator.clone(),
 			y_location,
 			unrelated_seperator.clone(),
-			colinear_handle_checkbox,
+			smooth_handles_checkbox,
 			related_seperator.clone(),
-			colinear_handles_label,
+			smooth_handles_label,
 			unrelated_seperator.clone(),
 			point_editing_mode,
 			related_seperator.clone(),
@@ -534,7 +531,7 @@ impl ToolTransition for PathTool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DraggingState {
 	point_select_state: PointSelectState,
-	colinear: ManipulatorAngle,
+	handle_smoothness: Option<HandleSmoothness>,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -590,14 +587,14 @@ struct PathToolData {
 	selection_mode: Option<SelectionMode>,
 	drag_start_pos: DVec2,
 	previous_mouse_position: DVec2,
-	toggle_colinear_debounce: bool,
+	toggle_smooth_debounce: bool,
 	opposing_handle_lengths: Option<OpposingHandleLengths>,
 	/// Describes information about the selected point(s), if any, across one or multiple shapes and manipulator point types (anchor or handle).
 	/// The available information varies depending on whether `None`, `One`, or `Multiple` points are currently selected.
-	/// NOTE: It must be updated using `update_selection_status` to ensure `can_toggle_colinearity` stays synchronized with the current selection.
+	/// NOTE: It must be updated using `update_selection_status` to ensure `can_toggle_smoothness` stays synchronized with the current selection.
 	selection_status: SelectionStatus,
-	/// `true` if we can change the current selection to colinear or not.
-	can_toggle_colinearity: bool,
+	/// Whether the current selection's handles can be toggled between smooth and sharp.
+	can_toggle_smoothness: bool,
 	segment: Option<ClosestSegment>,
 	slide: Option<Slide>,
 	double_click_handled: bool,
@@ -609,7 +606,7 @@ struct PathToolData {
 	select_anchor_toggled: bool,
 	saved_selection_before_handle_drag: HashMap<LayerNodeIdentifier, (HashSet<ManipulatorPointId>, HashSet<SegmentId>)>,
 	handle_drag_toggle: bool,
-	saved_points_before_anchor_convert_smooth_sharp: HashMap<LayerNodeIdentifier, Vec<ManipulatorPointId>>,
+	selection_before_retract_or_spread: HashMap<LayerNodeIdentifier, Vec<ManipulatorPointId>>,
 	last_click_time: u64,
 	dragging_state: DraggingState,
 	angle: f64,
@@ -622,7 +619,7 @@ struct PathToolData {
 	alt_clicked_on_anchor: bool,
 	alt_dragging_from_anchor: bool,
 	angle_locked: bool,
-	temporary_colinear_handles: bool,
+	temporary_smooth_handles: bool,
 	molding_info: Option<(DVec2, DVec2)>,
 	molding_segment: bool,
 	temporary_adjacent_handles_while_molding: Option<[Option<HandleId>; 2]>,
@@ -680,7 +677,7 @@ impl PathToolData {
 	fn update_selection_status(&mut self, shape_editor: &mut ShapeState, document: &DocumentMessageHandler) {
 		let selection_status = get_selection_status(&document.network_interface, shape_editor);
 
-		self.can_toggle_colinearity = match &selection_status {
+		self.can_toggle_smoothness = match &selection_status {
 			SelectionStatus::None => false,
 			SelectionStatus::One(single_selected_point) => {
 				let vector = document.network_interface.compute_modified_vector(single_selected_point.layer).unwrap();
@@ -777,7 +774,7 @@ impl PathToolData {
 		self.drag_start_pos = input.mouse.position;
 
 		if input.time - self.last_click_time > DOUBLE_CLICK_MILLISECONDS {
-			self.saved_points_before_anchor_convert_smooth_sharp.clear();
+			self.selection_before_retract_or_spread.clear();
 			self.stored_selection = None;
 		}
 
@@ -837,24 +834,24 @@ impl PathToolData {
 				}
 
 				if handle_drag_from_anchor && dragging_only_handles {
-					// Alt held at drag start on a handle: break colinearity (make the handle sharp)
-					shape_editor.disable_colinear_handles_state_on_selected(&document.network_interface, responses);
+					// Alt held at drag start on a handle breaks its smooth handles
+					shape_editor.break_selected_smooth_handles(&document.network_interface, responses);
 				}
 
-				// Alt held at drag start on an anchor makes it sharp, unless it's a lone anchor with no handles to retract
+				// Alt held at drag start on an anchor retracts its handles, unless it's a lone anchor with none to retract
 				if handle_drag_from_anchor
 					&& let Some((layer, point)) = shape_editor.find_nearest_point_indices(&document.network_interface, input.mouse.position, SELECTION_THRESHOLD)
 					&& let (Some(point_id), Some(vector)) = (point.as_anchor(), document.network_interface.compute_modified_vector(layer))
 					&& let Some(first_handle) = vector.all_connected(point_id).next()
 				{
 					self.alt_clicked_on_anchor = true;
-					let colinear_pairs = vector.colinear_pairs();
+					let smooth_pairs = vector.smooth_pairs();
 					for handle in vector.all_connected(point_id) {
 						let modification_type = handle.set_relative_position(DVec2::ZERO);
 						responses.add(GraphOperationMessage::Vector { layer, modification_type });
-						for &handles in &colinear_pairs {
+						for &handles in &smooth_pairs {
 							if handles.contains(&handle) {
-								let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+								let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 								responses.add(GraphOperationMessage::Vector { layer, modification_type });
 							}
 						}
@@ -879,7 +876,7 @@ impl PathToolData {
 					if drag_zero_handle && (handles.len() == 1 && !endpoint) {
 						shape_editor.deselect_all_points();
 						shape_editor.select_points_by_layer_and_id(&HashMap::from([(layer, handles)]));
-						shape_editor.convert_selected_manipulators_to_colinear_handles(responses, document);
+						shape_editor.convert_selected_manipulators_to_smooth_handles(responses, document);
 					}
 				}
 
@@ -1075,32 +1072,25 @@ impl PathToolData {
 		responses.add(OverlaysMessage::Draw);
 	}
 
-	fn update_colinear(&mut self, equidistant: bool, toggle_colinear: bool, shape_editor: &mut ShapeState, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) -> bool {
-		// Check handle colinear state
-		let is_colinear = self
-			.selection_status
-			.angle()
-			.map(|angle| match angle {
-				ManipulatorAngle::Colinear => true,
-				ManipulatorAngle::Free | ManipulatorAngle::Mixed => false,
-			})
-			.unwrap_or(false);
+	fn update_smooth_handles(&mut self, symmetric: bool, toggle_smooth: bool, shape_editor: &mut ShapeState, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) -> bool {
+		// Check whether the handles are smooth
+		let is_smooth = self.selection_status.handle_smoothness().is_some_and(|smoothness| smoothness != HandleSmoothness::Sharp);
 
-		// Check if the toggle_colinear key has just been pressed
-		if toggle_colinear && !self.toggle_colinear_debounce {
+		// Check if the toggle_smooth key has just been pressed
+		if toggle_smooth && !self.toggle_smooth_debounce {
 			self.opposing_handle_lengths = None;
-			if is_colinear {
-				shape_editor.disable_colinear_handles_state_on_selected(&document.network_interface, responses);
+			if is_smooth {
+				shape_editor.break_selected_smooth_handles(&document.network_interface, responses);
 			} else {
-				shape_editor.convert_selected_manipulators_to_colinear_handles(responses, document);
+				shape_editor.convert_selected_manipulators_to_smooth_handles(responses, document);
 			}
-			self.toggle_colinear_debounce = true;
+			self.toggle_smooth_debounce = true;
 			return true;
 		}
-		self.toggle_colinear_debounce = toggle_colinear;
+		self.toggle_smooth_debounce = toggle_smooth;
 
-		if equidistant && self.opposing_handle_lengths.is_none() {
-			if !is_colinear {
+		if symmetric && self.opposing_handle_lengths.is_none() {
+			if !is_smooth {
 				// Try to get selected handle info
 				let Some((layer, _, _, selected_handle_id)) = self.try_get_selected_handle_and_anchor(shape_editor, document) else {
 					self.opposing_handle_lengths = Some(shape_editor.opposing_handle_lengths(document));
@@ -1123,7 +1113,7 @@ impl PathToolData {
 
 					// A retracted opposite handle is joined to this one, so from the next move on the drag pulls the pair out symmetrically
 					if opposite_handle_length == Some(0.) {
-						let modification_type = VectorModificationType::SetG1Continuous { handles: handle_pair, enabled: true };
+						let modification_type = VectorModificationType::SetSmoothPair { handles: handle_pair, smooth: true };
 						responses.add(GraphOperationMessage::Vector { layer, modification_type });
 						self.opposing_handle_lengths = Some(shape_editor.opposing_handle_lengths(document));
 						return true;
@@ -1390,7 +1380,7 @@ impl PathToolData {
 		let modification_type = closer_secondary_handle.set_relative_position(relative_position2);
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-		// The new anchor's handles stay colinear along the path's tangent there
+		// The new anchor's handles stay smooth along the path's tangent there
 		let closer_tangent = pathseg_tangent(closer_segment.bezier, t_value);
 		let end_direction = if anchor == closer_segment.start { -closer_tangent } else { closer_tangent };
 
@@ -1428,7 +1418,7 @@ impl PathToolData {
 	#[allow(clippy::too_many_arguments)]
 	fn drag(
 		&mut self,
-		equidistant: bool,
+		symmetric: bool,
 		lock_angle: bool,
 		snap_angle: bool,
 		snap_axis: bool,
@@ -1473,7 +1463,7 @@ impl PathToolData {
 				handle_id,
 				lock_angle,
 				snap_angle,
-				equidistant,
+				symmetric,
 			);
 
 			let adjacent_anchor_offset = self.adjacent_anchor_offset.unwrap_or(DVec2::ZERO);
@@ -1498,7 +1488,7 @@ impl PathToolData {
 			self.slide_selected_points(snap_session, view)
 		};
 
-		let handle_lengths = if equidistant { None } else { self.opposing_handle_lengths.take() };
+		let handle_lengths = if symmetric { None } else { self.opposing_handle_lengths.take() };
 		let opposite = if lock_angle { None } else { self.opposite_handle_position };
 		let mut was_alt_dragging = false;
 		let mut skip_opposite = false;
@@ -1541,20 +1531,20 @@ impl PathToolData {
 				}
 			}
 
-			if self.alt_dragging_from_anchor && !equidistant && self.alt_clicked_on_anchor {
+			if self.alt_dragging_from_anchor && !symmetric && self.alt_clicked_on_anchor {
 				was_alt_dragging = true;
 				self.alt_dragging_from_anchor = false;
 				self.alt_clicked_on_anchor = false;
 			}
 
-			if self.temporary_colinear_handles && !lock_angle {
-				shape_editor.disable_colinear_handles_state_on_selected(&document.network_interface, responses);
-				self.temporary_colinear_handles = false;
+			if self.temporary_smooth_handles && !lock_angle {
+				shape_editor.break_selected_smooth_handles(&document.network_interface, responses);
+				self.temporary_smooth_handles = false;
 				skip_opposite = true;
 			}
 		}
 
-		shape_editor.move_selected_points_and_segments(handle_lengths, document, snapped_delta, equidistant, true, was_alt_dragging, opposite, skip_opposite, responses);
+		shape_editor.move_selected_points_and_segments(handle_lengths, document, snapped_delta, symmetric, true, was_alt_dragging, opposite, skip_opposite, responses);
 		self.previous_mouse_position += document_to_viewport.inverse().transform_vector2(snapped_delta);
 	}
 
@@ -2062,13 +2052,13 @@ impl Fsm for PathToolFsmState {
 			(
 				PathToolFsmState::Drawing { selection_shape },
 				PathToolMessage::PointerMove {
-					equidistant,
-					toggle_colinear,
+					symmetric,
+					toggle_smooth,
 					move_anchor_with_handles,
 					snap_angle,
 					lock_angle,
 					delete_segment,
-					break_colinear_molding,
+					break_smooth_molding,
 					segment_editing_modifier,
 				},
 			) => {
@@ -2086,24 +2076,24 @@ impl Fsm for PathToolFsmState {
 				// Auto-panning
 				let messages = [
 					PathToolMessage::PointerOutsideViewport {
-						equidistant,
-						toggle_colinear,
+						symmetric,
+						toggle_smooth,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
 						delete_segment,
-						break_colinear_molding,
+						break_smooth_molding,
 						segment_editing_modifier,
 					}
 					.into(),
 					PathToolMessage::PointerMove {
-						equidistant,
-						toggle_colinear,
+						symmetric,
+						toggle_smooth,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
 						delete_segment,
-						break_colinear_molding,
+						break_smooth_molding,
 						segment_editing_modifier,
 					}
 					.into(),
@@ -2115,13 +2105,13 @@ impl Fsm for PathToolFsmState {
 			(
 				PathToolFsmState::Dragging(_),
 				PathToolMessage::PointerMove {
-					equidistant,
-					toggle_colinear,
+					symmetric,
+					toggle_smooth,
 					move_anchor_with_handles,
 					snap_angle,
 					lock_angle,
 					delete_segment,
-					break_colinear_molding,
+					break_smooth_molding,
 					segment_editing_modifier,
 				},
 			) => {
@@ -2132,7 +2122,7 @@ impl Fsm for PathToolFsmState {
 					tool_data.handle_drag_toggle = true;
 				}
 
-				let break_molding = input.keyboard.get(break_colinear_molding as usize);
+				let break_molding = input.keyboard.get(break_smooth_molding as usize);
 
 				// Logic for molding segment
 				if let Some(segment) = &mut tool_data.segment
@@ -2185,8 +2175,8 @@ impl Fsm for PathToolFsmState {
 					tool_data.prepare_slide(start, shape_editor, document);
 				}
 
-				let toggle_colinear_state = input.keyboard.get(toggle_colinear as usize);
-				let equidistant_state = input.keyboard.get(equidistant as usize);
+				let toggle_smooth_state = input.keyboard.get(toggle_smooth as usize);
+				let symmetric_state = input.keyboard.get(symmetric as usize);
 				let lock_angle_state = input.keyboard.get(lock_angle as usize);
 				let snap_angle_state = input.keyboard.get(snap_angle as usize);
 
@@ -2195,9 +2185,9 @@ impl Fsm for PathToolFsmState {
 					tool_data.adjacent_anchor_offset = None;
 				}
 
-				if !tool_data.update_colinear(equidistant_state, toggle_colinear_state, tool_action_data.shape_editor, tool_action_data.document, responses) {
+				if !tool_data.update_smooth_handles(symmetric_state, toggle_smooth_state, tool_action_data.shape_editor, tool_action_data.document, responses) {
 					tool_data.drag(
-						equidistant_state,
+						symmetric_state,
 						lock_angle_state,
 						snap_angle_state,
 						snap_angle_state,
@@ -2211,24 +2201,24 @@ impl Fsm for PathToolFsmState {
 				// Auto-panning
 				let messages = [
 					PathToolMessage::PointerOutsideViewport {
-						toggle_colinear,
-						equidistant,
+						toggle_smooth,
+						symmetric,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
 						delete_segment,
-						break_colinear_molding,
+						break_smooth_molding,
 						segment_editing_modifier,
 					}
 					.into(),
 					PathToolMessage::PointerMove {
-						toggle_colinear,
-						equidistant,
+						toggle_smooth,
+						symmetric,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
 						delete_segment,
-						break_colinear_molding,
+						break_smooth_molding,
 						segment_editing_modifier,
 					}
 					.into(),
@@ -2253,7 +2243,7 @@ impl Fsm for PathToolFsmState {
 				tool_data.delete_segment_pressed = input.keyboard.get(delete_segment as usize);
 				tool_data.segment_editing_modifier = input.keyboard.get(segment_editing_modifier as usize);
 				tool_data.multiple_toggle_pressed = input.keyboard.get(snap_angle as usize);
-				tool_data.saved_points_before_anchor_convert_smooth_sharp.clear();
+				tool_data.selection_before_retract_or_spread.clear();
 				tool_data.adjacent_anchor_offset = None;
 				tool_data.stored_selection = None;
 
@@ -2297,37 +2287,37 @@ impl Fsm for PathToolFsmState {
 			(
 				state,
 				PathToolMessage::PointerOutsideViewport {
-					equidistant,
-					toggle_colinear,
+					symmetric,
+					toggle_smooth,
 					move_anchor_with_handles,
 					snap_angle,
 					lock_angle,
 					delete_segment,
-					break_colinear_molding,
+					break_smooth_molding,
 					segment_editing_modifier,
 				},
 			) => {
 				// Auto-panning
 				let messages = [
 					PathToolMessage::PointerOutsideViewport {
-						equidistant,
-						toggle_colinear,
+						symmetric,
+						toggle_smooth,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
 						delete_segment,
-						break_colinear_molding,
+						break_smooth_molding,
 						segment_editing_modifier,
 					}
 					.into(),
 					PathToolMessage::PointerMove {
-						equidistant,
-						toggle_colinear,
+						symmetric,
+						toggle_smooth,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
 						delete_segment,
-						break_colinear_molding,
+						break_smooth_molding,
 						segment_editing_modifier,
 					}
 					.into(),
@@ -2558,12 +2548,12 @@ impl Fsm for PathToolFsmState {
 						responses.add(OverlaysMessage::Draw);
 					}
 					if !drag_occurred && !extend_selection && clicked_selected {
-						if tool_data.saved_points_before_anchor_convert_smooth_sharp.is_empty() {
+						if tool_data.selection_before_retract_or_spread.is_empty() {
 							let mut saved_points = HashMap::new();
 							for (layer, state) in &shape_editor.selected_shape_state {
 								saved_points.insert(*layer, state.selected_points().collect::<Vec<_>>());
 							}
-							tool_data.saved_points_before_anchor_convert_smooth_sharp = saved_points;
+							tool_data.selection_before_retract_or_spread = saved_points;
 						}
 
 						shape_editor.deselect_all_points();
@@ -2629,8 +2619,8 @@ impl Fsm for PathToolFsmState {
 					shape_editor.deselect_all_segments();
 				}
 
-				if tool_data.temporary_colinear_handles {
-					tool_data.temporary_colinear_handles = false;
+				if tool_data.temporary_smooth_handles {
+					tool_data.temporary_smooth_handles = false;
 				}
 
 				if tool_data.handle_drag_toggle && drag_occurred {
@@ -2825,9 +2815,9 @@ impl Fsm for PathToolFsmState {
 						}
 					}
 
-					for handles in old_vector.colinear_pairs() {
+					for handles in old_vector.smooth_pairs() {
 						if new_vector.segment_ids.contains(&handles[0].segment) && new_vector.segment_ids.contains(&handles[1].segment) {
-							new_vector.colinear.push(handles);
+							new_vector.smooth_pairs.push(handles);
 						}
 					}
 
@@ -2930,8 +2920,8 @@ impl Fsm for PathToolFsmState {
 						}
 					}
 
-					// Set G1 continuity
-					for handles in pasted.colinear_pairs() {
+					// Carry over the smooth pairs
+					for handles in pasted.smooth_pairs() {
 						let to_new_handle = |handle: HandleId| -> HandleId {
 							HandleId {
 								ty: handle.ty,
@@ -2939,7 +2929,7 @@ impl Fsm for PathToolFsmState {
 							}
 						};
 						let new_handles = [to_new_handle(handles[0]), to_new_handle(handles[1])];
-						let modification_type = VectorModificationType::SetG1Continuous { handles: new_handles, enabled: true };
+						let modification_type = VectorModificationType::SetSmoothPair { handles: new_handles, smooth: true };
 
 						responses.add(GraphOperationMessage::Vector { layer, modification_type });
 					}
@@ -3043,7 +3033,7 @@ impl Fsm for PathToolFsmState {
 						}
 					}
 
-					for handles in old_vector.colinear_pairs() {
+					for handles in old_vector.smooth_pairs() {
 						let to_new_handle = |handle: HandleId| -> HandleId {
 							HandleId {
 								ty: handle.ty,
@@ -3053,7 +3043,7 @@ impl Fsm for PathToolFsmState {
 
 						if segments_map.contains_key(&handles[0].segment) && segments_map.contains_key(&handles[1].segment) {
 							let new_handles = [to_new_handle(handles[0]), to_new_handle(handles[1])];
-							let modification_type = VectorModificationType::SetG1Continuous { handles: new_handles, enabled: true };
+							let modification_type = VectorModificationType::SetSmoothPair { handles: new_handles, smooth: true };
 
 							responses.add(GraphOperationMessage::Vector { layer, modification_type });
 						}
@@ -3078,7 +3068,7 @@ impl Fsm for PathToolFsmState {
 				PathToolFsmState::Ready
 			}
 			(_, PathToolMessage::DoubleClick { extend_selection, shrink_selection }) => {
-				// Double-clicked on a point (flip smooth/sharp behavior)
+				// Double-clicked on a point (retract or spread its handles)
 				let nearest_point = shape_editor.find_nearest_point_indices(&document.network_interface, input.mouse.position, SELECTION_THRESHOLD);
 
 				let mut get_drill_through_layer = || -> Option<LayerNodeIdentifier> {
@@ -3095,13 +3085,13 @@ impl Fsm for PathToolFsmState {
 				};
 
 				if nearest_point.is_some() {
-					// Flip the selected point between smooth and sharp
+					// Retract the selected points' handles, or spread them if they're already retracted
 					if !tool_data.double_click_handled && tool_data.drag_start_pos.distance(input.mouse.position) <= DRAG_THRESHOLD {
 						responses.add(DocumentMessage::StartTransaction);
 
-						shape_editor.select_points_by_layer_and_id(&tool_data.saved_points_before_anchor_convert_smooth_sharp);
-						shape_editor.flip_smooth_sharp(&document.network_interface, responses);
-						tool_data.saved_points_before_anchor_convert_smooth_sharp.clear();
+						shape_editor.select_points_by_layer_and_id(&tool_data.selection_before_retract_or_spread);
+						shape_editor.retract_or_spread_selected_handles(&document.network_interface, responses);
+						tool_data.selection_before_retract_or_spread.clear();
 
 						responses.add(DocumentMessage::EndTransaction);
 						responses.add(DeferMessage::AfterGraphRun {
@@ -3188,7 +3178,7 @@ impl Fsm for PathToolFsmState {
 				let translation = nudge_translation(document, DVec2::new(delta_x, delta_y), selected_positions_in_document(shape_editor, document));
 				let delta = DVec2::from_angle(document.document_ptz.tilt()).rotate(translation);
 
-				// Like a drag without Alt, a nudged handle turns its colinear partner without making it the same length
+				// Like a drag without Alt, a nudged handle turns its smooth partner without making it the same length
 				shape_editor.move_selected_points_and_segments(None, document, delta, false, false, false, tool_data.opposite_handle_position, false, responses);
 
 				PathToolFsmState::Ready
@@ -3246,7 +3236,7 @@ impl Fsm for PathToolFsmState {
 			(_, PathToolMessage::SelectedPointUpdated) => {
 				tool_data.dragging_state = DraggingState {
 					point_select_state: shape_editor.get_dragging_state(&document.network_interface),
-					colinear: shape_editor.selected_manipulator_angles(&document.network_interface),
+					handle_smoothness: shape_editor.selected_handle_smoothness(&document.network_interface),
 				};
 
 				let old = tool_data.make_path_editable_is_allowed;
@@ -3259,16 +3249,16 @@ impl Fsm for PathToolFsmState {
 
 				self
 			}
-			(_, PathToolMessage::ManipulatorMakeHandlesColinear) => {
+			(_, PathToolMessage::ManipulatorMakeHandlesSmooth) => {
 				responses.add(DocumentMessage::StartTransaction);
-				shape_editor.convert_selected_manipulators_to_colinear_handles(responses, document);
+				shape_editor.convert_selected_manipulators_to_smooth_handles(responses, document);
 				responses.add(DocumentMessage::EndTransaction);
 				responses.add(PathToolMessage::SelectionChanged);
 				PathToolFsmState::Ready
 			}
-			(_, PathToolMessage::ManipulatorMakeHandlesFree) => {
+			(_, PathToolMessage::ManipulatorMakeHandlesSharp) => {
 				responses.add(DocumentMessage::StartTransaction);
-				shape_editor.disable_colinear_handles_state_on_selected(&document.network_interface, responses);
+				shape_editor.break_selected_smooth_handles(&document.network_interface, responses);
 				responses.add(DocumentMessage::EndTransaction);
 				PathToolFsmState::Ready
 			}
@@ -3313,18 +3303,18 @@ impl SelectionStatus {
 		}
 	}
 
-	fn angle(&self) -> Option<ManipulatorAngle> {
+	fn handle_smoothness(&self) -> Option<HandleSmoothness> {
 		match self {
 			Self::None => None,
-			Self::One(one) => Some(one.manipulator_angle),
-			Self::Multiple(one) => Some(one.manipulator_angle),
+			Self::One(one) => Some(one.handle_smoothness),
+			Self::Multiple(multiple) => multiple.handle_smoothness,
 		}
 	}
 }
 
 #[derive(Debug, PartialEq)]
 struct MultipleSelectedPoints {
-	manipulator_angle: ManipulatorAngle,
+	handle_smoothness: Option<HandleSmoothness>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -3332,7 +3322,7 @@ struct SingleSelectedPoint {
 	coordinates: DVec2,
 	id: ManipulatorPointId,
 	layer: LayerNodeIdentifier,
-	manipulator_angle: ManipulatorAngle,
+	handle_smoothness: HandleSmoothness,
 }
 
 /// Sets the cumulative description of the selected points: if `None` are selected, if `One` is selected, or if `Multiple` are selected.
@@ -3360,20 +3350,20 @@ fn get_selection_status(network_interface: &NodeNetworkInterface, shape_state: &
 			.document_metadata()
 			.transform_to_document_if_feeds(layer, network_interface)
 			.transform_point2(local_position);
-		let manipulator_angle = if vector.colinear(point) { ManipulatorAngle::Colinear } else { ManipulatorAngle::Free };
+		let handle_smoothness = if vector.is_smooth(point) { HandleSmoothness::Smooth } else { HandleSmoothness::Sharp };
 
 		return SelectionStatus::One(SingleSelectedPoint {
 			coordinates,
 			layer,
 			id: point,
-			manipulator_angle,
+			handle_smoothness,
 		});
 	};
 
 	// Check to see if multiple manipulator groups are selected
 	if total_selected_points > 1 {
 		return SelectionStatus::Multiple(MultipleSelectedPoints {
-			manipulator_angle: shape_state.selected_manipulator_angles(network_interface),
+			handle_smoothness: shape_state.selected_handle_smoothness(network_interface),
 		});
 	}
 
@@ -3408,9 +3398,9 @@ fn calculate_lock_angle(
 		let opposite_handle_position = opposite_handle.and_then(|h| vector.position_of(h)).filter(|pos| (pos - anchor_position).length() > 1e-6);
 
 		if let Some(opposite_pos) = opposite_handle_position {
-			if !vector.colinear(handle_id) {
-				shape_state.convert_selected_manipulators_to_colinear_handles(responses, document);
-				tool_data.temporary_colinear_handles = true;
+			if !vector.is_smooth(handle_id) {
+				shape_state.convert_selected_manipulators_to_smooth_handles(responses, document);
+				tool_data.temporary_smooth_handles = true;
 			}
 			if let Some(angle) = DVec2::X.try_angle_to(opposite_pos - anchor_position) {
 				return Some(angle);
@@ -3556,16 +3546,14 @@ fn update_dynamic_hints(
 	tool_options: &PathToolOptions,
 	position: DVec2,
 ) {
-	// Condinting based on currently selected segment if it has any one g1 continuous handle
-
 	let hint_data = match state {
 		PathToolFsmState::Ready => {
-			// Show point sliding hints only when there is an anchor with colinear handles selected
+			// Show point sliding hints only when there is an anchor with smooth handles selected
 			let single_anchor_selected = shape_editor.selected_points().count() == 1 && shape_editor.selected_points().any(|point| matches!(point, ManipulatorPointId::Anchor(_)));
 			let at_least_one_anchor_selected = shape_editor.selected_points().any(|point| matches!(point, ManipulatorPointId::Anchor(_)));
 			let at_least_one_point_selected = shape_editor.selected_points().count() >= 1;
 
-			let mut single_colinear_anchor_selected = false;
+			let mut single_smooth_anchor_selected = false;
 			if single_anchor_selected
 				&& let (Some(anchor), Some(layer)) = (
 					shape_editor.selected_points().next(),
@@ -3573,7 +3561,7 @@ fn update_dynamic_hints(
 				)
 				&& let Some(vector) = document.network_interface.compute_modified_vector(layer)
 			{
-				single_colinear_anchor_selected = vector.colinear(*anchor)
+				single_smooth_anchor_selected = vector.is_smooth(*anchor)
 			}
 
 			let drag_selected_hints = vec![HintInfo::mouse(MouseMotion::LmbDrag, "Drag Selected")];
@@ -3636,11 +3624,11 @@ fn update_dynamic_hints(
 			};
 
 			if at_least_one_anchor_selected {
-				// TODO: Dynamically show either "Smooth" or "Sharp" based on the current state
+				// TODO: Show "Retract Handles" or "Spread Handles" for double-click based on the current state
 				hint_data.push(HintGroup(vec![
 					HintInfo::mouse(MouseMotion::LmbDouble, "Convert Anchor Point"),
-					HintInfo::keys_and_mouse([Key::Alt], MouseMotion::Lmb, "To Sharp"),
-					HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "To Smooth"),
+					HintInfo::keys_and_mouse([Key::Alt], MouseMotion::Lmb, "Retract Handles"),
+					HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Spread Handles"),
 				]));
 			}
 
@@ -3650,7 +3638,7 @@ fn update_dynamic_hints(
 					HintGroup(vec![HintInfo::multi_keys([[Key::KeyG], [Key::KeyR], [Key::KeyS]], "Grab/Rotate/Scale Selected")]),
 				];
 
-				if single_colinear_anchor_selected {
+				if single_smooth_anchor_selected {
 					groups.push(HintGroup(vec![HintInfo::multi_keys([[Key::KeyG], [Key::KeyG]], "Slide")]));
 				}
 
@@ -3670,7 +3658,7 @@ fn update_dynamic_hints(
 			HintData(hint_data)
 		}
 		PathToolFsmState::Dragging(dragging_state) => {
-			let colinear = dragging_state.colinear;
+			let handle_smoothness = dragging_state.handle_smoothness;
 			let mut dragging_hint_data = HintData(Vec::new());
 			dragging_hint_data
 				.0
@@ -3686,10 +3674,10 @@ fn update_dynamic_hints(
 					}
 					hints.push(HintInfo::keys(
 						[Key::KeyC],
-						if colinear == ManipulatorAngle::Colinear {
-							"Break Colinear Handles"
+						if handle_smoothness.is_some_and(|smoothness| smoothness != HandleSmoothness::Sharp) {
+							"Break Handles"
 						} else {
-							"Make Handles Colinear"
+							"Smooth Handles"
 						},
 					));
 					hints
@@ -3699,8 +3687,8 @@ fn update_dynamic_hints(
 			let hold_group = match dragging_state.point_select_state {
 				PointSelectState::HandleNoPair => {
 					let mut hints = vec![];
-					if colinear != ManipulatorAngle::Free {
-						hints.push(HintInfo::keys([Key::Alt], "Equidistant Handles"));
+					if handle_smoothness != Some(HandleSmoothness::Sharp) {
+						hints.push(HintInfo::keys([Key::Alt], "Symmetric Handles"));
 					}
 					hints.push(HintInfo::keys([Key::Shift], "15° Increments"));
 					hints.push(HintInfo::keys([Key::Control], "Lock Angle"));
@@ -3709,8 +3697,8 @@ fn update_dynamic_hints(
 				}
 				PointSelectState::HandleWithPair => {
 					let mut hints = vec![];
-					if colinear != ManipulatorAngle::Free {
-						hints.push(HintInfo::keys([Key::Alt], "Equidistant Handles"));
+					if handle_smoothness != Some(HandleSmoothness::Sharp) {
+						hints.push(HintInfo::keys([Key::Alt], "Symmetric Handles"));
 					}
 					hints.push(HintInfo::keys([Key::Shift], "15° Increments"));
 					hints.push(HintInfo::keys([Key::Control], "Lock Angle"));
@@ -3735,17 +3723,17 @@ fn update_dynamic_hints(
 			}
 
 			if tool_data.molding_segment && !dragging_points {
-				let mut has_colinear_anchors = false;
+				let mut has_smooth_anchors = false;
 
 				if let Some(segment) = &tool_data.segment {
 					let handle1 = HandleId::primary(segment.segment());
 					let handle2 = HandleId::end(segment.segment());
 
 					if let Some(vector) = document.network_interface.compute_modified_vector(segment.layer()) {
-						let other_handle1 = vector.other_colinear_handle(handle1);
-						let other_handle2 = vector.other_colinear_handle(handle2);
+						let other_handle1 = vector.other_smooth_handle(handle1);
+						let other_handle2 = vector.other_smooth_handle(handle2);
 						if other_handle1.is_some() || other_handle2.is_some() {
-							has_colinear_anchors = true;
+							has_smooth_anchors = true;
 						}
 					};
 				}
@@ -3756,12 +3744,12 @@ fn update_dynamic_hints(
 					false
 				};
 
-				let molding_disable_possible = has_colinear_anchors || handles_stored;
+				let molding_disable_possible = has_smooth_anchors || handles_stored;
 
 				let mut molding_hints = vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])];
 
 				if molding_disable_possible {
-					molding_hints.push(HintGroup(vec![HintInfo::keys([Key::Alt], "Break Colinear Handles")]));
+					molding_hints.push(HintGroup(vec![HintInfo::keys([Key::Alt], "Break Handles")]));
 				}
 
 				HintData(molding_hints)
@@ -4093,7 +4081,7 @@ mod test_path_tool {
 	}
 
 	#[tokio::test]
-	async fn alt_dragging_a_sharp_anchor_pulls_out_a_symmetric_pair_of_handles() {
+	async fn alt_dragging_an_anchor_without_handles_spreads_a_symmetric_pair() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		let layer = draw_path(&mut editor, &[A, B, C]).await;
@@ -4181,7 +4169,7 @@ mod test_path_tool {
 		let layer = editor.get_selected_layer().await.expect("the drawn path should be selected");
 		let geometry = |editor: &EditorTestUtils| editor.active_document().network_interface.compute_modified_vector(layer).expect("the path should have a vector");
 		let original = geometry(&editor);
-		assert_eq!(original.colinear_pairs().len(), 1, "the dragged-out anchor should be smooth");
+		assert_eq!(original.smooth_pairs().len(), 1, "the dragged-out anchor should be smooth");
 
 		// Copy every point and paste them back into the same layer
 		editor.select_tool(ToolType::Path).await;
@@ -4215,7 +4203,7 @@ mod test_path_tool {
 			);
 		}
 
-		assert_eq!(pasted.colinear_pairs().len(), 2, "the pasted copy of the smooth anchor should be smooth too");
+		assert_eq!(pasted.smooth_pairs().len(), 2, "the pasted copy of the smooth anchor should be smooth too");
 	}
 
 	// The ellipse's handles come from its generator, so the first typed position is the Path node's first edit to the handle
@@ -4357,18 +4345,18 @@ mod test_path_tool {
 		(layer, handle)
 	}
 
-	/// The selected handle and its colinear partner, relative to their anchor in viewport space.
+	/// The selected handle and its smooth partner, relative to their anchor in viewport space.
 	fn handle_and_partner(editor: &EditorTestUtils, layer: LayerNodeIdentifier, handle: ManipulatorPointId) -> [DVec2; 2] {
 		let document = editor.active_document();
 		let vector = document.network_interface.compute_modified_vector(layer).expect("the path should have a vector");
 		let to_viewport = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface);
 		let handle_id = handle.as_handle().expect("the selected point should be a handle");
-		let other = vector.other_colinear_handle(handle_id).expect("the handles should still be colinear");
+		let other = vector.other_smooth_handle(handle_id).expect("the handles should still be smooth");
 		[handle, other.to_manipulator_point()].map(|point| to_viewport.transform_point2(vector.position_of(point).expect("the handle should exist")) - SMOOTH_ANCHOR)
 	}
 
 	#[tokio::test]
-	async fn nudging_a_handle_keeps_the_length_of_its_colinear_partner() {
+	async fn nudging_a_handle_keeps_the_length_of_its_smooth_partner() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		let (layer, handle) = select_right_handle_of_smooth_anchor(&mut editor).await;

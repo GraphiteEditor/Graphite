@@ -603,6 +603,10 @@ fn span_placement(offset: i64, region_length: u32, output_length: u32) -> (u32, 
 	((start - offset).clamp(0, region_length) as u32, start as u32, (end - start) as u32)
 }
 
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("Failed to read back a rendered region")]
+struct RegionReadbackError(#[source] wgpu_executor::ReadbackError);
+
 /// Renders an output too large for one texture into RGBA8 pixels on the CPU, rendering one region at a time and copying it in, so only one region's texture is in use at a time.
 fn render_regions_to_buffer<F>(
 	viewport_bounds_device: &AxisAlignedBbox,
@@ -661,7 +665,7 @@ where
 		// A failed readback, as always happens in a browser, fails the whole output rather than leaving a hole
 		let region_pixels = match executor.read_texture_pixels(texture) {
 			Ok(region_pixels) => region_pixels,
-			Err(error) => return Poll::error(error.context("Failed to read back a rendered region")),
+			Err(error) => return Poll::error(RegionReadbackError(error)),
 		};
 
 		// Copy the overlapping rows of the region into place

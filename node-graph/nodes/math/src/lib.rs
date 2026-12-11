@@ -1,6 +1,5 @@
 use core_types::context::{CloneVarArgs, ExtractAll};
 use core_types::list::{Bundle, Item, List};
-use core_types::transform::Footprint;
 use core_types::{Color, Ctx, OwnedContextImpl, num_traits};
 use core_types::{Context, Interrupt};
 use glam::{DAffine2, DMat2, DVec2};
@@ -1922,11 +1921,33 @@ fn gradient_value(_: impl Ctx, _primary: (), #[default(Color::BLACK, Color::WHIT
 	gradient
 }
 
-/// Sets the form (linear or radial) of each gradient in the input list.
-#[node_macro::node(category("Gradient"), icon("NodeGradientForm"))]
-fn gradient_form(_: impl Ctx, gradient: Item<Gradient>, gradient_form: Item<vector_types::GradientForm>) -> Item<Gradient> {
+/// Curves the contours at the start and end of each gradient in the input list between straight lines, circles, and points, with the contours between following along.
+///
+/// Each end runs from -1 to 1. At 0 its contour is a straight line, at 1 or -1 it shrinks to the end's own point, and between it is a circle through the end that bows toward the other end when positive or away from it when negative. A linear gradient is 0 at both ends, and a radial gradient is -1 at its start and 0.5 at its end.
+#[node_macro::node(category("Gradient"), icon("NodeGradientForm"), inspector("gradient_curvature_inspector"), version(2))]
+fn gradient_curvature(
+	_: impl Ctx,
+	gradient: Item<Gradient>,
+	/// The curve of the contour through the start.
+	#[slider]
+	#[soft(-1..1)]
+	start_curvature: Item<f64>,
+	/// The curve of the contour through the end.
+	#[slider]
+	#[soft(-1..1)]
+	end_curvature: Item<f64>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
-	gradient.set_attribute(core_types::ATTR_GRADIENT_FORM, *gradient_form.element());
+	gradient.set_attribute(core_types::ATTR_GRADIENT_START_CURVATURE, *start_curvature.element());
+	gradient.set_attribute(core_types::ATTR_GRADIENT_END_CURVATURE, *end_curvature.element());
+	gradient
+}
+
+/// Sets how the contours between the curved start and end of each gradient in the input list are laid out: Standard or Apollonian.
+#[node_macro::node(category("Gradient"), icon("NodeGradientForm"))]
+fn gradient_model(_: impl Ctx, gradient: Item<Gradient>, model: Item<vector_types::GradientModel>) -> Item<Gradient> {
+	let mut gradient = gradient;
+	gradient.set_attribute(core_types::ATTR_GRADIENT_MODEL, *model.element());
 	gradient
 }
 
@@ -2058,24 +2079,6 @@ fn evaluate_gradient(
 	let settings = vector_types::GradientSettings::from(&gradient);
 	let color = gradient.element().evaluate(*position.element(), settings);
 	Item::new_from_element(color)
-}
-
-/// Constructs a footprint value which may be set to any transformation of a unit square describing a render area, and a render resolution at least 1x1 integer pixels.
-#[node_macro::node(category("Value"), icon("NodeFootprintValue"))]
-fn footprint_value(
-	_: impl Ctx,
-	_primary: (),
-	transform: Item<DAffine2>,
-	#[unit(" px")]
-	#[hard(1..)]
-	#[default(100., 100.)]
-	resolution: Item<DVec2>,
-) -> Item<Footprint> {
-	Item::new_from_element(Footprint {
-		transform: *transform.element(),
-		resolution: resolution.element().as_uvec2(),
-		..Default::default()
-	})
 }
 
 /// Composes a vec2 from its X and Y components.

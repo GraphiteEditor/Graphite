@@ -90,9 +90,12 @@ mod cpu {
 		image: Image<Color>,
 		/// The pixels encoded as a PNG data URL, made the first time an SVG embeds them.
 		png_data_url: OnceLock<Arc<str>>,
-		/// The pixels most recently derived from these, with the key they were derived for.
-		derived: Mutex<Option<(u64, Raster<CPU>)>>,
+		/// The pixels most recently derived from these, most recent first, with the keys they were derived for.
+		derived: Mutex<Vec<(u64, Raster<CPU>)>>,
 	}
+
+	/// How many sets of pixels derived from the same pixels are kept, enough for each channel of an image that 'Into Channels' splits.
+	const MAX_DERIVED: usize = 4;
 
 	// A copy is made only to be modified, so it starts without an ID
 	impl Clone for Buffer {
@@ -101,7 +104,7 @@ mod cpu {
 				id: AtomicU64::new(0),
 				image: self.image.clone(),
 				png_data_url: OnceLock::new(),
-				derived: Mutex::new(None),
+				derived: Mutex::new(Vec::new()),
 			}
 		}
 	}
@@ -205,17 +208,19 @@ mod cpu {
 		}
 
 		/// Pixels derived from these by `derive` for `key`.
-		/// The latest are kept with these pixels and shared by every clone, so deriving them again for the same key reuses them, ID and all.
+		/// The latest few are kept with these pixels and shared by every clone, so deriving them again for the same key reuses them, ID and all.
 		pub fn derived(&self, key: u64, derive: impl FnOnce(&Self) -> Raster<CPU>) -> Raster<CPU> {
 			let mut derived = self.0.derived.lock().unwrap_or_else(PoisonError::into_inner);
-			if let Some((derived_key, raster)) = &*derived
-				&& *derived_key == key
-			{
-				return raster.clone();
+			if let Some(index) = derived.iter().position(|(derived_key, _)| *derived_key == key) {
+				let entry = derived.remove(index);
+				let raster = entry.1.clone();
+				derived.insert(0, entry);
+				return raster;
 			}
 
 			let raster = derive(self);
-			*derived = Some((key, raster.clone()));
+			derived.insert(0, (key, raster.clone()));
+			derived.truncate(MAX_DERIVED);
 			raster
 		}
 	}
@@ -234,7 +239,7 @@ mod cpu {
 			let buffer = Arc::make_mut(&mut self.0);
 			*buffer.id.get_mut() = 0;
 			buffer.png_data_url = OnceLock::new();
-			*buffer.derived.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+			buffer.derived.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
 			&mut buffer.image
 		}
 	}
@@ -299,6 +304,28 @@ mod cpu {
 
 			raster.data_mut().data[0] = Color::WHITE;
 			assert_ne!(raster.derived(2, derive).buffer_id(), second.buffer_id(), "modified pixels derive anew");
+		}
+
+		#[test]
+		fn derived_pixels_for_a_few_keys_in_turn_are_all_kept() {
+			let raster = Raster::new_cpu(Image::new(2, 2, Color::BLACK));
+			let derive = |_: &Raster<CPU>| Raster::new_cpu(Image::new(1, 1, Color::WHITE));
+			let keys = 0..MAX_DERIVED as u64;
+
+			// Like the channels of one image, each drawn in every frame
+			let first: Vec<_> = keys.clone().map(|key| raster.derived(key, derive).buffer_id()).collect();
+			for (key, id) in keys.zip(first) {
+				assert_eq!(raster.derived(key, |_| panic!("the pixels derived for key {key} are kept")).buffer_id(), id);
+			}
+
+			// One more key makes room by dropping the least recently used
+			raster.derived(MAX_DERIVED as u64, derive);
+			let mut derived_again = false;
+			raster.derived(0, |raster| {
+				derived_again = true;
+				derive(raster)
+			});
+			assert!(derived_again, "the least recently used key derives anew");
 		}
 
 		#[test]

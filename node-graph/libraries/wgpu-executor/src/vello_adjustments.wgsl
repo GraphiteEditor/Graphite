@@ -365,6 +365,21 @@ fn solarize(color: vec4<f32>, at: u32) -> vec4<f32> {
 	return vec4<f32>(min(color.rgb, 1. - color.rgb), color.a);
 }
 
+// Each channel's level taken from the source coded for it (x, y, z, w for red, green, blue, alpha): 0 to 3 for red to alpha, 4 for 0, 5 for 1
+fn shuffle_channels(color: vec4<f32>, at: u32) -> vec4<f32> {
+	let sources = vec4<u32>(step_texel(at));
+	return vec4<f32>(shuffled_level(color, sources.x), shuffled_level(color, sources.y), shuffled_level(color, sources.z), shuffled_level(color, sources.w));
+}
+
+// The channel or constant coded by `source`, picked by selects that no other channel can spoil
+fn shuffled_level(color: vec4<f32>, source: u32) -> f32 {
+	var level = select(0., 1., source == 5u);
+	level = select(level, color.r, source == 0u);
+	level = select(level, color.g, source == 1u);
+	level = select(level, color.b, source == 2u);
+	return select(level, color.a, source == 3u);
+}
+
 // Matches `apply_levels` with the gamma of 1 that every caller here passes, so its power is left out
 fn apply_levels(value: f32, input_shadows: f32, input_highlights: f32, output_minimum: f32, output_maximum: f32) -> f32 {
 	let highlights_minus_shadows = clamp(input_highlights - input_shadows, F32_EPSILON, 1.);
@@ -604,8 +619,11 @@ fn black_and_white(color: vec4<f32>, at: u32) -> vec4<f32> {
 	}
 
 	// The tint takes on the gray's luminosity the way the Luminosity blend mode would
-	let tint = to_gamma(step_texel(at + 2u)).rgb;
-	return vec4<f32>(set_luminosity(tint, luma_rec_601_fixed_point(tint), luminance), color.a);
+	let tint = to_gamma(step_texel(at + 2u));
+	let tinted = set_luminosity(tint.rgb, luma_rec_601_fixed_point(tint.rgb), luminance);
+
+	// A translucent tint fades toward the untinted gray, which a fully transparent one leaves as it is
+	return vec4<f32>(mix(vec3<f32>(luminance), tinted, tint.a), color.a);
 }
 
 // HSL of gamma-encoded channels as hue in degrees, saturation, and lightness, matching `gamma_rgb_to_hsl`

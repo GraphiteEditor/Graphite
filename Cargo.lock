@@ -1274,9 +1274,9 @@ dependencies = [
 name = "crate-hierarchy-viz"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "glob",
  "serde",
+ "thiserror 2.0.21",
  "toml 1.2.0+spec-1.1.0",
 ]
 
@@ -2498,6 +2498,7 @@ dependencies = [
  "futures",
  "glam",
  "graph-craft",
+ "graph-ui-types",
  "graphene-animation",
  "graphene-application-io",
  "graphene-canvas-utils",
@@ -2533,6 +2534,44 @@ dependencies = [
  "criterion",
  "glam",
  "smallvec",
+]
+
+[[package]]
+name = "graph-ui"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "glam",
+ "graph-craft",
+ "graph-ui-icons",
+ "graph-ui-types",
+ "graphene-std",
+ "graphic-types",
+ "node-macro",
+ "rendering",
+ "svg-convert",
+ "text-nodes",
+ "vector-types",
+ "vello_gpu",
+]
+
+[[package]]
+name = "graph-ui-icons"
+version = "0.0.0"
+
+[[package]]
+name = "graph-ui-types"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "dyn-any",
+ "glam",
+ "graph-layout",
+ "graphene-hash",
+ "graphic-types",
+ "serde",
+ "tsify",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2873,6 +2912,7 @@ dependencies = [
  "glam",
  "graph-craft",
  "graph-layout",
+ "graph-ui",
  "graphene-hash",
  "graphene-std",
  "graphite-proc-macros",
@@ -5772,12 +5812,14 @@ dependencies = [
  "node-macro",
  "raster-kernels",
  "raster-types",
+ "rendering",
  "serde",
  "thiserror 2.0.21",
  "tokio",
  "tsify",
  "vector-types",
  "wasm-bindgen",
+ "wgpu-executor",
 ]
 
 [[package]]
@@ -8084,7 +8126,7 @@ dependencies = [
 [[package]]
 name = "vello_common"
 version = "0.3.0"
-source = "git+https://github.com/Keavon/vello.git?rev=9d032e642c1480c92e45889524db69a7b6a3dc07#9d032e642c1480c92e45889524db69a7b6a3dc07"
+source = "git+https://github.com/Keavon/vello.git?rev=a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c#a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -8099,7 +8141,7 @@ dependencies = [
 [[package]]
 name = "vello_gpu"
 version = "0.3.0"
-source = "git+https://github.com/Keavon/vello.git?rev=9d032e642c1480c92e45889524db69a7b6a3dc07#9d032e642c1480c92e45889524db69a7b6a3dc07"
+source = "git+https://github.com/Keavon/vello.git?rev=a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c#a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c"
 dependencies = [
  "bytemuck",
  "hashbrown 0.17.1",
@@ -8113,7 +8155,7 @@ dependencies = [
 [[package]]
 name = "vello_gpu_shaders"
 version = "0.3.0"
-source = "git+https://github.com/Keavon/vello.git?rev=9d032e642c1480c92e45889524db69a7b6a3dc07#9d032e642c1480c92e45889524db69a7b6a3dc07"
+source = "git+https://github.com/Keavon/vello.git?rev=a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c#a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c"
 dependencies = [
  "naga",
  "wesl",
@@ -8567,7 +8609,6 @@ dependencies = [
 name = "wgpu-executor"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "bytemuck",
  "core-types",
  "dyn-any",

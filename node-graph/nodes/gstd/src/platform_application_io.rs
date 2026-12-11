@@ -1,11 +1,10 @@
 use core_types::Ctx;
 use core_types::color::SRGBA8;
 use core_types::list::{Item, List};
-use core_types::math::bbox::Bbox;
 use core_types::ops::ConvertAsync;
 use core_types::transform::Footprint;
 use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, NodeError};
-use glam::{DAffine2, UVec2};
+use glam::{DAffine2, DVec2, UVec2};
 pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId};
 pub use graph_craft::application_io::*;
 pub use graph_craft::document::value::RenderOutputType;
@@ -229,31 +228,46 @@ fn svg_to_graphic(_: impl Ctx, #[name("SVG")] svg: Item<String>) -> Result<List<
 	svg_convert::convert(&svg, &svg_convert::Options::default())
 }
 
-/// Renders a view of the input graphics within an area defined by the *Footprint*, producing a raster image.
-#[node_macro::node(category("Raster"), icon("NodeRasterize"), placeholder = pending_raster)]
+/// Renders the input graphics within a rectangle into a raster image of a chosen resolution.
+///
+/// Raster effects work on any graphic without this, so it's only needed to bake graphics into pixels.
+#[node_macro::node(category("Raster"), icon("NodeRasterize"), version(2), placeholder = pending_raster)]
 async fn rasterize(
 	_: impl Ctx,
 	/// The graphics to render as an image.
 	data: List<Graphic>,
-	/// The area of the document to render, and the resolution to render it at.
-	#[default(0., 0., 1000., 1000.)]
-	footprint: Item<Footprint>,
+	/// Places the rectangle the image covers, measured from the origin of the content's local coordinate space. By default, it's a square 1000 px across centered at (500, 500).
+	#[unit(" px")]
+	#[default(500., 500., 1000., 1000.)]
+	transform: Item<DAffine2>,
+	/// The number of pixels across and down the image, spread over the rectangle whatever its size. By default, it's 1000 by 1000, one pixel per px of the default rectangle.
+	#[unit(" px")]
+	#[hard(1..)]
+	#[default(1000., 1000.)]
+	resolution: Item<DVec2>,
 	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
 ) -> Result<List<Raster<CPU>>, NodeError> {
-	rasterize_with_vello(data, footprint.into_element(), executor.into_element()).await
+	rasterize_with_vello(data, *transform.element(), resolution.element().as_uvec2(), executor.into_element()).await
 }
 
-async fn rasterize_with_vello(data: List<Graphic>, footprint: Footprint, executor: ::wgpu_executor::WgpuExecutor) -> Result<List<Raster<CPU>>, NodeError> {
-	let resolution = footprint.resolution;
-	if footprint.transform.matrix2.determinant() == 0. || resolution.cmpeq(UVec2::ZERO).any() {
-		log::trace!("Invalid footprint received for rasterization");
+/// Renders `data` within the rectangle `transform` places, a unit square centered on its origin, as an image of `resolution` pixels.
+async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resolution: UVec2, executor: ::wgpu_executor::WgpuExecutor) -> Result<List<Raster<CPU>>, NodeError> {
+	if transform.matrix2.determinant() == 0. || resolution.cmpeq(UVec2::ZERO).any() {
+		log::trace!("Invalid area or resolution received for rasterization");
 		return Ok(List::new());
 	}
 
-	let aabb = Bbox::from_transform(footprint.transform).to_axis_aligned_bbox();
-	let view = DAffine2::from_scale(resolution.as_dvec2() / aabb.size()) * DAffine2::from_translation(-aabb.start);
+	// An image fills the unit square from its corner rather than its center
+	let image_transform = transform * DAffine2::from_translation(DVec2::splat(-0.5));
+
+	// The pixels run along the rectangle's edges, so a turned or slanted rectangle is a turned or slanted view of the content
+	let view = DAffine2::from_scale(resolution.as_dvec2()) * image_transform.inverse();
 	let render_params = RenderParams {
-		footprint,
+		footprint: Footprint {
+			transform: image_transform,
+			resolution,
+			..Default::default()
+		},
 		for_export: true,
 		..Default::default()
 	};
@@ -265,12 +279,12 @@ async fn rasterize_with_vello(data: List<Graphic>, footprint: Footprint, executo
 	// The input's layers stay reachable so the renderer can expose their click targets to the editor's tools
 	Ok(List::new_from_item(
 		Item::new_from_element(raster)
-			.with_attribute(ATTR_TRANSFORM, footprint.transform)
+			.with_attribute(ATTR_TRANSFORM, image_transform)
 			.with_attribute(ATTR_EDITOR_MERGED_LAYERS, data),
 	))
 }
 
-fn pending_raster(_data: &List<Graphic>, _footprint: &Item<Footprint>, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> List<Raster<CPU>> {
+fn pending_raster(_data: &List<Graphic>, _transform: &Item<DAffine2>, _resolution: &Item<DVec2>, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> List<Raster<CPU>> {
 	List::new()
 }
 
@@ -328,28 +342,70 @@ fn wgpu_executor(_: impl Ctx, #[scope(application_io::IDENTIFIER)] application_i
 mod tests {
 	use super::*;
 	use core_types::Color;
-	use glam::DVec2;
+
+	/// A red rectangle covering x from 0 to 500 px and y from 0 to 1000 px.
+	fn left_half_red() -> List<Graphic> {
+		let red = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(500., 1000.)));
+		List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(red))))
+	}
+
+	/// Asserts each pixel of the image's first row is red for the first `red_columns` columns and transparent after.
+	fn assert_first_row_red_up_to(image: &Image<Color>, red_columns: u32) {
+		for x in 0..image.width {
+			let expected_red = x < red_columns;
+			assert_eq!(
+				image.data[x as usize].a() > 0.5,
+				expected_red,
+				"pixel {x} should be {}",
+				if expected_red { "red" } else { "transparent" }
+			);
+		}
+	}
 
 	#[tokio::test]
-	async fn rasterize_renders_the_footprint_area_at_its_resolution() {
+	async fn rasterize_renders_its_area_at_its_resolution() {
 		let Some(executor) = ::wgpu_executor::WgpuExecutor::new().await else { return };
 
-		let red = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(500., 1000.)));
-		let data = List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(red))));
-		let footprint = Footprint {
-			transform: DAffine2::from_scale(DVec2::splat(1000.)),
-			resolution: UVec2::splat(4),
-			..Default::default()
-		};
-
-		let output = rasterize_with_vello(data, footprint, executor).await.expect("Rasterize should render");
+		let area = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), 0., DVec2::splat(500.));
+		let output = rasterize_with_vello(left_half_red(), area, UVec2::splat(4), executor).await.expect("Rasterize should render");
 
 		let image = output.iter_element_values().next().expect("Rasterize should output one image").data();
 		assert_eq!((image.width, image.height), (4, 4));
-		for x in 0..4 {
-			let pixel = image.data[(4 + x) as usize];
-			let expected_red = x < 2;
-			assert_eq!(pixel.a() > 0.5, expected_red, "pixel {x} should be {}", if expected_red { "red" } else { "transparent" });
+		assert_first_row_red_up_to(image, 2);
+	}
+
+	#[tokio::test]
+	async fn rasterize_turns_its_view_of_the_content_with_its_area() {
+		let Some(executor) = ::wgpu_executor::WgpuExecutor::new().await else { return };
+
+		// Turned a quarter turn, the image's rows run down the document, so the red left half fills its bottom rows
+		let area = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), std::f64::consts::FRAC_PI_2, DVec2::splat(500.));
+		let output = rasterize_with_vello(left_half_red(), area, UVec2::splat(4), executor).await.expect("Rasterize should render");
+
+		let image = output.iter_element_values().next().expect("Rasterize should output one image").data();
+		for y in 0..image.height {
+			for x in 0..image.width {
+				let red = image.data[(y * image.width + x) as usize].a() > 0.5;
+				assert_eq!(red, y >= 2, "pixel ({x}, {y})");
+			}
 		}
+	}
+
+	// What 'Rasterize' version 1 output for a footprint, its migrated area transform and resolution reproduce
+	#[tokio::test]
+	async fn rasterize_renders_a_migrated_footprint_where_it_did() {
+		let Some(executor) = ::wgpu_executor::WgpuExecutor::new().await else { return };
+
+		// Version 1 rendered the 4 by 2 pixel footprint over x from 250 to 750 px, its transform placing the image's corner-anchored unit square
+		let footprint_transform = DAffine2::from_scale_angle_translation(DVec2::new(500., 1000.), 0., DVec2::new(250., 0.));
+		let migrated_area = footprint_transform * DAffine2::from_translation(DVec2::splat(0.5));
+
+		let output = rasterize_with_vello(left_half_red(), migrated_area, UVec2::new(4, 2), executor).await.expect("Rasterize should render");
+
+		assert_eq!(output.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, 0), footprint_transform);
+
+		let image = output.element(0).expect("Rasterize should output one image").data();
+		assert_eq!((image.width, image.height), (4, 2));
+		assert_first_row_red_up_to(image, 2);
 	}
 }

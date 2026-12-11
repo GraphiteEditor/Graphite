@@ -1,10 +1,25 @@
-use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, ExitCode};
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+	#[error("Usage: crate-hierarchy-viz <output-directory>")]
+	Usage,
+	#[error("{1}: {0}")]
+	Io(#[source] std::io::Error, String),
+	#[error("{1}: {0}")]
+	Toml(#[source] toml::de::Error, String),
+	#[error("{1}: {0}")]
+	Glob(#[source] glob::PatternError, String),
+	#[error("{1}: {0}")]
+	Utf8(#[source] std::string::FromUtf8Error, String),
+	#[error("{0}")]
+	Command(String),
+}
 
 #[derive(Debug, Deserialize)]
 struct WorkspaceToml {
@@ -84,19 +99,24 @@ fn collect_all_dependencies(crate_name: &str, dep_map: &HashMap<String, HashSet<
 	}
 }
 
-fn main() -> Result<()> {
-	let output_dir = std::env::args_os()
-		.nth(1)
-		.map(PathBuf::from)
-		.ok_or_else(|| anyhow::anyhow!("Usage: crate-hierarchy-viz <output-directory>"))?;
+fn main() -> ExitCode {
+	if let Err(e) = run() {
+		eprintln!("Error: {e}");
+		return ExitCode::FAILURE;
+	}
+	ExitCode::SUCCESS
+}
+
+fn run() -> Result<(), Error> {
+	let output_dir = std::env::args_os().nth(1).map(PathBuf::from).ok_or(Error::Usage)?;
 	let output_path = output_dir.join("crate-hierarchy.svg");
 
-	let workspace_root = std::env::current_dir()?;
+	let workspace_root = std::env::current_dir().map_err(|e| Error::Io(e, "Failed to get the current directory".into()))?;
 	let workspace_toml_path = workspace_root.join("Cargo.toml");
 
 	// Parse workspace Cargo.toml
-	let workspace_content = fs::read_to_string(&workspace_toml_path).with_context(|| format!("Failed to read {:?}", workspace_toml_path))?;
-	let workspace_toml: WorkspaceToml = toml::from_str(&workspace_content).with_context(|| "Failed to parse workspace Cargo.toml")?;
+	let workspace_content = fs::read_to_string(&workspace_toml_path).map_err(|e| Error::Io(e, format!("Failed to read {:?}", workspace_toml_path)))?;
+	let workspace_toml: WorkspaceToml = toml::from_str(&workspace_content).map_err(|e| Error::Toml(e, "Failed to parse workspace Cargo.toml".into()))?;
 
 	// Expand glob patterns in workspace members (e.g., "node-graph/libraries/*")
 	let mut resolved_members = Vec::new();
@@ -106,7 +126,7 @@ fn main() -> Result<()> {
 		if member.contains('*') {
 			let pattern = abs_root.join(member).to_string_lossy().to_string();
 			let matched: Vec<_> = glob::glob(&pattern)
-				.with_context(|| format!("Failed to expand glob pattern: {member}"))?
+				.map_err(|e| Error::Glob(e, format!("Failed to expand glob pattern: {member}")))?
 				.filter_map(|entry| entry.ok())
 				.filter_map(|path| path.strip_prefix(&abs_root).ok().map(|p| p.to_string_lossy().to_string()))
 				.collect();
@@ -138,8 +158,8 @@ fn main() -> Result<()> {
 			continue;
 		}
 
-		let crate_content = fs::read_to_string(&cargo_toml_path).with_context(|| format!("Failed to read {:?}", cargo_toml_path))?;
-		let crate_toml: CrateToml = toml::from_str(&crate_content).with_context(|| format!("Failed to parse Cargo.toml for {}", member))?;
+		let crate_content = fs::read_to_string(&cargo_toml_path).map_err(|e| Error::Io(e, format!("Failed to read {:?}", cargo_toml_path)))?;
+		let crate_toml: CrateToml = toml::from_str(&crate_content).map_err(|e| Error::Toml(e, format!("Failed to parse Cargo.toml for {}", member)))?;
 
 		parsed_crates.push((crate_path, crate_toml));
 	}
@@ -183,16 +203,16 @@ fn main() -> Result<()> {
 	// Mark the graph's root element for the website's script to find
 	let svg_content = svg_content.replacen("<svg", "<svg data-crate-hierarchy-graph=\"\"", 1);
 
-	fs::create_dir_all(&output_dir).with_context(|| format!("Failed to create directory {:?}", output_dir))?;
-	fs::write(&output_path, &svg_content).with_context(|| format!("Failed to write to {:?}", output_path))?;
+	fs::create_dir_all(&output_dir).map_err(|e| Error::Io(e, format!("Failed to create directory {:?}", output_dir)))?;
+	fs::write(&output_path, &svg_content).map_err(|e| Error::Io(e, format!("Failed to write to {:?}", output_path)))?;
 
 	Ok(())
 }
 
 /// Convert a DOT graph string to SVG by shelling out to @viz-js/viz via Node.js
-fn dot_to_svg(dot: &str) -> Result<String> {
+fn dot_to_svg(dot: &str) -> Result<String, Error> {
 	let temp_dir = std::env::temp_dir().join("crate-hierarchy-viz");
-	fs::create_dir_all(&temp_dir).with_context(|| "Failed to create temp directory")?;
+	fs::create_dir_all(&temp_dir).map_err(|e| Error::Io(e, "Failed to create temp directory".into()))?;
 
 	// Install @viz-js/viz into the temp directory if not already present
 	let viz_package = temp_dir.join("node_modules").join("@viz-js").join("viz");
@@ -203,9 +223,9 @@ fn dot_to_svg(dot: &str) -> Result<String> {
 			.stdout(std::process::Stdio::null())
 			.stderr(std::process::Stdio::piped())
 			.status()
-			.with_context(|| "Failed to run `npm install`. Is Node.js installed?")?;
+			.map_err(|e| Error::Io(e, "Failed to run `npm install`. Is Node.js installed?".into()))?;
 		if !status.success() {
-			anyhow::bail!("Executing `npm install @viz-js/viz` failed");
+			return Err(Error::Command("Executing `npm install @viz-js/viz` failed".into()));
 		}
 	}
 
@@ -221,7 +241,8 @@ fn dot_to_svg(dot: &str) -> Result<String> {
 		process.stdout.write(viz.renderString(dot, { format: "svg" }));
 		"#
 		.trim(),
-	)?;
+	)
+	.map_err(|e| Error::Io(e, format!("Failed to write {:?}", script_path)))?;
 
 	let mut child = Command::new("node")
 		.arg(&script_path)
@@ -229,27 +250,27 @@ fn dot_to_svg(dot: &str) -> Result<String> {
 		.stdout(std::process::Stdio::piped())
 		.stderr(std::process::Stdio::piped())
 		.spawn()
-		.with_context(|| "Failed to spawn `node`. Is Node.js installed?")?;
+		.map_err(|e| Error::Io(e, "Failed to spawn `node`. Is Node.js installed?".into()))?;
 
 	// Write DOT content to stdin then close the pipe
 	child
 		.stdin
 		.take()
-		.context("Failed to get stdin handle for node process")?
+		.ok_or_else(|| Error::Command("Failed to get stdin handle for node process".into()))?
 		.write_all(dot.as_bytes())
-		.with_context(|| "Failed to write DOT content to stdin")?;
+		.map_err(|e| Error::Io(e, "Failed to write DOT content to stdin".into()))?;
 
-	let output = child.wait_with_output().with_context(|| "Failed to wait for `node` process")?;
+	let output = child.wait_with_output().map_err(|e| Error::Io(e, "Failed to wait for `node` process".into()))?;
 
 	// Clean up the temp script (node_modules is intentionally kept as a cache)
 	let _ = fs::remove_file(&script_path);
 
 	if !output.status.success() {
 		let stderr = String::from_utf8_lossy(&output.stderr);
-		anyhow::bail!("DOT to SVG conversion failed (exit code {:?}):\n{}", output.status.code(), stderr);
+		return Err(Error::Command(format!("DOT to SVG conversion failed (exit code {:?}):\n{}", output.status.code(), stderr)));
 	}
 
-	String::from_utf8(output.stdout).with_context(|| "SVG output was not valid UTF-8")
+	String::from_utf8(output.stdout).map_err(|e| Error::Utf8(e, "SVG output was not valid UTF-8".into()))
 }
 
 /// A Graphviz subgraph cluster: its id, its label, its fill color, and which crates belong to it.

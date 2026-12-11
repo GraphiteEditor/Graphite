@@ -1,6 +1,6 @@
 //! The definitions the filter effects share across renderers: each pixel filter as weighted copies of the content shifted by document lengths, which the CPU, GPU, and SVG each carry out.
 
-use crate::effects::{EffectOperation, Effects};
+use crate::effects::EffectOperation;
 use core_types::graphene_hash::CacheHash;
 use dyn_any::DynAny;
 use glam::{DAffine2, DMat2, DVec2, IVec2, UVec2};
@@ -164,6 +164,7 @@ pub fn is_filter(operation: &EffectOperation) -> bool {
 			| EffectOperation::Emboss { .. }
 			| EffectOperation::FindEdges
 			| EffectOperation::MinimumMaximum { .. }
+			| EffectOperation::Median { .. }
 			| EffectOperation::Sharpen { .. }
 			| EffectOperation::HighPass { .. }
 			| EffectOperation::Speckle { .. }
@@ -179,12 +180,6 @@ pub fn reads_neighbors(operation: &EffectOperation) -> bool {
 /// Whether the operation is a pixel filter combining each pixel with a random field fixed to the content, which changes endless content as much as any other.
 pub fn is_random_field_filter(operation: &EffectOperation) -> bool {
 	matches!(operation, EffectOperation::Speckle { .. } | EffectOperation::Dissolve { .. })
-}
-
-/// Whether any of the effects is a pixel filter reading the pixels around each one that changes something, which reads endless content over the area in view.
-/// The random field filters change endless content without its neighbors (see [`is_random_field_filter`]).
-pub fn has_filters(effects: &Effects) -> bool {
-	effects.operations().any(|operation| reads_neighbors(&operation) && !operation.changes_nothing())
 }
 
 /// For PSD interop, the shifts Find Edges reads its Sobel gradient from, in document pixels, with their weights across and down.

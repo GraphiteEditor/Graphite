@@ -4,7 +4,6 @@ use crate::messages::portfolio::document::graph_operation::utility_types::Transf
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface;
-use crate::messages::portfolio::document::utility_types::nodes::SelectedNodes;
 use crate::messages::portfolio::ingest::utility_types::{ApplicationDataItem, ApplicationDataLayer, ApplicationDataResource, DataTransferItem, ResourceData, TransferData};
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils;
@@ -95,9 +94,9 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 				let mut items = Vec::new();
 
 				let mut ordered_last_elements = layers;
-				ordered_last_elements.sort_by_key(|layer| {
+				ordered_last_elements.sort_by_cached_key(|layer| {
 					let Some(parent) = layer.parent(active_document.metadata()) else { return usize::MAX };
-					DocumentMessageHandler::get_calculated_insert_index(active_document.metadata(), &SelectedNodes(vec![layer.to_node()]), parent)
+					parent.children(active_document.metadata()).position(|child| child == *layer).unwrap_or(0)
 				});
 
 				for layer in ordered_last_elements.into_iter() {
@@ -430,17 +429,15 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 
 				// Otherwise, create new layers and add paths into those
 				if let Some(document) = portfolio.active_document() {
+					let Some(node_type) = resolve_proto_node_type(graphene_std::vector::path::IDENTIFIER) else {
+						error!("Path node does not exist");
+						return;
+					};
+					let parent = document.new_layer_parent(false);
 					let mut layers = Vec::new();
 
 					for (_, new_vector, transform) in paths {
-						let Some(node_type) = resolve_proto_node_type(graphene_std::vector::path::IDENTIFIER) else {
-							error!("Path node does not exist");
-							continue;
-						};
 						let nodes = vec![(NodeId(0), node_type.default_node_template())];
-
-						let parent = document.new_layer_parent(false);
-
 						let layer = graph_modification_utils::new_custom(NodeId::new(), nodes, parent, responses);
 						layers.push(layer);
 
@@ -510,8 +507,8 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 							}
 						}
 
-						// Set G1 continuity
-						for handles in pasted_vector.colinear_pairs(&pasted_paths) {
+						// Carry over the smooth pairs
+						for handles in pasted_vector.smooth_pairs(&pasted_paths) {
 							let to_new_handle = |handle: HandleId| -> Option<HandleId> {
 								Some(HandleId {
 									ty: handle.ty,
@@ -521,9 +518,9 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 							let (Some(first), Some(second)) = (to_new_handle(handles[0]), to_new_handle(handles[1])) else {
 								continue;
 							};
-							let modification_type = VectorModificationType::SetG1Continuous {
+							let modification_type = VectorModificationType::SetSmoothPair {
 								handles: [first, second],
-								enabled: true,
+								smooth: true,
 							};
 							responses.add(GraphOperationMessage::Vector { layer, modification_type });
 						}

@@ -13,7 +13,7 @@ use crate::warp_kernels::WarpRasterizer;
 use core_types::FallibleVec2Operations;
 use core_types::blending::BlendMode;
 use core_types::color::{linear_to_srgb, srgb_to_linear};
-use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_FORM, Item, List};
+use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_START_CURVATURE, Item, List};
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_BLEND_MODE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color};
 use glam::{DAffine2, DMat2, DVec2};
@@ -33,7 +33,8 @@ use raster_types::parallel_rows::fill_rows;
 use raster_types::{CPU, Image, Raster};
 use std::collections::HashMap;
 use std::ops::Range;
-use vector_types::gradient::{Gradient, GradientForm, GradientSettings, GradientSpread};
+use vector_types::gradient::{Gradient, GradientSettings, GradientSpread};
+use vector_types::gradient_standard::GradientShape;
 
 mod styles;
 
@@ -549,6 +550,16 @@ fn evaluate(raster: &Raster<CPU>, transform: DAffine2, effects: &Effects, fill: 
 			}
 			// An image of its own has nothing beneath it to blur, or for Blend If to read, which fades the content where it acts
 			EffectOperation::BackgroundBlur { .. } | EffectOperation::BlendIf(_) => {}
+			EffectOperation::Median { radius } => {
+				merge_beneath(&mut full, &mut filled, &mut beneath);
+				let origin = DVec2::new(margin_x as f64, margin_y as f64);
+				let median = |plane: &Plane<[f32; 4]>| {
+					let image = [margin_x..margin_x + width, margin_y..margin_y + height];
+					crate::filter_kernels::median_on_content_grid(plane, radius, pixels_per_length, origin, image)
+				};
+				full = median(&full);
+				filled = filled.map(|filled| median(&filled));
+			}
 			// A solid paint overlay paints within the content alone, like any other paint overlay
 			EffectOperation::Adjustment(Adjustment::ColorOverlay { color, blend_mode, opacity }) => {
 				let painted = premultiplied_gamma_channels(color.with_alpha(color.a() * (opacity / 100.) as f32));
@@ -1229,7 +1240,7 @@ fn drawn_paint_colors(operation: &EffectOperation, transform: DAffine2, size: DV
 	Some(colors)
 }
 
-/// Samples the paint's color at points in the space its placement maps into, faded by its opacity, for the paints the CPU can draw: colors, images, generators, linear or radial gradients, and those nested in a placement of their own.
+/// Samples the paint's color at points in the space its placement maps into, faded by its opacity, for the paints the CPU can draw: colors, images, generators, gradients, and those nested in a placement of their own.
 /// The paint's own adjustments are carried out first, and an image's own effects too.
 fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + '_>> {
 	let inverse = |placement: DAffine2| (placement.matrix2.determinant() != 0.).then(|| placement.inverse());
@@ -1252,7 +1263,7 @@ fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + 
 		Graphic::Generator(item) => {
 			let opacity = paint_opacity(item);
 			let to_pattern = inverse(item.attribute_cloned_or_default(ATTR_TRANSFORM))?;
-			let sample = pattern_sampler(&GeneratorPattern::of_item(item));
+			let sample = pattern_sampler(&GeneratorPattern::of_item(item)?);
 			Some(Box::new(move |point| faded(sample(to_pattern.transform_point2(point)), opacity)))
 		}
 		Graphic::Gradient(item) => {
@@ -1260,7 +1271,11 @@ fn paint_sampler(paint: &Graphic) -> Option<Box<dyn Fn(DVec2) -> Color + Sync + 
 			let item = evaluate_gradient_effects(item.clone());
 			let position = gradient_position(&item)?;
 			let evaluator = item.element().evaluator(GradientSettings::from_item_attributes(&item));
-			Some(Box::new(move |point| faded(evaluator.evaluate(position(point)), opacity)))
+			let spread = evaluator.settings().spread;
+			Some(Box::new(move |point| {
+				let color = position(point).map_or(Color::TRANSPARENT, |position| evaluator.evaluate(spread_position(position, spread)));
+				faded(color, opacity)
+			}))
 		}
 		Graphic::Graphic(item) => nested_sampler(item.element(), &|key| item.attributes().get_any(key)),
 		Graphic::GraphicList(list) => {
@@ -1408,7 +1423,9 @@ fn displacement_map_sampler(map: &Graphic) -> Option<Box<dyn Fn(DVec2) -> [f32; 
 			let samples = gradient.interpolated_samples(settings);
 
 			Some(Box::new(move |point| {
-				let color = drawn_gradient_color(&samples, settings.spread, position(point));
+				let color = position(point).map_or(Color::TRANSPARENT, |position| {
+					drawn_gradient_color(&samples, settings.spread, spread_position(position, settings.spread))
+				});
 				premultiplied_gamma_channels(color).map(|channel| channel * opacity)
 			}))
 		}
@@ -1495,22 +1512,49 @@ fn drawn_gradient_color(samples: &[(f64, Color, Option<f64>)], spread: GradientS
 	}
 }
 
-/// How far along the gradient each point lies, or `None` where its placement collapses it.
-fn gradient_position(item: &Item<Gradient>) -> Option<Box<dyn Fn(DVec2) -> f64 + Sync>> {
+/// How far along the gradient each point lies, or `None` where it's unpainted, or no function where its placement collapses a form.
+/// A solid end stop's color is that end's infinite position, which [`spread_position`] keeps on that end under every spread.
+fn gradient_position(item: &Item<Gradient>) -> Option<Box<dyn Fn(DVec2) -> Option<f64> + Sync>> {
 	let placement: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let shape = GradientShape::new(
+		item.attribute_cloned_or_default(ATTR_GRADIENT_START_CURVATURE),
+		item.attribute_cloned_or_default(ATTR_GRADIENT_END_CURVATURE),
+		item.attribute_cloned_or_default(ATTR_GRADIENT_MODEL),
+		placement,
+	);
+	let to_unit = (placement.matrix2.determinant() != 0.).then(|| placement.inverse());
 
-	match item.attribute_cloned_or_default::<GradientForm>(ATTR_GRADIENT_FORM) {
+	match shape {
 		// Measured along the line across the bands, which stay parallel to the placement's sheared y axis as the renderers draw them
-		GradientForm::Linear => {
+		GradientShape::Linear => {
 			let axis = placement.matrix2.x_axis;
 			let line = axis.try_project_onto(placement.matrix2.y_axis.perp()).unwrap_or(axis);
 			let origin = placement.translation;
-			(line.length_squared() > 0.).then(|| Box::new(move |point: DVec2| (point - origin).dot(line) / line.length_squared()) as Box<dyn Fn(DVec2) -> f64 + Sync>)
+			(line.length_squared() > 0.).then(|| Box::new(move |point: DVec2| Some((point - origin).dot(line) / line.length_squared())) as Box<dyn Fn(DVec2) -> Option<f64> + Sync>)
 		}
-		GradientForm::Radial => {
-			let to_unit = (placement.matrix2.determinant() != 0.).then(|| placement.inverse())?;
-			Some(Box::new(move |point| to_unit.transform_point2(point).length()))
+		GradientShape::Radial => {
+			let to_unit = to_unit?;
+			Some(Box::new(move |point| Some(to_unit.transform_point2(point).length())))
 		}
+		// Any other curvatures draw in the gradient space the full placement maps from, which a collapsed placement leaves a solid color needing none
+		GradientShape::Standard(gradient) => {
+			let to_unit = to_unit.unwrap_or_default();
+			Some(Box::new(move |point| gradient.t(to_unit.transform_point2(point))))
+		}
+		// Apollonian circles paint every point, and a collapsed placement takes the Standard model's solid color instead
+		GradientShape::Apollonian(parameters) => {
+			let to_unit = to_unit?;
+			Some(Box::new(move |point| Some(parameters.t(to_unit.transform_point2(point)))))
+		}
+	}
+}
+
+/// The position a `spread` reads along the ramp for one of a gradient's positions, which keeps an infinite one (a solid end stop) on that end's color under every spread but Clear.
+fn spread_position(position: f64, spread: GradientSpread) -> f64 {
+	match (position.is_infinite(), spread) {
+		(true, GradientSpread::Repeat | GradientSpread::Reflect) if position > 0. => 1. - f64::EPSILON,
+		(true, GradientSpread::Repeat | GradientSpread::Reflect) => 0.,
+		_ => position,
 	}
 }
 
@@ -1877,9 +1921,7 @@ mod tests {
 
 		// A ramp from black to white across far more than the content, which lights flat ground wherever it reaches
 		let stops = [(0., Color::BLACK), (1., Color::WHITE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
-		let ramp = Item::new_from_element(Gradient::new(stops))
-			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(-100.)) * DAffine2::from_scale(DVec2::splat(300.)))
-			.with_attribute(ATTR_GRADIENT_FORM, GradientForm::Linear);
+		let ramp = Item::new_from_element(Gradient::new(stops)).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(-100.)) * DAffine2::from_scale(DVec2::splat(300.)));
 
 		let mut emboss = EffectOperation::default_for(graphic_types::EffectKind::BevelAndEmboss);
 		if let EffectOperation::BevelAndEmboss { style, size, texture, .. } = &mut emboss {

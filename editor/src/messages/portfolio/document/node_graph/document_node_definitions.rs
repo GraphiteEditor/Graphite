@@ -3,7 +3,6 @@ mod document_node_derive;
 use super::node_inspector::choice::enum_choice;
 use super::node_inspector::{self, ParameterWidgetsInfo, SliderRange};
 use super::utility_types::{FrontendNodeType, InputTypeConstraint};
-use crate::messages::frontend::IconName;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::utility_types::network_interface::{
 	InputMetadata, NodeNetworkInterface, NodeNetworkTemplate, NodeTemplate, NodeTemplateImplementation, NodeTypePersistentMetadata, Vec2InputSettings, WidgetOverride,
@@ -686,6 +685,7 @@ fn static_node_inspector() -> NodeInspector {
 	map.insert("exposure_inspector".to_string(), Box::new(node_inspector::exposure_inspector));
 	map.insert("format_number_inspector".to_string(), Box::new(node_inspector::format_number_inspector));
 	map.insert("string_capitalization_inspector".to_string(), Box::new(node_inspector::string_capitalization_inspector));
+	map.insert("gradient_curvature_inspector".to_string(), Box::new(node_inspector::gradient_curvature_inspector));
 	map.insert("rectangle_inspector".to_string(), Box::new(node_inspector::rectangle_inspector));
 	map.insert("grid_inspector".to_string(), Box::new(node_inspector::grid_inspector));
 	map.insert("spiral_inspector".to_string(), Box::new(node_inspector::spiral_inspector));
@@ -1641,13 +1641,6 @@ pub fn network_node_identifiers() -> impl Iterator<Item = &'static str> {
 	})
 }
 
-pub fn collect_node_icons() -> Vec<(String, IconName)> {
-	DOCUMENT_NODE_TYPES
-		.iter()
-		.filter_map(|(identifier, definition)| Some((identifier.serialized(), definition.icon?.to_string())))
-		.collect()
-}
-
 impl DocumentNodeDefinition {
 	/// Converts the [DocumentNodeDefinition] type to a [NodeTemplate], using the provided `input_override` and falling back to the default inputs.
 	/// `input_override` does not have to be the correct length.
@@ -1683,19 +1676,18 @@ mod test {
 
 	#[test]
 	fn rasterize_defaults_to_a_1000_px_square_at_full_resolution() {
-		use glam::{DAffine2, UVec2};
+		use glam::DAffine2;
 		use graph_craft::document::value::TaggedValue;
 		use graphene_std::platform_application_io::rasterize;
 
 		let definition = super::resolve_proto_node_definition(&rasterize::IDENTIFIER).expect("Rasterize should have a definition");
-		let footprint = definition.node_template.input(rasterize::FootprintInput).and_then(|input| input.as_value());
+		let transform = definition.node_template.input(rasterize::TransformInput).and_then(|input| input.as_value());
+		let resolution = definition.node_template.input(rasterize::ResolutionInput).and_then(|input| input.as_value());
 
-		let expected = Footprint {
-			transform: DAffine2::from_scale(DVec2::splat(1000.)),
-			resolution: UVec2::splat(1000),
-			..Default::default()
-		};
-		assert_eq!(footprint, Some(&TaggedValue::Footprint(expected)));
+		// The square from (0, 0) to (1000, 1000)
+		let expected_transform = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), 0., DVec2::splat(500.));
+		assert_eq!(transform, Some(&TaggedValue::DAffine2(expected_transform)));
+		assert_eq!(resolution, Some(&TaggedValue::DVec2(DVec2::splat(1000.))));
 	}
 
 	// The executor input the compiler fills in has no type yet, which mustn't rule out every implementation

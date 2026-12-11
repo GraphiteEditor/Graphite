@@ -1,7 +1,7 @@
-use crate::WgpuExecutor;
 use crate::vello_adjustments::adjustment_run_hash;
 use crate::vello_effects::{EffectPasses, EffectTextures};
 use crate::vello_generators::GeneratorPasses;
+use crate::{RenderError, WgpuExecutor};
 use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
 use graphic_types::effect_layers::EffectLayers;
@@ -14,8 +14,8 @@ use std::sync::{Mutex, PoisonError};
 use vello_gpu::kurbo::Affine;
 use vello_gpu::peniko;
 use vello_gpu::{
-	ClearSettings, IntermediateTextureError, LayersConfig, MemorySettings, RenderError, RenderSettings, RenderSize, RenderTargetConfig, Renderer, Resources, SizeU16, TargetInit, TextureBindings,
-	TextureId,
+	ClearSettings, IntermediateTextureError, LayersConfig, MemorySettings, RenderError as VelloRenderError, RenderSettings, RenderSize, RenderTargetConfig, Renderer, Resources, SizeU16, TargetInit,
+	TextureBindings, TextureId,
 };
 use wgpu_sync::Queue;
 
@@ -121,9 +121,9 @@ impl VelloRenderer {
 		view: Affine,
 		size: UVec2,
 		target: &wgpu::Texture,
-	) -> anyhow::Result<()> {
+	) -> Result<(), RenderError> {
 		if u16::try_from(size.x).is_err() || u16::try_from(size.y).is_err() {
-			anyhow::bail!("Render size {size} exceeds Vello GPU's limit");
+			return Err(RenderError::VelloLimit { size });
 		}
 
 		canvas.images.render_count += 1;
@@ -171,13 +171,13 @@ impl RenderContext<'_> {
 
 	/// Renders each half of the area of `target`, a texture of `size`, after rendering it whole failed with `error`, splitting again each half that still holds too much.
 	#[expect(clippy::too_many_arguments)]
-	fn render_halves(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, target_alpha: TargetAlpha, error: RenderError, split_depth: u32) {
+	fn render_halves(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, target_alpha: TargetAlpha, error: VelloRenderError, split_depth: u32) {
 		let (device, queue) = (self.device(), self.queue());
 
 		// Each half covers less of the scene, so it has less content and smaller layers to hold
 		let too_much_to_hold = matches!(
 			error,
-			RenderError::ResourceTextureOverflow { .. } | RenderError::IntermediateTexture(IntermediateTextureError::TooLarge { .. })
+			VelloRenderError::ResourceTextureOverflow { .. } | VelloRenderError::IntermediateTexture(IntermediateTextureError::TooLarge { .. })
 		);
 		if !too_much_to_hold || split_depth > MAX_SPLIT_DEPTH || size.max_element() <= 1 {
 			// A failed render leaves its area transparent rather than taking down the editor
@@ -202,10 +202,10 @@ impl RenderContext<'_> {
 		});
 
 		// Content that each half still holds all of, like paints stacked across the whole area, can't be split apart
-		let stalled = |rendered: &Result<(), RenderError>| match (rendered, &error) {
+		let stalled = |rendered: &Result<(), VelloRenderError>| match (rendered, &error) {
 			(
-				Err(RenderError::ResourceTextureOverflow { resource, required_height, .. }),
-				RenderError::ResourceTextureOverflow {
+				Err(VelloRenderError::ResourceTextureOverflow { resource, required_height, .. }),
+				VelloRenderError::ResourceTextureOverflow {
 					resource: whole_resource,
 					required_height: whole_required_height,
 					..
@@ -238,7 +238,7 @@ impl RenderContext<'_> {
 	}
 
 	/// Renders the scene `draw` draws into `target`, a texture of `size`, in a single Vello GPU render.
-	fn render_once(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, target_alpha: TargetAlpha) -> Result<(), RenderError> {
+	fn render_once(&mut self, draw: &mut dyn FnMut(&mut VelloSceneBuilder), view: Affine, size: UVec2, target: &wgpu::Texture, target_alpha: TargetAlpha) -> Result<(), VelloRenderError> {
 		let max_texture_size = self.device().limits().max_texture_dimension_2d;
 		let max_size = max_texture_size.min(u16::MAX as u32);
 		let (mut scene, mut images, apron) = self.draw_scene(draw, view, size, max_texture_size, largest_apron(size, max_size));
@@ -312,7 +312,15 @@ impl RenderContext<'_> {
 
 	/// Renders a drawn scene, with the images it draws, into `target`, a texture of the scene's size, in a single Vello GPU render.
 	/// The effects results it draws are freed for reuse after it, even if it fails when `release_failed`.
-	fn submit(&mut self, scene: &vello_gpu::Scene, images: Vec<SceneImage>, max_texture_size: u32, target: &wgpu::Texture, target_alpha: TargetAlpha, release_failed: bool) -> Result<(), RenderError> {
+	fn submit(
+		&mut self,
+		scene: &vello_gpu::Scene,
+		images: Vec<SceneImage>,
+		max_texture_size: u32,
+		target: &wgpu::Texture,
+		target_alpha: TargetAlpha,
+		release_failed: bool,
+	) -> Result<(), VelloRenderError> {
 		let device = self.device();
 		let (width, height) = (scene.width(), scene.height());
 		let size = UVec2::new(width as u32, height as u32);

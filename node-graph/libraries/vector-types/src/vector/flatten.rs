@@ -11,7 +11,7 @@ use std::collections::HashSet;
 type Run = (CurveType, Vec<u32>, Vec<SegmentId>);
 
 /// The legacy flat form that modifications and merge passes are expressed against: anchors with IDs,
-/// segments with IDs and absolute handles, and G1 pairs. Callers flatten storage into this, edit it,
+/// segments with IDs and absolute handles, and smooth pairs. Callers flatten storage into this, edit it,
 /// and weave it back.
 #[derive(Default)]
 pub struct WorkingVector {
@@ -23,7 +23,7 @@ pub struct WorkingVector {
 	pub segment_handles: Vec<BezierHandles>,
 	/// Which segments open a path of their own, kept as path boundaries when rewoven. Missing entries count as false.
 	pub segment_begins_path: Vec<bool>,
-	pub colinear: Vec<[HandleId; 2]>,
+	pub smooth_pairs: Vec<[HandleId; 2]>,
 }
 
 impl WorkingVector {
@@ -66,7 +66,7 @@ impl WorkingVector {
 			}
 		}
 
-		working.colinear = vector.colinear_pairs_with(paths, &connectivity);
+		working.smooth_pairs = vector.smooth_pairs_with(paths, &connectivity);
 
 		working
 	}
@@ -141,8 +141,8 @@ impl WorkingVector {
 			}
 		}
 
-		// Only segments a G1 pair names need their anchors recorded, to narrow the pairs to smooth flags below
-		let paired: FxHashSet<SegmentId> = self.colinear.iter().flat_map(|pair| pair.map(|handle| handle.segment)).collect();
+		// Only segments a smooth pair names need their anchors recorded, to narrow the pairs to smooth flags below
+		let paired: FxHashSet<SegmentId> = self.smooth_pairs.iter().flat_map(|pair| pair.map(|handle| handle.segment)).collect();
 		let mut segment_anchors = FxHashMap::default();
 
 		let curve_type_of = |index: usize| match self.segment_handles[index] {
@@ -224,13 +224,13 @@ impl WorkingVector {
 
 		push_paths(paths, runs);
 
-		// G1 pairs narrow to the smooth flag on the anchor both handles face, and other pairings are dropped
+		// Smooth pairs narrow to the smooth flag on the anchor both handles face, and other pairings are dropped
 		let anchor = |handle: HandleId| {
 			let &(start, end) = segment_anchors.get(&handle.segment)?;
 			Some(if handle.ty == HandleType::Primary { start } else { end })
 		};
 		let smooth_anchors: Vec<u32> = self
-			.colinear
+			.smooth_pairs
 			.into_iter()
 			.filter_map(|[first, second]| anchor(first).zip(anchor(second)))
 			.filter_map(|(first, second)| (first == second).then_some(first))
@@ -285,8 +285,8 @@ impl WorkingVector {
 		self.segment_handles = handles;
 		self.segment_begins_path = chained.begins_path;
 
-		// A turned segment's handles swap sides, so the G1 pairs naming them follow
-		for handle in self.colinear.iter_mut().flatten() {
+		// A turned segment's handles swap sides, so the smooth pairs naming them follow
+		for handle in self.smooth_pairs.iter_mut().flatten() {
 			if reversed_ids.contains(&handle.segment) {
 				*handle = handle.opposite();
 			}
@@ -473,7 +473,7 @@ pub(crate) fn chain_order(point_count: usize, endpoints: &[(usize, usize)], dire
 
 // TODO: Eventually remove this document upgrade code
 /// Builds storage from the legacy flat arrays: anchors with IDs and positions, segments with IDs, endpoint indices,
-/// and absolute handles, plus G1 pairs. Legacy segments carry no path structure, so they are chained by the straightest
+/// and absolute handles, plus smooth pairs. Legacy segments carry no path structure, so they are chained by the straightest
 /// route through each junction before weaving, and the IDs of any segments turned around come back alongside.
 /// Used by document migration.
 pub fn vector_from_legacy_parts(
@@ -483,7 +483,7 @@ pub fn vector_from_legacy_parts(
 	segment_start: Vec<usize>,
 	segment_end: Vec<usize>,
 	segment_handles: Vec<BezierHandles>,
-	colinear: Vec<[HandleId; 2]>,
+	smooth_pairs: Vec<[HandleId; 2]>,
 ) -> (Vector, List<Path>, HashSet<SegmentId>) {
 	let mut working = WorkingVector {
 		point_ids,
@@ -493,7 +493,7 @@ pub fn vector_from_legacy_parts(
 		segment_end,
 		segment_handles,
 		segment_begins_path: Vec::new(),
-		colinear,
+		smooth_pairs,
 	};
 	let turned = working.chain_by_straightest_route();
 
@@ -518,7 +518,7 @@ mod tests {
 			segment_end: segments.iter().map(|&(_, end, _)| end).collect(),
 			segment_handles: segments.iter().map(|(.., handles)| *handles).collect(),
 			segment_begins_path: Vec::new(),
-			colinear: Vec::new(),
+			smooth_pairs: Vec::new(),
 		}
 	}
 
@@ -892,7 +892,7 @@ mod tests {
 		assert_eq!(references(&paths, 1), [2, 4, 3]);
 	}
 
-	// A G1 pair follows its segment when that segment is turned around, so the shared anchor still comes out smooth
+	// A smooth pair follows its segment when that segment is turned around, so the shared anchor still comes out smooth
 	#[test]
 	fn a_turned_segment_keeps_its_smooth_pair() {
 		let cubic = |from: DVec2, to: DVec2| BezierHandles::Cubic {

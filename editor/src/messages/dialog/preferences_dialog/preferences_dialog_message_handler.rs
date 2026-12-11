@@ -1,8 +1,8 @@
 use crate::consts::{VIEWPORT_ZOOM_WHEEL_RATE, VIEWPORT_ZOOM_WHEEL_RATE_CHANGE};
 use crate::messages::layout::utility_types::widget_prelude::*;
-use crate::messages::portfolio::document::utility_types::wires::GraphWireStyle;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
+use graph_ui::wire::WireStyle;
 
 #[derive(ExtractField)]
 pub struct PreferencesDialogMessageContext<'a> {
@@ -254,16 +254,16 @@ impl PreferencesDialogMessageHandler {
 					.widget_instance(),
 			];
 			let graph_wire_style = RadioInput::new(vec![
-				RadioEntryData::new(GraphWireStyle::Direct.to_string())
-					.label(GraphWireStyle::Direct.to_string())
-					.tooltip_label(GraphWireStyle::Direct.to_string())
-					.tooltip_description(GraphWireStyle::Direct.tooltip_description())
-					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: GraphWireStyle::Direct }.into()),
-				RadioEntryData::new(GraphWireStyle::GridAligned.to_string())
-					.label(GraphWireStyle::GridAligned.to_string())
-					.tooltip_label(GraphWireStyle::GridAligned.to_string())
-					.tooltip_description(GraphWireStyle::GridAligned.tooltip_description())
-					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: GraphWireStyle::GridAligned }.into()),
+				RadioEntryData::new("Direct")
+					.label("Direct")
+					.tooltip_label("Direct")
+					.tooltip_description("Wires bend to run at an angle directly between nodes.")
+					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: WireStyle::Direct }.into()),
+				RadioEntryData::new("Grid-Aligned")
+					.label("Grid-Aligned")
+					.tooltip_label("Grid-Aligned")
+					.tooltip_description("Wires follow the grid, running in straight lines between nodes.")
+					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: WireStyle::GridAligned }.into()),
 			])
 			.selected_index(Some(preferences.graph_wire_style as u32))
 			.sizing(WidgetSizing::default().shrink(false))

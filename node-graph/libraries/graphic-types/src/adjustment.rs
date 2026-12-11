@@ -86,6 +86,8 @@ pub enum Adjustment {
 		opacity: f64,
 	},
 	Solarize,
+	/// Takes each channel's level from another channel or a constant, as the channel nodes split and combine channels.
+	ShuffleChannels(ChannelShuffle),
 }
 
 impl Adjustment {
@@ -112,6 +114,18 @@ impl Adjustment {
 			Self::ColorLookup { .. } => EffectKind::ColorLookup,
 			Self::ColorOverlay { .. } => EffectKind::PaintOverlay,
 			Self::Solarize => EffectKind::Solarize,
+			Self::ShuffleChannels(_) => EffectKind::ShuffleChannels,
+		}
+	}
+
+	/// Whether the adjustment might change a color's alpha.
+	pub fn may_change_alpha(&self) -> bool {
+		match self {
+			Self::MakeOpaque { .. } => true,
+			Self::Levels(settings) => !settings.alpha.is_identity(),
+			Self::Curves(settings) => !settings.alpha.is_identity(),
+			Self::ShuffleChannels(shuffle) => shuffle.alpha != ChannelSource::Alpha,
+			_ => false,
 		}
 	}
 
@@ -142,6 +156,12 @@ impl Adjustment {
 			}
 			Self::MakeOpaque { strength } => visitor.parameter("strength", strength, 100.),
 			Self::Invert | Self::Solarize => {}
+			Self::ShuffleChannels(shuffle) => {
+				visitor.parameter("red", &mut shuffle.red, ChannelSource::Red);
+				visitor.parameter("green", &mut shuffle.green, ChannelSource::Green);
+				visitor.parameter("blue", &mut shuffle.blue, ChannelSource::Blue);
+				visitor.parameter("alpha", &mut shuffle.alpha, ChannelSource::Alpha);
+			}
 			Self::BrightnessContrast {
 				brightness,
 				contrast,
@@ -289,6 +309,77 @@ impl Adjustment {
 				visitor.parameter("opacity", opacity, 100.);
 			}
 		}
+	}
+}
+
+/// Where a channel of a [`ChannelShuffle`] takes its level from.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash, CacheHash, DynAny, node_macro::ChoiceType)]
+#[widget(Dropdown)]
+pub enum ChannelSource {
+	#[default]
+	Red,
+	Green,
+	Blue,
+	Alpha,
+	/// Empty: black for a color channel, or transparent for the alpha.
+	Zero,
+	/// Full: white for a color channel, or opaque for the alpha.
+	One,
+}
+
+/// Each channel of a color taken from one of its channels' gamma-encoded levels, or set to a constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CacheHash)]
+pub struct ChannelShuffle {
+	pub red: ChannelSource,
+	pub green: ChannelSource,
+	pub blue: ChannelSource,
+	pub alpha: ChannelSource,
+}
+
+impl Default for ChannelShuffle {
+	fn default() -> Self {
+		Self::IDENTITY
+	}
+}
+
+impl ChannelShuffle {
+	/// Each channel taken from itself, leaving every color as it is.
+	pub const IDENTITY: Self = Self::from_sources([ChannelSource::Red, ChannelSource::Green, ChannelSource::Blue, ChannelSource::Alpha]);
+
+	/// The shuffle taking red, green, blue, and alpha from the given sources.
+	pub const fn from_sources([red, green, blue, alpha]: [ChannelSource; 4]) -> Self {
+		Self { red, green, blue, alpha }
+	}
+
+	/// The sources of red, green, blue, and alpha.
+	pub fn sources(self) -> [ChannelSource; 4] {
+		[self.red, self.green, self.blue, self.alpha]
+	}
+
+	/// The one shuffle carrying out this one and then `next`.
+	pub fn then(self, next: Self) -> Self {
+		let sources = self.sources();
+		Self::from_sources(next.sources().map(|source| match source {
+			ChannelSource::Red => sources[0],
+			ChannelSource::Green => sources[1],
+			ChannelSource::Blue => sources[2],
+			ChannelSource::Alpha => sources[3],
+			constant => constant,
+		}))
+	}
+
+	/// The shuffled `[red, green, blue, alpha]` levels.
+	pub fn apply(self, levels: [f32; 4]) -> [f32; 4] {
+		self.sources().map(|source| match source {
+			ChannelSource::Red => levels[0],
+			ChannelSource::Green => levels[1],
+			ChannelSource::Blue => levels[2],
+			ChannelSource::Alpha => levels[3],
+			ChannelSource::Zero => 0.,
+			ChannelSource::One => 1.,
+		})
 	}
 }
 
@@ -486,6 +577,20 @@ fn grouped_key(group: &str, parameter: &str) -> String {
 }
 
 impl LevelsRecord {
+	/// The record leaving every value as it is, as its node's defaults do.
+	pub const IDENTITY: Self = Self {
+		shadows: 0.,
+		midtones: 1.,
+		highlights: 100.,
+		output_minimums: 0.,
+		output_maximums: 100.,
+	};
+
+	/// Whether the record leaves every value as it is.
+	pub fn is_identity(&self) -> bool {
+		*self == Self::IDENTITY
+	}
+
 	fn visit_parameters(&mut self, visitor: &mut impl ParameterVisitor, group: &str) {
 		visitor.parameter(&grouped_key(group, "shadows"), &mut self.shadows, 0.);
 		visitor.parameter(&grouped_key(group, "midtones"), &mut self.midtones, 1.);

@@ -98,6 +98,8 @@ impl SvgFilterPrimitives {
 			EffectOperation::FindEdges => self.uncovered_map(image, capture, Surroundings::Matted(1.)),
 			EffectOperation::MinimumMaximum { .. } | EffectOperation::Speckle { .. } | EffectOperation::Dissolve { .. } if forked => self.map_showing(capture, image),
 			EffectOperation::MinimumMaximum { radius, mode } => self.neighborhood_extreme(image, radius, mode == MinimumMaximumMode::Maximum),
+			// No SVG primitive ranks values, and the GPU's median runs on the content's own grid besides
+			EffectOperation::Median { .. } => self.map_showing(capture, image),
 			// Random fields come from the GPU, one map for both the content and the fill since they don't depend on either
 			EffectOperation::Speckle { amount, distribution, .. } => self.speckle(image, noise_extent(amount / 100., distribution), EffectCapture { plane: 0, ..capture }),
 			EffectOperation::Dissolve { .. } => self.dissolve(image, EffectCapture { plane: 0, ..capture }),

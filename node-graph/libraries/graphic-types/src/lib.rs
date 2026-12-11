@@ -24,7 +24,7 @@ pub use artboard::Artboard;
 pub use blend_if::BlendIfChannel;
 pub use effects::{
 	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectKind, EffectOperation, Effects, GlowSource, GlowTechnique, MinimumMaximumMode, linked_to_content, paint_with_envelope_effects,
-	stamp_effect, stamped_transform,
+	stamp_effect, stamp_effect_on, stamped_transform, with_effects_holder,
 };
 pub use filters::NoiseDistribution;
 pub use generator::Generator;
@@ -362,7 +362,7 @@ pub mod migrations {
 			);
 
 			let mut smooth_pairs: Vec<[(bool, u64); 2]> = vector
-				.colinear_pairs(&paths)
+				.smooth_pairs(&paths)
 				.into_iter()
 				.map(|pair| {
 					let mut sides = pair.map(|handle| (handle.ty == HandleType::Primary, handle.segment.inner()));

@@ -31,14 +31,14 @@ use graphene_std::raster_types::{CPU, GPU, Image, Raster};
 use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
-use graphene_std::transform::{Footprint, ReferencePoint, ScaleType, Transform};
+use graphene_std::transform::{ReferencePoint, ScaleType, Transform};
 use graphene_std::vector::misc::BooleanOperation;
 use graphene_std::vector::misc::{
 	ArcType, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod, WeldMethod,
 };
 use graphene_std::vector::style::{
-	FillChoice, Gradient, GradientForm, GradientHueDirection, GradientInterpolation, GradientRamp, GradientSettings, GradientSpace, GradientSpread, GradientStops, StrokeAlign, StrokeCap, StrokeJoin,
-	build_transform_with_y_preservation,
+	FillChoice, Gradient, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientRamp, GradientSettings, GradientSpace, GradientSpread, GradientStops, StrokeAlign,
+	StrokeCap, StrokeJoin, build_transform_with_y_preservation,
 };
 use graphene_std::vector::{QRCodeErrorCorrectionLevel, VectorModification};
 use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Vector};
@@ -254,6 +254,23 @@ pub(crate) struct ParameterOptions {
 	pub step: Option<f64>,
 }
 
+impl From<&graphene_std::registry::FieldMetadata> for ParameterOptions {
+	fn from(field: &graphene_std::registry::FieldMetadata) -> Self {
+		Self {
+			soft_min: field.number_soft_min,
+			soft_max: field.number_soft_max,
+			hard_min: field.number_hard_min,
+			hard_max: field.number_hard_max,
+			slider: field.number_mode_range,
+			multiline: field.multiline,
+			progression: field.progression,
+			unit: field.unit,
+			display_decimal_places: field.number_display_decimal_places,
+			step: field.number_step,
+		}
+	}
+}
+
 /// The values a range slider's two ends map to linearly and the one its double-click restores, if known.
 #[derive(Clone, Copy)]
 pub struct SliderRange {
@@ -404,7 +421,6 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				// ============
 				Some(x) if id_is::<Font>(x) => font_widget(default_info),
 				Some(x) if id_is::<TransferCurve>(x) => transfer_curve_widget(default_info),
-				Some(x) if id_is::<Footprint>(x) => footprint_widget(default_info, &mut extra_widgets),
 				Some(x) if id_is::<Box<VectorModification>>(x) => vector_modification_widget(default_info).into(),
 				Some(x) if id_is::<Image<Color>>(x) => image_data_widget(default_info).into(),
 				Some(x) if id_is::<Resource>(x) => resource_widget(default_info, Vec::new()).into(),
@@ -417,6 +433,7 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				// AUTO-GENERATED ENUM TYPES
 				// =========================
 				Some(x) if id_is::<GradientForm>(x) => enum_choice::<GradientForm>().for_socket(default_info).inspector_row(),
+				Some(x) if id_is::<GradientModel>(x) => enum_choice::<GradientModel>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GradientSpread>(x) => enum_choice::<GradientSpread>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GradientSpace>(x) => enum_choice::<GradientSpace>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GradientHueDirection>(x) => enum_choice::<GradientHueDirection>().for_socket(default_info).inspector_row(),
@@ -657,142 +674,6 @@ pub fn image_data_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Vec<Wi
 	}
 
 	widgets
-}
-
-pub fn footprint_widget(parameter_widgets_info: ParameterWidgetsInfo, extra_widgets: &mut Vec<LayoutGroup>) -> LayoutGroup {
-	let ParameterWidgetsInfo { document_node, node_id, index, .. } = parameter_widgets_info;
-
-	let mut location_widgets = start_widgets(&parameter_widgets_info);
-	location_widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-
-	let mut scale_widgets = vec![TextLabel::new("").widget_instance()];
-	add_blank_assist(&mut scale_widgets);
-	scale_widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-
-	let mut resolution_widgets = vec![TextLabel::new("").widget_instance()];
-	add_blank_assist(&mut resolution_widgets);
-	resolution_widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
-
-	let Some(document_node) = document_node else { return LayoutGroup::default() };
-	let Some(input) = document_node.inputs.get(index) else {
-		log::warn!("A widget failed to be built because its node's input index is invalid.");
-		return Vec::new().into();
-	};
-
-	if let Some(&TaggedValue::Footprint(footprint)) = input.as_non_exposed_value() {
-		let top_left = footprint.transform.transform_point2(DVec2::ZERO);
-		let bounds = footprint.scale();
-		let oversample = footprint.resolution.as_dvec2() / bounds;
-
-		location_widgets.extend_from_slice(&[
-			NumberInput::new(Some(top_left.x))
-				.label("X")
-				.unit(" px")
-				.on_update(parameter_widgets_info.update_value(move |x: &NumberInput| {
-					let (offset, scale) = {
-						let diff = DVec2::new(top_left.x - x.value.unwrap_or_default(), 0.);
-						(top_left - diff, bounds)
-					};
-
-					let footprint = Footprint {
-						transform: DAffine2::from_scale_angle_translation(scale, 0., offset),
-						resolution: (oversample * scale).as_uvec2(),
-						..footprint
-					};
-
-					TaggedValue::Footprint(footprint)
-				}))
-				.on_commit(commit_value)
-				.widget_instance(),
-			Separator::new(SeparatorStyle::Related).widget_instance(),
-			NumberInput::new(Some(top_left.y))
-				.label("Y")
-				.unit(" px")
-				.on_update(parameter_widgets_info.update_value(move |x: &NumberInput| {
-					let (offset, scale) = {
-						let diff = DVec2::new(0., top_left.y - x.value.unwrap_or_default());
-						(top_left - diff, bounds)
-					};
-
-					let footprint = Footprint {
-						transform: DAffine2::from_scale_angle_translation(scale, 0., offset),
-						resolution: (oversample * scale).as_uvec2(),
-						..footprint
-					};
-
-					TaggedValue::Footprint(footprint)
-				}))
-				.on_commit(commit_value)
-				.widget_instance(),
-		]);
-
-		scale_widgets.extend_from_slice(&[
-			NumberInput::new(Some(bounds.x))
-				.label("W")
-				.unit(" px")
-				.on_update(update_value_at_index(
-					move |x: &NumberInput| {
-						let (offset, scale) = (top_left, DVec2::new(x.value.unwrap_or_default(), bounds.y));
-
-						let footprint = Footprint {
-							transform: DAffine2::from_scale_angle_translation(scale, 0., offset),
-							resolution: (oversample * scale).as_uvec2(),
-							..footprint
-						};
-
-						TaggedValue::Footprint(footprint)
-					},
-					node_id,
-					index,
-				))
-				.on_commit(commit_value)
-				.widget_instance(),
-			Separator::new(SeparatorStyle::Related).widget_instance(),
-			NumberInput::new(Some(bounds.y))
-				.label("H")
-				.unit(" px")
-				.on_update(update_value_at_index(
-					move |x: &NumberInput| {
-						let (offset, scale) = (top_left, DVec2::new(bounds.x, x.value.unwrap_or_default()));
-
-						let footprint = Footprint {
-							transform: DAffine2::from_scale_angle_translation(scale, 0., offset),
-							resolution: (oversample * scale).as_uvec2(),
-							..footprint
-						};
-
-						TaggedValue::Footprint(footprint)
-					},
-					node_id,
-					index,
-				))
-				.on_commit(commit_value)
-				.widget_instance(),
-		]);
-
-		resolution_widgets.push(
-			NumberInput::new(Some((footprint.resolution.as_dvec2() / bounds).x * 100.))
-				.label("Resolution")
-				.mode_range()
-				.min(0.)
-				.range_min(Some(1.))
-				.range_max(Some(100.))
-				.unit("%")
-				.on_update(parameter_widgets_info.update_value(move |x: &NumberInput| {
-					let resolution = (bounds * x.value.unwrap_or(100.) / 100.).as_uvec2().max((1, 1).into()).min((4000, 4000).into());
-
-					let footprint = Footprint { resolution, ..footprint };
-					TaggedValue::Footprint(footprint)
-				}))
-				.on_commit(commit_value)
-				.widget_instance(),
-		);
-	}
-
-	let widgets = [LayoutGroup::row(location_widgets), LayoutGroup::row(scale_widgets), LayoutGroup::row(resolution_widgets)];
-	let (last, rest) = widgets.split_last().expect("Footprint widget should return multiple rows");
-	*extra_widgets = rest.to_vec();
-	last.clone()
 }
 
 /// The X, Y, rotation, W, and H of a transform input. W and H show as a multiplier, or with the parameter's `size_unit` (like " px") where it declares one, for a transform scaling a shape of unit size.
@@ -3023,7 +2904,7 @@ pub(crate) fn spiral_inspector(node_id: NodeId, context: &mut NodeInspectorConte
 
 	let angular_resolution = number_widget(
 		ParameterWidgetsInfo::new(node_id, AngularResolutionInput, true, context),
-		NumberInput::default().min(1.).max(180.).unit("°"),
+		NumberInput::default().min(0.).max(180.).range_min(Some(1.)).unit("°"),
 	);
 
 	widgets.push(LayoutGroup::row(angular_resolution));
@@ -3286,6 +3167,80 @@ pub(crate) fn string_capitalization_inspector(node_id: NodeId, context: &mut Nod
 	vec![capitalization, LayoutGroup::row(joiner_widgets), LayoutGroup::row(joiner_preset_buttons)]
 }
 
+pub(crate) fn gradient_curvature_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> Vec<LayoutGroup> {
+	use graphene_std::math_nodes::gradient_curvature::*;
+
+	// The curvatures set in the panel, or `None` when either is fed from the graph, so it can't take a preset
+	let curvatures = match get_document_node(node_id, context) {
+		Ok(document_node) => graph_modification_utils::gradient_curvature_values(document_node),
+		Err(err) => {
+			log::error!("Could not get document node in gradient_curvature_inspector: {err}");
+			return Vec::new();
+		}
+	};
+
+	// Each form's button sets both curvatures to the form's own, and stands out while they make that form
+	let mut form = vec![
+		TextLabel::new("Form")
+			.tooltip_label("Form")
+			.tooltip_description("Sets both curvatures to those of a standard gradient form.")
+			.widget_instance(),
+	];
+	add_blank_assist(&mut form);
+	form.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
+	for (label, gradient_form, tooltip) in [
+		("Linear", GradientForm::Linear, "Sets both curvatures to 0, making straight contours."),
+		(
+			"Radial",
+			GradientForm::Radial,
+			"Sets the start curvature to -1 and the end curvature to 0.5, making circles around the start.",
+		),
+	] {
+		let [start, end] = gradient_form.curvatures();
+		form.push(
+			TextButton::new(label)
+				.tooltip_description(tooltip)
+				.emphasized(curvatures.and_then(GradientForm::from_curvatures) == Some(gradient_form))
+				.disabled(curvatures.is_none())
+				.on_update(move |_: &TextButton| Message::Batched {
+					messages: Box::new([
+						NodeGraphMessage::SetInputValue {
+							node_id,
+							input_index: StartCurvatureInput::INDEX,
+							value: TaggedValue::Number(start).into(),
+						}
+						.into(),
+						NodeGraphMessage::SetInputValue {
+							node_id,
+							input_index: EndCurvatureInput::INDEX,
+							value: TaggedValue::Number(end).into(),
+						}
+						.into(),
+					]),
+				})
+				.on_commit(commit_value)
+				.widget_instance(),
+		);
+	}
+
+	// The same sliders the parameters would get without this panel
+	let options = |index: usize| {
+		let registry = graphene_std::registry::NODE_METADATA.lock().ok();
+		let field = registry.as_ref().and_then(|registry| registry.get(&IDENTIFIER)).and_then(|metadata| metadata.fields.get(index));
+		field.map(ParameterOptions::from).unwrap_or_default()
+	};
+	let mut row = |index: usize, ty: Type| {
+		context
+			.call_widget_override(&node_id, index)
+			.unwrap_or_else(|| inspector_row_from_type(node_id, index, &ty, options(index), context).unwrap_or_else(|rows| rows))
+	};
+
+	let mut layout = vec![LayoutGroup::row(form)];
+	layout.extend(row(StartCurvatureInput::INDEX, concrete!(f64)));
+	layout.extend(row(EndCurvatureInput::INDEX, concrete!(f64)));
+	layout
+}
+
 pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> Vec<LayoutGroup> {
 	use graphene_std::vector::generator_nodes::rectangle::*;
 
@@ -3443,18 +3398,7 @@ pub(crate) fn generate_node_inspector(node_id: NodeId, context: &mut NodeInspect
 							.get(&proto_node_identifier)
 							.and_then(|metadata| metadata.fields.get(input_index))
 						{
-							options = ParameterOptions {
-								soft_min: field.number_soft_min,
-								soft_max: field.number_soft_max,
-								hard_min: field.number_hard_min,
-								hard_max: field.number_hard_max,
-								slider: field.number_mode_range,
-								multiline: field.multiline,
-								progression: field.progression,
-								unit: field.unit,
-								display_decimal_places: field.number_display_decimal_places,
-								step: field.number_step,
-							};
+							options = ParameterOptions::from(field);
 							default_type = field.default_type.clone();
 						}
 
@@ -3843,9 +3787,25 @@ pub(crate) fn fill_inspector(node_id: NodeId, context: &mut NodeInspectorContext
 		let entries = [GradientForm::Linear, GradientForm::Radial]
 			.iter()
 			.map(|&gradient_form| {
+				let [start, end] = gradient_form.curvatures();
 				RadioEntryData::new(format!("{:?}", gradient_form))
 					.label(gradient_form.to_string())
-					.on_update(update_value(move |_| TaggedValue::GradientForm(gradient_form), node_id, GradientFormInput))
+					.on_update(move |_| Message::Batched {
+						messages: Box::new([
+							NodeGraphMessage::SetInputValue {
+								node_id,
+								input_index: StartCurvatureInput::INDEX,
+								value: TaggedValue::Number(start).into(),
+							}
+							.into(),
+							NodeGraphMessage::SetInputValue {
+								node_id,
+								input_index: EndCurvatureInput::INDEX,
+								value: TaggedValue::Number(end).into(),
+							}
+							.into(),
+						]),
+					})
 					.on_commit(commit_value)
 			})
 			.collect();

@@ -11,11 +11,11 @@ use graphic_types::adjustment::{
 	Adjustment, BlackAndWhiteSettings, ChannelMixerRow, ChannelMixerSettings, ColorBalanceSettings, ColorBalanceShifts, CurvesSettings, HueRangeSettings, HueSaturationSettings, HueSaturationSliders,
 	LevelsRecord, LevelsSettings, SelectiveColorInks, SelectiveColorSettings,
 };
-pub use graphic_types::adjustment::{DesaturateMethod, RelativeAbsolute};
+pub use graphic_types::adjustment::{ChannelSource, DesaturateMethod, RelativeAbsolute};
 pub use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseType};
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, Vector, stamp_effect};
-use raster_kernels::{evaluate_color_effects, evaluate_gradient_effects};
-use raster_types::{CPU, GPU, Image, Raster};
+use raster_kernels::{evaluate_color_parameter, evaluate_gradient_effects};
+use raster_types::{CPU, GPU, Raster};
 use vector_types::Gradient;
 
 /// Stamps the adjustment onto the item's effects, to be carried out wherever its content is rendered or read.
@@ -48,42 +48,6 @@ fn gamma_correction<T>(
 			inverse: inverse.into_element(),
 		},
 	)
-}
-
-/// The red, green, blue, and alpha channels of an image, split into separate node outputs.
-#[derive(Debug, Clone, dyn_any::DynAny, node_macro::Destructure)]
-pub struct ImageChannels {
-	/// The red channel of the image, as a grayscale image.
-	pub red: Item<Raster<CPU>>,
-	/// The green channel of the image, as a grayscale image.
-	pub green: Item<Raster<CPU>>,
-	/// The blue channel of the image, as a grayscale image.
-	pub blue: Item<Raster<CPU>>,
-	/// The alpha channel of the image, as a grayscale image.
-	pub alpha: Item<Raster<CPU>>,
-}
-
-/// Separates an image into its red, green, blue, and alpha channels, each provided as a grayscale image.
-#[node_macro::node(category("Raster"), icon("NodeImageToChannels"), name("Image to Channels"))]
-fn image_to_channels(_: impl Ctx, image: Item<Raster<CPU>>) -> ImageChannels {
-	let (image, attributes) = raster_kernels::evaluate_raster_effects(image).into_parts();
-	let (width, height) = (image.width, image.height);
-
-	// O(4 × pixels), since all four channels are written even when only some outputs are connected
-	let mut channels: [Vec<Color>; 4] = core::array::from_fn(|_| Vec::with_capacity(image.data.len()));
-	for color in &image.data {
-		for (channel, value) in channels.iter_mut().zip([color.r(), color.g(), color.b(), color.a()]) {
-			channel.push(Color::from_rgbaf32_unchecked(value, value, value, 1.));
-		}
-	}
-
-	// Each channel image keeps the source image's attributes, such as its transform
-	let [red, green, blue, alpha] = channels.map(|data| {
-		let channel_image = Image { width, height, data };
-		Item::from_parts(Raster::new_cpu(channel_image), attributes.clone())
-	});
-
-	ImageChannels { red, green, blue, alpha }
 }
 
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"), version(2))]
@@ -380,7 +344,9 @@ fn black_and_white<T>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)] image: Item<T>,
 	use_tint: Item<bool>,
-	#[default("#e1d3b3")] tint: Item<Color>,
+	/// The color the gray is tinted with. Its alpha sets how strongly, down to no tint at all.
+	#[default("#e1d3b3")]
+	tint: Item<Color>,
 	#[unit("%")]
 	#[default(40.)]
 	#[range]
@@ -414,7 +380,7 @@ fn black_and_white<T>(
 ) -> Item<T> {
 	let settings = BlackAndWhiteSettings {
 		use_tint: use_tint.into_element(),
-		tint: evaluate_color_effects(tint).into_element(),
+		tint: evaluate_color_parameter(tint).into_element(),
 		reds: reds.into_element(),
 		yellows: yellows.into_element(),
 		greens: greens.into_element(),
@@ -1406,7 +1372,9 @@ fn color_balance<T>(
 fn photo_filter<T>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)] image: Item<T>,
-	#[default("#ec8a00")] color: Item<Color>,
+	/// The color the image is filtered through. Its alpha scales the density.
+	#[default("#ec8a00")]
+	color: Item<Color>,
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
@@ -1417,7 +1385,7 @@ fn photo_filter<T>(
 	adjust(
 		image,
 		Adjustment::PhotoFilter {
-			color: evaluate_color_effects(color).into_element(),
+			color: evaluate_color_parameter(color).into_element(),
 			density: density.into_element(),
 			preserve_luminosity: preserve_luminosity.into_element(),
 		},
@@ -1460,6 +1428,8 @@ mod _graphene_hash_impls {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use raster_kernels::evaluate_color_effects;
+	use raster_types::Image;
 
 	/// Matched to within one 8-bit level.
 	fn assert_close(actual: [f32; 3], expected: [f32; 3]) {

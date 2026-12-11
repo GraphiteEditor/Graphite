@@ -827,10 +827,10 @@ impl NodeNetworkInterface {
 
 	/// Wires the output into the inputs through one new redirect dot placed midway between them, which fans out to the inputs.
 	fn create_wires_through_dot(&mut self, output_connector: &OutputConnector, input_connectors: &[InputConnector], network_path: &[NodeId]) {
-		let output_center = self.get_output_center(output_connector, network_path);
+		let output_center = self.output_position(output_connector, network_path);
 		let input_centers = input_connectors
 			.iter()
-			.map(|input_connector| self.get_input_center(input_connector, network_path))
+			.map(|input_connector| self.input_position(input_connector, network_path))
 			.collect::<Option<Vec<_>>>();
 		let center = match output_center.zip(input_centers) {
 			Some((output_center, input_centers)) => {
@@ -1164,7 +1164,7 @@ impl NodeNetworkInterface {
 		self.invalidate_node_appearance(node_id, network_path);
 	}
 
-	pub fn set_import_export_name(&mut self, name: String, index: ImportOrExport, network_path: &[NodeId]) {
+	pub fn set_import_export_name(&mut self, name: String, index: NetworkConnectorKey, network_path: &[NodeId]) {
 		let Some((encapsulating_node_id, encapsulating_network_path)) = network_path.split_last() else {
 			log::error!("Could not get encapsulating network in set_import_export_name");
 			return;
@@ -1176,8 +1176,8 @@ impl NodeNetworkInterface {
 		};
 
 		let name_changed = match index {
-			ImportOrExport::Import(import_index) => node.set_input_name(import_index, name),
-			ImportOrExport::Export(export_index) => node.set_output_name(export_index, name),
+			NetworkConnectorKey::Import(import_index) => node.set_input_name(import_index, name),
+			NetworkConnectorKey::Export(export_index) => node.set_output_name(export_index, name),
 		};
 
 		if name_changed {
@@ -1185,7 +1185,7 @@ impl NodeNetworkInterface {
 		}
 	}
 
-	pub fn set_import_export_description(&mut self, description: String, index: ImportOrExport, network_path: &[NodeId]) {
+	pub fn set_import_export_description(&mut self, description: String, index: NetworkConnectorKey, network_path: &[NodeId]) {
 		let Some((encapsulating_node_id, encapsulating_network_path)) = network_path.split_last() else {
 			log::error!("Could not get encapsulating network in set_import_export_description");
 			return;
@@ -1197,8 +1197,8 @@ impl NodeNetworkInterface {
 		};
 
 		let description_changed = match index {
-			ImportOrExport::Import(import_index) => node.set_input_description(import_index, description),
-			ImportOrExport::Export(export_index) => node.set_output_description(export_index, description),
+			NetworkConnectorKey::Import(import_index) => node.set_input_description(import_index, description),
+			NetworkConnectorKey::Export(export_index) => node.set_output_description(export_index, description),
 		};
 
 		if description_changed {

@@ -10,8 +10,8 @@ use core_types::math::spread::spread_factors;
 use core_types::transform::{Footprint, Transform};
 use core_types::uuid::NodeId;
 use core_types::{
-	ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_GRADIENT_FORM, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, CloneVarArgs, Color, Context, Ctx,
-	ExtractAll, InjectFootprint, OwnedContextImpl,
+	ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE, ATTR_OPACITY, ATTR_OPACITY_FILL,
+	ATTR_TRANSFORM, CloneVarArgs, Color, Context, Ctx, ExtractAll, InjectFootprint, OwnedContextImpl,
 };
 use core_types::{Interrupt, NodeError};
 use glam::{DAffine2, DMat2, DVec2};
@@ -24,7 +24,6 @@ use kurbo::{Affine, BezPath, DEFAULT_ACCURACY, Line, ParamCurve, ParamCurveArcle
 use rand::{RngExt, SeedableRng};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use vector_types::GradientForm;
 use vector_types::gradient::{build_transform_with_y_preservation, initial_gradient_transform_for_bounding_box};
 use vector_types::vector::SetVectorPaths;
 use vector_types::vector::algorithms::bezpath_algorithms::{
@@ -409,7 +408,7 @@ fn vary_cover_colors<T: VectorListIterMut>(
 }
 
 /// Applies a fill style to the vector content, giving an appearance to the area within the interior of the geometry.
-#[node_macro::node(category("Vector: Style"), icon("NodeFill"), path(graphene_core::vector), inspector("fill_inspector"))]
+#[node_macro::node(category("Vector: Style"), icon("NodeFill"), path(graphene_core::vector), inspector("fill_inspector"), version(2))]
 fn fill<V>(
 	_: impl Ctx,
 	/// The content with vector paths to apply the fill style to.
@@ -418,14 +417,15 @@ fn fill<V>(
 	#[default(Color::BLACK)] paint: Item<Graphic>,
 	_backup_color: Item<Color>,
 	#[default(Color::BLACK, Color::WHITE)] _backup_gradient: Item<Gradient>,
-	_gradient_form: Item<GradientForm>,
+	_start_curvature: Item<f64>,
+	_end_curvature: Item<f64>,
 	_has_transform: Item<bool>,
 	_transform: Item<DAffine2>,
 ) -> Item<V>
 where
 	Item<V>: VectorItemMut + Send,
 {
-	let _gradient_form = _gradient_form.into_element();
+	let (_start_curvature, _end_curvature) = (_start_curvature.into_element(), _end_curvature.into_element());
 	let (_has_transform, _transform) = (_has_transform.into_element(), *_transform.element());
 
 	let mut content = content;
@@ -433,12 +433,15 @@ where
 	let mut paint = paint_with_envelope_effects(paint);
 
 	// Stamp the gradient styling inputs onto any gradient paint missing them, whether the paint arrived as a picker value or a wire
-	// TODO: Stop reading whether the gradient has a form or transform, since an absent attribute should mean the same as its default.
+	// TODO: Stop reading whether the gradient has curvatures or a transform, since an absent attribute should mean the same as its default.
 	// These reads tell a gradient picked in a widget, which needs styling and placing, from a wired one carrying its own, until paint inputs can tell those apart by type.
-	let (needs_form, needs_transform) = match &paint {
-		Graphic::Gradient(item) => (item.attribute::<GradientForm>(ATTR_GRADIENT_FORM).is_none(), item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none()),
+	let (needs_curvatures, needs_transform) = match &paint {
+		Graphic::Gradient(item) => (
+			item.attribute::<f64>(ATTR_GRADIENT_START_CURVATURE).is_none() && item.attribute::<f64>(ATTR_GRADIENT_END_CURVATURE).is_none(),
+			item.attribute::<DAffine2>(ATTR_TRANSFORM).is_none(),
+		),
 		Graphic::GradientList(list) => (
-			list.iter_attribute_values::<GradientForm>(ATTR_GRADIENT_FORM).is_none(),
+			list.iter_attribute_values::<f64>(ATTR_GRADIENT_START_CURVATURE).is_none() && list.iter_attribute_values::<f64>(ATTR_GRADIENT_END_CURVATURE).is_none(),
 			list.iter_attribute_values::<DAffine2>(ATTR_TRANSFORM).is_none(),
 		),
 		_ => (false, false),
@@ -473,17 +476,20 @@ where
 
 	match &mut paint {
 		Graphic::Gradient(item) => {
-			if needs_form {
-				item.set_attribute(ATTR_GRADIENT_FORM, _gradient_form);
+			if needs_curvatures {
+				item.set_attribute(ATTR_GRADIENT_START_CURVATURE, _start_curvature);
+				item.set_attribute(ATTR_GRADIENT_END_CURVATURE, _end_curvature);
 			}
 			if let Some(transform) = stamped_transform {
 				item.set_attribute(ATTR_TRANSFORM, transform);
 			}
 		}
 		Graphic::GradientList(list) => {
-			if needs_form {
-				for value in list.iter_attribute_values_mut_or_default::<GradientForm>(ATTR_GRADIENT_FORM) {
-					*value = _gradient_form;
+			if needs_curvatures {
+				for (key, curvature) in [(ATTR_GRADIENT_START_CURVATURE, _start_curvature), (ATTR_GRADIENT_END_CURVATURE, _end_curvature)] {
+					for value in list.iter_attribute_values_mut_or_default::<f64>(key) {
+						*value = curvature;
+					}
 				}
 			}
 			if let Some(transform) = stamped_transform {
@@ -1297,12 +1303,12 @@ where
 	result
 }
 
-/// Automatically constructs tangents (Bézier handles) for anchor points in a vector path.
+/// Makes anchor points smooth by giving them handles that curve the path through each one.
 #[node_macro::node(category("Vector: Path"), icon("NodeSmoothAnchors"), path(core_types::vector))]
 fn smooth_anchors<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	#[implementations(Graphic, Vector)] source: Item<V>,
-	/// The amount of spread for the auto-tangents, from 0 (sharp corner) to 1 (full spread).
+	/// How far to spread the handles. At 0, handles are fully retracted. At 1, handles are spread ⅓ the distance to each neighboring anchor.
 	#[default(0.5)]
 	#[range]
 	#[soft(0..1)]
@@ -1364,7 +1370,7 @@ fn smooth_anchors<V: MapVectorItems + Send>(
 						}
 					}
 
-					// If spread is 0, remove handles for this point, making it a sharp corner, unless the existing handles are preserved
+					// If spread is 0, remove this point's handles, unless the existing handles are preserved
 					if spread == 0. {
 						new_manipulators_list.push(if preserve_existing {
 							*current
@@ -1390,7 +1396,7 @@ fn smooth_anchors<V: MapVectorItems + Send>(
 						continue;
 					}
 
-					// Get previous and next points for auto-tangent calculation
+					// Get previous and next points for the smooth handle calculation
 					let prev_index = if i == 0 { manipulators_list.len() - 1 } else { i - 1 };
 					let next_index = if i == manipulators_list.len() - 1 { 0 } else { i + 1 };
 
@@ -1413,7 +1419,7 @@ fn smooth_anchors<V: MapVectorItems + Send>(
 					let direction_next = delta_next / distance_next;
 
 					// Calculate handle direction as the bisector of the two normalized directions.
-					// This ensures the in and out handles are colinear (180° apart) through the anchor.
+					// This ensures the in and out handles are smooth (180° apart) through the anchor.
 					let mut handle_direction = (direction_prev - direction_next).try_normalize().unwrap_or_else(|| direction_prev.perp());
 
 					// Ensure consistent orientation of the handle direction.
@@ -1426,7 +1432,7 @@ fn smooth_anchors<V: MapVectorItems + Send>(
 					let in_length = distance_prev / 3. * spread;
 					let out_length = distance_next / 3. * spread;
 
-					// Create new manipulator group with calculated auto-tangents
+					// Create new manipulator group with the calculated smooth handles
 					new_manipulators_list.push(ManipulatorGroup {
 						anchor: current.anchor,
 						in_handle: Some(inverse.transform_point2(current_position + handle_direction * in_length)),
@@ -4514,7 +4520,7 @@ mod test {
 		let spline = spline.element();
 		assert_eq!(spline.stroke_bezpath_iter(paths).count(), 1);
 		assert_eq!(spline.anchor_positions(paths), [DVec2::ZERO, DVec2::new(100., 0.), DVec2::new(100., 100.), DVec2::new(0., 100.)]);
-		assert_eq!(spline.colinear_pairs(paths).len(), 4, "every anchor of the closed spline should be smooth");
+		assert_eq!(spline.smooth_pairs(paths).len(), 4, "every anchor of the closed spline should be smooth");
 
 		// An open spline is smooth only between its ends
 		let mut open = BezPath::new();
@@ -4572,13 +4578,13 @@ mod test {
 		let (vector, paths) = (item.element(), item_paths(item));
 		vector
 			.stroke_manipulator_groups(paths)
-			.map(|(group, _)| group.iter().map(|manipulators| vector.colinear(paths, ManipulatorPointId::Anchor(manipulators.id))).collect())
+			.map(|(group, _)| group.iter().map(|manipulators| vector.is_smooth(paths, ManipulatorPointId::Anchor(manipulators.id))).collect())
 			.collect()
 	}
 
-	// Existing handles are kept, so only the anchors without them are tangented and smooth
+	// Existing handles are kept, so only the anchors without them are given handles and marked smooth
 	#[test]
-	fn smooth_anchors_marks_the_tangented_anchors_smooth() {
+	fn smooth_anchors_marks_only_the_anchors_it_gives_handles_as_smooth() {
 		let mut bezpath = BezPath::new();
 		bezpath.move_to((0., 0.));
 		bezpath.line_to((10., 10.));
