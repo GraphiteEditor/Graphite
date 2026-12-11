@@ -796,6 +796,10 @@ mod editor_commands {
 		DocumentMessage::SetToNodeOrLayer { node_id: NodeId(id), is_layer }.into()
 	}
 
+	fn begin_node_name_edit(id: u64) -> Message {
+		NodeGraphMessage::BeginEditName { name: GraphName::Node(NodeId(id)) }.into()
+	}
+
 	fn begin_network_connector_name_edit(is_import: bool, index: usize) -> Message {
 		let name = GraphName::NetworkConnector(if is_import { NetworkConnectorKey::Import(index) } else { NetworkConnectorKey::Export(index) });
 		NodeGraphMessage::BeginEditName { name }.into()

@@ -553,7 +553,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				};
 				// Double-clicking the layer's name area triggers inline rename instead of drilling into the subgraph.
 				if let Some(layer_id) = network_interface.layer_click_target_from_click(ipp.mouse.position, network_interface::LayerClickTargetTypes::Name, selection_network_path) {
-					responses.add(NodeGraphMessage::BeginEditName { name: GraphName::Layer(layer_id) });
+					responses.add(NodeGraphMessage::BeginEditName { name: GraphName::Node(layer_id) });
 					return;
 				}
 				if let Some(DocumentNodeImplementation::Definition(_)) = network_interface.implementation(&node_id, selection_network_path) {
@@ -564,7 +564,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::EndEditName { name } => {
 				let Some(edited) = self.graph_ui.end_name_edit() else { return };
 				match (edited, name) {
-					(GraphName::Layer(node_id), Some(name)) if name != network_interface.display_name(&node_id, breadcrumb_network_path) => {
+					(GraphName::Node(node_id), Some(name)) if name != network_interface.display_name(&node_id, breadcrumb_network_path) => {
 						responses.add(NodeGraphMessage::SetDisplayName {
 							node_id,
 							network_path: breadcrumb_network_path.to_vec(),

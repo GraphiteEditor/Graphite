@@ -143,6 +143,16 @@
 			{:else if $nodeGraph.contextMenuInformation.contextMenuData.type === "ModifyNode"}
 				<LayoutCol class="modify-node-menu">
 					<TextButton
+						label="Rename"
+						action={() => {
+							if ($nodeGraph.contextMenuInformation?.contextMenuData.type === "ModifyNode") {
+								editor.beginNodeNameEdit($nodeGraph.contextMenuInformation.contextMenuData.data.nodeId);
+							}
+							closeContextMenu();
+						}}
+						flush={true}
+					/>
+					<TextButton
 						label="Merge Selected Nodes"
 						action={() => {
 							editor.mergeSelectedNodes();
@@ -345,7 +355,7 @@
 			white-space: nowrap;
 		}
 
-		// The field for renaming a layer, import or export in place, with padding that grows outward so the text stays where it was
+		// The field for renaming a node, import or export in place, with padding that grows outward so the text stays where it was
 		.name-input {
 			position: absolute;
 			color: inherit;

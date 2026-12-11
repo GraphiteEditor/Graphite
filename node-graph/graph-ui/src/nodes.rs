@@ -14,10 +14,9 @@ use crate::look::{
 	text,
 };
 use crate::metrics::{
-	BORDER_WIDTH, CARD_ICON_LEFT, CARD_NAME_LEFT, CARD_NAME_MAX_WIDTH, CARD_RADIUS, CARD_ROW_PADDING, CONNECTOR_GAP, CONNECTOR_SIZE, DOT_HOVERED_RING, DOT_OUTPUT_ARROW, DOT_PREVIEWED_RING_OFFSET,
-	DOT_RADIUS, DOT_SELECTED_RING, ERROR_LINE_HEIGHT, ERROR_MAX_WIDTH, ERROR_RADIUS, GRID_COLLAPSE_SPACING, GRID_SIZE, HOVERED_CONNECTOR_SCALE, ICON_SIZE, LAYER_BUTTON_RADIUS, LAYER_BUTTON_SIZE,
-	LAYER_GRIP_DOT_COUNT, LAYER_GRIP_DOT_RADIUS, LAYER_GRIP_DOT_SPACING, LAYER_GRIP_DOTS, LAYER_RADIUS, LAYER_THUMBNAIL_GAP, LAYER_THUMBNAIL_RADIUS, LIST_WIRE_WIDTH, THICK_WIRE_WIDTH, WIRE_DASHES,
-	WIRE_WIDTH,
+	BORDER_WIDTH, CARD_ICON_LEFT, CARD_RADIUS, CARD_ROW_PADDING, CONNECTOR_GAP, CONNECTOR_SIZE, DOT_HOVERED_RING, DOT_OUTPUT_ARROW, DOT_PREVIEWED_RING_OFFSET, DOT_RADIUS, DOT_SELECTED_RING,
+	ERROR_LINE_HEIGHT, ERROR_MAX_WIDTH, ERROR_RADIUS, GRID_COLLAPSE_SPACING, GRID_SIZE, HOVERED_CONNECTOR_SCALE, ICON_SIZE, LAYER_BUTTON_RADIUS, LAYER_BUTTON_SIZE, LAYER_GRIP_DOT_COUNT,
+	LAYER_GRIP_DOT_RADIUS, LAYER_GRIP_DOT_SPACING, LAYER_GRIP_DOTS, LAYER_RADIUS, LAYER_THUMBNAIL_GAP, LAYER_THUMBNAIL_RADIUS, LIST_WIRE_WIDTH, THICK_WIRE_WIDTH, WIRE_DASHES, WIRE_WIDTH,
 };
 use crate::network_connector::{self, NetworkConnector, NetworkConnectorKey, NetworkConnectorKind};
 use crate::placed::Placed;
@@ -415,8 +414,10 @@ fn draw_card(card: &Placed<Card>, labels: &mut Labels) -> Result<List<Vector>, T
 		graphic.push(painted(rows, Coverage::new_fill(), Color::WHITE.with_alpha(rows_tint)));
 	}
 	graphic.extend(icon(card.look.icon, min + DVec2::new(CARD_ICON_LEFT, (GRID_SIZE - ICON_SIZE) / 2.), text_color));
-	let name = labels.label(&card.look.name, CARD_NAME_MAX_WIDTH)?;
-	graphic.extend(text(&name.outline, min + DVec2::new(CARD_NAME_LEFT, 0.), text_color));
+	if !card.look.renaming {
+		let [name, name_end] = card.name_box();
+		graphic.extend(text(&labels.label(&card.look.name, name_end.x - name.x)?.outline, name, text_color));
+	}
 
 	let width = max.x - min.x;
 	for row in 1..card.rows() as usize {
