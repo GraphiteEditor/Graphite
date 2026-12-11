@@ -185,6 +185,7 @@ impl SyncTarget for Session {
 	}
 
 	fn apply_head_move(&mut self, moved: &HeadMove) -> Result<(), TargetError> {
+		verify_remote_ids(&moved.copies)?;
 		Session::apply_head_move(self, moved)?;
 		Ok(())
 	}

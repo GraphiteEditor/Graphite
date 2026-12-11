@@ -1386,3 +1386,50 @@ fn a_forged_delta_id_is_refused_from_a_promoted_guest() {
 	assert_eq!(victim.history().count(), baseline, "the forged delta must not enter history");
 	victim.verify_history().expect("the victim's history must still verify");
 }
+
+/// The same refusal for the copies a `HeadMove` carries. `apply_head_move` pushes them straight into
+/// history, so the ingest boundary has to rehash them too.
+#[test]
+fn a_forged_delta_id_in_a_head_move_is_refused() {
+	let mut network = MockNetwork::new(0);
+	let mut peers = open_room(&mut network, 1, 0);
+	quiesce(&mut network, &mut peers);
+
+	peers[0].stage(add_network(1));
+	peers[0].end_interaction();
+	quiesce(&mut network, &mut peers);
+	peers[0].retire_closed(usize::MAX);
+	quiesce(&mut network, &mut peers);
+	peers[0].stage(add_network(2));
+	peers[0].end_interaction();
+	quiesce(&mut network, &mut peers);
+	peers[0].retire_closed(usize::MAX);
+	quiesce(&mut network, &mut peers);
+
+	let baseline = peers[1].session().history().count();
+	peers[1].session().verify_history().expect("the guest's baseline history must verify");
+
+	// A copy minted on the step below the head, which is the shape a dropped interaction broadcasts.
+	let head = peers[0].session().head_rev().expect("a head");
+	let tip = peers[0].session().delta(head).expect("the head's delta").clone();
+	let mut stamp = tip.timestamp;
+	stamp.counter += 100;
+	let mut copy = Delta::new(tip.parent, tip.author, stamp, add_network(3), Vec::new());
+
+	// The chain satisfies every structural check in `apply_head_move`; only the id hashes nothing.
+	let forged = Rev::new(0x0BAD_C0DE).expect("a non-zero rev");
+	copy.id = forged;
+	let moved = HeadMove {
+		from: Some(head),
+		head: Some(forged),
+		copies: vec![copy],
+	};
+
+	peers[0].replica.broadcast_head_move(moved).expect("broadcast the forged head move");
+	quiesce(&mut network, &mut peers);
+
+	let guest = peers[1].session();
+	assert!(!guest.history().any(|delta| delta.id == forged), "the forged copy must not enter history");
+	assert_eq!(guest.history().count(), baseline, "history must be unchanged");
+	guest.verify_history().expect("the guest's history must still verify");
+}
