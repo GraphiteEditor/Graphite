@@ -137,6 +137,7 @@ impl<'a, Sink: GraphSink + ?Sized> Importer<'a, Sink> {
 }
 
 /// The ID an inline network held by the node `id` at `location` is lifted to, the same at every import.
+#[must_use]
 pub fn lifted_network(location: NetworkLocation, id: NodeId) -> NetworkId {
 	NetworkId(ContentHash::of(&("Inline network", location, id)).0[0])
 }

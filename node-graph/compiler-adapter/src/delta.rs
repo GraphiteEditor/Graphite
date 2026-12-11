@@ -27,6 +27,11 @@ impl ImportedDocument {
 		&self.network
 	}
 
+	#[must_use]
+	pub fn into_network(self) -> NodeNetwork {
+		self.network
+	}
+
 	/// Writes the change `delta` makes into `sink`, leaving it as a fresh import of the changed document would.
 	/// After an error the sink no longer matches the document, which then has to be imported again.
 	pub fn apply(&mut self, sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, delta: &RuntimeDelta) -> Result<(), SinkError> {

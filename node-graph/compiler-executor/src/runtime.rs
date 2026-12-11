@@ -6,14 +6,15 @@ use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId as DocumentNodeId, NodeNetwork};
+use graph_craft::runtime_delta::RuntimeDelta;
 use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{ImportRules, context_features, import_document, value_injection};
+use graphene_compiler_adapter::{ImportRules, ImportedDocument, context_features, value_injection};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use interpreted_executor::dynamic_executor::{NodeTypes, ResolvedDocumentNodeTypesDelta};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Weak};
 
 const HOST: DocumentId = DocumentId(0);
@@ -47,6 +48,14 @@ pub struct LocatedError {
 	pub kind: CompileErrorKind,
 }
 
+#[derive(Debug)]
+pub enum ApplyError {
+	/// The document was never imported, or was edited through its sink since, so there is no network the deltas follow on from.
+	NotImported,
+	/// Importing the document again after a delta failed to apply also failed.
+	Reimport(SinkError),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateError {
 	Compile(Vec<LocatedError>),
@@ -60,7 +69,10 @@ struct OpenDocument {
 	handle: Weak<DocumentId>,
 	environment: Option<DocumentId>,
 	changed: bool,
-	replaced: bool,
+	/// Whether nodes may have left the document since its types were last recorded.
+	nodes_may_be_gone: bool,
+	/// The network last imported along with the deltas applied since, which is `None` once the store was edited some other way.
+	imported: Option<ImportedDocument>,
 	executor: Executor,
 	output: Result<IrNodeId, UpdateError>,
 	warnings: Vec<LocatedError>,
@@ -143,7 +155,8 @@ impl GraphRuntime {
 			handle: Arc::downgrade(&handle.0),
 			environment,
 			changed: true,
-			replaced: false,
+			nodes_may_be_gone: false,
+			imported: None,
 			executor: Executor::new(&self.registry),
 			output: Err(UpdateError::NoOutput),
 			warnings: Vec::new(),
@@ -157,17 +170,54 @@ impl GraphRuntime {
 		let id = *document.0;
 		self.release_store(id);
 
-		let rules = &self.rules;
-		self.workspace.edit_document(id, |sink| import_document(sink, rules, network))?;
-		self.mark_changed(id);
 		if let Some(open) = self.documents.get_mut(&id) {
-			open.replaced = true;
+			open.imported = None;
 		}
+
+		let rules = &self.rules;
+		let imported = self.workspace.edit_document(id, |sink| ImportedDocument::import(sink, rules, network.clone()))?;
+		self.changed_structure(id, imported);
 		Ok(())
 	}
 
+	/// Applies the deltas written to the document since it was imported, importing it again from the network they lead to if one fails to apply.
+	pub fn apply_deltas(&mut self, document: &DocumentHandle, deltas: &[RuntimeDelta]) -> Result<(), ApplyError> {
+		let id = *document.0;
+		let Some(mut imported) = self.documents.get_mut(&id).and_then(|open| open.imported.take()) else {
+			return Err(ApplyError::NotImported);
+		};
+
+		let rules = &self.rules;
+		let mut failure = None;
+		self.workspace.edit_document(id, |sink| {
+			for (position, delta) in deltas.iter().enumerate() {
+				if let Err(error) = imported.apply(sink, rules, delta) {
+					failure = Some((position, error));
+					break;
+				}
+			}
+		});
+
+		// The failed delta still reached the network, which only lacks the ones after it
+		if let Some((position, error)) = failure {
+			log::warn!("Importing the document again since {:?} failed to apply: {error}", deltas[position]);
+			let mut network = imported.into_network();
+			for delta in &deltas[position + 1..] {
+				delta.apply_to(&mut network);
+			}
+			return self.replace_document(document, &network).map_err(ApplyError::Reimport);
+		}
+
+		self.changed_structure(id, imported);
+		Ok(())
+	}
+
+	/// Edits the document through its sink, after which deltas no longer apply to it until it is replaced.
 	pub fn edit_document<Output>(&mut self, document: &DocumentHandle, edit: impl FnOnce(&mut dyn GraphSink) -> Output) -> Output {
 		let id = *document.0;
+		if let Some(open) = self.documents.get_mut(&id) {
+			open.imported = None;
+		}
 		let rules = &self.rules;
 		let output = self.workspace.edit_document(id, |sink| rules.apply(sink, edit));
 		self.mark_changed(id);
@@ -183,7 +233,7 @@ impl GraphRuntime {
 			document.changed = false;
 			let located = |errors: &[CompileError]| errors.iter().map(|error| located_error(error, &compiled, &snapshot)).collect();
 			document.warnings = located(&compiled.warnings);
-			record_types(document, reported_types(&compiled, id, &self.registry), &mut self.type_changes);
+			let reported = reported_types(&compiled, id, &self.registry);
 
 			document.output = if compiled.errors.is_empty() {
 				document
@@ -194,6 +244,9 @@ impl GraphRuntime {
 			} else {
 				Err(UpdateError::Compile(located(&compiled.errors)))
 			};
+
+			let alive = std::mem::take(&mut document.nodes_may_be_gone).then(|| proto_paths(&self.cache, &snapshot, document.environment.unwrap_or(id), id));
+			record_types(document, reported, alive, &mut self.type_changes);
 		}
 	}
 
@@ -304,6 +357,15 @@ impl GraphRuntime {
 		id
 	}
 
+	/// Marks the document as changed in a way that may have removed nodes, keeping `imported` to apply later deltas to.
+	fn changed_structure(&mut self, id: DocumentId, imported: ImportedDocument) {
+		if let Some(document) = self.documents.get_mut(&id) {
+			document.changed = true;
+			document.nodes_may_be_gone = true;
+			document.imported = Some(imported);
+		}
+	}
+
 	fn mark_changed(&mut self, id: DocumentId) {
 		if let Some(document) = self.documents.get_mut(&id) {
 			document.changed = true;
@@ -352,9 +414,11 @@ fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &Run
 	reported
 }
 
-fn record_types(document: &mut OpenDocument, reported: FxHashMap<TypedPath, NodeTypes>, type_changes: &mut FxHashMap<TypedPath, Option<NodeTypes>>) {
-	if std::mem::take(&mut document.replaced) {
-		let removed: Vec<TypedPath> = document.types.keys().filter(|path| !reported.contains_key(*path)).cloned().collect();
+/// Records the types `reported` for the protos lowered this compile, dropping those of the protos outside `alive` when it is given.
+/// A compile lowers only what changed, so whether a proto is gone is read from every proto still in the document instead.
+fn record_types(document: &mut OpenDocument, reported: FxHashMap<TypedPath, NodeTypes>, alive: Option<FxHashSet<TypedPath>>, type_changes: &mut FxHashMap<TypedPath, Option<NodeTypes>>) {
+	if let Some(alive) = alive {
+		let removed: Vec<TypedPath> = document.types.keys().filter(|path| !alive.contains(*path)).cloned().collect();
 		for path in removed {
 			document.types.remove(&path);
 			type_changes.insert(path, None);
@@ -378,4 +442,10 @@ fn located_error(error: &CompileError, compiled: &CompiledGraph, snapshot: &Work
 	let identifier = error.reading_node.and_then(|node| document?.proto_identifier(error.network, node)).map(str::to_string);
 
 	LocatedError { path, identifier, kind: error.kind }
+}
+
+/// The paths of every proto node of the document `id` compiled within the document `root`.
+fn proto_paths(cache: &CompileCache, snapshot: &WorkspaceSnapshot, root: DocumentId, id: DocumentId) -> FxHashSet<TypedPath> {
+	let paths = cache.proto_paths(snapshot, root, id).into_values().flatten();
+	paths.map(|path| path.iter().map(|node| DocumentNodeId(node.0)).collect()).collect()
 }

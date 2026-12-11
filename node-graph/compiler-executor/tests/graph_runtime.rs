@@ -3,11 +3,12 @@ use core_types::{Context, OwnedContextImpl, Poll, ProtoNodeIdentifier};
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
+use graph_craft::runtime_delta::RuntimeDelta;
 use graphene_compiler::compile::CompileErrorKind;
 use graphene_compiler::description::InputDescription;
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::value_input;
-use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues, InstanceKey, UpdateError};
+use graphene_compiler_executor::{ApplyError, DocumentHandle, Environment, GraphRuntime, HostValues, InstanceKey, UpdateError};
 use graphene_std::math_nodes::add;
 use graphene_std::memo::memoize;
 use graphene_std::ops::passthrough;
@@ -368,4 +369,103 @@ fn compile_errors_name_the_document_path_and_identifier_of_their_node() {
 			(vec![NodeId(2), NodeId(4)], unknown, CompileErrorKind::NoImplementation)
 		]
 	);
+}
+
+fn set_input(node: u64, input_index: usize, input: NodeInput) -> RuntimeDelta {
+	RuntimeDelta::SetInput {
+		network: None,
+		node_id: DocumentNodeId(node),
+		input_index,
+		input,
+	}
+}
+
+fn number(value: f64) -> NodeInput {
+	NodeInput::value(TaggedValue::Number(value), false)
+}
+
+#[test]
+fn deltas_reach_the_same_instances_as_a_fresh_build() {
+	let mut graph = graph_runtime();
+	let edited = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&edited, &chained_sums(1., 1., false)).expect("the document imports");
+	graph.update();
+
+	let deltas = [set_input(1, 0, number(4.)), set_input(0, 0, NodeInput::node(DocumentNodeId(1), 0))];
+	graph.apply_deltas(&edited, &deltas).expect("the document was imported");
+	graph.update();
+
+	let mut fresh_graph = graph_runtime();
+	let fresh = fresh_graph.add_document(Environment::Raw).expect("the document is added");
+	fresh_graph.replace_document(&fresh, &chained_sums(4., 1., true)).expect("the document imports");
+	fresh_graph.update();
+
+	assert_eq!(keys(&graph, &edited), keys(&fresh_graph, &fresh));
+	assert_eq!(result(&graph, &edited), result(&fresh_graph, &fresh));
+}
+
+#[test]
+fn a_value_delta_keeps_the_instances_it_does_not_reach() {
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &two_sums()).expect("the document imports");
+	graph.update();
+	let [first_before, second_before] = keys(&graph, &document);
+
+	graph.apply_deltas(&document, &[set_input(0, 1, number(10.))]).expect("the document was imported");
+	graph.update();
+	let [first_after, second_after] = keys(&graph, &document);
+
+	assert_ne!(first_after, first_before);
+	assert_eq!(second_after, second_before);
+}
+
+#[test]
+fn a_delta_that_fails_to_apply_leaves_the_document_the_deltas_lead_to() {
+	let mut graph = graph_runtime();
+	let document = summing(&mut graph, 2., 3.);
+	graph.update();
+
+	let missing_node = set_input(7, 0, number(1.));
+	graph.apply_deltas(&document, &[missing_node, set_input(0, 1, number(10.))]).expect("the document imports again");
+	graph.update();
+
+	assert_eq!(result(&graph, &document), sum(12.));
+}
+
+#[test]
+fn deltas_no_longer_apply_once_the_document_is_edited_through_its_sink() {
+	let mut graph = graph_runtime();
+	let document = summing(&mut graph, 2., 3.);
+	set_first_value(&mut graph, &document, 10.);
+
+	let applied = graph.apply_deltas(&document, &[set_input(0, 1, number(1.))]);
+
+	assert!(matches!(applied, Err(ApplyError::NotImported)));
+}
+
+#[test]
+fn a_removed_node_has_its_types_removed() {
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &two_sums()).expect("the document imports");
+	graph.update();
+	graph.take_type_deltas();
+
+	let deltas = [
+		RuntimeDelta::SetExport {
+			network: None,
+			export_index: 1,
+			input: None,
+		},
+		RuntimeDelta::RemoveNode {
+			network: None,
+			node_id: DocumentNodeId(1),
+		},
+	];
+	graph.apply_deltas(&document, &deltas).expect("the document was imported");
+	graph.update();
+
+	let removed = graph.take_type_deltas().map(|delta| delta.remove).unwrap_or_default();
+	assert_eq!(removed, [vec![DocumentNodeId(1)].into_boxed_slice()]);
 }
