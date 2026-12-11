@@ -80,18 +80,6 @@ impl NodeNetworkInterface {
 		}
 	}
 
-	pub(crate) fn relative_offset(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<IVec2> {
-		match self.node_metadata(node_id, network_path)?.persistent_metadata.node_type_metadata {
-			NodeTypePersistentMetadata::Layer(LayerPersistentMetadata {
-				position: LayerPosition::Relative(offset),
-			})
-			| NodeTypePersistentMetadata::Node(NodePersistentMetadata {
-				position: NodePosition::Relative(offset),
-			}) => Some(offset),
-			_ => None,
-		}
-	}
-
 	pub(crate) fn reading_nodes(&self, node_id: &NodeId, network_path: &[NodeId]) -> Vec<NodeId> {
 		let output_count = self.number_of_outputs(node_id, network_path);
 		self.with_outward_wires(network_path, |outward_wires| {
@@ -100,6 +88,17 @@ impl NodeNetworkInterface {
 				.flatten()
 				.filter_map(InputConnector::node_id)
 				.collect()
+		})
+		.unwrap_or_default()
+	}
+
+	pub(crate) fn has_reading_nodes(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
+		let output_count = self.number_of_outputs(node_id, network_path);
+		self.with_outward_wires(network_path, |outward_wires| {
+			(0..output_count)
+				.filter_map(|output_index| outward_wires.get(&OutputConnector::node(*node_id, output_index)))
+				.flatten()
+				.any(|reader| reader.node_id().is_some())
 		})
 		.unwrap_or_default()
 	}
@@ -208,11 +207,12 @@ impl NodeNetworkInterface {
 		};
 		let mut set_position_to_chain = Vec::new();
 		if self.is_layer(input_connector_node_id, network_path) && *input_index == 1 || self.is_chain(input_connector_node_id, network_path) && *input_index == 0 {
-			let mut downstream_id = *input_connector_node_id;
+			let Some(mut downstream_position) = self.position(input_connector_node_id, network_path) else {
+				return Vec::new();
+			};
 			for upstream_node in self
-				.upstream_flow_back_from_nodes(vec![*input_connector_node_id], network_path, FlowType::HorizontalFlow)
+				.upstream_flow_back_from_nodes(vec![*input_connector_node_id], network_path, FlowType::HorizontalPrimaryOutputFlow)
 				.skip(1)
-				.collect::<Vec<_>>()
 			{
 				if self.is_layer(&upstream_node, network_path) || self.hidden_primary_output(&upstream_node, network_path) || self.is_redirect_dot(&upstream_node, network_path) {
 					break;
@@ -229,18 +229,14 @@ impl NodeNetworkInterface {
 				if downstream_connection_count != 1 {
 					break;
 				}
-				let downstream_position = self.position(&downstream_id, network_path);
-				let upstream_node_position = self.position(&upstream_node, network_path);
-				if let (Some(input_connector_position), Some(new_upstream_node_position)) = (downstream_position, upstream_node_position) {
-					if graph_layout::snaps_into_chain(new_upstream_node_position, input_connector_position) {
-						set_position_to_chain.push(upstream_node);
-					} else {
-						break;
-					}
-				} else {
+
+				// Judged beside where the node it feeds snaps to, as the drag preview draws it
+				let Some(upstream_node_position) = self.position(&upstream_node, network_path) else { break };
+				if !graph_layout::snaps_into_chain(upstream_node_position, downstream_position) {
 					break;
 				}
-				downstream_id = upstream_node;
+				set_position_to_chain.push(upstream_node);
+				downstream_position -= IVec2::new(NODE_CHAIN_WIDTH, 0);
 			}
 		}
 		set_position_to_chain
@@ -249,9 +245,41 @@ impl NodeNetworkInterface {
 	/// Input connector is the input to the layer
 	pub fn try_set_upstream_to_chain(&mut self, input_connector: &InputConnector, network_path: &[NodeId]) {
 		let valid_upstream_chain_nodes = self.valid_upstream_chain_nodes(input_connector, network_path);
+		let chain_reader = input_connector.node_id().filter(|_| !valid_upstream_chain_nodes.is_empty());
+		let Some(chain_reader_position) = chain_reader.and_then(|chain_reader| self.position(&chain_reader, network_path)) else {
+			return;
+		};
 
-		for node_id in &valid_upstream_chain_nodes {
-			self.set_chain_position(node_id, network_path);
+		// Each snapping node steps one chain width left of the node reading it
+		let chained = valid_upstream_chain_nodes
+			.iter()
+			.zip(1..)
+			.map(|(node_id, steps)| (*node_id, chain_reader_position - IVec2::new(NODE_CHAIN_WIDTH * steps, 0)));
+
+		// The other nodes feeding the snapping nodes stay where they are drawn, rather than moving along with them
+		let snapping: HashSet<NodeId> = valid_upstream_chain_nodes.iter().copied().collect();
+		let feeders: HashSet<NodeId> = valid_upstream_chain_nodes
+			.iter()
+			.filter_map(|node_id| self.document_node(node_id, network_path))
+			.flat_map(|node| node.inputs.iter().filter_map(|input| input.as_node()))
+			.filter(|upstream| !snapping.contains(upstream) && self.is_relative(upstream, network_path))
+			.collect();
+		let feeding = feeders.into_iter().filter_map(|upstream| Some((upstream, self.position(&upstream, network_path)?)));
+
+		let targets: Vec<(NodeId, IVec2)> = chained.chain(feeding).collect();
+		self.place_all_at(&targets, network_path);
+	}
+
+	/// Places every node that sits within snapping distance of a layer's chain into it.
+	pub fn snap_nodes_into_chains(&mut self, network_path: &[NodeId]) {
+		if self.is_read_only(network_path) {
+			return;
+		}
+		let Some(network) = self.nested_network(network_path) else { return };
+
+		let layers: Vec<NodeId> = network.nodes.keys().filter(|node_id| self.is_layer(node_id, network_path)).copied().collect();
+		for layer in layers {
+			self.try_set_upstream_to_chain(&InputConnector::layer_secondary_input(layer), network_path);
 		}
 	}
 
@@ -492,14 +520,32 @@ impl NodeNetworkInterface {
 		if inserting_into_stack {
 			self.set_stack_position(&layer.to_node(), 0, network_path);
 		} else {
-			let top_of_new_stack = post_node_position.map_or(IVec2::ZERO, |position| position + IVec2::new(-LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP));
-			self.place_at(&layer.to_node(), displaced_position.unwrap_or(top_of_new_stack), network_path);
+			// The top of a stack goes right below the layer holding it, or where the root stack's top was
+			let top_of_stack = match (displaced_position, post_node_position) {
+				(Some(displaced_position), Some(post_node_position)) => IVec2::new(displaced_position.x, post_node_position.y + STACK_VERTICAL_GAP),
+				(Some(displaced_position), None) => displaced_position,
+				(None, post_node_position) => post_node_position.map_or(IVec2::ZERO, |position| position + IVec2::new(-LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP)),
+			};
+			self.place_at(&layer.to_node(), top_of_stack, network_path);
 		}
+
+		// The inserted layer goes below the content of the layer above it
+		if inserting_into_stack && let Some(post_node_id) = post_node.node_id() {
+			self.place_below_content_of(&layer.to_node(), &post_node_id, network_path);
+		}
+
+		// The displaced layer stays where it was if there is room for the inserted one above it
 		if let Some(displaced) = displaced
 			&& self.is_layer(&displaced, network_path)
 		{
-			self.set_stack_position(&displaced, 0, network_path);
+			let rows_below_inserted = displaced_position
+				.zip(self.position(&layer.to_node(), network_path))
+				.map_or(0, |(displaced_position, inserted_position)| displaced_position.y - inserted_position.y - STACK_VERTICAL_GAP);
+			self.set_stack_position(&displaced, rows_below_inserted.max(0) as u32, network_path);
 		}
+
+		// The stacks below the inserted layer and below each layer holding it make room for its content
+		self.make_room_below(&[layer.to_node()], network_path);
 
 		self.remove_orphaned_dots(network_path);
 	}

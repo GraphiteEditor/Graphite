@@ -805,8 +805,10 @@ fn import_usvg_node(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 			modify_inputs.network_interface.load_structure();
 
 			// Set positions for all imported descendants in a single O(n) pass
-			let parent_pos = modify_inputs.network_interface.position(&layer.to_node(), &[]).unwrap_or(IVec2::ZERO);
-			set_import_child_positions(modify_inputs.network_interface, layer, parent_pos, &child_extents_svg_order, &group_extents_map);
+			set_import_child_positions(modify_inputs.network_interface, layer, &child_extents_svg_order, &group_extents_map);
+
+			// The layers below the imported group make room for its content, which it was inserted without
+			modify_inputs.network_interface.make_room_below(&[layer.to_node()], &[]);
 		}
 		usvg::Node::Path(path) => {
 			import_usvg_path(modify_inputs, node, path, layer, gradient_info);
@@ -916,15 +918,9 @@ fn import_usvg_path(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 /// Set correct positions for all imported layers in a single top-down O(n) pass.
 ///
 /// For each group's child stack:
-/// - The top-of-stack child (last SVG child) gets an `Absolute` position at `(parent_x - LAYER_INDENT_OFFSET, parent_y + STACK_VERTICAL_GAP)`
+/// - The top-of-stack child (last SVG child) sits `(-LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP)` from its parent, so it moves with the parent.
 /// - All other children get `LayerPosition::stacked(y_offset)` where `y_offset` accounts for the subtree extent of the sibling above them in the stack, ensuring no overlap.
-fn set_import_child_positions(
-	network_interface: &mut NodeNetworkInterface,
-	group: LayerNodeIdentifier,
-	group_pos: IVec2,
-	child_extents_svg_order: &[u32],
-	group_extents_map: &HashMap<LayerNodeIdentifier, Vec<u32>>,
-) {
+fn set_import_child_positions(network_interface: &mut NodeNetworkInterface, group: LayerNodeIdentifier, child_extents_svg_order: &[u32], group_extents_map: &HashMap<LayerNodeIdentifier, Vec<u32>>) {
 	use crate::messages::portfolio::document::utility_types::network_interface::LayerPosition;
 
 	let layer_children: Vec<_> = group.children(network_interface.document_metadata()).collect();
@@ -943,15 +939,10 @@ fn set_import_child_positions(
 	//   - Previous stack sibling's SVG index = n - i
 	//   - y_offset = extent_of_previous_sibling + STACK_VERTICAL_GAP
 
-	let child_x = group_pos.x - LAYER_INDENT_OFFSET;
-	let mut current_y = group_pos.y + STACK_VERTICAL_GAP;
-
 	for (i, child_layer) in layer_children.iter().enumerate() {
-		let child_pos = IVec2::new(child_x, current_y);
-
 		if i == 0 {
-			// Top of stack: set to `Absolute` position
-			network_interface.set_layer_position_for_import(&child_layer.to_node(), LayerPosition::Absolute(child_pos), &[]);
+			let below_the_group = IVec2::new(-LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP);
+			network_interface.set_layer_position_for_import(&child_layer.to_node(), LayerPosition::Relative(below_the_group), &[]);
 		} else {
 			let prev_sibling_svg_index = n - i;
 			let y_offset = child_extents_svg_order[prev_sibling_svg_index] + STACK_VERTICAL_GAP as u32;
@@ -960,13 +951,8 @@ fn set_import_child_positions(
 
 		// Recurse into group children to set their descendants' positions
 		if let Some(grandchild_extents) = group_extents_map.get(child_layer) {
-			set_import_child_positions(network_interface, *child_layer, child_pos, grandchild_extents, group_extents_map);
+			set_import_child_positions(network_interface, *child_layer, grandchild_extents, group_extents_map);
 		}
-
-		// Advance `current_y` for the next child: node height (STACK_VERTICAL_GAP) + gap (STACK_VERTICAL_GAP) + subtree extent
-		let child_svg_index = n - 1 - i;
-		let child_extent = child_extents_svg_order[child_svg_index];
-		current_y += 2 * STACK_VERTICAL_GAP + child_extent as i32;
 	}
 }
 

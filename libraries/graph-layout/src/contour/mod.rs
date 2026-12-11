@@ -56,12 +56,27 @@ impl Contour {
 		wider
 	}
 
+	/// How few rows down this contour can move to come no nearer than `gap` to `other`, fitting into a gap of it if there is one.
 	pub(crate) fn clearance_below(&self, other: &Self, gap: IVec2) -> i32 {
 		if self.columns.len() <= other.columns.len() {
 			walk_until_a_whole_round_stays(self.columns_near(other, gap.x), |column, shift| self.pushed_from_own_column(column, other, gap, shift))
 		} else {
 			walk_until_a_whole_round_stays(other.columns_near(self, gap.x), |other_column, shift| self.pushed_from_other_column(other_column, other, gap, shift))
 		}
+	}
+
+	/// How many rows down this contour must move for each of its columns to start below everything of `other` within `gap` of it, rather than in a gap of it.
+	pub(crate) fn clearance_past(&self, other: &Self, gap: IVec2) -> i32 {
+		self.columns_near(other, gap.x)
+			.filter_map(|column| {
+				let top = self.spans(column).next()?.top;
+				let lowest = (column - gap.x..=column + gap.x)
+					.filter_map(|other_column| other.spans(other_column).last())
+					.map(|span| span.bottom)
+					.max()?;
+				Some(lowest + gap.y - top)
+			})
+			.fold(0, i32::max)
 	}
 
 	pub(crate) fn clearance_below_rect(&self, rect: Rect, gap: IVec2) -> i32 {
@@ -71,15 +86,26 @@ impl Contour {
 			.fold(0, i32::max)
 	}
 
-	pub(crate) fn clearance_left_of_rect(&self, rect: Rect, gap: IVec2) -> i32 {
-		let rows = Span { top: rect.min.y, bottom: rect.max.y };
-		let first_close_column = rect.min.x - gap.x;
-		let last_close_column = self.right().min(rect.max.x + gap.x - 1);
+	/// How many rows this contour can move up before coming within `gap` of `other`, or `None` when nothing of `other` is in the way.
+	pub(crate) fn room_above(&self, other: &Self, gap: IVec2) -> Option<i32> {
+		self.columns_near(other, gap.x)
+			.flat_map(|column| {
+				let fixed_columns = column - gap.x..=column + gap.x;
+				self.spans(column).flat_map(move |moving| {
+					fixed_columns
+						.clone()
+						.flat_map(move |fixed_column| other.spans(fixed_column).filter_map(move |fixed| room_below(fixed, moving, gap.y)))
+				})
+			})
+			.min()
+	}
 
-		(first_close_column..=last_close_column)
-			.rev()
-			.find(|column| self.spans(*column).any(|span| span.meets(rows, gap.y)))
-			.map_or(0, |column| column - first_close_column + 1)
+	/// How many rows this contour can move up before coming within `gap` of `rect`, or `None` when the rect is not in the way.
+	pub(crate) fn room_above_rect(&self, rect: Rect, gap: IVec2) -> Option<i32> {
+		let fixed = Span { top: rect.min.y, bottom: rect.max.y };
+		(rect.min.x - gap.x..rect.max.x + gap.x)
+			.flat_map(|column| self.spans(column).filter_map(move |moving| room_below(fixed, moving, gap.y)))
+			.min()
 	}
 
 	fn columns_near(&self, other: &Self, columns_apart: i32) -> RangeInclusive<i32> {
@@ -166,4 +192,10 @@ fn pushed(moving: Span, fixed: Span, rows_apart: i32, shift: i32) -> i32 {
 	} else {
 		shift
 	}
+}
+
+/// The rows between `fixed` and the `moving` span below it, less `rows_apart`, or `None` when `moving` could rise past `fixed` or already overlaps it.
+fn room_below(fixed: Span, moving: Span, rows_apart: i32) -> Option<i32> {
+	let overlapping = fixed.top < moving.bottom && moving.top < fixed.bottom;
+	(fixed.top < moving.bottom + rows_apart && !overlapping).then(|| (moving.top - fixed.bottom - rows_apart).max(0))
 }

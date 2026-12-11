@@ -9,92 +9,144 @@ use glam::IVec2;
 use kept::UpstreamOfDragged;
 use mover::Mover;
 
+/// What dragged layers do on meeting the layers above or below them in their stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnContact {
+	/// Push them along, letting them return toward where they were as the drag comes back.
+	Push,
+	/// Stop against them, as dragging by a layer's grip does, which also brings only the dragged layers' chains and not the rest feeding them.
+	Stop,
+}
+
 /// Nodes dragged from where they are drawn, computing the graph for any offset from the start alone.
-/// Rows moved up are kept, so a drag going on or coming back reuses them.
+/// Dragged layers move one row at a time, so pushes build up row by row, and each row is kept for a drag going on or coming back.
 #[derive(Clone, Debug)]
 pub struct Drag {
 	dragged: Vec<NodeIndex>,
-	upstream: Option<UpstreamOfDragged>,
-	rows_up: Vec<Graph>,
-	held_in_place: Vec<HeldInPlace>,
+	on_contact: OnContact,
+	upstream: UpstreamOfDragged,
+	/// The start graph with the dragged nodes held.
+	held: Graph,
+	/// The held start graph with the layers stacked below the dragged ones marked to be pushed once a drag down comes onto them.
+	held_pushing_down: Graph,
+	/// Whether any dragged node is a layer, which can push or stop against the layers of its stack.
+	drags_layers: bool,
+	rows_up: Rows,
+	rows_down: Rows,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct HeldInPlace {
-	node: NodeIndex,
-	stored: Placement,
-	held: Placement,
+/// The placements differing from the held start graph once the drag has moved each number of rows in one direction.
+#[derive(Clone, Debug)]
+struct Rows {
+	changes: Vec<Vec<(NodeIndex, Placement)>>,
+	/// Whether a row came out the same as the one before it, so every further row is the last one kept.
+	stopped: bool,
+}
+
+impl Default for Rows {
+	fn default() -> Self {
+		Self {
+			changes: vec![Vec::new()],
+			stopped: false,
+		}
+	}
 }
 
 impl Drag {
-	/// Holds the `dragged` nodes of `start`. With `keep_upstream`, nodes only carried along by them stay where they are drawn.
-	/// Dragged layers still carry their content and chain, and carry the stacks below them when moved sideways.
-	/// Nodes starting a tree of their own upstream of what moves follow the nodes reading them.
+	/// Holds the `dragged` nodes of `start`. A dragged node moves alone, while a dragged layer brings along the nodes feeding only it.
 	#[must_use]
-	pub fn new(start: Graph, start_layout: Layout, dragged: Vec<NodeIndex>, keep_upstream: bool) -> Self {
-		let upstream = keep_upstream.then(|| UpstreamOfDragged::new(&start, &dragged));
-		let stored: Vec<Placement> = start.nodes.iter().map(|node| node.placement).collect();
+	pub fn new(start: Graph, start_layout: Layout, dragged: Vec<NodeIndex>, on_contact: OnContact) -> Self {
+		let upstream = UpstreamOfDragged::new(&start, &start_layout, &dragged, on_contact);
+		let drags_layers = dragged.iter().any(|node| start[*node].is_layer());
 		let mut mover = Mover::new(start, Some(start_layout));
 		mover.hold(&dragged);
-		let held = mover.into_graph();
+		let held = mover.graph.clone();
 
-		let held_in_place = held
-			.node_indices()
-			.zip(stored)
-			.filter(|(node, stored)| held[*node].placement != *stored)
-			.map(|(node, stored)| HeldInPlace {
-				node,
-				stored,
-				held: held[node].placement,
-			})
-			.collect();
+		// The layers below are pushed only by a pushing drag coming down onto them, not passed by content moving up or stopped against
+		if on_contact == OnContact::Push {
+			mover.clear_below(&dragged);
+		}
+		let held_pushing_down = mover.into_graph();
+
 		Self {
 			dragged,
+			on_contact,
 			upstream,
-			rows_up: vec![held],
-			held_in_place,
+			held,
+			held_pushing_down,
+			drags_layers,
+			rows_up: Rows::default(),
+			rows_down: Rows::default(),
 		}
 	}
 
-	/// The graph to store once the drag ends `offset` grid cells from its start. Nodes the drag only held in place go back to how they were stored.
+	/// The graph to store once the drag ends `offset` grid cells from its start, with every node stored where the drag draws it.
 	pub fn released(&mut self, offset: IVec2) -> Graph {
-		let (mut graph, _) = self.moved(offset);
-		for node in &mut graph.nodes {
-			node.held = false;
-		}
-		for HeldInPlace { node, stored, held } in &self.held_in_place {
-			if graph[*node].placement == *held {
-				graph[*node].placement = *stored;
-			}
+		let (mut graph, dragging) = self.moved(offset);
+
+		// The layers the drag pushed down are stored where it drew them, since nothing clears what is above it once released
+		for (node, stored) in graph.node_indices().zip(&mut graph.nodes) {
+			stored.placement = stored.placement.shifted(dragging.elongations[node]);
+			stored.held = false;
+			stored.clears_above = None;
 		}
 		graph
 	}
 
 	/// The graph as stored and its layout once the dragged nodes are moved `offset` grid cells.
 	pub fn moved(&mut self, offset: IVec2) -> (Graph, Layout) {
-		let rows_up = offset.y.min(0).unsigned_abs() as usize;
-		self.extend_rows_up_to(rows_up);
+		// Without layers to push or stop against, a whole move goes in one step
+		let mut mover = if self.drags_layers {
+			Mover::new(self.rows_moved(offset.y), None)
+		} else {
+			let mut mover = Mover::new(self.held.clone(), None);
+			let shift = IVec2::new(0, offset.y);
+			if shift != IVec2::ZERO {
+				mover.shift_step(&self.dragged, shift, self.upstream.moving_by(shift), self.on_contact);
+			}
+			mover
+		};
 
-		let mut mover = Mover::new(self.rows_up[rows_up].clone(), None);
-		[IVec2::new(0, offset.y.max(0)), IVec2::new(offset.x, 0)]
-			.into_iter()
-			.filter(|shift| *shift != IVec2::ZERO)
-			.for_each(|shift| mover.shift_step(&self.dragged, shift, self.upstream.as_ref().map(|upstream| upstream.moving_by(shift))));
+		if offset.x != 0 {
+			let shift = IVec2::new(offset.x, 0);
+			mover.shift_step(&self.dragged, shift, self.upstream.moving_by(shift), self.on_contact);
+		}
 		mover.into_graph_and_layout()
 	}
 
-	fn extend_rows_up_to(&mut self, rows: usize) {
-		let missing = (rows + 1).saturating_sub(self.rows_up.len());
-		(0..missing).for_each(|_| {
-			let next_row_up = self.one_row_further_up();
-			self.rows_up.push(next_row_up);
-		});
-	}
+	/// The graph once the dragged nodes are moved `rows` rows down, or up when negative, built up one row at a time.
+	fn rows_moved(&mut self, rows: i32) -> Graph {
+		let step = IVec2::new(0, rows.signum());
+		let count = rows.unsigned_abs() as usize;
+		let (rows_so_far, start) = if rows <= 0 {
+			(&mut self.rows_up, &self.held)
+		} else {
+			(&mut self.rows_down, &self.held_pushing_down)
+		};
+		let with_changes = |changes: &[(NodeIndex, Placement)]| {
+			let mut graph = start.clone();
+			for (node, placement) in changes {
+				graph[*node].placement = *placement;
+			}
+			graph
+		};
 
-	fn one_row_further_up(&self) -> Graph {
-		let highest_so_far = self.rows_up.last().cloned().unwrap_or_default();
-		let mut mover = Mover::new(highest_so_far, None);
-		mover.shift_step(&self.dragged, IVec2::NEG_Y, self.upstream.as_ref().map(|upstream| upstream.moving_by(IVec2::NEG_Y)));
-		mover.into_graph()
+		while !rows_so_far.stopped && rows_so_far.changes.len() <= count {
+			let mut mover = Mover::new(with_changes(rows_so_far.changes.last().map_or(&[], Vec::as_slice)), None);
+			mover.shift_step(&self.dragged, step, self.upstream.moving_by(step), self.on_contact);
+			let one_row_further = mover.into_graph();
+			let changes: Vec<(NodeIndex, Placement)> = one_row_further
+				.node_indices()
+				.filter(|node| one_row_further[*node].placement != self.held[*node].placement)
+				.map(|node| (node, one_row_further[node].placement))
+				.collect();
+
+			if rows_so_far.changes.last() == Some(&changes) {
+				rows_so_far.stopped = true;
+			} else {
+				rows_so_far.changes.push(changes);
+			}
+		}
+		with_changes(&rows_so_far.changes[count.min(rows_so_far.changes.len() - 1)])
 	}
 }

@@ -363,17 +363,19 @@ impl<'a> GraphUiSceneBuilder<'a> {
 	}
 }
 
-fn stays<T: Keyed<Key = NodeId> + PartialEq>(row: &T, dragging: bool, glides: &Glides, settled: &ReplicatedMap<T>) -> bool {
-	!glides.rows.contains_key(&Glided::Node(row.key())) && (!dragging || settled.get(&row.key()) == Some(row))
+/// Whether a row is drawn with the settled rows beneath everything moving.
+fn stays<T: Keyed<Key = NodeId> + PartialEq>(row: &Placed<T>, dragging: bool, glides: &Glides, settled: &ReplicatedMap<Placed<T>>) -> bool {
+	// A row restyled in place during a drag, like a layer with its chain area growing over the nodes in it, stays beneath them
+	!glides.rows.contains_key(&Glided::Node(row.key())) && (!dragging || settled.get(&row.key()).is_some_and(|settled_row| settled_row.cell == row.cell))
 }
 
-fn replace_rows<T: Keyed<Key = NodeId> + PartialEq>(rows: Vec<T>, dragging: bool, glides: &Glides, settled: &mut ReplicatedMapEdit<T>, moving: &mut ReplicatedMapEdit<T>) {
-	let (still, moved): (Vec<T>, Vec<T>) = rows.into_iter().partition(|row| stays(row, dragging, glides, settled));
+fn replace_rows<T: Keyed<Key = NodeId> + PartialEq>(rows: Vec<Placed<T>>, dragging: bool, glides: &Glides, settled: &mut ReplicatedMapEdit<Placed<T>>, moving: &mut ReplicatedMapEdit<Placed<T>>) {
+	let (still, moved): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| stays(row, dragging, glides, settled));
 	settled.replace_all(still);
 	moving.replace_all(moved);
 }
 
-fn place_row<T: Keyed<Key = NodeId> + PartialEq>(row: T, dragging: bool, glides: &Glides, settled: &mut ReplicatedMapEdit<T>, moving: &mut ReplicatedMapEdit<T>) {
+fn place_row<T: Keyed<Key = NodeId> + PartialEq>(row: Placed<T>, dragging: bool, glides: &Glides, settled: &mut ReplicatedMapEdit<Placed<T>>, moving: &mut ReplicatedMapEdit<Placed<T>>) {
 	let key = row.key();
 	if stays(&row, dragging, glides, settled) {
 		moving.remove(&key);
@@ -388,9 +390,9 @@ fn replace_row<T: Keyed<Key = NodeId> + PartialEq>(
 	node: NodeId,
 	dragging: bool,
 	glides: &Glides,
-	settled: &mut ReplicatedMapEdit<T>,
-	moving: &mut ReplicatedMapEdit<T>,
-	replaced: impl FnOnce(&T) -> Option<T>,
+	settled: &mut ReplicatedMapEdit<Placed<T>>,
+	moving: &mut ReplicatedMapEdit<Placed<T>>,
+	replaced: impl FnOnce(&Placed<T>) -> Option<Placed<T>>,
 ) -> bool {
 	let Some(row) = moving.get(&node).or_else(|| settled.get(&node)) else { return false };
 	if let Some(row) = replaced(row) {

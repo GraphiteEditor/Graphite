@@ -17,6 +17,7 @@ pub fn node(placement: Placement) -> Node {
 		size: IVec2::new(5, 2),
 		chainable: true,
 		held: false,
+		clears_above: None,
 	}
 }
 
@@ -30,6 +31,7 @@ pub fn tall_node(placement: Placement, rows: i32) -> Node {
 pub fn layer(placement: Placement) -> Node {
 	Node {
 		kind: NodeKind::Layer,
+		size: IVec2::new(12, LAYER_HEIGHT),
 		..node(placement)
 	}
 }

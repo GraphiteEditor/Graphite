@@ -1,5 +1,4 @@
 use crate::connections::Connections;
-use crate::forest::Forest;
 use crate::graph::CHAIN_OFFSET;
 use crate::per_node::PerNode;
 use crate::{CHAIN_WIDTH, Graph, NodeIndex};
@@ -16,21 +15,6 @@ pub fn snaps_into_chain(position: IVec2, reader_position: IVec2) -> bool {
 
 pub(crate) fn sits_in_chain(position: IVec2, reader_position: IVec2) -> bool {
 	position == reader_position + CHAIN_OFFSET
-}
-
-pub(crate) fn chain_links(graph: &Graph, forest: &Forest) -> PerNode<bool> {
-	let mut links = PerNode::filled(graph, false);
-	forest
-		.order
-		.iter()
-		.for_each(|node| links[*node] = forest.owner(*node).is_some_and(|owner| is_chain_link(graph, forest, &links, *node, owner)));
-	links
-}
-
-fn is_chain_link(graph: &Graph, forest: &Forest, links: &PerNode<bool>, node: NodeIndex, owner: NodeIndex) -> bool {
-	let feeds_chain_input = forest.owner_inputs[node] == graph[owner].chain_input();
-	let owner_in_chain = graph[owner].is_layer() || links[owner];
-	graph[node].can_join_chain() && feeds_chain_input && forest.offsets[node] == CHAIN_OFFSET && owner_in_chain
 }
 
 pub(crate) struct Chains<'a> {
@@ -52,14 +36,20 @@ impl Chains<'_> {
 	}
 
 	fn links(&self, layer: NodeIndex) -> impl Iterator<Item = NodeIndex> + '_ {
-		iter::successors(Some(layer), |reader| self.next_link(*reader)).skip(1)
+		// Each link is judged beside where the link it feeds snaps to, so a link dragged off its spot keeps the chain behind it
+		iter::successors(Some((layer, self.positions[layer])), |(reader, reader_position)| {
+			let link = self.next_link(*reader, *reader_position)?;
+			Some((link, *reader_position + CHAIN_OFFSET))
+		})
+		.skip(1)
+		.map(|(link, _)| link)
 	}
 
-	fn next_link(&self, reader: NodeIndex) -> Option<NodeIndex> {
+	fn next_link(&self, reader: NodeIndex, reader_position: IVec2) -> Option<NodeIndex> {
 		let wire = self.connections.inputs(self.graph, reader).find(|wire| wire.input == self.graph[reader].chain_input())?;
 		let source = wire.source;
 		let read_once = self.connections.readers(self.graph, source).filter(|wire| wire.is_primary()).count() == 1;
-		let beside = (self.beside)(self.positions[source], self.positions[reader]);
+		let beside = (self.beside)(self.positions[source], reader_position);
 		(self.graph[source].can_join_chain() && wire.is_primary() && read_once && beside).then_some(source)
 	}
 }
