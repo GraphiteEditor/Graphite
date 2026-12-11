@@ -2532,9 +2532,13 @@ name = "graph-executor"
 version = "0.0.0"
 dependencies = [
  "core-types",
+ "document-loader",
+ "futures",
  "graph-craft",
  "graphene-compiler",
+ "graphene-compiler-adapter",
  "graphene-compiler-executor",
+ "graphene-std",
  "interpreted-executor",
  "preprocessor",
  "rustc-hash 2.1.3",

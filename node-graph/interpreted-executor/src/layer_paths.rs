@@ -50,31 +50,55 @@ impl LayerContent {
 	}
 }
 
+/// Where the node writing a layer's path onto its content goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriterPlacement {
+	/// Between the Extend node in the network at `network_path` and what it's given to add.
+	/// That network is the layer's own, or the one holding the layer if the layer is that Extend node.
+	Added { network_path: Vec<NodeId>, extend: NodeId },
+	/// After the layer's output.
+	Output,
+}
+
+/// What proto nodes output as far as the layer path writer can take it, remembered across the layers of one document.
+#[derive(Default)]
+pub struct LayerPathTypes(HashMap<ProtoNodeIdentifier, CarriesLayerPath>);
+
+/// Where the writer of the layer at `layer_path` goes, unless the layer has no content of its own or that content may be of a type that can't carry the path.
+pub fn writer_placement(layer_path: &[NodeId], network: &NodeNetwork, types: &mut LayerPathTypes) -> Option<WriterPlacement> {
+	let content = layer_content(layer_path, network)?;
+
+	// An Extend node nested deeper than the layer may be in a network that other layers share.
+	// So the writer goes after the layer's output, and the Extend node only decides if the content can carry the path.
+	let content = match content {
+		LayerContent::Added { network_path, extend } if network_path.len() > layer_path.len() => LayerContent::Output([network_path.as_slice(), &[extend]].concat()),
+		content => content,
+	};
+
+	let source = content.source(network)?;
+	if !source_can_carry_layer_path(source, network, &mut types.0) {
+		return None;
+	}
+
+	Some(match content {
+		LayerContent::Added { network_path, extend } => WriterPlacement::Added { network_path, extend },
+		LayerContent::Output(_) => WriterPlacement::Output,
+	})
+}
+
 /// Puts a node after each layer's content that writes the layer's path onto it.
 /// A layer has none if its content may be of a type that can't carry the path.
 pub fn write_layer_paths(network: &mut NodeNetwork, layer_paths: &[Vec<NodeId>]) {
-	let mut carries_layer_path = HashMap::new();
+	let mut types = LayerPathTypes::default();
 
 	// O(layers * depth)
 	for layer_path in layer_paths {
 		let Some((layer, parent_path)) = layer_path.split_last() else { continue };
-		let Some(content) = layer_content(layer_path, network) else { continue };
+		let Some(placement) = writer_placement(layer_path, network, &mut types) else { continue };
 
-		// An Extend node nested deeper than the layer may be in a network that other layers share.
-		// So the writer goes after the layer's output, and the Extend node only decides if the content can carry the path.
-		let content = match content {
-			LayerContent::Added { network_path, extend } if network_path.len() > layer_path.len() => LayerContent::Output([network_path.as_slice(), &[extend]].concat()),
-			content => content,
-		};
-
-		let Some(source) = content.source(network) else { continue };
-		if !source_can_carry_layer_path(source, network, &mut carries_layer_path) {
-			continue;
-		}
-
-		match content {
+		match placement {
 			// The writer goes between the Extend node and what it's given to add, inside the layer or beside it if the layer is that node
-			LayerContent::Added { network_path, extend } => {
+			WriterPlacement::Added { network_path, extend } => {
 				let writer = layer_path_writer_id(extend);
 				let layer_beside = if network_path.len() == layer_path.len() { Vec::new() } else { vec![*layer] };
 				let Some(holder) = network_mut(network, &network_path) else { continue };
@@ -91,7 +115,7 @@ pub fn write_layer_paths(network: &mut NodeNetwork, layer_paths: &[Vec<NodeId>])
 				holder.nodes.insert(writer, layer_path_writer(content, layer_beside));
 			}
 			// The writer goes beside the layer, taking over everything its output feeds
-			LayerContent::Output(_) => {
+			WriterPlacement::Output => {
 				let writer = layer_path_writer_id(*layer);
 				let Some(holder) = network_mut(network, parent_path) else { continue };
 				if holder.nodes.contains_key(&writer) {

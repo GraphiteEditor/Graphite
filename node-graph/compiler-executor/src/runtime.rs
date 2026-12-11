@@ -219,6 +219,20 @@ impl GraphRuntime {
 		Ok(())
 	}
 
+	/// Replaces the document with `network` compiled with `overlay` from now on.
+	pub fn replace_document_with_overlay(&mut self, document: &DocumentHandle, network: &NodeNetwork, overlay: Overlay) -> Result<(), SinkError> {
+		if let Some(open) = self.documents.get_mut(&*document.0) {
+			open.overlay = overlay;
+		}
+		self.replace_document(document, network)
+	}
+
+	/// The network the document was last imported from with the deltas applied since, unless it was edited through its sink.
+	#[must_use]
+	pub fn document_network(&self, document: &DocumentHandle) -> Option<&NodeNetwork> {
+		self.documents.get(&*document.0)?.imported.as_ref().map(ImportedDocument::network)
+	}
+
 	/// Compiles the document with `overlay` from now on, restating only what it changes if the document was imported.
 	pub fn set_overlay(&mut self, document: &DocumentHandle, overlay: Overlay) -> Result<(), ApplyError> {
 		let id = *document.0;

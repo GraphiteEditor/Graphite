@@ -3,10 +3,12 @@
 
 mod graph_runtime;
 mod legacy;
+mod overlay;
 
 pub use graph_runtime::GraphRuntimeExecutor;
 pub use graphene_compiler_executor::{Environment, HostValues};
 pub use legacy::LegacyGraphExecutor;
+pub use overlay::DocumentOverlay;
 
 use core_types::registry::Any;
 use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};
@@ -14,6 +16,7 @@ use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::GraphErrors;
+use graph_craft::runtime_delta::RuntimeDelta;
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
 use rustc_hash::FxHashMap;
 use std::error::Error;
@@ -36,6 +39,12 @@ pub trait GraphExecutor: Send {
 	fn add_graph(&mut self, environment: Environment) -> GraphHandle;
 	/// Compiles `network` into `graph`, giving back the warnings. A graph that fails keeps its last compiled version alive without executing it.
 	fn compile(&mut self, graph: &GraphHandle, network: NodeNetwork, host: &HostValues) -> Result<GraphErrors, CompileError>;
+	/// Compiles the document `network` into `graph` with `overlay`, keeping the network for later deltas to follow on from.
+	fn compile_document(&mut self, graph: &GraphHandle, network: NodeNetwork, overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError>;
+	/// Applies `deltas` to the document `graph` was last given and compiles the result with `overlay`.
+	fn apply_deltas(&mut self, graph: &GraphHandle, deltas: &[RuntimeDelta], overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError>;
+	/// The document `graph` was last given with the deltas applied since.
+	fn document(&self, graph: &GraphHandle) -> Option<&NodeNetwork>;
 	fn is_compiled(&self, graph: &GraphHandle) -> bool;
 	fn execute(&self, graph: &GraphHandle, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>>;
 	fn resolve_errors(&self, graph: &GraphHandle, error: &NodeError) -> Vec<(Arc<dyn Error + Send + Sync>, NodeErrorTrace)>;
