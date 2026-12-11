@@ -21,6 +21,7 @@ graphene-compiler-adapter = { workspace = true }
 graphene-std = { workspace = true }
 graphene-workspace = { workspace = true }
 interpreted-executor = { workspace = true }
+log = { workspace = true }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]

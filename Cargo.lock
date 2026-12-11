@@ -2702,6 +2702,7 @@ dependencies = [
  "graphene-std",
  "graphene-workspace",
  "interpreted-executor",
+ "log",
  "preprocessor",
  "rustc-hash 2.1.3",
 ]
