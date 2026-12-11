@@ -1,9 +1,10 @@
 use crate::import::lifted_network;
 use crate::inputs::input_description;
 use crate::types::type_handle;
+use core_types::list::NodeIdPath;
 use core_types::{Context, concrete};
 use graph_craft::document::value::TaggedValue;
-use graph_craft::document::{DocumentNodeImplementation, NodeId as DocumentNodeId, NodeInput, NodeNetwork};
+use graph_craft::document::{DocumentNodeImplementation, DocumentNodeMetadata, NodeId as DocumentNodeId, NodeInput, NodeNetwork};
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
@@ -128,7 +129,13 @@ impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
 		};
 		let writer_node = NodeDescription {
 			implementation: ImplementationDescription::ProtoNode(self.overlay.writer.clone()),
-			inputs: vec![content, input_description(&NodeInput::value(TaggedValue::Integer(writer.levels_up), false), ValueRole::Parameter)],
+			inputs: vec![
+				content,
+				value(TaggedValue::Integer(writer.levels_up)),
+				// The wrapper reports at the path of the node it wraps, which is on the way to the layer, so nothing is added beside it
+				value(TaggedValue::NodeIdPath(NodeIdPath::default())),
+				input_description(&NodeInput::Reflection(DocumentNodeMetadata::DocumentNodePath), ValueRole::Parameter),
+			],
 			call_argument: type_handle(&concrete!(Context)),
 			visible: true,
 			compile_metadata: CompileMetadataDescription::default(),
@@ -267,4 +274,8 @@ pub fn network_location(document: &NodeNetwork, path: &[DocumentNodeId]) -> Opti
 		};
 	}
 	Some(location)
+}
+
+fn value(value: TaggedValue) -> InputDescription {
+	input_description(&NodeInput::value(value, false), ValueRole::Parameter)
 }

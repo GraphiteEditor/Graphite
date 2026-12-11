@@ -1,10 +1,11 @@
-use crate::{Environment, GraphExecutor, GraphHandle, Graphs, HostValues, NodeErrorTrace, NodeKey, NodePaths};
+use crate::{DocumentOverlay, Environment, GraphExecutor, GraphHandle, Graphs, HostValues, NodeErrorTrace, NodeKey, NodePaths};
 use core_types::registry::Any;
 use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::{CompileError, CompiledNetwork, Compiler};
 use graph_craft::proto::GraphErrors;
+use graph_craft::runtime_delta::RuntimeDelta;
 use interpreted_executor::dynamic_executor::{BorrowTree, DynamicExecutor, OutputHandle, ResolvedDocumentNodeTypesDelta};
 use interpreted_executor::util::{wrap_network_in_scope, wrap_network_with_render_node_in_scope};
 use preprocessor::Preprocessor;
@@ -23,6 +24,8 @@ struct LegacyGraph {
 	current: Option<OutputHandle>,
 	previous: Option<OutputHandle>,
 	compiled_network: Option<NodeNetwork>,
+	/// The document last given with the deltas applied since, before the overlay prepares it for compiling.
+	document: Option<NodeNetwork>,
 }
 
 impl Default for LegacyGraphExecutor {
@@ -60,6 +63,7 @@ impl GraphExecutor for LegacyGraphExecutor {
 			current: None,
 			previous: None,
 			compiled_network: None,
+			document: None,
 		})
 	}
 
@@ -86,6 +90,34 @@ impl GraphExecutor for LegacyGraphExecutor {
 		state.current = Some(self.executor.insert(network).map_err(CompileError::Graph)?);
 		state.compiled_network = Some(document);
 		Ok(warnings)
+	}
+
+	fn compile_document(&mut self, graph: &GraphHandle, network: NodeNetwork, overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError> {
+		let mut prepared = network.clone();
+		overlay.prepare(&mut prepared);
+		if let Some(state) = self.graphs.get_mut(graph) {
+			state.document = Some(network);
+		}
+
+		self.compile(graph, prepared, host)
+	}
+
+	/// Recompiles the whole document, since this executor can only compile whole networks.
+	fn apply_deltas(&mut self, graph: &GraphHandle, deltas: &[RuntimeDelta], overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError> {
+		let Some(document) = self.graphs.get_mut(graph).and_then(|state| state.document.as_mut()) else {
+			return Err(CompileError::Message("The graph was never given a document".to_string()));
+		};
+		for delta in deltas {
+			delta.apply_to(document);
+		}
+
+		let mut prepared = document.clone();
+		overlay.prepare(&mut prepared);
+		self.compile(graph, prepared, host)
+	}
+
+	fn document(&self, graph: &GraphHandle) -> Option<&NodeNetwork> {
+		self.graphs.get(graph)?.document.as_ref()
 	}
 
 	fn is_compiled(&self, graph: &GraphHandle) -> bool {
