@@ -8,7 +8,8 @@ use graphene_compiler::Store;
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::ids::{NetworkLocation, ValueCell};
 use graphene_compiler::link::NoLinks;
-use graphene_compiler_adapter::{ImportRules, ImportedDocument, import_document, lifted_network};
+use graphene_compiler_adapter::{ImportRules, ImportedDocument, LayerWriter, Overlay, import_document, lifted_network};
+use graphene_std::graphic::write_layer_path;
 use graphene_std::uuid::NodeId;
 use graphene_std::vector::generator_nodes::qr_code;
 use interpreted_executor::node_registry::NODE_REGISTRY;
@@ -173,17 +174,24 @@ fn value_cells(location: NetworkLocation, network: &NodeNetwork, cells: &mut Vec
 
 /// Applies `deltas` to `before` imported into a store, returning the changed document along with whether the store holds what a fresh import of it does.
 fn apply(before: NodeNetwork, deltas: &[RuntimeDelta]) -> (NodeNetwork, bool) {
+	apply_overlaid(before, Overlay::default(), deltas, Overlay::default())
+}
+
+/// Applies `deltas` to `before` imported into a store with `overlay`, then switches to `then_overlay`,
+/// returning the changed document along with whether the store holds what a fresh import of it with `then_overlay` does.
+fn apply_overlaid(before: NodeNetwork, overlay: Overlay, deltas: &[RuntimeDelta], then_overlay: Overlay) -> (NodeNetwork, bool) {
 	let rules = rules();
 
 	let mut store = Store::default();
-	let mut imported = ImportedDocument::import(&mut store, &rules, before).expect("the document imports");
+	let mut imported = ImportedDocument::import(&mut store, &rules, before, overlay).expect("the document imports");
 	for delta in deltas {
 		imported.apply(&mut store, &rules, delta).unwrap_or_else(|error| panic!("{delta:?} applies: {error}"));
 	}
+	imported.set_overlay(&mut store, &rules, then_overlay.clone()).expect("the overlay applies");
 	let after = imported.network().clone();
 
 	let mut fresh = Store::default();
-	import_document(&mut fresh, &rules, &after).expect("the changed document imports");
+	ImportedDocument::import(&mut fresh, &rules, after.clone(), then_overlay).expect("the changed document imports");
 	let matches = fingerprint(&mut store, &after) == fingerprint(&mut fresh, &after);
 	(after, matches)
 }
@@ -361,4 +369,146 @@ fn visibility_and_call_arguments_change_in_place() {
 			call_argument: concrete!(f64),
 		},
 	]);
+}
+
+fn writing(writers: Vec<((NetworkLocation, NodeId), LayerWriter)>) -> Overlay {
+	Overlay {
+		writer: write_layer_path::IDENTIFIER.as_str().to_string(),
+		writers: writers
+			.into_iter()
+			.map(|((location, node), writer)| ((location, graphene_compiler::ids::NodeId(node.0)), writer))
+			.collect(),
+		previews: Default::default(),
+	}
+}
+
+const AFTER_OUTPUT: LayerWriter = LayerWriter {
+	input: None,
+	levels_up: 0,
+	outputs: 1,
+};
+const BEFORE_FIRST_INPUT: LayerWriter = LayerWriter {
+	input: Some(0),
+	levels_up: 1,
+	outputs: 1,
+};
+
+fn inline_location() -> NetworkLocation {
+	NetworkLocation::Definition(lifted_network(NetworkLocation::Root, graphene_compiler::ids::NodeId(INLINE.0)))
+}
+
+#[test]
+fn a_wrapped_node_follows_the_deltas_written_to_it() {
+	let overlay = writing(vec![((NetworkLocation::Root, CONSUMER), AFTER_OUTPUT), ((NetworkLocation::Root, INLINE), BEFORE_FIRST_INPUT)]);
+	let deltas = [
+		RuntimeDelta::SetInput {
+			network: None,
+			node_id: CONSUMER,
+			input_index: 1,
+			input: number(5.),
+		},
+		RuntimeDelta::SetCallArgument {
+			network: None,
+			node_id: CONSUMER,
+			call_argument: concrete!(f64),
+		},
+		RuntimeDelta::ReplaceNode {
+			network: None,
+			node_id: INLINE,
+			node: Box::new(holding(nested_inline(2.), vec![NodeInput::node(QR_CODE, 0)])),
+		},
+	];
+
+	let (_, matches) = apply_overlaid(document(), overlay.clone(), &deltas, overlay);
+	assert!(matches);
+}
+
+#[test]
+fn removing_a_wrapped_node_removes_its_wrapper() {
+	let overlay = writing(vec![((NetworkLocation::Root, CONSUMER), AFTER_OUTPUT), ((inline_location(), NodeId(20)), AFTER_OUTPUT)]);
+	let deltas = [
+		RuntimeDelta::RemoveNode { network: None, node_id: CONSUMER },
+		RuntimeDelta::RemoveNode { network: None, node_id: INLINE },
+	];
+
+	let (_, matches) = apply_overlaid(document(), overlay, &deltas, Overlay::default());
+	assert!(matches);
+}
+
+#[test]
+fn a_wrapped_node_in_a_swapped_inline_network_is_wrapped_again() {
+	let overlay = writing(vec![((inline_location(), NodeId(20)), AFTER_OUTPUT)]);
+	let swap = RuntimeDelta::ReplaceNode {
+		network: None,
+		node_id: INLINE,
+		node: Box::new(holding(nested_inline(2.), vec![NodeInput::node(QR_CODE, 0)])),
+	};
+
+	let (_, matches) = apply_overlaid(document(), overlay.clone(), &[swap], overlay);
+	assert!(matches);
+}
+
+#[test]
+fn a_changed_overlay_wraps_and_unwraps_only_the_nodes_it_changes() {
+	let before = writing(vec![((NetworkLocation::Root, CONSUMER), AFTER_OUTPUT), ((NetworkLocation::Root, INLINE), AFTER_OUTPUT)]);
+	let after = writing(vec![
+		((NetworkLocation::Root, INLINE), BEFORE_FIRST_INPUT),
+		((NetworkLocation::Definition(graphene_compiler::ids::NetworkId(DEFINITION.0)), NodeId(40)), AFTER_OUTPUT),
+		((inline_location(), NodeId(20)), AFTER_OUTPUT),
+	]);
+
+	let (_, matches) = apply_overlaid(document(), before, &[], after);
+	assert!(matches);
+}
+
+#[test]
+fn previews_replace_and_restore_the_first_export() {
+	let previewing = |node: NodeId| Overlay {
+		previews: [(NetworkLocation::Root, NodeInput::node(node, 0))].into_iter().collect(),
+		..Overlay::default()
+	};
+	let add_export = RuntimeDelta::SetExport {
+		network: None,
+		export_index: 0,
+		input: Some(NodeInput::node(INLINE, 0)),
+	};
+
+	assert!(apply_overlaid(document(), Overlay::default(), &[], previewing(QR_CODE)).1);
+	assert!(apply_overlaid(document(), previewing(QR_CODE), std::slice::from_ref(&add_export), previewing(CONSUMER)).1);
+	assert!(apply_overlaid(document(), previewing(CONSUMER), &[add_export], Overlay::default()).1);
+}
+
+#[test]
+fn removing_a_table_entry_removes_the_wrappers_inside_it() {
+	let entry = NetworkId(11);
+	let added = [
+		RuntimeDelta::AddNetwork {
+			id: entry,
+			network: Box::new(network(vec![(NodeId(60), proto("test::InEntry", vec![]))], vec![NodeInput::node(NodeId(60), 0)])),
+		},
+		RuntimeDelta::RemoveNetwork { id: entry },
+	];
+	let overlay = writing(vec![((NetworkLocation::Definition(graphene_compiler::ids::NetworkId(entry.0)), NodeId(60)), AFTER_OUTPUT)]);
+
+	let (_, matches) = apply_overlaid(document(), overlay.clone(), &added, overlay);
+	assert!(matches);
+}
+
+#[test]
+fn wrapping_and_previews_change_the_fingerprint() {
+	let rules = rules();
+	let fingerprint_with = |overlay: Overlay| {
+		let mut store = Store::default();
+		ImportedDocument::import(&mut store, &rules, document(), overlay).expect("the document imports");
+		fingerprint(&mut store, &document())
+	};
+	let previewing = Overlay {
+		previews: [(NetworkLocation::Root, NodeInput::node(QR_CODE, 0))].into_iter().collect(),
+		..Overlay::default()
+	};
+
+	let plain = fingerprint_with(Overlay::default());
+	assert_ne!(plain, fingerprint_with(writing(vec![((NetworkLocation::Root, CONSUMER), AFTER_OUTPUT)])));
+	assert_ne!(plain, fingerprint_with(writing(vec![((inline_location(), NodeId(20)), AFTER_OUTPUT)])));
+	assert_ne!(plain, fingerprint_with(previewing));
 }

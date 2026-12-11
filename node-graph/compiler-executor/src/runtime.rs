@@ -11,7 +11,7 @@ use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, C
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{ImportRules, ImportedDocument, context_features, value_injection};
+use graphene_compiler_adapter::{ImportRules, ImportedDocument, Overlay, context_features, value_injection};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use interpreted_executor::dynamic_executor::{NodeTypes, ResolvedDocumentNodeTypesDelta};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -73,6 +73,8 @@ struct OpenDocument {
 	nodes_may_be_gone: bool,
 	/// The network last imported along with the deltas applied since, which is `None` once the store was edited some other way.
 	imported: Option<ImportedDocument>,
+	/// The overlay the document is compiled with, kept for when it is imported again.
+	overlay: Overlay,
 	executor: Executor,
 	output: Result<IrNodeId, UpdateError>,
 	warnings: Vec<LocatedError>,
@@ -157,6 +159,7 @@ impl GraphRuntime {
 			changed: true,
 			nodes_may_be_gone: false,
 			imported: None,
+			overlay: Overlay::default(),
 			executor: Executor::new(&self.registry),
 			output: Err(UpdateError::NoOutput),
 			warnings: Vec::new(),
@@ -170,12 +173,16 @@ impl GraphRuntime {
 		let id = *document.0;
 		self.release_store(id);
 
-		if let Some(open) = self.documents.get_mut(&id) {
-			open.imported = None;
-		}
+		let overlay = match self.documents.get_mut(&id) {
+			Some(open) => {
+				open.imported = None;
+				open.overlay.clone()
+			}
+			None => Overlay::default(),
+		};
 
 		let rules = &self.rules;
-		let imported = self.workspace.edit_document(id, |sink| ImportedDocument::import(sink, rules, network.clone()))?;
+		let imported = self.workspace.edit_document(id, |sink| ImportedDocument::import(sink, rules, network.clone(), overlay))?;
 		self.changed_structure(id, imported);
 		Ok(())
 	}
@@ -206,6 +213,26 @@ impl GraphRuntime {
 				delta.apply_to(&mut network);
 			}
 			return self.replace_document(document, &network).map_err(ApplyError::Reimport);
+		}
+
+		self.changed_structure(id, imported);
+		Ok(())
+	}
+
+	/// Compiles the document with `overlay` from now on, restating only what it changes if the document was imported.
+	pub fn set_overlay(&mut self, document: &DocumentHandle, overlay: Overlay) -> Result<(), ApplyError> {
+		let id = *document.0;
+		let Some(open) = self.documents.get_mut(&id) else { return Ok(()) };
+		if open.overlay == overlay {
+			return Ok(());
+		}
+		open.overlay = overlay.clone();
+		let Some(mut imported) = open.imported.take() else { return Ok(()) };
+
+		let rules = &self.rules;
+		if let Err(error) = self.workspace.edit_document(id, |sink| imported.set_overlay(sink, rules, overlay)) {
+			log::warn!("Importing the document again since its overlay failed to apply: {error}");
+			return self.replace_document(document, &imported.into_network()).map_err(ApplyError::Reimport);
 		}
 
 		self.changed_structure(id, imported);

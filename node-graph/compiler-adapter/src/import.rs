@@ -74,7 +74,7 @@ impl<'a, Sink: GraphSink + ?Sized> Importer<'a, Sink> {
 		}
 	}
 
-	fn import(mut self, document: &NodeNetwork) -> Result<(), SinkError> {
+	pub(crate) fn import(mut self, document: &NodeNetwork) -> Result<(), SinkError> {
 		for &id in document.definitions.keys() {
 			self.sink.add_network(NetworkId(id.0))?;
 		}
