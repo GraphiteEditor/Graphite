@@ -372,7 +372,6 @@ mod tests {
 	use graph_craft::document::NodeId;
 	use graph_executor::NodeKey;
 	use graphene_std::application_io::TimingInformation;
-	use interpreted_executor::layer_paths::layer_path_writer_id;
 
 	async fn compile_and_run(editor: &mut EditorTestUtils) {
 		let portfolio = editor.portfolio_message_handler_mut();
@@ -398,9 +397,18 @@ mod tests {
 		editor.draw_rect(0., 0., 10., 10.).await;
 		let layer = editor.get_selected_layer().await.expect("The drawn rectangle should be selected").to_node();
 
+		let content_node = editor
+			.active_document()
+			.network_interface
+			.upstream_flow_back_from_nodes(vec![layer], &[], FlowType::HorizontalFlow)
+			.nth(1)
+			.expect("The layer should have a content chain");
+
 		compile_and_run(&mut editor).await;
-		let merge_content = compiled_id(&editor, &[layer, layer_path_writer_id(shipped_node_id("Merge", NodeId(2)))]);
+		// What the Merge network gives its Extend node to add to the stack
+		let merge_content = compiled_id(&editor, &[layer, shipped_node_id("Merge", NodeId(1))]);
 		assert!(merge_content.is_some(), "The Merge layer's content should be compiled");
+		assert_ne!(merge_content, compiled_id(&editor, &[layer]), "The Merge layer's content differs from its output");
 		assert_eq!(
 			editor.runtime.thumbnails.sources.get(&layer).copied(),
 			merge_content,
@@ -409,10 +417,6 @@ mod tests {
 
 		// The node feeding the layer's content, shown as a layer itself
 		let network_interface = &mut editor.active_document_mut().network_interface;
-		let content_node = network_interface
-			.upstream_flow_back_from_nodes(vec![layer], &[], FlowType::HorizontalFlow)
-			.nth(1)
-			.expect("The layer should have a content chain");
 		network_interface.set_to_node_or_layer(&content_node, &[], true);
 
 		compile_and_run(&mut editor).await;

@@ -707,6 +707,21 @@ impl NodeNetworkInterface {
 		self.deltas.take()
 	}
 
+	/// Changes whenever the graph deltas still to be taken no longer lead on from the network the runtime was last given whole.
+	pub(crate) fn runtime_feed_epoch(&self) -> u64 {
+		self.deltas.runtime_epoch()
+	}
+
+	/// Takes the graph changes written since the runtime last took them, which storage draining the log leaves in place.
+	pub(crate) fn take_runtime_deltas(&mut self) -> Vec<RuntimeDelta> {
+		self.deltas.take_runtime_deltas()
+	}
+
+	/// Makes the runtime take the whole network next, for a change to it that was written without saying what changed.
+	pub(crate) fn invalidate_runtime_feed(&mut self) {
+		self.deltas.invalidate_runtime_feed();
+	}
+
 	/// Drops what the writes since the last drain changed, for writes that are not edits to the document,
 	/// after reading it for the nodes an open transaction has written to.
 	/// The redirect dots those writes took wires from are forgotten too, so no later edit removes them.

@@ -57,3 +57,31 @@ async fn recompiling_keeps_the_keys_of_an_image_chain() {
 		"an edit downstream of the image changed the image chain's node keys"
 	);
 }
+
+#[tokio::test]
+async fn the_runtime_follows_the_document_network_through_deltas() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	editor.draw_rect(0., 0., 10., 10.).await;
+	editor.draw_ellipse(20., 20., 40., 30.).await;
+	let ellipse = editor.get_selected_layer().await.expect("the drawn ellipse should be selected");
+
+	// Evaluating through the test utilities sends a changed copy of the network, so the runtime takes the whole network once more first
+	compile_and_run(&mut editor).await;
+	let delta_updates_before = editor.runtime.delta_updates;
+
+	let edits: [(&str, Message); 3] = [
+		("fading the ellipse", GraphOperationMessage::OpacitySet { layer: ellipse, opacity: 0.5 }.into()),
+		("deleting the ellipse", DocumentMessage::DeleteSelectedLayers.into()),
+		("undoing the deletion", DocumentMessage::Undo.into()),
+	];
+	for (edit, message) in edits {
+		editor.dispatch(message);
+		compile_and_run(&mut editor).await;
+
+		let runtime_network = editor.runtime.executor.document(&editor.runtime.viewport);
+		assert_eq!(runtime_network, Some(editor.active_document().network_interface.document_network()), "{edit}");
+	}
+
+	assert_eq!(editor.runtime.delta_updates - delta_updates_before, 3, "each edit reached the runtime as deltas");
+}
