@@ -162,6 +162,10 @@ pub(crate) struct ProtoPlan {
 }
 
 impl ProtoPlan {
+	pub(crate) fn identifier(&self) -> IrIdentifierId {
+		self.identifier
+	}
+
 	pub(crate) fn has_secondary_inputs(&self) -> bool {
 		self.selection.has_secondary_inputs
 	}

@@ -370,6 +370,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		self.lowered_protos.push(LoweredProto {
 			document: self.instance(task.instance).source.document,
 			path: self.document_path(task.instance, Some(task.node)),
+			identifier: plan.identifier(),
 			inputs: Arc::clone(plan.input_types()),
 			output: plan.output(),
 		});
