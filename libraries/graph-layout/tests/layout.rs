@@ -73,6 +73,15 @@ fn a_cycle_is_broken_at_its_first_node() {
 }
 
 #[test]
+fn a_stacked_layer_is_drawn_where_stored_over_the_content_of_the_layer_above() {
+	let layout = Layout::new(&stack_with_content(1));
+
+	assert_eq!(layout.node(at(3)).position, IVec2::new(30 - CHAIN_WIDTH - 8, 13));
+	assert_eq!(layout.node(at(4)).position, IVec2::new(30, 13));
+	assert_eq!(layout.node(at(4)).elongation, IVec2::ZERO);
+}
+
+#[test]
 fn a_stacked_layer_clearing_what_is_above_it_is_drawn_below_the_content_of_the_layer_above() {
 	let mut graph = stack_with_content(1);
 	graph.nodes[4].clears_above = Some(Clearing::OnContact(0));

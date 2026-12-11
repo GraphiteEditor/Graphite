@@ -467,6 +467,28 @@ async fn nudging_the_end_of_a_chain_sideways_snaps_it_back_into_the_chain() {
 	);
 }
 
+#[tokio::test]
+async fn a_chain_node_dropped_off_its_spot_snaps_back_with_the_chain_behind_it_without_moving_anything_else() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let (_, near, far, source, outside) = layer_with_chain(&mut editor).await;
+
+	let network_interface = &mut editor.active_document_mut().network_interface;
+	let nodes = [near, far, source, outside];
+	let before = nodes.map(|node_id| network_interface.position(&node_id, &[]).expect("every node has a position"));
+
+	// Past the two cells of slack the node behind it has, but still where the dragged node snaps back into the chain
+	network_interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![near]);
+	network_interface.shift_selected_nodes(IVec2::new(4, 0), &[]);
+
+	for (node_id, before) in nodes.into_iter().zip(before) {
+		assert_eq!(network_interface.position(&node_id, &[]), Some(before), "Node {node_id} should be where it was before the drag");
+	}
+	assert!(network_interface.is_chain(&near, &[]) && network_interface.is_chain(&far, &[]) && network_interface.is_chain(&source, &[]));
+
+	assert_invariants(&editor, "after dropping a chain node off its spot");
+}
+
 /// Builds a layer fed by the chain `near <- far <- source` (a generator fixed at the upstream end), with an outside node also wired into the near node's second input.
 async fn layer_with_chain(editor: &mut EditorTestUtils) -> (NodeId, NodeId, NodeId, NodeId, NodeId) {
 	let layer = editor.create_node_by_name_at(merge_definition(), 30, 10).await;
@@ -1085,6 +1107,47 @@ async fn moving_a_closed_up_layer_up_closes_up_the_stack_above_it_and_then_moves
 	assert_eq!(positions(network_interface), [moved_up(1, first_start), moved_up(3, second_start), moved_up(3, third_start)]);
 
 	assert_invariants(&editor, "after closing up a stack by moving its bottom layer up");
+}
+
+#[tokio::test]
+async fn inserting_layers_makes_room_below_a_group_without_moving_a_layer_that_already_has_room() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+
+	let artboard = NodeId::new();
+	editor.handle_message(new_artboard_message(artboard)).await;
+	let group = editor.create_node_by_name_at(merge_definition(), 0, 30).await;
+	let child = editor.create_node_by_name_at(merge_definition(), 0, 40).await;
+	let below = editor.create_node_by_name_at(merge_definition(), 0, 50).await;
+	let inserted = editor.create_node_by_name_at(merge_definition(), 0, 60).await;
+
+	let network_interface = &mut editor.active_document_mut().network_interface;
+	for layer in [group, child, below, inserted] {
+		network_interface.set_to_node_or_layer(&layer, &[], true);
+	}
+	let artboard_layer = LayerNodeIdentifier::new(artboard, network_interface);
+	let position = |network_interface: &NodeNetworkInterface, layer: NodeId| network_interface.position(&layer, &[]).expect("every layer is drawn");
+
+	// Filling the group grows its content down over the layer below it, which makes room
+	network_interface.move_layer_to_stack(LayerNodeIdentifier::new(group, network_interface), artboard_layer, 0, &[]);
+	network_interface.move_layer_to_stack(LayerNodeIdentifier::new(below, network_interface), artboard_layer, 1, &[]);
+	network_interface.move_layer_to_stack(LayerNodeIdentifier::new(child, network_interface), LayerNodeIdentifier::new(group, network_interface), 0, &[]);
+	assert!(
+		position(network_interface, below).y > position(network_interface, child).y,
+		"The layer below the group should clear its content"
+	);
+
+	// With more room than it needs, the layer below keeps its place as a layer is inserted above it
+	network_interface.shift_node(&below, IVec2::new(0, 20), &[]);
+	let below_before = position(network_interface, below);
+	network_interface.move_layer_to_stack(LayerNodeIdentifier::new(inserted, network_interface), artboard_layer, 1, &[]);
+	assert!(
+		position(network_interface, inserted).y > position(network_interface, child).y,
+		"The inserted layer should go below the group's content"
+	);
+	assert_eq!(position(network_interface, below), below_before, "The layer below should stay where it was");
+
+	assert_invariants(&editor, "after inserting a layer below a group");
 }
 
 #[tokio::test]
