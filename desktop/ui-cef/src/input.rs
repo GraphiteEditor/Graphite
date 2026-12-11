@@ -1,16 +1,13 @@
-pub(crate) mod event;
-pub(crate) use event::InputEvent;
-
 mod keymap;
 use keymap::{ToCharRepresentation, ToNativeKeycode, ToVKBits};
 
 use cef::sys::{cef_event_flags_t, cef_key_event_type_t, cef_mouse_button_type_t};
 use cef::{Browser, ImplBrowser, ImplBrowserHost, KeyEvent, MouseEvent};
+use graphite_desktop_ui_types::{
+	InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y,
+};
 use winit::dpi::PhysicalPosition;
 use winit::keyboard::{Key, KeyLocation, NamedKey};
-
-use super::consts::{PINCH_ZOOM_SPEED, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y};
-use event::{InputEventKind, KeyAction, Modifiers, MouseButton, PointerAction};
 
 #[derive(Default)]
 pub(crate) struct InputState {

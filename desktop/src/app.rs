@@ -20,13 +20,13 @@ use crate::dirs;
 use crate::event::{AppEvent, AppEventScheduler};
 use crate::input::InputState;
 use crate::persist;
-use crate::preferences;
+use crate::preferences::{self, Acceleration};
 use crate::render::{RenderError, RenderState};
 use crate::spawner::TokioSpawner;
-use crate::ui::{Acceleration, InputEvent, UiCommand, UiConfig, UiInstance};
+use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
-use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, IngestAction};
-use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, serialize_frontend_messages};
+use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction};
+use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor};
 
 pub(crate) struct App {
 	render_state: Option<RenderState>,
@@ -43,10 +43,10 @@ pub(crate) struct App {
 	app_event_scheduler: AppEventScheduler,
 	desktop_wrapper: DesktopWrapper,
 	runtime_command_sender: Sender<RuntimeCommand>,
-	ui: UiInstance,
+	ui: Ui,
 	ui_initialized: Option<Instant>,
 	ui_frame_received: bool,
-	ui_startup_buffer: Vec<Vec<u8>>,
+	ui_startup_buffer: Vec<Vec<FrontendMessage>>,
 	preferences: preferences::DesktopPreferences,
 	launch_documents: Option<Vec<PathBuf>>,
 	exiting: bool,
@@ -59,7 +59,7 @@ impl App {
 	}
 
 	pub(crate) fn new(
-		ui: UiInstance,
+		ui: Ui,
 		wgpu_context: WgpuContext,
 		app_event_receiver: Receiver<AppEvent>,
 		app_event_scheduler: AppEventScheduler,
@@ -181,8 +181,7 @@ impl App {
 	}
 
 	fn restart_ui(&mut self) {
-		let acceleration = self.preferences.acceleration;
-		if let Err(error) = self.ui.restart(UiConfig { acceleration }) {
+		if let Err(error) = self.ui.restart(&self.preferences) {
 			tracing::error!("Failed to restart the UI: {error}");
 			self.exit(Some(ExitReason::Shutdown));
 			return;
@@ -248,13 +247,7 @@ impl App {
 
 	fn handle_desktop_frontend_message(&mut self, message: DesktopFrontendMessage, responses: &mut Vec<DesktopWrapperMessage>) {
 		match message {
-			DesktopFrontendMessage::ToWeb(messages) => {
-				let Some(bytes) = serialize_frontend_messages(messages) else {
-					tracing::error!("Failed to serialize frontend messages");
-					return;
-				};
-				self.send_or_queue_web_message(bytes);
-			}
+			DesktopFrontendMessage::ToUi(messages) => self.send_or_queue_ui_message(messages),
 			DesktopFrontendMessage::OpenFileDialog { title, options, action } => {
 				let app_event_scheduler = self.app_event_scheduler.clone();
 				let _ = thread::spawn(move || {
@@ -465,7 +458,7 @@ impl App {
 		self.handle_desktop_frontend_messages(responses);
 	}
 
-	fn send_or_queue_web_message(&mut self, message: Vec<u8>) {
+	fn send_or_queue_ui_message(&mut self, message: Vec<FrontendMessage>) {
 		if self.ui_initialized.is_some() {
 			self.ui.send(UiCommand::Message(message));
 		} else {
@@ -475,7 +468,7 @@ impl App {
 
 	fn user_event(&mut self, event_loop: &dyn ActiveEventLoop, event: AppEvent) {
 		match event {
-			AppEvent::WebCommunicationInitialized => {
+			AppEvent::UiInitialized => {
 				self.ui_initialized = Some(Instant::now());
 				self.ui_frame_received = false;
 				for message in self.ui_startup_buffer.drain(..) {

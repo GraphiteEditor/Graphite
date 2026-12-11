@@ -2,7 +2,6 @@ use graph_craft::application_io::PlatformApplicationIo;
 use graph_craft::application_io::resource::ResourceStorage;
 use graphite_editor::application::{Editor, Environment, Host, Platform};
 use graphite_editor::builder::{Builder, EditorBuilder, RuntimeBuilder};
-use graphite_editor::messages::frontend::FrontendMessage;
 use graphite_editor::node_graph_executor::NodeRuntime;
 
 use message_dispatcher::DesktopWrapperMessageDispatcher;
@@ -79,13 +78,4 @@ impl DesktopWrapper {
 		executor.queue_desktop_wrapper_message(message);
 		executor.execute()
 	}
-}
-
-pub fn deserialize_editor_message(data: &[u8]) -> Option<DesktopWrapperMessage> {
-	let message = graphite_wasm_wrapper::native_communication::decode_editor_command(data)?;
-	Some(DesktopWrapperMessage::FromWeb(message.into()))
-}
-
-pub fn serialize_frontend_messages(messages: Vec<FrontendMessage>) -> Option<Vec<u8>> {
-	graphite_wasm_wrapper::native_communication::encode_frontend_messages(messages)
 }
