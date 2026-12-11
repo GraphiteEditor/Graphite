@@ -3,7 +3,8 @@ use crate::messages::prelude::FrontendMessage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GraphName {
-	Layer(NodeId),
+	/// The name of a layer or a node.
+	Node(NodeId),
 	NetworkConnector(NetworkConnectorKey),
 }
 
@@ -21,19 +22,33 @@ pub struct GraphNameField {
 impl GraphUiSceneBuilder<'_> {
 	fn name_field(&self, name: GraphName) -> Option<GraphNameField> {
 		match name {
-			GraphName::Layer(key) => {
-				let layer = self.layer(key)?;
-				let [top_left, _] = layer.name_box();
-				Some(GraphNameField {
-					name: layer.look.name,
-					x: top_left.x,
-					top: top_left.y,
-					align_right: false,
-					dimmed: !layer.look.visible,
-				})
-			}
+			GraphName::Node(key) => self.layer_name_field(key).or_else(|| self.card_name_field(key)),
 			GraphName::NetworkConnector(key) => self.network_connector_name_field(key),
 		}
+	}
+
+	fn layer_name_field(&self, key: NodeId) -> Option<GraphNameField> {
+		let layer = self.layer(key)?;
+		let [top_left, _] = layer.name_box();
+		Some(GraphNameField {
+			name: layer.look.name,
+			x: top_left.x,
+			top: top_left.y,
+			align_right: false,
+			dimmed: !layer.look.visible,
+		})
+	}
+
+	fn card_name_field(&self, key: NodeId) -> Option<GraphNameField> {
+		let card = self.card(key)?;
+		let [top_left, _] = card.name_box();
+		Some(GraphNameField {
+			name: card.look.name,
+			x: top_left.x,
+			top: top_left.y,
+			align_right: false,
+			dimmed: !card.look.visible,
+		})
 	}
 
 	fn network_connector_name_field(&self, key: NetworkConnectorKey) -> Option<GraphNameField> {

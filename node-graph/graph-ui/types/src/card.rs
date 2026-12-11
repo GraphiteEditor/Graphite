@@ -8,6 +8,7 @@ pub struct Card {
 	pub key: NodeId,
 	pub shape: NodeShape,
 	pub name: String,
+	pub renaming: bool,
 	pub icon: &'static str,
 	pub primary_input: Option<Connector>,
 	pub primary_output: Option<Connector>,
