@@ -40,14 +40,7 @@ impl ImportRules {
 }
 
 pub fn import_document(sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, document: &NodeNetwork) -> Result<(), SinkError> {
-	rules.apply(sink, |sink| {
-		Importer {
-			sink,
-			path: Vec::new(),
-			linked_node: None,
-		}
-		.import(document)
-	})
+	rules.apply(sink, |sink| Importer::new(sink).import(document))
 }
 
 pub fn import_environment(sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, environment: &NodeNetwork, document_node: &[DocumentNodeId], document: Link) -> Result<(), SinkError> {
@@ -66,13 +59,21 @@ struct LinkedNode<'a> {
 	link: Link,
 }
 
-struct Importer<'a, Sink: ?Sized> {
-	sink: &'a mut Sink,
+pub(crate) struct Importer<'a, Sink: ?Sized> {
+	pub(crate) sink: &'a mut Sink,
 	path: Vec<DocumentNodeId>,
 	linked_node: Option<LinkedNode<'a>>,
 }
 
-impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
+impl<'a, Sink: GraphSink + ?Sized> Importer<'a, Sink> {
+	pub(crate) fn new(sink: &'a mut Sink) -> Self {
+		Self {
+			sink,
+			path: Vec::new(),
+			linked_node: None,
+		}
+	}
+
 	fn import(mut self, document: &NodeNetwork) -> Result<(), SinkError> {
 		for &id in document.definitions.keys() {
 			self.sink.add_network(NetworkId(id.0))?;
@@ -87,7 +88,7 @@ impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
 		self.add_network_contents(NetworkLocation::Root, document)
 	}
 
-	fn add_network_contents(&mut self, location: NetworkLocation, network: &NodeNetwork) -> Result<(), SinkError> {
+	pub(crate) fn add_network_contents(&mut self, location: NetworkLocation, network: &NodeNetwork) -> Result<(), SinkError> {
 		for (&id, node) in &network.nodes {
 			self.path.push(id);
 			let implementation = self.implementation(location, NodeId(id.0), node);
@@ -110,7 +111,7 @@ impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
 		Ok(())
 	}
 
-	fn implementation(&mut self, location: NetworkLocation, id: NodeId, node: &DocumentNode) -> Result<ImplementationDescription, SinkError> {
+	pub(crate) fn implementation(&mut self, location: NetworkLocation, id: NodeId, node: &DocumentNode) -> Result<ImplementationDescription, SinkError> {
 		if let Some(linked_node) = &self.linked_node
 			&& linked_node.path == self.path
 		{
@@ -128,9 +129,14 @@ impl<Sink: GraphSink + ?Sized> Importer<'_, Sink> {
 	}
 
 	fn lift_inline_network(&mut self, location: NetworkLocation, id: NodeId, network: &NodeNetwork) -> Result<NetworkId, SinkError> {
-		let lifted = NetworkId(ContentHash::of(&("Inline network", location, id)).0[0]);
+		let lifted = lifted_network(location, id);
 		self.sink.add_network(lifted)?;
 		self.add_network_contents(NetworkLocation::Definition(lifted), network)?;
 		Ok(lifted)
 	}
+}
+
+/// The ID an inline network held by the node `id` at `location` is lifted to, the same at every import.
+pub fn lifted_network(location: NetworkLocation, id: NodeId) -> NetworkId {
+	NetworkId(ContentHash::of(&("Inline network", location, id)).0[0])
 }

@@ -3,6 +3,7 @@
 #![expect(clippy::missing_errors_doc, reason = "public API docs are written once the crate is complete")]
 
 mod annotation;
+mod delta;
 mod expansion;
 mod import;
 mod inputs;
@@ -14,8 +15,9 @@ mod registry;
 mod types;
 
 pub use annotation::{Annotating, NodeAnnotation, RegistryAnnotation};
+pub use delta::ImportedDocument;
 pub use expansion::{Expanding, Expansion, NodeExpansion, RegistryExpansion};
-pub use import::{ImportRules, import_document, import_environment};
+pub use import::{ImportRules, import_document, import_environment, lifted_network};
 pub use inputs::{value_injection, value_input};
 pub use nullification::{context_features, reflected_source_id};
 pub use padding::{InputPadding, PadInputs, RegistryInputPadding};
