@@ -206,7 +206,7 @@ impl<'a> GraphUiSceneBuilder<'a> {
 	fn wire(&self, input: InputConnector) -> Option<Wire> {
 		let output = self.network_interface.upstream_output_connector(&input, self.network_path)?;
 		let to = input_key(input);
-		Some(self.wire_row(WireKey::Input(to), output, to))
+		Some(self.wire_row(WireKey::Input { input: to, item: 0 }, output, to))
 	}
 
 	fn preview_wire(&self) -> Option<Wire> {
@@ -234,7 +234,7 @@ impl<'a> GraphUiSceneBuilder<'a> {
 	}
 
 	fn insertion_target(&self) -> Option<WireKey> {
-		self.node_graph_handler.wire_insertion_preview.map(|input| WireKey::Input(input_key(input)))
+		self.node_graph_handler.wire_insertion_preview.map(|input| WireKey::Input { input: input_key(input), item: 0 })
 	}
 
 	fn network_connectors(&self) -> Vec<NetworkConnector> {
