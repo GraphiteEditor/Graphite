@@ -1303,12 +1303,12 @@ where
 	result
 }
 
-/// Automatically constructs tangents (Bézier handles) for anchor points in a vector path.
+/// Makes anchor points smooth by giving them handles that curve the path through each one.
 #[node_macro::node(category("Vector: Path"), icon("NodeSmoothAnchors"), path(core_types::vector))]
 fn smooth_anchors<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	#[implementations(Graphic, Vector)] source: Item<V>,
-	/// The amount of spread for the auto-tangents, from 0 (sharp corner) to 1 (full spread).
+	/// How far to spread the handles. At 0, handles are fully retracted. At 1, handles are spread ⅓ the distance to each neighboring anchor.
 	#[default(0.5)]
 	#[range]
 	#[soft(0..1)]
@@ -1370,7 +1370,7 @@ fn smooth_anchors<V: MapVectorItems + Send>(
 						}
 					}
 
-					// If spread is 0, remove handles for this point, making it a sharp corner, unless the existing handles are preserved
+					// If spread is 0, remove this point's handles, unless the existing handles are preserved
 					if spread == 0. {
 						new_manipulators_list.push(if preserve_existing {
 							*current
@@ -1396,7 +1396,7 @@ fn smooth_anchors<V: MapVectorItems + Send>(
 						continue;
 					}
 
-					// Get previous and next points for auto-tangent calculation
+					// Get previous and next points for the smooth handle calculation
 					let prev_index = if i == 0 { manipulators_list.len() - 1 } else { i - 1 };
 					let next_index = if i == manipulators_list.len() - 1 { 0 } else { i + 1 };
 
@@ -1419,7 +1419,7 @@ fn smooth_anchors<V: MapVectorItems + Send>(
 					let direction_next = delta_next / distance_next;
 
 					// Calculate handle direction as the bisector of the two normalized directions.
-					// This ensures the in and out handles are colinear (180° apart) through the anchor.
+					// This ensures the in and out handles are smooth (180° apart) through the anchor.
 					let mut handle_direction = (direction_prev - direction_next).try_normalize().unwrap_or_else(|| direction_prev.perp());
 
 					// Ensure consistent orientation of the handle direction.
@@ -1432,7 +1432,7 @@ fn smooth_anchors<V: MapVectorItems + Send>(
 					let in_length = distance_prev / 3. * spread;
 					let out_length = distance_next / 3. * spread;
 
-					// Create new manipulator group with calculated auto-tangents
+					// Create new manipulator group with the calculated smooth handles
 					new_manipulators_list.push(ManipulatorGroup {
 						anchor: current.anchor,
 						in_handle: Some(inverse.transform_point2(current_position + handle_direction * in_length)),
@@ -4520,7 +4520,7 @@ mod test {
 		let spline = spline.element();
 		assert_eq!(spline.stroke_bezpath_iter(paths).count(), 1);
 		assert_eq!(spline.anchor_positions(paths), [DVec2::ZERO, DVec2::new(100., 0.), DVec2::new(100., 100.), DVec2::new(0., 100.)]);
-		assert_eq!(spline.colinear_pairs(paths).len(), 4, "every anchor of the closed spline should be smooth");
+		assert_eq!(spline.smooth_pairs(paths).len(), 4, "every anchor of the closed spline should be smooth");
 
 		// An open spline is smooth only between its ends
 		let mut open = BezPath::new();
@@ -4578,13 +4578,13 @@ mod test {
 		let (vector, paths) = (item.element(), item_paths(item));
 		vector
 			.stroke_manipulator_groups(paths)
-			.map(|(group, _)| group.iter().map(|manipulators| vector.colinear(paths, ManipulatorPointId::Anchor(manipulators.id))).collect())
+			.map(|(group, _)| group.iter().map(|manipulators| vector.is_smooth(paths, ManipulatorPointId::Anchor(manipulators.id))).collect())
 			.collect()
 	}
 
-	// Existing handles are kept, so only the anchors without them are tangented and smooth
+	// Existing handles are kept, so only the anchors without them are given handles and marked smooth
 	#[test]
-	fn smooth_anchors_marks_the_tangented_anchors_smooth() {
+	fn smooth_anchors_marks_only_the_anchors_it_gives_handles_as_smooth() {
 		let mut bezpath = BezPath::new();
 		bezpath.move_to((0., 0.));
 		bezpath.line_to((10., 10.));

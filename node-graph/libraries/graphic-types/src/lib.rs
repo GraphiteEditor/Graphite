@@ -362,7 +362,7 @@ pub mod migrations {
 			);
 
 			let mut smooth_pairs: Vec<[(bool, u64); 2]> = vector
-				.colinear_pairs(&paths)
+				.smooth_pairs(&paths)
 				.into_iter()
 				.map(|pair| {
 					let mut sides = pair.map(|handle| (handle.ty == HandleType::Primary, handle.segment.inner()));
