@@ -5,7 +5,7 @@ use core_types::{Context, ContextFeatures, Poll, SourceId, Type};
 use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
-use graph_craft::document::{NodeId as DocumentNodeId, NodeNetwork};
+use graph_craft::document::{NodeId as DocumentNodeId, NodeInput, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
 use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
@@ -183,7 +183,7 @@ impl GraphRuntime {
 
 		let rules = &self.rules;
 		let imported = self.workspace.edit_document(id, |sink| ImportedDocument::import(sink, rules, network.clone(), overlay))?;
-		self.changed_structure(id, imported);
+		self.changed_structure(id, imported, true);
 		Ok(())
 	}
 
@@ -196,8 +196,11 @@ impl GraphRuntime {
 
 		let rules = &self.rules;
 		let mut failure = None;
+		let mut nodes_may_be_gone = false;
 		self.workspace.edit_document(id, |sink| {
 			for (position, delta) in deltas.iter().enumerate() {
+				nodes_may_be_gone |= may_remove_nodes(delta, imported.network());
+
 				if let Err(error) = imported.apply(sink, rules, delta) {
 					failure = Some((position, error));
 					break;
@@ -215,7 +218,7 @@ impl GraphRuntime {
 			return self.replace_document(document, &network).map_err(ApplyError::Reimport);
 		}
 
-		self.changed_structure(id, imported);
+		self.changed_structure(id, imported, nodes_may_be_gone);
 		Ok(())
 	}
 
@@ -249,7 +252,7 @@ impl GraphRuntime {
 			return self.replace_document(document, &imported.into_network()).map_err(ApplyError::Reimport);
 		}
 
-		self.changed_structure(id, imported);
+		self.changed_structure(id, imported, true);
 		Ok(())
 	}
 
@@ -398,11 +401,11 @@ impl GraphRuntime {
 		id
 	}
 
-	/// Marks the document as changed in a way that may have removed nodes, keeping `imported` to apply later deltas to.
-	fn changed_structure(&mut self, id: DocumentId, imported: ImportedDocument) {
+	/// Marks the document as changed, keeping `imported` to apply later deltas to.
+	fn changed_structure(&mut self, id: DocumentId, imported: ImportedDocument, nodes_may_be_gone: bool) {
 		if let Some(document) = self.documents.get_mut(&id) {
 			document.changed = true;
-			document.nodes_may_be_gone = true;
+			document.nodes_may_be_gone |= nodes_may_be_gone;
 			document.imported = Some(imported);
 		}
 	}
@@ -488,6 +491,19 @@ fn located_error(error: &CompileError, compiled: &CompiledGraph, snapshot: &Work
 	let identifier = error.reading_node.and_then(|node| document?.proto_identifier(error.network, node)).map(str::to_string);
 
 	LocatedError { path, identifier, kind: error.kind }
+}
+
+/// Whether `delta` can take proto nodes out of `document`, the network before it applies.
+/// Only a value replacing a value leaves every node connected as it was.
+fn may_remove_nodes(delta: &RuntimeDelta, document: &NodeNetwork) -> bool {
+	match delta {
+		RuntimeDelta::AddNetwork { .. } | RuntimeDelta::AddNode { .. } | RuntimeDelta::SetCallArgument { .. } => false,
+		RuntimeDelta::SetInput { network, node_id, input_index, input } => {
+			let previous = document.located_network(*network).and_then(|network| network.nodes.get(node_id)?.inputs.get(*input_index));
+			!(matches!(input, NodeInput::Value { .. }) && matches!(previous, Some(NodeInput::Value { .. })))
+		}
+		_ => true,
+	}
 }
 
 /// The paths of every proto node of the document `id` compiled within the document `root`.
