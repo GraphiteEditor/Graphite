@@ -21,11 +21,15 @@ impl<'s> Lowering<'_, 's> {
 			return Step::Finished(Outputs::Single(None));
 		}
 
-		let parent_path = self.instance(task.instance).key.path;
+		let parent = self.instance(task.instance);
+		let parent_path = parent.key.path;
+
+		// A network that collapses paths reports everything in it at the path of the node holding it, the networks its own nodes hold included
+		let shown = !parent.source.snapshot.collapses_paths(parent.source.location);
 		let (path, path_segment) = if transparent {
 			(parent_path, None)
 		} else {
-			(self.slots.child_path(parent_path, task.node), Some(task.node))
+			(self.slots.child_path(parent_path, task.node, shown), shown.then_some(task.node))
 		};
 		Step::Instantiated(self.add_instance(source, path, imports, Some(task), path_segment))
 	}

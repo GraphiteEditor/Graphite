@@ -27,6 +27,7 @@ pub enum CompileErrorKind {
 pub struct LoweredProto {
 	pub document: DocumentId,
 	pub path: Box<[NodeId]>,
+	pub identifier: IrIdentifierId,
 	pub inputs: Arc<[TypeHandle]>,
 	pub output: TypeHandle,
 }

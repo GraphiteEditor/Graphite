@@ -274,7 +274,7 @@ impl GraphRuntime {
 			document.changed = false;
 			let located = |errors: &[CompileError]| errors.iter().map(|error| located_error(error, &compiled, &snapshot)).collect();
 			document.warnings = located(&compiled.warnings);
-			let reported = reported_types(&compiled, id, &self.registry);
+			let reported = reported_types(&compiled, id, &self.registry, &document.overlay.writer);
 
 			document.output = if compiled.errors.is_empty() {
 				document
@@ -439,13 +439,18 @@ impl GraphRuntime {
 	}
 }
 
-fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &RuntimeRegistry) -> FxHashMap<TypedPath, NodeTypes> {
+/// The types of the protos lowered for `document`, leaving out the overlay's `writer`, which reports at the path of the node it wraps.
+fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &RuntimeRegistry, writer: &str) -> FxHashMap<TypedPath, NodeTypes> {
 	let types = &registry.types;
 	let context = types.runtime_type(registry.description.context);
 	let evaluated = |ty| Type::Fn(Box::new(context.clone()), Box::new(types.runtime_type(ty)));
 
 	let mut reported = FxHashMap::default();
-	for proto in compiled.lowered_protos.iter().filter(|proto| proto.document == document) {
+	let reported_protos = compiled
+		.lowered_protos
+		.iter()
+		.filter(|proto| proto.document == document && compiled.identifier(proto.identifier) != writer);
+	for proto in reported_protos {
 		let path: TypedPath = proto.path.iter().map(|node| DocumentNodeId(node.0)).collect();
 		reported.entry(path).or_insert_with(|| NodeTypes {
 			inputs: std::iter::once(context.clone()).chain(proto.inputs.iter().map(|&input| evaluated(input))).collect(),

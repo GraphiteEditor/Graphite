@@ -60,7 +60,8 @@ struct LoweredStore {
 #[derive(Default)]
 pub(crate) struct SlotCache {
 	paths: FxHashMap<(InstancePathId, NodeId), InstancePathId>,
-	parents: Vec<(InstancePathId, NodeId)>,
+	/// The parent of each instance path and the node it was entered through, which is left out of its document path if it sits in a network that collapses paths.
+	parents: Vec<(InstancePathId, NodeId, bool)>,
 	instances: FxHashMap<InstanceKey, InstanceImports>,
 	slots: FxHashMap<SlotKey, Slot>,
 	inputs: FxHashMap<SlotKey, Box<[Option<IrNodeId>]>>,
@@ -99,10 +100,10 @@ impl SlotCache {
 		self.host = host;
 	}
 
-	pub(crate) fn child_path(&mut self, parent: InstancePathId, node: NodeId) -> InstancePathId {
+	pub(crate) fn child_path(&mut self, parent: InstancePathId, node: NodeId, shown: bool) -> InstancePathId {
 		let next = InstancePathId(u32::try_from(self.parents.len() + 1).expect("fewer than 2^32 instance paths"));
 		*self.paths.entry((parent, node)).or_insert_with(|| {
-			self.parents.push((parent, node));
+			self.parents.push((parent, node, shown));
 			next
 		})
 	}
@@ -136,8 +137,10 @@ impl SlotCache {
 	pub(crate) fn path(&self, mut instance: InstancePathId) -> Option<Vec<NodeId>> {
 		let mut path = Vec::new();
 		while instance != InstancePathId::ROOT {
-			let &(parent, node) = self.parents.get(instance.0 as usize - 1)?;
-			path.push(node);
+			let &(parent, node, shown) = self.parents.get(instance.0 as usize - 1)?;
+			if shown {
+				path.push(node);
+			}
 			instance = parent;
 		}
 		path.reverse();
