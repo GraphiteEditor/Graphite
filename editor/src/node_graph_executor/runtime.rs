@@ -9,7 +9,8 @@ use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::GraphErrors;
-use graph_executor::{Environment, GraphExecutor, GraphHandle, HostValues};
+use graph_craft::runtime_delta::RuntimeDelta;
+use graph_executor::{DocumentOverlay, Environment, GraphExecutor, GraphHandle, HostValues};
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
 use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
@@ -57,14 +58,15 @@ pub struct NodeRuntime {
 	pending: Option<ExecutionRequest>,
 	pending_eyedropper: Option<ExecutionRequest>,
 	pending_thumbnails: Option<DocumentId>,
+	/// How many graph updates arrived as deltas rather than whole networks, which tests read.
+	#[cfg(test)]
+	pub(super) delta_updates: usize,
 
 	viewport_artwork: Option<ViewportArtwork>,
 
 	exports: Vec<(u64, RenderConfig, GraphHandle)>,
 
 	/// The network the executor last compiled successfully, with previews applied.
-	old_graph: Option<NodeNetwork>,
-
 	async_runtime: Option<AsyncRuntime>,
 	editor_api: Arc<PlatformEditorApi>,
 	resources: ResourceRegistry,
@@ -116,6 +118,7 @@ pub enum GraphRuntimeRequest {
 		id: u64,
 		render_config: RenderConfig,
 		network: NodeNetwork,
+		overlay: DocumentOverlay,
 		resources: ResourceRegistry,
 	},
 	ThumbnailsInView {
@@ -131,13 +134,44 @@ pub enum GraphRuntimeRequest {
 	GraphUi(GraphUiSceneDelta),
 }
 
+/// What a graph update gives the runtime of the document's network.
+#[derive(Debug)]
+pub enum GraphSource {
+	/// The whole network, which the runtime starts over from.
+	Network(NodeNetwork),
+	/// What changed since the network the runtime was last given whole, in write order.
+	Deltas(Vec<RuntimeDelta>),
+}
+
 #[derive(Debug)]
 pub struct GraphUpdate {
-	pub(super) network: NodeNetwork,
+	pub(super) source: GraphSource,
+	/// The layers and previews the runtime compiles the network with.
+	pub(super) overlay: DocumentOverlay,
 	pub(super) resources: ResourceRegistry,
 	pub(super) thumbnails: Vec<(NodeId, Vec<NodeId>)>,
 	/// The connectors whose values are sent back after each evaluation, replacing those observed before.
 	pub(super) observations: HashMap<ObservationKey, Observation>,
+}
+
+impl GraphUpdate {
+	/// This update merged onto `queued`, which it arrived after, so no change of the network between them is skipped.
+	fn after(self, queued: GraphUpdate) -> GraphUpdate {
+		let source = match (queued.source, self.source) {
+			(_, GraphSource::Network(network)) => GraphSource::Network(network),
+			(GraphSource::Network(mut network), GraphSource::Deltas(deltas)) => {
+				for delta in &deltas {
+					delta.apply_to(&mut network);
+				}
+				GraphSource::Network(network)
+			}
+			(GraphSource::Deltas(mut earlier), GraphSource::Deltas(later)) => {
+				earlier.extend(later);
+				GraphSource::Deltas(earlier)
+			}
+		};
+		GraphUpdate { source, ..self }
+	}
 }
 
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -170,12 +204,12 @@ impl NodeRuntime {
 			pending: None,
 			pending_eyedropper: None,
 			pending_thumbnails: None,
+			#[cfg(test)]
+			delta_updates: 0,
 
 			viewport_artwork: None,
 
 			exports: Vec::new(),
-
-			old_graph: None,
 
 			async_runtime: None,
 			editor_api: PlatformEditorApi {
@@ -220,12 +254,12 @@ impl NodeRuntime {
 
 		while let Ok(request) = self.receiver.try_recv() {
 			match request {
-				GraphRuntimeRequest::GraphUpdate(update) => {
-					graph_update = Some(update);
-
-					if let Some(update) = &mut graph_update {
-						self.observer.replace_all(std::mem::take(&mut update.observations));
-					}
+				GraphRuntimeRequest::GraphUpdate(mut update) => {
+					self.observer.replace_all(std::mem::take(&mut update.observations));
+					graph_update = Some(match graph_update.take() {
+						Some(queued) => update.after(queued),
+						None => update,
+					});
 				}
 				GraphRuntimeRequest::ExecutionRequest(request) if request.render_config.for_eyedropper => self.pending_eyedropper = Some(request),
 				GraphRuntimeRequest::ExecutionRequest(request) => {
@@ -236,11 +270,12 @@ impl NodeRuntime {
 					id,
 					render_config,
 					network,
+					overlay,
 					resources,
 				} => {
 					let export = self.executor.add_graph(Environment::Render);
 					let host = self.host_values(ResourceTable::from(&resources));
-					let compiled = self.executor.compile(&export, network, &host).is_ok();
+					let compiled = self.executor.compile_document(&export, network, &overlay, &host).is_ok();
 					self.async_runtime().update_sources(&self.executor.sources());
 					if compiled {
 						self.exports.push((id, render_config, export));
@@ -265,7 +300,14 @@ impl NodeRuntime {
 			}
 		}
 
-		let Some(GraphUpdate { network, resources, thumbnails, .. }) = graph_update else {
+		let Some(GraphUpdate {
+			source,
+			overlay,
+			resources,
+			thumbnails,
+			..
+		}) = graph_update
+		else {
 			return;
 		};
 
@@ -273,10 +315,9 @@ impl NodeRuntime {
 
 		self.node_graph_errors.clear();
 		self.node_graph_warnings.clear();
-		let result = self.update_network(network.clone());
+		let result = self.update_network(source, &overlay);
 		if result.is_ok() {
 			self.thumbnails.update_sources(&thumbnails, self.executor.as_ref(), &self.viewport);
-			self.old_graph = Some(network);
 		}
 
 		let node_graph_errors = self.node_graph_errors.clone();
@@ -360,7 +401,7 @@ impl NodeRuntime {
 			if content.is_some() {
 				self.viewport_artwork = content;
 				let path_contents = path_contents(&observations);
-				self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.old_graph.as_ref());
+				self.rendered_layers = RenderedLayers::new(metadata, &path_contents, self.executor.document(&self.viewport));
 			}
 		}
 
@@ -645,9 +686,18 @@ impl NodeRuntime {
 		}
 	}
 
-	fn update_network(&mut self, graph: NodeNetwork) -> Result<(), String> {
+	fn update_network(&mut self, source: GraphSource, overlay: &DocumentOverlay) -> Result<(), String> {
 		let host = self.host_values(ResourceTable::from(&self.resources));
-		let compiled = self.executor.compile(&self.viewport, graph, &host);
+		let compiled = match source {
+			GraphSource::Network(network) => self.executor.compile_document(&self.viewport, network, overlay, &host),
+			GraphSource::Deltas(deltas) => {
+				#[cfg(test)]
+				{
+					self.delta_updates += 1;
+				}
+				self.executor.apply_deltas(&self.viewport, &deltas, overlay, &host)
+			}
+		};
 		self.async_runtime().update_sources(&self.executor.sources());
 
 		match compiled {
@@ -1624,8 +1674,7 @@ mod tests {
 			..Default::default()
 		};
 
-		apply_previews(
-			&mut network,
+		document_overlay(
 			&[(
 				Vec::new(),
 				RootNode {
@@ -1633,7 +1682,9 @@ mod tests {
 					output_index: 0,
 				},
 			)],
-		);
+			&[],
+		)
+		.prepare(&mut network);
 
 		assert_eq!(network.exports.first().and_then(|export| export.as_node()), Some(previewed_node));
 	}

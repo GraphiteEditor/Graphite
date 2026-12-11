@@ -25,7 +25,7 @@ fn rectangle_definition() -> DefinitionIdentifier {
 /// The graph the runtime compiles: the document network with its previews applied.
 fn evaluated_network(network_interface: &NodeNetworkInterface) -> graph_craft::document::NodeNetwork {
 	let mut network = network_interface.document_network().clone();
-	crate::node_graph_executor::apply_previews(&mut network, &network_interface.previewed_nodes());
+	crate::node_graph_executor::document_overlay(&network_interface.previewed_nodes(), &[]).prepare(&mut network);
 	network
 }
 

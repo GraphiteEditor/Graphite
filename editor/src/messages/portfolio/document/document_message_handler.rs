@@ -2528,6 +2528,7 @@ impl DocumentMessageHandler {
 	/// runtime that went unrecorded.
 	pub(crate) fn require_whole_document_stage(&mut self) {
 		self.history.require_whole_document_stage();
+		self.network_interface.invalidate_runtime_feed();
 	}
 
 	/// Stages what the store recorded since the last commit into the `Gdd` working copy.
