@@ -73,3 +73,65 @@ pub enum RuntimeDelta {
 		call_argument: Type,
 	},
 }
+
+impl RuntimeDelta {
+	/// Writes this delta into `document`, the network holding the definitions table its locations name.
+	/// A write to a network, node or slot the document lacks is dropped.
+	pub fn apply_to(&self, document: &mut NodeNetwork) {
+		match self {
+			Self::AddNetwork { id, network } => {
+				document.definitions.insert(*id, (**network).clone());
+			}
+			Self::RemoveNetwork { id } => {
+				document.definitions.remove(id);
+			}
+			Self::AddNode { network, node_id, node } | Self::ReplaceNode { network, node_id, node } => {
+				if let Some(network) = document.located_network_mut(*network) {
+					network.nodes.insert(*node_id, (**node).clone());
+				}
+			}
+			Self::RemoveNode { network, node_id } => {
+				if let Some(network) = document.located_network_mut(*network) {
+					network.nodes.remove(node_id);
+				}
+			}
+			Self::SetInput { network, node_id, input_index, input } => {
+				if let Some(slot) = node_mut(document, *network, *node_id).and_then(|node| node.inputs.get_mut(*input_index)) {
+					*slot = input.clone();
+				}
+			}
+			Self::SetInputs { network, node_id, inputs } => {
+				if let Some(node) = node_mut(document, *network, *node_id) {
+					node.inputs = inputs.clone();
+				}
+			}
+			Self::SetExport { network, export_index, input } => {
+				let Some(network) = document.located_network_mut(*network) else { return };
+				let exports = &mut network.exports;
+
+				match input {
+					Some(input) if *export_index < exports.len() => exports[*export_index] = input.clone(),
+					Some(input) => exports.push(input.clone()),
+					None if *export_index < exports.len() => {
+						exports.remove(*export_index);
+					}
+					None => {}
+				}
+			}
+			Self::SetVisibility { network, node_id, visible } => {
+				if let Some(node) = node_mut(document, *network, *node_id) {
+					node.visible = *visible;
+				}
+			}
+			Self::SetCallArgument { network, node_id, call_argument } => {
+				if let Some(node) = node_mut(document, *network, *node_id) {
+					node.call_argument = call_argument.clone();
+				}
+			}
+		}
+	}
+}
+
+fn node_mut(document: &mut NodeNetwork, network: NetworkLocation, node_id: NodeId) -> Option<&mut DocumentNode> {
+	document.located_network_mut(network)?.nodes.get_mut(&node_id)
+}
