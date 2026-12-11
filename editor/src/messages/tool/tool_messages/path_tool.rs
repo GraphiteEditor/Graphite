@@ -3779,7 +3779,7 @@ mod test_path_tool {
 	use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 	use crate::messages::portfolio::document::utility_types::misc::GridType;
 	use crate::test_utils::test_prelude::*;
-	use graphene_std::vector::misc::ManipulatorPointId;
+	use graphene_std::vector::misc::{HandleId, HandleType, ManipulatorPointId};
 
 	// Anchors for the paths the tests draw, away from every shape the tests snap to
 	const A: DVec2 = DVec2::new(100., 100.);
@@ -4668,5 +4668,82 @@ mod test_path_tool {
 		editor.press(Key::Delete, ModifierKeys::empty()).await;
 		assert!(editor.get_selected_layer().await.is_none(), "the layer should have been deleted");
 		assert!(editor.active_document().metadata().all_layers().next().is_none(), "the layer is still in the document");
+	}
+
+	#[tokio::test]
+	async fn dissolving_a_curved_anchor_keeps_the_curvature_of_the_joined_segments() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// A path whose middle anchor has a handle on each side, so both of its segments are curved
+		let (start, middle, dragged_out, end) = (DVec2::new(100., 300.), DVec2::new(300., 200.), DVec2::new(380., 210.), DVec2::new(500., 320.));
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.click_tool(ToolType::Pen, MouseKeys::LEFT, start, ModifierKeys::empty()).await;
+		editor.move_mouse(middle.x, middle.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(middle.x, middle.y, ModifierKeys::empty()).await;
+		editor.move_mouse(dragged_out.x, dragged_out.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(dragged_out.x, dragged_out.y, ModifierKeys::empty()).await;
+		editor.click_tool(ToolType::Pen, MouseKeys::LEFT, end, ModifierKeys::empty()).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		let layer = editor.get_selected_layer().await.expect("the drawn path should be selected");
+
+		// A handle's position relative to its anchor
+		let relative = |editor: &EditorTestUtils, handle: HandleId| {
+			let document = editor.active_document();
+			let vector = document.network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+			let point = handle.to_manipulator_point();
+			let position = vector.position_of(point).expect("the handle should have a position");
+			let anchor = vector.anchor_of(point).and_then(|anchor| vector.position_from_id(anchor)).expect("the handle should be on an anchor");
+			position - anchor
+		};
+
+		// The handles meeting at the middle anchor, and the ones at the outer anchors of the two segments
+		let (incoming, outgoing) = {
+			let document = editor.active_document();
+			let vector = document.network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+			let to_viewport = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface);
+			let middle_id = vector
+				.anchors()
+				.find(|(_, position)| to_viewport.transform_point2(*position).distance(middle) < 1e-6)
+				.map(|(id, _)| id)
+				.expect("the middle anchor");
+			let pair = vector.handle_pair_of(ManipulatorPointId::Anchor(middle_id)).expect("the middle anchor should have two handles");
+			let [arriving, leaving] = if pair[0].ty == HandleType::End && pair[1].ty == HandleType::Primary {
+				pair
+			} else {
+				[pair[1], pair[0]]
+			};
+			assert!(arriving.ty == HandleType::End && leaving.ty == HandleType::Primary, "the middle anchor should join two segments");
+			(arriving, leaving)
+		};
+		let [handle_start, handle_end] = [incoming.opposite(), outgoing.opposite()].map(|handle| relative(&editor, handle));
+		let [incoming, outgoing] = [incoming, outgoing].map(|handle| relative(&editor, handle));
+
+		// The handles the joined segment is expected to have, from the lengths of the ones at the dissolved anchor
+		let k = outgoing.length() / incoming.length();
+		let expected = [handle_start * (1. + k), handle_end * (1. + 1. / k)];
+
+		// Deleting the selected middle anchor dissolves it, joining its two segments into one
+		press_at(&mut editor, middle).await;
+		editor.left_mouseup(middle.x, middle.y, ModifierKeys::empty()).await;
+		editor.press(Key::Delete, ModifierKeys::empty()).await;
+		assert_anchors(&editor, layer, &[start, end]);
+
+		let document = editor.active_document();
+		let vector = document.network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+		let [segment] = vector.segment_ids()[..] else { panic!("expected a single segment") };
+		let after = [HandleId::primary(segment), HandleId::end(segment)].map(|handle| relative(&editor, handle));
+		assert!(
+			(after[0] - expected[0]).length() < 1e-6,
+			"the start handle should keep the curvature: expected {:?}, got {:?}",
+			expected[0],
+			after[0]
+		);
+		assert!(
+			(after[1] - expected[1]).length() < 1e-6,
+			"the end handle should keep the curvature: expected {:?}, got {:?}",
+			expected[1],
+			after[1]
+		);
 	}
 }

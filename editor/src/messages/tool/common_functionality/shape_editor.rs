@@ -1496,6 +1496,7 @@ impl ShapeState {
 
 			let mut visited = Vec::new();
 			while let Some((anchor, handles)) = missing_anchors.keys().next().copied().and_then(|id| missing_anchors.remove_entry(&id)) {
+				let group_start = visited.len();
 				visited.push(anchor);
 
 				// If the adjacent point is just this point then skip
@@ -1519,13 +1520,26 @@ impl ShapeState {
 
 				// Avoid reconnecting to points which have adjacent segments selected
 
+				// A handle's position relative to the anchor it belongs to
+				let relative = |handle: HandleId| {
+					let manipulator = handle.to_manipulator_point();
+					let handle_position = vector.position_of(manipulator);
+					let anchor_position = vector.anchor_of(manipulator).and_then(|anchor| vector.position_from_id(anchor));
+					handle_position.zip(anchor_position).map(|(handle, anchor)| handle - anchor)
+				};
+
 				// Grab the handles from the opposite side of the segment(s) being deleted and make it relative to the anchor
-				let [handle_start, handle_end] = [start, end].map(|(handle, _)| {
-					let handle = handle.opposite();
-					let handle_position = vector.position_of(handle.to_manipulator_point());
-					let relative_position = vector.anchor_of(handle.to_manipulator_point()).and_then(|anchor| vector.position_from_id(anchor));
-					handle_position.and_then(|handle| relative_position.map(|relative| handle - relative)).unwrap_or_default()
-				});
+				let [handle_start, handle_end] = [start, end].map(|(handle, _)| relative(handle.opposite()).unwrap_or_default());
+
+				// Rescale them to keep the curvature of the two joined segments, which exactly restores a segment that was split at the dissolved point
+				let chained = visited.len() > group_start + 1;
+				let [handle_start, handle_end] = if chained {
+					[handle_start, handle_end]
+				} else {
+					// The handles meeting at the dissolved anchor, from the segment arriving there and the one leaving it
+					let [incoming, outgoing] = [start.0, end.0].map(|handle| relative(handle).unwrap_or_default());
+					dissolve_handle_scale(handle_start, handle_end, incoming, outgoing)
+				};
 
 				let segment = start.0.segment;
 
@@ -2335,5 +2349,77 @@ impl ShapeState {
 		}
 
 		(points_inside, segments_inside)
+	}
+}
+
+/// Rescales the handles at the outer anchors of a segment being dissolved so the new segment keeps the curvature of the two it replaces.
+///
+/// When the dissolved anchor was inserted by splitting a segment, the two segments are the halves a de Casteljau subdivision made,
+/// and running that subdivision backwards restores the original segment exactly. See <https://math.stackexchange.com/a/879213>.
+/// `handle_start` and `handle_end` are the handles at the outer anchors, relative to them, and `incoming` and `outgoing` are the
+/// handles at the dissolved anchor, relative to it, of the segment arriving there and of the one leaving it.
+fn dissolve_handle_scale(handle_start: DVec2, handle_end: DVec2, incoming: DVec2, outgoing: DVec2) -> [DVec2; 2] {
+	let (incoming_length, outgoing_length) = (incoming.length(), outgoing.length());
+
+	// A retracted handle has no direction to keep the curvature along, so the handles are left as they are
+	if incoming_length < 1e-6 || outgoing_length < 1e-6 {
+		return [handle_start, handle_end];
+	}
+
+	let k = outgoing_length / incoming_length;
+	[handle_start * (1. + k), handle_end * (1. + 1. / k)]
+}
+
+#[cfg(test)]
+mod tests {
+	use super::dissolve_handle_scale;
+	use glam::DVec2;
+
+	fn close(actual: DVec2, expected: DVec2) {
+		assert!((actual - expected).length() < 1e-9, "expected {expected:?}, got {actual:?}");
+	}
+
+	/// The two halves a cubic is split into at `t`, as de Casteljau's algorithm makes them.
+	fn split(cubic: [DVec2; 4], t: f64) -> ([DVec2; 4], [DVec2; 4]) {
+		let lerp = |a: DVec2, b: DVec2| a.lerp(b, t);
+		let [p0, p1, p2, p3] = cubic;
+		let (a, b, c) = (lerp(p0, p1), lerp(p1, p2), lerp(p2, p3));
+		let (d, e) = (lerp(a, b), lerp(b, c));
+		let f = lerp(d, e);
+		([p0, a, d, f], [f, e, c, p3])
+	}
+
+	// The handles of a split segment scale back to the control points of the cubic it was split from
+	#[test]
+	fn dissolving_a_split_restores_the_original_cubic() {
+		let cubic = [DVec2::new(0., 0.), DVec2::new(10., 30.), DVec2::new(40., 30.), DVec2::new(50., 0.)];
+
+		for t in [0.1, 0.25, 0.5, 0.75, 0.9] {
+			let (left, right) = split(cubic, t);
+			let [scaled_start, scaled_end] = dissolve_handle_scale(left[1] - left[0], right[2] - right[3], left[2] - left[3], right[1] - right[0]);
+
+			close(left[0] + scaled_start, cubic[1]);
+			close(right[3] + scaled_end, cubic[2]);
+		}
+	}
+
+	// The worked example from the referenced answer
+	#[test]
+	fn dissolving_matches_the_referenced_example() {
+		let (a, b, c, d) = (DVec2::new(94., 242.), DVec2::new(121., 183.5), DVec2::new(272.5, 183.), DVec2::new(417.25, 210.875));
+		let (e, f, g) = (DVec2::new(562., 238.75), DVec2::new(700., 295.), DVec2::new(700., 350.));
+
+		let [scaled_start, scaled_end] = dissolve_handle_scale(b - a, f - g, c - d, e - d);
+
+		close(a + scaled_start, DVec2::new(148., 125.));
+		close(g + scaled_end, DVec2::new(700., 240.));
+	}
+
+	// A handle on its anchor leaves nothing to scale along
+	#[test]
+	fn a_retracted_handle_leaves_the_handles_alone() {
+		let (handle_start, handle_end) = (DVec2::new(3., 4.), DVec2::new(5., 6.));
+		assert_eq!(dissolve_handle_scale(handle_start, handle_end, DVec2::ZERO, DVec2::new(1., 1.)), [handle_start, handle_end]);
+		assert_eq!(dissolve_handle_scale(handle_start, handle_end, DVec2::new(1., 1.), DVec2::ZERO), [handle_start, handle_end]);
 	}
 }
