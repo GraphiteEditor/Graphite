@@ -4080,7 +4080,7 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 
 // TODO: Eventually remove this document upgrade code
 /// Older stored edits are turned around where they chain into paths on load. Edits naming those segments by side (a handle,
-/// an endpoint, or a G1 pair) in the Path nodes downstream of the one that turned them are turned with them, so each stays on
+/// an endpoint, or a smooth pair) in the Path nodes downstream of the one that turned them are turned with them, so each stays on
 /// the side it was made on. Segment IDs are only unique within one shape, so nodes not downstream are left alone.
 fn follow_segments_turned_on_load(document: &mut DocumentMessageHandler) {
 	for (network_path, node_id, index, input) in modifications_following_turned_segments(document.network_interface.document_network()) {

@@ -507,8 +507,8 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 							}
 						}
 
-						// Set G1 continuity
-						for handles in pasted_vector.colinear_pairs(&pasted_paths) {
+						// Carry over the smooth pairs
+						for handles in pasted_vector.smooth_pairs(&pasted_paths) {
 							let to_new_handle = |handle: HandleId| -> Option<HandleId> {
 								Some(HandleId {
 									ty: handle.ty,
@@ -518,9 +518,9 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 							let (Some(first), Some(second)) = (to_new_handle(handles[0]), to_new_handle(handles[1])) else {
 								continue;
 							};
-							let modification_type = VectorModificationType::SetG1Continuous {
+							let modification_type = VectorModificationType::SetSmoothPair {
 								handles: [first, second],
-								enabled: true,
+								smooth: true,
 							};
 							responses.add(GraphOperationMessage::Vector { layer, modification_type });
 						}

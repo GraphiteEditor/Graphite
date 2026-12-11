@@ -527,9 +527,9 @@ pub struct VectorModification {
 	points: PointModification,
 	segments: SegmentModification,
 	#[cfg_attr(feature = "serde", serde(serialize_with = "serialize_hashset"))]
-	add_g1_continuous: HashSet<[HandleId; 2]>,
+	add_smooth_pairs: HashSet<[HandleId; 2]>,
 	#[cfg_attr(feature = "serde", serde(serialize_with = "serialize_hashset"))]
-	remove_g1_continuous: HashSet<[HandleId; 2]>,
+	remove_smooth_pairs: HashSet<[HandleId; 2]>,
 	/// The added segments that each begin a path of their own, even where one sets out from the end of another segment.
 	// TODO: Stop always writing this as a marker when switching to the new document format and Ctrl-C node serialization format
 	#[cfg_attr(feature = "serde", serde(serialize_with = "serialize_hashset_as_some"))]
@@ -549,8 +549,10 @@ impl<'de> serde::Deserialize<'de> for VectorModification {
 		struct StoredVectorModification {
 			points: PointModification,
 			segments: SegmentModification,
-			add_g1_continuous: HashSet<[HandleId; 2]>,
-			remove_g1_continuous: HashSet<[HandleId; 2]>,
+			#[serde(alias = "add_g1_continuous")]
+			add_smooth_pairs: HashSet<[HandleId; 2]>,
+			#[serde(alias = "remove_g1_continuous")]
+			remove_smooth_pairs: HashSet<[HandleId; 2]>,
 			#[serde(default)]
 			path_breaks: Option<HashSet<SegmentId>>,
 		}
@@ -560,8 +562,8 @@ impl<'de> serde::Deserialize<'de> for VectorModification {
 		let mut modification = Self {
 			points: stored.points,
 			segments: stored.segments,
-			add_g1_continuous: stored.add_g1_continuous,
-			remove_g1_continuous: stored.remove_g1_continuous,
+			add_smooth_pairs: stored.add_smooth_pairs,
+			remove_smooth_pairs: stored.remove_smooth_pairs,
 			path_breaks: stored.path_breaks.unwrap_or_default(),
 			turned_on_load: HashSet::new(),
 		};
@@ -594,9 +596,9 @@ pub enum VectorModificationType {
 		id: PointId,
 	},
 
-	SetG1Continuous {
+	SetSmoothPair {
 		handles: [HandleId; 2],
-		enabled: bool,
+		smooth: bool,
 	},
 	SetHandles {
 		segment: SegmentId,
@@ -629,7 +631,7 @@ impl VectorModificationType {
 		match self {
 			Self::InsertSegment { handles, .. } | Self::SetHandles { handles, .. } => handles.iter().flatten().all(|handle| handle.is_finite()),
 			Self::InsertPoint { position: value, .. } | Self::SetHandlePosition { relative_position: value, .. } | Self::ApplyPointDelta { delta: value, .. } => value.is_finite(),
-			Self::RemoveSegment { .. } | Self::RemovePoint { .. } | Self::SetG1Continuous { .. } | Self::SetEndpoint { .. } | Self::SetPathBreak { .. } => true,
+			Self::RemoveSegment { .. } | Self::RemovePoint { .. } | Self::SetSmoothPair { .. } | Self::SetEndpoint { .. } | Self::SetPathBreak { .. } => true,
 		}
 	}
 }
@@ -679,7 +681,7 @@ impl VectorModification {
 		ModificationCategoryCounts {
 			points: [self.points.add.len(), self.points.remove.len(), point_modifications],
 			segments: [self.segments.add.len(), self.segments.remove.len(), modified_segments.len()],
-			smooth_handles: [self.add_g1_continuous.len(), self.remove_g1_continuous.len(), 0],
+			smooth_handles: [self.add_smooth_pairs.len(), self.remove_smooth_pairs.len(), 0],
 		}
 	}
 
@@ -728,7 +730,7 @@ impl VectorModification {
 
 	/// Whether this modification changes nothing at all.
 	pub fn is_empty(&self) -> bool {
-		self.points == PointModification::default() && self.segments == SegmentModification::default() && self.add_g1_continuous.is_empty() && self.remove_g1_continuous.is_empty()
+		self.points == PointModification::default() && self.segments == SegmentModification::default() && self.add_smooth_pairs.is_empty() && self.remove_smooth_pairs.is_empty()
 	}
 
 	/// Whether this modification only moves existing points and handles, adding, removing, and reconnecting nothing.
@@ -741,8 +743,8 @@ impl VectorModification {
 				delta: _,
 			},
 			segments,
-			add_g1_continuous,
-			remove_g1_continuous,
+			add_smooth_pairs,
+			remove_smooth_pairs,
 			// Path beginnings only concern added segments, and any of those already rules this out
 			path_breaks: _,
 			turned_on_load: _,
@@ -762,8 +764,8 @@ impl VectorModification {
 			&& removed_segments.is_empty()
 			&& start_point.is_empty()
 			&& end_point.is_empty()
-			&& add_g1_continuous.is_empty()
-			&& remove_g1_continuous.is_empty()
+			&& add_smooth_pairs.is_empty()
+			&& remove_smooth_pairs.is_empty()
 	}
 
 	/// Apply this modification to the specified [`Vector`] and its paths.
@@ -804,14 +806,14 @@ impl VectorModification {
 		let surviving_segments: FxHashSet<SegmentId> = working.segment_ids.iter().copied().collect();
 		let valid = |val: &[HandleId; 2]| surviving_segments.contains(&val[0].segment) && surviving_segments.contains(&val[1].segment);
 		working
-			.colinear
-			.retain(|val| !self.remove_g1_continuous.contains(val) && !self.remove_g1_continuous.contains(&[val[1], val[0]]) && valid(val));
+			.smooth_pairs
+			.retain(|val| !self.remove_smooth_pairs.contains(val) && !self.remove_smooth_pairs.contains(&[val[1], val[0]]) && valid(val));
 
 		// Both orientations go in, since a pair and its reverse name the same tangent
-		let mut present: FxHashSet<[HandleId; 2]> = working.colinear.iter().flat_map(|&[first, second]| [[first, second], [second, first]]).collect();
-		for handles in &self.add_g1_continuous {
+		let mut present: FxHashSet<[HandleId; 2]> = working.smooth_pairs.iter().flat_map(|&[first, second]| [[first, second], [second, first]]).collect();
+		for handles in &self.add_smooth_pairs {
 			if !present.contains(handles) && valid(handles) {
-				working.colinear.push(*handles);
+				working.smooth_pairs.push(*handles);
 				present.extend([*handles, [handles[1], handles[0]]]);
 			}
 		}
@@ -837,19 +839,19 @@ impl VectorModification {
 			}
 			VectorModificationType::RemovePoint { id } => self.points.remove(*id),
 
-			VectorModificationType::SetG1Continuous { handles, enabled } => {
-				if *enabled {
-					if !self.add_g1_continuous.contains(&[handles[1], handles[0]]) {
-						self.add_g1_continuous.insert(*handles);
+			VectorModificationType::SetSmoothPair { handles, smooth } => {
+				if *smooth {
+					if !self.add_smooth_pairs.contains(&[handles[1], handles[0]]) {
+						self.add_smooth_pairs.insert(*handles);
 					}
-					self.remove_g1_continuous.remove(handles);
-					self.remove_g1_continuous.remove(&[handles[1], handles[0]]);
+					self.remove_smooth_pairs.remove(handles);
+					self.remove_smooth_pairs.remove(&[handles[1], handles[0]]);
 				} else {
-					if !self.remove_g1_continuous.contains(&[handles[1], handles[0]]) {
-						self.remove_g1_continuous.insert(*handles);
+					if !self.remove_smooth_pairs.contains(&[handles[1], handles[0]]) {
+						self.remove_smooth_pairs.insert(*handles);
 					}
-					self.add_g1_continuous.remove(handles);
-					self.add_g1_continuous.remove(&[handles[1], handles[0]]);
+					self.add_smooth_pairs.remove(handles);
+					self.add_smooth_pairs.remove(&[handles[1], handles[0]]);
 				}
 			}
 			VectorModificationType::SetHandles { segment, handles } => {
@@ -884,8 +886,8 @@ impl VectorModification {
 		Self {
 			points: PointModification::create_from_working(&working),
 			segments: SegmentModification::create_from_working(&working),
-			add_g1_continuous: working.colinear.iter().copied().collect(),
-			remove_g1_continuous: HashSet::new(),
+			add_smooth_pairs: working.smooth_pairs.iter().copied().collect(),
+			remove_smooth_pairs: HashSet::new(),
 			path_breaks: begins_path.collect(),
 			turned_on_load: HashSet::new(),
 		}
@@ -893,7 +895,7 @@ impl VectorModification {
 
 	// TODO: Eventually remove this document upgrade code
 	/// Chains the added segments of a modification stored as an unordered soup into paths: reorders them, turns around
-	/// the ones running against their chain along with their handles and G1 pairs, and records where each chain begins.
+	/// the ones running against their chain along with their handles and smooth pairs, and records where each chain begins.
 	fn chain_legacy_segments(&mut self) {
 		// Segments missing any of their parts are never applied, so they sit out of the chaining and follow the chained ones
 		let segments = &self.segments;
@@ -1001,15 +1003,15 @@ impl VectorModification {
 		}
 		self.path_breaks = path_breaks;
 
-		// A turned segment's handles swap sides, so the G1 pairs naming them follow
+		// A turned segment's handles swap sides, so the smooth pairs naming them follow
 		let follow = |pairs: &mut HashSet<[HandleId; 2]>| {
 			*pairs = pairs
 				.drain()
 				.map(|pair| pair.map(|handle| if reversed_ids.contains(&handle.segment) { handle.opposite() } else { handle }))
 				.collect();
 		};
-		follow(&mut self.add_g1_continuous);
-		follow(&mut self.remove_g1_continuous);
+		follow(&mut self.add_smooth_pairs);
+		follow(&mut self.remove_smooth_pairs);
 
 		self.turned_on_load = reversed_ids.into_iter().collect();
 	}
@@ -1071,7 +1073,7 @@ impl VectorModification {
 			}
 		}
 
-		for pairs in [&mut self.add_g1_continuous, &mut self.remove_g1_continuous] {
+		for pairs in [&mut self.add_smooth_pairs, &mut self.remove_smooth_pairs] {
 			if pairs.iter().flatten().any(|handle| named_elsewhere(&handle.segment)) {
 				changed = true;
 				*pairs = pairs
@@ -1109,8 +1111,8 @@ impl graphene_hash::CacheHash for VectorModification {
 	fn cache_hash<H: core::hash::Hasher>(&self, state: &mut H) {
 		self.points.cache_hash(state);
 		self.segments.cache_hash(state);
-		sorted_set(&self.add_g1_continuous).cache_hash(state);
-		sorted_set(&self.remove_g1_continuous).cache_hash(state);
+		sorted_set(&self.add_smooth_pairs).cache_hash(state);
+		sorted_set(&self.remove_smooth_pairs).cache_hash(state);
 		sorted_set(&self.path_breaks).cache_hash(state);
 		sorted_set(&self.turned_on_load).cache_hash(state);
 	}
@@ -1268,7 +1270,7 @@ mod tests {
 		vector.position(vector.index_of_point_id(id).unwrap() as usize).unwrap()
 	}
 
-	/// What the tests compare of a modification's result: anchors by ID, segments by ID, the stroke contours, and G1 pairs.
+	/// What the tests compare of a modification's result: anchors by ID, segments by ID, the stroke contours, and smooth pairs.
 	fn describe(vector: &Vector, paths: &List<Path>) -> String {
 		let mut anchors: Vec<String> = vector
 			.anchor_points(paths)
@@ -1282,7 +1284,7 @@ mod tests {
 		let strokes: Vec<String> = vector.stroke_bezpath_iter(paths).map(|bezpath| bezpath.to_svg()).collect();
 
 		let mut pairs: Vec<String> = vector
-			.colinear_pairs(paths)
+			.smooth_pairs(paths)
 			.into_iter()
 			.map(|pair| {
 				let mut handles = pair.map(|handle| format!("{handle:?}"));
@@ -1610,7 +1612,7 @@ mod tests {
 
 	// A pair and its reverse name the same tangent, so removing either order clears a pair the incoming geometry holds
 	#[test]
-	fn g1_pair_removal_ignores_the_order_of_its_handles() {
+	fn smooth_pair_removal_ignores_the_order_of_its_handles() {
 		let mut open = BezPath::new();
 		open.move_to(Point::new(0., 0.));
 		open.curve_to(Point::new(1., 1.), Point::new(2., 1.), Point::new(3., 0.));
@@ -1619,16 +1621,16 @@ mod tests {
 		let (mut smooth, mut smooth_paths) = Vector::from_bezpath(&open);
 		let middle = anchor_id(&smooth, &smooth_paths, 1);
 		smooth.set_smooth(&mut smooth_paths, middle, true);
-		let pairs = smooth.colinear_pairs(&smooth_paths);
+		let pairs = smooth.smooth_pairs(&smooth_paths);
 		let [pair] = pairs[..] else { panic!("the middle anchor should be smooth, not {pairs:?}") };
 
 		for removed in [pair, [pair[1], pair[0]]] {
 			let (mut vector, mut paths) = (smooth.clone(), smooth_paths.clone());
 			let mut modification = VectorModification::default();
-			modification.remove_g1_continuous.insert(removed);
+			modification.remove_smooth_pairs.insert(removed);
 			modification.apply(&mut vector, &mut paths);
 
-			assert!(vector.colinear_pairs(&paths).is_empty(), "removing {removed:?} should clear the tangent");
+			assert!(vector.smooth_pairs(&paths).is_empty(), "removing {removed:?} should clear the tangent");
 		}
 	}
 
@@ -1851,7 +1853,7 @@ mod tests {
 		assert_eq!(loaded.path_breaks, HashSet::from([ids[2]]));
 	}
 
-	// Loading turns a stored cubic around along with its handles and G1 pair, and an edit elsewhere naming it by side follows
+	// Loading turns a stored cubic around along with its handles and smooth pair, and an edit elsewhere naming it by side follows
 	#[test]
 	fn a_segment_turned_on_load_keeps_its_handles_and_edits_on_their_anchors() {
 		let (points, ids) = (generated(3, PointId::generate), generated(2, SegmentId::generate));
@@ -1868,7 +1870,7 @@ mod tests {
 			handles: [None, None],
 		});
 		let pair = [HandleId::primary(ids[0]), HandleId::primary(ids[1])];
-		soup.modify(&VectorModificationType::SetG1Continuous { handles: pair, enabled: true });
+		soup.modify(&VectorModificationType::SetSmoothPair { handles: pair, smooth: true });
 
 		let mut stored = serde_json::to_value(&soup).unwrap();
 		stored.as_object_mut().unwrap().remove("path_breaks");
@@ -1878,7 +1880,7 @@ mod tests {
 		assert_eq!(loaded.segments.start_point[&ids[0]], points[0]);
 		assert_eq!(loaded.segments.handle_primary[&ids[0]], Some(away));
 		assert_eq!(loaded.segments.handle_end[&ids[0]], Some(toward));
-		assert!(loaded.add_g1_continuous.contains(&[HandleId::end(ids[0]), HandleId::primary(ids[1])]));
+		assert!(loaded.add_smooth_pairs.contains(&[HandleId::end(ids[0]), HandleId::primary(ids[1])]));
 
 		let turned = loaded.take_segments_turned_on_load();
 		assert_eq!(turned, HashSet::from([ids[0]]));

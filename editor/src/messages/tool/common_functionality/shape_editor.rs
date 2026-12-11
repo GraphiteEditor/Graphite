@@ -1,5 +1,5 @@
 use super::graph_modification_utils::merge_layers;
-use super::utility_functions::{adjust_handle_colinearity, calculate_segment_angle, restore_g1_continuity, restore_previous_handle_position};
+use super::utility_functions::{calculate_segment_angle, keep_handles_smooth, restore_previous_handle_position, restore_smooth_handles};
 use crate::consts::HANDLE_LENGTH_FACTOR;
 use crate::messages::portfolio::document::overlays::utility_functions::selected_segments_for_layer;
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
@@ -37,12 +37,16 @@ pub enum SelectionShapeType {
 	Lasso,
 }
 
+/// How an anchor's two handles move in relation to each other.
 #[derive(Debug, PartialEq, Eq, Copy, Clone, Default)]
-pub enum ManipulatorAngle {
+pub enum HandleSmoothness {
+	/// The handles stay 180° apart, each keeping its own length.
+	Smooth,
+	/// The handles stay 180° apart and equal in length.
 	#[default]
-	Colinear,
-	Free,
-	Mixed,
+	Symmetric,
+	/// The handles move independently of each other.
+	Sharp,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -188,7 +192,7 @@ pub struct ClosestSegment {
 	segment: SegmentId,
 	bezier: PathSeg,
 	points: [PointId; 2],
-	colinear: [Option<HandleId>; 2],
+	other_smooth_handles: [Option<HandleId>; 2],
 	begins_path: bool,
 	t: f64,
 	bezier_point_to_viewport: DVec2,
@@ -297,10 +301,10 @@ impl ClosestSegment {
 		};
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-		// G1 continuous on new handles
+		// The new anchor splitting a curve keeps it smooth
 		if pathseg_points(self.bezier).p2.is_some() {
 			let handles = [HandleId::end(segment_ids[0]), HandleId::primary(segment_ids[1])];
-			let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: true };
+			let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: true };
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		}
 
@@ -308,11 +312,11 @@ impl ClosestSegment {
 		let modification_type = VectorModificationType::RemoveSegment { id: self.segment };
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-		// Restore mirroring on end handles
-		for (handle, other) in self.colinear.into_iter().zip([HandleId::primary(segment_ids[0]), HandleId::end(segment_ids[1])]) {
+		// Keep the end handles smooth with their neighbors
+		for (handle, other) in self.other_smooth_handles.into_iter().zip([HandleId::primary(segment_ids[0]), HandleId::end(segment_ids[1])]) {
 			let Some(handle) = handle else { continue };
 			let handles = [handle, other];
-			let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: true };
+			let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: true };
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		}
 
@@ -351,14 +355,14 @@ impl ClosestSegment {
 	}
 
 	/// Molding the bezier curve.
-	/// Returns adjacent handles' [`HandleId`] if colinearity is broken temporarily.
+	/// Returns the adjacent [`HandleId`]s whose smooth pairs are broken temporarily.
 	pub fn mold_handle_positions(
 		&self,
 		document: &DocumentMessageHandler,
 		responses: &mut VecDeque<Message>,
 		(c1, c2): (DVec2, DVec2),
 		new_b: DVec2,
-		break_colinear_molding: bool,
+		break_smooth_molding: bool,
 		temporary_adjacent_handles_while_molding: Option<[Option<HandleId>; 2]>,
 	) -> Option<[Option<HandleId>; 2]> {
 		let transform = document.metadata().transform_to_viewport_if_feeds(self.layer, &document.network_interface);
@@ -381,34 +385,34 @@ impl ClosestSegment {
 		let modification_type = handle2.set_relative_position(nc2 - end);
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-		// If adjacent segments have colinear handles, their direction is changed but their handle lengths is preserved
+		// Handles smooth with adjacent segments are turned to stay smooth, keeping their lengths
 		// TODO: Find something which is more appropriate
 		let vector = document.network_interface.compute_modified_vector(self.layer())?;
 
-		if break_colinear_molding {
-			// Disable G1 continuity
+		if break_smooth_molding {
+			// Break the smooth handles
 			let other_handles = [
 				restore_previous_handle_position(handle1, c1, start, &vector, layer, responses),
 				restore_previous_handle_position(handle2, c2, end, &vector, layer, responses),
 			];
 
-			// Store other HandleId in tool data to regain colinearity later
+			// Store the other handles in tool data to make them smooth again later
 			if temporary_adjacent_handles_while_molding.is_some() {
 				temporary_adjacent_handles_while_molding
 			} else {
 				Some(other_handles)
 			}
 		} else {
-			// Move the colinear handles so that colinearity is maintained
-			adjust_handle_colinearity(handle1, start, nc1, &vector, layer, responses);
-			adjust_handle_colinearity(handle2, end, nc2, &vector, layer, responses);
+			// Turn the other smooth handles so they stay smooth
+			keep_handles_smooth(handle1, start, nc1, &vector, layer, responses);
+			keep_handles_smooth(handle2, end, nc2, &vector, layer, responses);
 
 			if let Some(adjacent_handles) = temporary_adjacent_handles_while_molding {
 				if let Some(other_handle1) = adjacent_handles[0] {
-					restore_g1_continuity(handle1, other_handle1, nc1, start, &vector, layer, responses);
+					restore_smooth_handles(handle1, other_handle1, nc1, start, &vector, layer, responses);
 				}
 				if let Some(other_handle2) = adjacent_handles[1] {
-					restore_g1_continuity(handle2, other_handle2, nc2, end, &vector, layer, responses);
+					restore_smooth_handles(handle2, other_handle2, nc2, end, &vector, layer, responses);
 				}
 			}
 			None
@@ -985,8 +989,8 @@ impl ShapeState {
 					modification_type: handle.set_relative_position(relative_position),
 				});
 
-				if let Some(handles) = vector.colinear_pair_containing(handle) {
-					let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+				if let Some(handles) = vector.smooth_pair_containing(handle) {
+					let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 					responses.add(GraphOperationMessage::Vector { layer, modification_type });
 				}
 			}
@@ -995,11 +999,11 @@ impl ShapeState {
 		Some(())
 	}
 
-	/// Iterates over the selected manipulator groups excluding endpoints, returning whether their handles have mixed, colinear, or free angles.
-	/// If there are no points selected this function returns mixed.
-	pub fn selected_manipulator_angles(&self, network_interface: &NodeNetworkInterface) -> ManipulatorAngle {
-		// This iterator contains a bool indicating whether or not selected points' manipulator groups have colinear handles.
-		let mut points_colinear_status = self
+	/// Iterates over the selected manipulator groups excluding endpoints, returning whether their handles are all smooth or all sharp.
+	/// Returns `None` if they're mixed or no points are selected. Symmetry isn't stored, so symmetric handles count as smooth.
+	pub fn selected_handle_smoothness(&self, network_interface: &NodeNetworkInterface) -> Option<HandleSmoothness> {
+		// This iterator contains a bool indicating whether or not selected points' manipulator groups have smooth handles.
+		let mut points_smooth_status = self
 			.selected_shape_state
 			.iter()
 			.map(|(&layer, selection_state)| (network_interface.compute_modified_vector(layer), selection_state))
@@ -1007,18 +1011,18 @@ impl ShapeState {
 				selection_state.selected_points.iter().filter_map(move |&point| {
 					let Some(data) = &data else { return None };
 					let _ = data.handle_pair_of(point)?; // ignores the endpoints.
-					Some(data.colinear(point))
+					Some(data.is_smooth(point))
 				})
 			});
 
-		let Some(first_is_colinear) = points_colinear_status.next() else { return ManipulatorAngle::Mixed };
-		if points_colinear_status.any(|point| first_is_colinear != point) {
-			return ManipulatorAngle::Mixed;
+		let first_is_smooth = points_smooth_status.next()?;
+		if points_smooth_status.any(|point| first_is_smooth != point) {
+			return None;
 		}
-		if first_is_colinear { ManipulatorAngle::Colinear } else { ManipulatorAngle::Free }
+		Some(if first_is_smooth { HandleSmoothness::Smooth } else { HandleSmoothness::Sharp })
 	}
 
-	pub fn convert_manipulator_handles_to_colinear(&self, vector: &VectorGeometry, point_id: PointId, responses: &mut VecDeque<Message>, layer: LayerNodeIdentifier) {
+	pub fn convert_manipulator_handles_to_smooth(&self, vector: &VectorGeometry, point_id: PointId, responses: &mut VecDeque<Message>, layer: LayerNodeIdentifier) {
 		let Some(anchor_position) = vector.position_of(ManipulatorPointId::Anchor(point_id)) else {
 			return;
 		};
@@ -1059,10 +1063,10 @@ impl ShapeState {
 			DVec2::new(segment_angle.cos(), segment_angle.sin())
 		};
 
-		// Set the manipulator to have colinear handles
+		// Make the handles smooth
 		if let (Some(a), Some(b)) = (handles.first(), handles.get(1)) {
 			let handles = [*a, *b];
-			let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: true };
+			let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: true };
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		}
 
@@ -1112,14 +1116,14 @@ impl ShapeState {
 		}
 	}
 
-	/// Converts all selected points to colinear while moving the handles to ensure their 180° angle separation.
+	/// Makes all selected points smooth while moving the handles to ensure their 180° angle separation.
 	/// If only one handle is selected, the other handle will be moved to match the angle of the selected handle.
 	/// If both or neither handles are selected, the angle of both handles will be averaged from their current angles, weighted by their lengths.
-	/// Assumes all selected manipulators have handles that are already not colinear.
+	/// Assumes all selected manipulators have handles that are still sharp.
 	///
-	/// For vector meshes, the non-colinear handle which is nearest in the direction of 180° angle separation becomes colinear with current handle.
+	/// For vector meshes, the unpaired handle which is nearest in the direction of 180° angle separation becomes smooth with the current handle.
 	/// If there is no such handle, nothing happens.
-	pub fn convert_selected_manipulators_to_colinear_handles(&self, responses: &mut VecDeque<Message>, document: &DocumentMessageHandler) {
+	pub fn convert_selected_manipulators_to_smooth_handles(&self, responses: &mut VecDeque<Message>, document: &DocumentMessageHandler) {
 		let mut skip_set = HashSet::new();
 
 		for (&layer, layer_state) in self.selected_shape_state.iter() {
@@ -1134,9 +1138,9 @@ impl ShapeState {
 					continue;
 				}
 
-				// Here we take handles as the current handle and the most opposite non-colinear-handle
+				// Here we take handles as the current handle and the most opposite unpaired handle
 
-				let is_handle_colinear = |handle: HandleId| -> bool { vector.colinear(handle.to_manipulator_point()) };
+				let is_handle_smooth = |handle: HandleId| -> bool { vector.is_smooth(handle.to_manipulator_point()) };
 
 				let other_handles = if matches!(point, ManipulatorPointId::Anchor(_)) {
 					vector.handle_pair_of(point)
@@ -1146,16 +1150,16 @@ impl ShapeState {
 					let Some(v_orig) = (orig_handle_pos - anchor).try_normalize() else { continue };
 
 					vector.all_connected_handles_of(point).and_then(|handles| {
-						let mut non_colinear_handles = handles.iter().filter(|&handle| !is_handle_colinear(*handle)).clone().collect::<Vec<_>>();
+						let mut unpaired_handles = handles.iter().filter(|&handle| !is_handle_smooth(*handle)).clone().collect::<Vec<_>>();
 
 						// Skip handles with no position or with the same position as the anchor
-						non_colinear_handles.retain(|&handle| {
+						unpaired_handles.retain(|&handle| {
 							let Some(handle) = vector.position_of(handle.to_manipulator_point()) else { return false };
 							(handle - anchor).is_non_zero()
 						});
 
-						// Find the most colinear handle (maximum absolute angle from the original)
-						let most_colinear = non_colinear_handles.into_iter().max_by(|&handle_a, &handle_b| {
+						// Find the most opposite handle (maximum absolute angle from the original)
+						let most_opposite = unpaired_handles.into_iter().max_by(|&handle_a, &handle_b| {
 							let [Some(angle_a), Some(angle_b)] = [handle_a, handle_b].map(|handle| vector.position_of(handle.to_manipulator_point()).and_then(|pos| v_orig.try_angle_to(pos - anchor)))
 							else {
 								error!("invalid handles (e.g. no handle or zero length) should be filtered above");
@@ -1170,7 +1174,7 @@ impl ShapeState {
 							ManipulatorPointId::Anchor(_) => unreachable!(),
 						};
 
-						most_colinear.map(|&other| [current, other])
+						most_opposite.map(|&other| [current, other])
 					})
 				};
 
@@ -1237,7 +1241,7 @@ impl ShapeState {
 						}
 					}
 				}
-				let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: true };
+				let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: true };
 				responses.add(GraphOperationMessage::Vector { layer, modification_type });
 			}
 		}
@@ -1250,7 +1254,7 @@ impl ShapeState {
 		handle_lengths: Option<OpposingHandleLengths>,
 		document: &DocumentMessageHandler,
 		delta: DVec2,
-		equidistant: bool,
+		symmetric: bool,
 		in_viewport_space: bool,
 		was_alt_dragging: bool,
 		opposite_handle_position: Option<DVec2>,
@@ -1309,21 +1313,21 @@ impl ShapeState {
 
 				responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-				let Some(other) = vector.other_colinear_handle(handle) else { continue };
+				let Some(other) = vector.other_smooth_handle(handle) else { continue };
 
 				if skip_opposite_handle {
 					continue;
 				}
 
 				if state.is_point_selected(other.to_manipulator_point()) {
-					// If two colinear handles are being dragged at the same time but not the anchor, it is necessary to break the colinear state.
+					// Dragging both smooth handles without their anchor has to break them
 					let handles = [handle, other];
-					let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+					let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 					responses.add(GraphOperationMessage::Vector { layer, modification_type });
 					continue;
 				}
 
-				let new_relative = if equidistant {
+				let new_relative = if symmetric {
 					-(handle_position - anchor_position)
 				}
 				// If the handle is very close to the anchor, return the original position
@@ -1358,7 +1362,7 @@ impl ShapeState {
 				let vector = document.network_interface.compute_modified_vector(layer)?;
 				let transform = document.metadata().transform_to_document_if_feeds(layer, &document.network_interface);
 				let opposing_handle_lengths = vector
-					.colinear_pairs()
+					.smooth_pairs()
 					.into_iter()
 					.filter_map(|handles| {
 						// We will keep track of the opposing handle length when:
@@ -1399,8 +1403,8 @@ impl ShapeState {
 		// Delete the segment and terminal points
 		let modification_type = VectorModificationType::RemoveSegment { id: segment };
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
-		for handles in vector.colinear_pairs().into_iter().filter(|handles| handles.iter().any(|handle| handle.segment == segment)) {
-			let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+		for handles in vector.smooth_pairs().into_iter().filter(|handles| handles.iter().any(|handle| handle.segment == segment)) {
+			let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		}
 
@@ -1420,12 +1424,12 @@ impl ShapeState {
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
 		// Delete connected segments
-		let colinear_pairs = vector.colinear_pairs();
+		let smooth_pairs = vector.smooth_pairs();
 		for HandleId { segment, .. } in vector.all_connected(anchor) {
 			let modification_type = VectorModificationType::RemoveSegment { id: segment };
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
-			for handles in colinear_pairs.iter().copied().filter(|handles| handles.iter().any(|handle| handle.segment == segment)) {
-				let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+			for handles in smooth_pairs.iter().copied().filter(|handles| handles.iter().any(|handle| handle.segment == segment)) {
+				let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 				responses.add(GraphOperationMessage::Vector { layer, modification_type });
 			}
 		}
@@ -1443,13 +1447,13 @@ impl ShapeState {
 		Some([(handles[0], start), (handles[1], end)])
 	}
 
-	/// Places a handle on top of its anchor, which ends its colinearity with the opposite handle.
-	fn retract_handle(handle: HandleId, layer: LayerNodeIdentifier, colinear_pairs: &[[HandleId; 2]], responses: &mut VecDeque<Message>) {
+	/// Places a handle on top of its anchor, which breaks its smooth pair with the opposite handle.
+	fn retract_handle(handle: HandleId, layer: LayerNodeIdentifier, smooth_pairs: &[[HandleId; 2]], responses: &mut VecDeque<Message>) {
 		let modification_type = handle.set_relative_position(DVec2::ZERO);
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-		for &handles in colinear_pairs.iter().filter(|handles| handles.contains(&handle)) {
-			let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+		for &handles in smooth_pairs.iter().filter(|handles| handles.contains(&handle)) {
+			let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		}
 	}
@@ -1462,7 +1466,7 @@ impl ShapeState {
 			let mut missing_anchors = HashMap::new();
 			let mut deleted_anchors = HashSet::new();
 			let Some(vector) = document.network_interface.compute_modified_vector(layer) else { continue };
-			let colinear_pairs = vector.colinear_pairs();
+			let smooth_pairs = vector.smooth_pairs();
 			let path_beginnings = vector.path_beginnings();
 
 			let selected_segments = &state.selected_segments;
@@ -1485,7 +1489,7 @@ impl ShapeState {
 					}
 					ManipulatorPointId::PrimaryHandle(_) | ManipulatorPointId::EndHandle(_) => {
 						let Some(handle) = point.as_handle() else { continue };
-						Self::retract_handle(handle, layer, &colinear_pairs, responses);
+						Self::retract_handle(handle, layer, &smooth_pairs, responses);
 					}
 				}
 			}
@@ -1497,7 +1501,7 @@ impl ShapeState {
 				// If the adjacent point is just this point then skip
 				let mut handles = handles.map(|handle| (handle.1 != anchor).then_some(handle));
 
-				// If the adjacent points are themselves being deleted, then repeatedly visit the newest agacent points.
+				// If the adjacent points are themselves being deleted, then repeatedly visit the newest adjacent points.
 				for handle in &mut handles {
 					while let Some((point, connected)) = (*handle).and_then(|(_, point)| missing_anchors.remove_entry(&point)) {
 						visited.push(point);
@@ -1539,7 +1543,7 @@ impl ShapeState {
 					responses.add(GraphOperationMessage::Vector { layer, modification_type });
 				}
 
-				for &handles in &colinear_pairs {
+				for &handles in &smooth_pairs {
 					if !handles.iter().any(|&handle| handle == start.0.opposite() || handle == end.0.opposite()) {
 						continue;
 					}
@@ -1557,7 +1561,7 @@ impl ShapeState {
 						continue;
 					};
 					let handles = [*other, handle_ty];
-					let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: true };
+					let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: true };
 
 					responses.add(GraphOperationMessage::Vector { layer, modification_type });
 				}
@@ -1613,22 +1617,22 @@ impl ShapeState {
 
 		for (&layer, state) in &self.selected_shape_state {
 			let Some(vector) = document.network_interface.compute_modified_vector(layer) else { continue };
-			let colinear_pairs = vector.colinear_pairs();
+			let smooth_pairs = vector.smooth_pairs();
 
 			for point in state.selected_points.iter().filter_map(|point| point.as_anchor()) {
 				let Some(pos) = vector.position_from_id(point) else { continue };
 
 				let mut used_initial_point = false;
 				for handle in vector.all_connected(point) {
-					// Disable the g1 continuous
-					for &handles in &colinear_pairs {
+					// Break the smooth handles
+					for &handles in &smooth_pairs {
 						if !transaction_started {
 							responses.add(DocumentMessage::AddTransaction);
 							transaction_started = true;
 						}
 
 						if handles.contains(&handle) {
-							let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+							let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 							responses.add(GraphOperationMessage::Vector { layer, modification_type });
 						}
 					}
@@ -1666,7 +1670,7 @@ impl ShapeState {
 
 		for (&layer, state) in &mut self.selected_shape_state {
 			let Some(vector) = document.network_interface.compute_modified_vector(layer) else { continue };
-			let colinear_pairs = vector.colinear_pairs();
+			let smooth_pairs = vector.smooth_pairs();
 
 			let selected_points = std::mem::take(&mut state.selected_points);
 			let deleted_anchors = selected_points.iter().filter_map(|point| point.as_anchor()).collect::<HashSet<_>>();
@@ -1700,7 +1704,7 @@ impl ShapeState {
 					}
 					ManipulatorPointId::PrimaryHandle(_) | ManipulatorPointId::EndHandle(_) => {
 						let Some(handle) = point.as_handle() else { continue };
-						Self::retract_handle(handle, layer, &colinear_pairs, responses);
+						Self::retract_handle(handle, layer, &smooth_pairs, responses);
 					}
 				}
 			}
@@ -1709,24 +1713,24 @@ impl ShapeState {
 		transaction_started
 	}
 
-	/// Disable colinear handles colinear.
-	pub fn disable_colinear_handles_state_on_selected(&self, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
+	/// Breaks the smooth handles of the selected anchors and handles.
+	pub fn break_selected_smooth_handles(&self, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
 		for (&layer, state) in &self.selected_shape_state {
 			let Some(vector) = network_interface.compute_modified_vector(layer) else { continue };
-			let colinear_pairs = vector.colinear_pairs();
+			let smooth_pairs = vector.smooth_pairs();
 
 			for &point in &state.selected_points {
 				if let ManipulatorPointId::Anchor(point) = point {
 					for connected in vector.all_connected(point) {
-						if let Some(&handles) = colinear_pairs.iter().find(|pair| pair.contains(&connected)) {
-							let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+						if let Some(&handles) = smooth_pairs.iter().find(|pair| pair.contains(&connected)) {
+							let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 							responses.add(GraphOperationMessage::Vector { layer, modification_type });
 						}
 					}
 				} else if let Some(handle) = point.as_handle()
-					&& let Some(handles) = vector.colinear_pair_containing(handle)
+					&& let Some(handles) = vector.smooth_pair_containing(handle)
 				{
-					let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+					let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 					responses.add(GraphOperationMessage::Vector { layer, modification_type });
 				}
 			}
@@ -1852,7 +1856,7 @@ impl ShapeState {
 		let mut closest_distance_squared: f64 = tolerance * tolerance;
 
 		let vector = network_interface.compute_modified_vector(layer)?;
-		let colinear_pairs = vector.colinear_pairs();
+		let smooth_pairs = vector.smooth_pairs();
 
 		for (segment_id, mut segment, start, end) in vector.segment_iter() {
 			let t = segment.nearest(dvec2_to_point(layer_pos), DEFAULT_ACCURACY).t;
@@ -1864,7 +1868,7 @@ impl ShapeState {
 			if distance_squared < closest_distance_squared {
 				closest_distance_squared = distance_squared;
 
-				// Convert to linear if handes are on top of control points
+				// Convert to linear if handles are on top of control points
 				let PathSegPoints { p0: _, p1, p2, p3: _ } = pathseg_points(segment);
 				if let (Some(p1), Some(p2)) = (p1, p2) {
 					let segment_points = pathseg_points(segment);
@@ -1873,8 +1877,8 @@ impl ShapeState {
 					}
 				}
 
-				let primary_handle = colinear_pairs.iter().copied().find(|handles| handles.contains(&HandleId::primary(segment_id)));
-				let end_handle = colinear_pairs.iter().copied().find(|handles| handles.contains(&HandleId::end(segment_id)));
+				let primary_handle = smooth_pairs.iter().copied().find(|handles| handles.contains(&HandleId::primary(segment_id)));
+				let end_handle = smooth_pairs.iter().copied().find(|handles| handles.contains(&HandleId::end(segment_id)));
 				let primary_handle = primary_handle.and_then(|handles| handles.into_iter().find(|handle| handle.segment != segment_id));
 				let end_handle = end_handle.and_then(|handles| handles.into_iter().find(|handle| handle.segment != segment_id));
 
@@ -1882,7 +1886,7 @@ impl ShapeState {
 					segment: segment_id,
 					bezier: segment,
 					points: [start, end],
-					colinear: [primary_handle, end_handle],
+					other_smooth_handles: [primary_handle, end_handle],
 					begins_path: false,
 					t,
 					bezier_point_to_viewport: screenspace,
@@ -1942,7 +1946,7 @@ impl ShapeState {
 		false
 	}
 
-	/// Alternate selected handles to mirrors
+	/// Moves the selection from each selected handle to the next handle around its anchor.
 	pub fn alternate_selected_handles(&mut self, network_interface: &NodeNetworkInterface) {
 		let mut handles_to_update = Vec::new();
 
@@ -2070,10 +2074,9 @@ impl ShapeState {
 		}
 	}
 
-	/// Converts all selected anchor points' handles between sharp (zero-length handles) and smooth (pulled-apart colinear handle(s)).
-	/// If both handles aren't zero-length, they are set to that. If both are zero-length, they are stretched apart by a reasonable amount.
-	/// This can can be activated by double clicking on an anchor with the Path tool.
-	pub fn flip_smooth_sharp(&self, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
+	/// Retracts each selected anchor's handles, or spreads them apart if any are already retracted or it joins a straight segment.
+	/// Double-clicking an anchor with the Path tool does this.
+	pub fn retract_or_spread_selected_handles(&self, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
 		let mut process_layer = |layer: LayerNodeIdentifier, selected_points: &HashSet<ManipulatorPointId>| {
 			let vector = network_interface.compute_modified_vector(layer)?;
 
@@ -2083,7 +2086,7 @@ impl ShapeState {
 				let anchor = vector.position_of(*point)?;
 				let handles = vector.all_connected(point_id);
 
-				// TODO: Check if this method of finding non-colinear is really required
+				// TODO: Check if this method of finding anchors with retracted handles is really required
 				let positions = handles
 					.filter_map(|handle| vector.position_of(handle.to_manipulator_point()))
 					.filter(|&handle| anchor.abs_diff_eq(handle, 1e-5))
@@ -2093,9 +2096,9 @@ impl ShapeState {
 				let one_or_more_segment_linear = vector.connected_linear_segments(point_id) != 0;
 
 				if positions != 0 || one_or_more_segment_linear {
-					self.convert_manipulator_handles_to_colinear(&vector, point_id, responses, layer);
+					self.convert_manipulator_handles_to_smooth(&vector, point_id, responses, layer);
 				} else {
-					let colinear_pairs = vector.colinear_pairs();
+					let smooth_pairs = vector.smooth_pairs();
 					for handle in vector.all_connected(point_id) {
 						let Some(path_segment) = vector.segment_from_id(handle.segment) else { continue };
 
@@ -2107,10 +2110,10 @@ impl ShapeState {
 								let modification_type = VectorModificationType::SetHandles { segment, handles: [None; 2] };
 								responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-								// Set the manipulator to have non-colinear handles
-								for handles in colinear_pairs.iter().copied() {
+								// Break the smooth handles
+								for handles in smooth_pairs.iter().copied() {
 									if handles.contains(&HandleId::primary(segment)) {
-										let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+										let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 										responses.add(GraphOperationMessage::Vector { layer, modification_type });
 									}
 								}
@@ -2120,10 +2123,10 @@ impl ShapeState {
 								let modification_type = handle.set_relative_position(DVec2::ZERO);
 								responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-								// Set the manipulator to have non-colinear handles
-								for handles in colinear_pairs.iter().copied() {
+								// Break the smooth handles
+								for handles in smooth_pairs.iter().copied() {
 									if handles.contains(&handle) {
-										let modification_type = VectorModificationType::SetG1Continuous { handles, enabled: false };
+										let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
 										responses.add(GraphOperationMessage::Vector { layer, modification_type });
 									}
 								}

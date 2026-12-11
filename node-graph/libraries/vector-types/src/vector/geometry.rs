@@ -200,20 +200,20 @@ impl VectorGeometry {
 		self.vector.connected_linear_segments(&self.paths, point_id)
 	}
 
-	pub fn colinear(&self, point: ManipulatorPointId) -> bool {
-		self.vector.colinear(&self.paths, point)
+	pub fn is_smooth(&self, point: ManipulatorPointId) -> bool {
+		self.vector.is_smooth(&self.paths, point)
 	}
 
-	pub fn other_colinear_handle(&self, handle: HandleId) -> Option<HandleId> {
-		self.vector.other_colinear_handle(&self.paths, handle)
+	pub fn other_smooth_handle(&self, handle: HandleId) -> Option<HandleId> {
+		self.vector.other_smooth_handle(&self.paths, handle)
 	}
 
-	pub fn colinear_pairs(&self) -> Vec<[HandleId; 2]> {
-		self.vector.colinear_pairs(&self.paths)
+	pub fn smooth_pairs(&self) -> Vec<[HandleId; 2]> {
+		self.vector.smooth_pairs(&self.paths)
 	}
 
-	pub fn colinear_pair_containing(&self, handle: HandleId) -> Option<[HandleId; 2]> {
-		self.vector.colinear_pair_containing(&self.paths, handle)
+	pub fn smooth_pair_containing(&self, handle: HandleId) -> Option<[HandleId; 2]> {
+		self.vector.smooth_pair_containing(&self.paths, handle)
 	}
 
 	pub fn adjacent_segment(&self, manipulator_id: &ManipulatorPointId) -> Option<(PointId, SegmentId)> {

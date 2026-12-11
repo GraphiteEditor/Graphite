@@ -50,7 +50,7 @@ impl Anchor {
 		Self { position, in_handle, out_handle }
 	}
 
-	fn sharp(position: DVec2) -> Self {
+	fn without_handles(position: DVec2) -> Self {
 		Self::new(position, None, None)
 	}
 }
@@ -59,9 +59,9 @@ fn bezpath_from_anchors(anchors: &[Anchor], closed: bool) -> BezPath {
 	bezpath_from_anchors_and_handles(anchors.iter().map(|anchor| (anchor.position, anchor.in_handle, anchor.out_handle)), closed)
 }
 
-/// Stitches a sequence of sharp (handleless) anchors into a polyline, or a closed polygon.
+/// Stitches anchors without handles into a polyline, or a closed polygon.
 pub fn polyline_bezpath(positions: impl IntoIterator<Item = DVec2>, closed: bool) -> BezPath {
-	let anchors: Vec<Anchor> = positions.into_iter().map(Anchor::sharp).collect();
+	let anchors: Vec<Anchor> = positions.into_iter().map(Anchor::without_handles).collect();
 	bezpath_from_anchors(&anchors, closed)
 }
 
@@ -83,7 +83,7 @@ pub fn rounded_rectangle_bezpath(corner1: DVec2, corner2: DVec2, corner_radii: [
 		let point1 = center + DVec2::from_angle(-PI * 0.25).rotate(corner - center) * FRAC_1_SQRT_2;
 		let point2 = center + DVec2::from_angle(PI * 0.25).rotate(corner - center) * FRAC_1_SQRT_2;
 		if radius == 0. {
-			return vec![Anchor::sharp(point1), Anchor::sharp(point2)];
+			return vec![Anchor::without_handles(point1), Anchor::without_handles(point2)];
 		}
 
 		let handle_offset = radius * HANDLE_OFFSET_FACTOR;
@@ -179,7 +179,7 @@ pub fn arc_bezpath(radius: f64, start_angle: f64, sweep_angle: f64, arc_type: Ar
 	anchors.push(Anchor::new(prev_end, prev_in_handle, None));
 
 	if slice {
-		anchors.push(Anchor::sharp(center));
+		anchors.push(Anchor::without_handles(center));
 	}
 
 	bezpath_from_anchors(&anchors, closed || slice)
