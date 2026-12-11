@@ -4,6 +4,7 @@ use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId as DocumentNodeId, NodeInput, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
+use graph_craft::runtime_delta::RuntimeDelta;
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::value_input;
@@ -75,6 +76,37 @@ fn edit_new(graph: &mut GraphRuntime, handle: &DocumentHandle, edited: EditedInp
 			Edit::Structural => sink.set_visibility(NetworkLocation::Root, node, run.is_multiple_of(2)),
 		})
 		.expect("the node exists");
+	graph.update();
+	matches!(graph.status(handle), Some(Ok(_)))
+}
+
+fn edit_delta(graph: &mut GraphRuntime, handle: &DocumentHandle, edited: EditedInput, edit: Edit, run: u32) -> bool {
+	let delta = match edit {
+		Edit::Value => RuntimeDelta::SetInput {
+			network: None,
+			node_id: edited.node,
+			input_index: edited.index,
+			input: NodeInput::value(TaggedValue::Number(f64::from(run)), false),
+		},
+		Edit::Structural => RuntimeDelta::SetVisibility {
+			network: None,
+			node_id: edited.node,
+			visible: run.is_multiple_of(2),
+		},
+	};
+	graph.apply_deltas(handle, &[delta]).expect("the delta applies");
+	graph.update();
+	matches!(graph.status(handle), Some(Ok(_)))
+}
+
+fn edit_replace(graph: &mut GraphRuntime, handle: &DocumentHandle, document: &mut NodeNetwork, edited: EditedInput, edit: Edit, run: u32) -> bool {
+	let node = document.nodes.get_mut(&edited.node).expect("the node exists");
+	match edit {
+		Edit::Value => node.inputs[edited.index] = NodeInput::value(TaggedValue::Number(f64::from(run)), false),
+		Edit::Structural => node.visible = run.is_multiple_of(2),
+	}
+
+	graph.replace_document(handle, document).expect("the document imports");
 	graph.update();
 	matches!(graph.status(handle), Some(Ok(_)))
 }
@@ -191,6 +223,25 @@ fn edit_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], runtim
 				bencher.iter(|| {
 					run += 1;
 					assert!(edit_new(&mut graph, &handle, edited, edit, run), "the edited document compiles");
+				});
+			});
+
+			let mut graph = graph_runtime(runtime);
+			let handle = compiled_document(&mut graph, document);
+			group.bench_function(format!("{name}/{}/deltas", edit.name()), |bencher| {
+				bencher.iter(|| {
+					run += 1;
+					assert!(edit_delta(&mut graph, &handle, edited, edit, run), "the edited document compiles");
+				});
+			});
+
+			let mut graph = graph_runtime(runtime);
+			let handle = compiled_document(&mut graph, document);
+			let mut replaced_document = document.clone();
+			group.bench_function(format!("{name}/{}/replace", edit.name()), |bencher| {
+				bencher.iter(|| {
+					run += 1;
+					assert!(edit_replace(&mut graph, &handle, &mut replaced_document, edited, edit, run), "the edited document compiles");
 				});
 			});
 
