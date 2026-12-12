@@ -10,6 +10,7 @@ use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 use crate::test_utils::test_prelude::*;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, NodeInput};
+use graph_layout::OnContact;
 use graph_ui::wire::WireStyle;
 use graphene_std::uuid::NodeId;
 
@@ -316,7 +317,7 @@ fn fill_definition() -> DefinitionIdentifier {
 }
 
 #[tokio::test]
-async fn a_relative_node_follows_its_readers_until_it_loses_the_last_one() {
+async fn a_relative_node_stays_where_it_is_drawn_as_it_loses_its_readers() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 
@@ -335,17 +336,17 @@ async fn a_relative_node_follows_its_readers_until_it_loses_the_last_one() {
 
 	network_interface.disconnect_input(&InputConnector::primary_input(upper_reader), &[]);
 	assert!(network_interface.is_relative(&node, &[]), "A node still read by another node should stay relative");
-	assert_eq!(network_interface.position(&node, &[]), Some(IVec2::new(13, 13)));
+	assert_eq!(network_interface.position(&node, &[]), Some(IVec2::new(13, 7)));
 
 	network_interface.disconnect_input(&InputConnector::primary_input(lower_reader), &[]);
 	assert!(network_interface.is_absolute(&node, &[]), "A node losing its last reader should be pinned where it was drawn");
-	assert_eq!(network_interface.position(&node, &[]), Some(IVec2::new(13, 13)));
+	assert_eq!(network_interface.position(&node, &[]), Some(IVec2::new(13, 7)));
 
 	assert_invariants(&editor, "after a relative node loses its readers");
 }
 
 #[tokio::test]
-async fn a_connected_node_stays_where_it_is_drawn_and_follows_a_rewire() {
+async fn a_connected_node_stays_where_it_is_drawn_as_it_is_rewired() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 
@@ -360,7 +361,7 @@ async fn a_connected_node_stays_where_it_is_drawn_and_follows_a_rewire() {
 
 	network_interface.create_wire(&OutputConnector::primary_output(node), &InputConnector::primary_input(other_reader), &[]);
 	network_interface.disconnect_input(&InputConnector::primary_input(reader), &[]);
-	assert_eq!(network_interface.position(&node, &[]), Some(IVec2::new(20, 20)));
+	assert_eq!(network_interface.position(&node, &[]), Some(IVec2::new(0, 0)));
 
 	assert_invariants(&editor, "after connecting and rewiring a relative node");
 }
@@ -381,7 +382,7 @@ async fn deleting_the_only_reader_of_a_relative_node_pins_it() {
 }
 
 #[tokio::test]
-async fn dragging_a_node_carries_its_upstream_unless_it_is_kept_in_place() {
+async fn dragging_a_node_leaves_its_upstream_where_it_is_drawn() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 
@@ -394,28 +395,20 @@ async fn dragging_a_node_carries_its_upstream_unless_it_is_kept_in_place() {
 	network_interface.create_wire(&OutputConnector::primary_output(source), &InputConnector::primary_input(node), &[]);
 	network_interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![reader]);
 
-	network_interface.shift_selected_nodes(Direction::Down.offset(), false, &[]);
-	assert_eq!(network_interface.position(&node, &[]), Some(IVec2::new(10, 11)), "The node read by the dragged one should follow it");
-	assert_eq!(network_interface.position(&source, &[]), Some(IVec2::new(0, 11)), "Everything upstream should follow too");
-
-	network_interface.shift_selected_nodes(Direction::Down.offset(), true, &[]);
-	assert_eq!(network_interface.position(&reader, &[]), Some(IVec2::new(20, 12)));
+	network_interface.shift_selected_nodes(Direction::Down.offset(), &[]);
+	assert_eq!(network_interface.position(&reader, &[]), Some(IVec2::new(20, 11)));
 	assert_eq!(
 		network_interface.position(&node, &[]),
-		Some(IVec2::new(10, 11)),
-		"Keeping the upstream in place should leave the node where it was drawn"
+		Some(IVec2::new(10, 10)),
+		"The node read by the dragged one should stay where it was drawn"
 	);
-	assert_eq!(
-		network_interface.position(&source, &[]),
-		Some(IVec2::new(0, 11)),
-		"Keeping the upstream in place should leave its upstream too"
-	);
+	assert_eq!(network_interface.position(&source, &[]), Some(IVec2::new(0, 10)), "Its upstream should stay too");
 
-	assert_invariants(&editor, "after dragging a node with and without its upstream");
+	assert_invariants(&editor, "after dragging a node");
 }
 
 #[tokio::test]
-async fn moving_a_chain_node_out_of_its_chain_carries_its_upstream() {
+async fn moving_a_chain_node_out_of_its_chain_leaves_its_upstream_where_it_is_drawn() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 	let (_, near, far, source, outside) = layer_with_chain(&mut editor).await;
@@ -425,52 +418,30 @@ async fn moving_a_chain_node_out_of_its_chain_carries_its_upstream() {
 	let [far_before, source_before, outside_before] = [far, source, outside].map(|node_id| network_interface.position(&node_id, &[]).expect("every node has a position"));
 
 	network_interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![near]);
-	network_interface.shift_selected_nodes(Direction::Down.offset(), false, &[]);
+	network_interface.shift_selected_nodes(Direction::Down.offset(), &[]);
+	network_interface.shift_selected_nodes(Direction::Down.offset(), &[]);
 
-	assert!(!network_interface.is_chain(&far, &[]), "The chain upstream of a node moved out of it should leave the chain too");
+	assert!(!network_interface.is_chain(&near, &[]) && !network_interface.is_chain(&far, &[]));
 	for (node_id, before) in [(far, far_before), (source, source_before), (outside, outside_before)] {
 		assert_eq!(
 			network_interface.position(&node_id, &[]),
-			Some(before + IVec2::Y),
-			"Node {node_id} upstream of the moved node should follow it"
+			Some(before),
+			"Node {node_id} upstream of the moved node should stay where it was drawn"
 		);
 	}
 
-	assert_invariants(&editor, "after moving a chain node out of its chain");
-}
-
-#[tokio::test]
-async fn moving_a_chain_node_out_while_keeping_its_upstream_leaves_the_upstream_in_place() {
-	let mut editor = EditorTestUtils::create();
-	editor.new_document().await;
-	let (_, near, far, source, _) = layer_with_chain(&mut editor).await;
-
-	let network_interface = &mut editor.active_document_mut().network_interface;
-	let [far_before, source_before] = [far, source].map(|node_id| network_interface.position(&node_id, &[]).expect("every node has a position"));
-
-	network_interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![near]);
-	network_interface.shift_selected_nodes(Direction::Down.offset(), true, &[]);
-	network_interface.shift_selected_nodes(Direction::Down.offset(), true, &[]);
-
-	assert_eq!(
-		network_interface.position(&far, &[]),
-		Some(far_before),
-		"The chain upstream of the moved node should stay where it was drawn"
-	);
-	assert_eq!(network_interface.position(&source, &[]), Some(source_before));
-
-	network_interface.shift_selected_nodes(Direction::Up.offset(), true, &[]);
-	network_interface.shift_selected_nodes(Direction::Up.offset(), true, &[]);
+	network_interface.shift_selected_nodes(Direction::Up.offset(), &[]);
+	network_interface.shift_selected_nodes(Direction::Up.offset(), &[]);
 	assert!(
 		network_interface.is_chain(&near, &[]) && network_interface.is_chain(&far, &[]),
 		"Moving the node back should restore the whole chain"
 	);
 
-	assert_invariants(&editor, "after moving a chain node out of its chain while keeping its upstream");
+	assert_invariants(&editor, "after moving a chain node out of its chain and back");
 }
 
 #[tokio::test]
-async fn the_end_of_a_chain_moves_off_it_one_cell_at_a_time() {
+async fn nudging_the_end_of_a_chain_sideways_snaps_it_back_into_the_chain() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 	let (_, near, far, source, _) = layer_with_chain(&mut editor).await;
@@ -480,14 +451,16 @@ async fn the_end_of_a_chain_moves_off_it_one_cell_at_a_time() {
 	let source_before = network_interface.position(&source, &[]).expect("every node has a position");
 
 	network_interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![source]);
-	network_interface.shift_selected_nodes(Direction::Left.offset(), false, &[]);
+	for direction in [Direction::Left, Direction::Right] {
+		network_interface.shift_selected_nodes(direction.offset(), &[]);
 
-	assert_eq!(
-		network_interface.position(&source, &[]),
-		Some(source_before - IVec2::X),
-		"The node should move one cell, not snap back into the chain"
-	);
-	assert!(!network_interface.is_chain(&source, &[]));
+		assert_eq!(
+			network_interface.position(&source, &[]),
+			Some(source_before),
+			"Nudging {direction:?} should snap the node back into the chain"
+		);
+		assert!(network_interface.is_chain(&source, &[]));
+	}
 	assert!(
 		network_interface.is_chain(&near, &[]) && network_interface.is_chain(&far, &[]),
 		"The rest of the chain should stay whole"
@@ -1104,11 +1077,11 @@ async fn moving_a_closed_up_layer_up_closes_up_the_stack_above_it_and_then_moves
 	let moved_up = |rows: i32, position: IVec2| position - IVec2::new(0, rows);
 
 	for rows in 1..=2 {
-		network_interface.shift_selected_nodes(Direction::Up.offset(), false, &[]);
+		network_interface.shift_selected_nodes(Direction::Up.offset(), &[]);
 		assert_eq!(positions(network_interface), [first_start, moved_up(rows, second_start), moved_up(rows, third_start)]);
 	}
 
-	network_interface.shift_selected_nodes(Direction::Up.offset(), false, &[]);
+	network_interface.shift_selected_nodes(Direction::Up.offset(), &[]);
 	assert_eq!(positions(network_interface), [moved_up(1, first_start), moved_up(3, second_start), moved_up(3, third_start)]);
 
 	assert_invariants(&editor, "after closing up a stack by moving its bottom layer up");
@@ -1140,13 +1113,13 @@ async fn the_layers_a_drag_carries_up_return_as_it_comes_back_down() {
 	network_interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![second]);
 	let moved = |rows: i32, position: IVec2| position + IVec2::new(0, rows);
 
-	network_interface.drag_selected_nodes(IVec2::new(0, -2), false, &[]);
+	network_interface.drag_selected_nodes(IVec2::new(0, -2), OnContact::Push, &[]);
 	assert_eq!(positions(network_interface), [moved(-2, first_start), moved(-2, second_start)], "The layer above should be carried up");
 
-	network_interface.drag_selected_nodes(IVec2::new(0, -1), false, &[]);
+	network_interface.drag_selected_nodes(IVec2::new(0, -1), OnContact::Push, &[]);
 	assert_eq!(positions(network_interface), [moved(-1, first_start), moved(-1, second_start)], "The layer above should come back down");
 
-	network_interface.drag_selected_nodes(IVec2::new(0, 1), false, &[]);
+	network_interface.drag_selected_nodes(IVec2::new(0, 1), OnContact::Push, &[]);
 	assert_eq!(positions(network_interface), [first_start, moved(1, second_start)], "The layer above should be back where it started");
 
 	network_interface.finish_drag(&[]);
@@ -4247,16 +4220,21 @@ async fn releasing_a_drag_of_a_layer_in_a_stack_leaves_every_layer_where_the_dra
 
 	let interface = &mut editor.active_document_mut().network_interface;
 	let layers: Vec<NodeId> = interface.document_network().nodes.keys().copied().filter(|node_id| interface.is_layer(node_id, &[])).collect();
-	for keep_upstream in [false, true] {
-		for offset in [IVec2::new(0, 3), IVec2::new(0, -2), IVec2::new(5, 0)] {
-			let before = interface.positions(layers.iter().copied(), &[]);
-			interface.drag_selected_nodes(offset, keep_upstream, &[]);
-			let dragging = interface.positions(layers.iter().copied(), &[]);
-			interface.finish_drag(&[]);
+	// Closed up as they are, the layers only move sideways when dragged without pushing
+	let drags = [
+		(OnContact::Push, IVec2::new(0, 3)),
+		(OnContact::Push, IVec2::new(0, -2)),
+		(OnContact::Push, IVec2::new(5, 0)),
+		(OnContact::Stop, IVec2::new(5, 0)),
+	];
+	for (on_contact, offset) in drags {
+		let before = interface.positions(layers.iter().copied(), &[]);
+		interface.drag_selected_nodes(offset, on_contact, &[]);
+		let dragging = interface.positions(layers.iter().copied(), &[]);
+		interface.finish_drag(&[]);
 
-			assert_ne!(dragging, before, "dragging by {offset} keeping upstream: {keep_upstream} should move the layers");
+		assert_ne!(dragging, before, "dragging by {offset} with {on_contact:?} should move the layers");
 
-			assert_eq!(interface.positions(layers.iter().copied(), &[]), dragging, "dragging by {offset} keeping upstream: {keep_upstream}");
-		}
+		assert_eq!(interface.positions(layers.iter().copied(), &[]), dragging, "dragging by {offset} with {on_contact:?}");
 	}
 }

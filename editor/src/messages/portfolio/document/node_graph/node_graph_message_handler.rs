@@ -32,6 +32,7 @@ use ::graph_ui::wire::WireStyle;
 use glam::{DVec2, IVec2};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeInput};
+use graph_layout::OnContact;
 use graphene_std::vector::algorithms::bezpath_algorithms::bezpath_is_inside_bezpath;
 use graphene_std::*;
 use kurbo::{DEFAULT_ACCURACY, Shape};
@@ -90,7 +91,8 @@ pub struct NodeGraphMessageHandler {
 	pub box_selection: Option<([DVec2; 2], bool)>,
 	/// Restore the selection before box selection if it is aborted
 	pub selection_before_pointer_down: Vec<NodeId>,
-	keep_upstream_in_place: bool,
+	/// Whether the drag began on a layer's grip, which moves layers with only their chains, without pushing the ones they meet in their stack.
+	drag_by_grip: bool,
 	disconnecting: Option<InputConnector>,
 	initial_disconnecting: bool,
 	/// Node to select on pointer up if multiple nodes are selected and they were not dragged.
@@ -1221,6 +1223,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						return;
 					}
 				}
+				self.drag_by_grip = !read_only && network_interface.layer_click_target_from_click(click, LayerClickTargetTypes::Grip, selection_network_path).is_some();
 
 				// Alt-click sets the clicked node as previewed
 				if alt_click
@@ -1509,8 +1512,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						}
 					}
 
-					self.keep_upstream_in_place = ipp.keyboard.get(Key::Control as usize);
-
 					let reached = IVec2::new(((point.x - drag_start.start_x) / 24.).round() as i32, ((point.y - drag_start.start_y) / 24.).round() as i32);
 					let offset = reached - drag_start.stored;
 					let previous_offset = network_interface.drag_preview(selection_network_path).0;
@@ -1700,8 +1701,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 				// End of dragging a node
 				else if let Some((drag_start, _)) = &self.drag_start {
-					self.keep_upstream_in_place = false;
-					network_interface.finish_drag(selection_network_path);
+					let drag_moved_nodes = network_interface.finish_drag(selection_network_path);
 
 					let Some(selected_nodes) = network_interface.selected_nodes_in_nested_network(selection_network_path) else {
 						log::error!("Could not get selected nodes in PointerUp");
@@ -1722,19 +1722,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						}
 					}
 
-					// Try expand the upstream chain for all layers if there is an eligible node
-					if !network_interface.is_read_only(selection_network_path)
-						&& let Some(network) = network_interface.nested_network(selection_network_path)
-					{
-						for layer in network
-							.nodes
-							.keys()
-							.filter(|node_id| network_interface.is_layer(node_id, selection_network_path))
-							.cloned()
-							.collect::<Vec<_>>()
-						{
-							network_interface.try_set_upstream_to_chain(&InputConnector::layer_secondary_input(layer), selection_network_path);
-						}
+					if drag_moved_nodes {
+						network_interface.snap_nodes_into_chains(selection_network_path);
 					}
 					responses.add(NodeGraphMessage::SendGraph);
 
@@ -1770,6 +1759,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 
 				self.drag_start = None;
+				self.drag_by_grip = false;
 				network_interface.finish_drag(selection_network_path);
 				self.begin_dragging = false;
 				self.nodes_added_in_drag = false;
@@ -2143,7 +2133,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			}
 			NodeGraphMessage::ShiftSelectedNodes { direction } => {
 				let positions_before = graph_view_overlay_open.then(|| Self::glide_positions(network_interface, selection_network_path));
-				network_interface.shift_selected_nodes(direction.offset(), self.keep_upstream_in_place, selection_network_path);
+				network_interface.shift_selected_nodes(direction.offset(), selection_network_path);
 
 				if let Some(positions_before) = positions_before {
 					self.begin_glide(positions_before, network_interface, selection_network_path, responses);
@@ -2153,7 +2143,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 			}
 			NodeGraphMessage::ShiftSelectedNodesByAmount { graph_delta } => {
-				network_interface.shift_selected_nodes(graph_delta, self.keep_upstream_in_place, selection_network_path);
+				network_interface.shift_selected_nodes(graph_delta, selection_network_path);
 
 				if graph_view_overlay_open {
 					responses.add(NodeGraphMessage::SendGraph);
@@ -2162,13 +2152,13 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 			}
 			NodeGraphMessage::DragSelectedNodes { offset } => {
-				let keep_upstream = self.keep_upstream_in_place;
-				if network_interface.drag_preview(selection_network_path) == (offset, keep_upstream) {
+				let on_contact = if self.drag_by_grip { OnContact::Stop } else { OnContact::Push };
+				if network_interface.drag_preview(selection_network_path) == (offset, on_contact) {
 					return;
 				}
 
 				let positions_before = graph_view_overlay_open.then(|| Self::glide_positions(network_interface, selection_network_path));
-				network_interface.drag_selected_nodes(offset, keep_upstream, selection_network_path);
+				network_interface.drag_selected_nodes(offset, on_contact, selection_network_path);
 
 				if let Some(positions_before) = positions_before {
 					let moved = self.begin_glide(positions_before, network_interface, selection_network_path, responses);
@@ -2750,6 +2740,7 @@ impl NodeGraphMessageHandler {
 		if self.drag_start.take().is_none() {
 			return false;
 		}
+		self.drag_by_grip = false;
 		network_interface.cancel_drag(network_path);
 		self.select_if_not_dragged = None;
 		self.nodes_added_in_drag = false;
@@ -3819,7 +3810,7 @@ impl Default for NodeGraphMessageHandler {
 			latest_left_press: None,
 			double_click_used_by_press: false,
 			dot_drag_out: None,
-			keep_upstream_in_place: false,
+			drag_by_grip: false,
 			box_selection: None,
 			drag_start_chain_nodes: Vec::new(),
 			wire_insertion_preview: None,

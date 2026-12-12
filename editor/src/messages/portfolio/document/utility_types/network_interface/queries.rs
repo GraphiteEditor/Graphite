@@ -399,42 +399,28 @@ impl NodeNetworkInterface {
 	pub fn copy_nodes<'a>(&'a self, new_ids: &'a HashMap<NodeId, NodeId>, network_path: &'a [NodeId]) -> impl Iterator<Item = (NodeId, NodeTemplate)> + 'a {
 		new_ids.iter().filter_map(move |(node_id, &new)| {
 			self.create_node_template(node_id, network_path).and_then(|mut node_template| {
-				// TODO: Get downstream connections from all outputs
-				let Some(has_selected_node_downstream) = self.with_outward_wires(network_path, |outward_wires| {
-					outward_wires.get(&OutputConnector::primary_output(*node_id)).is_some_and(|outputs| {
-						outputs
-							.iter()
-							.any(|input_connector| input_connector.node_id().is_some_and(|upstream_id| new_ids.contains_key(&upstream_id)))
-					})
-				}) else {
-					log::error!("Could not get outward wires in copy_nodes");
+				let Some(position) = self.position(node_id, network_path) else {
+					log::error!("Could not get position in copy_nodes");
 					return None;
 				};
-				// If the copied node does not have a downstream connection to another copied node, then set the position to absolute
-				if !has_selected_node_downstream {
-					let Some(position) = self.position(node_id, network_path) else {
-						log::error!("Could not get position in create_node_template");
-						return None;
-					};
-					match &mut node_template.node_type_metadata {
-						NodeTypePersistentMetadata::Layer(layer_metadata) => layer_metadata.position = LayerPosition::Absolute(position),
-						NodeTypePersistentMetadata::Node(node_metadata) => node_metadata.position = NodePosition::Absolute(position),
-					};
-				}
 
-				// Shift all absolute nodes 2 to the right and 2 down
-				// TODO: Remove 2x2 offset and replace with layout system to find space for new node
-				match &mut node_template.node_type_metadata {
-					NodeTypePersistentMetadata::Layer(layer_metadata) => {
-						if let LayerPosition::Absolute(position) = &mut layer_metadata.position {
-							*position += IVec2::new(2, 2)
-						}
-					}
-					NodeTypePersistentMetadata::Node(node_metadata) => {
-						if let NodePosition::Absolute(position) = &mut node_metadata.position {
-							*position += IVec2::new(2, 2)
-						}
-					}
+				// A copy sits where its original is drawn relative to the copies of the nodes reading it, measured from the left of them level with the highest,
+				// or else it starts a tree of its own 2 cells right of and below its original
+				let copied_reader_positions: Vec<IVec2> = self
+					.reading_nodes(node_id, network_path)
+					.into_iter()
+					.filter(|reader| new_ids.contains_key(reader))
+					.filter_map(|reader| self.position(&reader, network_path))
+					.collect();
+				let highest_reader = copied_reader_positions.iter().min_by_key(|reader_position| (reader_position.y, reader_position.x));
+				let leftmost_reader = copied_reader_positions.iter().map(|reader_position| reader_position.x).min();
+				let anchor = highest_reader.zip(leftmost_reader).map(|(highest, left)| IVec2::new(left, highest.y));
+				let beside_the_original = position + IVec2::new(2, 2);
+				match (&mut node_template.node_type_metadata, anchor) {
+					(NodeTypePersistentMetadata::Layer(layer_metadata), Some(anchor)) => layer_metadata.position = LayerPosition::Relative(position - anchor),
+					(NodeTypePersistentMetadata::Layer(layer_metadata), None) => layer_metadata.position = LayerPosition::Absolute(beside_the_original),
+					(NodeTypePersistentMetadata::Node(node_metadata), Some(anchor)) => node_metadata.position = NodePosition::Relative(position - anchor),
+					(NodeTypePersistentMetadata::Node(node_metadata), None) => node_metadata.position = NodePosition::Absolute(beside_the_original),
 				}
 
 				Some((new, self.map_ids(node_template, node_id, new_ids, network_path)))
