@@ -14,6 +14,8 @@ pub struct ExportDialogMessageHandler {
 	pub file_type: FileType,
 	pub scale_factor: f64,
 	pub bounds: ExportBounds,
+	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
+	pub text_as_outlines: bool,
 	pub artboards: HashMap<LayerNodeIdentifier, String>,
 	pub has_selection: bool,
 }
@@ -24,6 +26,7 @@ impl Default for ExportDialogMessageHandler {
 			file_type: Default::default(),
 			scale_factor: 1.,
 			bounds: Default::default(),
+			text_as_outlines: false,
 			artboards: Default::default(),
 			has_selection: false,
 		}
@@ -39,6 +42,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 			ExportDialogMessage::FileType { file_type } => self.file_type = file_type,
 			ExportDialogMessage::ScaleFactor { factor } => self.scale_factor = factor,
 			ExportDialogMessage::ExportBounds { bounds } => self.bounds = bounds,
+			ExportDialogMessage::TextAsOutlines { outlines } => self.text_as_outlines = outlines,
 
 			ExportDialogMessage::Submit => {
 				// Fall back to "All Artwork" if "Selection" was chosen but nothing is currently selected
@@ -57,6 +61,7 @@ impl MessageHandler<ExportDialogMessage, ExportDialogMessageContext<'_>> for Exp
 					file_type: self.file_type,
 					scale_factor: self.scale_factor,
 					bounds,
+					text_as_outlines: self.text_as_outlines,
 					artboard_name,
 					artboard_count: self.artboards.len(),
 				})
@@ -185,6 +190,28 @@ impl LayoutHolder for ExportDialogMessageHandler {
 			DropdownInput::new(entries).selected_index(Some(index as u32)).widget_instance(),
 		];
 
-		Layout(vec![LayoutGroup::row(export_type), LayoutGroup::row(resolution), LayoutGroup::row(export_area)])
+		// Only vector formats keep text as text, which raster formats draw as pixels either way
+		let keeps_text = self.file_type == FileType::Svg;
+		let text = vec![
+			TextLabel::new("Text").table_align(true).sizing(WidgetSizing::fixed(100)).widget_instance(),
+			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+			RadioInput::new(vec![
+				RadioEntryData::new("Editable")
+					.label("Editable")
+					.tooltip_label("Editable")
+					.tooltip_description("Keeps text as text, with the fonts it uses embedded, so it stays editable and selectable.")
+					.on_update(|_| ExportDialogMessage::TextAsOutlines { outlines: false }.into()),
+				RadioEntryData::new("Outlines")
+					.label("Outlines")
+					.tooltip_label("Outlines")
+					.tooltip_description("Converts text into the paths of its glyphs, which look the same anywhere without needing its fonts.")
+					.on_update(|_| ExportDialogMessage::TextAsOutlines { outlines: true }.into()),
+			])
+			.selected_index(Some(self.text_as_outlines as u32))
+			.disabled(!keeps_text)
+			.widget_instance(),
+		];
+
+		Layout(vec![LayoutGroup::row(export_type), LayoutGroup::row(resolution), LayoutGroup::row(export_area), LayoutGroup::row(text)])
 	}
 }
