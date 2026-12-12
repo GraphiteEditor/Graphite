@@ -152,13 +152,13 @@ fn render(
 
 			let mut draw = |scene: &mut VelloSceneBuilder| data.render_to_vello(scene, Default::default(), &render_params);
 			let texture = match executor.render_vello(footprint.resolution, footprint.transform, &mut draw) {
-				Ok(texture) => texture,
+				Ok(render) => render.texture,
 				// Leave the output transparent, at a size the GPU can hold, rather than taking down the editor
 				Err(error) => {
 					log::error!("Failed to render Vello scene: {error}");
 					let limit = glam::UVec2::splat(executor.context().device.limits().max_texture_dimension_2d);
 					match executor.render_vello(footprint.resolution.min(limit), footprint.transform, &mut |_| {}) {
-						Ok(texture) => texture,
+						Ok(render) => render.texture,
 						Err(error) => return Poll::error(error),
 					}
 				}

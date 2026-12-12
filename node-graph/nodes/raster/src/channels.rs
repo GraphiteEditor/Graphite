@@ -120,7 +120,8 @@ mod tests {
 		let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())?;
 		let list = core_types::list::List::new_from_item(graphic.clone());
 		let draw = &mut |scene: &mut rendering::vello_scene_builder::VelloSceneBuilder| list.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default());
-		let texture = executor.render_vello(size, DAffine2::IDENTITY, draw).expect("the graphic should render");
+		let render = executor.render_vello(size, DAffine2::IDENTITY, draw).expect("the graphic should render");
+		let texture = render.into_complete_texture().expect("the graphic should render in full");
 		let pixels = executor.read_texture_pixels(&texture).expect("the render should read back");
 		Some(pixels.as_chunks::<4>().0.to_vec())
 	}

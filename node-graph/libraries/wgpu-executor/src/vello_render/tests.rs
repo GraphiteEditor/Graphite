@@ -37,7 +37,8 @@ fn render_in_view(size: UVec2, view: DAffine2, mut draw: impl FnMut(&mut VelloSc
 	let executor = executor()?;
 	let _turn = take_turn();
 
-	let texture = executor.try_render_vello(size, view, &mut draw).unwrap_or_else(|error| panic!("Render failed: {error}"));
+	let render = executor.render_vello(size, view, &mut draw).unwrap_or_else(|error| panic!("Render failed: {error}"));
+	let texture = render.into_complete_texture().unwrap_or_else(|error| panic!("Render failed: {error}"));
 	let pixels = executor.read_texture_pixels(&texture).expect("Failed to read back the render");
 	Some(pixels.as_chunks::<4>().0.to_vec())
 }
@@ -65,7 +66,7 @@ fn render_precise_in_view(size: UVec2, view: DAffine2, mut draw: impl FnMut(&mut
 		failure
 	};
 	if let Some(failure) = failure {
-		panic!("Render failed: Vello GPU failed to render: {failure}");
+		panic!("Render failed: {failure}");
 	}
 
 	let bytes = executor.read_texture_pixels(&texture).expect("Failed to read back the render");
@@ -83,10 +84,8 @@ fn render_timed(size: UVec2, mut draw: impl FnMut(&mut VelloSceneBuilder)) -> Op
 	let _turn = take_turn();
 	let start = std::time::Instant::now();
 
-	let texture = match executor.try_render_vello(size, DAffine2::IDENTITY, &mut draw) {
-		Ok(texture) => texture,
-		Err(error) => panic!("Render failed: {error}"),
-	};
+	let render = executor.render_vello(size, DAffine2::IDENTITY, &mut draw).unwrap_or_else(|error| panic!("Render failed: {error}"));
+	let texture = render.into_complete_texture().unwrap_or_else(|error| panic!("Render failed: {error}"));
 	let pixels = executor.read_texture_pixels(&texture).expect("Failed to read back the render");
 
 	Some((pixels.as_chunks::<4>().0.to_vec(), start.elapsed()))
@@ -340,10 +339,10 @@ fn render_larger_than_the_texture_limit_is_refused() {
 	let Some(executor) = executor() else { return };
 	let limit = executor.context().device.limits().max_texture_dimension_2d;
 	let size = UVec2::new(limit + 100, 16);
-	let texture = executor.render_vello(size, DAffine2::IDENTITY, &mut |scene| {
+	let render = executor.render_vello(size, DAffine2::IDENTITY, &mut |scene| {
 		scene.fill(Fill::NonZero, Affine::IDENTITY, RED, None, &Rect::new(0., 0., 1e6, 1e6))
 	});
-	assert!(texture.is_err());
+	assert!(render.is_err());
 }
 
 #[test]
@@ -1205,7 +1204,9 @@ fn satins_reshape_each_cast_by_the_contour_before_comparing_them_on_the_gpu_and_
 			let _turn = take_turn();
 			let texture = executor
 				.render_vello(layout.size, layout.document_to_pixels, &mut |scene| map.draw(scene, &layout))
-				.expect("the map renders");
+				.expect("the map renders")
+				.into_complete_texture()
+				.expect("the map renders in full");
 			executor.read_texture_pixels(&texture).expect("the map reads back")
 		};
 		for (column, strength) in opaque_columns.into_iter().zip(strengths) {
@@ -13422,7 +13423,9 @@ fn masked_radius_blurs_after_a_blend_if_blur_the_full_strength_content_alike_on_
 		let _turn = take_turn();
 		let texture = executor
 			.render_vello(layout.size, layout.document_to_pixels, &mut |scene| map.draw(scene, &layout))
-			.expect("the map renders");
+			.expect("the map renders")
+			.into_complete_texture()
+			.expect("the map renders in full");
 		let pixels = executor.read_texture_pixels(&texture).expect("the map reads back");
 		let texel = layout.document_to_pixels.transform_point2(DVec2::splat(44.)).floor().as_uvec2();
 		pixels[((texel.y * layout.size.x + texel.x) * 4 + 3) as usize]

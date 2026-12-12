@@ -92,7 +92,7 @@ impl WgpuExecutor {
 	}
 
 	/// Renders the map or image for one placeholder, keeping as the `failure` the first error, which `placeholder_error` tells the purpose of.
-	/// A render Vello GPU left partly transparent is kept for a view to show, though its failure still fails an export.
+	/// A render lacking a part Vello GPU failed to render is kept for a view to show, though its failure still fails an export.
 	fn render_svg_placeholder(
 		&self,
 		size: UVec2,
@@ -101,13 +101,13 @@ impl WgpuExecutor {
 		placeholder_error: fn(CompleteRenderError) -> SvgPlaceholderError,
 		failure: &mut Option<SvgPlaceholderError>,
 	) -> Option<Texture> {
-		match self.render_vello_and_failure(size, view, draw) {
-			Ok((texture, partial_failure)) => {
-				// Vello GPU already logged what it left transparent
-				if let Some(partial_failure) = partial_failure {
-					failure.get_or_insert_with(|| placeholder_error(CompleteRenderError::Incomplete(partial_failure)));
+		match self.render_vello(size, view, draw) {
+			Ok(render) => {
+				// Vello GPU already logged what it failed to render
+				if let Some(partial_failure) = render.failure {
+					failure.get_or_insert_with(|| placeholder_error(partial_failure.into()));
 				}
-				Some(texture)
+				Some(render.texture)
 			}
 			Err(error) => {
 				record_failure(failure, placeholder_error(error.into()));
