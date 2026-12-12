@@ -10,8 +10,8 @@ use core_types::math::spread::spread_factors;
 use core_types::transform::{Footprint, Transform};
 use core_types::uuid::NodeId;
 use core_types::{
-	ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE, ATTR_OPACITY, ATTR_OPACITY_FILL,
-	ATTR_TRANSFORM, CloneVarArgs, Color, Context, Ctx, ExtractAll, InjectFootprint, OwnedContextImpl,
+	ATTR_BLEND_MODE, ATTR_CLIPPING_MASK, ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_GRADIENT_DIRECTION, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_START_CURVATURE,
+	ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM, CloneVarArgs, Color, Context, Ctx, ExtractAll, InjectFootprint, OwnedContextImpl,
 };
 use core_types::{Interrupt, NodeError};
 use glam::{DAffine2, DMat2, DVec2};
@@ -24,7 +24,7 @@ use kurbo::{Affine, BezPath, DEFAULT_ACCURACY, Line, ParamCurve, ParamCurveArcle
 use rand::{RngExt, SeedableRng};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use vector_types::gradient::{build_transform_with_y_preservation, initial_gradient_transform_for_bounding_box};
+use vector_types::gradient::{GradientDirection, GradientModel, build_transform_with_y_preservation, initial_gradient_transform_for_bounding_box};
 use vector_types::vector::SetVectorPaths;
 use vector_types::vector::algorithms::bezpath_algorithms::{
 	self, PoissonDiskError, PoissonDiskSampler, SampleCountError, TValue, bezpath_area_centroid_and_area, bezpath_length_centroid_and_length, eval_pathseg_euclidean, evaluate_bezpath, split_bezpath,
@@ -408,7 +408,7 @@ fn vary_cover_colors<T: VectorListIterMut>(
 }
 
 /// Applies a fill style to the vector content, giving an appearance to the area within the interior of the geometry.
-#[node_macro::node(category("Vector: Style"), icon("NodeFill"), path(graphene_core::vector), inspector("fill_inspector"), version(2))]
+#[node_macro::node(category("Vector: Style"), icon("NodeFill"), path(graphene_core::vector), inspector("fill_inspector"), version(3))]
 fn fill<V>(
 	_: impl Ctx,
 	/// The content with vector paths to apply the fill style to.
@@ -421,19 +421,22 @@ fn fill<V>(
 	_end_curvature: Item<f64>,
 	_has_transform: Item<bool>,
 	_transform: Item<DAffine2>,
+	_model: Item<GradientModel>,
+	_direction: Item<GradientDirection>,
 ) -> Item<V>
 where
 	Item<V>: VectorItemMut + Send,
 {
 	let (_start_curvature, _end_curvature) = (_start_curvature.into_element(), _end_curvature.into_element());
 	let (_has_transform, _transform) = (_has_transform.into_element(), *_transform.element());
+	let (_model, _direction) = (_model.into_element(), _direction.into_element());
 
 	let mut content = content;
 	// Keeping the wire envelope's attributes would nest the paint as a group, changing how it renders, so only its effects carry over
 	let mut paint = paint_with_envelope_effects(paint);
 
 	// Stamp the gradient styling inputs onto any gradient paint missing them, whether the paint arrived as a picker value or a wire
-	// TODO: Stop reading whether the gradient has curvatures or a transform, since an absent attribute should mean the same as its default.
+	// TODO: Stop reading whether the gradient has curvatures, a model, a direction, or a transform, since an absent attribute should mean the same as its default.
 	// These reads tell a gradient picked in a widget, which needs styling and placing, from a wired one carrying its own, until paint inputs can tell those apart by type.
 	let (needs_curvatures, needs_transform) = match &paint {
 		Graphic::Gradient(item) => (
@@ -443,6 +446,18 @@ where
 		Graphic::GradientList(list) => (
 			list.iter_attribute_values::<f64>(ATTR_GRADIENT_START_CURVATURE).is_none() && list.iter_attribute_values::<f64>(ATTR_GRADIENT_END_CURVATURE).is_none(),
 			list.iter_attribute_values::<DAffine2>(ATTR_TRANSFORM).is_none(),
+		),
+		_ => (false, false),
+	};
+	// The model and direction are stamped only when they differ from the default an absent attribute already reads as
+	let (needs_model, needs_direction) = match &paint {
+		Graphic::Gradient(item) => (
+			_model != GradientModel::default() && item.attribute::<GradientModel>(ATTR_GRADIENT_MODEL).is_none(),
+			_direction != GradientDirection::default() && item.attribute::<GradientDirection>(ATTR_GRADIENT_DIRECTION).is_none(),
+		),
+		Graphic::GradientList(list) => (
+			_model != GradientModel::default() && list.iter_attribute_values::<GradientModel>(ATTR_GRADIENT_MODEL).is_none(),
+			_direction != GradientDirection::default() && list.iter_attribute_values::<GradientDirection>(ATTR_GRADIENT_DIRECTION).is_none(),
 		),
 		_ => (false, false),
 	};
@@ -483,6 +498,12 @@ where
 			if let Some(transform) = stamped_transform {
 				item.set_attribute(ATTR_TRANSFORM, transform);
 			}
+			if needs_model {
+				item.set_attribute(ATTR_GRADIENT_MODEL, _model);
+			}
+			if needs_direction {
+				item.set_attribute(ATTR_GRADIENT_DIRECTION, _direction);
+			}
 		}
 		Graphic::GradientList(list) => {
 			if needs_curvatures {
@@ -496,6 +517,13 @@ where
 				for value in list.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
 					*value = transform;
 				}
+			}
+			if needs_model {
+				list.iter_attribute_values_mut_or_default::<GradientModel>(ATTR_GRADIENT_MODEL).for_each(|value| *value = _model);
+			}
+			if needs_direction {
+				list.iter_attribute_values_mut_or_default::<GradientDirection>(ATTR_GRADIENT_DIRECTION)
+					.for_each(|value| *value = _direction);
 			}
 		}
 		_ => {}
@@ -4942,6 +4970,51 @@ mod test {
 		};
 		let appearance = item.attribute::<Appearance>(ATTR_APPEARANCE).expect("the leaf should have gained an appearance");
 		assert!(appearance.has_painted_cover(Cover::Fill), "the fill of a rank-0 vector should be styled like a list element");
+	}
+
+	// Fill gives a gradient it paints its model and direction where the gradient lacks them, unless they're the defaults an absent one reads as
+	#[test]
+	fn fill_stamps_a_gradients_model_and_direction_only_where_missing() {
+		let filled = |gradient: Item<Gradient>, model: GradientModel, direction: GradientDirection| {
+			let square = create_vector_item(Rect::new(0., 0., 10., 10.).to_path(DEFAULT_ACCURACY), DAffine2::IDENTITY);
+			let filled = super::fill(
+				Footprint::default(),
+				square,
+				item(Graphic::Gradient(gradient)),
+				item(Color::BLACK),
+				item(Gradient::default()),
+				item(0.),
+				item(0.),
+				item(false),
+				item(DAffine2::IDENTITY),
+				item(model),
+				item(direction),
+			);
+			let appearance = filled.attribute::<Appearance>(ATTR_APPEARANCE).expect("the fill should give the square an appearance");
+			let Some(Graphic::Gradient(gradient)) = appearance.first_paint_of(Cover::Fill) else {
+				panic!("the fill should paint the gradient")
+			};
+			(
+				gradient.attribute::<GradientModel>(ATTR_GRADIENT_MODEL).copied(),
+				gradient.attribute::<GradientDirection>(ATTR_GRADIENT_DIRECTION).copied(),
+			)
+		};
+		let plain = item(Gradient::from(vec![Color::BLACK, Color::WHITE]));
+
+		assert_eq!(filled(plain.clone(), GradientModel::Standard, GradientDirection::Along), (None, None));
+		assert_eq!(
+			filled(plain.clone(), GradientModel::Apollonian, GradientDirection::Across),
+			(Some(GradientModel::Apollonian), Some(GradientDirection::Across))
+		);
+
+		// A gradient's own model and direction stay, even at their defaults
+		let own = plain
+			.with_attribute(ATTR_GRADIENT_MODEL, GradientModel::Standard)
+			.with_attribute(ATTR_GRADIENT_DIRECTION, GradientDirection::Along);
+		assert_eq!(
+			filled(own, GradientModel::Apollonian, GradientDirection::Across),
+			(Some(GradientModel::Standard), Some(GradientDirection::Along))
+		);
 	}
 
 	// Fill's automatic gradient placement measures rank-0 vector content instead of falling back to the unit box

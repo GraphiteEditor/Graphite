@@ -1951,6 +1951,14 @@ fn gradient_model(_: impl Ctx, gradient: Item<Gradient>, model: Item<vector_type
 	gradient
 }
 
+/// Sets which way the colors of each gradient in the input list run: Along, from the start contour to the end contour, or Across, around each contour.
+#[node_macro::node(category("Gradient"), icon("NodeGradientForm"))]
+fn gradient_direction(_: impl Ctx, gradient: Item<Gradient>, direction: Item<vector_types::GradientDirection>) -> Item<Gradient> {
+	let mut gradient = gradient;
+	gradient.set_attribute(core_types::ATTR_GRADIENT_DIRECTION, *direction.element());
+	gradient
+}
+
 /// Sets how each gradient in the input list extends past its endpoints: Pad, Reflect, Repeat, or Clear.
 #[node_macro::node(category("Gradient"), icon("NodeGradientSpread"))]
 fn gradient_spread(_: impl Ctx, gradient: Item<Gradient>, gradient_spread: Item<vector_types::GradientSpread>) -> Item<Gradient> {
