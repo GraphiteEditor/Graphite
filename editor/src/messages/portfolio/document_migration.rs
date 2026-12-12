@@ -2893,9 +2893,14 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		inputs_count = 9;
 	}
 
+	// The modern Stroke also has 10 inputs, so the Paint Order era is told apart by its paint order at 7 or its dash offset at 9,
+	// either of which may be wired, where the modern shape holds its dash pattern and paint mapping
+	let value_at = |index: usize| node.inputs.get(index).and_then(|input| input.as_value());
+	let is_paint_order_stroke = inputs_count == 10 && (matches!(value_at(7), Some(TaggedValue::PaintOrder(_))) || matches!(value_at(9), Some(TaggedValue::Number(_))));
+
 	// The Stroke node's "Paint Order" input was retired in favor of the relative order of the Fill and Stroke
 	// nodes in the chain, so the stored value becomes a topology rewrite that reorders the two nodes.
-	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::stroke::IDENTIFIER) && inputs_count == 10 {
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::stroke::IDENTIFIER) && is_paint_order_stroke {
 		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
 		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
 
@@ -4822,6 +4827,7 @@ mod tests {
 			.find(|node_id| document.network_interface.reference(node_id, &[]).as_ref() == Some(&stroke_reference))
 			.expect("a fresh shape should have a Stroke node in its chain");
 		let mut inputs = document.network_interface.document_node(&stroke_node_id, &[]).unwrap().inputs.clone();
+		inputs.truncate(graphene_std::vector::stroke::PaintMappingInput::INDEX);
 		inputs.insert(7, NodeInput::value(TaggedValue::PaintOrder(PaintOrder::StrokeBelow), false));
 		let mut legacy_stroke = NodeTemplate { inputs, ..Default::default() };
 		legacy_stroke.normalize_input_metadata();
@@ -4841,6 +4847,50 @@ mod tests {
 		};
 		let expected = original.iter().map(|(name, offset)| (swap_name(name), *offset)).collect::<Vec<_>>();
 		assert_eq!(chain_layout(&opened, layer), expected, "the migration should leave the layer's chain intact");
+	}
+
+	// The modern Stroke also has 10 inputs, which must not be mistaken for the retired "Paint Order" layout
+	#[tokio::test]
+	async fn opening_a_ten_input_stroke_keeps_its_inputs_and_paint_order() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_stroke_paint_order;
+		use crate::test_utils::test_prelude::*;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+		use graphene_std::vector::stroke::{DashPatternInput, PaintMappingInput};
+		use graphene_std::vector::style::PaintMapping;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Rectangle, 0., 0., 100., 100., ModifierKeys::empty()).await;
+		let document = editor.active_document_mut();
+		let layer = document.metadata().all_layers().next().unwrap().to_node();
+
+		let stroke_reference = DefinitionIdentifier::ProtoNode(graphene_std::vector::stroke::IDENTIFIER);
+		let stroke_node_id = document
+			.network_interface
+			.layer_chain_nodes(layer, &[])
+			.into_iter()
+			.find(|node_id| document.network_interface.reference(node_id, &[]).as_ref() == Some(&stroke_reference))
+			.expect("a fresh shape should have a Stroke node in its chain");
+
+		// A dashed stroke mapped along its path, whose dash pattern and paint mapping sit where the retired layout kept its paint order and dash offset
+		let dashed_along_path = [
+			(DashPatternInput::INDEX, TaggedValue::DashPattern(vec![4., 2.])),
+			(PaintMappingInput::INDEX, TaggedValue::PaintMapping(PaintMapping::Path)),
+		];
+		for (index, value) in dashed_along_path {
+			document
+				.network_interface
+				.set_input(&InputConnector::node_at_index(stroke_node_id, index), NodeInput::value(value, false), &[]);
+		}
+		let inputs = document.network_interface.document_node(&stroke_node_id, &[]).unwrap().inputs.clone();
+		assert_eq!(inputs.len(), 10, "the modern Stroke should have 10 inputs");
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+
+		let reopened = opened.network_interface.document_node(&stroke_node_id, &[]).expect("the Stroke node should still exist");
+		assert_eq!(reopened.inputs, inputs, "the Stroke node should keep its inputs");
+		assert_eq!(get_stroke_paint_order(LayerNodeIdentifier::new_unchecked(layer), &opened.network_interface), PaintOrder::StrokeAbove);
 	}
 
 	#[tokio::test]

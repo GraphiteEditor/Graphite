@@ -38,7 +38,7 @@ use graphene_std::vector::misc::{
 };
 use graphene_std::vector::style::{
 	FillChoice, Gradient, GradientDirection, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientRamp, GradientSettings, GradientSpace, GradientSpread, GradientStops,
-	StrokeAlign, StrokeCap, StrokeJoin, build_transform_with_y_preservation,
+	PaintMapping, StrokeAlign, StrokeCap, StrokeJoin, build_transform_with_y_preservation,
 };
 use graphene_std::vector::{QRCodeErrorCorrectionLevel, VectorModification};
 use graphene_std::{Artboard, BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, Graphic, MaskMode, MinimumMaximumMode, NoiseDistribution, Vector};
@@ -460,6 +460,7 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				Some(x) if id_is::<StrokeCap>(x) => enum_choice::<StrokeCap>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<StrokeJoin>(x) => enum_choice::<StrokeJoin>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<StrokeAlign>(x) => enum_choice::<StrokeAlign>().for_socket(default_info).inspector_row(),
+				Some(x) if id_is::<PaintMapping>(x) => enum_choice::<PaintMapping>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<ArcType>(x) => enum_choice::<ArcType>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<RowsOrColumns>(x) => enum_choice::<RowsOrColumns>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<TextAlign>(x) => enum_choice::<TextAlign>().for_socket(default_info).inspector_row(),
@@ -3860,6 +3861,9 @@ pub fn stroke_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> 
 	let dash_lengths = dash_pattern_widget(ParameterWidgetsInfo::new(node_id, DashPatternInput, true, context), TextInput::default().centered(true));
 	let number_input = disabled_number_input;
 	let dash_offset = number_widget(ParameterWidgetsInfo::new(node_id, DashOffsetInput, true, context), number_input);
+	let paint_mapping = enum_choice::<PaintMapping>()
+		.for_socket(ParameterWidgetsInfo::new(node_id, PaintMappingInput, true, context))
+		.inspector_row();
 
 	vec![
 		color,
@@ -3870,6 +3874,7 @@ pub fn stroke_inspector(node_id: NodeId, context: &mut NodeInspectorContext) -> 
 		LayoutGroup::row(miter_limit),
 		LayoutGroup::row(dash_lengths),
 		LayoutGroup::row(dash_offset),
+		paint_mapping,
 	]
 }
 

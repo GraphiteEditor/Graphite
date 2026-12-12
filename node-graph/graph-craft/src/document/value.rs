@@ -573,6 +573,7 @@ tagged_value! {
 	#[serde(alias = "LineJoin")]
 	StrokeJoin(vector::style::StrokeJoin),
 	StrokeAlign(vector::style::StrokeAlign),
+	PaintMapping(vector::style::PaintMapping),
 	#[serde(alias = "GradientType")] // TODO: Eventually remove this document upgrade code
 	GradientForm(vector::style::GradientForm),
 	GradientModel(vector::style::GradientModel),

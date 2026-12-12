@@ -7,7 +7,7 @@ use crate::messages::tool::common_functionality::graph_modification_utils;
 use crate::messages::tool::utility_types::DocumentToolData;
 use graphene_std::Color;
 use graphene_std::color::SRGBA8;
-use graphene_std::vector::style::{FillChoice, PaintOrder, StrokeAlign, StrokeCap, StrokeJoin};
+use graphene_std::vector::style::{FillChoice, PaintMapping, PaintOrder, StrokeAlign, StrokeCap, StrokeJoin};
 
 /// Color selector widgets seen in [`LayoutTarget::ToolOptions`] bar.
 pub struct ToolColorOptions {
@@ -242,6 +242,7 @@ impl DrawingToolState {
 			join_miter_limit: self.miter_limit.unwrap_or(defaults.miter_limit),
 			dash_lengths: self.dash_lengths.clone().unwrap_or_else(|| defaults.dash_lengths.clone()),
 			dash_offset: self.dash_offset.unwrap_or(defaults.dash_offset),
+			paint_mapping: PaintMapping::default(),
 			transform: glam::DAffine2::IDENTITY,
 		};
 		responses.add(GraphOperationMessage::StrokeSet { layer, color: Some(color), stroke });

@@ -1,6 +1,7 @@
 use crate::vello_adjustments::adjustment_run_hash;
 use crate::vello_effects::{EffectPasses, EffectTextures};
 use crate::vello_generators::GeneratorPasses;
+use crate::vello_path_chart::{PathChartOutput, PathChartPass};
 use crate::{RenderError, WgpuExecutor};
 use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
@@ -40,6 +41,7 @@ pub(crate) struct VelloRenderer {
 	alpha_conversion: AlphaConversion,
 	effect_passes: EffectPasses,
 	generator_passes: GeneratorPasses,
+	path_chart_pass: PathChartPass,
 	/// The format of content rendered for its effects and of the layers Vello GPU draws in, one of [`PRECISE_FORMATS`] or else [`TEXTURE_FORMAT`].
 	precise_format: wgpu::TextureFormat,
 }
@@ -109,6 +111,7 @@ impl VelloRenderer {
 			alpha_conversion: AlphaConversion::new(device),
 			effect_passes: EffectPasses::new(device, adapter),
 			generator_passes: GeneratorPasses::default(),
+			path_chart_pass: PathChartPass::new(precise_format),
 			precise_format,
 		}
 	}
@@ -593,6 +596,15 @@ impl ImageTextures {
 			// Effects results are premultiplied already
 			SceneImage::Rendered(texture) => return Some(texture.create_view(&wgpu::TextureViewDescriptor::default())),
 			SceneImage::Texture(_) => return None,
+			// Rendered anew each time, since it covers what's in view
+			SceneImage::ChartedGradient { gradient, pixels_to_stroke, size } => {
+				let texture = renderer
+					.path_chart_pass
+					.render(executor, queue, encoder, held, gradient, *pixels_to_stroke, *size, PathChartOutput::Paint);
+				let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+				held.push(texture);
+				return Some(view);
+			}
 		};
 
 		let texture = match self.textures.get(&key).and_then(|image_texture| image_texture.texture.upgrade()) {
@@ -611,11 +623,11 @@ impl ImageTextures {
 						let (pixels, width, height) = raster.to_flat_u8();
 						upload_pixels(executor, queue, &pixels, width, height, peniko::ImageAlphaType::Alpha, max_texture_size)?
 					}
-					SceneImage::Rendered(_) | SceneImage::Texture(_) | SceneImage::GeneratorTile { .. } => return None,
+					SceneImage::Rendered(_) | SceneImage::Texture(_) | SceneImage::GeneratorTile { .. } | SceneImage::ChartedGradient { .. } => return None,
 				};
 				let raster = match image {
 					SceneImage::Raster { raster, .. } => Some(raster.downgrade()),
-					SceneImage::Pixels(_) | SceneImage::Texture(_) | SceneImage::Rendered(_) | SceneImage::GeneratorTile { .. } => None,
+					SceneImage::Pixels(_) | SceneImage::Texture(_) | SceneImage::Rendered(_) | SceneImage::GeneratorTile { .. } | SceneImage::ChartedGradient { .. } => None,
 				};
 				self.textures.insert(
 					key.clone(),
