@@ -21,6 +21,7 @@ use crate::messages::tool::common_functionality::shape_editor::{
 	ClosestSegment, HandleSmoothness, OpposingHandleLengths, SelectedLayerState, SelectedPointsInfo, SelectionChange, SelectionShape, SelectionShapeType, ShapeState,
 };
 use crate::messages::tool::common_functionality::snap_session::{FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView, nudge_translation, snapping_hints};
+use crate::messages::tool::common_functionality::tap_or_hold::TapOrHold;
 use crate::messages::tool::common_functionality::utility_functions::{calculate_segment_angle, fit_handles_to_segment_pair, make_path_editable_is_allowed};
 use graphene_std::Color;
 use graphene_std::list::List;
@@ -96,14 +97,14 @@ pub enum PathToolMessage {
 		handle_drag_from_anchor: Key,
 		drag_restore_handle: Key,
 		segment_editing_modifier: Key,
+		smoothness_modifier: Key,
 	},
 	NudgeSelectedPoints {
 		delta_x: f64,
 		delta_y: f64,
 	},
 	PointerMove {
-		symmetric: Key,
-		toggle_smooth: Key,
+		smoothness_modifier: Key,
 		move_anchor_with_handles: Key,
 		snap_angle: Key,
 		lock_angle: Key,
@@ -112,8 +113,7 @@ pub enum PathToolMessage {
 		segment_editing_modifier: Key,
 	},
 	PointerOutsideViewport {
-		symmetric: Key,
-		toggle_smooth: Key,
+		smoothness_modifier: Key,
 		move_anchor_with_handles: Key,
 		snap_angle: Key,
 		lock_angle: Key,
@@ -581,14 +581,26 @@ struct Slide {
 	previous: Option<DVec2>,
 }
 
+/// A sharp pair of handles that holding Alt joins while it's held, and where the opposite handle goes back to once Alt is let go.
+#[derive(Clone, Copy, Debug)]
+struct TemporarilySymmetricHandles {
+	layer: LayerNodeIdentifier,
+	handles: [HandleId; 2],
+	opposite: HandleId,
+	/// The opposite handle's offset from its anchor, in layer space.
+	opposite_offset: DVec2,
+}
+
 #[derive(Default)]
 struct PathToolData {
 	lasso_polygon: Vec<DVec2>,
 	selection_mode: Option<SelectionMode>,
 	drag_start_pos: DVec2,
 	previous_mouse_position: DVec2,
-	toggle_smooth_debounce: bool,
+	/// Tapping the key breaks or smooths the handles, and holding it as the pointer moves makes them symmetric.
+	smoothness_tap_or_hold: TapOrHold,
 	opposing_handle_lengths: Option<OpposingHandleLengths>,
+	temporarily_symmetric: Option<TemporarilySymmetricHandles>,
 	/// Describes information about the selected point(s), if any, across one or multiple shapes and manipulator point types (anchor or handle).
 	/// The available information varies depending on whether `None`, `One`, or `Multiple` points are currently selected.
 	/// NOTE: It must be updated using `update_selection_status` to ensure `can_toggle_smoothness` stays synchronized with the current selection.
@@ -770,6 +782,7 @@ impl PathToolData {
 
 		self.double_click_handled = false;
 		self.opposing_handle_lengths = None;
+		self.temporarily_symmetric = None;
 
 		self.drag_start_pos = input.mouse.position;
 
@@ -1072,22 +1085,37 @@ impl PathToolData {
 		responses.add(OverlaysMessage::Draw);
 	}
 
-	fn update_smooth_handles(&mut self, symmetric: bool, toggle_smooth: bool, shape_editor: &mut ShapeState, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) -> bool {
+	fn update_smooth_handles(&mut self, symmetric: bool, toggle_smoothness: bool, shape_editor: &mut ShapeState, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) -> bool {
 		// Check whether the handles are smooth
 		let is_smooth = self.selection_status.handle_smoothness().is_some_and(|smoothness| smoothness != HandleSmoothness::Sharp);
 
-		// Check if the toggle_smooth key has just been pressed
-		if toggle_smooth && !self.toggle_smooth_debounce {
+		if toggle_smoothness {
 			self.opposing_handle_lengths = None;
 			if is_smooth {
 				shape_editor.break_selected_smooth_handles(&document.network_interface, responses);
 			} else {
 				shape_editor.convert_selected_manipulators_to_smooth_handles(responses, document);
 			}
-			self.toggle_smooth_debounce = true;
+
+			// The next tap and the hints read the new smoothness from the refreshed selection status
+			responses.add(PathToolMessage::SelectedPointUpdated);
 			return true;
 		}
-		self.toggle_smooth_debounce = toggle_smooth;
+
+		// Letting go of Alt breaks the pair the hold joined and puts the opposite handle back where it was
+		if !symmetric && let Some(held) = self.temporarily_symmetric.take() {
+			let TemporarilySymmetricHandles {
+				layer,
+				handles,
+				opposite,
+				opposite_offset,
+			} = held;
+			let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
+			responses.add(GraphOperationMessage::Vector { layer, modification_type });
+			let modification_type = opposite.set_relative_position(opposite_offset);
+			responses.add(GraphOperationMessage::Vector { layer, modification_type });
+			return true;
+		}
 
 		if symmetric && self.opposing_handle_lengths.is_none() {
 			if !is_smooth {
@@ -1102,22 +1130,30 @@ impl PathToolData {
 					return false;
 				};
 
-				// Check if handle has a pair (to ignore handles of edges of open paths)
-				if let Some(handle_pair) = vector.handle_pair_of(selected_handle_id) {
-					let opposite_handle_length = handle_pair.iter().filter(|&&h| h.to_manipulator_point() != selected_handle_id).find_map(|&h| {
-						let opp_handle_pos = vector.position_of(h.to_manipulator_point())?;
-						let opp_anchor_id = vector.anchor_of(h.to_manipulator_point())?;
-						let opp_anchor_pos = vector.position_from_id(opp_anchor_id)?;
-						Some((opp_handle_pos - opp_anchor_pos).length())
-					});
+				// A pair (rather than the handle at the end of an open path) is joined, so from the next move on the drag mirrors the opposite handle
+				if let Some(handles) = vector.handle_pair_of(selected_handle_id)
+					&& let Some((opposite, opposite_offset)) = handles.iter().filter(|&&h| h.to_manipulator_point() != selected_handle_id).find_map(|&h| {
+						let opposite_position = vector.position_of(h.to_manipulator_point())?;
+						let anchor_position = vector.position_from_id(vector.anchor_of(h.to_manipulator_point())?)?;
+						Some((h, opposite_position - anchor_position))
+					}) {
+					let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: true };
+					responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-					// A retracted opposite handle is joined to this one, so from the next move on the drag pulls the pair out symmetrically
-					if opposite_handle_length == Some(0.) {
-						let modification_type = VectorModificationType::SetSmoothPair { handles: handle_pair, smooth: true };
-						responses.add(GraphOperationMessage::Vector { layer, modification_type });
-						self.opposing_handle_lengths = Some(shape_editor.opposing_handle_lengths(document));
-						return true;
+					// A retracted opposite handle stays joined to the one pulling it out, while any other goes back once Alt is let go
+					if opposite_offset == DVec2::ZERO {
+						responses.add(PathToolMessage::SelectedPointUpdated);
+					} else {
+						self.temporarily_symmetric = Some(TemporarilySymmetricHandles {
+							layer,
+							handles,
+							opposite,
+							opposite_offset,
+						});
 					}
+
+					self.opposing_handle_lengths = Some(shape_editor.opposing_handle_lengths(document));
+					return true;
 				}
 			}
 			self.opposing_handle_lengths = Some(shape_editor.opposing_handle_lengths(document));
@@ -2022,8 +2058,11 @@ impl Fsm for PathToolFsmState {
 					handle_drag_from_anchor,
 					drag_restore_handle,
 					segment_editing_modifier,
+					smoothness_modifier,
 				},
 			) => {
+				tool_data.smoothness_tap_or_hold.begin_drag(input.keyboard.get(smoothness_modifier as usize));
+
 				let extend_selection = input.keyboard.get(extend_selection as usize);
 				let lasso_select = input.keyboard.get(lasso_select as usize);
 				let handle_drag_from_anchor = input.keyboard.get(handle_drag_from_anchor as usize);
@@ -2052,8 +2091,7 @@ impl Fsm for PathToolFsmState {
 			(
 				PathToolFsmState::Drawing { selection_shape },
 				PathToolMessage::PointerMove {
-					symmetric,
-					toggle_smooth,
+					smoothness_modifier,
 					move_anchor_with_handles,
 					snap_angle,
 					lock_angle,
@@ -2076,8 +2114,7 @@ impl Fsm for PathToolFsmState {
 				// Auto-panning
 				let messages = [
 					PathToolMessage::PointerOutsideViewport {
-						symmetric,
-						toggle_smooth,
+						smoothness_modifier,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
@@ -2087,8 +2124,7 @@ impl Fsm for PathToolFsmState {
 					}
 					.into(),
 					PathToolMessage::PointerMove {
-						symmetric,
-						toggle_smooth,
+						smoothness_modifier,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
@@ -2105,8 +2141,7 @@ impl Fsm for PathToolFsmState {
 			(
 				PathToolFsmState::Dragging(_),
 				PathToolMessage::PointerMove {
-					symmetric,
-					toggle_smooth,
+					smoothness_modifier,
 					move_anchor_with_handles,
 					snap_angle,
 					lock_angle,
@@ -2175,8 +2210,8 @@ impl Fsm for PathToolFsmState {
 					tool_data.prepare_slide(start, shape_editor, document);
 				}
 
-				let toggle_smooth_state = input.keyboard.get(toggle_smooth as usize);
-				let symmetric_state = input.keyboard.get(symmetric as usize);
+				let smoothness_tapped = tool_data.smoothness_tap_or_hold.update(input.keyboard.get(smoothness_modifier as usize), input.mouse.position);
+				let symmetric_state = tool_data.smoothness_tap_or_hold.held();
 				let lock_angle_state = input.keyboard.get(lock_angle as usize);
 				let snap_angle_state = input.keyboard.get(snap_angle as usize);
 
@@ -2185,7 +2220,7 @@ impl Fsm for PathToolFsmState {
 					tool_data.adjacent_anchor_offset = None;
 				}
 
-				if !tool_data.update_smooth_handles(symmetric_state, toggle_smooth_state, tool_action_data.shape_editor, tool_action_data.document, responses) {
+				if !tool_data.update_smooth_handles(symmetric_state, smoothness_tapped, tool_action_data.shape_editor, tool_action_data.document, responses) {
 					tool_data.drag(
 						symmetric_state,
 						lock_angle_state,
@@ -2201,8 +2236,7 @@ impl Fsm for PathToolFsmState {
 				// Auto-panning
 				let messages = [
 					PathToolMessage::PointerOutsideViewport {
-						toggle_smooth,
-						symmetric,
+						smoothness_modifier,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
@@ -2212,8 +2246,7 @@ impl Fsm for PathToolFsmState {
 					}
 					.into(),
 					PathToolMessage::PointerMove {
-						toggle_smooth,
-						symmetric,
+						smoothness_modifier,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
@@ -2287,8 +2320,7 @@ impl Fsm for PathToolFsmState {
 			(
 				state,
 				PathToolMessage::PointerOutsideViewport {
-					symmetric,
-					toggle_smooth,
+					smoothness_modifier,
 					move_anchor_with_handles,
 					snap_angle,
 					lock_angle,
@@ -2300,8 +2332,7 @@ impl Fsm for PathToolFsmState {
 				// Auto-panning
 				let messages = [
 					PathToolMessage::PointerOutsideViewport {
-						symmetric,
-						toggle_smooth,
+						smoothness_modifier,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
@@ -2311,8 +2342,7 @@ impl Fsm for PathToolFsmState {
 					}
 					.into(),
 					PathToolMessage::PointerMove {
-						symmetric,
-						toggle_smooth,
+						smoothness_modifier,
 						move_anchor_with_handles,
 						snap_angle,
 						lock_angle,
@@ -2621,6 +2651,12 @@ impl Fsm for PathToolFsmState {
 
 				if tool_data.temporary_smooth_handles {
 					tool_data.temporary_smooth_handles = false;
+				}
+
+				// Releasing the drag during Alt's hold keeps where it left the handles but leaves them sharp
+				if let Some(TemporarilySymmetricHandles { layer, handles, .. }) = tool_data.temporarily_symmetric.take() {
+					let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
+					responses.add(GraphOperationMessage::Vector { layer, modification_type });
 				}
 
 				if tool_data.handle_drag_toggle && drag_occurred {
@@ -3665,40 +3701,23 @@ fn update_dynamic_hints(
 				.push(HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()]));
 
 			let drag_anchor = HintInfo::keys([Key::Space], "Drag Anchor");
-			let toggle_group = match dragging_state.point_select_state {
-				PointSelectState::HandleNoPair | PointSelectState::HandleWithPair => {
-					// Only a handle with a partner across its anchor has one to swap to
-					let mut hints = Vec::new();
-					if dragging_state.point_select_state == PointSelectState::HandleWithPair {
-						hints.push(HintInfo::keys([Key::Tab], "Swap Dragged Handle"));
-					}
-					hints.push(HintInfo::keys(
-						[Key::KeyC],
-						if handle_smoothness.is_some_and(|smoothness| smoothness != HandleSmoothness::Sharp) {
-							"Break Handles"
-						} else {
-							"Smooth Handles"
-						},
-					));
-					hints
-				}
-				PointSelectState::Anchor => Vec::new(),
+
+			// Tab and Alt act on the handle's partner across its anchor, so a handle without one leaves them out
+			let has_partner = dragging_state.point_select_state == PointSelectState::HandleWithPair;
+			let toggle_group = if has_partner {
+				let is_smooth = handle_smoothness.is_some_and(|smoothness| smoothness != HandleSmoothness::Sharp);
+				vec![
+					HintInfo::keys([Key::Tab], "Swap Dragged Handle"),
+					HintInfo::keys([Key::Alt], if is_smooth { "Break Handles" } else { "Smooth Handles" }),
+				]
+			} else {
+				Vec::new()
 			};
 			let hold_group = match dragging_state.point_select_state {
-				PointSelectState::HandleNoPair => {
+				PointSelectState::HandleNoPair | PointSelectState::HandleWithPair => {
 					let mut hints = vec![];
-					if handle_smoothness != Some(HandleSmoothness::Sharp) {
-						hints.push(HintInfo::keys([Key::Alt], "Symmetric Handles"));
-					}
-					hints.push(HintInfo::keys([Key::Shift], "15° Increments"));
-					hints.push(HintInfo::keys([Key::Control], "Lock Angle"));
-					hints.push(drag_anchor);
-					hints
-				}
-				PointSelectState::HandleWithPair => {
-					let mut hints = vec![];
-					if handle_smoothness != Some(HandleSmoothness::Sharp) {
-						hints.push(HintInfo::keys([Key::Alt], "Symmetric Handles"));
+					if has_partner {
+						hints.push(HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Symmetric Handles"));
 					}
 					hints.push(HintInfo::keys([Key::Shift], "15° Increments"));
 					hints.push(HintInfo::keys([Key::Control], "Lock Angle"));
@@ -4380,6 +4399,7 @@ mod test_path_tool {
 		let shortened = SMOOTH_ANCHOR + DVec2::new(40., 0.);
 		press_at(&mut editor, RIGHT_HANDLE).await;
 		move_to(&mut editor, RIGHT_HANDLE + DVec2::new(-5., 0.), ModifierKeys::empty()).await;
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
 		move_to(&mut editor, shortened, ModifierKeys::ALT).await;
 		editor.left_mouseup(shortened.x, shortened.y, ModifierKeys::ALT).await;
 		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
@@ -4389,6 +4409,90 @@ mod test_path_tool {
 		editor.handle_message(PathToolMessage::NudgeSelectedPoints { delta_x: 0., delta_y: -10. }).await;
 		let [_, partner] = handle_and_partner(&editor, layer, handle);
 		assert!((partner.length() - 40.).abs() < 1e-6, "the nudge left the partner {} px long rather than 40 px", partner.length());
+	}
+
+	#[tokio::test]
+	async fn tapping_alt_while_dragging_a_handle_breaks_it_from_its_partner() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, handle) = select_right_handle_of_smooth_anchor(&mut editor).await;
+
+		// Alt is tapped with the pointer at rest partway through the drag
+		let raised = SMOOTH_ANCHOR + DVec2::new(0., -60.);
+		press_at(&mut editor, RIGHT_HANDLE).await;
+		move_to(&mut editor, RIGHT_HANDLE + DVec2::new(-5., 0.), ModifierKeys::empty()).await;
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
+		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
+		move_to(&mut editor, raised, ModifierKeys::empty()).await;
+		editor.left_mouseup(raised.x, raised.y, ModifierKeys::empty()).await;
+
+		let vector = editor.active_document().network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+		let handle_id = handle.as_handle().expect("the selected point should be a handle");
+		assert!(vector.other_smooth_handle(handle_id).is_none(), "tapping Alt should have broken the handles");
+	}
+
+	#[tokio::test]
+	async fn tapping_alt_again_in_the_same_drag_smooths_the_handles_back() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, handle) = select_right_handle_of_smooth_anchor(&mut editor).await;
+
+		// Alt is tapped twice with the pointer at rest, once to break the handles and again after moving to smooth them
+		let raised = SMOOTH_ANCHOR + DVec2::new(60., -60.);
+		press_at(&mut editor, RIGHT_HANDLE).await;
+		move_to(&mut editor, RIGHT_HANDLE + DVec2::new(-5., 0.), ModifierKeys::empty()).await;
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
+		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
+		move_to(&mut editor, raised, ModifierKeys::empty()).await;
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
+		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
+		editor.left_mouseup(raised.x, raised.y, ModifierKeys::empty()).await;
+
+		let [dragged, partner] = handle_and_partner(&editor, layer, handle);
+		assert!(dragged.angle_to(-partner).abs() < 1e-6, "the second tap should have put the handles back in line");
+	}
+
+	#[tokio::test]
+	async fn holding_alt_on_broken_handles_mirrors_the_partner_until_let_go() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, handle) = select_right_handle_of_smooth_anchor(&mut editor).await;
+
+		// The partner across the anchor, relative to it in viewport space, and whether the two are joined
+		let partner = |editor: &EditorTestUtils| {
+			let document = editor.active_document();
+			let vector = document.network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+			let to_viewport = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface);
+			let handles = vector.handle_pair_of(handle).expect("the handle should have a partner");
+			let partner = handles.into_iter().find(|other| other.to_manipulator_point() != handle).expect("the pair should hold another handle");
+			let position = vector.position_of(partner.to_manipulator_point()).expect("the partner should exist");
+			(to_viewport.transform_point2(position) - SMOOTH_ANCHOR, vector.other_smooth_handle(partner).is_some())
+		};
+
+		// The handles are broken by a tap, then Alt is held through a swing and let go before the drag ends
+		let raised = SMOOTH_ANCHOR + DVec2::new(0., -80.);
+		let released = SMOOTH_ANCHOR + DVec2::new(80., 0.);
+		press_at(&mut editor, RIGHT_HANDLE).await;
+		move_to(&mut editor, RIGHT_HANDLE + DVec2::new(-5., 0.), ModifierKeys::empty()).await;
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
+		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
+		move_to(&mut editor, SMOOTH_ANCHOR + DVec2::new(60., -60.), ModifierKeys::ALT).await;
+		move_to(&mut editor, raised, ModifierKeys::ALT).await;
+
+		let (held, _) = partner(&editor);
+		assert!(held.distance(DVec2::new(0., 80.)) < 1e-6, "holding Alt should have mirrored the partner, which is at {held:?}");
+
+		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
+		move_to(&mut editor, released, ModifierKeys::empty()).await;
+		editor.left_mouseup(released.x, released.y, ModifierKeys::empty()).await;
+
+		let (let_go, joined) = partner(&editor);
+		assert!(
+			let_go.distance(DVec2::new(-100., 0.)) < 1e-6,
+			"letting go of Alt should have put the partner back, but it's at {let_go:?}"
+		);
+		assert!(!joined, "letting go of Alt should have left the handles broken");
 	}
 
 	#[tokio::test]

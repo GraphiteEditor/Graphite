@@ -15,6 +15,7 @@ use crate::messages::tool::common_functionality::resize::translation_transform_s
 use crate::messages::tool::common_functionality::shape_editor::{HandleSmoothness, ShapeState};
 use crate::messages::tool::common_functionality::snap_session::{FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
+use crate::messages::tool::common_functionality::tap_or_hold::TapOrHold;
 use crate::messages::tool::common_functionality::utility_functions::{calculate_segment_angle, closest_point, is_almost_smooth, should_extend};
 use crate::messages::tool::utility_types::DocumentToolData;
 use glam::DMat2;
@@ -78,16 +79,14 @@ pub enum PenToolMessage {
 	},
 	PointerMove {
 		snap_angle: Key,
-		break_handle: Key,
+		smoothness_modifier: Key,
 		lock_angle: Key,
-		toggle_smooth: Key,
 		move_anchor_with_handles: Key,
 	},
 	PointerOutsideViewport {
 		snap_angle: Key,
-		break_handle: Key,
+		smoothness_modifier: Key,
 		lock_angle: Key,
-		toggle_smooth: Key,
 		move_anchor_with_handles: Key,
 	},
 	/// Sent once the document has reverted a history step and the graph has re-evaluated, so an in-progress drawing rewinds to the previous anchor.
@@ -114,7 +113,8 @@ pub enum PenToolMessage {
 enum PenToolFsmState {
 	#[default]
 	Ready,
-	DraggingHandle(HandleSmoothness),
+	/// The smoothness is absent while the dragged handle has no opposite handle for Alt to act on.
+	DraggingHandle(Option<HandleSmoothness>),
 	PlacingAnchor,
 	GRSHandle,
 }
@@ -355,8 +355,7 @@ impl ToolTransition for PenTool {
 struct ModifierState {
 	snap_angle: bool,
 	lock_angle: bool,
-	break_handle: bool,
-	toggle_smooth: bool,
+	smoothness_modifier: bool,
 	move_anchor_with_handles: bool,
 }
 #[derive(Clone, Debug)]
@@ -443,7 +442,7 @@ struct PenToolData {
 
 	previous_handle_start_pos: DVec2,
 	previous_handle_end_pos: Option<DVec2>,
-	toggle_smooth_debounce: bool,
+	smoothness_tap_or_hold: TapOrHold,
 	grs_handles_smooth: bool,
 	alt_pressed: bool,
 	space_pressed: bool,
@@ -452,7 +451,7 @@ struct PenToolData {
 	/// Tracks whether to switch from `HandleSmoothness::Smooth` to `HandleSmoothness::Sharp`
 	/// after releasing Ctrl, specifically when Ctrl was held before the handle was dragged from the anchor.
 	switch_to_sharp_on_ctrl_release: bool,
-	/// To prevent showing cursor when `KeyC` is pressed when handles are swapped.
+	/// Keeps the cursor hidden through each pointer move, including those sent by key presses, while the handles are swapped.
 	handle_swapped: bool,
 	/// Prevents conflicts when the handle's angle is already locked and it passes near the anchor,
 	/// avoiding unintended direction changes. Specifically handles the case where a handle is being dragged,
@@ -464,8 +463,12 @@ struct PenToolData {
 	suppress_snap_angle: bool,
 	path_closed: bool,
 
-	/// How the opposite handle follows the dragged one. 'C' toggles between sharp and smooth, and holding 'Alt' swaps symmetric and smooth.
+	/// How the opposite handle follows the dragged one. Tapping Alt toggles between sharp and smooth, and holding it while moving makes them symmetric (or asymmetric if already symmetric).
 	handle_smoothness: HandleSmoothness,
+	/// The smoothness that tapping Alt broke from, which tapping it again goes back to.
+	smoothness_before_break: Option<HandleSmoothness>,
+	/// Whether the dragged handle has an opposite handle across its anchor.
+	has_opposite_handle: bool,
 	prior_segment_layer: Option<LayerNodeIdentifier>,
 	current_layer: Option<LayerNodeIdentifier>,
 	prior_segment_endpoint: Option<PointId>,
@@ -566,7 +569,7 @@ impl PenToolData {
 	}
 
 	/// Reads the modifier key states, applying the post-undo/redo angle-lock and angle-snap suppression.
-	fn read_modifiers(&mut self, input: &InputPreprocessorMessageHandler, snap_angle: Key, break_handle: Key, lock_angle: Key, toggle_smooth: Key, move_anchor_with_handles: Key) -> ModifierState {
+	fn read_modifiers(&mut self, input: &InputPreprocessorMessageHandler, snap_angle: Key, smoothness_modifier: Key, lock_angle: Key, move_anchor_with_handles: Key) -> ModifierState {
 		let lock_angle_held = input.keyboard.key(lock_angle);
 		if self.suppress_lock_angle && !lock_angle_held {
 			self.suppress_lock_angle = false;
@@ -580,8 +583,7 @@ impl PenToolData {
 		ModifierState {
 			snap_angle: snap_angle_held && !self.suppress_snap_angle,
 			lock_angle: lock_angle_held && !self.suppress_lock_angle,
-			break_handle: input.keyboard.key(break_handle),
-			toggle_smooth: input.keyboard.key(toggle_smooth),
+			smoothness_modifier: input.keyboard.key(smoothness_modifier),
 			move_anchor_with_handles: input.keyboard.key(move_anchor_with_handles),
 		}
 	}
@@ -638,6 +640,41 @@ impl PenToolData {
 
 	fn update_handle_type(&mut self, handle_type: TargetHandle) {
 		self.handle_type = handle_type;
+	}
+
+	fn dragging_handle_state(&self) -> PenToolFsmState {
+		PenToolFsmState::DraggingHandle(self.has_opposite_handle.then_some(self.handle_smoothness))
+	}
+
+	fn update_has_opposite_handle(&mut self, vector: &VectorGeometry) {
+		let opposite = self.get_opposite_handle_type(self.handle_type, vector);
+		self.has_opposite_handle = self.target_handle_position(opposite, vector).is_some();
+	}
+
+	/// Breaks the handles apart, or puts them back to following each other as they did before the break.
+	fn toggle_handle_smoothness(&mut self, vector: Option<&VectorGeometry>) {
+		if self.handle_smoothness != HandleSmoothness::Sharp {
+			self.smoothness_before_break = Some(self.handle_smoothness);
+			self.handle_smoothness = HandleSmoothness::Sharp;
+			return;
+		}
+
+		let last_segment = self.prior_segment;
+		if let Some(latest) = self.latest_point_mut() {
+			latest.in_segment = last_segment;
+		}
+
+		// A retracted opposite handle has no length of its own to keep, so it mirrors the dragged one instead
+		let opposite_retracted = vector.is_some_and(|vector| {
+			let opposite = self.get_opposite_handle_type(self.handle_type, vector);
+			self.target_handle_position(opposite, vector)
+				.is_some_and(|position| position.distance_squared(self.next_point) < f64::EPSILON)
+		});
+		self.handle_smoothness = match self.smoothness_before_break.take() {
+			_ if opposite_retracted => HandleSmoothness::Symmetric,
+			Some(smoothness) => smoothness,
+			None => HandleSmoothness::Smooth,
+		};
 	}
 
 	fn update_target_handle_pos(&mut self, handle_type: TargetHandle, anchor_pos: DVec2, responses: &mut VecDeque<Message>, delta: DVec2, layer: LayerNodeIdentifier) {
@@ -1069,7 +1106,7 @@ impl PenToolData {
 		self.next_point += delta;
 
 		let Some(latest) = self.latest_point_mut() else {
-			return Some(PenToolFsmState::DraggingHandle(self.handle_smoothness));
+			return Some(self.dragging_handle_state());
 		};
 
 		latest.pos += delta;
@@ -1079,7 +1116,7 @@ impl PenToolData {
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
 		responses.add(OverlaysMessage::Draw);
-		Some(PenToolFsmState::DraggingHandle(self.handle_smoothness))
+		Some(self.dragging_handle_state())
 	}
 
 	fn move_anchor_and_handles(&mut self, delta: DVec2, layer: LayerNodeIdentifier, responses: &mut VecDeque<Message>, vector: &VectorGeometry) {
@@ -1119,19 +1156,21 @@ impl PenToolData {
 		responses: &mut VecDeque<Message>,
 		layer: Option<LayerNodeIdentifier>,
 	) -> Option<PenToolFsmState> {
-		let symmetric = (self.handle_smoothness == HandleSmoothness::Smooth && self.modifiers.break_handle) || (self.handle_smoothness == HandleSmoothness::Symmetric && !self.modifiers.break_handle);
+		let swap_symmetry = self.smoothness_tap_or_hold.held();
+		let symmetric = if self.handle_smoothness == HandleSmoothness::Symmetric { !swap_symmetry } else { swap_symmetry };
 		let document = view.document;
 		let Some(layer) = layer else {
-			return Some(PenToolFsmState::DraggingHandle(self.handle_smoothness));
+			return Some(self.dragging_handle_state());
 		};
 		let vector = document.network_interface.compute_modified_vector(layer)?;
+		self.update_has_opposite_handle(&vector);
 		let viewport_to_document = document.metadata().document_to_viewport.inverse();
 		let mut mouse_pos = mouse;
 
 		// Handles pressing Space to drag anchor and its handles
 		if self.modifiers.move_anchor_with_handles {
 			let Some(delta) = self.space_anchor_handle_snap(snap_session, view, transform, mouse, &vector) else {
-				return Some(PenToolFsmState::DraggingHandle(self.handle_smoothness));
+				return Some(self.dragging_handle_state());
 			};
 
 			if self.moving_start_point() {
@@ -1145,14 +1184,14 @@ impl PenToolData {
 				*handle += delta;
 				if !self.path_closed {
 					responses.add(OverlaysMessage::Draw);
-					return Some(PenToolFsmState::DraggingHandle(self.handle_smoothness));
+					return Some(self.dragging_handle_state());
 				};
 			}
 
 			self.move_anchor_and_handles(delta, layer, responses, &vector);
 
 			responses.add(OverlaysMessage::Draw);
-			return Some(PenToolFsmState::DraggingHandle(self.handle_smoothness));
+			return Some(self.dragging_handle_state());
 		}
 
 		match self.handle_type {
@@ -1189,12 +1228,13 @@ impl PenToolData {
 			}
 			HandleSmoothness::Sharp => {
 				self.handles_smooth = false;
+				self.adjust_handle_length(responses, layer, &vector);
 			}
 		}
 
 		if distance < 20. && self.handle_smoothness == HandleSmoothness::Sharp && self.modifiers.lock_angle && !self.angle_locked {
 			let Some(endpoint) = self.prior_segment_endpoint else {
-				return Some(PenToolFsmState::DraggingHandle(self.handle_smoothness));
+				return Some(self.dragging_handle_state());
 			};
 			self.set_lock_angle(&vector, endpoint, self.prior_segment);
 			self.switch_to_sharp_on_ctrl_release = true;
@@ -1206,16 +1246,17 @@ impl PenToolData {
 
 		responses.add(OverlaysMessage::Draw);
 
-		Some(PenToolFsmState::DraggingHandle(self.handle_smoothness))
+		Some(self.dragging_handle_state())
 	}
 
 	/// Mirrors the opposite handle or locks its length.
 	fn adjust_handle_length(&mut self, responses: &mut VecDeque<Message>, layer: LayerNodeIdentifier, vector: &VectorGeometry) {
 		let opposite_handle_type = self.get_opposite_handle_type(self.handle_type, vector);
+		let swap_symmetry = self.smoothness_tap_or_hold.held();
 		match self.handle_smoothness {
-			HandleSmoothness::Smooth => {
-				if self.modifiers.break_handle {
-					// Store handle for later restoration only when Alt is first pressed
+			HandleSmoothness::Smooth | HandleSmoothness::Sharp => {
+				if swap_symmetry {
+					// Store handle for later restoration only when the hold begins
 					if !self.alt_pressed {
 						self.previous_handle_end_pos = self.target_handle_position(opposite_handle_type, vector);
 						self.alt_pressed = true;
@@ -1236,14 +1277,13 @@ impl PenToolData {
 				}
 			}
 			HandleSmoothness::Symmetric => {
-				if !self.modifiers.break_handle {
+				if !swap_symmetry {
 					let Some(new_position) = self.target_handle_position(self.handle_type, vector).map(|handle| self.next_point * 2. - handle) else {
 						return;
 					};
 					self.update_target_handle_pos(opposite_handle_type, self.next_point, responses, new_position, layer);
 				}
 			}
-			HandleSmoothness::Sharp => {}
 		}
 	}
 
@@ -1729,9 +1769,8 @@ impl Fsm for PenToolFsmState {
 				responses.add(OverlaysMessage::Draw);
 				responses.add(PenToolMessage::PointerMove {
 					snap_angle: Key::Control,
-					break_handle: Key::Alt,
+					smoothness_modifier: Key::Alt,
 					lock_angle: Key::Shift,
-					toggle_smooth: Key::KeyC,
 					move_anchor_with_handles: Key::Space,
 				});
 
@@ -1755,9 +1794,8 @@ impl Fsm for PenToolFsmState {
 				responses.add(OverlaysMessage::Draw);
 				responses.add(PenToolMessage::PointerMove {
 					snap_angle: Key::Control,
-					break_handle: Key::Alt,
+					smoothness_modifier: Key::Alt,
 					lock_angle: Key::Shift,
-					toggle_smooth: Key::KeyC,
 					move_anchor_with_handles: Key::Space,
 				});
 
@@ -1870,7 +1908,7 @@ impl Fsm for PenToolFsmState {
 						overlay_context.dashed_line(anchor_start, next_anchor, None, None, Some(4.), Some(4.), Some(0.5));
 					}
 
-					if self == PenToolFsmState::DraggingHandle(tool_data.handle_smoothness) && valid(next_anchor, handle_end) && display_handles {
+					if matches!(self, PenToolFsmState::DraggingHandle(_)) && valid(next_anchor, handle_end) && display_handles {
 						// Draw the handle circle for the currently-being-dragged-out incoming handle (opposite the one currently being dragged out)
 						let selected = tool_data.handle_type == TargetHandle::PreviewInHandle;
 						if display_handles {
@@ -1895,13 +1933,13 @@ impl Fsm for PenToolFsmState {
 					}
 				}
 
-				if self == PenToolFsmState::DraggingHandle(tool_data.handle_smoothness) && valid(next_anchor, next_handle_start) && display_handles {
+				if matches!(self, PenToolFsmState::DraggingHandle(_)) && valid(next_anchor, next_handle_start) && display_handles {
 					// Draw the handle circle for the currently-being-dragged-out outgoing handle (the one currently being dragged out, under the user's cursor)
 					let selected = tool_data.handle_type == TargetHandle::FuturePreviewOutHandle;
 					overlay_context.manipulator_handle(next_handle_start, selected, None);
 				}
 
-				if self == PenToolFsmState::DraggingHandle(tool_data.handle_smoothness) && display_anchors {
+				if matches!(self, PenToolFsmState::DraggingHandle(_)) && display_anchors {
 					// Draw the anchor square for the most recently placed anchor
 					overlay_context.manipulator_anchor(next_anchor, false, None);
 				}
@@ -1972,6 +2010,8 @@ impl Fsm for PenToolFsmState {
 				responses.add(DocumentMessage::StartTransaction);
 				responses.add(DocumentMessage::NameInteraction { action: "Drew a Path Segment".into() });
 				tool_data.handle_smoothness = HandleSmoothness::Sharp;
+				tool_data.smoothness_before_break = None;
+				tool_data.smoothness_tap_or_hold.begin_drag(tool_data.modifiers.smoothness_modifier);
 
 				// Get the closest point and the segment it is on
 				let append = input.keyboard.key(append_to_selected);
@@ -1985,8 +2025,14 @@ impl Fsm for PenToolFsmState {
 				let drawn_layer = tool_data.create_initial_point(document, input, viewport, responses, tool_options, global_tool_data, append, shape_editor, start);
 				tool_data.begin_snapping_gesture(snap_session, view, Some(drawn_layer));
 
+				// A new layer has no vector yet, and its first anchor has no opposite handle anyway
+				tool_data.has_opposite_handle = false;
+				if let Some(vector) = document.network_interface.compute_modified_vector(drawn_layer) {
+					tool_data.update_has_opposite_handle(&vector);
+				}
+
 				// Enter the dragging handle state while the mouse is held down, allowing the user to move the mouse and position the handle
-				PenToolFsmState::DraggingHandle(tool_data.handle_smoothness)
+				tool_data.dragging_handle_state()
 			}
 			(_, PenToolMessage::AddPointLayerPosition { layer, viewport }) => {
 				tool_data.add_point_layer_position(document, responses, layer, viewport);
@@ -2002,6 +2048,8 @@ impl Fsm for PenToolFsmState {
 			}
 			(PenToolFsmState::PlacingAnchor, PenToolMessage::DragStart { .. }) => {
 				tool_data.remember_before_press();
+				tool_data.smoothness_before_break = None;
+				tool_data.smoothness_tap_or_hold.begin_drag(tool_data.modifiers.smoothness_modifier);
 
 				// The anchor goes where its preview is shown for where the pointer is pressed
 				tool_data.place_anchor(snap_session, view, transform, input.mouse.position, responses);
@@ -2057,6 +2105,10 @@ impl Fsm for PenToolFsmState {
 					let pressed = (document.metadata().document_to_viewport * transform).transform_point2(tool_data.next_point);
 					tool_data.place_anchor(snap_session, view, transform, pressed, responses);
 					tool_data.begin_snapping_gesture(snap_session, view, Some(layer));
+
+					if let Some(vector) = document.network_interface.compute_modified_vector(layer) {
+						tool_data.update_has_opposite_handle(&vector);
+					}
 				}
 
 				// The input held back during the wait follows the press
@@ -2064,7 +2116,7 @@ impl Fsm for PenToolFsmState {
 					responses.add(held);
 				}
 
-				PenToolFsmState::DraggingHandle(tool_data.handle_smoothness)
+				tool_data.dragging_handle_state()
 			}
 			(PenToolFsmState::PlacingAnchor, PenToolMessage::RemovePreviousHandle) => {
 				if let Some(last_point) = tool_data.latest_point_mut() {
@@ -2143,31 +2195,19 @@ impl Fsm for PenToolFsmState {
 				PenToolFsmState::DraggingHandle(_),
 				PenToolMessage::PointerMove {
 					snap_angle,
-					break_handle,
+					smoothness_modifier,
 					lock_angle,
-					toggle_smooth,
 					move_anchor_with_handles,
 				},
 			) => {
-				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, break_handle, lock_angle, toggle_smooth, move_anchor_with_handles);
+				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, smoothness_modifier, lock_angle, move_anchor_with_handles);
 
-				if tool_data.modifiers.toggle_smooth && !tool_data.toggle_smooth_debounce {
-					tool_data.handle_smoothness = match tool_data.handle_smoothness {
-						HandleSmoothness::Sharp => {
-							let last_segment = tool_data.prior_segment;
-							if let Some(latest) = tool_data.latest_point_mut() {
-								latest.in_segment = last_segment;
-							}
-							HandleSmoothness::Smooth
-						}
-						HandleSmoothness::Smooth | HandleSmoothness::Symmetric => HandleSmoothness::Sharp,
-					};
-					tool_data.toggle_smooth_debounce = true;
+				let tapped = tool_data.smoothness_tap_or_hold.update(tool_data.modifiers.smoothness_modifier, input.mouse.position);
+				let vector = layer.and_then(|layer| document.network_interface.compute_modified_vector(layer));
+				if tapped {
+					tool_data.toggle_handle_smoothness(vector.as_ref());
 				}
-
-				let Some(vector) = layer.and_then(|layer| document.network_interface.compute_modified_vector(layer)) else {
-					return self;
-				};
+				let Some(vector) = vector else { return self };
 
 				if tool_data.modifiers.move_anchor_with_handles && !tool_data.space_pressed {
 					let reference_handle = if tool_data.path_closed {
@@ -2190,10 +2230,6 @@ impl Fsm for PenToolFsmState {
 					tool_data.anchor_slide.clear();
 				}
 
-				if !tool_data.modifiers.toggle_smooth {
-					tool_data.toggle_smooth_debounce = false;
-				}
-
 				if !tool_data.modifiers.lock_angle {
 					tool_data.angle_locked = false;
 				}
@@ -2209,17 +2245,15 @@ impl Fsm for PenToolFsmState {
 				let messages = [
 					PenToolMessage::PointerOutsideViewport {
 						snap_angle,
-						break_handle,
+						smoothness_modifier,
 						lock_angle,
-						toggle_smooth,
 						move_anchor_with_handles,
 					}
 					.into(),
 					PenToolMessage::PointerMove {
 						snap_angle,
-						break_handle,
+						smoothness_modifier,
 						lock_angle,
-						toggle_smooth,
 						move_anchor_with_handles,
 					}
 					.into(),
@@ -2232,15 +2266,14 @@ impl Fsm for PenToolFsmState {
 				PenToolFsmState::PlacingAnchor,
 				PenToolMessage::PointerMove {
 					snap_angle,
-					break_handle,
+					smoothness_modifier,
 					lock_angle,
-					toggle_smooth,
 					move_anchor_with_handles,
 				},
 			) => {
 				tool_data.switch_to_sharp_on_ctrl_release = false;
 				tool_data.alt_pressed = false;
-				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, break_handle, lock_angle, toggle_smooth, move_anchor_with_handles);
+				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, smoothness_modifier, lock_angle, move_anchor_with_handles);
 				// Don't end the path if the anchor can't be resolved this frame
 				let state = tool_data.place_anchor(snap_session, view, transform, input.mouse.position, responses).unwrap_or(self);
 
@@ -2248,17 +2281,15 @@ impl Fsm for PenToolFsmState {
 				let messages = [
 					PenToolMessage::PointerOutsideViewport {
 						snap_angle,
-						break_handle,
+						smoothness_modifier,
 						lock_angle,
-						toggle_smooth,
 						move_anchor_with_handles,
 					}
 					.into(),
 					PenToolMessage::PointerMove {
 						snap_angle,
-						break_handle,
+						smoothness_modifier,
 						lock_angle,
-						toggle_smooth,
 						move_anchor_with_handles,
 					}
 					.into(),
@@ -2284,13 +2315,12 @@ impl Fsm for PenToolFsmState {
 				PenToolFsmState::Ready,
 				PenToolMessage::PointerMove {
 					snap_angle,
-					break_handle,
+					smoothness_modifier,
 					lock_angle,
-					toggle_smooth,
 					move_anchor_with_handles,
 				},
 			) => {
-				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, break_handle, lock_angle, toggle_smooth, move_anchor_with_handles);
+				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, smoothness_modifier, lock_angle, move_anchor_with_handles);
 
 				// Show where a press would start the path
 				let pointer = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
@@ -2318,9 +2348,8 @@ impl Fsm for PenToolFsmState {
 				state,
 				PenToolMessage::PointerOutsideViewport {
 					snap_angle,
-					break_handle,
+					smoothness_modifier,
 					lock_angle,
-					toggle_smooth,
 					move_anchor_with_handles,
 				},
 			) => {
@@ -2328,17 +2357,15 @@ impl Fsm for PenToolFsmState {
 				let messages = [
 					PenToolMessage::PointerOutsideViewport {
 						snap_angle,
-						break_handle,
+						smoothness_modifier,
 						lock_angle,
-						toggle_smooth,
 						move_anchor_with_handles,
 					}
 					.into(),
 					PenToolMessage::PointerMove {
 						snap_angle,
-						break_handle,
+						smoothness_modifier,
 						lock_angle,
-						toggle_smooth,
 						move_anchor_with_handles,
 					}
 					.into(),
@@ -2443,7 +2470,7 @@ impl Fsm for PenToolFsmState {
 				]),
 				snapping_hints(),
 			]),
-			PenToolFsmState::DraggingHandle(mode) => {
+			PenToolFsmState::DraggingHandle(handle_smoothness) => {
 				let mut dragging_hint_data = HintData(Vec::new());
 				dragging_hint_data.0.push(HintGroup(vec![
 					HintInfo::mouse(MouseMotion::Rmb, ""),
@@ -2451,28 +2478,20 @@ impl Fsm for PenToolFsmState {
 					HintInfo::keys([Key::Enter], "End Path"),
 				]));
 
-				let mut toggle_group = match mode {
-					HandleSmoothness::Sharp => {
-						vec![HintInfo::keys([Key::KeyC], "Smooth Handles")]
-					}
-					HandleSmoothness::Symmetric | HandleSmoothness::Smooth => {
-						vec![HintInfo::keys([Key::KeyC], "Break Handles")]
-					}
+				// Alt is left out while there's no opposite handle for it to act on
+				let mut toggle_group = match handle_smoothness {
+					Some(HandleSmoothness::Sharp) => vec![HintInfo::keys([Key::Alt], "Smooth Handles")],
+					Some(HandleSmoothness::Symmetric | HandleSmoothness::Smooth) => vec![HintInfo::keys([Key::Alt], "Break Handles")],
+					None => Vec::new(),
 				};
 				toggle_group.push(HintInfo::keys([Key::Tab], "Swap Dragged Handle"));
 
-				let mut common_hints = vec![HintInfo::keys([Key::Shift], "15° Increments"), HintInfo::keys([Key::Control], "Lock Angle")];
-				let mut hold_group = match mode {
-					HandleSmoothness::Sharp => common_hints,
-					HandleSmoothness::Symmetric => {
-						common_hints.push(HintInfo::keys([Key::Alt], "Asymmetric Handles"));
-						common_hints
-					}
-					HandleSmoothness::Smooth => {
-						common_hints.push(HintInfo::keys([Key::Alt], "Symmetric Handles"));
-						common_hints
-					}
-				};
+				let mut hold_group = vec![HintInfo::keys([Key::Shift], "15° Increments"), HintInfo::keys([Key::Control], "Lock Angle")];
+				match handle_smoothness {
+					Some(HandleSmoothness::Symmetric) => hold_group.push(HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Asymmetric Handles")),
+					Some(HandleSmoothness::Smooth | HandleSmoothness::Sharp) => hold_group.push(HintInfo::keys_and_mouse([Key::Alt], MouseMotion::LmbDrag, "Symmetric Handles")),
+					None => {}
+				}
 				hold_group.push(HintInfo::keys([Key::Space], "Drag Anchor"));
 
 				dragging_hint_data.0.push(HintGroup(toggle_group));
@@ -3656,6 +3675,100 @@ mod test_pen_tool {
 		let smooth_pairs = vector.smooth_pairs();
 		assert_eq!(smooth_pairs.len(), 1, "Only C should be smooth, but the smooth pairs are {smooth_pairs:?}");
 		assert!(smooth_pairs[0] == pair || smooth_pairs[0] == [pair[1], pair[0]], "C's handles aren't smooth: {smooth_pairs:?}");
+	}
+
+	#[tokio::test]
+	async fn tapping_alt_while_pulling_out_handles_breaks_them() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// C's handles are pulled out, then Alt is tapped with the pointer at rest before the drag swings away
+		let swung = C + DVec2::new(40., 30.);
+		click_pen(&mut editor, A).await;
+		click_pen(&mut editor, B).await;
+		press_and_drag(&mut editor, C, C + DVec2::new(40., 0.)).await;
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
+		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
+		editor.move_mouse(swung.x, swung.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(swung.x, swung.y, ModifierKeys::empty()).await;
+		click_pen(&mut editor, D).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		let (_, vector) = drawn_path(&editor).expect("Expected a drawn path");
+		let smooth_pairs = vector.smooth_pairs();
+		assert!(smooth_pairs.is_empty(), "Tapping Alt should have left C sharp, but the smooth pairs are {smooth_pairs:?}");
+	}
+
+	/// The handles reaching out from the drawn path's anchor at a viewport position, relative to it in viewport space.
+	fn handles_of_anchor_at(editor: &EditorTestUtils, position: DVec2) -> Vec<DVec2> {
+		let (layer, vector) = drawn_path(editor).expect("Expected a drawn path");
+		let to_viewport = editor.active_document().metadata().transform_to_viewport(layer);
+		let anchor = vector
+			.anchor_points()
+			.find(|&point| vector.position_from_id(point).is_some_and(|anchor| to_viewport.transform_point2(anchor).distance(position) < 1e-6))
+			.expect("Expected an anchor at the position");
+
+		vector
+			.all_connected(anchor)
+			.filter_map(|handle| vector.position_of(handle.to_manipulator_point()))
+			.map(|handle| to_viewport.transform_point2(handle) - position)
+			.collect()
+	}
+
+	fn assert_handles_of_anchor_at(editor: &EditorTestUtils, position: DVec2, expected: [DVec2; 2]) {
+		let handles = handles_of_anchor_at(editor, position);
+		let found = |handle: DVec2| handles.iter().any(|found| found.distance(handle) < 1e-6);
+		assert!(expected.into_iter().all(found), "Expected the handles {expected:?}, but found {handles:?}");
+	}
+
+	async fn tap_alt(editor: &mut EditorTestUtils) {
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
+		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
+	}
+
+	#[tokio::test]
+	async fn tapping_alt_again_while_pulling_out_handles_makes_them_symmetric_again() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// C's handles are broken, the dragged one swings away, and then they're put back together
+		let swung = C + DVec2::new(60., 30.);
+		let released = C + DVec2::new(50., 20.);
+		click_pen(&mut editor, A).await;
+		click_pen(&mut editor, B).await;
+		press_and_drag(&mut editor, C, C + DVec2::new(40., 0.)).await;
+		tap_alt(&mut editor).await;
+		editor.move_mouse(swung.x, swung.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		tap_alt(&mut editor).await;
+		editor.move_mouse(released.x, released.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(released.x, released.y, ModifierKeys::empty()).await;
+		click_pen(&mut editor, D).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		assert_handles_of_anchor_at(&editor, C, [DVec2::new(50., 20.), DVec2::new(-50., -20.)]);
+	}
+
+	#[tokio::test]
+	async fn holding_alt_on_broken_handles_mirrors_them_until_let_go() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// C's handles are broken with the incoming one left 40 px back, then Alt is held through a swing and let go
+		let swung = C + DVec2::new(60., 30.);
+		let released = C + DVec2::new(50., 20.);
+		click_pen(&mut editor, A).await;
+		click_pen(&mut editor, B).await;
+		press_and_drag(&mut editor, C, C + DVec2::new(40., 0.)).await;
+		tap_alt(&mut editor).await;
+		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
+		editor.move_mouse(swung.x, swung.y, ModifierKeys::ALT, MouseKeys::LEFT).await;
+		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
+		editor.move_mouse(released.x, released.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor.left_mouseup(released.x, released.y, ModifierKeys::empty()).await;
+		click_pen(&mut editor, D).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		assert_handles_of_anchor_at(&editor, C, [DVec2::new(50., 20.), DVec2::new(-40., 0.)]);
 	}
 
 	#[tokio::test]
