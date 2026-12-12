@@ -6912,7 +6912,7 @@ fn svgs_draw_content_with_effects_svg_cannot_express_as_images_the_gpu_renders()
 
 	// Its image replaces the markup standing in for it
 	let mut svg = render.svg.to_svg_string();
-	futures::executor::block_on(executor.resolve_deferred_svg_images(&mut svg, &mut Vec::new(), rendered));
+	futures::executor::block_on(executor.resolve_deferred_svg_images(&mut svg, &mut Vec::new(), rendered)).expect("the image reads back");
 	assert!(svg.contains("data:image/png;base64,") && !svg.contains("deferred-image"), "{svg}");
 }
 
@@ -8480,7 +8480,7 @@ fn svgs_draw_warps_on_groups_of_endless_content_as_the_gpu_does_masking_them_onc
 
 		// Nothing in the SVG masks the image again
 		let mut svg = render.svg.to_svg_string();
-		futures::executor::block_on(executor.resolve_deferred_svg_images(&mut svg, &mut Vec::new(), rendered));
+		futures::executor::block_on(executor.resolve_deferred_svg_images(&mut svg, &mut Vec::new(), rendered)).expect("the image reads back");
 		assert!(svg.contains("data:image/png;base64,") && !svg.contains("mask="), "{effects:?} draws {svg}");
 	}
 }
@@ -12749,4 +12749,422 @@ fn blend_ifs_fade_a_layer_once_it_blends_by_a_mode_vello_lacks() {
 			assert!((shown[channel] - expected).abs() * 255. <= 3., "column {x} shows {shown:?} rather than {expected} in channel {channel}");
 		}
 	}
+}
+
+/// The pixels of each image the GPU renders for an SVG's deferred content in the `view`, with the transform placing its unit square where its placeholder sits.
+fn svg_image_pixels(executor: &WgpuExecutor, render: &rendering::SvgRender, view: core_types::transform::Footprint) -> Vec<(DAffine2, UVec2, Vec<u8>)> {
+	let _turn = take_turn();
+	let rendered = executor.render_deferred_svg_images(&render.deferred_images, view);
+	rendered
+		.iter()
+		.map(|(placement, texture)| {
+			let pixels = executor.read_texture_pixels(texture).expect("Failed to read back the image");
+			(placement.transform, UVec2::new(texture.width(), texture.height()), pixels)
+		})
+		.collect()
+}
+
+#[test]
+fn svg_generators_are_placeholders_the_gpu_fills_as_vello_draws_them() {
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::{Item, List};
+	use core_types::transform::Footprint;
+	use glam::DVec2;
+	use graphic_types::{Generator, Graphic};
+	use rendering::deferred_image::DeferredContent;
+	use rendering::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
+
+	let Some(executor) = executor() else { return };
+
+	// Noise turned and scaled across a 64 pixel view
+	let mut generator = Item::new_from_element(Generator::Noise).with_attribute(ATTR_TRANSFORM, DAffine2::from_angle(0.3) * DAffine2::from_scale(DVec2::splat(1.5)));
+	noise_settings().stamp(&mut generator);
+	let generators = List::new_from_item(generator);
+	let size = UVec2::splat(64);
+	let view = Footprint {
+		transform: DAffine2::IDENTITY,
+		resolution: size,
+		..Default::default()
+	};
+
+	// SVG draws none of the pattern's pixels itself, only markers standing for the GPU's image of it
+	let mut render = SvgRender::new();
+	let export = RenderParams {
+		for_export: true,
+		view: Some(view),
+		..Default::default()
+	};
+	generators.render_svg(&mut render, &export);
+	let svg = render.svg.to_svg_string();
+	assert!(svg.contains("<!--deferred-image-") && !svg.contains("<image"), "{svg}");
+	assert!(matches!(render.deferred_images[..], [ref image] if matches!(image.content, DeferredContent::Item(Graphic::Generator(_)))));
+
+	// The image covers the view pixel for pixel, holding what Vello draws of the generator there
+	let [(placement, image_size, image_pixels)] = &svg_image_pixels(executor, &render, view)[..] else {
+		panic!("expected one image")
+	};
+	assert_eq!((*placement, *image_size), (DAffine2::from_scale(size.as_dvec2()), size));
+	let Some(drawn) = render_in_view(size, DAffine2::IDENTITY, |scene| generators.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+		return;
+	};
+	let worst = image_pixels.iter().zip(drawn.as_flattened()).map(|(image, drawn)| image.abs_diff(*drawn)).max().unwrap_or(0);
+	assert!(worst <= 1, "the image differs from Vello's render by up to {worst} levels");
+
+	// Read back, the image replaces its markers
+	let mut svg = svg;
+	let renders = executor.render_svg_placeholders(&render.effect_maps, &render.deferred_images, view);
+	futures::executor::block_on(executor.substitute_svg_placeholders(&mut svg, &mut Vec::new(), renders)).expect("the maps and images read back");
+	assert!(svg.contains("data:image/png;base64,") && !svg.contains("deferred-image"), "{svg}");
+}
+
+#[test]
+fn svg_paints_with_effects_needing_the_gpu_fill_their_patterns_with_its_render() {
+	use core_types::Color as GraphicColor;
+	use core_types::list::{ATTR_APPEARANCE, List};
+	use core_types::transform::Footprint;
+	use glam::DVec2;
+	use graphic_types::vector_types::vector::style::StrokeAlign;
+	use graphic_types::{Appearance, Coverage, Effect, EffectOperation, Graphic, Vector, stamp_effect};
+	use rendering::deferred_image::DeferredContent;
+	use rendering::{Render, RenderParams, SvgRender};
+	use vello_gpu::kurbo::Shape;
+
+	let Some(executor) = executor() else { return };
+
+	let filled = |rect: Rect, paint: Graphic| {
+		let mut item = Vector::item_from_bezpath(&rect.to_path(0.1));
+		item.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), paint));
+		item
+	};
+	let size = UVec2::splat(64);
+	let view = Footprint {
+		transform: DAffine2::IDENTITY,
+		resolution: size,
+		..Default::default()
+	};
+	let export = RenderParams {
+		for_export: true,
+		view: Some(view),
+		..Default::default()
+	};
+
+	// A view-filling rectangle painted with a white square at its middle, edged by a 4 pixel outside outline or a shadow cast 4 pixels left
+	let outline = EffectOperation::Outline {
+		paint: GraphicColor::BLACK.into(),
+		blend_mode: BlendMode::Normal,
+		weight: 4.,
+		align: StrokeAlign::Outside,
+		contour_gradient: false,
+	};
+	for (name, effect) in [("outline", outline), ("shadow", drop_shadow(GraphicColor::BLACK, DVec2::new(-4., 0.), 0., 0.))] {
+		let mut square = filled(Rect::new(20., 20., 44., 44.), Graphic::ColorList(List::new_from_element(GraphicColor::WHITE)));
+		stamp_effect(&mut square, Effect::new(&effect));
+		let paint = Graphic::VectorList(List::new_from_item(square));
+		let shape = List::new_from_item(filled(Rect::new(0., 0., 64., 64.), paint));
+
+		// The paint's pattern holds markers standing for the GPU's image of the whole paint, which no map of its effect could reach inside the pattern
+		let mut render = SvgRender::new();
+		shape.render_svg(&mut render, &export);
+		let [image] = &render.deferred_images[..] else {
+			panic!("{name}: expected the paint's image, got {}", render.deferred_images.len())
+		};
+		assert!(matches!(image.content, DeferredContent::Item(Graphic::VectorList(_))), "{name}");
+		let pattern = render.svg_defs.split("<pattern").nth(1).unwrap_or_default();
+		assert!(pattern.contains("<!--deferred-image-") && render.effect_maps.is_empty(), "{name}: {}", render.svg_defs);
+
+		// The image draws the effect 2 pixels left of the square, beside the white within it, as Vello draws the shape
+		let [(placement, image_size, image_pixels)] = &svg_image_pixels(executor, &render, view)[..] else {
+			panic!("{name}: expected one image")
+		};
+		assert_eq!((*placement, *image_size), (DAffine2::from_scale(size.as_dvec2()), size), "{name}");
+		let image_pixel = |x: u32, y: u32| pixel(image_pixels.as_chunks::<4>().0, size, x, y);
+		assert_eq!(image_pixel(18, 32), [0, 0, 0, 255], "{name} beside the square");
+		assert_eq!(image_pixel(32, 32), [255, 255, 255, 255], "{name}: the square");
+		let Some(drawn) = render_in_view(size, DAffine2::IDENTITY, |scene| shape.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+			return;
+		};
+		let worst = image_pixels.iter().zip(drawn.as_flattened()).map(|(image, drawn)| image.abs_diff(*drawn)).max().unwrap_or(0);
+		assert!(worst <= 1, "{name}: the image differs from Vello's render of the shape by up to {worst} levels");
+	}
+}
+
+#[test]
+fn svg_paint_overlays_and_outlines_take_paints_only_the_gpu_draws_as_its_maps() {
+	use core_types::Color as GraphicColor;
+	use core_types::list::{ATTR_APPEARANCE, Item, List};
+	use core_types::transform::Footprint;
+	use graphic_types::effects::EffectCapture;
+	use graphic_types::vector_types::vector::style::StrokeAlign;
+	use graphic_types::{Appearance, Coverage, Effect, EffectOperation, Generator, Graphic, Vector, stamp_effect};
+	use rendering::{Render, RenderParams, SvgRender};
+	use vello_gpu::kurbo::Shape;
+
+	let Some(executor) = executor() else { return };
+
+	let mut generator = Item::new_from_element(Generator::Noise);
+	noise_settings().stamp(&mut generator);
+	let noise = Graphic::GeneratorList(List::new_from_item(generator));
+	let size = UVec2::splat(64);
+	let view = Footprint {
+		transform: DAffine2::IDENTITY,
+		resolution: size,
+		..Default::default()
+	};
+	let export = RenderParams {
+		for_export: true,
+		view: Some(view),
+		..Default::default()
+	};
+
+	// A white square painted over by the noise, or outlined with it, which embedded markup can't draw
+	let overlay = EffectOperation::PaintOverlay {
+		paint: noise.clone(),
+		blend_mode: BlendMode::Normal,
+		opacity: 100.,
+	};
+	let outline = EffectOperation::Outline {
+		paint: noise.clone(),
+		blend_mode: BlendMode::Normal,
+		weight: 4.,
+		align: StrokeAlign::Outside,
+		contour_gradient: false,
+	};
+	let Some(drawn_noise) = render_in_view(size, DAffine2::IDENTITY, |scene| noise.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+		return;
+	};
+	for (name, effect) in [("paint overlay", overlay), ("outline", outline)] {
+		let mut square = Vector::item_from_bezpath(&Rect::new(20., 20., 44., 44.).to_path(0.1));
+		square.set_attribute(
+			ATTR_APPEARANCE,
+			Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(GraphicColor::WHITE))),
+		);
+		stamp_effect(&mut square, Effect::new(&effect));
+		let mut render = SvgRender::new();
+		List::new_from_item(square).render_svg(&mut render, &export);
+
+		// The filter takes the paint as the GPU's map of it, which holds the noise as Vello draws it
+		let paint_maps: Vec<_> = render.effect_maps.iter().filter(|map| map.capture.plane == EffectCapture::DRAWN_PAINT_PLANE).cloned().collect();
+		assert_eq!(paint_maps.len(), 1, "{name}: {}", render.svg_defs);
+		assert!(!render.svg_defs.contains("data:image/svg+xml"), "{name} embeds no markup of the paint: {}", render.svg_defs);
+		let (placement, texture) = {
+			let _turn = take_turn();
+			let rendered = executor.render_effect_maps(&paint_maps, view);
+			let [(placement, texture)] = &rendered[..] else { panic!("{name}: expected one map") };
+			(placement.transform, texture.clone())
+		};
+		let map_pixels = executor.read_texture_pixels(&texture).unwrap();
+		let map_size = UVec2::new(texture.width(), texture.height());
+		let origin = placement.transform_point2(glam::DVec2::ZERO).round().as_uvec2();
+		for (x, y) in [(32, 32), (24, 40), (40, 22)] {
+			let mapped = pixel(map_pixels.as_chunks::<4>().0, map_size, x - origin.x, y - origin.y);
+			let expected = pixel(&drawn_noise, size, x, y);
+			assert!(mapped.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1), "{name} at ({x}, {y}): {mapped:?} against {expected:?}");
+		}
+	}
+}
+
+/// What Vello draws in the `view` of the SVG export of `content`, finished as an export is with the GPU's renders in place of its placeholders, then read back in as graphics.
+fn finished_svg_drawn(executor: &WgpuExecutor, content: &impl rendering::Render, view: core_types::transform::Footprint) -> Option<Vec<[u8; 4]>> {
+	use rendering::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
+
+	let export = RenderParams {
+		for_export: true,
+		view: Some(view),
+		..Default::default()
+	};
+	let mut render = SvgRender::new();
+	content.render_svg(&mut render, &export);
+	let (effect_maps, deferred_images) = (render.effect_maps.clone(), render.deferred_images.clone());
+	render.wrap_with_transform(view.transform, Some(view.resolution.as_dvec2()));
+	let mut svg = render.svg.to_svg_string();
+
+	let renders = {
+		let _turn = take_turn();
+		executor.render_svg_placeholders(&effect_maps, &deferred_images, view)
+	};
+	futures::executor::block_on(executor.substitute_svg_placeholders(&mut svg, &mut Vec::new(), renders)).expect("the maps and images read back");
+	assert!(svg.contains("data:image/png;base64,") && !svg.contains("deferred-image"), "the placeholders should be filled: {svg}");
+
+	let graphics = svg_convert::convert(&svg, &svg_convert::Options::default()).expect("the finished SVG should parse");
+	render_in_view(view.resolution, DAffine2::IDENTITY, |scene| {
+		graphics.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())
+	})
+}
+
+/// How many of the pixels a finished SVG draws differ from those Vello `drawn` by more than `tolerance` in any channel, with the largest difference.
+/// Pixels Vello covers only partly are left out, since the shapes clipping the SVG's paints cover the edges in another way.
+fn pixels_differing(finished: &[[u8; 4]], drawn: &[[u8; 4]], tolerance: u8) -> (usize, u8) {
+	let compared = finished.iter().zip(drawn).filter(|(_, drawn)| [0, 255].contains(&drawn[3]));
+	let differences = compared.map(|(finished, drawn)| finished.iter().zip(drawn).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0));
+	differences.fold((0, 0), |(count, worst), difference| (count + usize::from(difference > tolerance), worst.max(difference)))
+}
+
+#[test]
+fn svg_paints_the_gpu_draws_whole_keep_the_frame_of_the_shape_they_fill() {
+	use core_types::Color as GraphicColor;
+	use core_types::list::{ATTR_APPEARANCE, Item, List};
+	use core_types::transform::Footprint;
+	use glam::DVec2;
+	use graphic_types::vector_types::gradient::{Gradient, GradientStop};
+	use graphic_types::{Appearance, Coverage, Effect, EffectOperation, Graphic, Vector, stamp_effect};
+	use rendering::deferred_image::DeferredContent;
+	use rendering::{Render, RenderParams, SvgRender};
+	use vello_gpu::kurbo::Shape;
+
+	let Some(executor) = executor() else { return };
+
+	// A gradient pixelated in a group, which SVG takes as the GPU's image of the whole paint, filling a square turned and partly out of view
+	let stops = [(0., GraphicColor::RED), (1., GraphicColor::BLUE)].map(|(position, color)| GradientStop { position, midpoint: 0.5, color });
+	let mut gradient = Item::new_from_element(Gradient::new(stops)).with_attribute(core_types::ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(60.)));
+	stamp_effect(&mut gradient, Effect::new(&EffectOperation::Pixelate { cell_size: 7., offset: DVec2::ZERO }));
+	let paint = Graphic::GraphicList(List::new_from_element(Graphic::Gradient(gradient)));
+	let mut square = Vector::item_from_bezpath(&Rect::new(0., 0., 60., 60.).to_path(0.1));
+	square.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), paint));
+	square.set_attribute(core_types::ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(30., -10.)) * DAffine2::from_angle(0.4));
+	let shape = List::new_from_item(square);
+	let view = Footprint {
+		transform: DAffine2::IDENTITY,
+		resolution: UVec2::splat(64),
+		..Default::default()
+	};
+
+	let mut render = SvgRender::new();
+	let export = RenderParams {
+		for_export: true,
+		view: Some(view),
+		..Default::default()
+	};
+	shape.render_svg(&mut render, &export);
+	let [image] = &render.deferred_images[..] else {
+		panic!("expected the paint's image, got {}: {}", render.deferred_images.len(), render.svg_defs)
+	};
+	assert!(matches!(image.content, DeferredContent::Item(Graphic::GraphicList(_))), "{}", render.svg_defs);
+
+	// The finished SVG draws the cells where Vello does, clipped to the square
+	let Some(finished) = finished_svg_drawn(executor, &shape, view) else { return };
+	let Some(drawn) = render_in_view(view.resolution, DAffine2::IDENTITY, |scene| shape.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
+		return;
+	};
+	let (differing, worst) = pixels_differing(&finished, &drawn, 2);
+	assert_eq!(differing, 0, "pixels differ from Vello's render, by up to {worst} levels");
+}
+
+#[test]
+fn svg_gpu_images_draw_as_the_gpus_render_alone_or_as_paints() {
+	use core_types::list::{ATTR_APPEARANCE, Item, List};
+	use core_types::transform::Footprint;
+	use glam::DVec2;
+	use graphic_types::raster_types::Raster;
+	use graphic_types::{Appearance, Coverage, Graphic, Vector};
+	use rendering::{Render, RenderParams};
+	use vello_gpu::kurbo::Shape;
+	use wgpu::util::DeviceExt;
+
+	let Some(executor) = executor() else { return };
+
+	// A 2 by 2 image of four colors, which only the GPU holds
+	let descriptor = wgpu::TextureDescriptor {
+		label: Some("svg_gpu_image_test"),
+		size: wgpu::Extent3d {
+			width: 2,
+			height: 2,
+			depth_or_array_layers: 1,
+		},
+		mip_level_count: 1,
+		sample_count: 1,
+		dimension: wgpu::TextureDimension::D2,
+		format: wgpu::TextureFormat::Rgba8Unorm,
+		usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+		view_formats: &[],
+	};
+	let texels = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]];
+	let texture = {
+		let _turn = take_turn();
+		let queue = executor.context().queue.lock();
+		(executor.context().device).create_texture_with_data(&queue, &descriptor, wgpu::util::TextureDataOrder::LayerMajor, texels.as_flattened())
+	};
+	let image = Item::new_from_element(Raster::new_gpu(texture)).with_attribute(core_types::ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(8.)) * DAffine2::from_scale(DVec2::splat(48.)));
+	let image = Graphic::RasterGPUList(List::new_from_item(image));
+
+	// Drawn alone, and as the paint of a disc it's clipped to
+	let mut disc = Vector::item_from_bezpath(&vello_gpu::kurbo::Circle::new((32., 32.), 20.).to_path(0.1));
+	disc.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), image.clone()));
+	let view = Footprint {
+		transform: DAffine2::IDENTITY,
+		resolution: UVec2::splat(64),
+		..Default::default()
+	};
+	for (name, content) in [
+		("alone", List::new_from_element(image)),
+		("as a paint", List::new_from_element(Graphic::VectorList(List::new_from_item(disc)))),
+	] {
+		let Some(finished) = finished_svg_drawn(executor, &content, view) else { return };
+		let Some(drawn) = render_in_view(view.resolution, DAffine2::IDENTITY, |scene| {
+			content.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())
+		}) else {
+			return;
+		};
+		let (differing, worst) = pixels_differing(&finished, &drawn, 2);
+		assert_eq!(differing, 0, "{name}: pixels differ from Vello's render, by up to {worst} levels");
+	}
+}
+
+#[test]
+fn svg_layer_blends_in_the_viewport_embed_the_gpus_image_of_a_gpu_image_layer() {
+	use core_types::list::{Item, List};
+	use core_types::{ATTR_BLEND_MODE, ATTR_TRANSFORM, Color as GraphicColor};
+	use glam::DVec2;
+	use graphic_types::raster_types::{Image, Raster};
+	use rendering::deferred_image::{DeferredContent, DeferredImage, substitute_deferred_image};
+	use rendering::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
+	use wgpu::util::DeviceExt;
+
+	let Some(executor) = executor() else { return };
+
+	// An opaque 2 by 2 GPU image of one gray level
+	let gray_image = |level: u8| {
+		let descriptor = wgpu::TextureDescriptor {
+			label: Some("svg_layer_blend_test_image"),
+			size: wgpu::Extent3d {
+				width: 2,
+				height: 2,
+				depth_or_array_layers: 1,
+			},
+			mip_level_count: 1,
+			sample_count: 1,
+			dimension: wgpu::TextureDimension::D2,
+			format: wgpu::TextureFormat::Rgba8Unorm,
+			usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+			view_formats: &[],
+		};
+		let _turn = take_turn();
+		let queue = executor.context().queue.lock();
+		let texels = [[level, level, level, 255]; 4];
+		Raster::new_gpu((executor.context().device).create_texture_with_data(&queue, &descriptor, wgpu::util::TextureDataOrder::LayerMajor, texels.as_flattened()))
+	};
+
+	// An opaque white image in Darker Color over an opaque gray one, which keeps the gray
+	let gray = Item::new_from_element(gray_image(128)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
+	let white = Item::new_from_element(gray_image(255))
+		.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)))
+		.with_attribute(ATTR_BLEND_MODE, BlendMode::DarkerColor);
+	let mut images = List::new_from_item(gray);
+	images.push(white);
+	let mut render = SvgRender::new();
+	images.render_svg(&mut render, &RenderParams::default());
+
+	// The GPU's image of the layer is embedded rather than drawn to a canvas, so the masks reading its alpha and luma through references to it read its own pixels
+	let white_bounds = [DVec2::splat(5.), DVec2::splat(15.)];
+	let of_the_layer = |image: &&DeferredImage| matches!(image.content, DeferredContent::Item(graphic_types::Graphic::RasterGPU(_))) && image.bounds == white_bounds;
+	let layer_images: Vec<_> = render.deferred_images.iter().filter(of_the_layer).collect();
+	let [layer_image] = layer_images[..] else {
+		panic!("expected one image of the layer, got {}", layer_images.len())
+	};
+	assert!(!layer_image.render_params.to_canvas());
+
+	let mut svg = render.svg.to_svg_string();
+	let layout = layer_image.layout(DAffine2::IDENTITY, DVec2::splat(32.), 8192).expect("the image lies in view");
+	let mut canvases = Vec::new();
+	substitute_deferred_image(&mut svg, &mut canvases, &layout.placement, &Raster::new_cpu(Image::new(2, 2, GraphicColor::WHITE)));
+	assert!(canvases.is_empty() && svg.contains(r#"href="data:image/png"#) && !svg.contains("<foreignObject"), "{svg}");
 }

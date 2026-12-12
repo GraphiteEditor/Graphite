@@ -219,7 +219,7 @@ impl SvgRender {
 	/// Whether the markup drawn since the backdrop `root` draws through canvases, as images and the GPU's images of content do in the viewport the `render_params` draw in,
 	/// even where the content reading it embeds its own images. O(segments drawn since the root).
 	fn draws_canvases_since(&self, root: usize, render_params: &RenderParams) -> bool {
-		let in_viewport = !(render_params.for_export || render_params.thumbnail || render_params.for_mask || render_params.inside_pattern);
+		let in_viewport = !(render_params.for_export || render_params.for_mask || render_params.inside_pattern);
 		let start = self.open_groups.groups[root].content_start;
 		let draws_canvas = |segment: &SvgSegment| segment.as_str().contains("data-canvas-placeholder") || deferred_image::holds_image_markers(segment.as_str());
 		in_viewport && self.svg[start..].iter().any(draws_canvas)

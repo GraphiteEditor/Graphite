@@ -289,7 +289,7 @@ impl ThumbnailContent {
 	fn content_bounds(&self) -> RenderBoundingBox {
 		match self {
 			// Text-aware bounds, which the `BoundingBox` trait can't give `Graphic::TextList` content, with the effects' reach
-			Self::Graphics(graphics) => graphene_std::renderer::graphic_list_painted_bounds(graphics, true),
+			Self::Graphics(graphics) => graphene_std::renderer::graphic_list_painted_bounds(graphics),
 			// The clipping rectangles rather than the content, since the renderer clips content to them
 			Self::Artboards(artboards) => artboard_clip_bounds(artboards),
 			Self::Text(text) => graphene_std::renderer::text_list_bounding_box(text, DAffine2::IDENTITY),

@@ -623,6 +623,9 @@ impl EffectPasses {
 						},
 						_ => None,
 					};
+					if let Some(paint) = drawn_paint {
+						capture_plane(&mut recorder, EffectCapture::DRAWN_PAINT_PLANE, paint, true);
+					}
 
 					let (outside, inside) = outline_extents(weight * length_scale, align);
 					let contour_span = matches!(outline_fill, OutlineFill::ContourGradient(_))
@@ -793,6 +796,7 @@ impl EffectPasses {
 				}
 				EffectOperation::PaintOverlay { blend_mode, opacity, .. } => {
 					let Some(paint) = paints.next() else { continue };
+					capture_plane(&mut recorder, EffectCapture::DRAWN_PAINT_PLANE, paint, true);
 					let painted = recorder.scale(paint, (opacity / 100.) as f32);
 					recorder.place_within(layered.then_some((&mut pieces, piece(0))), content, &mut full, &mut filled, painted, None, blend_mode);
 				}

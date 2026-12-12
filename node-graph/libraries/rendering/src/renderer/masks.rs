@@ -74,21 +74,32 @@ pub(super) fn holds_effects(graphic: &Graphic) -> bool {
 	}
 }
 
-/// Whether the graphic or anything nested in it is a GPU image, which SVG markup can't draw.
-fn holds_gpu_image(graphic: &Graphic) -> bool {
+/// Whether the graphic, anything nested in it, or any paint its appearance fills or strokes them with, is a GPU image or a generator, which only the GPU draws.
+fn holds_gpu_content(graphic: &Graphic) -> bool {
+	fn paints_hold(appearance: Option<&Appearance>) -> bool {
+		appearance.is_some_and(|appearance| appearance.covers_with_paints().any(|(_, paint)| paint.is_some_and(holds_gpu_content)))
+	}
+	fn list_paints_hold<T>(list: &List<T>) -> bool {
+		(0..list.len()).any(|index| paints_hold(list.attribute(ATTR_APPEARANCE, index)))
+	}
+
 	match graphic {
-		Graphic::RasterGPU(_) => true,
+		Graphic::RasterGPU(_) | Graphic::Generator(_) => true,
 		Graphic::RasterGPUList(list) => !list.is_empty(),
-		Graphic::Graphic(item) => holds_gpu_image(item.element()),
-		Graphic::GraphicList(list) => list.iter_element_values().any(holds_gpu_image),
+		Graphic::GeneratorList(list) => !list.is_empty(),
+		Graphic::Graphic(item) => paints_hold(item.attribute(ATTR_APPEARANCE)) || holds_gpu_content(item.element()),
+		Graphic::GraphicList(list) => list_paints_hold(list) || list.iter_element_values().any(holds_gpu_content),
+		Graphic::Vector(item) => paints_hold(item.attribute(ATTR_APPEARANCE)),
+		Graphic::VectorList(list) => list_paints_hold(list),
+		Graphic::Text(item) => paints_hold(item.attribute(ATTR_APPEARANCE)),
+		Graphic::TextList(list) => list_paints_hold(list),
 		_ => false,
 	}
 }
 
-/// Whether SVG draws a blur's `radius_mask` as markup in its filter, keeping the blur resolution-independent, rather than taking its luminance as the GPU's map.
-/// Markup embedded as an image reaches no maps of the radius mask's own effects.
-pub(super) fn radius_mask_draws_as_markup(radius_mask: &Graphic) -> bool {
-	!holds_effects(radius_mask) && !holds_gpu_image(radius_mask)
+/// Whether markup embedded as an image draws the graphic whole, which no map or image of the GPU's reaches, so it holds neither effects nor what only the GPU draws.
+pub(super) fn draws_as_embedded_markup(graphic: &Graphic) -> bool {
+	!holds_effects(graphic) && !holds_gpu_content(graphic)
 }
 
 /// A mask's graphic placed by its content's `placement`, which it follows.
@@ -187,8 +198,7 @@ pub(super) fn write_endless_content_mask(render: &mut SvgRender, effects: &Effec
 		mask_render.transform = render.transform;
 		mask_render.ancestors_reach = render.ancestors_reach + feather_reach;
 		mask.render_svg(&mut mask_render, &live_params);
-		render.effect_maps.append(&mut mask_render.effect_maps);
-		render.deferred_images.append(&mut mask_render.deferred_images);
+		render.take_gpu_images(&mut mask_render, render_params);
 		let markup = format!("<defs>{}</defs>{}", mask_render.svg_defs, mask_render.svg.to_svg_string());
 
 		let sigma = svg_feather_sigma(feather, length_scale);
