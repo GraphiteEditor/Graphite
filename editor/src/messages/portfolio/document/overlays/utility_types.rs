@@ -1,8 +1,8 @@
 use crate::consts::{
 	ARC_SWEEP_GIZMO_RADIUS, COLOR_OVERLAY_BLACK, COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_GREEN, COLOR_OVERLAY_RED, COLOR_OVERLAY_WHITE, COLOR_OVERLAY_WHITE_05, COLOR_OVERLAY_YELLOW,
 	COLOR_OVERLAY_YELLOW_DULL, COMPASS_ROSE_ARROW_SIZE, COMPASS_ROSE_HOVER_RING_DIAMETER, COMPASS_ROSE_MAIN_RING_DIAMETER, COMPASS_ROSE_RING_INNER_DIAMETER, CURVATURE_COMB_DEFAULT_SCALE,
-	DOWEL_PIN_RADIUS, GRADIENT_MIDPOINT_DIAMOND_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, PIVOT_CROSSHAIR_LENGTH, PIVOT_CROSSHAIR_THICKNESS, PIVOT_DIAMETER, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET,
-	SKEW_TRIANGLE_SIZE,
+	DOWEL_PIN_RADIUS, GRADIENT_LINE_WIDTH, GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT, GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH, GRADIENT_STOP_RADIUS, MANIPULATOR_GROUP_MARKER_SIZE, PIVOT_CROSSHAIR_LENGTH,
+	PIVOT_CROSSHAIR_THICKNESS, PIVOT_DIAMETER, RESIZE_HANDLE_SIZE, SKEW_TRIANGLE_OFFSET, SKEW_TRIANGLE_SIZE,
 };
 use crate::messages::portfolio::document::overlays::utility_functions::hex_to_rgba_u8;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
@@ -24,7 +24,7 @@ use graphene_std::text::{TextAlign, TextContext, TypesettingConfig};
 use graphene_std::vector::click_target::{ClickTarget, ClickTargetType};
 use graphene_std::vector::misc::point_to_dvec2;
 use graphene_std::vector::{PointId, SegmentId, Vector, VectorGeometry, no_paths, path, paths_from_list_row_attributes};
-use graphene_std::{ATTR_TRANSFORM, NodeParameter};
+use graphene_std::{ATTR_TRANSFORM, Color, NodeParameter};
 use kurbo::{self, BezPath, ParamCurve};
 use kurbo::{Affine, PathSeg};
 use std::borrow::Cow;
@@ -404,6 +404,12 @@ impl OverlayContext {
 		self.record(move |overlays| overlays.dashed_polygon(&polygon, stroke_color.as_deref(), color_fill.as_deref(), dash_width, dash_gap_width, dash_offset));
 	}
 
+	/// Strokes the open path through these points, unlike [`Self::dashed_polygon`], which closes it.
+	pub fn dashed_polyline(&mut self, points: &[DVec2], color: Option<&str>, dash_width: Option<f64>, dash_gap_width: Option<f64>, dash_offset: Option<f64>) {
+		let (points, color) = (points.to_vec(), owned(color));
+		self.record(move |overlays| overlays.dashed_polyline(&points, color.as_deref(), dash_width, dash_gap_width, dash_offset));
+	}
+
 	pub fn line(&mut self, start: DVec2, end: DVec2, color: Option<&str>, thickness: Option<f64>) {
 		let color = owned(color);
 		self.record(move |overlays| overlays.line(start, end, color.as_deref(), thickness));
@@ -428,6 +434,12 @@ impl OverlayContext {
 		self.record(move |overlays| overlays.manipulator_handle(position, selected, color.as_deref()));
 	}
 
+	/// Draws a handle like [`Self::manipulator_handle`] outlined in `color`, and filled with it too where `selected`.
+	pub fn colored_manipulator_handle(&mut self, position: DVec2, selected: bool, color: &str) {
+		let color = color.to_owned();
+		self.record(move |overlays| overlays.filled_manipulator_handle(position, if selected { &color } else { COLOR_OVERLAY_WHITE }, &color));
+	}
+
 	pub fn manipulator_anchor(&mut self, position: DVec2, selected: bool, color: Option<&str>) {
 		let color = owned(color);
 		self.record(move |overlays| overlays.manipulator_anchor(position, selected, color.as_deref()));
@@ -438,8 +450,15 @@ impl OverlayContext {
 		self.record(move |overlays| overlays.gradient_color_stop(position, emphasis, &color, small));
 	}
 
-	pub fn gradient_midpoint(&mut self, position: DVec2, emphasis: GizmoEmphasis, angle: f64) {
-		self.record(move |overlays| overlays.gradient_midpoint(position, emphasis, angle));
+	/// Draws a gradient midpoint's diamond filled with `color`, taller across the gradient line at `angle` than it is wide, bordered like a color stop's dot.
+	pub fn gradient_midpoint(&mut self, position: DVec2, emphasis: GizmoEmphasis, color: &str, angle: f64) {
+		let color = color.to_owned();
+		self.record(move |overlays| overlays.gradient_midpoint(position, emphasis, &color, angle));
+	}
+
+	/// Draws a line in a gradient's own colors, from its color `stops` at fractions of the way from `start` to `end`, outlined in white and then black like its color stops.
+	pub fn gradient_line(&mut self, start: DVec2, end: DVec2, stops: Vec<(f64, Color)>) {
+		self.record(move |overlays| overlays.gradient_line(start, end, &stops));
 	}
 
 	pub fn resize_handle(&mut self, position: DVec2, rotation: f64) {
@@ -785,6 +804,24 @@ impl OverlayContextInternal {
 		self.stroke_in_view(&stroke, Self::parse_color(stroke_color), &path);
 	}
 
+	fn dashed_polyline(&mut self, points: &[DVec2], color: Option<&str>, dash_width: Option<f64>, dash_gap_width: Option<f64>, dash_offset: Option<f64>) {
+		let mut points = points.iter().map(|&point| self.snap_to_physical_pixel_center(point));
+		let Some(first) = points.next() else { return };
+
+		let mut path = BezPath::new();
+		path.move_to(kurbo::Point::new(first.x, first.y));
+		for point in points {
+			path.line_to(kurbo::Point::new(point.x, point.y));
+		}
+
+		let mut stroke = kurbo::Stroke::new(1.);
+		if let Some(dash_width) = dash_width {
+			stroke = stroke.with_dashes(dash_offset.unwrap_or(0.), [dash_width, dash_gap_width.unwrap_or(1.)]);
+		}
+
+		self.stroke_in_view(&stroke, Self::parse_color(color.unwrap_or(COLOR_OVERLAY_BLUE)), &path);
+	}
+
 	fn line(&mut self, start: DVec2, end: DVec2, color: Option<&str>, thickness: Option<f64>) {
 		self.dashed_line(start, end, color, thickness, None, None, None)
 	}
@@ -809,16 +846,17 @@ impl OverlayContextInternal {
 	}
 
 	fn manipulator_handle(&mut self, position: DVec2, selected: bool, color: Option<&str>) {
+		let fill = if selected { COLOR_OVERLAY_BLUE } else { COLOR_OVERLAY_WHITE };
+		self.filled_manipulator_handle(position, fill, color.unwrap_or(COLOR_OVERLAY_BLUE));
+	}
+
+	fn filled_manipulator_handle(&mut self, position: DVec2, fill: &str, stroke: &str) {
 		let transform = self.get_transform();
 		let position = self.snap_to_physical_pixel_center(position);
 
 		let circle = kurbo::Circle::new((position.x, position.y), MANIPULATOR_GROUP_MARKER_SIZE / 2.);
-
-		let fill = if selected { COLOR_OVERLAY_BLUE } else { COLOR_OVERLAY_WHITE };
 		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(fill), None, &circle);
-
-		self.scene
-			.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(color.unwrap_or(COLOR_OVERLAY_BLUE)), None, &circle);
+		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(stroke), None, &circle);
 	}
 
 	fn hover_manipulator_handle(&mut self, position: DVec2, selected: bool) {
@@ -860,7 +898,7 @@ impl OverlayContextInternal {
 			GizmoEmphasis::Active => 1.,
 		};
 		let stroke_width = radius_offset * 2. + 1.;
-		let radius = (MANIPULATOR_GROUP_MARKER_SIZE / 1.5 + 1. + radius_offset) * if small { 0.5 } else { 1. };
+		let radius = (GRADIENT_STOP_RADIUS + radius_offset) * if small { 0.5 } else { 1. };
 
 		let mut draw_circle = |radius: f64, width: Option<f64>, color: &str| {
 			let circle = kurbo::Circle::new((position.x, position.y), radius);
@@ -878,33 +916,59 @@ impl OverlayContextInternal {
 		draw_circle(radius, Some(stroke_width), COLOR_OVERLAY_WHITE);
 	}
 
-	fn gradient_midpoint(&mut self, position: DVec2, emphasis: GizmoEmphasis, angle: f64) {
-		let transform = self.get_transform();
+	fn gradient_midpoint(&mut self, position: DVec2, emphasis: GizmoEmphasis, color: &str, angle: f64) {
 		let position = position.round() - DVec2::splat(0.5);
+		let transform = self.get_transform() * kurbo::Affine::translate((position.x, position.y)) * kurbo::Affine::rotate(angle);
 
-		// Rotate diamond points by the gradient line angle
-		let (sin, cos) = angle.sin_cos();
-		let rotate = |dx: f64, dy: f64| DVec2::new(dx * cos - dy * sin, dx * sin + dy * cos);
-
-		let top = rotate(0., -GRADIENT_MIDPOINT_DIAMOND_RADIUS);
-		let right = rotate(GRADIENT_MIDPOINT_DIAMOND_RADIUS, 0.);
-		let bottom = rotate(0., GRADIENT_MIDPOINT_DIAMOND_RADIUS);
-		let left = rotate(-GRADIENT_MIDPOINT_DIAMOND_RADIUS, 0.);
-
-		let mut path = BezPath::new();
-		path.move_to(kurbo::Point::new(position.x + top.x, position.y + top.y));
-		path.line_to(kurbo::Point::new(position.x + right.x, position.y + right.y));
-		path.line_to(kurbo::Point::new(position.x + bottom.x, position.y + bottom.y));
-		path.line_to(kurbo::Point::new(position.x + left.x, position.y + left.y));
-		path.close_path();
-
-		let (fill, stroke_width) = match emphasis {
-			GizmoEmphasis::Regular => (COLOR_OVERLAY_WHITE, 1.),
-			GizmoEmphasis::Hovered => (COLOR_OVERLAY_WHITE, 2.),
-			GizmoEmphasis::Active => (COLOR_OVERLAY_BLUE, 1.),
+		// Grown for emphasis with a thicker white border, as a color stop's dot is
+		let radius_offset = match emphasis {
+			GizmoEmphasis::Regular => 0.,
+			GizmoEmphasis::Hovered => 0.5,
+			GizmoEmphasis::Active => 1.,
 		};
-		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(fill), None, &path);
-		self.scene.stroke(&kurbo::Stroke::new(stroke_width), transform, Self::parse_color(COLOR_OVERLAY_BLUE), None, &path);
+		let stroke_width = radius_offset * 2. + 1.;
+
+		// Taller across the gradient line than it is wide along it
+		let (half_width, half_height) = (GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH + radius_offset, GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT + radius_offset);
+		let mut diamond = BezPath::new();
+		diamond.move_to((half_width, 0.));
+		diamond.line_to((0., half_height));
+		diamond.line_to((-half_width, 0.));
+		diamond.line_to((0., -half_height));
+		diamond.close_path();
+
+		// The black border shows half a pixel past the white one, as around a color stop's dot
+		self.scene
+			.stroke(&kurbo::Stroke::new(stroke_width + 1.), transform, Self::parse_color(COLOR_OVERLAY_BLACK), None, &diamond);
+		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color), None, &diamond);
+		self.scene.stroke(&kurbo::Stroke::new(stroke_width), transform, Self::parse_color(COLOR_OVERLAY_WHITE), None, &diamond);
+	}
+
+	fn gradient_line(&mut self, start: DVec2, end: DVec2, stops: &[(f64, Color)]) {
+		let transform = self.get_transform();
+
+		// Centered on whole pixels, the even widths have crisp edges
+		let [start, end] = [start, end].map(|point| self.snap_to_physical_pixel(point));
+		let line = kurbo::Line::new((start.x, start.y), (end.x, end.y));
+
+		// Bordered like a color stop's dot, by a pixel of white and then half a pixel of black
+		self.scene
+			.stroke(&kurbo::Stroke::new(GRADIENT_LINE_WIDTH + 3.), transform, Self::parse_color(COLOR_OVERLAY_BLACK), None, &line);
+		self.scene
+			.stroke(&kurbo::Stroke::new(GRADIENT_LINE_WIDTH + 2.), transform, Self::parse_color(COLOR_OVERLAY_WHITE), None, &line);
+
+		// Opaque like the stops' dots
+		let stops = stops.iter().map(|&(offset, color)| {
+			let [red, green, blue, _] = color.to_gamma_srgb_channels();
+			peniko::ColorStop {
+				offset: offset as f32,
+				color: peniko::color::DynamicColor::from_alpha_color(peniko::Color::new([red, green, blue, 1.])),
+			}
+		});
+		let mut gradient = peniko::Gradient::new_linear((start.x, start.y), (end.x, end.y));
+		gradient.stops = peniko::ColorStops(stops.collect());
+
+		self.scene.stroke(&kurbo::Stroke::new(GRADIENT_LINE_WIDTH), transform, &gradient, None, &line);
 	}
 
 	fn resize_handle(&mut self, position: DVec2, rotation: f64) {

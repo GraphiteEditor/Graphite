@@ -146,10 +146,24 @@ pub const CURVATURE_COMB_MAX_TEETH_PER_SEGMENT: f64 = 128.;
 pub const CURVATURE_COMB_MAX_TOOTH_LENGTH: f64 = 2000.;
 
 // GRADIENT TOOL
+pub const GRADIENT_LINE_WIDTH: f64 = 2.;
+// Half the height of a midpoint diamond across the gradient line
+pub const GRADIENT_MIDPOINT_DIAMOND_HALF_HEIGHT: f64 = 5.;
+// Half the width of a midpoint diamond along the gradient line
+pub const GRADIENT_MIDPOINT_DIAMOND_HALF_WIDTH: f64 = 3.;
+// The radius of the circle approximating a midpoint diamond, which a press is measured against
 pub const GRADIENT_MIDPOINT_DIAMOND_RADIUS: f64 = 4.;
+// The radius of a color stop dot at its regular size, which a press is measured against
+pub const GRADIENT_STOP_RADIUS: f64 = MANIPULATOR_GROUP_MARKER_SIZE / 1.5 + 1.;
 pub const GRADIENT_MIDPOINT_MIN: f64 = 0.01;
 pub const GRADIENT_MIDPOINT_MAX: f64 = 0.99;
 pub const GRADIENT_STOP_MIN_VIEWPORT_GAP: f64 = 10.;
+// In viewport pixels from a contour's dashed rim, within which a press takes hold of it
+pub const GRADIENT_CONTOUR_RIM_GRAB_DISTANCE: f64 = 5.;
+// In viewport pixels, within which a dragged contour handle snaps onto making its contour a line or a point
+pub const GRADIENT_CONTOUR_SNAP_DISTANCE: f64 = 4.;
+// In viewport pixels, the shortest an end circle's semi-minor axis lines are drawn, below which they have no aspect handles at their tips
+pub const GRADIENT_SEMI_MINOR_AXIS_MIN_LENGTH: f64 = 20.;
 
 // PEN TOOL
 pub const CREATE_CURVE_THRESHOLD: f64 = 5.;

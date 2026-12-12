@@ -493,25 +493,28 @@ impl<'a> ModifyInputsContext<'a> {
 		}
 
 		// Only a chosen form sets the curvatures, leaving any the graph feeds or that already make it
-		let curvatures = self.network_interface.document_network().nodes.get(&fill_node_id).and_then(fill_node_curvatures);
-		if let Some(gradient_form) = gradient_form
-			&& curvatures.is_some_and(|curvatures| GradientForm::from_curvatures(curvatures) != Some(gradient_form))
-		{
-			use graphene_std::vector::fill::{EndCurvatureInput, StartCurvatureInput};
-
-			let [start_curvature, end_curvature] = gradient_form.curvatures();
-			self.set_input_with_refresh(
-				InputConnector::node(fill_node_id, StartCurvatureInput),
-				NodeInput::value(TaggedValue::Number(start_curvature), false),
-				true,
-			);
-			self.set_input_with_refresh(InputConnector::node(fill_node_id, EndCurvatureInput), NodeInput::value(TaggedValue::Number(end_curvature), false), true);
+		if let Some(gradient_form) = gradient_form {
+			self.write_fill_curvatures(fill_node_id, gradient_form.curvatures(), |current| GradientForm::from_curvatures(current) == Some(gradient_form));
 		}
 		self.responses.add(NodeGraphMessage::RunDocumentGraph);
 
 		if existing_fill_node_id.is_none() {
 			self.restore_default_stroke_order();
 		}
+	}
+
+	/// Write both curvatures to a Fill node's hidden curvature inputs unless the graph feeds them or its current ones are `already_written`, for the caller to then run the graph.
+	fn write_fill_curvatures(&mut self, fill_node_id: NodeId, curvatures: [f64; 2], already_written: impl Fn([f64; 2]) -> bool) {
+		use graphene_std::vector::fill::{EndCurvatureInput, StartCurvatureInput};
+
+		let current = self.network_interface.document_network().nodes.get(&fill_node_id).and_then(fill_node_curvatures);
+		if current.is_none_or(already_written) {
+			return;
+		}
+
+		let [start, end] = curvatures;
+		self.set_input_with_refresh(InputConnector::node(fill_node_id, StartCurvatureInput), NodeInput::value(TaggedValue::Number(start), false), true);
+		self.set_input_with_refresh(InputConnector::node(fill_node_id, EndCurvatureInput), NodeInput::value(TaggedValue::Number(end), false), true);
 	}
 
 	/// A freshly created Fill node lands at the chain start, downstream of any Stroke node, where it would
@@ -777,23 +780,42 @@ impl<'a> ModifyInputsContext<'a> {
 	/// Write the Gradient Form's curvatures to the last 'Gradient Curvature' node in the chain, inserting one only when the form differs
 	/// from the default (`Linear`). Curvatures fed from the graph (procedural authorship) or already making the form are left untouched.
 	pub fn gradient_form_set(&mut self, gradient_form: GradientForm) {
+		self.write_gradient_curvatures(gradient_form.curvatures(), |current| GradientForm::from_curvatures(current) == Some(gradient_form));
+	}
+
+	/// Write both curvatures to the layer's gradient: a Fill node holding it, or else the last 'Gradient Curvature' node in its chain, inserting
+	/// one only when they differ from the default form's (`Linear`). Curvatures fed from the graph (procedural authorship) are left untouched.
+	pub fn gradient_curvature_set(&mut self, curvatures: [f64; 2]) {
+		if let Some(output_layer) = self.get_output_layer()
+			&& let Some(fill_node_id) = get_fill_node_id_with_direct_fill_input(output_layer, self.network_interface)
+		{
+			self.write_fill_curvatures(fill_node_id, curvatures, |current| current == curvatures);
+			self.responses.add(NodeGraphMessage::RunDocumentGraph);
+			return;
+		}
+
+		self.write_gradient_curvatures(curvatures, |current| current == curvatures);
+	}
+
+	/// Write these curvatures to the last 'Gradient Curvature' node in the chain unless its current ones are `already_written`.
+	fn write_gradient_curvatures(&mut self, curvatures: [f64; 2], already_written: impl Fn([f64; 2]) -> bool) {
 		use graphene_std::math_nodes::gradient_curvature::{EndCurvatureInput, IDENTIFIER, StartCurvatureInput};
 
 		let Some(output_layer) = self.get_output_layer() else { return };
 
 		let target_input = gradient_chain_target_input(output_layer, self.network_interface);
-		let create_if_nonexistent = gradient_form != GradientForm::default();
+		let create_if_nonexistent = curvatures != GradientForm::default().curvatures();
 		let Some(node_id) = self.existing_proto_node_id_at(&target_input, IDENTIFIER, create_if_nonexistent) else {
 			return;
 		};
 
 		let Some(node) = self.network_interface.document_network().nodes.get(&node_id) else { return };
-		let Some(curvatures) = gradient_curvature_values(node) else { return };
-		if GradientForm::from_curvatures(curvatures) == Some(gradient_form) {
+		let Some(current) = gradient_curvature_values(node) else { return };
+		if already_written(current) {
 			return;
 		}
 
-		let [start, end] = gradient_form.curvatures();
+		let [start, end] = curvatures;
 		self.set_input_with_refresh(InputConnector::node(node_id, StartCurvatureInput), NodeInput::value(TaggedValue::Number(start), false), true);
 		self.set_input_with_refresh(InputConnector::node(node_id, EndCurvatureInput), NodeInput::value(TaggedValue::Number(end), false), false);
 	}
