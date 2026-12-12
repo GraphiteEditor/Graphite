@@ -21,8 +21,7 @@ impl Context {
 	}
 
 	/// The context the GPU tests run on, which wgpu's environment variables can aim at each backend and shader compiler in turn.
-	#[cfg(test)]
-	pub(crate) async fn for_tests() -> Option<Self> {
+	pub async fn for_tests() -> Option<Self> {
 		let context = ContextBuilder::new().with_environment_overrides().build().await;
 
 		// A backend asked for by name fails the tests if it can't run them, rather than passing them all as skipped

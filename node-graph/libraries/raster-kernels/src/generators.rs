@@ -1,43 +1,9 @@
-//! The kernels rendering each [`GeneratorPattern`] across any area of its space at any resolution.
+//! The point functions sampling each [`GeneratorPattern`] anywhere in its space, which the GPU's renders of it match.
 
-use crate::mandelbrot::{MandelbrotSetup, resolves_in_32_bits};
+use crate::mandelbrot::MandelbrotSetup;
 use core_types::Color;
 use glam::{DVec2, IVec2};
 use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, GeneratorPattern, NoiseSettings, NoiseType, hash_fraction, pcg3d};
-use raster_types::parallel_rows::fill_rows;
-use raster_types::{Image, ImageError};
-
-/// The pattern across `area` of its own space, from its minimum to its maximum corner, sampled at the centers of a `width` by `height` grid of pixels.
-/// Fails where an image of that size can't be allocated.
-/// The rows are rendered in parallel on native targets.
-pub fn render_pattern(pattern: &GeneratorPattern, area: [DVec2; 2], width: u32, height: u32) -> Result<Image<Color>, ImageError> {
-	let mut image = Image::try_new(width, height, Color::TRANSPARENT)?;
-	let pixel_size = (area[1] - area[0]) / DVec2::new(width as f64, height as f64);
-	let pixel_center = |x: usize, y: usize| area[0] + (DVec2::new(x as f64, y as f64) + 0.5) * pixel_size;
-
-	match pattern {
-		// Across a known area, a Mandelbrot pattern follows a reference orbit as the GPU does
-		GeneratorPattern::Mandelbrot(settings) => {
-			let setup = MandelbrotSetup::new(settings);
-			let (plane_area, plane_texel) = (area.map(|point| setup.plane_point(point)), (pixel_size / setup.scale).min_element());
-			let reference = setup.reference_orbit(plane_area, plane_texel);
-			let interior_test = setup.has_interior_test() && resolves_in_32_bits(plane_area, plane_texel);
-			fill_rows(&mut image.data, width as usize, |y, row| {
-				row.iter_mut().enumerate().for_each(|(x, pixel)| {
-					*pixel = pattern_gray(setup.sample(setup.plane_point(pixel_center(x, y)), reference.as_ref(), interior_test));
-				});
-			});
-		}
-		_ => {
-			let sample = pattern_sampler(pattern);
-			fill_rows(&mut image.data, width as usize, |y, row| {
-				row.iter_mut().enumerate().for_each(|(x, pixel)| *pixel = sample(pixel_center(x, y)));
-			});
-		}
-	}
-
-	Ok(image)
-}
 
 /// The area of the pattern's own space that a thumbnail frames, for a pattern with a part worth framing rather than one alike across the whole plane.
 pub fn thumbnail_area(pattern: &GeneratorPattern) -> Option<[DVec2; 2]> {
@@ -178,35 +144,6 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn renders_of_overlapping_areas_agree_where_they_overlap() {
-		let noise = GeneratorPattern::Noise(NoiseSettings {
-			seed: 7,
-			scale: 10.,
-			noise_type: NoiseType::OpenSimplex2,
-			domain_warp_type: DomainWarpType::None,
-			domain_warp_amplitude: 0.,
-			fractal_type: FractalType::FBm,
-			fractal_octaves: 3,
-			fractal_lacunarity: 2.,
-			fractal_gain: 0.5,
-			fractal_weighted_strength: 0.,
-			fractal_ping_pong_strength: 2.,
-			cellular_distance_function: CellularDistanceFunction::Euclidean,
-			cellular_return_type: CellularReturnType::Nearest,
-			cellular_jitter: 1.,
-		});
-
-		// One pixel per unit across 0 to 32, and again across 16 to 48, as two neighboring tiles of a render would sample it
-		let whole = render_pattern(&noise, [DVec2::ZERO, DVec2::splat(32.)], 32, 32).unwrap();
-		let shifted = render_pattern(&noise, [DVec2::splat(16.), DVec2::splat(48.)], 32, 32).unwrap();
-		for y in 0..16 {
-			for x in 0..16 {
-				assert_eq!(whole.data[(y + 16) * 32 + x + 16], shifted.data[y * 32 + x]);
-			}
-		}
-	}
-
-	#[test]
 	fn pattern_values_show_as_the_gray_at_that_level() {
 		for value in [0., 0.25, 0.5, 0.75, 1.] {
 			let [red, green, blue, alpha] = pattern_gray(value).to_gamma_srgb_channels();
@@ -239,18 +176,20 @@ mod tests {
 			})
 		};
 
+		// The centers of a grid of `cells` across the 4 by 4 units from the origin
+		let centers = |cells: usize| (0..cells * cells).map(move |index| (DVec2::new((index % cells) as f64, (index / cells) as f64) + 0.5) * 4. / cells as f64);
+
 		// Each unit cell keeps its value when sampled four times as finely
-		let coarse = render_pattern(&white_noise(3), [DVec2::ZERO, DVec2::splat(4.)], 4, 4).unwrap();
-		let fine = render_pattern(&white_noise(3), [DVec2::ZERO, DVec2::splat(4.)], 16, 16).unwrap();
-		for y in 0..16 {
-			for x in 0..16 {
-				assert_eq!(fine.data[y * 16 + x], coarse.data[(y / 4) * 4 + x / 4]);
-			}
+		let sample = pattern_sampler(&white_noise(3));
+		let coarse: Vec<Color> = centers(4).map(&sample).collect();
+		for (index, point) in centers(16).enumerate() {
+			let (x, y) = (index % 16, index / 16);
+			assert_eq!(sample(point), coarse[(y / 4) * 4 + x / 4]);
 		}
 
 		// The values spread across the whole range, and another seed gives others
-		let luminances: Vec<f32> = coarse.data.iter().map(|color| color.r()).collect();
+		let luminances: Vec<f32> = coarse.iter().map(|color| color.r()).collect();
 		assert!(luminances.iter().any(|&value| value < 0.5) && luminances.iter().any(|&value| value > 0.5));
-		assert_ne!(render_pattern(&white_noise(4), [DVec2::ZERO, DVec2::splat(4.)], 4, 4).unwrap().data, coarse.data);
+		assert_ne!(centers(4).map(pattern_sampler(&white_noise(4))).collect::<Vec<_>>(), coarse);
 	}
 }

@@ -332,20 +332,9 @@ pub fn bevel_lit(gradient: DVec2, light: DVec3) -> f64 {
 	(-gradient).extend(1.).normalize().dot(light).clamp(0., 1.)
 }
 
-/// A bevel's highlight and shadow from 0 to 1, from how much brighter its surface is lit (after its gloss contour) than a flat surface's brightness `light_z`, negative where it's darker.
-/// For PSD interop, the flat brightness stays as it is under a gloss contour, so a curve that moves it shades even flat ground.
-pub fn bevel_lighting(brighter: f64, light_z: f64) -> (f64, f64) {
-	let highlight = if light_z < 1. { brighter / (1. - light_z) } else { 0. };
-	let shadow = if light_z > 0. { -brighter / light_z } else { 0. };
-	(highlight.clamp(0., 1.), shadow.clamp(0., 1.))
-}
-
 /// For PSD interop, under a gloss contour or a texture a bevel's highlight and shadow beneath the content reach no more than its height before its contour divided by this,
 /// so the flat ground they shade ends at the slopes' foot. It's the same as [`GRADIENT_GLOW_FADE`].
 pub const BEVEL_FOOT_FADE: f64 = 0.12;
-
-/// For PSD interop, the offsets from each pixel toward its right and lower neighbors at which an antialiased contour samples it, nine in all.
-pub const ANTIALIASED_CONTOUR_OFFSETS: [f64; 3] = [0., 1. / 3., 2. / 3.];
 
 /// Where a bevel's height `t` (0 at the foot of its slope and 1 on its top) falls along its contour, given the `range` percentage of the slope the contour spans.
 /// For PSD interop, an inner bevel's contour spans the range down from the top, an outer bevel's spans it up from the foot, and an emboss's spans the whole slope.
@@ -377,11 +366,6 @@ pub fn extended_contour(contour: &TransferCurveEvaluator, (start_slope, end_slop
 		x if x > 1. => contour.evaluate(1.).clamp(0., 1.) + end_slope * (x - 1.),
 		x => contour.evaluate(x).clamp(0., 1.),
 	}
-}
-
-/// How much a texture's color sinks a bevel's surface, from its premultiplied gamma-encoded channels: their luma, so a transparent texture leaves it flat.
-pub fn texture_gray([red, green, blue, _]: [f32; 4]) -> f32 {
-	0.299 * red + 0.587 * green + 0.114 * blue
 }
 
 /// The `graphic` expressed in the own space of content placed by `placement`, for an effect with a drawn graphic that follows the content (see [`EffectOperation::drawn_paint_follows_content`]).
@@ -1188,7 +1172,7 @@ pub enum EffectOperation {
 		radius: f64,
 		/// On a scale of 0 to 255.
 		threshold: f64,
-		/// Whether the content is compared against its four nearest neighbors only along edges, as [`crate::filters::edge_gain`] ramps it, rather than against the blur.
+		/// Whether the content is compared against its four nearest neighbors only along edges, by how steep the content's Sobel gradient is, rather than against the blur.
 		edges_only: bool,
 	},
 	HighPass {

@@ -364,7 +364,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn rasterize_renders_its_area_at_its_resolution() {
-		let Some(executor) = ::wgpu_executor::WgpuExecutor::new().await else { return };
+		let Some(executor) = ::wgpu_executor::WgpuExecutor::for_tests().await else { return };
 
 		let area = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), 0., DVec2::splat(500.));
 		let output = rasterize_with_vello(left_half_red(), area, UVec2::splat(4), executor).await.expect("Rasterize should render");
@@ -376,7 +376,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn rasterize_turns_its_view_of_the_content_with_its_area() {
-		let Some(executor) = ::wgpu_executor::WgpuExecutor::new().await else { return };
+		let Some(executor) = ::wgpu_executor::WgpuExecutor::for_tests().await else { return };
 
 		// Turned a quarter turn, the image's rows run down the document, so the red left half fills its bottom rows
 		let area = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), std::f64::consts::FRAC_PI_2, DVec2::splat(500.));
@@ -394,7 +394,7 @@ mod tests {
 	// What 'Rasterize' version 1 output for a footprint, its migrated area transform and resolution reproduce
 	#[tokio::test]
 	async fn rasterize_renders_a_migrated_footprint_where_it_did() {
-		let Some(executor) = ::wgpu_executor::WgpuExecutor::new().await else { return };
+		let Some(executor) = ::wgpu_executor::WgpuExecutor::for_tests().await else { return };
 
 		// Version 1 rendered the 4 by 2 pixel footprint over x from 250 to 750 px, its transform placing the image's corner-anchored unit square
 		let footprint_transform = DAffine2::from_scale_angle_translation(DVec2::new(500., 1000.), 0., DVec2::new(250., 0.));

@@ -11,6 +11,7 @@ use core_types::transfer_curve::TransferCurveEvaluator;
 use glam::Vec3;
 use graphic_types::adjustment::{self as settings, Adjustment, DesaturateMethod, RelativeAbsolute};
 use raster_types::parallel_rows::fill_rows;
+use raster_types::{CPU, Raster};
 use std::iter::once;
 use std::sync::Arc;
 use vector_types::gradient::{GradientEvaluator, SplineKnots, interpolation_endpoints};
@@ -34,6 +35,20 @@ pub fn adjust_colors(adjustment: &Adjustment, colors: &mut [Color]) {
 	}
 
 	visit_kernel(adjustment, AdjustColors(colors));
+}
+
+/// The raster with `adjustments` carried out on its colors, even those of transparent pixels, as for the adjustments leading its effects.
+/// The result is kept with the raster's pixels, so adjusting them the same way again reuses it, ID and all.
+pub fn adjusted_raster(raster: &Raster<CPU>, adjustments: &[Adjustment]) -> Raster<CPU> {
+	let mut hasher = std::hash::DefaultHasher::new();
+	adjustments.iter().for_each(|adjustment| core_types::graphene_hash::CacheHash::cache_hash(adjustment, &mut hasher));
+	let key = std::hash::Hasher::finish(&hasher);
+
+	raster.derived(key, |raster| {
+		let mut image = raster.data().clone();
+		adjustments.iter().for_each(|adjustment| adjust_colors(adjustment, &mut image.data));
+		Raster::new_cpu(image)
+	})
 }
 
 /// The color with `adjustment` carried out on it. To adjust many colors one at a time, prepare a [`PreparedAdjustment`] once instead.

@@ -30,7 +30,7 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 }
 
 // The straight color of the source pixel under `position`, in linear light if the source holds that, or else gamma-encoded,
-// with a fully transparent pixel's color left at 0, matching `straight_linear_color`
+// with a fully transparent pixel's color left at 0, matching `adjust_premultiplied`
 fn source_color(position: vec4<f32>) -> vec4<f32> {
 	let pixel = textureLoad(source, vec2<i32>(position.xy), 0);
 	if pixel.a <= 0. {

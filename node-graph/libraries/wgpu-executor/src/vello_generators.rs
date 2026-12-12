@@ -1,4 +1,4 @@
-//! The GPU pass that renders tiles of generators' patterns, matching the CPU's renders of them.
+//! The GPU pass that renders tiles of generators' patterns, matching the CPU's samples of them.
 
 use crate::WgpuExecutor;
 use crate::vello_render::TEXTURE_FORMAT;
