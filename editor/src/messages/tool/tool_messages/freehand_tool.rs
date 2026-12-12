@@ -266,8 +266,19 @@ impl Fsm for FreehandToolFsmState {
 		let ToolMessage::Freehand(event) = event else { return self };
 		match (self, event) {
 			(_, FreehandToolMessage::Overlays { context: mut overlay_context }) => {
-				let pointer = (self == FreehandToolFsmState::Ready).then_some(input.mouse.position);
-				open_path_endpoint_overlays(document, shape_editor, pointer, &mut overlay_context);
+				// The endpoint of a selected path that a press would continue, which is only marked while anchors are shown
+				let selected_nodes = document.network_interface.selected_nodes();
+				let continued = (self == FreehandToolFsmState::Ready && overlay_context.visibility_settings.anchors())
+					.then(|| {
+						closest_open_path_endpoint(
+							document,
+							input.mouse.position,
+							SNAP_POINT_TOLERANCE,
+							selected_nodes.selected_visible_layers(&document.network_interface),
+						)
+					})
+					.flatten();
+				open_path_endpoint_overlays(document, shape_editor, continued, &mut overlay_context);
 				self
 			}
 			(FreehandToolFsmState::Ready, FreehandToolMessage::PointerMove) => {

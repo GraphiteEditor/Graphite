@@ -1,5 +1,5 @@
 use super::graph_modification_utils::merge_layers;
-use super::utility_functions::{calculate_segment_angle, keep_handles_smooth, restore_previous_handle_position, restore_smooth_handles};
+use super::utility_functions::calculate_segment_angle;
 use crate::consts::HANDLE_LENGTH_FACTOR;
 use crate::messages::portfolio::document::overlays::utility_functions::selected_segments_for_layer;
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
@@ -186,6 +186,16 @@ pub struct ManipulatorPointInfo {
 
 pub type OpposingHandleLengths = HashMap<LayerNodeIdentifier, HashMap<HandleId, f64>>;
 
+/// The handle across an end of a segment being molded from that segment's own handle, as it was before molding.
+#[derive(Clone, Copy, Debug)]
+pub struct MoldingPartner {
+	pub handle: HandleId,
+	/// Its position relative to the anchor, in layer space.
+	pub began_at: DVec2,
+	/// Whether it was smooth with the segment's handle.
+	pub smooth: bool,
+}
+
 #[derive(Clone)]
 pub struct ClosestSegment {
 	layer: LayerNodeIdentifier,
@@ -354,17 +364,32 @@ impl ClosestSegment {
 		tangent.perp()
 	}
 
-	/// Molding the bezier curve.
-	/// Returns the adjacent [`HandleId`]s whose smooth pairs are broken temporarily.
+	/// The handles across this segment's two ends from its own handles, as they are before it's molded.
+	pub fn molding_partners(&self, document: &DocumentMessageHandler) -> [Option<MoldingPartner>; 2] {
+		let Some(vector) = document.network_interface.compute_modified_vector(self.layer) else {
+			return [None; 2];
+		};
+		let [start, end] = [self.bezier.start(), self.bezier.end()].map(point_to_dvec2);
+
+		[(HandleId::primary(self.segment), start), (HandleId::end(self.segment), end)].map(|(handle, anchor)| {
+			let partner = vector.handle_pair_of(handle.to_manipulator_point())?.into_iter().find(|&other| other != handle)?;
+			let began_at = vector.position_of(partner.to_manipulator_point())? - anchor;
+			let smooth = vector.other_smooth_handle(handle) == Some(partner);
+			Some(MoldingPartner { handle: partner, began_at, smooth })
+		})
+	}
+
+	/// Molds the curve through the pointer by moving the segment's handles from where they began, `(c1, c2)`.
+	/// Each of the `molding_partners` mirrors the molded handle beside it while held symmetric, turns to stay in line with it while joined, and otherwise keeps where it began.
+	/// A tap sets whether both ends are `joined`, which until then is whether each began smooth.
 	pub fn mold_handle_positions(
 		&self,
 		document: &DocumentMessageHandler,
 		responses: &mut VecDeque<Message>,
 		(c1, c2): (DVec2, DVec2),
 		new_b: DVec2,
-		break_smooth_molding: bool,
-		temporary_adjacent_handles_while_molding: Option<[Option<HandleId>; 2]>,
-	) -> Option<[Option<HandleId>; 2]> {
+		(partners, joined, symmetric): ([Option<MoldingPartner>; 2], Option<bool>, bool),
+	) {
 		let transform = document.metadata().transform_to_viewport_if_feeds(self.layer, &document.network_interface);
 
 		let start = point_to_dvec2(self.bezier.start());
@@ -385,37 +410,28 @@ impl ClosestSegment {
 		let modification_type = handle2.set_relative_position(nc2 - end);
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-		// Handles smooth with adjacent segments are turned to stay smooth, keeping their lengths
-		// TODO: Find something which is more appropriate
-		let vector = document.network_interface.compute_modified_vector(self.layer())?;
+		let ends = [(handle1, nc1, start), (handle2, nc2, end)];
+		for ((handle, molded, anchor), partner) in ends.into_iter().zip(partners) {
+			let Some(MoldingPartner { handle: partner, began_at, smooth }) = partner else { continue };
 
-		if break_smooth_molding {
-			// Break the smooth handles
-			let other_handles = [
-				restore_previous_handle_position(handle1, c1, start, &vector, layer, responses),
-				restore_previous_handle_position(handle2, c2, end, &vector, layer, responses),
-			];
-
-			// Store the other handles in tool data to make them smooth again later
-			if temporary_adjacent_handles_while_molding.is_some() {
-				temporary_adjacent_handles_while_molding
+			let (relative_position, joined) = if symmetric {
+				(anchor - molded, true)
+			} else if joined.unwrap_or(smooth) {
+				// A retracted partner has no length of its own to keep, so it takes the molded handle's, and a retracted molded handle leaves it where it began
+				let length = if began_at.length_squared() > f64::EPSILON { began_at.length() } else { molded.distance(anchor) };
+				let relative_position = (anchor - molded).try_normalize().map_or(began_at, |direction| direction * length);
+				(relative_position, true)
 			} else {
-				Some(other_handles)
-			}
-		} else {
-			// Turn the other smooth handles so they stay smooth
-			keep_handles_smooth(handle1, start, nc1, &vector, layer, responses);
-			keep_handles_smooth(handle2, end, nc2, &vector, layer, responses);
+				(began_at, false)
+			};
 
-			if let Some(adjacent_handles) = temporary_adjacent_handles_while_molding {
-				if let Some(other_handle1) = adjacent_handles[0] {
-					restore_smooth_handles(handle1, other_handle1, nc1, start, &vector, layer, responses);
-				}
-				if let Some(other_handle2) = adjacent_handles[1] {
-					restore_smooth_handles(handle2, other_handle2, nc2, end, &vector, layer, responses);
-				}
-			}
-			None
+			let modification_type = partner.set_relative_position(relative_position);
+			responses.add(GraphOperationMessage::Vector { layer, modification_type });
+			let modification_type = VectorModificationType::SetSmoothPair {
+				handles: [handle, partner],
+				smooth: joined,
+			};
+			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		}
 	}
 }
