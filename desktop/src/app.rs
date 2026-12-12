@@ -103,40 +103,48 @@ impl App {
 		);
 
 		let rendering_app_event_scheduler = app_event_scheduler.clone();
-		std::thread::spawn(move || {
-			let mut update = false;
-			let mut frame_in_flight = false;
-			loop {
-				if update {
-					node_runtime.update();
-				}
-				let texture = async_runtime.block_on(node_runtime.run());
-				frame_in_flight |= texture.is_some();
-				rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture(texture));
 
-				update = false;
-				let mut run = false;
-				while !run {
-					let first = start_render_receiver.recv_timeout(Duration::from_millis(100)).unwrap_or(RuntimeCommand::Update);
-					for command in std::iter::once(first).chain(start_render_receiver.try_iter()) {
-						match command {
-							RuntimeCommand::Update => {
-								frame_in_flight = false;
-								update = true;
-								run = true;
+		let node_runtime_thread = std::thread::Builder::new()
+			.name("graphite-node-runtime".to_string())
+			.stack_size(64 * 1024 * 1024) // 64 MB
+			.spawn(move || {
+				let mut update = false;
+				let mut frame_in_flight = false;
+				loop {
+					if update {
+						node_runtime.update();
+					}
+					let texture = async_runtime.block_on(node_runtime.run());
+					frame_in_flight |= texture.is_some();
+					rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture(texture));
+
+					update = false;
+					let mut run = false;
+					while !run {
+						let first = start_render_receiver.recv_timeout(Duration::from_millis(100)).unwrap_or(RuntimeCommand::Update);
+						for command in std::iter::once(first).chain(start_render_receiver.try_iter()) {
+							match command {
+								RuntimeCommand::Update => {
+									frame_in_flight = false;
+									update = true;
+									run = true;
+								}
+								RuntimeCommand::RequestQueued if !frame_in_flight => {
+									update = true;
+									run = true;
+								}
+								RuntimeCommand::RequestQueued => {}
+								RuntimeCommand::Run => run = true,
+								RuntimeCommand::Exit => return,
 							}
-							RuntimeCommand::RequestQueued if !frame_in_flight => {
-								update = true;
-								run = true;
-							}
-							RuntimeCommand::RequestQueued => {}
-							RuntimeCommand::Run => run = true,
-							RuntimeCommand::Exit => return,
 						}
 					}
 				}
-			}
-		});
+			});
+
+		if let Err(e) = node_runtime_thread {
+			tracing::error!("Failed to spawn node runtime thread: {e}");
+		}
 
 		Self {
 			render_state: None,
