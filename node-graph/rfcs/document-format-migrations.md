@@ -452,7 +452,7 @@ format_migration! {
 	hot_op: v1::HotOp,
 }
 
-impl Upgrade for v1::ExportSlot {
+impl Upgrade<1> for v1::ExportSlot {
 	type Next = v2::ExportSlot;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v1::ExportSlot { target, timestamp } = self;
@@ -465,7 +465,7 @@ impl Upgrade for v1::ExportSlot {
 }
 ```
 
-`format_migration!` registers a step converting each listed root (the ones the version declares again) through its `Upgrade` impl, and leaves the other payloads untouched. Listing `delta` sets `HistoryPolicy::Rewrite`. The tool generates an `Upgrade` impl for every type declared again: types that only reach a changed one convert field by field, mapping containers structurally, with aliases expanded and generic types like `Tombstone<T>` converted inline at each use, since an impl on a type shared across versions would conflict between steps. A changed type converts the fields and variants that still match by name and type, and marks each new field, retyped field, or removed variant with `compile_error!`, so the compiler lists exactly what the author writes. `check` fails when a version has no step file.
+`format_migration!` registers a step converting each listed root (the ones the version declares again) through its `Upgrade<N>` impl, keyed by the step so a type re-exported across versions converts in each step, and leaves the other payloads untouched. Listing `delta` sets `HistoryPolicy::Rewrite`. The tool generates an `Upgrade` impl for every type declared again: types that only reach a changed one convert field by field, mapping containers structurally, with aliases expanded and generic types like `Tombstone<T>` converted inline at each use. A changed type converts the fields and variants that still match by name and type, and marks each new field, retyped field, or removed variant with `compile_error!`, so the compiler lists exactly what the author writes. `check` fails when a version has no step file.
 
 Changes to `ProtoNode` are reported but not converted, since declarations are stored as content-addressed resources rather than in the payloads a step sees.
 

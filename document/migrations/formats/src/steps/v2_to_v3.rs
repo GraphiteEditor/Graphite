@@ -8,7 +8,7 @@ format_migration! {
 	session: v2::SessionState,
 }
 
-impl Upgrade for v2::RetiredMarks {
+impl Upgrade<2> for v2::RetiredMarks {
 	type Next = v3::RetiredMarks;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v2::RetiredMarks { retired_up_to, retired_runs } = self;
@@ -20,7 +20,7 @@ impl Upgrade for v2::RetiredMarks {
 	}
 }
 
-impl Upgrade for v2::SessionState {
+impl Upgrade<2> for v2::SessionState {
 	type Next = v3::SessionState;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v2::SessionState {
@@ -46,7 +46,7 @@ impl Upgrade for v2::SessionState {
 			last_hot_sequence,
 			view_settings,
 			network_view_settings,
-			retired_marks: Upgrade::upgrade(retired_marks)?,
+			retired_marks: Upgrade::<2>::upgrade(retired_marks)?,
 			clock_counter,
 			shared: false,
 		})
