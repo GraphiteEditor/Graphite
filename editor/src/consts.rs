@@ -45,6 +45,8 @@ pub const WIRE_DRAG_NODE_EXPAND_DELAY_MILLISECONDS: u64 = 250;
 pub const SNAP_POINT_TOLERANCE: f64 = 5.;
 
 pub const DRAG_THRESHOLD: f64 = 1.;
+/// How far the pointer may drift, in viewport pixels, while a key is down for its release to still count as a tap rather than a hold.
+pub const KEY_TAP_DRIFT_TOLERANCE: f64 = 5.;
 
 // TRANSFORMING LAYER
 pub const SCALE_INCREMENT: f64 = 0.1;
