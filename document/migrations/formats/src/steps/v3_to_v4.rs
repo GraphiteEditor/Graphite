@@ -14,33 +14,33 @@ format_migration! {
 	document: move_values_into_blobs,
 }
 
-impl Upgrade for v3::AttributeValue {
+impl Upgrade<3> for v3::AttributeValue {
 	type Next = v4::AttributeValue;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::AttributeValue { value, timestamp, deleted } = self;
 		Ok(v4::AttributeValue {
-			value: Upgrade::upgrade(value)?,
+			value: Upgrade::<3>::upgrade(value)?,
 			timestamp,
 			deleted,
 		})
 	}
 }
 
-impl Upgrade for v3::Attributes {
+impl Upgrade<3> for v3::Attributes {
 	type Next = v4::Attributes;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::Attributes { entries, floor } = self;
 		Ok(v4::Attributes {
 			entries: entries
 				.into_iter()
-				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::upgrade(entry)?)))
+				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::<3>::upgrade(entry)?)))
 				.collect::<Result<_, MigrationError>>()?,
 			floor,
 		})
 	}
 }
 
-impl Upgrade for v3::Delta {
+impl Upgrade<3> for v3::Delta {
 	type Next = v4::Delta;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::Delta {
@@ -58,86 +58,98 @@ impl Upgrade for v3::Delta {
 			parent,
 			author,
 			timestamp,
-			kind: Upgrade::upgrade(kind)?,
-			reverse: reverse.into_iter().map(Upgrade::upgrade).collect::<Result<_, MigrationError>>()?,
-			attributes: Upgrade::upgrade(attributes)?,
+			kind: Upgrade::<3>::upgrade(kind)?,
+			reverse: reverse.into_iter().map(Upgrade::<3>::upgrade).collect::<Result<_, MigrationError>>()?,
+			attributes: Upgrade::<3>::upgrade(attributes)?,
 			retired_at_ms,
 		})
 	}
 }
 
-impl Upgrade for v3::RegistryDelta {
+impl Upgrade<3> for v3::RegistryDelta {
 	type Next = v4::RegistryDelta;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		Ok(match self {
-			v3::RegistryDelta::AddNode { id, node } => v4::RegistryDelta::AddNode { id, node: Upgrade::upgrade(node)? },
+			v3::RegistryDelta::AddNode { id, node } => v4::RegistryDelta::AddNode {
+				id,
+				node: Upgrade::<3>::upgrade(node)?,
+			},
 			v3::RegistryDelta::RemoveNode { id, snapshot } => v4::RegistryDelta::RemoveNode {
 				id,
-				snapshot: Upgrade::upgrade(snapshot)?,
+				snapshot: Upgrade::<3>::upgrade(snapshot)?,
 			},
 			v3::RegistryDelta::ChangeNodeInput { id, index, new_input } => v4::RegistryDelta::ChangeNodeInput {
 				id,
 				index,
-				new_input: Upgrade::upgrade(new_input)?,
+				new_input: Upgrade::<3>::upgrade(new_input)?,
 			},
 			v3::RegistryDelta::SetNodeInputs { id, inputs } => v4::RegistryDelta::SetNodeInputs {
 				id,
-				inputs: inputs.into_iter().map(Upgrade::upgrade).collect::<Result<_, MigrationError>>()?,
+				inputs: inputs.into_iter().map(Upgrade::<3>::upgrade).collect::<Result<_, MigrationError>>()?,
 			},
 			v3::RegistryDelta::SetNodeImplementation { id, implementation } => v4::RegistryDelta::SetNodeImplementation { id, implementation },
-			v3::RegistryDelta::ChangeNodeAttribute { id, delta } => v4::RegistryDelta::ChangeNodeAttribute { id, delta: Upgrade::upgrade(delta)? },
+			v3::RegistryDelta::ChangeNodeAttribute { id, delta } => v4::RegistryDelta::ChangeNodeAttribute {
+				id,
+				delta: Upgrade::<3>::upgrade(delta)?,
+			},
 			v3::RegistryDelta::ChangeNodeInputAttribute { id, index, delta } => v4::RegistryDelta::ChangeNodeInputAttribute {
 				id,
 				index,
-				delta: Upgrade::upgrade(delta)?,
+				delta: Upgrade::<3>::upgrade(delta)?,
 			},
 			v3::RegistryDelta::SetNetworkExport { id, index, export } => v4::RegistryDelta::SetNetworkExport {
 				id,
 				index,
-				export: export.map(Upgrade::upgrade).transpose()?,
+				export: export.map(Upgrade::<3>::upgrade).transpose()?,
 			},
-			v3::RegistryDelta::ChangeNetworkAttribute { id, delta } => v4::RegistryDelta::ChangeNetworkAttribute { id, delta: Upgrade::upgrade(delta)? },
+			v3::RegistryDelta::ChangeNetworkAttribute { id, delta } => v4::RegistryDelta::ChangeNetworkAttribute {
+				id,
+				delta: Upgrade::<3>::upgrade(delta)?,
+			},
 			v3::RegistryDelta::AddNetwork { id, network } => v4::RegistryDelta::AddNetwork {
 				id,
-				network: Upgrade::upgrade(network)?,
+				network: Upgrade::<3>::upgrade(network)?,
 			},
 			v3::RegistryDelta::RemoveNetwork { id, snapshot } => v4::RegistryDelta::RemoveNetwork {
 				id,
-				snapshot: Upgrade::upgrade(snapshot)?,
+				snapshot: Upgrade::<3>::upgrade(snapshot)?,
 			},
-			v3::RegistryDelta::AddResource { id, entry } => v4::RegistryDelta::AddResource { id, entry: Upgrade::upgrade(entry)? },
+			v3::RegistryDelta::AddResource { id, entry } => v4::RegistryDelta::AddResource {
+				id,
+				entry: Upgrade::<3>::upgrade(entry)?,
+			},
 			v3::RegistryDelta::SetResourceHash { id, hash } => v4::RegistryDelta::SetResourceHash { id, hash },
 			v3::RegistryDelta::RemoveResource { id, snapshot } => v4::RegistryDelta::RemoveResource {
 				id,
-				snapshot: Upgrade::upgrade(snapshot)?,
+				snapshot: Upgrade::<3>::upgrade(snapshot)?,
 			},
 			v3::RegistryDelta::AddSource { id, key, source } => v4::RegistryDelta::AddSource {
 				id,
 				key,
-				source: Upgrade::upgrade(source)?,
+				source: Upgrade::<3>::upgrade(source)?,
 			},
 			v3::RegistryDelta::RemoveSource { id, key } => v4::RegistryDelta::RemoveSource { id, key },
 			v3::RegistryDelta::RegisterPeer { peer, user } => v4::RegistryDelta::RegisterPeer { peer, user },
-			v3::RegistryDelta::ChangeDocumentAttribute { delta } => v4::RegistryDelta::ChangeDocumentAttribute { delta: Upgrade::upgrade(delta)? },
+			v3::RegistryDelta::ChangeDocumentAttribute { delta } => v4::RegistryDelta::ChangeDocumentAttribute { delta: Upgrade::<3>::upgrade(delta)? },
 			v3::RegistryDelta::Merge { extra_parents } => v4::RegistryDelta::Merge { extra_parents },
 			v3::RegistryDelta::Meta => v4::RegistryDelta::Meta,
-			v3::RegistryDelta::Other(field_0) => v4::RegistryDelta::Other(Upgrade::upgrade(field_0)?),
+			v3::RegistryDelta::Other(field_0) => v4::RegistryDelta::Other(Upgrade::<3>::upgrade(field_0)?),
 		})
 	}
 }
 
-impl Upgrade for v3::AttributeDelta {
+impl Upgrade<3> for v3::AttributeDelta {
 	type Next = v4::AttributeDelta;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::AttributeDelta { key, value } = self;
 		Ok(v4::AttributeDelta {
 			key,
-			value: value.map(Upgrade::upgrade).transpose()?,
+			value: value.map(Upgrade::<3>::upgrade).transpose()?,
 		})
 	}
 }
 
-impl Upgrade for v3::Node {
+impl Upgrade<3> for v3::Node {
 	type Next = v4::Node;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::Node {
@@ -156,32 +168,32 @@ impl Upgrade for v3::Node {
 			network_timestamp,
 			implementation,
 			implementation_timestamp,
-			inputs: inputs.into_iter().map(Upgrade::upgrade).collect::<Result<_, MigrationError>>()?,
+			inputs: inputs.into_iter().map(Upgrade::<3>::upgrade).collect::<Result<_, MigrationError>>()?,
 			inputs_timestamp,
-			attributes: Upgrade::upgrade(attributes)?,
+			attributes: Upgrade::<3>::upgrade(attributes)?,
 		})
 	}
 }
 
-impl Upgrade for v3::InputSlot {
+impl Upgrade<3> for v3::InputSlot {
 	type Next = v4::InputSlot;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::InputSlot { input, timestamp, attributes } = self;
 		Ok(v4::InputSlot {
-			input: Upgrade::upgrade(input)?,
+			input: Upgrade::<3>::upgrade(input)?,
 			timestamp,
-			attributes: Upgrade::upgrade(attributes)?,
+			attributes: Upgrade::<3>::upgrade(attributes)?,
 		})
 	}
 }
 
-impl Upgrade for v3::NodeInput {
+impl Upgrade<3> for v3::NodeInput {
 	type Next = v4::NodeInput;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		Ok(match self {
 			v3::NodeInput::Node { id, index } => v4::NodeInput::Node { id, index },
 			v3::NodeInput::Value { value, exposed } => v4::NodeInput::Value {
-				value: Upgrade::upgrade(value)?,
+				value: Upgrade::<3>::upgrade(value)?,
 				exposed,
 			},
 			v3::NodeInput::Scope(field_0) => v4::NodeInput::Scope(field_0),
@@ -192,7 +204,7 @@ impl Upgrade for v3::NodeInput {
 	}
 }
 
-impl Upgrade for v3::Network {
+impl Upgrade<3> for v3::Network {
 	type Next = v4::Network;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::Network {
@@ -203,47 +215,50 @@ impl Upgrade for v3::Network {
 		} = self;
 		Ok(v4::Network {
 			presence,
-			exports: exports.into_iter().map(Upgrade::upgrade).collect::<Result<_, MigrationError>>()?,
+			exports: exports.into_iter().map(Upgrade::<3>::upgrade).collect::<Result<_, MigrationError>>()?,
 			exports_timestamp,
-			attributes: Upgrade::upgrade(attributes)?,
+			attributes: Upgrade::<3>::upgrade(attributes)?,
 		})
 	}
 }
 
-impl Upgrade for v3::ExportSlot {
+impl Upgrade<3> for v3::ExportSlot {
 	type Next = v4::ExportSlot;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::ExportSlot { target, timestamp } = self;
 		Ok(v4::ExportSlot {
-			target: target.map(Upgrade::upgrade).transpose()?,
+			target: target.map(Upgrade::<3>::upgrade).transpose()?,
 			timestamp,
 		})
 	}
 }
 
-impl Upgrade for v3::ProtoNode {
+impl Upgrade<3> for v3::ProtoNode {
 	type Next = v4::ProtoNode;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::ProtoNode { identifier, version, attributes } = self;
 		Ok(v4::ProtoNode {
 			identifier,
 			version,
-			attributes: Upgrade::upgrade(attributes)?,
+			attributes: Upgrade::<3>::upgrade(attributes)?,
 		})
 	}
 }
 
-impl Upgrade for v3::Prior {
+impl Upgrade<3> for v3::Prior {
 	type Next = v4::Prior;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		Ok(match self {
-			v3::Prior::Node { id, node } => v4::Prior::Node { id, node: Upgrade::upgrade(node)? },
+			v3::Prior::Node { id, node } => v4::Prior::Node {
+				id,
+				node: Upgrade::<3>::upgrade(node)?,
+			},
 			v3::Prior::RemovedNode { id, tombstone } => v4::Prior::RemovedNode {
 				id,
 				tombstone: {
 					let v3::Tombstone { content, timestamp, placeholder } = tombstone;
 					v4::Tombstone {
-						content: Upgrade::upgrade(content)?,
+						content: Upgrade::<3>::upgrade(content)?,
 						timestamp,
 						placeholder,
 					}
@@ -252,14 +267,14 @@ impl Upgrade for v3::Prior {
 			v3::Prior::AbsentNode { id } => v4::Prior::AbsentNode { id },
 			v3::Prior::Network { id, network } => v4::Prior::Network {
 				id,
-				network: Upgrade::upgrade(network)?,
+				network: Upgrade::<3>::upgrade(network)?,
 			},
 			v3::Prior::RemovedNetwork { id, tombstone } => v4::Prior::RemovedNetwork {
 				id,
 				tombstone: {
 					let v3::Tombstone { content, timestamp, placeholder } = tombstone;
 					v4::Tombstone {
-						content: Upgrade::upgrade(content)?,
+						content: Upgrade::<3>::upgrade(content)?,
 						timestamp,
 						placeholder,
 					}
@@ -268,14 +283,14 @@ impl Upgrade for v3::Prior {
 			v3::Prior::AbsentNetwork { id } => v4::Prior::AbsentNetwork { id },
 			v3::Prior::Resource { id, resource } => v4::Prior::Resource {
 				id,
-				resource: Upgrade::upgrade(resource)?,
+				resource: Upgrade::<3>::upgrade(resource)?,
 			},
 			v3::Prior::RemovedResource { id, tombstone } => v4::Prior::RemovedResource {
 				id,
 				tombstone: {
 					let v3::Tombstone { content, timestamp, placeholder } = tombstone;
 					v4::Tombstone {
-						content: Upgrade::upgrade(content)?,
+						content: Upgrade::<3>::upgrade(content)?,
 						timestamp,
 						placeholder,
 					}
@@ -285,42 +300,42 @@ impl Upgrade for v3::Prior {
 			v3::Prior::NodeField { id, presence, field } => v4::Prior::NodeField {
 				id,
 				presence,
-				field: Upgrade::upgrade(field)?,
+				field: Upgrade::<3>::upgrade(field)?,
 			},
 			v3::Prior::NetworkField { id, presence, field } => v4::Prior::NetworkField {
 				id,
 				presence,
-				field: Upgrade::upgrade(field)?,
+				field: Upgrade::<3>::upgrade(field)?,
 			},
 			v3::Prior::DocumentAttribute { key, previous } => v4::Prior::DocumentAttribute {
 				key,
-				previous: previous.map(Upgrade::upgrade).transpose()?,
+				previous: previous.map(Upgrade::<3>::upgrade).transpose()?,
 			},
 			v3::Prior::PeerUser { peer, previous } => v4::Prior::PeerUser { peer, previous },
 		})
 	}
 }
 
-impl Upgrade for v3::NodeField {
+impl Upgrade<3> for v3::NodeField {
 	type Next = v4::NodeField;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		Ok(match self {
 			v3::NodeField::Presence => v4::NodeField::Presence,
 			v3::NodeField::Attribute { key, previous } => v4::NodeField::Attribute {
 				key,
-				previous: previous.map(Upgrade::upgrade).transpose()?,
+				previous: previous.map(Upgrade::<3>::upgrade).transpose()?,
 			},
 			v3::NodeField::Input { index, previous } => v4::NodeField::Input {
 				index,
-				previous: Upgrade::upgrade(previous)?,
+				previous: Upgrade::<3>::upgrade(previous)?,
 			},
 			v3::NodeField::InputAttribute { index, key, previous } => v4::NodeField::InputAttribute {
 				index,
 				key,
-				previous: previous.map(Upgrade::upgrade).transpose()?,
+				previous: previous.map(Upgrade::<3>::upgrade).transpose()?,
 			},
 			v3::NodeField::Inputs { previous, inputs_timestamp } => v4::NodeField::Inputs {
-				previous: previous.into_iter().map(Upgrade::upgrade).collect::<Result<_, MigrationError>>()?,
+				previous: previous.into_iter().map(Upgrade::<3>::upgrade).collect::<Result<_, MigrationError>>()?,
 				inputs_timestamp,
 			},
 			v3::NodeField::Implementation { previous, implementation_timestamp } => v4::NodeField::Implementation { previous, implementation_timestamp },
@@ -328,23 +343,23 @@ impl Upgrade for v3::NodeField {
 	}
 }
 
-impl Upgrade for v3::NetworkField {
+impl Upgrade<3> for v3::NetworkField {
 	type Next = v4::NetworkField;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		Ok(match self {
 			v3::NetworkField::Presence => v4::NetworkField::Presence,
 			v3::NetworkField::Attribute { key, previous } => v4::NetworkField::Attribute {
 				key,
-				previous: previous.map(Upgrade::upgrade).transpose()?,
+				previous: previous.map(Upgrade::<3>::upgrade).transpose()?,
 			},
 			v3::NetworkField::Exports { previous } => v4::NetworkField::Exports {
-				previous: previous.into_iter().map(Upgrade::upgrade).collect::<Result<_, MigrationError>>()?,
+				previous: previous.into_iter().map(Upgrade::<3>::upgrade).collect::<Result<_, MigrationError>>()?,
 			},
 		})
 	}
 }
 
-impl Upgrade for v3::Registry {
+impl Upgrade<3> for v3::Registry {
 	type Next = v4::Registry;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::Registry {
@@ -360,25 +375,25 @@ impl Upgrade for v3::Registry {
 		Ok(v4::Registry {
 			node_instances: node_instances
 				.into_iter()
-				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::upgrade(entry)?)))
+				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::<3>::upgrade(entry)?)))
 				.collect::<Result<_, MigrationError>>()?,
 			networks: networks
 				.into_iter()
-				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::upgrade(entry)?)))
+				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::<3>::upgrade(entry)?)))
 				.collect::<Result<_, MigrationError>>()?,
 			resources: resources
 				.into_iter()
-				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::upgrade(entry)?)))
+				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::<3>::upgrade(entry)?)))
 				.collect::<Result<_, MigrationError>>()?,
 			peer_users,
-			attributes: Upgrade::upgrade(attributes)?,
+			attributes: Upgrade::<3>::upgrade(attributes)?,
 			removed_nodes: removed_nodes
 				.into_iter()
 				.map(|(key, entry)| {
 					Ok::<_, MigrationError>((key, {
 						let v3::Tombstone { content, timestamp, placeholder } = entry;
 						v4::Tombstone {
-							content: Upgrade::upgrade(content)?,
+							content: Upgrade::<3>::upgrade(content)?,
 							timestamp,
 							placeholder,
 						}
@@ -391,7 +406,7 @@ impl Upgrade for v3::Registry {
 					Ok::<_, MigrationError>((key, {
 						let v3::Tombstone { content, timestamp, placeholder } = entry;
 						v4::Tombstone {
-							content: Upgrade::upgrade(content)?,
+							content: Upgrade::<3>::upgrade(content)?,
 							timestamp,
 							placeholder,
 						}
@@ -404,7 +419,7 @@ impl Upgrade for v3::Registry {
 					Ok::<_, MigrationError>((key, {
 						let v3::Tombstone { content, timestamp, placeholder } = entry;
 						v4::Tombstone {
-							content: Upgrade::upgrade(content)?,
+							content: Upgrade::<3>::upgrade(content)?,
 							timestamp,
 							placeholder,
 						}
@@ -415,19 +430,19 @@ impl Upgrade for v3::Registry {
 	}
 }
 
-impl Upgrade for v3::SourceValue {
+impl Upgrade<3> for v3::SourceValue {
 	type Next = v4::SourceValue;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::SourceValue { source, timestamp, deleted } = self;
 		Ok(v4::SourceValue {
-			source: Upgrade::upgrade(source)?,
+			source: Upgrade::<3>::upgrade(source)?,
 			timestamp,
 			deleted,
 		})
 	}
 }
 
-impl Upgrade for v3::ResourceEntry {
+impl Upgrade<3> for v3::ResourceEntry {
 	type Next = v4::ResourceEntry;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::ResourceEntry {
@@ -444,7 +459,7 @@ impl Upgrade for v3::ResourceEntry {
 				.map(|element| {
 					Ok::<_, MigrationError>({
 						let (element_0, element_1) = element;
-						(element_0, Upgrade::upgrade(element_1)?)
+						(element_0, Upgrade::<3>::upgrade(element_1)?)
 					})
 				})
 				.collect::<Result<_, MigrationError>>()?,
@@ -455,20 +470,20 @@ impl Upgrade for v3::ResourceEntry {
 	}
 }
 
-impl Upgrade for v3::HotOp {
+impl Upgrade<3> for v3::HotOp {
 	type Next = v4::HotOp;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::HotOp { op, timestamp, sequence, attributes } = self;
 		Ok(v4::HotOp {
-			op: Upgrade::upgrade(op)?,
+			op: Upgrade::<3>::upgrade(op)?,
 			timestamp,
 			sequence,
-			attributes: Upgrade::upgrade(attributes)?,
+			attributes: Upgrade::<3>::upgrade(attributes)?,
 		})
 	}
 }
 
-impl Upgrade for v3::SessionState {
+impl Upgrade<3> for v3::SessionState {
 	type Next = v4::SessionState;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v3::SessionState {
@@ -495,7 +510,7 @@ impl Upgrade for v3::SessionState {
 			last_hot_sequence,
 			view_settings: view_settings
 				.into_iter()
-				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::upgrade(entry)?)))
+				.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::<3>::upgrade(entry)?)))
 				.collect::<Result<_, MigrationError>>()?,
 			network_view_settings: network_view_settings
 				.into_iter()
@@ -504,7 +519,7 @@ impl Upgrade for v3::SessionState {
 						key,
 						entry
 							.into_iter()
-							.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::upgrade(entry)?)))
+							.map(|(key, entry)| Ok::<_, MigrationError>((key, Upgrade::<3>::upgrade(entry)?)))
 							.collect::<Result<_, MigrationError>>()?,
 					))
 				})
@@ -516,7 +531,7 @@ impl Upgrade for v3::SessionState {
 	}
 }
 
-impl Upgrade for v3::Value {
+impl Upgrade<3> for v3::Value {
 	type Next = v4::Value;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		Ok(match self {
@@ -525,14 +540,14 @@ impl Upgrade for v3::Value {
 			v3::Value::Int(field_0) => v4::Value::Int(field_0),
 			v3::Value::Float(field_0) => v4::Value::Float(field_0),
 			v3::Value::Str(field_0) => v4::Value::Str(field_0),
-			v3::Value::Array(field_0) => v4::Value::Array(field_0.into_iter().map(Upgrade::upgrade).collect::<Result<_, MigrationError>>()?),
+			v3::Value::Array(field_0) => v4::Value::Array(field_0.into_iter().map(Upgrade::<3>::upgrade).collect::<Result<_, MigrationError>>()?),
 			v3::Value::Object(field_0) => v4::Value::Object(
 				field_0
 					.into_iter()
 					.map(|element| {
 						Ok::<_, MigrationError>({
 							let (element_0, element_1) = element;
-							(element_0, Upgrade::upgrade(element_1)?)
+							(element_0, Upgrade::<3>::upgrade(element_1)?)
 						})
 					})
 					.collect::<Result<_, MigrationError>>()?,

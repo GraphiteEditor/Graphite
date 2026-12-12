@@ -6,7 +6,7 @@
 
 use crate::plan::{Plan, Snapshots};
 use crate::types::Types;
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::visit_mut::VisitMut;
@@ -23,6 +23,7 @@ pub(crate) struct Step<'a> {
 	live: &'a Types,
 	snapshots: &'a Snapshots,
 	previous_module: Ident,
+	from: Literal,
 	next_module: Ident,
 }
 
@@ -34,6 +35,7 @@ impl<'a> Step<'a> {
 			live,
 			snapshots,
 			previous_module: format_ident!("v{previous}"),
+			from: Literal::u32_unsuffixed(previous),
 			next_module: format_ident!("v{}", plan.version),
 		}
 	}
@@ -90,7 +92,7 @@ impl<'a> Step<'a> {
 			return None;
 		}
 
-		let (previous, next) = (&self.previous_module, &self.next_module);
+		let (previous, next, from) = (&self.previous_module, &self.next_module, &self.from);
 		let ident = format_ident!("{name}");
 		let body = match (&old.definition, &new.definition) {
 			(syn::Item::Struct(old), syn::Item::Struct(new)) => {
@@ -109,7 +111,7 @@ impl<'a> Step<'a> {
 		};
 
 		Some(quote! {
-			impl Upgrade for #previous::#ident {
+			impl Upgrade<#from> for #previous::#ident {
 				type Next = #next::#ident;
 				fn upgrade(self) -> Result<Self::Next, MigrationError> {
 					#body
@@ -195,6 +197,7 @@ impl<'a> Step<'a> {
 		}
 
 		let collect = quote!(.collect::<Result<_, MigrationError>>()?);
+		let from = &self.from;
 		match ty {
 			syn::Type::Path(path) => {
 				let Some(segment) = path.path.segments.last() else { return value };
@@ -202,8 +205,8 @@ impl<'a> Step<'a> {
 				let name = segment.ident.to_string();
 
 				match (name.as_str(), arguments.as_slice()) {
-					("Vec" | "HashSet" | "BTreeSet", [element]) if self.upgrades_directly(element) => quote!(#value.into_iter().map(Upgrade::upgrade) #collect),
-					("Option", [inner]) if self.upgrades_directly(inner) => quote!(#value.map(Upgrade::upgrade).transpose()?),
+					("Vec" | "HashSet" | "BTreeSet", [element]) if self.upgrades_directly(element) => quote!(#value.into_iter().map(Upgrade::<#from>::upgrade) #collect),
+					("Option", [inner]) if self.upgrades_directly(inner) => quote!(#value.map(Upgrade::<#from>::upgrade).transpose()?),
 					("Vec" | "HashSet" | "BTreeSet", [element]) => {
 						let element = self.convert(quote!(element), element);
 						quote!(#value.into_iter().map(|element| Ok::<_, MigrationError>(#element)) #collect)
@@ -243,6 +246,7 @@ impl<'a> Step<'a> {
 			return quote!(compile_error!(#message));
 		};
 
+		let from = &self.from;
 		match &entry.definition {
 			syn::Item::Type(alias) => self.convert(value, &alias.ty),
 			syn::Item::Struct(definition) if !definition.generics.params.is_empty() => {
@@ -265,7 +269,7 @@ impl<'a> Step<'a> {
 				let ident = format_ident!("{name}");
 				self.convert_struct(value, &old_fields, &definition.fields, quote!(#previous::#ident), quote!(#next::#ident), &substitutions)
 			}
-			_ => quote!(Upgrade::upgrade(#value)?),
+			_ => quote!(Upgrade::<#from>::upgrade(#value)?),
 		}
 	}
 
@@ -433,14 +437,14 @@ mod tests {
 		let step = step_to(&new, "carried");
 
 		// Containers map through the trait, and fields that didn't change move as they are
-		assert!(step.contains(&compact("slots: slots.into_iter().map(Upgrade::upgrade).collect::<Result<_, MigrationError>>()?")));
+		assert!(step.contains(&compact("slots: slots.into_iter().map(Upgrade::<1>::upgrade).collect::<Result<_, MigrationError>>()?")));
 		assert!(step.contains(&compact("Ok(v2::Registry { store: store.into_iter()")));
 		assert!(step.contains(&compact(", id })")));
 
 		// A generic type converts inline with its argument, and an alias by what it stands for
 		assert!(step.contains(&compact("let v1::Tombstone { content, timestamp } = entry;")));
-		assert!(!step.contains("implUpgradeforv1::Tombstone"));
-		assert!(!step.contains("implUpgradeforv1::Store"));
+		assert!(!step.contains("implUpgrade<1>forv1::Tombstone"));
+		assert!(!step.contains("implUpgrade<1>forv1::Store"));
 
 		assert!(step.contains(&compact(r#"target: compile_error!("`target` changed type to `u64`; convert it here")"#)));
 		assert!(step.contains(&compact("format_migration! { 1 => 2, registry: v1::Registry, }")));

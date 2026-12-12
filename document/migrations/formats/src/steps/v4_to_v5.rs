@@ -20,7 +20,7 @@ const CHAIN_WIDTH: i128 = 7;
 const LAYER_HEIGHT: i128 = 2;
 const LAYER_BOTTOM_GAP: i128 = 1;
 
-impl Upgrade for v4::Registry {
+impl Upgrade<4> for v4::Registry {
 	type Next = v5::Registry;
 	fn upgrade(mut self) -> Result<Self::Next, MigrationError> {
 		convert_registry(&mut self);
@@ -28,7 +28,7 @@ impl Upgrade for v4::Registry {
 	}
 }
 
-impl Upgrade for v4::Delta {
+impl Upgrade<4> for v4::Delta {
 	type Next = v5::Delta;
 	fn upgrade(mut self) -> Result<Self::Next, MigrationError> {
 		convert_delta(&mut self);
@@ -36,7 +36,7 @@ impl Upgrade for v4::Delta {
 	}
 }
 
-impl Upgrade for v4::HotOp {
+impl Upgrade<4> for v4::HotOp {
 	type Next = v5::HotOp;
 	fn upgrade(mut self) -> Result<Self::Next, MigrationError> {
 		convert_operation(&mut self.op);

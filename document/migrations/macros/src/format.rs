@@ -72,7 +72,7 @@ pub(crate) fn expand(core: &TokenStream2, step: &FormatStep) -> TokenStream2 {
 		quote! {
 			fn #method(&self, payload: &#core::Payload) -> ::core::result::Result<#core::Payload, #core::MigrationError> {
 				let previous: #frozen = payload.decode()?;
-				payload.encode_as(&#core::Upgrade::upgrade(previous)?)
+				payload.encode_as(&<#frozen as #core::Upgrade<#from>>::upgrade(previous)?)
 			}
 		}
 	});

@@ -8,7 +8,7 @@ format_migration! {
 	1 => 2,
 }
 
-impl Upgrade for v1::ProtoNode {
+impl Upgrade<1> for v1::ProtoNode {
 	type Next = v2::ProtoNode;
 	fn upgrade(self) -> Result<Self::Next, MigrationError> {
 		let v1::ProtoNode { identifier, attributes } = self;
