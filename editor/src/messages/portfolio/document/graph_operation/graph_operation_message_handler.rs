@@ -806,9 +806,6 @@ fn import_usvg_node(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 
 			// Set positions for all imported descendants in a single O(n) pass
 			set_import_child_positions(modify_inputs.network_interface, layer, &child_extents_svg_order, &group_extents_map);
-
-			// The layers below the imported group make room for its content, which it was inserted without
-			modify_inputs.network_interface.make_room_below(&[layer.to_node()], &[]);
 		}
 		usvg::Node::Path(path) => {
 			import_usvg_path(modify_inputs, node, path, layer, gradient_info);

@@ -17,7 +17,7 @@ mod room;
 mod stored_at;
 
 pub use chains::snaps_into_chain;
-pub use drag::{Drag, OnContact};
+pub use drag::{Drag, DragStyle, OnContact};
 pub use graph::{CHAIN_WIDTH, Clearing, Graph, Node, NodeIndex, NodeKind, Placement, Wire};
 pub use layout::{Layout, NodeLayout};
 pub use rect::Rect;

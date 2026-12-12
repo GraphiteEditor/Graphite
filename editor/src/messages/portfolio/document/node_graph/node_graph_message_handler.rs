@@ -32,7 +32,7 @@ use ::graph_ui::wire::WireStyle;
 use glam::{DVec2, IVec2};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeInput};
-use graph_layout::OnContact;
+use graph_layout::{DragStyle, OnContact};
 use graphene_std::vector::algorithms::bezpath_algorithms::bezpath_is_inside_bezpath;
 use graphene_std::*;
 use kurbo::{DEFAULT_ACCURACY, Shape};
@@ -93,6 +93,8 @@ pub struct NodeGraphMessageHandler {
 	pub selection_before_pointer_down: Vec<NodeId>,
 	/// Whether the drag began on a layer's grip, which moves layers with only their chains, without pushing the ones they meet in their stack.
 	drag_by_grip: bool,
+	/// Whether Ctrl is held during the drag, which has dragged nodes that aren't layers bring along the nodes feeding only them.
+	drag_brings_upstream: bool,
 	disconnecting: Option<InputConnector>,
 	initial_disconnecting: bool,
 	/// Node to select on pointer up if multiple nodes are selected and they were not dragged.
@@ -1516,6 +1518,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					let offset = reached - drag_start.stored;
 					let previous_offset = network_interface.drag_preview(selection_network_path).0;
 
+					self.drag_brings_upstream = ipp.keyboard.get(Key::Control as usize);
 					responses.add(NodeGraphMessage::DragSelectedNodes { offset });
 					if offset != previous_offset {
 						self.node_has_moved_in_drag = true;
@@ -1760,6 +1763,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 
 				self.drag_start = None;
 				self.drag_by_grip = false;
+				self.drag_brings_upstream = false;
 				network_interface.finish_drag(selection_network_path);
 				self.begin_dragging = false;
 				self.nodes_added_in_drag = false;
@@ -2152,13 +2156,16 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 			}
 			NodeGraphMessage::DragSelectedNodes { offset } => {
-				let on_contact = if self.drag_by_grip { OnContact::Stop } else { OnContact::Push };
-				if network_interface.drag_preview(selection_network_path) == (offset, on_contact) {
+				let style = DragStyle {
+					on_contact: if self.drag_by_grip { OnContact::Stop } else { OnContact::Push },
+					nodes_bring_upstream: self.drag_brings_upstream,
+				};
+				if network_interface.drag_preview(selection_network_path) == (offset, style) {
 					return;
 				}
 
 				let positions_before = graph_view_overlay_open.then(|| Self::glide_positions(network_interface, selection_network_path));
-				network_interface.drag_selected_nodes(offset, on_contact, selection_network_path);
+				network_interface.drag_selected_nodes(offset, style, selection_network_path);
 
 				if let Some(positions_before) = positions_before {
 					let moved = self.begin_glide(positions_before, network_interface, selection_network_path, responses);
@@ -2741,6 +2748,7 @@ impl NodeGraphMessageHandler {
 			return false;
 		}
 		self.drag_by_grip = false;
+		self.drag_brings_upstream = false;
 		network_interface.cancel_drag(network_path);
 		self.select_if_not_dragged = None;
 		self.nodes_added_in_drag = false;
@@ -3753,7 +3761,11 @@ impl NodeGraphMessageHandler {
 
 		// Cancel the ongoing action
 		if wiring || dragging_nodes || dragging_box_selection || reordering_import_export {
-			HintData(vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])]).send_layout(responses);
+			let mut hint_data = HintData(vec![HintGroup(vec![HintInfo::mouse(MouseMotion::Rmb, ""), HintInfo::keys([Key::Escape], "Cancel").prepend_slash()])]);
+			if dragging_nodes {
+				hint_data.0.push(HintGroup(vec![HintInfo::keys([Key::Control], "Bring Upstream")]));
+			}
+			hint_data.send_layout(responses);
 			return;
 		}
 
@@ -3811,6 +3823,7 @@ impl Default for NodeGraphMessageHandler {
 			double_click_used_by_press: false,
 			dot_drag_out: None,
 			drag_by_grip: false,
+			drag_brings_upstream: false,
 			box_selection: None,
 			drag_start_chain_nodes: Vec::new(),
 			wire_insertion_preview: None,

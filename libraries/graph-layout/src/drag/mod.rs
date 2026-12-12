@@ -18,6 +18,23 @@ pub enum OnContact {
 	Stop,
 }
 
+/// How a drag treats the layers it meets and the nodes feeding what it drags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragStyle {
+	pub on_contact: OnContact,
+	/// Whether dragged nodes that aren't layers bring along the nodes feeding only them, as dragged layers do, rather than moving alone.
+	pub nodes_bring_upstream: bool,
+}
+
+impl From<OnContact> for DragStyle {
+	fn from(on_contact: OnContact) -> Self {
+		Self {
+			on_contact,
+			nodes_bring_upstream: false,
+		}
+	}
+}
+
 /// Nodes dragged from where they are drawn, computing the graph for any offset from the start alone.
 /// Dragged layers move one row at a time, so pushes build up row by row, and each row is kept for a drag going on or coming back.
 #[derive(Clone, Debug)]
@@ -53,10 +70,12 @@ impl Default for Rows {
 }
 
 impl Drag {
-	/// Holds the `dragged` nodes of `start`. A dragged node moves alone, while a dragged layer brings along the nodes feeding only it.
+	/// Holds the `dragged` nodes of `start`. A dragged layer brings along the nodes feeding only it, and so does a dragged node if `style` says so.
 	#[must_use]
-	pub fn new(start: Graph, start_layout: Layout, dragged: Vec<NodeIndex>, on_contact: OnContact) -> Self {
-		let upstream = UpstreamOfDragged::new(&start, &start_layout, &dragged, on_contact);
+	pub fn new(start: Graph, start_layout: Layout, dragged: Vec<NodeIndex>, style: impl Into<DragStyle>) -> Self {
+		let style = style.into();
+		let on_contact = style.on_contact;
+		let upstream = UpstreamOfDragged::new(&start, &start_layout, &dragged, style);
 		let drags_layers = dragged.iter().any(|node| start[*node].is_layer());
 		let mut mover = Mover::new(start, Some(start_layout));
 		mover.hold(&dragged);
@@ -84,11 +103,15 @@ impl Drag {
 	pub fn released(&mut self, offset: IVec2) -> Graph {
 		let (mut graph, dragging) = self.moved(offset);
 
-		// The layers the drag pushed down are stored where it drew them, since nothing clears what is above it once released
+		// A layer the start graph fits stays fitted, so a push it took lasts only while what pushed it is there.
+		// Any other layer the drag pushed down is stored where the drag drew it, since nothing clears what is above it once released.
 		for (node, stored) in graph.node_indices().zip(&mut graph.nodes) {
-			stored.placement = stored.placement.shifted(dragging.elongations[node]);
+			let fitted = self.held[node].clears_above;
+			if fitted.is_none() {
+				stored.placement = stored.placement.shifted(dragging.elongations[node]);
+			}
 			stored.held = false;
-			stored.clears_above = None;
+			stored.clears_above = fitted;
 		}
 		graph
 	}
