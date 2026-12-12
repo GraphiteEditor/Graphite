@@ -68,11 +68,11 @@ pub trait FormatMigration: Send + Sync {
 	}
 }
 
-/// Converts a frozen stored type to its counterpart in the next format version. `cargo run migration snapshot`
-/// generates these for every type a version declares again, leaving the parts that changed to the author.
-pub trait Upgrade {
-	/// This type's counterpart in the next format version.
+/// Converts a frozen stored type in the format step from version `FROM`, so a type re-exported across versions can convert in each step.
+/// `cargo run migration snapshot` generates these for every type a version declares again, leaving the parts that changed to the author.
+pub trait Upgrade<const FROM: u32> {
+	/// This type's counterpart in format version `FROM + 1`.
 	type Next;
-	/// Convert to the next format version.
+	/// Convert to format version `FROM + 1`.
 	fn upgrade(self) -> Result<Self::Next, MigrationError>;
 }
