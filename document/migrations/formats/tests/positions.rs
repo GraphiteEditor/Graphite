@@ -1,13 +1,15 @@
 //! The step to version 5 stores every node another node reads relative to its readers, appending the conversion to history as one interaction.
 
+use common::frozen_payload;
 use document_graph_storage::{
 	AttributeDelta, Delta, Implementation, Network, Node, NodeId, NodeInput, PeerId, ROOT_NETWORK, Registry, RegistryDelta, ResourceId, Session, SessionState, UserId, rehash_deltas, to_value,
 };
-use migration_core::{DocumentPayloads, Payload, PayloadCodec};
+use migration_core::DocumentPayloads;
+use migration_formats::v4;
+use migration_runner::run_format_migrations;
 use serde::{Deserialize, Serialize};
 
-// Format steps register when linked
-use migration_formats as _;
+mod common;
 
 const POSITION: &str = "ui::position";
 const PEER: PeerId = PeerId(1);
@@ -19,10 +21,6 @@ enum Position {
 	Chain,
 	Stack(u32),
 	Relative([i32; 2]),
-}
-
-fn postcard_payload(value: &impl Serialize) -> Payload {
-	Payload::encode(value, PayloadCodec::Postcard).unwrap()
 }
 
 fn position_of(registry: &Registry, id: NodeId) -> Option<Position> {
@@ -71,8 +69,8 @@ fn version_four_session(layer: NodeId, read: NodeId) -> Session {
 	session_at_version_four(layer, Position::Absolute([30, 10]), read, Position::Absolute([23, 10]))
 }
 
-/// Runs the step into version 5 on `session` saved at version 4, then opens the result the way the load path does.
-fn open_at_version_five(session: &Session) -> (Session, Vec<Delta>) {
+/// Migrates `session` saved at version 4 to the latest version, then opens the result the way the load path does.
+fn open_at_latest_version(session: &Session) -> (Session, Vec<Delta>) {
 	let state = SessionState {
 		peer_id: PEER,
 		user_id: USER,
@@ -82,19 +80,16 @@ fn open_at_version_five(session: &Session) -> (Session, Vec<Delta>) {
 	};
 	let mut document = DocumentPayloads {
 		format_version: 4,
-		registry: Some(postcard_payload(session.retired_registry())),
-		history: session.history().map(postcard_payload).collect(),
-		hot_log: session.hot_log().iter().map(postcard_payload).collect(),
-		session: Some(postcard_payload(&state)),
+		registry: Some(frozen_payload::<v4::Registry>(session.retired_registry())),
+		history: session.history().map(frozen_payload::<v4::Delta>).collect(),
+		hot_log: session.hot_log().iter().map(frozen_payload::<v4::HotOp>).collect(),
+		session: Some(frozen_payload::<v4::SessionState>(&state)),
 		..Default::default()
 	};
 
 	let steps = migration_core::registered_format_migrations();
-	let step = steps.iter().find(|step| step.migrates_from() == 4).expect("the step into version 5");
-	document.registry = Some(step.migrate_registry(document.registry.as_ref().unwrap()).unwrap());
-	document.history = document.history.iter().map(|record| step.migrate_delta(record).unwrap()).collect();
-	document.hot_log = document.hot_log.iter().map(|record| step.migrate_hot_op(record).unwrap()).collect();
-	step.migrate_document(&mut document).unwrap();
+	let latest = steps.iter().map(|step| step.migrates_from() + 1).max().unwrap();
+	run_format_migrations(&steps, &mut document, latest).unwrap();
 
 	let mut history: Vec<Delta> = document.history.iter().map(|record| record.decode().unwrap()).collect();
 	let revs = rehash_deltas(&mut history);
@@ -108,7 +103,7 @@ fn open_at_version_five(session: &Session) -> (Session, Vec<Delta>) {
 #[test]
 fn a_read_node_becomes_relative_to_its_reader_where_it_was_drawn() {
 	let (layer, read) = (NodeId(1), NodeId(2));
-	let (migrated, _) = open_at_version_five(&version_four_session(layer, read));
+	let (migrated, _) = open_at_latest_version(&version_four_session(layer, read));
 
 	assert_eq!(position_of(migrated.retired_registry(), read), Some(Position::Relative([-7, 0])));
 	assert_eq!(position_of(migrated.retired_registry(), layer), Some(Position::Absolute([30, 10])));
@@ -117,7 +112,7 @@ fn a_read_node_becomes_relative_to_its_reader_where_it_was_drawn() {
 #[test]
 fn replaying_the_migrated_history_reaches_the_migrated_registry() {
 	let (layer, read) = (NodeId(1), NodeId(2));
-	let (migrated, history) = open_at_version_five(&version_four_session(layer, read));
+	let (migrated, history) = open_at_latest_version(&version_four_session(layer, read));
 
 	let replayed = Session::replay_from_history(PEER, USER, history, 0).unwrap();
 	for id in [layer, read] {
@@ -128,7 +123,7 @@ fn replaying_the_migrated_history_reaches_the_migrated_registry() {
 #[test]
 fn undo_takes_back_the_conversion_as_one_interaction() {
 	let (layer, read) = (NodeId(1), NodeId(2));
-	let (mut migrated, _) = open_at_version_five(&version_four_session(layer, read));
+	let (mut migrated, _) = open_at_latest_version(&version_four_session(layer, read));
 
 	migrated.undo().unwrap();
 
@@ -139,7 +134,7 @@ fn undo_takes_back_the_conversion_as_one_interaction() {
 #[test]
 fn a_node_read_by_an_unread_chain_node_is_placed_from_where_that_node_was_drawn() {
 	let (chained, read) = (NodeId(1), NodeId(2));
-	let (migrated, _) = open_at_version_five(&session_at_version_four(chained, Position::Chain, read, Position::Absolute([-7, 0])));
+	let (migrated, _) = open_at_latest_version(&session_at_version_four(chained, Position::Chain, read, Position::Absolute([-7, 0])));
 
 	assert_eq!(position_of(migrated.retired_registry(), chained), Some(Position::Absolute([0, 0])));
 	assert_eq!(position_of(migrated.retired_registry(), read), Some(Position::Relative([-7, 0])));
@@ -151,7 +146,7 @@ fn a_document_with_pending_edits_keeps_its_absolute_positions() {
 	let mut session = version_four_session(layer, read);
 	session.stage_computed_ops(vec![set_position(layer, Position::Absolute([40, 10]))]).unwrap();
 
-	let (migrated, _) = open_at_version_five(&session);
+	let (migrated, _) = open_at_latest_version(&session);
 
 	assert_eq!(position_of(migrated.retired_registry(), read), Some(Position::Absolute([23, 10])));
 }

@@ -1,22 +1,18 @@
 //! The step to version 4 moves large node input values into the same blobs that live staging makes.
 
+use common::frozen_payload;
 use document_graph_storage::blob::{BLOB_THRESHOLD, BlobBytes, decode_blob};
 use document_graph_storage::{Implementation, Network, Node, NodeId, NodeInput, PeerId, ROOT_NETWORK, RegistryDelta, ResourceId, Session, UserId, Value};
-use migration_core::{DocumentPayloads, Payload, PayloadCodec};
+use migration_core::DocumentPayloads;
 use migration_formats::{v3, v4};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+
+mod common;
 
 fn large_input(prefix: &str) -> NodeInput {
 	NodeInput::Value {
 		value: Value::Str(format!("{prefix}{}", "a".repeat(BLOB_THRESHOLD))),
 		exposed: false,
 	}
-}
-
-fn frozen_payload<Frozen: Serialize + DeserializeOwned>(live: &impl Serialize) -> Payload {
-	let frozen: Frozen = serde_json::from_str(&serde_json::to_string(live).unwrap()).unwrap();
-	Payload::encode(&frozen, PayloadCodec::Postcard).unwrap()
 }
 
 fn blob(input: &v4::NodeInput) -> Option<v4::BlobHash> {

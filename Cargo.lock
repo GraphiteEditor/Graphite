@@ -4324,6 +4324,7 @@ dependencies = [
  "document-graph-storage",
  "graphene-resource",
  "migration-core",
+ "migration-runner",
  "postcard",
  "serde",
  "serde_json",
