@@ -200,7 +200,9 @@ impl WgpuExecutor {
 			for_export: true,
 			..Default::default()
 		};
-		let texture = self.try_render_vello(size, document_to_pixels, &mut |scene| content.render_to_vello(scene, DAffine2::IDENTITY, &render_params))?;
+		let texture = self
+			.render_vello(size, document_to_pixels, &mut |scene| content.render_to_vello(scene, DAffine2::IDENTITY, &render_params))?
+			.into_complete_texture()?;
 
 		Ok(self.try_download(Raster::new_gpu(texture)).await?)
 	}

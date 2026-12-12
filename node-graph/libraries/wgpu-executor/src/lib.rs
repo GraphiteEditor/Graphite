@@ -75,20 +75,8 @@ impl<'a, T: ApplicationIo<Executor = WgpuExecutor>> From<&'a EditorApi<T>> for &
 impl WgpuExecutor {
 	/// Renders the document scene `draw` draws, with its content placed by `view`, into a new texture of `size` with straight alpha.
 	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into.
-	pub fn render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture, RenderError> {
-		Ok(self.render_vello_and_failure(size, view, draw)?.0)
-	}
-
-	/// Like [`Self::render_vello`], but failing rather than leaving transparent a part Vello GPU fails to render, for a render read back as data.
-	pub fn try_render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture, CompleteRenderError> {
-		match self.render_vello_and_failure(size, view, draw)? {
-			(_, Some(failure)) => Err(CompleteRenderError::Incomplete(failure)),
-			(texture, None) => Ok(texture),
-		}
-	}
-
-	/// The texture [`Self::render_vello`] renders, with the first failure that left part of it transparent.
-	fn render_vello_and_failure(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<(Texture, Option<String>), RenderError> {
+	/// A part Vello GPU fails to render is left out, with the first such failure kept in the result.
+	pub fn render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<VelloRender, RenderError> {
 		let limit = self.context().device.limits().max_texture_dimension_2d;
 		if size.x > limit || size.y > limit {
 			return Err(RenderError::TextureLimit { size, limit });
@@ -100,7 +88,7 @@ impl WgpuExecutor {
 		let mut canvas = self.inner.document_canvas.lock().unwrap_or_else(PoisonError::into_inner);
 		let failure = self.inner.vello_renderer.render(self, &mut canvas, draw, view, size, &texture)?;
 
-		Ok((texture, failure))
+		Ok(VelloRender { texture, failure })
 	}
 
 	/// Renders a scene drawn beforehand, on a canvas the caller owns, into a new texture of the scene's size with straight alpha.
@@ -221,6 +209,23 @@ impl WgpuExecutor {
 	}
 }
 
+/// The texture [`WgpuExecutor::render_vello`] renders, which may lack a part Vello GPU failed to render.
+pub struct VelloRender {
+	pub texture: Texture,
+	/// The first failure to render part of the texture.
+	pub failure: Option<PartialRenderError>,
+}
+
+impl VelloRender {
+	/// The texture, unless Vello GPU failed to render part of it, for a render read back as data rather than shown.
+	pub fn into_complete_texture(self) -> Result<Texture, PartialRenderError> {
+		match self.failure {
+			Some(failure) => Err(failure),
+			None => Ok(self.texture),
+		}
+	}
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("No GPU is available")]
 pub struct NoGpuError;
@@ -233,13 +238,22 @@ pub enum RenderError {
 	VelloLimit { size: UVec2 },
 }
 
-/// Why a render read back as data failed, which unlike one for display fails where Vello GPU leaves part of it transparent.
+/// Why Vello GPU failed to render part of a scene.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum PartialRenderError {
+	#[error("Vello GPU failed to render: {0}")]
+	Scene(vello_gpu::RenderError),
+	#[error("Vello GPU failed to render what lies beneath content reading it: {0}")]
+	Backdrop(vello_gpu::RenderError),
+}
+
+/// Why a render read back as data failed, which unlike one for display fails where Vello GPU fails to render part of it.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum CompleteRenderError {
 	#[error(transparent)]
 	Render(#[from] RenderError),
-	#[error("Vello GPU failed to render: {0}")]
-	Incomplete(String),
+	#[error(transparent)]
+	Incomplete(#[from] PartialRenderError),
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -272,7 +286,9 @@ pub enum BakeError {
 	#[error(transparent)]
 	Image(#[from] raster_types::ImageError),
 	#[error(transparent)]
-	Render(#[from] CompleteRenderError),
+	Render(#[from] RenderError),
+	#[error(transparent)]
+	PartialRender(#[from] PartialRenderError),
 	#[error(transparent)]
 	Download(#[from] DownloadError),
 }

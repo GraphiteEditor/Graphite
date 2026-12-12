@@ -125,7 +125,9 @@ fn assert_clip(name: &str, graphic: &Graphic, blurred: bool) {
 	let executor = gpu_executor();
 	let texture = executor
 		.render_vello(size, DAffine2::IDENTITY, &mut |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
-		.expect("the clip renders");
+		.expect("the clip renders")
+		.into_complete_texture()
+		.expect("the clip renders in full");
 	let pixels = executor.read_texture_pixels(&texture).expect("the render reads back");
 	let pixel = |x: u32, y: u32| -> [u8; 4] {
 		let index = (y * size.x + x) as usize * 4;
