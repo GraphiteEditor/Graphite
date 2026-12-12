@@ -2436,6 +2436,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "glifo"
+version = "0.4.0"
+source = "git+https://github.com/Keavon/vello.git?rev=a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c#a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.1",
+ "log",
+ "peniko",
+ "skrifa",
+ "smallvec",
+ "vello_common",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6070,6 +6085,7 @@ dependencies = [
  "core-types",
  "dyn-any",
  "glam",
+ "glifo",
  "graphene-hash",
  "graphene-resource",
  "graphic-types",
@@ -8079,6 +8095,7 @@ dependencies = [
  "repeat-nodes",
  "rustc-hash 2.1.3",
  "serde",
+ "text-nodes",
  "thiserror 2.0.21",
  "tokio",
  "tsify",
@@ -8154,6 +8171,7 @@ version = "0.3.0"
 source = "git+https://github.com/Keavon/vello.git?rev=a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c#a1ba4a9512b65015d16cb81b0ae0f1dc651b5f1c"
 dependencies = [
  "bytemuck",
+ "glifo",
  "hashbrown 0.17.1",
  "log",
  "thiserror 2.0.21",
@@ -8636,6 +8654,7 @@ dependencies = [
  "raster-types",
  "rendering",
  "svg-convert",
+ "text-nodes",
  "thiserror 2.0.21",
  "vello_gpu",
  "web-sys",
