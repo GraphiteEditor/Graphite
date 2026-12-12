@@ -1210,6 +1210,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				file_type,
 				scale_factor,
 				bounds,
+				text_as_outlines,
 				artboard_name,
 				artboard_count,
 			} => {
@@ -1220,6 +1221,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					file_type,
 					scale_factor,
 					bounds,
+					text_as_outlines,
 					artboard_name,
 					artboard_count,
 				};

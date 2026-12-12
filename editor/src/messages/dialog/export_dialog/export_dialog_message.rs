@@ -7,6 +7,7 @@ pub enum ExportDialogMessage {
 	FileType { file_type: FileType },
 	ScaleFactor { factor: f64 },
 	ExportBounds { bounds: ExportBounds },
+	TextAsOutlines { outlines: bool },
 
 	Submit,
 }
