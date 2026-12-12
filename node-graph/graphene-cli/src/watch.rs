@@ -2,10 +2,10 @@ use document_live::{Event, LiveDocument};
 use graph_craft::application_io::resource::ResourceHash;
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue, UVec2};
-use graphene_cli::{TokioSpawner, compile_graph, editor_api, export};
+use graphene_cli::{NodeGraphExecutor, TokioSpawner, compile_graph, editor_api, export};
 use graphene_std::application_io::{ApplicationIo, ExportFormat, RenderConfig};
 use graphene_std::runtime::AsyncRuntime;
-use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
+use interpreted_executor::dynamic_executor::OutputHandle;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,7 +56,7 @@ struct Viewer {
 	window: Option<Arc<dyn Window>>,
 	surface: Option<(WgpuSurface, wgpu::SurfaceConfiguration)>,
 	blitter: Option<TextureBlitter>,
-	executor: Option<(DynamicExecutor, OutputHandle)>,
+	executor: Option<(NodeGraphExecutor, OutputHandle)>,
 	dirty: bool,
 	waiting: Vec<ResourceHash>,
 }
@@ -132,10 +132,13 @@ impl Viewer {
 			Ok(proto) => proto,
 			Err(error) => return log::error!("Compile failed: {error}"),
 		};
-		let mut executor = DynamicExecutor::default();
+		let executor = match NodeGraphExecutor::spawn() {
+			Ok(executor) => executor,
+			Err(error) => return log::error!("Failed to spawn node graph executor: {error}"),
+		};
 		match executor.insert(proto) {
 			Ok(output) => {
-				self.graph_runtime.update_sources(executor.sources());
+				self.graph_runtime.update_sources(&executor.sources());
 				log::info!("Document compiled");
 				self.executor = Some((executor, output));
 			}

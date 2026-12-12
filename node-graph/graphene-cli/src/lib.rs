@@ -7,11 +7,13 @@ pub mod export;
 use document_format::GddV1;
 use document_loader::{DocumentOrigin, LoadedDocument};
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
+use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NetworkLocation, NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
-use graph_craft::proto::ProtoNetwork;
+use graph_craft::proto::{GraphErrors, ProtoNetwork};
+use graphene_std::Poll;
 use graphene_std::application_io::ApplicationIo;
-use graphene_std::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
+use graphene_std::runtime::{AsyncRuntime, RuntimeHandle, SourceId, Spawn, Task};
 use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
 use interpreted_executor::layer_paths::write_layer_paths;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
@@ -19,7 +21,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 /// A document as the CLI loads it: the runtime network, plus the `.gdd` it came from, if any.
 pub struct OpenedDocument {
@@ -127,12 +129,12 @@ pub async fn compile_document(document: OpenedDocument) -> Result<CompiledDocume
 
 impl CompiledDocument {
 	pub fn into_renderer(self) -> Result<Renderer, Box<dyn Error>> {
-		let mut executor = DynamicExecutor::default();
+		let executor = NodeGraphExecutor::spawn()?;
 		let output = executor.insert(self.proto_network).map_err(|errors| {
 			let messages: Vec<String> = errors.iter().map(|error| format!("{error:?}")).collect();
 			messages.join("\n")
 		})?;
-		self.runtime.update_sources(executor.sources());
+		self.runtime.update_sources(&executor.sources());
 
 		let device = self.application_io.gpu_executor().ok_or("No GPU executor is available")?.context().device.clone();
 		let polling = Arc::new(AtomicBool::new(true));
@@ -159,7 +161,7 @@ impl CompiledDocument {
 
 /// Executes a compiled document, polling its GPU device until dropped.
 pub struct Renderer {
-	pub executor: DynamicExecutor,
+	pub executor: NodeGraphExecutor,
 	pub output: OutputHandle,
 	pub runtime: AsyncRuntime,
 	pub spawner: Arc<TokioSpawner>,
@@ -186,6 +188,65 @@ impl Renderer {
 impl Drop for Renderer {
 	fn drop(&mut self) {
 		self.polling.store(false, Ordering::Relaxed);
+	}
+}
+
+pub struct NodeGraphExecutor {
+	jobs: Option<mpsc::Sender<Box<dyn FnOnce(&mut DynamicExecutor) + Send>>>,
+	thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl NodeGraphExecutor {
+	pub fn spawn() -> std::io::Result<Self> {
+		let (jobs, queue) = mpsc::channel::<Box<dyn FnOnce(&mut DynamicExecutor) + Send>>();
+		let runtime = tokio::runtime::Handle::current();
+		let thread = std::thread::Builder::new()
+			.name("graphene-executor".to_string())
+			.stack_size(64 * 1024 * 1024) // 64 MB
+			.spawn(move || {
+				let _runtime = runtime.enter();
+				let mut executor = DynamicExecutor::default();
+				for job in queue {
+					job(&mut executor);
+				}
+			})?;
+		Ok(Self {
+			jobs: Some(jobs),
+			thread: Some(thread),
+		})
+	}
+
+	pub fn insert(&self, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
+		self.run(move |executor| executor.insert(proto_network))
+	}
+
+	pub fn sources(&self) -> Vec<SourceId> {
+		self.run(|executor| executor.sources().copied().collect())
+	}
+
+	pub fn execute<I: Send + 'static>(&self, output: &OutputHandle, input: I) -> Result<Poll<TaggedValue>, Box<dyn Error>> {
+		let output = output.clone();
+		Ok(self.run(move |executor| executor.execute(&output, input).map_err(|error| error.to_string()))?)
+	}
+
+	fn run<T: Send + 'static>(&self, job: impl FnOnce(&mut DynamicExecutor) -> T + Send + 'static) -> T {
+		let (result_tx, result_rx) = mpsc::channel();
+		let job = Box::new(move |executor: &mut DynamicExecutor| {
+			let _ = result_tx.send(job(executor));
+		});
+		if let Some(jobs) = &self.jobs {
+			let _ = jobs.send(job);
+		}
+		result_rx.recv().expect("The executor thread panicked")
+	}
+}
+
+impl Drop for NodeGraphExecutor {
+	fn drop(&mut self) {
+		drop(self.jobs.take());
+		if let Some(thread) = self.thread.take() {
+			let _ = thread.join();
+		}
 	}
 }
 
