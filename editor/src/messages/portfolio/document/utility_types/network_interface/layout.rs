@@ -544,9 +544,6 @@ impl NodeNetworkInterface {
 			self.set_stack_position(&displaced, rows_below_inserted.max(0) as u32, network_path);
 		}
 
-		// The stacks below the inserted layer and below each layer holding it make room for its content
-		self.make_room_below(&[layer.to_node()], network_path);
-
 		self.remove_orphaned_dots(network_path);
 	}
 
