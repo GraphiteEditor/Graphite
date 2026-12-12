@@ -1,4 +1,4 @@
-mod svg_readback;
+mod readback;
 
 use core_types::list::{Item, List};
 use core_types::transform::{Footprint, Transform};
@@ -9,10 +9,10 @@ use graphene_application_io::{ExportFormat, RenderConfig};
 use graphic_types::Generator;
 use graphic_types::raster_types::{CPU, Raster};
 use graphic_types::{Artboard, Graphic, Vector};
+use readback::{ReadbackSlot, SvgInViewSlot};
 use rendering::vello_scene_builder::VelloSceneBuilder;
 use rendering::{Render, RenderMetadata, RenderOutputType as RenderOutputTypeRequest, RenderParams, SvgRender, SvgRenderOutput};
 use std::sync::Arc;
-use svg_readback::{SvgInViewSlot, SvgReadbackSlot};
 use vector_types::Gradient;
 use wgpu_executor::WgpuExecutor;
 
@@ -23,6 +23,8 @@ pub enum RenderIntermediateType {
 	Svg(Arc<SvgRenderOutput>),
 	/// The content itself, for content that draws only the part of it in view, drawn as SVG at each render for its view
 	SvgInView(Arc<dyn Render + Send + Sync>),
+	/// The content itself, drawn onto a PDF page sized at each render
+	Pdf(Arc<dyn Render + Send + Sync>),
 }
 #[derive(Clone, dyn_any::DynAny)]
 pub struct RenderIntermediate {
@@ -62,6 +64,10 @@ fn render_intermediate<T: 'static + Render + WasmNotSend + Send + Sync>(
 			ty: RenderIntermediateType::Vello(Arc::new(data)),
 			metadata,
 		},
+		RenderOutputTypeRequest::Pdf => RenderIntermediate {
+			ty: RenderIntermediateType::Pdf(Arc::new(data)),
+			metadata,
+		},
 		RenderOutputTypeRequest::Svg => {
 			let render_params = RenderParams {
 				view_wanted: Default::default(),
@@ -90,7 +96,7 @@ fn render(
 	#[scope(crate::platform_application_io::wgpu_executor::IDENTIFIER)] executor: impl Node<Context<'static>, Output = Item<WgpuExecutor>>,
 	#[scope("runtime")] runtime: Item<RuntimeHandle>,
 	#[source_id] source: Item<SourceId>,
-	#[data] svg_readback: SvgReadbackSlot,
+	#[data] readback: ReadbackSlot,
 	#[data] svg_in_view: SvgInViewSlot,
 ) -> Poll<Item<RenderOutput>> {
 	let footprint = ctx.footprint();
@@ -133,11 +139,11 @@ fn render(
 			assert!(output.svg_defs.is_empty());
 
 			let executor = executor.eval(&Context::default()).value().map(Item::into_element);
-			svg_readback.poll(output, *footprint, executor, render_params.for_export, runtime.element(), *source.element())
+			readback.poll(output, *footprint, executor, render_params.for_export, runtime.element(), *source.element())
 		}
 		(RenderOutputTypeRequest::Vello, RenderIntermediateType::Vello(data)) => {
 			// The latest SVG render isn't needed anymore, and a finished one holds a whole SVG export
-			svg_readback.clear();
+			readback.clear();
 
 			let (executor, executor_partial, executor_error) = match executor.eval(&Context::default()) {
 				Poll::Final(executor) => (executor.into_element(), false, None),
@@ -150,7 +156,7 @@ fn render(
 				Poll::Error(error) => return Poll::Error(error),
 			};
 
-			let mut draw = |scene: &mut VelloSceneBuilder| data.render_to_vello(scene, Default::default(), &render_params);
+			let mut draw = |scene: &mut VelloSceneBuilder| data.render_to(scene, Default::default(), &render_params);
 			let texture = match executor.render_vello(footprint.resolution, footprint.transform, &mut draw) {
 				Ok(texture) => texture,
 				// Leave the output transparent, at a size the GPU can hold, rather than taking down the editor
@@ -171,6 +177,26 @@ fn render(
 				(false, None) => Poll::Final(texture),
 			}
 		}
+		(RenderOutputTypeRequest::Pdf, RenderIntermediateType::Pdf(content)) => {
+			// The scale sets the resolution of the images the GPU renders of what the PDF can't draw itself, which have no pixels without one
+			if render_params.scale <= 0. {
+				return Poll::error("A PDF export needs a scale above zero");
+			}
+
+			// The page spans the export's area in the document, which the footprint holds only rounded to whole pixels at the export's scale
+			let area = render_params.export_metadata.as_ref().and_then(|metadata| metadata.area);
+			let (size, transform) = match area {
+				Some([min, max]) => (max - min, glam::DAffine2::from_translation(-min)),
+				None => (
+					footprint.resolution.as_dvec2() / render_params.scale,
+					glam::DAffine2::from_scale(glam::DVec2::splat(1. / render_params.scale)) * footprint.transform,
+				),
+			};
+			let page = rendering::pdf::PdfPage::new(size, transform, render_params.scale);
+
+			let executor = executor.eval(&Context::default()).value().map(Item::into_element);
+			readback.poll_pdf(content, page, render_params.clone(), executor, runtime.element(), *source.element())
+		}
 		_ => unreachable!("Render node did not receive its requested data type"),
 	};
 
@@ -183,7 +209,7 @@ fn create_context(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs + Sync,
 	data: impl Node<Context<'static>, Output = Item<RenderOutput>>,
 ) -> Result<Item<RenderOutput>, Interrupt> {
-	let render_config = ctx.vararg(0).ok().and_then(|config| config.downcast_ref::<RenderConfig>()).copied().unwrap_or_else(|| {
+	let render_config = ctx.vararg(0).ok().and_then(|config| config.downcast_ref::<RenderConfig>()).cloned().unwrap_or_else(|| {
 		log::error!("The boundary context is missing its render config vararg");
 		RenderConfig::default()
 	});
@@ -191,6 +217,7 @@ fn create_context(
 	let render_output_type = match render_config.export_format {
 		ExportFormat::Svg => RenderOutputTypeRequest::Svg,
 		ExportFormat::Raster => RenderOutputTypeRequest::Vello,
+		ExportFormat::Pdf { .. } => RenderOutputTypeRequest::Pdf,
 	};
 
 	let logical_viewport = render_config.viewport;
@@ -202,14 +229,16 @@ fn create_context(
 	// Rounded up so no image is sent below its on-screen resolution, with a tolerance for float noise at exact powers of two
 	let canvas_image_scale = match render_output_type {
 		RenderOutputTypeRequest::Svg => (footprint.scale_magnitudes().max_element().log2() - 1e-9).ceil().exp2(),
-		RenderOutputTypeRequest::Vello => 0.,
+		RenderOutputTypeRequest::Vello | RenderOutputTypeRequest::Pdf => 0.,
 	};
 
 	let render_params = RenderParams {
 		render_mode: render_config.render_mode,
 		for_export: render_config.for_export,
-		// Exported SVG files keep their text as text unless the export asks for outlines, while the canvas and other SVG renders draw it as outlines
-		embed_fonts: render_config.for_export && !render_config.text_as_outlines && matches!(render_output_type, RenderOutputTypeRequest::Svg),
+		// Exported SVG and PDF files keep their text as text unless the export asks for outlines, while the canvas and other SVG renders draw it as outlines
+		embed_fonts: render_config.for_export && !render_config.text_as_outlines && matches!(render_output_type, RenderOutputTypeRequest::Svg | RenderOutputTypeRequest::Pdf),
+		artboards_as_pages: matches!(render_config.export_format, ExportFormat::Pdf { artboards_as_pages: true }),
+		export_metadata: render_config.metadata.clone().map(Arc::new),
 		render_output_type,
 		scale: render_config.scale,
 		viewport_zoom: Some(logical_viewport.scale_magnitudes().x),

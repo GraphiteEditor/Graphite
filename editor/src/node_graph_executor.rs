@@ -388,6 +388,7 @@ impl NodeGraphExecutor {
 			for_export: false,
 			for_eyedropper: false,
 			text_as_outlines: false,
+			metadata: None,
 		};
 
 		// Execute the node graph
@@ -456,6 +457,7 @@ impl NodeGraphExecutor {
 			for_export: false,
 			for_eyedropper: true,
 			text_as_outlines: false,
+			metadata: None,
 		};
 
 		// Execute the node graph
@@ -478,10 +480,12 @@ impl NodeGraphExecutor {
 		let mut network = document.network_interface.document_network().clone();
 		prepare_network(&mut network, &document.network_interface.previewed_nodes(), &document.network_interface.layer_paths());
 
-		let export_format = if export_config.file_type == FileType::Svg {
-			graphene_std::application_io::ExportFormat::Svg
-		} else {
-			graphene_std::application_io::ExportFormat::Raster
+		let export_format = match export_config.file_type {
+			FileType::Svg => graphene_std::application_io::ExportFormat::Svg,
+			FileType::Pdf => graphene_std::application_io::ExportFormat::Pdf {
+				artboards_as_pages: export_config.bounds == ExportBounds::AllArtwork,
+			},
+			_ => graphene_std::application_io::ExportFormat::Raster,
 		};
 
 		// Calculate the bounding box of the region to be exported (artboard bounds always contribute).
@@ -514,6 +518,11 @@ impl NodeGraphExecutor {
 			for_export: true,
 			for_eyedropper: false,
 			text_as_outlines: export_config.text_as_outlines,
+			metadata: Some(graphene_std::application_io::ExportMetadata {
+				title: export_config.name.clone(),
+				artboard_names: (document.artboard_names().into_iter()).map(|(layer, name)| (layer.to_node(), name)).collect(),
+				area: Some(bounds),
+			}),
 		};
 
 		self.queue_export(network, document.resources.registry.clone(), render_config, ExportTarget::File(export_config))
@@ -928,6 +937,7 @@ impl NodeGraphExecutor {
 			for_export: false,
 			for_eyedropper: false,
 			text_as_outlines: false,
+			metadata: None,
 		};
 		let execution_id = self.queue_execution(render_config, None);
 		self.futures.push_back((
@@ -1053,6 +1063,11 @@ impl NodeGraphExecutor {
 				responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
 				return;
 			}
+			RenderOutputType::Pdf { data } => {
+				log::error!("Invalid node graph output type: a PDF document of {} bytes", data.len());
+				responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
+				return;
+			}
 		}
 
 		let RenderMetadata {
@@ -1167,9 +1182,19 @@ impl NodeGraphExecutor {
 				});
 			}
 			TaggedValue::RenderOutput(RenderOutput {
+				data: RenderOutputType::Pdf { data }, ..
+			}) if file_type == FileType::Pdf => {
+				responses.add(FrontendMessage::TriggerSaveFile {
+					name,
+					folder,
+					filters,
+					content: data.into(),
+				});
+			}
+			TaggedValue::RenderOutput(RenderOutput {
 				data: RenderOutputType::Buffer { data, width, height },
 				..
-			}) if file_type != FileType::Svg => {
+			}) if !file_type.is_vector() => {
 				let content = match file_type.encode(width, height, data) {
 					Ok(content) => content.into(),
 					Err(description) => {

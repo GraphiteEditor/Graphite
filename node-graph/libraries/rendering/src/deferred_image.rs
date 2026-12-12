@@ -31,7 +31,7 @@ pub(crate) fn budgeted_resolution(area: DVec2, view_area: f64, max_pixels: f64) 
 
 /// The image pixels covering the part of a user-space region in a view that `document_to_view` maps the document into, spanning `view_size` pixels grown by `margin` in document pixels, with at most `max_pixels` across or down and a budget of the view's area.
 /// Returns the transform placing the image's unit square in user space, the transform mapping the document into its pixels, and how many pixels it has, or `None` if none of it lies in view.
-fn image_layout(user_to_document: DAffine2, bounds: [DVec2; 2], margin: f64, document_to_view: DAffine2, view_size: DVec2, max_pixels: u32) -> Option<(DAffine2, DAffine2, UVec2)> {
+pub(crate) fn image_layout(user_to_document: DAffine2, bounds: [DVec2; 2], margin: f64, document_to_view: DAffine2, view_size: DVec2, max_pixels: u32) -> Option<(DAffine2, DAffine2, UVec2)> {
 	let user_to_view = document_to_view * user_to_document;
 	if !user_to_view.matrix2.determinant().is_normal() || !user_to_view.is_finite() {
 		return None;
@@ -151,7 +151,7 @@ impl EffectMap {
 	pub fn draw(&self, scene: &mut VelloSceneBuilder, layout: &EffectMapLayout) {
 		scene.capture_next_effects(self.capture);
 		self.content
-			.render_to_vello(scene, self.content_to_document, &image_render_params(&self.render_params, layout.document_to_pixels, layout.size));
+			.render_to(scene, self.content_to_document, &image_render_params(&self.render_params, layout.document_to_pixels, layout.size));
 	}
 }
 
@@ -251,18 +251,18 @@ where
 {
 	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 		if count >= self.len() {
-			return self.render_to_vello(scene, transform, render_params);
+			return self.render_to(scene, transform, render_params);
 		}
 
 		let first: List<T> = (0..count).filter_map(|index| self.clone_item(index)).collect();
-		first.render_to_vello(scene, transform, render_params);
+		first.render_to(scene, transform, render_params);
 	}
 }
 
 impl DrawnItems for Graphic {
 	fn draw_first(&self, count: usize, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 		if count > 0 {
-			self.render_to_vello(scene, transform, render_params);
+			self.render_to(scene, transform, render_params);
 		}
 	}
 }
@@ -336,7 +336,7 @@ impl DeferredImage {
 		let image_params = |render_params: &RenderParams| image_render_params(render_params, layout.document_to_pixels, layout.size);
 
 		match &self.content {
-			DeferredContent::Item(content) => content.render_to_vello(scene, self.user_to_document, &image_params(&self.render_params)),
+			DeferredContent::Item(content) => content.render_to(scene, self.user_to_document, &image_params(&self.render_params)),
 			DeferredContent::Beneath { clip, drawn } => {
 				// A clip rather than a layer, within which content reading what lies beneath it would find nothing
 				if let Some(clip) = clip {
