@@ -1765,6 +1765,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "variable-types",
 ]
 
 [[package]]
@@ -1782,6 +1783,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "variable-types",
 ]
 
 [[package]]

@@ -44,3 +44,13 @@ pub struct TimeStamp {
 	pub counter: u64,
 	pub peer: PeerId,
 }
+
+/// Stable, document-scoped identity for a variable.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct VariableId(pub u64);
+
+/// Stable, document-scoped identity for a variable palette.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PaletteId(pub u64);

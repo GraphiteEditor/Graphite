@@ -26,11 +26,15 @@ pub struct Registry {
     pub node_instances: HashMap<NodeId, Node>,                 // all nodes, flat
     pub networks: HashMap<NetworkId, Network>,                  // exports + per-network attrs
     pub resources: ResourceStore,                               // content-addressable resources (images, fonts, declarations)
+    pub variables: VariableStore,                               // id addressable constants that can be easily accessed in the graph
+	pub variable_palettes: VariablePaletteStore,                // group of variables
     pub peer_users: HashMap<PeerId, PeerRegistration>,          // per-device -> per-user identity, LWW
     pub attributes: Attributes,                                 // document-level metadata
     pub removed_nodes: HashMap<NodeId, Tombstone<Node>>,       // removed content and the removal's stamp
     pub removed_networks: HashMap<NetworkId, Tombstone<Network>>,
     pub removed_resources: HashMap<ResourceId, Tombstone<ResourceEntry>>,
+    pub removed_variables: HashMap<VariableId, Tombstone<VariableEntry>>,
+	pub removed_variable_palettes: HashMap<PaletteId, Tombstone<VariablePaletteEntry>>,
 }
 
 pub struct Node {

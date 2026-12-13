@@ -2,8 +2,13 @@ use core_types::uuid::NodeId as RuntimeNodeId;
 use graph_craft::ProtoNodeIdentifier;
 use graph_craft::concrete;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
+use serde_json::json;
 
 use crate::InputSlot;
+use crate::PaletteId;
+use crate::VariableEntry;
+use crate::VariableId;
+use crate::VariablePaletteEntry;
 use crate::{Delta, Document, HotOp, Network, NetworkId, NoMetadata, Node, NodeId, PeerId, ROOT_NETWORK, RegistryDelta, Session, TimeStamp, Value};
 
 fn fresh_document(peer: PeerId) -> Document {
@@ -112,9 +117,10 @@ fn tiny_network() -> NodeNetwork {
 #[test]
 fn verify_history_detects_rev_mismatch() {
 	let resources = graphene_resource::ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 
 	let mut session = Session::with_peer(PeerId(1));
-	session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources).expect("stage failed");
+	session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources, &variables).expect("stage failed");
 	let last_timestamp = session.hot_log().last().expect("staged a hot op").timestamp;
 	session.retire(last_timestamp).expect("retire failed");
 
@@ -132,10 +138,11 @@ fn verify_history_detects_rev_mismatch() {
 #[test]
 fn history_is_causal_and_deterministic() {
 	let resources = graphene_resource::ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 
 	let build = || {
 		let mut session = Session::with_peer(PeerId(1));
-		session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources).expect("stage failed");
+		session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources, &variables).expect("stage failed");
 		let last_timestamp = session.hot_log().last().expect("staged at least one hot op").timestamp;
 		session.retire(last_timestamp).expect("retire failed");
 		session
@@ -180,10 +187,11 @@ fn stage_from_runtime_is_idempotent_for_unchanged_network() {
 	let network = tiny_network();
 
 	let resources = graphene_resource::ResourceRegistry::new();
-	let (first, _) = session.stage_from_runtime(&network, &NoMetadata, &resources).expect("first stage failed");
+	let variables = variable_types::VariableValues::default();
+	let (first, _) = session.stage_from_runtime(&network, &NoMetadata, &resources, &variables).expect("first stage failed");
 	assert!(!first.is_empty(), "first stage should produce at least one hot op for the initial network");
 
-	let (second, _) = session.stage_from_runtime(&network, &NoMetadata, &resources).expect("second stage failed");
+	let (second, _) = session.stage_from_runtime(&network, &NoMetadata, &resources, &variables).expect("second stage failed");
 	assert_eq!(second.len(), 0, "second stage of unchanged network produced {} spurious hot ops: {:?}", second.len(), second);
 }
 
@@ -193,10 +201,11 @@ fn stage_from_runtime_is_idempotent_for_unchanged_network() {
 fn first_contribution_registers_the_peer() {
 	let mut session = Session::with_peer(PeerId(7));
 	let resources = graphene_resource::ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 
 	assert!(session.registry().peer_users.is_empty(), "no registration before any contribution");
 
-	let (first, _) = session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources).expect("first stage failed");
+	let (first, _) = session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources, &variables).expect("first stage failed");
 	let registrations = first.iter().filter(|hot_op| matches!(hot_op.op, RegistryDelta::RegisterPeer { .. })).count();
 	assert_eq!(registrations, 1, "exactly one RegisterPeer on first contribution");
 	assert!(matches!(first[0].op, RegistryDelta::RegisterPeer { .. }), "RegisterPeer must precede the edit ops");
@@ -209,7 +218,7 @@ fn first_contribution_registers_the_peer() {
 	// A second, distinct contribution must not re-register.
 	let mut other_network = tiny_network();
 	other_network.exports.clear();
-	let (second, _) = session.stage_from_runtime(&other_network, &NoMetadata, &resources).expect("second stage failed");
+	let (second, _) = session.stage_from_runtime(&other_network, &NoMetadata, &resources, &variables).expect("second stage failed");
 	assert!(
 		!second.iter().any(|hot_op| matches!(hot_op.op, RegistryDelta::RegisterPeer { .. })),
 		"already-registered peer must not re-register"
@@ -218,9 +227,9 @@ fn first_contribution_registers_the_peer() {
 	// A no-op batch (re-staging an already-converged network) registers nothing on a fresh peer:
 	// registration rides a real edit, never a lone op.
 	let mut fresh = Session::with_peer(PeerId(8));
-	fresh.stage_from_runtime(&tiny_network(), &NoMetadata, &resources).expect("seed stage failed");
+	fresh.stage_from_runtime(&tiny_network(), &NoMetadata, &resources, &variables).expect("seed stage failed");
 	let peers_before = fresh.registry().peer_users.clone();
-	let (empty, _) = fresh.stage_from_runtime(&tiny_network(), &NoMetadata, &resources).expect("no-op stage failed");
+	let (empty, _) = fresh.stage_from_runtime(&tiny_network(), &NoMetadata, &resources, &variables).expect("no-op stage failed");
 	assert!(empty.is_empty(), "an unchanged re-stage must produce no hot ops");
 	assert_eq!(fresh.registry().peer_users, peers_before, "a no-op batch must not add a registration");
 }
@@ -467,7 +476,7 @@ fn restoring_what_an_op_overwrote_gives_back_the_registry_exactly() {
 		value: Some(Value::Int(value.into())),
 	};
 	let reference = |id: u64| NodeInput::Node { id: NodeId(id), index: 0 };
-	let (live, removed, unseen, network, resource) = (NodeId(1), NodeId(2), NodeId(3), NetworkId(7), ResourceId::new());
+	let (live, removed, unseen, network, resource, variable, palette) = (NodeId(1), NodeId(2), NodeId(3), NetworkId(7), ResourceId::new(), VariableId(8), PaletteId(9));
 	let node = || Node::new(ROOT_NETWORK, Implementation::ProtoNode(ResourceId::from(1)), 2);
 
 	let mut document = fresh_document(PeerId(1));
@@ -512,6 +521,20 @@ fn restoring_what_an_op_overwrote_gives_back_the_registry_exactly() {
 				export: Some(reference(1)),
 			},
 			4,
+		),
+		(
+			RD::AddVariable {
+				id: variable,
+				entry: VariableEntry::new(&34u32, TimeStamp::ORIGIN),
+			},
+			5,
+		),
+		(
+			RD::AddVariablePalette {
+				id: palette,
+				entry: VariablePaletteEntry::default(),
+			},
+			5,
 		),
 	] {
 		document.apply_op_idempotent(op, ts(at, 2)).unwrap();
@@ -588,6 +611,34 @@ fn restoring_what_an_op_overwrote_gives_back_the_registry_exactly() {
 		RD::RegisterPeer {
 			peer: PeerId(5),
 			user: crate::UserId(5),
+		},
+		RD::AddVariable {
+			id: variable,
+			entry: VariableEntry::new(&34u32, TimeStamp::ORIGIN),
+		},
+		RD::SetVariableValue {
+			id: variable,
+			value: Value::from(json!(3u32)),
+		},
+		RD::RemoveVariable {
+			id: variable,
+			snapshot: VariableEntry::new(&356u32, TimeStamp::ORIGIN),
+		},
+		RD::ChangeVariableAttribute {
+			id: variable,
+			delta: attribute("attr", 2),
+		},
+		RD::ChangeVariablePaletteAttribute {
+			id: palette,
+			delta: attribute("attr", 2),
+		},
+		RD::AddVariablePalette {
+			id: palette,
+			entry: VariablePaletteEntry::default(),
+		},
+		RD::RemoveVariablePalette {
+			id: palette,
+			snapshot: VariablePaletteEntry::default(),
 		},
 	];
 	for op in ops {
@@ -716,10 +767,11 @@ fn all_referenced_resource_hashes_survives_undo() {
 
 	let mut session = Session::with_peer(PeerId(1));
 	let resources = graphene_resource::ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 
 	// Base interaction: the first interaction is intentionally not undoable (the mount-base floor), so commit a
 	// network first. Undoing the later resource interaction then lands on this base rather than the root.
-	session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources).expect("stage base");
+	session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources, &variables).expect("stage base");
 	let base_up_to = session.hot_log().last().expect("staged base").timestamp;
 	let base_revs = session.retire(base_up_to).expect("retire base");
 	session.mark_interaction_end(*base_revs.last().expect("one base delta"));
@@ -793,9 +845,10 @@ fn resource_gc_roots_keep_what_a_taken_back_step_named() {
 fn no_op_commit_preserves_redo_stack() {
 	let mut session = Session::with_peer(PeerId(1));
 	let resources = graphene_resource::ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 
 	// Base interaction (the non-undoable mount floor), then a second interaction to undo onto it.
-	session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources).expect("stage base");
+	session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources, &variables).expect("stage base");
 	let base_up_to = session.hot_log().last().expect("staged base").timestamp;
 	let base_revs = session.retire(base_up_to).expect("retire base");
 	session.mark_interaction_end(*base_revs.last().expect("one base delta"));
@@ -822,9 +875,10 @@ fn no_op_commit_preserves_redo_stack() {
 fn embed_resource_sources_preserves_unretired_hot_ops() {
 	let mut session = Session::with_peer(PeerId(1));
 	let resources = graphene_resource::ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 
 	// Retire a base so the network's nodes live in the retired snapshot.
-	session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources).expect("stage base");
+	session.stage_from_runtime(&tiny_network(), &NoMetadata, &resources, &variables).expect("stage base");
 	let base_up_to = session.hot_log().last().expect("staged base").timestamp;
 	session.retire(base_up_to).expect("retire base");
 
@@ -1081,6 +1135,8 @@ fn a_set_of_ops_folds_to_one_registry_in_any_order() {
 		let node_id = NodeId(1 + rng.below(4));
 		let network_id = NetworkId(1 + rng.below(3));
 		let resource_id = ResourceId::from(1 + rng.below(2));
+		let variable_id = VariableId(1 + rng.below(2));
+		let palette_id = PaletteId(1 + rng.below(2));
 		let input = |rng: &mut Lcg| match rng.below(3) {
 			0 => crate::NodeInput::Node {
 				id: NodeId(1 + rng.below(4)),
@@ -1103,7 +1159,7 @@ fn a_set_of_ops_folds_to_one_registry_in_any_order() {
 		// What a remover saw: some of the ops before it. Two snapshots agreeing on a stamp then agree on the value,
 		// which a fabricated snapshot only does by being constant.
 		let saw = |rng: &mut Lcg| fold(&seen.iter().filter(|_| rng.below(2) == 0).cloned().collect::<Vec<_>>(), false);
-		match rng.below(22) {
+		match rng.below(28) {
 			0 => {
 				// An export list of its own, so additions of different lengths meet.
 				let exports = (0..rng.below(3))
@@ -1220,7 +1276,7 @@ fn a_set_of_ops_folds_to_one_registry_in_any_order() {
 				user: UserId(rng.below(3)),
 			},
 			19 => RegistryDelta::ChangeDocumentAttribute { delta: attribute(rng, "doc") },
-			_ => {
+			20 => {
 				// A resource added whole, with content.
 				let mut entry = ResourceEntry {
 					hash: Some(ResourceHash::from([rng.below(2) as u8; 32])),
@@ -1233,6 +1289,42 @@ fn a_set_of_ops_folds_to_one_registry_in_any_order() {
 				};
 				entry.set_source(key(rng), source);
 				RegistryDelta::AddResource { id: resource_id, entry }
+			}
+			21 => RegistryDelta::AddVariable {
+				id: variable_id,
+				entry: VariableEntry::new(&Value::from(serde_json::json!(rng.below(3))), TimeStamp::ORIGIN),
+			},
+			22 => RegistryDelta::SetVariableValue {
+				id: variable_id,
+				value: Value::from(serde_json::json!(rng.below(3))),
+			},
+			23 => RegistryDelta::ChangeVariableAttribute {
+				id: variable_id,
+				delta: attribute(rng, "ui::variable_name"),
+			},
+			24 => {
+				let snapshot = if real_snapshots {
+					saw(rng).variables.get(&variable_id).cloned()
+				} else {
+					Some(VariableEntry::default())
+				};
+				snapshot.map_or(RegistryDelta::Other(Value::None), |snapshot| RegistryDelta::RemoveVariable { id: variable_id, snapshot })
+			}
+			25 => RegistryDelta::AddVariablePalette {
+				id: palette_id,
+				entry: VariablePaletteEntry::default(),
+			},
+			26 => RegistryDelta::ChangeVariablePaletteAttribute {
+				id: palette_id,
+				delta: attribute(rng, "ui::variable_name"),
+			},
+			_ => {
+				let snapshot = if real_snapshots {
+					saw(rng).variable_palettes.get(&palette_id).cloned()
+				} else {
+					Some(VariablePaletteEntry::default())
+				};
+				snapshot.map_or(RegistryDelta::Other(Value::None), |snapshot| RegistryDelta::RemoveVariablePalette { id: palette_id, snapshot })
 			}
 		}
 	}

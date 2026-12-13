@@ -2,8 +2,8 @@
 //! definitions; this compares the encodings, which a changed custom serde impl could break unnoticed.
 
 use document_graph_storage::{
-	AttributeDelta, Delta, HotOp, Implementation, Network, NetworkId, Node, NodeId, NodeInput, PeerId, Priority, ProtoNode, ROOT_NETWORK, Registry, RegistryDelta, ResourceEntry, ResourceHash,
-	ResourceId, Session, SessionState, SourceKey, UserId, Value,
+	AttributeDelta, Delta, HotOp, Implementation, Network, NetworkId, Node, NodeId, NodeInput, PaletteId, PeerId, Priority, ProtoNode, ROOT_NETWORK, Registry, RegistryDelta, ResourceEntry,
+	ResourceHash, ResourceId, Session, SessionState, SourceKey, UserId, Value, VariableEntry, VariableId, VariablePaletteEntry,
 };
 use migration_formats::latest;
 use serde::Serialize;
@@ -59,6 +59,7 @@ fn session() -> Session {
 		priority: Priority::new(0.5).unwrap(),
 		peer: PeerId(1),
 	};
+	let (red_variable, green_variable, primaries_variable_palette) = (VariableId(42), VariableId(43), PaletteId(0));
 
 	commit(vec![
 		RegistryDelta::RegisterPeer { peer: PeerId(1), user: UserId(7) },
@@ -77,6 +78,18 @@ fn session() -> Session {
 		RegistryDelta::AddResource {
 			id: image,
 			entry: ResourceEntry::default(),
+		},
+		RegistryDelta::AddVariable {
+			id: red_variable,
+			entry: VariableEntry::default(),
+		},
+		RegistryDelta::AddVariable {
+			id: green_variable,
+			entry: VariableEntry::default(),
+		},
+		RegistryDelta::AddVariablePalette {
+			id: primaries_variable_palette,
+			entry: VariablePaletteEntry::default(),
 		},
 	]);
 	commit(vec![
@@ -133,6 +146,28 @@ fn session() -> Session {
 			id: image,
 			key: source_key,
 			source: Value::Str("embedded".to_string()),
+		},
+	]);
+	commit(vec![
+		RegistryDelta::RemoveVariable {
+			id: green_variable,
+			snapshot: VariableEntry::default(),
+		},
+		RegistryDelta::SetVariableValue {
+			id: red_variable,
+			value: Value::Str("RED".to_string()),
+		},
+		RegistryDelta::ChangeVariableAttribute {
+			id: red_variable,
+			delta: attribute("ui::variable_name"),
+		},
+		RegistryDelta::ChangeVariablePaletteAttribute {
+			id: primaries_variable_palette,
+			delta: attribute("ui::variable_name"),
+		},
+		RegistryDelta::RemoveVariablePalette {
+			id: primaries_variable_palette,
+			snapshot: VariablePaletteEntry::default(),
 		},
 	]);
 	commit(vec![

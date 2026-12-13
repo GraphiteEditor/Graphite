@@ -1,4 +1,7 @@
-use super::{Attributes, Network, NetworkId, Node, NodeId, PeerId, ResourceEntry, ResourceStore, TimeStamp, UserId};
+use super::{
+	Attributes, Network, NetworkId, Node, NodeId, PaletteId, PeerId, ResourceEntry, ResourceStore, TimeStamp, UserId, VariableEntry, VariableId, VariablePaletteEntry, VariablePaletteStore,
+	VariableStore,
+};
 use graphene_resource::ResourceId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -13,6 +16,10 @@ pub struct Registry {
 	/// Content-addressable resources (images, fonts, proto-node declarations) referenced
 	/// by `ResourceId`. See [`ResourceStore`].
 	pub resources: ResourceStore,
+	/// Variables are adressed based on ID and contain values that users can customize (e.g. colors in a palette).
+	pub variables: VariableStore,
+	/// A variable palette contains a collection of variables with attributes like a name and description.
+	pub variable_palettes: VariablePaletteStore,
 	/// Which person each device is, from `RegistryDelta::RegisterPeer`, so undo and authorship scope by person.
 	pub peer_users: HashMap<PeerId, PeerRegistration>,
 	pub attributes: Attributes,
@@ -25,6 +32,8 @@ pub struct Registry {
 	/// Tombstones of removed resources; see [`removed_nodes`](Self::removed_nodes).
 	#[serde(default)]
 	pub removed_resources: HashMap<ResourceId, Tombstone<ResourceEntry>>,
+	pub removed_variables: HashMap<VariableId, Tombstone<VariableEntry>>,
+	pub removed_variable_palettes: HashMap<PaletteId, Tombstone<VariablePaletteEntry>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

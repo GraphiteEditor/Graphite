@@ -139,7 +139,7 @@ pub fn compile_graph(mut network: NodeNetwork, layers: &[Vec<NodeId>], editor_ap
 			&mut network,
 			&LegacyPreprocessorEnvironment {
 				resolve_resource: &|resource_id| gsd.registry().resources.get(&resource_id).and_then(|resource| resource.hash),
-				..Default::default()
+				resolve_variable: &|variable_id| gsd.registry().variables.get(&document_graph_storage::VariableId(variable_id.0)).and_then(|entry| entry.tagged_value()),
 			},
 		),
 		None => preprocessor.preprocess(&mut network, &LegacyPreprocessorEnvironment::default()),
@@ -174,8 +174,7 @@ pub fn compile_into(
 		.flat_map(|gsd| gsd.registry().resources.iter().filter_map(|(&id, resource)| Some((id, resource.hash?))))
 		.collect();
 
-	// ToDo: resolve from storage
-	let variables = graphene_std::variable_types::ResolvedVariables::default();
+	let variables = gsd.and_then(|gsd| gsd.registry().to_variable_values().ok()).map_or_default(|variables| variables.raw_values());
 
 	let host = HostValues {
 		editor_api,

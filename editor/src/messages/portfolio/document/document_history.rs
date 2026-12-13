@@ -368,7 +368,7 @@ impl DocumentHistory {
 	fn stage_whole_document(storage: &mut document_format::GsdV1, interface: &NodeNetworkInterface, registry: &ResourceRegistry, byte_store: &dyn ResourceStorage) -> Result<Declarations, String> {
 		let metadata_view = StorageMetadataView::new(interface);
 		storage
-			.stage_runtime_snapshot(interface.document_network(), &metadata_view, registry, byte_store)
+			.stage_runtime_snapshot(interface.document_network(), &metadata_view, registry, interface.variables(), byte_store)
 			.map_err(|error| error.to_string())
 	}
 
@@ -430,7 +430,7 @@ impl DocumentHistory {
 		registry
 			.to_runtime_with_full_metadata(&self.declarations, storage.blobs())
 			.map_err(|error| error.to_string())
-			.map(|(network, node_entries, network_entries)| build_interface_from_storage(network, node_entries, network_entries))
+			.map(|(network, node_entries, network_entries, variables)| build_interface_from_storage(network, node_entries, network_entries, variables))
 			.inspect_err(|error| log::error!("Storage interface rebuild failed: {error}"))
 			.ok()
 	}

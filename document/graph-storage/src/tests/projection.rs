@@ -71,9 +71,10 @@ fn nested_network() -> NodeNetwork {
 #[test]
 fn projecting_a_node_matches_the_whole_conversion() {
 	let resources = graphene_resource::ResourceRegistry::new();
-	let conversion = Registry::convert_from_runtime(&nested_network(), &NoMetadata, &resources, PeerId(1)).expect("conversion");
+	let variables = variable_types::VariableValues::default();
+	let conversion = Registry::convert_from_runtime(&nested_network(), &NoMetadata, &resources, &variables, PeerId(1)).expect("conversion");
 	let registry = &conversion.registry;
-	let (whole, node_entries, _) = registry.to_runtime_with_full_metadata(&conversion.declarations, &conversion.blob_bytes).expect("whole conversion");
+	let (whole, node_entries, _, _) = registry.to_runtime_with_full_metadata(&conversion.declarations, &conversion.blob_bytes).expect("whole conversion");
 
 	let projection = registry.runtime_projection(&conversion.declarations, &conversion.blob_bytes);
 	for &id in registry.node_instances.keys() {
@@ -98,9 +99,10 @@ fn projecting_a_node_matches_the_whole_conversion() {
 #[test]
 fn a_network_entry_projects_its_dense_exports_and_location() {
 	let resources = graphene_resource::ResourceRegistry::new();
-	let conversion = Registry::convert_from_runtime(&nested_network(), &NoMetadata, &resources, PeerId(1)).expect("conversion");
+	let variables = variable_types::VariableValues::default();
+	let conversion = Registry::convert_from_runtime(&nested_network(), &NoMetadata, &resources, &variables, PeerId(1)).expect("conversion");
 	let registry = &conversion.registry;
-	let (whole, _, _) = registry.to_runtime_with_full_metadata(&conversion.declarations, &conversion.blob_bytes).expect("whole conversion");
+	let (whole, _, _, _) = registry.to_runtime_with_full_metadata(&conversion.declarations, &conversion.blob_bytes).expect("whole conversion");
 	let projection = registry.runtime_projection(&conversion.declarations, &conversion.blob_bytes);
 
 	let root = projection.network_entry(ROOT_NETWORK).expect("root");

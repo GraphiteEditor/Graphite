@@ -24,21 +24,29 @@ impl Serialize for Sorted<'_, Registry> {
 			node_instances,
 			networks,
 			resources,
+			variables,
+			variable_palettes,
 			peer_users,
 			attributes,
 			removed_nodes,
 			removed_networks,
 			removed_resources,
+			removed_variables,
+			removed_variable_palettes,
 		} = self.0;
 		let mut out = serializer.serialize_struct("Registry", 8)?;
 		out.serialize_field("node_instances", &ByKey(node_instances))?;
 		out.serialize_field("networks", &ByKey(networks))?;
 		out.serialize_field("resources", &ByKey(resources))?;
+		out.serialize_field("variables", &ByKey(variables))?;
+		out.serialize_field("variable_palettes", &ByKey(variable_palettes))?;
 		out.serialize_field("peer_users", &ByKey(peer_users))?;
 		out.serialize_field("attributes", attributes)?;
 		out.serialize_field("removed_nodes", &ByKey(removed_nodes))?;
 		out.serialize_field("removed_networks", &ByKey(removed_networks))?;
 		out.serialize_field("removed_resources", &ByKey(removed_resources))?;
+		out.serialize_field("removed_variables", &ByKey(removed_variables))?;
+		out.serialize_field("removed_variable_palettes", &ByKey(removed_variable_palettes))?;
 		out.end()
 	}
 }

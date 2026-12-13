@@ -148,6 +148,8 @@ pub fn compute_deltas(from: &Registry, to: &Registry) -> Vec<RegistryDelta> {
 	}
 
 	compute_resource_deltas(from, to, &mut deltas);
+	compute_variable_deltas(from, to, &mut deltas);
+	compute_variable_palette_deltas(from, to, &mut deltas);
 
 	deltas
 }
@@ -196,6 +198,56 @@ fn diff_resource_entry(id: ResourceId, from: &ResourceEntry, to: &ResourceEntry,
 				key: *key,
 				source: to_source.source.clone(),
 			});
+		}
+	}
+}
+
+/// Diff the variable store, emitting whole-entry add/remove for variables
+fn compute_variable_deltas(from: &Registry, to: &Registry, deltas: &mut Vec<RegistryDelta>) {
+	let from_ids: HashSet<_> = from.variables.keys().copied().collect();
+	let to_ids: HashSet<_> = to.variables.keys().copied().collect();
+
+	for id in sorted(from_ids.difference(&to_ids)) {
+		deltas.push(RegistryDelta::RemoveVariable {
+			id,
+			snapshot: from.variables[&id].clone(),
+		});
+	}
+
+	for id in sorted(to_ids.difference(&from_ids)) {
+		deltas.push(RegistryDelta::AddVariable { id, entry: to.variables[&id].clone() });
+	}
+
+	for id in sorted(from_ids.intersection(&to_ids)) {
+		if from.variables[&id].value != to.variables[&id].value {
+			let value = to.variables[&id].value.clone();
+			deltas.push(RegistryDelta::SetVariableValue { id, value });
+		} else {
+			for delta in compute_attribute_deltas(&from.variables[&id].attributes, &to.variables[&id].attributes) {
+				deltas.push(RegistryDelta::ChangeVariableAttribute { id, delta });
+			}
+		}
+	}
+}
+
+/// Diff the variable palette store, emitting whole-entry add/remove for variable palettes
+fn compute_variable_palette_deltas(from: &Registry, to: &Registry, deltas: &mut Vec<RegistryDelta>) {
+	let from_ids: HashSet<_> = from.variable_palettes.keys().copied().collect();
+	let to_ids: HashSet<_> = to.variable_palettes.keys().copied().collect();
+
+	for id in sorted(from_ids.difference(&to_ids)) {
+		let snapshot = from.variable_palettes[&id].clone();
+		deltas.push(RegistryDelta::RemoveVariablePalette { id, snapshot });
+	}
+
+	for id in sorted(to_ids.difference(&from_ids)) {
+		let entry = to.variable_palettes[&id].clone();
+		deltas.push(RegistryDelta::AddVariablePalette { id, entry });
+	}
+
+	for id in sorted(from_ids.intersection(&to_ids)) {
+		for delta in compute_attribute_deltas(&from.variable_palettes[&id].attributes, &to.variable_palettes[&id].attributes) {
+			deltas.push(RegistryDelta::ChangeVariablePaletteAttribute { id, delta });
 		}
 	}
 }

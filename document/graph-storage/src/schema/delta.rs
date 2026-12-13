@@ -1,4 +1,7 @@
-use super::{Attributes, Implementation, InputSlot, Network, NetworkId, Node, NodeId, NodeInput, PeerId, Prior, ResourceEntry, Rev, SourceKey, TimeStamp, UserId, Value};
+use super::{
+	Attributes, Implementation, InputSlot, Network, NetworkId, Node, NodeId, NodeInput, PaletteId, PeerId, Prior, ResourceEntry, Rev, SourceKey, TimeStamp, UserId, Value, VariableEntry, VariableId,
+	VariablePaletteEntry,
+};
 use graphene_resource::{ResourceHash, ResourceId};
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +122,35 @@ pub enum RegistryDelta {
 	RemoveSource {
 		id: ResourceId,
 		key: SourceKey,
+	},
+	/// LWW on value
+	AddVariable {
+		id: VariableId,
+		entry: VariableEntry,
+	},
+	ChangeVariableAttribute {
+		id: VariableId,
+		delta: AttributeDelta,
+	},
+	SetVariableValue {
+		id: VariableId,
+		value: Value,
+	},
+	RemoveVariable {
+		id: VariableId,
+		snapshot: VariableEntry,
+	},
+	AddVariablePalette {
+		id: PaletteId,
+		entry: VariablePaletteEntry,
+	},
+	ChangeVariablePaletteAttribute {
+		id: PaletteId,
+		delta: AttributeDelta,
+	},
+	RemoveVariablePalette {
+		id: PaletteId,
+		snapshot: VariablePaletteEntry,
 	},
 	/// Registers a device's `PeerId` to the `UserId` behind it; the newest registration wins.
 	RegisterPeer {

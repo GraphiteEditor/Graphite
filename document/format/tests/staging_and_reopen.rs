@@ -9,6 +9,7 @@ use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId, NodeNetwork};
 use graph_craft::{ProtoNodeIdentifier, concrete};
 use graphene_resource::ResourceRegistry;
+use variable_types::VariableValues;
 
 fn network_with_one_node() -> NodeNetwork {
 	let node = DocumentNode {
@@ -28,15 +29,16 @@ fn restaging_the_whole_document_after_a_batch_stages_nothing() {
 	let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(21), UserId(21), 1, "ed".into(), "std".into()).unwrap();
 	let store = HashMapResourceStorage::new();
 	let resources = ResourceRegistry::new();
-	gsd.stage_runtime_snapshot(&NodeNetwork::default(), &NoMetadata, &resources, &store)
+	let variables = VariableValues::default();
+	gsd.stage_runtime_snapshot(&NodeNetwork::default(), &NoMetadata, &resources, &variables, &store)
 		.expect("first whole-document stage");
 
-	let target = Registry::convert_from_runtime(&network_with_one_node(), &NoMetadata, &resources, PeerId(21)).unwrap();
+	let target = Registry::convert_from_runtime(&network_with_one_node(), &NoMetadata, &resources, &variables, PeerId(21)).unwrap();
 	let ops = document_graph_storage::delta::compute_deltas(gsd.registry(), &target.registry);
 	gsd.stage_constructed_ops(ops, &target.declaration_bytes, &store).expect("recorded batch");
 	let hot_before = gsd.session().hot_log().len();
 
-	gsd.stage_runtime_snapshot(&network_with_one_node(), &NoMetadata, &resources, &store)
+	gsd.stage_runtime_snapshot(&network_with_one_node(), &NoMetadata, &resources, &variables, &store)
 		.expect("the runtime already matches what was staged");
 	assert_eq!(gsd.session().hot_log().len(), hot_before, "nothing new to stage");
 }
@@ -165,7 +167,7 @@ fn blobs_resolve_after_a_reopen_and_an_archive_round_trip() {
 	futures::executor::block_on(async {
 		let mut gsd = GsdV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GsdV1Layout, PeerId(26), UserId(26), 1, "ed".into(), "std".into()).unwrap();
 		let store = HashMapResourceStorage::new();
-		gsd.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &store).unwrap();
+		gsd.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &store).unwrap();
 
 		// This op is not from a conversion, so the value stays inline until staging moves it into a blob
 		let id = *gsd.registry().node_instances.keys().next().unwrap();
