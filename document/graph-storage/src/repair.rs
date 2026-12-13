@@ -99,6 +99,8 @@ pub(crate) fn still_needed(registry: &Registry, dropped: &[RegistryDelta], later
 			| RegistryDelta::ChangeNodeAttribute { id, .. }
 			| RegistryDelta::ChangeNodeInputAttribute { id, .. } => kept_nodes.contains(id),
 			RegistryDelta::AddResource { .. } | RegistryDelta::SetResourceHash { .. } | RegistryDelta::AddSource { .. } => true,
+			RegistryDelta::AddVariable { .. } | RegistryDelta::SetVariableValue { .. } | RegistryDelta::ChangeVariableAttribute { .. } | RegistryDelta::RemoveVariable { .. } => true,
+			RegistryDelta::AddVariablePalette { .. } | RegistryDelta::ChangeVariablePaletteAttribute { .. } | RegistryDelta::RemoveVariablePalette { .. } => true,
 			RegistryDelta::RegisterPeer { peer, .. } => later_authors.contains(peer),
 			_ => false,
 		})

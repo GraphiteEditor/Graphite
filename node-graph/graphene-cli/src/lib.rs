@@ -171,8 +171,7 @@ pub fn compile_into(
 		.flat_map(|gdd| gdd.registry().resources.iter().filter_map(|(&id, resource)| Some((id, resource.hash?))))
 		.collect();
 
-	// ToDo: resolve from storage
-	let variables = graphene_std::variable_types::ResolvedVariables::default();
+	let variables = gdd.and_then(|gdd| gdd.registry().to_variable_values().ok()).map_or_default(|variables| variables.raw_values());
 
 	let host = HostValues {
 		editor_api,

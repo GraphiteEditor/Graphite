@@ -127,6 +127,7 @@ impl<L: Layout> Gdd<L> {
 		network: &graph_craft::document::NodeNetwork,
 		metadata: &M,
 		resources: &graphene_resource::ResourceRegistry,
+		variables: &variable_types::VariableValues,
 		byte_store: &dyn ResourceStorage,
 	) -> Result<document_graph_storage::Declarations, Error> {
 		let RuntimeConversion {
@@ -135,7 +136,7 @@ impl<L: Layout> Gdd<L> {
 			declaration_bytes,
 			declarations,
 			..
-		} = Registry::convert_from_runtime(network, metadata, resources, self.session.peer()).map_err(CommitError::from)?;
+		} = Registry::convert_from_runtime(network, metadata, resources, variables, self.session.peer()).map_err(CommitError::from)?;
 
 		// The converted registry already names its large values as blobs
 		let ops = self.session.runtime_diff(&registry);
@@ -216,9 +217,10 @@ impl<L: Layout> Gdd<L> {
 		network: &graph_craft::document::NodeNetwork,
 		metadata: &M,
 		resources: &graphene_resource::ResourceRegistry,
+		variables: &variable_types::VariableValues,
 		byte_store: &dyn ResourceStorage,
 	) -> Result<Vec<Rev>, Error> {
-		self.stage_runtime_snapshot(network, metadata, resources, byte_store)?;
+		self.stage_runtime_snapshot(network, metadata, resources, variables, byte_store)?;
 		self.retire_pending_interaction()
 	}
 

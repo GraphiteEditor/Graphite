@@ -449,7 +449,7 @@ async fn build_document_from_storage(gdd: GddV1, byte_store: &ResourcesHandle, d
 	hydrate_resources(&gdd, byte_store, document_id).await;
 
 	let declarations = gdd.declarations(byte_store).await;
-	let (network, node_entries, network_entries) = match gdd.registry().to_runtime_with_full_metadata(&declarations, gdd.blobs()) {
+	let (network, node_entries, network_entries, variables) = match gdd.registry().to_runtime_with_full_metadata(&declarations, gdd.blobs()) {
 		Ok(result) => result,
 		Err(error) => {
 			log::error!("Opening document {document_id:?}: failed to convert registry to runtime: {error}");
@@ -457,7 +457,7 @@ async fn build_document_from_storage(gdd: GddV1, byte_store: &ResourcesHandle, d
 		}
 	};
 	let network_ids = network_ids_from_entries(&network_entries);
-	let mut interface = build_interface_from_storage(network, node_entries, network_entries);
+	let mut interface = build_interface_from_storage(network, node_entries, network_entries, variables);
 	apply_network_view_settings(&mut interface, &network_ids, gdd.network_view_settings());
 	interface.give_diverged_catalog_entries_new_ids();
 	// TODO: Run document upgrades here once this format has a versioned migration

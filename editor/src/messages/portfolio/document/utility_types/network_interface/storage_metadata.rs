@@ -12,6 +12,7 @@ use document_graph_storage::{InputMetadataEntry, NetworkMetadataEntry, NetworkRe
 use glam::IVec2;
 use graph_craft::document::{NetworkLocation, NodeId, NodeNetwork};
 use graphene_std::vector::style::RenderMode;
+use variable_types::VariableValues;
 
 use super::{
 	DocumentNodePersistentMetadata, DocumentNodeTransientMetadata, InputMetadata, InputPersistentMetadata, LayerPersistentMetadata, LayerPosition, NavigationMetadata, NodeNetworkInterface,
@@ -172,7 +173,7 @@ pub fn position_to_runtime(position: Position, is_layer: bool) -> NodeTypePersis
 }
 
 /// Builds a `NodeNetworkInterface` from a `NodeNetwork` plus the metadata vecs `Registry::to_runtime_with_full_metadata` emits.
-pub fn build_interface_from_storage(network: NodeNetwork, node_entries: Vec<NodeMetadataEntry>, network_entries: Vec<NetworkMetadataEntry>) -> NodeNetworkInterface {
+pub fn build_interface_from_storage(network: NodeNetwork, node_entries: Vec<NodeMetadataEntry>, network_entries: Vec<NetworkMetadataEntry>, variables: VariableValues) -> NodeNetworkInterface {
 	let mut network_metadata = NodeNetworkMetadata::default();
 	seed_metadata_tree(&network, &mut network_metadata);
 	apply_entries_into_tree(&mut network_metadata, node_entries);
@@ -180,6 +181,7 @@ pub fn build_interface_from_storage(network: NodeNetwork, node_entries: Vec<Node
 
 	let mut interface = NodeNetworkInterface::from_trees(network, network_metadata);
 	interface.adopt_catalog_interfaces();
+	interface.variables = variables;
 	interface
 }
 

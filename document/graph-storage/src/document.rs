@@ -3,7 +3,8 @@ use std::hash::Hash;
 
 use crate::{
 	Attributes, CrdtError, Delta, ExportSlot, History, HotOp, HotOpId, HotSequence, Implementation, InputSlot, LamportClock, MAX_EXPORT_SLOTS, MAX_INPUT_SLOTS, Network, NetworkId, Node, NodeId,
-	NodeInput, PeerId, PeerRegistration, Prior, Registry, RegistryDelta, ResourceEntry, ResourceId, RetiredMarks, Rev, SourceValue, TimeStamp, Tombstone, Touched, UserId,
+	NodeInput, PeerId, PeerRegistration, Prior, Registry, RegistryDelta, ResourceEntry, ResourceId, RetiredMarks, Rev, SourceValue, TimeStamp, Tombstone, Touched, UserId, VariableEntry,
+	VariablePaletteEntry,
 };
 
 #[derive(Clone, Debug)]
@@ -372,6 +373,37 @@ impl Document {
 			RegistryDelta::RemoveResource { id, snapshot } => {
 				remove_entity(&mut registry.resources, &mut registry.removed_resources, id, snapshot, timestamp);
 			}
+			RegistryDelta::AddVariable { id, entry } => add_entity(&mut registry.variables, &mut registry.removed_variables, id, entry, timestamp),
+			RegistryDelta::SetVariableValue { id, value } => {
+				let f = |entry: &mut VariableEntry| {
+					if timestamp > entry.value_timestamp {
+						entry.value = value;
+						entry.value_timestamp = timestamp;
+					}
+					Ok(())
+				};
+				let missing = || CrdtError::VariableDoesNotExist(id);
+				write_entity(&mut registry.variables, &mut registry.removed_variables, id, timestamp, mode, missing, f)?
+			}
+			RegistryDelta::ChangeVariableAttribute { id, delta } => {
+				let f = |entry: &mut VariableEntry| {
+					entry.attributes.apply_delta(delta, timestamp);
+					Ok(())
+				};
+				let missing = || CrdtError::VariableDoesNotExist(id);
+				write_entity(&mut registry.variables, &mut registry.removed_variables, id, timestamp, mode, missing, f)?
+			}
+			RegistryDelta::RemoveVariable { id, snapshot } => remove_entity(&mut registry.variables, &mut registry.removed_variables, id, snapshot, timestamp),
+			RegistryDelta::AddVariablePalette { id, entry } => add_entity(&mut registry.variable_palettes, &mut registry.removed_variable_palettes, id, entry, timestamp),
+			RegistryDelta::ChangeVariablePaletteAttribute { id, delta } => {
+				let f = |entry: &mut VariablePaletteEntry| {
+					entry.attributes.apply_delta(delta, timestamp);
+					Ok(())
+				};
+				let missing = || CrdtError::VariablePaletteDoesNotExist(id);
+				write_entity(&mut registry.variable_palettes, &mut registry.removed_variable_palettes, id, timestamp, mode, missing, f)?
+			}
+			RegistryDelta::RemoveVariablePalette { id, snapshot } => remove_entity(&mut registry.variable_palettes, &mut registry.removed_variable_palettes, id, snapshot, timestamp),
 			RegistryDelta::RegisterPeer { peer, user } => {
 				// The newest registration of a device wins, whatever order they land in.
 				if registry.peer_users.get(&peer).is_none_or(|existing| timestamp > existing.timestamp) {
@@ -510,6 +542,49 @@ impl Entity for ResourceEntry {
 		}
 		self.merge_sources(other.sources, other.sources_timestamp);
 		self.presence = self.presence.max(other.presence);
+	}
+}
+
+impl Entity for VariableEntry {
+	fn presence(&self) -> TimeStamp {
+		self.presence
+	}
+	fn set_presence(&mut self, timestamp: TimeStamp) {
+		self.presence = timestamp;
+	}
+	fn placeholder() -> Self {
+		Self::default()
+	}
+	fn stamp_all(&mut self, timestamp: TimeStamp) {
+		self.presence = timestamp;
+		self.value_timestamp = timestamp;
+		self.attributes.stamp(timestamp);
+	}
+	fn merge(&mut self, other: Self) {
+		if other.value_timestamp > self.value_timestamp {
+			self.value = other.value;
+			self.value_timestamp = other.value_timestamp;
+		}
+		self.attributes.merge(other.attributes);
+		self.presence = self.presence.max(other.presence);
+	}
+}
+
+impl Entity for VariablePaletteEntry {
+	fn presence(&self) -> TimeStamp {
+		self.attributes.floor
+	}
+	fn set_presence(&mut self, timestamp: TimeStamp) {
+		self.attributes.floor = timestamp;
+	}
+	fn placeholder() -> Self {
+		Self::default()
+	}
+	fn stamp_all(&mut self, timestamp: TimeStamp) {
+		self.attributes.stamp(timestamp);
+	}
+	fn merge(&mut self, other: Self) {
+		self.attributes.merge(other.attributes);
 	}
 }
 

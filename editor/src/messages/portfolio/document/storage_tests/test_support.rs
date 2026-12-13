@@ -131,7 +131,9 @@ pub async fn round_trip_through_gdd(document: &DocumentMessageHandler) -> RoundT
 
 	let network = document.network_interface.document_network().clone();
 	let view = StorageMetadataView::new(&document.network_interface);
-	gdd.commit_from_runtime(&network, &view, &document.resources.registry, &byte_store).expect("commit_from_runtime");
+	let variables = document.network_interface.variables();
+	gdd.commit_from_runtime(&network, &view, &document.resources.registry, variables, &byte_store)
+		.expect("commit_from_runtime");
 
 	// Per-peer view settings persist in session.json, separate from the registry commit.
 	let view_settings = DocumentSettings {
@@ -149,8 +151,8 @@ pub async fn round_trip_through_gdd(document: &DocumentMessageHandler) -> RoundT
 	let reopened = GddV1::open_in(working, layout).await.expect("open_in");
 	let declarations = reopened.declarations(&byte_store).await;
 	let registry = reopened.registry().clone();
-	let (rebuilt_network, node_entries, network_entries) = registry.to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime_with_full_metadata");
-	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries);
+	let (rebuilt_network, node_entries, network_entries, variables) = registry.to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime_with_full_metadata");
+	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries, variables);
 	let view_settings = reopened.view_settings().clone();
 
 	RoundTrip { rebuilt, registry, view_settings }

@@ -6,7 +6,7 @@ use crate::messages::portfolio::sync::identity::{anonymous_name, user_color};
 use crate::messages::portfolio::sync::now_ms;
 use crate::messages::prelude::*;
 use document_format::GddV1;
-use document_graph_storage::attr::{delta as delta_attr, network as network_attr, node as node_attr, session as session_attr};
+use document_graph_storage::attr::{delta as delta_attr, network as network_attr, node as node_attr, session as session_attr, variable as variable_attr, variable_palette as variable_palette_attr};
 use document_graph_storage::{
 	AttributeDelta, Declarations, Delta, HistoryMetadata, HotOp, HotOpId, Implementation, InputMetadataEntry, Node, NodeId, PeerId, Registry, RegistryDelta, Rev, Session, Subject, UserId, Value,
 	coarsen, rev_attr,
@@ -598,6 +598,24 @@ impl Names<'_> {
 			RegistryDelta::SetResourceHash { .. } => "Updated a Resource".into(),
 			RegistryDelta::RemoveResource { .. } => "Removed a Resource".into(),
 			RegistryDelta::AddSource { .. } | RegistryDelta::RemoveSource { .. } => "Changed Where a Resource Comes From".into(),
+			RegistryDelta::AddVariable { .. } => "Added a Variable".into(),
+			RegistryDelta::SetVariableValue { .. } => "Set a Variable's Value".into(),
+			RegistryDelta::ChangeVariableAttribute { delta, .. } => match delta.key.as_str() {
+				variable_attr::NAME => "Changed a Variable's Name".into(),
+				variable_attr::POSITION => "Reordered a Variable".into(),
+				variable_attr::PALETTE => "Changed a Variable's Palette".into(),
+				key => format!("Set Variable {key}"),
+			},
+			RegistryDelta::RemoveVariable { .. } => "Removed a Variable".into(),
+			RegistryDelta::AddVariablePalette { .. } => "Added a Variable Palette".into(),
+			RegistryDelta::ChangeVariablePaletteAttribute { delta, .. } => match delta.key.as_str() {
+				variable_palette_attr::NAME => "Changed a Variable Palette's Name".into(),
+				variable_palette_attr::DESCRIPTION => "Changed a Variable Palette's Description".into(),
+				variable_palette_attr::COLUMNS => "Changed a Variable Palette's Columns".into(),
+				variable_palette_attr::POSITION => "Reordered a Variable Palette".into(),
+				key => format!("Set Variable Palette {key}"),
+			},
+			RegistryDelta::RemoveVariablePalette { .. } => "Removed a Variable Palette".into(),
 			RegistryDelta::RegisterPeer { .. } => "Joined the Document".into(),
 			RegistryDelta::ChangeDocumentAttribute { delta } => match delta.key.as_str() {
 				session_attr::doc::PTZ => "Moved the View".into(),
@@ -919,8 +937,8 @@ mod tests {
 		let (working, layout) = gdd.into_storage();
 		let reopened = document_format::GddV1::open_in(working, layout).await.expect("reopen");
 		assert_eq!(reopened.registry(), &registry);
-		let (network, nodes, networks) = reopened.registry().to_runtime_with_full_metadata(document.declarations(), reopened.blobs()).expect("convert");
-		let interface = build_interface_from_storage(network, nodes, networks);
+		let (network, nodes, networks, variables) = reopened.registry().to_runtime_with_full_metadata(document.declarations(), reopened.blobs()).expect("convert");
+		let interface = build_interface_from_storage(network, nodes, networks, variables);
 		let violations = interface.validate_invariants();
 		assert!(violations.is_empty(), "{violations:#?}");
 	}

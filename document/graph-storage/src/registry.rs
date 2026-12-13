@@ -1,4 +1,4 @@
-use crate::{Attributes, Implementation, NetworkId, NodeId, ROOT_NETWORK, Registry, ResourceStore, Tombstone};
+use crate::{Attributes, Implementation, NetworkId, NodeId, ROOT_NETWORK, Registry, ResourceStore, Tombstone, VariablePaletteStore, VariableStore};
 use std::collections::{HashMap, HashSet};
 
 impl Registry {
@@ -71,6 +71,12 @@ impl Registry {
 		if !resources_value_equal(&self.resources, &other.resources) {
 			return false;
 		}
+		if !variables_value_equal(&self.variables, &other.variables) {
+			return false;
+		}
+		if !variable_palettes_value_equal(&self.variable_palettes, &other.variable_palettes) {
+			return false;
+		}
 		if !attributes_value_equal(&self.attributes, &other.attributes) {
 			return false;
 		}
@@ -119,4 +125,23 @@ pub(crate) fn resources_value_equal(a: &ResourceStore, b: &ResourceStore) -> boo
 				&& entry.live_sources().all(|(key, value)| other.source(key).is_some_and(|other_value| value.source == other_value.source))
 		})
 	})
+}
+
+/// Value-level comparison of variables
+pub(crate) fn variables_value_equal(a: &VariableStore, b: &VariableStore) -> bool {
+	if a.len() != b.len() {
+		return false;
+	}
+	a.iter().all(|(id, entry)| {
+		b.get(id)
+			.is_some_and(|other| other.value == entry.value && attributes_value_equal(&other.attributes, &entry.attributes))
+	})
+}
+
+/// Value-level comparison of variable palettes
+pub(crate) fn variable_palettes_value_equal(a: &VariablePaletteStore, b: &VariablePaletteStore) -> bool {
+	if a.len() != b.len() {
+		return false;
+	}
+	a.iter().all(|(id, entry)| b.get(id).is_some_and(|other| attributes_value_equal(&entry.attributes, &other.attributes)))
 }

@@ -1,4 +1,7 @@
-use super::{AttributeValue, ExportSlot, Implementation, InputSlot, Network, NetworkId, Node, NodeId, PeerId, PeerRegistration, ResourceEntry, TimeStamp, Tombstone};
+use super::{
+	AttributeValue, ExportSlot, Implementation, InputSlot, Network, NetworkId, Node, NodeId, PaletteId, PeerId, PeerRegistration, ResourceEntry, TimeStamp, Tombstone, VariableEntry, VariableId,
+	VariablePaletteEntry,
+};
 use graphene_resource::ResourceId;
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +42,28 @@ pub enum Prior {
 	},
 	AbsentResource {
 		id: ResourceId,
+	},
+	Variable {
+		id: VariableId,
+		variable: VariableEntry,
+	},
+	RemovedVariable {
+		id: VariableId,
+		tombstone: Tombstone<VariableEntry>,
+	},
+	AbsentVariable {
+		id: VariableId,
+	},
+	VariablePalette {
+		id: PaletteId,
+		palette: VariablePaletteEntry,
+	},
+	RemovedVariablePalette {
+		id: PaletteId,
+		tombstone: Tombstone<VariablePaletteEntry>,
+	},
+	AbsentVariablePalette {
+		id: PaletteId,
 	},
 	/// One field of a live node, and the node's presence, which every write moves.
 	NodeField {

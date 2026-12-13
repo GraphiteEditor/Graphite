@@ -36,12 +36,12 @@ fn editor_metadata_round_trip_against_demo() {
 
 	let network = interface.document_network().clone();
 
-	let conversion = Registry::convert_from_runtime(&network, &source, &Default::default(), PeerId(0)).expect("convert_from_runtime failed");
+	let conversion = Registry::convert_from_runtime(&network, &source, &Default::default(), &Default::default(), PeerId(0)).expect("convert_from_runtime failed");
 	let declarations = conversion.declarations;
 	let blobs = conversion.blob_bytes;
 	let registry = conversion.registry;
 
-	let (_converted_network, entries, network_entries) = registry.to_runtime_with_full_metadata(&declarations, &blobs).expect("to_runtime_with_full_metadata failed");
+	let (_converted_network, entries, network_entries, _variables) = registry.to_runtime_with_full_metadata(&declarations, &blobs).expect("to_runtime_with_full_metadata failed");
 
 	// Index emitted entries by their (network, local_id) address.
 	let entries_by_address: HashMap<(NetworkLocation, NodeId), &document_graph_storage::NodeMetadataEntry> = entries.iter().map(|e| ((e.network, e.local_id), e)).collect();
@@ -113,13 +113,13 @@ fn editor_interface_rebuild_round_trip() {
 	let original_view = StorageMetadataView::new(original);
 
 	let network = original.document_network().clone();
-	let conversion = Registry::convert_from_runtime(&network, &original_view, &Default::default(), PeerId(0)).expect("convert_from_runtime failed");
+	let conversion = Registry::convert_from_runtime(&network, &original_view, &Default::default(), &Default::default(), PeerId(0)).expect("convert_from_runtime failed");
 	let declarations = conversion.declarations;
 	let blobs = conversion.blob_bytes;
 	let registry = conversion.registry;
-	let (rebuilt_network, node_entries, network_entries) = registry.to_runtime_with_full_metadata(&declarations, &blobs).expect("to_runtime_with_full_metadata failed");
+	let (rebuilt_network, node_entries, network_entries, variables) = registry.to_runtime_with_full_metadata(&declarations, &blobs).expect("to_runtime_with_full_metadata failed");
 
-	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries);
+	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries, variables);
 	let rebuilt_view = StorageMetadataView::new(&rebuilt);
 
 	// Every node the original carried must also resolve identically through the rebuilt view.
@@ -195,16 +195,17 @@ fn rebuilt_interface_keeps_storage_identities() {
 	let view = StorageMetadataView::new(&document.network_interface);
 
 	let network = document.network_interface.document_network().clone();
-	let conversion = Registry::convert_from_runtime(&network, &view, &Default::default(), PeerId(0)).expect("convert_from_runtime failed");
+	let conversion = Registry::convert_from_runtime(&network, &view, &Default::default(), &Default::default(), PeerId(0)).expect("convert_from_runtime failed");
 	let declarations = conversion.declarations;
 	let blobs = conversion.blob_bytes;
 	let registry = conversion.registry;
-	let (rebuilt_network, node_entries, network_entries) = registry.to_runtime_with_full_metadata(&declarations, &blobs).expect("to_runtime_with_full_metadata failed");
+	let (rebuilt_network, node_entries, network_entries, variables) = registry.to_runtime_with_full_metadata(&declarations, &blobs).expect("to_runtime_with_full_metadata failed");
 
-	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries);
+	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries, variables);
 
 	let reconverted_network = rebuilt.document_network().clone();
-	let reconverted = Registry::convert_from_runtime(&reconverted_network, &StorageMetadataView::new(&rebuilt), &Default::default(), PeerId(9)).expect("re-convert from_runtime failed");
+	let reconverted =
+		Registry::convert_from_runtime(&reconverted_network, &StorageMetadataView::new(&rebuilt), &Default::default(), &Default::default(), PeerId(9)).expect("re-convert from_runtime failed");
 
 	let stored_ids: BTreeSet<_> = registry.node_instances.keys().copied().collect();
 	let reconverted_ids: BTreeSet<_> = reconverted.registry.node_instances.keys().copied().collect();
@@ -284,10 +285,10 @@ fn pinned_order_round_trips_through_the_registry() {
 
 	let network = document.network_interface.document_network().clone();
 	let view = StorageMetadataView::new(&document.network_interface);
-	let conversion = Registry::convert_from_runtime(&network, &view, &Default::default(), PeerId(0)).expect("convert_from_runtime failed");
+	let conversion = Registry::convert_from_runtime(&network, &view, &Default::default(), &Default::default(), PeerId(0)).expect("convert_from_runtime failed");
 	let declarations = conversion.declarations;
-	let (rebuilt_network, node_entries, network_entries) = conversion.registry.to_runtime_with_full_metadata(&declarations, &conversion.blob_bytes).expect("to_runtime failed");
-	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries);
+	let (rebuilt_network, node_entries, network_entries, variables) = conversion.registry.to_runtime_with_full_metadata(&declarations, &conversion.blob_bytes).expect("to_runtime failed");
+	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries, variables);
 
 	let rebuilt_metadata = rebuilt.network_metadata(&[]).expect("the rebuilt document network should resolve");
 	assert_eq!(

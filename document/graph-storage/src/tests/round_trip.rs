@@ -24,7 +24,7 @@ fn verify_network_compiles(network: &NodeNetwork) -> Result<(), String> {
 /// Proto-node declaration content is no longer stored in the registry (it lives in a byte store);
 /// these tests have no byte store, so they keep the extracted `Declarations` and blob bytes in hand for the back-conversion.
 fn to_registry(network: &NodeNetwork) -> (Registry, crate::Declarations, crate::blob::BlobBytes) {
-	let conversion = Registry::convert_from_runtime(network, &crate::NoMetadata, &Default::default(), PeerId(0)).expect("Failed to convert NodeNetwork to Registry");
+	let conversion = Registry::convert_from_runtime(network, &crate::NoMetadata, &Default::default(), &Default::default(), PeerId(0)).expect("Failed to convert NodeNetwork to Registry");
 	(conversion.registry, conversion.declarations, conversion.blob_bytes)
 }
 
@@ -38,15 +38,25 @@ fn network_referencing_resource(id: graphene_resource::ResourceId) -> NodeNetwor
 /// input, so all listed resources are network-referenced and survive conversion.
 fn network_referencing_resources(ids: &[graphene_resource::ResourceId]) -> NodeNetwork {
 	use graph_craft::document::value::TaggedValue;
+	network_identity_nodes_with_inputs(ids.iter().map(|&id| NodeInput::value(TaggedValue::Resource(id), false)))
+}
 
-	let nodes = ids
-		.iter()
+/// A network with one node per variable, each referencing its variable via a `TaggedValue::Variable`
+/// input, so all listed variables are network-referenced and survive conversion.
+fn network_referencing_variables(ids: &[variable_types::VariableId]) -> NodeNetwork {
+	use graph_craft::document::value::TaggedValue;
+	network_identity_nodes_with_inputs(ids.iter().map(|&id| NodeInput::value(TaggedValue::Variable(id), false)))
+}
+
+/// Construct a new network where for each input passed in, there is an identity node that uses that input.
+fn network_identity_nodes_with_inputs(inputs: impl Iterator<Item = NodeInput>) -> NodeNetwork {
+	let nodes = inputs
 		.enumerate()
-		.map(|(i, id)| {
+		.map(|(i, input)| {
 			(
 				NodeId(i as u64),
 				DocumentNode {
-					inputs: vec![NodeInput::value(TaggedValue::Resource(*id), false)],
+					inputs: vec![input],
 					implementation: DocumentNodeImplementation::ProtoNode(ProtoNodeIdentifier::new("graphene_core::ops::identity::IdentityNode")),
 					..Default::default()
 				},
@@ -460,7 +470,7 @@ fn test_ui_metadata_round_trip() {
 		},
 	);
 
-	let conversion = Registry::convert_from_runtime(&network, &metadata, &Default::default(), PeerId(0)).expect("Failed to convert to Registry with metadata");
+	let conversion = Registry::convert_from_runtime(&network, &metadata, &Default::default(), &Default::default(), PeerId(0)).expect("Failed to convert to Registry with metadata");
 	let declarations = conversion.declarations;
 	let blobs = conversion.blob_bytes;
 	let registry = conversion.registry;
@@ -502,6 +512,7 @@ fn resources_round_trip_through_from_runtime() {
 	use graphene_resource::{DataSource, ResourceHash, ResourceId, ResourceRegistry};
 
 	let mut resources = ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 	let id = ResourceId::new();
 	// Two sources in chain order: an embedded fallback then a URL.
 	resources.push_source_back(&id, DataSource::Embedded);
@@ -513,7 +524,7 @@ fn resources_round_trip_through_from_runtime() {
 	// resources the network uses (orphans in the runtime cache, e.g. retained across undo, are dropped).
 	let network = network_referencing_resource(id);
 
-	let registry = Registry::from_runtime_with_metadata(&network, &crate::NoMetadata, &resources, PeerId(7)).expect("from_runtime failed");
+	let registry = Registry::from_runtime_with_metadata(&network, &crate::NoMetadata, &resources, &variables, PeerId(7)).expect("from_runtime failed");
 
 	let entry = registry.resources.get(&id).expect("resource entry present in storage registry");
 	assert_eq!(entry.hash, Some(hash), "resolved hash carried through");
@@ -554,7 +565,7 @@ fn resource_registry_round_trips_runtime_to_storage_to_runtime() {
 	// Both resources must be referenced by a node to be snapshotted (see `convert_resources`).
 	let network = network_referencing_resources(&[image, font]);
 
-	let registry = Registry::from_runtime_with_metadata(&network, &crate::NoMetadata, &original, PeerId(3)).expect("from_runtime failed");
+	let registry = Registry::from_runtime_with_metadata(&network, &crate::NoMetadata, &original, &Default::default(), PeerId(3)).expect("from_runtime failed");
 	let restored = registry.to_resource_registry().expect("to_resource_registry failed");
 
 	// Compare the two document resources specifically; the referencing nodes' proto-node declarations
@@ -593,10 +604,42 @@ fn unreferenced_runtime_resource_is_not_snapshotted() {
 	// Only `referenced` is wired to a node; `orphan` lingers in the cache (as it would after an undo).
 	let network = network_referencing_resource(referenced);
 
-	let registry = Registry::from_runtime_with_metadata(&network, &crate::NoMetadata, &resources, PeerId(1)).expect("from_runtime failed");
+	let registry = Registry::from_runtime_with_metadata(&network, &crate::NoMetadata, &resources, &Default::default(), PeerId(1)).expect("from_runtime failed");
 
 	assert!(registry.resources.contains_key(&referenced), "the network-referenced resource must be snapshotted");
 	assert!(!registry.resources.contains_key(&orphan), "the unreferenced (orphan) resource must not be snapshotted");
+}
+/// Check conversion from runtime variables to registry for variables and then back to runtime for variables
+#[test]
+fn variable_registry_round_trips_runtime_to_storage_to_runtime() {
+	use graph_craft::document::value::TaggedValue;
+	use variable_types::{PaletteEntry, PaletteId, VariableEntry, VariableId, VariableValues};
+
+	let palette_id = PaletteId(9);
+	let palette = PaletteEntry {
+		name: Some("hitchhiking".to_string()),
+		description: None,
+		columns: Some(7),
+		position: Some(5),
+	};
+	let variable_id = VariableId(12);
+	let variable = VariableEntry {
+		value: TaggedValue::Integer(4),
+		name: Some("Life, the universe, and everything".to_string()),
+		position: Some(5),
+		palette: Some(palette_id),
+	};
+
+	let mut variables = VariableValues::default();
+	variables.variables.insert(variable_id, variable);
+	variables.palettes.insert(palette_id, palette);
+
+	let network = network_referencing_variables(&[variable_id]);
+
+	let registry = Registry::from_runtime_with_metadata(&network, &crate::NoMetadata, &Default::default(), &variables, PeerId(7)).expect("from_runtime failed");
+	let restored = registry.to_variable_values().expect("to_variable_values failed");
+
+	assert_eq!(restored, variables);
 }
 
 /// A node-input `TaggedValue::Number` must survive the storage round-trip bit-exact. Inputs are stored
@@ -653,7 +696,7 @@ fn a_node_id_used_in_two_networks_is_rejected() {
 		},
 	);
 
-	let result = Registry::convert_from_runtime(&network, &crate::NoMetadata, &Default::default(), PeerId(0));
+	let result = Registry::convert_from_runtime(&network, &crate::NoMetadata, &Default::default(), &Default::default(), PeerId(0));
 	assert!(matches!(result, Err(crate::from_runtime::ConversionError::DuplicateNodeId(_))), "a reused node ID must not be stored");
 }
 
@@ -688,7 +731,7 @@ fn a_transient_node_is_rejected() {
 		},
 	);
 
-	let result = Registry::convert_from_runtime(&network, &crate::NoMetadata, &Default::default(), PeerId(0));
+	let result = Registry::convert_from_runtime(&network, &crate::NoMetadata, &Default::default(), &Default::default(), PeerId(0));
 	assert!(matches!(result, Err(crate::from_runtime::ConversionError::TransientNode(_))));
 }
 
@@ -873,7 +916,7 @@ fn a_definition_cycle_is_rejected() {
 	network.definitions.insert(first, naming(second, NodeId(1)));
 	network.definitions.insert(second, naming(first, NodeId(2)));
 
-	let result = Registry::convert_from_runtime(&network, &crate::NoMetadata, &Default::default(), PeerId(0));
+	let result = Registry::convert_from_runtime(&network, &crate::NoMetadata, &Default::default(), &Default::default(), PeerId(0));
 	assert!(matches!(result, Err(crate::from_runtime::ConversionError::InvalidNetwork(_))), "a cycle must not be stored");
 }
 
@@ -940,12 +983,12 @@ impl NodeMetadataSource for ReferenceMetadata {
 fn network_reference_round_trips_with_its_version() {
 	for version in [1, 2] {
 		let network = create_nested_network();
-		let conversion = Registry::convert_from_runtime(&network, &ReferenceMetadata { version }, &Default::default(), PeerId(0)).expect("the nested network converts");
+		let conversion = Registry::convert_from_runtime(&network, &ReferenceMetadata { version }, &Default::default(), &Default::default(), PeerId(0)).expect("the nested network converts");
 
 		let stored: Vec<_> = conversion.registry.networks.values().filter_map(|network| crate::NetworkReference::read(&network.attributes)).collect();
 		assert_eq!(stored, vec![crate::NetworkReference { identifier: "Merge".into(), version }]);
 
-		let (_, _, network_entries) = conversion
+		let (_, _, network_entries, _) = conversion
 			.registry
 			.to_runtime_with_full_metadata(&conversion.declarations, &conversion.blob_bytes)
 			.expect("the registry converts back");

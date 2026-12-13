@@ -19,6 +19,7 @@ pub mod session;
 mod sorted;
 mod touched;
 pub mod value;
+pub mod variables;
 
 #[cfg(any(feature = "conversion", test))]
 pub mod from_runtime;
@@ -41,8 +42,8 @@ pub use value::{ValueError, from_value, to_value};
 
 #[cfg(any(feature = "conversion", test))]
 pub use from_runtime::{
-	EncodedDeclaration, RuntimeConversion, ScopedConversion, convert_input, convert_input_attributes, convert_resource_entry, decode_declaration, encode_declaration, encode_node_ui_attributes,
-	node_value_resource_refs, storage_location_id, storage_node_id, value_resource_ref,
+	EncodedDeclaration, RuntimeConversion, ScopedConversion, convert_input, convert_input_attributes, convert_resource_entry, convert_variable, convert_variable_palette, decode_declaration,
+	encode_declaration, encode_node_ui_attributes, node_value_resource_refs, storage_location_id, storage_node_id, storage_variable_id, storage_variable_palette_id, value_resource_ref,
 };
 #[cfg(any(feature = "conversion", test))]
 pub use metadata_source::{InputMetadataEntry, NetworkMetadataEntry, NoMetadata, NodeMetadataEntry, NodeMetadataSource};

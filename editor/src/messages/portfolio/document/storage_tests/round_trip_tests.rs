@@ -9,6 +9,7 @@ use document_container::backends::memory::MemoryBackend;
 use document_format::{GddV1, GddV1Layout};
 use document_graph_storage::{NodeMetadataSource, PeerId, UserId, to_value};
 use graph_craft::application_io::resource::{DataSource, HashMapResourceStorage, ResourceHash, ResourceId};
+use graph_craft::document::value::TaggedValue;
 use std::sync::Arc;
 
 use super::test_support::{RoundTrip, node_locations, node_paths, round_trip_through_gdd};
@@ -130,7 +131,7 @@ async fn recommit_after_open_is_stable() {
 	// that same peer for deterministic node-ID derivation.
 	let rebuilt_network = round_trip.rebuilt.document_network().clone();
 	let view = StorageMetadataView::new(&round_trip.rebuilt);
-	let reconverted = document_graph_storage::Registry::convert_from_runtime(&rebuilt_network, &view, &Default::default(), PeerId(1)).expect("re-convert from_runtime");
+	let reconverted = document_graph_storage::Registry::convert_from_runtime(&rebuilt_network, &view, &Default::default(), &Default::default(), PeerId(1)).expect("re-convert from_runtime");
 
 	assert!(
 		round_trip.registry.value_equal(&reconverted.registry),
@@ -164,14 +165,15 @@ async fn edit_after_open_commits_cleanly() {
 	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(1), UserId(1), 0xABCD, "test".into(), "test".into()).expect("create_in");
 	let source_network = source.network_interface.document_network().clone();
 	let source_view = StorageMetadataView::new(&source.network_interface);
-	gdd.commit_from_runtime(&source_network, &source_view, &source.resources.registry, &byte_store)
+	let variables = source.network_interface.variables();
+	gdd.commit_from_runtime(&source_network, &source_view, &source.resources.registry, variables, &byte_store)
 		.expect("commit_from_runtime");
 
 	let (working, layout) = gdd.into_storage();
 	let reopened = GddV1::open_in(working, layout).await.expect("open_in");
 	let declarations = reopened.declarations(&byte_store).await;
-	let (rebuilt_network, node_entries, network_entries) = reopened.registry().to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime");
-	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries);
+	let (rebuilt_network, node_entries, network_entries, variables) = reopened.registry().to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime");
+	let rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries, variables);
 
 	// Install the rebuilt interface + reopened storage and finalize like the editor's open path does.
 	{
@@ -201,7 +203,7 @@ async fn edit_after_open_commits_cleanly() {
 	document
 		.storage_mut()
 		.expect("storage mounted")
-		.commit_from_runtime(&network, &view, &Default::default(), &byte_store)
+		.commit_from_runtime(&network, &view, &Default::default(), interface.variables(), &byte_store)
 		.expect("commit after deleting a layer post-open must not fail");
 }
 
@@ -217,7 +219,9 @@ async fn gdd_undo_redo_walks_interactions() {
 	async fn commit_interaction(gdd: &mut GddV1, document: &DocumentMessageHandler, byte_store: &HashMapResourceStorage) {
 		let network = document.network_interface.document_network().clone();
 		let view = StorageMetadataView::new(&document.network_interface);
-		gdd.commit_from_runtime(&network, &view, &document.resources.registry, byte_store).expect("commit_from_runtime");
+		let variables = document.network_interface.variables();
+		gdd.commit_from_runtime(&network, &view, &document.resources.registry, variables, byte_store)
+			.expect("commit_from_runtime");
 	}
 
 	let mut editor = EditorTestUtils::create();
@@ -267,7 +271,9 @@ async fn reopen_after_undo_restores_consistent_registry() {
 	async fn commit_interaction(gdd: &mut GddV1, document: &DocumentMessageHandler, byte_store: &HashMapResourceStorage) {
 		let network = document.network_interface.document_network().clone();
 		let view = StorageMetadataView::new(&document.network_interface);
-		gdd.commit_from_runtime(&network, &view, &document.resources.registry, byte_store).expect("commit_from_runtime");
+		let variables = document.network_interface.variables();
+		gdd.commit_from_runtime(&network, &view, &document.resources.registry, variables, byte_store)
+			.expect("commit_from_runtime");
 	}
 
 	let mut editor = EditorTestUtils::create();
@@ -436,7 +442,9 @@ async fn per_network_navigation_round_trips_via_session_not_registry() {
 	let document = editor.active_document();
 	let network = document.network_interface.document_network().clone();
 	let view = StorageMetadataView::new(&document.network_interface);
-	gdd.commit_from_runtime(&network, &view, &document.resources.registry, &byte_store).expect("commit_from_runtime");
+	let variables = document.network_interface.variables();
+	gdd.commit_from_runtime(&network, &view, &document.resources.registry, variables, &byte_store)
+		.expect("commit_from_runtime");
 
 	let network_ids = gdd.network_ids(&network, &view).expect("network_ids");
 	let network_view_settings = collect_network_view_settings(&document.network_interface, &network_ids);
@@ -451,8 +459,8 @@ async fn per_network_navigation_round_trips_via_session_not_registry() {
 	let (working, layout) = gdd.into_storage();
 	let reopened = GddV1::open_in(working, layout).await.expect("open_in");
 	let declarations = reopened.declarations(&byte_store).await;
-	let (rebuilt_network, node_entries, network_entries) = reopened.registry().to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime");
-	let mut rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries.clone());
+	let (rebuilt_network, node_entries, network_entries, variables) = reopened.registry().to_runtime_with_full_metadata(&declarations, reopened.blobs()).expect("to_runtime");
+	let mut rebuilt = build_interface_from_storage(rebuilt_network, node_entries, network_entries.clone(), variables);
 
 	let reopened_ids = network_ids_from_entries(&network_entries);
 	apply_network_view_settings(&mut rebuilt, &reopened_ids, reopened.network_view_settings());
@@ -640,7 +648,7 @@ fn assert_cursor_matches_runtime(document: &DocumentMessageHandler, at: &str) {
 
 	let network = document.network_interface.document_network().clone();
 	let view = StorageMetadataView::new(&document.network_interface);
-	let target = document_graph_storage::Registry::convert_from_runtime(&network, &view, &document.resources.registry, peer).expect("from_runtime");
+	let target = document_graph_storage::Registry::convert_from_runtime(&network, &view, &document.resources.registry, &Default::default(), peer).expect("from_runtime");
 
 	let stored = storage.registry();
 
@@ -1134,4 +1142,33 @@ async fn redone_steps_undo_one_at_a_time() {
 	editor.handle_message(DocumentMessage::Undo).await;
 	assert_eq!(layer_count(&editor), 2, "undo takes back only the last redone ellipse");
 	assert_cursor_matches_runtime(editor.active_document(), "after undoing a redone step");
+}
+
+#[tokio::test]
+async fn round_trip_variable() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+
+	let variable_id = variable_types::VariableId(42);
+	let palette_id = variable_types::PaletteId(21);
+
+	let entry = variable_types::PaletteEntry {
+		name: Some("Useful color".to_string()),
+		description: Some("A collection of a single useful color".to_string()),
+		columns: Some(1),
+		position: Some(321),
+	};
+	editor.handle_message(VariableMessage::AddPalette { id: palette_id, entry }).await;
+
+	let entry = variable_types::VariableEntry {
+		value: TaggedValue::Color(Color::RED),
+		name: Some("Red".to_string()),
+		position: Some(123),
+		palette: Some(palette_id),
+	};
+	editor.handle_message(VariableMessage::AddVariable { id: variable_id, entry }).await;
+
+	let document = editor.active_document();
+	let round_trip = round_trip_through_gdd(document).await;
+	assert_documents_match(&document.network_interface, &round_trip);
 }

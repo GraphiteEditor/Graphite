@@ -3,17 +3,22 @@ use super::storage_metadata::{input_metadata_entry_from_runtime, position_from_r
 use super::{DocumentNodePersistentMetadata, LayerPosition, NodePosition, NodeTypePersistentMetadata};
 use document_graph_storage::attr::network as network_attr;
 use document_graph_storage::attr::node as node_attr;
+use document_graph_storage::attr::variable as variable_attr;
+use document_graph_storage::attr::variable_palette as variable_palette_attr;
 use document_graph_storage::from_runtime::{ConversionError, DeclarationBytes};
-use document_graph_storage::{AttributeDelta, AttributeValue, Attributes, Implementation, NoMetadata, Position, Registry, RegistryDelta, ScopedConversion, TimeStamp, Value};
 use document_graph_storage::{
-	convert_input, convert_input_attributes, convert_resource_entry, encode_node_ui_attributes, node_value_resource_refs, storage_location_id, storage_node_id, value_resource_ref,
+	AttributeDelta, AttributeValue, Attributes, Implementation, NoMetadata, Position, Registry, RegistryDelta, ScopedConversion, TimeStamp, Value, storage_variable_palette_id,
+};
+use document_graph_storage::{
+	convert_input, convert_input_attributes, convert_resource_entry, convert_variable, convert_variable_palette, encode_node_ui_attributes, node_value_resource_refs, storage_location_id,
+	storage_node_id, storage_variable_id, value_resource_ref,
 };
 use graph_craft::application_io::resource::{ResourceId, ResourceRegistry};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NetworkLocation, NodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
 use std::collections::{HashMap, HashSet};
-use variable_types::{PaletteEntry, PaletteId, VariableEntry, VariableId};
+use variable_types::{PaletteEntry as RuntimePaletteEntry, PaletteId, VariableEntry as RuntimeVariableEntry, VariableId};
 
 /// Why a batch could not be staged from its recorded deltas.
 #[derive(Debug, thiserror::Error)]
@@ -56,7 +61,7 @@ pub enum EditorDelta {
 	},
 	AddVariable {
 		id: VariableId,
-		entry: VariableEntry,
+		entry: RuntimeVariableEntry,
 	},
 	Variable {
 		id: VariableId,
@@ -67,7 +72,7 @@ pub enum EditorDelta {
 	},
 	AddPalette {
 		id: PaletteId,
-		entry: PaletteEntry,
+		entry: RuntimePaletteEntry,
 	},
 	VariablePalette {
 		id: PaletteId,
@@ -316,8 +321,75 @@ impl EditorDelta {
 				});
 			}
 
-			// ToDo: storage
-			_ => {}
+			EditorDelta::AddVariable { id, entry } => {
+				let id = storage_variable_id(*id);
+				let entry = convert_variable(entry)?;
+				batch.record_variable(id, entry.clone());
+				ops.push(RegistryDelta::AddVariable { id, entry });
+			}
+			EditorDelta::Variable { id, change } => {
+				let id = storage_variable_id(*id);
+				let mut snapshot = batch.variable(id).cloned().ok_or_else(|| StagingError::NeedsWholeDocument("missing variable".to_string()))?;
+				let mut push_attribute_delta = |delta: AttributeDelta| {
+					if let Some(value) = delta.value.clone() {
+						snapshot.attributes.set(&delta.key, value, TimeStamp::ORIGIN);
+					} else {
+						snapshot.attributes.remove(&delta.key);
+					}
+					ops.push(RegistryDelta::ChangeVariableAttribute { id, delta });
+				};
+
+				match change {
+					VariableChange::Value(value) => {
+						let value = serialize_attribute("variable value", &*value)?;
+						snapshot.value = value.clone();
+						ops.push(RegistryDelta::SetVariableValue { id, value });
+					}
+					VariableChange::Name(value) => push_attribute_delta(attribute_delta(variable_attr::NAME, value)?),
+					VariableChange::Position(value) => push_attribute_delta(attribute_delta(variable_attr::POSITION, value)?),
+				}
+				batch.record_variable(id, snapshot);
+			}
+			EditorDelta::RemoveVariable { id } => {
+				let id = storage_variable_id(*id);
+				if let Some(snapshot) = batch.variable(id).cloned() {
+					batch.record_variable_removal(id, snapshot.clone());
+					ops.push(RegistryDelta::RemoveVariable { id, snapshot });
+				}
+			}
+			EditorDelta::AddPalette { id, entry } => {
+				let id = storage_variable_palette_id(*id);
+				let entry = convert_variable_palette(entry)?;
+				batch.record_variable_palette(id, entry.clone());
+				ops.push(RegistryDelta::AddVariablePalette { id, entry });
+			}
+			EditorDelta::VariablePalette { id, change } => {
+				let id = storage_variable_palette_id(*id);
+				let mut snapshot = batch.variable_palette(id).cloned().ok_or_else(|| StagingError::NeedsWholeDocument("missing palette".to_string()))?;
+				let mut push_attribute_delta = |delta: AttributeDelta| {
+					if let Some(value) = delta.value.clone() {
+						snapshot.attributes.set(&delta.key, value, TimeStamp::ORIGIN);
+					} else {
+						snapshot.attributes.remove(&delta.key);
+					}
+					ops.push(RegistryDelta::ChangeVariablePaletteAttribute { id, delta });
+				};
+
+				match change {
+					VariablePaletteChange::Name(value) => push_attribute_delta(attribute_delta(variable_palette_attr::NAME, value)?),
+					VariablePaletteChange::Description(value) => push_attribute_delta(attribute_delta(variable_palette_attr::DESCRIPTION, value)?),
+					VariablePaletteChange::Columns(value) => push_attribute_delta(attribute_delta(variable_palette_attr::COLUMNS, value)?),
+					VariablePaletteChange::Position(value) => push_attribute_delta(attribute_delta(variable_palette_attr::POSITION, value)?),
+				}
+				batch.record_variable_palette(id, snapshot);
+			}
+			EditorDelta::RemovePalette { id } => {
+				let id = storage_variable_palette_id(*id);
+				if let Some(snapshot) = batch.variable_palette(id).cloned() {
+					batch.record_variable_palette_removal(id, snapshot.clone());
+					ops.push(RegistryDelta::RemoveVariablePalette { id, snapshot });
+				}
+			}
 		}
 
 		Ok(())
@@ -697,6 +769,13 @@ fn construct_resource_removals(batch_removed_nodes: &[(document_graph_storage::N
 	}
 }
 
+fn attribute_delta(key: &str, value: &Option<impl serde::Serialize>) -> Result<AttributeDelta, ConversionError> {
+	Ok(AttributeDelta {
+		key: key.to_string(),
+		value: value.as_ref().map(|value| serialize_attribute(key, value)).transpose()?,
+	})
+}
+
 /// The registry a delta is constructed against: what the batch started from, plus the nodes deltas
 /// earlier in the same batch have added, since a delta can read back or remove a node an earlier one
 /// added.
@@ -720,6 +799,10 @@ struct BatchRegistry<'a> {
 	input_resources: HashMap<document_graph_storage::NodeId, HashSet<ResourceId>>,
 	/// Resources the batch's own export writes reference, keyed by the network written to, for the same reason as `input_resources`.
 	export_resources: HashMap<document_graph_storage::NetworkId, HashSet<ResourceId>>,
+	added_variables: HashMap<document_graph_storage::VariableId, document_graph_storage::VariableEntry>,
+	removed_variables: HashMap<document_graph_storage::VariableId, document_graph_storage::VariableEntry>,
+	added_variable_palettes: HashMap<document_graph_storage::PaletteId, document_graph_storage::VariablePaletteEntry>,
+	removed_variable_palettes: HashMap<document_graph_storage::PaletteId, document_graph_storage::VariablePaletteEntry>,
 }
 
 impl<'a> BatchRegistry<'a> {
@@ -738,6 +821,10 @@ impl<'a> BatchRegistry<'a> {
 			removed: HashSet::new(),
 			input_resources: HashMap::new(),
 			export_resources: HashMap::new(),
+			added_variables: HashMap::new(),
+			removed_variables: HashMap::new(),
+			added_variable_palettes: HashMap::new(),
+			removed_variable_palettes: HashMap::new(),
 		}
 	}
 
@@ -782,6 +869,28 @@ impl<'a> BatchRegistry<'a> {
 		self.added_resources.insert(id, entry).is_none()
 	}
 
+	/// Records a variable an earlier delta in this batch added, so a later one can read it back.
+	fn record_variable(&mut self, id: document_graph_storage::VariableId, entry: document_graph_storage::VariableEntry) -> bool {
+		self.added_variables.insert(id, entry).is_none()
+	}
+
+	/// Records a variable this batch removed, so a later delta reading it back finds it gone.
+	fn record_variable_removal(&mut self, id: document_graph_storage::VariableId, snapshot: document_graph_storage::VariableEntry) {
+		self.added_variables.remove(&id);
+		self.removed_variables.insert(id, snapshot);
+	}
+
+	/// Records a variable palette an earlier delta in this batch added, so a later one can read it back.
+	fn record_variable_palette(&mut self, id: document_graph_storage::PaletteId, entry: document_graph_storage::VariablePaletteEntry) -> bool {
+		self.added_variable_palettes.insert(id, entry).is_none()
+	}
+
+	/// Records a variable palette this batch removed, so a later delta reading it back finds it gone.
+	fn record_variable_palette_removal(&mut self, id: document_graph_storage::PaletteId, snapshot: document_graph_storage::VariablePaletteEntry) {
+		self.added_variable_palettes.remove(&id);
+		self.removed_variable_palettes.insert(id, snapshot);
+	}
+
 	fn node(&self, id: document_graph_storage::NodeId) -> Option<&document_graph_storage::Node> {
 		if self.removed.contains(&id) {
 			return None;
@@ -815,6 +924,20 @@ impl<'a> BatchRegistry<'a> {
 
 	fn children(&self, network_id: document_graph_storage::NetworkId) -> &[document_graph_storage::NodeId] {
 		self.by_network.get(&network_id).map_or(&[], Vec::as_slice)
+	}
+
+	fn variable(&self, id: document_graph_storage::VariableId) -> Option<&document_graph_storage::VariableEntry> {
+		if self.removed_variables.contains_key(&id) {
+			return None;
+		}
+		self.added_variables.get(&id).or_else(|| self.working.variables.get(&id))
+	}
+
+	fn variable_palette(&self, id: document_graph_storage::PaletteId) -> Option<&document_graph_storage::VariablePaletteEntry> {
+		if self.removed_variable_palettes.contains_key(&id) {
+			return None;
+		}
+		self.added_variable_palettes.get(&id).or_else(|| self.working.variable_palettes.get(&id))
 	}
 }
 
