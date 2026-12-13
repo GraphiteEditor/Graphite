@@ -474,8 +474,8 @@ impl NodeNetworkInterface {
 		self.move_layers_to_stack(&[layer], parent, insert_index, network_path);
 	}
 
-	/// Moves the layers, top first, into the parent's stack at the insert index as one block, laying out the network a fixed number of times however many there are.
-	/// The layers after the first must be unconnected, since they are wired below it without the layout bookkeeping of `set_input`.
+	/// Moves the layers, top first, into the parent's stack as one block.
+	/// The layers after the first must be unconnected, as they are wired without `set_input`.
 	pub fn move_layers_to_stack(&mut self, layers: &[LayerNodeIdentifier], parent: LayerNodeIdentifier, insert_index: usize, network_path: &[NodeId]) {
 		let (Some(&top), Some(&bottom)) = (layers.first(), layers.last()) else { return };
 
@@ -496,7 +496,7 @@ impl NodeNetworkInterface {
 			self.remove_references_from_network(&layer.to_node(), network_path);
 		}
 
-		// The layers below the top go stacked under it, so the block moves in with a single insertion
+		// Stack the block before inserting it
 		for (upper, lower) in layers.iter().zip(&layers[1..]) {
 			self.set_input_for_import(&InputConnector::primary_input(upper.to_node()), NodeInput::node(lower.to_node(), 0), network_path);
 			self.set_stack_position(&lower.to_node(), 0, network_path);
@@ -570,8 +570,7 @@ impl NodeNetworkInterface {
 		self.remove_orphaned_dots(network_path);
 	}
 
-	/// Moves every other consumer of the node now feeding `bottom` onto `top`'s output, so a block of layers
-	/// inserted above a node serves the wires that node used to serve.
+	/// Moves every other consumer of the node feeding `bottom` onto `top`'s output.
 	fn take_over_outward_wires(&mut self, top: NodeId, bottom: NodeId, network_path: &[NodeId]) {
 		let bottom_input_connector = InputConnector::primary_input(bottom);
 		let other_outward_wires = self

@@ -411,7 +411,7 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 						layers.push(LayerNodeIdentifier::new_unchecked(root_id));
 					}
 
-					// Moving the pasted layers in as one block lays out the graph once rather than once per layer
+					// One move for all layers, since each move lays out the graph
 					responses.add(NodeGraphMessage::MoveLayersToStack {
 						layers: layers.clone(),
 						parent,
