@@ -60,6 +60,10 @@ pub enum NodeGraphMessage {
 		output_connector: OutputConnector,
 		input_connectors: Vec<InputConnector>,
 	},
+	AppendWire {
+		output_connector: OutputConnector,
+		input_connector: InputConnector,
+	},
 	ConnectUpstreamOutputToInput {
 		downstream_input: InputConnector,
 		input_connector: InputConnector,
@@ -382,6 +386,7 @@ impl NodeGraphMessage {
 			| Self::CreateEmptySubgraph { .. }
 			| Self::CreateWire { .. }
 			| Self::CreateWires { .. }
+			| Self::AppendWire { .. }
 			| Self::ConnectUpstreamOutputToInput { .. }
 			| Self::Cut
 			| Self::DeleteNodes { .. }

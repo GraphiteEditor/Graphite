@@ -1,4 +1,6 @@
 use super::*;
+use graphene_std::NodeParameter;
+use graphene_std::graphic::variadic_extend;
 
 // Public mutable methods
 impl NodeNetworkInterface {
@@ -859,6 +861,27 @@ impl NodeNetworkInterface {
 		};
 
 		self.insert_dot(NodeId::new(), center, output_connector, input_connectors, network_path);
+	}
+
+	pub fn append_wire(&mut self, output_connector: &OutputConnector, input_connector: &InputConnector, network_path: &[NodeId]) {
+		let Some(last) = self.input_wires(input_connector, network_path).pop() else {
+			self.create_wire(output_connector, input_connector, network_path);
+			return;
+		};
+		if let OutputConnector::Node { node_id, output_index } = output_connector
+			&& self.would_create_cycle(&last, &NodeInput::node(*node_id, *output_index), network_path)
+		{
+			return;
+		}
+		let Some(definition) = resolve_proto_node_type(variadic_extend::IDENTIFIER) else {
+			log::error!("Could not resolve the Variadic Extend node to append a wire");
+			return;
+		};
+
+		let node_id = NodeId::new();
+		self.insert_node(node_id, definition.default_node_template(), network_path);
+		self.insert_node_between(&node_id, &last, variadic_extend::BaseInput::INDEX, network_path);
+		self.create_wire(output_connector, &InputConnector::node(node_id, variadic_extend::NewInput), network_path);
 	}
 
 	/// Splits the wire feeding the input with a new redirect dot centered on a grid point.

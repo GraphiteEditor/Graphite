@@ -1,4 +1,5 @@
 use super::*;
+use graphene_std::graphic::variadic_extend;
 use std::hash::{Hash, Hasher};
 
 /// Index of the Artboard definition's Clip input, which must match the input order authored in document_node_definitions.rs.
@@ -942,6 +943,10 @@ impl NodeNetworkInterface {
 		self.query(network_path, "is_merge", |view| Ok(view.is_merge(node_id))).unwrap_or_default()
 	}
 
+	pub fn is_variadic_extend(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
+		matches!(self.implementation(node_id, network_path), Some(DocumentNodeImplementation::ProtoNode(identifier)) if *identifier == variadic_extend::IDENTIFIER)
+	}
+
 	/// All artboard layers that participate in the scene, excluding disconnected Artboard nodes.
 	pub fn all_artboards(&self) -> HashSet<LayerNodeIdentifier> {
 		// O(n * (nodes + wires)) since connected_to_output performs a graph walk per artboard candidate
@@ -1160,6 +1165,20 @@ impl NodeNetworkInterface {
 			NodeInput::Import { import_index, .. } => Some(OutputConnector::Import(*import_index)),
 			_ => None,
 		})
+	}
+
+	pub fn input_wires(&self, input_connector: &InputConnector, network_path: &[NodeId]) -> Vec<InputConnector> {
+		let mut wires = Vec::new();
+		let mut last = *input_connector;
+		while let Some(OutputConnector::Node { node_id, .. }) = self.upstream_output_connector(&last, network_path)
+			&& self.is_variadic_extend(&node_id, network_path)
+		{
+			wires.push(InputConnector::node(node_id, variadic_extend::BaseInput));
+			last = InputConnector::node(node_id, variadic_extend::NewInput);
+		}
+		wires.push(last);
+		wires.retain(|wire| self.upstream_output_connector(wire, network_path).is_some());
+		wires
 	}
 
 	/// In the network `X -> Y -> Z`, `is_node_upstream_of_another_by_primary_flow(Z, X)` returns true.

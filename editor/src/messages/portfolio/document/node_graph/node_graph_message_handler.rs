@@ -301,6 +301,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::CreateWires { output_connector, input_connectors } => {
 				network_interface.create_wires(&output_connector, &input_connectors, selection_network_path);
 			}
+			NodeGraphMessage::AppendWire { output_connector, input_connector } => {
+				network_interface.append_wire(&output_connector, &input_connector, selection_network_path);
+			}
 			// Copies and cuts the same way as anywhere else
 			NodeGraphMessage::Copy => responses.add(ClipboardMessage::CopyLayers),
 			NodeGraphMessage::CreateNodeInLayerNoTransaction { node_type, layer } => {
@@ -1652,7 +1655,10 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						else if let Some(output_connector) = output_connector
 							&& self.disconnecting != Some(input_connector)
 						{
-							responses.add(NodeGraphMessage::CreateWire { output_connector, input_connector });
+							responses.add(match input_connector {
+								InputConnector::Node { .. } => NodeGraphMessage::AppendWire { output_connector, input_connector },
+								InputConnector::Export(_) => NodeGraphMessage::CreateWire { output_connector, input_connector },
+							});
 							responses.add(NodeGraphMessage::RunDocumentGraph);
 							responses.add(NodeGraphMessage::SendGraph);
 						}
