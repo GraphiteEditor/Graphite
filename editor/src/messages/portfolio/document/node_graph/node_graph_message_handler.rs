@@ -886,6 +886,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::MoveLayerToStack { layer, parent, insert_index } => {
 				network_interface.move_layer_to_stack(layer, parent, insert_index, selection_network_path);
 			}
+			NodeGraphMessage::MoveLayersToStack { layers, parent, insert_index } => {
+				network_interface.move_layers_to_stack(&layers, parent, insert_index, selection_network_path);
+			}
 			NodeGraphMessage::MoveNodeToChainStart { node_id, parent } => {
 				network_interface.move_node_to_chain_start(&node_id, parent, selection_network_path, false);
 			}

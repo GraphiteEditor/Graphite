@@ -363,17 +363,17 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 					parent_tree_path.reverse();
 
 					let mut layers = Vec::new();
+					let mut restored_states = Vec::new();
 
 					let mut added_nodes = false;
 
 					let pasted = entries.iter().filter(|entry| entry.nodes.iter().any(|(id, _)| *id == NodeId(0))).count();
-					for entry in entries.into_iter().rev() {
+					for entry in entries {
 						let new_ids: HashMap<_, _> = entry.nodes.iter().map(|(id, _)| (*id, NodeId::new())).collect();
 						let Some(&root_id) = new_ids.get(&NodeId(0)) else {
 							warn!("Skipping pasted layer missing its root node");
 							continue;
 						};
-						let layer = LayerNodeIdentifier::new_unchecked(root_id);
 
 						if !added_nodes {
 							responses.add(DocumentMessage::DeselectAllLayers);
@@ -383,30 +383,42 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 						}
 
 						responses.add(NodeGraphMessage::AddNodes { nodes: entry.nodes, new_ids });
-						responses.add(NodeGraphMessage::MoveLayerToStack { layer, parent, insert_index: 0 });
 
 						// Restore the copied layer's visibility, lock, and collapse state
 						if !entry.visible {
-							responses.add(NodeGraphMessage::SetVisibility {
+							restored_states.push(Message::from(NodeGraphMessage::SetVisibility {
 								node_id: root_id,
 								network_path: Vec::new(),
 								visible: false,
-							});
+							}));
 						}
 						if entry.locked {
-							responses.add(NodeGraphMessage::SetLocked {
-								node_id: root_id,
-								network_path: Vec::new(),
-								locked: true,
-							});
+							restored_states.push(
+								NodeGraphMessage::SetLocked {
+									node_id: root_id,
+									network_path: Vec::new(),
+									locked: true,
+								}
+								.into(),
+							);
 						}
 						if entry.collapsed {
 							let mut tree_path = parent_tree_path.clone();
 							tree_path.push(root_id);
-							responses.add(DocumentMessage::ToggleLayerExpansion { tree_path, recursive: false });
+							restored_states.push(DocumentMessage::ToggleLayerExpansion { tree_path, recursive: false }.into());
 						}
 
-						layers.push(layer);
+						layers.push(LayerNodeIdentifier::new_unchecked(root_id));
+					}
+
+					// Moving the pasted layers in as one block lays out the graph once rather than once per layer
+					responses.add(NodeGraphMessage::MoveLayersToStack {
+						layers: layers.clone(),
+						parent,
+						insert_index: 0,
+					});
+					for restored_state in restored_states {
+						responses.add(restored_state);
 					}
 
 					responses.add(NodeGraphMessage::RunDocumentGraph);
