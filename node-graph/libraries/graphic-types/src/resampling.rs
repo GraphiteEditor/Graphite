@@ -736,8 +736,7 @@ impl Effects {
 	/// The stages before each effect may need different regions, all of which the result covers, since the effects' passes share one image.
 	pub fn source_region(&self, visible: [DVec2; 2], frame: Option<&EffectFrame>, effect_to_pixels: DAffine2) -> Option<[DVec2; 2]> {
 		let operations: Vec<EffectOperation> = self.operations().filter(|operation| !operation.changes_nothing()).collect();
-		let reads_beyond_reach = |operation: &EffectOperation| matches!(operation, EffectOperation::RadialBlur { .. }) || operation.is_warp() || (frame.is_some() && operation.reads_across_frame());
-		if !operations.iter().any(reads_beyond_reach) {
+		if !operations.iter().any(|operation| operation.reads_beyond_reach(frame.is_some())) {
 			return None;
 		}
 
@@ -785,6 +784,11 @@ impl EffectOperation {
 	/// Whether this is a warp acting within the frame its own transform places (see [`warp_frame`]), like a twirl or a Warp.
 	pub fn is_warp(&self) -> bool {
 		FrameWarp::of(self).is_some() || warp_of(self).is_some()
+	}
+
+	/// Whether this operation reads from beyond its reach, as a radial blur reads along its arcs and lines, a warp within its own frame, and, for content `with_frame`, a displacement across it.
+	pub fn reads_beyond_reach(&self, with_frame: bool) -> bool {
+		matches!(self, EffectOperation::RadialBlur { .. }) || self.is_warp() || (with_frame && self.reads_across_frame())
 	}
 }
 

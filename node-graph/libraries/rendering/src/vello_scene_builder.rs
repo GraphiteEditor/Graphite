@@ -18,6 +18,9 @@ const EFFECTS_SIZE_CLASS: u32 = 64;
 /// A fixed budget rather than one measured against the scene, so the parts of a view rendered as separate regions render their effects at the same resolution.
 const MAX_EFFECTS_PIXELS: f64 = (1 << 24) as f64;
 
+/// The most pixels the full-resolution pixels shown of an effects group rendered coarser span with the margin around them, for the effects reaching no farther than it, unless those shown alone are more.
+const MAX_RESOLVED_PIXELS: f64 = (1 << 22) as f64;
+
 /// Builds a Vello GPU scene of a fixed size, recording the images it draws so the renderer can supply their textures at render time.
 pub struct VelloSceneBuilder<'a> {
 	scene: vello_gpu::Scene,
@@ -33,25 +36,43 @@ pub struct VelloSceneBuilder<'a> {
 	effects_renderer: Option<&'a mut dyn EffectsRenderer>,
 }
 
+/// The pixels an effects group's effects are carried out on: a texture of `size` the content is placed in by `view`.
+#[derive(Clone, Copy, Debug)]
+pub struct EffectsGrid {
+	pub size: UVec2,
+	pub view: Affine,
+	/// Maps the effects' lengths onto the pixels.
+	pub lengths_to_pixels: DMat2,
+	/// Where the content's origin lies among the pixels.
+	pub content_origin: glam::DVec2,
+	/// The content's extent among the pixels, for the effects relative to it.
+	pub frame: Option<EffectFrame>,
+}
+
+/// The pixels shown of an effects group whose effects read from more pixels around them than fit at the output's resolution, at that resolution, with a `margin` around them (in those pixels).
+/// The effects reaching no farther than the margin are carried out on these pixels, and those reaching farther on the coarser pixels holding everything they read,
+/// from which what they cast from the content is laid on the content here, keeping its edges sharp.
+#[derive(Clone, Copy, Debug)]
+pub struct EffectsResolve {
+	pub grid: EffectsGrid,
+	pub margin: f64,
+}
+
 /// Renders the content of a scene's effects groups offscreen and carries out their effects, while the scene is drawn.
 pub trait EffectsRenderer: Send {
 	/// Whether the GPU can carry out effects, without which effects groups draw their content faded by their fill.
 	fn renders_effects(&self) -> bool;
 
-	/// Renders the content `draw` draws, and each of the effects' drawn paints `draw_paint` draws by index, placed by `view` in textures of `size`, returning textures of the same size with `effects` carried out on it, premultiplied and gamma-encoded for Vello GPU to sample as they are.
+	/// Renders the content `draw` draws, and each of the effects' drawn paints `draw_paint` draws by index, over the `grid`'s pixels, returning textures of its size with `effects` carried out on it, premultiplied and gamma-encoded for Vello GPU to sample as they are.
 	/// The last is the content with what lies beneath it blending normally, and any before it are shadows and glows beneath the content, from the bottom up, to blend by their modes onto what lies beneath.
-	/// `lengths_to_pixels` maps the effects' lengths onto the texture's pixels, `content_origin` is where the content's origin lies among them, and `fill` fades the content but not the shadows and glows cast from it.
-	/// The `frame` places the content's extent among the pixels, for the effects relative to it.
-	#[expect(clippy::too_many_arguments)]
+	/// `fill` fades the content but not the shadows and glows cast from it.
+	/// With `resolve`, the `grid` is coarser than the pixels shown, and the effects are resolved onto the finer grid's pixels, as [`EffectsResolve`] describes, which the textures then cover.
 	fn render_effects(
 		&mut self,
-		size: UVec2,
-		view: Affine,
+		grid: EffectsGrid,
+		resolve: Option<EffectsResolve>,
 		effects: &Effects,
 		fill: f32,
-		lengths_to_pixels: DMat2,
-		content_origin: glam::DVec2,
-		frame: Option<EffectFrame>,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(Texture, core_types::blending::BlendMode)>;
@@ -549,25 +570,53 @@ impl<'a> VelloSceneBuilder<'a> {
 			return;
 		}
 
-		// A region too large for one texture, or with too many pixels, renders at a lower resolution, which the blurs and shadows that make it so large hide.
+		// A region too large for one texture, or with too many pixels, renders at a lower resolution.
 		// Its size rounds up to a size class so a group that moves between renders keeps reusing the same textures.
 		let max_size = self.max_texture_size.min(u16::MAX as u32);
-		let resolution = (max_size as f64 / region.width().max(region.height())).min((MAX_EFFECTS_PIXELS / region.area()).sqrt()).min(1.);
-		let size_along = |length: f64| ((length * resolution).ceil() as u32).next_multiple_of(EFFECTS_SIZE_CLASS).min(max_size);
-		let size = UVec2::new(size_along(region.width()), size_along(region.height()));
-		let origin = region.origin().to_vec2();
+		let resolution_over = |region: Rect| (max_size as f64 / region.width().max(region.height())).min((MAX_EFFECTS_PIXELS / region.area()).sqrt()).min(1.);
+		let view = self.view;
+		let grid_over = |region: Rect, resolution: f64| {
+			let size_along = |length: f64| ((length * resolution).ceil() as u32).next_multiple_of(EFFECTS_SIZE_CLASS).min(max_size);
+			let origin = region.origin().to_vec2();
+			let view = Affine::scale(resolution) * Affine::translate(-origin) * view;
+			let content_origin = view * Point::new(content_to_scene.translation.x, content_to_scene.translation.y);
+			let device_to_pixels = glam::DAffine2::from_scale(glam::DVec2::splat(resolution)) * glam::DAffine2::from_translation(-glam::DVec2::new(origin.x, origin.y));
+			EffectsGrid {
+				size: UVec2::new(size_along(region.width()), size_along(region.height())),
+				view,
+				lengths_to_pixels: lengths_to_device * resolution,
+				content_origin: glam::DVec2::new(content_origin.x, content_origin.y),
+				frame: effect_frame.map(|frame| frame.placed(device_to_pixels)),
+			}
+		};
+		let resolution = resolution_over(region);
+		let grid = grid_over(region, resolution);
 
-		let content_view = Affine::scale(resolution) * Affine::translate(-origin) * self.view;
+		// The blurs and shadows that make the region so large hide its lower resolution, but the content's own edges and anything else sharp would show it,
+		// so the pixels shown are resolved at full resolution too, with as wide a margin of the content around them as the same budget allows for the effects reaching no farther
+		let resolve = (resolution < 1. && visible.width() > 0. && visible.height() > 0.).then(|| {
+			let (width, height) = (visible.width(), visible.height());
+			let margin = (((width - height).powi(2) + 4. * MAX_RESOLVED_PIXELS).sqrt() - (width + height)) / 4.;
+			let margin = margin.min((max_size as f64 - width.max(height)) / 2.).clamp(0., reach).floor();
+			let shown = visible.inflate(margin, margin).intersect(region).expand();
+			let resolution = resolution_over(shown);
+			(
+				shown,
+				resolution,
+				EffectsResolve {
+					grid: grid_over(shown, resolution),
+					margin: margin * resolution,
+				},
+			)
+		});
+
 		let Some(renderer) = self.effects_renderer.as_deref_mut() else { return };
-		let content_origin = content_view * Point::new(content_to_scene.translation.x, content_to_scene.translation.y);
-		let content_origin = glam::DVec2::new(content_origin.x, content_origin.y);
-		let frame_in_texture =
-			effect_frame.map(|frame| frame.placed(glam::DAffine2::from_scale(glam::DVec2::splat(resolution)) * glam::DAffine2::from_translation(-glam::DVec2::new(origin.x, origin.y))));
-		let layers = renderer.render_effects(size, content_view, effects, fill, lengths_to_device * resolution, content_origin, frame_in_texture, draw_paint, draw);
+		let layers = renderer.render_effects(grid, resolve.map(|(_, _, resolve)| resolve), effects, fill, draw_paint, draw);
 
 		// Draw the result where the content was, each layer beneath the content blending by its mode onto what lies beneath it,
 		// one in a mode Vello's layers lack onto an image of what lies beneath, drawn normally where that can't be read
-		let texture_to_scene = Affine::translate(origin) * Affine::scale(1. / resolution);
+		let (region, resolution) = resolve.map_or((region, resolution), |(shown, resolution, _)| (shown, resolution));
+		let texture_to_scene = Affine::translate(region.origin().to_vec2()) * Affine::scale(1. / resolution);
 		for (texture, blend_mode) in layers {
 			if blend_mode.reads_backdrop() {
 				let texture_to_backdrop = glam::DAffine2::from_cols_array(&texture_to_scene.as_coeffs());

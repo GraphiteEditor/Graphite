@@ -74,7 +74,8 @@ impl LookupTexture for RasterKernelLookup<'_> {
 ///
 /// `wgsl` must define `fn kernel(coord: vec2<i32>) -> vec4<f32>`, and reads its parameters from `uniform_params`, the 32-bit `params` packed into `vec4<u32>` slots.
 /// It may call `output_size()` and, for each input `i`, `input_i_size()`, `input_i_load(coord)` reading the input's own texel clamped to its edge,
-/// and `input_i_at(coord)` sampling the input bilinearly where the output pixel's center lies, transparent beyond the input.
+/// `input_i_texel(coord)` giving where the output pixel's center lies among the input's texels, whose centers lie at whole numbers,
+/// and `input_i_at(coord)` sampling the input bilinearly there, transparent beyond the input.
 /// With `filtered`, it may also call `input_i_sample(texel)`, sampling the input bilinearly at texel coordinates, whose texel centers lie at +0.5, clamped to its edge,
 /// which requires every input to be in a filterable format such as `Rgba16Float` rather than [`crate::RASTER_FORMAT`].
 /// It declares the texture of each of the `lookups` itself, the `k`th at binding `2 + inputs + k`.

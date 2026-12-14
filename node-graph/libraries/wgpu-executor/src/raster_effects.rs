@@ -27,6 +27,10 @@ use rendering::{Render, RenderParams};
 
 mod filters;
 mod resample;
+mod resolve;
+
+pub use resolve::FineGrid;
+use resolve::{Laid, Resolved};
 
 /// Blurs and spreads shorter than this, in pixels, leave no visible trace.
 pub const NEGLIGIBLE_LENGTH: f64 = 0.01;
@@ -138,6 +142,8 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 /// into rasters of its size and of `format` that are premultiplied and gamma-encoded too, for Vello GPU to sample as they are, as [`EffectsPass::finish_layers`] gives them.
 /// `fill` fades the content but not the shadows and glows cast from it, `content_origin` places the content's origin among the pixels to fix the glows' grain to it, `frame` places its extent among them for displacements,
 /// and `render_paint` renders each of the effects' drawn paints, by its index among them (see [`EffectOperation::drawn_paints`]), over the same pixels.
+/// With a `fine` grid, those pixels are coarser than the ones shown, and the effects are resolved onto the fine grid's pixels as [`FineGrid`] describes, which the rasters then cover.
+#[expect(clippy::too_many_arguments)]
 pub fn apply_effects(
 	content: Raster<GPU>,
 	operations: impl IntoIterator<Item = EffectOperation>,
@@ -145,6 +151,7 @@ pub fn apply_effects(
 	lengths_to_pixels: DMat2,
 	content_origin: DVec2,
 	frame: Option<EffectFrame>,
+	fine: Option<FineGrid>,
 	format: wgpu::TextureFormat,
 	render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>,
 	pipeline: &WgpuPipelineCache,
@@ -152,10 +159,19 @@ pub fn apply_effects(
 	let mut pass = EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?
 		.with_content_origin(content_origin)
 		.with_frame(frame);
+
+	let Some(fine) = fine else {
+		for operation in operations {
+			pass.apply(&operation, render_paint)?;
+		}
+		return pass.finish_layers(format);
+	};
+
+	let mut resolved = Resolved::new(pass, fine)?;
 	for operation in operations {
-		pass.apply(&operation, render_paint)?;
+		resolved.apply(&operation, render_paint)?;
 	}
-	pass.finish_layers(format)
+	resolved.finish_layers(format)
 }
 
 /// The images of an effects group, all of one size and in the premultiplied gamma-encoded channels the kernels work with, as its effects are carried out in turn.
@@ -179,6 +195,8 @@ pub struct EffectsPass<'a> {
 	drawn_paints: usize,
 	/// How much the fill fades the content but not the shadows and glows cast from it.
 	fill: f32,
+	/// What the effects cast from the content laid beneath it and within it, while recording.
+	recording: Option<Vec<Laid>>,
 }
 
 impl<'a> EffectsPass<'a> {
@@ -236,6 +254,7 @@ impl<'a> EffectsPass<'a> {
 			adjustments: Vec::new(),
 			drawn_paints: 0,
 			fill,
+			recording: None,
 		}
 	}
 
@@ -942,6 +961,14 @@ impl<'a> EffectsPass<'a> {
 
 	/// Stacks a premultiplied `tinted` image over what lies beneath the content so far by `blend_mode`, hidden behind the content where it covers it if `knocks_out`.
 	fn accumulate_tinted(&mut self, tinted: Raster<GPU>, blend_mode: BlendMode, knocks_out: bool) -> Result<(), NodeError> {
+		if let Some(recording) = &mut self.recording {
+			recording.push(Laid::Beneath {
+				tinted: tinted.clone(),
+				blend_mode,
+				knocks_out,
+			});
+		}
+
 		// The faded content shows what lies beneath through it, which a knockout hides where the content covers it at full strength
 		let mut tinted = tinted;
 		if knocks_out && self.fill < 1. {
@@ -970,6 +997,10 @@ impl<'a> EffectsPass<'a> {
 
 	/// Places a premultiplied `tinted` image over both the full-strength content and the faded fill, within the content, mixed with its colors by `blend_mode`.
 	fn shade_within_tinted(&mut self, tinted: &Raster<GPU>, blend_mode: BlendMode) -> Result<(), NodeError> {
+		if let Some(recording) = &mut self.recording {
+			recording.push(Laid::Within { tinted: tinted.clone(), blend_mode });
+		}
+
 		let kernel = CompositeWithin { blend_mode };
 		if let Some(filled) = &self.filled {
 			self.filled = Some(self.run(&kernel, &[filled, tinted, &self.full])?);

@@ -5749,13 +5749,10 @@ mod tests {
 
 			fn render_effects(
 				&mut self,
-				_: glam::UVec2,
-				_: kurbo::Affine,
+				_: crate::vello_scene_builder::EffectsGrid,
+				_: Option<crate::vello_scene_builder::EffectsResolve>,
 				_: &Effects,
 				_: f32,
-				_: DMat2,
-				_: DVec2,
-				_: Option<graphic_types::resampling::EffectFrame>,
 				_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 				_: &mut dyn FnMut(&mut VelloSceneBuilder),
 			) -> Vec<(graphic_types::raster_types::Texture, BlendMode)> {

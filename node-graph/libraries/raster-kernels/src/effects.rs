@@ -835,3 +835,16 @@ impl RasterKernel for PremultipliedGamma {
 		Wgsl::function(include_str!("wgsl/effect_premultiplied_gamma.wgsl"))
 	}
 }
+
+gpu_params! {
+	/// Coarser pixels sampled finely by a cubic B-spline, which smooths across them so that the contours and thresholds later carried out on what it samples stay smooth, rather than kinking at each pixel as bilinear sampling would.
+	#[derive(Clone)]
+	pub struct Upsample {}
+}
+
+impl RasterKernel for Upsample {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_upsample.wgsl"))
+	}
+}

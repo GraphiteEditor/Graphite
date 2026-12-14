@@ -24,12 +24,17 @@ fn render(size: UVec2, draw: impl FnMut(&mut VelloSceneBuilder)) -> Option<Vec<[
 }
 
 /// Renders the scene `draw` draws into straight-alpha RGBA8 pixels, with how long the render and its readback took, or `None` without a GPU.
-fn render_timed(size: UVec2, mut draw: impl FnMut(&mut VelloSceneBuilder)) -> Option<(Vec<[u8; 4]>, std::time::Duration)> {
+fn render_timed(size: UVec2, draw: impl FnMut(&mut VelloSceneBuilder)) -> Option<(Vec<[u8; 4]>, std::time::Duration)> {
+	render_in_view(size, DAffine2::IDENTITY, draw)
+}
+
+/// Renders the scene `draw` draws, placed by `view`, into straight-alpha RGBA8 pixels, with how long the render and its readback took, or `None` without a GPU.
+fn render_in_view(size: UVec2, view: DAffine2, mut draw: impl FnMut(&mut VelloSceneBuilder)) -> Option<(Vec<[u8; 4]>, std::time::Duration)> {
 	let executor = executor()?;
 	let _turn = take_turn();
 	let start = std::time::Instant::now();
 
-	let texture = match executor.render_vello(size, DAffine2::IDENTITY, &mut draw) {
+	let texture = match executor.render_vello(size, view, &mut draw) {
 		Ok(texture) => texture,
 		Err(error) => panic!("Render failed: {error}"),
 	};
@@ -383,6 +388,11 @@ fn dial_gradients_match_their_cpu_evaluation() {
 
 /// Renders an opaque white square from (`min`, `min`) to (`max`, `max`) through `effects` with `fill`.
 fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill: f32, min: f64, max: f64, size: UVec2) -> Option<Vec<[u8; 4]>> {
+	render_square_with_effects_in_view(effects, fill, min, max, size, DAffine2::IDENTITY)
+}
+
+/// Renders the white square like [`render_square_with_effects`], placed by `view`.
+fn render_square_with_effects_in_view(effects: Vec<graphic_types::EffectOperation>, fill: f32, min: f64, max: f64, size: UVec2, view: DAffine2) -> Option<Vec<[u8; 4]>> {
 	use rendering::{Render, RenderParams};
 
 	let square = Rect::new(min, min, max, max);
@@ -398,11 +408,12 @@ fn render_square_with_effects(effects: Vec<graphic_types::EffectOperation>, fill
 	};
 
 	let effects = graphic_types::Effects::from_operations(effects);
-	render(size, |scene| {
+	render_in_view(size, view, |scene| {
 		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, Some(frame), &mut draw_paint, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
 		});
 	})
+	.map(|(pixels, _)| pixels)
 }
 
 /// The light angle and distance casting a shadow or satin by `offset`.
@@ -562,6 +573,75 @@ fn shadows_and_glows_fall_where_they_should() {
 	}
 	for (x, y) in [(23, 55), (87, 55)] {
 		assert_eq!(pixel(&pixels, size, x, y)[3], 0, "past the glow at ({x}, {y})");
+	}
+}
+
+#[test]
+fn zooming_far_in_keeps_the_content_sharp_under_every_layer_style() {
+	use core_types::Color as GraphicColor;
+	use core_types::blending::BlendMode;
+	use glam::DVec2;
+	use graphic_types::vector_types::vector::style::StrokeAlign;
+	use graphic_types::{BevelDirection, BevelStyle, EffectOperation, GlowSource};
+
+	let size = UVec2::new(1024, 1024);
+	let black = GraphicColor::BLACK;
+	let outline = |weight| EffectOperation::Outline {
+		paint: GraphicColor::RED.into(),
+		blend_mode: BlendMode::Normal,
+		weight,
+		align: StrokeAlign::Outside,
+		contour_gradient: false,
+	};
+	let bevel = EffectOperation::BevelAndEmboss {
+		style: BevelStyle::Emboss,
+		technique: Default::default(),
+		depth: 100.,
+		direction: BevelDirection::Up,
+		size: 5.,
+		soften: 0.,
+		angle: 120.,
+		altitude: 30.,
+		highlight_color: GraphicColor::RED,
+		highlight_blend_mode: BlendMode::Normal,
+		shadow_color: GraphicColor::BLUE,
+		shadow_blend_mode: BlendMode::Normal,
+		texture: Default::default(),
+		texture_depth: 100.,
+		slope_range: 100.,
+		gloss_antialiased: false,
+		slope_antialiased: false,
+		gloss_contour: Default::default(),
+		slope_contour: Default::default(),
+	};
+	let styles = [
+		("an outer glow", vec![outer_glow(GraphicColor::RED, 0., 5.)]),
+		("a drop shadow", vec![drop_shadow(black, DVec2::new(-3., 0.), 5., 0.)]),
+		("an inner shadow", vec![inner_shadow(black, DVec2::new(3., 0.), 5., 0.)]),
+		("an inner glow", vec![inner_glow(black, GlowSource::Edge, 0., 5.)]),
+		("a satin", vec![satin(black, DVec2::new(3., 0.), 5., false)]),
+		("an outline", vec![outline(5.)]),
+		("a bevel", vec![bevel]),
+		// The glow reaches past the margin rendered at full resolution around the view, unlike the narrow outline after it at the least zoom
+		("a wide glow and a narrow outline", vec![outer_glow(GraphicColor::BLUE, 0., 100.), outline(0.5)]),
+	];
+
+	// Zoomed in so far that the effects reach past the most pixels rendered at full resolution, the square's left edge crosses the pixel in the view's middle,
+	// where only that pixel lies between what's on either side of it, while the effects change evenly across the pixels beside it
+	for zoom in [64., 512., 4096.] {
+		let view = DAffine2::from_translation(DVec2::new(512.5, 512. - 50. * zoom)) * DAffine2::from_scale(DVec2::splat(zoom));
+		for (name, effects) in &styles {
+			let Some(pixels) = render_square_with_effects_in_view(effects.clone(), 1., 0., 100., size, view) else {
+				return;
+			};
+			let row: Vec<[u8; 4]> = (500..525).map(|x| pixel(&pixels, size, x, 512)).collect();
+			let step = |x: u32| (0..4).map(|channel| row[(x - 500) as usize][channel].abs_diff(row[(x + 1 - 500) as usize][channel])).max().unwrap();
+
+			assert!(step(511).max(step(512)) > 60, "{name} at zoom {zoom} hides the edge: {row:?}");
+			for x in (500..524).filter(|x| !(511..=512).contains(x)) {
+				assert!(step(x) <= 8, "{name} at zoom {zoom} blurs the edge across pixel {x}: {row:?}");
+			}
+		}
 	}
 }
 

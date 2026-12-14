@@ -17,10 +17,14 @@ fn INPUT_premultiplied(texel: vec2<i32>) -> vec4<f32> {
 	return vec4<f32>(color.rgb * color.a, color.a);
 }
 
-fn INPUT_at(coord: vec2<i32>) -> vec4<f32> {
+fn INPUT_texel(coord: vec2<i32>) -> vec2<f32> {
 	let axes = kernel_frame[AXES];
 	let center = vec2<f32>(coord) + 0.5;
-	let texel = axes.xy * center.x + axes.zw * center.y + kernel_frame[PLACEMENT].xy - 0.5;
+	return axes.xy * center.x + axes.zw * center.y + kernel_frame[PLACEMENT].xy - 0.5;
+}
+
+fn INPUT_at(coord: vec2<i32>) -> vec4<f32> {
+	let texel = INPUT_texel(coord);
 	let base = floor(texel);
 	let t = texel - base;
 	let corner = vec2<i32>(base);
