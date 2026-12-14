@@ -8,6 +8,7 @@ pub(crate) mod history;
 pub(crate) mod math_expression;
 pub(crate) mod menu_search;
 pub(crate) mod node_graph;
+pub(crate) mod palette;
 pub(crate) mod panel_drag;
 pub(crate) mod portfolio;
 pub(crate) mod tooltip;
@@ -24,6 +25,7 @@ pub(crate) struct Stores {
 	pub dialog: dialog::DialogStore,
 	pub document: document::DocumentStore,
 	pub history: history::HistoryStore,
+	pub palette: palette::PaletteStore,
 	pub math_expression: math_expression::MathExpressionStore,
 	pub menu_search: menu_search::MenuSearchStore,
 	pub node_graph: node_graph::NodeGraphStore,
@@ -63,6 +65,7 @@ impl Stores {
 		let Err(diff) = self.dialog.apply_layout(target, diff) else { return };
 		let Err(diff) = self.color_picker.apply_layout(target, diff) else { return };
 		let Err(diff) = self.context_menu.apply_layout(target, diff) else { return };
+		let Err(diff) = self.palette.apply_layout(target, diff) else { return };
 		match target {
 			LayoutTarget::MenuBar => patch_layout(&mut self.menu_bar_layout, diff),
 			LayoutTarget::StatusBarHints => patch_layout(&mut self.status_bar_hints_layout, diff),

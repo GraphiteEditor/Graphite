@@ -6,7 +6,7 @@ mod tab_bar;
 
 use crate::components::editor::{self, Cx, Unmount, keep_mounted};
 use crate::components::layout::atoms;
-use crate::components::panels::{collaboration, data, document, history, inspector, layers, welcome};
+use crate::components::panels::{collaboration, data, document, history, inspector, layers, palette, welcome};
 use crate::theme;
 use containers::{layout, panel_column};
 use docking::show_docking_ghost;
@@ -123,6 +123,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, props: PanelProps) -> PanelOutput {
 			PanelType::Layers => layers::show(&mut body_ui, cx, body_id),
 			PanelType::Inspector => inspector::show(&mut body_ui, cx, body_id),
 			PanelType::Data => data::show(&mut body_ui, cx, body_id),
+			PanelType::Palette => palette::show(&mut body_ui, cx, body_id),
 			PanelType::History => history::show(&mut body_ui, cx, body_id),
 			PanelType::Collaboration => collaboration::show(&mut body_ui, cx, body_id),
 		}

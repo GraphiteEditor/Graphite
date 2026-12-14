@@ -6,18 +6,30 @@ use graph_craft::document::value::TaggedValue;
 use variable_types::{PaletteId, VariableId, parse_color_palette::ParsedPalette};
 
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize, ExtractField)]
-pub struct VariableMessageHandler {}
+pub struct VariableMessageHandler {
+	#[serde(skip)]
+	pub palette_message_handler: PaletteMessageHandler,
+}
 
 #[derive(ExtractField)]
 pub struct VariableMessageContext<'a> {
 	pub network_interface: &'a mut NodeNetworkInterface,
+	pub palette_open: bool,
 }
 
 #[message_handler_data]
 impl MessageHandler<VariableMessage, VariableMessageContext<'_>> for VariableMessageHandler {
 	fn process_message(&mut self, message: VariableMessage, responses: &mut VecDeque<Message>, context: VariableMessageContext) {
-		let VariableMessageContext { network_interface } = context;
+		let VariableMessageContext { network_interface, palette_open } = context;
 		match message {
+			VariableMessage::Palette(message) => {
+				let context = PaletteMessageContext {
+					palette_open,
+					values: network_interface.variables(),
+				};
+				self.palette_message_handler.process_message(message, responses, context)
+			}
+
 			VariableMessage::AddVariable { id, entry } => modify_variables(responses, || network_interface.add_variable(id, entry)),
 			VariableMessage::SetVariableValue { id, value } => modify_variable(id, responses, network_interface, |mut variable| variable.set_value(value)),
 			VariableMessage::SetVariableName { id, name } => modify_variable(id, responses, network_interface, |mut variable| variable.set_name(name)),
@@ -33,9 +45,6 @@ impl MessageHandler<VariableMessage, VariableMessageContext<'_>> for VariableMes
 
 			VariableMessage::LoadPalette { palette } => load_palette(palette, responses, network_interface),
 		}
-
-		responses.add(InspectorMessage::Refresh);
-		responses.add(NodeGraphMessage::RunDocumentGraph);
 		debug_assert!(!self.invalid_references(network_interface));
 	}
 
@@ -55,22 +64,25 @@ impl VariableMessageHandler {
 	}
 }
 
-fn modify_variable(id: VariableId, _responses: &mut VecDeque<Message>, network_interface: &mut NodeNetworkInterface, f: impl FnOnce(VariableMut<'_>)) {
+fn modify_variable(id: VariableId, responses: &mut VecDeque<Message>, network_interface: &mut NodeNetworkInterface, f: impl FnOnce(VariableMut<'_>)) {
 	match network_interface.variable_mut(id) {
 		Some(variable) => f(variable),
 		None => warn!("Attempt to modify non-existant variable {id:?}"),
 	}
+	refresh_ui(responses);
 }
 
-fn modify_palette(id: PaletteId, _responses: &mut VecDeque<Message>, network_interface: &mut NodeNetworkInterface, f: impl FnOnce(VariablePaletteMut<'_>)) {
+fn modify_palette(id: PaletteId, responses: &mut VecDeque<Message>, network_interface: &mut NodeNetworkInterface, f: impl FnOnce(VariablePaletteMut<'_>)) {
 	match network_interface.variable_palette_mut(id) {
 		Some(palette) => f(palette),
 		None => warn!("Attempt to modify non-existant palette {id:?}"),
 	}
+	refresh_ui(responses);
 }
 
-fn modify_variables(_responses: &mut VecDeque<Message>, f: impl FnOnce()) {
+fn modify_variables(responses: &mut VecDeque<Message>, f: impl FnOnce()) {
 	f();
+	refresh_ui(responses);
 }
 
 fn load_palette(palette: ParsedPalette, responses: &mut VecDeque<Message>, network_interface: &mut NodeNetworkInterface) {
@@ -82,6 +94,14 @@ fn load_palette(palette: ParsedPalette, responses: &mut VecDeque<Message>, netwo
 		network_interface.add_variable(VariableId::new(), variable);
 	}
 	responses.add(DocumentMessage::AddTransaction);
+	responses.add(PaletteMessage::ActivePaletteChanged { id });
+	refresh_ui(responses);
+}
+
+fn refresh_ui(responses: &mut VecDeque<Message>) {
+	responses.add(InspectorMessage::Refresh);
+	responses.add(PaletteMessage::Refresh);
+	responses.add(NodeGraphMessage::RunDocumentGraph);
 }
 
 #[cfg(test)]
