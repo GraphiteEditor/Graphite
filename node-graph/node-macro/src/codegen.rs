@@ -486,7 +486,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 	});
 
 	// The list-content variant clones each content slot and feeds it in behind a shared reference held across the kernel's await,
-	// so the primary connector's element type needs `Clone` (to clone the slot) and `Sync` (so `&PrecomputedItemNode` is `Send`)
+	// so the primary connector's element type needs `Clone` (to clone the slot) and `Sync` (so `&ContentSlot` is `Send`)
 	let list_content_struct_where_clause = list_content_variant.then(|| {
 		let mut extra_clauses = param_clone_clauses.clone();
 		if let Some(content_element) = &primary_element {
@@ -757,8 +757,8 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		}
 	});
 
-	// The list-content variant evaluates a lazy primary's whole content `List` once, then feeds each slot into the kernel as a
-	// precomputed stub (ambient footprint, no index stamp), zipping ranked params by slot with the frame taken from the content length.
+	// The list-content variant feeds each slot of a lazy primary's content `List` into the kernel through a stub that evaluates the list with whatever context
+	// the kernel asks for its content with, once for each distinct context (see `ContentSlots`), zipping ranked params by slot with the frame taken from the content length.
 	let list_content_eval_impl = list_content_variant.then(|| {
 		let primary_index = primary_regular_index.expect("A list-content variant always has a lazy primary");
 		let primary_name = &regular_fields[primary_index].pat_ident.ident;
@@ -800,7 +800,8 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 			}
 		});
 
-		let slot_call = lift_slot(quote!(self::#fn_name(__input.clone() #(, &self.#data_field_names)* #(, #per_slot_args)*)));
+		let raw_slot_call = quote!(self::#fn_name(__input.clone() #(, &self.#data_field_names)* #(, #per_slot_args)*));
+		let lifted_slot_result = lift_slot(quote!(__raw));
 		quote! {
 			#reset_impl
 			type Output = #list_content_output_type;
@@ -810,18 +811,35 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 				let __cell = #cell_ctor;
 				let __kernel = |__cell: &#core_types::Status| -> Result<_, #core_types::Interrupt> {
 					#eval_prelude
+					// Read through its slots instead
+					let _ = &#primary_name;
 
-					let __content = #primary_name.eval(&#core_types::OwnedContextImpl::from(__input.clone()).into_context())?;
-					let __frame_length = __content.len();
 					#empty_param_check
 
+					let __slots = #core_types::value::ContentSlots::new(&self.#primary_name);
+					let __ambient = #core_types::OwnedContextImpl::from(__input.clone()).into_context();
+					let __frame_length = 0_usize;
 					let mut __output = #initial_output;
-					for __slot_index in 0..__frame_length {
-						let __stub = #core_types::value::PrecomputedItemNode::new(
-							__content.clone_item(__slot_index).expect("A content slot index is always within bounds")
-						);
-						let __result = #slot_call;
+					let mut __slot_index = 0_usize;
+					loop {
+						let __stub = __slots.slot(__slot_index);
+						let __raw = #raw_slot_call;
+
+						// How many slots there are: the content's length at the first context a slot asked for it with, or at the node's own if none did
+						let __frame_length = match __slots.first_length() {
+							Some(__length) => __length?,
+							None => __cell.record(#primary_index, __slots.evaluate(&__ambient))?.len(),
+						};
+						if __slot_index >= __frame_length {
+							break;
+						}
+
+						let __result = #lifted_slot_result;
 						#collect_result
+						__slot_index += 1;
+						if __slot_index >= __frame_length {
+							break;
+						}
 					}
 
 					Ok(#finished_output)

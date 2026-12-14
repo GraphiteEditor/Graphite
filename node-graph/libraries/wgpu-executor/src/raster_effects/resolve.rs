@@ -217,6 +217,11 @@ impl<'a, 'p> Resolved<'a, 'p> {
 		self.fine.finish_layers(format)
 	}
 
+	/// The straight-alpha raster of the content with its effects carried out over the fine pixels, as [`EffectsPass::finish`] gives it.
+	pub(super) fn finish(self) -> Result<Raster<GPU>, NodeError> {
+		self.fine.finish()
+	}
+
 	/// The fields a shadow, glow, satin, outline, or bevel reads, cast over pixels of its own reaching as far past the fine pixels as it does,
 	/// as coarse as its softening lets them be without showing and as the most pixels they can have makes them, with the map from the fine pixels into them.
 	fn own_fields(&mut self, operation: &EffectOperation) -> Result<(Fields, DAffine2), NodeError> {

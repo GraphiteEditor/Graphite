@@ -3,7 +3,7 @@
 use crate::effects::{ApplyEffect, apply_effect};
 use crate::raster_kernel::raster_kernel_pipeline;
 use core_types::list::Item;
-use core_types::{Color, Ctx, Interrupt};
+use core_types::{CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, ModifyFootprint};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::{Adjustment, EffectOperation, Graphic, MinimumMaximumMode, NoiseDistribution, Vector};
 use vector_types::Gradient;
@@ -12,10 +12,18 @@ use wgpu_executor::WgpuPipelineCache;
 /// Recolors each pixel of the input graphics from the pixels around it, weighted by a kernel of numbers, for sharpening, blurring, edge-finding, and embossing filters of your own design.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters), version(2))]
 fn convolution_kernel<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to filter.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The weight of each pixel around the one being recolored, written as one row of the kernel per line, with the numbers in a row separated by spaces or commas. Shorter rows end in zeros, and numbers that can't be read count as zero.
 	///
 	/// The pixel being recolored lies at the middle row and column, or for even rows or columns, just right of or below the middle, so the kernel reaches one pixel further left or up. For kernels exceeding the 255×255 limit, only the 255 rows or columns nearest the center are kept.
@@ -40,16 +48,24 @@ fn convolution_kernel<T: ApplyEffect>(
 ) -> Result<Item<T>, Interrupt> {
 	let scale = has_scale.element().then_some(*scale.element());
 	let operation = EffectOperation::convolution_kernel(kernel.element(), scale, *offset.element(), *apply_to_alpha.element());
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Turns the input graphics gray and raises their edges in relief, as if lit from one side, with each color showing where it changes.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
 fn emboss<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to emboss.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The direction the light comes from, counterclockwise from the right. An edge comes out light where the content is lighter on its side toward the light, so light shapes look pressed in and dark ones raised.
 	#[unit("°")]
 	#[range]
@@ -77,19 +93,27 @@ fn emboss<T: ApplyEffect>(
 		height: *height.element(),
 		amount: *amount.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Traces the edges of the input graphics in dark lines over white, darker where their colors change more steeply.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
 fn find_edges<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to trace the edges of.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	apply_effect(content, EffectOperation::FindEdges, pipeline)
+	apply_effect(&ctx, content, |_| EffectOperation::FindEdges, pipeline)
 }
 
 /// Inverts each color channel of the input graphics past its midpoint, so both its darkest and lightest values turn dark, like film exposed to light while developing.
@@ -107,10 +131,18 @@ fn solarize<T: ApplyEffect>(
 /// Spreads the darkest or lightest colors of the input graphics, giving each pixel the darkest or lightest color in a square around it, separately for each channel.
 #[node_macro::node(name("Minimum/Maximum"), category("Raster: Filter"), path(blending_nodes::filters))]
 fn minimum_maximum<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to spread the darkest or lightest colors of.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// Whether the darkest or the lightest colors spread.
 	mode: Item<MinimumMaximumMode>,
 	/// How far the square around each pixel reaches.
@@ -126,7 +158,7 @@ fn minimum_maximum<T: ApplyEffect>(
 		radius: *radius.element(),
 		mode: *mode.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 // TODO: For PSD interop, import the Sharpen and Sharpen More filters as 'Convolution Kernel' nodes with Apply to Alpha and the automatic Scale, since both kernels sum to 4.
@@ -134,10 +166,18 @@ fn minimum_maximum<T: ApplyEffect>(
 /// Sharpens the input graphics by exaggerating how much each pixel differs from a blur of the pixels around it, deepening the contrast along edges and details.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters), inspector("sharpen_inspector"))]
 fn sharpen<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to sharpen.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How much each pixel's difference is exaggerated.
 	#[unit("%")]
 	#[range]
@@ -167,16 +207,24 @@ fn sharpen<T: ApplyEffect>(
 		threshold: *threshold.element(),
 		edges_only: *edges_only.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Keeps only the fine details of the input graphics, how much each pixel differs from a blur of those around it, around middle gray where they're flat.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
 fn high_pass<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to keep the details of.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How far the blur reaches, so details narrower than this are kept.
 	#[unit(" px")]
 	#[range]
@@ -186,16 +234,24 @@ fn high_pass<T: ApplyEffect>(
 	radius: Item<f64>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	apply_effect(content, EffectOperation::HighPass { radius: *radius.element() }, pipeline)
+	apply_effect(&ctx, content, |_| EffectOperation::HighPass { radius: *radius.element() }, pipeline)
 }
 
 /// Scatters random offsets across the colors of the input graphics, like film grain, fixed in place on the content.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters), version(2))]
 fn speckle<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to speckle.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How strong the noise is, as a percentage of full brightness: the most a color shifts for uniform noise, or the standard deviation of its shifts for Gaussian noise.
 	#[unit("%")]
 	#[range]
@@ -218,16 +274,24 @@ fn speckle<T: ApplyEffect>(
 		monochromatic: *monochromatic.element(),
 		seed: *seed.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Shows a random scattering of the pixels of the input graphics fully opaque and hides the rest, showing more where the content is more opaque, fixed in place on the content.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::filters))]
 fn dissolve<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to dissolve.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The percentage of pixels shown where the content is fully opaque.
 	#[unit("%")]
 	#[range]
@@ -243,5 +307,5 @@ fn dissolve<T: ApplyEffect>(
 		opacity: *opacity.element(),
 		seed: *seed.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }

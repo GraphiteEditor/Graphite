@@ -37,11 +37,17 @@ use std::cell::RefCell;
 pub const NEGLIGIBLE_LENGTH: f64 = 0.01;
 
 /// The most pixels a raster may grow to with the margin its effects cast into, beyond which the margin is cut short.
-const MAX_PIXELS_WITH_MARGIN: f64 = (1 << 24) as f64;
+pub const MAX_PIXELS_WITH_MARGIN: f64 = (1 << 24) as f64;
 
 /// The raster with its effects carried out into its pixels, its coverage grown to hold what they cast past its edges, and with the effects and the fill opacity they used removed.
 /// A raster without the effects attribute is returned as it is.
 pub fn evaluate_raster_effects(item: Item<Raster<GPU>>, pipeline: &WgpuPipelineCache) -> Result<Item<Raster<GPU>>, NodeError> {
+	evaluate_raster_effects_over(item, None, pipeline)
+}
+
+/// The raster with its effects carried out into its pixels like [`evaluate_raster_effects`], for a view whose result only matters within the `needed` bounds in the document,
+/// grown by how far the effects reach. A raster covering all of those already holds everything casting into the view, so it isn't grown by a margin past its edges.
+pub fn evaluate_raster_effects_over(item: Item<Raster<GPU>>, needed: Option<[DVec2; 2]>, pipeline: &WgpuPipelineCache) -> Result<Item<Raster<GPU>>, NodeError> {
 	// Effects that change nothing neither take a pass nor grow the raster
 	let Some(operations) = item
 		.attribute::<Effects>(ATTR_EFFECTS)
@@ -53,14 +59,150 @@ pub fn evaluate_raster_effects(item: Item<Raster<GPU>>, pipeline: &WgpuPipelineC
 	let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
 
 	let (raster, attributes) = item.into_parts();
-	let raster = evaluate(&raster, transform, &operations, fill, pipeline)?.unwrap_or(raster);
+	let grows = !needed.is_some_and(|needed| covers(transform * raster.coverage(), needed));
+	let raster = evaluate(&raster, transform, &operations, fill, grows, pipeline)?.unwrap_or(raster);
 
-	// Which attributes come out depends only on whether the effects attribute came in, not on what it holds
-	let mut item = Item::from_parts(raster, attributes);
+	Ok(without_effects(Item::from_parts(raster, attributes), transform))
+}
+
+/// The item with the effects and the fill opacity they used removed, now carried out into its pixels, keeping its `transform`.
+/// Which attributes come out depends only on whether the effects attribute came in, not on what it holds.
+fn without_effects(mut item: Item<Raster<GPU>>, transform: DAffine2) -> Item<Raster<GPU>> {
 	item.remove_attribute::<Effects>(ATTR_EFFECTS);
 	item.remove_attribute::<f64>(ATTR_OPACITY_FILL);
 	item.set_attribute(ATTR_TRANSFORM, transform);
-	Ok(item)
+	item
+}
+
+/// Whether the parallelogram `placement` puts the unit square on covers the axis-aligned `bounds`, to within a hundredth of a unit.
+pub fn covers(placement: DAffine2, bounds: [DVec2; 2]) -> bool {
+	if placement.matrix2.determinant() == 0. {
+		return false;
+	}
+	let to_unit = placement.inverse();
+	let [min, max] = bounds;
+	[min, DVec2::new(max.x, min.y), DVec2::new(min.x, max.y), max].into_iter().all(|corner| {
+		let unit = to_unit.transform_point2(corner);
+		let tolerance = 0.01 * DVec2::new(to_unit.matrix2.row(0).length(), to_unit.matrix2.row(1).length());
+		unit.cmpge(-tolerance).all() && unit.cmple(DVec2::ONE + tolerance).all()
+	})
+}
+
+/// The `fine` raster item, evaluated over the view, with the effects it carries resolved into its pixels from the `coarse` one, the same content evaluated with coarser pixels
+/// over the view grown by how far the effects reach (see [`Resolved`]). So it keeps its own resolution and holds what casts into it from past its edges,
+/// with the memory it takes bounded by the view rather than by the effects' reach.
+pub fn resolve_raster_effects(fine: Item<Raster<GPU>>, coarse: &Item<Raster<GPU>>, pipeline: &WgpuPipelineCache) -> Result<Item<Raster<GPU>>, NodeError> {
+	let Some(operations) = fine
+		.attribute::<Effects>(ATTR_EFFECTS)
+		.map(|effects| effects.operations().filter(|operation| !operation.changes_nothing()).collect::<Vec<_>>())
+	else {
+		return Ok(fine);
+	};
+	let transform: DAffine2 = fine.attribute_cloned_or_default(ATTR_TRANSFORM);
+	let fill = fine.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.) as f32;
+	let coarse_transform: DAffine2 = coarse.attribute_cloned_or_default(ATTR_TRANSFORM);
+
+	let (Some(fine_grid), Some(coarse_grid)) = (RasterGrid::of(fine.element(), transform), RasterGrid::of(coarse.element(), coarse_transform)) else {
+		return evaluate_raster_effects(fine, pipeline);
+	};
+	let executor = pipeline.executor().ok_or_else(|| NodeError::new("A GPU is required to carry out effects"))?;
+
+	// A drawn paint lies in the raster item's own space, like a fill's, and is rendered over each grid's pixels
+	let render_paint_over = |size: UVec2, content_to_pixels: DAffine2, paint: &Graphic| {
+		let render_params = RenderParams::default().for_pattern();
+		let mut draw = |scene: &mut VelloSceneBuilder| paint.render_to_vello(scene, DAffine2::IDENTITY, &render_params);
+		let texture = executor.render_vello_raster(size, content_to_pixels, &mut draw).map_err(|error| NodeError::new(error.to_string()))?;
+		Ok(Raster::<GPU>::new_gpu(texture))
+	};
+	let mut render_paint = |_: usize, paint: &Graphic| render_paint_over(coarse_grid.size, coarse_grid.content_to_pixels, paint);
+	let mut render_fine_paint = |_: usize, paint: &Graphic| render_paint_over(fine_grid.size, fine_grid.content_to_pixels, paint);
+
+	// The content as the kernels work with it, sampled from the coarse pixels over any others, which the fine pixels are placed among by the given map
+	let to_coarse = coarse_grid.document_to_pixels() * fine_grid.document_to_pixels().inverse();
+	let coarse_raster = coarse.element();
+	let mut render_content = |size: UVec2, fine_to_target: DAffine2| {
+		let input = RasterKernelInput {
+			raster: coarse_raster,
+			output_to_texel: to_coarse * fine_to_target.inverse(),
+		};
+		run_raster_kernel(&EffectEncode { amount: 1. }, vec![input], size, pipeline)
+	};
+
+	let content = run_raster_kernel(
+		&EffectEncode { amount: 1. },
+		vec![RasterKernelInput {
+			raster: fine.element(),
+			output_to_texel: DAffine2::IDENTITY,
+		}],
+		fine_grid.size,
+		pipeline,
+	)?;
+	let coarse_grid_for_effects = CoarseGrid {
+		size: coarse_grid.size,
+		lengths_to_pixels: coarse_grid.lengths_to_pixels,
+		content_origin: coarse_grid.content_to_pixels.translation,
+		frame: coarse_grid.frame(coarse_transform),
+	};
+	let fine_grid_for_effects = FineGrid {
+		content,
+		lengths_to_pixels: fine_grid.lengths_to_pixels,
+		content_origin: fine_grid.content_to_pixels.translation,
+		frame: fine_grid.frame(transform),
+		to_coarse,
+		margin: 0.,
+		max_pixels: MAX_PIXELS_WITH_MARGIN,
+		max_side: MAX_FRAME_SIDE,
+		render_paint: &mut render_fine_paint,
+		render_content: &mut render_content,
+	};
+
+	let mut resolved = Resolved::new(coarse_grid_for_effects, fine_grid_for_effects, &operations, fill, pipeline)?;
+	for operation in &operations {
+		resolved.apply(operation, &mut render_paint)?;
+	}
+	let result = resolved.finish()?.with_coverage(fine.element().coverage());
+
+	let (_, attributes) = fine.into_parts();
+	Ok(without_effects(Item::from_parts(result, attributes), transform))
+}
+
+/// The pixels of a raster item, placed in the document by its `transform` and its coverage.
+struct RasterGrid {
+	size: UVec2,
+	/// Places the unit square, onto which the pixels are spread, in the document.
+	placement: DAffine2,
+	/// Maps lengths in the document onto the pixels.
+	lengths_to_pixels: DMat2,
+	/// Maps the item's own space, where its effects' drawn paints lie, onto the pixels.
+	content_to_pixels: DAffine2,
+}
+
+impl RasterGrid {
+	fn of(raster: &Raster<GPU>, transform: DAffine2) -> Option<Self> {
+		let size = raster.size();
+		let placement = transform * raster.coverage();
+		if size.x == 0 || size.y == 0 || placement.matrix2.determinant() == 0. {
+			return None;
+		}
+
+		Some(Self {
+			size,
+			placement,
+			lengths_to_pixels: DMat2::from_diagonal(size.as_dvec2()) * placement.matrix2.inverse(),
+			content_to_pixels: DAffine2::from_scale(size.as_dvec2()) * placement.inverse() * transform,
+		})
+	}
+
+	/// Maps the document onto the pixels.
+	fn document_to_pixels(&self) -> DAffine2 {
+		DAffine2::from_scale(self.size.as_dvec2()) * self.placement.inverse()
+	}
+
+	/// The raster's extent, measured in the effect space from the content's origin at the item's `transform`, which displacements take as their frame.
+	fn frame(&self, transform: DAffine2) -> Option<EffectFrame> {
+		let effect_to_pixels = DAffine2::from_mat2_translation(self.lengths_to_pixels, self.content_to_pixels.translation);
+		EffectFrame::new(DAffine2::from_translation(-transform.translation) * self.placement, effect_to_pixels)
+	}
 }
 
 /// The CPU raster uploaded with its effects carried out into its pixels, for the Eager node and the input adapter that feeds a CPU raster to a node taking only GPU rasters.
@@ -74,8 +216,9 @@ pub fn upload_raster(image: Item<Raster<CPU>>, pipeline: &WgpuPipelineCache) -> 
 }
 
 /// The larger raster of the effects carried out on `raster`, an item's whose `transform` is kept, with the coverage placing that larger raster where the original's pixels were.
+/// Unless it `grows`, as when it already covers everything that casts into what's needed of it, it keeps its own pixels with no margin.
 /// `None` when there's nothing to carry out, or the raster is empty or its placement can't be inverted.
-fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOperation], fill: f32, pipeline: &WgpuPipelineCache) -> Result<Option<Raster<GPU>>, NodeError> {
+fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOperation], fill: f32, grows: bool, pipeline: &WgpuPipelineCache) -> Result<Option<Raster<GPU>>, NodeError> {
 	let size = raster.size();
 	let coverage = raster.coverage();
 	let placement = transform * coverage;
@@ -101,7 +244,10 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 	let corners = [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE].map(|corner| placement.transform_point2(corner) - transform.translation);
 	let reach = operations_reach_around(operations, corners);
 	let pixels_along = |row: DVec2| reach * row.length();
-	let mut margin = DVec2::new(pixels_along(lengths_to_pixels.row(0)), pixels_along(lengths_to_pixels.row(1))).ceil();
+	let mut margin = match grows {
+		true => DVec2::new(pixels_along(lengths_to_pixels.row(0)), pixels_along(lengths_to_pixels.row(1))).ceil(),
+		false => DVec2::ZERO,
+	};
 
 	// A margin that would grow the raster past its limits is cut short, leaving what reaches farther out
 	let grown = |margin: DVec2| size.as_dvec2() + 2. * margin;

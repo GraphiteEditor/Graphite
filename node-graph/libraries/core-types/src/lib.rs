@@ -69,6 +69,12 @@ impl<T> ResetData for std::sync::Arc<std::sync::Mutex<Option<T>>> {
 	}
 }
 
+impl<T, const N: usize> ResetData for std::sync::Arc<std::sync::Mutex<[Option<T>; N]>> {
+	fn reset_data(&self) {
+		self.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fill_with(|| None);
+	}
+}
+
 mod types;
 pub use types::*;
 

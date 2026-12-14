@@ -216,6 +216,36 @@ impl Footprint {
 		}
 	}
 
+	/// The same view grown on every side by `reach` in the content's space, at the same pixel density, for content whose neighbors that far away change what's in view,
+	/// like a blur or glow cast from just outside it. A boundless footprint, or one that can't be inverted, stays as it is.
+	pub fn inflated(&self, reach: f64) -> Footprint {
+		if !self.transform.is_finite() || self.transform.matrix2.determinant() == 0. || !reach.is_finite() || reach <= 0. {
+			return *self;
+		}
+
+		// A circle of the reach in the content's space spans this many pixels along each axis
+		let matrix = self.transform.matrix2;
+		let margin = (DVec2::new(matrix.row(0).length(), matrix.row(1).length()) * reach).ceil();
+		Footprint {
+			transform: DAffine2::from_translation(margin) * self.transform,
+			resolution: (self.resolution.as_dvec2() + 2. * margin).min(DVec2::splat(u32::MAX as f64)).as_uvec2(),
+			..*self
+		}
+	}
+
+	/// The same view with each of its pixels `factor` times as wide, at least one pixel in size. A boundless footprint stays boundless.
+	pub fn coarsened(&self, factor: f64) -> Footprint {
+		if !self.transform.is_finite() || !factor.is_finite() || factor <= 0. {
+			return *self;
+		}
+
+		Footprint {
+			transform: DAffine2::from_scale(DVec2::splat(1. / factor)) * self.transform,
+			resolution: (self.resolution.as_dvec2() / factor).ceil().as_uvec2().max(UVec2::ONE),
+			..*self
+		}
+	}
+
 	/// The same view squeezed into a single pixel, for evaluating content only to learn where it's placed. A boundless footprint stays boundless.
 	pub fn probe(&self) -> Footprint {
 		if !self.transform.is_finite() {

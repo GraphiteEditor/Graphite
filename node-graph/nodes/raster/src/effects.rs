@@ -3,9 +3,12 @@ use core_types::blending::BlendMode;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPACE, Item, List};
 use core_types::transfer_curve::TransferCurve;
-use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, CacheHash, Color, Ctx, Interrupt, NodeError};
+use core_types::transform::Footprint;
+use core_types::{
+	ATTR_OPACITY_FILL, ATTR_TRANSFORM, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, ExtractFootprint, Interrupt, LazyInput, ModifyFootprint, Node, NodeError, OwnedContextImpl,
+};
 use glam::{DAffine2, DVec2};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::{CPU, GPU, Raster, Storage};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Effects, GlowSource, GlowTechnique, Graphic, MaskMode, Vector, linked_to_content, stamp_effect};
 use raster_kernels::adjustments::{adjust_color, adjust_gradient, preserves_alpha};
 use std::hash::{DefaultHasher, Hasher};
@@ -13,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use vector_types::vector::style::{StrokeAlign, initial_gradient_transform_for_bounding_box};
 use vector_types::{Gradient, GradientSettings};
 use wgpu_executor::WgpuPipelineCache;
-use wgpu_executor::raster_effects::{evaluate_raster_effects, upload_raster};
+use wgpu_executor::raster_effects::{MAX_PIXELS_WITH_MARGIN, covers, evaluate_raster_effects, evaluate_raster_effects_over, resolve_raster_effects, upload_raster};
 use wgpu_executor::raster_kernel::adjust_raster;
 
 /// Content an effect can be carried out on. A GPU raster has the effect carried out into its pixels at once, with the same kernels the renderer uses,
@@ -29,6 +32,45 @@ pub trait ApplyEffect: Sized {
 	fn apply_adjustment(item: Item<Self>, adjustment: Adjustment, pipeline: &WgpuPipelineCache) -> Result<Item<Self>, NodeError> {
 		Self::apply_effect(item, EffectOperation::Adjustment(adjustment), pipeline)
 	}
+
+	/// Evaluates the `content` with the context `ctx` and carries out the effect `operation` builds for it, given the evaluated content, or `None` for only how far it reaches.
+	/// Over a view, the content is evaluated over the view grown by that reach, so what lies just past the view, like the noise beyond its edges, casts into it.
+	fn apply_effect_to<C: ExtractAll + CloneVarArgs + Clone, N: Node<Context<'static>, Output = Item<Self>>>(
+		ctx: &C,
+		content: LazyInput<'_, N>,
+		operation: &dyn Fn(Option<&Item<Self>>) -> EffectOperation,
+		pipeline: &WgpuPipelineCache,
+	) -> Result<Item<Self>, Interrupt> {
+		let grown = grown_footprint(ctx, &operation(None));
+		let item = content.eval(&context_over(ctx, grown))?;
+		let operation = operation(Some(&item));
+		Ok(Self::apply_effect(item, operation, pipeline)?)
+	}
+}
+
+/// The footprint of the context `ctx` grown by how far the effect `operation` reaches, if it has one and the effect reaches only that far.
+fn grown_footprint(ctx: &impl ExtractFootprint, operation: &EffectOperation) -> Option<Footprint> {
+	let footprint = ctx.try_footprint()?;
+	match operation.changes_nothing() || operation.reads_beyond_reach(true) {
+		true => Some(*footprint),
+		false => Some(footprint.inflated(operation.reach())),
+	}
+}
+
+/// The context `ctx` with its footprint replaced by `footprint`, if there is one.
+fn context_over(ctx: &(impl ExtractAll + CloneVarArgs + Clone), footprint: Option<Footprint>) -> Context<'static> {
+	let context = OwnedContextImpl::from(ctx.clone());
+	match footprint {
+		Some(footprint) => context.with_footprint(footprint),
+		None => context,
+	}
+	.into_context()
+}
+
+/// The corners of the region of the content's space that the `footprint`'s view shows.
+fn view_bounds(footprint: &Footprint) -> [DVec2; 2] {
+	let bounds = footprint.viewport_bounds_in_local_space();
+	[bounds.start, bounds.end]
 }
 
 impl ApplyEffect for Graphic {}
@@ -76,10 +118,70 @@ impl ApplyEffect for Raster<GPU> {
 		let (raster, attributes) = item.into_parts();
 		Ok(Item::from_parts(adjust_raster(&adjustment, raster, pipeline)?, attributes))
 	}
+
+	/// Over a view, the raster holds only the view at its own resolution, with what casts into it from past its edges, so the memory it takes is bounded by the view rather than by the effect's reach.
+	/// Content following the view, like a noise pattern, is evaluated over the view grown by the reach, at the view's resolution while that fits within the most pixels a raster grows to,
+	/// and otherwise twice: at the view's resolution over the view, and coarser over the grown view, from which what casts into the view is resolved (see `resolve_raster_effects`).
+	/// Content that doesn't follow the view, like an imported image, has its effects carried out over its own pixels, grown by a margin for what they cast past its edges.
+	fn apply_effect_to<C: ExtractAll + CloneVarArgs + Clone, N: Node<Context<'static>, Output = Item<Self>>>(
+		ctx: &C,
+		content: LazyInput<'_, N>,
+		operation: &dyn Fn(Option<&Item<Self>>) -> EffectOperation,
+		pipeline: &WgpuPipelineCache,
+	) -> Result<Item<Self>, Interrupt> {
+		let stamped = |mut item: Item<Self>| {
+			let operation = operation(Some(&item));
+			stamp_effect(&mut item, Effect::new(&operation));
+			item
+		};
+
+		let (Some(view), Some(grown)) = (ctx.try_footprint().copied(), grown_footprint(ctx, &operation(None))) else {
+			let item = content.eval(&context_over(ctx, None))?;
+			return Ok(evaluate_raster_effects(stamped(item), pipeline)?);
+		};
+		let needed = view_bounds(&grown);
+
+		let pixels = grown.resolution.as_dvec2().element_product();
+		if pixels <= MAX_PIXELS_WITH_MARGIN {
+			let item = content.eval(&context_over(ctx, Some(grown)))?;
+			return Ok(evaluate_raster_effects_over(stamped(item), Some(needed), pipeline)?);
+		}
+
+		let coarse = content.eval(&context_over(ctx, Some(grown.coarsened((pixels / MAX_PIXELS_WITH_MARGIN).sqrt()))))?;
+		let fine = stamped(content.eval(&context_over(ctx, Some(view)))?);
+
+		// Content that doesn't follow the view, or carries effects not yet carried out, can't be resolved from its coarse pixels
+		let placement = |item: &Item<Self>| placement_of(item) * item.element().coverage();
+		let follows_view = coarse.attribute::<Effects>(ATTR_EFFECTS).is_none() && covers(placement(&coarse), needed) && covers(placement(&fine), view_bounds(&view));
+		match follows_view {
+			true => Ok(resolve_raster_effects(fine, &coarse, pipeline)?),
+			false => Ok(evaluate_raster_effects(fine, pipeline)?),
+		}
+	}
 }
 
-pub(crate) fn apply_effect<T: ApplyEffect>(content: Item<T>, operation: EffectOperation, pipeline: Item<WgpuPipelineCache>) -> Result<Item<T>, Interrupt> {
-	Ok(T::apply_effect(content, operation, pipeline.element())?)
+/// Evaluates the `content` with the context `ctx` and carries out the effect `operation` builds for it, given the evaluated content, or `None` for only how far it reaches
+/// (see [`ApplyEffect::apply_effect_to`]).
+pub(crate) fn apply_effect<T: ApplyEffect, N: Node<Context<'static>, Output = Item<T>>>(
+	ctx: &(impl ExtractAll + CloneVarArgs + Clone),
+	content: LazyInput<'_, N>,
+	operation: impl Fn(Option<&Item<T>>) -> EffectOperation,
+	pipeline: Item<WgpuPipelineCache>,
+) -> Result<Item<T>, Interrupt> {
+	T::apply_effect_to(ctx, content, &operation, pipeline.element())
+}
+
+/// Where the item lies, which effect paints and maps line up with to move with it.
+pub(crate) fn placement_of<T>(item: &Item<T>) -> DAffine2 {
+	item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM)
+}
+
+/// The `paint` placed across the `content` like [`paint_with_placement`] does, or as it is without content, as when only asking how far an effect reaches.
+fn placed_paint<T: BoundingBox>(content: Option<&Item<T>>, paint: Graphic, has_transform: &Item<bool>, transform: &Item<DAffine2>) -> Graphic {
+	match content {
+		Some(content) => paint_with_placement(content, paint, has_transform.clone(), transform.clone()),
+		None => paint,
+	}
 }
 
 /// Blurs the input graphics, whether vector shapes, images, or text.
@@ -87,10 +189,18 @@ pub(crate) fn apply_effect<T: ApplyEffect>(content: Item<T>, operation: EffectOp
 /// A radius mask varies the blur across the content, such as along a gradient fading from sharp to blurry.
 #[node_macro::node(category("Raster: Filter"), icon("NodeBlur"), path(blending_nodes::effects), version(3))]
 fn blur<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to blur.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How far the blur spreads each point of the content (where the radius mask is white, if there is one).
 	#[unit(" px")]
 	#[range]
@@ -107,29 +217,34 @@ fn blur<T: ApplyEffect>(
 	gamma: Item<bool>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	// No radius mask, or one drawing nothing, leaves the empty default out of the row, blurring the whole content evenly
-	let content_placement = content.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM);
-	let radius_mask = single_graphic(radius_mask).map(|radius_mask| linked_to_content(radius_mask, content_placement)).unwrap_or_default();
-
-	apply_effect(
-		content,
-		EffectOperation::Blur {
-			radius_mask,
-			radius: *radius.element(),
-			box_blur: *box_blur.element(),
-			gamma: *gamma.element(),
-		},
-		pipeline,
-	)
+	// No radius mask, or one drawing nothing, leaves the empty default out of the row, blurring the whole content evenly, and one lines up with where the content lies now
+	let radius_mask = single_graphic(radius_mask);
+	let operation = |content: Option<&Item<T>>| EffectOperation::Blur {
+		radius_mask: (radius_mask.clone())
+			.map(|radius_mask| linked_to_content(radius_mask, content.map(placement_of).unwrap_or_default()))
+			.unwrap_or_default(),
+		radius: *radius.element(),
+		box_blur: *box_blur.element(),
+		gamma: *gamma.element(),
+	};
+	apply_effect(&ctx, content, operation, pipeline)
 }
 
 /// Casts a soft shadow of the input graphics' silhouette beneath them.
 #[node_macro::node(category("Raster: Effect"), icon("NodeDropShadow"), path(blending_nodes::effects), version(2))]
 fn drop_shadow<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content casting the shadow.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
 	color: Item<Color>,
@@ -166,29 +281,34 @@ fn drop_shadow<T: ApplyEffect>(
 	knockout: Item<bool>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	apply_effect(
-		content,
-		EffectOperation::DropShadow {
-			color: *color.element(),
-			blend_mode: *blend_mode.element(),
-			angle: *angle.element(),
-			distance: *distance.element(),
-			spread: *spread.element(),
-			size: *size.element(),
-			contour: contour.into_element(),
-			knockout: *knockout.element(),
-		},
-		pipeline,
-	)
+	let operation = EffectOperation::DropShadow {
+		color: *color.element(),
+		blend_mode: *blend_mode.element(),
+		angle: *angle.element(),
+		distance: *distance.element(),
+		spread: *spread.element(),
+		size: *size.element(),
+		contour: contour.into_element(),
+		knockout: *knockout.element(),
+	};
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Casts a soft shadow inward from the edges of the input graphics, as if they were cut out of the surface.
 #[node_macro::node(category("Raster: Effect"), icon("NodeInnerShadow"), path(blending_nodes::effects), version(2))]
 fn inner_shadow<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content the shadow falls inside.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
 	color: Item<Color>,
@@ -222,19 +342,16 @@ fn inner_shadow<T: ApplyEffect>(
 	contour: Item<TransferCurve>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	apply_effect(
-		content,
-		EffectOperation::InnerShadow {
-			color: *color.element(),
-			blend_mode: *blend_mode.element(),
-			angle: *angle.element(),
-			distance: *distance.element(),
-			choke: *choke.element(),
-			size: *size.element(),
-			contour: contour.into_element(),
-		},
-		pipeline,
-	)
+	let operation = EffectOperation::InnerShadow {
+		color: *color.element(),
+		blend_mode: *blend_mode.element(),
+		angle: *angle.element(),
+		distance: *distance.element(),
+		choke: *choke.element(),
+		size: *size.element(),
+		contour: contour.into_element(),
+	};
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// A glow's color or gradient paint, without the wire envelope's attributes, which would nest it as a group.
@@ -291,10 +408,18 @@ fn paint_with_placement<T: BoundingBox>(content: &Item<T>, paint: Graphic, has_t
 /// Surrounds the input graphics with a soft glow of their silhouette.
 #[node_macro::node(category("Raster: Effect"), icon("NodeOuterGlow"), path(blending_nodes::effects), version(3))]
 fn outer_glow<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to glow around.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The glow's color with its opacity, or a gradient that runs from the content's edge outward across the glow.
 	#[default("#ffffbebf")]
 	color: Item<Graphic>,
@@ -338,31 +463,36 @@ fn outer_glow<T: ApplyEffect>(
 	contour: Item<TransferCurve>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	apply_effect(
-		content,
-		EffectOperation::OuterGlow {
-			color: glow_paint(color),
-			blend_mode: *blend_mode.element(),
-			technique: *technique.element(),
-			spread: *spread.element(),
-			size: *size.element(),
-			range: *range.element(),
-			contour: contour.into_element(),
-			noise: *noise.element(),
-			jitter: *jitter.element(),
-			seed: *seed.element(),
-		},
-		pipeline,
-	)
+	let operation = EffectOperation::OuterGlow {
+		color: glow_paint(color),
+		blend_mode: *blend_mode.element(),
+		technique: *technique.element(),
+		spread: *spread.element(),
+		size: *size.element(),
+		range: *range.element(),
+		contour: contour.into_element(),
+		noise: *noise.element(),
+		jitter: *jitter.element(),
+		seed: *seed.element(),
+	};
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Glows inward from the edges of the input graphics, or outward from their center.
 #[node_macro::node(category("Raster: Effect"), icon("NodeInnerGlow"), path(blending_nodes::effects), version(3))]
 fn inner_glow<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to glow within.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The glow's color with its opacity, or a gradient that runs from the content's edges inward (or from its center outward) across the glow.
 	#[default("#ffffbebf")]
 	color: Item<Graphic>,
@@ -408,32 +538,37 @@ fn inner_glow<T: ApplyEffect>(
 	contour: Item<TransferCurve>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	apply_effect(
-		content,
-		EffectOperation::InnerGlow {
-			color: glow_paint(color),
-			blend_mode: *blend_mode.element(),
-			technique: *technique.element(),
-			source: *source.element(),
-			choke: *choke.element(),
-			size: *size.element(),
-			range: *range.element(),
-			contour: contour.into_element(),
-			noise: *noise.element(),
-			jitter: *jitter.element(),
-			seed: *seed.element(),
-		},
-		pipeline,
-	)
+	let operation = EffectOperation::InnerGlow {
+		color: glow_paint(color),
+		blend_mode: *blend_mode.element(),
+		technique: *technique.element(),
+		source: *source.element(),
+		choke: *choke.element(),
+		size: *size.element(),
+		range: *range.element(),
+		contour: contour.into_element(),
+		noise: *noise.element(),
+		jitter: *jitter.element(),
+		seed: *seed.element(),
+	};
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Shades the inside of the input graphics with soft, glossy bands that follow their shape.
 #[node_macro::node(category("Raster: Effect"), icon("NodeSatin"), path(blending_nodes::effects), version(2))]
 fn satin<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to shade.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The shading's color, with its opacity.
 	#[default("#00000080")]
 	color: Item<Color>,
@@ -465,28 +600,33 @@ fn satin<T: ApplyEffect>(
 	invert: Item<bool>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	apply_effect(
-		content,
-		EffectOperation::Satin {
-			color: *color.element(),
-			blend_mode: *blend_mode.element(),
-			angle: *angle.element(),
-			distance: *distance.element(),
-			size: *size.element(),
-			invert: *invert.element(),
-			contour: contour.into_element(),
-		},
-		pipeline,
-	)
+	let operation = EffectOperation::Satin {
+		color: *color.element(),
+		blend_mode: *blend_mode.element(),
+		angle: *angle.element(),
+		distance: *distance.element(),
+		size: *size.element(),
+		invert: *invert.element(),
+		contour: contour.into_element(),
+	};
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Paints a band along the edge of the input graphics, outside, inside, or centered on it.
 #[node_macro::node(category("Raster: Effect"), icon("NodeOutline"), path(blending_nodes::effects), version(4))]
 fn outline<T: ApplyEffect + BoundingBox>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to outline.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The color, gradient, image, or other graphic to paint the outline with.
 	#[default(Color::BLACK)]
 	paint: Item<Graphic>,
@@ -508,29 +648,32 @@ fn outline<T: ApplyEffect + BoundingBox>(
 	#[widget(ParsedWidgetOverride::Hidden)] _transform: Item<DAffine2>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	let paint = paint_with_placement(&content, glow_paint(paint), _has_transform, _transform);
-
 	// Stamped even with no paint, which draws nothing, so whether the content has effects doesn't depend on a value
-	apply_effect(
-		content,
-		EffectOperation::Outline {
-			paint,
-			blend_mode: *blend_mode.element(),
-			weight: *weight.element(),
-			align: *align.element(),
-			contour_gradient: *contour_gradient.element(),
-		},
-		pipeline,
-	)
+	let operation = |content: Option<&Item<T>>| EffectOperation::Outline {
+		paint: placed_paint(content, glow_paint(paint.clone()), &_has_transform, &_transform),
+		blend_mode: *blend_mode.element(),
+		weight: *weight.element(),
+		align: *align.element(),
+		contour_gradient: *contour_gradient.element(),
+	};
+	apply_effect(&ctx, content, operation, pipeline)
 }
 
 /// Raises the input graphics into a lit relief, with highlights on the slopes facing the light and shadows on those facing away.
 #[node_macro::node(name("Bevel & Emboss"), category("Raster: Effect"), icon("NodeBevelAndEmboss"), path(blending_nodes::effects), version(3))]
 fn bevel_and_emboss<T: ApplyEffect + BoundingBox>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to raise.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// Where the slope lies: inside the edge, outside it, across it, or across it with the edge pressed in.
 	style: Item<BevelStyle>,
 	/// Whether the slope is rounded like a blur, or straight and following the content's details.
@@ -607,33 +750,28 @@ fn bevel_and_emboss<T: ApplyEffect + BoundingBox>(
 	#[widget(ParsedWidgetOverride::Hidden)] _texture_transform: Item<DAffine2>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	let texture = paint_with_placement(&content, glow_paint(texture), _has_texture_transform, _texture_transform);
-
-	apply_effect(
-		content,
-		EffectOperation::BevelAndEmboss {
-			style: *style.element(),
-			technique: *technique.element(),
-			depth: *depth.element(),
-			direction: *direction.element(),
-			size: *size.element(),
-			soften: *soften.element(),
-			angle: *angle.element(),
-			altitude: *altitude.element(),
-			highlight_color: *highlight_color.element(),
-			highlight_blend_mode: *highlight_blend_mode.element(),
-			shadow_color: *shadow_color.element(),
-			shadow_blend_mode: *shadow_blend_mode.element(),
-			texture,
-			texture_depth: *texture_depth.element(),
-			slope_range: *slope_range.element(),
-			gloss_antialiased: *gloss_antialiased.element(),
-			slope_antialiased: *slope_antialiased.element(),
-			gloss_contour: gloss_contour.into_element(),
-			slope_contour: slope_contour.into_element(),
-		},
-		pipeline,
-	)
+	let operation = |content: Option<&Item<T>>| EffectOperation::BevelAndEmboss {
+		style: *style.element(),
+		technique: *technique.element(),
+		depth: *depth.element(),
+		direction: *direction.element(),
+		size: *size.element(),
+		soften: *soften.element(),
+		angle: *angle.element(),
+		altitude: *altitude.element(),
+		highlight_color: *highlight_color.element(),
+		highlight_blend_mode: *highlight_blend_mode.element(),
+		shadow_color: *shadow_color.element(),
+		shadow_blend_mode: *shadow_blend_mode.element(),
+		texture: placed_paint(content, glow_paint(texture.clone()), &_has_texture_transform, &_texture_transform),
+		texture_depth: *texture_depth.element(),
+		slope_range: *slope_range.element(),
+		gloss_antialiased: *gloss_antialiased.element(),
+		slope_antialiased: *slope_antialiased.element(),
+		gloss_contour: gloss_contour.element().clone(),
+		slope_contour: slope_contour.element().clone(),
+	};
+	apply_effect(&ctx, content, operation, pipeline)
 }
 
 /// Paints over the input graphics within their shape, mixing the paint with their colors by a blend mode.
@@ -698,10 +836,18 @@ fn single_graphic(graphics: List<Graphic>) -> Option<Graphic> {
 /// A mask applied before shadows and glows shapes them, and one applied after them hides them as well.
 #[node_macro::node(category("Graphic"), icon("NodeMask"), path(blending_nodes::masks), version(2))]
 fn mask<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to mask.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The graphics that show the content by their brightness or opacity, together as one.
 	///
 	/// The mask moves with the content when it is transformed afterward.
@@ -726,20 +872,19 @@ fn mask<T: ApplyEffect>(
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	// No mask leaves the content as it is
-	let Some(mask) = single_graphic(mask) else { return Ok(content) };
-	let mask = linked_to_content(mask, content.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM));
+	let Some(mask) = single_graphic(mask) else {
+		return content.eval(&OwnedContextImpl::from(ctx).into_context());
+	};
 
-	apply_effect(
-		content,
-		EffectOperation::Mask {
-			mask,
-			mode: mode.into_element(),
-			density: density.into_element(),
-			feather: feather.into_element(),
-			invert: invert.into_element(),
-		},
-		pipeline,
-	)
+	// Lined up with where the content lies now, to move with it
+	let operation = |content: Option<&Item<T>>| EffectOperation::Mask {
+		mask: linked_to_content(mask.clone(), content.map(placement_of).unwrap_or_default()),
+		mode: *mode.element(),
+		density: *density.element(),
+		feather: *feather.element(),
+		invert: *invert.element(),
+	};
+	apply_effect(&ctx, content, operation, pipeline)
 }
 
 /// Softens the edges of the input graphics inward, fading them out to nothing at their outlines.
@@ -747,10 +892,18 @@ fn mask<T: ApplyEffect>(
 /// The fade follows the outlines around curves and corners, and parts thinner than the distance fade away entirely.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::masks))]
 fn feather<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to feather.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How far in from the edges the fade reaches full strength.
 	#[unit(" px")]
 	#[range]
@@ -760,7 +913,7 @@ fn feather<T: ApplyEffect>(
 	distance: Item<f64>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
-	apply_effect(content, EffectOperation::Feather { distance: distance.into_element() }, pipeline)
+	apply_effect(&ctx, content, |_| EffectOperation::Feather { distance: *distance.element() }, pipeline)
 }
 
 /// Uploads an image to the GPU and carries out its effects into the pixels, at the image's own resolution, for what comes next to run on the GPU right away.
@@ -991,6 +1144,100 @@ mod tests {
 			assert_eq!(adjusted.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.), 0.5, "the fill stays for the render");
 			let raster: Raster<CPU> = adjusted.into_element().convert(Footprint::DEFAULT, executor.clone()).await;
 			assert_color(raster.data[0], Color::BLACK);
+		});
+	}
+
+	/// Content following the view, like a noise pattern: a raster over whatever footprint it's evaluated with, white where the document lies left of the origin.
+	struct LeftHalfPlane(WgpuExecutor);
+
+	impl Node<Context<'static>> for LeftHalfPlane {
+		type Output = Item<Raster<GPU>>;
+		fn eval(&self, context: &Context<'static>) -> Poll<Item<Raster<GPU>>> {
+			let footprint = *context.try_footprint().expect("evaluated over a view");
+			let to_document = footprint.transform.inverse();
+			let size = footprint.resolution;
+			let white = |x: u32, y: u32| to_document.transform_point2(DVec2::new(x as f64 + 0.5, y as f64 + 0.5)).x < 0.;
+			let data = (0..size.y)
+				.flat_map(|y| (0..size.x).map(move |x| if white(x, y) { Color::WHITE } else { Color::TRANSPARENT }))
+				.collect();
+			let image = Image { width: size.x, height: size.y, data };
+
+			let raster: Raster<GPU> = Raster::new_cpu(image).convert(Footprint::DEFAULT, self.0.clone());
+			Poll::Final(Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, to_document * DAffine2::from_scale(size.as_dvec2())))
+		}
+	}
+
+	/// The view of the document from `min` to `max` at `density` pixels to a document pixel.
+	fn view(min: DVec2, max: DVec2, density: f64) -> Footprint {
+		Footprint {
+			transform: DAffine2::from_scale(DVec2::splat(density)) * DAffine2::from_translation(-min),
+			resolution: ((max - min) * density).round().as_uvec2(),
+			..Footprint::DEFAULT
+		}
+	}
+
+	/// A red glow hardened by its spread, reaching `size` document pixels from the content's edge.
+	fn hard_glow(size: f64) -> EffectOperation {
+		EffectOperation::OuterGlow {
+			color: Graphic::from(Color::RED),
+			blend_mode: BlendMode::Normal,
+			technique: GlowTechnique::Softer,
+			spread: 100.,
+			size,
+			range: 100.,
+			contour: TransferCurve::default(),
+			noise: 0.,
+			jitter: 0.,
+			seed: 0,
+		}
+	}
+
+	#[test]
+	fn content_just_past_the_view_casts_into_it() {
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			// The content lies wholly left of the view, which its glow reaches four document pixels into
+			let content = LeftHalfPlane(executor.clone());
+			let status = core_types::Status::new();
+			let context = OwnedContextImpl::default().with_footprint(view(DVec2::ZERO, DVec2::splat(16.), 1.)).into_context();
+			let glow = hard_glow(4.);
+			let glowing = Raster::<GPU>::apply_effect_to(&context, LazyInput::new(&content, &status, 0), &|_| glow.clone(), &pipeline).unwrap();
+
+			assert_color(color_at(&glowing, DVec2::new(1.5, 8.5), &executor).await, Color::RED);
+			assert_color(color_at(&glowing, DVec2::new(3.5, 8.5), &executor).await, Color::RED);
+			assert_color(color_at(&glowing, DVec2::new(6.5, 8.5), &executor).await, Color::TRANSPARENT);
+		});
+	}
+
+	#[test]
+	fn a_view_is_resolved_at_its_own_resolution_from_coarser_content_around_it() {
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			// A view of the glow's hard edge four document pixels right of the content, at 64 pixels to a document pixel,
+			// and the content around it as far as the glow reaches at 8, as a view too large to hold at full resolution is resolved
+			let content = LeftHalfPlane(executor.clone());
+			let (min, max) = (DVec2::new(3.5, 0.), DVec2::new(4.5, 1.));
+			let context = |footprint: Footprint| OwnedContextImpl::default().with_footprint(footprint).into_context();
+			let mut fine = content.eval(&context(view(min, max, 64.))).value().unwrap();
+			let coarse = content.eval(&context(view(min - 5., max + 5., 8.))).value().unwrap();
+			stamp_effect(&mut fine, Effect::new(&hard_glow(4.)));
+
+			let resolved = resolve_raster_effects(fine, &coarse, &pipeline).unwrap();
+			assert!(resolved.attribute::<Effects>(ATTR_EFFECTS).is_none());
+			assert_eq!(resolved.element().size(), UVec2::splat(64), "only the view, at its own resolution");
+
+			// The edge lies where the glow ends, within a coarse pixel, and sharp across the fine ones
+			assert_color(color_at(&resolved, DVec2::new(3.8, 0.5), &executor).await, Color::RED);
+			assert_color(color_at(&resolved, DVec2::new(4.2, 0.5), &executor).await, Color::TRANSPARENT);
+			let raster: Raster<CPU> = resolved.element().clone().convert(Footprint::DEFAULT, executor.clone()).await;
+			let partial = (0..64).filter(|&x| (0.02..0.98).contains(&raster.data[(32 * 64 + x) as usize].a())).count();
+			assert!(partial <= 2, "the edge spreads over {partial} pixels");
 		});
 	}
 

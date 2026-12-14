@@ -1,9 +1,9 @@
 //! The effects that resample the content from elsewhere than nearby, like blurs along lines and arcs, warps, and displacements.
 
-use crate::effects::{ApplyEffect, apply_effect};
+use crate::effects::{ApplyEffect, apply_effect, placement_of};
 use crate::raster_kernel::raster_kernel_pipeline;
 use core_types::list::Item;
-use core_types::{ATTR_TRANSFORM, Color, Ctx, Interrupt};
+use core_types::{CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, ModifyFootprint, OwnedContextImpl};
 use glam::{DAffine2, DVec2};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::resampling::MAX_WAVE_GENERATORS;
@@ -14,10 +14,18 @@ use wgpu_executor::WgpuPipelineCache;
 /// Smears the input graphics along a line, as if they moved while being captured.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 fn motion_blur<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to smear.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The direction of the line each point is smeared along, counterclockwise from the right. Opposite directions smear alike.
 	#[unit("°")]
 	#[range]
@@ -38,16 +46,24 @@ fn motion_blur<T: ApplyEffect>(
 		distance: *distance.element(),
 		gamma: *gamma.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Smears the input graphics along circles around a center, or along lines through it.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions), version(2))]
 fn radial_blur<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to smear.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// Whether the content spins around the center or zooms toward it.
 	method: Item<RadialBlurMethod>,
 	/// How far the content smears: the degrees each point spins through, or for a zoom, twice the percentage of its distance from the center that it smears across.
@@ -72,16 +88,24 @@ fn radial_blur<T: ApplyEffect>(
 		transform: *transform.element(),
 		gamma: *gamma.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Turns the input graphics around the center of a circle, the most at the center and none at its edge.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 fn twirl<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to turn.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How far the center turns, clockwise for a positive angle.
 	#[unit("°")]
 	#[range]
@@ -98,16 +122,24 @@ fn twirl<T: ApplyEffect>(
 		angle: *angle.element(),
 		transform: *transform.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Squeezes the input graphics toward the center of a circle, or pushes them out from it.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 fn pinch<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to squeeze.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How strongly the content squeezes toward the center, or pushes out from it when negative. Past 100% either way, it grows stronger until the content folds over.
 	#[unit("%")]
 	#[range]
@@ -124,16 +156,24 @@ fn pinch<T: ApplyEffect>(
 		amount: *amount.element(),
 		transform: *transform.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Bulges the input graphics out from the center of a circle, as if wrapped around a ball or an upright cylinder, or sinks them.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 fn spherize<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to bulge.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How strongly the content bulges out, or sinks in when negative. Past 100% either way, it grows stronger until the content folds over.
 	#[unit("%")]
 	#[range]
@@ -155,16 +195,24 @@ fn spherize<T: ApplyEffect>(
 		cylindrical: *cylindrical.element(),
 		transform: *transform.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Wraps the input graphics within a square around its center, or unwraps them, clearing everything outside the square.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 fn polar_coordinates<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to wrap.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// Unwraps the content from around the square's center. Unchecked, the content wraps around the center, the square's top edge gathering there and its bottom edge running around the circle within it.
 	inverse: Item<bool>,
 	/// Places the square the content wraps within, measured from the origin of the content's local coordinate space. The seam where its left and right edges meet runs straight up from its center. By default, it's a square 500 px across centered at (250, 250).
@@ -177,17 +225,25 @@ fn polar_coordinates<T: ApplyEffect>(
 		inverse: *inverse.element(),
 		transform: *transform.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Bends the input graphics within a box into a preset shape, like an arc, a flag, or a fish, clearing everything outside the bent box.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 #[allow(clippy::too_many_arguments)]
 fn warp<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to bend.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The shape the box bends into.
 	style: Item<WarpStyle>,
 	/// Bends the box's left and right edges instead of its top and bottom.
@@ -222,16 +278,24 @@ fn warp<T: ApplyEffect>(
 		vertical: *vertical.element(),
 		transform: *transform.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Moves the input graphics by crossing ripples, like the surface of a pond.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 fn ripple<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to ripple.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How far the ripples move the content, as a share of the most their size moves it.
 	#[unit("%")]
 	#[range]
@@ -254,17 +318,25 @@ fn ripple<T: ApplyEffect>(
 		size: *size.element(),
 		edge_mode: *edge_mode.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Moves the input graphics across by undulations down them, and down by undulations across them, summed over generators of random wavelengths, amplitudes, and phases.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 #[allow(clippy::too_many_arguments)]
 fn wave<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to undulate.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The shape of each undulation.
 	wave_type: Item<WaveType>,
 	/// How many generators of undulations add together.
@@ -327,7 +399,7 @@ fn wave<T: ApplyEffect>(
 		edge_mode: *edge_mode.element(),
 		seed: *seed.element() as u32,
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Moves each point of the input graphics by how light a map is there. Middle gray (level 128 of 255) moves nothing, and the maps' transparent areas count as middle gray.
@@ -336,10 +408,18 @@ fn wave<T: ApplyEffect>(
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions), inspector("displace_inspector"))]
 #[allow(clippy::too_many_arguments)]
 fn displace<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to move.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// Whether one map moves the content along an angle, or one moves it across and another down.
 	mode: Item<DisplaceMode>,
 	/// The image, gradient, or other graphic that moves the content along the angle in Angle mode, drawn where it's placed. Past its edges, nothing moves.
@@ -378,33 +458,42 @@ fn displace<T: ApplyEffect>(
 		DisplaceMode::XAndY => unwired(&x_displacement) && unwired(&y_displacement),
 	};
 	if reads_nothing {
-		return Ok(content);
+		return content.eval(&OwnedContextImpl::from(ctx).into_context());
 	}
 
-	// Like a mask, each map lines up with where it lies now, then moves with the content
-	let placement = content.attribute_cloned_or_default(ATTR_TRANSFORM);
-	let [displacement, x_displacement, y_displacement] = [displacement, x_displacement, y_displacement].map(|map| linked_to_content(map, placement));
-
-	let operation = EffectOperation::Displace {
-		mode,
-		displacement,
-		angle: *angle.element(),
-		distance: *distance.element(),
-		x_displacement,
-		y_displacement,
-		offset: *offset.element(),
-		edge_mode: *edge_mode.element(),
+	// Like a mask, each map lines up with where the content lies now, then moves with it
+	let operation = |content: Option<&Item<T>>| {
+		let placement = content.map(placement_of).unwrap_or_default();
+		let [displacement, x_displacement, y_displacement] = [&displacement, &x_displacement, &y_displacement].map(|map| linked_to_content(map.clone(), placement));
+		EffectOperation::Displace {
+			mode,
+			displacement,
+			angle: *angle.element(),
+			distance: *distance.element(),
+			x_displacement,
+			y_displacement,
+			offset: *offset.element(),
+			edge_mode: *edge_mode.element(),
+		}
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, operation, pipeline)
 }
 
 /// Breaks the input graphics into a grid of square cells, each filled with the average color of the content within it.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 fn pixelate<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to break into cells.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// How wide and tall each cell is. The content's edges cut short the cells they cross.
 	#[unit(" px")]
 	#[range]
@@ -421,17 +510,25 @@ fn pixelate<T: ApplyEffect>(
 		cell_size: *cell_size.element(),
 		offset: *offset.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
 
 /// Prints each color channel of the input graphics as dots of ink on a white ground, each channel on its own turned screen of dots, larger where the channel is darker.
 #[node_macro::node(category("Raster: Filter"), path(blending_nodes::distortions))]
 #[allow(clippy::too_many_arguments)]
 fn color_halftone<T: ApplyEffect>(
-	_: impl Ctx,
+	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to print.
-	#[implementations(Raster<CPU>, Graphic, Vector, Raster<GPU>, Color, Gradient, String)]
-	content: Item<T>,
+	#[implementations(
+		Context -> Item<Raster<CPU>>,
+		Context -> Item<Graphic>,
+		Context -> Item<Vector>,
+		Context -> Item<Raster<GPU>>,
+		Context -> Item<Color>,
+		Context -> Item<Gradient>,
+		Context -> Item<String>,
+	)]
+	content: impl Node<Context<'static>, Output = Item<T>>,
 	/// The radius of a dot where its channel is black, which fills its cell. Each channel's dots lie this times √2 apart.
 	#[unit(" px")]
 	#[range]
@@ -475,5 +572,5 @@ fn color_halftone<T: ApplyEffect>(
 		offset: *offset.element(),
 		phase: *phase.element(),
 	};
-	apply_effect(content, operation, pipeline)
+	apply_effect(&ctx, content, |_| operation.clone(), pipeline)
 }
