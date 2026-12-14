@@ -3636,8 +3636,9 @@ impl NodeGraphMessageHandler {
 			});
 		errors.extend(warnings);
 
+		let fed = |node| network_interface.fed_input(&InputConnector::primary_input(node), breadcrumb_network_path).node_id().unwrap_or(node);
 		let mut shown = HashSet::new();
-		errors.into_iter().filter(|(node, _)| shown.insert(*node)).collect()
+		errors.into_iter().map(|(node, text)| (fed(node), text)).filter(|(node, _)| shown.insert(*node)).collect()
 	}
 
 	/// Sends the Layers panel the details of the given layers, which it needs only for the rows it has in view.

@@ -352,7 +352,11 @@ impl NodeNetworkInterface {
 	/// The nodes to copy or duplicate for a selection. A dot is part of a wire and can't exist on its own, so the selected dots are dropped,
 	/// and every dot on a wire between two of the kept nodes is added, selected or not, so the copies stay wired together.
 	pub fn selection_with_bridging_dots(&self, selected: Vec<NodeId>, network_path: &[NodeId]) -> Vec<NodeId> {
-		let mut kept = selected.into_iter().filter(|node_id| !self.is_redirect_dot(node_id, network_path)).collect::<Vec<_>>();
+		let mut kept = selected.into_iter().filter(|node_id| !self.is_wire_part(node_id, network_path)).collect::<Vec<_>>();
+		let inputs_of = |node_id: NodeId| (0..self.number_of_inputs(&node_id, network_path)).map(move |index| InputConnector::node_at_index(node_id, index));
+		let wires = kept.iter().copied().flat_map(inputs_of).flat_map(|input| self.input_wires(&input, network_path));
+		let carried = wires.filter_map(|wire| wire.node_id()).filter(|node_id| !kept.contains(node_id)).collect::<HashSet<_>>();
+		kept.extend(carried);
 		let Some(network) = self.nested_network(network_path) else { return kept };
 		let kept_set = kept.iter().copied().collect::<HashSet<_>>();
 
@@ -404,6 +408,9 @@ impl NodeNetworkInterface {
 	pub fn copy_nodes<'a>(&'a self, new_ids: &'a HashMap<NodeId, NodeId>, network_path: &'a [NodeId]) -> impl Iterator<Item = (NodeId, NodeTemplate)> + 'a {
 		new_ids.iter().filter_map(move |(node_id, &new)| {
 			self.create_node_template(node_id, network_path).and_then(|mut node_template| {
+				if self.is_variadic_extend(node_id, network_path) {
+					return Some((new, self.map_ids(node_template, node_id, new_ids, network_path)));
+				}
 				let Some(position) = self.position(node_id, network_path) else {
 					log::error!("Could not get position in copy_nodes");
 					return None;
@@ -949,6 +956,10 @@ impl NodeNetworkInterface {
 
 	pub fn is_variadic_extend(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
 		matches!(self.implementation(node_id, network_path), Some(DocumentNodeImplementation::ProtoNode(identifier)) if *identifier == variadic_extend::IDENTIFIER)
+	}
+
+	pub fn is_wire_part(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
+		self.is_redirect_dot(node_id, network_path) || self.is_variadic_extend(node_id, network_path)
 	}
 
 	/// All artboard layers that participate in the scene, excluding disconnected Artboard nodes.

@@ -297,7 +297,7 @@ impl NodeNetworkInterface {
 	pub fn force_set_upstream_to_chain(&mut self, node_id: &NodeId, network_path: &[NodeId]) {
 		for upstream_id in &self.upstream_flow_back_from_nodes(vec![*node_id], network_path, FlowType::HorizontalFlow).collect::<Vec<_>>() {
 			if !self.is_layer(upstream_id, network_path)
-				&& !self.is_redirect_dot(upstream_id, network_path)
+				&& !self.is_wire_part(upstream_id, network_path)
 				&& self
 					.outward_wires(network_path)
 					.is_some_and(|outward_wires| outward_wires.get(&OutputConnector::primary_output(*upstream_id)).is_some_and(|outward_wires| outward_wires.len() == 1))
@@ -312,7 +312,8 @@ impl NodeNetworkInterface {
 	}
 
 	pub(crate) fn unchain_upstream(&mut self, node_id: &NodeId, network_path: &[NodeId]) {
-		for upstream_id in &self.upstream_flow_back_from_nodes(vec![*node_id], network_path, FlowType::HorizontalFlow).collect::<Vec<_>>() {
+		let flow = self.upstream_flow_back_from_nodes(vec![*node_id], network_path, FlowType::HorizontalFlow);
+		for upstream_id in &flow.take_while(|upstream_id| !self.is_variadic_extend(upstream_id, network_path)).collect::<Vec<_>>() {
 			let Some(previous_position) = self.position(upstream_id, network_path) else {
 				log::error!("Could not get position in unchain_upstream");
 				return;
@@ -328,6 +329,9 @@ impl NodeNetworkInterface {
 	}
 
 	pub(crate) fn reposition_connected_upstream(&mut self, upstream_node_id: &NodeId, input_connector: &InputConnector, network_path: &[NodeId]) -> bool {
+		if self.is_variadic_extend(upstream_node_id, network_path) {
+			return true;
+		}
 		if self.position(upstream_node_id, network_path).is_none() {
 			log::error!("Could not get position of node {upstream_node_id} in reposition_connected_upstream");
 			return false;
@@ -872,6 +876,9 @@ impl NodeNetworkInterface {
 
 	/// Copies a node from a layer's chain so it can be inserted into a chain here or in another document.
 	pub fn copy_chain_node(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<ChainNodeCopy> {
+		if self.is_variadic_extend(node_id, network_path) {
+			return None;
+		}
 		// Placed where its original is until the chain it's inserted into positions it
 		let mut template = self.create_node_template(node_id, network_path)?;
 		template.node_type_metadata = NodeTypePersistentMetadata::node(self.position(node_id, network_path).unwrap_or_default());
@@ -906,7 +913,7 @@ impl NodeNetworkInterface {
 	pub fn layer_chain_nodes(&self, layer: NodeId, network_path: &[NodeId]) -> Vec<NodeId> {
 		self.upstream_flow_back_from_nodes(vec![layer], network_path, FlowType::HorizontalFlow)
 			.skip(1)
-			.take_while(|upstream_id| !self.is_layer(upstream_id, network_path))
+			.take_while(|upstream_id| !self.is_layer(upstream_id, network_path) && !self.is_variadic_extend(upstream_id, network_path))
 			.filter(|upstream_id| !self.is_redirect_dot(upstream_id, network_path))
 			.collect()
 	}
@@ -967,7 +974,7 @@ impl NodeNetworkInterface {
 				NodeInput::Import { import_index, .. } => *import_index < self.number_of_imports(network_path),
 				_ => false,
 			};
-			if source_exists {
+			if source_exists && !wired_input.as_node().is_some_and(|source| self.is_variadic_extend(&source, network_path)) {
 				reconnections.push((InputConnector::node_at_index(new_id, index), wired_input));
 			}
 		}
