@@ -127,6 +127,11 @@ pub enum NodeGraphMessage {
 		parent: LayerNodeIdentifier,
 		insert_index: usize,
 	},
+	MoveLayersToStack {
+		layers: Vec<LayerNodeIdentifier>,
+		parent: LayerNodeIdentifier,
+		insert_index: usize,
+	},
 	MoveNodeToChainStart {
 		node_id: NodeId,
 		parent: LayerNodeIdentifier,
@@ -395,6 +400,7 @@ impl NodeGraphMessage {
 			| Self::InsertDotOnWire { .. }
 			| Self::InsertDotOnOutput { .. }
 			| Self::MoveLayerToStack { .. }
+			| Self::MoveLayersToStack { .. }
 			| Self::MoveNodeToChainStart { .. }
 			| Self::MoveChainNodes { .. }
 			| Self::DuplicateChainNodes { .. }
