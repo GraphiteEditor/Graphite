@@ -29,8 +29,9 @@ mod filters;
 mod resample;
 mod resolve;
 
-pub use resolve::FineGrid;
-use resolve::{Laid, Resolved};
+use resolve::{FieldKind, Fields, Replay, Resolved};
+pub use resolve::{FineGrid, RenderPaint};
+use std::cell::RefCell;
 
 /// Blurs and spreads shorter than this, in pixels, leave no visible trace.
 pub const NEGLIGIBLE_LENGTH: f64 = 0.01;
@@ -195,8 +196,10 @@ pub struct EffectsPass<'a> {
 	drawn_paints: usize,
 	/// How much the fill fades the content but not the shadows and glows cast from it.
 	fill: f32,
-	/// What the effects cast from the content laid beneath it and within it, while recording.
-	recording: Option<Vec<Laid>>,
+	/// The fields reaching far across the content that the effects read, while recording them for a pass over finer pixels to resolve the same effects from.
+	recording: RefCell<Option<Fields>>,
+	/// The fields recorded by a pass over coarser pixels, which this one takes in place of those reaching farther than it can trust, while carrying out the same effect.
+	replay: Option<Replay>,
 }
 
 impl<'a> EffectsPass<'a> {
@@ -254,7 +257,8 @@ impl<'a> EffectsPass<'a> {
 			adjustments: Vec::new(),
 			drawn_paints: 0,
 			fill,
-			recording: None,
+			recording: RefCell::new(None),
+			replay: None,
 		}
 	}
 
@@ -573,7 +577,7 @@ impl<'a> EffectsPass<'a> {
 							None => lit(pass, rise, if shadow { BevelLighting::Shadow } else { BevelLighting::Highlight })?,
 						};
 						match soften >= NEGLIGIBLE_LENGTH {
-							true => blur_raster_shaped(&amount, soften, BlurShape::Tent, BlurSpace::Premultiplied, pass.pipeline),
+							true => pass.soften(&amount, soften),
 							false => Ok(amount),
 						}
 					};
@@ -890,12 +894,66 @@ impl<'a> EffectsPass<'a> {
 	}
 
 	/// The coverage of the content's silhouette (or of the area outside it, if `inverse`), cast by `offset` pixels.
+	/// While replaying a cast farther than this pass can trust what it holds, it's the coarser pass's, from the distance to its edge, so the edge stays as sharp as these pixels.
 	fn silhouette(&self, offset: DVec2, inverse: bool) -> Result<Raster<GPU>, NodeError> {
-		let input = RasterKernelInput {
-			raster: &self.full,
-			output_to_texel: DAffine2::from_translation(-offset),
+		let cast = |pass: &Self| {
+			let input = RasterKernelInput {
+				raster: &pass.full,
+				output_to_texel: DAffine2::from_translation(-offset),
+			};
+			run_raster_kernel(&CastSilhouette { inverse }, vec![input], pass.size, pass.pipeline)
 		};
-		run_raster_kernel(&CastSilhouette { inverse }, vec![input], self.size, self.pipeline)
+
+		if let Some(replay) = &self.replay {
+			return match replay.take(FieldKind::Silhouette) {
+				Some(coarse) if offset.length() > replay.trust => {
+					let distance = self.upsample(&coarse, replay.to_coarse)?;
+					self.run(&CoverageOfDistance { scale: replay.scale() as f32 }, &[&distance])
+				}
+				_ => cast(self),
+			};
+		}
+
+		let silhouette = cast(self)?;
+		if let Some(recording) = self.recording.borrow_mut().as_mut() {
+			// Only the distance near the edge matters, beyond which the coverage is whole or none
+			let nearest = self.flood(&silhouette, 2., false)?;
+			recording.push((FieldKind::Silhouette, self.run(&SeedDistance {}, &[&nearest])?));
+		}
+		Ok(silhouette)
+	}
+
+	/// The `coverage` softened by a tent `radius` pixels wide, as shadows, glows, and bevels soften theirs.
+	fn soften(&self, coverage: &Raster<GPU>, radius: f64) -> Result<Raster<GPU>, NodeError> {
+		self.field(FieldKind::Softened, radius, |pass| {
+			blur_raster_shaped(coverage, radius, BlurShape::Tent, BlurSpace::Premultiplied, pass.pipeline)
+		})
+	}
+
+	/// The field `compute` gives, reaching `reach` pixels across the content, recorded while recording.
+	/// While replaying, the recorded field of the `kind` from the coarser pass sampled over these pixels instead, if it reaches farther than this pass can trust what it holds.
+	fn field(&self, kind: FieldKind, reach: f64, compute: impl FnOnce(&Self) -> Result<Raster<GPU>, NodeError>) -> Result<Raster<GPU>, NodeError> {
+		if let Some(replay) = &self.replay {
+			return match replay.take(kind) {
+				Some(coarse) if reach > replay.trust => self.upsample(&coarse, replay.to_coarse),
+				_ => compute(self),
+			};
+		}
+
+		let field = compute(self)?;
+		if let Some(recording) = self.recording.borrow_mut().as_mut() {
+			recording.push((kind, field.clone()));
+		}
+		Ok(field)
+	}
+
+	/// The coarser `image` sampled smoothly over these pixels, which `to_coarse` places among its texels.
+	fn upsample(&self, image: &Raster<GPU>, to_coarse: DAffine2) -> Result<Raster<GPU>, NodeError> {
+		let input = RasterKernelInput {
+			raster: image,
+			output_to_texel: to_coarse,
+		};
+		run_raster_kernel(&Upsample {}, vec![input], self.size, self.pipeline)
 	}
 
 	/// The strength from 0 to 1 of a shadow or glow cast from a `silhouette`'s coverage before its range and contour shape it, shaped for PSD interop:
@@ -919,7 +977,7 @@ impl<'a> EffectsPass<'a> {
 			strength = self.grow(&strength, grow)?;
 		}
 		if tent >= NEGLIGIBLE_LENGTH {
-			strength = blur_raster_shaped(&strength, tent, BlurShape::Tent, BlurSpace::Premultiplied, self.pipeline)?;
+			strength = self.soften(&strength, tent)?;
 		}
 		Ok(strength)
 	}
@@ -961,14 +1019,6 @@ impl<'a> EffectsPass<'a> {
 
 	/// Stacks a premultiplied `tinted` image over what lies beneath the content so far by `blend_mode`, hidden behind the content where it covers it if `knocks_out`.
 	fn accumulate_tinted(&mut self, tinted: Raster<GPU>, blend_mode: BlendMode, knocks_out: bool) -> Result<(), NodeError> {
-		if let Some(recording) = &mut self.recording {
-			recording.push(Laid::Beneath {
-				tinted: tinted.clone(),
-				blend_mode,
-				knocks_out,
-			});
-		}
-
 		// The faded content shows what lies beneath through it, which a knockout hides where the content covers it at full strength
 		let mut tinted = tinted;
 		if knocks_out && self.fill < 1. {
@@ -997,10 +1047,6 @@ impl<'a> EffectsPass<'a> {
 
 	/// Places a premultiplied `tinted` image over both the full-strength content and the faded fill, within the content, mixed with its colors by `blend_mode`.
 	fn shade_within_tinted(&mut self, tinted: &Raster<GPU>, blend_mode: BlendMode) -> Result<(), NodeError> {
-		if let Some(recording) = &mut self.recording {
-			recording.push(Laid::Within { tinted: tinted.clone(), blend_mode });
-		}
-
 		let kernel = CompositeWithin { blend_mode };
 		if let Some(filled) = &self.filled {
 			self.filled = Some(self.run(&kernel, &[filled, tinted, &self.full])?);
@@ -1026,7 +1072,7 @@ impl<'a> EffectsPass<'a> {
 
 		if technique == BevelTechnique::Smooth {
 			let (_, tent) = grow_and_tent(span, 0.);
-			return Ok((blur_raster_shaped(&silhouette, tent, BlurShape::Tent, BlurSpace::Premultiplied, self.pipeline)?, span));
+			return Ok((self.soften(&silhouette, tent)?, span));
 		}
 
 		// For PSD interop, the slope continues through the edge from 0 at the first pixel outside, and levels off a pixel past its span having risen half the span.
@@ -1056,7 +1102,32 @@ impl<'a> EffectsPass<'a> {
 
 	/// Each texel's offset to the nearest texel across the edge of the shapes in `coverage`: outside them if `inward`, or inside them otherwise, in the layout [`JumpFloodStep`] keeps.
 	/// Jump flooding finds them in a pass for each halving of a step that starts past `reach`, so farther texels may find none.
+	/// While replaying, those farther than this pass can trust what it holds are found among the coarser pass's pixels, so only their distance is kept.
 	fn nearest_seeds(&self, coverage: &Raster<GPU>, reach: f64, inward: bool) -> Result<Raster<GPU>, NodeError> {
+		if let Some(replay) = &self.replay {
+			let local = self.flood(coverage, reach.min(replay.trust), inward)?;
+			return match replay.take(FieldKind::Distance) {
+				Some(coarse) if reach > replay.trust => {
+					let coarse = self.upsample(&coarse, replay.to_coarse)?;
+					let kernel = MergeSeeds {
+						scale: replay.scale() as f32,
+						trust: replay.trust as f32,
+					};
+					self.run(&kernel, &[&local, &coarse])
+				}
+				_ => Ok(local),
+			};
+		}
+
+		let nearest = self.flood(coverage, reach, inward)?;
+		if let Some(recording) = self.recording.borrow_mut().as_mut() {
+			recording.push((FieldKind::Distance, self.run(&SeedDistance {}, &[&nearest])?));
+		}
+		Ok(nearest)
+	}
+
+	/// Each texel's offset to the nearest seed in `coverage` within about `reach`, as [`Self::nearest_seeds`] finds them among these pixels alone.
+	fn flood(&self, coverage: &Raster<GPU>, reach: f64, inward: bool) -> Result<Raster<GPU>, NodeError> {
 		let mut nearest = self.run(&JumpFloodSeed { inward }, &[coverage])?;
 
 		let mut step = (reach.max(0.).ceil() as u32 + 1).next_power_of_two() as i32;

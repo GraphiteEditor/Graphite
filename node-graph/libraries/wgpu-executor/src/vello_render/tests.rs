@@ -646,6 +646,52 @@ fn zooming_far_in_keeps_the_content_sharp_under_every_layer_style() {
 }
 
 #[test]
+fn zooming_far_in_keeps_the_hard_edges_of_what_effects_cast_sharp() {
+	use core_types::Color as GraphicColor;
+	use core_types::blending::BlendMode;
+	use glam::DVec2;
+	use graphic_types::vector_types::vector::style::StrokeAlign;
+	use graphic_types::{EffectOperation, GlowSource};
+
+	let size = UVec2::new(1024, 1024);
+	let black = GraphicColor::BLACK;
+	let outline = EffectOperation::Outline {
+		paint: GraphicColor::RED.into(),
+		blend_mode: BlendMode::Normal,
+		weight: 5.,
+		align: StrokeAlign::Outside,
+		contour_gradient: false,
+	};
+	// Each with an edge 5 units from the square's left edge, outside it or (at a positive place) inside it
+	let cases = [
+		("a glow hardened by its spread", outer_glow(GraphicColor::RED, 100., 5.), -5.),
+		("a hard drop shadow cast far", drop_shadow(black, DVec2::new(-5., 0.), 0., 0.), -5.),
+		("an outline", outline, -5.),
+		("an inner glow hardened by its choke", inner_glow(black, GlowSource::Edge, 100., 5.), 5.),
+	];
+
+	// Zoomed in so far that the effects reach past the most pixels rendered at full resolution, with the effect's edge crossing the view's middle,
+	// where it lies between even stretches either side over no more than two pixels, close to where it should
+	for zoom in [512., 4096.] {
+		for (name, effect, place) in &cases {
+			let view = DAffine2::from_translation(DVec2::new(512.5 - place * zoom, 512. - 50. * zoom)) * DAffine2::from_scale(DVec2::splat(zoom));
+			let Some(pixels) = render_square_with_effects_in_view(vec![effect.clone()], 1., 0., 100., size, view) else {
+				return;
+			};
+			let row: Vec<[u8; 4]> = (480..545).map(|x| pixel(&pixels, size, x, 512)).collect();
+			let differs = |a: [u8; 4], b: [u8; 4]| (0..4).map(|channel| a[channel].abs_diff(b[channel])).max().unwrap();
+			let (first, last) = (row[0], row[row.len() - 1]);
+			assert!(differs(first, last) > 200, "{name} at zoom {zoom} shows no edge: {row:?}");
+
+			let between = row.iter().filter(|&&color| differs(color, first) > 12 && differs(color, last) > 12).count();
+			assert!(between <= 2, "{name} at zoom {zoom} spreads its edge over {between} pixels: {row:?}");
+			let edge = 480 + row.iter().position(|&color| differs(color, last) < differs(color, first)).unwrap();
+			assert!(edge.abs_diff(512) <= 16, "{name} at zoom {zoom} places its edge at pixel {edge}: {row:?}");
+		}
+	}
+}
+
+#[test]
 fn precise_and_gradient_glows_fall_off_as_they_should() {
 	use core_types::Color as GraphicColor;
 	use graphic_types::vector_types::gradient::{Gradient, GradientStop};

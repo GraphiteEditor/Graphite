@@ -848,3 +848,48 @@ impl RasterKernel for Upsample {
 		Wgsl::function(include_str!("wgsl/effect_upsample.wgsl"))
 	}
 }
+
+gpu_params! {
+	/// Each texel's distance to the edge of its nearest seed, from a finished jump flood, with whether it found one, as fields that can be sampled between texels.
+	#[derive(Clone)]
+	pub struct SeedDistance {}
+}
+
+impl RasterKernel for SeedDistance {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_seed_distance.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// The nearest seeds of a jump flood (input 0) within `trust` texels, and beyond them the distance to the edge from a coarser [`SeedDistance`] (input 1) sampled over the same texels,
+	/// scaled by `scale` into them, in the layout jump flooding keeps.
+	#[derive(Clone)]
+	pub struct MergeSeeds {
+		pub scale: f32,
+		pub trust: f32,
+	}
+}
+
+impl RasterKernel for MergeSeeds {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_merge_seeds.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// The coverage of shapes from the distance to their edge as [`SeedDistance`] gives it, sampled from coarser texels and scaled by `scale` into these, antialiased across one texel.
+	#[derive(Clone)]
+	pub struct CoverageOfDistance {
+		pub scale: f32,
+	}
+}
+
+impl RasterKernel for CoverageOfDistance {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_coverage_of_distance.wgsl"))
+	}
+}
