@@ -1654,7 +1654,7 @@ mod test_shape_tool {
 	use glam::DAffine2;
 	use graph_craft::document::NodeInput;
 	use graph_craft::document::value::TaggedValue;
-	use graphene_std::vector::algorithms::shapes::{calculate_growth_factor, heart_bezpath};
+	use graphene_std::vector::algorithms::shapes::{SpiralCurve, heart_bezpath};
 	use graphene_std::vector::generator_nodes::arc;
 	use graphene_std::vector::misc::{SpiralType, point_to_dvec2};
 	use kurbo::{Affine, CubicBez, ParamCurve, PathEl, PathSeg};
@@ -2213,12 +2213,17 @@ mod test_shape_tool {
 		let layer = draw_shape(&mut editor, ShapeType::Spiral, DVec2::new(300., 300.), DVec2::new(360., 300.)).await;
 
 		let turns_and_growth_factor_of = |document: &DocumentMessageHandler| {
-			let (spiral_type, _, inner_radius, outer_radius, turns, _) = extract_spiral_parameters(layer, document).expect("the spiral should have its parameters");
-			(turns, calculate_growth_factor(inner_radius, turns, outer_radius, spiral_type))
+			let (spiral_type, start_angle, inner_radius, outer_radius, turns, _) = extract_spiral_parameters(layer, document).expect("the spiral should have its parameters");
+			(turns, SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, start_angle.to_radians()).growth_factor)
+		};
+		let end_of = |document: &DocumentMessageHandler| {
+			let to_viewport = document.metadata().transform_to_viewport(layer);
+			calculate_spiral_endpoints(layer, document, to_viewport, TAU).expect("the spiral should have an end")
 		};
 		let (turns, growth_factor) = turns_and_growth_factor_of(editor.active_document());
+		let end = end_of(editor.active_document());
 
-		// The start lands on a whole turn fewer, and the outer radius shrinks so the spiral keeps winding as it did
+		// The start lands on a whole turn fewer, and the inner radius grows so the rest of the spiral stays where it was
 		let whole = turns.ceil() - 1.;
 		let last = turn_spiral_start(&mut editor, layer, turns - (whole + 0.01)).await;
 
@@ -2228,6 +2233,9 @@ mod test_shape_tool {
 			(dragged_growth_factor - growth_factor).abs() < 1e-9,
 			"the growth factor is {dragged_growth_factor} rather than {growth_factor}"
 		);
+
+		let dragged_end = end_of(editor.active_document());
+		assert!(dragged_end.distance(end) < 1e-6, "the far end moved from {end} to {dragged_end}");
 
 		editor.left_mouseup(last.x, last.y, ModifierKeys::empty()).await;
 	}

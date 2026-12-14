@@ -5,7 +5,7 @@ use crate::wrapper::messages::{DataTransfer, DesktopWrapperMessage};
 pub(crate) enum AppEvent {
 	UiUpdate(wgpu::Texture),
 	CursorChange(Cursor),
-	WebCommunicationInitialized,
+	UiInitialized,
 	DesktopWrapperMessage(DesktopWrapperMessage),
 	ViewportTexture(Option<Texture>),
 	ClipboardRead,

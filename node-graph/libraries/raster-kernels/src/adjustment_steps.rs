@@ -30,11 +30,12 @@ pub enum StepKind {
 	ColorLookup,
 	ColorOverlay,
 	Solarize,
+	ShuffleChannels,
 }
 
 impl StepKind {
 	/// Every kind, in the order of their codes.
-	pub const ALL: [StepKind; 21] = [
+	pub const ALL: [StepKind; 22] = [
 		StepKind::Desaturate,
 		StepKind::GammaCorrection,
 		StepKind::MakeOpaque,
@@ -56,6 +57,7 @@ impl StepKind {
 		StepKind::ColorLookup,
 		StepKind::ColorOverlay,
 		StepKind::Solarize,
+		StepKind::ShuffleChannels,
 	];
 
 	/// The number a step's header holds for its kind, which the shader picks the step's function by.
@@ -214,6 +216,7 @@ mod tests {
 	use core_types::Color;
 	use core_types::list::Item;
 	use graphene_resource::Resource;
+	use graphic_types::adjustment::{ChannelShuffle, ChannelSource};
 	use vector_types::Gradient;
 
 	#[test]
@@ -269,6 +272,9 @@ mod tests {
 				opacity: 50.,
 			},
 			Adjustment::Solarize,
+			// An identity shuffle changes no color, so it leaves no step
+			Adjustment::ShuffleChannels(Default::default()),
+			Adjustment::ShuffleChannels(ChannelShuffle::from_sources([ChannelSource::Alpha, ChannelSource::Red, ChannelSource::Zero, ChannelSource::One])),
 		];
 		let steps = AdjustmentSteps::encode(&run.iter().collect::<Vec<_>>());
 

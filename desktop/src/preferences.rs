@@ -1,7 +1,11 @@
 use graphite_desktop_wrapper::messages::Preferences;
 use wgpu::PresentMode;
 
-use crate::ui::Acceleration;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Acceleration {
+	Auto,
+	Disabled,
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct DesktopPreferences {

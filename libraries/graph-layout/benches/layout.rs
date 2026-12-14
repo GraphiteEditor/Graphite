@@ -1,6 +1,6 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use glam::IVec2;
-use graph_layout::{Drag, Graph, Layout, Node, NodeIndex, NodeKind, Placement, Wire};
+use graph_layout::{Drag, Graph, Layout, Node, NodeIndex, NodeKind, OnContact, Placement, Wire};
 use std::hint::black_box;
 
 const SIZES: [u32; 3] = [1_000, 10_000, 100_000];
@@ -27,6 +27,7 @@ fn node(placement: Placement) -> Node {
 		size: IVec2::new(5, 3),
 		chainable: true,
 		held: false,
+		clears_above: None,
 	}
 }
 
@@ -118,7 +119,7 @@ fn bench_drag(criterion: &mut Criterion) {
 	for size in [1_000, 10_000] {
 		let graph = stacked_layers(size);
 		let bottom_layer = NodeIndex::from(4 * (size / 4 - 1));
-		let mut warm = Drag::new(graph.clone(), Layout::new(&graph), vec![bottom_layer], false);
+		let mut warm = Drag::new(graph.clone(), Layout::new(&graph), vec![bottom_layer], OnContact::Push);
 		let _ = warm.moved(IVec2::new(0, -40));
 
 		for (name, offset) in [("one_row_further", IVec2::new(0, -41)), ("back", IVec2::new(0, -20)), ("sideways", IVec2::new(5, -40))] {

@@ -12,7 +12,7 @@ use rand::seq::SliceRandom;
 use raster_kernels::value_effects;
 use raster_types::{CPU, GPU, Raster};
 use std::cmp::Ordering;
-use vector_types::gradient::{GradientForm, GradientHueDirection, GradientInterpolation, GradientSpace, GradientSpread};
+use vector_types::gradient::{GradientHueDirection, GradientInterpolation, GradientSpace, GradientSpread};
 use vector_types::{Gradient, ReferencePoint};
 
 /// Returns the list with the item at the specified index removed.
@@ -649,7 +649,6 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 		List<Generator>,
 		List<Artboard>,
 		List<BlendMode>,
-		List<GradientForm>,
 		List<GradientSpread>,
 	)]
 	content: List<T>,
@@ -801,24 +800,6 @@ fn read_attribute_blend_mode(
 	let mut result = List::with_capacity(content.len());
 	for index in 0..content.len() {
 		let Some(value) = content.attribute::<BlendMode>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `GradientForm` attribute from the input list, outputting each value as an element of a new `GradientForm[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_gradient_form(
-	_: impl Ctx,
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<GradientForm> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<GradientForm>(&name, index) else { continue };
 		result.push(Item::new_from_element(*value));
 	}
 	result
@@ -1161,7 +1142,9 @@ fn flatten_gradient(_: impl Ctx, content: List<Graphic>) -> List<Gradient> {
 /// Constructs a gradient from a `Color[]`, where each color becomes a gradient stop. A `position` attribute on the colors places their stops along the ramp and a `midpoint` attribute skews each transition, while colors carrying neither are distributed evenly across the 0 to 1 range.
 #[node_macro::node(category("Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
 fn colors_to_gradient(_: impl Ctx, colors: List<Graphic>) -> Item<Gradient> {
-	Item::new_from_element(Gradient::from(colors.into_flattened_list::<Color>()))
+	// Each color's own effects and opacity go into it before it becomes a stop
+	let colors: List<Color> = colors.into_flattened_list::<Color>().into_iter().map(value_effects::evaluate_color_parameter).collect();
+	Item::new_from_element(Gradient::from(colors))
 }
 
 /// Unwraps a gradient into a `Color[]` of its stops, keeping any `position` and `midpoint` attributes that place them along the ramp. Attributes belonging to the gradient as a whole (like spread and interpolation), rather than its individual color stops, are not preserved.
@@ -1441,5 +1424,19 @@ mod test {
 		let mut expected = Gradient::from(vec![Color::BLACK.with_alpha(0.), Color::WHITE]);
 		expected.set_positions(&[0.25, 0.75]);
 		assert_eq!(colors_to_gradient((), embed_colors(colors)).element(), &expected, "each stop should keep its place");
+	}
+
+	#[test]
+	fn colors_to_gradient_carries_out_each_colors_effects_and_opacity() {
+		use core_types::ATTR_OPACITY;
+		use graphic_types::{Adjustment, EffectOperation};
+
+		let inverted = Item::new_from_element(Color::BLACK).with_attribute(ATTR_EFFECTS, Effects::from_operations([EffectOperation::Adjustment(Adjustment::Invert)]));
+		let half_opacity = Item::new_from_element(Color::RED).with_attribute(ATTR_OPACITY, 0.5_f64);
+		let colors: List<Color> = [inverted, half_opacity].into_iter().collect();
+
+		let gradient = colors_to_gradient((), embed_colors(colors));
+		let expected = Gradient::from(vec![Color::WHITE, Color::RED.with_alpha(0.5)]);
+		assert_eq!(gradient.element(), &expected, "the inverted black should become a white stop, and the half-opaque red a half-alpha one");
 	}
 }

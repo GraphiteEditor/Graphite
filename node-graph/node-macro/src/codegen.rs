@@ -28,10 +28,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 	} = parsed;
 	let core_types = crate_ident.gcore()?;
 
-	let category = attributes
-		.category
-		.as_ref()
-		.expect("The 'category' attribute is required and should be checked during parsing, but was not found during codegen");
+	let category = attributes.category.as_ref().map(syn::LitStr::value).unwrap_or_default();
 	let mod_name = format_ident!("_{}_mod", mod_name);
 
 	let display_name = match &attributes.display_name.as_ref() {
@@ -316,6 +313,13 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		.map(|field| {
 			let constant = field.constant;
 			quote!(#constant)
+		})
+		.collect();
+	let baked: Vec<_> = regular_fields
+		.iter()
+		.map(|field| {
+			let baked = field.baked;
+			quote!(#baked)
 		})
 		.collect();
 
@@ -839,6 +843,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		forwards_input,
 		inject_scope,
 		adapter,
+		transient,
 		..
 	} = attributes.flags;
 	let adapter = match adapter {
@@ -1060,6 +1065,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 						inject_scope: #inject_scope,
 						asynchronous: #asynchronous,
 						adapter: #adapter,
+						transient: #transient,
 					},
 					version: #version,
 					output_fields: #output_fields,
@@ -1085,6 +1091,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 								multiline: #multiline,
 								progression: #progression,
 								constant: #constant,
+								baked: #baked,
 							},
 						)*
 					],

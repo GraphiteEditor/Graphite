@@ -31,7 +31,7 @@ fn content_with_layer_fade(@builtin(position) position: vec4<f32>) -> @location(
 	return vec4<f32>(textureLoad(secondary, pixel, 0).r, 0., 0., textureLoad(source, pixel, 0).a);
 }
 
-// The alpha at or below which a feather counts content as absent, matching `FEATHER_FOOTPRINT_ALPHA`
+// The alpha at or below which a feather counts content as absent, half an 8-bit level, so the faint tail of a blur doesn't count as content
 const FEATHER_FOOTPRINT_ALPHA: f32 = 0.5 / 255.;
 
 // The coverage of the area outside the footprint of the content in `source`, with its edge falling within the texels bordering it by their alpha relative to the largest beside them
@@ -61,7 +61,7 @@ fn feather_outside(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
 }
 
 // How much the footprint eroded by `values.x` texels covers each texel, given its distance to the area outside the footprint plus half a texel in `source`,
-// relative to its own coverage of the footprint (one less the outside coverage in `secondary`), matching the CPU's `erode`
+// relative to its own coverage of the footprint (one less the outside coverage in `secondary`)
 @fragment
 fn feather_erode(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -70,7 +70,7 @@ fn feather_erode(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
 	return vec4<f32>(select(eroded, min(eroded / coverage, 1.), coverage > 0.));
 }
 
-// The luminance of a masked radius blur's map in `source`, premultiplied, rounded to its 8-bit code to match `masked_radius_blur_code`, or with `values.x` 1 unrounded for a box blur
+// The luminance of a masked radius blur's map in `source`, premultiplied, rounded to its 8-bit code, or with `values.x` 1 unrounded for a box blur
 @fragment
 fn masked_radius_blur_luminance(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let map = textureLoad(source, vec2<i32>(position.xy), 0);
@@ -170,7 +170,7 @@ fn continued_span(part: i32, start: i32, end: i32, size: i32) -> vec3<i32> {
 	return vec3<i32>(inner_start, inner_end, 1);
 }
 
-// The two channels' counts over the texels from `start` up to `end`, with those past the edges repeating the nearest edge texel, matching the CPU's `counts_continued`
+// The two channels' counts over the texels from `start` up to `end`, with those past the edges repeating the nearest edge texel
 fn counts_continued(start: vec2<i32>, end: vec2<i32>) -> vec2<f32> {
 	let size = vec2<i32>(textureDimensions(content));
 
@@ -188,7 +188,7 @@ fn counts_continued(start: vec2<i32>, end: vec2<i32>) -> vec2<f32> {
 	return counts;
 }
 
-// Box blurs two channels of each texel by its own half width, the fraction of the radius `values.xy` in texels its luminance in `secondary` gives, matching the CPU's `variable_box_blur`.
+// Box blurs two channels of each texel by its own half width, the fraction of the radius `values.xy` in texels its luminance in `secondary` gives.
 // The first pass (`values.w` 0) blurs red and green, and the second blue and alpha, taking red and green from the first in `source`, encoding to gamma with `amount` 1.
 // The running sums in `content` count in `values.z` steps, and texels of no luminance keep their color from `source`.
 @fragment

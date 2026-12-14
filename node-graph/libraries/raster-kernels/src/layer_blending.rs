@@ -1,15 +1,9 @@
-//! Blends a layer onto those beneath it by a blend mode, with the W3C Compositing and Blending formulas on gamma-encoded colors, as SVG and the GPU's layers blend.
+//! Blends a pixel of a layer onto those beneath it by a blend mode, with the W3C Compositing and Blending formulas on gamma-encoded colors, as SVG and the GPU's layers blend.
 //! The modes CSS lacks, which layers read what lies beneath to blend by, take the formulas the effects share (see [`crate::blending::blend_gamma`]).
 
-use crate::effect_kernels::Plane;
 use core_types::Color;
 use core_types::blending::{BlendMode, apply_blend_mode_at_strength, layer_fill_shown};
 use core_types::color::BLEND_EDGE_TOLERANCE;
-
-/// The premultiplied gamma-encoded `layer` blended by the mode onto the layers `below` it. O(width × height).
-pub fn blend_layer(layer: &Plane<[f32; 4]>, below: &Plane<[f32; 4]>, blend_mode: BlendMode) -> Plane<[f32; 4]> {
-	layer.zip(below, |source, backdrop| blend_pixel(source, backdrop, blend_mode))
-}
 
 /// One premultiplied pixel blended onto another: its color mixes toward the blend of both as far as the backdrop covers it, and it then composites over the backdrop.
 pub fn blend_pixel(source: [f32; 4], backdrop: [f32; 4], blend_mode: BlendMode) -> [f32; 4] {

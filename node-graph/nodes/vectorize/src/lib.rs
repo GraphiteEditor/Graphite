@@ -9,7 +9,6 @@ use core_types::runtime::Runtime;
 use core_types::{ATTR_TRANSFORM, CacheHash, Ctx, Poll, RuntimeHandle, SourceId};
 use glam::{DAffine2, DVec2};
 use graphic_types::Graphic;
-use raster_kernels::evaluate_raster_effects;
 use raster_types::{CPU, Raster};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
@@ -42,6 +41,7 @@ const BROWSER_MAX_MEGABYTES: f64 = 1000.;
 fn vectorize(
 	_: impl Ctx,
 	/// The image to trace.
+	#[baked]
 	image: Item<Raster<CPU>>,
 	/// How much detail to keep, as a multiple of the default level read from how busy the image is. Higher values spend more segments on smaller features.
 	#[default(1.)]
@@ -118,9 +118,7 @@ fn trace_slice(image: &Item<Raster<CPU>>, detail: f64, tolerance: f64, stages: o
 	(detail.to_bits(), tolerance.to_bits(), max_pixels).hash(&mut hasher);
 	[stages.translucency, stages.strokes, stages.primitives, stages.effects, stages.instancing, stages.path_gradients].hash(&mut hasher);
 
-	// The image's effects are carried out once for the whole trace, rather than on each slice
 	let start = || {
-		let image = evaluate_raster_effects(image.clone());
 		let raster = image.element();
 		let (width, height) = (raster.width as usize, raster.height as usize);
 		let image_transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);

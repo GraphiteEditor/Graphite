@@ -1,0 +1,33 @@
+[package]
+name = "graph-ui-types"
+description = "The rows, scene and metrics of the node graph UI"
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+serde = ["dep:serde"]
+wasm = ["dep:tsify", "dep:wasm-bindgen"]
+
+[dependencies]
+# Local dependencies
+core-types = { workspace = true }
+dyn-any = { workspace = true }
+graph-layout = { workspace = true }
+graphene-hash = { workspace = true }
+graphic-types = { workspace = true }
+
+# Workspace dependencies
+glam = { workspace = true }
+serde = { workspace = true, optional = true }
+tsify = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }

@@ -52,6 +52,7 @@ pub(crate) struct NodeFlags {
 	pub(crate) skip_impl: bool,
 	/// Whether the node refuses placeholder data.
 	pub(crate) no_partial: bool,
+	pub(crate) transient: bool,
 	/// Set on the `Destructure` derive's generated extractor nodes, which take the struct rather than an `Item` or `List`. Not parsed from source.
 	pub(crate) destructure_extractor: bool,
 	/// Whether type resolution may insert this node on an edge, and how it changes the wire.
@@ -145,6 +146,7 @@ pub struct ParsedField {
 	pub multiline: bool,
 	pub progression: bool,
 	pub constant: bool,
+	pub baked: bool,
 	pub is_data_field: bool,
 }
 
@@ -178,6 +180,7 @@ impl ParsedField {
 			multiline: false,
 			progression: false,
 			constant: false,
+			baked: false,
 			is_data_field: false,
 		}
 	}
@@ -626,13 +629,19 @@ impl Parse for NodeFnAttributes {
 				// Example usage:
 				// #[node_macro::node(..., no_partial, ...)]
 				"no_partial" => set_flag(&mut flags.no_partial, meta, "no_partial")?,
+				// Marks a node that only code inserts into networks at runtime, so users never place it and documents never store it.
+				// It replaces 'category', keeps the node out of the node catalog, and exempts it from versions and migrations.
+				//
+				// Example usage:
+				// #[node_macro::node(transient, ...)]
+				"transient" => set_flag(&mut flags.transient, meta, "transient")?,
 				_ => {
 					return Err(Error::new_spanned(
 						meta,
 						indoc!(
 							r#"
 							Unsupported attribute in `node`.
-							Supported attributes are 'category', 'name', 'icon', 'path', 'skip_impl', 'inspector', 'cfg', 'memoize', 'footprint_invariant', 'forwards_input', 'adapter', 'inject_scope', 'placeholder', 'no_partial', and 'version'.
+							Supported attributes are 'category', 'name', 'icon', 'path', 'skip_impl', 'inspector', 'cfg', 'memoize', 'footprint_invariant', 'forwards_input', 'adapter', 'inject_scope', 'placeholder', 'no_partial', 'transient', and 'version'.
 							Example usage:
 							#[node_macro::node(..., name("Test Node"), ...)]
 							"#
@@ -642,17 +651,28 @@ impl Parse for NodeFnAttributes {
 			}
 		}
 
-		if category.is_none() {
-			return Err(Error::new_spanned(
-				nested,
-				indoc!(
-					r#"
-					The attribute 'category' is required.
-					Example usage:
-					#[node_macro::node(..., category("Value"), ...)]
-					"#,
-				),
-			));
+		match (&category, flags.transient) {
+			(Some(category), true) => {
+				return Err(Error::new_spanned(category, "The attributes 'transient' and 'category' cannot be combined"));
+			}
+			(None, false) => {
+				return Err(Error::new_spanned(
+					nested,
+					indoc!(
+						r#"
+						One of the attributes 'category' or 'transient' is required.
+						Example usage:
+						#[node_macro::node(..., category("Value"), ...)]
+						"#,
+					),
+				));
+			}
+			_ => {}
+		}
+		if flags.transient
+			&& let Some(version) = nested.iter().find(|meta| meta.path().is_ident("version"))
+		{
+			return Err(Error::new_spanned(version, "The attributes 'transient' and 'version' cannot be combined"));
 		}
 
 		Ok(NodeFnAttributes {
@@ -742,6 +762,9 @@ fn parse_inputs(inputs: &Punctuated<FnArg, Comma>) -> syn::Result<(Input, Vec<Pa
 				}
 				if extract_attribute(attrs, "expose").is_some() {
 					return Err(Error::new_spanned(&attrs[0], "Call argument cannot be exposed".to_string()));
+				}
+				if let Some(baked) = extract_attribute(attrs, "baked") {
+					return Err(Error::new_spanned(baked, "Call argument cannot be #[baked]"));
 				}
 				let pat_ident = match (**pat).clone() {
 					Pat::Ident(pat_ident) => pat_ident,
@@ -904,6 +927,9 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 	// The `#[constant]` marker makes the compiler reject inputs not fed by a value known at compile time
 	let constant = extract_attribute(attrs, "constant").is_some();
 
+	// The `#[baked]` marker has the compiler carry out the effects pending on the input's image before the node gets it
+	let baked = extract_attribute(attrs, "baked").is_some();
+
 	// Gives a synchronous node its `SourceId`, as async nodes get it, so it can bump its own generation
 	let source_id = extract_attribute(attrs, "source_id").is_some();
 
@@ -953,6 +979,18 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 		return Err(Error::new_spanned(
 			&pat_ident,
 			"Parameters named with a leading `_` cannot be exposed (#[expose]). They are internal state, which is never exposed to the graph",
+		));
+	}
+	if baked && (is_data_field || scope.is_some() || source_id || node_path) {
+		return Err(Error::new_spanned(
+			&pat_ident,
+			"Only inputs wired in the graph can be #[baked], not #[data], #[scope], #[source_id], or #[node_path] ones",
+		));
+	}
+	if baked && ty.to_token_stream().to_string().replace(' ', "") != "Item<Raster<CPU>>" {
+		return Err(Error::new_spanned(
+			&pat_ident,
+			"#[baked] applies to `Item<Raster<CPU>>` inputs, the only type with effects to carry out so far",
 		));
 	}
 
@@ -1089,6 +1127,7 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 			multiline,
 			progression,
 			constant,
+			baked,
 			is_data_field,
 		})
 	} else {
@@ -1141,6 +1180,7 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 			multiline,
 			progression,
 			constant,
+			baked,
 			is_data_field,
 		})
 	}
@@ -1440,6 +1480,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1502,6 +1543,7 @@ mod tests {
 					multiline: false,
 					progression: false,
 					constant: false,
+					baked: false,
 					is_data_field: false,
 				},
 				ParsedField {
@@ -1526,6 +1568,7 @@ mod tests {
 					multiline: false,
 					progression: false,
 					constant: false,
+					baked: false,
 					is_data_field: false,
 				},
 			],
@@ -1589,6 +1632,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1655,6 +1699,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1724,6 +1769,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1764,6 +1810,28 @@ mod tests {
 
 		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), version(0)), input).unwrap_err().to_string();
 		assert!(error_message.contains("Versions start at 1"));
+	}
+
+	#[test]
+	fn test_transient() {
+		let input = quote!(
+			fn add(a: f64, b: f64) -> f64 {
+				a + b
+			}
+		);
+
+		let transient = parse_node_fn(quote!(transient, memoize), input.clone()).unwrap();
+		assert!(transient.attributes.flags.transient);
+		assert_eq!(transient.attributes.category, None);
+
+		let error_message = parse_node_fn(quote!(transient, category("Math: Arithmetic")), input.clone()).unwrap_err().to_string();
+		assert!(error_message.contains("'transient' and 'category' cannot be combined"));
+
+		let error_message = parse_node_fn(quote!(transient, version(2)), input.clone()).unwrap_err().to_string();
+		assert!(error_message.contains("'transient' and 'version' cannot be combined"));
+
+		let error_message = parse_node_fn(quote!(memoize), input).unwrap_err().to_string();
+		assert!(error_message.contains("One of the attributes 'category' or 'transient' is required"));
 	}
 
 	#[test]
@@ -1818,6 +1886,7 @@ mod tests {
 				multiline: false,
 				progression: false,
 				constant: false,
+				baked: false,
 				is_data_field: false,
 			}],
 			body: TokenStream2::new(),
@@ -1928,6 +1997,30 @@ mod tests {
 				#[constant]
 				cache: i32,
 			) -> i32 {
+				input
+			}
+		);
+		parse_node_fn(attr, input).unwrap();
+	}
+
+	#[test]
+	#[should_panic(expected = "#[baked] applies to `Item<Raster<CPU>>` inputs")]
+	fn test_baked_input_without_an_image() {
+		let attr = quote!(category("Invalid"));
+		let input = quote!(
+			fn invalid_node(_: impl Ctx, #[baked] input: Item<f64>) -> Item<f64> {
+				input
+			}
+		);
+		parse_node_fn(attr, input).unwrap();
+	}
+
+	#[test]
+	#[should_panic(expected = "Call argument cannot be #[baked]")]
+	fn test_baked_call_argument() {
+		let attr = quote!(category("Invalid"));
+		let input = quote!(
+			fn invalid_node(#[baked] _: impl Ctx, input: Item<f64>) -> Item<f64> {
 				input
 			}
 		);

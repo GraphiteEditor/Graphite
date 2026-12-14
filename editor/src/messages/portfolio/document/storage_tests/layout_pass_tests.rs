@@ -1,9 +1,11 @@
 //! Times laying out the demo artworks, building their click targets, and hit testing them, as the editor does on demand.
 
 use super::test_support::open_demo;
-use crate::messages::portfolio::document::utility_types::network_interface::{GlideOffsets, InputConnector, OutputConnector, Part};
-use crate::messages::portfolio::document::utility_types::wires::GraphWireStyle;
+use crate::messages::portfolio::document::utility_types::network_interface::Part;
 use glam::DVec2;
+use graph_ui::geometry::WireEnd;
+use graph_ui::router::route;
+use graph_ui::wire::WireStyle;
 use graphene_std::uuid::NodeId;
 use std::time::Instant;
 
@@ -18,38 +20,6 @@ const DEMOS: [&str; 8] = [
 	"valley-of-spires.graphite",
 ];
 const REPETITIONS: u32 = 200;
-
-#[test]
-fn wire_anchors_lie_on_the_ports_of_every_demo_node() {
-	for demo in DEMOS {
-		let document = open_demo(demo);
-		let interface = &document.network_interface;
-
-		for node_id in interface.document_network().nodes.keys() {
-			// A redirect dot's wires attach at its center, between the gutters they're grabbed from
-			let body = interface.node_bounding_box(node_id, &[]).expect("every node has a body");
-			let is_redirect_dot = interface.is_redirect_dot(node_id, &[]);
-			let on_port = |wanted: Part, anchor: Option<DVec2>| {
-				let port = interface.find_node_part(node_id, &[], |part, target| (part == wanted).then_some(*target));
-				match (port, anchor) {
-					(Some(_), Some(anchor)) if is_redirect_dot => anchor == (body[0] + body[1]) / 2.,
-					(Some(port), Some(anchor)) => port.contains(anchor),
-					(None, None) => true,
-					_ => false,
-				}
-			};
-
-			for index in 0..interface.number_of_inputs(node_id, &[]) {
-				let anchor = interface.input_position(&InputConnector::node_at_index(*node_id, index), &[]);
-				assert!(on_port(Part::Input(index as u32), anchor), "{demo}: input {index} of node {node_id} attaches at {anchor:?}");
-			}
-			for index in 0..interface.number_of_outputs(node_id, &[]) {
-				let anchor = interface.output_position(&OutputConnector::node(*node_id, index), &[]);
-				assert!(on_port(Part::Output(index as u32), anchor), "{demo}: output {index} of node {node_id} attaches at {anchor:?}");
-			}
-		}
-	}
-}
 
 #[test]
 #[ignore]
@@ -81,7 +51,7 @@ fn time_the_layout_click_targets_and_hit_tests() {
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
 			for input in &inputs {
-				std::hint::black_box(interface.wire_update_from_input(input, GraphWireStyle::default(), &GlideOffsets::default(), &[]));
+				std::hint::black_box(interface.vector_wire_from_input(input, WireStyle::default(), &[]));
 			}
 		}
 		let all_wires = start.elapsed() / REPETITIONS;
@@ -104,25 +74,16 @@ fn time_the_layout_click_targets_and_hit_tests() {
 		let types = start.elapsed() / REPETITIONS;
 		let endpoints: Vec<_> = connected
 			.iter()
-			.filter_map(|(input, output)| Some((interface.output_position(output, &[])?, interface.input_position(input, &[])?)))
+			.filter_map(|(input, output)| Some([interface.output_position(output, &[])?, interface.input_position(input, &[])?].map(|position| WireEnd { position, vertical: false })))
 			.collect();
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
-			for (output, input) in &endpoints {
-				std::hint::black_box(crate::messages::portfolio::document::utility_types::wires::build_vector_wire(
-					*output,
-					*input,
-					false,
-					false,
-					GraphWireStyle::default(),
-				));
+			for ends in &endpoints {
+				std::hint::black_box(route(*ends, WireStyle::default()));
 			}
 		}
 		let paths = start.elapsed() / REPETITIONS;
-		let built: Vec<_> = endpoints
-			.iter()
-			.map(|(output, input)| crate::messages::portfolio::document::utility_types::wires::build_vector_wire(*output, *input, false, false, GraphWireStyle::default()))
-			.collect();
+		let built: Vec<_> = endpoints.iter().map(|ends| route(*ends, WireStyle::default())).collect();
 		let start = Instant::now();
 		for _ in 0..REPETITIONS {
 			for path in &built {

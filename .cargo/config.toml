@@ -10,6 +10,8 @@ rustflags = [
 	"target-feature=+bulk-memory",
 	"-C",
 	"link-arg=--max-memory=4294967296",
+	"-C",
+	"link-args=-z stack-size=67108864",
 	"--cfg=web_sys_unstable_apis",
 	# TODO: Remove this and find a better way to stay within the 25MB limit of cloudflare pages
 	"-C",

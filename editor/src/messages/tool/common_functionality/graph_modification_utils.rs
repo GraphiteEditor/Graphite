@@ -346,7 +346,7 @@ pub fn replaceable_paint_chain(layer: LayerNodeIdentifier, network_interface: &N
 	// A generator discards its primary input, so the chain ends at whichever one is reached
 	let generators = [graphene_std::math_nodes::color_value::IDENTIFIER, graphene_std::math_nodes::gradient_value::IDENTIFIER];
 	let setters = [
-		graphene_std::math_nodes::gradient_form::IDENTIFIER,
+		graphene_std::math_nodes::gradient_curvature::IDENTIFIER,
 		graphene_std::math_nodes::gradient_spread::IDENTIFIER,
 		graphene_std::math_nodes::gradient_positions::IDENTIFIER,
 		graphene_std::math_nodes::gradient_midpoints::IDENTIFIER,
@@ -426,6 +426,17 @@ fn get_chain_source_gradient_ramp(layer: LayerNodeIdentifier, network_interface:
 /// The whole-ramp settings baked into the 'Gradient Value' node feeding a layer's chain.
 pub fn get_chain_source_gradient_settings(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<GradientSettings> {
 	Some(get_chain_source_gradient_ramp(layer, network_interface)?.into())
+}
+
+/// The start and end curvatures a 'Gradient Curvature' node holds as values, or `None` when either is fed from the graph or exposed.
+pub fn gradient_curvature_values(node: &DocumentNode) -> Option<[f64; 2]> {
+	use graphene_std::math_nodes::gradient_curvature::{EndCurvatureInput, StartCurvatureInput};
+
+	let value = |input: Option<&NodeInput>| match input?.as_non_exposed_value()? {
+		&TaggedValue::Number(value) => Some(value),
+		_ => None,
+	};
+	Some([value(node.input(StartCurvatureInput))?, value(node.input(EndCurvatureInput))?])
 }
 
 /// Get the gradient stops of a layer, if any.
@@ -830,9 +841,23 @@ pub fn set_stroke_weight_for_selected_layers(weight: f64, document: &DocumentMes
 	}
 }
 
+/// A Fill node's curvatures, unless the graph feeds either or exposes it, read like [`gradient_curvature_values`] reads a 'Gradient Curvature' node's.
+pub fn fill_node_curvatures(fill_node: &DocumentNode) -> Option<[f64; 2]> {
+	use graphene_std::vector::fill::{EndCurvatureInput, StartCurvatureInput};
+
+	let value = |input: Option<&NodeInput>| match input?.as_non_exposed_value()? {
+		&TaggedValue::Number(value) => Some(value),
+		_ => None,
+	};
+	Some([value(fill_node.input(StartCurvatureInput))?, value(fill_node.input(EndCurvatureInput))?])
+}
+
 /// A Fill node's decoded gradient inputs, with the transform kept in its raw form (not yet baked into `start`/`end`).
 pub struct FillNodeGradient {
 	pub stops: Gradient,
+	/// Its curvatures, unless the graph feeds them, as [`fill_node_curvatures`] reads them.
+	pub curvatures: Option<[f64; 2]>,
+	/// The form its curvatures make, which is linear for any that make neither.
 	pub gradient_form: GradientForm,
 	pub settings: GradientSettings,
 	pub transform: DAffine2,
@@ -849,10 +874,8 @@ pub fn read_fill_node_gradient(fill_node: &DocumentNode, bounding_box: impl FnOn
 	};
 	let settings = GradientSettings::from(ramp);
 	let stops = Gradient::from(ramp);
-	let gradient_form = match fill_node.input(fill::GradientFormInput).and_then(|input| input.as_value()) {
-		Some(&TaggedValue::GradientForm(value)) => value,
-		_ => GradientForm::default(),
-	};
+	let curvatures = fill_node_curvatures(fill_node);
+	let gradient_form = curvatures.and_then(GradientForm::from_curvatures).unwrap_or_default();
 	let has_transform = matches!(fill_node.input(fill::HasTransformInput).and_then(|input| input.as_value()), Some(&TaggedValue::Bool(true)));
 	let transform_input = fill_node.input(fill::TransformInput).and_then(|input| input.as_value());
 	let transform = match (has_transform, transform_input) {
@@ -863,6 +886,7 @@ pub fn read_fill_node_gradient(fill_node: &DocumentNode, bounding_box: impl FnOn
 
 	Some(FillNodeGradient {
 		stops,
+		curvatures,
 		gradient_form,
 		settings,
 		transform,
@@ -1005,10 +1029,6 @@ pub fn set_fill_for_selected_layers(fill_choice: FillChoice, document: &Document
 				use graphene_std::vector::fill;
 				let fill_parameters = NodeGraphLayer::new(layer, &document.network_interface).find_node_parameters(fill::IDENTIFIER);
 
-				let gradient_form = match fill_parameters.as_ref().and_then(|parameters| parameters.value(fill::GradientFormInput)) {
-					Some(TaggedValue::GradientForm(value)) => *value,
-					_ => GradientForm::default(),
-				};
 				let has_transform = matches!(fill_parameters.as_ref().and_then(|parameters| parameters.value(fill::HasTransformInput)), Some(TaggedValue::Bool(true)));
 				let transform = match (has_transform, fill_parameters.as_ref().and_then(|parameters| parameters.value(fill::TransformInput))) {
 					(true, Some(TaggedValue::DAffine2(value))) => *value,
@@ -1019,7 +1039,7 @@ pub fn set_fill_for_selected_layers(fill_choice: FillChoice, document: &Document
 				responses.add(GraphOperationMessage::FillGradientSet {
 					layer,
 					gradient: Gradient::from(ramp),
-					gradient_form,
+					gradient_form: None,
 					gradient_settings: ramp.into(),
 					transform: Some(transform),
 				});

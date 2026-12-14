@@ -7,7 +7,7 @@ use glam::{DAffine2, DVec2, DVec3};
 use graphic_types::BevelStyle;
 use graphic_types::effects::{BEVEL_FOOT_FADE, GRADIENT_GLOW_FADE, GlowFill, JITTER_EXPECTATION_SAMPLES, contour_end_slopes, slope_contour_reshapes};
 use graphic_types::filters::{FieldSampling, RandomField};
-use raster_kernels::effect_kernels::NEGLIGIBLE_LENGTH;
+use raster_kernels::effect_planning::NEGLIGIBLE_LENGTH;
 
 /// An outline's coverage outside the content's edge and inside it, where it reaches, and each pixel's place across it for a contour gradient.
 pub(super) struct OutlineBands {
@@ -17,7 +17,7 @@ pub(super) struct OutlineBands {
 }
 
 impl PassRecorder<'_> {
-	/// The bands of an outline reaching `outside` texels past the edge of the content's silhouette and `inside` texels within it, matching the CPU's `outline_bands`.
+	/// The bands of an outline reaching `outside` texels past the edge of the content's silhouette and `inside` texels within it.
 	/// With a contour gradient's `start` and `span` in texels, it also places each texel across the outline.
 	pub(super) fn outline_bands(&mut self, content: &wgpu::Texture, outside: f64, inside: f64, contour_gradient: Option<(f64, f64)>) -> OutlineBands {
 		let distances = |recorder: &mut Self, inverse: bool, reach: f64| {
@@ -68,7 +68,7 @@ impl PassRecorder<'_> {
 		painted
 	}
 
-	/// The `band`'s coverage of a contour `gradient` at each texel's place across the outline, in place of the band, matching the CPU's `contour_gradient_colors`.
+	/// The `band`'s coverage of a contour `gradient` at each texel's place across the outline, in place of the band.
 	pub(super) fn contour_gradient_band(&mut self, band: wgpu::Texture, positions: &wgpu::Texture, gradient: &GlowFill) -> wgpu::Texture {
 		let Some((samples, opacity)) = gradient.gradient_samples(GRADIENT_SAMPLES as usize) else {
 			return band;
@@ -100,7 +100,7 @@ pub(super) struct BevelSurface<'a> {
 /// The first tap [`field_parameters`] leaves free, which holds a grain's own parameters.
 const GRAIN_TAP: usize = 5;
 
-/// The random grain roughening a glow, matching the CPU's `GlowGrain`.
+/// The random grain roughening a glow.
 pub(super) struct GlowGrain {
 	/// Where each texel samples the grain, fixed to the cells of the effect space.
 	sampling: FieldSampling,
@@ -155,7 +155,7 @@ impl PassRecorder<'_> {
 	}
 
 	/// How much brighter than flat ground the `light` lights each texel of a bevel's surface, negative where darker, with its `height` running from -0.5 at its slopes' foot to 0.5 at their top.
-	/// The slopes rise `rise` texels as the `surface` options shape them. Matches the CPU's `bevel_shading` before its gloss contour.
+	/// The slopes rise `rise` texels as the `surface` options shape them.
 	/// With `direct` as `Some(shadow)`, it's instead the highlight, or if `shadow` the shadow, that makes without a gloss contour or a fade at the foot.
 	pub(super) fn bevel_lit(&mut self, height: &wgpu::Texture, surface: &BevelSurface, rise: f64, light: DVec3, direct: Option<bool>) -> wgpu::Texture {
 		let reshaped = slope_contour_reshapes(surface.slope_contour, surface.style, surface.slope_range);
@@ -190,7 +190,6 @@ impl PassRecorder<'_> {
 
 	/// The highlight, or if `shadow` the shadow, of each texel of a bevel's surface lit `brighter` than flat ground, of brightness `light_z`.
 	/// The `gloss` contour's samples, if any, reshape how lit it is first, antialiased if paired with true. If `fades_at_foot`, it fades out across the slopes' foot by its `height`.
-	/// Matches the CPU's `bevel_shading` and `foot_faded`.
 	pub(super) fn bevel_amount(&mut self, brighter: &wgpu::Texture, height: &wgpu::Texture, gloss: Option<&(wgpu::Texture, bool)>, light_z: f64, shadow: bool, fades_at_foot: bool) -> wgpu::Texture {
 		let flag = |on: bool| if on { 1. } else { 0. };
 		let mut taps = [[0.; 4]; PARAMETER_TAPS];

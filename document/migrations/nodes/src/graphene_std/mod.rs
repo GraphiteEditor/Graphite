@@ -1,3 +1,3 @@
 //! Migrations of the nodes in `graphene_std`.
 
-mod renames;
+mod rasterize_v1;

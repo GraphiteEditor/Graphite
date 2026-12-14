@@ -657,6 +657,41 @@ fn a_node_id_used_in_two_networks_is_rejected() {
 	assert!(matches!(result, Err(crate::from_runtime::ConversionError::DuplicateNodeId(_))), "a reused node ID must not be stored");
 }
 
+#[test]
+fn a_transient_node_is_rejected() {
+	use core_types::registry::{NODE_METADATA, NodeFlags, NodeMetadata};
+
+	let identifier = ProtoNodeIdentifier::new("test::TransientNode");
+	let metadata = NodeMetadata {
+		display_name: "Transient",
+		category: "",
+		icon: None,
+		fields: Vec::new(),
+		description: "",
+		inspector: None,
+		context_features: Vec::new(),
+		flags: NodeFlags {
+			transient: true,
+			..Default::default()
+		},
+		version: 1,
+		output_fields: None,
+	};
+	NODE_METADATA.lock().unwrap().insert(identifier.clone(), metadata);
+
+	let mut network = create_simple_network();
+	network.nodes.insert(
+		NodeId(100),
+		DocumentNode {
+			implementation: DocumentNodeImplementation::ProtoNode(identifier),
+			..Default::default()
+		},
+	);
+
+	let result = Registry::convert_from_runtime(&network, &crate::NoMetadata, &Default::default(), PeerId(0));
+	assert!(matches!(result, Err(crate::from_runtime::ConversionError::TransientNode(_))));
+}
+
 /// A node input referencing a node in a different network can't be remapped to a valid local runtime
 /// ID, so conversion must reject it rather than emit a dangling reference.
 #[test]

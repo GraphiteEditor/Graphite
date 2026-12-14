@@ -27,7 +27,7 @@ fn warp_taps(square: &EffectFrame, tessellation: &WarpTessellation) -> [[f32; 4]
 }
 
 impl PassRecorder<'_> {
-	/// `texture` with the content within its `square` carried through the warp's `tessellation` (made for this recorder's size), and all else cleared, matching the CPU's `WarpRasterizer`.
+	/// `texture` with the content within its `square` carried through the warp's `tessellation` (made for this recorder's size), and all else cleared.
 	pub(super) fn warp_effect(&mut self, texture: wgpu::Texture, square: &EffectFrame, tessellation: &WarpTessellation) -> wgpu::Texture {
 		let parameters = Parameters {
 			values: [tessellation.source.matrix2.determinant().signum() as f32, 0., 0., 0.],

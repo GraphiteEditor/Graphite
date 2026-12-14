@@ -17,6 +17,40 @@ pub enum GradientForm {
 	Radial,
 }
 
+/// The curvatures of the linear form: both ends are lines.
+pub const LINEAR_CURVATURES: [f64; 2] = [0., 0.];
+/// The curvatures of the radial form: the start is a point at the center, and the end is the circle around it through the end point.
+/// The point is -1 rather than 1 since animating from the linear form toward -1 keeps each circle nested in the next.
+pub const RADIAL_CURVATURES: [f64; 2] = [-1., 0.5];
+
+impl GradientForm {
+	/// The curvatures of the start and end contours that make this form.
+	pub fn curvatures(self) -> [f64; 2] {
+		match self {
+			Self::Linear => LINEAR_CURVATURES,
+			Self::Radial => RADIAL_CURVATURES,
+		}
+	}
+
+	/// The form these curvatures make, if either, once wrapped like [`wrapped_curvature`].
+	pub fn from_curvatures(curvatures: [f64; 2]) -> Option<Self> {
+		match curvatures.map(|curvature| wrapped_curvature(curvature, f64::NAN)) {
+			LINEAR_CURVATURES => Some(Self::Linear),
+			RADIAL_CURVATURES => Some(Self::Radial),
+			_ => None,
+		}
+	}
+}
+
+/// A curvature wrapped into the range starting at -1, since -1 and 1 are both the end's own point, or `preset` if it isn't finite.
+pub fn wrapped_curvature(curvature: f64, preset: f64) -> f64 {
+	match curvature {
+		_ if (-1. ..1.).contains(&curvature) => curvature,
+		_ if curvature.is_finite() => (curvature + 1.).rem_euclid(2.) - 1.,
+		_ => preset,
+	}
+}
+
 /// A gradient's stops: a list of colors (linear, unassociated alpha) whose optional `position` and `midpoint`
 /// attributes place each stop along the 0 to 1 range. Stops lacking the `position` attribute distribute evenly,
 /// and stops lacking the `midpoint` attribute interpolate linearly (`0.5`).
@@ -1814,6 +1848,19 @@ impl GradientEvaluator {
 #[derive(Default, PartialEq, Eq, Clone, Copy, Debug, Hash, graphene_hash::CacheHash, DynAny, node_macro::ChoiceType)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[widget(Radio)]
+pub enum GradientModel {
+	/// Draws the contours between the two ends the way SVG and other apps do, each a circle interpolated between the two end circles. Where the end circles don't nest, it leaves gaps unpainted.
+	#[default]
+	Standard,
+	/// Draws the contours between the two ends as a single family of circles that never cross one another, except at points they all share, and together fill the whole plane. SVG exports include it as an image, and PDF exports show an approximation.
+	Apollonian,
+}
+
+#[repr(C)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Default, PartialEq, Eq, Clone, Copy, Debug, Hash, graphene_hash::CacheHash, DynAny, node_macro::ChoiceType)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[widget(Radio)]
 pub enum GradientSpread {
 	/// Extends the outermost edges outward.
 	#[default]
@@ -2062,6 +2109,19 @@ impl core_types::bounds::BoundingBox for Gradient {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn curvatures_make_a_form_only_at_its_presets_once_wrapped() {
+		assert_eq!(GradientForm::from_curvatures([0., 0.]), Some(GradientForm::Linear));
+		assert_eq!(GradientForm::from_curvatures([1., 0.5]), Some(GradientForm::Radial));
+		assert_eq!(GradientForm::from_curvatures([-1., 0.5]), Some(GradientForm::Radial));
+		assert_eq!(GradientForm::from_curvatures([3., 0.5]), Some(GradientForm::Radial));
+		assert_eq!(GradientForm::from_curvatures([2., -2.]), Some(GradientForm::Linear));
+
+		assert_eq!(GradientForm::from_curvatures([0.5, 0.25]), None);
+		assert_eq!(GradientForm::from_curvatures([f64::NAN, 0.]), None);
+		assert_eq!(GradientForm::from_curvatures([f64::INFINITY, 0.5]), None);
+	}
 
 	#[test]
 	fn default_is_empty_and_black_to_white_is_the_artist_starting_gradient() {

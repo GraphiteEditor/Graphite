@@ -4,7 +4,6 @@ use crate::messages::portfolio::document::graph_operation::utility_types::Transf
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface;
-use crate::messages::portfolio::document::utility_types::nodes::SelectedNodes;
 use crate::messages::portfolio::ingest::utility_types::{ApplicationDataItem, ApplicationDataLayer, ApplicationDataResource, DataTransferItem, ResourceData, TransferData};
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils;
@@ -95,9 +94,9 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 				let mut items = Vec::new();
 
 				let mut ordered_last_elements = layers;
-				ordered_last_elements.sort_by_key(|layer| {
+				ordered_last_elements.sort_by_cached_key(|layer| {
 					let Some(parent) = layer.parent(active_document.metadata()) else { return usize::MAX };
-					DocumentMessageHandler::get_calculated_insert_index(active_document.metadata(), &SelectedNodes(vec![layer.to_node()]), parent)
+					parent.children(active_document.metadata()).position(|child| child == *layer).unwrap_or(0)
 				});
 
 				for layer in ordered_last_elements.into_iter() {
@@ -364,17 +363,17 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 					parent_tree_path.reverse();
 
 					let mut layers = Vec::new();
+					let mut restored_states = Vec::new();
 
 					let mut added_nodes = false;
 
 					let pasted = entries.iter().filter(|entry| entry.nodes.iter().any(|(id, _)| *id == NodeId(0))).count();
-					for entry in entries.into_iter().rev() {
+					for entry in entries {
 						let new_ids: HashMap<_, _> = entry.nodes.iter().map(|(id, _)| (*id, NodeId::new())).collect();
 						let Some(&root_id) = new_ids.get(&NodeId(0)) else {
 							warn!("Skipping pasted layer missing its root node");
 							continue;
 						};
-						let layer = LayerNodeIdentifier::new_unchecked(root_id);
 
 						if !added_nodes {
 							responses.add(DocumentMessage::DeselectAllLayers);
@@ -384,30 +383,42 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 						}
 
 						responses.add(NodeGraphMessage::AddNodes { nodes: entry.nodes, new_ids });
-						responses.add(NodeGraphMessage::MoveLayerToStack { layer, parent, insert_index: 0 });
 
 						// Restore the copied layer's visibility, lock, and collapse state
 						if !entry.visible {
-							responses.add(NodeGraphMessage::SetVisibility {
+							restored_states.push(Message::from(NodeGraphMessage::SetVisibility {
 								node_id: root_id,
 								network_path: Vec::new(),
 								visible: false,
-							});
+							}));
 						}
 						if entry.locked {
-							responses.add(NodeGraphMessage::SetLocked {
-								node_id: root_id,
-								network_path: Vec::new(),
-								locked: true,
-							});
+							restored_states.push(
+								NodeGraphMessage::SetLocked {
+									node_id: root_id,
+									network_path: Vec::new(),
+									locked: true,
+								}
+								.into(),
+							);
 						}
 						if entry.collapsed {
 							let mut tree_path = parent_tree_path.clone();
 							tree_path.push(root_id);
-							responses.add(DocumentMessage::ToggleLayerExpansion { tree_path, recursive: false });
+							restored_states.push(DocumentMessage::ToggleLayerExpansion { tree_path, recursive: false }.into());
 						}
 
-						layers.push(layer);
+						layers.push(LayerNodeIdentifier::new_unchecked(root_id));
+					}
+
+					// One move for all layers, since each move lays out the graph
+					responses.add(NodeGraphMessage::MoveLayersToStack {
+						layers: layers.clone(),
+						parent,
+						insert_index: 0,
+					});
+					for restored_state in restored_states {
+						responses.add(restored_state);
 					}
 
 					responses.add(NodeGraphMessage::RunDocumentGraph);
@@ -430,17 +441,15 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 
 				// Otherwise, create new layers and add paths into those
 				if let Some(document) = portfolio.active_document() {
+					let Some(node_type) = resolve_proto_node_type(graphene_std::vector::path::IDENTIFIER) else {
+						error!("Path node does not exist");
+						return;
+					};
+					let parent = document.new_layer_parent(false);
 					let mut layers = Vec::new();
 
 					for (_, new_vector, transform) in paths {
-						let Some(node_type) = resolve_proto_node_type(graphene_std::vector::path::IDENTIFIER) else {
-							error!("Path node does not exist");
-							continue;
-						};
 						let nodes = vec![(NodeId(0), node_type.default_node_template())];
-
-						let parent = document.new_layer_parent(false);
-
 						let layer = graph_modification_utils::new_custom(NodeId::new(), nodes, parent, responses);
 						layers.push(layer);
 
@@ -510,8 +519,8 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 							}
 						}
 
-						// Set G1 continuity
-						for handles in pasted_vector.colinear_pairs(&pasted_paths) {
+						// Carry over the smooth pairs
+						for handles in pasted_vector.smooth_pairs(&pasted_paths) {
 							let to_new_handle = |handle: HandleId| -> Option<HandleId> {
 								Some(HandleId {
 									ty: handle.ty,
@@ -521,9 +530,9 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 							let (Some(first), Some(second)) = (to_new_handle(handles[0]), to_new_handle(handles[1])) else {
 								continue;
 							};
-							let modification_type = VectorModificationType::SetG1Continuous {
+							let modification_type = VectorModificationType::SetSmoothPair {
 								handles: [first, second],
-								enabled: true,
+								smooth: true,
 							};
 							responses.add(GraphOperationMessage::Vector { layer, modification_type });
 						}
@@ -677,6 +686,49 @@ mod test {
 		assert_eq!(svg.matches("<path").count(), 1, "only the copied layer should be drawn: {svg}");
 	}
 
+	#[cfg_attr(miri, ignore)]
+	#[tokio::test]
+	async fn copied_svg_draws_generators_as_the_gpus_render() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
+		use graph_craft::document::NodeId;
+		use graphene_std::raster::color::Color;
+
+		// A Mandelbrot layer, made from an image layer by feeding the fractal into its content instead, over a rectangle framing the copy
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 64., 64.).await;
+		editor.create_raster_image(graphene_std::raster::Image::new(1, 1, Color::BLACK), None).await;
+		let layer = editor.active_document().metadata().all_layers().next().expect("the image layer").to_node();
+		let mandelbrot = NodeId::new();
+		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {
+			node_id: Some(mandelbrot),
+			node_type: DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::mandelbrot::IDENTIFIER),
+			xy: None,
+			add_transaction: true,
+		});
+		editor.dispatch(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(mandelbrot),
+			input_connector: InputConnector::node_at_index(layer, 1),
+		});
+		let layers = editor.active_document().metadata().all_layers().map(|layer| layer.to_node()).collect();
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: layers }).await;
+
+		// The SVG embeds the GPU's image of the fractal where its placeholder stood
+		let clipboard = copy_layers_to_clipboard(&mut editor).await;
+		let svg = copied_svg(&clipboard).expect("the Mandelbrot layer should render an SVG");
+		assert!(svg.matches("data:image/png;base64,").count() == 1 && !svg.contains("deferred-image"), "{svg}");
+
+		// The embedded image is the fractal's render rather than the 1x1 image it replaced
+		use base64::Engine;
+		let Some(encoded) = svg.split("data:image/png;base64,").nth(1).and_then(|rest| rest.split('"').next()) else {
+			panic!("the fractal's image should be embedded: {svg}")
+		};
+		let png = base64::engine::general_purpose::STANDARD.decode(encoded).expect("the embedded image should be base64");
+		let image = image::load_from_memory(&png).expect("the embedded image should be a PNG");
+		assert!(image.width() > 1 && image.height() > 1, "the embedded image is {}x{}", image.width(), image.height());
+	}
+
 	/// - paste
 	/// - assert that ellipse was copied
 	#[tokio::test]
@@ -766,6 +818,44 @@ mod test {
 
 		assert_eq!(layers_after_copy[5], shape_id);
 		assert!(copied_svg(&clipboard).is_some_and(is_svg_document));
+	}
+
+	/// Pasted artboards stay at the root and other pasted layers go into an artboard.
+	#[cfg_attr(miri, ignore)]
+	#[tokio::test]
+	async fn pasting_an_artboard_with_a_layer_keeps_the_artboard_at_the_root() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Artboard, 0., 0., 100., 100., ModifierKeys::empty()).await;
+		editor.draw_rect(10., 10., 50., 50.).await;
+		editor.drag_tool(ToolType::Artboard, 200., 0., 300., 100., ModifierKeys::empty()).await;
+
+		let is_artboard = |editor: &EditorTestUtils, layer: &LayerNodeIdentifier| editor.active_document().network_interface.is_artboard(&layer.to_node(), &[]);
+		let layers = editor.active_document().metadata().all_layers().collect::<Vec<_>>();
+		let (artboards, others): (Vec<_>, Vec<_>) = layers.into_iter().partition(|layer| is_artboard(&editor, layer));
+		let (Some(&artboard), [rectangle]) = (artboards.first(), others.as_slice()) else {
+			panic!("the setup should have artboards and one rectangle")
+		};
+
+		editor
+			.handle_message(NodeGraphMessage::SelectedNodesSet {
+				nodes: vec![artboard.to_node(), rectangle.to_node()],
+			})
+			.await;
+		let clipboard = copy_layers_to_clipboard(&mut editor).await;
+		editor.paste_from_clipboard(clipboard).await;
+
+		let metadata = editor.active_document().metadata();
+		let (artboards, others): (Vec<_>, Vec<_>) = metadata.all_layers().partition(|layer| is_artboard(&editor, layer));
+		assert_eq!((artboards.len(), others.len()), (3, 2));
+		assert!(
+			artboards.iter().all(|artboard| artboard.parent(metadata) == Some(LayerNodeIdentifier::ROOT_PARENT)),
+			"artboards should stay at the root"
+		);
+		assert!(
+			others.iter().all(|layer| layer.parent(metadata).is_some_and(|parent| is_artboard(&editor, &parent))),
+			"other layers should be in an artboard"
+		);
 	}
 
 	#[cfg_attr(miri, ignore)]

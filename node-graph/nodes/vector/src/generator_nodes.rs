@@ -56,17 +56,23 @@ fn spiral(
 	_: impl Ctx,
 	_primary: (),
 	spiral_type: Item<SpiralType>,
-	#[default(5.)] turns: Item<f64>,
+	#[hard(0..)]
+	#[default(5.)]
+	turns: Item<f64>,
 	#[unit("°")]
 	#[default(0.)]
 	start_angle: Item<f64>,
 	#[unit(" px")]
+	#[hard(0..)]
 	#[default(0.)]
 	inner_radius: Item<f64>,
 	#[unit(" px")]
 	#[default(25)]
 	outer_radius: Item<f64>,
+	// Past a half turn no cubic follows the spiral closely
 	#[unit("°")]
+	#[hard(0..180)]
+	#[soft(1..)]
 	#[default(90.)]
 	angular_resolution: Item<f64>,
 ) -> Result<Item<Vector>, SpiralError> {
@@ -547,6 +553,7 @@ mod tests {
 	use super::*;
 	use core_types::list::{ATTR_DEPTH, ATTR_DISTANCE, ATTR_HEADING, ATTR_KIND, ATTR_SMOOTH, ATTR_STEP, ATTR_UV, ATTR_WIDTH};
 	use kurbo::ParamCurve;
+	use std::f64::consts::{PI, TAU};
 	use vector_types::vector::misc::point_to_dvec2;
 	use vector_types::vector::shared_paths_from_item_attributes;
 
@@ -787,6 +794,109 @@ mod tests {
 			assert!(spiral.element().positions().all(|position| position.is_finite()));
 			let anchors = spiral.element().anchor_positions(&shared_paths_from_item_attributes(&spiral));
 			assert!(anchors.iter().all(|anchor| (anchor.length() - 25.).abs() < 1e-9));
+		}
+	}
+
+	/// Every control point of a spiral's cubics, in order.
+	fn spiral_control_points(inner_radius: f64, outer_radius: f64, turns: f64, start_angle: f64, angular_resolution: f64, spiral_type: SpiralType) -> Vec<DVec2> {
+		let bezpath = shapes::spiral_bezpath(inner_radius, outer_radius, turns, start_angle, angular_resolution, spiral_type).unwrap();
+		bezpath
+			.segments()
+			.flat_map(|segment| {
+				let cubic = segment.to_cubic();
+				[cubic.p0, cubic.p1, cubic.p2, cubic.p3]
+			})
+			.map(point_to_dvec2)
+			.collect()
+	}
+
+	// Between quarter-turn anchors, the best cubics stay within 0.02% of the spiral's radius
+	#[test]
+	fn spiral_cubics_stay_on_the_spiral_between_anchors() {
+		let (turns, angular_resolution) = (5., 90_f64.to_radians());
+
+		for (inner_radius, outer_radius, spiral_type) in [
+			(25., 25., SpiralType::Archimedean),
+			(20., 25., SpiralType::Archimedean),
+			(25., 25., SpiralType::Logarithmic),
+			(1., 100., SpiralType::Logarithmic),
+		] {
+			let bezpath = shapes::spiral_bezpath(inner_radius, outer_radius, turns, 0., angular_resolution, spiral_type).unwrap();
+			let spiral = shapes::SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, 0.);
+
+			// Each point's distance from the spiral at the same angle, unwrapped to the turn its segment winds through, relative to the spiral's radius there
+			let largest_error = bezpath
+				.segments()
+				.enumerate()
+				.flat_map(|(index, segment)| {
+					let middle = (index as f64 + 0.5) * angular_resolution;
+					(0..=64).map(move |step| {
+						let point = point_to_dvec2(segment.eval(step as f64 / 64.));
+						let angle = middle + (f64::atan2(-point.y, point.x) - middle + PI).rem_euclid(TAU) - PI;
+						let radius = spiral.radius(angle);
+						((point.length() - radius) / radius).abs()
+					})
+				})
+				.fold(0., f64::max);
+
+			assert!(largest_error < 2.5e-4, "{spiral_type:?} from {inner_radius} to {outer_radius} strays {largest_error} of its radius");
+		}
+	}
+
+	// Each segment's end is a multiple of the resolution, so a whole number of steps lands exactly on the end without a sliver segment after it
+	#[test]
+	fn spiral_has_one_segment_per_resolution_step() {
+		for (turns, degrees, segment_count) in [
+			(5., 30., 60),
+			(5., 60., 30),
+			(5., 22.5, 80),
+			(10., 45., 80),
+			(1., 60., 6),
+			(5., 1., 1800),
+			(5., 90., 20),
+			(1.25, 100., 5),
+		] {
+			let control_points = spiral_control_points(0., 25., turns, 0., f64::to_radians(degrees), SpiralType::Archimedean);
+			assert_eq!(control_points.len(), segment_count * 4, "{turns} turns at {degrees}°");
+		}
+	}
+
+	// The start angle rotates the spiral, which still winds from its inner radius to its outer radius
+	#[test]
+	fn spiral_start_angle_only_rotates_it() {
+		for spiral_type in [SpiralType::Archimedean, SpiralType::Logarithmic] {
+			let unrotated = spiral_control_points(5., 25., 2.5, 0., 45_f64.to_radians(), spiral_type);
+			let rotated = spiral_control_points(5., 25., 2.5, 90_f64.to_radians(), 45_f64.to_radians(), spiral_type);
+
+			// A quarter turn counterclockwise on screen, where +Y points down
+			let quarter_turn = DVec2::from_angle(-90_f64.to_radians());
+			assert!(unrotated.iter().zip(&rotated).all(|(unrotated, rotated)| quarter_turn.rotate(*unrotated).distance(*rotated) < 1e-9));
+
+			let (first, last) = (rotated.first().unwrap(), rotated.last().unwrap());
+			assert!((first.length() - 5.).abs() < 1e-9 && (last.length() - 25.).abs() < 1e-9, "{spiral_type:?} runs from {first} to {last}");
+		}
+	}
+
+	#[test]
+	fn logarithmic_spiral_to_a_zero_outer_radius_stays_finite() {
+		let control_points = spiral_control_points(10., 0., 2., 0., 90_f64.to_radians(), SpiralType::Logarithmic);
+		assert!(!control_points.is_empty() && control_points.iter().all(|point| point.is_finite()));
+	}
+
+	#[test]
+	fn spirals_report_more_segments_than_can_be_allocated() {
+		let endless = spiral((), (), item(SpiralType::Archimedean), item(f64::INFINITY), item(0.), item(0.), item(25.), item(90.));
+		assert!(matches!(endless, Err(SpiralError::TooManySegments)));
+	}
+
+	#[test]
+	fn spiral_at_zero_angular_resolution_uses_the_finest_one() {
+		// A hundredth of a turn at 0.01° per segment
+		let finest = spiral_control_points(0., 25., 0.01, 0., 0., SpiralType::Archimedean);
+		assert_eq!(finest.len(), 360 * 4);
+
+		for angular_resolution in [-1., f64::NAN] {
+			assert_eq!(spiral_control_points(0., 25., 0.01, 0., angular_resolution, SpiralType::Archimedean), finest, "at {angular_resolution}");
 		}
 	}
 

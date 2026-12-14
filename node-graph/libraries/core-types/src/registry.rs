@@ -31,6 +31,7 @@ pub struct NodeFlags {
 	pub asynchronous: bool,
 	/// Whether type resolution may insert this node on an edge, from `#[node_macro::node(adapter(...))]`.
 	pub adapter: Option<AdapterKind>,
+	pub transient: bool,
 }
 
 /// How an adapter node changes the wire it is inserted on.
@@ -71,6 +72,8 @@ pub struct FieldMetadata {
 	pub progression: bool,
 	/// Whether the input must be fed by a value known at compile time, from `#[constant]`.
 	pub constant: bool,
+	/// Whether the input's image arrives with its pending effects carried out, from `#[baked]`.
+	pub baked: bool,
 }
 
 #[derive(Clone, Debug)]

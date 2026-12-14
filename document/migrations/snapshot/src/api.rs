@@ -16,7 +16,7 @@ pub(crate) fn check_against(workspace: &Path, baseline: &str) -> Result<(), Stri
 	let baseline_nodes = extract_baseline(workspace, baseline, &directory).and_then(|()| find_nodes(&directory.join(NODE_CRATES)));
 	// Removal failing only leaves a temporary directory behind
 	let _ = std::fs::remove_dir_all(&directory);
-	let baseline_nodes = baseline_nodes?;
+	let baseline_nodes: Vec<NodeSource> = baseline_nodes?.into_iter().filter(|node| !node.transient).collect();
 
 	let problems = api_problems(&baseline_nodes, &current, &migrations);
 	if !problems.is_empty() {
@@ -71,7 +71,7 @@ fn api_problems(baseline: &[NodeSource], current: &[NodeSource], migrations: &[M
 			// Moving a module keeps the function and its API, which is what a rename looks like
 			let moved = current
 				.iter()
-				.find(|new| !baseline_identifiers.contains(&new.identifier.as_str()) && new.function == old.function && new.signature == old.signature);
+				.find(|new| !new.transient && !baseline_identifiers.contains(&new.identifier.as_str()) && new.function == old.function && new.signature == old.signature);
 			problems.push(match moved {
 				Some(new) => format!(
 					"`{identifier}`@{version} disappeared and looks moved to `{}`. Set `version({})` on it and run `cargo run migration rename {identifier}@{version} {}`",
@@ -83,6 +83,9 @@ fn api_problems(baseline: &[NodeSource], current: &[NodeSource], migrations: &[M
 			});
 			continue;
 		};
+		if new.transient {
+			continue;
+		}
 
 		if new.version < version {
 			problems.push(format!("`{identifier}` went back from version {version} to {}", new.version));
@@ -123,6 +126,7 @@ mod tests {
 		NodeSource {
 			identifier: identifier.to_string(),
 			version,
+			transient: false,
 			function: identifier.rsplit("::").next().unwrap_or(identifier).to_string(),
 			file: PathBuf::from("lib.rs"),
 			signature: signature.to_string(),
@@ -166,6 +170,15 @@ mod tests {
 	fn a_removed_node_needs_a_migration() {
 		let problems = api_problems(&[node("a::gone", 1, "(x: f64)")], &[], &[]);
 		assert!(problems[0].contains("disappeared without a migration"), "{}", problems[0]);
+	}
+
+	#[test]
+	fn a_node_turned_transient_needs_no_migration() {
+		let transient = NodeSource {
+			transient: true,
+			..node("a::b", 1, "(x: f64, y: f64)")
+		};
+		assert!(api_problems(&[node("a::b", 2, "(x: f64)")], &[transient], &[]).is_empty());
 	}
 
 	#[test]

@@ -11,7 +11,7 @@ use crate::messages::tool::common_functionality::shape_editor::ShapeState;
 use crate::messages::tool::common_functionality::shapes::shape_utility::format_rounded;
 use crate::messages::tool::common_functionality::snap_session::{BoxFeatures, FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView};
 use crate::messages::tool::common_functionality::transformation_cage::MIN_FEATURE_TRAVEL;
-use crate::messages::tool::common_functionality::utility_functions::{is_almost_colinear, name_layer_action, push_nearest_anchors};
+use crate::messages::tool::common_functionality::utility_functions::{is_almost_smooth, name_layer_action, push_nearest_anchors};
 use crate::messages::tool::tool_messages::path_tool::MAX_SNAPPING_POINTS;
 use crate::messages::tool::tool_messages::select_tool;
 use crate::messages::tool::tool_messages::tool_prelude::Key;
@@ -341,7 +341,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 					selected.pen_handle = None;
 					selected.responses.add(PenToolMessage::Confirm);
 				} else {
-					update_colinear_handles(&selected_layers, document, responses);
+					break_handles_no_longer_smooth(&selected_layers, document, responses);
 					responses.add(DocumentMessage::EndTransaction);
 					if let Some(verb) = verb {
 						responses.add(match using_path_tool {
@@ -458,7 +458,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 					}
 
 					if using_path_tool && transform_type == TransformType::Grab {
-						// Check if a single point is selected and it's a colinear point
+						// Check if a single point is selected and it's a smooth point
 						let single_anchor_selected = shape_editor.selected_points().count() == 1 && shape_editor.selected_points().any(|point| point.as_anchor().is_some());
 
 						if single_anchor_selected && transform_type.equivalent_to(self.transform_operation) && self.was_grabbing {
@@ -468,7 +468,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 							let Some(vector_data) = document.network_interface.compute_modified_vector(layer) else { return };
 							let Some(anchor) = shape_editor.selected_points().next() else { return };
 
-							if vector_data.colinear(*anchor) {
+							if vector_data.is_smooth(*anchor) {
 								responses.add(TransformLayerMessage::CancelTransformOperation);
 
 								// Start sliding point
@@ -1020,11 +1020,11 @@ fn calculate_pivot(
 	}
 }
 
-fn update_colinear_handles(selected_layers: &[LayerNodeIdentifier], document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+fn break_handles_no_longer_smooth(selected_layers: &[LayerNodeIdentifier], document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
 	for &layer in selected_layers {
 		let Some(vector) = document.network_interface.compute_modified_vector(layer) else { continue };
 
-		for [handle1, handle2] in vector.colinear_pairs() {
+		for [handle1, handle2] in vector.smooth_pairs() {
 			let manipulator1 = handle1.to_manipulator_point();
 			let manipulator2 = handle2.to_manipulator_point();
 
@@ -1032,11 +1032,11 @@ fn update_colinear_handles(selected_layers: &[LayerNodeIdentifier], document: &D
 			let Some(handle1_pos) = vector.position_of(manipulator1) else { continue };
 			let Some(handle2_pos) = vector.position_of(manipulator2) else { continue };
 
-			// Check if handles are not colinear (not approximately equal to +/- PI)
-			if !is_almost_colinear(anchor_pos, handle1_pos, handle2_pos) {
-				let modification_type = VectorModificationType::SetG1Continuous {
+			// Check if the handles are no longer smooth (not approximately +/- PI apart)
+			if !is_almost_smooth(anchor_pos, handle1_pos, handle2_pos) {
+				let modification_type = VectorModificationType::SetSmoothPair {
 					handles: [handle1, handle2],
-					enabled: false,
+					smooth: false,
 				};
 
 				responses.add(GraphOperationMessage::Vector { layer, modification_type });

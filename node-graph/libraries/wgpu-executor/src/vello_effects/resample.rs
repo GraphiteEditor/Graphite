@@ -6,7 +6,7 @@ use graphic_types::resampling::{
 	DISPLACEMENT_NEUTRAL_LEVEL, DisplacementField, EffectFrame, FrameWarp, HALFTONE_BOX_NUDGE, HalftoneScreen, MAX_AVERAGED_PIXELS, MAX_WAVE_GENERATORS, RadialBlur, RadialBlurMethod, tie_nudge,
 };
 use graphic_types::vector_types::GradientSpread;
-use raster_kernels::resample_kernels::{MotionBlurShear, PixelateCells, halftone_cells, halftone_table_count, pixelation_table_fits};
+use raster_kernels::effect_planning::{MotionBlurShear, PixelateCells, halftone_cells, halftone_table_count, pixelation_table_fits};
 
 #[cfg(test)]
 thread_local! {
@@ -48,7 +48,7 @@ pub(super) enum Displacement<'a> {
 }
 
 impl PassRecorder<'_> {
-	/// `texture` smeared along the motion blur's line by its two shears around a box, in linear light if `linear`, matching the CPU's `motion_blurred`.
+	/// `texture` smeared along the motion blur's line by its two shears around a box, in linear light if `linear`.
 	pub(super) fn motion_blur(&mut self, texture: wgpu::Texture, shear: &MotionBlurShear, linear: bool) -> wgpu::Texture {
 		let [start, end] = shear.box_span();
 		let mut taps = [[0.; 4]; PARAMETER_TAPS];
@@ -68,7 +68,7 @@ impl PassRecorder<'_> {
 		})
 	}
 
-	/// `texture` blurred along the radial blur's arcs or lines, in the effect space that `effect_to_pixels` places on the texture's pixels, in linear light if `linear`, matching the CPU's `radial_blurred`.
+	/// `texture` blurred along the radial blur's arcs or lines, in the effect space that `effect_to_pixels` places on the texture's pixels, in linear light if `linear`.
 	pub(super) fn radial_blur(&mut self, texture: wgpu::Texture, blur: &RadialBlur, effect_to_pixels: DAffine2, linear: bool) -> wgpu::Texture {
 		// The shader measures offsets from the center in the circle's space, placed here in double precision, since positions can lie far from the effect space's origin
 		let circle_to_pixels = effect_to_pixels * blur.transform;
@@ -95,7 +95,7 @@ impl PassRecorder<'_> {
 		})
 	}
 
-	/// `texture` warped relative to the `frame`, matching the CPU's `frame_warped`.
+	/// `texture` warped relative to the `frame`.
 	pub(super) fn frame_warp(&mut self, texture: wgpu::Texture, warp: &FrameWarp, frame: &EffectFrame) -> wgpu::Texture {
 		let [kind, setting, extra] = warp.shader_parameters();
 		let mut taps = frame_taps(frame);
@@ -112,7 +112,7 @@ impl PassRecorder<'_> {
 		warped
 	}
 
-	/// `texture` with each texel moved by the `displacement` relative to the `frame`, matching the CPU's `displaced`.
+	/// `texture` with each texel moved by the `displacement` relative to the `frame`.
 	pub(super) fn displace(&mut self, texture: wgpu::Texture, displacement: Displacement, frame: &EffectFrame, edge_mode: GradientSpread) -> wgpu::Texture {
 		let mut taps = frame_taps(frame);
 		let (half_pixel, pixel_extent) = (frame.half_pixel().as_vec2(), frame.pixel_extent().as_vec2());
@@ -177,7 +177,7 @@ impl PassRecorder<'_> {
 	}
 
 	/// The size of the texture holding a pixelation's `tables` of cells `count` across and down, a row after another, as wide as a table's rows where that fits within the device's limit, or else as wide as it allows.
-	/// `None` where that's still too tall, or where the tables don't fit [`pixelation_table_fits`], which the CPU refuses alike.
+	/// `None` where that's still too tall, or where the tables don't fit [`pixelation_table_fits`].
 	fn table_size(&self, count: [usize; 2], tables: usize) -> Option<UVec2> {
 		let limit = self.device.limits().max_texture_dimension_2d as usize;
 		#[cfg(test)]
@@ -215,7 +215,7 @@ impl PassRecorder<'_> {
 		sums
 	}
 
-	/// `texture` broken into Pixelate's cells with a corner at `offset` from the content's origin, each filled with its average, matching the CPU's `pixelated`.
+	/// `texture` broken into Pixelate's cells with a corner at `offset` from the content's origin, each filled with its average.
 	/// It's left as it is where its cells don't fit [`pixelation_table_fits`], or are more than a texture can hold however its rows wrap.
 	pub(super) fn pixelate(&mut self, texture: wgpu::Texture, cell_size: f64, offset: DVec2, frame: &EffectFrame) -> wgpu::Texture {
 		let cells = PixelateCells::new(cell_size, offset, frame, self.size.x as usize, self.size.y as usize);
@@ -246,7 +246,7 @@ impl PassRecorder<'_> {
 		pixelated
 	}
 
-	/// `texture` printed as a color halftone on the channels' `screens`, matching the CPU's `halftoned`.
+	/// `texture` printed as a color halftone on the channels' `screens`.
 	pub(super) fn halftone(&mut self, texture: wgpu::Texture, screens: &[HalftoneScreen; 3], frame: &EffectFrame) -> wgpu::Texture {
 		// Each channel's dots lie one channel's rows after another, as many across and down as the most any channel needs
 		let cells = screens.map(|screen| halftone_cells(self.size.x as usize, self.size.y as usize, &screen, frame));
@@ -294,7 +294,7 @@ impl PassRecorder<'_> {
 			..Default::default()
 		};
 
-		// Half floats would place a large dot's edge too coarsely to match the CPU's
+		// Half floats would place a large dot's edge too coarsely
 		let dots = self.run("halftone_dots", SUMS_FORMAT, table, &texture, None, row_sums.as_ref(), parameters);
 		let halftone = self.run("halftone", texture.format(), self.size, &texture, None, Some(&dots), parameters);
 		row_sums.into_iter().chain([dots, texture]).for_each(|used| self.textures.release(used));

@@ -29,6 +29,8 @@ pub struct GradientTool {
 #[derive(Default)]
 pub struct GradientOptions {
 	gradient_form: GradientForm,
+	/// Where the selected gradient's curvatures come from. Unless they make its form, neither form is shown as chosen.
+	curvature_source: CurvatureSource,
 	settings: GradientSettings,
 }
 
@@ -92,12 +94,16 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Grad
 			ToolMessage::Gradient(GradientToolMessage::UpdateOptions { options }) => match options {
 				GradientOptionsUpdate::Form(gradient_form) => {
 					self.options.gradient_form = gradient_form;
+					self.options.curvature_source = CurvatureSource::Form;
 					apply_gradient_update(
 						&mut self.data,
 						context,
 						responses,
-						|(_gradient, appearance)| appearance.gradient_form != gradient_form,
-						|(_gradient, appearance)| appearance.gradient_form = gradient_form,
+						|(_gradient, appearance)| appearance.gradient_form != gradient_form || appearance.curvature_source != CurvatureSource::Form,
+						|(_gradient, appearance)| {
+							appearance.gradient_form = gradient_form;
+							appearance.curvature_source = CurvatureSource::Form;
+						},
 					);
 					responses.add(ToolMessage::UpdateHints);
 					responses.add(ToolMessage::UpdateCursor);
@@ -192,14 +198,19 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for Grad
 
 				let mut needs_refresh = false;
 				if let Some((_gradient, appearance)) = &current_gradient {
-					if self.options.gradient_form != appearance.gradient_form {
+					if self.options.gradient_form != appearance.gradient_form || self.options.curvature_source != appearance.curvature_source {
 						self.options.gradient_form = appearance.gradient_form;
+						self.options.curvature_source = appearance.curvature_source;
 						needs_refresh = true;
 					}
 					if self.options.settings != appearance.settings {
 						self.options.settings = appearance.settings;
 						needs_refresh = true;
 					}
+				} else if self.options.curvature_source != CurvatureSource::Form {
+					// With no gradient selected, the Form radio shows the form a new one gets
+					self.options.curvature_source = CurvatureSource::Form;
+					needs_refresh = true;
 				}
 
 				let has_gradient = current_gradient.is_some();
@@ -261,7 +272,11 @@ impl LayoutHolder for GradientTool {
 			}
 			.into()
 		});
-		let gradient_form = RadioInput::new(gradient_form_entries).selected_index(Some(self.options.gradient_form as u32)).widget_instance();
+		let selected_form = (self.options.curvature_source == CurvatureSource::Form).then_some(self.options.gradient_form as u32);
+		let gradient_form = RadioInput::new(gradient_form_entries)
+			.selected_index(selected_form)
+			.disabled(self.options.curvature_source == CurvatureSource::Graph)
+			.widget_instance();
 
 		// Display priority: the selected layer's stops, then any user-customized tool default, then the working colors
 		let stops_value = self
@@ -381,10 +396,12 @@ fn resolve_gradient(layer: LayerNodeIdentifier, network_interface: &NodeNetworkI
 			let fill_node = network_interface.document_network().nodes.get(&fill_id)?;
 			let gradient = graph_modification_utils::read_fill_node_gradient(fill_node, || network_interface.document_metadata().nonzero_bounding_box(layer))?;
 
+			let (gradient_form, curvature_source) = CurvatureSource::of(gradient.curvatures);
 			return Some((
 				gradient.stops,
 				GradientAppearance {
-					gradient_form: gradient.gradient_form,
+					gradient_form,
+					curvature_source,
 					settings: gradient.settings,
 					transform: gradient.transform,
 				},
@@ -404,7 +421,35 @@ fn resolve_gradient(layer: LayerNodeIdentifier, network_interface: &NodeNetworkI
 struct GradientAppearance {
 	transform: DAffine2,
 	gradient_form: GradientForm,
+	/// Where the chain's curvatures come from. Unless they make `gradient_form`, the tool draws the linear form's controls.
+	// TODO: Draw the stops and midpoints of custom curvatures where their contours cross the line, since the ramp can then span just part of it
+	curvature_source: CurvatureSource,
 	settings: GradientSettings,
+}
+
+/// Where a gradient's curvatures come from, as told by its 'Gradient Curvature' node or the Fill node holding it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CurvatureSource {
+	/// They make the form, or there's no node and the form's are implied.
+	#[default]
+	Form,
+	/// They're values that make neither form.
+	Custom,
+	/// They're fed from the graph or exposed, so only the graph can change them.
+	Graph,
+}
+
+impl CurvatureSource {
+	/// The form some curvatures make (linear if neither) and where they come from, given them unless the graph feeds them.
+	fn of(curvatures: Option<[f64; 2]>) -> (GradientForm, Self) {
+		let form = curvatures.and_then(GradientForm::from_curvatures);
+		let source = match (curvatures, form) {
+			(None, _) => Self::Graph,
+			(Some(_), None) => Self::Custom,
+			(Some(_), Some(_)) => Self::Form,
+		};
+		(form.unwrap_or_default(), source)
+	}
 }
 
 /// Resolve the gradient transform, form, and spread by walking the chain feeding the layer.
@@ -413,10 +458,11 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 	let walk_from = network_interface.upstream_output_connector(&target_input, &[]).and_then(|out| out.node_id()).unwrap_or(layer.to_node());
 
 	let transform_reference = DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER);
-	let gradient_form_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_form::IDENTIFIER);
+	let gradient_curvature_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_curvature::IDENTIFIER);
 
 	let mut transforms_downstream_to_upstream: Vec<DAffine2> = Vec::new();
 	let mut gradient_form: Option<GradientForm> = None;
+	let mut curvature_source = CurvatureSource::Form;
 
 	for node_id in network_interface
 		.upstream_flow_back_from_nodes(vec![walk_from], &[], FlowType::HorizontalFlow)
@@ -430,11 +476,9 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 
 		if reference == transform_reference {
 			transforms_downstream_to_upstream.push(read_transform_node_value(&document_node.inputs));
-		} else if reference == gradient_form_reference
-			&& gradient_form.is_none()
-			&& let Some(TaggedValue::GradientForm(value)) = document_node.inputs.get(1).and_then(|input| input.as_value())
-		{
-			gradient_form = Some(*value);
+		} else if reference == gradient_curvature_reference && gradient_form.is_none() {
+			let (form, source) = CurvatureSource::of(graph_modification_utils::gradient_curvature_values(document_node));
+			(gradient_form, curvature_source) = (Some(form), source);
 		}
 	}
 
@@ -444,6 +488,7 @@ fn read_gradient_chain_state(layer: LayerNodeIdentifier, network_interface: &Nod
 	GradientAppearance {
 		transform: composed_transform,
 		gradient_form: gradient_form.unwrap_or_default(),
+		curvature_source,
 		settings: get_chain_source_gradient_settings(layer, network_interface).unwrap_or_default(),
 	}
 }
@@ -793,12 +838,15 @@ impl SelectedGradient {
 	pub fn render_gradient(&mut self, responses: &mut VecDeque<Message>) {
 		if let Some(layer) = self.layer {
 			if self.is_gradient_chain {
-				dispatch_gradient_chain_writes(layer, &self.gradient, self.appearance, responses);
+				// Only a new gradient takes its form from the tool, as the Properties panel may have adjusted an existing one after it was selected
+				let write_form = self.dragging == GradientDragTarget::New;
+				dispatch_gradient_chain_writes(layer, &self.gradient, self.appearance, write_form, responses);
 			} else {
+				// Only a new gradient takes its form from the tool, as with a chain
 				responses.add(GraphOperationMessage::FillGradientSet {
 					layer,
 					gradient: self.gradient.clone(),
-					gradient_form: self.appearance.gradient_form,
+					gradient_form: (self.dragging == GradientDragTarget::New).then_some(self.appearance.gradient_form),
 					gradient_settings: self.appearance.settings,
 					transform: Some(self.appearance.transform),
 				});
@@ -829,8 +877,8 @@ impl SelectedGradient {
 	}
 }
 
-/// Send the per-attribute graph operations that mirror the in-memory `Gradient` onto the chain feeding the layer.
-fn dispatch_gradient_chain_writes(layer: LayerNodeIdentifier, gradient: &Gradient, appearance: GradientAppearance, responses: &mut VecDeque<Message>) {
+/// Send the per-attribute graph operations that mirror the in-memory `Gradient` onto the chain feeding the layer, including its form's curvatures if `write_form` is set.
+fn dispatch_gradient_chain_writes(layer: LayerNodeIdentifier, gradient: &Gradient, appearance: GradientAppearance, write_form: bool, responses: &mut VecDeque<Message>) {
 	responses.add(GraphOperationMessage::GradientCyclicSet {
 		layer,
 		gradient_cyclic: appearance.settings.cyclic,
@@ -848,10 +896,12 @@ fn dispatch_gradient_chain_writes(layer: LayerNodeIdentifier, gradient: &Gradien
 		layer,
 		transform: appearance.transform,
 	});
-	responses.add(GraphOperationMessage::GradientFormSet {
-		layer,
-		gradient_form: appearance.gradient_form,
-	});
+	if write_form && appearance.curvature_source == CurvatureSource::Form {
+		responses.add(GraphOperationMessage::GradientFormSet {
+			layer,
+			gradient_form: appearance.gradient_form,
+		});
+	}
 	responses.add(GraphOperationMessage::GradientSpreadSet {
 		layer,
 		gradient_spread: appearance.settings.spread,
@@ -1522,6 +1572,7 @@ impl Fsm for GradientToolFsmState {
 								GradientAppearance {
 									transform: DAffine2::IDENTITY,
 									gradient_form: tool_options.gradient_form,
+									curvature_source: CurvatureSource::Form,
 									settings: tool_options.settings,
 								},
 								// A blank layer, or one holding only the other tool's paint, starts a whole-expanse gradient chain; a layer with content gets its Fill painted
@@ -1940,12 +1991,13 @@ fn apply_gradient_update(
 
 			// Only check for the gradient list once we know we'll write back, since this is a graph traversal per layer
 			if get_upstream_gradient_value_node_id(layer, &context.document.network_interface).is_some() {
-				dispatch_gradient_chain_writes(layer, &gradient, appearance, responses);
+				// Read fresh from the layer, so its form's curvatures change only if the update chose another form
+				dispatch_gradient_chain_writes(layer, &gradient, appearance, true, responses);
 			} else {
 				responses.add(GraphOperationMessage::FillGradientSet {
 					layer,
 					gradient,
-					gradient_form: appearance.gradient_form,
+					gradient_form: (appearance.curvature_source == CurvatureSource::Form).then_some(appearance.gradient_form),
 					gradient_settings: appearance.settings,
 					transform: Some(appearance.transform),
 				});
@@ -2011,7 +2063,7 @@ fn apply_stops_update(data: &mut GradientToolData, context: &mut ToolActionMessa
 			responses.add(GraphOperationMessage::FillGradientSet {
 				layer,
 				gradient: new_gradient.clone(),
-				gradient_form: appearance.gradient_form,
+				gradient_form: None,
 				gradient_settings: settings,
 				transform: Some(appearance.transform),
 			});
@@ -2108,6 +2160,7 @@ mod test_gradient {
 	use super::{GradientHoverTarget, detect_hover_target, gradient_to_viewport_transform, midpoint_diamonds, midpoint_ratio_at};
 	use crate::consts::{GRADIENT_MIDPOINT_MAX, GRADIENT_MIDPOINT_MIN};
 	use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
+	use crate::messages::layout::utility_types::layout_widget::{DiffUpdate, Layout, LayoutTarget, Widget, WidgetInstance};
 	use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 	use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 	use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
@@ -2115,8 +2168,8 @@ mod test_gradient {
 	use crate::messages::tool::common_functionality::graph_modification_utils::get_upstream_gradient_value_node_id;
 	pub use crate::test_utils::test_prelude::*;
 	use glam::DAffine2;
-	use graph_craft::document::NodeInput;
 	use graph_craft::document::value::TaggedValue;
+	use graph_craft::document::{NodeId, NodeInput};
 	use graphene_std::NodeParameter;
 	use graphene_std::color::SRGBA8;
 	use graphene_std::vector::style::{GradientForm, GradientSpread, build_transform_with_y_preservation};
@@ -3366,7 +3419,7 @@ mod test_gradient {
 			.await;
 		let feeder_position = editor.active_document_mut().network_interface.position(&gradient_value_id, &[]).expect("Gradient Value position");
 
-		// Set the gradient form through the tool, which splices a 'Gradient Form' node onto the Fill's fill input wire.
+		// Set the gradient form through the tool, which splices a 'Gradient Curvature' node onto the Fill's fill input wire.
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
 		editor.select_tool(ToolType::Gradient).await;
 		editor
@@ -3375,7 +3428,7 @@ mod test_gradient {
 			})
 			.await;
 
-		let form_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_form::IDENTIFIER);
+		let form_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_curvature::IDENTIFIER);
 		let form_node_id = {
 			let network_interface = &editor.active_document().network_interface;
 			network_interface
@@ -3384,10 +3437,10 @@ mod test_gradient {
 				.keys()
 				.copied()
 				.find(|node_id| network_interface.reference(node_id, &[]).as_ref() == Some(&form_reference))
-				.expect("Gradient Form node should have been inserted")
+				.expect("Gradient Curvature node should have been inserted")
 		};
 
-		let form_position = editor.active_document_mut().network_interface.position(&form_node_id, &[]).expect("Gradient Form position");
+		let form_position = editor.active_document_mut().network_interface.position(&form_node_id, &[]).expect("Gradient Curvature position");
 		let feeder_position_after = editor.active_document_mut().network_interface.position(&gradient_value_id, &[]).expect("Gradient Value position after");
 
 		assert_eq!(form_position, feeder_position, "the inserted node should occupy the feeder's former slot, not the graph origin");
@@ -3530,6 +3583,347 @@ mod test_gradient {
 			.and_then(|node| node.input(graphene_std::math_nodes::gradient_positions::PositionsInput))
 			.expect("the positions input should exist");
 		assert!(matches!(positions_input, NodeInput::Node { .. }), "the wired positions input must survive the baked write");
+	}
+
+	/// Drags the end of a layer's gradient by `offset` in the viewport with the Gradient tool, returning where the end was dragged to.
+	async fn drag_gradient_end(editor: &mut EditorTestUtils, layer: LayerNodeIdentifier, offset: DVec2) -> DVec2 {
+		let document = editor.active_document();
+		let (_, appearance, _) = super::resolve_gradient(layer, &document.network_interface).expect("the layer should have a gradient");
+		let end = (gradient_to_viewport_transform(layer, document) * appearance.transform).transform_point2(DVec2::X);
+		let dragged_end = end + offset;
+
+		editor.move_mouse(end.x, end.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(end.x, end.y, ModifierKeys::empty()).await;
+		editor.move_mouse(dragged_end.x, dragged_end.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+		editor
+			.mouseup(
+				EditorPointerState {
+					editor_position: dragged_end,
+					mouse_keys: MouseKeys::empty(),
+					..Default::default()
+				},
+				ModifierKeys::empty(),
+			)
+			.await;
+
+		dragged_end
+	}
+
+	/// Makes a layer drawing a gradient list along the line from (10, 50) to (200, 50) and selects it with the Gradient tool, then chooses
+	/// the radial form, which inserts a 'Gradient Curvature' node. Returns the layer and that node.
+	async fn radial_gradient_list_layer(editor: &mut EditorTestUtils) -> (LayerNodeIdentifier, NodeId) {
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		let layer = create_gradient_list_layer(editor).await;
+		editor
+			.handle_message(GraphOperationMessage::GradientTransformSet {
+				layer,
+				transform: transform_from_line(DVec2::new(10., 50.), DVec2::new(200., 50.)),
+			})
+			.await;
+		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		editor.select_tool(ToolType::Gradient).await;
+
+		editor
+			.handle_message(GradientToolMessage::UpdateOptions {
+				options: super::GradientOptionsUpdate::Form(GradientForm::Radial),
+			})
+			.await;
+		let curvature_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_curvature::IDENTIFIER);
+		let network_interface = &editor.active_document().network_interface;
+		let curvature_node_id = network_interface
+			.document_network()
+			.nodes
+			.keys()
+			.copied()
+			.find(|node_id| network_interface.reference(node_id, &[]).as_ref() == Some(&curvature_reference))
+			.expect("Gradient Curvature node should have been inserted");
+		assert_eq!(
+			curvature_inputs(editor, curvature_node_id),
+			inputs_holding(GradientForm::Radial.curvatures()),
+			"the inserted node should hold the radial form's curvatures"
+		);
+
+		(layer, curvature_node_id)
+	}
+
+	/// Sets both curvatures of a 'Gradient Curvature' node, as its sliders in the Properties panel do.
+	async fn set_curvatures(editor: &mut EditorTestUtils, curvature_node_id: NodeId, curvatures: [f64; 2]) {
+		use graphene_std::math_nodes::gradient_curvature::{EndCurvatureInput, StartCurvatureInput};
+
+		for (input_index, curvature) in [StartCurvatureInput::INDEX, EndCurvatureInput::INDEX].into_iter().zip(curvatures) {
+			editor
+				.handle_message(NodeGraphMessage::SetInputValue {
+					node_id: curvature_node_id,
+					input_index,
+					value: TaggedValue::Number(curvature).into(),
+				})
+				.await;
+		}
+	}
+
+	/// The start and end curvature inputs of a 'Gradient Curvature' node.
+	fn curvature_inputs(editor: &EditorTestUtils, curvature_node_id: NodeId) -> [Option<NodeInput>; 2] {
+		use graphene_std::math_nodes::gradient_curvature::{EndCurvatureInput, StartCurvatureInput};
+
+		let node = &editor.active_document().network_interface.document_network().nodes[&curvature_node_id];
+		[node.input(StartCurvatureInput).cloned(), node.input(EndCurvatureInput).cloned()]
+	}
+
+	/// The curvature inputs holding these values.
+	fn inputs_holding(curvatures: [f64; 2]) -> [Option<NodeInput>; 2] {
+		curvatures.map(|curvature| Some(NodeInput::value(TaggedValue::Number(curvature), false)))
+	}
+
+	/// The Form radio's chosen entry and whether it's disabled, as last sent to the control bar among these frontend messages.
+	fn latest_form_radio(frontend_messages: &[FrontendMessage]) -> Option<(Option<u32>, bool)> {
+		let form_radio = |widget: &WidgetInstance| match &*widget.widget {
+			Widget::RadioInput(radio_input) => Some((radio_input.selected_index, radio_input.disabled)),
+			_ => None,
+		};
+
+		frontend_messages
+			.iter()
+			.rev()
+			.filter_map(|message| match message {
+				FrontendMessage::UpdateLayout {
+					layout_target: LayoutTarget::ToolOptions,
+					diff,
+				} => Some(diff),
+				_ => None,
+			})
+			.flat_map(|diff| diff.iter().rev())
+			.find_map(|widget_diff| match &widget_diff.new_value {
+				DiffUpdate::Widget(widget) => form_radio(widget),
+				DiffUpdate::Layout(layout) => layout.iter().find_map(form_radio),
+				DiffUpdate::LayoutGroup(group) => Layout(vec![group.clone()]).iter().find_map(form_radio),
+			})
+	}
+
+	#[tokio::test]
+	async fn tool_edits_keep_custom_curvatures_until_a_form_is_chosen() {
+		use graphene_std::math_nodes::gradient_curvature::StartCurvatureInput;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		set_curvatures(&mut editor, curvature_node_id, [0.5, 0.25]).await;
+
+		// Dragging the end writes every attribute the tool manages, but leaves the curvatures as they are
+		let dragged_end = drag_gradient_end(&mut editor, layer, DVec2::new(0., 40.)).await;
+		let document = editor.active_document();
+		let (_, appearance, _) = super::resolve_gradient(layer, &document.network_interface).expect("the gradient should survive the drag");
+		let end = (gradient_to_viewport_transform(layer, document) * appearance.transform).transform_point2(DVec2::X);
+		assert!(end.abs_diff_eq(dragged_end, 1.), "the drag should move the end to {dragged_end:?}, not {end:?}");
+		assert_eq!(curvature_inputs(&editor, curvature_node_id), inputs_holding([0.5, 0.25]), "a drag shouldn't reset custom curvatures");
+
+		// Choosing a form in the control bar is what sets them
+		editor
+			.handle_message(GradientToolMessage::UpdateOptions {
+				options: super::GradientOptionsUpdate::Form(GradientForm::Linear),
+			})
+			.await;
+		assert_eq!(
+			curvature_inputs(&editor, curvature_node_id),
+			inputs_holding(GradientForm::Linear.curvatures()),
+			"choosing the linear form should set its curvatures"
+		);
+
+		// A curvature fed by a wire is procedural authorship, which neither a drag nor a form's write may replace with a value
+		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER)).await;
+		editor
+			.handle_message(NodeGraphMessage::CreateWire {
+				output_connector: OutputConnector::primary_output(number_node_id),
+				input_connector: InputConnector::node(curvature_node_id, StartCurvatureInput),
+			})
+			.await;
+		drag_gradient_end(&mut editor, layer, DVec2::new(0., -20.)).await;
+		editor
+			.handle_message(GraphOperationMessage::GradientFormSet {
+				layer,
+				gradient_form: GradientForm::Radial,
+			})
+			.await;
+		let [start_input, end_input] = curvature_inputs(&editor, curvature_node_id);
+		assert!(matches!(start_input, Some(NodeInput::Node { .. })), "the wired start curvature should stay wired, not {start_input:?}");
+		assert_eq!(
+			end_input,
+			inputs_holding(GradientForm::Linear.curvatures())[1],
+			"the end curvature beside a wired one should stay as it was"
+		);
+	}
+
+	#[tokio::test]
+	async fn edits_of_a_fill_gradient_keep_its_curvatures_until_a_form_is_chosen() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_fill_node_id_with_direct_fill_input;
+		use graphene_std::vector::fill::{EndCurvatureInput, StartCurvatureInput};
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.active_document_mut().snapping_state.snapping_enabled = false;
+		editor.drag_tool(ToolType::Rectangle, -5., -3., 100., 100., ModifierKeys::empty()).await;
+		editor.drag_tool(ToolType::Gradient, 0., 0., 100., 0., ModifierKeys::empty()).await;
+
+		let document = editor.active_document();
+		let layer = document
+			.network_interface
+			.selected_nodes()
+			.selected_layers(document.metadata())
+			.next()
+			.expect("the rectangle is selected");
+		let fill_id = get_fill_node_id_with_direct_fill_input(layer, &document.network_interface).expect("the gradient is held by the Fill");
+		let curvatures = |editor: &EditorTestUtils| {
+			let node = &editor.active_document().network_interface.document_network().nodes[&fill_id];
+			[node.input(StartCurvatureInput).cloned(), node.input(EndCurvatureInput).cloned()]
+		};
+
+		// Curvatures making neither form survive a drag of the gradient's end
+		for (input_index, curvature) in [(StartCurvatureInput::INDEX, 0.3), (EndCurvatureInput::INDEX, 0.2)] {
+			let value = TaggedValue::Number(curvature).into();
+			editor.handle_message(NodeGraphMessage::SetInputValue { node_id: fill_id, input_index, value }).await;
+		}
+		drag_gradient_end(&mut editor, layer, DVec2::new(0., 20.)).await;
+		assert_eq!(curvatures(&editor), inputs_holding([0.3, 0.2]), "a drag shouldn't reset custom curvatures");
+
+		// Choosing a form in the control bar is what sets them
+		let choose_form = |form| GradientToolMessage::UpdateOptions {
+			options: super::GradientOptionsUpdate::Form(form),
+		};
+		editor.handle_message(choose_form(GradientForm::Radial)).await;
+		assert_eq!(
+			curvatures(&editor),
+			inputs_holding(GradientForm::Radial.curvatures()),
+			"choosing the radial form should set its curvatures"
+		);
+
+		// A curvature fed by a wire is procedural authorship, which neither a drag nor a form's write may replace with a value
+		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER)).await;
+		editor
+			.handle_message(NodeGraphMessage::CreateWire {
+				output_connector: OutputConnector::primary_output(number_node_id),
+				input_connector: InputConnector::node(fill_id, StartCurvatureInput),
+			})
+			.await;
+		drag_gradient_end(&mut editor, layer, DVec2::new(0., -20.)).await;
+		editor.handle_message(choose_form(GradientForm::Linear)).await;
+		let [start_input, end_input] = curvatures(&editor);
+		assert!(matches!(start_input, Some(NodeInput::Node { .. })), "the wired start curvature should stay wired, not {start_input:?}");
+		assert_eq!(
+			end_input,
+			inputs_holding(GradientForm::Radial.curvatures())[1],
+			"the end curvature beside a wired one should stay as it was"
+		);
+	}
+
+	#[tokio::test]
+	async fn stop_edits_keep_curvatures_set_while_the_stop_was_selected() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::get_gradient_stops;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		let stop_count = |editor: &EditorTestUtils| get_gradient_stops(layer, &editor.active_document().network_interface).map(|stops| stops.len());
+
+		// Clicking the line inserts a stop and selects it, and a double-click opens its color picker
+		let document = editor.active_document();
+		let (_, appearance, _) = super::resolve_gradient(layer, &document.network_interface).expect("the layer should have a gradient");
+		let stop = (gradient_to_viewport_transform(layer, document) * appearance.transform).transform_point2(DVec2::new(0.3, 0.));
+		editor.move_mouse(stop.x, stop.y, ModifierKeys::empty(), MouseKeys::empty()).await;
+		editor.left_mousedown(stop.x, stop.y, ModifierKeys::empty()).await;
+		editor.left_mouseup(stop.x, stop.y, ModifierKeys::empty()).await;
+		editor.handle_message(GradientToolMessage::DoubleClick).await;
+		assert_eq!(stop_count(&editor), Some(3), "the click should insert a stop");
+
+		// The Properties panel then adjusts curvatures of neither form while the stop stays selected
+		set_curvatures(&mut editor, curvature_node_id, [0.5, 0.5]).await;
+
+		editor.handle_message(GradientToolMessage::UpdateStopColor { color: Color::GREEN }).await;
+		assert_eq!(
+			curvature_inputs(&editor, curvature_node_id),
+			inputs_holding([0.5, 0.5]),
+			"recoloring the stop shouldn't reset the curvatures"
+		);
+
+		editor.press(Key::Delete, ModifierKeys::empty()).await;
+		assert_eq!(stop_count(&editor), Some(2), "Delete should remove the selected stop");
+		assert_eq!(
+			curvature_inputs(&editor, curvature_node_id),
+			inputs_holding([0.5, 0.5]),
+			"deleting the stop shouldn't reset the curvatures"
+		);
+	}
+
+	#[tokio::test]
+	async fn curvatures_already_making_a_form_are_kept_by_writes_of_that_form() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+
+		// The start curvature's slider maximum is the same point as -1, so the tool draws these curvatures as the radial form
+		set_curvatures(&mut editor, curvature_node_id, [1., 0.5]).await;
+		let (_, appearance, _) = super::resolve_gradient(layer, &editor.active_document().network_interface).expect("the layer should have a gradient");
+		assert_eq!((appearance.gradient_form, appearance.curvature_source), (GradientForm::Radial, super::CurvatureSource::Form));
+
+		drag_gradient_end(&mut editor, layer, DVec2::new(0., 40.)).await;
+		assert_eq!(
+			curvature_inputs(&editor, curvature_node_id),
+			inputs_holding([1., 0.5]),
+			"a drag shouldn't rewrite curvatures making the form"
+		);
+
+		editor
+			.handle_message(GraphOperationMessage::GradientFormSet {
+				layer,
+				gradient_form: GradientForm::Radial,
+			})
+			.await;
+		assert_eq!(
+			curvature_inputs(&editor, curvature_node_id),
+			inputs_holding([1., 0.5]),
+			"setting the form they make shouldn't rewrite them"
+		);
+	}
+
+	#[tokio::test]
+	async fn the_form_radio_shows_what_a_new_gradient_gets_once_a_custom_one_is_deselected() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+		set_curvatures(&mut editor, curvature_node_id, [0.5, 0.25]).await;
+
+		// Reselecting the layer has the tool read its curvatures, which make neither form
+		let mut frontend_messages = editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		assert_eq!(latest_form_radio(&frontend_messages), Some((None, false)), "custom curvatures should show neither form as chosen");
+
+		frontend_messages.extend(editor.handle_message(DocumentMessage::DeselectAllLayers).await);
+		assert_eq!(
+			latest_form_radio(&frontend_messages),
+			Some((Some(GradientForm::Linear as u32), false)),
+			"with nothing selected, the radio should show the linear form a new gradient gets"
+		);
+	}
+
+	#[tokio::test]
+	async fn the_form_radio_is_disabled_for_curvatures_fed_from_the_graph() {
+		use graphene_std::math_nodes::gradient_curvature::StartCurvatureInput;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
+
+		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER)).await;
+		editor
+			.handle_message(NodeGraphMessage::CreateWire {
+				output_connector: OutputConnector::primary_output(number_node_id),
+				input_connector: InputConnector::node(curvature_node_id, StartCurvatureInput),
+			})
+			.await;
+
+		let frontend_messages = editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
+		assert_eq!(
+			latest_form_radio(&frontend_messages),
+			Some((None, true)),
+			"a wired curvature should leave no form chosen and the radio disabled"
+		);
 	}
 
 	#[tokio::test]

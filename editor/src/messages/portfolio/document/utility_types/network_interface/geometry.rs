@@ -4,56 +4,13 @@
 //! the caller decides whether to cache the result.
 
 use super::*;
+use graph_ui::label_width;
+use graph_ui::metrics::{LAYER_GRIP_WIDTH, LAYER_NAME_LEFT};
+use graph_ui::network_connector::{NetworkConnectorKind, network_connector_name_box, network_connector_row_offset};
 
 impl NodeNetworkInterface {
-	pub(super) fn node_input_anchor(&self, node_id: &NodeId, input_index: usize, network_path: &[NodeId]) -> Option<DVec2> {
-		let top_left = self.position(node_id, network_path)?.as_dvec2() * GRID_SIZE as f64;
-		let grid = GRID_SIZE as f64;
-		let inputs = &self.document_node(node_id, network_path)?.inputs;
-
-		if self.is_redirect_dot(node_id, network_path) {
-			return (input_index == 0).then_some(top_left + DVec2::new(0., grid));
-		}
-
-		if self.is_layer(node_id, network_path) {
-			return match input_index {
-				0 => Some(top_left + DVec2::new(2. * grid, 2. * grid + 8.)),
-				1 if inputs.iter().filter(|input| input.is_exposed()).count() > 1 => Some(top_left + DVec2::new(0., grid)),
-				_ => None,
-			};
-		}
-
-		if !inputs.get(input_index)?.is_exposed() {
-			return None;
-		}
-		let row = inputs.iter().take(input_index).enumerate().filter(|(index, input)| *index == 0 || input.is_exposed()).count();
-		Some(top_left + DVec2::new(0., grid * (row as f64 + 1.)))
-	}
-
-	pub(super) fn node_output_anchor(&self, node_id: &NodeId, output_index: usize, network_path: &[NodeId]) -> Option<DVec2> {
-		let top_left = self.position(node_id, network_path)?.as_dvec2() * GRID_SIZE as f64;
-		let grid = GRID_SIZE as f64;
-
-		if self.is_redirect_dot(node_id, network_path) {
-			return (output_index == 0).then_some(top_left + DVec2::new(0., grid));
-		}
-
-		if self.is_layer(node_id, network_path) {
-			return (output_index == 0).then_some(top_left + DVec2::new(2. * grid, -8.));
-		}
-
-		let hidden = output_index == 0 && self.hidden_primary_output(node_id, network_path);
-		(!hidden && output_index < self.number_of_outputs(node_id, network_path)).then_some(top_left + DVec2::new(5. * grid, grid * (output_index as f64 + 1.)))
-	}
-
 	/// The areas covered by the names beside each import and export port, which can be dragged to reorder them or right-clicked for a menu.
-	/// Laid out as the frontend draws them, just past the connector.
-	pub fn import_export_name_bounds(&self, network_path: &[NodeId]) -> Vec<(ImportOrExport, [DVec2; 2])> {
-		// How far past the port's center the name begins
-		const IMPORT_NAME_INSET: f64 = 8.;
-		const EXPORT_NAME_INSET: f64 = 9.;
-		const FONT_SIZE: f64 = 14.;
-
+	pub fn import_export_name_bounds(&self, network_path: &[NodeId]) -> Vec<(NetworkConnectorKey, [DVec2; 2])> {
 		if network_path.is_empty() {
 			return Vec::new();
 		}
@@ -72,16 +29,13 @@ impl NodeNetworkInterface {
 			return Vec::new();
 		};
 
-		let half_row = DVec2::new(0., HALF_GRID_SIZE as f64);
 		let imports = import_centers.into_iter().map(|(import_index, center)| {
-			let name_width = text_width(&self.displayed_import_name(import_index, network_path), FONT_SIZE);
-			let name_right = center - DVec2::new(IMPORT_NAME_INSET, 0.);
-			(ImportOrExport::Import(import_index), [name_right - DVec2::new(name_width, 0.) - half_row, name_right + half_row])
+			let name_width = label_width(&self.displayed_import_name(import_index, network_path));
+			(NetworkConnectorKey::Import(import_index), network_connector_name_box(NetworkConnectorKind::Import, center, name_width))
 		});
 		let exports = export_centers.into_iter().map(|(export_index, center)| {
-			let name_width = text_width(&self.displayed_export_name(export_index, network_path), FONT_SIZE);
-			let name_left = center + DVec2::new(EXPORT_NAME_INSET, 0.);
-			(ImportOrExport::Export(export_index), [name_left - half_row, name_left + DVec2::new(name_width, 0.) + half_row])
+			let name_width = label_width(&self.displayed_export_name(export_index, network_path));
+			(NetworkConnectorKey::Export(export_index), network_connector_name_box(NetworkConnectorKind::Export, center, name_width))
 		});
 		imports.chain(exports).collect()
 	}
@@ -98,13 +52,13 @@ impl NodeNetworkInterface {
 		if !network_path.is_empty() {
 			let import_start_index = if self.hidden_primary_import(network_path) { 1 } else { 0 };
 			for import_index in import_start_index..self.number_of_imports(network_path) {
-				import_export_ports.insert_output_port_at_center(import_index, import_export_position.0.as_dvec2() + DVec2::new(0., import_export_row_offset(import_index)));
+				import_export_ports.insert_output_port_at_center(import_index, import_export_position.0.as_dvec2() + DVec2::new(0., network_connector_row_offset(import_index)));
 			}
 		}
 
 		let export_start_index = if self.hidden_primary_export(network_path) { 1 } else { 0 };
 		for export_index in export_start_index..network.exports.len() {
-			import_export_ports.insert_input_port_at_center(export_index, import_export_position.1.as_dvec2() + DVec2::new(0., import_export_row_offset(export_index)));
+			import_export_ports.insert_input_port_at_center(export_index, import_export_position.1.as_dvec2() + DVec2::new(0., network_connector_row_offset(export_index)));
 		}
 
 		Some(import_export_ports)
@@ -133,7 +87,7 @@ impl NodeNetworkInterface {
 			connectors.push((0, first_row_center));
 		}
 		let next_index = count.max(1);
-		connectors.push((next_index, first_row_center + DVec2::new(0., import_export_row_offset(next_index) + GRID_SIZE as f64)));
+		connectors.push((next_index, first_row_center + DVec2::new(0., network_connector_row_offset(next_index) + GRID_SIZE as f64)));
 		connectors
 	}
 
@@ -149,26 +103,21 @@ impl NodeNetworkInterface {
 		if y < first_row_center + GRID_SIZE as f64 {
 			return Some(0);
 		}
-		Some((1..row_count).find(|&row| first_row_center + import_export_row_offset(row) > y).unwrap_or(row_count))
+		Some((1..row_count).find(|&row| first_row_center + network_connector_row_offset(row) > y).unwrap_or(row_count))
 	}
 
 	/// The width of a layer in grid units, which covers its thumbnail, its name and its icons, and the width of its name. Cached
 	/// because measuring the name's text is slow.
 	pub(super) fn compute_layer_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> (u32, f64) {
-		const GAP_WIDTH: f64 = 8.;
-		const FONT_SIZE: f64 = 14.;
-		let left_thumbnail_padding = GRID_SIZE as f64 / 2.;
-		let thumbnail_width = 3. * GRID_SIZE as f64;
 		let layer_text = self.display_name(node_id, network_path);
 
-		let text_width = text_width(&layer_text, FONT_SIZE);
+		let text_width = label_width(&layer_text);
 
 		let grip_padding = 4.;
-		let grip_width = 8.;
 		let lock_icon_width = if self.is_locked(node_id, network_path) { GRID_SIZE as f64 } else { 0. };
 		let icon_overhang_width = GRID_SIZE as f64 / 2.;
 
-		let layer_width_pixels = left_thumbnail_padding + thumbnail_width + GAP_WIDTH + text_width + grip_padding + grip_width + lock_icon_width + icon_overhang_width;
+		let layer_width_pixels = LAYER_NAME_LEFT + text_width + grip_padding + LAYER_GRIP_WIDTH + lock_icon_width + icon_overhang_width;
 		(((layer_width_pixels / 24.).ceil() as u32).max(8), text_width)
 	}
 	pub fn import_export_position(&self, network_path: &[NodeId]) -> Option<(IVec2, IVec2)> {
@@ -257,10 +206,4 @@ impl NodeNetworkInterface {
 
 		Some((rounded_import_top_left.as_ivec2(), rounded_export_top_right.as_ivec2()))
 	}
-}
-
-/// How far below the first import or export the one at `index` sits, with a grid cell of space separating the primary from the secondary ones.
-fn import_export_row_offset(index: usize) -> f64 {
-	let rows = if index == 0 { 0 } else { index + 1 };
-	(rows * GRID_SIZE as usize) as f64
 }

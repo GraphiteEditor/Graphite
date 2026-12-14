@@ -4,8 +4,22 @@
   ...
 }:
 
+let
+  # TODO(Timon): Remove this once rust 1.100 is available in nixpkgs
+  toolchain = pkgs.rust-bin.fromRustupToolchain {
+    channel = "1.100";
+    profile = "minimal";
+    components = [
+      "clippy"
+      "rustfmt"
+      "rust-src"
+      "rust-analyzer"
+    ];
+    targets = [ "wasm32-unknown-unknown" ];
+  };
+in
 {
-  lib = (inputs.crane.mkLib pkgs) // {
+  lib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain // {
     vendorCargoDepsFlatten =
       src:
       pkgs.stdenvNoCC.mkDerivation (finalAttrs: {

@@ -3,13 +3,13 @@ use crate::cli::Cli;
 use crate::consts::APP_LOCK_FILE_NAME;
 use crate::event::{AppEvent, CreateAppEventSchedulerEventLoopExt};
 use clap::Parser;
+use preferences::Acceleration;
 use std::io::Write;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
-use ui::{Acceleration, UiConfig, UiContext, UiEvent, UiSetupResult};
+use ui::{Ui, UiBackend, UiEvent};
 use winit::event_loop::EventLoop;
 
-pub(crate) use graphite_desktop_ui as ui;
 pub(crate) use graphite_desktop_wrapper as wrapper;
 
 mod app;
@@ -24,6 +24,7 @@ mod preferences;
 mod render;
 mod socket;
 mod spawner;
+mod ui;
 mod window;
 
 pub(crate) mod consts;
@@ -31,14 +32,9 @@ pub(crate) mod consts;
 pub fn start() -> ExitCode {
 	tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).init();
 
-	let ui_context = match UiContext::setup() {
-		UiSetupResult::Ready(context) => context,
-		UiSetupResult::Helper(code) => return code,
-		UiSetupResult::Failed => {
-			tracing::error!("Failed to set up the UI runtime");
-			return ExitCode::FAILURE;
-		}
-	};
+	if let Some(code) = ui::setup() {
+		return code;
+	}
 
 	let cli = Cli::parse();
 
@@ -73,8 +69,6 @@ pub fn start() -> ExitCode {
 		}
 	};
 
-	dirs::clear_dir(&ui::temp_dir_root());
-
 	// Must be called before event loop initialization or native window integrations will break
 	App::init();
 
@@ -98,14 +92,7 @@ pub fn start() -> ExitCode {
 		println!("UI acceleration is disabled");
 	}
 
-	let ui_context = match ui_context.start(UiConfig { acceleration: prefs.acceleration }) {
-		Ok(context) => context,
-		Err(error) => {
-			tracing::error!("Failed to start the UI runtime: {error}");
-			return ExitCode::FAILURE;
-		}
-	};
-	let ui = match ui_context.instance(&wgpu_context.device, &wgpu_context.queue) {
+	let ui = match Ui::start(&prefs, &wgpu_context) {
 		Ok(ui) => ui,
 		Err(error) => {
 			tracing::error!("Failed to start the UI: {error}");
@@ -120,17 +107,10 @@ pub fn start() -> ExitCode {
 		let spawned = std::thread::Builder::new().name("ui-events".to_string()).spawn(move || {
 			while let Some(event) = ui.recv() {
 				match event {
-					UiEvent::Ready => scheduler.schedule(AppEvent::WebCommunicationInitialized),
+					UiEvent::Ready => scheduler.schedule(AppEvent::UiInitialized),
 					UiEvent::Frame(texture) => scheduler.schedule(AppEvent::UiUpdate(texture)),
 					UiEvent::Cursor(cursor) => scheduler.schedule(AppEvent::CursorChange(cursor)),
-					UiEvent::Message(message) => match wrapper::deserialize_editor_message(&message) {
-						Some(message) => scheduler.schedule(AppEvent::DesktopWrapperMessage(message)),
-						None => tracing::error!("Failed to deserialize web message"),
-					},
-					UiEvent::Failure(error) => {
-						tracing::error!("UI failure: {error}");
-						scheduler.schedule(AppEvent::UiCrashed);
-					}
+					UiEvent::Message(message) => scheduler.schedule(AppEvent::DesktopWrapperMessage(message)),
 					UiEvent::Crashed => scheduler.schedule(AppEvent::UiCrashed),
 				}
 			}

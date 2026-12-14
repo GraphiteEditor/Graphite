@@ -2,6 +2,7 @@ mod buffer;
 mod context;
 mod deferred_svg_images;
 mod pipeline;
+mod raster_readback;
 mod texture_cache;
 pub mod texture_conversion;
 mod vello_adjustments;
@@ -12,7 +13,6 @@ mod vello_render;
 use crate::texture_cache::TextureCache;
 use crate::vello_render::VelloRenderer;
 pub use crate::vello_render::{MAX_LAYER_RENDER_SIZE, VelloCanvas};
-use anyhow::Result;
 use glam::{DAffine2, UVec2};
 use graphene_application_io::{ApplicationIo, EditorApi};
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use wgpu::util::DeviceExt;
 pub use buffer::Buffer;
 pub use context::Context as WgpuContext;
 pub use context::ContextBuilder as WgpuContextBuilder;
+pub use deferred_svg_images::{SvgPlaceholderError, SvgPlaceholderRenders, svg_placeholders_in_view};
 pub use pipeline::Pipeline as WgpuPipeline;
 pub use pipeline::PipelineCache as WgpuPipelineCache;
 pub use pipeline::PipelineError as WgpuPipelineError;
@@ -74,37 +75,50 @@ impl<'a, T: ApplicationIo<Executor = WgpuExecutor>> From<&'a EditorApi<T>> for &
 impl WgpuExecutor {
 	/// Renders the document scene `draw` draws, with its content placed by `view`, into a new texture of `size` with straight alpha.
 	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into.
-	pub fn render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture> {
+	pub fn render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture, RenderError> {
+		Ok(self.render_vello_and_failure(size, view, draw)?.0)
+	}
+
+	/// Like [`Self::render_vello`], but failing rather than leaving transparent a part Vello GPU fails to render, for a render read back as data.
+	pub fn try_render_vello(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<Texture, CompleteRenderError> {
+		match self.render_vello_and_failure(size, view, draw)? {
+			(_, Some(failure)) => Err(CompleteRenderError::Incomplete(failure)),
+			(texture, None) => Ok(texture),
+		}
+	}
+
+	/// The texture [`Self::render_vello`] renders, with the first failure that left part of it transparent.
+	fn render_vello_and_failure(&self, size: UVec2, view: DAffine2, draw: &mut dyn FnMut(&mut VelloSceneBuilder)) -> Result<(Texture, Option<String>), RenderError> {
 		let limit = self.context().device.limits().max_texture_dimension_2d;
 		if size.x > limit || size.y > limit {
-			anyhow::bail!("Render size {size} exceeds the GPU's texture size limit of {limit}");
+			return Err(RenderError::TextureLimit { size, limit });
 		}
 
 		let texture = self.request_texture(size);
 		let view = vello_gpu::kurbo::Affine::new(view.to_cols_array());
 
 		let mut canvas = self.inner.document_canvas.lock().unwrap_or_else(PoisonError::into_inner);
-		self.inner.vello_renderer.render(self, &mut canvas, draw, view, size, &texture)?;
+		let failure = self.inner.vello_renderer.render(self, &mut canvas, draw, view, size, &texture)?;
 
-		Ok(texture)
+		Ok((texture, failure))
 	}
 
 	/// Renders a scene drawn beforehand, on a canvas the caller owns, into a new texture of the scene's size with straight alpha.
-	pub fn render_vello_scene_on_canvas(&self, canvas: &mut VelloCanvas, scene: VelloSceneBuilder) -> Result<Texture> {
+	pub fn render_vello_scene_on_canvas(&self, canvas: &mut VelloCanvas, scene: VelloSceneBuilder) -> Texture {
 		let texture = self.request_texture(UVec2::new(scene.width() as u32, scene.height() as u32));
 
 		self.inner.vello_renderer.render_scene(self, canvas, scene, &texture);
 
-		Ok(texture)
+		texture
 	}
 
 	/// Reads a texture's pixels back to the CPU, as tightly packed rows of the bytes its format stores, waiting on the GPU.
 	/// Fails in a browser, which hands over the pixels only once control returns to it.
-	pub fn read_texture_pixels(&self, texture: &wgpu::Texture) -> Result<Vec<u8>> {
+	pub fn read_texture_pixels(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, ReadbackError> {
 		let device = &self.context().device;
 		let (width, height) = (texture.width(), texture.height());
 		let Some(pixel_bytes) = texture.format().block_copy_size(None) else {
-			anyhow::bail!("The texture's format can't be read back");
+			return Err(ReadbackError::UnreadableFormat);
 		};
 		let row_bytes = width * pixel_bytes;
 		let padded_row_bytes = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -144,7 +158,7 @@ impl WgpuExecutor {
 			receiver.try_recv().ok().flatten()
 		};
 		let Some(mapping) = mapping else {
-			anyhow::bail!("The GPU didn't map the texture's pixels for reading");
+			return Err(ReadbackError::Unmapped);
 		};
 		mapping?;
 
@@ -185,6 +199,12 @@ impl WgpuExecutor {
 		Self::with_context(WgpuContext::new().await?)
 	}
 
+	/// The executor GPU tests run on, on the context [`WgpuContext::for_tests`] makes, or `None` without a GPU.
+	#[cfg(not(target_family = "wasm"))]
+	pub async fn for_tests() -> Option<Self> {
+		Self::with_context(WgpuContext::for_tests().await?)
+	}
+
 	pub fn with_context(context: WgpuContext) -> Option<Self> {
 		let vello_renderer = VelloRenderer::new(&context.device, &context.adapter);
 
@@ -204,3 +224,67 @@ impl WgpuExecutor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("No GPU is available")]
 pub struct NoGpuError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RenderError {
+	#[error("Render size {size} exceeds the GPU's texture size limit of {limit}")]
+	TextureLimit { size: UVec2, limit: u32 },
+	#[error("Render size {size} exceeds Vello GPU's limit")]
+	VelloLimit { size: UVec2 },
+}
+
+/// Why a render read back as data failed, which unlike one for display fails where Vello GPU leaves part of it transparent.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum CompleteRenderError {
+	#[error(transparent)]
+	Render(#[from] RenderError),
+	#[error("Vello GPU failed to render: {0}")]
+	Incomplete(String),
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum DownloadError {
+	#[error("Downloading a {width} by {height} image takes a {buffer_size} byte buffer, past the GPU's limit of {limit} bytes")]
+	BufferTooLarge { width: u32, height: u32, buffer_size: u64, limit: u64 },
+	#[error("The GPU couldn't make the buffer to download a {width} by {height} image: {reason}")]
+	BufferUnmade { width: u32, height: u32, reason: String },
+	#[error("The download of a {width} by {height} image was canceled before the GPU mapped its buffer")]
+	Canceled { width: u32, height: u32 },
+	#[error(transparent)]
+	Map(#[from] wgpu::BufferAsyncError),
+	#[error(transparent)]
+	MappedRange(#[from] wgpu::MapRangeError),
+}
+
+/// Why an image's effects couldn't be carried out on its pixels.
+#[derive(Debug, thiserror::Error)]
+pub enum BakeError {
+	#[error("The effects on a {width} by {height} image can't be carried out while its transform leaves it no area or isn't finite")]
+	NoArea { width: u32, height: u32 },
+	#[error("The effects on a {width} by {height} image can't be carried out, since this GPU can't render into the formats they work in")]
+	UnsupportedFormats { width: u32, height: u32 },
+	#[error("The effects on a {width} by {height} image reach too far to render")]
+	ReachTooFar { width: u32, height: u32 },
+	#[error("The effects on a {width} by {height} image reach too far past each pixel to render it in tiles the GPU can hold")]
+	ReachPastTiles { width: u32, height: u32 },
+	#[error("The GPU's textures and buffers can't hold a tile of a {width} by {height} image's render with its effects")]
+	TileTooLarge { width: u32, height: u32 },
+	#[error(transparent)]
+	Image(#[from] raster_types::ImageError),
+	#[error(transparent)]
+	Render(#[from] CompleteRenderError),
+	#[error(transparent)]
+	Download(#[from] DownloadError),
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ReadbackError {
+	#[error("The texture's format can't be read back")]
+	UnreadableFormat,
+	#[error("The GPU didn't map the texture's pixels for reading")]
+	Unmapped,
+	#[error(transparent)]
+	Map(#[from] wgpu::BufferAsyncError),
+	#[error(transparent)]
+	MappedRange(#[from] wgpu::MapRangeError),
+}

@@ -25,7 +25,8 @@ struct HandlePoint {
 	initial: DVec2,
 	relative: DVec2,
 	anchor: PointId,
-	mirror: Option<(HandleId, DVec2)>,
+	/// The other handle of this handle's smooth pair, which turns along with it, and its initial position.
+	opposite: Option<(HandleId, DVec2)>,
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -116,11 +117,11 @@ impl OriginalTransforms {
 							let initial = vector.position_of(id.to_manipulator_point())?;
 							let relative = vector.position_from_id(anchor)?;
 							let other_handle = vector
-								.other_colinear_handle(id)
+								.other_smooth_handle(id)
 								.filter(|other| !selected_points.contains(&other.to_manipulator_point()) && !selected_points.contains(&ManipulatorPointId::Anchor(anchor)));
-							let mirror = other_handle.and_then(|id| Some((id, vector.position_of(id.to_manipulator_point())?)));
+							let opposite = other_handle.and_then(|id| Some((id, vector.position_of(id.to_manipulator_point())?)));
 
-							Some((id, HandlePoint { initial, relative, anchor, mirror }))
+							Some((id, HandlePoint { initial, relative, anchor, opposite }))
 						})
 						.collect();
 
@@ -629,8 +630,8 @@ impl<'a> Selected<'a> {
 			let modification_type = id.set_relative_position(new_pos_viewport - relative);
 			responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-			if let Some((id, initial)) = handle.mirror {
-				// When the handle is scaled to zero, don't update the mirror handle
+			if let Some((id, initial)) = handle.opposite {
+				// When the handle is scaled to zero, don't update the other smooth handle
 				if (new_pos_viewport - relative).length_squared() > f64::EPSILON {
 					let direction = viewspace.transform_vector2(new_pos_viewport - relative).try_normalize();
 					let length = viewspace.transform_vector2(initial - relative).length();
@@ -701,7 +702,7 @@ impl<'a> Selected<'a> {
 							let modification_type = point.set_relative_position(handle.initial - handle.relative);
 							self.responses.add(GraphOperationMessage::Vector { layer, modification_type });
 
-							if let Some((id, initial)) = handle.mirror {
+							if let Some((id, initial)) = handle.opposite {
 								let modification_type = id.set_relative_position(initial - handle.relative);
 								self.responses.add(GraphOperationMessage::Vector { layer, modification_type });
 							}

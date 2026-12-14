@@ -1,9 +1,9 @@
 use crate::consts::{UI_SCALE_DEFAULT, VIEWPORT_ZOOM_WHEEL_RATE};
 use crate::messages::input_mapper::key_mapping::MappingVariant;
-use crate::messages::portfolio::document::utility_types::wires::GraphWireStyle;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
 use crate::messages::tool::utility_types::ToolType;
+use graph_ui::wire::WireStyle;
 
 #[derive(ExtractField)]
 pub struct PreferencesMessageContext<'a> {
@@ -17,7 +17,7 @@ pub struct PreferencesMessageHandler {
 	pub selection_mode: SelectionMode,
 	pub zoom_with_scroll: bool,
 	pub brush_tool: bool,
-	pub graph_wire_style: GraphWireStyle,
+	pub graph_wire_style: WireStyle,
 	pub viewport_zoom_wheel_rate: f64,
 	pub ui_scale: f64,
 	pub disable_ui_acceleration: bool,
@@ -51,7 +51,7 @@ impl Default for PreferencesMessageHandler {
 			selection_mode: SelectionMode::Touched,
 			zoom_with_scroll: matches!(MappingVariant::default(), MappingVariant::ZoomWithScroll),
 			brush_tool: false,
-			graph_wire_style: GraphWireStyle::default(),
+			graph_wire_style: WireStyle::default(),
 			viewport_zoom_wheel_rate: VIEWPORT_ZOOM_WHEEL_RATE,
 			ui_scale: UI_SCALE_DEFAULT,
 			disable_ui_acceleration: true, // TODO: Set this back to false once we have ui acceleration working more reliably
@@ -126,8 +126,7 @@ impl MessageHandler<PreferencesMessage, PreferencesMessageContext<'_>> for Prefe
 			}
 			PreferencesMessage::GraphWireStyle { style } => {
 				self.graph_wire_style = style;
-				responses.add(NodeGraphMessage::UnloadWires);
-				responses.add(NodeGraphMessage::SendWires);
+				responses.add(PortfolioMessage::SubmitActiveGraphRender);
 			}
 			PreferencesMessage::ViewportZoomWheelRate { rate } => {
 				self.viewport_zoom_wheel_rate = rate;

@@ -1,5 +1,7 @@
 use core_types::Color;
-use core_types::list::{ATTR_CLIPPING_MASK, ATTR_GRADIENT_FORM, ATTR_GRADIENT_SPACE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_POSITION, ATTR_TRANSFORM, Item, List};
+use core_types::list::{
+	ATTR_CLIPPING_MASK, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_SPACE, ATTR_GRADIENT_START_CURVATURE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_POSITION, ATTR_TRANSFORM, Item, List,
+};
 use glam::{DAffine2, DMat2, DVec2, DVec3};
 use graphene_hash::CacheHash;
 use graphic_types::{CoverPlacement, Coverage, Graphic, Vector, stamp_coverage};
@@ -225,8 +227,10 @@ fn gradient_item(gradient: &ollev::model::Gradient) -> Item<Gradient> {
 		}
 	};
 
+	let [start_curvature, end_curvature] = form.curvatures();
 	Item::new_from_element(Gradient(stops))
-		.with_attribute(ATTR_GRADIENT_FORM, form)
+		.with_attribute(ATTR_GRADIENT_START_CURVATURE, start_curvature)
+		.with_attribute(ATTR_GRADIENT_END_CURVATURE, end_curvature)
 		.with_attribute(ATTR_GRADIENT_SPACE, GradientSpace::RgbGamma)
 		.with_attribute(ATTR_TRANSFORM, transform)
 }

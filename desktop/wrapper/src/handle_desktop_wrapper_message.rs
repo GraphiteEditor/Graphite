@@ -5,7 +5,7 @@ use super::messages::{DesktopFrontendMessage, DesktopWrapperMessage, EditorMessa
 
 pub(super) fn handle_desktop_wrapper_message(dispatcher: &mut DesktopWrapperMessageDispatcher, message: DesktopWrapperMessage) {
 	match message {
-		DesktopWrapperMessage::FromWeb(message) => {
+		DesktopWrapperMessage::FromUi(message) => {
 			dispatcher.queue_editor_message(*message);
 		}
 		DesktopWrapperMessage::Wake => {

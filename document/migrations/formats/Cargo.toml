@@ -20,5 +20,6 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 document-graph-storage = { workspace = true }
+migration-runner = { workspace = true }
 
 serde_json = { workspace = true }

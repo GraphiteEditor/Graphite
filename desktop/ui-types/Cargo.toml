@@ -1,0 +1,19 @@
+[package]
+name = "graphite-desktop-ui-types"
+description = "Input and cursor types shared by the Graphite Desktop UI backends"
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+winit = { workspace = true, features = ["serde"] }
+serde = { workspace = true }

@@ -1,8 +1,5 @@
 {
   pkgs,
-  deps,
-  self,
-  system,
   lib,
   ...
 }:
@@ -14,23 +11,11 @@
 }:
 
 let
+  graphite = (lib.call ./pkgs/graphite.nix) { inherit x11; };
+
   features = [
     {
-      packages = [
-        pkgs.pkg-config
-
-        pkgs.lld
-        pkgs.nodejs
-        pkgs.binaryen
-        pkgs.wasm-bindgen-cli_0_2_129
-        deps.cargoAbout
-
-        pkgs.rustc
-        pkgs.cargo
-        pkgs.rust-analyzer
-        pkgs.clippy
-        pkgs.rustfmt
-
+      packages = graphite.nativeBuildInputs ++ [
         pkgs.git
 
         pkgs.cargo-nextest
@@ -56,25 +41,14 @@ let
     }
     (lib.optionalAttrs desktop (
       {
-        libs = [
-          pkgs.wayland
-          pkgs.libGL
-          pkgs.libxkbcommon
-          self.packages.${system}.graphite-cef
-        ];
+        packages = graphite.buildInputs;
+        libs = map (p: p.lib or p.out) graphite.buildInputs;
         env = {
-          CEF_PATH = "${self.packages.${system}.graphite-cef}/lib";
+          inherit (graphite) CEF_PATH;
           XDG_DATA_DIRS = "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS";
         };
       }
     ))
-    (lib.optionalAttrs x11 {
-      libs = [
-        pkgs.libXcursor
-        pkgs.libxcb
-        pkgs.libX11
-      ];
-    })
     (lib.optionalAttrs playwright (
       assert pkgs.playwright-driver.version == (lib.importJSON ../tools/web-editor-driver/playwright/package-lock.json).packages."node_modules/playwright-core".version;
       {

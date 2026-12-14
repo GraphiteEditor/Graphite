@@ -176,6 +176,8 @@ jobs:
         env:
           # `--cfg=web_sys_unstable_apis` mirrors the `[build]` section of `.cargo/config.toml`
           RUSTFLAGS: "-Dwarnings --cfg=web_sys_unstable_apis"
+          # GPU tests made through `for_tests()` fail rather than skip when the software Vulkan driver above can't make a device
+          WGPU_BACKEND: vulkan
         # The desktop crates need CEF, and `third-party-licenses` only pulls it in through its `desktop` feature, so it runs on its own without `--all-features`
         run: >-
           cargo test --workspace --all-features

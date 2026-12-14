@@ -3,6 +3,7 @@
 use super::test_support::{node_paths, open_demo};
 use crate::messages::portfolio::document::utility_types::network_interface::{NodeLocator, NodeNetworkInterface};
 use glam::IVec2;
+use graph_layout::OnContact;
 use graphene_std::uuid::NodeId;
 
 const DEMOS: [&str; 8] = [
@@ -74,44 +75,6 @@ fn converting_a_demo_makes_every_read_node_relative_where_it_was_drawn() {
 }
 
 #[test]
-#[ignore]
-fn count_the_nodes_fitting_moves_in_each_demo() {
-	for demo in DEMOS {
-		let document = open_demo(demo);
-		let interface = &document.network_interface;
-		let node_ids: Vec<NodeId> = interface.document_network().nodes.keys().copied().collect();
-		let elongated = interface
-			.with_layout(&[], |layout| node_ids.iter().filter(|node_id| layout.elongation(node_id) != IVec2::ZERO).count())
-			.unwrap_or_default();
-		let moved = interface
-			.with_layout(&[], |layout| node_ids.iter().filter(|node_id| layout.drawn_away_from_stored(node_id) != IVec2::ZERO).count())
-			.unwrap_or_default();
-		println!(
-			"{demo:34} {:4} nodes | {elongated:3} connections elongated | {moved:3} nodes drawn away from their stored place",
-			node_ids.len()
-		);
-		{
-			for node_id in &node_ids {
-				let Some((elongation, owner)) = interface.with_layout(&[], |layout| (layout.elongation(node_id), layout.owner(node_id))) else {
-					continue;
-				};
-				if elongation == IVec2::ZERO {
-					continue;
-				}
-				let owner_name = owner.map(|owner| interface.display_name(&owner, &[])).unwrap_or_default();
-				println!(
-					"    {:28} layer {:5} by {elongation:>12} from owner {owner_name:28} | stored {:?} drawn {:?}",
-					interface.display_name(node_id, &[]),
-					interface.is_layer(node_id, &[]),
-					interface.node_metadata(node_id, &[]).map(|metadata| metadata.persistent_metadata.node_type_metadata.clone()),
-					interface.position(node_id, &[]),
-				);
-			}
-		}
-	}
-}
-
-#[test]
 fn a_dragged_layer_moves_one_row_per_step_through_content_it_would_otherwise_clear() {
 	let mut document = open_demo("changing-seasons.graphite");
 	let interface = &mut document.network_interface;
@@ -122,12 +85,12 @@ fn a_dragged_layer_moves_one_row_per_step_through_content_it_would_otherwise_cle
 	let start = interface.position(&solid_backdrop, &[]).expect("the layer is drawn");
 
 	interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![solid_backdrop]);
-	interface.drag_selected_nodes(IVec2::ZERO, false, &[]);
+	interface.drag_selected_nodes(IVec2::ZERO, OnContact::Push, &[]);
 	assert_eq!(interface.position(&solid_backdrop, &[]), Some(start), "Starting to drag the layer should not move it");
 
 	let rows = (1..=10).chain((0..10).rev());
 	for row in rows {
-		interface.drag_selected_nodes(IVec2::new(0, row), false, &[]);
+		interface.drag_selected_nodes(IVec2::new(0, row), OnContact::Push, &[]);
 		assert_eq!(
 			interface.position(&solid_backdrop, &[]),
 			Some(start + IVec2::new(0, row)),
@@ -154,7 +117,7 @@ fn pushing_a_layer_up_against_the_layer_above_carries_it_up() {
 
 	interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![bulb_shape]);
 	for rows in 1..=4 {
-		interface.drag_selected_nodes(IVec2::new(0, -rows), false, &[]);
+		interface.drag_selected_nodes(IVec2::new(0, -rows), OnContact::Push, &[]);
 		assert_eq!(positions(interface), start.map(|position| position - IVec2::new(0, rows)), "The layer above should be carried up");
 	}
 }
@@ -167,7 +130,7 @@ fn the_layout_kept_after_a_drag_matches_the_network_as_stored() {
 
 	for (node_id, offset) in node_ids.iter().flat_map(|node_id| [IVec2::new(3, -5), IVec2::new(-4, 6)].map(|offset| (*node_id, offset))) {
 		interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![node_id]);
-		interface.drag_selected_nodes(offset, false, &[]);
+		interface.drag_selected_nodes(offset, OnContact::Push, &[]);
 		interface.finish_drag(&[]);
 
 		let kept = interface.positions(node_ids.iter().copied(), &[]);
@@ -200,7 +163,7 @@ fn starting_a_drag_moves_nothing_and_releasing_it_where_it_started_stores_nothin
 
 		for node_id in &node_ids {
 			interface.selected_nodes_mut(&[]).expect("the root network has a selection").set_selected_nodes(vec![*node_id]);
-			interface.drag_selected_nodes(IVec2::ZERO, false, &[]);
+			interface.drag_selected_nodes(IVec2::ZERO, OnContact::Push, &[]);
 			assert_eq!(interface.positions(node_ids.iter().copied(), &[]), drawn, "{demo}: starting to drag {node_id} should move nothing");
 
 			interface.finish_drag(&[]);

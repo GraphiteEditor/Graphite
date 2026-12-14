@@ -484,7 +484,7 @@ fn weld_nearby_points(vector: &mut Vector, paths: &mut List<Path>, transform: DA
 	let mut merged = WorkingVector {
 		point_ids: merged_indices,
 		point_positions: merged_positions,
-		colinear: working.colinear,
+		smooth_pairs: working.smooth_pairs,
 		..Default::default()
 	};
 

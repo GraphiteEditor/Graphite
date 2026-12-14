@@ -8,7 +8,7 @@ use rendering::{RenderOutputType as RenderOutputTypeRequest, RenderParams};
 use vector_types::vector::style::RenderMode;
 use wgpu_executor::{WgpuExecutor, WgpuPipeline, WgpuPipelineCache};
 
-#[node_macro::node(category(""), version(2))]
+#[node_macro::node(transient)]
 fn render_pixel_preview(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs + Sync,
 	data: impl Node<Context<'static>, Output = Item<RenderOutput>> + Send + Sync,
@@ -79,7 +79,7 @@ fn render_pixel_preview(
 	Ok(Item::new_from_element(result))
 }
 
-#[node_macro::node(category(""), inject_scope)]
+#[node_macro::node(transient, inject_scope)]
 fn pixel_preview_pipeline(
 	_ctx: impl Ctx,
 	#[scope(crate::platform_application_io::wgpu_executor::IDENTIFIER)] executor: Item<WgpuExecutor>,

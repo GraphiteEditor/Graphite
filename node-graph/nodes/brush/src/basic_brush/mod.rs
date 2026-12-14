@@ -64,7 +64,7 @@ fn basic_brush(
 	Ok(List::new_from_item(Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, transform)))
 }
 
-#[node_macro::node(category(""), inject_scope)]
+#[node_macro::node(transient, inject_scope)]
 fn basic_brush_pipeline(
 	_ctx: impl Ctx,
 	#[scope(ProtoNodeIdentifier::new("graphene_std::platform_application_io::WgpuExecutorNode"))] executor: Item<WgpuExecutor>,

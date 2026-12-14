@@ -9,25 +9,6 @@ pub(crate) fn ensure_dir_exists(path: &PathBuf) {
 	}
 }
 
-pub(crate) fn clear_dir(path: &PathBuf) {
-	let Ok(entries) = fs::read_dir(path) else {
-		tracing::error!("Failed to read directory at {path:?}");
-		return;
-	};
-	for entry in entries.flatten() {
-		let entry_path = entry.path();
-		if entry_path.is_dir() {
-			if let Err(e) = fs::remove_dir_all(&entry_path) {
-				tracing::error!("Failed to remove directory at {:?}: {}", entry_path, e);
-			}
-		} else if entry_path.is_file()
-			&& let Err(e) = fs::remove_file(&entry_path)
-		{
-			tracing::error!("Failed to remove file at {:?}: {}", entry_path, e);
-		}
-	}
-}
-
 pub(crate) fn app_data_dir() -> PathBuf {
 	let path = dirs::data_dir().expect("Failed to get data directory").join(APP_DIRECTORY_NAME);
 	ensure_dir_exists(&path);

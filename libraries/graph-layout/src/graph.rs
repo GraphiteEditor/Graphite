@@ -81,6 +81,17 @@ pub struct Node {
 	pub chainable: bool,
 	/// Whether the user is moving the node, so it and the connections carrying it are drawn as stored.
 	pub held: bool,
+	/// When set, the node (a layer stacked below another) is pushed down clear of that layer and the rest of what feeds it rather than drawn as stored.
+	pub clears_above: Option<Clearing>,
+}
+
+/// How a layer stacked below another is pushed down clear of that layer and the rest of what feeds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clearing {
+	/// Below all of it, as when making room for a layer inserted above.
+	PastAll,
+	/// Out of the way of what meets it, short of the given rows it already overlaps, as when a drag comes down onto it.
+	OnContact(u32),
 }
 
 impl Node {

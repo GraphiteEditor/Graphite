@@ -5,19 +5,30 @@
 mod heart;
 
 use crate::vector::misc::{ArcType, SpiralType, bezpath_from_anchors_and_handles};
-use glam::DVec2;
+use glam::{DMat2, DVec2};
 pub use heart::{HEART_SIZE, HeartProportions, heart_bezpath};
 use kurbo::BezPath;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, SQRT_2, TAU};
 
-/// Constant from <https://pomax.github.io/bezierinfo/#circles_cubic>
-const HANDLE_OFFSET_FACTOR: f64 = 0.551784777779014;
+/// Handle length of a quarter circle's cubic relative to its radius, 4(√2 − 1)/3, which puts each quarter's midpoint on the circle.
+/// Other vector editors draw circles with it, so it's kept for interop over the 0.551915 that slightly lowers the largest error.
+pub(crate) const HANDLE_OFFSET_FACTOR: f64 = 4. * (SQRT_2 - 1.) / 3.;
 
 /// Relative growth per radian below which spiral arc lengths use a circle, since the closed forms divide by the growth.
 const SPIRAL_CIRCLE_GROWTH: f64 = 1e-6;
 
-/// The most anchors a polygon or star can have before allocating them overflows the address space.
-const MAX_POLYGON_ANCHORS: u64 = (isize::MAX as usize / size_of::<Anchor>()) as u64;
+/// The smallest radius of a logarithmic spiral, standing in for zero since such a spiral never reaches its center.
+const LOGARITHMIC_SPIRAL_MIN_RADIUS: f64 = 1e-10;
+
+/// The finest angular resolution of a spiral (0.01°), standing in for zero or less, which would need endless segments.
+const SPIRAL_MIN_ANGULAR_RESOLUTION: f64 = 0.01 / 180. * PI;
+
+/// Cubic parameters where the error peaks for the best fit to any smooth curve with the cubic's ends and end tangents on it.
+/// To leading order that error is proportional to t²(1 − t)²((t − ½)² − q), with q = 0.0264731 equalizing its three peaks.
+const SPIRAL_RIPPLE_PARAMETERS: [f64; 3] = [0.18222320647320767, 0.5, 0.8177767935267923];
+
+/// The most anchors a generated shape can have before allocating them overflows the address space.
+const MAX_SHAPE_ANCHORS: u64 = (isize::MAX as usize / size_of::<Anchor>()) as u64;
 
 /// The failure of [`regular_polygon_bezpath`] and [`star_polygon_bezpath`].
 #[derive(Debug, thiserror::Error)]
@@ -39,7 +50,7 @@ impl Anchor {
 		Self { position, in_handle, out_handle }
 	}
 
-	fn sharp(position: DVec2) -> Self {
+	fn without_handles(position: DVec2) -> Self {
 		Self::new(position, None, None)
 	}
 }
@@ -48,9 +59,9 @@ fn bezpath_from_anchors(anchors: &[Anchor], closed: bool) -> BezPath {
 	bezpath_from_anchors_and_handles(anchors.iter().map(|anchor| (anchor.position, anchor.in_handle, anchor.out_handle)), closed)
 }
 
-/// Stitches a sequence of sharp (handleless) anchors into a polyline, or a closed polygon.
+/// Stitches anchors without handles into a polyline, or a closed polygon.
 pub fn polyline_bezpath(positions: impl IntoIterator<Item = DVec2>, closed: bool) -> BezPath {
-	let anchors: Vec<Anchor> = positions.into_iter().map(Anchor::sharp).collect();
+	let anchors: Vec<Anchor> = positions.into_iter().map(Anchor::without_handles).collect();
 	bezpath_from_anchors(&anchors, closed)
 }
 
@@ -72,7 +83,7 @@ pub fn rounded_rectangle_bezpath(corner1: DVec2, corner2: DVec2, corner_radii: [
 		let point1 = center + DVec2::from_angle(-PI * 0.25).rotate(corner - center) * FRAC_1_SQRT_2;
 		let point2 = center + DVec2::from_angle(PI * 0.25).rotate(corner - center) * FRAC_1_SQRT_2;
 		if radius == 0. {
-			return vec![Anchor::sharp(point1), Anchor::sharp(point2)];
+			return vec![Anchor::without_handles(point1), Anchor::without_handles(point2)];
 		}
 
 		let handle_offset = radius * HANDLE_OFFSET_FACTOR;
@@ -168,7 +179,7 @@ pub fn arc_bezpath(radius: f64, start_angle: f64, sweep_angle: f64, arc_type: Ar
 	anchors.push(Anchor::new(prev_end, prev_in_handle, None));
 
 	if slice {
-		anchors.push(Anchor::sharp(center));
+		anchors.push(Anchor::without_handles(center));
 	}
 
 	bezpath_from_anchors(&anchors, closed || slice)
@@ -177,7 +188,7 @@ pub fn arc_bezpath(radius: f64, start_angle: f64, sweep_angle: f64, arc_type: Ar
 /// Constructs a regular polygon (ngon). Based on `sides` and `radius`, which is the distance from the center to any vertex.
 /// Fails when it has more sides than can be allocated.
 pub fn regular_polygon_bezpath(center: DVec2, sides: u64, radius: f64) -> Result<BezPath, PolygonError> {
-	if sides > MAX_POLYGON_ANCHORS {
+	if sides > MAX_SHAPE_ANCHORS {
 		return Err(PolygonError::TooManySides(sides));
 	}
 
@@ -194,7 +205,7 @@ pub fn regular_polygon_bezpath(center: DVec2, sides: u64, radius: f64) -> Result
 /// Constructs a star polygon (n-star). See [`regular_polygon_bezpath`], but with interspersed vertices at an `inner_radius`.
 pub fn star_polygon_bezpath(center: DVec2, sides: u64, radius: f64, inner_radius: f64) -> Result<BezPath, PolygonError> {
 	// Each side has an outer and an inner anchor
-	if sides > MAX_POLYGON_ANCHORS / 2 {
+	if sides > MAX_SHAPE_ANCHORS / 2 {
 		return Err(PolygonError::TooManySides(sides));
 	}
 
@@ -250,151 +261,242 @@ pub fn arrow_bezpath(start: DVec2, end: DVec2, shaft_width: f64, head_width: f64
 /// The failure of [`spiral_bezpath`].
 #[derive(Debug, thiserror::Error)]
 pub enum SpiralError {
-	#[error("The angular resolution must be greater than 0")]
-	AngularResolutionNotPositive,
-	#[error("The number of turns must be finite")]
-	TurnsNotFinite,
-	#[error("The start angle is too large to step through at this angular resolution")]
-	AngleTooLarge,
+	#[error("A spiral with this many turns at this angular resolution is too large to fit in memory")]
+	TooManySegments,
 }
 
-/// Constructs a spiral winding from an inner radius `a` out to `outer_radius`, sampled every `delta_theta` radians.
-pub fn spiral_bezpath(a: f64, outer_radius: f64, turns: f64, start_angle: f64, delta_theta: f64, spiral_type: SpiralType) -> Result<BezPath, SpiralError> {
-	if delta_theta.is_nan() || delta_theta <= 0. {
-		return Err(SpiralError::AngularResolutionNotPositive);
+/// Constructs a spiral winding `turns` times from `inner_radius` out to `outer_radius`, rotated to start at `start_angle`, with a cubic every `angular_resolution` (both in radians).
+pub fn spiral_bezpath(inner_radius: f64, outer_radius: f64, turns: f64, start_angle: f64, angular_resolution: f64, spiral_type: SpiralType) -> Result<BezPath, SpiralError> {
+	// Also replaces NaN
+	let angular_resolution = angular_resolution.max(SPIRAL_MIN_ANGULAR_RESOLUTION);
+
+	let sweep = turns * TAU;
+	if sweep.is_nan() || sweep <= 0. {
+		return Ok(BezPath::new());
 	}
-	if turns == f64::INFINITY {
-		return Err(SpiralError::TurnsNotFinite);
+
+	// Slightly under a whole number of segments counts as that number, so float error in the division adds no sliver segment at the end
+	let segment_count = (sweep / angular_resolution - 1e-9).ceil().max(1.);
+	if segment_count >= MAX_SHAPE_ANCHORS as f64 {
+		return Err(SpiralError::TooManySegments);
 	}
+	let segment_count = segment_count as usize;
 
-	let mut anchors = Vec::new();
-	let mut prev_in_handle = None;
-	let theta_end = turns * TAU + start_angle;
+	// Segment ends are multiples of the resolution rather than running sums, which would accumulate float error
+	let segment_end = |index: usize| if index == segment_count { sweep } else { index as f64 * angular_resolution };
 
-	let a = if spiral_type == SpiralType::Logarithmic { a.max(1e-10) } else { a };
-	let b = calculate_growth_factor(a, turns, outer_radius, spiral_type);
-
-	let mut theta = start_angle;
-	while theta < theta_end {
-		let theta_next = f64::min(theta + delta_theta, theta_end);
-		// A step lost to the angle's float precision would never reach the end
-		if theta_next == theta {
-			return Err(SpiralError::AngleTooLarge);
-		}
-
-		let p0 = spiral_point(theta, a, b, spiral_type);
-		let p3 = spiral_point(theta_next, a, b, spiral_type);
-		let t0 = spiral_tangent(theta, a, b, spiral_type);
-		let t1 = spiral_tangent(theta_next, a, b, spiral_type);
-
-		let arc_length = spiral_arc_length(theta, theta_next, a, b, spiral_type);
-		let handle_distance = arc_length / 3.;
-
-		let p1 = p0 + handle_distance * t0;
-		let p2 = p3 - handle_distance * t1;
-
-		anchors.push(Anchor::new(p0, prev_in_handle, Some(p1)));
-		prev_in_handle = Some(p2);
-
-		// If final segment, end with anchor at theta_end
-		if (theta_next - theta_end).abs() < f64::EPSILON {
-			anchors.push(Anchor::new(p3, prev_in_handle, None));
-			break;
-		}
-
-		theta = theta_next;
+	let spiral = SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, start_angle);
+	let mut anchors = Vec::with_capacity(segment_count + 1);
+	let mut in_handle = None;
+	for index in 0..segment_count {
+		let [start, start_handle, end_handle, _] = spiral.segment(segment_end(index), segment_end(index + 1));
+		anchors.push(Anchor::new(start, in_handle, Some(start_handle)));
+		in_handle = Some(end_handle);
 	}
+	anchors.push(Anchor::new(spiral.point(sweep), in_handle, None));
 
 	Ok(bezpath_from_anchors(&anchors, false))
 }
 
-pub fn calculate_growth_factor(a: f64, turns: f64, outer_radius: f64, spiral_type: SpiralType) -> f64 {
-	match spiral_type {
-		SpiralType::Archimedean => {
-			let total_theta = turns * TAU;
-			(outer_radius - a) / total_theta
+/// A spiral starting at its inner radius in the direction of its start angle, its radius changing with the angle it sweeps from there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpiralCurve {
+	pub spiral_type: SpiralType,
+	/// The radius at the start.
+	pub inner_radius: f64,
+	/// The change per radian swept, added to the radius of an Archimedean spiral or to the natural log of the radius of a logarithmic one.
+	pub growth_factor: f64,
+	/// The direction of the start in radians, which rotates the spiral without changing its shape.
+	pub start_angle: f64,
+}
+
+impl SpiralCurve {
+	/// The spiral winding `turns` times from `inner_radius` to `outer_radius`, rotated to start at `start_angle` radians.
+	pub fn new(spiral_type: SpiralType, inner_radius: f64, outer_radius: f64, turns: f64, start_angle: f64) -> Self {
+		let (inner_radius, total_growth) = match spiral_type {
+			SpiralType::Archimedean => (inner_radius, outer_radius - inner_radius),
+			SpiralType::Logarithmic => {
+				let inner_radius = inner_radius.max(LOGARITHMIC_SPIRAL_MIN_RADIUS);
+				let outer_radius = outer_radius.abs().max(LOGARITHMIC_SPIRAL_MIN_RADIUS);
+				(inner_radius, outer_radius.ln() - inner_radius.ln())
+			}
+		};
+
+		// With no turns to grow over, the spiral stays at its inner radius
+		let growth_factor = total_growth / (turns * TAU);
+		let growth_factor = if growth_factor.is_finite() { growth_factor } else { 0. };
+
+		Self {
+			spiral_type,
+			inner_radius,
+			growth_factor,
+			start_angle,
 		}
-		SpiralType::Logarithmic => {
-			let total_theta = turns * TAU;
-			((outer_radius.abs() / a).ln()) / total_theta
+	}
+
+	/// The radius at `angle` radians swept from the start.
+	pub fn radius(&self, angle: f64) -> f64 {
+		match self.spiral_type {
+			SpiralType::Archimedean => self.inner_radius + self.growth_factor * angle,
+			SpiralType::Logarithmic => self.inner_radius * (self.growth_factor * angle).exp(),
 		}
 	}
-}
 
-/// Returns a point on the given spiral type at angle `theta`.
-pub fn spiral_point(theta: f64, a: f64, b: f64, spiral_type: SpiralType) -> DVec2 {
-	match spiral_type {
-		SpiralType::Archimedean => archimedean_spiral_point(theta, a, b),
-		SpiralType::Logarithmic => log_spiral_point(theta, a, b),
+	/// The point at `angle` radians swept from the start.
+	pub fn point(&self, angle: f64) -> DVec2 {
+		self.radius(angle) * self.outward(angle)
 	}
-}
 
-/// Returns the tangent direction at angle `theta` for the given spiral type.
-fn spiral_tangent(theta: f64, a: f64, b: f64, spiral_type: SpiralType) -> DVec2 {
-	match spiral_type {
-		SpiralType::Archimedean => archimedean_spiral_tangent(theta, a, b),
-		SpiralType::Logarithmic => log_spiral_tangent(theta, a, b),
+	/// The unit direction from the center to the point at `angle` radians swept from the start, which turns counterclockwise with +Y pointing down.
+	fn outward(&self, angle: f64) -> DVec2 {
+		let (sin, cos) = (self.start_angle + angle).sin_cos();
+		DVec2::new(cos, -sin)
 	}
-}
 
-/// Computes arc length between two angles for the given spiral type.
-fn spiral_arc_length(theta_start: f64, theta_end: f64, a: f64, b: f64, spiral_type: SpiralType) -> f64 {
-	match spiral_type {
-		SpiralType::Archimedean => archimedean_spiral_arc_length(theta_start, theta_end, a, b),
-		SpiralType::Logarithmic => log_spiral_arc_length(theta_start, theta_end, a, b),
+	/// The point at `angle` radians swept from the start, and its first and second derivatives with respect to that angle.
+	fn derivatives(&self, angle: f64) -> [DVec2; 3] {
+		let radius = self.radius(angle);
+		let (radius_rate, radius_acceleration) = match self.spiral_type {
+			SpiralType::Archimedean => (self.growth_factor, 0.),
+			SpiralType::Logarithmic => (self.growth_factor * radius, self.growth_factor * self.growth_factor * radius),
+		};
+
+		// The outward direction turns toward `around` as the angle grows, and `around` toward the inward direction
+		let outward = self.outward(angle);
+		let around = DVec2::new(outward.y, -outward.x);
+
+		[
+			radius * outward,
+			radius_rate * outward + radius * around,
+			(radius_acceleration - radius) * outward + 2. * radius_rate * around,
+		]
 	}
-}
 
-/// Returns a point on a logarithmic spiral at angle `theta`.
-fn log_spiral_point(theta: f64, a: f64, b: f64) -> DVec2 {
-	let r = a * (b * theta).exp(); // a * e^(bθ)
-	DVec2::new(r * theta.cos(), -r * theta.sin())
-}
+	/// The length along the spiral from `start` to `end` radians swept.
+	fn arc_length(&self, start: f64, end: f64) -> f64 {
+		let growth_factor = self.growth_factor;
 
-/// Computes arc length along a logarithmic spiral between two angles.
-fn log_spiral_arc_length(theta_start: f64, theta_end: f64, a: f64, b: f64) -> f64 {
-	let factor = (1. + b * b).sqrt();
-	if b.abs() < SPIRAL_CIRCLE_GROWTH {
-		return a * (b * (theta_start + theta_end) / 2.).exp() * factor * (theta_end - theta_start);
+		match self.spiral_type {
+			SpiralType::Archimedean => {
+				let middle_radius = self.radius((start + end) / 2.);
+				if growth_factor.abs() <= middle_radius.abs() * SPIRAL_CIRCLE_GROWTH {
+					return middle_radius.abs() * (end - start);
+				}
+
+				// An antiderivative of the arc length, in terms of the radius
+				let antiderivative = |radius: f64| {
+					let hypotenuse = (radius * radius + growth_factor * growth_factor).sqrt();
+					(radius * hypotenuse + growth_factor * growth_factor * (radius + hypotenuse).ln()) / (2. * growth_factor)
+				};
+				antiderivative(self.radius(end)) - antiderivative(self.radius(start))
+			}
+			SpiralType::Logarithmic => {
+				let factor = (1. + growth_factor * growth_factor).sqrt();
+				if growth_factor.abs() < SPIRAL_CIRCLE_GROWTH {
+					return self.radius((start + end) / 2.) * factor * (end - start);
+				}
+				(self.radius(end) - self.radius(start)) * factor / growth_factor
+			}
+		}
 	}
-	(a / b) * factor * ((b * theta_end).exp() - (b * theta_start).exp())
-}
 
-/// Returns the tangent direction of a logarithmic spiral at angle `theta`.
-fn log_spiral_tangent(theta: f64, a: f64, b: f64) -> DVec2 {
-	let r = a * (b * theta).exp();
-	let dx = r * (b * theta.cos() - theta.sin());
-	let dy = r * (b * theta.sin() + theta.cos());
+	/// The control points of the cubic closest to the spiral from `start` to `end` radians swept, its ends and end tangents on the spiral.
+	/// Its two handle lengths are solved so its largest distance from the spiral, which shrinks as the sixth power of the span, is as small as possible.
+	fn segment(&self, start: f64, end: f64) -> [DVec2; 4] {
+		let span = end - start;
+		let [start_point, start_velocity, _] = self.derivatives(start);
+		let [end_point, end_velocity, _] = self.derivatives(end);
+		let (start_tangent, end_tangent) = (start_velocity.normalize_or(DVec2::X), end_velocity.normalize_or(DVec2::X));
+		let cubic = |lengths: DVec2| [start_point, start_point + lengths.x * start_tangent, end_point - lengths.y * end_tangent, end_point];
 
-	DVec2::new(dx, -dy).normalize_or(DVec2::X)
-}
+		// Both handles at a third of the arc length is the fallback where the fit fails, and past a half turn where it finds spurious solutions
+		let arc_third = DVec2::splat(self.arc_length(start, end) / 3.);
+		if span > PI * (1. + 1e-9) {
+			return cubic(arc_third);
+		}
 
-/// Returns a point on an Archimedean spiral at angle `theta`.
-fn archimedean_spiral_point(theta: f64, a: f64, b: f64) -> DVec2 {
-	let r = a + b * theta;
-	DVec2::new(r * theta.cos(), -r * theta.sin())
-}
+		// Coarse samples of the spiral seed each search for the spiral angle nearest a point on the cubic
+		let samples: [(f64, DVec2); 9] = std::array::from_fn(|index| {
+			let angle = start + span * index as f64 / 8.;
+			(angle, self.point(angle))
+		});
 
-/// Returns the tangent direction of an Archimedean spiral at angle `theta`.
-fn archimedean_spiral_tangent(theta: f64, a: f64, b: f64) -> DVec2 {
-	let r = a + b * theta;
-	let dx = b * theta.cos() - r * theta.sin();
-	let dy = b * theta.sin() + r * theta.cos();
-	DVec2::new(dx, -dy).normalize_or(DVec2::X)
-}
+		// The signed distance from the cubic at `t` to the spiral, and its slope in each handle length. `nearest` carries the angle found to the next search.
+		let error_and_slope = |lengths: DVec2, t: f64, nearest: &mut Option<f64>| {
+			let s = 1. - t;
+			let (start_weight, end_weight) = (3. * s * s * t, 3. * s * t * t);
+			let point = (s * s * s + start_weight) * start_point + start_weight * lengths.x * start_tangent + (t * t * t + end_weight) * end_point - end_weight * lengths.y * end_tangent;
 
-/// Computes arc length along an Archimedean spiral between two angles.
-fn archimedean_spiral_arc_length(theta_start: f64, theta_end: f64, a: f64, b: f64) -> f64 {
-	let middle_radius = a + b * (theta_start + theta_end) / 2.;
-	if b.abs() <= middle_radius.abs() * SPIRAL_CIRCLE_GROWTH {
-		return middle_radius.abs() * (theta_end - theta_start);
+			let guess = nearest.unwrap_or_else(|| {
+				let closest = samples.iter().min_by(|(_, a), (_, b)| a.distance_squared(point).total_cmp(&b.distance_squared(point)));
+				closest.map_or(start, |&(angle, _)| angle)
+			});
+			let angle = self.nearest_angle(point, guess, start, end);
+			*nearest = Some(angle);
+
+			let [position, velocity, _] = self.derivatives(angle);
+			let normal = velocity.normalize_or(DVec2::X).perp();
+			let slope = DVec2::new(start_weight * normal.dot(start_tangent), -end_weight * normal.dot(end_tangent));
+			(normal.dot(point - position), slope)
+		};
+
+		// Errors this small are float noise with nothing left to improve
+		let noise_floor = 1e-13 * (start_point.length() + end_point.length());
+
+		// Newton's method on the handle lengths, first from the fallback (which finds the better of two solutions on steep spirals), then from a circle's lengths
+		let circle_factor = 4. / 3. * (span / 4.).tan();
+		let initial_guesses = [arc_third, circle_factor * DVec2::new(start_velocity.length(), end_velocity.length())];
+		'guesses: for mut lengths in initial_guesses {
+			let mut nearest = [None; 3];
+
+			for _ in 0..8 {
+				let [(error_a, slope_a), (error_middle, slope_middle), (error_b, slope_b)] =
+					std::array::from_fn(|index| error_and_slope(lengths, SPIRAL_RIPPLE_PARAMETERS[index], &mut nearest[index]));
+
+				// The largest error is smallest when its three peaks alternate in sign with equal size
+				let residual = DVec2::new(error_a + error_middle, error_middle + error_b);
+				let step = if residual.abs().element_sum() <= noise_floor {
+					DVec2::ZERO
+				} else {
+					DMat2::from_cols(slope_a + slope_middle, slope_middle + slope_b).transpose().inverse() * residual
+				};
+				if !step.is_finite() {
+					continue 'guesses;
+				}
+
+				// Neither handle changes by more than half its length in one step, which keeps both positive
+				let step = step * (0.5 * lengths / step.abs()).min_element().min(1.);
+				lengths -= step;
+
+				if step.abs().element_sum() <= 1e-9 * lengths.element_sum() {
+					return cubic(lengths);
+				}
+			}
+		}
+
+		cubic(arc_third)
 	}
-	archimedean_spiral_arc_length_origin(theta_end, a, b) - archimedean_spiral_arc_length_origin(theta_start, a, b)
-}
 
-/// Computes arc length from origin to a point on Archimedean spiral at angle `theta`.
-fn archimedean_spiral_arc_length_origin(theta: f64, a: f64, b: f64) -> f64 {
-	let r = a + b * theta;
-	let sqrt_term = (r * r + b * b).sqrt();
-	(r * sqrt_term + b * b * ((r + sqrt_term).ln())) / (2. * b)
+	/// The angle within `start..end` radians swept where the spiral comes nearest to `point`, searched from `guess`.
+	fn nearest_angle(&self, point: DVec2, guess: f64, start: f64, end: f64) -> f64 {
+		let max_step = (end - start) / 4.;
+
+		let mut angle = guess;
+		for _ in 0..6 {
+			let [position, velocity, acceleration] = self.derivatives(angle);
+			let offset = position - point;
+
+			// Newton's method on the squared distance, or Gauss-Newton where that distance isn't convex
+			let speed_squared = velocity.length_squared();
+			let second_derivative = speed_squared + offset.dot(acceleration);
+			let step = offset.dot(velocity) / if second_derivative > 0.25 * speed_squared { second_derivative } else { speed_squared };
+			if !step.is_finite() {
+				break;
+			}
+
+			angle = (angle - step.clamp(-max_step, max_step)).clamp(start, end);
+		}
+
+		angle
+	}
 }

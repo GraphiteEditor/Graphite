@@ -444,15 +444,16 @@ impl NodeNetworkInterface {
 			self.unchain_upstream(&upstream_node_id, network_path);
 		}
 
-		let disconnected_upstream_positions: Vec<(NodeId, IVec2)> = self
+		// The nodes losing or gaining this node as a reader stay where they are drawn
+		let rewired_upstream_positions: Vec<(NodeId, IVec2)> = self
 			.document_node(node_id, network_path)
 			.map(|node| {
-				node.inputs
-					.iter()
-					.enumerate()
-					.filter(|(index, old_input)| new_inputs.get(*index) != Some(*old_input))
-					.filter_map(|(_, old_input)| old_input.as_node())
-					.collect::<Vec<_>>()
+				(0..node.inputs.len().max(new_inputs.len()))
+					.filter(|index| node.inputs.get(*index) != new_inputs.get(*index))
+					.flat_map(|index| [node.inputs.get(index), new_inputs.get(index)])
+					.flatten()
+					.filter_map(NodeInput::as_node)
+					.collect::<HashSet<_>>()
 			})
 			.unwrap_or_default()
 			.into_iter()
@@ -467,9 +468,12 @@ impl NodeNetworkInterface {
 
 		self.update_outward_wires_for_inputs(network_path, node_id, &old_inputs, &new_inputs);
 
-		for (upstream_node_id, position) in disconnected_upstream_positions {
-			self.pin_relative_node_without_readers(&upstream_node_id, position, network_path);
+		for (upstream_node_id, position) in &rewired_upstream_positions {
+			self.pin_relative_node_without_readers(upstream_node_id, *position, network_path);
 		}
+		let still_relative: Vec<(NodeId, IVec2)> = rewired_upstream_positions.into_iter().filter(|(node_id, _)| self.is_relative(node_id, network_path)).collect();
+		self.place_all_at(&still_relative, network_path);
+
 		Some(old_inputs)
 	}
 
@@ -616,6 +620,14 @@ impl NodeNetworkInterface {
 			}
 		}
 
+		// The nodes gaining or losing this reader stay where they are drawn, even if it was or becomes the reader they are placed from
+		let drawn_before: Vec<(NodeId, IVec2)> = [&previous_input, &new_input]
+			.into_iter()
+			.filter_map(NodeInput::as_node)
+			.filter(|node_id| self.is_relative(node_id, network_path))
+			.filter_map(|node_id| Some((node_id, self.position(&node_id, network_path)?)))
+			.collect();
+
 		if let NodeInput::Node { node_id: upstream_node_id, .. } = &previous_input {
 			self.pin_relative_node_losing_its_readers(upstream_node_id, input_connector, network_path);
 		}
@@ -663,6 +675,9 @@ impl NodeNetworkInterface {
 
 		// A no-op unless one of the two inputs is a wire
 		self.update_outward_wires(network_path, input_connector, &old_input, &new_input);
+
+		let still_relative: Vec<(NodeId, IVec2)> = drawn_before.into_iter().filter(|(node_id, _)| self.is_relative(node_id, network_path)).collect();
+		self.place_all_at(&still_relative, network_path);
 
 		match (&old_input, &new_input) {
 			(NodeInput::Value { exposed: old_exposed, .. }, NodeInput::Value { exposed: new_exposed, .. }) => match input_connector {
@@ -827,10 +842,10 @@ impl NodeNetworkInterface {
 
 	/// Wires the output into the inputs through one new redirect dot placed midway between them, which fans out to the inputs.
 	fn create_wires_through_dot(&mut self, output_connector: &OutputConnector, input_connectors: &[InputConnector], network_path: &[NodeId]) {
-		let output_center = self.get_output_center(output_connector, network_path);
+		let output_center = self.output_position(output_connector, network_path);
 		let input_centers = input_connectors
 			.iter()
-			.map(|input_connector| self.get_input_center(input_connector, network_path))
+			.map(|input_connector| self.input_position(input_connector, network_path))
 			.collect::<Option<Vec<_>>>();
 		let center = match output_center.zip(input_centers) {
 			Some((output_center, input_centers)) => {
@@ -1116,10 +1131,16 @@ impl NodeNetworkInterface {
 			}
 		}
 
-		let reconnected_offset = reconnect_to_input.as_ref().and_then(NodeInput::as_node).and_then(|reconnected| {
-			let offset = self.relative_offset(node_id, network_path).or_else(|| self.relative_offset(&reconnected, network_path))?;
-			Some((reconnected, offset))
+		// A layer stacked below the removed layer, or a node chained behind the removed chain node, closes up into its place, while anything else stays where it is drawn
+		let closing_up = reconnect_to_input.as_ref().and_then(NodeInput::as_node).filter(|reconnected| {
+			if downstream_inputs_to_disconnect.is_empty() {
+				return false;
+			}
+			let stacked_below = self.is_layer(node_id, network_path) && self.is_stack(reconnected, network_path);
+			let chained_behind = self.is_chain(node_id, network_path) && self.is_chain(reconnected, network_path);
+			stacked_below || chained_behind
 		});
+		let removed_place = closing_up.and_then(|reconnected| Some((reconnected, self.position(node_id, network_path)?)));
 
 		let mut exports_fed_by_import = Vec::new();
 
@@ -1141,10 +1162,8 @@ impl NodeNetworkInterface {
 			self.create_wires(&OutputConnector::Import(import_index), &exports_fed_by_import, network_path);
 		}
 
-		if let Some((reconnected, offset)) = reconnected_offset
-			&& !self.reading_nodes(&reconnected, network_path).is_empty()
-		{
-			self.set_relative_position(&reconnected, offset, network_path);
+		if let Some((reconnected, removed_position)) = removed_place {
+			self.place_at(&reconnected, removed_position, network_path);
 		}
 
 		true
@@ -1164,7 +1183,7 @@ impl NodeNetworkInterface {
 		self.invalidate_node_appearance(node_id, network_path);
 	}
 
-	pub fn set_import_export_name(&mut self, name: String, index: ImportOrExport, network_path: &[NodeId]) {
+	pub fn set_import_export_name(&mut self, name: String, index: NetworkConnectorKey, network_path: &[NodeId]) {
 		let Some((encapsulating_node_id, encapsulating_network_path)) = network_path.split_last() else {
 			log::error!("Could not get encapsulating network in set_import_export_name");
 			return;
@@ -1176,8 +1195,8 @@ impl NodeNetworkInterface {
 		};
 
 		let name_changed = match index {
-			ImportOrExport::Import(import_index) => node.set_input_name(import_index, name),
-			ImportOrExport::Export(export_index) => node.set_output_name(export_index, name),
+			NetworkConnectorKey::Import(import_index) => node.set_input_name(import_index, name),
+			NetworkConnectorKey::Export(export_index) => node.set_output_name(export_index, name),
 		};
 
 		if name_changed {
@@ -1185,7 +1204,7 @@ impl NodeNetworkInterface {
 		}
 	}
 
-	pub fn set_import_export_description(&mut self, description: String, index: ImportOrExport, network_path: &[NodeId]) {
+	pub fn set_import_export_description(&mut self, description: String, index: NetworkConnectorKey, network_path: &[NodeId]) {
 		let Some((encapsulating_node_id, encapsulating_network_path)) = network_path.split_last() else {
 			log::error!("Could not get encapsulating network in set_import_export_description");
 			return;
@@ -1197,8 +1216,8 @@ impl NodeNetworkInterface {
 		};
 
 		let description_changed = match index {
-			ImportOrExport::Import(import_index) => node.set_input_description(import_index, description),
-			ImportOrExport::Export(export_index) => node.set_output_description(export_index, description),
+			NetworkConnectorKey::Import(import_index) => node.set_input_description(import_index, description),
+			NetworkConnectorKey::Export(export_index) => node.set_output_description(export_index, description),
 		};
 
 		if description_changed {

@@ -1,4 +1,4 @@
-//! The GPU pass that renders tiles of generators' patterns, matching the CPU's renders of them.
+//! The GPU pass that renders tiles of generators' patterns, matching the CPU's samples of them.
 
 use crate::WgpuExecutor;
 use crate::vello_render::TEXTURE_FORMAT;
@@ -511,8 +511,8 @@ mod tests {
 	/// The Mandelbrot node's defaults, with `power`, at a scale placing the pattern's space on the complex plane.
 	fn mandelbrot(power: f64) -> GeneratorPattern {
 		match GeneratorPattern::decode(graphic_types::generator::Generator::Mandelbrot, &|_| None) {
-			GeneratorPattern::Mandelbrot(settings) => GeneratorPattern::Mandelbrot(graphic_types::generator::MandelbrotSettings { power, scale: 1., ..settings }),
-			GeneratorPattern::Noise(_) => unreachable!(),
+			Some(GeneratorPattern::Mandelbrot(settings)) => GeneratorPattern::Mandelbrot(graphic_types::generator::MandelbrotSettings { power, scale: 1., ..settings }),
+			_ => unreachable!(),
 		}
 	}
 

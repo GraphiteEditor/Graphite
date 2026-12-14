@@ -24,9 +24,12 @@ impl MessageHandler<OverlaysMessage, OverlaysMessageContext<'_>> for OverlaysMes
 			OverlaysMessage::Draw => {
 				use super::utility_types::OverlayContext;
 
+				if context.graph_open {
+					return;
+				}
 				let overlay_context = OverlayContext::new(*viewport, visibility_settings);
 
-				if visibility_settings.all() && !context.graph_open {
+				if visibility_settings.all() {
 					responses.add(DocumentMessage::GridOverlays { context: overlay_context.clone() });
 					responses.add(DocumentMessage::LayersPanelHoverOverlays { context: overlay_context.clone() });
 

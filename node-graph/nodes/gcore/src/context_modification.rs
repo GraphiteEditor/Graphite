@@ -1,7 +1,6 @@
 use core::f64;
 use core_types::context::{CloneVarArgs, Context, ContextModification, Ctx, ExtractAll};
 use core_types::list::{AttributeValueDyn, Item, List, ListDyn, NodeIdPath};
-use core_types::transform::Footprint;
 use core_types::{Color, Interrupt, OwnedContextImpl};
 use glam::{DAffine2, DVec2};
 use graphene_animation::AnimationCurve;
@@ -22,7 +21,6 @@ fn context_modification<T>(
 		Context -> Item<f64>,
 		Context -> Item<String>,
 		Context -> Item<DAffine2>,
-		Context -> Item<Footprint>,
 		Context -> Item<DVec2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,

@@ -14,7 +14,7 @@ use crate::messages::tool::common_functionality::graph_modification_utils::{self
 use crate::messages::tool::common_functionality::resize::translation_transform_set;
 use crate::messages::tool::common_functionality::snap_session::{Moving, PointOptions, SnapSession, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
-use crate::messages::tool::common_functionality::utility_functions::{closest_point, should_extend};
+use crate::messages::tool::common_functionality::utility_functions::{closest_point, joined_anchor, landing_on_joined_anchor, should_extend};
 use graph_craft::document::{NodeId, NodeInput};
 use graphene_std::Color;
 use graphene_std::vector::style::FillChoice;
@@ -283,10 +283,13 @@ struct SplineToolData {
 	/// Viewport-space start position for newly created layers, used to compute local-space
 	/// positions before the deferred TransformSet has been reflected in metadata.
 	new_layer_viewport_start: Option<DVec2>,
+	/// The anchor a press would begin the spline from, or that its next point joins, with its layer and its position in that layer's space, and the view it was found in.
+	hovered_join: Option<((LayerNodeIdentifier, PointId, DVec2), DAffine2)>,
 }
 
 impl SplineToolData {
 	fn cleanup(&mut self) {
+		self.hovered_join = None;
 		self.current_layer = None;
 		self.new_layer_viewport_start = None;
 		self.merge_layers = HashSet::new();
@@ -351,8 +354,11 @@ impl Fsm for SplineToolFsmState {
 		match (self, event) {
 			(_, SplineToolMessage::CanvasTransformed) => self,
 			(_, SplineToolMessage::Overlays { context: mut overlay_context }) => {
-				let pointer = (self == SplineToolFsmState::Ready).then_some(input.mouse.position);
-				open_path_endpoint_overlays(document, shape_editor, pointer, &mut overlay_context);
+				// The anchor is only marked while the view is the one it was found under the pointer in
+				let document_to_viewport = document.metadata().document_to_viewport;
+				let drawing = matches!(self, SplineToolFsmState::Ready | SplineToolFsmState::Drawing);
+				let hovered_join = tool_data.hovered_join.filter(|&(_, found_in)| drawing && found_in == document_to_viewport);
+				open_path_endpoint_overlays(document, shape_editor, hovered_join.map(|(join, _)| join), &mut overlay_context);
 				self
 			}
 			(SplineToolFsmState::MergingEndpoints, SplineToolMessage::MergeEndpoints) => {
@@ -389,9 +395,9 @@ impl Fsm for SplineToolFsmState {
 				tool_data.cleanup();
 				tool_data.weight = tool_options.drawing.effective_line_weight();
 
-				// The spline starts on whatever the pointer was shown snapping to before the press
+				// The spline starts on whatever the pointer was shown snapping to before the press, or else on whatever the press joins
 				let document_to_viewport = document.metadata().document_to_viewport;
-				let pointer = document_to_viewport.inverse().transform_point2(input.mouse.position);
+				let pointer = document_to_viewport.inverse().transform_point2(landing_on_joined_anchor(document, input.mouse.position));
 				let viewport_vec = document_to_viewport.transform_point2(snap_session.snap_press(view, pointer));
 
 				let layers = LayerNodeIdentifier::ROOT_PARENT
@@ -504,13 +510,31 @@ impl Fsm for SplineToolFsmState {
 				let ignore = |cp: PointId| tool_data.preview_point.is_some_and(|pp| pp == cp) || tool_data.points.last().is_some_and(|(ep, _)| *ep == cp);
 				let join_point = closest_point(document, input.mouse.position, PATH_JOIN_THRESHOLD, vec![layer].into_iter(), ignore);
 
+				// A point near another path's anchor lands on it, to merge with it once the spline is done
+				let other_paths = document
+					.metadata()
+					.all_layers()
+					.filter(|&other| other != layer && !document.network_interface.is_artboard(&other.to_node(), &[]));
+				let join_elsewhere = join_point
+					.is_none()
+					.then(|| closest_point(document, input.mouse.position, PATH_JOIN_THRESHOLD, other_paths, |_| false))
+					.flatten();
+
+				// The anchor joined onto is marked like the one a spline begins from
+				tool_data.hovered_join = join_point.or(join_elsewhere).map(|join| (join, document.metadata().document_to_viewport));
+
 				// Endpoints snapping - closest_point returns local-space positions
 				if let Some((_, _, point)) = join_point {
 					tool_data.next_point = point;
 					snap_session.forget();
 				} else {
+					let joined = join_elsewhere.map(|(other, _, position)| document.metadata().transform_to_viewport_if_feeds(other, &document.network_interface).transform_point2(position));
+					if joined.is_some() {
+						snap_session.forget();
+					}
+
 					// Convert the snapped position to layer-local space
-					let viewport_pos = tool_data.snapped_point(snap_session, view);
+					let viewport_pos = joined.unwrap_or_else(|| tool_data.snapped_point(snap_session, view));
 					let document_to_viewport = document.metadata().document_to_viewport;
 
 					// For newly created layers, the deferred TransformSet may not yet be reflected
@@ -532,9 +556,20 @@ impl Fsm for SplineToolFsmState {
 				SplineToolFsmState::Drawing
 			}
 			(_, SplineToolMessage::PointerMove) => {
-				// Show where a press would start the spline
-				let pointer = document.metadata().document_to_viewport.inverse().transform_point2(input.mouse.position);
-				snap_session.snap_point(view, pointer, PointOptions::default());
+				// Show where a press would start the spline, on whatever it joins
+				let document_to_viewport = document.metadata().document_to_viewport;
+				let join = joined_anchor(document, input.mouse.position);
+				let pointer = join.map_or(input.mouse.position, |(layer, _, position)| {
+					document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface).transform_point2(position)
+				});
+				let landed = document_to_viewport.transform_point2(snap_session.snap_point(view, document_to_viewport.inverse().transform_point2(pointer), PointOptions::default()));
+
+				// A press beginning from an anchor is shown by that anchor alone, since no new point is started, including one that snapping brought the pointer onto
+				let join = join.or_else(|| (landed != pointer).then(|| joined_anchor(document, landed)).flatten());
+				tool_data.hovered_join = join.map(|join| (join, document_to_viewport));
+				if tool_data.hovered_join.is_some() {
+					snap_session.forget();
+				}
 
 				responses.add(OverlaysMessage::Draw);
 				self
@@ -742,6 +777,38 @@ mod test_spline_tool {
 	fn bounding_box_center(editor: &EditorTestUtils, layer: LayerNodeIdentifier) -> DVec2 {
 		let [min, max] = editor.active_document().metadata().bounding_box_viewport(layer).expect("The layer should have bounds");
 		(min + max) / 2.
+	}
+
+	#[tokio::test]
+	async fn a_spline_begun_beside_another_paths_end_joins_it_where_it_is_with_snapping_off() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor
+			.handle_message(DocumentMessage::SetSnapping {
+				closure: Some(|state| &mut state.snapping_enabled),
+				snapping_state: false,
+			})
+			.await;
+
+		// A path is drawn with the Pen tool, then a spline is begun a few pixels from its end
+		let (start, end, beside_end, next) = (DVec2::new(100., 100.), DVec2::new(200., 100.), DVec2::new(203., 102.), DVec2::new(300., 200.));
+		editor.click_tool(ToolType::Pen, MouseKeys::LEFT, start, ModifierKeys::empty()).await;
+		editor.click_tool(ToolType::Pen, MouseKeys::LEFT, end, ModifierKeys::empty()).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		editor.handle_message(DocumentMessage::DeselectAllLayers).await;
+		editor.click_tool(ToolType::Spline, MouseKeys::LEFT, beside_end, ModifierKeys::empty()).await;
+		editor.click_tool(ToolType::Spline, MouseKeys::LEFT, next, ModifierKeys::empty()).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		let document = editor.active_document();
+		let anchors: Vec<DVec2> = document
+			.metadata()
+			.all_layers()
+			.filter_map(|layer| Some((document.metadata().transform_to_viewport(layer), document.network_interface.compute_modified_vector(layer)?)))
+			.flat_map(|(to_viewport, vector)| vector.anchor_positions().into_iter().map(move |position| to_viewport.transform_point2(position)))
+			.collect();
+		let at = |position: DVec2| anchors.iter().any(|anchor| anchor.distance(position) < 1e-6);
+		assert!(at(end) && !at(beside_end), "The join should have kept the path's end where it was, but the anchors are {anchors:?}");
 	}
 
 	#[tokio::test]

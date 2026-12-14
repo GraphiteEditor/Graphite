@@ -26,7 +26,8 @@ pub enum GraphOperationMessage {
 		layer: LayerNodeIdentifier,
 		#[serde(skip)]
 		gradient: Gradient,
-		gradient_form: GradientForm,
+		/// The form whose curvatures the Fill takes, or `None` to keep its own.
+		gradient_form: Option<GradientForm>,
 		gradient_settings: GradientSettings,
 		/// `None` lets the gradient cover the layer's bounding box, following it as the layer changes.
 		transform: Option<DAffine2>,

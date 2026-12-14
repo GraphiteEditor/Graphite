@@ -1,6 +1,6 @@
 use crate::chains::{Beside, Chains, chain_lengths, sits_in_chain, snaps_into_chain};
 use crate::connections::Connections;
-use crate::fitting::elongations;
+use crate::fitting::{Fitting, fit};
 use crate::forest::Forest;
 use crate::per_node::PerNode;
 use crate::{CHAIN_WIDTH, Graph, NodeIndex, Rect};
@@ -18,7 +18,7 @@ pub struct NodeLayout {
 	pub anchor: IVec2,
 	/// How much further the node is drawn from its owner than stored, so its upstream clears what is placed before it.
 	pub elongation: IVec2,
-	/// The layer whose chain the node is drawn in.
+	/// The layer with the chain the node is drawn in.
 	pub chain_layer: Option<NodeIndex>,
 	/// How many nodes the chain of this layer holds.
 	pub chain_length: u32,
@@ -31,7 +31,13 @@ pub struct Layout {
 	pub(crate) owners: PerNode<Option<NodeIndex>>,
 	pub(crate) anchors: PerNode<IVec2>,
 	pub(crate) elongations: PerNode<IVec2>,
-	chain_layers: PerNode<Option<NodeIndex>>,
+	/// How many rows each layer and its upstream, apart from its stack below, could move up before meeting its owner or the other upstream of its owner.
+	pub(crate) rooms_above: PerNode<i32>,
+	/// How many rows each layer clearing what is above it needs to move to clear it, before any overlap it keeps.
+	pub(crate) clearances: PerNode<i32>,
+	/// Whether each node in a layer's content is also read from outside it.
+	pub(crate) shared: PerNode<bool>,
+	pub(crate) chain_layers: PerNode<Option<NodeIndex>>,
 	chain_lengths: PerNode<u32>,
 }
 
@@ -41,12 +47,16 @@ impl Layout {
 	pub fn new(graph: &Graph) -> Self {
 		let connections = Connections::new(graph);
 		let forest = Forest::grow(graph, &connections);
+		let Fitting { elongations, rooms_above, clearances } = fit(graph, &forest);
 
 		let mut layout = Self {
 			positions: PerNode::filled(graph, IVec2::ZERO),
 			anchors: PerNode::filled(graph, IVec2::ZERO),
-			elongations: elongations(graph, &forest),
+			elongations,
+			rooms_above,
+			clearances,
 			owners: PerNode::default(),
+			shared: PerNode::default(),
 			chain_layers: PerNode::default(),
 			chain_lengths: PerNode::default(),
 		};
@@ -54,6 +64,7 @@ impl Layout {
 			layout.place(graph, &connections, &forest, *node);
 		}
 		layout.owners = forest.owners;
+		layout.shared = forest.shared;
 		layout.find_chains(graph, &connections, sits_in_chain);
 		layout
 	}

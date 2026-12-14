@@ -63,7 +63,6 @@ pub fn draw_atlas(scene: &mut VelloSceneBuilder, layout: &ThumbnailAtlasLayout, 
 	let render_params = RenderParams {
 		footprint: Footprint::BOUNDLESS,
 		render_output_type: RenderOutputType::Vello,
-		thumbnail: true,
 		..Default::default()
 	};
 	let cell_size = layout.cell_size.as_dvec2();

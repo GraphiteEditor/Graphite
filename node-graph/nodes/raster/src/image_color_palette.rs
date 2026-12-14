@@ -2,7 +2,6 @@ use color::{ColorSpace, Oklab};
 use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::{Item, List};
-use raster_kernels::evaluate_raster_effects;
 use raster_types::{CPU, Raster};
 use std::collections::BinaryHeap;
 use std::ops::{AddAssign, SubAssign};
@@ -19,6 +18,7 @@ const OKLAB_GAMUT_RANGES: [(f32, f32); 3] = [(0., 1.), (-0.24, 0.28), (-0.32, 0.
 fn image_color_palette(
 	_: impl Ctx,
 	/// The image to find colors in.
+	#[baked]
 	image: Item<Raster<CPU>>,
 	/// How many colors to find. Raising it adds a color at the end and may adjust one existing color, leaving the rest as they were.
 	#[default(4)]
@@ -26,7 +26,6 @@ fn image_color_palette(
 	count: Item<i64>,
 ) -> List<Color> {
 	let count = *count.element() as usize;
-	let image = evaluate_raster_effects(image);
 
 	// O(n) binning of the image's n pixels into an OkLab histogram, weighted by alpha so transparent pixels are ignored
 	let mut cumulative = vec![Moments::default(); TABLE_SIDE.pow(3)];

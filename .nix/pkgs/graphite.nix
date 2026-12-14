@@ -10,6 +10,7 @@
 
 {
   dev ? false,
+  x11 ? true,
 }:
 
 let
@@ -21,8 +22,9 @@ let
     pkgs.openssl
     pkgs.libraw
     self.packages.${system}.graphite-cef
-    # X11 Support
     pkgs.libxkbcommon
+  ]
+  ++ lib.optionals x11 [
     pkgs.libXcursor
     pkgs.libxcb
     pkgs.libX11

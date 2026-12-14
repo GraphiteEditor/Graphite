@@ -18,8 +18,8 @@ fn mix_colors(
 	#[default(100.)]
 	opacity: Item<f64>,
 ) -> Item<Color> {
-	let mut under = raster_kernels::evaluate_color_effects(under);
-	let over = raster_kernels::evaluate_color_effects(over);
+	let mut under = raster_kernels::evaluate_color_parameter(under);
+	let over = raster_kernels::evaluate_color_parameter(over);
 	let blend_mode = blend_mode.into_element();
 	let opacity = (opacity.into_element() / 100.) as f32;
 
@@ -40,5 +40,21 @@ mod test {
 		let mixed = super::mix_colors((), blue.into(), red.into(), BlendMode::Normal.into(), 25_f64.into()).into_element();
 
 		assert_eq!(mixed, Color::from_rgbaf32_unchecked(0.25, 0., 0.75, 1.));
+	}
+
+	#[test]
+	fn mix_colors_fades_each_color_by_its_opacity() {
+		use core_types::ATTR_OPACITY;
+		use core_types::list::Item;
+
+		let half_opacity = |color: Color| Item::new_from_element(color).with_attribute(ATTR_OPACITY, 0.5_f64);
+		let mix = |under: Item<Color>, over: Item<Color>| super::mix_colors((), under, over, BlendMode::Normal.into(), 100_f64.into());
+
+		assert_eq!(*mix(Color::TRANSPARENT.into(), half_opacity(Color::RED)).element(), Color::RED.with_alpha(0.5));
+
+		// The under color's opacity goes into its alpha, so the result carries none to fade it twice
+		let mixed = mix(half_opacity(Color::BLUE), Color::TRANSPARENT.into());
+		assert_eq!(*mixed.element(), Color::BLUE.with_alpha(0.5));
+		assert_eq!(mixed.attribute_cloned_or::<f64>(ATTR_OPACITY, 1.), 1.);
 	}
 }

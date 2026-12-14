@@ -16,7 +16,7 @@ fn visible_color_at(pixel: vec2<i32>) -> vec4<f32> {
 	return select(vec4<f32>(0.), vec4<f32>(color.rgb / color.a, 1.), visible);
 }
 
-// Each texel's straight color as the filters read it, matching the CPU's `visible_colors`: its own if it's visible, otherwise that of the first visible texel `taps[i].xy` texels away,
+// Each texel's straight color as the filters read it: its own if it's visible, otherwise that of the first visible texel `taps[i].xy` texels away,
 // or failing that its own if it has any coverage. A pass after others (`values.z` 1) keeps the color they found (`content`), and only the last (`values.w` 1) falls back to the texel's own.
 @fragment
 fn visible_colors(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -58,7 +58,7 @@ fn color_at(pixel: vec2<i32>) -> vec4<f32> {
 	return textureLoad(source, pixel, 0);
 }
 
-// The colors at a position in texels from the first texel's center, interpolated between those of the four texels around it with a color, matching the CPU's `BilinearTap`
+// The colors at a position in texels from the first texel's center, interpolated between those of the four texels around it with a color
 fn color_between(position: vec2<f32>) -> vec3<f32> {
 	let whole = floor(position);
 	let fraction = position - whole;
@@ -71,7 +71,7 @@ fn color_between(position: vec2<f32>) -> vec3<f32> {
 }
 
 // The weighted sum of the colors (`source`) read `taps[i].xy` texels away, each weighted by `taps[i].z`, raised by the offset `values.x` and clamped,
-// matching the CPU's `convolve` before the content's coverage returns. A pass after others (`values.z` 1) adds to their sum (`content`), and only the last (`values.w` 1) clamps it.
+// before the content's coverage returns. A pass after others (`values.z` 1) adds to their sum (`content`), and only the last (`values.w` 1) clamps it.
 @fragment
 fn convolve_taps(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -92,7 +92,7 @@ fn convolve_taps(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
 	return vec4<f32>(sum, 1.);
 }
 
-// For PSD interop, each channel of the colors matted over white (`source`) darkened by the length of its Sobel gradient, matching the CPU's `find_edges`.
+// For PSD interop, each channel of the colors matted over white (`source`) darkened by the length of its Sobel gradient.
 // Each tap `taps[i].xy` texels away weighs `taps[i].z` across and `taps[i].w` down.
 @fragment
 fn find_edges(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -109,7 +109,7 @@ fn find_edges(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 	return vec4<f32>(clamp(1. - sqrt(across * across + down * down), vec3<f32>(0.), vec3<f32>(1.)), 1.);
 }
 
-// Filtered opaque colors (`source`) given the `content` texel's coverage, matching the CPU's `uncovered`: as straight colors, or with `values.z` at or above 0, lifted off the gray of that level they were filtered over
+// Filtered opaque colors (`source`) given the `content` texel's coverage: as straight colors, or with `values.z` at or above 0, lifted off the gray of that level they were filtered over
 @fragment
 fn uncover(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -123,7 +123,7 @@ fn uncover(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	return vec4<f32>(clamp(colors - gray * (1. - alpha), vec3<f32>(0.), vec3<f32>(alpha)), alpha);
 }
 
-// The colors and coverage a neighborhood maximum (with `values.z` 1) or minimum works on, matching the CPU's `neighborhood_extreme`:
+// The colors and coverage a neighborhood maximum (with `values.z` 1) or minimum works on:
 // the straight colors of covered texels for the maximum, black elsewhere, or for the minimum the colors matted over white
 @fragment
 fn neighborhood_prepare(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -151,7 +151,7 @@ fn neighborhood_texel(pixel: vec2<i32>) -> vec4<f32> {
 	return textureLoad(source, pixel, 0);
 }
 
-// The extremes over `values.x` texels each way along `step`, read one by one, matching the CPU's `window_extremes`
+// The extremes over `values.x` texels each way along `step`, read one by one
 @fragment
 fn neighborhood_extreme(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -187,7 +187,7 @@ fn premultiplied_extremes(extremes: vec4<f32>) -> vec4<f32> {
 	return vec4<f32>(clamp(extremes.rgb - (1. - extremes.a), vec3<f32>(0.), vec3<f32>(extremes.a)), extremes.a);
 }
 
-// The extremes (`source`) back as premultiplied colors, mixed toward those of the next whole radius (`secondary`) by the fraction `values.x`, matching the CPU's `neighborhood_extreme`
+// The extremes (`source`) back as premultiplied colors, mixed toward those of the next whole radius (`secondary`) by the fraction `values.x`
 @fragment
 fn neighborhood_finish(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -196,7 +196,7 @@ fn neighborhood_finish(@builtin(position) position: vec4<f32>) -> @location(0) v
 	return mix(near, far, parameters.values.x);
 }
 
-// The texels (`source`) read `taps[i].xy` texels away between those around them, each weighted by `taps[i].z`, with none beyond the edges (`values.y` below 0), matching the CPU's `neighbors_average`.
+// The texels (`source`) read `taps[i].xy` texels away between those around them, each weighted by `taps[i].z`, with none beyond the edges (`values.y` below 0).
 // A pass after others (`values.z` 1) adds to their sum (`content`), and the last (`values.w` 1) clamps it.
 @fragment
 fn sum_taps(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -232,7 +232,7 @@ fn visible_only(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	return select(vec4<f32>(0.), vec4<f32>(color.rgb / color.a, 1.), visible);
 }
 
-// The blurred visibilities between which unsharp masking eases from comparing a texel against its own color to the visible colors' average, matching the CPU's
+// The blurred visibilities between which unsharp masking eases from comparing a texel against its own color to the visible colors' average, matching graphic-types' `AVERAGE_VISIBILITY_RAMP`
 const AVERAGE_VISIBILITY_RAMP: vec2<f32> = vec2<f32>(8. / 255., 24. / 255.);
 
 // The average of the visible colors a texel's own straight color is compared against, from the blur of them made opaque among the rest left out (`blurred`),
@@ -242,10 +242,10 @@ fn visible_average(own: vec3<f32>, blurred: vec4<f32>) -> vec3<f32> {
 	return select(own, own + (blurred.rgb / blurred.a - own) * weight, weight > 0.);
 }
 
-// For PSD interop, the middle gray a high pass centers its differences on, matching the CPU's
+// For PSD interop, the middle gray a high pass centers its differences on, matching graphic-types' `HIGH_PASS_GRAY`
 const HIGH_PASS_GRAY: f32 = 128. / 255.;
 
-// For PSD interop, the Sobel gradient lengths between which Edges Only ramps from no change to the whole of it, matching the CPU's
+// For PSD interop, the Sobel gradient lengths between which Edges Only ramps from no change to the whole of it
 const EDGE_GAIN_RAMP: vec2<f32> = vec2<f32>(0.25, 1.);
 
 // The image's coverage (`secondary`) at a position in texels from the first texel's center, interpolated between the four texels around it, with none beyond the edges
@@ -264,7 +264,7 @@ fn coverage_between(position: vec2<f32>) -> f32 {
 	return mix(mix(corners[0], corners[1], fraction.x), mix(corners[2], corners[3], fraction.x), fraction.y);
 }
 
-// For PSD interop, the share of its change Edges Only makes in each channel, by the length of the channel's Sobel gradient, matching the CPU's `edge_gains`.
+// For PSD interop, the share of its change Edges Only makes in each channel, by the length of the channel's Sobel gradient.
 // Each tap `taps[i].xy` texels away weighs `taps[i].z` across and `taps[i].w` down, read on the continued colors (`source`) and the image's coverage (`secondary`).
 @fragment
 fn edge_gains(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -284,7 +284,7 @@ fn edge_gains(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 }
 
 // What the unsharp mask compares the image (`source`) against for Edges Only: its straight colors moved toward their neighbors' visible average (`secondary`) by the share their edge gains (`content`) give,
-// made opaque so the unsharp mask reads them as the whole average. With `values.z` 1, it's the coverage moved toward its neighbors' average instead, matching the CPU's `unsharp_mask`.
+// made opaque so the unsharp mask reads them as the whole average. With `values.z` 1, it's the coverage moved toward its neighbors' average instead.
 @fragment
 fn edges_only_average(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -307,7 +307,7 @@ fn unsharp_change(difference: vec4<f32>) -> vec4<f32> {
 	return sign(difference) * max(parameters.values.x * abs(difference) - parameters.values.y, vec4<f32>(0.));
 }
 
-// Sharpens the straight colors and coverage of the image (`source`) against the blur of its visible colors (`secondary`) and of its coverage (`content`), matching the CPU's `unsharp_mask`.
+// Sharpens the straight colors and coverage of the image (`source`) against the blur of its visible colors (`secondary`) and of its coverage (`content`).
 // With `values.w` 1, it's a high pass instead: the colors' difference from their blur around middle gray, with the coverage kept.
 @fragment
 fn unsharp_mask(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -328,7 +328,7 @@ fn unsharp_mask(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	return vec4<f32>(sharpened.rgb * sharpened.a, sharpened.a);
 }
 
-// Each texel's share of the full-strength content's coverage (`content`) that the faded fill (`source`) left, matching the CPU's `fill_shares`
+// Each texel's share of the full-strength content's coverage (`content`) that the faded fill (`source`) left
 @fragment
 fn fill_shares(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -337,8 +337,7 @@ fn fill_shares(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32>
 	return vec4<f32>(0., 0., 0., select(0., min(filled / full, 1.), full > 0.));
 }
 
-// The fill's filtered straight colors (`source`) at the coverage of the full-strength content's filtered result (`secondary`) scaled by each texel's share of it (`content`),
-// matching the CPU's `faded_by_shares`
+// The fill's filtered straight colors (`source`) at the coverage of the full-strength content's filtered result (`secondary`) scaled by each texel's share of it (`content`)
 @fragment
 fn faded_by_shares(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -355,7 +354,7 @@ fn faded_by_shares(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
 	return vec4<f32>(colors * alpha, alpha);
 }
 
-// The fill's straight colors (`source`) at the full-strength content's coverage (`secondary`), or where the fill left none, that content's own, matching the CPU's `at_full_coverage`
+// The fill's straight colors (`source`) at the full-strength content's coverage (`secondary`), or where the fill left none, that content's own
 @fragment
 fn at_full_coverage(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -375,10 +374,10 @@ fn at_full_coverage(@builtin(position) position: vec4<f32>) -> @location(0) vec4
 // Random fields
 // =============
 
-// For PSD interop, how many standard deviations Gaussian noise reaches, matching the CPU's
+// For PSD interop, how many standard deviations Gaussian noise reaches, matching graphic-types' `GAUSSIAN_NOISE_LIMIT`
 const GAUSSIAN_NOISE_LIMIT: f32 = 3.5;
 
-// Values strictly between 0 and 1 from the top 23 bits of each hash, which an f32 holds exactly with the half added, matching the CPU's `unit_interval`
+// Values strictly between 0 and 1 from the top 23 bits of each hash, which an f32 holds exactly with the half added
 fn unit_interval(hash: vec3<u32>) -> vec3<f32> {
 	return (vec3<f32>(hash >> vec3<u32>(9u)) + 0.5) / 8388608.;
 }
@@ -412,7 +411,7 @@ fn sample_offset(column: u32, row: u32) -> vec2<f32> {
 	return ((vec2<f32>(f32(column), f32(row)) + 0.5) / parameters.taps[2].xy - 0.5) * parameters.taps[2].zw;
 }
 
-// The offsets Speckle gives a texel's colors, matching the CPU's `speckle`: its noise averaged over its samples (Gaussian with `values.z` 1), the same for every color with `values.w` 1,
+// The offsets Speckle gives a texel's colors: its noise averaged over its samples (Gaussian with `values.z` 1), the same for every color with `values.w` 1,
 // scaled by `values.x` and kept within `values.y` either way
 fn noise_offsets(position: vec2<f32>) -> vec3<f32> {
 	let counts = sample_counts();
@@ -456,7 +455,7 @@ fn speckle(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	return vec4<f32>(noisy * color.a, color.a);
 }
 
-// How much of a texel Dissolve shows, matching the CPU's `dissolve_field`: the share of its samples passing the opacity `values.x`, deviating from it less by `values.y`,
+// How much of a texel Dissolve shows: the share of its samples passing the opacity `values.x`, deviating from it less by `values.y`,
 // and the threshold level from 0 to 254 its coverage must pass
 fn dissolve_field(position: vec2<f32>) -> vec2<f32> {
 	let counts = sample_counts();
@@ -491,4 +490,93 @@ fn dissolve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let field = dissolve_field(position.xy);
 	let shown = select(0., field.x, color.a * 255. > field.y + 0.5);
 	return vec4<f32>(color.rgb / color.a * shown, shown);
+}
+
+// The straight colors and alpha a median ranks, as half floats kept within their finite range at or above 0, where their bit patterns order as their values do, or nothing without coverage
+@fragment
+fn median_prepare(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	let color = textureLoad(source, vec2<i32>(position.xy), 0);
+	if !(color.a > 0.) {
+		return vec4<f32>(0.);
+	}
+	let straight = color.rgb / color.a;
+	return vec4<f32>(min(select(vec3<f32>(0.), straight, straight > vec3<f32>(0.)), vec3<f32>(65504.)), min(color.a, 1.));
+}
+
+// The 32-bit float bit patterns of the four half float values at or above 0, without the low 13 bits a half float leaves empty, which order as the values do
+fn median_keys(values: vec4<f32>) -> vec4<u32> {
+	return bitcast<vec4<u32>>(values) >> vec4<u32>(13u);
+}
+
+// Whether a texel's center lies within the content's frame, whose unit square the linear part `color` (by columns) and `offset` place texels in
+fn median_in_frame(texel: vec2<i32>) -> bool {
+	let unit = mat2x2<f32>(parameters.color.xy, parameters.color.zw) * (vec2<f32>(texel) + 0.5) + parameters.offset;
+	return all(unit >= vec2<f32>(0.)) && all(unit < vec2<f32>(1.));
+}
+
+// Two more bits (from bit `values.x` up) of each channel's median as `median_keys` (of `source`): the alpha's among the window's texels, and each straight color's among those with coverage,
+// in the window reaching `step` texels across and down, taking the upper median of an even count. A pass after the first (`values.y` 1) goes on from the bits decided before it (`content`),
+// and the last (`values.z` 1) writes the medians as a premultiplied color. With `values.w` 1, a texel within the content's frame reads only the texels within it.
+@fragment
+fn median_bisect(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	let pixel = vec2<i32>(position.xy);
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+	let radii = vec2<i32>(parameters.step);
+	let width = 1u << u32(parameters.values.x);
+
+	var decided = vec4<u32>(0u);
+	if parameters.values.y > 0.5 {
+		decided = vec4<u32>(textureLoad(content, pixel, 0));
+	}
+	let first_threshold = decided + width;
+	let second_threshold = decided + 2u * width;
+	let third_threshold = decided + 3u * width;
+
+	// Only a window crossing the frame's edge has its texels tested, since the frame is convex
+	var clips = parameters.values.w > 0.5 && median_in_frame(pixel);
+	if clips {
+		let corners_within = median_in_frame(pixel - radii) && median_in_frame(pixel + radii) && median_in_frame(pixel + vec2<i32>(radii.x, -radii.y)) && median_in_frame(pixel + vec2<i32>(-radii.x, radii.y));
+		clips = !corners_within;
+	}
+
+	var below_first = vec4<u32>(0u);
+	var below_second = vec4<u32>(0u);
+	var below_third = vec4<u32>(0u);
+	var counted = 0u;
+	var visible = 0u;
+	for (var y = -radii.y; y <= radii.y; y++) {
+		for (var x = -radii.x; x <= radii.x; x++) {
+			let texel = pixel + vec2<i32>(x, y);
+			if clips && !median_in_frame(texel) {
+				continue;
+			}
+			counted += 1u;
+
+			// Past the texture's edges lies nothing, and a texel without coverage has no colors to rank
+			let within = all(texel >= vec2<i32>(0)) && all(texel <= last);
+			let keys = median_keys(select(vec4<f32>(0.), textureLoad(source, clamp(texel, vec2<i32>(0), last), 0), within));
+			// Counts convert from booleans, since WebGL's GLSL can't select between integers
+			let shown = u32(keys.a > 0u);
+			visible += shown;
+			let hidden = (1u - shown) * 0xffffffffu;
+			let ranked = keys | vec4<u32>(hidden, hidden, hidden, 0u);
+
+			below_first += vec4<u32>(ranked < first_threshold);
+			below_second += vec4<u32>(ranked < second_threshold);
+			below_third += vec4<u32>(ranked < third_threshold);
+		}
+	}
+
+	// The median lies past each threshold that fewer keys than its rank lie below
+	let rank = vec4<u32>(vec3<u32>(visible / 2u + 1u), counted / 2u + 1u);
+	decided += (vec4<u32>(below_first < rank) + vec4<u32>(below_second < rank) + vec4<u32>(below_third < rank)) * width;
+	if parameters.values.z < 0.5 {
+		return vec4<f32>(decided);
+	}
+
+	let medians = bitcast<vec4<f32>>(decided << vec4<u32>(13u));
+	if visible == 0u || !(medians.a > 0.) {
+		return vec4<f32>(0.);
+	}
+	return vec4<f32>(medians.rgb * medians.a, medians.a);
 }

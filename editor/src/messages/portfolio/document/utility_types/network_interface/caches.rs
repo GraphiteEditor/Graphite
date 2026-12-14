@@ -74,20 +74,6 @@ impl NodeNetworkInterface {
 		}
 	}
 
-	pub fn glide_offsets(&self, network_path: &[NodeId]) -> GlideOffsets {
-		self.network_metadata(network_path)
-			.map(|network_metadata| network_metadata.transient_metadata.glide_offsets.borrow().clone())
-			.unwrap_or_default()
-	}
-
-	pub fn set_glide_offsets(&self, glide_offsets: GlideOffsets, network_path: &[NodeId]) {
-		let Some(network_metadata) = self.network_metadata(network_path) else {
-			log::error!("Could not get nested network_metadata in set_glide_offsets");
-			return;
-		};
-		*network_metadata.transient_metadata.glide_offsets.borrow_mut() = glide_offsets;
-	}
-
 	/// Reads the import/export ports through &self, building them again first if the layout they were placed by has changed.
 	pub(crate) fn with_import_export_ports<R>(&self, network_path: &[NodeId], read: impl FnOnce(&Ports) -> R) -> Option<R> {
 		let generation = self.with_layout(network_path, NetworkLayout::generation)?;
@@ -279,10 +265,6 @@ impl NodeNetworkInterface {
 		}
 	}
 
-	pub fn layer_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<u32> {
-		self.layer_width_and_name_width(node_id, network_path).map(|(layer_width, _)| layer_width)
-	}
-
 	pub(super) fn layer_width_and_name_width(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<(u32, f64)> {
 		let Some(node_metadata) = self.node_metadata(node_id, network_path) else {
 			log::error!("Could not get nested node_metadata in layer_width");
@@ -312,29 +294,6 @@ impl NodeNetworkInterface {
 		}
 	}
 
-	pub fn get_input_center(&self, input: &InputConnector, network_path: &[NodeId]) -> Option<DVec2> {
-		self.input_position(input, network_path)
-	}
-
-	pub fn get_output_center(&self, output: &OutputConnector, network_path: &[NodeId]) -> Option<DVec2> {
-		self.output_position(output, network_path)
-	}
-
-	/// The wire into the input as the frontend draws it, with its ends following anything drawn gliding into place.
-	pub fn wire_update_from_input(&self, input: &InputConnector, graph_wire_style: GraphWireStyle, glide_offsets: &GlideOffsets, network_path: &[NodeId]) -> Option<WirePathUpdate> {
-		let wire = self.wire_path_from_input(input, graph_wire_style, false, glide_offsets, network_path)?;
-		let (id, input_index) = match input {
-			InputConnector::Node { node_id, input_index } => (*node_id, *input_index),
-			InputConnector::Export(export_index) => (NodeId(u64::MAX), *export_index),
-		};
-
-		Some(WirePathUpdate {
-			id,
-			input_index,
-			wire_path_update: Some(wire),
-		})
-	}
-
 	pub fn all_input_connectors(&self, network_path: &[NodeId]) -> Vec<InputConnector> {
 		let mut input_connectors = Vec::new();
 		let Some(network) = self.nested_network(network_path) else {
@@ -359,119 +318,24 @@ impl NodeNetworkInterface {
 			.collect()
 	}
 
-	/// Maps to the frontend representation of a wire start. Includes disconnected value wire inputs.
-	pub fn node_graph_wire_inputs(&self, network_path: &[NodeId]) -> Vec<(NodeId, usize)> {
-		self.node_graph_input_connectors(network_path)
-			.iter()
-			.map(|input| match input {
-				InputConnector::Node { node_id, input_index } => (*node_id, *input_index),
-				InputConnector::Export(export_index) => (NodeId(u64::MAX), *export_index),
-			})
-			.chain(std::iter::once((NodeId(u64::MAX), u32::MAX as usize)))
-			.collect()
-	}
-
-	/// The dashed wire from the previewed node to the export, drawn alongside the export's own wire.
-	pub fn wire_to_preview(&self, graph_wire_style: GraphWireStyle, glide_offsets: &GlideOffsets, network_path: &[NodeId]) -> Option<WirePathUpdate> {
-		let input = InputConnector::Export(0);
-
-		let Previewing::Yes { previewed } = self.previewing(network_path) else { return None };
-
-		if self.upstream_output_connector(&input, network_path) == Some(previewed.to_connector()) {
-			return None;
-		}
-		let Some(input_position) = self.get_input_center(&input, network_path) else {
-			log::error!("Could not get input position for wire end in preview: {input:?}");
-			return None;
-		};
-		let input_position = input_position + glide_offsets.input(&input);
-		let upstream_output = OutputConnector::node(previewed.node_id, previewed.output_index);
-		let Some(output_position) = self.get_output_center(&upstream_output, network_path) else {
-			log::error!("Could not get output position for wire start in preview: {upstream_output:?}");
-			return None;
-		};
-		let output_position = output_position + glide_offsets.output(&upstream_output);
-		let vertical_end = input.node_id().is_some_and(|node_id| self.is_layer(&node_id, network_path) && input.input_index() == 0);
-		let vertical_start: bool = upstream_output.node_id().is_some_and(|node_id| self.is_layer(&node_id, network_path));
-		let thick = vertical_end && vertical_start;
-		let vector_wire = build_vector_wire(output_position, input_position, vertical_start, vertical_end, graph_wire_style);
-		let center_line = build_thick_wire_center_line(output_position, input_position, vertical_start, vertical_end, graph_wire_style);
-
-		let path_string = vector_wire.to_svg();
-		let center_path_string = center_line.to_svg();
-		let output_type = self.output_type(&upstream_output, network_path);
-		let data_type = output_type.displayed_type();
-		let is_list = output_type.is_list();
-		let wire_path_update = Some(WirePath {
-			path_string,
-			data_type,
-			thick,
-			dashed: true,
-			is_list,
-			center_path_string,
-		});
-
-		Some(WirePathUpdate {
-			id: NodeId(u64::MAX),
-			input_index: u32::MAX as usize,
-			wire_path_update,
-		})
-	}
-
-	/// Returns the wire subpath, its thick center-line subpath, and whether the wire should be thick.
-	pub fn vector_wire_from_input(&self, input: &InputConnector, wire_style: GraphWireStyle, network_path: &[NodeId]) -> Option<(BezPath, BezPath, bool)> {
-		self.gliding_vector_wire_from_input(input, wire_style, &GlideOffsets::default(), network_path)
-	}
-
-	/// Like [`Self::vector_wire_from_input`], but with its ends following anything drawn gliding into place.
-	pub(crate) fn gliding_vector_wire_from_input(&self, input: &InputConnector, wire_style: GraphWireStyle, glide_offsets: &GlideOffsets, network_path: &[NodeId]) -> Option<(BezPath, BezPath, bool)> {
-		let Some(input_position) = self.get_input_center(input, network_path) else {
+	/// Returns the wire subpath and whether the wire should be thick, or None if nothing feeds the input.
+	pub fn vector_wire_from_input(&self, input: &InputConnector, wire_style: WireStyle, network_path: &[NodeId]) -> Option<(BezPath, bool)> {
+		let Some(to) = self.input_end(input, network_path) else {
 			log::error!("Could not get dom rect for wire end: {input:?}");
 			return None;
 		};
-		let input_position = input_position + glide_offsets.input(input);
-		// An upstream output could not be found, so the wire does not exist, but it should still be loaded as as empty vector
-		let Some(upstream_output) = self.upstream_output_connector(input, network_path) else {
-			return Some((BezPath::new(), BezPath::new(), false));
-		};
-		let Some(output_position) = self.get_output_center(&upstream_output, network_path) else {
+		let upstream_output = self.upstream_output_connector(input, network_path)?;
+		let Some(from) = self.output_end(&upstream_output, network_path) else {
 			log::error!("Could not get output port for wire start: {upstream_output:?}");
 			return None;
 		};
-		let output_position = output_position + glide_offsets.output(&upstream_output);
-		let vertical_end = input.node_id().is_some_and(|node_id| self.is_layer(&node_id, network_path) && input.input_index() == 0);
-		let vertical_start = upstream_output.node_id().is_some_and(|node_id| self.is_layer(&node_id, network_path));
-		let thick = vertical_end && vertical_start;
-		let vector_wire = build_vector_wire(output_position, input_position, vertical_start, vertical_end, wire_style);
-		let center_line = build_thick_wire_center_line(output_position, input_position, vertical_start, vertical_end, wire_style);
-		Some((vector_wire, center_line, thick))
-	}
-
-	pub fn wire_path_from_input(&self, input: &InputConnector, graph_wire_style: GraphWireStyle, dashed: bool, glide_offsets: &GlideOffsets, network_path: &[NodeId]) -> Option<WirePath> {
-		let (vector_wire, center_line, thick) = self.gliding_vector_wire_from_input(input, graph_wire_style, glide_offsets, network_path)?;
-		let path_string = vector_wire.to_svg();
-		let center_path_string = center_line.to_svg();
-		let (data_type, is_list) = self
-			.upstream_output_connector(input, network_path)
-			.map(|output| {
-				let output_type = self.output_type(&output, network_path);
-				(output_type.displayed_type(), output_type.is_list())
-			})
-			.unwrap_or((FrontendGraphDataType::General, false));
-		Some(WirePath {
-			path_string,
-			data_type,
-			thick,
-			dashed,
-			is_list,
-			center_path_string,
-		})
+		Some((route([from, to], wire_style), is_thick_wire([from, to])))
 	}
 
 	/// The node's body, ports, and handles, built where it is drawn now.
 	/// The box around the node's body where it sits in its grid cell, in node graph space.
 	pub fn node_bounding_box(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<[DVec2; 2]> {
-		let body = self.with_layout(network_path, |layout| layout.body(node_id)).flatten()?;
+		let body = self.with_layout(network_path, |layout| layout.geometry(node_id)).flatten()?.body();
 		Some([body.min, body.max])
 	}
 }

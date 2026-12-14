@@ -44,6 +44,8 @@ pub enum ConversionError {
 	IndexOverflow(usize),
 	#[error("Node ID {0} is used by more than one node in the document")]
 	DuplicateNodeId(u64),
+	#[error("The transient node {0} cannot be saved")]
+	TransientNode(String),
 }
 
 /// Graph-only conversion (no editor metadata). Use [`Registry::from_runtime_with_metadata`] for
@@ -559,7 +561,11 @@ fn convert_implementation<M: NodeMetadataSource + ?Sized>(
 			}
 
 			// Nodes the binary doesn't register, such as in tests, are at their first version
-			let version = NODE_METADATA.lock().ok().and_then(|metadata| metadata.get(identifier).map(|metadata| metadata.version)).unwrap_or(1);
+			let registered = NODE_METADATA.lock().ok().and_then(|metadata| metadata.get(identifier).map(|node| (node.version, node.flags)));
+			let (version, flags) = registered.unwrap_or((1, Default::default()));
+			if flags.transient {
+				return Err(ConversionError::TransientNode(identifier_str));
+			}
 			let EncodedDeclaration { id, hash, bytes, proto } =
 				EncodedDeclaration::new(identifier_str.clone(), version).map_err(|error| ConversionError::SerializationError(format!("proto-node {identifier_str}: {error}")))?;
 

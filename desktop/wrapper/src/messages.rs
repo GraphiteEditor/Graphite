@@ -1,4 +1,4 @@
-use graphite_editor::messages::prelude::FrontendMessage;
+pub use graphite_editor::messages::prelude::FrontendMessage;
 use std::path::PathBuf;
 
 pub(crate) use graphite_editor::messages::prelude::Message as EditorMessage;
@@ -12,7 +12,7 @@ pub use graphite_editor::messages::prelude::InputPreprocessorMessage as InputMes
 pub use graphite_editor::messages::prelude::PreferencesMessageHandler as Preferences;
 
 pub enum DesktopFrontendMessage {
-	ToWeb(Vec<FrontendMessage>),
+	ToUi(Vec<FrontendMessage>),
 	OpenLaunchDocuments,
 	OpenFileDialog {
 		title: String,
@@ -69,7 +69,7 @@ pub enum DesktopFrontendMessage {
 }
 
 pub enum DesktopWrapperMessage {
-	FromWeb(Box<EditorMessage>),
+	FromUi(Box<EditorMessage>),
 	Wake,
 	Input(InputMessage),
 	Ingest { content: DataTransfer, action: IngestAction },

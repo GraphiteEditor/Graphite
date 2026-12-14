@@ -47,7 +47,6 @@ pub struct CacheKey {
 	pub rotation: u64,
 	pub for_export: bool,
 	pub for_mask: bool,
-	pub thumbnail: bool,
 	pub aligned_strokes: bool,
 	pub stroke_below: bool,
 	pub animation_time_ms: i64,
@@ -64,7 +63,6 @@ impl CacheKey {
 		rotation: f64,
 		for_export: bool,
 		for_mask: bool,
-		thumbnail: bool,
 		aligned_strokes: bool,
 		stroke_below: bool,
 		animation_time: f64,
@@ -89,7 +87,6 @@ impl CacheKey {
 			rotation: quantized_rotation.to_bits(),
 			for_export,
 			for_mask,
-			thumbnail,
 			aligned_strokes,
 			stroke_below,
 			animation_time_ms: (animation_time * 1000.).round() as i64,
@@ -330,7 +327,7 @@ fn split_oversized_region(region: RenderRegion, max_region_size: u32) -> Vec<Ren
 	result
 }
 
-#[node_macro::node(category(""), version(2))]
+#[node_macro::node(transient)]
 fn render_output_cache(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs + ExtractRealTime + ExtractAnimationTime + ExtractPointerPosition + Sync,
 	data: impl Node<Context<'static>, Output = Item<RenderOutput>> + Send + Sync,
@@ -418,7 +415,6 @@ fn render_output_cache(
 		rotation,
 		render_params.for_export,
 		render_params.for_mask,
-		render_params.thumbnail,
 		render_params.aligned_strokes,
 		render_params.stroke_below,
 		ctx.try_animation_time().unwrap_or(0.),
@@ -603,6 +599,10 @@ fn span_placement(offset: i64, region_length: u32, output_length: u32) -> (u32, 
 	((start - offset).clamp(0, region_length) as u32, start as u32, (end - start) as u32)
 }
 
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("Failed to read back a rendered region")]
+struct RegionReadbackError(#[source] wgpu_executor::ReadbackError);
+
 /// Renders an output too large for one texture into RGBA8 pixels on the CPU, rendering one region at a time and copying it in, so only one region's texture is in use at a time.
 fn render_regions_to_buffer<F>(
 	viewport_bounds_device: &AxisAlignedBbox,
@@ -661,7 +661,7 @@ where
 		// A failed readback, as always happens in a browser, fails the whole output rather than leaving a hole
 		let region_pixels = match executor.read_texture_pixels(texture) {
 			Ok(region_pixels) => region_pixels,
-			Err(error) => return Poll::error(error.context("Failed to read back a rendered region")),
+			Err(error) => return Poll::error(RegionReadbackError(error)),
 		};
 
 		// Copy the overlapping rows of the region into place
@@ -797,7 +797,9 @@ mod tests {
 
 	#[test]
 	fn regions_out_of_view_are_held_weakly_and_those_in_view_strongly() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let mut pool = Vec::new();
@@ -812,7 +814,9 @@ mod tests {
 
 	#[test]
 	fn a_parked_region_back_in_view_is_reused() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let (_, parked) = show(&cache, &context.device, &view(0), &zoom(1));
@@ -823,7 +827,9 @@ mod tests {
 
 	#[test]
 	fn a_parked_region_the_pool_evicted_is_rendered_again() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let (_, evicted) = show(&cache, &context.device, &view(0), &zoom(1));
@@ -837,7 +843,9 @@ mod tests {
 
 	#[test]
 	fn the_regions_of_an_earlier_cache_key_are_reused_on_returning_to_it() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let (_, parked) = show(&cache, &context.device, &view(0), &zoom(1));
@@ -848,7 +856,9 @@ mod tests {
 
 	#[test]
 	fn the_regions_of_cache_keys_older_than_the_most_recent_ones_are_released() {
-		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::new()) else { return };
+		let Some(context) = futures::executor::block_on(wgpu_executor::WgpuContext::for_tests()) else {
+			return;
+		};
 		let cache = TileCache::default();
 
 		let (_, oldest) = show(&cache, &context.device, &view(0), &zoom(0));

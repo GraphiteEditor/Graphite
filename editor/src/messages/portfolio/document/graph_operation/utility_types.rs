@@ -6,7 +6,7 @@ use crate::messages::portfolio::document::utility_types::document_metadata::Laye
 use crate::messages::portfolio::document::utility_types::network_interface::{self, FlowType, InputConnector, NodeNetworkInterface, OutputConnector};
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils::{
-	ReplaceablePaintChain, get_fill_input_node_id, get_upstream_gradient_value_node_id, gradient_chain_target_input, replaceable_paint_chain,
+	ReplaceablePaintChain, fill_node_curvatures, get_fill_input_node_id, get_upstream_gradient_value_node_id, gradient_chain_target_input, gradient_curvature_values, replaceable_paint_chain,
 };
 use glam::{DAffine2, DVec2, IVec2};
 use graph_craft::application_io::resource::ResourceId;
@@ -450,7 +450,8 @@ impl<'a> ModifyInputsContext<'a> {
 		}
 	}
 
-	pub fn fill_gradient_set(&mut self, gradient: Gradient, gradient_form: GradientForm, settings: GradientSettings, transform: Option<DAffine2>) {
+	/// Paints the layer's Fill with `gradient`, giving its curvatures those of `gradient_form` if that's given, unless the graph feeds them.
+	pub fn fill_gradient_set(&mut self, gradient: Gradient, gradient_form: Option<GradientForm>, settings: GradientSettings, transform: Option<DAffine2>) {
 		let existing_fill_node_id = self.existing_chain_hosted_node_id(graphene_std::vector_nodes::fill::IDENTIFIER, false);
 		let Some(fill_node_id) = existing_fill_node_id.or_else(|| self.existing_chain_hosted_node_id(graphene_std::vector_nodes::fill::IDENTIFIER, true)) else {
 			return;
@@ -490,11 +491,22 @@ impl<'a> ModifyInputsContext<'a> {
 			}
 		}
 
-		self.set_input_with_refresh(
-			InputConnector::node(fill_node_id, graphene_std::vector::fill::GradientFormInput),
-			NodeInput::value(TaggedValue::GradientForm(gradient_form), false),
-			false,
-		);
+		// Only a chosen form sets the curvatures, leaving any the graph feeds or that already make it
+		let curvatures = self.network_interface.document_network().nodes.get(&fill_node_id).and_then(fill_node_curvatures);
+		if let Some(gradient_form) = gradient_form
+			&& curvatures.is_some_and(|curvatures| GradientForm::from_curvatures(curvatures) != Some(gradient_form))
+		{
+			use graphene_std::vector::fill::{EndCurvatureInput, StartCurvatureInput};
+
+			let [start_curvature, end_curvature] = gradient_form.curvatures();
+			self.set_input_with_refresh(
+				InputConnector::node(fill_node_id, StartCurvatureInput),
+				NodeInput::value(TaggedValue::Number(start_curvature), false),
+				true,
+			);
+			self.set_input_with_refresh(InputConnector::node(fill_node_id, EndCurvatureInput), NodeInput::value(TaggedValue::Number(end_curvature), false), true);
+		}
+		self.responses.add(NodeGraphMessage::RunDocumentGraph);
 
 		if existing_fill_node_id.is_none() {
 			self.restore_default_stroke_order();
@@ -761,20 +773,28 @@ impl<'a> ModifyInputsContext<'a> {
 		self.responses.add(NodeGraphMessage::RunDocumentGraph);
 	}
 
-	/// Write the Gradient Form to the last 'Gradient Form' node in the chain, inserting one only when the value differs
-	/// from the default (`Linear`).
+	/// Write the Gradient Form's curvatures to the last 'Gradient Curvature' node in the chain, inserting one only when the form differs
+	/// from the default (`Linear`). Curvatures fed from the graph (procedural authorship) or already making the form are left untouched.
 	pub fn gradient_form_set(&mut self, gradient_form: GradientForm) {
+		use graphene_std::math_nodes::gradient_curvature::{EndCurvatureInput, IDENTIFIER, StartCurvatureInput};
+
 		let Some(output_layer) = self.get_output_layer() else { return };
 
 		let target_input = gradient_chain_target_input(output_layer, self.network_interface);
-		let identifier = graphene_std::math_nodes::gradient_form::IDENTIFIER;
 		let create_if_nonexistent = gradient_form != GradientForm::default();
-		let Some(node_id) = self.existing_proto_node_id_at(&target_input, identifier, create_if_nonexistent) else {
+		let Some(node_id) = self.existing_proto_node_id_at(&target_input, IDENTIFIER, create_if_nonexistent) else {
 			return;
 		};
 
-		let input_connector = InputConnector::node(node_id, graphene_std::math_nodes::gradient_form::GradientFormInput);
-		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientForm(gradient_form), false), false);
+		let Some(node) = self.network_interface.document_network().nodes.get(&node_id) else { return };
+		let Some(curvatures) = gradient_curvature_values(node) else { return };
+		if GradientForm::from_curvatures(curvatures) == Some(gradient_form) {
+			return;
+		}
+
+		let [start, end] = gradient_form.curvatures();
+		self.set_input_with_refresh(InputConnector::node(node_id, StartCurvatureInput), NodeInput::value(TaggedValue::Number(start), false), true);
+		self.set_input_with_refresh(InputConnector::node(node_id, EndCurvatureInput), NodeInput::value(TaggedValue::Number(end), false), false);
 	}
 
 	/// Set the spread on the chain's gradient value, which is where the ramp carries it.

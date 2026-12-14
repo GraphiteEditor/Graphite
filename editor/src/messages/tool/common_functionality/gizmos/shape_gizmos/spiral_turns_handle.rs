@@ -14,7 +14,7 @@ use glam::DVec2;
 use graph_craft::document::NodeInput;
 use graph_craft::document::value::TaggedValue;
 use graphene_std::FallibleVec2Operations;
-use graphene_std::vector::algorithms::shapes::{calculate_growth_factor, spiral_point};
+use graphene_std::vector::algorithms::shapes::SpiralCurve;
 use graphene_std::vector::misc::SpiralType;
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -41,13 +41,12 @@ pub struct SpiralTurns {
 	pub handle_state: SpiralTurnsState,
 	initial_turns: f64,
 	initial_outer_radius: f64,
-	initial_inner_radius: f64,
-	initial_growth_factor: f64,
+	initial_spiral: SpiralCurve,
+	/// In degrees, as stored in the node.
 	initial_start_angle: f64,
 	previous_mouse_position: DVec2,
 	total_angle_delta: f64,
 	gizmo_type: GizmoType,
-	spiral_type: SpiralType,
 }
 
 impl SpiralTurns {
@@ -84,12 +83,10 @@ impl SpiralTurns {
 	) {
 		self.layer = Some(layer);
 		self.initial_turns = turns;
-		self.initial_growth_factor = calculate_growth_factor(inner_radius, turns, outer_radius, spiral_type);
-		self.initial_inner_radius = inner_radius;
 		self.initial_outer_radius = outer_radius;
+		self.initial_spiral = SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, start_angle.to_radians());
 		self.initial_start_angle = start_angle;
 		self.previous_mouse_position = mouse_position;
-		self.spiral_type = spiral_type;
 		self.gizmo_type = gizmo_type;
 		self.update_state(SpiralTurnsState::Hover);
 	}
@@ -100,9 +97,9 @@ impl SpiralTurns {
 		match &self.handle_state {
 			SpiralTurnsState::Inactive => {
 				if let Some((spiral_type, start_angle, inner_radius, outer_radius, turns, _)) = extract_spiral_parameters(layer, document) {
-					let growth_factor = calculate_growth_factor(inner_radius, turns, outer_radius, spiral_type);
-					let end_point = viewport.transform_point2(spiral_point(turns * TAU + start_angle.to_radians(), inner_radius, growth_factor, spiral_type));
-					let start_point = viewport.transform_point2(spiral_point(0. + start_angle.to_radians(), inner_radius, growth_factor, spiral_type));
+					let spiral = SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, start_angle.to_radians());
+					let end_point = viewport.transform_point2(spiral.point(turns * TAU));
+					let start_point = viewport.transform_point2(spiral.point(0.));
 
 					if mouse_position.distance(end_point) < SPIRAL_END_HOVER_RADIUS {
 						self.store_initial_parameters(layer, inner_radius, outer_radius, turns, start_angle, mouse_position, GizmoType::End, spiral_type);
@@ -144,17 +141,27 @@ impl SpiralTurns {
 
 	/// How much the outer radius grows as the spiral gains a number of turns, keeping its growth and tightness the same.
 	fn outer_radius_change(&self, turns_gained: f64) -> f64 {
-		match self.spiral_type {
-			SpiralType::Archimedean => turns_gained * self.initial_growth_factor * TAU,
-			SpiralType::Logarithmic => self.initial_outer_radius * ((self.initial_growth_factor * TAU * turns_gained).exp() - 1.),
+		let growth_factor = self.initial_spiral.growth_factor;
+		match self.initial_spiral.spiral_type {
+			SpiralType::Archimedean => turns_gained * growth_factor * TAU,
+			SpiralType::Logarithmic => self.initial_outer_radius * ((growth_factor * TAU * turns_gained).exp() - 1.),
 		}
 	}
 
-	/// The start angle in degrees, the turns, and the outer radius that dragging the start writes for a number of turns, which turns the start along as turns come off.
+	/// The start angle in degrees, the turns, and the inner radius that dragging the start writes for a number of turns.
+	/// The start moves along the spiral as turns come off or are added, leaving the rest of the spiral where it was.
 	fn start_dragged_to(&self, turns: f64) -> (f64, f64, f64) {
+		let spiral = self.initial_spiral;
+		let mut turns = turns.max(0.5);
+
+		// An Archimedean spiral gains turns at its start only until its radius there shrinks to the center
+		if spiral.spiral_type == SpiralType::Archimedean && spiral.growth_factor > 0. {
+			turns = turns.min(self.initial_turns + spiral.inner_radius / (spiral.growth_factor * TAU));
+		}
+
 		let turns_taken_off = self.initial_turns - turns;
-		let outer_radius = (self.initial_outer_radius + self.outer_radius_change(-turns_taken_off)).max(0.1);
-		(self.initial_start_angle + turns_taken_off * 360., turns.max(0.5), outer_radius)
+		let inner_radius = spiral.radius(turns_taken_off * TAU).max(0.);
+		(self.initial_start_angle + turns_taken_off * 360., turns, inner_radius)
 	}
 
 	/// Snaps a number of turns to whole and half turns, judged by how far the pointer travels around the center on screen.
@@ -171,17 +178,17 @@ impl SpiralTurns {
 		let layer_to_viewport = document.metadata().transform_to_viewport(layer);
 		let on_screen_per_turn = TAU * pointer_travel_per_radian(layer_to_viewport, view.input.mouse.position);
 
-		let growth_factor = calculate_growth_factor(inner_radius, turns, outer_radius, spiral_type);
+		let spiral = SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, start_angle.to_radians());
 		let viewport_to_document = document.metadata().document_to_viewport.inverse();
 		let position_of = |turns_landed_on: f64| {
-			let (angle, growth_factor) = match self.gizmo_type {
+			let point = match self.gizmo_type {
 				GizmoType::Start => {
-					let (start_angle, turns, outer_radius) = self.start_dragged_to(turns_landed_on);
-					(start_angle.to_radians(), calculate_growth_factor(inner_radius, turns, outer_radius, spiral_type))
+					let (start_angle, turns, inner_radius) = self.start_dragged_to(turns_landed_on);
+					SpiralCurve::new(spiral_type, inner_radius, outer_radius, turns, start_angle.to_radians()).point(0.)
 				}
-				_ => (turns_landed_on * TAU + start_angle.to_radians(), growth_factor),
+				_ => spiral.point(turns_landed_on * TAU),
 			};
-			viewport_to_document.transform_point2(layer_to_viewport.transform_point2(spiral_point(angle, inner_radius, growth_factor, spiral_type)))
+			viewport_to_document.transform_point2(layer_to_viewport.transform_point2(point))
 		};
 
 		// The whole and half turns around the asked-for number, counted in half turns
@@ -223,9 +230,8 @@ impl SpiralTurns {
 			return;
 		}
 
-		// Increase the number of turns and outer radius in unison such that growth and tightness remain same
+		// The total angle dragged around the center, in degrees, as a number of full turns
 		let total_delta = self.total_angle_delta + angle_delta;
-		// Convert the total angle (in degrees) to number of full turns
 		let turns_delta = total_delta / 360.;
 
 		// Dragging the start takes turns away rather than adding them
@@ -238,21 +244,16 @@ impl SpiralTurns {
 		let snap_correction = (self.snap_turns(view, snap_session, layer, free_turns) - free_turns) * direction;
 		let turns_delta = turns_delta + snap_correction;
 
-		// Calculate the new outer radius based on spiral type and turn change
-		let outer_radius_change = self.outer_radius_change(turns_delta);
-
-		// Skip if outer_radius calculation produced invalid values
-		if !outer_radius_change.is_finite() {
-			return;
-		}
-
 		let Some(node_id) = graph_modification_utils::get_spiral_id(layer, &document.network_interface) else {
 			return;
 		};
 
 		match self.gizmo_type {
 			GizmoType::Start => {
-				let (new_start_angle, new_turns, new_outer_radius) = self.start_dragged_to(self.initial_turns - turns_delta);
+				let (new_start_angle, new_turns, new_inner_radius) = self.start_dragged_to(self.initial_turns - turns_delta);
+				if !new_inner_radius.is_finite() {
+					return;
+				}
 
 				responses.add(NodeGraphMessage::SetInput {
 					input_connector: InputConnector::node(node_id, StartAngleInput),
@@ -263,12 +264,17 @@ impl SpiralTurns {
 					input: NodeInput::value(TaggedValue::Number(new_turns), false),
 				});
 				responses.add(NodeGraphMessage::SetInput {
-					input_connector: InputConnector::node(node_id, OuterRadiusInput),
-					input: NodeInput::value(TaggedValue::Number(new_outer_radius), false),
+					input_connector: InputConnector::node(node_id, InnerRadiusInput),
+					input: NodeInput::value(TaggedValue::Number(new_inner_radius), false),
 				});
 			}
 			GizmoType::End => {
+				// The outer radius grows by the turns actually gained, so the spiral keeps its growth and tightness
 				let new_turns = (self.initial_turns + turns_delta).max(0.5);
+				let outer_radius_change = self.outer_radius_change(new_turns - self.initial_turns);
+				if !outer_radius_change.is_finite() {
+					return;
+				}
 				let new_outer_radius = (self.initial_outer_radius + outer_radius_change).max(0.1);
 
 				responses.add(NodeGraphMessage::SetInput {

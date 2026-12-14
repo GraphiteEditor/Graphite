@@ -1,5 +1,4 @@
-// The Warp's pass, drawing the fringe past its square's sides and corners, then each cell of its tessellated patch as two triangles over those before,
-// from clear, matching the CPU's `WarpRasterizer`.
+// The Warp's pass, drawing the fringe past its square's sides and corners, then each cell of its tessellated patch as two triangles over those before, from clear.
 // Its square lies in `taps[0..5]`, then from `WARP_TAPS` its patch's control points in texels, how far its edge fades across its sides and which sides it reaches, and where its parameters read the content (see `warp_taps`).
 
 // Matching `WARP_POLISH_STEPS`
@@ -325,8 +324,8 @@ fn warp_cell_corner(cell: vec2<u32>, corner: u32) -> vec2<u32> {
 	return cell + vec2<u32>(select(0u, 1u, corner == 1u || corner == 2u || corner == 4u), select(0u, 1u, corner == 2u || corner == 4u || corner == 5u));
 }
 
-// The fringe's quads along the left, right, top, and bottom sides, then past the corners where both sides meet, then each cell's two triangles, cell by cell across each row and row by row down,
-// matching the CPU's `WarpRasterizer`. The first instance draws the fringe and the triangles wound as the square is (`values.x` its orientation's sign), and the second draws those turned over, on top.
+// The fringe's quads along the left, right, top, and bottom sides, then past the corners where both sides meet, then each cell's two triangles, cell by cell across each row and row by row down.
+// The first instance draws the fringe and the triangles wound as the square is (`values.x` its orientation's sign), and the second draws those turned over, on top.
 @vertex
 fn warp_vertex(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> WarpVertex {
 	let cells = vec2<u32>(parameters.taps[WARP_TAPS + 10u].zw);

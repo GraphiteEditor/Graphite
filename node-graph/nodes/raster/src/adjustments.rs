@@ -11,11 +11,11 @@ use graphic_types::adjustment::{
 	Adjustment, BlackAndWhiteSettings, ChannelMixerRow, ChannelMixerSettings, ColorBalanceSettings, ColorBalanceShifts, CurvesSettings, HueRangeSettings, HueSaturationSettings, HueSaturationSliders,
 	LevelsRecord, LevelsSettings, SelectiveColorInks, SelectiveColorSettings,
 };
-pub use graphic_types::adjustment::{DesaturateMethod, RelativeAbsolute};
+pub use graphic_types::adjustment::{ChannelSource, DesaturateMethod, RelativeAbsolute};
 pub use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseType};
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, Vector, stamp_effect};
-use raster_kernels::{evaluate_color_effects, evaluate_gradient_effects};
-use raster_types::{CPU, GPU, Image, Raster};
+use raster_kernels::{evaluate_color_parameter, evaluate_gradient_effects};
+use raster_types::{CPU, GPU, Raster};
 use vector_types::Gradient;
 
 /// Stamps the adjustment onto the item's effects, to be carried out wherever its content is rendered or read.
@@ -48,42 +48,6 @@ fn gamma_correction<T>(
 			inverse: inverse.into_element(),
 		},
 	)
-}
-
-/// The red, green, blue, and alpha channels of an image, split into separate node outputs.
-#[derive(Debug, Clone, dyn_any::DynAny, node_macro::Destructure)]
-pub struct ImageChannels {
-	/// The red channel of the image, as a grayscale image.
-	pub red: Item<Raster<CPU>>,
-	/// The green channel of the image, as a grayscale image.
-	pub green: Item<Raster<CPU>>,
-	/// The blue channel of the image, as a grayscale image.
-	pub blue: Item<Raster<CPU>>,
-	/// The alpha channel of the image, as a grayscale image.
-	pub alpha: Item<Raster<CPU>>,
-}
-
-/// Separates an image into its red, green, blue, and alpha channels, each provided as a grayscale image.
-#[node_macro::node(category("Raster"), icon("NodeImageToChannels"), name("Image to Channels"))]
-fn image_to_channels(_: impl Ctx, image: Item<Raster<CPU>>) -> ImageChannels {
-	let (image, attributes) = raster_kernels::evaluate_raster_effects(image).into_parts();
-	let (width, height) = (image.width, image.height);
-
-	// O(4 × pixels), since all four channels are written even when only some outputs are connected
-	let mut channels: [Vec<Color>; 4] = core::array::from_fn(|_| Vec::with_capacity(image.data.len()));
-	for color in &image.data {
-		for (channel, value) in channels.iter_mut().zip([color.r(), color.g(), color.b(), color.a()]) {
-			channel.push(Color::from_rgbaf32_unchecked(value, value, value, 1.));
-		}
-	}
-
-	// Each channel image keeps the source image's attributes, such as its transform
-	let [red, green, blue, alpha] = channels.map(|data| {
-		let channel_image = Image { width, height, data };
-		Item::from_parts(Raster::new_cpu(channel_image), attributes.clone())
-	});
-
-	ImageChannels { red, green, blue, alpha }
 }
 
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"), version(2))]
@@ -380,7 +344,9 @@ fn black_and_white<T>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)] image: Item<T>,
 	use_tint: Item<bool>,
-	#[default("#e1d3b3")] tint: Item<Color>,
+	/// The color the gray is tinted with. Its alpha sets how strongly, down to no tint at all.
+	#[default("#e1d3b3")]
+	tint: Item<Color>,
 	#[unit("%")]
 	#[default(40.)]
 	#[range]
@@ -414,7 +380,7 @@ fn black_and_white<T>(
 ) -> Item<T> {
 	let settings = BlackAndWhiteSettings {
 		use_tint: use_tint.into_element(),
-		tint: evaluate_color_effects(tint).into_element(),
+		tint: evaluate_color_parameter(tint).into_element(),
 		reds: reds.into_element(),
 		yellows: yellows.into_element(),
 		greens: greens.into_element(),
@@ -1406,7 +1372,9 @@ fn color_balance<T>(
 fn photo_filter<T>(
 	_: impl Ctx,
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)] image: Item<T>,
-	#[default("#ec8a00")] color: Item<Color>,
+	/// The color the image is filtered through. Its alpha scales the density.
+	#[default("#ec8a00")]
+	color: Item<Color>,
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
@@ -1417,7 +1385,7 @@ fn photo_filter<T>(
 	adjust(
 		image,
 		Adjustment::PhotoFilter {
-			color: evaluate_color_effects(color).into_element(),
+			color: evaluate_color_parameter(color).into_element(),
 			density: density.into_element(),
 			preserve_luminosity: preserve_luminosity.into_element(),
 		},
@@ -1460,6 +1428,8 @@ mod _graphene_hash_impls {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use raster_kernels::evaluate_color_effects;
+	use raster_types::Image;
 
 	/// Matched to within one 8-bit level.
 	fn assert_close(actual: [f32; 3], expected: [f32; 3]) {
@@ -1494,7 +1464,10 @@ mod tests {
 		let mut square = Item::new_from_element(Raster::new_cpu(Image::new(4, 4, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
 		stamp_effect(&mut square, Effect::new(&shadow));
 
-		let desaturated = raster_kernels::evaluate_raster_effects(desaturate((), square, DesaturateMethod::default().into()));
+		let Some(executor) = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests()) else {
+			return;
+		};
+		let desaturated = futures::executor::block_on(executor.read_back(desaturate((), square, DesaturateMethod::default().into()))).expect("the effects render");
 
 		let shaded = desaturated.element().data.iter().filter(|pixel| pixel.a() > 0.5 && pixel.r() < 0.99).collect::<Vec<_>>();
 		assert!(!shaded.is_empty(), "the shadow was carried out");
@@ -2175,7 +2148,10 @@ mod tests {
 		use core_types::ATTR_TRANSFORM;
 		use glam::DAffine2;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
-		use raster_kernels::evaluate_raster_effects;
+
+		let Some(executor) = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests()) else {
+			return;
+		};
 
 		// A white square in the middle of a transparent image, placed one pixel per document unit, then blurred
 		let mut image = Image::new(20, 20, Color::TRANSPARENT);
@@ -2194,7 +2170,7 @@ mod tests {
 				gamma: false,
 			}),
 		);
-		let result = evaluate_raster_effects(super::make_opaque((), item, Item::new_from_element(100.)));
+		let result = futures::executor::block_on(executor.read_back(super::make_opaque((), item, Item::new_from_element(100.)))).expect("the effects render");
 
 		// Just outside the square, the blur's faint white becomes opaque white, where making it opaque first would have blurred in black
 		let transform: DAffine2 = result.attribute_cloned_or_default(ATTR_TRANSFORM);

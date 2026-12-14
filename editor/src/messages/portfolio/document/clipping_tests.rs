@@ -183,7 +183,7 @@ async fn evaluate_viewport(editor: &mut EditorTestUtils, size: UVec2) -> (Vec<Fr
 	let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
 	let document = documents.get_mut(&document_id).expect("the active document exists");
 	let submitted = executor
-		.submit_node_graph_evaluation(document, document_id, size, 1., Default::default(), Vec::new(), true, DVec2::ZERO)
+		.submit_node_graph_evaluation(document, document_id, size, 1., Default::default(), Vec::new(), true, DVec2::ZERO, None)
 		.expect("the evaluation is submitted");
 
 	let mut messages = editor.dispatch(submitted);

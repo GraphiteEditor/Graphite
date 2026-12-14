@@ -60,7 +60,7 @@ impl<'a> DesktopWrapperMessageDispatcher<'a> {
 		}
 
 		if !frontend_messages.is_empty() {
-			self.respond(DesktopFrontendMessage::ToWeb(frontend_messages));
+			self.respond(DesktopFrontendMessage::ToUi(frontend_messages));
 		}
 	}
 }

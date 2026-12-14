@@ -217,7 +217,7 @@ impl DrawingToolState {
 			Some(FillChoice::Gradient(ramp)) => responses.add(GraphOperationMessage::FillGradientSet {
 				layer,
 				gradient: graphene_std::vector::Gradient::from(&ramp),
-				gradient_form: Default::default(),
+				gradient_form: None,
 				gradient_settings: (&ramp).into(),
 				transform: None,
 			}),

@@ -6,7 +6,7 @@ use crate::messages::portfolio::document::node_graph::document_node_definitions:
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, NodeTemplate, NodeTemplateImplementation, OutputConnector};
 use crate::messages::prelude::DocumentMessageHandler;
-use glam::{DVec2, IVec2};
+use glam::{DAffine2, DVec2, IVec2};
 use graph_craft::application_io::resource::{DataSource, Resource, ResourceHash, ResourceId};
 use graph_craft::document::DocumentNode;
 use graph_craft::document::{DocumentNodeImplementation, NodeInput, value::TaggedValue};
@@ -21,7 +21,7 @@ use graphene_std::text::{TextAlign, TypesettingConfig};
 use graphene_std::transform::ScaleType;
 use graphene_std::uuid::NodeId;
 use graphene_std::vector::graphic_types;
-use graphene_std::vector::style::{GradientRamp, GradientSpread, PaintOrder, StrokeAlign};
+use graphene_std::vector::style::{GradientForm, GradientRamp, GradientSpread, PaintOrder, StrokeAlign};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::ops::Range;
@@ -182,10 +182,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		],
 	},
 	NodeReplacement {
-		node: graphene_std::graphic::read_attribute_gradient_form::IDENTIFIER,
-		aliases: &["graphic_nodes::graphic::ReadAttributeGradientTypeNode"],
-	},
-	NodeReplacement {
 		node: graphene_std::graphic::read_attribute_gradient_spread::IDENTIFIER,
 		aliases: &["graphic_nodes::graphic::ReadAttributeSpreadMethodNode"],
 	},
@@ -296,14 +292,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 	NodeReplacement {
 		node: graphene_std::math_nodes::floor::IDENTIFIER,
 		aliases: &["graphene_math_nodes::FloorNode", "graphene_core::ops::FloorNode"],
-	},
-	NodeReplacement {
-		node: graphene_std::math_nodes::footprint_value::IDENTIFIER,
-		aliases: &["graphene_math_nodes::FootprintValueNode", "graphene_core::ops::FootprintValueNode"],
-	},
-	NodeReplacement {
-		node: graphene_std::math_nodes::gradient_form::IDENTIFIER,
-		aliases: &["math_nodes::GradientTypeNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::math_nodes::gradient_spread::IDENTIFIER,
@@ -553,8 +541,13 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		],
 	},
 	NodeReplacement {
-		node: graphene_std::raster_nodes::std_nodes::channels_to_image::IDENTIFIER,
+		node: graphene_std::raster_nodes::channels::into_channels::IDENTIFIER,
+		aliases: &["raster_nodes::adjustments::ImageToChannelsNode"],
+	},
+	NodeReplacement {
+		node: graphene_std::raster_nodes::channels::from_channels::IDENTIFIER,
 		aliases: &[
+			"raster_nodes::std_nodes::ChannelsToImageNode",
 			"raster_nodes::std_nodes::CombineChannelsNode",
 			"graphene_raster_nodes::std_nodes::CombineChannelsNode",
 			"graphene_std::raster::CombineChannelsNode",
@@ -571,10 +564,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 			"graphene_core::raster::adjustments::ExposureNode",
 			"graphene_core::raster::ExposureNode",
 		],
-	},
-	NodeReplacement {
-		node: graphene_std::raster_nodes::std_nodes::extend_image_to_bounds::IDENTIFIER,
-		aliases: &["graphene_raster_nodes::std_nodes::ExtendImageToBoundsNode", "graphene_std::raster::ExtendImageToBoundsNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::raster_nodes::adjustments::gamma_correction::IDENTIFIER,
@@ -1100,6 +1089,42 @@ pub fn document_migration_reset_node_definition(document_serialized_content: &st
 	false
 }
 
+/// Whether a document was saved before node data became ranked as items and lists, since every save since then writes structural `Item` and `List` types.
+pub fn document_migration_predates_ranked_types(document_serialized_content: &str) -> bool {
+	!document_serialized_content.contains("\"Item\":{") && !document_serialized_content.contains("\"List\":{")
+}
+
+/// Before ranked types, 'Dimensions' measured the combined bounds of all the vector items it was given, but now it measures each item on its own.
+/// Feeding a wired input through an inserted 'Combine Paths' merges those items into one, so the measurement stays a single combined value.
+pub fn document_migration_combine_dimensions_input(document: &mut DocumentMessageHandler) {
+	let wired_dimensions_nodes = document
+		.network_interface
+		.document_network()
+		.recursive_nodes()
+		.filter(|(_, node, _)| matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::vector::dimensions::IDENTIFIER))
+		.filter(|(_, node, _)| matches!(node.inputs.first(), Some(NodeInput::Node { .. } | NodeInput::Import { .. })))
+		.map(|(node_id, _, network_path)| (*node_id, network_path))
+		.collect::<Vec<_>>();
+
+	for (node_id, network_path) in wired_dimensions_nodes {
+		let Some(combine_paths_definition) = resolve_proto_node_type(graphene_std::vector::combine_paths::IDENTIFIER) else {
+			log::error!("Could not resolve the Combine Paths node while migrating Dimensions node {node_id}");
+			return;
+		};
+
+		let combine_paths_id = NodeId::new();
+		document
+			.network_interface
+			.insert_node(combine_paths_id, combine_paths_definition.default_node_template(), &network_path);
+		if let Some(position) = document.network_interface.position(&node_id, &network_path) {
+			document.network_interface.place_at(&combine_paths_id, position + IVec2::new(-7, 0), &network_path);
+		}
+		document
+			.network_interface
+			.insert_node_between(&combine_paths_id, &InputConnector::node_at_index(node_id, 0), 0, &network_path);
+	}
+}
+
 pub fn document_migration_replace_resources_referenced_by_hash(document_serialized_content: String) -> (String, HashMap<ResourceHash, ResourceId>) {
 	fn collect_resources_referenced_by_hash(s: &str) -> HashMap<ResourceHash, Vec<Range<usize>>> {
 		let mut out: HashMap<ResourceHash, Vec<Range<usize>>> = HashMap::new();
@@ -1572,13 +1597,13 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		}
 	}
 
-	// The "Split Vec2", "Split Vector2", and "Split Channels" wrapper networks became the multi-output `vec2_to_numbers` and `image_to_channels` proto nodes.
+	// The "Split Vec2", "Split Vector2", and "Split Channels" wrapper networks became the multi-output `vec2_to_numbers` and `into_channels` proto nodes.
 	// A wrapper saved before these gained a hidden primary output had each field one output lower, so its wires shift up by one.
 	// Pre-pass for the same reason as the Brush, Transform, and Image migrations above: replacing the outer network impl orphans its child paths.
 	let split_wrapper_replacements = [
 		("Split Vec2", graphene_std::math_nodes::vec_2_to_numbers::IDENTIFIER),
 		("Split Vector2", graphene_std::math_nodes::vec_2_to_numbers::IDENTIFIER),
-		("Split Channels", graphene_std::raster_nodes::adjustments::image_to_channels::IDENTIFIER),
+		("Split Channels", graphene_std::raster_nodes::channels::into_channels::IDENTIFIER),
 	];
 	for (old_reference, new_identifier) in split_wrapper_replacements {
 		let split_nodes: Vec<(NodeId, Vec<NodeId>)> = document
@@ -1624,7 +1649,7 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		}
 	}
 
-	// The standalone "Extract XY" and "Extract Channel" nodes were removed in favor of the multi-output "Vec2 to Numbers" and "Image to Channels" nodes.
+	// The standalone "Extract XY" and "Extract Channel" nodes were removed in favor of the multi-output "Vec2 to Numbers" and "Into Channels" nodes.
 	// Convert each to its replacement, moving its downstream wires to the field output for the axis or channel it extracted.
 	const EXTRACT_XY: [&str; 2] = ["graphene_core::extract_xy::ExtractXyNode", "graphene_core::ops::ExtractXyNode"];
 	const EXTRACT_CHANNEL: [&str; 4] = [
@@ -1643,7 +1668,7 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 			if EXTRACT_XY.contains(&name) {
 				Some((*node_id, path, graphene_std::math_nodes::vec_2_to_numbers::IDENTIFIER, "Extract XY"))
 			} else if EXTRACT_CHANNEL.contains(&name) {
-				Some((*node_id, path, graphene_std::raster_nodes::adjustments::image_to_channels::IDENTIFIER, "Extract Channel"))
+				Some((*node_id, path, graphene_std::raster_nodes::channels::into_channels::IDENTIFIER, "Extract Channel"))
 			} else {
 				None
 			}
@@ -1687,6 +1712,52 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		for input_connector in &downstream_from_output {
 			document.network_interface.set_input(input_connector, NodeInput::node(*node_id, output_index), network_path);
 		}
+	}
+
+	// The "Gradient Form" node was replaced by "Gradient Curvature", with its two curvatures taking the presets of the form it set
+	const GRADIENT_FORM: [&str; 2] = ["math_nodes::GradientFormNode", "math_nodes::GradientTypeNode"];
+	let gradient_form_nodes: Vec<(NodeId, Vec<NodeId>)> = document
+		.network_interface
+		.document_network()
+		.recursive_nodes()
+		.filter_map(|(node_id, node, path)| {
+			let DocumentNodeImplementation::ProtoNode(identifier) = &node.implementation else { return None };
+			GRADIENT_FORM.contains(&identifier.as_str().split('<').next().unwrap_or_default()).then_some((*node_id, path))
+		})
+		.collect();
+	for (node_id, network_path) in &gradient_form_nodes {
+		let Some(definition) = resolve_document_node_type(&DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_curvature::IDENTIFIER)) else {
+			continue;
+		};
+		let mut node_template = definition.default_node_template();
+
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		let Some(old_inputs) = document.network_interface.replace_inputs(node_id, network_path, &mut node_template) else {
+			continue;
+		};
+		reset_default_display_name(document, node_id, network_path, "Gradient Form");
+
+		if let Some(input) = old_inputs.first() {
+			document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), input.clone(), network_path);
+		}
+
+		let [start, end] = match old_inputs.get(1).and_then(|input| input.as_value()) {
+			Some(TaggedValue::GradientForm(GradientForm::Radial)) => GradientForm::Radial.curvatures(),
+			Some(TaggedValue::GradientForm(GradientForm::Linear)) => GradientForm::Linear.curvatures(),
+			_ => {
+				log::warn!("Old \"Gradient Form\" node {node_id} has no fixed form to migrate, so it becomes linear");
+				GradientForm::Linear.curvatures()
+			}
+		};
+
+		// The curvatures stay shown in the graph where an exposed or wired form was
+		let exposed = old_inputs.get(1).is_some_and(NodeInput::is_exposed);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(*node_id, 1), NodeInput::value(TaggedValue::Number(start), exposed), network_path);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(*node_id, 2), NodeInput::value(TaggedValue::Number(end), exposed), network_path);
 	}
 
 	// "Position on Path" and "Tangent on Path" were merged into the multi-output "Evaluate Path" node, with position at output 0 and tangent direction at output 1.
@@ -1784,6 +1855,7 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 	for (node_id, node, network_path) in &nodes {
 		migrate_node(node_id, node, network_path, document, reset_node_definitions_on_open);
 	}
+	remove_footprint_value_nodes(document);
 	create_layer_stacks(document);
 	follow_segments_turned_on_load(document);
 
@@ -2142,6 +2214,100 @@ fn read_noise_through_gamma_correction(document: &mut DocumentMessageHandler, no
 	Some(())
 }
 
+/// Whether a node is a removed 'Footprint Value' node, under any identifier it had.
+fn is_footprint_value(node: &DocumentNode) -> bool {
+	matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if identifier.as_str().ends_with("::FootprintValueNode"))
+}
+
+/// Sets an upgraded Rasterize node's area transform and resolution from the footprint it took, stored or from a 'Footprint Value' node (even
+/// through reroutes) whose inputs it takes over. Any other wire can't be read before it runs, so it leaves the defaults, shown in the graph.
+fn set_rasterize_area_from_footprint(document: &mut DocumentMessageHandler, node_id: &NodeId, network_path: &[NodeId], footprint: &NodeInput) -> Option<()> {
+	use graphene_std::math_nodes::multiply;
+
+	// A footprint's transform placed a unit square anchored at its corner, where the area's is centered on its origin
+	let corner_to_center = DAffine2::from_translation(DVec2::splat(0.5));
+	let (transform_connector, resolution_connector) = (InputConnector::node_at_index(*node_id, 1), InputConnector::node_at_index(*node_id, 2));
+
+	// Reroutes pass the footprint along unchanged, and a cycle of them leads nowhere else
+	let mut footprint = footprint.clone();
+	let mut visited = HashSet::new();
+	while let NodeInput::Node { node_id: source, output_index: 0 } = footprint
+		&& visited.insert(source)
+		&& let Some(reroute) = document.network_interface.document_node(&source, network_path)
+		&& matches!(&reroute.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::ops::passthrough::IDENTIFIER)
+		&& let Some(content) = reroute.inputs.first()
+	{
+		footprint = content.clone();
+	}
+
+	match &footprint {
+		// A stored footprint loads as its transform's six numbers then its resolution's two
+		NodeInput::Value { tagged_value, exposed } => {
+			let TaggedValue::Numbers(numbers) = &**tagged_value else { return None };
+			let &[x_axis_x, x_axis_y, y_axis_x, y_axis_y, translation_x, translation_y, width, height] = numbers.as_slice() else {
+				return None;
+			};
+
+			let transform = DAffine2::from_cols_array(&[x_axis_x, x_axis_y, y_axis_x, y_axis_y, translation_x, translation_y]) * corner_to_center;
+			let resolution = DVec2::new(width, height);
+			document
+				.network_interface
+				.set_input(&transform_connector, NodeInput::value(TaggedValue::DAffine2(transform), *exposed), network_path);
+			document
+				.network_interface
+				.set_input(&resolution_connector, NodeInput::value(TaggedValue::DVec2(resolution), *exposed), network_path);
+		}
+		NodeInput::Node { node_id: source, output_index: 0 } if document.network_interface.document_node(source, network_path).is_some_and(is_footprint_value) => {
+			let footprint_value = document.network_interface.document_node(source, network_path)?;
+			let (transform, resolution) = (footprint_value.inputs.get(1)?.clone(), footprint_value.inputs.get(2)?.clone());
+			document.network_interface.set_input(&resolution_connector, resolution, network_path);
+
+			match transform {
+				NodeInput::Value { tagged_value, exposed } => {
+					let &TaggedValue::DAffine2(transform) = &*tagged_value else { return None };
+					let transform = NodeInput::value(TaggedValue::DAffine2(transform * corner_to_center), exposed);
+					document.network_interface.set_input(&transform_connector, transform, network_path);
+				}
+				// A wired transform goes through a Multiply node moving its unit square's anchor to the center
+				wire => {
+					document.network_interface.set_input(&transform_connector, wire, network_path);
+
+					let multiply_id = NodeId::new();
+					document
+						.network_interface
+						.insert_node(multiply_id, resolve_proto_node_type(multiply::IDENTIFIER)?.default_node_template(), network_path);
+					let multiplicand = NodeInput::value(TaggedValue::DAffine2(corner_to_center), false);
+					document.network_interface.set_input(&InputConnector::node_at_index(multiply_id, 1), multiplicand, network_path);
+					document.network_interface.insert_node_before_input(&multiply_id, &transform_connector, network_path);
+				}
+			}
+		}
+		_ => {
+			for connector in [transform_connector, resolution_connector] {
+				let default = document.network_interface.input_from_connector(&connector, network_path)?.as_value()?.clone();
+				document.network_interface.set_input(&connector, NodeInput::value(default, true), network_path);
+			}
+		}
+	}
+
+	Some(())
+}
+
+/// Deletes every 'Footprint Value' node once the Rasterize nodes it fed have taken over its inputs, disconnecting whatever else it fed.
+fn remove_footprint_value_nodes(document: &mut DocumentMessageHandler) {
+	let footprint_value_nodes: Vec<(NodeId, Vec<NodeId>)> = document
+		.network_interface
+		.document_network()
+		.recursive_nodes()
+		.filter(|(_, node, _)| is_footprint_value(node))
+		.map(|(node_id, _, path)| (*node_id, path))
+		.collect();
+
+	for (node_id, network_path) in footprint_value_nodes {
+		document.network_interface.delete_nodes(vec![node_id], false, &network_path);
+	}
+}
+
 /// Converts a legacy stroke dash input (a `List<f64>`, single `f64`, or comma/space separated `String`) to the `DashPattern` value type.
 fn migrate_dash_input(input: &NodeInput) -> Option<NodeInput> {
 	let NodeInput::Value { tagged_value, exposed } = input else { return None };
@@ -2494,6 +2660,18 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
 		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
 
+		// The 7-input shape's own gradient metadata defaults, which the steps after this one read until the legacy fill's values replace them below
+		let metadata_defaults = [
+			TaggedValue::GradientForm(GradientForm::Linear),
+			TaggedValue::Bool(false),
+			TaggedValue::DAffine2(glam::DAffine2::IDENTITY),
+		];
+		for (index, value) in (4..).zip(metadata_defaults) {
+			document
+				.network_interface
+				.set_input(&InputConnector::node_at_index(*node_id, index), NodeInput::value(value, false), network_path);
+		}
+
 		// Content: no change
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), old_inputs[0].clone(), network_path);
 
@@ -2637,8 +2815,11 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		inputs_count = 7;
 	}
 
-	// The Fill node's `_spread_method` input moved into the `GradientRamp` value's own `gradient_spread` field
-	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::fill::IDENTIFIER) && inputs_count == 8 {
+	// The Fill node's `_spread_method` input moved into the `GradientRamp` value's own `gradient_spread` field. The modern shape is also 8 inputs,
+	// so this era is told apart by its form at 4 or its spread at 5, either of which may be wired, where the modern shape holds curvatures.
+	let value_at = |index: usize| node.inputs.get(index).and_then(|input| input.as_value());
+	let is_spread_method_fill = inputs_count == 8 && (matches!(value_at(4), Some(TaggedValue::GradientForm(_))) || matches!(value_at(5), Some(TaggedValue::GradientSpread(_))));
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::fill::IDENTIFIER) && is_spread_method_fill {
 		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
 		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
 
@@ -2659,6 +2840,36 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 6), old_inputs[7].clone(), network_path);
 
 		inputs_count = 7;
+	}
+
+	// The Fill node gives its gradient paint the curvatures of a form in place of its `_gradient_form` input, and they stay shown in the graph where the form was
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::vector::fill::IDENTIFIER) && inputs_count == 7 {
+		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
+		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+
+		// Content, paint, and backups keep their places, and the transform inputs move past the second curvature
+		for (index, input) in old_inputs.iter().enumerate().take(7) {
+			let index = match index {
+				4 => continue,
+				5.. => index + 1,
+				_ => index,
+			};
+			document.network_interface.set_input(&InputConnector::node_at_index(*node_id, index), input.clone(), network_path);
+		}
+
+		let form = old_inputs.get(4);
+		let curvatures = match form.and_then(|input| input.as_value()) {
+			Some(TaggedValue::GradientForm(form)) => form.curvatures(),
+			_ => GradientForm::Linear.curvatures(),
+		};
+		let exposed = form.is_some_and(NodeInput::is_exposed);
+		for (index, curvature) in (4..).zip(curvatures) {
+			document
+				.network_interface
+				.set_input(&InputConnector::node_at_index(*node_id, index), NodeInput::value(TaggedValue::Number(curvature), exposed), network_path);
+		}
+
+		inputs_count = 8;
 	}
 
 	// Upgrade Stroke node to reorder parameters and add "Align" (#2644)
@@ -3075,6 +3286,16 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 			.network_interface
 			.set_input(&InputConnector::node_at_index(*node_id, 1), NodeInput::value(TaggedValue::Number(100.), false), network_path);
 		inputs_count = 2;
+	}
+
+	// Rasterize, like the wrapper network collapsed into it above, took a footprint where it now takes an area transform and a resolution
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::platform_application_io::rasterize::IDENTIFIER) && matches!(inputs_count, 2 | 3) {
+		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), node.inputs[0].clone(), network_path);
+		set_rasterize_area_from_footprint(document, node_id, network_path, &node.inputs[1]);
+		inputs_count = 4;
 	}
 
 	// The removed "Brightness/Contrast Classic" node had no Use Classic input, so its three inputs become the unified node with the toggle on
@@ -3859,7 +4080,7 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 
 // TODO: Eventually remove this document upgrade code
 /// Older stored edits are turned around where they chain into paths on load. Edits naming those segments by side (a handle,
-/// an endpoint, or a G1 pair) in the Path nodes downstream of the one that turned them are turned with them, so each stays on
+/// an endpoint, or a smooth pair) in the Path nodes downstream of the one that turned them are turned with them, so each stays on
 /// the side it was made on. Segment IDs are only unique within one shape, so nodes not downstream are left alone.
 fn follow_segments_turned_on_load(document: &mut DocumentMessageHandler) {
 	for (network_path, node_id, index, input) in modifications_following_turned_segments(document.network_interface.document_network()) {
@@ -4107,6 +4328,20 @@ fn migrate_removed_catalog_definitions(node_id: &NodeId, node: &DocumentNode, ne
 	// content: its eager whole-list source input cannot be mechanically rewired as Write Attribute's lazy per-item value producer.
 	if let Some(DefinitionIdentifier::ProtoNode(identifier)) = document.network_interface.reference(node_id, network_path)
 		&& identifier.as_str().ends_with("::AttachAttributeNode")
+	{
+		let mut node_template = resolve_proto_node_type(graphene_std::ops::passthrough::IDENTIFIER)?.default_node_template();
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+		if let Some(content) = old_inputs.first() {
+			document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), content.clone(), network_path);
+		}
+	}
+
+	// The removed Read Attribute Gradient Form node, under either of its names, degrades to a passthrough of its content
+	if let Some(DefinitionIdentifier::ProtoNode(identifier)) = document.network_interface.reference(node_id, network_path)
+		&& ["::ReadAttributeGradientFormNode", "::ReadAttributeGradientTypeNode"]
+			.iter()
+			.any(|name| identifier.as_str().ends_with(name))
 	{
 		let mut node_template = resolve_proto_node_type(graphene_std::ops::passthrough::IDENTIFIER)?.default_node_template();
 		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
@@ -4622,11 +4857,8 @@ mod tests {
 		let node_id = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER), 0, 0).await;
 		let document = editor.active_document_mut();
 
-		let footprint = Footprint {
-			resolution: glam::UVec2::new(64, 32),
-			..Default::default()
-		};
-		let footprint_input = NodeInput::value(TaggedValue::Footprint(footprint), false);
+		// A footprint can't be written any more, so a placeholder value stands in for it until the document is serialized
+		let placeholder = NodeInput::value(TaggedValue::String("footprint placeholder".into()), false);
 
 		// Save the node as the network that drew into a browser canvas, which took only the artwork and footprint
 		let canvas_network = NodeNetworkTemplate {
@@ -4644,25 +4876,109 @@ mod tests {
 			..Default::default()
 		};
 		let mut legacy = NodeTemplate {
-			inputs: vec![NodeInput::type_default(list!(graphic_types::Graphic), true), footprint_input.clone()],
+			inputs: vec![NodeInput::type_default(list!(graphic_types::Graphic), true), placeholder],
 			implementation: NodeTemplateImplementation::Network(canvas_network),
 			..Default::default()
 		};
 		document.network_interface.replace_implementation(&node_id, &[], &mut legacy);
 		document.network_interface.replace_inputs(&node_id, &[], &mut legacy);
 		document.network_interface.set_reference(&node_id, &[], Some("Rasterize".into()));
+
+		// A 64 by 32 pixel footprint over the 500 by 250 px rectangle from (-20, 40)
+		let placeholder = r#"{"String":"footprint placeholder"}"#;
+		let footprint = r#"{"Footprint":{"transform":[500.0,0.0,0.0,250.0,-20.0,40.0],"resolution":[64,32],"quality":"Full"}}"#;
 		let serialized = document.serialize_document();
+		assert!(serialized.contains(placeholder), "the placeholder should be serialized as expected");
+		let serialized = serialized.replace(placeholder, footprint);
 
 		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
 		let interface = &opened.network_interface;
 		assert_eq!(interface.reference(&node_id, &[]), Some(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER)));
+
+		// The area's unit square is centered on its origin, so its translation is the rectangle's center
+		let area = DAffine2::from_scale_angle_translation(DVec2::new(500., 250.), 0., DVec2::new(230., 165.));
+		let input = |index| interface.input_from_connector(&InputConnector::node_at_index(node_id, index), &[]).cloned();
+		assert_eq!(input(1), Some(NodeInput::value(TaggedValue::DAffine2(area), false)), "the footprint should cover the same area");
 		assert_eq!(
-			interface.input_from_connector(&InputConnector::node_at_index(node_id, 1), &[]),
-			Some(&footprint_input),
-			"the footprint should carry over"
+			input(2),
+			Some(NodeInput::value(TaggedValue::DVec2(DVec2::new(64., 32.)), false)),
+			"the footprint should keep its resolution"
 		);
+
 		let definition_inputs = resolve_proto_node_type(rasterize::IDENTIFIER).expect("Rasterize should have a definition").node_template.inputs.len();
 		assert_eq!(interface.number_of_inputs(&node_id, &[]), definition_inputs, "the node should gain the inputs the compiler fills in");
+	}
+
+	#[tokio::test]
+	async fn opening_footprint_value_nodes_folds_them_into_the_rasterize_nodes_they_fed() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use crate::test_utils::test_prelude::*;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+		use graphene_std::platform_application_io::rasterize;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let literal_rasterize = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER), 0, 0).await;
+		let wired_rasterize = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER), 0, 10).await;
+		let transform_source = editor
+			.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER), -20, 10)
+			.await;
+		let reroute = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER), -5, 10).await;
+		let document = editor.active_document_mut();
+
+		let footprint_transform = DAffine2::from_scale_angle_translation(DVec2::new(300., 200.), 0., DVec2::new(10., 20.));
+		let footprint_value = NodeTemplate {
+			implementation: NodeTemplateImplementation::ProtoNode(ProtoNodeIdentifier::new("math_nodes::FootprintValueNode")),
+			inputs: vec![
+				NodeInput::value(TaggedValue::None, false),
+				NodeInput::value(TaggedValue::DAffine2(footprint_transform), false),
+				NodeInput::value(TaggedValue::DVec2(DVec2::new(30., 20.)), false),
+			],
+			..Default::default()
+		};
+		let (literal_footprint, wired_footprint) = (NodeId(1), NodeId(2));
+		document.network_interface.insert_node(literal_footprint, footprint_value.clone(), &[]);
+		document.network_interface.insert_node(wired_footprint, footprint_value, &[]);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(wired_footprint, 1), NodeInput::node(transform_source, 0), &[]);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(reroute, 0), NodeInput::node(wired_footprint, 0), &[]);
+
+		// Each Rasterize node as saved before its area and resolution, taking the artwork, the footprint, and the executor
+		let definition = resolve_proto_node_type(rasterize::IDENTIFIER).expect("Rasterize should have a definition");
+		let executor = definition.node_template.inputs.last().cloned().expect("Rasterize should take the executor");
+		for (rasterize_node, footprint_node) in [(literal_rasterize, literal_footprint), (wired_rasterize, reroute)] {
+			let mut old_inputs = NodeTemplate {
+				inputs: vec![NodeInput::type_default(list!(graphic_types::Graphic), true), NodeInput::node(footprint_node, 0), executor.clone()],
+				..Default::default()
+			};
+			document.network_interface.replace_inputs(&rasterize_node, &[], &mut old_inputs);
+		}
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let interface = &opened.network_interface;
+		let input = |node, index| interface.input_from_connector(&InputConnector::node_at_index(node, index), &[]).cloned();
+
+		assert!(interface.document_node(&literal_footprint, &[]).is_none(), "the Footprint Value node should be removed");
+		assert!(interface.document_node(&wired_footprint, &[]).is_none(), "the Footprint Value node should be removed");
+
+		let corner_to_center = DAffine2::from_translation(DVec2::splat(0.5));
+		let resolution = Some(NodeInput::value(TaggedValue::DVec2(DVec2::new(30., 20.)), false));
+		assert_eq!(
+			input(literal_rasterize, 1),
+			Some(NodeInput::value(TaggedValue::DAffine2(footprint_transform * corner_to_center), false))
+		);
+		assert_eq!(input(literal_rasterize, 2), resolution);
+
+		// The wired transform reaches the area through a Multiply node centering its unit square
+		let Some(NodeInput::Node { node_id: multiply, output_index: 0 }) = input(wired_rasterize, 1) else {
+			panic!("the wired transform should reach the area through a node");
+		};
+		assert_eq!(input(multiply, 0), Some(NodeInput::node(transform_source, 0)));
+		assert_eq!(input(multiply, 1), Some(NodeInput::value(TaggedValue::DAffine2(corner_to_center), false)));
+		assert_eq!(input(wired_rasterize, 2), resolution);
 	}
 
 	#[tokio::test]
@@ -4878,6 +5194,40 @@ mod tests {
 		);
 	}
 
+	// Read Attribute Gradient Form, under either of its names, opens as a passthrough of its content
+	#[test]
+	fn read_attribute_gradient_form_opens_as_a_passthrough() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+
+		let content = NodeInput::value(TaggedValue::Color(Color::RED), false);
+		let name = NodeInput::value(TaggedValue::String("gradient_form".into()), false);
+		let identifiers = ["graphic_nodes::graphic::ReadAttributeGradientFormNode", "graphic_nodes::graphic::ReadAttributeGradientTypeNode"];
+
+		let nodes = identifiers
+			.iter()
+			.enumerate()
+			.map(|(index, &identifier)| {
+				let node_template = NodeTemplate {
+					implementation: NodeTemplateImplementation::ProtoNode(ProtoNodeIdentifier::new(identifier)),
+					inputs: vec![content.clone(), name.clone()],
+					..Default::default()
+				};
+				(NodeId(index as u64), node_template)
+			})
+			.collect::<Vec<_>>();
+		let unchanged_ids = nodes.iter().map(|(node_id, _)| (*node_id, *node_id)).collect();
+		let mut document = DocumentMessageHandler::default();
+		document.network_interface.insert_node_group(nodes, unchanged_ids, &[]);
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		for (index, identifier) in identifiers.iter().enumerate() {
+			let node = opened.network_interface.document_node(&NodeId(index as u64), &[]).expect("the node should still exist");
+			assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER), "{identifier}");
+			assert_eq!(node.inputs, [content.clone()], "{identifier}");
+		}
+	}
+
 	// Migrating a Merge network's coercion nodes by alias would leave a reducer in the primary slot, so every alias must reset instead
 	#[test]
 	fn every_into_group_alias_resets_the_merge_definition() {
@@ -4890,6 +5240,45 @@ mod tests {
 				"a document referencing `{alias}` should reset its layer definitions"
 			);
 		}
+	}
+
+	#[test]
+	fn dimensions_saved_before_ranked_types_measures_its_combined_input() {
+		use graphene_std::vector::generator_nodes::rectangle;
+		use graphene_std::vector::{combine_paths, dimensions};
+
+		let template = |identifier| {
+			resolve_document_node_type(&DefinitionIdentifier::ProtoNode(identifier))
+				.expect("the definition should exist")
+				.default_node_template()
+		};
+		let mut wired_dimensions = template(dimensions::IDENTIFIER);
+		wired_dimensions.inputs[0] = NodeInput::node(NodeId(0), 0);
+		let unwired_dimensions = template(dimensions::IDENTIFIER);
+
+		let nodes = vec![(NodeId(0), template(rectangle::IDENTIFIER)), (NodeId(1), wired_dimensions), (NodeId(2), unwired_dimensions.clone())];
+		let unchanged_ids = nodes.iter().map(|(node_id, _)| (*node_id, *node_id)).collect();
+		let mut document = DocumentMessageHandler::default();
+		document.network_interface.insert_node_group(nodes, unchanged_ids, &[]);
+
+		// A document saved by this build carries ranked types, so it is never mistaken for one saved before them
+		assert!(!document_migration_predates_ranked_types(&document.serialize_document()));
+		assert!(document_migration_predates_ranked_types(
+			r#"{"import_type":{"Concrete":{"name":"core_types::list::List<vector_types::vector::vector_types::Vector>"}}}"#
+		));
+
+		document_migration_combine_dimensions_input(&mut document);
+		let node = |node_id| document.network_interface.document_node(&node_id, &[]).expect("the node should exist");
+
+		let NodeInput::Node { node_id: combine_paths_id, .. } = node(NodeId(1)).inputs[0] else {
+			panic!("the wired Dimensions node should read from an inserted node");
+		};
+		let combine_paths_node = node(combine_paths_id);
+		assert_eq!(combine_paths_node.implementation, DocumentNodeImplementation::ProtoNode(combine_paths::IDENTIFIER));
+		assert_eq!(combine_paths_node.inputs[0], NodeInput::node(NodeId(0), 0));
+
+		assert_eq!(node(NodeId(2)).inputs, unwired_dimensions.inputs, "an unwired Dimensions node has nothing to combine");
+		assert!(document.network_interface.validate_invariants().is_empty());
 	}
 
 	// The Text node produced geometry until it became a string source, so every shape it ever had must reach the
@@ -5438,6 +5827,204 @@ mod tests {
 		let migrated = &document.network_interface.document_network().nodes[&node_id].inputs[1];
 		assert_eq!(migrated.as_value(), Some(&TaggedValue::TypeDefault(item!(Resource))), "the bare default should become the item default");
 		assert!(matches!(migrated, NodeInput::Value { exposed: true, .. }), "the exposed flag should be kept");
+	}
+
+	#[test]
+	fn gradient_form_nodes_become_gradient_curvature_presets() {
+		use crate::messages::portfolio::document::utility_types::network_interface::NodeTemplate;
+
+		// Curvatures stay shown in the graph where an exposed form was
+		let (source_id, form_id) = (NodeId(1), NodeId(2));
+		for (identifier, form, curvatures, exposed) in [
+			("math_nodes::GradientFormNode", GradientForm::Radial, [-1., 0.5], false),
+			("math_nodes::GradientTypeNode", GradientForm::Linear, [0., 0.], false),
+			("math_nodes::GradientFormNode", GradientForm::Radial, [-1., 0.5], true),
+		] {
+			let mut document = DocumentMessageHandler::default();
+			let placeholder = || NodeInput::value(TaggedValue::None, false);
+			document.network_interface.insert_node(
+				source_id,
+				NodeTemplate {
+					inputs: vec![placeholder()],
+					..Default::default()
+				},
+				&[],
+			);
+			document.network_interface.insert_node(
+				form_id,
+				NodeTemplate {
+					implementation: NodeTemplateImplementation::ProtoNode(ProtoNodeIdentifier::new(identifier)),
+					inputs: vec![placeholder(); 2],
+					..Default::default()
+				},
+				&[],
+			);
+			document.network_interface.set_input(&InputConnector::node_at_index(form_id, 0), NodeInput::node(source_id, 0), &[]);
+			document
+				.network_interface
+				.set_input(&InputConnector::node_at_index(form_id, 1), NodeInput::value(TaggedValue::GradientForm(form), exposed), &[]);
+			migrate(&mut document);
+
+			let node = &document.network_interface.document_network().nodes[&form_id];
+			assert!(matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::math_nodes::gradient_curvature::IDENTIFIER));
+			assert_eq!(node.inputs.first(), Some(&NodeInput::node(source_id, 0)), "the gradient feeding {identifier} should stay wired");
+
+			let curvature = |index: usize| node.inputs.get(index).and_then(|input| input.as_value()).cloned();
+			assert_eq!(
+				[curvature(1), curvature(2)],
+				curvatures.map(|curvature| Some(TaggedValue::Number(curvature))),
+				"{form:?} should become its curvature presets"
+			);
+			assert_eq!(
+				[1, 2].map(|index| node.inputs[index].is_exposed()),
+				[exposed; 2],
+				"{form:?} exposed {exposed} should leave its curvatures so"
+			);
+			assert_eq!(node.inputs.len(), 3, "{form:?} should take the curvature node's gradient and two curvatures");
+		}
+	}
+
+	// An eight-input Fill from when the spread was an input of its own, here wired, opens with its form's curvatures and keeps its placement
+	#[test]
+	fn eight_input_fills_with_a_wired_spread_take_their_form_as_curvatures() {
+		use crate::messages::portfolio::document::utility_types::network_interface::NodeTemplate;
+		use glam::DAffine2;
+
+		let (source_id, fill_id) = (NodeId(1), NodeId(2));
+		let placement = DAffine2::from_scale_angle_translation(DVec2::new(40., 25.), 0.3, DVec2::new(60., 45.));
+		let ramp = || NodeInput::value(TaggedValue::GradientRamp(GradientRamp::default()), false);
+		let old_inputs = vec![
+			NodeInput::value(TaggedValue::None, false),
+			ramp(),
+			NodeInput::value(TaggedValue::Color(Color::BLACK), false),
+			ramp(),
+			NodeInput::value(TaggedValue::GradientForm(GradientForm::Radial), false),
+			NodeInput::value(TaggedValue::None, false),
+			NodeInput::value(TaggedValue::Bool(true), false),
+			NodeInput::value(TaggedValue::DAffine2(placement), false),
+		];
+
+		let mut document = DocumentMessageHandler::default();
+		let source = NodeTemplate {
+			inputs: vec![NodeInput::value(TaggedValue::None, false)],
+			..Default::default()
+		};
+		document.network_interface.insert_node(source_id, source, &[]);
+		let fill = NodeTemplate {
+			implementation: NodeTemplateImplementation::ProtoNode(graphene_std::vector::fill::IDENTIFIER),
+			inputs: old_inputs,
+			..Default::default()
+		};
+		document.network_interface.insert_node(fill_id, fill, &[]);
+		document.network_interface.set_input(&InputConnector::node_at_index(fill_id, 5), NodeInput::node(source_id, 0), &[]);
+		migrate(&mut document);
+
+		let node = &document.network_interface.document_network().nodes[&fill_id];
+		let values: Vec<_> = node.inputs[4..].iter().map(|input| input.as_value().cloned()).collect();
+		let expected = [TaggedValue::Number(-1.), TaggedValue::Number(0.5), TaggedValue::Bool(true), TaggedValue::DAffine2(placement)].map(Some);
+		assert_eq!(values, expected, "the form should become its curvatures before the placement");
+	}
+
+	// A Fill that held the radial form in its input before the transform ones opens with that form's curvatures, painting as a Fill given the form now does
+	#[tokio::test]
+	async fn fills_of_the_radial_form_paint_the_same_once_migrated() {
+		use crate::messages::tool::common_functionality::graph_modification_utils::NodeGraphLayer;
+		use crate::test_utils::test_prelude::*;
+		use glam::DAffine2;
+		use graphene_std::graphic::extend;
+		use graphene_std::list::Item;
+		use graphene_std::renderer::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
+		use graphene_std::vector::fill;
+		use graphene_std::vector::style::Gradient;
+		use graphene_std::vector_types::gradient_standard::GradientShape;
+		use graphene_std::{Appearance, Cover, Graphic};
+
+		// The SVG of the document's one layer, its IDs numbered by their order of appearance, and the shape the CPU samples its fill's gradient as
+		async fn painted(editor: &mut EditorTestUtils) -> (String, Option<GradientShape>) {
+			let instrumented = editor.eval_graph_until_finished().await.expect("the graph evaluates");
+			let layer = instrumented
+				.grab_all_input::<extend::NewInput, Item<Graphic>>(&editor.runtime)
+				.next()
+				.expect("the layer is extended onto the root");
+
+			let mut render = SvgRender::new();
+			layer.element().render_svg(&mut render, &RenderParams::default());
+			let mut markup = format!("{}{}", render.svg_defs, render.svg.to_svg_string());
+			let mut index = 0;
+			while let Some(found) = markup.find(r#"id=""#) {
+				let start = found + r#"id=""#.len();
+				let id = markup[start..start + markup[start..].find('"').unwrap_or_default()].to_string();
+				markup = markup.replace(&format!(r#"id="{id}""#), &format!(r#"ID="{index}""#)).replace(&format!("#{id}"), &format!("#{index}"));
+				index += 1;
+			}
+
+			let shape = match layer.element() {
+				Graphic::VectorList(vectors) => match vectors
+					.attribute::<Appearance>(graphene_std::list::ATTR_APPEARANCE, 0)
+					.and_then(|appearance| appearance.first_paint_of(Cover::Fill))
+				{
+					Some(Graphic::Gradient(gradient)) => Some(GradientShape::new(
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_START_CURVATURE),
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_END_CURVATURE),
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_MODEL),
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_TRANSFORM),
+					)),
+					_ => None,
+				},
+				_ => None,
+			};
+			(markup.replace(r#"ID=""#, r#"id=""#), shape)
+		}
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(10., 20., 110., 70.).await;
+		let layer = editor.active_document().metadata().all_layers().next().expect("the rectangle is a layer");
+		let placement = DAffine2::from_scale_angle_translation(DVec2::new(40., 25.), 0.3, DVec2::new(60., 45.));
+		editor
+			.handle_message(GraphOperationMessage::FillGradientSet {
+				layer,
+				gradient: Gradient::from(vec![Color::BLACK, Color::WHITE]),
+				gradient_form: Some(GradientForm::Radial),
+				gradient_settings: Default::default(),
+				transform: Some(placement),
+			})
+			.await;
+
+		// The radial form's curvatures draw the unit circle it always drew, and the CPU samples it as the form
+		let (curved_svg, curved_shape) = painted(&mut editor).await;
+		assert!(curved_svg.contains(r#"gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1""#), "{curved_svg}");
+		assert_eq!(curved_shape, Some(GradientShape::Radial));
+
+		// The same document saved with the form, under the name it had before 'Gradient Type' became 'Gradient Form', in place of the curvatures
+		let document = editor.active_document_mut();
+		let fill_id = NodeGraphLayer::new(layer, &document.network_interface)
+			.upstream_node_id_from_protonode(fill::IDENTIFIER)
+			.expect("the layer has a Fill");
+		let inputs = document.network_interface.document_network().nodes[&fill_id].inputs.clone();
+		let curvatures = [4, 5].map(|index| inputs[index].as_value().cloned());
+		assert_eq!(curvatures, GradientForm::Radial.curvatures().map(|curvature| Some(TaggedValue::Number(curvature))));
+
+		let form = NodeInput::value(TaggedValue::GradientForm(GradientForm::Radial), false);
+		let mut old_inputs = NodeTemplate {
+			inputs: [&inputs[..4], &[form], &inputs[6..]].concat(),
+			..Default::default()
+		};
+		document.network_interface.replace_inputs(&fill_id, &[], &mut old_inputs);
+		let serialized = document.serialize_document();
+		assert_eq!(serialized.matches(r#"{"GradientForm":"Radial"}"#).count(), 1, "the form should be saved once");
+		let serialized = serialized.replace(r#"{"GradientForm":"Radial"}"#, r#"{"GradientType":"Radial"}"#);
+
+		editor
+			.handle_message(PortfolioMessage::OpenLegacyDocumentFile {
+				document_name: Some("Migrated".into()),
+				document_path: None,
+				document_serialized_content: serialized,
+			})
+			.await;
+		let (migrated_svg, migrated_shape) = painted(&mut editor).await;
+		assert_eq!(migrated_svg, curved_svg);
+		assert_eq!(migrated_shape, curved_shape);
 	}
 
 	#[test]

@@ -117,6 +117,7 @@ fn check(workspace: &Path) -> Result<(), String> {
 
 	let nodes: Vec<lineage::Declaration> = nodes::find_nodes(&workspace.join(scaffold::NODE_CRATES))?
 		.into_iter()
+		.filter(|node| !node.transient)
 		.map(|node| (node.identifier, node.version))
 		.collect();
 	let migrations = lineage::find_all_migrations(workspace, &scaffold::MIGRATION_CRATES)?;

@@ -37,6 +37,7 @@ const pullRequestNumber = readEvent().pull_request.number;
 const decision = readDecision();
 const retried = RETRIED_OUTCOMES.includes(decision.outcome);
 const passed = PASSING_OUTCOMES.includes(decision.outcome);
+const superseded = decision.outcome === "superseded";
 
 // New feedback replaces earlier comments so the latest is at the bottom of the conversation, while carried-over and retried outcomes leave them be
 if (decision.outcome !== "unchanged" && decision.outcome !== "still_approved" && !retried) {
@@ -47,10 +48,10 @@ if (decision.outcome !== "unchanged" && decision.outcome !== "still_approved" &&
 	}
 }
 
-console.log(`::${passed ? "notice" : "error"}::${ANNOTATIONS[decision.outcome]}`);
+console.log(`::${passed || superseded ? "notice" : "error"}::${ANNOTATIONS[decision.outcome]}`);
 
-// The workflow fails a different step for a verdict against the title than for an outcome to retry, which later runs read back to tell them apart
-const result = passed ? "approved" : retried ? "retry" : "verdict";
+// Later runs tell verdicts, retries, and superseded runs apart by which of the workflow's last steps each one ran
+const result = passed ? "approved" : superseded ? "superseded" : retried ? "retry" : "verdict";
 fs.appendFileSync(requireEnvironment("GITHUB_OUTPUT"), `result=${result}\n`);
 
 function readDecision(): Decision {

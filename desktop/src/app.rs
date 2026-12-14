@@ -20,13 +20,13 @@ use crate::dirs;
 use crate::event::{AppEvent, AppEventScheduler};
 use crate::input::InputState;
 use crate::persist;
-use crate::preferences;
+use crate::preferences::{self, Acceleration};
 use crate::render::{RenderError, RenderState};
 use crate::spawner::TokioSpawner;
-use crate::ui::{Acceleration, InputEvent, UiCommand, UiConfig, UiInstance};
+use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
-use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, IngestAction};
-use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, serialize_frontend_messages};
+use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction};
+use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor};
 
 pub(crate) struct App {
 	render_state: Option<RenderState>,
@@ -43,10 +43,10 @@ pub(crate) struct App {
 	app_event_scheduler: AppEventScheduler,
 	desktop_wrapper: DesktopWrapper,
 	runtime_command_sender: Sender<RuntimeCommand>,
-	ui: UiInstance,
+	ui: Ui,
 	ui_initialized: Option<Instant>,
 	ui_frame_received: bool,
-	ui_startup_buffer: Vec<Vec<u8>>,
+	ui_startup_buffer: Vec<Vec<FrontendMessage>>,
 	preferences: preferences::DesktopPreferences,
 	launch_documents: Option<Vec<PathBuf>>,
 	exiting: bool,
@@ -59,7 +59,7 @@ impl App {
 	}
 
 	pub(crate) fn new(
-		ui: UiInstance,
+		ui: Ui,
 		wgpu_context: WgpuContext,
 		app_event_receiver: Receiver<AppEvent>,
 		app_event_scheduler: AppEventScheduler,
@@ -103,40 +103,48 @@ impl App {
 		);
 
 		let rendering_app_event_scheduler = app_event_scheduler.clone();
-		std::thread::spawn(move || {
-			let mut update = false;
-			let mut frame_in_flight = false;
-			loop {
-				if update {
-					node_runtime.update();
-				}
-				let texture = async_runtime.block_on(node_runtime.run());
-				frame_in_flight |= texture.is_some();
-				rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture(texture));
 
-				update = false;
-				let mut run = false;
-				while !run {
-					let first = start_render_receiver.recv_timeout(Duration::from_millis(100)).unwrap_or(RuntimeCommand::Update);
-					for command in std::iter::once(first).chain(start_render_receiver.try_iter()) {
-						match command {
-							RuntimeCommand::Update => {
-								frame_in_flight = false;
-								update = true;
-								run = true;
+		let node_runtime_thread = std::thread::Builder::new()
+			.name("graphite-node-runtime".to_string())
+			.stack_size(64 * 1024 * 1024) // 64 MB
+			.spawn(move || {
+				let mut update = false;
+				let mut frame_in_flight = false;
+				loop {
+					if update {
+						node_runtime.update();
+					}
+					let texture = async_runtime.block_on(node_runtime.run());
+					frame_in_flight |= texture.is_some();
+					rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture(texture));
+
+					update = false;
+					let mut run = false;
+					while !run {
+						let first = start_render_receiver.recv_timeout(Duration::from_millis(100)).unwrap_or(RuntimeCommand::Update);
+						for command in std::iter::once(first).chain(start_render_receiver.try_iter()) {
+							match command {
+								RuntimeCommand::Update => {
+									frame_in_flight = false;
+									update = true;
+									run = true;
+								}
+								RuntimeCommand::RequestQueued if !frame_in_flight => {
+									update = true;
+									run = true;
+								}
+								RuntimeCommand::RequestQueued => {}
+								RuntimeCommand::Run => run = true,
+								RuntimeCommand::Exit => return,
 							}
-							RuntimeCommand::RequestQueued if !frame_in_flight => {
-								update = true;
-								run = true;
-							}
-							RuntimeCommand::RequestQueued => {}
-							RuntimeCommand::Run => run = true,
-							RuntimeCommand::Exit => return,
 						}
 					}
 				}
-			}
-		});
+			});
+
+		if let Err(e) = node_runtime_thread {
+			tracing::error!("Failed to spawn node runtime thread: {e}");
+		}
 
 		Self {
 			render_state: None,
@@ -181,8 +189,7 @@ impl App {
 	}
 
 	fn restart_ui(&mut self) {
-		let acceleration = self.preferences.acceleration;
-		if let Err(error) = self.ui.restart(UiConfig { acceleration }) {
+		if let Err(error) = self.ui.restart(&self.preferences) {
 			tracing::error!("Failed to restart the UI: {error}");
 			self.exit(Some(ExitReason::Shutdown));
 			return;
@@ -248,13 +255,7 @@ impl App {
 
 	fn handle_desktop_frontend_message(&mut self, message: DesktopFrontendMessage, responses: &mut Vec<DesktopWrapperMessage>) {
 		match message {
-			DesktopFrontendMessage::ToWeb(messages) => {
-				let Some(bytes) = serialize_frontend_messages(messages) else {
-					tracing::error!("Failed to serialize frontend messages");
-					return;
-				};
-				self.send_or_queue_web_message(bytes);
-			}
+			DesktopFrontendMessage::ToUi(messages) => self.send_or_queue_ui_message(messages),
 			DesktopFrontendMessage::OpenFileDialog { title, options, action } => {
 				let app_event_scheduler = self.app_event_scheduler.clone();
 				let _ = thread::spawn(move || {
@@ -465,7 +466,7 @@ impl App {
 		self.handle_desktop_frontend_messages(responses);
 	}
 
-	fn send_or_queue_web_message(&mut self, message: Vec<u8>) {
+	fn send_or_queue_ui_message(&mut self, message: Vec<FrontendMessage>) {
 		if self.ui_initialized.is_some() {
 			self.ui.send(UiCommand::Message(message));
 		} else {
@@ -475,7 +476,7 @@ impl App {
 
 	fn user_event(&mut self, event_loop: &dyn ActiveEventLoop, event: AppEvent) {
 		match event {
-			AppEvent::WebCommunicationInitialized => {
+			AppEvent::UiInitialized => {
 				self.ui_initialized = Some(Instant::now());
 				self.ui_frame_received = false;
 				for message in self.ui_startup_buffer.drain(..) {

@@ -3,10 +3,10 @@
 use super::{COVERAGE_FORMAT, Parameters, PassRecorder, SUMS_FORMAT, Seeds, WORKING_FORMAT};
 use glam::DVec2;
 use graphic_types::masks::{MaskMode, feather_parts, mask_density_line, masked_radius_blur_interpolation};
-use raster_kernels::effect_kernels::{BlurKernel, NEGLIGIBLE_LENGTH, variable_box_scale};
+use raster_kernels::effect_planning::{BlurKernel, NEGLIGIBLE_LENGTH, variable_box_scale};
 
 impl PassRecorder<'_> {
-	/// How much the `mask` graphic's texture shows the content at each pixel, from 0 to 1, matching the CPU's `mask_strength`.
+	/// How much the `mask` graphic's texture shows the content at each pixel, from 0 to 1.
 	/// Its coverage is softened by a Gaussian of standard deviation `sigma` in pixels, then mapped through its `density` percentage, flipped if `invert`.
 	pub(super) fn mask_strength(&mut self, mask: &wgpu::Texture, mode: MaskMode, density: f64, sigma: f64, invert: bool) -> wgpu::Texture {
 		let weights = Parameters {
@@ -44,7 +44,7 @@ impl PassRecorder<'_> {
 		self.run("content_with_layer_fade", WORKING_FORMAT, self.size, content, Some(fade), None, Parameters::default())
 	}
 
-	/// How much a feather of `distance` pixels keeps of the `full`-strength content at each pixel, from 0 to 1, as `feather_parts` defines it, matching the CPU's `feather_strength`.
+	/// How much a feather of `distance` pixels keeps of the `full`-strength content at each pixel, from 0 to 1, as `feather_parts` defines it.
 	pub(super) fn feather_strength(&mut self, full: &wgpu::Texture, distance: f64) -> wgpu::Texture {
 		let outside = self.run("feather_outside", COVERAGE_FORMAT, self.size, full, None, None, Parameters::default());
 		let (erosion, sigma) = feather_parts(distance);
@@ -65,7 +65,7 @@ impl PassRecorder<'_> {
 	}
 
 	/// Blurs both the full-strength content (`content` itself until a pass replaces it) and the faded fill by the interpolation between Gaussian `levels` (from `masked_radius_blur_levels`, here in pixels)
-	/// the map's `luminance` picks, matching the CPU's `masked_radius_blur`. The `luminance` holds 8-bit codes as fractions of 255.
+	/// the map's `luminance` picks. The `luminance` holds 8-bit codes as fractions of 255.
 	/// The levels blur in linear light if `linear`, and the full-strength content is left as it is unless `full_is_read`.
 	#[allow(clippy::too_many_arguments)]
 	pub(super) fn masked_radius_blur(
@@ -122,7 +122,7 @@ impl PassRecorder<'_> {
 	}
 
 	/// Box blurs both the full-strength content (`content` itself until a pass replaces it) and the faded fill at each texel by its own half width,
-	/// the fraction of the `radius` in pixels along each axis that the map's unrounded `luminance` gives, matching the CPU's `variable_box_blur`.
+	/// the fraction of the `radius` in pixels along each axis that the map's unrounded `luminance` gives.
 	/// It blurs in linear light if `linear`, and leaves the full-strength content as it is unless `full_is_read`.
 	#[allow(clippy::too_many_arguments)]
 	pub(super) fn masked_box_blur(

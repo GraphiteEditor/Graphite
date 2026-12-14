@@ -65,12 +65,9 @@ pub fn mask_feather_sigma(feather: f64) -> f64 {
 	feather.max(0.)
 }
 
-/// The alpha at or below which a feather counts content as absent, half an 8-bit level, so the faint tail of a blur doesn't count as content, though an 8-bit image's faintest alpha does.
-pub const FEATHER_FOOTPRINT_ALPHA: f32 = 0.5 / 255.;
-
 /// How far a feather of `distance` erodes the content's footprint, and the standard deviation of the Gaussian softening the eroded footprint, in the same units.
 ///
-/// A feather multiplies the content by a strength made this way. The footprint is where the content's alpha exceeds [`FEATHER_FOOTPRINT_ALPHA`].
+/// A feather multiplies the content by a strength made this way. The footprint is where the content's alpha exceeds half an 8-bit level, so the faint tail of a blur doesn't count as content, though an 8-bit image's faintest alpha does.
 /// Its edge falls within the pixels bordering the absent area by their alpha relative to the largest beside them, so translucent content places it as opaque content does.
 /// It is eroded by half the distance, measured in straight lines, then blurred by a Gaussian reaching three standard deviations, which end at the footprint's edge.
 /// Across a straight edge, the strength rises along the normal distribution's cumulative curve from nothing at the edge, through half at half the distance, to full at the distance. Parts thinner than the distance fade away entirely.
@@ -104,11 +101,6 @@ pub fn masked_radius_blur_levels(radius: f64, pixels_per_length: f64) -> Vec<f64
 		blurred.insert(0, next);
 	}
 	std::iter::once(0.).chain(blurred).collect()
-}
-
-/// The 8-bit code of a masked radius blur map's luminance at a pixel, given as premultiplied gamma-encoded channels, which picks the pixel's interpolation between blurs.
-pub fn masked_radius_blur_code(channels: [f32; 4]) -> u8 {
-	(mask_coverage(channels, MaskMode::LuminanceSvg) * 255.).round() as u8
 }
 
 /// For a masked radius blur map's luminance as an 8-bit `code`, the level below it among the `levels` (from [`masked_radius_blur_levels`]) and how many of 255 parts of the interpolation the level above takes, the rest going to the level below.

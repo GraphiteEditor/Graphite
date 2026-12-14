@@ -536,7 +536,7 @@ impl Vector {
 	}
 
 	/// Whether the anchor (or the handle's anchor) keeps a smooth tangent pair, which needs exactly two segment ends meeting there.
-	pub fn colinear(&self, paths: &List<Path>, point: ManipulatorPointId) -> bool {
+	pub fn is_smooth(&self, paths: &List<Path>, point: ManipulatorPointId) -> bool {
 		let connectivity = self.connectivity(paths);
 		let handle_anchor_smooth = |segment: SegmentId, at_start: bool| {
 			let Some(span) = addressing::span_of_segment_id(paths, segment) else { return false };
@@ -555,13 +555,13 @@ impl Vector {
 		}
 	}
 
-	/// Every G1 pair: the two facing handles at each smooth anchor where exactly two segment ends meet.
-	pub fn colinear_pairs(&self, paths: &List<Path>) -> Vec<[HandleId; 2]> {
-		self.colinear_pairs_with(paths, &self.connectivity(paths))
+	/// Every smooth pair: the two facing handles at each smooth anchor where exactly two segment ends meet.
+	pub fn smooth_pairs(&self, paths: &List<Path>) -> Vec<[HandleId; 2]> {
+		self.smooth_pairs_with(paths, &self.connectivity(paths))
 	}
 
-	/// The G1 pairs, read through a connectivity the caller already built.
-	pub(crate) fn colinear_pairs_with(&self, paths: &List<Path>, connectivity: &Connectivity) -> Vec<[HandleId; 2]> {
+	/// The smooth pairs, read through a connectivity the caller already built.
+	pub(crate) fn smooth_pairs_with(&self, paths: &List<Path>, connectivity: &Connectivity) -> Vec<[HandleId; 2]> {
 		let mut pairs = Vec::new();
 
 		for index in 0..self.point_count() as u32 {
@@ -584,13 +584,13 @@ impl Vector {
 		pairs
 	}
 
-	/// The G1 pair the given handle belongs to, ordered with that handle first.
-	pub fn colinear_pair_containing(&self, paths: &List<Path>, handle: HandleId) -> Option<[HandleId; 2]> {
-		self.other_colinear_handle(paths, handle).map(|other| [handle, other])
+	/// The smooth pair the given handle belongs to, ordered with that handle first.
+	pub fn smooth_pair_containing(&self, paths: &List<Path>, handle: HandleId) -> Option<[HandleId; 2]> {
+		self.other_smooth_handle(paths, handle).map(|other| [handle, other])
 	}
 
 	/// The handle paired with the given one across their shared smooth anchor, where exactly two segment ends meet.
-	pub fn other_colinear_handle(&self, paths: &List<Path>, handle: HandleId) -> Option<HandleId> {
+	pub fn other_smooth_handle(&self, paths: &List<Path>, handle: HandleId) -> Option<HandleId> {
 		let span = addressing::span_of_segment_id(paths, handle.segment)?;
 		let (start, end) = addressing::span_endpoints(paths, span)?;
 		let anchor = if handle.ty == super::misc::HandleType::Primary { start } else { end };

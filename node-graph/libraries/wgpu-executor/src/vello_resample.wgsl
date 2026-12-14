@@ -10,7 +10,7 @@ fn texel_or_transparent(texel: vec2<i32>) -> vec4<f32> {
 	return textureLoad(source, texel, 0);
 }
 
-// The source at a point in texels, interpolated between the four texel centers around it, with transparency past the edges, matching the CPU's `sample_bilinear`
+// The source at a point in texels, interpolated between the four texel centers around it, with transparency past the edges
 fn sample_bilinear(point: vec2<f32>) -> vec4<f32> {
 	let position = point - 0.5;
 	let base = floor(position);
@@ -22,7 +22,7 @@ fn sample_bilinear(point: vec2<f32>) -> vec4<f32> {
 	return mix(top, bottom, fraction.y);
 }
 
-// The Keys cubic convolution kernel with a = -0.75, matching the CPU's `keys_cubic`
+// The Keys cubic convolution kernel with a = -0.75
 fn keys_cubic(value: f32) -> f32 {
 	let a = -0.75;
 	let x = abs(value);
@@ -143,7 +143,7 @@ fn within_frame(frame: Frame, local: vec2<f32>) -> bool {
 }
 
 // A radial blur around or through its center, spanning `values.x` (a spin's angle, or a zoom's share of the distance to the center),
-// spinning with `values.y` 0 or zooming with 1, at up to `values.z` texels per unit of its circle's space along an arc, matching the CPU's `radial_blurred`.
+// spinning with `values.y` 0 or zooming with 1, at up to `values.z` texels per unit of its circle's space along an arc.
 // `taps[0..3]` hold the maps from texels into its circle's space, measured from the center, and back.
 @fragment
 fn radial_blur(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -239,19 +239,19 @@ fn frame_warp_source(local: vec2<f32>, half: vec2<f32>) -> vec2<f32> {
 	}
 }
 
-// Matching `NEGLIGIBLE_COVERAGE` and `UNTOUCHED_COVERAGE`
+// Frame coverage below the first is roundoff at a side a texel only touches, and below the second counts as none for the reads leaving out what the frame touches
 const NEGLIGIBLE_COVERAGE: f32 = 1. / 65536.;
 const UNTOUCHED_COVERAGE: f32 = 1. / 256.;
 
-// How much of a texel centered at `local` the frame covers along each axis, ramping from 1 at `half_texel` within a side to 0 at `half_texel` past it, matching the CPU's `frame_coverage`
+// How much of a texel centered at `local` the frame covers along each axis, ramping from 1 at `half_texel` within a side to 0 at `half_texel` past it
 fn frame_coverage(local: vec2<f32>, half: vec2<f32>, half_texel: vec2<f32>) -> vec2<f32> {
 	return clamp(0.5 + (half - abs(local)) / (2. * half_texel), vec2<f32>(0.), vec2<f32>(1.));
 }
 
-// Matching `CLIPPED_CORNERS`
+// The most corners a texel clipped by the four sides of a frame can have
 const CLIPPED_CORNERS: i32 = 8;
 
-// How much of the texel at `texel` (its corner) the frame covers, which reaches `texel_extent` along its sides: the share of its area left after clipping it by each of the frame's sides, matching the CPU's `pixel_area_within`
+// How much of the texel at `texel` (its corner) the frame covers, which reaches `texel_extent` along its sides: the share of its area left after clipping it by each of the frame's sides
 fn texel_area_within(frame: Frame, texel: vec2<f32>, texel_extent: vec2<f32>) -> f32 {
 	let center = transform_point(frame.texels_to_local, texel + 0.5);
 	let half = frame.half_size;
@@ -309,7 +309,7 @@ fn texel_area_within(frame: Frame, texel: vec2<f32>, texel_extent: vec2<f32>) ->
 	return min(abs(twice_area) / 2., 1.);
 }
 
-// The source at a point in texels interpolated as `sample_bilinear` does, with each of the four texels weighted by the share of it the frame covers (see `texel_area_within`), so none the frame misses is read, matching the CPU's `sample_bilinear_within`.
+// The source at a point in texels interpolated as `sample_bilinear` does, with each of the four texels weighted by the share of it the frame covers (see `texel_area_within`), so none the frame misses is read.
 // Where the frame covers none of them, the nearest it covers among the 16 around stands in, the first of those equally near.
 fn sample_bilinear_within(frame: Frame, point: vec2<f32>, texel_extent: vec2<f32>) -> vec4<f32> {
 	let position = point - 0.5;
@@ -354,7 +354,7 @@ fn sample_bilinear_within(frame: Frame, point: vec2<f32>, texel_extent: vec2<f32
 	return nearest;
 }
 
-// A warp relative to the frame, matching the CPU's `frame_warped`. Twirl, Pinch, and Spherize carry every texel, leaving what lies past their ellipse or band as it is.
+// A warp relative to the frame. Twirl, Pinch, and Spherize carry every texel, leaving what lies past their ellipse or band as it is.
 // Polar Coordinates reads only the texels the frame covers wholly (see `sample_bilinear_on_side`, a texel reaching `taps[4].zw` along its sides and half of one `taps[4].xy`) and clears what lies outside it, fading those its edge cuts through by how much it covers.
 @fragment
 fn frame_warp(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -387,7 +387,7 @@ fn frame_warp(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 	var far = near;
 	var toward_far = 0.;
 
-	// Wrapping meets the frame's left and right sides at the seam straight up from the center, so it reads across them, matching the CPU's `wrapped_across_sides`
+	// Wrapping meets the frame's left and right sides at the seam straight up from the center, so it reads across them
 	let wrap = parameters.values.y < 0.5;
 	if wrap && point.x > high.x {
 		far.x = low.x;
@@ -406,12 +406,12 @@ fn frame_warp(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 		}
 	}
 
-	// Only wrapping's rim fades, where its source passes the bottom side, matching the CPU
+	// Only wrapping's rim fades, where its source passes the bottom side
 	let fade = select(1., clamp(0.5 + (half.y - point.y) / (2. * half_texel.y), 0., 1.), wrap);
 	return held_at_opaque(read) * fade * coverage;
 }
 
-// Where a texel outside a frame (`half` its size) reads from a `point` in its local space, kept out of the frame: a point within a texel's `extent` of it moves out past its nearest side, that far beyond, matching the CPU's `pushed_out_of_frame`
+// Where a texel outside a frame (`half` its size) reads from a `point` in its local space, kept out of the frame: a point within a texel's `extent` of it moves out past its nearest side, that far beyond
 fn pushed_out_of_frame(point: vec2<f32>, half: vec2<f32>, extent: vec2<f32>) -> vec2<f32> {
 	let gap = half + extent - abs(point);
 	if any(gap <= vec2<f32>(0.)) {
@@ -446,7 +446,7 @@ struct SideRead {
 	beside_share: f32,
 }
 
-// The source at a point in texels interpolated as `sample_bilinear` does, but only between the texels on one side of the frame's edge (see `texel_on_side`), matching the CPU's `sample_bilinear_on_side`.
+// The source at a point in texels interpolated as `sample_bilinear` does, but only between the texels on one side of the frame's edge (see `texel_on_side`).
 // The texels the edge cuts through hold the content's own edge, so they're left out. Where all four are, as at a corner, the nearest texel on that side stands in.
 // Content too thin to cover any texel wholly is instead unmixed from what lies past the frame beside it in the texels the frame touches, which the caller takes out by the share this gives.
 fn sample_bilinear_on_side(frame: Frame, point: vec2<f32>, texel_extent: vec2<f32>, half_texel: vec2<f32>, within: bool) -> SideRead {
@@ -506,7 +506,7 @@ fn sample_bilinear_on_side(frame: Frame, point: vec2<f32>, texel_extent: vec2<f3
 	return SideRead(bilinear_sum / covered, (touched - covered) / covered);
 }
 
-// Premultiplied channels kept from going negative, scaled down to opaque past it, and with the color held within the alpha, matching the CPU's `held_at_opaque`
+// Premultiplied channels kept from going negative, scaled down to opaque past it, and with the color held within the alpha
 fn held_at_opaque(color: vec4<f32>) -> vec4<f32> {
 	let kept = max(color, vec4<f32>(0.));
 	let scaled = kept / max(kept.a, 1.);
@@ -578,7 +578,7 @@ fn displacement_at(texel: vec2<i32>, local: vec2<f32>) -> vec2<f32> {
 	return field_displacement(local);
 }
 
-// Moves each texel by a displacement, reading past the frame by the edge mode `values.z` (0 pad, 1 reflect, 2 repeat, 3 clear, a texel reaching `taps[4].zw` along the frame's sides and half of one `taps[4].xy`), matching the CPU's `displaced`.
+// Moves each texel by a displacement, reading past the frame by the edge mode `values.z` (0 pad, 1 reflect, 2 repeat, 3 clear, a texel reaching `taps[4].zw` along the frame's sides and half of one `taps[4].xy`).
 // The modes that keep the content within the frame keep what lies outside it there too, moved by the same displacement, and mix the texels the frame's edge cuts through by how much of them it covers.
 @fragment
 fn displace(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -613,7 +613,7 @@ fn displace(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 			far = near;
 		}
 		if mode == 2u {
-			// Within a texel's extent of a side, a wrapped source mixes the texels just inside it with those just inside the opposite side, matching the CPU's `wrapped_across_sides`
+			// Within a texel's extent of a side, a wrapped source mixes the texels just inside it with those just inside the opposite side
 			let wrapped = point + half - floor((point + half) / (2. * half)) * (2. * half) - half;
 			let above = wrapped > high;
 			let below = wrapped < low;
@@ -652,16 +652,16 @@ fn displace(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 // The most texels a pixelation tests one by one for one of its cells or dots, matching `MAX_AVERAGED_PIXELS`
 const MAX_AVERAGED_TEXELS: f32 = 65536.;
 
-// How many texels from the texture's origin a pixelation's averaging scans at most along each axis, matching `MAX_AVERAGED_PIXEL_COORDINATE`
+// How many texels from the texture's origin a pixelation's averaging scans at most along each axis, past which single-precision texel centers aren't exact
 const MAX_AVERAGED_TEXEL_COORDINATE: f32 = 16777216.;
 
-// How many rows past the texture's top and bottom an average counts one by one, matching `MAX_COUNTED_ROWS`
+// How many rows past the texture's top and bottom an average counts one by one, past which each it counts stands for those beside it
 const MAX_COUNTED_ROWS: i32 = 4096;
 
-// How many columns past the ends of a run, found from bounds in the frame's local space, its test may still accept, matching the CPU's `RUN_SLACK`
+// How many columns past the ends of a run, found from bounds in the frame's local space, its test may still accept
 const RUN_SLACK: i32 = 2;
 
-// How far the bounds a run is found from grow, in texels along the frame's sides, matching the CPU's `RUN_BOUNDS_SLACK`
+// How far the bounds a run is found from grow, in texels along the frame's sides
 const RUN_BOUNDS_SLACK: f32 = 1. / 8.;
 
 // Matching `HALFTONE_SNAP_NUDGE` and `HALFTONE_RADIUS_ITERATIONS`
@@ -784,13 +784,13 @@ fn columns_within_axis(columns: vec2<f32>, start: f32, step: f32, low: f32, high
 	return vec2<f32>(max(columns.x, min(a, b)), min(columns.y, max(a, b)));
 }
 
-// The columns, as reals, at which a row of texels with centers at `start` plus each column times `step` in the frame's local space lies in the rectangle from `low` to `high` there, matching the CPU's `columns_within`
+// The columns, as reals, at which a row of texels with centers at `start` plus each column times `step` in the frame's local space lies in the rectangle from `low` to `high` there
 fn columns_within(start: vec2<f32>, step: vec2<f32>, low: vec2<f32>, high: vec2<f32>) -> vec2<f32> {
 	let columns = columns_within_axis(-EMPTY_COLUMNS, start.x, step.x, low.x, high.x);
 	return columns_within_axis(columns, start.y, step.y, low.y, high.y);
 }
 
-// The columns at which a row of texels lies within bounds grown by the slack, and whether it's `marginal`, lying within them only by that slack, matching the CPU's `average_by_rows`
+// The columns at which a row of texels lies within bounds grown by the slack, and whether it's `marginal`, lying within them only by that slack
 struct RowEstimate {
 	columns: vec2<f32>,
 	marginal: bool,
@@ -802,8 +802,8 @@ fn row_estimate(start: vec2<f32>, step: vec2<f32>, low: vec2<f32>, high: vec2<f3
 	return RowEstimate(columns_within(start, step, low - slack, high + slack), shrunk.x > shrunk.y);
 }
 
-// The first and last columns from `bounds.x` to `bounds.y` of row `y` in the `kind` of run, which lie within `RUN_SLACK` of the `estimate`'s ends, or a first past the last where none do,
-// matching the CPU's `settled_run`. A marginal row holds a run reaching an end of the estimate if any, so only the columns near its ends are searched.
+// The first and last columns from `bounds.x` to `bounds.y` of row `y` in the `kind` of run, which lie within `RUN_SLACK` of the `estimate`'s ends, or a first past the last where none do.
+// A marginal row holds a run reaching an end of the estimate if any, so only the columns near its ends are searched.
 fn settled_run(frame: Frame, test: RegionTest, y: i32, estimate: RowEstimate, bounds: vec2<i32>, kind: u32) -> vec2<i32> {
 	let reach = vec2<f32>(f32(bounds.x - RUN_SLACK), f32(bounds.y + RUN_SLACK));
 	let search_start = max(i32(clamp(ceil(estimate.columns.x), reach.x, reach.y)) - RUN_SLACK, bounds.x);
@@ -872,7 +872,7 @@ fn run_sum(y: i32, run: vec2<i32>) -> vec4<f32> {
 	return sum;
 }
 
-// The `index`th row an average counts of those from `rows.x` to `rows.y`, and how many rows it stands for, matching the CPU's `averaged_rows`:
+// The `index`th row an average counts of those from `rows.x` to `rows.y`, and how many rows it stands for:
 // rows above a texture `height` tall in groups of `group`, then its own rows, then rows below in groups, each group standing in by its middle row
 fn averaged_row(index: i32, rows: vec2<i32>, height: i32, group: i32) -> vec2<i32> {
 	let before = vec2<i32>(rows.x, min(rows.y, -1));
@@ -894,7 +894,7 @@ fn averaged_row(index: i32, rows: vec2<i32>, height: i32, group: i32) -> vec2<i3
 	return vec2<i32>(top + (count - 1) / 2, count);
 }
 
-// The average `region_average` takes over a region spanning too many texels to test one by one, from `start` to `end`, from the running sums along each row in `content`, matching the CPU's `average_by_rows`.
+// The average `region_average` takes over a region spanning too many texels to test one by one, from `start` to `end`, from the running sums along each row in `content`.
 // Each row's run of the texels it counts is found from the bounds of the region (from `low` to `high` in the frame's local space) and of the frame along it, settled by the test at its ends.
 fn region_average_by_rows(frame: Frame, low: vec2<f32>, high: vec2<f32>, test: RegionTest, start: vec2<i32>, end: vec2<i32>) -> vec4<f32> {
 	let height = i32(textureDimensions(source).y);
@@ -980,8 +980,8 @@ fn averaged_row_count(rows: vec2<i32>, height: i32, group: i32) -> i32 {
 	return (before + group - 1) / group + within + (after + group - 1) / group;
 }
 
-// The average of the source's texels in the rectangle `size` across at `corner` in the frame's local space that `test` counts, with those past the texture's edges transparent, or -1 without any,
-// matching the CPU's `average_on_side`. Those the frame's edge cuts through count for the share of each it covers.
+// The average of the source's texels in the rectangle `size` across at `corner` in the frame's local space that `test` counts, with those past the texture's edges transparent, or -1 without any.
+// Those the frame's edge cuts through count for the share of each it covers.
 // A region spanning too many texels to test one by one sums each row's run of them, where `taps[15].x` says `content` holds the running sums along each row.
 fn region_average(frame: Frame, corner: vec2<f32>, size: vec2<f32>, test: RegionTest) -> vec4<f32> {
 	let region = rectangle_to_texels(frame, corner, size);
@@ -1026,7 +1026,7 @@ fn region_average(frame: Frame, corner: vec2<f32>, size: vec2<f32>, test: Region
 		cut_sum += row_cut_sum;
 	}
 
-	// Over the summed shares, or the summed alpha where that's more, matching the CPU's `region_average`
+	// Over the summed shares, or the summed alpha where that's more
 	if count > 0. {
 		return sum / max(count, sum.a);
 	}
@@ -1046,9 +1046,9 @@ fn table_texel(entry: u32, width: u32) -> vec2<i32> {
 	return vec2<i32>(vec2<u32>(entry % width, entry / width));
 }
 
-// Each texel the average of a cell of Pixelate's grid (or -1 without any of its texels sampled), matching the CPU's `pixelated`.
+// Each texel the average of a cell of Pixelate's grid (or -1 without any of its texels sampled).
 // The table holds `taps[6].x` cells across and `taps[6].y` down from the cell `values.yz`, a row after another along rows `taps[6].z` texels across.
-// The cells the frame's sides cut end or start at those sides, matching the CPU's `PixelateCells::to_pixels`.
+// The cells the frame's sides cut end or start at those sides.
 @fragment
 fn pixelate_cells(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let frame = frame_parameters();
@@ -1087,7 +1087,7 @@ fn pixelate_average(frame: Frame, local: vec2<f32>, original: vec4<f32>) -> vec4
 // Matching `f64::next_up` closely enough for a point mirrored out past the frame's side to land past it
 const PAST_SIDE: f32 = 1.0000005;
 
-// A point in the local space of a frame (`half` its size) mirrored across the sides it lies within `half_texel` inside of, matching the CPU's `mirrored_outside`
+// A point in the local space of a frame (`half` its size) mirrored across the sides it lies within `half_texel` inside of
 fn mirrored_outside(local: vec2<f32>, half: vec2<f32>, half_texel: vec2<f32>) -> vec2<f32> {
 	if any(abs(local) > half) {
 		return local;
@@ -1109,7 +1109,7 @@ fn pixelate(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
 	var outside = vec4<f32>(0.);
 	if coverage < 1. {
-		// Without a texel of its cell sampled, what's left of the texel's color beyond its share within the frame, matching the CPU's `pixelated`
+		// Without a texel of its cell sampled, what's left of the texel's color beyond its share within the frame
 		var own_past = original;
 		if coverage >= NEGLIGIBLE_COVERAGE {
 			own_past = original * (1. - coverage / max(coverage, original.a)) / (1. - coverage);
@@ -1278,7 +1278,7 @@ fn halftone_entry(channel: i32, cell: vec2<i32>) -> u32 {
 	return (u32(channel) * u32(parameters.taps[14].z) + u32(cell.y)) * u32(parameters.values.z) + u32(cell.x);
 }
 
-// Each texel one cell of a channel's table of dots, along rows `taps[14].w` texels across in the order `halftone_entry` gives, matching the CPU's `halftoned`.
+// Each texel one cell of a channel's table of dots, along rows `taps[14].w` texels across in the order `halftone_entry` gives.
 // It holds the dot's center offset from its lattice point, or for a whole unit the dots snap to together, how many do (xy), then its radii within the frame (z) and past it (w) as shares of the lattice's side.
 @fragment
 fn halftone_dots(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -1326,14 +1326,14 @@ fn halftone_dots(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
 	return vec4<f32>(held, halftone_dot_radius(1. - within, side) / side, halftone_dot_radius(1. - past, side) / side);
 }
 
-// Each texel printed as the tone a halftone's dots average to, each channel over white and kept at its alpha, matching the CPU's `halftone_tone`
+// Each texel printed as the tone a halftone's dots average to, each channel over white and kept at its alpha
 @fragment
 fn halftone_tone(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = textureLoad(source, vec2<i32>(position.xy), 0);
 	return vec4<f32>((pixel.rgb + 1. - pixel.a) * pixel.a, pixel.a);
 }
 
-// Each texel printed as a white ground with each channel's dots of ink from `content`, keeping its alpha, matching the CPU's `halftoned`.
+// Each texel printed as a white ground with each channel's dots of ink from `content`, keeping its alpha.
 // Texels within the frame take the dots' radii within it, and others those past it, with those the frame's edge cuts through (`taps[7].xy` half a texel along its sides) mixed by how much of them it covers.
 @fragment
 fn halftone(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -1393,7 +1393,7 @@ fn halftone_white(frame: Frame, local: vec2<f32>, side: i32) -> vec3<f32> {
 					continue;
 				}
 
-				// A dot smaller than a subsample covers no more of it than its own area, matching the CPU
+				// A dot smaller than a subsample covers no more of it than its own area
 				let most = PI * radius * radius / (subsample_width * subsample_width);
 				var inked = 0.;
 				for (var down = 0; down < HALFTONE_SUBSAMPLES; down++) {

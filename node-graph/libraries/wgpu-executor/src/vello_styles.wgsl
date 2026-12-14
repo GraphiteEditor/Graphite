@@ -35,7 +35,7 @@ fn paint_band(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 }
 
 // The band's coverage (`content`) of the gradient `secondary` holds in a row of straight colors from its start to its end, at each texel's place across the outline (`source`),
-// faded by the opacity `amount`, matching the CPU's `contour_gradient_colors`
+// faded by the opacity `amount`
 @fragment
 fn contour_gradient_band(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
@@ -49,7 +49,7 @@ fn contour_gradient_band(@builtin(position) position: vec4<f32>) -> @location(0)
 	return vec4<f32>(color.rgb * alpha, alpha);
 }
 
-// A texture's value at `offset` from `pixel` toward its right and lower neighbors, interpolated between them and holding the edge texels beyond the edges, matching the CPU's `sample_between`
+// A texture's value at `offset` from `pixel` toward its right and lower neighbors, interpolated between them and holding the edge texels beyond the edges
 fn texel_between(texture: texture_2d<f32>, pixel: vec2<i32>, offset: vec2<f32>) -> vec4<f32> {
 	let last = vec2<i32>(textureDimensions(texture)) - 1;
 	if all(offset == vec2<f32>(0.)) {
@@ -62,7 +62,6 @@ fn texel_between(texture: texture_2d<f32>, pixel: vec2<i32>, offset: vec2<f32>) 
 }
 
 // A bevel's surface in units of its span at `offset` from `pixel`, from its height (`source`, centered on the edge) reshaped by the contour, if `taps[1].x` is 1, then sunk by the texture's gray.
-// Matches the CPU's `bevel_shading`.
 // The contour, a row in `secondary`, spans the range `taps[0].y` down from an inner bevel's top (`taps[0].x` 0), up from an outer bevel's foot (1), or an emboss's whole slope (2), continued past its ends along the slopes `taps[0].zw`.
 // The texture is the premultiplied `content`, sinking the surface by its gray times `taps[1].z`.
 fn bevel_surface_at(pixel: vec2<i32>, offset: vec2<f32>) -> f32 {
@@ -95,7 +94,7 @@ fn bevel_surface_at(pixel: vec2<i32>, offset: vec2<f32>) -> f32 {
 	return surface - parameters.taps[1].z * dot(texture, vec3<f32>(0.299, 0.587, 0.114));
 }
 
-// How much brighter than flat ground the light toward `values.xyz` lights a bevel's surface rising `values.w` texels for each unit, negative where darker, matching the CPU's `bevel_shading`.
+// How much brighter than flat ground the light toward `values.xyz` lights a bevel's surface rising `values.w` texels for each unit, negative where darker.
 // Its slope is the difference across a texel's neighbors averaged over three rows or columns, and with `taps[1].y` 1 the contour's nine samples toward the right and lower neighbors are averaged.
 // With `taps[1].w` 1 or 2, it's instead the highlight or shadow that makes, for a bevel with no gloss contour or fade at the foot.
 @fragment
@@ -141,7 +140,7 @@ fn bevel_amount_of(brighter: f32, light_z: f32, shadow: bool) -> f32 {
 	return select(0., clamp(brighter / (1. - light_z), 0., 1.), light_z < 1.);
 }
 
-// A bevel's highlight, or with `values.w` 1 its shadow, from how much brighter than a flat surface's brightness `values.x` it's lit (`source`), matching the CPU's `bevel_shading`.
+// A bevel's highlight, or with `values.w` 1 its shadow, from how much brighter than a flat surface's brightness `values.x` it's lit (`source`).
 // With `values.y` 1, the gloss contour `secondary` holds in a row reshapes how lit it is first, averaged over nine samples toward the right and lower neighbors with `values.z` 1.
 // With `taps[0].x` 1, it reaches no more than the height (`content`, centered on the edge) above the foot divided by `amount`, fading out across the slopes' foot.
 @fragment

@@ -64,7 +64,12 @@ jobs:
         if: ${{ !cancelled() && steps.report.outputs.result == 'verdict' }}
         run: exit 1
 
+      # A run whose title changed mid-run passes and leaves the check to the newer run, which skips it by this name (see `SUPERSEDED_STEP_NAME` in `gather.ts`)
+      - name: ⏭️ Pass for a newer run's review
+        if: ${{ !cancelled() && steps.report.outputs.result == 'superseded' }}
+        run: echo "A newer run reviews the changed title"
+
       # Later runs review the title again after this failure, as they do when a step above fails unexpectedly
       - name: 🔁 Fail without a verdict
-        if: ${{ !cancelled() && steps.report.outputs.result != 'verdict' && steps.report.outputs.result != 'approved' }}
+        if: ${{ !cancelled() && steps.report.outputs.result != 'verdict' && steps.report.outputs.result != 'approved' && steps.report.outputs.result != 'superseded' }}
         run: exit 1

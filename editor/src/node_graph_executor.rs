@@ -11,6 +11,8 @@ use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{DocumentNodeImplementation, NodeId, NodeInput, NodeNetwork};
 use graph_craft::list;
 use graph_craft::proto::GraphErrors;
+use graph_ui::GraphUiConfig;
+use graph_ui::scene::{GraphUiScene, GraphUiSceneEdit};
 use graphene_std::application_io::{ExportFormat, RenderConfig, TimingInformation};
 use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::color::SRGBA8;
@@ -32,10 +34,11 @@ mod recompile_tests;
 mod runtime;
 pub use runtime::*;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ExecutionRequest {
 	execution_id: u64,
 	render_config: RenderConfig,
+	graph_ui_config: Option<GraphUiConfig>,
 }
 
 pub struct ExecutionResponse {
@@ -95,7 +98,8 @@ impl EvaluationErrors {
 
 impl std::fmt::Display for EvaluationErrors {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		let messages: Vec<_> = self.iter().map(|(error, _)| error.to_string()).collect();
+		// The alternate form spells out an error's chain of causes
+		let messages: Vec<_> = self.iter().map(|(error, _)| format!("{error:#}")).collect();
 		write!(f, "{}", messages.join("\n"))
 	}
 }
@@ -137,6 +141,7 @@ pub struct NodeGraphExecutor {
 	exports: HashMap<u64, ExportTarget>,
 
 	node_graph_hash: u64,
+	graph_ui_scene: GraphUiScene,
 	/// The document whose network the graph runtime was last sent.
 	node_graph_document: Option<DocumentId>,
 	/// Full path from the root document network to the node currently being inspected by the Data panel, or empty if nothing is selected.
@@ -202,6 +207,7 @@ impl NodeGraphExecutor {
 			current_export_id: 0,
 			exports: HashMap::new(),
 			node_graph_hash: 0,
+			graph_ui_scene: GraphUiScene::default(),
 			node_graph_document: None,
 			previous_node_to_inspect: Vec::new(),
 			inspect_context_overrides: ContextOverrides::default(),
@@ -214,16 +220,15 @@ impl NodeGraphExecutor {
 		(node_executor, node_runtime)
 	}
 
-	/// Forgets which canvas images the frontend holds, for a frontend that started over without them.
-	pub fn forget_canvas_images(&mut self) {
-		self.canvas_images_sent.clear();
-	}
-
 	/// Execute the network by flattening it and creating a borrow stack.
-	fn queue_execution(&mut self, render_config: RenderConfig) -> u64 {
+	fn queue_execution(&mut self, render_config: RenderConfig, graph_ui_config: Option<GraphUiConfig>) -> u64 {
 		let execution_id = self.current_execution_id;
 		self.current_execution_id += 1;
-		let request = ExecutionRequest { execution_id, render_config };
+		let request = ExecutionRequest {
+			execution_id,
+			render_config,
+			graph_ui_config,
+		};
 		self.sender.send(GraphRuntimeRequest::ExecutionRequest(request)).expect("Failed to send generation request");
 
 		execution_id
@@ -294,8 +299,9 @@ impl NodeGraphExecutor {
 		}
 
 		let layers = document.layers_in_view.all_in_view();
+		let layers_panel = document.layers_in_view.layers_panel().clone();
 		self.sender
-			.send(GraphRuntimeRequest::ThumbnailsInView { layers, document_id })
+			.send(GraphRuntimeRequest::ThumbnailsInView { layers, layers_panel, document_id })
 			.expect("Failed to send the thumbnails in view");
 	}
 
@@ -356,6 +362,7 @@ impl NodeGraphExecutor {
 	}
 
 	/// Adds an evaluate request for whatever current network is cached.
+	#[allow(clippy::too_many_arguments)]
 	pub(crate) fn submit_current_node_graph_evaluation(
 		&mut self,
 		document: &mut DocumentMessageHandler,
@@ -364,6 +371,7 @@ impl NodeGraphExecutor {
 		viewport_scale: f64,
 		time: TimingInformation,
 		pointer: DVec2,
+		graph_ui_config: Option<GraphUiConfig>,
 	) -> Result<Message, String> {
 		let viewport = Footprint {
 			transform: document.metadata().document_to_viewport,
@@ -382,7 +390,7 @@ impl NodeGraphExecutor {
 		};
 
 		// Execute the node graph
-		let execution_id = self.queue_execution(render_config);
+		let execution_id = self.queue_execution(render_config, graph_ui_config);
 
 		self.futures.push_back((
 			execution_id,
@@ -408,9 +416,10 @@ impl NodeGraphExecutor {
 		node_to_inspect: Vec<NodeId>,
 		ignore_hash: bool,
 		pointer: DVec2,
+		graph_ui_config: Option<GraphUiConfig>,
 	) -> Result<Message, String> {
 		self.update_node_graph(document, document_id, node_to_inspect, ignore_hash)?;
-		self.submit_current_node_graph_evaluation(document, document_id, viewport_resolution, viewport_scale, time, pointer)
+		self.submit_current_node_graph_evaluation(document, document_id, viewport_resolution, viewport_scale, time, pointer, graph_ui_config)
 	}
 
 	#[allow(clippy::too_many_arguments)]
@@ -448,7 +457,7 @@ impl NodeGraphExecutor {
 		};
 
 		// Execute the node graph
-		let execution_id = self.queue_execution(render_config);
+		let execution_id = self.queue_execution(render_config, None);
 
 		self.futures.push_back((
 			execution_id,
@@ -564,7 +573,9 @@ impl NodeGraphExecutor {
 					if let Some(bake_target) = execution_context.measure_fill {
 						if execution_context.document_id == document_id && self.gradient_migration.as_ref().is_some_and(|migration| migration.document_id == document_id) {
 							let measured = observations.remove(&ObservationKey::FillMeasurement);
-							let inspect_result = matches!(result, ExecutionResult::Value(_) | ExecutionResult::Fallback(..)).then_some(measured).flatten();
+							let inspect_result = matches!(result, ExecutionResult::Value(_) | ExecutionResult::Partial(_) | ExecutionResult::Fallback(..))
+								.then_some(measured)
+								.flatten();
 							self.handle_gradient_measurement(document, document_id, bake_target, inspect_result, responses);
 						}
 						continue;
@@ -595,8 +606,8 @@ impl NodeGraphExecutor {
 
 					responses.add(OverlaysMessage::Draw);
 
-					// A pending graph keeps the last frame, and the errors shown with it
-					if !matches!(result, ExecutionResult::Pending) {
+					// A pending graph keeps the last frame, and the errors shown with it; a provisional frame keeps the errors
+					if !matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
 						let errors = match &result {
 							ExecutionResult::Fallback(_, errors) | ExecutionResult::Error(errors) => {
 								let in_document = |path: &&[NodeId]| {
@@ -819,6 +830,23 @@ impl NodeGraphExecutor {
 		true
 	}
 
+	pub fn update_graph_ui(&mut self, change: impl FnOnce(&mut GraphUiSceneEdit)) -> bool {
+		let mut edit = std::mem::take(&mut self.graph_ui_scene).edit();
+		change(&mut edit);
+		let (scene, delta) = edit.finish();
+		self.graph_ui_scene = scene;
+
+		let changed = !delta.is_empty();
+		if changed {
+			self.sender.send(GraphRuntimeRequest::GraphUi(delta)).expect("Failed to send the graph UI delta");
+		}
+		changed
+	}
+
+	pub fn forget_canvas_images(&mut self) {
+		self.canvas_images_sent.clear();
+	}
+
 	// TODO: Eventually remove this document upgrade code
 	/// Run the graph with its export chain redirected down to the (possibly nested) Fill at `network_path`/`fill_node_id`
 	/// (so its branch evaluates even when hidden or orphaned) and that node inspected, so its evaluated geometry returns
@@ -897,7 +925,7 @@ impl NodeGraphExecutor {
 			for_export: false,
 			for_eyedropper: false,
 		};
-		let execution_id = self.queue_execution(render_config);
+		let execution_id = self.queue_execution(render_config, None);
 		self.futures.push_back((
 			execution_id,
 			ExecutionContext {
@@ -1335,6 +1363,10 @@ mod test {
 		/// Allows the test runner to access last executions evaluation errors.
 		pub fn take_evaluation_errors(&mut self) -> Option<EvaluationErrors> {
 			self.evaluation_errors.take()
+		}
+
+		pub fn graph_ui_scene(&self) -> &GraphUiScene {
+			&self.graph_ui_scene
 		}
 
 		/// Updates the network, giving back the paths of its proto nodes so tests can read what their inputs received.
