@@ -145,7 +145,7 @@ pub fn text_item_size<'a>(text: &str, attribute: impl Fn(&str) -> Option<&'a dyn
 
 	TextContext::with_thread_local(|context| {
 		context.layout_text(text, &font, typesetting).map(|layout| {
-			let width = max_width.unwrap_or_else(|| layout.width() as f64);
+			let width = max_width.unwrap_or_else(|| layout.full_width() as f64);
 			let height = max_height.unwrap_or_else(|| layout.height() as f64);
 			DVec2::new(width, height)
 		})

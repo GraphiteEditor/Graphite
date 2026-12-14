@@ -146,6 +146,8 @@ pub struct ExportConfig {
 	pub file_type: FileType,
 	pub scale_factor: f64,
 	pub bounds: ExportBounds,
+	/// Exports text as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
+	pub text_as_outlines: bool,
 	pub artboard_name: Option<String>,
 	pub artboard_count: usize,
 }
