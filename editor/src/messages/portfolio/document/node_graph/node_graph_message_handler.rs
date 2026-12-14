@@ -79,6 +79,7 @@ pub struct NodeGraphMessageHandler {
 	double_click_used_by_press: bool,
 	/// The connector a double-press is dragging a redirect dot out of, with where the press began in node graph space, until the pointer moves far enough to place the dot.
 	pub dot_drag_out: Option<(DotDragOutSource, DVec2)>,
+	pressed_wire: Option<InputConnector>,
 	/// If dragging the selected nodes, this stores the starting position both in viewport and node graph coordinates,
 	/// plus a flag indicating if it has been dragged since the mousedown began.
 	pub drag_start: Option<(DragStart, bool)>,
@@ -1013,6 +1014,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					if self.dot_drag_out.take().is_some() {
 						return;
 					}
+					if self.pressed_wire.take().is_some() {
+						return;
+					}
 					// Abort pressing a layer's visibility or lock button, undoing any it already painted
 					if let Some(press) = self.layer_button_press.take() {
 						if press.painted.is_some() {
@@ -1149,6 +1153,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				// Every press starts out having moved no node and dragging no dot, wherever it lands
 				self.node_has_moved_in_drag = false;
 				self.dot_drag_out = None;
+				self.pressed_wire = None;
 				self.layer_button_press = None;
 
 				// Whether this is the second press of a double-click, known as it lands rather than once the double-click arrives after its release
@@ -1254,11 +1259,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					responses.add(DocumentMessage::StartTransaction);
 					self.keep_pressed_connector_lit(ConnectorKey::Input(*clicked_input), responses);
 
+					let wire = network_interface.input_wires(clicked_input, breadcrumb_network_path).pop().unwrap_or(*clicked_input);
 					let output_connector = if *clicked_input == InputConnector::Export(0) {
 						network_interface.root_node(breadcrumb_network_path).map(|root_node| root_node.to_connector())
 					} else {
-						let last = network_interface.input_wires(clicked_input, breadcrumb_network_path).pop();
-						last.and_then(|last| network_interface.upstream_output_connector(&last, breadcrumb_network_path))
+						network_interface.upstream_output_connector(&wire, breadcrumb_network_path)
 					};
 					let Some(output_connector) = output_connector else {
 						let input_position = network_interface.input_position(clicked_input, breadcrumb_network_path);
@@ -1272,12 +1277,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						return;
 					};
 
-					self.initial_disconnecting = true;
-					self.disconnecting = Some(*clicked_input);
-					let output_connector = network_interface.output_past_sole_dots(output_connector, breadcrumb_network_path);
-					self.wire_in_progress_from_connector = network_interface.output_position(&output_connector, breadcrumb_network_path);
-
-					self.wire_in_progress_type = network_interface.output_type(&output_connector, breadcrumb_network_path).displayed_type();
+					self.pick_up_wire(wire, output_connector, network_interface, breadcrumb_network_path);
 					return;
 				}
 
@@ -1384,6 +1384,14 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					return;
 				}
 
+				if !read_only
+					&& let Some(wire) = Self::wire_at_point(node_graph_point, network_interface, preferences.graph_wire_style, selection_network_path)
+					&& network_interface.can_pick_up_wire_at(&wire, node_graph_point, preferences.graph_wire_style, selection_network_path)
+				{
+					self.pressed_wire = Some(wire);
+					return;
+				}
+
 				// Clicked on the graph background so we box select
 				if !shift_click && !alt_click {
 					responses.add(NodeGraphMessage::SelectedNodesSet { nodes: Vec::new() })
@@ -1438,6 +1446,14 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						});
 						self.drag_new_dot(dot, press_point, moved, responses);
 					}
+				} else if let Some(wire) = self.pressed_wire {
+					let dragged = self.latest_left_press.is_some_and(|press| press.position.distance(viewport_location) > DOUBLE_CLICK_ALLOWED_TRAVEL);
+					if dragged && let Some(output_connector) = network_interface.upstream_output_connector(&wire, selection_network_path) {
+						self.pressed_wire = None;
+						responses.add(DocumentMessage::StartTransaction);
+						self.pick_up_wire(wire, output_connector, network_interface, selection_network_path);
+						responses.add(NodeGraphMessage::PointerMove { shift });
+					}
 				} else if self.wire_in_progress_from_connector.is_some() && self.context_menu.is_none() && self.wire_in_progress_is_backward() {
 					// A wire dragged backward keeps its input end in place and snaps its loose end to an output, or to a dimmed connector for adding an import
 					let output = network_interface.output_connector_from_click(ipp.mouse.position, selection_network_path);
@@ -1479,11 +1495,10 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						self.wire_in_progress_to_connector = Some(point);
 						// Disconnect if the wire was previously connected to an input
 						if let Some(disconnecting) = &self.disconnecting {
-							let item = network_interface.input_wires(disconnecting, selection_network_path).len().saturating_sub(1);
-							responses.add(NodeGraphMessage::RemoveWire {
-								input_connector: *disconnecting,
-								item,
-							});
+							let input_connector = network_interface.fed_input(disconnecting, selection_network_path);
+							let wires = network_interface.input_wires(&input_connector, selection_network_path);
+							let item = wires.iter().position(|wire| wire == disconnecting).unwrap_or_default();
+							responses.add(NodeGraphMessage::RemoveWire { input_connector, item });
 							// Picking up a wire from the end of a dot leaves that dot with nothing to redirect
 							responses.add(NodeGraphMessage::RemoveOrphanedDots);
 							// Update the frontend that the node is disconnected
@@ -1565,6 +1580,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 
 				// A double-press released before the pointer moved far enough to drag a dot out of its connector leaves the wires as they were
 				self.dot_drag_out = None;
+				self.pressed_wire = None;
 
 				if selection_network_path != breadcrumb_network_path {
 					log::error!("Selection network path does not match breadcrumb network path in PointerUp");
@@ -1661,7 +1677,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						}
 						// Dropped back on the input it was picked up from without ever leaving, the wire stays as it was, along with any dots it runs through
 						else if let Some(output_connector) = output_connector
-							&& self.disconnecting != Some(input_connector)
+							&& self.disconnecting.map(|wire| network_interface.fed_input(&wire, selection_network_path)) != Some(input_connector)
 						{
 							responses.add(match input_connector {
 								InputConnector::Node { .. } => NodeGraphMessage::AppendWire { output_connector, input_connector },
@@ -2685,6 +2701,14 @@ impl NodeGraphMessageHandler {
 			.x_axis
 			.x;
 		network_interface.wire_input_from_point(point, 6. / zoom.max(f64::EPSILON), wire_style, network_path)
+	}
+
+	fn pick_up_wire(&mut self, wire: InputConnector, output_connector: OutputConnector, network_interface: &NodeNetworkInterface, network_path: &[NodeId]) {
+		self.initial_disconnecting = true;
+		self.disconnecting = Some(wire);
+		let output_connector = network_interface.output_past_sole_dots(output_connector, network_path);
+		self.wire_in_progress_from_connector = network_interface.output_position(&output_connector, network_path);
+		self.wire_in_progress_type = network_interface.output_type(&output_connector, network_path).displayed_type();
 	}
 
 	/// Whether a layer's visibility or lock button is on, as in visible or locked.
@@ -3826,6 +3850,7 @@ impl Default for NodeGraphMessageHandler {
 			latest_left_press: None,
 			double_click_used_by_press: false,
 			dot_drag_out: None,
+			pressed_wire: None,
 			drag_by_grip: false,
 			box_selection: None,
 			drag_start_chain_nodes: Vec::new(),
@@ -3871,6 +3896,7 @@ impl PartialEq for NodeGraphMessageHandler {
 			&& self.latest_left_press == other.latest_left_press
 			&& self.double_click_used_by_press == other.double_click_used_by_press
 			&& self.dot_drag_out == other.dot_drag_out
+			&& self.pressed_wire == other.pressed_wire
 			&& self.box_selection == other.box_selection
 			&& self.initial_disconnecting == other.initial_disconnecting
 			&& self.select_if_not_dragged == other.select_if_not_dragged

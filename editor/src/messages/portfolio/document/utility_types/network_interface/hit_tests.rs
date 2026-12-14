@@ -1,7 +1,7 @@
 use super::*;
 use graph_ui::geometry::WireEnd;
 use graphene_std::vector::misc::dvec2_to_point;
-use kurbo::{DEFAULT_ACCURACY, ParamCurveNearest};
+use kurbo::{DEFAULT_ACCURACY, ParamCurve, ParamCurveArclen, ParamCurveNearest};
 
 // Helper functions for mutable getters
 impl NodeNetworkInterface {
@@ -170,6 +170,23 @@ impl NodeNetworkInterface {
 			})
 			.min_by(|(_, a), (_, b)| a.total_cmp(b))
 			.map(|(input, _)| input)
+	}
+
+	pub fn can_pick_up_wire_at(&self, wire: &InputConnector, point: DVec2, wire_style: WireStyle, network_path: &[NodeId]) -> bool {
+		let Some((path, _)) = self.vector_wire_from_input(wire, wire_style, network_path) else {
+			return false;
+		};
+		let target = dvec2_to_point(point);
+		let (mut length, mut pressed) = (0., (f64::INFINITY, 0.));
+		for segment in path.segments() {
+			let nearest = segment.nearest(target, DEFAULT_ACCURACY);
+			if nearest.distance_sq < pressed.0 {
+				pressed = (nearest.distance_sq, length + segment.subsegment(0.0..nearest.t).arclen(DEFAULT_ACCURACY));
+			}
+			length += segment.arclen(DEFAULT_ACCURACY);
+		}
+
+		!self.is_wired_dot_input(wire, network_path) && pressed.1 > length / 2.
 	}
 
 	/// The input connector with its own click target at this point, which is where a wire is picked up from.
