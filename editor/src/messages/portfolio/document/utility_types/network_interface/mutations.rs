@@ -1,5 +1,4 @@
 use super::*;
-use graphene_std::NodeParameter;
 use graphene_std::graphic::variadic_extend;
 
 // Public mutable methods
@@ -864,7 +863,8 @@ impl NodeNetworkInterface {
 	}
 
 	pub fn append_wire(&mut self, output_connector: &OutputConnector, input_connector: &InputConnector, network_path: &[NodeId]) {
-		let Some(last) = self.input_wires(input_connector, network_path).pop() else {
+		let last = self.input_wires(input_connector, network_path).pop();
+		let Some((last, source)) = last.and_then(|last| Some((last, self.input_from_connector(&last, network_path)?.clone()))) else {
 			self.create_wire(output_connector, input_connector, network_path);
 			return;
 		};
@@ -880,7 +880,8 @@ impl NodeNetworkInterface {
 
 		let node_id = NodeId::new();
 		self.insert_node(node_id, definition.default_node_template(), network_path);
-		self.insert_node_between(&node_id, &last, variadic_extend::BaseInput::INDEX, network_path);
+		self.set_input_for_import(&InputConnector::node(node_id, variadic_extend::BaseInput), source, network_path);
+		self.set_input_for_import(&last, NodeInput::node(node_id, 0), network_path);
 		self.create_wire(output_connector, &InputConnector::node(node_id, variadic_extend::NewInput), network_path);
 	}
 

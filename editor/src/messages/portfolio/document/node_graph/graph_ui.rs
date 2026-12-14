@@ -200,13 +200,15 @@ impl<'a> GraphUiSceneBuilder<'a> {
 
 	fn wires(&self) -> Vec<Wire> {
 		let inputs = self.network_interface.node_graph_input_connectors(self.network_path).into_iter();
-		inputs.filter_map(|input| self.wire(input)).chain(self.preview_wire()).collect()
+		inputs.flat_map(|input| self.input_wires(input)).chain(self.preview_wire()).collect()
 	}
 
-	fn wire(&self, input: InputConnector) -> Option<Wire> {
-		let output = self.network_interface.upstream_output_connector(&input, self.network_path)?;
+	fn input_wires(&self, input: InputConnector) -> impl Iterator<Item = Wire> + '_ {
+		let (network_interface, network_path) = (self.network_interface, self.network_path);
+		let wires = network_interface.input_wires(&input, network_path).into_iter();
+		let outputs = wires.filter_map(move |wire| network_interface.upstream_output_connector(&wire, network_path));
 		let to = input_key(input);
-		Some(self.wire_row(WireKey::Input { input: to, item: 0 }, output, to))
+		outputs.enumerate().map(move |(item, output)| self.wire_row(WireKey::Input { input: to, item }, output, to))
 	}
 
 	fn preview_wire(&self) -> Option<Wire> {

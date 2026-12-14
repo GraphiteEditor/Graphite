@@ -181,6 +181,10 @@ impl NodeNetworkInterface {
 		self.query(network_path, "selected_nodes_in_nested_network", |view| Ok(view.selected_nodes()))
 	}
 
+	pub fn selectable_nodes(&self, network_path: &[NodeId]) -> Vec<NodeId> {
+		self.query(network_path, "selectable_nodes", |view| Ok(view.selectable_nodes())).unwrap_or_default()
+	}
+
 	/// Runs an encapsulating-node query, staying silent for the document network which has no encapsulating node.
 	fn query_encapsulating<'a, 'p, T>(&'a self, network_path: &'p [NodeId], caller: &str, query: impl FnOnce(NetworkView<'a, 'p>) -> Result<T, NetworkError>) -> Option<T> {
 		self.query(network_path, caller, |view| match query(view) {

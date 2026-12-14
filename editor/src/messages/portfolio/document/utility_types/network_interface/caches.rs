@@ -315,6 +315,7 @@ impl NodeNetworkInterface {
 		self.all_input_connectors(network_path)
 			.into_iter()
 			.filter(|input| self.input_from_connector(input, network_path).is_some_and(|input| input.is_exposed()))
+			.filter(|input| !input.node_id().is_some_and(|node_id| self.is_variadic_extend(&node_id, network_path)))
 			.collect()
 	}
 
@@ -324,7 +325,8 @@ impl NodeNetworkInterface {
 			log::error!("Could not get dom rect for wire end: {input:?}");
 			return None;
 		};
-		let upstream_output = self.upstream_output_connector(input, network_path)?;
+		let [wire] = *self.input_wires(input, network_path) else { return None };
+		let upstream_output = self.upstream_output_connector(&wire, network_path)?;
 		let Some(from) = self.output_end(&upstream_output, network_path) else {
 			log::error!("Could not get output port for wire start: {upstream_output:?}");
 			return None;
