@@ -1,7 +1,25 @@
 use crate::Snapshot;
-use crate::ids::DocumentId;
+use crate::content_hash::ContentHash;
+use crate::ids::{DocumentId, Generation, Link, StoreId};
 
-pub use graphene_compiler_interface::link::{LinkedTargets, NoLinks};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkedNetwork {
+	pub hash: ContentHash,
+	pub store: StoreId,
+	pub rehashed_at: Generation,
+}
+
+pub trait LinkedTargets {
+	fn linked_network(&self, link: Link) -> Option<LinkedNetwork>;
+}
+
+pub struct NoLinks;
+
+impl LinkedTargets for NoLinks {
+	fn linked_network(&self, _link: Link) -> Option<LinkedNetwork> {
+		None
+	}
+}
 
 pub trait DocumentSnapshots {
 	fn snapshot(&self, document: DocumentId) -> Option<Snapshot<'_>>;

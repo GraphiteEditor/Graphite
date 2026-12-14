@@ -201,3 +201,24 @@ fn a_full_arena_is_flushed_before_compiling() {
 	assert_eq!(lowered_nodes(&mut store, &mut cache), 2);
 	assert_eq!(exported_identifier(&mut store, &mut cache, 0).as_deref(), Some("Double"));
 }
+
+#[test]
+fn a_node_of_a_flushed_arena_has_no_inputs() {
+	let mut cache = CompileCache::new(&test_registry()).with_flush_threshold(1);
+	let mut flushed = Store::default();
+	flushed.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
+	flushed.add_node(ROOT, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();
+	flushed.add_node(ROOT, NodeId(3), proto_node("Double", vec![reads(2)])).unwrap();
+	flushed.set_export(ROOT, 0, Some(reads(3))).unwrap();
+	let mut smaller = Store::default();
+	smaller.add_node(ROOT, NodeId(1), proto_node("Source", vec![])).unwrap();
+	smaller.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	let (stale_export, stale_generation) = recompiled(&mut flushed, &mut cache, |compiled| (compiled.exports[0], compiled.arena_generation));
+	let stale_export = stale_export.unwrap();
+
+	let generation = recompiled(&mut smaller, &mut cache, |compiled| compiled.arena_generation);
+
+	assert_ne!(generation, stale_generation);
+	assert_eq!(cache.inputs(stale_export), []);
+	assert!(cache.context_dependencies(stale_export).is_none());
+}

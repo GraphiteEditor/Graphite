@@ -1,7 +1,8 @@
 use super::*;
 use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, InstancePathId, compile};
+use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, Reflection, ScopeInjection, ValueDescription};
-use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId};
+use graphene_compiler::ids::{HashTarget, Link, NetworkId, NetworkLocation, NodeId, ValueCell};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::registry::{NodeMetadataDescription, NullificationDescription, ReflectedSource, RegistryDescription, SignatureDescription};
 use graphene_compiler::types::TypeHandle;
@@ -260,6 +261,49 @@ fn editing_a_link_target_changes_its_linking_document() {
 	assert_ne!(root_hash(&mut workspace, 1), original);
 }
 
+fn add_reader_of_number(workspace: &mut Workspace, document: u64, id: u64, number: f64) {
+	let mut reader = node(ImplementationDescription::ProtoNode("Reader".to_string()));
+	reader.inputs.push(InputDescription::Value(ValueDescription {
+		ty: TypeHandle::concrete("f64"),
+		hash: ContentHash([number.to_bits(), 0]),
+		payload: Arc::new(number),
+		constant: None,
+	}));
+	workspace.edit_document(DocumentId(document), |sink| sink.add_node(NetworkLocation::Root, NodeId(id), reader)).unwrap();
+}
+
+fn parameter_cell_read_by_export(workspace: &mut Workspace, document: u64, cache: &mut CompileCache) -> Option<(DocumentId, ValueCell)> {
+	let snapshot = workspace.refresh();
+	let compiled = compile(DocumentId(document), &snapshot, cache);
+
+	let export = compiled.exports.first().copied().flatten()?;
+	let &input = compiled.inputs(export).first()?;
+	let IrNodeKind::Parameter(parameter) = compiled.node(input).kind else { return None };
+	let parameter = compiled.parameter(parameter);
+	Some((parameter.document, parameter.cell))
+}
+
+#[test]
+fn rewiring_a_link_target_to_an_equal_shaped_node_reads_its_cell() {
+	let mut workspace = Workspace::default();
+	let mut cache = test_cache();
+	link_to(&mut workspace, 1, 2);
+	export_node(&mut workspace, 1, NetworkLocation::Root, 2);
+	add_reader_of_number(&mut workspace, 2, 5, 1.);
+	add_reader_of_number(&mut workspace, 2, 6, 2.);
+	export_node(&mut workspace, 2, NetworkLocation::Root, 5);
+	parameter_cell_read_by_export(&mut workspace, 1, &mut cache);
+
+	export_node(&mut workspace, 2, NetworkLocation::Root, 6);
+
+	let rewired_cell = ValueCell::Input {
+		network: NetworkLocation::Root,
+		node: NodeId(6),
+		index: 0,
+	};
+	assert_eq!(parameter_cell_read_by_export(&mut workspace, 1, &mut cache), Some((DocumentId(2), rewired_cell)));
+}
+
 #[test]
 fn editing_a_linked_definition_changes_its_linking_document() {
 	let mut workspace = Workspace::default();
@@ -288,6 +332,21 @@ fn removing_a_link_target_changes_its_linking_document() {
 	workspace.remove_document(DocumentId(2));
 
 	assert_ne!(root_hash(&mut workspace, 1), original);
+}
+
+#[test]
+fn refreshing_an_unchanged_link_target_keeps_its_linking_node() {
+	let mut workspace = Workspace::default();
+	link_to(&mut workspace, 1, 2);
+	export_node(&mut workspace, 1, NetworkLocation::Root, 2);
+	add_proto_node(&mut workspace, 2, NetworkLocation::Root, 5, "First");
+	export_node(&mut workspace, 2, NetworkLocation::Root, 5);
+	let seen = workspace.refresh().document(DocumentId(1)).unwrap().generation();
+
+	let snapshot = workspace.refresh();
+
+	let linking_node = HashTarget::Node(NetworkLocation::Root, NodeId(2));
+	assert!(!snapshot.document(DocumentId(1)).unwrap().rehashed_since(linking_node, seen));
 }
 
 #[test]

@@ -4,6 +4,7 @@ use super::value_log::ValueLog;
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
 use crate::ids::{Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
+use crate::link::LinkedNetwork;
 use crate::sink::SinkError;
 use rustc_hash::FxHashMap;
 
@@ -21,7 +22,7 @@ pub(crate) struct Graph {
 	definitions: FxHashMap<NetworkId, Network>,
 	implementers: MultiMap<NetworkId, (NetworkLocation, NodeId)>,
 	linkers: MultiMap<Link, (NetworkLocation, NodeId)>,
-	observed_targets: FxHashMap<Link, Option<ContentHash>>,
+	observed_targets: FxHashMap<Link, Option<LinkedNetwork>>,
 	values: ValueArena,
 	dirty: Vec<HashTarget>,
 	generation: Generation,
@@ -96,15 +97,15 @@ impl Graph {
 		let linkers = &self.linkers;
 		self.observed_targets.retain(|link, _| linkers.contains_key(link));
 
-		let changed_links: Vec<(Link, Option<ContentHash>)> = self
+		let changed_links: Vec<(Link, Option<LinkedNetwork>)> = self
 			.linkers
 			.keys()
-			.map(|&link| (link, context.linked.network_hash(link)))
-			.filter(|(link, hash)| self.observed_targets.get(link) != Some(hash))
+			.map(|&link| (link, context.linked.linked_network(link)))
+			.filter(|(link, target)| self.observed_targets.get(link) != Some(target))
 			.collect();
 
-		for (link, hash) in changed_links {
-			self.observed_targets.insert(link, hash);
+		for (link, target) in changed_links {
+			self.observed_targets.insert(link, target);
 			let linking_nodes = self.linkers.get(&link).iter().map(|&(location, node)| HashTarget::Node(location, node)).collect();
 			self.propagate(linking_nodes);
 		}
@@ -147,16 +148,20 @@ impl Graph {
 	}
 
 	pub(crate) fn insert_node(&mut self, location: NetworkLocation, id: NodeId, node: Node) -> Result<(), SinkError> {
+		let previous_inputs = match self.network(location)?.nodes.get(&id) {
+			Some(previous) => previous.inputs.clone(),
+			None => Vec::new(),
+		};
+		self.record_changed_values(&previous_inputs, &node.inputs, input_cell(location, id));
+
 		let implementation = node.implementation;
 		let network = self.network_mut(location)?;
 		connect(&mut network.consumers, id, &node.inputs);
 
 		if let Some(previous) = network.nodes.insert(id, node) {
 			disconnect(&mut network.consumers, id, &previous.inputs);
-			let current_inputs = network.nodes[&id].inputs.clone();
 
 			self.unregister_implementation(location, id, previous.implementation);
-			self.record_changed_values(&previous.inputs, &current_inputs, input_cell(location, id));
 			self.release_values(value_slots(&previous.inputs));
 		}
 
@@ -266,10 +271,11 @@ impl Graph {
 	}
 
 	fn record_changed_values(&mut self, previous: &[Input], current: &[Input], cell: impl Fn(u32) -> ValueCell) {
-		for (index, (&before, &after)) in (0..).zip(previous.iter().zip(current)) {
-			if let (Input::Value(before), Input::Value(after)) = (before, after)
-				&& self.value_hash(before) != self.value_hash(after)
-			{
+		for (index, &after) in (0..).zip(current) {
+			let Input::Value(after) = after else { continue };
+
+			let unchanged = matches!(previous.get(index as usize), Some(&Input::Value(before)) if self.value_hash(before) == self.value_hash(after));
+			if !unchanged {
 				self.record_changed_value(cell(index));
 			}
 		}

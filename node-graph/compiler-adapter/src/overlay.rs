@@ -9,32 +9,22 @@ use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
-/// Changes the runtime makes to a document it compiles that the document itself never holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overlay {
-	/// The proto node writing the path of a layer onto its content, given that content and how many levels up from its own path the layer is.
 	pub writer: String,
-	/// The nodes whose content gets its layer's path written onto it, by where they are.
 	pub writers: FxHashMap<(NetworkLocation, NodeId), LayerWriter>,
-	/// The node each network at a location exports first in place of its own first export, for the previewed nodes.
 	pub previews: FxHashMap<NetworkLocation, NodeInput>,
 }
 
-/// Where a writer goes around the node it wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerWriter {
-	/// The input whose content the layer adds, which the writer goes before, or `None` to go after the node's first output.
 	pub input: Option<u32>,
-	/// How many entries to drop from the end of the wrapped node's path to reach the layer.
 	pub levels_up: i64,
-	/// How many outputs the wrapped node has, which the wrapper passes on.
 	pub outputs: u32,
 }
 
-/// The node inside a wrapper network, which collapses paths so it keeps reporting at the path of the node it replaces.
 const INNER: NodeId = NodeId(0);
 const WRITER: NodeId = NodeId(1);
 
@@ -42,9 +32,6 @@ fn wrapper_network(location: NetworkLocation, node: NodeId) -> NetworkId {
 	NetworkId(ContentHash::of(&("Layer path writer", location, node)).0[0])
 }
 
-/// Forwards every change to `sink`, wrapping the nodes the overlay names in a network with their writer and exporting the previewed nodes.
-///
-/// Remembers which nodes it wrapped, which is what the sink holds, so it unwraps a node the overlay no longer names when it is restated.
 pub(crate) struct Overlaying<'a, Sink: ?Sized> {
 	pub(crate) sink: &'a mut Sink,
 	pub(crate) overlay: &'a Overlay,
@@ -52,7 +39,6 @@ pub(crate) struct Overlaying<'a, Sink: ?Sized> {
 }
 
 impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
-	/// Puts `description` at `node` as the overlay has it, adding the node if it's new.
 	fn place(&mut self, location: NetworkLocation, node: NodeId, description: NodeDescription, new: bool) -> Result<(), SinkError> {
 		let key = (location, node);
 		let wrapper = wrapper_network(location, node);
@@ -85,7 +71,6 @@ impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
 		}
 	}
 
-	/// The node going inside the wrapper, which reads the wrapper's imports, and the wrapper node taking the place of `description` outside it.
 	fn split(wrapper: NetworkId, description: NodeDescription, writer: LayerWriter) -> (NodeDescription, NodeDescription) {
 		let NodeDescription {
 			implementation,
@@ -120,7 +105,6 @@ impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
 		(inner, outer)
 	}
 
-	/// Puts the inner node and its writer into `wrapper`, which held the ones `previous` placed if it was there already.
 	fn fill_wrapper(&mut self, wrapper: NetworkId, inner: NodeDescription, writer: LayerWriter, previous: Option<LayerWriter>) -> Result<(), SinkError> {
 		let location = NetworkLocation::Definition(wrapper);
 		let content = match writer.input {
@@ -132,7 +116,6 @@ impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
 			inputs: vec![
 				content,
 				value(TaggedValue::Integer(writer.levels_up)),
-				// The wrapper reports at the path of the node it wraps, which is on the way to the layer, so nothing is added beside it
 				value(TaggedValue::NodeIdPath(NodeIdPath::default())),
 				input_description(&NodeInput::Reflection(DocumentNodeMetadata::DocumentNodePath), ValueRole::Parameter),
 			],
@@ -163,7 +146,6 @@ impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
 		Ok(())
 	}
 
-	/// Removes the wrappers of the nodes that were wrapped at `location`, which is gone.
 	fn forget_location(&mut self, location: NetworkLocation) -> Result<(), SinkError> {
 		let gone: Vec<(NetworkLocation, NodeId)> = self.wrapped.keys().copied().filter(|&(wrapped_at, _)| wrapped_at == location).collect();
 		for (location, node) in gone {
@@ -227,18 +209,8 @@ impl<Sink: GraphSink + ?Sized> GraphSink for Overlaying<'_, Sink> {
 	fn set_visibility(&mut self, network: NetworkLocation, node: NodeId, visible: bool) -> Result<(), SinkError> {
 		self.sink.set_visibility(network, node, visible)
 	}
-
-	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
-		self.sink.set_call_argument(network, node, call_argument)?;
-		if self.wrapped.contains_key(&(network, node)) {
-			self.sink.set_call_argument(NetworkLocation::Definition(wrapper_network(network, node)), INNER, call_argument)?;
-		}
-		Ok(())
-	}
 }
 
-/// The network of `document` at the compiler's `location`, including the inline networks it lifts to locations of their own.
-/// Finding an inline network walks every network of the document, O(nodes).
 pub(crate) fn located_network(document: &NodeNetwork, location: NetworkLocation) -> Option<&NodeNetwork> {
 	let NetworkLocation::Definition(id) = location else { return Some(document) };
 	if let Some(definition) = document.definitions.get(&graph_craft::document::NetworkId(id.0)) {
@@ -260,7 +232,6 @@ pub(crate) fn located_network(document: &NodeNetwork, location: NetworkLocation)
 	None
 }
 
-/// The compiler's location of the network that the node at the end of `path` holds, the root for an empty path.
 #[must_use]
 pub fn network_location(document: &NodeNetwork, path: &[DocumentNodeId]) -> Option<NetworkLocation> {
 	let mut location = NetworkLocation::Root;

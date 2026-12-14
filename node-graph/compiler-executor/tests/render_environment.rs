@@ -378,7 +378,6 @@ fn the_new_compiler_reports_the_types_the_old_one_does() {
 
 fn expected_new_cache_points(name: &str, old: CachePoints) -> CachePoints {
 	match name {
-		// The old wrapper binds `INDEX` on `render_intermediate`, which stops the document's unbound index read there
 		"changing-seasons" => CachePoints {
 			create_context_data: old.create_context_data.map(|features| features | ContextFeatures::INDEX),
 			..old

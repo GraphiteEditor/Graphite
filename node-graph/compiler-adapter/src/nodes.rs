@@ -9,7 +9,6 @@ pub(crate) fn node_description(node: &DocumentNode, implementation: Implementati
 	node_description_with_inputs(node, &node.inputs, implementation)
 }
 
-/// The description of `node` with `inputs` in place of its own.
 pub(crate) fn node_description_with_inputs(node: &DocumentNode, inputs: &[NodeInput], implementation: ImplementationDescription) -> NodeDescription {
 	NodeDescription {
 		implementation,

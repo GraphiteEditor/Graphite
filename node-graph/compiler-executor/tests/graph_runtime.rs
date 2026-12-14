@@ -469,3 +469,175 @@ fn a_removed_node_has_its_types_removed() {
 	let removed = graph.take_type_deltas().map(|delta| delta.remove).unwrap_or_default();
 	assert_eq!(removed, [vec![DocumentNodeId(1)].into_boxed_slice()]);
 }
+
+fn sum_at(node: u64, first: f64, second: f64) -> NodeNetwork {
+	let mut network = sum_of(first, second);
+	network.nodes = network.nodes.into_values().map(|add| (DocumentNodeId(node), add)).collect();
+	network.exports = vec![NodeInput::node(DocumentNodeId(node), 0)];
+	network
+}
+
+fn inspectable(graph: &GraphRuntime, document: &DocumentHandle, exported: u64) -> bool {
+	let Some(Ok(output)) = graph.status(document) else { return false };
+	graph.output_at(document, &[NodeId(exported)], 0) == Some(output) && graph.inputs(output).len() == 2
+}
+
+#[test]
+fn a_flush_while_compiling_one_document_keeps_the_others_inspectable() {
+	let mut graph = graph_runtime().with_flush_threshold(32);
+	let kept = summing(&mut graph, 2., 3.);
+	let edited = graph.add_document(Environment::Raw).expect("the document is added");
+
+	for node in 0..40 {
+		graph.replace_document(&edited, &sum_at(node, 1., 1.)).expect("the sum imports");
+		graph.update();
+
+		assert!(inspectable(&graph, &kept, 0), "the kept document is inspectable after {node} edits");
+		assert!(inspectable(&graph, &edited, node));
+	}
+	assert_eq!(result(&graph, &kept), sum(5.));
+}
+
+#[test]
+fn a_flush_between_two_documents_of_one_update_keeps_both_inspectable() {
+	let mut graph = graph_runtime().with_flush_threshold(32);
+	let documents = [(); 2].map(|()| graph.add_document(Environment::Raw).expect("the document is added"));
+
+	for node in 0..40 {
+		for document in &documents {
+			graph.replace_document(document, &sum_at(node, 1., 1.)).expect("the sum imports");
+		}
+		graph.update();
+
+		for document in &documents {
+			assert!(inspectable(&graph, document, node), "both documents are inspectable after {node} edits");
+		}
+	}
+}
+
+#[test]
+fn a_value_set_after_a_node_input_in_one_batch_reaches_the_output() {
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &two_sums()).expect("the document imports");
+	graph.update();
+
+	let deltas = [set_input(0, 1, NodeInput::node(DocumentNodeId(1), 0)), set_input(0, 1, number(10.))];
+	graph.apply_deltas(&document, &deltas).expect("the document was imported");
+	graph.update();
+
+	assert_eq!(result(&graph, &document), sum(12.));
+}
+
+fn passthrough_of(node: DocumentNodeId) -> DocumentNode {
+	DocumentNode {
+		implementation: DocumentNodeImplementation::ProtoNode(passthrough::IDENTIFIER),
+		inputs: vec![NodeInput::node(node, 0)],
+		..Default::default()
+	}
+}
+
+fn add_node(first: NodeInput, second: NodeInput) -> DocumentNode {
+	DocumentNode {
+		implementation: DocumentNodeImplementation::ProtoNode(add::IDENTIFIER),
+		inputs: vec![first, second],
+		..Default::default()
+	}
+}
+
+const GIVING: u64 = 0;
+const RECEIVING: u64 = 1;
+const INITIAL_VALUES: [f64; 2] = [2., 5.];
+
+fn equal_sums_reading_a_shared_sum(first_built: u64, first_lowered: u64) -> (GraphRuntime, DocumentHandle) {
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	let first_value = if first_built == GIVING { INITIAL_VALUES[0] } else { INITIAL_VALUES[1] };
+	graph.replace_document(&document, &sum_at(first_built, first_value, 0.)).expect("the sum imports");
+	graph.update();
+
+	let lowered_later = if first_lowered == GIVING { RECEIVING } else { GIVING };
+	let shared = || NodeInput::node(DocumentNodeId(2), 0);
+	let network = NodeNetwork {
+		exports: [3, lowered_later, first_lowered].map(|node| NodeInput::node(DocumentNodeId(node), 0)).to_vec(),
+		nodes: [
+			(DocumentNodeId(GIVING), add_node(number(INITIAL_VALUES[0]), shared())),
+			(DocumentNodeId(RECEIVING), add_node(number(INITIAL_VALUES[1]), shared())),
+			(DocumentNodeId(2), add_node(number(1.), number(1.))),
+			(DocumentNodeId(3), passthrough_of(DocumentNodeId(RECEIVING))),
+		]
+		.into_iter()
+		.collect(),
+		..Default::default()
+	};
+	graph.replace_document(&document, &network).expect("the document imports");
+	graph.update();
+	(graph, document)
+}
+
+fn receiving_sum_after_setting(graph: &mut GraphRuntime, document: &DocumentHandle, giving: f64, receiving: f64) -> Poll<TaggedValue> {
+	let deltas = [set_input(GIVING, 0, number(giving)), set_input(RECEIVING, 0, number(receiving))];
+	graph.apply_deltas(document, &deltas).expect("the document was imported");
+	graph.update();
+	result(graph, document)
+}
+
+#[test]
+fn moving_a_value_between_equal_nodes_in_one_update_keeps_each_output() {
+	let (mut graph, document) = equal_sums_reading_a_shared_sum(GIVING, RECEIVING);
+	let moved_from = graph.input_at(&document, &[NodeId(GIVING)], 0);
+	let moved_to = graph.input_at(&document, &[NodeId(RECEIVING)], 0);
+	let [receiving_sum, giving_sum] = [RECEIVING, GIVING].map(|node| graph.output_at(&document, &[NodeId(node)], 0));
+	assert!(moved_from.is_some() && moved_from < moved_to && moved_to < receiving_sum && receiving_sum < giving_sum);
+
+	assert_eq!(receiving_sum_after_setting(&mut graph, &document, 7., 2.), sum(4.));
+}
+
+#[test]
+fn moving_a_value_to_an_older_parameter_in_one_update_keeps_each_output() {
+	let (mut graph, document) = equal_sums_reading_a_shared_sum(RECEIVING, RECEIVING);
+
+	assert_eq!(receiving_sum_after_setting(&mut graph, &document, 7., 2.), sum(4.));
+}
+
+#[test]
+fn moving_a_value_from_the_sum_lowered_first_in_one_update_keeps_each_output() {
+	let (mut graph, document) = equal_sums_reading_a_shared_sum(GIVING, GIVING);
+
+	assert_eq!(receiving_sum_after_setting(&mut graph, &document, 7., 2.), sum(4.));
+}
+
+#[test]
+fn swapping_the_values_of_equal_nodes_in_one_update_keeps_each_output() {
+	let (mut graph, document) = equal_sums_reading_a_shared_sum(GIVING, RECEIVING);
+
+	assert_eq!(receiving_sum_after_setting(&mut graph, &document, 5., 2.), sum(4.));
+}
+
+#[test]
+fn a_value_edit_leaves_an_instance_shared_with_another_document_unchanged() {
+	let mut graph = graph_runtime();
+	let [edited, other] = [summing(&mut graph, 2., 3.), summing(&mut graph, 2., 3.)];
+	graph.update();
+	let [shared_key, _] = keys(&graph, &edited);
+
+	set_first_value(&mut graph, &edited, 10.);
+
+	assert_eq!((result(&graph, &edited), result(&graph, &other)), (sum(12.), sum(5.)));
+	assert_eq!(keys(&graph, &other)[0], shared_key);
+	assert_eq!(shared_key.map(|key| graph.users(key)), Some(1));
+}
+
+#[test]
+fn a_value_edit_of_an_unshared_instance_updates_it_in_place() {
+	let mut graph = graph_runtime();
+	let document = summing(&mut graph, 2., 3.);
+	graph.update();
+	let context = OwnedContextImpl::default().with_real_time(1.).into_context();
+	graph.execute(&document, &context).expect("the document executes");
+
+	set_first_value(&mut graph, &document, 10.);
+
+	assert!(context_at(&graph, &document, 0).is_some_and(|kept| same_context(&kept, &context)));
+	assert_eq!(result(&graph, &document), sum(12.));
+}

@@ -22,28 +22,20 @@ use rustc_hash::FxHashMap;
 use std::error::Error;
 use std::sync::{Arc, Weak};
 
-/// The document paths a node of the compiled graph was lowered from.
 pub type NodePaths = Box<[Box<[NodeId]>]>;
-/// The paths of every node an error passed on its way to the output.
 pub type NodeErrorTrace = Box<[NodePaths]>;
 
-/// A compiled graph, freed by its executor once every copy of the handle is dropped.
 #[derive(Clone, Debug)]
 pub struct GraphHandle(Arc<u64>);
 
-/// A node of a compiled graph, which changes whenever what the node outputs may change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeKey(pub u64);
 
 pub trait GraphExecutor: Send {
 	fn add_graph(&mut self, environment: Environment) -> GraphHandle;
-	/// Compiles `network` into `graph`, giving back the warnings. A graph that fails keeps its last compiled version alive without executing it.
 	fn compile(&mut self, graph: &GraphHandle, network: NodeNetwork, host: &HostValues) -> Result<GraphErrors, CompileError>;
-	/// Compiles the document `network` into `graph` with `overlay`, keeping the network for later deltas to follow on from.
 	fn compile_document(&mut self, graph: &GraphHandle, network: NodeNetwork, overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError>;
-	/// Applies `deltas` to the document `graph` was last given and compiles the result with `overlay`.
 	fn apply_deltas(&mut self, graph: &GraphHandle, deltas: &[RuntimeDelta], overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError>;
-	/// The document `graph` was last given with the deltas applied since.
 	fn document(&self, graph: &GraphHandle) -> Option<&NodeNetwork>;
 	fn is_compiled(&self, graph: &GraphHandle) -> bool;
 	fn execute(&self, graph: &GraphHandle, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>>;

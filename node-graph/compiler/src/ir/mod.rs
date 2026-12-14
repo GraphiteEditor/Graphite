@@ -116,6 +116,10 @@ impl IrArena {
 		&self.nodes[id.0 as usize]
 	}
 
+	pub(crate) fn get(&self, id: IrNodeId) -> Option<&IrNode> {
+		self.nodes.get(id.0 as usize)
+	}
+
 	pub(crate) fn content_hash(&self, id: IrNodeId) -> ContentHash {
 		self.content_hashes[id.0 as usize]
 	}

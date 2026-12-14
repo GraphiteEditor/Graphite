@@ -6,7 +6,9 @@ mod sink;
 use super::*;
 use crate::content_hash::ContentHash;
 use crate::description::ValueDescription;
-use std::sync::Arc;
+use crate::link::LinkedNetwork;
+use crate::types::TypeHandle;
+use std::sync::{Arc, LazyLock};
 
 fn proto_node(identifier: &str, inputs: Vec<InputDescription>) -> NodeDescription {
 	NodeDescription {
@@ -40,4 +42,14 @@ fn import(index: u32) -> InputDescription {
 
 fn reads(node: u64) -> InputDescription {
 	InputDescription::Node { node: NodeId(node), output: 0 }
+}
+
+fn linked_network_with_hash(hash: ContentHash) -> LinkedNetwork {
+	static LINKED_STORE: LazyLock<StoreId> = LazyLock::new(StoreId::unique);
+
+	LinkedNetwork {
+		hash,
+		store: *LINKED_STORE,
+		rehashed_at: Generation::default(),
+	}
 }

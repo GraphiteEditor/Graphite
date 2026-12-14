@@ -1,5 +1,4 @@
 #![warn(clippy::pedantic)]
-// TODO: Write the public API docs, including the `# Errors` and `# Panics` sections, once the crate is complete
 #![expect(clippy::missing_panics_doc, reason = "public API docs are written once the crate is complete")]
 
 pub mod compile;

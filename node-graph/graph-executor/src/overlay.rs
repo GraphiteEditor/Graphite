@@ -6,17 +6,13 @@ use graphene_std::graphic::{extend, write_layer_path};
 use interpreted_executor::layer_paths::{LayerPathTypes, WriterPlacement, write_layer_paths, writer_placement};
 use rustc_hash::FxHashMap;
 
-/// What the editor shows of a document beyond the document itself, which compiling the document applies.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocumentOverlay {
-	/// The path of every layer, whose content gets the layer's path written onto it.
 	pub layers: Vec<Vec<NodeId>>,
-	/// The node each network at a path previews in place of its first export.
 	pub previews: Vec<(Vec<NodeId>, NodeInput)>,
 }
 
 impl DocumentOverlay {
-	/// Changes `network` into what compiling it with this overlay compiles, for executors that compile whole networks.
 	pub fn prepare(&self, network: &mut NodeNetwork) {
 		for (network_path, preview) in &self.previews {
 			let Some(export) = network.nested_network_mut(network_path).and_then(|nested| nested.exports.first_mut()) else {
@@ -28,7 +24,6 @@ impl DocumentOverlay {
 		write_layer_paths(network, &self.layers);
 	}
 
-	/// The compiler's overlay of `network`, which wraps the node each layer path writer goes around. O(layers * depth)
 	#[must_use]
 	pub fn compiler_overlay(&self, network: &NodeNetwork) -> Overlay {
 		let mut types = LayerPathTypes::default();
@@ -43,7 +38,6 @@ impl DocumentOverlay {
 					let outputs = output_count(network, parent_path, layer);
 					(parent_path.to_vec(), layer, LayerWriter { input: None, levels_up: 0, outputs })
 				}
-				// The wrapped Extend node is the layer itself, or one level below it in the layer's own network
 				WriterPlacement::Added { network_path, extend } => {
 					let inside_layer = network_path.len() == layer_path.len();
 					let levels_up = i64::from(inside_layer);
@@ -65,7 +59,6 @@ impl DocumentOverlay {
 	}
 }
 
-/// How many outputs the node `node` in the network at `network_path` has.
 fn output_count(network: &NodeNetwork, network_path: &[NodeId], node: NodeId) -> u32 {
 	let implementation = network.nested_network(network_path).and_then(|holder| holder.nodes.get(&node)).map(|node| &node.implementation);
 	let exports = implementation

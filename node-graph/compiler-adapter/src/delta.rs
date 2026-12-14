@@ -5,18 +5,14 @@ use crate::overlay::{LayerWriter, Overlay, Overlaying, located_network};
 use crate::types::type_handle;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
-use graphene_compiler::description::ImplementationDescription;
+use graphene_compiler::description::{ImplementationDescription, NodeDescription};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// A document imported into a sink with an overlay and kept in step with the runtime deltas written to it since.
-///
-/// Holds the document's network for what a delta leaves out and the sink can't be asked for, such as the inline networks a removed node held.
 pub struct ImportedDocument {
 	network: NodeNetwork,
 	overlay: Overlay,
-	/// The nodes the sink holds wrapped with a writer, which are those the overlay names once it is fully written.
 	wrapped: FxHashMap<(NetworkLocation, NodeId), LayerWriter>,
 }
 
@@ -35,7 +31,6 @@ impl ImportedDocument {
 		Ok(Self { network, overlay, wrapped })
 	}
 
-	/// Replaces the overlay, restating only the nodes and exports whose overlay changed.
 	pub fn set_overlay(&mut self, sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, overlay: Overlay) -> Result<(), SinkError> {
 		let previous = std::mem::replace(&mut self.overlay, overlay);
 		let overlay = &self.overlay;
@@ -63,7 +58,6 @@ impl ImportedDocument {
 				wrapped: &mut self.wrapped,
 			};
 
-			// A node the overlay names but the document no longer holds was unwrapped when it was removed
 			for (location, id) in changed_nodes {
 				let Some(node) = located_network(document, location).and_then(|network| network.nodes.get(&graph_craft::document::NodeId(id.0))) else {
 					continue;
@@ -81,7 +75,6 @@ impl ImportedDocument {
 		})
 	}
 
-	/// The document's network with every delta applied so far.
 	#[must_use]
 	pub fn network(&self) -> &NodeNetwork {
 		&self.network
@@ -92,8 +85,6 @@ impl ImportedDocument {
 		self.network
 	}
 
-	/// Writes the change `delta` makes into `sink`, leaving it as a fresh import of the changed document would.
-	/// After an error the sink no longer matches the document, which then has to be imported again.
 	pub fn apply(&mut self, sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, delta: &RuntimeDelta) -> Result<(), SinkError> {
 		let result = rules.apply(sink, |sink| {
 			let mut overlaying = Overlaying {
@@ -113,7 +104,6 @@ impl ImportedDocument {
 	}
 }
 
-/// Writes one delta into a sink, reading the document as it was before the delta.
 struct DeltaWriter<'a, 'sink> {
 	importer: Importer<'sink, dyn GraphSink + 'sink>,
 	document: &'a NodeNetwork,
@@ -156,7 +146,6 @@ impl<'a> DeltaWriter<'a, '_> {
 				let description = input_description(input, input_role(node, *input_index));
 
 				match self.importer.sink.set_input(location, id, index(*input_index), description) {
-					// An import drops the inputs beyond those the node declares, so a write to one of them has nothing to change
 					Err(SinkError::InputMissing { .. }) if *input_index < node.inputs.len() => Ok(()),
 					result => result,
 				}
@@ -165,7 +154,6 @@ impl<'a> DeltaWriter<'a, '_> {
 				let (location, id) = (location(*network), NodeId(node_id.0));
 				let node = self.node(location, *node_id)?;
 
-				// Restating the whole node pads or truncates the new inputs to those it declares, as an import does
 				let description = node_description_with_inputs(node, inputs, existing_implementation(location, id, node));
 				self.importer.sink.replace_node(location, id, description)
 			}
@@ -174,7 +162,6 @@ impl<'a> DeltaWriter<'a, '_> {
 				let export_count = self.network(location)?.exports.len();
 
 				match input {
-					// A write past the last export adds one, as it does to the document
 					Some(input) => self
 						.importer
 						.sink
@@ -184,7 +171,16 @@ impl<'a> DeltaWriter<'a, '_> {
 				}
 			}
 			RuntimeDelta::SetVisibility { network, node_id, visible } => self.importer.sink.set_visibility(location(*network), NodeId(node_id.0), *visible),
-			RuntimeDelta::SetCallArgument { network, node_id, call_argument } => self.importer.sink.set_call_argument(location(*network), NodeId(node_id.0), type_handle(call_argument)),
+			RuntimeDelta::SetCallArgument { network, node_id, call_argument } => {
+				let (location, id) = (location(*network), NodeId(node_id.0));
+				let node = self.node(location, *node_id)?;
+
+				let description = NodeDescription {
+					call_argument: type_handle(call_argument),
+					..node_description(node, existing_implementation(location, id, node))
+				};
+				self.importer.sink.replace_node(location, id, description)
+			}
 		}
 	}
 
@@ -195,7 +191,6 @@ impl<'a> DeltaWriter<'a, '_> {
 			_ => None,
 		};
 
-		// The lifted network keeps its ID, so the node goes on implementing it while its contents are swapped for the new ones
 		if let DocumentNodeImplementation::Network(inline) = &node.implementation
 			&& let Some(previous_inline) = previous_inline
 		{
@@ -213,7 +208,6 @@ impl<'a> DeltaWriter<'a, '_> {
 		}
 	}
 
-	/// Empties the network at `location`, whose contents are those of `network`.
 	fn clear_network(&mut self, location: NetworkLocation, network: &NodeNetwork) -> Result<(), SinkError> {
 		for &node_id in network.nodes.keys() {
 			self.importer.sink.remove_node(location, NodeId(node_id.0))?;
@@ -229,14 +223,12 @@ impl<'a> DeltaWriter<'a, '_> {
 		Ok(())
 	}
 
-	/// Removes the network lifted from `inline`, held by the node `id` at `location`, once nothing implements it.
 	fn remove_lifted_network(&mut self, location: NetworkLocation, id: NodeId, inline: &NodeNetwork) -> Result<(), SinkError> {
 		let lifted = lifted_network(location, id);
 		self.importer.sink.remove_network(lifted)?;
 		self.remove_inline_networks(NetworkLocation::Definition(lifted), inline)
 	}
 
-	/// Removes the networks lifted from the inline networks held by the nodes of `network`, which is no longer at `location`.
 	fn remove_inline_networks(&mut self, location: NetworkLocation, network: &NodeNetwork) -> Result<(), SinkError> {
 		for (&node_id, node) in &network.nodes {
 			if let DocumentNodeImplementation::Network(inline) = &node.implementation {
@@ -246,7 +238,6 @@ impl<'a> DeltaWriter<'a, '_> {
 		Ok(())
 	}
 
-	/// The network at `location` in the document, which deltas only name by the root or a definitions table entry.
 	fn network(&self, location: NetworkLocation) -> Result<&'a NodeNetwork, SinkError> {
 		let document: &'a NodeNetwork = self.document;
 		let network = match location {
@@ -265,7 +256,6 @@ impl<'a> DeltaWriter<'a, '_> {
 	}
 }
 
-/// What a node already in the sink is implemented by, without lifting its inline network again.
 fn existing_implementation(location: NetworkLocation, id: NodeId, node: &DocumentNode) -> ImplementationDescription {
 	match &node.implementation {
 		DocumentNodeImplementation::ProtoNode(identifier) => ImplementationDescription::ProtoNode(identifier.as_str().to_string()),

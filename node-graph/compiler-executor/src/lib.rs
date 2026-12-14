@@ -132,9 +132,12 @@ impl InstancePool {
 		built.instance
 	}
 
-	fn rekey(&mut self, previous: InstanceKey, key: InstanceKey) -> Option<&PooledInstance> {
-		let pooled = self.instances.remove(&previous)?;
-		Some(self.instances.entry(key).insert_entry(pooled).into_mut())
+	fn take(&mut self, key: InstanceKey) -> Option<PooledInstance> {
+		self.instances.remove(&key)
+	}
+
+	fn put(&mut self, key: InstanceKey, pooled: PooledInstance) -> &PooledInstance {
+		self.instances.entry(key).insert_entry(pooled).into_mut()
 	}
 
 	fn release(&mut self, keys: impl IntoIterator<Item = InstanceKey>) {
@@ -155,8 +158,15 @@ impl InstancePool {
 
 struct Released {
 	built: u64,
-	key: InstanceKey,
+	key: Option<InstanceKey>,
 	instance: SharedObservedNode,
+}
+
+#[derive(Clone, Copy)]
+struct Rekeyed {
+	node: IrNodeId,
+	previous_key: InstanceKey,
+	key: InstanceKey,
 }
 
 struct Entry {
@@ -282,11 +292,44 @@ impl Executor {
 		changed
 	}
 
-	fn propagate(&mut self, mut pending: BTreeSet<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+	fn propagate(&mut self, changed: BTreeSet<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+		let cone = self.rekeyed_cone(changed, compiled, documents)?;
+
+		let exclusive: Vec<Rekeyed> = cone.iter().copied().filter(|rekeyed| pool.users(rekeyed.previous_key) == 1).collect();
+		let mut taken: FxHashMap<IrNodeId, PooledInstance> = exclusive.into_iter().filter_map(|rekeyed| Some((rekeyed.node, pool.take(rekeyed.previous_key)?))).collect();
+
 		let mut replaced = FxHashSet::default();
+		for rekeyed in cone {
+			let Rekeyed { node, previous_key, key } = rekeyed;
+
+			match self.move_to_key(rekeyed, taken.remove(&node), &replaced, compiled, documents, pool) {
+				Ok(true) => {
+					replaced.insert(node);
+				}
+				Ok(false) => {}
+				Err(error) => {
+					self.detach(taken.into_keys().chain([node]));
+					return Err(error);
+				}
+			}
+
+			self.unindex_key(previous_key, node);
+			self.nodes_by_key.entry(key).or_default().push(node);
+			if let Some(entry) = self.entries.get_mut(&node) {
+				entry.key = key;
+			}
+		}
+		Ok(())
+	}
+
+	fn rekeyed_cone(&self, mut pending: BTreeSet<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots) -> Result<Vec<Rekeyed>, BuildError> {
+		let mut new_keys = FxHashMap::default();
+		let mut cone = Vec::new();
+
 		while let Some(node) = pending.pop_first() {
 			let Some(previous_key) = self.key(node) else { continue };
-			let key = match self.instance_key(compiled, documents, node) {
+			let key_of = |input| new_keys.get(&input).copied().or_else(|| self.key(input));
+			let key = match instance_key(compiled, documents, node, key_of) {
 				Ok(key) => key,
 				Err(BuildError::MissingValue(_)) => continue,
 				Err(error) => return Err(error),
@@ -295,44 +338,67 @@ impl Executor {
 				continue;
 			}
 
-			let inputs_kept = compiled.inputs(node).iter().all(|input| !replaced.contains(input));
-			if inputs_kept && pool.users(key) == 0 && pool.users(previous_key) == 1 {
-				self.update_in_place(compiled, documents, node, previous_key, key, pool)?;
-			} else {
-				self.replace_instance(compiled, documents, node, previous_key, key, pool)?;
-				replaced.insert(node);
+			new_keys.insert(node, key);
+			cone.push(Rekeyed { node, previous_key, key });
+			if let Some(entry) = self.entries.get(&node) {
+				pending.extend(entry.consumers.iter().copied());
 			}
-
-			self.unindex_key(previous_key, node);
-			self.nodes_by_key.entry(key).or_default().push(node);
-			let Some(entry) = self.entries.get_mut(&node) else { continue };
-			entry.key = key;
-			pending.extend(entry.consumers.iter().copied());
 		}
-		Ok(())
+		Ok(cone)
 	}
 
-	fn replace_instance(
+	fn move_to_key(
 		&mut self,
+		rekeyed: Rekeyed,
+		taken: Option<PooledInstance>,
+		replaced: &FxHashSet<IrNodeId>,
 		compiled: &CompiledGraph,
 		documents: &impl DocumentSnapshots,
-		node: IrNodeId,
-		previous_key: InstanceKey,
-		key: InstanceKey,
 		pool: &mut InstancePool,
-	) -> Result<(), BuildError> {
-		let instance = self.pooled_instance(key, compiled, documents, node, pool)?;
+	) -> Result<bool, BuildError> {
+		let Rekeyed { node, previous_key, key } = rekeyed;
+		let released_key = taken.is_none().then_some(previous_key);
+
+		if let Some(instance) = pool.acquire(key) {
+			self.replace_instance(node, instance, released_key);
+			return Ok(true);
+		}
+
+		let inputs_kept = compiled.inputs(node).iter().all(|input| !replaced.contains(input));
+		if inputs_kept && let Some(pooled) = taken {
+			self.update_in_place(compiled, documents, node, key, pooled, pool)?;
+			return Ok(false);
+		}
+
+		let instance = pool.insert(key, self.instance(compiled, documents, node)?);
+		self.replace_instance(node, instance, released_key);
+		Ok(true)
+	}
+
+	fn replace_instance(&mut self, node: IrNodeId, instance: SharedObservedNode, released_key: Option<InstanceKey>) {
 		let built = self.next_built();
-		let Some(entry) = self.entries.get_mut(&node) else { return Ok(()) };
+		let Some(entry) = self.entries.get_mut(&node) else { return };
 
 		let previous = std::mem::replace(&mut entry.instance, instance);
 		self.released.push(Released {
 			built: entry.built,
-			key: previous_key,
+			key: released_key,
 			instance: previous,
 		});
 		entry.built = built;
-		Ok(())
+	}
+
+	fn detach(&mut self, nodes: impl IntoIterator<Item = IrNodeId>) {
+		for node in nodes {
+			let Some(entry) = self.entries.remove(&node) else { continue };
+
+			self.unindex_key(entry.key, node);
+			self.released.push(Released {
+				built: entry.built,
+				key: None,
+				instance: entry.instance,
+			});
+		}
 	}
 
 	fn build_missing(&mut self, root: IrNodeId, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
@@ -347,7 +413,7 @@ impl Executor {
 				continue;
 			}
 
-			let key = self.instance_key(compiled, documents, node)?;
+			let key = instance_key(compiled, documents, node, |input| self.key(input))?;
 			let instance = self.pooled_instance(key, compiled, documents, node, pool)?;
 			for input in compiled.inputs(node) {
 				if let Some(entry) = self.entries.get_mut(input) {
@@ -393,7 +459,7 @@ impl Executor {
 			self.unindex_key(entry.key, node);
 			self.released.push(Released {
 				built: entry.built,
-				key: entry.key,
+				key: Some(entry.key),
 				instance: entry.instance,
 			});
 			self.sources.remove(&node);
@@ -426,15 +492,15 @@ impl Executor {
 		compiled: &CompiledGraph,
 		documents: &impl DocumentSnapshots,
 		node: IrNodeId,
-		previous_key: InstanceKey,
 		key: InstanceKey,
+		pooled: PooledInstance,
 		pool: &mut InstancePool,
 	) -> Result<(), BuildError> {
 		let value = match compiled.node(node).kind {
 			IrNodeKind::Parameter(parameter) => Some(parameter_value(compiled, documents, node, parameter)?.clone()),
 			_ => None,
 		};
-		let Some(pooled) = pool.rekey(previous_key, key) else { return Ok(()) };
+		let pooled = pool.put(key, pooled);
 
 		match (value, &pooled.value) {
 			(Some(value), Some(lock)) => *lock.write().unwrap_or_else(PoisonError::into_inner) = value,
@@ -466,7 +532,7 @@ impl Executor {
 		let mut keys = Vec::with_capacity(self.released.len());
 		while let Some(Released { key, instance, .. }) = self.released.pop() {
 			drop(instance);
-			keys.push(key);
+			keys.extend(key);
 		}
 		keys
 	}
@@ -536,32 +602,10 @@ impl Executor {
 		Ok(Built { instance, value: None })
 	}
 
-	fn instance_key(&self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId) -> Result<InstanceKey, BuildError> {
-		let ir_node = compiled.node(node);
-		if let IrNodeKind::Parameter(parameter) = ir_node.kind {
-			let value = parameter_value(compiled, documents, node, parameter)?;
-			return Ok(InstanceKey(ContentHash::of(&("Parameter", ir_node.ty, value.hash_code())).0[0]));
-		}
-		self.key_from_inputs(compiled, node)
-	}
-
-	fn key_from_inputs(&self, compiled: &CompiledGraph, node: IrNodeId) -> Result<InstanceKey, BuildError> {
-		let mut hasher = ContentHasher::default();
-		let ir_node = compiled.node(node);
-		match ir_node.kind {
-			IrNodeKind::Proto { implementation, .. } => ("Proto", implementation, ir_node.ty).hash(&mut hasher),
-			IrNodeKind::Parameter(_) | IrNodeKind::Constant(_) | IrNodeKind::Reflection(_) => compiled.content_hash(node).hash(&mut hasher),
-		}
-		for &input in compiled.inputs(node) {
-			self.key(input).ok_or(BuildError::MissingInput(input))?.hash(&mut hasher);
-		}
-		Ok(InstanceKey(hasher.finish_content().0[0]))
-	}
-
 	fn clear(&mut self) {
 		self.released.extend(self.entries.drain().map(|(_, entry)| Released {
 			built: entry.built,
-			key: entry.key,
+			key: Some(entry.key),
 			instance: entry.instance,
 		}));
 		self.exports.clear();
@@ -570,6 +614,28 @@ impl Executor {
 		self.nodes_by_key.clear();
 		self.sources.clear();
 	}
+}
+
+fn instance_key(compiled: &CompiledGraph, documents: &impl DocumentSnapshots, node: IrNodeId, key_of: impl Fn(IrNodeId) -> Option<InstanceKey>) -> Result<InstanceKey, BuildError> {
+	let ir_node = compiled.node(node);
+	if let IrNodeKind::Parameter(parameter) = ir_node.kind {
+		let value = parameter_value(compiled, documents, node, parameter)?;
+		return Ok(InstanceKey(ContentHash::of(&("Parameter", ir_node.ty, value.hash_code())).0[0]));
+	}
+	key_from_inputs(compiled, node, key_of)
+}
+
+fn key_from_inputs(compiled: &CompiledGraph, node: IrNodeId, key_of: impl Fn(IrNodeId) -> Option<InstanceKey>) -> Result<InstanceKey, BuildError> {
+	let mut hasher = ContentHasher::default();
+	let ir_node = compiled.node(node);
+	match ir_node.kind {
+		IrNodeKind::Proto { implementation, .. } => ("Proto", implementation, ir_node.ty).hash(&mut hasher),
+		IrNodeKind::Parameter(_) | IrNodeKind::Constant(_) | IrNodeKind::Reflection(_) => compiled.content_hash(node).hash(&mut hasher),
+	}
+	for &input in compiled.inputs(node) {
+		key_of(input).ok_or(BuildError::MissingInput(input))?.hash(&mut hasher);
+	}
+	Ok(InstanceKey(hasher.finish_content().0[0]))
 }
 
 fn parameter_value<'documents>(

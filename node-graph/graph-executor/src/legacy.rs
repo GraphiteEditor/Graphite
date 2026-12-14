@@ -12,7 +12,6 @@ use preprocessor::Preprocessor;
 use std::error::Error;
 use std::sync::Arc;
 
-/// The preprocessor, the proto network compiler and the interpreted executor.
 pub struct LegacyGraphExecutor {
 	executor: DynamicExecutor,
 	preprocessor: Preprocessor,
@@ -24,7 +23,6 @@ struct LegacyGraph {
 	current: Option<OutputHandle>,
 	previous: Option<OutputHandle>,
 	compiled_network: Option<NodeNetwork>,
-	/// The document last given with the deltas applied since, before the overlay prepares it for compiling.
 	document: Option<NodeNetwork>,
 }
 
@@ -102,7 +100,6 @@ impl GraphExecutor for LegacyGraphExecutor {
 		self.compile(graph, prepared, host)
 	}
 
-	/// Recompiles the whole document, since this executor can only compile whole networks.
 	fn apply_deltas(&mut self, graph: &GraphHandle, deltas: &[RuntimeDelta], overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError> {
 		let Some(document) = self.graphs.get_mut(graph).and_then(|state| state.document.as_mut()) else {
 			return Err(CompileError::Message("The graph was never given a document".to_string()));

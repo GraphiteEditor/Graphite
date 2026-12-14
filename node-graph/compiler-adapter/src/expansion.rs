@@ -5,22 +5,17 @@ use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
-/// Replaces nodes implemented by an identifier with a network, such as the node followed by a cache.
 pub trait NodeExpansion {
-	/// The network replacing nodes implemented by `identifier`, or `None` to keep them as they are.
 	fn expansion(&self, identifier: &str) -> Option<Expansion>;
 }
 
-/// A network reading the replaced node's inputs as imports and providing its outputs as exports.
 pub struct Expansion {
 	pub nodes: Vec<(NodeId, NodeDescription)>,
 	pub exports: Vec<InputDescription>,
 }
 
-/// Forwards every change to `sink`, implementing nodes through the networks `expander` replaces them with.
 pub struct Expanding<'a, Sink: ?Sized, Expander: ?Sized> {
 	sink: &'a mut Sink,
 	expander: &'a Expander,
@@ -109,10 +104,6 @@ impl<Sink: GraphSink + ?Sized, Expander: NodeExpansion + ?Sized> GraphSink for E
 	fn set_visibility(&mut self, network: NetworkLocation, node: NodeId, visible: bool) -> Result<(), SinkError> {
 		self.sink.set_visibility(network, node, visible)
 	}
-
-	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
-		self.sink.set_call_argument(network, node, call_argument)
-	}
 }
 
 struct CachedNode {
@@ -121,7 +112,6 @@ struct CachedNode {
 	outputs: Option<DestructureMetadata>,
 }
 
-/// Forwards the input of passthrough nodes, follows nodes flagged `memoize` with a cache, and splits nodes returning several outputs into one export per field.
 pub struct RegistryExpansion {
 	cached_nodes: FxHashMap<String, CachedNode>,
 }

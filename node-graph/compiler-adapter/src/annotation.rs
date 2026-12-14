@@ -4,16 +4,12 @@ use core_types::{NodeCompileMetadata, ProtoNodeIdentifier};
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
-/// Provides the compile metadata of nodes whose descriptions carry none of their own.
 pub trait NodeAnnotation {
-	/// The compile metadata of nodes implemented by `identifier`, or `None` to leave their descriptions as they are.
 	fn compile_metadata(&self, identifier: &str) -> Option<CompileMetadataDescription>;
 }
 
-/// Forwards every change to `sink`, filling in the compile metadata `annotator` provides for nodes without their own.
 pub struct Annotating<'a, Sink: ?Sized, Annotator: ?Sized> {
 	sink: &'a mut Sink,
 	annotator: &'a Annotator,
@@ -81,13 +77,8 @@ impl<Sink: GraphSink + ?Sized, Annotator: NodeAnnotation + ?Sized> GraphSink for
 	fn set_visibility(&mut self, network: NetworkLocation, node: NodeId, visible: bool) -> Result<(), SinkError> {
 		self.sink.set_visibility(network, node, visible)
 	}
-
-	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
-		self.sink.set_call_argument(network, node, call_argument)
-	}
 }
 
-/// Annotates nodes with the context features, constant inputs and flags their registry metadata declares.
 pub struct RegistryAnnotation {
 	compile_metadata: FxHashMap<String, NodeCompileMetadata>,
 }

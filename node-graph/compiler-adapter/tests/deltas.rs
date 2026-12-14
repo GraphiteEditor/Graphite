@@ -20,7 +20,6 @@ const INLINE: NodeId = NodeId(3);
 const DEFINED: NodeId = NodeId(4);
 const DEFINITION: NetworkId = NetworkId(10);
 
-/// More inputs than any node in these documents declares, so every input a store gives a node is compared.
 const MAX_INPUTS: u32 = 16;
 
 fn rules() -> ImportRules {
@@ -74,7 +73,6 @@ fn qr_code_inputs(count: usize) -> Vec<NodeInput> {
 	inputs
 }
 
-/// An inline network holding another, whose innermost node reads `deep_value`.
 fn nested_inline(deep_value: f64) -> NodeNetwork {
 	let deep = network(
 		vec![(NodeId(30), proto("test::Deep", vec![NodeInput::import(concrete!(f64), 0), number(deep_value)]))],
@@ -89,7 +87,6 @@ fn nested_inline(deep_value: f64) -> NodeNetwork {
 	)
 }
 
-/// A document with a node padded on import, a plain node, a node holding nested inline networks and one implemented by a table entry.
 fn document() -> NodeNetwork {
 	let mut document = network(
 		vec![
@@ -123,7 +120,6 @@ fn document() -> NodeNetwork {
 	document
 }
 
-/// What a store holds for a document: the hashes of its structure, which leave values out, and every value its networks can hold.
 #[derive(Debug, PartialEq)]
 struct Fingerprint {
 	hashes: Vec<Option<ContentHash>>,
@@ -153,7 +149,6 @@ fn fingerprint(store: &mut Store, document: &NodeNetwork) -> Fingerprint {
 	}
 }
 
-/// Every input and export cell of the network at `location` and of the inline networks its nodes hold, lifted where an import puts them.
 fn value_cells(location: NetworkLocation, network: &NodeNetwork, cells: &mut Vec<ValueCell>) {
 	for (&id, node) in &network.nodes {
 		let node = (graphene_compiler::ids::NodeId(id.0), node);
@@ -172,13 +167,10 @@ fn value_cells(location: NetworkLocation, network: &NodeNetwork, cells: &mut Vec
 	cells.extend((0..export_count).map(|index| ValueCell::Export { network: location, index }));
 }
 
-/// Applies `deltas` to `before` imported into a store, returning the changed document along with whether the store holds what a fresh import of it does.
 fn apply(before: NodeNetwork, deltas: &[RuntimeDelta]) -> (NodeNetwork, bool) {
 	apply_overlaid(before, Overlay::default(), deltas, Overlay::default())
 }
 
-/// Applies `deltas` to `before` imported into a store with `overlay`, then switches to `then_overlay`,
-/// returning the changed document along with whether the store holds what a fresh import of it with `then_overlay` does.
 fn apply_overlaid(before: NodeNetwork, overlay: Overlay, deltas: &[RuntimeDelta], then_overlay: Overlay) -> (NodeNetwork, bool) {
 	let rules = rules();
 
@@ -356,7 +348,7 @@ fn a_write_to_an_input_dropped_on_import_changes_nothing() {
 }
 
 #[test]
-fn visibility_and_call_arguments_change_in_place() {
+fn visibility_and_call_arguments_change() {
 	assert_applies_like_an_import(&[
 		RuntimeDelta::SetVisibility {
 			network: None,
@@ -366,6 +358,11 @@ fn visibility_and_call_arguments_change_in_place() {
 		RuntimeDelta::SetCallArgument {
 			network: Some(DEFINITION),
 			node_id: NodeId(40),
+			call_argument: concrete!(f64),
+		},
+		RuntimeDelta::SetCallArgument {
+			network: None,
+			node_id: INLINE,
 			call_argument: concrete!(f64),
 		},
 	]);
@@ -410,6 +407,11 @@ fn a_wrapped_node_follows_the_deltas_written_to_it() {
 		RuntimeDelta::SetCallArgument {
 			network: None,
 			node_id: CONSUMER,
+			call_argument: concrete!(f64),
+		},
+		RuntimeDelta::SetCallArgument {
+			network: None,
+			node_id: INLINE,
 			call_argument: concrete!(f64),
 		},
 		RuntimeDelta::ReplaceNode {

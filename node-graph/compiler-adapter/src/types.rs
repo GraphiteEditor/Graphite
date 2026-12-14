@@ -31,7 +31,6 @@ pub(crate) fn value_type(value: &TaggedValue) -> TypeHandle {
 	*types_by_variant.entry(variant).or_insert_with(|| type_handle(&value.ty()))
 }
 
-/// Turns compiled types back into runtime types, keeping the type IDs of the concrete types the registry knows.
 #[derive(Default)]
 pub struct RuntimeTypes {
 	concrete: FxHashMap<Cow<'static, str>, TypeDescriptor>,

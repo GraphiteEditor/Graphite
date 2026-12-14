@@ -65,7 +65,7 @@ impl CompileCache {
 	#[must_use]
 	pub fn inputs(&self, node: IrNodeId) -> &[IrNodeId] {
 		let arena = self.builder.arena();
-		arena.inputs(arena.node(node))
+		arena.get(node).map_or(&[], |node| arena.inputs(node))
 	}
 
 	#[must_use]

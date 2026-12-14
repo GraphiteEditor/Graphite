@@ -60,7 +60,6 @@ struct LoweredStore {
 #[derive(Default)]
 pub(crate) struct SlotCache {
 	paths: FxHashMap<(InstancePathId, NodeId), InstancePathId>,
-	/// The parent of each instance path and the node it was entered through, which is left out of its document path if it sits in a network that collapses paths.
 	parents: Vec<(InstancePathId, NodeId, bool)>,
 	instances: FxHashMap<InstanceKey, InstanceImports>,
 	slots: FxHashMap<SlotKey, Slot>,

@@ -3,9 +3,8 @@
 #[cfg(test)]
 mod tests;
 
-use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::ids::{DocumentId, Link};
-use graphene_compiler::link::{DocumentSnapshots, LinkedTargets};
+use graphene_compiler::link::{DocumentSnapshots, LinkedNetwork, LinkedTargets};
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler::{Snapshot, Store};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -38,10 +37,10 @@ impl DocumentSnapshots for WorkspaceSnapshot<'_> {
 	}
 }
 
-struct RefreshedTargets<'a>(&'a FxHashMap<Link, ContentHash>);
+struct RefreshedTargets<'a>(&'a FxHashMap<Link, LinkedNetwork>);
 
 impl LinkedTargets for RefreshedTargets<'_> {
-	fn network_hash(&self, link: Link) -> Option<ContentHash> {
+	fn linked_network(&self, link: Link) -> Option<LinkedNetwork> {
 		self.0.get(&link).copied()
 	}
 }
@@ -76,8 +75,8 @@ impl Workspace {
 
 			let snapshot = store.snapshot(&RefreshedTargets(&refreshed_targets));
 			for &link in targets.iter().filter(|link| link.document == id) {
-				if let Some(hash) = snapshot.network_hash(link.network) {
-					refreshed_targets.insert(link, hash);
+				if let Some(target) = snapshot.linked_network(link.network) {
+					refreshed_targets.insert(link, target);
 				}
 			}
 			self.stores.insert(id, store);

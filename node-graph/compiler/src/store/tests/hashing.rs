@@ -1,6 +1,6 @@
 use super::*;
 use crate::ids::{DocumentId, HashTarget, Link, ValueCell};
-use crate::link::{LinkedTargets, NoLinks};
+use crate::link::{LinkedNetwork, LinkedTargets, NoLinks};
 use crate::store::value_log::VALUE_LOG_CAPACITY;
 
 const ROOT: NetworkLocation = NetworkLocation::Root;
@@ -79,20 +79,22 @@ fn rehashed_since(store: &mut Store, target: HashTarget, seen: Generation) -> bo
 fn replacing_a_node_records_its_changed_values() {
 	let mut store = Store::default();
 	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	let seen = generation(&mut store);
 
 	store.replace_node(ROOT, NodeId(1), proto_node("Value", vec![number(2.)])).unwrap();
 
-	assert_eq!(values_changed_since(&mut store, Generation::default()), Some(vec![input_cell(1, 0)]));
+	assert_eq!(values_changed_since(&mut store, seen), Some(vec![input_cell(1, 0)]));
 }
 
 #[test]
 fn an_export_value_edit_records_its_cell() {
 	let mut store = Store::default();
 	store.set_export(ROOT, 0, Some(number(1.))).unwrap();
+	let seen = generation(&mut store);
 
 	store.set_export(ROOT, 0, Some(number(2.))).unwrap();
 
-	assert_eq!(values_changed_since(&mut store, Generation::default()), Some(vec![ValueCell::Export { network: ROOT, index: 0 }]));
+	assert_eq!(values_changed_since(&mut store, seen), Some(vec![ValueCell::Export { network: ROOT, index: 0 }]));
 }
 
 #[test]
@@ -131,6 +133,44 @@ fn an_overflowing_value_log_asks_for_a_full_rescan() {
 
 	assert_eq!(values_changed_since(&mut store, seen), None);
 	assert_eq!(values_changed_since(&mut store, current), Some(Vec::new()));
+}
+
+#[test]
+fn a_value_set_after_a_node_input_records_its_cell() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node("Value", vec![number(3.)])).unwrap();
+	let seen = generation(&mut store);
+
+	store.set_input(ROOT, NodeId(1), 0, reads(2)).unwrap();
+	store.set_input(ROOT, NodeId(1), 0, number(2.)).unwrap();
+
+	assert_eq!(values_changed_since(&mut store, seen), Some(vec![input_cell(1, 0)]));
+}
+
+#[test]
+fn a_node_added_again_with_another_value_records_its_cell() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
+	let seen = generation(&mut store);
+
+	store.remove_node(ROOT, NodeId(1)).unwrap();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![number(2.)])).unwrap();
+
+	assert_eq!(values_changed_since(&mut store, seen), Some(vec![input_cell(1, 0)]));
+}
+
+#[test]
+fn an_export_value_set_after_a_node_export_records_its_cell() {
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Value", vec![])).unwrap();
+	store.set_export(ROOT, 0, Some(number(1.))).unwrap();
+	let seen = generation(&mut store);
+
+	store.set_export(ROOT, 0, Some(reads(1))).unwrap();
+	store.set_export(ROOT, 0, Some(number(2.))).unwrap();
+
+	assert_eq!(values_changed_since(&mut store, seen), Some(vec![ValueCell::Export { network: ROOT, index: 0 }]));
 }
 
 #[test]
@@ -310,8 +350,8 @@ fn a_scope_injection_reaches_its_implementer() {
 struct FixedLinkedHash(ContentHash);
 
 impl LinkedTargets for FixedLinkedHash {
-	fn network_hash(&self, _link: Link) -> Option<ContentHash> {
-		Some(self.0)
+	fn linked_network(&self, _link: Link) -> Option<LinkedNetwork> {
+		Some(linked_network_with_hash(self.0))
 	}
 }
 

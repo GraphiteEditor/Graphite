@@ -24,7 +24,6 @@ impl<'s> Lowering<'_, 's> {
 		let parent = self.instance(task.instance);
 		let parent_path = parent.key.path;
 
-		// A network that collapses paths reports everything in it at the path of the node holding it, the networks its own nodes hold included
 		let shown = !parent.source.snapshot.collapses_paths(parent.source.location);
 		let (path, path_segment) = if transparent {
 			(parent_path, None)

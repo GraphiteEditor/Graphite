@@ -5,7 +5,6 @@ pub mod content_hash;
 pub mod delta;
 pub mod description;
 pub mod ids;
-pub mod link;
 pub mod registry;
 pub mod sink;
 pub mod types;

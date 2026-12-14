@@ -12,7 +12,6 @@ use graphene_compiler::description::{ImplementationDescription, ScopeInjection};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 
-/// The registry's rules that bring graph changes in line with the nodes it implements, applied as sink middleware.
 pub struct ImportRules {
 	pub padding: RegistryInputPadding,
 	pub expansion: RegistryExpansion,
@@ -31,7 +30,6 @@ impl ImportRules {
 		}
 	}
 
-	/// Runs `edit` on `sink` wrapped in every rule, in the order padding, expansion, annotation.
 	pub fn apply<Output>(&self, sink: &mut (impl GraphSink + ?Sized), edit: impl FnOnce(&mut dyn GraphSink) -> Output) -> Output {
 		let mut annotating = Annotating::new(sink, &self.annotation);
 		let mut expanding = Expanding::new(&mut annotating, &self.expansion);
@@ -136,7 +134,6 @@ impl<'a, Sink: GraphSink + ?Sized> Importer<'a, Sink> {
 	}
 }
 
-/// The ID an inline network held by the node `id` at `location` is lifted to, the same at every import.
 #[must_use]
 pub fn lifted_network(location: NetworkLocation, id: NodeId) -> NetworkId {
 	NetworkId(ContentHash::of(&("Inline network", location, id)).0[0])

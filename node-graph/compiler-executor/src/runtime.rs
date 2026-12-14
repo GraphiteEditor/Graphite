@@ -50,9 +50,7 @@ pub struct LocatedError {
 
 #[derive(Debug)]
 pub enum ApplyError {
-	/// The document was never imported, or was edited through its sink since, so there is no network the deltas follow on from.
 	NotImported,
-	/// Importing the document again after a delta failed to apply also failed.
 	Reimport(SinkError),
 }
 
@@ -69,11 +67,8 @@ struct OpenDocument {
 	handle: Weak<DocumentId>,
 	environment: Option<DocumentId>,
 	changed: bool,
-	/// Whether nodes may have left the document since its types were last recorded.
 	nodes_may_be_gone: bool,
-	/// The network last imported along with the deltas applied since, which is `None` once the store was edited some other way.
 	imported: Option<ImportedDocument>,
-	/// The overlay the document is compiled with, kept for when it is imported again.
 	overlay: Overlay,
 	executor: Executor,
 	output: Result<IrNodeId, UpdateError>,
@@ -111,6 +106,14 @@ impl GraphRuntime {
 		runtime.workspace.set_host(Some(HOST));
 		runtime.set_host_values(host)?;
 		Ok(runtime)
+	}
+
+	#[must_use]
+	pub fn with_flush_threshold(self, flush_threshold: usize) -> Self {
+		Self {
+			cache: self.cache.with_flush_threshold(flush_threshold),
+			..self
+		}
 	}
 
 	pub fn set_host_values(&mut self, host: HostValues) -> Result<(), SinkError> {
@@ -187,7 +190,6 @@ impl GraphRuntime {
 		Ok(())
 	}
 
-	/// Applies the deltas written to the document since it was imported, importing it again from the network they lead to if one fails to apply.
 	pub fn apply_deltas(&mut self, document: &DocumentHandle, deltas: &[RuntimeDelta]) -> Result<(), ApplyError> {
 		let id = *document.0;
 		let Some(mut imported) = self.documents.get_mut(&id).and_then(|open| open.imported.take()) else {
@@ -208,7 +210,6 @@ impl GraphRuntime {
 			}
 		});
 
-		// The failed delta still reached the network, which only lacks the ones after it
 		if let Some((position, error)) = failure {
 			log::warn!("Importing the document again since {:?} failed to apply: {error}", deltas[position]);
 			let mut network = imported.into_network();
@@ -222,7 +223,6 @@ impl GraphRuntime {
 		Ok(())
 	}
 
-	/// Replaces the document with `network` compiled with `overlay` from now on.
 	pub fn replace_document_with_overlay(&mut self, document: &DocumentHandle, network: &NodeNetwork, overlay: Overlay) -> Result<(), SinkError> {
 		if let Some(open) = self.documents.get_mut(&*document.0) {
 			open.overlay = overlay;
@@ -230,13 +230,11 @@ impl GraphRuntime {
 		self.replace_document(document, network)
 	}
 
-	/// The network the document was last imported from with the deltas applied since, unless it was edited through its sink.
 	#[must_use]
 	pub fn document_network(&self, document: &DocumentHandle) -> Option<&NodeNetwork> {
 		self.documents.get(&*document.0)?.imported.as_ref().map(ImportedDocument::network)
 	}
 
-	/// Compiles the document with `overlay` from now on, restating only what it changes if the document was imported.
 	pub fn set_overlay(&mut self, document: &DocumentHandle, overlay: Overlay) -> Result<(), ApplyError> {
 		let id = *document.0;
 		let Some(open) = self.documents.get_mut(&id) else { return Ok(()) };
@@ -256,7 +254,6 @@ impl GraphRuntime {
 		Ok(())
 	}
 
-	/// Edits the document through its sink, after which deltas no longer apply to it until it is replaced.
 	pub fn edit_document<Output>(&mut self, document: &DocumentHandle, edit: impl FnOnce(&mut dyn GraphSink) -> Output) -> Output {
 		let id = *document.0;
 		if let Some(open) = self.documents.get_mut(&id) {
@@ -271,6 +268,18 @@ impl GraphRuntime {
 	pub fn update(&mut self) {
 		self.release_dropped_documents();
 
+		let arena_generation = self.cache.arena_generation();
+		self.compile_changed_documents();
+
+		if self.cache.arena_generation() != arena_generation {
+			for document in self.documents.values_mut() {
+				document.changed = true;
+			}
+			self.compile_changed_documents();
+		}
+	}
+
+	fn compile_changed_documents(&mut self) {
 		let snapshot = self.workspace.refresh();
 		for (&id, document) in self.documents.iter_mut().filter(|(_, document)| document.changed) {
 			let compiled = compile(document.environment.unwrap_or(id), &snapshot, &mut self.cache);
@@ -401,7 +410,6 @@ impl GraphRuntime {
 		id
 	}
 
-	/// Marks the document as changed, keeping `imported` to apply later deltas to.
 	fn changed_structure(&mut self, id: DocumentId, imported: ImportedDocument, nodes_may_be_gone: bool) {
 		if let Some(document) = self.documents.get_mut(&id) {
 			document.changed = true;
@@ -442,7 +450,6 @@ impl GraphRuntime {
 	}
 }
 
-/// The types of the protos lowered for `document`, leaving out the overlay's `writer`, which reports at the path of the node it wraps.
 fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &RuntimeRegistry, writer: &str) -> FxHashMap<TypedPath, NodeTypes> {
 	let types = &registry.types;
 	let context = types.runtime_type(registry.description.context);
@@ -463,8 +470,6 @@ fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &Run
 	reported
 }
 
-/// Records the types `reported` for the protos lowered this compile, dropping those of the protos outside `alive` when it is given.
-/// A compile lowers only what changed, so whether a proto is gone is read from every proto still in the document instead.
 fn record_types(document: &mut OpenDocument, reported: FxHashMap<TypedPath, NodeTypes>, alive: Option<FxHashSet<TypedPath>>, type_changes: &mut FxHashMap<TypedPath, Option<NodeTypes>>) {
 	if let Some(alive) = alive {
 		let removed: Vec<TypedPath> = document.types.keys().filter(|path| !alive.contains(*path)).cloned().collect();
@@ -493,8 +498,6 @@ fn located_error(error: &CompileError, compiled: &CompiledGraph, snapshot: &Work
 	LocatedError { path, identifier, kind: error.kind }
 }
 
-/// Whether `delta` can take proto nodes out of `document`, the network before it applies.
-/// Only a value replacing a value leaves every node connected as it was.
 fn may_remove_nodes(delta: &RuntimeDelta, document: &NodeNetwork) -> bool {
 	match delta {
 		RuntimeDelta::AddNetwork { .. } | RuntimeDelta::AddNode { .. } | RuntimeDelta::SetCallArgument { .. } => false,
@@ -506,7 +509,6 @@ fn may_remove_nodes(delta: &RuntimeDelta, document: &NodeNetwork) -> bool {
 	}
 }
 
-/// The paths of every proto node of the document `id` compiled within the document `root`.
 fn proto_paths(cache: &CompileCache, snapshot: &WorkspaceSnapshot, root: DocumentId, id: DocumentId) -> FxHashSet<TypedPath> {
 	let paths = cache.proto_paths(snapshot, root, id).into_values().flatten();
 	paths.map(|path| path.iter().map(|node| DocumentNodeId(node.0)).collect()).collect()

@@ -15,7 +15,6 @@ use std::borrow::Cow;
 use std::error::Error;
 use std::sync::Arc;
 
-/// The incremental compiler and its executor, created with the host values of the first compile.
 #[derive(Default)]
 pub struct GraphRuntimeExecutor {
 	runtime: Option<GraphRuntime>,
@@ -40,14 +39,12 @@ impl GraphRuntimeExecutor {
 }
 
 impl GraphRuntimeExecutor {
-	/// The runtime with `host`'s values and the document compiled into `graph`, creating either on first use.
 	fn runtime_document(&mut self, graph: &GraphHandle, host: &HostValues) -> Result<(&mut GraphRuntime, DocumentHandle), CompileError> {
 		self.graphs.release_dropped();
 		let runtime = match &mut self.runtime {
 			Some(runtime) => runtime,
 			empty => empty.insert(GraphRuntime::new(host.clone()).map_err(message)?),
 		};
-		// A runtime just created with these host values already has them
 		runtime.set_host_values(host.clone()).map_err(message)?;
 
 		let state = self
@@ -63,7 +60,6 @@ impl GraphRuntimeExecutor {
 	}
 }
 
-/// Compiles what changed in the runtime's documents, giving back the warnings of `document` or why it failed.
 fn compiled(runtime: &mut GraphRuntime, document: &DocumentHandle) -> Result<GraphErrors, CompileError> {
 	runtime.update();
 
@@ -149,7 +145,6 @@ impl GraphExecutor for GraphRuntimeExecutor {
 		let (runtime, document) = self.runtime_document(graph, host)?;
 		runtime.apply_deltas(&document, deltas).map_err(message)?;
 
-		// Which nodes the writers wrap depends on the whole network, so it's worked out again once the deltas are in
 		let network = runtime.document_network(&document).ok_or_else(|| CompileError::Message("The document was not imported".to_string()))?;
 		let compiler_overlay = overlay.compiler_overlay(network);
 		runtime.set_overlay(&document, compiler_overlay).map_err(message)?;

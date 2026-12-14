@@ -2,7 +2,7 @@ use super::*;
 use crate::content_hash::ContentHash;
 use crate::description::ValueDescription;
 use crate::ids::{DocumentId, HashTarget, Link};
-use crate::link::LinkedTargets;
+use crate::link::{LinkedNetwork, LinkedTargets};
 use crate::store::graph::{HashContext, RehashOrder};
 use std::sync::Arc;
 
@@ -35,8 +35,8 @@ impl Random {
 struct LinkedTarget(u64);
 
 impl LinkedTargets for LinkedTarget {
-	fn network_hash(&self, _link: Link) -> Option<ContentHash> {
-		(self.0 != 0).then_some(ContentHash([self.0, 0]))
+	fn linked_network(&self, _link: Link) -> Option<LinkedNetwork> {
+		(self.0 != 0).then(|| linked_network_with_hash(ContentHash([self.0, 0])))
 	}
 }
 

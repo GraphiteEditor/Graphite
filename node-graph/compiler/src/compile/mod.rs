@@ -81,6 +81,11 @@ impl CompileCache {
 		}
 	}
 
+	#[must_use]
+	pub fn arena_generation(&self) -> u64 {
+		self.arena_generation
+	}
+
 	pub fn release(&mut self, store: &Store) {
 		self.translations.remove(&store.id());
 		self.slots_by_root.remove(&store.id());

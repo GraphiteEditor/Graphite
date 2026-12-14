@@ -10,9 +10,8 @@ use crate::content_hash::ContentHash;
 use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, StoreId, ValueCell, ValueRole, ValueSlot};
 use crate::interner::Interner;
-use crate::link::LinkedTargets;
+use crate::link::{LinkedNetwork, LinkedTargets};
 use crate::sink::{GraphSink, SinkError};
-use crate::types::TypeHandle;
 use graph::{Graph, HashContext};
 use network::{CompileMetadata, NodeAttributes};
 use std::any::Any;
@@ -54,6 +53,16 @@ impl<'store> Snapshot<'store> {
 	#[must_use]
 	pub fn network_hash(&self, location: NetworkLocation) -> Option<ContentHash> {
 		self.store.graph.network(location).ok()?.hash
+	}
+
+	#[must_use]
+	pub fn linked_network(&self, location: NetworkLocation) -> Option<LinkedNetwork> {
+		let network = self.store.graph.network(location).ok()?;
+		Some(LinkedNetwork {
+			hash: network.hash?,
+			store: self.store.id,
+			rehashed_at: network.rehashed_at,
+		})
 	}
 
 	#[must_use]
@@ -303,11 +312,5 @@ impl GraphSink for Store {
 
 	fn set_visibility(&mut self, location: NetworkLocation, id: NodeId, visible: bool) -> Result<(), SinkError> {
 		self.graph.edit_attributes(location, id, |attributes| attributes.visible = visible)
-	}
-
-	fn set_call_argument(&mut self, location: NetworkLocation, id: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
-		self.graph.node(location, id)?;
-
-		self.graph.edit_attributes(location, id, |attributes| attributes.call_argument = call_argument)
 	}
 }

@@ -15,7 +15,7 @@ pub(crate) struct HashContext<'a> {
 
 impl HashContext<'_> {
 	fn linked_network(&self, link: Link) -> ContentHash {
-		self.linked.network_hash(link).unwrap_or_else(missing)
+		self.linked.linked_network(link).map_or_else(missing, |target| target.hash)
 	}
 
 	fn identifier(&self, id: IdentifierId) -> ContentHash {

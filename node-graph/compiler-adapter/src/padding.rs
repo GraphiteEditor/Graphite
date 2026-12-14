@@ -6,18 +6,13 @@ use graph_craft::document::{DocumentNodeMetadata, NodeInput};
 use graphene_compiler::description::{ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
-/// Provides the inputs nodes currently declare, so nodes saved with fewer or more inputs can be brought in line.
 pub trait InputPadding {
-	/// How many inputs nodes implemented by `identifier` declare, or `None` to leave their inputs as they are.
 	fn declared_input_count(&self, identifier: &str) -> Option<usize>;
-	/// The input at `index` that nodes implemented by `identifier` start out with.
 	fn declared_input(&self, identifier: &str, index: usize) -> Option<InputDescription>;
 }
 
-/// Forwards every change to `sink`, padding the inputs of added nodes with the declared ones they lack and dropping the ones beyond them.
 pub struct PadInputs<'a, Sink: ?Sized, Padding: ?Sized> {
 	sink: &'a mut Sink,
 	padding: &'a Padding,
@@ -83,13 +78,8 @@ impl<Sink: GraphSink + ?Sized, Padding: InputPadding + ?Sized> GraphSink for Pad
 	fn set_visibility(&mut self, network: NetworkLocation, node: NodeId, visible: bool) -> Result<(), SinkError> {
 		self.sink.set_visibility(network, node, visible)
 	}
-
-	fn set_call_argument(&mut self, network: NetworkLocation, node: NodeId, call_argument: TypeHandle) -> Result<(), SinkError> {
-		self.sink.set_call_argument(network, node, call_argument)
-	}
 }
 
-/// Declares the inputs of each registered node: each field's scope, reflection, or default value.
 pub struct RegistryInputPadding {
 	declared_inputs: FxHashMap<String, Vec<NodeInput>>,
 }

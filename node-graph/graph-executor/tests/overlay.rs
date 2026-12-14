@@ -31,7 +31,6 @@ fn open_demo(name: &str) -> (NodeNetwork, Vec<Vec<NodeId>>) {
 	(document.network, document.layers)
 }
 
-/// What a render shows: its SVG with the randomly generated IDs numbered in the order they appear, and the layers with click targets.
 #[derive(Debug, PartialEq, Eq)]
 struct Rendered {
 	svg: String,
