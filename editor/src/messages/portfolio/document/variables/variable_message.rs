@@ -1,6 +1,6 @@
 use crate::messages::prelude::*;
 use graph_craft::document::value::TaggedValue;
-use variable_types::{PaletteEntry, PaletteId, VariableEntry, VariableId};
+use variable_types::{PaletteEntry, PaletteId, VariableEntry, VariableId, parse_color_palette::ParsedPalette};
 
 #[impl_message(Message, DocumentMessage, Variable)]
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -17,4 +17,6 @@ pub enum VariableMessage {
 	SetPaletteColumns { id: PaletteId, columns: Option<u64> },
 	SetPalettePosition { id: PaletteId, position: Option<u64> },
 	RemovePalette { id: PaletteId },
+
+	LoadPalette { palette: ParsedPalette },
 }
