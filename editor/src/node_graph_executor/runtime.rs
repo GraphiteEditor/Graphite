@@ -419,7 +419,7 @@ impl NodeRuntime {
 			self.async_runtime().update_sources(self.executor.sources());
 		}
 
-		let context = graph_ui::render_config(&config, request.render_config).into_context();
+		let context = graph_ui::render_config(&config, request.render_config.clone()).into_context();
 		self.graph_ui_texture = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.executor.execute(&self.graph_ui_output, context))) {
 			Ok(Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 				data: RenderOutputType::Texture(frame),
@@ -486,7 +486,7 @@ impl NodeRuntime {
 	}
 
 	async fn run_export(&mut self, id: u64, render_config: RenderConfig, output: OutputHandle) {
-		let mut result = self.execute(&output, render_config);
+		let mut result = self.execute(&output, render_config.clone());
 		if matches!(result, ExecutionResult::Pending | ExecutionResult::Partial(_)) {
 			self.exports.push((id, render_config, output));
 			return;
@@ -588,7 +588,7 @@ impl NodeRuntime {
 				Some(RenderOutput { data, .. }) => match data {
 					RenderOutputType::Texture(_) => true,
 					RenderOutputType::Svg { .. } => request.render_config.export_format == ExportFormat::Raster,
-					RenderOutputType::Buffer { .. } => false,
+					RenderOutputType::Buffer { .. } | RenderOutputType::Pdf { .. } => false,
 				},
 				None => request.graph_ui_config.is_some(),
 			})
@@ -1151,6 +1151,60 @@ mod tests {
 			let center = image.data[(image.height / 2 * image.width + image.width / 2) as usize];
 			assert_eq!(center, Color::WHITE, "the export in {render_mode:?} should show the rectangle's fill");
 		}
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_saves_a_pdf_document() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		send_export(&mut editor, FileType::Pdf);
+		editor.runtime.update();
+		editor.runtime.run().await;
+
+		let saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+			FrontendMessage::TriggerSaveFile { name, content, .. } => Some((name, content)),
+			_ => None,
+		});
+		let Some((name, content)) = saved else { panic!("the export should save a file") };
+
+		assert!(name.ends_with(".pdf"), "the file should be named as a PDF: {name}");
+		assert!(content.starts_with(b"%PDF-"), "the file should hold a PDF document");
+	}
+
+	#[tokio::test]
+	async fn a_pdf_export_draws_effects_as_images_the_gpu_renders() {
+		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+		use graphene_std::blending_nodes::effects::drop_shadow;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
+		let node_type = DefinitionIdentifier::ProtoNode(drop_shadow::IDENTIFIER);
+		editor.handle_message(NodeGraphMessage::CreateNodeInLayerWithTransaction { node_type, layer }).await;
+
+		// The export waits for the render node to read the image of the shadowed rectangle back into the PDF
+		send_export(&mut editor, FileType::Pdf);
+		let mut saved = None;
+		for _ in 0..100 {
+			editor.runtime.update();
+			editor.runtime.run().await;
+			saved = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerSaveFile { content, .. } => Some(content),
+				_ => None,
+			});
+			if saved.is_some() {
+				break;
+			}
+		}
+		let Some(saved) = saved else { panic!("the export never finished") };
+
+		assert!(saved.starts_with(b"%PDF-"), "the file should hold a PDF document");
+		let embeds_image = saved.windows(b"/Subtype/Image".len()).any(|window| window == b"/Subtype/Image");
+		assert!(embeds_image, "the shadowed rectangle should be an image the GPU rendered");
 	}
 
 	#[tokio::test]

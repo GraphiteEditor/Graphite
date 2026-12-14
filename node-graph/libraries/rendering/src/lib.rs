@@ -1,5 +1,7 @@
+pub mod backend;
 pub mod convert_usvg_path;
 pub mod deferred_image;
+pub mod pdf;
 pub mod render_ext;
 mod renderer;
 mod svg_backdrop;
