@@ -13,8 +13,8 @@ use glam::{DAffine2, DMat2, DVec2};
 use graph_craft::document::value::TaggedValue;
 use graphene_std::renderer::Quad;
 use graphene_std::vector::algorithms::util::pathseg_tangent;
-use graphene_std::vector::misc::{HandleId, ManipulatorPointId, dvec2_to_point, point_to_dvec2};
-use graphene_std::vector::{HandleExt, PointId, SegmentId, VectorGeometry, VectorModificationType};
+use graphene_std::vector::misc::{ManipulatorPointId, dvec2_to_point, point_to_dvec2};
+use graphene_std::vector::{PointId, SegmentId, VectorGeometry};
 use kurbo::{CubicBez, DEFAULT_ACCURACY, ParamCurve, ParamCurveDeriv, PathSeg, Shape};
 
 /// Names the open interaction after what a tool did to `count` layers, such as "Moved 2 Layers".
@@ -40,6 +40,20 @@ pub fn name_node_action(verb: &str, count: usize, layers: usize) -> DocumentMess
 /// Determines if a path should be extended. Goal in viewport space. Returns the path and if it is extending from the start, if applicable.
 pub fn should_extend(document: &DocumentMessageHandler, goal: DVec2, tolerance: f64, layers: impl Iterator<Item = LayerNodeIdentifier>) -> Option<(LayerNodeIdentifier, PointId, DVec2)> {
 	closest_point(document, goal, tolerance, layers, |_| false)
+}
+
+/// The anchor of any path that a point placed at a viewport position joins onto, with its position in its layer's space.
+/// Like every join onto what's already drawn, it's found within `SNAP_POINT_TOLERANCE` whether or not snapping is on.
+pub fn joined_anchor(document: &DocumentMessageHandler, viewport_position: DVec2) -> Option<(LayerNodeIdentifier, PointId, DVec2)> {
+	let paths = document.metadata().all_layers().filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]));
+	closest_point(document, viewport_position, crate::consts::SNAP_POINT_TOLERANCE, paths, |_| false)
+}
+
+/// Where a point placed at a viewport position lands, in viewport space: on its `joined_anchor`, or else where it was placed.
+pub fn landing_on_joined_anchor(document: &DocumentMessageHandler, viewport_position: DVec2) -> DVec2 {
+	joined_anchor(document, viewport_position).map_or(viewport_position, |(layer, _, position)| {
+		document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface).transform_point2(position)
+	})
 }
 
 /// Finds the endpoint of an open path closest to the goal (in viewport space) across the given layers, if one lies within the tolerance.
@@ -137,65 +151,6 @@ pub fn calculate_segment_angle(anchor: PointId, segment: SegmentId, vector: &Vec
 	};
 
 	required_handle.map(|handle| handle - anchor_position).and_then(|vector| DVec2::X.try_angle_to(vector))
-}
-
-pub fn keep_handles_smooth(handle: HandleId, anchor_position: DVec2, target_control_point: DVec2, vector: &VectorGeometry, layer: LayerNodeIdentifier, responses: &mut VecDeque<Message>) {
-	let Some(other_handle) = vector.other_smooth_handle(handle) else { return };
-	let Some(handle_position) = vector.position_of(other_handle.to_manipulator_point()) else {
-		return;
-	};
-	let Some(direction) = (anchor_position - target_control_point).try_normalize() else { return };
-
-	let new_relative_position = (handle_position - anchor_position).length() * direction;
-	let modification_type = other_handle.set_relative_position(new_relative_position);
-
-	responses.add(GraphOperationMessage::Vector { layer, modification_type });
-}
-
-pub fn restore_previous_handle_position(
-	handle: HandleId,
-	original_c: DVec2,
-	anchor_position: DVec2,
-	vector: &VectorGeometry,
-	layer: LayerNodeIdentifier,
-	responses: &mut VecDeque<Message>,
-) -> Option<HandleId> {
-	let other_handle = vector.other_smooth_handle(handle)?;
-	let handle_position = vector.position_of(other_handle.to_manipulator_point())?;
-	let direction = (anchor_position - original_c).try_normalize()?;
-
-	let old_relative_position = (handle_position - anchor_position).length() * direction;
-	let modification_type = other_handle.set_relative_position(old_relative_position);
-	responses.add(GraphOperationMessage::Vector { layer, modification_type });
-
-	let handles = [handle, other_handle];
-	let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
-	responses.add(GraphOperationMessage::Vector { layer, modification_type });
-
-	Some(other_handle)
-}
-
-pub fn restore_smooth_handles(
-	handle: HandleId,
-	other_handle: HandleId,
-	control_point: DVec2,
-	anchor_position: DVec2,
-	vector: &VectorGeometry,
-	layer: LayerNodeIdentifier,
-	responses: &mut VecDeque<Message>,
-) {
-	let Some(handle_position) = vector.position_of(other_handle.to_manipulator_point()) else {
-		return;
-	};
-	let Some(direction) = (anchor_position - control_point).try_normalize() else { return };
-
-	let new_relative_position = (handle_position - anchor_position).length() * direction;
-	let modification_type = other_handle.set_relative_position(new_relative_position);
-	responses.add(GraphOperationMessage::Vector { layer, modification_type });
-
-	let handles = [handle, other_handle];
-	let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: true };
-	responses.add(GraphOperationMessage::Vector { layer, modification_type });
 }
 
 /// Check whether a point is visible in the current overlay mode.

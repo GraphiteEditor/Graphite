@@ -2,13 +2,12 @@ use super::utility_types::{DrawHandles, OverlayContext, Pivot};
 use crate::consts::{
 	COLOR_OVERLAY_BLUE, COLOR_OVERLAY_BLUE_50, COLOR_OVERLAY_MAGENTA, CURVATURE_COMB_MAX_TEETH_PER_SEGMENT, CURVATURE_COMB_MAX_TOOTH_LENGTH, CURVATURE_COMB_TOOTH_SPACING, HIDE_HANDLE_DISTANCE,
 	INDEX_LABEL_GAP, PATH_DIRECTION_ARC_LENGTH_ACCURACY, PATH_DIRECTION_ARROW_SPACING, PATH_DIRECTION_CHEVRON_SIZE, PATH_DIRECTION_HARPOON_OFFSET, PATH_END_MARKER_DISTANCE, PATH_END_MARKER_SIZE,
-	PATH_FLOW_JOIN_TICK_LENGTH, PATH_FLOW_JOIN_TICK_THICKNESS, PATH_INDEX_LABEL_OFFSET, PATH_MARKERS_MIN_LENGTH, POINT_INDEX_LABEL_OFFSET, SNAP_POINT_TOLERANCE,
+	PATH_FLOW_JOIN_TICK_LENGTH, PATH_FLOW_JOIN_TICK_THICKNESS, PATH_INDEX_LABEL_OFFSET, PATH_MARKERS_MIN_LENGTH, POINT_INDEX_LABEL_OFFSET,
 };
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::NodeNetworkInterface;
 pub use crate::messages::portfolio::document::utility_types::text_metrics::text_width;
 use crate::messages::tool::common_functionality::shape_editor::{SelectedLayerState, ShapeState};
-use crate::messages::tool::common_functionality::utility_functions::closest_open_path_endpoint;
 use crate::messages::tool::tool_messages::tool_prelude::DocumentMessageHandler;
 use glam::{DAffine2, DVec2};
 use graphene_std::vector::algorithms::util::pathseg_tangent;
@@ -273,9 +272,9 @@ fn layer_path_overlays(
 }
 
 /// Draws an anchor overlay at each endpoint of every open path on the selected visible layers, in the selected style for endpoints that are part of the path editing selection.
-/// Given a pointer position, the endpoint a press there would continue from is drawn in the hover style instead.
+/// The anchor a press would continue from, given with its layer and its position in that layer's space, is drawn in the hover style instead.
 /// Paths use their geometry from the render the overlays are shown over.
-pub fn open_path_endpoint_overlays(document: &DocumentMessageHandler, shape_editor: &ShapeState, pointer: Option<DVec2>, overlay_context: &mut OverlayContext) {
+pub fn open_path_endpoint_overlays(document: &DocumentMessageHandler, shape_editor: &ShapeState, hovered: Option<(LayerNodeIdentifier, PointId, DVec2)>, overlay_context: &mut OverlayContext) {
 	if !overlay_context.visibility_settings.anchors() {
 		return;
 	}
@@ -288,7 +287,6 @@ pub fn open_path_endpoint_overlays(document: &DocumentMessageHandler, shape_edit
 			.filter_map(|point| if let ManipulatorPointId::Anchor(id) = point { Some(id) } else { None })
 			.collect()
 	};
-	let hovered = pointer.and_then(|pointer| closest_open_path_endpoint(document, pointer, SNAP_POINT_TOLERANCE, selected_nodes.selected_visible_layers(&document.network_interface)));
 	let document_zoom = document_zoom(document);
 
 	for layer in selected_nodes.selected_visible_layers(&document.network_interface) {

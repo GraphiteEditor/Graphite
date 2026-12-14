@@ -12,5 +12,6 @@ pub mod shape_editor;
 pub mod shapes;
 pub mod snap_session;
 pub mod stroke_options;
+pub mod tap_or_hold;
 pub mod transformation_cage;
 pub mod utility_functions;
