@@ -632,7 +632,7 @@ impl ApplicationHandler for App {
 					}
 
 					match render_state.render(window) {
-						Ok(_) => {}
+						Ok(_) => self.ui.send(UiCommand::Presented),
 						Err(RenderError::OutdatedUITextureError) => {
 							self.ui.send(UiCommand::Refresh);
 						}
