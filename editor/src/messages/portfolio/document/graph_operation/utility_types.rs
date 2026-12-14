@@ -6,7 +6,8 @@ use crate::messages::portfolio::document::utility_types::document_metadata::Laye
 use crate::messages::portfolio::document::utility_types::network_interface::{self, FlowType, InputConnector, NodeNetworkInterface, OutputConnector};
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils::{
-	ReplaceablePaintChain, fill_node_curvatures, get_fill_input_node_id, get_upstream_gradient_value_node_id, gradient_chain_target_input, gradient_curvature_values, replaceable_paint_chain,
+	ReplaceablePaintChain, fill_node_curvatures, get_fill_input_node_id, get_fill_node_id_with_direct_fill_input, get_upstream_gradient_value_node_id, gradient_chain_target_input,
+	gradient_curvature_values, replaceable_paint_chain,
 };
 use glam::{DAffine2, DVec2, IVec2};
 use graph_craft::application_io::resource::ResourceId;
@@ -15,7 +16,7 @@ use graph_craft::document::{NodeId, NodeInput};
 use graph_craft::{ProtoNodeIdentifier, list};
 use graphene_std::raster::BlendMode;
 use graphene_std::text::{Font, TypesettingConfig};
-use graphene_std::vector::style::{GradientForm, GradientHueDirection, GradientInterpolation, GradientSettings, GradientSpace, GradientSpread, PaintOrder, Stroke};
+use graphene_std::vector::style::{GradientDirection, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientSettings, GradientSpace, GradientSpread, PaintOrder, Stroke};
 use graphene_std::vector::{Gradient, GradientRamp, Vector, VectorModification, VectorModificationType};
 use graphene_std::{Artboard, Color, Graphic};
 use kurbo::BezPath;
@@ -795,6 +796,55 @@ impl<'a> ModifyInputsContext<'a> {
 		let [start, end] = gradient_form.curvatures();
 		self.set_input_with_refresh(InputConnector::node(node_id, StartCurvatureInput), NodeInput::value(TaggedValue::Number(start), false), true);
 		self.set_input_with_refresh(InputConnector::node(node_id, EndCurvatureInput), NodeInput::value(TaggedValue::Number(end), false), false);
+	}
+
+	/// Set the model of the layer's gradient, as [`Self::gradient_choice_set`] sets a choice.
+	pub fn gradient_model_set(&mut self, model: GradientModel) {
+		use graphene_std::NodeParameter;
+		use graphene_std::math_nodes::gradient_model;
+
+		let value = TaggedValue::GradientModel(model);
+		let fill_input = graphene_std::vector::fill::ModelInput::INDEX;
+		self.gradient_choice_set(fill_input, gradient_model::IDENTIFIER, gradient_model::ModelInput::INDEX, value, model == GradientModel::default());
+	}
+
+	/// Set the direction of the layer's gradient, as [`Self::gradient_choice_set`] sets a choice.
+	pub fn gradient_direction_set(&mut self, direction: GradientDirection) {
+		use graphene_std::NodeParameter;
+		use graphene_std::math_nodes::gradient_direction;
+
+		let value = TaggedValue::GradientDirection(direction);
+		let fill_input = graphene_std::vector::fill::DirectionInput::INDEX;
+		self.gradient_choice_set(
+			fill_input,
+			gradient_direction::IDENTIFIER,
+			gradient_direction::DirectionInput::INDEX,
+			value,
+			direction == GradientDirection::default(),
+		);
+	}
+
+	/// Set a choice of how the layer's gradient is drawn: in the Fill node's input at `fill_input` where the Fill holds the gradient as a value, or else in the input at
+	/// `node_input` of the last node of this `identifier` in the chain, inserting one only for a value other than the default. A choice the graph feeds is left as it is.
+	fn gradient_choice_set(&mut self, fill_input: usize, identifier: ProtoNodeIdentifier, node_input: usize, value: TaggedValue, is_default: bool) {
+		let Some(output_layer) = self.get_output_layer() else { return };
+
+		let (node_id, input_index) = match get_fill_node_id_with_direct_fill_input(output_layer, self.network_interface) {
+			Some(fill_node_id) => (fill_node_id, fill_input),
+			None => {
+				let target_input = gradient_chain_target_input(output_layer, self.network_interface);
+				let Some(node_id) = self.existing_proto_node_id_at(&target_input, identifier, !is_default) else {
+					return;
+				};
+				(node_id, node_input)
+			}
+		};
+
+		let node = self.network_interface.document_network().nodes.get(&node_id);
+		let current = node.and_then(|node| node.inputs.get(input_index)).and_then(NodeInput::as_non_exposed_value);
+		if current.is_some_and(|current| *current != value) {
+			self.set_input_with_refresh(InputConnector::node_at_index(node_id, input_index), NodeInput::value(value, false), false);
+		}
 	}
 
 	/// Set the spread on the chain's gradient value, which is where the ramp carries it.

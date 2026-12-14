@@ -576,6 +576,7 @@ tagged_value! {
 	#[serde(alias = "GradientType")] // TODO: Eventually remove this document upgrade code
 	GradientForm(vector::style::GradientForm),
 	GradientModel(vector::style::GradientModel),
+	GradientDirection(vector::style::GradientDirection),
 	#[serde(alias = "GradientSpreadMethod")] // TODO: Eventually remove this document upgrade code
 	GradientSpread(vector::style::GradientSpread),
 	GradientSpace(vector::style::GradientSpace),

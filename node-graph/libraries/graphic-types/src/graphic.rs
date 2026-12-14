@@ -10,8 +10,8 @@ use core_types::none;
 use core_types::ops::FromAnchorPosition;
 use core_types::transform::Transform;
 use core_types::{
-	ATTR_CLIPPING_MASK, ATTR_EDITOR_LAYER_PATH, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_SPREAD, ATTR_GRADIENT_START_CURVATURE, ATTR_OPACITY, ATTR_OPACITY_FILL, ATTR_TRANSFORM,
-	Color,
+	ATTR_CLIPPING_MASK, ATTR_EDITOR_LAYER_PATH, ATTR_GRADIENT_DIRECTION, ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_MODEL, ATTR_GRADIENT_SPREAD, ATTR_GRADIENT_START_CURVATURE, ATTR_OPACITY,
+	ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color,
 };
 use dyn_any::DynAny;
 use glam::{DAffine2, DVec2};
@@ -19,7 +19,7 @@ use raster_types::{CPU, GPU, Raster};
 pub use vector_types::Vector;
 use vector_types::gradient_standard::GradientShape;
 use vector_types::vector::{Path, no_paths, paths_from_item_attributes, paths_from_list_row_attributes};
-use vector_types::{Gradient, GradientModel, GradientSpread};
+use vector_types::{Gradient, GradientDirection, GradientModel, GradientSpread};
 
 /// The possible forms of graphical content that can be rendered by the Render node (to targets like SVG and raster) or another render boundary node.
 #[derive(Clone, Debug, CacheHash, PartialEq, DynAny)]
@@ -893,6 +893,7 @@ fn gradient_paints_everywhere<'a>(attribute: &dyn Fn(&str) -> Option<&'a dyn std
 		read::<f64>(attribute, ATTR_GRADIENT_START_CURVATURE).copied().unwrap_or_default(),
 		read::<f64>(attribute, ATTR_GRADIENT_END_CURVATURE).copied().unwrap_or_default(),
 		read::<GradientModel>(attribute, ATTR_GRADIENT_MODEL).copied().unwrap_or_default(),
+		read::<GradientDirection>(attribute, ATTR_GRADIENT_DIRECTION).copied().unwrap_or_default(),
 		read::<DAffine2>(attribute, ATTR_TRANSFORM).copied().unwrap_or_default(),
 	)
 	.paints_everywhere()

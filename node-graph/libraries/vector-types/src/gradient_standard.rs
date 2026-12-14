@@ -10,7 +10,8 @@
 //! Where SVG 2 leaves the plane unpainted, so does it. A line end takes SVG 2's own limit as that end's circle flattens bowing
 //! toward the other end. The Apollonian drawing of the same curvatures is in [`crate::gradient_apollonian`].
 
-use crate::gradient::{GradientForm, GradientModel, wrapped_curvature};
+use crate::gradient::{GradientDirection, GradientForm, GradientModel, wrapped_curvature};
+use crate::gradient_across::{AcrossChart, GradientAcross};
 use crate::gradient_apollonian::GradientApollonian;
 use glam::{DAffine2, DVec2};
 use std::f64::consts::FRAC_PI_2;
@@ -345,7 +346,7 @@ impl GradientStandard {
 	}
 }
 
-/// How a gradient's contours are laid out, decided by its curvatures and model.
+/// How a gradient's contours are laid out, decided by its curvatures and model, and how its colors run, decided by its direction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GradientShape {
 	/// The linear form: both ends are lines.
@@ -356,19 +357,27 @@ pub enum GradientShape {
 	Standard(GradientStandard),
 	/// Any other curvatures, drawn as Apollonian circles.
 	Apollonian(GradientApollonian),
+	/// Any curvatures, with the colors running around the contours rather than from one end to the other.
+	Across(GradientAcross),
 }
 
 impl GradientShape {
 	/// The shape of a gradient with these curvatures, each wrapped like [`wrapped_curvature`] and a line where it isn't finite, placed by `transform`.
 	/// With curvatures other than a form's, a collapsed placement (like a zero-length gradient line) leaves the last stop's color, as SVG does.
-	pub fn new(start_curvature: f64, end_curvature: f64, model: GradientModel, transform: DAffine2) -> Self {
+	pub fn new(start_curvature: f64, end_curvature: f64, model: GradientModel, direction: GradientDirection, transform: DAffine2) -> Self {
 		let [start, end] = [start_curvature, end_curvature].map(|curvature| wrapped_curvature(curvature, 0.));
+		let form = GradientForm::from_curvatures([start, end]);
+		let collapsed = !transform.matrix2.determinant().recip().is_finite();
 
-		match GradientForm::from_curvatures([start, end]) {
-			Some(GradientForm::Linear) => Self::Linear,
-			Some(GradientForm::Radial) => Self::Radial,
-			None if !transform.matrix2.determinant().recip().is_finite() => Self::Standard(GradientStandard::Solid { end: RampEnd::Last, keep: None }),
-			None if model == GradientModel::Apollonian => {
+		match (form, direction) {
+			(None, _) if collapsed => Self::Standard(GradientStandard::Solid { end: RampEnd::Last, keep: None }),
+			(_, GradientDirection::Across) => Self::Across(GradientAcross {
+				chart: AcrossChart::new(start, end, model),
+				form,
+			}),
+			(Some(GradientForm::Linear), GradientDirection::Along) => Self::Linear,
+			(Some(GradientForm::Radial), GradientDirection::Along) => Self::Radial,
+			(None, GradientDirection::Along) if model == GradientModel::Apollonian => {
 				// Identical end circles span no family of circles, so they draw the plain ramp
 				let (start_radius, end_radius) = (curvature_radius(start), curvature_radius(end));
 				if start_radius.is_finite() && end_radius.is_finite() && Cone::between(start_radius, end_radius).is_identical() {
@@ -377,13 +386,22 @@ impl GradientShape {
 
 				Self::Apollonian(GradientApollonian::new(start, end))
 			}
-			None => Self::Standard(GradientStandard::new(start, end)),
+			(None, GradientDirection::Along) => Self::Standard(GradientStandard::new(start, end)),
 		}
 	}
 
-	/// Whether its position can fall before the start, which only a radial gradient's can't since its distance from the center never goes below zero.
+	/// Whether its position can fall before the start, which a radial gradient's distance from its center and an angle around the contours can't.
 	pub fn reaches_before_start(&self) -> bool {
-		!matches!(self, Self::Radial)
+		match self {
+			Self::Radial => false,
+			Self::Across(across) => !across.chart.winds(),
+			Self::Linear | Self::Standard(_) | Self::Apollonian(_) => true,
+		}
+	}
+
+	/// Whether its position can fall past the end, which an angle around the contours can't.
+	pub fn reaches_past_end(&self) -> bool {
+		!matches!(self, Self::Across(across) if across.chart.winds())
 	}
 
 	/// Whether it paints every point, rather than leaving some unpainted.
@@ -391,11 +409,15 @@ impl GradientShape {
 		match self {
 			Self::Linear | Self::Radial | Self::Apollonian(_) => true,
 			Self::Standard(gradient) => gradient.paints_everywhere(),
+			Self::Across(across) => across.chart.paints_everywhere(),
 		}
 	}
 
-	/// Whether SVG draws it exactly, which it does unless it's Apollonian circles, other than those between concentric end circles drawn as SVG 2's cone.
+	/// Whether SVG draws it exactly, which it does unless it's Apollonian circles (other than those between concentric end circles drawn as SVG 2's cone), or read across contours other than the linear form's.
 	pub fn svg_draws_exactly(&self) -> bool {
+		if let Self::Across(across) = self {
+			return across.chart.svg_draws_exactly();
+		}
 		let Self::Apollonian(GradientApollonian { start, end, svg_stand_in, .. }) = self else {
 			return true;
 		};
@@ -743,7 +765,7 @@ mod tests {
 	fn a_zero_length_gradient_line_leaves_the_last_stop_once_curved() {
 		let collapsed = DAffine2::from_cols(DVec2::ZERO, DVec2::Y, DVec2::new(3., 4.));
 		for model in [GradientModel::Standard, GradientModel::Apollonian] {
-			let shape = |[start, end]: [f64; 2]| GradientShape::new(start, end, model, collapsed);
+			let shape = |[start, end]: [f64; 2]| GradientShape::new(start, end, model, GradientDirection::Along, collapsed);
 
 			assert_eq!(shape([0.3, 0.2]), GradientShape::Standard(GradientStandard::Solid { end: RampEnd::Last, keep: None }));
 			// The forms keep drawing as they always have
@@ -755,7 +777,7 @@ mod tests {
 	#[test]
 	fn apollonian_gradients_stand_in_for_svg_with_its_own_drawing_where_that_paints_everywhere() {
 		let placement = DAffine2::IDENTITY;
-		let stand_in = |curvatures: [f64; 2]| match GradientShape::new(curvatures[0], curvatures[1], GradientModel::Apollonian, placement) {
+		let stand_in = |curvatures: [f64; 2]| match GradientShape::new(curvatures[0], curvatures[1], GradientModel::Apollonian, GradientDirection::Along, placement) {
 			GradientShape::Apollonian(apollonian) => apollonian.svg_stand_in,
 			shape => panic!("curvatures {curvatures:?} should draw Apollonian circles, not {shape:?}"),
 		};
@@ -773,22 +795,25 @@ mod tests {
 
 		// Identical end circles span no family of circles, so they draw the plain ramp everywhere
 		let identical = radius_curvature(0.5);
-		assert_eq!(GradientShape::new(identical, identical, GradientModel::Apollonian, placement), GradientShape::Standard(plain_ramp));
+		assert_eq!(
+			GradientShape::new(identical, identical, GradientModel::Apollonian, GradientDirection::Along, placement),
+			GradientShape::Standard(plain_ramp)
+		);
 
 		// The forms stay native under either model
-		assert_eq!(GradientShape::new(0., 0., GradientModel::Apollonian, placement), GradientShape::Linear);
-		assert_eq!(GradientShape::new(-1., 0.5, GradientModel::Apollonian, placement), GradientShape::Radial);
+		assert_eq!(GradientShape::new(0., 0., GradientModel::Apollonian, GradientDirection::Along, placement), GradientShape::Linear);
+		assert_eq!(GradientShape::new(-1., 0.5, GradientModel::Apollonian, GradientDirection::Along, placement), GradientShape::Radial);
 	}
 
 	#[test]
 	fn svg_draws_every_shape_exactly_but_apollonian_circles_it_cant_draw_as_a_cone() {
-		let exact = |curvatures: [f64; 2], model: GradientModel| GradientShape::new(curvatures[0], curvatures[1], model, DAffine2::IDENTITY).svg_draws_exactly();
+		let exact = |curvatures: [f64; 2], model: GradientModel| GradientShape::new(curvatures[0], curvatures[1], model, GradientDirection::Along, DAffine2::IDENTITY).svg_draws_exactly();
 
 		// Concentric end circles, the start centered at its radius and the end at 1 minus its own, have Apollonian circles that are SVG 2's cone
 		for [start, end] in [[2., -1.], [-0.5, 1.5], [0.25, 0.75]] {
 			let curvatures = [radius_curvature(start), radius_curvature(end)];
 			assert!(matches!(
-				GradientShape::new(curvatures[0], curvatures[1], GradientModel::Apollonian, DAffine2::IDENTITY),
+				GradientShape::new(curvatures[0], curvatures[1], GradientModel::Apollonian, GradientDirection::Along, DAffine2::IDENTITY),
 				GradientShape::Apollonian(_)
 			));
 			assert!(exact(curvatures, GradientModel::Apollonian), "radii {start} and {end}");

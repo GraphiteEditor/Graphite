@@ -104,7 +104,7 @@ fn render_gradient_paint(
 	let shape = gradient_shape(item);
 	let local_gradient_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 
-	let mut samples = spread_adjusted_samples(&stops, settings, shape.reaches_before_start());
+	let mut samples = spread_adjusted_samples(&stops, settings, shape);
 	with_two_stops_at_least(shape, &mut samples);
 
 	if paint_opacity < 1. {

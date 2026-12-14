@@ -5921,8 +5921,19 @@ mod tests {
 
 		let node = &document.network_interface.document_network().nodes[&fill_id];
 		let values: Vec<_> = node.inputs[4..].iter().map(|input| input.as_value().cloned()).collect();
-		let expected = [TaggedValue::Number(-1.), TaggedValue::Number(0.5), TaggedValue::Bool(true), TaggedValue::DAffine2(placement)].map(Some);
-		assert_eq!(values, expected, "the form should become its curvatures before the placement");
+		let expected = [
+			TaggedValue::Number(-1.),
+			TaggedValue::Number(0.5),
+			TaggedValue::Bool(true),
+			TaggedValue::DAffine2(placement),
+			TaggedValue::GradientModel(Default::default()),
+			TaggedValue::GradientDirection(Default::default()),
+		]
+		.map(Some);
+		assert_eq!(
+			values, expected,
+			"the form should become its curvatures before the placement, followed by the default model and direction"
+		);
 	}
 
 	// A Fill that held the radial form in its input before the transform ones opens with that form's curvatures, painting as a Fill given the form now does
@@ -5967,6 +5978,7 @@ mod tests {
 						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_START_CURVATURE),
 						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_END_CURVATURE),
 						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_MODEL),
+						gradient.attribute_cloned_or_default(graphene_std::ATTR_GRADIENT_DIRECTION),
 						gradient.attribute_cloned_or_default(graphene_std::ATTR_TRANSFORM),
 					)),
 					_ => None,
@@ -6007,7 +6019,7 @@ mod tests {
 
 		let form = NodeInput::value(TaggedValue::GradientForm(GradientForm::Radial), false);
 		let mut old_inputs = NodeTemplate {
-			inputs: [&inputs[..4], &[form], &inputs[6..]].concat(),
+			inputs: [&inputs[..4], &[form], &inputs[6..8]].concat(),
 			..Default::default()
 		};
 		document.network_interface.replace_inputs(&fill_id, &[], &mut old_inputs);

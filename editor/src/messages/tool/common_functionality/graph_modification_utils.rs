@@ -11,7 +11,7 @@ use graphene_std::Color;
 use graphene_std::raster::BlendMode;
 use graphene_std::text::{Font, TypesettingConfig};
 use graphene_std::vector::misc::ManipulatorPointId;
-use graphene_std::vector::style::{FillChoice, PaintOrder, StrokeAlign, StrokeCap, StrokeJoin, initial_gradient_transform_for_bounding_box};
+use graphene_std::vector::style::{FillChoice, GradientDirection, GradientModel, PaintOrder, StrokeAlign, StrokeCap, StrokeJoin, initial_gradient_transform_for_bounding_box};
 use graphene_std::vector::{Gradient, GradientForm, GradientRamp, GradientSettings, PointId, SegmentId, VectorModificationType};
 use graphene_std::{NodeParameter, ParameterRef};
 use std::collections::VecDeque;
@@ -859,6 +859,9 @@ pub struct FillNodeGradient {
 	pub curvatures: Option<[f64; 2]>,
 	/// The form its curvatures make, which is linear for any that make neither.
 	pub gradient_form: GradientForm,
+	/// Its model and direction, each unless the graph feeds it.
+	pub model: Option<GradientModel>,
+	pub direction: Option<GradientDirection>,
 	pub settings: GradientSettings,
 	pub transform: DAffine2,
 	/// Whether the transform input holds a plain value (so it may be written to) rather than a wire.
@@ -876,6 +879,14 @@ pub fn read_fill_node_gradient(fill_node: &DocumentNode, bounding_box: impl FnOn
 	let stops = Gradient::from(ramp);
 	let curvatures = fill_node_curvatures(fill_node);
 	let gradient_form = curvatures.and_then(GradientForm::from_curvatures).unwrap_or_default();
+	let model = match fill_node.input(fill::ModelInput).and_then(NodeInput::as_non_exposed_value) {
+		Some(&TaggedValue::GradientModel(model)) => Some(model),
+		_ => None,
+	};
+	let direction = match fill_node.input(fill::DirectionInput).and_then(NodeInput::as_non_exposed_value) {
+		Some(&TaggedValue::GradientDirection(direction)) => Some(direction),
+		_ => None,
+	};
 	let has_transform = matches!(fill_node.input(fill::HasTransformInput).and_then(|input| input.as_value()), Some(&TaggedValue::Bool(true)));
 	let transform_input = fill_node.input(fill::TransformInput).and_then(|input| input.as_value());
 	let transform = match (has_transform, transform_input) {
@@ -888,6 +899,8 @@ pub fn read_fill_node_gradient(fill_node: &DocumentNode, bounding_box: impl FnOn
 		stops,
 		curvatures,
 		gradient_form,
+		model,
+		direction,
 		settings,
 		transform,
 		transform_is_value: transform_input.is_some(),

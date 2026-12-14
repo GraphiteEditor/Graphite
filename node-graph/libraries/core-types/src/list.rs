@@ -67,6 +67,8 @@ pub const ATTR_GRADIENT_END_CURVATURE: &str = "gradient_end_curvature";
 /// Gradient's `GradientModel` (`Standard` or `Apollonian`), how the contours between its curved ends are laid out: as SVG 2's cone
 /// between the end circles, or as the family of circles the ends span. Absent, it's `Standard`.
 pub const ATTR_GRADIENT_MODEL: &str = "gradient_model";
+/// Gradient's `GradientDirection` (`Along` or `Across`), whether its colors run from one end contour to the other or around each contour. Absent, it's `Along`.
+pub const ATTR_GRADIENT_DIRECTION: &str = "gradient_direction";
 /// Gradient's `GradientSpace`, the color space its stops interpolate in.
 pub const ATTR_GRADIENT_SPACE: &str = "gradient_space";
 /// Gradient's `GradientHueDirection` (`Shorter`, `Longer`, `Increasing`, or `Decreasing`), which way around the
