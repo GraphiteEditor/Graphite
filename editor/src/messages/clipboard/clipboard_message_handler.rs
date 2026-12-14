@@ -820,6 +820,44 @@ mod test {
 		assert!(copied_svg(&clipboard).is_some_and(is_svg_document));
 	}
 
+	/// Pasted artboards stay at the root and other pasted layers go into an artboard.
+	#[cfg_attr(miri, ignore)]
+	#[tokio::test]
+	async fn pasting_an_artboard_with_a_layer_keeps_the_artboard_at_the_root() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.drag_tool(ToolType::Artboard, 0., 0., 100., 100., ModifierKeys::empty()).await;
+		editor.draw_rect(10., 10., 50., 50.).await;
+		editor.drag_tool(ToolType::Artboard, 200., 0., 300., 100., ModifierKeys::empty()).await;
+
+		let is_artboard = |editor: &EditorTestUtils, layer: &LayerNodeIdentifier| editor.active_document().network_interface.is_artboard(&layer.to_node(), &[]);
+		let layers = editor.active_document().metadata().all_layers().collect::<Vec<_>>();
+		let (artboards, others): (Vec<_>, Vec<_>) = layers.into_iter().partition(|layer| is_artboard(&editor, layer));
+		let (Some(&artboard), [rectangle]) = (artboards.first(), others.as_slice()) else {
+			panic!("the setup should have artboards and one rectangle")
+		};
+
+		editor
+			.handle_message(NodeGraphMessage::SelectedNodesSet {
+				nodes: vec![artboard.to_node(), rectangle.to_node()],
+			})
+			.await;
+		let clipboard = copy_layers_to_clipboard(&mut editor).await;
+		editor.paste_from_clipboard(clipboard).await;
+
+		let metadata = editor.active_document().metadata();
+		let (artboards, others): (Vec<_>, Vec<_>) = metadata.all_layers().partition(|layer| is_artboard(&editor, layer));
+		assert_eq!((artboards.len(), others.len()), (3, 2));
+		assert!(
+			artboards.iter().all(|artboard| artboard.parent(metadata) == Some(LayerNodeIdentifier::ROOT_PARENT)),
+			"artboards should stay at the root"
+		);
+		assert!(
+			others.iter().all(|layer| layer.parent(metadata).is_some_and(|parent| is_artboard(&editor, &parent))),
+			"other layers should be in an artboard"
+		);
+	}
+
 	#[cfg_attr(miri, ignore)]
 	#[tokio::test]
 	async fn cutting_an_embedded_image_carries_its_svg_and_bytes() {

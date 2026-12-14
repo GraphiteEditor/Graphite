@@ -485,6 +485,19 @@ impl NodeNetworkInterface {
 			return;
 		}
 
+		// Only non-artboards redirect into an artboard, so each run of one kind moves alone, bottom first
+		if parent == LayerNodeIdentifier::ROOT_PARENT {
+			let runs: Vec<&[LayerNodeIdentifier]> = layers
+				.chunk_by(|upper, lower| self.is_artboard(&upper.to_node(), network_path) == self.is_artboard(&lower.to_node(), network_path))
+				.collect();
+			if runs.len() > 1 {
+				for run in runs.into_iter().rev() {
+					self.move_layers_to_stack(run, parent, insert_index, network_path);
+				}
+				return;
+			}
+		}
+
 		let (parent, mut insert_index) = self.redirect_into_artboard(top, parent, insert_index, network_path);
 
 		// A layer already under this parent vacates its own slot when it disconnects, shifting the target down one
