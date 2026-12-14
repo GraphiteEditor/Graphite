@@ -98,7 +98,7 @@ impl Mover {
 	}
 
 	/// Marks the layers stacked below `layers`, directly or through other such layers, to be pushed down once the layers above come down onto them.
-	/// A layer already overlapping what is above it keeps that overlap, pushed only by what comes down further.
+	/// A layer already overlapping what is above it keeps that overlap, pushed only by what comes down further. A layer the graph already fits is left as it is.
 	pub(super) fn clear_below(&mut self, layers: &[NodeIndex]) {
 		let (stack, layout) = self.stack_and_layout();
 		let mut marked = PerNode::filled(stack.graph, false);
@@ -108,7 +108,9 @@ impl Mover {
 			while let Some(below) = stack.stacked_below(layout, above)
 				&& !std::mem::replace(&mut marked[below], true)
 			{
-				stacked_below.push(below);
+				if stack.graph[below].clears_above.is_none() {
+					stacked_below.push(below);
+				}
 				above = below;
 			}
 		}

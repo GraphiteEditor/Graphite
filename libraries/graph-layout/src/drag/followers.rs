@@ -8,6 +8,8 @@ use glam::IVec2;
 
 pub(super) struct Snapshot {
 	pub(super) positions: PerNode<IVec2>,
+	/// Where each node is drawn, less the push of a layer every layout fits clear, which a node staying where it was keeps out of where it is stored.
+	pub(super) unpushed: PerNode<IVec2>,
 	pub(super) owners: PerNode<Option<NodeIndex>>,
 	pub(super) shared: PerNode<bool>,
 }
@@ -35,8 +37,13 @@ pub(super) struct Settling<'a> {
 
 impl Mover {
 	pub(super) fn snapshot(&mut self) -> Snapshot {
-		let layout = self.layout();
+		let (graph, _, layout) = self.parts();
+		let unpushed = PerNode::from_fn(graph, |node| {
+			let push = if graph[node].always_fitted_clear() { layout.elongations[node] } else { IVec2::ZERO };
+			layout.positions[node] - push
+		});
 		Snapshot {
+			unpushed,
 			positions: layout.positions.clone(),
 			owners: layout.owners.clone(),
 			shared: layout.shared.clone(),
@@ -141,7 +148,7 @@ impl Settling<'_> {
 			Want::At(target) => target,
 			Want::WithCarrier(carrier) => before[node] + displacement_of(carrier),
 			Want::WithOwnerIfKept => before[node] + self.before.owners[node].filter(|owner| self.kept[*owner]).map_or(IVec2::ZERO, displacement_of),
-			Want::WhereItWas => before[node],
+			Want::WhereItWas => self.before.unpushed[node],
 			Want::WithReaders => before[node] + readers.of(graph, node).map(|wire| displacement_of(wire.target)).find(|shift| *shift != IVec2::ZERO).unwrap_or_default(),
 		}
 	}
@@ -156,8 +163,12 @@ fn placement_at(graph: &Graph, readers: &WiresByNode, node: NodeIndex, owner: Op
 }
 
 /// Keeps a layer stacked below the layer owning it from being placed over that layer, pushing it down instead.
+/// A layer every layout fits clear of it is placed where it wants to be instead.
 fn clear_of_the_layer_above(graph: &Graph, readers: &WiresByNode, node: NodeIndex, owner: Option<NodeIndex>, placement: Placement) -> Placement {
 	let Placement::Relative(offset) = placement else { return placement };
+	if graph[node].always_fitted_clear() {
+		return placement;
+	}
 	let layer_above = readers.of(graph, node).find(|wire| graph.feeds_stack(wire) && Some(wire.target) == owner).map(|wire| wire.target);
 	let Some(layer_above) = layer_above.filter(|_| offset.x == 0 && graph[node].is_layer()) else {
 		return placement;

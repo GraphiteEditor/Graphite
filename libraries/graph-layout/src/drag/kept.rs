@@ -1,5 +1,5 @@
-use super::OnContact;
 use super::stack::Stack;
+use super::{DragStyle, OnContact};
 use crate::connections::WiresByNode;
 use crate::per_node::PerNode;
 use crate::{Graph, Layout, NodeIndex, Placement, Wire};
@@ -24,9 +24,10 @@ pub(super) struct Upstream {
 }
 
 impl UpstreamOfDragged {
-	/// A dragged node moves alone. A dragged layer brings the nodes feeding only it, or only its chain when dragged by its grip (stopping on contact),
-	/// and leaves the layers stacked below it unless moving sideways, which moves its whole stack.
-	pub(super) fn new(graph: &Graph, start_layout: &Layout, dragged: &[NodeIndex], on_contact: OnContact) -> Self {
+	/// A dragged node moves alone, unless the style has it bring the nodes feeding only it. A dragged layer brings those, or only its chain when dragged
+	/// by its grip (stopping on contact), and leaves the layers stacked below it unless moving sideways, which moves its whole stack.
+	pub(super) fn new(graph: &Graph, start_layout: &Layout, dragged: &[NodeIndex], style: DragStyle) -> Self {
+		let DragStyle { on_contact, nodes_bring_upstream } = style;
 		let inputs = WiresByNode::inputs(graph);
 		let readers = WiresByNode::readers(graph);
 		let stack = Stack {
@@ -38,8 +39,8 @@ impl UpstreamOfDragged {
 		let stack_tops: Vec<NodeIndex> = dragged.iter().map(|node| stack.top(*node)).collect();
 		let only_chains = (on_contact == OnContact::Stop).then_some(&start_layout.chain_layers);
 		Self {
-			moving_up_or_down: Upstream::new(graph, &inputs, &readers, dragged, |wire| !graph.feeds_stack(wire), only_chains),
-			moving_sideways: Upstream::new(graph, &inputs, &readers, &stack_tops, |_| true, only_chains),
+			moving_up_or_down: Upstream::new(graph, &inputs, &readers, dragged, |wire| !graph.feeds_stack(wire), nodes_bring_upstream, only_chains),
+			moving_sideways: Upstream::new(graph, &inputs, &readers, &stack_tops, |_| true, nodes_bring_upstream, only_chains),
 		}
 	}
 
@@ -49,9 +50,17 @@ impl UpstreamOfDragged {
 }
 
 impl Upstream {
-	/// `brought_through` picks the wires into a moving layer that bring along the nodes feeding them.
+	/// `brought_through` picks the wires into a moving layer, or any moving node with `nodes_bring_upstream`, that bring along the nodes feeding them.
 	/// With `only_chains`, the layer whose chain each node is drawn in, they bring only the layers stacked below them and the chains of all those layers.
-	fn new(graph: &Graph, inputs: &WiresByNode, readers: &WiresByNode, moving: &[NodeIndex], brought_through: impl Fn(&Wire) -> bool, only_chains: Option<&PerNode<Option<NodeIndex>>>) -> Self {
+	fn new(
+		graph: &Graph,
+		inputs: &WiresByNode,
+		readers: &WiresByNode,
+		moving: &[NodeIndex],
+		brought_through: impl Fn(&Wire) -> bool,
+		nodes_bring_upstream: bool,
+		only_chains: Option<&PerNode<Option<NodeIndex>>>,
+	) -> Self {
 		let mut is_moving = PerNode::filled(graph, false);
 		for node in moving {
 			is_moving[*node] = true;
@@ -62,7 +71,7 @@ impl Upstream {
 		for node in moving {
 			for wire in inputs.of(graph, *node) {
 				mark_upstream(graph, inputs, wire.source, &mut upstream);
-				if graph[*node].is_layer() && brought_through(wire) {
+				if (graph[*node].is_layer() || nodes_bring_upstream) && brought_through(wire) {
 					mark_upstream(graph, inputs, wire.source, &mut brought);
 				}
 			}

@@ -95,6 +95,11 @@ pub enum Clearing {
 }
 
 impl Node {
+	/// Whether every layout draws the node clear of what is above it, keeping no overlap, so a push it takes never needs storing.
+	pub(crate) fn always_fitted_clear(&self) -> bool {
+		matches!(self.clears_above, Some(Clearing::PastAll | Clearing::OnContact(0)))
+	}
+
 	pub(crate) fn is_layer(&self) -> bool {
 		self.kind == NodeKind::Layer
 	}

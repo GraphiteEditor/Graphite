@@ -1,6 +1,6 @@
 use super::*;
 use glam::UVec2;
-use graph_layout::{Drag, Graph, Layout, Node, NodeIndex, NodeKind, OnContact, Placement, Wire};
+use graph_layout::{Clearing, Drag, DragStyle, Graph, Layout, Node, NodeIndex, NodeKind, OnContact, Placement, Wire};
 use graph_ui::geometry::{NodeGeometry, NodeShape};
 use graph_ui::metrics::CARD_GRID_WIDTH;
 use std::cell::RefCell;
@@ -159,14 +159,14 @@ impl NetworkLayout {
 pub struct DragPreview {
 	dragged: Vec<NodeId>,
 	offset: IVec2,
-	on_contact: OnContact,
+	style: DragStyle,
 	origin: RefCell<Option<DragOrigin>>,
 }
 
 #[derive(Debug, Clone)]
 struct DragOrigin {
 	revision: u64,
-	on_contact: OnContact,
+	style: DragStyle,
 	node_ids: Vec<NodeId>,
 	indices: HashMap<NodeId, NodeIndex>,
 	shapes: Vec<NodeShape>,
@@ -175,13 +175,13 @@ struct DragOrigin {
 }
 
 impl DragOrigin {
-	fn new(laid_out: LaidOutNodes, start: Graph, start_layout: Layout, dragged: &[NodeId], on_contact: OnContact, revision: u64) -> Self {
+	fn new(laid_out: LaidOutNodes, start: Graph, start_layout: Layout, dragged: &[NodeId], style: DragStyle, revision: u64) -> Self {
 		let LaidOutNodes { node_ids, indices, shapes } = laid_out;
 		let dragged = dragged.iter().filter_map(|node_id| indices.get(node_id).copied()).collect();
 		Self {
 			revision,
-			on_contact,
-			drag: Drag::new(start.clone(), start_layout, dragged, on_contact),
+			style,
+			drag: Drag::new(start.clone(), start_layout, dragged, style),
 			node_ids,
 			indices,
 			shapes,
@@ -213,32 +213,33 @@ impl NodeNetworkInterface {
 			.unwrap_or_default()
 	}
 
-	pub(crate) fn drag_preview(&self, network_path: &[NodeId]) -> (IVec2, OnContact) {
+	pub(crate) fn drag_preview(&self, network_path: &[NodeId]) -> (IVec2, DragStyle) {
 		self.network_metadata(network_path)
 			.and_then(|network_metadata| network_metadata.transient_metadata.drag.as_ref())
-			.map_or((IVec2::ZERO, OnContact::Push), |drag| (drag.offset, drag.on_contact))
+			.map_or((IVec2::ZERO, OnContact::Push.into()), |drag| (drag.offset, drag.style))
 	}
 
 	/// Draws the selected nodes `offset` grid cells from where they were drawn when the drag started, without storing anything until it finishes.
-	/// `on_contact` says whether dragged layers push the layers they meet in their stack or stop against them.
-	pub fn drag_selected_nodes(&mut self, offset: IVec2, on_contact: OnContact, network_path: &[NodeId]) {
+	/// `style` says whether dragged layers push the layers they meet in their stack or stop against them, and whether dragged nodes bring their upstream.
+	pub fn drag_selected_nodes(&mut self, offset: IVec2, style: impl Into<DragStyle>, network_path: &[NodeId]) {
+		let style = style.into();
 		let selected_nodes: Vec<NodeId> = self
 			.selected_nodes_in_nested_network(network_path)
 			.map(|selected_nodes| selected_nodes.selected_nodes().copied().collect())
 			.unwrap_or_default();
 
 		let starting = self.network_metadata(network_path).is_some_and(|network_metadata| network_metadata.transient_metadata.drag.is_none());
-		let origin = starting.then(|| self.drag_origin_from_cached_layout(&selected_nodes, on_contact, network_path)).flatten();
+		let origin = starting.then(|| self.drag_origin_from_cached_layout(&selected_nodes, style, network_path)).flatten();
 
 		let Some(transient) = self.network_transient_mut(network_path) else { return };
 		match &mut transient.drag {
-			Some(drag) if (drag.offset, drag.on_contact) == (offset, on_contact) => return,
-			Some(drag) => (drag.offset, drag.on_contact) = (offset, on_contact),
+			Some(drag) if (drag.offset, drag.style) == (offset, style) => return,
+			Some(drag) => (drag.offset, drag.style) = (offset, style),
 			None => {
 				transient.drag = Some(DragPreview {
 					dragged: selected_nodes,
 					offset,
-					on_contact,
+					style,
 					origin: RefCell::new(origin),
 				})
 			}
@@ -263,18 +264,6 @@ impl NodeNetworkInterface {
 		for node_id in moved_nodes {
 			self.try_set_node_to_chain(&node_id, network_path);
 		}
-	}
-
-	/// Stores the stacks below `layers`, and below each layer holding those in its content, pushed down past the content above them.
-	pub(crate) fn make_room_below(&mut self, layers: &[NodeId], network_path: &[NodeId]) {
-		let Some((laid_out, graph)) = self.layout_graph(network_path) else { return };
-		let grown: Vec<NodeIndex> = layers.iter().filter_map(|layer| laid_out.indices.get(layer).copied()).collect();
-		if grown.is_empty() {
-			return;
-		}
-
-		let made = graph_layout::with_room_made_below(&graph, &grown);
-		self.store_changed_placements(&graph, &made, &laid_out, network_path);
 	}
 
 	/// Moves each node to its position like `place_at`, all in one layout, as placing one moves the nodes placed from it.
@@ -379,21 +368,21 @@ impl NodeNetworkInterface {
 
 	fn with_drag_origin<R>(&self, drag: &DragPreview, network_path: &[NodeId], revision: u64, read: impl FnOnce(&mut DragOrigin) -> R) -> Option<R> {
 		let mut origin = drag.origin.borrow_mut();
-		if origin.as_ref().is_none_or(|origin| (origin.revision, origin.on_contact) != (revision, drag.on_contact)) {
+		if origin.as_ref().is_none_or(|origin| (origin.revision, origin.style) != (revision, drag.style)) {
 			let (laid_out, start) = self.layout_graph(network_path)?;
 			let start_layout = Layout::new(&start);
-			*origin = Some(DragOrigin::new(laid_out, start, start_layout, &drag.dragged, drag.on_contact, revision));
+			*origin = Some(DragOrigin::new(laid_out, start, start_layout, &drag.dragged, drag.style, revision));
 		}
 		origin.as_mut().map(read)
 	}
 
-	fn drag_origin_from_cached_layout(&self, dragged: &[NodeId], on_contact: OnContact, network_path: &[NodeId]) -> Option<DragOrigin> {
+	fn drag_origin_from_cached_layout(&self, dragged: &[NodeId], style: DragStyle, network_path: &[NodeId]) -> Option<DragOrigin> {
 		let revision = store::revision();
 		let cache = &self.network_metadata(network_path)?.transient_metadata.layout;
 		let cached = cache.with_loaded(|cached| (cached.revision == revision).then(|| cached.clone())).flatten()?;
 
 		let (laid_out, graph, layout) = cached.into_parts();
-		Some(DragOrigin::new(laid_out, graph, layout, dragged, on_contact, revision))
+		Some(DragOrigin::new(laid_out, graph, layout, dragged, style, revision))
 	}
 
 	fn store_placement(&mut self, node_id: &NodeId, placement: Placement, network_path: &[NodeId]) -> bool {
@@ -496,7 +485,8 @@ impl NodeNetworkInterface {
 			size: size.as_ivec2(),
 			chainable: !is_redirect_dot && !primary_output_hidden,
 			held: false,
-			clears_above: None,
+			// A layer stacked below another is drawn pushed clear of what is above it, so stacks never overlap without storing pushes
+			clears_above: is_layer.then_some(Clearing::OnContact(0)),
 		};
 		let shape = NodeShape {
 			size,

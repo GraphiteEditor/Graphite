@@ -6,7 +6,7 @@ use crate::{Clearing, Graph, Layout, NodeIndex};
 use glam::IVec2;
 
 /// The graph with the stacks below `layers`, and below each layer holding those in its content, stored pushed down past the content above them.
-/// Stacks are drawn where they are stored, so inserting a layer into one calls for this to make room for it.
+/// Where stacks are drawn as stored rather than fitted, inserting a layer into one calls for this to make room for it.
 /// Each stack moves down whole, keeping its gaps and any overlaps within it.
 #[must_use]
 pub fn with_room_made_below(graph: &Graph, layers: &[NodeIndex]) -> Graph {

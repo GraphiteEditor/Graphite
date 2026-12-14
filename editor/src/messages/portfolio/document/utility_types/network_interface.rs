@@ -25,6 +25,8 @@ mod mutations;
 mod queries;
 mod reconcile;
 mod resolved_types;
+#[cfg(test)]
+mod scaling_tests;
 pub mod storage_metadata;
 mod store;
 mod structure;
