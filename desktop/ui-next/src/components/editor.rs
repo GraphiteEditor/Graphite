@@ -1,0 +1,285 @@
+use crate::components::panels::inspector::ReorderableSection;
+use crate::components::widgets::inputs::checkbox_input::LabelState;
+use crate::components::widgets::inputs::field_input::TextField;
+use crate::components::window::main_window;
+use crate::stores::Stores;
+use crate::stores::dropdown_menus::Spawner;
+use crate::stores::panel_drag::PanelBounds;
+use crate::stores::tooltip::TooltipContent;
+use egui::{Context, Id, Plugin, Pos2, Rect, Ui};
+use graphite_editor::messages::layout::utility_types::layout_widget::Layout;
+use graphite_editor::messages::layout::utility_types::widgets::input_widgets::CheckboxId;
+use graphite_editor::messages::prelude::Message;
+use graphite_wasm_wrapper::EditorCommand;
+use std::any::TypeId;
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(crate) struct FrameState {
+	pub viewport: Option<Rect>,
+	pub floating_menus: Vec<Rect>,
+	pub kept_presses: Vec<Rect>,
+	pub kept_wheel: Vec<Rect>,
+	pub open_floating_menus: usize,
+	pub tooltip: Option<TooltipContent>,
+	pub text_field_selection: Option<String>,
+	pub text_field_focused: bool,
+	pub text_tool_input: Option<(Rect, String)>,
+	pub spawners: Vec<Spawner>,
+	pub open_dropdown_menus: usize,
+	pub panels: Vec<PanelBounds>,
+	pub text_fields: Vec<TextField>,
+	pub text_field_rects: Vec<Rect>,
+	pub checkboxes: Vec<CheckboxId>,
+	pub checkbox_labels: HashMap<CheckboxId, LabelState>,
+	pub reorderable_sections: Vec<ReorderableSection>,
+	pub section_press: Option<(u64, Pos2)>,
+	pub section_dragging: bool,
+	pub section_click_suppressed: bool,
+}
+
+impl FrameState {
+	pub(crate) fn targets_canvas(&self, position: Pos2) -> bool {
+		self.viewport.is_some_and(|viewport| viewport.contains(position)) && !self.in_floating_menu(position)
+	}
+
+	pub(crate) fn in_floating_menu(&self, position: Pos2) -> bool {
+		self.floating_menus.iter().any(|menu| menu.contains(position))
+	}
+}
+
+#[derive(Default)]
+struct Frames {
+	this: FrameState,
+	last: FrameState,
+}
+
+impl Plugin for Frames {
+	fn debug_name(&self) -> &'static str {
+		"frames"
+	}
+
+	fn on_begin_pass(&mut self, _: &mut Ui) {
+		self.last = std::mem::take(&mut self.this);
+	}
+}
+
+pub(crate) fn frame<R>(ctx: &Context, read: impl FnOnce(&mut FrameState) -> R) -> R {
+	read(&mut ctx.plugin_or_default::<Frames>().lock().this)
+}
+
+pub(crate) fn last_frame<R>(ctx: &Context, read: impl FnOnce(&FrameState) -> R) -> R {
+	read(&ctx.plugin_or_default::<Frames>().lock().last)
+}
+
+pub(crate) fn offer_tooltip(ctx: &Context, tooltip: TooltipContent) {
+	if !tooltip.is_empty() {
+		frame(ctx, |frame| frame.tooltip = Some(tooltip));
+	}
+}
+
+pub(crate) trait TooltipExt {
+	fn on_hover_tooltip(self, tooltip: impl FnOnce() -> TooltipContent) -> Self;
+}
+
+impl TooltipExt for egui::Response {
+	fn on_hover_tooltip(self, tooltip: impl FnOnce() -> TooltipContent) -> Self {
+		if self.hovered() {
+			offer_tooltip(&self.ctx, tooltip());
+		}
+		self
+	}
+}
+
+pub(crate) struct Cx<'a> {
+	pub stores: &'a mut Stores,
+	pub commands: &'a mut Vec<Message>,
+}
+
+impl Cx<'_> {
+	pub(crate) fn send(&mut self, command: EditorCommand) {
+		self.commands.push(command.into());
+	}
+
+	pub(crate) fn with_layout<R>(&mut self, layout: impl Fn(&mut Stores) -> &mut Layout, show: impl FnOnce(&mut Self, &Layout) -> R) -> R {
+		let taken = std::mem::take(layout(self.stores));
+		let result = show(self, &taken);
+		*layout(self.stores) = taken;
+		result
+	}
+}
+
+pub(crate) trait Unmount: Clone + Send + Sync + 'static {
+	fn unmount(self, ui: &Ui, cx: &mut Cx, id: Id);
+}
+
+#[derive(Clone, Copy)]
+struct Kept {
+	pass: u64,
+	expire: fn(&Ui, &mut Cx, Id),
+}
+
+#[derive(Clone, Default)]
+struct KeptStates(HashMap<(Id, TypeId), Kept>);
+
+fn kept_states<R>(ui: &Ui, read: impl FnOnce(&mut KeptStates) -> R) -> R {
+	ui.data_mut(|data| read(data.get_temp_mut_or_default(Id::unique("kept_states"))))
+}
+
+fn keep<T: Clone + Send + Sync + 'static>(ui: &Ui, id: Id, state: T, expire: fn(&Ui, &mut Cx, Id)) {
+	let pass = ui.ctx().cumulative_pass_nr();
+	ui.data_mut(|data| data.insert_temp(id, Some((pass, state))));
+	kept_states(ui, |kept| kept.0.insert((id, TypeId::of::<T>()), Kept { pass, expire }));
+}
+
+fn take_expired<T: Clone + Send + Sync + 'static>(ui: &Ui, id: Id) -> Option<T> {
+	let kept = ui.data_mut(|data| data.remove_temp::<Option<(u64, T)>>(id)).flatten();
+	kept.map(|(_, state)| state)
+}
+
+pub(crate) fn take_state<T: Clone + Send + Sync + 'static>(ui: &Ui, id: Id) -> Option<T> {
+	let pass = ui.ctx().cumulative_pass_nr();
+	let kept = ui.data_mut(|data| data.remove_temp::<Option<(u64, T)>>(id)).flatten();
+	kept.filter(|(drawn, _)| drawn + 1 >= pass).map(|(_, state)| state)
+}
+
+pub(crate) fn keep_state<T: Clone + Send + Sync + 'static>(ui: &Ui, id: Id, state: T) {
+	keep(ui, id, state, |ui, _, id| {
+		take_expired::<T>(ui, id);
+	});
+}
+
+pub(crate) fn keep_mounted<T: Unmount>(ui: &Ui, id: Id, state: T) {
+	keep(ui, id, state, |ui, cx, id| {
+		if let Some(state) = take_expired::<T>(ui, id) {
+			state.unmount(ui, cx, id);
+		}
+	});
+}
+
+pub(crate) fn mounted<T: 'static>(ui: &Ui) -> bool {
+	let pass = ui.ctx().cumulative_pass_nr();
+	kept_states(ui, |kept| kept.0.iter().any(|(&(_, state), kept)| state == TypeId::of::<T>() && kept.pass == pass))
+}
+
+fn unmount_expired(ui: &Ui, cx: &mut Cx) {
+	let pass = ui.ctx().cumulative_pass_nr();
+	let expired: Vec<(Id, Kept)> = kept_states(ui, |kept| kept.0.extract_if(|_, kept| kept.pass < pass).map(|((id, _), kept)| (id, kept)).collect());
+	for (id, kept) in expired {
+		(kept.expire)(ui, cx, id);
+	}
+}
+
+#[derive(Default)]
+pub(crate) struct Editor {
+	pub stores: Stores,
+	pub commands: Vec<Message>,
+	pub selection_read: Option<bool>,
+}
+
+impl Editor {
+	pub(crate) fn ui(&mut self, ui: &mut Ui) {
+		let mut cx = Cx {
+			stores: &mut self.stores,
+			commands: &mut self.commands,
+		};
+		main_window::show(ui, &mut cx);
+		unmount_expired(ui, &mut cx);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use egui::{pos2, vec2};
+
+	#[test]
+	fn state_is_gone_after_a_pass_that_doesnt_draw_its_component() {
+		let ctx = egui::Context::default();
+		let id = Id::unique("state");
+		let pass = |draw: bool| {
+			let mut taken = None;
+			ctx.run_ui(egui::RawInput::default(), |ui| {
+				if draw {
+					taken = take_state::<u32>(ui, id);
+					keep_state(ui, id, 1_u32);
+				}
+			})
+			.textures_delta
+			.clear();
+			taken
+		};
+		assert_eq!(pass(true), None, "mounted");
+		assert_eq!(pass(true), Some(1));
+		pass(false);
+		assert_eq!(pass(true), None, "mounted anew");
+	}
+
+	#[derive(Clone)]
+	struct Mount;
+
+	impl Unmount for Mount {
+		fn unmount(self, _: &Ui, cx: &mut Cx, _: Id) {
+			cx.send(EditorCommand::EndTransaction {});
+		}
+	}
+
+	fn pass(ctx: &egui::Context, editor: &mut Editor, draw: impl Fn(&Ui)) {
+		ctx.run_ui(egui::RawInput::default(), |ui| {
+			draw(ui);
+			let mut cx = Cx {
+				stores: &mut editor.stores,
+				commands: &mut editor.commands,
+			};
+			unmount_expired(ui, &mut cx);
+		})
+		.textures_delta
+		.clear();
+	}
+
+	#[test]
+	fn a_mounted_state_unmounts_once_after_the_first_pass_that_doesnt_keep_it() {
+		let ctx = egui::Context::default();
+		let mut editor = Editor::default();
+		let id = Id::unique("mounted");
+		pass(&ctx, &mut editor, |ui| keep_mounted(ui, id, Mount));
+		pass(&ctx, &mut editor, |ui| keep_mounted(ui, id, Mount));
+		assert!(editor.commands.is_empty());
+		pass(&ctx, &mut editor, |_| {});
+		pass(&ctx, &mut editor, |_| {});
+		assert_eq!(editor.commands.len(), 1);
+	}
+
+	#[test]
+	fn a_type_is_mounted_while_a_state_of_it_was_kept_this_pass() {
+		let ctx = egui::Context::default();
+		let mut editor = Editor::default();
+		pass(&ctx, &mut editor, |ui| {
+			keep_mounted(ui, Id::unique("mounted"), Mount);
+			assert!(mounted::<Mount>(ui));
+		});
+		pass(&ctx, &mut editor, |ui| assert!(!mounted::<Mount>(ui)));
+	}
+
+	#[test]
+	fn a_state_that_isnt_kept_anymore_is_removed() {
+		let ctx = egui::Context::default();
+		let mut editor = Editor::default();
+		let id = Id::unique("kept");
+		pass(&ctx, &mut editor, |ui| keep_state(ui, id, 1_u32));
+		pass(&ctx, &mut editor, |_| {});
+		assert!(ctx.data(|data| data.get_temp::<Option<(u64, u32)>>(id)).is_none());
+	}
+
+	#[test]
+	fn the_canvas_is_targeted_where_no_floating_menu_covers_the_viewport() {
+		let frame = FrameState {
+			viewport: Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 600.))),
+			floating_menus: vec![Rect::from_min_size(pos2(300., 200.), vec2(200., 100.))],
+			..Default::default()
+		};
+		assert!(frame.targets_canvas(pos2(100., 100.)));
+		assert!(!frame.targets_canvas(pos2(400., 250.)), "under a dialog");
+		assert!(!frame.targets_canvas(pos2(900., 100.)), "beside the viewport");
+	}
+}

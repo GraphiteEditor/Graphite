@@ -1,0 +1,252 @@
+use crate::utility_functions::widgets::patch_layout;
+use graphene_std::color::SRGBA8;
+use graphite_editor::messages::frontend::FrontendMessage;
+use graphite_editor::messages::frontend::utility_types::{EyedropperPreviewImage, MouseCursorIcon, RenderStatus};
+use graphite_editor::messages::layout::utility_types::layout_widget::{Layout, LayoutTarget, WidgetDiff};
+use graphite_editor::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
+use graphite_editor::messages::tool::tool_messages::eyedropper_tool::PrimarySecondary;
+use std::hash::{Hash, Hasher};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Rulers {
+	pub origin: (f64, f64),
+	pub spacing: f64,
+	pub interval: f64,
+	pub tilt: f64,
+	pub flip: bool,
+	pub selection_quad: Option<[(f64, f64); 4]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Scrollbars {
+	pub position: (f64, f64),
+	pub size: (f64, f64),
+	pub multiplier: (f64, f64),
+}
+
+pub(crate) struct EyedropperSampling {
+	pub image: Option<EyedropperPreviewImage>,
+	pub mouse_position: (f64, f64),
+	pub primary_color: String,
+	pub secondary_color: String,
+	pub set_color_choice: Option<PrimarySecondary>,
+}
+
+#[derive(Debug)]
+pub(crate) struct EditableTextbox {
+	pub text: String,
+	pub line_height_ratio: f64,
+	pub font_size: f64,
+	pub color: String,
+	pub font_data: Vec<u8>,
+	pub font_family: Option<String>,
+	pub transform: [f64; 6],
+	pub max_width: Option<f64>,
+	pub max_height: Option<f64>,
+	pub align: String,
+	pub align_last: String,
+	pub generation: u64,
+	pub commit_requested: bool,
+}
+
+pub(crate) struct DocumentStore {
+	pub tool_options_layout: Layout,
+	pub document_bar_layout: Layout,
+	pub tool_shelf_layout: Layout,
+	pub working_colors_layout: Layout,
+	pub node_graph_control_bar_layout: Layout,
+	pub graph_view_overlay_open: bool,
+	pub render_status: RenderStatus,
+	pub remote_cursors: Vec<FrontendRemoteCursor>,
+
+	pub rulers: Rulers,
+	pub rulers_visible: bool,
+	pub scrollbars: Scrollbars,
+	pub canvas_cursor: MouseCursorIcon,
+	pub eyedropper: Option<EyedropperSampling>,
+	pub gradient_stop_picker: Option<(SRGBA8, (f64, f64))>,
+	pub editable_textbox: Option<EditableTextbox>,
+	textbox_generation: u64,
+}
+
+impl Default for DocumentStore {
+	fn default() -> Self {
+		Self {
+			tool_options_layout: Layout::default(),
+			document_bar_layout: Layout::default(),
+			tool_shelf_layout: Layout::default(),
+			working_colors_layout: Layout::default(),
+			node_graph_control_bar_layout: Layout::default(),
+			graph_view_overlay_open: false,
+			render_status: RenderStatus::Rendering,
+			remote_cursors: Vec::new(),
+			rulers: Rulers::default(),
+			rulers_visible: true,
+			scrollbars: Scrollbars {
+				position: (0.5, 0.5),
+				size: (0.5, 0.5),
+				multiplier: (0., 0.),
+			},
+			canvas_cursor: MouseCursorIcon::Default,
+			eyedropper: None,
+			gradient_stop_picker: None,
+			editable_textbox: None,
+			textbox_generation: 0,
+		}
+	}
+}
+
+impl DocumentStore {
+	pub(crate) fn apply(&mut self, message: FrontendMessage) -> Option<FrontendMessage> {
+		match message {
+			FrontendMessage::UpdateGraphViewOverlay { open } => self.graph_view_overlay_open = open,
+			FrontendMessage::UpdateRenderStatus { status } => self.render_status = status,
+			FrontendMessage::UpdateRemoteCursors { cursors } => self.remote_cursors = cursors,
+			FrontendMessage::UpdateDocumentRulers {
+				origin,
+				spacing,
+				interval,
+				visible,
+				tilt,
+				flip,
+				selection_quad,
+			} => {
+				self.rulers = Rulers {
+					origin,
+					spacing,
+					interval,
+					tilt,
+					flip,
+					selection_quad,
+				};
+				self.rulers_visible = visible;
+			}
+			FrontendMessage::UpdateDocumentScrollbars { position, size, multiplier } => self.scrollbars = Scrollbars { position, size, multiplier },
+			FrontendMessage::UpdateMouseCursor { cursor } => self.canvas_cursor = cursor,
+			FrontendMessage::UpdateEyedropperSamplingState {
+				image,
+				mouse_position,
+				primary_color,
+				secondary_color,
+				set_color_choice,
+			} => {
+				self.eyedropper = mouse_position.map(|position| EyedropperSampling {
+					image,
+					mouse_position: position,
+					primary_color,
+					secondary_color,
+					set_color_choice,
+				});
+			}
+			FrontendMessage::UpdateGradientStopColorPickerPosition { color, position } => self.gradient_stop_picker = Some((color, position)),
+			FrontendMessage::TriggerTextCommit => {
+				if let Some(textbox) = &mut self.editable_textbox {
+					textbox.commit_requested = true;
+				}
+			}
+			FrontendMessage::DisplayEditableTextbox {
+				text,
+				line_height_ratio,
+				font_size,
+				color,
+				font_data,
+				transform,
+				max_width,
+				max_height,
+				align,
+				align_last,
+			} => {
+				self.textbox_generation += 1;
+				self.editable_textbox = Some(EditableTextbox {
+					text,
+					line_height_ratio,
+					font_size,
+					color,
+					font_family: font_family(&font_data),
+					font_data: font_data.into_vec(),
+					transform,
+					max_width,
+					max_height,
+					align,
+					align_last,
+					generation: self.textbox_generation,
+					commit_requested: false,
+				});
+			}
+			FrontendMessage::DisplayEditableTextboxUpdateFontData { font_data } => {
+				if let Some(textbox) = &mut self.editable_textbox {
+					textbox.font_family = font_family(&font_data);
+					textbox.font_data = font_data.into_vec();
+				}
+			}
+			FrontendMessage::DisplayEditableTextboxTransform { transform } => {
+				if let Some(textbox) = &mut self.editable_textbox {
+					textbox.transform = transform;
+				}
+			}
+			FrontendMessage::DisplayRemoveEditableTextbox => self.editable_textbox = None,
+			message => return Some(message),
+		}
+		None
+	}
+
+	pub(crate) fn apply_layout(&mut self, target: LayoutTarget, diff: Vec<WidgetDiff>) -> Result<(), Vec<WidgetDiff>> {
+		let layout = match target {
+			LayoutTarget::ToolOptions => &mut self.tool_options_layout,
+			LayoutTarget::DocumentBar => &mut self.document_bar_layout,
+			LayoutTarget::ToolShelf => &mut self.tool_shelf_layout,
+			LayoutTarget::WorkingColors => &mut self.working_colors_layout,
+			LayoutTarget::NodeGraphControlBar => &mut self.node_graph_control_bar_layout,
+			_ => return Err(diff),
+		};
+		patch_layout(layout, diff);
+		Ok(())
+	}
+}
+
+fn font_family(font_data: &[u8]) -> Option<String> {
+	if font_data.is_empty() {
+		return None;
+	}
+	let mut hasher = std::collections::hash_map::DefaultHasher::new();
+	font_data.hash(&mut hasher);
+	Some(format!("text-tool-{:x}", hasher.finish()))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn display_textbox() -> FrontendMessage {
+		FrontendMessage::DisplayEditableTextbox {
+			text: String::new(),
+			line_height_ratio: 1.2,
+			font_size: 24.,
+			color: String::new(),
+			font_data: Default::default(),
+			transform: [1., 0., 0., 1., 0., 0.],
+			max_width: None,
+			max_height: None,
+			align: "left".into(),
+			align_last: "auto".into(),
+		}
+	}
+
+	#[test]
+	fn a_textbox_after_a_removed_one_is_a_new_one() {
+		let mut store = DocumentStore::default();
+		store.apply(display_textbox());
+		let first = store.editable_textbox.as_ref().map(|textbox| textbox.generation);
+		store.apply(FrontendMessage::DisplayRemoveEditableTextbox);
+		store.apply(display_textbox());
+		assert_ne!(store.editable_textbox.as_ref().map(|textbox| textbox.generation), first);
+	}
+
+	#[test]
+	fn a_commit_without_a_textbox_is_dropped() {
+		let mut store = DocumentStore::default();
+		store.apply(FrontendMessage::TriggerTextCommit);
+		store.apply(display_textbox());
+		assert!(store.editable_textbox.is_some_and(|textbox| !textbox.commit_requested));
+	}
+}

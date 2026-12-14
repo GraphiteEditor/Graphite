@@ -1,0 +1,410 @@
+use super::panel::{self, PanelActions, PanelProps, TabLabel};
+use crate::components::editor::{Cx, keep_state, take_state};
+use crate::components::layout::atoms;
+use crate::components::layout::flex::{self, FlexItem};
+use crate::theme::{self, *};
+use egui::class::Classes;
+use egui::widget_style::{StyleArgs, WidgetState, WidgetStyle};
+use egui::{Align2, Atom, AtomExt, Color32, ContainerAtom, CursorIcon, Direction, Frame, Id, IdSalt, Key, PointerButton, Pos2, Rect, Sense, TextWrapMode, Ui, UiBuilder, vec2};
+use graphite_editor::messages::portfolio::utility_types::{PanelGroupState, PanelLayoutSubdivision, PanelType, SplitChild};
+use graphite_wasm_wrapper::EditorCommand;
+
+const GUTTER: f32 = 4.;
+const MIN_PANEL_SIZE: f32 = 100.;
+const MIN_SUBDIVISION_HEIGHT: f32 = 28.;
+const DOCUMENT_PANEL_SHARE: f64 = 0.8;
+const EQUAL_PANEL_SHARE: f64 = 0.5;
+const HOVER_DELAY: f64 = 0.1;
+
+const CHILD: &str = "child";
+const GUTTER_SLOT: &str = "gutter";
+
+#[derive(Clone, Debug)]
+pub(crate) struct PanelSubdivisionStyle {
+	pub min_height: f32,
+	pub gutter: f32,
+	pub gutter_frame: Frame,
+	pub gutter_transition: f32,
+	pub gutter_transition_delay: f64,
+}
+
+impl WidgetStyle for PanelSubdivisionStyle {}
+
+pub(crate) fn style(args: &StyleArgs<'_>) -> PanelSubdivisionStyle {
+	css(args.state)
+}
+
+fn css(state: WidgetState) -> PanelSubdivisionStyle {
+	let lit = matches!(state, WidgetState::Hovered | WidgetState::Active);
+	PanelSubdivisionStyle {
+		min_height: MIN_SUBDIVISION_HEIGHT,
+		gutter: GUTTER,
+		gutter_frame: Frame::new().fill(if lit { COLOR_5_DULLGRAY } else { Color32::TRANSPARENT }).corner_radius(2),
+		gutter_transition: 0.2,
+		gutter_transition_delay: if lit { HOVER_DELAY } else { 0. },
+	}
+}
+
+#[derive(Clone)]
+struct SizeOverrides {
+	base: Vec<f64>,
+	sizes: Vec<f64>,
+	drag: Option<GutterDrag>,
+}
+
+#[derive(Clone, Copy)]
+struct GutterDrag {
+	start_sizes: (f32, f32),
+	adjacent_total: f64,
+	start_pointer: f32,
+}
+
+pub(crate) fn show_root(ui: &mut Ui, cx: &mut Cx) {
+	let rect = ui.max_rect();
+	let root = cx.stores.portfolio.panel_layout.root.clone();
+	show(ui, cx, &root, rect, &mut Vec::new());
+}
+
+fn is_document_group(state: &PanelGroupState) -> bool {
+	state.tabs.iter().any(|tab| matches!(tab, PanelType::Document | PanelType::Welcome))
+}
+
+fn show(ui: &mut Ui, cx: &mut Cx, subdivision: &PanelLayoutSubdivision, rect: Rect, split_path: &mut Vec<u32>) {
+	match subdivision {
+		PanelLayoutSubdivision::PanelGroup { id, state } => show_group(ui, cx, id.0, state, rect),
+		PanelLayoutSubdivision::Split { children } => {
+			let horizontal = split_path.len().is_multiple_of(2);
+			let split_id = Id::unique(("panel-split", split_path.as_slice()));
+			let overrides_id = split_id.with("overrides");
+			let mut overrides = take_state::<SizeOverrides>(ui, overrides_id).filter(|overrides| overrides.base.iter().eq(children.iter().map(|child| &child.size)));
+			let sizes: Vec<f64> = match &overrides {
+				Some(overrides) => overrides.sizes.clone(),
+				None => children.iter().map(|child| child.size).collect(),
+			};
+
+			let style: PanelSubdivisionStyle = theme::style(ui, &Classes::default(), WidgetState::Inactive);
+			let (extent, across) = if horizontal { (rect.width(), rect.height()) } else { (rect.height(), rect.width()) };
+			let lengths = lengths(&sizes, extent, horizontal, &style);
+
+			let custom = split(&lengths, style.gutter, across, horizontal).measure(ui, rect.size()).paint_at(ui, rect);
+			let part = |salt: &str, index: usize| atoms::custom_rect(&custom, IdSalt::new((salt, index))).unwrap_or(Rect::NOTHING);
+			for (index, child) in children.iter().enumerate() {
+				if index > 0 {
+					let gutter = part(GUTTER_SLOT, index);
+					show_gutter(ui, cx, gutter, split_id.with(index), &mut overrides, children, &sizes, &lengths, index, horizontal, split_path);
+				}
+				split_path.push(index as u32);
+				show(ui, cx, &child.subdivision, part(CHILD, index), split_path);
+				split_path.pop();
+			}
+			if let Some(overrides) = overrides {
+				keep_state(ui, overrides_id, overrides);
+			}
+		}
+	}
+}
+
+fn split<'a>(lengths: &[f32], gutter: f32, across: f32, horizontal: bool) -> ContainerAtom<'a> {
+	let direction = if horizontal { Direction::LeftToRight } else { Direction::TopDown };
+	let size = |length: f32| if horizontal { vec2(length, across) } else { vec2(across, length) };
+	let mut container = ContainerAtom::new(()).direction(direction).gap(0.).align2(Align2::LEFT_TOP).wrap_mode(TextWrapMode::Extend);
+	for (index, length) in lengths.iter().enumerate() {
+		if index > 0 {
+			container.push_right(Atom::custom(IdSalt::new((GUTTER_SLOT, index)), size(gutter)).atom_align(Align2::LEFT_TOP));
+		}
+		container.push_right(Atom::custom(IdSalt::new((CHILD, index)), size(*length)).atom_align(Align2::LEFT_TOP));
+	}
+	container
+}
+
+fn lengths(sizes: &[f64], extent: f32, horizontal: bool, style: &PanelSubdivisionStyle) -> Vec<f32> {
+	let min = if horizontal { 0. } else { style.min_height };
+	let items: Vec<FlexItem> = sizes
+		.iter()
+		.enumerate()
+		.map(|(index, size)| FlexItem {
+			grow: *size as f32,
+			min,
+			margin_left: if index > 0 { style.gutter } else { 0. },
+			..Default::default()
+		})
+		.collect();
+	flex::resolve(&items, extent)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_gutter(
+	ui: &mut Ui,
+	cx: &mut Cx,
+	gutter: Rect,
+	id: Id,
+	overrides: &mut Option<SizeOverrides>,
+	children: &[SplitChild],
+	sizes: &[f64],
+	lengths: &[f32],
+	next_index: usize,
+	horizontal: bool,
+	split_path: &[u32],
+) {
+	let prev_index = next_index - 1;
+	let response = ui.interact(gutter, id, Sense::click_and_drag());
+
+	let hovered = response.hovered() || response.dragged();
+	let lit = if response.dragged() { WidgetState::Active } else { WidgetState::Hovered };
+	let style: PanelSubdivisionStyle = theme::style(ui, &Classes::default(), lit);
+	let delay = style.gutter_transition_delay;
+	let hovered_since_id = id.with("hovered_since");
+	let now = ui.input(|input| input.time);
+	let hovered_since = hovered.then(|| take_state(ui, hovered_since_id).unwrap_or(now));
+	if let Some(since) = hovered_since {
+		keep_state(ui, hovered_since_id, since);
+	}
+	let shown = hovered_since.is_some_and(|since| now - since >= delay);
+	if hovered && !shown {
+		ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(delay));
+	}
+	let opacity = ui.ctx().animate_bool_with_time_and_easing(id.with("hover"), shown, style.gutter_transition, ease);
+	if opacity > 0. {
+		ui.painter().rect_filled(gutter, style.gutter_frame.corner_radius, with_alpha(style.gutter_frame.fill, opacity));
+	}
+	if hovered {
+		ui.ctx().set_cursor_icon(if horizontal { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
+	}
+
+	if response.double_clicked() {
+		let adjacent_sum = sizes[prev_index] + sizes[next_index];
+		let previous_has_document = children[prev_index].subdivision.contains_document();
+		let next_has_document = children[next_index].subdivision.contains_document();
+		let previous_share = match (previous_has_document, next_has_document) {
+			(true, false) => DOCUMENT_PANEL_SHARE,
+			(false, true) => 1. - DOCUMENT_PANEL_SHARE,
+			_ => EQUAL_PANEL_SHARE,
+		};
+		let mut new_sizes = sizes.to_vec();
+		new_sizes[prev_index] = adjacent_sum * previous_share;
+		new_sizes[next_index] = adjacent_sum * (1. - previous_share);
+		cx.send(EditorCommand::SetPanelGroupSizes {
+			split_path: split_path.to_vec(),
+			sizes: new_sizes.clone(),
+		});
+		*overrides = Some(SizeOverrides {
+			base: children.iter().map(|child| child.size).collect(),
+			sizes: new_sizes,
+			drag: None,
+		});
+		return;
+	}
+
+	let pointer_along = |position: Pos2| if horizontal { position.x } else { position.y };
+	if response.drag_started()
+		&& !response.drag_started_by(PointerButton::Secondary)
+		&& let Some(pointer) = ui.input(|input| input.pointer.press_origin()).or(response.interact_pointer_pos())
+	{
+		*overrides = Some(SizeOverrides {
+			base: children.iter().map(|child| child.size).collect(),
+			sizes: sizes.to_vec(),
+			drag: Some(GutterDrag {
+				start_sizes: (lengths[prev_index], lengths[next_index]),
+				adjacent_total: sizes[prev_index] + sizes[next_index],
+				start_pointer: pointer_along(pointer),
+			}),
+		});
+	}
+
+	if !response.dragged() && !response.drag_stopped() {
+		return;
+	}
+	let Some(state) = overrides else { return };
+	let Some(drag) = state.drag else { return };
+
+	if let Some(pointer) = response.interact_pointer_pos() {
+		let (previous_start, next_start) = drag.start_sizes;
+		let mut delta = drag.start_pointer - pointer_along(pointer);
+		delta = (next_start + delta).max(MIN_PANEL_SIZE) - next_start;
+		delta = previous_start - (previous_start - delta).max(MIN_PANEL_SIZE);
+		let adjacent_pixels = previous_start + next_start;
+		let previous = drag.adjacent_total * f64::from((previous_start - delta) / adjacent_pixels);
+		let next = drag.adjacent_total * f64::from((next_start + delta) / adjacent_pixels);
+		if (state.sizes[prev_index], state.sizes[next_index]) != (previous, next) {
+			state.sizes[prev_index] = previous;
+			state.sizes[next_index] = next;
+			ui.ctx().request_repaint();
+		}
+	}
+
+	let aborted = ui.input(|input| input.key_pressed(Key::Escape) || input.pointer.secondary_pressed());
+	if aborted {
+		*overrides = None;
+		return;
+	}
+
+	if response.drag_stopped() {
+		cx.send(EditorCommand::SetPanelGroupSizes {
+			split_path: split_path.to_vec(),
+			sizes: state.sizes.clone(),
+		});
+		state.drag = None;
+	}
+}
+
+fn show_group(ui: &mut Ui, cx: &mut Cx, group: u64, state: &PanelGroupState, rect: Rect) {
+	let output = if is_document_group(state) {
+		let documents = cx.stores.portfolio.documents.clone();
+		let panel_types = if documents.is_empty() {
+			vec![PanelType::Welcome]
+		} else {
+			vec![PanelType::Document; documents.len()]
+		};
+		let tab_labels = documents
+			.iter()
+			.map(|document| TabLabel {
+				name: document.name.clone(),
+				unsaved: !document.is_saved,
+				session: document.session,
+				..Default::default()
+			})
+			.collect();
+		let output = panel::show(
+			&mut ui.new_child(UiBuilder::new().max_rect(rect)),
+			cx,
+			PanelProps {
+				panel_id: group,
+				is_document_panel: true,
+				panel_types,
+				tab_labels,
+				tab_active_index: cx.stores.portfolio.active_document_index,
+				tab_close_buttons: true,
+				tab_min_widths: true,
+				actions: PanelActions {
+					click: true,
+					close: true,
+					reorder: true,
+					rename: true,
+					empty_space: true,
+					session: true,
+					group_drop: true,
+					split_drop: true,
+					..Default::default()
+				},
+			},
+		);
+		if let Some(index) = output.clicked
+			&& let Some(document) = documents.get(index)
+		{
+			cx.send(EditorCommand::SelectDocument { document_id: document.id.0 });
+		}
+		if let Some(index) = output.closed
+			&& let Some(document) = documents.get(index)
+		{
+			cx.send(EditorCommand::CloseDocumentWithConfirmation { document_id: document.id.0 });
+		}
+		if output.empty_space_activated {
+			cx.send(EditorCommand::NewDocumentDialog {});
+		}
+		if let Some((old_index, new_index)) = output.reordered
+			&& let Some(document) = documents.get(old_index)
+		{
+			cx.send(EditorCommand::ReorderDocument {
+				document_id: document.id.0,
+				new_index,
+			});
+		}
+		if let Some((index, new_name)) = output.renamed.clone()
+			&& let Some(document) = documents.get(index)
+		{
+			cx.send(EditorCommand::SelectDocument { document_id: document.id.0 });
+			cx.send(EditorCommand::RenameDocument { new_name });
+		}
+		if let Some(index) = output.session_clicked
+			&& let Some(document) = documents.get(index)
+		{
+			cx.send(EditorCommand::SelectDocument { document_id: document.id.0 });
+			cx.send(EditorCommand::FocusPanel { panel_type: PanelType::Collaboration });
+		}
+		output
+	} else {
+		let tab_labels = state
+			.tabs
+			.iter()
+			.map(|tab| TabLabel {
+				name: panel_name(*tab).to_string(),
+				..Default::default()
+			})
+			.collect();
+		let output = panel::show(
+			&mut ui.new_child(UiBuilder::new().max_rect(rect)),
+			cx,
+			PanelProps {
+				panel_id: group,
+				is_document_panel: false,
+				panel_types: state.tabs.clone(),
+				tab_labels,
+				tab_active_index: state.active_tab_index,
+				tab_close_buttons: false,
+				tab_min_widths: false,
+				actions: PanelActions {
+					click: true,
+					reorder: true,
+					cross_panel_drop: true,
+					group_drop: true,
+					split_drop: true,
+					..Default::default()
+				},
+			},
+		);
+		if let Some(tab_index) = output.clicked {
+			cx.send(EditorCommand::SetPanelGroupActiveTab { group, tab_index });
+		}
+		if let Some((old_index, new_index)) = output.reordered {
+			cx.send(EditorCommand::ReorderPanelGroupTab { group, old_index, new_index });
+		}
+		output
+	};
+
+	if let Some((target_group, insert_index)) = output.cross_panel_dropped {
+		cx.send(EditorCommand::MovePanelTab {
+			source_group: group,
+			target_group,
+			insert_index,
+		});
+	}
+	if let Some((target_group, insert_index)) = output.group_dropped {
+		cx.send(EditorCommand::MoveAllPanelTabs {
+			source_group: group,
+			target_group,
+			insert_index,
+		});
+	}
+	if let Some((target_group, direction, tabs, active_tab_index)) = output.split_dropped {
+		cx.send(EditorCommand::SplitPanelGroup {
+			target_group,
+			direction,
+			tabs,
+			active_tab_index,
+		});
+	}
+}
+
+fn panel_name(panel: PanelType) -> &'static str {
+	match panel {
+		PanelType::Welcome => "Welcome",
+		PanelType::Document => "Document",
+		PanelType::Layers => "Layers",
+		PanelType::Inspector => "Inspector",
+		PanelType::Data => "Data",
+		PanelType::Collaboration => "Collaboration",
+		PanelType::History => "History",
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_column_keeps_each_child_28px_tall_and_shares_the_rest_by_size() {
+		let style = css(WidgetState::Inactive);
+		assert_eq!(lengths(&[0.5, 0.5], 204., true, &style), [100., 100.]);
+		assert_eq!(lengths(&[0.1, 0.9], 248., false, &style), [28., 216.]);
+	}
+}

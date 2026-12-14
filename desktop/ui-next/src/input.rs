@@ -1,0 +1,281 @@
+use crate::utility_functions::keyboard_entry::{localized_scan_code, modifier_keys};
+use egui::{Event, Key as EguiKey, Modifiers as EguiModifiers, MouseWheelUnit, PointerButton, Pos2, pos2, vec2};
+use graphite_desktop_ui_types::{
+	InputEvent, InputEventKind, KeyAction, Modifiers, MouseButton, PINCH_ZOOM_SPEED, PointerAction, SCROLL_LINE_HEIGHT, SCROLL_LINE_WIDTH, SCROLL_SPEED_X, SCROLL_SPEED_Y,
+};
+use graphite_editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
+use graphite_editor::messages::input_mapper::utility_types::pointer::MouseKeys;
+use winit::keyboard::{Key, NamedKey, PhysicalKey};
+
+#[derive(Default)]
+pub(crate) struct InputTranslator {
+	pub(crate) events: Vec<Event>,
+	modifiers: EguiModifiers,
+	pointer: Option<Pos2>,
+	buttons: MouseKeys,
+}
+
+pub(crate) enum Translated {
+	PointerMoved {
+		position: Pos2,
+		buttons: MouseKeys,
+		modifiers: ModifierKeys,
+		observe_only: bool,
+	},
+	PointerPressed {
+		position: Pos2,
+		button: MouseButton,
+		buttons: MouseKeys,
+		modifiers: ModifierKeys,
+		observe_only: bool,
+	},
+	PointerReleased {
+		position: Pos2,
+		button: MouseButton,
+		buttons: MouseKeys,
+		count: u32,
+		modifiers: ModifierKeys,
+		observe_only: bool,
+	},
+	PointerLeft,
+	Scrolled {
+		position: Pos2,
+		x: f64,
+		y: f64,
+		buttons: MouseKeys,
+		modifiers: ModifierKeys,
+	},
+	Key {
+		name: Option<String>,
+		down: bool,
+		repeat: bool,
+		modifiers: ModifierKeys,
+	},
+}
+
+impl InputTranslator {
+	pub(crate) fn translate(&mut self, input: InputEvent, scale: f32) -> Option<Translated> {
+		let InputEvent { kind, modifiers } = input;
+		let observe_only = modifiers.num_lock;
+		let keys = modifier_keys(&modifiers);
+		let new_modifiers = egui_modifiers(&modifiers);
+		if new_modifiers != self.modifiers {
+			self.modifiers = new_modifiers;
+			self.events.push(Event::ModifiersChanged(new_modifiers));
+		}
+
+		match kind {
+			InputEventKind::Pointer { position, action } => {
+				let position = position.map(|position| pos2(position.x as f32 / scale, position.y as f32 / scale));
+				if let Some(position) = position {
+					self.pointer = Some(position);
+				}
+				let at = position.or(self.pointer).unwrap_or(Pos2::ZERO);
+				match action {
+					PointerAction::Move | PointerAction::Enter => {
+						self.events.push(Event::PointerMoved(at));
+						Some(Translated::PointerMoved {
+							position: at,
+							buttons: self.buttons,
+							modifiers: keys,
+							observe_only,
+						})
+					}
+					PointerAction::Exit => {
+						self.pointer = None;
+						self.events.push(Event::PointerGone);
+						Some(Translated::PointerLeft)
+					}
+					PointerAction::Press { button, .. } => {
+						self.buttons.insert(mouse_key(button));
+						if let Some(button) = egui_button(button) {
+							self.events.push(Event::PointerButton {
+								pos: at,
+								button,
+								pressed: true,
+								modifiers: new_modifiers,
+							});
+						}
+						Some(Translated::PointerPressed {
+							position: at,
+							button,
+							buttons: self.buttons,
+							modifiers: keys,
+							observe_only,
+						})
+					}
+					PointerAction::Release { button, count } => {
+						self.buttons.remove(mouse_key(button));
+						if let Some(button) = egui_button(button) {
+							self.events.push(Event::PointerButton {
+								pos: at,
+								button,
+								pressed: false,
+								modifiers: new_modifiers,
+							});
+						}
+						Some(Translated::PointerReleased {
+							position: at,
+							button,
+							buttons: self.buttons,
+							count,
+							modifiers: keys,
+							observe_only,
+						})
+					}
+					PointerAction::ScrollLines { x, y } => {
+						let (x, y) = self.wheel(x * SCROLL_LINE_WIDTH, y * SCROLL_LINE_HEIGHT, scale, new_modifiers);
+						Some(Translated::Scrolled {
+							position: at,
+							x: -x,
+							y: -y,
+							buttons: self.buttons,
+							modifiers: keys,
+						})
+					}
+					PointerAction::ScrollPixels { x, y } => {
+						let (x, y) = self.wheel(x, y, scale, new_modifiers);
+						Some(Translated::Scrolled {
+							position: at,
+							x: -x,
+							y: -y,
+							buttons: self.buttons,
+							modifiers: keys,
+						})
+					}
+					PointerAction::Zoom(delta) => {
+						if !delta.is_normal() {
+							return None;
+						}
+						self.events.push(Event::Zoom((delta as f32).exp()));
+						Some(Translated::Scrolled {
+							position: at,
+							x: 0.,
+							y: -delta * PINCH_ZOOM_SPEED,
+							buttons: self.buttons,
+							modifiers: keys | ModifierKeys::CONTROL,
+						})
+					}
+				}
+			}
+			InputEventKind::Key {
+				key,
+				key_without_modifiers,
+				physical_key,
+				text,
+				action,
+				..
+			} => {
+				let down = action != KeyAction::Release;
+				let repeat = action == KeyAction::Repeat;
+				let egui_key = egui_key(&key_without_modifiers).or_else(|| egui_key(&key));
+				if let Some(egui_key) = egui_key {
+					self.events.push(Event::Key {
+						key: egui_key,
+						physical_key: None,
+						pressed: down,
+						repeat,
+						modifiers: new_modifiers,
+					});
+				}
+				if down
+					&& !modifiers.control
+					&& !modifiers.meta
+					&& let Some(text) = text
+					&& text.chars().all(is_printable)
+				{
+					self.events.push(Event::Text(text.to_string()));
+				}
+				Some(Translated::Key {
+					name: match physical_key {
+						PhysicalKey::Code(code) => Some(localized_scan_code(code, &key)),
+						PhysicalKey::Unidentified(_) => None,
+					},
+					down,
+					repeat,
+					modifiers: keys,
+				})
+			}
+		}
+	}
+
+	fn wheel(&mut self, x: f64, y: f64, scale: f32, modifiers: EguiModifiers) -> (f64, f64) {
+		let (x, y) = (x * SCROLL_SPEED_X, y * SCROLL_SPEED_Y);
+		self.events.push(Event::MouseWheel {
+			unit: MouseWheelUnit::Point,
+			delta: vec2(x as f32, y as f32) / scale,
+			phase: egui::TouchPhase::Move,
+			modifiers,
+			source: egui::MouseWheelSource::Unknown,
+		});
+		(x, y)
+	}
+}
+
+fn is_printable(character: char) -> bool {
+	!character.is_control() && !matches!(character, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
+}
+
+fn egui_modifiers(modifiers: &Modifiers) -> EguiModifiers {
+	EguiModifiers {
+		alt: modifiers.alt,
+		ctrl: modifiers.control,
+		shift: modifiers.shift,
+		mac_cmd: cfg!(target_os = "macos") && modifiers.meta,
+		command: if cfg!(target_os = "macos") { modifiers.meta } else { modifiers.control },
+	}
+}
+
+fn egui_button(button: MouseButton) -> Option<PointerButton> {
+	match button {
+		MouseButton::Left => Some(PointerButton::Primary),
+		MouseButton::Right => Some(PointerButton::Secondary),
+		MouseButton::Middle => Some(PointerButton::Middle),
+		MouseButton::Unknown => None,
+	}
+}
+
+pub(crate) fn mouse_key(button: MouseButton) -> MouseKeys {
+	match button {
+		MouseButton::Left => MouseKeys::LEFT,
+		MouseButton::Right => MouseKeys::RIGHT,
+		MouseButton::Middle => MouseKeys::MIDDLE,
+		MouseButton::Unknown => MouseKeys::empty(),
+	}
+}
+
+fn egui_key(key: &Key) -> Option<EguiKey> {
+	match key {
+		Key::Named(named) => match named {
+			NamedKey::ArrowDown => Some(EguiKey::ArrowDown),
+			NamedKey::ArrowLeft => Some(EguiKey::ArrowLeft),
+			NamedKey::ArrowRight => Some(EguiKey::ArrowRight),
+			NamedKey::ArrowUp => Some(EguiKey::ArrowUp),
+			NamedKey::Escape => Some(EguiKey::Escape),
+			NamedKey::Tab => Some(EguiKey::Tab),
+			NamedKey::Backspace => Some(EguiKey::Backspace),
+			NamedKey::Enter => Some(EguiKey::Enter),
+			NamedKey::Insert => Some(EguiKey::Insert),
+			NamedKey::Delete => Some(EguiKey::Delete),
+			NamedKey::Home => Some(EguiKey::Home),
+			NamedKey::End => Some(EguiKey::End),
+			NamedKey::PageUp => Some(EguiKey::PageUp),
+			NamedKey::PageDown => Some(EguiKey::PageDown),
+			NamedKey::F1 => Some(EguiKey::F1),
+			NamedKey::F2 => Some(EguiKey::F2),
+			NamedKey::F3 => Some(EguiKey::F3),
+			NamedKey::F4 => Some(EguiKey::F4),
+			NamedKey::F5 => Some(EguiKey::F5),
+			NamedKey::F6 => Some(EguiKey::F6),
+			NamedKey::F7 => Some(EguiKey::F7),
+			NamedKey::F8 => Some(EguiKey::F8),
+			NamedKey::F9 => Some(EguiKey::F9),
+			NamedKey::F10 => Some(EguiKey::F10),
+			NamedKey::F11 => Some(EguiKey::F11),
+			NamedKey::F12 => Some(EguiKey::F12),
+			_ => None,
+		},
+		Key::Character(text) => EguiKey::from_name(text),
+		_ => None,
+	}
+}

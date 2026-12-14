@@ -1,0 +1,308 @@
+use super::containers::{name_container, slot, tab_container, tab_group};
+use super::drag::{TabBar, TabDrag, calculate_insertion_index, process_events};
+use super::style::{SessionButtonStyle, Styles, TabBarStyle, TabStyle, tab_classes};
+use super::{CLOSE, DISCONNECTED, INPUT, PanelOutput, PanelProps, SESSION, TAB, TEXT, TabLabel};
+use crate::components::editor::{self, Cx, TooltipExt, keep_state, take_state};
+use crate::components::layout::atoms;
+use crate::components::layout::flex::{self, FlexItem};
+use crate::components::layout::place;
+use crate::components::layout::scrollbar;
+use crate::components::widgets::buttons::icon_button;
+use crate::components::widgets::inputs::field_input::{self, FieldInputProps};
+use crate::stores::panel_drag::{DragHover, PanelBounds};
+use crate::stores::tooltip::TooltipContent;
+use crate::theme;
+use egui::class::{Classes, HasClasses};
+use egui::widget_style::WidgetState;
+use egui::{Atom, AtomExt, Color32, CursorIcon, Id, IdSalt, Pos2, Rect, Response, Role, Sense, Shape, Ui, UiBuilder, Vec2, Widget, WidgetInfo, pos2, vec2};
+use graphite_editor::messages::frontend::utility_types::SessionStatus;
+use graphite_editor::messages::layout::utility_types::widgets::button_widgets::IconButton;
+
+const NAME: &str = "name";
+
+#[derive(Clone, Default)]
+struct TabBarState {
+	drag: TabDrag,
+	scroll_left: f32,
+	rename: Option<Rename>,
+}
+
+#[derive(Clone)]
+struct Rename {
+	tab_index: usize,
+	text: String,
+	focus: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_tab_bar(ui: &mut Ui, cx: &mut Cx, panel: Rect, tab_bar: Rect, id: Id, props: &PanelProps, styles: &Styles, output: &mut PanelOutput) {
+	let state_id = id.with("tab_bar");
+	let mut state: TabBarState = take_state(ui, state_id).unwrap_or_default();
+	state.rename = state.rename.take().filter(|rename| rename.tab_index < props.tab_labels.len());
+
+	let group = tab_bar;
+	let (tab_gap, end_space) = (styles.tab_bar.tab_gap, styles.tab_bar.end_space);
+	let padding = styles.tab.layout.frame.total_margin().sum().x;
+	let renaming = |index: usize| state.rename.as_ref().filter(|rename| rename.tab_index == index).map(|rename| rename.text.as_str());
+	let session = |label: &TabLabel| label.session.map(|_| &styles.session);
+	let items: Vec<FlexItem> = props
+		.tab_labels
+		.iter()
+		.enumerate()
+		.map(|(index, label)| {
+			let name = Atom::container(name_container(ui, &styles.tab, label, renaming(index)));
+			let natural = atoms::natural_size(ui, tab_container(&styles.tab, session(label), props.tab_close_buttons, name)).x;
+			FlexItem {
+				min: styles.tab.min_width,
+				max: styles.tab.max_width,
+				margin_left: padding + if index > 0 { tab_gap } else { 0. },
+				..FlexItem::hug(natural - padding)
+			}
+		})
+		.collect();
+	let widths = flex::resolve(&items, group.width() - tab_gap - end_space);
+	let sizes: Vec<Vec2> = widths.iter().map(|width| vec2(width + padding, styles.tab.layout.min_size.y)).collect();
+	let row = tab_group(&styles.tab_bar, &sizes);
+
+	let scroll_before = state.scroll_left;
+	scrollbar::scroll_sideways(ui, group, atoms::natural_size(ui, row.clone()).x, &mut state.scroll_left);
+
+	let custom = row.measure(ui, group.size()).paint_at(ui, group.translate(vec2(-state.scroll_left, 0.)));
+	let tabs: Vec<Rect> = (0..sizes.len()).filter_map(|index| atoms::custom_rect(&custom, IdSalt::new((TAB, index)))).collect();
+
+	editor::frame(ui.ctx(), |frame| {
+		frame.panels.push(PanelBounds {
+			panel_id: props.panel_id,
+			body: panel,
+			tab_bar: props.actions.cross_panel_drop.then(|| (group, tabs.clone())),
+			active: props.panel_types.get(props.tab_active_index).copied(),
+		})
+	});
+
+	let mut bar = TabBar {
+		props,
+		group,
+		tabs,
+		buttons: Vec::new(),
+	};
+	if state.scroll_left != scroll_before && state.drag.dragging && state.drag.insertion.is_some() {
+		calculate_insertion_index(&mut state.drag, &bar);
+	}
+
+	let mut clipped = ui.new_child(UiBuilder::new().id_salt(id.with("tabs")).max_rect(group));
+	clipped.shrink_clip_rect(group);
+
+	let empty_space = clipped.interact(group, id.with("tab-group"), Sense::click_and_drag());
+	if props.actions.empty_space && (empty_space.middle_clicked() || empty_space.double_clicked()) {
+		output.empty_space_activated = true;
+	}
+
+	let close = props.tab_close_buttons.then(|| IconButton {
+		icon: "CloseX".to_string(),
+		size: styles.tab.close_button as u32,
+		..Default::default()
+	});
+	let mut rename_input = None;
+	for (index, label) in props.tab_labels.iter().enumerate() {
+		let tab = bar.tabs[index];
+		let active = index == props.tab_active_index;
+		let tab_id = id.with(("tab", index));
+		let response = clipped.interact(tab, tab_id, Sense::click_and_drag());
+		let hover = if response.hovered() { WidgetState::Hovered } else { WidgetState::Inactive };
+		let style: TabStyle = theme::style(&clipped, &tab_classes(props, active), hover);
+
+		let custom = tab_container(&style, session(label), props.tab_close_buttons, slot(NAME, None).atom_shrink(true))
+			.measure(&clipped, tab.size())
+			.paint_at(&clipped, tab);
+		let part = |salt| atoms::custom_rect(&custom, IdSalt::new(salt));
+		let (name, session_dot, close_button) = (part(NAME).unwrap_or(Rect::NOTHING), part(SESSION), part(CLOSE));
+		bar.buttons.push(session_dot.into_iter().chain(close_button).collect());
+
+		if style.fillet_radius > 0. {
+			paint_fillets(&clipped, tab, index > 0, style.fillet_radius, style.layout.frame.fill);
+		}
+		if !active && (index + 1 == props.tab_labels.len() || index + 1 != props.tab_active_index) {
+			let divider = styles.tab_bar.divider;
+			let line = Rect::from_center_size(pos2(tab.max.x + divider.width / 2., tab.center().y), vec2(divider.width, styles.tab_bar.divider_height));
+			clipped.painter().rect_filled(line, 0, divider.color);
+		}
+
+		if let (Some(close), Some(rect)) = (&close, close_button) {
+			let close_response = place(&mut clipped, rect, |ui| ui.add(icon_button::IconButton::new(tab_id.with("close"), close)));
+			if props.actions.close && (close_response.clicked() || close_response.middle_clicked()) {
+				output.closed = Some(index);
+			}
+		}
+
+		let renaming = state.rename.as_ref().filter(|rename| rename.tab_index == index).map(|rename| rename.text.as_str());
+		let custom = name_container(&clipped, &style, label, renaming).measure(&clipped, name.size()).paint_at(&clipped, name);
+		let part = |salt| atoms::custom_rect(&custom, IdSalt::new(salt)).unwrap_or(Rect::NOTHING);
+		if let Some(rename) = state.rename.as_mut().filter(|rename| rename.tab_index == index) {
+			let input_padding = style.rename_input_padding;
+			let input = part(INPUT).expand2(vec2(input_padding, 0.));
+			rename_input = Some(input);
+			let inset = input_padding - field_input::FIELD_MARGIN;
+			let field = place(&mut clipped, input, |ui| {
+				field_input::FieldInput::new(
+					tab_id.with("rename"),
+					FieldInputProps {
+						value: &label.name,
+						rename: true,
+						inset: (inset, inset),
+						focus: std::mem::take(&mut rename.focus),
+						select_all: true,
+						..Default::default()
+					},
+				)
+				.show(ui)
+			});
+			rename.text = field.text;
+			if let Some(new_name) = field.text_changed {
+				output.renamed = Some((index, new_name));
+				state.rename = None;
+			} else if field.text_change_canceled {
+				state.rename = None;
+			}
+		} else {
+			let text_box = part(TEXT);
+			if props.actions.rename && response.double_clicked() && response.interact_pointer_pos().is_some_and(|pointer| text_box.contains(pointer)) {
+				state.rename = Some(Rename {
+					tab_index: index,
+					text: label.name.clone(),
+					focus: true,
+				});
+				ui.ctx().request_repaint();
+			}
+		}
+
+		if props.actions.close && response.middle_clicked() {
+			output.closed = Some(index);
+		}
+
+		response.on_hover_tooltip(|| TooltipContent::new(&label.tooltip_label, &label.tooltip_description, &None));
+
+		if let (Some(session), Some(button)) = (label.session, session_dot) {
+			let clicked = place(&mut clipped, button, |ui| ui.add(SessionButton::new(tab_id.with("session"), session))).clicked();
+			if props.actions.session && clicked {
+				output.session_clicked = Some(index);
+			}
+		}
+	}
+
+	process_events(ui, cx, &mut state.drag, &bar, rename_input, output);
+
+	if state.drag.dragging
+		&& let Some((_, left)) = state.drag.insertion
+	{
+		paint_insertion_mark(ui, panel, tab_bar, left, &styles.tab_bar);
+	}
+	let store = &cx.stores.panel_drag;
+	if !state.drag.dragging
+		&& props.actions.cross_panel_drop
+		&& store.drag.is_some()
+		&& let Some(DragHover::TabBar { panel_id, marker_left, .. }) = store.hover
+		&& panel_id == props.panel_id
+	{
+		paint_insertion_mark(ui, panel, tab_bar, marker_left, &styles.tab_bar);
+	}
+
+	keep_state(ui, state_id, state);
+}
+
+struct SessionButton {
+	id: Id,
+	status: SessionStatus,
+}
+
+impl SessionButton {
+	fn new(id: Id, status: SessionStatus) -> Self {
+		Self { id, status }
+	}
+}
+
+impl Widget for SessionButton {
+	fn ui(self, ui: &mut Ui) -> Response {
+		let Self { id, status } = self;
+		let (_, rect) = ui.allocate_space(ui.available_size());
+		let response = ui.interact(rect, id, Sense::click());
+		let hover = if response.hovered() { WidgetState::Hovered } else { WidgetState::Inactive };
+		let classes = Classes::default().with_class_if(DISCONNECTED, matches!(status, SessionStatus::Disconnected));
+		let style: SessionButtonStyle = theme::style(ui, &classes, hover);
+		let radius = style.size / 2.;
+		if response.hovered() {
+			ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+		}
+		if !style.ring.is_empty() {
+			ui.painter().circle_filled(rect.center(), radius + style.ring.width, style.ring.color);
+		}
+		ui.painter().circle_filled(rect.center(), radius, style.fill);
+
+		let (label, description) = match status {
+			SessionStatus::Connected => ("Live session", "Click to open the Collaboration panel."),
+			SessionStatus::Disconnected => ("Disconnected from the session", "Reconnecting. Click to open the Collaboration panel."),
+		};
+		response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+		response.on_hover_tooltip(|| TooltipContent::new(label, description, &None))
+	}
+}
+
+fn paint_insertion_mark(ui: &Ui, panel: Rect, tab_bar: Rect, left: f32, style: &TabBarStyle) {
+	let (stroke, inset) = (style.insertion_mark, style.insertion_mark_inset);
+	let mark = Rect::from_min_size(
+		pos2(tab_bar.min.x + left + style.insertion_mark_offset, tab_bar.min.y + inset),
+		vec2(stroke.width, style.layout.min_size.y - 2. * inset),
+	);
+	ui.painter().with_clip_rect(panel).rect_filled(mark, 0, stroke.color);
+}
+
+fn paint_fillets(ui: &Ui, tab: Rect, left: bool, radius: f32, color: Color32) {
+	let bottom = tab.max.y;
+
+	let fillet = |corner: Pos2, center: Pos2| {
+		const STEPS: u32 = 16;
+		let feather = 0.5 / ui.pixels_per_point();
+		let mut mesh = egui::Mesh::default();
+		mesh.colored_vertex(corner, color);
+		for step in 0..=STEPS {
+			let t = step as f32 / STEPS as f32 * std::f32::consts::FRAC_PI_2;
+			let outward = vec2((corner.x - center.x).signum() * t.sin(), (corner.y - center.y).signum() * t.cos());
+			mesh.colored_vertex(center + outward * (radius + feather), color);
+			mesh.colored_vertex(center + outward * (radius - feather), Color32::TRANSPARENT);
+		}
+		for step in 0..STEPS {
+			let (inner, next) = (1 + 2 * step, 3 + 2 * step);
+			mesh.add_triangle(0, inner, next);
+			mesh.add_triangle(inner, inner + 1, next);
+			mesh.add_triangle(inner + 1, next + 1, next);
+		}
+		ui.painter().add(Shape::mesh(mesh));
+	};
+
+	if left {
+		fillet(pos2(tab.min.x, bottom), pos2(tab.min.x - radius, bottom - radius));
+	}
+	fillet(pos2(tab.max.x, bottom), pos2(tab.max.x + radius, bottom - radius));
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use egui_kittest::Harness;
+	use egui_kittest::kittest::Queryable;
+
+	#[test]
+	fn the_session_dot_is_a_button_named_for_the_session_status() {
+		let mut harness = Harness::builder().with_size(vec2(100., 100.)).with_context_setup(theme::register).build_ui_state(
+			|ui, clicks: &mut usize| {
+				let rect = Rect::from_min_size(pos2(10., 10.), Vec2::splat(12.));
+				if place(ui, rect, |ui| ui.add(SessionButton::new(Id::unique("session"), SessionStatus::Disconnected))).clicked() {
+					*clicks += 1;
+				}
+			},
+			0,
+		);
+		harness.get_by_label("Disconnected from the session").click();
+		harness.run();
+		assert_eq!(*harness.state(), 1);
+	}
+}
