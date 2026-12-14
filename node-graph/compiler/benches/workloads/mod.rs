@@ -1,6 +1,6 @@
 use graphene_compiler::Store;
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ValueDescription};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, PathReporting, ValueDescription};
 use graphene_compiler::ids::{DocumentId, NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::registry::{AdapterDescription, AdapterKind, NodeMetadataDescription, RegistryDescription, SignatureDescription};
 use graphene_compiler::sink::GraphSink;
@@ -119,7 +119,7 @@ pub fn lattice(width: u64, depth: u64) -> Store {
 
 pub fn instances(count: u64) -> Store {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	for index in 0..DEFINITION_LENGTH {
 		let previous = if index == 0 { InputDescription::Import { index: 0 } } else { reads(index - 1) };
 		store.add_node(DEFINITION, NodeId(index), proto("Offset", vec![previous, value(item("f64"), index)])).unwrap();

@@ -5,7 +5,7 @@ use crate::overlay::{LayerWriter, Overlay, Overlaying, located_network};
 use crate::types::type_handle;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
-use graphene_compiler::description::{ImplementationDescription, NodeDescription};
+use graphene_compiler::description::{ImplementationDescription, NodeDescription, PathReporting};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -114,7 +114,7 @@ impl<'a> DeltaWriter<'a, '_> {
 		match delta {
 			RuntimeDelta::AddNetwork { id, network } => {
 				let id = NetworkId(id.0);
-				self.importer.sink.add_network(id)?;
+				self.importer.sink.add_network(id, PathReporting::Own)?;
 				self.importer.add_network_contents(NetworkLocation::Definition(id), network)
 			}
 			RuntimeDelta::RemoveNetwork { id } => {

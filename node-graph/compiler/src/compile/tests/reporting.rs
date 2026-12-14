@@ -18,7 +18,7 @@ fn reported(compiled: &CompiledGraph) -> Vec<(Vec<u64>, Vec<String>, String)> {
 		.iter()
 		.map(|proto: &LoweredProto| {
 			(
-				proto.path.iter().map(|node| node.0).collect(),
+				compiled.visible_path(proto.instance, Some(proto.node)).unwrap_or_default().iter().map(|node| node.0).collect(),
 				proto.inputs.iter().map(|&input| rendered(input)).collect(),
 				rendered(proto.output),
 			)
@@ -30,7 +30,7 @@ fn reported(compiled: &CompiledGraph) -> Vec<(Vec<u64>, Vec<String>, String)> {
 
 fn chain_in_a_definition() -> Store {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Offset", vec![number(1.)])).unwrap();

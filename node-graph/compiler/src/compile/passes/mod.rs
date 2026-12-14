@@ -15,8 +15,8 @@ use super::output::{CompileError, CompileErrorKind};
 use super::registry::{ImplicitInput, Registry};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
-use crate::ids::{DocumentId, IdentifierId, NodeId, ValueCell, ValueRole, ValueSlot};
-use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrNodeKind};
+use crate::ids::{DocumentId, IdentifierId, ValueCell, ValueRole, ValueSlot};
+use crate::ir::{ImplementationId, IrIdentifierId, IrNodeId, IrNodeKind, ReflectedPath};
 use crate::store::Snapshot;
 use crate::types::TypeHandle;
 use std::any::Any;
@@ -49,17 +49,14 @@ impl Passes<'_> {
 		Ok(self.build_adapter_constant(value.ty, value.hash, value.payload.clone()))
 	}
 
-	pub(crate) fn build_reflection(&mut self, reflection: Reflection, ty: TypeHandle, path: Box<[NodeId]>) -> Result<IrNodeId, CompileErrorKind> {
-		self.build_adapter_reflection(reflection, ty, path, None)
-	}
-
-	pub(crate) fn build_adapter_reflection(&mut self, reflection: Reflection, reflected_type: TypeHandle, path: Box<[NodeId]>, adapted_input: Option<u32>) -> Result<IrNodeId, CompileErrorKind> {
-		if reflection == Reflection::ContextDependencies {
+	pub(crate) fn build_reflection(&mut self, reflected: ReflectedPath, reflected_type: TypeHandle) -> Result<IrNodeId, CompileErrorKind> {
+		if reflected.reflection == Reflection::ContextDependencies {
 			return self.build_output_dependencies(ContextUse::default(), &[]);
 		}
 
-		let node = self.construction.builder.reflection(reflection, reflected_type, path, adapted_input);
-		match reflection {
+		let visible_path_hash = self.construction.instance_tree.visible_path_hash(reflected.instance, reflected.node);
+		let node = self.construction.builder.reflection(reflected, reflected_type, visible_path_hash);
+		match reflected.reflection {
 			Reflection::SourceId => self.context.record_source(node),
 			Reflection::NodePath | Reflection::ContextDependencies => self.context.record_value(node),
 		}

@@ -3,12 +3,13 @@ mod instances;
 mod scopes;
 
 use super::context::ContextUse;
+use super::instance_tree::{InstanceTarget, LinkTransparency};
 use super::output::{CompileError, CompileErrorKind, LoweredProto};
 use super::passes::{Passes, ProtoPlan};
-use super::slots::{InstanceKey, InstancePathId, Outputs, SlotCache, SlotKey};
+use super::slots::{InstanceKey, InstanceVersions, Outputs, SlotCache, SlotKey};
 use crate::description::Reflection;
-use crate::ids::{DocumentId, Generation, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole};
-use crate::ir::IrNodeId;
+use crate::ids::{DocumentId, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole};
+use crate::ir::{IrNodeId, ReflectedPath};
 use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
 use adapters::ImplicitSite;
@@ -39,9 +40,8 @@ struct NetworkInstance<'s> {
 	source: InstanceSource<'s>,
 	key: InstanceKey,
 	imports: Vec<Option<IrNodeId>>,
-	imports_changed_at: Generation,
+	versions: InstanceVersions,
 	instantiated_by: Option<Task>,
-	path_segment: Option<NodeId>,
 }
 
 enum NodeState {
@@ -102,9 +102,10 @@ impl<'a, 's> Lowering<'a, 's> {
 
 	pub(crate) fn lower_root(mut self, document: DocumentId) -> LoweredGraph {
 		let Some(snapshot) = self.documents.snapshot(document) else {
+			let instance = self.passes.construction.instance_tree.root(InstanceTarget::reporting_own_paths(document, NetworkLocation::Root));
 			self.passes.errors.push(CompileError {
 				document,
-				instance: InstancePathId::ROOT,
+				instance,
 				network: NetworkLocation::Root,
 				reading_node: None,
 				kind: CompileErrorKind::MissingLink,
@@ -117,7 +118,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			snapshot,
 			location: NetworkLocation::Root,
 		};
-		let root = self.add_instance(source, InstancePathId::ROOT, Vec::new(), None, None);
+		let root = self.add_root_instance(source);
 		let mut stack = Vec::new();
 		self.enter(root, &mut stack);
 		self.enter_host(document, &mut stack);
@@ -173,7 +174,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			snapshot,
 			location: NetworkLocation::Root,
 		};
-		let host = self.add_instance(source, InstancePathId::ROOT, Vec::new(), None, None);
+		let host = self.add_root_instance(source);
 		self.host = Some(host);
 		self.enter_injections(host, stack);
 	}
@@ -207,9 +208,8 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn reusable_outputs(&self, task: Task, node: &Node) -> Option<Outputs> {
-		let imports_changed_at = self.instance(task.instance).imports_changed_at;
-		self.slots
-			.valid_outputs(self.slot_key(task), |lowered_at| node.rehashed_at <= lowered_at && imports_changed_at <= lowered_at)
+		let versions = self.instance(task.instance).versions;
+		self.slots.valid_outputs(self.slot_key(task), versions, |lowered_at| node.rehashed_at <= lowered_at)
 	}
 
 	fn finish_task(&mut self, task: Task, stack: &mut Vec<Task>) {
@@ -254,8 +254,8 @@ impl<'a, 's> Lowering<'a, 's> {
 
 		let slot = self.slot_key(task);
 		if clean {
-			let generation = self.instance(task.instance).source.snapshot.generation();
-			self.slots.store(slot, outputs.clone(), generation);
+			let NetworkInstance { source, versions, .. } = self.instance(task.instance);
+			self.slots.store(slot, outputs.clone(), source.snapshot.generation(), *versions);
 		} else {
 			self.slots.remove(slot);
 		}
@@ -315,11 +315,11 @@ impl<'a, 's> Lowering<'a, 's> {
 					..source
 				},
 				inputs,
-				false,
+				LinkTransparency::Opaque,
 			),
 			Implementation::Linked { link, transparent } => {
 				if let Some(linked) = self.linked_source(link) {
-					return self.instantiate(task, linked, inputs, transparent);
+					return self.instantiate(task, linked, inputs, LinkTransparency::of_link(transparent));
 				}
 				self.report_at(task, CompileErrorKind::MissingLink);
 				Step::Finished(Outputs::Single(None))
@@ -369,7 +369,8 @@ impl<'a, 's> Lowering<'a, 's> {
 	fn record_lowered_proto(&mut self, task: Task, plan: &ProtoPlan) {
 		self.lowered_protos.push(LoweredProto {
 			document: self.instance(task.instance).source.document,
-			path: self.document_path(task.instance, Some(task.node)),
+			instance: self.instance(task.instance).key.path,
+			node: task.node,
 			identifier: plan.identifier(),
 			inputs: Arc::clone(plan.input_types()),
 			output: plan.output(),
@@ -416,8 +417,13 @@ impl<'a, 's> Lowering<'a, 's> {
 			Input::Import { index } => self.instance(instance).imports.get(index as usize).copied().ok_or(CompileErrorKind::MissingImport { index }),
 			Input::Scope(key) => self.scope_binding(instance, source.snapshot.identifier(key)),
 			Input::Reflection { reflection, ty } => {
-				let path = self.document_path(instance, cell.node());
-				self.passes.build_reflection(reflection, ty, path).map(Some)
+				let reflected = ReflectedPath {
+					reflection,
+					instance: self.instance(instance).key.path,
+					node: cell.node(),
+					adapted_input: None,
+				};
+				self.passes.build_reflection(reflected, ty).map(Some)
 			}
 		}
 	}

@@ -37,6 +37,13 @@ pub enum ImplementationDescription {
 	Linked { link: Link, transparent: bool },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PathReporting {
+	#[default]
+	Own,
+	Collapsed,
+}
+
 pub enum ScopeInjection {
 	Node { node: NodeId, ty: TypeHandle },
 	Value(ValueDescription),

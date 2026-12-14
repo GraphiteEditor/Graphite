@@ -3,6 +3,7 @@ use super::network::{Implementation, Injection, Input, Network, Node, NodeAttrib
 use super::value_log::ValueLog;
 use super::values::{Value, ValueArena};
 use crate::content_hash::ContentHash;
+use crate::description::PathReporting;
 use crate::ids::{Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
 use crate::link::LinkedNetwork;
 use crate::sink::SinkError;
@@ -111,23 +112,13 @@ impl Graph {
 		}
 	}
 
-	pub(crate) fn add_network(&mut self, id: NetworkId) -> Result<(), SinkError> {
+	pub(crate) fn add_network(&mut self, id: NetworkId, path_reporting: PathReporting) -> Result<(), SinkError> {
 		if self.definitions.contains_key(&id) {
 			return Err(SinkError::NetworkExists(id));
 		}
 
-		self.definitions.insert(id, Network::default());
+		self.definitions.insert(id, Network { path_reporting, ..Network::default() });
 		self.dirty.push(HashTarget::Network(NetworkLocation::Definition(id)));
-		Ok(())
-	}
-
-	pub(crate) fn set_paths_collapsed(&mut self, id: NetworkId, collapsed: bool) -> Result<(), SinkError> {
-		let location = NetworkLocation::Definition(id);
-		let network = self.network_mut(location)?;
-		if network.collapses_paths != collapsed {
-			network.collapses_paths = collapsed;
-			self.dirty.push(HashTarget::Network(location));
-		}
 		Ok(())
 	}
 

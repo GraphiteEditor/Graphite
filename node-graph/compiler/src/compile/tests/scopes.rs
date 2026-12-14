@@ -24,11 +24,11 @@ fn read_scope(store: &mut Store, cache: &mut CompileCache) -> Option<String> {
 
 fn store_with_reader_inside_parent() -> Store {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Reader", vec![scope("number")])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 
-	store.add_network(PARENT_ID).unwrap();
+	store.add_network(PARENT_ID, PathReporting::Own).unwrap();
 	store.add_node(PARENT, NodeId(2), network_node(DEFINITION_ID, vec![])).unwrap();
 	store.add_node(PARENT, NodeId(3), proto_node("ParentNumber", vec![])).unwrap();
 	store.set_export(PARENT, 0, Some(reads(2))).unwrap();
@@ -121,7 +121,9 @@ fn removing_the_injected_node_is_reported_on_recompile() {
 
 	store.remove_node(ROOT, NodeId(5)).unwrap();
 
-	let (errors, instance) = compiled_with(&mut store, &mut cache, |compiled| (compiled.errors.clone(), compiled.instance_at(&[NodeId(4), NodeId(2)])));
+	let (errors, instance) = compiled_with(&mut store, &mut cache, |compiled| {
+		(compiled.errors.clone(), instance_at(compiled, &[(4, PARENT_ID), (2, DEFINITION_ID)]))
+	});
 	assert_eq!(
 		errors,
 		[CompileError {
@@ -182,4 +184,63 @@ fn changing_an_injected_value_reaches_a_reused_reader_on_recompile() {
 	inject_value(&mut store, ROOT, 3.);
 
 	assert_eq!(injected_constant(&mut store, &mut cache), Some(3.));
+}
+
+fn store_with_injected_node_reading_an_import() -> Store {
+	let mut store = Store::default();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
+	store.add_node(DEFINITION, NodeId(1), proto_node("Reader", vec![scope("number")])).unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+
+	store.add_network(PARENT_ID, PathReporting::Own).unwrap();
+	store.add_node(PARENT, NodeId(2), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
+	store.add_node(PARENT, NodeId(3), network_node(DEFINITION_ID, vec![])).unwrap();
+	store.set_export(PARENT, 0, Some(reads(3))).unwrap();
+	inject(&mut store, PARENT, 2);
+
+	store.add_node(ROOT, NodeId(4), proto_node("First", vec![])).unwrap();
+	store.add_node(ROOT, NodeId(5), proto_node("Second", vec![])).unwrap();
+	store.add_node(ROOT, NodeId(6), network_node(PARENT_ID, vec![reads(4)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(6))).unwrap();
+	store.set_export(ROOT, 1, Some(reads(5))).unwrap();
+	store
+}
+
+fn import_read_through_the_scope(store: &mut Store, cache: &mut CompileCache) -> Option<String> {
+	compiled_with(store, cache, |compiled| {
+		assert_eq!(compiled.errors, []);
+
+		let reader = compiled.exports[0]?;
+		let injected = *compiled.inputs(reader).first()?;
+		proto_identifier(compiled, *compiled.inputs(injected).first()?).map(str::to_string)
+	})
+}
+
+#[test]
+fn a_nested_reader_rebinds_when_the_imports_of_the_injecting_instance_change() {
+	let mut cache = test_cache();
+	let mut store = store_with_injected_node_reading_an_import();
+	let original = import_read_through_the_scope(&mut store, &mut cache);
+
+	store.set_input(ROOT, NodeId(6), 0, reads(5)).unwrap();
+
+	assert_eq!(original.as_deref(), Some("First"));
+	assert_eq!(import_read_through_the_scope(&mut store, &mut cache).as_deref(), Some("Second"));
+}
+
+#[test]
+fn nested_slots_are_reused_while_their_imports_and_bindings_are_unchanged() {
+	let mut cache = test_cache();
+	let mut store = store_with_injected_node_reading_an_import();
+	store.add_node(ROOT, NodeId(7), proto_node("RootNumber", vec![])).unwrap();
+	inject(&mut store, ROOT, 7);
+	store.set_scope_injection(PARENT, "number".to_string(), None).unwrap();
+	let lowered_nodes = |store: &mut Store, cache: &mut CompileCache| compiled_with(store, cache, |compiled| compiled.lowered_nodes);
+	lowered_nodes(&mut store, &mut cache);
+	let unchanged = lowered_nodes(&mut store, &mut cache);
+
+	store.set_input(ROOT, NodeId(6), 0, reads(5)).unwrap();
+
+	assert_eq!(unchanged, 0);
+	assert_eq!(lowered_nodes(&mut store, &mut cache), 2);
 }

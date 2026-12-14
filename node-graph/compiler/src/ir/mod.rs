@@ -4,6 +4,7 @@ mod interner;
 pub(crate) use builder::IrBuilder;
 pub(crate) use interner::IrInterner;
 
+use crate::compile::InstancePathId;
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{DocumentId, NodeId, ValueCell};
@@ -57,9 +58,11 @@ pub struct Parameter {
 	pub cell: ValueCell,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReflectedPath {
 	pub reflection: Reflection,
-	pub path: Box<[NodeId]>,
+	pub instance: InstancePathId,
+	pub node: Option<NodeId>,
 	pub adapted_input: Option<u32>,
 }
 

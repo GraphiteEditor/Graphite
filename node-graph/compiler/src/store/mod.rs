@@ -7,7 +7,7 @@ mod value_log;
 mod values;
 
 use crate::content_hash::ContentHash;
-use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
+use crate::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, PathReporting, ScopeInjection};
 use crate::ids::{ContextNameId, Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, StoreId, ValueCell, ValueRole, ValueSlot};
 use crate::interner::Interner;
 use crate::link::{LinkedNetwork, LinkedTargets};
@@ -80,9 +80,8 @@ impl<'store> Snapshot<'store> {
 		self.store.graph.value_log().since(seen)
 	}
 
-	#[must_use]
-	pub fn collapses_paths(self, location: NetworkLocation) -> bool {
-		self.network(location).is_some_and(|network| network.collapses_paths)
+	pub(crate) fn path_reporting(self, location: NetworkLocation) -> PathReporting {
+		self.network(location).map_or(PathReporting::Own, |network| network.path_reporting)
 	}
 
 	#[must_use]
@@ -231,16 +230,12 @@ impl Store {
 }
 
 impl GraphSink for Store {
-	fn add_network(&mut self, id: NetworkId) -> Result<(), SinkError> {
-		self.graph.add_network(id)
+	fn add_network(&mut self, id: NetworkId, path_reporting: PathReporting) -> Result<(), SinkError> {
+		self.graph.add_network(id, path_reporting)
 	}
 
 	fn remove_network(&mut self, id: NetworkId) -> Result<(), SinkError> {
 		self.graph.remove_network(id)
-	}
-
-	fn set_paths_collapsed(&mut self, id: NetworkId, collapsed: bool) -> Result<(), SinkError> {
-		self.graph.set_paths_collapsed(id, collapsed)
 	}
 
 	fn add_node(&mut self, location: NetworkLocation, id: NodeId, description: NodeDescription) -> Result<(), SinkError> {

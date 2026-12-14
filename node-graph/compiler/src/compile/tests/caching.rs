@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
+use crate::compile::{CompileError, CompileErrorKind};
 use crate::ids::ValueCell;
 
 fn recompiled<Result>(store: &mut Store, cache: &mut CompileCache, inspect: impl FnOnce(&CompiledGraph) -> Result) -> Result {
@@ -96,7 +96,7 @@ fn rewiring_to_an_equal_shaped_node_reads_its_cell() {
 fn changed_imports_lower_the_instance_again() {
 	let mut cache = test_cache();
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Offset", vec![number(1.)])).unwrap();
@@ -114,7 +114,7 @@ fn changed_imports_lower_the_instance_again() {
 fn an_unchanged_instance_is_reused_whole_and_keeps_its_slots() {
 	let mut cache = test_cache();
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.add_node(DEFINITION, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(2))).unwrap();
@@ -134,7 +134,7 @@ fn an_unchanged_instance_is_reused_whole_and_keeps_its_slots() {
 fn an_edit_inside_a_definition_reaches_every_instance() {
 	let mut cache = test_cache();
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Source", vec![])).unwrap();
@@ -176,7 +176,7 @@ fn errors_are_reported_again_on_recompile() {
 	store.set_export(ROOT, 0, Some(reads(3))).unwrap();
 	let expected = [CompileError {
 		document: DOCUMENT,
-		instance: InstancePathId::ROOT,
+		instance: root_instance(),
 		network: ROOT,
 		reading_node: Some(NodeId(1)),
 		kind: CompileErrorKind::MissingNode { node: NodeId(2) },

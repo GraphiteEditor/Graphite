@@ -1,4 +1,4 @@
-use super::slots::{InstancePathId, SlotCache};
+use super::instance_tree::{InstancePathId, InstanceSegment, InstanceTree};
 use crate::content_hash::ContentHash;
 use crate::ids::{DocumentId, NetworkLocation, NodeId};
 use crate::ir::{ConstantId, IrBuilder, IrIdentifierId, IrNode, IrNodeId, Parameter, ParameterId, ReflectedPath, ReflectionId};
@@ -26,7 +26,8 @@ pub enum CompileErrorKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoweredProto {
 	pub document: DocumentId,
-	pub path: Box<[NodeId]>,
+	pub instance: InstancePathId,
+	pub node: NodeId,
 	pub identifier: IrIdentifierId,
 	pub inputs: Arc<[TypeHandle]>,
 	pub output: TypeHandle,
@@ -43,7 +44,7 @@ pub struct CompileError {
 
 pub struct CompiledGraph<'cache> {
 	pub(crate) builder: &'cache IrBuilder,
-	pub(crate) slots: Option<&'cache SlotCache>,
+	pub(crate) instance_tree: &'cache InstanceTree,
 	pub exports: Vec<Option<IrNodeId>>,
 	pub errors: Vec<CompileError>,
 	pub warnings: Vec<CompileError>,
@@ -54,19 +55,12 @@ pub struct CompiledGraph<'cache> {
 
 impl CompiledGraph<'_> {
 	#[must_use]
-	pub fn instance_path(&self, instance: InstancePathId) -> Option<Vec<NodeId>> {
-		match self.slots {
-			Some(slots) => slots.path(instance),
-			None => (instance == InstancePathId::ROOT).then(Vec::new),
-		}
+	pub fn visible_path(&self, instance: InstancePathId, node: Option<NodeId>) -> Option<Vec<NodeId>> {
+		self.instance_tree.visible_path(instance, node)
 	}
 
-	#[must_use]
-	pub fn instance_at(&self, path: &[NodeId]) -> Option<InstancePathId> {
-		match self.slots {
-			Some(slots) => slots.instance_at(path),
-			None => path.is_empty().then_some(InstancePathId::ROOT),
-		}
+	pub fn instance_ancestors(&self, instance: InstancePathId) -> impl Iterator<Item = InstanceSegment> + '_ {
+		self.instance_tree.ancestors(instance)
 	}
 
 	#[must_use]

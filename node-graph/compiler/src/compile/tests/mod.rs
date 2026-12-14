@@ -12,10 +12,11 @@ mod scopes;
 mod translation;
 mod typing;
 
-use super::{CompileCache, CompiledGraph, compile};
+use super::instance_tree::{InstanceTarget, InstanceTree, LinkTransparency};
+use super::{CompileCache, CompiledGraph, InstancePathId, compile};
 use crate::Store;
 use crate::content_hash::ContentHash;
-use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, ValueDescription};
+use crate::description::{CompileMetadataDescription, ConstantDescription, ImplementationDescription, InputDescription, NodeDescription, PathReporting, ValueDescription};
 use crate::ids::{DocumentId, NetworkId, NetworkLocation, NodeId};
 use crate::ir::{IrNodeId, IrNodeKind};
 use crate::link::{NoLinks, SingleDocument};
@@ -149,4 +150,15 @@ fn proto_identifier<'graph>(compiled: &'graph CompiledGraph, id: IrNodeId) -> Op
 		IrNodeKind::Proto { identifier, .. } => Some(compiled.identifier(identifier)),
 		IrNodeKind::Parameter(_) | IrNodeKind::Constant(_) | IrNodeKind::Reflection(_) => None,
 	}
+}
+
+fn root_instance() -> InstancePathId {
+	InstanceTree::default().root(InstanceTarget::reporting_own_paths(DOCUMENT, ROOT))
+}
+
+fn instance_at(compiled: &CompiledGraph, path: &[(u64, NetworkId)]) -> Option<InstancePathId> {
+	path.iter().try_fold(root_instance(), |parent, &(node, network)| {
+		let target = InstanceTarget::reporting_own_paths(DOCUMENT, NetworkLocation::Definition(network));
+		compiled.instance_tree.find_child(parent, NodeId(node), target, LinkTransparency::Opaque)
+	})
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
+use crate::compile::{CompileError, CompileErrorKind};
 use crate::description::Reflection;
 use crate::registry::{NodeMetadataDescription, NullificationDescription, ReflectedSource};
 
@@ -237,7 +237,7 @@ fn a_nullification_without_an_implementation_is_reported_on_the_reader() {
 		errors,
 		[CompileError {
 			document: DOCUMENT,
-			instance: InstancePathId::ROOT,
+			instance: root_instance(),
 			network: ROOT,
 			reading_node: Some(NodeId(9)),
 			kind: CompileErrorKind::NoNullificationImplementation,

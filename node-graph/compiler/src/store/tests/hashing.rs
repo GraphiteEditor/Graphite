@@ -241,7 +241,7 @@ fn a_value_edit_changing_the_type_is_structural() {
 
 fn instance_reading_its_import_constantly(between: Option<NodeDescription>) -> Store {
 	let mut store = Store::default();
-	store.add_network(NetworkId(7)).unwrap();
+	store.add_network(NetworkId(7), PathReporting::Own).unwrap();
 	let read = match between {
 		Some(node) => {
 			store.add_node(DEFINITION, NodeId(2), node).unwrap();
@@ -317,7 +317,7 @@ fn an_edit_leaves_upstream_hashes_unchanged() {
 #[test]
 fn an_edit_inside_a_definition_reaches_its_implementer() {
 	let mut store = Store::default();
-	store.add_network(NetworkId(7)).unwrap();
+	store.add_network(NetworkId(7), PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Value", vec![number(1.)])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), network_node(NetworkId(7))).unwrap();
@@ -331,7 +331,7 @@ fn an_edit_inside_a_definition_reaches_its_implementer() {
 #[test]
 fn a_scope_injection_reaches_its_implementer() {
 	let mut store = Store::default();
-	store.add_network(NetworkId(7)).unwrap();
+	store.add_network(NetworkId(7), PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("First", vec![])).unwrap();
 	store.add_node(DEFINITION, NodeId(2), proto_node("Second", vec![])).unwrap();
 	store.add_node(ROOT, NodeId(3), network_node(NetworkId(7))).unwrap();

@@ -7,7 +7,7 @@ use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId as DocumentNodeId, NodeInput, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
-use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, compile};
+use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, ProtoInstance, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
@@ -359,7 +359,9 @@ impl GraphRuntime {
 	#[must_use]
 	pub fn proto_paths(&self, document: &DocumentHandle) -> FxHashMap<IrNodeId, Vec<Box<[NodeId]>>> {
 		let Some((root, id)) = self.lookup_root(document) else { return FxHashMap::default() };
-		self.cache.proto_paths(&self.workspace.refreshed(), root, id)
+		let protos = self.cache.proto_instances(&self.workspace.refreshed(), root, id);
+		let visible_path = |proto: &ProtoInstance| Some(self.cache.visible_path(proto.instance, Some(proto.node))?.into_boxed_slice());
+		protos.into_iter().map(|(output, protos)| (output, protos.iter().filter_map(visible_path).collect())).collect()
 	}
 
 	#[must_use]
@@ -461,7 +463,8 @@ fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &Run
 		.iter()
 		.filter(|proto| proto.document == document && compiled.identifier(proto.identifier) != writer);
 	for proto in reported_protos {
-		let path: TypedPath = proto.path.iter().map(|node| DocumentNodeId(node.0)).collect();
+		let Some(path) = compiled.visible_path(proto.instance, Some(proto.node)) else { continue };
+		let path: TypedPath = path.iter().map(|node| DocumentNodeId(node.0)).collect();
 		reported.entry(path).or_insert_with(|| NodeTypes {
 			inputs: std::iter::once(context.clone()).chain(proto.inputs.iter().map(|&input| evaluated(input))).collect(),
 			output: types.runtime_type(proto.output),
@@ -489,10 +492,7 @@ fn record_types(document: &mut OpenDocument, reported: FxHashMap<TypedPath, Node
 
 fn located_error(error: &CompileError, compiled: &CompiledGraph, snapshot: &WorkspaceSnapshot) -> LocatedError {
 	let document = snapshot.document(error.document);
-	let mut path = compiled.instance_path(error.instance).unwrap_or_default();
-	if !document.is_some_and(|document| document.collapses_paths(error.network)) {
-		path.extend(error.reading_node);
-	}
+	let path = compiled.visible_path(error.instance, error.reading_node).unwrap_or_default();
 	let identifier = error.reading_node.and_then(|node| document?.proto_identifier(error.network, node)).map(str::to_string);
 
 	LocatedError { path, identifier, kind: error.kind }
@@ -510,6 +510,7 @@ fn may_remove_nodes(delta: &RuntimeDelta, document: &NodeNetwork) -> bool {
 }
 
 fn proto_paths(cache: &CompileCache, snapshot: &WorkspaceSnapshot, root: DocumentId, id: DocumentId) -> FxHashSet<TypedPath> {
-	let paths = cache.proto_paths(snapshot, root, id).into_values().flatten();
+	let protos = cache.proto_instances(snapshot, root, id).into_values().flatten();
+	let paths = protos.filter_map(|proto| cache.visible_path(proto.instance, Some(proto.node)));
 	paths.map(|path| path.iter().map(|node| DocumentNodeId(node.0)).collect()).collect()
 }

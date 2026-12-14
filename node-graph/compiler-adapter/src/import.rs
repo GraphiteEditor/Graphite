@@ -8,7 +8,7 @@ use core_types::registry::NodeMetadata;
 use core_types::{NodeIOTypes, ProtoNodeIdentifier};
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeId as DocumentNodeId, NodeNetwork};
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::description::{ImplementationDescription, ScopeInjection};
+use graphene_compiler::description::{ImplementationDescription, PathReporting, ScopeInjection};
 use graphene_compiler::ids::{Link, NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 
@@ -74,7 +74,7 @@ impl<'a, Sink: GraphSink + ?Sized> Importer<'a, Sink> {
 
 	pub(crate) fn import(mut self, document: &NodeNetwork) -> Result<(), SinkError> {
 		for &id in document.definitions.keys() {
-			self.sink.add_network(NetworkId(id.0))?;
+			self.sink.add_network(NetworkId(id.0), PathReporting::Own)?;
 		}
 
 		let linked_node = self.linked_node.take();
@@ -128,7 +128,7 @@ impl<'a, Sink: GraphSink + ?Sized> Importer<'a, Sink> {
 
 	fn lift_inline_network(&mut self, location: NetworkLocation, id: NodeId, network: &NodeNetwork) -> Result<NetworkId, SinkError> {
 		let lifted = lifted_network(location, id);
-		self.sink.add_network(lifted)?;
+		self.sink.add_network(lifted, PathReporting::Own)?;
 		self.add_network_contents(NetworkLocation::Definition(lifted), network)?;
 		Ok(lifted)
 	}

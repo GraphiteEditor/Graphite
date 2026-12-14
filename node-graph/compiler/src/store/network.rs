@@ -1,6 +1,6 @@
 use super::multimap::MultiMap;
 use crate::content_hash::ContentHash;
-use crate::description::Reflection;
+use crate::description::{PathReporting, Reflection};
 use crate::ids::{ContextNameId, Generation, IdentifierId, Link, NetworkId, NodeId, ValueRole, ValueSlot};
 use crate::types::TypeHandle;
 use rustc_hash::FxHashMap;
@@ -58,7 +58,7 @@ pub(crate) struct Network {
 	pub(crate) scope_injections: FxHashMap<IdentifierId, Injection>,
 	pub(crate) consumers: MultiMap<NodeId, NodeId>,
 	pub(crate) constant_imports: u64,
-	pub(crate) collapses_paths: bool,
+	pub(crate) path_reporting: PathReporting,
 	pub(crate) hash: Option<ContentHash>,
 	pub(crate) rehashed_at: Generation,
 }

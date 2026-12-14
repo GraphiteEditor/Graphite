@@ -32,7 +32,7 @@ fn identical_nodes_lower_to_one_ir_node() {
 #[test]
 fn a_network_instance_binds_its_imports_to_its_inputs() {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Source", vec![])).unwrap();
@@ -53,10 +53,10 @@ fn nested_definitions_lower_through_every_level() {
 	let inner_id = NetworkId(8);
 	let inner = NetworkLocation::Definition(inner_id);
 	let mut store = Store::default();
-	store.add_network(inner_id).unwrap();
+	store.add_network(inner_id, PathReporting::Own).unwrap();
 	store.add_node(inner, NodeId(1), proto_node("Inner", vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.set_export(inner, 0, Some(reads(1))).unwrap();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(2), network_node(inner_id, vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(2))).unwrap();
 	store.add_node(ROOT, NodeId(3), proto_node("Source", vec![])).unwrap();
@@ -75,7 +75,7 @@ fn nested_definitions_lower_through_every_level() {
 #[test]
 fn instances_of_one_definition_share_its_parameters() {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Offset", vec![number(1.)])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![])).unwrap();
@@ -116,7 +116,7 @@ fn a_constant_input_lowers_to_a_constant() {
 #[test]
 fn a_value_an_instance_passes_to_a_constant_input_lowers_to_a_constant() {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	let mut reader = proto_node("ReadVararg", vec![InputDescription::Import { index: 0 }]);
 	reader.compile_metadata.constant_inputs = 1;
 	store.add_node(DEFINITION, NodeId(1), reader).unwrap();
@@ -153,7 +153,7 @@ fn a_hidden_node_passes_its_first_input_through() {
 #[test]
 fn a_hidden_network_node_passes_its_first_input_through() {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), proto_node("Source", vec![])).unwrap();
@@ -179,7 +179,7 @@ fn reading_an_absent_node_reports_it_on_the_reader() {
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(InstancePathId::ROOT, ROOT, 1, CompileErrorKind::MissingNode { node: NodeId(2) })]);
+	assert_eq!(errors, [input_error(root_instance(), ROOT, 1, CompileErrorKind::MissingNode { node: NodeId(2) })]);
 }
 
 #[test]
@@ -191,19 +191,19 @@ fn mutually_dependent_nodes_report_a_cycle() {
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(InstancePathId::ROOT, ROOT, 2, CompileErrorKind::Cycle)]);
+	assert_eq!(errors, [input_error(root_instance(), ROOT, 2, CompileErrorKind::Cycle)]);
 }
 
 #[test]
 fn a_network_containing_itself_reports_a_cycle() {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), network_node(DEFINITION_ID, vec![])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 
-	let (errors, instance) = compiled(&mut store, |compiled| (compiled.errors.clone(), compiled.instance_at(&[NodeId(2)])));
+	let (errors, instance) = compiled(&mut store, |compiled| (compiled.errors.clone(), instance_at(compiled, &[(2, DEFINITION_ID)])));
 
 	assert_eq!(errors, [input_error(instance.unwrap(), DEFINITION, 1, CompileErrorKind::Cycle)]);
 }
@@ -211,13 +211,13 @@ fn a_network_containing_itself_reports_a_cycle() {
 #[test]
 fn reading_a_missing_import_is_reported() {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 1 }])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![number(1.)])).unwrap();
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 
-	let (errors, instance) = compiled(&mut store, |compiled| (compiled.errors.clone(), compiled.instance_at(&[NodeId(2)])));
+	let (errors, instance) = compiled(&mut store, |compiled| (compiled.errors.clone(), instance_at(compiled, &[(2, DEFINITION_ID)])));
 
 	assert_eq!(errors, [input_error(instance.unwrap(), DEFINITION, 1, CompileErrorKind::MissingImport { index: 1 })]);
 }
@@ -225,7 +225,7 @@ fn reading_a_missing_import_is_reported() {
 #[test]
 fn each_instance_of_a_failing_definition_reports_its_own_path() {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 1 }])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
 	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![number(1.)])).unwrap();
@@ -233,7 +233,7 @@ fn each_instance_of_a_failing_definition_reports_its_own_path() {
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 	store.set_export(ROOT, 1, Some(reads(3))).unwrap();
 
-	let instance_path = |compiled: &CompiledGraph, error: &CompileError| compiled.instance_path(error.instance).map(|path| path.iter().map(|node| node.0).collect::<Vec<_>>());
+	let instance_path = |compiled: &CompiledGraph, error: &CompileError| compiled.visible_path(error.instance, None).map(|path| path.iter().map(|node| node.0).collect::<Vec<_>>());
 	let mut paths = compiled(&mut store, |compiled| compiled.errors.iter().map(|error| instance_path(compiled, error)).collect::<Vec<_>>());
 	paths.sort();
 
@@ -249,7 +249,7 @@ fn reading_a_missing_output_is_reported() {
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(InstancePathId::ROOT, ROOT, 2, CompileErrorKind::MissingOutput { output: 1 })]);
+	assert_eq!(errors, [input_error(root_instance(), ROOT, 2, CompileErrorKind::MissingOutput { output: 1 })]);
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn a_scope_input_without_an_injection_is_reported_as_unresolved() {
 
 	let errors = compiled(&mut store, |compiled| compiled.errors.clone());
 
-	assert_eq!(errors, [input_error(InstancePathId::ROOT, ROOT, 1, CompileErrorKind::UnresolvedScope)]);
+	assert_eq!(errors, [input_error(root_instance(), ROOT, 1, CompileErrorKind::UnresolvedScope)]);
 }
 
 fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection, String, Vec<NodeId>)> {
@@ -269,13 +269,13 @@ fn reflected_path(compiled: &CompiledGraph, export: usize) -> Option<(Reflection
 	let IrNodeKind::Reflection(reflection) = reflected.kind else { return None };
 	let TypeKind::Concrete(name) = reflected.ty.kind() else { return None };
 	let reflected_path = compiled.reflection(reflection);
-	Some((reflected_path.reflection, name.to_string(), reflected_path.path.to_vec()))
+	Some((reflected_path.reflection, name.to_string(), compiled.visible_path(reflected_path.instance, reflected_path.node)?))
 }
 
 #[test]
 fn a_reflection_input_lowers_to_the_document_path_of_its_reader() {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	let node_path = InputDescription::Reflection {
 		reflection: Reflection::NodePath,
 		ty: concrete("NodeIdPath"),
@@ -375,4 +375,20 @@ fn document_content_hash(store: &mut Store, id: DocumentId, cache: &mut CompileC
 	};
 	let compiled = compile(id, &document, cache);
 	compiled.content_hash(compiled.exports[0].unwrap())
+}
+
+#[test]
+fn an_error_inside_a_collapsed_network_is_reported_at_the_node_holding_it() {
+	let mut store = Store::default();
+	store.add_network(DEFINITION_ID, PathReporting::Collapsed).unwrap();
+	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 1 }])).unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+	store.add_node(ROOT, NodeId(2), network_node(DEFINITION_ID, vec![number(1.)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
+
+	let paths = compiled(&mut store, |compiled| {
+		compiled.errors.iter().map(|error| compiled.visible_path(error.instance, error.reading_node)).collect::<Vec<_>>()
+	});
+
+	assert_eq!(paths, [Some(vec![NodeId(2)])]);
 }

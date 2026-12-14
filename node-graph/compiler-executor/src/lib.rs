@@ -18,7 +18,7 @@ use graphene_compiler::compile::CompiledGraph;
 use graphene_compiler::content_hash::{ContentHash, ContentHasher};
 use graphene_compiler::description::Reflection;
 use graphene_compiler::ids::{DocumentId, Generation, StoreId, ValueCell};
-use graphene_compiler::ir::{IrNodeId, IrNodeKind, Parameter, ParameterId, ReflectedPath};
+use graphene_compiler::ir::{IrNodeId, IrNodeKind, Parameter, ParameterId};
 use graphene_compiler::link::DocumentSnapshots;
 use graphene_compiler::registry::RegistryDescription;
 use graphene_compiler_adapter::{ImportRules, RuntimeTypes, reflected_source_id, registry_description};
@@ -590,10 +590,11 @@ impl Executor {
 			}
 			IrNodeKind::Constant(constant) => upcast(memo_value(compiled.constant(constant), node)?.clone()),
 			IrNodeKind::Reflection(reflection) => {
-				let ReflectedPath { reflection, path, adapted_input } = compiled.reflection(reflection);
-				let value = match reflection {
+				let reflected = compiled.reflection(reflection);
+				let path = compiled.visible_path(reflected.instance, reflected.node).ok_or(BuildError::MissingValue(node))?;
+				let value = match reflected.reflection {
 					Reflection::NodePath => TaggedValue::NodeIdPath(NodeIdPath::from(path.iter().map(|id| DocumentNodeId(id.0)).collect::<Vec<_>>())),
-					Reflection::SourceId => TaggedValue::SourceId(reflected_source_id(path, *adapted_input)),
+					Reflection::SourceId => TaggedValue::SourceId(reflected_source_id(&path, reflected.adapted_input)),
 					Reflection::ContextDependencies => return Err(BuildError::UnsupportedValue(node)),
 				};
 				upcast(MemoHash::new(value))
@@ -651,8 +652,13 @@ fn parameter_value<'documents>(
 
 fn reflected_source(compiled: &CompiledGraph, node: IrNodeId) -> Option<SourceId> {
 	let IrNodeKind::Reflection(reflection) = compiled.node(node).kind else { return None };
-	let ReflectedPath { reflection, path, adapted_input } = compiled.reflection(reflection);
-	(*reflection == Reflection::SourceId).then(|| reflected_source_id(path, *adapted_input))
+	let reflected = compiled.reflection(reflection);
+	if reflected.reflection != Reflection::SourceId {
+		return None;
+	}
+
+	let path = compiled.visible_path(reflected.instance, reflected.node)?;
+	Some(reflected_source_id(&path, reflected.adapted_input))
 }
 
 impl Drop for Executor {

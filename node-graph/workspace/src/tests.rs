@@ -1,7 +1,7 @@
 use super::*;
-use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, InstancePathId, compile};
+use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, compile};
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, Reflection, ScopeInjection, ValueDescription};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, PathReporting, Reflection, ScopeInjection, ValueDescription};
 use graphene_compiler::ids::{HashTarget, Link, NetworkId, NetworkLocation, NodeId, ValueCell};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::registry::{NodeMetadataDescription, NullificationDescription, ReflectedSource, RegistryDescription, SignatureDescription};
@@ -100,6 +100,7 @@ struct Compiled {
 	exported: Option<String>,
 	first_input: Option<String>,
 	errors: Vec<CompileError>,
+	error_paths: Vec<Option<Vec<NodeId>>>,
 }
 
 fn compile_document(workspace: &mut Workspace, document: u64, cache: &mut CompileCache) -> Compiled {
@@ -115,6 +116,7 @@ fn compile_document(workspace: &mut Workspace, document: u64, cache: &mut Compil
 		exported: export.and_then(identifier),
 		first_input: export.and_then(|export| compiled.inputs(export).first().copied()).and_then(identifier),
 		errors: compiled.errors.clone(),
+		error_paths: compiled.errors.iter().map(|error| compiled.visible_path(error.instance, error.reading_node)).collect(),
 	}
 }
 
@@ -187,16 +189,9 @@ fn a_link_to_a_missing_document_is_reported() {
 
 	let compiled = compile_document(&mut workspace, 1, &mut test_cache());
 
-	assert_eq!(
-		compiled.errors,
-		[CompileError {
-			document: DocumentId(1),
-			instance: InstancePathId::ROOT,
-			network: NetworkLocation::Root,
-			reading_node: Some(NodeId(3)),
-			kind: CompileErrorKind::MissingLink,
-		}]
-	);
+	let located: Vec<_> = compiled.errors.iter().map(|error| (error.document, error.network, error.reading_node, error.kind)).collect();
+	assert_eq!(located, [(DocumentId(1), NetworkLocation::Root, Some(NodeId(3)), CompileErrorKind::MissingLink)]);
+	assert_eq!(compiled.error_paths, [Some(vec![NodeId(3)])]);
 }
 
 #[test]
@@ -307,7 +302,7 @@ fn rewiring_a_link_target_to_an_equal_shaped_node_reads_its_cell() {
 #[test]
 fn editing_a_linked_definition_changes_its_linking_document() {
 	let mut workspace = Workspace::default();
-	workspace.edit_document(DocumentId(2), |sink| sink.add_network(NetworkId(7))).unwrap();
+	workspace.edit_document(DocumentId(2), |sink| sink.add_network(NetworkId(7), PathReporting::Own)).unwrap();
 	add_proto_node(&mut workspace, 2, DEFINITION, 5, "First");
 	add_proto_node(&mut workspace, 2, DEFINITION, 6, "Second");
 	export_node(&mut workspace, 2, DEFINITION, 5);
@@ -600,11 +595,189 @@ fn reflected_path_through_link(transparent: bool) -> Vec<NodeId> {
 	let IrNodeKind::Reflection(reflection) = compiled.node(compiled.inputs(reader)[0]).kind else {
 		panic!("the reader reads its node path")
 	};
-	compiled.reflection(reflection).path.to_vec()
+	let reflected = compiled.reflection(reflection);
+	compiled.visible_path(reflected.instance, reflected.node).unwrap()
 }
 
 #[test]
 fn only_an_opaque_link_adds_its_node_to_the_paths_inside_the_linked_document() {
 	assert_eq!(reflected_path_through_link(false), [NodeId(3), NodeId(7)]);
 	assert_eq!(reflected_path_through_link(true), [NodeId(7)]);
+}
+
+fn refresh_only(workspace: &mut Workspace, document: u64) {
+	let targets: FxHashMap<Link, LinkedNetwork> = workspace
+		.stores
+		.values()
+		.flat_map(Store::links)
+		.filter_map(|link| Some((link, workspace.stores.get(&link.document)?.current_snapshot()?.linked_network(link.network)?)))
+		.collect();
+
+	let Some(store) = workspace.stores.get_mut(&DocumentId(document)) else { return };
+	store.snapshot(&RefreshedTargets(&targets));
+}
+
+fn input_of_linked_reader(workspace: &Workspace, cache: &mut CompileCache) -> Option<String> {
+	let compiled = compile(DocumentId(1), &workspace.refreshed(), cache);
+	assert_eq!(compiled.errors, []);
+
+	let reader = compiled.exports.first().copied().flatten()?;
+	let &input = compiled.inputs(reader).first()?;
+	match compiled.node(input).kind {
+		IrNodeKind::Proto { identifier, .. } => Some(compiled.identifier(identifier).to_string()),
+		_ => None,
+	}
+}
+
+#[test]
+fn new_imports_into_an_unedited_linked_document_lower_its_readers_again() {
+	let mut workspace = Workspace::default();
+	let mut cache = test_cache();
+	workspace.edit_document(DocumentId(2), |sink| sink.add_network(NetworkId(7), PathReporting::Own)).unwrap();
+	let mut reader = node(ImplementationDescription::ProtoNode("Reader".to_string()));
+	reader.inputs.push(InputDescription::Import { index: 0 });
+	workspace.edit_document(DocumentId(2), |sink| sink.add_node(DEFINITION, NodeId(5), reader)).unwrap();
+	export_node(&mut workspace, 2, DEFINITION, 5);
+
+	add_proto_node(&mut workspace, 1, NetworkLocation::Root, 3, "First");
+	add_proto_node(&mut workspace, 1, NetworkLocation::Root, 4, "Second");
+	let link = Link {
+		document: DocumentId(2),
+		network: DEFINITION,
+	};
+	let mut linked = node(ImplementationDescription::Linked { link, transparent: false });
+	linked.inputs.push(InputDescription::Node { node: NodeId(3), output: 0 });
+	workspace.edit_document(DocumentId(1), |sink| sink.add_node(NetworkLocation::Root, NodeId(2), linked)).unwrap();
+	export_node(&mut workspace, 1, NetworkLocation::Root, 2);
+	workspace.refresh();
+	let original = input_of_linked_reader(&workspace, &mut cache);
+
+	let reads_second = InputDescription::Node { node: NodeId(4), output: 0 };
+	workspace
+		.edit_document(DocumentId(1), |sink| sink.set_input(NetworkLocation::Root, NodeId(2), 0, reads_second))
+		.unwrap();
+	refresh_only(&mut workspace, 1);
+
+	assert_eq!(original.as_deref(), Some("First"));
+	assert_eq!(input_of_linked_reader(&workspace, &mut cache).as_deref(), Some("Second"));
+}
+
+fn reads_node(node: u64) -> InputDescription {
+	InputDescription::Node { node: NodeId(node), output: 0 }
+}
+
+fn link_transparently(workspace: &mut Workspace, id: u64, network: NetworkLocation, inputs: Vec<InputDescription>) {
+	let link = Link { document: DocumentId(2), network };
+	let mut linked = node(ImplementationDescription::Linked { link, transparent: true });
+	linked.inputs = inputs;
+	workspace.edit_document(DocumentId(1), |sink| sink.add_node(NetworkLocation::Root, NodeId(id), linked)).unwrap();
+}
+
+fn transparent_links_reading_different_nodes(workspace: &mut Workspace) {
+	workspace.edit_document(DocumentId(2), |sink| sink.add_network(NetworkId(7), PathReporting::Own)).unwrap();
+	let mut reader = node(ImplementationDescription::ProtoNode("Reader".to_string()));
+	reader.inputs.push(InputDescription::Import { index: 0 });
+	workspace.edit_document(DocumentId(2), |sink| sink.add_node(DEFINITION, NodeId(5), reader)).unwrap();
+	export_node(workspace, 2, DEFINITION, 5);
+
+	add_proto_node(workspace, 1, NetworkLocation::Root, 3, "First");
+	add_proto_node(workspace, 1, NetworkLocation::Root, 4, "Second");
+	link_transparently(workspace, 10, DEFINITION, vec![reads_node(3)]);
+	link_transparently(workspace, 11, DEFINITION, vec![reads_node(4)]);
+	workspace
+		.edit_document(DocumentId(1), |sink| {
+			sink.set_export(NetworkLocation::Root, 0, Some(reads_node(10)))?;
+			sink.set_export(NetworkLocation::Root, 1, Some(reads_node(11)))
+		})
+		.unwrap();
+}
+
+#[test]
+fn transparent_links_to_one_network_lower_and_look_up_with_their_own_imports() {
+	let mut workspace = Workspace::default();
+	let mut cache = test_cache();
+	transparent_links_reading_different_nodes(&mut workspace);
+
+	let snapshot = workspace.refresh();
+	let compiled = compile(DocumentId(1), &snapshot, &mut cache);
+	assert_eq!(compiled.errors, []);
+	let read_identifier = |export: Option<IrNodeId>| match compiled.node(compiled.inputs(export?)[0]).kind {
+		IrNodeKind::Proto { identifier, .. } => Some(compiled.identifier(identifier).to_string()),
+		_ => None,
+	};
+	let read = compiled.exports.iter().map(|&export| read_identifier(export)).collect::<Vec<_>>();
+	let exports = compiled.exports.clone();
+
+	let looked_up = [10, 11].map(|linking| cache.output_at(&snapshot, DocumentId(1), DocumentId(1), &[NodeId(linking), NodeId(5)], 0));
+
+	assert_eq!(read, [Some("First".to_string()), Some("Second".to_string())]);
+	assert_eq!(looked_up.to_vec(), exports);
+}
+
+#[test]
+fn a_lookup_finds_the_nodes_of_a_document_reached_through_a_transparent_link() {
+	let mut workspace = Workspace::default();
+	let mut cache = test_cache();
+	workspace.edit_document(DocumentId(2), |sink| sink.add_network(NetworkId(7), PathReporting::Own)).unwrap();
+	add_proto_node(&mut workspace, 2, DEFINITION, 6, "First");
+	export_node(&mut workspace, 2, DEFINITION, 6);
+	workspace
+		.edit_document(DocumentId(2), |sink| {
+			sink.add_node(NetworkLocation::Root, NodeId(5), node(ImplementationDescription::Network(NetworkId(7))))
+		})
+		.unwrap();
+	let mut reader = node(ImplementationDescription::ProtoNode("Reader".to_string()));
+	reader.inputs.push(reads_node(5));
+	workspace.edit_document(DocumentId(2), |sink| sink.add_node(NetworkLocation::Root, NodeId(8), reader)).unwrap();
+	export_node(&mut workspace, 2, NetworkLocation::Root, 8);
+	link_transparently(&mut workspace, 3, NetworkLocation::Root, Vec::new());
+	export_node(&mut workspace, 1, NetworkLocation::Root, 3);
+
+	let snapshot = workspace.refresh();
+	let compiled = compile(DocumentId(1), &snapshot, &mut cache);
+	assert_eq!(compiled.errors, []);
+	let reader = compiled.exports[0].unwrap();
+	let read = compiled.inputs(reader)[0];
+
+	let output_at = |path: &[u64]| cache.output_at(&snapshot, DocumentId(1), DocumentId(2), &path.iter().copied().map(NodeId).collect::<Vec<_>>(), 0);
+
+	assert_eq!(output_at(&[8]), Some(reader));
+	assert_eq!(output_at(&[5, 6]), Some(read));
+}
+
+fn add_path_reader(workspace: &mut Workspace, document: u64, id: u64) {
+	let mut reader = node(ImplementationDescription::ProtoNode("Reader".to_string()));
+	reader.inputs.push(InputDescription::Reflection {
+		reflection: Reflection::NodePath,
+		ty: TypeHandle::concrete("NodeIdPath"),
+	});
+	workspace.edit_document(DocumentId(document), |sink| sink.add_node(NetworkLocation::Root, NodeId(id), reader)).unwrap();
+}
+
+#[test]
+fn reflections_of_equal_visible_paths_in_two_documents_are_one_node() {
+	let mut workspace = Workspace::default();
+	add_path_reader(&mut workspace, 2, 7);
+	export_node(&mut workspace, 2, NetworkLocation::Root, 7);
+	add_path_reader(&mut workspace, 1, 7);
+	link_transparently(&mut workspace, 3, NetworkLocation::Root, Vec::new());
+	workspace
+		.edit_document(DocumentId(1), |sink| {
+			sink.set_export(NetworkLocation::Root, 0, Some(reads_node(7)))?;
+			sink.set_export(NetworkLocation::Root, 1, Some(reads_node(3)))
+		})
+		.unwrap();
+
+	let snapshot = workspace.refresh();
+	let mut cache = test_cache();
+	let compiled = compile(DocumentId(1), &snapshot, &mut cache);
+	assert_eq!(compiled.errors, []);
+	let reflections: Vec<IrNodeId> = compiled.exports.iter().map(|export| compiled.inputs(export.unwrap())[0]).collect();
+	let IrNodeKind::Reflection(reflection) = compiled.node(reflections[0]).kind else {
+		panic!("the reader reads its node path")
+	};
+	let reflected = compiled.reflection(reflection);
+
+	assert_eq!(reflections[0], reflections[1]);
+	assert_eq!(compiled.visible_path(reflected.instance, reflected.node), Some(vec![NodeId(7)]));
 }

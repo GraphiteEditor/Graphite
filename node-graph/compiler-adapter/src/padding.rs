@@ -3,7 +3,7 @@ use core_types::registry::{FieldMetadata, NodeMetadata, RegistryValueSource};
 use core_types::{NodeIOTypes, ProtoNodeIdentifier, Type};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeMetadata, NodeInput};
-use graphene_compiler::description::{ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
+use graphene_compiler::description::{ImplementationDescription, InputDescription, NodeDescription, PathReporting, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 use rustc_hash::FxHashMap;
@@ -37,16 +37,12 @@ impl<'a, Sink: GraphSink + ?Sized, Padding: InputPadding + ?Sized> PadInputs<'a,
 }
 
 impl<Sink: GraphSink + ?Sized, Padding: InputPadding + ?Sized> GraphSink for PadInputs<'_, Sink, Padding> {
-	fn add_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
-		self.sink.add_network(network)
+	fn add_network(&mut self, network: NetworkId, path_reporting: PathReporting) -> Result<(), SinkError> {
+		self.sink.add_network(network, path_reporting)
 	}
 
 	fn remove_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
 		self.sink.remove_network(network)
-	}
-
-	fn set_paths_collapsed(&mut self, network: NetworkId, collapsed: bool) -> Result<(), SinkError> {
-		self.sink.set_paths_collapsed(network, collapsed)
 	}
 
 	fn add_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError> {

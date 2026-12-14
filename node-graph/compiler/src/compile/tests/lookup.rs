@@ -1,4 +1,5 @@
 use super::*;
+use crate::compile::ProtoInstance;
 use rustc_hash::FxHashMap;
 
 struct Lookup<'a> {
@@ -8,7 +9,9 @@ struct Lookup<'a> {
 
 impl Lookup<'_> {
 	fn proto_paths(&self) -> FxHashMap<IrNodeId, Vec<Box<[NodeId]>>> {
-		self.cache.proto_paths(&self.document, DOCUMENT, DOCUMENT)
+		let instances = self.cache.proto_instances(&self.document, DOCUMENT, DOCUMENT);
+		let visible_path = |proto: &ProtoInstance| self.cache.visible_path(proto.instance, Some(proto.node)).unwrap_or_default().into_boxed_slice();
+		instances.into_iter().map(|(output, protos)| (output, protos.iter().map(visible_path).collect())).collect()
 	}
 
 	fn output(&self, path: &[u64]) -> Option<IrNodeId> {
@@ -38,7 +41,7 @@ fn looked_up<Result>(store: &mut Store, cache: &mut CompileCache, inspect: impl 
 
 fn two_instances_of_a_definition() -> Store {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), proto_node("Double", vec![InputDescription::Import { index: 0 }])).unwrap();
 	store.add_node(DEFINITION, NodeId(2), proto_node("Double", vec![reads(1)])).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(2))).unwrap();
@@ -153,4 +156,20 @@ fn paths_through_missing_or_proto_nodes_find_nothing() {
 		assert_eq!(lookup.output(&[]), None);
 		assert_eq!(lookup.input(&[3], 0), None);
 	});
+}
+
+#[test]
+fn a_removed_instance_maps_none_of_its_protos_back_to_its_path() {
+	let mut store = two_instances_of_a_definition();
+	let mut cache = test_cache();
+	looked_up(&mut store, &mut cache, |_| ());
+
+	store.set_export(ROOT, 0, Some(reads(4))).unwrap();
+	store.remove_node(ROOT, NodeId(5)).unwrap();
+	let mut reported: Vec<Vec<u64>> = looked_up(&mut store, &mut cache, |lookup| {
+		let paths = lookup.proto_paths();
+		paths.values().flatten().map(|path| path.iter().map(|node| node.0).collect()).collect()
+	});
+	reported.sort();
+	assert_eq!(reported, [vec![3], vec![4, 1], vec![4, 2]]);
 }

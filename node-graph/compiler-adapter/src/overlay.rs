@@ -6,7 +6,7 @@ use core_types::{Context, concrete};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNodeImplementation, DocumentNodeMetadata, NodeId as DocumentNodeId, NodeInput, NodeNetwork};
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, PathReporting, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
 use graphene_compiler::sink::{GraphSink, SinkError};
 use rustc_hash::FxHashMap;
@@ -58,8 +58,7 @@ impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
 
 		let (inner, outer) = Self::split(wrapper, description, writer);
 		if previous.is_none() {
-			self.sink.add_network(wrapper)?;
-			self.sink.set_paths_collapsed(wrapper, true)?;
+			self.sink.add_network(wrapper, PathReporting::Collapsed)?;
 		}
 		self.fill_wrapper(wrapper, inner, writer, previous)?;
 		self.wrapped.insert(key, writer);
@@ -164,17 +163,13 @@ impl<Sink: GraphSink + ?Sized> Overlaying<'_, Sink> {
 }
 
 impl<Sink: GraphSink + ?Sized> GraphSink for Overlaying<'_, Sink> {
-	fn add_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
-		self.sink.add_network(network)
+	fn add_network(&mut self, network: NetworkId, path_reporting: PathReporting) -> Result<(), SinkError> {
+		self.sink.add_network(network, path_reporting)
 	}
 
 	fn remove_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
 		self.sink.remove_network(network)?;
 		self.forget_location(NetworkLocation::Definition(network))
-	}
-
-	fn set_paths_collapsed(&mut self, network: NetworkId, collapsed: bool) -> Result<(), SinkError> {
-		self.sink.set_paths_collapsed(network, collapsed)
 	}
 
 	fn add_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError> {

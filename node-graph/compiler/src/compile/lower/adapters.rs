@@ -3,7 +3,7 @@ use crate::compile::output::CompileErrorKind;
 use crate::compile::passes::ProtoPlan;
 use crate::compile::registry::ImplicitInput;
 use crate::ids::NodeId;
-use crate::ir::IrNodeId;
+use crate::ir::{IrNodeId, ReflectedPath};
 
 #[derive(Clone, Copy)]
 pub(super) struct ImplicitSite {
@@ -36,8 +36,13 @@ impl Lowering<'_, '_> {
 			ImplicitInput::Scope(key) => self.scope_binding(site.instance, key),
 			ImplicitInput::Value { ty, hash, payload } => Ok(Some(self.passes.build_adapter_constant(*ty, *hash, payload.clone()))),
 			ImplicitInput::Reflection { reflection, ty } => {
-				let path = self.document_path(site.instance, site.node);
-				self.passes.build_adapter_reflection(*reflection, *ty, path, adapted_input).map(Some)
+				let reflected = ReflectedPath {
+					reflection: *reflection,
+					instance: self.instance(site.instance).key.path,
+					node: site.node,
+					adapted_input,
+				};
+				self.passes.build_reflection(reflected, *ty).map(Some)
 			}
 		}
 	}

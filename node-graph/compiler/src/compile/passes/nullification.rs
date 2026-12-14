@@ -4,6 +4,7 @@ use super::typing::Selection;
 use crate::compile::context::ContextUse;
 use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::NullificationBuiltins;
+use crate::ids::NodeId;
 use crate::ir::{IrIdentifierId, IrNodeId, IrNodeKind};
 use crate::registry::ReflectedSource;
 use rustc_hash::FxHashMap;
@@ -77,21 +78,20 @@ impl Passes<'_> {
 
 		let feature_names: Vec<&str> = self.typing.registry.feature_names.names(dependencies.features).collect();
 		let arena = self.construction.builder.arena();
-		let sources: Vec<ReflectedSource> = self
+		let instance_tree = &*self.construction.instance_tree;
+		let source_paths: Vec<(Vec<NodeId>, Option<u32>)> = self
 			.context
 			.sources(dependencies.sources)
 			.iter()
 			.filter_map(|&source| match arena.node(source).kind {
 				IrNodeKind::Reflection(id) => {
 					let reflected = arena.reflection(id);
-					Some(ReflectedSource {
-						path: &reflected.path,
-						adapted_input: reflected.adapted_input,
-					})
+					Some((instance_tree.visible_path(reflected.instance, reflected.node)?, reflected.adapted_input))
 				}
 				_ => None,
 			})
 			.collect();
+		let sources: Vec<ReflectedSource> = source_paths.iter().map(|(path, adapted_input)| ReflectedSource { path, adapted_input: *adapted_input }).collect();
 		let description = (builtins.modification)(&feature_names, &sources);
 
 		let node = self.build_adapter_constant(description.ty, description.hash, description.payload);

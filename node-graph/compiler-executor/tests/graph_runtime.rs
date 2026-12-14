@@ -4,6 +4,7 @@ use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
+use graph_craft::{item, list};
 use graphene_compiler::compile::CompileErrorKind;
 use graphene_compiler::description::InputDescription;
 use graphene_compiler::ids::{NetworkLocation, NodeId};
@@ -12,6 +13,8 @@ use graphene_compiler_executor::{ApplyError, DocumentHandle, Environment, GraphR
 use graphene_std::math_nodes::add;
 use graphene_std::memo::memoize;
 use graphene_std::ops::passthrough;
+use graphene_std::raster_nodes::dehaze::dehaze;
+use graphene_std::raster_types::{CPU, Raster};
 use graphene_std::uuid::NodeId as DocumentNodeId;
 use std::sync::Arc;
 
@@ -449,6 +452,48 @@ fn a_removed_node_has_its_types_removed() {
 	let mut graph = graph_runtime();
 	let document = graph.add_document(Environment::Raw).expect("the document is added");
 	graph.replace_document(&document, &two_sums()).expect("the document imports");
+	graph.update();
+	graph.take_type_deltas();
+
+	let deltas = [
+		RuntimeDelta::SetExport {
+			network: None,
+			export_index: 1,
+			input: None,
+		},
+		RuntimeDelta::RemoveNode {
+			network: None,
+			node_id: DocumentNodeId(1),
+		},
+	];
+	graph.apply_deltas(&document, &deltas).expect("the document was imported");
+	graph.update();
+
+	let removed = graph.take_type_deltas().map(|delta| delta.remove).unwrap_or_default();
+	assert_eq!(removed, [vec![DocumentNodeId(1)].into_boxed_slice()]);
+}
+
+fn dehazed() -> DocumentNode {
+	DocumentNode {
+		implementation: DocumentNodeImplementation::ProtoNode(dehaze::IDENTIFIER),
+		inputs: vec![
+			NodeInput::value(TaggedValue::TypeDefault(list!(Raster<CPU>)), false),
+			NodeInput::value(TaggedValue::TypeDefault(item!(f64)), false),
+		],
+		..Default::default()
+	}
+}
+
+#[test]
+fn a_removed_node_sharing_its_expansion_has_its_types_removed() {
+	let network = NodeNetwork {
+		exports: vec![NodeInput::node(DocumentNodeId(0), 0), NodeInput::node(DocumentNodeId(1), 0)],
+		nodes: [(DocumentNodeId(0), dehazed()), (DocumentNodeId(1), dehazed())].into_iter().collect(),
+		..Default::default()
+	};
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &network).expect("the document imports");
 	graph.update();
 	graph.take_type_deltas();
 

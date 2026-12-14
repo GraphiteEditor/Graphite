@@ -1,7 +1,7 @@
 use crate::metadata::{compile_metadata_description, registry_compile_metadata};
 use core_types::registry::NodeMetadata;
 use core_types::{NodeCompileMetadata, ProtoNodeIdentifier};
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, PathReporting, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::sink::{GraphSink, SinkError};
 use rustc_hash::FxHashMap;
@@ -36,16 +36,12 @@ impl<'a, Sink: GraphSink + ?Sized, Annotator: NodeAnnotation + ?Sized> Annotatin
 }
 
 impl<Sink: GraphSink + ?Sized, Annotator: NodeAnnotation + ?Sized> GraphSink for Annotating<'_, Sink, Annotator> {
-	fn add_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
-		self.sink.add_network(network)
+	fn add_network(&mut self, network: NetworkId, path_reporting: PathReporting) -> Result<(), SinkError> {
+		self.sink.add_network(network, path_reporting)
 	}
 
 	fn remove_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
 		self.sink.remove_network(network)
-	}
-
-	fn set_paths_collapsed(&mut self, network: NetworkId, collapsed: bool) -> Result<(), SinkError> {
-		self.sink.set_paths_collapsed(network, collapsed)
 	}
 
 	fn add_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError> {

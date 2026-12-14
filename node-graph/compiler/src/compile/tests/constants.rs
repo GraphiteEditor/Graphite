@@ -45,12 +45,12 @@ fn a_constant_input_computed_by_a_node_is_reported() {
 	store.add_node(ROOT, NodeId(2), constant_reader(reads(1))).unwrap();
 	store.set_export(ROOT, 0, Some(reads(2))).unwrap();
 
-	assert_eq!(errors(&mut store, &mut cache_where_node_forwards(true)), non_constant_input_of(InstancePathId::ROOT, ROOT, 2));
+	assert_eq!(errors(&mut store, &mut cache_where_node_forwards(true)), non_constant_input_of(root_instance(), ROOT, 2));
 }
 
 fn instance_forwarding_a_value_to_a_constant_input() -> Store {
 	let mut store = Store::default();
-	store.add_network(DEFINITION_ID).unwrap();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 	store.add_node(DEFINITION, NodeId(1), forwarding(InputDescription::Import { index: 0 })).unwrap();
 	store.add_node(DEFINITION, NodeId(2), constant_reader(reads(1))).unwrap();
 	store.set_export(DEFINITION, 0, Some(reads(2))).unwrap();
@@ -71,7 +71,7 @@ fn a_node_the_registry_does_not_mark_as_forwarding_hides_the_constant() {
 	let mut store = instance_forwarding_a_value_to_a_constant_input();
 
 	let (errors, instance) = compiled_with(&mut store, &mut cache_where_node_forwards(false), |compiled| {
-		(compiled.errors.clone(), compiled.instance_at(&[NodeId(3)]))
+		(compiled.errors.clone(), instance_at(compiled, &[(3, DEFINITION_ID)]))
 	});
 
 	assert_eq!(errors, non_constant_input_of(instance.unwrap(), DEFINITION, 2));

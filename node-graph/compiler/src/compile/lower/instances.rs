@@ -1,7 +1,8 @@
 use super::{InstanceId, InstanceSource, Lowering, NetworkInstance, Step, Task};
+use crate::compile::instance_tree::{InstancePathId, InstanceTarget, LinkTransparency};
 use crate::compile::output::CompileErrorKind;
-use crate::compile::slots::{InstanceKey, InstancePathId, Outputs};
-use crate::ids::{Link, NodeId};
+use crate::compile::slots::{InstanceKey, Outputs};
+use crate::ids::Link;
 use crate::ir::IrNodeId;
 
 impl<'s> Lowering<'_, 's> {
@@ -15,39 +16,38 @@ impl<'s> Lowering<'_, 's> {
 		})
 	}
 
-	pub(super) fn instantiate(&mut self, task: Task, source: InstanceSource<'s>, imports: Vec<Option<IrNodeId>>, transparent: bool) -> Step {
+	pub(super) fn instantiate(&mut self, task: Task, source: InstanceSource<'s>, imports: Vec<Option<IrNodeId>>, transparency: LinkTransparency) -> Step {
 		if self.is_on_instance_path(task.instance, source) {
 			self.report_at(task, CompileErrorKind::Cycle);
 			return Step::Finished(Outputs::Single(None));
 		}
 
-		let parent = self.instance(task.instance);
-		let parent_path = parent.key.path;
-
-		let shown = !parent.source.snapshot.collapses_paths(parent.source.location);
-		let (path, path_segment) = if transparent {
-			(parent_path, None)
-		} else {
-			(self.slots.child_path(parent_path, task.node, shown), shown.then_some(task.node))
-		};
-		Step::Instantiated(self.add_instance(source, path, imports, Some(task), path_segment))
+		let parent_path = self.instance(task.instance).key.path;
+		let path = self.passes.construction.instance_tree.child(parent_path, task.node, source.target(), transparency);
+		Step::Instantiated(self.add_instance(source, path, imports, Some(task)))
 	}
 
-	pub(super) fn add_instance(&mut self, source: InstanceSource<'s>, path: InstancePathId, imports: Vec<Option<IrNodeId>>, instantiated_by: Option<Task>, path_segment: Option<NodeId>) -> InstanceId {
+	pub(super) fn add_root_instance(&mut self, source: InstanceSource<'s>) -> InstanceId {
+		let path = self.passes.construction.instance_tree.root(source.target());
+		self.add_instance(source, path, Vec::new(), None)
+	}
+
+	fn add_instance(&mut self, source: InstanceSource<'s>, path: InstancePathId, imports: Vec<Option<IrNodeId>>, instantiated_by: Option<Task>) -> InstanceId {
 		let key = InstanceKey {
 			store: source.snapshot.store_id(),
 			path,
 			location: source.location,
 		};
-		let imports_changed_at = self.slots.enter_instance(key, source.document, &imports, source.snapshot.generation());
+		let parent_bindings = instantiated_by.map(|task| self.instance(task.instance).versions.bindings);
+		let injects_nodes = source.snapshot.injected_nodes(source.location).next().is_some();
+		let versions = self.slots.enter_instance(key, source.document, &imports, source.snapshot.generation(), parent_bindings, injects_nodes);
 
 		self.instances.push(NetworkInstance {
 			source,
 			key,
 			imports,
-			imports_changed_at,
+			versions,
 			instantiated_by,
-			path_segment,
 		});
 		InstanceId(self.instances.len() - 1)
 	}
@@ -63,18 +63,13 @@ impl<'s> Lowering<'_, 's> {
 		})
 	}
 
-	pub(super) fn document_path(&self, instance: InstanceId, node: Option<NodeId>) -> Box<[NodeId]> {
-		let mut path: Vec<NodeId> = self.ancestors_and_self(instance).filter_map(|id| self.instance(id).path_segment).collect();
-		path.reverse();
-
-		let source = self.instance(instance).source;
-		if !source.snapshot.collapses_paths(source.location) {
-			path.extend(node);
-		}
-		path.into_boxed_slice()
-	}
-
 	pub(super) fn instance(&self, id: InstanceId) -> &NetworkInstance<'s> {
 		&self.instances[id.0]
+	}
+}
+
+impl InstanceSource<'_> {
+	fn target(self) -> InstanceTarget {
+		InstanceTarget::of(self.document, self.snapshot, self.location)
 	}
 }

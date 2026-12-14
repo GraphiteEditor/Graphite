@@ -119,7 +119,7 @@ fn apply_random_operation(store: &mut Store, seed: u64) {
 			};
 			store.set_scope_injection(location, random_scope_key(&mut random), injection)
 		}
-		9 => store.add_network(NetworkId(1 + random.below(2))),
+		9 => store.add_network(NetworkId(1 + random.below(2)), PathReporting::Own),
 		_ => store.remove_network(NetworkId(1 + random.below(2))),
 	};
 }

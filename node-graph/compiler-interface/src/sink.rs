@@ -1,4 +1,4 @@
-use crate::description::{InputDescription, NodeDescription, ScopeInjection};
+use crate::description::{InputDescription, NodeDescription, PathReporting, ScopeInjection};
 use crate::ids::{NetworkId, NetworkLocation, NodeId};
 
 #[derive(Debug, thiserror::Error)]
@@ -22,9 +22,8 @@ pub enum SinkError {
 }
 
 pub trait GraphSink {
-	fn add_network(&mut self, network: NetworkId) -> Result<(), SinkError>;
+	fn add_network(&mut self, network: NetworkId, path_reporting: PathReporting) -> Result<(), SinkError>;
 	fn remove_network(&mut self, network: NetworkId) -> Result<(), SinkError>;
-	fn set_paths_collapsed(&mut self, network: NetworkId, collapsed: bool) -> Result<(), SinkError>;
 
 	fn add_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError>;
 	fn replace_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError>;

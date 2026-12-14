@@ -1,7 +1,6 @@
 use super::{ImplementationId, IrArena, IrIdentifierId, IrInterner, IrNodeId, IrNodeKind, Parameter, ReflectedPath};
 use crate::content_hash::{ContentHash, ContentHasher};
-use crate::description::Reflection;
-use crate::ids::{DocumentId, NodeId, ValueCell};
+use crate::ids::{DocumentId, ValueCell};
 use crate::types::TypeHandle;
 use std::any::Any;
 use std::hash::Hash;
@@ -52,10 +51,9 @@ impl IrBuilder {
 		self.arena.intern(content_hash, ty, &[], |arena| arena.add_constant(payload))
 	}
 
-	pub(crate) fn reflection(&mut self, reflection: Reflection, ty: TypeHandle, path: Box<[NodeId]>, adapted_input: Option<u32>) -> IrNodeId {
-		let content_hash = ContentHash::of(&("Reflection", reflection, ty.content_hash(), &path, adapted_input));
-		self.arena
-			.intern(content_hash, ty, &[], |arena| arena.add_reflection(ReflectedPath { reflection, path, adapted_input }))
+	pub(crate) fn reflection(&mut self, reflected: ReflectedPath, ty: TypeHandle, visible_path_hash: ContentHash) -> IrNodeId {
+		let content_hash = ContentHash::of(&("Reflection", reflected.reflection, ty.content_hash(), visible_path_hash, reflected.adapted_input));
+		self.arena.intern(content_hash, ty, &[], |arena| arena.add_reflection(reflected))
 	}
 
 	pub(crate) fn proto(&mut self, identifier: IrIdentifierId, implementation: ImplementationId, ty: TypeHandle, inputs: &[IrNodeId]) -> IrNodeId {

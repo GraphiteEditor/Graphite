@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
+use crate::compile::{CompileError, CompileErrorKind};
 use crate::description::{Reflection, ScopeInjection};
 use crate::registry::{AdapterDescription, AdapterKind, ImplicitInputDescription, NodeMetadataDescription};
 
@@ -75,7 +75,7 @@ fn store_with_blur_in(location: NetworkLocation) -> Store {
 		InputDescription::Import { index: 0 }
 	};
 	if location != ROOT {
-		store.add_network(DEFINITION_ID).unwrap();
+		store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
 		store.add_node(ROOT, NodeId(4), network_node(DEFINITION_ID, vec![InputDescription::Value(item_number(2.))])).unwrap();
 	}
 	store.add_node(location, NodeId(3), proto_node("Blur", vec![blur_input])).unwrap();
@@ -106,7 +106,9 @@ fn uploaded(store: &mut Store, cache: &mut CompileCache) -> Result<Upload, Vec<C
 		let source = match compiled.node(*source).kind {
 			IrNodeKind::Reflection(id) => {
 				let reflected = compiled.reflection(id);
-				Some((reflected.reflection, reflected.path.to_vec(), reflected.adapted_input))
+				compiled
+					.visible_path(reflected.instance, reflected.node)
+					.map(|path| (reflected.reflection, path, reflected.adapted_input))
 			}
 			_ => None,
 		};
@@ -164,7 +166,7 @@ fn an_adapter_without_its_scope_binding_is_reported() {
 		errors,
 		[CompileError {
 			document: DOCUMENT,
-			instance: InstancePathId::ROOT,
+			instance: root_instance(),
 			network: ROOT,
 			reading_node: Some(NodeId(3)),
 			kind: CompileErrorKind::UnresolvedScope,

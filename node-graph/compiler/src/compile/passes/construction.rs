@@ -1,3 +1,4 @@
+use crate::compile::instance_tree::InstanceTree;
 use crate::compile::translation::IdTranslation;
 use crate::ids::{IdentifierId, StoreId};
 use crate::ir::{IrBuilder, IrIdentifierId, IrNodeId};
@@ -8,6 +9,7 @@ use rustc_hash::FxHashMap;
 pub(crate) struct IrConstruction<'a> {
 	pub(crate) builder: &'a mut IrBuilder,
 	pub(crate) translations: &'a mut FxHashMap<StoreId, IdTranslation>,
+	pub(crate) instance_tree: &'a mut InstanceTree,
 }
 
 impl IrConstruction<'_> {

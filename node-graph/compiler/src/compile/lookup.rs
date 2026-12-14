@@ -1,13 +1,15 @@
 use super::CompileCache;
-use super::slots::{InstanceKey, InstancePathId, SlotCache, SlotKey};
+use super::instance_tree::{InstancePathId, InstanceSegment, InstanceTarget, InstanceTree, LinkTransparency, ProtoInstance};
+use super::slots::{InstanceKey, SlotCache, SlotKey};
 use crate::ids::{DocumentId, NetworkLocation, NodeId};
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
-use crate::store::Implementation;
-use rustc_hash::FxHashMap;
+use crate::store::{Implementation, upstream_nodes};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 struct LookupRoot<'a, Documents> {
 	slots: &'a SlotCache,
+	instance_tree: &'a InstanceTree,
 	documents: &'a Documents,
 }
 
@@ -30,36 +32,36 @@ impl CompileCache {
 	pub fn output_at(&self, documents: &impl DocumentSnapshots, root: DocumentId, document: DocumentId, path: &[NodeId], output: u32) -> Option<IrNodeId> {
 		let lookup = self.lookup(documents, root)?;
 		let (&node, network_path) = path.split_last()?;
-		lookup.output(lookup.instance_at(document, network_path)?, node, output)
+		lookup.output(lookup.instance_at(root, document, network_path)?, node, output)
 	}
 
 	#[must_use]
 	pub fn input_at(&self, documents: &impl DocumentSnapshots, root: DocumentId, document: DocumentId, path: &[NodeId], index: u32) -> Option<IrNodeId> {
 		let lookup = self.lookup(documents, root)?;
 		let (&node, network_path) = path.split_last()?;
-		lookup.input(lookup.instance_at(document, network_path)?, node, index)
+		lookup.input(lookup.instance_at(root, document, network_path)?, node, index)
 	}
 
 	#[must_use]
-	pub fn proto_paths(&self, documents: &impl DocumentSnapshots, root: DocumentId, document: DocumentId) -> FxHashMap<IrNodeId, Vec<Box<[NodeId]>>> {
-		let mut paths: FxHashMap<IrNodeId, Vec<Box<[NodeId]>>> = FxHashMap::default();
-		let (Some(lookup), Some(snapshot)) = (self.lookup(documents, root), documents.snapshot(document)) else {
-			return paths;
-		};
+	pub fn proto_instances(&self, documents: &impl DocumentSnapshots, root: DocumentId, document: DocumentId) -> FxHashMap<IrNodeId, Vec<ProtoInstance>> {
+		let mut found = FxHashMap::default();
+		let Some(lookup) = self.lookup(documents, root) else { return found };
+		let Some(root_instance) = lookup.root_instance(root) else { return found };
 
-		for (key, outputs) in lookup.slots.all_outputs().filter(|(key, _)| key.instance.store == snapshot.store_id()) {
-			let location = key.instance.location;
-			let is_proto = snapshot.node(location, key.node).is_some_and(|node| matches!(node.implementation, Implementation::ProtoNode(_)));
-			let (true, Ok(Some(output)), Some(mut path)) = (is_proto, outputs.get(0), lookup.slots.path(key.instance.path)) else {
-				continue;
-			};
-
-			if !snapshot.collapses_paths(location) {
-				path.push(key.node);
-			}
-			paths.entry(output).or_default().push(path.into_boxed_slice());
+		let mut pending = vec![root_instance];
+		while let Some(instance) = pending.pop() {
+			lookup.collect_protos(instance, document, &mut found, &mut pending);
 		}
-		paths
+		found
+	}
+
+	#[must_use]
+	pub fn visible_path(&self, instance: InstancePathId, node: Option<NodeId>) -> Option<Vec<NodeId>> {
+		self.instance_tree.visible_path(instance, node)
+	}
+
+	pub fn instance_ancestors(&self, instance: InstancePathId) -> impl Iterator<Item = InstanceSegment> + '_ {
+		self.instance_tree.ancestors(instance)
 	}
 
 	#[must_use]
@@ -76,45 +78,111 @@ impl CompileCache {
 
 	fn lookup<'a, Documents: DocumentSnapshots>(&'a self, documents: &'a Documents, root: DocumentId) -> Option<LookupRoot<'a, Documents>> {
 		let slots = self.slots_by_root.get(&documents.snapshot(root)?.store_id())?;
-		Some(LookupRoot { slots, documents })
+		Some(LookupRoot {
+			slots,
+			instance_tree: &self.instance_tree,
+			documents,
+		})
 	}
 }
 
 impl<Documents: DocumentSnapshots> LookupRoot<'_, Documents> {
-	fn instance_at(self, document: DocumentId, network_path: &[NodeId]) -> Option<InstanceAt> {
-		let root = InstanceAt {
-			document,
+	fn instance_at(self, root: DocumentId, document: DocumentId, network_path: &[NodeId]) -> Option<InstanceAt> {
+		let root_instance = self.root_instance(root)?;
+		let document_root = if document == root {
+			root_instance
+		} else {
+			self.transparently_linked_root(root_instance, document)?
+		};
+		network_path.iter().try_fold(document_root, |parent, &node| self.child(parent, node))
+	}
+
+	fn root_instance(self, root: DocumentId) -> Option<InstanceAt> {
+		let snapshot = self.documents.snapshot(root)?;
+		let path = self.instance_tree.find_root(InstanceTarget::of(root, snapshot, NetworkLocation::Root))?;
+
+		Some(InstanceAt {
+			document: root,
 			key: InstanceKey {
-				store: self.documents.snapshot(document)?.store_id(),
-				path: InstancePathId::ROOT,
+				store: snapshot.store_id(),
+				path,
 				location: NetworkLocation::Root,
 			},
-		};
-		network_path.iter().try_fold(root, |parent, &node| self.child(parent, node))
+		})
+	}
+
+	fn transparently_linked_root(self, from: InstanceAt, document: DocumentId) -> Option<InstanceAt> {
+		let snapshot = self.documents.snapshot(from.document)?;
+		let network = snapshot.network(from.key.location)?;
+
+		let transparent_links = network.nodes.iter().filter_map(|(&node, description)| match description.implementation {
+			Implementation::Linked { transparent: true, .. } => Some(node),
+			Implementation::Linked { transparent: false, .. } | Implementation::ProtoNode(_) | Implementation::Network(_) => None,
+		});
+		transparent_links.filter_map(|node| self.child(from, node)).find_map(|linked| {
+			if linked.document == document && linked.key.location == NetworkLocation::Root {
+				return Some(linked);
+			}
+			self.transparently_linked_root(linked, document)
+		})
 	}
 
 	fn child(self, parent: InstanceAt, node: NodeId) -> Option<InstanceAt> {
 		let snapshot = self.documents.snapshot(parent.document)?;
-		let child_path = self.slots.child(parent.key.path, node);
+		let (document, location, transparency) = match snapshot.node(parent.key.location, node)?.implementation {
+			Implementation::ProtoNode(_) => return None,
+			Implementation::Network(definition) => (parent.document, NetworkLocation::Definition(definition), LinkTransparency::Opaque),
+			Implementation::Linked { link, transparent } => (link.document, link.network, LinkTransparency::of_link(transparent)),
+		};
 
-		match snapshot.node(parent.key.location, node)?.implementation {
-			Implementation::ProtoNode(_) => None,
-			Implementation::Network(definition) => Some(InstanceAt {
-				document: parent.document,
-				key: InstanceKey {
-					path: child_path?,
-					location: NetworkLocation::Definition(definition),
-					..parent.key
-				},
-			}),
-			Implementation::Linked { link, transparent } => Some(InstanceAt {
-				document: link.document,
-				key: InstanceKey {
-					store: self.documents.snapshot(link.document)?.store_id(),
-					path: if transparent { parent.key.path } else { child_path? },
-					location: link.network,
-				},
-			}),
+		let target_snapshot = self.documents.snapshot(document)?;
+		let target = InstanceTarget::of(document, target_snapshot, location);
+		let path = self.instance_tree.find_child(parent.key.path, node, target, transparency)?;
+
+		Some(InstanceAt {
+			document,
+			key: InstanceKey {
+				store: target_snapshot.store_id(),
+				path,
+				location,
+			},
+		})
+	}
+
+	fn collect_protos(self, instance: InstanceAt, document: DocumentId, found: &mut FxHashMap<IrNodeId, Vec<ProtoInstance>>, pending: &mut Vec<InstanceAt>) {
+		let Some(snapshot) = self.documents.snapshot(instance.document) else { return };
+		let location = instance.key.location;
+		let Some(network) = snapshot.network(location) else { return };
+
+		let mut unvisited: Vec<NodeId> = upstream_nodes(&network.exports).chain(snapshot.injected_nodes(location)).collect();
+		let mut visited = FxHashSet::default();
+		while let Some(node_id) = unvisited.pop() {
+			if !visited.insert(node_id) {
+				continue;
+			}
+			let Some(node) = snapshot.node(location, node_id) else { continue };
+			unvisited.extend(upstream_nodes(&node.inputs));
+
+			match node.implementation {
+				Implementation::ProtoNode(_) => {
+					if instance.document == document
+						&& let Some(output) = self.output(instance, node_id, 0)
+					{
+						let proto = ProtoInstance {
+							instance: instance.key.path,
+							node: node_id,
+						};
+						found.entry(output).or_default().push(proto);
+					}
+				}
+				Implementation::Network(_) | Implementation::Linked { .. } => {
+					if node.attributes.visible
+						&& let Some(child) = self.child(instance, node_id)
+					{
+						pending.push(child);
+					}
+				}
+			}
 		}
 	}
 

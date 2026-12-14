@@ -91,7 +91,7 @@ fn an_export_past_the_end_is_rejected() {
 #[test]
 fn a_network_implementing_a_node_cannot_be_removed() {
 	let mut store = Store::default();
-	store.add_network(NetworkId(7)).unwrap();
+	store.add_network(NetworkId(7), PathReporting::Own).unwrap();
 	store.add_node(NetworkLocation::Root, NodeId(1), network_node(NetworkId(7))).unwrap();
 
 	let result = store.remove_network(NetworkId(7));

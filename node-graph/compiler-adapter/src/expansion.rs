@@ -2,7 +2,7 @@ use crate::types::type_handle;
 use core_types::registry::{DestructureMetadata, NodeMetadata};
 use core_types::{Context, NodeIOTypes, ProtoNodeIdentifier, Type, concrete, generic};
 use graphene_compiler::content_hash::ContentHash;
-use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, ScopeInjection};
+use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, PathReporting, ScopeInjection};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId};
 use graphene_compiler::sink::{GraphSink, SinkError};
 use rustc_hash::FxHashMap;
@@ -41,11 +41,10 @@ impl<'a, Sink: GraphSink + ?Sized, Expander: NodeExpansion + ?Sized> Expanding<'
 	}
 
 	fn add_expansion(&mut self, network: NetworkId, expansion: Expansion) -> Result<(), SinkError> {
-		match self.sink.add_network(network) {
+		match self.sink.add_network(network, PathReporting::Collapsed) {
 			Err(SinkError::NetworkExists(_)) => return Ok(()),
 			added => added?,
 		}
-		self.sink.set_paths_collapsed(network, true)?;
 
 		let location = NetworkLocation::Definition(network);
 		for (id, node) in expansion.nodes {
@@ -63,16 +62,12 @@ fn expansion_network(identifier: &str) -> NetworkId {
 }
 
 impl<Sink: GraphSink + ?Sized, Expander: NodeExpansion + ?Sized> GraphSink for Expanding<'_, Sink, Expander> {
-	fn add_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
-		self.sink.add_network(network)
+	fn add_network(&mut self, network: NetworkId, path_reporting: PathReporting) -> Result<(), SinkError> {
+		self.sink.add_network(network, path_reporting)
 	}
 
 	fn remove_network(&mut self, network: NetworkId) -> Result<(), SinkError> {
 		self.sink.remove_network(network)
-	}
-
-	fn set_paths_collapsed(&mut self, network: NetworkId, collapsed: bool) -> Result<(), SinkError> {
-		self.sink.set_paths_collapsed(network, collapsed)
 	}
 
 	fn add_node(&mut self, network: NetworkLocation, node: NodeId, description: NodeDescription) -> Result<(), SinkError> {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
+use crate::compile::{CompileError, CompileErrorKind};
 use crate::description::ScopeInjection;
 use crate::registry::{GlobalInjectionDescription, ImplicitInputDescription};
 
@@ -71,7 +71,7 @@ fn an_injection_in_the_document_shadows_the_global_injection() {
 fn a_global_injection_reads_the_root_injections_from_inside_an_instance() {
 	let mut cache = cache_with_globals(vec![global("doubled", "Double", &["number"])]);
 	let mut store = Store::default();
-	store.add_network(PARENT_ID).unwrap();
+	store.add_network(PARENT_ID, PathReporting::Own).unwrap();
 	store.add_node(PARENT, NodeId(1), proto_node("Reader", vec![scope("doubled")])).unwrap();
 	store.add_node(PARENT, NodeId(2), proto_node("ParentNumber", vec![])).unwrap();
 	inject(&mut store, PARENT, "number", 2);
@@ -117,7 +117,7 @@ fn global_injections_reading_each_other_report_a_cycle_on_the_reader() {
 		errors,
 		[CompileError {
 			document: DOCUMENT,
-			instance: InstancePathId::ROOT,
+			instance: root_instance(),
 			network: ROOT,
 			reading_node: Some(NodeId(1)),
 			kind: CompileErrorKind::Cycle,

@@ -1,16 +1,10 @@
+use super::instance_tree::InstancePathId;
 use super::output::CompileErrorKind;
 use crate::ids::{DocumentId, Generation, NetworkLocation, NodeId, StoreId};
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct InstancePathId(u32);
-
-impl InstancePathId {
-	pub const ROOT: Self = Self(0);
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct InstanceKey {
@@ -42,14 +36,22 @@ impl Outputs {
 	}
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct InstanceVersions {
+	pub(crate) imports: u64,
+	pub(crate) bindings: u64,
+}
+
 struct Slot {
 	outputs: Outputs,
 	lowered_at: Generation,
+	versions: InstanceVersions,
 }
 
-struct InstanceImports {
+struct InstanceRecord {
 	imports: Vec<Option<IrNodeId>>,
-	changed_at: Generation,
+	versions: InstanceVersions,
+	parent_bindings: Option<u64>,
 }
 
 struct LoweredStore {
@@ -59,9 +61,7 @@ struct LoweredStore {
 
 #[derive(Default)]
 pub(crate) struct SlotCache {
-	paths: FxHashMap<(InstancePathId, NodeId), InstancePathId>,
-	parents: Vec<(InstancePathId, NodeId, bool)>,
-	instances: FxHashMap<InstanceKey, InstanceImports>,
+	instances: FxHashMap<InstanceKey, InstanceRecord>,
 	slots: FxHashMap<SlotKey, Slot>,
 	inputs: FxHashMap<SlotKey, Box<[Option<IrNodeId>]>>,
 	lowered_stores: FxHashMap<StoreId, LoweredStore>,
@@ -70,8 +70,6 @@ pub(crate) struct SlotCache {
 
 impl SlotCache {
 	pub(crate) fn clear(&mut self) {
-		self.paths.clear();
-		self.parents.clear();
 		self.instances.clear();
 		self.slots.clear();
 		self.inputs.clear();
@@ -99,24 +97,8 @@ impl SlotCache {
 		self.host = host;
 	}
 
-	pub(crate) fn child_path(&mut self, parent: InstancePathId, node: NodeId, shown: bool) -> InstancePathId {
-		let next = InstancePathId(u32::try_from(self.parents.len() + 1).expect("fewer than 2^32 instance paths"));
-		*self.paths.entry((parent, node)).or_insert_with(|| {
-			self.parents.push((parent, node, shown));
-			next
-		})
-	}
-
-	pub(crate) fn child(&self, parent: InstancePathId, node: NodeId) -> Option<InstancePathId> {
-		self.paths.get(&(parent, node)).copied()
-	}
-
 	pub(crate) fn outputs(&self, key: SlotKey) -> Option<&Outputs> {
 		self.slots.get(&key).map(|slot| &slot.outputs)
-	}
-
-	pub(crate) fn all_outputs(&self) -> impl Iterator<Item = (SlotKey, &Outputs)> {
-		self.slots.iter().map(|(&key, slot)| (key, &slot.outputs))
 	}
 
 	pub(crate) fn record_inputs(&mut self, key: SlotKey, inputs: &[Option<IrNodeId>]) {
@@ -129,44 +111,51 @@ impl SlotCache {
 		self.inputs.get(&key).map(|inputs| &**inputs)
 	}
 
-	pub(crate) fn instance_at(&self, path: &[NodeId]) -> Option<InstancePathId> {
-		path.iter().try_fold(InstancePathId::ROOT, |parent, &node| self.paths.get(&(parent, node)).copied())
-	}
-
-	pub(crate) fn path(&self, mut instance: InstancePathId) -> Option<Vec<NodeId>> {
-		let mut path = Vec::new();
-		while instance != InstancePathId::ROOT {
-			let &(parent, node, shown) = self.parents.get(instance.0 as usize - 1)?;
-			if shown {
-				path.push(node);
-			}
-			instance = parent;
-		}
-		path.reverse();
-		Some(path)
-	}
-
-	pub(crate) fn enter_instance(&mut self, instance: InstanceKey, document: DocumentId, imports: &[Option<IrNodeId>], generation: Generation) -> Generation {
+	pub(crate) fn enter_instance(
+		&mut self,
+		instance: InstanceKey,
+		document: DocumentId,
+		imports: &[Option<IrNodeId>],
+		generation: Generation,
+		parent_bindings: Option<u64>,
+		injects_nodes: bool,
+	) -> InstanceVersions {
 		self.lowered_stores.insert(instance.store, LoweredStore { document, lowered_at: generation });
 
-		let record = self.instances.entry(instance).or_insert_with(|| InstanceImports {
+		let record = self.instances.entry(instance).or_insert_with(|| InstanceRecord {
 			imports: imports.to_vec(),
-			changed_at: generation,
+			versions: InstanceVersions::default(),
+			parent_bindings,
 		});
-		if record.imports != imports {
+
+		let imports_changed = record.imports != imports;
+		if imports_changed {
 			record.imports = imports.to_vec();
-			record.changed_at = generation;
+			record.versions.imports += 1;
 		}
-		record.changed_at
+
+		let parent_bindings_changed = record.parent_bindings != parent_bindings;
+		if parent_bindings_changed || (injects_nodes && imports_changed) {
+			record.parent_bindings = parent_bindings;
+			record.versions.bindings += 1;
+		}
+		record.versions
 	}
 
-	pub(crate) fn valid_outputs(&self, key: SlotKey, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<Outputs> {
+	pub(crate) fn valid_outputs(&self, key: SlotKey, versions: InstanceVersions, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<Outputs> {
 		let slot = self.slots.get(&key)?;
-		unchanged_since(slot.lowered_at).then(|| slot.outputs.clone())
+		(slot.versions == versions && unchanged_since(slot.lowered_at)).then(|| slot.outputs.clone())
 	}
 
-	pub(crate) fn store(&mut self, key: SlotKey, outputs: Outputs, generation: Generation) {
-		self.slots.insert(key, Slot { outputs, lowered_at: generation });
+	pub(crate) fn store(&mut self, key: SlotKey, outputs: Outputs, generation: Generation, versions: InstanceVersions) {
+		self.slots.insert(
+			key,
+			Slot {
+				outputs,
+				lowered_at: generation,
+				versions,
+			},
+		);
 	}
 
 	pub(crate) fn remove(&mut self, key: SlotKey) {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::compile::{CompileError, CompileErrorKind, InstancePathId};
+use crate::compile::{CompileError, CompileErrorKind};
 use crate::description::Reflection;
 use crate::registry::NodeMetadataDescription;
 
@@ -61,7 +61,7 @@ fn monitor_reading(between: Option<&str>) -> Store {
 fn forbidden_read_on_the_monitor() -> Vec<CompileError> {
 	vec![CompileError {
 		document: DOCUMENT,
-		instance: InstancePathId::ROOT,
+		instance: root_instance(),
 		network: ROOT,
 		reading_node: Some(NodeId(3)),
 		kind: CompileErrorKind::ForbiddenContextRead,
