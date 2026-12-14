@@ -92,6 +92,8 @@ pub struct PointOptions {
 	pub box_features: Option<BoxFeatures>,
 	/// Whether the grid is left out, as for a turn, which the grid would otherwise step at odd angles.
 	pub ignores_grid: bool,
+	/// Whether the tool marks where a press would land in its own way, so nothing marks it there unless a snap is named.
+	pub marked_by_tool: bool,
 }
 
 /// Which features of a gesture make up a box.
@@ -122,6 +124,8 @@ pub struct Shown {
 	pub features: Vec<DVec2>,
 	/// The index of the feature the pointer carries.
 	pub lead: usize,
+	/// Whether the tool marks where a press would land, as [`PointOptions::marked_by_tool`] tells.
+	pub marked_by_tool: bool,
 }
 
 /// What a kept set of constructions was found for, which it stays good for.
@@ -321,6 +325,7 @@ impl SnapSession {
 			features: features.iter().map(|feature| feature.position(parameters)).collect(),
 			lead,
 			outcome,
+			marked_by_tool: options.marked_by_tool,
 		});
 
 		// A crossing, or the grid, can hold the box anywhere along the track that evens out its gaps, so they are measured again where it landed
@@ -399,6 +404,7 @@ impl SnapSession {
 			features: vec![position_of(snapped)],
 			lead: 0,
 			outcome,
+			marked_by_tool: false,
 		});
 
 		snapped

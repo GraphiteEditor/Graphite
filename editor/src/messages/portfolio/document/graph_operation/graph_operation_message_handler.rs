@@ -86,6 +86,11 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 					modify_inputs.gradient_form_set(gradient_form);
 				}
 			}
+			GraphOperationMessage::GradientCurvatureSet { layer, curvatures } => {
+				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
+					modify_inputs.gradient_curvature_set(curvatures);
+				}
+			}
 			GraphOperationMessage::GradientModelSet { layer, model } => {
 				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
 					modify_inputs.gradient_model_set(model);
