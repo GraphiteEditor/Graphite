@@ -153,7 +153,7 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn enter(&self, instance: InstanceId, stack: &mut Vec<Task>) {
-		let exports = self.network(instance).map(|network| network.exports.as_slice()).unwrap_or_default();
+		let exports = self.network(instance).map_or_default(|network| network.exports.as_slice());
 		stack.extend(upstream_nodes(exports).map(|node| Task { instance, node }));
 		self.enter_injections(instance, stack);
 	}
@@ -358,7 +358,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			let warning = self.error_in(task.instance, Some(task.node), CompileErrorKind::ForbiddenContextRead);
 			self.passes.warnings.push(warning);
 		}
-		self.record_lowered_proto(task, &plan);
+		self.record_lowered_proto(task, &plan, node);
 
 		let arena = self.passes.construction.builder.arena();
 		let received: Vec<Option<IrNodeId>> = arena.inputs(arena.node(node)).iter().copied().map(Some).collect();
@@ -366,11 +366,12 @@ impl<'a, 's> Lowering<'a, 's> {
 		Some(node)
 	}
 
-	fn record_lowered_proto(&mut self, task: Task, plan: &ProtoPlan) {
+	fn record_lowered_proto(&mut self, task: Task, plan: &ProtoPlan, ir_node: IrNodeId) {
 		self.lowered_protos.push(LoweredProto {
 			document: self.instance(task.instance).source.document,
 			instance: self.instance(task.instance).key.path,
 			node: task.node,
+			ir_node,
 			identifier: plan.identifier(),
 			inputs: Arc::clone(plan.input_types()),
 			output: plan.output(),

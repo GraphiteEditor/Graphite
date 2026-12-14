@@ -193,6 +193,11 @@ impl SeenValues {
 	}
 }
 
+pub(crate) enum RemovedNodes {
+	All,
+	Nodes(Vec<IrNodeId>),
+}
+
 pub struct Executor {
 	constructors: Arc<[NodeConstructor]>,
 	entries: FxHashMap<IrNodeId, Entry>,
@@ -204,6 +209,7 @@ pub struct Executor {
 	arena_generation: Option<u64>,
 	next_built: u64,
 	released: Vec<Released>,
+	removed: RemovedNodes,
 }
 
 impl Executor {
@@ -220,6 +226,7 @@ impl Executor {
 			arena_generation: None,
 			next_built: 0,
 			released: Vec::new(),
+			removed: RemovedNodes::Nodes(Vec::new()),
 		}
 	}
 
@@ -233,7 +240,13 @@ impl Executor {
 		self.nodes_by_key.get(&key)?.first().copied()
 	}
 
+	#[must_use]
+	pub(crate) fn removed_nodes(&self) -> &RemovedNodes {
+		&self.removed
+	}
+
 	pub fn update(&mut self, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+		self.removed = RemovedNodes::Nodes(Vec::new());
 		if self.arena_generation != Some(compiled.arena_generation) {
 			self.clear();
 			self.arena_generation = Some(compiled.arena_generation);
@@ -391,6 +404,7 @@ impl Executor {
 	fn detach(&mut self, nodes: impl IntoIterator<Item = IrNodeId>) {
 		for node in nodes {
 			let Some(entry) = self.entries.remove(&node) else { continue };
+			self.record_removed(node);
 
 			self.unindex_key(entry.key, node);
 			self.released.push(Released {
@@ -398,6 +412,12 @@ impl Executor {
 				key: None,
 				instance: entry.instance,
 			});
+		}
+	}
+
+	fn record_removed(&mut self, node: IrNodeId) {
+		if let RemovedNodes::Nodes(removed) = &mut self.removed {
+			removed.push(node);
 		}
 	}
 
@@ -455,6 +475,7 @@ impl Executor {
 				continue;
 			}
 			let Some(entry) = self.entries.remove(&node) else { continue };
+			self.record_removed(node);
 
 			self.unindex_key(entry.key, node);
 			self.released.push(Released {
@@ -614,6 +635,7 @@ impl Executor {
 		self.seen_values.clear();
 		self.nodes_by_key.clear();
 		self.sources.clear();
+		self.removed = RemovedNodes::All;
 	}
 }
 

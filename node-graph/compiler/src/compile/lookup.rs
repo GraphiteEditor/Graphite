@@ -1,6 +1,7 @@
 use super::CompileCache;
 use super::instance_tree::{InstancePathId, InstanceSegment, InstanceTarget, InstanceTree, LinkTransparency, ProtoInstance};
 use super::slots::{InstanceKey, SlotCache, SlotKey};
+use crate::description::PathReporting;
 use crate::ids::{DocumentId, NetworkLocation, NodeId};
 use crate::ir::IrNodeId;
 use crate::link::DocumentSnapshots;
@@ -40,6 +41,20 @@ impl CompileCache {
 		let lookup = self.lookup(documents, root)?;
 		let (&node, network_path) = path.split_last()?;
 		lookup.input(lookup.instance_at(root, document, network_path)?, node, index)
+	}
+
+	#[must_use]
+	pub fn has_proto_at(&self, documents: &impl DocumentSnapshots, root: DocumentId, document: DocumentId, path: &[NodeId]) -> bool {
+		let Some(lookup) = self.lookup(documents, root) else { return false };
+		let Some((&node, network_path)) = path.split_last() else { return false };
+		let Some(instance) = lookup.instance_at(root, document, network_path) else { return false };
+		let Some(snapshot) = documents.snapshot(instance.document) else { return false };
+
+		match snapshot.node(instance.key.location, node).map(|node| node.implementation) {
+			Some(Implementation::ProtoNode(_)) => lookup.output(instance, node, 0).is_some(),
+			Some(Implementation::Network(definition)) => snapshot.path_reporting(NetworkLocation::Definition(definition)) == PathReporting::Collapsed,
+			Some(Implementation::Linked { .. }) | None => false,
+		}
 	}
 
 	#[must_use]

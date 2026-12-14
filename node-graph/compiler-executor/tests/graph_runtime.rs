@@ -469,7 +469,27 @@ fn a_removed_node_has_its_types_removed() {
 	graph.apply_deltas(&document, &deltas).expect("the document was imported");
 	graph.update();
 
-	let removed = graph.take_type_deltas().map(|delta| delta.remove).unwrap_or_default();
+	let removed = graph.take_type_deltas().map_or_default(|delta| delta.remove);
+	assert_eq!(removed, [vec![DocumentNodeId(1)].into_boxed_slice()]);
+}
+
+#[test]
+fn a_node_removed_through_the_sink_has_its_types_removed() {
+	let mut graph = graph_runtime();
+	let document = graph.add_document(Environment::Raw).expect("the document is added");
+	graph.replace_document(&document, &two_sums()).expect("the document imports");
+	graph.update();
+	graph.take_type_deltas();
+
+	graph
+		.edit_document(&document, |sink| {
+			sink.set_export(NetworkLocation::Root, 1, None)?;
+			sink.remove_node(NetworkLocation::Root, NodeId(1))
+		})
+		.expect("the node exists");
+	graph.update();
+
+	let removed = graph.take_type_deltas().map_or_default(|delta| delta.remove);
 	assert_eq!(removed, [vec![DocumentNodeId(1)].into_boxed_slice()]);
 }
 

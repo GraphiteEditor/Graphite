@@ -28,6 +28,7 @@ pub struct LoweredProto {
 	pub document: DocumentId,
 	pub instance: InstancePathId,
 	pub node: NodeId,
+	pub ir_node: IrNodeId,
 	pub identifier: IrIdentifierId,
 	pub inputs: Arc<[TypeHandle]>,
 	pub output: TypeHandle,

@@ -1,20 +1,20 @@
-use crate::{BuildError, ExecutionError, Executor, InstanceKey, InstancePool, RuntimeRegistry, add_render_environment, registry_import_rules};
+use crate::{BuildError, ExecutionError, Executor, InstanceKey, InstancePool, RemovedNodes, RuntimeRegistry, add_render_environment, registry_import_rules};
 use core_types::registry::Any;
 use core_types::runtime::RuntimeHandle;
 use core_types::{Context, ContextFeatures, Poll, SourceId, Type};
 use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::TaggedValue;
-use graph_craft::document::{NodeId as DocumentNodeId, NodeInput, NodeNetwork};
+use graph_craft::document::{NodeId as DocumentNodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
-use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, ProtoInstance, compile};
+use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, LoweredProto, ProtoInstance, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
 use graphene_compiler::sink::{GraphSink, SinkError};
 use graphene_compiler_adapter::{ImportRules, ImportedDocument, Overlay, context_features, value_injection};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use interpreted_executor::dynamic_executor::{NodeTypes, ResolvedDocumentNodeTypesDelta};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::sync::{Arc, Weak};
 
 const HOST: DocumentId = DocumentId(0);
@@ -67,13 +67,13 @@ struct OpenDocument {
 	handle: Weak<DocumentId>,
 	environment: Option<DocumentId>,
 	changed: bool,
-	nodes_may_be_gone: bool,
 	imported: Option<ImportedDocument>,
 	overlay: Overlay,
 	executor: Executor,
 	output: Result<IrNodeId, UpdateError>,
 	warnings: Vec<LocatedError>,
 	types: FxHashMap<TypedPath, NodeTypes>,
+	paths_by_node: FxHashMap<IrNodeId, Vec<TypedPath>>,
 }
 
 pub struct GraphRuntime {
@@ -160,13 +160,13 @@ impl GraphRuntime {
 			handle: Arc::downgrade(&handle.0),
 			environment,
 			changed: true,
-			nodes_may_be_gone: false,
 			imported: None,
 			overlay: Overlay::default(),
 			executor: Executor::new(&self.registry),
 			output: Err(UpdateError::NoOutput),
 			warnings: Vec::new(),
 			types: FxHashMap::default(),
+			paths_by_node: FxHashMap::default(),
 		};
 		self.documents.insert(document, open);
 		Ok(handle)
@@ -186,7 +186,7 @@ impl GraphRuntime {
 
 		let rules = &self.rules;
 		let imported = self.workspace.edit_document(id, |sink| ImportedDocument::import(sink, rules, network.clone(), overlay))?;
-		self.changed_structure(id, imported, true);
+		self.changed_structure(id, imported);
 		Ok(())
 	}
 
@@ -198,11 +198,8 @@ impl GraphRuntime {
 
 		let rules = &self.rules;
 		let mut failure = None;
-		let mut nodes_may_be_gone = false;
 		self.workspace.edit_document(id, |sink| {
 			for (position, delta) in deltas.iter().enumerate() {
-				nodes_may_be_gone |= may_remove_nodes(delta, imported.network());
-
 				if let Err(error) = imported.apply(sink, rules, delta) {
 					failure = Some((position, error));
 					break;
@@ -219,7 +216,7 @@ impl GraphRuntime {
 			return self.replace_document(document, &network).map_err(ApplyError::Reimport);
 		}
 
-		self.changed_structure(id, imported, nodes_may_be_gone);
+		self.changed_structure(id, imported);
 		Ok(())
 	}
 
@@ -250,7 +247,7 @@ impl GraphRuntime {
 			return self.replace_document(document, &imported.into_network()).map_err(ApplyError::Reimport);
 		}
 
-		self.changed_structure(id, imported, true);
+		self.changed_structure(id, imported);
 		Ok(())
 	}
 
@@ -286,7 +283,10 @@ impl GraphRuntime {
 			document.changed = false;
 			let located = |errors: &[CompileError]| errors.iter().map(|error| located_error(error, &compiled, &snapshot)).collect();
 			document.warnings = located(&compiled.warnings);
-			let reported = reported_types(&compiled, id, &self.registry, &document.overlay.writer);
+			let lowered = lowered_paths(&compiled, id);
+			let reported = reported_types(&compiled, &lowered, &self.registry, &document.overlay.writer);
+			let lowered: Vec<(IrNodeId, TypedPath)> = lowered.into_iter().map(|(proto, path)| (proto.ir_node, path)).collect();
+			let built = compiled.errors.is_empty();
 
 			document.output = if compiled.errors.is_empty() {
 				document
@@ -298,8 +298,13 @@ impl GraphRuntime {
 				Err(UpdateError::Compile(located(&compiled.errors)))
 			};
 
-			let alive = std::mem::take(&mut document.nodes_may_be_gone).then(|| proto_paths(&self.cache, &snapshot, document.environment.unwrap_or(id), id));
-			record_types(document, reported, alive, &mut self.type_changes);
+			let root = document.environment.unwrap_or(id);
+			let candidates = if built { prune_candidates(document, &self.cache, &snapshot, root, id) } else { Vec::new() };
+			remember_paths(&mut document.paths_by_node, lowered);
+
+			let gone = |path: &TypedPath| !reported.contains_key(path) && !self.cache.has_proto_at(&snapshot, root, id, &compiler_path(path));
+			let removed: Vec<TypedPath> = candidates.into_iter().filter(gone).collect();
+			record_types(document, reported, removed, &mut self.type_changes);
 		}
 	}
 
@@ -366,7 +371,7 @@ impl GraphRuntime {
 
 	#[must_use]
 	pub fn context_features(&self, node: IrNodeId) -> ContextFeatures {
-		self.cache.context_dependencies(node).map(context_features).unwrap_or_default()
+		self.cache.context_dependencies(node).map_or_default(context_features)
 	}
 
 	pub fn last_context(&self, document: &DocumentHandle, node: IrNodeId) -> Result<Option<Context<'static>>, ExecutionError> {
@@ -412,10 +417,9 @@ impl GraphRuntime {
 		id
 	}
 
-	fn changed_structure(&mut self, id: DocumentId, imported: ImportedDocument, nodes_may_be_gone: bool) {
+	fn changed_structure(&mut self, id: DocumentId, imported: ImportedDocument) {
 		if let Some(document) = self.documents.get_mut(&id) {
 			document.changed = true;
-			document.nodes_may_be_gone |= nodes_may_be_gone;
 			document.imported = Some(imported);
 		}
 	}
@@ -452,20 +456,22 @@ impl GraphRuntime {
 	}
 }
 
-fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &RuntimeRegistry, writer: &str) -> FxHashMap<TypedPath, NodeTypes> {
+fn lowered_paths<'a>(compiled: &'a CompiledGraph, document: DocumentId) -> Vec<(&'a LoweredProto, TypedPath)> {
+	let document_protos = compiled.lowered_protos.iter().filter(|proto| proto.document == document);
+	document_protos
+		.filter_map(|proto| Some((proto, typed_path(&compiled.visible_path(proto.instance, Some(proto.node))?))))
+		.collect()
+}
+
+fn reported_types(compiled: &CompiledGraph, lowered: &[(&LoweredProto, TypedPath)], registry: &RuntimeRegistry, writer: &str) -> FxHashMap<TypedPath, NodeTypes> {
 	let types = &registry.types;
 	let context = types.runtime_type(registry.description.context);
 	let evaluated = |ty| Type::Fn(Box::new(context.clone()), Box::new(types.runtime_type(ty)));
 
 	let mut reported = FxHashMap::default();
-	let reported_protos = compiled
-		.lowered_protos
-		.iter()
-		.filter(|proto| proto.document == document && compiled.identifier(proto.identifier) != writer);
-	for proto in reported_protos {
-		let Some(path) = compiled.visible_path(proto.instance, Some(proto.node)) else { continue };
-		let path: TypedPath = path.iter().map(|node| DocumentNodeId(node.0)).collect();
-		reported.entry(path).or_insert_with(|| NodeTypes {
+	let reported_protos = lowered.iter().filter(|(proto, _)| compiled.identifier(proto.identifier) != writer);
+	for (proto, path) in reported_protos {
+		reported.entry(path.clone()).or_insert_with(|| NodeTypes {
 			inputs: std::iter::once(context.clone()).chain(proto.inputs.iter().map(|&input| evaluated(input))).collect(),
 			output: types.runtime_type(proto.output),
 		});
@@ -473,11 +479,9 @@ fn reported_types(compiled: &CompiledGraph, document: DocumentId, registry: &Run
 	reported
 }
 
-fn record_types(document: &mut OpenDocument, reported: FxHashMap<TypedPath, NodeTypes>, alive: Option<FxHashSet<TypedPath>>, type_changes: &mut FxHashMap<TypedPath, Option<NodeTypes>>) {
-	if let Some(alive) = alive {
-		let removed: Vec<TypedPath> = document.types.keys().filter(|path| !alive.contains(*path)).cloned().collect();
-		for path in removed {
-			document.types.remove(&path);
+fn record_types(document: &mut OpenDocument, reported: FxHashMap<TypedPath, NodeTypes>, removed: Vec<TypedPath>, type_changes: &mut FxHashMap<TypedPath, Option<NodeTypes>>) {
+	for path in removed {
+		if document.types.remove(&path).is_some() {
 			type_changes.insert(path, None);
 		}
 	}
@@ -498,19 +502,34 @@ fn located_error(error: &CompileError, compiled: &CompiledGraph, snapshot: &Work
 	LocatedError { path, identifier, kind: error.kind }
 }
 
-fn may_remove_nodes(delta: &RuntimeDelta, document: &NodeNetwork) -> bool {
-	match delta {
-		RuntimeDelta::AddNetwork { .. } | RuntimeDelta::AddNode { .. } | RuntimeDelta::SetCallArgument { .. } => false,
-		RuntimeDelta::SetInput { network, node_id, input_index, input } => {
-			let previous = document.located_network(*network).and_then(|network| network.nodes.get(node_id)?.inputs.get(*input_index));
-			!(matches!(input, NodeInput::Value { .. }) && matches!(previous, Some(NodeInput::Value { .. })))
+fn prune_candidates(document: &mut OpenDocument, cache: &CompileCache, snapshot: &WorkspaceSnapshot, root: DocumentId, id: DocumentId) -> Vec<TypedPath> {
+	match document.executor.removed_nodes() {
+		RemovedNodes::Nodes(nodes) => nodes.iter().filter_map(|node| document.paths_by_node.remove(node)).flatten().collect(),
+		RemovedNodes::All => {
+			let visible_path = |proto: &ProtoInstance| Some(typed_path(&cache.visible_path(proto.instance, Some(proto.node))?));
+			document.paths_by_node = cache
+				.proto_instances(snapshot, root, id)
+				.into_iter()
+				.map(|(node, protos)| (node, protos.iter().filter_map(visible_path).collect()))
+				.collect();
+			document.types.keys().cloned().collect()
 		}
-		_ => true,
 	}
 }
 
-fn proto_paths(cache: &CompileCache, snapshot: &WorkspaceSnapshot, root: DocumentId, id: DocumentId) -> FxHashSet<TypedPath> {
-	let protos = cache.proto_instances(snapshot, root, id).into_values().flatten();
-	let paths = protos.filter_map(|proto| cache.visible_path(proto.instance, Some(proto.node)));
-	paths.map(|path| path.iter().map(|node| DocumentNodeId(node.0)).collect()).collect()
+fn remember_paths(paths_by_node: &mut FxHashMap<IrNodeId, Vec<TypedPath>>, lowered: Vec<(IrNodeId, TypedPath)>) {
+	for (node, path) in lowered {
+		let paths = paths_by_node.entry(node).or_default();
+		if !paths.contains(&path) {
+			paths.push(path);
+		}
+	}
+}
+
+fn typed_path(path: &[NodeId]) -> TypedPath {
+	path.iter().map(|node| DocumentNodeId(node.0)).collect()
+}
+
+fn compiler_path(path: &[DocumentNodeId]) -> Vec<NodeId> {
+	path.iter().map(|node| NodeId(node.0)).collect()
 }
