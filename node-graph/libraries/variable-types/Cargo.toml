@@ -26,3 +26,6 @@ tracing = { workspace = true }
 graphene-hash = { workspace = true, features = ["derive"] }
 serde = { workspace = true }
 rustc-hash = { workspace = true }
+thiserror = { workspace = true }
+roxmltree = { workspace = true }
+zip = { workspace = true, features = ["deflate"] }

@@ -1,4 +1,5 @@
 mod palette;
+pub mod parse_color_palette;
 mod store;
 mod variable;
 

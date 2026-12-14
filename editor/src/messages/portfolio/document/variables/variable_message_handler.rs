@@ -3,7 +3,7 @@ use crate::messages::portfolio::document::utility_types::network_interface::{Var
 use crate::messages::prelude::*;
 use graph_craft::document::NodeInput;
 use graph_craft::document::value::TaggedValue;
-use variable_types::{PaletteId, VariableId};
+use variable_types::{PaletteId, VariableId, parse_color_palette::ParsedPalette};
 
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize, ExtractField)]
 pub struct VariableMessageHandler {}
@@ -30,6 +30,8 @@ impl MessageHandler<VariableMessage, VariableMessageContext<'_>> for VariableMes
 			VariableMessage::SetPaletteColumns { id, columns } => modify_palette(id, responses, network_interface, |mut palette| palette.set_columns(columns)),
 			VariableMessage::SetPalettePosition { id, position } => modify_palette(id, responses, network_interface, |mut palette| palette.set_position(position)),
 			VariableMessage::RemovePalette { id } => modify_variables(responses, || network_interface.remove_variable_palette(id)),
+
+			VariableMessage::LoadPalette { palette } => load_palette(palette, responses, network_interface),
 		}
 
 		responses.add(InspectorMessage::Refresh);
@@ -69,6 +71,17 @@ fn modify_palette(id: PaletteId, _responses: &mut VecDeque<Message>, network_int
 
 fn modify_variables(_responses: &mut VecDeque<Message>, f: impl FnOnce()) {
 	f();
+}
+
+fn load_palette(palette: ParsedPalette, responses: &mut VecDeque<Message>, network_interface: &mut NodeNetworkInterface) {
+	let id = PaletteId::new();
+	let position = network_interface.variables().variables.values().filter_map(|palette| palette.position).max().unwrap_or(1);
+	let (palette, variables) = palette.inner(id, position);
+	network_interface.add_variable_palette(id, palette);
+	for variable in variables {
+		network_interface.add_variable(VariableId::new(), variable);
+	}
+	responses.add(DocumentMessage::AddTransaction);
 }
 
 #[cfg(test)]
