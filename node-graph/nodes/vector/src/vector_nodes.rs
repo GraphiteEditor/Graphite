@@ -2604,10 +2604,9 @@ fn is_cyclically_enclosed(_: impl Ctx, content: Item<Vector>) -> Item<bool> {
 	let cyclic = vector.stroke_manipulator_groups(paths).any(|(groups, closed)| {
 		let ends_touch = matches!(
 			(groups.first(), groups.last()),
-			(Some(first), Some(last)) if groups.len() > 2 && first.anchor.distance_squared(last.anchor) <=
-			CLOSE_POINT_TOLERANCE_SQUARED
+			(Some(first), Some(last)) if groups.len() > 2 && first.anchor.distance_squared(last.anchor) <= CLOSE_POINT_TOLERANCE_SQUARED
 		);
-		(closed && groups.len() > 2) || ends_touch
+		closed || ends_touch
 	}) || vector.auto_join_paths(paths).iter().any(|subpath| subpath.is_closed());
 	Item::new_from_element(cyclic)
 }
