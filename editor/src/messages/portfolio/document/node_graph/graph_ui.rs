@@ -236,7 +236,11 @@ impl<'a> GraphUiSceneBuilder<'a> {
 	}
 
 	fn insertion_target(&self) -> Option<WireKey> {
-		self.node_graph_handler.wire_insertion_preview.map(|input| WireKey::Input { input: input_key(input), item: 0 })
+		let (network_interface, network_path) = (self.network_interface, self.network_path);
+		let wire = self.node_graph_handler.wire_insertion_preview?;
+		let input = network_interface.fed_input(&wire, network_path);
+		let item = network_interface.input_wires(&input, network_path).iter().position(|shown| *shown == wire)?;
+		Some(WireKey::Input { input: input_key(input), item })
 	}
 
 	fn network_connectors(&self) -> Vec<NetworkConnector> {

@@ -64,6 +64,10 @@ pub enum NodeGraphMessage {
 		output_connector: OutputConnector,
 		input_connector: InputConnector,
 	},
+	RemoveWire {
+		input_connector: InputConnector,
+		item: usize,
+	},
 	ConnectUpstreamOutputToInput {
 		downstream_input: InputConnector,
 		input_connector: InputConnector,
@@ -387,6 +391,7 @@ impl NodeGraphMessage {
 			| Self::CreateWire { .. }
 			| Self::CreateWires { .. }
 			| Self::AppendWire { .. }
+			| Self::RemoveWire { .. }
 			| Self::ConnectUpstreamOutputToInput { .. }
 			| Self::Cut
 			| Self::DeleteNodes { .. }

@@ -321,12 +321,11 @@ impl NodeNetworkInterface {
 
 	/// Returns the wire subpath and whether the wire should be thick, or None if nothing feeds the input.
 	pub fn vector_wire_from_input(&self, input: &InputConnector, wire_style: WireStyle, network_path: &[NodeId]) -> Option<(BezPath, bool)> {
-		let Some(to) = self.input_end(input, network_path) else {
+		let Some(to) = self.input_end(&self.fed_input(input, network_path), network_path) else {
 			log::error!("Could not get dom rect for wire end: {input:?}");
 			return None;
 		};
-		let [wire] = *self.input_wires(input, network_path) else { return None };
-		let upstream_output = self.upstream_output_connector(&wire, network_path)?;
+		let upstream_output = self.upstream_output_connector(input, network_path)?;
 		let Some(from) = self.output_end(&upstream_output, network_path) else {
 			log::error!("Could not get output port for wire start: {upstream_output:?}");
 			return None;

@@ -1185,6 +1185,12 @@ impl NodeNetworkInterface {
 		wires
 	}
 
+	pub fn fed_input(&self, wire: &InputConnector, network_path: &[NodeId]) -> InputConnector {
+		let reader = |node_id| self.with_outward_wires(network_path, |outward_wires| outward_wires.get(&OutputConnector::primary_output(node_id))?.first().copied())?;
+		let hidden = wire.node_id().filter(|node_id| self.is_variadic_extend(node_id, network_path));
+		hidden.and_then(reader).map_or(*wire, |reader| self.fed_input(&reader, network_path))
+	}
+
 	/// In the network `X -> Y -> Z`, `is_node_upstream_of_another_by_primary_flow(Z, X)` returns true.
 	pub fn is_node_upstream_of_another_by_horizontal_flow(&self, node: NodeId, network_path: &[NodeId], potentially_upstream_node: NodeId) -> bool {
 		self.upstream_flow_back_from_nodes(vec![node], network_path, FlowType::HorizontalFlow)

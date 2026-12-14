@@ -159,6 +159,7 @@ impl NodeNetworkInterface {
 		self.node_graph_input_connectors(network_path)
 			.into_iter()
 			.filter(|input| self.can_bend_wire_into(input, network_path))
+			.flat_map(|input| self.input_wires(&input, network_path))
 			.filter_map(|input| {
 				let (wire, _) = self.vector_wire_from_input(&input, wire_style, network_path)?;
 				let distance = wire

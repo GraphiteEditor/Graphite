@@ -304,6 +304,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 			NodeGraphMessage::AppendWire { output_connector, input_connector } => {
 				network_interface.append_wire(&output_connector, &input_connector, selection_network_path);
 			}
+			NodeGraphMessage::RemoveWire { input_connector, item } => {
+				network_interface.remove_wire(&input_connector, item, selection_network_path);
+			}
 			// Copies and cuts the same way as anywhere else
 			NodeGraphMessage::Copy => responses.add(ClipboardMessage::CopyLayers),
 			NodeGraphMessage::CreateNodeInLayerNoTransaction { node_type, layer } => {
@@ -1254,7 +1257,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					let output_connector = if *clicked_input == InputConnector::Export(0) {
 						network_interface.root_node(breadcrumb_network_path).map(|root_node| root_node.to_connector())
 					} else {
-						network_interface.upstream_output_connector(clicked_input, breadcrumb_network_path)
+						let last = network_interface.input_wires(clicked_input, breadcrumb_network_path).pop();
+						last.and_then(|last| network_interface.upstream_output_connector(&last, breadcrumb_network_path))
 					};
 					let Some(output_connector) = output_connector else {
 						let input_position = network_interface.input_position(clicked_input, breadcrumb_network_path);
@@ -1475,7 +1479,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						self.wire_in_progress_to_connector = Some(point);
 						// Disconnect if the wire was previously connected to an input
 						if let Some(disconnecting) = &self.disconnecting {
-							responses.add(NodeGraphMessage::DisconnectInput { input_connector: *disconnecting });
+							let item = network_interface.input_wires(disconnecting, selection_network_path).len().saturating_sub(1);
+							responses.add(NodeGraphMessage::RemoveWire {
+								input_connector: *disconnecting,
+								item,
+							});
 							// Picking up a wire from the end of a dot leaves that dot with nothing to redirect
 							responses.add(NodeGraphMessage::RemoveOrphanedDots);
 							// Update the frontend that the node is disconnected
@@ -3086,7 +3094,8 @@ impl NodeGraphMessageHandler {
 		};
 		let node_bbox = kurbo::Rect::new(node_bbox[0].x, node_bbox[0].y, node_bbox[1].x, node_bbox[1].y).to_path(DEFAULT_ACCURACY);
 
-		let mut wires_to_check = network_interface.node_graph_input_connectors(selection_network_path).into_iter().collect::<HashSet<_>>();
+		let inputs = network_interface.node_graph_input_connectors(selection_network_path).into_iter();
+		let mut wires_to_check = inputs.flat_map(|input| network_interface.input_wires(&input, selection_network_path)).collect::<HashSet<_>>();
 		// Prevent inserting on a link that is connected upstream to the selected node
 		for upstream_node in network_interface.upstream_flow_back_from_nodes(vec![selected_node_id], selection_network_path, network_interface::FlowType::UpstreamFlow) {
 			for input_index in 0..network_interface.number_of_inputs(&upstream_node, selection_network_path) {

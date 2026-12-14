@@ -885,6 +885,21 @@ impl NodeNetworkInterface {
 		self.create_wire(output_connector, &InputConnector::node(node_id, variadic_extend::NewInput), network_path);
 	}
 
+	pub fn remove_wire(&mut self, input_connector: &InputConnector, item: usize, network_path: &[NodeId]) {
+		let Some(wire) = self.input_wires(input_connector, network_path).get(item).copied() else { return };
+		self.disconnect_input(&wire, network_path);
+
+		let Some(node_id) = wire.node_id().filter(|_| wire != *input_connector) else { return };
+		let wired = |input: &&NodeInput| OutputConnector::from_input(input).is_some();
+		let kept = self.document_node(&node_id, network_path).and_then(|node| node.inputs.iter().find(wired).cloned());
+		let readers = self.downstream_connections(&OutputConnector::primary_output(node_id), network_path).unwrap_or_default();
+		let (Some(kept), Some(reader)) = (kept, readers.first()) else { return };
+
+		self.set_input_for_import(reader, kept, network_path);
+		self.reload_structure_if_affected(reader, network_path);
+		self.delete_nodes(vec![node_id], false, network_path);
+	}
+
 	/// Splits the wire feeding the input with a new redirect dot centered on a grid point.
 	pub fn insert_dot_on_wire(&mut self, dot: NodeId, input_connector: &InputConnector, center: IVec2, network_path: &[NodeId]) {
 		let Some(upstream_output) = self.upstream_output_connector(input_connector, network_path) else {

@@ -767,7 +767,7 @@ impl NodeNetworkInterface {
 					EditorDelta::Graph(RuntimeDelta::AddNode { network, node_id, .. } | RuntimeDelta::ReplaceNode { network, node_id, .. }) if network.is_none() => Some(*node_id),
 					// Judged by what the input holds now, since splicing in a node briefly disconnects a wire to a placeholder value
 					EditorDelta::Graph(RuntimeDelta::SetInput { network, node_id, input_index, .. }) if network.is_none() => {
-						let input = self.input_from_connector(&InputConnector::node_at_index(*node_id, *input_index), &[]);
+						let input = self.document_network().nodes.get(node_id).and_then(|node| node.inputs.get(*input_index));
 						input.is_some_and(|input| input.as_value().is_some()).then_some(*node_id)
 					}
 					_ => None,
