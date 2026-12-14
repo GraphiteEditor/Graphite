@@ -744,6 +744,7 @@ mod tests {
 			key,
 			shape,
 			name: String::new(),
+			renaming: false,
 			icon: "",
 			primary_input: None,
 			primary_output: None,
