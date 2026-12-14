@@ -56,6 +56,10 @@ pub struct EffectsGrid {
 pub struct EffectsResolve {
 	pub grid: EffectsGrid,
 	pub margin: f64,
+	/// The most pixels the pixels a shadow or glow reaching past the margin is cast over can have.
+	pub max_pixels: f64,
+	/// The widest side those pixels can have.
+	pub max_side: u32,
 }
 
 /// Renders the content of a scene's effects groups offscreen and carries out their effects, while the scene is drawn.
@@ -606,6 +610,8 @@ impl<'a> VelloSceneBuilder<'a> {
 				EffectsResolve {
 					grid: grid_over(shown, resolution),
 					margin: margin * resolution,
+					max_pixels: MAX_EFFECTS_PIXELS,
+					max_side: max_size,
 				},
 			)
 		});

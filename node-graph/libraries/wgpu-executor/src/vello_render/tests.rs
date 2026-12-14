@@ -646,6 +646,39 @@ fn zooming_far_in_keeps_the_content_sharp_under_every_layer_style() {
 }
 
 #[test]
+fn soft_shadows_and_glows_fall_off_alike_however_far_zoomed_in() {
+	use core_types::Color as GraphicColor;
+	use glam::DVec2;
+	use graphic_types::GlowSource;
+
+	let size = UVec2::new(256, 256);
+	let black = GraphicColor::BLACK;
+	// Each sampled at distances from the square's left edge, outside it or (at positive places) inside it
+	let cases = [
+		("a soft glow", outer_glow(GraphicColor::RED, 0., 5.), [-0.5, -1., -2., -3., -4.]),
+		("a soft drop shadow", drop_shadow(black, DVec2::new(-2., 0.), 5., 0.), [-0.5, -1.5, -3., -4.5, -6.]),
+		("a soft inner glow", inner_glow(black, GlowSource::Edge, 0., 5.), [0.5, 1., 2., 3., 4.]),
+	];
+
+	// At a zoom low enough for its own pixels to hold it all, and at one so deep its fields are cast over pixels as coarse as its softening allows
+	let sample = |effect: &graphic_types::EffectOperation, zoom: f64, place: f64| {
+		let view = DAffine2::from_translation(DVec2::new(128.5 - place * zoom, 128. - 50. * zoom)) * DAffine2::from_scale(DVec2::splat(zoom));
+		let start = std::time::Instant::now();
+		let pixels = render_square_with_effects_in_view(vec![effect.clone()], 1., 0., 100., size, view)?;
+		Some((pixel(&pixels, size, 128, 128), start.elapsed()))
+	};
+	for (name, effect, places) in &cases {
+		for place in places {
+			let Some((near, near_time)) = sample(effect, 16., *place) else { return };
+			let Some((far, far_time)) = sample(effect, 4096., *place) else { return };
+			println!("{name} at {place}: {near:?} in {near_time:?} and {far:?} in {far_time:?}");
+			let differs = (0..4).map(|channel| near[channel].abs_diff(far[channel])).max().unwrap();
+			assert!(differs <= 6, "{name} at {place} falls off to {near:?} near but {far:?} zoomed far in");
+		}
+	}
+}
+
+#[test]
 fn zooming_far_in_keeps_the_hard_edges_of_what_effects_cast_sharp() {
 	use core_types::Color as GraphicColor;
 	use core_types::blending::BlendMode;

@@ -29,8 +29,8 @@ mod filters;
 mod resample;
 mod resolve;
 
+pub use resolve::{CoarseGrid, FineGrid, RenderContent, RenderPaint};
 use resolve::{FieldKind, Fields, Replay, Resolved};
-pub use resolve::{FineGrid, RenderPaint};
 use std::cell::RefCell;
 
 /// Blurs and spreads shorter than this, in pixels, leave no visible trace.
@@ -143,7 +143,6 @@ fn evaluate(raster: &Raster<GPU>, transform: DAffine2, operations: &[EffectOpera
 /// into rasters of its size and of `format` that are premultiplied and gamma-encoded too, for Vello GPU to sample as they are, as [`EffectsPass::finish_layers`] gives them.
 /// `fill` fades the content but not the shadows and glows cast from it, `content_origin` places the content's origin among the pixels to fix the glows' grain to it, `frame` places its extent among them for displacements,
 /// and `render_paint` renders each of the effects' drawn paints, by its index among them (see [`EffectOperation::drawn_paints`]), over the same pixels.
-/// With a `fine` grid, those pixels are coarser than the ones shown, and the effects are resolved onto the fine grid's pixels as [`FineGrid`] describes, which the rasters then cover.
 #[expect(clippy::too_many_arguments)]
 pub fn apply_effects(
 	content: Raster<GPU>,
@@ -152,25 +151,35 @@ pub fn apply_effects(
 	lengths_to_pixels: DMat2,
 	content_origin: DVec2,
 	frame: Option<EffectFrame>,
-	fine: Option<FineGrid>,
 	format: wgpu::TextureFormat,
-	render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>,
+	render_paint: &mut RenderPaint,
 	pipeline: &WgpuPipelineCache,
 ) -> Result<Vec<(Raster<GPU>, BlendMode)>, NodeError> {
 	let mut pass = EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?
 		.with_content_origin(content_origin)
 		.with_frame(frame);
-
-	let Some(fine) = fine else {
-		for operation in operations {
-			pass.apply(&operation, render_paint)?;
-		}
-		return pass.finish_layers(format);
-	};
-
-	let mut resolved = Resolved::new(pass, fine)?;
 	for operation in operations {
-		resolved.apply(&operation, render_paint)?;
+		pass.apply(&operation, render_paint)?;
+	}
+	pass.finish_layers(format)
+}
+
+/// Carries out `operations` like [`apply_effects`] for content whose effects read from more pixels around those shown than fit at the output's resolution,
+/// onto the `fine` grid's pixels shown at that resolution, which the rasters cover, from the `coarse` grid's pixels holding everything the effects read where they need them,
+/// with `render_paint` rendering the drawn paints over the coarse pixels (see [`Resolved`]).
+pub fn resolve_effects(
+	coarse: CoarseGrid,
+	fine: FineGrid,
+	operations: impl IntoIterator<Item = EffectOperation>,
+	fill: f32,
+	format: wgpu::TextureFormat,
+	render_paint: &mut RenderPaint,
+	pipeline: &WgpuPipelineCache,
+) -> Result<Vec<(Raster<GPU>, BlendMode)>, NodeError> {
+	let operations: Vec<EffectOperation> = operations.into_iter().collect();
+	let mut resolved = Resolved::new(coarse, fine, &operations, fill, pipeline)?;
+	for operation in &operations {
+		resolved.apply(operation, render_paint)?;
 	}
 	resolved.finish_layers(format)
 }

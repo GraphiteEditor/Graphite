@@ -1,4 +1,4 @@
-use crate::raster_effects::{FineGrid, apply_effects};
+use crate::raster_effects::{CoarseGrid, FineGrid, apply_effects, resolve_effects};
 use crate::raster_kernel::adjust_raster;
 use crate::{RenderError, WgpuExecutor, WgpuPipelineCache};
 use core_types::NodeError;
@@ -401,50 +401,70 @@ impl EffectsRenderer for RenderContext<'_> {
 		let kernels = self.kernels;
 		let executor = self.executor;
 		let format = self.renderer.precise_format;
-		let mut render_content = |this: &mut Self, grid: &EffectsGrid| {
-			let content = executor.request_texture_with_format(grid.size, format);
-			this.render_area(draw, grid.view, grid.size, &content, TargetAlpha::Premultiplied);
+
+		// The content, and the paint overlays' paints each with straight alpha, rendered over the pixels a texture of a size placed by a view holds
+		let renderer = std::cell::RefCell::new((&mut *self, draw, draw_paint));
+		let render_content_over = |size: UVec2, view: Affine| {
+			let (this, draw, _) = &mut *renderer.borrow_mut();
+			let content = executor.request_texture_with_format(size, format);
+			this.render_area(*draw, view, size, &content, TargetAlpha::Premultiplied);
 			Raster::<GPU>::new_gpu(content)
 		};
-		let content = render_content(self, &grid);
-		let fine_content = resolve.map(|resolve| render_content(self, &resolve.grid));
-
-		// The paint overlays' paints, each rendered with straight alpha over the same pixels as the content
-		let painter = std::cell::RefCell::new((&mut *self, draw_paint));
-		let render_paint_over = |grid: &EffectsGrid, index: usize| {
-			let (this, draw_paint) = &mut *painter.borrow_mut();
-			let paint = executor.request_texture_with_format(grid.size, executor.raster_format());
-			this.render_area(&mut |scene| draw_paint(index, scene), grid.view, grid.size, &paint, TargetAlpha::Straight);
+		let render_paint_over = |size: UVec2, view: Affine, index: usize| {
+			let (this, _, draw_paint) = &mut *renderer.borrow_mut();
+			let paint = executor.request_texture_with_format(size, executor.raster_format());
+			this.render_area(&mut |scene| draw_paint(index, scene), view, size, &paint, TargetAlpha::Straight);
 			Ok(Raster::<GPU>::new_gpu(paint))
 		};
-		let mut render_paint = |index: usize, _: &Graphic| render_paint_over(&grid, index);
-		let mut render_fine_paint = |index: usize, _: &Graphic| render_paint_over(&resolve.expect("only resolved finely with a fine grid").grid, index);
-
-		let fine = resolve.zip(fine_content.clone()).map(|(resolve, content)| FineGrid {
-			content,
-			lengths_to_pixels: resolve.grid.lengths_to_pixels,
-			content_origin: resolve.grid.content_origin,
-			frame: resolve.grid.frame,
-			to_coarse: glam::DAffine2::from_cols_array(&(grid.view * resolve.grid.view.inverse()).as_coeffs()),
-			margin: resolve.margin,
-			render_paint: &mut render_fine_paint,
-		});
+		let mut render_paint = |index: usize, _: &Graphic| render_paint_over(grid.size, grid.view, index);
 
 		// Shown as it is, if its effects can't be carried out
-		let shown = fine_content.unwrap_or_else(|| content.clone());
+		let (shown, result) = match resolve {
+			None => {
+				let content = render_content_over(grid.size, grid.view);
+				let result = apply_effects(
+					content.clone(),
+					effects.operations(),
+					fill,
+					grid.lengths_to_pixels,
+					grid.content_origin,
+					grid.frame,
+					format,
+					&mut render_paint,
+					kernels,
+				);
+				(content, result)
+			}
+			Some(resolve) => {
+				let fine = resolve.grid;
+				let content = render_content_over(fine.size, fine.view);
+				let mut render_fine_paint = |index: usize, _: &Graphic| render_paint_over(fine.size, fine.view, index);
+				let mut render_content = |size: UVec2, fine_to_target: glam::DAffine2| Ok(render_content_over(size, Affine::new(fine_to_target.to_cols_array()) * fine.view));
+
+				let coarse = CoarseGrid {
+					size: grid.size,
+					lengths_to_pixels: grid.lengths_to_pixels,
+					content_origin: grid.content_origin,
+					frame: grid.frame,
+				};
+				let fine_grid = FineGrid {
+					content: content.clone(),
+					lengths_to_pixels: fine.lengths_to_pixels,
+					content_origin: fine.content_origin,
+					frame: fine.frame,
+					to_coarse: glam::DAffine2::from_cols_array(&(grid.view * fine.view.inverse()).as_coeffs()),
+					margin: resolve.margin,
+					max_pixels: resolve.max_pixels,
+					max_side: resolve.max_side,
+					render_paint: &mut render_fine_paint,
+					render_content: &mut render_content,
+				};
+				let result = resolve_effects(coarse, fine_grid, effects.operations(), fill, format, &mut render_paint, kernels);
+				(content, result)
+			}
+		};
 		let content_texture = || shown.texture().cloned().expect("the content was rendered into a texture");
-		match apply_effects(
-			content,
-			effects.operations(),
-			fill,
-			grid.lengths_to_pixels,
-			grid.content_origin,
-			grid.frame,
-			fine,
-			format,
-			&mut render_paint,
-			kernels,
-		) {
+		match result {
 			Ok(layers) => layers
 				.into_iter()
 				.map(|(layer, blend_mode)| (layer.texture().cloned().unwrap_or_else(content_texture), blend_mode))
