@@ -456,11 +456,11 @@ impl GeneratorPasses {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 
 	/// Translates `source` to the shading language of every backend, with the GLSL ES the web build's WebGL2 backend runs written for each entry point.
-	fn translate(source: &str, entry_points: &[(naga::ShaderStage, &str)]) {
+	pub(crate) fn translate(source: &str, entry_points: &[(naga::ShaderStage, &str)]) {
 		let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
 		let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
 			.validate(&module)

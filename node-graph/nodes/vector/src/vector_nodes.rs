@@ -38,7 +38,7 @@ use vector_types::vector::misc::{
 	BezierHandles, CentroidType, ExtrudeJoiningAlgorithm, InterpolationDistribution, ManipulatorGroup, PointSpacingType, RowsOrColumns, Tangent, UnweldMethod, WeldMethod, dvec2_to_point,
 	handles_to_segment, is_linear, point_to_dvec2, segment_to_handles,
 };
-use vector_types::vector::style::{DashPattern, Gradient, GradientSettings, Stroke, StrokeAlign, StrokeCap, StrokeJoin};
+use vector_types::vector::style::{DashPattern, Gradient, GradientSettings, PaintMapping, Stroke, StrokeAlign, StrokeCap, StrokeJoin};
 use vector_types::vector::{
 	CurveType, IdCollisionSet, Path, PointId, SegmentId, WorkingVector, curve_type_at, edit_item_geometry, edit_item_points, handle_point, no_paths, paths_from_item_attributes,
 	paths_from_list_row_attributes, push_path, push_paths, reverse_path_flows, shared_paths_from_item_attributes, span_endpoints, spans,
@@ -535,7 +535,7 @@ where
 }
 
 /// Applies a stroke style to the vector content, giving an appearance to the area within the outline of the geometry.
-#[node_macro::node(category("Vector: Style"), icon("NodeStroke"), path(graphene_core::vector), inspector("stroke_inspector"))]
+#[node_macro::node(category("Vector: Style"), icon("NodeStroke"), path(graphene_core::vector), inspector("stroke_inspector"), version(2))]
 fn stroke<V>(
 	_: impl Ctx,
 	/// The content with vector paths to apply the stroke style to.
@@ -564,18 +564,21 @@ fn stroke<V>(
 	/// The phase offset distance from the starting point of the dash pattern.
 	#[unit(" px")]
 	dash_offset: Item<f64>,
+	/// Where the paint is placed: in the canvas like a fill's, or along the stroke's paths.
+	paint_mapping: Item<PaintMapping>,
 ) -> Item<V>
 where
 	Item<V>: VectorItemMut + Send,
 {
 	let mut content = content;
-	let (weight, align, cap, join, miter_limit, dash_offset) = (
+	let (weight, align, cap, join, miter_limit, dash_offset, paint_mapping) = (
 		weight.into_element(),
 		align.into_element(),
 		cap.into_element(),
 		join.into_element(),
 		miter_limit.into_element(),
 		dash_offset.into_element(),
+		paint_mapping.into_element(),
 	);
 	let dash_lengths = dash_pattern.into_element().clamped_lengths();
 
@@ -587,6 +590,7 @@ where
 		join,
 		join_miter_limit: miter_limit,
 		align,
+		paint_mapping,
 		transform: DAffine2::IDENTITY,
 	};
 

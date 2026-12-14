@@ -5,7 +5,9 @@
 use crate::effects::{rebased_stamped_transform, stamped_transform};
 use crate::graphic::Graphic;
 use core_types::graphene_hash::CacheHash;
-use core_types::list::{ATTR_ALIGN, ATTR_APPEARANCE, ATTR_CAP, ATTR_DASH_OFFSET, ATTR_DASH_PATTERN, ATTR_JOIN, ATTR_JOIN_MITER_LIMIT, ATTR_PAINT, ATTR_TRANSFORM, ATTR_WEIGHT, Item, List};
+use core_types::list::{
+	ATTR_ALIGN, ATTR_APPEARANCE, ATTR_CAP, ATTR_DASH_OFFSET, ATTR_DASH_PATTERN, ATTR_JOIN, ATTR_JOIN_MITER_LIMIT, ATTR_PAINT, ATTR_PAINT_MAPPING, ATTR_TRANSFORM, ATTR_WEIGHT, Item, List,
+};
 use glam::DAffine2;
 use vector_types::vector::style::{DashPattern, Stroke};
 
@@ -82,6 +84,9 @@ impl Coverage {
 		if stroke.align != defaults.align {
 			item.set_attribute(ATTR_ALIGN, stroke.align);
 		}
+		if stroke.paint_mapping != defaults.paint_mapping {
+			item.set_attribute(ATTR_PAINT_MAPPING, stroke.paint_mapping);
+		}
 
 		Self(item)
 	}
@@ -105,6 +110,7 @@ impl Coverage {
 				ATTR_JOIN => stroke.join = value.downcast_ref().copied().unwrap_or(stroke.join),
 				ATTR_JOIN_MITER_LIMIT => stroke.join_miter_limit = value.downcast_ref().copied().unwrap_or(stroke.join_miter_limit),
 				ATTR_ALIGN => stroke.align = value.downcast_ref().copied().unwrap_or(stroke.align),
+				ATTR_PAINT_MAPPING => stroke.paint_mapping = value.downcast_ref().copied().unwrap_or(stroke.paint_mapping),
 				_ => {}
 			}
 		}
@@ -305,7 +311,7 @@ mod tests {
 	use super::*;
 	use core_types::Color;
 	use glam::{DAffine2, DVec2};
-	use vector_types::vector::style::{StrokeAlign, StrokeCap, StrokeJoin};
+	use vector_types::vector::style::{PaintMapping, StrokeAlign, StrokeCap, StrokeJoin};
 
 	fn solid_paint(color: Color) -> Graphic {
 		Graphic::ColorList(List::new_from_element(color))
@@ -327,6 +333,7 @@ mod tests {
 			join: StrokeJoin::Bevel,
 			join_miter_limit: 7.,
 			align: StrokeAlign::Inside,
+			paint_mapping: PaintMapping::Path,
 			transform: DAffine2::IDENTITY,
 		};
 
@@ -341,6 +348,7 @@ mod tests {
 		assert_eq!(extracted.join, StrokeJoin::Bevel);
 		assert_eq!(extracted.join_miter_limit, 7.);
 		assert_eq!(extracted.align, StrokeAlign::Inside);
+		assert_eq!(extracted.paint_mapping, PaintMapping::Path);
 	}
 
 	#[test]
@@ -404,6 +412,14 @@ mod tests {
 		let keys: Vec<_> = coverage.0.attributes().keys().collect();
 		assert_eq!(keys, vec![ATTR_WEIGHT], "only the non-default weight should be stamped");
 		assert_eq!(coverage.stroke_params().weight, 2.);
+
+		let coverage = Coverage::new_stroke(&Stroke {
+			paint_mapping: PaintMapping::Path,
+			..Stroke::default()
+		});
+		let keys: Vec<_> = coverage.0.attributes().keys().collect();
+		assert_eq!(keys, vec![ATTR_PAINT_MAPPING], "only the non-default paint mapping should be stamped");
+		assert_eq!(coverage.stroke_params().paint_mapping, PaintMapping::Path);
 	}
 
 	#[test]

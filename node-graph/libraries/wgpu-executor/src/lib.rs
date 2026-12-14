@@ -8,6 +8,7 @@ pub mod texture_conversion;
 mod vello_adjustments;
 mod vello_effects;
 mod vello_generators;
+mod vello_path_chart;
 mod vello_render;
 
 use crate::texture_cache::TextureCache;

@@ -3,6 +3,8 @@
 use super::click_target::TargetPath;
 use super::contour::contour_bezpaths;
 use super::path::Path;
+use super::path_chart::PathChart;
+use super::style::Stroke as StrokeStyle;
 use super::vector_types::{Vector, contours_bounding_box};
 use core_types::list::{ATTR_CURVE_TYPE, ATTR_GEOMETRY_CACHE, ATTR_PATHS, AttributeWitness, ElementsWitness, Item, ItemAttributeValues, List};
 use glam::{DAffine2, DVec2};
@@ -17,6 +19,9 @@ const PLACED_ENTRIES: usize = 4;
 
 /// How many stroke outlines one placement remembers, across stroke styles and zoom levels.
 const OUTLINE_ENTRIES: usize = 4;
+
+/// How many path charts one placement remembers, across stroke styles and zoom levels.
+const CHART_ENTRIES: usize = 2;
 
 /// Geometry derived from one pool and paths, each part computed on first use, with witnesses to the storage it derives from.
 struct CachedGeometry {
@@ -61,6 +66,7 @@ impl CachedGeometry {
 			transform,
 			path,
 			outlines: Mutex::default(),
+			charts: Mutex::default(),
 		});
 		insert_most_recent(&self.placed, placed.clone(), PLACED_ENTRIES);
 		placed
@@ -73,12 +79,19 @@ pub struct PlacedContours {
 	transform: DAffine2,
 	path: BezPath,
 	outlines: Mutex<Vec<Arc<StrokeOutline>>>,
+	charts: Mutex<Vec<Arc<CachedChart>>>,
 }
 
 struct StrokeOutline {
 	stroke: Stroke,
 	tolerance_exponent: i32,
 	outline: Arc<BezPath>,
+}
+
+struct CachedChart {
+	stroke: StrokeStyle,
+	tolerance_exponent: i32,
+	chart: Arc<PathChart>,
 }
 
 impl PlacedContours {
@@ -102,6 +115,28 @@ impl PlacedContours {
 		};
 		insert_most_recent(&self.outlines, Arc::new(entry), OUTLINE_ENTRIES);
 		outline
+	}
+
+	/// The chart of `stroke` drawn around the path in this stroke space, flattened at the power of two at or below `tolerance` so nearby zoom levels share it.
+	pub fn path_chart(&self, stroke: &StrokeStyle, tolerance: f64) -> Arc<PathChart> {
+		let stroke = StrokeStyle {
+			transform: self.transform,
+			..stroke.clone()
+		};
+		let tolerance_exponent = tolerance.log2().floor() as i32;
+		let matches = |entry: &Arc<CachedChart>| entry.tolerance_exponent == tolerance_exponent && entry.stroke == stroke;
+		if let Some(entry) = most_recent(&self.charts, matches, CHART_ENTRIES) {
+			return entry.chart.clone();
+		}
+
+		let chart = Arc::new(PathChart::new(&self.path, &stroke, 2_f64.powi(tolerance_exponent)));
+		let entry = CachedChart {
+			stroke,
+			tolerance_exponent,
+			chart: chart.clone(),
+		};
+		insert_most_recent(&self.charts, Arc::new(entry), CHART_ENTRIES);
+		chart
 	}
 }
 
@@ -348,6 +383,30 @@ mod tests {
 		assert!(Arc::ptr_eq(&coarse, &placed.stroke_outline(&stroke, 0.3)));
 		assert!(!Arc::ptr_eq(&coarse, &placed.stroke_outline(&stroke, 0.2)));
 		assert!(!Arc::ptr_eq(&coarse, &placed.stroke_outline(&Stroke::new(3.), 0.25)));
+	}
+
+	#[test]
+	fn copies_share_their_path_chart() {
+		let (vector, paths) = square();
+		let cache = GeometryCache::default();
+		let stroke = StrokeStyle::new(2.);
+
+		let first = cache.placed_contours(&vector, &paths, DAffine2::IDENTITY).path_chart(&stroke, 0.25);
+		let copy = cache.clone().placed_contours(&vector.clone(), &paths.clone(), DAffine2::IDENTITY).path_chart(&stroke, 0.25);
+
+		assert!(Arc::ptr_eq(&first, &copy));
+	}
+
+	#[test]
+	fn path_charts_are_shared_within_a_power_of_two_of_tolerance() {
+		let (vector, paths) = square();
+		let placed = GeometryCache::default().placed_contours(&vector, &paths, DAffine2::from_scale(DVec2::splat(10.)));
+		let stroke = StrokeStyle::new(2.);
+
+		let coarse = placed.path_chart(&stroke, 0.25);
+		assert!(Arc::ptr_eq(&coarse, &placed.path_chart(&stroke, 0.3)));
+		assert!(!Arc::ptr_eq(&coarse, &placed.path_chart(&stroke, 0.2)));
+		assert!(!Arc::ptr_eq(&coarse, &placed.path_chart(&StrokeStyle::new(3.), 0.25)));
 	}
 
 	#[test]

@@ -138,6 +138,20 @@ impl StrokeAlign {
 	}
 }
 
+/// Where a stroke's paint is placed: in the plane, or along the stroke's paths.
+#[repr(C)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, graphene_hash::CacheHash, DynAny, node_macro::ChoiceType)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[widget(Radio)]
+pub enum PaintMapping {
+	/// The paint is placed in the canvas as usual.
+	#[default]
+	Plane,
+	/// The paint follows the stroke, its Along direction running the length of each path and Across running from the left edge to the right.
+	Path,
+}
+
 // Backs the control bar's stroke popover radio and legacy document parsing: the relative order
 // of the Fill and Stroke nodes in the chain is what actually determines the paint order
 #[repr(C)]
@@ -220,6 +234,8 @@ pub struct Stroke {
 	pub join_miter_limit: f64,
 	#[cfg_attr(feature = "serde", serde(default))]
 	pub align: StrokeAlign,
+	#[cfg_attr(feature = "serde", serde(default))]
+	pub paint_mapping: PaintMapping,
 	#[cfg_attr(feature = "serde", serde(default = "daffine2_identity"))]
 	pub transform: DAffine2,
 }
@@ -234,6 +250,7 @@ impl Stroke {
 			join: StrokeJoin::Miter,
 			join_miter_limit: 4.,
 			align: StrokeAlign::Center,
+			paint_mapping: PaintMapping::Plane,
 			transform: DAffine2::IDENTITY,
 		}
 	}
@@ -247,6 +264,7 @@ impl Stroke {
 			join: if time < 0.5 { self.join } else { other.join },
 			join_miter_limit: self.join_miter_limit + (other.join_miter_limit - self.join_miter_limit) * time,
 			align: if time < 0.5 { self.align } else { other.align },
+			paint_mapping: if time < 0.5 { self.paint_mapping } else { other.paint_mapping },
 			transform: {
 				// Decompose into scale/rotation/skew and interpolate each component separately.
 				// We do this instead of linear matrix interpolation because that passes through a zero matrix
@@ -351,6 +369,7 @@ impl Default for Stroke {
 			join: StrokeJoin::Miter,
 			join_miter_limit: 4.,
 			align: StrokeAlign::Center,
+			paint_mapping: PaintMapping::Plane,
 			transform: DAffine2::IDENTITY,
 		}
 	}
