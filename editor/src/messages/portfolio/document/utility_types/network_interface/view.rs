@@ -196,14 +196,14 @@ impl<'a, 'p> NetworkView<'a, 'p> {
 			.back()
 			.cloned()
 			.unwrap_or_default()
-			.filtered_selected_nodes(|node_id| self.is_selectable(node_id))
+			.filtered_selected_nodes(|node_id| self.is_drawn(node_id))
 	}
 
-	pub fn selectable_nodes(&self) -> Vec<NodeId> {
-		self.metadata.persistent_metadata.node_metadata.keys().copied().filter(|node_id| self.is_selectable(node_id)).collect()
+	pub fn drawn_nodes(&self) -> Vec<NodeId> {
+		self.metadata.persistent_metadata.node_metadata.keys().copied().filter(|node_id| self.is_drawn(node_id)).collect()
 	}
 
-	fn is_selectable(&self, node_id: &NodeId) -> bool {
+	pub fn is_drawn(&self, node_id: &NodeId) -> bool {
 		self.metadata.persistent_metadata.node_metadata.contains_key(node_id) && !self.interface.is_variadic_extend(node_id, self.path)
 	}
 

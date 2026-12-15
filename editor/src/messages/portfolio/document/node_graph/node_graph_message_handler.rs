@@ -2518,7 +2518,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					} else {
 						HashSet::new()
 					};
-					let all_nodes = network_interface.selectable_nodes(selection_network_path);
+					let all_nodes = network_interface.drawn_nodes(selection_network_path);
 					let [selection_min, selection_max] = [box_selection_start.min(box_selection_end_graph), box_selection_start.max(box_selection_end_graph)];
 					for node_id in all_nodes {
 						let Some(body) = network_interface.with_layout(selection_network_path, |layout| Some(layout.geometry(&node_id)?.body())).flatten() else {

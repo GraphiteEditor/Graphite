@@ -315,7 +315,7 @@ impl NodeNetworkInterface {
 		self.all_input_connectors(network_path)
 			.into_iter()
 			.filter(|input| self.input_from_connector(input, network_path).is_some_and(|input| input.is_exposed()))
-			.filter(|input| !input.node_id().is_some_and(|node_id| self.is_variadic_extend(&node_id, network_path)))
+			.filter(|input| input.node_id().is_none_or(|node_id| self.is_drawn(&node_id, network_path)))
 			.collect()
 	}
 

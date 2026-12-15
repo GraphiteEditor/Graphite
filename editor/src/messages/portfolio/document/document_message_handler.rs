@@ -1415,7 +1415,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::SelectAllLayers => {
 				// In the graph, select every node of the network it shows
 				if self.graph_view_overlay_open {
-					let nodes = self.network_interface.selectable_nodes(&self.selection_network_path);
+					let nodes = self.network_interface.drawn_nodes(&self.selection_network_path);
 					responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
 					return;
 				}

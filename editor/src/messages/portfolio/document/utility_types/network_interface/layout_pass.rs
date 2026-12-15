@@ -439,7 +439,7 @@ impl NodeNetworkInterface {
 
 	pub(crate) fn layout_graph(&self, network_path: &[NodeId]) -> Option<(LaidOutNodes, Graph)> {
 		let network = self.nested_network(network_path)?;
-		let node_ids: Vec<NodeId> = network.nodes.keys().copied().filter(|node_id| !self.is_variadic_extend(node_id, network_path)).collect();
+		let node_ids: Vec<NodeId> = network.nodes.keys().copied().filter(|node_id| self.is_drawn(node_id, network_path)).collect();
 		let indices: HashMap<NodeId, NodeIndex> = node_ids.iter().enumerate().map(|(index, node_id)| (*node_id, NodeIndex::from(index as u32))).collect();
 
 		let (nodes, shapes) = node_ids.iter().map(|node_id| self.layout_node(node_id, network_path)).collect::<Option<(Vec<_>, Vec<_>)>>()?;
