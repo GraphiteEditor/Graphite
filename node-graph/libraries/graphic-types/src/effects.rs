@@ -348,7 +348,7 @@ pub const BEVEL_SLOPE_TEXELS_PER_STENCIL: f64 = 24.;
 pub const BEVEL_FOOT_FADE: f64 = 0.12;
 
 /// The part of a bevel's height, which is centered on the edge, that the slopes it lights take up, from their foot to their top.
-/// An inner bevel's lie above the edge and an outer bevel's below it, each spanning half the height, while an emboss lights both halves.
+/// An inner bevel's slopes lie above the edge and an outer bevel's below it, each spanning half the height, while an emboss lights both halves.
 pub fn slope_band(style: BevelStyle) -> (f64, f64) {
 	match style {
 		BevelStyle::InnerBevel => (0.5, 1.),
