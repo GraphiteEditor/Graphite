@@ -4,7 +4,7 @@ mod scopes;
 
 use super::context::ContextUse;
 use super::instance_tree::{InstanceTarget, LinkTransparency};
-use super::lowering_cache::{InstanceKey, InstanceVersions, LoweringCache, LoweringKey, Outputs};
+use super::lowering_cache::{CachedOutputs, InstanceKey, InstanceVersions, LoweringCache, LoweringKey, Outputs};
 use super::output::{CompileError, CompileErrorKind, LoweredProto};
 use super::passes::{Passes, ProtoPlan};
 use crate::description::Reflection;
@@ -15,7 +15,6 @@ use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_node
 use adapters::ImplicitSite;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use scopes::GlobalState;
-use std::cell::Cell;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,7 +47,25 @@ enum NodeState {
 	Missing,
 	AwaitingInputs,
 	AwaitingNestedNetwork { child: InstanceId, checkpoint: LoweringCheckpoint },
-	Lowered { outputs: Outputs, cacheable: bool },
+	ReusedAwaitingInputs { outputs: Outputs },
+	Lowered { outputs: Outputs, diagnostics: Diagnostics },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Diagnostics {
+	Clean,
+	Upstream,
+	Reported,
+	Cyclic,
+}
+
+impl Diagnostics {
+	fn seen_by_readers(self) -> Self {
+		match self {
+			Diagnostics::Reported => Diagnostics::Upstream,
+			Diagnostics::Clean | Diagnostics::Upstream | Diagnostics::Cyclic => self,
+		}
+	}
 }
 
 #[derive(Clone, Copy)]
@@ -60,7 +77,7 @@ struct ReportCounts {
 #[derive(Clone, Copy)]
 struct LoweringCheckpoint {
 	reports_before: ReportCounts,
-	inputs_cacheable: bool,
+	diagnostics_read: Diagnostics,
 }
 
 enum LoweringStep {
@@ -83,7 +100,7 @@ pub(crate) struct Lowering<'a, 's> {
 	scope_host: Option<InstanceId>,
 	states: FxHashMap<NodeTask, NodeState>,
 	globals: FxHashMap<Box<str>, GlobalState>,
-	inputs_cacheable: Cell<bool>,
+	diagnostics_read: Diagnostics,
 	lowered_nodes: usize,
 	lowered_protos: Vec<LoweredProto>,
 	passes: Passes<'a>,
@@ -98,7 +115,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			scope_host: None,
 			states: FxHashMap::with_capacity_and_hasher(expected_visits, FxBuildHasher),
 			globals: FxHashMap::default(),
-			inputs_cacheable: Cell::new(true),
+			diagnostics_read: Diagnostics::Clean,
 			lowered_nodes: 0,
 			lowered_protos: Vec::new(),
 			passes,
@@ -133,6 +150,7 @@ impl<'a, 's> Lowering<'a, 's> {
 				None => self.begin_node(task, &mut pending_nodes),
 				Some(NodeState::AwaitingInputs) => self.lower_ready_node(task, &mut pending_nodes),
 				Some(&NodeState::AwaitingNestedNetwork { child, checkpoint }) => self.finish_nested_network(task, child, checkpoint, &mut pending_nodes),
+				Some(NodeState::ReusedAwaitingInputs { .. }) => self.finish_reused_node(task, &mut pending_nodes),
 				Some(NodeState::Missing | NodeState::Lowered { .. }) => {
 					pending_nodes.pop();
 				}
@@ -186,16 +204,63 @@ impl<'a, 's> Lowering<'a, 's> {
 			return;
 		};
 
-		if let Some(outputs) = self.cached_outputs(task, node) {
-			self.states.insert(task, NodeState::Lowered { outputs, cacheable: true });
-			return;
-		}
+		let state = match self.cached_outputs(task, node) {
+			Some(CachedOutputs { outputs, diagnostics_upstream: false }) => {
+				self.states.insert(
+					task,
+					NodeState::Lowered {
+						outputs,
+						diagnostics: Diagnostics::Clean,
+					},
+				);
+				return;
+			}
+			Some(CachedOutputs { outputs, diagnostics_upstream: true }) => NodeState::ReusedAwaitingInputs { outputs },
+			None => NodeState::AwaitingInputs,
+		};
 
-		self.states.insert(task, NodeState::AwaitingInputs);
+		self.states.insert(task, state);
 		self.push_unvisited_inputs(task, node, pending_nodes);
 	}
 
-	fn cached_outputs(&self, task: NodeTask, node: &Node) -> Option<Outputs> {
+	fn finish_reused_node(&mut self, task: NodeTask, pending_nodes: &mut Vec<NodeTask>) {
+		if !self.read_inputs_reusable(task) {
+			self.states.insert(task, NodeState::AwaitingInputs);
+			self.lower_ready_node(task, pending_nodes);
+			return;
+		}
+
+		let Some(NodeState::ReusedAwaitingInputs { outputs }) = self.states.remove(&task) else { return };
+		self.states.insert(
+			task,
+			NodeState::Lowered {
+				outputs,
+				diagnostics: Diagnostics::Upstream,
+			},
+		);
+		pending_nodes.pop();
+	}
+
+	fn read_inputs_reusable(&self, task: NodeTask) -> bool {
+		let Some(node) = self.node(task) else { return false };
+		let read_inputs = if node.attributes.visible { &node.inputs[..] } else { node.inputs.get(..1).unwrap_or_default() };
+		let snapshot = self.instance(task.instance).source.snapshot;
+
+		read_inputs.iter().all(|&input| {
+			let read_node = match input {
+				Input::Node { node, .. } => Some(NodeTask { instance: task.instance, node }),
+				Input::Scope(key) => self.injected_node(task.instance, snapshot.identifier(key)),
+				Input::Value(_) | Input::Import { .. } | Input::Reflection { .. } => None,
+			};
+			read_node.is_none_or(|read_node| self.is_reusable_input(read_node))
+		})
+	}
+
+	fn is_reusable_input(&self, task: NodeTask) -> bool {
+		matches!(self.states.get(&task), Some(NodeState::Lowered { diagnostics, .. }) if *diagnostics != Diagnostics::Cyclic)
+	}
+
+	fn cached_outputs(&self, task: NodeTask, node: &Node) -> Option<CachedOutputs> {
 		let versions = self.instance(task.instance).versions;
 		self.cache.fresh_outputs(self.lowering_key(task), versions, |lowered_at| node.rehashed_at <= lowered_at)
 	}
@@ -235,20 +300,23 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn finish_nested_network(&mut self, task: NodeTask, child: InstanceId, checkpoint: LoweringCheckpoint, pending_nodes: &mut Vec<NodeTask>) {
+		self.diagnostics_read = checkpoint.diagnostics_read;
 		let exports = self.instance_outputs(child);
+		let checkpoint = self.end_checkpoint(checkpoint.reports_before);
+
 		self.finish_node(task, Outputs::Network(exports.into()), checkpoint);
 		pending_nodes.pop();
 	}
 
-	fn begin_checkpoint(&self) -> ReportCounts {
-		self.inputs_cacheable.set(true);
+	fn begin_checkpoint(&mut self) -> ReportCounts {
+		self.diagnostics_read = Diagnostics::Clean;
 		self.report_counts()
 	}
 
 	fn end_checkpoint(&self, reports_before: ReportCounts) -> LoweringCheckpoint {
 		LoweringCheckpoint {
 			reports_before,
-			inputs_cacheable: self.inputs_cacheable.get(),
+			diagnostics_read: self.diagnostics_read,
 		}
 	}
 
@@ -259,10 +327,18 @@ impl<'a, 's> Lowering<'a, 's> {
 		}
 	}
 
-	fn is_cacheable(&self, checkpoint: LoweringCheckpoint) -> bool {
-		let ReportCounts { errors, warnings } = self.report_counts();
-		let reported = errors > checkpoint.reports_before.errors || warnings > checkpoint.reports_before.warnings;
-		checkpoint.inputs_cacheable && !reported
+	fn diagnostics(&self, checkpoint: LoweringCheckpoint) -> Diagnostics {
+		let ReportCounts { errors, warnings } = checkpoint.reports_before;
+		let reported_errors = &self.passes.errors[errors..];
+
+		let reported = if reported_errors.iter().any(|error| error.kind == CompileErrorKind::Cycle) {
+			Diagnostics::Cyclic
+		} else if !reported_errors.is_empty() || self.passes.warnings.len() > warnings {
+			Diagnostics::Reported
+		} else {
+			Diagnostics::Clean
+		};
+		checkpoint.diagnostics_read.max(reported)
 	}
 
 	fn lower_node(&mut self, task: NodeTask) -> LoweringStep {
@@ -278,18 +354,20 @@ impl<'a, 's> Lowering<'a, 's> {
 	}
 
 	fn finish_node(&mut self, task: NodeTask, outputs: Outputs, checkpoint: LoweringCheckpoint) {
-		let cacheable = self.is_cacheable(checkpoint);
+		let diagnostics = self.diagnostics(checkpoint);
 
 		let lowering_key = self.lowering_key(task);
-		if cacheable {
-			let NetworkInstance { source, versions, .. } = self.instance(task.instance);
-			self.cache.record(lowering_key, outputs.clone(), source.snapshot.generation(), *versions);
-		} else {
-			self.cache.remove(lowering_key);
+		match diagnostics {
+			Diagnostics::Clean | Diagnostics::Upstream => {
+				let NetworkInstance { source, versions, .. } = self.instance(task.instance);
+				let diagnostics_upstream = diagnostics == Diagnostics::Upstream;
+				self.cache.record(lowering_key, outputs.clone(), source.snapshot.generation(), *versions, diagnostics_upstream);
+			}
+			Diagnostics::Reported | Diagnostics::Cyclic => self.cache.remove(lowering_key),
 		}
 
 		self.lowered_nodes += 1;
-		self.states.insert(task, NodeState::Lowered { outputs, cacheable });
+		self.states.insert(task, NodeState::Lowered { outputs, diagnostics });
 	}
 
 	fn hidden_node_passthrough(&mut self, task: NodeTask, node: &Node) -> Option<IrNodeId> {
@@ -460,19 +538,17 @@ impl<'a, 's> Lowering<'a, 's> {
 		}
 	}
 
-	fn node_output(&self, task: NodeTask, output: u32) -> Result<Option<IrNodeId>, CompileErrorKind> {
+	fn node_output(&mut self, task: NodeTask, output: u32) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let state = self.states.get(&task);
 		debug_assert!(state.is_some(), "dependencies are visited before they are read");
 
 		match state {
-			Some(NodeState::Lowered { outputs, cacheable }) => {
-				if !cacheable {
-					self.inputs_cacheable.set(false);
-				}
+			Some(NodeState::Lowered { outputs, diagnostics }) => {
+				self.diagnostics_read = self.diagnostics_read.max(diagnostics.seen_by_readers());
 				outputs.get(output)
 			}
 			Some(NodeState::Missing) => Err(CompileErrorKind::MissingNode { node: task.node }),
-			Some(NodeState::AwaitingInputs | NodeState::AwaitingNestedNetwork { .. }) => Err(CompileErrorKind::Cycle),
+			Some(NodeState::AwaitingInputs | NodeState::AwaitingNestedNetwork { .. } | NodeState::ReusedAwaitingInputs { .. }) => Err(CompileErrorKind::Cycle),
 			None => Ok(None),
 		}
 	}

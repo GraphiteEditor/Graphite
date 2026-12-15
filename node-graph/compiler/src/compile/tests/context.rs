@@ -136,3 +136,46 @@ fn a_forbidden_read_is_warned_about_again_on_recompile() {
 
 	assert_eq!(warnings(&mut store, &mut cache), forbidden_read_on_the_monitor());
 }
+
+fn readers_of_the_monitor() -> Store {
+	let mut store = monitor_reading(None);
+	store.add_node(ROOT, NodeId(4), proto_node("Double", vec![reads(3)])).unwrap();
+	store.add_node(ROOT, NodeId(5), proto_node("Double", vec![reads(4)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(5))).unwrap();
+	store
+}
+
+#[test]
+fn a_forbidden_read_is_warned_about_on_every_compile_while_its_readers_are_reused() {
+	let mut cache = context_cache();
+	let mut store = readers_of_the_monitor();
+	let compile = |store: &mut Store, cache: &mut CompileCache| compiled_with(store, cache, |compiled| (compiled.warnings.clone(), compiled.lowered_nodes, compiled.exports[0]));
+
+	let (first_warnings, first_lowered_nodes, first_export) = compile(&mut store, &mut cache);
+	let (second_warnings, second_lowered_nodes, second_export) = compile(&mut store, &mut cache);
+
+	assert_eq!(first_warnings, forbidden_read_on_the_monitor());
+	assert_eq!(second_warnings, first_warnings);
+	assert_eq!((first_lowered_nodes, second_lowered_nodes), (4, 1));
+	assert!(first_export.is_some());
+	assert_eq!(second_export, first_export);
+}
+
+#[test]
+fn a_node_downstream_of_a_warning_is_found_by_a_lookup() {
+	let mut cache = context_cache();
+	let mut store = readers_of_the_monitor();
+	let export = compiled_with(&mut store, &mut cache, |compiled| compiled.exports[0]);
+	let document = SingleDocument {
+		id: DOCUMENT,
+		snapshot: store.snapshot(&NoLinks),
+	};
+
+	let looked_up = cache.output_at(&document, DOCUMENT, DOCUMENT, &[NodeId(5)], 0);
+	let read_by_the_reader = cache.input_at(&document, DOCUMENT, DOCUMENT, &[NodeId(5)], 0);
+
+	assert!(export.is_some());
+	assert_eq!(looked_up, export);
+	assert_eq!(read_by_the_reader, cache.output_at(&document, DOCUMENT, DOCUMENT, &[NodeId(4)], 0));
+	assert!(read_by_the_reader.is_some());
+}

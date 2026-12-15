@@ -30,6 +30,13 @@ impl Lowering<'_, '_> {
 		}
 	}
 
+	pub(super) fn injected_node(&self, from: InstanceId, key: &str) -> Option<NodeTask> {
+		match self.injection(from, key)? {
+			Injected::Node(injected) => Some(injected),
+			Injected::Value { .. } => None,
+		}
+	}
+
 	fn injection(&self, from: InstanceId, key: &str) -> Option<Injected> {
 		self.ancestors_and_self(from)
 			.find_map(|instance| self.injection_in(instance, key))

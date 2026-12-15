@@ -42,10 +42,16 @@ pub(crate) struct InstanceVersions {
 	pub(crate) bindings: u64,
 }
 
+pub(crate) struct CachedOutputs {
+	pub(crate) outputs: Outputs,
+	pub(crate) diagnostics_upstream: bool,
+}
+
 struct LoweredNode {
 	outputs: Outputs,
 	lowered_at: Generation,
 	versions: InstanceVersions,
+	diagnostics_upstream: bool,
 }
 
 struct InstanceRecord {
@@ -145,18 +151,22 @@ impl LoweringCache {
 		record.versions
 	}
 
-	pub(crate) fn fresh_outputs(&self, key: LoweringKey, versions: InstanceVersions, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<Outputs> {
+	pub(crate) fn fresh_outputs(&self, key: LoweringKey, versions: InstanceVersions, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<CachedOutputs> {
 		let lowered = self.cached_nodes.get(&key)?;
-		(lowered.versions == versions && unchanged_since(lowered.lowered_at)).then(|| lowered.outputs.clone())
+		(lowered.versions == versions && unchanged_since(lowered.lowered_at)).then(|| CachedOutputs {
+			outputs: lowered.outputs.clone(),
+			diagnostics_upstream: lowered.diagnostics_upstream,
+		})
 	}
 
-	pub(crate) fn record(&mut self, key: LoweringKey, outputs: Outputs, generation: Generation, versions: InstanceVersions) {
+	pub(crate) fn record(&mut self, key: LoweringKey, outputs: Outputs, generation: Generation, versions: InstanceVersions, diagnostics_upstream: bool) {
 		self.cached_nodes.insert(
 			key,
 			LoweredNode {
 				outputs,
 				lowered_at: generation,
 				versions,
+				diagnostics_upstream,
 			},
 		);
 	}
