@@ -40,13 +40,22 @@
 				<div class="widget-layout details">
 					<div class="widget-span row"><TextLabel bold={true}>The editor crashed — sorry about that</TextLabel></div>
 					<div class="widget-span row"><TextLabel>Please report this by filing an issue on GitHub:</TextLabel></div>
-					<div class="widget-span row"><TextButton label="Report Bug" icon="Warning" flush={true} action={() => window.open(crashReportUrl($dialog.panicDetails), "_blank")} /></div>
+					<div class="widget-span row">
+						<TextButton
+							label="Report Bug"
+							icon="Warning"
+							flush={true}
+							tooltipDescription="Files a bug report, filled in with the crash details where they fit."
+							action={() => window.open(crashReportUrl($dialog.panicDetails), "_blank")}
+						/>
+					</div>
 					<div class="widget-span row"><TextLabel multiline={true}>Reload the editor to continue. If this occurs<br />immediately on repeated reloads, clear storage:</TextLabel></div>
 					<div class="widget-span row">
 						<TextButton
 							label="Clear Saved Documents"
 							icon="Trash"
 							flush={true}
+							tooltipDescription="Permanently deletes every document Graphite has stored, including all unsaved work, then reloads. Files you saved to disk aren't affected."
 							action={async () => {
 								await wipeDocuments();
 								window.location.reload();
@@ -67,7 +76,11 @@
 			<WidgetLayout layout={$dialog.buttons} layoutTarget="DialogButtons" class="details" />
 		{/if}
 		{#if $dialog.panicDetails}
-			<TextButton label="Copy Error Log" action={() => navigator.clipboard.writeText($dialog.panicDetails)} />
+			<TextButton
+				label="Copy Error Log"
+				tooltipDescription="Copies the crash details to the clipboard, for pasting into a bug report."
+				action={() => navigator.clipboard.writeText($dialog.panicDetails)}
+			/>
 			<TextButton label="Reload" emphasized={true} action={() => window.location.reload()} />
 		{/if}
 	</LayoutRow>

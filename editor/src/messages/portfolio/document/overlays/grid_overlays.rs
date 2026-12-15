@@ -250,28 +250,42 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 			.widget_instance(),
 	]));
 
+	let type_description = "Rectangular draws horizontal and vertical lines. Isometric draws vertical lines crossed by two families of slanted lines, for drawing in a 3D projection.";
 	widgets.push(LayoutGroup::row(vec![
-		label("Type"),
+		TextLabel::new("Type")
+			.sizing(WidgetSizing::fixed(LABEL_WIDTH))
+			.table_align(true)
+			.tooltip_label("Grid Type")
+			.tooltip_description(type_description)
+			.widget_instance(),
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 		RadioInput::new(vec![
-			RadioEntryData::new("rectangular").label("Rectangular").on_update(update_val(grid, |grid, _| {
-				if let GridType::Isometric { y_axis_spacing, angle_a, angle_b } = grid.grid_type {
-					grid.isometric_y_spacing = y_axis_spacing;
-					grid.isometric_angle_a = angle_a;
-					grid.isometric_angle_b = angle_b;
-				}
-				grid.grid_type = GridType::Rectangular { spacing: grid.rectangular_spacing };
-			})),
-			RadioEntryData::new("isometric").label("Isometric").on_update(update_val(grid, |grid, _| {
-				if let GridType::Rectangular { spacing } = grid.grid_type {
-					grid.rectangular_spacing = spacing;
-				}
-				grid.grid_type = GridType::Isometric {
-					y_axis_spacing: grid.isometric_y_spacing,
-					angle_a: grid.isometric_angle_a,
-					angle_b: grid.isometric_angle_b,
-				};
-			})),
+			RadioEntryData::new("rectangular")
+				.label("Rectangular")
+				.on_update(update_val(grid, |grid, _| {
+					if let GridType::Isometric { y_axis_spacing, angle_a, angle_b } = grid.grid_type {
+						grid.isometric_y_spacing = y_axis_spacing;
+						grid.isometric_angle_a = angle_a;
+						grid.isometric_angle_b = angle_b;
+					}
+					grid.grid_type = GridType::Rectangular { spacing: grid.rectangular_spacing };
+				}))
+				.tooltip_label("Rectangular Grid")
+				.tooltip_description("Horizontal and vertical lines, which can be turned by the grid's angle."),
+			RadioEntryData::new("isometric")
+				.label("Isometric")
+				.on_update(update_val(grid, |grid, _| {
+					if let GridType::Rectangular { spacing } = grid.grid_type {
+						grid.rectangular_spacing = spacing;
+					}
+					grid.grid_type = GridType::Isometric {
+						y_axis_spacing: grid.isometric_y_spacing,
+						angle_a: grid.isometric_angle_a,
+						angle_b: grid.isometric_angle_b,
+					};
+				}))
+				.tooltip_label("Isometric Grid")
+				.tooltip_description("Vertical lines crossed by lines slanting up and down at two chosen angles, for drawing in a 3D projection."),
 		])
 		.sizing(WidgetSizing::default().min_width(200))
 		.selected_index(Some(match grid.grid_type {
@@ -286,6 +300,7 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 		CheckboxInput::new(grid.dot_display)
 			.icon("GridDotted")
 			.tooltip_label("Display as Dotted Grid")
+			.tooltip_description("Draws a dot where grid lines cross instead of the full lines, which hides less of the artwork.")
 			.on_update(update_checkbox(grid, |grid| Some(&mut grid.dot_display)))
 			.widget_instance(),
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
@@ -293,6 +308,7 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 	color_widgets.push(
 		ColorInput::new(FillChoice::<SRGBA8>::Solid(SRGBA8::from_hex_str(&grid.color).unwrap_or(SRGBA8::BLACK)))
 			.tooltip_label("Grid Display Color")
+			.tooltip_description("The color of the major grid lines, whose alpha sets how strongly they show. Minor lines are drawn at half its opacity.")
 			.allow_none(false)
 			.on_update(update_val::<ColorInput, _>(grid, |grid, color| {
 				if let Some(srgba) = color.value.as_solid() {
@@ -327,6 +343,8 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 		NumberInput::new(Some(grid.origin.x))
 			.label("X")
 			.unit(" px")
+			.tooltip_label("Origin X")
+			.tooltip_description("The horizontal position that a vertical grid line passes through, which slides the whole grid sideways.")
 			.sizing(WidgetSizing::default().min_width(98))
 			.on_update(update_number(grid, |grid| Some(&mut grid.origin.x)))
 			.widget_instance(),
@@ -334,6 +352,8 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 		NumberInput::new(Some(grid.origin.y))
 			.label("Y")
 			.unit(" px")
+			.tooltip_label("Origin Y")
+			.tooltip_description("The vertical position where grid lines cross, which slides the whole grid up or down.")
 			.sizing(WidgetSizing::default().min_width(98))
 			.on_update(update_number(grid, |grid| Some(&mut grid.origin.y)))
 			.widget_instance(),
@@ -347,6 +367,8 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 				NumberInput::new(Some(spacing.x))
 					.label("X")
 					.unit(" px")
+					.tooltip_label("Spacing X")
+					.tooltip_description("The distance between neighboring major vertical lines. Zoomed far out, lines are skipped so they don't crowd together.")
 					.min(0.01)
 					.sizing(WidgetSizing::default().min_width(98))
 					.on_update(update_number(grid, |grid| grid.grid_type.rectangular_spacing().map(|spacing| &mut spacing.x)))
@@ -355,6 +377,8 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 				NumberInput::new(Some(spacing.y))
 					.label("Y")
 					.unit(" px")
+					.tooltip_label("Spacing Y")
+					.tooltip_description("The distance between neighboring major horizontal lines. Zoomed far out, lines are skipped so they don't crowd together.")
 					.min(0.01)
 					.sizing(WidgetSizing::default().min_width(98))
 					.on_update(update_number(grid, |grid| grid.grid_type.rectangular_spacing().map(|spacing| &mut spacing.y)))
@@ -383,10 +407,18 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 					}))
 					.widget_instance(),
 			]));
+			let angle_description = "Rotates the grid around its origin.";
 			widgets.push(LayoutGroup::row(vec![
-				label("Angle"),
+				TextLabel::new("Angle")
+					.sizing(WidgetSizing::fixed(LABEL_WIDTH))
+					.table_align(true)
+					.tooltip_label("Grid Angle")
+					.tooltip_description(angle_description)
+					.widget_instance(),
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				NumberInput::new(Some(grid.angle))
+					.tooltip_label("Grid Angle")
+					.tooltip_description(angle_description)
 					.unit("°")
 					.mode(NumberInputMode::Range)
 					.range_min(Some(-180.))
@@ -397,10 +429,19 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 			]));
 		}
 		GridType::Isometric { y_axis_spacing, angle_a, angle_b } => {
+			let y_spacing_description =
+				"The distance between neighboring line crossings along each vertical line. The vertical lines move apart or together to keep the slanted lines at their angles.";
 			widgets.push(LayoutGroup::row(vec![
-				label("Y Spacing"),
+				TextLabel::new("Y Spacing")
+					.sizing(WidgetSizing::fixed(LABEL_WIDTH))
+					.table_align(true)
+					.tooltip_label("Y Spacing")
+					.tooltip_description(y_spacing_description)
+					.widget_instance(),
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				NumberInput::new(Some(y_axis_spacing))
+					.tooltip_label("Y Spacing")
+					.tooltip_description(y_spacing_description)
 					.unit(" px")
 					.min(0.01)
 					.sizing(WidgetSizing::default().min_width(200))
@@ -408,10 +449,17 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 					.widget_instance(),
 			]));
 			widgets.push(LayoutGroup::row(vec![
-				label("Angles"),
+				TextLabel::new("Angles")
+					.sizing(WidgetSizing::fixed(LABEL_WIDTH))
+					.table_align(true)
+					.tooltip_label("Isometric Angles")
+					.tooltip_description("How steeply each family of slanted lines rises from horizontal. 30° on both sides gives a standard isometric grid.")
+					.widget_instance(),
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				NumberInput::new(Some(angle_a))
 					.unit("°")
+					.tooltip_label("Angle A")
+					.tooltip_description("How steeply the lines slanting up to the right rise from horizontal.")
 					.min(1.)
 					.max(89.)
 					.sizing(WidgetSizing::default().min_width(98))
@@ -420,6 +468,8 @@ pub fn overlay_options(snapping_state: &SnappingState) -> Vec<LayoutGroup> {
 				Separator::new(SeparatorStyle::Related).widget_instance(),
 				NumberInput::new(Some(angle_b))
 					.unit("°")
+					.tooltip_label("Angle B")
+					.tooltip_description("How steeply the lines slanting down to the right fall from horizontal.")
 					.min(1.)
 					.max(89.)
 					.sizing(WidgetSizing::default().min_width(98))

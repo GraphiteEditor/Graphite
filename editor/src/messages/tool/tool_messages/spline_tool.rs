@@ -89,6 +89,9 @@ impl ToolMetadata for SplineTool {
 	fn tooltip_label(&self) -> String {
 		"Spline Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Draws a smooth curve that passes through each point you click, working out the handles itself. Press Enter to finish.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Spline
 	}
@@ -122,6 +125,9 @@ impl LayoutHolder for SplineTool {
 		widgets.push(
 			IconButton::new("SwapHorizontal", 16)
 				.tooltip_label("Swap Fill/Stroke Colors")
+				.tooltip_description(
+					"Swaps the fill and stroke colors of the selected layers and of new shapes. A gradient fill leaves the stroke with no color, since strokes only take solid colors.",
+				)
 				.on_update(|_| {
 					SplineToolMessage::UpdateOptions {
 						options: SplineOptionsUpdate::SwapFillAndStroke,

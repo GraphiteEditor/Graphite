@@ -18,6 +18,7 @@ impl DialogLayoutHolder for CloseAllDocumentsDialog {
 		let widgets = vec![
 			TextButton::new("Discard All")
 				.emphasized(true)
+				.tooltip_description("Closes every open document without saving, losing the unsaved changes listed here.")
 				.on_update(|_| {
 					DialogMessage::CloseAndThen {
 						followups: vec![PortfolioMessage::CloseAllDocuments.into()],

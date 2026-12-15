@@ -14,6 +14,7 @@ use vector_types::vector::misc::{ArcType, BoxCorners, GridTopology, GridType};
 fn circle(
 	_: impl Ctx,
 	_primary: (),
+	/// The distance from the center to the edge. Negative values act the same as positive ones.
 	#[unit(" px")]
 	#[default(50.)]
 	radius: Item<f64>,
@@ -27,18 +28,22 @@ fn circle(
 fn arc(
 	_: impl Ctx,
 	_primary: (),
+	/// The distance from the center to the curve. A negative radius turns the arc half a turn.
 	#[unit(" px")]
 	#[default(50.)]
 	radius: Item<f64>,
+	/// Where the arc begins, with 0° pointing right from the center and positive angles turning clockwise.
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	start_angle: Item<f64>,
+	/// How far around the circle the arc extends from its start, clockwise for positive values. Past 360° it begins erasing from its start, vanishing again at 720°.
 	#[unit("°")]
 	#[default(270.)]
 	#[range]
 	#[soft(0..360)]
 	sweep_angle: Item<f64>,
+	/// How the arc's two ends are finished: left open, joined by a straight line, or joined through the center as a pie slice.
 	arc_type: Item<ArcType>,
 ) -> Item<Vector> {
 	let (radius, start_angle, sweep_angle, arc_type) = (*radius.element(), *start_angle.element(), *sweep_angle.element(), arc_type.into_element());
@@ -55,21 +60,27 @@ fn arc(
 fn spiral(
 	_: impl Ctx,
 	_primary: (),
+	/// Whether the rings are evenly spaced (Archimedean) or spread farther apart as they grow, keeping the same shape at every scale (Logarithmic).
 	spiral_type: Item<SpiralType>,
+	/// How many times the spiral winds around between its inner and outer radius. A fractional count stops partway around.
 	#[hard(0..)]
 	#[default(5.)]
 	turns: Item<f64>,
+	/// The direction from the center where the spiral begins, with 0° pointing right and positive angles turning counterclockwise. It rotates the spiral without changing its shape.
 	#[unit("°")]
 	#[default(0.)]
 	start_angle: Item<f64>,
+	/// How far from the center the spiral begins. A Logarithmic spiral can't start at exactly 0, so it starts just off-center instead.
 	#[unit(" px")]
 	#[hard(0..)]
 	#[default(0.)]
 	inner_radius: Item<f64>,
+	/// How far from the center the spiral ends after its last turn.
 	#[unit(" px")]
 	#[default(25)]
 	outer_radius: Item<f64>,
 	// Past a half turn no cubic follows the spiral closely
+	/// How many degrees of the spiral each curve segment covers. Smaller values add more anchor points and follow the true spiral more closely.
 	#[unit("°")]
 	#[hard(0..180)]
 	#[soft(1..)]
@@ -99,9 +110,11 @@ fn spiral(
 fn ellipse(
 	_: impl Ctx,
 	_primary: (),
+	/// Half the ellipse's width, from its center to its left and right edges.
 	#[unit(" px")]
 	#[default(50)]
 	radius_x: Item<f64>,
+	/// Half the ellipse's height, from its center to its top and bottom edges.
 	#[unit(" px")]
 	#[default(25)]
 	radius_y: Item<f64>,
@@ -126,14 +139,19 @@ fn ellipse(
 fn rectangle(
 	_: impl Ctx,
 	_primary: (),
+	/// How wide the rectangle is, centered on its origin. A negative width mirrors it, swapping the left and right corner radii.
 	#[unit(" px")]
 	#[default(100)]
 	width: Item<f64>,
+	/// How tall the rectangle is, centered on its origin. A negative height mirrors it, swapping the top and bottom corner radii.
 	#[unit(" px")]
 	#[default(100)]
 	height: Item<f64>,
+	/// How much to round the corners, as one value for all four or separate values clockwise from the top-left.
 	corner_radius: Item<BoxCorners>,
-	#[default(true)] clamped: Item<bool>,
+	/// Whether to shrink the corner radii in proportion when neighboring corners would overlap along a short side, as CSS does, and treat negative radii as zero.
+	#[default(true)]
+	clamped: Item<bool>,
 	_individual_corner_radii: Item<bool>,
 ) -> Item<Vector> {
 	let size = DVec2::new(*width.element(), *height.element());
@@ -184,9 +202,11 @@ fn box_corners(
 fn regular_polygon(
 	_: impl Ctx,
 	_primary: (),
+	/// How many corners the polygon has, from 3 for a triangle upward, looking more like a circle as it grows.
 	#[default(6)]
 	#[hard(3..)]
 	sides: Item<i64>,
+	/// The distance from the center to each corner, so the polygon fits in a circle of this radius. Its first corner points straight up, or down if the radius is negative.
 	#[unit(" px")]
 	#[default(50)]
 	radius: Item<f64>,
@@ -200,12 +220,15 @@ fn regular_polygon(
 fn star(
 	_: impl Ctx,
 	_primary: (),
+	/// How many points the star has. With 2, it becomes a diamond.
 	#[default(5)]
 	#[hard(2..)]
 	sides: Item<i64>,
+	/// The distance from the center to the tips of the points. The first points straight up, or down if the radius is negative.
 	#[unit(" px")]
 	#[default(50)]
 	radius_1: Item<f64>,
+	/// The distance from the center to the inner corners between the points. Making it larger than *Radius 1* swaps which set of corners sticks out.
 	#[unit(" px")]
 	#[default(25)]
 	radius_2: Item<f64>,
@@ -298,15 +321,19 @@ pub enum QrCodeError {
 fn qr_code(
 	_: impl Ctx,
 	_primary: (),
+	/// The text to encode, often a web address. Longer text makes a denser code with more, smaller squares.
 	#[widget(ParsedWidgetOverride::Custom = "text_area")]
 	#[default("https://graphite.art")]
 	text: Item<String>,
 	#[widget(ParsedWidgetOverride::Hidden)] has_size: Item<bool>,
+	/// The width and height of the finished code. When left unset, each square is 1 px.
 	#[unit(" px")]
 	#[hard(1..)]
 	#[widget(ParsedWidgetOverride::Custom = "optional_f64")]
 	size: Item<f64>,
+	/// How much redundancy the code carries so it still scans when partly damaged or covered, at the cost of a denser pattern that fits less text.
 	error_correction: Item<QRCodeErrorCorrectionLevel>,
+	/// Whether each dark square is a separate shape, instead of merging touching squares into combined outlines.
 	individual_squares: Item<bool>,
 ) -> Result<Item<Vector>, QrCodeError> {
 	let (text, error_correction) = (text.into_element(), error_correction.into_element());
@@ -350,17 +377,21 @@ fn qr_code(
 fn arrow(
 	_: impl Ctx,
 	_primary: (),
+	/// Where the tip of the arrow ends up, relative to its tail at the origin.
 	#[unit(" px")]
 	#[default(100., 0.)]
 	arrow_to: Item<DVec2>,
+	/// How thick the body of the arrow is. At 0 the shaft vanishes, leaving only the head.
 	#[unit(" px")]
 	#[hard(0..)]
 	#[default(10)]
 	shaft_width: Item<f64>,
+	/// How wide the arrowhead is across its base. When narrower than the shaft, it pinches inward instead of flaring out.
 	#[unit(" px")]
 	#[hard(0..)]
 	#[default(30)]
 	head_width: Item<f64>,
+	/// How far the arrowhead reaches back from the tip. When longer than the whole arrow, the head starts right at the tail.
 	#[unit(" px")]
 	#[hard(0..)]
 	#[default(20)]
@@ -370,10 +401,12 @@ fn arrow(
 	Vector::item_from_bezpath(&shapes::arrow_bezpath(DVec2::ZERO, arrow_to, shaft_width, head_width, head_length))
 }
 
+/// Generates a straight line from the origin to a chosen point. As an open path, it only shows up once it's given a stroke.
 #[node_macro::node(category("Vector: Geometry"), icon("NodeLine"))]
 fn line(
 	_: impl Ctx,
 	_primary: (),
+	/// Where the line ends, relative to its start at the origin.
 	#[unit(" px")]
 	#[default(100., 100.)]
 	line_to: Item<DVec2>,
@@ -406,22 +439,27 @@ pub enum GridError {
 fn grid<T: GridSpacing>(
 	_: impl Ctx,
 	_primary: (),
+	/// The arrangement of points: straight rows and columns, or one of the isometric layouts whose columns zigzag up and down by the *Angles*.
 	lattice: Item<GridType>,
 	/// How the points join into paths.
 	topology: Item<GridTopology>,
 	/// Removes edges so each point keeps three of them, turning rectangular grids into a brick wall and isometric grids into a honeycomb.
 	staggered: Item<bool>,
+	/// How many columns of points to place, side by side from left to right.
 	#[default(10)]
 	#[hard(0..)]
 	columns: Item<i64>,
+	/// How many points each column has, going down. In the symmetric isometric layouts, alternate columns have one more or one fewer.
 	#[default(10)]
 	#[hard(0..)]
 	rows: Item<i64>,
+	/// The distance between neighboring points. Rectangular grids space their columns and rows by its X and Y, while isometric grids use only the row spacing and derive their column spacing from the *Angles*.
 	#[unit(" px")]
 	#[hard(0..)]
 	#[default(10)]
 	#[implementations(f64, DVec2)]
 	spacing: Item<T>,
+	/// For isometric layouts, how steeply the lines rise into odd columns and fall into even ones, measured from horizontal. 30° and 30° make a standard isometric grid, and rectangular grids ignore this.
 	#[unit("°")]
 	#[default(30., 30.)]
 	angles: Item<DVec2>,

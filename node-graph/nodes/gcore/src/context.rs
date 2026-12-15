@@ -16,26 +16,31 @@ pub enum ReadContextError {
 	LoopLevelTooHigh { level: i64, outermost: usize },
 }
 
+/// Reads the current graphic from within a loop over `Graphic` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
 #[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
 fn read_graphic(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Graphic>, ReadContextError> {
 	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("graphic"))
 }
 
+/// Reads the current vector from within a loop over `Vector` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
 #[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
 fn read_vector(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Vector>, ReadContextError> {
 	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("vector"))
 }
 
+/// Reads the current raster image from within a loop over `Raster` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
 #[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
 fn read_raster(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Raster<CPU>>, ReadContextError> {
 	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("raster"))
 }
 
+/// Reads the current color from within a loop over `Color` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
 #[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
 fn read_color(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Color>, ReadContextError> {
 	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("color"))
 }
 
+/// Reads the current gradient from within a loop over `Gradient` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
 #[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
 fn read_gradient(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Gradient>, ReadContextError> {
 	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("gradient"))
@@ -59,6 +64,9 @@ fn read_number(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<f64>, ReadContextE
 	Err(ReadContextError::NoLoopItem("number"))
 }
 
+/// Produces the position of the current point from within a loop over points, like a **Repeat on Points** or **Map Points** node's. Outside such a loop it gives an error.
+///
+/// Nested loops can be read from outer levels with the *Loop Level* parameter.
 #[node_macro::node(category("Data: Context"), icon("NodeReadPosition"), path(core_types::vector))]
 fn read_position(
 	ctx: impl Ctx + ExtractPosition,

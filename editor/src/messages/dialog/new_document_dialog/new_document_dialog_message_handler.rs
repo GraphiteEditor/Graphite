@@ -83,10 +83,18 @@ impl DialogLayoutHolder for NewDocumentDialogMessageHandler {
 
 impl LayoutHolder for NewDocumentDialogMessageHandler {
 	fn layout(&self) -> Layout {
+		let name_description = "Shown on the document's tab and used as its file name when saved. If left blank, a numbered default name is used.";
 		let name = vec![
-			TextLabel::new("Name").table_align(true).sizing(WidgetSizing::fixed(90)).widget_instance(),
+			TextLabel::new("Name")
+				.tooltip_label("Name")
+				.tooltip_description(name_description)
+				.table_align(true)
+				.sizing(WidgetSizing::fixed(90))
+				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			TextInput::new(&self.name)
+				.tooltip_label("Name")
+				.tooltip_description(name_description)
 				.on_update(|text_input: &TextInput| NewDocumentDialogMessage::Name { name: text_input.value.clone() }.into())
 				// Matches the 100px of both NumberInputs below plus the 4px of the Related-type separator between them
 				.sizing(WidgetSizing::default().min_width(204))
@@ -94,25 +102,38 @@ impl LayoutHolder for NewDocumentDialogMessageHandler {
 		];
 
 		let checkbox_id = CheckboxId::new();
+		let infinite_description = "Starts with no artboard, just a locked white background layer, so the artwork isn't confined to fixed dimensions.";
 		let infinite = vec![
 			TextLabel::new("Infinite Canvas")
+				.tooltip_label("Infinite Canvas")
+				.tooltip_description(infinite_description)
 				.table_align(true)
 				.sizing(WidgetSizing::fixed(90))
 				.for_checkbox(checkbox_id)
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			CheckboxInput::new(self.infinite)
+				.tooltip_label("Infinite Canvas")
+				.tooltip_description(infinite_description)
 				.on_update(|checkbox_input: &CheckboxInput| NewDocumentDialogMessage::Infinite { infinite: checkbox_input.checked }.into())
 				.for_label(checkbox_id)
 				.widget_instance(),
 		];
 
+		let dimensions_description = "Width and height of the artboard the document starts with. If either is 0, no artboard is made.";
 		let scale = vec![
-			TextLabel::new("Dimensions").table_align(true).sizing(WidgetSizing::fixed(90)).widget_instance(),
+			TextLabel::new("Dimensions")
+				.tooltip_label("Dimensions")
+				.tooltip_description(dimensions_description)
+				.table_align(true)
+				.sizing(WidgetSizing::fixed(90))
+				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			NumberInput::new(Some(self.dimensions.x as f64))
 				.label("W")
 				.unit(" px")
+				.tooltip_label("Dimensions")
+				.tooltip_description(dimensions_description)
 				.min(0.)
 				.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 				.is_integer(true)
@@ -124,6 +145,8 @@ impl LayoutHolder for NewDocumentDialogMessageHandler {
 			NumberInput::new(Some(self.dimensions.y as f64))
 				.label("H")
 				.unit(" px")
+				.tooltip_label("Dimensions")
+				.tooltip_description(dimensions_description)
 				.min(0.)
 				.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 				.is_integer(true)

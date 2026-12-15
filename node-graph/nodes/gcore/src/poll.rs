@@ -10,6 +10,7 @@ use raster_types::{CPU, GPU, Raster};
 #[node_macro::node(category("Routing"))]
 fn placeholder<T>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
+	/// The content that may take time to load, like a resource fetched from the web. Once it finishes, it replaces the placeholder.
 	#[expose]
 	#[implementations(
 		Context -> Item<String>,
@@ -42,6 +43,7 @@ fn placeholder<T>(
 		Context -> Item<Bundle<Artboard>>,
 	)]
 	content: impl Node<Context<'static>, Output = T>,
+	/// What to show while the content is still loading, such as a low-resolution preview or a loading graphic. It isn't computed once the content is ready.
 	#[implementations(
 		Context -> Item<String>,
 		Context -> Item<bool>,
@@ -90,6 +92,7 @@ fn placeholder<T>(
 #[node_macro::node(category("Routing"))]
 fn fallback<T>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
+	/// The content to render normally. If it fails, its error is still reported while the fallback is used in its place.
 	#[expose]
 	#[implementations(
 		Context -> Item<String>,
@@ -122,6 +125,7 @@ fn fallback<T>(
 		Context -> Item<Bundle<Artboard>>,
 	)]
 	content: impl Node<Context<'static>, Output = T>,
+	/// What to render in place of the content when it fails, replacing any stand-in value the failed node gave itself. It's only computed on failure.
 	#[implementations(
 		Context -> Item<String>,
 		Context -> Item<bool>,
@@ -172,6 +176,7 @@ fn fallback<T>(
 #[node_macro::node(category("Routing"))]
 fn catch<T>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
+	/// The content to use when it succeeds. If it fails, its error is discarded.
 	#[expose]
 	#[implementations(
 		Context -> Item<String>,
@@ -204,6 +209,7 @@ fn catch<T>(
 		Context -> Item<Bundle<Artboard>>,
 	)]
 	content: impl Node<Context<'static>, Output = T>,
+	/// What to use instead when the content fails. It's only computed on failure, and an error from it is reported as usual.
 	#[implementations(
 		Context -> Item<String>,
 		Context -> Item<bool>,
@@ -248,6 +254,7 @@ fn catch<T>(
 #[node_macro::node(category("Routing"))]
 fn suppress_error<T>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
+	/// The content whose error is hidden, as long as the failing node still produced a stand-in value to continue with.
 	#[expose]
 	#[implementations(
 		Context -> Item<String>,
@@ -291,6 +298,7 @@ fn suppress_error<T>(
 #[node_macro::node(category("Routing"))]
 fn throw_error<T>(
 	_: impl Ctx,
+	/// The value passed through unchanged while the condition is false.
 	#[implementations(
 		Item<String>,
 		Item<bool>,
@@ -322,8 +330,12 @@ fn throw_error<T>(
 		Item<Bundle<Artboard>>,
 	)]
 	value: T,
+	/// Whether to raise the error. Usually wired from a comparison that detects an unacceptable value.
 	condition: Item<bool>,
-	#[default("Error")] message: Item<String>,
+	/// The error text shown to the user, which should explain what's wrong with the input and how to fix it.
+	#[default("Error")]
+	message: Item<String>,
+	/// Whether to let the value continue onward despite the error. When off, everything that depends on this node stops until the condition is false again.
 	keep_value: Item<bool>,
 ) -> Poll<T> {
 	if !*condition.element() {
