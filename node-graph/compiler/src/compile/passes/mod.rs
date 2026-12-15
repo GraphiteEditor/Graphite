@@ -75,17 +75,17 @@ impl Passes<'_> {
 	}
 
 	#[inline]
-	pub(crate) fn plan_proto(&mut self, snapshot: Snapshot, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Result<Option<ProtoPlan>, CompileErrorKind> {
+	pub(crate) fn plan_document_proto(&mut self, snapshot: Snapshot, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Result<Option<ProtoPlan>, CompileErrorKind> {
 		let Some(inputs) = inputs.iter().copied().collect::<Option<Vec<IrNodeId>>>() else {
 			return Ok(None);
 		};
 
 		let identifier = self.construction.translate_identifier(snapshot, identifier);
-		self.plan_ir(identifier, inputs).map(Some)
+		self.plan_proto(identifier, inputs).map(Some)
 	}
 
 	#[inline]
-	pub(crate) fn plan_ir(&mut self, identifier: IrIdentifierId, inputs: Vec<IrNodeId>) -> Result<ProtoPlan, CompileErrorKind> {
+	pub(crate) fn plan_proto(&mut self, identifier: IrIdentifierId, inputs: Vec<IrNodeId>) -> Result<ProtoPlan, CompileErrorKind> {
 		let input_types: Vec<_> = inputs.iter().map(|&input| self.construction.node_type(input)).collect();
 		let selection = self.typing.select(identifier, &input_types)?;
 
@@ -93,7 +93,7 @@ impl Passes<'_> {
 	}
 
 	#[inline]
-	pub(crate) fn build_planned(&mut self, plan: &ProtoPlan, secondary_inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {
+	pub(crate) fn build_adapted_proto(&mut self, plan: &ProtoPlan, secondary_inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {
 		let registry = self.typing.registry;
 		let mut unassigned = secondary_inputs;
 

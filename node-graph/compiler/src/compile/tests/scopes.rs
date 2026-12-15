@@ -137,6 +137,30 @@ fn removing_the_injected_node_is_reported_on_recompile() {
 }
 
 #[test]
+fn an_error_of_an_injection_read_by_a_reused_nested_reader_is_reported_until_fixed() {
+	let mut cache = test_cache();
+	let mut store = store_with_reader_inside_parent();
+	store.replace_node(ROOT, NodeId(5), proto_node("RootNumber", vec![reads(9)])).unwrap();
+	let expected = [CompileError {
+		document: DOCUMENT,
+		instance: root_instance(),
+		network: ROOT,
+		reading_node: Some(NodeId(5)),
+		kind: CompileErrorKind::MissingNode { node: NodeId(9) },
+	}];
+	let errors_and_lowered_nodes = |store: &mut Store, cache: &mut CompileCache| compiled_with(store, cache, |compiled| (compiled.errors.clone(), compiled.lowered_nodes));
+
+	let (first_errors, _) = errors_and_lowered_nodes(&mut store, &mut cache);
+	let (second_errors, second_lowered_nodes) = errors_and_lowered_nodes(&mut store, &mut cache);
+	store.add_node(ROOT, NodeId(9), proto_node("Source", vec![])).unwrap();
+
+	assert_eq!(first_errors, expected);
+	assert_eq!(second_errors, expected);
+	assert_eq!(second_lowered_nodes, 1);
+	assert_eq!(read_scope(&mut store, &mut cache).as_deref(), Some("RootNumber"));
+}
+
+#[test]
 fn editing_the_injected_node_reaches_nested_readers_on_recompile() {
 	let mut cache = test_cache();
 	let mut store = store_with_reader_inside_parent();
@@ -229,7 +253,7 @@ fn a_nested_reader_rebinds_when_the_imports_of_the_injecting_instance_change() {
 }
 
 #[test]
-fn nested_slots_are_reused_while_their_imports_and_bindings_are_unchanged() {
+fn nested_lowered_nodes_are_reused_while_their_imports_and_bindings_are_unchanged() {
 	let mut cache = test_cache();
 	let mut store = store_with_injected_node_reading_an_import();
 	store.add_node(ROOT, NodeId(7), proto_node("RootNumber", vec![])).unwrap();

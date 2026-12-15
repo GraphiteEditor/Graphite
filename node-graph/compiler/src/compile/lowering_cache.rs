@@ -14,7 +14,7 @@ pub(crate) struct InstanceKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct SlotKey {
+pub(crate) struct LoweringKey {
 	pub(crate) instance: InstanceKey,
 	pub(crate) node: NodeId,
 }
@@ -42,7 +42,7 @@ pub(crate) struct InstanceVersions {
 	pub(crate) bindings: u64,
 }
 
-struct Slot {
+struct LoweredNode {
 	outputs: Outputs,
 	lowered_at: Generation,
 	versions: InstanceVersions,
@@ -60,32 +60,39 @@ struct LoweredStore {
 }
 
 #[derive(Default)]
-pub(crate) struct SlotCache {
+pub(crate) struct LoweringCache {
 	instances: FxHashMap<InstanceKey, InstanceRecord>,
-	slots: FxHashMap<SlotKey, Slot>,
-	inputs: FxHashMap<SlotKey, Box<[Option<IrNodeId>]>>,
+	cached_nodes: FxHashMap<LoweringKey, LoweredNode>,
+	inputs: FxHashMap<LoweringKey, Box<[Option<IrNodeId>]>>,
 	lowered_stores: FxHashMap<StoreId, LoweredStore>,
-	host: Option<DocumentId>,
+	scope_host: Option<DocumentId>,
 }
 
-impl SlotCache {
+impl LoweringCache {
 	pub(crate) fn clear(&mut self) {
 		self.instances.clear();
-		self.slots.clear();
+		self.cached_nodes.clear();
 		self.inputs.clear();
 		self.lowered_stores.clear();
 	}
 
 	pub(crate) fn is_empty(&self) -> bool {
-		self.slots.is_empty()
+		self.cached_nodes.is_empty()
 	}
 
-	pub(crate) fn reserve(&mut self, slot_count: usize) {
-		self.slots.reserve(slot_count);
+	pub(crate) fn reserve(&mut self, node_count: usize) {
+		self.cached_nodes.reserve(node_count);
 	}
 
-	pub(crate) fn injections_changed(&self, documents: &impl DocumentSnapshots) -> bool {
-		self.host != documents.host()
+	pub(crate) fn reset_if_injections_changed(&mut self, documents: &impl DocumentSnapshots) {
+		if self.injections_changed(documents) {
+			self.clear();
+			self.scope_host = documents.scope_host();
+		}
+	}
+
+	fn injections_changed(&self, documents: &impl DocumentSnapshots) -> bool {
+		self.scope_host != documents.scope_host()
 			|| self.lowered_stores.iter().any(|(&store, lowered)| {
 				documents
 					.snapshot(lowered.document)
@@ -93,21 +100,17 @@ impl SlotCache {
 			})
 	}
 
-	pub(crate) fn lower_with_host(&mut self, host: Option<DocumentId>) {
-		self.host = host;
+	pub(crate) fn outputs(&self, key: LoweringKey) -> Option<&Outputs> {
+		self.cached_nodes.get(&key).map(|lowered| &lowered.outputs)
 	}
 
-	pub(crate) fn outputs(&self, key: SlotKey) -> Option<&Outputs> {
-		self.slots.get(&key).map(|slot| &slot.outputs)
-	}
-
-	pub(crate) fn record_inputs(&mut self, key: SlotKey, inputs: &[Option<IrNodeId>]) {
+	pub(crate) fn record_inputs(&mut self, key: LoweringKey, inputs: &[Option<IrNodeId>]) {
 		if self.inputs.get(&key).is_none_or(|recorded| **recorded != *inputs) {
 			self.inputs.insert(key, inputs.into());
 		}
 	}
 
-	pub(crate) fn inputs(&self, key: SlotKey) -> Option<&[Option<IrNodeId>]> {
+	pub(crate) fn inputs(&self, key: LoweringKey) -> Option<&[Option<IrNodeId>]> {
 		self.inputs.get(&key).map(|inputs| &**inputs)
 	}
 
@@ -142,15 +145,15 @@ impl SlotCache {
 		record.versions
 	}
 
-	pub(crate) fn valid_outputs(&self, key: SlotKey, versions: InstanceVersions, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<Outputs> {
-		let slot = self.slots.get(&key)?;
-		(slot.versions == versions && unchanged_since(slot.lowered_at)).then(|| slot.outputs.clone())
+	pub(crate) fn fresh_outputs(&self, key: LoweringKey, versions: InstanceVersions, unchanged_since: impl FnOnce(Generation) -> bool) -> Option<Outputs> {
+		let lowered = self.cached_nodes.get(&key)?;
+		(lowered.versions == versions && unchanged_since(lowered.lowered_at)).then(|| lowered.outputs.clone())
 	}
 
-	pub(crate) fn store(&mut self, key: SlotKey, outputs: Outputs, generation: Generation, versions: InstanceVersions) {
-		self.slots.insert(
+	pub(crate) fn record(&mut self, key: LoweringKey, outputs: Outputs, generation: Generation, versions: InstanceVersions) {
+		self.cached_nodes.insert(
 			key,
-			Slot {
+			LoweredNode {
 				outputs,
 				lowered_at: generation,
 				versions,
@@ -158,7 +161,7 @@ impl SlotCache {
 		);
 	}
 
-	pub(crate) fn remove(&mut self, key: SlotKey) {
-		self.slots.remove(&key);
+	pub(crate) fn remove(&mut self, key: LoweringKey) {
+		self.cached_nodes.remove(&key);
 	}
 }

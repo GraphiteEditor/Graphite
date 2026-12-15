@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Cost {
-	lossy_conversions: usize,
-	purity_losing_conversions: usize,
+	two_way_conversions: usize,
+	one_way_conversions: usize,
 	rank_adapters: usize,
 }
 
@@ -42,8 +42,8 @@ impl Coercions {
 impl Cost {
 	pub(crate) fn total(coercions: &[Coercion]) -> Self {
 		coercions.iter().map(|coercion| coercion.adapters.cost()).fold(Self::default(), |total, cost| Self {
-			lossy_conversions: total.lossy_conversions + cost.lossy_conversions,
-			purity_losing_conversions: total.purity_losing_conversions + cost.purity_losing_conversions,
+			two_way_conversions: total.two_way_conversions + cost.two_way_conversions,
+			one_way_conversions: total.one_way_conversions + cost.one_way_conversions,
 			rank_adapters: total.rank_adapters + cost.rank_adapters,
 		})
 	}
@@ -57,8 +57,8 @@ impl InputAdapters {
 	fn cost(self) -> Cost {
 		let count = |matches: fn(&AdapterEdge) -> bool| self.in_order().filter(matches).count();
 		Cost {
-			lossy_conversions: count(|step| step.kind == AdapterKind::Conversion && step.lossy),
-			purity_losing_conversions: count(|step| step.kind == AdapterKind::Conversion && !step.lossy),
+			two_way_conversions: count(|step| step.kind == AdapterKind::Conversion && step.two_way),
+			one_way_conversions: count(|step| step.kind == AdapterKind::Conversion && !step.two_way),
 			rank_adapters: count(|step| step.kind == AdapterKind::Rank),
 		}
 	}

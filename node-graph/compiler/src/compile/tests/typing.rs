@@ -241,7 +241,7 @@ fn a_conversion_and_a_rank_adapter_combine_on_one_edge() {
 }
 
 #[test]
-fn a_purity_losing_conversion_is_preferred_over_a_lossy_one() {
+fn a_one_way_conversion_is_preferred_over_a_two_way_one() {
 	let mut cache = cache_with_extra_adapters(
 		vec![
 			signature("Widen", "Context", &[concrete("i64")], concrete("f64")),

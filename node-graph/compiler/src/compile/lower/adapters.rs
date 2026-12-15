@@ -15,7 +15,7 @@ impl Lowering<'_, '_> {
 	#[inline]
 	pub(super) fn build_plan(&mut self, site: ImplicitSite, plan: &ProtoPlan) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let Some(secondary_inputs) = self.adapter_secondary_inputs(site, plan)? else { return Ok(None) };
-		self.passes.build_planned(plan, &secondary_inputs).map(Some)
+		self.passes.build_adapted_proto(plan, &secondary_inputs).map(Some)
 	}
 
 	fn adapter_secondary_inputs(&mut self, site: ImplicitSite, plan: &ProtoPlan) -> Result<Option<Vec<IrNodeId>>, CompileErrorKind> {

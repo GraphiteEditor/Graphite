@@ -28,19 +28,19 @@ fn edges_from(cache: &mut CompileCache, wire: TypeHandle) -> Vec<(AdapterKind, S
 	edges.into_iter().map(|edge| (edge.kind, cache.builder.interner().identifier(edge.identifier).to_string())).collect()
 }
 
-fn lossy_by_conversion(cache: &mut CompileCache, wire: TypeHandle) -> Vec<(String, bool)> {
+fn two_way_by_conversion(cache: &mut CompileCache, wire: TypeHandle) -> Vec<(String, bool)> {
 	let mut conversions: Vec<(String, bool)> = cache
 		.registry
 		.adapter_edges_from(wire)
 		.iter()
-		.map(|edge| (cache.builder.interner().identifier(edge.identifier).to_string(), edge.lossy))
+		.map(|edge| (cache.builder.interner().identifier(edge.identifier).to_string(), edge.two_way))
 		.collect();
 	conversions.sort();
 	conversions
 }
 
 #[test]
-fn conversions_on_a_cycle_are_lossy_and_others_lose_purity() {
+fn conversions_on_a_cycle_are_two_way_and_others_are_one_way() {
 	let mut cache = CompileCache::new(&RegistryDescription {
 		context: concrete("Context"),
 		signatures: vec![
@@ -53,8 +53,8 @@ fn conversions_on_a_cycle_are_lossy_and_others_lose_purity() {
 		global_injections: Vec::new(),
 	});
 
-	assert_eq!(lossy_by_conversion(&mut cache, item("f64")), [("Format".to_string(), false), ("Truncate".to_string(), true)]);
-	assert_eq!(lossy_by_conversion(&mut cache, item("i64")), [("Widen".to_string(), true)]);
+	assert_eq!(two_way_by_conversion(&mut cache, item("f64")), [("Format".to_string(), false), ("Truncate".to_string(), true)]);
+	assert_eq!(two_way_by_conversion(&mut cache, item("i64")), [("Widen".to_string(), true)]);
 }
 
 #[test]

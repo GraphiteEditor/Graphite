@@ -33,7 +33,7 @@ pub(crate) struct AdapterIndex(u32);
 pub(crate) struct AdapterEdge {
 	pub(crate) identifier: IrIdentifierId,
 	pub(crate) kind: AdapterKind,
-	pub(crate) lossy: bool,
+	pub(crate) two_way: bool,
 	pub(crate) adapter: AdapterIndex,
 	pub(crate) implementation: ImplementationId,
 	pub(crate) output: TypeHandle,
@@ -229,7 +229,7 @@ fn index_adapter_edges(
 			edges.entry(adapted_wire).or_default().push(AdapterEdge {
 				identifier,
 				kind: adapter.kind,
-				lossy: false,
+				two_way: false,
 				adapter: AdapterIndex(index),
 				implementation: signature.implementation,
 				output: signature.output,
@@ -241,11 +241,11 @@ fn index_adapter_edges(
 	for wire_edges in edges.values_mut() {
 		wire_edges.sort_unstable_by_key(|edge| edge.implementation.0);
 	}
-	mark_lossy_conversions(&mut edges);
+	mark_two_way_conversions(&mut edges);
 	edges
 }
 
-fn mark_lossy_conversions(edges: &mut FxHashMap<TypeHandle, Vec<AdapterEdge>>) {
+fn mark_two_way_conversions(edges: &mut FxHashMap<TypeHandle, Vec<AdapterEdge>>) {
 	let converted_wires: FxHashMap<TypeHandle, Vec<TypeHandle>> = edges
 		.iter()
 		.map(|(&wire, wire_edges)| (wire, wire_edges.iter().filter(|edge| edge.kind == AdapterKind::Conversion).map(|edge| edge.output).collect()))
@@ -253,7 +253,7 @@ fn mark_lossy_conversions(edges: &mut FxHashMap<TypeHandle, Vec<AdapterEdge>>) {
 
 	for (&wire, wire_edges) in edges.iter_mut() {
 		for edge in wire_edges.iter_mut().filter(|edge| edge.kind == AdapterKind::Conversion) {
-			edge.lossy = converts_into(&converted_wires, edge.output, wire);
+			edge.two_way = converts_into(&converted_wires, edge.output, wire);
 		}
 	}
 }

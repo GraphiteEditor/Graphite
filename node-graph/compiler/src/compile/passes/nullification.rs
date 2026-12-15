@@ -43,9 +43,9 @@ impl Passes<'_> {
 		let registry = self.typing.registry;
 		let Some(builtins) = &registry.nullification else { return Ok(input) };
 
-		let memoized = self.build_wrapper(builtins.memoize, &[input])?;
+		let memoized = self.build_nullification_proto(builtins.memoize, &[input])?;
 		let modification = self.modification_constant(builtins, dependencies);
-		self.build_wrapper(builtins.context_modification, &[memoized, modification])
+		self.build_nullification_proto(builtins.context_modification, &[memoized, modification])
 	}
 
 	pub(crate) fn build_output_dependencies(&mut self, context_use: ContextUse, inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {
@@ -56,7 +56,7 @@ impl Passes<'_> {
 		Ok(self.modification_constant(builtins, ContextDependencies::of_output(of_inputs, context_use)))
 	}
 
-	fn build_wrapper(&mut self, identifier: IrIdentifierId, inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {
+	fn build_nullification_proto(&mut self, identifier: IrIdentifierId, inputs: &[IrNodeId]) -> Result<IrNodeId, CompileErrorKind> {
 		let input_types: Vec<_> = inputs.iter().map(|&input| self.construction.node_type(input)).collect();
 		let selection = self
 			.typing

@@ -4,11 +4,11 @@ mod scopes;
 
 use super::context::ContextUse;
 use super::instance_tree::{InstanceTarget, LinkTransparency};
+use super::lowering_cache::{InstanceKey, InstanceVersions, LoweringCache, LoweringKey, Outputs};
 use super::output::{CompileError, CompileErrorKind, LoweredProto};
 use super::passes::{Passes, ProtoPlan};
-use super::slots::{InstanceKey, InstanceVersions, Outputs, SlotCache, SlotKey};
 use crate::description::Reflection;
-use crate::ids::{DocumentId, IdentifierId, NetworkLocation, NodeId, ValueCell, ValueRole};
+use crate::ids::{DocumentId, IdentifierId, Link, NetworkLocation, NodeId, ValueCell, ValueRole};
 use crate::ir::{IrNodeId, ReflectedPath};
 use crate::link::DocumentSnapshots;
 use crate::store::{Implementation, Input, Network, Node, Snapshot, upstream_nodes};
@@ -24,7 +24,7 @@ struct InstanceId(usize);
 const ROOT_INSTANCE: InstanceId = InstanceId(0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Task {
+struct NodeTask {
 	instance: InstanceId,
 	node: NodeId,
 }
@@ -41,24 +41,29 @@ struct NetworkInstance<'s> {
 	key: InstanceKey,
 	imports: Vec<Option<IrNodeId>>,
 	versions: InstanceVersions,
-	instantiated_by: Option<Task>,
+	instantiated_by: Option<NodeTask>,
 }
 
 enum NodeState {
 	Missing,
-	VisitingInputs,
-	AwaitingInstance { child: InstanceId, checkpoint: FinishCheckpoint },
-	Lowered { outputs: Outputs, clean: bool },
+	AwaitingInputs,
+	AwaitingNestedNetwork { child: InstanceId, checkpoint: LoweringCheckpoint },
+	Lowered { outputs: Outputs, cacheable: bool },
 }
 
 #[derive(Clone, Copy)]
-struct FinishCheckpoint {
-	errors_before: usize,
-	warnings_before: usize,
-	inputs_clean: bool,
+struct ReportCounts {
+	errors: usize,
+	warnings: usize,
 }
 
-enum Step {
+#[derive(Clone, Copy)]
+struct LoweringCheckpoint {
+	reports_before: ReportCounts,
+	inputs_cacheable: bool,
+}
+
+enum LoweringStep {
 	Finished(Outputs),
 	Instantiated(InstanceId),
 }
@@ -73,27 +78,27 @@ pub(crate) struct LoweredGraph {
 
 pub(crate) struct Lowering<'a, 's> {
 	documents: &'s dyn DocumentSnapshots,
-	slots: &'a mut SlotCache,
+	cache: &'a mut LoweringCache,
 	instances: Vec<NetworkInstance<'s>>,
-	host: Option<InstanceId>,
-	states: FxHashMap<Task, NodeState>,
+	scope_host: Option<InstanceId>,
+	states: FxHashMap<NodeTask, NodeState>,
 	globals: FxHashMap<Box<str>, GlobalState>,
-	inputs_clean: Cell<bool>,
+	inputs_cacheable: Cell<bool>,
 	lowered_nodes: usize,
 	lowered_protos: Vec<LoweredProto>,
 	passes: Passes<'a>,
 }
 
 impl<'a, 's> Lowering<'a, 's> {
-	pub(crate) fn new(documents: &'s dyn DocumentSnapshots, passes: Passes<'a>, slots: &'a mut SlotCache, expected_visits: usize) -> Self {
+	pub(crate) fn new(documents: &'s dyn DocumentSnapshots, passes: Passes<'a>, cache: &'a mut LoweringCache, expected_visits: usize) -> Self {
 		Self {
 			documents,
-			slots,
+			cache,
 			instances: Vec::new(),
-			host: None,
+			scope_host: None,
 			states: FxHashMap::with_capacity_and_hasher(expected_visits, FxBuildHasher),
 			globals: FxHashMap::default(),
-			inputs_clean: Cell::new(true),
+			inputs_cacheable: Cell::new(true),
 			lowered_nodes: 0,
 			lowered_protos: Vec::new(),
 			passes,
@@ -119,21 +124,17 @@ impl<'a, 's> Lowering<'a, 's> {
 			location: NetworkLocation::Root,
 		};
 		let root = self.add_root_instance(source);
-		let mut stack = Vec::new();
-		self.enter(root, &mut stack);
-		self.enter_host(document, &mut stack);
+		let mut pending_nodes = Vec::new();
+		self.push_instance_roots(root, &mut pending_nodes);
+		self.push_host_injections(document, &mut pending_nodes);
 
-		while let Some(&task) = stack.last() {
+		while let Some(&task) = pending_nodes.last() {
 			match self.states.get(&task) {
-				None => self.visit(task, &mut stack),
-				Some(NodeState::VisitingInputs) => self.finish_task(task, &mut stack),
-				Some(&NodeState::AwaitingInstance { child, checkpoint }) => {
-					let exports = self.instance_outputs(child);
-					self.complete(task, Outputs::Network(exports.into()), checkpoint);
-					stack.pop();
-				}
+				None => self.begin_node(task, &mut pending_nodes),
+				Some(NodeState::AwaitingInputs) => self.lower_ready_node(task, &mut pending_nodes),
+				Some(&NodeState::AwaitingNestedNetwork { child, checkpoint }) => self.finish_nested_network(task, child, checkpoint, &mut pending_nodes),
 				Some(NodeState::Missing | NodeState::Lowered { .. }) => {
-					stack.pop();
+					pending_nodes.pop();
 				}
 			}
 		}
@@ -152,19 +153,19 @@ impl<'a, 's> Lowering<'a, 's> {
 		}
 	}
 
-	fn enter(&self, instance: InstanceId, stack: &mut Vec<Task>) {
+	fn push_instance_roots(&self, instance: InstanceId, pending_nodes: &mut Vec<NodeTask>) {
 		let exports = self.network(instance).map_or_default(|network| network.exports.as_slice());
-		stack.extend(upstream_nodes(exports).map(|node| Task { instance, node }));
-		self.enter_injections(instance, stack);
+		pending_nodes.extend(upstream_nodes(exports).map(|node| NodeTask { instance, node }));
+		self.push_injected_nodes(instance, pending_nodes);
 	}
 
-	fn enter_injections(&self, instance: InstanceId, stack: &mut Vec<Task>) {
+	fn push_injected_nodes(&self, instance: InstanceId, pending_nodes: &mut Vec<NodeTask>) {
 		let source = self.instance(instance).source;
-		stack.extend(source.snapshot.injected_nodes(source.location).map(|node| Task { instance, node }));
+		pending_nodes.extend(source.snapshot.injected_nodes(source.location).map(|node| NodeTask { instance, node }));
 	}
 
-	fn enter_host(&mut self, root: DocumentId, stack: &mut Vec<Task>) {
-		let Some(document) = self.documents.host().filter(|&host| host != root) else {
+	fn push_host_injections(&mut self, root: DocumentId, pending_nodes: &mut Vec<NodeTask>) {
+		let Some(document) = self.documents.scope_host().filter(|&host| host != root) else {
 			return;
 		};
 		let Some(snapshot) = self.documents.snapshot(document) else { return };
@@ -175,103 +176,130 @@ impl<'a, 's> Lowering<'a, 's> {
 			location: NetworkLocation::Root,
 		};
 		let host = self.add_root_instance(source);
-		self.host = Some(host);
-		self.enter_injections(host, stack);
+		self.scope_host = Some(host);
+		self.push_injected_nodes(host, pending_nodes);
 	}
 
-	fn visit(&mut self, task: Task, stack: &mut Vec<Task>) {
+	fn begin_node(&mut self, task: NodeTask, pending_nodes: &mut Vec<NodeTask>) {
 		let Some(node) = self.node(task) else {
 			self.states.insert(task, NodeState::Missing);
 			return;
 		};
 
-		if let Some(outputs) = self.reusable_outputs(task, node) {
-			self.states.insert(task, NodeState::Lowered { outputs, clean: true });
+		if let Some(outputs) = self.cached_outputs(task, node) {
+			self.states.insert(task, NodeState::Lowered { outputs, cacheable: true });
 			return;
 		}
 
-		self.states.insert(task, NodeState::VisitingInputs);
+		self.states.insert(task, NodeState::AwaitingInputs);
+		self.push_unvisited_inputs(task, node, pending_nodes);
+	}
+
+	fn cached_outputs(&self, task: NodeTask, node: &Node) -> Option<Outputs> {
+		let versions = self.instance(task.instance).versions;
+		self.cache.fresh_outputs(self.lowering_key(task), versions, |lowered_at| node.rehashed_at <= lowered_at)
+	}
+
+	fn push_unvisited_inputs(&self, task: NodeTask, node: &Node, pending_nodes: &mut Vec<NodeTask>) {
 		let instance = task.instance;
 		for input in &node.inputs {
 			match *input {
-				Input::Node { node, .. } => self.push_unvisited(Task { instance, node }, stack),
-				Input::Scope(key) => self.push_scope_dependencies(instance, self.instance(instance).source.snapshot.identifier(key), stack),
+				Input::Node { node, .. } => self.push_unvisited(NodeTask { instance, node }, pending_nodes),
+				Input::Scope(key) => self.push_scope_dependencies(instance, self.instance(instance).source.snapshot.identifier(key), pending_nodes),
 				Input::Value(_) | Input::Import { .. } | Input::Reflection { .. } => {}
 			}
 		}
 	}
 
-	fn push_unvisited(&self, task: Task, stack: &mut Vec<Task>) {
+	fn push_unvisited(&self, task: NodeTask, pending_nodes: &mut Vec<NodeTask>) {
 		if !self.states.contains_key(&task) {
-			stack.push(task);
+			pending_nodes.push(task);
 		}
 	}
 
-	fn reusable_outputs(&self, task: Task, node: &Node) -> Option<Outputs> {
-		let versions = self.instance(task.instance).versions;
-		self.slots.valid_outputs(self.slot_key(task), versions, |lowered_at| node.rehashed_at <= lowered_at)
-	}
-
-	fn finish_task(&mut self, task: Task, stack: &mut Vec<Task>) {
-		self.inputs_clean.set(true);
-		let errors_before = self.passes.errors.len();
-		let warnings_before = self.passes.warnings.len();
-
-		let step = self.finish(task);
-		let checkpoint = FinishCheckpoint {
-			errors_before,
-			warnings_before,
-			inputs_clean: self.inputs_clean.get(),
-		};
+	fn lower_ready_node(&mut self, task: NodeTask, pending_nodes: &mut Vec<NodeTask>) {
+		let reports_before = self.begin_checkpoint();
+		let step = self.lower_node(task);
+		let checkpoint = self.end_checkpoint(reports_before);
 
 		match step {
-			Step::Finished(outputs) => {
-				self.complete(task, outputs, checkpoint);
-				stack.pop();
+			LoweringStep::Finished(outputs) => {
+				self.finish_node(task, outputs, checkpoint);
+				pending_nodes.pop();
 			}
-			Step::Instantiated(child) => {
-				self.states.insert(task, NodeState::AwaitingInstance { child, checkpoint });
-				self.enter(child, stack);
+			LoweringStep::Instantiated(child) => {
+				self.states.insert(task, NodeState::AwaitingNestedNetwork { child, checkpoint });
+				self.push_instance_roots(child, pending_nodes);
 			}
 		}
 	}
 
-	fn finish(&mut self, task: Task) -> Step {
-		let Some(node) = self.node(task) else { return Step::Finished(Outputs::Single(None)) };
+	fn finish_nested_network(&mut self, task: NodeTask, child: InstanceId, checkpoint: LoweringCheckpoint, pending_nodes: &mut Vec<NodeTask>) {
+		let exports = self.instance_outputs(child);
+		self.finish_node(task, Outputs::Network(exports.into()), checkpoint);
+		pending_nodes.pop();
+	}
+
+	fn begin_checkpoint(&self) -> ReportCounts {
+		self.inputs_cacheable.set(true);
+		self.report_counts()
+	}
+
+	fn end_checkpoint(&self, reports_before: ReportCounts) -> LoweringCheckpoint {
+		LoweringCheckpoint {
+			reports_before,
+			inputs_cacheable: self.inputs_cacheable.get(),
+		}
+	}
+
+	fn report_counts(&self) -> ReportCounts {
+		ReportCounts {
+			errors: self.passes.errors.len(),
+			warnings: self.passes.warnings.len(),
+		}
+	}
+
+	fn is_cacheable(&self, checkpoint: LoweringCheckpoint) -> bool {
+		let ReportCounts { errors, warnings } = self.report_counts();
+		let reported = errors > checkpoint.reports_before.errors || warnings > checkpoint.reports_before.warnings;
+		checkpoint.inputs_cacheable && !reported
+	}
+
+	fn lower_node(&mut self, task: NodeTask) -> LoweringStep {
+		let Some(node) = self.node(task) else { return LoweringStep::Finished(Outputs::Single(None)) };
 
 		if !node.attributes.visible {
-			return Step::Finished(Outputs::Single(self.passthrough(task, node)));
+			return LoweringStep::Finished(Outputs::Single(self.hidden_node_passthrough(task, node)));
 		}
 
 		let inputs = self.resolve_node_inputs(task, node);
-		self.slots.record_inputs(self.slot_key(task), &inputs);
+		self.cache.record_inputs(self.lowering_key(task), &inputs);
 		self.lower_implementation(task, node, inputs)
 	}
 
-	fn complete(&mut self, task: Task, outputs: Outputs, checkpoint: FinishCheckpoint) {
-		let reported = self.passes.errors.len() > checkpoint.errors_before || self.passes.warnings.len() > checkpoint.warnings_before;
-		let clean = checkpoint.inputs_clean && !reported;
+	fn finish_node(&mut self, task: NodeTask, outputs: Outputs, checkpoint: LoweringCheckpoint) {
+		let cacheable = self.is_cacheable(checkpoint);
 
-		let slot = self.slot_key(task);
-		if clean {
+		let lowering_key = self.lowering_key(task);
+		if cacheable {
 			let NetworkInstance { source, versions, .. } = self.instance(task.instance);
-			self.slots.store(slot, outputs.clone(), source.snapshot.generation(), *versions);
+			self.cache.record(lowering_key, outputs.clone(), source.snapshot.generation(), *versions);
 		} else {
-			self.slots.remove(slot);
+			self.cache.remove(lowering_key);
 		}
 
 		self.lowered_nodes += 1;
-		self.states.insert(task, NodeState::Lowered { outputs, clean });
+		self.states.insert(task, NodeState::Lowered { outputs, cacheable });
 	}
 
-	fn passthrough(&mut self, task: Task, node: &Node) -> Option<IrNodeId> {
+	fn hidden_node_passthrough(&mut self, task: NodeTask, node: &Node) -> Option<IrNodeId> {
 		let &first = node.inputs.first()?;
 		let cell = self.input_cell(task, 0);
 		let role = self.instance(task.instance).source.snapshot.input_role(node, 0);
 		self.resolve_input(task.instance, first, cell, role)
 	}
 
-	fn resolve_node_inputs(&mut self, task: Task, node: &Node) -> Vec<Option<IrNodeId>> {
+	fn resolve_node_inputs(&mut self, task: NodeTask, node: &Node) -> Vec<Option<IrNodeId>> {
 		let snapshot = self.instance(task.instance).source.snapshot;
 		let mut inputs: Vec<Option<IrNodeId>> = (0..)
 			.zip(&node.inputs)
@@ -285,7 +313,7 @@ impl<'a, 's> Lowering<'a, 's> {
 			.collect();
 
 		if node.inputs.iter().any(|&input| reflects_context_dependencies(input)) {
-			let dependencies = self.output_dependencies(task, node, &inputs);
+			let dependencies = self.context_dependencies(task, node, &inputs);
 			for (resolved, _) in inputs.iter_mut().zip(&node.inputs).filter(|&(_, &input)| reflects_context_dependencies(input)) {
 				*resolved = dependencies;
 			}
@@ -293,7 +321,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		inputs
 	}
 
-	fn output_dependencies(&mut self, task: Task, node: &Node, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
+	fn context_dependencies(&mut self, task: NodeTask, node: &Node, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
 		let snapshot = self.instance(task.instance).source.snapshot;
 		let context_use = match node.implementation {
 			Implementation::ProtoNode(identifier) => self.passes.context_use(snapshot, identifier),
@@ -304,10 +332,10 @@ impl<'a, 's> Lowering<'a, 's> {
 		self.passes.build_output_dependencies(context_use, &resolved).map_err(|kind| self.report_at(task, kind)).ok()
 	}
 
-	fn lower_implementation(&mut self, task: Task, node: &Node, inputs: Vec<Option<IrNodeId>>) -> Step {
+	fn lower_implementation(&mut self, task: NodeTask, node: &Node, inputs: Vec<Option<IrNodeId>>) -> LoweringStep {
 		let source = self.instance(task.instance).source;
 		match node.implementation {
-			Implementation::ProtoNode(identifier) => Step::Finished(Outputs::Single(self.lower_proto(task, node, identifier, &inputs))),
+			Implementation::ProtoNode(identifier) => LoweringStep::Finished(Outputs::Single(self.lower_proto(task, node, identifier, &inputs))),
 			Implementation::Network(definition) => self.instantiate(
 				task,
 				InstanceSource {
@@ -317,25 +345,28 @@ impl<'a, 's> Lowering<'a, 's> {
 				inputs,
 				LinkTransparency::Opaque,
 			),
-			Implementation::Linked { link, transparent } => {
-				if let Some(linked) = self.linked_source(link) {
-					return self.instantiate(task, linked, inputs, LinkTransparency::of_link(transparent));
-				}
-				self.report_at(task, CompileErrorKind::MissingLink);
-				Step::Finished(Outputs::Single(None))
-			}
+			Implementation::Linked { link, transparent } => self.lower_linked(task, link, transparent, inputs),
 		}
 	}
 
+	fn lower_linked(&mut self, task: NodeTask, link: Link, transparent: bool, inputs: Vec<Option<IrNodeId>>) -> LoweringStep {
+		let Some(linked) = self.linked_source(link) else {
+			self.report_at(task, CompileErrorKind::MissingLink);
+			return LoweringStep::Finished(Outputs::Single(None));
+		};
+
+		self.instantiate(task, linked, inputs, LinkTransparency::of_link(transparent))
+	}
+
 	#[inline]
-	fn lower_proto(&mut self, task: Task, node: &Node, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
+	fn lower_proto(&mut self, task: NodeTask, node: &Node, identifier: IdentifierId, inputs: &[Option<IrNodeId>]) -> Option<IrNodeId> {
 		let source = self.instance(task.instance).source;
 		if let Some(index) = self.non_constant_input(source.snapshot, node, inputs) {
 			self.report_at(task, CompileErrorKind::NonConstantInput { index });
 			return None;
 		}
 
-		let plan = match self.passes.plan_proto(source.snapshot, identifier, inputs) {
+		let plan = match self.passes.plan_document_proto(source.snapshot, identifier, inputs) {
 			Ok(plan) => plan?,
 			Err(kind) => {
 				self.report_at(task, kind);
@@ -362,11 +393,11 @@ impl<'a, 's> Lowering<'a, 's> {
 
 		let arena = self.passes.construction.builder.arena();
 		let received: Vec<Option<IrNodeId>> = arena.inputs(arena.node(node)).iter().copied().map(Some).collect();
-		self.slots.record_inputs(self.slot_key(task), &received);
+		self.cache.record_inputs(self.lowering_key(task), &received);
 		Some(node)
 	}
 
-	fn record_lowered_proto(&mut self, task: Task, plan: &ProtoPlan, ir_node: IrNodeId) {
+	fn record_lowered_proto(&mut self, task: NodeTask, plan: &ProtoPlan, ir_node: IrNodeId) {
 		self.lowered_protos.push(LoweredProto {
 			document: self.instance(task.instance).source.document,
 			instance: self.instance(task.instance).key.path,
@@ -413,7 +444,7 @@ impl<'a, 's> Lowering<'a, 's> {
 	fn try_resolve_input(&mut self, instance: InstanceId, input: Input, cell: ValueCell, role: ValueRole) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let source = self.instance(instance).source;
 		match input {
-			Input::Node { node, output } => self.node_output(Task { instance, node }, output),
+			Input::Node { node, output } => self.node_output(NodeTask { instance, node }, output),
 			Input::Value(slot) => self.passes.build_value(source.snapshot, source.document, slot, cell, role),
 			Input::Import { index } => self.instance(instance).imports.get(index as usize).copied().ok_or(CompileErrorKind::MissingImport { index }),
 			Input::Scope(key) => self.scope_binding(instance, source.snapshot.identifier(key)),
@@ -429,31 +460,31 @@ impl<'a, 's> Lowering<'a, 's> {
 		}
 	}
 
-	fn node_output(&self, task: Task, output: u32) -> Result<Option<IrNodeId>, CompileErrorKind> {
+	fn node_output(&self, task: NodeTask, output: u32) -> Result<Option<IrNodeId>, CompileErrorKind> {
 		let state = self.states.get(&task);
 		debug_assert!(state.is_some(), "dependencies are visited before they are read");
 
 		match state {
-			Some(NodeState::Lowered { outputs, clean }) => {
-				if !clean {
-					self.inputs_clean.set(false);
+			Some(NodeState::Lowered { outputs, cacheable }) => {
+				if !cacheable {
+					self.inputs_cacheable.set(false);
 				}
 				outputs.get(output)
 			}
 			Some(NodeState::Missing) => Err(CompileErrorKind::MissingNode { node: task.node }),
-			Some(NodeState::VisitingInputs | NodeState::AwaitingInstance { .. }) => Err(CompileErrorKind::Cycle),
+			Some(NodeState::AwaitingInputs | NodeState::AwaitingNestedNetwork { .. }) => Err(CompileErrorKind::Cycle),
 			None => Ok(None),
 		}
 	}
 
-	fn slot_key(&self, task: Task) -> SlotKey {
-		SlotKey {
+	fn lowering_key(&self, task: NodeTask) -> LoweringKey {
+		LoweringKey {
 			instance: self.instance(task.instance).key,
 			node: task.node,
 		}
 	}
 
-	fn input_cell(&self, task: Task, index: u32) -> ValueCell {
+	fn input_cell(&self, task: NodeTask, index: u32) -> ValueCell {
 		ValueCell::Input {
 			network: self.instance(task.instance).source.location,
 			node: task.node,
@@ -461,7 +492,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		}
 	}
 
-	fn node(&self, task: Task) -> Option<&'s Node> {
+	fn node(&self, task: NodeTask) -> Option<&'s Node> {
 		let source = self.instance(task.instance).source;
 		source.snapshot.node(source.location, task.node)
 	}
@@ -471,7 +502,7 @@ impl<'a, 's> Lowering<'a, 's> {
 		source.snapshot.network(source.location)
 	}
 
-	fn report_at(&mut self, task: Task, kind: CompileErrorKind) {
+	fn report_at(&mut self, task: NodeTask, kind: CompileErrorKind) {
 		let error = self.error_in(task.instance, Some(task.node), kind);
 		self.passes.errors.push(error);
 	}

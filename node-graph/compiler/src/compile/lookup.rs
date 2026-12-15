@@ -1,6 +1,6 @@
 use super::CompileCache;
 use super::instance_tree::{InstancePathId, InstanceSegment, InstanceTarget, InstanceTree, LinkTransparency, ProtoInstance};
-use super::slots::{InstanceKey, SlotCache, SlotKey};
+use super::lowering_cache::{InstanceKey, LoweringCache, LoweringKey};
 use crate::description::PathReporting;
 use crate::ids::{DocumentId, NetworkLocation, NodeId};
 use crate::ir::IrNodeId;
@@ -9,7 +9,7 @@ use crate::store::{Implementation, upstream_nodes};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 struct LookupRoot<'a, Documents> {
-	slots: &'a SlotCache,
+	lowering_cache: &'a LoweringCache,
 	instance_tree: &'a InstanceTree,
 	documents: &'a Documents,
 }
@@ -92,9 +92,9 @@ impl CompileCache {
 	}
 
 	fn lookup<'a, Documents: DocumentSnapshots>(&'a self, documents: &'a Documents, root: DocumentId) -> Option<LookupRoot<'a, Documents>> {
-		let slots = self.slots_by_root.get(&documents.snapshot(root)?.store_id())?;
+		let lowering_cache = self.lowering_caches_by_root.get(&documents.snapshot(root)?.store_id())?;
 		Some(LookupRoot {
-			slots,
+			lowering_cache,
 			instance_tree: &self.instance_tree,
 			documents,
 		})
@@ -202,10 +202,10 @@ impl<Documents: DocumentSnapshots> LookupRoot<'_, Documents> {
 	}
 
 	fn output(self, instance: InstanceAt, node: NodeId, output: u32) -> Option<IrNodeId> {
-		self.slots.outputs(SlotKey { instance: instance.key, node })?.get(output).ok()?
+		self.lowering_cache.outputs(LoweringKey { instance: instance.key, node })?.get(output).ok()?
 	}
 
 	fn input(self, instance: InstanceAt, node: NodeId, index: u32) -> Option<IrNodeId> {
-		self.slots.inputs(SlotKey { instance: instance.key, node })?.get(index as usize).copied().flatten()
+		self.lowering_cache.inputs(LoweringKey { instance: instance.key, node })?.get(index as usize).copied().flatten()
 	}
 }

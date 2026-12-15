@@ -32,7 +32,7 @@ impl DocumentSnapshots for WorkspaceSnapshot<'_> {
 		self.document(document)
 	}
 
-	fn host(&self) -> Option<DocumentId> {
+	fn scope_host(&self) -> Option<DocumentId> {
 		self.host
 	}
 }

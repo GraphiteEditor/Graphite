@@ -1,5 +1,5 @@
 use super::adapters::ImplicitSite;
-use super::{InstanceId, Lowering, ROOT_INSTANCE, Task};
+use super::{InstanceId, Lowering, NodeTask, ROOT_INSTANCE};
 use crate::compile::output::CompileErrorKind;
 use crate::compile::registry::{GlobalInjection, ImplicitInput};
 use crate::ids::ValueSlot;
@@ -14,7 +14,7 @@ pub(super) enum GlobalState {
 
 #[derive(Clone, Copy)]
 enum Injected {
-	Node(Task),
+	Node(NodeTask),
 	Value { instance: InstanceId, slot: ValueSlot },
 }
 
@@ -33,21 +33,21 @@ impl Lowering<'_, '_> {
 	fn injection(&self, from: InstanceId, key: &str) -> Option<Injected> {
 		self.ancestors_and_self(from)
 			.find_map(|instance| self.injection_in(instance, key))
-			.or_else(|| self.injection_in(self.host?, key))
+			.or_else(|| self.injection_in(self.scope_host?, key))
 	}
 
 	fn injection_in(&self, instance: InstanceId, key: &str) -> Option<Injected> {
 		let source = self.instance(instance).source;
 		let identifier = source.snapshot.find_identifier(key)?;
 		Some(match source.snapshot.scope_injection(source.location, identifier)? {
-			Injection::Node { node, .. } => Injected::Node(Task { instance, node }),
+			Injection::Node { node, .. } => Injected::Node(NodeTask { instance, node }),
 			Injection::Value(slot) => Injected::Value { instance, slot },
 		})
 	}
 
-	pub(super) fn push_scope_dependencies(&self, from: InstanceId, key: &str, stack: &mut Vec<Task>) {
+	pub(super) fn push_scope_dependencies(&self, from: InstanceId, key: &str, pending_nodes: &mut Vec<NodeTask>) {
 		if let Some(injected) = self.injection(from, key) {
-			self.push_injected(injected, stack);
+			self.push_injected(injected, pending_nodes);
 			return;
 		}
 
@@ -56,7 +56,7 @@ impl Lowering<'_, '_> {
 		let mut seen_globals = Vec::new();
 		while let Some(key) = pending.pop() {
 			if let Some(injected) = self.injection(ROOT_INSTANCE, key) {
-				self.push_injected(injected, stack);
+				self.push_injected(injected, pending_nodes);
 				continue;
 			}
 			if seen_globals.contains(&key) {
@@ -71,9 +71,9 @@ impl Lowering<'_, '_> {
 		}
 	}
 
-	fn push_injected(&self, injected: Injected, stack: &mut Vec<Task>) {
+	fn push_injected(&self, injected: Injected, pending_nodes: &mut Vec<NodeTask>) {
 		match injected {
-			Injected::Node(injected) => self.push_unvisited(injected, stack),
+			Injected::Node(injected) => self.push_unvisited(injected, pending_nodes),
 			Injected::Value { .. } => {}
 		}
 	}
@@ -102,7 +102,7 @@ impl Lowering<'_, '_> {
 			inputs.push(lowered);
 		}
 
-		let plan = self.passes.plan_ir(global.identifier, inputs)?;
+		let plan = self.passes.plan_proto(global.identifier, inputs)?;
 		self.build_plan(site, &plan)
 	}
 }

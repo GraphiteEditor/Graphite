@@ -24,7 +24,7 @@ impl LinkedTargets for NoLinks {
 pub trait DocumentSnapshots {
 	fn snapshot(&self, document: DocumentId) -> Option<Snapshot<'_>>;
 
-	fn host(&self) -> Option<DocumentId> {
+	fn scope_host(&self) -> Option<DocumentId> {
 		None
 	}
 }

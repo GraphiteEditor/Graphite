@@ -111,7 +111,7 @@ fn changed_imports_lower_the_instance_again() {
 }
 
 #[test]
-fn an_unchanged_instance_is_reused_whole_and_keeps_its_slots() {
+fn an_unchanged_instance_is_reused_whole_and_keeps_its_cached_outputs() {
 	let mut cache = test_cache();
 	let mut store = Store::default();
 	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
