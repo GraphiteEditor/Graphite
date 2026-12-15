@@ -39,6 +39,9 @@ pub const NEGLIGIBLE_LENGTH: f64 = 0.01;
 /// The most pixels a raster may grow to with the margin its effects cast into, beyond which the margin is cut short.
 pub const MAX_PIXELS_WITH_MARGIN: f64 = (1 << 24) as f64;
 
+/// The most pixels the fields of a shadow, glow, or outline reaching past the pixels resolved are cast over, as many as a view's, so a far-reaching outline costs about what the view does.
+const MAX_FIELD_PIXELS: f64 = (1 << 22) as f64;
+
 /// The raster with its effects carried out into its pixels, its coverage grown to hold what they cast past its edges, and with the effects and the fill opacity they used removed.
 /// A raster without the effects attribute is returned as it is.
 pub fn evaluate_raster_effects(item: Item<Raster<GPU>>, pipeline: &WgpuPipelineCache) -> Result<Item<Raster<GPU>>, NodeError> {
@@ -150,7 +153,7 @@ pub fn resolve_raster_effects(fine: Item<Raster<GPU>>, coarse: &Item<Raster<GPU>
 		frame: fine_grid.frame(transform),
 		to_coarse,
 		margin: 0.,
-		max_pixels: MAX_PIXELS_WITH_MARGIN,
+		max_pixels: MAX_FIELD_PIXELS,
 		max_side: MAX_FRAME_SIDE,
 		render_paint: &mut render_fine_paint,
 		render_content: &mut render_content,
@@ -1108,7 +1111,11 @@ impl<'a> EffectsPass<'a> {
 			raster: image,
 			output_to_texel: to_coarse,
 		};
-		run_raster_kernel(&Upsample {}, vec![input], self.size, self.pipeline)
+		// Pixels lined up with the coarse ones, as a region resolved for reaching far past what it shows at full resolution has them, are taken as they are
+		match to_coarse.matrix2 == DMat2::IDENTITY && to_coarse.translation == to_coarse.translation.round() {
+			true => run_raster_kernel(&Shift {}, vec![input], self.size, self.pipeline),
+			false => run_raster_kernel(&Upsample {}, vec![input], self.size, self.pipeline),
+		}
 	}
 
 	/// The strength from 0 to 1 of a shadow or glow cast from a `silhouette`'s coverage before its range and contour shape it, shaped for PSD interop:

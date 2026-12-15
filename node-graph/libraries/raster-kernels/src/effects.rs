@@ -850,6 +850,19 @@ impl RasterKernel for Upsample {
 }
 
 gpu_params! {
+	/// The input taken texel for texel where it lies, placed a whole number of texels off the output at the same scale, which [`Upsample`] would soften.
+	#[derive(Clone)]
+	pub struct Shift {}
+}
+
+impl RasterKernel for Shift {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_shift.wgsl"))
+	}
+}
+
+gpu_params! {
 	/// Each texel's distance to the edge of its nearest seed, from a finished jump flood, with whether it found one, as fields that can be sampled between texels.
 	#[derive(Clone)]
 	pub struct SeedDistance {}

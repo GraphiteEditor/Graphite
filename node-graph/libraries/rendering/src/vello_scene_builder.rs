@@ -19,7 +19,15 @@ const EFFECTS_SIZE_CLASS: u32 = 64;
 const MAX_EFFECTS_PIXELS: f64 = (1 << 24) as f64;
 
 /// The most pixels the full-resolution pixels shown of an effects group rendered coarser span with the margin around them, for the effects reaching no farther than it, unless those shown alone are more.
+/// Also the most pixels the fields an effect reaching past that margin is cast over have, so a far-reaching outline costs about what the pixels shown do.
 const MAX_RESOLVED_PIXELS: f64 = (1 << 22) as f64;
+
+/// The widest margin around the pixels shown that the effects reaching no farther than it are carried out over at full resolution, while those shown are resolved,
+/// the same for every region of a view unless the pixels budgeted run out, so the regions route their effects alike.
+const RESOLVED_MARGIN: f64 = 256.;
+
+/// How many times the pixels shown with their margin a region reaching past them may span before those shown are resolved even at full resolution.
+const FAR_REACHING_REGION: f64 = 4.;
 
 /// Builds a Vello GPU scene of a fixed size, recording the images it draws so the renderer can supply their textures at render time.
 pub struct VelloSceneBuilder<'a> {
@@ -597,12 +605,14 @@ impl<'a> VelloSceneBuilder<'a> {
 		let grid = grid_over(region, resolution);
 
 		// The blurs and shadows that make the region so large hide its lower resolution, but the content's own edges and anything else sharp would show it,
-		// so the pixels shown are resolved at full resolution too, with as wide a margin of the content around them as the same budget allows for the effects reaching no farther
-		let resolve = (resolution < 1. && visible.width() > 0. && visible.height() > 0.).then(|| {
-			let (width, height) = (visible.width(), visible.height());
-			let margin = (((width - height).powi(2) + 4. * MAX_RESOLVED_PIXELS).sqrt() - (width + height)) / 4.;
-			let margin = margin.min((max_size as f64 - width.max(height)) / 2.).clamp(0., reach).floor();
-			let shown = visible.inflate(margin, margin).intersect(region).expand();
+		// so the pixels shown are resolved at full resolution too, with a margin of the content around them for the effects reaching no farther, as wide as the budget allows up to a fixed width.
+		// So are those of a region reaching far past them, like the strip a pan uncovers beside effects reaching far, which would otherwise render all they reach at full resolution.
+		let (width, height) = (visible.width(), visible.height());
+		let margin = (((width - height).powi(2) + 4. * MAX_RESOLVED_PIXELS).sqrt() - (width + height)) / 4.;
+		let margin = margin.min((max_size as f64 - width.max(height)) / 2.).clamp(0., reach.min(RESOLVED_MARGIN)).floor();
+		let shown = visible.inflate(margin, margin).intersect(region).expand();
+		let far_reaching = region.area() > FAR_REACHING_REGION * shown.area();
+		let resolve = ((resolution < 1. || far_reaching) && width > 0. && height > 0.).then(|| {
 			let resolution = resolution_over(shown);
 			(
 				shown,
@@ -610,7 +620,7 @@ impl<'a> VelloSceneBuilder<'a> {
 				EffectsResolve {
 					grid: grid_over(shown, resolution),
 					margin: margin * resolution,
-					max_pixels: MAX_EFFECTS_PIXELS,
+					max_pixels: MAX_RESOLVED_PIXELS,
 					max_side: max_size,
 				},
 			)
