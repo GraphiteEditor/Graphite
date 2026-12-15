@@ -18,6 +18,7 @@ pub struct MenuBarMessageHandler {
 	pub has_selected_visible_layers: bool,
 	pub has_selected_visible_and_unlocked_layers: bool,
 	pub has_selected_groups: bool,
+	pub selected_layers_all_clipped: Option<bool>,
 	pub has_selection_history: (bool, bool),
 	pub message_logging_verbosity: MessageLoggingVerbosity,
 	pub reset_node_definitions_on_open: bool,
@@ -55,6 +56,7 @@ impl LayoutHolder for MenuBarMessageHandler {
 		let has_selected_visible_layers = self.has_selected_visible_layers;
 		let has_selected_visible_and_unlocked_layers = self.has_selected_visible_and_unlocked_layers;
 		let has_selected_groups = self.has_selected_groups;
+		let selected_layers_all_clipped = self.selected_layers_all_clipped;
 		let has_selection_history = self.has_selection_history;
 		let message_logging_verbosity_off = self.message_logging_verbosity == MessageLoggingVerbosity::Off;
 		let message_logging_verbosity_names = self.message_logging_verbosity == MessageLoggingVerbosity::Names;
@@ -277,6 +279,16 @@ impl LayoutHolder for MenuBarMessageHandler {
 							.on_commit(|_| DocumentMessage::UngroupSelectedLayers.into())
 							.disabled(no_active_document || !has_selected_groups),
 					],
+					vec![{
+						let all_clipped = selected_layers_all_clipped == Some(true);
+						let label = if all_clipped { "Release Clipping Mask" } else { "Make Clipping Mask" };
+						MenuListEntry::new(label)
+							.label(label)
+							.icon(if all_clipped { "Remove" } else { "Clipped" })
+							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSelectedClipMode))
+							.on_commit(|_| DocumentMessage::ToggleSelectedClipMode.into())
+							.disabled(no_active_document || selected_layers_all_clipped.is_none())
+					}],
 					vec![
 						MenuListEntry::new("Hide/Show")
 							.label("Hide/Show")
