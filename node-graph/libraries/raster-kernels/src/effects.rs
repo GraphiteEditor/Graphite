@@ -32,6 +32,25 @@ impl RasterKernel for EffectEncode {
 }
 
 gpu_params! {
+	/// The content as [`EffectEncode`] takes it, averaged across the span each output pixel covers along its x axis, `step_x`, `step_y` input texels long, from `count` samples,
+	/// for pixels laid along a motion blur's line, each spanning many of the content's along it.
+	#[derive(Clone)]
+	pub struct EffectEncodeAveraged {
+		pub amount: f32,
+		pub step_x: f32,
+		pub step_y: f32,
+		pub count: u32,
+	}
+}
+
+impl RasterKernel for EffectEncodeAveraged {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_encode_averaged.wgsl"))
+	}
+}
+
+gpu_params! {
 	/// Content already in the channels the passes work with, as Vello GPU renders it, multiplied by `amount`.
 	#[derive(Clone)]
 	pub struct Fade {
@@ -846,6 +865,38 @@ impl RasterKernel for Upsample {
 	const INPUTS: usize = 1;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(include_str!("wgsl/effect_upsample.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// Coarser pixels than the input along their x axis, each the average of the input across the span it covers there, `step_x`, `step_y` input texels long, from `count` bilinear samples,
+	/// so a lane far coarser along a motion blur's line than the pixels it starts from takes the box of them rather than single points.
+	#[derive(Clone)]
+	pub struct ResampleAveraged {
+		pub step_x: f32,
+		pub step_y: f32,
+		pub count: u32,
+	}
+}
+
+impl RasterKernel for ResampleAveraged {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_resample_averaged.wgsl"))
+	}
+}
+
+gpu_params! {
+	/// Coarser pixels laid along a motion blur's line sampled finely, by a cubic B-spline along their x axis, the line, and linearly along their y axis,
+	/// so what the blur smeared along the line comes out smooth while what lies across it stays as sharp as their rows hold it.
+	#[derive(Clone)]
+	pub struct UpsampleAlong {}
+}
+
+impl RasterKernel for UpsampleAlong {
+	const INPUTS: usize = 1;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(include_str!("wgsl/effect_upsample_along.wgsl"))
 	}
 }
 

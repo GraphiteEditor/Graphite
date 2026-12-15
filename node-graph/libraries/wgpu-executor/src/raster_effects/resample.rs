@@ -37,8 +37,19 @@ impl EffectsPass<'_> {
 
 	/// Smears the content along a line `distance` long at `angle` degrees, by two shears around a box, with the shears anchored at the content's origin so they move with it.
 	pub(super) fn motion_blur(&mut self, angle: f64, distance: f64, gamma: bool) -> Result<(), NodeError> {
-		let Some(shear) = MotionBlurShear::new(angle, distance, self.lengths_to_pixels, self.content_origin) else {
-			return Ok(());
+		let shear = match self.motion_box {
+			// A lane laid along the line averages a box along its x axis, as long as the blur's, centered on each pixel
+			Some(length) => MotionBlurShear {
+				vertical: false,
+				slope: 0.,
+				length: length - 1.,
+				phase: 0.,
+				lean: 0.,
+			},
+			None => match MotionBlurShear::new(angle, distance, self.lengths_to_pixels, self.content_origin) {
+				Some(shear) => shear,
+				None => return Ok(()),
+			},
 		};
 
 		self.resample(gamma, |pass, image| {

@@ -1,13 +1,13 @@
 //! Resolves an effects group at the output's full resolution over the pixels it shows, when the effects read from more pixels around them than fit at that resolution.
 
-use super::EffectsPass;
+use super::{EffectsPass, Sampling};
 use crate::WgpuPipelineCache;
 use core_types::NodeError;
 use core_types::blending::BlendMode;
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::effects::{bevel_span, grow_and_tent};
 use graphic_types::masks::feather_parts;
-use graphic_types::resampling::EffectFrame;
+use graphic_types::resampling::{EffectFrame, MotionBlurShear};
 use graphic_types::{BevelTechnique, EffectOperation, GlowSource, GlowTechnique, Graphic};
 use raster_kernels::adjustments::preserves_alpha;
 use raster_types::{GPU, Raster};
@@ -32,6 +32,9 @@ const TEXELS_PER_FIELD_SOFTENING: f64 = 8.;
 
 /// How many of its pixels a lane's result reaches past what's read of it, for the smooth sampling onto finer pixels to read.
 const SAMPLING_SUPPORT: f64 = 3.;
+
+/// How many pixels across a motion blur's length a lane laid along its line holds, whose box averages them and which the fine pixels sample smoothly along the line.
+const TEXELS_PER_MOTION_LENGTH: f64 = 128.;
 
 /// The fields a pass records, each with its kind, in the order it reads them.
 pub(super) type Fields = Vec<(FieldKind, Raster<GPU>)>;
@@ -160,6 +163,8 @@ struct LanePlan {
 	fine_to_lane: DAffine2,
 	/// Whether it records the fields its last effect reads.
 	records: bool,
+	/// For a lane carrying out only a motion blur, laid along its line with its x axis, the length of the blur's box in its pixels.
+	motion_box: Option<f64>,
 }
 
 /// What's read of the result of one of the effects carried out in a lane: over which of the fine pixels, how coarse it may be, and whether it's the fields the effect reads or its images.
@@ -210,16 +215,24 @@ impl<'a, 'p> Resolved<'a, 'p> {
 		let mut lanes: Vec<Lane<'a>> = Vec::with_capacity(plans.len());
 		for plan in plans {
 			let fine_to_lane = plan.fine_to_lane;
-			let scale = fine_to_lane.matrix2.determinant().abs().sqrt();
+			let lengths_to_pixels = fine_to_lane.matrix2 * fine.lengths_to_pixels;
 			let mut pass = match plan.start.checked_sub(1).and_then(|before| lanes.iter().find(|lane| lane.plan.end == before)) {
-				Some(source) => source.pass.resampled(plan.size, source.plan.fine_to_lane * fine_to_lane.inverse(), fine.lengths_to_pixels * scale)?,
+				Some(source) => {
+					let sampling = match (plan.motion_box, source.plan.motion_box) {
+						(Some(_), _) => Sampling::IntoLine,
+						(None, Some(_)) => Sampling::OutOfLine,
+						(None, None) => Sampling::Smooth,
+					};
+					source.pass.resampled(plan.size, source.plan.fine_to_lane * fine_to_lane.inverse(), lengths_to_pixels, sampling)?
+				}
 				None => {
 					let content = (grid.render_content)(plan.size, fine_to_lane)?;
-					EffectsPass::from_premultiplied(content, fill, fine.lengths_to_pixels * scale, pipeline)?
+					EffectsPass::from_premultiplied(content, fill, lengths_to_pixels, pipeline)?
 				}
 			}
 			.with_content_origin(fine_to_lane.transform_point2(fine.content_origin))
 			.with_frame(fine.frame.map(|frame| frame.placed(fine_to_lane)));
+			pass.motion_box = plan.motion_box;
 
 			let render_paint = &mut *grid.render_paint;
 			let mut render_lane_paint = |index: usize, paint: &Graphic| render_paint(plan.size, fine_to_lane, index, paint);
@@ -330,7 +343,8 @@ impl<'a, 'p> Resolved<'a, 'p> {
 			return Ok(());
 		};
 		let fine = &self.fine;
-		let resampled = lane.pass.resampled(fine.size, lane.plan.fine_to_lane, fine.lengths_to_pixels)?;
+		let sampling = if lane.plan.motion_box.is_some() { Sampling::OutOfLine } else { Sampling::Smooth };
+		let resampled = lane.pass.resampled(fine.size, lane.plan.fine_to_lane, fine.lengths_to_pixels, sampling)?;
 		self.fine = resampled.with_content_origin(fine.content_origin).with_frame(fine.frame);
 		self.margin = self.full_margin;
 		Ok(())
@@ -385,16 +399,34 @@ fn plan_lanes(operations: &[EffectOperation], routes: &[Route], fine: &EffectsPa
 	let grow = |region: [DVec2; 2], by: f64| [(region[0] - by).max(clip[0]), (region[1] + by).min(clip[1])];
 	let mut plans = Vec::new();
 	while let Some((end, wanted)) = requests.pop_last() {
+		// A long motion blur is carried out alone, along its line, from the images before it averaged along the line onto its pixels
+		if let Some(plan) = motion_lane(&operations[end], end, fine, wanted, clip, budget) {
+			if end > 0 {
+				let (to_fine, size) = (plan.fine_to_lane.inverse(), plan.size.as_dvec2());
+				let corners = [DVec2::ZERO, DVec2::new(size.x, 0.), DVec2::new(0., size.y), size].map(|corner| to_fine.transform_point2(corner));
+				let covered = [corners.into_iter().fold(DVec2::INFINITY, DVec2::min), corners.into_iter().fold(DVec2::NEG_INFINITY, DVec2::max)];
+				let images = Request {
+					region: [covered[0].max(clip[0]), covered[1].min(clip[1])],
+					scale: blur_scale(end - 1),
+					records: false,
+					images: true,
+				};
+				add(&mut requests, end - 1, images);
+			}
+			plans.push(plan);
+			continue;
+		}
+
 		// A scale between powers of two of the fine pixels' rounds up to the finer, so the lanes of the parts of a view rendered as separate regions line up
 		let mut wanted_scale = 2_f64.powf(wanted.scale.min(1.).log2().ceil());
 		let pixels = if wanted.images { budget.images } else { budget.fields };
 
-		// It starts after the last effect before its end that a lane of its own carries out: one that softens enough to be carried out at half its scale or coarser,
+		// It starts after the last effect before its end that a lane of its own carries out: one that softens enough to be carried out at half its scale or coarser, a long motion blur,
 		// or one whose result depends on the size of the pixels it's carried out on beyond sampling it more coarsely, which then holds it to full resolution
 		let mut start = 0;
 		for index in (1..=end).rev() {
 			let before = &operations[index - 1];
-			if blur_scale(index - 1) <= wanted_scale / 2. {
+			if blur_scale(index - 1) <= wanted_scale / 2. || motion_line(before, fine).is_some() {
 				start = index;
 				break;
 			}
@@ -442,11 +474,71 @@ fn plan_lanes(operations: &[EffectOperation], routes: &[Route], fine: &EffectsPa
 			size,
 			fine_to_lane,
 			records: wanted.records,
+			motion_box: None,
 		});
 	}
 
 	plans.reverse();
 	plans
+}
+
+/// The direction of a motion blur's line among the `pass`'s pixels and the length of its box along it, in those pixels,
+/// when the box spans more than a lane laid along the line needs pixels to hold it, so such a lane would be coarser along the line than the pass.
+fn motion_line(operation: &EffectOperation, pass: &EffectsPass) -> Option<(DVec2, f64)> {
+	let EffectOperation::MotionBlur { angle, distance, .. } = *operation else { return None };
+	let shear = MotionBlurShear::new(angle, distance, pass.lengths_to_pixels, pass.content_origin)?;
+
+	let radians = angle.to_radians();
+	let along = (pass.lengths_to_pixels * DVec2::new(radians.cos(), -radians.sin())).try_normalize()?;
+	// The box spans the shear's along its major axis, which the line crosses at a slant
+	let major = if shear.vertical { along.y } else { along.x }.abs();
+	let [box_start, box_end] = shear.box_span();
+	let length = (box_end - box_start) / major;
+	(length > TEXELS_PER_MOTION_LENGTH).then_some((along, length))
+}
+
+/// The lane carrying out only the long motion blur `operation` at `end`, laid along its line with its x axis: as coarse along the line as its box lets it be, and as fine across it as `wanted` asks,
+/// covering what's read of it and what the box reaches back along the line, within the `clip` region and the `budget`.
+fn motion_lane(operation: &EffectOperation, end: usize, fine: &EffectsPass, wanted: Request, clip: [DVec2; 2], budget: Budget) -> Option<LanePlan> {
+	let (along, length) = motion_line(operation, fine)?;
+	let across = along.perp();
+
+	// Its rows line up with whole fine pixels, so a line along an axis keeps what lies across it as it is, and with the same ones in every region of a view rendered separately
+	let anchor = fine.content_origin.round();
+	let onto_line = DMat2::from_cols(DVec2::new(along.x, across.x), DVec2::new(along.y, across.y));
+	let span = |[min, max]: [DVec2; 2]| {
+		let corners = [min, DVec2::new(max.x, min.y), DVec2::new(min.x, max.y), max].map(|corner| onto_line * (corner - anchor));
+		[corners.into_iter().fold(DVec2::INFINITY, DVec2::min), corners.into_iter().fold(DVec2::NEG_INFINITY, DVec2::max)]
+	};
+	let [read_min, read_max] = span(wanted.region);
+	let [clip_min, clip_max] = span(clip);
+
+	// Powers of two of the fine pixels, finer than asked, so the lanes of the parts of a view rendered as separate regions line up
+	let power_of_two = |scale: f64| 2_f64.powf(scale.min(1.).log2().ceil());
+	let mut scale = DVec2::new(power_of_two(TEXELS_PER_MOTION_LENGTH / length), power_of_two(wanted.scale));
+	let reach = DVec2::new(length / 2., 0.) + SAMPLING_SUPPORT / scale;
+	let (min, max) = ((read_min - reach).max(clip_min), (read_max + reach).min(clip_max));
+	let extent = (max - min).max(DVec2::ONE);
+
+	let pixels = (extent * scale).element_product();
+	if pixels > budget.images {
+		scale *= (budget.images / pixels).sqrt();
+	}
+	scale *= (budget.side as f64 / (extent * scale).max_element()).min(1.);
+
+	let start = (min * scale).floor() / scale;
+	let size = ((max - start) * scale).ceil().max(DVec2::ONE).as_uvec2().min(UVec2::splat(budget.side));
+	let matrix2 = DMat2::from_diagonal(scale) * onto_line;
+	let fine_to_lane = DAffine2::from_mat2_translation(matrix2, -(matrix2 * anchor) - start * scale);
+
+	Some(LanePlan {
+		start: end,
+		end,
+		size,
+		fine_to_lane,
+		records: false,
+		motion_box: Some(length * scale.x),
+	})
 }
 
 /// The route each of the `operations` takes onto the `fine` pass's pixels, with the `margin` around those shown.

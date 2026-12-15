@@ -1248,6 +1248,39 @@ mod tests {
 	}
 
 	#[test]
+	fn a_long_motion_blur_is_resolved_along_its_line() {
+		futures::executor::block_on(async {
+			let Some(executor) = WgpuExecutor::new().await else { return };
+			let pipeline = WgpuPipelineCache::default();
+			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
+
+			// A view four document pixels right of the content's edge at 64 pixels to a document pixel, and the content around it as far as the blur reaches at 8
+			let content = LeftHalfPlane(executor.clone());
+			let (min, max) = (DVec2::new(3.5, 0.), DVec2::new(4.5, 1.));
+			let context = |footprint: Footprint| OwnedContextImpl::default().with_footprint(footprint).into_context();
+			let mut fine = content.eval(&context(view(min, max, 64.))).value().unwrap();
+			let coarse = content.eval(&context(view(min - 12., max + 12., 8.))).value().unwrap();
+			let motion_blur = EffectOperation::MotionBlur {
+				angle: 0.,
+				distance: 20.,
+				gamma: false,
+			};
+			stamp_effect(&mut fine, Effect::new(&motion_blur));
+
+			let resolved = resolve_raster_effects(fine, &coarse, &pipeline).unwrap();
+			assert_eq!(resolved.element().size(), UVec2::splat(64), "only the view, at its own resolution");
+
+			// Smeared 20 document pixels along x, the edge fades evenly across them, by a twentieth for each document pixel from it
+			let raster: Raster<CPU> = resolved.element().clone().convert(Footprint::DEFAULT, executor.clone()).await;
+			for x in 0..64 {
+				let expected = (10. - (min.x + (x as f64 + 0.5) / 64.)) / 20.;
+				let alpha = raster.data[(32 * 64 + x) as usize].a() as f64;
+				assert!((alpha - expected).abs() < 2. / 255., "{alpha} at pixel {x}, rather than {expected}");
+			}
+		});
+	}
+
+	#[test]
 	fn paint_overlay_multiplies_a_color_into_the_content() {
 		let image_color = Color::from_rgbaf32_unchecked(0.7, 0.6, 0.5, 0.4);
 

@@ -134,6 +134,17 @@ pub fn resolve_raster_effects(fine: Item<Raster<GPU>>, coarse: &Item<Raster<GPU>
 			raster: coarse_raster,
 			output_to_texel: to_coarse * fine_to_target.inverse(),
 		};
+		// Pixels laid along a motion blur's line, longer along it than across and than the content's, average what each spans along it, as Vello's coverage does
+		let along = input.output_to_texel.matrix2.x_axis;
+		if along.length() > input.output_to_texel.matrix2.y_axis.length().max(1.) {
+			let kernel = EffectEncodeAveraged {
+				amount: 1.,
+				step_x: along.x as f32,
+				step_y: along.y as f32,
+				count: along.length().ceil().min(MAX_LINE_SAMPLES) as u32,
+			};
+			return run_raster_kernel(&kernel, vec![input], size, pipeline);
+		}
 		run_raster_kernel(&EffectEncode { amount: 1. }, vec![input], size, pipeline)
 	};
 
@@ -357,6 +368,8 @@ pub struct EffectsPass<'a> {
 	recording: RefCell<Option<Fields>>,
 	/// The fields recorded by a pass over coarser pixels, which this one takes in place of those reaching farther than it can trust, while carrying out the same effect.
 	replay: Option<Replay>,
+	/// The length, in these pixels along their x axis, of the box of the motion blur that a lane laid along its line carries out in place of the blur's own measure.
+	pub(super) motion_box: Option<f64>,
 }
 
 impl<'a> EffectsPass<'a> {
@@ -416,6 +429,7 @@ impl<'a> EffectsPass<'a> {
 			fill,
 			recording: RefCell::new(None),
 			replay: None,
+			motion_box: None,
 		}
 	}
 
@@ -1108,14 +1122,14 @@ impl<'a> EffectsPass<'a> {
 
 	/// The coarser `image` sampled smoothly over these pixels, which `to_coarse` places among its texels.
 	fn upsample(&self, image: &Raster<GPU>, to_coarse: DAffine2) -> Result<Raster<GPU>, NodeError> {
-		upsample_onto(image, to_coarse, self.size, self.pipeline)
+		upsample_onto(image, to_coarse, self.size, Sampling::Smooth, self.pipeline)
 	}
 
 	/// The pass over pixels of `size`, whose pixels `lengths_to_pixels` maps the effects' lengths onto, holding this one's images sampled smoothly onto them,
-	/// with `to_self` placing them among this one's pixels, as far through the effects as this one is.
+	/// with `to_self` placing them among this one's pixels, by the `sampling`, as far through the effects as this one is.
 	/// Its content's origin and frame are left for the caller to place.
-	fn resampled(&self, size: UVec2, to_self: DAffine2, lengths_to_pixels: DMat2) -> Result<Self, NodeError> {
-		let sample = |image: &Raster<GPU>| upsample_onto(image, to_self, size, self.pipeline);
+	fn resampled(&self, size: UVec2, to_self: DAffine2, lengths_to_pixels: DMat2, sampling: Sampling) -> Result<Self, NodeError> {
+		let sample = |image: &Raster<GPU>| upsample_onto(image, to_self, size, sampling, self.pipeline);
 		let full = sample(&self.full)?;
 		let filled = self.filled.as_ref().map(sample).transpose()?;
 		let mut pass = Self::with_images(full, filled, self.fill, size, lengths_to_pixels, self.pipeline);
@@ -1312,15 +1326,42 @@ impl<'a> EffectsPass<'a> {
 	}
 }
 
-/// The `image` sampled smoothly onto pixels of `size`, with `to_image` placing them among its pixels, or taken as it is when they line up with its pixels.
-fn upsample_onto(image: &Raster<GPU>, to_image: DAffine2, size: UVec2, pipeline: &WgpuPipelineCache) -> Result<Raster<GPU>, NodeError> {
+/// How an image is sampled onto other pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sampling {
+	/// Smoothly, by a cubic B-spline.
+	Smooth,
+	/// Onto pixels laid along a motion blur's line, along which each may span many of the image's: averaged across what each spans along it.
+	IntoLine,
+	/// From pixels laid along a motion blur's line: smoothly along the line, and linearly across it, keeping what lies across it sharp.
+	OutOfLine,
+}
+
+/// The most samples an image sampled into pixels laid along a motion blur's line averages along it for each.
+const MAX_LINE_SAMPLES: f64 = 256.;
+
+/// The `image` sampled onto pixels of `size` by the `sampling`, with `to_image` placing them among its pixels, or taken as it is when they line up with its pixels.
+fn upsample_onto(image: &Raster<GPU>, to_image: DAffine2, size: UVec2, sampling: Sampling, pipeline: &WgpuPipelineCache) -> Result<Raster<GPU>, NodeError> {
 	let input = RasterKernelInput {
 		raster: image,
 		output_to_texel: to_image,
 	};
 	// Pixels lined up with the image's, as a region resolved for reaching far past what it shows at full resolution has them, are taken as they are
-	match to_image.matrix2 == DMat2::IDENTITY && to_image.translation == to_image.translation.round() {
-		true => run_raster_kernel(&Shift {}, vec![input], size, pipeline),
-		false => run_raster_kernel(&Upsample {}, vec![input], size, pipeline),
+	if to_image.matrix2 == DMat2::IDENTITY && to_image.translation == to_image.translation.round() {
+		return run_raster_kernel(&Shift {}, vec![input], size, pipeline);
+	}
+
+	let along = to_image.matrix2.x_axis;
+	match sampling {
+		Sampling::IntoLine if along.length() > 1. => {
+			let kernel = ResampleAveraged {
+				step_x: along.x as f32,
+				step_y: along.y as f32,
+				count: along.length().ceil().min(MAX_LINE_SAMPLES) as u32,
+			};
+			run_raster_kernel(&kernel, vec![input], size, pipeline)
+		}
+		Sampling::OutOfLine => run_raster_kernel(&UpsampleAlong {}, vec![input], size, pipeline),
+		_ => run_raster_kernel(&Upsample {}, vec![input], size, pipeline),
 	}
 }
