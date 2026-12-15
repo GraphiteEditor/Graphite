@@ -7,8 +7,6 @@ use graphic_types::effects::{EffectCapture, GRADIENT_TABLE_SIZE, GlowFill};
 pub(super) enum OutlineBandColors {
 	/// The markup of a drawn paint.
 	Drawn(String),
-	/// A drawn paint that embedding its markup as an image can't draw whole, which the GPU's map gives.
-	DrawnOnGpu,
 	ContourGradient(GlowFill),
 	/// The primitive holding the colors, once made.
 	Made(String),
@@ -20,10 +18,6 @@ impl SvgFilterPrimitives {
 		let made = match colors {
 			OutlineBandColors::Made(made) => return made.clone(),
 			OutlineBandColors::Drawn(markup) => self.paint_image(markup, region),
-			OutlineBandColors::DrawnOnGpu => self.map(EffectCapture {
-				index,
-				plane: EffectCapture::DRAWN_PAINT_PLANE,
-			}),
 			OutlineBandColors::ContourGradient(gradient) => {
 				let positions = self.map(EffectCapture { index, plane: 2 });
 				self.contour_gradient_colors(&positions, gradient)

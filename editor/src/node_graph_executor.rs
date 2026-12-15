@@ -88,8 +88,7 @@ impl EvaluationErrors {
 
 impl std::fmt::Display for EvaluationErrors {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		// The alternate form spells out an error's chain of causes
-		let messages: Vec<_> = self.iter().map(|(error, _)| format!("{error:#}")).collect();
+		let messages: Vec<_> = self.iter().map(|(error, _)| error.to_string()).collect();
 		write!(f, "{}", messages.join("\n"))
 	}
 }
