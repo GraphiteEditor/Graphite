@@ -19,6 +19,17 @@ pub type RenderPaint<'p> = dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, Nod
 /// placed by the given map from the fine pixels into its own.
 pub type RenderContent<'p> = dyn FnMut(UVec2, DAffine2) -> Result<Raster<GPU>, NodeError> + 'p;
 
+/// Renders each of the effects' drawn paints, by its index among them, into a straight-alpha raster of the given size,
+/// placed by the given map from the fine pixels into its own.
+pub type RenderPaintOver<'p> = dyn FnMut(UVec2, DAffine2, usize, &Graphic) -> Result<Raster<GPU>, NodeError> + 'p;
+
+/// How many pixels across a blur's standard deviation a lane carrying it out holds, so the blur's result, sampled smoothly onto finer pixels, comes out as at full resolution.
+/// The same as a shadow's or glow's fields hold across their softening.
+const TEXELS_PER_SOFTENING: f64 = 4.;
+
+/// How many of its pixels a lane's result reaches past what's read of it, for the smooth sampling onto finer pixels to read.
+const SAMPLING_SUPPORT: f64 = 3.;
+
 /// The fields a pass records, each with its kind, in the order it reads them.
 pub(super) type Fields = Vec<(FieldKind, Raster<GPU>)>;
 
@@ -57,15 +68,10 @@ impl Replay {
 	}
 }
 
-/// The coarse pixels holding everything an effects group's effects read, which only the effects that change the content itself, or that cast from it once one has, need.
+/// The coarse pixels holding everything an effects group's effects read, placed among the fine ones by [`FineGrid::to_coarse`].
+/// They bound the region the lanes carrying out the effects reaching past the fine pixels cover, and the most pixels a lane can have.
 pub struct CoarseGrid {
 	pub size: UVec2,
-	/// Maps the effects' lengths onto these pixels.
-	pub lengths_to_pixels: DMat2,
-	/// Where the content's origin lies among these pixels.
-	pub content_origin: DVec2,
-	/// The content's extent among these pixels.
-	pub frame: Option<EffectFrame>,
 }
 
 /// The pixels an effects group shows, at the output's full resolution, for when the pixels its effects read from are coarser.
@@ -86,8 +92,7 @@ pub struct FineGrid<'p> {
 	pub max_pixels: f64,
 	/// The widest side the pixels a shadow or glow is cast over can have.
 	pub max_side: u32,
-	/// Renders each of the effects' drawn paints over these pixels.
-	pub render_paint: &'p mut RenderPaint<'p>,
+	pub render_paint: &'p mut RenderPaintOver<'p>,
 	pub render_content: &'p mut RenderContent<'p>,
 }
 
@@ -99,34 +104,79 @@ enum Route {
 	/// A shadow, glow, satin, outline, or bevel reaching farther, cast from the content's own coverage, so its fields are cast over pixels of its own,
 	/// as coarse as its softening lets them be, from the content rendered there.
 	OwnField,
-	/// A shadow, glow, satin, outline, or bevel reaching farther, cast from content an effect before it changed the coverage of, so its fields are cast over the coarse pixels.
+	/// A shadow, glow, satin, outline, or bevel reaching farther, cast from content an effect before it changed the coverage of, so its fields are cast over a lane's pixels.
 	CoarseField,
-	/// Any other effect reaching farther, carried out only on the coarse pixels, leaving the fine images as the coarse ones sampled finely, as soft as the coarse pixels make them.
+	/// Any other effect reaching farther, carried out only on a lane's pixels, leaving the fine images as the lane's sampled finely, as soft as the lane's pixels make them.
 	Coarse,
 }
 
 /// The effects of a group carried out over the fine pixels it shows, which give the result, each by its [`Route`].
 /// A shadow, glow, satin, outline, or bevel takes the fields reaching farther than the fine pixels can trust from coarser ones, sampled smoothly,
 /// so the content's edges, and the sharp edges, contours, grain, and paints of what it casts, all come out at full resolution.
-/// The coarse pixels, holding everything the effects read, are rendered and kept in step only as far as an effect still needs them.
+/// What the fine pixels take from coarser ones comes from [`Lane`]s, each over only the pixels read of it, as coarse as what reads it lets it be.
 pub(super) struct Resolved<'a, 'p> {
 	pipeline: &'a WgpuPipelineCache,
-	coarse: Option<EffectsPass<'a>>,
 	fine: EffectsPass<'a>,
-	to_coarse: DAffine2,
 	routes: Vec<Route>,
-	/// How many of the effects the coarse pixels are kept in step through.
-	coarse_through: usize,
+	lanes: Vec<Lane<'a>>,
+	/// The last effect the fine pixels take from a lane, before which they carry out none.
+	last_coarse: Option<usize>,
 	/// The index of the next effect.
 	next: usize,
-	/// How many of the effects' drawn paints have been rendered before the next effect.
-	drawn_paints: usize,
+	/// How far the margin around the pixels shown reaches, in the fine pixels.
+	full_margin: f64,
 	/// How far the effects carried out on the fine pixels can still reach into their margin, in those pixels, before reading past it.
 	margin: f64,
 	max_pixels: f64,
 	max_side: u32,
-	render_paint: &'p mut RenderPaint<'p>,
+	render_paint: &'p mut RenderPaintOver<'p>,
 	render_content: &'p mut RenderContent<'p>,
+}
+
+/// A run of the effects carried out over coarser pixels than the fine ones, covering only what the fine pixels, or a later lane, read of its result,
+/// as coarse as the softest of what reads it lets it be, and starting from the content or from an earlier lane's result sampled onto its pixels.
+struct Lane<'a> {
+	plan: LanePlan,
+	/// The images after its last effect.
+	pass: EffectsPass<'a>,
+	/// The fields its last effect read, when the fine pixels resolve that effect from them.
+	fields: Option<Fields>,
+}
+
+/// Where a [`Lane`] lies and which of the effects it carries out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LanePlan {
+	/// The first of the effects it carries out.
+	start: usize,
+	/// The last of the effects it carries out, whose result or fields are read.
+	end: usize,
+	size: UVec2,
+	/// Places the fine pixels among the lane's.
+	fine_to_lane: DAffine2,
+	/// Whether it records the fields its last effect reads.
+	records: bool,
+}
+
+/// What's read of the result of one of the effects carried out in a lane: over which of the fine pixels, how coarse it may be, and whether it's the fields the effect reads or its images.
+#[derive(Clone, Copy, Debug)]
+struct Request {
+	/// The corners of the region read, in the fine pixels.
+	region: [DVec2; 2],
+	/// The most of its pixels a fine pixel may span, as one over the fine pixels they span.
+	scale: f64,
+	records: bool,
+	images: bool,
+}
+
+impl Request {
+	fn merge(self, other: Request) -> Request {
+		Request {
+			region: [self.region[0].min(other.region[0]), self.region[1].max(other.region[1])],
+			scale: self.scale.max(other.scale),
+			records: self.records || other.records,
+			images: self.images || other.images,
+		}
+	}
 }
 
 impl<'a, 'p> Resolved<'a, 'p> {
@@ -135,29 +185,56 @@ impl<'a, 'p> Resolved<'a, 'p> {
 			.with_content_origin(grid.content_origin)
 			.with_frame(grid.frame);
 		let routes = routes(operations, &fine, grid.margin);
-		let coarse_through = routes.iter().rposition(|route| matches!(route, Route::CoarseField | Route::Coarse)).map_or(0, |index| index + 1);
+		let last_coarse = routes.iter().rposition(|route| *route == Route::Coarse);
 
-		// Rendered only if an effect needs it
-		let coarse = match coarse_through > 0 {
-			true => {
-				let content = (grid.render_content)(coarse.size, grid.to_coarse)?;
-				let pass = EffectsPass::from_premultiplied(content, fill, coarse.lengths_to_pixels, pipeline)?
-					.with_content_origin(coarse.content_origin)
-					.with_frame(coarse.frame);
-				Some(pass)
-			}
-			false => None,
+		// The region the coarse pixels cover bounds every lane's, and their count the pixels of a lane whose images are read
+		let to_fine = grid.to_coarse.inverse();
+		let coarse_corners = [DVec2::ZERO, DVec2::new(coarse.size.x as f64, 0.), DVec2::new(0., coarse.size.y as f64), coarse.size.as_dvec2()].map(|corner| to_fine.transform_point2(corner));
+		let clip = [
+			coarse_corners.into_iter().fold(DVec2::INFINITY, DVec2::min),
+			coarse_corners.into_iter().fold(DVec2::NEG_INFINITY, DVec2::max),
+		];
+		let budget = Budget {
+			images: coarse.size.as_dvec2().element_product().max(grid.max_pixels),
+			fields: grid.max_pixels,
+			side: grid.max_side,
 		};
+		let plans = plan_lanes(operations, &routes, &fine, last_coarse, clip, budget);
+
+		// Each starts from the content rendered over its pixels, or from the lane before it, which comes before it in the plans
+		let mut lanes: Vec<Lane<'a>> = Vec::with_capacity(plans.len());
+		for plan in plans {
+			let fine_to_lane = plan.fine_to_lane;
+			let scale = fine_to_lane.matrix2.determinant().abs().sqrt();
+			let mut pass = match plan.start.checked_sub(1).and_then(|before| lanes.iter().find(|lane| lane.plan.end == before)) {
+				Some(source) => source.pass.resampled(plan.size, source.plan.fine_to_lane * fine_to_lane.inverse(), fine.lengths_to_pixels * scale)?,
+				None => {
+					let content = (grid.render_content)(plan.size, fine_to_lane)?;
+					EffectsPass::from_premultiplied(content, fill, fine.lengths_to_pixels * scale, pipeline)?
+				}
+			}
+			.with_content_origin(fine_to_lane.transform_point2(fine.content_origin))
+			.with_frame(fine.frame.map(|frame| frame.placed(fine_to_lane)));
+
+			let render_paint = &mut *grid.render_paint;
+			let mut render_lane_paint = |index: usize, paint: &Graphic| render_paint(plan.size, fine_to_lane, index, paint);
+			for (index, operation) in operations.iter().enumerate().take(plan.end + 1).skip(plan.start) {
+				*pass.recording.borrow_mut() = (plan.records && index == plan.end).then(Vec::new);
+				pass.apply(operation, &mut render_lane_paint)?;
+			}
+			let fields = pass.recording.take();
+
+			lanes.push(Lane { plan, pass, fields });
+		}
 
 		Ok(Self {
 			pipeline,
-			coarse,
 			fine,
-			to_coarse: grid.to_coarse,
 			routes,
-			coarse_through,
+			lanes,
+			last_coarse,
 			next: 0,
-			drawn_paints: 0,
+			full_margin: grid.margin,
 			margin: grid.margin,
 			max_pixels: grid.max_pixels,
 			max_side: grid.max_side,
@@ -166,21 +243,15 @@ impl<'a, 'p> Resolved<'a, 'p> {
 		})
 	}
 
-	/// Carries out the next effect, with `render_paint` rendering each drawn paint over the coarse pixels.
-	pub(super) fn apply(&mut self, operation: &EffectOperation, render_paint: &mut RenderPaint) -> Result<(), NodeError> {
+	/// Carries out the next effect.
+	pub(super) fn apply(&mut self, operation: &EffectOperation) -> Result<(), NodeError> {
 		let index = self.next;
 		self.next += 1;
 		let route = self.routes[index];
 
-		// Kept in step for the effects after it that need the coarse pixels, recording the fields it reads if the fine pixels resolve it from them
-		let mut coarse_fields = None;
-		if index < self.coarse_through
-			&& let Some(coarse) = &mut self.coarse
-		{
-			coarse.drawn_paints = self.drawn_paints;
-			*coarse.recording.borrow_mut() = (route == Route::CoarseField).then(Vec::new);
-			coarse.apply(operation, render_paint)?;
-			coarse_fields = coarse.recording.take();
+		// What the fine pixels hold before the last effect they take from a lane is replaced by it
+		if self.last_coarse.is_some_and(|last| index < last) {
+			return Ok(());
 		}
 
 		let replay = match route {
@@ -191,24 +262,19 @@ impl<'a, 'p> Resolved<'a, 'p> {
 				None
 			}
 			Route::OwnField => Some(self.own_fields(operation)?),
-			Route::CoarseField => coarse_fields.map(|fields| (fields, self.to_coarse)),
-			Route::Coarse => {
-				if let Some(coarse) = &self.coarse {
-					self.drawn_paints = coarse.drawn_paints;
-				}
-				return self.take_coarse();
-			}
+			Route::CoarseField => self.lane_ending(index).and_then(|lane| Some((lane.fields.take()?, lane.plan.fine_to_lane))),
+			Route::Coarse => return self.take_lane(index),
 		};
 
-		self.fine.drawn_paints = self.drawn_paints;
 		self.fine.replay = replay.map(|(fields, to_coarse)| Replay {
 			fields: RefCell::new(fields),
 			to_coarse,
 			trust: self.margin / 2.,
 		});
-		let result = self.fine.apply(operation, self.render_paint);
+		let size = self.fine.size;
+		let render_paint = &mut *self.render_paint;
+		let result = self.fine.apply(operation, &mut |index, paint| render_paint(size, DAffine2::IDENTITY, index, paint));
 		self.fine.replay = None;
-		self.drawn_paints = self.fine.drawn_paints;
 		result
 	}
 
@@ -222,6 +288,10 @@ impl<'a, 'p> Resolved<'a, 'p> {
 		self.fine.finish()
 	}
 
+	fn lane_ending(&mut self, index: usize) -> Option<&mut Lane<'a>> {
+		self.lanes.iter_mut().find(|lane| lane.plan.end == index)
+	}
+
 	/// The fields a shadow, glow, satin, outline, or bevel reads, cast over pixels of its own reaching as far past the fine pixels as it does,
 	/// as coarse as its softening lets them be without showing and as the most pixels they can have makes them, with the map from the fine pixels into them.
 	fn own_fields(&mut self, operation: &EffectOperation) -> Result<(Fields, DAffine2), NodeError> {
@@ -230,7 +300,7 @@ impl<'a, 'p> Resolved<'a, 'p> {
 		let extent = fine.size.as_dvec2() + 2. * reach;
 
 		// A field softened across some pixels shows nothing finer than a quarter of that, which its pixels may be as wide as
-		let pixel = (softening(operation, fine) / 4.)
+		let pixel = (softening(operation, fine) / TEXELS_PER_SOFTENING)
 			.max((extent.x * extent.y / self.max_pixels).sqrt())
 			.max(extent.max_element() / self.max_side as f64)
 			.max(1.);
@@ -249,22 +319,135 @@ impl<'a, 'p> Resolved<'a, 'p> {
 		Ok((fields, fine_to_field))
 	}
 
-	/// Leaves the fine images as the coarse ones sampled finely.
-	fn take_coarse(&mut self) -> Result<(), NodeError> {
-		let Some(coarse) = &self.coarse else { return Ok(()) };
-		let (fine, to_coarse) = (&mut self.fine, self.to_coarse);
-		fine.adjustments.clear();
-		fine.full = fine.upsample(&coarse.full, to_coarse)?;
-		fine.filled = coarse.filled.as_ref().map(|filled| fine.upsample(filled, to_coarse)).transpose()?;
-		fine.beneath = (coarse.beneath.iter())
-			.map(|(blend_mode, layer)| Ok((*blend_mode, fine.upsample(layer, to_coarse)?)))
-			.collect::<Result<_, NodeError>>()?;
+	/// Leaves the fine images as those of the lane ending with the effect at `index` sampled finely, which the whole of the fine pixels can trust again.
+	fn take_lane(&mut self, index: usize) -> Result<(), NodeError> {
+		let Some(lane) = self.lanes.iter().find(|lane| lane.plan.end == index) else {
+			return Ok(());
+		};
+		let fine = &self.fine;
+		let resampled = lane.pass.resampled(fine.size, lane.plan.fine_to_lane, fine.lengths_to_pixels)?;
+		self.fine = resampled.with_content_origin(fine.content_origin).with_frame(fine.frame);
+		self.margin = self.full_margin;
 		Ok(())
 	}
 }
 
+/// The most pixels a lane can have, by what's read of it, and the widest side.
+#[derive(Clone, Copy, Debug)]
+struct Budget {
+	/// For a lane whose images are read, which the fine pixels show as they are.
+	images: f64,
+	/// For a lane only whose fields are read, which the fine pixels refine.
+	fields: f64,
+	side: u32,
+}
+
+/// The lanes the `operations` taking the `routes` onto the `fine` pass's pixels need, each covering no more than the `clip` region of the fine pixels, in the order they're carried out.
+/// They're found from what the fine pixels read, back toward the content: the images of the last effect they take from a lane, and the fields of each effect after it that casts its fields over a lane's pixels.
+/// Each lane carries out every effect before what's read of it back to the content, at the scale of what's read, over the region each effect reaches back from it, within its budget of pixels.
+/// An effect before that ends a lane of its own the lane starts from when it softens enough to be carried out at half that scale or coarser,
+/// or when it changes with the size of the pixels it's carried out on (see [`scales_faithfully`]), which then holds the lane to the fine pixels' scale.
+fn plan_lanes(operations: &[EffectOperation], routes: &[Route], fine: &EffectsPass, last_coarse: Option<usize>, clip: [DVec2; 2], budget: Budget) -> Vec<LanePlan> {
+	let shown = [DVec2::ZERO, fine.size.as_dvec2()];
+	let blur_scale = |index: usize| 1. / (blur_softening(&operations[index], fine) / TEXELS_PER_SOFTENING).max(1.);
+	let field_scale = |index: usize| 1. / (softening(&operations[index], fine) / TEXELS_PER_SOFTENING).max(1.);
+
+	let mut requests = std::collections::BTreeMap::<usize, Request>::new();
+	let add = |requests: &mut std::collections::BTreeMap<usize, Request>, end: usize, request: Request| {
+		requests.entry(end).and_modify(|existing| *existing = existing.merge(request)).or_insert(request);
+	};
+	if let Some(last) = last_coarse {
+		let images = Request {
+			region: shown,
+			scale: blur_scale(last),
+			records: false,
+			images: true,
+		};
+		add(&mut requests, last, images);
+	}
+	for (index, route) in routes.iter().enumerate().skip(last_coarse.map_or(0, |last| last + 1)) {
+		if *route == Route::CoarseField {
+			let fields = Request {
+				region: shown,
+				scale: field_scale(index),
+				records: true,
+				images: false,
+			};
+			add(&mut requests, index, fields);
+		}
+	}
+
+	let grow = |region: [DVec2; 2], by: f64| [(region[0] - by).max(clip[0]), (region[1] + by).min(clip[1])];
+	let mut plans = Vec::new();
+	while let Some((end, wanted)) = requests.pop_last() {
+		// A scale between powers of two of the fine pixels' rounds up to the finer, so the lanes of the parts of a view rendered as separate regions line up
+		let mut wanted_scale = 2_f64.powf(wanted.scale.min(1.).log2().ceil());
+		let pixels = if wanted.images { budget.images } else { budget.fields };
+
+		// It starts after the last effect before its end that a lane of its own carries out: one that softens enough to be carried out at half its scale or coarser,
+		// or one whose result depends on the size of the pixels it's carried out on beyond sampling it more coarsely, which then holds it to full resolution
+		let mut start = 0;
+		for index in (1..=end).rev() {
+			let before = &operations[index - 1];
+			if blur_scale(index - 1) <= wanted_scale / 2. {
+				start = index;
+				break;
+			}
+			if !scales_faithfully(before) && wanted_scale < 1. {
+				wanted_scale = 1.;
+				start = index;
+				break;
+			}
+		}
+
+		// The region the lane covers reaches back from what's read of it by what each effect it carries out reaches, which the scale then bounds by its budget, the second time with the support at that scale
+		let mut scale = wanted_scale;
+		let mut region = wanted.region;
+		for _ in 0..2 {
+			region = grow(wanted.region, SAMPLING_SUPPORT / scale);
+			for operation in operations[start..=end].iter().rev() {
+				region = match operation.reads_beyond_reach(fine.frame.is_some()) {
+					true => clip,
+					false => grow(region, reach_across(operation, fine)),
+				};
+			}
+			let extent = (region[1] - region[0]).max(DVec2::ONE);
+			scale = wanted_scale.min((pixels / extent.element_product()).sqrt()).min(budget.side as f64 / extent.max_element());
+		}
+
+		// Its pixels line up with the content's origin, so a lane moving with the content keeps its sampling
+		let origin = fine.content_origin;
+		let start_corner = origin + ((region[0] - origin) * scale).floor() / scale;
+		let size = ((region[1] - start_corner) * scale).ceil().max(DVec2::ONE).as_uvec2().min(UVec2::splat(budget.side));
+		let fine_to_lane = DAffine2::from_scale(DVec2::splat(scale)) * DAffine2::from_translation(-start_corner);
+
+		if start > 0 {
+			let covered = [start_corner, start_corner + size.as_dvec2() / scale];
+			let images = Request {
+				region: covered,
+				scale: blur_scale(start - 1),
+				records: false,
+				images: true,
+			};
+			add(&mut requests, start - 1, images);
+		}
+		plans.push(LanePlan {
+			start,
+			end,
+			size,
+			fine_to_lane,
+			records: wanted.records,
+		});
+	}
+
+	plans.reverse();
+	plans
+}
+
 /// The route each of the `operations` takes onto the `fine` pass's pixels, with the `margin` around those shown.
+/// The fine pixels take the images of an effect taking the [`Route::Coarse`] whole from a lane, which they can then trust out to their full margin again.
 fn routes(operations: &[EffectOperation], fine: &EffectsPass, margin: f64) -> Vec<Route> {
+	let full_margin = margin;
 	let mut margin = margin;
 	let mut coverage_kept = true;
 
@@ -284,12 +467,40 @@ fn routes(operations: &[EffectOperation], fine: &EffectsPass, margin: f64) -> Ve
 				}
 				(false, true) if coverage_kept => Route::OwnField,
 				(false, true) => Route::CoarseField,
-				(false, false) => Route::Coarse,
+				(false, false) => {
+					margin = full_margin;
+					Route::Coarse
+				}
 			};
 			coverage_kept &= keeps_coverage(operation);
 			route
 		})
 		.collect()
+}
+
+/// Whether the `operation` carried out over coarser pixels gives its result over finer ones sampled more coarsely, but for where its edges fall within a coarse pixel,
+/// so a lane may carry it out more coarsely than its own result is read when what reads the lane softens that away.
+/// Others, like a motion blur clipping what its shears overshoot at sharp edges, change more the larger the pixels are.
+fn scales_faithfully(operation: &EffectOperation) -> bool {
+	operation.changes_nothing()
+		|| casts_from_content(operation)
+		|| matches!(
+			operation,
+			EffectOperation::Blur { .. }
+				| EffectOperation::PaintOverlay { .. }
+				| EffectOperation::Mask { .. }
+				| EffectOperation::Feather { .. }
+				| EffectOperation::MinimumMaximum { .. }
+				| EffectOperation::Adjustment(_)
+		)
+}
+
+/// How many of the `pass`'s pixels the `operation`'s result is softened across along every direction, as a blur's standard deviation, or zero if it may keep anything sharp.
+fn blur_softening(operation: &EffectOperation, pass: &EffectsPass) -> f64 {
+	match *operation {
+		EffectOperation::Blur { radius, .. } if !operation.varies_blur_radius() => radius.max(0.) * pass.lengths_to_pixels.determinant().abs().sqrt(),
+		_ => 0.,
+	}
 }
 
 /// How far the `operation` reaches along either axis of the `pass`'s pixels.

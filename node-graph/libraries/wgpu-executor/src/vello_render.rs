@@ -438,15 +438,11 @@ impl EffectsRenderer for RenderContext<'_> {
 			Some(resolve) => {
 				let fine = resolve.grid;
 				let content = render_content_over(fine.size, fine.view);
-				let mut render_fine_paint = |index: usize, _: &Graphic| render_paint_over(fine.size, fine.view, index);
+				let mut render_fine_paint =
+					|size: UVec2, fine_to_target: glam::DAffine2, index: usize, _: &Graphic| render_paint_over(size, Affine::new(fine_to_target.to_cols_array()) * fine.view, index);
 				let mut render_content = |size: UVec2, fine_to_target: glam::DAffine2| Ok(render_content_over(size, Affine::new(fine_to_target.to_cols_array()) * fine.view));
 
-				let coarse = CoarseGrid {
-					size: grid.size,
-					lengths_to_pixels: grid.lengths_to_pixels,
-					content_origin: grid.content_origin,
-					frame: grid.frame,
-				};
+				let coarse = CoarseGrid { size: grid.size };
 				let fine_grid = FineGrid {
 					content: content.clone(),
 					lengths_to_pixels: fine.lengths_to_pixels,
@@ -459,7 +455,7 @@ impl EffectsRenderer for RenderContext<'_> {
 					render_paint: &mut render_fine_paint,
 					render_content: &mut render_content,
 				};
-				let result = resolve_effects(coarse, fine_grid, effects.operations(), fill, format, &mut render_paint, kernels);
+				let result = resolve_effects(coarse, fine_grid, effects.operations(), fill, format, kernels);
 				(content, result)
 			}
 		};

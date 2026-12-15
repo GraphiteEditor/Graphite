@@ -29,7 +29,7 @@ mod filters;
 mod resample;
 mod resolve;
 
-pub use resolve::{CoarseGrid, FineGrid, RenderContent, RenderPaint};
+pub use resolve::{CoarseGrid, FineGrid, RenderContent, RenderPaint, RenderPaintOver};
 use resolve::{FieldKind, Fields, Replay, Resolved};
 use std::cell::RefCell;
 
@@ -121,8 +121,7 @@ pub fn resolve_raster_effects(fine: Item<Raster<GPU>>, coarse: &Item<Raster<GPU>
 		let texture = executor.render_vello_raster(size, content_to_pixels, &mut draw).map_err(|error| NodeError::new(error.to_string()))?;
 		Ok(Raster::<GPU>::new_gpu(texture))
 	};
-	let mut render_paint = |_: usize, paint: &Graphic| render_paint_over(coarse_grid.size, coarse_grid.content_to_pixels, paint);
-	let mut render_fine_paint = |_: usize, paint: &Graphic| render_paint_over(fine_grid.size, fine_grid.content_to_pixels, paint);
+	let mut render_paint = |size: UVec2, fine_to_target: DAffine2, _: usize, paint: &Graphic| render_paint_over(size, fine_to_target * fine_grid.content_to_pixels, paint);
 
 	// The content as the kernels work with it, sampled from the coarse pixels over any others, which the fine pixels are placed among by the given map
 	let to_coarse = coarse_grid.document_to_pixels() * fine_grid.document_to_pixels().inverse();
@@ -144,12 +143,7 @@ pub fn resolve_raster_effects(fine: Item<Raster<GPU>>, coarse: &Item<Raster<GPU>
 		fine_grid.size,
 		pipeline,
 	)?;
-	let coarse_grid_for_effects = CoarseGrid {
-		size: coarse_grid.size,
-		lengths_to_pixels: coarse_grid.lengths_to_pixels,
-		content_origin: coarse_grid.content_to_pixels.translation,
-		frame: coarse_grid.frame(coarse_transform),
-	};
+	let coarse_grid_for_effects = CoarseGrid { size: coarse_grid.size };
 	let fine_grid_for_effects = FineGrid {
 		content,
 		lengths_to_pixels: fine_grid.lengths_to_pixels,
@@ -159,13 +153,13 @@ pub fn resolve_raster_effects(fine: Item<Raster<GPU>>, coarse: &Item<Raster<GPU>
 		margin: 0.,
 		max_pixels: MAX_FIELD_PIXELS,
 		max_side: MAX_FRAME_SIDE,
-		render_paint: &mut render_fine_paint,
+		render_paint: &mut render_paint,
 		render_content: &mut render_content,
 	};
 
 	let mut resolved = Resolved::new(coarse_grid_for_effects, fine_grid_for_effects, &operations, fill, pipeline)?;
 	for operation in &operations {
-		resolved.apply(operation, &mut render_paint)?;
+		resolved.apply(operation)?;
 	}
 	let result = resolved.finish()?.with_coverage(fine.element().coverage());
 
@@ -318,21 +312,19 @@ pub fn apply_effects(
 }
 
 /// Carries out `operations` like [`apply_effects`] for content whose effects read from more pixels around those shown than fit at the output's resolution,
-/// onto the `fine` grid's pixels shown at that resolution, which the rasters cover, from the `coarse` grid's pixels holding everything the effects read where they need them,
-/// with `render_paint` rendering the drawn paints over the coarse pixels (see [`Resolved`]).
+/// onto the `fine` grid's pixels shown at that resolution, which the rasters cover, from coarser pixels within the `coarse` grid's region holding what the effects read where they need them (see [`Resolved`]).
 pub fn resolve_effects(
 	coarse: CoarseGrid,
 	fine: FineGrid,
 	operations: impl IntoIterator<Item = EffectOperation>,
 	fill: f32,
 	format: wgpu::TextureFormat,
-	render_paint: &mut RenderPaint,
 	pipeline: &WgpuPipelineCache,
 ) -> Result<Vec<(Raster<GPU>, BlendMode)>, NodeError> {
 	let operations: Vec<EffectOperation> = operations.into_iter().collect();
 	let mut resolved = Resolved::new(coarse, fine, &operations, fill, pipeline)?;
 	for operation in &operations {
-		resolved.apply(operation, render_paint)?;
+		resolved.apply(operation)?;
 	}
 	resolved.finish_layers(format)
 }
@@ -1111,15 +1103,21 @@ impl<'a> EffectsPass<'a> {
 
 	/// The coarser `image` sampled smoothly over these pixels, which `to_coarse` places among its texels.
 	fn upsample(&self, image: &Raster<GPU>, to_coarse: DAffine2) -> Result<Raster<GPU>, NodeError> {
-		let input = RasterKernelInput {
-			raster: image,
-			output_to_texel: to_coarse,
-		};
-		// Pixels lined up with the coarse ones, as a region resolved for reaching far past what it shows at full resolution has them, are taken as they are
-		match to_coarse.matrix2 == DMat2::IDENTITY && to_coarse.translation == to_coarse.translation.round() {
-			true => run_raster_kernel(&Shift {}, vec![input], self.size, self.pipeline),
-			false => run_raster_kernel(&Upsample {}, vec![input], self.size, self.pipeline),
-		}
+		upsample_onto(image, to_coarse, self.size, self.pipeline)
+	}
+
+	/// The pass over pixels of `size`, whose pixels `lengths_to_pixels` maps the effects' lengths onto, holding this one's images sampled smoothly onto them,
+	/// with `to_self` placing them among this one's pixels, as far through the effects as this one is.
+	/// Its content's origin and frame are left for the caller to place.
+	fn resampled(&self, size: UVec2, to_self: DAffine2, lengths_to_pixels: DMat2) -> Result<Self, NodeError> {
+		let sample = |image: &Raster<GPU>| upsample_onto(image, to_self, size, self.pipeline);
+		let full = sample(&self.full)?;
+		let filled = self.filled.as_ref().map(sample).transpose()?;
+		let mut pass = Self::with_images(full, filled, self.fill, size, lengths_to_pixels, self.pipeline);
+		pass.beneath = (self.beneath.iter()).map(|(blend_mode, layer)| Ok((*blend_mode, sample(layer)?))).collect::<Result<_, NodeError>>()?;
+		pass.adjustments = self.adjustments.clone();
+		pass.drawn_paints = self.drawn_paints;
+		Ok(pass)
 	}
 
 	/// The strength from 0 to 1 of a shadow or glow cast from a `silhouette`'s coverage before its range and contour shape it, shaped for PSD interop:
@@ -1306,5 +1304,18 @@ impl<'a> EffectsPass<'a> {
 		}
 
 		Ok(nearest)
+	}
+}
+
+/// The `image` sampled smoothly onto pixels of `size`, with `to_image` placing them among its pixels, or taken as it is when they line up with its pixels.
+fn upsample_onto(image: &Raster<GPU>, to_image: DAffine2, size: UVec2, pipeline: &WgpuPipelineCache) -> Result<Raster<GPU>, NodeError> {
+	let input = RasterKernelInput {
+		raster: image,
+		output_to_texel: to_image,
+	};
+	// Pixels lined up with the image's, as a region resolved for reaching far past what it shows at full resolution has them, are taken as they are
+	match to_image.matrix2 == DMat2::IDENTITY && to_image.translation == to_image.translation.round() {
+		true => run_raster_kernel(&Shift {}, vec![input], size, pipeline),
+		false => run_raster_kernel(&Upsample {}, vec![input], size, pipeline),
 	}
 }
