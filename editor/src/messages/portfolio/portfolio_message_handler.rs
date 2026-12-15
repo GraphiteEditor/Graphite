@@ -852,13 +852,19 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							ShortcutLabel::new(action_shortcut!(DialogMessageDiscriminant::RequestNewDocumentDialog)).widget_instance(),
 						],
 						vec![
-							TextButton::new("Open Document").icon("Folder").flush(true).on_commit(|_| IngestMessage::Open.into()).widget_instance(),
+							TextButton::new("Open Document")
+								.icon("Folder")
+								.flush(true)
+								.tooltip_description("Opens Graphite documents, or raster and SVG images as new documents.")
+								.on_commit(|_| IngestMessage::Open.into())
+								.widget_instance(),
 							ShortcutLabel::new(action_shortcut!(IngestMessageDiscriminant::Open)).widget_instance(),
 						],
 						vec![
 							TextButton::new("Open Demo Artwork")
 								.icon("Image")
 								.flush(true)
+								.tooltip_description("Picks from example documents made in Graphite, to explore how they are built.")
 								.on_commit(|_| DialogMessage::RequestDemoArtworkDialog.into())
 								.widget_instance(),
 						],
@@ -866,6 +872,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							TextButton::new("Support the Development Fund")
 								.icon("Heart")
 								.flush(true)
+								.tooltip_description("Opens graphite.art/donate in the web browser.")
 								.on_commit(move |_| FrontendMessage::TriggerVisitLink { url: donate.to_string() }.into())
 								.widget_instance(),
 						],

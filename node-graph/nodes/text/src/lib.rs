@@ -223,7 +223,13 @@ pub enum StringCapitalization {
 
 /// Constructs a string value which may be set to any plain text.
 #[node_macro::node(category("Value"), icon("NodeStringValue"))]
-fn string_value(_: impl Ctx, _primary: (), #[multiline] string: Item<String>) -> Item<String> {
+fn string_value(
+	_: impl Ctx,
+	_primary: (),
+	/// The text to output, which may span multiple lines. It's used exactly as typed, so a sequence like `\n` stays as those two characters rather than becoming a line break.
+	#[multiline]
+	string: Item<String>,
+) -> Item<String> {
 	string
 }
 
@@ -294,13 +300,25 @@ fn lorem_ipsum(
 
 /// Type-asserts a value to be a string.
 #[node_macro::node(category("Data: Type Assertion"), icon("NodeAsString"))]
-fn as_string(_: impl Ctx, value: Item<String>) -> Item<String> {
+fn as_string(
+	_: impl Ctx,
+	/// The text to pass along as a `String`, pinning down the type of a wire whose type is still undecided, such as from a generic node.
+	value: Item<String>,
+) -> Item<String> {
 	value
 }
 
 /// Joins two strings together.
 #[node_macro::node(category("String"), icon("NodeStringConcatenate"))]
-fn string_concatenate(_: impl Ctx, #[implementations(String)] first: Item<String>, #[multiline] second: Item<String>) -> Item<String> {
+fn string_concatenate(
+	_: impl Ctx,
+	/// The text that comes first. Nothing is inserted between it and the second, so include a space or line break at the end of one of them if needed.
+	#[implementations(String)]
+	first: Item<String>,
+	/// The text appended directly after the first.
+	#[multiline]
+	second: Item<String>,
+) -> Item<String> {
 	let mut first = first;
 	first.element_mut().push_str(second.element());
 	first
@@ -308,7 +326,17 @@ fn string_concatenate(_: impl Ctx, #[implementations(String)] first: Item<String
 
 /// Replaces all occurrences of "From" with "To" in the input string.
 #[node_macro::node(category("String"), icon("NodeStringReplace"))]
-fn string_replace(_: impl Ctx, string: Item<String>, #[multiline] from: Item<String>, #[multiline] to: Item<String>) -> Item<String> {
+fn string_replace(
+	_: impl Ctx,
+	/// The text to search through. Matching is case-sensitive and finds exact text only; use **Regex Replace** for patterns.
+	string: Item<String>,
+	/// The exact text to find. Leaving it empty inserts the "To" text between every character and at both ends.
+	#[multiline]
+	from: Item<String>,
+	/// The text put in place of each match. Leave it empty to delete the matches.
+	#[multiline]
+	to: Item<String>,
+) -> Item<String> {
 	let mut string = string;
 	let result = string.element().replace(from.element().as_str(), to.element());
 
@@ -320,7 +348,15 @@ fn string_replace(_: impl Ctx, string: Item<String>, #[multiline] from: Item<Str
 ///
 /// Negative indices count from the end of the string. If the index of "Start" equals or exceeds "End", the result is an empty string.
 #[node_macro::node(category("String"), icon("NodeStringSlice"))]
-fn string_slice(_: impl Ctx, string: Item<String>, start: Item<i64>, end: Item<i64>) -> Item<String> {
+fn string_slice(
+	_: impl Ctx,
+	/// The text to take part of. Positions count characters as they appear, so an emoji or accented letter counts as one.
+	string: Item<String>,
+	/// The position of the first character to keep, counting from 0. Negative values count back from the end, so -3 keeps the last three characters.
+	start: Item<i64>,
+	/// The position just past the last character to keep. Zero or negative values count back from the end, so the default of 0 keeps everything through the last character.
+	end: Item<i64>,
+) -> Item<String> {
 	let mut string = string;
 	let (start, end) = (*start.element(), *end.element());
 
@@ -944,7 +980,11 @@ fn string_capitalization(
 // TODO: (Currently automatic type conversion only works for concrete types, via the Graphene preprocessor and not the full Graphene type system.)
 /// Counts the number of characters in a string.
 #[node_macro::node(category("String"), icon("NodeStringLength"))]
-fn string_length(_: impl Ctx, string: Item<String>) -> Item<f64> {
+fn string_length(
+	_: impl Ctx,
+	/// The text to count. Each character as it appears counts as one, even an emoji or accented letter made of several code points, and spaces and line breaks count too.
+	string: Item<String>,
+) -> Item<f64> {
 	let (string, attributes) = string.into_parts();
 
 	Item::from_parts(string.graphemes(true).count() as f64, attributes)
@@ -1000,7 +1040,9 @@ fn string_join(
 #[node_macro::node(category("String"), icon("NodeStringMap"))]
 fn string_map(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
+	/// The list of strings to transform, one at a time. The output list has the same length and order.
 	strings: List<String>,
+	/// The steps that produce each output string, computed once per input string. Inside them, **Read String** gives the current string and **Read Index** its position in the list.
 	#[expose]
 	#[implementations(Context -> Item<String>)]
 	mapped: impl Node<Context<'static>, Output = Item<String>>,

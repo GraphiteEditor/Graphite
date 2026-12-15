@@ -3921,16 +3921,52 @@ impl DocumentMessageHandler {
 		let mut left = vec![
 			vec![TextLabel::new("General").widget_instance()],
 			checkbox("Artboard Name", OverlaysType::ArtboardName, settings.artboard_name, false, ""),
-			checkbox("G/R/S Measurement", OverlaysType::TransformMeasurement, settings.transform_measurement, false, ""),
+			checkbox(
+				"G/R/S Measurement",
+				OverlaysType::TransformMeasurement,
+				settings.transform_measurement,
+				false,
+				"Shows the distance, angle, or scale factor while grabbing, rotating, or scaling with the G, R, or S keys.",
+			),
 			vec![TextLabel::new("Pen & Path Tools").widget_instance()],
 			checkbox("Path", OverlaysType::Path, settings.path, false, ""),
 			checkbox("Path Ends", OverlaysType::PathEnds, settings.path_ends, !settings.anchors, path_ends_description),
-			checkbox("Anchors", OverlaysType::Anchors, settings.anchors, false, ""),
+			checkbox(
+				"Anchors",
+				OverlaysType::Anchors,
+				settings.anchors,
+				false,
+				"Shows the anchor points of paths. Turning this off also hides the overlays that depend on it, from Path Ends to Curvature Comb.",
+			),
 			checkbox("Handles", OverlaysType::Handles, settings.handles, !settings.anchors, ""),
-			checkbox("Point Index", OverlaysType::PointIndex, settings.point_index, !settings.anchors, ""),
-			checkbox("Path Index", OverlaysType::PathIndex, settings.path_index, !settings.anchors, ""),
-			checkbox("Path Direction", OverlaysType::PathDirection, settings.path_direction, !settings.anchors, ""),
-			checkbox("Curvature Comb", OverlaysType::CurvatureComb, settings.curvature_comb, !settings.anchors, ""),
+			checkbox(
+				"Point Index",
+				OverlaysType::PointIndex,
+				settings.point_index,
+				!settings.anchors,
+				"Labels each anchor and drawn handle with its index in the layer's list of points.",
+			),
+			checkbox(
+				"Path Index",
+				OverlaysType::PathIndex,
+				settings.path_index,
+				!settings.anchors,
+				"Labels the start of each path with its index, matching the order Separate Paths splits them into.",
+			),
+			checkbox(
+				"Path Direction",
+				OverlaysType::PathDirection,
+				settings.path_direction,
+				!settings.anchors,
+				"Draws arrows along each path in the direction it runs. Their barbs sit on the right side of travel, showing the winding direction.",
+			),
+			checkbox(
+				"Curvature Comb",
+				OverlaysType::CurvatureComb,
+				settings.curvature_comb,
+				!settings.anchors,
+				"Draws teeth out from each curve, longer where it bends more tightly, with their tips joined. A break in the comb marks an anchor where the curvature jumps.",
+			),
 		];
 		if settings.curvature_comb {
 			left.push(indented_ratio_slider(
@@ -3944,14 +3980,50 @@ impl DocumentMessageHandler {
 
 		let right = [
 			vec![TextLabel::new("Select Tool").widget_instance()],
-			checkbox("Quick Measurement", OverlaysType::QuickMeasurement, settings.quick_measurement, false, ""),
+			checkbox(
+				"Quick Measurement",
+				OverlaysType::QuickMeasurement,
+				settings.quick_measurement,
+				false,
+				"Measures the distances between the selection and the layer under the pointer while Alt is held.",
+			),
 			checkbox("Transform Cage", OverlaysType::TransformCage, settings.transform_cage, false, ""),
-			checkbox("Transform Dial", OverlaysType::CompassRose, settings.compass_rose, false, ""),
-			checkbox("Transform Pivot", OverlaysType::Pivot, settings.pivot, false, ""),
-			checkbox("Transform Origin", OverlaysType::Origin, settings.origin, false, ""),
-			checkbox("Hover Outline", OverlaysType::HoverOutline, settings.hover_outline, false, ""),
+			checkbox(
+				"Transform Dial",
+				OverlaysType::CompassRose,
+				settings.compass_rose,
+				false,
+				"A ring at the center of the selection that can be dragged to move it, with arrows that constrain the move to the X or Y axis.",
+			),
+			checkbox(
+				"Transform Pivot",
+				OverlaysType::Pivot,
+				settings.pivot,
+				false,
+				"Shows the custom pivot point the selection rotates around, when the Select tool's pivot is set to Custom Pivot.",
+			),
+			checkbox(
+				"Transform Origin",
+				OverlaysType::Origin,
+				settings.origin,
+				false,
+				"Shows a pin at each selected layer's origin, when the Select tool's pivot is set to one of its Origin choices.",
+			),
+			checkbox(
+				"Hover Outline",
+				OverlaysType::HoverOutline,
+				settings.hover_outline,
+				false,
+				"Outlines the unselected layer under the pointer that a click would select.",
+			),
 			checkbox("Selection Outline", OverlaysType::SelectionOutline, settings.selection_outline, false, ""),
-			checkbox("Layer Origin", OverlaysType::LayerOriginCross, settings.layer_origin_cross, false, ""),
+			checkbox(
+				"Layer Origin",
+				OverlaysType::LayerOriginCross,
+				settings.layer_origin_cross,
+				false,
+				"Marks the local origin of each selected layer with a cross, turned to match the layer's X axis.",
+			),
 		];
 
 		vec![
@@ -3986,7 +4058,7 @@ impl DocumentMessageHandler {
 					.into()
 				})
 				.widget_instance(),
-			PopoverButton::new().popover_layout(Layout(self.overlays_options())).widget_instance(),
+			PopoverButton::new().popover_layout(Layout(self.overlays_options())).tooltip_label("Overlay Options").widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			CheckboxInput::new(self.snapping_state.snapping_enabled)
 				.icon("Snapping")
@@ -4000,7 +4072,7 @@ impl DocumentMessageHandler {
 					.into()
 				})
 				.widget_instance(),
-			PopoverButton::new().popover_layout(Layout(self.snapping_options())).widget_instance(),
+			PopoverButton::new().popover_layout(Layout(self.snapping_options())).tooltip_label("Snapping Options").widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			CheckboxInput::new(self.snapping_state.grid_visible)
 				.icon("Grid")
@@ -4011,6 +4083,7 @@ impl DocumentMessageHandler {
 			PopoverButton::new()
 				.popover_layout(Layout(overlay_options(&self.snapping_state)))
 				.popover_min_width(Some(320))
+				.tooltip_label("Grid Options")
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			{
@@ -4022,16 +4095,22 @@ impl DocumentMessageHandler {
 					RadioEntryData::new("Outline")
 						.icon("RenderModeOutline")
 						.tooltip_label("Render Mode: Outline")
+						.tooltip_description("Draws only the outlines of shapes, without their fills or strokes.")
 						.on_update(|_| DocumentMessage::SetRenderMode { render_mode: RenderMode::Outline }.into()),
-					RadioEntryData::new("PixelPreview").icon("RenderModePixels").tooltip_label("Render Mode: Pixel Preview").on_update(|_| {
-						DocumentMessage::SetRenderMode {
-							render_mode: RenderMode::PixelPreview,
-						}
-						.into()
-					}),
+					RadioEntryData::new("PixelPreview")
+						.icon("RenderModePixels")
+						.tooltip_label("Render Mode: Pixel Preview")
+						.tooltip_description("Renders at the document's export resolution, so zooming in past 100% shows the individual pixels an export would have.")
+						.on_update(|_| {
+							DocumentMessage::SetRenderMode {
+								render_mode: RenderMode::PixelPreview,
+							}
+							.into()
+						}),
 					RadioEntryData::new("SvgPreview")
 						.icon("RenderModeSvg")
 						.tooltip_label("Render Mode: SVG Preview")
+						.tooltip_description("Renders a preview of how the artwork would look when exported as an SVG file.")
 						.on_update(|_| DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }.into()),
 				];
 				RadioInput::new(entries).selected_index(Some(self.render_mode as u32)).narrow(true).widget_instance()
@@ -4140,6 +4219,7 @@ impl DocumentMessageHandler {
 				.draw_icon(false)
 				.sizing(WidgetSizing::default().grow(false))
 				.tooltip_label("Blend Mode")
+				.tooltip_description("How the selected layers' colors combine with the content beneath them.")
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(opacity)
@@ -4162,6 +4242,7 @@ impl DocumentMessageHandler {
 				.on_commit(|_| DocumentMessage::AddTransaction.into())
 				.sizing(WidgetSizing::default().max_width(100))
 				.tooltip_label("Opacity")
+				.tooltip_description("The transparency of the selected layers, together with any content clipped to them.")
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(fill)
@@ -4184,6 +4265,7 @@ impl DocumentMessageHandler {
 				.on_commit(|_| DocumentMessage::AddTransaction.into())
 				.sizing(WidgetSizing::default().max_width(100))
 				.tooltip_label("Fill Opacity")
+				.tooltip_description("The transparency of the selected layers' own content, leaving any content clipped to them unaffected.")
 				.widget_instance(),
 		];
 		responses.add(LayoutMessage::SendLayout {
@@ -4233,6 +4315,7 @@ impl DocumentMessageHandler {
 			PopoverButton::new()
 				.icon("Node")
 				.menu_direction(Some(MenuDirection::Top))
+				.tooltip_label("Add Node")
 				.tooltip_description("Add an operation to the end of this layer's chain of nodes.")
 				.disabled(!has_selection || has_multiple_selection)
 				.popover_layout({
@@ -4265,6 +4348,7 @@ impl DocumentMessageHandler {
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			IconButton::new("Folder", 24)
 				.tooltip_label("Group Selected")
+				.tooltip_description("Puts the selected layers into a new group. Layers can also be dragged onto this button to group them.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::GroupSelectedLayers))
 				.on_update(|_| {
 					let group_folder_type = GroupFolderType::Layer;
@@ -4279,6 +4363,7 @@ impl DocumentMessageHandler {
 				.widget_instance(),
 			IconButton::new("NewLayer", 24)
 				.tooltip_label("New Layer")
+				.tooltip_description("Creates an empty layer. Layers or nodes can also be dragged onto this button to duplicate them.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::CreateEmptyFolder))
 				.on_update(|_| DocumentMessage::CreateEmptyFolder.into())
 				.on_drag_drop(|_| DocumentMessage::DuplicateSelectedLayers.into())
@@ -4287,6 +4372,7 @@ impl DocumentMessageHandler {
 				.widget_instance(),
 			IconButton::new("Trash", 24)
 				.tooltip_label("Delete Selected")
+				.tooltip_description("Layers or nodes can also be dragged onto this button to delete them.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::DeleteSelectedLayers))
 				.on_update(|_| DocumentMessage::DeleteSelectedLayers.into())
 				.on_drag_drop(|_| DocumentMessage::DeleteSelectedLayers.into())
@@ -4683,6 +4769,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 				.range_min(Some(-180.))
 				.range_max(Some(180.))
 				.tooltip_label("Canvas Tilt")
+				.tooltip_description("Rotates the view without changing the artwork.")
 				.on_update(|number_input: &NumberInput| {
 					NavigationMessage::CanvasTiltSet {
 						angle_radians: number_input.value.unwrap().to_radians(),
@@ -4722,6 +4809,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			.min(crate::consts::VIEWPORT_ZOOM_SCALE_MIN * 100.)
 			.max(crate::consts::VIEWPORT_ZOOM_SCALE_MAX * 100.)
 			.tooltip_label(if node_graph { "Node Graph Zoom" } else { "Canvas Zoom" })
+			.tooltip_description("The arrows step between preset zoom levels.")
 			.sizing(WidgetSizing::default().min_width(80))
 			.on_update(|number_input: &NumberInput| {
 				NavigationMessage::CanvasZoomSet {

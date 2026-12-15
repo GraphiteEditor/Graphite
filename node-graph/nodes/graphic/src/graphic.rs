@@ -406,9 +406,13 @@ fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send 
 	Ok(result)
 }
 
+/// Runs the *Mapped* steps once for each item in the list and joins all their results into one list. Inside the steps, a **Read** node like **Read Vector** or **Read Number** reads the current item, and **Read Index** reads its position in the list.
+///
+/// Since the steps return a list for each item, one item can become none, one, or several items in the output.
 #[node_macro::node(category("Data: List"), icon("NodeMap"), footprint_invariant)]
 fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
+	/// The list whose items are each fed through the steps, in order.
 	#[implementations(
 		List<String>,
 		List<bool>,
@@ -426,6 +430,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		List<Artboard>,
 	)]
 	content: List<Item>,
+	/// The steps run once per item, which read that item with a **Read** node and return the list it turns into.
 	#[implementations(
 		Context -> List<String>,
 		Context -> List<bool>,
@@ -526,9 +531,11 @@ impl HasText for Raster<GPU> {}
 impl HasText for Color {}
 impl HasText for Gradient {}
 
+/// Reflects the content across a mirror line, outputting a list of the original followed by its mirror image. The line passes through a chosen point on the content's bounding box, and its angle and offset place the reflection beside or across the original.
 #[node_macro::node(category("Graphic"), icon("NodeMirror"), footprint_invariant)]
 fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	_: impl Ctx,
+	/// The content to reflect, such as a group, vector shape, raster, color, gradient, or text.
 	#[implementations(
 		Graphic,
 		Vector,
@@ -539,13 +546,20 @@ fn mirror<T: BoundingBox + HasText + Send + Clone>(
 		String,
 	)]
 	content: Item<T>,
-	#[default(ReferencePoint::Center)] relative_to_bounds: Item<ReferencePoint>,
-	#[unit(" px")] offset: Item<f64>,
+	/// Which point of the content's bounding box (strokes left out) the mirror line passes through. None mirrors across the origin instead, which text, colors, and gradients need since they have no bounds.
+	#[default(ReferencePoint::Center)]
+	relative_to_bounds: Item<ReferencePoint>,
+	/// How far the mirror line is shifted from the reference point, perpendicular to the line, which moves the reflection twice as far. With no reference point, the reflection itself shifts by this distance.
+	#[unit(" px")]
+	offset: Item<f64>,
+	/// The tilt of the mirror line. At 0° it runs vertically, flipping the content left to right, and at 90° it runs horizontally, flipping it top to bottom, with a positive offset pushing the line right or down respectively.
 	#[unit("°")]
 	#[range]
 	#[soft(-90..90)]
 	angle: Item<f64>,
-	#[default(true)] keep_original: Item<bool>,
+	/// Whether the output includes the unmirrored content ahead of its reflection, or only the reflection.
+	#[default(true)]
+	keep_original: Item<bool>,
 ) -> Result<List<T>, MirrorError> {
 	let (relative_to_bounds, offset, angle, keep_original) = (relative_to_bounds.into_element(), offset.into_element(), angle.into_element(), keep_original.into_element());
 
@@ -688,6 +702,7 @@ fn read_collection_attribute<T: Clone + Send + Sync + 'static>(content: &ListDyn
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_vector(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. An item storing a whole list adds all of that list's items to the output, and items lacking the attribute are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -700,6 +715,7 @@ fn read_attribute_vector(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_number(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store something other than a number or integer are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -719,6 +735,7 @@ fn read_attribute_number(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_bool(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -737,6 +754,7 @@ fn read_attribute_bool(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_string(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -755,6 +773,7 @@ fn read_attribute_string(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_transform(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -773,6 +792,7 @@ fn read_attribute_transform(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_color(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -791,6 +811,7 @@ fn read_attribute_color(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_blend_mode(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -809,6 +830,7 @@ fn read_attribute_blend_mode(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_spread(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -827,6 +849,7 @@ fn read_attribute_gradient_spread(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_space(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -845,6 +868,7 @@ fn read_attribute_gradient_space(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_interpolation(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -863,6 +887,7 @@ fn read_attribute_gradient_interpolation(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_hue_direction(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -881,6 +906,7 @@ fn read_attribute_gradient_hue_direction(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_stops(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. An item storing a whole list adds all of that list's items to the output, and items lacking the attribute are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -893,6 +919,7 @@ fn read_attribute_gradient_stops(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_artboard(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. An item storing a whole list adds all of that list's items to the output, and items lacking the attribute are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -905,6 +932,7 @@ fn read_attribute_artboard(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_raster(
 	_: impl Ctx,
+	/// The list to read the attribute from, which can hold any type. An item storing a whole list adds all of that list's items to the output, and items lacking the attribute are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -996,6 +1024,7 @@ fn legacy_layer_extend<T: Send + Clone>(
 #[node_macro::node(category("Graphic"), icon("NodeGroup"))]
 fn into_group<T: Into<Graphic>>(
 	_: impl Ctx,
+	/// The list of content to wrap, of any graphical type. The whole list becomes the group's contents, each item keeping its own transform inside it.
 	#[implementations(
 		List<Graphic>,
 		List<Vector>,
@@ -1017,13 +1046,23 @@ fn into_group<T: Into<Graphic>>(
 /// Type-asserts a value to be graphical content, converting each item of other content types into its matching form.
 /// Use the 'Into Group' node instead to collect the content into a single group.
 #[node_macro::node(category("Data: Type Assertion"), icon("NodeAsGraphic"))]
-fn as_graphic(_: impl Ctx, value: Item<Graphic>) -> Item<Graphic> {
+fn as_graphic(
+	_: impl Ctx,
+	/// The value to assert, which may be any graphical content like vector shapes, rasters, colors, gradients, text, or groups. Wiring in non-graphical data, like a number, is a type error.
+	value: Item<Graphic>,
+) -> Item<Graphic> {
 	value
 }
 
 /// Removes a level of nesting from a `Graphic[]`, or all nesting if "Fully Flatten" is enabled.
 #[node_macro::node(category("Graphic"), icon("NodeUngroup"))]
-fn flatten_graphic(_: impl Ctx, content: List<Graphic>, fully_flatten: Item<bool>) -> List<Graphic> {
+fn flatten_graphic(
+	_: impl Ctx,
+	/// The nested graphics to flatten. Items lifted out of a group take on its transform so they stay in place, but the group's other attributes, like opacity and blend mode, are dropped.
+	content: List<Graphic>,
+	/// Whether to unwrap groups at every depth, leaving no groups at all, instead of removing only the outermost level of nesting.
+	fully_flatten: Item<bool>,
+) -> List<Graphic> {
 	let fully_flatten = fully_flatten.into_element();
 
 	// TODO: Avoid mutable reference, instead return a new List<Graphic>?
@@ -1068,7 +1107,11 @@ fn flatten_graphic(_: impl Ctx, content: List<Graphic>, fully_flatten: Item<bool
 
 /// Converts a `Graphic[]` into a `Vector[]` by deeply flattening any vector content it contains, and discarding any non-vector content.
 #[node_macro::node(category("Graphic"), icon("NodeFlattenVector"))]
-pub fn flatten_vector(_: impl Ctx, content: List<Graphic>) -> List<Vector> {
+pub fn flatten_vector(
+	_: impl Ctx,
+	/// The graphics to search for vector shapes at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied so it looks the same, and all other content is left out.
+	content: List<Graphic>,
+) -> List<Vector> {
 	let mut output: List<Vector> = content.clone().into_flattened_list();
 
 	// TODO: Replace this snapshot hack with per-layer metadata driven by observing each layer's content.
@@ -1117,7 +1160,11 @@ fn has_gpu_raster(graphic: &Graphic) -> bool {
 
 /// Converts a `Graphic[]` into a `Raster[]` by deeply flattening any raster content it contains, and discarding any non-raster content.
 #[node_macro::node(category("Graphic"), icon("NodeFlattenRaster"))]
-fn flatten_raster(_: impl Ctx, content: List<Graphic>) -> Result<List<Raster<CPU>>, (List<Raster<CPU>>, FlattenRasterError)> {
+fn flatten_raster(
+	_: impl Ctx,
+	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied so it looks the same, and all other content is left out. Brush strokes and other GPU rasters can't be flattened yet, so they're left out with a warning.
+	content: List<Graphic>,
+) -> Result<List<Raster<CPU>>, (List<Raster<CPU>>, FlattenRasterError)> {
 	let has_gpu_rasters = content.iter_element_values().any(has_gpu_raster);
 	let rasters = content.into_flattened_list();
 
@@ -1129,19 +1176,31 @@ fn flatten_raster(_: impl Ctx, content: List<Graphic>) -> Result<List<Raster<CPU
 
 /// Converts a `Graphic[]` into a `Color[]` by deeply flattening any color content it contains, and discarding any non-color content.
 #[node_macro::node(category("Graphic"), icon("NodeFlattenColor"))]
-fn flatten_color(_: impl Ctx, content: List<Graphic>) -> List<Color> {
+fn flatten_color(
+	_: impl Ctx,
+	/// The graphics to search for colors at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied so it looks the same, and all other content is left out.
+	content: List<Graphic>,
+) -> List<Color> {
 	content.into_flattened_list()
 }
 
 /// Converts a `Graphic[]` into a `Gradient[]` by deeply flattening any gradient content it contains, and discarding any non-gradient content.
 #[node_macro::node(category("Graphic"), icon("NodeFlattenGradient"))]
-fn flatten_gradient(_: impl Ctx, content: List<Graphic>) -> List<Gradient> {
+fn flatten_gradient(
+	_: impl Ctx,
+	/// The graphics to search for gradients at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied so it looks the same, and all other content is left out.
+	content: List<Graphic>,
+) -> List<Gradient> {
 	content.into_flattened_list()
 }
 
 /// Constructs a gradient from a `Color[]`, where each color becomes a gradient stop. A `position` attribute on the colors places their stops along the ramp and a `midpoint` attribute skews each transition, while colors carrying neither are distributed evenly across the 0 to 1 range.
 #[node_macro::node(category("Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
-fn colors_to_gradient(_: impl Ctx, colors: List<Graphic>) -> Item<Gradient> {
+fn colors_to_gradient(
+	_: impl Ctx,
+	/// The colors to turn into stops, in order from the gradient's start to its end. Each color's own effects and opacity are applied first, and any content other than colors is ignored.
+	colors: List<Graphic>,
+) -> Item<Gradient> {
 	// Each color's own effects and opacity go into it before it becomes a stop
 	let colors: List<Color> = colors.into_flattened_list::<Color>().into_iter().map(value_effects::evaluate_color_parameter).collect();
 	Item::new_from_element(Gradient::from(colors))
@@ -1149,7 +1208,11 @@ fn colors_to_gradient(_: impl Ctx, colors: List<Graphic>) -> Item<Gradient> {
 
 /// Unwraps a gradient into a `Color[]` of its stops, keeping any `position` and `midpoint` attributes that place them along the ramp. Attributes belonging to the gradient as a whole (like spread and interpolation), rather than its individual color stops, are not preserved.
 #[node_macro::node(category("Gradient"), icon("NodeGradientToColors"), name("Gradient to Colors"))]
-fn gradient_to_colors(_: impl Ctx, gradient: Item<Gradient>) -> List<Color> {
+fn gradient_to_colors(
+	_: impl Ctx,
+	/// The gradient whose stops become colors. Any adjustments or other effects applied to the gradient are baked into each stop's color.
+	gradient: Item<Gradient>,
+) -> List<Color> {
 	// The effects the gradient carries, like adjustments and Blend Ifs, change each stop's color
 	let after_effects = gradient.attribute::<Effects>(ATTR_EFFECTS).map(value_effects::prepared_color_after_effects);
 

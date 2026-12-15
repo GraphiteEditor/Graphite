@@ -122,7 +122,11 @@
 		<div class="read-only-banner" on:pointerdown|stopPropagation on:wheel|passive|stopPropagation>
 			<IconLabel icon="PadlockLocked" />
 			<TextLabel>The contents of this built-in node are shared by all its instances and read-only</TextLabel>
-			<TextButton label="Edit Contents" action={() => editor.makeNetworkEditable()} />
+			<TextButton
+				label="Edit Contents"
+				tooltipDescription="Gives this instance of the node its own editable copy of the contents, so changes don't affect its other instances."
+				action={() => editor.makeNetworkEditable()}
+			/>
 		</div>
 	{/if}
 	<!-- Right click menu for adding nodes -->

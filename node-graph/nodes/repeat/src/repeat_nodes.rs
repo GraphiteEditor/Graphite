@@ -9,9 +9,11 @@ use raster_types::{CPU, GPU, Raster};
 use vector_types::Gradient;
 use vector_types::vector::{no_paths, paths_from_list_row_attributes};
 
+/// Generates the content several times over and joins all the copies into one list. Every copy is identical unless the content uses **Read Index** to vary it, for example by feeding the index into a **Transform** node.
 #[node_macro::node(category("Graphic"), icon("NodeRepeat"))]
 fn repeat<T: Send + Clone + 'static>(
 	ctx: impl ExtractAll + CloneVarArgs + Ctx,
+	/// The content to generate for each copy, evaluated once per copy with that copy's number available to **Read Index**.
 	#[implementations(
 		Context -> List<String>,
 		Context -> List<bool>,
@@ -29,9 +31,11 @@ fn repeat<T: Send + Clone + 'static>(
 		Context -> List<Artboard>,
 	)]
 	content: impl Node<Context<'static>, Output = List<T>>,
+	/// How many times to generate the content, with the copies numbered from 0 for **Read Index**.
 	#[default(1)]
 	#[hard(1..)]
 	count: Item<i64>,
+	/// Whether to generate the copies from the last number to the first, which reverses their order in the list so copy 0 is drawn on top.
 	reverse: Item<bool>,
 ) -> Result<List<T>, Interrupt> {
 	// Someday this node can have the option to generate infinitely instead of a fixed count (basically `std::iter::repeat`).
@@ -55,9 +59,11 @@ fn repeat<T: Send + Clone + 'static>(
 	Ok(result_list)
 }
 
+/// Lays out copies of the content in a line, evenly spaced from its original position to an end offset. An angle turns each successive copy a little further, which also curves the line.
 #[node_macro::node(category("Graphic"), icon("NodeRepeatArray"))]
 fn repeat_array<T: Send + Clone + 'static>(
 	ctx: impl ExtractAll + CloneVarArgs + Ctx,
+	/// The content to copy, evaluated once per copy so **Read Index** can vary each one. Copies turn around the content's own origin rather than its center.
 	#[implementations(
 		Context -> List<String>,
 		Context -> List<bool>,
@@ -75,14 +81,17 @@ fn repeat_array<T: Send + Clone + 'static>(
 		Context -> List<Artboard>,
 	)]
 	content: impl Node<Context<'static>, Output = List<T>>,
+	/// The offset from the first copy to the last, with the copies spaced evenly in between.
 	#[unit(" px")]
 	#[default(100., 100.)]
 	// TODO: When using a custom Inspector layout in document_node_definitions.rs and this default is set, the widget weirdly doesn't show up in the Inspector. Investigation is needed.
 	direction: Item<DVec2>,
+	/// How far the last copy is rotated, with the copies in between turned proportionally, which also bends the line of copies into a curve.
 	#[unit("°")]
 	#[range]
 	#[soft(-360..360)]
 	angle: Item<f64>,
+	/// How many copies to place, including the first one at the original position. With 1, only that first copy remains.
 	#[default(5)]
 	#[hard(1..)]
 	count: Item<i64>,
@@ -117,9 +126,11 @@ fn repeat_array<T: Send + Clone + 'static>(
 	Ok(result_list)
 }
 
+/// Arranges copies of the content evenly around a circle centered on its original position, turning each copy so it keeps the same orientation toward the center, like the petals of a flower.
 #[node_macro::node(category("Graphic"), icon("NodeRepeatRadial"))]
 fn repeat_radial<T: Send + Clone + 'static>(
 	ctx: impl ExtractAll + CloneVarArgs + Ctx,
+	/// The content to copy around the circle, evaluated once per copy so **Read Index** can vary each one.
 	#[implementations(
 		Context -> List<String>,
 		Context -> List<bool>,
@@ -137,13 +148,16 @@ fn repeat_radial<T: Send + Clone + 'static>(
 		Context -> List<Artboard>,
 	)]
 	content: impl Node<Context<'static>, Output = List<T>>,
+	/// How far around the circle the first copy is placed. At 0° it sits directly below the center, and increasing angles move it clockwise.
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	start_angle: Item<f64>,
+	/// The distance from the center of the circle to each copy's origin. At 0 the copies overlap, each turned to a different angle.
 	#[unit(" px")]
 	#[default(5)]
 	radius: Item<f64>,
+	/// How many copies to spread around the full circle, spaced 360° divided by this count apart.
 	#[default(5)]
 	#[hard(1..)]
 	count: Item<i64>,
@@ -175,10 +189,13 @@ fn repeat_radial<T: Send + Clone + 'static>(
 	Ok(result_list)
 }
 
+/// Places a copy of the content at every anchor point of the given vector, moving each copy's origin onto its point. Inside the content, **Read Position** gives the point being placed at and **Read Index** its number, counting from 0 within each vector item.
 #[node_macro::node(category("Graphic"), icon("NodeRepeatOnPoints"), name("Repeat on Points"))]
 fn repeat_on_points<T: Send + Clone + 'static>(
 	ctx: impl ExtractAll + CloneVarArgs + Sync + Ctx + InjectVarArgs,
+	/// The vector whose anchor points each receive a copy, placed by its transform. Handles and the paths between the points are ignored.
 	points: List<Vector>,
+	/// The content to place at each point, evaluated once per point. Its own translation is replaced by the point's position, while its rotation and scale are kept.
 	#[implementations(
 		Context -> List<String>,
 		Context -> List<bool>,
@@ -196,6 +213,7 @@ fn repeat_on_points<T: Send + Clone + 'static>(
 		Context -> List<Artboard>,
 	)]
 	content: impl Node<Context<'static>, Output = List<T>>,
+	/// Whether to visit the points from last to first, which reverses the copies' order in the list so the first point's copy is drawn on top.
 	reverse: Item<bool>,
 ) -> Result<List<T>, Interrupt> {
 	let reverse = reverse.into_element();

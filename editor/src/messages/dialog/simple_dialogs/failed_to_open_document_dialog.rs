@@ -38,6 +38,7 @@ impl LayoutHolder for FailedToOpenDocumentDialog {
 			LayoutGroup::row(vec![
 				TextButton::new("Ask on Discord")
 					.icon("Volunteer")
+					.tooltip_description("Opens Graphite's Discord server in your web browser, where you can share the file with the team.")
 					.flush(true)
 					.on_update(|_| {
 						FrontendMessage::TriggerVisitLink {
@@ -50,6 +51,7 @@ impl LayoutHolder for FailedToOpenDocumentDialog {
 			LayoutGroup::row(vec![
 				TextButton::new("Report on GitHub")
 					.icon("Bug")
+					.tooltip_description("Opens a new issue form for Graphite on GitHub in your web browser.")
 					.flush(true)
 					.on_update(|_| {
 						FrontendMessage::TriggerVisitLink {
@@ -70,6 +72,7 @@ impl LayoutHolder for FailedToOpenDocumentDialog {
 			LayoutGroup::row(vec![
 				TextButton::new("Sept. 2025 Release")
 					.icon("GraphiteLogo")
+					.tooltip_description("Opens the September 2025 release of Graphite in your web browser. It doesn't see documents stored by this version, so open the file there.")
 					.flush(true)
 					.on_update(|_| {
 						FrontendMessage::TriggerVisitLink {

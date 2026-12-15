@@ -97,8 +97,20 @@ impl ShapeType {
 	}
 
 	pub fn tooltip_description(&self) -> String {
-		// TODO: Add descriptions to all the shape tools
-		String::new()
+		(match self {
+			Self::Polygon => "Draws a regular polygon, with its number of sides set in the control bar.",
+			Self::Star => "Draws a star, with its number of points set in the control bar.",
+			Self::Heart => "Draws a heart that stretches to fill the dragged area.",
+			Self::Circle => "Draws a circle that fits the dragged area, with a radius that stays editable on the canvas and as a node parameter.",
+			Self::Arc => "Draws an open arc, a closed chord, or a pie slice of a circle, whose start and sweep angles stay editable.",
+			Self::Spiral => "Draws an Archimedean or logarithmic spiral, with its number of turns set in the control bar.",
+			Self::Grid => "Draws a grid of lines over the dragged area, rectangular or isometric as chosen in the control bar.",
+			Self::Arrow => "Draws an arrow from where the drag starts to where it ends, with the shaft and head sizes set in the control bar.",
+			Self::Line => "Draws a straight line between two points, which stays editable as a line with movable endpoints.",
+			Self::Rectangle => "Draws a rectangle whose width, height, and corner radius stay editable as node parameters.",
+			Self::Ellipse => "Draws an ellipse whose two radii stay editable as node parameters.",
+		})
+		.into()
 	}
 
 	pub fn icon_name(&self) -> String {

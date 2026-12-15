@@ -555,6 +555,12 @@ impl ColorPickerMessageHandler {
 						.min(if is_midpoint { 1. } else { 0. })
 						.max(if is_midpoint { 99. } else { 100. })
 						.unit("%")
+						.tooltip_label(if is_midpoint { "Midpoint Position" } else { "Stop Position" })
+						.tooltip_description(if is_midpoint {
+							"Where the blend between two neighboring stops reaches halfway, as a percentage of the distance between them."
+						} else {
+							"Where the selected color stop sits along the gradient, from its start at 0% to its end at 100%."
+						})
 						.on_update(move |widget: &NumberInput| {
 							let Some(new_value) = widget.value else {
 								return Message::NoOp;

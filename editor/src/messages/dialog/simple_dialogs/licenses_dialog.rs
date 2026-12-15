@@ -17,24 +17,46 @@ impl DialogLayoutHolder for LicensesDialog {
 
 	fn layout_column_2(&self) -> Layout {
 		#[allow(clippy::type_complexity)]
-		let button_definitions: &[(&str, &str, fn() -> Message)] = &[
-			("Code", "Source Code License", || {
-				FrontendMessage::TriggerVisitLink {
-					url: "https://graphite.art/license#source-code".into(),
-				}
-				.into()
-			}),
-			("GraphiteLogo", "Branding License", || {
-				FrontendMessage::TriggerVisitLink {
-					url: "https://graphite.art/license#branding".into(),
-				}
-				.into()
-			}),
-			("IconsGrid", "Dependency Licenses", || FrontendMessage::TriggerDisplayThirdPartyLicensesDialog.into()),
+		let button_definitions: &[(&str, &str, &str, fn() -> Message)] = &[
+			(
+				"Code",
+				"Source Code License",
+				"Opens the MIT and Apache 2.0 license terms for Graphite's source code on graphite.art, in your web browser.",
+				|| {
+					FrontendMessage::TriggerVisitLink {
+						url: "https://graphite.art/license#source-code".into(),
+					}
+					.into()
+				},
+			),
+			(
+				"GraphiteLogo",
+				"Branding License",
+				"Opens the terms for using the Graphite logo, icons, and visual identity on graphite.art, in your web browser.",
+				|| {
+					FrontendMessage::TriggerVisitLink {
+						url: "https://graphite.art/license#branding".into(),
+					}
+					.into()
+				},
+			),
+			(
+				"IconsGrid",
+				"Dependency Licenses",
+				"Lists the licenses of the third party open source code that Graphite is distributed with.",
+				|| FrontendMessage::TriggerDisplayThirdPartyLicensesDialog.into(),
+			),
 		];
 		let widgets = button_definitions
 			.iter()
-			.map(|&(icon, label, message_factory)| TextButton::new(label).icon(icon).flush(true).on_update(move |_| message_factory()).widget_instance())
+			.map(|&(icon, label, description, message_factory)| {
+				TextButton::new(label)
+					.icon(icon)
+					.tooltip_description(description)
+					.flush(true)
+					.on_update(move |_| message_factory())
+					.widget_instance()
+			})
 			.collect();
 
 		Layout(vec![LayoutGroup::column(widgets)])

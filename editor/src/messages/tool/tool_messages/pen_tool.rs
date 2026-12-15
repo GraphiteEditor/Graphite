@@ -146,6 +146,9 @@ impl ToolMetadata for PenTool {
 	fn tooltip_label(&self) -> String {
 		"Pen Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Draws paths point by point with precise curves. Click to place a sharp corner, or drag to pull out handles for a smooth curve through the new point.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Pen
 	}
@@ -179,6 +182,7 @@ impl LayoutHolder for PenTool {
 		widgets.push(
 			IconButton::new("SwapHorizontal", 16)
 				.tooltip_label("Swap Fill/Stroke Colors")
+				.tooltip_description("Exchanges the fill and stroke colors of the selected layers, and which working color each takes for new shapes. Strokes only take solid colors, so a gradient fill leaves the stroke with no color.")
 				.on_update(|_| {
 					PenToolMessage::UpdateOptions {
 						options: PenOptionsUpdate::SwapFillAndStroke,

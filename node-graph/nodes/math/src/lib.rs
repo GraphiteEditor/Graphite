@@ -1258,21 +1258,33 @@ fn random(
 // TODO: Test that these are no longer needed in all circumstances, then remove them and add a migration to convert these into Passthrough nodes. Note: these act more as type annotations than as identity functions.
 /// Converts a `Number` to the `Integer` type, which may be the required type for certain node inputs.
 #[node_macro::node(category("Data: Type Assertion"), icon("NodeAsInteger"))]
-fn as_integer(_: impl Ctx, value: Item<i64>) -> Item<i64> {
+fn as_integer(
+	_: impl Ctx,
+	/// The value to pass along as an `Integer`. Useful where a wire's type is still undecided, such as from a generic node, and the next node needs a whole number.
+	value: Item<i64>,
+) -> Item<i64> {
 	value
 }
 
 // TODO: Test that these are no longer needed in all circumstances, then remove them and add a migration to convert these into Passthrough nodes. Note: these act more as type annotations than as identity functions.
 /// Converts an `Integer` or `Bool` to the `Number` type, which may be the required type for certain node inputs. A `Bool` becomes 0 (false) or 1 (true).
 #[node_macro::node(category("Data: Type Assertion"), icon("NodeAsNumber"))]
-fn as_number(_: impl Ctx, value: Item<f64>) -> Item<f64> {
+fn as_number(
+	_: impl Ctx,
+	/// The value to pass along as a `Number`. Useful where a wire's type is still undecided, such as from a generic node, and the next node needs a real number.
+	value: Item<f64>,
+) -> Item<f64> {
 	value
 }
 
 // TODO: Test that these are no longer needed in all circumstances, then remove them and add a migration to convert these into Passthrough nodes. Note: these act more as type annotations than as identity functions.
 /// Passes a true or false value through as the type `Bool`, which may be the required type for certain node inputs.
 #[node_macro::node(category("Data: Type Assertion"), icon("NodeAsBool"))]
-fn as_bool(_: impl Ctx, value: Item<bool>) -> Item<bool> {
+fn as_bool(
+	_: impl Ctx,
+	/// The true or false value to pass along as a `Bool`, pinning down the type of a wire whose type is still undecided.
+	value: Item<bool>,
+) -> Item<bool> {
 	value
 }
 
@@ -1532,13 +1544,21 @@ fn least_common_multiple(
 
 /// Adds together all the numbers in the input list, producing their total.
 #[node_macro::node(category("Math: Arithmetic"), icon("NodeSum"), footprint_invariant)]
-fn sum(_: impl Ctx, values: List<f64>) -> Item<f64> {
+fn sum(
+	_: impl Ctx,
+	/// The numbers to add up. An empty list gives 0.
+	values: List<f64>,
+) -> Item<f64> {
 	Item::new_from_element(values.iter_element_values().sum())
 }
 
 /// Averages all the numbers in the input list. An empty list gives 0.
 #[node_macro::node(category("Math: Numeric"), icon("NodeAverage"), footprint_invariant)]
-fn average(_: impl Ctx, values: List<f64>) -> Item<f64> {
+fn average(
+	_: impl Ctx,
+	/// The numbers to average, each weighted equally. A single NaN makes the result NaN.
+	values: List<f64>,
+) -> Item<f64> {
 	let count = values.len();
 	let average = if count == 0 { 0. } else { values.iter_element_values().sum::<f64>() / count as f64 };
 
@@ -1547,25 +1567,41 @@ fn average(_: impl Ctx, values: List<f64>) -> Item<f64> {
 
 /// Gives the smallest number in the input list. An empty list gives 0.
 #[node_macro::node(category("Math: Numeric"), icon("NodeMinimum"), footprint_invariant)]
-fn minimum(_: impl Ctx, values: List<f64>) -> Item<f64> {
+fn minimum(
+	_: impl Ctx,
+	/// The numbers to search for the smallest. Any NaN values are skipped.
+	values: List<f64>,
+) -> Item<f64> {
 	Item::new_from_element(values.iter_element_values().copied().reduce(f64::min).unwrap_or_default())
 }
 
 /// Gives the largest number in the input list. An empty list gives 0.
 #[node_macro::node(category("Math: Numeric"), icon("NodeMaximum"), footprint_invariant)]
-fn maximum(_: impl Ctx, values: List<f64>) -> Item<f64> {
+fn maximum(
+	_: impl Ctx,
+	/// The numbers to search for the largest. Any NaN values are skipped.
+	values: List<f64>,
+) -> Item<f64> {
 	Item::new_from_element(values.iter_element_values().copied().reduce(f64::max).unwrap_or_default())
 }
 
 /// Outputs true if at least one value in the input list is true. An empty list gives false.
 #[node_macro::node(category("Math: Logic"), icon("NodeAny"))]
-fn any(_: impl Ctx, values: List<bool>) -> Item<bool> {
+fn any(
+	_: impl Ctx,
+	/// The conditions to check, like a list of comparison results. This acts as a logical OR across all of them.
+	values: List<bool>,
+) -> Item<bool> {
 	Item::new_from_element(values.iter_element_values().any(|&value| value))
 }
 
 /// Outputs true only if every value in the input list is true. An empty list gives true.
 #[node_macro::node(category("Math: Logic"), icon("NodeAll"))]
-fn all(_: impl Ctx, values: List<bool>) -> Item<bool> {
+fn all(
+	_: impl Ctx,
+	/// The conditions to check, like a list of comparison results. This acts as a logical AND across all of them.
+	values: List<bool>,
+) -> Item<bool> {
 	Item::new_from_element(values.iter_element_values().all(|&value| value))
 }
 
@@ -1701,7 +1737,9 @@ fn logical_not(
 #[node_macro::node(category("Routing"), icon("NodeSwitch"))]
 fn switch<T: Send>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
+	/// Which branch to use. Only that branch is computed, so the other one costs nothing and can't cause an error.
 	condition: Item<bool>,
+	/// The content given while the condition is true.
 	#[expose]
 	#[implementations(
 		Context -> Item<String>,
@@ -1734,6 +1772,7 @@ fn switch<T: Send>(
 		Context -> Item<Bundle<Artboard>>,
 	)]
 	if_true: impl Node<Context<'static>, Output = Item<T>>,
+	/// The content given while the condition is false. It must be the same type as the "If True" branch.
 	#[expose]
 	#[implementations(
 		Context -> Item<String>,
@@ -1774,13 +1813,24 @@ fn switch<T: Send>(
 
 /// Constructs a `Bool` value which may be set to true or false.
 #[node_macro::node(category("Value"), icon("NodeBoolValue"))]
-fn bool_value(_: impl Ctx, _primary: (), #[name("Bool")] bool_value: Item<bool>) -> Item<bool> {
+fn bool_value(
+	_: impl Ctx,
+	_primary: (),
+	/// The checkbox state to output. Wiring it to several inputs lets this one checkbox turn them all on or off together.
+	#[name("Bool")]
+	bool_value: Item<bool>,
+) -> Item<bool> {
 	bool_value
 }
 
 /// Constructs a number value which may be set to any real number.
 #[node_macro::node(category("Value"), icon("NodeNumberValue"))]
-fn number_value(_: impl Ctx, _primary: (), number: Item<f64>) -> Item<f64> {
+fn number_value(
+	_: impl Ctx,
+	_primary: (),
+	/// The value to output. The field accepts math expressions like `360 / 7` or `sqrt(2) * pi`, which are calculated once when entered, and it can be dragged left or right to adjust.
+	number: Item<f64>,
+) -> Item<f64> {
 	number
 }
 
@@ -1789,6 +1839,7 @@ fn number_value(_: impl Ctx, _primary: (), number: Item<f64>) -> Item<f64> {
 fn percentage_value(
 	_: impl Ctx,
 	_primary: (),
+	/// The value to output, as a number from 0 to 100 rather than a fraction from 0 to 1. Values outside that range are clamped.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
@@ -1799,13 +1850,25 @@ fn percentage_value(
 
 /// Constructs a vec2 value, a two-dimensional quantity which may be set to any XY pair.
 #[node_macro::node(category("Value"), icon("NodeVec2Value"), name("Vec2 Value"))]
-fn vec2_value(_: impl Ctx, _primary: (), #[name("Vec2")] vec2: Item<DVec2>) -> Item<DVec2> {
+fn vec2_value(
+	_: impl Ctx,
+	_primary: (),
+	/// The X and Y pair to output, often used as a position, offset, size, or scale. Each field accepts a math expression like `1920 / 2`.
+	#[name("Vec2")]
+	vec2: Item<DVec2>,
+) -> Item<DVec2> {
 	vec2
 }
 
 /// Constructs a color value which may be set to any color.
 #[node_macro::node(category("Value"), icon("NodeColorValue"))]
-fn color_value(_: impl Ctx, _primary: (), #[default(Color::BLACK)] color: Item<Color>) -> Item<Color> {
+fn color_value(
+	_: impl Ctx,
+	_primary: (),
+	/// The color to output, including its alpha. A hex code can be typed as soon as the color picker opens. Wiring one color into many inputs keeps them matching as it changes.
+	#[default(Color::BLACK)]
+	color: Item<Color>,
+) -> Item<Color> {
 	color
 }
 
@@ -1814,15 +1877,19 @@ fn color_value(_: impl Ctx, _primary: (), #[default(Color::BLACK)] color: Item<C
 fn rgba_to_color(
 	_: impl Ctx,
 	_primary: (),
+	/// The amount of red, from 0 to 1, as a gamma-encoded sRGB value like a color picker shows, so 0.5 is a mid-tone rather than half the light.
 	#[range]
 	#[hard(0..1)]
 	red: Item<f64>,
+	/// The amount of green, from 0 to 1, as a gamma-encoded sRGB value like a color picker shows, so 0.5 is a mid-tone rather than half the light.
 	#[range]
 	#[hard(0..1)]
 	green: Item<f64>,
+	/// The amount of blue, from 0 to 1, as a gamma-encoded sRGB value like a color picker shows, so 0.5 is a mid-tone rather than half the light.
 	#[range]
 	#[hard(0..1)]
 	blue: Item<f64>,
+	/// The opacity, from 0 (fully transparent) to 1 (fully opaque).
 	#[range]
 	#[hard(0..1)]
 	#[default(1.)]
@@ -1843,17 +1910,21 @@ fn hsva_to_color(
 	_: impl Ctx,
 	_primary: (),
 	// Hue is periodic, so a value past either end wraps around instead of clamping
+	/// The position around the color wheel, where 0 and 1 are both red, 1/3 is green, and 2/3 is blue. Values outside 0 to 1 wrap around, so it can be driven by an ever-increasing number to cycle through colors.
 	#[range]
 	#[soft(0..1)]
 	hue: Item<f64>,
+	/// How vivid the color is, from 0 (a shade of gray) to 1 (the pure hue).
 	#[range]
 	#[hard(0..1)]
 	#[default(1.)]
 	saturation: Item<f64>,
+	/// How bright the color is, from 0 (always black) to 1 (full brightness, which is white only when saturation is 0).
 	#[range]
 	#[hard(0..1)]
 	#[default(1.)]
 	value: Item<f64>,
+	/// The opacity, from 0 (fully transparent) to 1 (fully opaque).
 	#[range]
 	#[hard(0..1)]
 	#[default(1.)]
@@ -1872,17 +1943,21 @@ fn hsva_to_color(
 fn hsla_to_color(
 	_: impl Ctx,
 	_primary: (),
+	/// The position around the color wheel, where 0 and 1 are both red, 1/3 is green, and 2/3 is blue. Values outside 0 to 1 wrap around, so it can be driven by an ever-increasing number to cycle through colors.
 	#[range]
 	#[soft(0..1)]
 	hue: Item<f64>,
+	/// How vivid the color is, from 0 (a shade of gray) to 1 (the pure hue).
 	#[range]
 	#[hard(0..1)]
 	#[default(1.)]
 	saturation: Item<f64>,
+	/// How light the color is, from 0 (black) through 0.5 (the pure hue) to 1 (white).
 	#[range]
 	#[hard(0..1)]
 	#[default(0.5)]
 	lightness: Item<f64>,
+	/// The opacity, from 0 (fully transparent) to 1 (fully opaque).
 	#[range]
 	#[hard(0..1)]
 	#[default(1.)]
@@ -1905,7 +1980,11 @@ pub enum StringToColorError {
 
 /// Constructs a color value from a CSS color string. Accepts hex (`#RRGGBB`, `#RRGGBBAA`, plus bare and shorthand variants), CSS named colors (like `red`), and functional notations (`rgb(...)`, `hsl(...)`, etc.). An empty string produces a transparent color.
 #[node_macro::node(category("Color"), icon("NodeStringToColor"), name("String to Color"))]
-fn string_to_color(_: impl Ctx, string: Item<String>) -> Result<Item<Color>, StringToColorError> {
+fn string_to_color(
+	_: impl Ctx,
+	/// Text in any CSS color format, like `#ff8000`, `orange`, or `hsl(30 100% 50%)`. Text that isn't a color gives an error.
+	string: Item<String>,
+) -> Result<Item<Color>, StringToColorError> {
 	let string = string.into_element();
 	if string.trim().is_empty() {
 		return Ok(Item::new_from_element(Color::default()));
@@ -1917,7 +1996,13 @@ fn string_to_color(_: impl Ctx, string: Item<String>) -> Result<Item<Color>, Str
 
 /// Constructs a gradient value which may be set to any sequence of color stops to represent the transition between colors.
 #[node_macro::node(category("Value"), icon("NodeGradientValue"))]
-fn gradient_value(_: impl Ctx, _primary: (), #[default(Color::BLACK, Color::WHITE)] gradient: Item<Gradient>) -> Item<Gradient> {
+fn gradient_value(
+	_: impl Ctx,
+	_primary: (),
+	/// The ramp of color stops to output, edited in the picker that opens when clicked, where stops can be added, recolored, and dragged into place.
+	#[default(Color::BLACK, Color::WHITE)]
+	gradient: Item<Gradient>,
+) -> Item<Gradient> {
 	gradient
 }
 
@@ -1927,6 +2012,7 @@ fn gradient_value(_: impl Ctx, _primary: (), #[default(Color::BLACK, Color::WHIT
 #[node_macro::node(category("Gradient"), icon("NodeGradientForm"), inspector("gradient_curvature_inspector"), version(2))]
 fn gradient_curvature(
 	_: impl Ctx,
+	/// The gradient to reshape. Only how it's drawn when filling a shape changes, not its colors, so **Evaluate Gradient** gives the same result either way.
 	gradient: Item<Gradient>,
 	/// The curve of the contour through the start.
 	#[slider]
@@ -1945,7 +2031,13 @@ fn gradient_curvature(
 
 /// Sets how the contours between the curved start and end of each gradient in the input list are laid out: Standard or Apollonian.
 #[node_macro::node(category("Gradient"), icon("NodeGradientForm"))]
-fn gradient_model(_: impl Ctx, gradient: Item<Gradient>, model: Item<vector_types::GradientModel>) -> Item<Gradient> {
+fn gradient_model(
+	_: impl Ctx,
+	/// The gradient to change. Plain linear and radial gradients look the same under either model, so it only matters for other curvatures set with **Gradient Curvature**.
+	gradient: Item<Gradient>,
+	/// How the in-between contours are constructed. Standard matches SVG and other apps, while Apollonian fills the whole plane but is exported to SVG as an image.
+	model: Item<vector_types::GradientModel>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
 	gradient.set_attribute(core_types::ATTR_GRADIENT_MODEL, *model.element());
 	gradient
@@ -1953,7 +2045,13 @@ fn gradient_model(_: impl Ctx, gradient: Item<Gradient>, model: Item<vector_type
 
 /// Sets how each gradient in the input list extends past its endpoints: Pad, Reflect, Repeat, or Clear.
 #[node_macro::node(category("Gradient"), icon("NodeGradientSpread"))]
-fn gradient_spread(_: impl Ctx, gradient: Item<Gradient>, gradient_spread: Item<vector_types::GradientSpread>) -> Item<Gradient> {
+fn gradient_spread(
+	_: impl Ctx,
+	/// The gradient to change. Its stops stay the same, only what's drawn beyond the first and last of them changes.
+	gradient: Item<Gradient>,
+	/// What fills the area before the start and past the end, which becomes visible when the gradient is drawn smaller than the shape it fills.
+	gradient_spread: Item<vector_types::GradientSpread>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
 	gradient.set_attribute(core_types::ATTR_GRADIENT_SPREAD, *gradient_spread.element());
 	gradient
@@ -1961,7 +2059,13 @@ fn gradient_spread(_: impl Ctx, gradient: Item<Gradient>, gradient_spread: Item<
 
 /// Sets the color space in which each gradient in the input list interpolates between its stops.
 #[node_macro::node(category("Gradient"), icon("NodeGradientSpace"))]
-fn gradient_space(_: impl Ctx, gradient: Item<Gradient>, space: Item<vector_types::GradientSpace>) -> Item<Gradient> {
+fn gradient_space(
+	_: impl Ctx,
+	/// The gradient to change. Only the colors between its stops are affected, not the stops themselves.
+	gradient: Item<Gradient>,
+	/// The color space the in-between colors are mixed in. Perceptual spaces avoid the muddy or dark middles of classic RGB, and the hue spaces arc around the color wheel instead of passing through gray.
+	space: Item<vector_types::GradientSpace>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
 	gradient.set_attribute(core_types::ATTR_GRADIENT_SPACE, *space.element());
 	gradient
@@ -1969,7 +2073,13 @@ fn gradient_space(_: impl Ctx, gradient: Item<Gradient>, space: Item<vector_type
 
 /// Sets the path each gradient in the input list interpolates along, deciding whether it jumps, turns corners, or flows smoothly through its stops.
 #[node_macro::node(category("Gradient"), icon("NodeGradientInterpolation"))]
-fn gradient_interpolation(_: impl Ctx, gradient: Item<Gradient>, interpolation: Item<vector_types::GradientInterpolation>) -> Item<Gradient> {
+fn gradient_interpolation(
+	_: impl Ctx,
+	/// The gradient to change. Only the transitions between its stops are affected, not the stop colors themselves.
+	gradient: Item<Gradient>,
+	/// How the color travels from one stop to the next: holding and jumping, changing at a steady rate, or easing smoothly through each stop.
+	interpolation: Item<vector_types::GradientInterpolation>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
 	gradient.set_attribute(core_types::ATTR_GRADIENT_INTERPOLATION, *interpolation.element());
 	gradient
@@ -1977,7 +2087,13 @@ fn gradient_interpolation(_: impl Ctx, gradient: Item<Gradient>, interpolation: 
 
 /// Sets whether each gradient in the input list treats its stops as a cycle, interpolating from the last stop back around to the first.
 #[node_macro::node(category("Gradient"), icon("NodeGradientCyclic"))]
-fn gradient_cyclic(_: impl Ctx, gradient: Item<Gradient>, cyclic: Item<bool>) -> Item<Gradient> {
+fn gradient_cyclic(
+	_: impl Ctx,
+	/// The gradient to change. Making it cyclic suits gradients that repeat or wrap around, like a hue wheel or a seamless loop.
+	gradient: Item<Gradient>,
+	/// Whether the gradient adds a final transition from its last stop back to its first, so it joins up seamlessly when repeated.
+	cyclic: Item<bool>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
 	gradient.set_attribute(core_types::ATTR_GRADIENT_CYCLIC, *cyclic.element());
 	gradient
@@ -1985,7 +2101,13 @@ fn gradient_cyclic(_: impl Ctx, gradient: Item<Gradient>, cyclic: Item<bool>) ->
 
 /// Sets which way around the hue wheel each gradient in the input list interpolates, for polar color spaces.
 #[node_macro::node(category("Gradient"), icon("NodeGradientHueDirection"))]
-fn gradient_hue_direction(_: impl Ctx, gradient: Item<Gradient>, hue_direction: Item<vector_types::GradientHueDirection>) -> Item<Gradient> {
+fn gradient_hue_direction(
+	_: impl Ctx,
+	/// The gradient to change. The direction only matters when its color space is a hue space like OkLCh or HSV, set with **Gradient Space**.
+	gradient: Item<Gradient>,
+	/// Which way the hue travels between stops. The longer or a fixed direction passes through more colors, which can turn a two-stop gradient into a rainbow.
+	hue_direction: Item<vector_types::GradientHueDirection>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
 	gradient.set_attribute(core_types::ATTR_GRADIENT_HUE_DIRECTION, *hue_direction.element());
 	gradient
@@ -1995,7 +2117,13 @@ fn gradient_hue_direction(_: impl Ctx, gradient: Item<Gradient>, hue_direction: 
 ///
 /// A list shorter than the stop count repeats its last value, a longer list is truncated, and an empty list sets each stop to its default evenly spaced position.
 #[node_macro::node(category("Gradient"), icon("NodeGradientPositions"))]
-fn gradient_positions(_: impl Ctx, gradient: Item<Gradient>, positions: List<f64>) -> Item<Gradient> {
+fn gradient_positions(
+	_: impl Ctx,
+	/// The gradient whose stops are moved. Their colors and order stay as they are.
+	gradient: Item<Gradient>,
+	/// The new position of each stop, in order from the first stop, where 0 is the start of the gradient and 1 is the end.
+	positions: List<f64>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
 	let positions: Vec<f64> = positions.iter_element_values().copied().collect();
 	gradient.element_mut().set_positions(&positions);
@@ -2008,7 +2136,13 @@ fn gradient_positions(_: impl Ctx, gradient: Item<Gradient>, positions: List<f64
 ///
 /// A list shorter than the stop count repeats its last value, a longer list is truncated, and an empty list sets each midpoint to its default of 0.5.
 #[node_macro::node(category("Gradient"), icon("NodeGradientMidpoints"))]
-fn gradient_midpoints(_: impl Ctx, gradient: Item<Gradient>, midpoints: List<f64>) -> Item<Gradient> {
+fn gradient_midpoints(
+	_: impl Ctx,
+	/// The gradient whose transitions are skewed. Its stop colors and positions stay as they are.
+	gradient: Item<Gradient>,
+	/// The midpoint of the interval following each stop, in order from the first stop. Values below 0.5 make the color change sooner and values above make it change later.
+	midpoints: List<f64>,
+) -> Item<Gradient> {
 	let mut gradient = gradient;
 	let midpoints: Vec<f64> = midpoints.iter_element_values().copied().collect();
 	gradient.element_mut().set_midpoints(&midpoints);
@@ -2017,7 +2151,11 @@ fn gradient_midpoints(_: impl Ctx, gradient: Item<Gradient>, midpoints: List<f64
 
 /// Reverses the order of each gradient's stops, moving the color at the start of the ramp to the end and vice versa.
 #[node_macro::node(category("Gradient"), icon("NodeGradientReverse"))]
-fn gradient_reverse(_: impl Ctx, gradient: Item<Gradient>) -> Item<Gradient> {
+fn gradient_reverse(
+	_: impl Ctx,
+	/// The gradient to flip end for end. Stop positions and midpoints are mirrored too, so the reversed ramp is an exact mirror image of the original.
+	gradient: Item<Gradient>,
+) -> Item<Gradient> {
 	let settings = vector_types::GradientSettings::from(&gradient);
 	let mut gradient = gradient;
 	let reversed = gradient.element().reversed(settings.cyclic);
@@ -2031,7 +2169,9 @@ fn gradient_reverse(_: impl Ctx, gradient: Item<Gradient>) -> Item<Gradient> {
 #[node_macro::node(category("Gradient"), icon("NodeGradientShift"))]
 fn gradient_shift(
 	_: impl Ctx,
+	/// The gradient whose stops slide along. Whether it's cyclic, set by **Gradient Cyclic**, decides if they wrap around or slide off the end.
 	gradient: Item<Gradient>,
+	/// How far to slide the stops, as a fraction of the whole ramp. Positive values move them toward the end and negative values toward the start.
 	#[range]
 	#[soft(-1..1)]
 	fraction: Item<f64>,
@@ -2050,10 +2190,13 @@ fn gradient_shift(
 #[node_macro::node(category("Gradient"), icon("NodeGradientStretch"))]
 fn gradient_stretch(
 	_: impl Ctx,
+	/// The gradient whose stops are spread out or packed together. A cyclic gradient wraps stops that land outside 0 to 1 back around.
 	gradient: Item<Gradient>,
+	/// How much to multiply each stop's distance from the pivot. Values above 1 spread the colors out, values between 0 and 1 pack them closer, and negative values mirror them.
 	#[default(1.)]
 	#[unit("x")]
 	factor: Item<f64>,
+	/// The point along the ramp, from 0 at the start to 1 at the end, that stays fixed while the stops move toward or away from it.
 	#[default(0.5)]
 	#[range]
 	#[soft(0..1)]
@@ -2070,7 +2213,10 @@ fn gradient_stretch(
 fn evaluate_gradient(
 	_: impl Ctx,
 	_primary: (),
-	#[default(Color::BLACK, Color::WHITE)] gradient: Item<Gradient>,
+	/// The gradient to sample. Its spread, color space, interpolation, and any color adjustments it carries are all taken into account, but its curvature isn't, since that only affects drawing.
+	#[default(Color::BLACK, Color::WHITE)]
+	gradient: Item<Gradient>,
+	/// Where along the ramp to read the color, from 0 at the start to 1 at the end. Animating it sweeps through the colors.
 	#[range]
 	#[soft(0..1)]
 	position: Item<f64>,
@@ -2111,7 +2257,12 @@ pub struct Vec2Components {
 ///
 /// The inverse of this node is **Numbers to Vec2**, which composes a vec2 from its X and Y components.
 #[node_macro::node(category("Math: Vec2"), icon("NodeVec2ToNumbers"), name("Vec2 to Numbers"))]
-fn vec2_to_numbers(_: impl Ctx, #[name("Vec2")] vec2: Item<DVec2>) -> Vec2Components {
+fn vec2_to_numbers(
+	_: impl Ctx,
+	/// The vec2 to split, such as a position, offset, or scale, when its X and Y need to be used or changed separately.
+	#[name("Vec2")]
+	vec2: Item<DVec2>,
+) -> Vec2Components {
 	let (vec2, attributes) = vec2.into_parts();
 
 	Vec2Components {
@@ -2237,7 +2388,11 @@ fn angle_to<T: ToPosition, U: ToPosition>(
 
 /// The magnitude operator (`‖x‖`) calculates the length of a vec2, which is the distance from the base to the tip of the arrow it represents.
 #[node_macro::node(category("Math: Vec2"), icon("NodeMagnitude"))]
-fn magnitude(_: impl Ctx, vec2: Item<DVec2>) -> Item<f64> {
+fn magnitude(
+	_: impl Ctx,
+	/// The vec2 to measure. For a position, this is its distance from the origin, and it's never negative.
+	vec2: Item<DVec2>,
+) -> Item<f64> {
 	let (vec2, attributes) = vec2.into_parts();
 
 	Item::from_parts(vec2.length(), attributes)
@@ -2261,7 +2416,11 @@ fn distance(
 ///
 /// Returns 0 when the input vec2 has zero length.
 #[node_macro::node(category("Math: Vec2"), icon("NodeNormalize"))]
-fn normalize(_: impl Ctx, vec2: Item<DVec2>) -> Item<DVec2> {
+fn normalize(
+	_: impl Ctx,
+	/// The vec2 whose direction is kept, like the difference between two points, to get a direction that can then be scaled to any length.
+	vec2: Item<DVec2>,
+) -> Item<DVec2> {
 	let (vec2, attributes) = vec2.into_parts();
 
 	Item::from_parts(scaled_to_unit_box(vec2).normalize_or_zero(), attributes)

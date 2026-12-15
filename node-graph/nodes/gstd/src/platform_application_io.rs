@@ -94,7 +94,9 @@ async fn get_request(
 	url: Item<String>,
 	/// Makes the request run in the background without waiting on a response. This is useful for triggering webhooks without blocking the continued execution of the graph.
 	discard_result: Item<bool>,
-	#[widget(ParsedWidgetOverride::Custom = "text_area")] headers: Item<String>,
+	/// Extra HTTP headers to send, one `Name: Value` pair per line, like `Accept: application/json`. Blank lines are skipped, and any other line that isn't a valid pair makes the request fail.
+	#[widget(ParsedWidgetOverride::Custom = "text_area")]
+	headers: Item<String>,
 ) -> Result<Item<String>, HttpRequestError> {
 	let (url, headers) = (url.into_element(), headers.into_element());
 	let discard_result = *discard_result.element();
@@ -132,7 +134,9 @@ async fn post_request(
 	body: Item<Resource>,
 	/// Makes the request run in the background without waiting on a response. This is useful for triggering webhooks without blocking the continued execution of the graph.
 	discard_result: Item<bool>,
-	#[widget(ParsedWidgetOverride::Custom = "text_area")] headers: Item<String>,
+	/// Extra HTTP headers to send, one `Name: Value` pair per line, like `Authorization: Bearer …`. Unless a `Content-Type` is given here, the body is sent as `application/octet-stream`.
+	#[widget(ParsedWidgetOverride::Custom = "text_area")]
+	headers: Item<String>,
 ) -> Result<Item<String>, HttpRequestError> {
 	let (url, headers) = (url.into_element(), headers.into_element());
 	let discard_result = *discard_result.element();
@@ -165,13 +169,22 @@ fn pending_post_text(_primary: &(), _url: &Item<String>, _body: &Item<Resource>,
 
 /// Converts a text string to raw binary data. Useful for transmission over HTTP or writing to files.
 #[node_macro::node(category("Data: I/O"), icon("NodeStringToBytes"), name("String to Bytes"))]
-fn string_to_bytes(_: impl Ctx, string: Item<String>) -> Item<Resource> {
+fn string_to_bytes(
+	_: impl Ctx,
+	/// The text to encode, written out as UTF-8 bytes with no trailing null or length prefix.
+	string: Item<String>,
+) -> Item<Resource> {
 	Item::new_from_element(Resource::new(string.into_element().into_bytes()))
 }
 
 /// Converts extracted raw RGBA pixel data from an input image. Each pixel becomes 4 sequential bytes. Useful for transmission over HTTP or writing to files.
 #[node_macro::node(category("Data: I/O"), icon("NodeImageToBytes"), name("Image to Bytes"))]
-fn image_to_bytes(_: impl Ctx, #[baked] image: Item<Raster<CPU>>) -> Item<Resource> {
+fn image_to_bytes(
+	_: impl Ctx,
+	/// The raster image whose pixels are written out row by row from the top left, as 8-bit sRGB values. The width and height aren't included, so whatever reads the bytes needs to know them.
+	#[baked]
+	image: Item<Raster<CPU>>,
+) -> Item<Resource> {
 	let bytes: Vec<u8> = image
 		.element()
 		.data
@@ -187,7 +200,13 @@ fn image_to_bytes(_: impl Ctx, #[baked] image: Item<Raster<CPU>>) -> Item<Resour
 
 /// Loads binary from URLs and local asset paths.
 #[node_macro::node(category("Data: I/O"), icon("NodeLoadResource"), placeholder = pending_resource)]
-async fn load_resource(_: impl Ctx, _primary: (), #[name("URL")] url: Item<String>) -> Result<Item<Resource>, HttpRequestError> {
+async fn load_resource(
+	_: impl Ctx,
+	_primary: (),
+	/// The full web address of the file, including `https://`. An empty URL gives empty data, and in the web app the server has to allow cross-origin requests.
+	#[name("URL")]
+	url: Item<String>,
+) -> Result<Item<Resource>, HttpRequestError> {
 	let url = url.into_element();
 
 	if url.trim().is_empty() {
@@ -207,7 +226,11 @@ fn pending_resource(_primary: &(), _url: &Item<String>) -> Item<Resource> {
 ///
 /// Supports the formats: PNG, JPG, GIF, WEBP, TIFF, BMP, TGA, ICO, HDR, EXR.
 #[node_macro::node(category("Data: I/O"), icon("NodeBytesToImage"), name("Bytes to Image"))]
-fn bytes_to_image(_: impl Ctx, data: Item<Resource>) -> Result<Item<Raster<CPU>>, ImageError> {
+fn bytes_to_image(
+	_: impl Ctx,
+	/// The encoded contents of an image file, like those downloaded by **Load Resource**. Empty data gives an empty image, while an unsupported or damaged file gives an error.
+	data: Item<Resource>,
+) -> Result<Item<Raster<CPU>>, ImageError> {
 	let data = data.into_element();
 	if data.is_empty() {
 		return Ok(Item::default());
@@ -219,7 +242,12 @@ fn bytes_to_image(_: impl Ctx, data: Item<Resource>) -> Result<Item<Raster<CPU>>
 
 /// Converts SVG to graphics.
 #[node_macro::node(category("Graphic"), icon("NodeBytesToImage"), name("SVG to Graphic"))]
-fn svg_to_graphic(_: impl Ctx, #[name("SVG")] svg: Item<String>) -> Result<List<Graphic>, svg_convert::Error> {
+fn svg_to_graphic(
+	_: impl Ctx,
+	/// SVG markup as text, like the contents of an `.svg` file or the response of a **Get Request**. Empty text gives an empty list, and markup that can't be parsed gives an error.
+	#[name("SVG")]
+	svg: Item<String>,
+) -> Result<List<Graphic>, svg_convert::Error> {
 	let svg = svg.into_element();
 	if svg.trim().is_empty() {
 		return Ok(List::new());
