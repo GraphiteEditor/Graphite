@@ -974,12 +974,10 @@ fn flatten_gradient(
 #[node_macro::node(category("Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
 fn colors_to_gradient(
 	_: impl Ctx,
-	/// The colors to turn into stops, in order from the gradient's start to its end. Each color's own effects and opacity are applied first, and any content other than colors is ignored.
+	/// The colors to turn into stops, in order from the gradient's start to its end. Any content other than colors is ignored.
 	colors: List<Graphic>,
 ) -> Item<Gradient> {
-	// Each color's own effects and opacity go into it before it becomes a stop
-	let colors: List<Color> = colors.into_flattened_list::<Color>().into_iter().map(value_effects::evaluate_color_parameter).collect();
-	Item::new_from_element(Gradient::from(colors))
+	Item::new_from_element(Gradient::from(colors.into_flattened_list::<Color>()))
 }
 
 /// Unwraps a gradient into a `Color[]` of its stops, keeping any `position` and `midpoint` attributes that place them along the ramp. Attributes belonging to the gradient as a whole (like spread and interpolation), rather than its individual color stops, are not preserved.
@@ -1284,19 +1282,5 @@ mod test {
 		let mut expected = Gradient::from(vec![Color::BLACK.with_alpha(0.), Color::WHITE]);
 		expected.set_positions(&[0.25, 0.75]);
 		assert_eq!(colors_to_gradient((), embed_colors(colors)).element(), &expected, "each stop should keep its place");
-	}
-
-	#[test]
-	fn colors_to_gradient_carries_out_each_colors_effects_and_opacity() {
-		use core_types::ATTR_OPACITY;
-		use graphic_types::{Adjustment, EffectOperation};
-
-		let inverted = Item::new_from_element(Color::BLACK).with_attribute(ATTR_EFFECTS, Effects::from_operations([EffectOperation::Adjustment(Adjustment::Invert)]));
-		let half_opacity = Item::new_from_element(Color::RED).with_attribute(ATTR_OPACITY, 0.5_f64);
-		let colors: List<Color> = [inverted, half_opacity].into_iter().collect();
-
-		let gradient = colors_to_gradient((), embed_colors(colors));
-		let expected = Gradient::from(vec![Color::WHITE, Color::RED.with_alpha(0.5)]);
-		assert_eq!(gradient.element(), &expected, "the inverted black should become a white stop, and the half-opaque red a half-alpha one");
 	}
 }
