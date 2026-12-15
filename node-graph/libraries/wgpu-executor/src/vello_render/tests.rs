@@ -1781,6 +1781,59 @@ fn outlines_place_antialiased_edges_by_their_coverage() {
 	assert_eq!(alpha(24), 0, "past the outline");
 }
 
+#[test]
+fn wide_outlines_follow_the_distance_around_corners() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::EffectOperation;
+	use graphic_types::vector_types::vector::style::StrokeAlign;
+	use vello_gpu::kurbo::{ParamCurveNearest, Shape};
+
+	// An L with a slanted side, whose inner corner the outline's edge turns sharply around and whose outer corners it rounds
+	let corners = [(100.5, 100.5), (230.5, 120.5), (200.5, 170.5), (150.5, 170.5), (150.5, 250.5), (100.5, 250.5)].map(|(x, y)| Point::new(x, y));
+	let mut shape = BezPath::new();
+	shape.move_to(corners[0]);
+	for corner in &corners[1..] {
+		shape.line_to(*corner);
+	}
+	shape.close_path();
+
+	let size = UVec2::new(400, 400);
+	let weight = 60.;
+	let outline = graphic_types::Effects::from_operations(vec![EffectOperation::Outline {
+		paint: GraphicColor::BLACK.into(),
+		blend_mode: core_types::blending::BlendMode::Normal,
+		weight,
+		align: StrokeAlign::Outside,
+		contour_gradient: false,
+	}]);
+	let Some(pixels) = render(size, |scene| {
+		scene.draw_effects(&outline, 1., Some(shape.bounding_box()), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
+			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &shape)
+		});
+	}) else {
+		return;
+	};
+
+	// The outline covers a pixel outside the shape as far as its center lies within the outline's weight of the shape's edge
+	let edges: Vec<Line> = (0..corners.len()).map(|index| Line::new(corners[index], corners[(index + 1) % corners.len()])).collect();
+	let mut worst = (0., (0, 0));
+	for y in 0..size.y {
+		for x in 0..size.x {
+			let center = Point::new(x as f64 + 0.5, y as f64 + 0.5);
+			let distance = edges.iter().map(|edge| edge.nearest(center, 1e-6).distance_sq.sqrt()).fold(f64::INFINITY, f64::min);
+			if shape.winding(center) != 0 || distance < 1. {
+				continue;
+			}
+			let expected = (weight - distance + 0.5).clamp(0., 1.);
+			let error = (pixel(&pixels, size, x, y)[3] as f64 / 255. - expected).abs();
+			if error > worst.0 {
+				worst = (error, (x, y));
+			}
+		}
+	}
+	assert!(worst.0 < 0.4, "the outline's coverage at {:?} is off by {:.2}", worst.1, worst.0);
+}
+
 /// Renders an opaque `content` square from (`min`, `min`) to (`max`, `max`) through `effects` with `fill`, over a `backdrop` color filling the render if there is one.
 fn render_square_over_backdrop(effects: Vec<graphic_types::EffectOperation>, fill: f32, backdrop: Option<Color>, content: Color, min: f64, max: f64, size: UVec2) -> Option<Vec<[u8; 4]>> {
 	let square = Rect::new(min, min, max, max);
@@ -2794,7 +2847,9 @@ fn render_drawn_square_with_effects(effects: Vec<graphic_types::EffectOperation>
 	let square = Rect::new(30., 30., 80., 80.);
 	let frame = DAffine2::from_translation(glam::DVec2::splat(30.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
 	let effects = graphic_types::Effects::from_operations(effects);
-	render(size, |scene| scene.draw_effects(&effects, 1., Some(square), DAffine2::IDENTITY, Some(frame), false, &mut |_, _| {}, &mut draw))
+	render(size, |scene| {
+		scene.draw_effects(&effects, 1., Some(square), DAffine2::IDENTITY, Some(frame), false, &mut |_, _| {}, &mut draw)
+	})
 }
 
 #[test]
