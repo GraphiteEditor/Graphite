@@ -3,10 +3,10 @@
 
 use crate::{Lut1d, RasterKernel, Wgsl, gpu_params};
 use core_types::Color;
-use glam::{DAffine2, DVec2};
+use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::resampling::{
-	DISPLACEMENT_NEUTRAL_LEVEL, DisplacementField, EffectFrame, FrameWarp, HALFTONE_BOX_NUDGE, HalftoneScreen, MotionBlurShear, PIXELATE_TIE_NUDGE, RadialBlur, RadialBlurMethod, WarpGrid, WaveType,
-	tie_nudge,
+	DISPLACEMENT_NEUTRAL_LEVEL, DisplacementField, EffectFrame, FrameWarp, HALFTONE_BOX_NUDGE, HalftoneScreen, MAX_RADIAL_SAMPLES, MotionBlurShear, PIXELATE_TIE_NUDGE, RADIAL_SAMPLES_PER_PIXEL,
+	RadialBlur, RadialBlurMethod, WarpGrid, WaveType, tie_nudge,
 };
 use graphic_types::vector_types::GradientSpread;
 
@@ -15,8 +15,17 @@ fn with_resampling(kernel: &str) -> String {
 	format!("{}\n{kernel}", include_str!("wgsl/resample.wgsl"))
 }
 
+/// The fewest whole samples a motion blur's box takes along its line before it reads them in runs (see [`MotionBlurRuns`]).
+pub const MIN_MOTION_BLUR_RUN_SAMPLES: i64 = 64;
+
+/// A motion blur's kernel source preceded by the helpers the resampling passes share and those following its line.
+fn with_motion_line(kernel: &str) -> String {
+	with_resampling(&format!("{}\n{kernel}", include_str!("wgsl/resample_motion_line.wgsl")))
+}
+
 gpu_params! {
-	/// One of the three passes of a motion blur (see [`MotionBlurShear`]): the shear for `stage` 0, the box along the line for 1, and the shear back for 2.
+	/// One of the three passes of a motion blur (see [`MotionBlurShear`]): the shear for `stage` 0, the box along the line for 1, and the shear back for 2,
+	/// or for 3, the averages of runs of `run` samples along the line that a long box reads in place of its own (see [`MotionBlurRuns`]).
 	#[derive(Clone)]
 	pub struct MotionBlurPass {
 		pub stage: u32,
@@ -26,14 +35,24 @@ gpu_params! {
 		pub box_start: f32,
 		pub box_end: f32,
 		pub stride: f32,
+		pub run: u32,
 	}
 }
 
 impl MotionBlurPass {
 	/// The three passes of the motion blur the `shear` describes, in order.
 	pub fn passes(shear: &MotionBlurShear) -> [Self; 3] {
+		[0, 1, 2].map(|stage| Self::stage(shear, stage, 0))
+	}
+
+	/// The pass averaging runs of `run` samples along the line from each texel, which the box of [`MotionBlurRuns`] reads.
+	pub fn runs(shear: &MotionBlurShear, run: u32) -> Self {
+		Self::stage(shear, 3, run)
+	}
+
+	fn stage(shear: &MotionBlurShear, stage: u32, run: u32) -> Self {
 		let [box_start, box_end] = shear.box_span();
-		[0, 1, 2].map(|stage| Self {
+		Self {
 			stage,
 			vertical: shear.vertical,
 			slope: shear.slope as f32,
@@ -41,14 +60,69 @@ impl MotionBlurPass {
 			box_start: box_start as f32,
 			box_end: box_end as f32,
 			stride: shear.stride() as f32,
-		})
+			run,
+		}
 	}
 }
 
 impl RasterKernel for MotionBlurPass {
 	const INPUTS: usize = 1;
 	fn wgsl() -> Wgsl {
-		Wgsl::function(with_resampling(include_str!("wgsl/resample_motion.wgsl")))
+		Wgsl::function(with_motion_line(include_str!("wgsl/resample_motion.wgsl")))
+	}
+}
+
+gpu_params! {
+	/// The box of a long motion blur, in place of stage 1 of [`MotionBlurPass`], from the sheared texels (input 0) and the averages of runs of `run` of its samples along the line (input 1, from stage 3).
+	/// It reads `runs` runs from its sample `covered` onward, which lie wholly within the box, and only the samples left at its ends one by one,
+	/// so it takes the same samples with the same weights from a few reads rather than one for each.
+	#[derive(Clone)]
+	pub struct MotionBlurRuns {
+		pub vertical: bool,
+		pub slope: f32,
+		pub phase: f32,
+		pub box_start: f32,
+		pub box_end: f32,
+		pub stride: f32,
+		pub run: u32,
+		pub runs: u32,
+		pub covered: i32,
+	}
+}
+
+impl MotionBlurRuns {
+	/// The box of the motion blur the `shear` describes, if it takes at least [`MIN_MOTION_BLUR_RUN_SAMPLES`] whole samples.
+	pub fn new(shear: &MotionBlurShear) -> Option<Self> {
+		let [box_start, box_end] = shear.box_span();
+		let stride = shear.stride();
+
+		// The samples weighing a whole stride, lying wholly within the box, as many runs of about as many of them as there are runs, with the rest read alone
+		let first = ((box_start + stride / 2.) / stride).ceil() as i64;
+		let last = ((box_end - stride / 2.) / stride).floor() as i64;
+		let whole = last - first + 1;
+		if whole < MIN_MOTION_BLUR_RUN_SAMPLES {
+			return None;
+		}
+		let run = (whole as f64).sqrt().ceil() as i64;
+
+		Some(Self {
+			vertical: shear.vertical,
+			slope: shear.slope as f32,
+			phase: shear.phase as f32,
+			box_start: box_start as f32,
+			box_end: box_end as f32,
+			stride: stride as f32,
+			run: run as u32,
+			runs: (whole / run) as u32,
+			covered: first as i32,
+		})
+	}
+}
+
+impl RasterKernel for MotionBlurRuns {
+	const INPUTS: usize = 2;
+	fn wgsl() -> Wgsl {
+		Wgsl::function(with_motion_line(include_str!("wgsl/resample_motion_runs.wgsl")))
 	}
 }
 
@@ -62,8 +136,13 @@ gpu_params! {
 		pub texels_per_length: f32,
 		pub to_circle: [f32; 6],
 		pub from_circle: [f32; 6],
+		/// How many samples each texel takes, or 0 for as many as its arc or line spans.
+		pub count: u32,
 	}
 }
+
+/// The most samples a radial blur averages at one texel before its samples are taken in two passes, the first spanning a share of its arcs or lines and the second taking that many of its results.
+pub const MAX_ONE_PASS_RADIAL_SAMPLES: f64 = 64.;
 
 impl RadialBlurPass {
 	/// The pass of the radial `blur`, with `effect_to_pixels` placing its effect space on the texels.
@@ -78,7 +157,39 @@ impl RadialBlurPass {
 			texels_per_length: pixels_per_length as f32,
 			to_circle: circle_to_pixels.inverse().to_cols_array().map(|value| value as f32),
 			from_circle: circle_to_pixels.to_cols_array().map(|value| value as f32),
+			count: 0,
 		}
+	}
+
+	/// The passes of the radial `blur` over texels of `size`, with `effect_to_pixels` placing its effect space on them, in order.
+	/// A blur whose arcs or lines span more than [`MAX_ONE_PASS_RADIAL_SAMPLES`] samples at the texel farthest from its center takes two passes:
+	/// the first spans a share of each arc, and the second takes as many samples of its results along the whole arc as it has shares, as many samples in all as one pass takes at most.
+	/// Turns about the same center add up, so a spin's samples lie evenly along each arc as one pass's would; a zoom's scalings multiply instead, so its samples lie nearly so.
+	pub fn passes(blur: &RadialBlur, effect_to_pixels: DAffine2, size: UVec2) -> Vec<Self> {
+		let pass = Self::new(blur, effect_to_pixels);
+
+		// As many as the kernel takes at the texel center nearest the corner farthest from the center
+		let circle_to_pixels = effect_to_pixels * blur.transform;
+		let to_circle = circle_to_pixels.inverse();
+		let size = size.as_dvec2();
+		let farthest = [DVec2::ZERO, DVec2::new(size.x, 0.), DVec2::new(0., size.y), size]
+			.map(|corner| to_circle.transform_point2(corner).length())
+			.into_iter()
+			.fold(0., f64::max);
+		let most = farthest * blur.extent * pass.texels_per_length as f64 * RADIAL_SAMPLES_PER_PIXEL;
+		if !most.is_finite() || most <= MAX_ONE_PASS_RADIAL_SAMPLES {
+			return vec![pass];
+		}
+
+		let samples = most.min(MAX_RADIAL_SAMPLES as f64);
+		let shares = samples.sqrt().ceil();
+		let share = Self {
+			extent: (blur.extent / shares) as f32,
+			count: (samples / shares).ceil() as u32,
+			..pass.clone()
+		};
+		let whole = Self { count: shares as u32, ..pass };
+		vec![share, whole]
 	}
 }
 

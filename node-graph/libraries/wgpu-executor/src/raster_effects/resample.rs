@@ -9,7 +9,9 @@ use graphic_types::warp::Warp;
 use graphic_types::{EffectOperation, Graphic};
 use raster_kernels::effects::{Fade, PremultipliedGamma, PremultipliedLinear};
 use raster_kernels::filters::{FadedByShares, FillShares};
-use raster_kernels::resample::{AtFullCoverage, DisplacePass, FrameWarpPass, HalftoneDots, HalftonePass, HalftoneTone, MotionBlurPass, PixelateAverages, PixelatePass, RadialBlurPass, WarpPass};
+use raster_kernels::resample::{
+	AtFullCoverage, DisplacePass, FrameWarpPass, HalftoneDots, HalftonePass, HalftoneTone, MotionBlurPass, MotionBlurRuns, PixelateAverages, PixelatePass, RadialBlurPass, WarpPass,
+};
 use raster_types::{GPU, Raster};
 
 impl EffectsPass<'_> {
@@ -40,18 +42,31 @@ impl EffectsPass<'_> {
 		};
 
 		self.resample(gamma, |pass, image| {
-			let mut image = image.clone();
-			for kernel in MotionBlurPass::passes(&shear) {
-				image = pass.run(&kernel, &[&image])?;
-			}
-			Ok(image)
+			let [shear_pass, box_pass, shear_back] = MotionBlurPass::passes(&shear);
+			let sheared = pass.run(&shear_pass, &[image])?;
+
+			// A long box reads its samples in runs, each averaged once along the line, rather than one by one
+			let boxed = match MotionBlurRuns::new(&shear) {
+				Some(box_of_runs) => {
+					let runs = pass.run(&MotionBlurPass::runs(&shear, box_of_runs.run), &[&sheared])?;
+					pass.run(&box_of_runs, &[&sheared, &runs])?
+				}
+				None => pass.run(&box_pass, &[&sheared])?,
+			};
+			pass.run(&shear_back, &[&boxed])
 		})
 	}
 
 	/// Smears the content along the radial `blur`'s arcs or lines, placed in the effect space measured from the content's origin.
 	pub(super) fn radial_blur(&mut self, blur: &RadialBlur, gamma: bool) -> Result<(), NodeError> {
-		let kernel = RadialBlurPass::new(blur, self.pixels_to_effect().inverse());
-		self.resample(gamma, |pass, image| pass.run(&kernel, &[image]))
+		let kernels = RadialBlurPass::passes(blur, self.pixels_to_effect().inverse(), self.size);
+		self.resample(gamma, |pass, image| {
+			let mut image = image.clone();
+			for kernel in &kernels {
+				image = pass.run(kernel, &[&image])?;
+			}
+			Ok(image)
+		})
 	}
 }
 
