@@ -59,7 +59,7 @@ impl FootprintCage {
 		let node_id = footprint_input.node_id()?;
 
 		let input = network_interface.input_from_connector(&footprint_input, network_path)?;
-		let &TaggedValue::FootprintArea(area) = input.as_non_exposed_value()? else { return None };
+		let &TaggedValue::Footprint(area) = input.as_non_exposed_value()? else { return None };
 
 		let unit_square_to_document = *document.metadata().footprint_areas.get(&node_id)?;
 		let unit_square_to_viewport = document.metadata().document_to_viewport * unit_square_to_document;
@@ -149,7 +149,7 @@ impl FootprintCage {
 
 		responses.add(NodeGraphMessage::SetInput {
 			input_connector: drag.footprint_input,
-			input: NodeInput::value(TaggedValue::FootprintArea(area), false),
+			input: NodeInput::value(TaggedValue::Footprint(area), false),
 		});
 		responses.add(NodeGraphMessage::RunDocumentGraph);
 	}
@@ -204,7 +204,7 @@ mod tests {
 
 		let document = editor.active_document();
 		let input = document.network_interface.input_from_connector(&InputConnector::node(node_id, bake_footprint::FootprintInput), &[]);
-		let Some(&TaggedValue::FootprintArea(area)) = input.and_then(NodeInput::as_non_exposed_value) else {
+		let Some(&TaggedValue::Footprint(area)) = input.and_then(NodeInput::as_non_exposed_value) else {
 			panic!("the node should have a footprint value")
 		};
 
@@ -282,7 +282,7 @@ mod tests {
 		editor
 			.handle_message(NodeGraphMessage::SetInput {
 				input_connector: footprint_input,
-				input: NodeInput::value(TaggedValue::FootprintArea(area), false),
+				input: NodeInput::value(TaggedValue::Footprint(area), false),
 			})
 			.await;
 		editor.eval_graph_until_finished().await.expect("the graph should evaluate");
@@ -300,7 +300,7 @@ mod tests {
 		editor.left_mouseup(to.x, to.y, ModifierKeys::empty()).await;
 
 		let input = editor.active_document().network_interface.input_from_connector(&footprint_input, &[]);
-		let Some(&TaggedValue::FootprintArea(dragged)) = input.and_then(NodeInput::as_non_exposed_value) else {
+		let Some(&TaggedValue::Footprint(dragged)) = input.and_then(NodeInput::as_non_exposed_value) else {
 			panic!("the node should have a footprint value")
 		};
 		(area, dragged)
