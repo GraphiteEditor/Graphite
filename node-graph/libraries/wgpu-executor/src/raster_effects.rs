@@ -828,7 +828,9 @@ impl<'a> EffectsPass<'a> {
 				// What lies beneath fades together with the content
 				self.merge_beneath()?;
 
-				let strength = self.feather_strength(distance * length_scale)?;
+				// Taken from a coarser pass while resolving, as smooth as its blur makes it
+				let distance = distance * length_scale;
+				let strength = self.field(FieldKind::FeatherStrength, distance, |pass| pass.feather_strength(distance))?;
 				let kernel = MaskApply { slope: 1., intercept: 0. };
 				self.full = self.run(&kernel, &[&self.full, &strength])?;
 				if let Some(filled) = &self.filled {

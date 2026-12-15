@@ -6,6 +6,7 @@ use core_types::NodeError;
 use core_types::blending::BlendMode;
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::effects::{bevel_span, grow_and_tent};
+use graphic_types::masks::feather_parts;
 use graphic_types::resampling::EffectFrame;
 use graphic_types::{BevelTechnique, EffectOperation, GlowSource, GlowTechnique, Graphic};
 use raster_kernels::adjustments::preserves_alpha;
@@ -44,6 +45,8 @@ pub(super) enum FieldKind {
 	Distance,
 	/// A coverage softened by a tent, as shadows, glows, and bevels soften theirs.
 	Softened,
+	/// How much a feather keeps of the content at each pixel, as `EffectsPass::feather_strength` gives it.
+	FeatherStrength,
 }
 
 /// The fields a pass over coarse pixels recorded while carrying out an effect, which a pass over fine pixels carrying out the same effect takes in place of
@@ -462,7 +465,7 @@ fn routes(operations: &[EffectOperation], fine: &EffectsPass, margin: f64) -> Ve
 
 			let reach = reach_across(operation, fine);
 			let in_margin = !operation.reads_beyond_reach(fine.frame.is_some()) && reach <= margin;
-			let route = match (in_margin, casts_from_content(operation)) {
+			let route = match (in_margin, takes_field(operation)) {
 				(true, _) => {
 					margin -= reach;
 					Route::InMargin
@@ -511,6 +514,12 @@ fn reach_across(operation: &EffectOperation, pass: &EffectsPass) -> f64 {
 	operation.reach() * lengths_to_pixels.row(0).length().max(lengths_to_pixels.row(1).length())
 }
 
+/// Whether the `operation` takes what it does from a field cast from the content's coverage, which a pass over coarser pixels can cast for finer ones to sample:
+/// a shadow, glow, satin, outline, or bevel cast from the content's silhouette, or a feather's strength.
+fn takes_field(operation: &EffectOperation) -> bool {
+	casts_from_content(operation) || matches!(operation, EffectOperation::Feather { .. })
+}
+
 /// Whether the `operation` is a shadow, glow, satin, outline, or bevel, which casts from the content's silhouette without changing its coverage.
 fn casts_from_content(operation: &EffectOperation) -> bool {
 	matches!(
@@ -534,7 +543,7 @@ fn keeps_coverage(operation: &EffectOperation) -> bool {
 	}
 }
 
-/// How many of the `pass`'s pixels a shadow, glow, satin, or bevel softens what it casts across, after any hard edge it draws, as its tent's standard deviation like a blur's, or zero for one that keeps a hard edge.
+/// How many of the `pass`'s pixels a shadow, glow, satin, bevel, or feather softens the field it takes what it does from across, after any hard edge it draws, as a standard deviation like a blur's, or zero for one that keeps a hard edge.
 /// A tent as wide as the coarse pixels the cubic B-spline samples them by is softened noticeably more, which a standard deviation keeps as small as it is for a blur.
 fn softening(operation: &EffectOperation, pass: &EffectsPass) -> f64 {
 	let unit = pass.lengths_to_pixels.determinant().abs().sqrt();
@@ -568,6 +577,8 @@ fn softening(operation: &EffectOperation, pass: &EffectsPass) -> f64 {
 			size,
 			..
 		} => tent(bevel_span(size, style), 0.),
+		// Its strength is the footprint eroded, then blurred
+		EffectOperation::Feather { distance } => feather_parts(distance * unit).1,
 		_ => 0.,
 	}
 }
