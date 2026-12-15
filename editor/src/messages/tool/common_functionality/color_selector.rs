@@ -83,15 +83,33 @@ impl ToolColorOptions {
 		// The frontend's click handler sends `true` when the user resolves the mixed state by clicking.
 		let checked = self.enabled.unwrap_or(false);
 
+		let label_text: String = label_text.into();
+		let tooltip_label = label_text.trim_end_matches(':').to_string();
+		let paint_name = tooltip_label.to_lowercase();
+		let enabled_description = format!("Whether the selected layers, or new shapes when nothing is selected, have a {paint_name}.");
+		let color_description = format!("The {paint_name} color of the selected layers. With nothing selected, picking one sets the working color that new shapes get as their {paint_name}.");
+
 		vec![
-			CheckboxInput::new(checked).mixed(mixed_enabled).on_update(checkbox_callback).for_label(checkbox_id).widget_instance(),
+			CheckboxInput::new(checked)
+				.mixed(mixed_enabled)
+				.on_update(checkbox_callback)
+				.for_label(checkbox_id)
+				.tooltip_label(tooltip_label.clone())
+				.tooltip_description(enabled_description.clone())
+				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
-			TextLabel::new(label_text).for_checkbox(checkbox_id).widget_instance(),
+			TextLabel::new(label_text)
+				.for_checkbox(checkbox_id)
+				.tooltip_label(tooltip_label.clone())
+				.tooltip_description(enabled_description)
+				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			ColorInput::new(widget_value)
 				.mixed(mixed_color)
 				.sizing(WidgetSizing::fixed(48))
 				.narrow(true)
+				.tooltip_label(format!("{tooltip_label} Color"))
+				.tooltip_description(color_description)
 				.on_update(color_callback)
 				.widget_instance(),
 		]

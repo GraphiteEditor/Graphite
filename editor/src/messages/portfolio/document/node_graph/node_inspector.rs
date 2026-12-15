@@ -611,11 +611,15 @@ pub fn reference_point_widget(parameter_widgets_info: ParameterWidgetsInfo, disa
 		widgets.extend_from_slice(&[
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			CheckboxInput::new(reference_point != ReferencePoint::None)
+				.tooltip_label(parameter_widgets_info.name.clone())
+				.tooltip_description(parameter_widgets_info.description.clone())
 				.on_update(parameter_widgets_info.update_value(move |x: &CheckboxInput| TaggedValue::ReferencePoint(if x.checked { ReferencePoint::Center } else { ReferencePoint::None })))
 				.disabled(disabled)
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			ReferencePointInput::new(reference_point)
+				.tooltip_label(parameter_widgets_info.name.clone())
+				.tooltip_description(parameter_widgets_info.description.clone())
 				.on_update(parameter_widgets_info.update_value(move |x: &ReferencePointInput| TaggedValue::ReferencePoint(x.value)))
 				.disabled(disabled)
 				.widget_instance(),
@@ -802,6 +806,13 @@ pub fn footprint_widget(parameter_widgets_info: ParameterWidgetsInfo, extra_widg
 pub fn transform_widget(parameter_widgets_info: ParameterWidgetsInfo, size_unit: Option<&str>, extra_widgets: &mut Vec<LayoutGroup>) -> LayoutGroup {
 	let ParameterWidgetsInfo { document_node, node_id, index, .. } = parameter_widgets_info;
 	let size_unit = size_unit.unwrap_or("x");
+	let translation_description = "How far the transform moves the content, in pixels.";
+	let rotation_description = "How far the transform turns the content, in degrees.";
+	let (scale_label, scale_description) = if size_unit == "x" {
+		("Scale", "How much the transform stretches the content horizontally and vertically, as a multiplier.")
+	} else {
+		("Size", "The width and height, made by scaling a shape of unit size.")
+	};
 
 	let mut location_widgets = start_widgets(&parameter_widgets_info);
 	location_widgets.push(Separator::new(SeparatorStyle::Unrelated).widget_instance());
@@ -829,6 +840,8 @@ pub fn transform_widget(parameter_widgets_info: ParameterWidgetsInfo, size_unit:
 			NumberInput::new(Some(translation.x))
 				.label("X")
 				.unit(" px")
+				.tooltip_label("Translation")
+				.tooltip_description(translation_description)
 				.on_update(parameter_widgets_info.update_value(move |x: &NumberInput| {
 					let mut transform = transform;
 					transform.translation.x = x.value.unwrap_or(transform.translation.x);
@@ -840,6 +853,8 @@ pub fn transform_widget(parameter_widgets_info: ParameterWidgetsInfo, size_unit:
 			NumberInput::new(Some(translation.y))
 				.label("Y")
 				.unit(" px")
+				.tooltip_label("Translation")
+				.tooltip_description(translation_description)
 				.on_update(parameter_widgets_info.update_value(move |y: &NumberInput| {
 					let mut transform = transform;
 					transform.translation.y = y.value.unwrap_or(transform.translation.y);
@@ -851,6 +866,8 @@ pub fn transform_widget(parameter_widgets_info: ParameterWidgetsInfo, size_unit:
 
 		rotation_widgets.extend_from_slice(&[NumberInput::new(Some(rotation.to_degrees()))
 			.unit("°")
+			.tooltip_label("Rotation")
+			.tooltip_description(rotation_description)
 			.mode(NumberInputMode::Range)
 			.range_min(Some(-180.))
 			.range_max(Some(180.))
@@ -869,6 +886,8 @@ pub fn transform_widget(parameter_widgets_info: ParameterWidgetsInfo, size_unit:
 			NumberInput::new(Some(scale.x))
 				.label("W")
 				.unit(size_unit)
+				.tooltip_label(scale_label)
+				.tooltip_description(scale_description)
 				.on_update(update_value_at_index(
 					move |w: &NumberInput| {
 						let transform = DAffine2::from_scale_angle_translation(DVec2::new(w.value.unwrap_or(scale.x), scale.y), rotation, translation) * skew_matrix;
@@ -883,6 +902,8 @@ pub fn transform_widget(parameter_widgets_info: ParameterWidgetsInfo, size_unit:
 			NumberInput::new(Some(scale.y))
 				.label("H")
 				.unit(size_unit)
+				.tooltip_label(scale_label)
+				.tooltip_description(scale_description)
 				.on_update(update_value_at_index(
 					move |h: &NumberInput| {
 						let transform = DAffine2::from_scale_angle_translation(DVec2::new(scale.x, h.value.unwrap_or(scale.y)), rotation, translation) * skew_matrix;
@@ -922,6 +943,8 @@ pub fn vec2_widget(parameter_widgets_info: ParameterWidgetsInfo, x: &str, y: &st
 				NumberInput::new(Some(dvec2.x))
 					.label(x)
 					.unit(unit)
+					.tooltip_label(parameter_widgets_info.name.clone())
+					.tooltip_description(parameter_widgets_info.description.clone())
 					.min(min.unwrap_or(-((1_u64 << f64::MANTISSA_DIGITS) as f64)))
 					.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 					.is_integer(is_integer)
@@ -933,6 +956,8 @@ pub fn vec2_widget(parameter_widgets_info: ParameterWidgetsInfo, x: &str, y: &st
 				NumberInput::new(Some(dvec2.y))
 					.label(y)
 					.unit(unit)
+					.tooltip_label(parameter_widgets_info.name.clone())
+					.tooltip_description(parameter_widgets_info.description.clone())
 					.min(min.unwrap_or(-((1_u64 << f64::MANTISSA_DIGITS) as f64)))
 					.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 					.is_integer(is_integer)
@@ -948,6 +973,8 @@ pub fn vec2_widget(parameter_widgets_info: ParameterWidgetsInfo, x: &str, y: &st
 				NumberInput::new(Some(value))
 					.label(x)
 					.unit(unit)
+					.tooltip_label(parameter_widgets_info.name.clone())
+					.tooltip_description(parameter_widgets_info.description.clone())
 					.min(min.unwrap_or(-((1_u64 << f64::MANTISSA_DIGITS) as f64)))
 					.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 					.is_integer(is_integer)
@@ -959,6 +986,8 @@ pub fn vec2_widget(parameter_widgets_info: ParameterWidgetsInfo, x: &str, y: &st
 				NumberInput::new(Some(value))
 					.label(y)
 					.unit(unit)
+					.tooltip_label(parameter_widgets_info.name.clone())
+					.tooltip_description(parameter_widgets_info.description.clone())
 					.min(min.unwrap_or(-((1_u64 << f64::MANTISSA_DIGITS) as f64)))
 					.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 					.is_integer(is_integer)
@@ -1111,6 +1140,8 @@ pub fn font_inputs(parameter_widgets_info: ParameterWidgetsInfo) -> (Vec<WidgetI
 			])
 			.selected_index(fonts.font_catalog.iter().position(|family| family.name == font.font_family).map(|i| i as u32))
 			.placeholder(font.font_family.clone())
+			.tooltip_label("Font Family")
+			.tooltip_description("A .ttf or .otf font file can also be dropped here to use it.")
 			.virtual_scrolling(true)
 			.on_file_drop(move |file| {
 				IngestMessage::Ingest {
@@ -1163,6 +1194,8 @@ pub fn font_inputs(parameter_widgets_info: ParameterWidgetsInfo) -> (Vec<WidgetI
 					.map(|i| i as u32),
 			)
 			.placeholder(font.font_style.clone())
+			.tooltip_label("Font Style")
+			.tooltip_description("The weights and italics this font family comes in.")
 			.widget_instance(),
 		]);
 		second_widgets = Some(second_row);
@@ -1187,6 +1220,8 @@ pub fn progression_widget(parameter_widgets_info: ParameterWidgetsInfo, number_p
 			number_props
 				.clone()
 				.label("Progress")
+				.tooltip_label("Progress")
+				.tooltip_description("How far along the chosen element, from its start at 0 to just before its end.")
 				.mode_range()
 				.min(0.)
 				.max(0.99999)
@@ -1199,6 +1234,8 @@ pub fn progression_widget(parameter_widgets_info: ParameterWidgetsInfo, number_p
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			number_props
 				.label("Element #")
+				.tooltip_label("Element #")
+				.tooltip_description("Which element to travel along, such as a subpath of a path, counting from 0.")
 				.mode_increment()
 				.min(0.)
 				.is_integer(true)
@@ -1285,6 +1322,7 @@ fn optional_parameter_assist(enabled: Option<bool>, node_id: NodeId, bool_input_
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 		Separator::new(SeparatorStyle::Related).widget_instance(),
 		CheckboxInput::new(enabled)
+			.tooltip_description("Whether the value beside this checkbox is used.")
 			.on_update(update_value_at_index(|x: &CheckboxInput| TaggedValue::Bool(x.checked), node_id, bool_input_index))
 			.on_commit(commit_value)
 			.widget_instance(),
@@ -1357,7 +1395,10 @@ pub fn blend_mode_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Layout
 
 		widgets.extend_from_slice(&[
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			DropdownInput::new(entries).selected_index(blend_mode.index_in_list().map(|index| index as u32)).widget_instance(),
+			DropdownInput::new(entries)
+				.selected_index(blend_mode.index_in_list().map(|index| index as u32))
+				.tooltip_label(parameter_widgets_info.name.clone())
+				.widget_instance(),
 		]);
 	}
 	LayoutGroup::row(widgets).with_tooltip_description("Formula used for blending.")
@@ -1412,7 +1453,11 @@ pub fn type_choice_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Layou
 
 	widgets.extend_from_slice(&[
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-		DropdownInput::new(entry_sections).selected_index(selected).widget_instance(),
+		DropdownInput::new(entry_sections)
+			.selected_index(selected)
+			.tooltip_label(parameter_widgets_info.name.clone())
+			.tooltip_description("Chooses which type of data the node works with, which can also decide the type of its output.")
+			.widget_instance(),
 	]);
 	LayoutGroup::row(widgets)
 }
@@ -1644,6 +1689,8 @@ pub fn resource_widget(parameter_widgets_info: ParameterWidgetsInfo, filters: Ve
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 		DropdownInput::new(vec![vec![none, browse], file_entries])
 			.selected_index(selected_index)
+			.tooltip_label(parameter_widgets_info.name.clone())
+			.tooltip_description("Picks a file stored in this document, or browses for another. A file can also be dropped here.")
 			.on_file_drop(move |file| {
 				IngestMessage::Ingest {
 					content: DataTransferItem::from_file(PathBuf::from(&file.name), Some(file.mime_type.as_str()).filter(|mime| !mime.is_empty()), file.data.clone()).into(),
@@ -3155,6 +3202,12 @@ pub(crate) fn format_number_inspector(node_id: NodeId, context: &mut NodeInspect
 		}
 	};
 
+	// The separator fields and the checkbox in the assist area share the tooltips of the inputs they edit
+	let input_tooltip = |input_index: usize| context.network_interface.displayed_input_name_and_description(&node_id, input_index, context.selection_network_path);
+	let (decimal_sep_name, decimal_sep_description) = input_tooltip(DecimalSeparatorInput::INDEX);
+	let (use_thousands_name, use_thousands_description) = input_tooltip(UseThousandsSeparatorInput::INDEX);
+	let (thousands_sep_name, thousands_sep_description) = input_tooltip(ThousandsSeparatorInput::INDEX);
+
 	let decimal_places = number_widget(ParameterWidgetsInfo::new(node_id, DecimalPlacesInput, true, context), NumberInput::default().min(0.).int());
 
 	// Fixed decimals and decimal separator are disabled when decimal places is 0
@@ -3165,6 +3218,8 @@ pub(crate) fn format_number_inspector(node_id: NodeId, context: &mut NodeInspect
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			TextInput::new(sep)
 				.disabled(no_decimals)
+				.tooltip_label(decimal_sep_name)
+				.tooltip_description(decimal_sep_description)
 				.on_update(update_value(|x: &TextInput| TaggedValue::String(x.value.clone()), node_id, DecimalSeparatorInput))
 				.on_commit(commit_value)
 				.widget_instance(),
@@ -3178,6 +3233,8 @@ pub(crate) fn format_number_inspector(node_id: NodeId, context: &mut NodeInspect
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			CheckboxInput::new(use_thousands)
+				.tooltip_label(use_thousands_name)
+				.tooltip_description(use_thousands_description)
 				.on_update(update_value(|x: &CheckboxInput| TaggedValue::Bool(x.checked), node_id, UseThousandsSeparatorInput))
 				.on_commit(commit_value)
 				.widget_instance(),
@@ -3185,6 +3242,8 @@ pub(crate) fn format_number_inspector(node_id: NodeId, context: &mut NodeInspect
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			TextInput::new(sep)
 				.disabled(!use_thousands)
+				.tooltip_label(thousands_sep_name)
+				.tooltip_description(thousands_sep_description)
 				.on_update(update_value(|x: &TextInput| TaggedValue::String(x.value.clone()), node_id, ThousandsSeparatorInput))
 				.on_commit(commit_value)
 				.widget_instance(),
@@ -3233,6 +3292,11 @@ pub(crate) fn string_capitalization_inspector(node_id: NodeId, context: &mut Nod
 		}
 	};
 
+	// The checkbox in the assist area and the joiner field share the tooltips of the inputs they edit
+	let input_tooltip = |input_index: usize| context.network_interface.displayed_input_name_and_description(&node_id, input_index, context.selection_network_path);
+	let (use_joiner_name, use_joiner_description) = input_tooltip(UseJoinerInput::INDEX);
+	let (joiner_name, joiner_description) = input_tooltip(JoinerInput::INDEX);
+
 	// The joiner controls are disabled when lowercase/UPPERCASE are selected (they don't use word boundaries)
 	let joiner_disabled = is_simple_case || !use_joiner_enabled;
 
@@ -3249,6 +3313,8 @@ pub(crate) fn string_capitalization_inspector(node_id: NodeId, context: &mut Nod
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			CheckboxInput::new(use_joiner_enabled)
 				.disabled(is_simple_case)
+				.tooltip_label(use_joiner_name)
+				.tooltip_description(use_joiner_description)
 				.on_update(update_value(|x: &CheckboxInput| TaggedValue::Bool(x.checked), node_id, UseJoinerInput))
 				.on_commit(commit_value)
 				.widget_instance(),
@@ -3257,6 +3323,8 @@ pub(crate) fn string_capitalization_inspector(node_id: NodeId, context: &mut Nod
 			TextInput::new(joiner)
 				.placeholder(if joiner_is_empty { "Empty" } else { "" })
 				.disabled(joiner_disabled)
+				.tooltip_label(joiner_name)
+				.tooltip_description(joiner_description)
 				.on_update(update_value(|x: &TextInput| TaggedValue::String(x.value.clone()), node_id, JoinerInput))
 				.on_commit(commit_value)
 				.widget_instance(),
@@ -3412,6 +3480,7 @@ pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorCo
 		// Uniform/individual radio input widget
 		let uniform = RadioEntryData::new("Uniform")
 			.label("Uniform")
+			.tooltip_description("One radius rounds all four corners.")
 			.on_update(move |_| Message::Batched {
 				messages: Box::new([
 					NodeGraphMessage::SetInputValue {
@@ -3431,6 +3500,7 @@ pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorCo
 			.on_commit(commit_value);
 		let individual = RadioEntryData::new("Individual")
 			.label("Individual")
+			.tooltip_description("Each corner gets its own radius, listed clockwise from the top left.")
 			.on_update(move |_| Message::Batched {
 				messages: Box::new([
 					NodeGraphMessage::SetInputValue {
@@ -3455,6 +3525,8 @@ pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorCo
 		let input_widget = if is_individual {
 			TextInput::default()
 				.value(corner_values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", "))
+				.tooltip_label("Corner Radii")
+				.tooltip_description("Radii clockwise from the top left corner, separated by commas. Fewer than four values repeat by the rules of the CSS border-radius shorthand.")
 				.on_update(optionally_update_value(
 					move |x: &TextInput| Some(TaggedValue::BoxCorners(graphene_std::core_types::misc::parse_f64_list(&x.value))),
 					node_id,
@@ -3465,6 +3537,8 @@ pub(crate) fn rectangle_inspector(node_id: NodeId, context: &mut NodeInspectorCo
 			NumberInput::default()
 				.value(Some(uniform_val))
 				.unit(" px")
+				.tooltip_label("Corner Radius")
+				.tooltip_description("The radius that rounds all four corners.")
 				.on_update(update_value(move |x: &NumberInput| TaggedValue::BoxCorners(vec![x.value.unwrap()]), node_id, CornerRadiusInput))
 				.on_commit(commit_value)
 				.widget_instance()

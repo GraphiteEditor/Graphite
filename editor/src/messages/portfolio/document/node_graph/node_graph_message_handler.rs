@@ -3290,6 +3290,7 @@ impl NodeGraphMessageHandler {
 		if let Some(node_id) = previewing {
 			let button = TextButton::new("End Preview")
 				.icon("FrameAll")
+				.tooltip_label("End Preview")
 				.tooltip_description("Restore preview to the graph output.")
 				.on_update(move |_| NodeGraphMessage::TogglePreview { node_id }.into())
 				.widget_instance();
@@ -3362,10 +3363,11 @@ impl NodeGraphMessageHandler {
 			.is_some_and(|selected| selected.has_selected_nodes());
 		widgets.extend(navigation_controls(node_graph_ptz, navigation_handler, true, has_selection));
 		if network_interface.is_read_only(breadcrumb_network_path) {
+			let read_only_description = "This is inside a built-in node, whose contents are shared by all its instances, so it can't be changed until it has its own editable copy.";
 			widgets.extend([
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				IconLabel::new("PadlockLocked").tooltip_label("Read-only").widget_instance(),
-				TextLabel::new("Read-only").widget_instance(),
+				IconLabel::new("PadlockLocked").tooltip_label("Read-only").tooltip_description(read_only_description).widget_instance(),
+				TextLabel::new("Read-only").tooltip_label("Read-only").tooltip_description(read_only_description).widget_instance(),
 				Separator::new(SeparatorStyle::Related).widget_instance(),
 				TextButton::new("Edit Contents")
 					.tooltip_label("Edit Contents")

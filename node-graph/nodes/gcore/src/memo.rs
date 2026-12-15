@@ -11,7 +11,12 @@ use std::sync::Mutex;
 ///
 /// Stores the data that last flowed through this node for each of the last two contexts it was evaluated with, and immediately returns that data on subsequent renders with either context.
 #[node_macro::node(category("Routing"), icon("NodeMemoize"), path(graphene_core::memo), skip_impl, forwards_input)]
-fn memoize<I: CacheHash + Clone + Send, T: Clone + WasmNotSend>(input: I, content: impl Node<I, Output = T>, #[data] cache: Arc<Mutex<[Option<(u64, Poll<T>)>; 2]>>) -> Poll<T> {
+fn memoize<I: CacheHash + Clone + Send, T: Clone + WasmNotSend>(
+	input: I,
+	/// The expensive upstream computation to cache. Its results for the last two contexts it was evaluated in with a usable value are kept, so it recomputes whenever the context changes to another, such as each frame of an animation it depends on.
+	content: impl Node<I, Output = T>,
+	#[data] cache: Arc<Mutex<[Option<(u64, Poll<T>)>; 2]>>,
+) -> Poll<T> {
 	// Caches the output of a given node for each of the last two inputs it was called with, the most recently used first.
 	// Two, so a node whose output is read both at a context and at one a downstream node changes (like an effect asking for its content over a footprint grown by its reach)
 	// is evaluated once for each rather than alternating between them on every render.

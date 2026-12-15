@@ -431,7 +431,10 @@ impl PreferencesDialogMessageHandler {
 	fn layout_buttons(&self) -> Layout {
 		let widgets = vec![
 			TextButton::new("OK").emphasized(true).on_update(|_| PreferencesDialogMessage::Confirm.into()).widget_instance(),
-			TextButton::new("Reset to Defaults").on_update(|_| PreferencesMessage::ResetToDefaults.into()).widget_instance(),
+			TextButton::new("Reset to Defaults")
+				.tooltip_description("Restores every preference to its default right away, except your name for live sessions.")
+				.on_update(|_| PreferencesMessage::ResetToDefaults.into())
+				.widget_instance(),
 		];
 
 		Layout(vec![LayoutGroup::row(widgets)])

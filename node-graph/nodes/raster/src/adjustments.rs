@@ -29,25 +29,32 @@ fn adjust<T: ApplyEffect>(item: Item<T>, adjustment: Adjustment, pipeline: Item<
 	Ok(T::apply_adjustment(item, adjustment, pipeline.element())?)
 }
 
+/// Turns each color into the gray of matching brightness, with that brightness measured by the chosen method. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeDesaturate"))]
 fn desaturate<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to desaturate.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
+	/// How each color's brightness is measured, which decides how light saturated colors like pure blue and pure yellow turn out compared to each other.
 	method: Item<DesaturateMethod>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
 	adjust(input, Adjustment::Desaturate { method: method.into_element() }, pipeline)
 }
 
+/// Brightens or darkens the midtones by raising each color channel's linear-light value to a power, keeping pure black and white in place. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeGammaCorrection"))]
 fn gamma_correction<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to gamma-correct.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
+	/// How strongly the midtones are bent, by a power of 1 over this value, so 1 leaves colors unchanged, higher values brighten, and lower values darken. The default of 2.2 brightens about as much as sRGB encoding does.
 	#[default(2.2)]
 	#[range]
 	#[hard(0.0001..)]
 	#[soft(0.01..10)]
 	gamma: Item<f64>,
+	/// Whether to raise to the gamma itself rather than 1 over it, reversing the effect so values above 1 darken. A second node with this on undoes one with the same gamma.
 	inverse: Item<bool>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
@@ -113,9 +120,11 @@ impl MapColor for ExtractChannel {
 	}
 }
 
+/// Raises the opacity of translucent parts toward fully opaque while keeping their colors, which can reveal the color hidden in fully transparent pixels, often black.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"), version(2))]
 fn make_opaque<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to make opaque.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
 	/// How far translucent parts move toward full opacity, keeping their colors, from unchanged at 0% to fully opaque at 100%.
 	#[unit("%")]
@@ -136,19 +145,25 @@ fn make_opaque<T: ApplyEffect>(
 // https://geraldbakker.nl/psnumbers/brightness-contrast.html
 //
 // TODO: A Lab-only mode once Graphite supports the CIE Lab color space.
+/// Lightens or darkens colors and widens or narrows the spread between light and dark tones, compatible with Photoshop's Brightness/Contrast. Alpha is left untouched.
 #[node_macro::node(name("Brightness/Contrast"), category("Raster: Adjustment"), icon("NodeBrightnessContrast"), inspector("brightness_contrast_inspector"))]
 fn brightness_contrast<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to adjust.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
+	/// How much lighter (positive) or darker (negative) the colors become, bending the tones while keeping black and white in place. With Use Classic, it instead shifts every value by this many levels out of 255, up to 100, clipping at black or white.
 	#[unit("%")]
 	#[range]
 	#[hard(-150..150)]
 	brightness: Item<f64>,
+	/// How far tones spread away from (positive) or squeeze toward (negative) the middle, most strongly in the quarter tones. Without Use Classic, values below -50% have no further effect; with it, 100% switches each color channel fully on or off at the Classic Pivot.
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	contrast: Item<f64>,
+	/// Whether to use the legacy algorithm of older Photoshop versions, which shifts and stretches every value in a straight line and clips the extremes, instead of curves that keep black and white in place.
 	use_classic: Item<bool>,
+	/// The level, on a scale of 0 to 255, that Classic contrast stretches tones away from or squeezes them toward. Has no effect unless Use Classic is on.
 	#[range]
 	#[soft(0..255)]
 	#[default(127.)]
@@ -189,144 +204,173 @@ pub enum AdjustmentChannel {
 //
 // Some further analysis available at:
 // https://geraldbakker.nl/psnumbers/levels.html
+/// Remaps tones by choosing which input levels become black, white, and the middle point, and which output levels those land on, compatible with Photoshop's Levels.
+///
+/// Each color channel's own settings apply first, then the RGB settings shared by all three, while alpha has separate settings of its own.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeLevels"), inspector("levels_inspector"))]
 fn levels<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to remap the tones of.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
+	/// The input level mapped to the output minimum in every color channel, so darker values all clip to it. Applies after each channel's own settings.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	shadows: Item<f64>,
+	/// The gamma bending the tones between the shadows and highlights points in every color channel, brightening the midtones above 1 and darkening them below 1, with 1 leaving them unchanged.
 	#[range]
 	#[soft(0.01..9.99)]
 	#[default(1.)]
 	midtones: Item<f64>,
+	/// The input level mapped to the output maximum in every color channel, so brighter values all clip to it. Applies after each channel's own settings.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	highlights: Item<f64>,
+	/// The level the shadows point maps to in every color channel, so raising it lifts black toward gray for a faded look.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	output_minimums: Item<f64>,
+	/// The level the highlights point maps to in every color channel, so lowering it dims white toward gray. Setting it below the output minimum inverts the tones.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	output_maximums: Item<f64>,
+	/// The input level mapped to the red channel's output minimum, so lower red values all clip to it.
 	#[name("(Red) Shadows")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	red_shadows: Item<f64>,
+	/// The gamma bending the red channel's tones between its shadows and highlights points, adding red to the midtones above 1 and shifting them toward cyan below 1.
 	#[name("(Red) Midtones")]
 	#[range]
 	#[soft(0.01..9.99)]
 	#[default(1.)]
 	red_midtones: Item<f64>,
+	/// The input level mapped to the red channel's output maximum, so higher red values all clip to it.
 	#[name("(Red) Highlights")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	red_highlights: Item<f64>,
+	/// The level the red channel's shadows point maps to, so raising it gives the darkest areas a red cast.
 	#[name("(Red) Output Minimums")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	red_output_minimums: Item<f64>,
+	/// The level the red channel's highlights point maps to, so lowering it gives the brightest areas a cyan cast.
 	#[name("(Red) Output Maximums")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	red_output_maximums: Item<f64>,
+	/// The input level mapped to the green channel's output minimum, so lower green values all clip to it.
 	#[name("(Green) Shadows")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	green_shadows: Item<f64>,
+	/// The gamma bending the green channel's tones between its shadows and highlights points, adding green to the midtones above 1 and shifting them toward magenta below 1.
 	#[name("(Green) Midtones")]
 	#[range]
 	#[soft(0.01..9.99)]
 	#[default(1.)]
 	green_midtones: Item<f64>,
+	/// The input level mapped to the green channel's output maximum, so higher green values all clip to it.
 	#[name("(Green) Highlights")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	green_highlights: Item<f64>,
+	/// The level the green channel's shadows point maps to, so raising it gives the darkest areas a green cast.
 	#[name("(Green) Output Minimums")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	green_output_minimums: Item<f64>,
+	/// The level the green channel's highlights point maps to, so lowering it gives the brightest areas a magenta cast.
 	#[name("(Green) Output Maximums")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	green_output_maximums: Item<f64>,
+	/// The input level mapped to the blue channel's output minimum, so lower blue values all clip to it.
 	#[name("(Blue) Shadows")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	blue_shadows: Item<f64>,
+	/// The gamma bending the blue channel's tones between its shadows and highlights points, adding blue to the midtones above 1 and shifting them toward yellow below 1.
 	#[name("(Blue) Midtones")]
 	#[range]
 	#[soft(0.01..9.99)]
 	#[default(1.)]
 	blue_midtones: Item<f64>,
+	/// The input level mapped to the blue channel's output maximum, so higher blue values all clip to it.
 	#[name("(Blue) Highlights")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	blue_highlights: Item<f64>,
+	/// The level the blue channel's shadows point maps to, so raising it gives the darkest areas a blue cast.
 	#[name("(Blue) Output Minimums")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	blue_output_minimums: Item<f64>,
+	/// The level the blue channel's highlights point maps to, so lowering it gives the brightest areas a yellow cast.
 	#[name("(Blue) Output Maximums")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	blue_output_maximums: Item<f64>,
+	/// The input opacity mapped to the alpha channel's output minimum, so anything more transparent clips to it, which can clean up faint fringes.
 	#[name("(Alpha) Shadows")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	alpha_shadows: Item<f64>,
+	/// The gamma bending partial opacities between the alpha shadows and highlights points, making soft edges more opaque above 1 and more transparent below 1.
 	#[name("(Alpha) Midtones")]
 	#[range]
 	#[soft(0.01..9.99)]
 	#[default(1.)]
 	alpha_midtones: Item<f64>,
+	/// The input opacity mapped to the alpha channel's output maximum, so anything more opaque clips to it, which can firm up nearly solid areas.
 	#[name("(Alpha) Highlights")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	alpha_highlights: Item<f64>,
+	/// The opacity the alpha shadows point maps to, so raising it makes even fully transparent areas partly opaque.
 	#[name("(Alpha) Output Minimums")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(0.)]
 	alpha_output_minimums: Item<f64>,
+	/// The opacity the alpha highlights point maps to, so lowering it makes even fully opaque areas translucent.
 	#[name("(Alpha) Output Maximums")]
 	#[unit("%")]
 	#[range]
@@ -361,15 +405,28 @@ fn levels<T: ApplyEffect>(
 // Each curve is any number of (x, y) points on 0..1 joined by a natural cubic spline held flat beyond the outermost
 // points, and the per-channel curves apply before the composite one, like Levels. The value between those two stages
 // stays exact rather than rounding through an 8-bit table, which can leave results a level away from 8-bit pipelines.
+/// Remaps tones through freely shaped curves, one shared by the color channels and one for each of red, green, blue, and alpha, compatible with Photoshop's Curves.
+///
+/// Each color channel passes through its own curve first and then the shared one, while alpha passes only through its own.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeCurves"), inspector("transfer_curves_inspector"))]
 fn curves<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to remap the tones of.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
+	/// The curve every color channel passes through after its own, mapping each input level (across) to an output level (up). A **Points to Transfer Curve** node can build one from data.
 	curve: Item<TransferCurve>,
-	#[name("(Red) Curve")] red_curve: Item<TransferCurve>,
-	#[name("(Green) Curve")] green_curve: Item<TransferCurve>,
-	#[name("(Blue) Curve")] blue_curve: Item<TransferCurve>,
-	#[name("(Alpha) Curve")] alpha_curve: Item<TransferCurve>,
+	/// The curve the red channel alone passes through before the shared one, so raising it adds red and lowering it shifts tones toward cyan.
+	#[name("(Red) Curve")]
+	red_curve: Item<TransferCurve>,
+	/// The curve the green channel alone passes through before the shared one, so raising it adds green and lowering it shifts tones toward magenta.
+	#[name("(Green) Curve")]
+	green_curve: Item<TransferCurve>,
+	/// The curve the blue channel alone passes through before the shared one, so raising it adds blue and lowering it shifts tones toward yellow.
+	#[name("(Blue) Curve")]
+	blue_curve: Item<TransferCurve>,
+	/// The curve the opacity passes through, mapping each input opacity to an output one, independently of the color curves.
+	#[name("(Alpha) Curve")]
+	alpha_curve: Item<TransferCurve>,
 	_channel: Item<AdjustmentChannel>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
@@ -409,37 +466,46 @@ fn points_to_transfer_curve(
 // Algorithm from:
 // https://stackoverflow.com/a/55233732/775283
 // Works the same for gamma and linear color
+/// Converts colors to grayscale with control over how light each hue turns out, like black and white film shot through a colored lens filter, compatible with Photoshop's Black & White. The gray can also be tinted with a color.
 #[node_macro::node(name("Black & White"), category("Raster: Adjustment"), icon("NodeBlackAndWhite"), inspector("black_and_white_inspector"))]
 fn black_and_white<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to convert to grayscale.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
+	/// Whether the gray result is tinted with the Tint color, for a toned look like sepia that keeps each gray's brightness.
 	use_tint: Item<bool>,
 	#[default("#e1d3b3")] tint: Item<Color>,
+	/// How light reds turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(40.)]
 	#[range]
 	#[soft(-200..300)]
 	reds: Item<f64>,
+	/// How light yellows turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(60.)]
 	#[range]
 	#[soft(-200..300)]
 	yellows: Item<f64>,
+	/// How light greens turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(40.)]
 	#[range]
 	#[soft(-200..300)]
 	greens: Item<f64>,
+	/// How light cyans turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(60.)]
 	#[range]
 	#[soft(-200..300)]
 	cyans: Item<f64>,
+	/// How light blues turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(20.)]
 	#[range]
 	#[soft(-200..300)]
 	blues: Item<f64>,
+	/// How light magentas turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(80.)]
 	#[range]
@@ -483,269 +549,320 @@ pub enum HueSaturationRange {
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=0%20%3D%20Use%20other.-,Hue/Saturation,-Hue/Saturation%20settings
 //
 // TODO: Residuals in 8-bit PSD interop: the byte-hue colorize table, the colorize lightness slider (up to 2.5 levels), and the range edges (a few tenths of a degree)
+/// Turns hues and changes how vivid and light colors are, either for all colors or for chosen ranges of hues, compatible with Photoshop's Hue/Saturation. Colorize instead recolors everything with one hue while keeping its lightness. Alpha is left untouched.
 #[node_macro::node(name("Hue/Saturation"), category("Raster: Adjustment"), icon("NodeHueSaturation"), inspector("hue_saturation_inspector"))]
 fn hue_saturation<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to adjust.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
+	/// How far every color's hue turns around the color wheel, in degrees, where ±180° swaps each hue for its opposite.
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	hue: Item<f64>,
+	/// How much more vivid (positive) or muted (negative) every color becomes, from gray at -100% to fully saturated at 100%. Grays stay gray.
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	saturation: Item<f64>,
+	/// How far every color blends toward white (positive) or black (negative), reaching pure white or black at ±100%.
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	lightness: Item<f64>,
+	/// Whether to give every color the single Colorize hue and saturation, keeping only its lightness, for a one-tone look. The other hue, saturation, and lightness settings are then ignored.
 	colorize: Item<bool>,
 	// Colorize sets an absolute hue rather than shifting one, so its range covers the whole turn
+	/// The hue every color takes on when colorizing, in degrees around the color wheel, where 0° is red, 120° is green, and 240° is blue.
 	#[name("(Colorize) Hue")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(24.)]
 	colorize_hue: Item<f64>,
+	/// How vivid the colorized result is, from gray at 0% to fully saturated at 100%.
 	#[name("(Colorize) Saturation")]
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(25.)]
 	colorize_saturation: Item<f64>,
+	/// How far the colorized result blends toward white (positive) or black (negative), reaching pure white or black at ±100%.
 	#[name("(Colorize) Lightness")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	colorize_lightness: Item<f64>,
+	/// How far hues in the reds range turn around the color wheel, in degrees, added to the master Hue and fading out across the range's falloff.
 	#[name("(Reds) Hue")]
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	reds_hue: Item<f64>,
+	/// How much more vivid (positive) or muted (negative) colors in the reds range become, fading out across the range's falloff. At 100%, they fully saturate even at the falloff's far edges.
 	#[name("(Reds) Saturation")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	reds_saturation: Item<f64>,
+	/// How far colors in the reds range move toward their own brightest channel (positive) or darkest channel (negative), fading out across the range's falloff, so ±100% turns a pure red white or black.
 	#[name("(Reds) Lightness")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	reds_lightness: Item<f64>,
+	/// The hue, in degrees, where the reds range starts fading in, reaching its full effect at its Range Start.
 	#[name("(Reds) Falloff Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(315.)]
 	reds_falloff_start: Item<f64>,
+	/// The hue, in degrees, where the reds range has its full effect from, running up around the color wheel (wrapping past 360° to 0°) to its Range End.
 	#[name("(Reds) Range Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(345.)]
 	reds_range_start: Item<f64>,
+	/// The hue, in degrees, where the reds range's full effect ends, fading out from there to its Falloff End.
 	#[name("(Reds) Range End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(15.)]
 	reds_range_end: Item<f64>,
+	/// The hue, in degrees, where the reds range has faded out completely.
 	#[name("(Reds) Falloff End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(45.)]
 	reds_falloff_end: Item<f64>,
+	/// How far hues in the yellows range turn around the color wheel, in degrees, added to the master Hue and fading out across the range's falloff.
 	#[name("(Yellows) Hue")]
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	yellows_hue: Item<f64>,
+	/// How much more vivid (positive) or muted (negative) colors in the yellows range become, fading out across the range's falloff. At 100%, they fully saturate even at the falloff's far edges.
 	#[name("(Yellows) Saturation")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	yellows_saturation: Item<f64>,
+	/// How far colors in the yellows range move toward their own brightest channel (positive) or darkest channel (negative), fading out across the range's falloff, so ±100% turns a pure yellow white or black.
 	#[name("(Yellows) Lightness")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	yellows_lightness: Item<f64>,
+	/// The hue, in degrees, where the yellows range starts fading in, reaching its full effect at its Range Start.
 	#[name("(Yellows) Falloff Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(15.)]
 	yellows_falloff_start: Item<f64>,
+	/// The hue, in degrees, where the yellows range has its full effect from, running up around the color wheel (wrapping past 360° to 0°) to its Range End.
 	#[name("(Yellows) Range Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(45.)]
 	yellows_range_start: Item<f64>,
+	/// The hue, in degrees, where the yellows range's full effect ends, fading out from there to its Falloff End.
 	#[name("(Yellows) Range End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(75.)]
 	yellows_range_end: Item<f64>,
+	/// The hue, in degrees, where the yellows range has faded out completely.
 	#[name("(Yellows) Falloff End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(105.)]
 	yellows_falloff_end: Item<f64>,
+	/// How far hues in the greens range turn around the color wheel, in degrees, added to the master Hue and fading out across the range's falloff.
 	#[name("(Greens) Hue")]
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	greens_hue: Item<f64>,
+	/// How much more vivid (positive) or muted (negative) colors in the greens range become, fading out across the range's falloff. At 100%, they fully saturate even at the falloff's far edges.
 	#[name("(Greens) Saturation")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	greens_saturation: Item<f64>,
+	/// How far colors in the greens range move toward their own brightest channel (positive) or darkest channel (negative), fading out across the range's falloff, so ±100% turns a pure green white or black.
 	#[name("(Greens) Lightness")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	greens_lightness: Item<f64>,
+	/// The hue, in degrees, where the greens range starts fading in, reaching its full effect at its Range Start.
 	#[name("(Greens) Falloff Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(75.)]
 	greens_falloff_start: Item<f64>,
+	/// The hue, in degrees, where the greens range has its full effect from, running up around the color wheel (wrapping past 360° to 0°) to its Range End.
 	#[name("(Greens) Range Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(105.)]
 	greens_range_start: Item<f64>,
+	/// The hue, in degrees, where the greens range's full effect ends, fading out from there to its Falloff End.
 	#[name("(Greens) Range End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(135.)]
 	greens_range_end: Item<f64>,
+	/// The hue, in degrees, where the greens range has faded out completely.
 	#[name("(Greens) Falloff End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(165.)]
 	greens_falloff_end: Item<f64>,
+	/// How far hues in the cyans range turn around the color wheel, in degrees, added to the master Hue and fading out across the range's falloff.
 	#[name("(Cyans) Hue")]
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	cyans_hue: Item<f64>,
+	/// How much more vivid (positive) or muted (negative) colors in the cyans range become, fading out across the range's falloff. At 100%, they fully saturate even at the falloff's far edges.
 	#[name("(Cyans) Saturation")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	cyans_saturation: Item<f64>,
+	/// How far colors in the cyans range move toward their own brightest channel (positive) or darkest channel (negative), fading out across the range's falloff, so ±100% turns a pure cyan white or black.
 	#[name("(Cyans) Lightness")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	cyans_lightness: Item<f64>,
+	/// The hue, in degrees, where the cyans range starts fading in, reaching its full effect at its Range Start.
 	#[name("(Cyans) Falloff Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(135.)]
 	cyans_falloff_start: Item<f64>,
+	/// The hue, in degrees, where the cyans range has its full effect from, running up around the color wheel (wrapping past 360° to 0°) to its Range End.
 	#[name("(Cyans) Range Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(165.)]
 	cyans_range_start: Item<f64>,
+	/// The hue, in degrees, where the cyans range's full effect ends, fading out from there to its Falloff End.
 	#[name("(Cyans) Range End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(195.)]
 	cyans_range_end: Item<f64>,
+	/// The hue, in degrees, where the cyans range has faded out completely.
 	#[name("(Cyans) Falloff End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(225.)]
 	cyans_falloff_end: Item<f64>,
+	/// How far hues in the blues range turn around the color wheel, in degrees, added to the master Hue and fading out across the range's falloff.
 	#[name("(Blues) Hue")]
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	blues_hue: Item<f64>,
+	/// How much more vivid (positive) or muted (negative) colors in the blues range become, fading out across the range's falloff. At 100%, they fully saturate even at the falloff's far edges.
 	#[name("(Blues) Saturation")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	blues_saturation: Item<f64>,
+	/// How far colors in the blues range move toward their own brightest channel (positive) or darkest channel (negative), fading out across the range's falloff, so ±100% turns a pure blue white or black.
 	#[name("(Blues) Lightness")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	blues_lightness: Item<f64>,
+	/// The hue, in degrees, where the blues range starts fading in, reaching its full effect at its Range Start.
 	#[name("(Blues) Falloff Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(195.)]
 	blues_falloff_start: Item<f64>,
+	/// The hue, in degrees, where the blues range has its full effect from, running up around the color wheel (wrapping past 360° to 0°) to its Range End.
 	#[name("(Blues) Range Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(225.)]
 	blues_range_start: Item<f64>,
+	/// The hue, in degrees, where the blues range's full effect ends, fading out from there to its Falloff End.
 	#[name("(Blues) Range End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(255.)]
 	blues_range_end: Item<f64>,
+	/// The hue, in degrees, where the blues range has faded out completely.
 	#[name("(Blues) Falloff End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(285.)]
 	blues_falloff_end: Item<f64>,
+	/// How far hues in the magentas range turn around the color wheel, in degrees, added to the master Hue and fading out across the range's falloff.
 	#[name("(Magentas) Hue")]
 	#[unit("°")]
 	#[range]
 	#[soft(-180..180)]
 	magentas_hue: Item<f64>,
+	/// How much more vivid (positive) or muted (negative) colors in the magentas range become, fading out across the range's falloff. At 100%, they fully saturate even at the falloff's far edges.
 	#[name("(Magentas) Saturation")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	magentas_saturation: Item<f64>,
+	/// How far colors in the magentas range move toward their own brightest channel (positive) or darkest channel (negative), fading out across the range's falloff, so ±100% turns a pure magenta white or black.
 	#[name("(Magentas) Lightness")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	magentas_lightness: Item<f64>,
+	/// The hue, in degrees, where the magentas range starts fading in, reaching its full effect at its Range Start.
 	#[name("(Magentas) Falloff Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(255.)]
 	magentas_falloff_start: Item<f64>,
+	/// The hue, in degrees, where the magentas range has its full effect from, running up around the color wheel (wrapping past 360° to 0°) to its Range End.
 	#[name("(Magentas) Range Start")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(285.)]
 	magentas_range_start: Item<f64>,
+	/// The hue, in degrees, where the magentas range's full effect ends, fading out from there to its Falloff End.
 	#[name("(Magentas) Range End")]
 	#[unit("°")]
 	#[range]
 	#[soft(0..360)]
 	#[default(315.)]
 	magentas_range_end: Item<f64>,
+	/// The hue, in degrees, where the magentas range has faded out completely.
 	#[name("(Magentas) Falloff End")]
 	#[unit("°")]
 	#[range]
@@ -820,9 +937,11 @@ fn hue_saturation<T: ApplyEffect>(
 
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27%20%3D%20Color%20Lookup-,%27nvrt%27%20%3D%20Invert,-%27post%27%20%3D%20Posterize
+/// Flips every color to its opposite, turning dark into light and each hue into its complement, compatible with Photoshop's Invert. The flip works on gamma-encoded values, so middle gray stays put, and alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeInvert"))]
 fn invert<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to invert.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
@@ -831,15 +950,19 @@ fn invert<T: ApplyEffect>(
 
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=post%27%20%3D%20Posterize-,%27thrs%27%20%3D%20Threshold,-%27grdm%27%20%3D%20Gradient
+/// Turns each color pure white or pure black depending on whether its brightness, measured as Rec. 601 luma, falls within a range, compatible with Photoshop's Threshold. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeThreshold"), inspector("threshold_inspector"))]
 fn threshold<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to split into black and white.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
+	/// The lowest brightness that turns white, so anything darker becomes black.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(50.)]
 	min_luminance: Item<f64>,
+	/// The highest brightness that turns white, so anything brighter becomes black. Lowering it from 100% picks out only a band of tones.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
@@ -870,11 +993,17 @@ fn threshold<T: ApplyEffect>(
 // TODO: - Linear lerps the interval's stop colors by the fraction of p. Smooth is a cubic Hermite over the stop index with tangent
 // TODO:   `(c[i + 1] - c[i - 1]) / 2`, the end stops repeated past the ends, so two stops give `0.5 p + 1.5 p^2 - p^3`.
 // TODO: - The ramp is `(1 - s) * linear + s * smooth` for smoothness s, clamped per interval to its two stop colors.
+/// Recolors each pixel with the color found at its brightness along a gradient, so the darkest tones take the gradient's start color and the lightest take its end color, compatible with Photoshop's Gradient Map.
+///
+/// Alpha is kept, while the gradient's own transparency is ignored.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeGradientMap"))]
 fn gradient_map<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to recolor.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
+	/// The colors that tones map to, from the darkest at its start to the lightest at its end.
 	#[default(Color::BLACK, Color::WHITE)] gradient: Item<Gradient>,
+	/// Whether to flip the mapping, so the darkest tones take the gradient's end color and the lightest take its start color.
 	reverse: Item<bool>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
@@ -891,14 +1020,18 @@ fn gradient_map<T: ApplyEffect>(
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27-,vibA%27%20%3D%20Vibrance,-%27hue%20%27%20%3D%20Old
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=Vibrance%20(Photoshop%20CS3)
+/// Boosts or mutes color intensity with the most effect on dull colors, sparing already vivid ones and skin tones, compatible with Photoshop's Vibrance. Saturation changes every color evenly instead. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeVibrance"), inspector("vibrance_inspector"))]
 fn vibrance<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to adjust.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
+	/// How much more vivid (positive) or muted (negative) colors become, acting most on dull colors and holding back on reds and oranges so skin tones don't oversaturate.
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	vibrance: Item<f64>,
+	/// How much more vivid (positive) or muted (negative) every color becomes, evenly regardless of how vivid it already is, reaching gray at -100%.
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
@@ -945,31 +1078,38 @@ pub enum RedGreenBlueAlpha {
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=Lab%20color%20only-,Channel%20Mixer,-Key%20is%20%27mixr
 //
 // TODO: CMYK source channels once Graphite supports the CMYK color space.
+/// Rebuilds each color channel from a mix of percentages of the red, green, and blue channels, compatible with Photoshop's Channel Mixer. It can swap channels, correct color casts, or make a custom grayscale with Monochrome. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeChannelMixer"), inspector("channel_mixer_inspector"))]
 fn channel_mixer<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to remix the channels of.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
 
+	/// Whether to make a grayscale image from a single mix of the channels, set by the Red, Green, Blue, and Constant amounts, instead of mixing each output channel by its own amounts.
 	monochrome: Item<bool>,
 
+	/// How much of the red channel goes into the gray when Monochrome is on. The three channel amounts usually total 100% to keep the overall brightness.
 	#[name("Red")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(40.)]
 	monochrome_r: Item<f64>,
+	/// How much of the green channel goes into the gray when Monochrome is on. The three channel amounts usually total 100% to keep the overall brightness.
 	#[name("Green")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(40.)]
 	monochrome_g: Item<f64>,
+	/// How much of the blue channel goes into the gray when Monochrome is on. The three channel amounts usually total 100% to keep the overall brightness.
 	#[name("Blue")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(20.)]
 	monochrome_b: Item<f64>,
+	/// A flat amount added to the gray everywhere when Monochrome is on, brightening (positive) or darkening (negative) it evenly, where 100% adds full white.
 	#[name("Constant")]
 	#[unit("%")]
 	#[range]
@@ -977,24 +1117,28 @@ fn channel_mixer<T: ApplyEffect>(
 	#[default(0.)]
 	monochrome_c: Item<f64>,
 
+	/// How much of the input's red channel goes into the output's red channel, which is all of it at 100%, so lowering it gives a cyan cast.
 	#[name("(Red) Red")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(100.)]
 	red_r: Item<f64>,
+	/// How much of the input's green channel goes into the output's red channel, so raising it adds red wherever the input has green.
 	#[name("(Red) Green")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(0.)]
 	red_g: Item<f64>,
+	/// How much of the input's blue channel goes into the output's red channel, so raising it adds red wherever the input has blue.
 	#[name("(Red) Blue")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(0.)]
 	red_b: Item<f64>,
+	/// A flat amount added to the output's red channel everywhere, tinting the whole image toward red (positive) or cyan (negative), where 100% adds the full channel.
 	#[name("(Red) Constant")]
 	#[unit("%")]
 	#[range]
@@ -1002,24 +1146,28 @@ fn channel_mixer<T: ApplyEffect>(
 	#[default(0.)]
 	red_c: Item<f64>,
 
+	/// How much of the input's red channel goes into the output's green channel, so raising it adds green wherever the input has red.
 	#[name("(Green) Red")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(0.)]
 	green_r: Item<f64>,
+	/// How much of the input's green channel goes into the output's green channel, which is all of it at 100%, so lowering it gives a magenta cast.
 	#[name("(Green) Green")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(100.)]
 	green_g: Item<f64>,
+	/// How much of the input's blue channel goes into the output's green channel, so raising it adds green wherever the input has blue.
 	#[name("(Green) Blue")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(0.)]
 	green_b: Item<f64>,
+	/// A flat amount added to the output's green channel everywhere, tinting the whole image toward green (positive) or magenta (negative), where 100% adds the full channel.
 	#[name("(Green) Constant")]
 	#[unit("%")]
 	#[range]
@@ -1027,24 +1175,28 @@ fn channel_mixer<T: ApplyEffect>(
 	#[default(0.)]
 	green_c: Item<f64>,
 
+	/// How much of the input's red channel goes into the output's blue channel, so raising it adds blue wherever the input has red.
 	#[name("(Blue) Red")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(0.)]
 	blue_r: Item<f64>,
+	/// How much of the input's green channel goes into the output's blue channel, so raising it adds blue wherever the input has green.
 	#[name("(Blue) Green")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(0.)]
 	blue_g: Item<f64>,
+	/// How much of the input's blue channel goes into the output's blue channel, which is all of it at 100%, so lowering it gives a yellow cast.
 	#[name("(Blue) Blue")]
 	#[unit("%")]
 	#[range]
 	#[soft(-200..200)]
 	#[default(100.)]
 	blue_b: Item<f64>,
+	/// A flat amount added to the output's blue channel everywhere, tinting the whole image toward blue (positive) or yellow (negative), where 100% adds the full channel.
 	#[name("(Blue) Constant")]
 	#[unit("%")]
 	#[range]
@@ -1079,196 +1231,235 @@ fn channel_mixer<T: ApplyEffect>(
 //
 // Algorithm based on:
 // https://blog.pkh.me/p/22-understanding-selective-coloring-in-adobe-photoshop.html
+/// Adds or removes cyan, magenta, yellow, and black ink in chosen groups of colors, as if adjusting a print's inks, compatible with Photoshop's Selective Color. Each color is affected by the groups it belongs to, more strongly the better it fits them. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeSelectiveColor"), inspector("selective_color_inspector"))]
 fn selective_color<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to adjust the inks of.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
 
+	/// Whether each change scales with how much of that ink the color already has (Relative), which leaves white untouched, or is applied as a fixed amount (Absolute).
 	mode: Item<RelativeAbsolute>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the reds, colors where red is the strongest channel, which lowers or raises their red.
 	#[name("(Reds) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	r_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the reds, colors where red is the strongest channel, which lowers or raises their green.
 	#[name("(Reds) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	r_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the reds, colors where red is the strongest channel, which lowers or raises their blue.
 	#[name("(Reds) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	r_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the reds, colors where red is the strongest channel, which darkens or lightens them.
 	#[name("(Reds) Black")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	r_k: Item<f64>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the yellows, colors where blue is the weakest channel, which lowers or raises their red.
 	#[name("(Yellows) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	y_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the yellows, colors where blue is the weakest channel, which lowers or raises their green.
 	#[name("(Yellows) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	y_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the yellows, colors where blue is the weakest channel, which lowers or raises their blue.
 	#[name("(Yellows) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	y_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the yellows, colors where blue is the weakest channel, which darkens or lightens them.
 	#[name("(Yellows) Black")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	y_k: Item<f64>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the greens, colors where green is the strongest channel, which lowers or raises their red.
 	#[name("(Greens) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	g_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the greens, colors where green is the strongest channel, which lowers or raises their green.
 	#[name("(Greens) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	g_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the greens, colors where green is the strongest channel, which lowers or raises their blue.
 	#[name("(Greens) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	g_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the greens, colors where green is the strongest channel, which darkens or lightens them.
 	#[name("(Greens) Black")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	g_k: Item<f64>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the cyans, colors where red is the weakest channel, which lowers or raises their red.
 	#[name("(Cyans) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	c_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the cyans, colors where red is the weakest channel, which lowers or raises their green.
 	#[name("(Cyans) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	c_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the cyans, colors where red is the weakest channel, which lowers or raises their blue.
 	#[name("(Cyans) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	c_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the cyans, colors where red is the weakest channel, which darkens or lightens them.
 	#[name("(Cyans) Black")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	c_k: Item<f64>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the blues, colors where blue is the strongest channel, which lowers or raises their red.
 	#[name("(Blues) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	b_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the blues, colors where blue is the strongest channel, which lowers or raises their green.
 	#[name("(Blues) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	b_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the blues, colors where blue is the strongest channel, which lowers or raises their blue.
 	#[name("(Blues) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	b_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the blues, colors where blue is the strongest channel, which darkens or lightens them.
 	#[name("(Blues) Black")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	b_k: Item<f64>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the magentas, colors where green is the weakest channel, which lowers or raises their red.
 	#[name("(Magentas) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	m_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the magentas, colors where green is the weakest channel, which lowers or raises their green.
 	#[name("(Magentas) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	m_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the magentas, colors where green is the weakest channel, which lowers or raises their blue.
 	#[name("(Magentas) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	m_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the magentas, colors where green is the weakest channel, which darkens or lightens them.
 	#[name("(Magentas) Black")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	m_k: Item<f64>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the whites, light colors with every channel above 50%, which lowers or raises their red.
 	#[name("(Whites) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	w_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the whites, light colors with every channel above 50%, which lowers or raises their green.
 	#[name("(Whites) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	w_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the whites, light colors with every channel above 50%, which lowers or raises their blue.
 	#[name("(Whites) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	w_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the whites, light colors with every channel above 50%, which darkens or lightens them.
 	#[name("(Whites) Black")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	w_k: Item<f64>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the neutrals, mostly middle grays but not pure black or white, which lowers or raises their red.
 	#[name("(Neutrals) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the neutrals, mostly middle grays but not pure black or white, which lowers or raises their green.
 	#[name("(Neutrals) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the neutrals, mostly middle grays but not pure black or white, which lowers or raises their blue.
 	#[name("(Neutrals) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the neutrals, mostly middle grays but not pure black or white, which darkens or lightens them.
 	#[name("(Neutrals) Black")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_k: Item<f64>,
 
+	/// How much cyan ink is added (positive) or removed (negative) in the blacks, dark colors with every channel below 50%, which lowers or raises their red.
 	#[name("(Blacks) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	k_c: Item<f64>,
+	/// How much magenta ink is added (positive) or removed (negative) in the blacks, dark colors with every channel below 50%, which lowers or raises their green.
 	#[name("(Blacks) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	k_m: Item<f64>,
+	/// How much yellow ink is added (positive) or removed (negative) in the blacks, dark colors with every channel below 50%, which lowers or raises their blue.
 	#[name("(Blacks) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	k_y: Item<f64>,
+	/// How much black ink is added (positive) or removed (negative) in the blacks, dark colors with every channel below 50%, which darkens or lightens them.
 	#[name("(Blacks) Black")]
 	#[unit("%")]
 	#[range]
@@ -1302,10 +1493,13 @@ fn selective_color<T: ApplyEffect>(
 
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=nvrt%27%20%3D%20Invert-,%27post%27%20%3D%20Posterize,-%27thrs%27%20%3D%20Threshold
+/// Reduces each color channel to a few evenly spaced levels, giving flat bands of color like a screen print, compatible with Photoshop's Posterize. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodePosterize"))]
 fn posterize<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to posterize.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
+	/// How many evenly spaced values, from empty to full, each color channel is reduced to, so 2 leaves 8 colors in total.
 	#[default(4)]
 	#[hard(2..)]
 	levels: Item<i64>,
@@ -1320,16 +1514,21 @@ fn posterize<T: ApplyEffect>(
 //
 // The exposure, offset, and gamma operations follow:
 // https://geraldbakker.nl/psnumbers/exposure.html
+/// Brightens or darkens colors in linear light like changing a camera's exposure, then offsets and gamma-corrects the result, compatible with Photoshop's Exposure. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeExposure"), inspector("exposure_inspector"))]
 fn exposure<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to adjust.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] input: Item<T>,
+	/// How many stops brighter (positive) or darker (negative) the colors become, with each stop doubling or halving the light. Highlights clip at white.
 	#[range]
 	#[soft(-20..20)]
 	exposure: Item<f64>,
+	/// An amount of light added to (positive) or taken from (negative) every color, which mostly affects the shadows, lifting black toward gray or crushing dark tones to black.
 	#[range]
 	#[soft(-0.5..0.5)]
 	offset: Item<f64>,
+	/// The gamma applied last to bend the midtones, so 1 leaves them unchanged, higher values brighten them, and lower values darken them.
 	#[default(1.)]
 	#[range]
 	#[hard(0.0001..)]
@@ -1366,60 +1565,73 @@ pub enum TonalRange {
 //
 // Every channel is a Levels curve whose black point, white point, and two-decimal gamma are derived from
 // the nine sliders, see `color_balance_curve`.
+/// Shifts the color cast of the shadows, midtones, and highlights separately along the cyan-red, magenta-green, and yellow-blue axes, compatible with Photoshop's Color Balance. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeColorBalance"), inspector("color_balance_inspector"))]
 fn color_balance<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to rebalance.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
 
+	/// How far the dark tones shift toward red (positive) or cyan (negative).
 	#[name("(Shadows) Cyan-Red")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	shadows_cyan_red: Item<f64>,
+	/// How far the dark tones shift toward green (positive) or magenta (negative).
 	#[name("(Shadows) Magenta-Green")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	shadows_magenta_green: Item<f64>,
+	/// How far the dark tones shift toward blue (positive) or yellow (negative).
 	#[name("(Shadows) Yellow-Blue")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	shadows_yellow_blue: Item<f64>,
 
+	/// How far the middle tones shift toward red (positive) or cyan (negative).
 	#[name("(Midtones) Cyan-Red")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	midtones_cyan_red: Item<f64>,
+	/// How far the middle tones shift toward green (positive) or magenta (negative).
 	#[name("(Midtones) Magenta-Green")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	midtones_magenta_green: Item<f64>,
+	/// How far the middle tones shift toward blue (positive) or yellow (negative).
 	#[name("(Midtones) Yellow-Blue")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	midtones_yellow_blue: Item<f64>,
 
+	/// How far the light tones shift toward red (positive) or cyan (negative).
 	#[name("(Highlights) Cyan-Red")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	highlights_cyan_red: Item<f64>,
+	/// How far the light tones shift toward green (positive) or magenta (negative).
 	#[name("(Highlights) Magenta-Green")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	highlights_magenta_green: Item<f64>,
+	/// How far the light tones shift toward blue (positive) or yellow (negative).
 	#[name("(Highlights) Yellow-Blue")]
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
 	highlights_yellow_blue: Item<f64>,
 
-	#[default(true)] preserve_luminosity: Item<bool>,
+	/// Whether each shift is balanced by adjusting the other channels too, so the overall brightness stays about the same.
+	#[default(true)]
+	preserve_luminosity: Item<bool>,
 
 	// Display-only parameter (not used within the node)
 	_tone: Item<TonalRange>,
@@ -1443,16 +1655,20 @@ fn color_balance<T: ApplyEffect>(
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27phfl%27%20%3D%20Photo%20Filter
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=of%20the%20file.-,Photo%20Filter,-Key%20is%20%27phfl
+/// Tints colors as if photographed through a colored lens filter, compatible with Photoshop's Photo Filter. The filtering happens in linear light for a natural look, and alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodePhotoFilter"))]
 fn photo_filter<T: ApplyEffect>(
 	_: impl Ctx,
+	/// The content to filter.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
 	#[default("#ec8a00")] color: Item<Color>,
+	/// How strongly the filter color tints the colors, from no effect at 0% to filtering fully through it at 100%. The filter color's alpha scales this further.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(25.)]
 	density: Item<f64>,
+	/// Whether each color keeps its original brightness, so the filter only tints rather than also darkening as a real lens filter would.
 	#[default(true)] preserve_luminosity: Item<bool>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<T>, Interrupt> {
@@ -1473,6 +1689,7 @@ fn photo_filter<T: ApplyEffect>(
 //
 // TODO: Support dither, which needs the pixel position that a per-color adjustment never sees.
 // TODO: Verify the tetrahedral interpolation, which is unconfirmed against other implementations.
+/// Remaps colors through a LUT (lookup table) file, such as a color grade exported from a photo or video editor. With no file chosen, the content passes through unchanged. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeColorLookup"))]
 fn color_lookup<T: ApplyEffect>(
 	_: impl Ctx,

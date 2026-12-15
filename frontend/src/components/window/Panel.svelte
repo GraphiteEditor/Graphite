@@ -483,6 +483,8 @@
 							}}
 							icon="CloseX"
 							size={16}
+							tooltipLabel="Close Document"
+							tooltipDescription="If it has unsaved changes, you're asked whether to save them first."
 							data-close-button
 						/>
 					{/if}

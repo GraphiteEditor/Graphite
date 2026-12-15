@@ -100,6 +100,9 @@ impl ToolMetadata for TextTool {
 	fn tooltip_label(&self) -> String {
 		"Text Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Places and edits text. Click to type a line that grows as you write, or drag a box to wrap text within a fixed width.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Text
 	}
@@ -176,6 +179,8 @@ fn create_text_widgets(tool: &TextTool, font_catalog: &FontCatalog, document: &D
 	])
 	.selected_index(font_catalog.iter().position(|family| family.name == tool.options.font.font_family).map(|i| i as u32))
 	.virtual_scrolling(true)
+	.tooltip_label("Font Family")
+	.tooltip_description("The typeface for new text. With a single text layer selected, it changes that layer too.")
 	.widget_instance();
 
 	let style = DropdownInput::new({
@@ -216,11 +221,15 @@ fn create_text_widgets(tool: &TextTool, font_catalog: &FontCatalog, document: &D
 			})
 			.map(|i| i as u32),
 	)
+	.tooltip_label("Font Style")
+	.tooltip_description("The weight and italic variant of the font family. With a single text layer selected, it changes that layer too.")
 	.widget_instance();
 
 	let size = NumberInput::new(Some(tool.options.font_size))
 		.unit(" px")
 		.label("Size")
+		.tooltip_label("Font Size")
+		.tooltip_description("How large the text is, measured as the font's em size in document units. With a single text layer selected, it changes that layer too.")
 		.int()
 		.min(1.)
 		.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
@@ -270,6 +279,8 @@ impl TextTool {
 			ColorInput::new(FillChoice::<SRGBA8>::from(self.options.fill.fill_choice.as_ref().unwrap_or(&FillChoice::None)))
 				.mixed(self.options.fill.fill_choice.is_none())
 				.narrow(true)
+				.tooltip_label("Text Color")
+				.tooltip_description("Fills the selected layers with this color, or with nothing selected, sets the primary working color used for new text.")
 				.on_update(|color: &ColorInput| {
 					TextToolMessage::UpdateOptions {
 						options: TextOptionsUpdate::FillColor(FillChoice::from(&color.value)),

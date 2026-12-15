@@ -150,32 +150,52 @@ fn noise_pattern(
 	ctx: impl ExtractFootprint + Ctx,
 	_primary: (),
 	#[default(true)] clip: Item<bool>,
+	/// The number that picks which random variation of the pattern appears, so each seed gives a different pattern of the same character.
 	#[hard(0..)] seed: Item<i64>,
+	/// The size of the pattern's features in document units, so larger values give broader, smoother shapes. White Noise ignores this, giving each square of one document unit its own value.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_scale")]
 	#[default(10.)]
 	scale: Item<f64>,
-	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_noise_type")] noise_type: Item<NoiseType>,
-	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_domain_warp_type")] domain_warp_type: Item<DomainWarpType>,
+	/// The algorithm generating the pattern: smooth blobs (Perlin and the OpenSimplex2 types), cells like stones or scales (Cellular), softer grid-aligned blobs (Value types), or random static (White Noise).
+	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_noise_type")]
+	noise_type: Item<NoiseType>,
+	/// The noise used to push the pattern's positions around, swirling it into flowing, marbled shapes, or None to leave it undistorted. White Noise is never warped.
+	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_domain_warp_type")]
+	domain_warp_type: Item<DomainWarpType>,
+	/// Roughly how far, in document units, the domain warp pushes positions around, so larger values swirl the pattern more.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_domain_warp_amplitude")]
 	#[default(100.)]
 	domain_warp_amplitude: Item<f64>,
-	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_type")] fractal_type: Item<FractalType>,
+	/// How layers of the noise at ever finer scales are combined: Fractional Brownian Motion adds natural detail, Ridged forms sharp creases, and Ping Pong folds values into bands. The Domain Warp Only types layer the warp instead of the noise.
+	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_type")]
+	fractal_type: Item<FractalType>,
+	/// How many layers of noise at ever finer scales are combined, each adding smaller detail at the cost of render time. Unused when the fractal type is None.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_octaves")]
 	#[default(3)]
 	#[hard(1..10)]
 	fractal_octaves: Item<i64>,
+	/// How much finer each layer is than the one before, so 2 halves the feature size from one layer to the next.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_lacunarity")]
 	#[default(2.)]
 	fractal_lacunarity: Item<f64>,
+	/// How strong each layer is compared to the one before, so lower values keep fine detail subtle and higher values make it rough.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_gain")]
 	#[default(0.5)]
 	fractal_gain: Item<f64>,
-	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_weighted_strength")] fractal_weighted_strength: Item<f64>,
+	/// How much each layer is weakened where the layer before it is dark, from 0 for detail spread evenly to 1 for detail mostly in the bright areas.
+	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_fractal_weighted_strength")]
+	fractal_weighted_strength: Item<f64>,
+	/// How many times values fold back and forth with the Ping Pong fractal type, so higher values give more, thinner bands.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_ping_pong_strength")]
 	#[default(2.)]
 	fractal_ping_pong_strength: Item<f64>,
-	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_cellular_distance_function")] cellular_distance_function: Item<CellularDistanceFunction>,
-	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_cellular_return_type")] cellular_return_type: Item<CellularReturnType>,
+	/// How distance to each cell's center point is measured with Cellular noise, which shapes the cells: round (Euclidean), angular and diamond-like (Manhattan), or in between (Hybrid).
+	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_cellular_distance_function")]
+	cellular_distance_function: Item<CellularDistanceFunction>,
+	/// What value each spot takes with Cellular noise: one flat random value per cell (Cell Value), or a shading from its distances to the nearest (F1) and next nearest (F2) cell centers, combined as each option shows.
+	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_cellular_return_type")]
+	cellular_return_type: Item<CellularReturnType>,
+	/// How far each cell's center point strays randomly from a regular grid with Cellular noise, from identical square cells at 0 to natural, irregular cells at 1. Values above 1 can cause artifacts.
 	#[widget(ParsedWidgetOverride::Custom = "noise_inspector_cellular_jitter")]
 	#[default(1.)]
 	cellular_jitter: Item<f64>,

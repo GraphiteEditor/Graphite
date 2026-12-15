@@ -140,6 +140,7 @@ impl DocumentToolData {
 					.widget_instance(),
 				IconButton::new("WorkingColors", 16)
 					.tooltip_label("Reset Working Colors")
+					.tooltip_description("Sets the primary working color to black and the secondary to white.")
 					.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::ResetColors))
 					.on_update(|_| ToolMessage::ResetColors.into())
 					.widget_instance(),
@@ -218,10 +219,7 @@ pub trait ToolTransition {
 pub trait ToolMetadata {
 	fn icon_name(&self) -> String;
 	fn tooltip_label(&self) -> String;
-	fn tooltip_description(&self) -> String {
-		// TODO: Remove this to make tool descriptions mandatory once we've written them all
-		String::new()
-	}
+	fn tooltip_description(&self) -> String;
 	fn tool_type(&self) -> ToolType;
 }
 
@@ -303,6 +301,7 @@ impl ToolData {
 							ToolRole::Normal(tool) =>
 								ToolEntry::new(tool.tool_type(), tool.icon_name())
 									.tooltip_label(tool.tooltip_label())
+									.tooltip_description(tool.tooltip_description())
 									.tooltip_shortcut(action_shortcut!(tool_type_to_activate_tool_message(tool.tool_type()))),
 							ToolRole::Shape(shape) =>
 								ToolEntry::new(shape.tool_type(), shape.icon_name())

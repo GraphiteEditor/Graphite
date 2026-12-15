@@ -15,6 +15,8 @@ pub const ARTWORK: [(&str, &str, &str); 7] = [
 	("Valley of Spires", "ThumbnailValleyOfSpires", "valley-of-spires.graphite"),
 ];
 
+const OPEN_DESCRIPTION: &str = "Opens this artwork as a new document of its own, so edits don't change the original.";
+
 impl DialogLayoutHolder for DemoArtworkDialog {
 	const ICON: &'static str = "Image";
 	const TITLE: &'static str = "Demo Artwork";
@@ -46,7 +48,14 @@ impl LayoutHolder for DemoArtworkDialog {
 
 				let images = chunk
 					.iter()
-					.map(|(name, thumbnail, filename)| ImageButton::new(*thumbnail).width("256px").on_update(|_| make_dialog(name, filename)).widget_instance())
+					.map(|(name, thumbnail, filename)| {
+						ImageButton::new(*thumbnail)
+							.width("256px")
+							.tooltip_label(*name)
+							.tooltip_description(OPEN_DESCRIPTION)
+							.on_update(|_| make_dialog(name, filename))
+							.widget_instance()
+					})
 					.collect();
 
 				let buttons = chunk
@@ -54,6 +63,7 @@ impl LayoutHolder for DemoArtworkDialog {
 					.map(|(name, _, filename)| {
 						TextButton::new(*name)
 							.sizing(WidgetSizing::default().min_width(256))
+							.tooltip_description(OPEN_DESCRIPTION)
 							.flush(true)
 							.on_update(|_| make_dialog(name, filename))
 							.widget_instance()

@@ -14,6 +14,7 @@ use vector_types::Gradient;
 #[node_macro::node(category("Transform"), icon("NodeTransform"))]
 fn transform<T: Send + 'static>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
+	/// The content to transform, on top of any transform it already has. It's generated with this transform in mind, so rasters and other resolution-dependent content render at the right detail.
 	#[implementations(
 		Context -> Item<DAffine2>,
 		Context -> Item<DVec2>,
@@ -26,12 +27,18 @@ fn transform<T: Send + 'static>(
 		Context -> Item<Gradient>,
 	)]
 	content: impl Node<Context<'static>, Output = Item<T>>,
-	#[widget(ParsedWidgetOverride::Custom = "transform_translation")] translation: Item<DVec2>,
-	#[widget(ParsedWidgetOverride::Custom = "transform_rotation")] rotation: Item<f64>,
+	/// How far to move the content, applied after the rotation, scale, and skew.
+	#[widget(ParsedWidgetOverride::Custom = "transform_translation")]
+	translation: Item<DVec2>,
+	/// How many degrees to turn the content clockwise around the origin (0, 0), not around its own center.
+	#[widget(ParsedWidgetOverride::Custom = "transform_rotation")]
+	rotation: Item<f64>,
+	/// How much to stretch the content horizontally and vertically, measured from the origin before it's rotated. Negative values mirror it.
 	#[widget(ParsedWidgetOverride::Custom = "transform_scale")]
 	#[default(1., 1.)]
 	scale: Item<DVec2>,
 	// TODO: Replace this pair of shear angles with a single `f64` skew angle
+	/// The slant angles, where X leans vertical edges sideways and Y tilts horizontal edges up or down. A slant approaching 90° grows without limit, so each stops at 89.9°.
 	#[widget(ParsedWidgetOverride::Custom = "transform_skew")]
 	#[hard(-89.9..89.9)]
 	skew: Item<DVec2>,
@@ -94,6 +101,7 @@ fn transform_list<T: Send + 'static>(
 #[node_macro::node(category("Transform"), icon("NodeResetTransform"))]
 fn reset_transform<T: 'static>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
+	/// The content whose own transform is reset, leaving the geometry inside it untouched.
 	#[implementations(
 		Context -> Item<Graphic>,
 		Context -> Item<Vector>,
@@ -104,8 +112,11 @@ fn reset_transform<T: 'static>(
 		Context -> Item<String>,
 	)]
 	content: impl Node<Context<'static>, Output = Item<T>>,
+	/// Whether to move the content back to the origin, keeping its rotation and scale.
 	#[default(true)] reset_translation: Item<bool>,
+	/// Whether to turn the content back upright while keeping each axis's length. Any skew is removed too.
 	reset_rotation: Item<bool>,
+	/// Whether to return the content to its original size while keeping its rotation. Any skew and mirroring are removed too.
 	reset_scale: Item<bool>,
 ) -> Result<Item<T>, Interrupt> {
 	let (reset_translation, reset_rotation, reset_scale) = (*reset_translation.element(), *reset_rotation.element(), *reset_scale.element());
@@ -142,6 +153,7 @@ fn reset_transform<T: 'static>(
 #[node_macro::node(category("Transform"), icon("NodeReplaceTransform"))]
 fn replace_transform<T: 'static>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
+	/// The content whose existing transform is discarded.
 	#[implementations(
 		Context -> Item<Graphic>,
 		Context -> Item<Vector>,
@@ -152,6 +164,7 @@ fn replace_transform<T: 'static>(
 		Context -> Item<String>,
 	)]
 	content: impl Node<Context<'static>, Output = Item<T>>,
+	/// The transform to give the content, placing it within its surroundings as though it had never been transformed.
 	transform: Item<DAffine2>,
 ) -> Result<Item<T>, Interrupt> {
 	let transform = transform.element().transform();
@@ -184,7 +197,12 @@ fn replaced_transform_context<T, N: Node<Context<'static>, Output = Item<T>>>(
 
 /// Obtains the transform of the input content.
 #[node_macro::node(category("Transform"), icon("NodeExtractTransform"), path(core_types::vector))]
-fn extract_transform<T: Send>(_: impl Ctx, #[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Artboard)] content: Item<T>) -> Item<DAffine2> {
+fn extract_transform<T: Send>(
+	_: impl Ctx,
+	/// The content to read the transform from. Content that has never been transformed gives the identity transform.
+	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Artboard)]
+	content: Item<T>,
+) -> Item<DAffine2> {
 	Item::new_from_element(content.attribute_cloned_or_default(ATTR_TRANSFORM))
 }
 
@@ -198,7 +216,11 @@ pub enum InvertTransformError {
 
 /// Produces the inverse of the input transform, which is the transform that undoes the effect of the original transform.
 #[node_macro::node(category("Transform"), icon("NodeInvertTransform"))]
-fn invert_transform(_: impl Ctx, transform: Item<DAffine2>) -> Result<Item<DAffine2>, (Item<DAffine2>, InvertTransformError)> {
+fn invert_transform(
+	_: impl Ctx,
+	/// The transform to undo. One that flattens content onto a line or point, like a zero scale, can't be undone and passes through unchanged with an error.
+	transform: Item<DAffine2>,
+) -> Result<Item<DAffine2>, (Item<DAffine2>, InvertTransformError)> {
 	let element = *transform.element();
 	if !element.is_finite() {
 		return Err((transform, InvertTransformError::NotFinite));
@@ -213,13 +235,21 @@ fn invert_transform(_: impl Ctx, transform: Item<DAffine2>) -> Result<Item<DAffi
 
 /// Extracts the translation component from the input transform.
 #[node_macro::node(category("Transform"), icon("NodeDecomposeTranslation"))]
-fn decompose_translation(_: impl Ctx, transform: Item<DAffine2>) -> Item<DVec2> {
+fn decompose_translation(
+	_: impl Ctx,
+	/// The transform to read the position from, which is where it moves the origin to.
+	transform: Item<DAffine2>,
+) -> Item<DVec2> {
 	Item::new_from_element(transform.into_element().translation)
 }
 
 /// Extracts the rotation component (in degrees) from the input transform.
 #[node_macro::node(category("Transform"), icon("NodeDecomposeRotation"))]
-fn decompose_rotation(_: impl Ctx, transform: Item<DAffine2>) -> Item<f64> {
+fn decompose_rotation(
+	_: impl Ctx,
+	/// The transform to read the rotation from, taken as the direction its X axis points, from -180° to 180°.
+	transform: Item<DAffine2>,
+) -> Item<f64> {
 	Item::new_from_element(transform.into_element().decompose_rotation().to_degrees())
 }
 
@@ -227,7 +257,13 @@ fn decompose_rotation(_: impl Ctx, transform: Item<DAffine2>) -> Item<f64> {
 /// **Magnitude** returns the visual length of each axis (always positive, includes any skew contribution).
 /// **Pure** returns the isolated scale factors with rotation and skew stripped away (can be negative for flipped axes).
 #[node_macro::node(category("Transform"), icon("NodeDecomposeScale"))]
-fn decompose_scale(_: impl Ctx, transform: Item<DAffine2>, scale_type: Item<ScaleType>) -> Item<DVec2> {
+fn decompose_scale(
+	_: impl Ctx,
+	/// The transform to measure. When it holds a skew or a flipped axis, the two scale types can give different results.
+	transform: Item<DAffine2>,
+	/// Whether to measure each axis's visible length, which is always positive and grows with skew, or the pure scale factors, which turn negative when the transform is flipped.
+	scale_type: Item<ScaleType>,
+) -> Item<DVec2> {
 	let transform = transform.into_element();
 	let scale_type = scale_type.into_element();
 
@@ -241,7 +277,11 @@ fn decompose_scale(_: impl Ctx, transform: Item<DAffine2>, scale_type: Item<Scal
 
 /// Extracts the skew angle (in degrees) from the input transform.
 #[node_macro::node(category("Transform"), icon("NodeDecomposeSkew"))]
-fn decompose_skew(_: impl Ctx, transform: Item<DAffine2>) -> Item<f64> {
+fn decompose_skew(
+	_: impl Ctx,
+	/// The transform to read the slant from, measured as the horizontal skew angle left once its rotation and scale are taken out.
+	transform: Item<DAffine2>,
+) -> Item<f64> {
 	Item::new_from_element(transform.into_element().decompose_skew().atan().to_degrees())
 }
 

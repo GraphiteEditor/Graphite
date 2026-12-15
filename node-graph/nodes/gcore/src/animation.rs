@@ -30,7 +30,12 @@ pub enum AnimationTimeMode {
 
 /// Evaluate the value of an animation curve
 #[node_macro::node(category("Data: Animation"))]
-fn evaluate_curve(ctx: impl Ctx + ExtractAnimationTime, _primary: (), curve: Item<AnimationCurve>) -> Item<f64> {
+fn evaluate_curve(
+	ctx: impl Ctx + ExtractAnimationTime,
+	_primary: (),
+	/// Keyframes pairing a time on the timeline, in seconds, with a value. Before the first keyframe and after the last, the curve holds that keyframe's value, and a curve with no keyframes gives 0.
+	curve: Item<AnimationCurve>,
+) -> Item<f64> {
 	let curve = curve.into_element();
 	let time = ctx.try_animation_time().unwrap_or_default();
 	Item::new_from_element(curve.evaluate(time))
@@ -65,6 +70,7 @@ fn real_time(
 fn animation_time(
 	ctx: impl Ctx + ExtractAnimationTime,
 	_primary: (),
+	/// How many units the output counts up per second of playback. Values above 1 speed it up, below 1 slow it down, and negative values count down into negative numbers.
 	#[default(1)]
 	#[unit("/sec")]
 	rate: Item<f64>,
@@ -72,9 +78,13 @@ fn animation_time(
 	Item::new_from_element(ctx.try_animation_time().unwrap_or_default() * *rate.element())
 }
 
+/// Makes everything upstream that reads the real time see it in discrete steps, so it updates at a fixed interval instead of continuously.
+///
+/// The clock is rounded to the nearest whole multiple of the quantum, which means each change lands halfway between multiples. It affects nodes like **Real Time** feeding into the value, not the system clock itself.
 #[node_macro::node(category("Data: Animation"), icon("NodeStepRealTime"))]
 fn step_real_time<T>(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
+	/// The content to compute with the stepped clock. Only time-reading nodes upstream of here are affected.
 	#[implementations(
 		Context -> Item<bool>,
 		Context -> Item<i64>,
@@ -102,6 +112,7 @@ fn step_real_time<T>(
 		Context -> List<Artboard>,
 	)]
 	value: impl Node<Context<'static>, Output = T>,
+	/// The interval between steps, in seconds. A quantum of 0 leaves the clock unstepped.
 	#[default(1)]
 	#[unit(" sec")]
 	quantum: Item<f64>,
@@ -118,9 +129,13 @@ fn step_real_time<T>(
 	value.eval(&Some(new_context.into()))
 }
 
+/// Makes everything upstream that reads the animation time see it in discrete steps, for a choppy, held-frame look like animating "on twos".
+///
+/// The playback time is rounded to the nearest whole multiple of the quantum, which means each change lands halfway between multiples. It affects nodes like **Animation Time** and **Evaluate Curve** feeding into the value.
 #[node_macro::node(category("Data: Animation"), icon("NodeStepAnimationTime"))]
 fn step_animation_time<T>(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
+	/// The content to compute with the stepped playback time. Only time-reading nodes upstream of here are affected.
 	#[implementations(
 		Context -> Item<bool>,
 		Context -> Item<i64>,
@@ -148,6 +163,7 @@ fn step_animation_time<T>(
 		Context -> List<Artboard>,
 	)]
 	value: impl Node<Context<'static>, Output = T>,
+	/// The interval between steps, in seconds of playback time. For example, 1/12 steps at 12 frames per second. A quantum of 0 leaves the time unstepped.
 	#[default(1)]
 	#[unit(" sec")]
 	quantum: Item<f64>,

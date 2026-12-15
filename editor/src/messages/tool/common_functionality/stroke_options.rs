@@ -31,6 +31,7 @@ where
 		.popover_layout(Layout(build_popover_rows(drawing, to_message)))
 		.disabled(disabled)
 		.tooltip_label("Stroke Options")
+		.tooltip_description("Weight, dashes, paint order, alignment, caps, and joins of the stroke. Edits apply to the selected layers, or with nothing selected, to new shapes.")
 		.widget_instance()
 }
 
@@ -72,19 +73,29 @@ where
 	}
 	// An inapplicable order (no Fill/Stroke pair to reorder) grays out and highlights no entry, since the synced value is only a fallback
 	let paint_order = drawing.paint_order.filter(|_| drawing.paint_order_applicable);
-	rows.push(LayoutGroup::row(enum_radio_row::<PaintOrder, _>("Order", paint_order, !drawing.paint_order_applicable, {
-		let to_message = to_message.clone();
-		move |value| to_message(StrokeOptionsUpdate::PaintOrder(value))
-	})));
-	rows.push(LayoutGroup::row(enum_radio_row::<StrokeAlign, _>("Align", drawing.stroke_align, false, {
+	let order_description = "Whether the stroke draws on top of the fill or behind it, where the fill covers the part inside the shape.";
+	rows.push(LayoutGroup::row(enum_radio_row::<PaintOrder, _>(
+		"Order",
+		order_description,
+		paint_order,
+		!drawing.paint_order_applicable,
+		{
+			let to_message = to_message.clone();
+			move |value| to_message(StrokeOptionsUpdate::PaintOrder(value))
+		},
+	)));
+	let align_description = "Whether the stroke straddles the path, or on closed shapes, sits entirely inside or outside it.";
+	rows.push(LayoutGroup::row(enum_radio_row::<StrokeAlign, _>("Align", align_description, drawing.stroke_align, false, {
 		let to_message = to_message.clone();
 		move |value| to_message(StrokeOptionsUpdate::Align(value))
 	})));
-	rows.push(LayoutGroup::row(enum_radio_row::<StrokeCap, _>("Cap", drawing.stroke_cap, false, {
+	let cap_description = "The shape of the stroke at the open ends of paths.";
+	rows.push(LayoutGroup::row(enum_radio_row::<StrokeCap, _>("Cap", cap_description, drawing.stroke_cap, false, {
 		let to_message = to_message.clone();
 		move |value| to_message(StrokeOptionsUpdate::Cap(value))
 	})));
-	rows.push(LayoutGroup::row(enum_radio_row::<StrokeJoin, _>("Join", drawing.stroke_join, false, {
+	let join_description = "The shape of the stroke where the path bends at sharp corners.";
+	rows.push(LayoutGroup::row(enum_radio_row::<StrokeJoin, _>("Join", join_description, drawing.stroke_join, false, {
 		let to_message = to_message.clone();
 		move |value| to_message(StrokeOptionsUpdate::Join(value))
 	})));
@@ -98,11 +109,18 @@ fn weight_row<F>(weight: Option<f64>, to_message: F) -> Vec<WidgetInstance>
 where
 	F: Fn(StrokeOptionsUpdate) -> Message + 'static + Send + Sync,
 {
+	let weight_description = "How thick the stroke is, measured across the path.";
 	vec![
-		TextLabel::new("Weight").table_align(true).widget_instance(),
+		TextLabel::new("Weight")
+			.table_align(true)
+			.tooltip_label("Stroke Weight")
+			.tooltip_description(weight_description)
+			.widget_instance(),
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 		NumberInput::new(weight)
 			.unit(" px")
+			.tooltip_label("Stroke Weight")
+			.tooltip_description(weight_description)
 			.min(0.)
 			.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 			.on_update(move |number: &NumberInput| number.value.map_or(Message::NoOp, |value| to_message(StrokeOptionsUpdate::LineWeight(value))))
@@ -115,18 +133,25 @@ fn miter_limit_row<F>(limit: Option<f64>, to_message: F) -> Vec<WidgetInstance>
 where
 	F: Fn(StrokeOptionsUpdate) -> Message + 'static + Send + Sync,
 {
+	let limit_description = "How pointy a Miter join may get, as a ratio of the corner's length to the stroke weight, before it's cut off flat like a Bevel join.";
 	vec![
-		TextLabel::new("Limit").table_align(true).widget_instance(),
+		TextLabel::new("Limit")
+			.table_align(true)
+			.tooltip_label("Miter Limit")
+			.tooltip_description(limit_description)
+			.widget_instance(),
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 		NumberInput::new(limit)
 			.min(0.)
+			.tooltip_label("Miter Limit")
+			.tooltip_description(limit_description)
 			.on_update(move |number: &NumberInput| number.value.map_or(Message::NoOp, |value| to_message(StrokeOptionsUpdate::MiterLimit(value))))
 			.on_commit(|_| DocumentMessage::StartTransaction.into())
 			.widget_instance(),
 	]
 }
 
-fn enum_radio_row<E, F>(label_text: &str, current: Option<E>, disabled: bool, to_message: F) -> Vec<WidgetInstance>
+fn enum_radio_row<E, F>(label_text: &str, description: &str, current: Option<E>, disabled: bool, to_message: F) -> Vec<WidgetInstance>
 where
 	E: ChoiceTypeStatic + 'static,
 	F: Fn(E) -> Message + 'static + Send + Sync + Clone,
@@ -136,7 +161,11 @@ where
 		.map(|entry| entry.on_commit(|_| DocumentMessage::StartTransaction.into()))
 		.collect();
 	vec![
-		TextLabel::new(label_text).table_align(true).widget_instance(),
+		TextLabel::new(label_text)
+			.table_align(true)
+			.tooltip_label(label_text)
+			.tooltip_description(description)
+			.widget_instance(),
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 		RadioInput::new(entries).selected_index(current.map(|c| c.as_u32())).disabled(disabled).widget_instance(),
 	]
@@ -149,13 +178,18 @@ where
 	let text = current
 		.map(|values| values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", "))
 		.unwrap_or_else(|| "-".to_string());
+	let dash_description = "Comma-separated dash and gap lengths. An odd count repeats with the dash and gap roles swapped, and leaving it empty draws a solid stroke.";
 	vec![
-		TextLabel::new("Dash").table_align(true).widget_instance(),
+		TextLabel::new("Dash")
+			.table_align(true)
+			.tooltip_label("Dash Pattern")
+			.tooltip_description(dash_description)
+			.widget_instance(),
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 		TextInput::new(text)
 			.centered(true)
 			.tooltip_label("Dash Pattern")
-			.tooltip_description("Comma-separated dash and gap lengths.")
+			.tooltip_description(dash_description)
 			.on_update(move |input: &TextInput| {
 				let parsed = input.value.split(&[',', ' ']).filter(|piece| !piece.is_empty()).map(parse_f64).collect::<Option<Vec<_>>>();
 				parsed.map_or(Message::NoOp, |lengths| to_message(StrokeOptionsUpdate::DashLengths(lengths)))
@@ -169,11 +203,18 @@ fn dash_offset_row<F>(offset: Option<f64>, to_message: F) -> Vec<WidgetInstance>
 where
 	F: Fn(StrokeOptionsUpdate) -> Message + 'static + Send + Sync,
 {
+	let offset_description = "How far into the dash pattern the stroke starts, which slides the dashes along the path.";
 	vec![
-		TextLabel::new("Offset").table_align(true).widget_instance(),
+		TextLabel::new("Offset")
+			.table_align(true)
+			.tooltip_label("Dash Offset")
+			.tooltip_description(offset_description)
+			.widget_instance(),
 		Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 		NumberInput::new(offset)
 			.unit(" px")
+			.tooltip_label("Dash Offset")
+			.tooltip_description(offset_description)
 			.on_update(move |number: &NumberInput| number.value.map_or(Message::NoOp, |value| to_message(StrokeOptionsUpdate::DashOffset(value))))
 			.on_commit(|_| DocumentMessage::StartTransaction.into())
 			.widget_instance(),
