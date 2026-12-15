@@ -2930,6 +2930,37 @@ mod tests {
 	}
 
 	#[test]
+	fn curved_slope_contours_shape_the_slope_they_span() {
+		// A cone, rising to its peak halfway along and back down, as `bevel_surface_at` reads it from the contour's samples
+		let cone = TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::X]).evaluator();
+		let slopes = contour_end_slopes(&cone);
+		let surface_at = |t: f64, style: BevelStyle, range: f64| {
+			let (foot, top) = slope_band(style);
+			foot + (top - foot) * extended_contour(&cone, slopes, slope_contour_input(t, style, range))
+		};
+		let close = |surface: f64, expected: f64| (surface - expected).abs() < 1e-6;
+
+		// Across the slope each style lights, the cone lifts the middle to the top and brings both ends back to the foot
+		assert!(close(surface_at(0.5, BevelStyle::InnerBevel, 100.), 0.5));
+		assert!(close(surface_at(0.75, BevelStyle::InnerBevel, 100.), 1.));
+		assert!(close(surface_at(1., BevelStyle::InnerBevel, 100.), 0.5));
+		assert!(close(surface_at(0., BevelStyle::OuterBevel, 100.), 0.));
+		assert!(close(surface_at(0.25, BevelStyle::OuterBevel, 100.), 0.5));
+		assert!(close(surface_at(0.5, BevelStyle::OuterBevel, 100.), 0.));
+		assert!(close(surface_at(0.5, BevelStyle::Emboss, 100.), 1.));
+
+		// A contour of the whole range leaves the surface on the slope it shapes, rather than carrying it off the slope the style lights
+		for style in [BevelStyle::InnerBevel, BevelStyle::OuterBevel, BevelStyle::Emboss] {
+			let (foot, top) = slope_band(style);
+			for step in 0..=20 {
+				let t = foot + (top - foot) * f64::from(step) / 20.;
+				let surface = surface_at(t, style, 100.);
+				assert!(surface >= foot - 1e-6 && surface <= top + 1e-6, "{style:?} at a height of {t} left its slope at {surface}");
+			}
+		}
+	}
+
+	#[test]
 	fn contour_gradient_positions_land_on_the_gradients_samples() {
 		// An outline of 3 aligned outside spans from 3.5 past the edge to 0.5 inside it, so its middle pixel lies halfway
 		let (start, span) = contour_gradient_span(3., StrokeAlign::Outside);
