@@ -1,7 +1,7 @@
 <svelte:options accessors={true} />
 
 <script lang="ts">
-	import { createEventDispatcher, tick, onDestroy } from "svelte";
+	import { createEventDispatcher, getContext, tick, onDestroy } from "svelte";
 	import { get } from "svelte/store";
 	import MenuList from "/src/components/floating-menus/MenuList.svelte";
 	import FloatingMenu, { preventEscapeClosingParentFloatingMenu } from "/src/components/layout/FloatingMenu.svelte";
@@ -13,12 +13,18 @@
 	import ShortcutLabel from "/src/components/widgets/labels/ShortcutLabel.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import { menuBarKeyboardLeads, menuOpenedByArrowKeys } from "/src/stores/dropdown-menus";
+	import type { MenuSearchReply, MenuSearchStore } from "/src/stores/menu-search";
 	import { targetIsTextField } from "/src/utility-functions/input";
-	import type { MenuListEntry, MenuDirection } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { EditorWrapper, LayoutTarget, MenuListEntry, MenuDirection } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	// What a menu tells the menu it's nested in about a key that needs more than this menu to handle
 	type KeyOutcome = "Handled" | "Unhandled" | "CloseSubmenu" | "NextMenu" | "PreviousMenu";
 	type Point = { x: number; y: number };
+	// An entry a search found, with the labels of the submenus it's in and the values leading to it from this menu
+	type MenuSearchResult = { entry: MenuListEntry; breadcrumb: string[]; valuePath: string[] };
+
+	const editor = getContext<EditorWrapper>("editor");
+	const menuSearch = getContext<MenuSearchStore>("menuSearch");
 
 	const ENTRY_HEIGHT = 20;
 	// How long the pointer must rest on an entry it crossed while heading into the open submenu before that entry takes over
@@ -63,9 +69,29 @@
 	export let arrowKeysOpenNeighborMenus = false;
 	// Set by the menu this one is nested in
 	export let submenu = false;
+	// When set, the search box shows from the moment the menu opens, starting with this text and focused, rather than only once something is typed
+	export let initialSearch: string | undefined = undefined;
+	// Whether the pointer straying far from the menu closes it, as it does for a menu opened from a button
+	export let strayCloses = true;
+	// Whether the menu opens as a popover pointing at what opened it, as from a popover button
+	export let popover = false;
+	// Whether the menu slides up to fit above the window's bottom, as a context menu at the pointer does, rather than being cut short to scroll
+	export let slidesToFit = false;
+	// How far inside the window's edges the menu and its submenus stay
+	export let windowEdgeMargin = 0;
+	// The widget whose menu this is, which the backend finds the entries of to search, so a menu without one can't be searched
+	export let layoutTarget: LayoutTarget | undefined = undefined;
+	export let widgetId: bigint | undefined = undefined;
 
 	let openChildValue: string | undefined = undefined;
 	let search = "";
+	// The search whose results the backend last sent, which catches up to what's typed a moment after each keystroke
+	let shownSearch = "";
+	let searchResults: MenuSearchResult[] = [];
+	// The search this menu last asked for, so a reply left over from an earlier menu with the same search is passed over
+	let requestedSearch: string | undefined = undefined;
+	// The search the highlight was last moved to the best match of
+	let lastSearch = "";
 	let reactiveEntries = entries;
 	// The entry chosen by the arrow keys, or the value of a menu holding one, drawn in white
 	let highlighted: MenuListEntry | undefined = activeEntry;
@@ -95,9 +121,14 @@
 	$: watchFilteredEntries(filteredEntries, open);
 	$: watchActiveEntry(activeEntry, entriesHash);
 	$: watchPreviewedEntry(holdsValue && open ? (pointerLed && hovered) || highlighted : undefined);
+	$: requestSearch(search, open, entriesHash);
+	$: receiveSearchResults($menuSearch);
 
 	$: virtualScrollingEntryHeight = virtualScrolling ? ENTRY_HEIGHT : 0;
-	$: filteredEntries = reactiveEntries.map((section) => section.filter((entry) => inSearch(search, entry)));
+	// A search finds entries at every depth, listed by how well they match with the submenus they're in as a breadcrumb, rather than the menu's own sections
+	$: searching = shownSearch.trim().length > 0;
+	$: searchResultsByValue = new Map(searchResults.map((result) => [searchResultValue(result), result]));
+	$: filteredEntries = searching ? [searchResults.map((result) => ({ ...result.entry, value: searchResultValue(result), children: [] }))] : reactiveEntries;
 	$: startIndex = virtualScrollingEntryHeight ? virtualScrollingStartIndex : 0;
 	// Virtual scrolling calculations
 	$: virtualScrollingTotalHeight = filteredEntries.length === 0 ? 0 : filteredEntries[0].length * virtualScrollingEntryHeight;
@@ -137,7 +168,8 @@
 		valueWhenOpened = activeEntry;
 		lastPreviewedValue = activeEntry?.value;
 		openChildValue = undefined;
-		search = "";
+		search = (open && initialSearch) || "";
+		lastSearch = "";
 
 		if (arrowKeysOpenNeighborMenus) menuBarKeyboardLeads.set(false);
 
@@ -148,6 +180,10 @@
 		}
 
 		dispatch("open", open);
+
+		// A menu that opens with its search box focuses it, so typing goes straight into the search. It waits until the press that opened
+		// the menu is done, since that press would otherwise move the focus back to whatever it was on.
+		if (open && initialSearch !== undefined) setTimeout(focusSearch, 0);
 	}
 
 	function listenWhileOpen(listening: boolean) {
@@ -173,7 +209,11 @@
 		const shown = filteredEntries.flat();
 		const isShown = (entry: MenuListEntry | undefined) => entry !== undefined && shown.some((candidate) => candidate.value === entry.value);
 
-		if (search && !isShown(highlighted)) highlighted = shown.find((entry) => !entry.disabled);
+		// Each change to the search moves the highlight to its best match, for Enter to pick
+		if (shownSearch !== lastSearch) {
+			lastSearch = shownSearch;
+			highlighted = searching ? shown.find((entry) => !entry.disabled) : undefined;
+		} else if (searching && !isShown(highlighted)) highlighted = shown.find((entry) => !entry.disabled);
 		if (hovered && !isShown(hovered)) hovered = undefined;
 		if (openChildValue !== undefined && !shown.some((entry) => entry.value === openChildValue)) openChildValue = undefined;
 
@@ -209,6 +249,51 @@
 
 	function watchEntriesHash(_: bigint) {
 		reactiveEntries = entries;
+	}
+
+	// Asks the backend what the search finds, or goes back to the whole menu once the search is cleared
+	function requestSearch(search: string, open: boolean, _: bigint) {
+		if (!open || !search.trim()) {
+			shownSearch = "";
+			searchResults = [];
+			return;
+		}
+
+		if (layoutTarget === undefined || widgetId === undefined) return;
+		const target = layoutTarget;
+		const id = widgetId;
+
+		// Asked once this update is done, since a reply arriving while the menu is first set up, as for a search it opens with, wouldn't redraw it
+		tick().then(() => {
+			requestedSearch = search;
+			editor.searchMenu(target, id, parentsValuePath, search);
+		});
+	}
+
+	// Shows the backend's reply to this menu's search, unless more has been typed since it was asked for
+	function receiveSearchResults(reply: MenuSearchReply | undefined) {
+		if (!reply || !open || reply.widgetId !== widgetId || reply.search !== search || reply.search !== requestedSearch) return;
+
+		const sameMenu = reply.valuePath.length === parentsValuePath.length && reply.valuePath.every((value, index) => value === parentsValuePath[index]);
+		if (!sameMenu) return;
+
+		shownSearch = reply.search;
+		searchResults = reply.results.flatMap((valuePath) => resolveSearchResult(valuePath) || []);
+	}
+
+	// The entry a search result's values lead to from the top of this menu, with the labels of the submenus on the way
+	function resolveSearchResult(valuePath: string[]): MenuSearchResult | undefined {
+		const path: MenuListEntry[] = [];
+		const resolved = valuePath.every((value) => {
+			const sections: MenuListEntry[][] = path.at(-1)?.children || reactiveEntries;
+			const entry = sections.flat().find((candidate) => candidate.value === value);
+			if (entry) path.push(entry);
+			return entry !== undefined;
+		});
+
+		const entry = path.at(-1);
+		if (!resolved || !entry) return undefined;
+		return { entry, breadcrumb: path.slice(0, -1).map((parent) => parent.label), valuePath };
 	}
 
 	function watchRemeasureWidth(_: MenuListEntry[][], __: boolean, ___: FloatingMenu | undefined, measuresNaturalWidth: boolean, search: string) {
@@ -254,8 +339,9 @@
 		return content instanceof HTMLElement ? content : undefined;
 	}
 
-	function inSearch(search: string, entry: MenuListEntry): boolean {
-		return !search || entry.label.toLowerCase().includes(search.toLowerCase());
+	// A search result's own value, unique even where entries in different submenus share theirs, from the values leading to it
+	function searchResultValue(result: MenuSearchResult): string {
+		return result.valuePath.join("\u001F");
 	}
 
 	function selectableEntries(): MenuListEntry[] {
@@ -273,21 +359,13 @@
 		return openChild;
 	}
 
-	function includeSeparator(entries: MenuListEntry[][], section: MenuListEntry[], sectionIndex: number, search: string): boolean {
-		const elementsBeforeCurrentSection = entries
-			.slice(0, sectionIndex)
-			.flat()
-			.filter((entry) => inSearch(search, entry));
-		const entriesInCurrentSection = section.filter((entry) => inSearch(search, entry));
-
-		return elementsBeforeCurrentSection.length > 0 && entriesInCurrentSection.length > 0;
+	function includeSeparator(sections: MenuListEntry[][], section: MenuListEntry[], sectionIndex: number): boolean {
+		return sections.slice(0, sectionIndex).flat().length > 0 && section.length > 0;
 	}
 
-	function currentEntries(section: MenuListEntry[], virtualScrollingEntryHeight: number, virtualScrollingStartIndex: number, virtualScrollingEndIndex: number, search: string) {
-		if (!virtualScrollingEntryHeight) {
-			return section.filter((entry) => inSearch(search, entry));
-		}
-		return section.filter((entry) => inSearch(search, entry)).slice(virtualScrollingStartIndex, virtualScrollingEndIndex);
+	function currentEntries(section: MenuListEntry[], virtualScrollingEntryHeight: number, virtualScrollingStartIndex: number, virtualScrollingEndIndex: number) {
+		if (!virtualScrollingEntryHeight) return section;
+		return section.slice(virtualScrollingStartIndex, virtualScrollingEndIndex);
 	}
 
 	// Pointer input
@@ -406,7 +484,12 @@
 		pick(entry);
 	}
 
-	function pick(entry: MenuListEntry) {
+	function pick(shownEntry: MenuListEntry) {
+		// A search result stands for an entry that may be in a submenu, which is what's picked
+		const result = searchResultsByValue.get(shownEntry.value);
+		const entry = result?.entry || shownEntry;
+		const valuePath = result?.valuePath || [entry.value];
+
 		// Nothing is left to commit as the menu closes
 		if (holdsValue) {
 			highlighted = entry;
@@ -414,7 +497,7 @@
 		}
 
 		dispatch("activeEntry", entry);
-		dispatch("selectedEntryValuePath", [...parentsValuePath, entry.value]);
+		dispatch("selectedEntryValuePath", [...parentsValuePath, ...valuePath]);
 
 		if (!submenu) open = false;
 	}
@@ -566,8 +649,7 @@
 	}
 
 	function pageEntryCount(): number {
-		const scrolling = virtualScrollingEntryHeight ? scroller?.div?.() : contentElement();
-		return Math.max(1, Math.floor((scrolling?.clientHeight || 0) / ENTRY_HEIGHT) - 1);
+		return Math.max(1, Math.floor((scroller?.div?.()?.clientHeight || 0) / ENTRY_HEIGHT) - 1);
 	}
 
 	function highlightFromKeys(entry: MenuListEntry | undefined) {
@@ -596,6 +678,7 @@
 	function typeIntoSearch(e: KeyboardEvent, searchFocused: boolean): KeyOutcome {
 		// Only single printable characters search, and a space only once a search has begun
 		if (e.key.length !== 1 || (e.key === " " && !search)) return "Unhandled";
+		if (layoutTarget === undefined || widgetId === undefined) return "Unhandled";
 
 		// Nor a shortcut's key, though AltGr, which also reports Ctrl, types characters
 		if ((e.ctrlKey || e.metaKey) && !e.getModifierState("AltGraph")) {
@@ -658,7 +741,7 @@
 		if (!container || !highlighted) return;
 		const highlightedIndex = filteredEntries.flat().findIndex((entry) => entry.value === highlighted?.value);
 
-		// Without virtual scrolling, every row exists and the floating menu around them is what scrolls, so the row is brought into its view
+		// Without virtual scrolling, every row exists, so the row is brought into the entries' view
 		if (!virtualScrollingEntryHeight) {
 			const rows = Array.from(container.querySelectorAll(":scope > [data-menu-list-row]"));
 			rows[highlightedIndex - startIndex]?.scrollIntoView({ block: "nearest" });
@@ -684,33 +767,30 @@
 	{open}
 	on:open={({ detail }) => (open = detail)}
 	on:naturalWidth
-	type="Dropdown"
-	windowEdgeMargin={0}
+	type={popover ? "Popover" : "Dropdown"}
+	{windowEdgeMargin}
 	escapeCloses={false}
 	{direction}
 	{minWidth}
 	scrollableY={scrollableY && virtualScrollingEntryHeight === 0}
+	{strayCloses}
+	{slidesToFit}
 	bind:this={self}
 >
-	{#if search.length > 0}
-		<TextInput class="search" value={search} on:value={({ detail }) => (search = detail)} bind:this={searchTextInput}></TextInput>
+	{#if search.length > 0 || initialSearch !== undefined}
+		<TextInput class="search" value={search} placeholder="Search…" holdsWidthWhileEditing={false} on:value={({ detail }) => (search = detail)} bind:this={searchTextInput}></TextInput>
 	{/if}
-	<!-- If we put the scrollableY on the layoutcol for non-font dropdowns then for some reason it always creates a tiny scrollbar.
-	However when we are using the virtual scrolling then we need the layoutcol to be scrolling so we can bind the events without using `self`. -->
-	<LayoutCol
-		bind:this={scroller}
-		scrollableY={scrollableY && virtualScrollingEntryHeight !== 0}
-		on:scroll={onVirtualScroll}
-		styles={{ "min-width": virtualScrollingEntryHeight ? `${minWidth}px` : `inherit` }}
-	>
+	<!-- The entries scroll by themselves, below the search box, which stays in view. The menu around them only limits their height. -->
+	<LayoutCol bind:this={scroller} {scrollableY} on:scroll={onVirtualScroll} styles={{ "min-width": virtualScrollingEntryHeight ? `${minWidth}px` : `inherit` }}>
 		{#if virtualScrollingEntryHeight}
 			<LayoutRow class="scroll-spacer" styles={{ height: `${virtualScrollingStartIndex * virtualScrollingEntryHeight}px` }} />
 		{/if}
-		{#each reactiveEntries as section, sectionIndex (sectionIndex)}
-			{#if includeSeparator(reactiveEntries, section, sectionIndex, search)}
+		{#each filteredEntries as section, sectionIndex (sectionIndex)}
+			{#if includeSeparator(filteredEntries, section, sectionIndex)}
 				<Separator style="Section" direction="Vertical" />
 			{/if}
-			{#each currentEntries(section, virtualScrollingEntryHeight, virtualScrollingStartIndex, virtualScrollingEndIndex, search) as entry, entryIndex (entryIndex + startIndex)}
+			{#each currentEntries(section, virtualScrollingEntryHeight, virtualScrollingStartIndex, virtualScrollingEndIndex) as entry, entryIndex (entryIndex + startIndex)}
+				{@const breadcrumb = searchResultsByValue.get(entry.value)?.breadcrumb || []}
 				<LayoutRow
 					class="row"
 					classes={{
@@ -748,6 +828,10 @@
 						/>
 					{/if}
 
+					{#if breadcrumb.length > 0}
+						<TextLabel class="entry-breadcrumb">{breadcrumb.join(" › ")} ›</TextLabel>
+					{/if}
+
 					<TextLabel
 						class="entry-label"
 						{monospace}
@@ -781,6 +865,9 @@
 							direction="TopRight"
 							entries={entry.children}
 							entriesHash={entry.childrenHash || 0n}
+							{layoutTarget}
+							{widgetId}
+							{windowEdgeMargin}
 							{minWidth}
 							{drawIcon}
 							{monospace}
@@ -806,13 +893,6 @@
 
 		.floating-menu-container .floating-menu-content.floating-menu-content {
 			padding: 4px 0;
-			// A row scrolled into view at either end keeps the padding beyond it in view too
-			scroll-padding: 4px 0;
-
-			// Where the menu itself scrolls, its entries keep their full height so the padding after them is reached too
-			> .layout-col:not(.scrollable-y) {
-				flex-shrink: 0;
-			}
 
 			.separator {
 				margin: 4px 0;
@@ -847,6 +927,16 @@
 				.entry-label {
 					flex: 1 1 100%;
 					margin: 0 4px;
+				}
+
+				// The submenus a search result is in, ahead of its label and dimmer, like the path to it
+				.entry-breadcrumb {
+					margin-left: 4px;
+					color: var(--color-8-uppergray);
+				}
+
+				&.active .entry-breadcrumb {
+					color: var(--color-5-dullgray);
 				}
 
 				.font-preview:not(.font-loaded) {

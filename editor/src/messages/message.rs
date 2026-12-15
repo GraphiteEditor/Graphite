@@ -16,6 +16,8 @@ pub enum Message {
 	#[child]
 	ColorPicker(ColorPickerMessage),
 	#[child]
+	ContextMenu(ContextMenuMessage),
+	#[child]
 	Debug(DebugMessage),
 	#[child]
 	Defer(DeferMessage),

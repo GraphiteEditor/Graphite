@@ -42,6 +42,12 @@ impl ToolEditTarget for NavigateTool {
 	}
 }
 
+impl ToolContextMenu for NavigateTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, NavigateToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for NavigateTool {
 	fn layout(&self) -> Layout {
 		Layout::default()

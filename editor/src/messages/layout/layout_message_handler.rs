@@ -3,8 +3,8 @@ use crate::messages::input_mapper::utility_types::keyboard::KeysGroup;
 use crate::messages::layout::utility_types::math_expression::{
 	MathExpressionTokens, math_expression_completions, math_expression_error, math_expression_error_ranges, math_expression_number, math_expression_tokens,
 };
+use crate::messages::layout::utility_types::menu_search;
 use crate::messages::layout::utility_types::widget_prelude::*;
-use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::prelude::*;
 use graphene_std::color::SRGBA8;
 use graphene_std::vector::style::FillChoice;
@@ -20,6 +20,14 @@ pub struct LayoutMessageContext<'a> {
 #[derive(Debug, Clone, Default, ExtractField)]
 pub struct LayoutMessageHandler {
 	layouts: [Layout; LayoutTarget::_LayoutTargetLength as usize],
+}
+
+impl LayoutMessageHandler {
+	/// The layout last sent to the given target.
+	#[cfg(test)]
+	pub(crate) fn layout(&self, layout_target: LayoutTarget) -> &Layout {
+		&self.layouts[layout_target as usize]
+	}
 }
 
 #[message_handler_data]
@@ -132,6 +140,40 @@ impl MessageHandler<LayoutMessage, LayoutMessageContext<'_>> for LayoutMessageHa
 				let result = math_expression_number(&source);
 				responses.add(FrontendMessage::UpdateMathExpressionEvaluation { widget_id, source, result });
 			}
+			LayoutMessage::SearchMenu {
+				layout_target,
+				widget_id,
+				value_path,
+				search,
+			} => {
+				let Some(layout) = self.layouts.get(layout_target as usize) else {
+					warn!("SearchMenu referenced an invalid layout. `widget_id: {widget_id}`, `layout_target: {layout_target:?}`");
+					return;
+				};
+				let Some(widget_instance) = layout.iter().find(|widget| widget.widget_id == widget_id) else {
+					warn!("SearchMenu referenced an invalid widget ID. `widget_id: {widget_id}`, `layout_target: {layout_target:?}`");
+					return;
+				};
+				let menu = match &*widget_instance.widget {
+					Widget::TextButton(button) => &button.menu_list_children,
+					Widget::DropdownInput(dropdown) => &dropdown.entries,
+					_ => {
+						warn!("SearchMenu referenced a widget without a menu. `widget_id: {widget_id}`");
+						return;
+					}
+				};
+
+				// The reply carries the search it answers, so the frontend can drop one that a later keystroke has outdated
+				let results = menu_search::submenu_sections(menu, &value_path)
+					.map(|sections| menu_search::search_menu_entries(sections, &search))
+					.unwrap_or_default();
+				responses.add(FrontendMessage::UpdateMenuSearchResults {
+					widget_id,
+					value_path,
+					search,
+					results,
+				});
+			}
 		}
 	}
 
@@ -207,6 +249,16 @@ impl LayoutMessageHandler {
 			warn!("handle_widget_callback was called referencing an invalid layout. `widget_id: {widget_id}`, `layout_target: {layout_target:?}`",);
 			return;
 		};
+
+		// Iterating the layout passes over popover buttons, giving the widgets of their popovers instead, so a popover button is found here
+		if let Some((widget_instance, _)) = Self::get_widget_path(layout, widget_id)
+			&& let Widget::PopoverButton(popover_button) = &*widget_instance.widget
+		{
+			if let WidgetValueAction::Update = action {
+				responses.add((popover_button.on_update.callback)(&()));
+			}
+			return;
+		}
 
 		let Some(widget_instance) = layout.iter_mut().find(|widget| widget.widget_id == widget_id) else {
 			warn!("handle_widget_callback was called referencing an invalid widget ID, although the layout target was valid. `widget_id: {widget_id}`, `layout_target: {layout_target:?}`",);
@@ -386,20 +438,6 @@ impl LayoutMessageHandler {
 			}
 			Widget::ShortcutLabel(_) => {}
 			Widget::IconLabel(_) => {}
-			Widget::NodeCatalog(node_type_input) => match action {
-				WidgetValueAction::Commit => {
-					let callback_message = (node_type_input.on_commit.callback)(&());
-					responses.add(callback_message);
-				}
-				WidgetValueAction::Update => {
-					let Value::String(ref node_type) = value else {
-						error!("NodeCatalog update was not of type: String, found {value:?}");
-						return;
-					};
-					let callback_message = (node_type_input.on_update.callback)(&DefinitionIdentifier::from_serialized(node_type));
-					responses.add(callback_message);
-				}
-			},
 			Widget::NumberInput(number_input) => match action {
 				WidgetValueAction::Commit => {
 					let callback_message = (number_input.on_commit.callback)(&());

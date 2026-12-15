@@ -1261,6 +1261,11 @@ impl PortfolioMessageHandler {
 		self.active_document_id.and_then(|id| self.document(id))
 	}
 
+	/// The open documents, in the order of their tabs.
+	pub fn document_ids(&self) -> impl Iterator<Item = DocumentId> + '_ {
+		self.document_ids.iter().copied()
+	}
+
 	pub fn active_document_mut(&mut self) -> Option<&mut DocumentMessageHandler> {
 		self.active_document_id.and_then(|id| self.document_mut(id))
 	}

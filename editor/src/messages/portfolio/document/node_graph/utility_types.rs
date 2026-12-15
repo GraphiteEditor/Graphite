@@ -127,19 +127,16 @@ pub enum ContextMenuData {
 		/// Where the description popover points, in node graph coordinates.
 		#[serde(rename = "descriptionAnchor")]
 		description_anchor: (f64, f64),
+		/// Whether it can be changed, unlike one in a read-only network or the document graph's own export, whose menu is grayed out.
+		editable: bool,
 	},
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+/// The node graph's open context menu, which the frontend shows at the pointer.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ContextMenuInformation {
-	// The menu's display position in graph coordinates, which may be shifted from the click point to keep the menu on-screen
-	#[serde(rename = "contextMenuCoordinates")]
-	pub context_menu_coordinates: (i32, i32),
-	// The click point in graph coordinates, where a node created from the menu is placed (unshifted, unlike the display position)
-	#[serde(rename = "nodeCreationCoordinates")]
+	/// The click point in graph coordinates, where a node created from the menu is placed.
 	pub node_creation_coordinates: (i32, i32),
-	#[serde(rename = "contextMenuData")]
 	pub context_menu_data: ContextMenuData,
 }
 

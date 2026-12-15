@@ -73,6 +73,7 @@ pub struct PopoverButton {
 	pub disabled: bool,
 
 	// Children
+	/// What the popover shows. Left empty, the button instead opens the menu its `on_update` shows as a context menu, pointing at the button.
 	#[serde(rename = "popoverLayout")]
 	pub popover_layout: Layout,
 	#[serde(rename = "popoverMinWidth")]
@@ -87,6 +88,11 @@ pub struct PopoverButton {
 	pub tooltip_description: String,
 	#[serde(rename = "tooltipShortcut")]
 	pub tooltip_shortcut: Option<ActionShortcut>,
+
+	// Callbacks
+	#[serde(skip)]
+	#[derivative(Debug = "ignore", PartialEq = "ignore")]
+	pub on_update: WidgetCallback<()>,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -177,6 +183,9 @@ pub struct TextButton {
 	#[serde(rename = "menuListChildrenHash")]
 	#[widget_builder(skip)]
 	pub menu_list_children_hash: u64,
+	/// When set, the menu shows a search box from the moment it opens, starting with this text, rather than only once something is typed.
+	#[serde(rename = "menuSearch")]
+	pub menu_search: Option<String>,
 
 	// Styling
 	pub emphasized: bool,

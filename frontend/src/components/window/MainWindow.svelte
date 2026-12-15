@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext } from "svelte";
+	import ContextMenu from "/src/components/floating-menus/ContextMenu.svelte";
 	import Dialog from "/src/components/floating-menus/Dialog.svelte";
 	import Tooltip from "/src/components/floating-menus/Tooltip.svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
@@ -27,6 +28,7 @@
 		<PanelSubdivision subdivision={$portfolio.panelLayout.root} depth={0} />
 	</LayoutRow>
 	<StatusBar />
+	<ContextMenu />
 	{#if $dialog.visible}
 		<Dialog />
 	{/if}

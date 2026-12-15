@@ -1,3 +1,4 @@
+pub mod context_menus;
 pub mod document_node_definitions;
 pub mod graph_ui;
 mod node_graph_message;

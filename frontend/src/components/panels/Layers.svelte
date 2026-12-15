@@ -1170,6 +1170,7 @@
 			class="list"
 			styles={{ cursor: layerToClipUponClick && layerToClipAltKeyPressed && layerToClipUponClick.entry?.clippable ? "alias" : "auto" }}
 			data-layer-panel
+			data-context-menu-area="LayersPanel"
 			bind:this={list}
 			on:click={() => deselectAllLayers()}
 			on:dragover={fileDragOver}
@@ -1201,6 +1202,8 @@
 						styles={{ "--layer-indent-levels": `${listing.depth - 1}` }}
 						data-layer
 						data-index={index}
+						data-context-menu-area="Layer"
+						data-context-menu-id={String(listing.id)}
 						on:pointerdown={(e) => layerPointerDown(e, listing)}
 						on:click={(e) => selectLayerWithModifiers(e, listing)}
 						on:dblclick={(e) => chainIconsDoubleClick(e, listing)}

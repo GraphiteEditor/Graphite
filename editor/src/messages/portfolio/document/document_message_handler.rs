@@ -1,6 +1,6 @@
 use super::DocumentHistory;
 use super::node_graph::graph_ui::GraphUiPart;
-use super::node_graph::{document_node_definitions, node_inspector};
+use super::node_graph::{context_menus, document_node_definitions, node_inspector};
 use super::utility_types::error::EditorError;
 use super::utility_types::layers_in_view::LayersInView;
 use super::utility_types::misc::{ANGLE_STEP_MAX, ANGLE_STEP_MIN, GroupFolderType, SNAPPING_OPTION_GROUPS, SnappingState};
@@ -725,8 +725,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				}
 				// Close the context menu if it's open
 				else if self.node_graph_handler.context_menu.is_some() {
-					self.node_graph_handler.context_menu = None;
-					responses.add(FrontendMessage::UpdateContextMenuInformation { context_menu_information: None });
+					self.node_graph_handler.close_context_menu(responses);
 				}
 				// Go back up one level in the breadcrumb path if we're in a subgraph
 				else if !self.breadcrumb_network_path.is_empty() {
@@ -800,6 +799,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				let opened = !self.graph_view_overlay_open && open;
 				self.graph_view_overlay_open = open;
 				self.node_graph_handler.graph_ui.graph_view_toggled(responses);
+				// The graph's own menu goes with it
+				if !open {
+					self.node_graph_handler.close_context_menu(responses);
+				}
 
 				responses.add(FrontendMessage::UpdateGraphViewOverlay { open });
 
@@ -4395,37 +4398,31 @@ impl DocumentMessageHandler {
 		});
 
 		let widgets = vec![
+			// The node catalog opens as a context menu at the button, built only once it's clicked
 			PopoverButton::new()
 				.icon("Node")
 				.menu_direction(Some(MenuDirection::Top))
 				.tooltip_label("Add Node")
 				.tooltip_description("Add an operation to the end of this layer's chain of nodes.")
 				.disabled(!has_selection || has_multiple_selection)
-				.popover_layout({
-					// Showing only compatible types for the layer based on the output type of the node upstream from its horizontal input
-					let compatible_type = selected_layer.and_then(|layer| {
-						self.network_interface
-							.upstream_output_connector(&InputConnector::layer_secondary_input(layer.to_node()), &[])
-							.and_then(|upstream_output| self.network_interface.output_type(&upstream_output, &[]).add_node_string())
-					});
-
-					let mut node_chooser = NodeCatalog::new();
-					node_chooser.initial_search = compatible_type.unwrap_or("".to_string());
-
-					let node_chooser = node_chooser
-						.on_update(move |node_type| {
-							if let Some(layer) = selected_layer {
-								NodeGraphMessage::CreateNodeInLayerWithTransaction {
-									node_type: node_type.clone(),
-									layer: LayerNodeIdentifier::new_unchecked(layer.to_node()),
-								}
-								.into()
-							} else {
-								Message::NoOp
+				.on_update(move |_| {
+					let sections = context_menus::node_catalog_menu(move |node_type| {
+						if let Some(layer) = selected_layer {
+							NodeGraphMessage::CreateNodeInLayerWithTransaction {
+								node_type: node_type.clone(),
+								layer: LayerNodeIdentifier::new_unchecked(layer.to_node()),
 							}
-						})
-						.widget_instance();
-					Layout(vec![LayoutGroup::row(vec![node_chooser])])
+							.into()
+						} else {
+							Message::NoOp
+						}
+					});
+					ContextMenuMessage::Show {
+						sections,
+						search: Some(String::new()),
+						on_close: None,
+					}
+					.into()
 				})
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),

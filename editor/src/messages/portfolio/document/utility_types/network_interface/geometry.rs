@@ -9,12 +9,17 @@ use graph_ui::metrics::{LAYER_GRIP_WIDTH, LAYER_NAME_LEFT};
 use graph_ui::network_connector::{NetworkConnectorKind, network_connector_name_box, network_connector_row_offset};
 
 impl NodeNetworkInterface {
-	/// The areas covered by the names beside each import and export port, which can be dragged to reorder them or right-clicked for a menu.
+	/// The areas covered by the names beside each import and export port of a subgraph, which can be dragged to reorder them.
 	pub fn import_export_name_bounds(&self, network_path: &[NodeId]) -> Vec<(NetworkConnectorKey, [DVec2; 2])> {
 		if network_path.is_empty() {
 			return Vec::new();
 		}
 
+		self.import_export_label_bounds(network_path)
+	}
+
+	/// The bounds of each import's and export's name as drawn, which also covers the document graph's own export, labeled "Canvas" but not renamed or reordered.
+	pub fn import_export_label_bounds(&self, network_path: &[NodeId]) -> Vec<(NetworkConnectorKey, [DVec2; 2])> {
 		let Some((import_centers, export_centers)) = self.with_import_export_ports(network_path, |import_exports| {
 			let import_centers: Vec<_> = import_exports
 				.output_ports()

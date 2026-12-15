@@ -119,6 +119,12 @@ impl ToolEditTarget for TextTool {
 	}
 }
 
+impl ToolContextMenu for TextTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, TextToolFsmState::Ready)
+	}
+}
+
 fn create_text_widgets(tool: &TextTool, font_catalog: &FontCatalog, document: &DocumentMessageHandler) -> Vec<WidgetInstance> {
 	let text_node_id = can_edit_selected(document).and_then(|layer| graph_modification_utils::get_text_id(layer, &document.network_interface));
 

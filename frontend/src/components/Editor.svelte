@@ -14,6 +14,7 @@
 	import { createFullscreenStore, destroyFullscreenStore } from "/src/stores/fullscreen";
 	import { createHistoryStore, destroyHistoryStore } from "/src/stores/history";
 	import { createMathExpressionStore, destroyMathExpressionStore } from "/src/stores/math-expression";
+	import { createMenuSearchStore, destroyMenuSearchStore } from "/src/stores/menu-search";
 	import { createNodeGraphStore, destroyNodeGraphStore } from "/src/stores/node-graph";
 	import { createPortfolioStore, destroyPortfolioStore } from "/src/stores/portfolio";
 	import { createTooltipStore, destroyTooltipStore } from "/src/stores/tooltip";
@@ -37,6 +38,7 @@
 		appWindow: createAppWindowStore(subscriptions),
 		colorPicker: createColorPickerStore(subscriptions),
 		mathExpression: createMathExpressionStore(subscriptions),
+		menuSearch: createMenuSearchStore(subscriptions),
 	};
 	Object.entries(stores).forEach(([key, store]) => setContext(key, store));
 
@@ -68,6 +70,7 @@
 		destroyAppWindowStore();
 		destroyColorPickerStore();
 		destroyMathExpressionStore();
+		destroyMenuSearchStore();
 
 		// Managers
 		destroyClipboardManager();

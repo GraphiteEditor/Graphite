@@ -170,6 +170,34 @@ impl ToolEditTarget for SelectTool {
 	}
 }
 
+impl ToolContextMenu for SelectTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, SelectToolFsmState::Ready { .. })
+	}
+
+	fn context_menu_sections(&mut self, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> MenuListEntrySections {
+		let ToolActionMessageContext { document, input, viewport, .. } = context;
+
+		// Like a click, a right-click on a layer outside the selection selects it, so the menu acts on what was clicked, while one inside the selection keeps it
+		if let Some(clicked) = document.click(input, viewport) {
+			let metadata = document.metadata();
+			let selected = document.network_interface.selected_nodes();
+			let in_selection = clicked.ancestors(metadata).any(|layer| selected.selected_layers_contains(layer, metadata));
+
+			if !in_selection {
+				let layer = match self.tool_data.nested_selection_behavior {
+					NestedSelectionBehavior::Deepest => document.find_deepest(&[clicked]),
+					NestedSelectionBehavior::Shallowest => layer_selected_shallowest(clicked, document),
+				}
+				.unwrap_or(clicked);
+				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] });
+			}
+		}
+
+		Vec::new()
+	}
+}
+
 impl SelectTool {
 	fn deep_selection_widget(&self) -> WidgetInstance {
 		let layer_selection_behavior_entries = [NestedSelectionBehavior::Shallowest, NestedSelectionBehavior::Deepest]

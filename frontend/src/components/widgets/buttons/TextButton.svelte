@@ -7,7 +7,7 @@
 	import type { IconName } from "/src/icons";
 	import { menuBarKeyboardLeads } from "/src/stores/dropdown-menus";
 	import { styleText, widgetSizingStyles } from "/src/utility-functions/widgets";
-	import type { MenuListEntry, ActionShortcut, WidgetSizing } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { MenuListEntry, ActionShortcut, LayoutTarget, WidgetSizing } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const dispatch = createEventDispatcher<{ selectedEntryValuePath: string[] }>();
 
@@ -25,6 +25,10 @@
 	// Children
 	export let menuListChildren: MenuListEntry[][] | undefined = undefined;
 	export let menuListChildrenHash: bigint | undefined = undefined;
+	export let menuSearch: string | undefined = undefined;
+	// The widget this is, for the backend to search its menu
+	export let layoutTarget: LayoutTarget | undefined = undefined;
+	export let widgetId: bigint | undefined = undefined;
 	// Styling
 	export let emphasized = false;
 	export let flush = false;
@@ -99,7 +103,11 @@
 			direction="Bottom"
 			minWidth={240}
 			drawIcon={true}
+			scrollableY={true}
 			arrowKeysOpenNeighborMenus={true}
+			initialSearch={menuSearch ?? undefined}
+			{layoutTarget}
+			{widgetId}
 			bind:this={self}
 		/>
 	{/if}

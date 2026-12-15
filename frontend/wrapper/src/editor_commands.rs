@@ -184,6 +184,17 @@ mod editor_commands {
 		.into()
 	}
 
+	/// Searches a widget's menu, or its submenu at `value_path`, for the reply to list the entries found below it
+	fn search_menu(layout_target: Ts<LayoutTarget>, widget_id: u64, value_path: Vec<String>, search: String) -> Message {
+		LayoutMessage::SearchMenu {
+			layout_target,
+			widget_id: WidgetId(widget_id),
+			value_path,
+			search,
+		}
+		.into()
+	}
+
 	/// Opens a transaction for a gesture made of several edits, like painting across the Layers panel's eye and lock buttons, which `end_transaction` closes as one history step
 	fn start_transaction() -> Message {
 		DocumentMessage::StartTransaction.into()
@@ -329,6 +340,16 @@ mod editor_commands {
 	fn set_panel_group_sizes(split_path: Vec<u32>, sizes: Vec<f64>) -> Message {
 		let split_path = split_path.into_iter().map(|i| i as usize).collect();
 		WorkspaceMessage::SetPanelGroupSizes { split_path, sizes }.into()
+	}
+
+	/// Open the context menu of the area of the UI that was right-clicked
+	fn open_context_menu(area: Ts<ContextMenuArea>) -> Message {
+		ContextMenuMessage::OpenArea { area }.into()
+	}
+
+	/// Hide the open context menu, once it's dismissed or an entry in it is picked
+	fn close_context_menu() -> Message {
+		ContextMenuMessage::Close.into()
 	}
 
 	fn close_document_with_confirmation(document_id: u64) -> Message {
@@ -952,7 +973,8 @@ macro_rules! editor_proxy_types {
 }
 
 editor_proxy_types! {
-	IngestAction = editor::messages::portfolio::ingest::utility_types::IngestAction;
+	ContextMenuArea = editor::messages::context_menu::ContextMenuArea;
+	IngestAction =editor::messages::portfolio::ingest::utility_types::IngestAction;
 	LayoutTarget = editor::messages::layout::utility_types::layout_widget::LayoutTarget;
 	DockingSplitDirection = editor::messages::portfolio::utility_types::DockingSplitDirection;
 	PanelType = editor::messages::portfolio::utility_types::PanelType;

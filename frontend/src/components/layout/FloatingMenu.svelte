@@ -48,6 +48,8 @@
 	export let alignment: "Start" | "Center" | undefined = undefined;
 	// The space from what the menu is anchored to, in place of the room its type leaves for a tail or the pointer
 	export let gap: number | undefined = undefined;
+	// Whether a scrolling menu opening downward slides up to fit above the window's bottom, as a context menu at the pointer does, rather than ending at the bottom and scrolling
+	export let slidesToFit = false;
 
 	const editor = getContext<EditorWrapper>("editor");
 	const menuId = String(Math.random()).substring(2);
@@ -80,6 +82,8 @@
 	let measureAgainAfterwards = false;
 	let minWidthParentWidth = 0;
 	let pointerStillDown = false;
+	// Where a menu that slides to fit settled as it opened
+	let slidTop: number | undefined = undefined;
 
 	$: watchOpenChange(open);
 
@@ -129,6 +133,8 @@
 
 		// Switching from open to closed
 		if (!isOpen && wasOpen) {
+			slidTop = undefined;
+
 			// Clean up observation of the now-closed floating menu
 			containerResizeObserver.disconnect();
 			contentResizeObserver.disconnect();
@@ -257,15 +263,17 @@
 		floatingMenuContainer.style.setProperty("--content-border-top-right-radius", "initial");
 		floatingMenuContainer.style.setProperty("--content-border-bottom-left-radius", "initial");
 		floatingMenuContainer.style.setProperty("--content-border-bottom-right-radius", "initial");
+		floatingMenuContainer.style.setProperty("--content-max-height", "initial");
 
 		const inParentFloatingMenu = Boolean(floatingMenuContainer.closest("[data-floating-menu-content]"));
 		const noPosition = Boolean(floatingMenuContainer.closest("[data-floating-menu-no-position]"));
-		if (!inParentFloatingMenu && !noPosition) {
-			let offset = 0;
-			if (type === "Popover" && tail) offset = 10;
-			if (type === "Tooltip") offset = direction === "Bottom" ? 20 : 10;
-			if (gap !== undefined) offset = gap;
 
+		let offset = 0;
+		if (type === "Popover" && tail) offset = 10;
+		if (type === "Tooltip") offset = direction === "Bottom" ? 20 : 10;
+		if (gap !== undefined) offset = gap;
+
+		if (!inParentFloatingMenu && !noPosition) {
 			if (direction === "Bottom") floatingMenuContainer.style.setProperty("--content-top", `${offset + floatingMenuBounds.y}px`);
 			if (direction === "Top") floatingMenuContainer.style.setProperty("--content-bottom", `${offset + (windowBounds.height - floatingMenuBounds.y)}px`);
 			if (direction === "Right") floatingMenuContainer.style.setProperty("--content-left", `${offset + floatingMenuBounds.x}px`);
@@ -275,7 +283,28 @@
 			if (tailElement && direction === "Top") tailElement.style.bottom = `${windowBounds.height - floatingMenuBounds.y}px`;
 			if (tailElement && direction === "Right") tailElement.style.left = `${floatingMenuBounds.x}px`;
 			if (tailElement && direction === "Left") tailElement.style.right = `${windowBounds.width - floatingMenuBounds.x}px`;
+
+			// A scrolling menu ends at the window's edge, scrolling what doesn't fit rather than running off the top or bottom
+			if (scrollableY) {
+				let top = direction === "Bottom" ? offset + floatingMenuBounds.y : windowEdgeMargin;
+				const bottom = direction === "Top" ? floatingMenuBounds.y - offset : windowBounds.height - windowEdgeMargin;
+
+				// One that slides to fit is raised as it opens until it ends above the window's bottom, then holds that top while its content changes size
+				if (slidesToFit && direction === "Bottom") {
+					if (slidTop === undefined) {
+						floatingMenuContainer.style.setProperty("--content-max-height", `${bottom - windowEdgeMargin}px`);
+						const height = floatingMenuContentDiv.getBoundingClientRect().height;
+						slidTop = Math.max(windowEdgeMargin, Math.min(top, bottom - height));
+					}
+					top = slidTop;
+					floatingMenuContainer.style.setProperty("--content-top", `${top}px`);
+				}
+
+				floatingMenuContainer.style.setProperty("--content-max-height", `${Math.max(bottom - top, 0)}px`);
+			}
 		}
+
+		if (inParentFloatingMenu && (direction === "TopRight" || direction === "TopLeft")) positionSubmenu(floatingMenuContainer, floatingMenuContentDiv, windowBounds);
 
 		type Edge = "Top" | "Bottom" | "Left" | "Right";
 		let zeroedBorderVertical: Edge | undefined;
@@ -325,6 +354,35 @@
 					break;
 			}
 		}
+	}
+
+	// A submenu opens beside its entry toward the side its parent menu opened to, or the other side if only that one has room for it, or else
+	// whichever side has more room, against the window's edge. It's raised to end above the window's bottom, scrolling what doesn't fit.
+	function positionSubmenu(container: HTMLDivElement, content: HTMLDivElement, windowBounds: DOMRect) {
+		const entryElement = self?.parentElement;
+		if (!entryElement) return;
+
+		// Measured where it naturally opens, to the right of its entry, now that any earlier placement is undone
+		const entry = entryElement.getBoundingClientRect();
+		const natural = content.getBoundingClientRect();
+
+		const roomLeft = entry.left - windowEdgeMargin;
+		const roomRight = windowBounds.width - windowEdgeMargin - entry.right;
+		const parentSide = entryElement.closest("[data-submenus-open]")?.getAttribute("data-submenus-open");
+		const prefersLeft = parentSide ? parentSide === "Left" : direction === "TopLeft";
+		const [preferredRoom, otherRoom] = prefersLeft ? [roomLeft, roomRight] : [roomRight, roomLeft];
+		const switchesSide = natural.width > preferredRoom && (natural.width <= otherRoom || otherRoom > preferredRoom);
+		const opensLeft = prefersLeft !== switchesSide;
+		container.setAttribute("data-submenus-open", opensLeft ? "Left" : "Right");
+
+		const fits = natural.width <= (opensLeft ? roomLeft : roomRight);
+		if (opensLeft && fits) container.style.setProperty("--content-right", `${windowBounds.width - entry.left}px`);
+		else if (opensLeft) container.style.setProperty("--content-left", `${windowEdgeMargin}px`);
+		else if (!fits) container.style.setProperty("--content-right", `${windowEdgeMargin}px`);
+
+		const bottomLimit = windowBounds.height - windowEdgeMargin;
+		if (natural.bottom > bottomLimit) container.style.setProperty("--content-top", `${Math.max(windowEdgeMargin, bottomLimit - natural.height)}px`);
+		if (scrollableY) container.style.setProperty("--content-max-height", `${windowBounds.height - 2 * windowEdgeMargin}px`);
 	}
 
 	export function div(): HTMLDivElement | undefined {
@@ -534,7 +592,21 @@
 </script>
 
 <div
-	class={`floating-menu ${direction.toLowerCase()} ${type.toLowerCase()} ${className} ${extraClasses}`.trim()}
+	class={`floating-menu ${className} ${extraClasses}`.trim()}
+	class:top={direction === "Top"}
+	class:bottom={direction === "Bottom"}
+	class:left={direction === "Left"}
+	class:right={direction === "Right"}
+	class:top-left={direction === "TopLeft"}
+	class:top-right={direction === "TopRight"}
+	class:bottom-left={direction === "BottomLeft"}
+	class:bottom-right={direction === "BottomRight"}
+	class:center={direction === "Center"}
+	class:popover={type === "Popover"}
+	class:tooltip={type === "Tooltip"}
+	class:dropdown={type === "Dropdown"}
+	class:dialog={type === "Dialog"}
+	class:cursor={type === "Cursor"}
 	class:no-tail={!tail}
 	class:start-aligned={startAligned}
 	style={`${styleName} ${extraStyles}`.trim() || undefined}
@@ -604,6 +676,7 @@
 				bottom: var(--content-bottom, auto);
 				left: var(--content-left, auto);
 				right: var(--content-right, auto);
+				max-height: var(--content-max-height, none);
 				// Counteract the rightward shift caused by the border
 				margin-left: -1px;
 			}
@@ -634,25 +707,25 @@
 				right: 0;
 			}
 
-			&.topleft {
+			&.top-left {
 				top: 0;
 				left: 0;
 				margin-top: -4px;
 			}
 
-			&.topright {
+			&.top-right {
 				top: 0;
 				right: 0;
 				margin-top: -4px;
 			}
 
-			&.topleft {
+			&.bottom-left {
 				bottom: 0;
 				left: 0;
 				margin-bottom: -4px;
 			}
 
-			&.topright {
+			&.bottom-right {
 				bottom: 0;
 				right: 0;
 				margin-bottom: -4px;
@@ -690,8 +763,8 @@
 		}
 
 		&.top .tail,
-		&.topleft .tail,
-		&.topright .tail {
+		&.top-left .tail,
+		&.top-right .tail {
 			border-color: var(--color-3-darkgray) transparent transparent transparent;
 
 			&::before {
@@ -708,8 +781,8 @@
 		}
 
 		&.bottom .tail,
-		&.bottomleft .tail,
-		&.bottomright .tail {
+		&.bottom-left .tail,
+		&.bottom-right .tail {
 			border-color: transparent transparent var(--color-3-darkgray) transparent;
 
 			&::before {

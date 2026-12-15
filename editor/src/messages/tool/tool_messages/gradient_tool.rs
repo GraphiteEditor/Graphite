@@ -90,6 +90,12 @@ impl ToolEditTarget for GradientTool {
 	}
 }
 
+impl ToolContextMenu for GradientTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, GradientToolFsmState::Ready { .. })
+	}
+}
+
 #[message_handler_data]
 impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for GradientTool {
 	fn process_message(&mut self, message: ToolMessage, responses: &mut VecDeque<Message>, context: &mut ToolActionMessageContext<'a>) {

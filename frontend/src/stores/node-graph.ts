@@ -1,14 +1,13 @@
 import { get, writable } from "svelte/store";
 import type { Writable } from "svelte/store";
 import type { SubscriptionsRouter } from "/src/subscriptions-router";
-import type { ContextMenuInformation, FrontendNodeType } from "/wrapper/pkg/graphite_wasm_wrapper";
+import type { FrontendNodeType } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 export type NodeGraphStore = ReturnType<typeof createNodeGraphStore>;
 
 export type NodeGraphTransform = { scale: number; x: number; y: number };
 
 type NodeGraphStoreState = {
-	contextMenuInformation: ContextMenuInformation | undefined;
 	nodeDescriptions: Map<string, string>;
 	nodeTypes: FrontendNodeType[];
 	thumbnailCanvases: Map<bigint, number>;
@@ -16,7 +15,6 @@ type NodeGraphStoreState = {
 	readOnly: boolean;
 };
 const initialState: NodeGraphStoreState = {
-	contextMenuInformation: undefined,
 	nodeDescriptions: new Map(),
 	nodeTypes: [],
 	thumbnailCanvases: new Map(),
@@ -72,13 +70,6 @@ export function createNodeGraphStore(subscriptions: SubscriptionsRouter) {
 		});
 	});
 
-	subscriptions.subscribeFrontendMessage("UpdateContextMenuInformation", (data) => {
-		update((state) => {
-			state.contextMenuInformation = data.contextMenuInformation;
-			return state;
-		});
-	});
-
 	subscriptions.subscribeFrontendMessage("UpdateNetworkReadOnly", (data) => {
 		update((state) => {
 			state.readOnly = data.readOnly;
@@ -130,18 +121,10 @@ export function destroyNodeGraphStore() {
 	if (!subscriptions) return;
 
 	subscriptions.unsubscribeFrontendMessage("SendUIMetadata");
-	subscriptions.unsubscribeFrontendMessage("UpdateContextMenuInformation");
 	subscriptions.unsubscribeFrontendMessage("UpdateNetworkReadOnly");
 	subscriptions.unsubscribeFrontendMessage("UpdateNodeGraphSelection");
 	subscriptions.unsubscribeFrontendMessage("UpdateNodeGraphTransform");
 	subscriptions.unsubscribeFrontendMessage("UpdateNodeThumbnailCanvas");
 	subscriptions.unsubscribeFrontendMessage("UpdateNodeThumbnailPixels");
 	subscriptions.unsubscribeFrontendMessage("ClearNodeThumbnails");
-}
-
-export function closeContextMenu() {
-	update((state) => {
-		state.contextMenuInformation = undefined;
-		return state;
-	});
 }

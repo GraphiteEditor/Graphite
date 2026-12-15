@@ -1,10 +1,12 @@
 <script lang="ts">
+	import { get } from "svelte/store";
 	import FloatingMenu from "/src/components/layout/FloatingMenu.svelte";
 	import LayoutRow from "/src/components/layout/LayoutRow.svelte";
 	import IconButton from "/src/components/widgets/buttons/IconButton.svelte";
 	import IconLabel from "/src/components/widgets/labels/IconLabel.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
 	import type { IconName, PopoverButtonStyle } from "/src/icons";
+	import { contextMenuAnchor } from "/src/stores/context-menu-anchor";
 	import type { MenuDirection, ActionShortcut, Layout, LayoutTarget } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	export let layoutTarget: LayoutTarget;
@@ -24,18 +26,38 @@
 	// Callbacks
 	export let action: (() => void) | undefined = undefined;
 
+	let self: LayoutRow | undefined;
 	let open = false;
 
+	// Without a popover of its own, the button opens the menu the editor makes for it, as the context menu pointing at the button
+	$: opensContextMenu = popoverLayout.length === 0;
+	$: contextMenuShown = $contextMenuAnchor.shown !== undefined && $contextMenuAnchor.shown === self?.div();
+
 	function onClick() {
+		if (opensContextMenu) {
+			openContextMenu();
+			return;
+		}
+
 		open = true;
 		action?.();
 	}
+
+	// Asks the editor for the menu, unless the press ending in this click closed it, which leaves it closed
+	function openContextMenu() {
+		const element = self?.div();
+		if (!element) return;
+
+		const closedByThisPress = get(contextMenuAnchor).closedByPress === element;
+		contextMenuAnchor.update((state) => ({ ...state, closedByPress: undefined, requested: closedByThisPress ? undefined : { element, direction: menuDirection } }));
+		if (!closedByThisPress) action?.();
+	}
 </script>
 
-<LayoutRow class="popover-button" classes={{ "has-icon": icon !== undefined, "direction-top": menuDirection === "Top" }}>
+<LayoutRow class="popover-button" classes={{ "has-icon": icon !== undefined, "direction-top": menuDirection === "Top" }} bind:this={self}>
 	<IconButton
 		class="dropdown-icon"
-		classes={{ open }}
+		classes={{ open: open || contextMenuShown }}
 		{disabled}
 		action={() => onClick()}
 		icon={style || "DropdownArrow"}
@@ -46,12 +68,14 @@
 		data-floating-menu-spawner
 	/>
 	{#if icon !== undefined}
-		<IconLabel class="descriptive-icon" classes={{ open }} {disabled} {icon} {tooltipLabel} {tooltipDescription} {tooltipShortcut} />
+		<IconLabel class="descriptive-icon" classes={{ open: open || contextMenuShown }} {disabled} {icon} {tooltipLabel} {tooltipDescription} {tooltipShortcut} />
 	{/if}
 
-	<FloatingMenu {open} on:open={({ detail }) => (open = detail)} minWidth={popoverMinWidth} type="Popover" direction={menuDirection || "Bottom"}>
-		<WidgetLayout layout={popoverLayout} {layoutTarget} />
-	</FloatingMenu>
+	{#if !opensContextMenu}
+		<FloatingMenu {open} on:open={({ detail }) => (open = detail)} minWidth={popoverMinWidth} type="Popover" direction={menuDirection || "Bottom"}>
+			<WidgetLayout layout={popoverLayout} {layoutTarget} />
+		</FloatingMenu>
+	{/if}
 </LayoutRow>
 
 <style lang="scss">
