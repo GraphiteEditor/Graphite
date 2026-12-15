@@ -75,7 +75,7 @@ macro_rules! tagged_value {
 			TypeDefault(Type),
 			/// Stored compactly as a `Vec<f64>`, materializes as `List<f64>` at runtime via `to_dynany`/`to_any`. Aliases recover legacy on-disk shapes.
 			#[serde(deserialize_with = "core_types::misc::migrate_to_numbers")] // TODO: Eventually remove this document upgrade code
-			#[serde(alias = "F64Array", alias = "F64Table", alias = "VecF64", alias = "VecF32", alias = "F64Array4", alias = "Footprint")]
+			#[serde(alias = "F64Array", alias = "F64Table", alias = "VecF64", alias = "VecF32", alias = "F64Array4")]
 			Numbers(Vec<f64>),
 			/// Stored compactly as a `Vec<f64>` of dash lengths, materializes as an `Item<DashPattern>` at runtime via `to_dynany`/`to_any`.
 			DashPattern(Vec<f64>),
@@ -513,8 +513,7 @@ tagged_value! {
 	#[serde(alias = "ColorTable", alias = "OptionalColor", alias = "ColorNotInTable")]
 	Color(Color),
 	Font(Font),
-	/// The area and resolution of a 'Bake Footprint' node. Not named `Footprint`, which legacy documents used for the 'Rasterize' footprints now read as `Numbers`.
-	FootprintArea(Footprint),
+	Footprint(Footprint),
 	VectorModification(Box<VectorModification>),
 	ImageData(Image<Color>),
 	Resource(ResourceId),
@@ -793,7 +792,7 @@ impl TaggedValue {
 					() if ty == TypeId::of::<Graphic>() => to_color(string).map(TaggedValue::Color)?,
 					() if ty == TypeId::of::<Gradient>() => to_gradient(string).map(|gradient| TaggedValue::GradientRamp(gradient.into()))?,
 					() if ty == TypeId::of::<ReferencePoint>() => to_reference_point(string).map(TaggedValue::ReferencePoint)?,
-					() if ty == TypeId::of::<Footprint>() => to_footprint(string).map(TaggedValue::FootprintArea)?,
+					() if ty == TypeId::of::<Footprint>() => to_footprint(string).map(TaggedValue::Footprint)?,
 					() if ty == TypeId::of::<vector::style::StrokeAlign>() => to_stroke_align(string).map(TaggedValue::StrokeAlign)?,
 					() if ty == TypeId::of::<core_types::blending::BlendMode>() => to_blend_mode(string).map(TaggedValue::BlendMode)?,
 					() if ty == TypeId::of::<vector::style::GradientSpread>() => to_gradient_spread(string).map(TaggedValue::GradientSpread)?,
@@ -1150,6 +1149,20 @@ mod number_default_parsing {
 	}
 
 	#[test]
+	fn footprint_defaults_parse_as_x_y_width_height() {
+		let expected = Footprint {
+			transform: DAffine2::from_scale_angle_translation(DVec2::new(10_000., 500.), 0., DVec2::new(-50., 20.)),
+			resolution: glam::UVec2::new(10_000, 500),
+			..Default::default()
+		};
+		assert_eq!(
+			TaggedValue::from_primitive_string("- 50., 20., 10_000., 500.", &item!(Footprint)),
+			Some(TaggedValue::Footprint(expected))
+		);
+		assert_eq!(TaggedValue::from_primitive_string("1., 2., 3.", &item!(Footprint)), None);
+	}
+
+	#[test]
 	fn transform_defaults_parse_as_x_y_width_height() {
 		let expected = DAffine2::from_scale_angle_translation(DVec2::new(500., 400.), 0., DVec2::new(250., -20.));
 		assert_eq!(TaggedValue::from_primitive_string("250., - 20., 500., 400.", &item!(DAffine2)), Some(TaggedValue::DAffine2(expected)));
@@ -1288,31 +1301,5 @@ mod retired_numeric_variants {
 		// The stored text is what the author chose, so reading it as f64 beats widening the 32-bit value it parsed into
 		assert_eq!(load(serde_json::json!({ "F32": 2.2 })), TaggedValue::Number(2.2));
 		assert_ne!(load(serde_json::json!({ "F32": 2.2 })), TaggedValue::Number(2.2_f32 as f64));
-	}
-}
-
-// TODO: Eventually remove this document upgrade code
-#[cfg(test)]
-mod retired_footprint_variant {
-	use super::*;
-
-	#[test]
-	fn a_footprint_reads_as_its_transform_then_its_resolution() {
-		let payload = serde_json::json!({ "Footprint": { "transform": [500., 0., 0., 250., -20., 40.], "resolution": [64, 32], "quality": "Full" } });
-		let expected = TaggedValue::Numbers(vec![500., 0., 0., 250., -20., 40., 64., 32.]);
-
-		let legacy = deserialize_tagged_value_with_legacy_migration(payload.clone()).expect("The footprint payload should deserialize");
-		assert_eq!(*legacy.into_inner(), expected);
-
-		let stored: TaggedValue = serde_json::from_value(payload).expect("The footprint payload should deserialize");
-		assert_eq!(stored, expected);
-	}
-
-	#[test]
-	fn a_null_in_a_footprint_transform_reads_as_zero() {
-		let payload = serde_json::json!({ "Footprint": { "transform": [1., 0., 0., 1., null, 0.], "resolution": [64, 32], "quality": "Full" } });
-		let loaded: TaggedValue = serde_json::from_value(payload).expect("The footprint payload should deserialize");
-
-		assert_eq!(loaded, TaggedValue::Numbers(vec![1., 0., 0., 1., 0., 0., 64., 32.]));
 	}
 }
