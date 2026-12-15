@@ -41,7 +41,7 @@
 			class:open={primaryOpen}
 			style:--swatch-color={sRgba8ToRgbaCSS(primary)}
 			data-tooltip-label="Primary Color"
-			data-tooltip-description="New strokes are drawn in this color, and the Fill, Brush and Text tools paint with it."
+			data-tooltip-description="New shapes are stroked in this color by default, and the Fill, Brush, and Text tools paint with it."
 			data-floating-menu-spawner
 			data-block-hover-transfer
 		></button>
@@ -62,7 +62,7 @@
 			class:open={secondaryOpen}
 			style:--swatch-color={sRgba8ToRgbaCSS(secondary)}
 			data-tooltip-label="Secondary Color"
-			data-tooltip-description="New shapes are filled with this color, and the Fill tool uses it when Shift is held."
+			data-tooltip-description="New shapes are filled with this color by default, and the Fill tool uses it when Shift is held."
 			data-floating-menu-spawner
 			data-block-hover-transfer
 		></button>

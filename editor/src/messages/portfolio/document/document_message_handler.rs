@@ -4100,7 +4100,7 @@ impl DocumentMessageHandler {
 					RadioEntryData::new("PixelPreview")
 						.icon("RenderModePixels")
 						.tooltip_label("Render Mode: Pixel Preview")
-						.tooltip_description("Renders at the document's export resolution, so zooming in past 100% shows the individual pixels an export would have.")
+						.tooltip_description("Renders at one pixel per document unit, so zooming in past 100% shows the individual pixels of an export at a scale factor of 1.")
 						.on_update(|_| {
 							DocumentMessage::SetRenderMode {
 								render_mode: RenderMode::PixelPreview,
@@ -4242,7 +4242,7 @@ impl DocumentMessageHandler {
 				.on_commit(|_| DocumentMessage::AddTransaction.into())
 				.sizing(WidgetSizing::default().max_width(100))
 				.tooltip_label("Opacity")
-				.tooltip_description("The transparency of the selected layers, together with any content clipped to them.")
+				.tooltip_description("How opaque the selected layers are, together with any content clipped to them.")
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(fill)
@@ -4265,7 +4265,7 @@ impl DocumentMessageHandler {
 				.on_commit(|_| DocumentMessage::AddTransaction.into())
 				.sizing(WidgetSizing::default().max_width(100))
 				.tooltip_label("Fill Opacity")
-				.tooltip_description("The transparency of the selected layers' own content, leaving any content clipped to them unaffected.")
+				.tooltip_description("How opaque the selected layers' own content is, leaving any content clipped to them unaffected.")
 				.widget_instance(),
 		];
 		responses.add(LayoutMessage::SendLayout {

@@ -81,12 +81,12 @@ fn repeat_array<T: Send + Clone + 'static>(
 		Context -> List<Artboard>,
 	)]
 	content: impl Node<Context<'static>, Output = List<T>>,
-	/// The offset from the first copy to the last, with the copies spaced evenly in between.
+	/// The offset from the first copy to the last before any angle swings it around, with the copies spaced evenly in between.
 	#[unit(" px")]
 	#[default(100., 100.)]
 	// TODO: When using a custom Inspector layout in document_node_definitions.rs and this default is set, the widget weirdly doesn't show up in the Inspector. Investigation is needed.
 	direction: Item<DVec2>,
-	/// How far the last copy is rotated, with the copies in between turned proportionally, which also bends the line of copies into a curve.
+	/// How far the last copy is rotated around the original's origin, with the copies in between turned proportionally, which also bends the line of copies into a curve.
 	#[unit("°")]
 	#[range]
 	#[soft(-360..360)]

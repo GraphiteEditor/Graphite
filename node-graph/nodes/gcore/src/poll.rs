@@ -330,7 +330,7 @@ fn throw_error<T>(
 		Item<Bundle<Artboard>>,
 	)]
 	value: T,
-	/// Whether to raise the error. Usually wired from a comparison that checks the value is acceptable.
+	/// Whether to raise the error. Usually wired from a comparison that detects an unacceptable value.
 	condition: Item<bool>,
 	/// The error text shown to the user, which should explain what's wrong with the input and how to fix it.
 	#[default("Error")]

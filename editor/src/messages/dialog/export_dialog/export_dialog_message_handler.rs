@@ -122,7 +122,8 @@ impl LayoutHolder for ExportDialogMessageHandler {
 			})
 			.collect();
 
-		let file_type_description = "SVG keeps the artwork as resolution independent vectors. The other formats are raster images rendered at the scale factor.";
+		let file_type_description =
+			"SVG keeps vector shapes resolution independent, though any raster images are embedded at their own resolution. The other formats are raster images rendered at the scale factor.";
 		let export_type = vec![
 			TextLabel::new("File Type")
 				.tooltip_label("File Type")

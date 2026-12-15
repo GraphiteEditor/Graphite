@@ -100,7 +100,7 @@ fn brightness_contrast<T>(
 	#[range]
 	#[hard(-150..150)]
 	brightness: Item<f64>,
-	/// How far tones spread away from (positive) or squeeze toward (negative) the middle, most strongly in the quarter tones. Without Use Classic, values below -50% have no further effect; with it, 100% splits the image into pure black and white at the Classic Pivot.
+	/// How far tones spread away from (positive) or squeeze toward (negative) the middle, most strongly in the quarter tones. Without Use Classic, values below -50% have no further effect; with it, 100% switches each color channel fully on or off at the Classic Pivot.
 	#[unit("%")]
 	#[range]
 	#[hard(-100..100)]
@@ -1370,25 +1370,25 @@ fn selective_color<T>(
 	#[soft(-100..100)]
 	w_k: Item<f64>,
 
-	/// How much cyan ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not black, white, or fully saturated colors, which lowers or raises their red.
+	/// How much cyan ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not pure black or white, which lowers or raises their red.
 	#[name("(Neutrals) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_c: Item<f64>,
-	/// How much magenta ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not black, white, or fully saturated colors, which lowers or raises their green.
+	/// How much magenta ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not pure black or white, which lowers or raises their green.
 	#[name("(Neutrals) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_m: Item<f64>,
-	/// How much yellow ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not black, white, or fully saturated colors, which lowers or raises their blue.
+	/// How much yellow ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not pure black or white, which lowers or raises their blue.
 	#[name("(Neutrals) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_y: Item<f64>,
-	/// How much black ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not black, white, or fully saturated colors, which darkens or lightens them.
+	/// How much black ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not pure black or white, which darkens or lightens them.
 	#[name("(Neutrals) Black")]
 	#[unit("%")]
 	#[range]
@@ -1580,7 +1580,7 @@ fn color_balance<T>(
 	#[hard(-100..100)]
 	highlights_yellow_blue: Item<f64>,
 
-	/// Whether a shift toward one color is made by holding back the opposing channels instead of boosting that one, so the overall brightness stays about the same.
+	/// Whether each shift is balanced by adjusting the other channels too, so the overall brightness stays about the same.
 	#[default(true)]
 	preserve_luminosity: Item<bool>,
 

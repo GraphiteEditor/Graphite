@@ -224,7 +224,7 @@ fn star(
 	#[default(5)]
 	#[hard(2..)]
 	sides: Item<i64>,
-	/// The distance from the center to the tips of the points, the first of which points straight up.
+	/// The distance from the center to the tips of the points. The first points straight up, or down if the radius is negative.
 	#[unit(" px")]
 	#[default(50)]
 	radius_1: Item<f64>,

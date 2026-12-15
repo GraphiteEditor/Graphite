@@ -312,7 +312,7 @@ fn as_string(
 #[node_macro::node(category("String"), icon("NodeStringConcatenate"))]
 fn string_concatenate(
 	_: impl Ctx,
-	/// The text that comes first. Nothing is inserted between it and the second, so include a space or line break at the end of one of them if needed.
+	/// The text that comes first. Nothing is inserted between it and the second, so include a space or line break at the end of this or the start of the second if needed.
 	#[implementations(String)]
 	first: Item<String>,
 	/// The text appended directly after the first.

@@ -531,7 +531,7 @@ impl HasText for Raster<GPU> {}
 impl HasText for Color {}
 impl HasText for Gradient {}
 
-/// Reflects the content across a mirror line, outputting a list of the original followed by its mirror image. The line passes through a chosen point on the content's bounding box, and its angle and offset place the reflection beside or across the original.
+/// Reflects the content across a mirror line, outputting a list of the original (if kept) followed by its mirror image. The line passes through a chosen point on the content's bounding box, and its angle and offset place the reflection beside or across the original.
 #[node_macro::node(category("Graphic"), icon("NodeMirror"), footprint_invariant)]
 fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	_: impl Ctx,
@@ -1109,7 +1109,7 @@ fn flatten_graphic(
 #[node_macro::node(category("Graphic"), icon("NodeFlattenVector"))]
 pub fn flatten_vector(
 	_: impl Ctx,
-	/// The graphics to search for vector shapes at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied so it looks the same, and all other content is left out.
+	/// The graphics to search for vector shapes at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
 	content: List<Graphic>,
 ) -> List<Vector> {
 	let mut output: List<Vector> = content.clone().into_flattened_list();
@@ -1162,7 +1162,7 @@ fn has_gpu_raster(graphic: &Graphic) -> bool {
 #[node_macro::node(category("Graphic"), icon("NodeFlattenRaster"))]
 fn flatten_raster(
 	_: impl Ctx,
-	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied so it looks the same, and all other content is left out. Brush strokes and other GPU rasters can't be flattened yet, so they're left out with a warning.
+	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Brush strokes and other GPU rasters can't be flattened yet, so they're left out with a warning.
 	content: List<Graphic>,
 ) -> Result<List<Raster<CPU>>, (List<Raster<CPU>>, FlattenRasterError)> {
 	let has_gpu_rasters = content.iter_element_values().any(has_gpu_raster);
@@ -1178,7 +1178,7 @@ fn flatten_raster(
 #[node_macro::node(category("Graphic"), icon("NodeFlattenColor"))]
 fn flatten_color(
 	_: impl Ctx,
-	/// The graphics to search for colors at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied so it looks the same, and all other content is left out.
+	/// The graphics to search for colors at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
 	content: List<Graphic>,
 ) -> List<Color> {
 	content.into_flattened_list()
@@ -1188,7 +1188,7 @@ fn flatten_color(
 #[node_macro::node(category("Graphic"), icon("NodeFlattenGradient"))]
 fn flatten_gradient(
 	_: impl Ctx,
-	/// The graphics to search for gradients at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied so it looks the same, and all other content is left out.
+	/// The graphics to search for gradients at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
 	content: List<Graphic>,
 ) -> List<Gradient> {
 	content.into_flattened_list()

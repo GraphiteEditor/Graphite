@@ -1863,7 +1863,7 @@ fn offset_path<V: MapVectorItems + Send>(
 	distance: Item<f64>,
 	/// How the outline is filled in at corners where the moved edges pull apart: extended to a point (Miter), cut flat (Bevel), or rounded (Round).
 	join: Item<StrokeJoin>,
-	/// Corners sharper than this many degrees are cut flat as with Bevel instead of extending to a point. Unlike a stroke's miter limit, this is an angle rather than a length ratio, and only the Miter join uses it.
+	/// Corners sharper than this many degrees are cut flat as with Bevel instead of extending to a point. Unlike a stroke's miter limit, this is an angle rather than a length ratio, and only the Miter join uses it. A value of 0 acts as the default of 4.
 	#[hard(0..)]
 	#[default(4.)]
 	miter_limit: Item<f64>,
@@ -2074,7 +2074,7 @@ fn solidify_stroke_list(content: List<Vector>) -> List<Vector> {
 		.collect()
 }
 
-/// Turns each stroke into filled geometry shaped exactly like it, including its width, caps, joins, and dashes. A shape with both a fill and a stroke becomes two items, the fill and the outlined stroke, layered as they were. Stroke alignment is ignored for now, so outlines are always centered on the path.
+/// Turns each shape's stroke (its first, if it has several) into filled geometry shaped exactly like it, including its width, caps, joins, and dashes. A shape with both a fill and a stroke becomes two items, the fill and the outlined stroke, layered as they were. Stroke alignment is ignored for now, so outlines are always centered on the path.
 #[node_macro::node(category("Vector: Path"), icon("NodeSolidifyStroke"), path(core_types::vector))]
 fn solidify_stroke<V: SolidifyStroke + Send>(
 	_: impl Ctx,
@@ -3927,7 +3927,7 @@ fn bevel<V: MapVectorItems + Send + Sync + 'static>(
 	/// The vector paths whose corners are cut flat.
 	#[implementations(Graphic, Vector)]
 	source: Item<V>,
-	/// How long the flat edge cut across each corner is, measured after the content's transform. Each cut stops at the midpoint of the shorter neighboring segment.
+	/// How long the flat edge cut across each corner is, measured after the content's transform. Each cut stops at the midpoint of the shorter neighboring segment, and 1 px or less leaves the corners as they are.
 	#[unit(" px")]
 	#[hard(0..)]
 	#[default(10.)]

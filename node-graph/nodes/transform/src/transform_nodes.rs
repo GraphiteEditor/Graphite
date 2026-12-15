@@ -237,9 +237,9 @@ fn decompose_rotation(
 #[node_macro::node(category("Transform"), icon("NodeDecomposeScale"))]
 fn decompose_scale(
 	_: impl Ctx,
-	/// The transform to measure. When it holds a rotation or skew, the two scale types can give different results.
+	/// The transform to measure. When it holds a skew or a flipped axis, the two scale types can give different results.
 	transform: Item<DAffine2>,
-	/// Whether to measure each axis's visible length, which is always positive and grows with skew, or the pure scale factors, which turn negative where an axis is flipped.
+	/// Whether to measure each axis's visible length, which is always positive and grows with skew, or the pure scale factors, which turn negative when the transform is flipped.
 	scale_type: Item<ScaleType>,
 ) -> Item<DVec2> {
 	let transform = transform.into_element();

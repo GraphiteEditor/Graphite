@@ -14,7 +14,7 @@ use pipeline::{BasicBrushPipeline, BasicBrushPipelineArgs};
 use raster_types::{GPU, Raster};
 use wgpu_executor::{WgpuExecutor, WgpuPipelineCache, WgpuPipelineError};
 
-/// Paints brush strokes, as bundled by **Brush Strokes** nodes, into an image rendered at the resolution of the current view, so they stay sharp at any zoom.
+/// Paints brush strokes, as bundled by **Brush Strokes** nodes, into an image rendered at the resolution of the current view so they stay sharp as you zoom in.
 #[node_macro::node(category("Raster"), icon("NodeBasicBrush"))]
 fn basic_brush(
 	ctx: impl Ctx + ExtractFootprint,

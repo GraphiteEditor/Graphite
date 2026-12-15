@@ -1952,7 +1952,7 @@ fn hsla_to_color(
 	#[hard(0..1)]
 	#[default(1.)]
 	saturation: Item<f64>,
-	/// How light the color is, from 0 (black) through 0.5 (the pure hue) to 1 (white).
+	/// How light the color is, from 0 (black) through 0.5 (the pure hue, at full saturation) to 1 (white).
 	#[range]
 	#[hard(0..1)]
 	#[default(0.5)]
@@ -1982,7 +1982,7 @@ pub enum StringToColorError {
 #[node_macro::node(category("Color"), icon("NodeStringToColor"), name("String to Color"))]
 fn string_to_color(
 	_: impl Ctx,
-	/// Text in any CSS color format, like `#ff8000`, `orange`, or `hsl(30 100% 50%)`. Text that isn't a color gives an error.
+	/// Text in any CSS color format, like `#ff8000`, `orange`, or `hsl(30 100% 50%)`. Blank text gives transparent, and other text that isn't a color gives an error.
 	string: Item<String>,
 ) -> Result<Item<Color>, StringToColorError> {
 	let string = string.into_element();
@@ -2047,7 +2047,7 @@ fn gradient_model(
 #[node_macro::node(category("Gradient"), icon("NodeGradientSpread"))]
 fn gradient_spread(
 	_: impl Ctx,
-	/// The gradient to change. Its stops stay the same, only what's drawn beyond the first and last of them changes.
+	/// The gradient to change. Its stops stay the same. Only what's drawn before its start and past its end changes.
 	gradient: Item<Gradient>,
 	/// What fills the area before the start and past the end, which becomes visible when the gradient is drawn smaller than the shape it fills.
 	gradient_spread: Item<vector_types::GradientSpread>,
@@ -2091,7 +2091,7 @@ fn gradient_cyclic(
 	_: impl Ctx,
 	/// The gradient to change. Making it cyclic suits gradients that repeat or wrap around, like a hue wheel or a seamless loop.
 	gradient: Item<Gradient>,
-	/// Whether the gradient adds a final transition from its last stop back to its first, so it joins up seamlessly when repeated.
+	/// Whether the gradient adds a final transition from its last stop back to its first, across the space beyond its end stops, so it can join up seamlessly when repeated.
 	cyclic: Item<bool>,
 ) -> Item<Gradient> {
 	let mut gradient = gradient;
@@ -2105,7 +2105,7 @@ fn gradient_hue_direction(
 	_: impl Ctx,
 	/// The gradient to change. The direction only matters when its color space is a hue space like OkLCh or HSV, set with **Gradient Space**.
 	gradient: Item<Gradient>,
-	/// Which way the hue travels between stops. The longer or a fixed direction passes through more colors, which can turn a two-stop gradient into a rainbow.
+	/// Which way the hue travels around the color wheel between stops. Longer, and sometimes Increasing or Decreasing, takes the long way around, which can turn a two-stop gradient into a rainbow.
 	hue_direction: Item<vector_types::GradientHueDirection>,
 ) -> Item<Gradient> {
 	let mut gradient = gradient;
@@ -2119,7 +2119,7 @@ fn gradient_hue_direction(
 #[node_macro::node(category("Gradient"), icon("NodeGradientPositions"))]
 fn gradient_positions(
 	_: impl Ctx,
-	/// The gradient whose stops are moved. Their colors and order stay as they are.
+	/// The gradient whose stops are moved. Their colors stay as they are, but stops moved past each other swap their visible order.
 	gradient: Item<Gradient>,
 	/// The new position of each stop, in order from the first stop, where 0 is the start of the gradient and 1 is the end.
 	positions: List<f64>,
@@ -2140,7 +2140,7 @@ fn gradient_midpoints(
 	_: impl Ctx,
 	/// The gradient whose transitions are skewed. Its stop colors and positions stay as they are.
 	gradient: Item<Gradient>,
-	/// The midpoint of the interval following each stop, in order from the first stop. Values below 0.5 make the color change sooner and values above make it change later.
+	/// The midpoint of the interval following each stop, in order from the first stop. Values below 0.5 make the color change sooner and values above make it change later. Stepped gradients ignore midpoints.
 	midpoints: List<f64>,
 ) -> Item<Gradient> {
 	let mut gradient = gradient;
@@ -2153,7 +2153,7 @@ fn gradient_midpoints(
 #[node_macro::node(category("Gradient"), icon("NodeGradientReverse"))]
 fn gradient_reverse(
 	_: impl Ctx,
-	/// The gradient to flip end for end. Stop positions and midpoints are mirrored too, so the reversed ramp is an exact mirror image of the original.
+	/// The gradient to flip end for end. Stop positions and midpoints are mirrored too. Stepped interpolation and a fixed hue direction stay as they are, so those ramps don't come out as an exact mirror image.
 	gradient: Item<Gradient>,
 ) -> Item<Gradient> {
 	let settings = vector_types::GradientSettings::from(&gradient);
