@@ -172,7 +172,7 @@ enum CliCommand {
 		shot: Shot,
 	},
 
-	/// Hold, release, or tap a key such as Shift, Control, Alt, Enter, or KeyP, where only `press` also takes a combination such as Control+KeyZ.
+	/// Hold, release, or tap a key such as Shift, Control, Alt, Enter, or KeyP, where only `press` also takes a combination such as ControlOrMeta+KeyZ (Control, or Command on macOS).
 	Key {
 		/// Whether to hold, release, or tap the key.
 		action: KeyAction,
