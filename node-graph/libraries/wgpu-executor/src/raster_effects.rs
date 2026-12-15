@@ -42,6 +42,10 @@ pub const MAX_PIXELS_WITH_MARGIN: f64 = (1 << 24) as f64;
 /// The most pixels the fields of a shadow, glow, or outline reaching past the pixels resolved are cast over, as many as a view's, so a far-reaching outline costs about what the view does.
 const MAX_FIELD_PIXELS: f64 = (1 << 22) as f64;
 
+/// How many of a coarser pass's texels from an edge the smooth sampling of a distance it holds reaches across the edge,
+/// beyond which the distance is taken from it rather than found among the finer pixels (see `EffectsPass::nearest_seeds`).
+const NEAR_COARSE_TEXELS: f64 = 4.;
+
 /// The raster with its effects carried out into its pixels, its coverage grown to hold what they cast past its edges, and with the effects and the fill opacity they used removed.
 /// A raster without the effects attribute is returned as it is.
 pub fn evaluate_raster_effects(item: Item<Raster<GPU>>, pipeline: &WgpuPipelineCache) -> Result<Item<Raster<GPU>>, NodeError> {
@@ -1263,17 +1267,19 @@ impl<'a> EffectsPass<'a> {
 	}
 
 	/// Each texel's offset to the nearest texel across the edge of the shapes in `coverage`: outside them if `inward`, or inside them otherwise, in the layout [`JumpFloodStep`] keeps.
-	/// Jump flooding finds them in a pass for each halving of a step that starts past `reach`, so farther texels may find none.
-	/// While replaying, those farther than this pass can trust what it holds are found among the coarser pass's pixels, so only their distance is kept.
+	/// Jump flooding finds them in a pass for each halving of a step whose halvings add up past `reach`, so farther texels may find none.
+	/// While replaying, those farther than a few of the coarser pass's pixels are found among them instead, so only their distance is kept:
+	/// sampled smoothly, the distance it holds is as exact as these pixels give it once its texels around a pixel all lie off the edge, where it changes evenly.
 	fn nearest_seeds(&self, coverage: &Raster<GPU>, reach: f64, inward: bool) -> Result<Raster<GPU>, NodeError> {
 		if let Some(replay) = &self.replay {
-			let local = self.flood(coverage, reach.min(replay.trust), inward)?;
+			let trust = replay.trust.min(NEAR_COARSE_TEXELS * replay.scale());
+			let local = self.flood(coverage, reach.min(trust), inward)?;
 			return match replay.take(FieldKind::Distance) {
-				Some(coarse) if reach > replay.trust => {
+				Some(coarse) if reach > trust => {
 					let coarse = self.upsample(&coarse, replay.to_coarse)?;
 					let kernel = MergeSeeds {
 						scale: replay.scale() as f32,
-						trust: replay.trust as f32,
+						trust: trust as f32,
 					};
 					self.run(&kernel, &[&local, &coarse])
 				}
@@ -1292,7 +1298,8 @@ impl<'a> EffectsPass<'a> {
 	fn flood(&self, coverage: &Raster<GPU>, reach: f64, inward: bool) -> Result<Raster<GPU>, NodeError> {
 		let mut nearest = self.run(&JumpFloodSeed { inward }, &[coverage])?;
 
-		let mut step = (reach.max(0.).ceil() as u32 + 1).next_power_of_two() as i32;
+		// Steps from this one down to a texel add up to one short of twice it, reaching the texel past `reach` that an edge within it may lie in
+		let mut step = ((reach.max(0.).ceil() as u32 + 2).next_power_of_two() / 2) as i32;
 		while step >= 1 {
 			nearest = self.run(&JumpFloodStep { step }, &[&nearest])?;
 			step /= 2;
