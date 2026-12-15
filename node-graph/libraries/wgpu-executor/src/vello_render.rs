@@ -65,8 +65,6 @@ struct RenderContext<'a> {
 	renderer: &'a VelloRenderer,
 	canvas: &'a mut VelloCanvas,
 	executor: &'a WgpuExecutor,
-	/// The first failure that left part of the render transparent.
-	failure: Option<String>,
 }
 
 impl VelloRenderer {
@@ -114,7 +112,7 @@ impl VelloRenderer {
 	}
 
 	/// Renders the scene `draw` draws on `canvas`, with its content placed by `view`, into `target` (an `Rgba8Unorm` texture of `size` with straight alpha).
-	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into. Gives the first failure that left a part transparent.
+	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into.
 	pub(crate) fn render(
 		&self,
 		executor: &WgpuExecutor,
@@ -123,24 +121,18 @@ impl VelloRenderer {
 		view: Affine,
 		size: UVec2,
 		target: &wgpu::Texture,
-	) -> Result<Option<String>, RenderError> {
+	) -> Result<(), RenderError> {
 		if u16::try_from(size.x).is_err() || u16::try_from(size.y).is_err() {
 			return Err(RenderError::VelloLimit { size });
 		}
 
 		canvas.images.render_count += 1;
-		let mut context = RenderContext {
-			renderer: self,
-			canvas,
-			executor,
-			failure: None,
-		};
+		let mut context = RenderContext { renderer: self, canvas, executor };
 		context.render_area(draw, view, size, target, TargetAlpha::Straight);
-		let failure = context.failure;
 		canvas.images.free_unused();
 		canvas.effect_textures.finish_render();
 
-		Ok(failure)
+		Ok(())
 	}
 
 	/// Renders a `scene` drawn beforehand on `canvas` into `target` (an `Rgba8Unorm` texture of the scene's size with straight alpha).
@@ -148,12 +140,7 @@ impl VelloRenderer {
 	pub(crate) fn render_scene(&self, executor: &WgpuExecutor, canvas: &mut VelloCanvas, scene: VelloSceneBuilder, target: &wgpu::Texture) {
 		canvas.images.render_count += 1;
 		let max_texture_size = scene.max_texture_size();
-		let mut context = RenderContext {
-			renderer: self,
-			canvas,
-			executor,
-			failure: None,
-		};
+		let mut context = RenderContext { renderer: self, canvas, executor };
 		let (scene, images) = scene.finish();
 		if let Err(error) = context.submit(&scene, images, max_texture_size, target, TargetAlpha::Straight, true) {
 			log::error!("Vello GPU failed to render: {error}");
@@ -161,11 +148,6 @@ impl VelloRenderer {
 		}
 		canvas.images.free_unused();
 		canvas.effect_textures.finish_render();
-	}
-
-	/// Whether the GPU can render into the formats the effect passes work in, without which content draws without its effects.
-	pub(crate) fn renders_effects(&self) -> bool {
-		self.effect_passes.renders_working_formats
 	}
 }
 
@@ -200,7 +182,6 @@ impl RenderContext<'_> {
 		if !too_much_to_hold || split_depth > MAX_SPLIT_DEPTH || size.max_element() <= 1 {
 			// A failed render leaves its area transparent rather than taking down the editor
 			log::error!("Vello GPU failed to render: {error}");
-			self.failure.get_or_insert_with(|| error.to_string());
 			clear(device, queue, target);
 			return;
 		}
@@ -234,7 +215,6 @@ impl RenderContext<'_> {
 		};
 		if halves.iter().all(|(.., rendered)| stalled(rendered)) {
 			log::error!("Vello GPU failed to render: {error}");
-			self.failure.get_or_insert_with(|| error.to_string());
 			clear(device, queue, target);
 			return;
 		}
@@ -498,7 +478,6 @@ impl EffectsRenderer for RenderContext<'_> {
 			Ok(()) => Some(backdrop),
 			Err(error) => {
 				log::error!("Vello GPU failed to render what lies beneath content reading it: {error}");
-				self.failure.get_or_insert_with(|| error.to_string());
 				self.canvas.effect_textures.release(backdrop);
 				None
 			}

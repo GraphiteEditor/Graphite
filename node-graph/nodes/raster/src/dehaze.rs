@@ -2,6 +2,7 @@ use core_types::context::Ctx;
 use core_types::list::Item;
 use image::{DynamicImage, GenericImage, GenericImageView, GrayImage, ImageBuffer, Luma, Rgba, RgbaImage};
 use ndarray::{Array2, ArrayBase, Dim, OwnedRepr};
+use raster_kernels::evaluate_raster_effects;
 use raster_types::Image;
 use raster_types::{CPU, Raster};
 use std::cmp::{max, min};
@@ -9,7 +10,7 @@ use std::cmp::{max, min};
 #[node_macro::node(category("Raster: Filter"), icon("NodeDehaze"), memoize)]
 fn dehaze(
 	_: impl Ctx,
-	#[baked] image_frame: Item<Raster<CPU>>,
+	image_frame: Item<Raster<CPU>>,
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
@@ -17,7 +18,7 @@ fn dehaze(
 ) -> Item<Raster<CPU>> {
 	let strength = *strength.element();
 
-	let (image, attributes) = image_frame.into_parts();
+	let (image, attributes) = evaluate_raster_effects(image_frame).into_parts();
 	let (width, height) = (image.width, image.height);
 
 	// Prepare the image data for processing
