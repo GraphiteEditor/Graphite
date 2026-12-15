@@ -1168,7 +1168,6 @@ impl NodeNetworkInterface {
 				.iter()
 				.find(|input| input.is_exposed())
 				.filter(|input| matches!(input, NodeInput::Node { .. } | NodeInput::Import { .. }))
-				.filter(|input| !input.as_node().is_some_and(|source| self.is_variadic_extend(&source, network_path)))
 				.cloned()
 		});
 		let number_of_outputs = self.number_of_outputs(node_id, network_path);
