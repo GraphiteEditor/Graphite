@@ -618,6 +618,11 @@ pub enum VectorModificationType {
 		segment: SegmentId,
 		breaks: bool,
 	},
+	/// Turns around a path flow this modification adds, given as its segments in order, keeping their IDs and where they're stored.
+	/// See [`VectorModification::can_reverse_path_flow`] for the flows it applies to.
+	ReversePathFlow {
+		segments: Vec<SegmentId>,
+	},
 
 	ApplyPointDelta {
 		point: PointId,
@@ -631,7 +636,7 @@ impl VectorModificationType {
 		match self {
 			Self::InsertSegment { handles, .. } | Self::SetHandles { handles, .. } => handles.iter().flatten().all(|handle| handle.is_finite()),
 			Self::InsertPoint { position: value, .. } | Self::SetHandlePosition { relative_position: value, .. } | Self::ApplyPointDelta { delta: value, .. } => value.is_finite(),
-			Self::RemoveSegment { .. } | Self::RemovePoint { .. } | Self::SetSmoothPair { .. } | Self::SetEndpoint { .. } | Self::SetPathBreak { .. } => true,
+			Self::RemoveSegment { .. } | Self::RemovePoint { .. } | Self::SetSmoothPair { .. } | Self::SetEndpoint { .. } | Self::SetPathBreak { .. } | Self::ReversePathFlow { .. } => true,
 		}
 	}
 }
@@ -872,6 +877,7 @@ impl VectorModification {
 					self.path_breaks.remove(segment);
 				}
 			}
+			VectorModificationType::ReversePathFlow { segments } => self.reverse_path_flow(segments),
 
 			VectorModificationType::ApplyPointDelta { point, delta } => {
 				*self.points.delta.entry(*point).or_default() += *delta;
@@ -890,6 +896,89 @@ impl VectorModification {
 			remove_smooth_pairs: HashSet::new(),
 			path_breaks: begins_path.collect(),
 			turned_on_load: HashSet::new(),
+		}
+	}
+
+	/// The segments this modification adds, in the order they're stored.
+	pub fn added_segments(&self) -> impl Iterator<Item = SegmentId> + '_ {
+		self.segments.add.iter().copied()
+	}
+
+	/// Whether the segment is one this modification adds as beginning a path of its own.
+	pub fn begins_path(&self, segment: SegmentId) -> bool {
+		self.path_breaks.contains(&segment)
+	}
+
+	/// Whether [`VectorModificationType::ReversePathFlow`] can turn around this flow, given as its segments in order: each must be
+	/// one this modification adds, and a quadratic needs added points at both ends to re-anchor its one handle. O(added + flow).
+	pub fn can_reverse_path_flow(&self, flow: &[SegmentId]) -> bool {
+		let added_segments: FxHashSet<SegmentId> = self.segments.add.iter().copied().collect();
+		let added_points: FxHashSet<PointId> = self.points.add.iter().copied().collect();
+		let segments = &self.segments;
+
+		!flow.is_empty()
+			&& flow.iter().all(|id| {
+				let parts = (segments.start_point.get(id), segments.end_point.get(id), segments.handle_primary.get(id), segments.handle_end.get(id));
+				let (Some(start), Some(end), Some(primary), Some(end_handle)) = parts else { return false };
+				let quadratic = primary.is_some() != end_handle.is_some();
+
+				added_segments.contains(id) && (!quadratic || (added_points.contains(start) && added_points.contains(end)))
+			})
+	}
+
+	/// Turns around a flow this modification adds, given as its segments in order. Each segment swaps its ends and handles, and the flow's
+	/// segments trade the slots they're stored in, so the flow keeps its place among the paths. O(added + flow + smooth pairs).
+	fn reverse_path_flow(&mut self, flow: &[SegmentId]) {
+		if !self.can_reverse_path_flow(flow) {
+			warn!("Tried to reverse a path flow that this modification doesn't add as a whole");
+			return;
+		}
+		let members: FxHashSet<SegmentId> = flow.iter().copied().collect();
+
+		// The flow reads backward through the same slots
+		let slots: Vec<usize> = self.segments.add.iter().enumerate().filter(|(_, id)| members.contains(id)).map(|(slot, _)| slot).collect();
+		for (slot, &id) in slots.into_iter().zip(flow.iter().rev()) {
+			self.segments.add[slot] = id;
+		}
+
+		for &id in flow {
+			let segments = &mut self.segments;
+			let (Some(start), Some(end)) = (segments.start_point.get(&id).copied(), segments.end_point.get(&id).copied()) else {
+				continue;
+			};
+			segments.start_point.insert(id, end);
+			segments.end_point.insert(id, start);
+
+			let primary = segments.handle_primary.get(&id).copied().flatten();
+			let end_handle = segments.handle_end.get(&id).copied().flatten();
+			let (primary, end_handle) = match (primary, end_handle) {
+				// A quadratic's one handle is stored relative to its start, which is now the other end
+				(Some(handle), None) | (None, Some(handle)) => {
+					let position = |point: PointId| self.points.delta.get(&point).copied().unwrap_or_default();
+					(Some(handle + position(start) - position(end)), None)
+				}
+				(primary, end_handle) => (end_handle, primary),
+			};
+			segments.handle_primary.insert(id, primary);
+			segments.handle_end.insert(id, end_handle);
+		}
+
+		// The flow begins at what was its last segment, with no break inside it
+		for id in flow {
+			self.path_breaks.remove(id);
+		}
+		if let Some(&first) = flow.last() {
+			self.path_breaks.insert(first);
+		}
+
+		// A smooth pair names each handle by the side of its segment, which swaps for every segment turned around
+		for pairs in [&mut self.add_smooth_pairs, &mut self.remove_smooth_pairs] {
+			if pairs.iter().flatten().any(|handle| members.contains(&handle.segment)) {
+				*pairs = pairs
+					.drain()
+					.map(|pair| pair.map(|handle| if members.contains(&handle.segment) { handle.opposite() } else { handle }))
+					.collect();
+			}
 		}
 	}
 
@@ -1951,5 +2040,72 @@ mod tests {
 		}
 
 		assert_eq!(woven_paths(&modification, &points), [[0, 1, 4, 2, 3, 0]]);
+	}
+
+	// Reversing a drawn flow turns it around where it's stored with the same segments, and reversing it again restores it
+	#[test]
+	fn reversing_a_drawn_path_flow_keeps_its_segments_and_place() {
+		let (points, ids) = (generated(5, PointId::generate), generated(3, SegmentId::generate));
+		let mut modification = drawn(&points, &[(ids[0], 0, 1), (ids[1], 1, 2), (ids[2], 3, 4)]);
+		modification.modify(&VectorModificationType::SetPathBreak { segment: ids[2], breaks: true });
+		let original = woven_paths(&modification, &points);
+		assert_eq!(original, [vec![0, 1, 2], vec![3, 4]]);
+
+		let flow = vec![ids[0], ids[1]];
+		assert!(modification.can_reverse_path_flow(&flow));
+		modification.modify(&VectorModificationType::ReversePathFlow { segments: flow });
+		assert_eq!(woven_paths(&modification, &points), [vec![2, 1, 0], vec![3, 4]]);
+		assert_eq!(modification.added_segments().collect::<Vec<_>>(), [ids[1], ids[0], ids[2]]);
+
+		modification.modify(&VectorModificationType::ReversePathFlow { segments: vec![ids[1], ids[0]] });
+		assert_eq!(woven_paths(&modification, &points), original);
+	}
+
+	// A reversed quadratic keeps its control point where it was, now stored relative to its new start
+	#[test]
+	fn reversing_a_drawn_quadratic_keeps_its_handle_in_place() {
+		let (points, id) = (generated(2, PointId::generate), SegmentId::generate());
+		let mut modification = drawn(&points, &[]);
+		modification.modify(&VectorModificationType::InsertSegment {
+			id,
+			points: [points[0], points[1]],
+			handles: [Some(DVec2::new(5., 5.)), None],
+		});
+
+		modification.modify(&VectorModificationType::ReversePathFlow { segments: vec![id] });
+
+		let (mut vector, mut paths) = (Vector::default(), List::new());
+		modification.apply(&mut vector, &mut paths);
+		let (_, segment, start, end) = vector.segment_iter(&paths).next().expect("the quadratic should remain");
+		assert_eq!((start, end), (points[1], points[0]));
+		let kurbo::PathSeg::Quad(quadratic) = segment else { panic!("the segment should stay quadratic") };
+		assert_eq!(quadratic.p1, kurbo::Point::new(5., 5.));
+	}
+
+	// Each handle of a smooth pair at a turned segment moves to the other side of it, so the pair still meets at the same anchor
+	#[test]
+	fn reversing_a_drawn_path_flow_carries_its_smooth_pairs() {
+		let (points, ids) = (generated(3, PointId::generate), generated(2, SegmentId::generate));
+		let mut modification = drawn(&points, &[(ids[0], 0, 1), (ids[1], 1, 2)]);
+		modification.modify(&VectorModificationType::SetSmoothPair {
+			handles: [HandleId::end(ids[0]), HandleId::primary(ids[1])],
+			smooth: true,
+		});
+
+		modification.modify(&VectorModificationType::ReversePathFlow { segments: vec![ids[0], ids[1]] });
+
+		assert_eq!(modification.add_smooth_pairs, HashSet::from([[HandleId::primary(ids[0]), HandleId::end(ids[1])]]));
+	}
+
+	// Only a flow this modification adds as a whole is reversed in place, so one reaching into upstream segments is left as it is
+	#[test]
+	fn reversing_ignores_a_flow_with_upstream_segments() {
+		let (points, ids) = (generated(2, PointId::generate), generated(2, SegmentId::generate));
+		let mut modification = drawn(&points, &[(ids[0], 0, 1)]);
+		let before = modification.clone();
+
+		assert!(!modification.can_reverse_path_flow(&[ids[0], ids[1]]));
+		modification.modify(&VectorModificationType::ReversePathFlow { segments: vec![ids[0], ids[1]] });
+		assert_eq!(modification, before);
 	}
 }

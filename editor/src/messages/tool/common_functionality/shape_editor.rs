@@ -1,4 +1,5 @@
 use super::graph_modification_utils::merge_layers;
+use super::path_flows::{PathFlow, RebuiltFlows, path_flows, rebuild_reversed};
 use super::utility_functions::calculate_segment_angle;
 use crate::consts::HANDLE_LENGTH_FACTOR;
 use crate::messages::portfolio::document::overlays::utility_functions::selected_segments_for_layer;
@@ -9,6 +10,7 @@ use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::utility_functions::is_visible_point;
 use crate::messages::tool::tool_messages::path_tool::{PathOverlayMode, PointSelectState};
 use glam::{DAffine2, DVec2};
+use graph_craft::document::NodeId;
 use graphene_std::vector::algorithms::bezpath_algorithms::pathseg_compute_lookup_table;
 use graphene_std::vector::algorithms::shapes::polyline_bezpath;
 use graphene_std::vector::misc::{
@@ -438,6 +440,177 @@ impl ClosestSegment {
 
 // TODO Consider keeping a list of selected manipulators to minimize traversals of the layers
 impl ShapeState {
+	/// The flows among a layer's that hold its selection: a selected segment, a selected handle, or a selected anchor, though not an
+	/// anchor selected only as an end of a selected segment, as segment mode selects them. O(segments + selection).
+	fn flows_holding_selection<'a>(&self, layer: LayerNodeIdentifier, flows: &'a [PathFlow]) -> Vec<&'a PathFlow> {
+		let Some(state) = self.selected_shape_state.get(&layer) else { return Vec::new() };
+
+		let selected_segments: HashSet<SegmentId> = state.selected_segments().collect();
+		let handle_segments: HashSet<SegmentId> = state.selected_points().filter_map(|point| point.as_handle()).map(|handle| handle.segment).collect();
+
+		// Otherwise selecting one segment at a junction would take in every flow meeting there
+		let ends_of_selected_segments: HashSet<PointId> = flows
+			.iter()
+			.flat_map(|flow| &flow.segments)
+			.filter(|segment| selected_segments.contains(&segment.id))
+			.flat_map(|segment| [segment.start, segment.end])
+			.collect();
+		let anchors: HashSet<PointId> = state
+			.selected_points()
+			.filter_map(|point| point.as_anchor())
+			.filter(|anchor| !ends_of_selected_segments.contains(anchor))
+			.collect();
+
+		flows
+			.iter()
+			.filter(|flow| {
+				flow.segments
+					.iter()
+					.any(|segment| selected_segments.contains(&segment.id) || handle_segments.contains(&segment.id) || anchors.contains(&segment.start) || anchors.contains(&segment.end))
+			})
+			.collect()
+	}
+
+	/// Whether turning a flow around lasts, which a closed one doesn't where the layer fills by faces, since the Path node rewinds every loop for that.
+	fn reverses_lastingly(flow: &PathFlow, fills_by_face: bool) -> bool {
+		!(fills_by_face && flow.is_closed())
+	}
+
+	/// Whether some layer's selection is in a path flow that can be turned around.
+	pub fn can_reverse_path_flows(&self, network_interface: &NodeNetworkInterface) -> bool {
+		self.selected_shape_state.iter().any(|(&layer, state)| {
+			if state.is_empty() {
+				return false;
+			}
+			let Some(vector) = network_interface.compute_modified_vector(layer) else { return false };
+
+			let fills_by_face = vector.vector.use_face_fill(&vector.paths);
+			let flows = path_flows(&vector);
+			self.flows_holding_selection(layer, &flows).into_iter().any(|flow| Self::reverses_lastingly(flow, fills_by_face))
+		})
+	}
+
+	/// Turns around each path flow holding a selection, so it runs from its other end, keeping the same anchors and handles selected.
+	/// A flow the layer's Path node draws is turned where it's stored. One reaching into the incoming geometry is rebuilt instead.
+	pub fn reverse_selected_path_flows(&mut self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>) {
+		let network_interface = &document.network_interface;
+
+		// Layers sharing one Path node turn its flows once, for the selections in all of them
+		let mut groups: Vec<(Option<NodeId>, Vec<LayerNodeIdentifier>)> = Vec::new();
+		for &layer in self.selected_shape_state.keys() {
+			let path_node = network_interface.layer_path_node(layer).map(|(node, _)| node);
+			match groups.iter_mut().find(|(node, _)| node.is_some() && *node == path_node) {
+				Some((_, layers)) => layers.push(layer),
+				None => groups.push((path_node, vec![layer])),
+			}
+		}
+
+		let mut transaction_started = false;
+		for (_, layers) in groups {
+			let layer = layers[0];
+			let modification = network_interface.layer_path_node(layer).and_then(|(_, modification)| modification);
+
+			let Some(vector) = network_interface.compute_modified_vector(layer) else { continue };
+			let fills_by_face = vector.vector.use_face_fill(&vector.paths);
+			let flows = path_flows(&vector);
+
+			let held: HashSet<SegmentId> = layers
+				.iter()
+				.flat_map(|&layer| self.flows_holding_selection(layer, &flows))
+				.filter_map(|flow| flow.segments.first())
+				.map(|segment| segment.id)
+				.collect();
+			let reversing: Vec<&PathFlow> = flows
+				.iter()
+				.filter(|flow| flow.segments.first().is_some_and(|segment| held.contains(&segment.id)) && Self::reverses_lastingly(flow, fills_by_face))
+				.collect();
+			if reversing.is_empty() {
+				continue;
+			}
+
+			if !transaction_started {
+				responses.add(DocumentMessage::AddTransaction);
+				transaction_started = true;
+			}
+
+			// The other drawn flows are marked as beginning where they do, so the weave doesn't join one onto a flow turned around beside it
+			if let Some(modification) = modification {
+				let added: HashSet<SegmentId> = modification.added_segments().collect();
+				let reversing_starts: HashSet<SegmentId> = reversing.iter().filter_map(|flow| flow.segments.first()).map(|segment| segment.id).collect();
+
+				for first in flows.iter().filter_map(|flow| flow.segments.first()).map(|segment| segment.id) {
+					if added.contains(&first) && !reversing_starts.contains(&first) && !modification.begins_path(first) {
+						let modification_type = VectorModificationType::SetPathBreak { segment: first, breaks: true };
+						responses.add(GraphOperationMessage::Vector { layer, modification_type });
+					}
+				}
+			}
+
+			let mut turned_cubics = HashSet::new();
+			let mut rebuilding = Vec::new();
+			for flow in reversing {
+				let segments = flow.segment_ids();
+				if modification.is_some_and(|modification| modification.can_reverse_path_flow(&segments)) {
+					turned_cubics.extend(flow.segments.iter().filter(|segment| matches!(segment.segment, PathSeg::Cubic(_))).map(|segment| segment.id));
+					responses.add(GraphOperationMessage::Vector {
+						layer,
+						modification_type: VectorModificationType::ReversePathFlow { segments },
+					});
+				} else {
+					rebuilding.push(flow);
+				}
+			}
+			for &layer in &layers {
+				self.follow_turned_handles(layer, &turned_cubics);
+			}
+
+			if !rebuilding.is_empty() {
+				let rebuilt = rebuild_reversed(&vector, &rebuilding);
+				for &layer in &layers {
+					self.follow_rebuilt_segments(layer, &rebuilt);
+				}
+				for modification_type in rebuilt.modifications {
+					responses.add(GraphOperationMessage::Vector { layer, modification_type });
+				}
+			}
+		}
+
+		if transaction_started {
+			responses.add(PathToolMessage::SelectedPointUpdated);
+			responses.add(OverlaysMessage::Draw);
+		}
+	}
+
+	/// Keeps the same handle points selected in a layer after their cubics turn around, which swaps the sides each handle is named by.
+	fn follow_turned_handles(&mut self, layer: LayerNodeIdentifier, turned_cubics: &HashSet<SegmentId>) {
+		if turned_cubics.is_empty() {
+			return;
+		}
+		let Some(state) = self.selected_shape_state.get_mut(&layer) else { return };
+
+		let follow = |point: &ManipulatorPointId| match *point {
+			ManipulatorPointId::PrimaryHandle(segment) if turned_cubics.contains(&segment) => ManipulatorPointId::EndHandle(segment),
+			ManipulatorPointId::EndHandle(segment) if turned_cubics.contains(&segment) => ManipulatorPointId::PrimaryHandle(segment),
+			point => point,
+		};
+		state.selected_points = state.selected_points.iter().map(follow).collect();
+		state.ignored_handle_points = state.ignored_handle_points.iter().map(follow).collect();
+	}
+
+	/// Moves the selection of segments and handles in a layer onto the segments that replaced them, each handle point staying where it was.
+	fn follow_rebuilt_segments(&mut self, layer: LayerNodeIdentifier, rebuilt: &RebuiltFlows) {
+		let Some(state) = self.selected_shape_state.get_mut(&layer) else { return };
+
+		let follow = |point: &ManipulatorPointId| match *point {
+			ManipulatorPointId::Anchor(_) => *point,
+			ManipulatorPointId::PrimaryHandle(segment) => rebuilt.new_handle(HandleId::primary(segment)).to_manipulator_point(),
+			ManipulatorPointId::EndHandle(segment) => rebuilt.new_handle(HandleId::end(segment)).to_manipulator_point(),
+		};
+		state.selected_segments = state.selected_segments.iter().map(|segment| rebuilt.new_ids.get(segment).copied().unwrap_or(*segment)).collect();
+		state.selected_points = state.selected_points.iter().map(follow).collect();
+		state.ignored_handle_points = state.ignored_handle_points.iter().map(follow).collect();
+	}
+
 	pub fn is_selected_layer(&self, layer: LayerNodeIdentifier) -> bool {
 		self.selected_shape_state.contains_key(&layer)
 	}

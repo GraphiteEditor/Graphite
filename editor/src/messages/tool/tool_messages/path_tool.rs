@@ -64,6 +64,8 @@ pub enum PathToolMessage {
 	// Tool-specific messages
 	BreakPath,
 	DeselectAllSelected,
+	/// Turns around each path flow holding the selection, so it runs from its other end.
+	ReversePathFlows,
 	Delete,
 	DeleteAndBreakPath,
 	DragStop {
@@ -264,6 +266,7 @@ impl ToolContextMenu for PathTool {
 		let has_selection = has_selected_points || shape_editor.selected_segments().next().is_some();
 		let selected_anchor_count = shape_editor.selected_points().filter(|point| point.as_anchor().is_some()).count();
 		let has_selected_anchors = selected_anchor_count > 0;
+		let can_reverse = shape_editor.can_reverse_path_flows(&document.network_interface);
 
 		vec![
 			vec![
@@ -314,6 +317,13 @@ impl ToolContextMenu for PathTool {
 					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::Delete))
 					.on_commit(|_| PathToolMessage::Delete.into())
 					.disabled(!has_selection),
+			],
+			vec![
+				MenuListEntry::new("Reverse Path Flow")
+					.label("Reverse Path Flow")
+					.tooltip_description("Turn around each path flow holding the selection, so it runs from its other end.")
+					.on_commit(|_| PathToolMessage::ReversePathFlows.into())
+					.disabled(!can_reverse),
 			],
 			vec![
 				MenuListEntry::new("Select All")
@@ -2877,6 +2887,10 @@ impl Fsm for PathToolFsmState {
 				shape_editor.break_path_at_selected_point(document, responses);
 				PathToolFsmState::Ready
 			}
+			(_, PathToolMessage::ReversePathFlows) => {
+				shape_editor.reverse_selected_path_flows(document, responses);
+				PathToolFsmState::Ready
+			}
 			(_, PathToolMessage::DeleteAndBreakPath) => {
 				shape_editor.delete_point_and_break_path(document, responses);
 				PathToolFsmState::Ready
@@ -3946,6 +3960,7 @@ mod test_path_tool {
 	use crate::messages::portfolio::document::utility_types::misc::GridType;
 	use crate::test_utils::test_prelude::*;
 	use graphene_std::vector::misc::ManipulatorPointId;
+	use graphene_std::vector::{PointId, SegmentId, VectorModificationType};
 
 	// Anchors for the paths the tests draw, away from every shape the tests snap to
 	const A: DVec2 = DVec2::new(100., 100.);
@@ -5126,5 +5141,214 @@ mod test_path_tool {
 		editor.press(Key::Delete, ModifierKeys::empty()).await;
 		assert!(editor.get_selected_layer().await.is_none(), "the layer should have been deleted");
 		assert!(editor.active_document().metadata().all_layers().next().is_none(), "the layer is still in the document");
+	}
+
+	/// The layer's path flows, each as its anchors' viewport positions in the order the flow runs through them.
+	fn flow_anchors(editor: &EditorTestUtils, layer: LayerNodeIdentifier) -> Vec<Vec<DVec2>> {
+		use crate::messages::tool::common_functionality::path_flows::path_flows;
+
+		let document = editor.active_document();
+		let vector = document.network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+		let to_viewport = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface);
+		let position = |point| to_viewport.transform_point2(vector.position_from_id(point).expect("the anchor should exist"));
+
+		path_flows(&vector)
+			.iter()
+			.map(|flow| flow.start().into_iter().chain(flow.segments.iter().map(|segment| segment.end)).map(position).collect())
+			.collect()
+	}
+
+	/// Each of the layer's segments by its ID.
+	fn segments_by_id(editor: &EditorTestUtils, layer: LayerNodeIdentifier) -> HashMap<SegmentId, kurbo::PathSeg> {
+		let vector = editor.active_document().network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+		vector.segment_iter().map(|(id, segment, _, _)| (id, segment)).collect()
+	}
+
+	fn assert_flows(editor: &EditorTestUtils, layer: LayerNodeIdentifier, expected: &[&[DVec2]]) {
+		let flows = flow_anchors(editor, layer);
+		assert_eq!(flows.len(), expected.len(), "unexpected path flows {flows:?}");
+
+		for (flow, expected) in flows.iter().zip(expected) {
+			assert_eq!(flow.len(), expected.len(), "unexpected path flow {flow:?}, expected {expected:?}");
+			for (anchor, expected) in flow.iter().zip(expected.iter()) {
+				assert!(anchor.distance(*expected) < 1e-6, "path flow {flow:?} was expected to run through {expected:?}");
+			}
+		}
+	}
+
+	/// Adds a segment to the layer between the anchors at `from` and `to`, placing a new anchor at either where the layer has none,
+	/// as a cubic with its handles on its anchors and without marking where its flow begins, as the Pen tool draws.
+	async fn add_flow(editor: &mut EditorTestUtils, layer: LayerNodeIdentifier, from: DVec2, to: DVec2) {
+		let document = editor.active_document();
+		let vector = document.network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+		let to_layer = document.metadata().transform_to_viewport_if_feeds(layer, &document.network_interface).inverse();
+		let existing = |position: DVec2| vector.anchors().find(|(_, anchor)| anchor.distance(to_layer.transform_point2(position)) < 1e-6).map(|(id, _)| id);
+
+		let point_at = |position: DVec2, messages: &mut Vec<Message>| {
+			existing(position).unwrap_or_else(|| {
+				let id = PointId::generate();
+				let modification_type = VectorModificationType::InsertPoint {
+					id,
+					position: to_layer.transform_point2(position),
+				};
+				messages.push(GraphOperationMessage::Vector { layer, modification_type }.into());
+				id
+			})
+		};
+
+		let mut messages = Vec::new();
+		let start = point_at(from, &mut messages);
+		let end = point_at(to, &mut messages);
+		let segment = SegmentId::generate();
+		messages.push(
+			GraphOperationMessage::Vector {
+				layer,
+				modification_type: VectorModificationType::InsertSegment {
+					id: segment,
+					points: [start, end],
+					handles: [Some(DVec2::ZERO), Some(DVec2::ZERO)],
+				},
+			}
+			.into(),
+		);
+		for message in messages {
+			editor.handle_message(message).await;
+		}
+	}
+
+	#[tokio::test]
+	async fn reversing_a_path_flow_runs_it_from_its_other_end() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_path(&mut editor, &[A, B, C]).await;
+		assert_flows(&editor, layer, &[&[A, B, C]]);
+
+		editor.click_tool(ToolType::Path, MouseKeys::LEFT, B, ModifierKeys::empty()).await;
+		let segments_before: HashSet<SegmentId> = segments_by_id(&editor, layer).into_keys().collect();
+		editor.handle_message(PathToolMessage::ReversePathFlows).await;
+		assert_flows(&editor, layer, &[&[C, B, A]]);
+
+		// A drawn flow is turned where it's stored, so its segments keep their IDs and the selected anchor stays selected
+		assert_eq!(segments_by_id(&editor, layer).into_keys().collect::<HashSet<_>>(), segments_before);
+		assert_eq!(selected_points(&editor).len(), 1);
+
+		editor.handle_message(DocumentMessage::Undo).await;
+		assert_flows(&editor, layer, &[&[A, B, C]]);
+	}
+
+	#[tokio::test]
+	async fn reversing_a_curved_path_flow_keeps_its_shape_and_selected_handle() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, handle, [start, middle, end]) = select_only_a_handle(&mut editor).await;
+
+		let handle_position = |editor: &EditorTestUtils, handle: ManipulatorPointId| {
+			let vector = editor.active_document().network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+			vector.position_of(handle).expect("the handle should exist")
+		};
+		let (segments_before, handle_before) = (segments_by_id(&editor, layer), handle_position(&editor, handle));
+
+		editor.handle_message(PathToolMessage::ReversePathFlows).await;
+		assert_flows(&editor, layer, &[&[end, middle, start]]);
+
+		// Each segment runs the other way along the same curve
+		let segments_after = segments_by_id(&editor, layer);
+		assert_eq!(segments_after.len(), segments_before.len());
+		for (id, before) in &segments_before {
+			let (expected, after) = (before.reverse().to_cubic(), segments_after.get(id).expect("the segment should keep its ID").to_cubic());
+			for (expected, after) in [expected.p0, expected.p1, expected.p2, expected.p3].into_iter().zip([after.p0, after.p1, after.p2, after.p3]) {
+				assert!(expected.distance(after) < 1e-6, "segment {id:?} should run back along the same curve");
+			}
+		}
+
+		let [selected] = selected_points(&editor)[..] else {
+			panic!("only the handle should still be selected")
+		};
+		assert!(selected.as_handle().is_some(), "{selected:?} should be a handle");
+		assert!(handle_position(&editor, selected).distance(handle_before) < 1e-6, "the selected handle should be the same handle");
+
+		// The handles at the middle anchor stay smooth
+		let vector = editor.active_document().network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+		assert_eq!(vector.smooth_pairs().len(), 1);
+	}
+
+	#[tokio::test]
+	async fn reversing_a_path_flow_leaves_one_drawn_from_the_same_anchor_apart() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_path(&mut editor, &[A, B]).await;
+		add_flow(&mut editor, layer, A, C).await;
+		assert_flows(&editor, layer, &[&[A, B], &[A, C]]);
+
+		editor.click_tool(ToolType::Path, MouseKeys::LEFT, B, ModifierKeys::empty()).await;
+		editor.handle_message(PathToolMessage::ReversePathFlows).await;
+
+		assert_flows(&editor, layer, &[&[B, A], &[A, C]]);
+	}
+
+	#[tokio::test]
+	async fn reversing_selects_only_the_flow_of_a_segment_selected_at_a_junction() {
+		use crate::messages::tool::common_functionality::path_flows::path_flows;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_path(&mut editor, &[A, B]).await;
+		add_flow(&mut editor, layer, C, B).await;
+		add_flow(&mut editor, layer, D, B).await;
+		assert_flows(&editor, layer, &[&[A, B], &[C, B], &[D, B]]);
+
+		// Segment mode selects a segment along with its two ends, one of them here where every flow meets
+		editor.select_tool(ToolType::Path).await;
+		let vector = editor.active_document().network_interface.compute_modified_vector(layer).expect("the path should have a vector");
+		let first = path_flows(&vector)[0].segments[0].clone();
+		let shape_editor = &mut editor.editor.dispatcher.message_handlers.tool_message_handler.shape_editor;
+		let state = shape_editor.selected_shape_state.entry(layer).or_default();
+		state.select_segment(first.id);
+		state.select_point(ManipulatorPointId::Anchor(first.start));
+		state.select_point(ManipulatorPointId::Anchor(first.end));
+
+		editor.handle_message(PathToolMessage::ReversePathFlows).await;
+
+		assert_flows(&editor, layer, &[&[B, A], &[C, B], &[D, B]]);
+	}
+
+	#[tokio::test]
+	async fn reversing_a_shape_rebuilds_its_incoming_flow() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(100., 100., 300., 200.).await;
+		let layer = editor.get_selected_layer().await.expect("the rectangle should be selected");
+
+		let before = flow_anchors(&editor, layer);
+		let [flow] = &before[..] else { panic!("the rectangle should be one flow, not {before:?}") };
+		let corner = flow[0];
+
+		editor.click_tool(ToolType::Path, MouseKeys::LEFT, corner, ModifierKeys::empty()).await;
+		editor.handle_message(PathToolMessage::ReversePathFlows).await;
+
+		let reversed: Vec<DVec2> = flow.iter().rev().copied().collect();
+		assert_flows(&editor, layer, &[&reversed]);
+	}
+
+	#[tokio::test]
+	async fn the_context_menu_offers_reversing() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let layer = draw_path(&mut editor, &[A, B, C]).await;
+
+		editor.click_tool(ToolType::Path, MouseKeys::LEFT, A, ModifierKeys::empty()).await;
+		editor.click_tool(ToolType::Path, MouseKeys::RIGHT, A, ModifierKeys::empty()).await;
+
+		let (_, menu) = editor.context_menu().expect("the Path tool's menu should show");
+		let entry = menu
+			.menu_list_children
+			.iter()
+			.flatten()
+			.find(|entry| entry.value == "Reverse Path Flow")
+			.expect("the menu should offer reversing");
+		assert!(!entry.disabled);
+
+		editor.pick_context_menu_entry(&["Reverse Path Flow"]).await;
+		assert_flows(&editor, layer, &[&[C, B, A]]);
 	}
 }

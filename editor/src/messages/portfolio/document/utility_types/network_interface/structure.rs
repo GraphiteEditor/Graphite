@@ -5,22 +5,31 @@ use graphene_std::vector::VectorGeometry;
 
 impl NodeNetworkInterface {
 	pub fn compute_modified_vector(&self, layer: LayerNodeIdentifier) -> Option<VectorGeometry> {
-		let graph_layer = graph_modification_utils::NodeGraphLayer::new(layer, self);
-
-		if let Some(path_node) = graph_layer.upstream_visible_node_id_from_name_in_layer(&DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER))
+		if let Some((path_node, modification)) = self.layer_path_node(layer)
 			&& let Some(geometry) = self.document_metadata.vector_modify.get(&path_node)
 		{
 			let mut modified = geometry.clone();
-
-			let path_node = self.document_network().nodes.get(&path_node);
-			let modification_input = path_node.and_then(|node: &DocumentNode| node.inputs.get(1)).and_then(|input| input.as_value());
-			if let Some(TaggedValue::VectorModification(modification)) = modification_input {
+			if let Some(modification) = modification {
 				modification.apply(&mut modified.vector, &mut modified.paths);
 			}
 			return Some(modified);
 		}
 
 		self.document_metadata.layer_vector_data.get(&layer).map(|item| VectorGeometry::from_item(item))
+	}
+
+	/// The visible Path node in a layer's chain, which the Pen and Path tools edit, and the changes to its incoming geometry it stores.
+	pub fn layer_path_node(&self, layer: LayerNodeIdentifier) -> Option<(NodeId, Option<&graphene_std::vector::VectorModification>)> {
+		let graph_layer = graph_modification_utils::NodeGraphLayer::new(layer, self);
+		let path_node = graph_layer.upstream_visible_node_id_from_name_in_layer(&DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER))?;
+
+		let input = self.document_network().nodes.get(&path_node).and_then(|node: &DocumentNode| node.inputs.get(1));
+		let modification = input.and_then(|input| input.as_value()).and_then(|value| match value {
+			TaggedValue::VectorModification(modification) => Some(&**modification),
+			_ => None,
+		});
+
+		Some((path_node, modification))
 	}
 
 	/// The source of [`Self::compute_modified_vector`] and the layer's transform, so overlays can look them up in the render.
