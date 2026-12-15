@@ -24,8 +24,10 @@ pub type RenderContent<'p> = dyn FnMut(UVec2, DAffine2) -> Result<Raster<GPU>, N
 pub type RenderPaintOver<'p> = dyn FnMut(UVec2, DAffine2, usize, &Graphic) -> Result<Raster<GPU>, NodeError> + 'p;
 
 /// How many pixels across a blur's standard deviation a lane carrying it out holds, so the blur's result, sampled smoothly onto finer pixels, comes out as at full resolution.
-/// The same as a shadow's or glow's fields hold across their softening.
 const TEXELS_PER_SOFTENING: f64 = 4.;
+
+/// How many pixels across a shadow's or glow's softening its fields hold. More than a blur's images, since a glow's range and contour steepen what the cubic B-spline softens further in sampling them.
+const TEXELS_PER_FIELD_SOFTENING: f64 = 8.;
 
 /// How many of its pixels a lane's result reaches past what's read of it, for the smooth sampling onto finer pixels to read.
 const SAMPLING_SUPPORT: f64 = 3.;
@@ -299,8 +301,8 @@ impl<'a, 'p> Resolved<'a, 'p> {
 		let reach = reach_across(operation, fine).ceil();
 		let extent = fine.size.as_dvec2() + 2. * reach;
 
-		// A field softened across some pixels shows nothing finer than a quarter of that, which its pixels may be as wide as
-		let pixel = (softening(operation, fine) / TEXELS_PER_SOFTENING)
+		// A field softened across some pixels shows nothing finer than an eighth of that, which its pixels may be as wide as
+		let pixel = (softening(operation, fine) / TEXELS_PER_FIELD_SOFTENING)
 			.max((extent.x * extent.y / self.max_pixels).sqrt())
 			.max(extent.max_element() / self.max_side as f64)
 			.max(1.);
@@ -350,7 +352,7 @@ struct Budget {
 fn plan_lanes(operations: &[EffectOperation], routes: &[Route], fine: &EffectsPass, last_coarse: Option<usize>, clip: [DVec2; 2], budget: Budget) -> Vec<LanePlan> {
 	let shown = [DVec2::ZERO, fine.size.as_dvec2()];
 	let blur_scale = |index: usize| 1. / (blur_softening(&operations[index], fine) / TEXELS_PER_SOFTENING).max(1.);
-	let field_scale = |index: usize| 1. / (softening(&operations[index], fine) / TEXELS_PER_SOFTENING).max(1.);
+	let field_scale = |index: usize| 1. / (softening(&operations[index], fine) / TEXELS_PER_FIELD_SOFTENING).max(1.);
 
 	let mut requests = std::collections::BTreeMap::<usize, Request>::new();
 	let add = |requests: &mut std::collections::BTreeMap<usize, Request>, end: usize, request: Request| {
@@ -532,12 +534,13 @@ fn keeps_coverage(operation: &EffectOperation) -> bool {
 	}
 }
 
-/// How many of the `pass`'s pixels a shadow, glow, satin, or bevel softens what it casts across, after any hard edge it draws, or zero for one that keeps a hard edge.
+/// How many of the `pass`'s pixels a shadow, glow, satin, or bevel softens what it casts across, after any hard edge it draws, as its tent's standard deviation like a blur's, or zero for one that keeps a hard edge.
+/// A tent as wide as the coarse pixels the cubic B-spline samples them by is softened noticeably more, which a standard deviation keeps as small as it is for a blur.
 fn softening(operation: &EffectOperation, pass: &EffectsPass) -> f64 {
 	let unit = pass.lengths_to_pixels.determinant().abs().sqrt();
 	let tent = |size: f64, spread: f64| {
 		let (grow, _) = grow_and_tent(size * unit, spread);
-		size * unit - grow
+		(size * unit - grow) / 6_f64.sqrt()
 	};
 
 	match *operation {
