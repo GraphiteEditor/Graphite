@@ -3,7 +3,7 @@
 { "type": "resize", "size": [1600, 1000] }
 
 // Open a new document
-{ "type": "press", "key": "Control+KeyN" }
+{ "type": "press", "key": "ControlOrMeta+KeyN" }
 { "type": "waitIdle" }
 { "type": "click", "at": [802, 588] }
 { "type": "waitIdle" }
@@ -15,9 +15,9 @@
 { "type": "expect", "data": "layer", "count": 2 }
 
 // Undo it, then redo it
-{ "type": "press", "key": "Control+KeyZ" }
+{ "type": "press", "key": "ControlOrMeta+KeyZ" }
 { "type": "waitIdle" }
 { "type": "expect", "data": "layer", "count": 1 }
-{ "type": "press", "key": "Control+Shift+KeyZ" }
+{ "type": "press", "key": "ControlOrMeta+Shift+KeyZ" }
 { "type": "waitIdle" }
 { "type": "expect", "data": "layer", "count": 2 }
