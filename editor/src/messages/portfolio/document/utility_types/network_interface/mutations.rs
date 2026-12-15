@@ -863,7 +863,8 @@ impl NodeNetworkInterface {
 	}
 
 	pub fn append_wire(&mut self, output_connector: &OutputConnector, input_connector: &InputConnector, network_path: &[NodeId]) {
-		let last = self.input_wires(input_connector, network_path).pop();
+		let layer_input = input_connector.node_id().is_some_and(|node_id| self.is_layer(&node_id, network_path)) && input_connector.input_index() <= LAYER_SECONDARY_INPUT_INDEX;
+		let last = self.input_wires(input_connector, network_path).pop().filter(|_| !layer_input);
 		let Some((last, source)) = last.and_then(|last| Some((last, self.input_from_connector(&last, network_path)?.clone()))) else {
 			self.create_wire(output_connector, input_connector, network_path);
 			return;
