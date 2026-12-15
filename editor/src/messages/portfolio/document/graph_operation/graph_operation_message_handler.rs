@@ -122,9 +122,14 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 				}
 			}
 			GraphOperationMessage::ClipModeToggle { layer } => {
-				let clip_mode = get_clip_mode(layer, network_interface);
+				let clip = !get_clip_mode(layer, network_interface).unwrap_or(false);
 				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
-					modify_inputs.clip_mode_toggle(clip_mode);
+					modify_inputs.clip_mode_set(clip);
+				}
+			}
+			GraphOperationMessage::ClipModeSet { layer, clip } => {
+				if let Some(mut modify_inputs) = ModifyInputsContext::new_with_layer(layer, network_interface, responses) {
+					modify_inputs.clip_mode_set(clip);
 				}
 			}
 			GraphOperationMessage::StrokeSet { layer, color, stroke } => {

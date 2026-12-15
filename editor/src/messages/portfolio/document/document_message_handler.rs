@@ -29,7 +29,7 @@ use crate::messages::portfolio::history::{Place, place};
 use crate::messages::portfolio::utility_types::PanelType;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
-use crate::messages::tool::common_functionality::graph_modification_utils::{self, get_blend_mode, get_fill, get_opacity};
+use crate::messages::tool::common_functionality::graph_modification_utils::{self, get_blend_mode, get_clip_mode, get_fill, get_opacity};
 use crate::messages::tool::common_functionality::snap_session::nudge_translation;
 use crate::messages::tool::common_functionality::utility_functions::nudge_resize_bounds;
 use crate::messages::tool::tool_messages::select_tool::{SelectToolPointerKeys, draw_layer_outline};
@@ -1453,6 +1453,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				responses.add(DocumentMessage::AddTransaction);
 				responses.add(GraphOperationMessage::ClipModeToggle { layer });
+				responses.add(MenuBarMessage::SendLayout);
 			}
 			DocumentMessage::SelectLayer { id, ctrl, shift } => {
 				let layer = LayerNodeIdentifier::new(id, &self.network_interface);
@@ -1845,6 +1846,17 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				});
 			}
 			DocumentMessage::ToggleSelectedLocked => responses.add(NodeGraphMessage::ToggleSelectedLocked),
+			DocumentMessage::ToggleSelectedClipMode => {
+				let Some(all_clipped) = self.selected_layers_all_clipped() else { return };
+
+				responses.add(DocumentMessage::AddTransaction);
+				for layer in self.selected_clippable_layers() {
+					responses.add(GraphOperationMessage::ClipModeSet { layer, clip: !all_clipped });
+				}
+
+				// Refreshes the menu bar's label, which isn't otherwise updated without a selection change
+				responses.add(MenuBarMessage::SendLayout);
+			}
 			DocumentMessage::ToggleSelectedVisibility => {
 				responses.add(NodeGraphMessage::ToggleSelectedVisibility);
 			}
@@ -2228,7 +2240,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				SelectedLayersRaise,
 				SelectedLayersRaiseToFront,
 				UngroupSelectedLayers,
-				ToggleSelectedLocked
+				ToggleSelectedLocked,
+				ToggleSelectedClipMode,
 			);
 			if !self.graph_view_overlay_open {
 				select.extend(actions!(DocumentMessageDiscriminant::NudgeSelectedLayers));
@@ -4155,6 +4168,26 @@ impl DocumentMessageHandler {
 		responses.add(NodeGraphMessage::RunDocumentGraph);
 	}
 
+	/// The selected layers that have a layer beneath them to clip to and a chain able to host the clipping node.
+	fn selected_clippable_layers(&self) -> Vec<LayerNodeIdentifier> {
+		let metadata = self.metadata();
+		self.network_interface
+			.selected_nodes()
+			.selected_layers_except_artboards(&self.network_interface)
+			.filter(|layer| layer.can_be_clipped(metadata) && self.network_interface.layer_hosts_blending_nodes(&layer.to_node(), &[]))
+			.collect()
+	}
+
+	/// Whether every clippable selected layer is already clipped, or `None` if none of the selected layers can be clipped.
+	pub fn selected_layers_all_clipped(&self) -> Option<bool> {
+		let clippable_layers = self.selected_clippable_layers();
+		if clippable_layers.is_empty() {
+			return None;
+		}
+
+		Some(clippable_layers.into_iter().all(|layer| get_clip_mode(layer, &self.network_interface).unwrap_or(false)))
+	}
+
 	pub fn update_layers_panel_control_bar_widgets(&self, layers_panel_open: bool, responses: &mut VecDeque<Message>) {
 		if !layers_panel_open {
 			return;
@@ -4168,6 +4201,8 @@ impl DocumentMessageHandler {
 		let all_layers_support_blending = selected_nodes
 			.selected_layers_except_artboards(&self.network_interface)
 			.all(|layer| self.network_interface.layer_hosts_blending_nodes(&layer.to_node(), &[]));
+
+		let multiple_selected = selected_nodes.selected_layers_except_artboards(&self.network_interface).nth(1).is_some();
 
 		// Look up the current opacity and blend mode of the selected layers (if any), and split the iterator into the first tuple and the rest.
 		let mut blending_options = selected_layers_except_artboards.map(|layer| {
@@ -4212,6 +4247,10 @@ impl DocumentMessageHandler {
 			})
 			.unwrap_or((None, None, None));
 
+		let clip_mode_state = self.selected_layers_all_clipped();
+		let all_clipped = clip_mode_state == Some(true);
+		let multiple_clippable = self.selected_clippable_layers().len() > 1;
+
 		let blend_mode_menu_entries = BlendMode::list()
 			.iter()
 			.map(|modes| {
@@ -4234,7 +4273,11 @@ impl DocumentMessageHandler {
 				.draw_icon(false)
 				.sizing(WidgetSizing::default().grow(false))
 				.tooltip_label("Blend Mode")
-				.tooltip_description("How the selected layers' colors combine with the content beneath them.")
+				.tooltip_description(if multiple_selected {
+					"How the selected layers' colors combine with the content beneath them."
+				} else {
+					"How the selected layer's colors combine with the content beneath it."
+				})
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(opacity)
@@ -4257,7 +4300,11 @@ impl DocumentMessageHandler {
 				.on_commit(|_| DocumentMessage::AddTransaction.into())
 				.sizing(WidgetSizing::default().max_width(100))
 				.tooltip_label("Opacity")
-				.tooltip_description("How opaque the selected layers are, together with any content clipped to them.")
+				.tooltip_description(if multiple_selected {
+					"How opaque the selected layers are, together with any content clipped to them."
+				} else {
+					"How opaque the selected layer is, together with any content clipped to it."
+				})
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(fill)
@@ -4280,7 +4327,28 @@ impl DocumentMessageHandler {
 				.on_commit(|_| DocumentMessage::AddTransaction.into())
 				.sizing(WidgetSizing::default().max_width(100))
 				.tooltip_label("Fill Opacity")
-				.tooltip_description("How opaque the selected layers' own content is, leaving any content clipped to them unaffected.")
+				.tooltip_description(if multiple_selected {
+					"How opaque the selected layers' own content is, leaving any content clipped to them unaffected."
+				} else {
+					"How opaque the selected layer's own content is, leaving any content clipped to it unaffected."
+				})
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Related).widget_instance(),
+			IconButton::new(if all_clipped { "Remove" } else { "Clipped" }, 24)
+				.tooltip_label(if all_clipped { "Release Clipping Mask" } else { "Make Clipping Mask" })
+				.tooltip_description(match (all_clipped, multiple_clippable) {
+					(true, false) => "Stop the selected layer from being clipped to the layer beneath it, showing its full content again.",
+					(true, true) => "Stop the selected layers from being clipped to the layer beneath them, showing their full content again.",
+					(false, false) => {
+						"Clip the selected layer to the layer beneath it, so it is only visible where it overlaps that layer's content. For example, this can confine a texture to the inside of a shape while both layers stay separately editable."
+					}
+					(false, true) => {
+						"Clip the selected layers to the layer beneath them, so they are only visible where they overlap that layer's content. For example, this can confine a texture to the inside of a shape while each layer stays separately editable."
+					}
+				})
+				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSelectedClipMode))
+				.on_update(|_| DocumentMessage::ToggleSelectedClipMode.into())
+				.disabled(clip_mode_state.is_none())
 				.widget_instance(),
 		];
 		responses.add(LayoutMessage::SendLayout {

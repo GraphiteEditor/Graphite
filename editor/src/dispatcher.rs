@@ -342,6 +342,7 @@ impl Dispatcher {
 							&& selected_nodes
 								.selected_layers(layer_metadata)
 								.any(|layer| layer.has_children(layer_metadata) && !network_interface.is_artboard(&layer.to_node(), &[]));
+						menu_bar_message_handler.selected_layers_all_clipped = if in_document_network { document.selected_layers_all_clipped() } else { None };
 						menu_bar_message_handler.has_selection_history = (!metadata.selection_undo_history.is_empty(), !metadata.selection_redo_history.is_empty());
 						menu_bar_message_handler.make_path_editable_is_allowed = in_document_network && make_path_editable_is_allowed(&mut document.network_interface).is_some();
 					} else {
@@ -356,6 +357,7 @@ impl Dispatcher {
 						menu_bar_message_handler.has_selected_visible_layers = false;
 						menu_bar_message_handler.has_selected_visible_and_unlocked_layers = false;
 						menu_bar_message_handler.has_selected_groups = false;
+						menu_bar_message_handler.selected_layers_all_clipped = None;
 						menu_bar_message_handler.has_selection_history = (false, false);
 						menu_bar_message_handler.make_path_editable_is_allowed = false;
 					}

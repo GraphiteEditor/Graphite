@@ -88,6 +88,10 @@ pub enum GraphOperationMessage {
 	ClipModeToggle {
 		layer: LayerNodeIdentifier,
 	},
+	ClipModeSet {
+		layer: LayerNodeIdentifier,
+		clip: bool,
+	},
 	StrokeSet {
 		layer: LayerNodeIdentifier,
 		color: Option<Color>,
