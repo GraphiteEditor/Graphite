@@ -20,27 +20,16 @@ impl DialogLayoutHolder for AboutGraphiteDialog {
 
 	fn layout_column_2(&self) -> Layout {
 		let links = [
-			(
-				"Heart",
-				"Donate",
-				"https://graphite.art/donate/",
-				"Graphite is free and open source, made possible by donations from its community.",
-			),
-			("GraphiteLogo", "Website", "https://graphite.art", "Graphite's home page, with news and learning resources."),
-			("Volunteer", "Volunteer", "https://graphite.art/volunteer/", "Ways to help build Graphite by contributing your skills."),
-			(
-				"Credits",
-				"Credits",
-				"https://github.com/GraphiteEditor/Graphite/graphs/contributors",
-				"The people who have contributed code to Graphite.",
-			),
+			("Heart", "Donate", "https://graphite.art/donate/"),
+			("GraphiteLogo", "Website", "https://graphite.art"),
+			("Volunteer", "Volunteer", "https://graphite.art/volunteer/"),
+			("Credits", "Credits", "https://github.com/GraphiteEditor/Graphite/graphs/contributors"),
 		];
 		let mut widgets = links
 			.into_iter()
-			.map(|(icon, label, url, description)| {
+			.map(|(icon, label, url)| {
 				TextButton::new(label)
 					.icon(icon)
-					.tooltip_description(description)
 					.flush(true)
 					.on_update(|_| FrontendMessage::TriggerVisitLink { url: url.into() }.into())
 					.widget_instance()
@@ -52,7 +41,6 @@ impl DialogLayoutHolder for AboutGraphiteDialog {
 		widgets.push(
 			TextButton::new("Licenses")
 				.icon("License")
-				.tooltip_description("Shows the licenses covering Graphite's source code, its branding, and the third party code it's distributed with.")
 				.flush(true)
 				.on_update(move |_| {
 					DialogMessage::RequestLicensesDialogWithLocalizedCommitDate {

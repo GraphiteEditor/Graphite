@@ -126,7 +126,6 @@
 						data-row-control
 						class:expanded={row.expanded}
 						data-tooltip-label={row.expanded ? "Hide the changes" : "Show the changes"}
-						data-tooltip-description="List the individual changes grouped into this step."
 						on:click={() => editor.expandHistoryInteraction(row.id, !row.expanded)}
 					></button>
 				{:else}
@@ -138,13 +137,7 @@
 				<div class="text">
 					{#if renamingId === row.id}
 						<span class="editing" data-row-control use:focusInput on:focusout={() => (renamingId = undefined)}>
-							<TextInput
-								value={row.named ? row.label : ""}
-								placeholder={row.label}
-								tooltipLabel="Step Name"
-								tooltipDescription="Replaces the automatically generated name. Leave it empty to go back to that name."
-								on:commitText={({ detail }) => commitName(row.id, detail)}
-							/>
+							<TextInput value={row.named ? row.label : ""} placeholder={row.label} on:commitText={({ detail }) => commitName(row.id, detail)} />
 						</span>
 					{:else}
 						<span class="label" class:named={row.named}>{row.label}</span>
@@ -172,12 +165,7 @@
 					{#if row.branches.length > 0}
 						<span class="branches" data-row-control>
 							{#each row.branches as branch (branch.id)}
-								<button
-									class="chip branch"
-									data-tooltip-label="Show this branch"
-									data-tooltip-description="List the steps of this branch here. The document itself doesn't change."
-									on:click={() => editor.followHistoryBranch(branch.id)}>↳ {branch.label}</button
-								>
+								<button class="chip branch" data-tooltip-label="Show this branch" on:click={() => editor.followHistoryBranch(branch.id)}>↳ {branch.label}</button>
 							{/each}
 						</span>
 					{/if}
@@ -233,7 +221,7 @@
 		{/each}
 		{#if $history.more}
 			<div class="more">
-				<TextButton label="Show older" tooltipDescription="List up to 100 more of the earlier steps." action={() => editor.loadMoreHistory()} />
+				<TextButton label="Show older" action={() => editor.loadMoreHistory()} />
 			</div>
 		{/if}
 		{#if $portfolio.documents.length > 0 && $history.rows.length === 0 && $history.progress.length === 0}
@@ -258,7 +246,7 @@
 	{#if $history.following && !$history.previewing}
 		<LayoutRow class="banner">
 			<TextLabel>Viewing a branch</TextLabel>
-			<TextButton label="Back to now" tooltipDescription="List the steps leading to the current state again instead of this branch." action={() => editor.followHistoryBranch(undefined)} />
+			<TextButton label="Back to now" action={() => editor.followHistoryBranch(undefined)} />
 		</LayoutRow>
 	{/if}
 </LayoutCol>

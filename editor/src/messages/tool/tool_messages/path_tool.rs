@@ -201,9 +201,6 @@ impl ToolMetadata for PathTool {
 	fn tooltip_label(&self) -> String {
 		"Path Tool".into()
 	}
-	fn tooltip_description(&self) -> String {
-		"Edits the anchor points, handles, and segments of vector paths. Drag points or handles to reshape a path, drag a segment to bend it, or click a segment to insert a point on it.".into()
-	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Path
 	}
@@ -368,8 +365,6 @@ impl LayoutHolder for PathTool {
 		let x_location = NumberInput::new(x)
 			.unit(" px")
 			.label("X")
-			.tooltip_label("Point X")
-			.tooltip_description("Horizontal position of the selected anchor or handle in document coordinates. Available when exactly one point is selected.")
 			.sizing(WidgetSizing::default().min_width(80))
 			.disabled(x.is_none())
 			.min(-((1_u64 << f64::MANTISSA_DIGITS) as f64))
@@ -386,8 +381,6 @@ impl LayoutHolder for PathTool {
 		let y_location = NumberInput::new(y)
 			.unit(" px")
 			.label("Y")
-			.tooltip_label("Point Y")
-			.tooltip_description("Vertical position of the selected anchor or handle in document coordinates. Available when exactly one point is selected.")
 			.sizing(WidgetSizing::default().min_width(80))
 			.disabled(y.is_none())
 			.min(-((1_u64 << f64::MANTISSA_DIGITS) as f64))

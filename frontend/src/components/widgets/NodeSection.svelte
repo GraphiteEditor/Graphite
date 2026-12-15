@@ -111,7 +111,6 @@
 			<IconButton
 				icon={widgetData.visible ? "EyeVisible" : "EyeHidden"}
 				hoverIcon={widgetData.visible ? "EyeHide" : "EyeShow"}
-				tooltipLabel={widgetData.visible ? "Hide Node" : "Show Node"}
 				tooltipDescription={widgetData.visible ? "Hide this node." : "Show this node."}
 				size={24}
 				disabled={widgetData.disabled}
@@ -123,7 +122,6 @@
 			/>
 			<IconButton
 				icon="Trash"
-				tooltipLabel="Delete Node"
 				tooltipDescription="Delete this node from the layer chain."
 				size={24}
 				disabled={widgetData.disabled}
@@ -135,7 +133,6 @@
 			/>
 			<IconButton
 				icon={widgetData.pinned ? "PinActive" : "PinInactive"}
-				tooltipLabel={widgetData.pinned ? "Unpin Node" : "Pin Node"}
 				tooltipDescription={widgetData.pinned ? "Unpin this node so it's no longer shown here when nothing is selected." : "Pin this node so it's shown here when nothing is selected."}
 				size={24}
 				disabled={widgetData.disabled}

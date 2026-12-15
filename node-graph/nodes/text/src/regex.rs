@@ -116,7 +116,6 @@ fn regex_contains(
 #[node_macro::node(category("String: Regex"), icon("NodeRegexReplace"))]
 fn regex_replace(
 	_: impl Ctx,
-	/// The text to search through. If the pattern doesn't match anywhere, it's passed through unchanged.
 	string: Item<String>,
 	/// The regular expression pattern to search for.
 	pattern: Item<String>,

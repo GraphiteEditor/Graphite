@@ -76,9 +76,6 @@ impl ToolMetadata for GradientTool {
 	fn tooltip_label(&self) -> String {
 		"Gradient Tool".into()
 	}
-	fn tooltip_description(&self) -> String {
-		"Draws and edits gradient fills. Drag across a layer to set the gradient's direction and length, then drag its color stops and midpoints to adjust how the colors interpolate.".into()
-	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Gradient
 	}

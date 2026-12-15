@@ -122,32 +122,17 @@ impl LayoutHolder for ExportDialogMessageHandler {
 			})
 			.collect();
 
-		let file_type_description =
-			"SVG keeps vector shapes resolution independent, though any raster images are embedded at their own resolution. The other formats are raster images rendered at the scale factor.";
 		let export_type = vec![
-			TextLabel::new("File Type")
-				.tooltip_label("File Type")
-				.tooltip_description(file_type_description)
-				.table_align(true)
-				.sizing(WidgetSizing::fixed(100))
-				.widget_instance(),
+			TextLabel::new("File Type").table_align(true).sizing(WidgetSizing::fixed(100)).widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			DropdownInput::new(entries)
 				.selected_index(selected_index.map(|index| index as u32))
-				.tooltip_label("File Type")
-				.tooltip_description(file_type_description)
 				.sizing(WidgetSizing::default().min_width(200))
 				.widget_instance(),
 		];
 
-		let scale_factor_description = "Multiplies the pixel width and height of a raster export, where 1 gives one pixel per document unit.";
 		let resolution = vec![
-			TextLabel::new("Scale Factor")
-				.tooltip_label("Scale Factor")
-				.tooltip_description(scale_factor_description)
-				.table_align(true)
-				.sizing(WidgetSizing::fixed(100))
-				.widget_instance(),
+			TextLabel::new("Scale Factor").table_align(true).sizing(WidgetSizing::fixed(100)).widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			NumberInput::new(Some(self.scale_factor))
 				.unit("")
@@ -155,8 +140,6 @@ impl LayoutHolder for ExportDialogMessageHandler {
 				.max((1_u64 << f64::MANTISSA_DIGITS) as f64)
 				.increment_step(0.5)
 				.disabled(self.file_type == FileType::Svg)
-				.tooltip_label("Scale Factor")
-				.tooltip_description(scale_factor_description)
 				.on_update(|number_input: &NumberInput| ExportDialogMessage::ScaleFactor { factor: number_input.value.unwrap() }.into())
 				.sizing(WidgetSizing::default().min_width(200))
 				.widget_instance(),
@@ -196,20 +179,10 @@ impl LayoutHolder for ExportDialogMessageHandler {
 			entries.remove(1);
 		}
 
-		let bounds_description = "The area that gets exported. All Artwork and Selection grow to include strokes and effects reaching past the layers, while an artboard exports exactly its own area.";
 		let export_area = vec![
-			TextLabel::new("Bounds")
-				.tooltip_label("Bounds")
-				.tooltip_description(bounds_description)
-				.table_align(true)
-				.sizing(WidgetSizing::fixed(100))
-				.widget_instance(),
+			TextLabel::new("Bounds").table_align(true).sizing(WidgetSizing::fixed(100)).widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-			DropdownInput::new(entries)
-				.selected_index(Some(index as u32))
-				.tooltip_label("Bounds")
-				.tooltip_description(bounds_description)
-				.widget_instance(),
+			DropdownInput::new(entries).selected_index(Some(index as u32)).widget_instance(),
 		];
 
 		Layout(vec![LayoutGroup::row(export_type), LayoutGroup::row(resolution), LayoutGroup::row(export_area)])

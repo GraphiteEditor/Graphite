@@ -541,39 +541,27 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 	let heading = |text: &str| LayoutGroup::row(vec![TextLabel::new(text).bold(true).widget_instance()]);
 	let note = |text: &str| LayoutGroup::row(vec![TextLabel::new(text).multiline(true).widget_instance()]);
 	let user_name = preferences.user_name.as_str();
-	let name_description = "How others in the session see you. Left empty, an anonymous name is shown instead.";
 	let name_row = || {
 		LayoutGroup::row(vec![
-			TextLabel::new("Your name")
-				.table_align(true)
-				.sizing(WidgetSizing::fixed(90))
-				.tooltip_label("Your Name")
-				.tooltip_description(name_description)
-				.widget_instance(),
+			TextLabel::new("Your name").table_align(true).sizing(WidgetSizing::fixed(90)).widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			TextInput::new(user_name)
 				.placeholder(anonymous_name(UserId(preferences.user_id)))
-				.tooltip_label("Your Name")
-				.tooltip_description(name_description)
 				.on_update(|input: &TextInput| PreferencesMessage::UserName { name: input.value.clone() }.into())
 				.widget_instance(),
 		])
 	};
-	let cursors_description = "Draw the other peers' pointers over the document.";
 	let cursors_row = || {
 		let checkbox_id = CheckboxId::new();
 		LayoutGroup::row(vec![
 			TextLabel::new("Show cursors")
 				.table_align(true)
 				.sizing(WidgetSizing::fixed(90))
-				.tooltip_label("Show Cursors")
-				.tooltip_description(cursors_description)
 				.for_checkbox(checkbox_id)
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			CheckboxInput::new(preferences.show_remote_cursors)
-				.tooltip_label("Show Cursors")
-				.tooltip_description(cursors_description)
+				.tooltip_description("Draw the other peers' pointers over the document.")
 				.on_update(|checkbox: &CheckboxInput| PreferencesMessage::ShowRemoteCursors { enabled: checkbox.checked }.into())
 				.for_label(checkbox_id)
 				.widget_instance(),
@@ -594,21 +582,12 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 			.on_commit(|_| SyncMessage::Fork.into())
 			.widget_instance()
 	};
-	let leave_description = "Leaves the session for good, keeping this document as a local copy that won't reconnect when reopened.";
 	let (state, actions, detail) = match gdd.role() {
 		None if gdd.is_shared() => (
 			"Disconnected, reconnecting",
 			vec![
-				TextButton::new("Reconnect")
-					.icon("Link")
-					.emphasized(true)
-					.tooltip_description("Tries to reconnect now, rather than waiting for the next automatic attempt.")
-					.on_commit(|_| SyncMessage::Share.into())
-					.widget_instance(),
-				TextButton::new("Stop Sharing")
-					.tooltip_description(leave_description)
-					.on_commit(|_| SyncMessage::Leave.into())
-					.widget_instance(),
+				TextButton::new("Reconnect").icon("Link").emphasized(true).on_commit(|_| SyncMessage::Share.into()).widget_instance(),
+				TextButton::new("Stop Sharing").on_commit(|_| SyncMessage::Leave.into()).widget_instance(),
 				fork(),
 			],
 			note("The connection to the session was lost. The editor keeps trying to reconnect, and the document stays editable meanwhile."),
@@ -619,7 +598,6 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 				TextButton::new("Share Live Session")
 					.icon("Link")
 					.emphasized(true)
-					.tooltip_description("Hosts this document as a live session and copies its link to the clipboard, ready to send to others.")
 					.on_commit(|_| SyncMessage::Share.into())
 					.widget_instance(),
 			],
@@ -632,13 +610,7 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 		// A connecting guest holds its own id, not the room's, so a link from it would lead elsewhere
 		Some(role) if !(role == Role::Host || (role == Role::Guest && gdd.is_synced())) => (
 			"Connecting",
-			vec![
-				TextButton::new("Disconnect")
-					.tooltip_description(leave_description)
-					.on_commit(|_| SyncMessage::Leave.into())
-					.widget_instance(),
-				fork(),
-			],
+			vec![TextButton::new("Disconnect").on_commit(|_| SyncMessage::Leave.into()).widget_instance(), fork()],
 			note("The link appears once the document has arrived."),
 		),
 		Some(_) => {
@@ -652,7 +624,6 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 					TextButton::new("Copy Link")
 						.icon("Copy")
 						.emphasized(true)
-						.tooltip_description("Copies the link that others open to join this session.")
 						.on_commit(move |_| {
 							ClipboardMessage::Write {
 								content: TransferData::Text(link.clone()).into(),
@@ -660,10 +631,7 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 							.into()
 						})
 						.widget_instance(),
-					TextButton::new("Disconnect")
-						.tooltip_description(leave_description)
-						.on_commit(|_| SyncMessage::Leave.into())
-						.widget_instance(),
+					TextButton::new("Disconnect").on_commit(|_| SyncMessage::Leave.into()).widget_instance(),
 					fork(),
 				],
 				LayoutGroup::row(vec![
@@ -688,19 +656,12 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 	};
 	let mut groups = vec![name_row(), cursors_row(), heading(state), LayoutGroup::row(actions), detail];
 	if gdd.role().is_none() && !gdd.is_shared() {
-		let join_description = "Opens the shared document in a new tab, following the session behind the link.";
 		groups.push(LayoutGroup::row(vec![
-			TextLabel::new("Join a session")
-				.table_align(true)
-				.sizing(WidgetSizing::fixed(90))
-				.tooltip_label("Join a Session")
-				.tooltip_description(join_description)
-				.widget_instance(),
+			TextLabel::new("Join a session").table_align(true).sizing(WidgetSizing::fixed(90)).widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			TextInput::new("")
 				.placeholder("Paste a link")
-				.tooltip_label("Join a Session")
-				.tooltip_description(join_description)
+				.tooltip_description("Opens the shared document in a new tab, following the session behind the link.")
 				.on_update(|input: &TextInput| SyncMessage::Join { token: input.value.clone() }.into())
 				.widget_instance(),
 		]));

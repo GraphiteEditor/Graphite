@@ -6,16 +6,10 @@ use raster_types::Image;
 use raster_types::{CPU, Raster};
 use std::cmp::{max, min};
 
-/// Removes atmospheric haze from a photo, restoring contrast and color to washed-out, distant areas, using the dark channel prior method.
-///
-/// It works on the image's own pixels, so the scale of the areas it judges depends on the image's resolution.
 #[node_macro::node(category("Raster: Filter"), icon("NodeDehaze"), memoize)]
 fn dehaze(
 	_: impl Ctx,
-	/// The hazy photo to clear up. Its transparency is kept.
-	#[baked]
-	image_frame: Item<Raster<CPU>>,
-	/// How much of the estimated haze is removed, from none at 0% to all of it at 100%, which can leave distant areas dark and oversaturated.
+	#[baked] image_frame: Item<Raster<CPU>>,
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]

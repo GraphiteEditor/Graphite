@@ -156,9 +156,6 @@ impl ToolMetadata for SelectTool {
 	fn tooltip_label(&self) -> String {
 		"Select Tool".into()
 	}
-	fn tooltip_description(&self) -> String {
-		"Picks out whole layers to move, resize, and rotate them. Click a layer or drag a box around several, then drag them or their bounding box's handles. The Selection Mode decides whether a click reaches into groups.".into()
-	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Select
 	}
@@ -235,17 +232,8 @@ impl SelectTool {
 					(AlignAxis::Y, AlignAggregate::Center) => ("AlignVerticalCenter", "Align Vertical Center"),
 					(AlignAxis::Y, AlignAggregate::Max) => ("AlignBottom", "Align Bottom"),
 				};
-				let description = match (axis, aggregate) {
-					(AlignAxis::X, AlignAggregate::Min) => "Moves the selected layers so their left edges line up with the leftmost edge among them.",
-					(AlignAxis::X, AlignAggregate::Center) => "Moves the selected layers left or right so their centers line up with the center of the whole selection.",
-					(AlignAxis::X, AlignAggregate::Max) => "Moves the selected layers so their right edges line up with the rightmost edge among them.",
-					(AlignAxis::Y, AlignAggregate::Min) => "Moves the selected layers so their top edges line up with the topmost edge among them.",
-					(AlignAxis::Y, AlignAggregate::Center) => "Moves the selected layers up or down so their centers line up with the center of the whole selection.",
-					(AlignAxis::Y, AlignAggregate::Max) => "Moves the selected layers so their bottom edges line up with the bottommost edge among them.",
-				};
 				IconButton::new(icon, 24)
 					.tooltip_label(label)
-					.tooltip_description(description)
 					.on_update(move |_| DocumentMessage::AlignSelectedLayers { axis, aggregate }.into())
 					.disabled(disabled)
 					.widget_instance()
@@ -256,13 +244,8 @@ impl SelectTool {
 		[(FlipAxis::X, "FlipHorizontal", "Flip Horizontal"), (FlipAxis::Y, "FlipVertical", "Flip Vertical")]
 			.into_iter()
 			.map(move |(flip_axis, icon, label)| {
-				let description = match flip_axis {
-					FlipAxis::X => "Mirrors the selected layers left to right, around the center of the whole selection.",
-					FlipAxis::Y => "Mirrors the selected layers top to bottom, around the center of the whole selection.",
-				};
 				IconButton::new(icon, 24)
 					.tooltip_label(label)
-					.tooltip_description(description)
 					.on_update(move |_| DocumentMessage::FlipSelectedLayers { flip_axis }.into())
 					.disabled(disabled)
 					.widget_instance()
@@ -311,7 +294,6 @@ impl LayoutHolder for SelectTool {
 			widgets.push(
 				IconButton::new("SwapHorizontal", 16)
 					.tooltip_label("Swap Fill/Stroke Colors")
-					.tooltip_description("Exchanges the fill and stroke colors of the selected layers. Strokes only take solid colors, so a gradient fill leaves the stroke with no color.")
 					.on_update(|_| {
 						SelectToolMessage::SelectOptions {
 							options: SelectOptionsUpdate::SwapFillAndStroke,

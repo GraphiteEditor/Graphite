@@ -414,9 +414,7 @@ fn fill<V>(
 	/// The content with vector paths to apply the fill style to.
 	#[implementations(Vector, Graphic)]
 	content: Item<V>,
-	/// What to fill the interior with: a color, a gradient, or other graphical content wired in. A gradient that hasn't been placed yet is stretched to fit the shape's bounds.
-	#[default(Color::BLACK)]
-	paint: Item<Graphic>,
+	#[default(Color::BLACK)] paint: Item<Graphic>,
 	_backup_color: Item<Color>,
 	#[default(Color::BLACK, Color::WHITE)] _backup_gradient: Item<Gradient>,
 	_start_curvature: Item<f64>,
@@ -582,30 +580,23 @@ fn dash_pattern(
 	Item::new_from_element(DashPattern::from(lengths))
 }
 
-/// Rounds off the sharp corners of vector paths with curves, cutting back along both edges of each corner. Smooth joins and the ends of open paths are left as they are.
 #[node_macro::node(category("Vector: Path"), icon("NodeRoundCorners"), path(core_types::vector))]
 fn round_corners<V: MapVectorItems + Send>(
 	_: impl Ctx,
-	/// The vector paths whose corners are rounded.
-	#[implementations(Graphic, Vector)]
-	source: Item<V>,
-	/// How large the rounding is, measured after the content's transform so scaling a layer doesn't change it. Sharper corners are cut back farther to fit the same radius.
+	#[implementations(Graphic, Vector)] source: Item<V>,
 	#[unit(" px")]
 	#[hard(0..)]
 	#[default(10.)]
 	radius: Item<f64>,
-	/// How curved each corner is, from 0 for a straight, beveled cut to 1 for a curve that bulges out toward the original sharp point. Around 0.55 matches a circular arc on a right angle.
 	#[range]
 	#[hard(0..1)]
 	#[default(0.5)]
 	roundness: Item<f64>,
-	/// The most each corner may cut into the shorter of its two edges, where 100% reaches that edge's midpoint so neighboring corners never overlap.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	#[default(100.)]
 	edge_length_limit: Item<f64>,
-	/// How sharply a path must turn at an anchor for it to be rounded. Corners turning by less than this many degrees are left alone as nearly straight.
 	#[unit("°")]
 	#[range]
 	#[hard(0..180)]
@@ -1104,18 +1095,8 @@ pub mod extrude_algorithms {
 	}
 }
 
-/// Sweeps vector paths along a direction, adding an offset copy joined to the original by straight edges, like a shape extruded into 3D. Curves are first split where they run parallel to the direction, so the joining edges meet the silhouette exactly.
 #[node_macro::node(category("Vector: Deform"), icon("NodeExtrude"), path(core_types::vector))]
-fn extrude<V: MapVectorItems + Send>(
-	_: impl Ctx,
-	/// The vector paths to extrude.
-	#[implementations(Graphic, Vector)]
-	source: Item<V>,
-	/// How far and which way the copy is offset, in the content's own coordinates before its transform.
-	direction: Item<DVec2>,
-	/// Which points are joined to their copies: Extrema joins only the silhouette points where the outline turns back, plus the ends of open paths, All joins every point, and None leaves the two copies unconnected.
-	joining_algorithm: Item<ExtrudeJoiningAlgorithm>,
-) -> Item<V> {
+fn extrude<V: MapVectorItems + Send>(_: impl Ctx, #[implementations(Graphic, Vector)] source: Item<V>, direction: Item<DVec2>, joining_algorithm: Item<ExtrudeJoiningAlgorithm>) -> Item<V> {
 	V::map_vector_items(source, |source| {
 		let mut source = source;
 		let (direction, joining_algorithm) = (*direction.element(), *joining_algorithm.element());
@@ -1131,17 +1112,8 @@ pub enum BoxWarpError {
 	TooFewCorners,
 }
 
-/// Distorts vector content so its bounding box stretches onto any four-cornered shape, for perspective-like and free distortions. Only the anchors and handles move, so long straight segments stay straight instead of bending with the warp.
 #[node_macro::node(category("Vector: Deform"), icon("NodeBoxWarp"), path(core_types::vector), footprint_invariant)]
-fn box_warp<V: MapVectorItems + Send>(
-	_: impl Ctx,
-	/// The vector content to warp. Each shape, including each one inside a group, has its own bounding box mapped onto the corners.
-	#[implementations(Graphic, Vector)]
-	content: Item<V>,
-	/// The shape whose first four anchor points give the corners to warp onto, in the order top-left, top-right, bottom-right, bottom-left, as a **Rectangle** draws them. An empty shape leaves the content unchanged.
-	#[expose]
-	rectangle: Item<Vector>,
-) -> Result<Item<V>, BoxWarpError> {
+fn box_warp<V: MapVectorItems + Send>(_: impl Ctx, #[implementations(Graphic, Vector)] content: Item<V>, #[expose] rectangle: Item<Vector>) -> Result<Item<V>, BoxWarpError> {
 	let target_transform: DAffine2 = rectangle.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let target_paths = shared_paths_from_item_attributes(&rectangle);
 	let target = rectangle.into_element();
@@ -1209,11 +1181,9 @@ fn bilinear_interpolate(t: DVec2, quad: &[DVec2; 4]) -> DVec2 {
 	tl * (1. - t.x) * (1. - t.y) + tr * t.x * (1. - t.y) + br * t.x * t.y + bl * (1. - t.x) * t.y
 }
 
-/// Arranges items side by side into rows or columns starting at the origin, beginning a new strip whenever one reaches its maximum length, like packing a sprite sheet. Items are placed tallest first (widest first for columns), each into the strip with the least room left that still fits it.
 #[node_macro::node(category("Transform"), icon("NodePackStrips"), path(graphene_core::vector), footprint_invariant)]
 fn pack_strips<T: Send + Clone>(
 	_: impl Ctx,
-	/// The items to pack, each placed by its bounding box without strokes. Items with no length along the strip are left where they are.
 	#[implementations(
 		List<Graphic>,
 		List<Vector>,
@@ -1221,15 +1191,12 @@ fn pack_strips<T: Send + Clone>(
 		List<Raster<GPU>>,
 	)]
 	elements: List<T>,
-	/// The gap left between neighboring items in a strip, and between one strip and the next.
 	#[default(0.)]
 	#[unit(" px")]
 	separation: Item<f64>,
-	/// How long each strip may grow before items start a new one. An item longer than this still gets a strip of its own.
 	#[default(1000.)]
 	#[unit(" px")]
 	strip_max_length: Item<f64>,
-	/// Whether strips run horizontally as rows stacked downward, or vertically as columns stacked to the right.
 	strip_direction: Item<RowsOrColumns>,
 ) -> List<T>
 where
@@ -1340,9 +1307,7 @@ where
 #[node_macro::node(category("Vector: Path"), icon("NodeSmoothAnchors"), path(core_types::vector))]
 fn smooth_anchors<V: MapVectorItems + Send>(
 	_: impl Ctx,
-	/// The vector paths whose anchors are smoothed.
-	#[implementations(Graphic, Vector)]
-	source: Item<V>,
+	#[implementations(Graphic, Vector)] source: Item<V>,
 	/// How far to spread the handles. At 0, handles are fully retracted. At 1, handles are spread ⅓ the distance to each neighboring anchor.
 	#[default(0.5)]
 	#[range]
@@ -1518,14 +1483,8 @@ fn push_contour(vector: &mut Vector, paths: &mut List<Path>, anchors: &[u32], ma
 	push_paths(paths, runs);
 }
 
-/// Replaces each vector shape with a rectangle matching the extent of its geometry, keeping its style and transform. The box is measured in the shape's own space, so a rotated shape gets a box rotated along with it, and strokes aren't included.
 #[node_macro::node(category("Vector: Geometry"), icon("NodeBoundingBox"), path(core_types::vector), footprint_invariant)]
-fn bounding_box<V: MapVectorItems + Send>(
-	_: impl Ctx,
-	/// The vector content to box. Each shape, including each one inside a group, gets its own box.
-	#[implementations(Graphic, Vector)]
-	content: Item<V>,
-) -> Item<V> {
+fn bounding_box<V: MapVectorItems + Send>(_: impl Ctx, #[implementations(Graphic, Vector)] content: Item<V>) -> Item<V> {
 	V::map_vector_items(content, |content| {
 		let mut content = content;
 		let paths = shared_paths_from_item_attributes(&content);
@@ -1541,13 +1500,8 @@ fn bounding_box<V: MapVectorItems + Send>(
 	})
 }
 
-/// Measures the width and height of the vector content's bounding box, as a `Vec2`. The box is axis-aligned around the shape as placed by its transform, without strokes, so rotating the shape changes its dimensions.
 #[node_macro::node(category("Vector: Measure"), icon("NodeDimensions"), path(core_types::vector), footprint_invariant)]
-fn dimensions(
-	_: impl Ctx,
-	/// The vector shape to measure. An empty shape measures zero.
-	content: Item<Vector>,
-) -> Item<DVec2> {
+fn dimensions(_: impl Ctx, content: Item<Vector>) -> Item<DVec2> {
 	let paths = paths_from_item_attributes(&content).unwrap_or_else(|| no_paths());
 	let dimensions = content
 		.element()
@@ -1560,11 +1514,7 @@ fn dimensions(
 
 /// Type-asserts a value to be vector data.
 #[node_macro::node(category("Data: Type Assertion"), icon("NodeAsVector"), path(core_types::vector))]
-fn as_vector(
-	_: impl Ctx,
-	/// The value to pass through as `Vector`, pinning down the type of a wire that could otherwise carry several kinds of content.
-	value: Item<Vector>,
-) -> Item<Vector> {
+fn as_vector(_: impl Ctx, value: Item<Vector>) -> Item<Vector> {
 	value
 }
 
@@ -1629,15 +1579,7 @@ fn placed_point(vector: &Vector, index: usize, transform: DAffine2) -> Option<It
 
 /// Creates a polyline from a series of vector points, replacing any existing segments that may already exist.
 #[node_macro::node(category("Vector: Path"), icon("NodePointsToPolyline"), name("Points to Polyline"), path(core_types::vector))]
-fn points_to_polyline<V: MapVectorItems + Send>(
-	_: impl Ctx,
-	/// The vector content whose anchor points are joined, in the order they're stored. Its existing segments and handles are discarded first.
-	#[implementations(Graphic, Vector)]
-	points: Item<V>,
-	/// Whether to join the last point back to the first, making a closed shape that can be filled. With only two points, a single segment is drawn either way.
-	#[default(true)]
-	closed: Item<bool>,
-) -> Item<V> {
+fn points_to_polyline<V: MapVectorItems + Send>(_: impl Ctx, #[implementations(Graphic, Vector)] points: Item<V>, #[default(true)] closed: Item<bool>) -> Item<V> {
 	let closed = *closed.element();
 
 	V::map_vector_items(points, |points| {
@@ -1704,14 +1646,7 @@ fn relax_points<V: MapVectorItems + Send>(
 ///
 /// When Connect Cells is off, every cell becomes its own closed, fillable subpath. When on, the cells share their common points and segments, forming a single connected mesh.
 #[node_macro::node(category("Vector: Point"), icon("NodeVoronoiCells"), path(core_types::vector), footprint_invariant)]
-fn voronoi_cells<V: MapVectorItems + Send>(
-	_: impl Ctx,
-	/// The vector content whose anchor points become the cells' centers.
-	#[implementations(Graphic, Vector)]
-	source: Item<V>,
-	/// Whether neighboring cells share their common points and edges as one connected mesh, rather than each cell being its own closed shape that can be filled separately.
-	connect_cells: Item<bool>,
-) -> Result<Item<V>, PointDiagramError> {
+fn voronoi_cells<V: MapVectorItems + Send>(_: impl Ctx, #[implementations(Graphic, Vector)] source: Item<V>, connect_cells: Item<bool>) -> Result<Item<V>, PointDiagramError> {
 	V::try_map_vector_items(source, |source| {
 		let mut source = source;
 		let connect_cells = *connect_cells.element();
@@ -1734,14 +1669,7 @@ fn voronoi_cells<V: MapVectorItems + Send>(
 ///
 /// When Connect Cells is off, every triangle becomes its own closed, fillable subpath. When on, the triangles share their common points and segments, forming a single connected mesh.
 #[node_macro::node(category("Vector: Point"), icon("NodeTriangulate"), path(core_types::vector), footprint_invariant)]
-fn triangulate<V: MapVectorItems + Send>(
-	_: impl Ctx,
-	/// The vector content whose anchor points are connected into triangles.
-	#[implementations(Graphic, Vector)]
-	source: Item<V>,
-	/// Whether neighboring triangles share their common points and edges as one connected mesh, rather than each triangle being its own closed shape that can be filled separately.
-	connect_cells: Item<bool>,
-) -> Result<Item<V>, PointDiagramError> {
+fn triangulate<V: MapVectorItems + Send>(_: impl Ctx, #[implementations(Graphic, Vector)] source: Item<V>, connect_cells: Item<bool>) -> Result<Item<V>, PointDiagramError> {
 	V::try_map_vector_items(source, |source| {
 		let mut source = source;
 		let connect_cells = *connect_cells.element();
@@ -1852,18 +1780,12 @@ fn mesh_weld_tolerance(polygons: &[Vec<DVec2>]) -> f64 {
 	if diagonal.is_finite() && diagonal > 0. { (diagonal * 1e-6).max(1e-12) } else { 1e-6 }
 }
 
-/// Grows or shrinks vector shapes by moving their outlines a set distance outward or inward. Open paths aren't outlined but shifted to one side, so use **Solidify Stroke** for an outline around a path.
 #[node_macro::node(category("Vector: Path"), icon("NodeOffsetPath"), path(core_types::vector), inspector("offset_path_inspector"))]
 fn offset_path<V: MapVectorItems + Send>(
 	_: impl Ctx,
-	/// The vector content to offset, measured after its transform so scaling a layer doesn't change the distance.
-	#[implementations(Graphic, Vector)]
-	content: Item<V>,
-	/// How far to move the outline. Positive values grow shapes drawn clockwise, like the ones the shape nodes generate, and negative values shrink them; a path drawn the other way moves the opposite way.
+	#[implementations(Graphic, Vector)] content: Item<V>,
 	distance: Item<f64>,
-	/// How the outline is filled in at corners where the moved edges pull apart: extended to a point (Miter), cut flat (Bevel), or rounded (Round).
 	join: Item<StrokeJoin>,
-	/// Corners sharper than this many degrees are cut flat as with Bevel instead of extending to a point. Unlike a stroke's miter limit, this is an angle rather than a length ratio, and only the Miter join uses it. A value of 0 acts as the default of 4.
 	#[hard(0..)]
 	#[default(4.)]
 	miter_limit: Item<f64>,
@@ -2074,14 +1996,8 @@ fn solidify_stroke_list(content: List<Vector>) -> List<Vector> {
 		.collect()
 }
 
-/// Turns each shape's stroke (its first, if it has several) into filled geometry matching its width, caps, joins, and dashes. A shape with a fill too becomes two items, layered as they were. Known issue: outlines are always centered on the path, ignoring stroke alignment.
 #[node_macro::node(category("Vector: Path"), icon("NodeSolidifyStroke"), path(core_types::vector))]
-fn solidify_stroke<V: SolidifyStroke + Send>(
-	_: impl Ctx,
-	/// The vector content whose strokes are outlined. Shapes without a stroke pass through unchanged.
-	#[implementations(Graphic, Vector)]
-	content: Item<V>,
-) -> List<V> {
+fn solidify_stroke<V: SolidifyStroke + Send>(_: impl Ctx, #[implementations(Graphic, Vector)] content: Item<V>) -> List<V> {
 	// TODO: Make this node support stroke align, which it currently ignores
 
 	V::solidify_strokes(content)
@@ -2137,14 +2053,10 @@ fn path_is_closed(
 	Item::new_from_element(closed)
 }
 
-/// Moves each anchor point of the vector content to a new position computed by the *Mapped* steps. Inside them, **Read Position** reads the anchor's current position in the shape's own space and **Read Index** its number. Handles keep their positions, so curves may change shape.
 #[node_macro::node(category("Vector: Point"), icon("NodeMapPoints"), path(graphene_core::vector))]
 fn map_points<V: MapVectorItems + Send>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
-	/// The vector content whose anchor points are moved. Each shape is handled on its own, with its anchors numbered from 0.
-	#[implementations(Graphic, Vector)]
-	content: Item<V>,
-	/// The steps that compute each anchor's new position, evaluated once per anchor and given in the shape's own coordinates before its transform.
+	#[implementations(Graphic, Vector)] content: Item<V>,
 	mapped: impl Node<Context<'static>, Output = Item<DVec2>>,
 ) -> Result<Item<V>, Interrupt> {
 	let mut content = content;
@@ -2167,11 +2079,7 @@ fn map_points<V: MapVectorItems + Send>(
 
 /// Combines every vector path across the input into a single compound path.
 #[node_macro::node(category("Vector: Path"), icon("NodeCombinePaths"), path(graphene_core::vector))]
-pub fn combine_paths(
-	_: impl Ctx,
-	/// The graphics whose vector shapes are merged, from any depth of nesting and with their transforms applied. Content other than vector shapes is left out, and the result takes its style from the last shape.
-	content: List<Graphic>,
-) -> Item<Vector> {
+pub fn combine_paths(_: impl Ctx, content: List<Graphic>) -> Item<Vector> {
 	let graphic_list = content.clone();
 	let flattened = content.into_flattened_list::<Vector>();
 
@@ -2221,29 +2129,21 @@ pub fn combine_paths(
 #[node_macro::node(category("Vector: Path"), icon("NodeSamplePolyline"), path(core_types::vector), inspector("sample_polyline_inspector"), memoize)]
 fn sample_polyline<V: MapVectorItems + Send>(
 	_: impl Ctx,
-	/// The vector paths to sample. Each path is resampled on its own, and its curves become straight segments between the points.
-	#[implementations(Graphic, Vector)]
-	content: Item<V>,
-	/// Whether points are placed a fixed *Separation* apart or as an exact *Quantity* per path.
+	#[implementations(Graphic, Vector)] content: Item<V>,
 	spacing: Item<PointSpacingType>,
-	/// The distance between neighboring points, measured along the path after its transform.
 	#[default(100.)]
 	#[hard(0..)]
 	#[unit(" px")]
 	separation: Item<f64>,
-	/// How many points to place along each path, counting both ends of an open path. A closed path gets one fewer, since its last point would land back on the first.
 	#[default(100)]
 	#[hard(2..)]
 	quantity: Item<i64>,
-	/// How far along each path, from its start, the first point is placed.
 	#[hard(0..)]
 	#[unit(" px")]
 	start_offset: Item<f64>,
-	/// How far before the end of each path the sampling stops.
 	#[hard(0..)]
 	#[unit(" px")]
 	stop_offset: Item<f64>,
-	/// Whether to stretch or squeeze the *Separation* slightly so the points fit evenly and the last one lands at the end, instead of keeping the exact spacing and usually stopping short.
 	adaptive_spacing: Item<bool>,
 ) -> Result<Item<V>, SampleCountError> {
 	V::try_map_vector_items(content, |content| {
@@ -2662,23 +2562,17 @@ fn evaluate_path(
 	})
 }
 
-/// Fills the area of each vector shape with randomly scattered points no closer together than the separation, replacing the shape with the point cloud. The points are pinned to the shape's space by the seed, so reshaping part of the outline only moves the points near that part.
 #[node_macro::node(category("Vector: Point"), icon("NodeScatterPoints"), path(core_types::vector), version(2), memoize)]
 fn scatter_points<V: MapVectorItems + Send>(
 	_: impl Ctx,
-	/// The vector shapes whose filled area, by the nonzero rule, receives the points. Open paths count as closed, and straight lines enclose no area to fill.
-	#[implementations(Graphic, Vector)]
-	content: Item<V>,
-	/// The minimum distance between points, in the shape's own units before its transform. Points end up spread about this far apart.
+	#[implementations(Graphic, Vector)] content: Item<V>,
 	#[unit(" px")]
 	#[default(10.)]
 	#[range]
 	#[hard(0.01..)]
 	#[soft(1..100)]
 	separation: Item<f64>,
-	/// Which random arrangement to use. Each value gives a different but repeatable scattering.
-	#[hard(0..)]
-	seed: Item<i64>,
+	#[hard(0..)] seed: Item<i64>,
 ) -> Result<Item<V>, PoissonDiskError> {
 	// One sampler for every vector in the content holds them all together to its limits on work
 	let mut sampler = PoissonDiskSampler::default();
@@ -2708,14 +2602,8 @@ fn scatter_points<V: MapVectorItems + Send>(
 	})
 }
 
-/// Turns each path into a smooth curve passing through all of its anchor points, replacing any existing handles so the curvature flows continuously from one segment to the next. Closed paths loop smoothly through their start.
 #[node_macro::node(name("Spline"), category("Vector: Path"), icon("NodeSpline"), path(core_types::vector))]
-fn spline<V: MapVectorItems + Send>(
-	_: impl Ctx,
-	/// The vector paths to smooth. Each anchor stays where it is while its handles are recomputed.
-	#[implementations(Graphic, Vector)]
-	content: Item<V>,
-) -> Item<V> {
+fn spline<V: MapVectorItems + Send>(_: impl Ctx, #[implementations(Graphic, Vector)] content: Item<V>) -> Item<V> {
 	V::map_vector_items(content, |content| {
 		let mut content = content;
 		// Exit early if there are no points to generate splines from.
@@ -3920,14 +3808,10 @@ fn bevel_algorithm(vector: &mut Vector, paths: &mut List<Path>, transform: DAffi
 	}
 }
 
-/// Cuts off the corners of vector paths with straight edges, replacing each anchor where two segments meet with a pair of anchors joined by a flat chamfer.
 #[node_macro::node(category("Vector: Path"), icon("NodeBevel"), path(core_types::vector))]
 fn bevel<V: MapVectorItems + Send + Sync + 'static>(
 	_: impl Ctx,
-	/// The vector paths whose corners are cut flat.
-	#[implementations(Graphic, Vector)]
-	source: Item<V>,
-	/// How long the flat edge cut across each corner is, measured after the content's transform. Each cut stops at the midpoint of the shorter neighboring segment, and 1 px or less leaves the corners as they are.
+	#[implementations(Graphic, Vector)] source: Item<V>,
 	#[unit(" px")]
 	#[hard(0..)]
 	#[default(10.)]
@@ -3972,15 +3856,8 @@ fn reverse_paths<V: MapVectorItems + Send + Sync + 'static>(
 	})
 }
 
-/// Checks whether a position lies inside the filled area of the vector shape, using the nonzero fill rule and treating open paths as closed.
 #[node_macro::node(category("Vector: Measure"), icon("NodePointInside"), path(core_types::vector))]
-fn point_inside(
-	_: impl Ctx,
-	/// The vector shape to test against.
-	source: Item<Vector>,
-	/// The position to test, in the same space the shape is placed in by its transform.
-	point: Item<DVec2>,
-) -> Item<bool> {
+fn point_inside(_: impl Ctx, source: Item<Vector>, point: Item<DVec2>) -> Item<bool> {
 	let point = point.into_element();
 	let paths = paths_from_item_attributes(&source).unwrap_or_else(|| no_paths());
 	let transform: DAffine2 = source.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -3991,23 +3868,13 @@ fn point_inside(
 
 // TODO: Return i64 instead of f64 once automatic type conversion is implemented for nodes with generic type inputs, so an integer output doesn't wall this count off from the generic math nodes.
 // TODO: (Currently automatic type conversion only works for concrete types, via the Graphene preprocessor and not the full Graphene type system.)
-/// Counts the items in a list of any type. A group or a vector item counts once however much it holds, so use **Count Points** to count a shape's anchors instead.
 #[node_macro::node(category("Data: List"), icon("NodeCount"), path(graphene_core::vector), footprint_invariant)]
-fn count(
-	_: impl Ctx,
-	/// The list to count, of any type, such as strings, numbers, or graphics.
-	content: ListDyn,
-) -> Item<f64> {
+fn count(_: impl Ctx, content: ListDyn) -> Item<f64> {
 	Item::new_from_element(content.len() as f64)
 }
 
-/// Counts the anchor points in the vector content, leaving out the handles that shape its curves. A point shared by several paths counts once, and loose points not on any path count too.
 #[node_macro::node(category("Vector: Measure"), icon("NodeCountPoints"), path(graphene_core::vector), footprint_invariant)]
-fn count_points(
-	_: impl Ctx,
-	/// The vector shape to count the anchors of, such as the output of **Scatter Points** to see how many it placed.
-	content: Item<Vector>,
-) -> Item<f64> {
+fn count_points(_: impl Ctx, content: Item<Vector>) -> Item<f64> {
 	let paths = paths_from_item_attributes(&content).unwrap_or_else(|| no_paths());
 	let count = content.element().anchor_indices(paths).len() as f64;
 
@@ -4042,13 +3909,8 @@ fn index_points(
 	Item::new_from_element(positions[index])
 }
 
-/// Measures the total length of every path in the vector content, after its transform so scaling it scales the length. Closed paths include the segment that closes them.
 #[node_macro::node(category("Vector: Measure"), icon("NodePathLength"), path(core_types::vector), footprint_invariant)]
-fn path_length(
-	_: impl Ctx,
-	/// The vector paths to measure.
-	source: Item<Vector>,
-) -> Item<f64> {
+fn path_length(_: impl Ctx, source: Item<Vector>) -> Item<f64> {
 	let paths = paths_from_item_attributes(&source).unwrap_or_else(|| no_paths());
 	let transform: DAffine2 = source.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let length = source
@@ -4063,13 +3925,8 @@ fn path_length(
 	Item::new_from_element(length)
 }
 
-/// Measures the area enclosed by the vector content's paths, in square pixels after its transform. Each path's area is signed by the direction it winds, so a hole wound opposite its outer path subtracts from it, and a whole shape wound the other way measures negative.
 #[node_macro::node(category("Vector: Measure"), icon("NodeArea"), path(core_types::vector), version(2))]
-fn area(
-	ctx: impl Ctx + CloneVarArgs + ExtractAll + InjectFootprint,
-	/// The vector shape to measure. Open paths give a result that depends on where they sit, so close them first with **Close Paths**.
-	content: impl Node<Context<'static>, Output = Item<Vector>>,
-) -> Result<Item<f64>, Interrupt> {
+fn area(ctx: impl Ctx + CloneVarArgs + ExtractAll + InjectFootprint, content: impl Node<Context<'static>, Output = Item<Vector>>) -> Result<Item<f64>, Interrupt> {
 	let new_ctx = OwnedContextImpl::from(ctx).with_footprint(Footprint::default()).into_context();
 	let vector = content.eval(&new_ctx)?;
 
@@ -4087,13 +3944,10 @@ pub enum CentroidError {
 	NoPoints,
 }
 
-/// Finds the center of mass of the vector content as a position after its transform, treating it either as a solid sheet or as a thin wire. With no area or length to weigh, it falls back to the average of the anchor points.
 #[node_macro::node(category("Vector: Measure"), icon("NodeCentroid"), path(core_types::vector), version(2))]
 fn centroid(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll + InjectFootprint,
-	/// The vector shape to balance. In Area mode, holes add to the weight rather than cutting it away, and in Length mode open paths count as though closed.
 	content: impl Node<Context<'static>, Output = Item<Vector>>,
-	/// Whether to balance the filled interior like a cutout of flat material (Area), or the outline like a bent wire (Length).
 	centroid_type: Item<CentroidType>,
 ) -> Result<Item<DVec2>, Interrupt> {
 	let centroid_type = centroid_type.into_element();

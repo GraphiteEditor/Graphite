@@ -9,14 +9,9 @@ pub use core_types::blending::{apply_blend_mode, blend_colors};
 #[node_macro::node(category("Color"), icon("NodeMixColors"), version(2))]
 fn mix_colors(
 	_: impl Ctx,
-	/// The color beneath, which shows through wherever the over color is translucent.
 	under: Item<Color>,
-	/// The color painted on top, combined with the under color by the blend mode.
-	#[expose]
-	over: Item<Color>,
-	/// How the over color combines with the under color, the same way as when stacking layers.
+	#[expose] over: Item<Color>,
 	blend_mode: Item<BlendMode>,
-	/// How strongly the over color is applied, from leaving the under color unchanged at 0% to full strength at 100%.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
