@@ -1464,10 +1464,7 @@ mod tests {
 		let mut square = Item::new_from_element(Raster::new_cpu(Image::new(4, 4, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
 		stamp_effect(&mut square, Effect::new(&shadow));
 
-		let Some(executor) = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests()) else {
-			return;
-		};
-		let desaturated = futures::executor::block_on(executor.read_back(desaturate((), square, DesaturateMethod::default().into()))).expect("the effects render");
+		let desaturated = raster_kernels::evaluate_raster_effects(desaturate((), square, DesaturateMethod::default().into()));
 
 		let shaded = desaturated.element().data.iter().filter(|pixel| pixel.a() > 0.5 && pixel.r() < 0.99).collect::<Vec<_>>();
 		assert!(!shaded.is_empty(), "the shadow was carried out");
@@ -2148,10 +2145,7 @@ mod tests {
 		use core_types::ATTR_TRANSFORM;
 		use glam::DAffine2;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
-
-		let Some(executor) = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests()) else {
-			return;
-		};
+		use raster_kernels::evaluate_raster_effects;
 
 		// A white square in the middle of a transparent image, placed one pixel per document unit, then blurred
 		let mut image = Image::new(20, 20, Color::TRANSPARENT);
@@ -2170,7 +2164,7 @@ mod tests {
 				gamma: false,
 			}),
 		);
-		let result = futures::executor::block_on(executor.read_back(super::make_opaque((), item, Item::new_from_element(100.)))).expect("the effects render");
+		let result = evaluate_raster_effects(super::make_opaque((), item, Item::new_from_element(100.)));
 
 		// Just outside the square, the blur's faint white becomes opaque white, where making it opaque first would have blurred in black
 		let transform: DAffine2 = result.attribute_cloned_or_default(ATTR_TRANSFORM);
