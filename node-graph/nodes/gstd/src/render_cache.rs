@@ -46,6 +46,8 @@ pub struct CacheKey {
 	pub zoom: u64,
 	pub rotation: u64,
 	pub for_export: bool,
+	/// Whether the render is exact, as [`RenderQuality::Full`] asks, rather than approximating far-reaching effects.
+	pub exact: bool,
 	pub for_mask: bool,
 	pub thumbnail: bool,
 	pub aligned_strokes: bool,
@@ -63,6 +65,7 @@ impl CacheKey {
 		zoom: f64,
 		rotation: f64,
 		for_export: bool,
+		exact: bool,
 		for_mask: bool,
 		thumbnail: bool,
 		aligned_strokes: bool,
@@ -88,6 +91,7 @@ impl CacheKey {
 			zoom: zoom.to_bits(),
 			rotation: quantized_rotation.to_bits(),
 			for_export,
+			exact,
 			for_mask,
 			thumbnail,
 			aligned_strokes,
@@ -397,15 +401,7 @@ fn render_output_cache(
 			));
 		}
 
-		let output = render_regions_to_buffer(
-			&viewport_bounds_device,
-			|ctx| data.eval(&ctx),
-			ctx.clone(),
-			&render_params,
-			&footprint.transform,
-			max_region_size,
-			&executor,
-		);
+		let output = render_regions_to_buffer(&viewport_bounds_device, |ctx| data.eval(&ctx), ctx.clone(), &render_params, footprint, max_region_size, &executor);
 		return match output.map(Item::new_from_element) {
 			Poll::Final(output) => finish(output, false, None),
 			Poll::Partial(output) => finish(output, true, None),
@@ -423,6 +419,7 @@ fn render_output_cache(
 		zoom,
 		rotation,
 		render_params.for_export,
+		footprint.quality == RenderQuality::Full,
 		render_params.for_mask,
 		render_params.thumbnail,
 		render_params.aligned_strokes,
@@ -443,7 +440,15 @@ fn render_output_cache(
 
 	let mut new_regions = Vec::new();
 	for missing_region in cache_query.missing_regions.iter().filter(|region| !region.tiles.is_empty()) {
-		let region = render_missing_region(missing_region, |ctx| data.eval(&ctx), ctx.clone(), &render_params, &footprint.transform, &device_origin_offset);
+		let region = render_missing_region(
+			missing_region,
+			|ctx| data.eval(&ctx),
+			ctx.clone(),
+			&render_params,
+			&footprint.transform,
+			&device_origin_offset,
+			footprint.quality,
+		);
 		match &region.output {
 			Poll::Pending => return Poll::Pending,
 			Poll::Error(error) => return Poll::Error(error.clone()),
@@ -478,6 +483,7 @@ fn render_missing_region<F>(
 	render_params: &RenderParams,
 	viewport_transform: &DAffine2,
 	viewport_origin_offset: &DVec2,
+	quality: RenderQuality,
 ) -> CachedRegion
 where
 	F: Fn(Context<'static>) -> Poll<Item<RenderOutput>>,
@@ -493,7 +499,7 @@ where
 	let region_footprint = Footprint {
 		transform: region_transform,
 		resolution: region_pixel_size,
-		quality: RenderQuality::Full,
+		quality,
 	};
 
 	let region_params = render_params.clone();
@@ -619,13 +625,14 @@ fn render_regions_to_buffer<F>(
 	render_fn: F,
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
 	render_params: &RenderParams,
-	viewport_transform: &DAffine2,
+	viewport: &Footprint,
 	max_region_size: u32,
 	executor: &WgpuExecutor,
 ) -> Poll<RenderOutput>
 where
 	F: Fn(Context<'static>) -> Poll<Item<RenderOutput>>,
 {
+	let viewport_transform = &viewport.transform;
 	let device_origin_offset = viewport_transform.translation;
 	let resolution = (viewport_bounds_device.end - viewport_bounds_device.start).round().as_uvec2();
 	let row_bytes = resolution.x as usize * BYTES_PER_PIXEL;
@@ -639,7 +646,7 @@ where
 	let mut error = None;
 
 	for region in group_into_regions(&bounds_to_tiles(viewport_bounds_device), max_region_size) {
-		let rendered = render_missing_region(&region, &render_fn, ctx.clone(), render_params, viewport_transform, &device_origin_offset);
+		let rendered = render_missing_region(&region, &render_fn, ctx.clone(), render_params, viewport_transform, &device_origin_offset, viewport.quality);
 		let output = match &rendered.output {
 			Poll::Final(output) => output,
 			Poll::Partial(output) => {

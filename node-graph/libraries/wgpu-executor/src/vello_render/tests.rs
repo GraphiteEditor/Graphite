@@ -409,7 +409,7 @@ fn render_square_with_effects_in_view(effects: Vec<graphic_types::EffectOperatio
 
 	let effects = graphic_types::Effects::from_operations(effects);
 	render_in_view(size, view, |scene| {
-		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, Some(frame), &mut draw_paint, &mut |scene| {
+		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, Some(frame), false, &mut draw_paint, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
 		});
 	})
@@ -1034,8 +1034,8 @@ fn nested_effects_groups_render_inside_out() {
 		gamma: false,
 	}]);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&shadow, 1., Some(square.inflate(12., 12.)), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
-			scene.draw_effects(&blur, 1., Some(square), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&shadow, 1., Some(square.inflate(12., 12.)), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&blur, 1., Some(square), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
 				scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
 			});
 		});
@@ -1480,7 +1480,7 @@ fn effects_groups_carry_out_adjustments_like_their_kernels_map_colors() {
 		let effects = Effects::from_operations(run.iter().cloned().map(EffectOperation::Adjustment));
 		let draw = |scene: &mut VelloSceneBuilder| {
 			let bounds = Rect::new(0., 0., size.x as f64, size.y as f64);
-			scene.draw_effects(&effects, 1., Some(bounds), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&effects, 1., Some(bounds), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
 				scene.draw_raster(raster.clone(), peniko::ImageSampler::new(), Affine::IDENTITY)
 			});
 		};
@@ -1509,7 +1509,7 @@ fn effects_groups_keep_the_empty_space_empty_when_an_adjustment_changes_alpha() 
 	let square = Rect::new(4., 4., 12., 12.);
 	let effects = Effects::from_operations([EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. })]);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&effects, 1., Some(Rect::new(0., 0., 16., 16.)), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&effects, 1., Some(Rect::new(0., 0., 16., 16.)), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::new([1., 1., 1., 0.5]), None, &square)
 		});
 	};
@@ -1746,8 +1746,8 @@ fn effects_groups_hand_on_their_results_at_more_than_8_bits() {
 	});
 	let bounds = Rect::new(0., 0., 16., 16.);
 	let draw = |scene: &mut VelloSceneBuilder| {
-		scene.draw_effects(&stretch, 1., Some(bounds), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
-			scene.draw_effects(&fade, 1., Some(bounds), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&stretch, 1., Some(bounds), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
+			scene.draw_effects(&fade, 1., Some(bounds), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
 				scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &bounds)
 			});
 		});
@@ -1789,7 +1789,7 @@ fn render_square_over_backdrop(effects: Vec<graphic_types::EffectOperation>, fil
 		if let Some(backdrop) = backdrop {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, backdrop, None, &Rect::new(0., 0., size.x as f64, size.y as f64));
 		}
-		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&effects, fill, Some(square), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, content, None, &square)
 		});
 	})
@@ -2794,7 +2794,7 @@ fn render_drawn_square_with_effects(effects: Vec<graphic_types::EffectOperation>
 	let square = Rect::new(30., 30., 80., 80.);
 	let frame = DAffine2::from_translation(glam::DVec2::splat(30.)) * DAffine2::from_scale(glam::DVec2::splat(50.));
 	let effects = graphic_types::Effects::from_operations(effects);
-	render(size, |scene| scene.draw_effects(&effects, 1., Some(square), DAffine2::IDENTITY, Some(frame), &mut |_, _| {}, &mut draw))
+	render(size, |scene| scene.draw_effects(&effects, 1., Some(square), DAffine2::IDENTITY, Some(frame), false, &mut |_, _| {}, &mut draw))
 }
 
 #[test]
@@ -2970,7 +2970,7 @@ fn shadows_in_modes_vello_lacks_blend_onto_what_lies_beneath() {
 	let backdrop = Color::from_rgb8(153, 153, 153);
 	let Some(pixels) = render(size, |scene| {
 		scene.fill(Fill::NonZero, Affine::IDENTITY, backdrop, None, &Rect::new(0., 0., 64., 64.));
-		scene.draw_effects(&effects, 1., Some(square), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+		scene.draw_effects(&effects, 1., Some(square), DAffine2::IDENTITY, None, false, &mut |_, _| {}, &mut |scene| {
 			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &square)
 		});
 	}) else {

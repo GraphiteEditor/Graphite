@@ -3,7 +3,7 @@ use core_types::blending::BlendMode;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{ATTR_EFFECTS, ATTR_GRADIENT_HUE_DIRECTION, ATTR_GRADIENT_INTERPOLATION, ATTR_GRADIENT_SPACE, Item, List};
 use core_types::transfer_curve::TransferCurve;
-use core_types::transform::Footprint;
+use core_types::transform::{Footprint, RenderQuality};
 use core_types::{
 	ATTR_OPACITY_FILL, ATTR_TRANSFORM, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, ExtractFootprint, Interrupt, LazyInput, ModifyFootprint, Node, NodeError, OwnedContextImpl,
 };
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use vector_types::vector::style::{StrokeAlign, initial_gradient_transform_for_bounding_box};
 use vector_types::{Gradient, GradientSettings};
 use wgpu_executor::WgpuPipelineCache;
-use wgpu_executor::raster_effects::{MAX_PIXELS_WITH_MARGIN, covers, evaluate_raster_effects, evaluate_raster_effects_over, resolve_raster_effects, upload_raster};
+use wgpu_executor::raster_effects::{MAX_EXACT_PIXELS_WITH_MARGIN, MAX_PIXELS_WITH_MARGIN, covers, evaluate_raster_effects, evaluate_raster_effects_over, resolve_raster_effects, upload_raster};
 use wgpu_executor::raster_kernel::adjust_raster;
 
 /// Content an effect can be carried out on. A GPU raster has the effect carried out into its pixels at once, with the same kernels the renderer uses,
@@ -141,13 +141,19 @@ impl ApplyEffect for Raster<GPU> {
 		};
 		let needed = view_bounds(&grown);
 
+		// An exact render holds more pixels before resolving them from coarser ones
+		let max_pixels = if view.quality == RenderQuality::Full {
+			MAX_EXACT_PIXELS_WITH_MARGIN
+		} else {
+			MAX_PIXELS_WITH_MARGIN
+		};
 		let pixels = grown.resolution.as_dvec2().element_product();
-		if pixels <= MAX_PIXELS_WITH_MARGIN {
+		if pixels <= max_pixels {
 			let item = content.eval(&context_over(ctx, Some(grown)))?;
 			return Ok(evaluate_raster_effects_over(stamped(item), Some(needed), pipeline)?);
 		}
 
-		let coarse = content.eval(&context_over(ctx, Some(grown.coarsened((pixels / MAX_PIXELS_WITH_MARGIN).sqrt()))))?;
+		let coarse = content.eval(&context_over(ctx, Some(grown.coarsened((pixels / max_pixels).sqrt()))))?;
 		let fine = stamped(content.eval(&context_over(ctx, Some(view)))?);
 
 		// Content that doesn't follow the view, or carries effects not yet carried out, can't be resolved from its coarse pixels

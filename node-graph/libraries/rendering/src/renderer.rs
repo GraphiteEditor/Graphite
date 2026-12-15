@@ -365,7 +365,8 @@ impl ItemCompositing<'_> {
 
 		let bounds = bounds.map(|[min, max]| kurbo::Rect::new(min.x, min.y, max.x, max.y));
 		let frame = effects.any_takes_frame().then(frame).flatten();
-		scene.draw_effects(effects, fill, bounds, paint_transform, frame, &mut draw_paint, &mut draw);
+		let exact = render_params.footprint.quality == core_types::transform::RenderQuality::Full;
+		scene.draw_effects(effects, fill, bounds, paint_transform, frame, exact, &mut draw_paint, &mut draw);
 	}
 
 	/// The opacity for content drawn without the effects group, as SVG draws content its filter can't apply to.

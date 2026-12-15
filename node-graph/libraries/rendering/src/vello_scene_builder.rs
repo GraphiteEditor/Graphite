@@ -18,6 +18,9 @@ const EFFECTS_SIZE_CLASS: u32 = 64;
 /// A fixed budget rather than one measured against the scene, so the parts of a view rendered as separate regions render their effects at the same resolution.
 const MAX_EFFECTS_PIXELS: f64 = (1 << 24) as f64;
 
+/// The most pixels an effects group rendered exactly renders across at full resolution, beyond which even it renders coarser and resolves those shown, since its memory would outgrow the GPU's.
+const MAX_EXACT_EFFECTS_PIXELS: f64 = (1 << 26) as f64;
+
 /// The most pixels the full-resolution pixels shown of an effects group rendered coarser span with the margin around them, for the effects reaching no farther than it, unless those shown alone are more.
 /// Also the most pixels the fields an effect reaching past that margin is cast over have, so a far-reaching outline costs about what the pixels shown do.
 const MAX_RESOLVED_PIXELS: f64 = (1 << 22) as f64;
@@ -518,6 +521,7 @@ impl<'a> VelloSceneBuilder<'a> {
 	/// `draw_paint` draws each of the effects' drawn paints by its index among them, `fill` fades the content but not the shadows and glows cast from it,
 	/// and `content_to_scene` places the content's own space in the space it's drawn in, which the glows' grain is fixed to.
 	/// The `frame` places the unit square on the content's bounds in its own space, carried through its transform into the space it's drawn in, for the effects relative to the content's extent.
+	/// An `exact` render, as [`core_types::transform::RenderQuality::Full`] asks for, carries out the effects at full resolution wherever their memory allows, rather than coarser wherever they reach far past what's shown.
 	#[expect(clippy::too_many_arguments)]
 	pub fn draw_effects(
 		&mut self,
@@ -526,6 +530,7 @@ impl<'a> VelloSceneBuilder<'a> {
 		bounds: Option<Rect>,
 		content_to_scene: glam::DAffine2,
 		frame: Option<glam::DAffine2>,
+		exact: bool,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) {
@@ -585,7 +590,8 @@ impl<'a> VelloSceneBuilder<'a> {
 		// A region too large for one texture, or with too many pixels, renders at a lower resolution.
 		// Its size rounds up to a size class so a group that moves between renders keeps reusing the same textures.
 		let max_size = self.max_texture_size.min(u16::MAX as u32);
-		let resolution_over = |region: Rect| (max_size as f64 / region.width().max(region.height())).min((MAX_EFFECTS_PIXELS / region.area()).sqrt()).min(1.);
+		let max_pixels = if exact { MAX_EXACT_EFFECTS_PIXELS } else { MAX_EFFECTS_PIXELS };
+		let resolution_over = |region: Rect| (max_size as f64 / region.width().max(region.height())).min((max_pixels / region.area()).sqrt()).min(1.);
 		let view = self.view;
 		let grid_over = |region: Rect, resolution: f64| {
 			let size_along = |length: f64| ((length * resolution).ceil() as u32).next_multiple_of(EFFECTS_SIZE_CLASS).min(max_size);
@@ -607,11 +613,12 @@ impl<'a> VelloSceneBuilder<'a> {
 		// The blurs and shadows that make the region so large hide its lower resolution, but the content's own edges and anything else sharp would show it,
 		// so the pixels shown are resolved at full resolution too, with a margin of the content around them for the effects reaching no farther, as wide as the budget allows up to a fixed width.
 		// So are those of a region reaching far past them, like the strip a pan uncovers beside effects reaching far, which would otherwise render all they reach at full resolution.
+		// An exact render renders those at full resolution instead, as far as its budget allows.
 		let (width, height) = (visible.width(), visible.height());
 		let margin = (((width - height).powi(2) + 4. * MAX_RESOLVED_PIXELS).sqrt() - (width + height)) / 4.;
 		let margin = margin.min((max_size as f64 - width.max(height)) / 2.).clamp(0., reach.min(RESOLVED_MARGIN)).floor();
 		let shown = visible.inflate(margin, margin).intersect(region).expand();
-		let far_reaching = region.area() > FAR_REACHING_REGION * shown.area();
+		let far_reaching = !exact && region.area() > FAR_REACHING_REGION * shown.area();
 		let resolve = ((resolution < 1. || far_reaching) && width > 0. && height > 0.).then(|| {
 			let resolution = resolution_over(shown);
 			(

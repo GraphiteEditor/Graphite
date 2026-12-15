@@ -144,7 +144,7 @@ impl TransformMut for Footprint {
 #[derive(Debug, Clone, Copy, dyn_any::DynAny, PartialEq, graphene_hash::CacheHash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum RenderQuality {
-	/// Low quality, fast rendering
+	/// Fast rendering that may approximate, like carrying out effects reaching far past what's shown at a lower resolution. What views render.
 	Preview,
 	/// Ensure that the render is available with at least the specified quality
 	/// A value of 0.5 means that the render is available with at least 50% of the final image resolution
@@ -152,7 +152,7 @@ pub enum RenderQuality {
 	/// Flip a coin to decide if the render should be available with the current quality or done at full quality
 	/// This should be used to gradually update the render quality of a cached node
 	Probability(f32),
-	/// Render at full quality
+	/// Exact rendering, with every effect carried out at the output's resolution wherever the memory it takes allows. What exports render.
 	Full,
 }
 #[derive(Debug, Clone, Copy, dyn_any::DynAny, PartialEq, graphene_hash::CacheHash)]
@@ -176,7 +176,7 @@ impl Footprint {
 	pub const DEFAULT: Self = Self {
 		transform: DAffine2::IDENTITY,
 		resolution: UVec2::ONE,
-		quality: RenderQuality::Full,
+		quality: RenderQuality::Preview,
 	};
 
 	pub const MAX_UNION_RESOLUTION: u32 = 8192;
@@ -187,7 +187,7 @@ impl Footprint {
 			translation: DVec2::ZERO,
 		},
 		resolution: UVec2::ZERO,
-		quality: RenderQuality::Full,
+		quality: RenderQuality::Preview,
 	};
 
 	pub fn from_bounds(bounds: [DVec2; 2], quality: RenderQuality) -> Self {
@@ -277,7 +277,7 @@ impl Footprint {
 	pub fn union(views: impl IntoIterator<Item = Footprint>) -> Option<Footprint> {
 		let mut bounds: Option<AxisAlignedBbox> = None;
 		let mut density = 0_f64;
-		let mut quality = RenderQuality::Full;
+		let mut quality = RenderQuality::Preview;
 		for view in views {
 			if view.transform.matrix2.determinant() == 0. {
 				continue;
@@ -286,7 +286,10 @@ impl Footprint {
 			let view_bounds = view.viewport_bounds_in_local_space();
 			bounds = Some(bounds.map_or(view_bounds.clone(), |bounds| bounds.union(&view_bounds)));
 			density = density.max(view.scale().max_element());
-			quality = view.quality;
+			// Exact if any view asks for it
+			if quality != RenderQuality::Full {
+				quality = view.quality;
+			}
 		}
 
 		let bounds = bounds?;
@@ -394,6 +397,21 @@ mod tests {
 
 		assert!((footprint.scale().x - 4.).abs() < 1e-9);
 		assert_eq!(footprint.resolution, UVec2::new(400, 400));
+	}
+
+	#[test]
+	fn union_renders_exactly_if_any_view_does() {
+		let exact = Footprint {
+			quality: RenderQuality::Full,
+			..view(100, 100)
+		};
+		let shifted = |footprint: Footprint| Footprint {
+			transform: DAffine2::from_translation(DVec2::new(50., 0.)),
+			..footprint
+		};
+
+		assert_eq!(Footprint::union([view(100, 100), shifted(view(100, 100))]).map(|union| union.quality), Some(RenderQuality::Preview));
+		assert_eq!(Footprint::union([exact, shifted(view(100, 100))]).map(|union| union.quality), Some(RenderQuality::Full));
 	}
 
 	#[test]

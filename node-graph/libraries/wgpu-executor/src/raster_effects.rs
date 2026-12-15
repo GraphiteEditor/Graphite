@@ -39,6 +39,9 @@ pub const NEGLIGIBLE_LENGTH: f64 = 0.01;
 /// The most pixels a raster may grow to with the margin its effects cast into, beyond which the margin is cut short.
 pub const MAX_PIXELS_WITH_MARGIN: f64 = (1 << 24) as f64;
 
+/// The most pixels a raster rendered exactly, as [`core_types::transform::RenderQuality::Full`] asks for, may grow to with the margin its effects cast into, beyond which even it resolves them from coarser pixels.
+pub const MAX_EXACT_PIXELS_WITH_MARGIN: f64 = (1 << 26) as f64;
+
 /// The most pixels the fields of a shadow, glow, or outline reaching past the pixels resolved are cast over, as many as a view's, so a far-reaching outline costs about what the view does.
 const MAX_FIELD_PIXELS: f64 = (1 << 22) as f64;
 

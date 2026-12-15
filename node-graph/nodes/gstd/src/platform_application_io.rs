@@ -4,7 +4,7 @@ use core_types::color::SRGBA8;
 use core_types::list::{Item, List};
 use core_types::math::bbox::Bbox;
 use core_types::ops::ConvertAsync;
-use core_types::transform::Footprint;
+use core_types::transform::{Footprint, RenderQuality};
 use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM};
 use glam::{DAffine2, UVec2};
 pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId};
@@ -265,7 +265,12 @@ async fn rasterize_with_vello(data: List<Graphic>, footprint: Footprint, executo
 	let aabb = Bbox::from_transform(footprint.transform).to_axis_aligned_bbox();
 	let view = DAffine2::from_scale(resolution.as_dvec2() / aabb.size()) * DAffine2::from_translation(-aabb.start);
 	let render_params = RenderParams {
-		footprint: Footprint { transform: view, ..footprint },
+		// What it renders is kept like an export, so it renders as exactly
+		footprint: Footprint {
+			transform: view,
+			quality: RenderQuality::Full,
+			..footprint
+		},
 		render_output_type: rendering::RenderOutputType::Vello,
 		for_export: true,
 		..Default::default()

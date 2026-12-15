@@ -1,6 +1,6 @@
 use core_types::list::{Item, List};
 use core_types::ops::ConvertAsync;
-use core_types::transform::{Footprint, Transform};
+use core_types::transform::{Footprint, RenderQuality, Transform};
 use core_types::{CloneVarArgs, ExtractAll, ExtractVarArgs, InjectAnimationTime, InjectFootprint, InjectPointerPosition, InjectRealTime, InjectVarArgs};
 use core_types::{Color, Context, Ctx, ExtractFootprint, Interrupt, NodeError, OwnedContextImpl, WasmNotSend};
 use graph_craft::document::value::{RenderOutput, RenderOutputType};
@@ -171,6 +171,8 @@ fn create_context(
 	let logical_viewport = render_config.viewport;
 	let footprint = Footprint {
 		transform: glam::DAffine2::from_scale(glam::DVec2::splat(render_config.scale)) * logical_viewport.transform,
+		// Exports render exactly, views as fast as their approximations allow
+		quality: if render_config.for_export { RenderQuality::Full } else { logical_viewport.quality },
 		..logical_viewport
 	};
 
