@@ -63,6 +63,7 @@ fn texel_between(texture: texture_2d<f32>, pixel: vec2<i32>, offset: vec2<f32>) 
 
 // A bevel's surface in units of its span at `offset` from `pixel`, from its height (`source`, centered on the edge) reshaped by the contour, if `taps[1].x` is 1, then sunk by the texture's gray.
 // The contour, a row in `secondary`, spans the range `taps[0].y` down from an inner bevel's top (`taps[0].x` 0), up from an outer bevel's foot (1), or an emboss's whole slope (2), continued past its ends along the slopes `taps[0].zw`.
+// It spans the slope the style lights, which starts at `taps[2].x` of the height and takes up `taps[2].y` of it, and its result is mapped back across that slope.
 // The texture is the premultiplied `content`, sinking the surface by its gray times `taps[1].z`.
 fn bevel_surface_at(pixel: vec2<i32>, offset: vec2<f32>) -> f32 {
 	let height = texel_between(source, pixel, offset).r + 0.5;
@@ -70,21 +71,27 @@ fn bevel_surface_at(pixel: vec2<i32>, offset: vec2<f32>) -> f32 {
 
 	let shape = parameters.taps[0];
 	if parameters.taps[1].x > 0.5 {
-		var input = height;
+		let foot = parameters.taps[2].x;
+		let band = parameters.taps[2].y;
+		let slope = (height - foot) / band;
+
+		var input = slope;
 		if shape.x < 0.5 {
-			input = 1. - (1. - height) / shape.y;
+			input = 1. - (1. - slope) / shape.y;
 		} else if shape.x < 1.5 {
-			input = height / shape.y;
+			input = slope / shape.y;
 		}
 
 		let last = i32(textureDimensions(secondary).x) - 1;
+		var shaped = 0.;
 		if input < 0. {
-			surface = textureLoad(secondary, vec2<i32>(0, 0), 0).r + shape.z * input;
+			shaped = textureLoad(secondary, vec2<i32>(0, 0), 0).r + shape.z * input;
 		} else if input > 1. {
-			surface = textureLoad(secondary, vec2<i32>(last, 0), 0).r + shape.w * (input - 1.);
+			shaped = textureLoad(secondary, vec2<i32>(last, 0), 0).r + shape.w * (input - 1.);
 		} else {
-			surface = curve_lookup(secondary, input).r;
+			shaped = curve_lookup(secondary, input).r;
 		}
+		surface = foot + band * shaped;
 	}
 
 	if parameters.taps[1].z == 0. {
