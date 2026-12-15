@@ -1887,8 +1887,9 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 
 				// A redirect dot is part of the wire it bends, so it's shaken out only along with a wire running between two shaken nodes, and otherwise stays in its wire
 				let all_selected_nodes = network_interface
-					.selection_with_bridging_dots(all_selected_nodes.into_iter().collect(), selection_network_path)
+					.selection_with_bridging_dots(all_selected_nodes.iter().copied().collect(), selection_network_path)
 					.into_iter()
+					.filter(|node_id| all_selected_nodes.contains(node_id) || network_interface.is_drawn(node_id, selection_network_path))
 					.collect::<HashSet<_>>();
 
 				for selected_node in &all_selected_nodes {
