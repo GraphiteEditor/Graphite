@@ -44,11 +44,20 @@ pub enum Environment {
 pub struct DocumentHandle(Arc<DocumentId>);
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("Compile error {kind:?} at node path {path:?} with identifier {identifier:?}")]
+#[error("{kind} at node path {}{}", node_path(.path), identifier_suffix(.identifier.as_deref()))]
 pub struct LocatedError {
 	pub path: Vec<NodeId>,
 	pub identifier: Option<String>,
 	pub kind: CompileErrorKind,
+}
+
+fn node_path(path: &[NodeId]) -> String {
+	let segments: Vec<String> = path.iter().map(ToString::to_string).collect();
+	segments.join("/")
+}
+
+fn identifier_suffix(identifier: Option<&str>) -> String {
+	identifier.map_or_default(|identifier| format!(" ({identifier})"))
 }
 
 #[derive(Debug, thiserror::Error)]

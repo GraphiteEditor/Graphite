@@ -6,20 +6,33 @@ use crate::types::TypeHandle;
 use std::any::Any;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CompileErrorKind {
+	#[error("Node {node} does not exist")]
 	MissingNode { node: NodeId },
+	#[error("The network does not exist")]
 	MissingNetwork,
+	#[error("The value is missing")]
 	MissingValue,
+	#[error("The node has no output {output}")]
 	MissingOutput { output: u32 },
+	#[error("The network has no import {index}")]
 	MissingImport { index: u32 },
+	#[error("The linked document is not available")]
 	MissingLink,
+	#[error("No scope injection provides the requested key")]
 	UnresolvedScope,
+	#[error("No implementation accepts the input types")]
 	NoImplementation,
+	#[error("Several implementations accept the input types equally well")]
 	AmbiguousImplementation,
+	#[error("The registry has no implementation of the context nullification nodes")]
 	NoNullificationImplementation,
+	#[error("Input {index} must be a constant")]
 	NonConstantInput { index: u32 },
+	#[error("The node depends on context data it must not read")]
 	ForbiddenContextRead,
+	#[error("The node depends on its own output")]
 	Cycle,
 }
 

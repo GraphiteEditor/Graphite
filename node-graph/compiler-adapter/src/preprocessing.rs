@@ -54,11 +54,11 @@ fn memoized(identifier: &str, input_count: u32, call_argument: &Type, outputs: O
 
 	Subnetwork::build(|network| {
 		let wrapped = network.node(identifier, type_handle(call_argument), network.imports(input_count));
-		let cached = network.node(memoize::IDENTIFIER.as_str(), context, [wrapped.into()]);
+		let cached = network.node(memoize::IDENTIFIER.as_str(), context, [wrapped]);
 
 		let primary: Option<InputDescription> = outputs.is_none_or(DestructureMetadata::hidden_primary_output).then_some(cached.into());
 		let fields = outputs.iter().flat_map(|outputs| &outputs.fields);
-		let extracted: Vec<InputDescription> = fields.map(|field| network.node(field.extractor.as_str(), context, [cached.into()]).into()).collect();
+		let extracted: Vec<InputDescription> = fields.map(|field| network.node(field.extractor.as_str(), context, [cached]).into()).collect();
 		primary.into_iter().chain(extracted)
 	})
 }

@@ -16,6 +16,12 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IrNodeId(u32);
 
+impl std::fmt::Display for IrNodeId {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		self.0.fmt(formatter)
+	}
+}
+
 impl IrNodeId {
 	pub(crate) fn index(self) -> usize {
 		self.0 as usize

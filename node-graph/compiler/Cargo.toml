@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 graphene-compiler-interface = { workspace = true }
 rustc-hash = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

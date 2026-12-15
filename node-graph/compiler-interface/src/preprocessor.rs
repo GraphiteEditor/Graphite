@@ -12,9 +12,9 @@ pub struct Subnetwork {
 }
 
 impl Subnetwork {
-	pub fn build<Exports: IntoIterator<Item = InputDescription>>(define: impl FnOnce(&mut SubnetworkBuilder) -> Exports) -> Self {
+	pub fn build<Exports: IntoIterator<Item: Into<InputDescription>>>(define: impl FnOnce(&mut SubnetworkBuilder) -> Exports) -> Self {
 		let mut builder = SubnetworkBuilder { nodes: Vec::new() };
-		let exports = define(&mut builder).into_iter().collect();
+		let exports = define(&mut builder).into_iter().map(Into::into).collect();
 
 		Self { nodes: builder.nodes, exports }
 	}
@@ -25,11 +25,11 @@ pub struct SubnetworkBuilder {
 }
 
 impl SubnetworkBuilder {
-	pub fn node(&mut self, identifier: &str, call_argument: TypeHandle, inputs: impl IntoIterator<Item = InputDescription>) -> SubnetworkNode {
+	pub fn node(&mut self, identifier: &str, call_argument: TypeHandle, inputs: impl IntoIterator<Item: Into<InputDescription>>) -> SubnetworkNode {
 		let id = NodeId(self.nodes.len() as u64);
 		self.nodes.push(NodeDescription {
 			implementation: ImplementationDescription::ProtoNode(identifier.to_string()),
-			inputs: inputs.into_iter().collect(),
+			inputs: inputs.into_iter().map(Into::into).collect(),
 			call_argument,
 			visible: true,
 			compile_metadata: CompileMetadataDescription::default(),

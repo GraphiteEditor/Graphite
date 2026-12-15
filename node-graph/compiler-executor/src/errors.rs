@@ -2,13 +2,13 @@ use graphene_compiler::ir::IrNodeId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BuildError {
-	#[error("No constructor is registered for node {0:?}")]
+	#[error("No constructor is registered for IR node {0}")]
 	MissingConstructor(IrNodeId),
-	#[error("Input node {0:?} is not built")]
+	#[error("Input IR node {0} is not built")]
 	MissingInput(IrNodeId),
-	#[error("The value of node {0:?} is missing")]
+	#[error("The value of IR node {0} is missing")]
 	MissingValue(IrNodeId),
-	#[error("The value of node {0:?} is not supported")]
+	#[error("The value of IR node {0} is not supported")]
 	UnsupportedValue(IrNodeId),
 }
 
@@ -16,7 +16,7 @@ pub enum BuildError {
 pub enum ExecutionError {
 	#[error("The document is not compiled")]
 	Uncompiled,
-	#[error("Node {0:?} is not built")]
+	#[error("IR node {0} is not built")]
 	NotBuilt(IrNodeId),
 	#[error("The output is not a tagged value: {0}")]
 	UntaggedOutput(String),
