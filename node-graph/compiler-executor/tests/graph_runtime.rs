@@ -6,9 +6,10 @@ use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput,
 use graph_craft::runtime_delta::RuntimeDelta;
 use graph_craft::{item, list};
 use graphene_compiler::compile::CompileErrorKind;
-use graphene_compiler::description::InputDescription;
+use graphene_compiler::content_hash::ContentHash;
+use graphene_compiler::description::{InputDescription, ValueDescription};
 use graphene_compiler::ids::{NetworkLocation, NodeId};
-use graphene_compiler_adapter::value_input;
+use graphene_compiler_adapter::{type_handle, value_input};
 use graphene_compiler_executor::{ApplyError, DocumentHandle, Environment, GraphRuntime, HostValues, InstanceKey, UpdateError};
 use graphene_std::math_nodes::add;
 use graphene_std::memo::memoize;
@@ -531,7 +532,7 @@ fn a_removed_node_sharing_its_expansion_has_its_types_removed() {
 	graph.apply_deltas(&document, &deltas).expect("the document was imported");
 	graph.update();
 
-	let removed = graph.take_type_deltas().map(|delta| delta.remove).unwrap_or_default();
+	let removed = graph.take_type_deltas().map_or_default(|delta| delta.remove);
 	assert_eq!(removed, [vec![DocumentNodeId(1)].into_boxed_slice()]);
 }
 
@@ -705,4 +706,43 @@ fn a_value_edit_of_an_unshared_instance_updates_it_in_place() {
 
 	assert!(context_at(&graph, &document, 0).is_some_and(|kept| same_context(&kept, &context)));
 	assert_eq!(result(&graph, &document), sum(12.));
+}
+
+fn unreadable_number() -> InputDescription {
+	InputDescription::Value(ValueDescription {
+		ty: type_handle(&TaggedValue::Number(0.).ty()),
+		hash: ContentHash::of(&"unreadable"),
+		payload: Arc::new(1_f64),
+		constant: None,
+	})
+}
+
+fn shared_keys_after_a_failed_edit(valid_index: u32, unreadable_index: u32) -> (Vec<u32>, Poll<TaggedValue>) {
+	let mut graph = graph_runtime();
+	let [edited, kept] = [summing(&mut graph, 2., 3.), summing(&mut graph, 2., 3.)];
+	graph.update();
+
+	graph
+		.edit_document(&edited, |sink| {
+			sink.set_input(NetworkLocation::Root, NodeId(0), valid_index, value_input(TaggedValue::Number(10.)))?;
+			sink.set_input(NetworkLocation::Root, NodeId(0), unreadable_index, unreadable_number())
+		})
+		.expect("the inputs exist");
+	graph.update();
+	assert!(matches!(graph.status(&edited), Some(Err(UpdateError::Build(_)))));
+
+	let add = graph.output_at(&kept, &[NodeId(0)], 0).expect("the add node is compiled");
+	let nodes = std::iter::once(add).chain(graph.inputs(add).iter().copied()).collect::<Vec<_>>();
+	let users = nodes.iter().map(|&node| graph.users(graph.key(&kept, node).expect("the node is built"))).collect();
+	(users, result(&graph, &kept))
+}
+
+#[test]
+fn a_build_error_in_an_edited_cone_releases_only_its_own_users_of_shared_instances() {
+	for (valid_index, unreadable_index) in [(0, 1), (1, 0)] {
+		let (users, kept_result) = shared_keys_after_a_failed_edit(valid_index, unreadable_index);
+
+		assert_eq!(users, [1, 1, 1]);
+		assert_eq!(kept_result, sum(5.));
+	}
 }

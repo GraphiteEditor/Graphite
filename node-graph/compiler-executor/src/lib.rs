@@ -25,7 +25,8 @@ use graphene_compiler_adapter::{ImportRules, RuntimeTypes, reflected_source_id, 
 use interpreted_executor::dynamic_executor::{ObservedNode, SharedObservedNode};
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::hash::Hash;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
@@ -288,8 +289,8 @@ impl Executor {
 		Ok(())
 	}
 
-	fn changed_parameters(&self, documents: &impl DocumentSnapshots) -> BTreeSet<IrNodeId> {
-		let mut changed = BTreeSet::new();
+	fn changed_parameters(&self, documents: &impl DocumentSnapshots) -> Vec<IrNodeId> {
+		let mut changed = Vec::new();
 		for (&document, &seen) in &self.seen_values {
 			let snapshot = documents.snapshot(document);
 			let cells: Option<Vec<ValueCell>> = snapshot
@@ -305,59 +306,84 @@ impl Executor {
 		changed
 	}
 
-	fn propagate(&mut self, changed: BTreeSet<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
+	fn propagate(&mut self, changed: Vec<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots, pool: &mut InstancePool) -> Result<(), BuildError> {
 		let cone = self.rekeyed_cone(changed, compiled, documents)?;
-
-		let exclusive: Vec<Rekeyed> = cone.iter().copied().filter(|rekeyed| pool.users(rekeyed.previous_key) == 1).collect();
-		let mut taken: FxHashMap<IrNodeId, PooledInstance> = exclusive.into_iter().filter_map(|rekeyed| Some((rekeyed.node, pool.take(rekeyed.previous_key)?))).collect();
+		let mut taken: Vec<Option<PooledInstance>> = cone
+			.iter()
+			.map(|rekeyed| if pool.users(rekeyed.previous_key) == 1 { pool.take(rekeyed.previous_key) } else { None })
+			.collect();
 
 		let mut replaced = FxHashSet::default();
-		for rekeyed in cone {
+		for (position, &rekeyed) in cone.iter().enumerate() {
 			let Rekeyed { node, previous_key, key } = rekeyed;
+			let pooled = taken[position].take();
+			let was_taken = pooled.is_some();
 
-			match self.move_to_key(rekeyed, taken.remove(&node), &replaced, compiled, documents, pool) {
+			match self.move_to_key(rekeyed, pooled, &replaced, compiled, documents, pool) {
 				Ok(true) => {
 					replaced.insert(node);
 				}
 				Ok(false) => {}
 				Err(error) => {
-					self.detach(taken.into_keys().chain([node]));
+					let unmoved = taken[position + 1..].iter().map(Option::is_some);
+					self.abandon(&cone[position..], std::iter::once(was_taken).chain(unmoved));
 					return Err(error);
 				}
 			}
 
 			self.unindex_key(previous_key, node);
 			self.nodes_by_key.entry(key).or_default().push(node);
-			if let Some(entry) = self.entries.get_mut(&node) {
-				entry.key = key;
-			}
 		}
 		Ok(())
 	}
 
-	fn rekeyed_cone(&self, mut pending: BTreeSet<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots) -> Result<Vec<Rekeyed>, BuildError> {
-		let mut new_keys = FxHashMap::default();
+	fn rekeyed_cone(&mut self, changed: Vec<IrNodeId>, compiled: &CompiledGraph, documents: &impl DocumentSnapshots) -> Result<Vec<Rekeyed>, BuildError> {
+		let mut pending: BinaryHeap<Reverse<IrNodeId>> = changed.into_iter().map(Reverse).collect();
+		let mut previous_pop = None;
 		let mut cone = Vec::new();
 
-		while let Some(node) = pending.pop_first() {
+		while let Some(Reverse(node)) = pending.pop() {
+			if previous_pop.replace(node) == Some(node) {
+				continue;
+			}
 			let Some(previous_key) = self.key(node) else { continue };
-			let key_of = |input| new_keys.get(&input).copied().or_else(|| self.key(input));
-			let key = match instance_key(compiled, documents, node, key_of) {
+			let key = match instance_key(compiled, documents, node, |input| self.key(input)) {
 				Ok(key) => key,
 				Err(BuildError::MissingValue(_)) => continue,
-				Err(error) => return Err(error),
+				Err(error) => {
+					self.restore_keys(&cone);
+					return Err(error);
+				}
 			};
 			if key == previous_key {
 				continue;
 			}
 
-			new_keys.insert(node, key);
 			cone.push(Rekeyed { node, previous_key, key });
-			if let Some(entry) = self.entries.get(&node) {
-				pending.extend(entry.consumers.iter().copied());
+			if let Some(entry) = self.entries.get_mut(&node) {
+				entry.key = key;
+				pending.extend(entry.consumers.iter().copied().map(Reverse));
 			}
 		}
 		Ok(cone)
+	}
+
+	fn restore_keys(&mut self, cone: &[Rekeyed]) {
+		for rekeyed in cone {
+			if let Some(entry) = self.entries.get_mut(&rekeyed.node) {
+				entry.key = rekeyed.previous_key;
+			}
+		}
+	}
+
+	fn abandon(&mut self, unmoved: &[Rekeyed], taken: impl Iterator<Item = bool>) {
+		for (&rekeyed, was_taken) in unmoved.iter().zip(taken) {
+			if was_taken {
+				self.detach(rekeyed.node, rekeyed.previous_key);
+			} else {
+				self.restore_keys(&[rekeyed]);
+			}
+		}
 	}
 
 	fn move_to_key(
@@ -401,18 +427,16 @@ impl Executor {
 		entry.built = built;
 	}
 
-	fn detach(&mut self, nodes: impl IntoIterator<Item = IrNodeId>) {
-		for node in nodes {
-			let Some(entry) = self.entries.remove(&node) else { continue };
-			self.record_removed(node);
+	fn detach(&mut self, node: IrNodeId, indexed_key: InstanceKey) {
+		let Some(entry) = self.entries.remove(&node) else { return };
+		self.record_removed(node);
 
-			self.unindex_key(entry.key, node);
-			self.released.push(Released {
-				built: entry.built,
-				key: None,
-				instance: entry.instance,
-			});
-		}
+		self.unindex_key(indexed_key, node);
+		self.released.push(Released {
+			built: entry.built,
+			key: None,
+			instance: entry.instance,
+		});
 	}
 
 	fn record_removed(&mut self, node: IrNodeId) {
