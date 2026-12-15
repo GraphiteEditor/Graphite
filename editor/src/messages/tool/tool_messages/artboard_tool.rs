@@ -46,7 +46,7 @@ impl ToolMetadata for ArtboardTool {
 		"Artboard Tool".into()
 	}
 	fn tooltip_description(&self) -> String {
-		"Draws and arranges artboards, the frames that each crop their contents and can be exported on their own. Drag on empty canvas to make one, drag inside one to move it with its contents, or drag its edges to resize it.".into()
+		"Draws and arranges artboards, the pages that frame and contain your artwork, each exportable on its own. Drag on empty canvas to make one, inside one to move it with its content, or on its edges to resize it.".into()
 	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Artboard

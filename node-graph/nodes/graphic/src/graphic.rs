@@ -1162,7 +1162,7 @@ fn has_gpu_raster(graphic: &Graphic) -> bool {
 #[node_macro::node(category("Graphic"), icon("NodeFlattenRaster"))]
 fn flatten_raster(
 	_: impl Ctx,
-	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Brush strokes and other GPU rasters can't be flattened yet, so they're left out with a warning.
+	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Known issue: brush strokes and other GPU rasters are left out with a warning.
 	content: List<Graphic>,
 ) -> Result<List<Raster<CPU>>, (List<Raster<CPU>>, FlattenRasterError)> {
 	let has_gpu_rasters = content.iter_element_values().any(has_gpu_raster);

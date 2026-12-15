@@ -4036,12 +4036,18 @@ impl DocumentMessageHandler {
 		let mut widgets = vec![
 			IconButton::new("PlaybackToStart", 24)
 				.tooltip_label("Restart Animation")
+				.tooltip_description("Rewinds to the start. Playback carries on from there if already running.")
 				.tooltip_shortcut(action_shortcut!(AnimationMessageDiscriminant::RestartAnimation))
 				.on_update(|_| AnimationMessage::RestartAnimation.into())
 				.disabled(time == Duration::ZERO)
 				.widget_instance(),
 			IconButton::new(if animation_is_playing { "PlaybackPause" } else { "PlaybackPlay" }, 24)
 				.tooltip_label(if animation_is_playing { "Pause Animation" } else { "Play Animation" })
+				.tooltip_description(if animation_is_playing {
+					"Freezes the animation at the current moment."
+				} else {
+					"Runs time forward so animated parts of the artwork move."
+				})
 				.tooltip_shortcut(action_shortcut!(AnimationMessageDiscriminant::ToggleLivePreview))
 				.on_update(|_| AnimationMessage::ToggleLivePreview.into())
 				.widget_instance(),
@@ -4049,6 +4055,7 @@ impl DocumentMessageHandler {
 			CheckboxInput::new(self.overlays_visibility_settings.all)
 				.icon("Overlays")
 				.tooltip_label("Overlays")
+				.tooltip_description("Shows the guides that tools draw over the canvas, like selection outlines, handles, and measurements.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleOverlaysVisibility))
 				.on_update(|optional_input: &CheckboxInput| {
 					DocumentMessage::SetOverlaysVisibility {
@@ -4063,6 +4070,7 @@ impl DocumentMessageHandler {
 			CheckboxInput::new(self.snapping_state.snapping_enabled)
 				.icon("Snapping")
 				.tooltip_label("Snapping")
+				.tooltip_description("Lets tools align what you draw or drag to nearby points, edges, and other geometry.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSnapping))
 				.on_update(move |optional_input: &CheckboxInput| {
 					DocumentMessage::SetSnapping {
@@ -4077,6 +4085,7 @@ impl DocumentMessageHandler {
 			CheckboxInput::new(self.snapping_state.grid_visible)
 				.icon("Grid")
 				.tooltip_label("Grid")
+				.tooltip_description("Shows a grid over the canvas. Snapping to it is toggled separately in the snapping options.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleGridVisibility))
 				.on_update(|optional_input: &CheckboxInput| DocumentMessage::GridVisibility { visible: optional_input.checked }.into())
 				.widget_instance(),
@@ -4091,6 +4100,7 @@ impl DocumentMessageHandler {
 					RadioEntryData::new("Normal")
 						.icon("RenderModeNormal")
 						.tooltip_label("Render Mode: Normal")
+						.tooltip_description("Renders the artwork as it normally appears, sharp at any zoom level.")
 						.on_update(|_| DocumentMessage::SetRenderMode { render_mode: RenderMode::Normal }.into()),
 					RadioEntryData::new("Outline")
 						.icon("RenderModeOutline")
@@ -4110,7 +4120,7 @@ impl DocumentMessageHandler {
 					RadioEntryData::new("SvgPreview")
 						.icon("RenderModeSvg")
 						.tooltip_label("Render Mode: SVG Preview")
-						.tooltip_description("Renders a preview of how the artwork would look when exported as an SVG file.")
+						.tooltip_description("Renders a live preview of how the artwork would look when exported as an SVG file.")
 						.on_update(|_| DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }.into()),
 				];
 				RadioInput::new(entries).selected_index(Some(self.render_mode as u32)).narrow(true).widget_instance()
@@ -4128,6 +4138,11 @@ impl DocumentMessageHandler {
 				.icon(if self.graph_view_overlay_open { "GraphViewOpen" } else { "GraphViewClosed" })
 				.hover_icon(if self.graph_view_overlay_open { "GraphViewClosed" } else { "GraphViewOpen" })
 				.tooltip_label(if self.graph_view_overlay_open { "Hide Node Graph" } else { "Show Node Graph" })
+				.tooltip_description(if self.graph_view_overlay_open {
+					"Returns to the canvas."
+				} else {
+					"Displays the full recipe the artwork is built from, a more technical view of what the Layers panel shows that reveals the shared relationships between layers and operations."
+				})
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::GraphViewOverlayToggle))
 				.on_update(move |_| DocumentMessage::GraphViewOverlayToggle.into())
 				.widget_instance(),
@@ -4729,6 +4744,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			TextButton::new("")
 				.icon("ZoomOut")
 				.tooltip_label("Zoom Out")
+				.tooltip_description("Steps down to the next preset zoom level, around the center of the view.")
 				.tooltip_shortcut(action_shortcut!(NavigationMessageDiscriminant::CanvasZoomDecrease))
 				.sizing(column)
 				.on_update(|_| NavigationMessage::CanvasZoomDecrease { center_on_mouse: false }.into())
@@ -4737,6 +4753,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			TextButton::new("")
 				.icon("ZoomIn")
 				.tooltip_label("Zoom In")
+				.tooltip_description("Steps up to the next preset zoom level, around the center of the view.")
 				.tooltip_shortcut(action_shortcut!(NavigationMessageDiscriminant::CanvasZoomIncrease))
 				.sizing(column)
 				.on_update(|_| NavigationMessage::CanvasZoomIncrease { center_on_mouse: false }.into())
@@ -4744,6 +4761,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			TextButton::new("100%")
 				.tooltip_label("Zoom to 100%")
+				.tooltip_description("Shows the content at its actual size, around the center of the view.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ZoomCanvasTo100Percent))
 				.sizing(column)
 				.on_update(|_| DocumentMessage::ZoomCanvasTo100Percent.into())
@@ -4751,6 +4769,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			TextButton::new("200%")
 				.tooltip_label("Zoom to 200%")
+				.tooltip_description("Shows the content at twice its actual size, around the center of the view.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ZoomCanvasTo200Percent))
 				.sizing(column)
 				.on_update(|_| DocumentMessage::ZoomCanvasTo200Percent.into())
@@ -4781,6 +4800,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			TextButton::new("")
 				.icon("TiltReset")
 				.tooltip_label("Reset Tilt")
+				.tooltip_description("Straightens the view back to 0°, keeping any flip.")
 				.tooltip_shortcut(action_shortcut!(NavigationMessageDiscriminant::CanvasTiltSet))
 				.sizing(column)
 				.disabled(!tilted)
@@ -4792,7 +4812,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 				.emphasized(ptz.flip)
 				.tooltip_label(if ptz.flip { "Unflip Canvas" } else { "Flip Canvas" })
 				.tooltip_description(if ptz.flip {
-					"Flip the canvas back to its standard orientation."
+					"Returns the view to its standard orientation, without changing the artwork."
 				} else {
 					"Mirrors the view horizontally without changing the artwork."
 				})

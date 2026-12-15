@@ -147,7 +147,7 @@ impl ToolMetadata for PenTool {
 		"Pen Tool".into()
 	}
 	fn tooltip_description(&self) -> String {
-		"Draws paths point by point with precise curves. Click to place a sharp corner, or drag to pull out handles for a smooth curve through the new point.".into()
+		"Draws paths point-by-point with precise curves. Click to place a sharp corner, or click and drag to pull out handles for a smooth curve through the new point.".into()
 	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Pen

@@ -83,7 +83,7 @@ impl ToolMetadata for FreehandTool {
 		"Freehand Tool".into()
 	}
 	fn tooltip_description(&self) -> String {
-		"Draws a path that follows the pointer as you drag, like sketching with a pencil. The result is a polyline of straight segments.".into()
+		"Draws a path that follows the pointer as you drag, like sketching with a pencil. The result is a dense polyline of straight segments.".into()
 	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Freehand

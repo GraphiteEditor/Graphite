@@ -29,7 +29,7 @@ impl ToolMetadata for NavigateTool {
 		"Navigate Tool".into()
 	}
 	fn tooltip_description(&self) -> String {
-		"Moves the view without touching the artwork. Click to zoom in at a point, drag to zoom continuously, and hold a modifier to pan or tilt the view.".into()
+		"Moves the view. Click to zoom in at a point, drag to zoom continuously, and hold a modifier to pan or tilt the view.".into()
 	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Navigate
