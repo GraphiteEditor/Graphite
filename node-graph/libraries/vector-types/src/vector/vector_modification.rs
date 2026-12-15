@@ -258,16 +258,29 @@ impl SegmentModification {
 			}
 		}
 
+		// A segment end moved to another point takes its handle along, keeping the offset it had from the point it left.
+		// The points pass already carried each handle with the point its end named then, which this corrects for.
+		let shift = |positions: &[DVec2], from: usize, to: usize| positions.get(to).zip(positions.get(from)).map(|(to, from)| to - from);
 		for (index, id) in working.segment_ids.iter().enumerate() {
 			if let Some(new) = self.start_point.get(id) {
 				match point_index.get(new) {
-					Some(&point) => working.segment_start[index] = point,
+					Some(&point) => {
+						if let Some(delta) = shift(&working.point_positions, working.segment_start[index], point) {
+							working.segment_handles[index].move_start(delta);
+						}
+						working.segment_start[index] = point;
+					}
 					None => warn!("Invalid start ID when applying a segment modification"),
 				}
 			}
 			if let Some(new) = self.end_point.get(id) {
 				match point_index.get(new) {
-					Some(&point) => working.segment_end[index] = point,
+					Some(&point) => {
+						if let Some(delta) = shift(&working.point_positions, working.segment_end[index], point) {
+							working.segment_handles[index].move_end(delta);
+						}
+						working.segment_end[index] = point;
+					}
 					None => warn!("Invalid end ID when applying a segment modification"),
 				}
 			}
@@ -1697,6 +1710,45 @@ mod tests {
 		assert_eq!(curve, PathSeg::Cubic(kurbo::CubicBez::new((0., 0.), (1., 1.), (11., 7.), (10., 5.))));
 		assert_eq!(start, anchor_id(&vector, &paths, 0));
 		assert_eq!(end, new_end);
+	}
+
+	// An incoming segment's end moved to another point keeps its handle's offset from that end, moving with its new point rather than its old one
+	#[test]
+	fn an_incoming_segment_end_moved_to_another_point_takes_its_handle_along() {
+		let mut open = BezPath::new();
+		open.move_to(Point::new(0., 0.));
+		open.curve_to(Point::new(1., 1.), Point::new(2., 1.), Point::new(3., 0.));
+
+		let (vector, paths) = Vector::from_bezpath(&open);
+		let segment = vector.segment_iter(&paths).next().map(|(id, ..)| id).unwrap();
+		let old_end = anchor_id(&vector, &paths, 1);
+		let new_end = PointId::generate();
+
+		// Split off the end onto a new point in its place, as breaking a path does, then move both points
+		let mut modification = VectorModification::default();
+		modification.modify(&VectorModificationType::InsertPoint {
+			id: new_end,
+			position: DVec2::new(3., 0.),
+		});
+		modification.modify(&VectorModificationType::SetEndpoint {
+			handle: HandleId::end(segment),
+			id: new_end,
+		});
+		modification.modify(&VectorModificationType::ApplyPointDelta {
+			point: new_end,
+			delta: DVec2::new(5., 0.),
+		});
+		modification.modify(&VectorModificationType::ApplyPointDelta {
+			point: old_end,
+			delta: DVec2::new(0., -4.),
+		});
+
+		let (mut applied, mut applied_paths) = (vector.clone(), paths.clone());
+		modification.apply(&mut applied, &mut applied_paths);
+
+		let (_, curve, _, end) = applied.segment_iter(&applied_paths).find(|&(id, ..)| id == segment).unwrap();
+		assert_eq!(end, new_end);
+		assert_eq!(curve, PathSeg::Cubic(kurbo::CubicBez::new((0., 0.), (1., 1.), (7., 1.), (8., 0.))));
 	}
 
 	// A pair and its reverse name the same tangent, so removing either order clears a pair the incoming geometry holds
