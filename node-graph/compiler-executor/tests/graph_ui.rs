@@ -6,7 +6,7 @@ use graph_ui_types::animation::Glides;
 use graph_ui_types::highlights::Highlights;
 use graph_ui_types::scene::GraphUiScene;
 use graph_ui_types::wire::WireStyle;
-use graphene_compiler_executor::{Environment, GraphRuntime, HostValues};
+use graphene_compiler_executor::{Environment, GraphRuntime, HostValues, registry_preprocessor};
 use std::sync::Arc;
 
 struct NoSpawner;
@@ -34,7 +34,7 @@ fn the_node_graph_ui_compiles() {
 		resources: ResourceTable::default(),
 	};
 
-	let mut graph = GraphRuntime::new(host).expect("the host values inject");
+	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let document = graph.add_document(Environment::Raw).expect("the document is added");
 	graph.replace_document(&document, &network).expect("the network imports");
 	graph.update();

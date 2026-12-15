@@ -9,7 +9,7 @@ use graph_craft::runtime_delta::RuntimeDelta;
 use graphene_compiler::compile::CompileErrorKind;
 use graphene_compiler::ids::NodeId as CompilerNodeId;
 use graphene_compiler::ir::IrNodeId;
-use graphene_compiler_executor::{DocumentHandle, GraphRuntime, InstanceKey, LocatedError, UpdateError};
+use graphene_compiler_executor::{BuildKey, DocumentHandle, GraphRuntime, LocatedError, UpdateError, registry_preprocessor};
 use interpreted_executor::dynamic_executor::ResolvedDocumentNodeTypesDelta;
 use std::borrow::Cow;
 use std::error::Error;
@@ -33,7 +33,7 @@ impl GraphRuntimeExecutor {
 
 	fn node(&self, graph: &GraphHandle, node: NodeKey) -> Option<(&GraphRuntime, &DocumentHandle, IrNodeId)> {
 		let (runtime, document) = self.compiled_document(graph)?;
-		let node = runtime.node_with_key(document, InstanceKey(node.0))?;
+		let node = runtime.node_with_key(document, BuildKey(node.0))?;
 		Some((runtime, document, node))
 	}
 }
@@ -43,7 +43,7 @@ impl GraphRuntimeExecutor {
 		self.graphs.release_dropped();
 		let runtime = match &mut self.runtime {
 			Some(runtime) => runtime,
-			empty => empty.insert(GraphRuntime::new(host.clone()).map_err(message)?),
+			empty => empty.insert(GraphRuntime::new(host.clone(), registry_preprocessor()).map_err(message)?),
 		};
 		runtime.set_host_values(host.clone()).map_err(message)?;
 
@@ -89,8 +89,8 @@ fn node_key(runtime: &GraphRuntime, document: &DocumentHandle, node: IrNodeId) -
 	runtime.key(document, node).map(|key| NodeKey(key.0))
 }
 
-fn message(error: impl std::fmt::Debug) -> CompileError {
-	CompileError::Message(format!("{error:?}"))
+fn message(error: impl std::fmt::Display) -> CompileError {
+	CompileError::Message(format!("{error}"))
 }
 
 fn graph_error(error: &LocatedError) -> GraphError {
@@ -162,7 +162,7 @@ impl GraphExecutor for GraphRuntimeExecutor {
 
 	fn execute(&self, graph: &GraphHandle, context: Context<'static>) -> Result<Poll<TaggedValue>, Box<dyn Error>> {
 		let (runtime, document) = self.compiled_document(graph).ok_or("The graph is not compiled")?;
-		runtime.execute(document, &context).map_err(|error| format!("{error:?}").into())
+		runtime.execute(document, &context).map_err(|error| format!("{error}").into())
 	}
 
 	fn resolve_errors(&self, graph: &GraphHandle, error: &NodeError) -> Vec<(Arc<dyn Error + Send + Sync>, NodeErrorTrace)> {

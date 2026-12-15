@@ -1,8 +1,9 @@
 use core_types::{Context, ContextModification, ProtoNodeIdentifier, SourceId, Type, concrete, item};
 use graphene_compiler::description::{CompileMetadataDescription, ImplementationDescription, InputDescription, NodeDescription, Reflection};
 use graphene_compiler::ids::{Link, NetworkLocation, NodeId};
+use graphene_compiler::preprocessor::Preprocessor;
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{ImportRules, type_handle};
+use graphene_compiler_adapter::type_handle;
 use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::memoize;
 use graphene_std::platform_application_io::wgpu_executor;
@@ -11,8 +12,8 @@ use graphene_std::render_cache::render_output_cache;
 use graphene_std::render_node::{create_context, render, render_intermediate};
 use graphene_std::render_pixel_preview::{pixel_preview_pipeline, render_pixel_preview};
 
-pub fn add_render_environment(sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, document: Link) -> Result<(), SinkError> {
-	rules.apply(sink, |sink| add_environment_nodes(sink, document))
+pub fn add_render_environment(sink: &mut (impl GraphSink + ?Sized), preprocessor: &Preprocessor, document: Link) -> Result<(), SinkError> {
+	preprocessor.apply(sink, |sink| add_environment_nodes(sink, document))
 }
 
 fn add_environment_nodes(sink: &mut dyn GraphSink, document: Link) -> Result<(), SinkError> {

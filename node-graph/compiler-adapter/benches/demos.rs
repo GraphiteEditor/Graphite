@@ -10,12 +10,13 @@ use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{InputDescription, ValueDescription};
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler::link::{NoLinks, SingleDocument};
+use graphene_compiler::preprocessor::Preprocessor;
 use graphene_compiler::registry::RegistryDescription;
 use graphene_compiler::sink::GraphSink;
 use graphene_compiler::types::TypeHandle;
 use std::hint::black_box;
 use std::sync::Arc;
-use support::{DOCUMENT, ImportRules, imported, open_demo, real_import_rules, real_registry};
+use support::{DOCUMENT, import, imported, open_demo, real_preprocessor, real_registry};
 
 fn number(value: u64) -> InputDescription {
 	InputDescription::Value(ValueDescription {
@@ -42,13 +43,13 @@ fn is_number_value(input: &NodeInput) -> bool {
 	matches!(input, NodeInput::Value { tagged_value, .. } if matches!(**tagged_value, TaggedValue::Number(_)))
 }
 
-fn store_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], rules: &ImportRules) {
+fn store_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], preprocessor: &Preprocessor) {
 	let mut group = criterion.benchmark_group("import and refresh");
 	for (name, document) in demos {
 		group.bench_function(*name, |bencher| {
 			bencher.iter(|| {
 				let mut store = Store::default();
-				rules.import(&mut store, document);
+				import(preprocessor, &mut store, document);
 				black_box(store.snapshot(&NoLinks).root_hash())
 			});
 		});
@@ -58,7 +59,7 @@ fn store_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], rules
 	let mut group = criterion.benchmark_group("value edit");
 	for (name, document) in demos {
 		let Some((node, input)) = edited_number_input(document) else { continue };
-		let mut store = imported(document, rules);
+		let mut store = imported(document, preprocessor);
 		let mut run = 0;
 		group.bench_function(*name, |bencher| {
 			bencher.iter(|| {
@@ -73,7 +74,7 @@ fn store_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], rules
 	let mut group = criterion.benchmark_group("structural edit");
 	for (name, document) in demos {
 		let Some((node, _)) = edited_number_input(document) else { continue };
-		let mut store = imported(document, rules);
+		let mut store = imported(document, preprocessor);
 		let mut visible = true;
 		group.bench_function(*name, |bencher| {
 			bencher.iter(|| {
@@ -86,9 +87,9 @@ fn store_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], rules
 	group.finish();
 }
 
-fn compile_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], registry: &RegistryDescription, rules: &ImportRules) {
+fn compile_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], registry: &RegistryDescription, preprocessor: &Preprocessor) {
 	let prepared = PreparedRegistry::new(registry);
-	let stores: Vec<(&str, Store)> = demos.iter().map(|(name, document)| (*name, imported(document, rules))).collect();
+	let stores: Vec<(&str, Store)> = demos.iter().map(|(name, document)| (*name, imported(document, preprocessor))).collect();
 	let documents: Vec<(&str, SingleDocument)> = stores
 		.iter()
 		.map(|(name, store)| {
@@ -126,14 +127,14 @@ fn compile_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], reg
 	group.finish();
 }
 
-fn edit_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], registry: &RegistryDescription, rules: &ImportRules) {
+fn edit_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], registry: &RegistryDescription, preprocessor: &Preprocessor) {
 	let prepared = PreparedRegistry::new(registry);
 	let mut group = criterion.benchmark_group("edit and recompile");
 	for (name, document) in demos {
 		let Some((node, input)) = edited_number_input(document) else { continue };
 
 		for structural in [false, true] {
-			let mut store = imported(document, rules);
+			let mut store = imported(document, preprocessor);
 			let mut cache = CompileCache::from_prepared(&prepared);
 			let mut run = 0;
 			let mut edit_and_compile = |store: &mut Store, cache: &mut CompileCache| {
@@ -162,12 +163,12 @@ fn edit_benches(criterion: &mut Criterion, demos: &[(&str, NodeNetwork)], regist
 
 fn demos(criterion: &mut Criterion) {
 	let registry = real_registry();
-	let rules = real_import_rules();
+	let preprocessor = real_preprocessor();
 	let demos: Vec<(&str, NodeNetwork)> = DEMO_ART.iter().map(|&name| (name, open_demo(name))).collect();
 
-	store_benches(criterion, &demos, &rules);
-	compile_benches(criterion, &demos, &registry, &rules);
-	edit_benches(criterion, &demos, &registry, &rules);
+	store_benches(criterion, &demos, &preprocessor);
+	compile_benches(criterion, &demos, &registry, &preprocessor);
+	edit_benches(criterion, &demos, &registry, &preprocessor);
 }
 
 criterion_group!(benches, demos);

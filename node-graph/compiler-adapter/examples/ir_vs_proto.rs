@@ -16,7 +16,7 @@ use preprocessor::Preprocessor;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use support::{DOCUMENT, ImportRules, imported, open_demo, real_import_rules, real_registry};
+use support::{DOCUMENT, imported, open_demo, real_preprocessor, real_registry};
 
 const VALUE: &str = "<value>";
 const CLONED_NODE: &str = "core_types::value::ClonedNode";
@@ -31,7 +31,7 @@ impl Spawn for NoSpawner {
 
 fn main() {
 	let registry = real_registry();
-	let rules = real_import_rules();
+	let ir_preprocessor = real_preprocessor();
 	let preprocessor = Preprocessor::new();
 
 	for name in DEMO_ART {
@@ -45,7 +45,7 @@ fn main() {
 				continue;
 			}
 		};
-		let ir = ir_identifiers(&document, &registry, &rules);
+		let ir = ir_identifiers(&document, &registry, &ir_preprocessor);
 
 		let identifiers: FxHashSet<&String> = proto.keys().chain(ir.keys()).collect();
 		let mut differences: Vec<(&String, usize, usize)> = identifiers
@@ -96,8 +96,8 @@ fn proto_identifiers(document: NodeNetwork, preprocessor: &Preprocessor) -> Resu
 	Ok(counts)
 }
 
-fn ir_identifiers(document: &NodeNetwork, registry: &RegistryDescription, rules: &ImportRules) -> IdentifierCounts {
-	let store = imported(document, rules);
+fn ir_identifiers(document: &NodeNetwork, registry: &RegistryDescription, preprocessor: &graphene_compiler::preprocessor::Preprocessor) -> IdentifierCounts {
+	let store = imported(document, preprocessor);
 	let snapshot = SingleDocument {
 		id: DOCUMENT,
 		snapshot: store.current_snapshot().expect("the store is refreshed"),

@@ -8,7 +8,7 @@ use graph_craft::runtime_delta::RuntimeDelta;
 use graph_craft::util::DEMO_ART;
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::value_input;
-use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues};
+use graphene_compiler_executor::{DocumentHandle, Environment, GraphRuntime, HostValues, registry_preprocessor};
 use interpreted_executor::dynamic_executor::DynamicExecutor;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
 use preprocessor::Preprocessor;
@@ -142,7 +142,7 @@ fn graph_runtime(runtime: &RuntimeHandle) -> GraphRuntime {
 		runtime: runtime.clone(),
 		resources: ResourceTable::default(),
 	};
-	GraphRuntime::new(host).expect("the host values inject")
+	GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject")
 }
 
 fn compiled_document(graph: &mut GraphRuntime, document: &NodeNetwork) -> DocumentHandle {

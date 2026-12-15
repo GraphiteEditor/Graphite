@@ -9,7 +9,8 @@ use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::ids::DocumentId;
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::{NoLinks, SingleDocument};
-use graphene_compiler_adapter::{ImportRules, import_document, registry_description};
+use graphene_compiler::preprocessor::PreprocessorBuilder;
+use graphene_compiler_adapter::{add_registry_rules, import_document, registry_description};
 use graphene_std::math_nodes::reciprocal;
 use graphene_std::memo::memoize;
 use graphene_std::raster_nodes::dehaze::dehaze;
@@ -52,11 +53,11 @@ fn compiled_expanded<Result>(document: &NodeNetwork, inspect: impl FnOnce(&Compi
 		.collect();
 	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
 	let registry = registry_description(&concrete!(Context), signatures.iter().copied(), node_metadata.iter());
-	let rules = ImportRules::new(signatures.iter().copied(), node_metadata.iter());
+	let preprocessor = add_registry_rules(PreprocessorBuilder::default(), signatures.iter().copied(), node_metadata.iter()).build();
 	drop(node_metadata);
 
 	let mut store = Store::default();
-	import_document(&mut store, &rules, document).expect("the document imports");
+	import_document(&mut store, &preprocessor, document).expect("the document imports");
 	let snapshot = SingleDocument {
 		id: DOCUMENT,
 		snapshot: store.snapshot(&NoLinks),

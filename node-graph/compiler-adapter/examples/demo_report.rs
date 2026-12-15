@@ -9,13 +9,13 @@ use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::SingleDocument;
 use graphene_compiler::types::{TypeHandle, TypeKind};
 use rustc_hash::FxHashSet;
-use support::{DOCUMENT, imported, open_demo, real_import_rules, real_registry};
+use support::{DOCUMENT, imported, open_demo, real_preprocessor, real_registry};
 
 const CONTEXT_MODIFICATION: ProtoNodeIdentifier = graphene_core::context_modification::context_modification::IDENTIFIER;
 
 fn main() {
 	let registry = real_registry();
-	let rules = real_import_rules();
+	let preprocessor = real_preprocessor();
 
 	println!(
 		"{:>26} {:>7} {:>9} {:>7} {:>8} {:>11} {:>16}",
@@ -25,7 +25,7 @@ fn main() {
 		let document = open_demo(name);
 		let node_count = document.nodes.len() + document.definitions.values().map(|definition| definition.nodes.len()).sum::<usize>();
 
-		let store = imported(&document, &rules);
+		let store = imported(&document, &preprocessor);
 		let snapshot = SingleDocument {
 			id: DOCUMENT,
 			snapshot: store.current_snapshot().expect("the store is refreshed"),

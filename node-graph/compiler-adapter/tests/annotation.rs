@@ -4,7 +4,8 @@ use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput,
 use graphene_compiler::Store;
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::link::NoLinks;
-use graphene_compiler_adapter::{ImportRules, import_document};
+use graphene_compiler::preprocessor::PreprocessorBuilder;
+use graphene_compiler_adapter::{add_registry_rules, import_document};
 use graphene_std::graphic::read_attribute_number;
 use graphene_std::uuid::NodeId;
 use interpreted_executor::node_registry::NODE_REGISTRY;
@@ -27,11 +28,11 @@ fn root_hash(document: &NodeNetwork) -> ContentHash {
 		.iter()
 		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
 	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
-	let rules = ImportRules::new(signatures, node_metadata.iter());
+	let preprocessor = add_registry_rules(PreprocessorBuilder::default(), signatures, node_metadata.iter()).build();
 	drop(node_metadata);
 
 	let mut store = Store::default();
-	import_document(&mut store, &rules, document).expect("the document imports");
+	import_document(&mut store, &preprocessor, document).expect("the document imports");
 	store.snapshot(&NoLinks).root_hash()
 }
 

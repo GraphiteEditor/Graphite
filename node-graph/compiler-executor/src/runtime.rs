@@ -1,4 +1,5 @@
-use crate::{BuildError, ExecutionError, Executor, InstanceKey, InstancePool, RemovedNodes, RuntimeRegistry, add_render_environment, registry_import_rules};
+use crate::executor::RemovedNodes;
+use crate::{BuildError, BuildKey, BuiltNodePool, ExecutionError, Executor, RuntimeRegistry, add_render_environment};
 use core_types::registry::Any;
 use core_types::runtime::RuntimeHandle;
 use core_types::{Context, ContextFeatures, Poll, SourceId, Type};
@@ -10,8 +11,9 @@ use graph_craft::runtime_delta::RuntimeDelta;
 use graphene_compiler::compile::{CompileCache, CompileError, CompileErrorKind, CompiledGraph, LoweredProto, ProtoInstance, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::IrNodeId;
+use graphene_compiler::preprocessor::Preprocessor;
 use graphene_compiler::sink::{GraphSink, SinkError};
-use graphene_compiler_adapter::{ImportRules, ImportedDocument, Overlay, context_features, value_injection};
+use graphene_compiler_adapter::{ImportedDocument, Overlay, context_features, value_injection};
 use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use interpreted_executor::dynamic_executor::{NodeTypes, ResolvedDocumentNodeTypesDelta};
 use rustc_hash::FxHashMap;
@@ -41,23 +43,29 @@ pub enum Environment {
 #[derive(Clone, Debug)]
 pub struct DocumentHandle(Arc<DocumentId>);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("Compile error {kind:?} at node path {path:?} with identifier {identifier:?}")]
 pub struct LocatedError {
 	pub path: Vec<NodeId>,
 	pub identifier: Option<String>,
 	pub kind: CompileErrorKind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
+	#[error("The document was not imported")]
 	NotImported,
-	Reimport(SinkError),
+	#[error("Importing the document again failed: {0}")]
+	Reimport(#[source] SinkError),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateError {
+	#[error("Compiling the graph failed with {} errors", .0.len())]
 	Compile(Vec<LocatedError>),
-	Build(BuildError),
+	#[error("Building the graph failed: {0}")]
+	Build(#[source] BuildError),
+	#[error("The graph has no output")]
 	NoOutput,
 }
 
@@ -78,8 +86,8 @@ struct OpenDocument {
 
 pub struct GraphRuntime {
 	registry: RuntimeRegistry,
-	rules: ImportRules,
-	pool: InstancePool,
+	preprocessor: Preprocessor,
+	pool: BuiltNodePool,
 	workspace: Workspace,
 	cache: CompileCache,
 	documents: FxHashMap<DocumentId, OpenDocument>,
@@ -89,13 +97,13 @@ pub struct GraphRuntime {
 }
 
 impl GraphRuntime {
-	pub fn new(host: HostValues) -> Result<Self, SinkError> {
+	pub fn new(host: HostValues, preprocessor: Preprocessor) -> Result<Self, SinkError> {
 		let registry = RuntimeRegistry::new();
 		let mut runtime = Self {
 			cache: CompileCache::new(&registry.description),
 			registry,
-			rules: registry_import_rules(),
-			pool: InstancePool::default(),
+			preprocessor,
+			pool: BuiltNodePool::default(),
 			workspace: Workspace::default(),
 			documents: FxHashMap::default(),
 			next_document: HOST.0 + 1,
@@ -148,8 +156,8 @@ impl GraphRuntime {
 					document,
 					network: NetworkLocation::Root,
 				};
-				let rules = &self.rules;
-				self.workspace.edit_document(id, |sink| add_render_environment(sink, rules, linked))?;
+				let preprocessor = &self.preprocessor;
+				self.workspace.edit_document(id, |sink| add_render_environment(sink, preprocessor, linked))?;
 				Some(id)
 			}
 			Environment::Raw => None,
@@ -184,8 +192,8 @@ impl GraphRuntime {
 			None => Overlay::default(),
 		};
 
-		let rules = &self.rules;
-		let imported = self.workspace.edit_document(id, |sink| ImportedDocument::import(sink, rules, network.clone(), overlay))?;
+		let preprocessor = &self.preprocessor;
+		let imported = self.workspace.edit_document(id, |sink| ImportedDocument::import(sink, preprocessor, network.clone(), overlay))?;
 		self.changed_structure(id, imported);
 		Ok(())
 	}
@@ -196,11 +204,11 @@ impl GraphRuntime {
 			return Err(ApplyError::NotImported);
 		};
 
-		let rules = &self.rules;
+		let preprocessor = &self.preprocessor;
 		let mut failure = None;
 		self.workspace.edit_document(id, |sink| {
 			for (position, delta) in deltas.iter().enumerate() {
-				if let Err(error) = imported.apply(sink, rules, delta) {
+				if let Err(error) = imported.apply(sink, preprocessor, delta) {
 					failure = Some((position, error));
 					break;
 				}
@@ -241,8 +249,8 @@ impl GraphRuntime {
 		open.overlay = overlay.clone();
 		let Some(mut imported) = open.imported.take() else { return Ok(()) };
 
-		let rules = &self.rules;
-		if let Err(error) = self.workspace.edit_document(id, |sink| imported.set_overlay(sink, rules, overlay)) {
+		let preprocessor = &self.preprocessor;
+		if let Err(error) = self.workspace.edit_document(id, |sink| imported.set_overlay(sink, preprocessor, overlay)) {
 			log::warn!("Importing the document again since its overlay failed to apply: {error}");
 			return self.replace_document(document, &imported.into_network()).map_err(ApplyError::Reimport);
 		}
@@ -256,8 +264,8 @@ impl GraphRuntime {
 		if let Some(open) = self.documents.get_mut(&id) {
 			open.imported = None;
 		}
-		let rules = &self.rules;
-		let output = self.workspace.edit_document(id, |sink| rules.apply(sink, edit));
+		let preprocessor = &self.preprocessor;
+		let output = self.workspace.edit_document(id, |sink| preprocessor.apply(sink, edit));
 		self.mark_changed(id);
 		output
 	}
@@ -342,17 +350,17 @@ impl GraphRuntime {
 	}
 
 	#[must_use]
-	pub fn key(&self, document: &DocumentHandle, node: IrNodeId) -> Option<InstanceKey> {
+	pub fn key(&self, document: &DocumentHandle, node: IrNodeId) -> Option<BuildKey> {
 		self.open(document).ok()?.executor.key(node)
 	}
 
 	#[must_use]
-	pub fn users(&self, key: InstanceKey) -> u32 {
+	pub fn users(&self, key: BuildKey) -> u32 {
 		self.pool.users(key)
 	}
 
 	#[must_use]
-	pub fn node_with_key(&self, document: &DocumentHandle, key: InstanceKey) -> Option<IrNodeId> {
+	pub fn node_with_key(&self, document: &DocumentHandle, key: BuildKey) -> Option<IrNodeId> {
 		self.open(document).ok()?.executor.node_with_key(key)
 	}
 
@@ -446,7 +454,7 @@ impl GraphRuntime {
 
 		for (id, environment) in dropped {
 			if let Some(mut document) = self.documents.remove(&id) {
-				document.executor.release_instances(&mut self.pool);
+				document.executor.release_built_nodes(&mut self.pool);
 			}
 			self.release_store(id);
 			if let Some(environment) = environment {

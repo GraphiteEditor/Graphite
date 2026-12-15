@@ -23,6 +23,7 @@ graphene-workspace = { workspace = true }
 interpreted-executor = { workspace = true }
 log = { workspace = true }
 rustc-hash = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -1,4 +1,4 @@
-use crate::import::{ImportRules, Importer, lifted_network};
+use crate::import::{Importer, lifted_network};
 use crate::inputs::input_description;
 use crate::nodes::{input_role, node_description, node_description_with_inputs};
 use crate::overlay::{LayerWriter, Overlay, Overlaying, located_network};
@@ -7,6 +7,7 @@ use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeNetwor
 use graph_craft::runtime_delta::RuntimeDelta;
 use graphene_compiler::description::{ImplementationDescription, NodeDescription, PathReporting};
 use graphene_compiler::ids::{NetworkId, NetworkLocation, NodeId, ValueRole};
+use graphene_compiler::preprocessor::Preprocessor;
 use graphene_compiler::sink::{GraphSink, SinkError};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -17,9 +18,9 @@ pub struct ImportedDocument {
 }
 
 impl ImportedDocument {
-	pub fn import(sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, network: NodeNetwork, overlay: Overlay) -> Result<Self, SinkError> {
+	pub fn import(sink: &mut (impl GraphSink + ?Sized), preprocessor: &Preprocessor, network: NodeNetwork, overlay: Overlay) -> Result<Self, SinkError> {
 		let mut wrapped = FxHashMap::default();
-		rules.apply(sink, |sink| {
+		preprocessor.apply(sink, |sink| {
 			let mut overlaying = Overlaying {
 				sink,
 				overlay: &overlay,
@@ -31,7 +32,7 @@ impl ImportedDocument {
 		Ok(Self { network, overlay, wrapped })
 	}
 
-	pub fn set_overlay(&mut self, sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, overlay: Overlay) -> Result<(), SinkError> {
+	pub fn set_overlay(&mut self, sink: &mut (impl GraphSink + ?Sized), preprocessor: &Preprocessor, overlay: Overlay) -> Result<(), SinkError> {
 		let previous = std::mem::replace(&mut self.overlay, overlay);
 		let overlay = &self.overlay;
 
@@ -51,7 +52,7 @@ impl ImportedDocument {
 			.collect();
 
 		let document = &self.network;
-		rules.apply(sink, |sink| {
+		preprocessor.apply(sink, |sink| {
 			let mut overlaying = Overlaying {
 				sink,
 				overlay,
@@ -85,8 +86,8 @@ impl ImportedDocument {
 		self.network
 	}
 
-	pub fn apply(&mut self, sink: &mut (impl GraphSink + ?Sized), rules: &ImportRules, delta: &RuntimeDelta) -> Result<(), SinkError> {
-		let result = rules.apply(sink, |sink| {
+	pub fn apply(&mut self, sink: &mut (impl GraphSink + ?Sized), preprocessor: &Preprocessor, delta: &RuntimeDelta) -> Result<(), SinkError> {
+		let result = preprocessor.apply(sink, |sink| {
 			let mut overlaying = Overlaying {
 				sink,
 				overlay: &self.overlay,

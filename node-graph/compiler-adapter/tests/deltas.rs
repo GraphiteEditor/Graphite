@@ -8,7 +8,8 @@ use graphene_compiler::Store;
 use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::ids::{NetworkLocation, ValueCell};
 use graphene_compiler::link::NoLinks;
-use graphene_compiler_adapter::{ImportRules, ImportedDocument, LayerWriter, Overlay, import_document, lifted_network};
+use graphene_compiler::preprocessor::{Preprocessor, PreprocessorBuilder};
+use graphene_compiler_adapter::{ImportedDocument, LayerWriter, Overlay, add_registry_rules, import_document, lifted_network};
 use graphene_std::graphic::write_layer_path;
 use graphene_std::uuid::NodeId;
 use graphene_std::vector::generator_nodes::qr_code;
@@ -22,13 +23,13 @@ const DEFINITION: NetworkId = NetworkId(10);
 
 const MAX_INPUTS: u32 = 16;
 
-fn rules() -> ImportRules {
+fn preprocessor() -> Preprocessor {
 	let signatures: Vec<_> = NODE_REGISTRY
 		.iter()
 		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)))
 		.collect();
 	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
-	ImportRules::new(signatures.iter().copied(), node_metadata.iter())
+	add_registry_rules(PreprocessorBuilder::default(), signatures.iter().copied(), node_metadata.iter()).build()
 }
 
 fn proto(identifier: &'static str, inputs: Vec<NodeInput>) -> DocumentNode {
@@ -172,18 +173,18 @@ fn apply(before: NodeNetwork, deltas: &[RuntimeDelta]) -> (NodeNetwork, bool) {
 }
 
 fn apply_overlaid(before: NodeNetwork, overlay: Overlay, deltas: &[RuntimeDelta], then_overlay: Overlay) -> (NodeNetwork, bool) {
-	let rules = rules();
+	let preprocessor = preprocessor();
 
 	let mut store = Store::default();
-	let mut imported = ImportedDocument::import(&mut store, &rules, before, overlay).expect("the document imports");
+	let mut imported = ImportedDocument::import(&mut store, &preprocessor, before, overlay).expect("the document imports");
 	for delta in deltas {
-		imported.apply(&mut store, &rules, delta).unwrap_or_else(|error| panic!("{delta:?} applies: {error}"));
+		imported.apply(&mut store, &preprocessor, delta).unwrap_or_else(|error| panic!("{delta:?} applies: {error}"));
 	}
-	imported.set_overlay(&mut store, &rules, then_overlay.clone()).expect("the overlay applies");
+	imported.set_overlay(&mut store, &preprocessor, then_overlay.clone()).expect("the overlay applies");
 	let after = imported.network().clone();
 
 	let mut fresh = Store::default();
-	ImportedDocument::import(&mut fresh, &rules, after.clone(), then_overlay).expect("the changed document imports");
+	ImportedDocument::import(&mut fresh, &preprocessor, after.clone(), then_overlay).expect("the changed document imports");
 	let matches = fingerprint(&mut store, &after) == fingerprint(&mut fresh, &after);
 	(after, matches)
 }
@@ -195,13 +196,13 @@ fn assert_applies_like_an_import(deltas: &[RuntimeDelta]) {
 
 #[test]
 fn a_changed_value_changes_the_fingerprint() {
-	let rules = rules();
+	let preprocessor = preprocessor();
 	let mut changed = document();
 	changed.nodes.get_mut(&CONSUMER).expect("the document has the consumer").inputs[1] = number(2.);
 
 	let (mut original_store, mut changed_store) = (Store::default(), Store::default());
-	import_document(&mut original_store, &rules, &document()).expect("the document imports");
-	import_document(&mut changed_store, &rules, &changed).expect("the changed document imports");
+	import_document(&mut original_store, &preprocessor, &document()).expect("the document imports");
+	import_document(&mut changed_store, &preprocessor, &changed).expect("the changed document imports");
 
 	assert_ne!(fingerprint(&mut original_store, &document()), fingerprint(&mut changed_store, &changed));
 }
@@ -498,10 +499,10 @@ fn removing_a_table_entry_removes_the_wrappers_inside_it() {
 
 #[test]
 fn wrapping_and_previews_change_the_fingerprint() {
-	let rules = rules();
+	let preprocessor = preprocessor();
 	let fingerprint_with = |overlay: Overlay| {
 		let mut store = Store::default();
-		ImportedDocument::import(&mut store, &rules, document(), overlay).expect("the document imports");
+		ImportedDocument::import(&mut store, &preprocessor, document(), overlay).expect("the document imports");
 		fingerprint(&mut store, &document())
 	};
 	let previewing = Overlay {

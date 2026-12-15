@@ -10,7 +10,7 @@ use graphene_compiler::content_hash::ContentHash;
 use graphene_compiler::description::{InputDescription, ValueDescription};
 use graphene_compiler::ids::{NetworkLocation, NodeId};
 use graphene_compiler_adapter::{type_handle, value_input};
-use graphene_compiler_executor::{ApplyError, DocumentHandle, Environment, GraphRuntime, HostValues, InstanceKey, UpdateError};
+use graphene_compiler_executor::{ApplyError, BuildKey, DocumentHandle, Environment, GraphRuntime, HostValues, UpdateError, registry_preprocessor};
 use graphene_std::math_nodes::add;
 use graphene_std::memo::memoize;
 use graphene_std::ops::passthrough;
@@ -31,7 +31,7 @@ fn graph_runtime() -> GraphRuntime {
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
 		resources: ResourceTable::default(),
 	};
-	GraphRuntime::new(host).expect("the host values inject")
+	GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject")
 }
 
 fn sum_of(first: f64, second: f64) -> NodeNetwork {
@@ -169,7 +169,7 @@ fn two_sums() -> NodeNetwork {
 	network
 }
 
-fn keys(graph: &GraphRuntime, document: &DocumentHandle) -> [Option<InstanceKey>; 2] {
+fn keys(graph: &GraphRuntime, document: &DocumentHandle) -> [Option<BuildKey>; 2] {
 	[0, 1].map(|node| graph.output_at(document, &[NodeId(node)], 0).and_then(|output| graph.key(document, output)))
 }
 
@@ -202,7 +202,7 @@ fn context_at(graph: &GraphRuntime, document: &DocumentHandle, node: u64) -> Opt
 }
 
 #[test]
-fn a_value_edit_keeps_the_instances_it_does_not_reach() {
+fn a_value_edit_keeps_the_built_nodes_it_does_not_reach() {
 	let mut network = two_sums();
 	network.nodes.get_mut(&DocumentNodeId(0)).expect("the sum has an add node").inputs[0] = NodeInput::node(DocumentNodeId(1), 0);
 	let mut graph = graph_runtime();
@@ -229,7 +229,7 @@ fn chained_sums(first: f64, second: f64, wired: bool) -> NodeNetwork {
 }
 
 #[test]
-fn edits_through_the_sink_reach_the_same_instances_as_a_fresh_build() {
+fn edits_through_the_sink_reach_the_same_built_nodes_as_a_fresh_build() {
 	let mut graph = graph_runtime();
 	let edited = graph.add_document(Environment::Raw).expect("the document is added");
 	graph.replace_document(&edited, &chained_sums(1., 1., false)).expect("the document imports");
@@ -254,7 +254,7 @@ fn edits_through_the_sink_reach_the_same_instances_as_a_fresh_build() {
 }
 
 #[test]
-fn documents_with_equal_nodes_and_values_share_their_instances() {
+fn documents_with_equal_nodes_and_values_share_their_built_nodes() {
 	let mut graph = graph_runtime();
 	let [executed, other] = [summing(&mut graph, 2., 3.), summing(&mut graph, 2., 3.)];
 	graph.update();
@@ -300,7 +300,7 @@ fn a_value_edit_reaches_the_output_through_a_memoize() {
 }
 
 #[test]
-fn a_shared_instance_counts_one_user_per_document_using_it() {
+fn a_shared_built_node_counts_one_user_per_document_using_it() {
 	let mut graph = graph_runtime();
 	let [kept, dropped] = [summing(&mut graph, 2., 3.), summing(&mut graph, 2., 3.)];
 	graph.update();
@@ -389,7 +389,7 @@ fn number(value: f64) -> NodeInput {
 }
 
 #[test]
-fn deltas_reach_the_same_instances_as_a_fresh_build() {
+fn deltas_reach_the_same_built_nodes_as_a_fresh_build() {
 	let mut graph = graph_runtime();
 	let edited = graph.add_document(Environment::Raw).expect("the document is added");
 	graph.replace_document(&edited, &chained_sums(1., 1., false)).expect("the document imports");
@@ -409,7 +409,7 @@ fn deltas_reach_the_same_instances_as_a_fresh_build() {
 }
 
 #[test]
-fn a_value_delta_keeps_the_instances_it_does_not_reach() {
+fn a_value_delta_keeps_the_built_nodes_it_does_not_reach() {
 	let mut graph = graph_runtime();
 	let document = graph.add_document(Environment::Raw).expect("the document is added");
 	graph.replace_document(&document, &two_sums()).expect("the document imports");
@@ -681,7 +681,7 @@ fn swapping_the_values_of_equal_nodes_in_one_update_keeps_each_output() {
 }
 
 #[test]
-fn a_value_edit_leaves_an_instance_shared_with_another_document_unchanged() {
+fn a_value_edit_leaves_a_built_node_shared_with_another_document_unchanged() {
 	let mut graph = graph_runtime();
 	let [edited, other] = [summing(&mut graph, 2., 3.), summing(&mut graph, 2., 3.)];
 	graph.update();
@@ -695,7 +695,7 @@ fn a_value_edit_leaves_an_instance_shared_with_another_document_unchanged() {
 }
 
 #[test]
-fn a_value_edit_of_an_unshared_instance_updates_it_in_place() {
+fn a_value_edit_of_an_unshared_built_node_updates_it_in_place() {
 	let mut graph = graph_runtime();
 	let document = summing(&mut graph, 2., 3.);
 	graph.update();
@@ -738,7 +738,7 @@ fn shared_keys_after_a_failed_edit(valid_index: u32, unreadable_index: u32) -> (
 }
 
 #[test]
-fn a_build_error_in_an_edited_cone_releases_only_its_own_users_of_shared_instances() {
+fn a_build_error_downstream_of_an_edit_releases_only_its_own_users_of_shared_built_nodes() {
 	for (valid_index, unreadable_index) in [(0, 1), (1, 0)] {
 		let (users, kept_result) = shared_keys_after_a_failed_edit(valid_index, unreadable_index);
 

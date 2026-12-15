@@ -1,5 +1,5 @@
 use core_types::list::List;
-use core_types::registry::{Any, NODE_METADATA};
+use core_types::registry::Any;
 use core_types::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
 use core_types::transform::Footprint;
 use core_types::{CacheHash, Context, OwnedContextImpl, Poll};
@@ -14,11 +14,10 @@ use graphene_compiler::compile::{CompileCache, compile};
 use graphene_compiler::ids::{DocumentId, NetworkLocation};
 use graphene_compiler::link::{NoLinks, SingleDocument};
 use graphene_compiler::sink::GraphSink;
-use graphene_compiler_adapter::{ImportRules, import_document, value_injection};
-use graphene_compiler_executor::{Executor, InstancePool, RuntimeRegistry};
+use graphene_compiler_adapter::{import_document, value_injection};
+use graphene_compiler_executor::{BuiltNodePool, Executor, RuntimeRegistry, registry_preprocessor};
 use graphene_std::{Artboard, Graphic};
 use interpreted_executor::dynamic_executor::DynamicExecutor;
-use interpreted_executor::node_registry::NODE_REGISTRY;
 use interpreted_executor::util::wrap_network_in_scope;
 use preprocessor::Preprocessor;
 use rustc_hash::FxHasher;
@@ -119,9 +118,9 @@ fn old_outcome(document: NodeNetwork, host: &Host, preprocessor: &Preprocessor) 
 	Ok(instance.eval(&context()).into())
 }
 
-fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, rules: &ImportRules) -> Result<Outcome, String> {
+fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, preprocessor: &graphene_compiler::preprocessor::Preprocessor) -> Result<Outcome, String> {
 	let mut store = Store::default();
-	import_document(&mut store, rules, document).map_err(|error| error.to_string())?;
+	import_document(&mut store, preprocessor, document).map_err(|error| error.to_string())?;
 	for (key, value) in host.values() {
 		store
 			.set_scope_injection(NetworkLocation::Root, key.to_string(), Some(value_injection(value)))
@@ -139,23 +138,15 @@ fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, 
 	}
 
 	let mut executor = Executor::new(registry);
-	executor.update(&compiled, &snapshot, &mut InstancePool::default()).map_err(|error| format!("{error:?}"))?;
+	executor.update(&compiled, &snapshot, &mut BuiltNodePool::default()).map_err(|error| format!("{error}"))?;
 	let output = compiled.exports.first().copied().flatten().ok_or("the root export does not lower")?;
-	executor.evaluate(output, &context()).map(Outcome::from).map_err(|error| format!("{error:?}"))
-}
-
-fn import_rules() -> ImportRules {
-	let signatures = NODE_REGISTRY
-		.iter()
-		.flat_map(|(identifier, implementations)| implementations.keys().map(move |types| (identifier, types)));
-	let node_metadata = NODE_METADATA.lock().expect("the node metadata is not poisoned");
-	ImportRules::new(signatures, node_metadata.iter())
+	executor.evaluate(output, &context()).map(Outcome::from).map_err(|error| format!("{error}"))
 }
 
 #[test]
 fn every_demo_evaluates_to_the_same_output_in_both_pipelines() {
 	let registry = RuntimeRegistry::new();
-	let rules = import_rules();
+	let ir_preprocessor = registry_preprocessor();
 	let preprocessor = Preprocessor::new();
 	let host = Host::new();
 
@@ -163,7 +154,7 @@ fn every_demo_evaluates_to_the_same_output_in_both_pipelines() {
 	for name in DEMO_ART {
 		let document = open_demo(name);
 		let old = old_outcome(document.clone(), &host, &preprocessor);
-		let new = new_outcome(&document, &host, &registry, &rules);
+		let new = new_outcome(&document, &host, &registry, &ir_preprocessor);
 
 		println!("{name}: old {old:?}, new {new:?}");
 		if old != new {

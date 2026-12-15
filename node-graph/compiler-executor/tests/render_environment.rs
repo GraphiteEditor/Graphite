@@ -10,8 +10,8 @@ use graph_craft::util::DEMO_ART;
 use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::ids::{DocumentId, Link, NetworkLocation, NodeId};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
-use graphene_compiler_adapter::{ImportRules, import_document, value_injection};
-use graphene_compiler_executor::{Environment, GraphRuntime, HostValues, RuntimeRegistry, add_render_environment, registry_import_rules};
+use graphene_compiler_adapter::{import_document, value_injection};
+use graphene_compiler_executor::{Environment, GraphRuntime, HostValues, RuntimeRegistry, add_render_environment, registry_preprocessor};
 use graphene_std::application_io::RenderConfig;
 use graphene_std::graphene_core::context_modification::context_modification;
 use graphene_std::memo::MemoHash;
@@ -85,7 +85,7 @@ fn with_new_environment<Result>(
 	document: &NodeNetwork,
 	runtime: RuntimeHandle,
 	registry: &RuntimeRegistry,
-	rules: &ImportRules,
+	preprocessor: &graphene_compiler::preprocessor::Preprocessor,
 	inspect: impl FnOnce(&CompiledGraph, &WorkspaceSnapshot) -> Result,
 ) -> Result {
 	let host_values = [
@@ -107,9 +107,9 @@ fn with_new_environment<Result>(
 		})
 		.expect("the host values inject");
 	workspace.set_host(Some(HOST));
-	workspace.edit_document(DOCUMENT, |sink| import_document(sink, rules, document)).expect("the demo imports");
+	workspace.edit_document(DOCUMENT, |sink| import_document(sink, preprocessor, document)).expect("the demo imports");
 	workspace
-		.edit_document(ENVIRONMENT, |sink| add_render_environment(sink, rules, linked))
+		.edit_document(ENVIRONMENT, |sink| add_render_environment(sink, preprocessor, linked))
 		.expect("the render environment builds");
 
 	let snapshot = workspace.refresh();
@@ -119,8 +119,8 @@ fn with_new_environment<Result>(
 	inspect(&compiled, &snapshot)
 }
 
-fn new_cache_points(document: &NodeNetwork, runtime: RuntimeHandle, registry: &RuntimeRegistry, rules: &ImportRules) -> CachePoints {
-	with_new_environment(document, runtime, registry, rules, |compiled, _| {
+fn new_cache_points(document: &NodeNetwork, runtime: RuntimeHandle, registry: &RuntimeRegistry, preprocessor: &graphene_compiler::preprocessor::Preprocessor) -> CachePoints {
+	with_new_environment(document, runtime, registry, preprocessor, |compiled, _| {
 		let data_of = |identifier: ProtoNodeIdentifier| {
 			let reader = find_proto(compiled, identifier.as_str()).expect("the environment has the node");
 			ir_kept_features(compiled, compiled.inputs(reader)[0])
@@ -190,7 +190,7 @@ fn new_render(document: &NodeNetwork, runtime: RuntimeHandle) -> Option<Rendered
 		runtime,
 		resources: ResourceTable::default(),
 	};
-	let mut graph = GraphRuntime::new(host).expect("the host values inject");
+	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let handle = graph.add_document(Environment::Render).expect("the render environment builds");
 	graph.replace_document(&handle, document).expect("the demo imports");
 	graph.update();
@@ -231,7 +231,7 @@ fn ir_kept_features(compiled: &CompiledGraph, id: IrNodeId) -> Option<ContextFea
 #[test]
 fn the_render_environment_places_the_same_cache_points_as_the_old_wrapper() {
 	let registry = RuntimeRegistry::new();
-	let rules = registry_import_rules();
+	let ir_preprocessor = registry_preprocessor();
 	let preprocessor = Preprocessor::new();
 	let runtime = AsyncRuntime::new(Arc::new(NoSpawner)).handle();
 
@@ -239,7 +239,7 @@ fn the_render_environment_places_the_same_cache_points_as_the_old_wrapper() {
 	for name in DEMO_ART {
 		let document = open_demo(name);
 		let old = old_cache_points(document.clone(), runtime.clone(), &preprocessor);
-		let new = new_cache_points(&document, runtime.clone(), &registry, &rules);
+		let new = new_cache_points(&document, runtime.clone(), &registry, &ir_preprocessor);
 
 		println!("{name}:\n  old {old:?}\n  new {new:?}");
 		if new != expected_new_cache_points(name, old) {
@@ -294,7 +294,7 @@ fn document_paths_inside_the_render_environment_find_the_nodes_of_the_raw_docume
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
 		resources: ResourceTable::default(),
 	};
-	let mut graph = GraphRuntime::new(host).expect("the host values inject");
+	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let rendered = graph.add_document(Environment::Render).expect("the render environment builds");
 	let raw = graph.add_document(Environment::Raw).expect("the document is added");
 	graph.replace_document(&rendered, &document).expect("the demo imports");
@@ -327,7 +327,7 @@ fn new_types(document: &NodeNetwork, runtime: RuntimeHandle) -> BTreeMap<Vec<u64
 		runtime,
 		resources: ResourceTable::default(),
 	};
-	let mut graph = GraphRuntime::new(host).expect("the host values inject");
+	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let handle = graph.add_document(Environment::Render).expect("the render environment builds");
 	graph.replace_document(&handle, document).expect("the demo imports");
 	graph.update();

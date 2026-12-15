@@ -8,5 +8,5 @@ pub mod ir;
 pub mod link;
 mod store;
 
-pub use graphene_compiler_interface::{content_hash, delta, description, registry, sink, types};
+pub use graphene_compiler_interface::{content_hash, delta, description, preprocessor, registry, sink, types};
 pub use store::{Snapshot, Store};

@@ -4,11 +4,13 @@ use crate::types::TypeHandle;
 use std::any::Any;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub enum ConstantDescription {
 	Integer(i64),
 	Text(String),
 }
 
+#[derive(Clone)]
 pub struct ValueDescription {
 	pub ty: TypeHandle,
 	pub hash: ContentHash,
@@ -23,6 +25,7 @@ pub enum Reflection {
 	ContextDependencies,
 }
 
+#[derive(Clone)]
 pub enum InputDescription {
 	Node { node: NodeId, output: u32 },
 	Value(ValueDescription),
@@ -31,6 +34,7 @@ pub enum InputDescription {
 	Reflection { reflection: Reflection, ty: TypeHandle },
 }
 
+#[derive(Clone)]
 pub enum ImplementationDescription {
 	ProtoNode(String),
 	Network(NetworkId),
@@ -49,7 +53,7 @@ pub enum ScopeInjection {
 	Value(ValueDescription),
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct CompileMetadataDescription {
 	pub reads: Vec<String>,
 	pub binds: Vec<String>,
@@ -58,6 +62,7 @@ pub struct CompileMetadataDescription {
 	pub constant_inputs: u64,
 }
 
+#[derive(Clone)]
 pub struct NodeDescription {
 	pub implementation: ImplementationDescription,
 	pub inputs: Vec<InputDescription>,
