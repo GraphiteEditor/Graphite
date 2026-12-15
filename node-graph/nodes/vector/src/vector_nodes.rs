@@ -2074,7 +2074,7 @@ fn solidify_stroke_list(content: List<Vector>) -> List<Vector> {
 		.collect()
 }
 
-/// Turns each shape's stroke (its first, if it has several) into filled geometry shaped exactly like it, including its width, caps, joins, and dashes. A shape with both a fill and a stroke becomes two items, the fill and the outlined stroke, layered as they were. Stroke alignment is ignored for now, so outlines are always centered on the path.
+/// Turns each shape's stroke (its first, if it has several) into filled geometry matching its width, caps, joins, and dashes. A shape with a fill too becomes two items, layered as they were. Outlines are always centered on the path, ignoring stroke alignment for now.
 #[node_macro::node(category("Vector: Path"), icon("NodeSolidifyStroke"), path(core_types::vector))]
 fn solidify_stroke<V: SolidifyStroke + Send>(
 	_: impl Ctx,

@@ -13,7 +13,7 @@ use std::sync::Mutex;
 #[node_macro::node(category("Routing"), icon("NodeMemoize"), path(graphene_core::memo), skip_impl, forwards_input)]
 fn memoize<I: CacheHash + Clone + Send, T: Clone + WasmNotSend>(
 	input: I,
-	/// The expensive upstream computation to cache. Only its latest result with a usable value is kept, so it recomputes whenever the context changes, such as on every frame of an animation that it depends on.
+	/// The expensive upstream computation to cache. Only its latest result with a usable value is kept, so it recomputes whenever the context changes, such as each frame of an animation it depends on.
 	content: impl Node<I, Output = T>,
 	#[data] cache: Arc<Mutex<Option<(u64, Poll<T>)>>>,
 ) -> Poll<T> {

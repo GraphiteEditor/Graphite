@@ -83,7 +83,7 @@ impl ToolMetadata for FreehandTool {
 		"Freehand Tool".into()
 	}
 	fn tooltip_description(&self) -> String {
-		"Draws a path that follows the pointer as you drag, like sketching with a pen. The result is a polyline of straight segments.".into()
+		"Draws a path that follows the pointer as you drag, like sketching with a pencil. The result is a polyline of straight segments.".into()
 	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Freehand
@@ -118,7 +118,9 @@ impl LayoutHolder for FreehandTool {
 		widgets.push(
 			IconButton::new("SwapHorizontal", 16)
 				.tooltip_label("Swap Fill/Stroke Colors")
-				.tooltip_description("Exchanges the fill and stroke colors of the selected layers, and which working color each takes for new shapes. Strokes only take solid colors, so a gradient fill leaves the stroke with no color.")
+				.tooltip_description(
+					"Swaps the fill and stroke colors of the selected layers and of new shapes. A gradient fill leaves the stroke with no color, since strokes only take solid colors.",
+				)
 				.on_update(|_| {
 					FreehandToolMessage::UpdateOptions {
 						options: FreehandOptionsUpdate::SwapFillAndStroke,

@@ -20,19 +20,19 @@ impl DialogLayoutHolder for AboutGraphiteDialog {
 
 	fn layout_column_2(&self) -> Layout {
 		let links = [
-			("Heart", "Donate", "https://graphite.art/donate/", "Opens the donation page on graphite.art in your web browser."),
-			("GraphiteLogo", "Website", "https://graphite.art", "Opens graphite.art in your web browser."),
 			(
-				"Volunteer",
-				"Volunteer",
-				"https://graphite.art/volunteer/",
-				"Opens the volunteering page on graphite.art in your web browser.",
+				"Heart",
+				"Donate",
+				"https://graphite.art/donate/",
+				"Graphite is free and open source, made possible by donations from its community.",
 			),
+			("GraphiteLogo", "Website", "https://graphite.art", "Graphite's home page, with news and learning resources."),
+			("Volunteer", "Volunteer", "https://graphite.art/volunteer/", "Ways to help build Graphite by contributing your skills."),
 			(
 				"Credits",
 				"Credits",
 				"https://github.com/GraphiteEditor/Graphite/graphs/contributors",
-				"Opens the list of code contributors on GitHub in your web browser.",
+				"The people who have contributed code to Graphite.",
 			),
 		];
 		let mut widgets = links

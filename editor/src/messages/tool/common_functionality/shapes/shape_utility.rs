@@ -108,7 +108,7 @@ impl ShapeType {
 			Self::Arrow => "Draws an arrow from where the drag starts to where it ends, with the shaft and head sizes set in the control bar.",
 			Self::Line => "Draws a straight line between two points, which stays editable as a line with movable endpoints.",
 			Self::Rectangle => "Draws a rectangle whose width, height, and corner radius stay editable as node parameters.",
-			Self::Ellipse => "Draws an ellipse whose two radii stay editable as node parameters.",
+			Self::Ellipse => "Draws an ellipse (oval) whose two radii stay editable as node parameters.",
 		})
 		.into()
 	}

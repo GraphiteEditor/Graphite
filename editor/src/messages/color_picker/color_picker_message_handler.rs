@@ -557,7 +557,7 @@ impl ColorPickerMessageHandler {
 						.unit("%")
 						.tooltip_label(if is_midpoint { "Midpoint Position" } else { "Stop Position" })
 						.tooltip_description(if is_midpoint {
-							"Where the blend between two neighboring stops reaches halfway, as a percentage of the distance between them."
+							"Where the interpolation between two neighboring stops reaches halfway, as a percentage of the distance between them."
 						} else {
 							"Where the selected color stop sits along the gradient, from its start at 0% to its end at 100%."
 						})

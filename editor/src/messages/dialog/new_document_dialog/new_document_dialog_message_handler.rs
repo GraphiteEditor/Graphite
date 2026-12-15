@@ -83,7 +83,7 @@ impl DialogLayoutHolder for NewDocumentDialogMessageHandler {
 
 impl LayoutHolder for NewDocumentDialogMessageHandler {
 	fn layout(&self) -> Layout {
-		let name_description = "Shown on the document's tab and used as its file name when saved. If left blank, it's named \"Untitled Document\", with a number added if that's taken.";
+		let name_description = "Shown on the document's tab and used as its file name when saved. If left blank, a numbered default name is used.";
 		let name = vec![
 			TextLabel::new("Name")
 				.tooltip_label("Name")

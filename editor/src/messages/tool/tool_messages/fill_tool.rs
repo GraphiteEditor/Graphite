@@ -43,7 +43,8 @@ impl ToolMetadata for FillTool {
 		"Fill Tool".into()
 	}
 	fn tooltip_description(&self) -> String {
-		"Fills the vector layer under the pointer, or else a selected blank layer, with the primary working color, or the secondary with Shift. Raster layers are left alone until flood filling arrives.".into()
+		"Fills the vector layer under the pointer, or a selected blank layer, with the primary working color, or the secondary with Shift. Raster layers are left alone until flood filling arrives."
+			.into()
 	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Fill

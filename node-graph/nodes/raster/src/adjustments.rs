@@ -29,7 +29,7 @@ pub(crate) fn adjust<T>(item: Item<T>, adjustment: Adjustment) -> Item<T> {
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeDesaturate"))]
 fn desaturate<T>(
 	_: impl Ctx,
-	/// The content to desaturate, whether graphics, an image, a color, or a gradient.
+	/// The content to desaturate.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	input: Item<T>,
 	/// How each color's brightness is measured, which decides how light saturated colors like pure blue and pure yellow turn out compared to each other.
@@ -42,7 +42,7 @@ fn desaturate<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeGammaCorrection"))]
 fn gamma_correction<T>(
 	_: impl Ctx,
-	/// The content to gamma-correct, whether graphics, an image, a color, or a gradient.
+	/// The content to gamma-correct.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	input: Item<T>,
 	/// How strongly the midtones are bent, by a power of 1 over this value, so 1 leaves colors unchanged, higher values brighten, and lower values darken. The default of 2.2 brightens about as much as sRGB encoding does.
@@ -67,7 +67,7 @@ fn gamma_correction<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"), version(2))]
 fn make_opaque<T>(
 	_: impl Ctx,
-	/// The content to make opaque, whether graphics, an image, a color, or a gradient.
+	/// The content to make opaque.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	input: Item<T>,
 	/// How far translucent parts move toward full opacity, keeping their colors, from unchanged at 0% to fully opaque at 100%.
@@ -92,7 +92,7 @@ fn make_opaque<T>(
 #[node_macro::node(name("Brightness/Contrast"), category("Raster: Adjustment"), icon("NodeBrightnessContrast"), inspector("brightness_contrast_inspector"))]
 fn brightness_contrast<T>(
 	_: impl Ctx,
-	/// The content to adjust, whether graphics, an image, a color, or a gradient.
+	/// The content to adjust.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	input: Item<T>,
 	/// How much lighter (positive) or darker (negative) the colors become, bending the tones while keeping black and white in place. With Use Classic, it instead shifts every value by this many levels out of 255, up to 100, clipping at black or white.
@@ -150,7 +150,7 @@ pub enum AdjustmentChannel {
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeLevels"), inspector("levels_inspector"))]
 fn levels<T>(
 	_: impl Ctx,
-	/// The content to remap the tones of, whether graphics, an image, a color, or a gradient.
+	/// The content to remap the tones of.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 	/// The input level mapped to the output minimum in every color channel, so darker values all clip to it. Applies after each channel's own settings.
@@ -351,7 +351,7 @@ fn levels<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeCurves"), inspector("transfer_curves_inspector"))]
 fn curves<T: Send>(
 	_: impl Ctx,
-	/// The content to remap the tones of, whether graphics, an image, a color, or a gradient.
+	/// The content to remap the tones of.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 	/// The curve every color channel passes through after its own, mapping each input level (across) to an output level (up). A **Points to Transfer Curve** node can build one from data.
@@ -410,7 +410,7 @@ fn points_to_transfer_curve(
 #[node_macro::node(name("Black & White"), category("Raster: Adjustment"), icon("NodeBlackAndWhite"), inspector("black_and_white_inspector"))]
 fn black_and_white<T>(
 	_: impl Ctx,
-	/// The content to convert to grayscale, whether graphics, an image, a color, or a gradient.
+	/// The content to convert to grayscale.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 	/// Whether the gray result is tinted with the Tint color, for a toned look like sepia that keeps each gray's brightness.
@@ -418,37 +418,37 @@ fn black_and_white<T>(
 	/// The color the gray is tinted with. Its alpha sets how strongly, down to no tint at all.
 	#[default("#e1d3b3")]
 	tint: Item<Color>,
-	/// How light reds turn out in the gray, where a pure red becomes black at 0%, white at 100%, and grays in between. Colors between two hues blend their two settings.
+	/// How light reds turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(40.)]
 	#[range]
 	#[soft(-200..300)]
 	reds: Item<f64>,
-	/// How light yellows turn out in the gray, where a pure yellow becomes black at 0%, white at 100%, and grays in between. Colors between two hues blend their two settings.
+	/// How light yellows turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(60.)]
 	#[range]
 	#[soft(-200..300)]
 	yellows: Item<f64>,
-	/// How light greens turn out in the gray, where a pure green becomes black at 0%, white at 100%, and grays in between. Colors between two hues blend their two settings.
+	/// How light greens turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(40.)]
 	#[range]
 	#[soft(-200..300)]
 	greens: Item<f64>,
-	/// How light cyans turn out in the gray, where a pure cyan becomes black at 0%, white at 100%, and grays in between. Colors between two hues blend their two settings.
+	/// How light cyans turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(60.)]
 	#[range]
 	#[soft(-200..300)]
 	cyans: Item<f64>,
-	/// How light blues turn out in the gray, where a pure blue becomes black at 0%, white at 100%, and grays in between. Colors between two hues blend their two settings.
+	/// How light blues turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(20.)]
 	#[range]
 	#[soft(-200..300)]
 	blues: Item<f64>,
-	/// How light magentas turn out in the gray, where a pure magenta becomes black at 0%, white at 100%, and grays in between. Colors between two hues blend their two settings.
+	/// How light magentas turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
 	#[default(80.)]
 	#[range]
@@ -493,7 +493,7 @@ pub enum HueSaturationRange {
 #[node_macro::node(name("Hue/Saturation"), category("Raster: Adjustment"), icon("NodeHueSaturation"), inspector("hue_saturation_inspector"))]
 fn hue_saturation<T>(
 	_: impl Ctx,
-	/// The content to adjust, whether graphics, an image, a color, or a gradient.
+	/// The content to adjust.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	input: Item<T>,
 	/// How far every color's hue turns around the color wheel, in degrees, where ±180° swaps each hue for its opposite.
@@ -881,7 +881,7 @@ fn hue_saturation<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeInvert"))]
 fn invert<T>(
 	_: impl Ctx,
-	/// The content to invert, whether graphics, an image, a color, or a gradient.
+	/// The content to invert.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	input: Item<T>,
 ) -> Item<T> {
@@ -894,7 +894,7 @@ fn invert<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeThreshold"), inspector("threshold_inspector"))]
 fn threshold<T>(
 	_: impl Ctx,
-	/// The content to split into black and white, whether graphics, an image, a color, or a gradient.
+	/// The content to split into black and white.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 	/// The lowest brightness that turns white, so anything darker becomes black.
@@ -938,7 +938,7 @@ fn threshold<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeGradientMap"))]
 fn gradient_map<T: Send>(
 	_: impl Ctx,
-	/// The content to recolor, whether graphics, an image, a color, or a gradient.
+	/// The content to recolor.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 	/// The colors that tones map to, from the darkest at its start to the lightest at its end.
@@ -963,7 +963,7 @@ fn gradient_map<T: Send>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeVibrance"), inspector("vibrance_inspector"))]
 fn vibrance<T>(
 	_: impl Ctx,
-	/// The content to adjust, whether graphics, an image, a color, or a gradient.
+	/// The content to adjust.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 	/// How much more vivid (positive) or muted (negative) colors become, acting most on dull colors and holding back on reds and oranges so skin tones don't oversaturate.
@@ -1017,7 +1017,7 @@ pub enum RedGreenBlueAlpha {
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeChannelMixer"), inspector("channel_mixer_inspector"))]
 fn channel_mixer<T>(
 	_: impl Ctx,
-	/// The content to remix the channels of, whether graphics, an image, a color, or a gradient.
+	/// The content to remix the channels of.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 
@@ -1188,7 +1188,7 @@ pub enum SelectiveColorChoice {
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeSelectiveColor"), inspector("selective_color_inspector"))]
 fn selective_color<T>(
 	_: impl Ctx,
-	/// The content to adjust the inks of, whether graphics, an image, a color, or a gradient.
+	/// The content to adjust the inks of.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 
@@ -1370,25 +1370,25 @@ fn selective_color<T>(
 	#[soft(-100..100)]
 	w_k: Item<f64>,
 
-	/// How much cyan ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not pure black or white, which lowers or raises their red.
+	/// How much cyan ink is added (positive) or removed (negative) in the neutrals, mostly middle grays but not pure black or white, which lowers or raises their red.
 	#[name("(Neutrals) Cyan")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_c: Item<f64>,
-	/// How much magenta ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not pure black or white, which lowers or raises their green.
+	/// How much magenta ink is added (positive) or removed (negative) in the neutrals, mostly middle grays but not pure black or white, which lowers or raises their green.
 	#[name("(Neutrals) Magenta")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_m: Item<f64>,
-	/// How much yellow ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not pure black or white, which lowers or raises their blue.
+	/// How much yellow ink is added (positive) or removed (negative) in the neutrals, mostly middle grays but not pure black or white, which lowers or raises their blue.
 	#[name("(Neutrals) Yellow")]
 	#[unit("%")]
 	#[range]
 	#[soft(-100..100)]
 	n_y: Item<f64>,
-	/// How much black ink is added (positive) or removed (negative) in the neutrals, in-between tones, most of all middle grays but not pure black or white, which darkens or lightens them.
+	/// How much black ink is added (positive) or removed (negative) in the neutrals, mostly middle grays but not pure black or white, which darkens or lightens them.
 	#[name("(Neutrals) Black")]
 	#[unit("%")]
 	#[range]
@@ -1450,7 +1450,7 @@ fn selective_color<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodePosterize"))]
 fn posterize<T>(
 	_: impl Ctx,
-	/// The content to posterize, whether graphics, an image, a color, or a gradient.
+	/// The content to posterize.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	input: Item<T>,
 	/// How many evenly spaced values, from empty to full, each color channel is reduced to, so 2 leaves 8 colors in total.
@@ -1471,7 +1471,7 @@ fn posterize<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeExposure"), inspector("exposure_inspector"))]
 fn exposure<T>(
 	_: impl Ctx,
-	/// The content to adjust, whether graphics, an image, a color, or a gradient.
+	/// The content to adjust.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	input: Item<T>,
 	/// How many stops brighter (positive) or darker (negative) the colors become, with each stop doubling or halving the light. Highlights clip at white.
@@ -1519,7 +1519,7 @@ pub enum TonalRange {
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeColorBalance"), inspector("color_balance_inspector"))]
 fn color_balance<T>(
 	_: impl Ctx,
-	/// The content to rebalance, whether graphics, an image, a color, or a gradient.
+	/// The content to rebalance.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 
@@ -1609,7 +1609,7 @@ fn color_balance<T>(
 #[node_macro::node(category("Raster: Adjustment"), icon("NodePhotoFilter"))]
 fn photo_filter<T>(
 	_: impl Ctx,
-	/// The content to filter, whether graphics, an image, a color, or a gradient.
+	/// The content to filter.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
 	image: Item<T>,
 	/// The color the image is filtered through. Its alpha scales the density.

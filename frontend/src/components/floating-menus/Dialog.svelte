@@ -45,7 +45,7 @@
 							label="Report Bug"
 							icon="Warning"
 							flush={true}
-							tooltipDescription="Opens a new GitHub issue in your web browser, filled in with the crash details where they fit."
+							tooltipDescription="Files a bug report, filled in with the crash details where they fit."
 							action={() => window.open(crashReportUrl($dialog.panicDetails), "_blank")}
 						/>
 					</div>

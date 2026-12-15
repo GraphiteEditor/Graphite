@@ -702,7 +702,7 @@ fn read_collection_attribute<T: Clone + Send + Sync + 'static>(content: &ListDyn
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_vector(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. An item storing a whole list adds all of that list's items to the output, and items lacking the attribute are skipped.
+	/// The list to read the attribute from, of any type. An item storing a whole list adds all its items to the output, and items lacking the attribute are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -715,7 +715,7 @@ fn read_attribute_vector(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_number(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store something other than a number or integer are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing something other than a number or integer are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -735,7 +735,7 @@ fn read_attribute_number(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_bool(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -754,7 +754,7 @@ fn read_attribute_bool(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_string(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -773,7 +773,7 @@ fn read_attribute_string(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_transform(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -792,7 +792,7 @@ fn read_attribute_transform(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_color(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -811,7 +811,7 @@ fn read_attribute_color(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_blend_mode(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -830,7 +830,7 @@ fn read_attribute_blend_mode(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_spread(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -849,7 +849,7 @@ fn read_attribute_gradient_spread(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_space(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -868,7 +868,7 @@ fn read_attribute_gradient_space(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_interpolation(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -887,7 +887,7 @@ fn read_attribute_gradient_interpolation(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_hue_direction(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. Items that lack the attribute or store a different type are skipped, so the output can be shorter.
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -906,7 +906,7 @@ fn read_attribute_gradient_hue_direction(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_gradient_stops(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. An item storing a whole list adds all of that list's items to the output, and items lacking the attribute are skipped.
+	/// The list to read the attribute from, of any type. An item storing a whole list adds all its items to the output, and items lacking the attribute are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -919,7 +919,7 @@ fn read_attribute_gradient_stops(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_artboard(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. An item storing a whole list adds all of that list's items to the output, and items lacking the attribute are skipped.
+	/// The list to read the attribute from, of any type. An item storing a whole list adds all its items to the output, and items lacking the attribute are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]
@@ -932,7 +932,7 @@ fn read_attribute_artboard(
 #[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
 fn read_attribute_raster(
 	_: impl Ctx,
-	/// The list to read the attribute from, which can hold any type. An item storing a whole list adds all of that list's items to the output, and items lacking the attribute are skipped.
+	/// The list to read the attribute from, of any type. An item storing a whole list adds all its items to the output, and items lacking the attribute are skipped.
 	content: ListDyn,
 	/// The attribute name (key) to read.
 	#[constant]

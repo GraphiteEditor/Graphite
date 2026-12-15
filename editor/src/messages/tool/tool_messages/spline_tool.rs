@@ -125,7 +125,9 @@ impl LayoutHolder for SplineTool {
 		widgets.push(
 			IconButton::new("SwapHorizontal", 16)
 				.tooltip_label("Swap Fill/Stroke Colors")
-				.tooltip_description("Exchanges the fill and stroke colors of the selected layers, and which working color each takes for new shapes. Strokes only take solid colors, so a gradient fill leaves the stroke with no color.")
+				.tooltip_description(
+					"Swaps the fill and stroke colors of the selected layers and of new shapes. A gradient fill leaves the stroke with no color, since strokes only take solid colors.",
+				)
 				.on_update(|_| {
 					SplineToolMessage::UpdateOptions {
 						options: SplineOptionsUpdate::SwapFillAndStroke,

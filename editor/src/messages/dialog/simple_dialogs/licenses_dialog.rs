@@ -18,28 +18,18 @@ impl DialogLayoutHolder for LicensesDialog {
 	fn layout_column_2(&self) -> Layout {
 		#[allow(clippy::type_complexity)]
 		let button_definitions: &[(&str, &str, &str, fn() -> Message)] = &[
-			(
-				"Code",
-				"Source Code License",
-				"Opens the MIT and Apache 2.0 license terms for Graphite's source code on graphite.art, in your web browser.",
-				|| {
-					FrontendMessage::TriggerVisitLink {
-						url: "https://graphite.art/license#source-code".into(),
-					}
-					.into()
-				},
-			),
-			(
-				"GraphiteLogo",
-				"Branding License",
-				"Opens the terms for using the Graphite logo, icons, and visual identity on graphite.art, in your web browser.",
-				|| {
-					FrontendMessage::TriggerVisitLink {
-						url: "https://graphite.art/license#branding".into(),
-					}
-					.into()
-				},
-			),
+			("Code", "Source Code License", "The MIT and Apache 2.0 license terms covering Graphite's source code.", || {
+				FrontendMessage::TriggerVisitLink {
+					url: "https://graphite.art/license#source-code".into(),
+				}
+				.into()
+			}),
+			("GraphiteLogo", "Branding License", "The terms for using the Graphite logo, icons, and visual identity.", || {
+				FrontendMessage::TriggerVisitLink {
+					url: "https://graphite.art/license#branding".into(),
+				}
+				.into()
+			}),
 			(
 				"IconsGrid",
 				"Dependency Licenses",

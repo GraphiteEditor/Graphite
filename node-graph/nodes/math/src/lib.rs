@@ -1260,7 +1260,7 @@ fn random(
 #[node_macro::node(category("Data: Type Assertion"), icon("NodeAsInteger"))]
 fn as_integer(
 	_: impl Ctx,
-	/// The value to pass along as an `Integer`. Useful where a wire's type is still undecided, such as from a generic node, and the next node needs a whole number.
+	/// The value to pass along as an `Integer`. Useful where a wire's type is still undecided, such as from a generic node, and the next node needs an integer.
 	value: Item<i64>,
 ) -> Item<i64> {
 	value
@@ -2153,7 +2153,7 @@ fn gradient_midpoints(
 #[node_macro::node(category("Gradient"), icon("NodeGradientReverse"))]
 fn gradient_reverse(
 	_: impl Ctx,
-	/// The gradient to flip end for end. Stop positions and midpoints are mirrored too. Stepped interpolation and a fixed hue direction stay as they are, so those ramps don't come out as an exact mirror image.
+	/// The gradient to flip end for end, mirroring its stop positions and midpoints. Stepped ramps and fixed hue directions don't come out as exact mirror images.
 	gradient: Item<Gradient>,
 ) -> Item<Gradient> {
 	let settings = vector_types::GradientSettings::from(&gradient);
@@ -2213,7 +2213,7 @@ fn gradient_stretch(
 fn evaluate_gradient(
 	_: impl Ctx,
 	_primary: (),
-	/// The gradient to sample. Its spread, color space, interpolation, and any color adjustments it carries are all taken into account, but its curvature isn't, since that only affects drawing.
+	/// The gradient to sample. Its spread, color space, interpolation, and any color adjustments it carries all apply, but not its curvature, which only affects drawing.
 	#[default(Color::BLACK, Color::WHITE)]
 	gradient: Item<Gradient>,
 	/// Where along the ramp to read the color, from 0 at the start to 1 at the end. Animating it sweeps through the colors.
