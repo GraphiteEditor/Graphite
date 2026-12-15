@@ -79,19 +79,14 @@ pub trait SyncTarget {
 	}
 }
 
-/// Reject a batch of deltas carrying a stored `id` that is not the hash of its own identity fields. A
-/// peer is an untrusted source, so its history gets the rehash the document-format RFC requires: without
-/// it a crafted `id` is taken on trust, and since history dedups on `id` it then shadows the genuine
-/// delta that hashes to it.
+/// Reject deltas from a peer whose stored `id` is not their own hash, since history dedups on `id`.
 fn verify_remote_ids(deltas: &[Delta]) -> Result<(), TargetError> {
-	match deltas.iter().find(|delta| !delta.has_valid_id()) {
-		Some(delta) => Err(CrdtError::RevMismatch {
-			stored: delta.id,
-			expected: delta.recomputed_id(),
-		}
-		.into()),
-		None => Ok(()),
+	let Some(delta) = deltas.iter().find(|delta| !delta.has_valid_id()) else { return Ok(()) };
+	Err(CrdtError::RevMismatch {
+		stored: delta.id,
+		expected: delta.recomputed_id(),
 	}
+	.into())
 }
 
 impl SyncTarget for Session {
