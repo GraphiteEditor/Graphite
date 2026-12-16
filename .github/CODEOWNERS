@@ -5,6 +5,7 @@
 
 /document/format/ @TrueDoctor
 
+/node-graph/compiler/ @TrueDoctor
 /node-graph/graph-craft/ @TrueDoctor
 /node-graph/graph-executor/ @TrueDoctor
 /node-graph/preprocessor/ @TrueDoctor
