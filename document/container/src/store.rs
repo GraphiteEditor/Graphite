@@ -136,11 +136,13 @@ impl DocumentStore for FolderStore {
 
 	fn open_existing(&self, key: DocumentKey) -> StoreFuture<'_, Option<AnyContainer>> {
 		Box::pin(async move {
-			let path = self.root.join(directory_name(key));
-			if !path.is_dir() {
+			// A folder marked for removal is as good as gone
+			if self.root.join(removal_marker_name(key)).exists() {
 				return Ok(None);
 			}
-			Ok(Some(AnyContainer::Folder(crate::backends::folder::FolderBackend::create(path)?)))
+			// Opening, rather than creating, can't bring back a folder removed since it was listed
+			let backend = crate::backends::folder::FolderBackend::open(self.root.join(directory_name(key))).ok();
+			Ok(backend.map(AnyContainer::Folder))
 		})
 	}
 
@@ -221,6 +223,10 @@ impl DocumentStore for OpfsStore {
 
 	fn open_existing(&self, key: DocumentKey) -> StoreFuture<'_, Option<AnyContainer>> {
 		Box::pin(async move {
+			// A folder marked for removal is as good as gone
+			if crate::backends::opfs::file_exists_at(&self.root_path(removal_marker_name(key))).await {
+				return Ok(None);
+			}
 			let backend = crate::backends::opfs::OpfsBackend::open_existing(&self.document_path(key)).await?;
 			Ok(backend.map(AnyContainer::Opfs))
 		})
@@ -263,6 +269,8 @@ mod tests {
 			store.begin_removal(removed).await.unwrap();
 			assert_eq!(store.list().await.unwrap(), [kept]);
 			assert_eq!(store.list_removing().await.unwrap(), [removed]);
+			assert!(store.open_existing(removed).await.unwrap().is_none(), "a marked document can't be opened");
+			assert!(store.open_existing(kept).await.unwrap().is_some());
 			assert!(store.open_existing(DocumentKey(3)).await.unwrap().is_none());
 			assert!(!directory.path().join(directory_name(DocumentKey(3))).exists(), "checking for a document doesn't create it");
 

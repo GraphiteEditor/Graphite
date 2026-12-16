@@ -61,5 +61,9 @@ export function destroyPanicManager() {
 
 // Self-accepting HMR: tear down the old instance and re-create with the new module's code
 import.meta.hot?.accept((newModule) => {
-	if (subscriptionsRouter) newModule?.createPanicManager(subscriptionsRouter);
+	// A failed update brings no module, so the current instance keeps running
+	if (!newModule) return;
+	const subscriptions = subscriptionsRouter;
+	destroyPanicManager();
+	if (subscriptions) newModule.createPanicManager(subscriptions);
 });

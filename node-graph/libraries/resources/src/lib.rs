@@ -267,8 +267,9 @@ pub trait ResourceStorage: LoadResource {
 	fn garbage_collect(&self, used: &[ResourceHash]);
 
 	/// Waits for every resource stored so far to be written, returning whether all of them were.
+	/// A storage that doesn't track its writes can't confirm them, so it reports they weren't.
 	fn flush(&self) -> FlushFuture<'_> {
-		Box::pin(async { true })
+		Box::pin(async { false })
 	}
 }
 

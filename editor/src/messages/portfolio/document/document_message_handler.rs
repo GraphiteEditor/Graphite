@@ -212,7 +212,7 @@ pub struct DocumentMessageHandler {
 	/// Whether the stored contents this was decoded from matched the file the user last saved, as recorded beside them.
 	#[serde(skip)]
 	pub(crate) stored_save_state: Option<bool>,
-	/// The hash of the contents this last decoded or stored, recorded beside them once they match a file the user saves.
+	/// The hash of the contents this last decoded or stored, which the saved-state record beside them holds once they match a file the user saves.
 	#[serde(skip)]
 	pub(crate) stored_contents_hash: Option<String>,
 }

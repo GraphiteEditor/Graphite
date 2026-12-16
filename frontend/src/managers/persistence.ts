@@ -99,5 +99,9 @@ export function destroyPersistenceManager() {
 
 // Self-accepting HMR: tear down the old instance and re-create with the new module's code
 import.meta.hot?.accept((newModule) => {
-	if (subscriptionsRouter && editorWrapper && portfolioStore) newModule?.createPersistenceManager(subscriptionsRouter, editorWrapper, portfolioStore);
+	// A failed update brings no module, so the current instance keeps running
+	if (!newModule) return;
+	const [subscriptions, editor, portfolio] = [subscriptionsRouter, editorWrapper, portfolioStore];
+	destroyPersistenceManager();
+	if (subscriptions && editor && portfolio) newModule.createPersistenceManager(subscriptions, editor, portfolio);
 });

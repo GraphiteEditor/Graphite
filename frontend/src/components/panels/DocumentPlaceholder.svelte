@@ -38,7 +38,7 @@
 			label="Open Anyway"
 			action={() => {
 				editor.openHeldBackDocument(id);
-				// One another tab owns is then shown or taken like any other
+				// If another tab owns it, it's then shown read-only or taken like any other document
 				retrySelectedTab();
 			}}
 		/>

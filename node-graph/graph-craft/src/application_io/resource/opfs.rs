@@ -1,6 +1,5 @@
 use graphene_application_io::resource::{FlushFuture, LoadResource, Resource, ResourceFuture, ResourceHash, ResourceStorage};
 use js_sys::Uint8Array;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -11,10 +10,7 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Blob, DomException, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemWritableFileStream, WritableStream};
 
 enum Mutation {
-	Write {
-		hash: ResourceHash,
-		bytes: Arc<[u8]>,
-	},
+	Write(Resource),
 	Delete {
 		hash: ResourceHash,
 	},
@@ -87,18 +83,13 @@ impl ResourceStorage for OpfsResourceStorage {
 		let hash = ResourceHash::from(data);
 		let mut guard = self.inner.lock().unwrap();
 
-		let mut bytes = None;
-		if let Entry::Vacant(entry) = guard.cache.entry(hash) {
-			let resource_bytes = Arc::<[u8]>::from(data);
-			entry.insert(Resource::new_unchecked(resource_bytes.clone(), hash));
-			bytes = Some(resource_bytes);
-		}
+		let new_to_tab = !guard.cache.contains_key(&hash);
+		let resource = guard.cache.entry(hash).or_insert_with(|| Resource::new_unchecked(Arc::<[u8]>::from(data), hash)).clone();
 
 		// A listed file may be one left empty by an interrupted write, so bytes new to this tab are written unless the file is complete
-		if bytes.is_some() || !guard.on_disk.contains(&hash) {
-			let bytes = bytes.unwrap_or_else(|| Arc::<[u8]>::from(data));
+		if new_to_tab || !guard.on_disk.contains(&hash) {
 			guard.on_disk.insert(hash);
-			guard.queue.push_back(Mutation::Write { hash, bytes });
+			guard.queue.push_back(Mutation::Write(resource));
 			kick_worker(&self.inner, &mut guard);
 		}
 
@@ -136,15 +127,15 @@ impl ResourceStorage for OpfsResourceStorage {
 			// Retry failed writes of resources still in use, so the flush can succeed once storage space frees up
 			let Inner { failed, cache, .. } = &mut *guard;
 			failed.retain(|hash| cache.contains_key(hash));
-			let retries: Vec<(ResourceHash, Arc<[u8]>)> = guard
+			let retries: Vec<Resource> = guard
 				.failed
 				.iter()
 				.filter(|hash| !guard.on_disk.contains(hash))
-				.filter_map(|hash| guard.cache.get(hash).map(|resource| (*hash, Arc::<[u8]>::from(resource.as_ref()))))
+				.filter_map(|hash| guard.cache.get(hash).cloned())
 				.collect();
-			for (hash, bytes) in retries {
-				guard.on_disk.insert(hash);
-				guard.queue.push_back(Mutation::Write { hash, bytes });
+			for resource in retries {
+				guard.on_disk.insert(resource.hash());
+				guard.queue.push_back(Mutation::Write(resource));
 			}
 
 			guard.queue.push_back(Mutation::Barrier(sender));
@@ -182,9 +173,10 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 		};
 
 		match mutation {
-			Mutation::Write { hash, bytes } => {
+			Mutation::Write(resource) => {
+				let hash = resource.hash();
 				let replace = inner.lock().unwrap().corrupt.remove(&hash);
-				let result = write_file(&directory, &hash, &bytes, replace).await;
+				let result = write_file(&directory, &hash, &resource, replace).await;
 				if let Err(error) = &result {
 					log::error!("OPFS write for {hash} failed: {error:?}");
 				}

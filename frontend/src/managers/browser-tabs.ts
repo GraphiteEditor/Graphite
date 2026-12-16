@@ -33,7 +33,7 @@ export function createBrowserTabs(editor: EditorWrapper, portfolio: PortfolioSto
 	// Whether the latest tab list write succeeded, which a handoff confirms before its lock is released
 	let indexWritten = false;
 	// A document this window asked for, which the owner only hands over while the request's lock is held
-	let pending: { id: bigint; request: string; intent: Intent; askedOwner: boolean; timeout: number; done: () => void } | undefined;
+	let pending: { id: bigint; request: string; intent: Intent; askedOwner: boolean; handingOver: boolean; timeout: number; done: () => void } | undefined;
 	const send = (event: Notice) => {
 		if (!closed) channel?.postMessage(event);
 	};
@@ -101,7 +101,7 @@ export function createBrowserTabs(editor: EditorWrapper, portfolio: PortfolioSto
 					// A focused window waits only briefly for an owner that may be frozen before showing the document read-only
 					const wait = intent === "focus" ? 5000 : 15000;
 					const timeout = window.setTimeout(() => finish(intent === "edit" ? "The other window hasn’t responded. Try editing again." : undefined), wait);
-					pending = { id, request: name, intent, askedOwner: false, timeout, done };
+					pending = { id, request: name, intent, askedOwner: false, handingOver: false, timeout, done };
 					editingRequest.set({ id, pending: true });
 					claim(id, name);
 				});
@@ -180,9 +180,9 @@ export function createBrowserTabs(editor: EditorWrapper, portfolio: PortfolioSto
 			if (pending?.request !== request || pending.id !== id) return;
 			if (data.type === "releasing") {
 				// Storing a large document can take a while, which a read-only copy decoded meanwhile would only slow down
-				const intent = pending.intent;
+				pending.handingOver = true;
 				window.clearTimeout(pending.timeout);
-				pending.timeout = window.setTimeout(() => finish(intent === "edit" ? "The other window hasn’t finished handing over the document. Try editing again." : undefined), 60000);
+				pending.timeout = window.setTimeout(() => finish(pending?.intent === "edit" ? "The other window hasn’t finished handing over the document. Try editing again." : undefined), 60000);
 				return;
 			}
 			if (data.type === "stay") {
@@ -196,9 +196,12 @@ export function createBrowserTabs(editor: EditorWrapper, portfolio: PortfolioSto
 			// An edit while a focus request is underway turns it into a request the owner can't decline for being visible
 			if (pending?.id === id && pending.intent === "focus") {
 				pending.intent = "edit";
-				window.clearTimeout(pending.timeout);
-				pending.timeout = window.setTimeout(() => finish("The other window hasn’t responded. Try editing again."), 15000);
-				if (pending.askedOwner) send({ type: "release", id, request: pending.request, intent: "edit" });
+				// A handover already underway keeps its longer deadline
+				if (!pending.handingOver) {
+					window.clearTimeout(pending.timeout);
+					pending.timeout = window.setTimeout(() => finish("The other window hasn’t responded. Try editing again."), 15000);
+					if (pending.askedOwner) send({ type: "release", id, request: pending.request, intent: "edit" });
+				}
 			} else requestDocument(id, "edit");
 			return;
 		}

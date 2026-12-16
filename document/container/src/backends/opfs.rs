@@ -212,7 +212,9 @@ impl AsyncContainer for OpfsBackend {
 		{
 			return Err(js_err(error));
 		}
-		self.inner.lock().unwrap().on_disk.remove(path);
+		let mut guard = self.inner.lock().unwrap();
+		guard.failed_paths.remove(path);
+		guard.on_disk.remove(path);
 		Ok(())
 	}
 
@@ -311,12 +313,15 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 				}
 			}
 			Mutation::Delete { path } => {
-				// Removal is idempotent, so a missing entry is the expected outcome of a redundant delete, not an error.
-				if let Err(error) = remove_file(&directory, &path).await
-					&& !is_not_found(&error)
-				{
-					inner.lock().unwrap().failed_paths.insert(path.clone());
-					report_write_error("delete", &path, &error);
+				// Removal is idempotent, and a removed file no longer holds what an earlier failure left wrong in it
+				match remove_file(&directory, &path).await {
+					Err(error) if !is_not_found(&error) => {
+						inner.lock().unwrap().failed_paths.insert(path.clone());
+						report_write_error("delete", &path, &error);
+					}
+					_ => {
+						inner.lock().unwrap().failed_paths.remove(&path);
+					}
 				}
 			}
 			// A receive error on the waiter side just means the reader gave up; nothing to apply.
@@ -380,6 +385,15 @@ pub async fn write_file_at(path: &str, bytes: &[u8]) -> Result<()> {
 	validate_path(path)?;
 	let root = opfs_root().await.map_err(js_err)?;
 	write_file(&root, path, bytes).await.map_err(js_err)
+}
+
+/// Whether a file exists at `path` under the OPFS root.
+pub async fn file_exists_at(path: &str) -> bool {
+	if validate_path(path).is_err() {
+		return false;
+	}
+	let Ok(root) = opfs_root().await else { return false };
+	file_exists(&root, path).await
 }
 
 /// Remove the file at `path` under the OPFS root, which may already be gone.

@@ -49,7 +49,7 @@ pub enum PortfolioMessage {
 		states: Vec<(DocumentId, u64, bool)>,
 		then: Box<Message>,
 	},
-	/// A closed document's storage was marked for removal, or failed to be, so the tab list can stop listing it.
+	/// A closed document's storage was marked for removal, so the tab list can stop listing it, or failed to be, which keeps it listed while this tab owns it.
 	StoredDocumentMarked {
 		document_id: DocumentId,
 		marked: bool,
