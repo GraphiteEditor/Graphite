@@ -46,7 +46,10 @@ impl MessageHandler<ContextMenuMessage, ContextMenuMessageContext<'_>> for Conte
 			ContextMenuMessage::Show { sections, search, on_close } => {
 				// Leave out empty sections, which would otherwise draw separators with nothing between them
 				let sections: MenuListEntrySections = sections.into_iter().filter(|section| !section.is_empty()).collect();
+
+				// A menu with nothing to show replaces the open one with none
 				if sections.is_empty() && search.is_none() {
+					responses.add(ContextMenuMessage::Close);
 					return;
 				}
 

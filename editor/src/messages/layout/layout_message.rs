@@ -50,7 +50,7 @@ pub enum LayoutMessage {
 		widget_id: WidgetId,
 		source: String,
 	},
-	/// Searches a widget's menu, or its submenu at `value_path`, replying with the entries found at every depth below it, best match first.
+	/// Searches a widget's menu, or its submenu at `value_path`, replying with the entries found at every depth below it, best match first and in menu order among ties.
 	SearchMenu {
 		layout_target: LayoutTarget,
 		widget_id: WidgetId,

@@ -274,6 +274,8 @@ impl EditorTestUtils {
 			value,
 		})
 		.await;
+		// The frontend's pick also ends any transaction the entry opened, before it closes the menu
+		self.handle_message(DocumentMessage::EndTransaction).await;
 		self.handle_message(ContextMenuMessage::Close).await;
 	}
 

@@ -357,7 +357,7 @@
 	}
 
 	// A submenu opens beside its entry toward the side its parent menu opened to, or the other side if only that one has room for it, or else
-	// whichever side has more room, against the window's edge. It's raised to end above the window's bottom, scrolling what doesn't fit.
+	// whichever side has more room, against the window's edge. It's kept within the window's top and bottom, scrolling what doesn't fit.
 	function positionSubmenu(container: HTMLDivElement, content: HTMLDivElement, windowBounds: DOMRect) {
 		const entryElement = self?.parentElement;
 		if (!entryElement) return;
@@ -380,8 +380,8 @@
 		else if (opensLeft) container.style.setProperty("--content-left", `${windowEdgeMargin}px`);
 		else if (!fits) container.style.setProperty("--content-right", `${windowEdgeMargin}px`);
 
-		const bottomLimit = windowBounds.height - windowEdgeMargin;
-		if (natural.bottom > bottomLimit) container.style.setProperty("--content-top", `${Math.max(windowEdgeMargin, bottomLimit - natural.height)}px`);
+		const top = Math.max(windowEdgeMargin, Math.min(natural.top, windowBounds.height - windowEdgeMargin - natural.height));
+		if (top !== natural.top) container.style.setProperty("--content-top", `${top}px`);
 		if (scrollableY) container.style.setProperty("--content-max-height", `${windowBounds.height - 2 * windowEdgeMargin}px`);
 	}
 

@@ -101,7 +101,7 @@ pub fn clipboard_section(availability: &MenuAvailability) -> Vec<MenuListEntry> 
 	clipboard_entries(availability, || ClipboardMessage::Cut.into(), || ClipboardMessage::Copy.into())
 }
 
-/// Cut, Copy and Paste for the selected layers and nodes, as a menu about layers offers them even while the Path tool is editing points.
+/// Cut and Copy for the selected layers and nodes even while the Path tool is editing points, as a menu about layers offers them, and Paste.
 pub fn layers_clipboard_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
 	clipboard_entries(availability, || ClipboardMessage::CutLayers.into(), || ClipboardMessage::CopyLayers.into())
 }

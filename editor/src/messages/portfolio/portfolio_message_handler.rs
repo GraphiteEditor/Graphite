@@ -337,6 +337,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					let dialog = simple_dialogs::CloseDocumentDialog {
 						document_name: details.name,
 						document_id,
+						can_save: self.documents.contains_key(&document_id),
 					};
 					dialog.send_dialog_to_frontend(responses);
 
