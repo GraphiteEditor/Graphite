@@ -707,6 +707,18 @@ impl NodeNetworkInterface {
 		self.deltas.take()
 	}
 
+	pub(crate) fn runtime_feed_epoch(&self) -> u64 {
+		self.deltas.runtime_epoch()
+	}
+
+	pub(crate) fn take_runtime_deltas(&mut self) -> Vec<RuntimeDelta> {
+		self.deltas.take_runtime_deltas()
+	}
+
+	pub(crate) fn invalidate_runtime_feed(&mut self) {
+		self.deltas.invalidate_runtime_feed();
+	}
+
 	/// Drops what the writes since the last drain changed, for writes that are not edits to the document,
 	/// after reading it for the nodes an open transaction has written to.
 	/// The redirect dots those writes took wires from are forgotten too, so no later edit removes them.
