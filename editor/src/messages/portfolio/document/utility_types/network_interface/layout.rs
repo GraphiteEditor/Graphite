@@ -313,7 +313,7 @@ impl NodeNetworkInterface {
 
 	pub(crate) fn unchain_upstream(&mut self, node_id: &NodeId, network_path: &[NodeId]) {
 		let flow = self.upstream_flow_back_from_nodes(vec![*node_id], network_path, FlowType::HorizontalFlow);
-		for upstream_id in &flow.take_while(|upstream_id| !self.is_variadic_extend(upstream_id, network_path)).collect::<Vec<_>>() {
+		for upstream_id in &flow.take_while(|upstream_id| self.is_drawn(upstream_id, network_path)).collect::<Vec<_>>() {
 			let Some(previous_position) = self.position(upstream_id, network_path) else {
 				log::error!("Could not get position in unchain_upstream");
 				return;
@@ -329,7 +329,7 @@ impl NodeNetworkInterface {
 	}
 
 	pub(crate) fn reposition_connected_upstream(&mut self, upstream_node_id: &NodeId, input_connector: &InputConnector, network_path: &[NodeId]) -> bool {
-		if self.is_variadic_extend(upstream_node_id, network_path) {
+		if !self.is_drawn(upstream_node_id, network_path) {
 			return true;
 		}
 		if self.position(upstream_node_id, network_path).is_none() {
@@ -876,7 +876,7 @@ impl NodeNetworkInterface {
 
 	/// Copies a node from a layer's chain so it can be inserted into a chain here or in another document.
 	pub fn copy_chain_node(&self, node_id: &NodeId, network_path: &[NodeId]) -> Option<ChainNodeCopy> {
-		if self.is_variadic_extend(node_id, network_path) {
+		if !self.is_drawn(node_id, network_path) {
 			return None;
 		}
 		// Placed where its original is until the chain it's inserted into positions it

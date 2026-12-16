@@ -412,7 +412,7 @@ impl NodeNetworkInterface {
 	pub fn copy_nodes<'a>(&'a self, new_ids: &'a HashMap<NodeId, NodeId>, network_path: &'a [NodeId]) -> impl Iterator<Item = (NodeId, NodeTemplate)> + 'a {
 		new_ids.iter().filter_map(move |(node_id, &new)| {
 			self.create_node_template(node_id, network_path).and_then(|mut node_template| {
-				if self.is_variadic_extend(node_id, network_path) {
+				if !self.is_drawn(node_id, network_path) {
 					return Some((new, self.map_ids(node_template, node_id, new_ids, network_path)));
 				}
 				let Some(position) = self.position(node_id, network_path) else {
