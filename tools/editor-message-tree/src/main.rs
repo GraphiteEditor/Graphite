@@ -1,13 +1,18 @@
 use editor::messages::message::Message;
 use editor::utility_types::DebugMessageTree;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const FRONTEND_MESSAGE_STR: &str = "FrontendMessage";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let output_dir = std::env::args_os().nth(1).map(PathBuf::from).ok_or("Usage: editor-message-tree <output-directory>")?;
-	std::fs::create_dir_all(&output_dir)?;
+
+	write_files(&output_dir)
+}
+
+fn write_files(output_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+	std::fs::create_dir_all(output_dir)?;
 
 	let tree = Message::message_tree();
 
@@ -284,5 +289,18 @@ fn write_handler_or_data_html(name: &str, path: &str, line: usize, fields: &[Str
 			write_field_html(field, out);
 		}
 		out.push_str("</ul>\n</div></li>\n");
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	/// Writes the website's message tree files to the folder named by `WEBSITE_GENERATED_DIRECTORY`, which lets CI reuse the build it made for the tests.
+	#[test]
+	fn write_website_generated_files() {
+		let Some(output_directory) = std::env::var_os("WEBSITE_GENERATED_DIRECTORY").filter(|directory| !directory.is_empty()) else {
+			return;
+		};
+
+		super::write_files(std::path::Path::new(&output_directory)).unwrap();
 	}
 }

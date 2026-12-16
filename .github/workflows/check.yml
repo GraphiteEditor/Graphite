@@ -122,7 +122,6 @@ jobs:
     uses: ./.github/workflows/build.yml
     # The called workflow's jobs can only narrow these, so this grants the union of what they request
     permissions:
-      actions: write
       contents: write
       deployments: write
       id-token: write
@@ -178,12 +177,25 @@ jobs:
           RUSTFLAGS: "-Dwarnings --cfg=web_sys_unstable_apis"
           # GPU tests made through `for_tests()` fail rather than skip when the software Vulkan driver above can't make a device
           WGPU_BACKEND: vulkan
+          # Tests in `node-docs` and `editor-message-tree` write the website's generated files here, reusing this build of the editor
+          WEBSITE_GENERATED_DIRECTORY: ${{ github.workspace }}/website/generated
         # The desktop crates need CEF, and `third-party-licenses` only pulls it in through its `desktop` feature, so it runs on its own without `--all-features`
         run: >-
           cargo test --workspace --all-features
           --exclude 'graphite-desktop*'
           --exclude third-party-licenses
           && cargo test --package third-party-licenses
+
+      # The website's builds download these from master's latest run, rather than compiling the editor themselves
+      - name: 📤 Upload the website's generated files
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: website-generated
+          path: |
+            website/generated
+            website/static/volunteer/guide/codebase-overview/hierarchical-message-system-tree.txt
+          if-no-files-found: error
 
   # Render the documents of the regression corpus and compare them with their reference images
   regression-corpus:

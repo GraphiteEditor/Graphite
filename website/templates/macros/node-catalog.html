@@ -1,0 +1,201 @@
+{#- The node catalog's categories and nodes take their names and order from the node registry, through the data CI generates into `website/generated` -#}
+{#- The book template calls these macros on every page, and outside the node catalog they write nothing -#}
+
+{#- The display name of a node catalog category or node, falling back to its front matter title or file name if the generated data lacks it -#}
+{%- macro title(item) -%}
+	{%- if item.relative_path is starting_with("learn/node-catalog/") and item.relative_path != "learn/node-catalog/_index.md" -%}
+		{%- set outline = load_data(path = "../generated/node-catalog-outline.json", required = false) -%}
+		{%- set key = item.relative_path | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = "/_index.md") | trim_end_matches(pat = ".md") -%}
+		{%- set fallback = item.title | default(value = key | split(pat = "/") | last | replace(from = "_", to = " ") | replace(from = "-", to = " ") | title) -%}
+		{%- if item.relative_path is ending_with("/_index.md") -%}
+			{{- outline.categories[key].name | default(value = fallback) | safe -}}
+		{%- else -%}
+			{{- outline.nodes[key] | default(value = fallback) | safe -}}
+		{%- endif -%}
+	{%- else -%}
+		{{- item.title | safe -}}
+	{%- endif -%}
+{%- endmacro title -%}
+
+{#- The text for a node catalog page's meta description: a category's description, or the node's description for a guide not yet written -#}
+{%- macro meta_description(item) -%}
+	{%- if item.relative_path is starting_with("learn/node-catalog/") -%}
+		{%- if item.relative_path is ending_with("/_index.md") -%}
+			{{- item.description | default(value = "") | markdown | striptags | trim | truncate(length = 200) -}}
+		{%- elif not item.content -%}
+			{%- set details = load_data(path = "../generated/node-catalog-details.json", required = false) -%}
+			{%- set key = item.relative_path | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = ".md") -%}
+			{{- details[key].description | default(value = "") | markdown | striptags | trim | truncate(length = 200) -}}
+		{%- endif -%}
+	{%- endif -%}
+{%- endmacro meta_description -%}
+
+{#- Lists a node catalog section's categories or nodes as `relative_path,,,,,path,,,,,title;;;;;` entries, in the order of the editor's node catalog, or nothing for other pages -#}
+{#- The titles are looked up here, rather than with the `title` macro, since every page's sidebar lists every node and each `load_data` call copies the data -#}
+{%- macro outline_entries(section) -%}
+{%- if section.relative_path is starting_with("learn/node-catalog/") and section.relative_path is ending_with("/_index.md") -%}
+	{%- set outline = load_data(path = "../generated/node-catalog-outline.json", required = false) -%}
+	{%- set sortable_entries = [] -%}
+	{#- Each sort key's title ends with a tab, which sorts before any character in a title so that "Max" comes before "Maximum" -#}
+	{%- set sort_key_end = "	|||||" -%}
+
+	{#- Subcategories, ordered by the node catalog's category order, before any nodes -#}
+	{%- for subsection_path in section.subsections -%}
+		{%- set subsection = get_section(path = subsection_path, metadata_only = true) -%}
+		{%- set folder = subsection_path | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = "/_index.md") -%}
+		{%- set fallback = subsection.title | default(value = folder | replace(from = "-", to = " ") | title) -%}
+		{%- set title = outline.categories[folder].name | default(value = fallback) -%}
+		{%- set order = outline.categories[folder].order | default(value = 999) -%}
+		{%- set sort_position = 1000 + order -%}
+		{%- set entry = subsection.relative_path ~ ",,,,," ~ subsection.path ~ ",,,,," ~ title -%}
+		{%- set_global sortable_entries = sortable_entries | concat(with = "0" ~ sort_position ~ title ~ sort_key_end ~ entry) -%}
+	{%- endfor -%}
+
+	{#- Nodes, ordered by name -#}
+	{%- for page in section.pages -%}
+		{%- set key = page.relative_path | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = ".md") -%}
+		{%- set fallback = page.title | default(value = key | split(pat = "/") | last | replace(from = "_", to = " ") | title) -%}
+		{%- set title = outline.nodes[key] | default(value = fallback) -%}
+		{%- set entry = page.relative_path ~ ",,,,," ~ page.path ~ ",,,,," ~ title -%}
+		{%- set_global sortable_entries = sortable_entries | concat(with = "1" ~ title ~ sort_key_end ~ entry) -%}
+	{%- endfor -%}
+
+	{%- for sortable_entry in sortable_entries | sort -%}
+		{{- sortable_entry | split(pat = "|||||") | last | safe -}};;;;;
+	{%- endfor -%}
+{%- endif -%}
+{%- endmacro outline_entries -%}
+
+{#- What a node catalog page shows before its written content: the development notice, then a category's description, or the node's description for a guide not yet written -#}
+{%- macro article_start(item) -%}
+{%- if item.relative_path is starting_with("learn/node-catalog/") %}
+<p class="development-notice">This page documents the development version of Graphite at <a href="https://dev.graphite.art">dev.graphite.art</a>, which may differ from the current release.</p>
+{%- if item.relative_path is ending_with("/_index.md") %}
+{{ item.description | default(value = "") | markdown | safe }}
+{%- elif not item.content %}
+{%- set details = load_data(path = "../generated/node-catalog-details.json", required = false) -%}
+{%- set key = item.relative_path | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = ".md") %}
+{{ details[key].description | default(value = "") | markdown | safe }}
+{%- endif %}
+{%- endif -%}
+{%- endmacro article_start -%}
+
+{#- What a node catalog page shows after its written content: the tables of the catalog's categories, a category's subcategories and nodes, or a node's interface -#}
+{%- macro article_end(item, entries) -%}
+{%- if item.relative_path is starting_with("learn/node-catalog/") %}
+{%- set details = load_data(path = "../generated/node-catalog-details.json", required = false) -%}
+{%- if item.relative_path is ending_with("/_index.md") %}
+{%- set entries = entries | trim_end_matches(pat = ";;;;;") | split(pat = ";;;;;") -%}
+{%- if item.subsections %}
+{%- if item.relative_path == "learn/node-catalog/_index.md" %}
+<h2 id="node-categories">Node categories</h2>
+{%- else %}
+<h2 id="subcategories">Subcategories</h2>
+{%- endif %}
+<table>
+	<thead>
+		<tr>
+			<th style="text-align: left">Category</th>
+			<th style="text-align: left">Details</th>
+		</tr>
+	</thead>
+	<tbody>
+		{%- for entry in entries %}
+		{%- if entry is containing("/_index.md,,,,,") %}
+		{%- set fields = entry | split(pat = ",,,,,") -%}
+		{%- set category = get_section(path = fields | first, metadata_only = true) %}
+		<tr>
+			<td style="text-align: left"><a href="{{ fields | nth(n = 1) | safe }}">{{ fields | last }}</a></td>
+			<td style="text-align: left">{{ category.description | default(value = "") | markdown | safe }}</td>
+		</tr>
+		{%- endif %}
+		{%- endfor %}
+	</tbody>
+</table>
+{%- endif %}
+{%- if item.pages %}
+<h2 id="nodes">Nodes</h2>
+<table>
+	<thead>
+		<tr>
+			<th style="text-align: left">Node</th>
+			<th style="text-align: left">Details</th>
+			<th style="text-align: left">Possible Types</th>
+		</tr>
+	</thead>
+	<tbody>
+		{%- for entry in entries %}
+		{%- if entry and entry is not containing("/_index.md,,,,,") %}
+		{%- set fields = entry | split(pat = ",,,,,") -%}
+		{%- set key = fields | first | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = ".md") -%}
+		{%- set node = details[key] | default(value = false) %}
+		<tr>
+			<td style="text-align: left"><a href="{{ fields | nth(n = 1) | safe }}">{{ fields | last }}</a></td>
+			<td style="text-align: left">{% if node %}{{ node.description | markdown | safe }}{% endif %}</td>
+			<td style="text-align: left">{% if node %}{% for types in node.possible_types %}<code>{{ types }}</code>{% if not loop.last %}<br />{% endif %}{% endfor %}{% endif %}</td>
+		</tr>
+		{%- endif %}
+		{%- endfor %}
+	</tbody>
+</table>
+{%- endif %}
+{%- else %}
+{%- set key = item.relative_path | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = ".md") -%}
+{%- set node = details[key] | default(value = false) %}
+{#- Without the generated data, the interface explains how to generate it, but nodes the data lacks (those defined by the editor) have no interface -#}
+{%- if node or not details %}
+<h2 id="interface">Interface</h2>
+{%- if not node %}
+<pre>THIS CONTENT IS FILLED IN WHEN CI BUILDS THE WEBSITE.
+
+TO TEST IT LOCALLY, FROM THE ROOT OF THE PROJECT, RUN:
+
+cargo run -p node-docs -- website/generated</pre>
+{%- else %}
+{%- if node.context %}
+<h3 id="context">Context</h3>
+{{ node.context | markdown | safe }}
+{%- endif %}
+{%- if node.inputs %}
+<h3 id="inputs">Inputs</h3>
+{{ node.inputs | markdown | safe }}
+{%- endif %}
+<h3 id="outputs">Outputs</h3>
+{{ node.outputs | markdown | safe }}
+{%- endif %}
+{%- endif %}
+{%- endif %}
+{%- endif -%}
+{%- endmacro article_end -%}
+
+{#- The contents entries for the headings `article_end` adds, nested like those of the page's own headings -#}
+{%- macro contents_entries(item) -%}
+{%- if item.relative_path == "learn/node-catalog/_index.md" %}
+				<li><a href="#node-categories" title="Node categories" data-contents-link="node-categories">Node categories</a></li>
+{%- elif item.relative_path is starting_with("learn/node-catalog/") and item.relative_path is ending_with("/_index.md") %}
+{%- if item.subsections %}
+				<li><a href="#subcategories" title="Subcategories" data-contents-link="subcategories">Subcategories</a></li>
+{%- endif %}
+{%- if item.pages %}
+				<li><a href="#nodes" title="Nodes" data-contents-link="nodes">Nodes</a></li>
+{%- endif %}
+{%- elif item.relative_path is starting_with("learn/node-catalog/") %}
+{%- set details = load_data(path = "../generated/node-catalog-details.json", required = false) -%}
+{%- set key = item.relative_path | trim_start_matches(pat = "learn/node-catalog/") | trim_end_matches(pat = ".md") -%}
+{%- set node = details[key] | default(value = false) %}
+{%- if node or not details %}
+				<li><a href="#interface" title="Interface" data-contents-link="interface">Interface</a></li>
+{%- if node %}
+				<ul>
+					{%- if node.context %}
+					<li><a href="#context" title="Context" data-contents-link="context">Context</a></li>
+					{%- endif %}
+					{%- if node.inputs %}
+					<li><a href="#inputs" title="Inputs" data-contents-link="inputs">Inputs</a></li>
+					{%- endif %}
+					<li><a href="#outputs" title="Outputs" data-contents-link="outputs">Outputs</a></li>
+				</ul>
+{%- endif %}
+{%- endif %}
+{%- endif -%}
+{%- endmacro contents_entries -%}

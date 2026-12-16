@@ -313,30 +313,6 @@ jobs:
           cd frontend
           npm run check
 
-  # A job of its own so its native compile doesn't delay the web build and deploy
-  code-docs:
-    if: github.event_name == 'push' && github.ref != 'refs/tags/latest-stable'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - name: 📥 Clone repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-      - name: 📃 Trigger website rebuild if auto-generated code docs are stale
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          rustup update stable
-          cargo run -p editor-message-tree -- website/generated
-          TREE=volunteer/guide/codebase-overview/hierarchical-message-system-tree
-          curl -sf "https://graphite.art/$TREE.txt" -o "website/static/$TREE.live.txt" \
-            && diff -q "website/static/$TREE.txt" "website/static/$TREE.live.txt" > /dev/null \
-            || gh workflow run website.yml --ref master
-
   windows:
     if: (github.event_name == 'push' && github.ref != 'refs/tags/latest-stable') || inputs.windows
     runs-on: ${{ (github.event.pull_request.head.repo.fork || (inputs.checkout_repo && inputs.checkout_repo != github.repository)) && 'windows-latest' || vars.WINDOWS_RUNNER || 'windows-latest' }}

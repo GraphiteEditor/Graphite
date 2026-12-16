@@ -663,6 +663,7 @@ fn a_transient_node_is_rejected() {
 
 	let identifier = ProtoNodeIdentifier::new("test::TransientNode");
 	let metadata = NodeMetadata {
+		function_name: "transient",
 		display_name: "Transient",
 		category: "",
 		icon: None,
