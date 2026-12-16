@@ -405,15 +405,10 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						return;
 					};
 
-					// Ensure connection is to correct input of new node. If it does not have an input then do not connect
-					if let Some((input_index, _)) = node_template.inputs.iter().enumerate().find(|(_, input)| input.is_exposed()) {
-						responses.add(NodeGraphMessage::CreateWire {
-							output_connector: *output_connector,
-							input_connector: InputConnector::node_at_index(node_id, input_index),
-						});
-
-						responses.add(NodeGraphMessage::RunDocumentGraph);
-					}
+					responses.add(NodeGraphMessage::ConnectOutputToNewNode {
+						node_id,
+						output_connector: *output_connector,
+					});
 				}
 				self.end_wire_in_progress(network_interface, selection_network_path, responses);
 				responses.add(FrontendMessage::UpdateContextMenuInformation {
@@ -437,6 +432,29 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				responses.add(NodeGraphMessage::ShiftNodePosition { node_id, x, y });
 				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![node_id] });
 				responses.add(NodeGraphMessage::SendGraph);
+			}
+			NodeGraphMessage::ConnectOutputToNewNode { node_id, output_connector } => {
+				let output_types = network_interface.potential_output_types(&output_connector, selection_network_path);
+				let compatible_input = (0..network_interface.number_of_inputs(&node_id, selection_network_path))
+					.filter_map(|input_index| {
+						let input_connector = InputConnector::node_at_index(node_id, input_index);
+						let input = network_interface.input_from_connector(&input_connector, selection_network_path)?;
+						if !matches!(input, NodeInput::Value { .. })
+							|| network_interface.is_internal_input(&node_id, input_index, selection_network_path)
+							|| !output_types
+								.iter()
+								.any(|output_type| network_interface.input_accepts_type(&input_connector, output_type, selection_network_path))
+						{
+							return None;
+						}
+						Some((input_connector, input.is_exposed()))
+					})
+					.min_by_key(|(_, exposed)| !exposed);
+
+				if let Some((input_connector, _)) = compatible_input {
+					responses.add(NodeGraphMessage::CreateWire { output_connector, input_connector });
+					responses.add(NodeGraphMessage::RunDocumentGraph);
+				}
 			}
 			NodeGraphMessage::ConnectUpstreamOutputToInput { downstream_input, input_connector } => {
 				let Some(upstream_node) = network_interface.upstream_output_connector(&downstream_input, selection_network_path) else {
