@@ -47,10 +47,7 @@ fn a_compile_reports_the_path_and_selected_types_of_each_lowered_proto() {
 
 	assert_eq!(
 		reported,
-		[
-			(vec![2], vec!["f64".to_string()], "Number".to_string()),
-			(vec![3, 1], vec!["Number".to_string()], "Number".to_string()),
-		]
+		[(vec![2], vec!["f64".to_string()], "Number".to_string()), (vec![3, 1], vec!["Number".to_string()], "Number".to_string())]
 	);
 }
 

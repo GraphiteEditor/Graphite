@@ -129,7 +129,7 @@ fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer
 		hide.apply_to(&mut hidden);
 		let fresh = render_document(&mut GraphRuntimeExecutor::default(), hidden, &overlay);
 
-		if rendered(&edited, &graph) != fresh {
+		if fresh.is_none() || rendered(&edited, &graph) != fresh {
 			mismatches.push(name);
 		}
 	}

@@ -313,10 +313,7 @@ impl From<&ResourceRegistry> for ResourceTable {
 
 impl CacheHash for ResourceTable {
 	fn cache_hash<H: core::hash::Hasher>(&self, state: &mut H) {
-		for (id, hash) in self.0.iter() {
-			id.cache_hash(state);
-			hash.cache_hash(state);
-		}
+		self.0.as_ref().cache_hash(state);
 	}
 }
 
