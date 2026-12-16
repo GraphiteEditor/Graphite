@@ -39,6 +39,7 @@ members = [
 	"node-graph/graph-ui/icons",
 	"node-graph/graph-ui/types",
 	"node-graph/graphene-cli",
+	"node-graph/graph-executor",
 	"node-graph/nodes/gstd",
 	"node-graph/interpreted-executor",
 	"node-graph/node-macro",
@@ -134,6 +135,7 @@ document-loader = { path = "document/loader" }
 raster-nodes = { path = "node-graph/nodes/raster" }
 graphene-std = { path = "node-graph/nodes/gstd" }
 interpreted-executor = { path = "node-graph/interpreted-executor" }
+graph-executor = { path = "node-graph/graph-executor" }
 node-macro = { path = "node-graph/node-macro" }
 wgpu-executor = { path = "node-graph/libraries/wgpu-executor" }
 wgpu-sync = { path = "libraries/wgpu-sync" }
