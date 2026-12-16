@@ -1,12 +1,12 @@
 use crate::to_peniko::BlendModeExt;
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphene_hash::CacheHash;
-use graphic_types::effect_layers::{EffectLayers, LayerPart};
-use graphic_types::effects::EffectCapture;
+use graphic_types::effect_layers::{EffectLayers, LayerPart, is_pixel_filter};
+use graphic_types::effects::{BEVEL_SLOPE_TEXELS_PER_STENCIL, EffectCapture, bevel_span, grow_and_tent, outline_extents};
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::raster_types::{CPU, Raster, Texture};
 use graphic_types::resampling::EffectFrame;
-use graphic_types::{Adjustment, EffectOperation, Effects};
+use graphic_types::{Adjustment, BevelTechnique, EffectOperation, Effects, GlowTechnique};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -27,6 +27,12 @@ const MIN_EFFECTS_BUDGET_VIEWPORT_AREA: f64 = 1920. * 1080.;
 
 /// How many texels an effects group whose whole result is blurred renders with across each of the blur's lengths, which is as fine as its detail gets.
 const TEXELS_PER_BLUR_LENGTH: f64 = 4.;
+
+/// The finest texel, in the view's pixels, worth carrying out an effect's reads around each pixel at apart from the content.
+const MIN_COARSE_TEXEL: f64 = 2.;
+
+/// The coarsest texel, in the view's pixels, of the distances an outline or a hard chisel bevel is cut from at full resolution, which round its corners by about half a texel.
+const MAX_SHARP_COARSE_TEXEL: f64 = 2.;
 
 /// The pixels across and down a generator's tile covers, besides the samples bordering it that let neighboring tiles overlap seamlessly.
 const GENERATOR_TILE_PIXELS: u32 = 256;
@@ -65,6 +71,8 @@ pub struct VelloSceneBuilder<'a> {
 	drawing: bool,
 	/// Whether the scene is the content of an effects group (see [`Self::drawing_effects_content`]).
 	drawing_effects_content: bool,
+	/// Whether the scene is an effects group's coarse content (see [`Self::drawing_coarse_content`]).
+	drawing_coarse_content: bool,
 }
 
 /// Renders the content of a scene's effects groups offscreen and carries out their effects, while the scene is drawn.
@@ -78,6 +86,7 @@ pub trait EffectsRenderer: Send {
 	/// The `frame`, in the texture's pixels, is what effects relative to the content's extent take as their own.
 	/// `backdrop` is what lies beneath, for the effects that read it, with the placement of the textures' pixels in it.
 	/// With a `capture`, the only texture instead holds that effect's coverage, as black with it in alpha.
+	/// With a `coarse_render`, the effects it names read around each pixel from the content rendered again as it describes.
 	#[expect(clippy::too_many_arguments)]
 	fn render_effects(
 		&mut self,
@@ -91,6 +100,7 @@ pub trait EffectsRenderer: Send {
 		frame: Option<EffectFrame>,
 		backdrop: Option<(&wgpu::Texture, Affine)>,
 		capture: Option<EffectCapture>,
+		coarse_render: Option<&CoarseRender>,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(wgpu::Texture, core_types::blending::BlendMode)>;
@@ -100,6 +110,19 @@ pub trait EffectsRenderer: Send {
 	fn render_backdrop(&mut self, _scene: &vello_gpu::Scene, _images: &[SceneImage], _max_texture_size: u32) -> Option<wgpu::Texture> {
 		None
 	}
+}
+
+/// How an effects group renders its content again, coarser and wider, for the effects reading around each pixel at a coarser resolution than the rest.
+pub struct CoarseRender {
+	/// The effects reading there, by their places among the effects.
+	pub indices: Vec<usize>,
+	/// The size of the texture the content is rendered into for them, placed there by the `view`.
+	pub size: UVec2,
+	pub view: Affine,
+	/// Places the effects' space on that texture's pixels.
+	pub effect_to_pixels: DAffine2,
+	/// The scale (xy) and offset (zw) carrying the pixel positions of the other effects' textures to UV coordinates in that one.
+	pub pixels_to_uv: [f32; 4],
 }
 
 /// What a fill or stroke paints with.
@@ -239,6 +262,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			largest_apron: 0,
 			drawing: true,
 			drawing_effects_content: false,
+			drawing_coarse_content: false,
 		}
 	}
 
@@ -258,6 +282,12 @@ impl<'a> VelloSceneBuilder<'a> {
 	/// Marks the scene as the content of an effects group, which its effects may sharpen, so the blurred results drawn in it keep their full resolution.
 	pub fn drawing_effects_content(mut self, drawing_effects_content: bool) -> Self {
 		self.drawing_effects_content = drawing_effects_content;
+		self
+	}
+
+	/// Marks the scene as the coarse content an effects group's layer styles read around each pixel, so the effects groups drawn in it render once, at its resolution, rather than coarser again.
+	pub fn drawing_coarse_content(mut self, drawing_coarse_content: bool) -> Self {
+		self.drawing_coarse_content = drawing_coarse_content;
 		self
 	}
 
@@ -647,7 +677,9 @@ impl<'a> VelloSceneBuilder<'a> {
 		// Some read beyond the region, like a radial blur along its arcs, and content without bounds lies wherever they read
 		let visible = content_bounds.inflate(reach, reach).intersect(viewport_in_frame);
 		let corners = |rect: Rect| [DVec2::new(rect.x0, rect.y0), DVec2::new(rect.x1, rect.y1)];
-		if let Some([min, max]) = effects.source_region(corners(visible), effect_frame.as_ref(), effect_to_frame) {
+		let source_region = effects.source_region(corners(visible), effect_frame.as_ref(), effect_to_frame);
+		let reads_beyond_region = source_region.is_some();
+		if let Some([min, max]) = source_region {
 			if !(visible.width() > 0. && visible.height() > 0.) {
 				return;
 			}
@@ -667,6 +699,7 @@ impl<'a> VelloSceneBuilder<'a> {
 		// Its size rounds up to a size class so a group that moves between renders keeps reusing the same textures.
 		let resolution = (max_size as f64 / region.width().max(region.height())).min((max_area / region.area()).sqrt());
 		let resolution = resolution.min(content_grid_resolution.unwrap_or(1.)).min(1.);
+		let fitting_resolution = resolution;
 
 		// Zoomed in, a result blurred all over needs only a few texels across each of the blur's lengths, but none coarser than at 100%, where coarser texels would average its content's detail before the blur makes it linear
 		let reads_backdrop_to_blend = layers.reads_backdrop() || layers.content_reads_backdrop(fill);
@@ -681,13 +714,43 @@ impl<'a> VelloSceneBuilder<'a> {
 			Some(_) => Some(DVec2::ZERO),
 			None => blur_resolution.map(|_| DVec2::new(document_to_frame.translation().x, document_to_frame.translation().y)),
 		};
-		if let Some(lattice_origin) = lattice_origin.filter(|_| resolution < 1.) {
+		let snapped = |region: Rect, origin: DVec2, resolution: f64| {
 			let snap = |coordinate: f64, origin: f64| origin + ((coordinate - origin) * resolution).floor() / resolution;
-			region = Rect::new(snap(region.x0, lattice_origin.x), snap(region.y0, lattice_origin.y), region.x1, region.y1);
+			Rect::new(snap(region.x0, origin.x), snap(region.y0, origin.y), region.x1, region.y1)
+		};
+		if let Some(lattice_origin) = lattice_origin.filter(|_| resolution < 1.) {
+			region = snapped(region, lattice_origin, resolution);
+		}
+		let size_along = |length: f64, resolution: f64| ((length * resolution).ceil() as u32).next_multiple_of(EFFECTS_SIZE_CLASS).min(max_size);
+
+		// Effects whose reads around each pixel hold no detail finer than a few pixels, like soft shadows and the distances strokes are cut from, read a coarse render over the wide region they reach.
+		// The rest renders at full resolution over just what's in view and as far past it as they read, sampling them.
+		let coarse_reads = coarse_reads(effects, length_scale, fitting_resolution).filter(|_| {
+			capture.is_none() && content_grid_resolution.is_none() && blur_resolution.is_none() && !reads_backdrop_to_blend && bounds.is_some() && !reads_beyond_region && !self.drawing_coarse_content
+		});
+		let coarse_render = coarse_reads.and_then(|CoarseReads { indices, texel, fine_reach }| {
+			let in_view = content_bounds.inflate(working_reach, working_reach).intersect(viewport_in_frame);
+			if !(in_view.width() > 0. && in_view.height() > 0.) {
+				return None;
+			}
+			let fine_region = in_view.inflate(fine_reach + 1., fine_reach + 1.).intersect(region).expand();
+			let fine_resolution = (max_size as f64 / fine_region.width().max(fine_region.height())).min((max_area / fine_region.area()).sqrt()).min(1.);
+
+			// The coarse texels stay on a lattice anchored to the document, like a blurred result's
+			let coarse_resolution = (1. / texel).min(resolution);
+			let document_origin = DVec2::new(document_to_frame.translation().x, document_to_frame.translation().y);
+			let coarse_region = snapped(region, document_origin, coarse_resolution);
+			Some((indices, coarse_region, coarse_resolution, fine_region, fine_resolution))
+		});
+		let (region, resolution) = match &coarse_render {
+			Some((_, _, _, fine_region, fine_resolution)) => (*fine_region, *fine_resolution),
+			None => (region, resolution),
+		};
+		if !(region.width() > 0. && region.height() > 0.) {
+			return;
 		}
 
-		let size_along = |length: f64| ((length * resolution).ceil() as u32).next_multiple_of(EFFECTS_SIZE_CLASS).min(max_size);
-		let size = UVec2::new(size_along(region.width()), size_along(region.height()));
+		let size = UVec2::new(size_along(region.width(), resolution), size_along(region.height(), resolution));
 		let origin = region.origin().to_vec2();
 
 		// What lies beneath, for the effects that read it, where each of the effects texture's pixels lands in it.
@@ -739,9 +802,41 @@ impl<'a> VelloSceneBuilder<'a> {
 		let content_view = frame_to_pixels * document_to_frame;
 		let effect_to_pixels = DAffine2::from_cols_array(&content_view.as_coeffs()) * effect_space;
 		let effect_frame = effect_frame.map(|frame| frame.placed(DAffine2::from_cols_array(&frame_to_pixels.as_coeffs())));
+
+		let coarse_render = coarse_render.map(|(indices, coarse_region, coarse_resolution, ..)| {
+			let coarse_size = UVec2::new(size_along(coarse_region.width(), coarse_resolution), size_along(coarse_region.height(), coarse_resolution));
+			let coarse_origin = coarse_region.origin().to_vec2();
+			let view = Affine::scale(coarse_resolution) * Affine::translate(-coarse_origin) * document_to_frame;
+
+			// The other textures' pixels map into the coarse texture's UV coordinates by the ratio of the resolutions, offset by where their origin lies in it
+			let scale = coarse_resolution / resolution / coarse_size.as_dvec2();
+			let offset = DVec2::new(origin.x - coarse_origin.x, origin.y - coarse_origin.y) * coarse_resolution / coarse_size.as_dvec2();
+			CoarseRender {
+				indices,
+				size: coarse_size,
+				view,
+				effect_to_pixels: DAffine2::from_cols_array(&view.as_coeffs()) * effect_space,
+				pixels_to_uv: [scale.x as f32, scale.y as f32, offset.x as f32, offset.y as f32],
+			}
+		});
+
 		let Some(renderer) = self.effects_renderer.as_deref_mut() else { return };
 		let backdrop = backdrop.as_ref().map(|backdrop| (backdrop, texture_to_device));
-		let results = renderer.render_effects(size, content_view, effects, &layers, fill, opacity, effect_to_pixels, effect_frame, backdrop, capture, draw_paint, draw);
+		let results = renderer.render_effects(
+			size,
+			content_view,
+			effects,
+			&layers,
+			fill,
+			opacity,
+			effect_to_pixels,
+			effect_frame,
+			backdrop,
+			capture,
+			coarse_render.as_ref(),
+			draw_paint,
+			draw,
+		);
 
 		// Draw each layer where the content was, blended onto what lies beneath, except a captured coverage, which is drawn as it is
 		let area = Rect::new(0., 0., size.x as f64, size.y as f64);
@@ -929,6 +1024,96 @@ fn blurred_all_over(effects: &Effects, layers: &EffectLayers) -> Option<f64> {
 	match &last {
 		EffectOperation::Blur { radius, box_blur: false, .. } if !last.varies_blur_radius() => Some(*radius),
 		_ => None,
+	}
+}
+
+/// How an effects group splits its reads around each pixel between a coarse render and the content's own resolution (see [`coarse_reads`]).
+struct CoarseReads {
+	/// The operations reading coarsely, by their places among the effects.
+	indices: Vec<usize>,
+	/// The texel they read at, in the frame's pixels.
+	texel: f64,
+	/// How far past what's in view the rest read at full resolution, in the frame's pixels.
+	fine_reach: f64,
+}
+
+/// Which of the `effects`, at `length_scale` frame pixels to each unit of their effect space, read around each pixel coarsely, if any do,
+/// given the `fitting_resolution` that one render of everything they reach fits in memory at. Those reading the content as an earlier pixel filter changed it don't.
+fn coarse_reads(effects: &Effects, length_scale: f64, fitting_resolution: f64) -> Option<CoarseReads> {
+	let mut reads = CoarseReads {
+		indices: Vec::new(),
+		texel: f64::INFINITY,
+		fine_reach: 0.,
+	};
+
+	// Texels are no coarser than a unit of the effect space, as at 100%, unless one render couldn't fit any finer, so reading coarsely is always worth it then
+	let fitting_texel = 1. / fitting_resolution;
+	let coarsest = length_scale.max(fitting_texel);
+	let finest = if fitting_resolution < 1. { MIN_COARSE_TEXEL.min(fitting_texel) } else { MIN_COARSE_TEXEL };
+
+	let mut filtered = false;
+	for (index, operation) in effects.operations().enumerate().filter(|(_, operation)| !operation.changes_nothing()) {
+		match coarse_texel(&operation, length_scale).map(|texel| texel.min(coarsest)).filter(|&texel| texel >= finest && !filtered) {
+			Some(texel) => {
+				reads.indices.push(index);
+				reads.texel = reads.texel.min(texel);
+				reads.fine_reach += fine_reach_beside_coarse(&operation, length_scale);
+			}
+			None => reads.fine_reach += operation.working_reach() * length_scale,
+		}
+		filtered |= is_pixel_filter(&operation);
+	}
+
+	(!reads.indices.is_empty()).then_some(reads)
+}
+
+/// The coarsest texel, in the frame's pixels at `length_scale` to each unit of the effect space, that the `operation` can read around each pixel at, if it can read coarsely.
+fn coarse_texel(operation: &EffectOperation, length_scale: f64) -> Option<f64> {
+	// A soft cast holds no detail finer than a quarter of its tent's standard deviation, which is its radius over √6
+	let soft = |size: f64, spread: f64| grow_and_tent(size, spread).1 / (TEXELS_PER_BLUR_LENGTH * 6_f64.sqrt());
+	// A precise glow falls off at full resolution by distances, whose sharp tips a coarse texel blunts by a few levels at 64 texels across the fall
+	let cast = |technique: GlowTechnique, size: f64, spread: f64| match technique {
+		GlowTechnique::Softer => soft(size, spread),
+		GlowTechnique::Precise => (size.max(0.) - grow_and_tent(size, spread).0 + 1.) / 64.,
+	};
+
+	let texel = match *operation {
+		EffectOperation::DropShadow { size, spread, .. } | EffectOperation::InnerShadow { size, choke: spread, .. } => soft(size, spread) * length_scale,
+		EffectOperation::Satin { size, .. } => soft(size, 0.) * length_scale,
+		EffectOperation::OuterGlow { technique, size, spread, .. } => cast(technique, size, spread) * length_scale,
+		// An edge glow's grain ends where its distances reach, which a coarse texel moves within the grain's own cells, a unit of the effect space wide
+		EffectOperation::InnerGlow { technique, size, choke, .. } => cast(technique, size, choke) * length_scale,
+		// An outline is cut from distances, which interpolate exactly but for their corners, and only once its narrowest side spans a few texels
+		EffectOperation::Outline { weight, align, .. } => {
+			let (outside, inside) = outline_extents(weight, align);
+			let narrowest = [outside, inside].into_iter().filter(|extent| *extent > 0.).fold(f64::INFINITY, f64::min);
+			(narrowest * length_scale / 3.).min(MAX_SHARP_COARSE_TEXEL)
+		}
+		// A bevel's lighting measures its height's slopes across a stencil at least as wide as the texel, and a hard chisel's height is cut from distances like an outline.
+		// A soft chisel's matte sets its slopes by how its edge's coverage falls off within a texel, which depends on the texel.
+		EffectOperation::BevelAndEmboss { style, technique, size, depth, .. } => {
+			let stencil = bevel_span(style, size) * length_scale * depth.abs() / 100. / BEVEL_SLOPE_TEXELS_PER_STENCIL;
+			match technique {
+				BevelTechnique::Smooth => stencil,
+				BevelTechnique::ChiselHard => stencil.min(MAX_SHARP_COARSE_TEXEL),
+				BevelTechnique::ChiselSoft => return None,
+			}
+		}
+		_ => return None,
+	};
+
+	Some(texel)
+}
+
+/// How far past each pixel an `operation` reading around it coarsely still reads at full resolution, in the frame's pixels at `length_scale` to each unit of the effect space.
+fn fine_reach_beside_coarse(operation: &EffectOperation, length_scale: f64) -> f64 {
+	match *operation {
+		// A bevel's lighting measures its slopes across its stencil, which its soften then blurs
+		EffectOperation::BevelAndEmboss { style, size, depth, soften, .. } => {
+			let rise = bevel_span(style, size * length_scale) * depth.abs() / 100.;
+			(rise / BEVEL_SLOPE_TEXELS_PER_STENCIL).round().max(1.) + grow_and_tent(soften * length_scale, 0.).1 + 1.
+		}
+		_ => 0.,
 	}
 }
 

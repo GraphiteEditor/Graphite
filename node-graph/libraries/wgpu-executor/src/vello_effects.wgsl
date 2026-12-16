@@ -24,7 +24,7 @@ struct Parameters {
 @group(0) @binding(3) var linear_sampler: sampler;
 @group(0) @binding(4) var<uniform> parameters: Parameters;
 
-// Distances past the farthest a pass looks, which stand for none found
+// Distances past the farthest a pass looks, which stand for none found, as do any from half of it up
 const FAR: f32 = 65504.;
 
 // One triangle that covers the whole target
@@ -67,6 +67,37 @@ fn cast_silhouette(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
 @fragment
 fn cast_inverse_silhouette(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	return vec4<f32>(1. - sample_source(position.xy * parameters.target_to_uv - parameters.offset).a);
+}
+
+// A plane made at a coarser resolution, sampled where each pixel lands in it by the scale (`values.xy`) and offset (`values.zw`)
+@fragment
+fn sample_coarse_cast(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	return vec4<f32>(sample_source(position.xy * parameters.values.xy + parameters.values.zw).r);
+}
+
+// Like `sample_coarse_cast`, for distances, carried into this resolution's texels by `step.x` of them to each coarse texel.
+// The half texel `seed_distance` measures past each edge (`step.y`, negative in from a grown edge) stays half a texel of this resolution.
+@fragment
+fn sample_coarse_distance(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	return vec4<f32>(coarse_distance_at(position.xy));
+}
+
+fn coarse_distance_at(position: vec2<f32>) -> f32 {
+	let coarse = sample_source(position * parameters.values.xy + parameters.values.zw).r;
+	if coarse >= 0.5 * FAR {
+		return FAR;
+	}
+	return clamp((coarse - parameters.step.y) * parameters.step.x + parameters.step.y, 0., 0.5 * FAR - 1.);
+}
+
+// Like `grow` by `amount` texels, from distances sampled as `sample_coarse_distance` samples them, without rounding them to half floats first
+@fragment
+fn grow_from_coarse(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	let to_silhouette = coarse_distance_at(position.xy);
+	if to_silhouette >= 0.5 * FAR {
+		return vec4<f32>(0.);
+	}
+	return vec4<f32>(clamp(parameters.amount + 1. - to_silhouette, 0., 1.));
 }
 
 // The length of an offset along the shortest path of steps one texel straight, one diagonally, or a knight's move away
@@ -181,6 +212,9 @@ fn jump_flood_distance(@builtin(position) position: vec4<f32>) -> @location(0) v
 @fragment
 fn grow(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let to_silhouette = textureLoad(source, vec2<i32>(position.xy), 0).r;
+	if to_silhouette >= 0.5 * FAR {
+		return vec4<f32>(0.);
+	}
 	return vec4<f32>(clamp(parameters.values.x + 1. - to_silhouette, 0., 1.));
 }
 
@@ -191,6 +225,9 @@ fn precise_falloff(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
 	let pixel = vec2<i32>(position.xy);
 	let grow = parameters.values.x;
 	var measured = textureLoad(source, pixel, 0).r;
+	if measured >= 0.5 * FAR {
+		return vec4<f32>(0.);
+	}
 	if parameters.values.w > 0.5 && measured <= grow {
 		measured = grow - textureLoad(secondary, pixel, 0).r;
 	}

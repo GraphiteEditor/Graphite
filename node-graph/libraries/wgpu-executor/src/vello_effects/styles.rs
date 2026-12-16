@@ -5,12 +5,9 @@ use super::{COVERAGE_FORMAT, GRADIENT_SAMPLES, PARAMETER_TAPS, Parameters, PassR
 use core_types::transfer_curve::TransferCurve;
 use glam::{DAffine2, DVec2, DVec3};
 use graphic_types::BevelStyle;
-use graphic_types::effects::{BEVEL_FOOT_FADE, GRADIENT_GLOW_FADE, GlowFill, JITTER_EXPECTATION_SAMPLES, contour_end_slopes, slope_contour_reshapes};
+use graphic_types::effects::{BEVEL_FOOT_FADE, BEVEL_SLOPE_TEXELS_PER_STENCIL, GRADIENT_GLOW_FADE, GlowFill, JITTER_EXPECTATION_SAMPLES, contour_end_slopes, slope_contour_reshapes};
 use graphic_types::filters::{FieldSampling, RandomField};
 use raster_kernels::effect_planning::NEGLIGIBLE_LENGTH;
-
-/// How many texels a bevel's slopes rise across for each texel its lighting measures their gradient over, so slopes spanning many texels don't light as terraces of their half-float height.
-const BEVEL_SLOPE_TEXELS_PER_STENCIL: f64 = 24.;
 
 /// An outline's coverage outside the content's edge and inside it, where it reaches, and each pixel's place across it for a contour gradient.
 pub(super) struct OutlineBands {
@@ -20,18 +17,21 @@ pub(super) struct OutlineBands {
 }
 
 impl PassRecorder<'_> {
-	/// The bands of an outline reaching `outside` texels past the edge of the content's silhouette and `inside` texels within it.
-	/// With a contour gradient's `start` and `span` in texels, it also places each texel across the outline.
-	pub(super) fn outline_bands(&mut self, content: &wgpu::Texture, outside: f64, inside: f64, contour_gradient: Option<(f64, f64)>) -> OutlineBands {
+	/// Each texel's distance from the edge of the content's silhouette outward and inward, as far as an outline reaching `outside` texels past the edge and `inside` texels within it measures them.
+	/// Each is measured where the outline reaches that way, or everywhere for a contour gradient, which places texels across both.
+	pub(super) fn outline_distances(&mut self, content: &wgpu::Texture, outside: f64, inside: f64, contour_gradient: bool) -> [Option<wgpu::Texture>; 2] {
 		let distances = |recorder: &mut Self, inverse: bool, reach: f64| {
 			let silhouette = recorder.silhouette(content, DVec2::ZERO, inverse);
 			let distances = recorder.distances(&silhouette, reach + 1., Seeds::Covered);
 			recorder.textures.release(silhouette);
 			distances
 		};
-		let outward = (outside >= NEGLIGIBLE_LENGTH || contour_gradient.is_some()).then(|| distances(self, false, outside));
-		let inward = (inside >= NEGLIGIBLE_LENGTH || contour_gradient.is_some()).then(|| distances(self, true, inside));
+		[(outside, false), (inside, true)].map(|(extent, inverse)| (extent >= NEGLIGIBLE_LENGTH || contour_gradient).then(|| distances(self, inverse, extent)))
+	}
 
+	/// The bands of an outline reaching `outside` texels past the edge of the content's silhouette and `inside` texels within it, from its [`Self::outline_distances`].
+	/// With a contour gradient's `start` and `span` in texels, it also places each texel across the outline.
+	pub(super) fn outline_bands(&mut self, [outward, inward]: [Option<wgpu::Texture>; 2], outside: f64, inside: f64, contour_gradient: Option<(f64, f64)>) -> OutlineBands {
 		let positions = match (&outward, &inward, contour_gradient) {
 			(Some(outward), Some(inward), Some((start, span))) => {
 				let parameters = Parameters {

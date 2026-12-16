@@ -332,6 +332,17 @@ pub fn bevel_lit(gradient: DVec2, light: DVec3) -> f64 {
 	(-gradient).extend(1.).normalize().dot(light).clamp(0., 1.)
 }
 
+/// How wide a bevel of the `style` and `size` makes its slopes, in the same units: the size, or half of it for an emboss, whose slopes rise from both sides of the edge.
+pub fn bevel_span(style: BevelStyle, size: f64) -> f64 {
+	match style {
+		BevelStyle::InnerBevel | BevelStyle::OuterBevel => size,
+		BevelStyle::Emboss | BevelStyle::PillowEmboss => size / 2.,
+	}
+}
+
+/// How many texels a bevel's slopes rise across for each texel its lighting measures their gradient over, so slopes spanning many texels don't light as terraces of their half-float height.
+pub const BEVEL_SLOPE_TEXELS_PER_STENCIL: f64 = 24.;
+
 /// For PSD interop, under a gloss contour or a texture a bevel's highlight and shadow beneath the content reach no more than its height before its contour divided by this,
 /// so the flat ground they shade ends at the slopes' foot. It's the same as [`GRADIENT_GLOW_FADE`].
 pub const BEVEL_FOOT_FADE: f64 = 0.12;

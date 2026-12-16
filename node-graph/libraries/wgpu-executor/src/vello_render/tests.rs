@@ -58,6 +58,7 @@ fn render_precise_in_view(size: UVec2, view: DAffine2, mut draw: impl FnMut(&mut
 			executor,
 			failure: None,
 			drawing_effects_content: false,
+			drawing_coarse_content: false,
 		};
 		context.render_area(&mut draw, Affine::new(view.to_cols_array()), size, &texture, super::TargetAlpha::Premultiplied);
 		let failure = context.failure;
@@ -2353,7 +2354,7 @@ fn gpu_effect_texels(effects: &graphic_types::Effects, texels: &[[half::f16; 4]]
 
 	let mut textures = crate::vello_effects::EffectTextures::default();
 	let layers = graphic_types::effect_layers::EffectLayers::plan(effects, BlendMode::Normal, 1., false);
-	let results = effect_passes.apply(executor, &queue, &mut textures, &content, effects, &layers, 1., 1., DAffine2::IDENTITY, None, &paints, None, None);
+	let results = effect_passes.apply(executor, &queue, &mut textures, &content, effects, &layers, 1., 1., DAffine2::IDENTITY, None, &paints, None, None, None);
 	let (result, _) = results.into_iter().next()?;
 	drop(queue);
 
@@ -5543,7 +5544,7 @@ fn gpu_adjusted_texels(run: &[graphic_types::Adjustment], texels: &[[half::f16; 
 	let effects = Effects::from_operations(run.iter().cloned().map(EffectOperation::Adjustment));
 	let mut textures = crate::vello_effects::EffectTextures::default();
 	let layers = graphic_types::effect_layers::EffectLayers::plan(&effects, core_types::blending::BlendMode::Normal, fill, false);
-	let results = effect_passes.apply(executor, &queue, &mut textures, &content, &effects, &layers, fill, 1., DAffine2::IDENTITY, None, &[], None, None);
+	let results = effect_passes.apply(executor, &queue, &mut textures, &content, &effects, &layers, fill, 1., DAffine2::IDENTITY, None, &[], None, None, None);
 	let (adjusted, _) = results.into_iter().next().expect("the adjustments draw one layer");
 	drop(queue);
 
@@ -14718,7 +14719,9 @@ fn square_through(effects: &graphic_types::Effects, square: Rect) -> impl FnMut(
 
 #[test]
 fn effects_render_the_same_in_narrow_strips_as_in_a_whole_view() {
-	use graphic_types::EffectOperation;
+	use core_types::Color as GraphicColor;
+	use graphic_types::vector_types::vector::style::StrokeAlign;
+	use graphic_types::{BevelDirection, BevelStyle, BevelTechnique, EffectOperation};
 
 	let size = UVec2::new(1024, 512);
 	let square = Rect::new(0., 0., 400., 400.);
@@ -14729,9 +14732,54 @@ fn effects_render_the_same_in_narrow_strips_as_in_a_whole_view() {
 		gamma: false,
 	};
 	let shadow = drop_shadow(core_types::Color::BLACK, glam::DVec2::new(10., 10.), 20., 0.);
-	for (name, operation) in [("blur", blur), ("drop shadow", shadow)] {
+	let outline = EffectOperation::Outline {
+		paint: GraphicColor::BLACK.into(),
+		blend_mode: BlendMode::Normal,
+		weight: 10.,
+		align: StrokeAlign::Center,
+		contour_gradient: false,
+	};
+	let satin = EffectOperation::Satin {
+		color: GraphicColor::BLACK,
+		blend_mode: BlendMode::Normal,
+		angle: 30.,
+		distance: 8.,
+		size: 12.,
+		invert: false,
+		contour: Default::default(),
+	};
+	let bevel = |technique| EffectOperation::BevelAndEmboss {
+		style: BevelStyle::InnerBevel,
+		technique,
+		depth: 100.,
+		direction: BevelDirection::Up,
+		size: 12.,
+		soften: 2.,
+		angle: 120.,
+		altitude: 30.,
+		highlight_color: GraphicColor::WHITE,
+		highlight_blend_mode: BlendMode::Normal,
+		shadow_color: GraphicColor::BLACK,
+		shadow_blend_mode: BlendMode::Normal,
+		gloss_contour: Default::default(),
+		gloss_antialiased: false,
+		slope_contour: Default::default(),
+		slope_antialiased: false,
+		slope_range: 100.,
+		texture: Default::default(),
+		texture_depth: 100.,
+	};
+	let cases = [
+		("blur", blur),
+		("drop shadow", shadow),
+		("outline", outline),
+		("satin", satin),
+		("smooth bevel", bevel(BevelTechnique::Smooth)),
+		("chisel bevel", bevel(BevelTechnique::ChiselHard)),
+	];
+	for (name, operation) in cases {
 		let effects = graphic_types::Effects::from_operations(vec![operation]);
-		for zoom in [4., 16.] {
+		for zoom in [4., 16., 64.] {
 			// The square's lower right corner in the middle of the view, rendered whole and as the strips a pan exposes, each with its effects' reach past it
 			let view = DAffine2::from_translation(size.as_dvec2() / 2.) * DAffine2::from_scale(glam::DVec2::splat(zoom)) * DAffine2::from_translation(-glam::DVec2::new(400., 400.));
 			let Some(whole) = render_in_view(size, view, square_through(&effects, square)) else { return };
@@ -14755,6 +14803,248 @@ fn effects_render_the_same_in_narrow_strips_as_in_a_whole_view() {
 			}
 		}
 	}
+}
+
+#[test]
+fn precise_glows_read_coarsely_match_their_render_at_full_resolution() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::{EffectOperation, GlowSource, GlowTechnique};
+
+	// Each spread or choked, so it's also measured in from the grown edge
+	let blue = GraphicColor::from_rgbaf32_unchecked(0.1, 0.2, 0.9, 0.8);
+	let outer_glow = EffectOperation::OuterGlow {
+		color: blue.into(),
+		blend_mode: BlendMode::Normal,
+		technique: GlowTechnique::Precise,
+		spread: 30.,
+		size: 20.,
+		range: 50.,
+		contour: Default::default(),
+		noise: 0.,
+		jitter: 0.,
+		seed: 0,
+	};
+	let inner_glow = EffectOperation::InnerGlow {
+		color: blue.into(),
+		blend_mode: BlendMode::Normal,
+		technique: GlowTechnique::Precise,
+		source: GlowSource::Edge,
+		choke: 30.,
+		size: 20.,
+		range: 100.,
+		contour: Default::default(),
+		noise: 0.,
+		jitter: 0.,
+		seed: 0,
+	};
+	let cases = [("outer glow", outer_glow, glam::DVec2::new(412., 200.)), ("inner glow", inner_glow, glam::DVec2::new(392., 200.))];
+
+	let size = UVec2::new(256, 256);
+	let square = Rect::new(0., 0., 400., 400.);
+	let view = |zoom: f64, center: glam::DVec2| DAffine2::from_translation(size.as_dvec2() / 2.) * DAffine2::from_scale(glam::DVec2::splat(zoom)) * DAffine2::from_translation(-center);
+	for (name, operation, center) in cases {
+		let effects = graphic_types::Effects::from_operations(vec![operation]);
+
+		// At 8× they measure their distances at full resolution, and at 32× from a coarse render
+		let Some(finer) = render_in_view(size, view(8., center), square_through(&effects, square)) else {
+			return;
+		};
+		let Some(coarse) = render_in_view(size, view(32., center), square_through(&effects, square)) else {
+			return;
+		};
+
+		// Each pixel at 8× within the view at 32× against the 4×4 pixels it spans there, compared premultiplied
+		let premultiplied = |[red, green, blue, alpha]: [u8; 4]| [red, green, blue].map(|channel| channel as f64 * alpha as f64 / 255.).into_iter().chain([alpha as f64]);
+		for y in 96..160 {
+			for x in 96..160 {
+				let corner = |coordinate: u32| 4 * (coordinate - 96);
+				let block: Vec<[u8; 4]> = (0..16).map(|index| pixel(&coarse, size, corner(x) + index % 4, corner(y) + index / 4)).collect();
+				let averaged: Vec<f64> = (0..4).map(|channel| block.iter().map(|&texel| premultiplied(texel).nth(channel).unwrap()).sum::<f64>() / 16.).collect();
+
+				let at_finer = pixel(&finer, size, x, y);
+				let difference = premultiplied(at_finer).zip(averaged.iter()).map(|(a, b)| (a - b).abs()).fold(0., f64::max);
+				assert!(difference <= 2., "the precise {name} at 32× zoom averages {averaged:?} where it's {at_finer:?} at 8× at ({x}, {y})");
+			}
+		}
+	}
+}
+
+#[test]
+fn shadows_and_glows_zoomed_in_match_their_render_at_full_size() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::{EffectOperation, GlowSource, GlowTechnique};
+
+	let blue = GraphicColor::from_rgbaf32_unchecked(0.1, 0.2, 0.9, 0.8);
+	let outer_glow = EffectOperation::OuterGlow {
+		color: blue.into(),
+		blend_mode: BlendMode::Normal,
+		technique: GlowTechnique::Softer,
+		spread: 30.,
+		size: 20.,
+		range: 50.,
+		contour: Default::default(),
+		noise: 0.,
+		jitter: 0.,
+		seed: 0,
+	};
+	let inner_shadow = EffectOperation::InnerShadow {
+		color: blue,
+		blend_mode: BlendMode::Normal,
+		angle: 150.,
+		distance: 8.,
+		choke: 20.,
+		size: 20.,
+		contour: Default::default(),
+	};
+	let inner_glow = EffectOperation::InnerGlow {
+		color: blue.into(),
+		blend_mode: BlendMode::Normal,
+		technique: GlowTechnique::Softer,
+		source: GlowSource::Edge,
+		choke: 0.,
+		size: 20.,
+		range: 100.,
+		contour: Default::default(),
+		noise: 0.,
+		jitter: 0.,
+		seed: 0,
+	};
+
+	// Each looked at where it fades, across the right edge of a square far from its corners
+	let outside = glam::DVec2::new(412., 200.);
+	let inside = glam::DVec2::new(392., 200.);
+	let satin = EffectOperation::Satin {
+		color: blue,
+		blend_mode: BlendMode::Normal,
+		angle: 30.,
+		distance: 8.,
+		size: 20.,
+		invert: false,
+		contour: Default::default(),
+	};
+	let cases = [
+		("drop shadow", drop_shadow(blue, glam::DVec2::new(10., 10.), 20., 0.), outside),
+		("spread drop shadow", drop_shadow(blue, glam::DVec2::new(10., 10.), 20., 50.), outside),
+		("outer glow", outer_glow, outside),
+		("inner shadow", inner_shadow, inside),
+		("inner glow", inner_glow, inside),
+		("satin", satin, inside),
+	];
+
+	let size = UVec2::new(256, 256);
+	let square = Rect::new(0., 0., 400., 400.);
+	let view = |zoom: f64, center: glam::DVec2| DAffine2::from_translation(size.as_dvec2() / 2.) * DAffine2::from_scale(glam::DVec2::splat(zoom)) * DAffine2::from_translation(-center);
+	for (name, operation, center) in cases {
+		let effects = graphic_types::Effects::from_operations(vec![operation]);
+		let Some(full_size) = render_in_view(size, view(1., center), square_through(&effects, square)) else {
+			return;
+		};
+
+		for zoom in [8., 32.] {
+			let Some(zoomed) = render_in_view(size, view(zoom, center), square_through(&effects, square)) else {
+				return;
+			};
+
+			// Each pixel at 100% within the zoomed view against the four zoomed pixels around its center, compared premultiplied
+			let premultiplied = |[red, green, blue, alpha]: [u8; 4]| [red, green, blue].map(|channel| channel as f64 * alpha as f64 / 255.).into_iter().chain([alpha as f64]);
+			let half_span = (size.x as f64 / 2. / zoom) as i32;
+			for y in (128 - half_span)..(128 + half_span) {
+				for x in (128 - half_span)..(128 + half_span) {
+					let zoomed_corner = |coordinate: i32| (128. + zoom * (coordinate as f64 + 0.5 - 128.) - 0.5).floor() as u32;
+					let (zoomed_x, zoomed_y) = (zoomed_corner(x), zoomed_corner(y));
+					let around: Vec<[u8; 4]> = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| pixel(&zoomed, size, zoomed_x + dx, zoomed_y + dy)).to_vec();
+					let averaged: Vec<f64> = (0..4).map(|channel| around.iter().map(|&texel| premultiplied(texel).nth(channel).unwrap()).sum::<f64>() / 4.).collect();
+
+					let at_full_size = pixel(&full_size, size, x as u32, y as u32);
+					let difference = premultiplied(at_full_size).zip(averaged.iter()).map(|(a, b)| (a - b).abs()).fold(0., f64::max);
+					assert!(difference <= 1.5, "the {name} at {zoom}× zoom is {around:?} where it's {at_full_size:?} at 100% at ({x}, {y})");
+				}
+			}
+		}
+	}
+}
+
+#[test]
+fn content_stays_sharp_under_effects_reaching_past_what_fits_in_memory() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::{BevelDirection, BevelStyle, BevelTechnique, EffectOperation};
+
+	// At 100%, a bevel 1812 wide on a disc 1000 wide reads a region about 21 megapixels, too many to render at full resolution
+	let bevel = EffectOperation::BevelAndEmboss {
+		style: BevelStyle::InnerBevel,
+		technique: BevelTechnique::Smooth,
+		depth: 100.,
+		direction: BevelDirection::Up,
+		size: 1812.,
+		soften: 0.,
+		angle: 120.,
+		altitude: 30.,
+		highlight_color: GraphicColor::WHITE,
+		highlight_blend_mode: BlendMode::Normal,
+		shadow_color: GraphicColor::BLACK,
+		shadow_blend_mode: BlendMode::Normal,
+		gloss_contour: Default::default(),
+		gloss_antialiased: false,
+		slope_contour: Default::default(),
+		slope_antialiased: false,
+		slope_range: 100.,
+		texture: Default::default(),
+		texture_depth: 100.,
+	};
+	let effects = graphic_types::Effects::from_operations(vec![bevel]);
+	let disc = circle((0., 0.), 500.);
+	let bounds = vello_gpu::kurbo::Shape::bounding_box(&disc);
+	let size = UVec2::new(1100, 1100);
+	let Some(pixels) = render_in_view(size, DAffine2::from_translation(glam::DVec2::splat(550.)), |scene| {
+		scene.draw_effects(&effects, 1., 1., BlendMode::Normal, true, Some(bounds), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(128, 128, 128), None, &disc)
+		})
+	}) else {
+		return;
+	};
+
+	// The disc's right edge falls between pixels 1049 and 1050 of the middle row, as sharp as without effects
+	let (inside, outside) = (pixel(&pixels, size, 1049, 550)[3], pixel(&pixels, size, 1050, 550)[3]);
+	assert!(inside >= 250 && outside <= 5, "the edge's pixels have alpha {inside} and {outside}");
+}
+
+#[test]
+fn outlines_zoomed_in_keep_their_edges_where_they_belong() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::EffectOperation;
+	use graphic_types::vector_types::vector::style::StrokeAlign;
+
+	let outline = |align| {
+		let outline = EffectOperation::Outline {
+			paint: GraphicColor::BLUE.into(),
+			blend_mode: BlendMode::Normal,
+			weight: 3.,
+			align,
+			contour_gradient: false,
+		};
+		graphic_types::Effects::from_operations(vec![outline])
+	};
+	let size = UVec2::new(256, 256);
+	let view = DAffine2::from_translation(size.as_dvec2() / 2.) * DAffine2::from_scale(glam::DVec2::splat(16.)) * DAffine2::from_translation(-glam::DVec2::new(400., 200.));
+	let blue = [0, 0, 255, 255];
+	let near = |[a, b, c, d]: [u8; 4], [e, f, g, h]: [u8; 4]| [(a, e), (b, f), (c, g), (d, h)].iter().all(|&(a, b)| (a as i32 - b as i32).abs() <= 2);
+
+	// At 16× zoom, an outline 3 wide centered on a square's right edge in the view's middle spans whole pixels from 104 to 152, as a full-resolution outline does
+	let Some(pixels) = render_in_view(size, view, square_through(&outline(StrokeAlign::Center), Rect::new(0., 0., 400., 400.))) else {
+		return;
+	};
+	let content = pixel(&pixels, size, 0, 128);
+	for (x, expected) in [(103, content), (104, blue), (151, blue), (152, [0; 4])] {
+		assert!(near(pixel(&pixels, size, x, 128), expected), "pixel {x} is {:?}, not {expected:?}", pixel(&pixels, size, x, 128));
+	}
+
+	// With the edge moved 0.3 right, an outline outside it ends 0.8 into pixel 180, where only its own coverage shows
+	let Some(pixels) = render_in_view(size, view, square_through(&outline(StrokeAlign::Outside), Rect::new(0., 0., 400.3, 400.))) else {
+		return;
+	};
+	let alpha = pixel(&pixels, size, 180, 128)[3] as i32;
+	assert!((alpha - 204).abs() <= 4, "the outer edge's pixel has alpha {alpha}");
+	assert!(near(pixel(&pixels, size, 179, 128), blue) && pixel(&pixels, size, 181, 128)[3] == 0, "the pixels around the outer edge");
 }
 
 #[test]
