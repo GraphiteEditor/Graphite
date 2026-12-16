@@ -250,17 +250,18 @@ impl LayoutMessageHandler {
 			return;
 		};
 
-		// Iterating the layout passes over popover buttons, giving the widgets of their popovers instead, so a popover button is found here
-		if let Some((widget_instance, _)) = Self::get_widget_path(layout, widget_id)
-			&& let Widget::PopoverButton(popover_button) = &*widget_instance.widget
-		{
-			if let WidgetValueAction::Update = action {
-				responses.add((popover_button.on_update.callback)(&()));
+		let found = layout.iter_mut().find(|widget| widget.widget_id == widget_id);
+		let Some(widget_instance) = found else {
+			// Iterating the layout passes over popover buttons, giving the widgets of their popovers instead, so a popover button is found here
+			if let Some((widget_instance, _)) = Self::get_widget_path(layout, widget_id)
+				&& let Widget::PopoverButton(popover_button) = &*widget_instance.widget
+			{
+				if let WidgetValueAction::Update = action {
+					responses.add((popover_button.on_update.callback)(&()));
+				}
+				return;
 			}
-			return;
-		}
 
-		let Some(widget_instance) = layout.iter_mut().find(|widget| widget.widget_id == widget_id) else {
 			warn!("handle_widget_callback was called referencing an invalid widget ID, although the layout target was valid. `widget_id: {widget_id}`, `layout_target: {layout_target:?}`",);
 			return;
 		};

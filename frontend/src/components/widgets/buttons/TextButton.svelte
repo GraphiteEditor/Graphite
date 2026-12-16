@@ -105,7 +105,7 @@
 			drawIcon={true}
 			scrollableY={true}
 			arrowKeysOpenNeighborMenus={true}
-			initialSearch={menuSearch ?? undefined}
+			initialSearch={menuSearch}
 			{layoutTarget}
 			{widgetId}
 			bind:this={self}

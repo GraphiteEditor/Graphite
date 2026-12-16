@@ -14,6 +14,7 @@
 	import type { PortfolioStore } from "/src/stores/portfolio";
 	import type { TooltipStore } from "/src/stores/tooltip";
 	import { createAutoScroller, speedWhileAimingAt } from "/src/utility-functions/auto-scroll";
+	import { swallowNextContextMenu } from "/src/utility-functions/context-menu-areas";
 	import { targetIsTextField } from "/src/utility-functions/input";
 	import { operatingSystem } from "/src/utility-functions/platform";
 	import type { EditorWrapper, LayerPanelChainInsertion, LayerPanelChainNode, LayerPanelEntry, LayerStructureEntry } from "/wrapper/pkg/graphite_wasm_wrapper";
@@ -1016,10 +1017,12 @@
 		// Abort if a drag is active and the user presses the right mouse button (button 2)
 		if (e.button === 2 && internalDragState?.active) {
 			justFinishedDrag = true;
+			swallowNextContextMenu();
 			abortDrag();
 		}
 		if (e.button === 2 && chainDragState?.active) {
 			justFinishedDrag = true;
+			swallowNextContextMenu();
 			abortChainDrag();
 		}
 	}
@@ -1355,6 +1358,9 @@
 													tooltipLabel={chainNodeTooltipLabel(chainNode)}
 													tooltipDescription={chainNode.toolTargetDescription}
 													data-chain-node={slot.nodeIndex}
+													data-context-menu-area="ChainNode"
+													data-context-menu-id={String(chainNode.id)}
+													data-context-menu-layer-id={String(listing.id)}
 													data-chain-gap-before={slot.reorderablePosition}
 													data-chain-gap-after={slot.reorderablePosition === undefined ? undefined : slot.reorderablePosition + 1}
 													data-middle-drag-toggle-group="layer-chain-visibility"
@@ -1414,6 +1420,9 @@
 								styles={{ "--layer-indent-levels": `${listing.depth - 1}` }}
 								data-chain-row-of={index}
 								data-chain-row-node={slot.nodeIndex}
+								data-context-menu-area="ChainNode"
+								data-context-menu-id={String(chainNode.id)}
+								data-context-menu-layer-id={String(listing.id)}
 								data-chain-gap-before={slot.reorderablePosition}
 								data-chain-gap-after={slot.reorderablePosition === undefined ? undefined : slot.reorderablePosition + 1}
 								data-middle-drag-toggle-group="layer-chain-visibility"

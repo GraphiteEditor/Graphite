@@ -64,6 +64,8 @@
 		addEventListener("pointerdown", onPointerDownCapture, { capture: true });
 		addEventListener("pointerup", onPointerUpCapture, { capture: true });
 		addEventListener("contextmenu", onContextMenu);
+		// A menu placed to fit the window may no longer fit it once resized
+		addEventListener("resize", close);
 	});
 
 	onDestroy(() => {
@@ -71,6 +73,7 @@
 		removeEventListener("pointerdown", onPointerDownCapture, { capture: true });
 		removeEventListener("pointerup", onPointerUpCapture, { capture: true });
 		removeEventListener("contextmenu", onContextMenu);
+		removeEventListener("resize", close);
 	});
 
 	function onPointerUpCapture(e: PointerEvent) {
@@ -126,7 +129,7 @@
 	}
 
 	function onOpenChange(nowOpen: boolean) {
-		// Dismissed by Escape or the pointer straying, since a press elsewhere has already closed it
+		// Dismissed by Escape, since a press elsewhere has already closed it
 		if (!nowOpen) close();
 	}
 
@@ -148,7 +151,7 @@
 				on:selectedEntryValuePath={({ detail }) => onPick(detail)}
 				entries={menu.menuListChildren}
 				entriesHash={BigInt(menu.menuListChildrenHash || 0)}
-				initialSearch={menu.menuSearch ?? undefined}
+				initialSearch={menu.menuSearch}
 				layoutTarget="ContextMenu"
 				{widgetId}
 				direction={anchor?.direction || "Bottom"}

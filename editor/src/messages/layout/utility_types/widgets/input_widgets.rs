@@ -141,7 +141,7 @@ pub struct MenuListEntry {
 	pub disabled: bool,
 	/// Words a search also finds the entry by, besides its label. A `key:value` word is found only by a search for that key,
 	/// like `type:Number` for the node catalog's nodes that take a number.
-	#[serde(rename = "searchTags")]
+	#[serde(skip)]
 	pub search_tags: Vec<String>,
 
 	// Children

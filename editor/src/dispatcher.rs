@@ -3,7 +3,7 @@ use crate::messages::debug::utility_types::MessageLoggingVerbosity;
 use crate::messages::defer::DeferMessageContext;
 use crate::messages::dialog::DialogMessageContext;
 use crate::messages::layout::layout_message_handler::LayoutMessageContext;
-use crate::messages::menu_bar::menu_sections::SelectionState;
+use crate::messages::layout::utility_types::menu_sections::MenuAvailability;
 use crate::messages::portfolio::utility_types::PanelType;
 use crate::messages::preferences::preferences_message_handler::PreferencesMessageContext;
 use crate::messages::prelude::*;
@@ -319,7 +319,7 @@ impl Dispatcher {
 					menu_bar_message_handler.reset_node_definitions_on_open = self.message_handlers.portfolio_message_handler.reset_node_definitions_on_open;
 
 					let portfolio = &mut self.message_handlers.portfolio_message_handler;
-					menu_bar_message_handler.selection = SelectionState::new(portfolio);
+					menu_bar_message_handler.availability = MenuAvailability::new(portfolio);
 					let active_document = portfolio.active_document_id.and_then(|document_id| portfolio.documents.get(&document_id));
 					menu_bar_message_handler.canvas_tilted = active_document.is_some_and(|document| document.document_ptz.tilt() != 0.);
 					menu_bar_message_handler.canvas_flipped = active_document.is_some_and(|document| document.document_ptz.flip);

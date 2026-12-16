@@ -209,10 +209,11 @@
 		const shown = filteredEntries.flat();
 		const isShown = (entry: MenuListEntry | undefined) => entry !== undefined && shown.some((candidate) => candidate.value === entry.value);
 
-		// Each change to the search moves the highlight to its best match, for Enter to pick
+		// Each new search highlights its best match for Enter, or the held value once cleared
 		if (shownSearch !== lastSearch) {
 			lastSearch = shownSearch;
-			highlighted = searching ? shown.find((entry) => !entry.disabled) : undefined;
+			highlighted = searching ? shown.find((entry) => !entry.disabled) : holdsValue ? activeEntry : undefined;
+			pointerLed = false;
 		} else if (searching && !isShown(highlighted)) highlighted = shown.find((entry) => !entry.disabled);
 		if (hovered && !isShown(hovered)) hovered = undefined;
 		if (openChildValue !== undefined && !shown.some((entry) => entry.value === openChildValue)) openChildValue = undefined;
@@ -278,15 +279,26 @@
 		if (!sameMenu) return;
 
 		shownSearch = reply.search;
-		searchResults = reply.results.flatMap((valuePath) => resolveSearchResult(valuePath) || []);
+
+		// Each level's entries are indexed by value once per reply, for O(entries + results × depth) in all
+		const levels = new WeakMap<MenuListEntry[][], Map<string, MenuListEntry>>();
+		const entryAtLevel = (sections: MenuListEntry[][], value: string) => {
+			let level = levels.get(sections);
+			if (!level) {
+				level = new Map(sections.flat().map((entry) => [entry.value, entry]));
+				levels.set(sections, level);
+			}
+			return level.get(value);
+		};
+		searchResults = reply.results.flatMap((valuePath) => resolveSearchResult(valuePath, entryAtLevel) || []);
 	}
 
 	// The entry a search result's values lead to from the top of this menu, with the labels of the submenus on the way
-	function resolveSearchResult(valuePath: string[]): MenuSearchResult | undefined {
+	function resolveSearchResult(valuePath: string[], entryAtLevel: (sections: MenuListEntry[][], value: string) => MenuListEntry | undefined): MenuSearchResult | undefined {
 		const path: MenuListEntry[] = [];
 		const resolved = valuePath.every((value) => {
 			const sections: MenuListEntry[][] = path.at(-1)?.children || reactiveEntries;
-			const entry = sections.flat().find((candidate) => candidate.value === value);
+			const entry = entryAtLevel(sections, value);
 			if (entry) path.push(entry);
 			return entry !== undefined;
 		});
@@ -496,6 +508,9 @@
 			valueWhenOpened = entry;
 		}
 
+		// So an entry that reads the page's text selection, like Copy, doesn't find the search box's caret
+		searchTextInput?.element()?.blur();
+
 		dispatch("activeEntry", entry);
 		dispatch("selectedEntryValuePath", [...parentsValuePath, ...valuePath]);
 
@@ -610,6 +625,10 @@
 
 		if (e.key === "Enter" || (e.key === " " && !searchFocused)) {
 			e.preventDefault();
+
+			// Until the backend replies to the latest search, the results showing are for an earlier one
+			const searchPending = layoutTarget !== undefined && widgetId !== undefined && search.trim() !== "" && search !== shownSearch;
+			if (searchPending) return "Handled";
 
 			if (start && startOpensSubmenu) return enterSubmenu(start, e);
 			if (start && !start.disabled) pick(start);

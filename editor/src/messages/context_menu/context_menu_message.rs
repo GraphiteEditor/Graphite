@@ -7,6 +7,8 @@ use crate::messages::prelude::*;
 pub enum ContextMenuMessage {
 	/// Shows the menu of an area of the UI that this handler builds, after a right-click in it.
 	OpenArea { area: ContextMenuArea },
+	/// Shows the menu of an area once any selecting its right-click did has taken effect, since the menu acts on the selection.
+	ShowArea { area: ContextMenuArea },
 	/// Shows a menu at the pointer, replacing any menu already open.
 	Show {
 		sections: MenuListEntrySections,

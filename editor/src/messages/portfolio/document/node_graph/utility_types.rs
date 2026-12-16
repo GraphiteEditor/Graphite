@@ -64,20 +64,17 @@ pub struct OutputTooltip {
 	pub connected: bool,
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InputTypeConstraint {
 	Limited(std::collections::BTreeSet<String>),
 	All,
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FrontendNodeType {
 	pub identifier: String,
 	pub name: String,
 	pub category: String,
-	#[serde(rename = "inputTypes")]
 	pub input_types: Vec<InputTypeConstraint>,
 }
 
@@ -91,41 +88,30 @@ pub struct DragStart {
 	pub stored: IVec2,
 }
 
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "type", content = "data")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ContextMenuData {
 	ModifyNode {
-		#[serde(rename = "nodeId")]
 		node_id: NodeId,
-		#[serde(rename = "canBeLayer")]
 		can_be_layer: bool,
-		#[serde(rename = "currentlyIsNode")]
 		currently_is_node: bool,
-		#[serde(rename = "hasSelectedLayers")]
 		has_selected_layers: bool,
-		#[serde(rename = "allSelectedLayersLocked")]
 		all_selected_layers_locked: bool,
 		/// Whether the node names a table entry other nodes name too, which "Make Unique" gives it its own copy of.
-		#[serde(rename = "isShared")]
 		is_shared: bool,
 	},
 	CreateNode {
-		#[serde(rename = "compatibleType")]
 		compatible_type: Option<String>,
 	},
-	/// An import or export of the viewed subgraph, by its index among the imports or the exports.
+	/// An import or export of the viewed network, by its index among the imports or the exports.
 	ModifyImportExport {
-		#[serde(rename = "isImport")]
 		is_import: bool,
-		index: u32,
+		index: usize,
 		/// For an import, whether the subgraph node shows its input as a connector rather than as a parameter in the Inspector.
 		exposed: bool,
 		/// Whether any wire is attached to it within the subgraph.
 		connected: bool,
 		description: String,
 		/// Where the description popover points, in node graph coordinates.
-		#[serde(rename = "descriptionAnchor")]
 		description_anchor: (f64, f64),
 		/// Whether it can be changed, unlike one in a read-only network or the document graph's own export, whose menu is grayed out.
 		editable: bool,
@@ -133,7 +119,7 @@ pub enum ContextMenuData {
 }
 
 /// The node graph's open context menu, which the frontend shows at the pointer.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContextMenuInformation {
 	/// The click point in graph coordinates, where a node created from the menu is placed.
 	pub node_creation_coordinates: (i32, i32),

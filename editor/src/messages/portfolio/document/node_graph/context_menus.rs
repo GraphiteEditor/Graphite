@@ -30,7 +30,7 @@ pub fn context_menu_sections(data: &ContextMenuData, node_creation_coordinates: 
 			description,
 			description_anchor,
 			editable,
-		} => import_export_menu(*is_import, *index as usize, *exposed, *connected, description.clone(), *description_anchor, *editable),
+		} => import_export_menu(*is_import, *index, *exposed, *connected, description.clone(), *description_anchor, *editable),
 		ContextMenuData::CreateNode { .. } => node_catalog(node_creation_coordinates),
 	}
 }
@@ -51,12 +51,7 @@ fn node_menu(node_id: NodeId, can_be_layer: bool, currently_is_node: bool, has_s
 			.on_commit(move |_| NodeGraphMessage::BeginEditName { name: GraphName::Node(node_id) }.into()),
 	];
 	if is_shared {
-		naming.push(
-			MenuListEntry::new("Make Unique")
-				.label("Make Unique")
-				.tooltip_description("Gives this node its own copy of the contents it shares with other nodes, so editing it leaves the others as they are.")
-				.on_commit(move |_| DocumentMessage::MakeNodeUnique { node_id }.into()),
-		);
+		naming.push(make_unique_entry(node_id));
 	}
 
 	let clipboard = vec![
@@ -82,6 +77,22 @@ fn node_menu(node_id: NodeId, can_be_layer: bool, currently_is_node: bool, has_s
 			.on_commit(|_| NodeGraphMessage::DeleteSelectedNodes { delete_children: true }.into()),
 	];
 
+	let selected_layers_locked = has_selected_layers.then_some(all_selected_layers_locked);
+
+	vec![naming, clipboard, node_arrangement_section(node_id, can_be_layer, currently_is_node, selected_layers_locked)]
+}
+
+/// Gives a node its own copy of the contents it shares with other nodes.
+pub fn make_unique_entry(node_id: NodeId) -> MenuListEntry {
+	MenuListEntry::new("Make Unique")
+		.label("Make Unique")
+		.tooltip_description("Gives this node its own copy of the contents it shares with other nodes, so editing it leaves the others as they are.")
+		.on_commit(move |_| DocumentMessage::MakeNodeUnique { node_id }.into())
+}
+
+/// Merging the selected nodes, displaying the right-clicked node as a layer or node, and locking the selected layers if there are any,
+/// where `selected_layers_locked` says whether all of them are locked.
+pub fn node_arrangement_section(node_id: NodeId, can_be_layer: bool, currently_is_node: bool, selected_layers_locked: Option<bool>) -> Vec<MenuListEntry> {
 	let mut arrangement = vec![
 		MenuListEntry::new("Merge Selected Nodes")
 			.label("Merge Selected Nodes")
@@ -92,17 +103,17 @@ fn node_menu(node_id: NodeId, can_be_layer: bool, currently_is_node: bool, has_s
 			.disabled(!can_be_layer)
 			.on_commit(move |_| DocumentMessage::SetToNodeOrLayer { node_id, is_layer: currently_is_node }.into()),
 	];
-	if has_selected_layers {
+	if let Some(all_locked) = selected_layers_locked {
 		arrangement.push(
 			MenuListEntry::new("Lock or Unlock")
-				.label(if all_selected_layers_locked { "Unlock" } else { "Lock" })
-				.icon(if all_selected_layers_locked { "PadlockUnlocked" } else { "PadlockLocked" })
+				.label(if all_locked { "Unlock" } else { "Lock" })
+				.icon(if all_locked { "PadlockUnlocked" } else { "PadlockLocked" })
 				.tooltip_shortcut(action_shortcut!(NodeGraphMessageDiscriminant::ToggleSelectedLocked))
 				.on_commit(|_| NodeGraphMessage::ToggleSelectedLocked.into()),
 		);
 	}
 
-	vec![naming, clipboard, arrangement]
+	arrangement
 }
 
 /// The menu for a right-clicked import or export of the viewed network.
@@ -131,7 +142,7 @@ fn import_export_menu(is_import: bool, index: usize, exposed: bool, connected: b
 		MenuListEntry::new("Edit Description").label("Edit Description").on_commit(move |_| {
 			FrontendMessage::EditImportExportDescription {
 				is_import,
-				index,
+				index: index as u32,
 				description: description.clone(),
 				anchor: description_anchor,
 			}

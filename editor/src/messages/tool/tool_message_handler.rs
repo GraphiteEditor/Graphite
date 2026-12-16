@@ -3,8 +3,8 @@ use super::common_functionality::shapes::shape_utility::ShapeType::{Ellipse, Lin
 use super::common_functionality::snap_session::SnapSession;
 use super::utility_types::{LayerSections, ToolActionMessageContext, ToolFsmState, tool_message_to_tool_type};
 use crate::application::generate_uuid;
+use crate::messages::layout::utility_types::menu_sections::*;
 use crate::messages::layout::utility_types::widget_prelude::*;
-use crate::messages::menu_bar::menu_sections::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayProvider;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
@@ -332,19 +332,13 @@ impl ToolMessageHandler {
 				responses.add(ToolMessage::ShowContextMenu { sections, layer_sections });
 			}
 			ToolMessage::ShowContextMenu { mut sections, layer_sections } => {
-				let selection = SelectionState::from_document(document);
+				let availability = MenuAvailability::from_document(document);
 				match layer_sections {
-					LayerSections::All => sections.extend([
-						clipboard_section(&selection),
-						duplicate_delete_section(&selection),
-						group_section(&selection),
-						clipping_mask_section(&selection),
-						visibility_section(&selection),
-						arrange_section(&selection),
-						path_section(&selection),
-						select_all_section(&selection),
-					]),
-					LayerSections::Clipboard => sections.push(clipboard_section(&selection)),
+					LayerSections::All => {
+						sections.extend(selected_layers_sections(&availability));
+						sections.push(select_all_section(&availability));
+					}
+					LayerSections::Clipboard => sections.push(clipboard_section(&availability)),
 				}
 
 				responses.add(ContextMenuMessage::Show {

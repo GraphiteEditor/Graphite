@@ -420,9 +420,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				responses.add(NodeGraphMessage::SendGraph);
 			}
 			NodeGraphMessage::ContextMenuClosed => {
-				// Dismissing the node catalog opened by dropping a wire into empty space also lets go of the wire
+				// Dismissing the node catalog opened by dropping a wire into empty space also lets go of the wire, ending its drag's history step
 				if self.context_menu.take().is_some() && self.wire_in_progress_from_connector.is_some() {
 					self.end_wire_in_progress(network_interface, selection_network_path, responses);
+					responses.add(DocumentMessage::AbortTransaction);
+					self.update_node_graph_hints(responses);
 				}
 			}
 			NodeGraphMessage::CreateEmptySubgraph { node_id, xy } => {
@@ -1082,7 +1084,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						};
 						ContextMenuData::ModifyImportExport {
 							is_import,
-							index: index as u32,
+							index,
 							exposed,
 							connected,
 							description,
@@ -1129,7 +1131,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						node_creation_coordinates: node_graph_point.as_ivec2().into(),
 						context_menu_data,
 					});
-					self.show_context_menu(responses);
+					self.show_context_menu(document_id, responses);
 
 					return;
 				}
@@ -1672,7 +1674,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 							node_creation_coordinates: node_creation_point.as_ivec2().into(),
 							context_menu_data: ContextMenuData::CreateNode { compatible_type },
 						});
-						self.show_context_menu(responses);
+						self.show_context_menu(document_id, responses);
 						return;
 					}
 				}
@@ -2755,13 +2757,19 @@ impl NodeGraphMessageHandler {
 	}
 
 	/// Shows the node graph's open context menu, as kept in `self.context_menu`.
-	pub(crate) fn show_context_menu(&self, responses: &mut VecDeque<Message>) {
+	pub(crate) fn show_context_menu(&self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
 		let Some(context_menu) = &self.context_menu else { return };
+
+		// Sent to this document by its ID, since the menu can close after another document has become the active one
+		let on_close = PortfolioMessage::DocumentPassMessage {
+			document_id,
+			message: NodeGraphMessage::ContextMenuClosed.into(),
+		};
 
 		responses.add(ContextMenuMessage::Show {
 			sections: context_menus::context_menu_sections(&context_menu.context_menu_data, context_menu.node_creation_coordinates),
 			search: context_menus::context_menu_search(&context_menu.context_menu_data),
-			on_close: Some(Box::new(NodeGraphMessage::ContextMenuClosed.into())),
+			on_close: Some(Box::new(on_close.into())),
 		});
 	}
 

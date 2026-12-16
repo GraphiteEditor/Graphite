@@ -1,12 +1,12 @@
 use crate::messages::debug::utility_types::MessageLoggingVerbosity;
 use crate::messages::input_mapper::utility_types::macros::action_shortcut;
+use crate::messages::layout::utility_types::menu_sections::{MenuAvailability, edit_menu_sections, layer_menu_sections, select_menu_sections};
 use crate::messages::layout::utility_types::widget_prelude::*;
-use crate::messages::menu_bar::menu_sections::{SelectionState, edit_menu_sections, layer_menu_sections, select_menu_sections};
 use crate::messages::prelude::*;
 
 #[derive(Debug, Clone, Default, ExtractField)]
 pub struct MenuBarMessageHandler {
-	pub selection: SelectionState,
+	pub availability: MenuAvailability,
 	pub canvas_tilted: bool,
 	pub canvas_flipped: bool,
 	pub rulers_visible: bool,
@@ -37,11 +37,11 @@ impl MessageHandler<MenuBarMessage, ()> for MenuBarMessageHandler {
 
 impl LayoutHolder for MenuBarMessageHandler {
 	fn layout(&self) -> Layout {
-		let selection = &self.selection;
-		let no_active_document = !selection.has_active_document;
-		let node_graph_open = selection.node_graph_open;
-		let has_selected_nodes = selection.has_selected_nodes;
-		let has_selected_visible_layers = selection.has_selected_visible_layers;
+		let availability = &self.availability;
+		let no_active_document = !availability.has_active_document;
+		let node_graph_open = availability.node_graph_open;
+		let has_selected_nodes = availability.has_selected_nodes;
+		let has_selected_visible_layers = availability.has_selected_visible_layers;
 		let message_logging_verbosity_off = self.message_logging_verbosity == MessageLoggingVerbosity::Off;
 		let message_logging_verbosity_names = self.message_logging_verbosity == MessageLoggingVerbosity::Names;
 		let message_logging_verbosity_contents = self.message_logging_verbosity == MessageLoggingVerbosity::Contents;
@@ -170,12 +170,16 @@ impl LayoutHolder for MenuBarMessageHandler {
 					vec![preferences],
 				])
 				.widget_instance(),
-			TextButton::new("Edit").label("Edit").flush(true).menu_list_children(edit_menu_sections(selection)).widget_instance(),
-			TextButton::new("Layer").label("Layer").flush(true).menu_list_children(layer_menu_sections(selection)).widget_instance(),
+			TextButton::new("Edit").label("Edit").flush(true).menu_list_children(edit_menu_sections(availability)).widget_instance(),
+			TextButton::new("Layer")
+				.label("Layer")
+				.flush(true)
+				.menu_list_children(layer_menu_sections(availability))
+				.widget_instance(),
 			TextButton::new("Select")
 				.label("Select")
 				.flush(true)
-				.menu_list_children(select_menu_sections(selection))
+				.menu_list_children(select_menu_sections(availability))
 				.widget_instance(),
 			TextButton::new("View")
 				.label("View")

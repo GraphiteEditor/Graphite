@@ -6,7 +6,7 @@ use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::math_expression::MathExpressionCompletions;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::graph_ui::GraphNameField;
-use crate::messages::portfolio::document::node_graph::utility_types::{FrontendNodeType, FrontendRemoteCursor};
+use crate::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
 use crate::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry, LayerStructureEntry};
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction};
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
@@ -60,12 +60,6 @@ pub enum FrontendMessage {
 	DisplayRemoveEditableTextbox,
 
 	// Send prefix: Send global, static data to the frontend that is never updated
-	SendUIMetadata {
-		#[serde(rename = "nodeDescriptions")]
-		node_descriptions: Vec<(String, String)>,
-		#[serde(rename = "nodeTypes")]
-		node_types: Vec<FrontendNodeType>,
-	},
 	SendShortcutFullscreen {
 		shortcut: Option<ActionShortcut>,
 		#[serde(rename = "shortcutMac")]
@@ -164,7 +158,7 @@ pub enum FrontendMessage {
 	EditImportExportDescription {
 		#[serde(rename = "isImport")]
 		is_import: bool,
-		index: usize,
+		index: u32,
 		description: String,
 		anchor: (f64, f64),
 	},

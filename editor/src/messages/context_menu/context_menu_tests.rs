@@ -2,7 +2,8 @@ use crate::messages::context_menu::ContextMenuArea;
 use crate::messages::input_mapper::utility_types::pointer::MouseKeys;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::context_menus::{context_menu_sections, node_catalog_menu};
-use crate::messages::portfolio::document::node_graph::utility_types::ContextMenuData;
+use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, ContextMenuInformation};
+use crate::messages::portfolio::document::utility_types::network_interface::TransactionStatus;
 use crate::test_utils::test_prelude::*;
 
 /// Every entry of a menu at every depth, with the values leading to it.
@@ -86,6 +87,32 @@ async fn right_click_on_an_unselected_layer_in_the_layers_panel_selects_it_first
 }
 
 #[tokio::test]
+async fn right_click_on_a_chain_node_selects_it_for_its_menu_to_act_on_rather_than_its_layer() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	editor.draw_rect(0., 0., 100., 100.).await;
+	let layer = editor.active_document().metadata().all_layers().next().unwrap().to_node();
+	let chain = editor.active_document().network_interface.layer_chain_nodes(layer, &[]);
+	let node = *chain.first().expect("A drawn rectangle's layer should have a chain");
+	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![] }).await;
+
+	editor
+		.handle_message(ContextMenuMessage::OpenArea {
+			area: ContextMenuArea::ChainNode { layer, node },
+		})
+		.await;
+
+	let selected: Vec<_> = editor.active_document().network_interface.selected_nodes().selected_nodes().copied().collect();
+	assert_eq!(selected, vec![node]);
+	assert!(editor.context_menu_values().contains(&"Show in Graph".to_string()));
+
+	editor.pick_context_menu_entry(&["Delete"]).await;
+	let network_interface = &editor.active_document().network_interface;
+	assert!(network_interface.is_layer(&layer, &[]), "the layer should stay");
+	assert!(!network_interface.layer_chain_nodes(layer, &[]).contains(&node), "the chain node should be deleted");
+}
+
+#[tokio::test]
 async fn other_areas_show_their_own_menus() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
@@ -114,9 +141,10 @@ async fn searching_a_menu_finds_entries_inside_its_submenus() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 	editor.draw_rect(0., 0., 100., 100.).await;
+	let layer = editor.active_document().metadata().all_layers().next().unwrap();
 	editor
 		.handle_message(ContextMenuMessage::OpenArea {
-			area: ContextMenuArea::LayersPanelSelection,
+			area: ContextMenuArea::Layer { id: layer.to_node() },
 		})
 		.await;
 	let (widget_id, _) = editor.context_menu().expect("The selected layers' menu should show");
@@ -278,13 +306,14 @@ async fn node_graph_menu_creates_a_node_and_lets_go_when_closed() {
 	editor.handle_message(DocumentMessage::GraphViewOverlay { open: true }).await;
 
 	// What a right-click on an open area of the graph shows
+	let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
 	let graph = &mut editor.active_document_mut().node_graph_handler;
-	graph.context_menu = Some(crate::messages::portfolio::document::node_graph::utility_types::ContextMenuInformation {
+	graph.context_menu = Some(ContextMenuInformation {
 		node_creation_coordinates: (0, 0),
 		context_menu_data: ContextMenuData::CreateNode { compatible_type: None },
 	});
 	let mut responses = VecDeque::new();
-	graph.show_context_menu(&mut responses);
+	graph.show_context_menu(document_id, &mut responses);
 	for message in responses {
 		editor.handle_message(message).await;
 	}
@@ -304,4 +333,75 @@ async fn node_graph_menu_creates_a_node_and_lets_go_when_closed() {
 	assert_eq!(editor.active_document().network_interface.document_network().nodes.len(), nodes_before + 1);
 	assert!(editor.active_document().node_graph_handler.context_menu.is_none());
 	assert!(editor.context_menu().is_none());
+}
+
+#[tokio::test]
+async fn dismissing_the_catalog_for_a_dropped_wire_lets_go_of_it_and_ends_its_history_step() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	editor.handle_message(DocumentMessage::GraphViewOverlay { open: true }).await;
+
+	// What dropping a wire into empty space leaves: its drag's history step open, the wire held, and the catalog showing
+	editor.handle_message(DocumentMessage::StartTransaction).await;
+	let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
+	let graph = &mut editor.active_document_mut().node_graph_handler;
+	graph.wire_in_progress_from_connector = Some(DVec2::ZERO);
+	graph.context_menu = Some(ContextMenuInformation {
+		node_creation_coordinates: (0, 0),
+		context_menu_data: ContextMenuData::CreateNode { compatible_type: None },
+	});
+	let mut responses = VecDeque::new();
+	graph.show_context_menu(document_id, &mut responses);
+	for message in responses {
+		editor.handle_message(message).await;
+	}
+
+	editor.handle_message(ContextMenuMessage::Close).await;
+
+	let document = editor.active_document();
+	assert!(document.node_graph_handler.wire_in_progress_from_connector.is_none());
+	assert!(document.node_graph_handler.context_menu.is_none());
+	assert_eq!(document.network_interface.transaction_status(), TransactionStatus::Finished, "Undo waits for a finished history step");
+}
+
+#[tokio::test]
+async fn close_others_asks_once_about_every_unsaved_document_it_would_close() {
+	let mut editor = EditorTestUtils::create();
+	for _ in 0..4 {
+		editor.new_document().await;
+	}
+	let ids: Vec<DocumentId> = editor.portfolio_message_handler().document_ids().collect();
+	let kept = ids[0];
+	let portfolio = editor.portfolio_message_handler_mut();
+	portfolio.documents.get_mut(&ids[1]).unwrap().set_save_state(true);
+	for id in &ids[2..] {
+		portfolio.documents.get_mut(id).unwrap().set_save_state(false);
+	}
+
+	// Every document waits on the one dialog about the unsaved ones, rather than some closing while their dialogs replace each other
+	editor.handle_message(PortfolioMessage::CloseOtherDocumentsWithConfirmation { document_id: kept }).await;
+	assert_eq!(editor.portfolio_message_handler().document_ids().count(), 4);
+
+	// Discarding their changes closes every document but the one kept, which is left showing
+	editor.handle_message(PortfolioMessage::CloseOtherDocuments { document_id: kept }).await;
+	assert_eq!(editor.portfolio_message_handler().document_ids().collect::<Vec<_>>(), vec![kept]);
+	assert_eq!(editor.portfolio_message_handler().active_document_id(), Some(kept));
+}
+
+#[tokio::test]
+async fn the_layers_panel_cuts_layers_even_while_the_path_tool_edits_points() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	editor.draw_rect(0., 0., 100., 100.).await;
+	let layer = editor.active_document().metadata().all_layers().next().unwrap();
+	editor.select_tool(ToolType::Path).await;
+
+	editor
+		.handle_message(ContextMenuMessage::OpenArea {
+			area: ContextMenuArea::Layer { id: layer.to_node() },
+		})
+		.await;
+	editor.pick_context_menu_entry(&["Cut"]).await;
+
+	assert_eq!(editor.active_document().metadata().all_layers().count(), 0);
 }

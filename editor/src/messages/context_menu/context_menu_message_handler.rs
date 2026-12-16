@@ -1,8 +1,11 @@
 use crate::messages::context_menu::ContextMenuArea;
+use crate::messages::input_mapper::utility_types::macros::action_shortcut;
+use crate::messages::layout::utility_types::menu_sections::*;
 use crate::messages::layout::utility_types::widget_prelude::*;
-use crate::messages::menu_bar::menu_sections::*;
+use crate::messages::portfolio::document::node_graph::context_menus::{make_unique_entry, node_arrangement_section};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::prelude::*;
+use graph_craft::document::NodeId;
 
 #[derive(ExtractField)]
 pub struct ContextMenuMessageContext<'a> {
@@ -24,33 +27,15 @@ impl MessageHandler<ContextMenuMessage, ContextMenuMessageContext<'_>> for Conte
 
 		match message {
 			ContextMenuMessage::OpenArea { area } => {
-				let sections = match area {
-					ContextMenuArea::Layer { id } => {
-						let Some(document) = portfolio.active_document_mut() else { return };
-						let layer = LayerNodeIdentifier::new(id, &document.network_interface);
+				// Like a file browser, a right-click on a layer or chain node outside the selection selects it, so the menu acts on what was clicked
+				if let Some(select) = select_right_clicked(area, portfolio) {
+					responses.add(select);
+				}
 
-						// Like a file browser, a right-click on a layer outside the selection selects it, so the menu acts on the layer that was clicked
-						if !document.network_interface.selected_nodes().selected_layers_contains(layer, document.metadata()) {
-							responses.add(DocumentMessage::SelectLayer { id, ctrl: false, shift: false });
-							responses.add(ContextMenuMessage::OpenArea {
-								area: ContextMenuArea::LayersPanelSelection,
-							});
-							return;
-						}
-
-						selected_layers_menu(&SelectionState::from_document(document))
-					}
-					ContextMenuArea::LayersPanelSelection => {
-						let Some(document) = portfolio.active_document_mut() else { return };
-						selected_layers_menu(&SelectionState::from_document(document))
-					}
-					ContextMenuArea::LayersPanel => {
-						let selection = SelectionState::new(portfolio);
-						vec![new_layer_section(&selection), clipboard_section(&selection), select_all_section(&selection)]
-					}
-					ContextMenuArea::DocumentTab { id } => document_tab_menu(portfolio, id),
-					ContextMenuArea::WorkingColors => working_colors_menu(),
-				};
+				responses.add(ContextMenuMessage::ShowArea { area });
+			}
+			ContextMenuMessage::ShowArea { area } => {
+				let Some(sections) = area_menu(area, portfolio) else { return };
 
 				responses.add(ContextMenuMessage::Show {
 					sections,
@@ -107,23 +92,86 @@ impl MessageHandler<ContextMenuMessage, ContextMenuMessageContext<'_>> for Conte
 	}
 }
 
-/// The menu for the selected layers, as a right-click on one in the Layers panel shows.
-fn selected_layers_menu(selection: &SelectionState) -> MenuListEntrySections {
+/// Selecting what a right-click landed on, when it's a layer or chain node outside the selection.
+fn select_right_clicked(area: ContextMenuArea, portfolio: &PortfolioMessageHandler) -> Option<Message> {
+	let document = portfolio.active_document()?;
+	let network_interface = &document.network_interface;
+	let selected_nodes = network_interface.selected_nodes();
+
+	match area {
+		ContextMenuArea::Layer { id } if network_interface.is_layer(&id, &[]) => {
+			let selected = selected_nodes.selected_layers_contains(LayerNodeIdentifier::new(id, network_interface), document.metadata());
+			(!selected).then(|| DocumentMessage::SelectLayer { id, ctrl: false, shift: false }.into())
+		}
+		ContextMenuArea::ChainNode { layer, node } => {
+			let selected = selected_nodes.selected_nodes().any(|&id| id == node);
+			(!selected).then(|| {
+				DocumentMessage::SelectChainNode {
+					layer,
+					node_id: node,
+					ctrl: false,
+					shift: false,
+				}
+				.into()
+			})
+		}
+		_ => None,
+	}
+}
+
+/// The menu for an area, or none where what was right-clicked has gone by the time its right-click arrives.
+fn area_menu(area: ContextMenuArea, portfolio: &mut PortfolioMessageHandler) -> Option<MenuListEntrySections> {
+	match area {
+		ContextMenuArea::Layer { id } => {
+			let document = portfolio.active_document_mut()?;
+			document
+				.network_interface
+				.is_layer(&id, &[])
+				.then(|| selected_layers_sections(&MenuAvailability::from_document(document)))
+		}
+		ContextMenuArea::ChainNode { layer, node } => {
+			let document = portfolio.active_document_mut()?;
+			document.network_interface.layer_chain_nodes(layer, &[]).contains(&node).then(|| chain_node_menu(node, document))
+		}
+		ContextMenuArea::LayersPanel => {
+			let availability = MenuAvailability::new(portfolio);
+			availability
+				.has_active_document
+				.then(|| vec![new_layer_section(&availability), layers_clipboard_section(&availability), select_all_section(&availability)])
+		}
+		ContextMenuArea::DocumentTab { id } => Some(document_tab_menu(portfolio, id)),
+		ContextMenuArea::WorkingColors => Some(working_colors_menu()),
+	}
+}
+
+/// The menu for a node in a layer's chain in the Layers panel, acting on the selection it's in like the menu for layers does.
+fn chain_node_menu(node_id: NodeId, document: &mut DocumentMessageHandler) -> MenuListEntrySections {
+	let availability = MenuAvailability::from_document(document);
+	let network_interface = &document.network_interface;
+
+	let mut node = vec![
+		MenuListEntry::new("Show in Graph")
+			.label("Show in Graph")
+			.on_commit(move |_| DocumentMessage::ShowNodeInGraph { node_id }.into()),
+	];
+	if network_interface.is_shared(&node_id, &[]) {
+		node.push(make_unique_entry(node_id));
+	}
+
+	let can_be_layer = network_interface.is_eligible_to_be_layer(&node_id, &[]);
+
 	vec![
-		clipboard_section(selection),
-		duplicate_delete_section(selection),
-		group_section(selection),
-		clipping_mask_section(selection),
-		visibility_section(selection),
-		arrange_section(selection),
-		path_section(selection),
+		node,
+		layers_clipboard_section(&availability),
+		duplicate_delete_section(&availability),
+		vec![hide_show_entry(&availability)],
+		node_arrangement_section(node_id, can_be_layer, true, None),
 	]
 }
 
 /// The menu for a document's tab, which acts on that document whether or not it's the one showing.
 fn document_tab_menu(portfolio: &PortfolioMessageHandler, document_id: DocumentId) -> MenuListEntrySections {
-	let others: Vec<DocumentId> = portfolio.document_ids().filter(|&id| id != document_id).collect();
-	let has_others = !others.is_empty();
+	let has_others = portfolio.document_ids().any(|id| id != document_id);
 
 	// Saving and exporting act on the active document, so the tab's document is shown first
 	let in_document = move |message: Message| -> Message {
@@ -138,7 +186,11 @@ fn document_tab_menu(portfolio: &PortfolioMessageHandler, document_id: DocumentI
 				.label("Save")
 				.icon("Save")
 				.on_commit(move |_| in_document(DocumentMessage::SaveDocument.into())),
-			MenuListEntry::new("Save As…").label("Save As…").on_commit(move |_| in_document(DocumentMessage::SaveDocumentAs.into())),
+			#[cfg(not(target_family = "wasm"))]
+			MenuListEntry::new("Save As…")
+				.label("Save As…")
+				.icon("Save")
+				.on_commit(move |_| in_document(DocumentMessage::SaveDocumentAs.into())),
 			MenuListEntry::new("Export…")
 				.label("Export…")
 				.icon("FileExport")
@@ -149,10 +201,10 @@ fn document_tab_menu(portfolio: &PortfolioMessageHandler, document_id: DocumentI
 				.label("Close")
 				.icon("Close")
 				.on_commit(move |_| PortfolioMessage::CloseDocumentWithConfirmation { document_id }.into()),
-			MenuListEntry::new("Close Others").label("Close Others").disabled(!has_others).on_commit(move |_| {
-				let messages: Vec<Message> = others.iter().map(|&document_id| PortfolioMessage::CloseDocumentWithConfirmation { document_id }.into()).collect();
-				Message::Batched { messages: messages.into() }
-			}),
+			MenuListEntry::new("Close Others")
+				.label("Close Others")
+				.disabled(!has_others)
+				.on_commit(move |_| PortfolioMessage::CloseOtherDocumentsWithConfirmation { document_id }.into()),
 			MenuListEntry::new("Close All")
 				.label("Close All")
 				.icon("CloseAll")
@@ -163,8 +215,6 @@ fn document_tab_menu(portfolio: &PortfolioMessageHandler, document_id: DocumentI
 
 /// The menu for the working colors below the tool shelf.
 fn working_colors_menu() -> MenuListEntrySections {
-	use crate::messages::input_mapper::utility_types::macros::action_shortcut;
-
 	vec![vec![
 		MenuListEntry::new("Swap")
 			.label("Swap Colors")

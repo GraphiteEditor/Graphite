@@ -92,7 +92,14 @@ impl ToolEditTarget for GradientTool {
 
 impl ToolContextMenu for GradientTool {
 	fn context_menu_available(&self) -> bool {
-		matches!(self.fsm_state, GradientToolFsmState::Ready { .. })
+		// With a stop or midpoint selected, a right-click deselects it like Escape does instead
+		matches!(
+			self.fsm_state,
+			GradientToolFsmState::Ready {
+				selected: GradientSelectedTarget::None,
+				..
+			}
+		)
 	}
 }
 

@@ -8,9 +8,9 @@ use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::utility_functions::make_path_editable_is_allowed;
 use graphene_std::vector::misc::BooleanOperation;
 
-/// What the active document's selection allows, which decides the entries a menu offers or disables.
+/// What the active document and its selection allow, which decides the entries a menu offers or disables.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct SelectionState {
+pub struct MenuAvailability {
 	pub has_active_document: bool,
 	pub node_graph_open: bool,
 	pub has_artboards: bool,
@@ -26,7 +26,7 @@ pub struct SelectionState {
 	pub make_path_editable_is_allowed: bool,
 }
 
-impl SelectionState {
+impl MenuAvailability {
 	pub fn new(portfolio: &mut PortfolioMessageHandler) -> Self {
 		let Some(document) = portfolio.active_document_id.and_then(|document_id| portfolio.documents.get_mut(&document_id)) else {
 			return Self::default();
@@ -67,18 +67,18 @@ impl SelectionState {
 }
 
 /// The Edit menu's sections: history, the clipboard, and duplicating or deleting the selection.
-pub fn edit_menu_sections(selection: &SelectionState) -> MenuListEntrySections {
+pub fn edit_menu_sections(availability: &MenuAvailability) -> MenuListEntrySections {
 	vec![
-		history_section(selection),
-		clipboard_section(selection),
-		duplicate_delete_section(selection),
-		infinite_canvas_section(selection),
+		history_section(availability),
+		clipboard_section(availability),
+		duplicate_delete_section(availability),
+		infinite_canvas_section(availability),
 	]
 }
 
 /// Undo and Redo.
-pub fn history_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
+pub fn history_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
 
 	vec![
 		MenuListEntry::new("Undo")
@@ -96,23 +96,32 @@ pub fn history_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 	]
 }
 
-/// Cut, Copy and Paste.
-pub fn clipboard_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let has_selected_nodes = selection.has_selected_nodes;
+/// Cut, Copy and Paste, acting on whatever the selection is about: selected text, the Path tool's points, or else the selected layers and nodes.
+pub fn clipboard_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	clipboard_entries(availability, || ClipboardMessage::Cut.into(), || ClipboardMessage::Copy.into())
+}
+
+/// Cut, Copy and Paste for the selected layers and nodes, as a menu about layers offers them even while the Path tool is editing points.
+pub fn layers_clipboard_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	clipboard_entries(availability, || ClipboardMessage::CutLayers.into(), || ClipboardMessage::CopyLayers.into())
+}
+
+fn clipboard_entries(availability: &MenuAvailability, cut: fn() -> Message, copy: fn() -> Message) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let has_selected_nodes = availability.has_selected_nodes;
 
 	vec![
 		MenuListEntry::new("Cut")
 			.label("Cut")
 			.icon("Cut")
 			.tooltip_shortcut(action_shortcut!(ClipboardMessageDiscriminant::Cut))
-			.on_commit(|_| ClipboardMessage::Cut.into())
+			.on_commit(move |_| cut())
 			.disabled(no_active_document || !has_selected_nodes),
 		MenuListEntry::new("Copy")
 			.label("Copy")
 			.icon("Copy")
 			.tooltip_shortcut(action_shortcut!(ClipboardMessageDiscriminant::Copy))
-			.on_commit(|_| ClipboardMessage::Copy.into())
+			.on_commit(move |_| copy())
 			.disabled(no_active_document || !has_selected_nodes),
 		MenuListEntry::new("Paste")
 			.label("Paste")
@@ -124,9 +133,9 @@ pub fn clipboard_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 }
 
 /// Duplicate and Delete the selection.
-pub fn duplicate_delete_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let has_selected_nodes = selection.has_selected_nodes;
+pub fn duplicate_delete_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let has_selected_nodes = availability.has_selected_nodes;
 
 	vec![
 		MenuListEntry::new("Duplicate")
@@ -145,9 +154,9 @@ pub fn duplicate_delete_section(selection: &SelectionState) -> Vec<MenuListEntry
 }
 
 /// Convert to Infinite Canvas.
-pub fn infinite_canvas_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let has_artboards = selection.has_artboards;
+pub fn infinite_canvas_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let has_artboards = availability.has_artboards;
 
 	vec![
 		MenuListEntry::new("Convert to Infinite Canvas")
@@ -158,22 +167,35 @@ pub fn infinite_canvas_section(selection: &SelectionState) -> Vec<MenuListEntry>
 	]
 }
 
-/// The Layer menu's sections, acting on the selected layers.
-pub fn layer_menu_sections(selection: &SelectionState) -> MenuListEntrySections {
+/// The sections of a context menu about the selected layers, as a right-click on one in the Layers panel or the viewport shows.
+pub fn selected_layers_sections(availability: &MenuAvailability) -> MenuListEntrySections {
 	vec![
-		new_layer_section(selection),
-		group_section(selection),
-		clipping_mask_section(selection),
-		visibility_section(selection),
-		transform_section(selection),
-		arrange_section(selection),
-		path_section(selection),
+		layers_clipboard_section(availability),
+		duplicate_delete_section(availability),
+		group_section(availability),
+		clipping_mask_section(availability),
+		visibility_section(availability),
+		arrange_section(availability),
+		path_section(availability),
+	]
+}
+
+/// The Layer menu's sections, acting on the selected layers.
+pub fn layer_menu_sections(availability: &MenuAvailability) -> MenuListEntrySections {
+	vec![
+		new_layer_section(availability),
+		group_section(availability),
+		clipping_mask_section(availability),
+		visibility_section(availability),
+		transform_section(availability),
+		arrange_section(availability),
+		path_section(availability),
 	]
 }
 
 /// New layer.
-pub fn new_layer_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
+pub fn new_layer_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
 
 	vec![
 		MenuListEntry::new("New")
@@ -186,10 +208,10 @@ pub fn new_layer_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 }
 
 /// Group and Ungroup the selected layers.
-pub fn group_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let has_selected_layers = selection.has_selected_layers;
-	let has_selected_groups = selection.has_selected_groups;
+pub fn group_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let has_selected_layers = availability.has_selected_layers;
+	let has_selected_groups = availability.has_selected_groups;
 
 	vec![
 		MenuListEntry::new("Group")
@@ -213,9 +235,9 @@ pub fn group_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 }
 
 /// Make or Release Clipping Mask on the selected layers.
-pub fn clipping_mask_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let selected_layers_all_clipped = selection.selected_layers_all_clipped;
+pub fn clipping_mask_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let selected_layers_all_clipped = availability.selected_layers_all_clipped;
 
 	let all_clipped = selected_layers_all_clipped == Some(true);
 	let label = if all_clipped { "Release Clipping Mask" } else { "Make Clipping Mask" };
@@ -231,18 +253,12 @@ pub fn clipping_mask_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 }
 
 /// Hide/Show and Lock/Unlock the selected layers.
-pub fn visibility_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let has_selected_nodes = selection.has_selected_nodes;
-	let has_selected_layers = selection.has_selected_layers;
+pub fn visibility_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let has_selected_layers = availability.has_selected_layers;
 
 	vec![
-		MenuListEntry::new("Hide/Show")
-			.label("Hide/Show")
-			.icon("EyeHide")
-			.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSelectedVisibility))
-			.on_commit(|_| DocumentMessage::ToggleSelectedVisibility.into())
-			.disabled(no_active_document || !has_selected_nodes),
+		hide_show_entry(availability),
 		MenuListEntry::new("Lock/Unlock")
 			.label("Lock/Unlock")
 			.icon("PadlockLocked")
@@ -252,11 +268,21 @@ pub fn visibility_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 	]
 }
 
+/// Hide/Show for the selected layers and nodes.
+pub fn hide_show_entry(availability: &MenuAvailability) -> MenuListEntry {
+	MenuListEntry::new("Hide/Show")
+		.label("Hide/Show")
+		.icon("EyeHide")
+		.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSelectedVisibility))
+		.on_commit(|_| DocumentMessage::ToggleSelectedVisibility.into())
+		.disabled(!availability.has_active_document || !availability.has_selected_nodes)
+}
+
 /// Grab, Rotate and Scale the selected layers.
-pub fn transform_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let node_graph_open = selection.node_graph_open;
-	let has_selected_visible_and_unlocked_layers = selection.has_selected_visible_and_unlocked_layers;
+pub fn transform_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let node_graph_open = availability.node_graph_open;
+	let has_selected_visible_and_unlocked_layers = availability.has_selected_visible_and_unlocked_layers;
 
 	vec![
 		MenuListEntry::new("Grab")
@@ -281,10 +307,10 @@ pub fn transform_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 }
 
 /// Submenus to arrange, align, flip, turn and combine the selected layers.
-pub fn arrange_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let has_selected_layers = selection.has_selected_layers;
-	let has_selected_visible_and_unlocked_layers = selection.has_selected_visible_and_unlocked_layers;
+pub fn arrange_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let has_selected_layers = availability.has_selected_layers;
+	let has_selected_visible_and_unlocked_layers = availability.has_selected_visible_and_unlocked_layers;
 
 	vec![
 		MenuListEntry::new("Arrange")
@@ -496,10 +522,10 @@ pub fn arrange_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 }
 
 /// Make Path Editable and Expand Fill/Stroke.
-pub fn path_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let has_selected_layers = selection.has_selected_layers;
-	let make_path_editable_is_allowed = selection.make_path_editable_is_allowed;
+pub fn path_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let has_selected_layers = availability.has_selected_layers;
+	let make_path_editable_is_allowed = availability.make_path_editable_is_allowed;
 
 	vec![
 		MenuListEntry::new("Make Path Editable")
@@ -516,15 +542,15 @@ pub fn path_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 }
 
 /// The Select menu's sections, changing which layers are selected.
-pub fn select_menu_sections(selection: &SelectionState) -> MenuListEntrySections {
-	vec![select_all_section(selection), selection_history_section(selection)]
+pub fn select_menu_sections(availability: &MenuAvailability) -> MenuListEntrySections {
+	vec![select_all_section(availability), selection_history_section(availability)]
 }
 
 /// Select All, Deselect All and Select Parent.
-pub fn select_all_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let no_active_document = !selection.has_active_document;
-	let has_selected_nodes = selection.has_selected_nodes;
-	let has_selected_layers = selection.has_selected_layers;
+pub fn select_all_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let no_active_document = !availability.has_active_document;
+	let has_selected_nodes = availability.has_selected_nodes;
+	let has_selected_layers = availability.has_selected_layers;
 
 	vec![
 		MenuListEntry::new("Select All")
@@ -549,8 +575,8 @@ pub fn select_all_section(selection: &SelectionState) -> Vec<MenuListEntry> {
 }
 
 /// Step back and forward through earlier selections.
-pub fn selection_history_section(selection: &SelectionState) -> Vec<MenuListEntry> {
-	let has_selection_history = selection.has_selection_history;
+pub fn selection_history_section(availability: &MenuAvailability) -> Vec<MenuListEntry> {
+	let has_selection_history = availability.has_selection_history;
 
 	vec![
 		MenuListEntry::new("Previous Selection")

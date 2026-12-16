@@ -13,6 +13,7 @@
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import { panelDrag, startCrossPanelDrag, endCrossPanelDrag, updateCrossPanelHover, updateDockingHover } from "/src/stores/panel-drag";
 	import type { DockingEdge } from "/src/stores/panel-drag";
+	import { swallowNextContextMenu } from "/src/utility-functions/context-menu-areas";
 	import type { DockingSplitDirection, EditorWrapper, PanelType, SessionStatus } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const PANEL_COMPONENTS = {
@@ -261,7 +262,10 @@
 	}
 
 	function dragAbort(e: MouseEvent | KeyboardEvent) {
-		if (e instanceof MouseEvent && e.button === BUTTON_RIGHT) endDrag();
+		if (e instanceof MouseEvent && e.button === BUTTON_RIGHT) {
+			if (dragging) swallowNextContextMenu();
+			endDrag();
+		}
 		if (e instanceof KeyboardEvent && e.key === "Escape") endDrag();
 	}
 

@@ -8,9 +8,8 @@ use graph_craft::document::NodeId;
 pub enum ContextMenuArea {
 	/// A layer's row in the Layers panel. Right-clicking a layer that isn't selected selects it first, so the menu acts on what it shows.
 	Layer { id: NodeId },
-	/// The selected layers, which a right-click on a layer outside the selection asks for once it has selected that layer.
-	#[serde(skip)]
-	LayersPanelSelection,
+	/// A node in a layer's chain in the Layers panel, shown beside the layer or in a row of its expanded chain. Right-clicking one that isn't selected selects it first.
+	ChainNode { layer: NodeId, node: NodeId },
 	/// The empty space below the layers in the Layers panel.
 	LayersPanel,
 	/// A document's tab above the viewport.
