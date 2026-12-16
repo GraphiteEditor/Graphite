@@ -383,9 +383,10 @@ mod editor_commands {
 	}
 
 	/// Mouse scrolling within the screenspace bounds of the viewport
-	fn on_wheel_scroll(x: f64, y: f64, mouse_keys: u8, wheel_delta_x: f64, wheel_delta_y: f64, wheel_delta_z: f64, modifiers: u8) -> Message {
+	fn on_wheel_scroll(x: f64, y: f64, mouse_keys: u8, wheel_delta_x: f64, wheel_delta_y: f64, wheel_delta_z: f64, modifiers: u8, time: f64) -> Message {
 		let mut editor_mouse_state = EditorPointerState::from_keys_and_editor_position(mouse_keys, (x, y).into());
 		editor_mouse_state.scroll_delta = ScrollDelta::new(wheel_delta_x, wheel_delta_y, wheel_delta_z);
+		editor_mouse_state.time = Some(time);
 		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
 		InputPreprocessorMessage::WheelScroll { editor_mouse_state, modifier_keys }.into()
 	}
@@ -451,33 +452,35 @@ mod editor_commands {
 	}
 
 	/// Mouse shaken
-	fn on_mouse_shake(x: f64, y: f64, mouse_keys: u8, modifiers: u8) -> Message {
-		let editor_mouse_state = EditorPointerState::from_keys_and_editor_position(mouse_keys, (x, y).into());
+	fn on_mouse_shake(x: f64, y: f64, mouse_keys: u8, modifiers: u8, time: f64) -> Message {
+		let mut editor_mouse_state = EditorPointerState::from_keys_and_editor_position(mouse_keys, (x, y).into());
+		editor_mouse_state.time = Some(time);
 		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
 		InputPreprocessorMessage::PointerShake { editor_mouse_state, modifier_keys }.into()
 	}
 
 	/// Mouse double clicked
-	fn on_double_click(x: f64, y: f64, mouse_keys: u8, modifiers: u8) -> Message {
-		let editor_mouse_state = EditorPointerState::from_keys_and_editor_position(mouse_keys, (x, y).into());
+	fn on_double_click(x: f64, y: f64, mouse_keys: u8, modifiers: u8, time: f64) -> Message {
+		let mut editor_mouse_state = EditorPointerState::from_keys_and_editor_position(mouse_keys, (x, y).into());
+		editor_mouse_state.time = Some(time);
 		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
 		InputPreprocessorMessage::DoubleClick { editor_mouse_state, modifier_keys }.into()
 	}
 
-	/// A keyboard button depressed within screenspace the bounds of the viewport
-	fn on_key_down(name: String, modifiers: u8, key_repeat: bool) -> Message {
+	/// A keyboard button depressed within the screenspace bounds of the viewport, at a time on the same clock as the pointer events, if given.
+	fn on_key_down(name: String, modifiers: u8, key_repeat: bool, time: Option<f64>) -> Message {
 		let key = translate_key(&name);
 		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
 		trace!("Key down {key:?}, name: {name}, modifiers: {modifiers:?}, key repeat: {key_repeat}");
-		InputPreprocessorMessage::KeyDown { key, key_repeat, modifier_keys }.into()
+		InputPreprocessorMessage::KeyDown { key, key_repeat, modifier_keys, time }.into()
 	}
 
-	/// A keyboard button released
-	fn on_key_up(name: String, modifiers: u8, key_repeat: bool) -> Message {
+	/// A keyboard button released, at a time on the same clock as the pointer events, if given.
+	fn on_key_up(name: String, modifiers: u8, key_repeat: bool, time: Option<f64>) -> Message {
 		let key = translate_key(&name);
 		let modifier_keys = ModifierKeys::from_bits(modifiers).expect("Invalid modifier keys");
 		trace!("Key up {key:?}, name: {name}, modifiers: {modifier_keys:?}, key repeat: {key_repeat}");
-		InputPreprocessorMessage::KeyUp { key, key_repeat, modifier_keys }.into()
+		InputPreprocessorMessage::KeyUp { key, key_repeat, modifier_keys, time }.into()
 	}
 
 	/// A text box was committed
