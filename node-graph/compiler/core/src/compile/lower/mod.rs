@@ -344,7 +344,9 @@ impl<'a, 's> Lowering<'a, 's> {
 		let Some(node) = self.node(task) else { return LoweringStep::Finished(Outputs::Single(None)) };
 
 		if !node.attributes.visible {
-			return LoweringStep::Finished(Outputs::Single(self.hidden_node_passthrough(task, node)));
+			let passthrough = self.hidden_node_passthrough(task, node);
+			self.cache.record_inputs(self.lowering_key(task), &[passthrough]);
+			return LoweringStep::Finished(Outputs::Single(passthrough));
 		}
 
 		let inputs = self.resolve_node_inputs(task, node);

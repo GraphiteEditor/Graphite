@@ -116,7 +116,7 @@ fn uploaded(store: &mut Store, cache: &mut CompileCache) -> Result<Upload, Vec<C
 
 		Ok(Upload {
 			executor: proto_identifier(compiled, *executor).map(str::to_string),
-			quality_is_constant: matches!(compiled.node(*quality).kind, IrNodeKind::Constant(_)),
+			quality_is_constant: matches!(compiled.node(*quality).kind, IrNodeKind::Constant(constant) if compiled.constant(constant).downcast_ref::<f64>() == Some(&0.5)),
 			source,
 		})
 	})

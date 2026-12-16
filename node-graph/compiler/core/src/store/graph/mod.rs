@@ -7,6 +7,7 @@ use crate::description::PathReporting;
 use crate::ids::{Generation, HashTarget, IdentifierId, Link, NetworkId, NetworkLocation, NodeId, ValueCell, ValueRole, ValueSlot};
 use crate::link::LinkedNetwork;
 use crate::sink::SinkError;
+use crate::types::TypeHandle;
 use rustc_hash::FxHashMap;
 
 mod refresh;
@@ -265,7 +266,7 @@ impl Graph {
 		for (index, &after) in (0..).zip(current) {
 			let Input::Value(after) = after else { continue };
 
-			let unchanged = matches!(previous.get(index as usize), Some(&Input::Value(before)) if self.value_hash(before) == self.value_hash(after));
+			let unchanged = matches!(previous.get(index as usize), Some(&Input::Value(before)) if self.value_identity(before) == self.value_identity(after));
 			if !unchanged {
 				self.record_changed_value(cell(index));
 			}
@@ -276,8 +277,8 @@ impl Graph {
 		self.value_log.record(self.generation.next(), cell);
 	}
 
-	fn value_hash(&self, slot: ValueSlot) -> Option<ContentHash> {
-		self.values.get(slot).map(|value| value.hash)
+	fn value_identity(&self, slot: ValueSlot) -> Option<(TypeHandle, ContentHash)> {
+		self.values.get(slot).map(|value| (value.ty, value.hash))
 	}
 
 	fn release_values(&mut self, slots: impl IntoIterator<Item = ValueSlot>) {

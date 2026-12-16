@@ -104,7 +104,7 @@ impl Graph {
 					Implementation::Network(network) => Some(HashTarget::Network(NetworkLocation::Definition(network))),
 					Implementation::ProtoNode(_) | Implementation::Linked { .. } => None,
 				};
-				implementation.into_iter().chain(upstream_targets(location, &node.inputs)).collect()
+				implementation.into_iter().chain(upstream_targets(location, node.read_inputs())).collect()
 			}
 			HashTarget::Network(location) => {
 				let Ok(network) = self.network(location) else { return Vec::new() };
@@ -136,7 +136,7 @@ impl Graph {
 					metadata.constant_inputs,
 				)
 					.hash(&mut hasher);
-				for (index, input) in (0..).zip(&node.inputs) {
+				for (index, input) in (0..).zip(node.read_inputs()) {
 					let role = self.input_role(node, index);
 					self.input_hash(location, input, role, context).hash(&mut hasher);
 				}
@@ -177,7 +177,7 @@ impl Graph {
 			.values()
 			.flat_map(|node| {
 				(0..)
-					.zip(&node.inputs)
+					.zip(node.read_inputs())
 					.filter(|&(index, _)| self.input_role(node, index) == ValueRole::Constant)
 					.map(|(_, &input)| input)
 			})
