@@ -62,11 +62,6 @@ pub enum NodeGraphMessage {
 		output_connector: OutputConnector,
 		input_connectors: Vec<InputConnector>,
 	},
-	/// Connects an output to a compatible input on a newly inserted node, preferring exposed inputs.
-	ConnectOutputToNewNode {
-		node_id: NodeId,
-		output_connector: OutputConnector,
-	},
 	ConnectUpstreamOutputToInput {
 		downstream_input: InputConnector,
 		input_connector: InputConnector,
@@ -394,7 +389,6 @@ impl NodeGraphMessage {
 			| Self::CreateEmptySubgraph { .. }
 			| Self::CreateWire { .. }
 			| Self::CreateWires { .. }
-			| Self::ConnectOutputToNewNode { .. }
 			| Self::ConnectUpstreamOutputToInput { .. }
 			| Self::Cut
 			| Self::DeleteNodes { .. }

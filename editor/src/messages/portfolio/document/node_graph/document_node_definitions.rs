@@ -1497,7 +1497,7 @@ impl InputTypeConstraint {
 
 	/// Check if type satisfies the constraint
 	#[must_use]
-	fn satisfies(&self, ty: &Type) -> bool {
+	pub(super) fn satisfies(&self, ty: &Type) -> bool {
 		match self {
 			Self::Limited(types) => types.contains(&Self::type_name(ty)),
 			Self::All => true,
@@ -1569,6 +1569,16 @@ impl InputTypeConstraint {
 						result_accepted.insert(input_type);
 					}
 				}
+				let input_types = implementations.keys().filter_map(|node_io| node_io.inputs.get(input_index).cloned()).collect();
+				if let Some(adapter) = preprocessor::input_adapter_identifier(&input_types, &interpreted_executor::node_registry::NODE_REGISTRY)
+					&& let Some(adapters) = interpreted_executor::node_registry::NODE_REGISTRY.get(&adapter)
+				{
+					for node_io in adapters.keys() {
+						if let Some(source) = node_io.inputs.first() {
+							result_accepted.insert(source);
+						}
+					}
+				}
 				result_accepted
 			}
 			NodeTemplateImplementation::Definition(_) => {
@@ -1580,7 +1590,7 @@ impl InputTypeConstraint {
 
 	/// Compute the type constraints for each input, validating that the current input satisfies the value.
 	#[must_use]
-	fn constraints_for_all_inputs(template_document_node: &NodeTemplate, name: &str) -> Vec<Self> {
+	pub(super) fn constraints_for_all_inputs(template_document_node: &NodeTemplate, name: &str) -> Vec<Self> {
 		let input_indices = 0..template_document_node.inputs.len();
 		let all_input_constraints: Vec<_> = input_indices.map(|input_index| Self::compute_constraint_for_input(template_document_node, name, input_index)).collect();
 
