@@ -407,6 +407,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					};
 
 					let output_types = network_interface.potential_output_types(output_connector, selection_network_path);
+					// These constraints already include supported conversions and rank promotions.
 					let constraints = InputTypeConstraint::constraints_for_all_inputs(&node_template, &node_template.display_name);
 					let internal_inputs: Vec<_> = if let NodeTemplateImplementation::ProtoNode(identifier) = &node_template.implementation {
 						graphene_std::registry::NODE_METADATA

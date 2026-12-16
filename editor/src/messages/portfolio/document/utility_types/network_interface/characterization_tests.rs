@@ -1975,6 +1975,55 @@ async fn a_wire_dragged_to_a_new_node_connects_to_its_compatible_hidden_input() 
 }
 
 #[tokio::test]
+async fn a_resolved_item_wire_connects_to_a_new_nodes_list_input() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	let source = editor
+		.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER), 0, 0)
+		.await;
+	let output = OutputConnector::primary_output(source);
+	editor
+		.handle_message(NodeGraphMessage::SetInputValue {
+			node_id: source,
+			input_index: 1,
+			value: Box::new(TaggedValue::Number(100.)),
+		})
+		.await;
+	let rectangle = editor.create_node_by_name_at(rectangle_definition(), 0, 8).await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: output,
+			input_connector: InputConnector::node_at_index(rectangle, 1),
+		})
+		.await;
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(rectangle),
+			input_connector: InputConnector::Export(0),
+		})
+		.await;
+	assert_eq!(
+		editor.active_document().network_interface.output_type(&output, &[]).compiled_nested_type(),
+		Some(&core_types::item!(f64))
+	);
+	let output_position = editor.active_document().network_interface.output_position(&output, &[]).unwrap();
+	drag_in_graph(&mut editor, &[], output_position, output_position + DVec2::new(240., 0.)).await;
+	let sum = editor.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::sum::IDENTIFIER), 10, 0).await;
+	assert_eq!(
+		editor.active_document().network_interface.upstream_output_connector(&InputConnector::primary_input(sum), &[]),
+		Some(output)
+	);
+	editor
+		.handle_message(NodeGraphMessage::CreateWire {
+			output_connector: OutputConnector::primary_output(sum),
+			input_connector: InputConnector::node_at_index(rectangle, 1),
+		})
+		.await;
+	assert!(editor.active_document().network_interface.resolved_types.node_graph_errors.is_empty());
+	assert_invariants(&editor, "after creating and evaluating Sum from an item wire");
+}
+
+#[tokio::test]
 async fn a_wire_dragged_to_a_new_node_respects_conversions_and_internal_inputs() {
 	use graphene_std::NodeParameter;
 	use graphene_std::math_nodes::{bool_value, color_value, number_value, sine};
