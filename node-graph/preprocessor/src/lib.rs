@@ -901,7 +901,6 @@ mod tests {
 		// Stub of the "editor-api" scope injection, which preprocessing requires and `wrap_network_in_scope` normally provides, with the application IO the raster kernel pipeline reads
 		let editor_api = graph_craft::application_io::PlatformEditorApi {
 			application_io: Some(graph_craft::application_io::PlatformApplicationIo::default().into()),
-			..Default::default()
 		};
 		let editor_api = DocumentNode {
 			inputs: vec![NodeInput::value(TaggedValue::EditorApi(editor_api.into()), false)],

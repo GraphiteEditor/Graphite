@@ -2506,8 +2506,11 @@ fn radial_blurs_spin_and_zoom_about_their_center_and_reach_where_the_content_lie
 	assert!(pixel(&pixels, size, 29, 55)[3] > 0 && pixel(&pixels, size, 29, 55)[3] < 255, "the zoom spreads the edge");
 }
 
+/// A render's pixels, each as its RGBA bytes.
+type Pixels = Vec<[u8; 4]>;
+
 /// The renders of a white square from 30 to 80 without effects and with each of `effects`.
-fn square_without_and_with(effects: impl IntoIterator<Item = graphic_types::EffectOperation>, size: UVec2) -> Option<(Vec<[u8; 4]>, Vec<Vec<[u8; 4]>>)> {
+fn square_without_and_with(effects: impl IntoIterator<Item = graphic_types::EffectOperation>, size: UVec2) -> Option<(Pixels, Vec<Pixels>)> {
 	let plain = render_square_with_effects(Vec::new(), 1., 30., 80., size)?;
 	let warped = effects
 		.into_iter()

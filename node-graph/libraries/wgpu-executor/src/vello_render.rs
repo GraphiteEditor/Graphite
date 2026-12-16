@@ -483,7 +483,7 @@ impl EffectsRenderer for RenderContext<'_> {
 		}
 	}
 
-	fn render_drawn(&mut self, scene: vello_gpu::Scene, images: &[SceneImage], max_texture_size: u32) -> Result<Texture, vello_gpu::Scene> {
+	fn render_drawn(&mut self, scene: vello_gpu::Scene, images: &[SceneImage], max_texture_size: u32) -> Result<Texture, Box<vello_gpu::Scene>> {
 		let size = UVec2::new(scene.width() as u32, scene.height() as u32);
 		let target = self.executor.request_texture_with_format(size, self.renderer.precise_format);
 
@@ -493,7 +493,7 @@ impl EffectsRenderer for RenderContext<'_> {
 			Err(error) => {
 				log::error!("Vello GPU failed to render content blending by a mode, or what lies beneath it: {error}");
 				let (width, height) = (size.x as u16, size.y as u16);
-				Err(self.canvas.spare_scenes.pop().unwrap_or_else(|| vello_gpu::Scene::new(width, height)))
+				Err(Box::new(self.canvas.spare_scenes.pop().unwrap_or_else(|| vello_gpu::Scene::new(width, height))))
 			}
 		}
 	}

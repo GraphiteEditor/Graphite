@@ -98,8 +98,8 @@ pub trait EffectsRenderer: Send {
 
 	/// Renders a drawn `scene`, with the `images` it draws, into a premultiplied gamma-encoded texture of its size for Vello GPU to sample as it is.
 	/// A failed render hands the scene back as it was drawn.
-	fn render_drawn(&mut self, scene: vello_gpu::Scene, _images: &[SceneImage], _max_texture_size: u32) -> Result<Texture, vello_gpu::Scene> {
-		Err(scene)
+	fn render_drawn(&mut self, scene: vello_gpu::Scene, _images: &[SceneImage], _max_texture_size: u32) -> Result<Texture, Box<vello_gpu::Scene>> {
+		Err(Box::new(scene))
 	}
 
 	/// The premultiplied `layer` blended by `blend_mode` onto the premultiplied `backdrop` beneath it, as what the layer then draws normally over it, in a texture of the layer's size.
@@ -323,6 +323,8 @@ impl<'a> VelloSceneBuilder<'a> {
 		let fresh = vello_gpu::Scene::new(self.width(), self.height());
 		let scene = std::mem::replace(&mut self.scene, fresh);
 		let images = std::mem::take(&mut self.images);
+		// A texture key hashes by the texture's identity, which nothing changes while it's a key
+		#[expect(clippy::mutable_key_type)]
 		let image_ids = std::mem::take(&mut self.image_ids);
 		if let Some((transform, clip)) = clip {
 			self.scene.set_transform(self.view * transform);
@@ -460,7 +462,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			}
 			// A failed render leaves the scene to go on drawing what it drew
 			Err(drawn) => {
-				self.scene = drawn;
+				self.scene = *drawn;
 				None
 			}
 		};

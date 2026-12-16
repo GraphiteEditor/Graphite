@@ -434,7 +434,7 @@ impl<'a> EffectsPass<'a> {
 	}
 
 	/// Carries out the next effect, with `render_paint` rendering each drawn paint, by its index among them, into a straight-alpha raster over the images' pixels.
-	pub fn apply(&mut self, operation: &EffectOperation, render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>) -> Result<(), NodeError> {
+	pub fn apply(&mut self, operation: &EffectOperation, render_paint: &mut RenderPaint<'_>) -> Result<(), NodeError> {
 		if operation.changes_nothing() {
 			return Ok(());
 		}
@@ -973,20 +973,20 @@ impl<'a> EffectsPass<'a> {
 
 		let mut layers = Vec::with_capacity(beneath.len() + 1);
 		for (mode, layer) in &beneath {
-			layers.push((self.into_format(layer, format)?, *mode));
+			layers.push((self.converted_to_format(layer, format)?, *mode));
 		}
 
 		let shown = self.filled.as_ref().unwrap_or(&self.full);
 		let content = match &normal_under_content {
 			Some(beneath) => self.run_into(&CompositeBeneath {}, &[shown, beneath], format)?,
-			None => self.into_format(shown, format)?,
+			None => self.converted_to_format(shown, format)?,
 		};
 		layers.push((content, BlendMode::Normal));
 		Ok(layers)
 	}
 
 	/// The image in a raster of `format`, as it is if it already has it.
-	fn into_format(&self, image: &Raster<GPU>, format: wgpu::TextureFormat) -> Result<Raster<GPU>, NodeError> {
+	fn converted_to_format(&self, image: &Raster<GPU>, format: wgpu::TextureFormat) -> Result<Raster<GPU>, NodeError> {
 		match image.texture().is_some_and(|texture| texture.format() == format) {
 			true => Ok(image.clone()),
 			false => self.run_into(&Fade { amount: 1. }, &[image], format),

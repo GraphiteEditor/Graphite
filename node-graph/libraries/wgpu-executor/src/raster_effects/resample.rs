@@ -1,12 +1,12 @@
 //! The passes of the effects that resample the content from elsewhere than nearby, like blurs along lines and arcs, with the kernels of `raster_kernels::resample`.
 
-use super::EffectsPass;
+use super::{EffectsPass, RenderPaint};
 use crate::raster_kernel::{FILTERABLE_FORMAT, MAX_FRAME_SIDE, run_raster_kernel_with_format};
 use core_types::NodeError;
 use glam::{DAffine2, DVec2, UVec2};
+use graphic_types::EffectOperation;
 use graphic_types::resampling::{DisplacementField, FrameWarp, HalftoneScreen, MAX_PIXELATION_TABLE_CELLS, MotionBlurShear, RadialBlur, WarpGrid, pixelate_cells, warp_frame};
 use graphic_types::warp::Warp;
-use graphic_types::{EffectOperation, Graphic};
 use raster_kernels::effects::{Fade, PremultipliedGamma, PremultipliedLinear};
 use raster_kernels::filters::{FadedByShares, FillShares};
 use raster_kernels::resample::{
@@ -102,7 +102,7 @@ impl EffectsPass<'_> {
 impl EffectsPass<'_> {
 	/// Moves each point of the content by a displacement relative to the content's frame: a procedural field, or the maps `render_paint` renders over the same pixels.
 	/// Without a frame, nothing moves, though the maps are still rendered so those of the effects after stay matched to them.
-	pub(super) fn displace(&mut self, operation: &EffectOperation, render_paint: &mut dyn FnMut(usize, &Graphic) -> Result<Raster<GPU>, NodeError>) -> Result<(), NodeError> {
+	pub(super) fn displace(&mut self, operation: &EffectOperation, render_paint: &mut RenderPaint<'_>) -> Result<(), NodeError> {
 		let mut maps = Vec::new();
 		for (map, movement) in operation.displacement_maps().into_iter().flatten() {
 			maps.push((render_paint(self.drawn_paints, map)?, movement));

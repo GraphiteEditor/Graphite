@@ -2314,9 +2314,8 @@ fn clipping_base<'a>(element: &'a Graphic, item_transform: DAffine2, effects: Op
 /// The clipping base the item of a `vector` makes as its content's image (see [`content_image`]), in a list of its own.
 fn vector_clipping_base(vector: &Vector, item: ItemRef<'_, Vector>) -> List<Vector> {
 	let mut base = Item::from_parts(vector.clone(), item.clone_item_attributes());
-	match item.attribute::<Effects>(ATTR_EFFECTS).map(Effects::content_image) {
-		Some(Cow::Owned(effects)) => base.set_attribute(ATTR_EFFECTS, effects),
-		Some(Cow::Borrowed(_)) | None => {}
+	if let Some(Cow::Owned(effects)) = item.attribute::<Effects>(ATTR_EFFECTS).map(Effects::content_image) {
+		base.set_attribute(ATTR_EFFECTS, effects);
 	}
 	List::new_from_item(base)
 }

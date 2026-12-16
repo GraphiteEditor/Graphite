@@ -1570,6 +1570,7 @@ impl LevelsCurve {
 
 /// One channel's Levels parameters from its own slider values, and (with preserve_luminosity) the slider
 /// extremes across all three channels. The halvings truncate toward zero, as PSD interop requires.
+#[allow(clippy::too_many_arguments)]
 fn color_balance_curve(s: i32, m: i32, h: i32, s_max: i32, m_max: i32, m_min: i32, h_min: i32, preserve_luminosity: bool) -> LevelsCurve {
 	let (black, white, tone) = if preserve_luminosity {
 		(s_max - s, 255 - (h - h_min), m - (m_max + m_min) / 2)

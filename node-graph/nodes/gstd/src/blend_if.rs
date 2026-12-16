@@ -295,9 +295,8 @@ fn blend_if(
 		stack.push(content);
 		return Ok(stack);
 	};
-	match composite(&stack, &content, &ranges, footprint, &executor, pipeline.element())? {
-		Some(composited) => stack.push(composited),
-		None => {}
+	if let Some(composited) = composite(&stack, &content, &ranges, footprint, &executor, pipeline.element())? {
+		stack.push(composited);
 	}
 	Ok(stack)
 }

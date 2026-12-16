@@ -42,7 +42,7 @@ mod tests {
 		);
 		let migrated = fixture.migrate(&PassthroughFromBackgroundBlur).unwrap();
 		assert_eq!(fixture.declaration_of(&migrated, background_blur), Some(decl!("graphene_core::ops::PassthroughNode"@2)));
-		assert_eq!(fixture.inputs(&migrated, background_blur), [content.clone()]);
+		assert_eq!(fixture.inputs(&migrated, background_blur), std::slice::from_ref(&content));
 
 		let mut fixture = Fixture::new(&PassthroughFromBlendIf);
 		let ranges = (0..33).map(|index| literal(index as f64));
