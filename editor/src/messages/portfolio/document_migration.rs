@@ -4828,7 +4828,7 @@ mod tests {
 		document.network_interface.replace_inputs(&stroke_node_id, &[], &mut legacy_stroke);
 		let serialized = document.serialize_document();
 
-		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new(), false));
+		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new()));
 		let opened = opened.expect("the document should open");
 		assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
 
@@ -4891,7 +4891,7 @@ mod tests {
 		assert!(serialized.contains(placeholder), "the placeholder should be serialized as expected");
 		let serialized = serialized.replace(placeholder, footprint);
 
-		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new()).expect("the document should open");
 		let interface = &opened.network_interface;
 		assert_eq!(interface.reference(&node_id, &[]), Some(DefinitionIdentifier::ProtoNode(rasterize::IDENTIFIER)));
 
@@ -4957,7 +4957,7 @@ mod tests {
 			document.network_interface.replace_inputs(&rasterize_node, &[], &mut old_inputs);
 		}
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 		let interface = &opened.network_interface;
 		let input = |node, index| interface.input_from_connector(&InputConnector::node_at_index(node, index), &[]).cloned();
 
@@ -4998,16 +4998,14 @@ mod tests {
 		assert_eq!(serialized.matches(&passthrough_implementation).count(), 1, "the node's implementation should be saved once");
 		let serialized = serialized.replace(&passthrough_implementation, "\"Extract\"");
 
-		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new()).expect("the document should open");
 		assert_eq!(opened.network_interface.reference(&node_id, &[]), Some(DefinitionIdentifier::ProtoNode(passthrough::IDENTIFIER)));
 	}
 
 	#[tokio::test]
 	async fn resetting_node_definitions_on_open_leaves_built_in_subgraphs_alone() {
-		use crate::messages::portfolio::document_storage_io::load_legacy_document;
 		use crate::test_utils::capture_logged_errors;
 		use crate::test_utils::test_prelude::*;
-		use graph_craft::application_io::resource::HashMapResourceStorage;
 
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
@@ -5015,9 +5013,11 @@ mod tests {
 		editor.draw_rect(50., 50., 100., 100.).await;
 		let serialized = editor.active_document().serialize_document();
 
+		let mut opened = DocumentMessageHandler::deserialize_document(&serialized).expect("the document should deserialize");
+		opened.network_interface.lift_nested_networks();
+
 		// Reset every node definition, as opening a document with layers from before the 'As Graphic' and 'Into Group' nodes does
-		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new(), true));
-		opened.expect("the document should open");
+		let ((), errors) = capture_logged_errors(|| document_migration_upgrades(&mut opened, true));
 		assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
 	}
 
@@ -5048,7 +5048,7 @@ mod tests {
 		document.network_interface.set_display_name(&from_merging, "Untitled Node".into(), &[]);
 		let serialized = document.serialize_document();
 
-		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new()).expect("the document should open");
 		let interface = &opened.network_interface;
 		for node_id in [from_catalog, from_merging] {
 			assert!(
@@ -5170,7 +5170,7 @@ mod tests {
 		let mut document = DocumentMessageHandler::default();
 		document.network_interface.insert_node_group(nodes, unchanged_ids, &[]);
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 		let node = |index: u64| opened.network_interface.document_node(&NodeId(index), &[]).expect("the node should still exist");
 
 		let upload_texture = node(0);
@@ -5220,7 +5220,7 @@ mod tests {
 		let mut document = DocumentMessageHandler::default();
 		document.network_interface.insert_node_group(nodes, unchanged_ids, &[]);
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 		for (index, identifier) in identifiers.iter().enumerate() {
 			let node = opened.network_interface.document_node(&NodeId(index as u64), &[]).expect("the node should still exist");
 			assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER), "{identifier}");
@@ -6206,7 +6206,7 @@ mod tests {
 			serialized = serialized.replace(&placeholder, &format!(r#"{{"MergeByDistanceAlgorithm":"{saved}"}}"#));
 		}
 
-		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new(), false));
+		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new()));
 		let opened = opened.expect("the document should open");
 		assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
 
@@ -6245,7 +6245,7 @@ mod tests {
 		let mut document = DocumentMessageHandler::default();
 		document.network_interface.insert_node(NodeId(1), template, &[]);
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 		assert_eq!(opened.network_interface.display_name(&NodeId(1), &[]), "Merge by Distance");
 	}
 
@@ -6283,7 +6283,7 @@ mod tests {
 		let serialized = document.serialize_document();
 		assert!(!serialized.contains("UnweldNode"), "the saved document should name only the old node identifiers");
 
-		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new(), false));
+		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new()));
 		let mut opened = opened.expect("the document should open");
 		assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
 
@@ -6360,7 +6360,7 @@ mod tests {
 			let serialized = document.serialize_document();
 			assert!(!serialized.contains(identifier_name), "the saved document should name only the old {title} identifiers");
 
-			let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new(), false));
+			let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new()));
 			let opened = opened.expect("the document should open");
 			assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
 
@@ -6437,7 +6437,7 @@ mod tests {
 			assert!(!serialized.contains(identifier.as_str()), "the saved document should name only the old identifiers, not {identifier}");
 		}
 
-		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new(), false));
+		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new()));
 		let opened = opened.expect("the document should open");
 		assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
 
@@ -6476,7 +6476,7 @@ mod tests {
 			document.network_interface.insert_node(NodeId(index as u64), node_template, &[]);
 		}
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 
 		for (index, (identifier, _)) in saved_nodes.iter().enumerate() {
 			let node = opened.network_interface.document_node(&NodeId(index as u64), &[]).expect("the node should still exist");
@@ -6523,7 +6523,7 @@ mod tests {
 			document.network_interface.insert_node(NodeId(index as u64 + 1), node_template, &[]);
 		}
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 
 		for (index, (identifier, count)) in saved_nodes.iter().enumerate() {
 			let node = opened.network_interface.document_node(&NodeId(index as u64 + 1), &[]).expect("the node should still exist");
@@ -6566,7 +6566,7 @@ mod tests {
 			document.network_interface.insert_node(NodeId(index as u64 + 1), node_template, &[]);
 		}
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 
 		let smooth = [TaggedValue::Number(0.), TaggedValue::Number(0.), TaggedValue::Integer(0)].map(|value| NodeInput::value(value, false));
 		for index in 0..2 {
@@ -6596,7 +6596,7 @@ mod tests {
 		};
 		document.network_interface.insert_node(NodeId(1), node_template, &[]);
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 
 		let node = opened.network_interface.document_node(&NodeId(1), &[]).expect("the node should still exist");
 		assert_eq!(node.inputs[..1], content, "Make Opaque should keep its content");
@@ -6663,7 +6663,7 @@ mod tests {
 		interface.set_input(&InputConnector::node_at_index(sample_image, 0), NodeInput::node(image, 0), &[]);
 
 		let serialized = document.serialize_document();
-		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new(), false));
+		let (opened, errors) = capture_logged_errors(|| load_legacy_document(serialized, &HashMapResourceStorage::new()));
 		let opened = opened.expect("the document should open");
 		assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
 
@@ -6902,7 +6902,7 @@ mod tests {
 		let serialized = editor.active_document().serialize_document();
 
 		// The circle is one vector item, so it's repeated as it is rather than grouped and flattened back out as graphics
-		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new()).expect("the document should open");
 		let DocumentNodeImplementation::Definition(definition) = opened.network_interface.document_network().nodes[&subnetwork].implementation else {
 			panic!("the subnetwork should name a definition")
 		};
@@ -6980,7 +6980,7 @@ mod tests {
 		let serialized = editor.active_document().serialize_document();
 
 		// The second output is one vector item, so it's repeated as it is rather than grouped and flattened back out
-		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new()).expect("the document should open");
 		let migrated = opened.network_interface.document_node(&copy_to_points, &[]).expect("the node should exist");
 		assert_eq!(migrated.implementation, DocumentNodeImplementation::ProtoNode(repeat_on_points::IDENTIFIER));
 	}
@@ -7130,7 +7130,7 @@ mod tests {
 		}
 		let serialized = document.serialize_document();
 
-		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new()).expect("the document should open");
 		let interface = &opened.network_interface;
 		let input = |node_id: NodeId, index: usize| interface.document_node(&node_id, &[]).and_then(|node| node.inputs.get(index)).cloned();
 		let upstream = |node_id: NodeId, index: usize| input(node_id, index).and_then(|input| input.as_node());
@@ -7244,7 +7244,7 @@ mod tests {
 		}
 		let serialized = document.serialize_document();
 
-		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(serialized, &HashMapResourceStorage::new()).expect("the document should open");
 		let interface = &opened.network_interface;
 		let upstream = |connector: InputConnector, network_path: &[NodeId]| interface.upstream_output_connector(&connector, network_path).and_then(|output| output.node_id());
 
@@ -7290,7 +7290,7 @@ mod tests {
 			nodes.filter(|(_, node, _)| node.implementation == implementation).count()
 		};
 		assert_eq!(gamma_corrections(&opened), 4);
-		let reopened = load_legacy_document(opened.serialize_document(), &HashMapResourceStorage::new(), false).expect("the upgraded document should open");
+		let reopened = load_legacy_document(opened.serialize_document(), &HashMapResourceStorage::new()).expect("the upgraded document should open");
 		assert_eq!(gamma_corrections(&reopened), 4);
 	}
 

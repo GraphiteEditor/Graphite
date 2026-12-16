@@ -236,7 +236,7 @@ async fn reopened_merge_with_output_descriptions(output_descriptions: Vec<String
 	node.set_output_descriptions(output_descriptions);
 
 	let content = document.serialize_document();
-	let reopened = load_legacy_document(content, &HashMapResourceStorage::new(), false).expect("the saved document should open");
+	let reopened = load_legacy_document(content, &HashMapResourceStorage::new()).expect("the saved document should open");
 	(reopened, node_id)
 }
 

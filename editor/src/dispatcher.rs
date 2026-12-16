@@ -297,7 +297,6 @@ impl Dispatcher {
 							current_tool: &self.message_handlers.tool_message_handler.tool_state.tool_data.active_tool_type,
 							tool_edit_target: &self.message_handlers.tool_message_handler.edit_target,
 							tools: &self.message_handlers.tool_message_handler,
-							reset_node_definitions_on_open: self.message_handlers.portfolio_message_handler.reset_node_definitions_on_open,
 							timing_information: self.message_handlers.animation_message_handler.timing_information(),
 							animation: &self.message_handlers.animation_message_handler,
 							viewport: &self.message_handlers.viewport_message_handler,
@@ -316,7 +315,6 @@ impl Dispatcher {
 					menu_bar_message_handler.layers_panel_open = layout.is_panel_present(PanelType::Layers);
 					menu_bar_message_handler.inspector_open = layout.is_panel_present(PanelType::Inspector);
 					menu_bar_message_handler.message_logging_verbosity = self.message_handlers.debug_message_handler.message_logging_verbosity;
-					menu_bar_message_handler.reset_node_definitions_on_open = self.message_handlers.portfolio_message_handler.reset_node_definitions_on_open;
 
 					let portfolio = &mut self.message_handlers.portfolio_message_handler;
 					menu_bar_message_handler.availability = MenuAvailability::new(portfolio);

@@ -188,7 +188,6 @@ pub enum PortfolioMessage {
 		context: OverlayContext,
 	},
 	PollNodeGraphEvaluation,
-	ToggleResetNodesToDefinitionsOnOpen,
 	ToggleRulers,
 	UpdateDocumentWidgets,
 	UpdateOpenDocumentsList,

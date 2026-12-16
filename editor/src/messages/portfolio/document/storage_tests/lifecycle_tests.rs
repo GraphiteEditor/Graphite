@@ -195,21 +195,20 @@ async fn storage_only_container_recovers_and_writes_legacy() {
 }
 
 #[tokio::test]
-async fn legacy_wins_over_stale_storage_and_history_is_kept() {
+async fn storage_wins_over_a_diverged_legacy_file() {
 	let mut editor = EditorTestUtils::create();
 	let id = new_document(&mut editor, "Changed");
 	let container = container(&editor, id).await;
 	let before = editor.active_document().serialize_document();
-	let network_before = editor.active_document().document_network().clone();
 	editor.draw_rect(0., 0., 100., 100.).await;
 	dispatch(&mut editor, PortfolioMessage::AutoSaveDocument { document_id: id });
+	let network_after = editor.active_document().document_network().clone();
 	container.write("legacy.graphite", before.as_bytes()).await.unwrap();
 
 	restart(&mut editor, PersistedState::default());
 
-	assert_eq!(editor.active_document().document_network(), &network_before);
-	let storage = editor.active_document().storage().expect("storage attached");
-	assert!(storage.can_undo(), "the stale stored state stays reachable as history");
+	assert_eq!(editor.active_document().document_network(), &network_after);
+	assert!(editor.active_document().storage().is_some());
 }
 
 #[tokio::test]
