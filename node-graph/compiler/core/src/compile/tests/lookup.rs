@@ -129,7 +129,11 @@ fn a_hidden_node_outputs_its_first_input() {
 	let mut store = two_instances_of_a_definition();
 	store.set_visibility(DEFINITION, NodeId(2), false).unwrap();
 
-	looked_up(&mut store, &mut test_cache(), |lookup| assert_eq!(lookup.output(&[4, 2]), lookup.output(&[4, 1])));
+	looked_up(&mut store, &mut test_cache(), |lookup| {
+		let hidden = lookup.output(&[4, 2]);
+		assert!(hidden.is_some());
+		assert_eq!(hidden, lookup.output(&[4, 1]));
+	});
 }
 
 #[test]

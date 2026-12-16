@@ -72,14 +72,18 @@ impl Workspace {
 	}
 
 	pub fn refresh(&mut self) -> WorkspaceSnapshot<'_> {
-		let targets: FxHashSet<Link> = self.stores.values().flat_map(Store::links).collect();
+		let links: FxHashSet<Link> = self.stores.values().flat_map(Store::links).collect();
+		let mut targets_by_document: FxHashMap<DocumentId, Vec<Link>> = FxHashMap::default();
+		for link in links {
+			targets_by_document.entry(link.document).or_default().push(link);
+		}
 		let mut refreshed_targets = FxHashMap::default();
 
 		for id in self.refresh_order() {
 			let Some(mut store) = self.stores.remove(&id) else { continue };
 
 			let snapshot = store.snapshot(&RefreshedTargets(&refreshed_targets));
-			for &link in targets.iter().filter(|link| link.document == id) {
+			for &link in targets_by_document.get(&id).into_iter().flatten() {
 				if let Some(target) = snapshot.linked_network(link.network) {
 					refreshed_targets.insert(link, target);
 				}

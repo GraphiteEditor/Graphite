@@ -55,6 +55,10 @@ impl Hasher for ContentHasher {
 		self.0.write_u64(integer as u64);
 	}
 
+	fn write_isize(&mut self, integer: isize) {
+		self.0.write_i64(integer as i64);
+	}
+
 	fn finish(&self) -> u64 {
 		self.0.finish()
 	}
