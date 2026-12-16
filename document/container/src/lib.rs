@@ -159,6 +159,35 @@ pub(crate) fn with_trailing_slash(prefix: &str) -> String {
 	}
 }
 
+/// The files of `paths` directly under `prefix`, for backends that track every file path in memory.
+pub(crate) fn files_under<'a>(paths: impl IntoIterator<Item = &'a String>, prefix: &str) -> Vec<String> {
+	let normalized = with_trailing_slash(prefix);
+	paths
+		.into_iter()
+		.filter(|path| path.starts_with(&normalized) && !path[normalized.len()..].contains('/'))
+		.cloned()
+		.collect()
+}
+
+/// The directories directly under `prefix` that hold any of `paths`, without a trailing slash.
+pub(crate) fn directories_under<'a>(paths: impl IntoIterator<Item = &'a String>, prefix: &str) -> Vec<String> {
+	let normalized = with_trailing_slash(prefix);
+	let mut seen = std::collections::HashSet::new();
+	let mut results = Vec::new();
+
+	for path in paths {
+		let Some(remainder) = path.strip_prefix(&normalized) else { continue };
+		if let Some((segment, _)) = remainder.split_once('/') {
+			let directory = format!("{normalized}{segment}");
+			if seen.insert(directory.clone()) {
+				results.push(directory);
+			}
+		}
+	}
+
+	results
+}
+
 /// Validate that `path` names a container-safe file: relative, no `.`/`..` segments, no backslashes,
 /// no redundant separators (`a//b`, `a/b/`). Dotfile names like `.gitignore` are fine. Requiring a canonical
 /// form gives a file one identity across backends, some of which key on the raw string rather than path
