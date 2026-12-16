@@ -474,6 +474,7 @@ fn black_and_white<T: ApplyEffect>(
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
 	/// Whether the gray result is tinted with the Tint color, for a toned look like sepia that keeps each gray's brightness.
 	use_tint: Item<bool>,
+	/// The color the gray is tinted with. Its alpha sets how strongly, down to no tint at all.
 	#[default("#e1d3b3")] tint: Item<Color>,
 	/// How light reds turn out in the gray, from black at 0% to white at 100%. Colors between two hues blend their two settings.
 	#[unit("%")]
@@ -1661,6 +1662,7 @@ fn photo_filter<T: ApplyEffect>(
 	_: impl Ctx,
 	/// The content to filter.
 	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String)] image: Item<T>,
+	/// The color the image is filtered through. Its alpha scales the density.
 	#[default("#ec8a00")] color: Item<Color>,
 	/// How strongly the filter color tints the colors, from no effect at 0% to filtering fully through it at 100%. The filter color's alpha scales this further.
 	#[unit("%")]

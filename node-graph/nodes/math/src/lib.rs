@@ -2216,7 +2216,9 @@ fn evaluate_gradient(
 fn footprint_value(
 	_: impl Ctx,
 	_primary: (),
+	/// Where the render area lies in the document: the transformation of a unit square onto it.
 	transform: Item<DAffine2>,
+	/// How many pixels the render area is rendered at, along its width and height.
 	#[unit(" px")]
 	#[hard(1..)]
 	#[default(100., 100.)]

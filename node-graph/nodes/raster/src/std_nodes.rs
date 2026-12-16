@@ -15,13 +15,20 @@ use raster_types::{Image, ImageError};
 use wgpu_executor::WgpuPipelineCache;
 use wgpu_executor::raster_kernel::render_generator;
 
+/// Combines four grayscale images into one image, taking its red, green, blue, and alpha channels from the brightness of each.
+///
+/// The channels are placed by their own transforms into the area they cover together. An empty channel gives zero, or full opacity for the alpha channel.
 #[node_macro::node(category("Raster"), icon("NodeChannelsToImage"), name("Channels to Image"), memoize)]
 fn channels_to_image(
 	_: impl Ctx,
 	_primary: (),
+	/// The image whose brightness becomes the red channel.
 	#[expose] red: Item<Raster<GPU>>,
+	/// The image whose brightness becomes the green channel.
 	#[expose] green: Item<Raster<GPU>>,
+	/// The image whose brightness becomes the blue channel.
 	#[expose] blue: Item<Raster<GPU>>,
+	/// The image whose brightness becomes the alpha channel.
 	#[expose] alpha: Item<Raster<GPU>>,
 	#[scope(raster_kernel_pipeline::IDENTIFIER)] pipeline: Item<WgpuPipelineCache>,
 ) -> Result<Item<Raster<GPU>>, Interrupt> {
@@ -149,6 +156,7 @@ fn image(
 fn noise_pattern(
 	ctx: impl ExtractFootprint + Ctx,
 	_primary: (),
+	/// Whether the pattern is clipped to a 100 by 100 pixel square, rather than filling the whole view.
 	#[default(true)] clip: Item<bool>,
 	/// The number that picks which random variation of the pattern appears, so each seed gives a different pattern of the same character.
 	#[hard(0..)] seed: Item<i64>,

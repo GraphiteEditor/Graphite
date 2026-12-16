@@ -116,6 +116,7 @@ fn bake_footprint<T>(
 		Context -> List<Gradient>,
 		Context -> List<Artboard>,
 	)]
+	/// The content to evaluate with the fixed footprint, of any type.
 	value: impl Node<Context<'static>, Output = T>,
 	/// The area of the document and the resolution the content is evaluated at.
 	#[default(0., 0., 1000., 1000.)]

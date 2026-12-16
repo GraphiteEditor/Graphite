@@ -200,9 +200,11 @@ fn tile<T: Send + Clone + 'static>(
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 	)]
+	/// The content to repeat. It is placed once in each grid cell.
 	content: impl Node<Context<'static>, Output = List<T>>,
 	#[unit(" px")]
 	#[default(100., 100.)]
+	/// The width and height of each grid cell, which is how far apart neighboring copies are.
 	spacing: Item<DVec2>,
 ) -> Poll<List<T>> {
 	let spacing = spacing.into_element();
