@@ -7,7 +7,7 @@ pub const BAKED_INPUT: ProtoNodeIdentifier = ProtoNodeIdentifier::new("baked_inp
 
 /// Carries out the effects and fill pending on an image by rendering it on the GPU at its own pixel grid and reading the result back, for a `#[baked]` input.
 /// It stays pending until the download lands, so the node it feeds doesn't run on stand-in pixels.
-#[node_macro::node(category("_Adapters"), skip_impl)]
+#[node_macro::node(transient, skip_impl)]
 async fn bake(
 	_: impl Ctx,
 	image: Item<Raster<CPU>>,
@@ -17,7 +17,7 @@ async fn bake(
 }
 
 /// The `List` counterpart of `bake`, baking each image in turn.
-#[node_macro::node(category("_Adapters"), skip_impl)]
+#[node_macro::node(transient, skip_impl)]
 async fn bake_list(
 	_: impl Ctx,
 	images: List<Raster<CPU>>,
