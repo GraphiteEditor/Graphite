@@ -6,7 +6,7 @@ use crate::application::{Environment, generate_uuid};
 use crate::consts::DEFAULT_DOCUMENT_NAME;
 use crate::messages::animation::TimingInformation;
 use crate::messages::dialog::simple_dialogs;
-use crate::messages::frontend::utility_types::{DocumentInfo, PersistedState, SessionStatus};
+use crate::messages::frontend::utility_types::{ActiveDocumentState, DocumentAccess, DocumentInfo, PersistedState, SessionStatus};
 use crate::messages::input_mapper::utility_types::keyboard::{Key, KeysGroup, LabeledShortcut};
 use crate::messages::input_mapper::utility_types::macros::action_shortcut;
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
@@ -16,8 +16,8 @@ use crate::messages::portfolio::document::graph_operation::utility_types::Transf
 use crate::messages::portfolio::document::node_graph::document_node_definitions;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
-	DocumentStoreHandle, attach_container, copy_stored_document, join_stored_session, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file,
-	remove_stored_document,
+	DocumentStoreHandle, attach_container, begin_removing_stored_document, join_stored_session, legacy_path, list_stored_documents, load_legacy_document, load_read_only_document,
+	load_stored_document, open_document_file, read_stored_save_states, record_saved, remove_stored_document, write_legacy_document,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -36,8 +36,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::vec;
 
+mod browser_tabs;
+
 #[derive(ExtractField)]
 pub struct PortfolioMessageContext<'a> {
+	pub futures: &'a FutureMessageHandler,
 	pub environment: Environment,
 	pub ipp: &'a InputPreprocessorMessageHandler,
 	pub preferences: &'a PreferencesMessageHandler,
@@ -55,6 +58,41 @@ pub struct PortfolioMessageContext<'a> {
 pub struct PortfolioMessageHandler {
 	pub documents: HashMap<DocumentId, DocumentMessageHandler>,
 	loading_documents: HashMap<DocumentId, DocumentInfo>,
+	/// Subset of loading_documents with contents not requested yet.
+	deferred_documents: HashSet<DocumentId>,
+	/// Only decode one ordinary restored web document at a time. The latest selection goes next.
+	opening_deferred: Option<DocumentId>,
+	/// A read-only copy's decode is underway, which other decodes wait for so the two don't share the heap.
+	read_only_decoding: bool,
+	/// The locked tab with a read-only copy waiting for a decode underway to finish.
+	view_waiting: Option<DocumentId>,
+	/// The selected document until its first frame renders.
+	waiting_for_render: Option<DocumentId>,
+	/// A document with Save requested before it was decoded, saved once it is.
+	save_after_load: Option<DocumentId>,
+	/// Owned by another browser tab, so listed in the tab bar but neither saved nor deleted here, and shown only as a read-only copy.
+	locked_documents: HashMap<DocumentId, DocumentInfo>,
+	/// The requests waiting on each claim underway.
+	claiming: HashMap<DocumentId, Vec<String>>,
+	/// Kept for rollback until the last checkpoint has reached disk.
+	releasing: HashMap<DocumentId, Releasing>,
+	/// Closed here, but kept in the stored tab list until their storage is marked for removal, so an interruption can't leave it both unlisted and unmarked.
+	removing_documents: HashMap<DocumentId, DocumentInfo>,
+	/// Held here but not decoded, with their saved state read from storage instead of taken from the tab list.
+	verified_save_states: HashSet<DocumentId>,
+	/// The token of each saved state read underway, which handing the document off invalidates.
+	save_state_reads: HashMap<DocumentId, u64>,
+	save_state_read_token: u64,
+	/// Closed here but possibly still in a stale read of the shared index, which mustn't bring them back as locked tabs.
+	closed_documents: HashSet<DocumentId>,
+	/// Files being opened into containers this instance already holds, which the store listing must not restore.
+	opening_files: HashSet<DocumentId>,
+	/// A copy of the selected locked tab's document, kept out of `documents` so saving, closing and the shared index don't see it.
+	read_only_view: Option<ReadOnlyView>,
+	/// Counts read-only decodes, so one superseded by a later selection of the same tab is ignored when it finishes.
+	read_only_generation: u64,
+	/// The editor stopped while opening these last time, so they're only decoded once opened on purpose.
+	held_back: HashSet<DocumentId>,
 	document_ids: VecDeque<DocumentId>,
 	pub(crate) active_document_id: Option<DocumentId>,
 	failed_documents: FailedDocumentsMessageHandler,
@@ -72,13 +110,14 @@ pub struct PortfolioMessageHandler {
 	restore_select: Option<DocumentId>,
 	store_unavailable: bool,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
-	restoring_documents: Vec<DocumentInfo>,
+	restoring_documents: Option<Vec<DocumentInfo>>,
 }
 
 #[message_handler_data]
 impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for PortfolioMessageHandler {
 	fn process_message(&mut self, message: PortfolioMessage, responses: &mut VecDeque<Message>, context: PortfolioMessageContext) {
 		let PortfolioMessageContext {
+			futures,
 			environment,
 			ipp,
 			preferences,
@@ -95,9 +134,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 		match message {
 			// Sub-messages
 			PortfolioMessage::Document(message) => {
-				if let Some(document_id) = self.active_document_id
-					&& let Some(document) = self.documents.get_mut(&document_id)
-				{
+				let Some(document_id) = self.active_document_id else { return };
+				let read_only = self.locked_documents.contains_key(&document_id);
+				if read_only && is_history_or_save(&message) {
+					self.edit_read_only(document_id, responses);
+					return;
+				}
+
+				if let Some(document) = shown_document(&mut self.documents, &mut self.read_only_view, document_id) {
 					let document_inputs = DocumentMessageContext {
 						document_id,
 						environment,
@@ -115,8 +159,15 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					};
 					document.process_message(message, responses, document_inputs);
 					refresh_transaction_edited_nodes(document, true, responses);
+
+					if read_only && document.network_interface.has_deltas() {
+						self.edit_read_only(document_id, responses);
+					}
 				}
 			}
+			// Restoring the workspace can trigger a write before discovery finishes. The first
+			// committed index starts peer synchronization, so wait until the initial claims are known.
+			PortfolioMessage::PersistentState(PersistentStateMessage::WriteState) if self.restoring_documents.is_some() => {}
 			PortfolioMessage::PersistentState(message) => {
 				let context = PersistentStateMessageContext {
 					persisted_state: self.persisted_state_snapshot(),
@@ -227,7 +278,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(DialogMessage::Redisplay);
 			}
 			PortfolioMessage::DocumentPassMessage { document_id, message } => {
-				if let Some(document) = self.documents.get_mut(&document_id) {
+				let read_only = self.locked_documents.contains_key(&document_id);
+				if let Some(document) = shown_document(&mut self.documents, &mut self.read_only_view, document_id) {
 					let document_inputs = DocumentMessageContext {
 						document_id,
 						environment,
@@ -245,6 +297,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					};
 					document.process_message(message, responses, document_inputs);
 					refresh_transaction_edited_nodes(document, self.active_document_id == Some(document_id), responses);
+
+					if read_only && document.network_interface.has_deltas() {
+						self.edit_read_only(document_id, responses);
+					}
 				}
 			}
 			PortfolioMessage::AutoSaveActiveDocument => {
@@ -269,7 +325,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				let Some(document) = self.documents.get_mut(&document_id) else { return };
 				let Some(container) = document.container.clone() else { return };
 
-				document.with_current_state(|document| match container.write_non_blocking(legacy_path(), document.serialize_document().as_bytes()) {
+				document.with_current_state(|document| match write_legacy_document(&container, document) {
 					Ok(()) => {
 						document.commit_storage_snapshot(&resource_storage.resources_mut());
 						document.set_auto_save_state(true);
@@ -291,6 +347,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::CloseAllDocuments => {
+				if !self.releasing.is_empty() {
+					return;
+				}
 				if self.active_document_id.is_some() {
 					responses.add(EventMessage::ToolAbort);
 					responses.add(ToolMessage::DeactivateTools);
@@ -302,21 +361,68 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					HintData::clear_layout(responses);
 				}
 
-				for document_id in self.document_ids.iter().copied().collect::<Vec<_>>() {
-					responses.add(remove_stored_document(self.document_store.clone(), document_id));
-				}
+				let local: Vec<_> = self.document_ids.iter().copied().filter(|&id| self.document_details(id).is_some()).collect();
+				local.into_iter().for_each(|document_id| self.remove_stored(document_id, responses));
 
 				responses.add(PortfolioMessage::DestroyAllDocuments);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
+			PortfolioMessage::StoredSaveStatesRead { states, then } => {
+				for (document_id, token, saved) in states {
+					// A read started before the document was handed off may predate changes made elsewhere
+					if self.save_state_reads.get(&document_id) != Some(&token) {
+						continue;
+					}
+					self.save_state_reads.remove(&document_id);
+					let Some(info) = self.loading_documents.get_mut(&document_id) else { continue };
+					info.is_saved &= saved;
+					self.verified_save_states.insert(document_id);
+				}
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				responses.add(*then);
+			}
+			PortfolioMessage::StoredDocumentMarked { document_id, marked } => {
+				if !self.removing_documents.contains_key(&document_id) {
+					return;
+				}
+				if marked {
+					self.removing_documents.remove(&document_id);
+					responses.add(PersistentStateMessage::WriteState);
+				} else if document_locks::owns(document_id) {
+					// Still held here and listed in the tab list, so the document is restored instead of lost
+					Self::storage_error("A closed document's storage couldn't be removed, so it will open again when Graphite next starts.".into(), responses);
+				} else {
+					// Another tab holds its storage, and with it the tab list's entry for it
+					self.removing_documents.remove(&document_id);
+				}
+			}
+			PortfolioMessage::DiscardAllDocuments { confirmed } => {
+				let then = PortfolioMessage::DiscardAllDocuments { confirmed: confirmed.clone() }.into();
+				if self.verify_save_states(self.document_ids.clone(), then, responses) {
+					return;
+				}
+				// A document may have become unsaved or moved here from another browser tab since the confirmation was shown
+				if self.unsaved_document_ids().iter().all(|id| confirmed.contains(id)) {
+					responses.add(PortfolioMessage::CloseAllDocuments);
+				} else {
+					// Asked once the confirmation dialog this answers has closed, since closing it afterward would close the new one
+					responses.add(async { PortfolioMessage::CloseAllDocumentsWithConfirmation.into() });
+				}
+			}
 			PortfolioMessage::CloseAllDocumentsWithConfirmation => {
-				if self.unsaved_document_names().is_empty() {
+				if self.verify_save_states(self.document_ids.clone(), PortfolioMessage::CloseAllDocumentsWithConfirmation.into(), responses) {
+					return;
+				}
+				if self.unsaved_document_ids().is_empty() {
 					responses.add(PortfolioMessage::CloseAllDocuments)
 				} else {
 					responses.add(DialogMessage::CloseAllDocumentsWithConfirmation)
 				}
 			}
 			PortfolioMessage::CloseDocument { document_id } => {
+				if self.document_details(document_id).is_none() {
+					return;
+				}
 				// Is this the last document?
 				if self.document_ids.len() == 1 && self.document_ids[0] == document_id {
 					// Clear UI layouts that assume the existence of a document
@@ -328,36 +434,46 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				// Actually delete the document (delay to delete document is required to let the document and Inspector messages above get processed)
 				responses.add(PortfolioMessage::DeleteDocument { document_id });
-				responses.add(remove_stored_document(self.document_store.clone(), document_id));
+				self.remove_stored(document_id, responses);
 
 				// Send the new list of document tab names
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
-				let Some(target_document) = self.document(document_id) else {
+				if self.verify_save_states([document_id], PortfolioMessage::CloseDocumentWithConfirmation { document_id }.into(), responses) {
+					return;
+				}
+				let Some(info) = self.document_details(document_id) else { return };
+				if info.is_saved {
 					responses.add(EventMessage::ToolAbort);
 					responses.add(PortfolioMessage::CloseDocument { document_id });
 					return;
-				};
-				if target_document.is_saved() {
-					responses.add(EventMessage::ToolAbort);
-					responses.add(PortfolioMessage::CloseDocument { document_id });
-				} else {
-					let dialog = simple_dialogs::CloseDocumentDialog {
-						document_name: target_document.name.clone(),
-						document_id,
-					};
-					dialog.send_dialog_to_frontend(responses);
+				}
 
-					// Select the document being closed
+				// A document not loaded yet is asked about without decoding it, which only Save needs
+				let loaded = self.documents.contains_key(&document_id);
+				let dialog = simple_dialogs::CloseDocumentDialog {
+					document_name: info.name,
+					document_id,
+					loaded,
+				};
+				dialog.send_dialog_to_frontend(responses);
+
+				// Select the document being closed
+				if loaded {
 					responses.add(PortfolioMessage::SelectDocument { document_id });
 				}
 			}
 			PortfolioMessage::DeleteDocument { document_id } => {
+				if !self.document_ids.contains(&document_id) || self.locked_documents.contains_key(&document_id) {
+					return;
+				}
 				let document_index = self.document_index(document_id);
 				self.documents.remove(&document_id);
 				self.loading_documents.remove(&document_id);
+				self.deferred_documents.remove(&document_id);
 				self.document_ids.remove(document_index);
+				self.closed_documents.insert(document_id);
 				if self.restore_select == Some(document_id) {
 					self.restore_select = None;
 				}
@@ -365,7 +481,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.document_ids.is_empty() {
 					self.active_document_id = None;
 					responses.add(MenuBarMessage::SendLayout);
-				} else if self.active_document_id.is_some() {
+				} else if self.active_document_id == Some(document_id) {
 					let document_id = if document_index == self.document_ids.len() {
 						// If we closed the last document take the one previous (same as last)
 						*self.document_ids.back().unwrap()
@@ -378,11 +494,19 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::DestroyAllDocuments => {
 				// Empty the list of internal document data
+				let closed = self.document_ids.iter().filter(|id| !self.locked_documents.contains_key(id));
+				self.closed_documents.extend(closed);
 				self.documents.clear();
 				self.loading_documents.clear();
-				self.document_ids.clear();
+				self.deferred_documents.clear();
+				self.opening_deferred = None;
+				self.waiting_for_render = None;
+				self.save_after_load = None;
+				self.read_only_view = None;
+				self.document_ids.retain(|id| self.locked_documents.contains_key(id));
 				self.active_document_id = None;
 				self.restore_select = None;
+				self.select_after_load(responses);
 				responses.add(MenuBarMessage::SendLayout);
 				responses.add(PersistentStateMessage::WriteState);
 			}
@@ -393,7 +517,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				// Resources are shared across tabs and across documents this tab has not opened, so GC needs this to be the only tab and every stored document to be open in it
 				let store = self.document_store.clone();
-				let open = self.document_ids.iter().copied().collect::<HashSet<_>>();
+				let open = self.documents.keys().copied().collect::<HashSet<_>>();
 				responses.add(async move {
 					let all_open = store.list().await.is_ok_and(|keys| keys.into_iter().all(|key| open.contains(&DocumentId(key.0))));
 					if all_open && !document_locks::other_tabs_open().await {
@@ -430,6 +554,54 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					message: DocumentMessage::Resource(ResourceMessage::ResolveAll),
 				});
 			}
+			PortfolioMessage::SyncBrowserTabs { state } => self.sync_browser_tabs(state, responses),
+			PortfolioMessage::ClaimDocument { document_id, request } => self.claim_document(document_id, request, responses),
+			PortfolioMessage::DocumentClaimed { document_id, acquired } => self.document_claimed(document_id, acquired, responses),
+			PortfolioMessage::CancelClaim { document_id, request } => self.cancel_claim(document_id, request),
+			PortfolioMessage::ReleaseDocument { document_id, request } => self.release_document(document_id, request, tools, responses),
+			PortfolioMessage::DocumentFlushed { document_id, request, success } => self.document_flushed(document_id, request, success, responses),
+			PortfolioMessage::ReleasingDocumentIndexed { document_id, request, index_written } => self.releasing_document_indexed(document_id, request, index_written, resource_storage, responses),
+			PortfolioMessage::ViewLockedDocument { document_id } => {
+				if let Some(generation) = self.begin_viewing(document_id, responses) {
+					let resources = resource_storage.resources_mut();
+					responses.add(load_read_only_document(
+						self.document_store.clone(),
+						document_id,
+						generation,
+						resources,
+						reset_node_definitions_on_open,
+						futures.sender(),
+					));
+				}
+			}
+			PortfolioMessage::ReadOnlyDocumentLoaded { document_id, generation, document } => self.read_only_document_loaded(document_id, generation, document, responses),
+			PortfolioMessage::ReadOnlyCopyEdited { document_id } => {
+				if self.read_only_view.as_ref().is_some_and(|view| view.document_id() == document_id) {
+					self.edit_read_only(document_id, responses);
+				}
+			}
+			PortfolioMessage::DiscardReadOnlyCopy { document_id } => {
+				// Cancel the tool's gesture against the copy, without committing it, so nothing the tool holds reaches the document acquired next
+				let discarding = matches!(self.read_only_view, Some(ReadOnlyView::Discarding(id, _)) if id == document_id);
+				if discarding && self.active_document_id == Some(document_id) {
+					responses.add(TextToolMessage::Discard);
+					responses.add(EventMessage::ToolAbort);
+					responses.add(PortfolioMessage::DropReadOnlyCopy { document_id });
+				}
+			}
+			PortfolioMessage::DropReadOnlyCopy { document_id } => {
+				if matches!(self.read_only_view, Some(ReadOnlyView::Discarding(id, _)) if id == document_id) {
+					self.drop_read_only_copy(document_id, responses);
+				}
+			}
+			PortfolioMessage::HoldBackDocument { document_id } => {
+				self.held_back.insert(document_id);
+			}
+			PortfolioMessage::OpenHeldBackDocument { document_id } => {
+				if self.held_back.remove(&document_id) {
+					responses.add(PortfolioMessage::SelectDocument { document_id });
+				}
+			}
 			PortfolioMessage::LoadPersistedState { state } => {
 				if let Some(layout) = state.workspace_layout {
 					self.workspace.panel_layout = layout;
@@ -449,66 +621,71 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					workspace_layout: _,
 				} = state;
 
-				self.restoring_documents = documents;
+				self.restoring_documents = Some(documents);
 				self.restore_select = current_document;
-
-				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				responses.add(list_stored_documents(self.document_store.clone()));
 			}
 			PortfolioMessage::StoredDocumentsListed { document_ids, held } => {
 				let Some(stored) = document_ids else {
+					self.restoring_documents = None;
 					self.store_unavailable = true;
 					Self::storage_error("The stored documents could not be listed, so they cannot be opened.".to_string(), responses);
 					return;
 				};
-				let stored: HashSet<_> = stored.into_iter().collect();
+				self.store_unavailable = false;
+				let mut stored: HashSet<_> = stored.into_iter().filter(|id| !self.document_ids.contains(id) && !self.opening_files.contains(id)).collect();
 
-				let restoring = std::mem::take(&mut self.restoring_documents);
-				let elsewhere = held
-					.iter()
-					.map(|&document_id| {
-						let info = restoring.iter().find(|info| info.id == document_id);
-						let name = info.map(|info| info.name.clone()).filter(|name| !name.trim().is_empty());
-						(document_id, name.unwrap_or_else(|| DEFAULT_DOCUMENT_NAME.to_string()), info.is_some_and(|info| info.session.is_some()))
-					})
-					.collect::<Vec<_>>();
+				let restoring = self.restoring_documents.take().unwrap_or_default();
+				let mut locked: HashSet<_> = held.into_iter().filter(|id| !self.document_ids.contains(id)).collect();
+				// Keep both kinds of tabs in session order, including when every document is held elsewhere
 				for info in restoring {
-					if !self.document_ids.contains(&info.id) && !held.contains(&info.id) {
+					if locked.remove(&info.id) {
 						self.document_ids.push_back(info.id);
+						self.locked_documents.insert(info.id, info);
+					} else if stored.remove(&info.id) {
+						self.document_ids.push_back(info.id);
+						self.deferred_documents.insert(info.id);
 						self.loading_documents.insert(info.id, info);
 					}
 				}
-				if !elsewhere.is_empty() {
-					simple_dialogs::DocumentsOpenElsewhereDialog { documents: elsewhere }.send_dialog_to_frontend(responses);
-				}
 
-				// Session entries without stored content are dropped; stored documents the session does not know are appended.
-				self.document_ids.retain(|id| stored.contains(id) || self.documents.contains_key(id));
-				self.loading_documents.retain(|id, _| stored.contains(id));
-				for document_id in stored {
-					if !self.document_ids.contains(&document_id) {
-						self.document_ids.push_back(document_id);
-						self.loading_documents.insert(
-							document_id,
-							DocumentInfo {
-								id: document_id,
-								name: String::new(),
-								path: None,
-								is_saved: false,
-								session: None,
-							},
-						);
+				// Recover orphaned containers too, in a stable order even if IndexedDB was lost
+				let mut unknown: Vec<_> = stored.into_iter().chain(locked.iter().copied()).collect();
+				unknown.sort_unstable_by_key(|id| id.0);
+				for id in unknown {
+					let info = DocumentInfo {
+						id,
+						name: self.generate_new_document_name(None),
+						path: None,
+						is_saved: false,
+						session: None,
+					};
+					self.document_ids.push_back(id);
+					if locked.contains(&id) {
+						self.locked_documents.insert(id, info);
+					} else {
+						self.deferred_documents.insert(id);
+						self.loading_documents.insert(id, info);
 					}
 				}
 
-				for document_id in self.loading_documents.keys().copied().collect::<Vec<_>>() {
-					self.pending_opens += 1;
-					responses.add(load_stored_document(
-						self.document_store.clone(),
-						document_id,
-						resource_storage.resources_mut(),
-						reset_node_definitions_on_open,
-					));
+				// WebAssembly shares a finite heap across all tabs of this editor. Keep ordinary inactive
+				// documents in OPFS. Live sessions must reconnect even if their tab isn't selected.
+				for id in self.document_ids.iter().copied() {
+					let eager = environment.is_desktop() || self.loading_documents.get(&id).is_some_and(|info| info.session.is_some());
+					if eager && !self.held_back.contains(&id) && self.deferred_documents.remove(&id) {
+						self.pending_opens += 1;
+						responses.add(load_stored_document(
+							self.document_store.clone(),
+							id,
+							resource_storage.resources_mut(),
+							reset_node_definitions_on_open,
+							futures.sender(),
+						));
+					}
+				}
+				if self.active_document_id.is_none() {
+					self.select_after_load(responses);
 				}
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
@@ -519,9 +696,17 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				declarations,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
+				responses.add(FrontendMessage::UpdateDocumentDecoded { document_id });
+				if self.opening_deferred == Some(document_id) {
+					self.opening_deferred = None;
+					self.resume_waiting_decode(responses);
+				}
 				let Some(info) = self.loading_documents.remove(&document_id) else {
-					// Closed while loading.
+					// Keep the lock until the last read or migration finishes, then remove exactly once
 					responses.add(remove_stored_document(self.document_store.clone(), document_id));
+					if self.active_document_id.is_none() || self.restore_select.is_some() {
+						self.select_after_load(responses);
+					}
 					return;
 				};
 
@@ -534,12 +719,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							info.name
 						};
 						document.path = info.path;
-						document.set_save_state(info.is_saved);
+						// Saved only if both the stored contents and the tab list say so, since either may be outdated
+						document.set_save_state(info.is_saved && document.stored_save_state.unwrap_or(false));
 						self.load_document(document, document_id, resource_storage.resources_mut(), responses);
 						self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
 					}
 					None => {
 						self.document_ids.retain(|id| *id != document_id);
+						self.closed_documents.insert(document_id);
 						self.failed_documents.record_failure(document_id, info);
 						if self.active_document_id == Some(document_id) {
 							self.active_document_id = None;
@@ -547,8 +734,15 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					}
 				}
 
-				if self.active_document().is_none() {
+				if self.active_document_id.is_none() || self.restore_select.is_some() {
 					self.select_after_load(responses);
+				}
+				// Still set only if nothing else was selected meanwhile, so the selection above makes this document active
+				if self.save_after_load == Some(document_id) {
+					self.save_after_load = None;
+					if self.documents.contains_key(&document_id) {
+						responses.add(DocumentMessage::SaveDocument);
+					}
 				}
 				if self.pending_opens == 0 {
 					responses.add(FailedDocumentsMessage::ShowFailedToLoadDocumentsDialog);
@@ -624,6 +818,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				// Suppress resource GC until the open completes
 				self.pending_opens += 1;
+				self.opening_files.insert(document_id);
 
 				responses.add(open_document_file(
 					self.document_store.clone(),
@@ -632,21 +827,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					document_path,
 					content,
 					fresh_identity,
-					resource_storage.resources_mut(),
-					reset_node_definitions_on_open,
-				));
-			}
-			PortfolioMessage::OpenDocumentCopy { source, document_name } => {
-				let document_id = DocumentId(generate_uuid());
-
-				// Suppress resource GC until the open completes
-				self.pending_opens += 1;
-
-				responses.add(copy_stored_document(
-					self.document_store.clone(),
-					source,
-					document_id,
-					document_name,
 					resource_storage.resources_mut(),
 					reset_node_definitions_on_open,
 				));
@@ -663,6 +843,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				declarations,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
+				self.opening_files.remove(&document_id);
 
 				let Some(mut document) = document.map(|boxed| *boxed) else {
 					let document_name = opened_document_name(document_name, document_path.as_deref());
@@ -671,6 +852,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				};
 				document.set_save_state(true);
+				if let Some(container) = &document.container {
+					record_saved(container, &document);
+				}
 				document.name = self.resolve_document_name(opened_document_name(document_name, document_path.as_deref()), None);
 				document.path = document_path;
 
@@ -834,7 +1018,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 					// Re-send the active document so the frontend recalculates the active tab index after reordering
 					if let Some(active_document_id) = self.active_document_id {
-						responses.add(FrontendMessage::UpdateActiveDocument { document_id: active_document_id });
+						responses.add(self.active_document_status(active_document_id));
 					}
 				}
 			}
@@ -902,7 +1086,21 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					layout_target: LayoutTarget::StatusBarInfo,
 				});
 			}
+			PortfolioMessage::SaveDocumentAfterLoading { document_id } => {
+				if self.document_details(document_id).is_none() {
+					return;
+				}
+				responses.add(PortfolioMessage::SelectDocument { document_id });
+				if self.documents.contains_key(&document_id) {
+					responses.add(DocumentMessage::SaveDocument);
+				} else {
+					self.save_after_load = Some(document_id);
+				}
+			}
 			PortfolioMessage::SelectDocument { document_id } => {
+				if self.save_after_load != Some(document_id) {
+					self.save_after_load = None;
+				}
 				// The document we are leaving won't get the pointer up that ends a wire drag in its graph, so abort the drag there before switching
 				if self.active_document_id != Some(document_id)
 					&& let Some(document) = self.active_document_mut()
@@ -919,6 +1117,16 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					}
 				}
 
+				// A copy still being discarded first has the tool's gesture on it canceled, while tools act on it
+				if let Some(ReadOnlyView::Discarding(id, _)) = &self.read_only_view
+					&& *id != document_id
+					&& self.active_document_id == Some(*id)
+				{
+					responses.add(PortfolioMessage::DiscardReadOnlyCopy { document_id: *id });
+					responses.add(PortfolioMessage::SelectDocument { document_id });
+					return;
+				}
+
 				// Auto-save the document we are leaving
 				let mut node_graph_open = false;
 				if let Some(document) = self.active_document() {
@@ -931,16 +1139,44 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					node_graph_open = document.is_graph_overlay_open();
 				}
 
+				// Only the selected locked tab keeps a read-only copy
+				if self.read_only_view.as_ref().is_some_and(|view| view.document_id() != document_id) {
+					self.read_only_view = None;
+				}
+				let locked = self.locked_documents.contains_key(&document_id) && self.document(document_id).is_none();
+				let held_back = self.held_back.contains(&document_id) && self.deferred_documents.contains(&document_id);
+				if locked || held_back {
+					self.select_unloaded(document_id, responses);
+					return;
+				}
+
 				if self.loading_documents.contains_key(&document_id) {
+					if self.opening_deferred.is_none() && !self.read_only_decoding && self.deferred_documents.remove(&document_id) {
+						self.opening_deferred = Some(document_id);
+						self.pending_opens += 1;
+						responses.add(load_stored_document(
+							self.document_store.clone(),
+							document_id,
+							resource_storage.resources_mut(),
+							reset_node_definitions_on_open,
+							futures.sender(),
+						));
+					}
 					self.active_document_id = Some(document_id);
 					self.restore_select = Some(document_id);
 					responses.add(MenuBarMessage::SendLayout);
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
-					responses.add(FrontendMessage::UpdateActiveDocument { document_id });
+					responses.add(self.active_document_status(document_id));
+					if self.deferred_documents.contains(&document_id) {
+						responses.add(FrontendMessage::UpdateDocumentLoadProgress {
+							document_id,
+							stage: "Finishing previous document…".into(),
+						});
+					}
 					return;
 				}
 
-				if !self.documents.contains_key(&document_id) {
+				if self.document(document_id).is_none() {
 					warn!("Tried to read non existent document");
 					return;
 				}
@@ -948,12 +1184,13 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Set the new active document ID
 				self.active_document_id = Some(document_id);
 				self.restore_select = None;
+				self.waiting_for_render = environment.is_web().then_some(document_id);
 
 				self.end_history_preview_without_panel(responses);
 
 				responses.add(MenuBarMessage::SendLayout);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
-				responses.add(FrontendMessage::UpdateActiveDocument { document_id });
+				responses.add(self.active_document_status(document_id));
 				responses.add(ToolMessage::InitTools);
 				responses.add(SyncMessage::RefreshPanel);
 				responses.add(NodeGraphMessage::Init);
@@ -969,7 +1206,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::UpdateDocumentWidgets);
 				}
 
-				let Some(document) = self.documents.get_mut(&document_id) else {
+				let Some(document) = self.document_mut(document_id) else {
 					warn!("Tried to read non existent document");
 					return;
 				};
@@ -982,6 +1219,15 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::RenameDocument { new_name } => {
 				let resolved_name = self.resolve_document_name(new_name, self.active_document_id);
+				// A document not decoded yet takes the name from its tab list entry when it is
+				if let Some(document_id) = self.active_document_id
+					&& self.document(document_id).is_none()
+					&& let Some(info) = self.loading_documents.get_mut(&document_id)
+				{
+					info.name = resolved_name;
+					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+					return;
+				}
 				responses.add(DocumentMessage::RenameDocument { new_name: resolved_name });
 			}
 			PortfolioMessage::SubmitDocumentExport {
@@ -992,8 +1238,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				artboard_name,
 				artboard_count,
 			} => {
-				let document_id = self.active_document_id.expect("Tried to render non-existent document");
-				let document = self.documents.get_mut(&document_id).expect("Tried to render non-existent document");
+				let Some(document) = self.active_document_id.and_then(|id| shown_document(&mut self.documents, &mut self.read_only_view, id)) else {
+					return;
+				};
 				let export_config = ExportConfig {
 					name,
 					file_type,
@@ -1018,7 +1265,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(FrontendMessage::WakeNodeRuntime);
 			}
 			PortfolioMessage::UpdateGraphUi { part } => {
-				let Some(document) = self.active_document_id.and_then(|id| self.documents.get_mut(&id)) else {
+				let Some(document) = self.active_document_id.and_then(|id| shown_document(&mut self.documents, &mut self.read_only_view, id)) else {
 					return;
 				};
 				let edited = graph_ui::edited_name(document);
@@ -1036,13 +1283,17 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			PortfolioMessage::SubmitGraphRender { document_id, ignore_hash } => {
 				let node_to_inspect = self.node_to_inspect();
 
-				let Some(document) = self.documents.get_mut(&document_id) else {
+				let Some(document) = shown_document(&mut self.documents, &mut self.read_only_view, document_id) else {
 					log::error!("Tried to render non-existent document {:?}", document_id);
 					return;
 				};
 
 				let graph_ui_config = graph_ui::config(document, preferences.graph_wire_style);
+				let progress = |stage: &str| FrontendMessage::UpdateDocumentLoadProgress { document_id, stage: stage.into() };
 				if graph_ui_config.is_none() && document.resources.awaiting_resources() {
+					if self.waiting_for_render == Some(document_id) {
+						responses.add(progress("Waiting for linked resources…"));
+					}
 					return;
 				}
 
@@ -1059,7 +1310,15 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// A freshly-opened document with legacy gradients (whether newly decomposed or persisted from a save made before every bake landed) runs a
 				// one-time measurement pre-pass instead of rendering, until every gradient's transform is baked into absolute space
 				if !document.pending_gradient_bbox_bake.is_empty() && self.executor.drive_gradient_migration(document, document_id, physical_resolution, scale, responses) {
+					if self.waiting_for_render == Some(document_id) {
+						responses.add(progress("Updating legacy gradients…"));
+					}
 					return;
+				}
+
+				if self.waiting_for_render == Some(document_id) {
+					self.waiting_for_render = None;
+					responses.add(progress("Rendering artwork…"));
 				}
 
 				// TODO: Remove this when we do the SVG rendering with a separate library on desktop, thus avoiding a need for the hole punch.
@@ -1083,6 +1342,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				match result {
 					Err(description) => {
+						responses.add(FrontendMessage::UpdateRenderStatus {
+							status: crate::messages::frontend::utility_types::RenderStatus::Error,
+						});
 						responses.add(DialogMessage::DisplayDialogError {
 							title: "Unable to update node graph".to_string(),
 							description,
@@ -1095,7 +1357,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				use crate::consts::EYEDROPPER_PREVIEW_AREA_RESOLUTION;
 
 				let Some(document_id) = self.active_document_id else { return };
-				let Some(document) = self.documents.get_mut(&document_id) else { return };
+				let Some(document) = shown_document(&mut self.documents, &mut self.read_only_view, document_id) else {
+					return;
+				};
 
 				let resolution = glam::UVec2::splat(EYEDROPPER_PREVIEW_AREA_RESOLUTION);
 				let scale = viewport.scale();
@@ -1125,7 +1389,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::PollNodeGraphEvaluation => {
 				let Some(document_id) = self.active_document_id else { return };
-				let Some(active_document) = self.documents.get_mut(&document_id) else { return };
+				let Some(active_document) = shown_document(&mut self.documents, &mut self.read_only_view, document_id) else {
+					return;
+				};
 
 				let dropped_thumbnails = self.executor.poll_node_graph_evaluation(active_document, document_id, responses);
 
@@ -1141,13 +1407,16 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::SubmitThumbnailsInView => {
 				if let Some(document_id) = self.active_document_id
-					&& let Some(document) = self.documents.get(&document_id)
+					&& let Some(document) = shown_document(&mut self.documents, &mut self.read_only_view, document_id)
 				{
 					self.executor.submit_thumbnails_in_view(document, document_id);
 				}
 			}
 			PortfolioMessage::SubmitClipboardSvg { id } => {
-				let Some(document) = self.active_document_id.and_then(|document_id| self.documents.get(&document_id)) else {
+				let Some(document) = self
+					.active_document_id
+					.and_then(|document_id| shown_document(&mut self.documents, &mut self.read_only_view, document_id))
+				else {
 					responses.add(ClipboardMessage::Rendered { id, svg: None });
 					return;
 				};
@@ -1174,12 +1443,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::UpdateOpenDocumentsList => {
-				// Send the list of document tab names
-				let open_documents = self.document_ids.iter().filter_map(|id| self.document_details(*id)).collect::<Vec<_>>();
-
-				let no_open_documents = open_documents.is_empty();
-
-				responses.add(FrontendMessage::UpdateOpenDocumentsList { open_documents });
+				self.send_tabs(responses);
+				let no_open_documents = self.document_ids.is_empty();
 				responses.add(PersistentStateMessage::WriteState);
 
 				if no_open_documents {
@@ -1191,6 +1456,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 	fn actions(&self) -> ActionList {
 		let mut common = self.workspace.actions();
+		if self.active_document_id.is_some() && self.active_document().is_none() {
+			common.extend(actions!(PortfolioMessageDiscriminant; NextDocument, PrevDocument));
+		}
 		common.extend(actions!(IngestMessageDiscriminant; Open));
 
 		// Extend with actions that require an active document
@@ -1224,6 +1492,24 @@ impl PortfolioMessageHandler {
 		Self {
 			documents: Default::default(),
 			loading_documents: Default::default(),
+			deferred_documents: Default::default(),
+			opening_deferred: None,
+			read_only_decoding: false,
+			view_waiting: None,
+			waiting_for_render: None,
+			save_after_load: None,
+			locked_documents: Default::default(),
+			claiming: Default::default(),
+			releasing: Default::default(),
+			removing_documents: Default::default(),
+			verified_save_states: Default::default(),
+			save_state_reads: Default::default(),
+			save_state_read_token: 0,
+			closed_documents: Default::default(),
+			opening_files: Default::default(),
+			read_only_view: None,
+			read_only_generation: 0,
+			held_back: Default::default(),
 			document_ids: Default::default(),
 			active_document_id: Default::default(),
 			failed_documents: Default::default(),
@@ -1249,12 +1535,28 @@ impl PortfolioMessageHandler {
 		self.document_store.clone()
 	}
 
+	/// The document with this ID as shown here, whether this tab owns it or only views a read-only copy of it.
 	pub fn document(&self, document_id: DocumentId) -> Option<&DocumentMessageHandler> {
-		self.documents.get(&document_id)
+		self.documents.get(&document_id).or(match &self.read_only_view {
+			Some(ReadOnlyView::Shown(id, document) | ReadOnlyView::Discarding(id, document)) if *id == document_id => Some(document.as_ref()),
+			_ => None,
+		})
 	}
 
+	/// The document with this ID as shown here, whether this tab owns it or only views a read-only copy of it.
 	pub fn document_mut(&mut self, document_id: DocumentId) -> Option<&mut DocumentMessageHandler> {
-		self.documents.get_mut(&document_id)
+		shown_document(&mut self.documents, &mut self.read_only_view, document_id)
+	}
+
+	/// The document shown with this ID, along with the fonts and graph executor tools use beside it.
+	pub(crate) fn document_with_tool_context(&mut self, document_id: DocumentId) -> Option<(&mut DocumentMessageHandler, &FontsMessageHandler, &NodeGraphExecutor)> {
+		let document = shown_document(&mut self.documents, &mut self.read_only_view, document_id)?;
+		Some((document, &self.fonts, &self.executor))
+	}
+
+	/// Whether the document shown with this ID is a copy of one another browser tab owns.
+	pub fn is_read_only(&self, document_id: DocumentId) -> bool {
+		self.locked_documents.contains_key(&document_id)
 	}
 
 	pub fn active_document(&self) -> Option<&DocumentMessageHandler> {
@@ -1269,19 +1571,57 @@ impl PortfolioMessageHandler {
 		self.active_document_id
 	}
 
+	pub fn unsaved_document_ids(&self) -> Vec<DocumentId> {
+		self.unsaved_documents().map(|details| details.id).collect()
+	}
+
 	pub fn unsaved_document_names(&self) -> Vec<String> {
-		self.document_ids
-			.iter()
-			.filter_map(|id| self.document_details(*id))
-			.filter(|details| !details.is_saved)
-			.map(|details| details.name)
-			.collect()
+		self.unsaved_documents().map(|details| details.name).collect()
+	}
+
+	/// Reads the saved state of documents held here but not decoded, which a tab list read before they were taken over may misreport,
+	/// then repeats `then`. Returns whether there were any to read.
+	fn verify_save_states(&mut self, document_ids: impl IntoIterator<Item = DocumentId>, then: Message, responses: &mut VecDeque<Message>) -> bool {
+		let unverified: Vec<_> = document_ids
+			.into_iter()
+			.filter(|id| self.loading_documents.contains_key(id) && !self.documents.contains_key(id) && !self.verified_save_states.contains(id))
+			.collect();
+		if unverified.is_empty() {
+			return false;
+		}
+
+		// A read already underway keeps its token, so overlapping requests don't keep invalidating each other's reads
+		let reads = unverified
+			.into_iter()
+			.map(|document_id| {
+				let token = *self.save_state_reads.entry(document_id).or_insert_with(|| {
+					self.save_state_read_token += 1;
+					self.save_state_read_token
+				});
+				(document_id, token)
+			})
+			.collect();
+		responses.add(read_stored_save_states(self.document_store.clone(), reads, then));
+		true
+	}
+
+	fn unsaved_documents(&self) -> impl Iterator<Item = DocumentInfo> + '_ {
+		self.document_ids.iter().filter_map(|id| self.document_details(*id)).filter(|details| !details.is_saved)
 	}
 
 	pub fn persisted_state_snapshot(&self) -> PersistedState {
 		PersistedState {
-			documents: self.document_ids.iter().filter_map(|id| self.document_details(*id)).collect(),
-			current_document: self.active_document_id,
+			documents: self
+				.document_ids
+				.iter()
+				.filter(|id| !self.locked_documents.contains_key(id) || self.releasing.contains_key(id))
+				.filter_map(|id| self.tab_details(*id))
+				.chain(self.removing_documents.values().filter(|info| !self.document_ids.contains(&info.id)).cloned())
+				.collect(),
+			current_document: self
+				.active_document_id
+				.or(self.restore_select)
+				.filter(|id| !self.locked_documents.contains_key(id) && self.document_ids.contains(id)),
 			workspace_layout: Some(self.workspace.panel_layout.clone()),
 		}
 	}
@@ -1305,7 +1645,7 @@ impl PortfolioMessageHandler {
 			.document_ids
 			.iter()
 			.filter(|&&id| exclude != Some(id))
-			.filter_map(|&id| self.document_details(id))
+			.filter_map(|&id| self.tab_details(id))
 			.filter_map(|doc| {
 				let rest = doc.name.strip_prefix(untitled)?.trim();
 				if rest.is_empty() { Some(1) } else { rest.parse::<usize>().ok() }
@@ -1325,24 +1665,21 @@ impl PortfolioMessageHandler {
 			self.document_ids.push_back(document_id);
 		}
 		self.loading_documents.remove(&document_id);
-		new_document.update_layers_panel_control_bar_widgets(
-			self.workspace.panel_layout.is_panel_visible(PanelType::Layers) && !self.workspace.panel_layout.focus_document,
-			responses,
-		);
-		new_document.update_layers_panel_bottom_bar_widgets(
-			self.workspace.panel_layout.is_panel_visible(PanelType::Layers) && !self.workspace.panel_layout.focus_document,
-			responses,
-		);
-
-		self.documents.insert(document_id, new_document);
-
-		if self.active_document().is_some() {
-			responses.add(EventMessage::ToolAbort);
-			responses.add(ToolMessage::DeactivateTools);
+		self.deferred_documents.remove(&document_id);
+		// Finishing a background restore must not interrupt editing in another tab
+		if is_new_document || self.active_document_id.is_none_or(|active| active == document_id) {
+			let layers_visible = self.workspace.panel_layout.is_panel_visible(PanelType::Layers) && !self.workspace.panel_layout.focus_document;
+			new_document.update_layers_panel_control_bar_widgets(layers_visible, responses);
+			new_document.update_layers_panel_bottom_bar_widgets(layers_visible, responses);
+			if self.active_document().is_some() {
+				responses.add(EventMessage::ToolAbort);
+				responses.add(ToolMessage::DeactivateTools);
+			}
+			// TODO: Creating a document when the node graph is open causes the transform in the new document to be incorrect.
+			responses.add(DocumentMessage::GraphViewOverlay { open: false });
 		}
 
-		// TODO: Remove this and find a way to fix the issue where creating a new document when the node graph is open causes the transform in the new document to be incorrect
-		responses.add(DocumentMessage::GraphViewOverlay { open: false });
+		self.documents.insert(document_id, new_document);
 		if is_new_document {
 			responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 		}
@@ -1394,7 +1731,7 @@ impl PortfolioMessageHandler {
 
 	/// The resources of documents that are not loaded yet are unknown, so GC waits for every load and for a successful store listing.
 	fn can_collect_resources(&self) -> bool {
-		self.persistent_state.loaded() && self.pending_opens == 0 && self.loading_documents.is_empty() && !self.store_unavailable
+		self.persistent_state.loaded() && self.pending_opens == 0 && self.loading_documents.is_empty() && self.locked_documents.is_empty() && !self.store_unavailable
 	}
 
 	fn save_if_needed(&self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
@@ -1406,14 +1743,41 @@ impl PortfolioMessageHandler {
 		}
 	}
 
+	fn is_restoring(&self, id: DocumentId) -> bool {
+		self.loading_documents.contains_key(&id) && !self.deferred_documents.contains(&id)
+	}
+
+	/// Removes a closed document's storage. One still being read is only marked now, and removed once its load finishes.
+	fn remove_stored(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		if let Some(info) = self.document_details(document_id) {
+			self.removing_documents.insert(document_id, info);
+		}
+		if self.is_restoring(document_id) {
+			responses.add(begin_removing_stored_document(self.document_store.clone(), document_id));
+		} else {
+			responses.add(remove_stored_document(self.document_store.clone(), document_id));
+		}
+	}
+
 	/// Selects the restored document once it is loaded, or the first document when it failed or the session named none.
+	/// Documents this tab can open come first, then ones another tab owns, and last ones held back after a crash.
 	fn select_after_load(&mut self, responses: &mut VecDeque<Message>) {
-		let target = self.restore_select.filter(|id| self.document_ids.contains(id)).or_else(|| self.document_ids.front().copied());
+		let listed = |id: &DocumentId| self.document_ids.contains(id);
+		let not_held_back = |id: &DocumentId| !self.held_back.contains(id);
+		let openable = |id: &DocumentId| not_held_back(id) && !self.locked_documents.contains_key(id);
+		let target = self
+			.restore_select
+			.filter(|id| listed(id) && openable(id))
+			.or_else(|| self.document_ids.iter().copied().find(openable))
+			.or(self.restore_select.filter(|id| listed(id) && not_held_back(id)))
+			.or_else(|| self.document_ids.iter().copied().find(not_held_back))
+			.or(self.restore_select.filter(listed))
+			.or_else(|| self.document_ids.front().copied());
 		let Some(target) = target else {
 			self.restore_select = None;
 			return;
 		};
-		if self.documents.contains_key(&target) {
+		if self.documents.contains_key(&target) || self.deferred_documents.contains(&target) || self.locked_documents.contains_key(&target) {
 			self.restore_select = None;
 			responses.add(PortfolioMessage::SelectDocument { document_id: target });
 		} else {
@@ -1426,10 +1790,6 @@ impl PortfolioMessageHandler {
 			title: "Document storage failed".to_string(),
 			description,
 		});
-	}
-	/// Returns an iterator over the open documents in order.
-	pub fn ordered_document_iterator(&self) -> impl Iterator<Item = &DocumentMessageHandler> {
-		self.document_ids.iter().filter_map(|id| self.document(*id))
 	}
 
 	fn document_index(&self, document_id: DocumentId) -> usize {
@@ -1482,6 +1842,58 @@ impl PortfolioMessageHandler {
 	}
 }
 
+/// A document being handed to another browser tab, kept here with its lock until the handoff succeeds or fails.
+#[derive(Debug)]
+struct Releasing {
+	/// The transfer request being answered, so a late reply to an earlier request can't finish this handoff.
+	request: String,
+	document: DocumentMessageHandler,
+}
+
+/// A copy of a document another browser tab owns, decoded so this tab can show it until the first edit moves the document here.
+#[derive(Debug)]
+enum ReadOnlyView {
+	/// Being decoded by the load with this generation.
+	Loading(DocumentId, u64),
+	Shown(DocumentId, Box<DocumentMessageHandler>),
+	/// Edited, and kept only until the active tool's gesture on it has been canceled.
+	Discarding(DocumentId, Box<DocumentMessageHandler>),
+	/// Its stored files couldn't be decoded, so the tab stays a placeholder until the copy is requested again.
+	Unavailable(DocumentId),
+}
+
+impl ReadOnlyView {
+	fn document_id(&self) -> DocumentId {
+		match self {
+			Self::Loading(id, _) | Self::Shown(id, _) | Self::Discarding(id, _) | Self::Unavailable(id) => *id,
+		}
+	}
+}
+
+/// The document with this ID as shown here, taking the two fields apart from the rest of the handler so its other fields stay borrowable.
+fn shown_document<'a>(documents: &'a mut HashMap<DocumentId, DocumentMessageHandler>, read_only_view: &'a mut Option<ReadOnlyView>, document_id: DocumentId) -> Option<&'a mut DocumentMessageHandler> {
+	if documents.contains_key(&document_id) {
+		return documents.get_mut(&document_id);
+	}
+	match read_only_view {
+		Some(ReadOnlyView::Shown(id, document) | ReadOnlyView::Discarding(id, document)) if *id == document_id => Some(document.as_mut()),
+		_ => None,
+	}
+}
+
+/// Actions on a read-only copy that change it without recording an edit, or would save its possibly outdated contents.
+fn is_history_or_save(message: &DocumentMessage) -> bool {
+	matches!(
+		message,
+		DocumentMessage::Undo
+			| DocumentMessage::Redo
+			| DocumentMessage::DocumentHistoryBackward
+			| DocumentMessage::DocumentHistoryForward
+			| DocumentMessage::SaveDocument
+			| DocumentMessage::SaveDocumentAs
+	)
+}
+
 /// Lets the Layers panel brighten the nodes an edit in progress, like a drag, has written to so far.
 fn refresh_transaction_edited_nodes(document: &mut DocumentMessageHandler, is_active: bool, responses: &mut VecDeque<Message>) {
 	if document.network_interface.update_transaction_edited_nodes() && is_active {
@@ -1503,15 +1915,450 @@ mod tests {
 	use crate::test_utils::EditorTestUtils;
 
 	#[tokio::test]
-	async fn a_held_document_stays_closed_and_opens_as_a_separate_copy() {
+	async fn peer_index_does_not_preempt_initial_claims() {
+		let mut editor = EditorTestUtils::create();
+		let info = DocumentInfo {
+			id: DocumentId(7),
+			name: "Local".into(),
+			path: None,
+			is_saved: true,
+			session: None,
+		};
+		let portfolio = editor.portfolio_message_handler_mut();
+		portfolio.restoring_documents = Some(vec![info.clone()]);
+		let state = PersistedState {
+			documents: vec![info.clone()],
+			..Default::default()
+		};
+		portfolio.sync_browser_tabs(state, &mut VecDeque::new());
+		assert!(portfolio.locked_documents.is_empty());
+		assert!(portfolio.document_ids.is_empty());
+	}
+
+	fn access_statuses(responses: &[FrontendMessage]) -> Vec<(String, DocumentAccess)> {
+		responses
+			.iter()
+			.filter_map(|message| match message {
+				FrontendMessage::TriggerDocumentAccess { request, status, .. } => Some((request.clone(), *status)),
+				_ => None,
+			})
+			.collect()
+	}
+
+	#[tokio::test]
+	async fn a_stale_index_does_not_bring_back_a_closed_document() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
+		let closed = editor.portfolio_message_handler().active_document_id().unwrap();
+		editor.new_document().await;
+		let stale = editor.portfolio_message_handler().persisted_state_snapshot();
+
+		editor.handle_message(PortfolioMessage::CloseDocument { document_id: closed }).await;
+		editor.handle_message(PortfolioMessage::SyncBrowserTabs { state: stale.clone() }).await;
+		let portfolio = editor.portfolio_message_handler();
+		assert!(!portfolio.document_ids.contains(&closed));
+		assert!(portfolio.locked_documents.is_empty());
+
+		// Once the index confirms the removal, there's nothing left to guard against
+		let mut current = stale;
+		current.documents.retain(|info| info.id != closed);
+		editor.handle_message(PortfolioMessage::SyncBrowserTabs { state: current }).await;
+		assert!(editor.portfolio_message_handler().closed_documents.is_empty());
+	}
+
+	#[tokio::test]
+	async fn a_container_still_being_opened_from_a_file_is_not_restored() {
+		let mut editor = EditorTestUtils::create();
+		let opening = DocumentId(9);
+		let portfolio = editor.portfolio_message_handler_mut();
+		portfolio.opening_files.insert(opening);
+		portfolio.restoring_documents = Some(Vec::new());
+
+		editor.dispatch(PortfolioMessage::StoredDocumentsListed {
+			document_ids: Some(vec![opening]),
+			held: Vec::new(),
+		});
+		let portfolio = editor.portfolio_message_handler();
+		assert!(!portfolio.document_ids.contains(&opening));
+		assert!(!portfolio.loading_documents.contains_key(&opening));
+	}
+
+	#[tokio::test]
+	async fn a_document_loaded_after_the_listing_found_it_is_checkpointed_before_release() {
+		let mut editor = EditorTestUtils::create();
+		let id = DocumentId(9);
+		let info = DocumentInfo {
+			id,
+			name: "Opened".into(),
+			path: None,
+			is_saved: true,
+			session: None,
+		};
+		let portfolio = editor.portfolio_message_handler_mut();
+		portfolio.document_ids.push_back(id);
+		portfolio.loading_documents.insert(id, info);
+		portfolio.deferred_documents.insert(id);
+
+		editor
+			.handle_message(PortfolioMessage::NewDocumentWithId {
+				name: "Opened".into(),
+				document_id: id,
+			})
+			.await;
+		assert!(!editor.portfolio_message_handler().deferred_documents.contains(&id));
+
+		let responses = editor.dispatch(PortfolioMessage::ReleaseDocument {
+			document_id: id,
+			request: "transfer".into(),
+		});
+		assert_eq!(access_statuses(&responses), [("transfer".to_string(), DocumentAccess::Indexing)]);
+		let portfolio = editor.portfolio_message_handler();
+		assert!(!portfolio.documents.contains_key(&id), "a released document must not stay editable here");
+		assert!(portfolio.locked_documents.contains_key(&id));
+		assert!(portfolio.releasing.contains_key(&id), "the lock is kept until the tab list is written");
+
+		// A late reply to an earlier request doesn't finish this handoff
+		let responses = editor.dispatch(PortfolioMessage::ReleasingDocumentIndexed {
+			document_id: id,
+			request: "earlier".into(),
+			index_written: true,
+		});
+		assert!(access_statuses(&responses).is_empty());
+		assert!(editor.portfolio_message_handler().releasing.contains_key(&id));
+
+		let responses = editor.dispatch(PortfolioMessage::ReleasingDocumentIndexed {
+			document_id: id,
+			request: "transfer".into(),
+			index_written: true,
+		});
+		assert_eq!(access_statuses(&responses), [("transfer".to_string(), DocumentAccess::Released)]);
+		assert!(editor.portfolio_message_handler().releasing.is_empty());
+	}
+
+	#[tokio::test]
+	async fn a_closed_document_stays_listed_until_its_storage_is_marked_for_removal() {
+		let mut editor = EditorTestUtils::create();
+		let id = DocumentId(9);
+		let info = DocumentInfo {
+			id,
+			name: "Closed".into(),
+			path: None,
+			is_saved: false,
+			session: None,
+		};
+		editor.portfolio_message_handler_mut().removing_documents.insert(id, info);
+		let listed = |editor: &EditorTestUtils| editor.portfolio_message_handler().persisted_state_snapshot().documents.iter().any(|info| info.id == id);
+		assert!(listed(&editor));
+
+		editor.dispatch(PortfolioMessage::StoredDocumentMarked { document_id: id, marked: false });
+		assert!(listed(&editor), "unmarked storage stays listed so it reopens with its name");
+
+		editor.dispatch(PortfolioMessage::StoredDocumentMarked { document_id: id, marked: true });
+		assert!(!listed(&editor));
+	}
+
+	#[tokio::test]
+	async fn a_failed_tab_list_write_keeps_the_document_editable_here() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let id = editor.portfolio_message_handler().active_document_id().unwrap();
+		let responses = editor.dispatch(PortfolioMessage::ReleaseDocument {
+			document_id: id,
+			request: "transfer".into(),
+		});
+		assert_eq!(access_statuses(&responses), [("transfer".to_string(), DocumentAccess::Indexing)]);
+
+		let responses = editor.dispatch(PortfolioMessage::ReleasingDocumentIndexed {
+			document_id: id,
+			request: "transfer".into(),
+			index_written: false,
+		});
+		assert_eq!(access_statuses(&responses), [("transfer".to_string(), DocumentAccess::Busy)]);
+		let portfolio = editor.portfolio_message_handler();
+		assert!(portfolio.documents.contains_key(&id));
+		assert!(portfolio.releasing.is_empty() && portfolio.locked_documents.is_empty());
+	}
+
+	#[tokio::test]
+	async fn a_failed_checkpoint_keeps_the_document_editable_here() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let id = editor.portfolio_message_handler().active_document_id().unwrap();
+		let portfolio = editor.portfolio_message_handler_mut();
+		let info = portfolio.document_details(id).unwrap();
+		let document = portfolio.documents.remove(&id).unwrap();
+		portfolio.releasing.insert(id, Releasing { request: "transfer".into(), document });
+		portfolio.locked_documents.insert(id, info);
+
+		let responses = editor
+			.handle_message(PortfolioMessage::DocumentFlushed {
+				document_id: id,
+				request: "transfer".into(),
+				success: false,
+			})
+			.await;
+		assert_eq!(access_statuses(&responses), [("transfer".to_string(), DocumentAccess::Busy)]);
+		let portfolio = editor.portfolio_message_handler();
+		assert!(portfolio.documents.contains_key(&id));
+		assert!(portfolio.releasing.is_empty() && portfolio.locked_documents.is_empty());
+		assert_eq!(portfolio.active_document_id, Some(id));
+	}
+
+	/// Makes the active document one another tab owns by handing it off, then shows a read-only copy of it.
+	async fn view_released_document(editor: &mut EditorTestUtils) -> DocumentId {
+		editor.new_document().await;
 		editor.draw_rect(0., 0., 100., 100.).await;
+		let id = editor.portfolio_message_handler().active_document_id().unwrap();
+		editor.dispatch(PortfolioMessage::ReleaseDocument {
+			document_id: id,
+			request: "transfer".into(),
+		});
+		editor.dispatch(PortfolioMessage::ReleasingDocumentIndexed {
+			document_id: id,
+			request: "transfer".into(),
+			index_written: true,
+		});
+		editor.dispatch(PortfolioMessage::ViewLockedDocument { document_id: id });
+		id
+	}
+
+	async fn stored_files(editor: &EditorTestUtils, id: DocumentId) -> Vec<(String, Vec<u8>)> {
+		let container = editor.portfolio_message_handler().document_store().open(document_key(id)).await.unwrap();
+		let mut files = Vec::new();
+		let mut directories = vec![String::new()];
+		while let Some(directory) = directories.pop() {
+			for path in container.list(&directory).await.unwrap() {
+				let bytes = container.read(&path).await.unwrap().as_slice().to_vec();
+				files.push((path, bytes));
+			}
+			directories.extend(container.list_dirs(&directory).await.unwrap());
+		}
+		files.sort();
+		files
+	}
+
+	#[tokio::test]
+	async fn a_read_only_copy_shows_the_document_until_its_first_edit() {
+		let mut editor = EditorTestUtils::create();
+		let id = view_released_document(&mut editor).await;
+		let stored = stored_files(&editor, id).await;
+
+		let portfolio = editor.portfolio_message_handler();
+		assert!(!portfolio.documents.contains_key(&id), "the copy isn't one of this tab's documents");
+		assert!(portfolio.persisted_state_snapshot().documents.iter().all(|info| info.id != id));
+		let layers = portfolio.active_document().expect("the copy is shown").metadata().all_layers().count();
+		assert!(layers > 0);
+
+		// Selecting and panning don't change the document
+		editor.dispatch(DocumentMessage::SelectAllLayers);
+		editor.dispatch(NavigationMessage::CanvasPan { delta: (10., 10.).into() });
+		assert!(editor.portfolio_message_handler().active_document().is_some());
+
+		// The first edit is dropped with the copy, and the frontend asks for the document instead
+		let responses = editor.dispatch(DocumentMessage::DeleteSelectedLayers);
+		assert!(access_statuses(&responses).iter().any(|(_, status)| *status == DocumentAccess::Edit));
+		assert!(editor.portfolio_message_handler().active_document().is_none());
+		assert_eq!(stored_files(&editor, id).await, stored, "viewing must not write to the owner's storage");
+	}
+
+	#[tokio::test]
+	async fn drawing_on_a_read_only_copy_asks_for_the_document() {
+		use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
+		use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys, ViewportPosition};
+
+		let mut editor = EditorTestUtils::create();
+		view_released_document(&mut editor).await;
+		editor.dispatch(ToolMessage::ActivateToolShapeRectangle);
+
+		let pointer = |x: f64, mouse_keys: MouseKeys| EditorPointerState {
+			editor_position: ViewportPosition::new(x, x),
+			mouse_keys,
+			..Default::default()
+		};
+		let modifier_keys = ModifierKeys::empty();
+		let mut responses = Vec::new();
+		for message in [
+			InputPreprocessorMessage::PointerMove {
+				editor_mouse_state: pointer(200., MouseKeys::empty()),
+				modifier_keys,
+			},
+			InputPreprocessorMessage::PointerDown {
+				editor_mouse_state: pointer(200., MouseKeys::LEFT),
+				modifier_keys,
+			},
+			InputPreprocessorMessage::PointerMove {
+				editor_mouse_state: pointer(300., MouseKeys::LEFT),
+				modifier_keys,
+			},
+			InputPreprocessorMessage::PointerUp {
+				editor_mouse_state: pointer(300., MouseKeys::empty()),
+				modifier_keys,
+			},
+		] {
+			responses.extend(editor.dispatch(message));
+		}
+
+		assert!(access_statuses(&responses).iter().any(|(_, status)| *status == DocumentAccess::Edit));
+		assert!(editor.portfolio_message_handler().active_document().is_none(), "the drawn shape went with the copy");
+	}
+
+	#[tokio::test]
+	async fn undo_on_a_read_only_copy_asks_for_the_document() {
+		let mut editor = EditorTestUtils::create();
+		view_released_document(&mut editor).await;
+
+		let responses = editor.dispatch(DocumentMessage::Undo);
+		assert!(access_statuses(&responses).iter().any(|(_, status)| *status == DocumentAccess::Edit));
+		assert!(editor.portfolio_message_handler().active_document().is_none());
+	}
+
+	#[tokio::test]
+	async fn an_unreadable_document_stays_a_placeholder_until_requested_again() {
+		let mut editor = EditorTestUtils::create();
+		let id = DocumentId(9);
+		let info = DocumentInfo {
+			id,
+			name: "Missing".into(),
+			path: None,
+			is_saved: true,
+			session: None,
+		};
+		let portfolio = editor.portfolio_message_handler_mut();
+		portfolio.document_ids.push_back(id);
+		portfolio.locked_documents.insert(id, info);
+		portfolio.active_document_id = Some(id);
+
+		editor.dispatch(PortfolioMessage::ViewLockedDocument { document_id: id });
+		assert!(matches!(editor.portfolio_message_handler().read_only_view, Some(ReadOnlyView::Unavailable(view)) if view == id));
+		assert!(!editor.portfolio_message_handler().read_only_decoding, "a failed decode lets others start");
+
+		// A read can fail while the owner replaces the file, so asking again tries again
+		let responses = editor.dispatch(PortfolioMessage::ViewLockedDocument { document_id: id });
+		assert!(responses.iter().any(|message| matches!(
+			message,
+			FrontendMessage::UpdateActiveDocument {
+				state: ActiveDocumentState::LoadingReadOnly,
+				..
+			}
+		)));
+		assert!(matches!(editor.portfolio_message_handler().read_only_view, Some(ReadOnlyView::Unavailable(view)) if view == id));
+	}
+
+	fn waiting_document(name: &str, id: DocumentId) -> DocumentInfo {
+		DocumentInfo {
+			id,
+			name: name.into(),
+			path: None,
+			is_saved: true,
+			session: None,
+		}
+	}
+
+	#[tokio::test]
+	async fn renaming_a_tab_not_decoded_yet_renames_it_in_the_tab_list() {
+		let mut editor = EditorTestUtils::create();
+		let id = DocumentId(9);
+		let portfolio = editor.portfolio_message_handler_mut();
+		portfolio.document_ids.push_back(id);
+		portfolio.loading_documents.insert(id, waiting_document("Before", id));
+		portfolio.deferred_documents.insert(id);
+		portfolio.active_document_id = Some(id);
+
+		editor.dispatch(PortfolioMessage::RenameDocument { new_name: "After".into() });
+		assert_eq!(editor.portfolio_message_handler().loading_documents[&id].name, "After");
+	}
+
+	#[tokio::test]
+	async fn releasing_the_tab_waiting_to_load_shows_it_as_a_placeholder() {
+		let mut editor = EditorTestUtils::create();
+		let id = DocumentId(9);
+		let portfolio = editor.portfolio_message_handler_mut();
+		portfolio.document_ids.push_back(id);
+		portfolio.loading_documents.insert(id, waiting_document("Waiting", id));
+		portfolio.deferred_documents.insert(id);
+		portfolio.active_document_id = Some(id);
+		portfolio.restore_select = Some(id);
+
+		let responses = editor.dispatch(PortfolioMessage::ReleaseDocument {
+			document_id: id,
+			request: "transfer".into(),
+		});
+		assert_eq!(access_statuses(&responses), [("transfer".to_string(), DocumentAccess::Released)]);
+		assert!(responses.iter().any(|message| matches!(
+			message,
+			FrontendMessage::UpdateActiveDocument {
+				state: ActiveDocumentState::Locked,
+				..
+			}
+		)));
+		let portfolio = editor.portfolio_message_handler();
+		assert!(portfolio.restore_select.is_none(), "it no longer waits for its turn to load");
+		assert!(portfolio.locked_documents.contains_key(&id));
+	}
+
+	#[tokio::test]
+	async fn a_read_only_copy_waits_for_the_decode_underway() {
+		let mut editor = EditorTestUtils::create();
+		let locked = DocumentId(9);
+		let portfolio = editor.portfolio_message_handler_mut();
+		portfolio.document_ids.push_back(locked);
+		portfolio.locked_documents.insert(locked, waiting_document("Locked", locked));
+		portfolio.active_document_id = Some(locked);
+		portfolio.opening_deferred = Some(DocumentId(8));
+
+		editor.dispatch(PortfolioMessage::ViewLockedDocument { document_id: locked });
+		let portfolio = editor.portfolio_message_handler_mut();
+		assert!(portfolio.read_only_view.is_none() && !portfolio.read_only_decoding);
+		assert_eq!(portfolio.view_waiting, Some(locked));
+
+		// Once the decode underway finishes, the copy's starts
+		portfolio.opening_deferred = None;
+		let mut responses = VecDeque::new();
+		portfolio.resume_waiting_decode(&mut responses);
+		assert!(
+			responses
+				.iter()
+				.any(|message| matches!(message, Message::Portfolio(PortfolioMessage::ViewLockedDocument { document_id }) if *document_id == locked))
+		);
+	}
+
+	#[tokio::test]
+	async fn every_request_made_during_a_claim_gets_its_answer() {
+		let mut editor = EditorTestUtils::create();
+		let id = DocumentId(9);
+		let info = DocumentInfo {
+			id,
+			name: "Elsewhere".into(),
+			path: None,
+			is_saved: true,
+			session: None,
+		};
+		let portfolio = editor.portfolio_message_handler_mut();
+		portfolio.document_ids.push_back(id);
+		portfolio.locked_documents.insert(id, info);
+		portfolio.claiming.insert(id, vec!["first".into()]);
+
+		let mut responses = VecDeque::new();
+		portfolio.claim_document(id, "second".into(), &mut responses);
+		assert!(responses.is_empty(), "the claim underway answers the second request too");
+
+		portfolio.document_claimed(id, false, &mut responses);
+		let statuses: Vec<_> = responses
+			.into_iter()
+			.filter_map(|message| match message {
+				Message::Frontend(FrontendMessage::TriggerDocumentAccess { request, status, .. }) => Some((request, status)),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(statuses, [("first".to_string(), DocumentAccess::Held), ("second".to_string(), DocumentAccess::Held)]);
+		assert!(portfolio.locked_documents.contains_key(&id));
+	}
+
+	#[tokio::test]
+	async fn a_held_document_restores_as_a_locked_tab() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
 		let source = editor.portfolio_message_handler().active_document_id().unwrap();
-		let original_id = editor.active_document().storage().unwrap().manifest().document_id;
-		let nodes = editor.active_document().network_interface.document_network().nodes.len();
-		assert!(nodes > 0);
-		editor.handle_message(PortfolioMessage::AutoSaveDocument { document_id: source }).await;
 
 		let held = DocumentId(7);
 		let info = DocumentInfo {
@@ -1521,7 +2368,7 @@ mod tests {
 			is_saved: true,
 			session: None,
 		};
-		editor.portfolio_message_handler_mut().restoring_documents.push(info);
+		editor.portfolio_message_handler_mut().restoring_documents = Some(vec![info]);
 		editor
 			.handle_message(PortfolioMessage::StoredDocumentsListed {
 				document_ids: Some(vec![source]),
@@ -1529,13 +2376,9 @@ mod tests {
 			})
 			.await;
 		let portfolio = editor.portfolio_message_handler();
-		assert!(!portfolio.document_ids.contains(&held) && !portfolio.loading_documents.contains_key(&held));
-
-		editor.handle_message(PortfolioMessage::OpenDocumentCopy { source, document_name: "Copy".into() }).await;
-		assert_ne!(editor.portfolio_message_handler().active_document_id().unwrap(), source);
-		assert_ne!(editor.active_document().storage().unwrap().manifest().document_id, original_id);
-		assert_eq!(editor.active_document().name, "Copy");
-		assert_eq!(editor.active_document().network_interface.document_network().nodes.len(), nodes);
+		assert!(portfolio.document_ids.contains(&held) && !portfolio.loading_documents.contains_key(&held));
+		assert_eq!(portfolio.locked_documents[&held].name, "Elsewhere");
+		assert!(portfolio.persisted_state_snapshot().documents.iter().all(|doc| doc.id != held));
 	}
 
 	#[tokio::test]

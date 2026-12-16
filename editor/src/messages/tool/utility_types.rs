@@ -173,6 +173,11 @@ pub struct EventToMessageMap {
 pub trait ToolTransition {
 	fn event_to_message_map(&self) -> EventToMessageMap;
 
+	/// Whether the tool holds an edit the document doesn't contain yet, such as text still being typed.
+	fn holds_uncommitted_edit(&self) -> bool {
+		false
+	}
+
 	fn activate(&self, responses: &mut VecDeque<Message>) {
 		let mut subscribe_message = |broadcast_to_tool_mapping: Option<ToolMessage>, event: EventMessage| {
 			if let Some(mapping) = broadcast_to_tool_mapping {

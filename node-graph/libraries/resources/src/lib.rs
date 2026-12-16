@@ -256,10 +256,21 @@ pub type ResourceFuture<'a> = Pin<Box<dyn Future<Output = Option<Resource>> + Se
 #[cfg(target_family = "wasm")]
 pub type ResourceFuture<'a> = Pin<Box<dyn Future<Output = Option<Resource>> + 'a>>;
 
+#[cfg(not(target_family = "wasm"))]
+pub type FlushFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+#[cfg(target_family = "wasm")]
+pub type FlushFuture<'a> = Pin<Box<dyn Future<Output = bool> + 'a>>;
+
 pub trait ResourceStorage: LoadResource {
 	fn store(&self, data: &[u8]) -> ResourceHash;
 	fn contains(&self, hash: &ResourceHash) -> bool;
 	fn garbage_collect(&self, used: &[ResourceHash]);
+
+	/// Waits for every resource stored so far to be written, returning whether all of them were.
+	/// A storage that doesn't track its writes can't confirm them, so it reports they weren't.
+	fn flush(&self) -> FlushFuture<'_> {
+		Box::pin(async { false })
+	}
 }
 
 #[repr(transparent)]

@@ -206,6 +206,21 @@ pub struct DocumentMessageHandler {
 	/// Whether or not the editor has executed the network to render the document yet. If this is opened as an inactive tab, it won't be loaded initially because the active tab is prioritized.
 	#[serde(skip)]
 	pub is_loaded: bool,
+	/// Unique to this handler, so a graph result for another handler of the same document, like a read-only copy it replaced, isn't taken as its own.
+	#[serde(skip)]
+	pub(crate) instance_id: u64,
+	/// Whether the stored contents this was decoded from matched the file the user last saved, as recorded beside them.
+	#[serde(skip)]
+	pub(crate) stored_save_state: Option<bool>,
+	/// The hash of the contents this last decoded or stored, which the saved-state record beside them holds once they match a file the user saves.
+	#[serde(skip)]
+	pub(crate) stored_contents_hash: Option<String>,
+}
+
+fn next_instance_id() -> u64 {
+	// Starting from 1 leaves 0 to stand for a document without a handler
+	static NEXT_INSTANCE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+	NEXT_INSTANCE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Clone, Debug)]
@@ -262,6 +277,9 @@ impl Default for DocumentMessageHandler {
 			layers_panel_hovered_layer: None,
 			layers_in_view: LayersInView::default(),
 			is_loaded: false,
+			instance_id: next_instance_id(),
+			stored_save_state: None,
+			stored_contents_hash: None,
 		}
 	}
 }
@@ -1385,6 +1403,9 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::MarkAsSaved => {
 				self.set_save_state(true);
+				if let Some(container) = &self.container {
+					crate::messages::portfolio::document_storage_io::record_saved(container, self);
+				}
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			DocumentMessage::SelectParentLayer => {
@@ -2550,6 +2571,13 @@ impl DocumentMessageHandler {
 		let deltas = self.network_interface.take_deltas();
 		if self.history.storage().is_none() {
 			return;
+		}
+
+		// Queued ahead of the edits, so a stored snapshot isn't left recorded as saved beside newer history
+		if !self.is_saved()
+			&& let Some(container) = &self.container
+		{
+			crate::messages::portfolio::document_storage_io::record_unsaved(container);
 		}
 
 		let view_settings = self.storage_view_settings();

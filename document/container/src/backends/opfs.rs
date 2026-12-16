@@ -39,6 +39,7 @@ struct Inner {
 	on_disk: HashSet<String>,
 	queue: VecDeque<Mutation>,
 	worker_active: bool,
+	failed_paths: HashSet<String>,
 }
 
 thread_local! {
@@ -80,6 +81,29 @@ impl OpfsBackend {
 	/// Open (or create) `directory_name` under the OPFS root.
 	pub async fn open(directory_name: &str) -> Result<Self> {
 		let directory = open_directory(directory_name).await.map_err(js_err)?;
+		Self::with_directory(directory).await
+	}
+
+	/// Open `directory_name` under the OPFS root if it exists, without creating it.
+	pub async fn open_existing(directory_name: &str) -> Result<Option<Self>> {
+		validate_path(directory_name)?;
+		let root = opfs_root().await.map_err(js_err)?;
+		let found = async {
+			let (parent, name) = descend(&root, directory_name, false).await?;
+			let options = FileSystemGetDirectoryOptions::new();
+			options.set_create(false);
+			JsFuture::from(parent.get_directory_handle_with_options(name, &options)).await?.dyn_into::<FileSystemDirectoryHandle>()
+		}
+		.await;
+
+		match found {
+			Ok(directory) => Ok(Some(Self::with_directory(directory).await?)),
+			Err(error) if is_not_found(&error) => Ok(None),
+			Err(error) => Err(js_err(error)),
+		}
+	}
+
+	async fn with_directory(directory: FileSystemDirectoryHandle) -> Result<Self> {
 		let on_disk = enumerate_paths(&directory, "").await.map_err(js_err)?;
 		Ok(Self {
 			inner: Arc::new(Mutex::new(Inner {
@@ -87,8 +111,14 @@ impl OpfsBackend {
 				on_disk,
 				queue: VecDeque::new(),
 				worker_active: false,
+				failed_paths: HashSet::new(),
 			})),
 		})
+	}
+
+	/// An ownership transfer must fail closed if there is a gap in the history on disk.
+	pub fn write_failed(&self) -> bool {
+		!self.inner.lock().unwrap().failed_paths.is_empty()
 	}
 
 	fn directory(&self) -> FileSystemDirectoryHandle {
@@ -118,7 +148,10 @@ impl AsyncContainer for OpfsBackend {
 		// avoids racing the background worker, which could otherwise double-apply a queued append.
 		self.flush().await;
 
-		let bytes = read_file(&self.directory(), path).await.map_err(js_err)?;
+		// A missing file is told apart from a failed read, as the other backends do
+		let bytes = read_file(&self.directory(), path)
+			.await
+			.map_err(|error| if is_not_found(&error) { ContainerError::NotFound(path.to_string()) } else { js_err(error) })?;
 		Ok(ByteHolder::Owned(bytes))
 	}
 
@@ -128,7 +161,10 @@ impl AsyncContainer for OpfsBackend {
 		// same path, then apply directly so the real disk error still propagates to the caller.
 		self.flush().await;
 		write_file(&self.directory(), path, bytes).await.map_err(js_err)?;
-		self.inner.lock().unwrap().on_disk.insert(path.to_string());
+		// A successful full replacement repairs this file. Appending cannot repair a missed append.
+		let mut guard = self.inner.lock().unwrap();
+		guard.failed_paths.remove(path);
+		guard.on_disk.insert(path.to_string());
 		Ok(())
 	}
 
@@ -144,22 +180,19 @@ impl AsyncContainer for OpfsBackend {
 		validate_path(path)?;
 		let mut buffer = vec![0; size];
 		fill(&mut buffer)?;
-		self.flush().await;
-		write_file(&self.directory(), path, &buffer).await.map_err(js_err)?;
-		self.inner.lock().unwrap().on_disk.insert(path.to_string());
-		Ok(())
+		self.write(path, &buffer).await
 	}
 
 	async fn list(&self, prefix: &str) -> Result<Vec<String>> {
 		validate_prefix(prefix)?;
 		self.flush().await;
-		list_entries(&self.directory(), prefix, EntryKind::File).await.map_err(|error| list_error(prefix, error))
+		Ok(list_entries(&self.directory(), prefix).await.map_err(|error| list_error(prefix, error))?.files)
 	}
 
 	async fn list_dirs(&self, prefix: &str) -> Result<Vec<String>> {
 		validate_prefix(prefix)?;
 		self.flush().await;
-		list_entries(&self.directory(), prefix, EntryKind::Directory).await.map_err(|error| list_error(prefix, error))
+		Ok(list_entries(&self.directory(), prefix).await.map_err(|error| list_error(prefix, error))?.directories)
 	}
 
 	async fn exists(&self, path: &str) -> bool {
@@ -179,7 +212,9 @@ impl AsyncContainer for OpfsBackend {
 		{
 			return Err(js_err(error));
 		}
-		self.inner.lock().unwrap().on_disk.remove(path);
+		let mut guard = self.inner.lock().unwrap();
+		guard.failed_paths.remove(path);
+		guard.on_disk.remove(path);
 		Ok(())
 	}
 
@@ -265,20 +300,28 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 		match mutation {
 			Mutation::Write { path, bytes } => {
 				if let Err(error) = write_file(&directory, &path, &bytes).await {
+					inner.lock().unwrap().failed_paths.insert(path.clone());
 					report_write_error("write", &path, &error);
+				} else {
+					inner.lock().unwrap().failed_paths.remove(&path);
 				}
 			}
 			Mutation::Append { path, bytes } => {
 				if let Err(error) = append_file(&directory, &path, &bytes).await {
+					inner.lock().unwrap().failed_paths.insert(path.clone());
 					report_write_error("append", &path, &error);
 				}
 			}
 			Mutation::Delete { path } => {
-				// Removal is idempotent, so a missing entry is the expected outcome of a redundant delete, not an error.
-				if let Err(error) = remove_file(&directory, &path).await
-					&& !is_not_found(&error)
-				{
-					report_write_error("delete", &path, &error);
+				// Removal is idempotent, and a removed file no longer holds what an earlier failure left wrong in it
+				match remove_file(&directory, &path).await {
+					Err(error) if !is_not_found(&error) => {
+						inner.lock().unwrap().failed_paths.insert(path.clone());
+						report_write_error("delete", &path, &error);
+					}
+					_ => {
+						inner.lock().unwrap().failed_paths.remove(&path);
+					}
 				}
 			}
 			// A receive error on the waiter side just means the reader gave up; nothing to apply.
@@ -308,7 +351,7 @@ async fn open_directory(directory_path: &str) -> std::result::Result<FileSystemD
 pub async fn list_directories(directory_path: &str) -> Result<Vec<String>> {
 	crate::validate_prefix(directory_path)?;
 	let root = opfs_root().await.map_err(js_err)?;
-	list_entries(&root, directory_path, EntryKind::Directory).await.map_err(|error| list_error(directory_path, error))
+	Ok(list_entries(&root, directory_path).await.map_err(|error| list_error(directory_path, error))?.directories)
 }
 
 /// Remove `directory_path` recursively.
@@ -327,6 +370,39 @@ pub async fn remove_directory(directory_path: &str) -> Result<()> {
 		Ok(_) => Ok(()),
 		Err(error) if is_not_found(&error) => Ok(()),
 		Err(error) => Err(js_err(error)),
+	}
+}
+
+/// List the files directly under `directory_path`.
+pub async fn list_files(directory_path: &str) -> Result<Vec<String>> {
+	crate::validate_prefix(directory_path)?;
+	let root = opfs_root().await.map_err(js_err)?;
+	Ok(list_entries(&root, directory_path).await.map_err(|error| list_error(directory_path, error))?.files)
+}
+
+/// Write `bytes` to the file at `path` under the OPFS root, creating its directories.
+pub async fn write_file_at(path: &str, bytes: &[u8]) -> Result<()> {
+	validate_path(path)?;
+	let root = opfs_root().await.map_err(js_err)?;
+	write_file(&root, path, bytes).await.map_err(js_err)
+}
+
+/// Whether a file exists at `path` under the OPFS root.
+pub async fn file_exists_at(path: &str) -> bool {
+	if validate_path(path).is_err() {
+		return false;
+	}
+	let Ok(root) = opfs_root().await else { return false };
+	file_exists(&root, path).await
+}
+
+/// Remove the file at `path` under the OPFS root, which may already be gone.
+pub async fn remove_file_at(path: &str) -> Result<()> {
+	validate_path(path)?;
+	let root = opfs_root().await.map_err(js_err)?;
+	match remove_file(&root, path).await {
+		Err(error) if !is_not_found(&error) => Err(js_err(error)),
+		_ => Ok(()),
 	}
 }
 
@@ -437,13 +513,13 @@ async fn file_exists(root: &FileSystemDirectoryHandle, path: &str) -> bool {
 	JsFuture::from(directory.get_file_handle(name)).await.is_ok()
 }
 
-#[derive(Clone, Copy)]
-enum EntryKind {
-	File,
-	Directory,
+#[derive(Default)]
+struct DirectoryEntries {
+	files: Vec<String>,
+	directories: Vec<String>,
 }
 
-async fn list_entries(root: &FileSystemDirectoryHandle, prefix: &str, want: EntryKind) -> std::result::Result<Vec<String>, JsValue> {
+async fn list_entries(root: &FileSystemDirectoryHandle, prefix: &str) -> std::result::Result<DirectoryEntries, JsValue> {
 	// `.` and the empty string both name the container root.
 	let prefix = if prefix == "." { "" } else { prefix };
 
@@ -456,7 +532,7 @@ async fn list_entries(root: &FileSystemDirectoryHandle, prefix: &str, want: Entr
 			options.set_create(false);
 			current = match JsFuture::from(current.get_directory_handle_with_options(segment, &options)).await {
 				Ok(value) => value.dyn_into()?,
-				Err(error) if is_not_found(&error) => return Ok(Vec::new()),
+				Err(error) if is_not_found(&error) => return Ok(DirectoryEntries::default()),
 				Err(error) => return Err(error),
 			};
 		}
@@ -465,13 +541,8 @@ async fn list_entries(root: &FileSystemDirectoryHandle, prefix: &str, want: Entr
 
 	let entries = directory.entries();
 	let iterator: js_sys::AsyncIterator = entries.unchecked_into();
-	let mut results = Vec::new();
+	let mut results = DirectoryEntries::default();
 	let prefix_with_slash = with_trailing_slash(prefix);
-
-	let want_kind = match want {
-		EntryKind::File => web_sys::FileSystemHandleKind::File,
-		EntryKind::Directory => web_sys::FileSystemHandleKind::Directory,
-	};
 
 	loop {
 		let next: js_sys::IteratorNext = JsFuture::from(iterator.next()?).await?.unchecked_into();
@@ -481,10 +552,12 @@ async fn list_entries(root: &FileSystemDirectoryHandle, prefix: &str, want: Entr
 		let pair: js_sys::Array = next.value().unchecked_into();
 		let Some(name) = pair.get(0).as_string() else { continue };
 		let handle: web_sys::FileSystemHandle = pair.get(1).unchecked_into();
-		if handle.kind() != want_kind {
-			continue;
+		let path = format!("{prefix_with_slash}{name}");
+		match handle.kind() {
+			web_sys::FileSystemHandleKind::File => results.files.push(path),
+			web_sys::FileSystemHandleKind::Directory => results.directories.push(path),
+			_ => continue,
 		}
-		results.push(format!("{prefix_with_slash}{name}"));
 	}
 	Ok(results)
 }
@@ -496,12 +569,10 @@ async fn enumerate_paths(root: &FileSystemDirectoryHandle, prefix: &str) -> std:
 	let mut to_visit = vec![prefix.to_string()];
 
 	while let Some(current_prefix) = to_visit.pop() {
-		for file in list_entries(root, &current_prefix, EntryKind::File).await? {
-			paths.insert(file);
-		}
-		for dir in list_entries(root, &current_prefix, EntryKind::Directory).await? {
-			to_visit.push(dir);
-		}
+		// Each entry crosses the JS boundary. Collect both kinds during the same walk.
+		let entries = list_entries(root, &current_prefix).await?;
+		paths.extend(entries.files);
+		to_visit.extend(entries.directories);
 	}
 
 	Ok(paths)

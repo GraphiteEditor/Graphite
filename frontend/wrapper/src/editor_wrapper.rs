@@ -83,7 +83,7 @@ impl EditorWrapper {
 			Ok(storage) => std::sync::Arc::new(storage),
 			Err(error) => {
 				log::error!("Failed to open OPFS resource storage, falling back to in-memory: {error:?}");
-				std::sync::Arc::new(graph_craft::application_io::resource::HashMapResourceStorage::new())
+				std::sync::Arc::new(graph_craft::application_io::resource::HashMapResourceStorage::volatile())
 			}
 		};
 
@@ -254,6 +254,67 @@ impl EditorWrapper {
 	#[wasm_bindgen(js_name = inDevelopmentMode)]
 	pub fn in_development_mode(&self) -> bool {
 		cfg!(debug_assertions)
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = syncBrowserTabs)]
+	pub fn sync_browser_tabs(&self, state: tsify::Ts<editor::messages::frontend::utility_types::PersistedState>) {
+		match state.to_rust() {
+			Ok(state) => self.dispatch(PortfolioMessage::SyncBrowserTabs { state }),
+			Err(error) => log::error!("The tab list from another browser tab couldn't be read: {error:?}"),
+		}
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = claimDocument)]
+	pub fn claim_document(&self, id: u64, request: String) {
+		self.dispatch(PortfolioMessage::ClaimDocument { document_id: DocumentId(id), request });
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = cancelClaim)]
+	pub fn cancel_claim(&self, id: u64, request: String) {
+		self.dispatch(PortfolioMessage::CancelClaim { document_id: DocumentId(id), request });
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = releaseDocument)]
+	pub fn release_document(&self, id: u64, request: String) {
+		self.dispatch(PortfolioMessage::ReleaseDocument { document_id: DocumentId(id), request });
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = releasingDocumentIndexed)]
+	pub fn releasing_document_indexed(&self, id: u64, request: String, index_written: bool) {
+		self.dispatch(PortfolioMessage::ReleasingDocumentIndexed {
+			document_id: DocumentId(id),
+			request,
+			index_written,
+		});
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = joinStoredSession)]
+	pub fn join_stored_session(&self, id: u64) {
+		self.dispatch(PortfolioMessage::JoinStoredSession { source: DocumentId(id) });
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = viewDocument)]
+	pub fn view_document(&self, id: u64) {
+		self.dispatch(PortfolioMessage::ViewLockedDocument { document_id: DocumentId(id) });
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = holdBackDocument)]
+	pub fn hold_back_document(&self, id: u64) {
+		self.dispatch(PortfolioMessage::HoldBackDocument { document_id: DocumentId(id) });
+	}
+
+	#[cfg(all(feature = "web", not(feature = "native")))]
+	#[wasm_bindgen(js_name = openHeldBackDocument)]
+	pub fn open_held_back_document(&self, id: u64) {
+		self.dispatch(PortfolioMessage::OpenHeldBackDocument { document_id: DocumentId(id) });
 	}
 
 	/// Load persisted browser storage state (web only; on desktop, persistence is handled natively and this is never triggered)

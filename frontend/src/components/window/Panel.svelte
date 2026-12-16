@@ -10,6 +10,7 @@
 	import Layers from "/src/components/panels/Layers.svelte";
 	import Welcome from "/src/components/panels/Welcome.svelte";
 	import IconButton from "/src/components/widgets/buttons/IconButton.svelte";
+	import IconLabel from "/src/components/widgets/labels/IconLabel.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import { panelDrag, startCrossPanelDrag, endCrossPanelDrag, updateCrossPanelHover, updateDockingHover } from "/src/stores/panel-drag";
 	import type { DockingEdge } from "/src/stores/panel-drag";
@@ -33,7 +34,7 @@
 
 	export let tabMinWidths = false;
 	export let tabCloseButtons = false;
-	export let tabLabels: { name: string; unsaved?: boolean; session?: SessionStatus; tooltipLabel?: string; tooltipDescription?: string; tooltipShortcut?: string }[];
+	export let tabLabels: { name: string; unsaved?: boolean; locked?: boolean; session?: SessionStatus; tooltipLabel?: string; tooltipDescription?: string; tooltipShortcut?: string }[];
 	export let tabActiveIndex: number;
 	export let panelTypes: PanelType[];
 	export let panelId: string;
@@ -431,7 +432,7 @@
 				>
 					<LayoutRow class="name">
 						{#if editingNameTabIndex !== tabIndex}
-							<TextLabel class="text" on:dblclick={() => renameAction && setEditingTabName(tabIndex, tabLabel.name)}>{tabLabel.name}</TextLabel>
+							<TextLabel class="text" on:dblclick={() => !tabLabel.locked && renameAction && setEditingTabName(tabIndex, tabLabel.name)}>{tabLabel.name}</TextLabel>
 						{:else}
 							<input
 								type="text"
@@ -456,7 +457,7 @@
 							<TextLabel classes={{ hidden: editingNameTabIndex === tabIndex }}>*</TextLabel>
 						{/if}
 					</LayoutRow>
-					{#if tabLabel.session}
+					{#if tabLabel.session && !tabLabel.locked}
 						<button
 							class="session"
 							class:disconnected={tabLabel.session === "Disconnected"}
@@ -467,7 +468,9 @@
 							on:click|stopPropagation={() => sessionAction?.(tabIndex)}
 						></button>
 					{/if}
-					{#if tabCloseButtons}
+					{#if tabLabel.locked}
+						<IconLabel icon="PadlockLocked" />
+					{:else if tabCloseButtons}
 						<IconButton
 							action={(e) => {
 								e?.stopPropagation();
@@ -686,6 +689,7 @@
 		}
 
 		.panel-body {
+			position: relative;
 			background: var(--color-3-darkgray);
 			flex: 1 1 100%;
 			flex-direction: column;

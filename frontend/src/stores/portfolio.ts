@@ -1,18 +1,21 @@
 import { SvelteMap } from "svelte/reactivity";
 import { get, writable } from "svelte/store";
 import type { Writable } from "svelte/store";
+import { acknowledgeTab, decodeFinished, documentLoading, forgetOpening, markOpening, requestTab, settleTab, updateLoadProgress } from "/src/stores/document-loading";
 import type { SubscriptionsRouter } from "/src/subscriptions-router";
 import { acceptStringFromFilters, downloadFile, upload } from "/src/utility-functions/files";
 import { createLayout } from "/src/utility-functions/layout-state.svelte";
 import { deepEqual, patchLayout } from "/src/utility-functions/widgets";
-import type { EditorWrapper, DocumentInfo, LayerPanelEntry, LayerStructureEntry, Layout, WorkspacePanelLayout } from "/wrapper/pkg/graphite_wasm_wrapper";
+import type { ActiveDocumentState, EditorWrapper, DocumentInfo, LayerPanelEntry, LayerStructureEntry, Layout, WorkspacePanelLayout } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 export type PortfolioStore = ReturnType<typeof createPortfolioStore>;
 
 type PortfolioStoreState = {
 	unsaved: boolean;
 	documents: DocumentInfo[];
+	lockedDocuments: Set<bigint>;
 	activeDocumentIndex: number;
+	activeState: ActiveDocumentState;
 	panelLayout: WorkspacePanelLayout;
 	layerCache: SvelteMap<string, LayerPanelEntry>;
 	layerStructure: LayerStructureEntry[];
@@ -20,7 +23,9 @@ type PortfolioStoreState = {
 const initialState: PortfolioStoreState = {
 	unsaved: false,
 	documents: [],
+	lockedDocuments: new Set(),
 	activeDocumentIndex: 0,
+	activeState: "Editable",
 	panelLayout: {},
 	layerCache: new SvelteMap<string, LayerPanelEntry>(),
 	layerStructure: [],
@@ -59,23 +64,65 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 	destroyPortfolioStore();
 
 	subscriptionsRouter = subscriptions;
+	let activeDocumentId: bigint | undefined;
 
 	subscriptions.subscribeFrontendMessage("UpdateOpenDocumentsList", (data) => {
 		update((state) => {
+			// A document that left the list was closed or failed to load without stopping the editor
+			const listed = new Set(data.openDocuments.map((doc) => doc.id));
+			state.documents.forEach((doc) => {
+				if (!listed.has(doc.id)) forgetOpening(doc.id);
+			});
+
 			state.documents = data.openDocuments;
-			if (state.documents.length === 0) state.activeDocumentIndex = 0;
+			const wasLocked = activeDocumentId !== undefined && state.lockedDocuments.has(activeDocumentId);
+			state.lockedDocuments = new Set(data.lockedDocuments);
+			if (wasLocked && activeDocumentId !== undefined && !state.lockedDocuments.has(activeDocumentId) && state.documents.some((doc) => doc.id === activeDocumentId)) {
+				acknowledgeTab(activeDocumentId, true, true);
+			}
+			state.activeDocumentIndex = Math.max(
+				0,
+				state.documents.findIndex((doc) => doc.id === activeDocumentId),
+			);
+			const pending = get(documentLoading);
+			if (pending && !state.documents.some((doc) => doc.id === pending.id)) documentLoading.set(undefined);
+			if (!state.documents.length) activeDocumentId = undefined;
 			return state;
 		});
 	});
 
 	subscriptions.subscribeFrontendMessage("UpdateActiveDocument", (data) => {
 		update((state) => {
-			// Assume we receive a correct document id
-			const activeId = state.documents.findIndex((doc) => doc.id === data.documentId);
-			state.activeDocumentIndex = activeId;
+			const index = state.documents.findIndex((doc) => doc.id === data.documentId);
+			if (index < 0) return state;
+			state.activeDocumentIndex = index;
+			const changed = activeDocumentId !== data.documentId || state.activeState !== data.state;
+			state.activeState = data.state;
+			if (data.state === "Locked" || data.state === "HeldBack") {
+				state.layerStructure = [];
+				state.layerCache.clear();
+				layersWithDetails.clear();
+				settleTab(data.documentId, data.state === "Locked");
+			} else acknowledgeTab(data.documentId, data.state === "Loading" || data.state === "LoadingReadOnly", changed);
+			activeDocumentId = data.documentId;
 			return state;
 		});
 	});
+
+	subscriptions.subscribeFrontendMessage("UpdateDocumentLoadProgress", (data) => {
+		// Every decode reports progress, including those of documents restored in the background
+		if (import.meta.env.MODE !== "native") markOpening(data.documentId);
+		updateLoadProgress(data.documentId, data.stage);
+	});
+
+	subscriptions.subscribeFrontendMessage("UpdateDocumentDecoded", (data) => {
+		if (import.meta.env.MODE !== "native") decodeFinished(data.documentId);
+	});
+
+	function selectTab(id: bigint) {
+		if (activeDocumentId === id && !get(documentLoading)) return;
+		requestTab(id, () => editor.selectDocument(id));
+	}
 
 	subscriptions.subscribeFrontendMessage("TriggerFetchAndOpenDocument", async (data) => {
 		try {
@@ -167,7 +214,7 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 		});
 	});
 
-	return { subscribe };
+	return { subscribe, selectTab };
 }
 
 // Keeps only the given layers' details (by ID string), the only ones the backend keeps current, or none if those kept were for another document
@@ -187,6 +234,9 @@ export function destroyPortfolioStore() {
 
 	subscriptions.unsubscribeFrontendMessage("UpdateOpenDocumentsList");
 	subscriptions.unsubscribeFrontendMessage("UpdateActiveDocument");
+	subscriptions.unsubscribeFrontendMessage("UpdateDocumentLoadProgress");
+	subscriptions.unsubscribeFrontendMessage("UpdateDocumentDecoded");
+	documentLoading.set(undefined);
 	subscriptions.unsubscribeFrontendMessage("TriggerFetchAndOpenDocument");
 	subscriptions.unsubscribeFrontendMessage("TriggerBrowse");
 	subscriptions.unsubscribeFrontendMessage("TriggerSaveDocument");

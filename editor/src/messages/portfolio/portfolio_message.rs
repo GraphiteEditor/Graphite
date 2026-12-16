@@ -44,6 +44,20 @@ pub enum PortfolioMessage {
 	},
 	CloseActiveDocumentWithConfirmation,
 	CloseAllDocuments,
+	/// The saved state read from the storage of documents held here but not decoded, each with its read's token, after which `then` is repeated.
+	StoredSaveStatesRead {
+		states: Vec<(DocumentId, u64, bool)>,
+		then: Box<Message>,
+	},
+	/// A closed document's storage was marked for removal, so the tab list can stop listing it, or failed to be, which keeps it listed while this tab owns it.
+	StoredDocumentMarked {
+		document_id: DocumentId,
+		marked: bool,
+	},
+	/// Closes all documents if the unsaved ones are still only those the user confirmed discarding, and otherwise asks again.
+	DiscardAllDocuments {
+		confirmed: Vec<DocumentId>,
+	},
 	CloseAllDocumentsWithConfirmation,
 	CloseDocument {
 		document_id: DocumentId,
@@ -67,10 +81,6 @@ pub enum PortfolioMessage {
 	StoredDocumentsListed {
 		document_ids: Option<Vec<DocumentId>>,
 		held: Vec<DocumentId>,
-	},
-	OpenDocumentCopy {
-		source: DocumentId,
-		document_name: String,
 	},
 	JoinStoredSession {
 		source: DocumentId,
@@ -143,7 +153,67 @@ pub enum PortfolioMessage {
 		new_index: usize,
 	},
 	RequestWelcomeScreenButtonsLayout,
+	SyncBrowserTabs {
+		state: PersistedState,
+	},
+	ClaimDocument {
+		document_id: DocumentId,
+		request: String,
+	},
+	CancelClaim {
+		document_id: DocumentId,
+		request: String,
+	},
+	DocumentClaimed {
+		document_id: DocumentId,
+		acquired: bool,
+	},
+	ReleaseDocument {
+		document_id: DocumentId,
+		request: String,
+	},
+	DocumentFlushed {
+		document_id: DocumentId,
+		request: String,
+		success: bool,
+	},
+	/// Sent by the frontend once the tab list with a document being handed off has been written, or failed to be.
+	ReleasingDocumentIndexed {
+		document_id: DocumentId,
+		request: String,
+		index_written: bool,
+	},
+	ViewLockedDocument {
+		document_id: DocumentId,
+	},
+	/// A tool changed a read-only copy directly instead of through a document message.
+	ReadOnlyCopyEdited {
+		document_id: DocumentId,
+	},
+	/// Cancels the active tool's gesture on an edited read-only copy, then drops the copy.
+	DiscardReadOnlyCopy {
+		document_id: DocumentId,
+	},
+	DropReadOnlyCopy {
+		document_id: DocumentId,
+	},
+	HoldBackDocument {
+		document_id: DocumentId,
+	},
+	OpenHeldBackDocument {
+		document_id: DocumentId,
+	},
+	ReadOnlyDocumentLoaded {
+		document_id: DocumentId,
+		generation: u64,
+		#[serde(skip, default)]
+		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
+		document: Option<Box<DocumentMessageHandler>>,
+	},
 	RequestStatusBarInfoLayout,
+	SaveDocumentAfterLoading {
+		document_id: DocumentId,
+	},
 	SelectDocument {
 		document_id: DocumentId,
 	},

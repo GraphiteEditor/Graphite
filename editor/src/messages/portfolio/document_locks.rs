@@ -16,6 +16,7 @@ mod browser {
 	use web_sys::{LockInfo, LockManager, LockManagerSnapshot, LockMode, LockOptions};
 
 	const TAB_LOCK: &str = "graphite-open-tab";
+	const RESTORE_LOCK: &str = "graphite-restore";
 
 	thread_local! {
 		static HELD: RefCell<HashMap<DocumentId, Function>> = RefCell::default();
@@ -69,11 +70,46 @@ mod browser {
 		}
 	}
 
+	pub fn held_here(document_id: DocumentId) -> bool {
+		HELD.with_borrow(|held| held.contains_key(&document_id))
+	}
+
+	pub fn owns(document_id: DocumentId) -> bool {
+		lock_manager().is_none() || held_here(document_id)
+	}
+
 	pub async fn hold_tab() {
 		let Some(locks) = lock_manager() else { return };
 		let options = LockOptions::new();
 		options.set_mode(LockMode::Shared);
 		request(&locks, TAB_LOCK, &options).await;
+	}
+
+	pub async fn with_restore_lock<T>(listing: impl Future<Output = T>) -> T {
+		const WAIT_MILLISECONDS: f64 = 10_000.;
+
+		let Some(locks) = lock_manager() else { return listing.await };
+		let options = LockOptions::new();
+		options.set_if_available(true);
+
+		// Tried repeatedly rather than queued for, so a suspended tab holding it can't stall this one for long. Per-document locks still keep ownership exclusive without it.
+		let deadline = js_sys::Date::now() + WAIT_MILLISECONDS;
+		let mut release = request(&locks, RESTORE_LOCK, &options).await;
+		while release.is_none() && js_sys::Date::now() < deadline {
+			let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::new(&mut |resolve, _| {
+				if web_sys::window().is_none_or(|window| window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 50).is_err()) {
+					let _ = resolve.call0(&JsValue::UNDEFINED);
+				}
+			}))
+			.await;
+			release = request(&locks, RESTORE_LOCK, &options).await;
+		}
+
+		let result = listing.await;
+		if let Some(release) = release {
+			let _ = release.call0(&JsValue::UNDEFINED);
+		}
+		result
 	}
 
 	pub async fn other_tabs_open() -> bool {
@@ -85,11 +121,42 @@ mod browser {
 	}
 }
 
+/// Two tabs starting together mustn't split a session by alternating successful per-document claims,
+/// so their discovery is serialized, though only for a short while.
+pub async fn with_restore_lock<T>(listing: impl Future<Output = T>) -> T {
+	#[cfg(all(target_family = "wasm", feature = "wasm"))]
+	return browser::with_restore_lock(listing).await;
+	#[cfg(not(all(target_family = "wasm", feature = "wasm")))]
+	listing.await
+}
+
 /// Whether this tab holds `document_id`, taking it when no other tab does. A browser without Web Locks cannot tell,
 /// so the tab holds it.
 pub async fn claim(document_id: DocumentId) -> bool {
 	#[cfg(all(target_family = "wasm", feature = "wasm"))]
 	return browser::claim(document_id).await;
+	#[cfg(not(all(target_family = "wasm", feature = "wasm")))]
+	{
+		let _ = document_id;
+		true
+	}
+}
+
+/// Whether this tab already holds `document_id`, as opposed to having just claimed it.
+pub fn held_here(document_id: DocumentId) -> bool {
+	#[cfg(all(target_family = "wasm", feature = "wasm"))]
+	return browser::held_here(document_id);
+	#[cfg(not(all(target_family = "wasm", feature = "wasm")))]
+	{
+		let _ = document_id;
+		false
+	}
+}
+
+/// Whether this tab may write or remove `document_id`'s storage, holding its lock or having no locks to hold.
+pub fn owns(document_id: DocumentId) -> bool {
+	#[cfg(all(target_family = "wasm", feature = "wasm"))]
+	return browser::owns(document_id);
 	#[cfg(not(all(target_family = "wasm", feature = "wasm")))]
 	{
 		let _ = document_id;

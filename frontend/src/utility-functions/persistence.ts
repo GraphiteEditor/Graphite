@@ -13,51 +13,108 @@ function createDocumentInfo(id: bigint, name: string, isSaved: boolean): Documen
 	return { id, name, is_saved: isSaved };
 }
 
-// Reorder document entries to match the given ID ordering, appending any unmentioned entries at the end
-function reorderDocuments(documents: DocumentInfo[], orderedIds: bigint[]): DocumentInfo[] {
-	const byId = new Map(documents.map((entry) => [entry.id, entry]));
-	const reordered: DocumentInfo[] = [];
-
-	orderedIds.forEach((id) => {
-		const existing = byId.get(id);
-		if (existing) {
-			reordered.push(existing);
-			byId.delete(id);
-		}
-	});
-
-	// Append any entries not yet present in the portfolio (e.g. documents still loading at startup)
-	byId.forEach((entry) => reordered.push(entry));
-
-	return reordered;
-}
-
 // =======================
 // State-based persistence
 // =======================
 
-// A listed document this tab never wrote is another tab's and stays listed. One it wrote and no longer sends was closed.
-export async function writePersistedState(state: PersistedState, writtenDocuments: Set<bigint>) {
-	// Keep state ordered and normalized before writing.
-	state.documents = reorderDocuments(
-		state.documents,
-		state.documents.map((entry) => entry.id),
-	);
-	state.documents.forEach((entry) => writtenDocuments.add(entry.id));
-
+// Change the index in one read/write transaction. A stale window can neither overwrite a
+// different owner's metadata nor undo an explicit tab move with its next autosave.
+async function changeIndex(change: (stored: PersistedState) => PersistedState | undefined) {
 	const db = await databaseOpen();
-	await new Promise<void>((resolve, reject) => {
+	return new Promise<boolean>((resolve, reject) => {
 		const transaction = db.transaction(PERSISTENCE_STORE, "readwrite");
 		const store = transaction.objectStore(PERSISTENCE_STORE);
 		const request = store.get("state");
+		let changed = false;
 		request.onsuccess = () => {
-			const stored: PersistedState | undefined = request.result;
-			const others = (stored?.documents ?? []).filter((entry) => !writtenDocuments.has(entry.id));
-			store.put({ ...state, documents: [...state.documents, ...others] }, "state");
+			const stored: PersistedState = request.result || emptyPersistedState();
+			const next = change(stored);
+			if (!next) return;
+			changed =
+				next.documents.length !== stored.documents.length ||
+				next.documents.some((doc, index) => {
+					const before = stored.documents[index];
+					return doc.id !== before.id || doc.name !== before.name || doc.is_saved !== before.is_saved || doc.session !== before.session || doc.path !== before.path;
+				});
+			store.put(next, "state");
 		};
-		transaction.oncomplete = () => resolve();
+		transaction.oncomplete = () => resolve(changed);
+		transaction.onabort = () => reject(transaction.error);
 		transaction.onerror = () => reject(transaction.error);
 	});
+}
+
+export async function writePersistedState(state: PersistedState, writtenDocuments: Set<bigint>) {
+	const local = new Map(state.documents.map((doc) => [doc.id, doc]));
+	const changed = await changeIndex((stored) => {
+		if (!writtenDocuments.size && !local.size && stored.documents.length) return undefined;
+		// Keep the stored order, dropping what this window closed and appending what it opened
+		const documents: DocumentInfo[] = [];
+		const seen = new Set<bigint>();
+		stored.documents.forEach((doc) => {
+			if (seen.has(doc.id) || (writtenDocuments.has(doc.id) && !local.has(doc.id))) return;
+			documents.push(local.get(doc.id) || doc);
+			seen.add(doc.id);
+		});
+		local.forEach((doc) => {
+			if (!seen.has(doc.id)) documents.push(doc);
+		});
+		const previous = stored.current_document;
+		const current = state.current_document || (documents.some((doc) => doc.id === previous) ? previous : documents[0]?.id);
+		// eslint-disable-next-line camelcase
+		return { ...state, documents, current_document: current };
+	});
+	writtenDocuments.clear();
+	local.forEach((doc) => writtenDocuments.add(doc.id));
+	return changed;
+}
+
+// Placed relative to its new neighbor, since the stored list may hold entries this window doesn't show
+export function movePersistedTab(id: bigint, before: bigint | undefined) {
+	return changeIndex((stored) => {
+		const documents = stored.documents.slice();
+		const from = documents.findIndex((doc) => doc.id === id);
+		if (from < 0) return undefined;
+		const [moved] = documents.splice(from, 1);
+		const to = documents.findIndex((doc) => doc.id === before);
+		documents.splice(to < 0 ? documents.length : to, 0, moved);
+		return { ...stored, documents };
+	});
+}
+
+// The index may outlive its OPFS folder after an interrupted close. Never turn that stale
+// metadata into a new empty document. A new document may still be creating its folder under lock.
+export async function refreshBrowserTabs(editor: EditorWrapper, written: Set<bigint>, active: () => boolean) {
+	const state = await databaseGet<PersistedState>("state");
+	if (!state || !active()) return;
+	if (state.documents.some((doc) => !written.has(doc.id)) && navigator.locks && navigator.storage?.getDirectory) {
+		const locks = await navigator.locks.query();
+		const held = new Set(locks.held?.map((lock) => lock.name));
+		const unclaimed = state.documents.filter((doc) => !written.has(doc.id) && !held.has("graphite-document-" + doc.id.toString(16).padStart(16, "0")));
+		if (unclaimed.length) {
+			const found = async <T>(find: () => Promise<T>): Promise<T | undefined> => {
+				try {
+					return await find();
+				} catch (error) {
+					if (error instanceof DOMException && error.name === "NotFoundError") return undefined;
+					throw error;
+				}
+			};
+			const root = await navigator.storage.getDirectory();
+			const documents = await found(() => root.getDirectoryHandle("documents"));
+			const missing = new Set<bigint>();
+			await Promise.all(
+				unclaimed.map(async (doc) => {
+					const name = doc.id.toString(16).padStart(16, "0");
+					// A folder marked for removal is on its way out, though its removal may have been cut short
+					const stored = documents && (await found(() => documents.getDirectoryHandle(name))) && !(await found(() => documents.getFileHandle(`${name}.removing`)));
+					if (!stored) missing.add(doc.id);
+				}),
+			);
+			state.documents = state.documents.filter((doc) => !missing.has(doc.id));
+		}
+	}
+	if (active()) editor.syncBrowserTabs(state);
 }
 
 export async function readPersistedState(editor: EditorWrapper) {

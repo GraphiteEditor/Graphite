@@ -1,4 +1,4 @@
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import type { Writable } from "svelte/store";
 import type { IconName } from "/src/icons";
 import type { SubscriptionsRouter } from "/src/subscriptions-router";
@@ -34,6 +34,10 @@ let subscriptionsRouter: SubscriptionsRouter | undefined = undefined;
 const store: Writable<DialogStoreState> = import.meta.hot?.data?.store || writable<DialogStoreState>(initialState);
 if (import.meta.hot) import.meta.hot.data.store = store;
 const { subscribe, update } = store;
+
+export function dialogOpen(): boolean {
+	return get(store).visible;
+}
 
 export function createDialogStore(subscriptions: SubscriptionsRouter, editor: EditorWrapper) {
 	destroyDialogStore();

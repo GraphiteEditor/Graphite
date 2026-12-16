@@ -12,6 +12,7 @@ use super::document_migration::*;
 use super::portfolio_message::PortfolioMessage;
 use crate::application::{GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
 use crate::messages::dialog::DialogMessage;
+use crate::messages::frontend::FrontendMessage;
 use crate::messages::message::Message;
 use crate::messages::portfolio::document::utility_types::misc::DocumentId;
 use crate::messages::portfolio::sync::SyncMessage;
@@ -62,13 +63,110 @@ pub(crate) fn legacy_path() -> &'static str {
 	GddV1Layout.legacy_path()
 }
 
+/// Beside the whole document, the hash its contents had when they matched the file the user last saved, or [`UNSAVED`]. A tab taking the
+/// document over trusts this instead of a tab list it read earlier. Contents count as saved only when this names them, so a missing,
+/// unreadable or outdated record, like one a failed write left, makes them read as unsaved.
+const SAVED_STATE_PATH: &str = "saved-state";
+const UNSAVED: &str = "unsaved";
+
+fn contents_hash(contents: &[u8]) -> String {
+	String::from(&ResourceHash::from(contents))
+}
+
+/// Writes the whole document with its saved state.
+pub(crate) fn write_legacy_document(container: &AnyContainer, document: &mut DocumentMessageHandler) -> document_container::Result<()> {
+	let contents = document.serialize_document();
+	let hash = contents_hash(contents.as_bytes());
+	let saved = document.is_saved();
+
+	// Written every time, since the last one may have failed after it was queued
+	if !saved {
+		container.write_non_blocking(SAVED_STATE_PATH, UNSAVED.as_bytes())?;
+	}
+	container.write_non_blocking(legacy_path(), contents.as_bytes())?;
+	if saved {
+		container.write_non_blocking(SAVED_STATE_PATH, hash.as_bytes())?;
+	}
+
+	document.stored_contents_hash = Some(hash);
+	Ok(())
+}
+
+/// Records that the stored document no longer matches the file the user last saved.
+pub(crate) fn record_unsaved(container: &AnyContainer) {
+	if let Err(error) = container.write_non_blocking(SAVED_STATE_PATH, UNSAVED.as_bytes()) {
+		log::error!("Recording the saved state of a stored document failed: {error}");
+	}
+}
+
+/// Records that the stored document matches the file the user just saved, if what's stored is its current state.
+pub(crate) fn record_saved(container: &AnyContainer, document: &DocumentMessageHandler) {
+	let Some(hash) = document.stored_contents_hash.as_ref().filter(|_| document.is_auto_saved()) else {
+		return;
+	};
+	if let Err(error) = container.write_non_blocking(SAVED_STATE_PATH, hash.as_bytes()) {
+		log::error!("Recording the saved state of a stored document failed: {error}");
+	}
+}
+
+/// The recorded saved state, if there is one that could be read.
+async fn read_marker(container: &AnyContainer) -> Option<Vec<u8>> {
+	match container.read(SAVED_STATE_PATH).await {
+		Ok(marker) => Some(marker.as_slice().to_vec()),
+		Err(document_container::ContainerError::NotFound(_)) => None,
+		Err(error) => {
+			log::error!("Reading the saved state of a stored document failed: {error}");
+			None
+		}
+	}
+}
+
+/// Reads whether documents this tab holds but hasn't decoded match the file the user last saved, then sends `then`.
+/// Each read carries the token it was started with, so one started before the document was handed off and taken back is ignored.
+pub(super) async fn read_stored_save_states(store: DocumentStoreHandle, reads: Vec<(DocumentId, u64)>, then: Message) -> Message {
+	let mut states = Vec::new();
+	for (document_id, token) in reads {
+		let saved = async {
+			let Ok(Some(container)) = store.open_existing(document_key(document_id)).await else {
+				return false;
+			};
+			let Some(marker) = read_marker(&container).await else { return false };
+			// Only a well-formed hash needs the contents read to compare with
+			let is_hash = std::str::from_utf8(&marker).is_ok_and(|marker| ResourceHash::try_from(marker).is_ok());
+			if !is_hash {
+				return false;
+			}
+			let Ok(contents) = container.read(legacy_path()).await else { return false };
+			marker == contents_hash(contents.as_slice()).as_bytes()
+		}
+		.await;
+		states.push((document_id, token, saved));
+	}
+	PortfolioMessage::StoredSaveStatesRead { states, then: Box::new(then) }.into()
+}
+
 /// Lists the stored documents after claiming every one that no other tab holds.
 pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message {
 	let mut held = Vec::new();
-	let claimed = async {
+	let claimed = document_locks::with_restore_lock(async {
+		// Finish removals cut short, except ones a live tab is still carrying out
+		for key in store.list_removing().await? {
+			let document_id = DocumentId(key.0);
+			if !document_locks::held_here(document_id) && document_locks::claim(document_id).await {
+				if let Err(error) = store.remove(key).await {
+					log::warn!("Finishing the removal of stored document {document_id:?} failed: {error}");
+				}
+				document_locks::release(document_id);
+			}
+		}
+
 		let mut claimed = HashSet::new();
 		for key in store.list().await? {
 			let document_id = DocumentId(key.0);
+			// One this tab already holds is being opened from a file, so it's neither restored nor released here
+			if document_locks::held_here(document_id) {
+				continue;
+			}
 			match document_locks::claim(document_id).await {
 				true => claimed.insert(document_id),
 				false => {
@@ -79,22 +177,28 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 		}
 		// A tab releases a document after removing it, so one claimed just now may be gone
 		let remaining = store.list().await.inspect_err(|_| claimed.iter().copied().for_each(document_locks::release))?;
-		Ok::<_, document_container::ContainerError>(remaining.into_iter().map(|key| DocumentId(key.0)).filter(|document_id| claimed.contains(document_id)).collect())
-	}
+		let documents = remaining.into_iter().map(|key| DocumentId(key.0)).filter(|document_id| claimed.remove(document_id)).collect();
+		claimed.into_iter().for_each(document_locks::release);
+		Ok::<_, document_container::ContainerError>(documents)
+	})
 	.await;
 	let document_ids = claimed.map_err(|error| log::error!("Listing the document store failed: {error}")).ok();
 	PortfolioMessage::StoredDocumentsListed { document_ids, held }.into()
 }
 
-pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle, reset_nodes: bool) -> Message {
+pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle, reset_nodes: bool, send: impl Fn(Message)) -> Message {
+	let mut progress = move |stage: &str| send(FrontendMessage::UpdateDocumentLoadProgress { document_id, stage: stage.into() }.into());
 	let (document, gdd) = match store.open(document_key(document_id)).await {
-		Ok(container) => load_from_container(container, document_id, &resources, reset_nodes).await,
+		Ok(container) => load_with_progress(container, document_id, &resources, reset_nodes, &mut progress).await,
 		Err(error) => {
 			log::error!("Opening the stored document {document_id:?} failed: {error}");
 			(None, None)
 		}
 	};
+	progress("Resolving resources…");
 	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
+	progress("Preparing layers and node graph…");
+	yield_for_paint().await;
 	PortfolioMessage::StoredDocumentLoaded {
 		document_id,
 		document: document.map(Box::new),
@@ -106,8 +210,12 @@ pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id
 
 /// Opens the container for a document created in this session.
 pub(super) async fn attach_container(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
-	document_locks::claim(document_id).await;
-	let container = match store.open(document_key(document_id)).await {
+	let claimed = document_locks::claim(document_id).await;
+	let opened = match claimed {
+		true => store.open(document_key(document_id)).await.map_err(|error| error.to_string()),
+		false => Err("another tab holds it".to_string()),
+	};
+	let container = match opened {
 		Ok(container) => container,
 		Err(error) => {
 			log::error!("Opening storage for {document_id:?} failed: {error}");
@@ -131,22 +239,42 @@ pub(super) async fn attach_container(store: DocumentStoreHandle, document_id: Do
 	.into()
 }
 
+/// Marks a closed document for removal while a load still reads it, so its storage isn't restored if this tab goes away first.
+pub(super) async fn begin_removing_stored_document(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
+	let marked = mark_for_removal(&store, document_id).await;
+	PortfolioMessage::StoredDocumentMarked { document_id, marked }.into()
+}
+
+/// Removes a closed document's storage. Once it's marked for removal, an interruption can't bring it back, so the tab list may stop listing it.
 pub(super) async fn remove_stored_document(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
-	if let Err(error) = store.remove(document_key(document_id)).await {
-		log::error!("Removing the stored document {document_id:?} failed: {error}");
+	let marked = mark_for_removal(&store, document_id).await;
+	// Storage left unmarked stays held here, since this tab keeps listing it and no other tab may take it over meanwhile
+	if marked {
+		if let Err(error) = store.remove(document_key(document_id)).await {
+			log::error!("Removing the stored document {document_id:?} failed: {error}");
+		}
+		document_locks::release(document_id);
 	}
-	document_locks::release(document_id);
-	Message::NoOp
+	PortfolioMessage::StoredDocumentMarked { document_id, marked }.into()
+}
+
+async fn mark_for_removal(store: &DocumentStoreHandle, document_id: DocumentId) -> bool {
+	if !document_locks::owns(document_id) {
+		log::error!("Not removing the stored document {document_id:?}, since another tab holds it");
+		return false;
+	}
+	store
+		.begin_removal(document_key(document_id))
+		.await
+		.inspect_err(|error| log::error!("Marking the stored document {document_id:?} for removal failed: {error}"))
+		.is_ok()
 }
 
 /// Joins the session of a stored document another tab holds, as a document and peer of this tab's own.
 pub(super) async fn join_stored_session(store: DocumentStoreHandle, source: DocumentId) -> Message {
 	let manifest = async {
-		// Opening a missing key creates it, and the other tab may have closed the document since
-		if !store.list().await.map_err(|error| error.to_string())?.contains(&document_key(source)) {
-			return Err("the other tab closed it".to_string());
-		}
-		let container = store.open(document_key(source)).await.map_err(|error| error.to_string())?;
+		let opened = store.open_existing(document_key(source)).await.map_err(|error| error.to_string())?;
+		let container = opened.ok_or_else(|| "the other tab closed it".to_string())?;
 		GddV1::read_manifest(&container, &GddV1Layout).await.map_err(|error| error.to_string())
 	}
 	.await;
@@ -163,49 +291,6 @@ pub(super) async fn join_stored_session(store: DocumentStoreHandle, source: Docu
 	}
 }
 
-/// Opens a copy of a stored document that another tab may be writing. Its fresh manifest id separates it from the original.
-pub(super) async fn copy_stored_document(store: DocumentStoreHandle, source: DocumentId, document_id: DocumentId, document_name: String, resources: ResourcesHandle, reset_nodes: bool) -> Message {
-	document_locks::claim(document_id).await;
-	let copied = async {
-		if !store.list().await?.contains(&document_key(source)) {
-			return Err(document_container::ContainerError::NotFound(source.0.to_string()));
-		}
-		let (from, to) = (store.open(document_key(source)).await?, store.open(document_key(document_id)).await?);
-		let mut directories = vec![String::new()];
-		while let Some(directory) = directories.pop() {
-			for path in from.list(&directory).await? {
-				to.write(&path, from.read(&path).await?.as_slice()).await?;
-			}
-			directories.extend(from.list_dirs(&directory).await?);
-		}
-		Ok(to)
-	}
-	.await;
-	let (mut document, mut gdd) = match copied {
-		Ok(container) => load_from_container(container, document_id, &resources, reset_nodes).await,
-		Err(error) => {
-			log::error!("Copying the stored document {source:?} failed: {error}");
-			(None, None)
-		}
-	};
-	if let Some(storage) = gdd.as_mut().or_else(|| document.as_mut().and_then(|document| document.storage_mut()))
-		&& let Err(error) = storage.update_manifest(|manifest| manifest.document_id = generate_uuid())
-	{
-		log::error!("Giving the copy of {source:?} its own id failed: {error}");
-		(document, gdd) = (None, None);
-	}
-	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
-	PortfolioMessage::DocumentFileLoaded {
-		document_id,
-		document_name: Some(document_name),
-		document_path: None,
-		document: document.map(Box::new),
-		gdd: gdd.map(Box::new),
-		declarations,
-	}
-	.into()
-}
-
 /// Materializes a `.gdd` archive into a fresh store container and loads it like a stored document.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn open_document_file(
@@ -218,8 +303,11 @@ pub(super) async fn open_document_file(
 	resources: ResourcesHandle,
 	reset_nodes: bool,
 ) -> Message {
-	document_locks::claim(document_id).await;
+	let claimed = document_locks::claim(document_id).await;
 	let materialized = async {
+		if !claimed {
+			return Err("another tab holds its storage".to_string());
+		}
 		let container = store.open(document_key(document_id)).await.map_err(|error| error.to_string())?;
 		let resources_prefix = format!("{}/", GddV1Layout.resources_dir());
 		document_container::archive::unpack_auto(&content, &mut |path, size, fill| {
@@ -265,20 +353,37 @@ pub(super) async fn open_document_file(
 
 /// Builds the document from its legacy file, or from its storage when that file is missing or unreadable.
 pub(super) async fn load_from_container(container: AnyContainer, document_id: DocumentId, resources: &ResourcesHandle, reset_nodes: bool) -> (Option<DocumentMessageHandler>, Option<GddV1>) {
+	load_with_progress(container, document_id, resources, reset_nodes, &mut |_| {}).await
+}
+
+async fn load_with_progress(
+	container: AnyContainer,
+	document_id: DocumentId,
+	resources: &ResourcesHandle,
+	reset_nodes: bool,
+	progress: &mut impl FnMut(&str),
+) -> (Option<DocumentMessageHandler>, Option<GddV1>) {
+	progress("Reading document…");
 	let legacy = match container.read(legacy_path()).await {
-		Ok(bytes) => String::from_utf8(bytes.as_slice().to_vec())
-			.map_err(|error| error.to_string())
-			.and_then(|text| load_legacy_document(text, resources, reset_nodes).map_err(|error| error.to_string())),
+		Ok(bytes) => {
+			progress("Decoding document…");
+			yield_for_paint().await;
+			decode_stored_document(&container, bytes.as_slice(), resources, reset_nodes).await
+		}
 		Err(error) => Err(error.to_string()),
 	};
 	match legacy {
 		Ok(mut document) => {
 			document.set_auto_save_state(true);
 			document.container = Some(container.clone());
+			progress("Restoring edit history…");
+			yield_for_paint().await;
 			let gdd = open_storage_or_fallback_to_legacy(container, document_id, resources).await;
 			(Some(document), gdd)
 		}
 		Err(legacy_error) => {
+			progress("Recovering document from history…");
+			yield_for_paint().await;
 			let gdd = match open_migrating(container.clone(), resources).await {
 				Ok(gdd) => gdd,
 				Err(storage_error) => {
@@ -291,9 +396,92 @@ pub(super) async fn load_from_container(container: AnyContainer, document_id: Do
 				return (None, None);
 			};
 			document.container = Some(container);
+			// With no stored contents to compare, whether they were saved can't be confirmed
+			document.stored_save_state = Some(false);
 			(Some(document), None)
 		}
 	}
+}
+
+/// Decodes a stored whole document along with whether its contents match the file the user last saved.
+async fn decode_stored_document(container: &AnyContainer, bytes: &[u8], resources: &ResourcesHandle, reset_nodes: bool) -> Result<DocumentMessageHandler, String> {
+	let hash = contents_hash(bytes);
+	let saved = read_marker(container).await.is_some_and(|marker| marker == hash.as_bytes());
+	let mut document = decode_legacy_document(bytes, resources, reset_nodes)?;
+	document.stored_save_state = Some(saved);
+	document.stored_contents_hash = Some(hash);
+	Ok(document)
+}
+
+fn decode_legacy_document(bytes: &[u8], resources: &ResourcesHandle, reset_nodes: bool) -> Result<DocumentMessageHandler, String> {
+	let text = String::from_utf8(bytes.to_vec()).map_err(|error| error.to_string())?;
+	load_legacy_document(text, resources, reset_nodes).map_err(|error| error.to_string())
+}
+
+/// Lets the browser paint the progress stage just announced before the synchronous work that follows blocks it.
+async fn yield_for_paint() {
+	#[cfg(all(target_family = "wasm", feature = "wasm"))]
+	{
+		// A hidden page doesn't paint, and its throttled timers would only slow the work down
+		let Some(window) = web_sys::window() else { return };
+		if window.document().is_none_or(|document| document.hidden()) {
+			return;
+		}
+		let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::new(&mut |resolve, _| {
+			if window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 16).is_err() {
+				let _ = resolve.call0(&wasm_bindgen::JsValue::UNDEFINED);
+			}
+		}))
+		.await;
+	}
+}
+
+/// Decodes a document another tab owns so this one can show it. Its files are read without ever being written,
+/// and the decoded copy has no container, so nothing done to it can reach the owner's storage.
+pub(super) async fn load_read_only_document(store: DocumentStoreHandle, document_id: DocumentId, generation: u64, resources: ResourcesHandle, reset_nodes: bool, send: impl Fn(Message)) -> Message {
+	let progress = |stage: &str| send(FrontendMessage::UpdateDocumentLoadProgress { document_id, stage: stage.into() }.into());
+	progress("Reading document…");
+
+	let document = async {
+		let container = store.open_existing(document_key(document_id)).await.ok()??;
+
+		// The legacy file holds the whole current document, so the edit history only matters when it's unreadable
+		if let Ok(bytes) = container.read(legacy_path()).await {
+			progress("Decoding document…");
+			yield_for_paint().await;
+			match decode_stored_document(&container, bytes.as_slice(), &resources, reset_nodes).await {
+				Ok(document) => return Some(document),
+				Err(error) => log::warn!("Showing {document_id:?} from its history because its legacy file could not load: {error}"),
+			}
+		}
+
+		progress("Recovering document from history…");
+		yield_for_paint().await;
+		let snapshot = AnyContainer::Memory(document_container::backends::memory::MemoryBackend::new());
+		let mut directories = vec![String::new()];
+		while let Some(directory) = directories.pop() {
+			for path in container.list(&directory).await.ok()? {
+				snapshot.write(&path, container.read(&path).await.ok()?.as_slice()).await.ok()?;
+			}
+			directories.extend(container.list_dirs(&directory).await.ok()?);
+		}
+		let gdd = open_migrating(snapshot, &resources)
+			.await
+			.inspect_err(|error| log::error!("Showing {document_id:?} failed: {error}"))
+			.ok()?;
+		let mut document = build_document_from_storage(gdd, &resources, document_id).await?;
+		document.container = None;
+		document.stored_save_state = Some(false);
+		Some(document)
+	}
+	.await;
+
+	PortfolioMessage::ReadOnlyDocumentLoaded {
+		document_id,
+		generation,
+		document: document.map(Box::new),
+	}
+	.into()
 }
 
 /// Open a document's storage, offering its migrations the compiler and the global cache's declarations.
@@ -316,7 +504,7 @@ async fn open_storage_or_fallback_to_legacy(container: AnyContainer, document_id
 	let version = GRAPHITE_GIT_COMMIT_HASH.to_string();
 	let created = async {
 		for path in container.list("").await? {
-			if path != legacy_path() {
+			if path != legacy_path() && path != SAVED_STATE_PATH {
 				container.remove(&path).await?;
 			}
 		}
@@ -479,6 +667,38 @@ pub(super) fn load_legacy_document(document_serialized_content: String, byte_sto
 mod tests {
 	use super::*;
 	use document_container::backends::memory::MemoryBackend;
+
+	#[tokio::test]
+	async fn the_stored_document_records_whether_it_was_saved() {
+		let container = AnyContainer::Memory(MemoryBackend::new());
+		let stored_saved = async |container: &AnyContainer| {
+			let contents = container.read(legacy_path()).await.unwrap();
+			read_marker(container).await.is_some_and(|marker| marker == contents_hash(contents.as_slice()).as_bytes())
+		};
+		let mut document = DocumentMessageHandler::default();
+
+		// Contents stored without a recorded saved state, as older builds left them, read as unsaved
+		container.write(legacy_path(), document.serialize_document().as_bytes()).await.unwrap();
+		assert!(!stored_saved(&container).await);
+
+		write_legacy_document(&container, &mut document).unwrap();
+		assert!(!stored_saved(&container).await);
+
+		document.set_save_state(true);
+		write_legacy_document(&container, &mut document).unwrap();
+		assert!(stored_saved(&container).await);
+
+		// The recorded hash names the contents, so contents written without it can't read as saved
+		container.write(legacy_path(), b"{}").await.unwrap();
+		assert!(!stored_saved(&container).await);
+
+		// Saving records the hash of what was last stored
+		write_legacy_document(&container, &mut document).unwrap();
+		document.set_auto_save_state(true);
+		container.write(SAVED_STATE_PATH, UNSAVED.as_bytes()).await.unwrap();
+		record_saved(&container, &document);
+		assert!(stored_saved(&container).await);
+	}
 
 	#[tokio::test]
 	async fn a_failed_migration_keeps_the_stored_document() {

@@ -284,6 +284,7 @@ impl Dispatcher {
 						message,
 						&mut queue,
 						PortfolioMessageContext {
+							futures: &self.message_handlers.future_message_handler,
 							environment: self.environment,
 							ipp: &self.message_handlers.input_preprocessor_message_handler,
 							preferences: &self.message_handlers.preferences_message_handler,
@@ -311,12 +312,7 @@ impl Dispatcher {
 					menu_bar_message_handler.message_logging_verbosity = self.message_handlers.debug_message_handler.message_logging_verbosity;
 					menu_bar_message_handler.reset_node_definitions_on_open = self.message_handlers.portfolio_message_handler.reset_node_definitions_on_open;
 
-					if let Some(document) = self
-						.message_handlers
-						.portfolio_message_handler
-						.active_document_id
-						.and_then(|document_id| self.message_handlers.portfolio_message_handler.documents.get_mut(&document_id))
-					{
+					if let Some(document) = self.message_handlers.portfolio_message_handler.active_document_mut() {
 						let selected_nodes = document.network_interface.selected_nodes_in_nested_network(document.selection_network_path()).unwrap_or_default();
 						let network_interface = &document.network_interface;
 						let layer_metadata = document.metadata();
@@ -377,7 +373,8 @@ impl Dispatcher {
 						self.cleanup_queues(false);
 						continue;
 					};
-					let Some(document) = self.message_handlers.portfolio_message_handler.documents.get_mut(&document_id) else {
+					let read_only = self.message_handlers.portfolio_message_handler.is_read_only(document_id);
+					let Some((document, fonts, node_graph)) = self.message_handlers.portfolio_message_handler.document_with_tool_context(document_id) else {
 						warn!("Called ToolMessage with an invalid active document.\nGot {message:?}");
 						self.cleanup_queues(false);
 						continue;
@@ -387,13 +384,24 @@ impl Dispatcher {
 						document_id,
 						document,
 						input: &self.message_handlers.input_preprocessor_message_handler,
-						fonts: &self.message_handlers.portfolio_message_handler.fonts,
-						node_graph: &self.message_handlers.portfolio_message_handler.executor,
+						fonts,
+						node_graph,
 						preferences: &self.message_handlers.preferences_message_handler,
 						viewport: &self.message_handlers.viewport_message_handler,
 					};
 
 					self.message_handlers.tool_message_handler.process_message(message, &mut queue, context);
+
+					// A tool can change the document directly, which on a read-only copy is its first edit
+					if read_only
+						&& self
+							.message_handlers
+							.portfolio_message_handler
+							.document(document_id)
+							.is_some_and(|document| document.network_interface.has_deltas())
+					{
+						queue.add(PortfolioMessage::ReadOnlyCopyEdited { document_id });
+					}
 				}
 				Message::Viewport(message) => {
 					self.message_handlers.viewport_message_handler.process_message(message, &mut queue, ());

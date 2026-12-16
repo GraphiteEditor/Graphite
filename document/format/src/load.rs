@@ -56,7 +56,8 @@ fn single_record(records: Vec<Vec<u8>>) -> Result<Vec<u8>, crate::CodecError> {
 }
 
 fn decode_all<T: serde::de::DeserializeOwned>(records: Vec<Vec<u8>>, codec: Codec) -> Result<Vec<T>, crate::CodecError> {
-	records.iter().map(|record| codec.decode_record(record)).collect()
+	// Free each encoded frame as we decode it instead of holding the entire history twice
+	records.into_iter().map(|record| codec.decode_record(&record)).collect()
 }
 
 async fn read_records(working: &AnyContainer, basename: &str, codec: Codec) -> Result<Option<Vec<Vec<u8>>>, Error> {

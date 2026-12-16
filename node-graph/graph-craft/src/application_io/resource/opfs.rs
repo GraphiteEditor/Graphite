@@ -1,6 +1,5 @@
-use graphene_application_io::resource::{LoadResource, Resource, ResourceFuture, ResourceHash, ResourceStorage};
+use graphene_application_io::resource::{FlushFuture, LoadResource, Resource, ResourceFuture, ResourceHash, ResourceStorage};
 use js_sys::Uint8Array;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -11,14 +10,22 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Blob, DomException, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemWritableFileStream, WritableStream};
 
 enum Mutation {
-	Write { hash: ResourceHash, bytes: Arc<[u8]> },
-	Delete { hash: ResourceHash },
+	Write(Resource),
+	Delete {
+		hash: ResourceHash,
+	},
+	/// Reached once every mutation queued before it has been applied.
+	Barrier(OneshotSender<()>),
 }
 
 struct Inner {
 	directory: FileSystemDirectoryHandle,
 	cache: HashMap<ResourceHash, Resource>,
 	on_disk: HashSet<ResourceHash>,
+	/// Resources with a failed write, kept until a later write of the same bytes succeeds.
+	failed: HashSet<ResourceHash>,
+	/// Resources with a file read back with the wrong contents, so the next write replaces it even if it has the right size.
+	corrupt: HashSet<ResourceHash>,
 	queue: VecDeque<Mutation>,
 	worker_active: bool,
 }
@@ -41,6 +48,8 @@ impl OpfsResourceStorage {
 				directory,
 				cache: HashMap::new(),
 				on_disk,
+				failed: HashSet::new(),
+				corrupt: HashSet::new(),
 				queue: VecDeque::new(),
 				worker_active: false,
 			})),
@@ -74,17 +83,13 @@ impl ResourceStorage for OpfsResourceStorage {
 		let hash = ResourceHash::from(data);
 		let mut guard = self.inner.lock().unwrap();
 
-		let mut bytes = None;
-		if let Entry::Vacant(entry) = guard.cache.entry(hash) {
-			let resource_bytes = Arc::<[u8]>::from(data);
-			entry.insert(Resource::new_unchecked(resource_bytes.clone(), hash));
-			bytes = Some(resource_bytes);
-		}
+		let new_to_tab = !guard.cache.contains_key(&hash);
+		let resource = guard.cache.entry(hash).or_insert_with(|| Resource::new_unchecked(Arc::<[u8]>::from(data), hash)).clone();
 
-		if !guard.on_disk.contains(&hash) {
-			let bytes = bytes.unwrap_or_else(|| Arc::<[u8]>::from(data));
+		// A listed file may be one left empty by an interrupted write, so bytes new to this tab are written unless the file is complete
+		if new_to_tab || !guard.on_disk.contains(&hash) {
 			guard.on_disk.insert(hash);
-			guard.queue.push_back(Mutation::Write { hash, bytes });
+			guard.queue.push_back(Mutation::Write(resource));
 			kick_worker(&self.inner, &mut guard);
 		}
 
@@ -101,6 +106,7 @@ impl ResourceStorage for OpfsResourceStorage {
 		let mut guard = self.inner.lock().unwrap();
 
 		guard.cache.retain(|hash, _| used.contains(hash));
+		guard.failed.retain(|hash| used.contains(hash));
 
 		let unused: Vec<ResourceHash> = guard.on_disk.iter().copied().filter(|hash| !used.contains(hash)).collect();
 		for hash in unused {
@@ -111,6 +117,36 @@ impl ResourceStorage for OpfsResourceStorage {
 		if !guard.queue.is_empty() {
 			kick_worker(&self.inner, &mut guard);
 		}
+	}
+
+	fn flush(&self) -> FlushFuture<'_> {
+		let (sender, receiver) = oneshot();
+		{
+			let mut guard = self.inner.lock().unwrap();
+
+			// Retry failed writes of resources still in use, so the flush can succeed once storage space frees up
+			let Inner { failed, cache, .. } = &mut *guard;
+			failed.retain(|hash| cache.contains_key(hash));
+			let retries: Vec<Resource> = guard
+				.failed
+				.iter()
+				.filter(|hash| !guard.on_disk.contains(hash))
+				.filter_map(|hash| guard.cache.get(hash).cloned())
+				.collect();
+			for resource in retries {
+				guard.on_disk.insert(resource.hash());
+				guard.queue.push_back(Mutation::Write(resource));
+			}
+
+			guard.queue.push_back(Mutation::Barrier(sender));
+			kick_worker(&self.inner, &mut guard);
+		}
+
+		let inner = self.inner.clone();
+		Box::pin(async move {
+			receiver.await;
+			inner.lock().unwrap().failed.is_empty()
+		})
 	}
 }
 
@@ -137,16 +173,35 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 		};
 
 		match mutation {
-			Mutation::Write { hash, bytes } => {
-				if let Err(error) = write_file(&directory, &hash, &bytes).await {
+			Mutation::Write(resource) => {
+				let hash = resource.hash();
+				let replace = inner.lock().unwrap().corrupt.remove(&hash);
+				let result = write_file(&directory, &hash, &resource, replace).await;
+				if let Err(error) = &result {
 					log::error!("OPFS write for {hash} failed: {error:?}");
+				}
+
+				let mut guard = inner.lock().unwrap();
+				if result.is_ok() {
+					guard.failed.remove(&hash);
+				} else {
+					if replace {
+						guard.corrupt.insert(hash);
+					}
+					// Storing the same bytes again retries the write, as does the next flush while the resource is still in use
+					guard.on_disk.remove(&hash);
+					if guard.cache.contains_key(&hash) {
+						guard.failed.insert(hash);
+					}
 				}
 			}
 			Mutation::Delete { hash } => {
 				if let Err(error) = delete_file(&directory, &hash).await {
 					log::error!("OPFS delete for {hash} failed: {error:?}");
 				}
+				inner.lock().unwrap().failed.remove(&hash);
 			}
+			Mutation::Barrier(sender) => sender.send(()),
 		}
 	}
 }
@@ -187,11 +242,23 @@ async fn enumerate_hashes(directory: &FileSystemDirectoryHandle) -> Result<HashS
 	Ok(hashes)
 }
 
-async fn write_file(directory: &FileSystemDirectoryHandle, hash: &ResourceHash, bytes: &[u8]) -> Result<(), JsValue> {
+async fn write_file(directory: &FileSystemDirectoryHandle, hash: &ResourceHash, bytes: &[u8], replace: bool) -> Result<(), JsValue> {
+	let name = file_name(hash);
+
+	// Written contents only replace a file's once complete, so a file of the right size, perhaps from another tab, is already stored
+	if !replace
+		&& let Ok(handle) = JsFuture::from(directory.get_file_handle(&name)).await
+		&& let Ok(handle) = handle.dyn_into::<FileSystemFileHandle>()
+		&& let Ok(file) = JsFuture::from(handle.get_file()).await
+		&& let Ok(blob) = file.dyn_into::<Blob>()
+		&& blob.size() as usize == bytes.len()
+	{
+		return Ok(());
+	}
+
 	let options = FileSystemGetFileOptions::new();
 	options.set_create(true);
 
-	let name = file_name(hash);
 	let handle: FileSystemFileHandle = JsFuture::from(directory.get_file_handle_with_options(&name, &options)).await?.dyn_into()?;
 	let writable: FileSystemWritableFileStream = JsFuture::from(handle.create_writable()).await?.dyn_into()?;
 	let stream: WritableStream = writable.clone().unchecked_into();
@@ -270,6 +337,10 @@ async fn read_from_opfs(inner: Arc<Mutex<Inner>>, hash: ResourceHash) -> Option<
 	let actual = ResourceHash::from(bytes.as_ref());
 	if actual != hash {
 		log::error!("OPFS content-integrity failure: file {hash} hashes to {actual}");
+		// Storing the same bytes again then rewrites the file instead of trusting it
+		let mut guard = inner.lock().unwrap();
+		guard.on_disk.remove(&hash);
+		guard.corrupt.insert(hash);
 		return None;
 	}
 
@@ -295,23 +366,22 @@ fn is_not_found(error: &JsValue) -> bool {
 	error.dyn_ref::<DomException>().is_some_and(|error| error.name() == "NotFoundError")
 }
 
-fn oneshot() -> (OneshotSender, OneshotReceiver) {
-	let state = Arc::new(Mutex::new(OneshotState::default()));
+fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
+	let state = Arc::new(Mutex::new(OneshotState { value: None, waker: None }));
 	(OneshotSender { state: state.clone() }, OneshotReceiver { state })
 }
 
-#[derive(Default)]
-struct OneshotState {
-	value: Option<Option<Resource>>,
+struct OneshotState<T> {
+	value: Option<T>,
 	waker: Option<Waker>,
 }
 
-struct OneshotSender {
-	state: Arc<Mutex<OneshotState>>,
+struct OneshotSender<T> {
+	state: Arc<Mutex<OneshotState<T>>>,
 }
 
-impl OneshotSender {
-	fn send(self, value: Option<Resource>) {
+impl<T> OneshotSender<T> {
+	fn send(self, value: T) {
 		let mut guard = self.state.lock().unwrap();
 		guard.value = Some(value);
 		if let Some(waker) = guard.waker.take() {
@@ -320,12 +390,12 @@ impl OneshotSender {
 	}
 }
 
-struct OneshotReceiver {
-	state: Arc<Mutex<OneshotState>>,
+struct OneshotReceiver<T> {
+	state: Arc<Mutex<OneshotState<T>>>,
 }
 
-impl std::future::Future for OneshotReceiver {
-	type Output = Option<Resource>;
+impl<T> std::future::Future for OneshotReceiver<T> {
+	type Output = T;
 
 	fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
 		let mut guard = self.state.lock().unwrap();

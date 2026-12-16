@@ -4,20 +4,24 @@
 	import EyedropperPreview from "/src/components/floating-menus/EyedropperPreview.svelte";
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
 	import LayoutRow from "/src/components/layout/LayoutRow.svelte";
+	import DocumentPlaceholder from "/src/components/panels/DocumentPlaceholder.svelte";
 	import Graph from "/src/components/views/Graph.svelte";
 	import RemoteCursor from "/src/components/views/RemoteCursor.svelte";
 	import RulerInput from "/src/components/widgets/inputs/RulerInput.svelte";
 	import ScrollbarInput from "/src/components/widgets/inputs/ScrollbarInput.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
+	import { editingRequest } from "/src/managers/browser-tabs";
 	import type { AppWindowStore } from "/src/stores/app-window";
 	import type { DocumentStore } from "/src/stores/document";
+	import { documentLoading, finishRender } from "/src/stores/document-loading";
+	import type { PortfolioStore } from "/src/stores/portfolio";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
 	import type { MessageBody } from "/src/subscriptions-router";
 	import { fillChoiceColor, createSRgba8, sRgba8FromCSS } from "/src/utility-functions/colors";
 	import { cleanupInputField } from "/src/utility-functions/input";
 	import { textInputCleanup } from "/src/utility-functions/keyboard-entry";
-	import { setupViewportResizeObserver, hasFirstArtworkBeenReceived, markFirstArtworkReceived } from "/src/utility-functions/viewports";
+	import { setupViewportResizeObserver } from "/src/utility-functions/viewports";
 	import type { EditorWrapper, MenuDirection, MouseCursorIcon, SRGBA8 } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	let rulerHorizontal: RulerInput | undefined;
@@ -30,6 +34,10 @@
 	const appWindow = getContext<AppWindowStore>("appWindow");
 	const document = getContext<DocumentStore>("document");
 	const remoteCursors = document.remoteCursorsStore;
+	const portfolio = getContext<PortfolioStore>("portfolio");
+	$: tab = $portfolio.documents[$portfolio.activeDocumentIndex];
+	$: placeholder = tab && ($portfolio.activeState === "Locked" || $portfolio.activeState === "HeldBack");
+	$: editingError = tab && $editingRequest?.id === tab.id ? $editingRequest.error : undefined;
 
 	// Interactive text editing
 	let textInput: undefined | HTMLDivElement = undefined;
@@ -54,10 +62,20 @@
 
 	// Rendered SVG viewport data
 	let artworkSvg = "";
+	let elapsedSeconds = 0;
+	let elapsedTimer: number | undefined;
+	let elapsedSince: number | undefined;
+	$: trackElapsed($documentLoading?.began);
 
-	// Web-only "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
-	const isWeb = import.meta.env.MODE !== "native";
-	let firstArtworkReceived = hasFirstArtworkBeenReceived();
+	// Each stage of one switch updates the store, but only a new switch restarts the count
+	function trackElapsed(began: number | undefined) {
+		if (began === elapsedSince) return;
+		elapsedSince = began;
+		window.clearInterval(elapsedTimer);
+		const update = () => (elapsedSeconds = began === undefined ? 0 : Math.floor((performance.now() - began) / 1000));
+		update();
+		if (began !== undefined) elapsedTimer = window.setInterval(update, 1000);
+	}
 
 	// The canvas color around artboards, parsed once from its CSS variable
 	let outsideArtboardsBackground: SRGBA8 | undefined = undefined;
@@ -441,14 +459,14 @@
 
 		// Update rendered SVGs
 		subscriptions.subscribeFrontendMessage("UpdateDocumentArtwork", async (data) => {
+			// A frame arriving while another document is being selected or loaded belongs to the one being left
+			const rendering = $documentLoading?.id;
+			const stale = () => $documentLoading !== undefined && ($documentLoading.phase !== "rendering" || $documentLoading.id !== rendering);
+			if (stale()) return;
 			await tick();
-
-			if (!firstArtworkReceived) {
-				firstArtworkReceived = true;
-				markFirstArtworkReceived();
-			}
-
-			updateDocumentArtwork(data.svg);
+			if (stale()) return;
+			await updateDocumentArtwork(data.svg);
+			if (rendering !== undefined) finishRender(rendering);
 		});
 		subscriptions.subscribeFrontendMessage("UpdateEyedropperSamplingState", async (data) => {
 			await tick();
@@ -527,6 +545,7 @@
 	});
 
 	onDestroy(() => {
+		window.clearInterval(elapsedTimer);
 		cleanupViewportResizeObserver?.();
 		viewportResizeObserver?.disconnect();
 		removeUpdatePixelRatio?.();
@@ -547,7 +566,10 @@
 	});
 </script>
 
-<LayoutCol class="document" on:dragover={(e) => e.preventDefault()} on:drop={dropFile}>
+{#if placeholder}
+	<DocumentPlaceholder id={tab.id} name={tab.name} heldBack={$portfolio.activeState === "HeldBack"} inSession={Boolean(tab.session)} />
+{/if}
+<LayoutCol class="document" classes={{ placeholder }} inert={placeholder} on:dragover={(e) => e.preventDefault()} on:drop={dropFile}>
 	<LayoutRow class="control-bar" classes={{ "for-graph": $document.graphViewOverlayOpen }} scrollableX={true}>
 		{#if !$document.graphViewOverlayOpen}
 			<WidgetLayout layout={$document.toolOptionsLayout} layoutTarget="ToolOptions" />
@@ -672,8 +694,18 @@
 								<div bind:this={textInput} style:transform="matrix({textInputMatrix})" on:scroll={preventTextEditingScroll}></div>
 							{/if}
 						</div>
-						{#if isWeb && !["Error", "Panic"].includes($document.renderStatus)}
-							<TextLabel class="shader-compiling-overlay" italic={true} classes={{ show: !firstArtworkReceived }}>Initializing Renderer…</TextLabel>
+						{#if $documentLoading}
+							<div class="document-loading" role="status">
+								<TextLabel italic={true}>{$documentLoading.stage}</TextLabel>
+								{#if elapsedSeconds >= 5}
+									<TextLabel disabled={true}>({elapsedSeconds} seconds elapsed)</TextLabel>
+								{/if}
+							</div>
+						{/if}
+						{#if editingError && !placeholder}
+							<div class="editing-error" role="alert">
+								<TextLabel>{editingError}</TextLabel>
+							</div>
 						{/if}
 						{#if $document.renderStatus === "Partial"}
 							<div class="render-status-outline"></div>
@@ -737,6 +769,13 @@
 <style lang="scss">
 	.document {
 		height: 100%;
+
+		&.placeholder {
+			// Keep the viewport mounted for resize tracking and the next frame
+			position: absolute;
+			inset: 0;
+			visibility: hidden;
+		}
 
 		&.document.document {
 			padding-bottom: 0;
@@ -917,29 +956,29 @@
 							unicode-bidi: plaintext;
 						}
 
-						.shader-compiling-overlay {
+						.document-loading {
 							position: absolute;
 							inset: 0;
+							z-index: 2;
 							display: flex;
+							flex-direction: column;
+							gap: 8px;
 							align-items: center;
 							justify-content: center;
+							background: var(--color-2-mildblack);
+							cursor: progress;
+						}
+
+						.editing-error {
+							position: absolute;
+							top: 8px;
+							left: 50%;
+							transform: translateX(-50%);
+							z-index: 2;
+							padding: 4px 8px;
+							border-radius: 2px;
+							background: var(--color-3-darkgray);
 							pointer-events: none;
-							opacity: 0;
-							transition: opacity 0.5s ease;
-
-							&.show {
-								opacity: 1;
-								animation: shader-compiling-overlay-fade-in 0.5s ease 0.5s both;
-							}
-
-							@keyframes shader-compiling-overlay-fade-in {
-								from {
-									opacity: 0;
-								}
-								to {
-									opacity: 1;
-								}
-							}
 						}
 
 						.render-status-outline {
