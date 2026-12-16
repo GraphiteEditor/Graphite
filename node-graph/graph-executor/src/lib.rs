@@ -90,11 +90,11 @@ impl<State> Graphs<State> {
 	}
 
 	fn get(&self, graph: &GraphHandle) -> Option<&State> {
-		self.graphs.get(&*graph.0).map(|(_, state)| state)
+		self.graphs.get(&*graph.0).filter(|(handle, _)| handle.as_ptr() == Arc::as_ptr(&graph.0)).map(|(_, state)| state)
 	}
 
 	fn get_mut(&mut self, graph: &GraphHandle) -> Option<&mut State> {
-		self.graphs.get_mut(&*graph.0).map(|(_, state)| state)
+		self.graphs.get_mut(&*graph.0).filter(|(handle, _)| handle.as_ptr() == Arc::as_ptr(&graph.0)).map(|(_, state)| state)
 	}
 
 	fn release_dropped(&mut self) {

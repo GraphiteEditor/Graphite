@@ -37,19 +37,19 @@ struct Rendered {
 	click_target_layers: BTreeSet<NodeId>,
 }
 
-fn rendered(executor: &dyn GraphExecutor, graph: &graph_executor::GraphHandle) -> Option<Rendered> {
+fn rendered(executor: &dyn GraphExecutor, graph: &graph_executor::GraphHandle) -> Rendered {
 	let Ok(Poll::Final(TaggedValue::RenderOutput(RenderOutput {
 		data: RenderOutputType::Svg { svg, .. },
 		metadata,
 	}))) = executor.execute(graph, RenderConfig::default().into_context())
 	else {
-		return None;
+		panic!("the graph should render an SVG in one evaluation");
 	};
 
-	Some(Rendered {
+	Rendered {
 		svg: with_random_ids_numbered_by_appearance(&svg),
 		click_target_layers: metadata.click_targets.into_keys().collect(),
-	})
+	}
 }
 
 fn with_random_ids_numbered_by_appearance(svg: &str) -> String {
@@ -76,9 +76,9 @@ fn with_random_ids_numbered_by_appearance(svg: &str) -> String {
 	normalized
 }
 
-fn render_document(executor: &mut dyn GraphExecutor, network: NodeNetwork, overlay: &DocumentOverlay) -> Option<Rendered> {
+fn render_document(executor: &mut dyn GraphExecutor, network: NodeNetwork, overlay: &DocumentOverlay) -> Rendered {
 	let graph = executor.add_graph(Environment::Render);
-	executor.compile_document(&graph, network, overlay, &host()).ok()?;
+	executor.compile_document(&graph, network, overlay, &host()).expect("the edited demo compiles");
 	rendered(executor, &graph)
 }
 
