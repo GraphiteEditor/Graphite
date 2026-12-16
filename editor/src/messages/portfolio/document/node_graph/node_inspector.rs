@@ -139,6 +139,9 @@ pub(crate) fn input_chain(node_id: NodeId, input_index: usize, network_interface
 		if network_interface.is_layer(&chain_node_id, network_path) {
 			return Some((chain, Some(chain_node_id)));
 		}
+		if network_interface.is_variadic_extend(&chain_node_id, network_path) {
+			break;
+		}
 		// A redirect dot only bends a wire, so it gets no section, but the chain carries on through it
 		if network_interface.is_wire_part(&chain_node_id, network_path) {
 			continue;
