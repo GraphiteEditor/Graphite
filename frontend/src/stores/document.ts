@@ -1,5 +1,6 @@
 import { get, writable } from "svelte/store";
 import type { Writable } from "svelte/store";
+import { finishRender } from "/src/stores/document-loading";
 import type { SubscriptionsRouter } from "/src/subscriptions-router";
 import { createLayout } from "/src/utility-functions/layout-state.svelte";
 import { patchLayout } from "/src/utility-functions/widgets";
@@ -77,6 +78,7 @@ export function createDocumentStore(subscriptions: SubscriptionsRouter) {
 	});
 
 	subscriptions.subscribeFrontendMessage("UpdateRenderStatus", (data) => {
+		if (data.status === "Error" || data.status === "Panic") finishRender(undefined, false);
 		update((state) => {
 			state.renderStatus = data.status;
 			return state;

@@ -4,7 +4,7 @@ use crate::messages::prelude::*;
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DeferMessage {
 	SetGraphSubmissionIndex { execution_id: u64 },
-	TriggerGraphRun { execution_id: u64, document_id: DocumentId },
+	TriggerGraphRun { execution_id: u64, document_id: DocumentId, instance_id: u64 },
 	AfterGraphRun { messages: Vec<Message> },
 	TriggerNavigationReady,
 	AfterNavigationReady { messages: Vec<Message> },

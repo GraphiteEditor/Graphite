@@ -1,6 +1,6 @@
 //! Document store lifecycle: discovery, session restore, legacy/storage reconciliation, mode changes, and removal.
 
-use crate::messages::frontend::utility_types::PersistedState;
+use crate::messages::frontend::utility_types::{ActiveDocumentState, DocumentAccess, PersistedState};
 use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::EditorTestUtils;
@@ -71,6 +71,189 @@ async fn session_state_restores_order_names_and_selection() {
 }
 
 #[tokio::test]
+async fn web_restore_loads_the_selected_tab_then_only_requested_tabs() {
+	use crate::application::{DEFAULT_ENVIRONMENT, Environment, Platform};
+	let mut editor = EditorTestUtils::with_environment(Environment {
+		platform: Platform::Web,
+		..DEFAULT_ENVIRONMENT
+	});
+	let first = new_document(&mut editor, "First");
+	let second = new_document(&mut editor, "Second");
+	let active = new_document(&mut editor, "Active");
+	editor.portfolio_message_handler_mut().documents.get_mut(&second).unwrap().set_save_state(true);
+	dispatch(&mut editor, PortfolioMessage::AutoSaveDocument { document_id: second });
+	let mut state = portfolio(&editor).persisted_state_snapshot();
+	assert!(state.documents[1].is_saved);
+	// A tab list read before another tab stored newer contents still says they're saved
+	state.documents[0].is_saved = true;
+	restart(&mut editor, state);
+
+	assert_eq!(portfolio(&editor).documents.len(), 1);
+	assert_eq!(portfolio(&editor).active_document_id, Some(active));
+	let restored = portfolio(&editor).persisted_state_snapshot();
+	assert_eq!(restored.documents.iter().map(|info| info.id).collect::<Vec<_>>(), [first, second, active]);
+
+	// Closing an inactive saved tab shouldn't switch away or spend memory decoding it
+	dispatch(&mut editor, PortfolioMessage::CloseDocumentWithConfirmation { document_id: second });
+	assert_eq!(portfolio(&editor).active_document_id, Some(active));
+	assert_eq!(portfolio(&editor).documents.len(), 1);
+	assert!(!stored_ids(&editor).await.contains(&second));
+
+	// An unsaved inactive tab's dialog appears without decoding it, which only its Save button needs, going by its storage over the tab list
+	let responses = dispatch(&mut editor, PortfolioMessage::CloseDocumentWithConfirmation { document_id: first });
+	assert!(
+		responses
+			.iter()
+			.any(|message| matches!(message, FrontendMessage::DisplayDialog { title, .. } if title == "Closing Document"))
+	);
+	assert_eq!(portfolio(&editor).active_document_id, Some(active));
+	assert_eq!(portfolio(&editor).documents.len(), 1);
+	assert!(stored_ids(&editor).await.contains(&first));
+
+	let responses = dispatch(&mut editor, PortfolioMessage::SaveDocumentAfterLoading { document_id: first });
+	assert_eq!(portfolio(&editor).active_document_id, Some(first));
+	assert_eq!(portfolio(&editor).documents.len(), 2);
+	assert!(
+		responses
+			.iter()
+			.any(|message| matches!(message, FrontendMessage::TriggerSaveDocument { document_id, .. } if *document_id == first))
+	);
+}
+
+#[tokio::test]
+async fn a_document_held_back_after_a_crash_opens_only_when_asked() {
+	use crate::application::{DEFAULT_ENVIRONMENT, Environment, Platform};
+	let mut editor = EditorTestUtils::with_environment(Environment {
+		platform: Platform::Web,
+		..DEFAULT_ENVIRONMENT
+	});
+	let crashed = new_document(&mut editor, "Crashed");
+	let other = new_document(&mut editor, "Other");
+	let mut state = portfolio(&editor).persisted_state_snapshot();
+	state.current_document = Some(crashed);
+
+	dispatch(&mut editor, PortfolioMessage::DestroyAllDocuments);
+	dispatch(&mut editor, PortfolioMessage::HoldBackDocument { document_id: crashed });
+	dispatch(&mut editor, PersistentStateMessage::LoadState { state });
+	assert_eq!(portfolio(&editor).active_document_id, Some(other), "another document opens in its place");
+
+	let responses = dispatch(&mut editor, PortfolioMessage::SelectDocument { document_id: crashed });
+	let held_back = |message: &FrontendMessage| matches!(message, FrontendMessage::UpdateActiveDocument { document_id, state: ActiveDocumentState::HeldBack } if *document_id == crashed);
+	assert!(responses.iter().any(held_back));
+	assert!(portfolio(&editor).document(crashed).is_none(), "selecting it alone doesn't decode it");
+
+	dispatch(&mut editor, PortfolioMessage::OpenHeldBackDocument { document_id: crashed });
+	assert_eq!(portfolio(&editor).active_document_id, Some(crashed));
+	assert!(portfolio(&editor).document(crashed).is_some());
+}
+
+#[tokio::test]
+async fn an_unsaved_tab_closes_without_being_decoded() {
+	use crate::application::{DEFAULT_ENVIRONMENT, Environment, Platform};
+	let mut editor = EditorTestUtils::with_environment(Environment {
+		platform: Platform::Web,
+		..DEFAULT_ENVIRONMENT
+	});
+	let unsaved = new_document(&mut editor, "Unsaved");
+	let active = new_document(&mut editor, "Active");
+	let mut state = portfolio(&editor).persisted_state_snapshot();
+	state.documents[0].is_saved = false;
+	restart(&mut editor, state);
+
+	dispatch(&mut editor, PortfolioMessage::CloseDocumentWithConfirmation { document_id: unsaved });
+	dispatch(&mut editor, PortfolioMessage::CloseDocument { document_id: unsaved });
+	assert_eq!(portfolio(&editor).active_document_id, Some(active));
+	assert_eq!(portfolio(&editor).documents.len(), 1);
+	assert!(!stored_ids(&editor).await.contains(&unsaved));
+}
+
+#[tokio::test]
+async fn locked_tabs_follow_the_shared_index_without_becoming_local_documents() {
+	let mut editor = EditorTestUtils::create();
+	let local = new_document(&mut editor, "Local");
+	let mut state = portfolio(&editor).persisted_state_snapshot();
+	let mut other = state.documents[0].clone();
+	let remote = DocumentId(404);
+	other.id = remote;
+	other.name = "Remote".into();
+	other.is_saved = false;
+	state.documents.insert(0, other);
+	state.current_document = Some(remote);
+
+	let responses = dispatch(&mut editor, PortfolioMessage::SyncBrowserTabs { state: state.clone() });
+	assert!(
+		responses
+			.iter()
+			.any(|message| matches!(message, FrontendMessage::UpdateOpenDocumentsList { open_documents, locked_documents }
+		if open_documents == &state.documents && locked_documents == &[remote]))
+	);
+	assert!(!responses.iter().any(|message| matches!(message, FrontendMessage::TriggerPersistenceWriteState { .. })));
+	assert_eq!(portfolio(&editor).active_document_id, Some(local));
+	assert_eq!(portfolio(&editor).persisted_state_snapshot().documents.len(), 1);
+
+	dispatch(&mut editor, PortfolioMessage::SelectDocument { document_id: remote });
+	assert!(portfolio(&editor).active_document().is_none());
+	dispatch(&mut editor, PortfolioMessage::RenameDocument { new_name: "Wrong".into() });
+	dispatch(&mut editor, PortfolioMessage::CloseDocumentWithConfirmation { document_id: remote });
+	dispatch(&mut editor, PortfolioMessage::CloseDocument { document_id: remote });
+	dispatch(&mut editor, PortfolioMessage::AutoSaveAllDocuments);
+	assert_eq!(portfolio(&editor).active_document_id, Some(remote));
+	assert_eq!(portfolio(&editor).document(local).unwrap().name, "Local");
+	assert_eq!(stored_ids(&editor).await, [local]);
+	state.documents[0].name = "Renamed".into();
+	state.documents.reverse();
+	let responses = dispatch(&mut editor, PortfolioMessage::SyncBrowserTabs { state: state.clone() });
+	assert!(responses.iter().any(|message| matches!(message, FrontendMessage::UpdateOpenDocumentsList { open_documents, .. }
+		if open_documents[1].name == "Renamed")));
+	assert_eq!(portfolio(&editor).active_document_id, Some(remote));
+	state.documents.pop();
+	dispatch(&mut editor, PortfolioMessage::SyncBrowserTabs { state });
+	assert_eq!(portfolio(&editor).active_document_id, Some(local));
+}
+
+#[tokio::test]
+async fn handing_off_and_reclaiming_preserves_the_original_container() {
+	let mut editor = EditorTestUtils::create();
+	let id = new_document(&mut editor, "Original");
+	editor.draw_rect(0., 0., 80., 50.).await;
+	let nodes = editor.active_document().network_interface.document_network().nodes.len();
+	let manifest = editor.active_document().storage().unwrap().manifest().document_id;
+	let responses = dispatch(
+		&mut editor,
+		PortfolioMessage::ReleaseDocument {
+			document_id: id,
+			request: "transfer".into(),
+		},
+	);
+	assert!(responses.iter().any(|m| matches!(m, FrontendMessage::TriggerDocumentAccess { status: DocumentAccess::Indexing, .. })));
+	let responses = dispatch(
+		&mut editor,
+		PortfolioMessage::ReleasingDocumentIndexed {
+			document_id: id,
+			request: "transfer".into(),
+			index_written: true,
+		},
+	);
+	assert!(responses.iter().any(|m| matches!(m, FrontendMessage::TriggerDocumentAccess { status: DocumentAccess::Released, .. })));
+	assert!(portfolio(&editor).active_document().is_none());
+	assert!(portfolio(&editor).persisted_state_snapshot().documents.is_empty());
+	dispatch(&mut editor, PortfolioMessage::CloseAllDocuments);
+	assert_eq!(stored_ids(&editor).await, [id]);
+	dispatch(
+		&mut editor,
+		PortfolioMessage::ClaimDocument {
+			document_id: id,
+			request: "return".into(),
+		},
+	);
+	assert_eq!(portfolio(&editor).active_document_id, Some(id));
+	assert_eq!(editor.active_document().name, "Original");
+	assert_eq!(editor.active_document().network_interface.document_network().nodes.len(), nodes);
+	assert_eq!(editor.active_document().storage().unwrap().manifest().document_id, manifest);
+	assert_eq!(stored_ids(&editor).await, [id]);
+}
+
+#[tokio::test]
 async fn reloaded_frontend_gets_the_active_document_instead_of_the_session_state() {
 	let mut editor = EditorTestUtils::create();
 	dispatch(&mut editor, PersistentStateMessage::LoadState { state: PersistedState::default() });
@@ -82,7 +265,7 @@ async fn reloaded_frontend_gets_the_active_document_instead_of_the_session_state
 	let reads_session = responses.iter().any(|message| matches!(message, FrontendMessage::TriggerPersistenceReadState));
 	let resends_active = responses
 		.iter()
-		.any(|message| matches!(message, FrontendMessage::UpdateActiveDocument { document_id } if *document_id == active));
+		.any(|message| matches!(message, FrontendMessage::UpdateActiveDocument { document_id, state: ActiveDocumentState::Editable } if *document_id == active));
 	assert!(!reads_session);
 	assert!(resends_active);
 	assert_eq!(portfolio(&editor).active_document_id, Some(active));

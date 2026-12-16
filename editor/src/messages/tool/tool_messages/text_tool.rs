@@ -64,21 +64,38 @@ impl Default for TextOptions {
 pub enum TextToolMessage {
 	// Standard messages
 	Abort,
+	/// Ends text editing without committing the text, unlike `Abort`.
+	Discard,
 	SwitchedToAnotherTool,
 	WorkingColorChanged,
-	Overlays { context: OverlayContext },
+	Overlays {
+		context: OverlayContext,
+	},
 
 	// Tool-specific messages
 	DragStart,
 	DragStop,
 	EditSelected,
 	Interact,
-	PointerMove { center: Key, lock_ratio: Key },
-	PointerOutsideViewport { center: Key, lock_ratio: Key },
+	PointerMove {
+		center: Key,
+		lock_ratio: Key,
+	},
+	PointerOutsideViewport {
+		center: Key,
+		lock_ratio: Key,
+	},
 	SelectionChanged,
-	TextChange { new_text: String, is_left_or_right_click: bool },
-	UpdateBounds { new_text: String },
-	UpdateOptions { options: TextOptionsUpdate },
+	TextChange {
+		new_text: String,
+		is_left_or_right_click: bool,
+	},
+	UpdateBounds {
+		new_text: String,
+	},
+	UpdateOptions {
+		options: TextOptionsUpdate,
+	},
 	RefreshEditingFontData,
 }
 
@@ -439,6 +456,11 @@ impl ToolTransition for TextTool {
 			working_color_changed: Some(TextToolMessage::WorkingColorChanged.into()),
 			overlay_provider: Some(|context| TextToolMessage::Overlays { context }.into()),
 		}
+	}
+
+	// The typed text lives in the frontend's text box until it's committed, while the text node is blanked
+	fn holds_uncommitted_edit(&self) -> bool {
+		self.fsm_state == TextToolFsmState::Editing
 	}
 }
 
@@ -1113,6 +1135,10 @@ impl Fsm for TextToolFsmState {
 				responses.add(FrontendMessage::TriggerTextCommit);
 				TextToolFsmState::Editing
 			}
+			(TextToolFsmState::Editing, TextToolMessage::Discard) => {
+				tool_data.set_editing(false, fonts, responses);
+				TextToolFsmState::Ready
+			}
 			(state, TextToolMessage::Abort) => {
 				if matches!(state, TextToolFsmState::ResizingBounds | TextToolFsmState::Dragging) {
 					responses.add(DocumentMessage::AbortTransaction);
@@ -1201,6 +1227,101 @@ mod test_text_tool {
 		let hash = ResourceHash::from(data.as_ref());
 		editor.handle_message(ResourceStorageMessage::Store { data }).await;
 		editor.handle_message(FontsMessage::ResourceResolved { font: Font::default(), hash }).await;
+	}
+
+	#[tokio::test]
+	async fn a_document_with_text_being_typed_stays_in_this_window() {
+		use crate::messages::frontend::utility_types::DocumentAccess;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
+		let release = PortfolioMessage::ReleaseDocument {
+			document_id,
+			request: "transfer".into(),
+		};
+		let status = |responses: &[FrontendMessage]| {
+			responses.iter().find_map(|message| match message {
+				FrontendMessage::TriggerDocumentAccess { status, .. } => Some(*status),
+				_ => None,
+			})
+		};
+
+		// The typed text is only in the frontend's text box until it's committed, though no transaction is open
+		editor.drag_tool(ToolType::Text, 300., 300., 400., 400., ModifierKeys::empty()).await;
+		let transaction = editor.active_document().network_interface.transaction_status();
+		assert_eq!(transaction, crate::messages::portfolio::document::utility_types::network_interface::TransactionStatus::Finished);
+		let responses = editor.dispatch(release.clone());
+		assert_eq!(status(&responses), Some(DocumentAccess::Busy));
+		assert!(editor.portfolio_message_handler().documents.contains_key(&document_id));
+
+		let commit = TextToolMessage::TextChange {
+			new_text: "Text".into(),
+			is_left_or_right_click: false,
+		};
+		editor.handle_message(commit).await;
+		let responses = editor.dispatch(release);
+		assert_eq!(status(&responses), Some(DocumentAccess::Indexing));
+	}
+
+	#[tokio::test]
+	async fn text_started_on_a_read_only_copy_is_discarded_with_it() {
+		use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
+
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		provide_fonts(&mut editor).await;
+		let document_id = editor.portfolio_message_handler().active_document_id().unwrap();
+		editor.dispatch(PortfolioMessage::ReleaseDocument {
+			document_id,
+			request: "transfer".into(),
+		});
+		editor.dispatch(PortfolioMessage::ReleasingDocumentIndexed {
+			document_id,
+			request: "transfer".into(),
+			index_written: true,
+		});
+		editor.dispatch(PortfolioMessage::ViewLockedDocument { document_id });
+		assert!(editor.portfolio_message_handler().active_document().is_some(), "the read-only copy is shown");
+		editor.dispatch(ToolMessage::ActivateToolText);
+
+		let pointer = |position: f64, mouse_keys: MouseKeys| EditorPointerState {
+			editor_position: (position, position).into(),
+			mouse_keys,
+			..Default::default()
+		};
+		let modifier_keys = ModifierKeys::empty();
+		let mut responses = Vec::new();
+		for message in [
+			InputPreprocessorMessage::PointerMove {
+				editor_mouse_state: pointer(300., MouseKeys::empty()),
+				modifier_keys,
+			},
+			InputPreprocessorMessage::PointerDown {
+				editor_mouse_state: pointer(300., MouseKeys::LEFT),
+				modifier_keys,
+			},
+			InputPreprocessorMessage::PointerMove {
+				editor_mouse_state: pointer(400., MouseKeys::LEFT),
+				modifier_keys,
+			},
+			InputPreprocessorMessage::PointerUp {
+				editor_mouse_state: pointer(400., MouseKeys::empty()),
+				modifier_keys,
+			},
+		] {
+			responses.extend(editor.dispatch(message));
+		}
+
+		// A text box left open would commit its text to whichever document is active when it closes
+		let tool_data = &editor.editor.dispatcher.message_handlers.tool_message_handler.tool_state.tool_data;
+		assert!(!tool_data.active_tool().holds_uncommitted_edit());
+		let shown = responses.iter().rposition(|message| matches!(message, FrontendMessage::DisplayEditableTextbox { .. }));
+		let removed = responses.iter().rposition(|message| matches!(message, FrontendMessage::DisplayRemoveEditableTextbox));
+		assert!(shown.is_some() && removed > shown, "the text box is removed after it's shown");
+		assert!(!responses.iter().any(|message| matches!(message, FrontendMessage::TriggerTextCommit)));
+		assert!(editor.portfolio_message_handler().active_document().is_none(), "the copy is dropped");
 	}
 
 	/// The least and greatest corners of the text box of a text layer in the viewport.

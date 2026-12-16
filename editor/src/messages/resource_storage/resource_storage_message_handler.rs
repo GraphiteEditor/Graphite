@@ -1,5 +1,5 @@
 use crate::messages::prelude::*;
-use graph_craft::application_io::resource::{LoadResource, ResourceFuture, ResourceHash, ResourceStorage};
+use graph_craft::application_io::resource::{FlushFuture, LoadResource, ResourceFuture, ResourceHash, ResourceStorage};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -34,6 +34,10 @@ impl ResourceStorage for ResourcesHandle {
 
 	fn garbage_collect(&self, used: &[ResourceHash]) {
 		self.inner.garbage_collect(used)
+	}
+
+	fn flush(&self) -> FlushFuture<'_> {
+		self.inner.flush()
 	}
 }
 

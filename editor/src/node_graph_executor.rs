@@ -171,6 +171,8 @@ enum ExportTarget {
 #[derive(Debug, Clone)]
 struct ExecutionContext {
 	document_id: DocumentId,
+	/// The document handler the render was asked for, which a read-only copy and the document replacing it don't share.
+	instance_id: u64,
 	/// The view the render was asked for, which the footprints it reports back are measured in.
 	document_to_viewport: DAffine2,
 	// TODO: Eventually remove this document upgrade code
@@ -187,6 +189,8 @@ struct ExecutionContext {
 #[derive(Debug, Clone)]
 struct GradientMigration {
 	document_id: DocumentId,
+	/// The handler being migrated, since a read-only copy and the document replacing it share a document ID.
+	instance_id: u64,
 	remaining: VecDeque<(Vec<NodeId>, NodeId, graphic_types::migrations::legacy::LegacyGradient)>,
 	resolution: UVec2,
 	scale: f64,
@@ -396,6 +400,7 @@ impl NodeGraphExecutor {
 			execution_id,
 			ExecutionContext {
 				document_id,
+				instance_id: document.instance_id,
 				document_to_viewport: viewport.transform,
 				measure_fill: None,
 			},
@@ -463,6 +468,7 @@ impl NodeGraphExecutor {
 			execution_id,
 			ExecutionContext {
 				document_id,
+				instance_id: document.instance_id,
 				document_to_viewport: viewport.transform,
 				measure_fill: None,
 			},
@@ -519,8 +525,12 @@ impl NodeGraphExecutor {
 	/// Applies the graph runtime's responses to the active document, giving back the layers whose thumbnails the runtime dropped meanwhile.
 	pub fn poll_node_graph_evaluation(&mut self, document: &mut DocumentMessageHandler, document_id: DocumentId, responses: &mut VecDeque<Message>) -> Vec<NodeId> {
 		// TODO: Eventually remove this document upgrade code
-		// A gradient migration belongs to one document; if the active document changed away from it, cancel so its stale in-flight response is ignored and revisiting restarts a fresh pass
-		if self.gradient_migration.as_ref().is_some_and(|migration| migration.document_id != document_id) {
+		// A gradient migration belongs to one document handler. If the active one changed, cancel so its stale in-flight response is ignored and revisiting restarts a fresh pass.
+		if self
+			.gradient_migration
+			.as_ref()
+			.is_some_and(|migration| migration.document_id != document_id || migration.instance_id != document.instance_id)
+		{
 			self.cancel_gradient_migration();
 		}
 
@@ -562,16 +572,18 @@ impl NodeGraphExecutor {
 						continue;
 					};
 
-					// Only from the active document's own renders, and before their thumbnails arrive, since the runtime dropped these before rendering them
-					if execution_context.document_id == document_id {
-						document.layers_in_view.forget_thumbnails(&dropped_thumbnails, responses);
+					// A late frame of another document, or of a handler this one replaced, mustn't replace its artwork or click targets,
+					// and actions deferred until that graph ran wait until their document is active again, since they act on the active one
+					if execution_context.document_id != document_id || execution_context.instance_id != document.instance_id {
+						continue;
 					}
+					document.layers_in_view.forget_thumbnails(&dropped_thumbnails, responses);
 
 					// TODO: Eventually remove this document upgrade code
 					// Gradient-migration measurement runs only read back the fill's evaluated geometry; they never render to the artwork.
 					// Apply only to the active document's in-progress migration, dropping responses left over from a document switch.
 					if let Some(bake_target) = execution_context.measure_fill {
-						if execution_context.document_id == document_id && self.gradient_migration.as_ref().is_some_and(|migration| migration.document_id == document_id) {
+						if self.gradient_migration.as_ref().is_some_and(|migration| migration.document_id == document_id) {
 							let measured = observations.remove(&ObservationKey::FillMeasurement);
 							let inspect_result = matches!(result, ExecutionResult::Value(_) | ExecutionResult::Partial(_) | ExecutionResult::Fallback(..))
 								.then_some(measured)
@@ -688,12 +700,7 @@ impl NodeGraphExecutor {
 					// Thumbnails reach the frontend only for the layers it shows in view
 					for response in existing_responses {
 						match LayersInView::thumbnail_layer(&response) {
-							Some(layer) => {
-								// A render finishing after a switch to another document has thumbnails of the previous one's layers
-								if execution_context.document_id == document_id {
-									document.layers_in_view.receive_thumbnail(layer, response, responses);
-								}
-							}
+							Some(layer) => document.layers_in_view.receive_thumbnail(layer, response, responses),
 							None => responses.add(response),
 						}
 					}
@@ -705,6 +712,7 @@ impl NodeGraphExecutor {
 					responses.add(DeferMessage::TriggerGraphRun {
 						execution_id,
 						document_id: execution_context.document_id,
+						instance_id: execution_context.instance_id,
 					});
 
 					// Update the Data panel on the frontend using the value of the inspect result.
@@ -807,7 +815,7 @@ impl NodeGraphExecutor {
 
 		match &self.gradient_migration {
 			// Already running for this document
-			Some(migration) if migration.document_id == document_id => return true,
+			Some(migration) if migration.document_id == document_id && migration.instance_id == document.instance_id => return true,
 			// A different document's migration is in progress; cancel it so this one can run (the other restarts when revisited)
 			Some(_) => self.gradient_migration = None,
 			None => {}
@@ -821,6 +829,7 @@ impl NodeGraphExecutor {
 
 		self.gradient_migration = Some(GradientMigration {
 			document_id,
+			instance_id: document.instance_id,
 			remaining,
 			resolution,
 			scale,
@@ -930,6 +939,7 @@ impl NodeGraphExecutor {
 			execution_id,
 			ExecutionContext {
 				document_id,
+				instance_id: document.instance_id,
 				document_to_viewport: viewport.transform,
 				measure_fill: Some((network_path, fill_node_id, gradient)),
 			},

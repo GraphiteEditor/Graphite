@@ -70,6 +70,16 @@ pub struct FutureMessageHandler {
 }
 
 impl FutureMessageHandler {
+	/// Report intermediate progress through the same queue and wakeup as the final result.
+	pub(crate) fn sender(&self) -> impl Fn(Message) + WasmNotSend + 'static {
+		let results = self.results_sender.clone();
+		let wake = self.wake.clone();
+		move |message| {
+			let _ = results.unbounded_send(message);
+			wake();
+		}
+	}
+
 	pub fn new(spawner: Spawner, wake: Wake) -> Self {
 		let (results_sender, results_receiver) = unbounded();
 		Self {
@@ -92,13 +102,8 @@ impl MessageHandler<FutureMessage, ()> for FutureMessageHandler {
 	fn process_message(&mut self, message: FutureMessage, responses: &mut VecDeque<Message>, _context: ()) {
 		match message {
 			FutureMessage::Await { future } => {
-				let results = self.results_sender.clone();
-				let wake = self.wake.clone();
-				self.spawner.spawn(Box::pin(async move {
-					let message = future.await;
-					let _ = results.unbounded_send(message);
-					wake();
-				}));
+				let send = self.sender();
+				self.spawner.spawn(Box::pin(async move { send(future.await) }));
 			}
 			FutureMessage::Drain => {
 				while let Ok(message) = self.results_receiver.try_recv() {

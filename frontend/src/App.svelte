@@ -14,11 +14,13 @@
 	let editor: EditorWrapper | undefined = undefined;
 	// Why the editor couldn't start, such as the browser lacking the GPU support it renders with
 	let startupError: string | undefined = undefined;
+	let startupStage = "Loading editor…";
 
 	onMount(async () => {
 		try {
 			// Initialize the editor wrapper
 			const wrapper = await initWasm();
+			startupStage = "Starting editor…";
 
 			// Register the service worker, except in dev mode and native builds
 			if (!import.meta.env.DEV && import.meta.env.MODE !== "native" && "serviceWorker" in navigator) registerServiceWorker();
@@ -33,13 +35,18 @@
 			// Create the editor and subscriptions router
 			const randomSeed = BigInt(Math.floor(Math.random() * Number.MAX_SAFE_INTEGER));
 			subscriptions = createSubscriptionsRouter();
+			if (import.meta.env.MODE !== "native") {
+				startupStage = "Initializing graphics and compiling shaders…";
+				// Present the stage before WebGL pipeline creation can block the main thread
+				await new Promise<void>((resolve) => setTimeout(resolve, 16));
+			}
 			editor = await EditorWrapper.create(operatingSystem(), randomSeed, (messageType: MessageName, messageData: FrontendMessage) => {
 				subscriptions?.handleFrontendMessage(messageType, messageData);
 			});
 		} catch (error) {
 			// eslint-disable-next-line no-console
 			console.error(error);
-			startupError = error instanceof Error ? error.message : String(error);
+			startupError = `${startupStage} ${error instanceof Error ? error.message : String(error)}`;
 			return;
 		}
 
@@ -59,6 +66,8 @@
 	</div>
 {:else if subscriptions !== undefined && editor !== undefined}
 	<Editor {subscriptions} {editor} />
+{:else if import.meta.env.MODE !== "native"}
+	<div class="startup-stage" role="status">{startupStage}</div>
 {/if}
 
 <style lang="scss">
@@ -66,6 +75,14 @@
 	body:has(.main-window, .startup-error)::before,
 	body:has(.main-window, .startup-error)::after {
 		content: none !important;
+	}
+
+	.startup-stage {
+		position: absolute;
+		inset: calc(50% + 84px) 0 auto;
+		text-align: center;
+		color: #ddd;
+		font: 14px sans-serif;
 	}
 
 	.startup-error {

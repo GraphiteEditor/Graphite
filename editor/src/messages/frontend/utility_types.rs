@@ -53,6 +53,45 @@ pub enum MouseCursorIcon {
 	Rotate,
 }
 
+/// How the active tab's document can be shown.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ActiveDocumentState {
+	/// Loaded and editable in this browser tab.
+	Editable,
+	/// Being decoded from its storage.
+	Loading,
+	/// Another browser tab owns it, and a copy is being decoded so it can be shown here.
+	LoadingReadOnly,
+	/// A copy of a document another browser tab owns, shown until the first edit moves the document here.
+	ReadOnly,
+	/// Another browser tab owns it, and no copy of it is shown.
+	Locked,
+	/// Left unopened because the editor stopped while opening it last time, until it's opened on purpose.
+	HeldBack,
+}
+
+/// A step in moving a document between browser tabs, which the frontend coordinates.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentAccess {
+	/// A read-only copy was edited, so the document is to be requested from the tab that owns it.
+	Edit,
+	/// This tab now owns the document.
+	Acquired,
+	/// Another tab owns it, which can be asked to hand it over.
+	Held,
+	/// No tab can hand it over, such as one that was closed meanwhile.
+	Unavailable,
+	/// The owner wrote the tab list to hand it over, and continues once the frontend confirms the write.
+	Indexing,
+	/// The owner handed it over.
+	Released,
+	/// The owner keeps it for now.
+	Busy,
+}
+
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RenderStatus {

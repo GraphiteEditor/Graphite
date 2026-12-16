@@ -263,6 +263,11 @@ impl ResourceMessageHandler {
 		self.registry.unresolved().any(|info| !self.failed_resolves.contains(&info.id))
 	}
 
+	/// Whether any resource is still being resolved, including a retry of one that failed before.
+	pub fn resolving_resources(&self) -> bool {
+		self.awaiting_resources() || !self.pending_resolves.is_empty()
+	}
+
 	pub fn resolved_hash(&self) -> u64 {
 		self.registry.resolved().fold(0, |sum, info| {
 			let mut hasher = DefaultHasher::new();

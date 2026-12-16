@@ -7,6 +7,7 @@ use std::fmt::Write;
 
 /// A dialog for confirming the closing of all documents viewable via `File -> Close All` in the menu bar.
 pub struct CloseAllDocumentsDialog {
+	pub unsaved_document_ids: Vec<DocumentId>,
 	pub unsaved_document_names: Vec<String>,
 }
 
@@ -15,13 +16,14 @@ impl DialogLayoutHolder for CloseAllDocumentsDialog {
 	const TITLE: &'static str = "Closing All Documents";
 
 	fn layout_buttons(&self) -> Layout {
+		let confirmed = self.unsaved_document_ids.clone();
 		let widgets = vec![
 			TextButton::new("Discard All")
 				.emphasized(true)
 				.tooltip_description("Closes every open document without saving, losing the unsaved changes listed here.")
-				.on_update(|_| {
+				.on_update(move |_| {
 					DialogMessage::CloseAndThen {
-						followups: vec![PortfolioMessage::CloseAllDocuments.into()],
+						followups: vec![PortfolioMessage::DiscardAllDocuments { confirmed: confirmed.clone() }.into()],
 					}
 					.into()
 				})

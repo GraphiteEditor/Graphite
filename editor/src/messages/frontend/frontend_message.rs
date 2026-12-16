@@ -1,5 +1,5 @@
 use super::IconName;
-use super::utility_types::{MouseCursorIcon, PersistedState, RenderStatus};
+use super::utility_types::{ActiveDocumentState, DocumentAccess, MouseCursorIcon, PersistedState, RenderStatus};
 use crate::messages::app_window::app_window_message_handler::AppWindowPlatform;
 use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter, RasterizedImage};
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
@@ -134,6 +134,17 @@ pub enum FrontendMessage {
 
 	// Update prefix: give the frontend a new value or state for it to use
 	UpdateActiveDocument {
+		#[serde(rename = "documentId")]
+		document_id: DocumentId,
+		state: ActiveDocumentState,
+	},
+	UpdateDocumentLoadProgress {
+		#[serde(rename = "documentId")]
+		document_id: DocumentId,
+		stage: String,
+	},
+	/// A document finished decoding, successfully or not, whether or not it's shown.
+	UpdateDocumentDecoded {
 		#[serde(rename = "documentId")]
 		document_id: DocumentId,
 	},
@@ -273,6 +284,14 @@ pub enum FrontendMessage {
 	UpdateOpenDocumentsList {
 		#[serde(rename = "openDocuments")]
 		open_documents: Vec<DocumentInfo>,
+		#[serde(rename = "lockedDocuments")]
+		locked_documents: Vec<DocumentId>,
+	},
+	TriggerDocumentAccess {
+		#[serde(rename = "documentId")]
+		document_id: DocumentId,
+		request: String,
+		status: DocumentAccess,
 	},
 	UpdatePlatform {
 		platform: AppWindowPlatform,

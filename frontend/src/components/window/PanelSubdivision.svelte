@@ -3,6 +3,9 @@
 	import LayoutCol from "/src/components/layout/LayoutCol.svelte";
 	import LayoutRow from "/src/components/layout/LayoutRow.svelte";
 	import Panel from "/src/components/window/Panel.svelte";
+	import { retrySelectedTab } from "/src/managers/browser-tabs";
+	import { moveBrowserTab } from "/src/managers/persistence";
+	import { documentLoading } from "/src/stores/document-loading";
 	import type { PortfolioStore } from "/src/stores/portfolio";
 	import type { DockingSplitDirection, DocumentInfo, EditorWrapper, PanelGroupState, PanelLayoutSubdivision, PanelType } from "/wrapper/pkg/graphite_wasm_wrapper";
 
@@ -14,6 +17,7 @@
 
 	const editor = getContext<EditorWrapper>("editor");
 	const portfolio = getContext<PortfolioStore>("portfolio");
+	$: requestedTab = $portfolio.documents.findIndex((doc) => doc.id === $documentLoading?.id);
 
 	export let subdivision: PanelLayoutSubdivision | undefined;
 	export let depth: number;
@@ -38,7 +42,13 @@
 	}
 	// Reactive array of resolved sizes (merging backend defaults with local overrides)
 	$: resolvedSizes = subdivision && "Split" in subdivision ? subdivision.Split.children.map((child, index) => sizeOverrides[index] ?? child.size) : [];
-	$: documentTabLabels = $portfolio.documents.map((doc: DocumentInfo) => ({ name: doc.name, unsaved: !doc.is_saved, session: doc.session ?? undefined }));
+	$: documentTabLabels = $portfolio.documents.map((doc: DocumentInfo) => ({
+		name: doc.name,
+		unsaved: !doc.is_saved,
+		session: doc.session ?? undefined,
+		locked: $portfolio.lockedDocuments.has(doc.id),
+		tooltipLabel: $portfolio.lockedDocuments.has(doc.id) ? "Read-only in this browser tab" : undefined,
+	}));
 
 	onDestroy(() => {
 		activeResizeCleanup?.();
@@ -198,10 +208,24 @@
 			tabMinWidths={true}
 			tabLabels={documentTabLabels}
 			emptySpaceAction={() => editor.newDocumentDialog()}
-			clickAction={(tabIndex) => editor.selectDocument($portfolio.documents[tabIndex].id)}
-			closeAction={(tabIndex) => editor.closeDocumentWithConfirmation($portfolio.documents[tabIndex].id)}
-			reorderAction={(oldIndex, newIndex) => editor.reorderDocument($portfolio.documents[oldIndex].id, newIndex)}
+			clickAction={(tabIndex) => {
+				const id = $portfolio.documents[tabIndex].id;
+				if (tabIndex === $portfolio.activeDocumentIndex && $portfolio.lockedDocuments.has(id)) retrySelectedTab();
+				portfolio.selectTab(id);
+			}}
+			closeAction={(tabIndex) => {
+				const id = $portfolio.documents[tabIndex].id;
+				if (!$portfolio.lockedDocuments.has(id)) editor.closeDocumentWithConfirmation(id);
+			}}
+			reorderAction={(oldIndex, newIndex) => {
+				const order = $portfolio.documents.map((doc) => doc.id);
+				const [id] = order.splice(oldIndex, 1);
+				order.splice(newIndex, 0, id);
+				editor.reorderDocument(id, newIndex);
+				moveBrowserTab(id, order[order.indexOf(id) + 1]);
+			}}
 			renameAction={(tabIndex, newName) => {
+				if ($portfolio.lockedDocuments.has($portfolio.documents[tabIndex].id)) return;
 				// Ensure the target document is the active one before renaming, since `RenameDocument` operates on the active document
 				editor.selectDocument($portfolio.documents[tabIndex].id);
 				editor.renameDocument(newName);
@@ -211,7 +235,7 @@
 				editor.selectDocument($portfolio.documents[tabIndex].id);
 				editor.focusPanel("Collaboration");
 			}}
-			tabActiveIndex={$portfolio.activeDocumentIndex}
+			tabActiveIndex={requestedTab < 0 ? $portfolio.activeDocumentIndex : requestedTab}
 			groupDropAction={groupDrop}
 			splitDropAction={splitDrop}
 		/>

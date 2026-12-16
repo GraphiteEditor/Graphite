@@ -14,11 +14,17 @@ pub use opfs::OpfsResourceStorage;
 #[derive(Debug, Default)]
 pub struct HashMapResourceStorage {
 	resources: Mutex<HashMap<ResourceHash, Resource>>,
+	/// Whether this stands in for unavailable browser storage, so its contents are lost with the page and never reported as stored.
+	volatile: bool,
 }
 
 impl HashMapResourceStorage {
 	pub fn new() -> Self {
 		Self::default()
+	}
+
+	pub fn volatile() -> Self {
+		Self { volatile: true, ..Self::default() }
 	}
 }
 
@@ -43,5 +49,10 @@ impl ResourceStorage for HashMapResourceStorage {
 	fn garbage_collect(&self, used: &[ResourceHash]) {
 		let used_set: std::collections::HashSet<&ResourceHash> = used.iter().collect();
 		self.resources.lock().unwrap().retain(|hash, _| used_set.contains(hash));
+	}
+
+	fn flush(&self) -> FlushFuture<'_> {
+		let stored = !self.volatile;
+		Box::pin(async move { stored })
 	}
 }
