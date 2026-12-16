@@ -15205,3 +15205,72 @@ fn bevels_zoomed_far_in_light_their_slopes_smoothly() {
 		}
 	}
 }
+
+/// A curved slope contour shapes the slope its style lights, so its ridge lands along that slope rather than across twice its width.
+/// The shader maps the contour over the band `slope_band` gives and maps the result back across it, which these heights pin by where the ridge falls.
+#[test]
+fn curved_slope_contours_put_the_ridge_on_the_slope_the_style_lights() {
+	use core_types::Color as GraphicColor;
+	use core_types::transfer_curve::TransferCurve;
+	use glam::DVec2;
+	use graphic_types::{BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Graphic};
+
+	let render = UVec2::new(256, 256);
+	let (min, max) = (64., 192.);
+	let size = 20.;
+	// A cone, rising to its peak halfway along the contour and back down, so the surface's ridge marks where an input of 0.5 lands on the slope
+	let cone = TransferCurve::new(vec![DVec2::ZERO, DVec2::new(0.5, 1.), DVec2::X]);
+
+	// A chisel's height runs straight across its slope, so the ridge's place along it follows from the contour's input alone
+	let bevel = |style| EffectOperation::BevelAndEmboss {
+		style,
+		technique: BevelTechnique::ChiselHard,
+		depth: 100.,
+		direction: BevelDirection::Up,
+		size,
+		soften: 0.,
+		// Lit from the left along the surface, so the cone's near half takes the highlight and its far half the shadow, with the ridge between them
+		angle: 180.,
+		altitude: 10.,
+		highlight_color: GraphicColor::from_rgbaf32_unchecked(1., 1., 1., 1.),
+		highlight_blend_mode: BlendMode::Normal,
+		shadow_color: GraphicColor::from_rgbaf32_unchecked(0., 0., 0., 1.),
+		shadow_blend_mode: BlendMode::Normal,
+		gloss_contour: TransferCurve::default(),
+		gloss_antialiased: false,
+		slope_contour: cone.clone(),
+		slope_antialiased: false,
+		slope_range: 100.,
+		texture: Graphic::default(),
+		texture_depth: 100.,
+	};
+
+	// Where the highlight gives way to the shadow along a row through the square, over the gray the bevel's outer slope is lit against
+	let ridge_along = |style| -> Option<f64> {
+		let pixels = render_square_over_backdrop(vec![bevel(style)], 1., 1., BlendMode::Normal, Some(Color::from_rgb8(128, 128, 128)), Color::WHITE, min, max, render)?;
+		let lumas: Vec<i32> = (min as u32 - size as u32 - 4..=min as u32 + size as u32 + 4)
+			.map(|x| {
+				let [red, green, blue, _] = pixel(&pixels, render, x, 128);
+				(red as i32 + green as i32 + blue as i32) / 3
+			})
+			.collect();
+		let fall = lumas.windows(2).enumerate().max_by_key(|(_, pair)| pair[0] - pair[1]).map(|(at, _)| at)?;
+		Some(min - size - 4. + fall as f64 + 1.)
+	};
+
+	// An inner bevel's slope lies inside the edge, so its ridge sits a half span within it, where before the contour spanned twice the slope and left the ridge at the edge
+	let Some(inner) = ridge_along(BevelStyle::InnerBevel) else { return };
+	assert!(
+		(inner - (min + size / 2.)).abs() <= 2.,
+		"an inner bevel's ridge should sit along its slope near {}, not at {inner}",
+		min + size / 2.
+	);
+
+	// An outer bevel's lies outside it, a half span out
+	let Some(outer) = ridge_along(BevelStyle::OuterBevel) else { return };
+	assert!(
+		(outer - (min - size / 2.)).abs() <= 2.,
+		"an outer bevel's ridge should sit along its slope near {}, not at {outer}",
+		min - size / 2.
+	);
+}
