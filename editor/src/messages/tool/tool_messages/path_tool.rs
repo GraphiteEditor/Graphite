@@ -4876,6 +4876,7 @@ mod test_path_tool {
 				key: Key::Tab,
 				key_repeat: true,
 				modifier_keys: ModifierKeys::empty(),
+				time: None,
 			})
 			.await;
 		assert_eq!(selected_points(&editor), swapped, "a repeat of the held Tab shouldn't swap the handles again");

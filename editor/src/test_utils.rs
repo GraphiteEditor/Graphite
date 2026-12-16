@@ -282,12 +282,24 @@ impl EditorTestUtils {
 	/// Puts a key down and leaves it held until `key_up`.
 	pub async fn key_down(&mut self, key: Key, modifier_keys: ModifierKeys) {
 		let key_repeat = false;
-		self.handle_message(InputPreprocessorMessage::KeyDown { key, modifier_keys, key_repeat }).await;
+		self.handle_message(InputPreprocessorMessage::KeyDown {
+			key,
+			modifier_keys,
+			key_repeat,
+			time: None,
+		})
+		.await;
 	}
 
 	pub async fn key_up(&mut self, key: Key, modifier_keys: ModifierKeys) {
 		let key_repeat = false;
-		self.handle_message(InputPreprocessorMessage::KeyUp { key, modifier_keys, key_repeat }).await;
+		self.handle_message(InputPreprocessorMessage::KeyUp {
+			key,
+			modifier_keys,
+			key_repeat,
+			time: None,
+		})
+		.await;
 	}
 
 	/// Sets the clock to a time in milliseconds and runs one animation frame, as the frontend does on each `requestAnimationFrame`.

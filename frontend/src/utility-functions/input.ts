@@ -71,6 +71,11 @@ export async function shouldRedirectKeyboardEventToBackend(e: KeyboardEvent, dia
 	return true;
 }
 
+// On desktop, viewport pointer events reach the editor natively, timed on another clock, so key events are left untimed
+function keyEventTime(e: KeyboardEvent): number | undefined {
+	return import.meta.env.MODE === "native" ? undefined : e.timeStamp;
+}
+
 export async function onKeyDown(e: KeyboardEvent, editor: EditorWrapper, dialogStore: DialogStore) {
 	// Before any waiting, while the browser can still be kept from moving the focus through the page's elements
 	if (e.key === "Tab") {
@@ -86,7 +91,7 @@ export async function onKeyDown(e: KeyboardEvent, editor: EditorWrapper, dialogS
 	if (await shouldRedirectKeyboardEventToBackend(e, dialogStore)) {
 		e.preventDefault();
 		const modifiers = makeKeyboardModifiersBitfield(e);
-		editor.onKeyDown(key, modifiers, e.repeat);
+		editor.onKeyDown(key, modifiers, e.repeat, keyEventTime(e));
 		return;
 	}
 
@@ -104,7 +109,7 @@ export async function onKeyUp(e: KeyboardEvent, editor: EditorWrapper, dialogSto
 	if (await shouldRedirectKeyboardEventToBackend(e, dialogStore)) {
 		e.preventDefault();
 		const modifiers = makeKeyboardModifiersBitfield(e);
-		editor.onKeyUp(key, modifiers, e.repeat);
+		editor.onKeyUp(key, modifiers, e.repeat, keyEventTime(e));
 	}
 }
 
@@ -129,7 +134,7 @@ export function onPointerMove(e: PointerEvent, editor: EditorWrapper) {
 	if (!viewportPointerInteractionOngoing && inFloatingMenu) return;
 
 	const modifiers = makeKeyboardModifiersBitfield(e);
-	if (detectShake(e)) editor.onMouseShake(e.clientX, e.clientY, e.buttons, modifiers);
+	if (detectShake(e)) editor.onMouseShake(e.clientX, e.clientY, e.buttons, modifiers, e.timeStamp);
 
 	const coalesced = e.pointerType === "pen" && typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
 	const samples = coalesced.length > 0 ? coalesced : [e];
@@ -209,7 +214,7 @@ export function onPotentialDoubleClick(e: MouseEvent, editor: EditorWrapper) {
 	if (e.button === BUTTON_FORWARD) buttons = 16; // Forward
 
 	const modifiers = makeKeyboardModifiersBitfield(e);
-	editor.onDoubleClick(e.clientX, e.clientY, buttons, modifiers);
+	editor.onDoubleClick(e.clientX, e.clientY, buttons, modifiers, e.timeStamp);
 }
 
 export function onMouseDown(e: MouseEvent) {
@@ -250,7 +255,7 @@ export function onWheelScroll(e: WheelEvent, editor: EditorWrapper) {
 	if (isTargetingCanvas) {
 		e.preventDefault();
 		const modifiers = makeKeyboardModifiersBitfield(e);
-		editor.onWheelScroll(e.clientX, e.clientY, e.buttons, e.deltaX, e.deltaY, e.deltaZ, modifiers);
+		editor.onWheelScroll(e.clientX, e.clientY, e.buttons, e.deltaX, e.deltaY, e.deltaZ, modifiers, e.timeStamp);
 	}
 }
 
