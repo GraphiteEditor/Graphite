@@ -3132,3 +3132,50 @@ fn endless_layers_clip_to_the_shape_beneath_them() {
 		}
 	}
 }
+
+#[test]
+fn a_wide_bevel_is_lit_smoothly_across_its_slope() {
+	use core_types::Color as GraphicColor;
+	use core_types::blending::BlendMode;
+	use glam::DVec2;
+	use graphic_types::{BevelDirection, BevelStyle, EffectOperation};
+
+	// So wide that the blur softening its height runs on the image halved several times, whose slope the light follows
+	let bevel = EffectOperation::BevelAndEmboss {
+		style: BevelStyle::InnerBevel,
+		technique: Default::default(),
+		depth: 100.,
+		direction: BevelDirection::Up,
+		size: 400.,
+		soften: 0.,
+		angle: 120.,
+		altitude: 30.,
+		highlight_color: GraphicColor::WHITE,
+		highlight_blend_mode: BlendMode::Normal,
+		shadow_color: GraphicColor::BLACK,
+		shadow_blend_mode: BlendMode::Normal,
+		texture: Default::default(),
+		texture_depth: 100.,
+		slope_range: 100.,
+		gloss_antialiased: false,
+		slope_antialiased: false,
+		gloss_contour: Default::default(),
+		slope_contour: Default::default(),
+	};
+	let size = UVec2::new(800, 800);
+	let zoom = 1.14;
+	let view = DAffine2::from_translation(DVec2::splat(400. - 300. * zoom)) * DAffine2::from_scale(DVec2::splat(zoom));
+
+	for (name, effects) in [("alone", vec![bevel.clone()]), ("after a wide glow", vec![outer_glow(GraphicColor::RED, 0., 400.), bevel])] {
+		let Some(pixels) = render_square_with_effects_in_view(effects, 1., 0., 600., size, view) else {
+			return;
+		};
+
+		// Across the shadowed slope, the light changes smoothly from pixel to pixel rather than stepping at the halved image's texels
+		for y in [450, 550, 650] {
+			let row: Vec<i32> = (450..700).map(|x| pixel(&pixels, size, x, y)[0] as i32).collect();
+			let roughest = row.windows(3).map(|three| (three[0] - 2 * three[1] + three[2]).abs()).max().unwrap();
+			assert!(roughest <= 2, "the bevel {name} is lit in steps along row {y}: {row:?}");
+		}
+	}
+}

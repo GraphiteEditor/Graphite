@@ -138,8 +138,9 @@ fn unplaced_input(raster: &Raster<GPU>) -> Vec<RasterKernelInput<'_>> {
 
 /// Blurs `raster` with a Gaussian of standard deviation `radius`, or a box of half width `radius`, in pixels, reading and writing its colors in `space`.
 ///
-/// Each pass sums premultiplied colors into a [`FILTERABLE_FORMAT`] intermediate, and a kernel reaching past [`MAX_BLUR_REACH`] runs on the image halved
-/// until it fits, weighing each halved texel by how much of the image it covers, then is scaled back up bilinearly.
+/// Each pass sums premultiplied colors into an intermediate of the raster format, and a kernel reaching past [`MAX_BLUR_REACH`] runs on the image halved
+/// until it fits, weighing each halved texel by how much of the image it covers, then is scaled back up along a Catmull-Rom spline.
+/// Both keep the full precision and a slope changing smoothly across the halved texels, which what's lit by the slope of a wide blur, like a bevel, shows.
 pub fn blur_raster(raster: &Raster<GPU>, radius: f64, box_blur: bool, space: BlurSpace, pipeline: &WgpuPipelineCache) -> Result<Raster<GPU>, NodeError> {
 	blur_raster_shaped(raster, radius, BlurShape::of_box(box_blur), space, pipeline)
 }
@@ -166,7 +167,7 @@ pub fn blur_raster_shaped(raster: &Raster<GPU>, radius: f64, shape: BlurShape, s
 			scale: 1 << (level - 1),
 			full_size,
 		};
-		source = run_raster_kernel_with_format(&kernel, unplaced_input(&source), level_size(level), FILTERABLE_FORMAT, pipeline)?;
+		source = run_raster_kernel_with_format(&kernel, unplaced_input(&source), level_size(level), raster_format(pipeline), pipeline)?;
 	}
 
 	let (radius, reach) = blur_extent(radius, shape, 1 << levels);
@@ -178,11 +179,11 @@ pub fn blur_raster_shaped(raster: &Raster<GPU>, radius: f64, shape: BlurShape, s
 		scale: 1 << levels,
 		full_size,
 	};
-	let horizontal = run_raster_kernel_with_format(&BlurHorizontal(pass.clone()), unplaced_input(&source), level_size(levels), FILTERABLE_FORMAT, pipeline)?;
+	let horizontal = run_raster_kernel_with_format(&BlurHorizontal(pass.clone()), unplaced_input(&source), level_size(levels), raster_format(pipeline), pipeline)?;
 	if levels == 0 {
 		return run_raster_kernel(&BlurVertical(pass), unplaced_input(&horizontal), size, pipeline);
 	}
-	let vertical = run_raster_kernel_with_format(&BlurVertical(pass), unplaced_input(&horizontal), level_size(levels), FILTERABLE_FORMAT, pipeline)?;
+	let vertical = run_raster_kernel_with_format(&BlurVertical(pass), unplaced_input(&horizontal), level_size(levels), raster_format(pipeline), pipeline)?;
 
 	let upsample = BlurUpsample { scale: (1 << levels) as f32, space };
 	run_raster_kernel(&upsample, unplaced_input(&vertical), size, pipeline)

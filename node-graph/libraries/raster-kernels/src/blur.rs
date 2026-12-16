@@ -136,7 +136,6 @@ impl ToGpuParams for BlurVertical {
 
 impl RasterKernel for BlurVertical {
 	const INPUTS: usize = 1;
-	const FILTERED: bool = true;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(concat!(include_str!("wgsl/blur.wgsl"), include_str!("wgsl/blur_vertical.wgsl")))
 	}
@@ -152,7 +151,6 @@ gpu_params! {
 
 impl RasterKernel for BlurUpsample {
 	const INPUTS: usize = 1;
-	const FILTERED: bool = true;
 	fn wgsl() -> Wgsl {
 		Wgsl::function(concat!(include_str!("wgsl/blur.wgsl"), include_str!("wgsl/blur_upsample.wgsl")))
 	}

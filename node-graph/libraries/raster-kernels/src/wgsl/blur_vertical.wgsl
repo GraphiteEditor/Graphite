@@ -19,10 +19,9 @@ fn blur_side(coord: vec2<i32>, direction: i32, taps: i32) -> BlurSum {
 			break;
 		}
 		let far_weight = blur_tap_weight(coord, direction * (near + 1));
-		let weight = near_weight + far_weight;
-		let offset = f32(near) + far_weight / weight;
-		sum.color += input_0_sample(vec2<f32>(coord) + 0.5 + vec2<f32>(0., f32(direction) * offset)) * weight;
-		sum.weight += weight;
+		// Loaded apart rather than sampled together between them, so the pass reads its input at full precision, which a filterable format would round to half floats
+		sum.color += input_0_load(coord + vec2<i32>(0, direction * near)) * near_weight + input_0_load(coord + vec2<i32>(0, direction * (near + 1))) * far_weight;
+		sum.weight += near_weight + far_weight;
 	}
 	return sum;
 }
