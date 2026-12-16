@@ -160,6 +160,12 @@ impl ToolEditTarget for PenTool {
 	}
 }
 
+impl ToolContextMenu for PenTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, PenToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for PenTool {
 	fn layout(&self) -> Layout {
 		let mut widgets = self.options.drawing.fill.create_widgets(
@@ -3136,6 +3142,7 @@ mod test_pen_tool {
 			key: Key::Control,
 			modifier_keys: ModifierKeys::CONTROL,
 			key_repeat: false,
+			time: None,
 		};
 		editor.handle_message(key_down).await;
 		undo(&mut editor).await;
@@ -3190,9 +3197,19 @@ mod test_pen_tool {
 	async fn set_space_held(editor: &mut EditorTestUtils, held: bool) {
 		let (key, modifier_keys, key_repeat) = (Key::Space, ModifierKeys::empty(), false);
 		let message = if held {
-			InputPreprocessorMessage::KeyDown { key, modifier_keys, key_repeat }
+			InputPreprocessorMessage::KeyDown {
+				key,
+				modifier_keys,
+				key_repeat,
+				time: None,
+			}
 		} else {
-			InputPreprocessorMessage::KeyUp { key, modifier_keys, key_repeat }
+			InputPreprocessorMessage::KeyUp {
+				key,
+				modifier_keys,
+				key_repeat,
+				time: None,
+			}
 		};
 		editor.handle_message(message).await;
 	}
@@ -3445,7 +3462,12 @@ mod test_pen_tool {
 
 		press_without_evaluating(&mut editor, join);
 		let (key, modifier_keys, key_repeat) = (Key::Escape, ModifierKeys::empty(), false);
-		editor.editor.handle_message(InputPreprocessorMessage::KeyDown { key, modifier_keys, key_repeat });
+		editor.editor.handle_message(InputPreprocessorMessage::KeyDown {
+			key,
+			modifier_keys,
+			key_repeat,
+			time: None,
+		});
 
 		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
 		editor.left_mouseup(join.x, join.y, ModifierKeys::empty()).await;

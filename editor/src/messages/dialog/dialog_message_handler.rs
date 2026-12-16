@@ -68,7 +68,15 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 			DialogMessage::CloseAllDocumentsWithConfirmation => {
 				self.on_dismiss = Some(DialogMessage::Close.into());
 				let dialog = simple_dialogs::CloseAllDocumentsDialog {
-					unsaved_document_names: portfolio.unsaved_document_names(),
+					unsaved_document_names: portfolio.unsaved_document_names(None),
+				};
+				dialog.send_dialog_to_frontend(responses);
+			}
+			DialogMessage::CloseOtherDocumentsWithConfirmation { document_id } => {
+				self.on_dismiss = Some(DialogMessage::Close.into());
+				let dialog = simple_dialogs::CloseOtherDocumentsDialog {
+					unsaved_document_names: portfolio.unsaved_document_names(Some(document_id)),
+					document_id,
 				};
 				dialog.send_dialog_to_frontend(responses);
 			}

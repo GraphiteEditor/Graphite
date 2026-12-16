@@ -57,6 +57,12 @@ impl ToolEditTarget for FillTool {
 	}
 }
 
+impl ToolContextMenu for FillTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, FillToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for FillTool {
 	fn layout(&self) -> Layout {
 		let widgets = vec![

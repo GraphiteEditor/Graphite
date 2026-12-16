@@ -35,30 +35,34 @@ impl DialogLayoutHolder for CloseAllDocumentsDialog {
 
 impl LayoutHolder for CloseAllDocumentsDialog {
 	fn layout(&self) -> Layout {
-		let mut unsaved_list = "• ".to_string()
-			+ &self
-				.unsaved_document_names
-				.iter()
-				.take(MAX_UNSAVED_DOCUMENTS_IN_DIALOG)
-				.map(|name| {
-					if name.chars().count() > MAX_DOCUMENT_NAME_LENGTH_IN_DIALOG {
-						Cow::Owned(name.chars().take(MAX_DOCUMENT_NAME_LENGTH_IN_DIALOG).chain(std::iter::once('…')).collect())
-					} else {
-						Cow::Borrowed(name.as_str())
-					}
-				})
-				.collect::<Vec<_>>()
-				.join("\n• ");
-
-		let remaining = self.unsaved_document_names.len().saturating_sub(MAX_UNSAVED_DOCUMENTS_IN_DIALOG);
-		if remaining > 0 {
-			let s = if remaining == 1 { "" } else { "s" };
-			let _ = write!(unsaved_list, "\n... and {remaining} more document{s}");
-		}
-
-		Layout(vec![
-			LayoutGroup::row(vec![TextLabel::new("Save documents before closing them?").bold(true).multiline(true).widget_instance()]),
-			LayoutGroup::row(vec![TextLabel::new(format!("Documents with unsaved changes:\n{unsaved_list}")).multiline(true).widget_instance()]),
-		])
+		unsaved_documents_layout(&self.unsaved_document_names)
 	}
+}
+
+/// The question and list of unsaved documents that a dialog for closing several documents asks about.
+pub(super) fn unsaved_documents_layout(unsaved_document_names: &[String]) -> Layout {
+	let mut unsaved_list = "• ".to_string()
+		+ &unsaved_document_names
+			.iter()
+			.take(MAX_UNSAVED_DOCUMENTS_IN_DIALOG)
+			.map(|name| {
+				if name.chars().count() > MAX_DOCUMENT_NAME_LENGTH_IN_DIALOG {
+					Cow::Owned(name.chars().take(MAX_DOCUMENT_NAME_LENGTH_IN_DIALOG).chain(std::iter::once('…')).collect())
+				} else {
+					Cow::Borrowed(name.as_str())
+				}
+			})
+			.collect::<Vec<_>>()
+			.join("\n• ");
+
+	let remaining = unsaved_document_names.len().saturating_sub(MAX_UNSAVED_DOCUMENTS_IN_DIALOG);
+	if remaining > 0 {
+		let s = if remaining == 1 { "" } else { "s" };
+		let _ = write!(unsaved_list, "\n... and {remaining} more document{s}");
+	}
+
+	Layout(vec![
+		LayoutGroup::row(vec![TextLabel::new("Save documents before closing them?").bold(true).multiline(true).widget_instance()]),
+		LayoutGroup::row(vec![TextLabel::new(format!("Documents with unsaved changes:\n{unsaved_list}")).multiline(true).widget_instance()]),
+	])
 }

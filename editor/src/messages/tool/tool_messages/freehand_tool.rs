@@ -96,6 +96,12 @@ impl ToolEditTarget for FreehandTool {
 	}
 }
 
+impl ToolContextMenu for FreehandTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, FreehandToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for FreehandTool {
 	fn layout(&self) -> Layout {
 		let mut widgets = self.options.drawing.fill.create_widgets(

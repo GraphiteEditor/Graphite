@@ -66,10 +66,16 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 			ClipboardMessage::Copy => responses.add(FrontendMessage::TriggerSelectionRead { cut: false }),
 			ClipboardMessage::Paste => responses.add(FrontendMessage::TriggerClipboardRead),
 			ClipboardMessage::ReadSelection { content, cut } => {
+				let path_tool_in_viewport = current_tool == &ToolType::Path && portfolio.active_document().is_some_and(|document| !document.graph_view_overlay_open());
+
 				if let Some(text) = content {
 					responses.add(ClipboardMessage::Write {
 						content: TransferData::Text(text).into(),
 					});
+				}
+				// The Path tool copies the points it's editing in the viewport
+				else if path_tool_in_viewport {
+					responses.add(if cut { PathToolMessage::Cut } else { PathToolMessage::Copy });
 				} else if cut {
 					responses.add(ClipboardMessage::CutLayers);
 				} else {
@@ -83,12 +89,6 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 
 			ClipboardMessage::CopyLayers => {
 				let Some(active_document) = portfolio.active_document() else { return };
-
-				// The Path tool copies the points it's editing in the viewport
-				if current_tool == &ToolType::Path && !active_document.graph_view_overlay_open() {
-					responses.add(PathToolMessage::Copy);
-					return;
-				}
 
 				let SelectionParts { layers, chain_nodes, other_nodes } = active_document.partition_selection();
 				let mut items = Vec::new();
@@ -152,11 +152,6 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 			}
 			ClipboardMessage::CutLayers => {
 				let Some(active_document) = portfolio.active_document() else { return };
-
-				if current_tool == &ToolType::Path && !active_document.graph_view_overlay_open() {
-					responses.add(PathToolMessage::Cut);
-					return;
-				}
 
 				let SelectionParts { layers, chain_nodes, other_nodes } = active_document.partition_selection();
 				responses.add(ClipboardMessage::CopyLayers);

@@ -14,6 +14,7 @@
 	export let narrow = false;
 	export let centered = false;
 	export let sizing: Partial<WidgetSizing> | undefined = undefined;
+	export let holdsWidthWhileEditing = true;
 	// Tooltips
 	export let tooltipLabel: string | undefined = undefined;
 	export let tooltipDescription: string | undefined = undefined;
@@ -85,6 +86,7 @@
 	{tooltipShortcut}
 	{placeholder}
 	{sizing}
+	{holdsWidthWhileEditing}
 	data-text-input
 	bind:this={self}
 />

@@ -573,7 +573,7 @@
 			{:else}
 				<LayoutRow class="spacer" />
 			{/if}
-			<LayoutCol class="tool-shelf-bottom-widgets">
+			<LayoutCol class="tool-shelf-bottom-widgets" data-context-menu-area="WorkingColors">
 				<WidgetLayout class="working-colors-input-area" layout={$document.workingColorsLayout} layoutTarget="WorkingColors" />
 			</LayoutCol>
 		</LayoutCol>

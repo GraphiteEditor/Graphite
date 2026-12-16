@@ -129,6 +129,14 @@
 				fill: var(--color-data-graphic-dim);
 			}
 
+			.color-invalid {
+				fill: var(--color-data-invalid);
+			}
+
+			.color-invalid-dim {
+				fill: var(--color-data-invalid-dim);
+			}
+
 			.color-number {
 				fill: var(--color-data-number);
 			}

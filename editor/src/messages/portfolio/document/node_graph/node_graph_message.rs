@@ -40,6 +40,8 @@ pub enum NodeGraphMessage {
 		node_type: DefinitionIdentifier,
 		layer: LayerNodeIdentifier,
 	},
+	/// The node graph's context menu was dismissed or one of its entries picked.
+	ContextMenuClosed,
 	CreateNodeFromContextMenu {
 		node_id: Option<NodeId>,
 		node_type: DefinitionIdentifier,
@@ -434,6 +436,7 @@ impl NodeGraphMessage {
 			| Self::ToggleSelectedVisibility
 			| Self::SetPinned { .. } => Some(selection_network_path),
 			Self::Init
+			| Self::ContextMenuClosed
 			| Self::SelectedNodesUpdated
 			| Self::Copy
 			| Self::EnterNestedNetwork

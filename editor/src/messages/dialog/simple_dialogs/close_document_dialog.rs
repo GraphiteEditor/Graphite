@@ -6,6 +6,8 @@ use crate::messages::prelude::*;
 pub struct CloseDocumentDialog {
 	pub document_name: String,
 	pub document_id: DocumentId,
+	/// Whether the dialog offers to save the document, which one still loading can't be.
+	pub can_save: bool,
 }
 
 impl DialogLayoutHolder for CloseDocumentDialog {
@@ -14,17 +16,24 @@ impl DialogLayoutHolder for CloseDocumentDialog {
 
 	fn layout_buttons(&self) -> Layout {
 		let document_id = self.document_id;
-		let widgets = vec![
-			TextButton::new("Save")
-				.emphasized(true)
-				.on_update(|_| {
-					DialogMessage::CloseAndThen {
-						followups: vec![DocumentMessage::SaveDocument.into()],
-					}
-					.into()
-				})
-				.widget_instance(),
+
+		let mut widgets = Vec::new();
+		if self.can_save {
+			widgets.push(
+				TextButton::new("Save")
+					.emphasized(true)
+					.on_update(|_| {
+						DialogMessage::CloseAndThen {
+							followups: vec![DocumentMessage::SaveDocument.into()],
+						}
+						.into()
+					})
+					.widget_instance(),
+			);
+		}
+		widgets.push(
 			TextButton::new("Discard")
+				.emphasized(!self.can_save)
 				.on_update(move |_| {
 					DialogMessage::CloseAndThen {
 						followups: vec![EventMessage::ToolAbort.into(), PortfolioMessage::CloseDocument { document_id }.into()],
@@ -32,8 +41,8 @@ impl DialogLayoutHolder for CloseDocumentDialog {
 					.into()
 				})
 				.widget_instance(),
-			TextButton::new("Cancel").on_update(|_| DialogMessage::Close.into()).widget_instance(),
-		];
+		);
+		widgets.push(TextButton::new("Cancel").on_update(|_| DialogMessage::Close.into()).widget_instance());
 
 		Layout(vec![LayoutGroup::row(widgets)])
 	}

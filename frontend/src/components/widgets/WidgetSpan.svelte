@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { getContext } from "svelte";
-	import NodeCatalog from "/src/components/floating-menus/NodeCatalog.svelte";
 	import BreadcrumbTrailButtons from "/src/components/widgets/buttons/BreadcrumbTrailButtons.svelte";
 	import IconButton from "/src/components/widgets/buttons/IconButton.svelte";
 	import ImageButton from "/src/components/widgets/buttons/ImageButton.svelte";
@@ -174,6 +173,8 @@
 			component: DropdownInput,
 			getProps: (props, index) => ({
 				...props,
+				layoutTarget,
+				widgetId: widgets[index].widgetId,
 				$$events: {
 					previewIndex: (e: CustomEvent) => widgetValueUpdate(index, e.detail, false),
 					selectedIndex: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, true),
@@ -240,13 +241,6 @@
 				},
 			}),
 		},
-		NodeCatalog: {
-			component: NodeCatalog,
-			getProps: (props, index) => ({
-				...props,
-				$$events: { selectNodeType: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, false) },
-			}),
-		},
 		NumberInput: {
 			component: NumberInput,
 			getProps: (props, index) => ({
@@ -303,9 +297,11 @@
 		},
 		PopoverButton: {
 			component: PopoverButton,
-			getProps: (props) => ({
+			getProps: (props, index) => ({
 				...props,
 				layoutTarget,
+				// Without a popover of its own, a click asks the editor for the menu the button opens instead
+				action: props.popoverLayout.length === 0 ? () => widgetValueUpdate(index, undefined, false) : undefined,
 			}),
 		},
 		RadioInput: {
@@ -334,6 +330,8 @@
 			component: TextButton,
 			getProps: (props, index) => ({
 				...props,
+				layoutTarget,
+				widgetId: widgets[index].widgetId,
 				action: () => widgetValueCommitAndUpdate(index, [], true),
 				$$events: { selectedEntryValuePath: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, false) },
 			}),

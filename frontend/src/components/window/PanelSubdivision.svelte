@@ -200,6 +200,10 @@
 			emptySpaceAction={() => editor.newDocumentDialog()}
 			clickAction={(tabIndex) => editor.selectDocument($portfolio.documents[tabIndex].id)}
 			closeAction={(tabIndex) => editor.closeDocumentWithConfirmation($portfolio.documents[tabIndex].id)}
+			tabContextMenuArea={(tabIndex) => {
+				const document = $portfolio.documents[tabIndex];
+				return document && { area: "DocumentTab", id: String(document.id) };
+			}}
 			reorderAction={(oldIndex, newIndex) => editor.reorderDocument($portfolio.documents[oldIndex].id, newIndex)}
 			renameAction={(tabIndex, newName) => {
 				// Ensure the target document is the active one before renaming, since `RenameDocument` operates on the active document

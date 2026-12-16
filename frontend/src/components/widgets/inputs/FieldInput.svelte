@@ -32,6 +32,8 @@
 	export let tooltipShortcut: ActionShortcut | undefined = undefined;
 	export let placeholder: string | undefined = undefined;
 	export let hideContextMenu = false;
+	// Whether the field keeps its width while edited, as one sized by its text and label does, rather than one its container sizes
+	export let holdsWidthWhileEditing = true;
 
 	let self: LayoutRow | undefined;
 	let inputOrTextarea: HTMLInputElement | HTMLTextAreaElement | undefined;
@@ -57,7 +59,7 @@
 
 	function onFocus() {
 		editing = true;
-		editingWidth = unfocusedWidth;
+		editingWidth = holdsWidthWhileEditing ? unfocusedWidth : undefined;
 
 		dispatch("textFocused");
 	}

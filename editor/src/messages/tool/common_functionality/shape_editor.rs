@@ -2116,38 +2116,7 @@ impl ShapeState {
 				} else {
 					let smooth_pairs = vector.smooth_pairs();
 					for handle in vector.all_connected(point_id) {
-						let Some(path_segment) = vector.segment_from_id(handle.segment) else { continue };
-
-						match segment_to_handles(&path_segment) {
-							BezierHandles::Linear => {}
-							BezierHandles::Quadratic { .. } => {
-								let segment = handle.segment;
-								// Convert to linear
-								let modification_type = VectorModificationType::SetHandles { segment, handles: [None; 2] };
-								responses.add(GraphOperationMessage::Vector { layer, modification_type });
-
-								// Break the smooth handles
-								for handles in smooth_pairs.iter().copied() {
-									if handles.contains(&HandleId::primary(segment)) {
-										let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
-										responses.add(GraphOperationMessage::Vector { layer, modification_type });
-									}
-								}
-							}
-							BezierHandles::Cubic { .. } => {
-								// Set handle position to anchor position
-								let modification_type = handle.set_relative_position(DVec2::ZERO);
-								responses.add(GraphOperationMessage::Vector { layer, modification_type });
-
-								// Break the smooth handles
-								for handles in smooth_pairs.iter().copied() {
-									if handles.contains(&handle) {
-										let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
-										responses.add(GraphOperationMessage::Vector { layer, modification_type });
-									}
-								}
-							}
-						}
+						Self::retract_segment_handle(&vector, handle, layer, &smooth_pairs, responses);
 					}
 				};
 			}
@@ -2159,6 +2128,54 @@ impl ShapeState {
 			let selected_points = &state.selected_points;
 			process_layer(*layer, selected_points);
 		});
+	}
+
+	/// Retracts the handles of the selected anchors and segments, and the selected handles, onto their anchors.
+	pub fn retract_selected_handles(&self, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
+		for (&layer, state) in &self.selected_shape_state {
+			let Some(vector) = network_interface.compute_modified_vector(layer) else { continue };
+			let smooth_pairs = vector.smooth_pairs();
+
+			let anchor_handles = state.selected_points().filter_map(|point| point.as_anchor()).flat_map(|anchor| vector.all_connected(anchor));
+			let segment_handles = state.selected_segments().flat_map(|segment| [HandleId::primary(segment), HandleId::end(segment)]);
+			let selected_handles = state.selected_points().filter_map(|point| point.as_handle());
+			let handles: HashSet<HandleId> = anchor_handles.chain(segment_handles).chain(selected_handles).collect();
+
+			for handle in handles {
+				Self::retract_segment_handle(&vector, handle, layer, &smooth_pairs, responses);
+			}
+		}
+	}
+
+	/// Spreads the handles of the selected anchors out of them, smooth and following their segments.
+	pub fn spread_selected_handles(&self, network_interface: &NodeNetworkInterface, responses: &mut VecDeque<Message>) {
+		for (&layer, state) in &self.selected_shape_state {
+			let Some(vector) = network_interface.compute_modified_vector(layer) else { continue };
+
+			for anchor in state.selected_points().filter_map(|point| point.as_anchor()) {
+				self.convert_manipulator_handles_to_smooth(&vector, anchor, responses, layer);
+			}
+		}
+	}
+
+	/// Retracts a handle onto its anchor. A quadratic segment's one handle serves both its ends, so that segment is made straight instead.
+	fn retract_segment_handle(vector: &VectorGeometry, handle: HandleId, layer: LayerNodeIdentifier, smooth_pairs: &[[HandleId; 2]], responses: &mut VecDeque<Message>) {
+		let Some(path_segment) = vector.segment_from_id(handle.segment) else { return };
+
+		match segment_to_handles(&path_segment) {
+			BezierHandles::Linear => {}
+			BezierHandles::Quadratic { .. } => {
+				let segment = handle.segment;
+				let modification_type = VectorModificationType::SetHandles { segment, handles: [None; 2] };
+				responses.add(GraphOperationMessage::Vector { layer, modification_type });
+
+				for &handles in smooth_pairs.iter().filter(|handles| handles.contains(&HandleId::primary(segment))) {
+					let modification_type = VectorModificationType::SetSmoothPair { handles, smooth: false };
+					responses.add(GraphOperationMessage::Vector { layer, modification_type });
+				}
+			}
+			BezierHandles::Cubic { .. } => Self::retract_handle(handle, layer, smooth_pairs, responses),
+		}
 	}
 
 	#[allow(clippy::too_many_arguments)]

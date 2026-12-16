@@ -792,6 +792,12 @@ impl ToolEditTarget for ShapeTool {
 	}
 }
 
+impl ToolContextMenu for ShapeTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, ShapeToolFsmState::Ready(_))
+	}
+}
+
 impl ToolTransition for ShapeTool {
 	fn event_to_message_map(&self) -> EventToMessageMap {
 		EventToMessageMap {

@@ -3,11 +3,10 @@ use crate::messages::debug::utility_types::MessageLoggingVerbosity;
 use crate::messages::defer::DeferMessageContext;
 use crate::messages::dialog::DialogMessageContext;
 use crate::messages::layout::layout_message_handler::LayoutMessageContext;
-use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
+use crate::messages::layout::utility_types::menu_sections::MenuAvailability;
 use crate::messages::portfolio::utility_types::PanelType;
 use crate::messages::preferences::preferences_message_handler::PreferencesMessageContext;
 use crate::messages::prelude::*;
-use crate::messages::tool::common_functionality::utility_functions::make_path_editable_is_allowed;
 use crate::node_graph_executor::NodeGraphExecutor;
 use graph_craft::application_io::resource::ResourceStorage;
 use std::sync::Arc;
@@ -29,12 +28,13 @@ pub struct DispatcherMessageHandlers {
 	broadcast_message_handler: BroadcastMessageHandler,
 	clipboard_message_handler: ClipboardMessageHandler,
 	color_picker_message_handler: ColorPickerMessageHandler,
+	context_menu_message_handler: ContextMenuMessageHandler,
 	debug_message_handler: DebugMessageHandler,
 	defer_message_handler: DeferMessageHandler,
 	dialog_message_handler: DialogMessageHandler,
 	input_preprocessor_message_handler: InputPreprocessorMessageHandler,
 	key_mapping_message_handler: KeyMappingMessageHandler,
-	layout_message_handler: LayoutMessageHandler,
+	pub(crate) layout_message_handler: LayoutMessageHandler,
 	menu_bar_message_handler: MenuBarMessageHandler,
 	network_message_handler: NetworkMessageHandler,
 	pub(crate) portfolio_message_handler: PortfolioMessageHandler,
@@ -53,6 +53,7 @@ impl DispatcherMessageHandlers {
 			broadcast_message_handler: Default::default(),
 			clipboard_message_handler: Default::default(),
 			color_picker_message_handler: Default::default(),
+			context_menu_message_handler: Default::default(),
 			debug_message_handler: Default::default(),
 			defer_message_handler: Default::default(),
 			dialog_message_handler: Default::default(),
@@ -219,6 +220,12 @@ impl Dispatcher {
 					self.message_handlers.clipboard_message_handler.process_message(message, &mut queue, context);
 				}
 				Message::ColorPicker(message) => self.message_handlers.color_picker_message_handler.process_message(message, &mut queue, ()),
+				Message::ContextMenu(message) => {
+					let context = ContextMenuMessageContext {
+						portfolio: &mut self.message_handlers.portfolio_message_handler,
+					};
+					self.message_handlers.context_menu_message_handler.process_message(message, &mut queue, context);
+				}
 				Message::Debug(message) => {
 					self.message_handlers.debug_message_handler.process_message(message, &mut queue, ());
 				}
@@ -311,56 +318,12 @@ impl Dispatcher {
 					menu_bar_message_handler.message_logging_verbosity = self.message_handlers.debug_message_handler.message_logging_verbosity;
 					menu_bar_message_handler.reset_node_definitions_on_open = self.message_handlers.portfolio_message_handler.reset_node_definitions_on_open;
 
-					if let Some(document) = self
-						.message_handlers
-						.portfolio_message_handler
-						.active_document_id
-						.and_then(|document_id| self.message_handlers.portfolio_message_handler.documents.get_mut(&document_id))
-					{
-						let selected_nodes = document.network_interface.selected_nodes_in_nested_network(document.selection_network_path()).unwrap_or_default();
-						let network_interface = &document.network_interface;
-						let layer_metadata = document.metadata();
-						let metadata = &network_interface.document_network_metadata().persistent_metadata;
-
-						// Layers only exist in the document network, so a selection inside a subgraph has none
-						let in_document_network = document.selection_network_path().is_empty();
-
-						menu_bar_message_handler.has_active_document = true;
-						menu_bar_message_handler.canvas_tilted = document.document_ptz.tilt() != 0.;
-						menu_bar_message_handler.canvas_flipped = document.document_ptz.flip;
-						menu_bar_message_handler.rulers_visible = document.rulers_visible;
-						menu_bar_message_handler.node_graph_open = document.is_graph_overlay_open();
-						menu_bar_message_handler.has_artboards = LayerNodeIdentifier::ROOT_PARENT
-							.children(layer_metadata)
-							.any(|layer| network_interface.is_artboard(&layer.to_node(), &[]));
-						menu_bar_message_handler.has_selected_nodes = selected_nodes.selected_nodes().next().is_some();
-						menu_bar_message_handler.has_selected_layers = in_document_network && selected_nodes.selected_layers(layer_metadata).next().is_some();
-						menu_bar_message_handler.has_selected_visible_layers = in_document_network && selected_nodes.selected_visible_layers(network_interface).next().is_some();
-						menu_bar_message_handler.has_selected_visible_and_unlocked_layers =
-							in_document_network && selected_nodes.selected_visible_and_unlocked_layers(network_interface).next().is_some();
-						menu_bar_message_handler.has_selected_groups = in_document_network
-							&& selected_nodes
-								.selected_layers(layer_metadata)
-								.any(|layer| layer.has_children(layer_metadata) && !network_interface.is_artboard(&layer.to_node(), &[]));
-						menu_bar_message_handler.selected_layers_all_clipped = if in_document_network { document.selected_layers_all_clipped() } else { None };
-						menu_bar_message_handler.has_selection_history = (!metadata.selection_undo_history.is_empty(), !metadata.selection_redo_history.is_empty());
-						menu_bar_message_handler.make_path_editable_is_allowed = in_document_network && make_path_editable_is_allowed(&mut document.network_interface).is_some();
-					} else {
-						menu_bar_message_handler.has_active_document = false;
-						menu_bar_message_handler.canvas_tilted = false;
-						menu_bar_message_handler.canvas_flipped = false;
-						menu_bar_message_handler.rulers_visible = false;
-						menu_bar_message_handler.node_graph_open = false;
-						menu_bar_message_handler.has_artboards = false;
-						menu_bar_message_handler.has_selected_nodes = false;
-						menu_bar_message_handler.has_selected_layers = false;
-						menu_bar_message_handler.has_selected_visible_layers = false;
-						menu_bar_message_handler.has_selected_visible_and_unlocked_layers = false;
-						menu_bar_message_handler.has_selected_groups = false;
-						menu_bar_message_handler.selected_layers_all_clipped = None;
-						menu_bar_message_handler.has_selection_history = (false, false);
-						menu_bar_message_handler.make_path_editable_is_allowed = false;
-					}
+					let portfolio = &mut self.message_handlers.portfolio_message_handler;
+					menu_bar_message_handler.availability = MenuAvailability::new(portfolio);
+					let active_document = portfolio.active_document_id.and_then(|document_id| portfolio.documents.get(&document_id));
+					menu_bar_message_handler.canvas_tilted = active_document.is_some_and(|document| document.document_ptz.tilt() != 0.);
+					menu_bar_message_handler.canvas_flipped = active_document.is_some_and(|document| document.document_ptz.flip);
+					menu_bar_message_handler.rulers_visible = active_document.is_some_and(|document| document.rulers_visible);
 
 					menu_bar_message_handler.process_message(message, &mut queue, ());
 				}

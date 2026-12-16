@@ -184,6 +184,7 @@ import NodeExposure from "/../branding/assets/16x16-nodes/node-exposure.svg";
 import NodeExtend from "/../branding/assets/16x16-nodes/node-extend.svg";
 import NodeExtractTransform from "/../branding/assets/16x16-nodes/node-extract-transform.svg";
 import NodeExtrude from "/../branding/assets/16x16-nodes/node-extrude.svg";
+import NodeFallback from "/../branding/assets/16x16-nodes/node-fallback.svg";
 import NodeFill from "/../branding/assets/16x16-nodes/node-fill.svg";
 import NodeFilter from "/../branding/assets/16x16-nodes/node-filter.svg";
 import NodeFlattenColor from "/../branding/assets/16x16-nodes/node-flatten-color.svg";
@@ -371,6 +372,7 @@ import NodeStringValue from "/../branding/assets/16x16-nodes/node-string-value.s
 import NodeStroke from "/../branding/assets/16x16-nodes/node-stroke.svg";
 import NodeSubtract from "/../branding/assets/16x16-nodes/node-subtract.svg";
 import NodeSum from "/../branding/assets/16x16-nodes/node-sum.svg";
+import NodeSuppressError from "/../branding/assets/16x16-nodes/node-suppress-error.svg";
 import NodeSwitch from "/../branding/assets/16x16-nodes/node-switch.svg";
 import NodeTangentInverse from "/../branding/assets/16x16-nodes/node-tangent-inverse.svg";
 import NodeTangent from "/../branding/assets/16x16-nodes/node-tangent.svg";
@@ -378,6 +380,7 @@ import NodeTextToVectorGlyphs from "/../branding/assets/16x16-nodes/node-text-to
 import NodeTextToVector from "/../branding/assets/16x16-nodes/node-text-to-vector.svg";
 import NodeText from "/../branding/assets/16x16-nodes/node-text.svg";
 import NodeThreshold from "/../branding/assets/16x16-nodes/node-threshold.svg";
+import NodeThrowError from "/../branding/assets/16x16-nodes/node-throw-error.svg";
 import NodeTransform from "/../branding/assets/16x16-nodes/node-transform.svg";
 import NodeTriangulate from "/../branding/assets/16x16-nodes/node-triangulate.svg";
 import NodeTurtlePath from "/../branding/assets/16x16-nodes/node-turtle-path.svg";
@@ -477,6 +480,7 @@ export const ICON_16X16_NODES = {
 	NodeExtend: { svg: NodeExtend, size: 16 },
 	NodeExtractTransform: { svg: NodeExtractTransform, size: 16 },
 	NodeExtrude: { svg: NodeExtrude, size: 16 },
+	NodeFallback: { svg: NodeFallback, size: 16 },
 	NodeFill: { svg: NodeFill, size: 16 },
 	NodeFilter: { svg: NodeFilter, size: 16 },
 	NodeFlattenColor: { svg: NodeFlattenColor, size: 16 },
@@ -664,6 +668,7 @@ export const ICON_16X16_NODES = {
 	NodeStroke: { svg: NodeStroke, size: 16 },
 	NodeSubtract: { svg: NodeSubtract, size: 16 },
 	NodeSum: { svg: NodeSum, size: 16 },
+	NodeSuppressError: { svg: NodeSuppressError, size: 16 },
 	NodeSwitch: { svg: NodeSwitch, size: 16 },
 	NodeTangent: { svg: NodeTangent, size: 16 },
 	NodeTangentInverse: { svg: NodeTangentInverse, size: 16 },
@@ -671,6 +676,7 @@ export const ICON_16X16_NODES = {
 	NodeTextToVector: { svg: NodeTextToVector, size: 16 },
 	NodeTextToVectorGlyphs: { svg: NodeTextToVectorGlyphs, size: 16 },
 	NodeThreshold: { svg: NodeThreshold, size: 16 },
+	NodeThrowError: { svg: NodeThrowError, size: 16 },
 	NodeTransform: { svg: NodeTransform, size: 16 },
 	NodeTriangulate: { svg: NodeTriangulate, size: 16 },
 	NodeTurtlePath: { svg: NodeTurtlePath, size: 16 },

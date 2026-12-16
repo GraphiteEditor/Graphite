@@ -103,6 +103,12 @@ impl ToolEditTarget for SplineTool {
 	}
 }
 
+impl ToolContextMenu for SplineTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, SplineToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for SplineTool {
 	fn layout(&self) -> Layout {
 		let mut widgets = self.options.drawing.fill.create_widgets(

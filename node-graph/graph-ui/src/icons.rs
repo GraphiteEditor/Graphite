@@ -83,6 +83,7 @@ fn token_color(token: &str) -> Option<SRGBA8> {
 		"color" => DataType::Color,
 		"gradient" => DataType::Gradient,
 		"typography" => DataType::Typography,
+		"invalid" => DataType::Invalid,
 		_ => return None,
 	};
 	let [bright, dimmed] = data_type_colors(data_type);

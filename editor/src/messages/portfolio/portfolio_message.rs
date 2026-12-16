@@ -51,6 +51,14 @@ pub enum PortfolioMessage {
 	CloseDocumentWithConfirmation {
 		document_id: DocumentId,
 	},
+	/// Closes every document but this one, discarding unsaved changes.
+	CloseOtherDocuments {
+		document_id: DocumentId,
+	},
+	/// Closes every document but this one, first asking whether to discard the unsaved changes of any being closed.
+	CloseOtherDocumentsWithConfirmation {
+		document_id: DocumentId,
+	},
 	DeleteDocument {
 		document_id: DocumentId,
 	},

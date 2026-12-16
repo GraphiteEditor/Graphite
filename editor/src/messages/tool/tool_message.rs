@@ -1,4 +1,5 @@
-use super::utility_types::ToolType;
+use super::utility_types::{LayerSections, ToolType};
+use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -82,6 +83,13 @@ pub enum ToolMessage {
 	InitTools,
 	RefreshToolOptions,
 	RefreshToolShelf,
+	/// Opens the active tool's context menu after a right-click in the viewport, if the tool is at rest.
+	OpenContextMenu,
+	/// Shows the context menu once anything the tool selected for the right-click has been applied, followed by the sections for the selected layers.
+	ShowContextMenu {
+		sections: MenuListEntrySections,
+		layer_sections: LayerSections,
+	},
 	ResetColors,
 	SelectWorkingColor {
 		color: Color,

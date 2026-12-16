@@ -115,6 +115,12 @@ impl ToolEditTarget for BrushTool {
 	}
 }
 
+impl ToolContextMenu for BrushTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, BrushToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for BrushTool {
 	fn layout(&self) -> Layout {
 		let widgets = vec![
