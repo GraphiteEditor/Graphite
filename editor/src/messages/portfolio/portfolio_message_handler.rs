@@ -44,7 +44,6 @@ pub struct PortfolioMessageContext<'a> {
 	pub current_tool: &'a ToolType,
 	pub tool_edit_target: &'a EditTarget,
 	pub tools: &'a ToolMessageHandler,
-	pub reset_node_definitions_on_open: bool,
 	pub timing_information: TimingInformation,
 	pub viewport: &'a ViewportMessageHandler,
 	pub resource_storage: &'a ResourceStorageMessageHandler,
@@ -64,7 +63,6 @@ pub struct PortfolioMessageHandler {
 	sync: SyncMessageHandler,
 	pub executor: NodeGraphExecutor,
 	pub selection_mode: SelectionMode,
-	pub reset_node_definitions_on_open: bool,
 	pub workspace: WorkspaceMessageHandler,
 	document_store: DocumentStoreHandle,
 	pending_opens: usize,
@@ -85,7 +83,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			current_tool,
 			tool_edit_target,
 			tools,
-			reset_node_definitions_on_open,
 			timing_information,
 			viewport,
 			resource_storage,
@@ -516,12 +513,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				for document_id in self.loading_documents.keys().copied().collect::<Vec<_>>() {
 					self.pending_opens += 1;
-					responses.add(load_stored_document(
-						self.document_store.clone(),
-						document_id,
-						resource_storage.resources_mut(),
-						reset_node_definitions_on_open,
-					));
+					responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
 				}
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
@@ -601,7 +593,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
-				let mut document = match load_legacy_document(document_serialized_content, &resource_storage.resources_mut(), reset_node_definitions_on_open) {
+				let mut document = match load_legacy_document(document_serialized_content, &resource_storage.resources_mut()) {
 					Ok(document) => document,
 					Err(error) => {
 						log::error!("{error}");
@@ -646,7 +638,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					content,
 					fresh_identity,
 					resource_storage.resources_mut(),
-					reset_node_definitions_on_open,
 				));
 			}
 			PortfolioMessage::OpenDocumentCopy { source, document_name } => {
@@ -655,14 +646,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Suppress resource GC until the open completes
 				self.pending_opens += 1;
 
-				responses.add(copy_stored_document(
-					self.document_store.clone(),
-					source,
-					document_id,
-					document_name,
-					resource_storage.resources_mut(),
-					reset_node_definitions_on_open,
-				));
+				responses.add(copy_stored_document(self.document_store.clone(), source, document_id, document_name, resource_storage.resources_mut()));
 			}
 			PortfolioMessage::JoinStoredSession { source } => {
 				responses.add(join_stored_session(self.document_store.clone(), source));
@@ -1174,10 +1158,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				layers.reverse();
 				responses.add(self.executor.submit_clipboard_svg(document, id, &layers));
 			}
-			PortfolioMessage::ToggleResetNodesToDefinitionsOnOpen => {
-				self.reset_node_definitions_on_open = !self.reset_node_definitions_on_open;
-				responses.add(MenuBarMessage::SendLayout);
-			}
 			PortfolioMessage::ToggleRulers => {
 				if let Some(document) = self.active_document_mut() {
 					document.rulers_visible = !document.rulers_visible;
@@ -1252,7 +1232,6 @@ impl PortfolioMessageHandler {
 			sync: Default::default(),
 			executor,
 			selection_mode: Default::default(),
-			reset_node_definitions_on_open: Default::default(),
 			workspace: Default::default(),
 			document_store: DocumentStoreHandle::new(document_store),
 			pending_opens: Default::default(),

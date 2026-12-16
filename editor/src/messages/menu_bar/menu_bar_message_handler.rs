@@ -11,7 +11,6 @@ pub struct MenuBarMessageHandler {
 	pub canvas_flipped: bool,
 	pub rulers_visible: bool,
 	pub message_logging_verbosity: MessageLoggingVerbosity,
-	pub reset_node_definitions_on_open: bool,
 	pub data_panel_open: bool,
 	pub collaboration_panel_open: bool,
 	pub history_panel_open: bool,
@@ -45,7 +44,6 @@ impl LayoutHolder for MenuBarMessageHandler {
 		let message_logging_verbosity_off = self.message_logging_verbosity == MessageLoggingVerbosity::Off;
 		let message_logging_verbosity_names = self.message_logging_verbosity == MessageLoggingVerbosity::Names;
 		let message_logging_verbosity_contents = self.message_logging_verbosity == MessageLoggingVerbosity::Contents;
-		let reset_node_definitions_on_open = self.reset_node_definitions_on_open;
 
 		let about = MenuListEntry::new("About Graphite…")
 			.label({
@@ -342,12 +340,6 @@ impl LayoutHolder for MenuBarMessageHandler {
 						}),
 					],
 					vec![MenuListEntry::new("Developer Debug").label("Developer Debug").icon("Code").children(vec![
-						vec![
-							MenuListEntry::new("Reset Nodes to Definitions on Open")
-								.label("Reset Nodes to Definitions on Open")
-								.icon(if reset_node_definitions_on_open { "CheckboxChecked" } else { "CheckboxUnchecked" })
-								.on_commit(|_| PortfolioMessage::ToggleResetNodesToDefinitionsOnOpen.into()),
-						],
 						vec![
 							MenuListEntry::new("Print Trace Logs")
 								.label("Print Trace Logs")
