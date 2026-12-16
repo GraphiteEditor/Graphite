@@ -104,7 +104,8 @@ impl<L: Layout> Gdd<L> {
 		Ok(())
 	}
 
-	/// Continue in `working`, which must already hold the same files, so later writes land there.
+	/// Continue in `working`, so later writes land there. Call it once the current container's writes have landed in `working`
+	/// and before this handle is cloned, since clones keep the container they were made with.
 	pub fn rebind_working(&mut self, working: AnyContainer) {
 		self.working = working;
 	}

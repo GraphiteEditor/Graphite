@@ -40,8 +40,8 @@ struct Inner {
 	/// Optimistic: a path is inserted when its write is queued and kept even if that write later fails, so it
 	/// can briefly over-report. Rebuilt from real disk state on the next `open`.
 	on_disk: HashSet<String>,
-	/// Contents of files up to [`CACHED_FILE_SIZE_LIMIT`], updated when a mutation is queued rather than applied.
-	/// Assumes this backend is the only writer to its directory.
+	/// Contents of files up to [`CACHED_FILE_SIZE_LIMIT`], updated when a mutation is queued rather than applied,
+	/// and dropped again if that mutation fails. Assumes this backend is the only writer to its directory.
 	cached: HashMap<String, Vec<u8>>,
 	/// Counts mutations, so a disk read can tell whether one raced it and its result is stale.
 	mutation_count: u64,
@@ -197,6 +197,7 @@ impl AsyncContainer for OpfsBackend {
 	}
 
 	async fn write_sized(&self, path: &str, size: usize, fill: &mut dyn FnMut(&mut [u8]) -> Result<()>) -> Result<()> {
+		validate_path(path)?;
 		let mut buffer = vec![0; size];
 		fill(&mut buffer)?;
 		AsyncContainer::write(self, path, &buffer).await
@@ -320,11 +321,13 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 			Mutation::Write { path, bytes } => {
 				if let Err(error) = write_file(&directory, &path, &bytes).await {
 					report_write_error("write", &path, &error);
+					forget_cached(&inner, &path);
 				}
 			}
 			Mutation::Append { path, bytes } => {
 				if let Err(error) = append_file(&directory, &path, &bytes).await {
 					report_write_error("append", &path, &error);
+					forget_cached(&inner, &path);
 				}
 			}
 			Mutation::Delete { path } => {
@@ -341,6 +344,11 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 			}
 		}
 	}
+}
+
+/// Drop the cached copy of `path` after its mutation failed, so the next read flushes and sees what actually landed on disk.
+fn forget_cached(inner: &Arc<Mutex<Inner>>, path: &str) {
+	inner.lock().unwrap().cached.remove(path);
 }
 
 /// Resolve `directory_path` (a `/`-separated relative path) under the OPFS root, creating each
