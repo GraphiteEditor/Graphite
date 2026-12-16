@@ -18,8 +18,6 @@ mod editor_commands {
 	use crate::helpers::translate_key;
 	use editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 	use editor::messages::input_mapper::utility_types::pointer::{EditorPointerState, ScrollDelta};
-	use editor::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
-	use editor::messages::portfolio::document::node_graph::graph_ui::GraphName;
 	use editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 	use editor::messages::portfolio::document::utility_types::network_interface::NetworkConnectorKey;
 	use editor::messages::portfolio::ingest::utility_types::DataTransferItem;
@@ -184,6 +182,17 @@ mod editor_commands {
 		.into()
 	}
 
+	/// Searches a widget's menu, or its submenu at `value_path`, for the reply to list the entries found below it.
+	fn search_menu(layout_target: Ts<LayoutTarget>, widget_id: u64, value_path: Vec<String>, search: String) -> Message {
+		LayoutMessage::SearchMenu {
+			layout_target,
+			widget_id: WidgetId(widget_id),
+			value_path,
+			search,
+		}
+		.into()
+	}
+
 	/// Opens a transaction for a gesture made of several edits, like painting across the Layers panel's eye and lock buttons, which `end_transaction` closes as one history step
 	fn start_transaction() -> Message {
 		DocumentMessage::StartTransaction.into()
@@ -329,6 +338,16 @@ mod editor_commands {
 	fn set_panel_group_sizes(split_path: Vec<u32>, sizes: Vec<f64>) -> Message {
 		let split_path = split_path.into_iter().map(|i| i as usize).collect();
 		WorkspaceMessage::SetPanelGroupSizes { split_path, sizes }.into()
+	}
+
+	/// Open the context menu of the area of the UI that was right-clicked.
+	fn open_context_menu(area: Ts<ContextMenuArea>) -> Message {
+		ContextMenuMessage::OpenArea { area }.into()
+	}
+
+	/// Hide the open context menu, once it's dismissed or an entry in it is picked.
+	fn close_context_menu() -> Message {
+		ContextMenuMessage::Close.into()
 	}
 
 	fn close_document_with_confirmation(document_id: u64) -> Message {
@@ -701,28 +720,6 @@ mod editor_commands {
 		DocumentMessage::MakeNetworkEditable.into()
 	}
 
-	/// Merge the selected nodes into a subnetwork
-	fn merge_selected_nodes() -> Message {
-		NodeGraphMessage::MergeSelectedNodes.into()
-	}
-
-	/// Toggle lock state of all selected layers
-	fn toggle_selected_locked() -> Message {
-		NodeGraphMessage::ToggleSelectedLocked.into()
-	}
-
-	/// Creates a new document node in the node graph
-	fn create_node(node_type: String, x: i32, y: i32) -> Message {
-		let id = NodeId::new();
-		NodeGraphMessage::CreateNodeFromContextMenu {
-			node_id: Some(id),
-			node_type: DefinitionIdentifier::from_serialized(&node_type),
-			xy: Some((x / 24, y / 24)),
-			add_transaction: true,
-		}
-		.into()
-	}
-
 	/// Respond to selection read
 	fn read_selection(content: Option<String>, cut: bool) -> Message {
 		ClipboardMessage::ReadSelection { content, cut }.into()
@@ -789,25 +786,6 @@ mod editor_commands {
 		DocumentMessage::SetActivePanel { active_panel: panel.into() }.into()
 	}
 
-	/// Give a node its own copy of the network it shares with other nodes
-	fn make_node_unique(id: u64) -> Message {
-		DocumentMessage::MakeNodeUnique { node_id: NodeId(id) }.into()
-	}
-
-	/// Toggle display type for a layer
-	fn set_to_node_or_layer(id: u64, is_layer: bool) -> Message {
-		DocumentMessage::SetToNodeOrLayer { node_id: NodeId(id), is_layer }.into()
-	}
-
-	fn begin_node_name_edit(id: u64) -> Message {
-		NodeGraphMessage::BeginEditName { name: GraphName::Node(NodeId(id)) }.into()
-	}
-
-	fn begin_network_connector_name_edit(is_import: bool, index: usize) -> Message {
-		let name = GraphName::NetworkConnector(if is_import { NetworkConnectorKey::Import(index) } else { NetworkConnectorKey::Export(index) });
-		NodeGraphMessage::BeginEditName { name }.into()
-	}
-
 	fn end_graph_name_edit(name: Option<String>) -> Message {
 		NodeGraphMessage::EndEditName { name }.into()
 	}
@@ -828,96 +806,6 @@ mod editor_commands {
 			index: NetworkConnectorKey::Export(index),
 		}
 		.into()
-	}
-
-	/// Remove an import, or hide it if it's the primary import.
-	fn remove_import(index: usize) -> Message {
-		Message::Batched {
-			messages: Box::new([
-				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::RemoveImportExport {
-					index: NetworkConnectorKey::Import(index),
-				}
-				.into(),
-			]),
-		}
-	}
-
-	/// Remove an export, or hide it if it's the primary export.
-	fn remove_export(index: usize) -> Message {
-		Message::Batched {
-			messages: Box::new([
-				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::RemoveImportExport {
-					index: NetworkConnectorKey::Export(index),
-				}
-				.into(),
-			]),
-		}
-	}
-
-	/// Move an import to the front so it becomes the primary import.
-	fn make_import_primary(index: usize) -> Message {
-		Message::Batched {
-			messages: Box::new([DocumentMessage::AddTransaction.into(), NodeGraphMessage::ReorderImport { start_index: index, end_index: 0 }.into()]),
-		}
-	}
-
-	/// Move an export to the front so it becomes the primary export.
-	fn make_export_primary(index: usize) -> Message {
-		Message::Batched {
-			messages: Box::new([DocumentMessage::AddTransaction.into(), NodeGraphMessage::ReorderExport { start_index: index, end_index: 0 }.into()]),
-		}
-	}
-
-	/// Move the primary import to the first secondary import, leaving the primary empty.
-	fn make_import_secondary() -> Message {
-		Message::Batched {
-			messages: Box::new([DocumentMessage::AddTransaction.into(), NodeGraphMessage::ReorderImport { start_index: 0, end_index: 1 }.into()]),
-		}
-	}
-
-	/// Move the primary export to the first secondary export, leaving the primary empty.
-	fn make_export_secondary() -> Message {
-		Message::Batched {
-			messages: Box::new([DocumentMessage::AddTransaction.into(), NodeGraphMessage::ReorderExport { start_index: 0, end_index: 1 }.into()]),
-		}
-	}
-
-	/// Show an import on its subgraph node as an input connector, or else as a parameter in the Inspector.
-	fn set_import_exposed(index: usize, exposed: bool) -> Message {
-		Message::Batched {
-			messages: Box::new([
-				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::ExposeEncapsulatingInput { input_index: index, exposed }.into(),
-			]),
-		}
-	}
-
-	/// Disconnect every wire an import feeds.
-	fn disconnect_import(index: usize) -> Message {
-		Message::Batched {
-			messages: Box::new([
-				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::DisconnectImportExport {
-					index: NetworkConnectorKey::Import(index),
-				}
-				.into(),
-			]),
-		}
-	}
-
-	/// Disconnect the wire feeding an export.
-	fn disconnect_export(index: usize) -> Message {
-		Message::Batched {
-			messages: Box::new([
-				DocumentMessage::AddTransaction.into(),
-				NodeGraphMessage::DisconnectImportExport {
-					index: NetworkConnectorKey::Export(index),
-				}
-				.into(),
-			]),
-		}
 	}
 }
 
@@ -952,6 +840,7 @@ macro_rules! editor_proxy_types {
 }
 
 editor_proxy_types! {
+	ContextMenuArea = editor::messages::context_menu::ContextMenuArea;
 	IngestAction = editor::messages::portfolio::ingest::utility_types::IngestAction;
 	LayoutTarget = editor::messages::layout::utility_types::layout_widget::LayoutTarget;
 	DockingSplitDirection = editor::messages::portfolio::utility_types::DockingSplitDirection;

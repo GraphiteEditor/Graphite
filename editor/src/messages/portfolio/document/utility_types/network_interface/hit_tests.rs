@@ -130,6 +130,14 @@ impl NodeNetworkInterface {
 			.map(|(import_or_export, _)| import_or_export)
 	}
 
+	/// The import or export with its drawn label under `point`, given in node graph space, which includes the document graph's own export.
+	pub fn import_export_label_from_point(&self, point: DVec2, network_path: &[NodeId]) -> Option<NetworkConnectorKey> {
+		self.import_export_label_bounds(network_path)
+			.into_iter()
+			.find(|(_, [label_min, label_max])| label_min.cmple(point).all() && point.cmple(*label_max).all())
+			.map(|(import_or_export, _)| import_or_export)
+	}
+
 	/// The input connector for a wire to attach to at this point, which also counts the body of a redirect dot, as its wires attach at its center.
 	pub fn input_connector_from_click(&self, click: DVec2, network_path: &[NodeId]) -> Option<InputConnector> {
 		self.input_port_from_click(click, network_path)

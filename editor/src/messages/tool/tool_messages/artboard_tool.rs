@@ -60,6 +60,12 @@ impl ToolEditTarget for ArtboardTool {
 	}
 }
 
+impl ToolContextMenu for ArtboardTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, ArtboardToolFsmState::Ready { .. })
+	}
+}
+
 #[message_handler_data]
 impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for ArtboardTool {
 	fn process_message(&mut self, message: ToolMessage, responses: &mut VecDeque<Message>, context: &mut ToolActionMessageContext<'a>) {

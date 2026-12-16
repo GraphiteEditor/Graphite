@@ -1,8 +1,9 @@
 use super::common_functionality::shape_editor::ShapeState;
 use super::common_functionality::shapes::shape_utility::ShapeType::{Ellipse, Line, Rectangle};
 use super::common_functionality::snap_session::SnapSession;
-use super::utility_types::{ToolActionMessageContext, ToolFsmState, tool_message_to_tool_type};
+use super::utility_types::{LayerSections, ToolActionMessageContext, ToolFsmState, tool_message_to_tool_type};
 use crate::application::generate_uuid;
+use crate::messages::layout::utility_types::menu_sections::*;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayProvider;
 use crate::messages::prelude::*;
@@ -304,6 +305,48 @@ impl ToolMessageHandler {
 				let tool_data = &mut self.tool_state.tool_data;
 				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool);
 			}
+			ToolMessage::OpenContextMenu => {
+				if !self.context_menu_available() {
+					return;
+				}
+
+				let tool_data = &mut self.tool_state.tool_data;
+				let Some(tool) = tool_data.tools.get_mut(&tool_data.active_tool_type) else { return };
+				let mut data = ToolActionMessageContext {
+					document,
+					document_id,
+					global_tool_data: &self.tool_state.document_tool_data,
+					input,
+					shape_editor: &mut self.shape_editor,
+					snap_session: &mut self.snap_session,
+					node_graph,
+					preferences,
+					viewport,
+					fonts,
+				};
+
+				let sections = tool.context_menu_sections(&mut data, responses);
+				let layer_sections = tool.context_menu_layer_sections();
+
+				// Waits for any selection the tool made for the right-click, so the layer sections reflect it
+				responses.add(ToolMessage::ShowContextMenu { sections, layer_sections });
+			}
+			ToolMessage::ShowContextMenu { mut sections, layer_sections } => {
+				let availability = MenuAvailability::from_document(document);
+				match layer_sections {
+					LayerSections::All => {
+						sections.extend(selected_layers_sections(&availability));
+						sections.push(select_all_section(&availability));
+					}
+					LayerSections::Clipboard => sections.push(clipboard_section(&availability)),
+				}
+
+				responses.add(ContextMenuMessage::Show {
+					sections,
+					search: None,
+					on_close: None,
+				});
+			}
 			ToolMessage::ResetColors => {
 				let document_data = &mut self.tool_state.document_tool_data;
 
@@ -403,6 +446,11 @@ impl ToolMessageHandler {
 		}
 	}
 
+	/// Whether a right-click in the viewport opens the active tool's context menu, which waits until the tool and any transform are at rest.
+	fn context_menu_available(&self) -> bool {
+		self.tool_is_active && !self.transform_layer_handler.is_transforming() && self.tool_state.tool_data.active_tool().context_menu_available()
+	}
+
 	/// Updates the node the Layers panel outlines as edited by the active tool, which changes with the tool and its state.
 	fn refresh_edit_target(&mut self, responses: &mut VecDeque<Message>) {
 		// Tools are deactivated while the graph is open, so they edit nothing then
@@ -452,6 +500,9 @@ impl MessageHandler<ToolMessage, ToolMessageContext<'_>> for ToolMessageHandler 
 			ResetColors,
 			SwapColors,
 		);
+		if self.context_menu_available() {
+			list.extend(actions!(ToolMessageDiscriminant; OpenContextMenu));
+		}
 		list.extend(self.tool_state.tool_data.active_tool().actions());
 		list.extend(self.transform_layer_handler.actions());
 

@@ -47,6 +47,12 @@ impl ToolEditTarget for EyedropperTool {
 	}
 }
 
+impl ToolContextMenu for EyedropperTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, EyedropperToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for EyedropperTool {
 	fn layout(&self) -> Layout {
 		Layout::default()

@@ -1,28 +1,17 @@
 use crate::messages::debug::utility_types::MessageLoggingVerbosity;
 use crate::messages::input_mapper::utility_types::macros::action_shortcut;
+use crate::messages::layout::utility_types::menu_sections::{MenuAvailability, edit_menu_sections, layer_menu_sections, select_menu_sections};
 use crate::messages::layout::utility_types::widget_prelude::*;
-use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, GroupFolderType};
 use crate::messages::prelude::*;
-use graphene_std::vector::misc::BooleanOperation;
 
 #[derive(Debug, Clone, Default, ExtractField)]
 pub struct MenuBarMessageHandler {
-	pub has_active_document: bool,
+	pub availability: MenuAvailability,
 	pub canvas_tilted: bool,
 	pub canvas_flipped: bool,
 	pub rulers_visible: bool,
-	pub node_graph_open: bool,
-	pub has_artboards: bool,
-	pub has_selected_nodes: bool,
-	pub has_selected_layers: bool,
-	pub has_selected_visible_layers: bool,
-	pub has_selected_visible_and_unlocked_layers: bool,
-	pub has_selected_groups: bool,
-	pub selected_layers_all_clipped: Option<bool>,
-	pub has_selection_history: (bool, bool),
 	pub message_logging_verbosity: MessageLoggingVerbosity,
 	pub reset_node_definitions_on_open: bool,
-	pub make_path_editable_is_allowed: bool,
 	pub data_panel_open: bool,
 	pub collaboration_panel_open: bool,
 	pub history_panel_open: bool,
@@ -48,21 +37,15 @@ impl MessageHandler<MenuBarMessage, ()> for MenuBarMessageHandler {
 
 impl LayoutHolder for MenuBarMessageHandler {
 	fn layout(&self) -> Layout {
-		let no_active_document = !self.has_active_document;
-		let node_graph_open = self.node_graph_open;
-		let has_artboards = self.has_artboards;
-		let has_selected_nodes = self.has_selected_nodes;
-		let has_selected_layers = self.has_selected_layers;
-		let has_selected_visible_layers = self.has_selected_visible_layers;
-		let has_selected_visible_and_unlocked_layers = self.has_selected_visible_and_unlocked_layers;
-		let has_selected_groups = self.has_selected_groups;
-		let selected_layers_all_clipped = self.selected_layers_all_clipped;
-		let has_selection_history = self.has_selection_history;
+		let availability = &self.availability;
+		let no_active_document = !availability.has_active_document;
+		let node_graph_open = availability.node_graph_open;
+		let has_selected_nodes = availability.has_selected_nodes;
+		let has_selected_visible_layers = availability.has_selected_visible_layers;
 		let message_logging_verbosity_off = self.message_logging_verbosity == MessageLoggingVerbosity::Off;
 		let message_logging_verbosity_names = self.message_logging_verbosity == MessageLoggingVerbosity::Names;
 		let message_logging_verbosity_contents = self.message_logging_verbosity == MessageLoggingVerbosity::Contents;
 		let reset_node_definitions_on_open = self.reset_node_definitions_on_open;
-		let make_path_editable_is_allowed = self.make_path_editable_is_allowed;
 
 		let about = MenuListEntry::new("About Graphite…")
 			.label({
@@ -187,402 +170,16 @@ impl LayoutHolder for MenuBarMessageHandler {
 					vec![preferences],
 				])
 				.widget_instance(),
-			TextButton::new("Edit")
-				.label("Edit")
-				.flush(true)
-				.menu_list_children(vec![
-					vec![
-						MenuListEntry::new("Undo")
-							.label("Undo")
-							.icon("HistoryUndo")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::Undo))
-							.on_commit(|_| DocumentMessage::Undo.into())
-							.disabled(no_active_document),
-						MenuListEntry::new("Redo")
-							.label("Redo")
-							.icon("HistoryRedo")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::Redo))
-							.on_commit(|_| DocumentMessage::Redo.into())
-							.disabled(no_active_document),
-					],
-					vec![
-						MenuListEntry::new("Cut")
-							.label("Cut")
-							.icon("Cut")
-							.tooltip_shortcut(action_shortcut!(ClipboardMessageDiscriminant::Cut))
-							.on_commit(|_| ClipboardMessage::Cut.into())
-							.disabled(no_active_document || !has_selected_nodes),
-						MenuListEntry::new("Copy")
-							.label("Copy")
-							.icon("Copy")
-							.tooltip_shortcut(action_shortcut!(ClipboardMessageDiscriminant::Copy))
-							.on_commit(|_| ClipboardMessage::Copy.into())
-							.disabled(no_active_document || !has_selected_nodes),
-						MenuListEntry::new("Paste")
-							.label("Paste")
-							.icon("Paste")
-							.tooltip_shortcut(action_shortcut!(ClipboardMessageDiscriminant::Paste))
-							.on_commit(|_| ClipboardMessage::Paste.into())
-							.disabled(no_active_document),
-					],
-					vec![
-						MenuListEntry::new("Duplicate")
-							.label("Duplicate")
-							.icon("Copy")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::DuplicateSelectedLayers))
-							.on_commit(|_| DocumentMessage::DuplicateSelectedLayers.into())
-							.disabled(no_active_document || !has_selected_nodes),
-						MenuListEntry::new("Delete")
-							.label("Delete")
-							.icon("Trash")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::DeleteSelectedLayers))
-							.on_commit(|_| DocumentMessage::DeleteSelectedLayers.into())
-							.disabled(no_active_document || !has_selected_nodes),
-					],
-					vec![
-						MenuListEntry::new("Convert to Infinite Canvas")
-							.label("Convert to Infinite Canvas")
-							.icon("Artboard")
-							.on_commit(|_| DocumentMessage::RemoveArtboards.into())
-							.disabled(no_active_document || !has_artboards),
-					],
-				])
-				.widget_instance(),
+			TextButton::new("Edit").label("Edit").flush(true).menu_list_children(edit_menu_sections(availability)).widget_instance(),
 			TextButton::new("Layer")
 				.label("Layer")
 				.flush(true)
-				.menu_list_children(vec![
-					vec![
-						MenuListEntry::new("New")
-							.label("New")
-							.icon("NewLayer")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::CreateEmptyFolder))
-							.on_commit(|_| DocumentMessage::CreateEmptyFolder.into())
-							.disabled(no_active_document),
-					],
-					vec![
-						MenuListEntry::new("Group")
-							.label("Group")
-							.icon("Folder")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::GroupSelectedLayers))
-							.on_commit(|_| {
-								DocumentMessage::GroupSelectedLayers {
-									group_folder_type: GroupFolderType::Layer,
-								}
-								.into()
-							})
-							.disabled(no_active_document || !has_selected_layers),
-						MenuListEntry::new("Ungroup")
-							.label("Ungroup")
-							.icon("FolderOpen")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::UngroupSelectedLayers))
-							.on_commit(|_| DocumentMessage::UngroupSelectedLayers.into())
-							.disabled(no_active_document || !has_selected_groups),
-					],
-					vec![{
-						let all_clipped = selected_layers_all_clipped == Some(true);
-						let label = if all_clipped { "Release Clipping Mask" } else { "Make Clipping Mask" };
-						MenuListEntry::new(label)
-							.label(label)
-							.icon(if all_clipped { "Remove" } else { "Clipped" })
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSelectedClipMode))
-							.on_commit(|_| DocumentMessage::ToggleSelectedClipMode.into())
-							.disabled(no_active_document || selected_layers_all_clipped.is_none())
-					}],
-					vec![
-						MenuListEntry::new("Hide/Show")
-							.label("Hide/Show")
-							.icon("EyeHide")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSelectedVisibility))
-							.on_commit(|_| DocumentMessage::ToggleSelectedVisibility.into())
-							.disabled(no_active_document || !has_selected_nodes),
-						MenuListEntry::new("Lock/Unlock")
-							.label("Lock/Unlock")
-							.icon("PadlockLocked")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSelectedLocked))
-							.on_commit(|_| DocumentMessage::ToggleSelectedLocked.into())
-							.disabled(no_active_document || !has_selected_layers),
-					],
-					vec![
-						MenuListEntry::new("Grab")
-							.label("Grab")
-							.icon("TransformationGrab")
-							.tooltip_shortcut(action_shortcut!(TransformLayerMessageDiscriminant::BeginGrab))
-							.on_commit(|_| TransformLayerMessage::BeginGrab.into())
-							.disabled(no_active_document || node_graph_open || !has_selected_visible_and_unlocked_layers),
-						MenuListEntry::new("Rotate")
-							.label("Rotate")
-							.icon("TransformationRotate")
-							.tooltip_shortcut(action_shortcut!(TransformLayerMessageDiscriminant::BeginRotate))
-							.on_commit(|_| TransformLayerMessage::BeginRotate.into())
-							.disabled(no_active_document || node_graph_open || !has_selected_visible_and_unlocked_layers),
-						MenuListEntry::new("Scale")
-							.label("Scale")
-							.icon("TransformationScale")
-							.tooltip_shortcut(action_shortcut!(TransformLayerMessageDiscriminant::BeginScale))
-							.on_commit(|_| TransformLayerMessage::BeginScale.into())
-							.disabled(no_active_document || node_graph_open || !has_selected_visible_and_unlocked_layers),
-					],
-					vec![
-						MenuListEntry::new("Arrange")
-							.label("Arrange")
-							.icon("StackHollow")
-							.disabled(no_active_document || !has_selected_layers)
-							.children(vec![
-								vec![
-									MenuListEntry::new("Raise To Front")
-										.label("Raise To Front")
-										.icon("Stack")
-										.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::SelectedLayersRaiseToFront))
-										.on_commit(|_| DocumentMessage::SelectedLayersRaiseToFront.into())
-										.disabled(no_active_document || !has_selected_layers),
-									MenuListEntry::new("Raise")
-										.label("Raise")
-										.icon("StackRaise")
-										.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::SelectedLayersRaise))
-										.on_commit(|_| DocumentMessage::SelectedLayersRaise.into())
-										.disabled(no_active_document || !has_selected_layers),
-									MenuListEntry::new("Lower")
-										.label("Lower")
-										.icon("StackLower")
-										.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::SelectedLayersLower))
-										.on_commit(|_| DocumentMessage::SelectedLayersLower.into())
-										.disabled(no_active_document || !has_selected_layers),
-									MenuListEntry::new("Lower to Back")
-										.label("Lower to Back")
-										.icon("StackBottom")
-										.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::SelectedLayersLowerToBack))
-										.on_commit(|_| DocumentMessage::SelectedLayersLowerToBack.into())
-										.disabled(no_active_document || !has_selected_layers),
-								],
-								vec![
-									MenuListEntry::new("Reverse")
-										.label("Reverse")
-										.icon("StackReverse")
-										.on_commit(|_| DocumentMessage::SelectedLayersReverse.into())
-										.disabled(no_active_document || !has_selected_layers),
-								],
-							]),
-						MenuListEntry::new("Align")
-							.label("Align")
-							.icon("AlignVerticalCenter")
-							.disabled(no_active_document || !has_selected_visible_and_unlocked_layers)
-							.children(vec![
-								vec![
-									MenuListEntry::new("Align Left")
-										.label("Align Left")
-										.icon("AlignLeft")
-										.on_commit(|_| {
-											DocumentMessage::AlignSelectedLayers {
-												axis: AlignAxis::X,
-												aggregate: AlignAggregate::Min,
-											}
-											.into()
-										})
-										.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-									MenuListEntry::new("Align Horizontal Center")
-										.label("Align Horizontal Center")
-										.icon("AlignHorizontalCenter")
-										.on_commit(|_| {
-											DocumentMessage::AlignSelectedLayers {
-												axis: AlignAxis::X,
-												aggregate: AlignAggregate::Center,
-											}
-											.into()
-										})
-										.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-									MenuListEntry::new("Align Right")
-										.label("Align Right")
-										.icon("AlignRight")
-										.on_commit(|_| {
-											DocumentMessage::AlignSelectedLayers {
-												axis: AlignAxis::X,
-												aggregate: AlignAggregate::Max,
-											}
-											.into()
-										})
-										.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-								],
-								vec![
-									MenuListEntry::new("Align Top")
-										.label("Align Top")
-										.icon("AlignTop")
-										.on_commit(|_| {
-											DocumentMessage::AlignSelectedLayers {
-												axis: AlignAxis::Y,
-												aggregate: AlignAggregate::Min,
-											}
-											.into()
-										})
-										.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-									MenuListEntry::new("Align Vertical Center")
-										.label("Align Vertical Center")
-										.icon("AlignVerticalCenter")
-										.on_commit(|_| {
-											DocumentMessage::AlignSelectedLayers {
-												axis: AlignAxis::Y,
-												aggregate: AlignAggregate::Center,
-											}
-											.into()
-										})
-										.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-									MenuListEntry::new("Align Bottom")
-										.label("Align Bottom")
-										.icon("AlignBottom")
-										.on_commit(|_| {
-											DocumentMessage::AlignSelectedLayers {
-												axis: AlignAxis::Y,
-												aggregate: AlignAggregate::Max,
-											}
-											.into()
-										})
-										.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-								],
-							]),
-						MenuListEntry::new("Flip")
-							.label("Flip")
-							.icon("FlipVertical")
-							.disabled(no_active_document || !has_selected_visible_and_unlocked_layers)
-							.children(vec![vec![
-								MenuListEntry::new("Flip Horizontal")
-									.label("Flip Horizontal")
-									.icon("FlipHorizontal")
-									.on_commit(|_| DocumentMessage::FlipSelectedLayers { flip_axis: FlipAxis::X }.into())
-									.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-								MenuListEntry::new("Flip Vertical")
-									.label("Flip Vertical")
-									.icon("FlipVertical")
-									.on_commit(|_| DocumentMessage::FlipSelectedLayers { flip_axis: FlipAxis::Y }.into())
-									.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-							]]),
-						MenuListEntry::new("Turn")
-							.label("Turn")
-							.icon("TurnPositive90")
-							.disabled(no_active_document || !has_selected_visible_and_unlocked_layers)
-							.children(vec![vec![
-								MenuListEntry::new("Turn -90°")
-									.label("Turn -90°")
-									.icon("TurnNegative90")
-									.on_commit(|_| DocumentMessage::RotateSelectedLayers { degrees: -90. }.into())
-									.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-								MenuListEntry::new("Turn 90°")
-									.label("Turn 90°")
-									.icon("TurnPositive90")
-									.on_commit(|_| DocumentMessage::RotateSelectedLayers { degrees: 90. }.into())
-									.disabled(no_active_document || !has_selected_visible_and_unlocked_layers),
-							]]),
-						MenuListEntry::new("Boolean")
-							.label("Boolean")
-							.icon("BooleanSubtractFront")
-							.disabled(no_active_document || !has_selected_layers)
-							.children(vec![vec![
-								MenuListEntry::new("Union")
-									.label("Union")
-									.icon("BooleanUnion")
-									.on_commit(|_| {
-										let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Union);
-										DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
-									})
-									.disabled(no_active_document || !has_selected_layers),
-								MenuListEntry::new("Subtract Front")
-									.label("Subtract Front")
-									.icon("BooleanSubtractFront")
-									.on_commit(|_| {
-										let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::SubtractFront);
-										DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
-									})
-									.disabled(no_active_document || !has_selected_layers),
-								MenuListEntry::new("Subtract Back")
-									.label("Subtract Back")
-									.icon("BooleanSubtractBack")
-									.on_commit(|_| {
-										let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::SubtractBack);
-										DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
-									})
-									.disabled(no_active_document || !has_selected_layers),
-								MenuListEntry::new("Intersect")
-									.label("Intersect")
-									.icon("BooleanIntersect")
-									.on_commit(|_| {
-										let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Intersect);
-										DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
-									})
-									.disabled(no_active_document || !has_selected_layers),
-								MenuListEntry::new("Difference")
-									.label("Difference")
-									.icon("BooleanDifference")
-									.on_commit(|_| {
-										let group_folder_type = GroupFolderType::BooleanOperation(BooleanOperation::Difference);
-										DocumentMessage::GroupSelectedLayers { group_folder_type }.into()
-									})
-									.disabled(no_active_document || !has_selected_layers),
-							]]),
-						MenuListEntry::new("Blend")
-							.label("Blend")
-							.icon("InterpolationBlend")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::BlendSelectedLayers))
-							.on_commit(|_| DocumentMessage::BlendSelectedLayers.into())
-							.disabled(no_active_document || !has_selected_layers),
-						MenuListEntry::new("Morph")
-							.label("Morph")
-							.icon("InterpolationMorph")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::MorphSelectedLayers))
-							.on_commit(|_| DocumentMessage::MorphSelectedLayers.into())
-							.disabled(no_active_document || !has_selected_layers),
-					],
-					vec![
-						MenuListEntry::new("Make Path Editable")
-							.label("Make Path Editable")
-							.icon("Path")
-							.on_commit(|_| NodeGraphMessage::AddPathNode.into())
-							.disabled(!make_path_editable_is_allowed),
-						MenuListEntry::new("Expand Fill/Stroke")
-							.label("Expand Fill/Stroke")
-							.icon("ExpandFillStroke")
-							.on_commit(|_| DocumentMessage::ExpandFillStrokeOnSelectedLayers.into())
-							.disabled(no_active_document || !has_selected_layers),
-					],
-				])
+				.menu_list_children(layer_menu_sections(availability))
 				.widget_instance(),
 			TextButton::new("Select")
 				.label("Select")
 				.flush(true)
-				.menu_list_children(vec![
-					vec![
-						MenuListEntry::new("Select All")
-							.label("Select All")
-							.icon("SelectAll")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::SelectAllLayers))
-							.on_commit(|_| DocumentMessage::SelectAllLayers.into())
-							.disabled(no_active_document),
-						MenuListEntry::new("Deselect All")
-							.label("Deselect All")
-							.icon("DeselectAll")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::DeselectAllLayers))
-							.on_commit(|_| DocumentMessage::DeselectAllLayers.into())
-							.disabled(no_active_document || !has_selected_nodes),
-						MenuListEntry::new("Select Parent")
-							.label("Select Parent")
-							.icon("SelectParent")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::SelectParentLayer))
-							.on_commit(|_| DocumentMessage::SelectParentLayer.into())
-							.disabled(no_active_document || !has_selected_layers),
-					],
-					vec![
-						MenuListEntry::new("Previous Selection")
-							.label("Previous Selection")
-							.icon("HistoryUndo")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::SelectionStepBack))
-							.on_commit(|_| DocumentMessage::SelectionStepBack.into())
-							.disabled(!has_selection_history.0),
-						MenuListEntry::new("Next Selection")
-							.label("Next Selection")
-							.icon("HistoryRedo")
-							.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::SelectionStepForward))
-							.on_commit(|_| DocumentMessage::SelectionStepForward.into())
-							.disabled(!has_selection_history.1),
-					],
-				])
+				.menu_list_children(select_menu_sections(availability))
 				.widget_instance(),
 			TextButton::new("View")
 				.label("View")

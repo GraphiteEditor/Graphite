@@ -2,7 +2,6 @@ use crate::messages::frontend::IconName;
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::message::Message;
-use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use derivative::*;
 use graphene_std::Color;
 use graphene_std::color::SRGBA8;
@@ -140,6 +139,10 @@ pub struct MenuListEntry {
 	/// Text at the row's right end, in the place of a shortcut, like the name of a completion.
 	pub annotation: String,
 	pub disabled: bool,
+	/// Words a search also finds the entry by, besides its label. A `key:value` word is found only by a search for that key,
+	/// like `type:Number` for the node catalog's nodes that take a number.
+	#[serde(skip)]
+	pub search_tags: Vec<String>,
 
 	// Children
 	pub children: MenuListEntrySections,
@@ -177,6 +180,7 @@ impl std::hash::Hash for MenuListEntry {
 		self.icon.hash(state);
 		self.annotation.hash(state);
 		self.disabled.hash(state);
+		self.search_tags.hash(state);
 	}
 }
 
@@ -323,26 +327,6 @@ pub enum NumberInputMode {
 	#[default]
 	Increment,
 	Range,
-}
-
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[derive(Clone, serde::Serialize, serde::Deserialize, Derivative, WidgetBuilder)]
-#[derivative(Debug, PartialEq, Default)]
-pub struct NodeCatalog {
-	// Content
-	pub disabled: bool,
-
-	// Behavior
-	#[serde(rename = "initialSearchTerm")]
-	pub initial_search: String,
-
-	// Callbacks
-	#[serde(skip)]
-	#[derivative(Debug = "ignore", PartialEq = "ignore")]
-	pub on_update: WidgetCallback<DefinitionIdentifier>,
-	#[serde(skip)]
-	#[derivative(Debug = "ignore", PartialEq = "ignore")]
-	pub on_commit: WidgetCallback<()>,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]

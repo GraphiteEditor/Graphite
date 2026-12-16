@@ -18,7 +18,7 @@ pub mod tool_prelude {
 	pub use crate::messages::layout::utility_types::widget_prelude::*;
 	pub use crate::messages::prelude::*;
 	pub use crate::messages::tool::common_functionality::edit_target::{EditTarget, Insertion};
-	pub use crate::messages::tool::utility_types::{EventToMessageMap, Fsm, ToolActionMessageContext, ToolEditTarget, ToolMetadata, ToolTransition, ToolType};
+	pub use crate::messages::tool::utility_types::{EventToMessageMap, Fsm, LayerSections, ToolActionMessageContext, ToolContextMenu, ToolEditTarget, ToolMetadata, ToolTransition, ToolType};
 	pub use crate::messages::tool::utility_types::{HintData, HintGroup, HintInfo};
 	pub use glam::{DAffine2, DVec2};
 }

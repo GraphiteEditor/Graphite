@@ -1,3 +1,4 @@
+use super::context_menus;
 use super::graph_ui::{self, ConnectorKey, GraphName, GraphUiPart, GraphUiState, PointerHits};
 use super::node_inspector;
 use super::utility_types::{ContextMenuInformation, DragStart};
@@ -340,7 +341,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				};
 
 				let mut node_template = document_node_type.default_node_template();
-				self.context_menu = None;
+				self.close_context_menu(responses);
 
 				// A freshly added Text node carries no font, so give it the default font (registered like the Text tool does)
 				if node_type == DefinitionIdentifier::ProtoNode(graphene_std::text::text::IDENTIFIER) {
@@ -416,10 +417,15 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					}
 				}
 				self.end_wire_in_progress(network_interface, selection_network_path, responses);
-				responses.add(FrontendMessage::UpdateContextMenuInformation {
-					context_menu_information: self.context_menu.clone(),
-				});
 				responses.add(NodeGraphMessage::SendGraph);
+			}
+			NodeGraphMessage::ContextMenuClosed => {
+				// Dismissing the node catalog opened by dropping a wire into empty space also lets go of the wire, ending its drag's history step
+				if self.context_menu.take().is_some() && self.wire_in_progress_from_connector.is_some() {
+					self.end_wire_in_progress(network_interface, selection_network_path, responses);
+					responses.add(DocumentMessage::AbortTransaction);
+					self.update_node_graph_hints(responses);
+				}
 			}
 			NodeGraphMessage::CreateEmptySubgraph { node_id, xy } => {
 				let node_id = node_id.unwrap_or_else(NodeId::new);
@@ -988,9 +994,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				let clicked_id = network_interface.node_from_click(click, selection_network_path);
 				let clicked_input = network_interface.input_port_from_click(click, selection_network_path);
 				let clicked_output = network_interface.output_port_from_click(click, selection_network_path);
-				let network_metadata = network_interface.network_metadata(selection_network_path).unwrap();
 
-				// A read-only network can't be edited, so a press there only selects and opens no menu
+				// A read-only network can't be edited, so a press there mostly only selects
 				let read_only = network_interface.is_read_only(selection_network_path);
 
 				// Create the add node menu on right click, then exit
@@ -1036,18 +1041,20 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						self.abort_import_export_reorder(responses);
 						return;
 					}
-					if read_only {
-						return;
-					}
-
-					// A subgraph's import or export, by its name or its connector
+					// An import or export, by its label or its connector, including the document graph's own export
 					let clicked_import_export = network_interface
-						.import_export_name_from_point(node_graph_point, selection_network_path)
+						.import_export_label_from_point(node_graph_point, selection_network_path)
 						.or(match (clicked_input, clicked_output) {
-							(Some(InputConnector::Export(export_index)), _) if !selection_network_path.is_empty() => Some(NetworkConnectorKey::Export(export_index)),
+							(Some(InputConnector::Export(export_index)), _) => Some(NetworkConnectorKey::Export(export_index)),
 							(_, Some(OutputConnector::Import(import_index))) => Some(NetworkConnectorKey::Import(import_index)),
 							_ => None,
 						});
+
+					// In a read-only network, only an import or export opens its menu, grayed out
+					if read_only && clicked_import_export.is_none() {
+						return;
+					}
+					let import_export_editable = !read_only && !selection_network_path.is_empty();
 
 					let context_menu_data = if let Some(import_or_export) = clicked_import_export {
 						const DESCRIPTION_POPOVER_GAP: f64 = 2.;
@@ -1077,11 +1084,12 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						};
 						ContextMenuData::ModifyImportExport {
 							is_import,
-							index: index as u32,
+							index,
 							exposed,
 							connected,
 							description,
 							description_anchor: anchor.unwrap_or_default().into(),
+							editable: import_export_editable,
 						}
 					} else if let Some(node_id) = clicked_id {
 						let currently_is_node = !network_interface.is_layer(&node_id, breadcrumb_network_path);
@@ -1119,26 +1127,11 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						ContextMenuData::CreateNode { compatible_type: None }
 					};
 
-					// TODO: Create function
-					let node_graph_shift = if matches!(context_menu_data, ContextMenuData::CreateNode { compatible_type: None }) {
-						let appear_right_of_mouse = if click.x > viewport.size().x() - 180. { -180. } else { 0. };
-						let appear_above_mouse = if click.y > viewport.size().y() - 200. { -200. } else { 0. };
-						DVec2::new(appear_right_of_mouse, appear_above_mouse) / network_metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport.matrix2.x_axis.x
-					} else {
-						let appear_right_of_mouse = if click.x > viewport.size().x() - 173. { -173. } else { 0. };
-						let appear_above_mouse = if click.y > viewport.size().y() - 34. { -34. } else { 0. };
-						DVec2::new(appear_right_of_mouse, appear_above_mouse) / network_metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport.matrix2.x_axis.x
-					};
-
 					self.context_menu = Some(ContextMenuInformation {
-						context_menu_coordinates: (node_graph_point + node_graph_shift).as_ivec2().into(),
 						node_creation_coordinates: node_graph_point.as_ivec2().into(),
 						context_menu_data,
 					});
-
-					responses.add(FrontendMessage::UpdateContextMenuInformation {
-						context_menu_information: self.context_menu.clone(),
-					});
+					self.show_context_menu(document_id, responses);
 
 					return;
 				}
@@ -1161,12 +1154,8 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 
 				// Since the user is clicking elsewhere in the graph, ensure the context menu is closed
 				if self.context_menu.is_some() {
-					self.context_menu = None;
+					self.close_context_menu(responses);
 					self.end_wire_in_progress(network_interface, selection_network_path, responses);
-
-					responses.add(FrontendMessage::UpdateContextMenuInformation {
-						context_menu_information: self.context_menu.clone(),
-					});
 				}
 
 				if !read_only && let Some(dragged_name) = network_interface.import_export_name_from_point(node_graph_point, selection_network_path) {
@@ -1672,15 +1661,6 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 							return;
 						}
 
-						let Some(network_metadata) = network_interface.network_metadata(selection_network_path) else {
-							warn!("No network_metadata");
-							return;
-						};
-
-						let appear_right_of_mouse = if ipp.mouse.position.x > viewport.size().x() - 173. { -173. } else { 0. };
-						let appear_above_mouse = if ipp.mouse.position.y > viewport.size().y() - 34. { -34. } else { 0. };
-						let node_graph_shift = DVec2::new(appear_right_of_mouse, appear_above_mouse) / network_metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport.matrix2.x_axis.x;
-
 						// A forward wire offers the nodes taking its type, with the new node's input where it was dropped.
 						// A backward wire offers every node, with the new node's output (on its right, five grid cells across) where it was dropped.
 						// TODO: Filter both directions to the nodes that fit, decided in the backend with the conversion-aware type checks from https://github.com/GraphiteEditor/Graphite/pull/4688
@@ -1691,14 +1671,10 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						};
 
 						self.context_menu = Some(ContextMenuInformation {
-							context_menu_coordinates: (point + node_graph_shift).as_ivec2().into(),
 							node_creation_coordinates: node_creation_point.as_ivec2().into(),
 							context_menu_data: ContextMenuData::CreateNode { compatible_type },
 						});
-
-						responses.add(FrontendMessage::UpdateContextMenuInformation {
-							context_menu_information: self.context_menu.clone(),
-						});
+						self.show_context_menu(document_id, responses);
 						return;
 					}
 				}
@@ -2206,10 +2182,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 					return;
 				}
 
-				self.context_menu = None;
-				responses.add(FrontendMessage::UpdateContextMenuInformation {
-					context_menu_information: self.context_menu.clone(),
-				});
+				self.close_context_menu(responses);
 				responses.add(NodeGraphMessage::RunDocumentGraph);
 				responses.add(NodeGraphMessage::SendGraph);
 			}
@@ -2219,10 +2192,7 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 				}
 				network_interface.set_to_node_or_layer(&node_id, selection_network_path, is_layer);
 
-				self.context_menu = None;
-				responses.add(FrontendMessage::UpdateContextMenuInformation {
-					context_menu_information: self.context_menu.clone(),
-				});
+				self.close_context_menu(responses);
 				responses.add(NodeGraphMessage::RunDocumentGraph);
 				responses.add(NodeGraphMessage::SendGraph);
 			}
@@ -2786,6 +2756,30 @@ impl NodeGraphMessageHandler {
 		self.update_node_graph_hints(responses);
 	}
 
+	/// Shows the node graph's open context menu, as kept in `self.context_menu`.
+	pub(crate) fn show_context_menu(&self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		let Some(context_menu) = &self.context_menu else { return };
+
+		// Sent to this document by its ID, since the menu can close after another document has become the active one
+		let on_close = PortfolioMessage::DocumentPassMessage {
+			document_id,
+			message: NodeGraphMessage::ContextMenuClosed.into(),
+		};
+
+		responses.add(ContextMenuMessage::Show {
+			sections: context_menus::context_menu_sections(&context_menu.context_menu_data, context_menu.node_creation_coordinates),
+			search: context_menus::context_menu_search(&context_menu.context_menu_data),
+			on_close: Some(Box::new(on_close.into())),
+		});
+	}
+
+	/// Closes the node graph's context menu, if it's open.
+	pub fn close_context_menu(&mut self, responses: &mut VecDeque<Message>) {
+		if self.context_menu.take().is_some() {
+			responses.add(ContextMenuMessage::Close);
+		}
+	}
+
 	/// Ends the wire in progress and any drag of nodes and closes the context menu, all of which belong to the network being left.
 	pub fn leave_network(&mut self, network_interface: &mut NodeNetworkInterface, network_path: &[NodeId], responses: &mut VecDeque<Message>) {
 		if self.wire_in_progress_from_connector.is_some() {
@@ -2796,9 +2790,7 @@ impl NodeGraphMessageHandler {
 		self.abort_node_drag(network_interface, network_path, responses);
 		self.clear_wire_insertion_preview(responses);
 		self.graph_ui.stop_animations(responses);
-		if self.context_menu.take().is_some() {
-			responses.add(FrontendMessage::UpdateContextMenuInformation { context_menu_information: None });
-		}
+		self.close_context_menu(responses);
 		self.graph_ui.leave_network(responses);
 	}
 
@@ -3209,25 +3201,17 @@ impl NodeGraphMessageHandler {
 			//
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			//
-			PopoverButton::new()
-				.icon("Node")
-				.tooltip_label("New Node")
-				.tooltip_description("To add a node at the pointer location, perform the shortcut in an open area of the graph.")
-				.tooltip_shortcut(action_shortcut_manual!(Key::MouseRight))
-				.popover_layout({
-					// Showing only compatible types
-					let compatible_type = match (selection_includes_layers, has_multiple_selection, selected_layer) {
-						(true, false, Some(layer)) => network_interface.output_type(&OutputConnector::node(layer.to_node(), 1), &[]).add_node_string(),
-						_ => None,
-					};
+			{
+				let single_layer_selected = selection_includes_layers && !has_multiple_selection;
 
-					let single_layer_selected = selection_includes_layers && !has_multiple_selection;
-
-					let mut node_chooser = NodeCatalog::new();
-					node_chooser.initial_search = compatible_type.unwrap_or("".to_string());
-
-					let node_chooser = node_chooser
-						.on_update(move |node_type| {
+				// The node catalog opens as a context menu at the button, built only once it's clicked
+				PopoverButton::new()
+					.icon("Node")
+					.tooltip_label("New Node")
+					.tooltip_description("To add a node at the pointer location, perform the shortcut in an open area of the graph.")
+					.tooltip_shortcut(action_shortcut_manual!(Key::MouseRight))
+					.on_update(move |_| {
+						let sections = context_menus::node_catalog_menu(move |node_type| {
 							if let (true, Some(layer)) = (single_layer_selected, selected_layer) {
 								NodeGraphMessage::CreateNodeInLayerWithTransaction {
 									node_type: node_type.clone(),
@@ -3249,12 +3233,17 @@ impl NodeGraphMessageHandler {
 									]),
 								}
 							}
-						})
-						.widget_instance();
-					Layout(vec![LayoutGroup::row(vec![node_chooser])])
-				})
-				.disabled(read_only)
-				.widget_instance(),
+						});
+						ContextMenuMessage::Show {
+							sections,
+							search: Some(String::new()),
+							on_close: None,
+						}
+						.into()
+					})
+					.disabled(read_only)
+					.widget_instance()
+			},
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			TextButton::new("New Custom Node")
 				.tooltip_label("New Custom Node")

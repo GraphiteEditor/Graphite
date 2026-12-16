@@ -24,6 +24,9 @@ pub enum DialogMessage {
 		followups: Vec<Message>,
 	},
 	CloseAllDocumentsWithConfirmation,
+	CloseOtherDocumentsWithConfirmation {
+		document_id: DocumentId,
+	},
 	DisplayDialogError {
 		title: String,
 		description: String,

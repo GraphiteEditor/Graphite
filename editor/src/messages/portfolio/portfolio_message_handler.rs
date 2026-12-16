@@ -13,7 +13,6 @@ use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
-use crate::messages::portfolio::document::node_graph::document_node_definitions;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
 	DocumentStoreHandle, attach_container, copy_stored_document, join_stored_session, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file,
@@ -214,12 +213,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					shortcut: shortcut(&[Key::Shift, Key::MouseLeft]),
 				});
 
-				// Send the information for tooltips and categories for each node/input.
-				responses.add(FrontendMessage::SendUIMetadata {
-					node_descriptions: document_node_definitions::collect_node_descriptions(),
-					node_types: document_node_definitions::collect_node_types(),
-				});
-
 				if let Some(document_id) = self.active_document_id {
 					responses.add(PortfolioMessage::SelectDocument { document_id });
 				}
@@ -310,7 +303,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			PortfolioMessage::CloseAllDocumentsWithConfirmation => {
-				if self.unsaved_document_names().is_empty() {
+				if self.unsaved_document_names(None).is_empty() {
 					responses.add(PortfolioMessage::CloseAllDocuments)
 				} else {
 					responses.add(DialogMessage::CloseAllDocumentsWithConfirmation)
@@ -334,18 +327,17 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
-				let Some(target_document) = self.document(document_id) else {
-					responses.add(EventMessage::ToolAbort);
-					responses.add(PortfolioMessage::CloseDocument { document_id });
-					return;
-				};
-				if target_document.is_saved() {
+				// The details also cover a document that's still loading, so its unsaved changes are asked about too
+				let Some(details) = self.document_details(document_id) else { return };
+
+				if details.is_saved {
 					responses.add(EventMessage::ToolAbort);
 					responses.add(PortfolioMessage::CloseDocument { document_id });
 				} else {
 					let dialog = simple_dialogs::CloseDocumentDialog {
-						document_name: target_document.name.clone(),
+						document_name: details.name,
 						document_id,
+						can_save: self.documents.contains_key(&document_id),
 					};
 					dialog.send_dialog_to_frontend(responses);
 
@@ -353,7 +345,28 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::SelectDocument { document_id });
 				}
 			}
+			PortfolioMessage::CloseOtherDocuments { document_id } => {
+				if !self.document_ids.contains(&document_id) {
+					return;
+				}
+
+				// Showing the one kept first leaves it showing as the others close around it
+				responses.add(PortfolioMessage::SelectDocument { document_id });
+				for &other in self.document_ids.iter().filter(|&&id| id != document_id) {
+					responses.add(PortfolioMessage::CloseDocument { document_id: other });
+				}
+			}
+			PortfolioMessage::CloseOtherDocumentsWithConfirmation { document_id } => {
+				if self.unsaved_document_names(Some(document_id)).is_empty() {
+					responses.add(PortfolioMessage::CloseOtherDocuments { document_id });
+				} else {
+					responses.add(DialogMessage::CloseOtherDocumentsWithConfirmation { document_id });
+				}
+			}
 			PortfolioMessage::DeleteDocument { document_id } => {
+				// A context menu still open may act on the document being removed
+				responses.add(ContextMenuMessage::Close);
+
 				let document_index = self.document_index(document_id);
 				self.documents.remove(&document_id);
 				self.loading_documents.remove(&document_id);
@@ -919,6 +932,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					}
 				}
 
+				// A context menu still open was built for the document being left
+				if self.active_document_id != Some(document_id) {
+					responses.add(ContextMenuMessage::Close);
+				}
+
 				// Auto-save the document we are leaving
 				let mut node_graph_open = false;
 				if let Some(document) = self.active_document() {
@@ -1261,6 +1279,11 @@ impl PortfolioMessageHandler {
 		self.active_document_id.and_then(|id| self.document(id))
 	}
 
+	/// The open documents, in the order of their tabs.
+	pub fn document_ids(&self) -> impl Iterator<Item = DocumentId> + '_ {
+		self.document_ids.iter().copied()
+	}
+
 	pub fn active_document_mut(&mut self) -> Option<&mut DocumentMessageHandler> {
 		self.active_document_id.and_then(|id| self.document_mut(id))
 	}
@@ -1269,9 +1292,11 @@ impl PortfolioMessageHandler {
 		self.active_document_id
 	}
 
-	pub fn unsaved_document_names(&self) -> Vec<String> {
+	/// The names of the open documents with unsaved changes, leaving out the one given.
+	pub fn unsaved_document_names(&self, except: Option<DocumentId>) -> Vec<String> {
 		self.document_ids
 			.iter()
+			.filter(|&&id| Some(id) != except)
 			.filter_map(|id| self.document_details(*id))
 			.filter(|details| !details.is_saved)
 			.map(|details| details.name)

@@ -160,6 +160,12 @@ impl ToolEditTarget for PenTool {
 	}
 }
 
+impl ToolContextMenu for PenTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, PenToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for PenTool {
 	fn layout(&self) -> Layout {
 		let mut widgets = self.options.drawing.fill.create_widgets(

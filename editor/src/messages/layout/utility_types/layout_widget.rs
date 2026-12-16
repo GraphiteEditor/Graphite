@@ -57,6 +57,8 @@ define_layout_target!(
 	DataPanelContext,
 	/// The inspected node and the path to the data shown, at the left of the Data panel's top bar.
 	DataPanelPath,
+	/// The context menu open at the pointer, as a menu list button whose menu is shown without the button.
+	ContextMenu,
 	/// Contains the action buttons at the bottom of the dialog. Must be shown with the `DialogMessage::Display` message.
 	DialogButtons,
 	/// Contains the contents of the dialog's primary column. Must be shown with the `DialogMessage::Display` message.
@@ -573,7 +575,6 @@ impl LayoutGroup {
 				| Widget::Separator(_)
 				| Widget::ShortcutLabel(_)
 				| Widget::WorkingColorsInput(_)
-				| Widget::NodeCatalog(_)
 				| Widget::ParameterExposeButton(_)
 				| Widget::ColorComparisonInput(_)
 				| Widget::ColorPresetsInput(_)
@@ -967,7 +968,6 @@ pub enum Widget {
 	ImageLabel(ImageLabel),
 	MathExpressionInput(MathExpressionInput),
 	ShortcutLabel(ShortcutLabel),
-	NodeCatalog(NodeCatalog),
 	NumberInput(NumberInput),
 	ParameterChainToggle(ParameterChainToggle),
 	ParameterExposeButton(ParameterExposeButton),
@@ -999,7 +999,6 @@ impl Widget {
 			Self::IconLabel(widget) => &mut widget.disabled,
 			Self::ParameterExposeButton(widget) => &mut widget.disabled,
 			Self::MathExpressionInput(widget) => &mut widget.disabled,
-			Self::NodeCatalog(widget) => &mut widget.disabled,
 			Self::NumberInput(widget) => &mut widget.disabled,
 			Self::ReferencePointInput(widget) => &mut widget.disabled,
 			Self::PopoverButton(widget) => &mut widget.disabled,
@@ -1132,7 +1131,6 @@ impl DiffUpdate {
 				Widget::IconLabel(_)
 				| Widget::ImageLabel(_)
 				| Widget::MathExpressionInput(_)
-				| Widget::NodeCatalog(_)
 				| Widget::ReferencePointInput(_)
 				| Widget::RadioInput(_)
 				| Widget::Separator(_)

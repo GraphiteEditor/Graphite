@@ -3,6 +3,7 @@ use crate::builder::{Builder, EditorBuilder, RuntimeBuilder};
 use crate::messages::frontend::utility_types::RenderStatus;
 use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys, ViewportPosition};
+use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction, TransferData};
 use crate::messages::prelude::*;
@@ -239,6 +240,43 @@ impl EditorTestUtils {
 			ModifierKeys::default(),
 		)
 		.await;
+	}
+
+	/// The context menu that's showing, if any, as the button whose menu holds its entries.
+	pub fn context_menu(&self) -> Option<(WidgetId, &TextButton)> {
+		let layout = self.editor.dispatcher.message_handlers.layout_message_handler.layout(LayoutTarget::ContextMenu);
+		layout.iter().find_map(|instance| match &*instance.widget {
+			Widget::TextButton(button) => Some((instance.widget_id, button)),
+			_ => None,
+		})
+	}
+
+	/// The values of the showing context menu's top-level entries, in order, with empty when no menu shows.
+	pub fn context_menu_values(&self) -> Vec<String> {
+		self.context_menu()
+			.map(|(_, button)| button.menu_list_children.iter().flatten().map(|entry| entry.value.clone()).collect())
+			.unwrap_or_default()
+	}
+
+	/// Picks an entry of the showing context menu by the values leading to it, then closes the menu, as the frontend does.
+	pub async fn pick_context_menu_entry(&mut self, value_path: &[&str]) {
+		let (widget_id, _) = self.context_menu().expect("A context menu should be showing");
+		let value = serde_json::Value::Array(value_path.iter().map(|value| serde_json::Value::String(value.to_string())).collect());
+		self.handle_message(LayoutMessage::WidgetValueCommit {
+			layout_target: LayoutTarget::ContextMenu,
+			widget_id,
+			value: value.clone(),
+		})
+		.await;
+		self.handle_message(LayoutMessage::WidgetValueUpdate {
+			layout_target: LayoutTarget::ContextMenu,
+			widget_id,
+			value,
+		})
+		.await;
+		// The frontend's pick also ends any transaction the entry opened, before it closes the menu
+		self.handle_message(DocumentMessage::EndTransaction).await;
+		self.handle_message(ContextMenuMessage::Close).await;
 	}
 
 	pub fn portfolio_message_handler(&self) -> &PortfolioMessageHandler {

@@ -1307,7 +1307,7 @@
 		}
 
 		.completions .menu-list .floating-menu-container .floating-menu-content {
-			max-height: 240px;
+			max-height: min(240px, var(--content-max-height, 240px));
 		}
 
 		&.disabled {

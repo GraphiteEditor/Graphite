@@ -5,7 +5,7 @@ use crate::consts::{
 	DOUBLE_CLICK_MILLISECONDS, DRAG_DIRECTION_MODE_DETERMINATION_THRESHOLD, DRAG_THRESHOLD, DRILL_THROUGH_THRESHOLD, SEGMENT_INSERTION_DISTANCE, SEGMENT_OVERLAY_SIZE, SELECTION_THRESHOLD,
 	SNAP_POINT_TOLERANCE,
 };
-use crate::messages::input_mapper::utility_types::macros::action_shortcut_manual;
+use crate::messages::input_mapper::utility_types::macros::{action_shortcut, action_shortcut_manual};
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 use crate::messages::portfolio::document::overlays::utility_functions::{path_overlays, selected_segments};
@@ -120,6 +120,8 @@ pub enum PathToolMessage {
 		delete_segment: Key,
 		segment_editing_modifier: Key,
 	},
+	/// Pulls the handles of the selected anchors and segments, and the selected handles, back onto their anchors.
+	RetractHandles,
 	RightClick,
 	SelectAll,
 	SelectedPointUpdated,
@@ -133,6 +135,8 @@ pub enum PathToolMessage {
 		position: ReferencePoint,
 	},
 	ShrinkSelection,
+	/// Pulls the handles of the selected anchors out of them, smooth and following their segments.
+	SpreadHandles,
 	SwapSelectedHandles,
 	UpdateOptions {
 		options: PathOptionsUpdate,
@@ -206,6 +210,140 @@ impl ToolMetadata for PathTool {
 impl ToolEditTarget for PathTool {
 	fn edit_target(&self) -> EditTarget {
 		EditTarget::path()
+	}
+}
+
+impl ToolContextMenu for PathTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, PathToolFsmState::Ready)
+	}
+
+	fn context_menu_sections(&mut self, context: &mut ToolActionMessageContext, responses: &mut VecDeque<Message>) -> MenuListEntrySections {
+		let ToolActionMessageContext { document, input, shape_editor, .. } = context;
+		let position = input.mouse.position;
+		let PathEditingMode {
+			point_editing_mode,
+			segment_editing_mode,
+		} = self.options.path_editing_mode;
+
+		// Like a click, a right-click on a point or segment outside the selection selects it alone, so the menu acts on what was clicked.
+		// Also like a click, anchors are left out unless points are being edited, and segments unless segments are.
+		let nearest_point = shape_editor
+			.find_nearest_visible_point_indices(
+				&document.network_interface,
+				position,
+				SELECTION_THRESHOLD,
+				self.options.path_overlay_mode,
+				self.tool_data.frontier_handles_info.as_ref(),
+			)
+			.filter(|(_, point)| point_editing_mode || point.as_anchor().is_none());
+		if let Some((layer, point)) = nearest_point {
+			let selected = shape_editor.selected_shape_state.get(&layer).is_some_and(|state| state.is_point_selected(point));
+			if !selected {
+				shape_editor.deselect_all_points();
+				shape_editor.deselect_all_segments();
+				shape_editor.select_point_by_layer_and_id(point, layer);
+				responses.add(PathToolMessage::SelectedPointUpdated);
+				responses.add(OverlaysMessage::Draw);
+			}
+		} else if segment_editing_mode && let Some(segment) = shape_editor.upper_closest_segment(&document.network_interface, position, SEGMENT_INSERTION_DISTANCE) {
+			let (layer, segment) = (segment.layer(), segment.segment());
+			let selected = shape_editor.selected_shape_state.get(&layer).is_some_and(|state| state.is_segment_selected(segment));
+			if !selected {
+				shape_editor.deselect_all_points();
+				shape_editor.deselect_all_segments();
+				if let Some(state) = shape_editor.selected_shape_state.get_mut(&layer) {
+					state.select_segment(segment);
+				}
+				responses.add(PathToolMessage::SelectedPointUpdated);
+				responses.add(OverlaysMessage::Draw);
+			}
+		}
+
+		let has_selected_points = shape_editor.selected_points().next().is_some();
+		let has_selection = has_selected_points || shape_editor.selected_segments().next().is_some();
+		let selected_anchor_count = shape_editor.selected_points().filter(|point| point.as_anchor().is_some()).count();
+		let has_selected_anchors = selected_anchor_count > 0;
+
+		vec![
+			vec![
+				MenuListEntry::new("Make Smooth")
+					.label("Make Smooth")
+					.tooltip_description("Keep both handles of the selected anchors unbent, each 180° apart.")
+					.on_commit(|_| PathToolMessage::ManipulatorMakeHandlesSmooth.into())
+					.disabled(!has_selected_points),
+				MenuListEntry::new("Make Sharp")
+					.label("Make Sharp")
+					.tooltip_description("Let the handles of the selected anchors bend apart.")
+					.on_commit(|_| PathToolMessage::ManipulatorMakeHandlesSharp.into())
+					.disabled(!has_selected_points),
+				MenuListEntry::new("Retract Handles")
+					.label("Retract Handles")
+					.tooltip_description("Pull the handles of the selected anchors and segments, and any selected handles, back onto their anchors, as double-clicking a curved anchor does.")
+					.on_commit(|_| PathToolMessage::RetractHandles.into())
+					.disabled(!has_selection),
+				MenuListEntry::new("Spread Handles")
+					.label("Spread Handles")
+					.tooltip_description("Pull the handles of the selected anchors out of them into a smooth curve, as double-clicking a sharp anchor does.")
+					.on_commit(|_| PathToolMessage::SpreadHandles.into())
+					.disabled(!has_selected_anchors),
+			],
+			vec![
+				MenuListEntry::new("Join")
+					.label("Join Endpoints")
+					.tooltip_description("Connect the two selected endpoints with a segment, closing a path or joining two.")
+					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::ClosePath))
+					.on_commit(|_| PathToolMessage::ClosePath.into())
+					.disabled(selected_anchor_count != 2),
+				MenuListEntry::new("Break Path")
+					.label("Break Path")
+					.tooltip_description("Split the path at the selected anchors.")
+					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::BreakPath))
+					.on_commit(|_| PathToolMessage::BreakPath.into())
+					.disabled(!has_selected_anchors),
+				MenuListEntry::new("Delete and Break Path")
+					.label("Delete and Break Path")
+					.tooltip_description("Remove the selected anchors along with the segments that reach them, leaving a gap.")
+					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::DeleteAndBreakPath))
+					.on_commit(|_| PathToolMessage::DeleteAndBreakPath.into())
+					.disabled(!has_selected_anchors),
+				MenuListEntry::new("Delete")
+					.label("Delete")
+					.icon("Trash")
+					.tooltip_description("Remove the selected anchors and segments, bridging the gaps they leave.")
+					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::Delete))
+					.on_commit(|_| PathToolMessage::Delete.into())
+					.disabled(!has_selection),
+			],
+			vec![
+				MenuListEntry::new("Select All")
+					.label("Select All")
+					.icon("SelectAll")
+					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::SelectAll))
+					.on_commit(|_| PathToolMessage::SelectAll.into()),
+				MenuListEntry::new("Deselect All")
+					.label("Deselect All")
+					.icon("DeselectAll")
+					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::DeselectAllSelected))
+					.on_commit(|_| PathToolMessage::DeselectAllSelected.into())
+					.disabled(!has_selection),
+				MenuListEntry::new("Grow Selection")
+					.label("Grow Selection")
+					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::GrowSelection))
+					.on_commit(|_| PathToolMessage::GrowSelection.into())
+					.disabled(!has_selection),
+				MenuListEntry::new("Shrink Selection")
+					.label("Shrink Selection")
+					.tooltip_shortcut(action_shortcut!(PathToolMessageDiscriminant::ShrinkSelection))
+					.on_commit(|_| PathToolMessage::ShrinkSelection.into())
+					.disabled(!has_selection),
+			],
+		]
+	}
+
+	fn context_menu_layer_sections(&self) -> LayerSections {
+		// The clipboard entries act on the selected points while the Path tool is active
+		LayerSections::Clipboard
 	}
 }
 
@@ -3314,6 +3452,18 @@ impl Fsm for PathToolFsmState {
 				responses.add(DocumentMessage::EndTransaction);
 				PathToolFsmState::Ready
 			}
+			(_, PathToolMessage::RetractHandles) => {
+				responses.add(DocumentMessage::StartTransaction);
+				shape_editor.retract_selected_handles(&document.network_interface, responses);
+				responses.add(DocumentMessage::EndTransaction);
+				PathToolFsmState::Ready
+			}
+			(_, PathToolMessage::SpreadHandles) => {
+				responses.add(DocumentMessage::StartTransaction);
+				shape_editor.spread_selected_handles(&document.network_interface, responses);
+				responses.add(DocumentMessage::EndTransaction);
+				PathToolFsmState::Ready
+			}
 			(_, PathToolMessage::SetPivot { position }) => {
 				responses.add(DocumentMessage::StartTransaction);
 
@@ -4191,7 +4341,7 @@ mod test_path_tool {
 		editor.select_tool(ToolType::Path).await;
 		editor.handle_message(PathToolMessage::SelectAll).await;
 		let clipboard = editor
-			.copy_to_clipboard(ClipboardMessage::CopyLayers)
+			.copy_to_clipboard(ClipboardMessage::ReadSelection { content: None, cut: false })
 			.await
 			.expect("copying points should write a payload to the clipboard");
 		assert!(clipboard.0.iter().all(|item| matches!(item.data, TransferData::ApplicationData(_))), "{clipboard:?}");
@@ -4336,6 +4486,36 @@ mod test_path_tool {
 		// Cutting at the handle's anchor would add a second anchor there
 		editor.handle_message(PathToolMessage::BreakPath).await;
 		assert_anchors(&editor, layer, &anchors);
+	}
+
+	#[tokio::test]
+	async fn retracting_and_spreading_the_selected_anchors_handles() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		let (layer, _, [_, middle, _]) = select_only_a_handle(&mut editor).await;
+
+		editor.click_tool(ToolType::Path, MouseKeys::LEFT, middle, ModifierKeys::empty()).await;
+		let [ManipulatorPointId::Anchor(anchor)] = selected_points(&editor)[..] else {
+			panic!("only the middle anchor should be selected")
+		};
+		let handle_lengths = |editor: &EditorTestUtils| {
+			let vector = editor.active_document().network_interface.compute_modified_vector(layer).unwrap();
+			vector.all_connected(anchor).map(|handle| vector.handle_length(handle)).collect::<Vec<_>>()
+		};
+
+		editor.handle_message(PathToolMessage::RetractHandles).await;
+		let retracted = handle_lengths(&editor);
+		assert!(
+			retracted.len() == 2 && retracted.iter().all(|&length| length < 1e-6),
+			"both handles should be on the anchor, but reach {retracted:?}"
+		);
+
+		editor.handle_message(PathToolMessage::SpreadHandles).await;
+		let spread = handle_lengths(&editor);
+		assert!(
+			spread.len() == 2 && spread.iter().all(|&length| length > 1.),
+			"both handles should reach out of the anchor, but reach {spread:?}"
+		);
 	}
 
 	const SMOOTH_ANCHOR: DVec2 = DVec2::new(300., 200.);
