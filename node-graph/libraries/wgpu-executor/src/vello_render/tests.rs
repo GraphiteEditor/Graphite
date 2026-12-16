@@ -3182,3 +3182,102 @@ fn a_wide_bevel_is_lit_smoothly_across_its_slope() {
 		}
 	}
 }
+
+#[test]
+fn wide_effects_lit_or_reshaped_by_their_slope_change_smoothly() {
+	use core_types::Color as GraphicColor;
+	use core_types::blending::BlendMode;
+	use core_types::transfer_curve::TransferCurve;
+	use glam::DVec2;
+	use graphic_types::{BevelDirection, BevelStyle, BevelTechnique, EffectOperation, GlowSource, GlowTechnique};
+
+	// Wide enough that the blurs softening their fields run on the image halved, and that their fields are cast over coarser pixels when zoomed in,
+	// while a contour rising and falling steeply across their strength shows how smoothly that changes
+	let size = 200.;
+	let hump = TransferCurve::new(vec![DVec2::new(0., 0.), DVec2::new(0.5, 1.), DVec2::new(1., 0.)]);
+	let contoured = |mut operation: EffectOperation| {
+		match &mut operation {
+			EffectOperation::DropShadow { contour, .. }
+			| EffectOperation::InnerShadow { contour, .. }
+			| EffectOperation::OuterGlow { contour, .. }
+			| EffectOperation::InnerGlow { contour, .. }
+			| EffectOperation::Satin { contour, .. } => *contour = hump.clone(),
+			_ => unreachable!(),
+		}
+		operation
+	};
+	let bevel = |style, technique| EffectOperation::BevelAndEmboss {
+		style,
+		technique,
+		depth: 100.,
+		direction: BevelDirection::Up,
+		size,
+		soften: 0.,
+		angle: 120.,
+		altitude: 30.,
+		highlight_color: GraphicColor::WHITE,
+		highlight_blend_mode: BlendMode::Normal,
+		shadow_color: GraphicColor::BLACK,
+		shadow_blend_mode: BlendMode::Normal,
+		texture: Default::default(),
+		texture_depth: 100.,
+		slope_range: 100.,
+		gloss_antialiased: false,
+		slope_antialiased: false,
+		gloss_contour: Default::default(),
+		slope_contour: Default::default(),
+	};
+	let mut precise_glow = contoured(outer_glow(GraphicColor::RED, 0., size));
+	if let EffectOperation::OuterGlow { technique, .. } = &mut precise_glow {
+		*technique = GlowTechnique::Precise;
+	}
+	let black = GraphicColor::BLACK;
+	let effects = [
+		("a smooth inner bevel", bevel(BevelStyle::InnerBevel, BevelTechnique::Smooth)),
+		("a smooth outer bevel", bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth)),
+		("a smooth emboss", bevel(BevelStyle::Emboss, BevelTechnique::Smooth)),
+		("a smooth pillow emboss", bevel(BevelStyle::PillowEmboss, BevelTechnique::Smooth)),
+		("a hard chisel bevel", bevel(BevelStyle::InnerBevel, BevelTechnique::ChiselHard)),
+		("a soft chisel emboss", bevel(BevelStyle::Emboss, BevelTechnique::ChiselSoft)),
+		("a contoured drop shadow", contoured(drop_shadow(black, DVec2::new(20., 20.), size, 0.))),
+		("a contoured inner shadow", contoured(inner_shadow(black, DVec2::new(20., 20.), size, 0.))),
+		("a contoured softer outer glow", contoured(outer_glow(GraphicColor::RED, 0., size))),
+		("a contoured precise outer glow", precise_glow),
+		("a contoured inner glow", contoured(inner_glow(black, GlowSource::Edge, 0., size))),
+		("a contoured satin", contoured(satin(black, DVec2::new(40., 20.), size, false))),
+	];
+
+	// The square spans 0 to 400. At 100% it lies in the middle of the view, and at 800% its left edge crosses the view's middle,
+	// so either side of the edge is sampled along the rows, keeping clear of the edge itself and of the square's corners
+	let view_size = UVec2::new(1000, 1000);
+	let views = [
+		(1., DAffine2::from_translation(DVec2::splat(300.)), [(10, 292), (308, 692), (708, 990)]),
+		(8., DAffine2::from_translation(DVec2::new(500., 500. - 200. * 8.)) * DAffine2::from_scale(DVec2::splat(8.)), [(10, 492), (508, 990), (508, 990)]),
+	];
+
+	let mut failures = Vec::new();
+	for (name, effect) in &effects {
+		for (zoom, view, spans) in &views {
+			let Some(pixels) = render_square_with_effects_in_view(vec![effect.clone()], 1., 0., 400., view_size, *view) else {
+				return;
+			};
+
+			// How many pixels along the rows bend sharply from their neighbors in any channel, as they do at every coarse texel when they change in steps
+			let (mut rough, mut total) = (0, 0);
+			for y in [420, 500, 580] {
+				for &(start, end) in spans {
+					let row: Vec<[u8; 4]> = (start..end).map(|x| pixel(&pixels, view_size, x, y)).collect();
+					for three in row.windows(3) {
+						let bend = (0..4).map(|channel| (three[0][channel] as i32 - 2 * three[1][channel] as i32 + three[2][channel] as i32).abs()).max().unwrap();
+						rough += (bend > 2) as usize;
+						total += 1;
+					}
+				}
+			}
+			if rough * 100 > total {
+				failures.push(format!("{name} at zoom {zoom} bends sharply at {rough} of {total} pixels"));
+			}
+		}
+	}
+	assert!(failures.is_empty(), "{failures:#?}");
+}
