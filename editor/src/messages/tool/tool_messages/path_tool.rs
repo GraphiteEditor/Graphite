@@ -856,6 +856,12 @@ impl PathToolData {
 					self.saved_selection_before_handle_drag = old_selection;
 				}
 
+				// Alt held at drag start on a handle breaks it from its partner, rather than holding the pair symmetric as Alt held during the drag would
+				if handle_drag_from_anchor && dragging_only_handles {
+					shape_editor.break_selected_smooth_handles(&document.network_interface, responses);
+					self.smoothness_tap_or_hold.spend();
+				}
+
 				// Alt held at drag start on an anchor retracts its handles, unless it's a lone anchor with none to retract
 				if handle_drag_from_anchor
 					&& let Some((layer, point)) = shape_editor.find_nearest_point_indices(&document.network_interface, input.mouse.position, SELECTION_THRESHOLD)
@@ -4521,22 +4527,24 @@ mod test_path_tool {
 	}
 
 	#[tokio::test]
-	async fn holding_alt_from_the_press_keeps_smooth_handles_smooth() {
+	async fn holding_alt_from_the_press_breaks_a_handle_from_its_partner() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		let (layer, handle) = select_right_handle_of_smooth_anchor(&mut editor).await;
 
-		// Alt is held from before the press until after the release, making the handles symmetric throughout
+		// Alt is held from before the press until after the release, which splits the handle off to move on its own
 		let raised = SMOOTH_ANCHOR + DVec2::new(40., -40.);
 		editor.key_down(Key::Alt, ModifierKeys::ALT).await;
 		editor.move_mouse(RIGHT_HANDLE.x, RIGHT_HANDLE.y, ModifierKeys::ALT, MouseKeys::empty()).await;
 		editor.left_mousedown(RIGHT_HANDLE.x, RIGHT_HANDLE.y, ModifierKeys::ALT).await;
+		move_to(&mut editor, SMOOTH_ANCHOR + DVec2::new(60., -20.), ModifierKeys::ALT).await;
 		move_to(&mut editor, raised, ModifierKeys::ALT).await;
 		editor.left_mouseup(raised.x, raised.y, ModifierKeys::ALT).await;
 		editor.key_up(Key::Alt, ModifierKeys::empty()).await;
 
-		let [dragged, partner] = handle_and_partner(&editor, layer, handle);
-		assert!(dragged.distance(-partner) < 1e-6, "the handles should have been left symmetric, at {dragged:?} and {partner:?}");
+		let (partner, smooth) = partner_of(&editor, layer, handle);
+		assert!(!smooth, "the handle should have been broken from its partner");
+		assert!(partner.distance(DVec2::new(-100., 0.)) < 1e-6, "the partner should have stayed where it was, but it's at {partner:?}");
 	}
 
 	#[tokio::test]
