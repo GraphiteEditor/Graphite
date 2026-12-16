@@ -145,6 +145,7 @@ impl VelloRenderer {
 		let failure = context.failure;
 		canvas.images.free_unused();
 		canvas.effect_textures.finish_render();
+		executor.trim_texture_cache();
 
 		Ok(failure)
 	}
@@ -169,6 +170,7 @@ impl VelloRenderer {
 		}
 		canvas.images.free_unused();
 		canvas.effect_textures.finish_render();
+		executor.trim_texture_cache();
 	}
 
 	/// Whether the GPU can render into the formats the effect passes work in, without which content draws without its effects.
@@ -429,6 +431,7 @@ impl RenderContext<'_> {
 		// Submitted even after a failure, since it also prepares the textures of the scene's images
 		queue.submit([encoder.finish()]);
 		drop((gpu, queue));
+		self.executor.note_textures_in_use();
 
 		// Once the render that draws them is submitted, its effects results are free to reuse, unless a failed render leaves them still to draw
 		if rendered.is_ok() || release_failed {

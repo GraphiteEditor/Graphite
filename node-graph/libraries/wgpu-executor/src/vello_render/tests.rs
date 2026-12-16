@@ -14965,6 +14965,84 @@ fn shadows_and_glows_zoomed_in_match_their_render_at_full_size() {
 }
 
 #[test]
+fn the_texture_cache_frees_idle_textures_past_its_limit_once_they_go_unused() {
+	use crate::texture_cache::TextureCache;
+	use core_types::runtime::Instant;
+
+	let Some(executor) = executor() else { return };
+	let (size, format) = (UVec2::splat(512), wgpu::TextureFormat::Rgba8Unorm);
+	// Room for one idle texture of this size
+	let mut cache = TextureCache::new(512 * 512 * 4);
+	let request = |cache: &mut TextureCache, count: usize| (0..count).map(|_| cache.request_texture(executor.context(), size, format, 1)).collect::<Vec<_>>();
+
+	// Four textures requested at once, then left idle
+	let before_requests = Instant::now();
+	let originals: Vec<wgpu::Texture> = request(&mut cache, 4).iter().map(|texture| (**texture).clone()).collect();
+	let reused = |textures: &[raster_types::Texture]| textures.iter().filter(|&texture| originals.contains(&**texture)).count();
+
+	// Requested since the cutoff, they all stay past the limit for the renders that come next
+	cache.trim_requested_before(before_requests);
+	let again = request(&mut cache, 4);
+	assert_eq!(reused(&again), 4, "every recently requested texture is still cached");
+	drop(again);
+
+	// Left unused, they're freed down to the limit, keeping the newest
+	cache.trim_requested_before(Instant::now());
+	let kept = request(&mut cache, 2);
+	assert_eq!(reused(&kept), 1, "one idle texture is kept within the limit");
+	assert!(*kept[0] == originals[3], "the most recently requested texture is the one kept");
+}
+
+#[test]
+fn the_texture_cache_keeps_idle_textures_a_render_held_without_requesting_them() {
+	use crate::texture_cache::TextureCache;
+	use core_types::runtime::Instant;
+
+	let Some(executor) = executor() else { return };
+	let (size, format) = (UVec2::splat(512), wgpu::TextureFormat::Rgba8Unorm);
+	// Room for one idle texture of this size
+	let mut cache = TextureCache::new(512 * 512 * 4);
+	let held: Vec<raster_types::Texture> = (0..2).map(|_| cache.request_texture(executor.context(), size, format, 1)).collect();
+	let originals: Vec<wgpu::Texture> = held.iter().map(|texture| (**texture).clone()).collect();
+
+	// Held by a render after the cutoff, as caches reuse what they hold weakly without requesting it again
+	let cutoff = Instant::now();
+	cache.note_in_use();
+	drop(held);
+
+	cache.trim_requested_before(cutoff);
+	let again: Vec<raster_types::Texture> = (0..2).map(|_| cache.request_texture(executor.context(), size, format, 1)).collect();
+	assert_eq!(
+		again.iter().filter(|&texture| originals.contains(&**texture)).count(),
+		2,
+		"both textures in use since the cutoff stay cached"
+	);
+}
+
+#[test]
+fn the_texture_cache_frees_older_idle_textures_before_those_a_render_held() {
+	use crate::texture_cache::TextureCache;
+	use core_types::runtime::Instant;
+
+	let Some(executor) = executor() else { return };
+	let (size, format) = (UVec2::splat(512), wgpu::TextureFormat::Rgba8Unorm);
+	// Room for one idle texture of this size
+	let mut cache = TextureCache::new(512 * 512 * 4);
+	let mut requested: Vec<raster_types::Texture> = (0..2).map(|_| cache.request_texture(executor.context(), size, format, 1)).collect();
+
+	// The older of the two is held by a render, so it's the more recently used
+	let held = requested.remove(0);
+	let held_texture = (*held).clone();
+	drop(requested);
+	cache.note_in_use();
+	drop(held);
+
+	cache.trim_requested_before(Instant::now());
+	let kept = cache.request_texture(executor.context(), size, format, 1);
+	assert!(*kept == held_texture, "the texture a render held outlasts the one left idle");
+}
+
+#[test]
 fn content_stays_sharp_under_effects_reaching_past_what_fits_in_memory() {
 	use core_types::Color as GraphicColor;
 	use graphic_types::{BevelDirection, BevelStyle, BevelTechnique, EffectOperation};
