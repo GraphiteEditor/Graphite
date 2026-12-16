@@ -1,10 +1,10 @@
 //! OPFS (Origin Private File System) backend for browser wasm.
 
-use crate::{AsyncContainer, ByteHolder, ContainerError, Result, validate_path, validate_prefix, with_trailing_slash};
+use crate::{AsyncContainer, ByteHolder, ContainerError, Result, directories_under, files_under, validate_path, validate_prefix, with_trailing_slash};
 use futures::channel::oneshot;
 use js_sys::Uint8Array;
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -31,14 +31,57 @@ enum Mutation {
 	Barrier(oneshot::Sender<()>),
 }
 
+/// Files up to this size always keep a copy in memory once written or read, so reading them skips OPFS.
+const CACHED_FILE_SIZE_LIMIT: usize = 1024 * 1024;
+
 struct Inner {
 	directory: FileSystemDirectoryHandle,
-	/// Paths believed to be on disk, letting `exists_non_blocking` answer without OPFS's missing sync API.
+	/// Paths believed to be on disk, letting existence checks and listings answer without OPFS.
 	/// Optimistic: a path is inserted when its write is queued and kept even if that write later fails, so it
 	/// can briefly over-report. Rebuilt from real disk state on the next `open`.
 	on_disk: HashSet<String>,
+	/// Contents of files up to [`CACHED_FILE_SIZE_LIMIT`], updated when a mutation is queued rather than applied,
+	/// and dropped again if that mutation fails. Assumes this backend is the only writer to its directory.
+	cached: HashMap<String, Vec<u8>>,
+	/// Counts mutations, so a disk read can tell whether one raced it and its result is stale.
+	mutation_count: u64,
 	queue: VecDeque<Mutation>,
 	worker_active: bool,
+}
+
+impl Inner {
+	fn record_write(&mut self, path: &str, bytes: &[u8]) {
+		self.mutation_count += 1;
+		self.on_disk.insert(path.to_string());
+
+		if bytes.len() <= CACHED_FILE_SIZE_LIMIT {
+			self.cached.insert(path.to_string(), bytes.to_vec());
+		} else {
+			self.cached.remove(path);
+		}
+	}
+
+	fn record_append(&mut self, path: &str, bytes: &[u8]) {
+		let created = !self.on_disk.contains(path);
+		if created {
+			self.record_write(path, bytes);
+			return;
+		}
+		self.mutation_count += 1;
+
+		let Some(cached) = self.cached.get_mut(path) else { return };
+		if cached.len() + bytes.len() <= CACHED_FILE_SIZE_LIMIT {
+			cached.extend_from_slice(bytes);
+		} else {
+			self.cached.remove(path);
+		}
+	}
+
+	fn record_remove(&mut self, path: &str) {
+		self.mutation_count += 1;
+		self.on_disk.remove(path);
+		self.cached.remove(path);
+	}
 }
 
 thread_local! {
@@ -85,6 +128,8 @@ impl OpfsBackend {
 			inner: Arc::new(Mutex::new(Inner {
 				directory,
 				on_disk,
+				cached: HashMap::new(),
+				mutation_count: 0,
 				queue: VecDeque::new(),
 				worker_active: false,
 			})),
@@ -113,12 +158,23 @@ impl AsyncContainer for OpfsBackend {
 	async fn read(&self, path: &str) -> Result<ByteHolder> {
 		validate_path(path)?;
 
+		if let Some(bytes) = self.inner.lock().unwrap().cached.get(path) {
+			return Ok(ByteHolder::Owned(bytes.clone()));
+		}
+
 		// Non-blocking writes only land on disk once the queue drains, so flush first and then treat
 		// disk as authoritative. Draining (rather than folding the queue against an awaited base read)
 		// avoids racing the background worker, which could otherwise double-apply a queued append.
 		self.flush().await;
+		let mutation_count_before_read = self.inner.lock().unwrap().mutation_count;
 
 		let bytes = read_file(&self.directory(), path).await.map_err(js_err)?;
+
+		let mut guard = self.inner.lock().unwrap();
+		let raced_by_mutation = guard.mutation_count != mutation_count_before_read;
+		if !raced_by_mutation && bytes.len() <= CACHED_FILE_SIZE_LIMIT {
+			guard.cached.insert(path.to_string(), bytes.clone());
+		}
 		Ok(ByteHolder::Owned(bytes))
 	}
 
@@ -128,7 +184,7 @@ impl AsyncContainer for OpfsBackend {
 		// same path, then apply directly so the real disk error still propagates to the caller.
 		self.flush().await;
 		write_file(&self.directory(), path, bytes).await.map_err(js_err)?;
-		self.inner.lock().unwrap().on_disk.insert(path.to_string());
+		self.inner.lock().unwrap().record_write(path, bytes);
 		Ok(())
 	}
 
@@ -136,7 +192,7 @@ impl AsyncContainer for OpfsBackend {
 		validate_path(path)?;
 		self.flush().await;
 		append_file(&self.directory(), path, bytes).await.map_err(js_err)?;
-		self.inner.lock().unwrap().on_disk.insert(path.to_string());
+		self.inner.lock().unwrap().record_append(path, bytes);
 		Ok(())
 	}
 
@@ -144,30 +200,29 @@ impl AsyncContainer for OpfsBackend {
 		validate_path(path)?;
 		let mut buffer = vec![0; size];
 		fill(&mut buffer)?;
-		self.flush().await;
-		write_file(&self.directory(), path, &buffer).await.map_err(js_err)?;
-		self.inner.lock().unwrap().on_disk.insert(path.to_string());
-		Ok(())
+		AsyncContainer::write(self, path, &buffer).await
 	}
 
 	async fn list(&self, prefix: &str) -> Result<Vec<String>> {
 		validate_prefix(prefix)?;
-		self.flush().await;
-		list_entries(&self.directory(), prefix, EntryKind::File).await.map_err(|error| list_error(prefix, error))
+		let guard = self.inner.lock().unwrap();
+		if guard.on_disk.contains(prefix) {
+			return Err(ContainerError::NotADirectory(prefix.to_string()));
+		}
+		Ok(files_under(&guard.on_disk, prefix))
 	}
 
 	async fn list_dirs(&self, prefix: &str) -> Result<Vec<String>> {
 		validate_prefix(prefix)?;
-		self.flush().await;
-		list_entries(&self.directory(), prefix, EntryKind::Directory).await.map_err(|error| list_error(prefix, error))
+		let guard = self.inner.lock().unwrap();
+		if guard.on_disk.contains(prefix) {
+			return Err(ContainerError::NotADirectory(prefix.to_string()));
+		}
+		Ok(directories_under(&guard.on_disk, prefix))
 	}
 
 	async fn exists(&self, path: &str) -> bool {
-		if validate_path(path).is_err() {
-			return false;
-		}
-		self.flush().await;
-		file_exists(&self.directory(), path).await
+		self.exists_non_blocking(path)
 	}
 
 	async fn remove(&self, path: &str) -> Result<()> {
@@ -179,14 +234,14 @@ impl AsyncContainer for OpfsBackend {
 		{
 			return Err(js_err(error));
 		}
-		self.inner.lock().unwrap().on_disk.remove(path);
+		self.inner.lock().unwrap().record_remove(path);
 		Ok(())
 	}
 
 	fn write_non_blocking(&self, path: &str, bytes: &[u8]) -> Result<()> {
 		validate_path(path)?;
 		let mut guard = self.inner.lock().unwrap();
-		guard.on_disk.insert(path.to_string());
+		guard.record_write(path, bytes);
 		guard.queue.push_back(Mutation::Write {
 			path: path.to_string(),
 			bytes: bytes.to_vec(),
@@ -198,7 +253,7 @@ impl AsyncContainer for OpfsBackend {
 	fn append_non_blocking(&self, path: &str, bytes: &[u8]) -> Result<()> {
 		validate_path(path)?;
 		let mut guard = self.inner.lock().unwrap();
-		guard.on_disk.insert(path.to_string());
+		guard.record_append(path, bytes);
 		guard.queue.push_back(Mutation::Append {
 			path: path.to_string(),
 			bytes: bytes.to_vec(),
@@ -210,7 +265,7 @@ impl AsyncContainer for OpfsBackend {
 	fn remove_non_blocking(&self, path: &str) -> Result<()> {
 		validate_path(path)?;
 		let mut guard = self.inner.lock().unwrap();
-		guard.on_disk.remove(path);
+		guard.record_remove(path);
 		guard.queue.push_back(Mutation::Delete { path: path.to_string() });
 		kick_worker(&self.inner, &mut guard);
 		Ok(())
@@ -266,11 +321,13 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 			Mutation::Write { path, bytes } => {
 				if let Err(error) = write_file(&directory, &path, &bytes).await {
 					report_write_error("write", &path, &error);
+					forget_cached(&inner, &path);
 				}
 			}
 			Mutation::Append { path, bytes } => {
 				if let Err(error) = append_file(&directory, &path, &bytes).await {
 					report_write_error("append", &path, &error);
+					forget_cached(&inner, &path);
 				}
 			}
 			Mutation::Delete { path } => {
@@ -287,6 +344,11 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 			}
 		}
 	}
+}
+
+/// Drop the cached copy of `path` after its mutation failed, so the next read flushes and sees what actually landed on disk.
+fn forget_cached(inner: &Arc<Mutex<Inner>>, path: &str) {
+	inner.lock().unwrap().cached.remove(path);
 }
 
 /// Resolve `directory_path` (a `/`-separated relative path) under the OPFS root, creating each
@@ -428,13 +490,6 @@ async fn remove_file(root: &FileSystemDirectoryHandle, path: &str) -> std::resul
 	let (directory, name) = descend(root, path, false).await?;
 	JsFuture::from(directory.remove_entry(name)).await?;
 	Ok(())
-}
-
-async fn file_exists(root: &FileSystemDirectoryHandle, path: &str) -> bool {
-	let Ok((directory, name)) = descend(root, path, false).await else {
-		return false;
-	};
-	JsFuture::from(directory.get_file_handle(name)).await.is_ok()
 }
 
 #[derive(Clone, Copy)]
