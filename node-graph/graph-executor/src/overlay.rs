@@ -14,14 +14,17 @@ pub struct DocumentOverlay {
 
 impl DocumentOverlay {
 	pub fn prepare(&self, network: &mut NodeNetwork) {
+		self.apply_previews(network);
+		write_layer_paths(network, &self.layers);
+	}
+
+	pub fn apply_previews(&self, network: &mut NodeNetwork) {
 		for (network_path, preview) in &self.previews {
 			let Some(export) = network.nested_network_mut(network_path).and_then(|nested| nested.exports.first_mut()) else {
 				continue;
 			};
 			*export = preview.clone();
 		}
-
-		write_layer_paths(network, &self.layers);
 	}
 
 	#[must_use]

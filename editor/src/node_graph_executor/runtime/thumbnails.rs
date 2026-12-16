@@ -424,4 +424,20 @@ mod tests {
 		assert!(content_output.is_some(), "The content node should be compiled");
 		assert_eq!(editor.runtime.thumbnails.sources.get(&content_node).copied(), content_output, "Any other layer shows its output");
 	}
+
+	#[tokio::test]
+	async fn a_layer_shows_the_node_previewed_in_its_network() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 10., 10.).await;
+		let layer = editor.get_selected_layer().await.expect("The drawn rectangle should be selected").to_node();
+
+		let base = shipped_node_id("Merge", NodeId(0));
+		editor.active_document_mut().network_interface.toggle_preview(base, &[layer]);
+
+		compile_and_run(&mut editor).await;
+		let previewed = compiled_id(&editor, &[layer, base]);
+		assert!(previewed.is_some(), "The previewed node should be compiled");
+		assert_eq!(editor.runtime.thumbnails.sources.get(&layer).copied(), previewed);
+	}
 }

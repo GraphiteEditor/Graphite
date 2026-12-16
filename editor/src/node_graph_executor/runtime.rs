@@ -1442,6 +1442,44 @@ mod tests {
 		assert!(copied.iter().all(|(path, key)| compiled.get(path) == Some(key)), "the copy compiled a node of the document differently");
 	}
 
+	async fn copied_svg(editor: &mut EditorTestUtils) -> Option<String> {
+		use crate::messages::portfolio::ingest::utility_types::TransferData;
+
+		editor.dispatch(ClipboardMessage::CopyLayers);
+		let mut runs = 0;
+		loop {
+			run(editor).await;
+			let written = editor.dispatch(Message::Wake).into_iter().find_map(|message| match message {
+				FrontendMessage::TriggerClipboardWrite { content } => Some(content),
+				_ => None,
+			});
+			if let Some(content) = written {
+				return content.0.into_iter().find_map(|item| match item.data {
+					TransferData::Svg(svg) => Some(svg),
+					_ => None,
+				});
+			}
+			runs += 1;
+			assert!(runs < 100_000, "the copied layers never reached the clipboard");
+		}
+	}
+
+	#[tokio::test]
+	async fn a_copy_shows_the_copied_layers_while_another_node_is_previewed() {
+		let mut editor = editor().await;
+		let below = editor.active_document().metadata().all_layers().next().unwrap().to_node();
+		editor.draw_ellipse(200., 200., 300., 300.).await;
+		send_update(&mut editor);
+		run(&mut editor).await;
+		editor.dispatch(Message::Wake);
+
+		let unpreviewed = copied_svg(&mut editor).await;
+		editor.active_document_mut().network_interface.toggle_preview(below, &[]);
+		let previewed = copied_svg(&mut editor).await;
+		assert!(unpreviewed.as_ref().is_some_and(|svg| svg.contains("<path")));
+		assert_eq!(previewed, unpreviewed, "the preview replaced what the copy shows");
+	}
+
 	#[tokio::test]
 	async fn a_parked_export_holds_back_nothing_sent_after_it() {
 		let mut editor = EditorTestUtils::create();

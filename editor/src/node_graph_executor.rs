@@ -231,15 +231,14 @@ impl NodeGraphExecutor {
 		execution_id
 	}
 
-	/// Compiles `network` of `interface`'s document with its layers and previews, the same way as for the viewport so the two share what they compile alike.
-	fn queue_export(&mut self, network: NodeNetwork, interface: &NodeNetworkInterface, resources: ResourceRegistry, render_config: RenderConfig, target: ExportTarget) -> Result<(), String> {
+	fn queue_export(&mut self, network: NodeNetwork, overlay: DocumentOverlay, resources: ResourceRegistry, render_config: RenderConfig, target: ExportTarget) -> Result<(), String> {
 		let id = self.current_export_id;
 		self.current_export_id += 1;
 		let request = GraphRuntimeRequest::Export {
 			id,
 			render_config,
 			network,
-			overlay: document_overlay(&interface.previewed_nodes(), &interface.layer_paths()),
+			overlay,
 			resources,
 		};
 		self.sender.send(request).map_err(|e| e.to_string())?;
@@ -285,7 +284,11 @@ impl NodeGraphExecutor {
 			..Default::default()
 		};
 
-		match self.queue_export(network, &document.network_interface, document.resources.registry.clone(), render_config, ExportTarget::Clipboard(id)) {
+		let interface = &document.network_interface;
+		let nested_previews: Vec<_> = interface.previewed_nodes().into_iter().filter(|(network_path, _)| !network_path.is_empty()).collect();
+		let overlay = document_overlay(&nested_previews, &interface.layer_paths());
+
+		match self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::Clipboard(id)) {
 			Ok(()) => Message::NoOp,
 			Err(_) => no_svg,
 		}
@@ -318,7 +321,14 @@ impl NodeGraphExecutor {
 			let interface = &mut document.network_interface;
 			let layers = interface.layer_paths();
 			let overlay = document_overlay(&interface.previewed_nodes(), &layers);
-			let thumbnails = thumbnail_sources(interface.document_network(), &layers);
+			let thumbnails = match overlay.previews.is_empty() {
+				true => thumbnail_sources(interface.document_network(), &layers),
+				false => {
+					let mut previewed = interface.document_network().clone();
+					overlay.apply_previews(&mut previewed);
+					thumbnail_sources(&previewed, &layers)
+				}
+			};
 
 			// The runtime follows on from the network it was last given whole while the feed of this document's interface stays the same.
 			// A network that changed without any delta was written to without saying what changed, which only the whole network brings over.
@@ -527,13 +537,10 @@ impl NodeGraphExecutor {
 			for_eyedropper: false,
 		};
 
-		self.queue_export(
-			network,
-			&document.network_interface,
-			document.resources.registry.clone(),
-			render_config,
-			ExportTarget::File(export_config),
-		)
+		let interface = &document.network_interface;
+		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
+
+		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::File(export_config))
 	}
 
 	/// Applies the graph runtime's responses to the active document, giving back the layers whose thumbnails the runtime dropped meanwhile.
