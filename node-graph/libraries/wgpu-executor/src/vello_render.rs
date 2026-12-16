@@ -1,7 +1,7 @@
 use crate::vello_adjustments::adjustment_run_hash;
 use crate::vello_effects::{EffectPasses, EffectTextures};
 use crate::vello_generators::GeneratorPasses;
-use crate::{RenderError, WgpuExecutor};
+use crate::{PartialRenderError, RenderError, WgpuExecutor};
 use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
 use graphic_types::effect_layers::EffectLayers;
@@ -65,8 +65,8 @@ struct RenderContext<'a> {
 	renderer: &'a VelloRenderer,
 	canvas: &'a mut VelloCanvas,
 	executor: &'a WgpuExecutor,
-	/// The first failure that left part of the render transparent.
-	failure: Option<String>,
+	/// The first failure to render part of the scene.
+	failure: Option<PartialRenderError>,
 }
 
 impl VelloRenderer {
@@ -114,7 +114,7 @@ impl VelloRenderer {
 	}
 
 	/// Renders the scene `draw` draws on `canvas`, with its content placed by `view`, into `target` (an `Rgba8Unorm` texture of `size` with straight alpha).
-	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into. Gives the first failure that left a part transparent.
+	/// A render with more content than Vello GPU can hold calls `draw` again for each part it splits into. Gives the first failure to render a part.
 	pub(crate) fn render(
 		&self,
 		executor: &WgpuExecutor,
@@ -123,7 +123,7 @@ impl VelloRenderer {
 		view: Affine,
 		size: UVec2,
 		target: &wgpu::Texture,
-	) -> Result<Option<String>, RenderError> {
+	) -> Result<Option<PartialRenderError>, RenderError> {
 		if u16::try_from(size.x).is_err() || u16::try_from(size.y).is_err() {
 			return Err(RenderError::VelloLimit { size });
 		}
@@ -177,6 +177,12 @@ impl<'a> RenderContext<'a> {
 	fn queue(&self) -> &'a Queue {
 		&self.executor.context().queue
 	}
+
+	/// Logs the `failure`, keeping it if it's the first.
+	fn record_failure(&mut self, failure: PartialRenderError) {
+		log::error!("{failure}");
+		self.failure.get_or_insert(failure);
+	}
 }
 
 impl RenderContext<'_> {
@@ -199,8 +205,7 @@ impl RenderContext<'_> {
 		);
 		if !too_much_to_hold || split_depth > MAX_SPLIT_DEPTH || size.max_element() <= 1 {
 			// A failed render leaves its area transparent rather than taking down the editor
-			log::error!("Vello GPU failed to render: {error}");
-			self.failure.get_or_insert_with(|| error.to_string());
+			self.record_failure(PartialRenderError::Scene(error));
 			clear(device, queue, target);
 			return;
 		}
@@ -233,8 +238,7 @@ impl RenderContext<'_> {
 			_ => false,
 		};
 		if halves.iter().all(|(.., rendered)| stalled(rendered)) {
-			log::error!("Vello GPU failed to render: {error}");
-			self.failure.get_or_insert_with(|| error.to_string());
+			self.record_failure(PartialRenderError::Scene(error));
 			clear(device, queue, target);
 			return;
 		}
@@ -497,8 +501,7 @@ impl EffectsRenderer for RenderContext<'_> {
 		match self.submit(scene, images.to_vec(), max_texture_size, &backdrop, TargetAlpha::Premultiplied, false) {
 			Ok(()) => Some(backdrop),
 			Err(error) => {
-				log::error!("Vello GPU failed to render what lies beneath content reading it: {error}");
-				self.failure.get_or_insert_with(|| error.to_string());
+				self.record_failure(PartialRenderError::Backdrop(error));
 				self.canvas.effect_textures.release(backdrop);
 				None
 			}

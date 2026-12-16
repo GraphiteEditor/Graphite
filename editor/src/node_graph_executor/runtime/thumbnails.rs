@@ -161,7 +161,7 @@ impl Thumbnails {
 
 			let texture = executor.render_vello(layout.size(), DAffine2::IDENTITY, &mut |scene| atlas::draw_atlas(scene, &layout, contents));
 			let texture = match texture {
-				Ok(texture) => texture,
+				Ok(render) => render.texture,
 				Err(error) => {
 					log::error!("Failed to render the thumbnails of layers {layers:?}: {error}");
 					self.stale.extend(layers.iter().copied());
