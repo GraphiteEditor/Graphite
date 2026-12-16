@@ -34,7 +34,7 @@ pub fn real_preprocessor() -> Preprocessor {
 }
 
 pub fn open_demo(name: &str) -> NodeNetwork {
-	let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo-artwork").join(format!("{name}.graphite"));
+	let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo-artwork").join(format!("{name}.graphite"));
 	futures::executor::block_on(document_loader::open_document(&path)).expect("the demo opens").network
 }
 

@@ -1,5 +1,5 @@
 mod support;
-#[path = "../../compiler/benches/workloads/mod.rs"]
+#[path = "../../core/benches/workloads/mod.rs"]
 mod workloads;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
