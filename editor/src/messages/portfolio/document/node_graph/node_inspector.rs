@@ -23,6 +23,7 @@ use graph_craft::{Type, concrete, item};
 use graphene_std::WarpStyle;
 use graphene_std::animation::RealTimeMode;
 use graphene_std::color::SRGBA8;
+use graphene_std::graphene_core::poll::FallbackTrigger;
 use graphene_std::raster::{
 	AdjustmentChannel, BlendMode, CellularDistanceFunction, CellularReturnType, Color, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, MandelbrotExterior, MandelbrotFractal,
 	MandelbrotInterior, NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
@@ -439,6 +440,7 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				Some(x) if id_is::<GradientHueDirection>(x) => enum_choice::<GradientHueDirection>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<GradientInterpolation>(x) => enum_choice::<GradientInterpolation>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<RealTimeMode>(x) => enum_choice::<RealTimeMode>().for_socket(default_info).inspector_row(),
+				Some(x) if id_is::<FallbackTrigger>(x) => enum_choice::<FallbackTrigger>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<RedGreenBlue>(x) => enum_choice::<RedGreenBlue>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<StringCapitalization>(x) => enum_choice::<StringCapitalization>().for_socket(default_info).inspector_row(),
 				Some(x) if id_is::<TextDenomination>(x) => enum_choice::<TextDenomination>().for_socket(default_info).inspector_row(),
@@ -1686,6 +1688,18 @@ pub fn vary_repeat_every_widget(node_id: NodeId, index: usize, context: &mut Nod
 		NumberInput::default().min(0.).int().disabled(randomize_enabled),
 	);
 	Ok(vec![repeat_every_row.into()])
+}
+
+/// The Suppress Error checkbox of a Fallback node, which applies only where the fallback replaces failed content.
+pub fn fallback_suppress_error_widget(node_id: NodeId, index: usize, context: &mut NodeInspectorContext) -> Result<Vec<LayoutGroup>, String> {
+	use graphene_std::graphene_core::poll::fallback::WhenInput;
+
+	// A wired trigger may include failures, so only a set While Loading value disables it
+	let document_node = get_document_node(node_id, context)?;
+	let only_while_loading = matches!(document_node.input_value(WhenInput), Some(TaggedValue::FallbackTrigger(FallbackTrigger::WhileLoading)));
+
+	let suppress_error_row = bool_widget(ParameterWidgetsInfo::at_index(node_id, index, true, context), CheckboxInput::default().disabled(only_while_loading));
+	Ok(vec![suppress_error_row.into()])
 }
 
 /// 2-stop black-to-white gradient track for sliders that map a value to a grayscale axis.

@@ -14,6 +14,7 @@ use graphene_std::color::SRGBA8;
 use graphene_std::core_types::misc::format_f64;
 use graphene_std::generator::Generator;
 use graphene_std::gradient::Gradient;
+use graphene_std::graphene_core::poll::FallbackTrigger;
 use graphene_std::list::{INTERNAL_ATTRIBUTE_PREFIX, Item, List, NodeIdPath};
 use graphene_std::math::float_noise::round_away_float_noise;
 use graphene_std::raster::{
@@ -446,6 +447,7 @@ macro_rules! inspectable_types {
 			List<MandelbrotExterior>,
 			List<MandelbrotInterior>,
 			List<RealTimeMode>,
+			List<FallbackTrigger>,
 			List<GridType>,
 			List<GridTopology>,
 			List<ArcType>,
@@ -508,6 +510,7 @@ macro_rules! inspectable_types {
 			Item<MandelbrotExterior>,
 			Item<MandelbrotInterior>,
 			Item<RealTimeMode>,
+			Item<FallbackTrigger>,
 			Item<GridType>,
 			Item<GridTopology>,
 			Item<ArcType>,
@@ -1323,6 +1326,7 @@ impl_table_item_layout_for_choice_enum!(
 	MandelbrotExterior,
 	MandelbrotInterior,
 	RealTimeMode,
+	FallbackTrigger,
 	GridType,
 	GridTopology,
 	ArcType,
@@ -1521,6 +1525,7 @@ macro_rules! known_item_types {
 			MandelbrotExterior,
 			MandelbrotInterior,
 			RealTimeMode,
+			FallbackTrigger,
 			GridType,
 			GridTopology,
 			ArcType,

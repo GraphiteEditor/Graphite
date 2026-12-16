@@ -1258,6 +1258,7 @@ fn static_input_inspector() -> InputInspector {
 		"vary_scales_repeat_every".to_string(),
 		Box::new(|node_id, index, context| node_inspector::vary_repeat_every_widget(node_id, index, context, transform_nodes::vary_scales::RandomizeInput)),
 	);
+	map.insert("fallback_suppress_error".to_string(), Box::new(node_inspector::fallback_suppress_error_widget));
 	map.insert(
 		"transform_rotation".to_string(),
 		Box::new(|node_id, index, context| {
