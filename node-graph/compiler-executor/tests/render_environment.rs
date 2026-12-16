@@ -3,7 +3,7 @@ use core_types::{ContextFeatures, Poll, ProtoNodeIdentifier};
 use graph_craft::application_io::PlatformEditorApi;
 use graph_craft::application_io::resource::ResourceTable;
 use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
-use graph_craft::document::{NodeId as DocumentNodeId, NodeNetwork};
+use graph_craft::document::{NodeId as DocumentNodeId, NodeInput, NodeNetwork};
 use graph_craft::graphene_compiler::Compiler;
 use graph_craft::proto::{ConstructionArgs, ProtoNetwork};
 use graph_craft::util::DEMO_ART;
@@ -303,9 +303,39 @@ fn document_paths_inside_the_render_environment_find_the_nodes_of_the_raw_docume
 
 	let found = |handle| -> BTreeMap<u64, bool> { document.nodes.keys().map(|node| (node.0, graph.output_at(handle, &[NodeId(node.0)], 0).is_some())).collect() };
 	let (in_environment, alone) = (found(&rendered), found(&raw));
+	let read_nodes = nodes_read_by_the_exports(&document);
 
-	assert!(in_environment.values().all(|&found| found));
+	assert_eq!(in_environment, document.nodes.keys().map(|node| (node.0, read_nodes.contains(&node.0))).collect());
 	assert_eq!(in_environment, alone);
+}
+
+fn nodes_read_by_the_exports(document: &NodeNetwork) -> BTreeSet<u64> {
+	let node_inputs = |inputs: &[NodeInput]| -> Vec<u64> {
+		inputs
+			.iter()
+			.filter_map(|input| match input {
+				NodeInput::Node { node_id, .. } => Some(node_id.0),
+				_ => None,
+			})
+			.collect()
+	};
+
+	let mut pending = node_inputs(&document.exports);
+	let mut read_nodes = BTreeSet::new();
+	while let Some(node) = pending.pop() {
+		if !read_nodes.insert(node) {
+			continue;
+		}
+		let Some(document_node) = document.nodes.get(&DocumentNodeId(node)) else { continue };
+
+		let read_inputs = if document_node.visible {
+			&document_node.inputs[..]
+		} else {
+			document_node.inputs.get(..1).unwrap_or_default()
+		};
+		pending.extend(node_inputs(read_inputs));
+	}
+	read_nodes
 }
 
 fn old_types(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Preprocessor) -> BTreeMap<Vec<u64>, NodeTypes> {

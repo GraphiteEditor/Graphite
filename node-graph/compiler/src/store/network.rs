@@ -51,6 +51,12 @@ pub(crate) struct Node {
 	pub(crate) rehashed_at: Generation,
 }
 
+impl Node {
+	pub(crate) fn read_inputs(&self) -> &[Input] {
+		if self.attributes.visible { &self.inputs } else { self.inputs.get(..1).unwrap_or_default() }
+	}
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Network {
 	pub(crate) nodes: FxHashMap<NodeId, Node>,

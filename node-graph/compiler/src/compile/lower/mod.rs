@@ -243,10 +243,9 @@ impl<'a, 's> Lowering<'a, 's> {
 
 	fn read_inputs_reusable(&self, task: NodeTask) -> bool {
 		let Some(node) = self.node(task) else { return false };
-		let read_inputs = if node.attributes.visible { &node.inputs[..] } else { node.inputs.get(..1).unwrap_or_default() };
 		let snapshot = self.instance(task.instance).source.snapshot;
 
-		read_inputs.iter().all(|&input| {
+		node.read_inputs().iter().all(|&input| {
 			let read_node = match input {
 				Input::Node { node, .. } => Some(NodeTask { instance: task.instance, node }),
 				Input::Scope(key) => self.injected_node(task.instance, snapshot.identifier(key)),
@@ -267,7 +266,7 @@ impl<'a, 's> Lowering<'a, 's> {
 
 	fn push_unvisited_inputs(&self, task: NodeTask, node: &Node, pending_nodes: &mut Vec<NodeTask>) {
 		let instance = task.instance;
-		for input in &node.inputs {
+		for input in node.read_inputs() {
 			match *input {
 				Input::Node { node, .. } => self.push_unvisited(NodeTask { instance, node }, pending_nodes),
 				Input::Scope(key) => self.push_scope_dependencies(instance, self.instance(instance).source.snapshot.identifier(key), pending_nodes),

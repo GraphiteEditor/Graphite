@@ -110,6 +110,7 @@ fn graph_error_type(kind: CompileErrorKind) -> GraphErrorType {
 			inputs: String::new(),
 			valid: Vec::new(),
 		},
+		CompileErrorKind::MismatchedAdapterInput { input } => GraphErrorType::Message(format!("The conversion of input {} receives a scope or value input of the wrong type", input + 1)),
 		CompileErrorKind::NonConstantInput { index } => GraphErrorType::NonConstantInput { index: index as usize },
 		CompileErrorKind::ForbiddenContextRead => GraphErrorType::FootprintDependentInput,
 		CompileErrorKind::MissingNetwork => message("The network implementing this node is missing"),

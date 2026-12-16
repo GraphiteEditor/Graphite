@@ -144,6 +144,10 @@ impl Registry {
 		&self.adapters[edge.adapter.0 as usize].secondary_inputs
 	}
 
+	pub(crate) fn adapter_signature(&self, edge: AdapterEdge) -> Option<&Signature> {
+		self.signatures(edge.identifier).iter().find(|signature| signature.implementation == edge.implementation)
+	}
+
 	pub(crate) fn adapter_edges_from(&self, wire: TypeHandle) -> &[AdapterEdge] {
 		self.adapter_edges.get(&wire).map_or(&[], Vec::as_slice)
 	}

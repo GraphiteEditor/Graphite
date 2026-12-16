@@ -2,6 +2,7 @@ use crate::compile::registry::{AdapterEdge, Registry};
 use crate::registry::AdapterKind;
 use crate::types::TypeHandle;
 use rustc_hash::FxHashMap;
+use std::ops::Add;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,13 +40,21 @@ impl Coercions {
 	}
 }
 
-impl Cost {
-	pub(crate) fn total(coercions: &[Coercion]) -> Self {
-		coercions.iter().map(|coercion| coercion.adapters.cost()).fold(Self::default(), |total, cost| Self {
-			two_way_conversions: total.two_way_conversions + cost.two_way_conversions,
-			one_way_conversions: total.one_way_conversions + cost.one_way_conversions,
-			rank_adapters: total.rank_adapters + cost.rank_adapters,
-		})
+impl Add for Cost {
+	type Output = Self;
+
+	fn add(self, other: Self) -> Self {
+		Self {
+			two_way_conversions: self.two_way_conversions + other.two_way_conversions,
+			one_way_conversions: self.one_way_conversions + other.one_way_conversions,
+			rank_adapters: self.rank_adapters + other.rank_adapters,
+		}
+	}
+}
+
+impl Coercion {
+	pub(crate) fn cost(&self) -> Cost {
+		self.adapters.cost()
 	}
 }
 

@@ -176,7 +176,7 @@ impl<Documents: DocumentSnapshots> LookupRoot<'_, Documents> {
 				continue;
 			}
 			let Some(node) = snapshot.node(location, node_id) else { continue };
-			unvisited.extend(upstream_nodes(&node.inputs));
+			unvisited.extend(upstream_nodes(node.read_inputs()));
 
 			match node.implementation {
 				Implementation::ProtoNode(_) => {

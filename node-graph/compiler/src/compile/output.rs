@@ -26,6 +26,8 @@ pub enum CompileErrorKind {
 	NoImplementation,
 	#[error("Several implementations accept the input types equally well")]
 	AmbiguousImplementation,
+	#[error("An adapter of input {input} receives an implicit input of another type than it declares")]
+	MismatchedAdapterInput { input: u32 },
 	#[error("The registry has no implementation of the context nullification nodes")]
 	NoNullificationImplementation,
 	#[error("Input {index} must be a constant")]

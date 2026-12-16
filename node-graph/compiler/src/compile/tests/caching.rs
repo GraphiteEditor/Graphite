@@ -93,6 +93,22 @@ fn rewiring_to_an_equal_shaped_node_reads_its_cell() {
 }
 
 #[test]
+fn rewiring_upstream_to_an_equal_shaped_node_lowers_the_consumers_with_unchanged_hashes_again() {
+	let mut cache = test_cache();
+	let mut store = Store::default();
+	store.add_node(ROOT, NodeId(1), proto_node("Offset", vec![number(1.)])).unwrap();
+	store.add_node(ROOT, NodeId(2), proto_node("Offset", vec![number(1.)])).unwrap();
+	store.add_node(ROOT, NodeId(3), proto_node("Double", vec![reads(1)])).unwrap();
+	store.add_node(ROOT, NodeId(4), proto_node("Double", vec![reads(3)])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(4))).unwrap();
+	lowered_nodes(&mut store, &mut cache);
+
+	store.set_input(ROOT, NodeId(3), 0, reads(2)).unwrap();
+
+	assert_eq!(parameter_cell_read_by_export(&mut store, &mut cache), Some(offset_cell(ROOT, 2)));
+}
+
+#[test]
 fn changed_imports_lower_the_instance_again() {
 	let mut cache = test_cache();
 	let mut store = Store::default();
@@ -270,6 +286,27 @@ fn an_error_upstream_is_reported_on_every_compile_while_only_the_reporting_node_
 	assert_eq!(second_errors, expected);
 	assert_eq!(third_errors, expected);
 	assert_eq!((first_lowered_nodes, second_lowered_nodes, third_lowered_nodes), (3, 1, 1));
+}
+
+#[test]
+fn a_hidden_node_neither_lowers_nor_reports_the_nodes_that_feed_only_its_unused_inputs() {
+	let mut cache = test_cache();
+	let mut store = chain_reading_a_missing_source();
+	store.add_node(ROOT, NodeId(5), proto_node("Source", vec![])).unwrap();
+	let hidden = NodeDescription {
+		visible: false,
+		..proto_node("Double", vec![reads(5), reads(1)])
+	};
+	store.add_node(ROOT, NodeId(6), hidden).unwrap();
+	store.set_export(ROOT, 0, Some(reads(6))).unwrap();
+
+	let (first_errors, first_lowered_nodes) = errors_and_lowered_nodes(&mut store, &mut cache);
+	let (second_errors, second_lowered_nodes) = errors_and_lowered_nodes(&mut store, &mut cache);
+
+	assert_eq!(first_errors, []);
+	assert_eq!(second_errors, first_errors);
+	assert_eq!((first_lowered_nodes, second_lowered_nodes), (2, 0));
+	assert_eq!(innermost_identifier(&mut store, &mut cache).as_deref(), Some("Source"));
 }
 
 #[test]

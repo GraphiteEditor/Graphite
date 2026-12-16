@@ -289,6 +289,120 @@ fn of_two_equal_orders_the_conversion_applies_before_raising_the_rank() {
 }
 
 #[test]
+fn a_generic_that_one_input_reaches_through_a_conversion_matches_in_either_input_order() {
+	let mut cache = cache_with_adapters(vec![signature("Pair", "Context", &[generic("T"), generic("T")], generic("T"))]);
+
+	let number_first = typed(&mut store_reading("Pair", vec![number(1.), text("2")]), &mut cache);
+	let text_first = typed(&mut store_reading("Pair", vec![text("2"), number(1.)]), &mut cache);
+
+	assert_eq!(number_first.errors, []);
+	assert_eq!(number_first.output.as_deref(), Some("f64"));
+	assert_eq!(text_first.errors, number_first.errors);
+	assert_eq!(text_first.output, number_first.output);
+}
+
+fn value_of(type_name: &str) -> InputDescription {
+	InputDescription::Value(ValueDescription {
+		ty: concrete(type_name),
+		hash: ContentHash::of(&type_name),
+		payload: Arc::new(type_name.to_string()),
+		constant: None,
+	})
+}
+
+fn cache_with_two_way_conversions(mut signatures: Vec<SignatureDescription>) -> CompileCache {
+	signatures.push(signature("Widen", "Context", &[concrete("i64")], concrete("f64")));
+	cache_with_extra_adapters(signatures, &[("Widen", AdapterKind::Conversion)])
+}
+
+fn exported_input_adapters(store: &mut Store, cache: &mut CompileCache) -> Vec<Option<String>> {
+	compiled_with(store, cache, |compiled| {
+		assert_eq!(compiled.errors, []);
+
+		let Some(exported) = compiled.exports[0] else { return Vec::new() };
+		compiled.inputs(exported).iter().map(|&input| proto_identifier(compiled, input).map(str::to_string)).collect()
+	})
+}
+
+#[test]
+fn two_generics_each_bound_through_a_conversion_on_a_different_input_match_in_either_input_order() {
+	let mut cache = cache_with_adapters(vec![signature("Join", "Context", &[generic("T"), generic("T"), generic("U"), generic("U")], generic("U"))]);
+
+	let converted_first = exported_input_adapters(&mut store_reading("Join", vec![text("1"), number(1.), value_of("i64"), number(2.)]), &mut cache);
+	let converted_second = exported_input_adapters(&mut store_reading("Join", vec![number(1.), text("1"), number(2.), value_of("i64")]), &mut cache);
+	let typed = typed(&mut store_reading("Join", vec![number(1.), text("1"), number(2.), value_of("i64")]), &mut cache);
+
+	assert_eq!(converted_first, [Some("Parse".to_string()), None, None, Some("Truncate".to_string())]);
+	assert_eq!(converted_second, [None, Some("Parse".to_string()), Some("Truncate".to_string()), None]);
+	assert_eq!(typed.output.as_deref(), Some("i64"));
+}
+
+#[test]
+fn a_generic_reached_equally_through_either_direction_of_a_two_way_conversion_is_ambiguous_in_either_input_order() {
+	let mut cache = cache_with_two_way_conversions(vec![signature("Pair", "Context", &[generic("T"), generic("T")], generic("T"))]);
+
+	let number_first = typed(&mut store_reading("Pair", vec![number(1.), value_of("i64")]), &mut cache);
+	let integer_first = typed(&mut store_reading("Pair", vec![value_of("i64"), number(1.)]), &mut cache);
+
+	assert_eq!(number_first.errors, reported_on_node_1(CompileErrorKind::AmbiguousImplementation));
+	assert_eq!(integer_first.errors, reported_on_node_1(CompileErrorKind::AmbiguousImplementation));
+}
+
+#[test]
+fn the_binding_needing_fewer_conversions_is_chosen_in_every_input_order() {
+	let mut cache = cache_with_two_way_conversions(vec![signature("Triple", "Context", &[generic("T"), generic("T"), generic("T")], generic("T"))]);
+	let input_orders = [
+		vec![value_of("i64"), number(1.), number(2.)],
+		vec![number(1.), value_of("i64"), number(2.)],
+		vec![number(1.), number(2.), value_of("i64")],
+	];
+
+	for (integer_position, inputs) in input_orders.into_iter().enumerate() {
+		let typed = typed(&mut store_reading("Triple", inputs.clone()), &mut cache);
+		let adapters = exported_input_adapters(&mut store_reading("Triple", inputs), &mut cache);
+
+		let mut expected_adapters = vec![None; 3];
+		expected_adapters[integer_position] = Some("Widen".to_string());
+		assert_eq!(typed.output.as_deref(), Some("f64"));
+		assert_eq!(adapters, expected_adapters);
+	}
+}
+
+#[test]
+fn a_generic_matched_exactly_by_every_input_needs_no_adapter() {
+	let mut cache = cache_with_two_way_conversions(vec![signature("Pair", "Context", &[generic("T"), generic("T")], generic("T"))]);
+
+	let typed = typed(&mut store_reading("Pair", vec![number(1.), number(2.)]), &mut cache);
+	let adapters = exported_input_adapters(&mut store_reading("Pair", vec![number(1.), number(2.)]), &mut cache);
+
+	assert_eq!(typed.errors, []);
+	assert_eq!(typed.output.as_deref(), Some("f64"));
+	assert_eq!(adapters, [None, None]);
+}
+
+#[test]
+fn a_list_of_a_generic_raises_the_rank_of_an_item_of_the_same_element_in_either_parameter_order() {
+	let mut cache = cache_with_adapters(vec![
+		signature("Extend", "Context", &[list_of_generic("T"), generic("T")], generic("T")),
+		signature("Prepend", "Context", &[generic("T"), list_of_generic("T")], generic("T")),
+	]);
+
+	let extended = exported_input_adapters(&mut store_reading("Extend", vec![number(1.), number(2.)]), &mut cache);
+	let prepended = exported_input_adapters(&mut store_reading("Prepend", vec![number(1.), number(2.)]), &mut cache);
+	let parsed_and_extended = exported_input_adapters(&mut store_reading("Extend", vec![text("1"), number(2.)]), &mut cache);
+	let typed = typed(&mut store_reading("Extend", vec![number(1.), number(2.)]), &mut cache);
+
+	assert_eq!(extended, [Some("Raise".to_string()), None]);
+	assert_eq!(prepended, [None, Some("Raise".to_string())]);
+	assert_eq!(parsed_and_extended, [Some("Raise".to_string()), None]);
+	assert_eq!(typed.output.as_deref(), Some("f64"));
+}
+
+fn list_of_generic(name: &str) -> TypeHandle {
+	TypeHandle::list(generic(name))
+}
+
+#[test]
 fn two_conversions_are_never_chained() {
 	let mut cache = cache_with_adapters(vec![signature("Count", "Context", &[concrete("i64")], concrete("i64"))]);
 

@@ -12,7 +12,7 @@ pub(crate) use typing::{SelectionCache, Typing};
 
 use super::context::ContextUse;
 use super::output::{CompileError, CompileErrorKind};
-use super::registry::{ImplicitInput, Registry};
+use super::registry::{AdapterEdge, ImplicitInput, Registry};
 use crate::content_hash::ContentHash;
 use crate::description::Reflection;
 use crate::ids::{DocumentId, IdentifierId, ValueCell, ValueRole, ValueSlot};
@@ -98,11 +98,15 @@ impl Passes<'_> {
 		let mut unassigned = secondary_inputs;
 
 		let mut adapted_inputs = Vec::with_capacity(plan.inputs.len());
-		for (&input, adapters) in plan.inputs.iter().zip(plan.selection.input_adapters.iter()) {
+		for ((input_index, &input), adapters) in (0..).zip(&plan.inputs).zip(plan.selection.input_adapters.iter()) {
 			let mut adapted = input;
 			for adapter in adapters.in_order() {
 				let (own, rest) = unassigned.split_at(registry.secondary_inputs(adapter).len());
 				unassigned = rest;
+				if !self.accepts_secondary_inputs(adapter, own) {
+					return Err(CompileErrorKind::MismatchedAdapterInput { input: input_index });
+				}
+
 				let mut inputs_of_adapter: Vec<IrNodeId> = std::iter::once(adapted).chain(own.iter().copied()).collect();
 				adapted = self.build_proto(adapter.identifier, adapter.implementation, adapter.output, adapter.context_use, &mut inputs_of_adapter)?;
 			}
@@ -110,6 +114,18 @@ impl Passes<'_> {
 		}
 		let selection = &plan.selection;
 		self.build_proto(plan.identifier, selection.implementation, selection.output, selection.context_use, &mut adapted_inputs)
+	}
+
+	fn accepts_secondary_inputs(&self, adapter: AdapterEdge, secondary_inputs: &[IrNodeId]) -> bool {
+		if secondary_inputs.is_empty() {
+			return true;
+		}
+		let Some(signature) = self.typing.registry.adapter_signature(adapter) else { return false };
+
+		let declared_types = signature.inputs.iter().zip(&signature.concrete_inputs).skip(1);
+		declared_types
+			.zip(secondary_inputs)
+			.all(|((&declared, &concrete), &provided)| !concrete || self.construction.node_type(provided) == declared)
 	}
 
 	pub(crate) fn is_compile_time_constant(&self, mut node: IrNodeId) -> bool {

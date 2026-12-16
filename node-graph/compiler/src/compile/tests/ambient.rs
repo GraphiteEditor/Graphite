@@ -49,6 +49,7 @@ fn ambient_cache() -> CompileCache {
 			signature("Upload", vec![item("f64"), item("Executor"), item("f64"), item("SourceId")], item("Gpu")),
 			signature("Executor", vec![], item("Executor")),
 			signature("OtherExecutor", vec![], item("Executor")),
+			signature("Number", vec![], item("f64")),
 		],
 		nodes: vec![upload],
 		nullification: None,
@@ -171,6 +172,27 @@ fn an_adapter_without_its_scope_binding_is_reported() {
 			reading_node: Some(NodeId(3)),
 			kind: CompileErrorKind::UnresolvedScope,
 		}]
+	);
+}
+
+#[test]
+fn an_adapter_whose_scope_binding_has_another_type_than_it_declares_is_reported() {
+	let mut store = store_with_blur_in(ROOT);
+	store.replace_node(ROOT, NodeId(1), proto_node("Number", vec![])).unwrap();
+	let injection = ScopeInjection::Node { node: NodeId(1), ty: item("f64") };
+	store.set_scope_injection(ROOT, "executor".to_string(), Some(injection)).unwrap();
+
+	let errors = uploaded(&mut store, &mut ambient_cache()).err();
+
+	assert_eq!(
+		errors,
+		Some(vec![CompileError {
+			document: DOCUMENT,
+			instance: root_instance(),
+			network: ROOT,
+			reading_node: Some(NodeId(3)),
+			kind: CompileErrorKind::MismatchedAdapterInput { input: 0 },
+		}])
 	);
 }
 
