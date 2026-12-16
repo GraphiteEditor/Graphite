@@ -137,6 +137,17 @@ fn a_hidden_node_outputs_its_first_input() {
 }
 
 #[test]
+fn a_hidden_network_node_has_no_nested_outputs() {
+	let mut store = two_instances_of_a_definition();
+	let mut cache = test_cache();
+	looked_up(&mut store, &mut cache, |lookup| assert!(lookup.output(&[4, 2]).is_some()));
+
+	store.set_visibility(ROOT, NodeId(4), false).unwrap();
+
+	looked_up(&mut store, &mut cache, |lookup| assert_eq!(lookup.output(&[4, 2]), None));
+}
+
+#[test]
 fn a_lookup_sees_the_outputs_of_the_latest_compile() {
 	let mut cache = test_cache();
 	let mut store = two_instances_of_a_definition();

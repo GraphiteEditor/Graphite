@@ -67,6 +67,24 @@ fn a_constant_reaching_a_constant_input_through_imports_and_forwarding_nodes_is_
 }
 
 #[test]
+fn an_unreachable_constant_reader_leaves_its_import_a_parameter() {
+	let mut store = Store::default();
+	store.add_network(DEFINITION_ID, PathReporting::Own).unwrap();
+	store.add_node(DEFINITION, NodeId(1), forwarding(InputDescription::Import { index: 0 })).unwrap();
+	store.add_node(DEFINITION, NodeId(2), constant_reader(InputDescription::Import { index: 0 })).unwrap();
+	store.set_export(DEFINITION, 0, Some(reads(1))).unwrap();
+	store.add_node(ROOT, NodeId(3), network_node(DEFINITION_ID, vec![text_constant("radius")])).unwrap();
+	store.set_export(ROOT, 0, Some(reads(3))).unwrap();
+
+	let imported = compiled_with(&mut store, &mut cache_where_node_forwards(true), |compiled| {
+		let forwarded = compiled.exports[0].expect("the instance lowers");
+		compiled.node(compiled.inputs(forwarded)[0]).kind
+	});
+
+	assert!(matches!(imported, IrNodeKind::Parameter(_)));
+}
+
+#[test]
 fn a_node_the_registry_does_not_mark_as_forwarding_hides_the_constant() {
 	let mut store = instance_forwarding_a_value_to_a_constant_input();
 

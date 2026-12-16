@@ -144,7 +144,8 @@ impl<Documents: DocumentSnapshots> LookupRoot<'_, Documents> {
 
 	fn child(self, parent: InstanceAt, node: NodeId) -> Option<InstanceAt> {
 		let snapshot = self.documents.snapshot(parent.document)?;
-		let (document, location, transparency) = match snapshot.node(parent.key.location, node)?.implementation {
+		let node_description = snapshot.node(parent.key.location, node).filter(|node| node.attributes.visible)?;
+		let (document, location, transparency) = match node_description.implementation {
 			Implementation::ProtoNode(_) => return None,
 			Implementation::Network(definition) => (parent.document, NetworkLocation::Definition(definition), LinkTransparency::Opaque),
 			Implementation::Linked { link, transparent } => (link.document, link.network, LinkTransparency::of_link(transparent)),
