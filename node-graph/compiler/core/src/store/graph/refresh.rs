@@ -172,9 +172,9 @@ impl Graph {
 	}
 
 	fn constant_imports(&self, network: &Network) -> u64 {
-		let mut pending: Vec<Input> = network
-			.nodes
-			.values()
+		let mut pending: Vec<Input> = reachable_nodes(network)
+			.into_iter()
+			.filter_map(|id| network.nodes.get(&id))
 			.flat_map(|node| {
 				(0..)
 					.zip(node.read_inputs())
@@ -260,6 +260,20 @@ impl Graph {
 
 fn upstream_targets(location: NetworkLocation, inputs: &[Input]) -> impl Iterator<Item = HashTarget> + '_ {
 	upstream_nodes(inputs).map(move |node| HashTarget::Node(location, node))
+}
+
+fn reachable_nodes(network: &Network) -> FxHashSet<NodeId> {
+	let mut reachable = FxHashSet::default();
+	let mut pending: Vec<NodeId> = upstream_nodes(&network.exports).chain(network.injected_nodes()).collect();
+
+	while let Some(id) = pending.pop() {
+		if reachable.insert(id)
+			&& let Some(node) = network.nodes.get(&id)
+		{
+			pending.extend(upstream_nodes(node.read_inputs()));
+		}
+	}
+	reachable
 }
 
 fn missing() -> ContentHash {
