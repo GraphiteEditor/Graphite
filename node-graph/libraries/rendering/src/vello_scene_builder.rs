@@ -1,7 +1,7 @@
 use crate::to_peniko::BlendModeExt;
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphene_hash::CacheHash;
-use graphic_types::effect_layers::EffectLayers;
+use graphic_types::effect_layers::{EffectLayers, LayerPart};
 use graphic_types::effects::EffectCapture;
 use graphic_types::generator::GeneratorPattern;
 use graphic_types::raster_types::{CPU, Raster, Texture};
@@ -21,6 +21,12 @@ const EFFECTS_SIZE_CLASS: u32 = 64;
 
 /// The most pixels an effects group's area, or an image for an SVG, renders with, as a multiple of the viewport's, beyond which it renders at a lower resolution to bound its memory.
 pub(crate) const MAX_EFFECTS_AREA_PER_VIEWPORT_AREA: f64 = 4.;
+
+/// The smallest viewport area an effects group's pixel budget is measured against, so the tiles and strips a view renders in apart get the budget of a whole view.
+const MIN_EFFECTS_BUDGET_VIEWPORT_AREA: f64 = 1920. * 1080.;
+
+/// How many texels an effects group whose whole result is blurred renders with across each of the blur's lengths, which is as fine as its detail gets.
+const TEXELS_PER_BLUR_LENGTH: f64 = 4.;
 
 /// The pixels across and down a generator's tile covers, besides the samples bordering it that let neighboring tiles overlap seamlessly.
 const GENERATOR_TILE_PIXELS: u32 = 256;
@@ -57,6 +63,8 @@ pub struct VelloSceneBuilder<'a> {
 	largest_apron: u32,
 	/// Whether the scene still draws, rather than only measuring the apron after content reading past its edges stopped it.
 	drawing: bool,
+	/// Whether the scene is the content of an effects group (see [`Self::drawing_effects_content`]).
+	drawing_effects_content: bool,
 }
 
 /// Renders the content of a scene's effects groups offscreen and carries out their effects, while the scene is drawn.
@@ -230,6 +238,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			backdrop_readers: Vec::new(),
 			largest_apron: 0,
 			drawing: true,
+			drawing_effects_content: false,
 		}
 	}
 
@@ -243,6 +252,12 @@ impl<'a> VelloSceneBuilder<'a> {
 	/// The scene then only measures how far past its edges the rest reads, for that render's apron.
 	pub fn stopping_for_an_apron_up_to(mut self, largest_apron: u32) -> Self {
 		self.largest_apron = largest_apron;
+		self
+	}
+
+	/// Marks the scene as the content of an effects group, which its effects may sharpen, so the blurred results drawn in it keep their full resolution.
+	pub fn drawing_effects_content(mut self, drawing_effects_content: bool) -> Self {
+		self.drawing_effects_content = drawing_effects_content;
 		self
 	}
 
@@ -621,7 +636,7 @@ impl<'a> VelloSceneBuilder<'a> {
 			content_bounds = content_bounds.union(Rect::new(min.x, min.y, max.x, max.y));
 		}
 		let max_size = self.max_texture_size.min(u16::MAX as u32);
-		let max_area = MAX_EFFECTS_AREA_PER_VIEWPORT_AREA * viewport.area();
+		let max_area = MAX_EFFECTS_AREA_PER_VIEWPORT_AREA * viewport.area().max(MIN_EFFECTS_BUDGET_VIEWPORT_AREA);
 		let painted_region = content_bounds.inflate(working_reach, working_reach).intersect(viewport_in_frame.inflate(reach, reach));
 		let read_past_view = reach + growth_that_fits(painted_region, max_area, max_size as f64).min(working_reach - reach).max(0.);
 		let mut region = content_bounds
@@ -653,10 +668,22 @@ impl<'a> VelloSceneBuilder<'a> {
 		let resolution = (max_size as f64 / region.width().max(region.height())).min((max_area / region.area()).sqrt());
 		let resolution = resolution.min(content_grid_resolution.unwrap_or(1.)).min(1.);
 
-		// A coarsened content grid keeps its texels on one lattice of the effect space, so they don't slide across the content as the view pans
-		if content_grid_resolution.is_some() && resolution < 1. {
-			let snap = |coordinate: f64| (coordinate * resolution).floor() / resolution;
-			region = Rect::new(snap(region.x0), snap(region.y0), region.x1, region.y1);
+		// Zoomed in, a result blurred all over needs only a few texels across each of the blur's lengths, but none coarser than at 100%, where coarser texels would average its content's detail before the blur makes it linear
+		let reads_backdrop_to_blend = layers.reads_backdrop() || layers.content_reads_backdrop(fill);
+		let blur_length = blurred_all_over(effects, &layers).filter(|_| capture.is_none() && content_grid_resolution.is_none() && !reads_backdrop_to_blend && !self.drawing_effects_content);
+		let blur_resolution = blur_length
+			.map(|length| (TEXELS_PER_BLUR_LENGTH / length).max(1.) / length_scale)
+			.filter(|&blur_resolution| blur_resolution < 1.);
+		let resolution = resolution.min(blur_resolution.unwrap_or(1.));
+
+		// A coarsened content grid, or a blurred result's coarse texels, stay on one lattice anchored to the document, so they don't slide as the view pans or shift between the tiles it renders in
+		let lattice_origin = match content_grid_resolution {
+			Some(_) => Some(DVec2::ZERO),
+			None => blur_resolution.map(|_| DVec2::new(document_to_frame.translation().x, document_to_frame.translation().y)),
+		};
+		if let Some(lattice_origin) = lattice_origin.filter(|_| resolution < 1.) {
+			let snap = |coordinate: f64, origin: f64| origin + ((coordinate - origin) * resolution).floor() / resolution;
+			region = Rect::new(snap(region.x0, lattice_origin.x), snap(region.y0, lattice_origin.y), region.x1, region.y1);
 		}
 
 		let size_along = |length: f64| ((length * resolution).ceil() as u32).next_multiple_of(EFFECTS_SIZE_CLASS).min(max_size);
@@ -887,6 +914,22 @@ fn is_similarity(linear: DMat2) -> bool {
 fn is_axis_aligned(linear: DMat2) -> bool {
 	let tolerance = 1e-9 * linear.x_axis.abs().max_element().max(linear.y_axis.abs().max_element());
 	(linear.x_axis.y.abs() <= tolerance && linear.y_axis.x.abs() <= tolerance) || (linear.x_axis.x.abs() <= tolerance && linear.y_axis.y.abs() <= tolerance)
+}
+
+/// The standard deviation, in their effect space, that the `effects` blur their whole result by, if their last is an even Gaussian blur carried out within the content and nothing else draws.
+/// A box blur's result has corners at its radius, which it keeps exact.
+fn blurred_all_over(effects: &Effects, layers: &EffectLayers) -> Option<f64> {
+	let [layer] = layers.layers.as_slice() else { return None };
+	let flattens_everything = layers.flattened == effects.operations().count();
+	if layer.parts != [LayerPart::Content] || !flattens_everything || !layers.trailing_masks.is_empty() || layers.fades_by_underlying {
+		return None;
+	}
+
+	let last = effects.operations().filter(|operation| !operation.changes_nothing()).last()?;
+	match &last {
+		EffectOperation::Blur { radius, box_blur: false, .. } if !last.varies_blur_radius() => Some(*radius),
+		_ => None,
+	}
 }
 
 /// How far `rect` can grow on every side, a pixel short of reaching `max_area` or `max_size` along either axis, or 0 if it already reaches them.

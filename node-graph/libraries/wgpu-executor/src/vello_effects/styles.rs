@@ -9,6 +9,9 @@ use graphic_types::effects::{BEVEL_FOOT_FADE, GRADIENT_GLOW_FADE, GlowFill, JITT
 use graphic_types::filters::{FieldSampling, RandomField};
 use raster_kernels::effect_planning::NEGLIGIBLE_LENGTH;
 
+/// How many texels a bevel's slopes rise across for each texel its lighting measures their gradient over, so slopes spanning many texels don't light as terraces of their half-float height.
+const BEVEL_SLOPE_TEXELS_PER_STENCIL: f64 = 24.;
+
 /// An outline's coverage outside the content's edge and inside it, where it reaches, and each pixel's place across it for a contour gradient.
 pub(super) struct OutlineBands {
 	pub outside: Option<wgpu::Texture>,
@@ -183,6 +186,7 @@ impl PassRecorder<'_> {
 		let parameters = Parameters {
 			values: [light.x, light.y, light.z, rise as f32],
 			taps,
+			step: [(rise.abs() / BEVEL_SLOPE_TEXELS_PER_STENCIL).round().max(1.) as f32, 0.],
 			..Default::default()
 		};
 		self.run("bevel_lit", COVERAGE_FORMAT, self.size, height, samples.as_ref(), surface.texture, parameters)

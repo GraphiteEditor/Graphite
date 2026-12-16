@@ -67,6 +67,8 @@ struct RenderContext<'a> {
 	executor: &'a WgpuExecutor,
 	/// The first failure that left part of the render transparent.
 	failure: Option<String>,
+	/// Whether the scenes being drawn are the content of an effects group, which its effects may sharpen.
+	drawing_effects_content: bool,
 }
 
 impl VelloRenderer {
@@ -134,6 +136,7 @@ impl VelloRenderer {
 			canvas,
 			executor,
 			failure: None,
+			drawing_effects_content: false,
 		};
 		context.render_area(draw, view, size, target, TargetAlpha::Straight);
 		let failure = context.failure;
@@ -153,6 +156,7 @@ impl VelloRenderer {
 			canvas,
 			executor,
 			failure: None,
+			drawing_effects_content: false,
 		};
 		let (scene, images) = scene.finish();
 		if let Err(error) = context.submit(&scene, images, max_texture_size, target, TargetAlpha::Straight, true) {
@@ -311,9 +315,11 @@ impl RenderContext<'_> {
 		let mut scene = self.canvas.spare_scenes.pop().unwrap_or_else(|| vello_gpu::Scene::new(width, height));
 		scene.reset_and_resize(width, height);
 
+		let drawing_effects_content = self.drawing_effects_content;
 		let mut builder = VelloSceneBuilder::from_vello(scene, view, max_texture_size)
 			.with_effects_renderer(self)
-			.stopping_for_an_apron_up_to(largest_apron);
+			.stopping_for_an_apron_up_to(largest_apron)
+			.drawing_effects_content(drawing_effects_content);
 		draw(&mut builder);
 		let apron = (!builder.drew_everything()).then(|| builder.backdrop_apron());
 		let (scene, images) = builder.finish();
@@ -452,6 +458,7 @@ impl EffectsRenderer for RenderContext<'_> {
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(wgpu::Texture, BlendMode)> {
+		let drawing_outer_content = std::mem::replace(&mut self.drawing_effects_content, true);
 		let content_texture = self.canvas.effect_textures.acquire(self.executor, size, self.renderer.precise_format);
 		self.render_area(draw, view, size, &content_texture, TargetAlpha::Premultiplied);
 
@@ -464,6 +471,7 @@ impl EffectsRenderer for RenderContext<'_> {
 				paint_texture
 			})
 			.collect();
+		self.drawing_effects_content = drawing_outer_content;
 
 		let queue = self.queue().lock();
 		let effect_textures = &mut self.canvas.effect_textures;

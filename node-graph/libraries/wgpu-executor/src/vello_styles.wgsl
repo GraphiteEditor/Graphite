@@ -61,9 +61,8 @@ fn texel_between(texture: texture_2d<f32>, pixel: vec2<i32>, offset: vec2<f32>) 
 	return mix(top, bottom, offset.y);
 }
 
-// A bevel's surface in units of its span at `offset` from `pixel`, from its height (`source`, centered on the edge) reshaped by the contour, if `taps[1].x` is 1, then sunk by the texture's gray.
+// A bevel's surface in units of its span at `offset` from `pixel`, from its height (`source`, centered on the edge) reshaped by the contour, if `taps[1].x` is 1, before the texture sinks it.
 // The contour, a row in `secondary`, spans the range `taps[0].y` down from an inner bevel's top (`taps[0].x` 0), up from an outer bevel's foot (1), or an emboss's whole slope (2), continued past its ends along the slopes `taps[0].zw`.
-// The texture is the premultiplied `content`, sinking the surface by its gray times `taps[1].z`.
 fn bevel_surface_at(pixel: vec2<i32>, offset: vec2<f32>) -> f32 {
 	let height = texel_between(source, pixel, offset).r + 0.5;
 	var surface = height;
@@ -86,41 +85,46 @@ fn bevel_surface_at(pixel: vec2<i32>, offset: vec2<f32>) -> f32 {
 			surface = curve_lookup(secondary, input).r;
 		}
 	}
+	return surface;
+}
 
+// How far the texture, the premultiplied `content`, sinks a bevel's surface at `offset` from `pixel`, by its gray times `taps[1].z`
+fn bevel_sinking_at(pixel: vec2<i32>, offset: vec2<f32>) -> f32 {
 	if parameters.taps[1].z == 0. {
-		return surface;
+		return 0.;
 	}
 	let texture = texel_between(content, pixel, offset).rgb;
-	return surface - parameters.taps[1].z * dot(texture, vec3<f32>(0.299, 0.587, 0.114));
+	return parameters.taps[1].z * dot(texture, vec3<f32>(0.299, 0.587, 0.114));
 }
 
 // How much brighter than flat ground the light toward `values.xyz` lights a bevel's surface rising `values.w` texels for each unit, negative where darker.
-// Its slope is the difference across a texel's neighbors averaged over three rows or columns, and with `taps[1].y` 1 the contour's nine samples toward the right and lower neighbors are averaged.
+// Its slope is the difference across neighbors `step.x` texels away (one for the texture's) averaged over three rows or columns, and with `taps[1].y` 1 the contour's nine samples toward the right and lower neighbors are averaged.
 // With `taps[1].w` 1 or 2, it's instead the highlight or shadow that makes, for a bevel with no gloss contour or fade at the foot.
 @fragment
 fn bevel_lit(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(position.xy);
 	let samples = select(1, 3, parameters.taps[1].y > 0.5);
+	let stencil = max(i32(parameters.step.x), 1);
 
 	var total = 0.;
 	for (var sample_y = 0; sample_y < samples; sample_y++) {
 		for (var sample_x = 0; sample_x < samples; sample_x++) {
 			let offset = vec2<f32>(f32(sample_x), f32(sample_y)) / 3.;
 
-			// One call site, since FXC inlines every call, which slows the compile at the first draw
-			var across = 0.;
-			var down = 0.;
+			// One call site each, since FXC inlines every call, which slows the compile at the first draw
+			var surface_slope = vec2<f32>(0.);
+			var sinking_slope = vec2<f32>(0.);
 			for (var neighbor_y = -1; neighbor_y <= 1; neighbor_y++) {
 				for (var neighbor_x = -1; neighbor_x <= 1; neighbor_x++) {
 					if neighbor_x != 0 || neighbor_y != 0 {
-						let surface = bevel_surface_at(pixel + vec2<i32>(neighbor_x, neighbor_y), offset);
-						across += f32(neighbor_x) * surface;
-						down += f32(neighbor_y) * surface;
+						let neighbor = vec2<i32>(neighbor_x, neighbor_y);
+						surface_slope += vec2<f32>(neighbor) * bevel_surface_at(pixel + neighbor * stencil, offset);
+						sinking_slope += vec2<f32>(neighbor) * bevel_sinking_at(pixel + neighbor, offset);
 					}
 				}
 			}
 
-			let gradient = vec2<f32>(across, down) * parameters.values.w / 6.;
+			let gradient = (surface_slope / f32(stencil) - sinking_slope) * parameters.values.w / 6.;
 			total += clamp(dot(normalize(vec3<f32>(-gradient, 1.)), parameters.values.xyz), 0., 1.);
 		}
 	}

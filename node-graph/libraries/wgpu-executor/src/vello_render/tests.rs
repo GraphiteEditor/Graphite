@@ -57,6 +57,7 @@ fn render_precise_in_view(size: UVec2, view: DAffine2, mut draw: impl FnMut(&mut
 			canvas: &mut canvas,
 			executor,
 			failure: None,
+			drawing_effects_content: false,
 		};
 		context.render_area(&mut draw, Affine::new(view.to_cols_array()), size, &texture, super::TargetAlpha::Premultiplied);
 		let failure = context.failure;
@@ -845,6 +846,36 @@ fn gaussian_blur_follows_the_normal_distribution() {
 		}
 		assert!(worst < 0.03, "σ {sigma} strays from the normal distribution by {worst}");
 	}
+}
+
+#[test]
+fn blurs_at_100_percent_average_fine_detail_in_linear_light() {
+	use graphic_types::EffectOperation;
+
+	let blur = EffectOperation::Blur {
+		radius_mask: Default::default(),
+		radius: 8.,
+		box_blur: false,
+		gamma: false,
+	};
+	let effects = graphic_types::Effects::from_operations(vec![blur]);
+	let size = UVec2::new(128, 128);
+	let area = Rect::new(0., 0., 128., 128.);
+	let Some(pixels) = render_in_view(size, DAffine2::IDENTITY, |scene| {
+		scene.draw_effects(&effects, 1., 1., BlendMode::Normal, true, Some(area), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+			// Columns a pixel wide, alternately black and white
+			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(0, 0, 0), None, &area);
+			for x in (0..128).step_by(2) {
+				scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(255, 255, 255), None, &Rect::new(x as f64, 0., x as f64 + 1., 128.));
+			}
+		})
+	}) else {
+		return;
+	};
+
+	// Half of white's light is 188 in sRGB, where averaging the encoded columns gives 128
+	let [red, ..] = pixel(&pixels, size, 64, 64);
+	assert!((red as i32 - 188).abs() <= 3, "the blurred columns are {red} where half of white's light is 188");
 }
 
 #[test]
@@ -14674,4 +14705,135 @@ fn svg_layer_blends_in_the_viewport_embed_the_gpus_image_of_a_gpu_image_layer() 
 	let mut canvases = Vec::new();
 	substitute_deferred_image(&mut svg, &mut canvases, &layout.placement, &Raster::new_cpu(Image::new(2, 2, GraphicColor::WHITE)));
 	assert!(canvases.is_empty() && svg.contains(r#"href="data:image/png"#) && !svg.contains("<foreignObject"), "{svg}");
+}
+
+/// Draws a red `square` through `effects` in a scene placed by the view it's rendered in.
+fn square_through(effects: &graphic_types::Effects, square: Rect) -> impl FnMut(&mut VelloSceneBuilder) + '_ {
+	move |scene: &mut VelloSceneBuilder| {
+		scene.draw_effects(effects, 1., 1., BlendMode::Normal, true, Some(square), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+			scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(200, 30, 30), None, &square)
+		})
+	}
+}
+
+#[test]
+fn effects_render_the_same_in_narrow_strips_as_in_a_whole_view() {
+	use graphic_types::EffectOperation;
+
+	let size = UVec2::new(1024, 512);
+	let square = Rect::new(0., 0., 400., 400.);
+	let blur = EffectOperation::Blur {
+		radius_mask: Default::default(),
+		radius: 8.,
+		box_blur: false,
+		gamma: false,
+	};
+	let shadow = drop_shadow(core_types::Color::BLACK, glam::DVec2::new(10., 10.), 20., 0.);
+	for (name, operation) in [("blur", blur), ("drop shadow", shadow)] {
+		let effects = graphic_types::Effects::from_operations(vec![operation]);
+		for zoom in [4., 16.] {
+			// The square's lower right corner in the middle of the view, rendered whole and as the strips a pan exposes, each with its effects' reach past it
+			let view = DAffine2::from_translation(size.as_dvec2() / 2.) * DAffine2::from_scale(glam::DVec2::splat(zoom)) * DAffine2::from_translation(-glam::DVec2::new(400., 400.));
+			let Some(whole) = render_in_view(size, view, square_through(&effects, square)) else { return };
+
+			let strip = UVec2::new(64, size.y);
+			for left in (0..size.x).step_by(strip.x as usize) {
+				let strip_view = DAffine2::from_translation(-glam::DVec2::new(left as f64, 0.)) * view;
+				let Some(pixels) = render_in_view(strip, strip_view, square_through(&effects, square)) else {
+					return;
+				};
+
+				// Compared premultiplied, since colors under almost no alpha differ without showing
+				let premultiplied = |[red, green, blue, alpha]: [u8; 4]| [red, green, blue].map(|channel| channel as i32 * alpha as i32 / 255).into_iter().chain([alpha as i32]);
+				for y in 0..size.y {
+					for x in 0..strip.x {
+						let (in_strip, in_whole) = (pixel(&pixels, strip, x, y), pixel(&whole, size, left + x, y));
+						let difference = premultiplied(in_strip).zip(premultiplied(in_whole)).map(|(a, b)| (a - b).abs()).max().unwrap();
+						assert!(difference <= 2, "the {name} at {zoom}× zoom is {in_strip:?} in a strip but {in_whole:?} whole at ({}, {y})", left + x);
+					}
+				}
+			}
+		}
+	}
+}
+
+#[test]
+fn gaussian_blurs_zoomed_far_in_still_follow_the_normal_distribution() {
+	use graphic_types::EffectOperation;
+
+	// A blur of 8 at 16× zoom spreads 128 pixels, across the left edge of a square far larger than the view, here at x = 256 on a row far from its other edges
+	let size = UVec2::new(512, 256);
+	let zoom = 16.;
+	let sigma = 8. * zoom;
+	let blur = EffectOperation::Blur {
+		radius_mask: Default::default(),
+		radius: 8.,
+		box_blur: false,
+		gamma: false,
+	};
+	let effects = graphic_types::Effects::from_operations(vec![blur]);
+	let square = Rect::new(0., 0., 400., 400.);
+	let view = DAffine2::from_translation(glam::DVec2::new(256., -3000.)) * DAffine2::from_scale(glam::DVec2::splat(zoom));
+	let Some(pixels) = render_in_view(size, view, square_through(&effects, square)) else { return };
+
+	let worst = (0..size.x)
+		.map(|x| (normal_cdf((x as f64 + 0.5 - 256.) / sigma) - pixel(&pixels, size, x, 128)[3] as f64 / 255.).abs())
+		.fold(0., f64::max);
+	assert!(worst < 0.03, "zoomed in, σ {sigma} strays from the normal distribution by {worst}");
+}
+
+#[test]
+fn bevels_zoomed_far_in_light_their_slopes_smoothly() {
+	use core_types::Color as GraphicColor;
+	use graphic_types::{BevelDirection, BevelStyle, BevelTechnique, EffectOperation};
+
+	let bevel = |direction| EffectOperation::BevelAndEmboss {
+		style: BevelStyle::InnerBevel,
+		technique: BevelTechnique::Smooth,
+		depth: 100.,
+		direction,
+		size: 5.,
+		soften: 0.,
+		angle: 120.,
+		altitude: 30.,
+		highlight_color: GraphicColor::WHITE,
+		highlight_blend_mode: core_types::blending::BlendMode::Normal,
+		shadow_color: GraphicColor::BLACK,
+		shadow_blend_mode: core_types::blending::BlendMode::Normal,
+		gloss_contour: Default::default(),
+		gloss_antialiased: false,
+		slope_contour: Default::default(),
+		slope_antialiased: false,
+		slope_range: 100.,
+		texture: Default::default(),
+		texture_depth: 100.,
+	};
+	let shape = circle((100., 100.), 100.);
+	let bounds = vello_gpu::kurbo::Shape::bounding_box(&shape);
+
+	for direction in [BevelDirection::Up, BevelDirection::Down] {
+		let effects = graphic_types::Effects::from_operations(vec![bevel(direction)]);
+
+		// At 128× zoom the slope just inside the circle's left edge fills the view, its lighting changing gradually from one side to the other
+		let size = UVec2::new(512, 512);
+		let view = DAffine2::from_translation(size.as_dvec2() / 2.) * DAffine2::from_scale(glam::DVec2::splat(128.)) * DAffine2::from_translation(-glam::DVec2::new(3., 100.));
+		let Some(pixels) = render_in_view(size, view, |scene| {
+			let gray = Color::from_rgb8(128, 128, 128);
+			scene.draw_effects(&effects, 1., 1., BlendMode::Normal, true, Some(bounds), DAffine2::IDENTITY, None, &mut |_, _| {}, &mut |scene| {
+				scene.fill(Fill::NonZero, Affine::IDENTITY, gray, None, &shape)
+			})
+		}) else {
+			return;
+		};
+
+		// Terraces of the slope's height step its lighting away from the average of the pixels around it along each row, where a smooth slope stays within a level of it
+		let lit = |x: u32, y: u32| pixel(&pixels, size, x, y)[0] as f64;
+		for y in (8..size.y - 8).step_by(8) {
+			for x in 8..size.x - 8 {
+				let average = (x - 8..=x + 8).map(|neighbor| lit(neighbor, y)).sum::<f64>() / 17.;
+				let deviation = (lit(x, y) - average).abs();
+				assert!(deviation < 2., "the {direction:?} bevel's lighting at ({x}, {y}) steps {deviation} levels from the pixels around it");
+			}
+		}
+	}
 }
