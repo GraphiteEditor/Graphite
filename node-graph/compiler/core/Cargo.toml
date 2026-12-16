@@ -20,7 +20,12 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+gungraun = { workspace = true }
 
 [[bench]]
 name = "synthetic"
+harness = false
+
+[[bench]]
+name = "compiler_gungraun"
 harness = false
