@@ -15,6 +15,7 @@ pub(crate) struct Value {
 	pub(crate) ty: TypeHandle,
 	pub(crate) hash: ContentHash,
 	pub(crate) payload: Arc<dyn Any + Send + Sync>,
+	#[expect(dead_code, reason = "kept for compile-time evaluation the compiler doesn't do yet")]
 	pub(crate) constant: Option<Constant>,
 }
 
