@@ -1,5 +1,5 @@
 use crate::BlobRecord;
-use document_graph_storage::{Delta, HeadMove, HistoryMetadata, HotOp, HotOpId, MergeOutcome, PeerId, Registry, ResourceHash, RetiredMarks, Rev, Session};
+use document_graph_storage::{CrdtError, Delta, HeadMove, HistoryMetadata, HotOp, HotOpId, MergeOutcome, PeerId, Registry, ResourceHash, RetiredMarks, Rev, Session};
 use std::collections::HashSet;
 
 pub type TargetError = Box<dyn std::error::Error>;
@@ -79,6 +79,16 @@ pub trait SyncTarget {
 	}
 }
 
+/// Reject deltas from a peer whose stored `id` is not their own hash, since history dedups on `id`.
+fn verify_remote_ids(deltas: &[Delta]) -> Result<(), TargetError> {
+	let Some(delta) = deltas.iter().find(|delta| !delta.has_valid_id()) else { return Ok(()) };
+	Err(CrdtError::RevMismatch {
+		stored: delta.id,
+		expected: delta.recomputed_id(),
+	}
+	.into())
+}
+
 impl SyncTarget for Session {
 	fn peer(&self) -> PeerId {
 		Session::peer(self)
@@ -109,6 +119,7 @@ impl SyncTarget for Session {
 	}
 
 	fn load(&mut self, registry: Registry, history: Vec<Delta>, head: Option<Rev>) -> Result<(), TargetError> {
+		verify_remote_ids(&history)?;
 		// A spent sequence coming round again would make a new op of this peer's look retired. A spent stamp could name a
 		// new op like one taken back. The bytes of a step taken back keep their GC root.
 		let spent = self.last_hot_sequence();
@@ -127,12 +138,14 @@ impl SyncTarget for Session {
 	}
 
 	fn merge_remote(&mut self, deltas: Vec<Delta>, retires: &[HotOpId], head: Option<Rev>) -> Result<(), TargetError> {
+		verify_remote_ids(&deltas)?;
 		self.follow(deltas, head)?;
 		self.discard_hot_ops(retires);
 		Ok(())
 	}
 
 	fn merge_divergent(&mut self, deltas: Vec<Delta>, retires: &[HotOpId]) -> Result<Vec<Delta>, TargetError> {
+		verify_remote_ids(&deltas)?;
 		let mut absorbed: Vec<Delta> = deltas.iter().filter(|delta| !self.contains_rev(delta.id)).cloned().collect();
 		let outcome = self.merge(deltas)?;
 		self.discard_hot_ops(retires);
@@ -167,6 +180,7 @@ impl SyncTarget for Session {
 	}
 
 	fn apply_head_move(&mut self, moved: &HeadMove) -> Result<(), TargetError> {
+		verify_remote_ids(&moved.copies)?;
 		Session::apply_head_move(self, moved)?;
 		Ok(())
 	}
