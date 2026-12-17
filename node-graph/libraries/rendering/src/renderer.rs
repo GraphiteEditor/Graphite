@@ -9019,7 +9019,8 @@ mod tests {
 		};
 		let reach = Effects::from_operations([zoom])
 			.reach_around(DAffine2::from_scale(DVec2::splat(2.)), [DVec2::ZERO, DVec2::splat(20.)], 0.)
-			.x / 2.;
+			.x
+			/ 2.;
 		assert!((image.bounds[1].x - (10. + reach)).abs() < 1e-6, "{:?} for {reach}", image.bounds);
 	}
 

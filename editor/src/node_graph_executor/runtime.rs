@@ -801,9 +801,9 @@ mod tests {
 	use crate::test_utils::EditorTestUtils;
 	use glam::{DVec2, UVec2};
 	use graph_craft::document::DocumentNode;
+	use graph_executor::NodeKey;
 	use graphene_std::SourceId;
 	use graphene_std::runtime::Runtime;
-	use graph_executor::NodeKey;
 
 	const SOURCE: SourceId = SourceId(1);
 

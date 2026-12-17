@@ -327,7 +327,9 @@ async fn auto_rasterize<T: Into<Graphic> + Send + 'static>(
 	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
 ) -> Result<Item<Raster<CPU>>, NodeError> {
 	let content = List::new_from_element(content.into());
-	let Some((transform, resolution)) = visible_area(&content, ctx.footprint()) else { return Ok(empty_raster()) };
+	let Some((transform, resolution)) = visible_area(&content, ctx.footprint()) else {
+		return Ok(empty_raster());
+	};
 
 	let rendered = rasterize_with_vello(content, transform, resolution, executor.into_element()).await?;
 	Ok(rendered.into_iter().next().unwrap_or_else(empty_raster))
