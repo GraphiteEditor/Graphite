@@ -8,12 +8,11 @@ mod text_context;
 mod to_path;
 
 use convert_case::{Boundary, Converter, Pattern};
-use core_types::Interrupt;
+use core_types::Ctx;
 use core_types::graphene_hash::CacheHash;
 use core_types::list::{Item, List};
 use core_types::math::float_noise::round_away_float_noise;
 use core_types::misc::{format_f64, parse_f64};
-use core_types::{CloneVarArgs, Context, Ctx, ExtractAll, ExtractVarArgs, OwnedContextImpl};
 use dyn_any::DynAny;
 use glam::DVec2;
 use rand::{RngExt, SeedableRng};
@@ -1036,46 +1035,6 @@ fn string_join(
 	Item::new_from_element(joined)
 }
 
-/// Iterates over a list of strings, evaluating the mapped operation for each one. Use the **Read String** node to access the current string inside the loop.
-#[node_macro::node(category("String"), icon("NodeStringMap"))]
-fn string_map(
-	ctx: impl Ctx + CloneVarArgs + ExtractAll,
-	/// The list of strings to transform, one at a time. The output list has the same length and order.
-	strings: List<String>,
-	/// The steps that produce each output string, computed once per input string. Inside them, **Read String** gives the current string and **Read Index** its position in the list.
-	#[expose]
-	#[implementations(Context -> Item<String>)]
-	mapped: impl Node<Context<'static>, Output = Item<String>>,
-) -> Result<List<String>, Interrupt> {
-	let mut result = List::new();
-
-	for (i, row) in strings.into_iter().enumerate() {
-		let owned_ctx = OwnedContextImpl::from(ctx.clone());
-		let owned_ctx = owned_ctx.with_vararg(Box::new(row)).with_index(i);
-		let mapped_string = mapped.eval(&owned_ctx.into_context())?;
-
-		result.push(mapped_string);
-	}
-
-	Ok(result)
-}
-
-/// Read String evaluated where no loop over strings supplies one.
-#[derive(Debug, thiserror::Error)]
-pub enum ReadStringError {
-	#[error("No string to read: this node only works inside a loop over string items, like in a String Map node")]
-	NoLoopItem,
-}
-
-/// Reads the current string from within a **String Map** node's loop.
-#[node_macro::node(category("Data: Context"), icon("NodeReadContext"))]
-fn read_string(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<String>, ReadStringError> {
-	let var_arg = ctx.vararg(0).map_err(|_| ReadStringError::NoLoopItem)?;
-	let var_arg = var_arg as &dyn std::any::Any;
-
-	var_arg.downcast_ref::<Item<String>>().cloned().ok_or(ReadStringError::NoLoopItem)
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1168,14 +1127,5 @@ mod tests {
 		assert!(repeat("ab", i64::MAX, "").is_err());
 		assert!(repeat("", i64::MAX, ",,").is_err());
 		assert_eq!(repeat("", i64::MAX, "").unwrap(), "");
-	}
-
-	#[test]
-	fn read_string_only_reads_inside_a_loop_over_strings() {
-		assert!(read_string(OwnedContextImpl::default().into_context()).is_err());
-		let string_loop = OwnedContextImpl::default().with_vararg(Box::new(Item::new_from_element("a".to_string()))).into_context();
-		assert_eq!(read_string(string_loop).unwrap().into_element(), "a");
-		let number_loop = OwnedContextImpl::default().with_vararg(Box::new(Item::new_from_element(1_i64))).into_context();
-		assert!(read_string(number_loop).is_err());
 	}
 }

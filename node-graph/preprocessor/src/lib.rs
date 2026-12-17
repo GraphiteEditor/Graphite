@@ -906,14 +906,14 @@ mod tests {
 
 	#[test]
 	fn node_attributes_reach_the_compile_metadata() {
-		use graphene_std::graphic::{read_attribute_number, write_attribute};
+		use graphene_std::graphic::{read_attribute, write_attribute};
 
 		let preprocessor = Preprocessor::new();
 		let compile_metadata = |identifier: &ProtoNodeIdentifier| preprocessor.compile_metadata.get(identifier).copied().unwrap_or_default();
 
 		for (identifier, name_index) in [
 			(write_attribute::IDENTIFIER, <write_attribute::NameInput as NodeParameter>::INDEX),
-			(read_attribute_number::IDENTIFIER, <read_attribute_number::NameInput as NodeParameter>::INDEX),
+			(read_attribute::IDENTIFIER, <read_attribute::NameInput as NodeParameter>::INDEX),
 		] {
 			let info = compile_metadata(&identifier);
 			assert!(info.requires_constant_input(name_index), "{identifier:?} should require a constant name");

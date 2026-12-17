@@ -949,7 +949,7 @@ mod tests {
 	/// Gives back the layer's content input and the value that restores it.
 	fn break_compile(editor: &mut EditorTestUtils) -> (InputConnector, NodeInput) {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_proto_node_type};
-		use graphene_std::graphic::read_attribute_number;
+		use graphene_std::graphic::read_attribute;
 		use graphene_std::vector::generator_nodes::rectangle;
 
 		let rectangle_reference = DefinitionIdentifier::ProtoNode(rectangle::IDENTIFIER);
@@ -965,10 +965,10 @@ mod tests {
 		let original_content = editor.active_document().network_interface.input_from_connector(&layer_content, &[]).unwrap().clone();
 
 		let read_node = NodeId::new();
-		let template = resolve_proto_node_type(read_attribute_number::IDENTIFIER).unwrap().default_node_template();
+		let template = resolve_proto_node_type(read_attribute::IDENTIFIER).unwrap().default_node_template();
 		let network_interface = &mut editor.active_document_mut().network_interface;
 		network_interface.insert_node(read_node, template, &[]);
-		network_interface.set_input(&InputConnector::node(read_node, read_attribute_number::NameInput), NodeInput::node(rectangle_node, 0), &[]);
+		network_interface.set_input(&InputConnector::node(read_node, read_attribute::NameInput), NodeInput::node(rectangle_node, 0), &[]);
 		network_interface.set_input(&layer_content, NodeInput::node(read_node, 0), &[]);
 
 		(layer_content, original_content)

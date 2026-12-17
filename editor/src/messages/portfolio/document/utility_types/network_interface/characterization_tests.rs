@@ -4106,8 +4106,10 @@ async fn dropping_a_map_node_onto_a_wire_feeds_it_the_matching_read_node() {
 	};
 	assert_eq!(
 		network_interface.reference(&read_node, &[]),
-		Some(DefinitionIdentifier::ProtoNode(graphene_std::context::read_vector::IDENTIFIER))
+		Some(DefinitionIdentifier::ProtoNode(graphene_std::context::read_item::IDENTIFIER))
 	);
+	let output_type = network_interface.input_from_connector(&InputConnector::node_at_index(read_node, 1), &[]);
+	assert_eq!(output_type.and_then(NodeInput::as_value).map(TaggedValue::ty), Some(graph_craft::item!(graphene_std::Vector)));
 
 	let map_position = network_interface.position(&map, &[]).unwrap();
 	let near_position = network_interface.position(&near, &[]).unwrap();
@@ -4122,28 +4124,23 @@ async fn dropping_a_map_node_onto_a_wire_feeds_it_the_matching_read_node() {
 }
 
 #[test]
-fn map_content_types_resolve_to_the_read_node_of_their_element() {
-	use super::layout::read_node_for_content;
+fn map_content_types_resolve_to_the_read_item_output_type_of_their_element() {
+	use super::layout::read_item_output_type_for_content;
 	use super::resolved_types::TypeSource;
 	use graph_craft::{item, list};
-	use graphene_std::context::{read_graphic, read_number, read_vector};
 	use graphene_std::list::Bundle;
-	use graphene_std::text_nodes::read_string;
 	use graphene_std::{Graphic, Vector};
 
-	assert_eq!(read_node_for_content(&TypeSource::Compiled(list!(Vector))), Some(read_vector::IDENTIFIER));
-	assert_eq!(read_node_for_content(&TypeSource::Compiled(item!(Graphic))), Some(read_graphic::IDENTIFIER));
-	assert_eq!(read_node_for_content(&TypeSource::Compiled(list!(f64))), Some(read_number::IDENTIFIER));
-	assert_eq!(read_node_for_content(&TypeSource::TaggedValue(list!(String))), Some(read_string::IDENTIFIER));
-	assert_eq!(read_node_for_content(&TypeSource::Compiled(item!(Bundle<Vector>))), Some(read_vector::IDENTIFIER));
+	assert_eq!(read_item_output_type_for_content(&TypeSource::Compiled(list!(Vector))), Some(item!(Vector)));
+	assert_eq!(read_item_output_type_for_content(&TypeSource::Compiled(item!(Graphic))), Some(item!(Graphic)));
+	assert_eq!(read_item_output_type_for_content(&TypeSource::Compiled(list!(f64))), Some(item!(f64)));
+	assert_eq!(read_item_output_type_for_content(&TypeSource::TaggedValue(list!(String))), Some(item!(String)));
+	assert_eq!(read_item_output_type_for_content(&TypeSource::Compiled(item!(Bundle<Vector>))), Some(item!(Vector)));
+	assert_eq!(read_item_output_type_for_content(&TypeSource::Compiled(list!(i64))), Some(item!(i64)));
+	assert_eq!(read_item_output_type_for_content(&TypeSource::Compiled(list!(bool))), Some(item!(bool)));
 
-	assert_eq!(
-		read_node_for_content(&TypeSource::Compiled(list!(i64))),
-		None,
-		"Read Number yields f64, which a Map over integers can't take"
-	);
-	assert_eq!(read_node_for_content(&TypeSource::Compiled(list!(bool))), None);
-	assert_eq!(read_node_for_content(&TypeSource::Unknown), None);
+	assert_eq!(read_item_output_type_for_content(&TypeSource::Compiled(list!(graphene_std::blending::BlendMode))), None);
+	assert_eq!(read_item_output_type_for_content(&TypeSource::Unknown), None);
 }
 
 #[tokio::test]
@@ -4153,9 +4150,10 @@ async fn dropping_a_map_node_onto_a_wire_keeps_its_wired_mapped_input() {
 	let (layer, _, map) = layer_with_chain_and_unwired_map(&mut editor).await;
 
 	let mapped_source = NodeId::new();
-	let read_vector = resolve_proto_node_type(graphene_std::context::read_vector::IDENTIFIER).unwrap().default_node_template();
+	let mut read_item = resolve_proto_node_type(graphene_std::context::read_item::IDENTIFIER).unwrap().default_node_template();
+	read_item.inputs[1] = NodeInput::type_default(graph_craft::item!(graphene_std::Vector), false);
 	let network_interface = &mut editor.active_document_mut().network_interface;
-	network_interface.insert_node(mapped_source, read_vector, &[]);
+	network_interface.insert_node(mapped_source, read_item, &[]);
 	network_interface.create_wire(&OutputConnector::primary_output(mapped_source), &InputConnector::node_at_index(map, 1), &[]);
 	let node_count = editor.active_document().network_interface.document_network().nodes.len();
 
