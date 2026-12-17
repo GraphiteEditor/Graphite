@@ -464,10 +464,10 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 				implementation: NodeTemplateImplementation::Network(NodeNetworkTemplate {
 					exports: vec![NodeInput::node(NodeId(7), 0)],
 					nodes: [
-						// 0: Read Vector
+						// 0: Read Item
 						NodeTemplate {
-							implementation: NodeTemplateImplementation::ProtoNode(context::read_vector::IDENTIFIER),
-							inputs: vec![NodeInput::value(TaggedValue::None, false)],
+							implementation: NodeTemplateImplementation::ProtoNode(context::read_item::IDENTIFIER),
+							inputs: vec![NodeInput::value(TaggedValue::None, false), NodeInput::type_default(item!(Vector), false)],
 							node_type_metadata: NodeTypePersistentMetadata::node(IVec2::new(0, 1)),
 							..Default::default()
 						},
@@ -1706,7 +1706,7 @@ mod test {
 		assert!(!artwork_types.is_empty(), "the artwork input should accept the types Rasterize is implemented for");
 	}
 
-	// Guards the embedded Map body chain (Read Vector -> Extract Transform -> Decompose Translation -> As Vector) against registry drift
+	// Guards the embedded Map body chain (Read Item -> Extract Transform -> Decompose Translation -> As Vector) against registry drift
 	#[tokio::test]
 	async fn origins_to_polyline_resolves_and_evaluates() {
 		let mut editor = EditorTestUtils::create();

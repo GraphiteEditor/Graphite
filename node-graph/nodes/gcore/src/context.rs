@@ -1,72 +1,53 @@
 use core_types::list::Item;
 use core_types::{Color, ExtractVarArgs};
 use core_types::{Ctx, ExtractIndex, ExtractPosition};
-use glam::DVec2;
+use glam::{DAffine2, DVec2};
 use graphic_types::vector_types::Gradient;
-use graphic_types::{Graphic, Vector};
+use graphic_types::{Artboard, Graphic, Vector};
 use raster_types::{CPU, Raster};
+use std::any::Any;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadContextError {
 	#[error("No {0} to read: this node only works inside a loop over {0} items, like in a Map node")]
-	NoLoopItem(&'static str),
-	#[error("No position to read: this node only works inside a loop over points, like in a Repeat on Points node")]
-	NoLoopPosition,
+	NoLoopItem(String),
 	#[error("Loop Level {level} is too high: the outermost loop around this node is level {outermost}")]
 	LoopLevelTooHigh { level: i64, outermost: usize },
 }
 
-/// Reads the current graphic from within a loop over `Graphic` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
-#[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
-fn read_graphic(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Graphic>, ReadContextError> {
-	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("graphic"))
-}
+/// Reads the current item from within a loop, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
+///
+/// The *Output Type* must match the type of the items being looped over, except that integers can also be read as numbers.
+#[node_macro::node(category("Data: Context"), icon("NodeReadContext"), version(2))]
+fn read_item<T: Clone + Send + Sync + 'static>(
+	ctx: impl Ctx + ExtractVarArgs,
+	_primary: (),
+	/// The type of the item being read, which is the type of the loop's items.
+	#[implementations(f64, i64, bool, DVec2, DAffine2, Graphic, Vector, Raster<CPU>, Color, Gradient, Artboard, String)]
+	#[widget(ParsedWidgetOverride::Custom = "type_choice")]
+	#[name("Output Type")]
+	output_type: Item<T>,
+) -> Result<Item<T>, ReadContextError> {
+	// The output type input is a type witness: its type selects the implementation, and its value is never read
+	let _ = output_type;
 
-/// Reads the current vector from within a loop over `Vector` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
-#[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
-fn read_vector(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Vector>, ReadContextError> {
-	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("vector"))
-}
-
-/// Reads the current raster image from within a loop over `Raster` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
-#[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
-fn read_raster(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Raster<CPU>>, ReadContextError> {
-	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("raster"))
-}
-
-/// Reads the current color from within a loop over `Color` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
-#[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
-fn read_color(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Color>, ReadContextError> {
-	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("color"))
-}
-
-/// Reads the current gradient from within a loop over `Gradient` items, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
-#[node_macro::node(category("Data: Context"), icon("NodeReadContext"), path(graphene_core::vector))]
-fn read_gradient(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<Gradient>, ReadContextError> {
-	ctx.vararg(0).ok().and_then(|var_arg| var_arg.downcast_ref().cloned()).ok_or(ReadContextError::NoLoopItem("gradient"))
-}
-
-/// Reads the current number from within a **Map** node's loop.
-#[node_macro::node(category("Data: Context"), icon("NodeReadContext"))]
-fn read_number(ctx: impl Ctx + ExtractVarArgs) -> Result<Item<f64>, ReadContextError> {
-	let var_arg = ctx.vararg(0).ok();
-
-	if let Some(item) = var_arg.and_then(|var_arg| var_arg.downcast_ref::<Item<f64>>()) {
+	let no_loop_item = || ReadContextError::NoLoopItem(core_types::concrete!(T).to_string());
+	let loop_item = ctx.vararg(0).map_err(|_| no_loop_item())?;
+	if let Some(item) = loop_item.downcast_ref::<Item<T>>() {
 		return Ok(item.clone());
 	}
 
-	// An integer list widens to f64, keeping the item's attributes
-	if let Some(item) = var_arg.and_then(|var_arg| var_arg.downcast_ref::<Item<i64>>()) {
-		let (element, attributes) = item.clone().into_parts();
-		return Ok(Item::from_parts(element as f64, attributes));
-	}
-
-	Err(ReadContextError::NoLoopItem("number"))
+	// An integer can also be read as a number, keeping the item's attributes
+	let (element, attributes) = loop_item.downcast_ref::<Item<i64>>().ok_or_else(no_loop_item)?.clone().into_parts();
+	let mut number = Some(Item::from_parts(element as f64, attributes));
+	(&mut number as &mut dyn Any).downcast_mut::<Option<Item<T>>>().and_then(Option::take).ok_or_else(no_loop_item)
 }
 
-/// Produces the position of the current point from within a loop over points, like a **Repeat on Points** or **Map Points** node's. Outside such a loop it gives an error.
+/// Produces the position of the current point from within a loop over points, like a **Repeat on Points** or **Map Points** node's.
 ///
 /// Nested loops can be read from outer levels with the *Loop Level* parameter.
+///
+/// Outside of any loop over points, the position is (0, 0).
 #[node_macro::node(category("Data: Context"), icon("NodeReadPosition"), path(core_types::vector))]
 fn read_position(
 	ctx: impl Ctx + ExtractPosition,
@@ -77,7 +58,8 @@ fn read_position(
 	#[hard(0..)]
 	loop_level: Item<i64>,
 ) -> Result<Item<DVec2>, ReadContextError> {
-	let positions = ctx.try_position().ok_or(ReadContextError::NoLoopPosition)?;
+	let Some(positions) = ctx.try_position() else { return Ok(Item::new_from_element(DVec2::ZERO)) };
+
 	Ok(Item::new_from_element(at_loop_level(positions, *loop_level.element())?))
 }
 
@@ -98,7 +80,6 @@ fn read_index(
 	#[hard(0..)]
 	loop_level: Item<i64>,
 ) -> Result<Item<f64>, ReadContextError> {
-	// The graph outside any loop runs once, as index 0
 	let Some(indices) = ctx.try_index() else { return Ok(Item::new_from_element(0.)) };
 
 	Ok(Item::new_from_element(at_loop_level(indices, *loop_level.element())? as f64))
@@ -140,8 +121,29 @@ mod tests {
 	}
 
 	#[test]
-	fn read_number_outside_a_loop_fails() {
-		let error = read_number(OwnedContextImpl::default().into_context()).unwrap_err();
-		assert_eq!(error.to_string(), "No number to read: this node only works inside a loop over number items, like in a Map node");
+	fn read_position_outside_a_loop_is_the_origin() {
+		let outside = |level: i64| read_position(OwnedContextImpl::default().into_context(), (), Item::new_from_element(level)).map(|position| *position.element());
+
+		assert_eq!(outside(0).unwrap(), DVec2::ZERO);
+		assert_eq!(outside(3).unwrap(), DVec2::ZERO);
+	}
+
+	#[test]
+	fn read_item_reads_only_loop_items_of_its_output_type() {
+		let read_string = |context: core_types::Context| read_item(context, (), Item::new_from_element(String::new())).map(Item::into_element);
+		let string_loop = OwnedContextImpl::default().with_vararg(Box::new(Item::new_from_element("a".to_string()))).into_context();
+		let number_loop = OwnedContextImpl::default().with_vararg(Box::new(Item::new_from_element(1_i64))).into_context();
+
+		assert_eq!(read_string(string_loop).unwrap(), "a");
+		assert!(read_string(number_loop).is_err());
+
+		let error = read_string(OwnedContextImpl::default().into_context()).unwrap_err();
+		assert_eq!(error.to_string(), "No String to read: this node only works inside a loop over String items, like in a Map node");
+	}
+
+	#[test]
+	fn read_item_widens_integers_to_numbers() {
+		let integer_loop = OwnedContextImpl::default().with_vararg(Box::new(Item::new_from_element(3_i64))).into_context();
+		assert_eq!(read_item(integer_loop, (), Item::new_from_element(0.)).unwrap().into_element(), 3.);
 	}
 }

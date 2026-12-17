@@ -4,9 +4,9 @@ use crate::node_registry::NODE_REGISTRY;
 use graph_craft::ProtoNodeIdentifier;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, DocumentNodeMetadata, NodeId, NodeInput, NodeNetwork};
-use graphene_std::NodeParameter;
-use graphene_std::graphic::{extend, write_layer_path};
+use graphene_std::graphic::{extend, write_attribute, write_layer_path};
 use graphene_std::list::NodeIdPath;
+use graphene_std::{ATTR_EDITOR_LAYER_PATH, NodeParameter};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -68,7 +68,7 @@ pub fn write_layer_paths(network: &mut NodeNetwork, layer_paths: &[Vec<NodeId>])
 		};
 
 		let Some(source) = content.source(network) else { continue };
-		if !source_can_carry_layer_path(source, network, &mut carries_layer_path) {
+		if writes_its_own_layer_path(&source, network) || !source_can_carry_layer_path(source, network, &mut carries_layer_path) {
 			continue;
 		}
 
@@ -115,6 +115,18 @@ enum CarriesLayerPath {
 	/// The node outputs the type its one input is given, so that decides it.
 	AsItsInput,
 	Never,
+}
+
+/// Whether the node at this path is a Write Attribute node writing the layer path itself, as in older 'Merge' and 'Artboard' networks.
+fn writes_its_own_layer_path(source: &[NodeId], network: &NodeNetwork) -> bool {
+	let Some((node_id, network_path)) = source.split_last() else { return false };
+	let Some(node) = network.nested_network(network_path).and_then(|network| network.nodes.get(node_id)) else {
+		return false;
+	};
+
+	let writes_attribute = matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == write_attribute::IDENTIFIER);
+	let name = node.inputs.get(write_attribute::NameInput::INDEX).and_then(NodeInput::as_value);
+	writes_attribute && matches!(name, Some(TaggedValue::String(name)) if name == ATTR_EDITOR_LAYER_PATH)
 }
 
 /// Whether the layer path writer can take everything the proto node at this path may output.
@@ -300,18 +312,27 @@ mod tests {
 	// Content that already writes its own layer path, like the 'Merge' networks of older documents, gets no second writer
 	#[test]
 	fn a_network_writing_its_own_layer_path_is_left_alone() {
-		let write_attribute = proto_node(graphene_std::graphic::write_attribute::IDENTIFIER, Vec::new());
-		let mut network = NodeNetwork {
-			exports: vec![NodeInput::node(NodeId(10), 0)],
-			nodes: [(NodeId(10), definition_node(NetworkId(1)))].into_iter().collect(),
-			definitions: [(NetworkId(1), merge_like(write_attribute))].into_iter().collect(),
-			..Default::default()
+		let network_writing = |name: &str| {
+			let name = NodeInput::value(TaggedValue::String(name.to_string()), false);
+			let write_attribute = proto_node(write_attribute::IDENTIFIER, vec![NodeInput::value(TaggedValue::None, false), name]);
+			NodeNetwork {
+				exports: vec![NodeInput::node(NodeId(10), 0)],
+				nodes: [(NodeId(10), definition_node(NetworkId(1)))].into_iter().collect(),
+				definitions: [(NetworkId(1), merge_like(write_attribute))].into_iter().collect(),
+				..Default::default()
+			}
 		};
-		let unchanged = network.clone();
 
-		write_layer_paths(&mut network, &[vec![NodeId(10)]]);
+		let mut writing_layer_path = network_writing(ATTR_EDITOR_LAYER_PATH);
+		let unchanged = writing_layer_path.clone();
+		write_layer_paths(&mut writing_layer_path, &[vec![NodeId(10)]]);
+		assert_eq!(writing_layer_path, unchanged);
 
-		assert_eq!(network, unchanged);
+		// Writing any other attribute still gets the layer path written after it
+		let mut writing_weight = network_writing("weight");
+		let unchanged = writing_weight.clone();
+		write_layer_paths(&mut writing_weight, &[vec![NodeId(10)]]);
+		assert_ne!(writing_weight, unchanged);
 	}
 
 	// The writer has to take every graphic type, or nodes taking any graphic, like these, lose the layer path of everything they output

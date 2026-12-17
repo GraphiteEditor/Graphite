@@ -27,7 +27,7 @@ use graphene_std::vector::misc::{
 	ArcType, BooleanOperation, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod,
 	WeldMethod,
 };
-use graphene_std::vector::style::{DashPattern, GradientForm, GradientHueDirection, GradientInterpolation, GradientModel, GradientSpace, GradientSpread, StrokeAlign, StrokeCap, StrokeJoin};
+use graphene_std::vector::style::{DashPattern, GradientHueDirection, GradientInterpolation, GradientModel, GradientSpace, GradientSpread, StrokeAlign, StrokeCap, StrokeJoin};
 use graphene_std::vector::{QRCodeErrorCorrectionLevel, Vector, VectorModification};
 use graphene_std::{Artboard, Context, Graphic, NodeIO, NodeIOTypes, ProtoNodeIdentifier, concrete, fn_type};
 use graphene_std::{BevelDirection, BevelStyle, BevelTechnique, BlendIfChannel, GlowSource, GlowTechnique, MaskMode, MinimumMaximumMode, NoiseDistribution};
@@ -279,7 +279,6 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 				StrokeJoin,
 				StrokeAlign,
 				StrokeCap,
-				GradientForm,
 				GradientModel,
 				GradientSpread,
 				GradientSpace,
@@ -390,12 +389,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		bool,
 		String,
 		DVec2,
-		DAffine2,
-		BlendMode,
-		GradientSpread,
-		GradientSpace,
-		GradientHueDirection,
-		GradientInterpolation
+		DAffine2
 	));
 	#[cfg(feature = "gpu")]
 	node_types.extend(list_dyn_rows!(Raster<GPU>));
@@ -545,13 +539,6 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		attribute_value_node!(Item<DVec2>),
 		attribute_value_node!(Item<DAffine2>),
 		attribute_value_node!(Item<Color>),
-		attribute_value_node!(Item<BlendMode>),
-		attribute_value_node!(Item<GradientForm>),
-		attribute_value_node!(Item<GradientModel>),
-		attribute_value_node!(Item<GradientSpread>),
-		attribute_value_node!(Item<GradientSpace>),
-		attribute_value_node!(Item<GradientHueDirection>),
-		attribute_value_node!(Item<GradientInterpolation>),
 		attribute_value_node!(Item<NodeIdPath>),
 		attribute_value_node!(List<String>),
 		attribute_value_node!(List<Color>),
@@ -559,8 +546,6 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		attribute_value_node!(List<Generator>),
 		attribute_value_node!(List<Vector>),
 		attribute_value_node!(List<Raster<CPU>>),
-		#[cfg(feature = "gpu")]
-		attribute_value_node!(List<Raster<GPU>>),
 		attribute_value_node!(List<Graphic>),
 		attribute_value_node!(List<Artboard>),
 	]

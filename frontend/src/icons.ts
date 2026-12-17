@@ -354,7 +354,6 @@ import NodeStringEscape from "/../branding/assets/16x16-nodes/node-string-escape
 import NodeStringFindIndex from "/../branding/assets/16x16-nodes/node-string-find-index.svg";
 import NodeStringJoin from "/../branding/assets/16x16-nodes/node-string-join.svg";
 import NodeStringLength from "/../branding/assets/16x16-nodes/node-string-length.svg";
-import NodeStringMap from "/../branding/assets/16x16-nodes/node-string-map.svg";
 import NodeStringOccurrences from "/../branding/assets/16x16-nodes/node-string-occurrences.svg";
 import NodeStringPad from "/../branding/assets/16x16-nodes/node-string-pad.svg";
 import NodeStringRepeat from "/../branding/assets/16x16-nodes/node-string-repeat.svg";
@@ -650,7 +649,6 @@ export const ICON_16X16_NODES = {
 	NodeStringFindIndex: { svg: NodeStringFindIndex, size: 16 },
 	NodeStringJoin: { svg: NodeStringJoin, size: 16 },
 	NodeStringLength: { svg: NodeStringLength, size: 16 },
-	NodeStringMap: { svg: NodeStringMap, size: 16 },
 	NodeStringOccurrences: { svg: NodeStringOccurrences, size: 16 },
 	NodeStringPad: { svg: NodeStringPad, size: 16 },
 	NodeStringRepeat: { svg: NodeStringRepeat, size: 16 },

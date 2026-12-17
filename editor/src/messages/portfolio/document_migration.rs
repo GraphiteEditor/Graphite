@@ -68,6 +68,37 @@ fn reset_default_display_name(document: &mut DocumentMessageHandler, node_id: &N
 	}
 }
 
+/// The node replacing a removed single-type Read node, the `Item` type its Output Type takes to read what the old node did, and the old node's default name.
+fn single_type_read_node(identifier: &str) -> Option<(ProtoNodeIdentifier, Type, &'static str)> {
+	use graphene_std::context::read_item;
+	use graphene_std::graphic::read_attribute;
+	use graphene_std::raster_types::{CPU, Raster};
+	use graphene_std::vector::style::Gradient;
+	use graphene_std::{Artboard, Graphic, Vector};
+
+	let (new_identifier, output_type, old_default_name) = match identifier {
+		"graphene_core::vector::InstanceVectorNode" => (read_item::IDENTIFIER, item!(Vector), "Instance Vector"),
+		"graphene_core::vector::ReadVectorNode" => (read_item::IDENTIFIER, item!(Vector), "Read Vector"),
+		"graphene_core::vector::ReadGraphicNode" => (read_item::IDENTIFIER, item!(Graphic), "Read Graphic"),
+		"graphene_core::vector::ReadRasterNode" => (read_item::IDENTIFIER, item!(Raster<CPU>), "Read Raster"),
+		"graphene_core::vector::ReadColorNode" => (read_item::IDENTIFIER, item!(Color), "Read Color"),
+		"graphene_core::vector::ReadGradientNode" => (read_item::IDENTIFIER, item!(Gradient), "Read Gradient"),
+		"graphene_core::context::ReadNumberNode" => (read_item::IDENTIFIER, item!(f64), "Read Number"),
+		"text_nodes::ReadStringNode" => (read_item::IDENTIFIER, item!(String), "Read String"),
+		"graphic_nodes::graphic::ReadAttributeVectorNode" => (read_attribute::IDENTIFIER, item!(Vector), "Read Attribute Vector"),
+		"graphic_nodes::graphic::ReadAttributeNumberNode" => (read_attribute::IDENTIFIER, item!(f64), "Read Attribute Number"),
+		"graphic_nodes::graphic::ReadAttributeBoolNode" => (read_attribute::IDENTIFIER, item!(bool), "Read Attribute Bool"),
+		"graphic_nodes::graphic::ReadAttributeStringNode" => (read_attribute::IDENTIFIER, item!(String), "Read Attribute String"),
+		"graphic_nodes::graphic::ReadAttributeTransformNode" => (read_attribute::IDENTIFIER, item!(DAffine2), "Read Attribute Transform"),
+		"graphic_nodes::graphic::ReadAttributeColorNode" => (read_attribute::IDENTIFIER, item!(Color), "Read Attribute Color"),
+		"graphic_nodes::graphic::ReadAttributeGradientStopsNode" => (read_attribute::IDENTIFIER, item!(Gradient), "Read Attribute Gradient Stops"),
+		"graphic_nodes::graphic::ReadAttributeArtboardNode" => (read_attribute::IDENTIFIER, item!(Artboard), "Read Attribute Artboard"),
+		"graphic_nodes::graphic::ReadAttributeRasterNode" => (read_attribute::IDENTIFIER, item!(Raster<CPU>), "Read Attribute Raster"),
+		_ => return None,
+	};
+	Some((new_identifier, output_type, old_default_name))
+}
+
 const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 	// ================================
 	// blending
@@ -180,10 +211,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 			"graphic_nodes::graphic::IndexElementsNode",
 			"graphic_nodes::graphic::ExtractElementNode",
 		],
-	},
-	NodeReplacement {
-		node: graphene_std::graphic::read_attribute_gradient_spread::IDENTIFIER,
-		aliases: &["graphic_nodes::graphic::ReadAttributeSpreadMethodNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::graphic::remove_at_index::IDENTIFIER,
@@ -726,10 +753,6 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		node: graphene_std::text_nodes::json::query_json::IDENTIFIER,
 		aliases: &["graphene_core::logic::JsonGetNode", "graphene_std::text_nodes::JsonGetNode"],
 	},
-	NodeReplacement {
-		node: graphene_std::text_nodes::string_map::IDENTIFIER,
-		aliases: &["text_nodes::MapStringNode"],
-	},
 	// ================================
 	// transform
 	// ================================
@@ -891,15 +914,11 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 	},
 	NodeReplacement {
 		node: graphene_std::graphic::map::IDENTIFIER,
-		aliases: &["graphene_core::vector::InstanceMapNode"],
+		aliases: &["graphene_core::vector::InstanceMapNode", "text_nodes::MapStringNode", "text_nodes::StringMapNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::context::read_position::IDENTIFIER,
 		aliases: &["graphene_core::vector::InstancePositionNode", "core_types::vector::InstancePositionNode"],
-	},
-	NodeReplacement {
-		node: graphene_std::context::read_vector::IDENTIFIER,
-		aliases: &["graphene_core::vector::InstanceVectorNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::repeat::repeat::IDENTIFIER,
@@ -1309,6 +1328,10 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 				if *new == graphene_std::math_nodes::math_function::IDENTIFIER {
 					reset_default_display_name(document, node_id, &network_path, "Math f(x)");
 				}
+				if *new == graphene_std::graphic::map::IDENTIFIER {
+					reset_default_display_name(document, node_id, &network_path, "Map String");
+					reset_default_display_name(document, node_id, &network_path, "String Map");
+				}
 				if *new == graphene_std::vector::weld::IDENTIFIER {
 					reset_default_display_name(document, node_id, &network_path, "Merge by Distance");
 				}
@@ -1712,6 +1735,44 @@ pub fn document_migration_upgrades(document: &mut DocumentMessageHandler, reset_
 		for input_connector in &downstream_from_output {
 			document.network_interface.set_input(input_connector, NodeInput::node(*node_id, output_index), network_path);
 		}
+	}
+
+	// The single-type Read nodes became "Read Item" and "Read Attribute", with the Output Type chosen to read the type the old node did
+	let single_type_read_nodes: Vec<(NodeId, Vec<NodeId>, ProtoNodeIdentifier, Type, &str)> = document
+		.network_interface
+		.document_network()
+		.recursive_nodes()
+		.filter_map(|(node_id, node, path)| {
+			let DocumentNodeImplementation::ProtoNode(identifier) = &node.implementation else { return None };
+			let (new_identifier, output_type, old_default_name) = single_type_read_node(identifier.as_str().split('<').next().unwrap_or_default())?;
+			Some((*node_id, path, new_identifier, output_type, old_default_name))
+		})
+		.collect();
+	for (node_id, network_path, new_identifier, output_type, old_default_name) in &single_type_read_nodes {
+		let Some(definition) = resolve_document_node_type(&DefinitionIdentifier::ProtoNode(new_identifier.clone())) else {
+			continue;
+		};
+		let mut node_template = definition.default_node_template();
+
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		let Some(old_inputs) = document.network_interface.replace_inputs(node_id, network_path, &mut node_template) else {
+			continue;
+		};
+		reset_default_display_name(document, node_id, network_path, old_default_name);
+
+		// Read Attribute keeps its content and name, while the old nodes reading the context had no inputs to keep
+		let output_type_index = if *new_identifier == graphene_std::graphic::read_attribute::IDENTIFIER {
+			for (index, input) in old_inputs.into_iter().take(2).enumerate() {
+				document.network_interface.set_input(&InputConnector::node_at_index(*node_id, index), input, network_path);
+			}
+			<graphene_std::graphic::read_attribute::OutputTypeInput as NodeParameter>::INDEX
+		} else {
+			<graphene_std::context::read_item::OutputTypeInput as NodeParameter>::INDEX
+		};
+		let output_type_input = NodeInput::value(TaggedValue::from_type_or_none(output_type), false);
+		document
+			.network_interface
+			.set_input(&InputConnector::node_at_index(*node_id, output_type_index), output_type_input, network_path);
 	}
 
 	// The "Gradient Form" node was replaced by "Gradient Curvature", with its two curvatures taking the presets of the form it set
@@ -3527,7 +3588,6 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		(graphene_std::graphic::indices::IDENTIFIER, "List Indices"),
 		(graphene_std::vector::count::IDENTIFIER, "List Length"),
 		(graphene_std::graphic::slice::IDENTIFIER, "List Slice"),
-		(graphene_std::text_nodes::string_map::IDENTIFIER, "Map String"),
 	];
 	if let Some((_, old_default_name)) = renamed.iter().find(|(identifier, _)| reference == DefinitionIdentifier::ProtoNode(identifier.clone())) {
 		reset_default_display_name(document, node_id, network_path, old_default_name);
@@ -3618,13 +3678,6 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		document
 			.network_interface
 			.add_import(TaggedValue::Integer(0), false, 1, "Loop Level", &loop_level_description, &node_path);
-	}
-
-	// Drop the placeholder primary input the "Read Vector" node used to carry, since it reads its value from the context
-	if reference == DefinitionIdentifier::ProtoNode(graphene_std::context::read_vector::IDENTIFIER) && inputs_count > 0 {
-		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
-		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
-		document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
 	}
 
 	// The "Dot Product" node gained a "Normalize" toggle, which older nodes predate by always taking the raw dot product
@@ -4337,11 +4390,20 @@ fn migrate_removed_catalog_definitions(node_id: &NodeId, node: &DocumentNode, ne
 		}
 	}
 
-	// The removed Read Attribute Gradient Form node, under either of its names, degrades to a passthrough of its content
+	// The removed Read Attribute nodes for choices like blend modes, under any of their names, degrade to a passthrough of their content
 	if let Some(DefinitionIdentifier::ProtoNode(identifier)) = document.network_interface.reference(node_id, network_path)
-		&& ["::ReadAttributeGradientFormNode", "::ReadAttributeGradientTypeNode"]
-			.iter()
-			.any(|name| identifier.as_str().ends_with(name))
+		&& [
+			"::ReadAttributeGradientFormNode",
+			"::ReadAttributeGradientTypeNode",
+			"::ReadAttributeBlendModeNode",
+			"::ReadAttributeSpreadMethodNode",
+			"::ReadAttributeGradientSpreadNode",
+			"::ReadAttributeGradientSpaceNode",
+			"::ReadAttributeGradientInterpolationNode",
+			"::ReadAttributeGradientHueDirectionNode",
+		]
+		.iter()
+		.any(|name| identifier.as_str().ends_with(name))
 	{
 		let mut node_template = resolve_proto_node_type(graphene_std::ops::passthrough::IDENTIFIER)?.default_node_template();
 		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
@@ -5194,15 +5256,20 @@ mod tests {
 		);
 	}
 
-	// Read Attribute Gradient Form, under either of its names, opens as a passthrough of its content
+	// The Read Attribute nodes for choices, like Gradient Form under either of its names, open as a passthrough of their content
 	#[test]
-	fn read_attribute_gradient_form_opens_as_a_passthrough() {
+	fn choice_read_attribute_nodes_open_as_a_passthrough() {
 		use crate::messages::portfolio::document_storage_io::load_legacy_document;
 		use graph_craft::application_io::resource::HashMapResourceStorage;
 
 		let content = NodeInput::value(TaggedValue::Color(Color::RED), false);
 		let name = NodeInput::value(TaggedValue::String("gradient_form".into()), false);
-		let identifiers = ["graphic_nodes::graphic::ReadAttributeGradientFormNode", "graphic_nodes::graphic::ReadAttributeGradientTypeNode"];
+		let identifiers = [
+			"graphic_nodes::graphic::ReadAttributeGradientFormNode",
+			"graphic_nodes::graphic::ReadAttributeGradientTypeNode",
+			"graphic_nodes::graphic::ReadAttributeBlendModeNode",
+			"graphic_nodes::graphic::ReadAttributeSpreadMethodNode",
+		];
 
 		let nodes = identifiers
 			.iter()
@@ -5226,6 +5293,54 @@ mod tests {
 			assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER), "{identifier}");
 			assert_eq!(node.inputs, [content.clone()], "{identifier}");
 		}
+	}
+
+	// Single-type Read nodes open as Read Item or Read Attribute, with the Output Type reading the type the old node did
+	#[test]
+	fn single_type_read_nodes_open_with_the_output_type_they_read() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+		use graphene_std::context::read_item;
+		use graphene_std::graphic::read_attribute;
+
+		let content = NodeInput::value(TaggedValue::Color(Color::RED), false);
+		let name = NodeInput::value(TaggedValue::String("weight".into()), false);
+		let old_nodes = [
+			("graphene_core::vector::InstanceVectorNode", vec![NodeInput::value(TaggedValue::None, false)]),
+			("graphene_core::context::ReadNumberNode", Vec::new()),
+			("graphic_nodes::graphic::ReadAttributeNumberNode", vec![content.clone(), name.clone()]),
+		];
+
+		let nodes = old_nodes
+			.iter()
+			.enumerate()
+			.map(|(index, (identifier, inputs))| {
+				let node_template = NodeTemplate {
+					implementation: NodeTemplateImplementation::ProtoNode(ProtoNodeIdentifier::new(*identifier)),
+					inputs: inputs.clone(),
+					..Default::default()
+				};
+				(NodeId(index as u64), node_template)
+			})
+			.collect::<Vec<_>>();
+		let unchanged_ids = nodes.iter().map(|(node_id, _)| (*node_id, *node_id)).collect();
+		let mut document = DocumentMessageHandler::default();
+		document.network_interface.insert_node_group(nodes, unchanged_ids, &[]);
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
+		let node = |index: u64| opened.network_interface.document_node(&NodeId(index), &[]).expect("the node should still exist");
+		let output_type = |index: u64| node(index).inputs.last().and_then(NodeInput::as_value).map(TaggedValue::ty);
+
+		assert_eq!(node(0).implementation, DocumentNodeImplementation::ProtoNode(read_item::IDENTIFIER));
+		assert_eq!(node(0).inputs.len(), 2, "the placeholder input gives way to the unit primary input and the output type");
+		assert_eq!(output_type(0), Some(item!(graphene_std::Vector)));
+
+		assert_eq!(node(1).implementation, DocumentNodeImplementation::ProtoNode(read_item::IDENTIFIER));
+		assert_eq!(output_type(1), Some(item!(f64)));
+
+		assert_eq!(node(2).implementation, DocumentNodeImplementation::ProtoNode(read_attribute::IDENTIFIER));
+		assert_eq!(node(2).inputs[..2], [content, name]);
+		assert_eq!(output_type(2), Some(item!(f64)));
 	}
 
 	// Migrating a Merge network's coercion nodes by alias would leave a reducer in the primary slot, so every alias must reset instead
@@ -6419,7 +6534,8 @@ mod tests {
 			(graphene_std::graphic::indices::IDENTIFIER, "graphic_nodes::graphic::ListIndicesNode", "List Indices", "Indices"),
 			(graphene_std::vector::count::IDENTIFIER, "graphene_core::vector::ListLengthNode", "List Length", "Count"),
 			(graphene_std::graphic::slice::IDENTIFIER, "graphic_nodes::graphic::ListSliceNode", "List Slice", "Slice"),
-			(graphene_std::text_nodes::string_map::IDENTIFIER, "text_nodes::MapStringNode", "Map String", "String Map"),
+			(graphene_std::graphic::map::IDENTIFIER, "text_nodes::MapStringNode", "Map String", "Map"),
+			(graphene_std::graphic::map::IDENTIFIER, "text_nodes::StringMapNode", "String Map", "Map"),
 		];
 
 		// Each node under its old identifier, storing its old default title

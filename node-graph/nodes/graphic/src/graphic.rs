@@ -1,9 +1,7 @@
 use brush_types::Stroke;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{AttributeValueDyn, Item, List, ListDyn, NodeIdPath};
-use core_types::{
-	ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_EFFECTS, ATTR_TRANSFORM, AnyHash, BlendMode, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, OwnedContextImpl,
-};
+use core_types::{ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_EFFECTS, ATTR_TRANSFORM, AnyHash, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, OwnedContextImpl};
 use glam::{DAffine2, DVec2};
 use graphic_types::graphic::{Graphic, IntoGraphicList, is_lone_anonymous_leaf};
 use graphic_types::{Artboard, Effects, Generator, Vector};
@@ -11,8 +9,8 @@ use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use raster_kernels::value_effects;
 use raster_types::{CPU, GPU, Raster};
+use std::any::Any;
 use std::cmp::Ordering;
-use vector_types::gradient::{GradientHueDirection, GradientInterpolation, GradientSpace, GradientSpread};
 use vector_types::{Gradient, ReferencePoint};
 
 /// Returns the list with the item at the specified index removed.
@@ -406,10 +404,10 @@ fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send 
 	Ok(result)
 }
 
-/// Runs the *Mapped* steps once for each item in the list and joins all their results into one list. Inside the steps, a **Read** node like **Read Vector** or **Read Number** reads the current item, and **Read Index** reads its position in the list.
+/// Runs the *Mapped* steps once for each item in the list and joins all their results into one list. Inside the steps, a **Read Item** node reads the current item, and **Read Index** reads its position in the list.
 ///
 /// Since the steps return a list for each item, one item can become none, one, or several items in the output.
-#[node_macro::node(category("Data: List"), icon("NodeMap"), footprint_invariant)]
+#[node_macro::node(category("Data: List"), icon("NodeMap"), footprint_invariant, version(2))]
 fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The list whose items are each fed through the steps, in order.
@@ -423,14 +421,13 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		List<Vector>,
 		List<Graphic>,
 		List<Raster<CPU>>,
-		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
 		List<Artboard>,
 	)]
 	content: List<Item>,
-	/// The steps run once per item, which read that item with a **Read** node and return the list it turns into.
+	/// The steps run once per item, which read that item with a **Read Item** node and return the list it turns into.
 	#[implementations(
 		Context -> List<String>,
 		Context -> List<bool>,
@@ -441,7 +438,6 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
 		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
@@ -462,23 +458,28 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 	Ok(rows)
 }
 
-/// Feeds the content through the same steps over and over, each time starting from the previous result. Inside the steps, a **Read** node like **Read String** or **Read Vector** reads the result so far, and **Read Index** reads how many times around it has been.
+/// Feeds the content through the same steps over and over, each time starting from the previous result. Inside the steps, a **Read Item** node reads the result so far, and **Read Index** reads how many times around it has been.
 #[node_macro::node(category("Routing"), icon("NodeIterate"))]
 fn iterate<T: AnyHash + Send + Sync + CacheHash + Clone>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The starting value, which the steps rework each time around.
-	#[implementations(String, f64, Vector, Graphic, Raster<CPU>, Color, Gradient)]
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Color, Gradient, Artboard)]
 	content: Item<T>,
-	/// The steps applied each time around, reading the result so far with a **Read** node.
+	/// The steps applied each time around, reading the result so far with a **Read Item** node.
 	#[expose]
 	#[implementations(
 		Context -> Item<String>,
+		Context -> Item<bool>,
 		Context -> Item<f64>,
+		Context -> Item<i64>,
+		Context -> Item<DVec2>,
+		Context -> Item<DAffine2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
 		Context -> Item<Raster<CPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
+		Context -> Item<Artboard>,
 	)]
 	steps: impl Node<Context<'static>, Output = Item<T>>,
 	/// How many times to apply the steps. Zero passes the content through unchanged.
@@ -657,13 +658,10 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 		List<Vector>,
 		List<Graphic>,
 		List<Raster<CPU>>,
-		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
 		List<Artboard>,
-		List<BlendMode>,
-		List<GradientSpread>,
 	)]
 	content: List<T>,
 	/// The attribute name (key) to write or replace.
@@ -684,261 +682,39 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 	Ok(content)
 }
 
-/// Reads a named attribute of a collection type from every item, where **Write Attribute** stores a whole list per item.
-/// A stored list contributes all of its items with their own attributes, and a lone value contributes itself.
-fn read_collection_attribute<T: Clone + Send + Sync + 'static>(content: &ListDyn, name: &str) -> List<T> {
+/// Reads a named attribute from every item of the input list, outputting the values as a new list of the chosen *Output Type*.
+#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"), version(2))]
+fn read_attribute<T: Clone + Send + Sync + 'static>(
+	_: impl Ctx,
+	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped, while an item storing a whole list adds all its items.
+	content: ListDyn,
+	/// The attribute name (key) to read.
+	#[constant]
+	name: Item<String>,
+	/// The type of value the attribute holds. Number also reads Integer attributes.
+	#[implementations(f64, i64, bool, String, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Color, Gradient, Artboard)]
+	#[widget(ParsedWidgetOverride::Custom = "type_choice")]
+	#[name("Output Type")]
+	output_type: Item<T>,
+) -> List<T> {
+	// The output type input is a type witness: its type selects the implementation, and its value is never read
+	let _ = output_type;
+
+	let name = name.into_element();
 	let mut result = List::with_capacity(content.len());
 	for index in 0..content.len() {
-		if let Some(list) = content.attribute::<List<T>>(name, index) {
+		if let Some(list) = content.attribute::<List<T>>(&name, index) {
 			result.extend(list.clone());
-		} else if let Some(value) = content.attribute::<T>(name, index) {
+		} else if let Some(value) = content.attribute::<T>(&name, index) {
 			result.push(Item::new_from_element(value.clone()));
+		} else if let Some(&integer) = content.attribute::<i64>(&name, index)
+			&& let Some(number) = (&(integer as f64) as &dyn Any).downcast_ref::<T>()
+		{
+			// An integer can also be read as a number
+			result.push(Item::new_from_element(number.clone()));
 		}
 	}
 	result
-}
-
-/// Reads a named `Vector` attribute from the input list, outputting each value as an element of a new `Vector[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_vector(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. An item storing a whole list adds all its items to the output, and items lacking the attribute are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<Vector> {
-	read_collection_attribute(&content, &name.into_element())
-}
-
-/// Reads a named `Number` or `Integer` attribute from the input list, outputting each value as an element of a new `Number[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_number(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing something other than a number or integer are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<f64> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let value = content.attribute::<f64>(&name, index).copied().or_else(|| content.attribute::<i64>(&name, index).map(|v| *v as f64));
-		let Some(value) = value else { continue };
-		result.push(Item::new_from_element(value));
-	}
-	result
-}
-
-/// Reads a named `Bool` attribute from the input list, outputting each value as an element of a new `Bool[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_bool(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<bool> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<bool>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `String` attribute from the input list, outputting each value as an element of a new `String[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_string(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<String> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<String>(&name, index) else { continue };
-		result.push(Item::new_from_element(value.clone()));
-	}
-	result
-}
-
-/// Reads a named `Transform` attribute from the input list, outputting each value as an element of a new `Transform[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_transform(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<DAffine2> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<DAffine2>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `Color` attribute from the input list, outputting each value as an element of a new `Color[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_color(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<Color> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<Color>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `BlendMode` attribute from the input list, outputting each value as an element of a new `BlendMode[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_blend_mode(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<BlendMode> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<BlendMode>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `GradientSpread` attribute from the input list, outputting each value as an element of a new `GradientSpread[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_gradient_spread(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<GradientSpread> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<GradientSpread>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `GradientSpace` attribute from the input list, outputting each value as an element of a new `GradientSpace[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_gradient_space(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<GradientSpace> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<GradientSpace>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `GradientInterpolation` attribute from the input list, outputting each value as an element of a new `GradientInterpolation[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_gradient_interpolation(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<GradientInterpolation> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<GradientInterpolation>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `GradientHueDirection` attribute from the input list, outputting each value as an element of a new `GradientHueDirection[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_gradient_hue_direction(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<GradientHueDirection> {
-	let name = name.into_element();
-	let mut result = List::with_capacity(content.len());
-	for index in 0..content.len() {
-		let Some(value) = content.attribute::<GradientHueDirection>(&name, index) else { continue };
-		result.push(Item::new_from_element(*value));
-	}
-	result
-}
-
-/// Reads a named `Gradient` attribute from the input list, outputting each value as an element of a new `Gradient[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_gradient_stops(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. An item storing a whole list adds all its items to the output, and items lacking the attribute are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<Gradient> {
-	read_collection_attribute(&content, &name.into_element())
-}
-
-/// Reads a named `Artboard` attribute from the input list, outputting each value as an element of a new `Artboard[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_artboard(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. An item storing a whole list adds all its items to the output, and items lacking the attribute are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<Artboard> {
-	read_collection_attribute(&content, &name.into_element())
-}
-
-/// Reads a named `Raster` attribute from the input list, outputting each value as an element of a new `Raster[]`.
-#[node_macro::node(category("Data: Attribute"), icon("NodeReadAttribute"))]
-fn read_attribute_raster(
-	_: impl Ctx,
-	/// The list to read the attribute from, of any type. An item storing a whole list adds all its items to the output, and items lacking the attribute are skipped.
-	content: ListDyn,
-	/// The attribute name (key) to read.
-	#[constant]
-	name: Item<String>,
-) -> List<Raster<CPU>> {
-	read_collection_attribute(&content, &name.into_element())
 }
 
 /// Joins two lists of the same type, extending the base list with the items from the new list.
@@ -1233,7 +1009,7 @@ mod test {
 		elements.into_iter().map(Item::new_from_element).collect()
 	}
 
-	/// Appends the loop index to the string read from the context, the way a Read String node reads it.
+	/// Appends the loop index to the string read from the context, the way a Read Item node reads it.
 	#[derive(Clone)]
 	struct AppendIndexNode;
 
@@ -1281,7 +1057,7 @@ mod test {
 			.collect();
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("shapes", shapes).into();
 
-		let read = read_attribute_vector((), content.into(), Item::new_from_element("shapes".to_string()));
+		let read = read_attribute((), content.into(), Item::new_from_element("shapes".to_string()), Item::new_from_element(Vector::default()));
 
 		assert_eq!(read.len(), 2);
 		assert_eq!(read.attribute::<DAffine2>(ATTR_TRANSFORM, 0), Some(&placement));
@@ -1291,9 +1067,30 @@ mod test {
 	fn reads_a_lone_gradient_attribute() {
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("ramp", Gradient::default()).into();
 
-		let read = read_attribute_gradient_stops((), content.into(), Item::new_from_element("ramp".to_string()));
+		let read = read_attribute((), content.into(), Item::new_from_element("ramp".to_string()), Item::new_from_element(Gradient::default()));
 
 		assert_eq!(read.len(), 1);
+	}
+
+	#[test]
+	fn reads_every_item_of_a_stored_list() {
+		let words = list_of(["a".to_string(), "b".to_string()]);
+		let content: List<f64> = Item::new_from_element(0.).with_attribute("words", words).into();
+		let read = read_attribute((), content.into(), Item::new_from_element("words".to_string()), Item::new_from_element(String::new()));
+		assert_eq!(elements(&read), ["a", "b"]);
+
+		let weights = list_of([1., 3.]);
+		let content: List<f64> = Item::new_from_element(0.).with_attribute("weights", weights).into();
+		let read = read_attribute((), content.into(), Item::new_from_element("weights".to_string()), Item::new_from_element(0.));
+		assert_eq!(elements(&read), [1., 3.]);
+	}
+
+	#[test]
+	fn reads_integer_attributes_as_numbers_and_skips_other_types() {
+		let read_number = |weight: Item<f64>| read_attribute((), List::<f64>::from(weight).into(), Item::new_from_element("weight".to_string()), Item::new_from_element(0.));
+
+		assert_eq!(elements(&read_number(Item::new_from_element(0.).with_attribute("weight", 2_i64))), [2.]);
+		assert!(read_number(Item::new_from_element(0.).with_attribute("weight", true)).is_empty());
 	}
 
 	#[test]

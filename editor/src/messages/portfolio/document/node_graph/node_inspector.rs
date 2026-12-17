@@ -1317,7 +1317,8 @@ pub fn type_choice_widget(parameter_widgets_info: ParameterWidgetsInfo) -> Layou
 			section
 				.iter()
 				.map(|ty| {
-					let chosen = TaggedValue::from_type_or_none(ty);
+					// Wrapped as the `Item` the input takes, which also gives types without a value variant (like `Vector`) their type default
+					let chosen = TaggedValue::from_type_or_none(&Type::Item(Box::new(ty.clone())));
 					MenuListEntry::new(ty.to_string())
 						.label(ty.to_string())
 						.on_update(parameter_widgets_info.update_value(move |_| chosen.clone()))

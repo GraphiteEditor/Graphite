@@ -40,9 +40,9 @@ pub const ATTR_EDITOR_CLICK_TARGET: &str = "editor:click_target";
 /// glyph origin so it survives `Index Elements` filtering. The Text tool reads this to position
 /// its drag cage. Stored as an affine to allow non-axis-aligned frames in the future.
 pub const ATTR_EDITOR_TEXT_FRAME: &str = "editor:text_frame";
-/// `u64` byte offset where a regex match begins ('Regex Find All', 'Regex Capture' text nodes).
+/// `i64` byte offset where a regex match begins ('Regex Find All', 'Regex Capture' text nodes).
 pub const ATTR_START: &str = "start";
-/// `u64` byte offset where a regex match ends ('Regex Find All', 'Regex Capture' text nodes).
+/// `i64` byte offset where a regex match ends ('Regex Find All', 'Regex Capture' text nodes).
 pub const ATTR_END: &str = "end";
 /// `String` for a regex named-capture-group's name, or empty for unnamed groups ('Regex Capture' text node).
 pub const ATTR_NAME: &str = "name";

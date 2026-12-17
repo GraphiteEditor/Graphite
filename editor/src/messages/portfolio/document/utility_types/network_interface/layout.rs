@@ -1,9 +1,7 @@
 use super::resolved_types::TypeSource;
 use super::*;
-use graph_craft::{ProtoNodeIdentifier, concrete};
-use graphene_std::raster_types::{CPU, Raster};
-use graphene_std::vector::style::Gradient;
-use graphene_std::{Color, Graphic};
+use graphene_std::NodeParameter;
+use graphene_std::context::read_item;
 
 impl NodeNetworkInterface {
 	/// The top left corner of a node in node graph grid coordinates.
@@ -623,7 +621,7 @@ impl NodeNetworkInterface {
 		self.create_wire(&upstream_output, &InputConnector::node_at_index(*node_id, insert_node_input_index), network_path);
 	}
 
-	/// Feeds an unconnected Map node's mapped input with the Read node matching the element type of its content.
+	/// Feeds an unconnected Map node's mapped input with a Read Item node reading the element type of its content.
 	pub fn connect_read_node_to_map(&mut self, node_id: &NodeId, network_path: &[NodeId]) {
 		if self.reference(node_id, network_path) != Some(DefinitionIdentifier::ProtoNode(graphene_std::graphic::map::IDENTIFIER)) {
 			return;
@@ -637,12 +635,16 @@ impl NodeNetworkInterface {
 		let Some(content_source) = self.upstream_output_connector(&InputConnector::primary_input(*node_id), network_path) else {
 			return;
 		};
-		let Some(mut read_node_template) = read_node_for_content(&self.output_type(&content_source, network_path))
-			.and_then(resolve_proto_node_type)
-			.map(|definition| definition.default_node_template())
-		else {
+		let Some(output_type) = read_item_output_type_for_content(&self.output_type(&content_source, network_path)) else {
 			return;
 		};
+		let Some(mut read_node_template) = resolve_proto_node_type(read_item::IDENTIFIER).map(|definition| definition.default_node_template()) else {
+			return;
+		};
+		let Some(output_type_input) = read_node_template.inputs.get_mut(read_item::OutputTypeInput::INDEX) else {
+			return;
+		};
+		*output_type_input = NodeInput::value(TaggedValue::from_type_or_none(&output_type), false);
 		let Some(map_position) = self.position(node_id, network_path) else {
 			return;
 		};
@@ -1084,29 +1086,18 @@ impl NodeNetworkInterface {
 	}
 }
 
-/// The Read node yielding each element of a Map node's content, unbundling a whole-list `Item<Bundle<T>>` wire to its `T`.
-pub(super) fn read_node_for_content(content_type: &TypeSource) -> Option<ProtoNodeIdentifier> {
-	use graphene_std::context::{read_color, read_gradient, read_graphic, read_number, read_raster, read_vector};
-	use graphene_std::text_nodes::read_string;
-
+/// The `Item` type a Read Item node's Output Type takes to read each element of a Map node's content, if it offers one, unbundling a whole-list `Item<Bundle<T>>` wire to its `T`.
+pub(super) fn read_item_output_type_for_content(content_type: &TypeSource) -> Option<Type> {
 	let bundle_element = content_type.compiled_nested_type().and_then(Type::bundle_element_name);
 	let element_type = content_type.compiled_element_type()?;
 
-	[
-		(concrete!(Vector), read_vector::IDENTIFIER),
-		(concrete!(Graphic), read_graphic::IDENTIFIER),
-		(concrete!(Raster<CPU>), read_raster::IDENTIFIER),
-		(concrete!(Color), read_color::IDENTIFIER),
-		(concrete!(Gradient), read_gradient::IDENTIFIER),
-		(concrete!(f64), read_number::IDENTIFIER),
-		(concrete!(String), read_string::IDENTIFIER),
-	]
-	.into_iter()
-	.find_map(|(candidate, read_node)| {
-		let matches = match (bundle_element, &candidate) {
+	let rows = interpreted_executor::node_registry::NODE_REGISTRY.get(&read_item::IDENTIFIER)?;
+	rows.keys().filter_map(|row| row.inputs.get(read_item::OutputTypeInput::INDEX)).find_map(|output_type| {
+		let Type::Item(candidate) = output_type.nested_type() else { return None };
+		let matches = match (bundle_element, candidate.as_ref()) {
 			(Some(bundle_element), Type::Concrete(descriptor)) => descriptor.name == bundle_element,
-			_ => candidate == *element_type,
+			_ => **candidate == *element_type,
 		};
-		matches.then_some(read_node)
+		matches.then(|| output_type.nested_type().clone())
 	})
 }
