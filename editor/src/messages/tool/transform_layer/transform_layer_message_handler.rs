@@ -74,6 +74,19 @@ impl TransformationState {
 			DAffine2::IDENTITY
 		}
 	}
+
+	pub fn grab_translation_box_params(&self, pivot: DVec2, translation_local: DVec2, viewport_scale: f64) -> (DVec2, Quad) {
+		let local_to_viewport = self.local_to_viewport_transform().matrix2;
+		if self.is_transforming_in_local_space {
+			let x_component = local_to_viewport * DVec2::new(translation_local.x, 0.);
+			let y_component = local_to_viewport * DVec2::new(0., translation_local.y);
+			let quad = Quad([pivot, pivot + x_component, pivot + x_component + y_component, pivot + y_component]);
+			(translation_local / viewport_scale, quad)
+		} else {
+			let translation_viewport = local_to_viewport * translation_local;
+			(translation_viewport / viewport_scale, Quad::from_box([pivot, pivot + translation_viewport]))
+		}
+	}
 }
 
 #[derive(Debug, Clone, Default, ExtractField)]
@@ -246,9 +259,10 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 				match self.transform_operation {
 					TransformOperation::None => (),
 					TransformOperation::Grabbing(translation) => {
-						let translation_viewport = self.state.local_to_viewport_transform().matrix2 * translation.to_dvec(&self.state, document);
+						let translation_local = translation.to_dvec(&self.state, document);
+						let translation_viewport = self.state.local_to_viewport_transform().matrix2 * translation_local;
 						let pivot = document_to_viewport.transform_point2(self.grab_target);
-						let quad = Quad::from_box([pivot, pivot + translation_viewport]);
+						let (display_translation, quad) = self.state.grab_translation_box_params(pivot, translation_local, document_to_viewport.matrix2.y_axis.length());
 
 						responses.add(SelectToolMessage::PivotShift {
 							offset: Some(translation_viewport),
@@ -256,7 +270,7 @@ impl MessageHandler<TransformLayerMessage, TransformLayerMessageContext<'_>> for
 						});
 
 						let typed_string = (!self.typing.digits.is_empty() && self.transform_operation.can_begin_typing()).then(|| self.typing.string.clone());
-						overlay_context.translation_box(translation_viewport / document_to_viewport.matrix2.y_axis.length(), quad, typed_string);
+						overlay_context.translation_box(display_translation, quad, typed_string);
 					}
 					TransformOperation::Scaling(scale) => {
 						let scale = scale.to_f64(self.state.is_rounded_to_intervals);
@@ -1953,5 +1967,30 @@ mod test_transform_layer {
 		editor.handle_message(TransformLayerMessage::ConstrainX).await;
 		move_pointer(&mut editor, grip + DVec2::new(30., 50.), ModifierKeys::empty()).await;
 		assert_bounds(&editor, layer, [DVec2::new(130., 120.), DVec2::new(170., 220.)]);
+	}
+
+	#[test]
+	fn local_axis_grab_translation_box_uses_tilted_single_component() {
+		let angle = std::f64::consts::FRAC_PI_4;
+		let local_x = DVec2::from_angle(angle);
+		let local_y = DVec2::from_angle(angle + std::f64::consts::FRAC_PI_2);
+		let state = TransformationState {
+			is_transforming_in_local_space: true,
+			local_transform_axes: [local_x, local_y],
+			..Default::default()
+		};
+		let pivot = DVec2::new(10., 20.);
+
+		let (disp_x, quad_x) = state.grab_translation_box_params(pivot, DVec2::new(100., 0.), 1.);
+		assert!((disp_x - DVec2::new(100., 0.)).length() < 1e-9);
+		assert!((quad_x.top_left() - pivot).length() < 1e-9);
+		assert!((quad_x.top_right() - (pivot + local_x * 100.)).length() < 1e-9);
+		assert!((quad_x.bottom_left() - pivot).length() < 1e-9);
+
+		let (disp_y, quad_y) = state.grab_translation_box_params(pivot, DVec2::new(0., 50.), 1.);
+		assert!((disp_y - DVec2::new(0., 50.)).length() < 1e-9);
+		assert!((quad_y.top_left() - pivot).length() < 1e-9);
+		assert!((quad_y.top_right() - pivot).length() < 1e-9);
+		assert!((quad_y.bottom_left() - (pivot + local_y * 50.)).length() < 1e-9);
 	}
 }
