@@ -1,9 +1,10 @@
 //! Restoring and closing tabs, with async completions interleaved by hand.
 
 use crate::messages::frontend::utility_types::PersistedState;
+use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, QueuedSpawner};
-use document_container::store::MemoryStore;
+use document_container::store::{DocumentStore, MemoryStore};
 use std::sync::Arc;
 
 fn portfolio(editor: &EditorTestUtils) -> &PortfolioMessageHandler {
@@ -144,4 +145,42 @@ async fn a_failed_store_listing_never_writes_the_session() {
 
 	let writes = responses.iter().filter(|message| matches!(message, FrontendMessage::TriggerPersistenceWriteState { .. })).count();
 	assert_eq!(writes, 0, "the session was written without knowing its documents");
+}
+
+#[tokio::test]
+async fn a_file_opened_during_discovery_is_not_restored_from_its_folder() {
+	let (store, state, _) = previous_session(&["A"], 0);
+	let content = {
+		let mut editor = EditorTestUtils::create();
+		new_document(&mut editor, "Saved");
+		let saved = editor.dispatch(DocumentMessage::SaveDocumentAs);
+		saved
+			.into_iter()
+			.find_map(|message| match message {
+				FrontendMessage::TriggerSaveDocument { content, .. } => Some(content.to_vec()),
+				_ => None,
+			})
+			.expect("the save is sent to the frontend")
+	};
+	let (mut editor, spawner) = EditorTestUtils::create_with_queued_tasks(store.clone());
+
+	// The listing runs while the file open has created its folder but not yet reported back
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+	editor.dispatch(PortfolioMessage::OpenDocumentFile {
+		document_name: Some("Opened".into()),
+		document_path: None,
+		content,
+		fresh_identity: true,
+	});
+	let opened = portfolio(&editor).opening_files().next().unwrap();
+	store.open(document_key(opened)).await.unwrap();
+	editor.run_queued_task(&spawner);
+	assert!(!portfolio(&editor).document_ids().any(|id| id == opened), "discovery adopted the folder of the file being opened");
+
+	run_all(&mut editor, &spawner);
+
+	let portfolio = portfolio(&editor);
+	assert!(portfolio.documents.contains_key(&opened));
+	assert_eq!(portfolio.document_ids().filter(|&id| id == opened).count(), 1);
+	assert!(store.list().await.unwrap().contains(&document_key(opened)), "the open document lost its folder");
 }
