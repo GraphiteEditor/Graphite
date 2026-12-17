@@ -12,6 +12,8 @@
 	{%- endif %}
 	{%- set meta_description = page.extra.meta_description | default(value = meta_description | default(value = false)) -%}
 	{% if meta_description %}
+	{#- Descriptions taken from rendered page content already have their other HTML characters escaped -#}
+	{%- set meta_description = meta_description | replace(from = '"', to = "&quot;") %}
 	<meta name="description" content="{{ meta_description | safe }}" />
 	<meta property="og:description" content="{{ meta_description | safe }}" />
 	<meta name="twitter:description" content="{{ meta_description | safe }}" />

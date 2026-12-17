@@ -134,7 +134,6 @@ jobs:
     uses: ./.github/workflows/build.yml
     # The called workflow's jobs can only narrow these, so this grants the union of what they request
     permissions:
-      actions: write
       contents: write
       deployments: write
       id-token: write

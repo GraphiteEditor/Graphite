@@ -4603,7 +4603,8 @@ dependencies = [
  "convert_case 0.12.0",
  "graph-craft",
  "graphene-std",
- "indoc",
+ "serde_json",
+ "toml 1.2.0+spec-1.1.0",
 ]
 
 [[package]]

@@ -1,22 +1,28 @@
-{# Recursively render a page's headings table of contents #}
-{%- macro render_book_page_toc(children, indents) -%}
+{% import "macros/node-catalog.html" as node_catalog %}
+
+{# Recursively render a page's headings table of contents, with any `appended` entries listed after its top-level headings #}
+{%- macro render_book_page_toc(children, indents, appended) -%}
 	{%- set tabs = "" -%}
 	{%- for i in range(end = indents) -%}
 		{%- set_global tabs = tabs ~ "	" -%}
 	{%- endfor -%}
 
-	{%- if children | length > 0 %}
+	{%- if children | length > 0 or appended %}
 	{{ tabs }}<ul>
 	{%- for child in children %}
 	{{ tabs }}	<li><a href="#{{ child.id }}" title="{{ child.title | safe }}" data-contents-link="{{ child.id }}">{{ child.title }}</a></li>
-	{{- self::render_book_page_toc(children = child.children, indents = indents + 1) -}}
+	{{- self::render_book_page_toc(children = child.children, indents = indents + 1, appended = "") -}}
 	{%- endfor %}
+	{{- appended | safe }}
 	{{ tabs }}</ul>
 	{%- endif -%}
 {%- endmacro render_book_page_toc -%}
 
 {# Recursively render a book's chapters table of contents #}
 {%- macro render_book_outline(parent, current_path, index, indents) -%}
+	{%- if index > 0 and parent.relative_path is starting_with("learn/node-catalog/") -%}
+	{{- self::render_node_catalog_outline(parent = parent, current_path = current_path, indents = indents) -}}
+	{%- else -%}
 	{#- Setup -#}
 	{%- set chapters = parent.pages | default(value = []) -%}
 	{%- if index == 0 -%}
@@ -60,10 +66,14 @@
 		{%- endfor %}
 	{{ tabs }}</ul>
 	{%- endif -%}
+	{%- endif -%}
 {%- endmacro render_book_outline -%}
 
 {# Recursively flatten the book outline to a string for sequential navigation #}
 {%- macro flatten_book_outline(section) -%}
+	{%- if section.relative_path is starting_with("learn/node-catalog/") -%}
+	{{- self::flatten_node_catalog_outline(section = section) -}}
+	{%- else -%}
 	{#- Setup -#}
 	{%- set items = [] -%}
 	{%- if section.pages -%}
@@ -84,4 +94,43 @@
 			{{ self::flatten_book_outline(section = item) }}
 		{%- endif -%}
 	{%- endfor -%}
+	{%- endif -%}
 {%- endmacro flatten_book_outline -%}
+
+{# The node catalog's part of the book's sidebar, rendered like `render_book_outline` renders the rest #}
+{%- macro render_node_catalog_outline(parent, current_path, indents) -%}
+	{%- set entries = node_catalog::outline_entries(section = parent) | trim_end_matches(pat = ";;;;;") | split(pat = ";;;;;") -%}
+	{%- set tabs = "" -%}
+	{%- for i in range(end = indents) -%}
+		{%- set_global tabs = tabs ~ "	" -%}
+	{%- endfor %}
+	{{ tabs }}<ul>
+		{%- for entry in entries %}
+		{%- set fields = entry | split(pat = ",,,,,") -%}
+		{%- set path = fields | nth(n = 1) -%}
+		{%- set title = fields | nth(n = 2) -%}
+		{%- set relative_path = fields | first -%}
+		{%- set is_category = relative_path is ending_with("/_index.md") %}
+		{{ tabs }}<li {%- if current_path == path %} class="active"{% endif %}>
+			{{ tabs }}<label>{% if is_category %}<input type="checkbox" {%- if current_path is starting_with(path) %} checked{% endif %} />{% endif %}</label>
+			{{ tabs }}<a href="{{ path | safe }}" title="{{ title }}">{{ title }}</a>
+		{{ tabs }}</li>
+		{%- if is_category -%}
+		{{ self::render_node_catalog_outline(parent = get_section(path = relative_path), current_path = current_path, indents = indents + 1) }}
+		{%- endif %}
+		{%- endfor %}
+	{{ tabs }}</ul>
+{%- endmacro render_node_catalog_outline -%}
+
+{# The node catalog's part of the flattened book outline that the previous and next links follow, like `flatten_book_outline` #}
+{%- macro flatten_node_catalog_outline(section) -%}
+	{%- set entries = node_catalog::outline_entries(section = section) | trim_end_matches(pat = ";;;;;") | split(pat = ";;;;;") -%}
+	{%- for entry in entries -%}
+		{%- set fields = entry | split(pat = ",,,,,") -%}
+		{%- set relative_path = fields | first -%}
+		{{- fields | nth(n = 1) | safe }},,,,,{{ fields | nth(n = 2) | safe }};;;;;
+		{%- if relative_path is ending_with("/_index.md") -%}
+			{{ self::flatten_node_catalog_outline(section = get_section(path = relative_path)) }}
+		{%- endif -%}
+	{%- endfor -%}
+{%- endmacro flatten_node_catalog_outline -%}

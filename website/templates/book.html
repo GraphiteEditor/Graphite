@@ -1,11 +1,19 @@
 {% extends "base.html" %}
 {% import "macros/book-outline.html" as book_outline %}
+{% import "macros/node-catalog.html" as node_catalog %}
 
 {%- block head -%}{%- set page = page | default(value = section) -%}
-{%- set title = page.title -%}
+{%- set title = node_catalog::title(item = page) -%}
 {%- set meta_article_type = true -%}
 {%- set meta_description = page.extra.summary | default(value = page.content | striptags | safe | linebreaksbr | replace(from = "<br>", to = " ") | replace(from = "  ", to = " ") | trim | truncate(length = 200)) -%}
+{%- set node_catalog_description = node_catalog::meta_description(item = page) | trim -%}
+{%- if node_catalog_description -%}
+{%- set meta_description = node_catalog_description -%}
+{%- endif -%}
 {%- set css = ["/template/book.css", "/layout/reading-material.css", "/component/code-snippet.css"] -%}
+{%- if page.relative_path is starting_with("learn/node-catalog/") -%}
+{%- set css = css | concat(with = "/page/user-manual/node-catalog.css") -%}
+{%- endif -%}
 {%- set js = ["/js/template/book.js"] -%}
 {%- endblock head -%}
 
@@ -23,13 +31,6 @@
 	{%- set_global book = get_section(path = potential_book.path ~ "_index.md" | trim_start_matches(pat = "/")) -%}
 	{%- endif -%}
 {%- endfor -%}
-
-{#- Map this book's chapter path strings to an array of sections -#}
-{%- set chapters = [] -%}
-{%- for chapter_path in book.subsections -%}
-	{%- set_global chapters = chapters | concat(with = get_section(path = chapter_path)) -%}
-{%- endfor -%}
-{%- set chapters = chapters | sort(attribute = "extra.order") -%}
 
 {#- A flat list of all pages in the ToC -#}
 {%- set flattened_outline = book_outline::flatten_book_outline(section = book) -%}
@@ -73,14 +74,14 @@
 							<rect x="2" y="11" width="20" height="2"/>
 						</svg>
 					</button>
-					<span>{{ page.title }}</span>
+					{%- set title = node_catalog::title(item = page) %}
+					<span>{{ title }}</span>
 				</h1>
 			</div>
 			<article data-article>
-				{%- if page.extra.development_notice %}
-				<p class="development-notice">This page documents the development version of Graphite at <a href="https://dev.graphite.art">dev.graphite.art</a>, which may differ from the current release.</p>
-				{%- endif %}
-{{ page.content | safe }}
+{{ node_catalog::article_start(item = page) }}
+{{- page.content | safe }}
+{{- node_catalog::article_end(item = page, entries = node_catalog::outline_entries(section = page)) }}
 			</article>
 
 			<hr />
@@ -91,7 +92,7 @@
 				{%- set prev_title = flat_pages_title | nth(n = flat_index_of_this - 1) -%}
 				{%- endif -%}
 				{%- if prev_path %}
-				<a href="{{ prev_path | safe }}" title="{{ prev_title | safe }}">
+				<a href="{{ prev_path | safe }}" title="{{ prev_title }}">
 					<svg width="40" height="40" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
 						<path d="M20,0C8.95,0,0,8.95,0,20c0,11.05,8.95,20,20,20c11.05,0,20-8.95,20-20C40,8.95,31.05,0,20,0z M20,38c-9.93,0-18-8.07-18-18S10.07,2,20,2s18,8.07,18,18S29.93,38,20,38z" />
 						<polygon points="24.71,10.71 23.29,9.29 12.59,20 23.29,30.71 24.71,29.29 15.41,20" />
@@ -107,7 +108,7 @@
 				{%- set next_title = flat_pages_title | nth(n = flat_index_of_this + 1) -%}
 				{%- endif -%}
 				{%- if next_path %}
-				<a href="{{ next_path | safe }}" title="{{ next_title | safe }}">
+				<a href="{{ next_path | safe }}" title="{{ next_title }}">
 					{{ next_title }}
 					<svg width="40" height="40" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
 						<path d="M20,0C8.95,0,0,8.95,0,20c0,11.05,8.95,20,20,20c11.05,0,20-8.95,20-20C40,8.95,31.05,0,20,0z M20,38c-9.93,0-18-8.07-18-18S10.07,2,20,2s18,8.07,18,18S29.93,38,20,38z" />
@@ -121,12 +122,14 @@
 
 	<aside class="contents">
 		<ul>
+			{%- set node_catalog_contents = node_catalog::contents_entries(item = page) | trim -%}
+			{%- set has_contents = page.toc | length > 0 or node_catalog_contents %}
 			<li class="title">
-				<a href="#" title="{% if page.toc | length > 0 %}Contents (top ↑){% else %}Back to top ↑{% endif %}">
-					{% if page.toc | length > 0 %}Contents<span> (top ↑)</span>{% else %}Back to top ↑{% endif %}
+				<a href="#" title="{% if has_contents %}Contents (top ↑){% else %}Back to top ↑{% endif %}">
+					{% if has_contents %}Contents<span> (top ↑)</span>{% else %}Back to top ↑{% endif %}
 				</a>
 			</li>
-			{{- book_outline::render_book_page_toc(children = page.toc, indents = 1) }}
+			{{- book_outline::render_book_page_toc(children = page.toc, indents = 1, appended = node_catalog_contents) }}
 		</ul>
 	</aside>
 </section>

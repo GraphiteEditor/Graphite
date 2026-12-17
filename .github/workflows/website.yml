@@ -16,14 +16,30 @@ on:
       - frontend/eslint.config.js
       - frontend/eslint-require-data-selectors.js
       - frontend/package-lock.json
+  # Master's Check runs generate the node catalog and editor message tree data, so each one that succeeds rebuilds the site, which is uploaded if that changed it
+  workflow_run:
+    workflows:
+      - Check
+    types:
+      - completed
+    branches:
+      - master
+
 env:
   CARGO_TERM_COLOR: always
-  INDEX_HTML_HEAD_INCLUSION: <script defer data-domain="graphite.art" data-api="/visit/event" src="/visit/script.hash.js"></script>
+  # Only master's deploys include the analytics script, not PR previews
+  INDEX_HTML_HEAD_INCLUSION: ${{ github.ref == 'refs/heads/master' && '<script defer data-domain="graphite.art" data-api="/visit/event" src="/visit/script.hash.js"></script>' || '' }}
 
 jobs:
   build:
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
+    # Each branch's builds queue up so the last to finish deploys the newest content and data, while a PR's newer commit cancels its older build
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       deployments: write
       pull-requests: write
@@ -31,6 +47,9 @@ jobs:
     steps:
       - name: 📥 Clone repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # A master build takes master's newest commit once it starts, so one that waited in the queue can't deploy older content over newer
+          ref: ${{ github.ref == 'refs/heads/master' && 'master' || '' }}
 
       - name: 🟢 Install Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -46,24 +65,34 @@ jobs:
         with:
           tool: zola@0.22.0
 
-      - name: 🔍 Check if `website/other` directory changed
-        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
-        id: changes
-        with:
-          filters: |
-            website-other:
-              - "website/other/**"
 
-      - name: ✂ Replace template in <head> of index.html
+      # The editor message tree and node catalog data come from master's latest Check run, which compiles the editor for its tests anyway
+      - name: 📥 Download the generated data from master's latest Check run
+        id: generated-data
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Remove the INDEX_HTML_HEAD_INCLUSION environment variable for build links (not master deploys)
-          git rev-parse --abbrev-ref HEAD | grep master > /dev/null || export INDEX_HTML_HEAD_INCLUSION=""
+          if run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml --branch master --event push --status success --limit 1 --json databaseId,headSha --jq '.[0] // empty | "\(.databaseId) \(.headSha)"') \
+            && read -r run_id data_commit <<< "$run" \
+            && [ -n "$run_id" ] \
+            && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name website-generated --dir website; then
+            echo "Using the generated data from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+          else
+            echo "::warning::The generated data from master's latest Check run couldn't be downloaded, so the pages that show it will say it's missing"
+            exit 0
+          fi
 
-      - name: 🦀 Produce auto-generated code docs data
+          # The data matches the content only if no code that generates it changed since the data's commit
+          if git fetch --quiet --depth=1 origin "$data_commit" && git diff --quiet "$data_commit" HEAD -- . ':(exclude)website'; then
+            echo "matches=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The code changed since the generated data's commit, so master's site will be published by this commit's own Check run"
+          fi
+
+      - name: 🦀 Produce the crate hierarchy graph
         run: |
           rustup update stable
           cargo run -p crate-hierarchy-viz -- website/generated
-          cargo run -p editor-message-tree -- website/generated
 
       - name: 🔧 Install website and frontend npm dependencies
         run: |
@@ -73,9 +102,6 @@ jobs:
           cd ../website
           npm ci
 
-      - name: 📃 Generate node catalog documentation
-        run: cargo run -p node-docs -- website/content/learn/node-catalog
-
       - name: 🌐 Build Graphite website with Zola
         env:
           MODE: prod
@@ -84,7 +110,23 @@ jobs:
           npm run check
           zola --config config.toml build --minify
 
+      # The deployed site serves the hash of its files, so master uploads only a build that differs from what's live
+      - name: 🔍 Compare with the deployed site
+        id: compare
+        if: ${{ github.ref == 'refs/heads/master' }}
+        run: |
+          hash=$(cd website/public && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1)
+          echo "$hash" > website/public/site-hash.txt
+
+          deployed_hash=$(curl -sf "https://graphite-website.pages.dev/site-hash.txt?run=$GITHUB_RUN_ID" || true)
+          if [ "$hash" = "$deployed_hash" ]; then
+            echo "Skipping the upload since the deployed site has the same files"
+            echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 📤 Publish to Cloudflare Pages
+        # Without data that matches its content, master keeps its last deploy until the next Check run's rebuild, while previews still publish
+        if: ${{ steps.compare.outputs.unchanged != 'true' && (steps.generated-data.outputs.matches == 'true' || github.ref != 'refs/heads/master') }}
         continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

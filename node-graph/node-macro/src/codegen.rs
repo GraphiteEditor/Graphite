@@ -3,6 +3,7 @@ use convert_case::{Case, Casing};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use std::sync::atomic::AtomicU64;
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::token::Comma;
@@ -35,6 +36,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 		Some(lit) => lit.value(),
 		None => struct_name.to_string().to_case(Case::Title),
 	};
+	let function_name = fn_name.unraw().to_string();
 	let struct_name = format_ident!("{}Node", struct_name);
 
 	let async_hidden_fields = is_async.then(|| {
@@ -1052,6 +1054,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 			#[cfg_attr(not(target_family = "wasm"), ctor(unsafe, crate_path = gcore::ctor))]
 			fn register_metadata() {
 				let metadata = NodeMetadata {
+					function_name: #function_name,
 					display_name: #display_name,
 					category: #category,
 					icon: #icon,

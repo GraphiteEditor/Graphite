@@ -8,6 +8,7 @@ use std::sync::{LazyLock, Mutex};
 // Translation struct between macro and definition
 #[derive(Clone, Debug)]
 pub struct NodeMetadata {
+	pub function_name: &'static str,
 	pub display_name: &'static str,
 	pub category: &'static str,
 	pub icon: Option<&'static str>,
