@@ -12,6 +12,7 @@ use graph_craft::{ProtoNodeIdentifier, concrete};
 use graphene_resource::ResourceRegistry;
 use migration_core::rename;
 use migration_formats as _;
+use variable_types::VariableValues;
 
 rename!("review::FadeNode"@1 => "review::OpacityNode"@2);
 
@@ -35,7 +36,8 @@ fn create() -> GddV1 {
 }
 
 fn commit(gdd: &mut GddV1, nodes: &[(u64, &'static str)], store: &HashMapResourceStorage) {
-	gdd.commit_from_runtime(&network_of(nodes), &NoMetadata, &ResourceRegistry::new(), store).unwrap();
+	gdd.commit_from_runtime(&network_of(nodes), &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), store)
+		.unwrap();
 }
 
 fn target() -> Implementation {
@@ -138,8 +140,9 @@ async fn assert_settled(working: AnyContainer, layout: GddV1Layout) {
 	let implementations: Vec<_> = reopened.registry().node_instances.values().map(|node| node.implementation().clone()).collect();
 	assert_eq!(implementations, [target()]);
 	assert!(working.list(layout.staging_dir()).await.unwrap().is_empty(), "the staging folder should be gone");
+	let network = network_of(&[(1, "review::OpacityNode"), (2, OTHER)]);
 	reopened
-		.commit_from_runtime(&network_of(&[(1, "review::OpacityNode"), (2, OTHER)]), &NoMetadata, &ResourceRegistry::new(), &store)
+		.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &store)
 		.unwrap();
 }
 
@@ -271,7 +274,8 @@ fn hot_ops_migrate_once_and_counters_survive() {
 		let store = HashMapResourceStorage::new();
 		let mut gdd = create();
 		commit(&mut gdd, &[(1, FADE)], &store);
-		gdd.stage_runtime_snapshot(&network_of(&[(1, FADE), (2, FADE)]), &NoMetadata, &ResourceRegistry::new(), &store).unwrap();
+		let network = network_of(&[(1, FADE), (2, FADE)]);
+		gdd.stage_runtime_snapshot(&network, &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &store).unwrap();
 		let (hot, clock, sequence, marks) = (
 			gdd.session().hot_log().len(),
 			gdd.session().clock_counter(),

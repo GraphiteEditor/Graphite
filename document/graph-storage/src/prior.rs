@@ -1,4 +1,6 @@
-use crate::{AttributeValue, Implementation, InputSlot, Network, NetworkField, NetworkId, Node, NodeField, NodeId, NodeInput, Prior, Registry, RegistryDelta, ResourceId, Tombstone};
+use crate::{
+	AttributeValue, Implementation, InputSlot, Network, NetworkField, NetworkId, Node, NodeField, NodeId, NodeInput, PaletteId, Prior, Registry, RegistryDelta, ResourceId, Tombstone, VariableId,
+};
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -72,6 +74,12 @@ pub(crate) fn capture(registry: &Registry, op: &RegistryDelta) -> Vec<Prior> {
 		| RegistryDelta::SetResourceHash { id, .. }
 		| RegistryDelta::AddSource { id, .. }
 		| RegistryDelta::RemoveSource { id, .. } => priors.push(whole_resource(registry, *id)),
+		RegistryDelta::AddVariable { id, .. } | RegistryDelta::SetVariableValue { id, .. } | RegistryDelta::ChangeVariableAttribute { id, .. } | RegistryDelta::RemoveVariable { id, .. } => {
+			priors.push(whole_variable(registry, *id))
+		}
+		RegistryDelta::AddVariablePalette { id, .. } | RegistryDelta::ChangeVariablePaletteAttribute { id, .. } | RegistryDelta::RemoveVariablePalette { id, .. } => {
+			priors.push(whole_variable_palette(registry, *id))
+		}
 		RegistryDelta::RegisterPeer { peer, .. } => priors.push(Prior::PeerUser {
 			peer: *peer,
 			previous: registry.peer_users.get(peer).copied(),
@@ -98,6 +106,12 @@ pub(crate) fn restore(registry: &mut Registry, priors: &[Prior]) {
 			Prior::Resource { id, resource } => put_live(&mut registry.resources, &mut registry.removed_resources, *id, resource),
 			Prior::RemovedResource { id, tombstone } => put_removed(&mut registry.resources, &mut registry.removed_resources, *id, tombstone),
 			Prior::AbsentResource { id } => put_absent(&mut registry.resources, &mut registry.removed_resources, *id),
+			Prior::Variable { id, variable } => put_live(&mut registry.variables, &mut registry.removed_variables, *id, variable),
+			Prior::RemovedVariable { id, tombstone } => put_removed(&mut registry.variables, &mut registry.removed_variables, *id, tombstone),
+			Prior::AbsentVariable { id } => put_absent(&mut registry.variables, &mut registry.removed_variables, *id),
+			Prior::VariablePalette { id, palette } => put_live(&mut registry.variable_palettes, &mut registry.removed_variable_palettes, *id, palette),
+			Prior::RemovedVariablePalette { id, tombstone } => put_removed(&mut registry.variable_palettes, &mut registry.removed_variable_palettes, *id, tombstone),
+			Prior::AbsentVariablePalette { id } => put_absent(&mut registry.variable_palettes, &mut registry.removed_variable_palettes, *id),
 			Prior::NodeField { id, presence, field } => {
 				let Some(node) = registry.node_instances.get_mut(id) else {
 					debug_assert!(false, "a field prior is taken from a live node, which the later priors put back");
@@ -175,6 +189,26 @@ fn whole_resource(registry: &Registry, id: ResourceId) -> Prior {
 		Prior::RemovedResource { id, tombstone: tombstone.clone() }
 	} else {
 		Prior::AbsentResource { id }
+	}
+}
+
+fn whole_variable(registry: &Registry, id: VariableId) -> Prior {
+	if let Some(variable) = registry.variables.get(&id).cloned() {
+		Prior::Variable { id, variable }
+	} else if let Some(tombstone) = registry.removed_variables.get(&id).cloned() {
+		Prior::RemovedVariable { id, tombstone }
+	} else {
+		Prior::AbsentVariable { id }
+	}
+}
+
+fn whole_variable_palette(registry: &Registry, id: PaletteId) -> Prior {
+	if let Some(palette) = registry.variable_palettes.get(&id).cloned() {
+		Prior::VariablePalette { id, palette }
+	} else if let Some(tombstone) = registry.removed_variable_palettes.get(&id).cloned() {
+		Prior::RemovedVariablePalette { id, tombstone }
+	} else {
+		Prior::AbsentVariablePalette { id }
 	}
 }
 

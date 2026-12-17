@@ -6,6 +6,7 @@ use document_container::AnyContainer;
 use document_container::backends::memory::MemoryBackend;
 use document_format::{Codec, Error, GddV1, GddV1Layout, Layout, Manifest, io, manifest};
 use document_graph_storage::{HotOp, HotSequence, Network, NetworkId, PeerId, ROOT_NETWORK, RegistryDelta, TimeStamp, UserId};
+use variable_types::VariableValues;
 
 fn empty_container() -> AnyContainer {
 	AnyContainer::Memory(MemoryBackend::new())
@@ -457,7 +458,7 @@ fn embed_all_resources_materializes_link_only_resource() {
 		resources.push_source_back(&id, DataSource::Url("https://example.com/r.bin".parse().unwrap()));
 		resources.resolve(&id, hash);
 
-		gdd.commit_from_runtime(&network_referencing_resource(id), &NoMetadata, &resources, &byte_store)
+		gdd.commit_from_runtime(&network_referencing_resource(id), &NoMetadata, &resources, &VariableValues::default(), &byte_store)
 			.unwrap_or_else(|error| panic!("commit_from_runtime failed: {error:?}"));
 
 		// The working copy holds no resource bytes (URL source, nothing embedded yet).
@@ -520,7 +521,7 @@ fn export_materializes_embedded_resource_from_byte_store() {
 		let id = ResourceId::new();
 		resources.push_source_back(&id, DataSource::Embedded);
 		resources.resolve(&id, hash);
-		gdd.commit_from_runtime(&network_referencing_resource(id), &NoMetadata, &resources, &byte_store)
+		gdd.commit_from_runtime(&network_referencing_resource(id), &NoMetadata, &resources, &VariableValues::default(), &byte_store)
 			.unwrap_or_else(|error| panic!("commit_from_runtime failed: {error:?}"));
 
 		assert!(!gdd.has_resource(&hash).await, "bytes should not be in the working copy");
@@ -556,12 +557,13 @@ fn export_with_history_carries_history_only_resources() {
 		byte_store.store(payload);
 
 		let mut resources = ResourceRegistry::new();
+		let variables = VariableValues::default();
 		let id = ResourceId::new();
 		resources.push_source_back(&id, DataSource::Embedded);
 		resources.resolve(&id, hash);
-		gdd.commit_from_runtime(&network_referencing_resource(id), &NoMetadata, &resources, &byte_store)
+		gdd.commit_from_runtime(&network_referencing_resource(id), &NoMetadata, &resources, &variables, &byte_store)
 			.unwrap_or_else(|error| panic!("commit_from_runtime failed: {error:?}"));
-		gdd.commit_from_runtime(&graph_craft::document::NodeNetwork::default(), &NoMetadata, &ResourceRegistry::new(), &byte_store)
+		gdd.commit_from_runtime(&graph_craft::NodeNetwork::default(), &NoMetadata, &ResourceRegistry::new(), &variables, &byte_store)
 			.unwrap_or_else(|error| panic!("commit_from_runtime failed: {error:?}"));
 
 		assert!(!gdd.registry().resources.contains_key(&id), "the resource should only be named by history");
@@ -601,7 +603,7 @@ fn export_without_history_drops_history_only_resources() {
 		let mut resources = ResourceRegistry::new();
 		resources.push_source_back(&kept_id, DataSource::Embedded);
 		resources.resolve(&kept_id, kept_hash);
-		gdd.commit_from_runtime(&network_referencing_resource(kept_id), &NoMetadata, &resources, &byte_store)
+		gdd.commit_from_runtime(&network_referencing_resource(kept_id), &NoMetadata, &resources, &VariableValues::default(), &byte_store)
 			.unwrap_or_else(|error| panic!("commit_from_runtime failed: {error:?}"));
 
 		assert!(gdd.has_resource(&removed_hash).await, "the working copy should still hold the removed resource's bytes");
@@ -645,8 +647,10 @@ fn export_round_trips_unretired_hot_ops() {
 		resources.push_source_back(&id, DataSource::Embedded);
 		resources.resolve(&id, hash);
 
+		let variables = VariableValues::default();
+
 		// Stage into the working copy without retiring, leaving the conversion in the hot log.
-		gdd.stage_runtime_snapshot(&network_referencing_resource(id), &NoMetadata, &resources, &byte_store)
+		gdd.stage_runtime_snapshot(&network_referencing_resource(id), &NoMetadata, &resources, &variables, &byte_store)
 			.unwrap_or_else(|error| panic!("stage_runtime_snapshot failed: {error:?}"));
 		assert!(!gdd.session().hot_log().is_empty(), "staging without retiring should leave hot ops");
 		assert!(gdd.registry().resources.contains_key(&id), "working registry should reflect the staged resource");
@@ -724,7 +728,7 @@ fn first_commit_registers_peer_and_survives_reopen() {
 			..Default::default()
 		};
 
-		gdd.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &HashMapResourceStorage::new())
+		gdd.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &HashMapResourceStorage::new())
 			.unwrap_or_else(|error| panic!("commit_from_runtime failed: {error:?}"));
 		assert_eq!(
 			gdd.registry().peer_users.get(&PeerId(21)).map(|registration| registration.user),
@@ -806,7 +810,7 @@ fn declarations_round_trip_through_byte_store() {
 
 		// Commit: declaration bytes flow into the byte store, not the Gdd container.
 		let byte_store = HashMapResourceStorage::new();
-		gdd.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &byte_store)
+		gdd.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &byte_store)
 			.unwrap_or_else(|error| panic!("commit_from_runtime failed: {error:?}"));
 
 		// Resolve declarations back through the store and convert to a runtime network.

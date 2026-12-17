@@ -73,6 +73,7 @@ pub struct DocumentMessageContext<'a> {
 	pub data_panel_open: bool,
 	pub layers_panel_open: bool,
 	pub inspector_open: bool,
+	pub palette_open: bool,
 	pub viewport: &'a ViewportMessageHandler,
 	pub resource_storage: &'a ResourceStorageMessageHandler,
 	pub fonts: &'a FontsMessageHandler,
@@ -106,6 +107,8 @@ pub struct DocumentMessageHandler {
 	pub inspector_message_handler: InspectorMessageHandler,
 	#[serde(skip)]
 	pub data_panel_message_handler: DataPanelMessageHandler,
+	#[serde(skip)]
+	pub variables: VariableMessageHandler,
 
 	// ============================================
 	// Fields that are saved in the document format
@@ -225,11 +228,12 @@ impl Default for DocumentMessageHandler {
 			overlays_message_handler: OverlaysMessageHandler::default(),
 			inspector_message_handler: InspectorMessageHandler::default(),
 			data_panel_message_handler: DataPanelMessageHandler::default(),
+			resources: ResourceMessageHandler::default(),
+			variables: VariableMessageHandler::default(),
 			// ============================================
 			// Fields that are saved in the document format
 			// ============================================
 			network_interface: default_document_network_interface(),
-			resources: ResourceMessageHandler::default(),
 			collapsed: CollapsedLayers::default(),
 			inspector_collapsed_sections: Vec::new(),
 			inspector_expanded_input_chains: Vec::new(),
@@ -281,6 +285,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			data_panel_open,
 			layers_panel_open,
 			inspector_open,
+			palette_open,
 			resource_storage,
 			fonts,
 		} = context;
@@ -377,6 +382,13 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::Resource(message) => {
 				let context = ResourceMessageContext { document_id, fonts, resource_storage };
 				self.resources.process_message(message, responses, context);
+			}
+			DocumentMessage::Variable(message) => {
+				let context = VariableMessageContext {
+					network_interface: &mut self.network_interface,
+					palette_open,
+				};
+				self.variables.process_message(message, responses, context);
 			}
 			DocumentMessage::AlignSelectedLayers { axis, aggregate } => {
 				let axis = match axis {
@@ -1185,6 +1197,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				responses.add(OverlaysMessage::Draw);
 				responses.add(EventMessage::SelectionChanged);
+				responses.add(PaletteMessage::Refresh);
 			}
 			DocumentMessage::RenameDocument { new_name } => {
 				let new_name = new_name.trim().to_string();
@@ -1558,6 +1571,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					PanelType::Layers => self.selection_network_path = vec![],
 					_ => {}
 				}
+				responses.add(PaletteMessage::Refresh);
 				responses.add(InspectorMessage::Refresh);
 				responses.add(NodeGraphMessage::UpdateLayerPanel);
 				if self.graph_view_overlay_open && self.selection_network_path != selection_network_path {
@@ -1995,6 +2009,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				responses.add(OverlaysMessage::Draw);
 				responses.add(EventMessage::SelectionChanged);
+				responses.add(PaletteMessage::Refresh);
 			}
 			DocumentMessage::UngroupSelectedLayers => {
 				if !self.selection_network_path.is_empty() {
@@ -3195,6 +3210,7 @@ impl DocumentMessageHandler {
 		responses.add(DocumentMessage::DocumentStructureChanged);
 		responses.add(OverlaysMessage::Draw);
 		responses.add(EventMessage::SelectionChanged);
+		responses.add(PaletteMessage::Refresh);
 	}
 
 	fn apply_history_line_change(&mut self, document_id: DocumentId, rev: Rev, change: LineChange, byte_store: &dyn ResourceStorage, responses: &mut VecDeque<Message>) {
@@ -3209,6 +3225,7 @@ impl DocumentMessageHandler {
 		responses.add(PortfolioMessage::AutoSaveDocument { document_id });
 		responses.add(OverlaysMessage::Draw);
 		responses.add(EventMessage::SelectionChanged);
+		responses.add(PaletteMessage::Refresh);
 	}
 
 	/// Swaps in `snapshot`, keeping the current view, and returns the interface it replaced.
@@ -3243,7 +3260,11 @@ impl DocumentMessageHandler {
 	}
 
 	pub fn current_hash(&self) -> u64 {
-		self.network_interface.document_network().current_hash()
+		use graphene_std::CacheHash;
+		let mut hasher = std::hash::DefaultHasher::new();
+		self.network_interface.document_network().current_hash().cache_hash(&mut hasher);
+		self.network_interface.variables().cache_hash(&mut hasher);
+		std::hash::Hasher::finish(&hasher)
 	}
 
 	pub fn is_auto_saved(&self) -> bool {

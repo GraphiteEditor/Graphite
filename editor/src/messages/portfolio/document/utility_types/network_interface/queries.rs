@@ -129,6 +129,7 @@ impl NodeNetworkInterface {
 
 		let mut hasher = std::hash::DefaultHasher::new();
 		(self.network.current_hash(), self.previewed_nodes(), layers_hash).hash(&mut hasher);
+		graphene_std::CacheHash::cache_hash(self.variables(), &mut hasher);
 		hasher.finish()
 	}
 
@@ -1166,6 +1167,34 @@ impl NodeNetworkInterface {
 	pub fn is_node_upstream_of_another_by_horizontal_flow(&self, node: NodeId, network_path: &[NodeId], potentially_upstream_node: NodeId) -> bool {
 		self.upstream_flow_back_from_nodes(vec![node], network_path, FlowType::HorizontalFlow)
 			.any(|id| id == potentially_upstream_node)
+	}
+
+	pub fn variables(&self) -> &VariableValues {
+		&self.variables
+	}
+
+	/// Iterate through all inputs in the graph and all nested definitions including inputs form nodes and direct exports from nodes
+	pub fn all_inputs(&self) -> impl Iterator<Item = (NetworkLocation, InputConnector, &NodeInput)> {
+		let root = self.document_network();
+		let locations = root.definitions.keys().copied().map(Some).chain([None]);
+		let networks = locations.filter_map(|location| root.located_network(location).map(|network| (location, network)));
+		let node_inputs = networks.clone().flat_map(|(location, network)| {
+			network.nodes.iter().flat_map(move |(&node_id, node)| {
+				let with_connectors = node.inputs.iter().enumerate().map(move |(index, input)| (InputConnector::node_at_index(node_id, index), input));
+				with_connectors.map(move |(connector, input)| (location, connector, input))
+			})
+		});
+
+		let network_exports = networks.flat_map(|(location, network)| network.exports.iter().enumerate().map(move |(index, input)| (location, InputConnector::Export(index), input)));
+
+		network_exports.chain(node_inputs)
+	}
+
+	/// Find only inputs referencing a variable
+	pub fn inputs_referencing_variable(&self, variable_id: VariableId) -> impl Iterator<Item = (NetworkLocation, InputConnector)> {
+		self.all_inputs()
+			.filter(move |(_, _, input)| input.as_value() == Some(&TaggedValue::Variable(variable_id)))
+			.map(|(location, connector, _)| (location, connector))
 	}
 
 	pub fn from_old_network(old_network: OldNodeNetwork) -> Self {

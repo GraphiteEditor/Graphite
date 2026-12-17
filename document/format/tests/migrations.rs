@@ -12,6 +12,7 @@ use graph_craft::{ProtoNodeIdentifier, concrete};
 use graphene_resource::ResourceRegistry;
 use migration_core::rename;
 use migration_formats as _;
+use variable_types::VariableValues;
 
 rename!("test_nodes::FadeNode"@1 => "test_nodes::OpacityNode"@2);
 
@@ -41,7 +42,8 @@ fn implementations(gdd: &GddV1) -> Vec<Implementation> {
 fn opening_migrates_nodes_and_persists_the_result() {
 	block_on(async {
 		let mut gdd = create();
-		gdd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &HashMapResourceStorage::new())
+		let network = network_of(&[(1, "test_nodes::FadeNode")]);
+		gdd.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &HashMapResourceStorage::new())
 			.unwrap();
 		let (working, layout) = gdd.into_storage();
 
@@ -67,10 +69,10 @@ fn undo_and_redo_cross_migrated_history() {
 	block_on(async {
 		let store = HashMapResourceStorage::new();
 		let mut gdd = create();
-		gdd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &store)
+		gdd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &store)
 			.unwrap();
-		gdd.commit_from_runtime(&network_of(&[(1, "test_nodes::FadeNode"), (2, "test_nodes::FadeNode")]), &NoMetadata, &ResourceRegistry::new(), &store)
-			.unwrap();
+		let network = network_of(&[(1, "test_nodes::FadeNode"), (2, "test_nodes::FadeNode")]);
+		gdd.commit_from_runtime(&network, &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &store).unwrap();
 		gdd.undo().unwrap();
 		let (working, layout) = gdd.into_storage();
 

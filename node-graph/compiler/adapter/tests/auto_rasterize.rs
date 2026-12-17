@@ -59,6 +59,7 @@ fn inject_host_values(store: &mut Store) {
 	let host_values = [
 		("editor-api", TaggedValue::EditorApi(Arc::new(PlatformEditorApi::default()))),
 		("runtime", TaggedValue::Runtime(runtime)),
+		("variables", TaggedValue::ResolvedVariables(Default::default())),
 	];
 	for (key, value) in host_values {
 		store

@@ -2,18 +2,19 @@ use std::collections::HashMap;
 
 use core_types::Context;
 use core_types::registry::NODE_METADATA;
-use core_types::uuid::NodeId as RuntimeNodeId;
+use core_types::uuid::{NodeId as RuntimeNodeId, VariableId as RuntimeVariableId};
 use graph_craft::concrete;
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NetworkId as RuntimeNetworkId, NetworkLocation, NodeInput as GraphCraftNodeInput, NodeNetwork};
 use serde::Serialize;
+use variable_types::{PaletteEntry as RuntimeVariablePalette, PaletteId as RuntimePaletteId, VariableEntry as RuntimeVariableEntry, VariableValues as RuntimeVariableValues};
 
 use crate::attr::*;
 use crate::blob::BlobBytes;
 use crate::metadata_source::{NoMetadata, NodeMetadataSource};
 use crate::{
-	ExportSlot, Implementation, InputSlot, Network, NetworkId, Node, NodeId, NodeInput, PeerId, ProtoNode, ROOT_NETWORK, Registry, ResourceHash, ResourceId, TimeStamp, Value, ValueError, from_value,
-	to_value,
+	ExportSlot, Implementation, InputSlot, Network, NetworkId, Node, NodeId, NodeInput, PaletteId, PeerId, ProtoNode, ROOT_NETWORK, Registry, ResourceHash, ResourceId, TimeStamp, Value, ValueError,
+	VariableEntry, VariableId, VariablePaletteEntry, from_value, to_value,
 };
 
 fn map_serialization_error(key: &str) -> impl FnOnce(ValueError) -> ConversionError + '_ {
@@ -32,6 +33,14 @@ pub fn storage_location_id(location: NetworkLocation) -> NetworkId {
 /// The storage `NodeId` of a runtime node, which carries the same number since runtime node IDs are unique across the document.
 pub fn storage_node_id(id: RuntimeNodeId) -> NodeId {
 	NodeId(id.0)
+}
+
+pub fn storage_variable_id(id: RuntimeVariableId) -> VariableId {
+	VariableId(id.0)
+}
+
+pub fn storage_variable_palette_id(id: RuntimePaletteId) -> PaletteId {
+	PaletteId(id.0)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -56,7 +65,9 @@ impl TryFrom<&NodeNetwork> for Registry {
 	/// Test/utility entry point: scopes IDs under `PeerId(0)`. Real editor conversions go through
 	/// `from_runtime_with_metadata` and pass the document's actual peer.
 	fn try_from(node_network: &NodeNetwork) -> Result<Self, Self::Error> {
-		Registry::from_runtime_with_metadata(node_network, &NoMetadata, &graphene_resource::ResourceRegistry::new(), PeerId(0))
+		let resources = graphene_resource::ResourceRegistry::new();
+		let variables = variable_types::VariableValues::default();
+		Registry::from_runtime_with_metadata(node_network, &NoMetadata, &resources, &variables, PeerId(0))
 	}
 }
 
@@ -121,8 +132,14 @@ impl Registry {
 	/// Convenience wrapper returning only the registry (declaration bytes discarded). For callers
 	/// that don't persist a byte store — e.g. the graph-only `TryFrom` and value-comparison tests.
 	/// Large values stay inline, so the registry converts back without blob bytes.
-	pub fn from_runtime_with_metadata<M: NodeMetadataSource>(node_network: &NodeNetwork, metadata: &M, resources: &graphene_resource::ResourceRegistry, peer: PeerId) -> Result<Self, ConversionError> {
-		Ok(Self::convert_from_runtime_inline(node_network, metadata, resources, peer)?.registry)
+	pub fn from_runtime_with_metadata<M: NodeMetadataSource>(
+		node_network: &NodeNetwork,
+		metadata: &M,
+		resources: &graphene_resource::ResourceRegistry,
+		variables: &RuntimeVariableValues,
+		peer: PeerId,
+	) -> Result<Self, ConversionError> {
+		Ok(Self::convert_from_runtime_inline(node_network, metadata, resources, variables, peer)?.registry)
 	}
 
 	/// Full conversion: returns the registry and the extracted declaration bytes for the caller to
@@ -131,9 +148,10 @@ impl Registry {
 		node_network: &NodeNetwork,
 		metadata: &M,
 		resources: &graphene_resource::ResourceRegistry,
+		variables: &RuntimeVariableValues,
 		peer: PeerId,
 	) -> Result<RuntimeConversion, ConversionError> {
-		let mut conversion = Self::convert_from_runtime_inline(node_network, metadata, resources, peer)?;
+		let mut conversion = Self::convert_from_runtime_inline(node_network, metadata, resources, variables, peer)?;
 		conversion.registry.move_values_into_blobs(&mut conversion.blob_bytes);
 		Ok(conversion)
 	}
@@ -143,6 +161,7 @@ impl Registry {
 		node_network: &NodeNetwork,
 		metadata: &M,
 		resources: &graphene_resource::ResourceRegistry,
+		variables: &RuntimeVariableValues,
 		peer: PeerId,
 	) -> Result<RuntimeConversion, ConversionError> {
 		let mut registry = Registry::default();
@@ -179,6 +198,8 @@ impl Registry {
 		// separately by `convert_network` and are always referenced, so they're unaffected by this filter.
 		let referenced = collect_referenced_resources(node_network, &reachable);
 		convert_resources(resources, &referenced, peer, &mut registry)?;
+
+		convert_variables(variables, &mut registry)?;
 
 		Ok(RuntimeConversion {
 			registry,
@@ -642,6 +663,48 @@ pub fn value_resource_ref(input: &NodeInput) -> Option<ResourceId> {
 		},
 		_ => None,
 	}
+}
+
+fn set_optional_attribute(attributes: &mut crate::Attributes, key: &str, value: Option<&impl serde::Serialize>) -> Result<(), ConversionError> {
+	let Some(value) = value else { return Ok(()) };
+	let timestamp = TimeStamp::ORIGIN;
+	attributes.set_serialized(key, value, timestamp).map_err(map_serialization_error(key))
+}
+
+fn convert_variables(variables: &RuntimeVariableValues, registry: &mut Registry) -> Result<(), ConversionError> {
+	for (&runtime_variable_id, variable) in &variables.variables {
+		registry.variables.insert(storage_variable_id(runtime_variable_id), convert_variable(variable)?);
+	}
+
+	for (&runtime_variable_id, palette) in &variables.palettes {
+		registry.variable_palettes.insert(storage_variable_palette_id(runtime_variable_id), convert_variable_palette(palette)?);
+	}
+
+	Ok(())
+}
+
+pub fn convert_variable(variable: &RuntimeVariableEntry) -> Result<VariableEntry, ConversionError> {
+	let RuntimeVariableEntry { value, name, position, palette } = variable;
+	let mut attributes = crate::Attributes::new();
+	set_optional_attribute(&mut attributes, variable::NAME, name.as_ref())?;
+	set_optional_attribute(&mut attributes, variable::POSITION, position.as_ref())?;
+	set_optional_attribute(&mut attributes, variable::PALETTE, palette.as_ref())?;
+	Ok(VariableEntry {
+		presence: TimeStamp::ORIGIN,
+		value_timestamp: TimeStamp::ORIGIN,
+		value: to_value(&*value).map_err(|e| ConversionError::SerializationError(format!("{e:?}")))?,
+		attributes,
+	})
+}
+
+pub fn convert_variable_palette(palette: &RuntimeVariablePalette) -> Result<VariablePaletteEntry, ConversionError> {
+	let RuntimeVariablePalette { name, description, columns, position } = palette;
+	let mut attributes = crate::Attributes::new();
+	set_optional_attribute(&mut attributes, variable_palette::NAME, name.as_ref())?;
+	set_optional_attribute(&mut attributes, variable_palette::DESCRIPTION, description.as_ref())?;
+	set_optional_attribute(&mut attributes, variable_palette::COLUMNS, columns.as_ref())?;
+	set_optional_attribute(&mut attributes, variable_palette::POSITION, position.as_ref())?;
+	Ok(VariablePaletteEntry { attributes })
 }
 
 #[cfg(test)]

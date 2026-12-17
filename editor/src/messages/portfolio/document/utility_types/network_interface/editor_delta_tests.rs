@@ -23,6 +23,7 @@ fn convert(editor: &EditorTestUtils) -> Registry {
 		document.network_interface.document_network(),
 		&StorageMetadataView::new(&document.network_interface),
 		&document.resources.registry,
+		document.network_interface.variables(),
 		PEER,
 	)
 	.expect("conversion should succeed")
@@ -692,6 +693,7 @@ fn conversion(editor: &EditorTestUtils) -> document_graph_storage::RuntimeConver
 		document.network_interface.document_network(),
 		&StorageMetadataView::new(&document.network_interface),
 		&document.resources.registry,
+		&document.network_interface.variables(),
 		PEER,
 	)
 	.expect("conversion should succeed")
@@ -768,7 +770,9 @@ async fn assert_remote_reconcile_reproduces(edit: impl FnOnce(&mut EditorTestUti
 	};
 	assert_eq!(catalog_interfaces(&mirror), catalog_interfaces(edited), "reconciling did not restore the catalog interfaces");
 
-	let converted = Registry::convert_from_runtime(mirror.document_network(), &StorageMetadataView::new(&mirror), &editor.active_document().resources.registry, PEER)
+	let resources = &editor.active_document().resources.registry;
+	let variables = editor.active_document().network_interface.variables();
+	let converted = Registry::convert_from_runtime(mirror.document_network(), &StorageMetadataView::new(&mirror), resources, variables, PEER)
 		.expect("the reconciled interface converts")
 		.registry;
 	assert!(

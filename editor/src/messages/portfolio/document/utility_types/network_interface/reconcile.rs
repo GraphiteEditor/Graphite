@@ -73,6 +73,13 @@ impl NodeNetworkInterface {
 		}
 		self.remove_unreached_networks(&projection, &mut reconciled);
 
+		if touched.variables || touched.variable_palettes {
+			match registry.to_variable_values() {
+				Ok(variables) => self.variables = variables,
+				Err(error) => error!("Could not convert variables: {error}"),
+			};
+		}
+
 		Ok(reconciled)
 	}
 

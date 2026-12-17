@@ -360,5 +360,9 @@ const EXPECTED: &[&str] = &[
 
 #[test]
 fn preprocessing_emits_the_recorded_operations() {
-	assert_eq!(recorded_operations(), EXPECTED);
+	// Arc has a different type name with some versions of rustc
+	let arc = std::any::type_name::<std::sync::Arc<()>>().strip_suffix("<()>").unwrap();
+	let expected_reformatted: Vec<_> = EXPECTED.iter().map(|line| line.replace("alloc::sync::Arc", arc)).collect();
+
+	assert_eq!(recorded_operations(), expected_reformatted);
 }

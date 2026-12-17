@@ -34,15 +34,18 @@ mod types;
 mod validation;
 mod view;
 
-pub use editor_delta::{EditorDelta, NetworkMetadataChange, NodeMetadataChange};
+pub use editor_delta::{EditorDelta, NetworkMetadataChange, NodeMetadataChange, VariableChange, VariablePaletteChange};
 pub use graph_ui::geometry::{Part, PartTarget};
 pub use layout_pass::NetworkLayout;
 pub use reconcile::{ReconcileError, Reconciled};
 use store::Guarded;
 pub use store::NodeLocator;
+pub(crate) use store::{VariableMut, VariablePaletteMut};
 pub use structure::vector_outline_targets;
 pub use template::*;
 pub use types::*;
+use variable_types::VariableValues;
+pub use variable_types::{PaletteEntry, PaletteId, VariableEntry, VariableId};
 pub use view::{NetworkError, NetworkView};
 
 use super::document_metadata::{DocumentMetadata, LayerNodeIdentifier, NodeRelations};
@@ -120,6 +123,9 @@ pub struct NodeNetworkInterface {
 	/// The table entries the last paste carried, under the IDs they take here, added once a node names one.
 	#[serde(skip)]
 	carried_definitions: HashMap<NetworkId, CopiedDefinition>,
+	/// Values of variables
+	#[serde(default)]
+	variables: VariableValues,
 }
 
 impl Clone for NodeNetworkInterface {
@@ -136,6 +142,7 @@ impl Clone for NodeNetworkInterface {
 			transaction_edited_nodes_changed: false,
 			dots_that_lost_a_wire: HashMap::new(),
 			carried_definitions: HashMap::new(),
+			variables: self.variables.clone(),
 		}
 	}
 }

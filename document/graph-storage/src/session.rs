@@ -3,8 +3,8 @@ use crate::NodeMetadataSource;
 #[cfg(any(feature = "conversion", test))]
 use crate::from_runtime;
 use crate::{
-	ApplyMode, Attributes, BlobHash, Delta, Document, History, HotOp, HotOpId, HotSequence, Implementation, LamportClock, NetworkId, NodeId, PeerId, Registry, RegistryDelta, RegistryTarget,
-	ResourceEntry, RetiredMarks, Rev, TimeStamp, Touched, UserId, Value, to_value,
+	ApplyMode, Attributes, BlobHash, Delta, Document, History, HotOp, HotOpId, HotSequence, Implementation, LamportClock, NetworkId, NodeId, PaletteId, PeerId, Registry, RegistryDelta,
+	RegistryTarget, ResourceEntry, RetiredMarks, Rev, TimeStamp, Touched, UserId, Value, VariableId, to_value,
 };
 use graphene_resource::{ResourceHash, ResourceId};
 use serde::{Deserialize, Serialize};
@@ -111,8 +111,9 @@ impl Session {
 		network: &graph_craft::document::NodeNetwork,
 		metadata: &M,
 		resources: &graphene_resource::ResourceRegistry,
+		variables: &variable_types::VariableValues,
 	) -> Result<(Vec<HotOp>, from_runtime::RuntimeConversion), CommitError> {
-		let conversion = Registry::convert_from_runtime(network, metadata, resources, self.document.peer)?;
+		let conversion = Registry::convert_from_runtime(network, metadata, resources, variables, self.document.peer)?;
 		let ops = self.runtime_diff(&conversion.registry);
 		let hot_ops = self.stage_runtime_diff(ops, conversion.registry.clone())?;
 		Ok((hot_ops, conversion))
@@ -142,7 +143,9 @@ impl Session {
 	/// It depends only on the network structure, not on resources or declarations.
 	#[cfg(any(feature = "conversion", test))]
 	pub fn network_ids<M: NodeMetadataSource>(&self, network: &graph_craft::document::NodeNetwork, metadata: &M) -> Result<HashMap<graph_craft::document::NetworkLocation, NetworkId>, CommitError> {
-		let conversion = Registry::convert_from_runtime_inline(network, metadata, &graphene_resource::ResourceRegistry::new(), self.document.peer)?;
+		let resources = graphene_resource::ResourceRegistry::new();
+		let variables = variable_types::VariableValues::default();
+		let conversion = Registry::convert_from_runtime_inline(network, metadata, &resources, &variables, self.document.peer)?;
 		Ok(conversion.network_ids)
 	}
 
@@ -1557,6 +1560,10 @@ pub enum CrdtError {
 	TargetNodeDoesNotExist(NodeId),
 	#[error("Network {0} does not exist")]
 	NetworkDoesNotExist(NetworkId),
+	#[error("Variable {0} does not exist")]
+	VariableDoesNotExist(VariableId),
+	#[error("Variable palette {0} does not exist")]
+	VariablePaletteDoesNotExist(PaletteId),
 	#[error("Input index {0} out of bounds")]
 	InputIndexOutOfBounds(usize),
 	#[error("Export slot index {0} out of bounds")]
@@ -1619,6 +1626,9 @@ enum FieldKey {
 	ResourceHash(ResourceId),
 	Source(ResourceId, crate::SourceKey),
 	DocumentAttribute(String),
+	VariableValue(VariableId),
+	VariableAttribute(VariableId, String),
+	PaletteAttribute(PaletteId, String),
 }
 
 /// The field a write lands on, `None` for an op that is not a plain field write.
@@ -1634,6 +1644,9 @@ fn field_of(op: &RegistryDelta) -> Option<FieldKey> {
 		RegistryDelta::SetResourceHash { id, .. } => FieldKey::ResourceHash(*id),
 		RegistryDelta::AddSource { id, key, .. } | RegistryDelta::RemoveSource { id, key } => FieldKey::Source(*id, *key),
 		RegistryDelta::ChangeDocumentAttribute { delta } => FieldKey::DocumentAttribute(delta.key.clone()),
+		RegistryDelta::SetVariableValue { id, .. } => FieldKey::VariableValue(*id),
+		RegistryDelta::ChangeVariableAttribute { id, delta } => FieldKey::VariableAttribute(*id, delta.key.clone()),
+		RegistryDelta::ChangeVariablePaletteAttribute { id, delta } => FieldKey::PaletteAttribute(*id, delta.key.clone()),
 		_ => return None,
 	})
 }

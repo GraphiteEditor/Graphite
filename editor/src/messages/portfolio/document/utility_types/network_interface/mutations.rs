@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use super::*;
 
 // Public mutable methods
@@ -1395,6 +1397,57 @@ impl NodeNetworkInterface {
 		if let Some(mut network) = self.network_view_mut(network_path) {
 			network.set_previewing(previewing);
 		}
+	}
+
+	pub fn add_variable(&mut self, id: VariableId, variable: VariableEntry) {
+		match self.variables.variables.entry(id) {
+			Entry::Occupied(_) => {
+				warn!("Attempt to add variable that already exists {id:?}");
+				return;
+			}
+			Entry::Vacant(entry) => entry.insert(variable.clone()),
+		};
+		self.deltas.push(EditorDelta::AddVariable { id, entry: variable });
+		self.transaction_modified();
+	}
+
+	pub fn remove_variable(&mut self, id: VariableId) {
+		let Some(value) = self.variables.remove_variable(id) else {
+			warn!("Attempt to delete non-existant variable {id:?}");
+			return;
+		};
+		debug_assert!(value != TaggedValue::Variable(id), "no recursive variable definitions");
+		let inputs: Vec<_> = self.inputs_referencing_variable(id).collect();
+		for (location, input_connector) in inputs {
+			self.set_input_slot_at(&input_connector, location, NodeInput::value(value.clone(), false));
+		}
+		self.deltas.push(EditorDelta::RemoveVariable { id });
+		self.transaction_modified();
+	}
+
+	pub fn add_variable_palette(&mut self, id: PaletteId, palette: PaletteEntry) {
+		match self.variables.palettes.entry(id) {
+			Entry::Occupied(_) => {
+				warn!("Attempt to add variable palette that already exists {id:?}");
+				return;
+			}
+			Entry::Vacant(entry) => entry.insert(palette.clone()),
+		};
+		self.deltas.push(EditorDelta::AddPalette { id, entry: palette });
+		self.transaction_modified();
+	}
+
+	pub fn remove_variable_palette(&mut self, id: PaletteId) {
+		if self.variables.palettes.remove(&id).is_none() {
+			warn!("Attempt to delete non-existant variable palette {id:?}");
+			return;
+		}
+		let dead_variables: Vec<_> = self.variables.variables.iter().filter(|(_, entry)| entry.palette == Some(id)).map(|(&id, _)| id).collect();
+		for variable in dead_variables {
+			self.remove_variable(variable);
+		}
+		self.deltas.push(EditorDelta::RemovePalette { id });
+		self.transaction_modified();
 	}
 
 	// TODO: Eventually remove this document upgrade code

@@ -24,6 +24,7 @@ use rustc_hash::FxHasher;
 use std::hash::Hasher;
 use std::path::Path;
 use std::sync::Arc;
+use variable_nodes::ResolvedVariables;
 
 const DOCUMENT: DocumentId = DocumentId(0);
 
@@ -83,11 +84,12 @@ impl Host {
 		}
 	}
 
-	fn values(&self) -> [(&'static str, TaggedValue); 3] {
+	fn values(&self) -> [(&'static str, TaggedValue); 4] {
 		[
 			("editor-api", TaggedValue::EditorApi(Arc::clone(&self.editor_api))),
 			("runtime", TaggedValue::Runtime(self.runtime.clone())),
 			("resources", TaggedValue::ResourceTable(ResourceTable::default())),
+			("variables", TaggedValue::ResolvedVariables(Default::default())),
 		]
 	}
 }
@@ -108,7 +110,7 @@ fn context() -> Context<'static> {
 }
 
 fn old_outcome(document: NodeNetwork, host: &Host, preprocessor: &Preprocessor) -> Result<Outcome, String> {
-	let mut network = wrap_network_in_scope(document, Arc::clone(&host.editor_api), host.runtime.clone());
+	let mut network = wrap_network_in_scope(document, Arc::clone(&host.editor_api), host.runtime.clone(), ResolvedVariables::default());
 	preprocessor.preprocess(&mut network, &|_| None).map_err(|error| error.to_string())?;
 	let proto_network = Compiler {}.compile_single(network).map_err(|error| error.to_string())?.network;
 

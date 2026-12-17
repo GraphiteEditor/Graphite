@@ -18,6 +18,7 @@ use graphene_workspace::{Workspace, WorkspaceSnapshot};
 use interpreted_executor::dynamic_executor::{NodeTypes, ResolvedDocumentNodeTypesDelta};
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Weak};
+use variable_nodes::ResolvedVariables;
 
 const HOST: DocumentId = DocumentId(0);
 
@@ -26,11 +27,12 @@ pub struct HostValues {
 	pub editor_api: Arc<PlatformEditorApi>,
 	pub runtime: RuntimeHandle,
 	pub resources: ResourceTable,
+	pub variables: ResolvedVariables,
 }
 
 impl HostValues {
 	fn same_as(&self, other: &Self) -> bool {
-		Arc::ptr_eq(&self.editor_api, &other.editor_api) && self.runtime == other.runtime && self.resources == other.resources
+		Arc::ptr_eq(&self.editor_api, &other.editor_api) && self.runtime == other.runtime && self.resources == other.resources && self.variables == other.variables
 	}
 }
 
@@ -143,6 +145,7 @@ impl GraphRuntime {
 			("editor-api", TaggedValue::EditorApi(host.editor_api)),
 			("runtime", TaggedValue::Runtime(host.runtime)),
 			("resources", TaggedValue::ResourceTable(host.resources)),
+			("variables", TaggedValue::ResolvedVariables(host.variables)),
 		];
 		self.workspace.edit_document(HOST, |sink| {
 			values

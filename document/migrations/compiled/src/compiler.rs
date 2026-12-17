@@ -60,7 +60,7 @@ impl MigrationHost for CompilerHost {
 
 		// A state that doesn't convert answers nothing, so each migration asking takes its fallback.
 		// Node migrations only see states with resolved blobs, so no blobs are needed.
-		let (mut inlined, _, _) = state.to_runtime_with_full_metadata(&declarations, &BlobBytes::new()).ok()?;
+		let (mut inlined, _, _, _) = state.to_runtime_with_full_metadata(&declarations, &BlobBytes::new()).ok()?;
 		inlined.inline_definitions().ok()?;
 
 		Some(Box::new(StateCompiler {

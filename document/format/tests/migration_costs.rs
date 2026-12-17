@@ -13,6 +13,7 @@ use graphene_resource::{LoadResource, ResourceFuture, ResourceHash, ResourceRegi
 use migration_core::{Compiler, DeclarationResolver, MigrationHost, Node, Target, ValueType, decl, migration};
 use migration_formats as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use variable_types::VariableValues;
 
 struct IsVector;
 
@@ -104,7 +105,8 @@ fn stored(nodes: &[(u64, &'static str)]) -> AnyContainer {
 /// A document whose declaration bytes went to `store`, as the editor sends them to its global cache.
 fn stored_with_bytes_in(nodes: &[(u64, &'static str)], store: &HashMapResourceStorage) -> AnyContainer {
 	let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(7), UserId(7), 1, "editor".into(), "std".into()).unwrap();
-	gdd.commit_from_runtime(&network_of(nodes), &NoMetadata, &ResourceRegistry::new(), store).unwrap();
+	gdd.commit_from_runtime(&network_of(nodes), &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), store)
+		.unwrap();
 	gdd.into_storage().0
 }
 
@@ -156,7 +158,7 @@ fn declarations_come_from_the_container_when_the_cache_lacks_them() {
 
 		// An archive carries its declarations in the container, which a device's cache hasn't seen yet
 		let mut gdd = GddV1::create_in(AnyContainer::Memory(MemoryBackend::new()), GddV1Layout, PeerId(7), UserId(7), 1, "editor".into(), "std".into()).unwrap();
-		gdd.commit_from_runtime(&network_of(&nodes), &NoMetadata, &ResourceRegistry::new(), &HashMapResourceStorage::new())
+		gdd.commit_from_runtime(&network_of(&nodes), &NoMetadata, &ResourceRegistry::new(), &VariableValues::default(), &HashMapResourceStorage::new())
 			.unwrap();
 		for (_, identifier) in nodes {
 			gdd.store(&EncodedDeclaration::new(identifier.to_string(), 1).unwrap().bytes);

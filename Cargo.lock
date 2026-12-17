@@ -1726,6 +1726,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "variable-types",
 ]
 
 [[package]]
@@ -1743,6 +1744,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "variable-types",
 ]
 
 [[package]]
@@ -2531,6 +2533,7 @@ dependencies = [
  "tokio",
  "tsify",
  "url",
+ "variable-nodes",
  "vector-nodes",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2722,6 +2725,7 @@ dependencies = [
  "preprocessor",
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
+ "variable-nodes",
 ]
 
 [[package]]
@@ -2815,6 +2819,7 @@ dependencies = [
  "tokio",
  "transform-nodes",
  "url",
+ "variable-types",
  "vector-nodes",
  "vector-types",
  "vectorize-nodes",
@@ -3052,6 +3057,7 @@ dependencies = [
  "tsify",
  "url",
  "usvg",
+ "variable-types",
  "vello_gpu",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4399,6 +4405,7 @@ dependencies = [
  "migration-runner",
  "preprocessor",
  "serde",
+ "variable-types",
 ]
 
 [[package]]
@@ -8159,6 +8166,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "variable-nodes"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "dyn-any",
+ "graphene-hash",
+ "node-macro",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "variable-types"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "dyn-any",
+ "glam",
+ "graph-craft",
+ "graphene-hash",
+ "roxmltree 0.21.2",
+ "rustc-hash 2.1.3",
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+ "variable-nodes",
+ "zip",
+]
+
+[[package]]
 name = "vector-nodes"
 version = "0.0.0"
 dependencies = [
@@ -9712,6 +9749,7 @@ dependencies = [
  "nix",
  "typed-path",
  "windows-sys 0.61.2",
+ "zopfli",
 ]
 
 [[package]]
@@ -9725,6 +9763,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f05cd8797d63865425ff89b5c4a48804f35ba0ce8d125800027ad6017d2b5249"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-core"

@@ -604,3 +604,73 @@ impl NetworkMut<'_> {
 		changed
 	}
 }
+
+pub(crate) struct VariableMut<'a> {
+	id: VariableId,
+	variable: &'a mut VariableEntry,
+	deltas: &'a mut DeltaLog,
+}
+
+impl<'a> VariableMut<'a> {
+	pub(super) fn new(id: VariableId, variable: &'a mut VariableEntry, deltas: &'a mut DeltaLog) -> Self {
+		Self { id, variable, deltas }
+	}
+}
+
+impl VariableMut<'_> {
+	fn emit(&mut self, change: VariableChange) {
+		self.deltas.push(EditorDelta::Variable { id: self.id, change })
+	}
+
+	pub(crate) fn set_value(&mut self, value: TaggedValue) {
+		self.variable.value = value.clone();
+		self.emit(VariableChange::Value(Box::new(value)));
+	}
+
+	pub(crate) fn set_name(&mut self, name: Option<String>) {
+		self.variable.name = name.clone();
+		self.emit(VariableChange::Name(name));
+	}
+
+	pub(crate) fn set_position(&mut self, position: Option<u64>) {
+		self.variable.position = position;
+		self.emit(VariableChange::Position(position));
+	}
+}
+
+pub(crate) struct VariablePaletteMut<'a> {
+	id: PaletteId,
+	palette: &'a mut PaletteEntry,
+	deltas: &'a mut DeltaLog,
+}
+
+impl<'a> VariablePaletteMut<'a> {
+	pub(super) fn new(id: PaletteId, palette: &'a mut PaletteEntry, deltas: &'a mut DeltaLog) -> Self {
+		Self { id, palette, deltas }
+	}
+}
+
+impl VariablePaletteMut<'_> {
+	fn emit(&mut self, change: VariablePaletteChange) {
+		self.deltas.push(EditorDelta::VariablePalette { id: self.id, change })
+	}
+	pub(crate) fn set_name(&mut self, name: Option<String>) {
+		self.palette.name = name.clone();
+		self.emit(VariablePaletteChange::Name(name));
+	}
+
+	pub(crate) fn set_description(&mut self, description: Option<String>) {
+		self.palette.description = description.clone();
+		self.emit(VariablePaletteChange::Description(description));
+	}
+
+	pub(crate) fn set_columns(&mut self, columns: Option<u64>) {
+		self.palette.columns = columns.clone();
+		self.emit(VariablePaletteChange::Columns(columns));
+	}
+
+	pub(crate) fn set_position(&mut self, position: Option<u64>) {
+		self.palette.position = position;
+		self.emit(VariablePaletteChange::Position(position));
+	}
+}

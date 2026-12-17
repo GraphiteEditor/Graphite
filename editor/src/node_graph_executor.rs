@@ -28,6 +28,7 @@ use interpreted_executor::layer_paths::layer_content;
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use variable_types::ResolvedVariables;
 
 mod observations;
 #[cfg(test)]
@@ -231,7 +232,15 @@ impl NodeGraphExecutor {
 		execution_id
 	}
 
-	fn queue_export(&mut self, network: NodeNetwork, overlay: DocumentOverlay, resources: ResourceRegistry, render_config: RenderConfig, target: ExportTarget) -> Result<(), String> {
+	fn queue_export(
+		&mut self,
+		network: NodeNetwork,
+		overlay: DocumentOverlay,
+		resources: ResourceRegistry,
+		render_config: RenderConfig,
+		variables: ResolvedVariables,
+		target: ExportTarget,
+	) -> Result<(), String> {
 		let id = self.current_export_id;
 		self.current_export_id += 1;
 		let request = GraphRuntimeRequest::Export {
@@ -240,6 +249,7 @@ impl NodeGraphExecutor {
 			network,
 			overlay,
 			resources,
+			variables,
 		};
 		self.sender.send(request).map_err(|e| e.to_string())?;
 		self.exports.insert(id, target);
@@ -287,8 +297,9 @@ impl NodeGraphExecutor {
 		let interface = &document.network_interface;
 		let nested_previews: Vec<_> = interface.previewed_nodes().into_iter().filter(|(network_path, _)| !network_path.is_empty()).collect();
 		let overlay = document_overlay(&nested_previews, &interface.layer_paths());
+		let variables = interface.variables().raw_values();
 
-		match self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::Clipboard(id)) {
+		match self.queue_export(network, overlay, document.resources.registry.clone(), render_config, variables, ExportTarget::Clipboard(id)) {
 			Ok(()) => Message::NoOp,
 			Err(_) => no_svg,
 		}
@@ -348,12 +359,14 @@ impl NodeGraphExecutor {
 			self.node_graph_document = Some(document_id);
 
 			let resources = document.resources.registry.clone();
+			let variables = document.network_interface.variables().raw_values();
 
 			self.sender
 				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 					source,
 					overlay,
 					resources,
+					variables,
 					thumbnails,
 					observations: self.observations(&document.network_interface),
 				}))
@@ -539,8 +552,9 @@ impl NodeGraphExecutor {
 
 		let interface = &document.network_interface;
 		let overlay = document_overlay(&interface.previewed_nodes(), &interface.layer_paths());
+		let variables = interface.variables().raw_values();
 
-		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, ExportTarget::File(export_config))
+		self.queue_export(network, overlay, document.resources.registry.clone(), render_config, variables, ExportTarget::File(export_config))
 	}
 
 	/// Applies the graph runtime's responses to the active document, giving back the layers whose thumbnails the runtime dropped meanwhile.
@@ -771,7 +785,12 @@ impl NodeGraphExecutor {
 						document.network_interface.update_footprint_areas(HashMap::new());
 
 						// The graph only shows errors tied to nodes, so the console gets the others
-						if node_graph_errors.is_empty() {
+						#[cfg(not(test))]
+						let error_to_console = node_graph_errors.is_empty();
+						// For tests it is useful to put all errors in the stderr stream
+						#[cfg(test)]
+						let error_to_console = true;
+						if error_to_console {
 							log::error!("The node graph failed to compile:\n{e}");
 						} else {
 							log::trace!("{e}");
@@ -923,6 +942,7 @@ impl NodeGraphExecutor {
 			connector: ObservedConnector::Output,
 			overrides: ContextOverrides::default(),
 		};
+		let variables = document.network_interface.variables().raw_values();
 		if self
 			.sender
 			.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
@@ -930,6 +950,7 @@ impl NodeGraphExecutor {
 				overlay,
 				resources,
 				thumbnails,
+				variables,
 				observations: HashMap::from([(ObservationKey::FillMeasurement, fill_measurement)]),
 			}))
 			.is_err()
@@ -1385,12 +1406,14 @@ mod test {
 			self.runtime_feed_epoch = None;
 
 			let resources = document.resources.registry.clone();
+			let variables = document.network_interface.variables().raw_values();
 
 			self.sender
 				.send(GraphRuntimeRequest::GraphUpdate(GraphUpdate {
 					source: GraphSource::Network(network),
 					overlay,
 					resources,
+					variables,
 					thumbnails,
 					observations: self.observations(&document.network_interface),
 				}))

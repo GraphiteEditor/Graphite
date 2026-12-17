@@ -30,6 +30,11 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 				multiple: false,
 				action: IngestAction::Import,
 			}),
+			IngestMessage::ImportPalette => responses.add(IngestMessage::Browse {
+				filters: vec![TypeFilter::palette()],
+				multiple: true,
+				action: IngestAction::ImportPalette,
+			}),
 			IngestMessage::SetResourceInput {
 				document_id,
 				node_id,
@@ -67,7 +72,13 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 				let preferred = items.into_iter().min_by_key(|item| match item.data {
 					TransferData::Svg(_) => 0,
 					TransferData::Raster { .. } => 1,
-					TransferData::Document(_) | TransferData::LegacyDocument(_) | TransferData::Lut(_) | TransferData::Font(_) | TransferData::Other(_) => 2,
+					TransferData::Document(_)
+					| TransferData::LegacyDocument(_)
+					| TransferData::Lut(_)
+					| TransferData::PaletteGPL(_)
+					| TransferData::PaletteKPL(_)
+					| TransferData::Font(_)
+					| TransferData::Other(_) => 2,
 					TransferData::Text(_) => 3,
 					TransferData::ApplicationData(_) => 4,
 				});
@@ -127,7 +138,7 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 						return;
 					}
 					IngestAction::Open | IngestAction::OpenUnique => None,
-					IngestAction::Import | IngestAction::Paste => Some((None, None)),
+					IngestAction::Import | IngestAction::ImportPalette | IngestAction::Paste => Some((None, None)),
 					IngestAction::DropOnCanvas { mouse } => Some((Some(mouse), None)),
 					IngestAction::DropOnLayers { parent, insert_index } => Some((None, Some((parent, insert_index as usize)))),
 				}
@@ -154,6 +165,26 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 							content,
 							fresh_identity,
 						});
+						return;
+					}
+					TransferData::PaletteGPL(content) => {
+						match variable_types::parse_color_palette::parse_gpl_palette(name, &content) {
+							Ok(palette) => responses.add(VariableMessage::LoadPalette { palette }),
+							Err(error) => responses.add(DialogMessage::DisplayDialogError {
+								title: "Invalid palette".into(),
+								description: format!("Cannot parse GPL palette: {error}"),
+							}),
+						};
+						return;
+					}
+					TransferData::PaletteKPL(content) => {
+						match variable_types::parse_color_palette::parse_kpl_palette(name, &content) {
+							Ok(palette) => responses.add(VariableMessage::LoadPalette { palette }),
+							Err(error) => responses.add(DialogMessage::DisplayDialogError {
+								title: "Invalid palette".into(),
+								description: format!("Cannot parse KPL palette: {error}"),
+							}),
+						};
 						return;
 					}
 					TransferData::Svg(svg) => {

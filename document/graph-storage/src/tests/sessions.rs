@@ -6,8 +6,8 @@ use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{DocumentNode, DocumentNodeImplementation, NodeInput as RuntimeInput, NodeNetwork};
 
 use crate::{
-	AttributeDelta, CrdtError, Delta, History, HotOp, HotOpId, Implementation, InputSlot, MergeOutcome, Network, NetworkId, NoMetadata, Node, NodeId, NodeInput, PeerId, Registry, RegistryDelta,
-	ResourceEntry, ResourceHash, ResourceId, Rev, Session, TimeStamp, UserId, Value,
+	AttributeDelta, CrdtError, Delta, History, HotOp, HotOpId, Implementation, InputSlot, MergeOutcome, Network, NetworkId, NoMetadata, Node, NodeId, NodeInput, PaletteId, PeerId, Registry,
+	RegistryDelta, ResourceEntry, ResourceHash, ResourceId, Rev, Session, TimeStamp, UserId, Value, VariableEntry, VariableId, VariablePaletteEntry,
 };
 use std::collections::HashSet;
 
@@ -423,8 +423,9 @@ fn runtime_network(values: [u32; 2]) -> NodeNetwork {
 #[test]
 fn a_local_stage_after_a_peers_input_list_change_still_lands() {
 	let resources = graphene_resource::ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 	let mut a = Session::with_peer(PeerId(1));
-	a.stage_from_runtime(&runtime_network([1, 2]), &NoMetadata, &resources).expect("first stage");
+	a.stage_from_runtime(&runtime_network([1, 2]), &NoMetadata, &resources, &variables).expect("first stage");
 	let up_to = a.hot_log().last().unwrap().timestamp;
 	a.retire(up_to).unwrap();
 
@@ -437,8 +438,8 @@ fn a_local_stage_after_a_peers_input_list_change_still_lands() {
 		a.replay_hot_op(hot_op).unwrap();
 	}
 
-	let edit = a.stage_from_runtime(&runtime_network([1, 5]), &NoMetadata, &resources);
-	let later = a.stage_from_runtime(&runtime_network([9, 5]), &NoMetadata, &resources);
+	let edit = a.stage_from_runtime(&runtime_network([1, 5]), &NoMetadata, &resources, &variables);
+	let later = a.stage_from_runtime(&runtime_network([9, 5]), &NoMetadata, &resources, &variables);
 	assert!(edit.is_ok() || later.is_ok(), "a later stage still lands: first {:?}, later {:?}", edit.err(), later.err());
 }
 
@@ -488,7 +489,9 @@ fn local_op(rng: &mut Lcg, registry: &Registry) -> Option<RegistryDelta> {
 		priority: crate::Priority::new(rng.below(2) as f64).expect("finite"),
 		peer: PeerId(1 + rng.below(2)),
 	};
-	Some(match rng.below(17) {
+	let live_variables: Vec<u64> = registry.variables.keys().map(|id| id.0).collect();
+	let live_variable_palettes: Vec<u64> = registry.variable_palettes.keys().map(|id| id.0).collect();
+	Some(match rng.below(24) {
 		0 | 1 => RegistryDelta::ChangeDocumentAttribute {
 			delta: {
 				let key = ["x", "y"][rng.below(2) as usize];
@@ -605,9 +608,43 @@ fn local_op(rng: &mut Lcg, registry: &Registry) -> Option<RegistryDelta> {
 			key: source_key(rng),
 			source: Value::from(serde_json::json!(rng.below(9))),
 		},
-		_ => RegistryDelta::RemoveSource {
+		16 => RegistryDelta::RemoveSource {
 			id: ResourceId::from(1 + rng.below(2)),
 			key: source_key(rng),
+		},
+		17 => RegistryDelta::AddVariable {
+			id: VariableId(rng.below(2)),
+			entry: VariableEntry::new(&Value::from(serde_json::json!(rng.below(3))), TimeStamp::ORIGIN),
+		},
+		18 => RegistryDelta::SetVariableValue {
+			id: VariableId(pick(rng, live_variables)?),
+			value: Value::from(serde_json::json!(rng.below(3))),
+		},
+		19 => RegistryDelta::ChangeVariableAttribute {
+			id: VariableId(pick(rng, live_variables)?),
+			delta: {
+				let key = ["ui::variable_name", "ui::variable_position"][rng.below(2) as usize];
+				attribute(rng, key)
+			},
+		},
+		20 => RegistryDelta::RemoveVariable {
+			id: VariableId(pick(rng, live_variables)?),
+			snapshot: VariableEntry::new(&TaggedValue::Integer(rng.below(3) as _), TimeStamp::ORIGIN),
+		},
+		21 => RegistryDelta::AddVariablePalette {
+			id: PaletteId(rng.below(2)),
+			entry: VariablePaletteEntry::default(),
+		},
+		22 => RegistryDelta::ChangeVariablePaletteAttribute {
+			id: PaletteId(pick(rng, live_variable_palettes)?),
+			delta: {
+				let key = ["ui::variable_name", "ui::variable_position"][rng.below(2) as usize];
+				attribute(rng, key)
+			},
+		},
+		_ => RegistryDelta::RemoveVariablePalette {
+			id: PaletteId(pick(rng, live_variable_palettes)?),
+			snapshot: VariablePaletteEntry::default(),
 		},
 	})
 }
@@ -1303,6 +1340,7 @@ fn discarded_hot_ops_leave_the_working_registry_at_the_snapshot() {
 #[test]
 fn restaging_an_unchanged_runtime_does_not_revive_a_nested_network_removed_under_a_live_owner() {
 	let resources = graphene_resource::ResourceRegistry::new();
+	let variables = variable_types::VariableValues::default();
 	let outer = NodeNetwork {
 		exports: vec![RuntimeInput::node(RuntimeNodeId(100), 0)],
 		nodes: [(
@@ -1318,7 +1356,7 @@ fn restaging_an_unchanged_runtime_does_not_revive_a_nested_network_removed_under
 		..Default::default()
 	};
 	let mut a = Session::with_peer(PeerId(1));
-	let (_, conversion) = a.stage_from_runtime(&outer, &NoMetadata, &resources).expect("first stage");
+	let (_, conversion) = a.stage_from_runtime(&outer, &NoMetadata, &resources, &variables).expect("first stage");
 	let up_to = a.hot_log().last().unwrap().timestamp;
 	a.retire(up_to).unwrap();
 	let mut b = Session::with_peer(PeerId(2));
@@ -1357,7 +1395,7 @@ fn restaging_an_unchanged_runtime_does_not_revive_a_nested_network_removed_under
 
 	let (runtime, _) = a.registry().to_runtime_with_metadata(&conversion.declarations, &conversion.blob_bytes).expect("to runtime");
 	a.mark_runtime_current();
-	a.stage_from_runtime(&runtime, &NoMetadata, &resources).expect("restage");
+	a.stage_from_runtime(&runtime, &NoMetadata, &resources, &variables).expect("restage");
 	assert!(!a.registry().networks.contains_key(&nested), "the removed network stays removed");
 }
 

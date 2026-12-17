@@ -23,6 +23,7 @@ use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
 use graphene_std::transform::{Footprint, ReferencePoint, ScaleType};
+use graphene_std::variable_types::{ResolveVariableNode, ResolvedVariables, VariableId};
 use graphene_std::vector::misc::{
 	ArcType, BooleanOperation, BoxCorners, CentroidType, ExtrudeJoiningAlgorithm, GridTopology, GridType, InterpolationDistribution, PointSpacingType, RowsOrColumns, SpiralType, UnweldMethod,
 	WeldMethod,
@@ -346,22 +347,28 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 	}
 	// Primary element types (graphical data and scalars) get promotion adapters here; their memoize rows are the
 	// explicit ones near the top of the registry, so they are deliberately absent from the shared value-type list above
-	node_types.extend(rank_adapter_nodes!(
-		Vector,
-		Raster<CPU>,
-		Graphic,
-		Color,
-		Gradient,
-		Generator,
-		String,
-		f64,
-		DVec2,
-		DAffine2,
-		bool,
-		NodeIdPath,
-		Footprint,
-		Artboard,
-	));
+	macro_rules! primary_value_types {
+		($register:ident) => {
+			$register!(
+				i64,
+				Vector,
+				Raster<CPU>,
+				Graphic,
+				Color,
+				Gradient,
+				Generator,
+				String,
+				f64,
+				DVec2,
+				DAffine2,
+				bool,
+				NodeIdPath,
+				Footprint,
+				Artboard,
+			)
+		};
+	}
+	node_types.extend(primary_value_types!(rank_adapter_nodes));
 	node_types.extend(ranked_value_types!(rank_adapter_nodes));
 	// The nested-generic `Box<VectorModification>` registers directly rather than through the shared callback, since the
 	// extra macro layer mangles the `stringify!` whitespace in its adapter identifier; its cache chain is likewise direct below
@@ -591,6 +598,37 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		transform_list_node!(element: Generator),
 	];
 	node_types.extend(transform_list_rows);
+
+	// ==================
+	// VARIABLE READING NODES
+	// ==================
+
+	macro_rules! variable_read_node {
+		(element: $element:ty) => {{
+			let identifier = ProtoNodeIdentifier::new(concat!["variable_nodes::ResolveVariableNode<", stringify!($element), ">"]);
+			let constructor: NodeConstructor = |mut args| {
+				let variables = graphene_std::any::downcast_node::<Context, Item<ResolvedVariables>>(args.pop().unwrap());
+				let variable_id = graphene_std::any::downcast_node::<Context, Item<VariableId>>(args.pop().unwrap());
+				let phantom = graphene_std::value::ClonedNode::new(std::marker::PhantomData::<$element>);
+				let node = ResolveVariableNode::new(variable_id, phantom, variables);
+				let any: DynAnyNode<Context, _, _> = DynAnyNode::new(node);
+				Box::new(any) as TypeErasedBox<'_>
+			};
+			let node = ResolveVariableNode::new(
+				graphene_std::any::PanicNode::<Context, Item<VariableId>>::new(),
+				graphene_std::value::ClonedNode::new(std::marker::PhantomData::<$element>),
+				graphene_std::any::PanicNode::<Context, Item<ResolvedVariables>>::new(),
+			);
+			let params = vec![fn_type!(Context, Item<VariableId>), fn_type!(Context, Item<ResolvedVariables>)];
+			let node_io = NodeIO::<Context>::to_node_io(&node, params);
+			(identifier, constructor, node_io)
+		}};
+		($($element:ty),* $(,)?) => {[$(variable_read_node!(element: $element),)*]}
+	}
+
+	node_types.extend(primary_value_types!(variable_read_node));
+	node_types.extend(ranked_value_types!(variable_read_node));
+
 	let mut map: HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeConstructor>> = HashMap::new();
 
 	// Rank normalization at this merge is the single convergence point for structurally-built and name-encoded `List` types,

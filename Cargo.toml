@@ -101,6 +101,7 @@ graphene-animation = { path = "node-graph/libraries/animation" }
 core-types = { path = "node-graph/libraries/core-types" }
 raster-types = { path = "node-graph/libraries/raster-types" }
 vector-types = { path = "node-graph/libraries/vector-types" }
+variable-types = { path = "node-graph/libraries/variable-types" }
 graphic-types = { path = "node-graph/libraries/graphic-types" }
 raster-kernels = { path = "node-graph/libraries/raster-kernels" }
 brush-types = { path = "node-graph/libraries/brush-types" }
@@ -112,6 +113,7 @@ graphene-core = { path = "node-graph/nodes/gcore" }
 graphic-nodes = { path = "node-graph/nodes/graphic" }
 text-nodes = { path = "node-graph/nodes/text" }
 transform-nodes = { path = "node-graph/nodes/transform" }
+variable-nodes = { path = "node-graph/nodes/variables" }
 vector-nodes = { path = "node-graph/nodes/vector" }
 repeat-nodes = { path = "node-graph/nodes/repeat" }
 vectorize-nodes = { path = "node-graph/nodes/vectorize" }
@@ -238,6 +240,7 @@ skrifa = "0.44"
 polycool = "0.4"
 color = "0.3"
 # Linebender ecosystem (END)
+roxmltree = "0.21"
 rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 rand_chacha = "0.10"
 glam = { version = "0.34", default-features = false, features = [

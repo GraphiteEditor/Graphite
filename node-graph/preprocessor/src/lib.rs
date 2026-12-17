@@ -479,6 +479,38 @@ pub enum PreprocessorError {
 	Definition(DefinitionError),
 }
 
+/// Inject all the global scopes with default values
+fn mock_scopes(exports: Vec<NodeInput>, nodes: impl IntoIterator<Item = (NodeId, DocumentNode)>) -> NodeNetwork {
+	let mut result = NodeNetwork {
+		exports,
+		nodes: nodes.into_iter().collect(),
+		scope_injections: Default::default(),
+		definitions: Default::default(),
+		generated: true,
+	};
+
+	let scopes = [
+		("editor-api", item!(Arc<graphene_std::platform_application_io::PlatformEditorApi>)),
+		("runtime", item!(RuntimeHandle)),
+		("variables", item!(graphene_std::variable_types::ResolvedVariables)),
+	];
+
+	for (name, ty) in scopes {
+		let id = NodeId(result.nodes.keys().map(|id| id.0).max().unwrap_or_default() + 1);
+		result.nodes.insert(
+			id,
+			DocumentNode {
+				implementation: DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER),
+				inputs: vec![NodeInput::value(TaggedValue::TypeDefault(ty.clone()), false)],
+				..Default::default()
+			},
+		);
+		result.scope_injections.insert(name.to_string(), (id, ty));
+	}
+
+	result
+}
+
 #[cfg(test)]
 mod destructure_tests {
 	use super::*;
@@ -534,36 +566,20 @@ mod destructure_tests {
 	/// A network where the outputs of the given multi-output node feed an Add node.
 	/// Includes a stub "editor-api" scope injection, which preprocessing requires and `wrap_network_in_scope` normally provides.
 	fn multi_output_into_add_network(node: DocumentNode, added_output_indices: [usize; 2]) -> NodeNetwork {
-		NodeNetwork {
-			exports: vec![NodeInput::node(NodeId(1), 0)],
-			nodes: [
-				(NodeId(0), node),
-				(
-					NodeId(1),
-					DocumentNode {
-						inputs: vec![NodeInput::node(NodeId(0), added_output_indices[0]), NodeInput::node(NodeId(0), added_output_indices[1])],
-						implementation: DocumentNodeImplementation::ProtoNode(graphene_std::math_nodes::add::IDENTIFIER),
-						..Default::default()
-					},
-				),
-				(
-					NodeId(2),
-					DocumentNode {
-						inputs: vec![NodeInput::value(TaggedValue::EditorApi(std::sync::Arc::default()), false)],
-						implementation: DocumentNodeImplementation::ProtoNode(ops::passthrough::IDENTIFIER),
-						..Default::default()
-					},
-				),
-			]
-			.into_iter()
-			.collect(),
-			scope_injections: [("editor-api".to_string(), (NodeId(2), concrete!(&graph_craft::application_io::PlatformEditorApi)))]
-				.into_iter()
-				.collect(),
-			..Default::default()
-		}
+		let nodes = [
+			(NodeId(0), node),
+			(
+				NodeId(1),
+				DocumentNode {
+					inputs: vec![NodeInput::node(NodeId(0), added_output_indices[0]), NodeInput::node(NodeId(0), added_output_indices[1])],
+					implementation: DocumentNodeImplementation::ProtoNode(graphene_std::math_nodes::add::IDENTIFIER),
+					..Default::default()
+				},
+			),
+		];
+		let exports = vec![NodeInput::node(NodeId(1), 0)];
+		mock_scopes(exports, nodes)
 	}
-
 	/// A network where a multi-output Vec2 to Numbers node's X and Y outputs (indices 1 and 2, after the hidden primary) feed an Add node.
 	fn vec2_to_numbers_network() -> NodeNetwork {
 		let vec2_to_numbers = DocumentNode {
@@ -939,20 +955,8 @@ mod tests {
 			implementation: DocumentNodeImplementation::ProtoNode(graphene_std::raster_nodes::adjustments::color_lookup::IDENTIFIER),
 			..Default::default()
 		};
-		// Stub of the "editor-api" scope injection, which preprocessing requires and `wrap_network_in_scope` normally provides
-		let editor_api = DocumentNode {
-			inputs: vec![NodeInput::value(TaggedValue::EditorApi(std::sync::Arc::default()), false)],
-			implementation: DocumentNodeImplementation::ProtoNode(ops::passthrough::IDENTIFIER),
-			..Default::default()
-		};
-		let mut network = NodeNetwork {
-			exports: vec![NodeInput::node(NodeId(0), 0)],
-			nodes: [(NodeId(0), color_lookup), (NodeId(1), editor_api)].into_iter().collect(),
-			scope_injections: [("editor-api".to_string(), (NodeId(1), concrete!(&graph_craft::application_io::PlatformEditorApi)))]
-				.into_iter()
-				.collect(),
-			..Default::default()
-		};
+
+		let mut network = mock_scopes(vec![NodeInput::node(NodeId(0), 0)], [(NodeId(0), color_lookup)]);
 		Preprocessor::new().preprocess(&mut network, &|_| None).unwrap();
 
 		let proto_network = Compiler {}.compile_single(network).unwrap().network;

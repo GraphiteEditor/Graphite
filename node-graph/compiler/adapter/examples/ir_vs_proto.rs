@@ -10,6 +10,7 @@ use graphene_compiler::compile::{CompileCache, CompiledGraph, compile};
 use graphene_compiler::ir::{IrNodeId, IrNodeKind};
 use graphene_compiler::link::SingleDocument;
 use graphene_compiler::registry::RegistryDescription;
+use graphene_std::variable_types::ResolvedVariables;
 use interpreted_executor::node_registry::NODE_REGISTRY;
 use interpreted_executor::util::wrap_network_in_scope;
 use preprocessor::Preprocessor;
@@ -64,7 +65,7 @@ fn main() {
 
 fn proto_identifiers(document: NodeNetwork, preprocessor: &Preprocessor) -> Result<IdentifierCounts, String> {
 	let runtime = AsyncRuntime::new(Arc::new(NoSpawner)).handle();
-	let mut network = wrap_network_in_scope(document, Arc::default(), runtime);
+	let mut network = wrap_network_in_scope(document, Arc::default(), runtime, ResolvedVariables::default());
 	preprocessor.preprocess(&mut network, &|_| None).map_err(|error| error.to_string())?;
 	let proto_network = Compiler {}.compile_single(network).map_err(|error| error.to_string())?.network;
 

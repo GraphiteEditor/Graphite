@@ -18,6 +18,19 @@ pub mod node {
 	}
 }
 
+pub mod variable {
+	pub const NAME: &str = "ui::variable::name";
+	pub const POSITION: &str = "ui::variable::position";
+	pub const PALETTE: &str = "ui::variable::palette";
+}
+
+pub mod variable_palette {
+	pub const NAME: &str = "ui::variable_palette::name";
+	pub const DESCRIPTION: &str = "ui::variable_palette::description";
+	pub const COLUMNS: &str = "ui::variable_palette::columns";
+	pub const POSITION: &str = "ui::variable_palette::position";
+}
+
 pub mod session {
 	pub mod network {
 		pub const PREVIEWING: &str = "ui::previewing";

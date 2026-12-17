@@ -17,6 +17,7 @@ graphene-std = { workspace = true }
 migration-core = { workspace = true, features = ["typed"] }
 preprocessor = { workspace = true }
 serde = { workspace = true }
+variable-types = { workspace = true }
 
 [dev-dependencies]
 migration-runner = { workspace = true, features = ["testing"] }
