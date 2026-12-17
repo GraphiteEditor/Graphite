@@ -113,6 +113,16 @@ impl NodeNetworkInterface {
 		Some(NodeMut::new(node, &mut metadata.persistent_metadata, definition_metadata, &mut self.deltas, location, node_id))
 	}
 
+	pub(crate) fn variable_mut<'a>(&'a mut self, id: VariableId) -> Option<VariableMut<'a>> {
+		self.transaction_modified();
+		Some(VariableMut::new(id, self.variables.variables.get_mut(&id)?, &mut self.deltas))
+	}
+
+	pub(crate) fn variable_palette_mut<'a>(&'a mut self, id: PaletteId) -> Option<VariablePaletteMut<'a>> {
+		self.transaction_modified();
+		Some(VariablePaletteMut::new(id, self.variables.palettes.get_mut(&id)?, &mut self.deltas))
+	}
+
 	// ===== Unrecorded state, reachable from the whole network interface =====
 
 	/// The transient caches of a network, which are not part of the document and so record nothing.

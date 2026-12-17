@@ -37,6 +37,7 @@ math-parser = { workspace = true }
 snapping = { workspace = true }
 wgpu-executor = { workspace = true }
 graph-ui = { workspace = true, features = ["serde"] }
+variable-types = { workspace = true }
 
 # Workspace dependencies
 js-sys = { workspace = true }

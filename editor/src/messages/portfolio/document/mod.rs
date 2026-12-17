@@ -16,6 +16,7 @@ pub mod node_graph;
 pub mod overlays;
 pub mod resource;
 pub mod utility_types;
+pub mod variables;
 
 pub(crate) use document_history::DocumentHistory;
 #[doc(inline)]

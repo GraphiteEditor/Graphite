@@ -40,6 +40,8 @@ pub enum DocumentMessage {
 	DataPanel(DataPanelMessage),
 	#[child]
 	Resource(ResourceMessage),
+	#[child]
+	Variable(VariableMessage),
 
 	// Messages
 	AlignSelectedLayers {

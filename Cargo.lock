@@ -3052,6 +3052,7 @@ dependencies = [
  "tsify",
  "url",
  "usvg",
+ "variable-types",
  "vello_gpu",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -8157,6 +8158,19 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "variable-types"
+version = "0.0.0"
+dependencies = [
+ "core-types",
+ "dyn-any",
+ "glam",
+ "graph-craft",
+ "graphene-hash",
+ "serde",
+ "tracing",
+]
 
 [[package]]
 name = "vector-nodes"

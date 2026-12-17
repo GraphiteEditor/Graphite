@@ -9,9 +9,11 @@ use document_graph_storage::{
 	convert_input, convert_input_attributes, convert_resource_entry, encode_node_ui_attributes, node_value_resource_refs, storage_location_id, storage_node_id, value_resource_ref,
 };
 use graph_craft::application_io::resource::{ResourceId, ResourceRegistry};
+use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NetworkLocation, NodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
 use std::collections::{HashMap, HashSet};
+use variable_types::{PaletteEntry, PaletteId, VariableEntry, VariableId};
 
 /// Why a batch could not be staged from its recorded deltas.
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +54,28 @@ pub enum EditorDelta {
 		network: NetworkLocation,
 		change: NetworkMetadataChange,
 	},
+	AddVariable {
+		id: VariableId,
+		entry: VariableEntry,
+	},
+	Variable {
+		id: VariableId,
+		change: VariableChange,
+	},
+	RemoveVariable {
+		id: VariableId,
+	},
+	AddPalette {
+		id: PaletteId,
+		entry: PaletteEntry,
+	},
+	VariablePalette {
+		id: PaletteId,
+		change: VariablePaletteChange,
+	},
+	RemovePalette {
+		id: PaletteId,
+	},
 }
 
 /// One field of a node's persistent metadata, named the way the store writes it so each write has
@@ -88,6 +112,21 @@ pub enum NetworkMetadataChange {
 	ImportMetadata(Vec<InputMetadata>),
 	ExportNames(Vec<String>),
 	ExportDescriptions(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum VariableChange {
+	Value(Box<TaggedValue>),
+	Name(Option<String>),
+	Position(Option<u64>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum VariablePaletteChange {
+	Name(Option<String>),
+	Description(Option<String>),
+	Columns(Option<u64>),
+	Position(Option<u64>),
 }
 
 pub struct ConstructedOps {
@@ -276,6 +315,9 @@ impl EditorDelta {
 					delta,
 				});
 			}
+
+			// ToDo: storage
+			_ => {}
 		}
 
 		Ok(())
