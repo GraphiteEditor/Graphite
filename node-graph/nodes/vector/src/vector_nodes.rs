@@ -20,7 +20,7 @@ use graphic_types::graphic::{bake_transform_into_attributes, is_paint_present};
 use graphic_types::raster_types::{CPU, GPU, Raster};
 use graphic_types::{Appearance, Cover, CoverPlacement, Coverage, Graphic, IntoGraphicList, paint_with_envelope_effects, stamp_coverage, stamped_transform};
 use kurbo::simplify::{SimplifyOptions, simplify_bezpath};
-use kurbo::{Affine, BezPath, DEFAULT_ACCURACY, Line, ParamCurve, ParamCurveArclen, PathEl, PathSeg, Shape};
+use kurbo::{Affine, BezPath, CubicBez, DEFAULT_ACCURACY, Line, ParamCurve, ParamCurveArclen, PathEl, PathSeg, Shape};
 use rand::{RngExt, SeedableRng};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -1207,6 +1207,167 @@ fn bilinear_interpolate(t: DVec2, quad: &[DVec2; 4]) -> DVec2 {
 
 	// Bilinear interpolation
 	tl * (1. - t.x) * (1. - t.y) + tr * t.x * (1. - t.y) + br * t.x * t.y + bl * (1. - t.x) * t.y
+}
+
+/// Distorts vector content by bending it along a target spine path, keeping shapes inside groups aligned relative to their shared bounding box.
+#[node_macro::node(category("Vector: Deform"), icon("NodeBoxWarp"), path(core_types::vector), footprint_invariant)]
+fn bend_path<V: MapVectorItems + Send>(
+	_: impl Ctx,
+	/// The vector content to bend. Shapes inside a group share one bounding box so they stay aligned along the spine.
+	#[implementations(Graphic, Vector)]
+	content: Item<V>,
+	/// The spine path to bend the content along. Its first non-empty subpath defines the curve, and an empty path leaves the content unchanged.
+	#[expose]
+	path: Item<Vector>,
+	/// Scales the perpendicular thickness of the bent content relative to the spine path.
+	#[default(1.)]
+	#[hard(0.0..)]
+	width: Item<f64>,
+	/// Shifts the content along the spine path as a fraction of the spine length.
+	#[default(0.)]
+	offset: Item<f64>,
+	/// Subdivides segments before bending so long straight edges curve smoothly along the spine.
+	#[default(true)]
+	subdivide: Item<bool>,
+) -> Item<V>
+where
+	Item<V>: BoundingBox,
+{
+	let (width, offset, subdivide) = (*width.element(), *offset.element(), *subdivide.element());
+
+	let spine_transform: DAffine2 = path.attribute_cloned_or_default(ATTR_TRANSFORM);
+	if !spine_transform.matrix2.determinant().is_normal() {
+		return content;
+	}
+
+	let spine_paths = shared_paths_from_item_attributes(&path);
+	let spine_vector = path.into_element();
+
+	let Some(mut spine_bezpath) = spine_vector.stroke_bezpath_iter(&spine_paths).find(|bezpath| bezpath.segments().next().is_some()) else {
+		return content;
+	};
+	spine_bezpath.apply_affine(Affine::new(spine_transform.to_cols_array()));
+
+	let spine_seg_lengths: Vec<f64> = spine_bezpath.segments().map(|segment| segment.arclen(DEFAULT_ACCURACY)).collect();
+	let total_length: f64 = spine_seg_lengths.iter().sum();
+	if total_length <= f64::EPSILON {
+		return content;
+	}
+
+	let source_bbox = match content.bounding_box(DAffine2::IDENTITY, false) {
+		RenderBoundingBox::Rectangle(bounds) => bounds,
+		_ => return content,
+	};
+	let source_size = source_bbox[1] - source_bbox[0];
+	let center_y = (source_bbox[0].y + source_bbox[1].y) * 0.5;
+
+	let spine_closed = spine_bezpath.elements().iter().any(|element| matches!(element, PathEl::ClosePath));
+	let start_pos = point_to_dvec2(evaluate_bezpath(&spine_bezpath, TValue::Euclidean(0.), Some(&spine_seg_lengths)));
+	let end_pos = point_to_dvec2(evaluate_bezpath(&spine_bezpath, TValue::Euclidean(1.), Some(&spine_seg_lengths)));
+
+	let start_tan = normalized_spine_tangent(&spine_bezpath, 0., &spine_seg_lengths, DVec2::X);
+	let end_tan = normalized_spine_tangent(&spine_bezpath, 1., &spine_seg_lengths, start_tan);
+
+	let map_point = |point: DVec2| -> DVec2 {
+		let u = if source_size.x > f64::EPSILON { (point.x - source_bbox[0].x) / source_size.x } else { 0.5 } + offset;
+		let v = (point.y - center_y) * width;
+
+		let (pos, tan) = if spine_closed {
+			let wrapped = u.rem_euclid(1.);
+			let pos = point_to_dvec2(evaluate_bezpath(&spine_bezpath, TValue::Euclidean(wrapped), Some(&spine_seg_lengths)));
+			let tan = normalized_spine_tangent(&spine_bezpath, wrapped, &spine_seg_lengths, start_tan);
+			(pos, tan)
+		} else if u < 0. {
+			(start_pos + start_tan * (u * total_length), start_tan)
+		} else if u > 1. {
+			(end_pos + end_tan * ((u - 1.) * total_length), end_tan)
+		} else {
+			let pos = point_to_dvec2(evaluate_bezpath(&spine_bezpath, TValue::Euclidean(u), Some(&spine_seg_lengths)));
+			let tan = normalized_spine_tangent(&spine_bezpath, u, &spine_seg_lengths, start_tan);
+			(pos, tan)
+		};
+
+		let normal = DVec2::new(-tan.y, tan.x);
+		pos + normal * v
+	};
+
+	let max_step = (source_size.x / 32.).max(2.);
+
+	V::map_vector_items(content, |content| {
+		let mut row = content;
+		let transform: DAffine2 = row.attribute_cloned_or_default(ATTR_TRANSFORM);
+		if !transform.matrix2.determinant().is_normal() {
+			return row;
+		}
+
+		let paths = shared_paths_from_item_attributes(&row);
+		let vector = std::mem::take(row.element_mut());
+		let affine = Affine::new(transform.to_cols_array());
+
+		let mut bent_bezpaths = Vec::new();
+		for mut bezpath in vector.stroke_bezpath_iter(&paths) {
+			bezpath.apply_affine(affine);
+			let is_closed = bezpath.elements().iter().any(|element| matches!(element, PathEl::ClosePath));
+
+			let mut bent = BezPath::new();
+			let mut started = false;
+
+			for segment in bezpath.segments() {
+				let cubic = pathseg_to_cubic(segment);
+				let steps = if subdivide {
+					((segment.arclen(DEFAULT_ACCURACY) / max_step).ceil() as usize).clamp(1, 64)
+				} else {
+					1
+				};
+
+				for step in 0..steps {
+					let t0 = step as f64 / steps as f64;
+					let t1 = (step + 1) as f64 / steps as f64;
+					let sub = cubic.subsegment(t0..t1);
+
+					let p0 = map_point(point_to_dvec2(sub.p0));
+					let p1 = map_point(point_to_dvec2(sub.p1));
+					let p2 = map_point(point_to_dvec2(sub.p2));
+					let p3 = map_point(point_to_dvec2(sub.p3));
+
+					if !started {
+						bent.move_to(dvec2_to_point(p0));
+						started = true;
+					}
+					bent.curve_to(dvec2_to_point(p1), dvec2_to_point(p2), dvec2_to_point(p3));
+				}
+			}
+
+			if started && is_closed {
+				bent.close_path();
+			}
+			if started {
+				bent_bezpaths.push(bent);
+			}
+		}
+
+		let (mut result, mut result_paths) = (Vector::default(), List::new());
+		result.append_bezpaths(&mut result_paths, &bent_bezpaths);
+
+		*row.element_mut() = result;
+		row.set_paths(result_paths);
+		row.set_attribute(ATTR_TRANSFORM, DAffine2::IDENTITY);
+		graphic_types::graphic::rebase_stamped_transforms(row.attributes_mut(), transform);
+		row
+	})
+}
+
+fn normalized_spine_tangent(bezpath: &BezPath, t: f64, segment_lengths: &[f64], fallback: DVec2) -> DVec2 {
+	let tangent = point_to_dvec2(tangent_on_bezpath(bezpath, TValue::Euclidean(t), Some(segment_lengths)));
+	if tangent.length_squared() > f64::EPSILON { tangent.normalize() } else { fallback }
+}
+
+fn pathseg_to_cubic(segment: PathSeg) -> CubicBez {
+	match segment {
+		PathSeg::Line(line) => CubicBez::new(line.p0, line.p0.lerp(line.p1, 1. / 3.), line.p0.lerp(line.p1, 2. / 3.), line.p1),
+		PathSeg::Quad(quad) => quad.raise(),
+		PathSeg::Cubic(cubic) => cubic,
+	}
 }
 
 /// Arranges items side by side into rows or columns starting at the origin, beginning a new strip whenever one reaches its maximum length, like packing a sprite sheet. Items are placed tallest first (widest first for columns), each into the strip with the least room left that still fits it.
@@ -5581,5 +5742,49 @@ mod test {
 		assert_eq!(solidified.len(), 1);
 		assert_eq!(solidified.element(0), Some(filled.element()));
 		assert_eq!(solidified.attribute::<Appearance>(ATTR_APPEARANCE, 0), filled.attribute::<Appearance>(ATTR_APPEARANCE));
+	}
+
+	#[test]
+	fn bend_path_empty_spine_leaves_content_unchanged() {
+		let content = vector_item_from_bezpath(Rect::new(0., 0., 20., 10.).to_path(DEFAULT_ACCURACY));
+		let bent = super::bend_path((), content.clone(), Item::default(), item(1.), item(0.), item(true));
+		assert_eq!(bent, content);
+	}
+
+	#[test]
+	fn bend_path_bends_straight_line_along_arc() {
+		let line = vector_item_from_bezpath(Line::new((0., 0.), (100., 0.)).to_path(DEFAULT_ACCURACY));
+		let mut arc_path = BezPath::new();
+		arc_path.move_to((0., 0.));
+		arc_path.quad_to((50., -50.), (100., 0.));
+		let spine = vector_item_from_bezpath(arc_path);
+
+		let bent = super::bend_path((), line, spine, item(1.), item(0.), item(true));
+		let paths = bent.attribute_cloned_or_default::<List<Path>>(ATTR_PATHS);
+		let bezpath = bent.element().stroke_bezpath_iter(&paths).next().expect("bent line should produce a subpath");
+
+		let midpoint = bezpath.segments().nth(bezpath.segments().count() / 2).expect("subdivided arc should have segments").start();
+		assert!(midpoint.y < -15., "midpoint of bent line should follow the upward arc, got y={}", midpoint.y);
+		assert!(bezpath.segments().count() > 1, "subdivide=true should split the straight line into multiple curved segments");
+	}
+
+	#[test]
+	fn bend_path_group_shares_bounding_box() {
+		let left = vector_item_from_bezpath(Rect::new(0., -5., 20., 5.).to_path(DEFAULT_ACCURACY));
+		let right = vector_item_from_bezpath(Rect::new(80., -5., 100., 5.).to_path(DEFAULT_ACCURACY));
+		let group = Item::new_from_element(Graphic::from(List::from_iter([left, right])));
+		let spine = vector_item_from_bezpath(Line::new((0., 100.), (200., 100.)).to_path(DEFAULT_ACCURACY));
+
+		let bent = super::bend_path((), group, spine, item(1.), item(0.), item(false));
+		let bounds = match bent.bounding_box(DAffine2::IDENTITY, false) {
+			RenderBoundingBox::Rectangle(bounds) => bounds,
+			other => panic!("expected rectangle bounds, got {other:?}"),
+		};
+
+		assert!((bounds[0].x - 0.).abs() < 1e-4 && (bounds[1].x - 200.).abs() < 1e-4, "group should span the full spine: {bounds:?}");
+		assert!(
+			(bounds[0].y - 95.).abs() < 1e-4 && (bounds[1].y - 105.).abs() < 1e-4,
+			"group height should stay centered on y=100: {bounds:?}"
+		);
 	}
 }
