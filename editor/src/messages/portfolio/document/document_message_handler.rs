@@ -622,7 +622,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					});
 				}
 				let nodes = new_dragging.iter().map(|layer| layer.to_node()).collect();
-				responses.add(SelectToolMessage::DraggingLayersChanged { nodes: new_dragging });
 				responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
 
 				// Each chain node goes beside itself in its chain, as if duplicated one at a time

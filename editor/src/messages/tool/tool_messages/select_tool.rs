@@ -108,9 +108,6 @@ pub struct SelectToolPointerKeys {
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SelectToolMessage {
 	// Standard messages
-	DraggingLayersChanged {
-		nodes: Vec<LayerNodeIdentifier>,
-	},
 	Abort,
 	SelectionChanged,
 	WorkingColorChanged,
@@ -2172,10 +2169,11 @@ impl Fsm for SelectToolFsmState {
 
 				self
 			}
-			(_, SelectToolMessage::DraggingLayersChanged { nodes }) => {
-				tool_data.layers_dragging = nodes;
+			(SelectToolFsmState::Dragging { .. }, SelectToolMessage::SelectionChanged) => {
+				tool_data.layers_dragging = document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface).collect();
 				self
 			}
+
 			_ => self,
 		}
 	}
