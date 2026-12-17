@@ -13,7 +13,7 @@ mod registry;
 mod types;
 
 pub use delta::ImportedDocument;
-pub use import::{import_document, import_environment, lifted_network};
+pub use import::{import_document, lifted_network};
 pub use inputs::{value_injection, value_input};
 pub use nullification::{context_features, reflected_source_id};
 pub use overlay::{LayerWriter, Overlay, network_location};
