@@ -52,9 +52,20 @@ pub trait Node<Input: ?Sized> {
 	type Output;
 	/// Evaluates the node with the single specified input.
 	fn eval(&self, input: &Input) -> Poll<Self::Output>;
+	fn reset(&self) {}
 	/// Returns the name of the node for diagnostic purposes.
 	fn node_name(&self) -> &'static str {
 		std::any::type_name::<Self>()
+	}
+}
+
+pub trait ResetData {
+	fn reset_data(&self) {}
+}
+
+impl<T> ResetData for std::sync::Arc<std::sync::Mutex<Option<T>>> {
+	fn reset_data(&self) {
+		*self.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 	}
 }
 
@@ -103,6 +114,9 @@ impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for &N {
 	fn node_name(&self) -> &'static str {
 		(**self).node_name()
 	}
+	fn reset(&self) {
+		(**self).reset()
+	}
 }
 impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for Box<N> {
 	type Output = N::Output;
@@ -113,6 +127,9 @@ impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for Box<N> {
 	fn node_name(&self) -> &'static str {
 		(**self).node_name()
 	}
+	fn reset(&self) {
+		(**self).reset()
+	}
 }
 impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for std::sync::Arc<N> {
 	type Output = N::Output;
@@ -122,6 +139,9 @@ impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for std::sync::Arc<N> {
 	}
 	fn node_name(&self) -> &'static str {
 		(**self).node_name()
+	}
+	fn reset(&self) {
+		(**self).reset()
 	}
 }
 
