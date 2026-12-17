@@ -9,8 +9,8 @@ use core_types::{CacheHash, Color, ContextModification, MemoHash, Node, Poll, Ru
 pub use dyn_any::StaticType;
 pub use glam::{DAffine2, DVec2, IVec2, UVec2};
 use graphene_animation::AnimationCurve;
-use graphene_application_io::resource::ResourceHash;
 use graphene_application_io::resource::ResourceId;
+use graphene_application_io::resource::{ResourceHash, ResourceTable};
 use graphic_types::raster_types::{CPU, Image, Raster};
 use graphic_types::vector_types::vector::misc::BoxCorners;
 use graphic_types::vector_types::vector::style::DashPattern;
@@ -114,6 +114,9 @@ macro_rules! tagged_value {
 			/// Only used by the `resource` node, should never be serialized
 			#[serde(skip)]
 			ResourceHash(ResourceHash),
+			/// Provided by the host to the `resolve_resource` adapter, should never be serialized
+			#[serde(skip)]
+			ResourceTable(ResourceTable),
 		}
 
 		impl CacheHash for TaggedValue {
@@ -147,6 +150,7 @@ macro_rules! tagged_value {
 					Self::EditorApi(x) => x.cache_hash(state),
 					Self::GraphUi(x) => x.cache_hash(state),
 					Self::ResourceHash(x) => x.cache_hash(state),
+					Self::ResourceTable(x) => x.cache_hash(state),
 				}
 			}
 		}
@@ -212,6 +216,7 @@ macro_rules! tagged_value {
 					Self::EditorApi(x) => Box::new(Item::new_from_element(x)),
 					Self::GraphUi(x) => x.to_dynany(),
 					Self::ResourceHash(x) => Box::new(Item::new_from_element(x)),
+					Self::ResourceTable(x) => Box::new(Item::new_from_element(x)),
 				}
 			}
 
@@ -273,6 +278,7 @@ macro_rules! tagged_value {
 					Self::EditorApi(x) => Arc::new(Item::new_from_element(x)),
 					Self::GraphUi(x) => x.to_any(),
 					Self::ResourceHash(x) => Arc::new(Item::new_from_element(x)),
+					Self::ResourceTable(x) => Arc::new(Item::new_from_element(x)),
 				}
 			}
 
@@ -306,6 +312,7 @@ macro_rules! tagged_value {
 					Self::EditorApi(_) => item!(Arc<PlatformEditorApi>),
 					Self::GraphUi(x) => x.ty(),
 					Self::ResourceHash(_) => item!(ResourceHash),
+					Self::ResourceTable(_) => item!(ResourceTable),
 				};
 
 				// Defensively converges any remaining name-encoded ranked type (e.g. an opaque macro capture) to the structural form
@@ -465,6 +472,7 @@ macro_rules! tagged_value {
 					Self::EditorApi(_) => "PlatformEditorApi".to_string(),
 					Self::GraphUi(_) => "GraphUi".to_string(),
 					Self::ResourceHash(hash) => format!("ResourceHash({hash:?})"),
+					Self::ResourceTable(table) => format!("{table:?}"),
 				}
 			}
 		}
