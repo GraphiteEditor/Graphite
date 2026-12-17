@@ -473,12 +473,13 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(list_stored_documents(self.document_store.clone()));
 			}
 			PortfolioMessage::StoredDocumentsListed { document_ids, held } => {
-				let restoring = self.restoring_documents.take().unwrap_or_default();
+				// Without a listing this tab can't know its documents, so it keeps the session from being written
 				let Some(stored) = document_ids else {
 					self.store_unavailable = true;
 					Self::storage_error("The stored documents could not be listed, so they cannot be opened.".to_string(), responses);
 					return;
 				};
+				let restoring = self.restoring_documents.take().unwrap_or_default();
 				let stored: HashSet<_> = stored.into_iter().collect();
 
 				let elsewhere = held

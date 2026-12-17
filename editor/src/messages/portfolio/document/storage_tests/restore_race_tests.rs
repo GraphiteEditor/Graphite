@@ -132,3 +132,16 @@ async fn restoring_never_writes_a_session_without_its_documents_or_selection() {
 		"writes during the restore dropped documents or the selection: {written:?}"
 	);
 }
+
+#[tokio::test]
+async fn a_failed_store_listing_never_writes_the_session() {
+	let (store, state, _) = previous_session(&["A", "B"], 1);
+	let (mut editor, _spawner) = EditorTestUtils::create_with_queued_tasks(store);
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+
+	let mut responses = editor.dispatch(PortfolioMessage::StoredDocumentsListed { document_ids: None, held: Vec::new() });
+	responses.extend(editor.dispatch(PortfolioMessage::NewDocumentWithName { name: "New".into() }));
+
+	let writes = responses.iter().filter(|message| matches!(message, FrontendMessage::TriggerPersistenceWriteState { .. })).count();
+	assert_eq!(writes, 0, "the session was written without knowing its documents");
+}
