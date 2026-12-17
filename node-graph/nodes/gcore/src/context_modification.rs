@@ -36,6 +36,7 @@ fn context_modification<T>(
 		Context -> List<bool>,
 		Context -> List<String>,
 		Context -> List<f64>,
+		Context -> List<DAffine2>,
 		Context -> List<DVec2>,
 		Context -> List<DAffine2>,
 		Context -> List<Vector>,

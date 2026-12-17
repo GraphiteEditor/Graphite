@@ -2,7 +2,7 @@ mod svg_readback;
 
 use core_types::list::{Item, List};
 use core_types::transform::{Footprint, Transform};
-use core_types::{CloneVarArgs, ExtractAll, ExtractVarArgs, Poll, RuntimeHandle, SourceId};
+use core_types::{CloneVarArgs, ExtractAll, ExtractVarArgs, InjectAnimationTime, InjectFootprint, InjectPointerPosition, InjectRealTime, InjectVarArgs, Poll, RuntimeHandle, SourceId};
 use core_types::{Color, Context, Ctx, ExtractFootprint, Interrupt, OwnedContextImpl, WasmNotSend};
 use graph_craft::document::value::{RenderOutput, RenderOutputType};
 use graphene_application_io::{ExportFormat, RenderConfig};
@@ -180,7 +180,7 @@ fn render(
 #[node_macro::node(transient)]
 fn create_context(
 	// The executor boundary supplies the render config as the sole vararg (see `wrap_network_with_render_node_in_scope()`)
-	ctx: impl Ctx + ExtractAll + CloneVarArgs + Sync,
+	ctx: impl Ctx + ExtractAll + CloneVarArgs + ExtractVarArgs + InjectFootprint + InjectRealTime + InjectAnimationTime + InjectPointerPosition + InjectVarArgs + Sync,
 	data: impl Node<Context<'static>, Output = Item<RenderOutput>>,
 ) -> Result<Item<RenderOutput>, Interrupt> {
 	let render_config = ctx.vararg(0).ok().and_then(|config| config.downcast_ref::<RenderConfig>()).copied().unwrap_or_else(|| {

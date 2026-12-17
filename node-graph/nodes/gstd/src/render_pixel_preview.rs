@@ -1,6 +1,6 @@
 use core_types::list::Item;
 use core_types::transform::{Footprint, Transform};
-use core_types::{CloneVarArgs, Context, Ctx, ExtractAll, Interrupt, NodeError, OwnedContextImpl};
+use core_types::{CloneVarArgs, Context, Ctx, ExtractAll, ExtractFootprint, ExtractVarArgs, Interrupt, NodeError, OwnedContextImpl};
 use glam::{DAffine2, DVec2, UVec2, Vec2};
 use graph_craft::document::value::{RenderOutput, RenderOutputType};
 use graphic_types::raster_types::Texture;
@@ -10,7 +10,7 @@ use wgpu_executor::{WgpuExecutor, WgpuPipeline, WgpuPipelineCache};
 
 #[node_macro::node(transient)]
 fn render_pixel_preview(
-	ctx: impl Ctx + ExtractAll + CloneVarArgs + Sync,
+	ctx: impl Ctx + ExtractAll + CloneVarArgs + ExtractFootprint + ExtractVarArgs + Sync,
 	data: impl Node<Context<'static>, Output = Item<RenderOutput>> + Send + Sync,
 	#[scope(pixel_preview_pipeline::IDENTIFIER)] pipeline: impl Node<Context<'static>, Output = Item<WgpuPipelineCache>>,
 ) -> Result<Item<RenderOutput>, Interrupt> {
