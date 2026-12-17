@@ -104,5 +104,8 @@ async fn windows_starting_together_decode_only_documents_they_hold() {
 				assert_eq!(holders.get(&document_id), Some(&window.lock_holder), "seed {seed}: {document_id:?} is decoded without its lock");
 			}
 		}
+
+		let saved = state.documents.iter().map(|info| info.id).collect::<HashSet<_>>();
+		assert_eq!(decoded, saved, "seed {seed}: the windows together should decode every saved document");
 	}
 }

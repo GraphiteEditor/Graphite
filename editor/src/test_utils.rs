@@ -57,7 +57,8 @@ impl EditorTestUtils {
 		Self::create_with_store_and_spawner(Arc::new(MemoryStore::default()), spawner)
 	}
 
-	/// An editor whose async work runs inline, over a document store shared with other test editors.
+	/// An editor whose async work runs inline, over a document store other test editors may use too. Its locks are its own, so it
+	/// doesn't coordinate with them, which [`Self::create_window`] does.
 	pub fn create_with_store(document_store: Arc<MemoryStore>) -> Self {
 		Self::create_with_store_and_spawner(document_store, BlockingSpawner)
 	}
