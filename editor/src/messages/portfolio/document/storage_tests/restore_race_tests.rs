@@ -108,3 +108,40 @@ async fn a_background_restore_leaves_the_active_document_alone() {
 	assert_eq!(portfolio.active_document_id, Some(ids[0]));
 	assert!(portfolio.documents[&ids[0]].is_graph_overlay_open(), "the late restore closed the active document's node graph");
 }
+
+#[tokio::test]
+async fn restoring_never_writes_a_session_without_its_documents_or_selection() {
+	let (store, state, ids) = previous_session(&["A", "B"], 1);
+	let (mut editor, spawner) = EditorTestUtils::create_with_queued_tasks(store);
+
+	let mut responses = editor.dispatch(PersistentStateMessage::LoadState { state });
+	while let Some(more) = editor.run_queued_task(&spawner) {
+		responses.extend(more);
+	}
+
+	let written = responses
+		.iter()
+		.filter_map(|message| match message {
+			FrontendMessage::TriggerPersistenceWriteState { state } => Some((state.documents.len(), state.current_document)),
+			_ => None,
+		})
+		.collect::<Vec<_>>();
+	assert!(!written.is_empty());
+	assert!(
+		written.iter().all(|&written| written == (ids.len(), Some(ids[1]))),
+		"writes during the restore dropped documents or the selection: {written:?}"
+	);
+}
+
+#[tokio::test]
+async fn a_failed_store_listing_never_writes_the_session() {
+	let (store, state, _) = previous_session(&["A", "B"], 1);
+	let (mut editor, _spawner) = EditorTestUtils::create_with_queued_tasks(store);
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+
+	let mut responses = editor.dispatch(PortfolioMessage::StoredDocumentsListed { document_ids: None, held: Vec::new() });
+	responses.extend(editor.dispatch(PortfolioMessage::NewDocumentWithName { name: "New".into() }));
+
+	let writes = responses.iter().filter(|message| matches!(message, FrontendMessage::TriggerPersistenceWriteState { .. })).count();
+	assert_eq!(writes, 0, "the session was written without knowing its documents");
+}
