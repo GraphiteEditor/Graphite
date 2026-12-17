@@ -25,6 +25,7 @@ pub use raster_nodes;
 pub use repeat_nodes;
 pub use text_nodes;
 pub use transform_nodes;
+pub use variable_types;
 pub use vector_nodes;
 pub use vector_types;
 pub use vectorize_nodes;

@@ -7,6 +7,7 @@ use graph_craft::runtime_delta::RuntimeDelta;
 use graph_craft::util::DEMO_ART;
 use graph_executor::{DocumentOverlay, Environment, GraphExecutor, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor};
 use graphene_std::application_io::RenderConfig;
+use graphene_std::variable_types::ResolvedVariables;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ fn host() -> HostValues {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
 		resources: ResourceTable::default(),
+		variables: ResolvedVariables::default(),
 	}
 }
 

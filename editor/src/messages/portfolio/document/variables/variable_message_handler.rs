@@ -70,3 +70,71 @@ fn modify_palette(id: PaletteId, _responses: &mut VecDeque<Message>, network_int
 fn modify_variables(_responses: &mut VecDeque<Message>, f: impl FnOnce()) {
 	f();
 }
+
+#[cfg(test)]
+mod variable_tests {
+	use super::*;
+	use crate::messages::portfolio::document::node_graph::document_node_definitions;
+	use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
+	use crate::node_graph_executor::{Observation, ObservedConnector};
+	use crate::test_utils::test_prelude::*;
+	use core_types::ContextOverrides;
+	use core_types::list::Item;
+	use core_types::uuid::NodeId;
+	use graph_craft::document::NodeInput;
+	use variable_types::VariableEntry;
+
+	const VARIABLE_ID: VariableId = VariableId(42);
+
+	fn observe_color_output(editor: &mut EditorTestUtils, node_path: Vec<NodeId>) -> Color {
+		let connector = ObservedConnector::Output;
+		let overrides = ContextOverrides::default();
+		let observed = editor.runtime.observe(Observation { node_path, connector, overrides });
+		*observed.expect("read output of value node").downcast::<Item<Color>>().expect("downcast as color").element()
+	}
+
+	async fn color_value_from_variable(editor: &mut EditorTestUtils, variable_id: VariableId) -> NodeId {
+		let node_id = NodeId::new();
+		let value_definition = document_node_definitions::resolve_proto_node_type(graphene_std::math_nodes::color_value::IDENTIFIER).expect("create color value");
+		let node_template = Box::new(value_definition.node_template_input_override([None, Some(NodeInput::value(TaggedValue::Variable(variable_id), false))]));
+		editor.handle_message(NodeGraphMessage::InsertNode { node_id, node_template }).await;
+
+		let input_connector = InputConnector::Export(0);
+		let output_connector = OutputConnector::node(node_id, 0);
+		editor.handle_message(NodeGraphMessage::CreateWire { output_connector, input_connector }).await;
+		node_id
+	}
+
+	#[tokio::test]
+	async fn reads_latest_set() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		let value = TaggedValue::Color(Color::RED);
+		let entry = VariableEntry::from_value(value);
+		editor.handle_message(VariableMessage::AddVariable { id: VARIABLE_ID, entry }).await;
+
+		let node_id = color_value_from_variable(&mut editor, VARIABLE_ID).await;
+		assert!(observe_color_output(&mut editor, vec![node_id]) == Color::RED);
+
+		let value = TaggedValue::Color(Color::BLUE);
+		editor.handle_message(VariableMessage::SetVariableValue { id: VARIABLE_ID, value }).await;
+		assert!(observe_color_output(&mut editor, vec![node_id]) == Color::BLUE);
+	}
+
+	#[tokio::test]
+	async fn clear_preserves_last_value() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		let value = TaggedValue::Color(Color::RED);
+		let entry = VariableEntry::from_value(value);
+		editor.handle_message(VariableMessage::AddVariable { id: VARIABLE_ID, entry }).await;
+
+		let node_id = color_value_from_variable(&mut editor, VARIABLE_ID).await;
+		assert!(observe_color_output(&mut editor, vec![node_id]) == Color::RED);
+
+		editor.handle_message(VariableMessage::RemoveVariable { id: VARIABLE_ID }).await;
+		assert!(observe_color_output(&mut editor, vec![node_id]) == Color::RED);
+	}
+}

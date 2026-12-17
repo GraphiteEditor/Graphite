@@ -113,6 +113,7 @@ graphene-core = { path = "node-graph/nodes/gcore" }
 graphic-nodes = { path = "node-graph/nodes/graphic" }
 text-nodes = { path = "node-graph/nodes/text" }
 transform-nodes = { path = "node-graph/nodes/transform" }
+variable-nodes = { path = "node-graph/nodes/variables" }
 vector-nodes = { path = "node-graph/nodes/vector" }
 repeat-nodes = { path = "node-graph/nodes/repeat" }
 vectorize-nodes = { path = "node-graph/nodes/vectorize" }

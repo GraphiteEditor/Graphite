@@ -7,9 +7,10 @@ use graphene_std::Context;
 use graphene_std::ContextFeatures;
 use graphene_std::RuntimeHandle;
 use graphene_std::uuid::NodeId;
+use graphene_std::variable_types::ResolvedVariables;
 use std::sync::Arc;
 
-pub fn wrap_network_with_render_node_in_scope(mut network: NodeNetwork, editor_api: Arc<PlatformEditorApi>, runtime: RuntimeHandle) -> NodeNetwork {
+pub fn wrap_network_with_render_node_in_scope(mut network: NodeNetwork, editor_api: Arc<PlatformEditorApi>, runtime: RuntimeHandle, variables: ResolvedVariables) -> NodeNetwork {
 	let definitions = std::mem::take(&mut network.definitions);
 
 	let inner_network = DocumentNode {
@@ -121,10 +122,10 @@ pub fn wrap_network_with_render_node_in_scope(mut network: NodeNetwork, editor_a
 		generated: true,
 		..Default::default()
 	};
-	wrap_network_in_scope(network, editor_api, runtime)
+	wrap_network_in_scope(network, editor_api, runtime, variables)
 }
 
-pub fn wrap_network_in_scope(mut network: NodeNetwork, editor_api: Arc<PlatformEditorApi>, runtime: RuntimeHandle) -> NodeNetwork {
+pub fn wrap_network_in_scope(mut network: NodeNetwork, editor_api: Arc<PlatformEditorApi>, runtime: RuntimeHandle, variables: ResolvedVariables) -> NodeNetwork {
 	let definitions = std::mem::take(&mut network.definitions);
 
 	let inner_network = DocumentNode {
@@ -146,10 +147,16 @@ pub fn wrap_network_in_scope(mut network: NodeNetwork, editor_api: Arc<PlatformE
 			inputs: vec![NodeInput::value(TaggedValue::Runtime(runtime), false)],
 			..Default::default()
 		},
+		DocumentNode {
+			implementation: DocumentNodeImplementation::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER),
+			inputs: vec![NodeInput::value(TaggedValue::ResolvedVariables(variables), false)],
+			..Default::default()
+		},
 	];
 	let scope_injections = vec![
 		("editor-api".to_string(), (NodeId(1), item!(Arc<PlatformEditorApi>))),
 		("runtime".to_string(), (NodeId(2), item!(RuntimeHandle))),
+		("variables".to_string(), (NodeId(3), item!(ResolvedVariables))),
 	];
 
 	NodeNetwork {

@@ -14,6 +14,7 @@ use graph_craft::proto::ProtoNetwork;
 use graph_executor::{Environment, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor};
 use graphene_std::application_io::ApplicationIo;
 use graphene_std::runtime::{AsyncRuntime, RuntimeHandle, Spawn, Task};
+use graphene_std::variable_types::ResolvedVariables;
 use graphene_std::{Context, Poll};
 use interpreted_executor::layer_paths::write_layer_paths;
 use interpreted_executor::util::wrap_network_with_render_node_in_scope;
@@ -131,7 +132,7 @@ pub async fn editor_api(gdd: Option<&GddV1>) -> (Arc<PlatformApplicationIo>, Arc
 /// Compile `network`, writing the path of each of its `layers` onto what that layer renders.
 pub fn compile_graph(mut network: NodeNetwork, layers: &[Vec<NodeId>], editor_api: Arc<PlatformEditorApi>, gdd: Option<&GddV1>, runtime: RuntimeHandle) -> Result<ProtoNetwork, Box<dyn Error>> {
 	write_layer_paths(&mut network, layers);
-	let mut network = wrap_network_with_render_node_in_scope(network, editor_api, runtime);
+	let mut network = wrap_network_with_render_node_in_scope(network, editor_api, runtime, ResolvedVariables::default());
 
 	let preprocessor = preprocessor::Preprocessor::new();
 	let preprocessed = match gdd {
@@ -170,7 +171,16 @@ pub fn compile_into(
 		.flat_map(|gdd| gdd.registry().resources.iter().filter_map(|(&id, resource)| Some((id, resource.hash?))))
 		.collect();
 
-	let warnings = executor.compile(graph, network, &HostValues { editor_api, runtime, resources })?;
+	// ToDo: resolve from storage
+	let variables = graphene_std::variable_types::ResolvedVariables::default();
+
+	let host = HostValues {
+		editor_api,
+		runtime,
+		resources,
+		variables,
+	};
+	let warnings = executor.compile(graph, network, &host)?;
 	for warning in &warnings {
 		eprintln!("{warning:?}");
 	}

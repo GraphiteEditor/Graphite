@@ -1,6 +1,8 @@
 use crate::{PaletteEntry, PaletteId, VariableEntry};
+use core_types::CacheHash;
 use core_types::uuid::VariableId;
 use graph_craft::document::value::TaggedValue;
+use std::collections::BTreeMap;
 use std::collections::{HashMap, hash_map::Entry};
 
 /// Serializes a hash map in ascending key order, so equal maps write equal bytes whatever their iteration order.
@@ -46,8 +48,15 @@ impl VariableValues {
 		self.variables.contains_key(&variable_id)
 	}
 
-	pub fn raw_values(&self) -> HashMap<VariableId, TaggedValue> {
-		self.variables.iter().map(|(&id, value)| (id, value.value().clone())).collect()
+	pub fn raw_values(&self) -> variable_nodes::ResolvedVariables {
+		let values: BTreeMap<_, _> = self.variables.iter().map(|(&id, value)| (id, value.value().clone().to_any())).collect();
+		let names: BTreeMap<_, _> = self.variables.iter().map(|(&id, value)| (id, value.value().ty().to_string())).collect();
+		let mut hasher = rustc_hash::FxHasher::default();
+		// Hash variables in order (since BTreeMap is sorted).
+		for &variable_id in values.keys() {
+			self.variables.get(&variable_id).map(|entry| entry.value()).cache_hash(&mut hasher);
+		}
+		variable_nodes::ResolvedVariables::new(values, names, std::hash::Hasher::finish(&hasher))
 	}
 }
 

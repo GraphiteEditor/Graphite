@@ -24,6 +24,7 @@ use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use variable_nodes::ResolvedVariables;
 
 const HOST: DocumentId = DocumentId(1);
 const ENVIRONMENT: DocumentId = DocumentId(2);
@@ -49,7 +50,7 @@ fn open_demo(name: &str) -> NodeNetwork {
 }
 
 fn old_wrapped(document: NodeNetwork, runtime: RuntimeHandle, preprocessor: &Preprocessor) -> ProtoNetwork {
-	let mut network = wrap_network_with_render_node_in_scope(document, Arc::new(PlatformEditorApi::default()), runtime);
+	let mut network = wrap_network_with_render_node_in_scope(document, Arc::new(PlatformEditorApi::default()), runtime, ResolvedVariables::default());
 	preprocessor.preprocess(&mut network, &|_| None).expect("the wrapped demo preprocesses");
 	Compiler {}.compile_single(network).expect("the wrapped demo compiles").network
 }
@@ -92,6 +93,7 @@ fn with_new_environment<Result>(
 		("editor-api", TaggedValue::EditorApi(Arc::new(PlatformEditorApi::default()))),
 		("runtime", TaggedValue::Runtime(runtime)),
 		("resources", TaggedValue::ResourceTable(ResourceTable::default())),
+		("variables", TaggedValue::ResolvedVariables(Default::default())),
 	];
 	let linked = Link {
 		document: DOCUMENT,
@@ -189,6 +191,7 @@ fn new_render(document: &NodeNetwork, runtime: RuntimeHandle) -> Option<Rendered
 		editor_api: Arc::default(),
 		runtime,
 		resources: ResourceTable::default(),
+		variables: ResolvedVariables::default(),
 	};
 	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let handle = graph.add_document(Environment::Render).expect("the render environment builds");
@@ -293,6 +296,7 @@ fn document_paths_inside_the_render_environment_find_the_nodes_of_the_raw_docume
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
 		resources: ResourceTable::default(),
+		variables: ResolvedVariables::default(),
 	};
 	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let rendered = graph.add_document(Environment::Render).expect("the render environment builds");
@@ -356,6 +360,7 @@ fn new_types(document: &NodeNetwork, runtime: RuntimeHandle) -> BTreeMap<Vec<u64
 		editor_api: Arc::default(),
 		runtime,
 		resources: ResourceTable::default(),
+		variables: ResolvedVariables::default(),
 	};
 	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");
 	let handle = graph.add_document(Environment::Render).expect("the render environment builds");

@@ -8,6 +8,7 @@ use graph_ui_types::scene::GraphUiScene;
 use graph_ui_types::wire::WireStyle;
 use graphene_compiler_executor::{Environment, GraphRuntime, HostValues, registry_preprocessor};
 use std::sync::Arc;
+use variable_nodes::ResolvedVariables;
 
 struct NoSpawner;
 
@@ -32,6 +33,7 @@ fn the_node_graph_ui_compiles() {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
 		resources: ResourceTable::default(),
+		variables: ResolvedVariables::default(),
 	};
 
 	let mut graph = GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject");

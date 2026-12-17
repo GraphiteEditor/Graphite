@@ -18,6 +18,7 @@ use graphene_std::raster_nodes::dehaze::dehaze;
 use graphene_std::raster_types::{CPU, Raster};
 use graphene_std::uuid::NodeId as DocumentNodeId;
 use std::sync::Arc;
+use variable_nodes::ResolvedVariables;
 
 struct NoSpawner;
 
@@ -30,6 +31,7 @@ fn graph_runtime() -> GraphRuntime {
 		editor_api: Arc::default(),
 		runtime: AsyncRuntime::new(Arc::new(NoSpawner)).handle(),
 		resources: ResourceTable::default(),
+		variables: ResolvedVariables::default(),
 	};
 	GraphRuntime::new(host, registry_preprocessor()).expect("the host values inject")
 }
