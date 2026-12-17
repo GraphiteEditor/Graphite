@@ -69,6 +69,9 @@ impl EditorTestUtils {
 
 	fn create_with(spawner: impl Spawn + Send + Sync + 'static, document_store: Arc<dyn DocumentStore>, document_locks: Arc<dyn DocumentLocks>) -> Self {
 		init_test_logger();
+		if !graphene_std::uuid::thread_uuids_seeded() {
+			graphene_std::uuid::seed_thread_uuids(0);
+		}
 
 		let woken = Arc::new(AtomicBool::new(false));
 		let wake = woken.clone();

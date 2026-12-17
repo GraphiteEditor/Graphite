@@ -43,19 +43,34 @@ mod u64_string {
 mod uuid_generation {
 	use rand_chacha::ChaCha20Rng;
 	use rand_chacha::rand_core::{Rng, SeedableRng};
-	use std::cell::Cell;
+	use std::cell::{Cell, RefCell};
 	use std::sync::Mutex;
 
 	static RNG: Mutex<Option<ChaCha20Rng>> = Mutex::new(None);
 	thread_local! {
 		pub static UUID_SEED: Cell<Option<u64>> = const { Cell::new(None) };
+		static THREAD_RNG: RefCell<Option<ChaCha20Rng>> = const { RefCell::new(None) };
 	}
 
 	pub fn set_uuid_seed(random_seed: u64) {
 		UUID_SEED.with(|seed| seed.set(Some(random_seed)))
 	}
 
+	/// Makes this thread generate UUIDs from its own generator seeded with `seed`, so they don't depend on other threads.
+	pub fn seed_thread_uuids(seed: u64) {
+		THREAD_RNG.set(Some(ChaCha20Rng::seed_from_u64(seed)));
+	}
+
+	/// Whether this thread generates UUIDs from its own generator.
+	pub fn thread_uuids_seeded() -> bool {
+		THREAD_RNG.with_borrow(Option::is_some)
+	}
+
 	pub fn generate_uuid() -> u64 {
+		if let Some(uuid) = THREAD_RNG.with_borrow_mut(|rng| rng.as_mut().map(ChaCha20Rng::next_u64)) {
+			return uuid;
+		}
+
 		let Ok(mut lock) = RNG.lock() else { panic!("UUID mutex poisoned") };
 		if lock.is_none() {
 			UUID_SEED.with(|seed| {

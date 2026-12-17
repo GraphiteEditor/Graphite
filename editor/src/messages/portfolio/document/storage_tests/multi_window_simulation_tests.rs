@@ -84,17 +84,26 @@ fn run_schedule(windows: &mut [Window], seed: u64) {
 	panic!("seed {seed} still had work after {MAX_STEPS} steps");
 }
 
+/// Two windows restoring a saved session at once, interleaved by `seed`.
+fn restore_in_two_windows(seed: u64) -> (Vec<Window>, PersistedState, MemoryLockManager) {
+	graphene_std::uuid::seed_thread_uuids(seed);
+
+	let (store, state) = previous_session(&["A", "B", "C"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+
+	for window in &mut windows {
+		window.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	}
+	run_schedule(&mut windows, seed);
+
+	(windows, state, locks)
+}
+
 #[tokio::test]
 async fn windows_starting_together_decode_only_documents_they_hold() {
 	for seed in 0..32 {
-		let (store, state) = previous_session(&["A", "B", "C"]);
-		let locks = MemoryLockManager::default();
-		let mut windows = open_windows(store, &locks, 2);
-
-		for window in &mut windows {
-			window.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
-		}
-		run_schedule(&mut windows, seed);
+		let (windows, state, locks) = restore_in_two_windows(seed);
 
 		let holders = locks.holders();
 		let mut decoded = HashSet::new();
@@ -107,5 +116,25 @@ async fn windows_starting_together_decode_only_documents_they_hold() {
 
 		let saved = state.documents.iter().map(|info| info.id).collect::<HashSet<_>>();
 		assert_eq!(decoded, saved, "seed {seed}: the windows together should decode every saved document");
+	}
+}
+
+#[tokio::test]
+async fn a_seed_replays_the_same_run() {
+	let decoded_per_window = |windows: &[Window]| {
+		windows
+			.iter()
+			.map(|window| {
+				let mut documents = window.portfolio().documents.keys().copied().collect::<Vec<_>>();
+				documents.sort();
+				documents
+			})
+			.collect::<Vec<_>>()
+	};
+
+	for seed in 0..8 {
+		let (first, ..) = restore_in_two_windows(seed);
+		let (second, ..) = restore_in_two_windows(seed);
+		assert_eq!(decoded_per_window(&first), decoded_per_window(&second), "seed {seed} decoded different documents when run again");
 	}
 }
