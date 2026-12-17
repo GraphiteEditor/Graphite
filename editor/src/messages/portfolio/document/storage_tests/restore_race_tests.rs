@@ -1,0 +1,110 @@
+//! Restoring and closing tabs, with async completions interleaved by hand.
+
+use crate::messages::frontend::utility_types::PersistedState;
+use crate::messages::prelude::*;
+use crate::test_utils::{EditorTestUtils, QueuedSpawner};
+use document_container::store::MemoryStore;
+use std::sync::Arc;
+
+fn portfolio(editor: &EditorTestUtils) -> &PortfolioMessageHandler {
+	&editor.editor.dispatcher.message_handlers.portfolio_message_handler
+}
+
+fn new_document(editor: &mut EditorTestUtils, name: &str) -> DocumentId {
+	editor.dispatch(PortfolioMessage::NewDocumentWithName { name: name.into() });
+	portfolio(editor).active_document_id.unwrap()
+}
+
+/// A previous session with saved documents named `names`, selecting the one at `selected`.
+fn previous_session(names: &[&str], selected: usize) -> (Arc<MemoryStore>, PersistedState, Vec<DocumentId>) {
+	let store = Arc::new(MemoryStore::default());
+	let mut editor = EditorTestUtils::create_with_store(store.clone());
+	let ids = names.iter().map(|name| new_document(&mut editor, name)).collect::<Vec<_>>();
+
+	let mut state = portfolio(&editor).persisted_state_snapshot();
+	state.documents.iter_mut().for_each(|info| info.is_saved = true);
+	state.current_document = Some(ids[selected]);
+
+	(store, state, ids)
+}
+
+/// Restarts over `store` and stops once the stored documents are listed, before any of them finished loading.
+fn restart_until_listed(store: Arc<MemoryStore>, state: PersistedState) -> (EditorTestUtils, QueuedSpawner) {
+	let (mut editor, spawner) = EditorTestUtils::create_with_queued_tasks(store);
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+
+	assert_eq!(spawner.pending(), 1, "only the store listing should be queued");
+	editor.run_queued_task(&spawner);
+
+	(editor, spawner)
+}
+
+/// Restarts a previous session and loads only the document at `first_loaded`. The queue runs loads in hash map order,
+/// so this retries with fresh sessions until that document's load comes first.
+fn restart_with_first_loaded(names: &[&str], selected: usize, first_loaded: usize) -> (EditorTestUtils, QueuedSpawner, Vec<DocumentId>) {
+	for _ in 0..64 {
+		let (store, state, ids) = previous_session(names, selected);
+		let (mut editor, spawner) = restart_until_listed(store, state);
+
+		editor.run_queued_task(&spawner);
+		if portfolio(&editor).documents.len() == 1 && portfolio(&editor).documents.contains_key(&ids[first_loaded]) {
+			return (editor, spawner, ids);
+		}
+	}
+	panic!("the document at {first_loaded} never finished loading first");
+}
+
+fn run_all(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) {
+	while editor.run_queued_task(spawner).is_some() {}
+}
+
+#[tokio::test]
+async fn selecting_a_loading_document_activates_it_once_loaded() {
+	let (store, state, ids) = previous_session(&["A", "B"], 0);
+	let (mut editor, spawner) = restart_until_listed(store, state);
+
+	editor.dispatch(PortfolioMessage::SelectDocument { document_id: ids[1] });
+	run_all(&mut editor, &spawner);
+
+	let portfolio = portfolio(&editor);
+	assert_eq!(portfolio.active_document_id, Some(ids[1]));
+	assert!(portfolio.documents[&ids[1]].is_loaded, "the selected document never ran its activation");
+}
+
+#[tokio::test]
+async fn closing_an_inactive_tab_keeps_the_selection() {
+	let mut editor = EditorTestUtils::create();
+	let a = new_document(&mut editor, "A");
+	let b = new_document(&mut editor, "B");
+	new_document(&mut editor, "C");
+	editor.dispatch(PortfolioMessage::SelectDocument { document_id: a });
+
+	editor.dispatch(PortfolioMessage::CloseDocument { document_id: b });
+
+	assert_eq!(portfolio(&editor).active_document_id, Some(a));
+}
+
+#[tokio::test]
+async fn closing_the_restore_target_while_it_loads_selects_another_tab() {
+	let (mut editor, spawner, ids) = restart_with_first_loaded(&["A", "B"], 1, 0);
+
+	editor.dispatch(PortfolioMessage::CloseDocument { document_id: ids[1] });
+	run_all(&mut editor, &spawner);
+
+	let portfolio = portfolio(&editor);
+	assert_eq!(portfolio.document_ids().collect::<Vec<_>>(), vec![ids[0]]);
+	assert_eq!(portfolio.active_document_id, Some(ids[0]), "a tab remains but none is active");
+}
+
+#[tokio::test]
+async fn a_background_restore_leaves_the_active_document_alone() {
+	let (mut editor, spawner, ids) = restart_with_first_loaded(&["A", "B"], 0, 0);
+	assert_eq!(portfolio(&editor).active_document_id, Some(ids[0]));
+	editor.dispatch(DocumentMessage::GraphViewOverlay { open: true });
+
+	run_all(&mut editor, &spawner);
+
+	let portfolio = portfolio(&editor);
+	assert_eq!(portfolio.active_document_id, Some(ids[0]));
+	assert!(portfolio.documents[&ids[0]].is_graph_overlay_open(), "the late restore closed the active document's node graph");
+}

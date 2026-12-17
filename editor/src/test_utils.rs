@@ -31,6 +31,27 @@ pub struct EditorTestUtils {
 
 impl EditorTestUtils {
 	pub fn create() -> Self {
+		Self::create_with_spawner(BlockingSpawner)
+	}
+
+	/// An editor whose async work waits in the returned spawner until [`Self::run_queued_task`] runs it.
+	pub fn create_with_queued_tasks(document_store: Arc<MemoryStore>) -> (Self, QueuedSpawner) {
+		let spawner = QueuedSpawner::default();
+		let mut editor = Self::create_with(spawner.clone(), document_store);
+		while editor.run_queued_task(&spawner).is_some() {}
+		(editor, spawner)
+	}
+
+	fn create_with_spawner(spawner: impl Spawn + Send + Sync + 'static) -> Self {
+		Self::create_with(spawner, Arc::new(MemoryStore::default()))
+	}
+
+	/// An editor whose async work runs inline, over a document store shared with other test editors.
+	pub fn create_with_store(document_store: Arc<MemoryStore>) -> Self {
+		Self::create_with(BlockingSpawner, document_store)
+	}
+
+	fn create_with(spawner: impl Spawn + Send + Sync + 'static, document_store: Arc<MemoryStore>) -> Self {
 		init_test_logger();
 
 		let woken = Arc::new(AtomicBool::new(false));
@@ -41,10 +62,10 @@ impl EditorTestUtils {
 					.with_wake(move || wake.store(true, Ordering::Relaxed))
 					.with_environment(DEFAULT_ENVIRONMENT)
 					.with_resource_storage(Arc::new(HashMapResourceStorage::new()))
-					.with_document_store(Arc::new(MemoryStore::default())),
+					.with_document_store(document_store),
 			)
 			.with_runtime(RuntimeBuilder::new().with_wake(|| {}).with_application_io(gpu_application_io()))
-			.with_spawner(BlockingSpawner)
+			.with_spawner(spawner)
 			.with_random_seed(0)
 			.build();
 		let mut editor = Self { editor, runtime, woken };
@@ -52,6 +73,13 @@ impl EditorTestUtils {
 		editor.dispatch(PortfolioMessage::Init);
 
 		editor
+	}
+
+	/// Runs the oldest queued task to completion and dispatches its result. Returns `None` when none was queued.
+	pub fn run_queued_task(&mut self, spawner: &QueuedSpawner) -> Option<Vec<FrontendMessage>> {
+		let task = spawner.take()?;
+		futures::executor::block_on(task);
+		Some(self.dispatch(Message::NoOp))
 	}
 
 	pub fn dispatch(&mut self, message: impl Into<Message>) -> Vec<FrontendMessage> {
@@ -603,6 +631,28 @@ struct BlockingSpawner;
 impl Spawn for BlockingSpawner {
 	fn spawn(&self, task: Task) {
 		futures::executor::block_on(task);
+	}
+}
+
+/// Holds spawned tasks until the test runs them, so tests can interleave async completions with other messages.
+#[derive(Clone, Default)]
+pub struct QueuedSpawner {
+	tasks: Arc<std::sync::Mutex<std::collections::VecDeque<Task>>>,
+}
+
+impl QueuedSpawner {
+	pub fn pending(&self) -> usize {
+		self.tasks.lock().unwrap().len()
+	}
+
+	fn take(&self) -> Option<Task> {
+		self.tasks.lock().unwrap().pop_front()
+	}
+}
+
+impl Spawn for QueuedSpawner {
+	fn spawn(&self, task: Task) {
+		self.tasks.lock().unwrap().push_back(task);
 	}
 }
 

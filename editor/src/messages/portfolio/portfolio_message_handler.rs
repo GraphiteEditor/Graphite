@@ -375,7 +375,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.document_ids.is_empty() {
 					self.active_document_id = None;
 					responses.add(MenuBarMessage::SendLayout);
-				} else if self.active_document_id.is_some() {
+				} else if self.active_document_id.is_none() {
+					self.select_after_load(responses);
+				} else if self.active_document_id == Some(document_id) {
 					let document_id = if document_index == self.document_ids.len() {
 						// If we closed the last document take the one previous (same as last)
 						*self.document_ids.back().unwrap()
@@ -552,7 +554,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					}
 				}
 
-				if self.active_document().is_none() {
+				// A document selected while it was loading waits in `restore_select` to be activated
+				if self.restore_select.is_some() || self.active_document().is_none() {
 					self.select_after_load(responses);
 				}
 				if self.pending_opens == 0 {
@@ -1329,24 +1332,26 @@ impl PortfolioMessageHandler {
 			self.document_ids.push_back(document_id);
 		}
 		self.loading_documents.remove(&document_id);
-		new_document.update_layers_panel_control_bar_widgets(
-			self.workspace.panel_layout.is_panel_visible(PanelType::Layers) && !self.workspace.panel_layout.focus_document,
-			responses,
-		);
-		new_document.update_layers_panel_bottom_bar_widgets(
-			self.workspace.panel_layout.is_panel_visible(PanelType::Layers) && !self.workspace.panel_layout.focus_document,
-			responses,
-		);
+
+		// A document restored in the background leaves the panels and tools of the one being edited alone
+		let is_shown = is_new_document || self.active_document_id.is_none_or(|active| active == document_id);
+		if is_shown {
+			let layers_panel_open = self.workspace.panel_layout.is_panel_visible(PanelType::Layers) && !self.workspace.panel_layout.focus_document;
+			new_document.update_layers_panel_control_bar_widgets(layers_panel_open, responses);
+			new_document.update_layers_panel_bottom_bar_widgets(layers_panel_open, responses);
+		}
 
 		self.documents.insert(document_id, new_document);
 
-		if self.active_document().is_some() {
-			responses.add(EventMessage::ToolAbort);
-			responses.add(ToolMessage::DeactivateTools);
-		}
+		if is_shown {
+			if self.active_document().is_some() {
+				responses.add(EventMessage::ToolAbort);
+				responses.add(ToolMessage::DeactivateTools);
+			}
 
-		// TODO: Remove this and find a way to fix the issue where creating a new document when the node graph is open causes the transform in the new document to be incorrect
-		responses.add(DocumentMessage::GraphViewOverlay { open: false });
+			// TODO: Remove this and find a way to fix the issue where creating a new document when the node graph is open causes the transform in the new document to be incorrect
+			responses.add(DocumentMessage::GraphViewOverlay { open: false });
+		}
 		if is_new_document {
 			responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 		}
