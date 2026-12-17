@@ -110,6 +110,27 @@ impl NodeNetworkInterface {
 					NetworkMetadataChange::ExportDescriptions(export_descriptions) => network.set_export_descriptions(export_descriptions.clone()),
 				};
 			}
+			EditorDelta::AddVariable { id, entry } => self.add_variable(*id, entry.clone()),
+			EditorDelta::Variable { id, change } => {
+				let Some(mut variable) = self.variable_mut(*id) else { return };
+				match change {
+					VariableChange::Value(value) => variable.set_value(*value.clone()),
+					VariableChange::Name(name) => variable.set_name(name.clone()),
+					VariableChange::Position(position) => variable.set_position(position.clone()),
+				}
+			}
+			EditorDelta::RemoveVariable { id } => self.remove_variable(*id),
+			EditorDelta::AddPalette { id, entry } => self.add_variable_palette(*id, entry.clone()),
+			EditorDelta::VariablePalette { id, change } => {
+				let Some(mut palette) = self.variable_palette_mut(*id) else { return };
+				match change {
+					VariablePaletteChange::Name(name) => palette.set_name(name.clone()),
+					VariablePaletteChange::Description(description) => palette.set_description(description.clone()),
+					VariablePaletteChange::Columns(columns) => palette.set_columns(columns.clone()),
+					VariablePaletteChange::Position(position) => palette.set_position(position.clone()),
+				}
+			}
+			EditorDelta::RemovePalette { id } => self.remove_variable_palette(*id),
 		}
 	}
 }

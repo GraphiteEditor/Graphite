@@ -57,7 +57,7 @@ impl DeltaLog {
 			}
 			// Nodes and slots can come and go in these, so what's set before and after them is kept apart
 			EditorDelta::Graph(_) => self.replaceable_values.clear(),
-			EditorDelta::NodeMetadataSnapshot { .. } | EditorDelta::NodeMetadata { .. } | EditorDelta::NetworkMetadata { .. } => {}
+			_ => {}
 		}
 		self.written.push(delta);
 	}

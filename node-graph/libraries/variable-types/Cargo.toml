@@ -1,0 +1,26 @@
+[package]
+name = "variable-types"
+description = "The data types related to global variables in the editor"
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+
+[dependencies]
+dyn-any = { workspace = true }
+core-types = { workspace = true }
+graph-craft = { workspace = true }
+glam = { workspace = true }
+tracing = { workspace = true }
+graphene-hash = { workspace = true, features = ["derive"] }
+serde = { workspace = true }

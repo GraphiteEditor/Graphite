@@ -121,6 +121,8 @@ pub struct DocumentMessageHandler {
 	pub inspector_message_handler: InspectorMessageHandler,
 	#[serde(skip)]
 	pub data_panel_message_handler: DataPanelMessageHandler,
+	#[serde(skip)]
+	pub variables: VariableMessageHandler,
 
 	// ============================================
 	// Fields that are saved in the document format
@@ -275,11 +277,12 @@ impl Default for DocumentMessageHandler {
 			overlays_message_handler: OverlaysMessageHandler::default(),
 			inspector_message_handler: InspectorMessageHandler::default(),
 			data_panel_message_handler: DataPanelMessageHandler::default(),
+			resources: ResourceMessageHandler::default(),
+			variables: VariableMessageHandler::default(),
 			// ============================================
 			// Fields that are saved in the document format
 			// ============================================
 			network_interface: default_document_network_interface(),
-			resources: ResourceMessageHandler::default(),
 			collapsed: CollapsedLayers::default(),
 			inspector_collapsed_sections: Vec::new(),
 			inspector_expanded_input_chains: Vec::new(),
@@ -454,6 +457,12 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				if self.resources.resolved_hash() != resolved {
 					self.auto_saved_contents = None;
 				}
+			}
+			DocumentMessage::Variable(message) => {
+				let context = VariableMessageContext {
+					network_interface: &mut self.network_interface,
+				};
+				self.variables.process_message(message, responses, context);
 			}
 			DocumentMessage::AlignSelectedLayers { axis, aggregate } => {
 				let axis = match axis {
@@ -3543,9 +3552,11 @@ impl DocumentMessageHandler {
 
 	/// What saving compares to tell whether the document changed since it was saved: its graph and its guides.
 	pub fn current_hash(&self) -> u64 {
+		use graphene_std::CacheHash;
 		let mut hasher = std::hash::DefaultHasher::new();
 		std::hash::Hash::hash(&self.network_interface.document_network().current_hash(), &mut hasher);
 		self.guides.hash_into(&mut hasher);
+		self.network_interface.variables().cache_hash(&mut hasher);
 		std::hash::Hasher::finish(&hasher)
 	}
 

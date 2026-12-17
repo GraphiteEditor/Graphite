@@ -8,7 +8,7 @@ mod cursor;
 mod delta_log;
 
 pub use cursor::NodeLocator;
-pub(crate) use cursor::{NetworkMut, NodeMut, SelectionHistoryMut};
+pub(crate) use cursor::{NetworkMut, NodeMut, SelectionHistoryMut, VariableMut, VariablePaletteMut};
 pub(crate) use delta_log::{DeltaLog, revision};
 
 /// Holds one of the two parallel trees so that only this module can write it.
