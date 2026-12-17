@@ -6,12 +6,13 @@ use crate::messages::portfolio::document::node_graph::document_node_definitions:
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::network_interface::{FlowType, InputConnector, NodeTemplate, NodeTemplateImplementation, OutputConnector};
 use crate::messages::prelude::DocumentMessageHandler;
-use glam::{DVec2, IVec2};
+use glam::{DAffine2, DVec2, IVec2};
 use graph_craft::application_io::resource::{DataSource, Resource, ResourceHash, ResourceId};
 use graph_craft::document::DocumentNode;
 use graph_craft::document::{DocumentNodeImplementation, NodeInput, value::TaggedValue};
 use graph_craft::{Type, concrete, item, list};
 use graphene_std::Color;
+use graphene_std::NodeParameter;
 use graphene_std::ParameterRef;
 use graphene_std::ProtoNodeIdentifier;
 use graphene_std::extract_xy::XY;

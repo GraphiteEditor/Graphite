@@ -20,6 +20,12 @@ type ParsedLut = Result<Arc<Lut>, LutParseError>;
 #[derive(Debug, Clone, Default)]
 pub struct LutCache(Arc<Mutex<Option<(ResourceHash, ParsedLut)>>>);
 
+impl core_types::ResetData for LutCache {
+	fn reset_data(&self) {
+		core_types::ResetData::reset_data(&self.0);
+	}
+}
+
 impl LutCache {
 	/// [`Lut::parse`] for a resource, reusing the last result while the file's content hash stays the same.
 	pub fn parse(&self, resource: &Resource) -> ParsedLut {

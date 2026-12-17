@@ -450,3 +450,13 @@ fn map_color(iter: usize, max_iter: usize) -> Color {
 	let v = iter as f32 / max_iter as f32;
 	Color::from_rgbaf32_unchecked(v, v, v, 1.)
 }
+
+/// Type-asserts a value to be raster data.
+#[node_macro::node(category("Data: Type Assertion"))]
+fn as_raster(
+	_: impl Ctx,
+	/// The value to pass through as `Raster`, pinning down the type of a wire that could otherwise carry several kinds of content.
+	value: Item<Raster<CPU>>,
+) -> Item<Raster<CPU>> {
+	value
+}
