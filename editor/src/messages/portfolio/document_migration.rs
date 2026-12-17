@@ -6691,7 +6691,7 @@ mod tests {
 			document.network_interface.insert_node(NodeId(index as u64 + 1), node_template, &[]);
 		}
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 
 		for (index, (identifier, count)) in saved_nodes.iter().enumerate() {
 			let node = opened.network_interface.document_node(&NodeId(index as u64 + 1), &[]).expect("the node should still exist");
@@ -6736,7 +6736,7 @@ mod tests {
 			document.network_interface.insert_node(NodeId(index as u64 + 1), node_template, &[]);
 		}
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 
 		let smooth = [TaggedValue::Number(0.), TaggedValue::Number(0.), TaggedValue::Integer(0)].map(|value| NodeInput::value(value, false));
 		for index in 0..2 {
@@ -6766,11 +6766,10 @@ mod tests {
 		};
 		document.network_interface.insert_node(NodeId(1), node_template, &[]);
 
-		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new(), false).expect("the document should open");
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
 
 		let node = opened.network_interface.document_node(&NodeId(1), &[]).expect("the node should still exist");
 		assert_eq!(node.inputs[..1], content, "Make Opaque should keep its content");
 		assert_eq!(node.inputs[1..2], [NodeInput::value(TaggedValue::Number(100.), false)], "Make Opaque should open at full strength");
 	}
-
 }

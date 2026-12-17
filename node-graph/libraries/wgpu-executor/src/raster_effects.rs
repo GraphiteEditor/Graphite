@@ -8,7 +8,6 @@ use core_types::blending::BlendMode;
 use core_types::list::{ATTR_EFFECTS, Item};
 use core_types::ops::Convert;
 use core_types::transfer_curve::TransferCurve;
-use core_types::transform::Footprint;
 use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM, Color, NodeError};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::effects::{
@@ -225,7 +224,7 @@ pub fn upload_raster(image: Item<Raster<CPU>>, pipeline: &WgpuPipelineCache) -> 
 	let executor = pipeline.executor().cloned().ok_or_else(|| NodeError::new("A GPU is required to upload a raster"))?;
 
 	let (image, attributes) = image.into_parts();
-	let uploaded: Raster<GPU> = image.convert(Footprint::DEFAULT, executor);
+	let uploaded: Raster<GPU> = image.convert(executor);
 
 	evaluate_raster_effects(Item::from_parts(uploaded, attributes), pipeline)
 }

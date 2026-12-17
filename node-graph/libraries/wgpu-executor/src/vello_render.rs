@@ -5,7 +5,6 @@ use core_types::NodeError;
 use core_types::blending::BlendMode;
 use core_types::graphene_hash::CacheHash;
 use core_types::ops::Convert;
-use core_types::transform::Footprint;
 use glam::UVec2;
 use graphic_types::{Adjustment, Effects, Graphic};
 use raster_types::{CPU, GPU, Raster, Texture, TextureWeakRef, WeakCPU};
@@ -649,7 +648,7 @@ impl AdjustedRasters {
 
 		let adjusted_raster = self.rasters.entry(raster.buffer_id()).or_insert_with(|| AdjustedRaster {
 			source: raster.downgrade(),
-			uploaded: raster.clone().convert(Footprint::DEFAULT, executor.clone()),
+			uploaded: raster.clone().convert(executor.clone()),
 			copies: Vec::new(),
 		});
 

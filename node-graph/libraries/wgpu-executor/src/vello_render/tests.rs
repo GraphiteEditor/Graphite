@@ -1078,7 +1078,6 @@ fn minified_images_average_their_pixels() {
 #[test]
 fn minified_gpu_rasters_average_their_pixels() {
 	use core_types::ops::Convert;
-	use core_types::transform::Footprint;
 	use raster_types::{GPU, Image, Raster};
 
 	let Some(executor) = executor() else { return };
@@ -1091,7 +1090,7 @@ fn minified_gpu_rasters_average_their_pixels() {
 			.map(|index| if (2..6).contains(&(index % 8)) { core_types::Color::BLACK } else { core_types::Color::WHITE })
 			.collect(),
 	};
-	let stripes: Raster<GPU> = Raster::new_cpu(stripes).convert(Footprint::DEFAULT, executor.clone());
+	let stripes: Raster<GPU> = Raster::new_cpu(stripes).convert(executor.clone());
 	let texture = stripes.texture().cloned().unwrap();
 	let draw = |scene: &mut VelloSceneBuilder| scene.draw_texture(texture.clone(), peniko::ImageSampler::new(), Affine::scale(1. / 8.));
 
@@ -1155,7 +1154,6 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 	use core_types::list::ATTR_GRADIENT_FORM;
 	use core_types::list::{ATTR_EFFECTS, Item};
 	use core_types::ops::{Convert, ConvertAsync};
-	use core_types::transform::Footprint;
 	use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM};
 	use glam::DVec2;
 	use graphic_types::adjustment::{Adjustment, LevelsRecord, LevelsSettings};
@@ -1331,7 +1329,7 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 					image.data[(y * size.x + x) as usize] = GraphicColor::WHITE;
 				}
 			}
-			let uploaded: Raster<GPU> = Raster::new_cpu(image).convert(Footprint::DEFAULT, executor.clone());
+			let uploaded: Raster<GPU> = Raster::new_cpu(image).convert(executor.clone());
 
 			// The paints lie in the content's own space, the raster's unit square, where the render's are placed in the render's
 			let in_raster_space = |effects: &[EffectOperation]| -> Vec<EffectOperation> {
@@ -1358,7 +1356,7 @@ fn a_rasters_evaluated_effects_match_the_rendered_effects_group() {
 			let transform: DAffine2 = evaluated.attribute_cloned_or_default(ATTR_TRANSFORM);
 			assert_eq!(transform, DAffine2::from_scale(size.as_dvec2()), "the growth is in the coverage");
 			let placement = transform * evaluated.element().coverage();
-			let raster: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(Footprint::DEFAULT, executor.clone()));
+			let raster: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(executor.clone()));
 			let document_to_pixels = DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse();
 
 			let mut worst = 0;
@@ -1527,7 +1525,6 @@ fn evaluating_leading_adjustments_keeps_the_colors_of_transparent_pixels() {
 	use core_types::Color as GraphicColor;
 	use core_types::list::{ATTR_EFFECTS, Item};
 	use core_types::ops::{Convert, ConvertAsync};
-	use core_types::transform::Footprint;
 	use graphic_types::adjustment::Adjustment;
 	use graphic_types::raster_types::{CPU, GPU, Image, Raster};
 	use graphic_types::{EffectOperation, Effects};
@@ -1539,12 +1536,12 @@ fn evaluating_leading_adjustments_keeps_the_colors_of_transparent_pixels() {
 
 	// A color hidden under full transparency, which only the straight colors of the raster itself keep for Make Opaque to reveal
 	let hidden = GraphicColor::from_rgbaf32_unchecked(0.8, 0.4, 0.2, 0.);
-	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(2, 2, hidden)).convert(Footprint::DEFAULT, executor.clone());
+	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(2, 2, hidden)).convert(executor.clone());
 	let effects = Effects::from_operations([Adjustment::MakeOpaque { strength: 100. }, Adjustment::Invert].map(EffectOperation::Adjustment));
 	let item = Item::new_from_element(uploaded).with_attribute(ATTR_EFFECTS, effects);
 
 	let evaluated = evaluate_raster_effects(item, &pipeline).unwrap();
-	let raster: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(Footprint::DEFAULT, executor.clone()));
+	let raster: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(executor.clone()));
 	let expected = adjust_color(&Adjustment::Invert, hidden.with_alpha(1.));
 	let difference = (raster.data[0].to_vec4() - expected.to_vec4()).abs().max_element();
 	assert!(difference < 1e-3, "got {:?} rather than {expected:?}", raster.data[0]);
@@ -2595,7 +2592,6 @@ fn gpu_rasters_carry_out_frame_warps_into_their_pixels_growing_to_hold_what_they
 	use core_types::ATTR_TRANSFORM;
 	use core_types::list::{ATTR_EFFECTS, Item};
 	use core_types::ops::{Convert, ConvertAsync};
-	use core_types::transform::Footprint;
 	use graphic_types::raster_types::Storage;
 	use graphic_types::raster_types::{CPU, GPU, Image, Raster};
 	use graphic_types::{EffectOperation, Effects};
@@ -2605,7 +2601,7 @@ fn gpu_rasters_carry_out_frame_warps_into_their_pixels_growing_to_hold_what_they
 	executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
 
 	// A white image 20 across at (40, 40), unwrapped within a square 60 across about its middle, which reaches 20 past each of its sides
-	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(20, 20, core_types::Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
+	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(20, 20, core_types::Color::WHITE)).convert(executor.clone());
 	let placement = DAffine2::from_translation(glam::DVec2::splat(40.)) * DAffine2::from_scale(glam::DVec2::splat(20.));
 	let unwrap = EffectOperation::PolarCoordinates {
 		inverse: true,
@@ -2627,7 +2623,7 @@ fn gpu_rasters_carry_out_frame_warps_into_their_pixels_growing_to_hold_what_they
 
 	// The top row of the square shows its center, which the image covers, all the way across, with the square lying as far in from the raster's sides as the margin reaches past its own
 	let size = raster.size();
-	let cpu: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(Footprint::DEFAULT, executor.clone()));
+	let cpu: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(executor.clone()));
 	let inset = (size.x - 20) / 2 - 20;
 	let row = inset as usize + 1;
 	for x in [inset + 2, size.x / 2, size.x - inset - 3] {
@@ -2748,7 +2744,6 @@ fn gpu_rasters_take_their_own_extent_as_the_frame_of_displacements() {
 	use core_types::ATTR_TRANSFORM;
 	use core_types::list::{ATTR_EFFECTS, Item};
 	use core_types::ops::{Convert, ConvertAsync};
-	use core_types::transform::Footprint;
 	use graphic_types::raster_types::{CPU, GPU, Image, Raster};
 	use graphic_types::vector_types::GradientSpread;
 	use graphic_types::{EffectOperation, Effects};
@@ -2758,7 +2753,7 @@ fn gpu_rasters_take_their_own_extent_as_the_frame_of_displacements() {
 	executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
 
 	// A white image 40 across, rippled with its edge pixels padding what moves in, which keeps it as it was and grows it none
-	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(40, 40, core_types::Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
+	let uploaded: Raster<GPU> = Raster::new_cpu(Image::new(40, 40, core_types::Color::WHITE)).convert(executor.clone());
 	let ripple = EffectOperation::Ripple {
 		amount: 500.,
 		size: 16.,
@@ -2771,7 +2766,7 @@ fn gpu_rasters_take_their_own_extent_as_the_frame_of_displacements() {
 
 	let evaluated = evaluate_raster_effects(item, &pipeline).unwrap();
 	assert_eq!(evaluated.element().size(), UVec2::new(40, 40));
-	let cpu: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(Footprint::DEFAULT, executor.clone()));
+	let cpu: Raster<CPU> = futures::executor::block_on(evaluated.into_element().convert(executor.clone()));
 	assert!(cpu.data.iter().all(|color| color.a() > 0.99), "the padded ripple leaves no gaps");
 }
 
@@ -3252,7 +3247,11 @@ fn wide_effects_lit_or_reshaped_by_their_slope_change_smoothly() {
 	let view_size = UVec2::new(1000, 1000);
 	let views = [
 		(1., DAffine2::from_translation(DVec2::splat(300.)), [(10, 292), (308, 692), (708, 990)]),
-		(8., DAffine2::from_translation(DVec2::new(500., 500. - 200. * 8.)) * DAffine2::from_scale(DVec2::splat(8.)), [(10, 492), (508, 990), (508, 990)]),
+		(
+			8.,
+			DAffine2::from_translation(DVec2::new(500., 500. - 200. * 8.)) * DAffine2::from_scale(DVec2::splat(8.)),
+			[(10, 492), (508, 990), (508, 990)],
+		),
 	];
 
 	let mut failures = Vec::new();
@@ -3268,7 +3267,10 @@ fn wide_effects_lit_or_reshaped_by_their_slope_change_smoothly() {
 				for &(start, end) in spans {
 					let row: Vec<[u8; 4]> = (start..end).map(|x| pixel(&pixels, view_size, x, y)).collect();
 					for three in row.windows(3) {
-						let bend = (0..4).map(|channel| (three[0][channel] as i32 - 2 * three[1][channel] as i32 + three[2][channel] as i32).abs()).max().unwrap();
+						let bend = (0..4)
+							.map(|channel| (three[0][channel] as i32 - 2 * three[1][channel] as i32 + three[2][channel] as i32).abs())
+							.max()
+							.unwrap();
 						rough += (bend > 2) as usize;
 						total += 1;
 					}

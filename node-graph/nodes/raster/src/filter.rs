@@ -63,7 +63,6 @@ mod tests {
 	use super::*;
 	use core_types::Color;
 	use core_types::ops::{Convert, ConvertAsync};
-	use core_types::transform::Footprint;
 	use raster_types::{CPU, Image};
 	use wgpu_executor::WgpuExecutor;
 	use wgpu_executor::shader_runtime::raster_kernel_runtime::RasterKernelRuntime;
@@ -75,10 +74,10 @@ mod tests {
 			height: 1,
 			data,
 		};
-		let gpu: Raster<GPU> = Raster::<CPU>::new_cpu(image).convert(Footprint::DEFAULT, executor.clone());
+		let gpu: Raster<GPU> = Raster::<CPU>::new_cpu(image).convert(executor.clone());
 
 		let filtered = median_filter((), Item::new_from_element(gpu), radius.into(), Item::new_from_element(pipeline.clone())).unwrap();
-		let raster: Raster<CPU> = filtered.into_element().convert(Footprint::DEFAULT, executor.clone()).await;
+		let raster: Raster<CPU> = filtered.into_element().convert(executor.clone()).await;
 		raster.data.iter().map(|color| color.r()).collect()
 	}
 

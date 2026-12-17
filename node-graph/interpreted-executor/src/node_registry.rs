@@ -396,20 +396,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		}};
 	}
 	node_types.push(input_adapter_node!(passthrough: ListDyn, element: ListDyn));
-	node_types.extend(list_dyn_rows!(
-		Artboard,
-		Graphic,
-		Vector,
-		Raster<CPU>,
-		Color,
-		Gradient,
-		f64,
-		i64,
-		bool,
-		String,
-		DVec2,
-		DAffine2
-	));
+	node_types.extend(list_dyn_rows!(Artboard, Graphic, Vector, Raster<CPU>, Color, Gradient, f64, i64, bool, String, DVec2, DAffine2));
 	#[cfg(feature = "gpu")]
 	node_types.extend(list_dyn_rows!(Raster<GPU>));
 	// Registers the whole-List bundle adapters for each value type whose entire list may be selected or carried as one opaque cell

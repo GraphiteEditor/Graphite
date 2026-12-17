@@ -194,7 +194,7 @@ async fn image_to_bytes(
 	}
 
 	let executor = pipeline.element().executor().cloned().ok_or_else(|| NodeError::new("A GPU is required to read a GPU raster"))?;
-	let image = image.convert(Footprint::DEFAULT, executor).await;
+	let image = image.convert(executor).await;
 	let bytes: Vec<u8> = image
 		.data
 		.iter()
@@ -413,7 +413,7 @@ mod tests {
 		let output = rasterize_with_vello(data, footprint, executor.clone()).await.expect("Rasterize should render");
 
 		let raster = output.iter_element_values().next().expect("Rasterize should output one image").clone();
-		let raster: Raster<CPU> = raster.convert(Footprint::DEFAULT, executor).await;
+		let raster: Raster<CPU> = raster.convert(executor).await;
 		let image = raster.data();
 		assert_eq!((image.width, image.height), (4, 4));
 		for x in 0..4 {

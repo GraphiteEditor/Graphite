@@ -5,7 +5,6 @@ use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::Item;
 use core_types::ops::ConvertAsync;
-use core_types::transform::Footprint;
 use glam::DAffine2;
 use raster_types::{CPU, GPU, Raster, Storage};
 use wgpu_executor::WgpuPipelineCache;
@@ -43,7 +42,7 @@ async fn dehaze(
 	let radius = (PATCH_SIZE / 2) as i32;
 	let eroded = run_raster_kernel(&DehazeErode { radius, vertical: false }, vec![dehaze_input(&raster)], size, pipeline)?;
 	let dark_channel = run_raster_kernel(&DehazeErode { radius, vertical: true }, vec![dehaze_input(&eroded)], size, pipeline)?;
-	let atmospheric_light = estimate_atmospheric_light(&dark_channel.clone().convert(Footprint::DEFAULT, executor).await);
+	let atmospheric_light = estimate_atmospheric_light(&dark_channel.clone().convert(executor).await);
 
 	// The guided filter's intermediates stay in the executor's raster format rather than `FILTERABLE_FORMAT` since its variances lose their precision at half-float
 	let radius = RADIUS as i32;

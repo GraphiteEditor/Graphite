@@ -7,7 +7,6 @@ pub use slices::TraceSlot;
 use core_types::list::{Item, List};
 use core_types::ops::ConvertAsync;
 use core_types::runtime::Runtime;
-use core_types::transform::Footprint;
 use core_types::{ATTR_TRANSFORM, CacheHash, Ctx, Poll, RuntimeHandle, SourceId};
 use glam::{DAffine2, DVec2};
 use graphic_types::Graphic;
@@ -170,6 +169,12 @@ enum Download {
 	Done(u64, Item<Raster<CPU>>),
 }
 
+impl core_types::ResetData for DownloadSlot {
+	fn reset_data(&self) {
+		*self.0.lock().unwrap_or_else(PoisonError::into_inner) = Download::None;
+	}
+}
+
 impl std::fmt::Debug for DownloadSlot {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("DownloadSlot").finish_non_exhaustive()
@@ -206,7 +211,7 @@ impl DownloadSlot {
 		runtime.spawn(
 			source,
 			Box::pin(async move {
-				let pixels: Raster<CPU> = raster.convert(Footprint::DEFAULT, executor).await;
+				let pixels: Raster<CPU> = raster.convert(executor).await;
 				let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
 				// A newer image's download may have replaced this one while it ran
 				if matches!(*held, Download::Running(held_key) if held_key == key) {

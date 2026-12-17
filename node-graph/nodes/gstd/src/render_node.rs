@@ -77,7 +77,7 @@ async fn download_gpu_rasters(
 	}
 
 	let rasters: List<Raster<GPU>> = textures.iter().map(|texture| Item::new_from_element(Raster::new_gpu(texture.clone()))).collect();
-	let downloads = rasters.convert(Footprint::DEFAULT, executor).await;
+	let downloads = rasters.convert(executor).await;
 
 	data.element_mut().gpu_raster_downloads = Arc::new(textures.into_iter().zip(downloads.into_iter().map(Item::into_element)).collect());
 	data

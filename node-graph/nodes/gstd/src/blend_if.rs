@@ -495,7 +495,7 @@ mod tests {
 			};
 			let pixels = async |item: Item<Graphic>| -> Vec<Color> {
 				let Graphic::RasterGPU(raster) = item.element() else { panic!("the composite is a GPU raster") };
-				let raster: Raster<CPU> = raster.element().clone().convert(Footprint::DEFAULT, executor.clone()).await;
+				let raster: Raster<CPU> = raster.element().clone().convert(executor.clone()).await;
 				raster.data().data.clone()
 			};
 

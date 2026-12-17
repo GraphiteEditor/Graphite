@@ -1443,7 +1443,6 @@ mod raster_input_adapter_tests {
 	use graphene_std::raster_nodes::dehaze::dehaze;
 	use graphene_std::raster_nodes::filter::median_filter;
 	use graphene_std::raster_types::{CPU, GPU, Raster};
-	use graphene_std::transform::Footprint;
 
 	/// A document whose image feeds `nodes` in turn, ending in the export, with each node's ID.
 	async fn image_through(editor: &mut EditorTestUtils, color: Color, nodes: &[ProtoNodeIdentifier]) -> Vec<NodeId> {
@@ -1474,7 +1473,7 @@ mod raster_input_adapter_tests {
 
 	async fn read(editor: &EditorTestUtils, raster: Raster<GPU>) -> Raster<CPU> {
 		let executor = editor.gpu_executor();
-		raster.convert(Footprint::DEFAULT, executor).await
+		raster.convert(executor).await
 	}
 
 	#[tokio::test]

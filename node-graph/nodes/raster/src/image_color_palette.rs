@@ -5,7 +5,6 @@ use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::{Item, List};
 use core_types::ops::ConvertAsync;
-use core_types::transform::Footprint;
 use raster_types::{GPU, Image, Raster, Storage};
 use std::collections::BinaryHeap;
 use std::ops::{AddAssign, SubAssign};
@@ -36,7 +35,7 @@ async fn image_color_palette(
 	}
 
 	let executor = pipeline.element().executor().cloned().ok_or_else(|| NodeError::new("A GPU is required to read a GPU raster"))?;
-	let image = image.convert(Footprint::DEFAULT, executor).await;
+	let image = image.convert(executor).await;
 	Ok(palette_colors(image.data(), *count.element() as usize))
 }
 

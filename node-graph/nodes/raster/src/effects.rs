@@ -1008,7 +1008,7 @@ mod tests {
 			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
 
 			let cpu = Raster::new_cpu(Image::new(4, 4, Color::WHITE));
-			let gpu: Raster<GPU> = cpu.clone().convert(Footprint::DEFAULT, executor.clone());
+			let gpu: Raster<GPU> = cpu.clone().convert(executor.clone());
 			let transform = DAffine2::from_scale(DVec2::splat(4.));
 
 			// The CPU raster keeps its pixels and carries the effect
@@ -1032,7 +1032,7 @@ mod tests {
 	async fn color_at(item: &Item<Raster<GPU>>, point: DVec2, executor: &WgpuExecutor) -> Color {
 		let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 		let placement = transform * item.element().coverage();
-		let raster: Raster<CPU> = item.element().clone().convert(Footprint::DEFAULT, executor.clone()).await;
+		let raster: Raster<CPU> = item.element().clone().convert(executor.clone()).await;
 
 		let pixel = (DAffine2::from_scale(DVec2::new(raster.width as f64, raster.height as f64)) * placement.inverse())
 			.transform_point2(point)
@@ -1056,7 +1056,7 @@ mod tests {
 			let pipeline = WgpuPipelineCache::default();
 			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
 
-			let gpu: Raster<GPU> = Raster::new_cpu(Image::new(4, 4, Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
+			let gpu: Raster<GPU> = Raster::new_cpu(Image::new(4, 4, Color::WHITE)).convert(executor.clone());
 			let transform = DAffine2::from_translation(DVec2::new(10., 20.)) * DAffine2::from_scale(DVec2::splat(4.));
 
 			let carried_out = Raster::<GPU>::apply_effect(Item::new_from_element(gpu).with_attribute(ATTR_TRANSFORM, transform), shadow(), &pipeline).unwrap();
@@ -1080,7 +1080,7 @@ mod tests {
 			// The pixels cover the middle of the item's unit square, the document area [2, 6], at one pixel per document pixel where the transform alone would suggest two per pixel
 			let coverage = DAffine2::from_translation(DVec2::splat(0.25)) * DAffine2::from_scale(DVec2::splat(0.5));
 			let transform = DAffine2::from_scale(DVec2::splat(8.));
-			let gpu: Raster<GPU> = Raster::new_cpu(Image::new(4, 4, Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
+			let gpu: Raster<GPU> = Raster::new_cpu(Image::new(4, 4, Color::WHITE)).convert(executor.clone());
 			let item = Item::new_from_element(gpu.with_coverage(coverage)).with_attribute(ATTR_TRANSFORM, transform);
 
 			let carried_out = Raster::<GPU>::apply_effect(item, shadow(), &pipeline).unwrap();
@@ -1141,14 +1141,14 @@ mod tests {
 			executor.pipeline_init::<RasterKernelRuntime>(&pipeline);
 
 			let coverage = DAffine2::from_translation(DVec2::splat(0.25)) * DAffine2::from_scale(DVec2::splat(0.5));
-			let gpu: Raster<GPU> = Raster::new_cpu(Image::new(2, 2, Color::WHITE)).convert(Footprint::DEFAULT, executor.clone());
+			let gpu: Raster<GPU> = Raster::new_cpu(Image::new(2, 2, Color::WHITE)).convert(executor.clone());
 			let item = Item::new_from_element(gpu.with_coverage(coverage)).with_attribute(ATTR_OPACITY_FILL, 0.5_f64);
 
 			let adjusted = Raster::<GPU>::apply_adjustment(item, Adjustment::Invert, &pipeline).unwrap();
 			assert!(adjusted.attribute::<Effects>(ATTR_EFFECTS).is_none());
 			assert_eq!(adjusted.element().coverage(), coverage, "the pixels stay where they were");
 			assert_eq!(adjusted.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.), 0.5, "the fill stays for the render");
-			let raster: Raster<CPU> = adjusted.into_element().convert(Footprint::DEFAULT, executor.clone()).await;
+			let raster: Raster<CPU> = adjusted.into_element().convert(executor.clone()).await;
 			assert_color(raster.data[0], Color::BLACK);
 		});
 	}
@@ -1168,7 +1168,7 @@ mod tests {
 				.collect();
 			let image = Image { width: size.x, height: size.y, data };
 
-			let raster: Raster<GPU> = Raster::new_cpu(image).convert(Footprint::DEFAULT, self.0.clone());
+			let raster: Raster<GPU> = Raster::new_cpu(image).convert(self.0.clone());
 			Poll::Final(Item::new_from_element(raster).with_attribute(ATTR_TRANSFORM, to_document * DAffine2::from_scale(size.as_dvec2())))
 		}
 	}
@@ -1241,7 +1241,7 @@ mod tests {
 			// The edge lies where the glow ends, within a coarse pixel, and sharp across the fine ones
 			assert_color(color_at(&resolved, DVec2::new(3.8, 0.5), &executor).await, Color::RED);
 			assert_color(color_at(&resolved, DVec2::new(4.2, 0.5), &executor).await, Color::TRANSPARENT);
-			let raster: Raster<CPU> = resolved.element().clone().convert(Footprint::DEFAULT, executor.clone()).await;
+			let raster: Raster<CPU> = resolved.element().clone().convert(executor.clone()).await;
 			let partial = (0..64).filter(|&x| (0.02..0.98).contains(&raster.data[(32 * 64 + x) as usize].a())).count();
 			assert!(partial <= 2, "the edge spreads over {partial} pixels");
 		});
@@ -1271,7 +1271,7 @@ mod tests {
 			assert_eq!(resolved.element().size(), UVec2::splat(64), "only the view, at its own resolution");
 
 			// Smeared 20 document pixels along x, the edge fades evenly across them, by a twentieth for each document pixel from it
-			let raster: Raster<CPU> = resolved.element().clone().convert(Footprint::DEFAULT, executor.clone()).await;
+			let raster: Raster<CPU> = resolved.element().clone().convert(executor.clone()).await;
 			for x in 0..64 {
 				let expected = (10. - (min.x + (x as f64 + 0.5) / 64.)) / 20.;
 				let alpha = raster.data[(32 * 64 + x) as usize].a() as f64;
@@ -1319,7 +1319,7 @@ mod tests {
 			let second = upload(&inverted);
 			assert_ne!(second.element().texture(), first.element().texture(), "other effects are uploaded anew");
 			assert!(second.attribute::<Effects>(ATTR_EFFECTS).is_none());
-			let raster: Raster<CPU> = second.into_element().convert(Footprint::DEFAULT, executor.clone()).await;
+			let raster: Raster<CPU> = second.into_element().convert(executor.clone()).await;
 			assert_color(raster.data[0], Color::BLACK);
 		});
 	}

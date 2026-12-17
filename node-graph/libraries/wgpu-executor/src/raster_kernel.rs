@@ -281,7 +281,6 @@ mod tests {
 	use core_types::blending::BlendMode;
 	use core_types::ops::{Convert, ConvertAsync};
 	use core_types::transfer_curve::TransferCurve;
-	use core_types::transform::Footprint;
 	use graphene_resource::Resource;
 	use graphic_types::adjustment::*;
 	use graphic_types::generator::{
@@ -499,11 +498,11 @@ mod tests {
 				height: 8,
 				data: colors.clone(),
 			})
-			.convert(Footprint::DEFAULT, executor.clone());
+			.convert(executor.clone());
 
 			for adjustment in adjustments() {
 				let adjusted = adjust_raster(&adjustment, image.clone(), &pipeline).unwrap();
-				let adjusted: Raster<CPU> = adjusted.convert(Footprint::DEFAULT, executor.clone()).await;
+				let adjusted: Raster<CPU> = adjusted.convert(executor.clone()).await;
 
 				for (color, actual) in colors.iter().zip(&adjusted.data().data) {
 					let expected = adjust_color(&adjustment, *color);
@@ -533,7 +532,7 @@ mod tests {
 				height: 1,
 				data: backdrops.clone(),
 			})
-			.convert(Footprint::DEFAULT, executor.clone());
+			.convert(executor.clone());
 
 			let modes = BlendMode::list().into_iter().flatten().copied();
 			for blend_mode in modes.filter(|blend_mode| *blend_mode != BlendMode::HardMix) {
@@ -544,7 +543,7 @@ mod tests {
 						opacity: 100.,
 					};
 					let adjusted = adjust_raster(&adjustment, image.clone(), &pipeline).unwrap();
-					let adjusted: Raster<CPU> = adjusted.convert(Footprint::DEFAULT, executor.clone()).await;
+					let adjusted: Raster<CPU> = adjusted.convert(executor.clone()).await;
 
 					for (color, actual) in backdrops.iter().zip(&adjusted.data().data) {
 						let expected = adjust_color(&adjustment, *color);
@@ -577,7 +576,7 @@ mod tests {
 					height: 1,
 					data: colors.to_vec(),
 				})
-				.convert(Footprint::DEFAULT, executor.clone())
+				.convert(executor.clone())
 			};
 			let (content, backdrop) = (upload(&content), upload(&backdrop));
 
@@ -594,7 +593,7 @@ mod tests {
 				run_raster_kernel(&kernel, inputs.into(), content.size(), &pipeline).unwrap()
 			};
 
-			let normal: Raster<CPU> = composite(BlendMode::Normal).convert(Footprint::DEFAULT, executor.clone()).await;
+			let normal: Raster<CPU> = composite(BlendMode::Normal).convert(executor.clone()).await;
 			let alphas: Vec<f32> = normal.data().data.iter().map(|color| (color.a() * 100.).round() / 100.).collect();
 			assert_eq!(
 				alphas,
@@ -608,7 +607,7 @@ mod tests {
 			);
 
 			// The content blends by its mode where it shows, here multiplying the half gray beneath it
-			let multiplied: Raster<CPU> = composite(BlendMode::Multiply).convert(Footprint::DEFAULT, executor.clone()).await;
+			let multiplied: Raster<CPU> = composite(BlendMode::Multiply).convert(executor.clone()).await;
 			let [red, ..] = multiplied.data().data[3].to_gamma_srgb_channels();
 			assert!((red - 0.25).abs() < 4e-3, "half gray multiplied by half gray: {red}");
 		});
@@ -636,7 +635,7 @@ mod tests {
 	/// The pattern rendered across `area` into `size` pixels, read back.
 	async fn render(executor: &WgpuExecutor, pipeline: &WgpuPipelineCache, pattern: &GeneratorPattern, area: [DVec2; 2], size: u32) -> Vec<Color> {
 		let raster = render_generator(pattern, area, UVec2::splat(size), pipeline).unwrap();
-		let raster: Raster<CPU> = raster.convert(Footprint::DEFAULT, executor.clone()).await;
+		let raster: Raster<CPU> = raster.convert(executor.clone()).await;
 		raster.data().data.clone()
 	}
 
