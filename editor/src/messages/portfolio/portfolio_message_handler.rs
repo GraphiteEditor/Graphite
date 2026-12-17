@@ -13,7 +13,6 @@ use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
-use crate::messages::portfolio::document::node_graph::document_node_definitions;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
 	DocumentStoreHandle, attach_container, copy_stored_document, join_stored_session, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file,
@@ -45,7 +44,6 @@ pub struct PortfolioMessageContext<'a> {
 	pub current_tool: &'a ToolType,
 	pub tool_edit_target: &'a EditTarget,
 	pub tools: &'a ToolMessageHandler,
-	pub reset_node_definitions_on_open: bool,
 	pub timing_information: TimingInformation,
 	pub viewport: &'a ViewportMessageHandler,
 	pub resource_storage: &'a ResourceStorageMessageHandler,
@@ -65,7 +63,6 @@ pub struct PortfolioMessageHandler {
 	sync: SyncMessageHandler,
 	pub executor: NodeGraphExecutor,
 	pub selection_mode: SelectionMode,
-	pub reset_node_definitions_on_open: bool,
 	pub workspace: WorkspaceMessageHandler,
 	document_store: DocumentStoreHandle,
 	pending_opens: usize,
@@ -86,7 +83,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			current_tool,
 			tool_edit_target,
 			tools,
-			reset_node_definitions_on_open,
 			timing_information,
 			viewport,
 			resource_storage,
@@ -214,12 +210,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					shortcut: shortcut(&[Key::Shift, Key::MouseLeft]),
 				});
 
-				// Send the information for tooltips and categories for each node/input.
-				responses.add(FrontendMessage::SendUIMetadata {
-					node_descriptions: document_node_definitions::collect_node_descriptions(),
-					node_types: document_node_definitions::collect_node_types(),
-				});
-
 				if let Some(document_id) = self.active_document_id {
 					responses.add(PortfolioMessage::SelectDocument { document_id });
 				}
@@ -310,7 +300,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			PortfolioMessage::CloseAllDocumentsWithConfirmation => {
-				if self.unsaved_document_names().is_empty() {
+				if self.unsaved_document_names(None).is_empty() {
 					responses.add(PortfolioMessage::CloseAllDocuments)
 				} else {
 					responses.add(DialogMessage::CloseAllDocumentsWithConfirmation)
@@ -334,18 +324,17 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
-				let Some(target_document) = self.document(document_id) else {
-					responses.add(EventMessage::ToolAbort);
-					responses.add(PortfolioMessage::CloseDocument { document_id });
-					return;
-				};
-				if target_document.is_saved() {
+				// The details also cover a document that's still loading, so its unsaved changes are asked about too
+				let Some(details) = self.document_details(document_id) else { return };
+
+				if details.is_saved {
 					responses.add(EventMessage::ToolAbort);
 					responses.add(PortfolioMessage::CloseDocument { document_id });
 				} else {
 					let dialog = simple_dialogs::CloseDocumentDialog {
-						document_name: target_document.name.clone(),
+						document_name: details.name,
 						document_id,
+						can_save: self.documents.contains_key(&document_id),
 					};
 					dialog.send_dialog_to_frontend(responses);
 
@@ -353,7 +342,28 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::SelectDocument { document_id });
 				}
 			}
+			PortfolioMessage::CloseOtherDocuments { document_id } => {
+				if !self.document_ids.contains(&document_id) {
+					return;
+				}
+
+				// Showing the one kept first leaves it showing as the others close around it
+				responses.add(PortfolioMessage::SelectDocument { document_id });
+				for &other in self.document_ids.iter().filter(|&&id| id != document_id) {
+					responses.add(PortfolioMessage::CloseDocument { document_id: other });
+				}
+			}
+			PortfolioMessage::CloseOtherDocumentsWithConfirmation { document_id } => {
+				if self.unsaved_document_names(Some(document_id)).is_empty() {
+					responses.add(PortfolioMessage::CloseOtherDocuments { document_id });
+				} else {
+					responses.add(DialogMessage::CloseOtherDocumentsWithConfirmation { document_id });
+				}
+			}
 			PortfolioMessage::DeleteDocument { document_id } => {
+				// A context menu still open may act on the document being removed
+				responses.add(ContextMenuMessage::Close);
+
 				let document_index = self.document_index(document_id);
 				self.documents.remove(&document_id);
 				self.loading_documents.remove(&document_id);
@@ -503,12 +513,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				for document_id in self.loading_documents.keys().copied().collect::<Vec<_>>() {
 					self.pending_opens += 1;
-					responses.add(load_stored_document(
-						self.document_store.clone(),
-						document_id,
-						resource_storage.resources_mut(),
-						reset_node_definitions_on_open,
-					));
+					responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
 				}
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
@@ -588,7 +593,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
-				let mut document = match load_legacy_document(document_serialized_content, &resource_storage.resources_mut(), reset_node_definitions_on_open) {
+				let mut document = match load_legacy_document(document_serialized_content, &resource_storage.resources_mut()) {
 					Ok(document) => document,
 					Err(error) => {
 						log::error!("{error}");
@@ -633,7 +638,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					content,
 					fresh_identity,
 					resource_storage.resources_mut(),
-					reset_node_definitions_on_open,
 				));
 			}
 			PortfolioMessage::OpenDocumentCopy { source, document_name } => {
@@ -642,14 +646,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Suppress resource GC until the open completes
 				self.pending_opens += 1;
 
-				responses.add(copy_stored_document(
-					self.document_store.clone(),
-					source,
-					document_id,
-					document_name,
-					resource_storage.resources_mut(),
-					reset_node_definitions_on_open,
-				));
+				responses.add(copy_stored_document(self.document_store.clone(), source, document_id, document_name, resource_storage.resources_mut()));
 			}
 			PortfolioMessage::JoinStoredSession { source } => {
 				responses.add(join_stored_session(self.document_store.clone(), source));
@@ -847,18 +844,25 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							TextButton::new("New Document")
 								.icon("File")
 								.flush(true)
+								.tooltip_description("Starts a blank document, either an infinite canvas or one with a fixed size.")
 								.on_commit(|_| DialogMessage::RequestNewDocumentDialog.into())
 								.widget_instance(),
 							ShortcutLabel::new(action_shortcut!(DialogMessageDiscriminant::RequestNewDocumentDialog)).widget_instance(),
 						],
 						vec![
-							TextButton::new("Open Document").icon("Folder").flush(true).on_commit(|_| IngestMessage::Open.into()).widget_instance(),
+							TextButton::new("Open Document")
+								.icon("Folder")
+								.flush(true)
+								.tooltip_description("Opens Graphite documents, or raster and SVG images as new documents.")
+								.on_commit(|_| IngestMessage::Open.into())
+								.widget_instance(),
 							ShortcutLabel::new(action_shortcut!(IngestMessageDiscriminant::Open)).widget_instance(),
 						],
 						vec![
 							TextButton::new("Open Demo Artwork")
 								.icon("Image")
 								.flush(true)
+								.tooltip_description("Picks from example documents made in Graphite, to explore how they are built.")
 								.on_commit(|_| DialogMessage::RequestDemoArtworkDialog.into())
 								.widget_instance(),
 						],
@@ -866,6 +870,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							TextButton::new("Support the Development Fund")
 								.icon("Heart")
 								.flush(true)
+								.tooltip_description("Graphite is free and open source, made possible by donations from its community.")
 								.on_commit(move |_| FrontendMessage::TriggerVisitLink { url: donate.to_string() }.into())
 								.widget_instance(),
 						],
@@ -909,6 +914,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						responses.add(PortfolioMessage::SelectDocument { document_id });
 						return;
 					}
+				}
+
+				// A context menu still open was built for the document being left
+				if self.active_document_id != Some(document_id) {
+					responses.add(ContextMenuMessage::Close);
 				}
 
 				// Auto-save the document we are leaving
@@ -1148,10 +1158,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				layers.reverse();
 				responses.add(self.executor.submit_clipboard_svg(document, id, &layers));
 			}
-			PortfolioMessage::ToggleResetNodesToDefinitionsOnOpen => {
-				self.reset_node_definitions_on_open = !self.reset_node_definitions_on_open;
-				responses.add(MenuBarMessage::SendLayout);
-			}
 			PortfolioMessage::ToggleRulers => {
 				if let Some(document) = self.active_document_mut() {
 					document.rulers_visible = !document.rulers_visible;
@@ -1226,7 +1232,6 @@ impl PortfolioMessageHandler {
 			sync: Default::default(),
 			executor,
 			selection_mode: Default::default(),
-			reset_node_definitions_on_open: Default::default(),
 			workspace: Default::default(),
 			document_store: DocumentStoreHandle::new(document_store),
 			pending_opens: Default::default(),
@@ -1253,6 +1258,11 @@ impl PortfolioMessageHandler {
 		self.active_document_id.and_then(|id| self.document(id))
 	}
 
+	/// The open documents, in the order of their tabs.
+	pub fn document_ids(&self) -> impl Iterator<Item = DocumentId> + '_ {
+		self.document_ids.iter().copied()
+	}
+
 	pub fn active_document_mut(&mut self) -> Option<&mut DocumentMessageHandler> {
 		self.active_document_id.and_then(|id| self.document_mut(id))
 	}
@@ -1261,9 +1271,11 @@ impl PortfolioMessageHandler {
 		self.active_document_id
 	}
 
-	pub fn unsaved_document_names(&self) -> Vec<String> {
+	/// The names of the open documents with unsaved changes, leaving out the one given.
+	pub fn unsaved_document_names(&self, except: Option<DocumentId>) -> Vec<String> {
 		self.document_ids
 			.iter()
+			.filter(|&&id| Some(id) != except)
 			.filter_map(|id| self.document_details(*id))
 			.filter(|details| !details.is_saved)
 			.map(|details| details.name)

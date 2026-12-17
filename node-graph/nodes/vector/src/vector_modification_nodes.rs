@@ -14,7 +14,9 @@ fn path(
 	content: Item<Vector>,
 	/// The edits made with the Pen and Path tools, stored as changes to points and segments.
 	modification: Item<Box<VectorModification>>,
-	#[node_path] node_path: Item<NodeIdPath>,
+	/// Where this node sits in the graph, filled in automatically so the editor's tools can trace a shape that no layer has claimed back to this node.
+	#[node_path]
+	node_path: Item<NodeIdPath>,
 ) -> Item<Vector> {
 	let mut vector = content;
 	let modification = modification.into_element();
@@ -55,7 +57,12 @@ fn path(
 
 /// Bakes the content's transform attribute into its underlying value, removing the attribute.
 #[node_macro::node(category("Transform"), icon("NodeBakeTransform"))]
-fn bake_transform<T: BakeTransform + Send + 'static>(_ctx: impl Ctx, #[implementations(Vector, DAffine2, DVec2)] content: Item<T>) -> Item<T> {
+fn bake_transform<T: BakeTransform + Send + 'static>(
+	_ctx: impl Ctx,
+	/// The vector shape, transform, or position to bake. It looks the same afterward, but its coordinates now hold the placed positions and it carries no transform of its own.
+	#[implementations(Vector, DAffine2, DVec2)]
+	content: Item<T>,
+) -> Item<T> {
 	let mut content = content;
 	if let Some(transform) = content.remove_attribute::<DAffine2>(ATTR_TRANSFORM) {
 		content.element_mut().bake_transform(&transform);

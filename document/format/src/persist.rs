@@ -104,6 +104,12 @@ impl<L: Layout> Gdd<L> {
 		Ok(())
 	}
 
+	/// Continue in `working`, so later writes land there. Call it once the current container's writes have landed in `working`
+	/// and before this handle is cloned, since clones keep the container they were made with.
+	pub fn rebind_working(&mut self, working: AnyContainer) {
+		self.working = working;
+	}
+
 	/// Stage a runtime snapshot as hot ops without retiring: diff the runtime against the working
 	/// registry, append the hot frames (so a crash recovers the work), and persist proto-node
 	/// declaration bytes. The working registry reflects the edit immediately, but nothing enters durable

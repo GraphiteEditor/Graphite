@@ -65,6 +65,7 @@ color = { workspace = true }
 zip = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
+frizbee = { workspace = true }
 
 # Optional workspace dependencies
 wasm-bindgen = { workspace = true, optional = true }

@@ -16,6 +16,7 @@ use crate::messages::message::Message;
 use crate::messages::portfolio::document::utility_types::misc::DocumentId;
 use crate::messages::portfolio::sync::SyncMessage;
 use crate::messages::resource_storage::ResourcesHandle;
+use document_container::backends::memory::MemoryBackend;
 use document_container::store::{DocumentKey, DocumentStore, MemoryStore};
 use document_container::{AnyContainer, AsyncContainer};
 use document_format::{Error as DocumentFormatError, GddV1, GddV1Layout, Layout, ReadError};
@@ -86,9 +87,9 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 	PortfolioMessage::StoredDocumentsListed { document_ids, held }.into()
 }
 
-pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle, reset_nodes: bool) -> Message {
+pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
 	let (document, gdd) = match store.open(document_key(document_id)).await {
-		Ok(container) => load_from_container(container, document_id, &resources, reset_nodes).await,
+		Ok(container) => load_from_container(container, document_id, &resources).await,
 		Err(error) => {
 			log::error!("Opening the stored document {document_id:?} failed: {error}");
 			(None, None)
@@ -164,7 +165,7 @@ pub(super) async fn join_stored_session(store: DocumentStoreHandle, source: Docu
 }
 
 /// Opens a copy of a stored document that another tab may be writing. Its fresh manifest id separates it from the original.
-pub(super) async fn copy_stored_document(store: DocumentStoreHandle, source: DocumentId, document_id: DocumentId, document_name: String, resources: ResourcesHandle, reset_nodes: bool) -> Message {
+pub(super) async fn copy_stored_document(store: DocumentStoreHandle, source: DocumentId, document_id: DocumentId, document_name: String, resources: ResourcesHandle) -> Message {
 	document_locks::claim(document_id).await;
 	let copied = async {
 		if !store.list().await?.contains(&document_key(source)) {
@@ -182,7 +183,7 @@ pub(super) async fn copy_stored_document(store: DocumentStoreHandle, source: Doc
 	}
 	.await;
 	let (mut document, mut gdd) = match copied {
-		Ok(container) => load_from_container(container, document_id, &resources, reset_nodes).await,
+		Ok(container) => load_from_container(container, document_id, &resources).await,
 		Err(error) => {
 			log::error!("Copying the stored document {source:?} failed: {error}");
 			(None, None)
@@ -206,7 +207,8 @@ pub(super) async fn copy_stored_document(store: DocumentStoreHandle, source: Doc
 	.into()
 }
 
-/// Materializes a `.gdd` archive into a fresh store container and loads it like a stored document.
+/// Materializes a `.gdd` archive in memory, loads and migrates it there, then moves it into a fresh store container.
+/// Each store write costs a round trip on OPFS, so the loading never waits on them.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn open_document_file(
 	store: DocumentStoreHandle,
@@ -216,28 +218,24 @@ pub(super) async fn open_document_file(
 	content: Vec<u8>,
 	fresh_identity: bool,
 	resources: ResourcesHandle,
-	reset_nodes: bool,
 ) -> Message {
 	document_locks::claim(document_id).await;
-	let materialized = async {
-		let container = store.open(document_key(document_id)).await.map_err(|error| error.to_string())?;
-		let resources_prefix = format!("{}/", GddV1Layout.resources_dir());
-		document_container::archive::unpack_auto(&content, &mut |path, size, fill| {
-			if path.starts_with(&resources_prefix) {
-				let mut bytes = vec![0; size];
-				fill(&mut bytes)?;
-				resources.store(&bytes);
-				return Ok(());
-			}
 
-			container.write_sized_non_blocking(path, size, fill)
-		})
-		.map_err(|error| error.to_string())?;
-		Ok::<_, String>(container)
-	}
-	.await;
-	let (mut document, mut gdd) = match materialized {
-		Ok(container) => load_from_container(container, document_id, &resources, reset_nodes).await,
+	let in_memory = AnyContainer::Memory(MemoryBackend::new());
+	let resources_prefix = format!("{}/", GddV1Layout.resources_dir());
+	let unpacked = document_container::archive::unpack_auto(&content, &mut |path, size, fill| {
+		if path.starts_with(&resources_prefix) {
+			let mut bytes = vec![0; size];
+			fill(&mut bytes)?;
+			resources.store(&bytes);
+			return Ok(());
+		}
+
+		in_memory.write_sized_non_blocking(path, size, fill)
+	});
+
+	let (mut document, mut gdd) = match unpacked {
+		Ok(()) => load_from_container(in_memory.clone(), document_id, &resources).await,
 		Err(error) => {
 			log::error!("Opening the document archive for {document_id:?} failed: {error}");
 			(None, None)
@@ -251,6 +249,31 @@ pub(super) async fn open_document_file(
 		log::error!("Giving the copy of {document_id:?} its own id failed: {error}");
 		(document, gdd) = (None, None);
 	}
+
+	if document.is_some() {
+		let moved = async {
+			let stored = store.open(document_key(document_id)).await?;
+			queue_copy_with_manifest_last(&in_memory, &stored).await?;
+			Ok::<_, document_container::ContainerError>(stored)
+		}
+		.await;
+
+		match moved {
+			Ok(stored) => {
+				if let Some(storage) = gdd.as_mut().or_else(|| document.as_mut().and_then(|document| document.storage_mut())) {
+					storage.rebind_working(stored.clone());
+				}
+				if let Some(document) = &mut document {
+					document.container = Some(stored);
+				}
+			}
+			Err(error) => {
+				log::error!("Storing the opened document {document_id:?} failed: {error}");
+				(document, gdd) = (None, None);
+			}
+		}
+	}
+
 	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
 	PortfolioMessage::DocumentFileLoaded {
 		document_id,
@@ -263,35 +286,77 @@ pub(super) async fn open_document_file(
 	.into()
 }
 
-/// Builds the document from its legacy file, or from its storage when that file is missing or unreadable.
-pub(super) async fn load_from_container(container: AnyContainer, document_id: DocumentId, resources: &ResourcesHandle, reset_nodes: bool) -> (Option<DocumentMessageHandler>, Option<GddV1>) {
-	let legacy = match container.read(legacy_path()).await {
+/// Queues every file of `source` into `destination`. The manifest goes last, so storage cut off midway reads as missing
+/// and is rebuilt from the legacy file.
+async fn queue_copy_with_manifest_last(source: &AnyContainer, destination: &AnyContainer) -> document_container::Result<()> {
+	let manifest_path = document_format::io::path_for(GddV1Layout.manifest_basename(), document_format::MANIFEST_CODEC);
+	let mut manifest = None;
+
+	let mut directories = vec![String::new()];
+	while let Some(directory) = directories.pop() {
+		for path in source.list(&directory).await? {
+			let bytes = source.read(&path).await?;
+			if path == manifest_path {
+				manifest = Some(bytes);
+				continue;
+			}
+			destination.write_non_blocking(&path, bytes.as_slice())?;
+		}
+		directories.extend(source.list_dirs(&directory).await?);
+	}
+
+	if let Some(bytes) = manifest {
+		destination.write_non_blocking(&manifest_path, bytes.as_slice())?;
+	}
+	Ok(())
+}
+
+/// Builds the document from its storage. The legacy file only stands in when the storage is missing or unusable.
+pub(super) async fn load_from_container(container: AnyContainer, document_id: DocumentId, resources: &ResourcesHandle) -> (Option<DocumentMessageHandler>, Option<GddV1>) {
+	let storage_error = match open_migrating(container.clone(), resources).await {
+		Ok(gdd) => match build_document_from_storage(gdd, resources, document_id).await {
+			Ok(mut document) => {
+				document.container = Some(container);
+				return (Some(document), None);
+			}
+			// Keeping the storage stages the legacy document onto its history
+			Err(gdd) => {
+				let Some(document) = load_legacy_from(&container, document_id, resources).await else {
+					return (None, None);
+				};
+				return (Some(document), Some(*gdd));
+			}
+		},
+		Err(error) => error,
+	};
+
+	// Only replace the storage once the legacy document is known to load, so a document with neither keeps its files
+	let Some(document) = load_legacy_from(&container, document_id, resources).await else {
+		log::error!("Loading {document_id:?} failed, since its storage could not open either: {storage_error}");
+		return (None, None);
+	};
+	let gdd = replace_unopenable_storage(container, document_id, storage_error).await;
+	(Some(document), gdd)
+}
+
+/// Loads the legacy file of `container`, logging why when it is missing or broken.
+async fn load_legacy_from(container: &AnyContainer, document_id: DocumentId, resources: &ResourcesHandle) -> Option<DocumentMessageHandler> {
+	let loaded = match container.read(legacy_path()).await {
 		Ok(bytes) => String::from_utf8(bytes.as_slice().to_vec())
 			.map_err(|error| error.to_string())
-			.and_then(|text| load_legacy_document(text, resources, reset_nodes).map_err(|error| error.to_string())),
+			.and_then(|text| load_legacy_document(text, resources).map_err(|error| error.to_string())),
 		Err(error) => Err(error.to_string()),
 	};
-	match legacy {
+
+	match loaded {
 		Ok(mut document) => {
 			document.set_auto_save_state(true);
 			document.container = Some(container.clone());
-			let gdd = open_storage_or_fallback_to_legacy(container, document_id, resources).await;
-			(Some(document), gdd)
+			Some(document)
 		}
-		Err(legacy_error) => {
-			let gdd = match open_migrating(container.clone(), resources).await {
-				Ok(gdd) => gdd,
-				Err(storage_error) => {
-					log::error!("Loading {document_id:?} failed. Legacy: {legacy_error}. Storage: {storage_error}");
-					return (None, None);
-				}
-			};
-			log::warn!("Recovering {document_id:?} from storage because its legacy file could not load: {legacy_error}");
-			let Some(mut document) = build_document_from_storage(gdd, resources, document_id).await else {
-				return (None, None);
-			};
-			document.container = Some(container);
-			(Some(document), None)
+		Err(error) => {
+			log::error!("Loading the legacy file of {document_id:?} failed: {error}");
+			None
 		}
 	}
 }
@@ -304,15 +369,23 @@ async fn open_migrating(container: AnyContainer, resources: &dyn ResourceStorage
 
 async fn open_storage_or_fallback_to_legacy(container: AnyContainer, document_id: DocumentId, resources: &dyn ResourceStorage) -> Option<GddV1> {
 	match open_migrating(container.clone(), resources).await {
-		Ok(gdd) => return Some(gdd),
-		Err(DocumentFormatError::MissingManifest) => {}
+		Ok(gdd) => Some(gdd),
+		Err(error) => replace_unopenable_storage(container, document_id, error).await,
+	}
+}
+
+/// Fresh storage for the legacy document to fill, in place of storage that failed to open with `error`.
+async fn replace_unopenable_storage(container: AnyContainer, document_id: DocumentId, error: DocumentFormatError) -> Option<GddV1> {
+	match error {
+		DocumentFormatError::MissingManifest => {}
 		// Container I/O, newer-format, and migration errors keep the existing files, since a later build can still read them. Anything else is broken data the legacy document replaces.
-		Err(error @ (DocumentFormatError::Container(_) | DocumentFormatError::Read(ReadError::Container(_)) | DocumentFormatError::UnsupportedVersion { .. } | DocumentFormatError::Migration(_))) => {
+		error @ (DocumentFormatError::Container(_) | DocumentFormatError::Read(ReadError::Container(_)) | DocumentFormatError::UnsupportedVersion { .. } | DocumentFormatError::Migration(_)) => {
 			log::error!("Opening storage for {document_id:?} failed: {error}");
 			return None;
 		}
-		Err(error) => log::warn!("Storage for {document_id:?} is unusable and will be rebuilt from the legacy document: {error}"),
+		error => log::warn!("Storage for {document_id:?} is unusable and will be rebuilt from the legacy document: {error}"),
 	}
+
 	let version = GRAPHITE_GIT_COMMIT_HASH.to_string();
 	let created = async {
 		for path in container.list("").await? {
@@ -371,7 +444,8 @@ async fn hydrate_resources(gdd: &GddV1, byte_store: &ResourcesHandle, document_i
 }
 
 /// Storage session -> runtime interface. Resources stored in the container are hydrated into the global cache first.
-async fn build_document_from_storage(gdd: GddV1, byte_store: &ResourcesHandle, document_id: DocumentId) -> Option<DocumentMessageHandler> {
+/// Hands `gdd` back when its registry can't become a runtime network.
+async fn build_document_from_storage(gdd: GddV1, byte_store: &ResourcesHandle, document_id: DocumentId) -> Result<DocumentMessageHandler, Box<GddV1>> {
 	hydrate_resources(&gdd, byte_store, document_id).await;
 
 	let declarations = gdd.declarations(byte_store).await;
@@ -379,7 +453,7 @@ async fn build_document_from_storage(gdd: GddV1, byte_store: &ResourcesHandle, d
 		Ok(result) => result,
 		Err(error) => {
 			log::error!("Opening document {document_id:?}: failed to convert registry to runtime: {error}");
-			return None;
+			return Err(Box::new(gdd));
 		}
 	};
 	let network_ids = network_ids_from_entries(&network_entries);
@@ -390,13 +464,13 @@ async fn build_document_from_storage(gdd: GddV1, byte_store: &ResourcesHandle, d
 
 	let mut document = DocumentMessageHandler::from_storage(interface, gdd, declarations, byte_store.storage(), String::new(), None);
 	document.finalize_storage_load();
-	Some(document)
+	Ok(document)
 }
 
 /// Deserializes a legacy `.graphite` document, running the migrations and importing its embedded resources.
-pub(super) fn load_legacy_document(document_serialized_content: String, byte_store: &impl ResourceStorage, reset_node_definitions_on_open: bool) -> Result<DocumentMessageHandler, EditorError> {
+pub(super) fn load_legacy_document(document_serialized_content: String, byte_store: &impl ResourceStorage) -> Result<DocumentMessageHandler, EditorError> {
 	// Upgrade the document being opened to use fresh copies of all nodes
-	let reset_node_definitions_on_open = reset_node_definitions_on_open || document_migration_reset_node_definition(&document_serialized_content);
+	let reset_node_definitions = document_migration_reset_node_definition(&document_serialized_content);
 	let predates_ranked_types = document_migration_predates_ranked_types(&document_serialized_content);
 	// Upgrade the document being opened with string replacements on the original JSON
 	let document_serialized_content = document_migration_string_preprocessing(document_serialized_content);
@@ -407,7 +481,7 @@ pub(super) fn load_legacy_document(document_serialized_content: String, byte_sto
 	document.network_interface.lift_nested_networks();
 
 	// Upgrade the document's nodes to be compatible with the latest version
-	document_migration_upgrades(&mut document, reset_node_definitions_on_open);
+	document_migration_upgrades(&mut document, reset_node_definitions);
 	if predates_ranked_types {
 		document_migration_combine_dimensions_input(&mut document);
 	}

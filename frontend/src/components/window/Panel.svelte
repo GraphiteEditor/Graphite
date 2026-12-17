@@ -13,6 +13,7 @@
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import { panelDrag, startCrossPanelDrag, endCrossPanelDrag, updateCrossPanelHover, updateDockingHover } from "/src/stores/panel-drag";
 	import type { DockingEdge } from "/src/stores/panel-drag";
+	import { swallowNextContextMenu } from "/src/utility-functions/context-menu-areas";
 	import type { DockingSplitDirection, EditorWrapper, PanelType, SessionStatus } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const PANEL_COMPONENTS = {
@@ -43,6 +44,8 @@
 	export let renameAction: ((index: number, newName: string) => void) | undefined = undefined;
 	export let sessionAction: ((index: number) => void) | undefined = undefined;
 	export let emptySpaceAction: (() => void) | undefined = undefined;
+	// The context menu area a right-click on a tab opens the menu of, like a document's tab with its id
+	export let tabContextMenuArea: ((index: number) => { area: string; id?: string } | undefined) | undefined = undefined;
 	export let crossPanelDropAction: ((sourcePanelId: string, targetPanelId: string, insertIndex: number) => void) | undefined = undefined;
 	export let groupDropAction: ((sourcePanelId: string, targetPanelId: string, insertIndex: number) => void) | undefined = undefined;
 	export let splitDropAction: ((targetPanelId: string, direction: DockingSplitDirection, tabs: PanelType[], activeTabIndex: number) => void) | undefined = undefined;
@@ -259,7 +262,10 @@
 	}
 
 	function dragAbort(e: MouseEvent | KeyboardEvent) {
-		if (e instanceof MouseEvent && e.button === BUTTON_RIGHT) endDrag();
+		if (e instanceof MouseEvent && e.button === BUTTON_RIGHT) {
+			if (dragging) swallowNextContextMenu();
+			endDrag();
+		}
 		if (e instanceof KeyboardEvent && e.key === "Escape") endDrag();
 	}
 
@@ -416,6 +422,8 @@
 					class="tab"
 					classes={{ active: tabIndex === tabActiveIndex }}
 					data-tab
+					data-context-menu-area={tabContextMenuArea?.(tabIndex)?.area}
+					data-context-menu-id={tabContextMenuArea?.(tabIndex)?.id}
 					tooltipLabel={tabLabel.tooltipLabel}
 					tooltipDescription={tabLabel.tooltipDescription}
 					on:pointerdown={(e) => tabPointerDown(e, tabIndex)}
@@ -475,6 +483,8 @@
 							}}
 							icon="CloseX"
 							size={16}
+							tooltipLabel="Close Document"
+							tooltipDescription="If it has unsaved changes, you're asked whether to save them first."
 							data-close-button
 						/>
 					{/if}

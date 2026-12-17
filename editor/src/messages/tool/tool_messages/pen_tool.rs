@@ -146,6 +146,9 @@ impl ToolMetadata for PenTool {
 	fn tooltip_label(&self) -> String {
 		"Pen Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Draws paths point-by-point with precise curves. Click to place a sharp corner, or click and drag to pull out handles for a smooth curve through the new point.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Pen
 	}
@@ -154,6 +157,12 @@ impl ToolMetadata for PenTool {
 impl ToolEditTarget for PenTool {
 	fn edit_target(&self) -> EditTarget {
 		EditTarget::path()
+	}
+}
+
+impl ToolContextMenu for PenTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, PenToolFsmState::Ready)
 	}
 }
 
@@ -179,6 +188,9 @@ impl LayoutHolder for PenTool {
 		widgets.push(
 			IconButton::new("SwapHorizontal", 16)
 				.tooltip_label("Swap Fill/Stroke Colors")
+				.tooltip_description(
+					"Swaps the fill and stroke colors of the selected layers and of new shapes. A gradient fill leaves the stroke with no color, since strokes only take solid colors.",
+				)
 				.on_update(|_| {
 					PenToolMessage::UpdateOptions {
 						options: PenOptionsUpdate::SwapFillAndStroke,
@@ -3130,6 +3142,7 @@ mod test_pen_tool {
 			key: Key::Control,
 			modifier_keys: ModifierKeys::CONTROL,
 			key_repeat: false,
+			time: None,
 		};
 		editor.handle_message(key_down).await;
 		undo(&mut editor).await;
@@ -3184,9 +3197,19 @@ mod test_pen_tool {
 	async fn set_space_held(editor: &mut EditorTestUtils, held: bool) {
 		let (key, modifier_keys, key_repeat) = (Key::Space, ModifierKeys::empty(), false);
 		let message = if held {
-			InputPreprocessorMessage::KeyDown { key, modifier_keys, key_repeat }
+			InputPreprocessorMessage::KeyDown {
+				key,
+				modifier_keys,
+				key_repeat,
+				time: None,
+			}
 		} else {
-			InputPreprocessorMessage::KeyUp { key, modifier_keys, key_repeat }
+			InputPreprocessorMessage::KeyUp {
+				key,
+				modifier_keys,
+				key_repeat,
+				time: None,
+			}
 		};
 		editor.handle_message(message).await;
 	}
@@ -3439,7 +3462,12 @@ mod test_pen_tool {
 
 		press_without_evaluating(&mut editor, join);
 		let (key, modifier_keys, key_repeat) = (Key::Escape, ModifierKeys::empty(), false);
-		editor.editor.handle_message(InputPreprocessorMessage::KeyDown { key, modifier_keys, key_repeat });
+		editor.editor.handle_message(InputPreprocessorMessage::KeyDown {
+			key,
+			modifier_keys,
+			key_repeat,
+			time: None,
+		});
 
 		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
 		editor.left_mouseup(join.x, join.y, ModifierKeys::empty()).await;

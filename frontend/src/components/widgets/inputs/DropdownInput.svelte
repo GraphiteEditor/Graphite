@@ -6,7 +6,7 @@
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import { openDropdownMenuCount } from "/src/stores/dropdown-menus";
 	import { widgetSizingStyles } from "/src/utility-functions/widgets";
-	import type { MenuListEntry, ActionShortcut, WidgetSizing } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { MenuListEntry, ActionShortcut, LayoutTarget, WidgetSizing } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const dispatch = createEventDispatcher<{ selectedIndex: number; previewIndex: number; fileDrop: File }>();
 
@@ -20,6 +20,9 @@
 	// Children
 	export let entries: MenuListEntry[][];
 	export let entriesHash: bigint | undefined = undefined;
+	// The widget this is, for the backend to search its menu
+	export let layoutTarget: LayoutTarget | undefined = undefined;
+	export let widgetId: bigint | undefined = undefined;
 	// Styling
 	export let narrow = false;
 	export let sizing: Partial<WidgetSizing> | undefined = undefined;
@@ -189,6 +192,8 @@
 		{activeEntry}
 		{entries}
 		entriesHash={entriesHash || 0n}
+		{layoutTarget}
+		{widgetId}
 		{drawIcon}
 		{virtualScrolling}
 		holdsValue={true}
@@ -265,7 +270,7 @@
 		}
 
 		.menu-list .floating-menu-container .floating-menu-content {
-			max-height: 400px;
+			max-height: min(400px, var(--content-max-height, 400px));
 		}
 	}
 

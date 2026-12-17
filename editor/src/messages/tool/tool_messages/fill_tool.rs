@@ -42,6 +42,9 @@ impl ToolMetadata for FillTool {
 	fn tooltip_label(&self) -> String {
 		"Fill Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Fills the vector layer under the pointer, or a selected blank layer, with the primary working color, or the secondary with Shift. Raster layers are left alone.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Fill
 	}
@@ -54,12 +57,20 @@ impl ToolEditTarget for FillTool {
 	}
 }
 
+impl ToolContextMenu for FillTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, FillToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for FillTool {
 	fn layout(&self) -> Layout {
 		let widgets = vec![
 			ColorInput::new(FillChoice::<SRGBA8>::from(&solid(self.primary_color)))
 				.allow_none(false)
 				.narrow(true)
+				.tooltip_label("Fill Color")
+				.tooltip_description("The primary working color, which clicking fills with. Shift-clicking fills with the secondary working color instead.")
 				.on_update(|color: &ColorInput| {
 					FillToolMessage::SetColor {
 						color: color.value.as_solid().map(Color::from),

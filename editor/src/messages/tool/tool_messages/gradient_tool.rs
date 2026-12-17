@@ -76,6 +76,9 @@ impl ToolMetadata for GradientTool {
 	fn tooltip_label(&self) -> String {
 		"Gradient Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Draws and edits gradient fills. Drag across a layer to set the gradient's direction and length, then drag its color stops and midpoints to adjust how the colors interpolate.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Gradient
 	}
@@ -84,6 +87,19 @@ impl ToolMetadata for GradientTool {
 impl ToolEditTarget for GradientTool {
 	fn edit_target(&self) -> EditTarget {
 		EditTarget::FirstApplicable(vec![EditTarget::proto_node(graphene_std::math_nodes::gradient_value::IDENTIFIER, Insertion::Never), EditTarget::fill()])
+	}
+}
+
+impl ToolContextMenu for GradientTool {
+	fn context_menu_available(&self) -> bool {
+		// With a stop or midpoint selected, a right-click deselects it like Escape does instead
+		matches!(
+			self.fsm_state,
+			GradientToolFsmState::Ready {
+				selected: GradientSelectedTarget::None,
+				..
+			}
+		)
 	}
 }
 

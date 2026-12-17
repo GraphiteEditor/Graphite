@@ -11,6 +11,7 @@ use graphene_std::any::DynAnyNode;
 use graphene_std::brush::Stroke;
 use graphene_std::generator::Generator;
 use graphene_std::gradient::Gradient;
+use graphene_std::graphene_core::poll::FallbackTrigger;
 use graphene_std::list::{AttributeValueDyn, Bundle, Item, List, ListDyn, NodeIdPath};
 #[cfg(feature = "gpu")]
 use graphene_std::raster::GPU;
@@ -328,6 +329,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 				MandelbrotExterior,
 				MandelbrotInterior,
 				RealTimeMode,
+				FallbackTrigger,
 				GridType,
 				GridTopology,
 				ArcType,

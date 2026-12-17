@@ -141,6 +141,8 @@ pub enum ShapeToolMessage {
 fn create_sides_widget(vertices: u32) -> WidgetInstance {
 	NumberInput::new(Some(vertices as f64))
 		.label("Sides")
+		.tooltip_label("Sides")
+		.tooltip_description("How many corners a polygon has, or how many points a star has. Also changes selected shapes of the same kind, and the [ and ] keys step it.")
 		.int()
 		.min(3.)
 		.max(1000.)
@@ -158,6 +160,8 @@ fn create_sides_widget(vertices: u32) -> WidgetInstance {
 fn create_turns_widget(turns: f64) -> WidgetInstance {
 	NumberInput::new(Some(turns))
 		.label("Turns")
+		.tooltip_label("Turns")
+		.tooltip_description("How many times the spiral winds around between its inner and outer radius. Also changes the selected spirals, and the [ and ] keys step it.")
 		.min(0.5)
 		.mode(NumberInputMode::Increment)
 		.on_update(|number_input: &NumberInput| {
@@ -221,7 +225,11 @@ fn create_shape_option_widget(shape_type: ShapeType) -> WidgetInstance {
 			.into()
 		}),
 	]];
-	DropdownInput::new(entries).selected_index(Some(shape_type as u32)).widget_instance()
+	DropdownInput::new(entries)
+		.selected_index(Some(shape_type as u32))
+		.tooltip_label("Shape")
+		.tooltip_description("The kind of shape that dragging in the canvas draws. Changing it leaves existing shapes as they are.")
+		.widget_instance()
 }
 
 fn create_arc_type_widget(arc_type: ArcType) -> WidgetInstance {
@@ -238,6 +246,8 @@ fn create_arrow_shaft_width_widget(shaft_width: f64) -> WidgetInstance {
 	NumberInput::new(Some(shaft_width))
 		.unit(" px")
 		.label("Shaft")
+		.tooltip_label("Shaft Width")
+		.tooltip_description("How thick the body of the arrow is. Also changes the selected arrows.")
 		.min(0.1)
 		.max(1000.)
 		.on_update(|number_input: &NumberInput| {
@@ -254,6 +264,8 @@ fn create_arrow_head_width_widget(head_width: f64) -> WidgetInstance {
 	NumberInput::new(Some(head_width))
 		.unit(" px")
 		.label("Head W")
+		.tooltip_label("Head Width")
+		.tooltip_description("How wide the arrowhead is across its base. When narrower than the shaft, it pinches inward instead of flaring out. Also changes the selected arrows.")
 		.min(0.1)
 		.max(1000.)
 		.on_update(|number_input: &NumberInput| {
@@ -270,6 +282,8 @@ fn create_arrow_head_length_widget(head_length: f64) -> WidgetInstance {
 	NumberInput::new(Some(head_length))
 		.unit(" px")
 		.label("Head L")
+		.tooltip_label("Head Length")
+		.tooltip_description("How far the arrowhead reaches back from the tip. Also changes the selected arrows.")
 		.min(0.1)
 		.max(1000.)
 		.on_update(|number_input: &NumberInput| {
@@ -297,7 +311,11 @@ fn create_spiral_type_widget(spiral_type: SpiralType) -> WidgetInstance {
 			.into()
 		}),
 	]];
-	DropdownInput::new(entries).selected_index(Some(spiral_type as u32)).widget_instance()
+	DropdownInput::new(entries)
+		.selected_index(Some(spiral_type as u32))
+		.tooltip_label("Spiral Type")
+		.tooltip_description("Whether the spiral's rings are evenly spaced or spread farther apart as they grow. Also changes the selected spirals.")
+		.widget_instance()
 }
 
 fn create_grid_type_widget(grid_type: GridType) -> WidgetInstance {
@@ -307,7 +325,11 @@ fn create_grid_type_widget(grid_type: GridType) -> WidgetInstance {
 		}
 		.into()
 	});
-	DropdownInput::new(entries).selected_index(Some(grid_type as u32)).widget_instance()
+	DropdownInput::new(entries)
+		.selected_index(Some(grid_type as u32))
+		.tooltip_label("Grid Type")
+		.tooltip_description("How the grid's points are arranged, in rectangular rows and columns or in one of the isometric layouts. Also changes the selected grids.")
+		.widget_instance()
 }
 
 /// Mirrors the per-shape parameters (and `shape_type` itself) from the first selected non-artboard layer into the
@@ -462,6 +484,9 @@ impl LayoutHolder for ShapeTool {
 			widgets.push(
 				IconButton::new("SwapHorizontal", 16)
 					.tooltip_label("Swap Fill/Stroke Colors")
+					.tooltip_description(
+						"Swaps the fill and stroke colors of the selected layers and of new shapes. A gradient fill leaves the stroke with no color, since strokes only take solid colors.",
+					)
 					.on_update(|_| {
 						ShapeToolMessage::UpdateOptions {
 							options: ShapeOptionsUpdate::SwapFillAndStroke,
@@ -733,6 +758,9 @@ impl ToolMetadata for ShapeTool {
 	fn tooltip_label(&self) -> String {
 		"Shape Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Draws a parametric shape picked in the control bar, such as a polygon, star, spiral, grid, or arrow. Its proportions stay editable afterward as node parameters.".into()
+	}
 	fn tool_type(&self) -> ToolType {
 		ToolType::Shape
 	}
@@ -761,6 +789,12 @@ impl ToolEditTarget for ShapeTool {
 			// A shape node with a gizmo or endpoints takes the shape-specific edits, while any other layer only has its transform cage
 			ShapeToolFsmState::Ready(_) | ShapeToolFsmState::Drawing(_) => EditTarget::FirstApplicable(gizmo_shapes().into_iter().chain(endpoint_shapes()).chain([EditTarget::transform()]).collect()),
 		}
+	}
+}
+
+impl ToolContextMenu for ShapeTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, ShapeToolFsmState::Ready(_))
 	}
 }
 

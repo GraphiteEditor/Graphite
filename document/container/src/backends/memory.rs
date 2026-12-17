@@ -1,7 +1,7 @@
 //! In-memory backend. Useful for tests and as the deserialize target for archive codecs.
 
-use crate::{ByteHolder, Container, ContainerError, Result, validate_path, validate_prefix, with_trailing_slash};
-use std::collections::{HashMap, HashSet};
+use crate::{ByteHolder, Container, ContainerError, Result, directories_under, files_under, validate_path, validate_prefix};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
@@ -46,9 +46,7 @@ impl Container for MemoryBackend {
 			return Err(ContainerError::NotADirectory(prefix.to_string()));
 		}
 
-		let normalized = with_trailing_slash(prefix);
-		let results = files.keys().filter(|path| path.starts_with(&normalized) && !path[normalized.len()..].contains('/')).cloned().collect();
-		Ok(results)
+		Ok(files_under(files.keys(), prefix))
 	}
 
 	fn list_dirs(&self, prefix: &str) -> Result<Vec<String>> {
@@ -58,22 +56,7 @@ impl Container for MemoryBackend {
 			return Err(ContainerError::NotADirectory(prefix.to_string()));
 		}
 
-		let normalized = with_trailing_slash(prefix);
-		let mut seen = HashSet::new();
-		let mut results = Vec::new();
-		for path in files.keys() {
-			if !path.starts_with(&normalized) {
-				continue;
-			}
-			let remainder = &path[normalized.len()..];
-			if let Some((segment, _)) = remainder.split_once('/') {
-				let dir = format!("{normalized}{segment}");
-				if seen.insert(dir.clone()) {
-					results.push(dir);
-				}
-			}
-		}
-		Ok(results)
+		Ok(directories_under(files.keys(), prefix))
 	}
 
 	fn exists(&self, path: &str) -> bool {

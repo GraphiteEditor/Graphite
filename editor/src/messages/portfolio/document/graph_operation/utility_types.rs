@@ -874,8 +874,7 @@ impl<'a> ModifyInputsContext<'a> {
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
-	pub fn clip_mode_toggle(&mut self, clip_mode: Option<bool>) {
-		let clip = !clip_mode.unwrap_or(false);
+	pub fn clip_mode_set(&mut self, clip: bool) {
 		let Some(clip_node_id) = self.existing_chain_hosted_node_id(graphene_std::blending_nodes::clipping_mask::IDENTIFIER, true) else {
 			return;
 		};

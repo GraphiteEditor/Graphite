@@ -28,6 +28,9 @@ impl ToolMetadata for NavigateTool {
 	fn tooltip_label(&self) -> String {
 		"Navigate Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Moves the view. Click to zoom in at a point, drag to zoom continuously, and hold a modifier to pan or tilt the view.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Navigate
 	}
@@ -36,6 +39,12 @@ impl ToolMetadata for NavigateTool {
 impl ToolEditTarget for NavigateTool {
 	fn edit_target(&self) -> EditTarget {
 		EditTarget::Nothing
+	}
+}
+
+impl ToolContextMenu for NavigateTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, NavigateToolFsmState::Ready)
 	}
 }
 

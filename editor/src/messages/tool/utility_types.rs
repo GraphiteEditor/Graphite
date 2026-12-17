@@ -34,8 +34,8 @@ pub struct ToolActionMessageContext<'a> {
 	pub viewport: &'a ViewportMessageHandler,
 }
 
-pub trait ToolCommon: for<'a, 'b> MessageHandler<ToolMessage, &'b mut ToolActionMessageContext<'a>> + ToolRefreshOptions + ToolTransition + ToolMetadata + ToolEditTarget {}
-impl<T> ToolCommon for T where T: for<'a, 'b> MessageHandler<ToolMessage, &'b mut ToolActionMessageContext<'a>> + ToolRefreshOptions + ToolTransition + ToolMetadata + ToolEditTarget {}
+pub trait ToolCommon: for<'a, 'b> MessageHandler<ToolMessage, &'b mut ToolActionMessageContext<'a>> + ToolRefreshOptions + ToolTransition + ToolMetadata + ToolEditTarget + ToolContextMenu {}
+impl<T> ToolCommon for T where T: for<'a, 'b> MessageHandler<ToolMessage, &'b mut ToolActionMessageContext<'a>> + ToolRefreshOptions + ToolTransition + ToolMetadata + ToolEditTarget + ToolContextMenu {}
 
 type Tool = dyn ToolCommon + Send + Sync;
 
@@ -140,6 +140,7 @@ impl DocumentToolData {
 					.widget_instance(),
 				IconButton::new("WorkingColors", 16)
 					.tooltip_label("Reset Working Colors")
+					.tooltip_description("Sets the primary working color to black and the secondary to white.")
 					.tooltip_shortcut(action_shortcut!(ToolMessageDiscriminant::ResetColors))
 					.on_update(|_| ToolMessage::ResetColors.into())
 					.widget_instance(),
@@ -218,11 +219,33 @@ pub trait ToolTransition {
 pub trait ToolMetadata {
 	fn icon_name(&self) -> String;
 	fn tooltip_label(&self) -> String;
-	fn tooltip_description(&self) -> String {
-		// TODO: Remove this to make tool descriptions mandatory once we've written them all
-		String::new()
-	}
+	fn tooltip_description(&self) -> String;
 	fn tool_type(&self) -> ToolType;
+}
+
+/// What a right-click in the viewport offers while the tool is active, above the sections every tool shares.
+pub trait ToolContextMenu {
+	/// Whether the tool is at rest, so a right-click opens its menu. Mid-interaction, a right-click goes to the tool instead, which usually cancels what it's doing.
+	fn context_menu_available(&self) -> bool;
+
+	/// The tool's own entries, for what's under the pointer or selected. A tool may first change its selection to what was right-clicked, so the entries act on it.
+	fn context_menu_sections(&mut self, _context: &mut ToolActionMessageContext, _responses: &mut VecDeque<Message>) -> MenuListEntrySections {
+		Vec::new()
+	}
+
+	/// Which of the sections for the selected layers follow the tool's own, since some act on layers in a way that a tool working on something else would contradict.
+	fn context_menu_layer_sections(&self) -> LayerSections {
+		LayerSections::All
+	}
+}
+
+/// The sections for the selected layers that a tool's context menu includes after its own entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LayerSections {
+	/// Everything the Layers panel's menu offers, plus selecting.
+	All,
+	/// Only Cut, Copy and Paste, which act on what the tool is editing.
+	Clipboard,
 }
 
 /// Required of every tool, so the Layers panel can outline the node the tool edits in each selected layer.
@@ -278,6 +301,7 @@ impl ToolData {
 							ToolRole::Normal(tool) =>
 								ToolEntry::new(tool.tool_type(), tool.icon_name())
 									.tooltip_label(tool.tooltip_label())
+									.tooltip_description(tool.tooltip_description())
 									.tooltip_shortcut(action_shortcut!(tool_type_to_activate_tool_message(tool.tool_type()))),
 							ToolRole::Shape(shape) =>
 								ToolEntry::new(shape.tool_type(), shape.icon_name())

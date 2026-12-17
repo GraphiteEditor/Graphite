@@ -33,6 +33,9 @@ impl ToolMetadata for EyedropperTool {
 	fn tooltip_label(&self) -> String {
 		"Eyedropper Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Samples a color from anything shown in the viewport into the primary or secondary working color.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Eyedropper
 	}
@@ -41,6 +44,12 @@ impl ToolMetadata for EyedropperTool {
 impl ToolEditTarget for EyedropperTool {
 	fn edit_target(&self) -> EditTarget {
 		EditTarget::Nothing
+	}
+}
+
+impl ToolContextMenu for EyedropperTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, EyedropperToolFsmState::Ready)
 	}
 }
 

@@ -100,6 +100,9 @@ impl ToolMetadata for BrushTool {
 	fn tooltip_label(&self) -> String {
 		"Brush Tool".into()
 	}
+	fn tooltip_description(&self) -> String {
+		"Paints raster strokes with a soft or hard round brush. Strokes are kept as data in the layer's Brush Strokes node, so the node can still change their color and size.".into()
+	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Brush
 	}
@@ -112,12 +115,20 @@ impl ToolEditTarget for BrushTool {
 	}
 }
 
+impl ToolContextMenu for BrushTool {
+	fn context_menu_available(&self) -> bool {
+		matches!(self.fsm_state, BrushToolFsmState::Ready)
+	}
+}
+
 impl LayoutHolder for BrushTool {
 	fn layout(&self) -> Layout {
 		let widgets = vec![
 			ColorInput::new(FillChoice::<SRGBA8>::from(self.options.color.fill_choice.as_ref().unwrap_or(&FillChoice::None)))
 				.mixed(self.options.color.fill_choice.is_none())
 				.narrow(true)
+				.tooltip_label("Brush Color")
+				.tooltip_description("The paint color for new strokes, which is always the primary working color.")
 				.on_update(|color: &ColorInput| {
 					BrushToolMessage::UpdateOptions {
 						options: BrushToolMessageOptionsUpdate::Color(color.value.as_solid().map(Color::from)),
@@ -128,6 +139,8 @@ impl LayoutHolder for BrushTool {
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			NumberInput::new(Some(self.options.diameter))
 				.label("Diameter")
+				.tooltip_label("Diameter")
+				.tooltip_description("The width of new strokes at full pen pressure, in document units, or in screen pixels with Scale with Viewport on. The [ and ] keys step it.")
 				.min(1.)
 				.unit(" px")
 				.on_update(|number_input: &NumberInput| {
@@ -166,6 +179,8 @@ impl LayoutHolder for BrushTool {
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(Some(self.options.hardness))
 				.label("Hardness")
+				.tooltip_label("Hardness")
+				.tooltip_description("How crisp the edge of new strokes is, from a soft, gradual falloff at 0% to a sharp edge at 100%.")
 				.min(0.)
 				.max(100.)
 				.mode_range()
@@ -180,6 +195,8 @@ impl LayoutHolder for BrushTool {
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(Some(self.options.flow))
 				.label("Flow")
+				.tooltip_label("Flow")
+				.tooltip_description("How much paint new strokes lay down. Lower values give translucent strokes that build up where a stroke crosses over itself.")
 				.min(1.)
 				.max(100.)
 				.mode_range()

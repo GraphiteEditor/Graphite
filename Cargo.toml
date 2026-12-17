@@ -173,6 +173,7 @@ convert_case = "0.12"
 titlecase = "3.6"
 fancy-regex = "0.20.0"
 unicode-segmentation = "1.13.2"
+frizbee = { version = "0.13", features = ["safe_read"] }
 indoc = "2.0.5"
 derivative = "2.2"
 thiserror = "2"

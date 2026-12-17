@@ -21,7 +21,11 @@ pub struct Channels {
 ///
 /// Only the alpha channel holds the graphic's transparency, so masking the graphic by one of its color channels counts that transparency once.
 #[node_macro::node(category("Raster"), icon("NodeImageToChannels"), version(2))]
-fn into_channels(_: impl Ctx, content: Item<Graphic>) -> Channels {
+fn into_channels(
+	_: impl Ctx,
+	/// The graphic to split, read as it looks with any effects already applied to it.
+	content: Item<Graphic>,
+) -> Channels {
 	// Each output is the content grayed to one opaque channel by a shuffle carried out wherever it's rendered or read
 	let channel = |source: ChannelSource| {
 		let mut channel = content.clone();

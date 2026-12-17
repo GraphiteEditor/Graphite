@@ -1,5 +1,7 @@
 pub mod layout_widget;
 pub mod math_expression;
+pub mod menu_search;
+pub mod menu_sections;
 pub mod tooltip_markdown;
 pub mod widgets;
 

@@ -295,6 +295,8 @@ pub enum DocumentMessage {
 	},
 	ToggleSelectedVisibility,
 	ToggleSelectedLocked,
+	/// Releases the clipping masks of the selected layers if all are clipped, otherwise clips them all.
+	ToggleSelectedClipMode,
 	ToggleGridVisibility,
 	ToggleOverlaysVisibility,
 	ToggleSnapping,

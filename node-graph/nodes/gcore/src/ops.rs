@@ -8,7 +8,11 @@ pub use core_types::ops::TypeNode;
 
 /// Passes-through the input value without changing it. This is useful for rerouting wires for organization purposes.
 #[node_macro::node(category("Routing"), icon("NodePassthrough"), skip_impl, forwards_input, version(2))]
-fn passthrough<'i, T: 'i + Send>(_: impl Ctx, content: T) -> T {
+fn passthrough<'i, T: 'i + Send>(
+	_: impl Ctx,
+	/// Data of any type, given back as is. Placing several of these lets a long wire be routed around other nodes.
+	content: T,
+) -> T {
 	content
 }
 

@@ -26,7 +26,7 @@ pub fn open_demo(file_name: &str) -> DocumentMessageHandler {
 	document_container::archive::open_auto(&archive, &mut container).unwrap_or_else(|e| panic!("Failed to unpack {path}: {e}"));
 
 	let resources = ResourcesHandle::new(Arc::new(HashMapResourceStorage::new()));
-	let (document, _) = futures::executor::block_on(load_from_container(container, DocumentId(0), &resources, false));
+	let (document, _) = futures::executor::block_on(load_from_container(container, DocumentId(0), &resources));
 	document.unwrap_or_else(|| panic!("Failed to open {path}"))
 }
 

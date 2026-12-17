@@ -1,6 +1,6 @@
 use super::DocumentHistory;
 use super::node_graph::graph_ui::GraphUiPart;
-use super::node_graph::{document_node_definitions, node_inspector};
+use super::node_graph::{context_menus, document_node_definitions, node_inspector};
 use super::utility_types::error::EditorError;
 use super::utility_types::layers_in_view::LayersInView;
 use super::utility_types::misc::{ANGLE_STEP_MAX, ANGLE_STEP_MIN, GroupFolderType, SNAPPING_OPTION_GROUPS, SnappingState};
@@ -29,7 +29,7 @@ use crate::messages::portfolio::history::{Place, place};
 use crate::messages::portfolio::utility_types::PanelType;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
-use crate::messages::tool::common_functionality::graph_modification_utils::{self, get_blend_mode, get_fill, get_opacity};
+use crate::messages::tool::common_functionality::graph_modification_utils::{self, get_blend_mode, get_clip_mode, get_fill, get_opacity};
 use crate::messages::tool::common_functionality::snap_session::nudge_translation;
 use crate::messages::tool::common_functionality::utility_functions::nudge_resize_bounds;
 use crate::messages::tool::tool_messages::select_tool::{SelectToolPointerKeys, draw_layer_outline};
@@ -725,8 +725,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				}
 				// Close the context menu if it's open
 				else if self.node_graph_handler.context_menu.is_some() {
-					self.node_graph_handler.context_menu = None;
-					responses.add(FrontendMessage::UpdateContextMenuInformation { context_menu_information: None });
+					self.node_graph_handler.close_context_menu(responses);
 				}
 				// Go back up one level in the breadcrumb path if we're in a subgraph
 				else if !self.breadcrumb_network_path.is_empty() {
@@ -800,6 +799,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				let opened = !self.graph_view_overlay_open && open;
 				self.graph_view_overlay_open = open;
 				self.node_graph_handler.graph_ui.graph_view_toggled(responses);
+				// The graph's own menu goes with it
+				if !open {
+					self.node_graph_handler.close_context_menu(responses);
+				}
 
 				responses.add(FrontendMessage::UpdateGraphViewOverlay { open });
 
@@ -1453,6 +1456,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				responses.add(DocumentMessage::AddTransaction);
 				responses.add(GraphOperationMessage::ClipModeToggle { layer });
+				responses.add(MenuBarMessage::SendLayout);
 			}
 			DocumentMessage::SelectLayer { id, ctrl, shift } => {
 				let layer = LayerNodeIdentifier::new(id, &self.network_interface);
@@ -1845,6 +1849,17 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				});
 			}
 			DocumentMessage::ToggleSelectedLocked => responses.add(NodeGraphMessage::ToggleSelectedLocked),
+			DocumentMessage::ToggleSelectedClipMode => {
+				let Some(all_clipped) = self.selected_layers_all_clipped() else { return };
+
+				responses.add(DocumentMessage::AddTransaction);
+				for layer in self.selected_clippable_layers() {
+					responses.add(GraphOperationMessage::ClipModeSet { layer, clip: !all_clipped });
+				}
+
+				// Refreshes the menu bar's label, which isn't otherwise updated without a selection change
+				responses.add(MenuBarMessage::SendLayout);
+			}
 			DocumentMessage::ToggleSelectedVisibility => {
 				responses.add(NodeGraphMessage::ToggleSelectedVisibility);
 			}
@@ -2231,7 +2246,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				SelectedLayersRaise,
 				SelectedLayersRaiseToFront,
 				UngroupSelectedLayers,
-				ToggleSelectedLocked
+				ToggleSelectedLocked,
+				ToggleSelectedClipMode,
 			);
 			if !self.graph_view_overlay_open {
 				select.extend(actions!(DocumentMessageDiscriminant::NudgeSelectedLayers));
@@ -3925,16 +3941,52 @@ impl DocumentMessageHandler {
 		let mut left = vec![
 			vec![TextLabel::new("General").widget_instance()],
 			checkbox("Artboard Name", OverlaysType::ArtboardName, settings.artboard_name, false, ""),
-			checkbox("G/R/S Measurement", OverlaysType::TransformMeasurement, settings.transform_measurement, false, ""),
+			checkbox(
+				"G/R/S Measurement",
+				OverlaysType::TransformMeasurement,
+				settings.transform_measurement,
+				false,
+				"Shows the distance, angle, or scale factor while grabbing, rotating, or scaling with the G, R, or S keys.",
+			),
 			vec![TextLabel::new("Pen & Path Tools").widget_instance()],
 			checkbox("Path", OverlaysType::Path, settings.path, false, ""),
 			checkbox("Path Ends", OverlaysType::PathEnds, settings.path_ends, !settings.anchors, path_ends_description),
-			checkbox("Anchors", OverlaysType::Anchors, settings.anchors, false, ""),
+			checkbox(
+				"Anchors",
+				OverlaysType::Anchors,
+				settings.anchors,
+				false,
+				"Shows the anchor points of paths. Turning this off also hides the overlays that depend on it, from Path Ends to Curvature Comb.",
+			),
 			checkbox("Handles", OverlaysType::Handles, settings.handles, !settings.anchors, ""),
-			checkbox("Point Index", OverlaysType::PointIndex, settings.point_index, !settings.anchors, ""),
-			checkbox("Path Index", OverlaysType::PathIndex, settings.path_index, !settings.anchors, ""),
-			checkbox("Path Direction", OverlaysType::PathDirection, settings.path_direction, !settings.anchors, ""),
-			checkbox("Curvature Comb", OverlaysType::CurvatureComb, settings.curvature_comb, !settings.anchors, ""),
+			checkbox(
+				"Point Index",
+				OverlaysType::PointIndex,
+				settings.point_index,
+				!settings.anchors,
+				"Labels each anchor and drawn handle with its index in the layer's list of points.",
+			),
+			checkbox(
+				"Path Index",
+				OverlaysType::PathIndex,
+				settings.path_index,
+				!settings.anchors,
+				"Labels the start of each path with its index, matching the order Separate Paths splits them into.",
+			),
+			checkbox(
+				"Path Direction",
+				OverlaysType::PathDirection,
+				settings.path_direction,
+				!settings.anchors,
+				"Draws arrows along each path in the direction it runs. Their barbs sit on the right side of travel, showing the winding direction.",
+			),
+			checkbox(
+				"Curvature Comb",
+				OverlaysType::CurvatureComb,
+				settings.curvature_comb,
+				!settings.anchors,
+				"Draws teeth out from each curve, longer where it bends more tightly, with their tips joined. A break in the comb marks an anchor where the curvature jumps.",
+			),
 		];
 		if settings.curvature_comb {
 			left.push(indented_ratio_slider(
@@ -3948,14 +4000,50 @@ impl DocumentMessageHandler {
 
 		let right = [
 			vec![TextLabel::new("Select Tool").widget_instance()],
-			checkbox("Quick Measurement", OverlaysType::QuickMeasurement, settings.quick_measurement, false, ""),
+			checkbox(
+				"Quick Measurement",
+				OverlaysType::QuickMeasurement,
+				settings.quick_measurement,
+				false,
+				"Measures the distances between the selection and the layer under the pointer while Alt is held.",
+			),
 			checkbox("Transform Cage", OverlaysType::TransformCage, settings.transform_cage, false, ""),
-			checkbox("Transform Dial", OverlaysType::CompassRose, settings.compass_rose, false, ""),
-			checkbox("Transform Pivot", OverlaysType::Pivot, settings.pivot, false, ""),
-			checkbox("Transform Origin", OverlaysType::Origin, settings.origin, false, ""),
-			checkbox("Hover Outline", OverlaysType::HoverOutline, settings.hover_outline, false, ""),
+			checkbox(
+				"Transform Dial",
+				OverlaysType::CompassRose,
+				settings.compass_rose,
+				false,
+				"A ring at the center of the selection that can be dragged to move it, with arrows that constrain the move to the X or Y axis.",
+			),
+			checkbox(
+				"Transform Pivot",
+				OverlaysType::Pivot,
+				settings.pivot,
+				false,
+				"Shows the custom pivot point the selection rotates around, when the Select tool's pivot is set to Custom Pivot.",
+			),
+			checkbox(
+				"Transform Origin",
+				OverlaysType::Origin,
+				settings.origin,
+				false,
+				"Shows a pin at each selected layer's origin, when the Select tool's pivot is set to one of its Origin choices.",
+			),
+			checkbox(
+				"Hover Outline",
+				OverlaysType::HoverOutline,
+				settings.hover_outline,
+				false,
+				"Outlines the unselected layer under the pointer that a click would select.",
+			),
 			checkbox("Selection Outline", OverlaysType::SelectionOutline, settings.selection_outline, false, ""),
-			checkbox("Layer Origin", OverlaysType::LayerOriginCross, settings.layer_origin_cross, false, ""),
+			checkbox(
+				"Layer Origin",
+				OverlaysType::LayerOriginCross,
+				settings.layer_origin_cross,
+				false,
+				"Marks the local origin of each selected layer with a cross, turned to match the layer's X axis.",
+			),
 		];
 
 		vec![
@@ -3968,12 +4056,18 @@ impl DocumentMessageHandler {
 		let mut widgets = vec![
 			IconButton::new("PlaybackToStart", 24)
 				.tooltip_label("Restart Animation")
+				.tooltip_description("Rewinds to the start. Playback carries on from there if already running.")
 				.tooltip_shortcut(action_shortcut!(AnimationMessageDiscriminant::RestartAnimation))
 				.on_update(|_| AnimationMessage::RestartAnimation.into())
 				.disabled(time == Duration::ZERO)
 				.widget_instance(),
 			IconButton::new(if animation_is_playing { "PlaybackPause" } else { "PlaybackPlay" }, 24)
 				.tooltip_label(if animation_is_playing { "Pause Animation" } else { "Play Animation" })
+				.tooltip_description(if animation_is_playing {
+					"Freezes the animation at the current moment."
+				} else {
+					"Runs time forward so animated parts of the artwork move."
+				})
 				.tooltip_shortcut(action_shortcut!(AnimationMessageDiscriminant::ToggleLivePreview))
 				.on_update(|_| AnimationMessage::ToggleLivePreview.into())
 				.widget_instance(),
@@ -3981,6 +4075,7 @@ impl DocumentMessageHandler {
 			CheckboxInput::new(self.overlays_visibility_settings.all)
 				.icon("Overlays")
 				.tooltip_label("Overlays")
+				.tooltip_description("Shows the guides that tools draw over the canvas, like selection outlines, handles, and measurements.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleOverlaysVisibility))
 				.on_update(|optional_input: &CheckboxInput| {
 					DocumentMessage::SetOverlaysVisibility {
@@ -3990,11 +4085,12 @@ impl DocumentMessageHandler {
 					.into()
 				})
 				.widget_instance(),
-			PopoverButton::new().popover_layout(Layout(self.overlays_options())).widget_instance(),
+			PopoverButton::new().popover_layout(Layout(self.overlays_options())).tooltip_label("Overlay Options").widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			CheckboxInput::new(self.snapping_state.snapping_enabled)
 				.icon("Snapping")
 				.tooltip_label("Snapping")
+				.tooltip_description("Lets tools align what you draw or drag to nearby points, edges, and other geometry.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSnapping))
 				.on_update(move |optional_input: &CheckboxInput| {
 					DocumentMessage::SetSnapping {
@@ -4004,17 +4100,19 @@ impl DocumentMessageHandler {
 					.into()
 				})
 				.widget_instance(),
-			PopoverButton::new().popover_layout(Layout(self.snapping_options())).widget_instance(),
+			PopoverButton::new().popover_layout(Layout(self.snapping_options())).tooltip_label("Snapping Options").widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			CheckboxInput::new(self.snapping_state.grid_visible)
 				.icon("Grid")
 				.tooltip_label("Grid")
+				.tooltip_description("Shows a grid over the canvas. Snapping to it is toggled separately in the snapping options.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleGridVisibility))
 				.on_update(|optional_input: &CheckboxInput| DocumentMessage::GridVisibility { visible: optional_input.checked }.into())
 				.widget_instance(),
 			PopoverButton::new()
 				.popover_layout(Layout(overlay_options(&self.snapping_state)))
 				.popover_min_width(Some(320))
+				.tooltip_label("Grid Options")
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			{
@@ -4022,20 +4120,27 @@ impl DocumentMessageHandler {
 					RadioEntryData::new("Normal")
 						.icon("RenderModeNormal")
 						.tooltip_label("Render Mode: Normal")
+						.tooltip_description("Renders the artwork as it normally appears, sharp at any zoom level.")
 						.on_update(|_| DocumentMessage::SetRenderMode { render_mode: RenderMode::Normal }.into()),
 					RadioEntryData::new("Outline")
 						.icon("RenderModeOutline")
 						.tooltip_label("Render Mode: Outline")
+						.tooltip_description("Draws only the outlines of shapes, without their fills or strokes.")
 						.on_update(|_| DocumentMessage::SetRenderMode { render_mode: RenderMode::Outline }.into()),
-					RadioEntryData::new("PixelPreview").icon("RenderModePixels").tooltip_label("Render Mode: Pixel Preview").on_update(|_| {
-						DocumentMessage::SetRenderMode {
-							render_mode: RenderMode::PixelPreview,
-						}
-						.into()
-					}),
+					RadioEntryData::new("PixelPreview")
+						.icon("RenderModePixels")
+						.tooltip_label("Render Mode: Pixel Preview")
+						.tooltip_description("Renders at one pixel per document unit, so zooming in past 100% shows the individual pixels of an export at a scale factor of 1.")
+						.on_update(|_| {
+							DocumentMessage::SetRenderMode {
+								render_mode: RenderMode::PixelPreview,
+							}
+							.into()
+						}),
 					RadioEntryData::new("SvgPreview")
 						.icon("RenderModeSvg")
 						.tooltip_label("Render Mode: SVG Preview")
+						.tooltip_description("Renders a live preview of how the artwork would look when exported as an SVG file.")
 						.on_update(|_| DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }.into()),
 				];
 				RadioInput::new(entries).selected_index(Some(self.render_mode as u32)).narrow(true).widget_instance()
@@ -4053,6 +4158,11 @@ impl DocumentMessageHandler {
 				.icon(if self.graph_view_overlay_open { "GraphViewOpen" } else { "GraphViewClosed" })
 				.hover_icon(if self.graph_view_overlay_open { "GraphViewClosed" } else { "GraphViewOpen" })
 				.tooltip_label(if self.graph_view_overlay_open { "Hide Node Graph" } else { "Show Node Graph" })
+				.tooltip_description(if self.graph_view_overlay_open {
+					"Returns to the canvas."
+				} else {
+					"Displays the full recipe the artwork is built from, a more technical view of what the Layers panel shows that reveals the shared relationships between layers and operations."
+				})
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::GraphViewOverlayToggle))
 				.on_update(move |_| DocumentMessage::GraphViewOverlayToggle.into())
 				.widget_instance(),
@@ -4063,6 +4173,26 @@ impl DocumentMessageHandler {
 			layout_target: LayoutTarget::DocumentBar,
 		});
 		responses.add(NodeGraphMessage::RunDocumentGraph);
+	}
+
+	/// The selected layers that have a layer beneath them to clip to and a chain able to host the clipping node.
+	fn selected_clippable_layers(&self) -> Vec<LayerNodeIdentifier> {
+		let metadata = self.metadata();
+		self.network_interface
+			.selected_nodes()
+			.selected_layers_except_artboards(&self.network_interface)
+			.filter(|layer| layer.can_be_clipped(metadata) && self.network_interface.layer_hosts_blending_nodes(&layer.to_node(), &[]))
+			.collect()
+	}
+
+	/// Whether every clippable selected layer is already clipped, or `None` if none of the selected layers can be clipped.
+	pub fn selected_layers_all_clipped(&self) -> Option<bool> {
+		let clippable_layers = self.selected_clippable_layers();
+		if clippable_layers.is_empty() {
+			return None;
+		}
+
+		Some(clippable_layers.into_iter().all(|layer| get_clip_mode(layer, &self.network_interface).unwrap_or(false)))
 	}
 
 	pub fn update_layers_panel_control_bar_widgets(&self, layers_panel_open: bool, responses: &mut VecDeque<Message>) {
@@ -4078,6 +4208,8 @@ impl DocumentMessageHandler {
 		let all_layers_support_blending = selected_nodes
 			.selected_layers_except_artboards(&self.network_interface)
 			.all(|layer| self.network_interface.layer_hosts_blending_nodes(&layer.to_node(), &[]));
+
+		let multiple_selected = selected_nodes.selected_layers_except_artboards(&self.network_interface).nth(1).is_some();
 
 		// Look up the current opacity and blend mode of the selected layers (if any), and split the iterator into the first tuple and the rest.
 		let mut blending_options = selected_layers_except_artboards.map(|layer| {
@@ -4122,6 +4254,10 @@ impl DocumentMessageHandler {
 			})
 			.unwrap_or((None, None, None));
 
+		let clip_mode_state = self.selected_layers_all_clipped();
+		let all_clipped = clip_mode_state == Some(true);
+		let multiple_clippable = self.selected_clippable_layers().len() > 1;
+
 		let blend_mode_menu_entries = BlendMode::list()
 			.iter()
 			.map(|modes| {
@@ -4144,6 +4280,11 @@ impl DocumentMessageHandler {
 				.draw_icon(false)
 				.sizing(WidgetSizing::default().grow(false))
 				.tooltip_label("Blend Mode")
+				.tooltip_description(if multiple_selected {
+					"How the selected layers' colors combine with the content beneath them."
+				} else {
+					"How the selected layer's colors combine with the content beneath it."
+				})
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(opacity)
@@ -4166,6 +4307,11 @@ impl DocumentMessageHandler {
 				.on_commit(|_| DocumentMessage::AddTransaction.into())
 				.sizing(WidgetSizing::default().max_width(100))
 				.tooltip_label("Opacity")
+				.tooltip_description(if multiple_selected {
+					"How opaque the selected layers are, together with any content clipped to them."
+				} else {
+					"How opaque the selected layer is, together with any content clipped to it."
+				})
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			NumberInput::new(fill)
@@ -4188,6 +4334,28 @@ impl DocumentMessageHandler {
 				.on_commit(|_| DocumentMessage::AddTransaction.into())
 				.sizing(WidgetSizing::default().max_width(100))
 				.tooltip_label("Fill Opacity")
+				.tooltip_description(if multiple_selected {
+					"How opaque the selected layers' own content is, leaving any content clipped to them unaffected."
+				} else {
+					"How opaque the selected layer's own content is, leaving any content clipped to it unaffected."
+				})
+				.widget_instance(),
+			Separator::new(SeparatorStyle::Related).widget_instance(),
+			IconButton::new(if all_clipped { "Remove" } else { "Clipped" }, 24)
+				.tooltip_label(if all_clipped { "Release Clipping Mask" } else { "Make Clipping Mask" })
+				.tooltip_description(match (all_clipped, multiple_clippable) {
+					(true, false) => "Stop the selected layer from being clipped to the layer beneath it, showing its full content again.",
+					(true, true) => "Stop the selected layers from being clipped to the layer beneath them, showing their full content again.",
+					(false, false) => {
+						"Clip the selected layer to the layer beneath it, so it is only visible where it overlaps that layer's content. For example, this can confine a texture to the inside of a shape while both layers stay separately editable."
+					}
+					(false, true) => {
+						"Clip the selected layers to the layer beneath them, so they are only visible where they overlap that layer's content. For example, this can confine a texture to the inside of a shape while each layer stays separately editable."
+					}
+				})
+				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleSelectedClipMode))
+				.on_update(|_| DocumentMessage::ToggleSelectedClipMode.into())
+				.disabled(clip_mode_state.is_none())
 				.widget_instance(),
 		];
 		responses.add(LayoutMessage::SendLayout {
@@ -4234,41 +4402,37 @@ impl DocumentMessageHandler {
 		});
 
 		let widgets = vec![
+			// The node catalog opens as a context menu at the button, built only once it's clicked
 			PopoverButton::new()
 				.icon("Node")
 				.menu_direction(Some(MenuDirection::Top))
+				.tooltip_label("Add Node")
 				.tooltip_description("Add an operation to the end of this layer's chain of nodes.")
 				.disabled(!has_selection || has_multiple_selection)
-				.popover_layout({
-					// Showing only compatible types for the layer based on the output type of the node upstream from its horizontal input
-					let compatible_type = selected_layer.and_then(|layer| {
-						self.network_interface
-							.upstream_output_connector(&InputConnector::layer_secondary_input(layer.to_node()), &[])
-							.and_then(|upstream_output| self.network_interface.output_type(&upstream_output, &[]).add_node_string())
-					});
-
-					let mut node_chooser = NodeCatalog::new();
-					node_chooser.initial_search = compatible_type.unwrap_or("".to_string());
-
-					let node_chooser = node_chooser
-						.on_update(move |node_type| {
-							if let Some(layer) = selected_layer {
-								NodeGraphMessage::CreateNodeInLayerWithTransaction {
-									node_type: node_type.clone(),
-									layer: LayerNodeIdentifier::new_unchecked(layer.to_node()),
-								}
-								.into()
-							} else {
-								Message::NoOp
+				.on_update(move |_| {
+					let sections = context_menus::node_catalog_menu(move |node_type| {
+						if let Some(layer) = selected_layer {
+							NodeGraphMessage::CreateNodeInLayerWithTransaction {
+								node_type: node_type.clone(),
+								layer: LayerNodeIdentifier::new_unchecked(layer.to_node()),
 							}
-						})
-						.widget_instance();
-					Layout(vec![LayoutGroup::row(vec![node_chooser])])
+							.into()
+						} else {
+							Message::NoOp
+						}
+					});
+					ContextMenuMessage::Show {
+						sections,
+						search: Some(String::new()),
+						on_close: None,
+					}
+					.into()
 				})
 				.widget_instance(),
 			Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 			IconButton::new("Folder", 24)
 				.tooltip_label("Group Selected")
+				.tooltip_description("Puts the selected layers into a new group. Layers can also be dragged onto this button to group them.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::GroupSelectedLayers))
 				.on_update(|_| {
 					let group_folder_type = GroupFolderType::Layer;
@@ -4283,6 +4447,7 @@ impl DocumentMessageHandler {
 				.widget_instance(),
 			IconButton::new("NewLayer", 24)
 				.tooltip_label("New Layer")
+				.tooltip_description("Creates an empty layer. Layers or nodes can also be dragged onto this button to duplicate them.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::CreateEmptyFolder))
 				.on_update(|_| DocumentMessage::CreateEmptyFolder.into())
 				.on_drag_drop(|_| DocumentMessage::DuplicateSelectedLayers.into())
@@ -4291,6 +4456,7 @@ impl DocumentMessageHandler {
 				.widget_instance(),
 			IconButton::new("Trash", 24)
 				.tooltip_label("Delete Selected")
+				.tooltip_description("Layers or nodes can also be dragged onto this button to delete them.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::DeleteSelectedLayers))
 				.on_update(|_| DocumentMessage::DeleteSelectedLayers.into())
 				.on_drag_drop(|_| DocumentMessage::DeleteSelectedLayers.into())
@@ -4647,6 +4813,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			TextButton::new("")
 				.icon("ZoomOut")
 				.tooltip_label("Zoom Out")
+				.tooltip_description("Steps down to the next preset zoom level, around the center of the view.")
 				.tooltip_shortcut(action_shortcut!(NavigationMessageDiscriminant::CanvasZoomDecrease))
 				.sizing(column)
 				.on_update(|_| NavigationMessage::CanvasZoomDecrease { center_on_mouse: false }.into())
@@ -4655,6 +4822,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			TextButton::new("")
 				.icon("ZoomIn")
 				.tooltip_label("Zoom In")
+				.tooltip_description("Steps up to the next preset zoom level, around the center of the view.")
 				.tooltip_shortcut(action_shortcut!(NavigationMessageDiscriminant::CanvasZoomIncrease))
 				.sizing(column)
 				.on_update(|_| NavigationMessage::CanvasZoomIncrease { center_on_mouse: false }.into())
@@ -4662,6 +4830,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			TextButton::new("100%")
 				.tooltip_label("Zoom to 100%")
+				.tooltip_description("Shows the content at its actual size, around the center of the view.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ZoomCanvasTo100Percent))
 				.sizing(column)
 				.on_update(|_| DocumentMessage::ZoomCanvasTo100Percent.into())
@@ -4669,6 +4838,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			Separator::new(SeparatorStyle::Related).widget_instance(),
 			TextButton::new("200%")
 				.tooltip_label("Zoom to 200%")
+				.tooltip_description("Shows the content at twice its actual size, around the center of the view.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ZoomCanvasTo200Percent))
 				.sizing(column)
 				.on_update(|_| DocumentMessage::ZoomCanvasTo200Percent.into())
@@ -4687,6 +4857,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 				.range_min(Some(-180.))
 				.range_max(Some(180.))
 				.tooltip_label("Canvas Tilt")
+				.tooltip_description("Rotates the view without changing the artwork.")
 				.on_update(|number_input: &NumberInput| {
 					NavigationMessage::CanvasTiltSet {
 						angle_radians: number_input.value.unwrap().to_radians(),
@@ -4698,6 +4869,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			TextButton::new("")
 				.icon("TiltReset")
 				.tooltip_label("Reset Tilt")
+				.tooltip_description("Straightens the view back to 0°, keeping any flip.")
 				.tooltip_shortcut(action_shortcut!(NavigationMessageDiscriminant::CanvasTiltSet))
 				.sizing(column)
 				.disabled(!tilted)
@@ -4709,7 +4881,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 				.emphasized(ptz.flip)
 				.tooltip_label(if ptz.flip { "Unflip Canvas" } else { "Flip Canvas" })
 				.tooltip_description(if ptz.flip {
-					"Flip the canvas back to its standard orientation."
+					"Returns the view to its standard orientation, without changing the artwork."
 				} else {
 					"Mirrors the view horizontally without changing the artwork."
 				})
@@ -4726,6 +4898,7 @@ pub fn navigation_controls(ptz: &PTZ, navigation_handler: &NavigationMessageHand
 			.min(crate::consts::VIEWPORT_ZOOM_SCALE_MIN * 100.)
 			.max(crate::consts::VIEWPORT_ZOOM_SCALE_MAX * 100.)
 			.tooltip_label(if node_graph { "Node Graph Zoom" } else { "Canvas Zoom" })
+			.tooltip_description("The arrows step between preset zoom levels.")
 			.sizing(WidgetSizing::default().min_width(80))
 			.on_update(|number_input: &NumberInput| {
 				NavigationMessage::CanvasZoomSet {

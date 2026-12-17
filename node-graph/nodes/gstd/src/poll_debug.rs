@@ -2,10 +2,14 @@ use core_types::Ctx;
 use core_types::list::Item;
 use graphic_types::{Graphic, Vector};
 
+/// Waits before passing the value through unchanged, imitating a slow node for testing how the editor handles content that takes time to finish.
 #[node_macro::node(category("Debug"))]
 async fn delay<T: Clone + Send + Sync + 'static>(
 	_: impl Ctx,
-	#[implementations(f64, String, Vector, Graphic)] value: Item<T>,
+	/// The number, string, vector, or graphic to hold back and then pass through.
+	#[implementations(f64, String, Vector, Graphic)]
+	value: Item<T>,
+	/// How long to wait each time the node runs. Negative values wait no time at all.
 	#[default(1.)]
 	#[unit(" sec")]
 	seconds: Item<f64>,
@@ -14,8 +18,16 @@ async fn delay<T: Clone + Send + Sync + 'static>(
 	value
 }
 
+/// Deliberately crashes graph execution with a Rust panic, for testing how the editor recovers. While not set to fail, it passes the value through unchanged.
 #[node_macro::node(category("Debug"), name("Panic"))]
-fn unwind<T>(_: impl Ctx, #[implementations(f64, String, Vector, Graphic)] value: Item<T>, fail: Item<bool>) -> Item<T> {
+fn unwind<T>(
+	_: impl Ctx,
+	/// The number, string, vector, or graphic passed through while the node isn't set to fail.
+	#[implementations(f64, String, Vector, Graphic)]
+	value: Item<T>,
+	/// Whether to panic when the node runs.
+	fail: Item<bool>,
+) -> Item<T> {
 	if *fail.element() {
 		panic!("panic");
 	}

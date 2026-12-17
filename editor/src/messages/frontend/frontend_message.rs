@@ -6,7 +6,7 @@ use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::math_expression::MathExpressionCompletions;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::graph_ui::GraphNameField;
-use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuInformation, FrontendNodeType, FrontendRemoteCursor};
+use crate::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
 use crate::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry, LayerStructureEntry};
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction};
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
@@ -60,12 +60,6 @@ pub enum FrontendMessage {
 	DisplayRemoveEditableTextbox,
 
 	// Send prefix: Send global, static data to the frontend that is never updated
-	SendUIMetadata {
-		#[serde(rename = "nodeDescriptions")]
-		node_descriptions: Vec<(String, String)>,
-		#[serde(rename = "nodeTypes")]
-		node_types: Vec<FrontendNodeType>,
-	},
 	SendShortcutFullscreen {
 		shortcut: Option<ActionShortcut>,
 		#[serde(rename = "shortcutMac")]
@@ -160,9 +154,13 @@ pub enum FrontendMessage {
 	UpdateHistoryPanel {
 		state: crate::messages::portfolio::history::utility_types::HistoryPanelState,
 	},
-	UpdateContextMenuInformation {
-		#[serde(rename = "contextMenuInformation")]
-		context_menu_information: Option<ContextMenuInformation>,
+	/// Opens the popover for editing the description of an import or export of the viewed subgraph, pointing at `anchor` in graph space.
+	EditImportExportDescription {
+		#[serde(rename = "isImport")]
+		is_import: bool,
+		index: u32,
+		description: String,
+		anchor: (f64, f64),
 	},
 	UpdateGraphViewOverlay {
 		open: bool,
@@ -193,6 +191,15 @@ pub enum FrontendMessage {
 		tokens: Vec<MathExpressionToken>,
 		tooltips: Vec<MathExpressionTooltip>,
 		completions: Option<MathExpressionCompletions>,
+	},
+	/// The entries a search of a widget's menu found below the submenu at `value_path`, best match first, as the values leading to each from there.
+	UpdateMenuSearchResults {
+		#[serde(rename = "widgetId")]
+		widget_id: WidgetId,
+		#[serde(rename = "valuePath")]
+		value_path: Vec<String>,
+		search: String,
+		results: Vec<Vec<String>>,
 	},
 	/// The value of math typed in a math expression widget's number popover, written as a number, or `None` where it isn't a finite real number.
 	UpdateMathExpressionEvaluation {

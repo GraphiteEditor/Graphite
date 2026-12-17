@@ -11,12 +11,21 @@ pub enum TapOrHold {
 	Pressed { pointer_at_press: DVec2 },
 	/// Down while the pointer moved, or since before the drag began.
 	Held,
+	/// Down since before the drag, which already acted on it, so it neither taps nor holds until let go.
+	Spent,
 }
 
 impl TapOrHold {
 	/// Starts following the key for a new drag. A key already down counts as held, since a press from before the drag isn't a tap made during it.
 	pub fn begin_drag(&mut self, key_down: bool) {
 		*self = if key_down { Self::Held } else { Self::Released };
+	}
+
+	/// Sets aside a key held since before the drag, for a drag that already acted on it when it began.
+	pub fn spend(&mut self) {
+		if *self != Self::Released {
+			*self = Self::Spent;
+		}
 	}
 
 	/// Follows the key and pointer as of the latest input, returning true if the key was just released as a tap.
@@ -33,14 +42,14 @@ impl TapOrHold {
 				*self = Self::Released;
 				return pointer.distance(pointer_at_press) <= KEY_TAP_DRIFT_TOLERANCE;
 			}
-			(Self::Held, false) => *self = Self::Released,
-			(Self::Released, false) | (Self::Held, true) => {}
+			(Self::Held | Self::Spent, false) => *self = Self::Released,
+			(Self::Released, false) | (Self::Held | Self::Spent, true) => {}
 		}
 
 		false
 	}
 
-	/// Whether the key is down and the pointer has moved since it was pressed, which is when the hold takes effect.
+	/// Whether the hold is in effect, which is once the pointer moves after the key is pressed, unless the key is spent.
 	pub fn held(self) -> bool {
 		self == Self::Held
 	}
@@ -108,5 +117,20 @@ mod test {
 		// The next press during the same drag can still be a tap
 		key.update(true, DVec2::ZERO);
 		assert!(key.update(false, DVec2::ZERO));
+	}
+
+	#[test]
+	fn a_spent_key_neither_holds_nor_taps_until_pressed_again() {
+		let mut key = TapOrHold::default();
+		key.begin_drag(true);
+		key.spend();
+		key.update(true, DVec2::new(KEY_TAP_DRIFT_TOLERANCE + 1., 0.));
+		assert!(!key.held(), "a spent key should not hold");
+		assert!(!key.update(false, DVec2::ZERO), "letting go of a spent key should not count as a tap");
+
+		// Pressed again, it holds as usual
+		key.update(true, DVec2::ZERO);
+		key.update(true, DVec2::new(KEY_TAP_DRIFT_TOLERANCE + 1., 0.));
+		assert!(key.held());
 	}
 }
