@@ -5,7 +5,7 @@ use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
 use graph_craft::util::DEMO_ART;
-use graph_executor::{DocumentOverlay, GraphExecutor, HostValues, LegacyGraphExecutor, Wrapping};
+use graph_executor::{DocumentOverlay, GraphExecutor, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
 use graphene_std::application_io::RenderConfig;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -82,35 +82,65 @@ fn render_document(executor: &mut dyn GraphExecutor, network: NodeNetwork, overl
 	rendered(executor, &graph)
 }
 
+type NewExecutor = fn() -> Box<dyn GraphExecutor>;
+
+fn backends() -> [(&'static str, NewExecutor); 2] {
+	[("legacy", || Box::new(LegacyGraphExecutor::default())), ("graph runtime", || Box::new(GraphRuntimeExecutor::default()))]
+}
+
 #[test]
-fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer() {
+fn the_overlay_writes_the_layer_paths_the_legacy_network_changes_write() {
 	let mut mismatches = Vec::new();
+	let mut demos_with_click_targets = 0;
 
 	for name in DEMO_ART {
 		let (network, layers) = open_demo(name);
-		let Some(&layer) = layers.iter().find(|path| path.len() == 1).and_then(|path| path.first()) else {
-			continue;
-		};
 		let overlay = DocumentOverlay { layers, previews: Vec::new() };
-		let hide = RuntimeDelta::SetVisibility {
-			network: None,
-			node_id: layer,
-			visible: false,
-		};
 
-		let mut edited = LegacyGraphExecutor::default();
-		let graph = edited.register_graph(Wrapping::Render);
-		edited.compile_document(&graph, network.clone(), &overlay, &host()).expect("the demo compiles");
-		edited.apply_deltas(&graph, std::slice::from_ref(&hide), &overlay, &host()).expect("the delta applies");
+		let legacy = render_document(&mut LegacyGraphExecutor::default(), network.clone(), &overlay);
+		let overlaid = render_document(&mut GraphRuntimeExecutor::default(), network, &overlay);
 
-		let mut hidden = network;
-		hide.apply_to(&mut hidden);
-		let fresh = render_document(&mut LegacyGraphExecutor::default(), hidden, &overlay);
-
-		if rendered(&edited, &graph) != fresh {
+		demos_with_click_targets += usize::from(!legacy.click_target_layers.is_empty());
+		if legacy != overlaid {
 			mismatches.push(name);
 		}
 	}
 
 	assert_eq!(mismatches, Vec::<&str>::new());
+	assert!(demos_with_click_targets > 0, "the demos have layers to trace clicks back to");
+}
+
+#[test]
+fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer() {
+	let mut mismatches = Vec::new();
+
+	for (backend, new_executor) in backends() {
+		for name in DEMO_ART {
+			let (network, layers) = open_demo(name);
+			let Some(&layer) = layers.iter().find(|path| path.len() == 1).and_then(|path| path.first()) else {
+				continue;
+			};
+			let overlay = DocumentOverlay { layers, previews: Vec::new() };
+			let hide = RuntimeDelta::SetVisibility {
+				network: None,
+				node_id: layer,
+				visible: false,
+			};
+
+			let mut edited = new_executor();
+			let graph = edited.register_graph(Wrapping::Render);
+			edited.compile_document(&graph, network.clone(), &overlay, &host()).expect("the demo compiles");
+			edited.apply_deltas(&graph, std::slice::from_ref(&hide), &overlay, &host()).expect("the delta applies");
+
+			let mut hidden = network;
+			hide.apply_to(&mut hidden);
+			let fresh = render_document(new_executor().as_mut(), hidden, &overlay);
+
+			if rendered(edited.as_ref(), &graph) != fresh {
+				mismatches.push((backend, name));
+			}
+		}
+	}
+
+	assert_eq!(mismatches, Vec::<(&str, &str)>::new());
 }
