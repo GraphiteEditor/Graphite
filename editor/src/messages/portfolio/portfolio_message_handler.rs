@@ -68,6 +68,8 @@ pub struct PortfolioMessageHandler {
 	pending_opens: usize,
 	restore_select: Option<DocumentId>,
 	store_unavailable: bool,
+	/// Files being opened into containers this tab already holds, which the store listing must not restore.
+	opening_files: HashSet<DocumentId>,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
 	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
 	restoring_documents: Option<Vec<DocumentInfo>>,
@@ -480,7 +482,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				};
 				let restoring = self.restoring_documents.take().unwrap_or_default();
-				let stored: HashSet<_> = stored.into_iter().collect();
+				let stored: HashSet<_> = stored.into_iter().filter(|id| !self.opening_files.contains(id)).collect();
 
 				let elsewhere = held
 					.iter()
@@ -638,6 +640,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				// Suppress resource GC until the open completes
 				self.pending_opens += 1;
+				self.opening_files.insert(document_id);
 
 				responses.add(open_document_file(
 					self.document_store.clone(),
@@ -654,6 +657,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				// Suppress resource GC until the open completes
 				self.pending_opens += 1;
+				self.opening_files.insert(document_id);
 
 				responses.add(copy_stored_document(self.document_store.clone(), source, document_id, document_name, resource_storage.resources_mut()));
 			}
@@ -669,6 +673,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				declarations,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
+				self.opening_files.remove(&document_id);
 
 				let Some(mut document) = document.map(|boxed| *boxed) else {
 					let document_name = opened_document_name(document_name, document_path.as_deref());
@@ -1246,6 +1251,7 @@ impl PortfolioMessageHandler {
 			pending_opens: Default::default(),
 			restore_select: Default::default(),
 			store_unavailable: Default::default(),
+			opening_files: Default::default(),
 			restoring_documents: Default::default(),
 		}
 	}
@@ -1253,6 +1259,11 @@ impl PortfolioMessageHandler {
 	#[cfg(test)]
 	pub(crate) fn document_store(&self) -> DocumentStoreHandle {
 		self.document_store.clone()
+	}
+
+	#[cfg(test)]
+	pub(crate) fn opening_files(&self) -> impl Iterator<Item = DocumentId> + '_ {
+		self.opening_files.iter().copied()
 	}
 
 	pub fn document(&self, document_id: DocumentId) -> Option<&DocumentMessageHandler> {
