@@ -69,7 +69,8 @@ pub struct PortfolioMessageHandler {
 	restore_select: Option<DocumentId>,
 	store_unavailable: bool,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
-	restoring_documents: Vec<DocumentInfo>,
+	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
+	restoring_documents: Option<Vec<DocumentInfo>>,
 }
 
 #[message_handler_data]
@@ -114,6 +115,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::PersistentState(message) => {
+				if self.restoring_documents.is_some() && matches!(message, PersistentStateMessage::WriteState) {
+					return;
+				}
+
 				let context = PersistentStateMessageContext {
 					persisted_state: self.persisted_state_snapshot(),
 				};
@@ -461,13 +466,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					workspace_layout: _,
 				} = state;
 
-				self.restoring_documents = documents;
+				self.restoring_documents = Some(documents);
 				self.restore_select = current_document;
 
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				responses.add(list_stored_documents(self.document_store.clone()));
 			}
 			PortfolioMessage::StoredDocumentsListed { document_ids, held } => {
+				let restoring = self.restoring_documents.take().unwrap_or_default();
 				let Some(stored) = document_ids else {
 					self.store_unavailable = true;
 					Self::storage_error("The stored documents could not be listed, so they cannot be opened.".to_string(), responses);
@@ -475,7 +481,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				};
 				let stored: HashSet<_> = stored.into_iter().collect();
 
-				let restoring = std::mem::take(&mut self.restoring_documents);
 				let elsewhere = held
 					.iter()
 					.map(|&document_id| {
@@ -1288,7 +1293,7 @@ impl PortfolioMessageHandler {
 	pub fn persisted_state_snapshot(&self) -> PersistedState {
 		PersistedState {
 			documents: self.document_ids.iter().filter_map(|id| self.document_details(*id)).collect(),
-			current_document: self.active_document_id,
+			current_document: self.active_document_id.or(self.restore_select),
 			workspace_layout: Some(self.workspace.panel_layout.clone()),
 		}
 	}
@@ -1422,11 +1427,10 @@ impl PortfolioMessageHandler {
 			self.restore_select = None;
 			return;
 		};
+		// Stays the session's selection until selecting the document clears it
+		self.restore_select = Some(target);
 		if self.documents.contains_key(&target) {
-			self.restore_select = None;
 			responses.add(PortfolioMessage::SelectDocument { document_id: target });
-		} else {
-			self.restore_select = Some(target);
 		}
 	}
 
@@ -1530,7 +1534,7 @@ mod tests {
 			is_saved: true,
 			session: None,
 		};
-		editor.portfolio_message_handler_mut().restoring_documents.push(info);
+		editor.portfolio_message_handler_mut().restoring_documents = Some(vec![info]);
 		editor
 			.handle_message(PortfolioMessage::StoredDocumentsListed {
 				document_ids: Some(vec![source]),
