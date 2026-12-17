@@ -196,6 +196,9 @@ pub enum PortfolioMessage {
 		artboard_count: usize,
 	},
 	SubmitActiveGraphRender,
+	UseNewCompiler {
+		enabled: bool,
+	},
 	SubmitGraphRender {
 		document_id: DocumentId,
 		ignore_hash: bool,
