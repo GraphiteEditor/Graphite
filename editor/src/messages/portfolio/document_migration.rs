@@ -72,7 +72,7 @@ fn reset_default_display_name(document: &mut DocumentMessageHandler, node_id: &N
 fn single_type_read_node(identifier: &str) -> Option<(ProtoNodeIdentifier, Type, &'static str)> {
 	use graphene_std::context::read_item;
 	use graphene_std::graphic::read_attribute;
-	use graphene_std::raster_types::{CPU, Raster};
+	use graphene_std::raster_types::{GPU, Raster};
 	use graphene_std::vector::style::Gradient;
 	use graphene_std::{Artboard, Graphic, Vector};
 
@@ -80,7 +80,7 @@ fn single_type_read_node(identifier: &str) -> Option<(ProtoNodeIdentifier, Type,
 		"graphene_core::vector::InstanceVectorNode" => (read_item::IDENTIFIER, item!(Vector), "Instance Vector"),
 		"graphene_core::vector::ReadVectorNode" => (read_item::IDENTIFIER, item!(Vector), "Read Vector"),
 		"graphene_core::vector::ReadGraphicNode" => (read_item::IDENTIFIER, item!(Graphic), "Read Graphic"),
-		"graphene_core::vector::ReadRasterNode" => (read_item::IDENTIFIER, item!(Raster<CPU>), "Read Raster"),
+		"graphene_core::vector::ReadRasterNode" => (read_item::IDENTIFIER, item!(Raster<GPU>), "Read Raster"),
 		"graphene_core::vector::ReadColorNode" => (read_item::IDENTIFIER, item!(Color), "Read Color"),
 		"graphene_core::vector::ReadGradientNode" => (read_item::IDENTIFIER, item!(Gradient), "Read Gradient"),
 		"graphene_core::context::ReadNumberNode" => (read_item::IDENTIFIER, item!(f64), "Read Number"),
@@ -93,7 +93,7 @@ fn single_type_read_node(identifier: &str) -> Option<(ProtoNodeIdentifier, Type,
 		"graphic_nodes::graphic::ReadAttributeColorNode" => (read_attribute::IDENTIFIER, item!(Color), "Read Attribute Color"),
 		"graphic_nodes::graphic::ReadAttributeGradientStopsNode" => (read_attribute::IDENTIFIER, item!(Gradient), "Read Attribute Gradient Stops"),
 		"graphic_nodes::graphic::ReadAttributeArtboardNode" => (read_attribute::IDENTIFIER, item!(Artboard), "Read Attribute Artboard"),
-		"graphic_nodes::graphic::ReadAttributeRasterNode" => (read_attribute::IDENTIFIER, item!(Raster<CPU>), "Read Attribute Raster"),
+		"graphic_nodes::graphic::ReadAttributeRasterNode" => (read_attribute::IDENTIFIER, item!(Raster<GPU>), "Read Attribute Raster"),
 		_ => return None,
 	};
 	Some((new_identifier, output_type, old_default_name))

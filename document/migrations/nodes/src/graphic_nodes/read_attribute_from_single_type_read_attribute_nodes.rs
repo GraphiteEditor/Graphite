@@ -90,7 +90,7 @@ pub fn read_attribute_from_read_attribute_artboard_node(inputs: &mut Inputs) {
 
 #[migration("graphic_nodes::graphic::ReadAttributeRasterNode"@1 => "graphic_nodes::graphic::ReadAttributeNode"@2)]
 pub fn read_attribute_from_read_attribute_raster_node(inputs: &mut Inputs) {
-	inputs.push(literal(item_type_default("raster_types::raster_types::Raster<raster_types::raster_types::cpu::CPU>")));
+	inputs.push(literal(item_type_default("raster_types::raster_types::Raster<raster_types::raster_types::gpu::GPU>")));
 }
 
 #[cfg(test)]

@@ -58,7 +58,7 @@ pub fn read_item_from_read_vector_node(inputs: &mut Inputs) {
 
 #[migration("graphene_core::vector::ReadRasterNode"@1 => "graphene_core::context::ReadItemNode"@2)]
 pub fn read_item_from_read_raster_node(inputs: &mut Inputs) {
-	read_item_as(inputs, item_type_default("raster_types::raster_types::Raster<raster_types::raster_types::cpu::CPU>"));
+	read_item_as(inputs, item_type_default("raster_types::raster_types::Raster<raster_types::raster_types::gpu::GPU>"));
 }
 
 #[migration("graphene_core::vector::ReadColorNode"@1 => "graphene_core::context::ReadItemNode"@2)]
