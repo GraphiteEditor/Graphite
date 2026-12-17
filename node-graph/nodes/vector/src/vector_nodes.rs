@@ -170,6 +170,8 @@ trait MapVectorItems: Sized {
 		content
 	}
 
+	fn map_vector_items_with_transform(content: Item<Self>, parent_transform: DAffine2, f: &mut impl FnMut(Item<Vector>, DAffine2) -> Item<Vector>) -> Item<Self>;
+
 	/// Runs `f` on every vector item reachable from the content, stopping at the first error.
 	fn try_map_vector_items<E>(content: Item<Self>, f: impl FnMut(Item<Vector>) -> Result<Item<Vector>, E>) -> Result<Item<Self>, E>;
 
@@ -178,6 +180,10 @@ trait MapVectorItems: Sized {
 }
 
 impl MapVectorItems for Vector {
+	fn map_vector_items_with_transform(content: Item<Self>, parent_transform: DAffine2, f: &mut impl FnMut(Item<Vector>, DAffine2) -> Item<Vector>) -> Item<Self> {
+		f(content, parent_transform)
+	}
+
 	fn try_map_vector_items<E>(content: Item<Vector>, mut f: impl FnMut(Item<Vector>) -> Result<Item<Vector>, E>) -> Result<Item<Vector>, E> {
 		f(content)
 	}
@@ -190,6 +196,37 @@ impl MapVectorItems for Vector {
 }
 
 impl MapVectorItems for Graphic {
+	fn map_vector_items_with_transform(content: Item<Self>, parent_transform: DAffine2, f: &mut impl FnMut(Item<Vector>, DAffine2) -> Item<Vector>) -> Item<Self> {
+		fn map_graphic_item(mut item: Item<Graphic>, parent_transform: DAffine2, f: &mut impl FnMut(Item<Vector>, DAffine2) -> Item<Vector>) -> Item<Graphic> {
+			let local_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
+			let composed = parent_transform * local_transform;
+
+			match item.element_mut() {
+				Graphic::VectorList(list) if !list.is_empty() => {
+					*list = std::mem::take(list).into_iter().map(|vec_item| f(vec_item, composed)).collect();
+				}
+				Graphic::GraphicList(list) if !list.is_empty() => {
+					*list = std::mem::take(list).into_iter().map(|child| map_graphic_item(child, composed, f)).collect();
+				}
+				Graphic::Vector(vec_item) => {
+					let mapped = f(std::mem::take(&mut **vec_item), composed);
+					**vec_item = mapped;
+				}
+				Graphic::Graphic(nested) => {
+					let mapped = map_graphic_item(std::mem::take(&mut **nested), composed, f);
+					**nested = mapped;
+				}
+				_ => return item,
+			}
+
+			item.set_attribute(ATTR_TRANSFORM, DAffine2::IDENTITY);
+			graphic_types::graphic::rebase_stamped_transforms(item.attributes_mut(), local_transform);
+			item
+		}
+
+		map_graphic_item(content, parent_transform, f)
+	}
+
 	fn try_map_vector_items<E>(content: Item<Graphic>, mut f: impl FnMut(Item<Vector>) -> Result<Item<Vector>, E>) -> Result<Item<Graphic>, E> {
 		fn map_nested<E>(graphic: &mut Graphic, f: &mut impl FnMut(Item<Vector>) -> Result<Item<Vector>, E>) -> Result<(), E> {
 			match graphic {
@@ -1248,7 +1285,28 @@ where
 	};
 	spine_bezpath.apply_affine(Affine::new(spine_transform.to_cols_array()));
 
-	let spine_seg_lengths: Vec<f64> = spine_bezpath.segments().map(|segment| segment.arclen(DEFAULT_ACCURACY)).collect();
+	// Drop zero-length segments so arc-length evaluation never divides by a zero span length
+	let spine_closed = spine_bezpath.elements().iter().any(|element| matches!(element, PathEl::ClosePath));
+	let mut clean_spine = BezPath::new();
+	let mut spine_seg_lengths = Vec::new();
+	let mut last_end = None;
+	for segment in spine_bezpath.segments() {
+		let length = segment.arclen(DEFAULT_ACCURACY);
+		if length <= f64::EPSILON {
+			continue;
+		}
+		if last_end != Some(segment.start()) {
+			clean_spine.move_to(segment.start());
+		}
+		clean_spine.push(segment.as_path_el());
+		last_end = Some(segment.end());
+		spine_seg_lengths.push(length);
+	}
+	if spine_closed && !spine_seg_lengths.is_empty() {
+		clean_spine.close_path();
+	}
+
+	let spine_bezpath = clean_spine;
 	let total_length: f64 = spine_seg_lengths.iter().sum();
 	if total_length <= f64::EPSILON {
 		return content;
@@ -1261,7 +1319,6 @@ where
 	let source_size = source_bbox[1] - source_bbox[0];
 	let center_y = (source_bbox[0].y + source_bbox[1].y) * 0.5;
 
-	let spine_closed = spine_bezpath.elements().iter().any(|element| matches!(element, PathEl::ClosePath));
 	let start_pos = point_to_dvec2(evaluate_bezpath(&spine_bezpath, TValue::Euclidean(0.), Some(&spine_seg_lengths)));
 	let end_pos = point_to_dvec2(evaluate_bezpath(&spine_bezpath, TValue::Euclidean(1.), Some(&spine_seg_lengths)));
 
@@ -1293,9 +1350,10 @@ where
 
 	let max_step = (source_size.x / 32.).max(2.);
 
-	V::map_vector_items(content, |content| {
+	V::map_vector_items_with_transform(content, DAffine2::IDENTITY, &mut |content, parent_transform| {
 		let mut row = content;
-		let transform: DAffine2 = row.attribute_cloned_or_default(ATTR_TRANSFORM);
+		let local_transform: DAffine2 = row.attribute_cloned_or_default(ATTR_TRANSFORM);
+		let transform = parent_transform * local_transform;
 		if !transform.matrix2.determinant().is_normal() {
 			return row;
 		}
@@ -5785,6 +5843,44 @@ mod test {
 		assert!(
 			(bounds[0].y - 95.).abs() < 1e-4 && (bounds[1].y - 105.).abs() < 1e-4,
 			"group height should stay centered on y=100: {bounds:?}"
+		);
+	}
+
+	#[test]
+	fn bend_path_skips_zero_length_leading_spine_segment() {
+		let rect = vector_item_from_bezpath(Rect::new(0., -5., 10., 5.).to_path(DEFAULT_ACCURACY));
+		let mut spine_path = BezPath::new();
+		spine_path.move_to((0., 0.));
+		spine_path.line_to((0., 0.));
+		spine_path.line_to((100., 0.));
+		let spine = vector_item_from_bezpath(spine_path);
+
+		let bent = super::bend_path((), rect, spine, item(1.), item(0.), item(false));
+		for position in bent.element().0.iter_element_values() {
+			assert!(position.is_finite(), "bent coordinates must not be NaN or infinite: {position:?}");
+		}
+	}
+
+	#[test]
+	fn bend_path_nested_group_composes_parent_transform() {
+		let left = vector_item_from_bezpath(Rect::new(0., -5., 20., 5.).to_path(DEFAULT_ACCURACY));
+		let right = vector_item_from_bezpath(Rect::new(80., -5., 100., 5.).to_path(DEFAULT_ACCURACY));
+		let group = Item::new_from_element(Graphic::from(List::from_iter([left, right]))).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(500., 300.)));
+		let spine = vector_item_from_bezpath(Line::new((0., 50.), (200., 50.)).to_path(DEFAULT_ACCURACY));
+
+		let bent = super::bend_path((), group, spine, item(1.), item(0.), item(false));
+		let bounds = match bent.bounding_box(DAffine2::IDENTITY, false) {
+			RenderBoundingBox::Rectangle(bounds) => bounds,
+			other => panic!("expected rectangle bounds, got {other:?}"),
+		};
+
+		assert!(
+			(bounds[0].x - 0.).abs() < 1e-4 && (bounds[1].x - 200.).abs() < 1e-4,
+			"transformed group should map onto full spine: {bounds:?}"
+		);
+		assert!(
+			(bounds[0].y - 45.).abs() < 1e-4 && (bounds[1].y - 55.).abs() < 1e-4,
+			"transformed group should not re-apply parent transform: {bounds:?}"
 		);
 	}
 }
