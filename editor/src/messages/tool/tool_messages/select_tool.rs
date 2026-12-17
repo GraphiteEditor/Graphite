@@ -108,6 +108,9 @@ pub struct SelectToolPointerKeys {
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SelectToolMessage {
 	// Standard messages
+	DraggingLayersChanged {
+		nodes: Vec<LayerNodeIdentifier>,
+	},
 	Abort,
 	SelectionChanged,
 	WorkingColorChanged,
@@ -2167,6 +2170,10 @@ impl Fsm for SelectToolFsmState {
 					tool_data.pivot_gizmo_shift = offset;
 				}
 
+				self
+			}
+			(_, SelectToolMessage::DraggingLayersChanged { nodes }) => {
+				tool_data.layers_dragging = nodes;
 				self
 			}
 			_ => self,
