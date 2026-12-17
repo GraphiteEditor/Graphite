@@ -7,7 +7,7 @@ use super::document::utility_types::document_metadata::LayerNodeIdentifier;
 use super::document::utility_types::error::EditorError;
 use super::document::utility_types::network_interface::OutputConnector;
 use super::document::utility_types::network_interface::storage_metadata::{apply_network_view_settings, build_interface_from_storage, network_ids_from_entries};
-use super::document_locks;
+use super::document_locks::{DocumentLocks, MemoryLockManager};
 use super::document_migration::*;
 use super::portfolio_message::PortfolioMessage;
 use crate::application::{GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
@@ -26,12 +26,20 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// The document store with this window's locks on its documents.
 #[derive(Clone)]
-pub struct DocumentStoreHandle(Arc<dyn DocumentStore>);
+pub struct DocumentStoreHandle {
+	store: Arc<dyn DocumentStore>,
+	locks: Arc<dyn DocumentLocks>,
+}
 
 impl DocumentStoreHandle {
-	pub fn new(store: Arc<dyn DocumentStore>) -> Self {
-		Self(store)
+	pub fn new(store: Arc<dyn DocumentStore>, locks: Arc<dyn DocumentLocks>) -> Self {
+		Self { store, locks }
+	}
+
+	pub fn locks(&self) -> &dyn DocumentLocks {
+		self.locks.as_ref()
 	}
 }
 
@@ -39,13 +47,13 @@ impl std::ops::Deref for DocumentStoreHandle {
 	type Target = dyn DocumentStore;
 
 	fn deref(&self) -> &(dyn DocumentStore + 'static) {
-		self.0.as_ref()
+		self.store.as_ref()
 	}
 }
 
 impl Default for DocumentStoreHandle {
 	fn default() -> Self {
-		Self(Arc::new(MemoryStore::default()))
+		Self::new(Arc::new(MemoryStore::default()), Arc::new(MemoryLockManager::default().window()))
 	}
 }
 
@@ -70,7 +78,7 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 		let mut claimed = HashSet::new();
 		for key in store.list().await? {
 			let document_id = DocumentId(key.0);
-			match document_locks::claim(document_id).await {
+			match store.locks().claim(document_id).await {
 				true => claimed.insert(document_id),
 				false => {
 					held.push(document_id);
@@ -79,7 +87,7 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 			};
 		}
 		// A tab releases a document after removing it, so one claimed just now may be gone
-		let remaining = store.list().await.inspect_err(|_| claimed.iter().copied().for_each(document_locks::release))?;
+		let remaining = store.list().await.inspect_err(|_| claimed.iter().for_each(|&document_id| store.locks().release(document_id)))?;
 		Ok::<_, document_container::ContainerError>(remaining.into_iter().map(|key| DocumentId(key.0)).filter(|document_id| claimed.contains(document_id)).collect())
 	}
 	.await;
@@ -107,7 +115,7 @@ pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id
 
 /// Opens the container for a document created in this session.
 pub(super) async fn attach_container(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
-	document_locks::claim(document_id).await;
+	store.locks().claim(document_id).await;
 	let container = match store.open(document_key(document_id)).await {
 		Ok(container) => container,
 		Err(error) => {
@@ -136,7 +144,7 @@ pub(super) async fn remove_stored_document(store: DocumentStoreHandle, document_
 	if let Err(error) = store.remove(document_key(document_id)).await {
 		log::error!("Removing the stored document {document_id:?} failed: {error}");
 	}
-	document_locks::release(document_id);
+	store.locks().release(document_id);
 	Message::NoOp
 }
 
@@ -166,7 +174,7 @@ pub(super) async fn join_stored_session(store: DocumentStoreHandle, source: Docu
 
 /// Opens a copy of a stored document that another tab may be writing. Its fresh manifest id separates it from the original.
 pub(super) async fn copy_stored_document(store: DocumentStoreHandle, source: DocumentId, document_id: DocumentId, document_name: String, resources: ResourcesHandle) -> Message {
-	document_locks::claim(document_id).await;
+	store.locks().claim(document_id).await;
 	let copied = async {
 		if !store.list().await?.contains(&document_key(source)) {
 			return Err(document_container::ContainerError::NotFound(source.0.to_string()));
@@ -219,7 +227,7 @@ pub(super) async fn open_document_file(
 	fresh_identity: bool,
 	resources: ResourcesHandle,
 ) -> Message {
-	document_locks::claim(document_id).await;
+	store.locks().claim(document_id).await;
 
 	let in_memory = AnyContainer::Memory(MemoryBackend::new());
 	let resources_prefix = format!("{}/", GddV1Layout.resources_dir());

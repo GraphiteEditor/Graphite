@@ -4,6 +4,7 @@ use crate::messages::defer::DeferMessageContext;
 use crate::messages::dialog::DialogMessageContext;
 use crate::messages::layout::layout_message_handler::LayoutMessageContext;
 use crate::messages::layout::utility_types::menu_sections::MenuAvailability;
+use crate::messages::portfolio::document_storage_io::DocumentStoreHandle;
 use crate::messages::portfolio::utility_types::PanelType;
 use crate::messages::preferences::preferences_message_handler::PreferencesMessageContext;
 use crate::messages::prelude::*;
@@ -45,7 +46,7 @@ pub struct DispatcherMessageHandlers {
 }
 
 impl DispatcherMessageHandlers {
-	fn new(environment: Environment, executor: NodeGraphExecutor, document_store: Arc<dyn document_container::store::DocumentStore>, future_message_handler: FutureMessageHandler) -> Self {
+	fn new(environment: Environment, executor: NodeGraphExecutor, document_store: DocumentStoreHandle, future_message_handler: FutureMessageHandler) -> Self {
 		Self {
 			animation_message_handler: Default::default(),
 			app_window_message_handler: Default::default(),
@@ -118,7 +119,7 @@ impl Dispatcher {
 	pub fn new(
 		environment: Environment,
 		resource_storage: Arc<dyn ResourceStorage>,
-		document_store: Arc<dyn document_container::store::DocumentStore>,
+		document_store: DocumentStoreHandle,
 		executor: NodeGraphExecutor,
 		future_message_handler: FutureMessageHandler,
 	) -> Self {

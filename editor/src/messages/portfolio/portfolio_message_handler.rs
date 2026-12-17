@@ -1,5 +1,4 @@
 use super::document::utility_types::document_metadata::LayerNodeIdentifier;
-use super::document_locks;
 use super::persistent_state::{PersistentStateMessage, PersistentStateMessageContext, PersistentStateMessageHandler};
 use super::utility_types::PanelType;
 use crate::application::{Environment, generate_uuid};
@@ -32,7 +31,6 @@ use glam::{DAffine2, DVec2};
 use graph_craft::document::NodeId;
 use graphene_std::renderer::Quad;
 use std::path::Path;
-use std::sync::Arc;
 use std::vec;
 
 #[derive(ExtractField)]
@@ -180,8 +178,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Tell frontend to load persistent preferences
 				responses.add(FrontendMessage::TriggerLoadPreferences);
 
+				let hold_tab = self.document_store.locks().hold_tab();
 				responses.add(async {
-					document_locks::hold_tab().await;
+					hold_tab.await;
 					Message::NoOp
 				});
 				responses.add(PersistentStateMessage::ReadState);
@@ -415,7 +414,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				let open = self.document_ids.iter().copied().collect::<HashSet<_>>();
 				responses.add(async move {
 					let all_open = store.list().await.is_ok_and(|keys| keys.into_iter().all(|key| open.contains(&DocumentId(key.0))));
-					if all_open && !document_locks::other_tabs_open().await {
+					if all_open && !store.locks().other_tabs_open().await {
 						PortfolioMessage::CollectResources.into()
 					} else {
 						Message::NoOp
@@ -1235,7 +1234,7 @@ impl PortfolioMessageHandler {
 		}
 	}
 
-	pub fn new(executor: NodeGraphExecutor, document_store: Arc<dyn document_container::store::DocumentStore>) -> Self {
+	pub fn new(executor: NodeGraphExecutor, document_store: DocumentStoreHandle) -> Self {
 		Self {
 			documents: Default::default(),
 			loading_documents: Default::default(),
@@ -1250,7 +1249,7 @@ impl PortfolioMessageHandler {
 			executor,
 			selection_mode: Default::default(),
 			workspace: Default::default(),
-			document_store: DocumentStoreHandle::new(document_store),
+			document_store,
 			pending_opens: Default::default(),
 			restore_select: Default::default(),
 			store_unavailable: Default::default(),
