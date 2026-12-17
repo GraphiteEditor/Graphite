@@ -40,19 +40,18 @@ fn restart_until_listed(store: Arc<MemoryStore>, state: PersistedState) -> (Edit
 	(editor, spawner)
 }
 
-/// Restarts a previous session and loads only the document at `first_loaded`. The queue runs loads in hash map order,
-/// so this retries with fresh sessions until that document's load comes first.
+/// Restarts a previous session and loads only the document at `first_loaded`, as if it finished before the others.
 fn restart_with_first_loaded(names: &[&str], selected: usize, first_loaded: usize) -> (EditorTestUtils, QueuedSpawner, Vec<DocumentId>) {
-	for _ in 0..64 {
-		let (store, state, ids) = previous_session(names, selected);
-		let (mut editor, spawner) = restart_until_listed(store, state);
+	let (store, state, ids) = previous_session(names, selected);
+	let (mut editor, spawner) = restart_until_listed(store, state);
 
-		editor.run_queued_task(&spawner);
-		if portfolio(&editor).documents.len() == 1 && portfolio(&editor).documents.contains_key(&ids[first_loaded]) {
-			return (editor, spawner, ids);
-		}
-	}
-	panic!("the document at {first_loaded} never finished loading first");
+	// Loads are queued with the selected document first, then in tab order
+	let load_order = std::iter::once(selected).chain((0..names.len()).filter(|&index| index != selected)).collect::<Vec<_>>();
+	let queue_index = load_order.iter().position(|&index| index == first_loaded).unwrap();
+	editor.run_queued_task_at(&spawner, queue_index);
+	assert_eq!(portfolio(&editor).documents.keys().collect::<Vec<_>>(), vec![&ids[first_loaded]]);
+
+	(editor, spawner, ids)
 }
 
 fn run_all(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) {
@@ -183,4 +182,18 @@ async fn a_file_opened_during_discovery_is_not_restored_from_its_folder() {
 	assert!(portfolio.documents.contains_key(&opened));
 	assert_eq!(portfolio.document_ids().filter(|&id| id == opened).count(), 1);
 	assert!(store.list().await.unwrap().contains(&document_key(opened)), "the open document lost its folder");
+}
+
+#[tokio::test]
+async fn restoring_loads_the_selected_document_first_then_the_tab_order() {
+	let (store, state, ids) = previous_session(&["A", "B", "C", "D"], 2);
+	let (mut editor, spawner) = restart_until_listed(store, state);
+
+	let mut load_order = Vec::new();
+	while editor.run_queued_task(&spawner).is_some() {
+		let loaded = portfolio(&editor).documents.keys().copied().filter(|id| !load_order.contains(id)).collect::<Vec<_>>();
+		load_order.extend(loaded);
+	}
+
+	assert_eq!(load_order, vec![ids[2], ids[0], ids[1], ids[3]]);
 }

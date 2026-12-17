@@ -521,7 +521,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					}
 				}
 
-				for document_id in self.loading_documents.keys().copied().collect::<Vec<_>>() {
+				// The selected document starts loading first, then the others in tab order
+				let selected = self.restore_select.filter(|id| self.loading_documents.contains_key(id));
+				let others = self.document_ids.iter().copied().filter(|id| self.loading_documents.contains_key(id) && Some(*id) != selected);
+				for document_id in selected.into_iter().chain(others).collect::<Vec<_>>() {
 					self.pending_opens += 1;
 					responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
 				}

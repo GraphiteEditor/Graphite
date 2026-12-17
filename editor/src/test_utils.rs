@@ -77,7 +77,12 @@ impl EditorTestUtils {
 
 	/// Runs the oldest queued task to completion and dispatches its result. Returns `None` when none was queued.
 	pub fn run_queued_task(&mut self, spawner: &QueuedSpawner) -> Option<Vec<FrontendMessage>> {
-		let task = spawner.take()?;
+		self.run_queued_task_at(spawner, 0)
+	}
+
+	/// Runs the queued task at `index` to completion and dispatches its result. Returns `None` when there is no such task.
+	pub fn run_queued_task_at(&mut self, spawner: &QueuedSpawner, index: usize) -> Option<Vec<FrontendMessage>> {
+		let task = spawner.take(index)?;
 		futures::executor::block_on(task);
 		Some(self.dispatch(Message::NoOp))
 	}
@@ -645,8 +650,8 @@ impl QueuedSpawner {
 		self.tasks.lock().unwrap().len()
 	}
 
-	fn take(&self) -> Option<Task> {
-		self.tasks.lock().unwrap().pop_front()
+	fn take(&self, index: usize) -> Option<Task> {
+		self.tasks.lock().unwrap().remove(index)
 	}
 }
 
