@@ -1,4 +1,4 @@
-use crate::animation::Glides;
+use crate::animation::{Animation, Glides};
 use crate::error_badge::ErrorBadge;
 use crate::highlights::Highlights;
 use crate::network_connector::{NetworkConnector, NetworkConnectorKind};
@@ -27,6 +27,7 @@ pub const FADE_ARTWORK: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui
 pub const WIRE_STYLE: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-wire-style");
 pub const HIGHLIGHTS: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-highlights");
 pub const GLIDES: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-glides");
+pub const REVEAL: ProtoNodeIdentifier = ProtoNodeIdentifier::new("graph-ui-reveal");
 
 pub type Thumbnails = Arc<BTreeMap<NodeId, Graphic>>;
 
@@ -71,4 +72,5 @@ tagged_graph_ui_value! {
 	WireStyle(WireStyle),
 	Highlights(Highlights),
 	Glides(Glides),
+	Reveal(Option<Animation<f64>>),
 }

@@ -1,4 +1,4 @@
-use animation::Glides;
+use animation::{Animation, Glides};
 use glam::{DAffine2, DVec2};
 use highlights::Highlights;
 use network_connector::NetworkConnectorKind;
@@ -31,4 +31,5 @@ pub struct GraphUiConfig {
 	pub highlights: Highlights,
 	pub wire_style: WireStyle,
 	pub glides: Glides,
+	pub reveal: Option<Animation<f64>>,
 }

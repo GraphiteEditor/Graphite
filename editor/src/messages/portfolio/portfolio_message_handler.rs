@@ -916,6 +916,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				});
 			}
 			PortfolioMessage::SelectDocument { document_id } => {
+				let mut reveal = None;
+
 				// The document we are leaving won't get the pointer up that ends a wire drag in its graph, so abort the drag there before switching
 				if self.active_document_id != Some(document_id)
 					&& let Some(document) = self.active_document_mut()
@@ -930,6 +932,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						responses.add(PortfolioMessage::SelectDocument { document_id });
 						return;
 					}
+					reveal = Some(document.node_graph_handler.graph_ui.take_reveal(responses));
 				}
 
 				// A context menu still open was built for the document being left
@@ -991,6 +994,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					warn!("Tried to read non existent document");
 					return;
 				};
+				if let Some(reveal) = reveal {
+					document.node_graph_handler.graph_ui.continue_reveal(reveal, responses);
+				}
 				if !document.is_loaded {
 					document.is_loaded = true;
 					responses.add(PortfolioMessage::ResolveDocumentResources { document_id });
