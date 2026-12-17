@@ -5,7 +5,7 @@ use graph_craft::document::value::{RenderOutput, RenderOutputType, TaggedValue};
 use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::runtime_delta::RuntimeDelta;
 use graph_craft::util::DEMO_ART;
-use graph_executor::{DocumentOverlay, Environment, GraphExecutor, HostValues, LegacyGraphExecutor};
+use graph_executor::{DocumentOverlay, GraphExecutor, HostValues, LegacyGraphExecutor, Wrapping};
 use graphene_std::application_io::RenderConfig;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -77,7 +77,7 @@ fn with_random_ids_numbered_by_appearance(svg: &str) -> String {
 }
 
 fn render_document(executor: &mut dyn GraphExecutor, network: NodeNetwork, overlay: &DocumentOverlay) -> Rendered {
-	let graph = executor.add_graph(Environment::Render);
+	let graph = executor.register_graph(Wrapping::Render);
 	executor.compile_document(&graph, network, overlay, &host()).expect("the edited demo compiles");
 	rendered(executor, &graph)
 }
@@ -99,7 +99,7 @@ fn hiding_a_layer_through_a_delta_renders_as_a_fresh_compile_of_the_hidden_layer
 		};
 
 		let mut edited = LegacyGraphExecutor::default();
-		let graph = edited.add_graph(Environment::Render);
+		let graph = edited.register_graph(Wrapping::Render);
 		edited.compile_document(&graph, network.clone(), &overlay, &host()).expect("the demo compiles");
 		edited.apply_deltas(&graph, std::slice::from_ref(&hide), &overlay, &host()).expect("the delta applies");
 

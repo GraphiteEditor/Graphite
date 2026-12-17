@@ -141,12 +141,9 @@ pub struct NodeGraphExecutor {
 	current_export_id: u64,
 	exports: HashMap<u64, ExportTarget>,
 
-	node_graph_hash: u64,
+	/// The document graph the runtime was last sent, or `None` if it holds some other network.
+	sent: Option<SentGraph>,
 	graph_ui_scene: GraphUiScene,
-	node_graph_network_hash: u64,
-	/// The document whose network the graph runtime was last sent.
-	node_graph_document: Option<DocumentId>,
-	runtime_feed_epoch: Option<u64>,
 	/// Full path from the root document network to the node currently being inspected by the Data panel, or empty if nothing is selected.
 	previous_node_to_inspect: Vec<NodeId>,
 	/// The context overrides the Data panel evaluates its inspected node with, reset when another node is inspected.
@@ -163,6 +160,15 @@ pub struct NodeGraphExecutor {
 	/// Documents whose gradient migration pass already ran this session, so entries that failed to measure
 	/// (kept pending for a retry on the next open) don't re-run the pass on every render request.
 	gradient_migration_attempted: HashSet<DocumentId>,
+}
+
+#[derive(Debug)]
+struct SentGraph {
+	document: DocumentId,
+	/// The hash of the network together with the resources it resolves.
+	graph_hash: u64,
+	network_hash: u64,
+	feed_epoch: u64,
 }
 
 #[derive(Debug)]
@@ -209,11 +215,8 @@ impl NodeGraphExecutor {
 			current_execution_id: 0,
 			current_export_id: 0,
 			exports: HashMap::new(),
-			node_graph_hash: 0,
-			node_graph_network_hash: 0,
-			runtime_feed_epoch: None,
+			sent: None,
 			graph_ui_scene: GraphUiScene::default(),
-			node_graph_document: None,
 			previous_node_to_inspect: Vec::new(),
 			inspect_context_overrides: ContextOverrides::default(),
 			canvas_images_sent: HashSet::new(),
@@ -304,7 +307,7 @@ impl NodeGraphExecutor {
 
 	pub fn submit_thumbnails_in_view(&self, document: &DocumentMessageHandler, document_id: DocumentId) {
 		// The runtime renders thumbnails from the network it has, which may still be another document's
-		if self.node_graph_document != Some(document_id) {
+		if self.sent.as_ref().is_none_or(|sent| sent.document != document_id) {
 			return;
 		}
 
@@ -325,7 +328,8 @@ impl NodeGraphExecutor {
 
 		let network_hash = document.network_interface.network_hash();
 		let graph_hash = network_hash.wrapping_add(document.resources.resolved_hash());
-		if graph_hash != self.node_graph_hash || self.node_graph_document != Some(document_id) || ignore_hash {
+		let sent = self.sent.as_ref().filter(|sent| sent.document == document_id);
+		if sent.is_none_or(|sent| sent.graph_hash != graph_hash) || ignore_hash {
 			let interface = &mut document.network_interface;
 			let layers = interface.layer_paths();
 			let overlay = document_overlay(&interface.previewed_nodes(), &layers);
@@ -338,20 +342,22 @@ impl NodeGraphExecutor {
 				}
 			};
 
-			let epoch = interface.runtime_feed_epoch();
+			let feed_epoch = interface.runtime_feed_epoch();
 			let deltas = interface.take_runtime_deltas();
-			let follows_feed = self.node_graph_document == Some(document_id) && self.runtime_feed_epoch == Some(epoch);
-			let changed_unrecorded = deltas.is_empty() && network_hash != self.node_graph_network_hash;
+			let follows_feed = sent.is_some_and(|sent| sent.feed_epoch == feed_epoch);
+			let changed_unrecorded = deltas.is_empty() && sent.is_none_or(|sent| sent.network_hash != network_hash);
 			let source = if follows_feed && !changed_unrecorded {
 				GraphSource::Deltas(deltas)
 			} else {
 				GraphSource::Network(interface.document_network().clone())
 			};
 
-			self.runtime_feed_epoch = Some(epoch);
-			self.node_graph_hash = graph_hash;
-			self.node_graph_network_hash = network_hash;
-			self.node_graph_document = Some(document_id);
+			self.sent = Some(SentGraph {
+				document: document_id,
+				graph_hash,
+				network_hash,
+				feed_epoch,
+			});
 
 			let resources = document.resources.registry.clone();
 
@@ -918,7 +924,7 @@ impl NodeGraphExecutor {
 		let layers = document.network_interface.layer_paths();
 		let thumbnails = thumbnail_sources(&network, &layers);
 		let overlay = document_overlay(&[], &layers);
-		self.runtime_feed_epoch = None;
+		self.sent = None;
 
 		let resources = document.resources.registry.clone();
 		let fill_measurement = Observation {
@@ -941,9 +947,6 @@ impl NodeGraphExecutor {
 			self.advance_gradient_migration(document, document_id, responses);
 			return;
 		}
-
-		// Force the next normal render to recompile and re-send the real, non-redirected network
-		self.node_graph_hash = 0;
 
 		let viewport = Footprint {
 			transform: document.metadata().document_to_viewport,
@@ -1042,7 +1045,7 @@ impl NodeGraphExecutor {
 	/// Tear down the in-progress migration and clear the hash so the next normal render recompiles the real network.
 	fn cancel_gradient_migration(&mut self) {
 		self.gradient_migration = None;
-		self.node_graph_hash = 0;
+		self.sent = None;
 	}
 
 	fn process_node_graph_output(&mut self, node_graph_output: TaggedValue, document_to_viewport: DAffine2, render_status: RenderStatus, responses: &mut VecDeque<Message>) {
@@ -1401,8 +1404,7 @@ mod test {
 
 		/// Updates the network, giving back the paths of its proto nodes so tests can read what their inputs received.
 		pub(crate) fn update_node_graph_instrumented(&mut self, document: &mut DocumentMessageHandler) -> Result<Instrumented, String> {
-			// We should always invalidate the cache.
-			self.node_graph_hash = crate::application::generate_uuid();
+			self.sent = None;
 			let mut network = document.network_interface.document_network().clone();
 			network.inline_definitions().map_err(|error| error.to_string())?;
 			let instrumented = Instrumented::new(&network);
@@ -1410,7 +1412,6 @@ mod test {
 			let layers = document.network_interface.layer_paths();
 			let thumbnails = thumbnail_sources(&network, &layers);
 			let overlay = document_overlay(&[], &layers);
-			self.runtime_feed_epoch = None;
 
 			let resources = document.resources.registry.clone();
 

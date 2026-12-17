@@ -30,7 +30,7 @@ pub struct HostValues {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Environment {
+pub enum Wrapping {
 	Render,
 	Raw,
 }
@@ -44,8 +44,9 @@ pub struct GraphHandle(Arc<u64>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeKey(pub u64);
 
+// TODO: Reshape the trait once the legacy compiler is removed
 pub trait GraphExecutor: Send {
-	fn add_graph(&mut self, environment: Environment) -> GraphHandle;
+	fn register_graph(&mut self, wrapping: Wrapping) -> GraphHandle;
 	fn compile(&mut self, graph: &GraphHandle, network: NodeNetwork, host: &HostValues) -> Result<GraphErrors, CompileError>;
 	fn compile_document(&mut self, graph: &GraphHandle, network: NodeNetwork, overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError>;
 	fn apply_deltas(&mut self, graph: &GraphHandle, deltas: &[RuntimeDelta], overlay: &DocumentOverlay, host: &HostValues) -> Result<GraphErrors, CompileError>;

@@ -10,7 +10,7 @@ use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::GraphErrors;
 use graph_craft::runtime_delta::RuntimeDelta;
-use graph_executor::{DocumentOverlay, Environment, GraphExecutor, GraphHandle, HostValues};
+use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, HostValues, Wrapping};
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
 use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
@@ -65,7 +65,6 @@ pub struct NodeRuntime {
 
 	exports: Vec<(u64, RenderConfig, GraphHandle)>,
 
-	/// The network the executor last compiled successfully, with previews applied.
 	async_runtime: Option<AsyncRuntime>,
 	editor_api: Arc<PlatformEditorApi>,
 	resources: ResourceRegistry,
@@ -181,8 +180,8 @@ pub struct ExportConfig {
 impl NodeRuntime {
 	pub fn new(receiver: Receiver<GraphRuntimeRequest>, sender: Sender<NodeGraphUpdate>, editor_wake: Wake) -> Self {
 		let mut executor: Box<dyn GraphExecutor> = Box::new(graph_executor::LegacyGraphExecutor::default());
-		let viewport = executor.add_graph(Environment::Render);
-		let graph_ui = executor.add_graph(Environment::Raw);
+		let viewport = executor.register_graph(Wrapping::Render);
+		let graph_ui = executor.register_graph(Wrapping::Raw);
 
 		Self {
 			executor,
@@ -267,7 +266,7 @@ impl NodeRuntime {
 					overlay,
 					resources,
 				} => {
-					let export = self.executor.add_graph(Environment::Render);
+					let export = self.executor.register_graph(Wrapping::Render);
 					let host = self.host_values(ResourceTable::from(&resources));
 					let compiled = self.executor.compile_document(&export, network, &overlay, &host).is_ok();
 					self.async_runtime().update_sources(&self.executor.sources());
@@ -431,7 +430,7 @@ impl NodeRuntime {
 		let Some(mut config) = request.graph_ui_config.clone() else {
 			self.graph_ui_texture = None;
 			self.graph_ui_network_hash = None;
-			self.graph_ui = self.executor.add_graph(Environment::Raw);
+			self.graph_ui = self.executor.register_graph(Wrapping::Raw);
 			return;
 		};
 		if !matches!(self.viewport_artwork, Some(ViewportArtwork::Texture(_))) {

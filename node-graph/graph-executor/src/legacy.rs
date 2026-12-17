@@ -1,4 +1,4 @@
-use crate::{DocumentOverlay, Environment, GraphExecutor, GraphHandle, Graphs, HostValues, NodeErrorTrace, NodeKey, NodePaths};
+use crate::{DocumentOverlay, GraphExecutor, GraphHandle, Graphs, HostValues, NodeErrorTrace, NodeKey, NodePaths, Wrapping};
 use core_types::registry::Any;
 use core_types::{Context, ContextFeatures, NodeError, Poll, SourceId};
 use graph_craft::document::value::TaggedValue;
@@ -19,7 +19,7 @@ pub struct LegacyGraphExecutor {
 }
 
 struct LegacyGraph {
-	environment: Environment,
+	wrapping: Wrapping,
 	current: Option<OutputHandle>,
 	previous: Option<OutputHandle>,
 	compiled_network: Option<NodeNetwork>,
@@ -46,18 +46,13 @@ impl LegacyGraphExecutor {
 	pub fn output(&self, graph: &GraphHandle) -> Option<&OutputHandle> {
 		self.graphs.get(graph)?.current.as_ref()
 	}
-
-	#[must_use]
-	pub fn previous_output(&self, graph: &GraphHandle) -> Option<&OutputHandle> {
-		self.graphs.get(graph)?.previous.as_ref()
-	}
 }
 
 impl GraphExecutor for LegacyGraphExecutor {
-	fn add_graph(&mut self, environment: Environment) -> GraphHandle {
+	fn register_graph(&mut self, wrapping: Wrapping) -> GraphHandle {
 		self.graphs.release_dropped();
 		self.graphs.add(LegacyGraph {
-			environment,
+			wrapping,
 			current: None,
 			previous: None,
 			compiled_network: None,
@@ -76,9 +71,9 @@ impl GraphExecutor for LegacyGraphExecutor {
 		}
 
 		let document = network.clone();
-		let mut network = match state.environment {
-			Environment::Render => wrap_network_with_render_node_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
-			Environment::Raw => wrap_network_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
+		let mut network = match state.wrapping {
+			Wrapping::Render => wrap_network_with_render_node_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
+			Wrapping::Raw => wrap_network_in_scope(network, host.editor_api.clone(), host.runtime.clone()),
 		};
 		self.preprocessor
 			.preprocess(&mut network, &|resource_id| host.resources.hash(resource_id))
