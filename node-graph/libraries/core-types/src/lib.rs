@@ -114,6 +114,9 @@ impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for &N {
 	fn node_name(&self) -> &'static str {
 		(**self).node_name()
 	}
+	fn reset(&self) {
+		(**self).reset()
+	}
 }
 impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for Box<N> {
 	type Output = N::Output;
@@ -124,6 +127,9 @@ impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for Box<N> {
 	fn node_name(&self) -> &'static str {
 		(**self).node_name()
 	}
+	fn reset(&self) {
+		(**self).reset()
+	}
 }
 impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for std::sync::Arc<N> {
 	type Output = N::Output;
@@ -133,6 +139,9 @@ impl<I: ?Sized, N: Node<I> + ?Sized> Node<I> for std::sync::Arc<N> {
 	}
 	fn node_name(&self) -> &'static str {
 		(**self).node_name()
+	}
+	fn reset(&self) {
+		(**self).reset()
 	}
 }
 

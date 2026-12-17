@@ -106,10 +106,7 @@ fn graph_error_type(kind: CompileErrorKind) -> GraphErrorType {
 	match kind {
 		CompileErrorKind::MissingNode { node } => GraphErrorType::NodeNotFound(NodeId(node.0)),
 		CompileErrorKind::NoImplementation => GraphErrorType::NoImplementations,
-		CompileErrorKind::AmbiguousImplementation => GraphErrorType::MultipleImplementations {
-			inputs: String::new(),
-			valid: Vec::new(),
-		},
+		CompileErrorKind::AmbiguousImplementation => message("Several implementations accept the input types equally well"),
 		CompileErrorKind::MismatchedAdapterInput { input } => GraphErrorType::Message(format!("The conversion of input {} receives a scope or value input of the wrong type", input + 1)),
 		CompileErrorKind::NonConstantInput { index } => GraphErrorType::NonConstantInput { index: index as usize },
 		CompileErrorKind::ForbiddenContextRead => GraphErrorType::FootprintDependentInput,
@@ -218,7 +215,7 @@ impl GraphExecutor for GraphRuntimeExecutor {
 	}
 
 	fn context_features(&self, graph: &GraphHandle, node: NodeKey) -> ContextFeatures {
-		self.node(graph, node).map(|(runtime, _, node)| runtime.context_features(node)).unwrap_or_default()
+		self.node(graph, node).map_or_default(|(runtime, _, node)| runtime.context_features(node))
 	}
 
 	fn evaluate(&self, graph: &GraphHandle, node: NodeKey, context: &Context<'static>) -> Option<Poll<Any>> {

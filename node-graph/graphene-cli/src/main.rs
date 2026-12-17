@@ -127,7 +127,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	let document_path = match &app.command {
 		Command::Host { document, signaling } => return live::host(signaling, document.as_deref()).await,
 		Command::Join { token, signaling } => return live::join(signaling, *token).await,
-		Command::Watch { token, signaling } => return live::watch(signaling, *token).await,
+		Command::Watch { token, signaling } => {
+			if app.global_opts.compiler != GraphCompiler::Legacy {
+				return Err("Watching a session is only supported for the legacy compiler".into());
+			}
+			return live::watch(signaling, *token).await;
+		}
 		Command::Compile { document, .. } | Command::Export { document, .. } | Command::ExtractLegacyDoc { document } => document,
 		Command::ListNodeIdentifiers => {
 			let mut nodes: Vec<_> = graphene_std::registry::NODE_METADATA.lock().unwrap().keys().cloned().collect();

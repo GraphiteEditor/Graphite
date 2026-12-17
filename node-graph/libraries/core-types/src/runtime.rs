@@ -121,6 +121,7 @@ struct SlotTable<T> {
 	started: u64,
 	/// The value of the latest started evaluation that has landed, with its order.
 	latest: Option<(u64, T)>,
+	generation: u64,
 }
 
 impl<T: Clone> SlotTable<T> {
@@ -159,7 +160,9 @@ impl<T> Drop for Slot<T> {
 
 impl<T> Slots<T> {
 	pub fn clear(&self) {
-		self.0.lock().unwrap_or_else(PoisonError::into_inner).slots.clear();
+		let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+		table.slots.clear();
+		table.generation += 1;
 	}
 }
 
@@ -169,6 +172,7 @@ impl<T> Default for Slots<T> {
 			slots: HashMap::new(),
 			started: 0,
 			latest: None,
+			generation: 0,
 		})))
 	}
 }
@@ -191,12 +195,12 @@ impl<T: Clone + WasmNotSend + 'static> Slots<T> {
 	where
 		F: Future<Output = Poll<T>> + WasmNotSend + 'static,
 	{
-		let order = {
+		let (order, generation) = {
 			let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 			match table.slots.get(&key) {
 				Some(Slot::Ready(landed)) => return landed.clone(),
 				Some(Slot::Pending(_)) => return table.stand_in(placeholder, keep_previous),
-				None => table.start(),
+				None => (table.start(), table.generation),
 			}
 		};
 
@@ -216,13 +220,20 @@ impl<T: Clone + WasmNotSend + 'static> Slots<T> {
 				if let Ok(state) = Abortable::new(future, registration).await
 					&& let Some(table) = table.upgrade()
 				{
-					table.lock().unwrap_or_else(PoisonError::into_inner).land(key, order, state);
+					let mut table = table.lock().unwrap_or_else(PoisonError::into_inner);
+					if table.generation == generation {
+						table.land(key, order, state);
+					}
 				}
 			}),
 		);
 		let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 		match table.slots.get(&key) {
 			Some(Slot::Ready(landed)) => landed.clone(),
+			_ if table.generation != generation => {
+				handle.abort();
+				table.stand_in(placeholder, keep_previous)
+			}
 			_ => {
 				table.slots.insert(key, Slot::Pending(handle));
 				table.stand_in(placeholder, keep_previous)

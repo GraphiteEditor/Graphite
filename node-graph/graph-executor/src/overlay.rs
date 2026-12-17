@@ -5,6 +5,7 @@ use graphene_std::NodeParameter;
 use graphene_std::graphic::{extend, write_layer_path};
 use interpreted_executor::layer_paths::{LayerPathTypes, WriterPlacement, write_layer_paths, writer_placement};
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocumentOverlay {
@@ -31,10 +32,17 @@ impl DocumentOverlay {
 	pub fn compiler_overlay(&self, network: &NodeNetwork) -> Overlay {
 		let mut types = LayerPathTypes::default();
 		let mut writers = FxHashMap::default();
+		let previewed = if self.previews.is_empty() {
+			Cow::Borrowed(network)
+		} else {
+			let mut previewed = network.clone();
+			self.apply_previews(&mut previewed);
+			Cow::Owned(previewed)
+		};
 
 		for layer_path in &self.layers {
 			let Some((&layer, parent_path)) = layer_path.split_last() else { continue };
-			let Some(placement) = writer_placement(layer_path, network, &mut types) else { continue };
+			let Some(placement) = writer_placement(layer_path, &previewed, &mut types) else { continue };
 
 			let (holder_path, node, writer) = match placement {
 				WriterPlacement::Output => {

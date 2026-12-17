@@ -144,7 +144,7 @@ fn new_outcome(document: &NodeNetwork, host: &Host, registry: &RuntimeRegistry, 
 }
 
 #[test]
-fn every_demo_evaluates_to_the_same_output_in_both_pipelines() {
+fn every_demo_evaluates_to_the_same_final_output_in_both_pipelines() {
 	let registry = RuntimeRegistry::new();
 	let ir_preprocessor = registry_preprocessor();
 	let preprocessor = Preprocessor::new();
@@ -157,7 +157,7 @@ fn every_demo_evaluates_to_the_same_output_in_both_pipelines() {
 		let new = new_outcome(&document, &host, &registry, &ir_preprocessor);
 
 		println!("{name}: old {old:?}, new {new:?}");
-		if old != new {
+		if old != new || !matches!(new, Ok(Outcome::Final(_))) {
 			mismatches.push(name);
 		}
 	}

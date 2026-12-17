@@ -132,9 +132,10 @@ impl Viewer {
 			Ok(network_with_layers) => network_with_layers,
 			Err(error) => return log::error!("Failed to build the runtime network: {error}"),
 		};
+		let graph = self.executor.add_graph(Environment::Render);
 		let compiled = compile_into(
 			&mut self.executor,
-			&self.graph,
+			&graph,
 			network,
 			&layers,
 			Some(self.live.document()),
@@ -143,6 +144,7 @@ impl Viewer {
 		);
 		match compiled {
 			Ok(()) => {
+				self.graph = graph;
 				self.graph_runtime.update_sources(&self.executor.sources());
 				log::info!("Document compiled");
 			}
