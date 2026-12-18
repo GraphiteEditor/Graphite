@@ -253,7 +253,7 @@ fn svg_to_graphic(
 		return Ok(List::new());
 	}
 
-	svg_convert::convert(&svg, &svg_convert::Options::default())
+	svg_convert::convert(&svg, &svg_convert::Options::default(), &svg_convert::Resolvers::default())
 }
 
 /// Renders the input graphics within a rectangle into a raster image of a chosen resolution.

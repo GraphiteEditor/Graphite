@@ -513,7 +513,7 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 				insert_index,
 				center,
 			} => {
-				let tree = match usvg::Tree::from_str(&svg, &usvg::Options::default()) {
+				let tree = match usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default()) {
 					Ok(t) => t,
 					Err(e) => {
 						responses.add(DialogMessage::DisplayDialogError {
@@ -534,7 +534,9 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 					// An SVG may have a viewbox larger than its content, so using viewport_size/2 would place the cursor
 					// in that empty region instead of on the content.
 					let bounds = tree.root().abs_bounding_box();
-					let visual_center = DVec2::new((bounds.left() + bounds.right()) as f64 / 2., (bounds.top() + bounds.bottom()) as f64 / 2.);
+					let visual_center = bounds.map_or(DVec2::ZERO, |bounds| {
+						DVec2::new((bounds.left() + bounds.right()) as f64 / 2., (bounds.top() + bounds.bottom()) as f64 / 2.)
+					});
 					transform * DAffine2::from_translation(-visual_center)
 				} else {
 					transform
