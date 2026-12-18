@@ -5,6 +5,7 @@ use crate::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 use crate::messages::input_mapper::utility_types::pointer::{EditorPointerState, MouseKeys, ViewportPosition};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
+use crate::messages::portfolio::document_locks::{DocumentLocks, LockFuture, MemoryLockManager, MemoryLocks};
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction, TransferData};
 use crate::messages::prelude::*;
 use crate::messages::tool::tool_messages::tool_prelude::Key;
@@ -13,14 +14,18 @@ use crate::node_graph_executor::Instrumented;
 use crate::node_graph_executor::{EvaluationErrors, NodeRuntime};
 use crate::task::{Spawn, Task};
 use crate::test_utils::test_prelude::LayerNodeIdentifier;
-use document_container::store::MemoryStore;
+use document_container::AnyContainer;
+use document_container::store::{DocumentKey, DocumentStore, MemoryStore, StoreFuture};
 use glam::{DVec2, UVec2};
 use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::application_io::{ApplicationIo, PlatformApplicationIo};
 use graphene_std::raster::color::Color;
 use graphene_std::uuid::NodeId;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::task::{Context, Poll, Waker};
 
 /// A set of utility functions to make the writing of editor test more declarative
 pub struct EditorTestUtils {
@@ -36,23 +41,37 @@ impl EditorTestUtils {
 
 	/// An editor whose async work waits in the returned spawner until [`Self::run_queued_task`] runs it.
 	pub fn create_with_queued_tasks(document_store: Arc<MemoryStore>) -> (Self, QueuedSpawner) {
+		Self::create_window(document_store, Arc::new(MemoryLockManager::default().window()))
+	}
+
+	/// One of several editor windows sharing `document_store` and the lock manager behind `locks`.
+	/// Its async work waits in the returned spawner until [`Self::run_queued_task`] or [`Self::step_queued_task`] runs it.
+	pub fn create_window(document_store: Arc<dyn DocumentStore>, locks: Arc<dyn DocumentLocks>) -> (Self, QueuedSpawner) {
 		let spawner = QueuedSpawner::default();
-		let mut editor = Self::create_with(spawner.clone(), document_store);
+		let mut editor = Self::create_with(spawner.clone(), document_store, locks);
 		while editor.run_queued_task(&spawner).is_some() {}
 		(editor, spawner)
 	}
 
 	fn create_with_spawner(spawner: impl Spawn + Send + Sync + 'static) -> Self {
-		Self::create_with(spawner, Arc::new(MemoryStore::default()))
+		Self::create_with_store_and_spawner(Arc::new(MemoryStore::default()), spawner)
 	}
 
-	/// An editor whose async work runs inline, over a document store shared with other test editors.
+	/// An editor whose async work runs inline, over a document store other test editors may use too. Its locks are its own, so it
+	/// doesn't coordinate with them, which [`Self::create_window`] does.
 	pub fn create_with_store(document_store: Arc<MemoryStore>) -> Self {
-		Self::create_with(BlockingSpawner, document_store)
+		Self::create_with_store_and_spawner(document_store, BlockingSpawner)
 	}
 
-	fn create_with(spawner: impl Spawn + Send + Sync + 'static, document_store: Arc<MemoryStore>) -> Self {
+	fn create_with_store_and_spawner(document_store: Arc<dyn DocumentStore>, spawner: impl Spawn + Send + Sync + 'static) -> Self {
+		Self::create_with(spawner, document_store, Arc::new(MemoryLockManager::default().window()))
+	}
+
+	fn create_with(spawner: impl Spawn + Send + Sync + 'static, document_store: Arc<dyn DocumentStore>, document_locks: Arc<dyn DocumentLocks>) -> Self {
 		init_test_logger();
+		if !graphene_std::uuid::thread_uuids_seeded() {
+			graphene_std::uuid::seed_thread_uuids(0);
+		}
 
 		let woken = Arc::new(AtomicBool::new(false));
 		let wake = woken.clone();
@@ -62,7 +81,8 @@ impl EditorTestUtils {
 					.with_wake(move || wake.store(true, Ordering::Relaxed))
 					.with_environment(DEFAULT_ENVIRONMENT)
 					.with_resource_storage(Arc::new(HashMapResourceStorage::new()))
-					.with_document_store(document_store),
+					.with_document_store(document_store)
+					.with_document_locks(document_locks),
 			)
 			.with_runtime(RuntimeBuilder::new().with_wake(|| {}).with_application_io(gpu_application_io()))
 			.with_spawner(spawner)
@@ -85,6 +105,16 @@ impl EditorTestUtils {
 		let task = spawner.take(index)?;
 		futures::executor::block_on(task);
 		Some(self.dispatch(Message::NoOp))
+	}
+
+	/// Polls the queued task at `index` once and dispatches its result if it finished. A task still pending stays queued at `index`.
+	pub fn step_queued_task(&mut self, spawner: &QueuedSpawner, index: usize) -> Poll<Vec<FrontendMessage>> {
+		let Some(mut task) = spawner.take(index) else { return Poll::Pending };
+		if task.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+			spawner.put_back(index, task);
+			return Poll::Pending;
+		}
+		Poll::Ready(self.dispatch(Message::NoOp))
 	}
 
 	pub fn dispatch(&mut self, message: impl Into<Message>) -> Vec<FrontendMessage> {
@@ -652,6 +682,79 @@ impl QueuedSpawner {
 
 	fn take(&self, index: usize) -> Option<Task> {
 		self.tasks.lock().unwrap().remove(index)
+	}
+
+	fn put_back(&self, index: usize, task: Task) {
+		self.tasks.lock().unwrap().insert(index, task);
+	}
+}
+
+/// A document store whose operations each wait for one more poll, so stepped tasks of several windows interleave at every store access.
+pub struct SteppedStore(pub Arc<dyn DocumentStore>);
+
+impl DocumentStore for SteppedStore {
+	fn list(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.list().await
+		})
+	}
+
+	fn open(&self, key: DocumentKey) -> StoreFuture<'_, AnyContainer> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.open(key).await
+		})
+	}
+
+	fn remove(&self, key: DocumentKey) -> StoreFuture<'_, ()> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.remove(key).await
+		})
+	}
+}
+
+/// One window's locks, each claim waiting for one more poll like a browser's lock request does.
+pub struct SteppedLocks(pub MemoryLocks);
+
+impl DocumentLocks for SteppedLocks {
+	fn claim(&self, document_id: DocumentId) -> LockFuture<bool> {
+		let claim = self.0.claim(document_id);
+		Box::pin(async move {
+			YieldOnce::default().await;
+			claim.await
+		})
+	}
+
+	fn release(&self, document_id: DocumentId) {
+		self.0.release(document_id);
+	}
+
+	fn hold_tab(&self) -> LockFuture<()> {
+		self.0.hold_tab()
+	}
+
+	fn other_tabs_open(&self) -> LockFuture<bool> {
+		self.0.other_tabs_open()
+	}
+}
+
+#[derive(Default)]
+struct YieldOnce {
+	yielded: bool,
+}
+
+impl Future for YieldOnce {
+	type Output = ();
+
+	fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+		if self.yielded {
+			return Poll::Ready(());
+		}
+		self.yielded = true;
+		context.waker().wake_by_ref();
+		Poll::Pending
 	}
 }
 

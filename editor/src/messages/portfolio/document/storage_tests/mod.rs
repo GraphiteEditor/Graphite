@@ -7,6 +7,7 @@
 mod layout_pass_tests;
 mod lifecycle_tests;
 mod metadata_tests;
+mod multi_window_simulation_tests;
 mod relative_positions_tests;
 mod restore_race_tests;
 mod round_trip_tests;

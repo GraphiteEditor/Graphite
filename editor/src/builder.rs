@@ -1,5 +1,7 @@
 use crate::application::{Editor, Environment};
 use crate::dispatcher::Dispatcher;
+use crate::messages::portfolio::document_locks::{DocumentLocks, platform_document_locks};
+use crate::messages::portfolio::document_storage_io::DocumentStoreHandle;
 use crate::messages::prelude::*;
 use crate::node_graph_executor::{NodeGraphExecutor, NodeRuntime};
 use crate::task::{Spawn, Spawner};
@@ -92,6 +94,7 @@ impl Builder<ReadyEditorBuilder, ReadyRuntimeBuilder, Spawner, u64> {
 			environment,
 			resource_storage,
 			document_store,
+			document_locks,
 		} = editor;
 		let RuntimeBuilder {
 			wake: runtime_wake,
@@ -103,6 +106,7 @@ impl Builder<ReadyEditorBuilder, ReadyRuntimeBuilder, Spawner, u64> {
 		let (executor, mut node_runtime) = NodeGraphExecutor::new(editor_wake.clone());
 
 		let future_message_handler = FutureMessageHandler::new(spawner.clone(), editor_wake);
+		let document_store = DocumentStoreHandle::new(document_store, document_locks.unwrap_or_else(platform_document_locks));
 		let dispatcher = Dispatcher::new(environment, resource_storage, document_store, executor, future_message_handler);
 
 		application_io.inject_resource_proxy(dispatcher.message_handlers.resource_storage_message_handler.resources());
@@ -118,6 +122,8 @@ pub struct EditorBuilder<W = (), E = (), R = (), D = ()> {
 	environment: E,
 	resource_storage: R,
 	document_store: D,
+	/// This window's locks on the store's documents, or the platform's when `None`.
+	document_locks: Option<Arc<dyn DocumentLocks>>,
 }
 
 impl EditorBuilder {
@@ -127,6 +133,7 @@ impl EditorBuilder {
 			environment: (),
 			resource_storage: (),
 			document_store: (),
+			document_locks: None,
 		}
 	}
 }
@@ -144,6 +151,7 @@ impl<E, R, D> EditorBuilder<(), E, R, D> {
 			environment: self.environment,
 			resource_storage: self.resource_storage,
 			document_store: self.document_store,
+			document_locks: self.document_locks,
 		}
 	}
 }
@@ -155,6 +163,7 @@ impl<W, R, D> EditorBuilder<W, (), R, D> {
 			environment,
 			resource_storage: self.resource_storage,
 			document_store: self.document_store,
+			document_locks: self.document_locks,
 		}
 	}
 }
@@ -166,6 +175,7 @@ impl<W, E, D> EditorBuilder<W, E, (), D> {
 			environment: self.environment,
 			resource_storage,
 			document_store: self.document_store,
+			document_locks: self.document_locks,
 		}
 	}
 }
@@ -177,7 +187,15 @@ impl<W, E, R> EditorBuilder<W, E, R, ()> {
 			environment: self.environment,
 			resource_storage: self.resource_storage,
 			document_store,
+			document_locks: self.document_locks,
 		}
+	}
+}
+
+impl<W, E, R, D> EditorBuilder<W, E, R, D> {
+	pub fn with_document_locks(mut self, document_locks: Arc<dyn DocumentLocks>) -> Self {
+		self.document_locks = Some(document_locks);
+		self
 	}
 }
 
