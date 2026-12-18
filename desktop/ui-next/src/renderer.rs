@@ -1,3 +1,4 @@
+use egui::epaint::ClippedShape;
 use egui::{Context, FullOutput};
 use egui_wgpu::{Renderer as EguiRenderer, RendererOptions, ScreenDescriptor};
 
@@ -8,6 +9,8 @@ pub(crate) struct Renderer {
 	queue: wgpu_sync::Queue,
 	renderer: EguiRenderer,
 	target: Option<wgpu::Texture>,
+	/// The shapes, scale, and size last rendered into `target`, which still shows them.
+	rendered: Option<(Vec<ClippedShape>, f32, (u32, u32))>,
 }
 
 impl Renderer {
@@ -21,12 +24,24 @@ impl Renderer {
 			queue,
 			renderer: EguiRenderer::new(device, TARGET_FORMAT, options),
 			target: None,
+			rendered: None,
 		}
 	}
 
-	pub(crate) fn render(&mut self, ctx: &Context, mut output: FullOutput, size: (u32, u32)) -> wgpu::Texture {
-		let target = target_texture(&self.device, &mut self.target, size, "ui_next_target");
+	/// Renders the frame into the target texture and returns it, or returns `None` when the target already shows this exact frame.
+	pub(crate) fn render(&mut self, ctx: &Context, mut output: FullOutput, size: (u32, u32)) -> Option<wgpu::Texture> {
 		let pixels_per_point = output.pixels_per_point;
+		let unchanged = output.textures_delta.is_empty()
+			&& self
+				.rendered
+				.as_ref()
+				.is_some_and(|(shapes, rendered_pixels_per_point, rendered_size)| *rendered_pixels_per_point == pixels_per_point && *rendered_size == size && *shapes == output.shapes);
+		if unchanged {
+			return None;
+		}
+		self.rendered = Some((output.shapes.clone(), pixels_per_point, size));
+
+		let target = target_texture(&self.device, &mut self.target, size, "ui_next_target");
 		let primitives = ctx.tessellate(std::mem::take(&mut output.shapes), pixels_per_point);
 		let screen = ScreenDescriptor {
 			size_in_pixels: [size.0, size.1],
@@ -74,7 +89,7 @@ impl Renderer {
 		}
 		output.textures_delta.clear();
 
-		target
+		Some(target)
 	}
 }
 

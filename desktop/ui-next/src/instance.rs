@@ -207,9 +207,14 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			editor::frame(&ctx, |frame| input_manager.update_direct_input(frame, &mut editor.commands));
 			crate::managers::clipboard::answer_selection_read(&mut editor, &output.platform_output.commands);
 
-			let texture = renderer.render(&ctx, output, size);
-			let answered_slot = pacing.drew();
-			if events.send(UiEvent::Frame(texture, answered_slot)).is_err() {
+			let sent = match renderer.render(&ctx, output, size) {
+				Some(texture) => {
+					let answered_slot = pacing.drew();
+					events.send(UiEvent::Frame(texture, answered_slot))
+				}
+				None => events.send(UiEvent::Idle(pacing.take_unanswered_slot())),
+			};
+			if sent.is_err() {
 				return;
 			}
 
