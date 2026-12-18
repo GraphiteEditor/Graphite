@@ -11,10 +11,8 @@ use super::document_locks::{DocumentLocks, MemoryLockManager};
 use super::document_migration::*;
 use super::portfolio_message::PortfolioMessage;
 use crate::application::{GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
-use crate::messages::dialog::DialogMessage;
 use crate::messages::message::Message;
 use crate::messages::portfolio::document::utility_types::misc::DocumentId;
-use crate::messages::portfolio::sync::SyncMessage;
 use crate::messages::resource_storage::ResourcesHandle;
 use document_container::backends::memory::MemoryBackend;
 use document_container::store::{DocumentKey, DocumentStore, MemoryStore};
@@ -148,69 +146,14 @@ pub(super) async fn remove_stored_document(store: DocumentStoreHandle, document_
 	Message::NoOp
 }
 
-/// Joins the session of a stored document another tab holds, as a document and peer of this tab's own.
-pub(super) async fn join_stored_session(store: DocumentStoreHandle, source: DocumentId) -> Message {
-	let manifest = async {
-		// Opening a missing key creates it, and the other tab may have closed the document since
-		if !store.list().await.map_err(|error| error.to_string())?.contains(&document_key(source)) {
-			return Err("the other tab closed it".to_string());
-		}
-		let container = store.open(document_key(source)).await.map_err(|error| error.to_string())?;
-		GddV1::read_manifest(&container, &GddV1Layout).await.map_err(|error| error.to_string())
-	}
-	.await;
-	match manifest {
-		Ok(manifest) => SyncMessage::Join {
-			token: peer_transport::SessionToken::for_document(manifest.document_id).to_string(),
-		}
-		.into(),
-		Err(error) => DialogMessage::DisplayDialogError {
-			title: "Failed to join the session".into(),
-			description: format!("The session's document could not be read: {error}"),
-		}
-		.into(),
-	}
-}
-
-/// Opens a copy of a stored document that another tab may be writing. Its fresh manifest id separates it from the original.
-pub(super) async fn copy_stored_document(store: DocumentStoreHandle, source: DocumentId, document_id: DocumentId, document_name: String, resources: ResourcesHandle) -> Message {
-	store.locks().claim(document_id).await;
-	let copied = async {
-		if !store.list().await?.contains(&document_key(source)) {
-			return Err(document_container::ContainerError::NotFound(source.0.to_string()));
-		}
-		let (from, to) = (store.open(document_key(source)).await?, store.open(document_key(document_id)).await?);
-		let mut directories = vec![String::new()];
-		while let Some(directory) = directories.pop() {
-			for path in from.list(&directory).await? {
-				to.write(&path, from.read(&path).await?.as_slice()).await?;
-			}
-			directories.extend(from.list_dirs(&directory).await?);
-		}
-		Ok(to)
-	}
-	.await;
-	let (mut document, mut gdd) = match copied {
-		Ok(container) => load_from_container(container, document_id, &resources).await,
-		Err(error) => {
-			log::error!("Copying the stored document {source:?} failed: {error}");
-			(None, None)
-		}
-	};
-	if let Some(storage) = gdd.as_mut().or_else(|| document.as_mut().and_then(|document| document.storage_mut()))
-		&& let Err(error) = storage.update_manifest(|manifest| manifest.document_id = generate_uuid())
-	{
-		log::error!("Giving the copy of {source:?} its own id failed: {error}");
-		(document, gdd) = (None, None);
-	}
-	let declarations = load_declarations(gdd.as_ref(), &resources, document_id).await;
-	PortfolioMessage::DocumentFileLoaded {
+/// Waits until the window holding `document_id` lets it go, then takes it over. It may have been removed meanwhile.
+pub(super) async fn wait_for_held_document(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
+	let claimed = store.locks().claim_when_free(document_id).await;
+	// A failed listing leaves loading to report the document as unreadable
+	let stored = store.list().await.map_or(true, |stored| stored.contains(&document_key(document_id)));
+	PortfolioMessage::HeldDocumentFreed {
 		document_id,
-		document_name: Some(document_name),
-		document_path: None,
-		document: document.map(Box::new),
-		gdd: gdd.map(Box::new),
-		declarations,
+		available: claimed && stored,
 	}
 	.into()
 }

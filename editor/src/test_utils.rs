@@ -102,16 +102,19 @@ impl EditorTestUtils {
 
 	/// Runs the queued task at `index` to completion and dispatches its result. Returns `None` when there is no such task.
 	pub fn run_queued_task_at(&mut self, spawner: &QueuedSpawner, index: usize) -> Option<Vec<FrontendMessage>> {
-		let task = spawner.take(index)?;
-		futures::executor::block_on(task);
+		let queued = spawner.take(index)?;
+		futures::executor::block_on(queued.task);
 		Some(self.dispatch(Message::NoOp))
 	}
 
-	/// Polls the queued task at `index` once and dispatches its result if it finished. A task still pending stays queued at `index`.
+	/// Polls the queued task at `index` once and dispatches its result if it finished. A task still pending stays queued at `index`
+	/// and is runnable again once it is woken.
 	pub fn step_queued_task(&mut self, spawner: &QueuedSpawner, index: usize) -> Poll<Vec<FrontendMessage>> {
-		let Some(mut task) = spawner.take(index) else { return Poll::Pending };
-		if task.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
-			spawner.put_back(index, task);
+		let Some(mut queued) = spawner.take(index) else { return Poll::Pending };
+		queued.woken.0.store(false, Ordering::Relaxed);
+		let waker = Waker::from(queued.woken.clone());
+		if queued.task.as_mut().poll(&mut Context::from_waker(&waker)).is_pending() {
+			spawner.put_back(index, queued);
 			return Poll::Pending;
 		}
 		Poll::Ready(self.dispatch(Message::NoOp))
@@ -672,7 +675,21 @@ impl Spawn for BlockingSpawner {
 /// Holds spawned tasks until the test runs them, so tests can interleave async completions with other messages.
 #[derive(Clone, Default)]
 pub struct QueuedSpawner {
-	tasks: Arc<std::sync::Mutex<std::collections::VecDeque<Task>>>,
+	tasks: Arc<std::sync::Mutex<std::collections::VecDeque<QueuedTask>>>,
+}
+
+struct QueuedTask {
+	task: Task,
+	woken: Arc<WakeFlag>,
+}
+
+/// Set when a stepped task is woken, so it is polled again only once it can make progress.
+struct WakeFlag(AtomicBool);
+
+impl std::task::Wake for WakeFlag {
+	fn wake(self: Arc<Self>) {
+		self.0.store(true, Ordering::Relaxed);
+	}
 }
 
 impl QueuedSpawner {
@@ -680,12 +697,18 @@ impl QueuedSpawner {
 		self.tasks.lock().unwrap().len()
 	}
 
-	fn take(&self, index: usize) -> Option<Task> {
+	/// The indices of the queued tasks that were woken since they were last polled.
+	pub fn runnable(&self) -> Vec<usize> {
+		let tasks = self.tasks.lock().unwrap();
+		(0..tasks.len()).filter(|&index| tasks[index].woken.0.load(Ordering::Relaxed)).collect()
+	}
+
+	fn take(&self, index: usize) -> Option<QueuedTask> {
 		self.tasks.lock().unwrap().remove(index)
 	}
 
-	fn put_back(&self, index: usize, task: Task) {
-		self.tasks.lock().unwrap().insert(index, task);
+	fn put_back(&self, index: usize, queued: QueuedTask) {
+		self.tasks.lock().unwrap().insert(index, queued);
 	}
 }
 
@@ -727,6 +750,14 @@ impl DocumentLocks for SteppedLocks {
 		})
 	}
 
+	fn claim_when_free(&self, document_id: DocumentId) -> LockFuture<bool> {
+		let claim = self.0.claim_when_free(document_id);
+		Box::pin(async move {
+			YieldOnce::default().await;
+			claim.await
+		})
+	}
+
 	fn release(&self, document_id: DocumentId) {
 		self.0.release(document_id);
 	}
@@ -760,7 +791,8 @@ impl Future for YieldOnce {
 
 impl Spawn for QueuedSpawner {
 	fn spawn(&self, task: Task) {
-		self.tasks.lock().unwrap().push_back(task);
+		let woken = Arc::new(WakeFlag(AtomicBool::new(true)));
+		self.tasks.lock().unwrap().push_back(QueuedTask { task, woken });
 	}
 }
 

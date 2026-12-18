@@ -14,8 +14,7 @@ use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
-	DocumentStoreHandle, attach_container, copy_stored_document, join_stored_session, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file,
-	remove_stored_document,
+	DocumentStoreHandle, attach_container, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file, remove_stored_document, wait_for_held_document,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -68,6 +67,8 @@ pub struct PortfolioMessageHandler {
 	store_unavailable: bool,
 	/// Files being opened into containers this tab already holds, which the store listing must not restore.
 	opening_files: HashSet<DocumentId>,
+	/// Restored documents another tab holds. They wait in the tab list until it lets them go.
+	held_elsewhere: HashSet<DocumentId>,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
 	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
 	restoring_documents: Option<Vec<DocumentInfo>>,
@@ -301,7 +302,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					HintData::clear_layout(responses);
 				}
 
-				for document_id in self.document_ids.iter().copied().collect::<Vec<_>>() {
+				for document_id in self.document_ids.iter().copied().filter(|id| !self.held_elsewhere.contains(id)).collect::<Vec<_>>() {
 					responses.add(remove_stored_document(self.document_store.clone(), document_id));
 				}
 
@@ -327,7 +328,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				// Actually delete the document (delay to delete document is required to let the document and Inspector messages above get processed)
 				responses.add(PortfolioMessage::DeleteDocument { document_id });
-				responses.add(remove_stored_document(self.document_store.clone(), document_id));
+				// The tab holding it keeps it stored
+				if !self.held_elsewhere.remove(&document_id) {
+					responses.add(remove_stored_document(self.document_store.clone(), document_id));
+				}
 
 				// Send the new list of document tab names
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
@@ -336,7 +340,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// The details also cover a document that's still loading, so its unsaved changes are asked about too
 				let Some(details) = self.document_details(document_id) else { return };
 
-				if details.is_saved {
+				// Closing a held tab loses nothing, since the tab holding it keeps it
+				if details.is_saved || self.held_elsewhere.contains(&document_id) {
 					responses.add(EventMessage::ToolAbort);
 					responses.add(PortfolioMessage::CloseDocument { document_id });
 				} else {
@@ -401,6 +406,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Empty the list of internal document data
 				self.documents.clear();
 				self.loading_documents.clear();
+				self.held_elsewhere.clear();
 				self.document_ids.clear();
 				self.active_document_id = None;
 				self.restore_select = None;
@@ -486,46 +492,45 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				let restoring = self.restoring_documents.take().unwrap_or_default();
 				let stored: HashSet<_> = stored.into_iter().filter(|id| !self.opening_files.contains(id)).collect();
 
-				let elsewhere = held
-					.iter()
-					.map(|&document_id| {
-						let info = restoring.iter().find(|info| info.id == document_id);
-						let name = info.map(|info| info.name.clone()).filter(|name| !name.trim().is_empty());
-						(document_id, name.unwrap_or_else(|| DEFAULT_DOCUMENT_NAME.to_string()), info.is_some_and(|info| info.session.is_some()))
-					})
-					.collect::<Vec<_>>();
 				for info in restoring {
-					if !self.document_ids.contains(&info.id) && !held.contains(&info.id) {
+					if !self.document_ids.contains(&info.id) {
 						self.document_ids.push_back(info.id);
 						self.loading_documents.insert(info.id, info);
 					}
 				}
-				if !elsewhere.is_empty() {
-					simple_dialogs::DocumentsOpenElsewhereDialog { documents: elsewhere }.send_dialog_to_frontend(responses);
+
+				// Session entries without stored content are dropped, and stored documents the session does not know are appended in ID order
+				let listed: HashSet<_> = stored.iter().chain(&held).copied().collect();
+				self.document_ids.retain(|id| listed.contains(id) || self.documents.contains_key(id));
+				self.loading_documents.retain(|id, _| listed.contains(id));
+				let mut unknown = listed.into_iter().filter(|id| !self.document_ids.contains(id)).collect::<Vec<_>>();
+				unknown.sort();
+				for document_id in unknown {
+					self.document_ids.push_back(document_id);
+					self.loading_documents.insert(
+						document_id,
+						DocumentInfo {
+							id: document_id,
+							name: String::new(),
+							path: None,
+							is_saved: false,
+							session: None,
+						},
+					);
 				}
 
-				// Session entries without stored content are dropped; stored documents the session does not know are appended.
-				self.document_ids.retain(|id| stored.contains(id) || self.documents.contains_key(id));
-				self.loading_documents.retain(|id, _| stored.contains(id));
-				for document_id in stored {
-					if !self.document_ids.contains(&document_id) {
-						self.document_ids.push_back(document_id);
-						self.loading_documents.insert(
-							document_id,
-							DocumentInfo {
-								id: document_id,
-								name: String::new(),
-								path: None,
-								is_saved: false,
-								session: None,
-							},
-						);
-					}
+				for &document_id in &held {
+					self.held_elsewhere.insert(document_id);
+					responses.add(wait_for_held_document(self.document_store.clone(), document_id));
 				}
 
 				// The selected document starts loading first, then the others in tab order
-				let selected = self.restore_select.filter(|id| self.loading_documents.contains_key(id));
-				let others = self.document_ids.iter().copied().filter(|id| self.loading_documents.contains_key(id) && Some(*id) != selected);
+				let selected = self.restore_select.filter(|id| self.loading_documents.contains_key(id) && !self.held_elsewhere.contains(id));
+				let others = self
+					.document_ids
+					.iter()
+					.copied()
+					.filter(|id| self.loading_documents.contains_key(id) && !self.held_elsewhere.contains(id) && Some(*id) != selected);
 				for document_id in selected.into_iter().chain(others).collect::<Vec<_>>() {
 					self.pending_opens += 1;
 					responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
@@ -657,17 +662,21 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					resource_storage.resources_mut(),
 				));
 			}
-			PortfolioMessage::OpenDocumentCopy { source, document_name } => {
-				let document_id = DocumentId(generate_uuid());
+			PortfolioMessage::HeldDocumentFreed { document_id, available } => {
+				let closed_meanwhile = !self.held_elsewhere.remove(&document_id);
+				if closed_meanwhile {
+					self.document_store.locks().release(document_id);
+					return;
+				}
+				if !available {
+					self.document_store.locks().release(document_id);
+					responses.add(PortfolioMessage::DeleteDocument { document_id });
+					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+					return;
+				}
 
-				// Suppress resource GC until the open completes
 				self.pending_opens += 1;
-				self.opening_files.insert(document_id);
-
-				responses.add(copy_stored_document(self.document_store.clone(), source, document_id, document_name, resource_storage.resources_mut()));
-			}
-			PortfolioMessage::JoinStoredSession { source } => {
-				responses.add(join_stored_session(self.document_store.clone(), source));
+				responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
 			}
 			PortfolioMessage::DocumentFileLoaded {
 				document_id,
@@ -1257,6 +1266,7 @@ impl PortfolioMessageHandler {
 			restore_select: Default::default(),
 			store_unavailable: Default::default(),
 			opening_files: Default::default(),
+			held_elsewhere: Default::default(),
 			restoring_documents: Default::default(),
 		}
 	}
@@ -1300,7 +1310,7 @@ impl PortfolioMessageHandler {
 	pub fn unsaved_document_names(&self, except: Option<DocumentId>) -> Vec<String> {
 		self.document_ids
 			.iter()
-			.filter(|&&id| Some(id) != except)
+			.filter(|&&id| Some(id) != except && !self.held_elsewhere.contains(&id))
 			.filter_map(|id| self.document_details(*id))
 			.filter(|details| !details.is_saved)
 			.map(|details| details.name)
@@ -1439,7 +1449,8 @@ impl PortfolioMessageHandler {
 
 	/// Selects the restored document once it is loaded, or the first document when it failed or the session named none.
 	fn select_after_load(&mut self, responses: &mut VecDeque<Message>) {
-		let target = self.restore_select.filter(|id| self.document_ids.contains(id)).or_else(|| self.document_ids.front().copied());
+		let openable = |id: &DocumentId| self.document_ids.contains(id) && !self.held_elsewhere.contains(id);
+		let target = self.restore_select.filter(openable).or_else(|| self.document_ids.iter().copied().find(openable));
 		let Some(target) = target else {
 			self.restore_select = None;
 			return;
@@ -1531,54 +1542,6 @@ mod tests {
 	use super::*;
 	use crate::messages::portfolio::document_storage_io::document_key;
 	use crate::test_utils::EditorTestUtils;
-
-	#[tokio::test]
-	async fn a_held_document_stays_closed_and_opens_as_a_separate_copy() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		editor.draw_rect(0., 0., 100., 100.).await;
-		let source = editor.portfolio_message_handler().active_document_id().unwrap();
-		let original_id = editor.active_document().storage().unwrap().manifest().document_id;
-		let nodes = editor.active_document().network_interface.document_network().nodes.len();
-		assert!(nodes > 0);
-		editor.handle_message(PortfolioMessage::AutoSaveDocument { document_id: source }).await;
-
-		let held = DocumentId(7);
-		let info = DocumentInfo {
-			id: held,
-			name: "Elsewhere".into(),
-			path: None,
-			is_saved: true,
-			session: None,
-		};
-		editor.portfolio_message_handler_mut().restoring_documents = Some(vec![info]);
-		editor
-			.handle_message(PortfolioMessage::StoredDocumentsListed {
-				document_ids: Some(vec![source]),
-				held: vec![held],
-			})
-			.await;
-		let portfolio = editor.portfolio_message_handler();
-		assert!(!portfolio.document_ids.contains(&held) && !portfolio.loading_documents.contains_key(&held));
-
-		editor.handle_message(PortfolioMessage::OpenDocumentCopy { source, document_name: "Copy".into() }).await;
-		assert_ne!(editor.portfolio_message_handler().active_document_id().unwrap(), source);
-		assert_ne!(editor.active_document().storage().unwrap().manifest().document_id, original_id);
-		assert_eq!(editor.active_document().name, "Copy");
-		assert_eq!(editor.active_document().network_interface.document_network().nodes.len(), nodes);
-	}
-
-	#[tokio::test]
-	async fn a_held_session_is_joined_through_its_manifest_id() {
-		let mut editor = EditorTestUtils::create();
-		editor.new_document().await;
-		let source = editor.portfolio_message_handler().active_document_id().unwrap();
-		let document_id = editor.active_document().storage().unwrap().manifest().document_id;
-		let token = peer_transport::SessionToken::for_document(document_id).to_string();
-
-		let message = join_stored_session(editor.portfolio_message_handler().document_store(), source).await;
-		assert_eq!(message, SyncMessage::Join { token }.into());
-	}
 
 	#[tokio::test]
 	async fn resources_stay_uncollected_while_a_stored_document_is_not_open() {
