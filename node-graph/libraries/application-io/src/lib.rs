@@ -64,6 +64,9 @@ pub struct RenderConfig {
 	pub export_format: ExportFormat,
 	pub for_export: bool,
 	pub for_eyedropper: bool,
+	/// Draws text in an export as the outlines of its glyphs, rather than as text that stays editable with its fonts embedded.
+	#[cfg_attr(feature = "serde", serde(default))]
+	pub text_as_outlines: bool,
 }
 
 impl RenderConfig {
