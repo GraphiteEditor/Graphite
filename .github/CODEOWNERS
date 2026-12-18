@@ -6,6 +6,7 @@
 /document/format/ @TrueDoctor
 
 /node-graph/graph-craft/ @TrueDoctor
+/node-graph/graph-executor/ @TrueDoctor
 /node-graph/preprocessor/ @TrueDoctor
 /node-graph/node-macro/ @TrueDoctor
 /node-graph/interpreted-executor/ @TrueDoctor
