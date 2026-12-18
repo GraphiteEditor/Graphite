@@ -628,7 +628,6 @@ impl ItemCompositing<'_> {
 		let paint_params = render_params.for_pattern();
 		let live_params = RenderParams {
 			inherited_appearance: None,
-			embeds_images: true,
 			..render_params.clone()
 		};
 		let in_document = !render_params.inside_pattern && !render.drawing_deferred_markup;
@@ -837,7 +836,6 @@ impl ItemCompositing<'_> {
 			layers,
 			spaces: transformed.then_some(spaces),
 			content_id,
-			draws_to_canvases: render_params.to_canvas(),
 			leading_mask,
 			trailing_mask,
 			layer_fade_mask,
@@ -862,8 +860,6 @@ struct SvgEffects {
 	spaces: Option<Vec<DAffine2>>,
 	/// The ID the content's markup takes for the other layers to reference, if there are others.
 	content_id: Option<String>,
-	/// Whether images draw to canvases, as in the viewport, where the image of deferred content draws to one too.
-	draws_to_canvases: bool,
 	/// The reference for the mask of a group wrapping the content's own markup, for the masks before the filters' effects.
 	leading_mask: Option<String>,
 	/// The reference for the layers' own `mask` attribute, which applies after their filters, for the masks after the filters' effects.
@@ -1241,8 +1237,7 @@ fn nested_effects_read_backdrop(graphic: &Graphic) -> bool {
 }
 
 /// Wraps an item's SVG `content` in its effects' groups, if it has effects SVG carries out: one for each layer the last run draws, applying the layer's filter, the item's opacity, and the layer's blend mode.
-/// The layers are siblings so each blends onto what lies beneath the item, with the content (inside the groups of the runs before the last) drawn once in its own layer's group and referenced by the others,
-/// or copied into them where it holds canvases standing in for images in the viewport, which a `<use>` copy leaves out.
+/// The layers are siblings so each blends onto what lies beneath the item, with the content (inside the groups of the runs before the last) drawn once in its own layer's group and referenced by the others.
 /// The leading masks wrap the content's markup itself, so every layer takes the masked content, and the trailing masks apply to each layer after its filter.
 /// What lies beneath, cut to the masked content, takes the other masks too, any fading the finished layer with the content.
 fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects>, opacity: f32, content: impl FnOnce(&mut SvgRender)) {
@@ -1251,7 +1246,6 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 		layers,
 		spaces,
 		content_id,
-		draws_to_canvases,
 		leading_mask,
 		trailing_mask,
 		layer_fade_mask,
@@ -1431,9 +1425,8 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 	}
 
 	let Some(markup) = content_markup else { return };
-	let draws_canvases = markup.contains("data-canvas-placeholder") || (draws_to_canvases && deferred_image::holds_image_markers(&markup));
 	if let (Some(id), Some(stand_in)) = (&content_id, &stand_in) {
-		let copy = if draws_canvases { markup.clone() } else { format!(r##"<use href="#{id}" />"##) };
+		let copy = format!(r##"<use href="#{id}" />"##);
 
 		// Content drawn inside may have wrapped what lies beneath it at outer levels, which only moves the stand-ins later
 		for segment in render.svg[layers_start..].iter_mut().filter(|segment| segment.as_str() == stand_in) {
@@ -1442,17 +1435,7 @@ fn render_svg_through_filters(render: &mut SvgRender, effects: Option<SvgEffects
 	}
 
 	if let Some(backdrop) = backdrop {
-		let markup = match draws_canvases {
-			true => {
-				let [min, max] = backdrop.content_bounds;
-				let rect = format!(r#"<rect x="{}" y="{}" width="{}" height="{}" />"#, min.x, min.y, max.x - min.x, max.y - min.y);
-				match &leading_mask {
-					Some(mask) => format!(r#"<g mask="{mask}">{rect}</g>"#),
-					None => rect,
-				}
-			}
-			false => cut_markup.unwrap_or(markup),
-		};
+		let markup = cut_markup.unwrap_or(markup);
 		write!(render.svg_defs, "{}{markup}</mask>", backdrop.mask_tag).unwrap();
 	}
 }
@@ -1594,19 +1577,6 @@ impl SvgRender {
 	}
 }
 
-/// The render parameters for content blending onto what's drawn beneath it by a mode CSS lacks, which in the viewport embed its images rather than draw them through canvases,
-/// since the masks blending it read their pixels.
-fn embedding_images_to_blend<'a>(render: &SvgRender, render_params: &'a RenderParams, compositing: &ItemCompositing) -> Cow<'a, RenderParams> {
-	let blends = || compositing.layered && compositing.effects.is_some() && (compositing.layer_reads_backdrop() || compositing.pieces_read_backdrop());
-	match render_params.to_canvas() && blends() && render.draws_beneath() {
-		true => Cow::Owned(RenderParams {
-			embeds_images: true,
-			..render_params.clone()
-		}),
-		false => Cow::Borrowed(render_params),
-	}
-}
-
 /// Opens markup standing in for an image the GPU renders of an item, if SVG filters can't carry out all its effects or SVG only approximates its paint, which [`finish_deferred_markup`] then closes.
 /// `bounds` gives the content's extent in the current user space, and `overhang` how far it already paints past its frame there, as a group's nested effects do.
 /// Endless content, like a color or gradient filling everything, is given its extent but isn't `bounded`.
@@ -1719,11 +1689,7 @@ fn finish_deferred_markup(render: &mut SvgRender, markup: Option<DeferredMarkup>
 				without_fill(&mut content);
 			}
 
-			let render_params = RenderParams {
-				embeds_images: true,
-				..render_params.clone()
-			};
-			(1., BlendMode::Normal, None, render_params)
+			(1., BlendMode::Normal, None, render_params.clone())
 		}
 		_ if blend_mode.reads_backdrop() => (opacity, BlendMode::Normal, mask, render_params.clone()),
 		_ => (opacity, blend_mode, mask, render_params.clone()),
@@ -3019,8 +2985,6 @@ pub struct RenderParams {
 	pub stroke_below: bool,
 	/// Are we rendering for a pattern content
 	pub inside_pattern: bool,
-	/// Whether images are embedded in the markup instead of drawn to canvases, which don't paint within an SVG mask.
-	pub embeds_images: bool,
 	pub artboard_background: Option<Color>,
 	/// Viewport zoom level (document-space scale). Used to compute constant viewport-pixel stroke widths in Outline mode.
 	pub viewport_zoom: Option<f64>,
@@ -3061,10 +3025,6 @@ impl RenderParams {
 			inherited_appearance: Some(item_appearance.clone()),
 			..self.clone()
 		}
-	}
-
-	pub fn to_canvas(&self) -> bool {
-		!self.for_export && !self.for_mask && !self.inside_pattern && !self.embeds_images
 	}
 }
 
@@ -4080,7 +4040,6 @@ fn render_graphic_item_svg(item: ItemRef<'_, Graphic>, next_clips: bool, mask_st
 		.map(|appearance| render_params.for_child_item(appearance));
 	let render_params = child_render_params.as_ref().unwrap_or(render_params);
 	let compositing = item.compositing(render_params, transform).clipped(mask_state.is_some());
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	let matrix = format_transform_matrix(transform);
 	let mut masked_by = None;
@@ -5948,14 +5907,13 @@ fn canvas_image_id(buffer_id: u64, halvings: u32) -> u64 {
 	(buffer_id << 4) | halvings as u64
 }
 
-/// Emits one image item as SVG, as a canvas placeholder or an embedded base64 image.
+/// Emits one image item as SVG.
 fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };
 
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params, transform);
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	if image.data.is_empty() {
 		return;
@@ -5999,73 +5957,25 @@ fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, rende
 	});
 }
 
-/// Emits an image as SVG, either as a placeholder for a canvas or as an embedded PNG.
+/// Emits an image as SVG.
 pub(crate) fn render_image_svg(image: &Image, transform: DAffine2, opacity: f32, blend_mode: BlendMode, render: &mut SvgRender, render_params: &RenderParams) {
-	if render_params.to_canvas() {
-		// An image drawn smaller than its pixels is sent at a resolution halved enough times to still cover each screen pixel
-		let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
-		let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
-		let (largest_scale, _) = singular_values(image_to_screen);
-		let halvings = if largest_scale > 0. {
-			(1. / largest_scale).log2().floor().clamp(0., MAX_CANVAS_HALVINGS as f64) as u32
-		} else {
-			0
-		};
+	render.leaf_tag("image", |attributes| {
+		attributes.push("width", "1");
+		attributes.push("height", "1");
+		attributes.push("preserveAspectRatio", "none");
+		attributes.push("href", image.png_data_url().to_string());
+		let matrix = format_transform_matrix(transform);
+		if !matrix.is_empty() {
+			attributes.push(ATTR_TRANSFORM, matrix);
+		}
 
-		let id = canvas_image_id(image.buffer_id(), halvings);
-		render.image_data.entry(id).or_insert_with(|| CanvasImage { raster: image.clone(), halvings });
-
-		render.parent_tag(
-			"foreignObject",
-			|attributes| {
-				let size = DVec2::new(image.width as f64, image.height as f64);
-
-				let matrix = transform * DAffine2::from_scale(1. / size);
-				let matrix = format_transform_matrix(matrix);
-				if !matrix.is_empty() {
-					attributes.push(ATTR_TRANSFORM, matrix);
-				}
-
-				attributes.push("width", size.x.to_string());
-				attributes.push("height", size.y.to_string());
-
-				if opacity < 1. {
-					attributes.push("opacity", opacity.to_string());
-				}
-
-				if blend_mode != BlendMode::default() {
-					attributes.push("style", blend_mode.render());
-				}
-			},
-			|render| {
-				render.leaf_tag(
-					"img", // Must be a self-closing (void element) tag, so we can't use `div` or `span`, for example
-					|attributes| {
-						// Prefixed to stay apart from the numbered thumbnail and viewport canvases on `window.imageCanvases`
-						attributes.push("data-canvas-placeholder", format!("image-{id}"));
-					},
-				)
-			},
-		);
-	} else {
-		render.leaf_tag("image", |attributes| {
-			attributes.push("width", "1");
-			attributes.push("height", "1");
-			attributes.push("preserveAspectRatio", "none");
-			attributes.push("href", image.png_data_url().to_string());
-			let matrix = format_transform_matrix(transform);
-			if !matrix.is_empty() {
-				attributes.push(ATTR_TRANSFORM, matrix);
-			}
-
-			if opacity < 1. {
-				attributes.push("opacity", opacity.to_string());
-			}
-			if blend_mode != BlendMode::default() {
-				attributes.push("style", blend_mode.render());
-			}
-		});
-	}
+		if opacity < 1. {
+			attributes.push("opacity", opacity.to_string());
+		}
+		if blend_mode != BlendMode::default() {
+			attributes.push("style", blend_mode.render());
+		}
+	});
 }
 
 /// The adjustments at the start of the image's effects that its render carries out on its own pixels, ahead of the rest.
@@ -6189,7 +6099,6 @@ fn render_raster_gpu_item_svg(item: ItemRef<'_, Brushwork>, render: &mut SvgRend
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let compositing = item.compositing(render_params, transform);
-	let render_params = &embedding_images_to_blend(render, render_params, &compositing);
 
 	let reach = compositing.effects.map_or(0., |(effects, _)| effects.read_reach(render.transform * transform)) + render.ancestors_reach;
 	let bounds = (transform * Quad::from_box([DVec2::ZERO, DVec2::ONE])).bounding_box();
@@ -9507,18 +9416,6 @@ mod tests {
 		assert!(content_id.starts_with("effects-content-") && layered.contains(&format!(r##"<use href="#{content_id}""##)), "{layered}");
 		assert_eq!(layered.matches("<path").count(), 1, "{layered}");
 
-		// The viewport copies vector markup the same way
-		let in_viewport = svg(std::slice::from_ref(&red_shadow), &RenderParams::default());
-		assert!(in_viewport.contains("<use") && in_viewport.matches("<path").count() == 1, "{in_viewport}");
-
-		// But an image is a canvas there, which a `<use>` copy leaves out, so its markup is copied into each layer
-		let mut image = Item::new_from_element(Image::new(graphic_types::raster_types::PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
-		graphic_types::stamp_effect(&mut image, graphic_types::Effect::new(&red_shadow));
-		let mut render = SvgRender::new();
-		List::new_from_item(image).render_svg(&mut render, &RenderParams::default());
-		let image = render.svg.to_svg_string();
-		assert!(!image.contains("<use") && image.matches("data-canvas-placeholder").count() == 2, "{image}");
-
 		// A black shadow multiplying blends normally, so everything draws as one layer
 		let single = svg(&[drop_shadow(180., 3., 0.)], &export);
 		assert!(single.matches("<g filter=").count() == 1 && !single.contains("<use") && !single.contains("mix-blend-mode"), "{single}");
@@ -10693,7 +10590,7 @@ mod tests {
 
 		let render_canvas_images = || {
 			let mut render = SvgRender::new();
-			image.render_svg(&mut render, &RenderParams::default());
+			image.render_svg(&mut render, &RenderParams { ..Default::default() });
 			assert!(render.svg_defs.contains("feGaussianBlur") && !render.svg_defs.contains("feComponentTransfer"), "{}", render.svg_defs);
 			render.image_data
 		};
@@ -11077,7 +10974,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_blend_ifs_mask_the_image_standing_in_for_content_no_filter_expresses_and_copy_no_canvases() {
+	fn svg_blend_ifs_mask_the_image_standing_in_for_content_no_filter_expresses() {
 		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
 		ranges.underlying.gray.range_start = 50.;
 		let backdrop = || blend_if_image(DAffine2::from_scale(DVec2::splat(20.)), Default::default(), false);
@@ -11096,18 +10993,6 @@ mod tests {
 		);
 		let deferred = render.deferred_images.first().expect("the content is deferred");
 		assert!(deferred.mask.as_ref().is_some_and(|mask| mask.starts_with("url(#blend-if-mask-")), "{}", render.svg_defs);
-
-		// In the viewport, the copy in the mask leaves out the canvases standing in for images, which a mask can't draw
-		let mut list = List::new_from_item(backdrop());
-		list.push(blend_if_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), ranges, false));
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-		let mask = render.svg_defs.split(r#"<mask id="blend-if-mask-"#).nth(1).expect("the layers are masked");
-		assert!(
-			!mask.contains("data-canvas-placeholder") && render.svg.to_svg_string().contains("data-canvas-placeholder"),
-			"{}",
-			render.svg_defs
-		);
 	}
 
 	/// A 20 unit white image under `count` images, each a unit farther along the diagonal, hidden where light tones lie beneath them by Blend If.
@@ -11134,18 +11019,8 @@ mod tests {
 
 	#[test]
 	fn svg_blend_ifs_over_other_copies_of_what_lies_beneath_mask_by_an_embedded_image_of_it_rather_than_nested_copies() {
-		// Exported, the lowest masks by a copy of what lies beneath in markup, while in the viewport a canvas draws the white image, which no mask can read, so it masks by an image too
-		for (case, render_params, copies) in [
-			(
-				"exported",
-				RenderParams {
-					for_export: true,
-					..Default::default()
-				},
-				1,
-			),
-			("in the viewport", RenderParams::default(), 0),
-		] {
+		// Exported, the lowest masks by a copy of what lies beneath in markup
+		for (case, render_params, copies) in [("exported", exported_params(), 1)] {
 			for count in [2, 3, 5] {
 				let mut render = SvgRender::new();
 				stacked_blend_ifs(count).render_svg(&mut render, &render_params);
@@ -11157,13 +11032,12 @@ mod tests {
 					assert!(mask.contains(r##"<use href="#backdrop-"##) && !deferred_image::holds_image_markers(mask), "{case}, {count}: {mask}");
 				}
 
-				// The others mask by an image of the white image and the ones beneath them, reading no farther than the view, which a mask draws only when embedded
+				// The others mask by an image of the white image and the ones beneath them, reading no farther than the view
 				assert_eq!(render.deferred_images.len(), count - copies, "{case}, {count}");
 				for (index, image) in render.deferred_images.iter().enumerate() {
 					let mask = masks[index + copies];
 					assert_eq!(drawn_beneath(image), [index + copies + 1], "{case}, {count}");
 					assert_eq!(image.margin, 0., "{case}, {count}");
-					assert!(!image.render_params.to_canvas(), "{case}, {count}");
 					assert!(mask.contains(&deferred_image::image_markers(image.id).0), "{case}, {count}: {mask}");
 				}
 			}
@@ -11218,116 +11092,6 @@ mod tests {
 		let masked_tag = &before_mask[before_mask.rfind("<g").expect("a group takes the mask")..];
 		assert!(!masked_tag.contains("transform"), "{svg}");
 		assert!(after_mask.contains(r#"<g transform="matrix(2,0,0,1,10,5)""#), "{svg}");
-	}
-
-	/// The mask an item's layers take for its Blend If ranges of what lies beneath, in the viewport, over a white background with the `beneath` items, all over the item.
-	fn viewport_blend_if_mask(beneath: Vec<Graphic>) -> (String, String, Vec<DeferredImage>) {
-		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
-		ranges.underlying.gray.range_end = 40.;
-		ranges.underlying.gray.falloff_end = 60.;
-		let item = blend_if_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), ranges, false);
-
-		let mut list = List::new_from_element(Graphic::from(Color::WHITE));
-		beneath.into_iter().for_each(|graphic| list.push(Item::new_from_element(graphic)));
-		list.push(Item::new_from_element(Graphic::from(item)));
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-
-		let mask = render
-			.svg_defs
-			.split(r#"<mask id="blend-if-mask-"#)
-			.nth(1)
-			.and_then(|rest| rest.split("</mask>").next())
-			.expect("the layers are masked");
-		(mask.to_string(), render.svg.to_svg_string(), render.deferred_images)
-	}
-
-	#[test]
-	fn svg_blend_ifs_in_the_viewport_over_canvases_mask_by_an_embedded_image_of_what_lies_beneath() {
-		use graphic_types::raster_types::PixelGrid;
-
-		// A dark photo the viewport draws through a canvas, partly covered by a white panel
-		let photo = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let mut panel = orange_square_item(&[], 1., 1.).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(10.)));
-		panel.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
-		let (mask, _, deferred_images) = viewport_blend_if_mask(vec![Graphic::from(photo), Graphic::VectorList(List::new_from_item(panel))]);
-
-		// The mask can't draw the photo's canvas, so it reads an image the GPU renders of the white background, the photo, and the panel, embedded, as later readers' images are
-		let [image] = &deferred_images[..] else {
-			panic!("expected one image, got {}", deferred_images.len())
-		};
-		assert_eq!(drawn_beneath(image), [3]);
-		assert!(!image.render_params.to_canvas());
-		assert!(
-			mask.contains(&deferred_image::image_markers(image.id).0) && !mask.contains("<foreignObject") && !mask.contains("deferred-cover"),
-			"{mask}"
-		);
-	}
-
-	#[test]
-	fn svg_blend_ifs_in_the_viewport_read_shadows_and_the_gpus_images_beneath_through_an_image_of_them() {
-		use graphic_types::EffectOperation;
-		use graphic_types::raster_types::PixelGrid;
-
-		// A photo, a square casting a shadow, and a square smeared by a Motion Blur, which the GPU renders as an image in place of its markup
-		let photo = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let shadowed = orange_square(&[drop_shadow(180., 3., 0.)], 1., 1.);
-		let smear = EffectOperation::MotionBlur {
-			angle: 0.,
-			distance: 4.,
-			gamma: false,
-		};
-		let smeared = orange_square(&[smear], 1., 1.);
-		let (mask, svg, deferred_images) = viewport_blend_if_mask(vec![Graphic::from(photo), Graphic::VectorList(shadowed), Graphic::VectorList(smeared)]);
-
-		// The smear's image and the mask's image of all four beneath, which the GPU renders as it draws them, the shadow and the smear included
-		let [smeared, beneath] = &deferred_images[..] else {
-			panic!("expected two images, got {}", deferred_images.len())
-		};
-		assert!(matches!(smeared.content, DeferredContent::Item(_)));
-		assert_eq!(drawn_beneath(beneath), [4]);
-
-		// So the mask holds neither the shadow's filter nor the smear's stand-in markup to read
-		let shadow_filter = svg.split(r#"filter="url(#effects-"#).nth(1).and_then(|rest| rest.split('"').next()).expect("the shadow is filtered");
-		assert!(!mask.contains(shadow_filter) && !mask.contains(&deferred_image::image_markers(smeared.id).0), "{mask}");
-		assert!(mask.contains(&deferred_image::image_markers(beneath.id).0), "{mask}");
-	}
-
-	#[test]
-	fn svg_blend_ifs_read_what_lies_beneath_as_displayed_and_as_later_blend_ifs_read_it() {
-		use graphic_types::{Effect, EffectOperation, stamp_effect};
-
-		// A white image the viewport draws through a canvas, then a black square and a red one over it, each hidden by Blend If where light tones lie beneath
-		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
-		ranges.underlying.gray.range_end = 40.;
-		ranges.underlying.gray.falloff_end = 60.;
-		let square = |color: Color| {
-			let mut square = orange_square_item(&[], 1., 1.).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(5.)));
-			square.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(color))));
-			stamp_effect(&mut square, Effect::new(&EffectOperation::BlendIf(Box::new(ranges))));
-			square
-		};
-		let list: List<Graphic> = [
-			Item::new_from_element(Graphic::ImageList(List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false)))),
-			Item::new_from_element(Graphic::VectorList(List::new_from_item(square(Color::BLACK)))),
-			Item::new_from_element(Graphic::VectorList(List::new_from_item(square(Color::RED)))),
-		]
-		.into_iter()
-		.collect();
-		let mut render = SvgRender::new();
-		list.render_svg(&mut render, &RenderParams::default());
-
-		// The black square reads the white image's pixels, which the GPU renders, rather than a stand-in for its canvas that would leave the square shown over white
-		let masks = blend_if_masks(&render.svg_defs);
-		let [black_beneath, red_beneath] = &render.deferred_images[..] else {
-			panic!("expected two images, got {}", render.deferred_images.len())
-		};
-		assert_eq!(drawn_beneath(black_beneath), [1]);
-		assert!(masks[0].contains(&deferred_image::image_markers(black_beneath.id).0) && !masks[0].contains("<rect"), "{}", masks[0]);
-
-		// The red square reads the white image and the black square, hidden by its own Blend If as the GPU draws it, matching what's displayed
-		assert_eq!(drawn_beneath(red_beneath), [2]);
-		assert!(masks[1].contains(&deferred_image::image_markers(red_beneath.id).0), "{}", masks[1]);
 	}
 
 	#[test]
@@ -11820,20 +11584,6 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_background_blurs_in_the_viewport_copy_the_canvases_beneath_as_markup() {
-		let mut images = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
-		images.push(white_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), true));
-
-		let mut render = SvgRender::new();
-		images.render_svg(&mut render, &RenderParams::default());
-		let svg = render.svg.to_svg_string();
-
-		// A `<use>` copy would leave out the canvas standing in for the image beneath, so its markup is repeated, once more for the copy
-		assert!(!svg.contains("<use"), "{svg}");
-		assert_eq!(svg.matches("data-canvas-placeholder").count(), 3, "{svg}");
-	}
-
-	#[test]
 	fn svg_content_with_only_a_background_blur_isolates_what_it_holds() {
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
@@ -12009,7 +11759,7 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_layers_in_the_viewport_copy_content_holding_deferred_content_as_markup() {
+	fn svg_layers_copy_content_holding_deferred_content_by_reference() {
 		use graphic_types::EffectOperation;
 
 		// A group with a shadow in a layer of its own, holding a square with a twirl, which SVG defers to an image
@@ -12029,10 +11779,6 @@ mod tests {
 			list.render_svg(&mut render, render_params);
 			render.svg.to_svg_string()
 		};
-
-		// In the viewport, the deferred image draws to a canvas, which a `<use>` copy would leave out, so each layer holds the markup standing in for it
-		let in_viewport = svg(&RenderParams::default());
-		assert!(!in_viewport.contains("<use") && in_viewport.matches("<!--deferred-image-").count() == 2, "{in_viewport}");
 
 		// An export embeds the image, which a `<use>` copy draws
 		let export = svg(&RenderParams {
@@ -12821,35 +12567,6 @@ mod tests {
 		// Inverted, it shows the color fully past its region
 		let [color, _] = render(vec![mask(50., true)]);
 		assert!(color.contains("evenodd") && color.contains(r#"slope="-0.5" intercept="1""#), "{color}");
-	}
-
-	#[test]
-	fn svg_masks_in_the_viewport_embed_their_images_since_canvases_dont_paint_within_a_mask() {
-		use graphic_types::raster_types::PixelGrid;
-		use graphic_types::{EffectOperation, MaskMode};
-
-		let image = PixelGrid {
-			width: 2,
-			height: 2,
-			data: vec![Color::WHITE; 4],
-		};
-		let mask = EffectOperation::Mask {
-			mask: Graphic::Image(Box::new(
-				Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.))),
-			)),
-			mode: MaskMode::Luminance,
-			density: 100.,
-			feather: 0.,
-			invert: false,
-		};
-
-		// The viewport otherwise draws images to canvases
-		let viewport = RenderParams::default();
-		assert!(viewport.to_canvas());
-		let mut render = SvgRender::new();
-		orange_square(&[mask], 1., 1.).render_svg(&mut render, &viewport);
-		assert!(render.svg_defs.contains("<mask") && render.svg_defs.contains("data:image/"), "{}", render.svg_defs);
-		assert!(!render.svg_defs.contains("data-canvas-placeholder") && render.image_data.is_empty(), "{}", render.svg_defs);
 	}
 
 	/// The def in `defs` that the `url(#…)` reference starting `reference` names, through its closing tag.
@@ -14057,63 +13774,6 @@ mod tests {
 	}
 
 	#[test]
-	fn svg_layer_blends_in_the_viewport_embed_the_layers_images_and_read_an_image_of_the_canvases_beneath() {
-		use graphic_types::raster_types::PixelGrid;
-
-		// An opaque white image in Darker Color over an opaque gray one, which keeps the gray
-		let gray = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.)))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-		let white = white_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), false).with_attribute(ATTR_BLEND_MODE, BlendMode::DarkerColor);
-		let mut images = List::new_from_item(gray);
-		images.push(white);
-		let mut render = SvgRender::new();
-		images.render_svg(&mut render, &RenderParams::default());
-		let svg = render.svg.to_svg_string();
-
-		// The layer's image is embedded, so the masks reading its alpha and luma through references to it read its own pixels
-		let layer = element_markup(&svg, r#"<g id="layer-blend-layer-"#).unwrap_or_else(|| panic!("the layer blends: {svg}"));
-		assert!(layer.contains(r#"href="data:image/png"#) && !layer.contains("data-canvas-placeholder"), "{layer}");
-
-		// The gray image draws through a canvas, which no mask can read, so they read the GPU's image of it instead
-		let [beneath] = &render.deferred_images[..] else {
-			panic!("one image of what lies beneath: {}", render.deferred_images.len())
-		};
-		assert!(matches!(beneath.content, DeferredContent::Beneath { .. }) && !beneath.render_params.to_canvas());
-		let masks = layer_blend_masks(&render.svg_defs);
-		assert!(
-			svg.contains("data-canvas-placeholder") && !render.svg_defs.contains(r##"<use href="#backdrop-"##),
-			"{}",
-			render.svg_defs
-		);
-		assert!(masks.len() == 1 && masks[0].contains(&deferred_image::image_markers(beneath.id).0), "{masks:?}");
-	}
-
-	#[test]
-	fn svg_layer_blends_in_the_viewport_draw_through_canvases_where_they_blend_onto_nothing() {
-		use graphic_types::raster_types::PixelGrid;
-
-		let image = |color: Color, scale: f64| Item::new_from_element(Image::new(PixelGrid::new(2, 2, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(scale)));
-		let blended = |clipped: bool| {
-			let image = image(Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.), 10.).with_attribute(ATTR_CLIPPING_MASK, clipped);
-			Item::new_from_element(Graphic::Image(Box::new(image))).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn)
-		};
-
-		// Alone, alone in a normal group (whose tag draws nothing beneath it), or clipped by the image beneath, which keeps it from blending
-		let alone = List::new_from_item(blended(false));
-		let in_group = List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(
-			image(Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.), 10.).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn),
-		))));
-		let mut clipped = List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(image(Color::WHITE, 20.)))));
-		clipped.push(blended(true));
-
-		for (case, graphics) in [("alone", alone), ("in a group", in_group), ("clipped", clipped)] {
-			let mut render = SvgRender::new();
-			graphics.render_svg(&mut render, &RenderParams::default());
-			let svg = render.svg.to_svg_string();
-			assert!(layer_blend_masks(&render.svg_defs).is_empty() && !svg.contains("data:image/png"), "{case}: {svg}");
-		}
-	}
-
-	#[test]
 	fn svg_layer_blends_wrap_the_image_the_gpu_renders_of_content_no_filter_expresses() {
 		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
@@ -14137,10 +13797,7 @@ mod tests {
 			// The image takes the blend's groups and its opacity, and Blend If's mask around them, rather than its mode in CSS, which has none of them
 			let items = render.deferred_images.iter().filter(|image| matches!(image.content, DeferredContent::Item(_))).collect::<Vec<_>>();
 			let [image] = items[..] else { panic!("{case}: one image of the item, not {}", items.len()) };
-			assert!(
-				image.blend_mode == BlendMode::Normal && image.opacity == 1. && image.mask.is_none() && !image.render_params.to_canvas(),
-				"{case}"
-			);
+			assert!(image.blend_mode == BlendMode::Normal && image.opacity == 1. && image.mask.is_none(), "{case}");
 			let DeferredContent::Item(Graphic::Image(content)) = &image.content else {
 				panic!("{case}: the raster's image")
 			};
@@ -14159,7 +13816,7 @@ mod tests {
 			let layout = image.layout(DAffine2::IDENTITY, DVec2::splat(100.), 8192).expect("the image lies in view");
 			deferred_image::substitute_deferred_image(&mut svg, &mut Vec::new(), &layout.placement, &Image::new(PixelGrid::new(2, 2, Color::BLACK)));
 			let layer = element_markup(&svg, r#"<g id="layer-blend-layer-"#).unwrap_or_default();
-			assert!(layer.contains(r#"href="data:image/png"#) && !layer.contains("<foreignObject"), "{case}: {layer}");
+			assert!(layer.contains(r#"href="data:image/png"#), "{case}: {layer}");
 		}
 	}
 

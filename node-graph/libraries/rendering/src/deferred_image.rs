@@ -3,7 +3,7 @@
 //! Content with an effect no filter can carry out or a paint SVG only approximates (like a gradient of Apollonian circles), and a backdrop whose copy in markup would nest,
 //! are drawn as images in place of markup. Placeholders stand in for each until it's resolved, leaving an SVG that never is short of those effects.
 
-use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, format_transform_matrix, render_image_svg};
+use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, render_image_svg};
 use crate::vello_scene_builder::{MAX_EFFECTS_AREA_PER_VIEWPORT_AREA, VelloSceneBuilder};
 use core_types::Color;
 use core_types::blending::BlendMode;
@@ -279,9 +279,7 @@ pub struct DeferredImagePlacement {
 	pub opacity: f32,
 	pub blend_mode: BlendMode,
 	pub mask: Option<String>,
-	/// Whether the image is drawn to a canvas rather than embedded in the SVG.
-	pub to_canvas: bool,
-	/// Screen pixels per document unit, which sizes an image drawn to a canvas.
+	/// Screen pixels per document unit.
 	pub canvas_image_scale: f64,
 }
 
@@ -296,7 +294,7 @@ pub struct DeferredImageLayout {
 pub(crate) const DEFERRED_IMAGE_OPENING: &str = "<!--deferred-image-";
 pub(crate) const DEFERRED_IMAGE_CLOSING: &str = "<!--/deferred-image-";
 
-/// The starts of the markers around a copy of that markup in a Blend If mask, which can't draw the canvas of its image, followed by its ID, a hyphen and the key color's hex (for the opening), and `-->`.
+/// The starts of the markers around a copy of that markup in a Blend If mask, followed by its ID, a hyphen and the key color's hex (for the opening), and `-->`.
 pub(crate) const DEFERRED_COVER_OPENING: &str = "<!--deferred-cover-";
 pub(crate) const DEFERRED_COVER_CLOSING: &str = "<!--/deferred-cover-";
 
@@ -306,6 +304,7 @@ pub(crate) fn image_markers(id: u64) -> (String, String) {
 }
 
 /// Whether the `markup` holds markers of markup standing in for an item of deferred content.
+#[cfg(test)]
 pub(crate) fn holds_image_markers(markup: &str) -> bool {
 	markup.contains(DEFERRED_IMAGE_OPENING)
 }
@@ -323,7 +322,6 @@ impl DeferredImage {
 				opacity: self.opacity,
 				blend_mode: self.blend_mode,
 				mask: self.mask.clone(),
-				to_canvas: self.render_params.to_canvas(),
 				canvas_image_scale: self.render_params.canvas_image_scale,
 			},
 			document_to_pixels,
@@ -355,7 +353,7 @@ impl DeferredImage {
 	}
 }
 
-/// Replaces the markup standing in for an item of deferred content in `svg` with the `image` the GPU rendered of it, adding the image to `image_data` if it's drawn to a canvas.
+/// Replaces the markup standing in for an item of deferred content in `svg` with the `image` the GPU rendered of it.
 /// Markup repeated in each layer of an ancestor's effects stands in for the content once in each.
 pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, placement: &DeferredImagePlacement, image: &Image) {
 	let (opening, closing) = image_markers(placement.id);
@@ -366,7 +364,7 @@ pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, Ca
 	let mut render = SvgRender::new();
 	render.transform = placement.user_to_document;
 	let render_params = RenderParams {
-		for_export: !placement.to_canvas,
+		for_export: true,
 		canvas_image_scale: placement.canvas_image_scale,
 		..Default::default()
 	};
@@ -392,19 +390,4 @@ pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, Ca
 		svg.replace_range(span, &markup);
 	}
 	image_data.extend(render.image_data);
-
-	// A Blend If mask can't draw the canvas in its copy of what lies beneath, so a rectangle of the color its ranges show in full covers the image there
-	if placement.to_canvas {
-		let (opening, closing) = (format!("{DEFERRED_COVER_OPENING}{}-", placement.id), format!("{DEFERRED_COVER_CLOSING}{}-->", placement.id));
-		let transform = format_transform_matrix(placement.transform);
-		while let Some(start) = svg.find(&opening) {
-			let key_start = start + opening.len();
-			let Some(key_end) = svg[key_start..].find("-->").map(|offset| key_start + offset) else { break };
-			let Some(end) = svg[key_end..].find(&closing).map(|offset| key_end + offset + closing.len()) else {
-				break;
-			};
-			let cover = format!(r##"<rect width="1" height="1" transform="{transform}" fill="#{}"{opacity}{style} />"##, &svg[key_start..key_end]);
-			svg.replace_range(start..end, &cover);
-		}
-	}
 }

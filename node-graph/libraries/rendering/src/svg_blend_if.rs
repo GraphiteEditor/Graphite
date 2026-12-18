@@ -47,41 +47,8 @@ pub(crate) fn weight(push: &mut impl FnMut(&str, &str, &str) -> String, image: &
 	weight
 }
 
-/// The viewport's copy of what lies beneath as `markup`, with what a mask can't draw, so SVG can't read, covered by rectangles of the `key` color the ranges show in full.
-/// What's drawn over a cover still hides it, as it hides the image the cover stands in for.
-pub(crate) fn with_unreadable_covered(markup: &str, key: &str) -> String {
-	with_canvases_covered(&with_deferred_images_marked_for_covers(markup, key), key)
-}
-
-/// The `markup` with the canvases standing in for images covered with the `key` color, at their own placement, size, opacity, and blend mode, so a translucent image hides less of what lies beneath it.
-fn with_canvases_covered(markup: &str, key: &str) -> String {
-	const OPENING: &str = "<foreignObject";
-	const CLOSING: &str = "</foreignObject>";
-
-	let mut covered = String::with_capacity(markup.len());
-	let mut rest = markup;
-	while let Some(start) = rest.find(OPENING) {
-		let Some(end) = rest[start..].find(CLOSING).map(|offset| start + offset + CLOSING.len()) else {
-			break;
-		};
-		covered.push_str(&rest[..start]);
-
-		// A canvas's cover takes its opening tag's attributes
-		let element = &rest[start..end];
-		match (element.contains("data-canvas-placeholder"), element.find('>')) {
-			(true, Some(tag_end)) => write!(covered, r#"<rect{} fill="{key}" />"#, &element[OPENING.len()..tag_end]).unwrap(),
-			(true, None) => {}
-			(false, _) => covered.push_str(element),
-		}
-		rest = &rest[end..];
-	}
-	covered.push_str(rest);
-	covered
-}
-
-/// The `markup` with the markup standing in for each image the GPU renders marked for a rectangle of the `key` color to cover once the image arrives (see [`crate::deferred_image::substitute_deferred_image`]).
-/// Without a GPU the markup is what's drawn, which the mask reads as it is.
-fn with_deferred_images_marked_for_covers(markup: &str, key: &str) -> String {
+/// The `markup` of a mask's copy of what lies beneath, with the markers around each stand-in for an image the GPU renders renamed, so only the original takes the image.
+pub(crate) fn with_deferred_images_marked_for_covers(markup: &str, key: &str) -> String {
 	let markup = markup.replace(DEFERRED_IMAGE_CLOSING, DEFERRED_COVER_CLOSING);
 	let mut parts = markup.split(DEFERRED_IMAGE_OPENING);
 	let mut marked = parts.next().unwrap_or_default().to_string();
@@ -160,12 +127,11 @@ pub(crate) fn underlying_mask(render: &mut SvgRender, underlying: &[ChannelRange
 	let region = format!(r#"x="{}" y="{}" width="{}" height="{}""#, min.x, min.y, max.x - min.x, max.y - min.y);
 
 	// Each pixel reads only what lies beneath it, so an image of that reads nothing past the view
-	let copy = render.backdrop_copy(render_params, [min, max], 0., true)?;
+	let copy = render.backdrop_copy(render_params, [min, max], 0.)?;
 
-	// Where canvases and the GPU's images stand in for what lies beneath in a copy of its markup, it can't be read, so nothing there is hidden
 	let copy = match copy.image {
 		true => copy.markup,
-		false => with_unreadable_covered(&copy.markup, &key_color(underlying)),
+		false => with_deferred_images_marked_for_covers(&copy.markup, &key_color(underlying)),
 	};
 
 	let (filter_id, mask_id) = (format!("blend-if-{}", generate_uuid()), format!("blend-if-mask-{}", generate_uuid()));
@@ -192,37 +158,5 @@ mod tests {
 		let key = key_color(&[ranges]);
 		let channel = |index: usize| u8::from_str_radix(&key[1 + 2 * index..3 + 2 * index], 16).unwrap() as f64 / 255.;
 		assert_eq!(ranges.weight([channel(0), channel(1), channel(2)]), 1., "{key}");
-	}
-
-	#[test]
-	fn copies_where_no_image_stands_in_cover_canvases_and_the_gpus_images_with_the_key_color() {
-		use crate::deferred_image::{DeferredImagePlacement, substitute_deferred_image};
-		use core_types::Color;
-		use core_types::blending::BlendMode;
-		use glam::DAffine2;
-		use graphic_types::raster_types::{Image, PixelGrid};
-
-		let canvas = r#"<foreignObject x="1" y="2" width="3" height="4"><div data-canvas-placeholder="image-7"></div></foreignObject>"#;
-		let stand_in = r#"<!--deferred-image-9--><path d="M0,0" /><!--/deferred-image-9-->"#;
-		let covered = with_unreadable_covered(&format!("{canvas}{stand_in}"), "#000000");
-
-		// A canvas becomes a rectangle of the key color at its own placement, and the stand-in for the GPU's image is marked for one
-		assert!(covered.starts_with(r##"<rect x="1" y="2" width="3" height="4" fill="#000000" />"##), "{covered}");
-		assert!(covered.contains(r#"<!--deferred-cover-9-000000--><path d="M0,0" /><!--/deferred-cover-9-->"#), "{covered}");
-
-		// Once the GPU's image arrives in a canvas in place of the original stand-in, the rectangle replaces the copy's
-		let placement = DeferredImagePlacement {
-			id: 9,
-			transform: DAffine2::IDENTITY,
-			user_to_document: DAffine2::IDENTITY,
-			opacity: 1.,
-			blend_mode: BlendMode::Normal,
-			mask: None,
-			to_canvas: true,
-			canvas_image_scale: 1.,
-		};
-		let mut svg = format!("{covered}{stand_in}");
-		substitute_deferred_image(&mut svg, &mut Vec::new(), &placement, &Image::new(PixelGrid::new(1, 1, Color::BLACK)));
-		assert!(svg.contains(r##"<rect width="1" height="1" transform="" fill="#000000" />"##) && !svg.contains("deferred-"), "{svg}");
 	}
 }

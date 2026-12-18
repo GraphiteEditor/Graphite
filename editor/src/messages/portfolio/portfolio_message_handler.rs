@@ -198,8 +198,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 			// Messages
 			PortfolioMessage::Init => {
-				self.executor.forget_canvas_images();
-
 				// Tell frontend to load persistent preferences
 				responses.add(FrontendMessage::TriggerLoadPreferences);
 
@@ -1289,13 +1287,6 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if !document.pending_gradient_bbox_bake.is_empty() && self.executor.drive_gradient_migration(document, document_id, physical_resolution, scale, responses) {
 					return;
 				}
-
-				// TODO: Remove this when we do the SVG rendering with a separate library on desktop, thus avoiding a need for the hole punch.
-				// TODO: See #3796.
-				#[cfg(not(target_family = "wasm"))]
-				responses.add_front(FrontendMessage::UpdateViewportHolePunch {
-					active: document.render_mode != graphene_std::vector::style::RenderMode::SvgPreview || graph_ui_config.is_some(),
-				});
 
 				let result = self.executor.submit_node_graph_evaluation(
 					document,

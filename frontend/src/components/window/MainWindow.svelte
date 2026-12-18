@@ -20,7 +20,7 @@
 	const portfolio = getContext<PortfolioStore>("portfolio");
 </script>
 
-<LayoutCol class="main-window" classes={{ "viewport-hole-punch": $appWindow.viewportHolePunch }}>
+<LayoutCol class="main-window" classes={{ "viewport-hole-punch": import.meta.env.MODE === "native" }}>
 	{#if !($appWindow.platform == "Mac" && $appWindow.fullscreen)}
 		<TitleBar />
 	{/if}
