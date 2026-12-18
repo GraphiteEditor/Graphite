@@ -534,7 +534,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					if !self.network_interface.is_artboard(&layer.to_node(), &[]) {
 						continue;
 					}
-					let Some(bounds) = self.metadata().bounding_box_document(layer) else { continue };
+					// The as-rendered transform keeps the label on its artboard while the view changes before the next render reports back
+					let Some(bounds) = self.metadata().bounding_box_with_transform(layer, self.metadata().transform_to_document_as_rendered(layer)) else {
+						continue;
+					};
 					let min = bounds[0].min(bounds[1]);
 					let max = bounds[0].max(bounds[1]);
 
