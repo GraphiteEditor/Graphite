@@ -631,7 +631,25 @@ impl ApplicationHandler for App {
 						return;
 					}
 
-					match render_state.render(window) {
+					// Frames that arrive while waiting for the swapchain are bound before compositing, and other events wait until after the present
+					let mut deferred_events = Vec::new();
+					let mut ui_frame_arrived = false;
+					let app_event_receiver = &self.app_event_receiver;
+					let result = render_state.render(window, |render_state| {
+						while let Ok(event) = app_event_receiver.try_recv() {
+							match event {
+								AppEvent::UiUpdate(texture) => {
+									render_state.bind_ui_texture(texture);
+									ui_frame_arrived = true;
+								}
+								AppEvent::ViewportTexture(Some(texture)) => render_state.bind_viewport_texture(texture),
+								AppEvent::ViewportTexture(None) => {}
+								other => deferred_events.push(other),
+							}
+						}
+					});
+
+					match result {
 						Ok(_) => self.ui.send(UiCommand::Presented),
 						Err(RenderError::OutdatedUITextureError) => {
 							self.ui.send(UiCommand::Refresh);
@@ -642,6 +660,11 @@ impl ApplicationHandler for App {
 						Err(other) => tracing::error!("Render error: {:?}", other),
 					}
 					let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
+
+					self.ui_frame_received |= ui_frame_arrived;
+					for event in deferred_events {
+						self.user_event(event_loop, event);
+					}
 				}
 
 				if !self.ui_frame_received

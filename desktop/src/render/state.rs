@@ -209,7 +209,9 @@ impl RenderState {
 		self.surface_outdated = true;
 	}
 
-	pub(crate) fn render(&mut self, window: &Window) -> Result<(), RenderError> {
+	/// Composites the latest viewport and UI frames and presents them. Acquiring the surface texture can block until the swapchain has room,
+	/// so `after_acquire` runs once it returns to bind any frames that arrived during that wait, putting them in this present instead of the next.
+	pub(crate) fn render(&mut self, window: &Window, after_acquire: impl FnOnce(&mut Self)) -> Result<(), RenderError> {
 		if !self.surface_outdated {
 			return Ok(());
 		}
@@ -221,6 +223,26 @@ impl RenderState {
 			self.surface.configure(&self.executor.context().device, &self.config);
 		}
 
+		// The surface texture guard borrows the queue, so take it from a clone of the executor to keep `self` free for `after_acquire`
+		let executor = self.executor.clone();
+		let context = executor.context();
+
+		let (surface_texture, suboptimal) = match self.surface.get_current_texture(&context.queue) {
+			WgpuCurrentSurfaceTexture::Success(t) => (t, false),
+			WgpuCurrentSurfaceTexture::Suboptimal(t) => (t, true),
+			WgpuCurrentSurfaceTexture::Occluded => return Ok(()),
+			WgpuCurrentSurfaceTexture::Lost => return Err(RenderError::SurfaceLost),
+			WgpuCurrentSurfaceTexture::Outdated => {
+				self.surface.configure(&context.device, &self.config);
+				window.request_redraw();
+				return Ok(());
+			}
+			WgpuCurrentSurfaceTexture::Timeout => return Err(RenderError::SurfaceTimeout),
+			WgpuCurrentSurfaceTexture::Validation => return Err(RenderError::SurfaceValidation),
+		};
+
+		after_acquire(self);
+
 		let ui_scale = if let Some(ui_texture) = &self.ui_texture
 			&& (self.desired_width != ui_texture.width() || self.desired_height != ui_texture.height())
 		{
@@ -229,23 +251,9 @@ impl RenderState {
 			None
 		};
 
-		let (surface_texture, suboptimal) = match self.surface.get_current_texture(&self.executor.context().queue) {
-			WgpuCurrentSurfaceTexture::Success(t) => (t, false),
-			WgpuCurrentSurfaceTexture::Suboptimal(t) => (t, true),
-			WgpuCurrentSurfaceTexture::Occluded => return Ok(()),
-			WgpuCurrentSurfaceTexture::Lost => return Err(RenderError::SurfaceLost),
-			WgpuCurrentSurfaceTexture::Outdated => {
-				self.surface.configure(&self.executor.context().device, &self.config);
-				window.request_redraw();
-				return Ok(());
-			}
-			WgpuCurrentSurfaceTexture::Timeout => return Err(RenderError::SurfaceTimeout),
-			WgpuCurrentSurfaceTexture::Validation => return Err(RenderError::SurfaceValidation),
-		};
-
 		let view = surface_texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-		let mut encoder = self.executor.context().device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Render Encoder") });
+		let mut encoder = context.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Render Encoder") });
 
 		{
 			let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -288,7 +296,7 @@ impl RenderState {
 		surface_texture.present();
 
 		if suboptimal {
-			self.surface.configure(&self.executor.context().device, &self.config);
+			self.surface.configure(&context.device, &self.config);
 		}
 
 		if ui_scale.is_some() {
