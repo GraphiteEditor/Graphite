@@ -2758,7 +2758,6 @@ dependencies = [
  "vector-nodes",
  "vector-types",
  "vectorize-nodes",
- "vello_gpu",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3008,7 +3007,6 @@ dependencies = [
 name = "graphite-wasm-wrapper"
 version = "0.0.0"
 dependencies = [
- "base64 0.23.1",
  "graph-craft",
  "graphene-std",
  "graphite-editor",

@@ -1,7 +1,7 @@
 use super::IconName;
 use super::utility_types::{MouseCursorIcon, PersistedState, RenderStatus};
 use crate::messages::app_window::app_window_message_handler::AppWindowPlatform;
-use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter, RasterizedImage};
+use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter};
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::math_expression::MathExpressionCompletions;
 use crate::messages::layout::utility_types::widget_prelude::*;
@@ -214,12 +214,6 @@ pub enum FrontendMessage {
 	UpdateRenderStatus {
 		status: RenderStatus,
 	},
-	/// Gives the frontend the canvas images it lacks, and names every canvas the latest render uses so it can drop the rest.
-	UpdateImageData {
-		image_data: Vec<RasterizedImage>,
-		#[serde(rename = "canvasIdsInUse")]
-		canvas_ids_in_use: Vec<u64>,
-	},
 	UpdateDocumentLayerDetails {
 		data: LayerPanelEntry,
 	},
@@ -289,9 +283,6 @@ pub enum FrontendMessage {
 	},
 	UpdateFullscreen {
 		fullscreen: bool,
-	},
-	UpdateViewportHolePunch {
-		active: bool,
 	},
 	#[cfg(not(target_family = "wasm"))]
 	UpdateViewportPhysicalBounds {

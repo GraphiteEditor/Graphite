@@ -10,7 +10,6 @@
 	import ScrollbarInput from "/src/components/widgets/inputs/ScrollbarInput.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
-	import type { AppWindowStore } from "/src/stores/app-window";
 	import type { DocumentStore } from "/src/stores/document";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
 	import type { MessageBody } from "/src/subscriptions-router";
@@ -27,7 +26,6 @@
 
 	const subscriptions = getContext<SubscriptionsRouter>("subscriptions");
 	const editor = getContext<EditorWrapper>("editor");
-	const appWindow = getContext<AppWindowStore>("appWindow");
 	const document = getContext<DocumentStore>("document");
 	const remoteCursors = document.remoteCursorsStore;
 
@@ -175,7 +173,7 @@
 			const canvasName = placeholder.getAttribute("data-canvas-placeholder");
 			if (!canvasName) return;
 			// Get the canvas element from the global storage
-			let canvas = window.imageCanvases[canvasName];
+			const canvas = window.imageCanvases[canvasName];
 			if (!canvas) return;
 
 			// Get logical dimensions from foreignObject parent (set by backend)
@@ -189,19 +187,6 @@
 			// We check `canvas.isConnected` to ensure it's in the live DOM, not a detached tree from a destroyed component.
 			const isViewport = placeholder.hasAttribute("data-is-viewport");
 			if (isViewport && canvas.isConnected && canvas.parentElement?.closest("[data-viewport]")) return;
-
-			// Clone canvas for repeated occurrences (layers that appear multiple times)
-			if (!isViewport && canvas.parentElement) {
-				const newCanvas = window.document.createElement("canvas");
-				const context = newCanvas.getContext("2d");
-
-				newCanvas.width = canvas.width;
-				newCanvas.height = canvas.height;
-
-				context?.drawImage(canvas, 0, 0);
-
-				canvas = newCanvas;
-			}
 
 			// Set CSS size to logical resolution (for correct display size)
 			canvas.style.width = `${logicalWidth}px`;
@@ -651,8 +636,8 @@
 						/>
 					</div>
 					<div
-						class:viewport={!$appWindow.viewportHolePunch}
-						class:viewport-transparent={$appWindow.viewportHolePunch}
+						class:viewport={isWeb}
+						class:viewport-transparent={!isWeb}
 						on:pointerdown={(e) => canvasPointerDown(e)}
 						on:pointermove={updateRulerCursorPosition}
 						on:pointerleave={() => (rulerCursorPosition = undefined)}
@@ -662,7 +647,7 @@
 						{#each $remoteCursors as cursor}
 							<RemoteCursor {cursor} />
 						{/each}
-						{#if !$appWindow.viewportHolePunch}
+						{#if isWeb}
 							<svg class="artboards" style:width={canvasWidthCSS} style:height={canvasHeightCSS}>
 								{@html artworkSvg}
 							</svg>

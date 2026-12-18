@@ -13,13 +13,12 @@ use graph_craft::runtime_delta::RuntimeDelta;
 use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, HostValues, Wrapping};
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
-use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
+use graphene_std::application_io::{ApplicationIo, Texture};
 use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasSurface, CanvasSurfaceHandle};
 use graphene_std::raster_types::Raster;
 use graphene_std::runtime::AsyncRuntime;
-use graphene_std::vector::style::RenderMode;
 use graphene_std::{Context, NodeError, Poll};
 use observer::Observer;
 pub use observer::{InspectResult, InspectedContext, Observation, ObservedConnector, ObservedValue};
@@ -61,7 +60,7 @@ pub struct NodeRuntime {
 	#[cfg(test)]
 	pub(super) delta_updates: usize,
 
-	viewport_artwork: Option<ViewportArtwork>,
+	viewport_artwork: Option<Texture>,
 
 	exports: Vec<(u64, RenderConfig, GraphHandle)>,
 
@@ -97,14 +96,6 @@ pub struct NodeRuntime {
 	/// Cached surface for Wasm viewport rendering (reused across frames)
 	#[cfg(all(target_family = "wasm", feature = "wasm"))]
 	wasm_canvas_cache: CanvasSurfaceHandle,
-}
-
-/// What the viewport shows beneath its overlays.
-enum ViewportArtwork {
-	/// Rendered by Vello, with the overlays drawn over it.
-	Texture(Texture),
-	/// An SVG the frontend draws, with the overlays shown alone above it.
-	Svg,
 }
 
 /// Messages passed from the editor thread to the node runtime thread.
@@ -387,8 +378,7 @@ impl NodeRuntime {
 
 		if let Some(RenderOutput { data, metadata }) = result.render_output() {
 			let content = match data {
-				RenderOutputType::Texture(texture) => Some(ViewportArtwork::Texture(texture.clone())),
-				RenderOutputType::Svg { .. } if request.render_config.export_format == ExportFormat::Raster => Some(ViewportArtwork::Svg),
+				RenderOutputType::Texture(texture) => Some(texture.clone()),
 				_ => None,
 			};
 			if content.is_some() {
@@ -433,7 +423,7 @@ impl NodeRuntime {
 			self.graph_ui = self.executor.register_graph(Wrapping::Raw);
 			return;
 		};
-		if !matches!(self.viewport_artwork, Some(ViewportArtwork::Texture(_))) {
+		if self.viewport_artwork.is_none() {
 			config.fade_artwork = 1.;
 		}
 
@@ -486,21 +476,17 @@ impl NodeRuntime {
 		}
 		let executor = self.editor_api.application_io.as_ref().and_then(|application_io| application_io.gpu_executor())?;
 
-		let artwork = match &self.viewport_artwork {
-			Some(ViewportArtwork::Texture(artwork)) => Some(artwork),
-			Some(ViewportArtwork::Svg) | None => None,
-		};
-		let frame = match (artwork, &self.graph_ui_texture, &self.overlays_texture) {
+		let frame = match (&self.viewport_artwork, &self.graph_ui_texture, &self.overlays_texture) {
 			(None, None, None) => return None,
 			(Some(frame), None, None) | (None, Some(frame), None) | (None, None, Some(frame)) => frame.clone(),
 			(artwork, graph_ui, overlays) => {
 				// The node graph is drawn at the viewport's size, which artwork from before a resize doesn't have
-				let base = graph_ui.as_ref().or(artwork).or(overlays.as_ref())?;
+				let base = graph_ui.as_ref().or(artwork.as_ref()).or(overlays.as_ref())?;
 				let (width, height) = (base.width(), base.height());
 				let max_texture_size = executor.context().device.limits().max_texture_dimension_2d;
 
 				let mut scene = VelloSceneBuilder::new(width as u16, height as u16, kurbo::Affine::IDENTITY, max_texture_size);
-				for layer in [artwork, graph_ui.as_ref()].into_iter().flatten() {
+				for layer in [artwork.as_ref(), graph_ui.as_ref()].into_iter().flatten() {
 					scene.draw_texture(layer.clone(), ImageSampler::new(), kurbo::Affine::IDENTITY);
 				}
 				if let Some(overlays) = overlays {
@@ -555,16 +541,7 @@ impl NodeRuntime {
 	}
 
 	fn evaluate(&mut self, output: &GraphHandle, request: ExecutionRequest) -> Option<ExecutionResult> {
-		let ExecutionRequest {
-			execution_id,
-			mut render_config,
-			graph_ui_config,
-		} = request;
-
-		// Render via the SVG pipeline even though raster was requested  if SVG Preview render mode is active and the graph, isn't open
-		if render_config.export_format == ExportFormat::Raster && render_config.render_mode == RenderMode::SvgPreview && graph_ui_config.is_none() {
-			render_config.export_format = ExportFormat::Svg;
-		}
+		let ExecutionRequest { execution_id, render_config, .. } = request;
 
 		match self.execute(output, render_config) {
 			ExecutionResult::Panic(payload) => {
@@ -625,8 +602,7 @@ impl NodeRuntime {
 			&& match result.render_output() {
 				Some(RenderOutput { data, .. }) => match data {
 					RenderOutputType::Texture(_) => true,
-					RenderOutputType::Svg { .. } => request.render_config.export_format == ExportFormat::Raster,
-					RenderOutputType::Buffer { .. } => false,
+					RenderOutputType::Svg { .. } | RenderOutputType::Buffer { .. } => false,
 				},
 				None => request.graph_ui_config.is_some(),
 			})
@@ -797,14 +773,13 @@ mod tests {
 	use graph_executor::NodeKey;
 	use graphene_std::SourceId;
 	use graphene_std::runtime::Runtime;
+	use graphene_std::vector::style::RenderMode;
 
 	const SOURCE: SourceId = SourceId(1);
 
 	async fn editor() -> EditorTestUtils {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		// We use the svg pipeline for these tests since we don't read back the result for editor tests anyway
-		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
 		editor.draw_rect(0., 0., 100., 100.).await;
 		editor.runtime.async_runtime().update_sources(&[SOURCE]);
 		editor
@@ -848,7 +823,7 @@ mod tests {
 
 	/// Whether the runtime evaluated the graph since this was last called.
 	fn evaluated(editor: &mut EditorTestUtils) -> bool {
-		editor.dispatch(Message::Wake).iter().any(|message| matches!(message, FrontendMessage::UpdateDocumentArtwork { .. }))
+		drawn(&editor.dispatch(Message::Wake))
 	}
 
 	/// Whether the runtime finished an export since this was last called.
@@ -937,11 +912,20 @@ mod tests {
 		messages.iter().any(|message| matches!(message, FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error }))
 	}
 
-	fn drawn_in(messages: &[FrontendMessage]) -> Option<&str> {
-		messages.iter().find_map(|message| match message {
-			FrontendMessage::UpdateDocumentArtwork { svg } => Some(svg.as_str()),
-			_ => None,
+	fn drawn(messages: &[FrontendMessage]) -> bool {
+		messages.iter().any(|message| {
+			matches!(
+				message,
+				FrontendMessage::UpdateRenderStatus {
+					status: RenderStatus::Rendering | RenderStatus::Partial | RenderStatus::Fallback
+				}
+			)
 		})
+	}
+
+	fn shows_the_layer(editor: &EditorTestUtils) -> bool {
+		let layer = editor.active_document().metadata().all_layers().next().unwrap();
+		editor.active_document().metadata().click_targets(layer).is_some()
 	}
 
 	fn empty_svg() -> RenderOutputType {
@@ -1018,7 +1002,7 @@ mod tests {
 			editor.runtime.update();
 			editor.runtime.run().await;
 			let messages = editor.dispatch(Message::Wake);
-			let drawn = messages.iter().any(|message| matches!(message, FrontendMessage::UpdateDocumentArtwork { .. }));
+			let drawn = drawn(&messages);
 			let errored = messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
 			(drawn, errored)
 		}
@@ -1085,9 +1069,7 @@ mod tests {
 			editor.runtime.update();
 			editor.runtime.run().await;
 			let messages = editor.dispatch(Message::Wake);
-			messages
-				.iter()
-				.any(|message| matches!(message, FrontendMessage::UpdateImageData { canvas_ids_in_use, .. } if !canvas_ids_in_use.is_empty()))
+			messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Rendering })
 		}
 
 		let mut editor = editor().await;
@@ -1335,7 +1317,7 @@ mod tests {
 			_ => None,
 		});
 		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should leave out the rectangle hidden when it was sent");
-		assert!(drawn_in(&messages).is_some_and(|svg| svg.contains("<path")), "the update sent after the export should be drawn");
+		assert!(drawn(&messages) && shows_the_layer(&editor), "the update sent after the export should be drawn");
 	}
 
 	#[tokio::test]
@@ -1355,7 +1337,7 @@ mod tests {
 			_ => None,
 		});
 		assert!(exported.is_some_and(|svg| !svg.contains("<path")), "the export should show the document as the editor has it");
-		assert!(drawn_in(&messages).is_some_and(|svg| svg.contains("<path")), "the export changed the network the viewport shows");
+		assert!(drawn(&messages) && shows_the_layer(&editor), "the export changed the network the viewport shows");
 	}
 
 	#[tokio::test]
@@ -1478,7 +1460,6 @@ mod tests {
 	async fn a_parked_export_holds_back_nothing_sent_after_it() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
 		add_traced_noise_layer(&mut editor).await;
 
 		send_export(&mut editor, FileType::Svg);
@@ -1498,7 +1479,6 @@ mod tests {
 	async fn an_export_that_finishes_after_what_was_sent_after_it_is_still_saved() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
 		add_traced_noise_layer(&mut editor).await;
 
 		send_export(&mut editor, FileType::Svg);
@@ -1542,11 +1522,12 @@ mod tests {
 		let id = *editor.portfolio_message_handler().executor.exports.keys().next().unwrap();
 		let result = Box::new(ExecutionResult::Error(EvaluationErrors(Box::new([]))));
 		editor.runtime.sender.send(NodeGraphUpdate::Export { id, result }).unwrap();
-		let messages = respond_to_last_request(&mut editor, ExecutionResult::Value(rendered(empty_svg())));
+		let frame = RenderOutputType::Texture(crate::test_utils::gpu_executor().request_texture(UVec2::ONE));
+		let messages = respond_to_last_request(&mut editor, ExecutionResult::Value(rendered(frame)));
 		let shows_dialog = messages.iter().any(|message| matches!(message, FrontendMessage::DisplayDialog { .. }));
 		assert!(shows_dialog, "the export should say it failed");
 		assert!(!failed(&messages), "the failed export marked the viewport's render as failed");
-		assert!(drawn_in(&messages).is_some(), "the frame that followed the failed export was dropped");
+		assert!(drawn(&messages), "the frame that followed the failed export was dropped");
 	}
 
 	#[tokio::test]
@@ -1732,7 +1713,6 @@ mod tests {
 	async fn a_trace_renders_partial_frames() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
 		add_traced_noise_layer(&mut editor).await;
 
 		send_update_at(&mut editor, UVec2::splat(512));

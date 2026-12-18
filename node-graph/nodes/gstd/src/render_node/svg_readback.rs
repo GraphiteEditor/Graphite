@@ -324,11 +324,11 @@ mod tests {
 		assert!(matches!(evaluate(), Poll::Partial(_)));
 		tasks.take().into_iter().for_each(futures::executor::block_on);
 
-		// The evaluation the readback wakes draws the same placeholder, which the image fills, here a canvas the view draws it to
-		let Poll::Final(RenderOutputType::Svg { svg, image_data }) = evaluate() else {
+		// The evaluation the readback wakes draws the same placeholder, which the image fills
+		let Poll::Final(RenderOutputType::Svg { svg, .. }) = evaluate() else {
 			panic!("expected a finished SVG")
 		};
-		assert!(!image_data.is_empty() && svg.contains("data-canvas-placeholder") && !svg.contains("deferred-image"), "{svg}");
+		assert!(svg.contains("data:image/png") && !svg.contains("deferred-image"), "{svg}");
 		assert!(tasks.take().is_empty(), "nothing should be read back again");
 	}
 

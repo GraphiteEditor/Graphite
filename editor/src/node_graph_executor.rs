@@ -1,4 +1,4 @@
-use crate::messages::frontend::utility_types::{ExportBounds, FileType, RasterizedImage, RenderStatus};
+use crate::messages::frontend::utility_types::{ExportBounds, FileType, RenderStatus};
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document::node_graph::utility_types::NodeEvaluationError;
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
@@ -16,7 +16,6 @@ use graph_ui::GraphUiConfig;
 use graph_ui::scene::{GraphUiScene, GraphUiSceneEdit};
 use graphene_std::application_io::{ExportFormat, RenderConfig, TimingInformation};
 use graphene_std::bounds::RenderBoundingBox;
-use graphene_std::color::SRGBA8;
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
 use graphene_std::raster::{CPU, Raster};
@@ -148,8 +147,6 @@ pub struct NodeGraphExecutor {
 	previous_node_to_inspect: Vec<NodeId>,
 	/// The context overrides the Data panel evaluates its inspected node with, reset when another node is inspected.
 	inspect_context_overrides: ContextOverrides,
-	/// The canvas images the frontend holds, so a render sends only those it lacks.
-	canvas_images_sent: HashSet<u64>,
 	/// Evaluation errors of the last evaluation, used in tests
 	#[cfg(test)]
 	evaluation_errors: Option<EvaluationErrors>,
@@ -219,7 +216,6 @@ impl NodeGraphExecutor {
 			graph_ui_scene: GraphUiScene::default(),
 			previous_node_to_inspect: Vec::new(),
 			inspect_context_overrides: ContextOverrides::default(),
-			canvas_images_sent: HashSet::new(),
 			#[cfg(test)]
 			evaluation_errors: None,
 			gradient_migration: None,
@@ -621,26 +617,13 @@ impl NodeGraphExecutor {
 					}
 
 					#[cfg(all(target_family = "wasm", feature = "wasm"))]
-					let mut result = result;
-					#[cfg(all(target_family = "wasm", feature = "wasm"))]
 					if let Some(canvas) = viewport_canvas_info {
 						let placeholder = format!(
 							r#"<foreignObject width="{}" height="{}"><div data-canvas-placeholder="{}" data-is-viewport="true"></div></foreignObject>"#,
 							canvas.resolution.x, canvas.resolution.y, canvas.id,
 						);
-						match result.render_output() {
-							Some(RenderOutput {
-								data: RenderOutputType::Svg { svg, .. },
-								..
-							}) => {
-								let end = svg.rfind("</svg>").unwrap_or(svg.len());
-								svg.insert_str(end, &placeholder);
-							}
-							_ => {
-								let svg = format!("<svg>{placeholder}</svg>");
-								responses.add(FrontendMessage::UpdateDocumentArtwork { svg });
-							}
-						}
+						let svg = format!("<svg>{placeholder}</svg>");
+						responses.add(FrontendMessage::UpdateDocumentArtwork { svg });
 					}
 
 					responses.add(OverlaysMessage::Draw);
@@ -882,10 +865,6 @@ impl NodeGraphExecutor {
 		changed
 	}
 
-	pub fn forget_canvas_images(&mut self) {
-		self.canvas_images_sent.clear();
-	}
-
 	// TODO: Eventually remove this document upgrade code
 	/// Run the graph with its export chain redirected down to the (possibly nested) Fill at `network_path`/`fill_node_id`
 	/// (so its branch evaluates even when hidden or orphaned) and that node inspected, so its evaluated geometry returns
@@ -1056,30 +1035,10 @@ impl NodeGraphExecutor {
 		};
 
 		match render_output.data {
-			RenderOutputType::Svg { svg, image_data, .. } => {
-				// The frontend keeps the canvases it was sent until a render stops using them, so only the images it lacks are sent
-				let canvas_ids_in_use: Vec<u64> = image_data.iter().map(|(id, _)| *id).collect();
-				let in_use: HashSet<u64> = canvas_ids_in_use.iter().copied().collect();
-				self.canvas_images_sent.retain(|id| in_use.contains(id));
-
-				// Convert each linear-light image, at its display resolution, into gamma sRGB bytes (the DOM boundary form)
-				let rgba8_bytes = |&color: &_| <[u8; 4]>::from(SRGBA8::from(color));
-				let image_data = image_data
-					.into_iter()
-					.filter(|(id, _)| self.canvas_images_sent.insert(*id))
-					.map(|(id, canvas_image)| {
-						let image = canvas_image.raster.halved(canvas_image.halvings);
-						RasterizedImage {
-							id,
-							width: image.width,
-							height: image.height,
-							pixels: image.data.iter().flat_map(rgba8_bytes).collect::<Vec<u8>>().into(),
-						}
-					})
-					.collect();
-
-				responses.add(FrontendMessage::UpdateImageData { image_data, canvas_ids_in_use });
-				responses.add(FrontendMessage::UpdateDocumentArtwork { svg });
+			RenderOutputType::Svg { .. } => {
+				log::error!("Invalid node graph output type: an SVG");
+				responses.add(FrontendMessage::UpdateRenderStatus { status: RenderStatus::Error });
+				return;
 			}
 			RenderOutputType::Texture { .. } => {}
 			RenderOutputType::Buffer { width, height, .. } => {
