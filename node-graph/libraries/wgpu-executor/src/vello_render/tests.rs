@@ -14853,7 +14853,7 @@ fn finished_svg_drawn(executor: &WgpuExecutor, content: &impl rendering::Render,
 	futures::executor::block_on(executor.substitute_svg_placeholders(&mut svg, &mut Vec::new(), renders)).expect("the maps and images read back");
 	assert!(svg.contains("data:image/png;base64,") && !svg.contains("deferred-image"), "the placeholders should be filled: {svg}");
 
-	let graphics = svg_convert::convert(&svg, &svg_convert::Options::default()).expect("the finished SVG should parse");
+	let graphics = svg_convert::convert(&svg, &svg_convert::Options::default(), &svg_convert::Resolvers::default()).expect("the finished SVG should parse");
 	render_in_view(view.resolution, DAffine2::IDENTITY, |scene| graphics.render_to(scene, DAffine2::IDENTITY, &RenderParams::default()))
 }
 

@@ -8442,7 +8442,7 @@ mod tests {
 					usvg::Node::Text(text) => ink_bounds(text.flattened(), bounds),
 					usvg::Node::Path(path) if path.fill().is_none() && path.stroke().is_none() => {}
 					usvg::Node::Path(path) => {
-						let path_bounds = path.abs_bounding_box();
+						let Some(path_bounds) = path.abs_bounding_box() else { continue };
 						*bounds = [
 							bounds[0].min(path_bounds.left()),
 							bounds[1].min(path_bounds.top()),
@@ -8455,9 +8455,14 @@ mod tests {
 			}
 		}
 
-		let mut options = usvg::Options::default();
-		options.fontdb_mut().load_font_data(include_bytes!("../../../nodes/text/src/source-sans-pro-regular.ttf").to_vec());
-		let tree = usvg::Tree::from_str(svg, &options).expect("the rendered SVG parses");
+		let mut fonts = usvg::fontdb::Database::new();
+		fonts.load_font_data(include_bytes!("../../../nodes/text/src/source-sans-pro-regular.ttf").to_vec());
+		let font_resolver = usvg::FontdbResolver::new(move || fonts);
+		let resolvers = usvg::Resolvers {
+			font: &font_resolver,
+			..Default::default()
+		};
+		let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers).expect("the rendered SVG parses");
 
 		let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
 		ink_bounds(tree.root(), &mut bounds);

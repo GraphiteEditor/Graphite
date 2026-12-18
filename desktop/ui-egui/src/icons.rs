@@ -131,7 +131,11 @@ impl SvgTrees {
 					style_sheet: fill.stylesheet(svg),
 					..Default::default()
 				};
-				entry.insert(usvg::Tree::from_data(svg, &options).inspect_err(|error| tracing::error!("Failed to parse an icon: {error}")).ok()?)
+				entry.insert(
+					usvg::Tree::from_data(svg, &options, &usvg::Resolvers::default())
+						.inspect_err(|error| tracing::error!("Failed to parse an icon: {error}"))
+						.ok()?,
+				)
 			}
 		};
 		rasterize(tree, width, height)

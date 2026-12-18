@@ -277,7 +277,7 @@ fn svg_to_graphic(
 		return Ok(List::new());
 	}
 
-	svg_convert::convert(&svg, &svg_convert::Options::default())
+	svg_convert::convert(&svg, &svg_convert::Options::default(), &svg_convert::Resolvers::default())
 }
 
 /// Converts the graphics within a rectangle to SVG markup, giving the text an `.svg` file would contain.
