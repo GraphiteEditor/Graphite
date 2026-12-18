@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Cost {
+	context_reading_adapters: usize,
 	two_way_conversions: usize,
 	one_way_conversions: usize,
 	rank_adapters: usize,
@@ -45,6 +46,7 @@ impl Add for Cost {
 
 	fn add(self, other: Self) -> Self {
 		Self {
+			context_reading_adapters: self.context_reading_adapters + other.context_reading_adapters,
 			two_way_conversions: self.two_way_conversions + other.two_way_conversions,
 			one_way_conversions: self.one_way_conversions + other.one_way_conversions,
 			rank_adapters: self.rank_adapters + other.rank_adapters,
@@ -66,6 +68,7 @@ impl InputAdapters {
 	fn cost(self) -> Cost {
 		let count = |matches: fn(&AdapterEdge) -> bool| self.in_order().filter(matches).count();
 		Cost {
+			context_reading_adapters: count(|step| !step.context_use.reads.is_empty()),
 			two_way_conversions: count(|step| step.kind == AdapterKind::Conversion && step.two_way),
 			one_way_conversions: count(|step| step.kind == AdapterKind::Conversion && !step.two_way),
 			rank_adapters: count(|step| step.kind == AdapterKind::Rank),

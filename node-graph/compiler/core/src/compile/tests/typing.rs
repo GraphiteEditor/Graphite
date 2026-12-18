@@ -310,6 +310,41 @@ fn value_of(type_name: &str) -> InputDescription {
 	})
 }
 
+#[test]
+fn an_adapter_reading_the_context_is_avoided_even_when_the_other_plan_needs_more_conversions() {
+	let signatures = vec![
+		signature("Rasterize", "Context", &[concrete("f64")], concrete("Color")),
+		signature("Embed", "Context", &[concrete("f64")], concrete("Graphic")),
+		signature("Embed", "Context", &[concrete("Color")], concrete("Graphic")),
+		signature("Join", "Context", &[generic("T"), generic("T")], generic("T")),
+	];
+	let rasterize = NodeMetadataDescription {
+		identifier: "Rasterize".to_string(),
+		compile_metadata: CompileMetadataDescription {
+			reads: vec!["footprint".to_string()],
+			..CompileMetadataDescription::default()
+		},
+		adapter: Some(AdapterDescription {
+			kind: AdapterKind::Conversion,
+			secondary_inputs: Vec::new(),
+		}),
+	};
+	let mut nodes = vec![rasterize, adapter("Embed", AdapterKind::Conversion)];
+	nodes.extend(["Parse", "Truncate"].map(|identifier| adapter(identifier, AdapterKind::Conversion)));
+	let mut cache = CompileCache::new(&RegistryDescription {
+		context: concrete("Context"),
+		signatures,
+		nodes,
+		nullification: None,
+		global_injections: Vec::new(),
+	});
+
+	let joined = typed(&mut store_reading("Join", vec![number(1.), value_of("Color")]), &mut cache);
+
+	assert_eq!(joined.errors, []);
+	assert_eq!(joined.output.as_deref(), Some("Graphic"));
+}
+
 fn cache_with_two_way_conversions(mut signatures: Vec<SignatureDescription>) -> CompileCache {
 	signatures.push(signature("Widen", "Context", &[concrete("i64")], concrete("f64")));
 	cache_with_extra_adapters(signatures, &[("Widen", AdapterKind::Conversion)])
