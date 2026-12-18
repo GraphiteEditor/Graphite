@@ -239,6 +239,7 @@ vello_gpu = { version = "0.3", default-features = false, features = ["wgpu", "fu
 glifo = { version = "0.4", default-features = false, features = ["std"] }
 krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 usvg = "0.51"
+resvg = { version = "0.51", default-features = false }
 simplecss = "0.2"
 parley = { version = "0.12", default-features = false, features = ["std"] }
 skrifa = "0.44"

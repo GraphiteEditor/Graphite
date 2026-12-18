@@ -2991,6 +2991,8 @@ pub struct RenderParams {
 	/// Screen pixels per document unit for sizing the images drawn to canvases, rounded up to a power of two so the render reruns only when it doubles or halves.
 	/// Zero sends them at full resolution.
 	pub canvas_image_scale: f64,
+	/// Images are named by their ID in `image_data` instead of embedded, for a renderer that resolves them itself, as SVG Preview's resvg does.
+	pub references_images: bool,
 	/// The nearest ancestor's appearance, cascading to items that lack their own.
 	pub inherited_appearance: Option<Appearance>,
 	/// The frame in the document of the shape a paint fills, within which endless content painting it is seen and has its effects carried out.
@@ -3025,6 +3027,11 @@ impl RenderParams {
 			inherited_appearance: Some(item_appearance.clone()),
 			..self.clone()
 		}
+	}
+
+	/// Masks and patterns render nested, without passing their `image_data` up, so their images stay embedded.
+	pub fn images_by_reference(&self) -> bool {
+		self.references_images && !self.for_mask && !self.inside_pattern
 	}
 }
 
@@ -5907,6 +5914,26 @@ fn canvas_image_id(buffer_id: u64, halvings: u32) -> u64 {
 	(buffer_id << 4) | halvings as u64
 }
 
+/// Starts the `href` of an image referenced by its ID in `image_data`.
+pub const IMAGE_REFERENCE_PREFIX: &str = "image-";
+
+/// Adds the image to `image_data` at a resolution suiting `canvas_image_scale`, returning its ID.
+fn add_canvas_image(image: &Image, transform: DAffine2, render: &mut SvgRender, render_params: &RenderParams) -> u64 {
+	// An image drawn smaller than its pixels is sent at a resolution halved enough times to still cover each screen pixel
+	let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
+	let image_to_screen = document_to_screen * render.transform * transform * DAffine2::from_scale(1. / DVec2::new(image.width as f64, image.height as f64));
+	let (largest_scale, _) = singular_values(image_to_screen);
+	let halvings = if largest_scale > 0. {
+		(1. / largest_scale).log2().floor().clamp(0., MAX_CANVAS_HALVINGS as f64) as u32
+	} else {
+		0
+	};
+
+	let id = canvas_image_id(image.buffer_id(), halvings);
+	render.image_data.entry(id).or_insert_with(|| CanvasImage { raster: image.clone(), halvings });
+	id
+}
+
 /// Emits one image item as SVG.
 fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };
@@ -5959,11 +5986,15 @@ fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, rende
 
 /// Emits an image as SVG.
 pub(crate) fn render_image_svg(image: &Image, transform: DAffine2, opacity: f32, blend_mode: BlendMode, render: &mut SvgRender, render_params: &RenderParams) {
+	let href = match render_params.images_by_reference() {
+		true => format!("{IMAGE_REFERENCE_PREFIX}{}", add_canvas_image(image, transform, render, render_params)),
+		false => image.png_data_url().to_string(),
+	};
 	render.leaf_tag("image", |attributes| {
 		attributes.push("width", "1");
 		attributes.push("height", "1");
 		attributes.push("preserveAspectRatio", "none");
-		attributes.push("href", image.png_data_url().to_string());
+		attributes.push("href", href);
 		let matrix = format_transform_matrix(transform);
 		if !matrix.is_empty() {
 			attributes.push(ATTR_TRANSFORM, matrix);
@@ -8559,6 +8590,7 @@ mod tests {
 				&mut render,
 				&RenderParams {
 					canvas_image_scale,
+					references_images: true,
 					..Default::default()
 				},
 			);
@@ -8570,6 +8602,46 @@ mod tests {
 		// Zoomed in, or without a scale as in thumbnails, the full resolution is sent
 		assert_eq!(halvings(4.), [0]);
 		assert_eq!(halvings(0.), [0]);
+	}
+
+	#[test]
+	fn referenced_images_name_their_image_data() {
+		use graphic_types::raster_types::PixelGrid;
+
+		let image = Image::new(PixelGrid::new(64, 64, Color::WHITE));
+		let list = List::new_from_item(Item::new_from_element(image).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.))));
+		let render = |render_params: RenderParams| {
+			let mut render = SvgRender::new();
+			let render_params = RenderParams {
+				for_export: true,
+				references_images: true,
+				canvas_image_scale: 0.25,
+				..render_params
+			};
+			list.render_svg(&mut render, &render_params);
+			render
+		};
+
+		let referenced = render(RenderParams::default());
+		let (id, canvas_image) = referenced.image_data.iter().next().expect("the image is referenced");
+		let svg = referenced.svg.to_svg_string();
+		assert!(svg.contains(&format!(r#"href="{IMAGE_REFERENCE_PREFIX}{id}""#)), "{svg}");
+		assert_eq!(canvas_image.halvings, 2);
+
+		for (name, render_params) in [
+			("a mask", RenderParams { for_mask: true, ..Default::default() }),
+			(
+				"a pattern",
+				RenderParams {
+					inside_pattern: true,
+					..Default::default()
+				},
+			),
+		] {
+			let embedded = render(render_params);
+			let svg = embedded.svg.to_svg_string();
+			assert!(svg.contains(r#"href="data:image/png;base64,"#) && embedded.image_data.is_empty(), "in {name}: {svg}");
+		}
 	}
 
 	#[test]
@@ -10590,7 +10662,13 @@ mod tests {
 
 		let render_canvas_images = || {
 			let mut render = SvgRender::new();
-			image.render_svg(&mut render, &RenderParams { ..Default::default() });
+			image.render_svg(
+				&mut render,
+				&RenderParams {
+					references_images: true,
+					..Default::default()
+				},
+			);
 			assert!(render.svg_defs.contains("feGaussianBlur") && !render.svg_defs.contains("feComponentTransfer"), "{}", render.svg_defs);
 			render.image_data
 		};

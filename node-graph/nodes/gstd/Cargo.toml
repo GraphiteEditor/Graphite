@@ -72,6 +72,7 @@ wgpu = { workspace = true }
 bytemuck = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
+resvg = { workspace = true, features = ["raster-images"] }
 
 # Optional local dependencies
 graphene-canvas-utils = { workspace = true, optional = true }

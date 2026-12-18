@@ -281,6 +281,8 @@ pub struct DeferredImagePlacement {
 	pub mask: Option<String>,
 	/// Screen pixels per document unit.
 	pub canvas_image_scale: f64,
+	/// Whether the image is referenced by its ID in `image_data` rather than embedded.
+	pub references_images: bool,
 }
 
 /// The image of an item of deferred content for the GPU to render: where the SVG draws it, the transform mapping the document into its pixels, and how many pixels it has.
@@ -323,6 +325,7 @@ impl DeferredImage {
 				blend_mode: self.blend_mode,
 				mask: self.mask.clone(),
 				canvas_image_scale: self.render_params.canvas_image_scale,
+				references_images: self.render_params.images_by_reference(),
 			},
 			document_to_pixels,
 			size,
@@ -354,6 +357,7 @@ impl DeferredImage {
 }
 
 /// Replaces the markup standing in for an item of deferred content in `svg` with the `image` the GPU rendered of it.
+/// An image referenced by its ID is added to `image_data`.
 /// Markup repeated in each layer of an ancestor's effects stands in for the content once in each.
 pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, placement: &DeferredImagePlacement, image: &Image) {
 	let (opening, closing) = image_markers(placement.id);
@@ -366,6 +370,7 @@ pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, Ca
 	let render_params = RenderParams {
 		for_export: true,
 		canvas_image_scale: placement.canvas_image_scale,
+		references_images: placement.references_images,
 		..Default::default()
 	};
 	let opacity = if placement.opacity < 1. { format!(r#" opacity="{}""#, placement.opacity) } else { String::new() };
