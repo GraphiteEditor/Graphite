@@ -47,7 +47,7 @@ impl UiBackend for Ui {
 			UiCommand::Resized { width, height } => cef::UiCommand::Resized { width, height },
 			UiCommand::ScaleChanged(scale) => cef::UiCommand::ScaleChanged(scale),
 			UiCommand::Refresh => cef::UiCommand::Refresh,
-			UiCommand::Presented => return,
+			UiCommand::Presented(_) => return,
 			UiCommand::Message(messages) => {
 				let Some(bytes) = encode_frontend_messages(messages) else {
 					tracing::error!("Failed to serialize frontend messages");
@@ -63,7 +63,7 @@ impl UiBackend for Ui {
 		loop {
 			let event = match self.instance.recv()? {
 				cef::UiEvent::Ready => UiEvent::Ready,
-				cef::UiEvent::Frame(texture) => UiEvent::Frame(texture),
+				cef::UiEvent::Frame(texture) => UiEvent::Frame(texture, None),
 				cef::UiEvent::Cursor(cursor) => UiEvent::Cursor(cursor),
 				cef::UiEvent::Message(bytes) => {
 					let Some(message) = decode_editor_command(&bytes) else {

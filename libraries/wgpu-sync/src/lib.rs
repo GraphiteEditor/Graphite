@@ -169,6 +169,15 @@ impl Surface {
 		self.raw.get_capabilities(adapter)
 	}
 
+	/// The raw `HANDLE` of the DX12 swapchain's frame latency waitable object, which signals when the swapchain can take another frame.
+	/// It is replaced, and the old handle closed, whenever the surface is configured.
+	#[cfg(windows)]
+	pub fn dx12_frame_latency_waitable(&self) -> Option<*mut std::ffi::c_void> {
+		let _guard = self.lock.read();
+		// SAFETY: The handle is only read, not closed or waited on while the hal surface is borrowed
+		unsafe { self.raw.as_hal::<wgpu::hal::api::Dx12>().and_then(|surface| surface.waitable_handle()).map(|handle| handle.0) }
+	}
+
 	/// The unsynchronized surface, for uses that don't touch the swapchain like [`wgpu::RequestAdapterOptions::compatible_surface`], since swapchain use can panic if it races [`Surface::configure`].
 	#[cfg(target_family = "wasm")]
 	pub fn raw(&self) -> &wgpu::Surface<'static> {

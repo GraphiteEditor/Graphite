@@ -109,7 +109,8 @@ pub fn start() -> ExitCode {
 			while let Some(event) = ui.recv() {
 				match event {
 					UiEvent::Ready => scheduler.schedule(AppEvent::UiInitialized),
-					UiEvent::Frame(texture) => scheduler.schedule(AppEvent::UiUpdate(texture)),
+					UiEvent::Frame(texture, answered_slot) => scheduler.schedule(AppEvent::UiUpdate(texture, answered_slot)),
+					UiEvent::Idle(slot) => scheduler.schedule(AppEvent::UiIdle(slot)),
 					UiEvent::Cursor(cursor) => scheduler.schedule(AppEvent::CursorChange(cursor)),
 					UiEvent::Message(message) => scheduler.schedule(AppEvent::DesktopWrapperMessage(message)),
 					UiEvent::Crashed => scheduler.schedule(AppEvent::UiCrashed),

@@ -21,11 +21,11 @@ use crate::event::{AppEvent, AppEventScheduler};
 use crate::input::InputState;
 use crate::persist;
 use crate::preferences::{self, Acceleration};
-use crate::render::{RenderError, RenderState};
+use crate::render::{FrameSlotWaiter, RenderError, RenderState};
 use crate::spawner::TokioSpawner;
 use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
-use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction};
+use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction, InputMessage};
 use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor};
 
 pub(crate) struct App {
@@ -51,6 +51,10 @@ pub(crate) struct App {
 	launch_documents: Option<Vec<PathBuf>>,
 	exiting: bool,
 	exit_reason: ExitReason,
+	slot_pacing: Option<SlotPacing>,
+	/// Set while dispatching an editor message when it sends messages to the UI or queues a node runtime request.
+	dispatch_sent_ui: bool,
+	dispatch_queued_runtime: bool,
 }
 
 impl App {
@@ -110,13 +114,15 @@ impl App {
 			.spawn(move || {
 				let mut update = false;
 				let mut frame_in_flight = false;
+				// The frame slot whose permit started the next run
+				let mut answering_slot = None;
 				loop {
 					if update {
 						node_runtime.update();
 					}
 					let texture = async_runtime.block_on(node_runtime.run());
 					frame_in_flight |= texture.is_some();
-					rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture(texture));
+					rendering_app_event_scheduler.schedule(AppEvent::ViewportTexture(texture, answering_slot.take()));
 
 					update = false;
 					let mut run = false;
@@ -128,6 +134,12 @@ impl App {
 									frame_in_flight = false;
 									update = true;
 									run = true;
+								}
+								RuntimeCommand::Slot(slot) => {
+									frame_in_flight = false;
+									update = true;
+									run = true;
+									answering_slot = Some(slot);
 								}
 								RuntimeCommand::RequestQueued if !frame_in_flight => {
 									update = true;
@@ -169,6 +181,9 @@ impl App {
 			launch_documents: Some(launch_documents),
 			exiting: false,
 			exit_reason: ExitReason::Shutdown,
+			slot_pacing: None,
+			dispatch_sent_ui: false,
+			dispatch_queued_runtime: false,
 		}
 	}
 
@@ -255,7 +270,10 @@ impl App {
 
 	fn handle_desktop_frontend_message(&mut self, message: DesktopFrontendMessage, responses: &mut Vec<DesktopWrapperMessage>) {
 		match message {
-			DesktopFrontendMessage::ToUi(messages) => self.send_or_queue_ui_message(messages),
+			DesktopFrontendMessage::ToUi(messages) => {
+				self.dispatch_sent_ui = true;
+				self.send_or_queue_ui_message(messages);
+			}
 			DesktopFrontendMessage::OpenFileDialog { title, options, action } => {
 				let app_event_scheduler = self.app_event_scheduler.clone();
 				let _ = thread::spawn(move || {
@@ -335,6 +353,7 @@ impl App {
 				self.input_state.set_direct_input(enabled);
 			}
 			DesktopFrontendMessage::WakeNodeRuntime => {
+				self.dispatch_queued_runtime = true;
 				let _ = self.runtime_command_sender.send(RuntimeCommand::RequestQueued);
 			}
 			DesktopFrontendMessage::PersistenceWriteState { state } => {
@@ -353,6 +372,7 @@ impl App {
 					&& let Some(render_state) = &mut self.render_state
 				{
 					render_state.set_present_mode(self.preferences.present_mode);
+					self.refresh_frame_latency_waitable();
 				}
 
 				if old_preferences.ui_scale != self.preferences.ui_scale {
@@ -466,6 +486,116 @@ impl App {
 		self.handle_desktop_frontend_messages(responses);
 	}
 
+	/// Sends input straight to the editor. With an idle open frame slot, the present then waits for the frames this input causes so they show together.
+	fn dispatch_input(&mut self, message: InputMessage) {
+		self.dispatch_sent_ui = false;
+		self.dispatch_queued_runtime = false;
+		self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::Input(message));
+
+		let (sent_ui, queued_runtime) = (self.dispatch_sent_ui, self.dispatch_queued_runtime);
+		if let Some(pacing) = &mut self.slot_pacing
+			&& pacing.slot_open
+			&& pacing.gather.is_none()
+			&& (sent_ui || queued_runtime)
+		{
+			pacing.gather = Some(Gather {
+				deadline: Instant::now() + GATHER_BUDGET,
+				viewport: if queued_runtime { Awaiting::AnyFrame } else { Awaiting::Nothing },
+				ui: if sent_ui { Awaiting::AnyFrame } else { Awaiting::Nothing },
+			});
+		}
+	}
+
+	/// Gives the node runtime and the UI a permit to render the newest state for the frame slot that just opened, then waits for both before presenting.
+	fn open_frame_slot(&mut self) {
+		let Some(pacing) = &mut self.slot_pacing else { return };
+		pacing.slot_open = true;
+		pacing.slot += 1;
+		let slot = pacing.slot;
+		pacing.gather = Some(Gather {
+			deadline: Instant::now() + GATHER_BUDGET,
+			viewport: Awaiting::Slot(slot),
+			ui: Awaiting::Slot(slot),
+		});
+
+		let _ = self.runtime_command_sender.send(RuntimeCommand::Slot(slot));
+		self.ui.send(UiCommand::Presented(slot));
+	}
+
+	/// Presents once a frame slot is open and the frames being gathered have arrived or their deadline has passed.
+	fn present_when_ready(&mut self) {
+		let Some(pacing) = &mut self.slot_pacing else { return };
+		if !pacing.slot_open {
+			// A slot always opens within a few frames of a present, so a long wait means the waiter missed it
+			if pacing.last_present.elapsed() < Duration::from_millis(100) {
+				return;
+			}
+			tracing::warn!("No frame slot opened since the last present, presenting anyway");
+			pacing.slot_open = true;
+		}
+		if let Some(gather) = &pacing.gather
+			&& (gather.viewport != Awaiting::Nothing || gather.ui != Awaiting::Nothing)
+			&& Instant::now() < gather.deadline
+		{
+			return;
+		}
+		pacing.gather = None;
+
+		let (Some(render_state), Some(window)) = (&mut self.render_state, &self.window) else { return };
+		if !window.can_render() {
+			return;
+		}
+		let presented = match render_state.render(window, |_| {}) {
+			Ok(presented) => presented,
+			Err(RenderError::OutdatedUITextureError) => {
+				self.ui.send(UiCommand::Refresh);
+				true
+			}
+			Err(RenderError::SurfaceLost) => {
+				tracing::warn!("lost surface");
+				false
+			}
+			Err(other) => {
+				tracing::error!("Render error: {:?}", other);
+				false
+			}
+		};
+		if presented && let Some(pacing) = &mut self.slot_pacing {
+			pacing.slot_open = false;
+			pacing.last_present = Instant::now();
+			pacing.waiter.arm();
+		}
+		self.refresh_frame_latency_waitable();
+	}
+
+	fn check_ui_acceleration(&mut self) {
+		if !self.ui_frame_received
+			&& self.preferences.acceleration != Acceleration::Disabled
+			&& let Some(initialized) = self.ui_initialized
+			&& initialized.elapsed() > Duration::from_secs(3)
+		{
+			tracing::error!("UI acceleration not working, disabling it.");
+			let mut preferences = preferences::read();
+			preferences.disable_ui_acceleration = true;
+			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::LoadPreferences { preferences });
+		}
+	}
+
+	/// Points the frame slot waiter at the current swapchain after the surface is configured again.
+	fn refresh_frame_latency_waitable(&mut self) {
+		let (Some(pacing), Some(render_state)) = (&mut self.slot_pacing, &self.render_state) else {
+			return;
+		};
+		let configurations = render_state.configurations();
+		if configurations == pacing.waitable_configuration {
+			return;
+		}
+		pacing.waitable_configuration = configurations;
+		if let Some(waitable) = render_state.frame_latency_waitable() {
+			pacing.waiter.set_waitable(waitable);
+		}
+	}
+
 	fn send_or_queue_ui_message(&mut self, message: Vec<FrontendMessage>) {
 		if self.ui_initialized.is_some() {
 			self.ui.send(UiCommand::Message(message));
@@ -484,26 +614,45 @@ impl App {
 				}
 			}
 			AppEvent::DesktopWrapperMessage(message) => self.dispatch_desktop_wrapper_message(message),
-			AppEvent::ViewportTexture(texture) => {
+			AppEvent::ViewportTexture(texture, answered_slot) => {
 				if let Some(texture) = texture
 					&& let Some(render_state) = self.render_state.as_mut()
 					&& let Some(window) = self.window.as_ref()
 				{
 					render_state.bind_viewport_texture(texture);
-					window.request_redraw();
+					if self.slot_pacing.is_none() {
+						window.request_redraw();
+					}
 				}
+				if let Some(gather) = self.slot_pacing.as_mut().and_then(|pacing| pacing.gather.as_mut()) {
+					gather.viewport.answered_by(answered_slot);
+				}
+				self.present_when_ready();
 			}
-			AppEvent::UiUpdate(texture) => {
+			AppEvent::UiUpdate(texture, answered_slot) => {
 				if let Some(render_state) = self.render_state.as_mut() {
 					render_state.bind_ui_texture(texture);
 				}
-				if let Some(window) = &self.window {
+				if self.slot_pacing.is_none()
+					&& let Some(window) = &self.window
+				{
 					window.request_redraw();
 				}
 				if !self.ui_frame_received {
 					self.ui_frame_received = true;
 				}
+				if let Some(gather) = self.slot_pacing.as_mut().and_then(|pacing| pacing.gather.as_mut()) {
+					gather.ui.answered_by(answered_slot);
+				}
+				self.present_when_ready();
 			}
+			AppEvent::UiIdle(answered_slot) => {
+				if let Some(gather) = self.slot_pacing.as_mut().and_then(|pacing| pacing.gather.as_mut()) {
+					gather.ui.answered_by(answered_slot);
+				}
+				self.present_when_ready();
+			}
+			AppEvent::FrameSlot => self.open_frame_slot(),
 			AppEvent::ClipboardRead => {
 				let read = event_loop
 					.clipboard()
@@ -575,6 +724,22 @@ impl ApplicationHandler for App {
 		if self.preferences.present_mode.is_some() {
 			render_state.set_present_mode(self.preferences.present_mode);
 		}
+
+		if crate::render::slot_pacing_enabled()
+			&& let Some(waitable) = render_state.frame_latency_waitable()
+			&& let Some(waiter) = FrameSlotWaiter::spawn(self.app_event_scheduler.clone())
+		{
+			waiter.set_waitable(waitable);
+			waiter.arm();
+			self.slot_pacing = Some(SlotPacing {
+				waiter,
+				waitable_configuration: render_state.configurations(),
+				slot_open: false,
+				slot: 0,
+				gather: None,
+				last_present: Instant::now(),
+			});
+		}
 		self.render_state = Some(render_state);
 
 		if let Some(window) = &self.window.as_ref() {
@@ -608,11 +773,15 @@ impl ApplicationHandler for App {
 			));
 		}
 
-		self.input_state.process(
-			&event,
-			|message| self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message))),
-			|input| self.ui.send(UiCommand::Input(input)),
-		);
+		let mut editor_inputs = Vec::new();
+		self.input_state.process(&event, |message| editor_inputs.push(message), |input| self.ui.send(UiCommand::Input(input)));
+		for message in editor_inputs {
+			if self.slot_pacing.is_some() {
+				self.dispatch_input(message);
+			} else {
+				self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message)));
+			}
+		}
 
 		match event {
 			WindowEvent::CloseRequested => {
@@ -620,6 +789,13 @@ impl ApplicationHandler for App {
 			}
 			WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
 				self.resize();
+			}
+			WindowEvent::RedrawRequested if self.slot_pacing.is_some() => {
+				#[cfg(target_os = "macos")]
+				self.resize();
+
+				self.present_when_ready();
+				self.check_ui_acceleration();
 			}
 			WindowEvent::RedrawRequested => {
 				#[cfg(target_os = "macos")]
@@ -638,19 +814,19 @@ impl ApplicationHandler for App {
 					let result = render_state.render(window, |render_state| {
 						while let Ok(event) = app_event_receiver.try_recv() {
 							match event {
-								AppEvent::UiUpdate(texture) => {
+								AppEvent::UiUpdate(texture, _) => {
 									render_state.bind_ui_texture(texture);
 									ui_frame_arrived = true;
 								}
-								AppEvent::ViewportTexture(Some(texture)) => render_state.bind_viewport_texture(texture),
-								AppEvent::ViewportTexture(None) => {}
+								AppEvent::ViewportTexture(Some(texture), _) => render_state.bind_viewport_texture(texture),
+								AppEvent::ViewportTexture(None, _) => {}
 								other => deferred_events.push(other),
 							}
 						}
 					});
 
 					match result {
-						Ok(_) => self.ui.send(UiCommand::Presented),
+						Ok(_) => self.ui.send(UiCommand::Presented(0)),
 						Err(RenderError::OutdatedUITextureError) => {
 							self.ui.send(UiCommand::Refresh);
 						}
@@ -667,16 +843,7 @@ impl ApplicationHandler for App {
 					}
 				}
 
-				if !self.ui_frame_received
-					&& self.preferences.acceleration != Acceleration::Disabled
-					&& let Some(initialized) = self.ui_initialized
-					&& initialized.elapsed() > Duration::from_secs(3)
-				{
-					tracing::error!("UI acceleration not working, disabling it.");
-					let mut preferences = preferences::read();
-					preferences.disable_ui_acceleration = true;
-					self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::LoadPreferences { preferences });
-				}
+				self.check_ui_acceleration();
 			}
 			WindowEvent::DragEntered { id, .. } => {
 				let accepts = event_loop.data_transfer(id).is_ok_and(|data_transfer| {
@@ -738,15 +905,64 @@ impl ApplicationHandler for App {
 	}
 
 	fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-		event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10)));
+		let tick = Instant::now() + Duration::from_millis(10);
+		let gather_deadline = self.slot_pacing.as_ref().and_then(|pacing| pacing.gather.as_ref()).map(|gather| gather.deadline);
+		event_loop.set_control_flow(ControlFlow::WaitUntil(gather_deadline.map_or(tick, |deadline| deadline.min(tick))));
 	}
 }
 
 enum RuntimeCommand {
 	Update,
+	/// Allows rendering the next frame, answering this frame slot.
+	Slot(u64),
 	RequestQueued,
 	Run,
 	Exit,
+}
+
+/// Presents once per frame slot of the swapchain, with the newest frames the node runtime and UI can produce for it.
+/// When a slot opens, both get a permit to render the latest state, and the present waits for both answers or a deadline.
+struct SlotPacing {
+	waiter: FrameSlotWaiter,
+	/// The render state configuration whose frame latency waitable the waiter watches.
+	waitable_configuration: u64,
+	/// The swapchain can take a frame without blocking.
+	slot_open: bool,
+	slot: u64,
+	gather: Option<Gather>,
+	last_present: Instant,
+}
+
+/// How long a present waits for the frames it gathers, leaving the rest of a 60 Hz frame for compositing and presenting before the next vblank.
+const GATHER_BUDGET: Duration = Duration::from_millis(10);
+
+/// Frames a present is waiting for.
+struct Gather {
+	deadline: Instant,
+	viewport: Awaiting,
+	ui: Awaiting,
+}
+
+#[derive(PartialEq)]
+enum Awaiting {
+	Nothing,
+	/// The answer to this frame slot's permit.
+	Slot(u64),
+	/// The next frame of any kind.
+	AnyFrame,
+}
+
+impl Awaiting {
+	fn answered_by(&mut self, answered_slot: Option<u64>) {
+		let answered = match self {
+			Awaiting::Nothing => false,
+			Awaiting::Slot(slot) => answered_slot == Some(*slot),
+			Awaiting::AnyFrame => true,
+		};
+		if answered {
+			*self = Awaiting::Nothing;
+		}
+	}
 }
 
 pub(crate) enum ExitReason {

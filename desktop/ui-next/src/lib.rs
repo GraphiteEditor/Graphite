@@ -143,13 +143,16 @@ pub enum UiCommand {
 	ScaleChanged(f64),
 	Refresh,
 	Message(Vec<FrontendMessage>),
-	Presented,
+	Presented(u64),
 }
 
 #[derive(Debug)]
 pub enum UiEvent {
 	Ready,
-	Frame(wgpu::Texture),
+	/// A drawn frame, and the frame slot it answers if it was the first drawn since that slot's `Presented`.
+	Frame(wgpu::Texture, Option<u64>),
+	/// Nothing new needed drawing, answering the frame slot whose `Presented` was still unanswered, if any.
+	Idle(Option<u64>),
 	Cursor(Cursor),
 	Message(Box<Message>),
 	Failure(String),

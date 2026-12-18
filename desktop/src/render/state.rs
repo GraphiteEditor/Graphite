@@ -20,6 +20,8 @@ pub(crate) struct RenderState {
 	ui_texture: Option<wgpu::Texture>,
 	bind_group: Option<wgpu::BindGroup>,
 	surface_outdated: bool,
+	/// How many times the surface has been configured, each of which replaces its swapchain.
+	configurations: u64,
 }
 
 impl RenderState {
@@ -165,7 +167,25 @@ impl RenderState {
 			ui_texture: None,
 			bind_group: None,
 			surface_outdated: true,
+			configurations: 1,
 		}
+	}
+
+	pub(crate) fn configurations(&self) -> u64 {
+		self.configurations
+	}
+
+	/// The DX12 swapchain's frame latency waitable object, which changes with each configuration.
+	pub(crate) fn frame_latency_waitable(&self) -> Option<*mut std::ffi::c_void> {
+		#[cfg(windows)]
+		return self.surface.dx12_frame_latency_waitable();
+		#[cfg(not(windows))]
+		None
+	}
+
+	fn configure_surface(&mut self) {
+		self.surface.configure(&self.executor.context().device, &self.config);
+		self.configurations += 1;
 	}
 
 	pub(crate) fn resize(&mut self, width: u32, height: u32) {
@@ -203,24 +223,24 @@ impl RenderState {
 	}
 
 	pub(crate) fn set_present_mode(&mut self, present_mode: Option<PresentMode>) {
-		let context = self.executor.context();
-		self.config.present_mode = present_mode.unwrap_or(self.surface.get_capabilities(&context.adapter).present_modes[0]);
-		self.surface.configure(&context.device, &self.config);
+		self.config.present_mode = present_mode.unwrap_or(self.surface.get_capabilities(&self.executor.context().adapter).present_modes[0]);
+		self.configure_surface();
 		self.surface_outdated = true;
 	}
 
 	/// Composites the latest viewport and UI frames and presents them. Acquiring the surface texture can block until the swapchain has room,
 	/// so `after_acquire` runs once it returns to bind any frames that arrived during that wait, putting them in this present instead of the next.
-	pub(crate) fn render(&mut self, window: &Window, after_acquire: impl FnOnce(&mut Self)) -> Result<(), RenderError> {
+	/// Returns whether a frame was presented.
+	pub(crate) fn render(&mut self, window: &Window, after_acquire: impl FnOnce(&mut Self)) -> Result<bool, RenderError> {
 		if !self.surface_outdated {
-			return Ok(());
+			return Ok(false);
 		}
 
 		// Apply resize once per presented frame.
 		if self.desired_width > 0 && self.desired_height > 0 && (self.config.width != self.desired_width || self.config.height != self.desired_height) {
 			self.config.width = self.desired_width;
 			self.config.height = self.desired_height;
-			self.surface.configure(&self.executor.context().device, &self.config);
+			self.configure_surface();
 		}
 
 		// The surface texture guard borrows the queue, so take it from a clone of the executor to keep `self` free for `after_acquire`
@@ -230,12 +250,12 @@ impl RenderState {
 		let (surface_texture, suboptimal) = match self.surface.get_current_texture(&context.queue) {
 			WgpuCurrentSurfaceTexture::Success(t) => (t, false),
 			WgpuCurrentSurfaceTexture::Suboptimal(t) => (t, true),
-			WgpuCurrentSurfaceTexture::Occluded => return Ok(()),
+			WgpuCurrentSurfaceTexture::Occluded => return Ok(false),
 			WgpuCurrentSurfaceTexture::Lost => return Err(RenderError::SurfaceLost),
 			WgpuCurrentSurfaceTexture::Outdated => {
-				self.surface.configure(&context.device, &self.config);
+				self.configure_surface();
 				window.request_redraw();
-				return Ok(());
+				return Ok(false);
 			}
 			WgpuCurrentSurfaceTexture::Timeout => return Err(RenderError::SurfaceTimeout),
 			WgpuCurrentSurfaceTexture::Validation => return Err(RenderError::SurfaceValidation),
@@ -296,7 +316,7 @@ impl RenderState {
 		surface_texture.present();
 
 		if suboptimal {
-			self.surface.configure(&context.device, &self.config);
+			self.configure_surface();
 		}
 
 		if ui_scale.is_some() {
@@ -304,7 +324,7 @@ impl RenderState {
 		}
 		self.surface_outdated = false;
 
-		Ok(())
+		Ok(true)
 	}
 
 	fn update_bindgroup(&mut self) {

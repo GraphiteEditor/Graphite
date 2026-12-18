@@ -133,7 +133,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 					}
 					ui_repaint = true;
 				}
-				UiCommand::Presented => pacing.shown(),
+				UiCommand::Presented(slot) => pacing.shown(slot),
 			}
 		}
 
@@ -205,7 +205,8 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 			crate::managers::clipboard::answer_selection_read(&mut editor, &output.platform_output.commands);
 
 			let texture = renderer.render(&ctx, output, size);
-			if events.send(UiEvent::Frame(texture)).is_err() {
+			let answered_slot = pacing.drew();
+			if events.send(UiEvent::Frame(texture, answered_slot)).is_err() {
 				return;
 			}
 
@@ -216,7 +217,11 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 					editor.commands.push(EditorCommand::ResendAllLayouts {}.into());
 				}
 			}
-			pacing.drew();
+		} else if !ui_repaint
+			&& let Some(slot) = pacing.take_unanswered_slot()
+			&& events.send(UiEvent::Idle(Some(slot))).is_err()
+		{
+			return;
 		}
 
 		for message in editor.commands.drain(..) {
@@ -238,6 +243,8 @@ fn take_events(events: &mut Vec<egui::Event>, tab_moves_focus: bool) -> Vec<egui
 #[derive(Default)]
 struct Pacing {
 	waiting_since: Option<Instant>,
+	/// The frame slot of the latest `Presented`, until a drawn frame or an `Idle` answers it.
+	unanswered_slot: Option<u64>,
 }
 
 impl Pacing {
@@ -245,8 +252,13 @@ impl Pacing {
 		self.waiting_since.map(|since| since + FRAME_SHOWN_TIMEOUT)
 	}
 
-	fn shown(&mut self) {
+	fn shown(&mut self, slot: u64) {
 		self.waiting_since = None;
+		self.unanswered_slot = Some(slot);
+	}
+
+	fn take_unanswered_slot(&mut self) -> Option<u64> {
+		self.unanswered_slot.take()
 	}
 
 	fn ready(&mut self) -> bool {
@@ -256,8 +268,10 @@ impl Pacing {
 		self.waiting_since.is_none()
 	}
 
-	fn drew(&mut self) {
+	/// Returns the frame slot this frame answers, if it is the first drawn since that slot's `Presented`.
+	fn drew(&mut self) -> Option<u64> {
 		self.waiting_since = Some(Instant::now());
+		self.unanswered_slot.take()
 	}
 }
 
@@ -284,10 +298,10 @@ mod tests {
 	#[test]
 	fn what_was_queued_for_a_crashed_run_is_dropped_up_to_the_restart() {
 		let (commands, queued) = channel();
-		for command in [Command::Ui(UiCommand::Refresh), Command::Restart, Command::Ui(UiCommand::Presented)] {
+		for command in [Command::Ui(UiCommand::Refresh), Command::Restart, Command::Ui(UiCommand::Presented(0))] {
 			commands.send(command).unwrap();
 		}
 		assert!(restarted(&queued));
-		assert!(matches!(queued.try_recv(), Ok(Command::Ui(UiCommand::Presented))));
+		assert!(matches!(queued.try_recv(), Ok(Command::Ui(UiCommand::Presented(0)))));
 	}
 }

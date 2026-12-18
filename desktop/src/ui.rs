@@ -31,13 +31,14 @@ pub(crate) enum UiCommand {
 	Resized { width: u32, height: u32 },
 	ScaleChanged(f64),
 	Refresh,
-	Presented,
+	Presented(u64),
 	Message(Vec<FrontendMessage>),
 }
 
 pub(crate) enum UiEvent {
 	Ready,
-	Frame(wgpu::Texture),
+	Frame(wgpu::Texture, Option<u64>),
+	Idle(Option<u64>),
 	Cursor(Cursor),
 	Message(DesktopWrapperMessage),
 	Crashed,

@@ -21,7 +21,7 @@ impl UiBackend for Ui {
 			UiCommand::Resized { width, height } => egui::UiCommand::Resized { width, height },
 			UiCommand::ScaleChanged(scale) => egui::UiCommand::ScaleChanged(scale),
 			UiCommand::Refresh => egui::UiCommand::Refresh,
-			UiCommand::Presented => egui::UiCommand::Presented,
+			UiCommand::Presented(slot) => egui::UiCommand::Presented(slot),
 			UiCommand::Message(messages) => egui::UiCommand::Message(messages),
 		});
 	}
@@ -29,7 +29,8 @@ impl UiBackend for Ui {
 	fn recv(&self) -> Option<UiEvent> {
 		Some(match self.instance.recv()? {
 			egui::UiEvent::Ready => UiEvent::Ready,
-			egui::UiEvent::Frame(texture) => UiEvent::Frame(texture),
+			egui::UiEvent::Frame(texture, answered_slot) => UiEvent::Frame(texture, answered_slot),
+			egui::UiEvent::Idle(slot) => UiEvent::Idle(slot),
 			egui::UiEvent::Cursor(cursor) => UiEvent::Cursor(cursor),
 			egui::UiEvent::Message(message) => UiEvent::Message(DesktopWrapperMessage::FromUi(message)),
 			egui::UiEvent::Failure(error) => {

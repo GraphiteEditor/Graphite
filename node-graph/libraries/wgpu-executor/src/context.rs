@@ -41,6 +41,7 @@ pub struct ContextBuilder {
 	optional_features: Features,
 	selection: Option<usize>,
 	environment_overrides: bool,
+	external_frame_latency_wait: bool,
 }
 impl ContextBuilder {
 	pub fn new() -> Self {
@@ -50,7 +51,13 @@ impl ContextBuilder {
 			optional_features: Features::empty(),
 			selection: None,
 			environment_overrides: false,
+			external_frame_latency_wait: false,
 		}
+	}
+	/// Stops DX12 surfaces from waiting on their swapchain's frame latency waitable object when acquiring a texture, for callers that wait on it themselves.
+	pub fn with_external_frame_latency_wait(mut self) -> Self {
+		self.external_frame_latency_wait = true;
+		self
 	}
 	/// Lets wgpu's environment variables (`WGPU_BACKEND`, `WGPU_DX12_COMPILER`, `WGPU_DEBUG`, `WGPU_VALIDATION`, and the like) override the instance's settings.
 	pub fn with_environment_overrides(mut self) -> Self {
@@ -155,10 +162,13 @@ fn firefox_version(user_agent: &str) -> Option<u32> {
 
 impl ContextBuilder {
 	fn build_instance(&self) -> Instance {
-		let descriptor = wgpu::InstanceDescriptor {
+		let mut descriptor = wgpu::InstanceDescriptor {
 			backends: self.backends,
 			..wgpu::InstanceDescriptor::new_without_display_handle()
 		};
+		if self.external_frame_latency_wait {
+			descriptor.backend_options.dx12.latency_waitable_object = wgpu::Dx12UseFrameLatencyWaitableObject::DontWait;
+		}
 
 		Instance::new(wgpu::Instance::new(if self.environment_overrides { descriptor.with_env() } else { descriptor }))
 	}

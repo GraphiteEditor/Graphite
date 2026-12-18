@@ -3,11 +3,17 @@ use crate::wrapper::Texture;
 use crate::wrapper::messages::{DataTransfer, DesktopWrapperMessage};
 
 pub(crate) enum AppEvent {
-	UiUpdate(wgpu::Texture),
+	/// A UI frame, and the frame slot it answers if any.
+	UiUpdate(wgpu::Texture, Option<u64>),
+	/// The UI had nothing new to draw, answering this frame slot if any.
+	UiIdle(Option<u64>),
 	CursorChange(Cursor),
 	UiInitialized,
 	DesktopWrapperMessage(DesktopWrapperMessage),
-	ViewportTexture(Option<Texture>),
+	/// The node runtime's result for one run, and the frame slot the run answers if any.
+	ViewportTexture(Option<Texture>, Option<u64>),
+	/// The swapchain can take another frame without blocking.
+	FrameSlot,
 	ClipboardRead,
 	ClipboardWrite(DataTransfer),
 	Exit,

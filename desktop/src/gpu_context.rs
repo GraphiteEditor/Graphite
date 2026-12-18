@@ -4,6 +4,9 @@ pub(super) async fn create_wgpu_context() -> WgpuContext {
 	let mut wgpu_context_builder = WgpuContextBuilder::new()
 		.with_features(WgpuFeatures::IMMEDIATES)
 		.with_optional_features(WgpuFeatures::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
+	if crate::render::slot_pacing_enabled() {
+		wgpu_context_builder = wgpu_context_builder.with_external_frame_latency_wait();
+	}
 
 	// TODO: make this configurable via cli flags instead
 	if let Some(index) = std::env::var("GRAPHITE_WGPU_ADAPTER").ok().and_then(|s| s.parse().ok()) {
