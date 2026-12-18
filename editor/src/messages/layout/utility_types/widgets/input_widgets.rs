@@ -143,6 +143,9 @@ pub struct MenuListEntry {
 	/// like `type:Number` for the node catalog's nodes that take a number.
 	#[serde(skip)]
 	pub search_tags: Vec<String>,
+	/// Other names a search finds the entry by, weighted below its label, and shown beside it when they're what it was found by.
+	#[serde(skip)]
+	pub search_keywords: Vec<String>,
 
 	// Children
 	pub children: MenuListEntrySections,
@@ -181,6 +184,7 @@ impl std::hash::Hash for MenuListEntry {
 		self.annotation.hash(state);
 		self.disabled.hash(state);
 		self.search_tags.hash(state);
+		self.search_keywords.hash(state);
 	}
 }
 

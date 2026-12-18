@@ -32,7 +32,7 @@ fn blend_mode<T>(
 /// Modifies the opacity and/or fill of the input graphics by multiplying the existing values by these percentages.
 /// Opacity affects the transparency of the content (together with anything above which is clipped to it).
 /// Fill affects the transparency of the content itself, independent of any content clipped to it.
-#[node_macro::node(category("Graphic"), icon("NodeOpacity"))]
+#[node_macro::node(category("Graphic"), keywords("Transparency", "Alpha", "Fade", "Translucency"), icon("NodeOpacity"))]
 fn opacity<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.
@@ -79,7 +79,7 @@ fn opacity<T>(
 }
 
 /// Sets whether the input graphics inherit the alpha of the content beneath them, "clipping" them to that content.
-#[node_macro::node(category("Graphic"), icon("NodeClippingMask"))]
+#[node_macro::node(category("Graphic"), keywords("Inherit Alpha"), icon("NodeClippingMask"))]
 fn clipping_mask<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.

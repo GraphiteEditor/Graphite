@@ -10,7 +10,7 @@ use std::sync::Mutex;
 /// Helps speed up repeated renders in a computationally-heavy part of the node graph.
 ///
 /// Stores the last evaluated data that flowed through this node and immediately returns that data on subsequent renders if the context has not changed.
-#[node_macro::node(category("Routing"), icon("NodeMemoize"), path(graphene_core::memo), skip_impl, forwards_input)]
+#[node_macro::node(category("Routing"), keywords("Cache", "Bake"), icon("NodeMemoize"), path(graphene_core::memo), skip_impl, forwards_input)]
 fn memoize<I: CacheHash + Clone + Send, T: Clone + WasmNotSend>(
 	input: I,
 	/// The expensive upstream computation to cache. Only its latest result with a usable value is kept, so it recomputes whenever the context changes, such as each frame of an animation it depends on.

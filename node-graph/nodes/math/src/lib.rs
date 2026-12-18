@@ -236,7 +236,7 @@ impl ValueProvider for SingleVariableMathContext<'_> {
 /// Maps a value through a math expression written as a function of `x`, which stands for the value, or of `X` when it's a Transform. Each item of a list is mapped on its own.
 ///
 /// The result is read as the chosen output type: an Integer rounds to the nearest whole number, a Bool reads exactly 0 or 1 as false or true, a Vec2 takes the X and Y of a vector like `3i + 4j`, and a Transform takes a matrix like `rotation(pi/4) + 5i`. A boolean input reads as 0 or 1 and a Vec2 input as such a vector.
-#[node_macro::node(category("Math"), icon("NodeMathFunction"), version(2))]
+#[node_macro::node(category("Math"), keywords("Evaluate", "Equation", "Expression"), icon("NodeMathFunction"), version(2))]
 fn math_function<T: ExpressionValue, U: ExpressionValue>(
 	_: impl Ctx,
 	/// The value passed into the expression as `x`.
@@ -318,7 +318,7 @@ impl ValueProvider for PositionalMathContext {
 /// Evaluates one math expression over all the items, taking them in order as its arguments `a`, `b`, `c`, …, or `A`, `B`, `C`, … for Transforms.
 ///
 /// The result is read as the chosen output type: an Integer rounds to the nearest whole number, a Bool reads exactly 0 or 1 as false or true, a Vec2 takes the X and Y of a vector like `3i + 4j`, and a Transform takes a matrix like `rotation(pi/4) + 5i`. Boolean items read as 0 or 1 and Vec2 items as such vectors.
-#[node_macro::node(category("Math"), icon("NodeMathFormula"), version(2))]
+#[node_macro::node(category("Math"), keywords("Evaluate", "Equation", "Expression", "List Math"), icon("NodeMathFormula"), version(2))]
 fn math_formula<T: ExpressionValue, U: ExpressionValue>(
 	_: impl Ctx,
 	/// The items the expression reads.
@@ -367,7 +367,12 @@ fn operator_reducer(operator: &str) -> Result<Reducer, MathExpressionError> {
 /// Reduces all the items to a single value by folding an operator like `+` or `*` across them, or by passing them all to a function like `max` or `mean`.
 ///
 /// The result is read as the chosen output type: an Integer rounds to the nearest whole number, a Bool reads exactly 0 or 1 as false or true, a Vec2 takes the X and Y of a vector like `3i + 4j`, and a Transform takes a matrix like `rotation(pi/4) + 5i`. Boolean items read as 0 or 1 and Vec2 items as such vectors. Across Transforms, `*` and `/` compose in order, `mean` averages, and `count` counts.
-#[node_macro::node(category("Math"), icon("NodeMathAggregate"), footprint_invariant)]
+#[node_macro::node(
+	category("Math"),
+	keywords("Mass Multiplication", "Reduce", "Fold", "Mass Addition", "List Total", "List Sum", "List Product", "List Math", "Expression", "Equation"),
+	icon("NodeMathAggregate"),
+	footprint_invariant
+)]
 fn math_aggregate<T: ExpressionValue, U: ExpressionValue>(
 	_: impl Ctx,
 	/// The items reduced to one value.
@@ -417,7 +422,12 @@ fn math_aggregate<T: ExpressionValue, U: ExpressionValue>(
 /// Scans along the items, giving each one the result of folding an operator like `+` over it and every item before it, such as a running total, or of a function like `max`, such as the highest value so far.
 ///
 /// The result is read as the chosen output type: an Integer rounds to the nearest whole number, a Bool reads exactly 0 or 1 as false or true, a Vec2 takes the X and Y of a vector like `3i + 4j`, and a Transform takes a matrix like `rotation(pi/4) + 5i`. Boolean items read as 0 or 1 and Vec2 items as such vectors. Across Transforms, `*` composes in order, which turns a list of steps into where each step ends up.
-#[node_macro::node(category("Math"), icon("NodeMathRunning"), footprint_invariant)]
+#[node_macro::node(
+	category("Math"),
+	keywords("Prefix Sum", "Running Total", "Cumulative Sum", "Scan", "Accumulate", "List Math", "Equation", "Expression"),
+	icon("NodeMathRunning"),
+	footprint_invariant
+)]
 fn math_running<T: ExpressionValue, U: ExpressionValue>(
 	_: impl Ctx,
 	/// The items scanned along, each giving one result.
@@ -593,7 +603,7 @@ impl TryMul for DAffine2 {
 }
 
 /// The addition operation (`+`) calculates the sum of two scalar numbers or vec2s.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeAdd"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Addition", "Plus"), icon("NodeAdd"))]
 fn add<A: TryAdd<B>, B>(
 	_: impl Ctx,
 	/// The left-hand side of the addition operation.
@@ -609,7 +619,7 @@ fn add<A: TryAdd<B>, B>(
 }
 
 /// The subtraction operation (`-`) calculates the difference between two scalar numbers or vec2s.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeSubtract"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Subtraction", "Minus", "Difference"), icon("NodeSubtract"))]
 fn subtract<A: TrySub<B>, B>(
 	_: impl Ctx,
 	/// The left-hand side of the subtraction operation.
@@ -625,7 +635,7 @@ fn subtract<A: TrySub<B>, B>(
 }
 
 /// The multiplication operation (`×`) calculates the product of two scalar numbers, vec2s, or transforms.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeMultiply"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Multiplication", "Multiply Matrices", "Times"), icon("NodeMultiply"))]
 fn multiply<A: TryMul<B>, B>(
 	_: impl Ctx,
 	/// The left-hand side of the multiplication operation.
@@ -682,7 +692,7 @@ impl SafeDivide<DVec2> for f64 {
 /// The division operation (`÷`) calculates the quotient of two scalar numbers or vec2s.
 ///
 /// Produces 0 for any division by 0. With vec2 inputs, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeDivide"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Division"), icon("NodeDivide"))]
 fn divide<A: SafeDivide<B>, B>(
 	_: impl Ctx,
 	/// The left-hand side of the division operation.
@@ -715,7 +725,7 @@ impl Componentwise for DVec2 {
 /// The reciprocal operation (`1/x`) calculates the multiplicative inverse of a number.
 ///
 /// Produces 0 if the input is 0. With a vec2 input, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeReciprocal"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("One Over"), icon("NodeReciprocal"))]
 fn reciprocal<T: Componentwise>(
 	_: impl Ctx,
 	/// The number for which the reciprocal is calculated.
@@ -791,7 +801,7 @@ impl Modulo<DVec2> for f64 {
 /// The modulo operation (`%`) calculates the remainder from the division of two scalar numbers or vec2s.
 ///
 /// The sign of the result shares the sign of the numerator, or of the modulus if *Always Positive* is enabled.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeModulo"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Modulus", "Remainder", "Clamp"), icon("NodeModulo"))]
 fn modulo<A: Modulo<B>, B>(
 	_: impl Ctx,
 	/// The left-hand side of the modulo operation.
@@ -860,7 +870,7 @@ impl Exponent<DVec2> for f64 {
 /// The exponent operation (`^`) calculates the result of raising a number to a power.
 ///
 /// With vec2 inputs, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeExponent"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Power", "Squared", "Cubed"), icon("NodeExponent"))]
 fn exponent<A: Exponent<B>, B>(
 	_: impl Ctx,
 	/// The base number that is raised to the power.
@@ -922,7 +932,7 @@ impl NthRoot<DVec2> for f64 {
 /// The `n`th root operation (`√`) calculates the inverse of exponentiation. Square root inverts squaring, cube root inverts cubing, and so on.
 ///
 /// This is equivalent to raising the number to the power of `1/n`. With vec2 inputs, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeRoot"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Square Root", "Cube Root", "Nth Root"), icon("NodeRoot"))]
 fn root<A: NthRoot<B>, B>(
 	_: impl Ctx,
 	/// The number inside the radical for which the `n`th root is calculated.
@@ -984,7 +994,7 @@ impl Logarithm<DVec2> for f64 {
 /// The logarithmic function (`log`) calculates the logarithm of a number with a specified base. If the natural logarithm function (`ln`) is desired, set the base to "e".
 ///
 /// With vec2 inputs, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeLogarithm"))]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Natural Logarithm", "Ln"), icon("NodeLogarithm"))]
 fn logarithm<A: Logarithm<B>, B>(
 	_: impl Ctx,
 	/// The number for which the logarithm is calculated.
@@ -1058,7 +1068,7 @@ fn tangent<T: Componentwise>(
 }
 
 /// The inverse sine trigonometric function (`asin`) calculates the angle whose sine is the input value.
-#[node_macro::node(category("Math: Trig"), icon("NodeSineInverse"))]
+#[node_macro::node(category("Math: Trig"), keywords("ArcSine"), icon("NodeSineInverse"))]
 fn sine_inverse(
 	_: impl Ctx,
 	/// The given value for which the angle is calculated. Must be in the domain `[-1, 1]` (it will be clamped to -1 or 1 otherwise).
@@ -1076,7 +1086,7 @@ fn sine_inverse(
 }
 
 /// The inverse cosine trigonometric function (`acos`) calculates the angle whose cosine is the input value.
-#[node_macro::node(category("Math: Trig"), icon("NodeCosineInverse"))]
+#[node_macro::node(category("Math: Trig"), keywords("ArcCosine"), icon("NodeCosineInverse"))]
 fn cosine_inverse(
 	_: impl Ctx,
 	/// The given value for which the angle is calculated. Must be in the domain `[-1, 1]` (it will be clamped to -1 or 1 otherwise).
@@ -1099,7 +1109,7 @@ fn cosine_inverse(
 ///
 /// The resulting `atan` angle is always in the range `[-90°, 90°]` or, in radians, `[-π/2, π/2]`.
 /// The resulting `atan2` angle is always in the range `[-180°, 180°]` or, in radians, `[-π, π]`.
-#[node_macro::node(category("Math: Trig"), icon("NodeTangentInverse"))]
+#[node_macro::node(category("Math: Trig"), keywords("ArcTangent"), icon("NodeTangentInverse"))]
 fn tangent_inverse<T: TangentInverse>(
 	_: impl Ctx,
 	/// The given value for which the angle is calculated.
@@ -1140,7 +1150,7 @@ pub enum RemapError {
 /// Linearly maps an input value from one range to another. The ranges may be reversed.
 ///
 /// For example, 0.5 in the input range `[0, 1]` would map to 0 in the output range `[-180, 180]`.
-#[node_macro::node(category("Math: Numeric"), icon("NodeRemap"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Remap Numbers", "Fit Range", "Map Range", "Remap Range"), icon("NodeRemap"))]
 fn remap(
 	_: impl Ctx,
 	/// The value to be mapped between ranges.
@@ -1205,7 +1215,7 @@ impl Lerp for DVec2 {
 /// Linearly interpolates between the start and end values, where a factor of 0 gives the start value, 1 gives the end value, and 0.5 gives their midpoint.
 ///
 /// With vec2 inputs, this traces the straight line path between the two points.
-#[node_macro::node(category("Math: Numeric"), icon("NodeLerp"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Mix", "Linear Interpolation", "Interpolate"), icon("NodeLerp"))]
 fn lerp<T: Lerp>(
 	_: impl Ctx,
 	/// The value produced when the factor is 0.
@@ -1237,7 +1247,7 @@ fn lerp<T: Lerp>(
 }
 
 /// The random function (`rand`) converts a seed into a random number within the specified range, inclusive of the minimum and exclusive of the maximum. The minimum and maximum values are automatically swapped if they are reversed.
-#[node_macro::node(category("Math"), icon("NodeRandom"))]
+#[node_macro::node(category("Math"), keywords("RNG", "Hash"), icon("NodeRandom"))]
 fn random(
 	_: impl Ctx,
 	_primary: (),
@@ -1258,8 +1268,12 @@ fn random(
 }
 
 // TODO: Test that these are no longer needed in all circumstances, then remove them and add a migration to convert these into Passthrough nodes. Note: these act more as type annotations than as identity functions.
-/// Converts a `Number` to the `Integer` type, which may be the required type for certain node inputs.
-#[node_macro::node(category("Data: Type Assertion"), icon("NodeAsInteger"))]
+/// Converts a `Number` or `Bool` to the `Integer` type, which may be the required type for certain node inputs. A `Bool` becomes 0 (false) or 1 (true).
+#[node_macro::node(
+	category("Data: Type Assertion"),
+	keywords("Float to Integer", "Cast to Integer", "Convert to Integer", "Bool to Integer", "Bool to Number", "To Integer"),
+	icon("NodeAsInteger")
+)]
 fn as_integer(
 	_: impl Ctx,
 	/// The value to pass along as an `Integer`. Useful where a wire's type is still undecided, such as from a generic node, and the next node needs an integer.
@@ -1270,7 +1284,11 @@ fn as_integer(
 
 // TODO: Test that these are no longer needed in all circumstances, then remove them and add a migration to convert these into Passthrough nodes. Note: these act more as type annotations than as identity functions.
 /// Converts an `Integer` or `Bool` to the `Number` type, which may be the required type for certain node inputs. A `Bool` becomes 0 (false) or 1 (true).
-#[node_macro::node(category("Data: Type Assertion"), icon("NodeAsNumber"))]
+#[node_macro::node(
+	category("Data: Type Assertion"),
+	keywords("Integer to Float", "Bool to Number", "Cast to Number", "Convert to Number", "To Number"),
+	icon("NodeAsNumber")
+)]
 fn as_number(
 	_: impl Ctx,
 	/// The value to pass along as a `Number`. Useful where a wire's type is still undecided, such as from a generic node, and the next node needs a real number.
@@ -1281,7 +1299,7 @@ fn as_number(
 
 // TODO: Test that these are no longer needed in all circumstances, then remove them and add a migration to convert these into Passthrough nodes. Note: these act more as type annotations than as identity functions.
 /// Passes a true or false value through as the type `Bool`, which may be the required type for certain node inputs.
-#[node_macro::node(category("Data: Type Assertion"), icon("NodeAsBool"))]
+#[node_macro::node(category("Data: Type Assertion"), keywords("Cast to Bool", "Convert to Bool", "To Bool"), icon("NodeAsBool"))]
 fn as_bool(
 	_: impl Ctx,
 	/// The true or false value to pass along as a `Bool`, pinning down the type of a wire whose type is still undecided.
@@ -1308,7 +1326,7 @@ fn round<T: Componentwise>(
 /// The floor function (`floor`) rounds down an input value to the nearest whole number, unless the input number is already whole.
 ///
 /// With a vec2 input, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Numeric"), icon("NodeFloor"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Round Down"), icon("NodeFloor"))]
 fn floor<T: Componentwise>(
 	_: impl Ctx,
 	/// The number to be rounded down.
@@ -1323,7 +1341,7 @@ fn floor<T: Componentwise>(
 /// The ceiling function (`ceil`) rounds up an input value to the nearest whole number, unless the input number is already whole.
 ///
 /// With a vec2 input, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Numeric"), icon("NodeCeiling"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Round Up"), icon("NodeCeiling"))]
 fn ceiling<T: Componentwise>(
 	_: impl Ctx,
 	/// The number to be rounded up.
@@ -1372,7 +1390,7 @@ fn absolute_value<T: AbsoluteValue>(
 /// The sign function (`sign`) reports whether an input value is positive (1), negative (-1), or zero (0).
 ///
 /// With a vec2 input, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Numeric"), icon("NodeSign"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Normalize Number", "Negative or Positive"), icon("NodeSign"))]
 fn sign<T: Componentwise>(
 	_: impl Ctx,
 	/// The number whose sign is checked.
@@ -1448,7 +1466,7 @@ impl MinMax<DVec2> for f64 {
 /// The minimum function (`min`) picks the smaller of two numbers.
 ///
 /// With vec2 inputs, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Numeric"), icon("NodeMin"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Minimum"), icon("NodeMin"))]
 fn min<A: MinMax<B>, B>(
 	_: impl Ctx,
 	/// One of the two numbers, of which the lesser is returned.
@@ -1466,7 +1484,7 @@ fn min<A: MinMax<B>, B>(
 /// The maximum function (`max`) picks the larger of two numbers.
 ///
 /// With vec2 inputs, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Numeric"), icon("NodeMax"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Maximum"), icon("NodeMax"))]
 fn max<A: MinMax<B>, B>(
 	_: impl Ctx,
 	/// One of the two numbers, of which the greater is returned.
@@ -1484,7 +1502,7 @@ fn max<A: MinMax<B>, B>(
 /// The clamp function (`clamp`) restricts a number to a specified range between a minimum and maximum value. The minimum and maximum values are automatically swapped if they are reversed.
 ///
 /// With vec2 inputs, this applies separately to the X and Y components.
-#[node_macro::node(category("Math: Numeric"), icon("NodeClamp"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Constrain", "Clip", "Limit"), icon("NodeClamp"))]
 fn clamp<A: MinMax<B>, B: MinMax<Output = B> + Clone>(
 	_: impl Ctx,
 	/// The number to be clamped, which is restricted to the range between the minimum and maximum values.
@@ -1509,7 +1527,7 @@ where
 }
 
 /// The greatest common divisor (GCD) calculates the largest positive integer that divides both of the two input numbers without leaving a remainder.
-#[node_macro::node(category("Math: Numeric"), icon("NodeGreatestCommonDivisor"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Greatest Common Factor", "Greatest Common Denominator"), icon("NodeGreatestCommonDivisor"))]
 fn greatest_common_divisor(
 	_: impl Ctx,
 	/// One of the two numbers for which the GCD is calculated.
@@ -1527,7 +1545,7 @@ fn greatest_common_divisor(
 }
 
 /// The least common multiple (LCM) calculates the smallest positive integer that is a multiple of both of the two input numbers.
-#[node_macro::node(category("Math: Numeric"), icon("NodeLeastCommonMultiple"))]
+#[node_macro::node(category("Math: Numeric"), keywords("Lowest Common Multiple"), icon("NodeLeastCommonMultiple"))]
 fn least_common_multiple(
 	_: impl Ctx,
 	/// One of the two numbers for which the LCM is calculated.
@@ -1545,7 +1563,7 @@ fn least_common_multiple(
 }
 
 /// Adds together all the numbers in the input list, producing their total.
-#[node_macro::node(category("Math: Arithmetic"), icon("NodeSum"), footprint_invariant)]
+#[node_macro::node(category("Math: Arithmetic"), keywords("Mass Addition", "Total"), icon("NodeSum"), footprint_invariant)]
 fn sum(
 	_: impl Ctx,
 	/// The numbers to add up. An empty list gives 0.
@@ -1555,7 +1573,7 @@ fn sum(
 }
 
 /// Averages all the numbers in the input list. An empty list gives 0.
-#[node_macro::node(category("Math: Numeric"), icon("NodeAverage"), footprint_invariant)]
+#[node_macro::node(category("Math: Numeric"), keywords("Mean"), icon("NodeAverage"), footprint_invariant)]
 fn average(
 	_: impl Ctx,
 	/// The numbers to average, each weighted equally. A single NaN makes the result NaN.
@@ -1588,7 +1606,7 @@ fn maximum(
 }
 
 /// Outputs true if at least one value in the input list is true. An empty list gives false.
-#[node_macro::node(category("Math: Logic"), icon("NodeAny"))]
+#[node_macro::node(category("Math: Logic"), keywords("Some"), icon("NodeAny"))]
 fn any(
 	_: impl Ctx,
 	/// The conditions to check, like a list of comparison results. This acts as a logical OR across all of them.
@@ -1598,7 +1616,7 @@ fn any(
 }
 
 /// Outputs true only if every value in the input list is true. An empty list gives true.
-#[node_macro::node(category("Math: Logic"), icon("NodeAll"))]
+#[node_macro::node(category("Math: Logic"), keywords("Every"), icon("NodeAll"))]
 fn all(
 	_: impl Ctx,
 	/// The conditions to check, like a list of comparison results. This acts as a logical AND across all of them.
@@ -1608,7 +1626,7 @@ fn all(
 }
 
 /// Outputs true if the value is anything other than zero. A vector counts as zero only when every component is zero.
-#[node_macro::node(category("Math: Logic"), icon("NodeIsNonzero"))]
+#[node_macro::node(category("Math: Logic"), keywords("Number to Bool"), icon("NodeIsNonzero"))]
 fn is_nonzero<T: Default + std::cmp::PartialEq>(
 	_: impl Ctx,
 	/// The value compared against zero.
@@ -1621,7 +1639,7 @@ fn is_nonzero<T: Default + std::cmp::PartialEq>(
 
 /// The less-than operation (`<`) compares two values and returns true if the first value is less than the second, or false if it is not.
 /// If enabled with *Or Equal*, the less-than-or-equal operation (`<=`) is used instead.
-#[node_macro::node(category("Math: Logic"), icon("NodeLessThan"))]
+#[node_macro::node(category("Math: Logic"), keywords("Smaller Than", "Compare"), icon("NodeLessThan"))]
 fn less_than<T: std::cmp::PartialOrd<T>>(
 	_: impl Ctx,
 	/// The number on the left-hand side of the comparison.
@@ -1642,7 +1660,7 @@ fn less_than<T: std::cmp::PartialOrd<T>>(
 
 /// The greater-than operation (`>`) compares two values and returns true if the first value is greater than the second, or false if it is not.
 /// If enabled with *Or Equal*, the greater-than-or-equal operation (`>=`) is used instead.
-#[node_macro::node(category("Math: Logic"), icon("NodeGreaterThan"))]
+#[node_macro::node(category("Math: Logic"), keywords("Larger Than", "Compare"), icon("NodeGreaterThan"))]
 fn greater_than<T: std::cmp::PartialOrd<T>>(
 	_: impl Ctx,
 	/// The number on the left-hand side of the comparison.
@@ -1662,7 +1680,7 @@ fn greater_than<T: std::cmp::PartialOrd<T>>(
 }
 
 /// The equality operation (`==`, `XNOR`) compares two values and returns true if they are equal, or false if they are not.
-#[node_macro::node(category("Math: Logic"), icon("NodeEquals"))]
+#[node_macro::node(category("Math: Logic"), keywords("Equality", "Gate XNOR", "Compare", "XNOR"), icon("NodeEquals"))]
 fn equals<T: std::cmp::PartialEq<T>>(
 	_: impl Ctx,
 	/// One of the two values to compare for equality.
@@ -1678,7 +1696,7 @@ fn equals<T: std::cmp::PartialEq<T>>(
 }
 
 /// The inequality operation (`!=`, `XOR`) compares two values and returns true if they are not equal, or false if they are.
-#[node_macro::node(category("Math: Logic"), icon("NodeNotEquals"))]
+#[node_macro::node(category("Math: Logic"), keywords("Gate XOR", "Compare"), icon("NodeNotEquals"))]
 fn not_equals<T: std::cmp::PartialEq<T>>(
 	_: impl Ctx,
 	/// One of the two values to compare for inequality.
@@ -1694,7 +1712,7 @@ fn not_equals<T: std::cmp::PartialEq<T>>(
 }
 
 /// The logical OR operation (`||`) returns true if either of the two inputs are true, or false if both are false.
-#[node_macro::node(category("Math: Logic"), icon("NodeLogicalOr"))]
+#[node_macro::node(category("Math: Logic"), keywords("Gate OR", "Boolean Math"), icon("NodeLogicalOr"))]
 fn logical_or(
 	_: impl Ctx,
 	/// One of the two boolean values, either of which may be true for the node to output true.
@@ -1709,7 +1727,7 @@ fn logical_or(
 }
 
 /// The logical AND operation (`&&`) returns true if both of the two inputs are true, or false if any are false.
-#[node_macro::node(category("Math: Logic"), icon("NodeLogicalAnd"))]
+#[node_macro::node(category("Math: Logic"), keywords("Gate AND", "Boolean Math"), icon("NodeLogicalAnd"))]
 fn logical_and(
 	_: impl Ctx,
 	/// One of the two boolean values, both of which must be true for the node to output true.
@@ -1724,7 +1742,7 @@ fn logical_and(
 }
 
 /// The logical NOT operation (`!`) reverses true and false value of the input.
-#[node_macro::node(category("Math: Logic"), icon("NodeLogicalNot"))]
+#[node_macro::node(category("Math: Logic"), keywords("Gate NOT", "Boolean Math"), icon("NodeLogicalNot"))]
 fn logical_not(
 	_: impl Ctx,
 	/// The boolean value to be reversed.
@@ -1736,7 +1754,7 @@ fn logical_not(
 }
 
 /// Evaluates either the "If True" or "If False" input branch based on whether the input condition is true or false.
-#[node_macro::node(category("Routing"), icon("NodeSwitch"))]
+#[node_macro::node(category("Routing"), keywords("If", "Condition"), icon("NodeSwitch"))]
 fn switch<T: Send>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// Which branch to use. Only that branch is computed, so the other one costs nothing and can't cause an error.
@@ -1814,7 +1832,7 @@ fn switch<T: Send>(
 }
 
 /// Constructs a `Bool` value which may be set to true or false.
-#[node_macro::node(category("Value"), icon("NodeBoolValue"))]
+#[node_macro::node(category("Value"), keywords("Boolean"), icon("NodeBoolValue"))]
 fn bool_value(
 	_: impl Ctx,
 	_primary: (),
@@ -1826,7 +1844,7 @@ fn bool_value(
 }
 
 /// Constructs a number value which may be set to any real number.
-#[node_macro::node(category("Value"), icon("NodeNumberValue"))]
+#[node_macro::node(category("Value"), keywords("Float"), icon("NodeNumberValue"))]
 fn number_value(
 	_: impl Ctx,
 	_primary: (),
@@ -1851,7 +1869,7 @@ fn percentage_value(
 }
 
 /// Constructs a vec2 value, a two-dimensional quantity which may be set to any XY pair.
-#[node_macro::node(category("Value"), icon("NodeVec2Value"), name("Vec2 Value"))]
+#[node_macro::node(category("Value"), keywords("XY", "Coordinate", "Vector2", "Point"), icon("NodeVec2Value"), name("Vec2 Value"))]
 fn vec2_value(
 	_: impl Ctx,
 	_primary: (),
@@ -1875,7 +1893,7 @@ fn color_value(
 }
 
 /// Constructs a color value from red, green, blue, and alpha components given as numbers from 0 to 1.
-#[node_macro::node(category("Color"), icon("NodeRgbaToColor"), name("RGBA to Color"))]
+#[node_macro::node(category("Color"), keywords("Combine Color"), icon("NodeRgbaToColor"), name("RGBA to Color"))]
 fn rgba_to_color(
 	_: impl Ctx,
 	_primary: (),
@@ -1907,7 +1925,7 @@ fn rgba_to_color(
 }
 
 /// Constructs a color value from hue, saturation, value, and alpha components given as numbers from 0 to 1.
-#[node_macro::node(category("Color"), icon("NodeHsvaToColor"), name("HSVA to Color"))]
+#[node_macro::node(category("Color"), keywords("Combine Color"), icon("NodeHsvaToColor"), name("HSVA to Color"))]
 fn hsva_to_color(
 	_: impl Ctx,
 	_primary: (),
@@ -1941,7 +1959,7 @@ fn hsva_to_color(
 }
 
 /// Constructs a color value from hue, saturation, lightness, and alpha components given as numbers from 0 to 1.
-#[node_macro::node(category("Color"), icon("NodeHslaToColor"), name("HSLA to Color"))]
+#[node_macro::node(category("Color"), keywords("Combine Color"), icon("NodeHslaToColor"), name("HSLA to Color"))]
 fn hsla_to_color(
 	_: impl Ctx,
 	_primary: (),
@@ -1981,7 +1999,7 @@ pub enum StringToColorError {
 }
 
 /// Constructs a color value from a CSS color string. Accepts hex (`#RRGGBB`, `#RRGGBBAA`, plus bare and shorthand variants), CSS named colors (like `red`), and functional notations (`rgb(...)`, `hsl(...)`, etc.). An empty string produces a transparent color.
-#[node_macro::node(category("Color"), icon("NodeStringToColor"), name("String to Color"))]
+#[node_macro::node(category("Color"), keywords("Hex to Color", "CSS Color"), icon("NodeStringToColor"), name("String to Color"))]
 fn string_to_color(
 	_: impl Ctx,
 	/// Text in any CSS color format, like `#ff8000`, `orange`, or `hsl(30 100% 50%)`. Blank text gives transparent, and other text that isn't a color gives an error.
@@ -2011,7 +2029,13 @@ fn gradient_value(
 /// Curves the contours at the start and end of each gradient in the input list between straight lines, circles, and points, with the contours between following along.
 ///
 /// Each end runs from -1 to 1. At 0 its contour is a straight line, at 1 or -1 it shrinks to the end's own point, and between it is a circle through the end that bows toward the other end when positive or away from it when negative. A linear gradient is 0 at both ends, and a radial gradient is -1 at its start and 0.5 at its end.
-#[node_macro::node(category("Gradient"), icon("NodeGradientForm"), inspector("gradient_curvature_inspector"), version(2))]
+#[node_macro::node(
+	category("Gradient"),
+	keywords("Gradient Type", "Gradient Form", "Radial Gradient", "Linear Gradient", "Gradient Kind", "Gradient Shape"),
+	icon("NodeGradientForm"),
+	inspector("gradient_curvature_inspector"),
+	version(2)
+)]
 fn gradient_curvature(
 	_: impl Ctx,
 	/// The gradient to reshape. Only how it's drawn when filling a shape changes, not its colors, so **Evaluate Gradient** gives the same result either way.
@@ -2032,12 +2056,12 @@ fn gradient_curvature(
 }
 
 /// Sets how the contours between the curved start and end of each gradient in the input list are laid out: Standard or Apollonian.
-#[node_macro::node(category("Gradient"), icon("NodeGradientForm"))]
+#[node_macro::node(category("Gradient"), keywords("Standard Gradient", "Apollonian Gradient", "Gradient Type", "Gradient Kind"), icon("NodeGradientForm"))]
 fn gradient_model(
 	_: impl Ctx,
 	/// The gradient to change. Plain linear and radial gradients look the same under either model, so it only matters for other curvatures set with **Gradient Curvature**.
 	gradient: Item<Gradient>,
-	/// How the in-between contours are constructed. Standard matches SVG and other apps, while Apollonian fills the whole plane but is exported to SVG as an image.
+	/// How the in-between contours are constructed. Standard matches SVG, while Apollonian fills the whole plane but is exported to SVG as an image.
 	model: Item<vector_types::GradientModel>,
 ) -> Item<Gradient> {
 	let mut gradient = gradient;
@@ -2046,7 +2070,11 @@ fn gradient_model(
 }
 
 /// Sets how each gradient in the input list extends past its endpoints: Pad, Reflect, Repeat, or Clear.
-#[node_macro::node(category("Gradient"), icon("NodeGradientSpread"))]
+#[node_macro::node(
+	category("Gradient"),
+	keywords("Spread Method", "Repeating Gradient", "Reflecting Gradient", "Gradient Extension", "Gradient Extrapolation"),
+	icon("NodeGradientSpread")
+)]
 fn gradient_spread(
 	_: impl Ctx,
 	/// The gradient to change. Its stops stay the same. Only what's drawn before its start and past its end changes.
@@ -2060,7 +2088,7 @@ fn gradient_spread(
 }
 
 /// Sets the color space in which each gradient in the input list interpolates between its stops.
-#[node_macro::node(category("Gradient"), icon("NodeGradientSpace"))]
+#[node_macro::node(category("Gradient"), keywords("Gradient Color Space", "Gradient Interpolation Space"), icon("NodeGradientSpace"))]
 fn gradient_space(
 	_: impl Ctx,
 	/// The gradient to change. Only the colors between its stops are affected, not the stops themselves.
@@ -2102,7 +2130,7 @@ fn gradient_cyclic(
 }
 
 /// Sets which way around the hue wheel each gradient in the input list interpolates, for polar color spaces.
-#[node_macro::node(category("Gradient"), icon("NodeGradientHueDirection"))]
+#[node_macro::node(category("Gradient"), keywords("Hue Interpolation", "Gradient Interpolation"), icon("NodeGradientHueDirection"))]
 fn gradient_hue_direction(
 	_: impl Ctx,
 	/// The gradient to change. The direction only matters when its color space is a hue space like OkLCh or HSV, set with **Gradient Space**.
@@ -2118,7 +2146,7 @@ fn gradient_hue_direction(
 /// Sets the position of each of a gradient's stops, a factor from 0 to 1 along the gradient.
 ///
 /// A list shorter than the stop count repeats its last value, a longer list is truncated, and an empty list sets each stop to its default evenly spaced position.
-#[node_macro::node(category("Gradient"), icon("NodeGradientPositions"))]
+#[node_macro::node(category("Gradient"), keywords("Gradient Stops"), icon("NodeGradientPositions"))]
 fn gradient_positions(
 	_: impl Ctx,
 	/// The gradient whose stops are moved. Their colors stay as they are, but stops moved past each other swap their visible order.
@@ -2137,7 +2165,7 @@ fn gradient_positions(
 /// Non-cyclic gradients have no interval following the last stop, meaning the midpoint is ignored in that position.
 ///
 /// A list shorter than the stop count repeats its last value, a longer list is truncated, and an empty list sets each midpoint to its default of 0.5.
-#[node_macro::node(category("Gradient"), icon("NodeGradientMidpoints"))]
+#[node_macro::node(category("Gradient"), keywords("Gradient Bias"), icon("NodeGradientMidpoints"))]
 fn gradient_midpoints(
 	_: impl Ctx,
 	/// The gradient whose transitions are skewed. Its stop colors and positions stay as they are.
@@ -2152,7 +2180,7 @@ fn gradient_midpoints(
 }
 
 /// Reverses the order of each gradient's stops, moving the color at the start of the ramp to the end and vice versa.
-#[node_macro::node(category("Gradient"), icon("NodeGradientReverse"))]
+#[node_macro::node(category("Gradient"), keywords("Gradient Flip", "Gradient Mirror"), icon("NodeGradientReverse"))]
 fn gradient_reverse(
 	_: impl Ctx,
 	/// The gradient to flip end for end, mirroring its stop positions and midpoints. Stepped ramps and fixed hue directions don't come out as exact mirror images.
@@ -2168,7 +2196,7 @@ fn gradient_reverse(
 /// Shifts every stop along each gradient's ramp, sliding the colors within the gradient without moving the gradient itself.
 ///
 /// The fraction is measured against the whole ramp. A cyclic gradient spins, wrapping past the end back around to the start so 1 is a full turn that lands where it began. A gradient that isn't cyclic has no loop to spin around, so its stops slide off the end and keep going, leaving the visible ramp to blend between whichever colors still span it.
-#[node_macro::node(category("Gradient"), icon("NodeGradientShift"))]
+#[node_macro::node(category("Gradient"), keywords("Gradient Offset"), icon("NodeGradientShift"))]
 fn gradient_shift(
 	_: impl Ctx,
 	/// The gradient whose stops slide along. Whether it's cyclic, set by **Gradient Cyclic**, decides if they wrap around or slide off the end.
@@ -2189,7 +2217,7 @@ fn gradient_shift(
 /// The factor multiplies every stop's distance from the pivot, so 2 spreads the ramp over twice its span while 0.5 packs it into half. A negative factor mirrors the stops across the pivot, reversing the order of the colors.
 ///
 /// The pivot is the one point that stays put, measured against the whole ramp from 0 at the start to 1 at the end.
-#[node_macro::node(category("Gradient"), icon("NodeGradientStretch"))]
+#[node_macro::node(category("Gradient"), keywords("Gradient Squeeze", "Gradient Shrink", "Gradient Resize"), icon("NodeGradientStretch"))]
 fn gradient_stretch(
 	_: impl Ctx,
 	/// The gradient whose stops are spread out or packed together. A cyclic gradient wraps stops that land outside 0 to 1 back around.
@@ -2211,7 +2239,7 @@ fn gradient_stretch(
 }
 
 /// Evaluates the color at the specified position along the gradient, given a position from 0 (left) to 1 (right). Positions beyond that range follow the gradient's `gradient_spread` attribute: Pad (default), Reflect, Repeat, or Clear. Colors between stops interpolate in the gradient's `gradient_space` color space.
-#[node_macro::node(category("Color"), icon("NodeEvaluateGradient"))]
+#[node_macro::node(category("Color"), keywords("Color Ramp", "Sample Gradient", "Gradient to Color", "Color on Gradient"), icon("NodeEvaluateGradient"))]
 fn evaluate_gradient(
 	_: impl Ctx,
 	_primary: (),
@@ -2232,7 +2260,12 @@ fn evaluate_gradient(
 /// Composes a vec2 from its X and Y components.
 ///
 /// The inverse of this node is **Vec2 to Numbers**, which decomposes a vec2 back into its X and Y components.
-#[node_macro::node(category("Math: Vec2"), icon("NodeNumbersToVec2"), name("Numbers to Vec2"))]
+#[node_macro::node(
+	category("Math: Vec2"),
+	keywords("Construct Point", "Vector2", "Coordinate", "Combine XY", "Construct Vec2"),
+	icon("NodeNumbersToVec2"),
+	name("Numbers to Vec2")
+)]
 fn numbers_to_vec2(
 	_: impl Ctx,
 	_primary: (),
@@ -2258,7 +2291,12 @@ pub struct Vec2Components {
 /// Decomposes the X and Y components of a vec2.
 ///
 /// The inverse of this node is **Numbers to Vec2**, which composes a vec2 from its X and Y components.
-#[node_macro::node(category("Math: Vec2"), icon("NodeVec2ToNumbers"), name("Vec2 to Numbers"))]
+#[node_macro::node(
+	category("Math: Vec2"),
+	keywords("Split Coordinate", "Extract XY", "Deconstruct Point", "Deconstruct Vec2", "Separate XY"),
+	icon("NodeVec2ToNumbers"),
+	name("Vec2 to Numbers")
+)]
 fn vec2_to_numbers(
 	_: impl Ctx,
 	/// The vec2 to split, such as a position, offset, or scale, when its X and Y need to be used or changed separately.
@@ -2309,7 +2347,7 @@ fn dot_product(
 /// The cross product operation (`×`) calculates the signed area of the parallelogram formed by a vec2 pair.
 ///
 /// The sign gives the rotation direction from the first vec2 to the second: positive for clockwise, negative for counterclockwise, and 0 when both are parallel, as drawn in the viewport.
-#[node_macro::node(category("Math: Vec2"), icon("NodeCrossProduct"))]
+#[node_macro::node(category("Math: Vec2"), keywords("Perp Dot", "Wedge Product", "Determinant", "Signed Area"), icon("NodeCrossProduct"))]
 fn cross_product(
 	_: impl Ctx,
 	/// The vec2 on the left-hand side of the cross product operation.
@@ -2365,7 +2403,7 @@ impl ToPosition for DAffine2 {
 }
 
 /// Calculates the angle needed for a rightward-facing object placed at the "Position From" point to turn so it points toward the "Position To" point.
-#[node_macro::node(category("Math: Vec2"), icon("NodeAngleTo"))]
+#[node_macro::node(category("Math: Vec2"), keywords("Look At", "Point At"), icon("NodeAngleTo"))]
 fn angle_to<T: ToPosition, U: ToPosition>(
 	_: impl Ctx,
 	/// The position from which the angle is measured.
@@ -2389,7 +2427,7 @@ fn angle_to<T: ToPosition, U: ToPosition>(
 }
 
 /// The magnitude operator (`‖x‖`) calculates the length of a vec2, which is the distance from the base to the tip of the arrow it represents.
-#[node_macro::node(category("Math: Vec2"), icon("NodeMagnitude"))]
+#[node_macro::node(category("Math: Vec2"), keywords("Length", "Norm"), icon("NodeMagnitude"))]
 fn magnitude(
 	_: impl Ctx,
 	/// The vec2 to measure. For a position, this is its distance from the origin, and it's never negative.
@@ -2401,7 +2439,7 @@ fn magnitude(
 }
 
 /// Measures the distance between two points, which is the length of the straight line segment connecting them.
-#[node_macro::node(category("Math: Vec2"), icon("NodeDistance"))]
+#[node_macro::node(category("Math: Vec2"), keywords("Hypotenuse", "Length", "Separation", "Point to Point"), icon("NodeDistance"))]
 fn distance(
 	_: impl Ctx,
 	/// The point the distance is measured from.
@@ -2417,7 +2455,7 @@ fn distance(
 /// Scales the input vec2 to unit length while preserving its direction. This is equivalent to dividing the input vec2 by its own magnitude.
 ///
 /// Returns 0 when the input vec2 has zero length.
-#[node_macro::node(category("Math: Vec2"), icon("NodeNormalize"))]
+#[node_macro::node(category("Math: Vec2"), keywords("Unit Vector"), icon("NodeNormalize"))]
 fn normalize(
 	_: impl Ctx,
 	/// The vec2 whose direction is kept, like the difference between two points, to get a direction that can then be scaled to any length.

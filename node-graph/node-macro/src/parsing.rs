@@ -71,6 +71,7 @@ pub(crate) struct NodeFnAttributes {
 	pub(crate) category: Option<LitStr>,
 	pub(crate) display_name: Option<LitStr>,
 	pub(crate) icon: Option<LitStr>,
+	pub(crate) keywords: Vec<LitStr>,
 	pub(crate) path: Option<Path>,
 	pub(crate) inspector_string: Option<LitStr>,
 	/// whether to `#[cfg]` gate the node implementation, defaults to None
@@ -448,6 +449,7 @@ impl Parse for NodeFnAttributes {
 		let mut category = None;
 		let mut display_name = None;
 		let mut icon = None;
+		let mut keywords = Vec::new();
 		let mut path = None;
 		let mut inspector_string = None;
 		let mut cfg = None;
@@ -501,6 +503,23 @@ impl Parse for NodeFnAttributes {
 					}
 					let parsed_icon: LitStr = meta.parse_args().map_err(|_| Error::new_spanned(meta, "Expected a string for 'icon', e.g., icon(\"NodeCircle\")"))?;
 					icon = Some(parsed_icon);
+				}
+				// Other words the node catalog's search also finds this node by, like its names in other apps, ranked below a match on its name.
+				//
+				// Example usage:
+				// #[node_macro::node(..., keywords("Drop Shadow", "Glow"), ...)]
+				"keywords" => {
+					let meta = meta.require_list()?;
+					if !keywords.is_empty() {
+						return Err(Error::new_spanned(meta, "Multiple 'keywords' attributes are not allowed"));
+					}
+					let parsed_keywords = meta
+						.parse_args_with(Punctuated::<LitStr, Comma>::parse_terminated)
+						.map_err(|_| Error::new_spanned(meta, "Expected strings for 'keywords', e.g., keywords(\"Drop Shadow\", \"Glow\")"))?;
+					if parsed_keywords.is_empty() {
+						return Err(Error::new_spanned(meta, "Expected at least one string for 'keywords', e.g., keywords(\"Drop Shadow\", \"Glow\")"));
+					}
+					keywords = parsed_keywords.into_iter().collect();
 				}
 				// Override for the fully qualified path used by Graphene to identify the node implementation.
 				// If not provided, the path will be inferred from the module path and function name.
@@ -641,7 +660,7 @@ impl Parse for NodeFnAttributes {
 						indoc!(
 							r#"
 							Unsupported attribute in `node`.
-							Supported attributes are 'category', 'name', 'icon', 'path', 'skip_impl', 'inspector', 'cfg', 'memoize', 'footprint_invariant', 'forwards_input', 'adapter', 'inject_scope', 'placeholder', 'no_partial', 'transient', and 'version'.
+							Supported attributes are 'category', 'name', 'icon', 'keywords', 'path', 'skip_impl', 'inspector', 'cfg', 'memoize', 'footprint_invariant', 'forwards_input', 'adapter', 'inject_scope', 'placeholder', 'no_partial', 'transient', and 'version'.
 							Example usage:
 							#[node_macro::node(..., name("Test Node"), ...)]
 							"#
@@ -679,6 +698,7 @@ impl Parse for NodeFnAttributes {
 			category,
 			display_name,
 			icon,
+			keywords,
 			path,
 			inspector_string,
 			cfg,
@@ -1810,6 +1830,33 @@ mod tests {
 
 		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), version(0)), input).unwrap_err().to_string();
 		assert!(error_message.contains("Versions start at 1"));
+	}
+
+	#[test]
+	fn test_keywords() {
+		let input = quote!(
+			fn add(a: f64, b: f64) -> f64 {
+				a + b
+			}
+		);
+
+		let without_keywords = parse_node_fn(quote!(category("Math: Arithmetic")), input.clone()).unwrap();
+		assert!(without_keywords.attributes.keywords.is_empty());
+
+		let with_keywords = parse_node_fn(quote!(category("Math: Arithmetic"), keywords("Sum", "Plus Sign")), input.clone()).unwrap();
+		let keywords: Vec<String> = with_keywords.attributes.keywords.iter().map(LitStr::value).collect();
+		assert_eq!(keywords, ["Sum", "Plus Sign"]);
+
+		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), keywords()), input.clone()).unwrap_err().to_string();
+		assert!(error_message.contains("Expected at least one string for 'keywords'"));
+
+		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), keywords("Sum"), keywords("Plus")), input.clone())
+			.unwrap_err()
+			.to_string();
+		assert!(error_message.contains("Multiple 'keywords' attributes are not allowed"));
+
+		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), keywords(Sum)), input).unwrap_err().to_string();
+		assert!(error_message.contains("Expected strings for 'keywords'"));
 	}
 
 	#[test]

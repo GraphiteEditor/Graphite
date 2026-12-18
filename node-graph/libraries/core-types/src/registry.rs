@@ -12,6 +12,8 @@ pub struct NodeMetadata {
 	pub display_name: &'static str,
 	pub category: &'static str,
 	pub icon: Option<&'static str>,
+	/// Other words the node catalog's search also finds the node by, from `#[node(keywords(...))]`.
+	pub keywords: &'static [&'static str],
 	pub fields: Vec<FieldMetadata>,
 	pub description: &'static str,
 	pub inspector: Option<&'static str>,

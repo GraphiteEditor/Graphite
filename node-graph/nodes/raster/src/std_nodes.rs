@@ -43,7 +43,12 @@ fn image(
 }
 
 /// Generates customizable procedural noise patterns.
-#[node_macro::node(category("Raster"), icon("NodeNoisePattern"), version(3))]
+#[node_macro::node(
+	category("Raster"),
+	keywords("Fractal Noise", "Cellular Noise", "Worley Noise", "Clouds", "Voronoi Noise", "Coherent Noise", "Perlin Noise", "Simplex Noise"),
+	icon("NodeNoisePattern"),
+	version(3)
+)]
 #[allow(clippy::too_many_arguments)]
 fn noise_pattern(
 	_: impl Ctx,
@@ -122,7 +127,7 @@ fn noise_pattern(
 }
 
 /// Generates a Mandelbrot-style fractal filling the plane, as brightness for a 'Gradient Map' node to color. The origin is the complex plane's, where the Mandelbrot set's main body lies just left of it.
-#[node_macro::node(category("Raster"), icon("NodeMandelbrot"), version(3))]
+#[node_macro::node(category("Raster"), keywords("Fractal", "Julia Set"), icon("NodeMandelbrot"), version(3))]
 #[allow(clippy::too_many_arguments)]
 fn mandelbrot(
 	_: impl Ctx,

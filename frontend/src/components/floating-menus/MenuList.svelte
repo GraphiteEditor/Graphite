@@ -833,6 +833,7 @@
 			{#each currentEntries(section, virtualScrollingEntryHeight, virtualScrollingStartIndex, virtualScrollingEndIndex) as entry, entryIndex (entryIndex + startIndex)}
 				{@const searchResult = searchResultsByValue.get(entry.value)}
 				{@const breadcrumb = searchResult?.breadcrumb || []}
+				{@const keyword = searchResult?.keyword}
 				<LayoutRow
 					class="row"
 					classes={{
@@ -890,7 +891,12 @@
 						{/if}
 					</TextLabel>
 
-					{#if entry.tooltipShortcut?.shortcut.length}
+					<!-- A search result found by a keyword shows it dimmed, in the place of a shortcut or annotation -->
+					{#if keyword}
+						<TextLabel class="entry-annotation">
+							{#each searchMatchRuns(keyword, searchResult?.keywordMatches || []) as run, runIndex (runIndex)}<span class:search-match={run.matched}>{run.text}</span>{/each}
+						</TextLabel>
+					{:else if entry.tooltipShortcut?.shortcut.length}
 						<ShortcutLabel shortcut={entry.tooltipShortcut} />
 					{:else if entry.annotation}
 						<TextLabel class="entry-annotation">{entry.annotation}</TextLabel>
@@ -898,7 +904,7 @@
 
 					{#if entry.children?.length}
 						<IconLabel class="submenu-arrow" icon="DropdownArrow" />
-					{:else if !entry.annotation || entry.tooltipShortcut?.shortcut.length}
+					{:else if !keyword && (!entry.annotation || entry.tooltipShortcut?.shortcut.length)}
 						<div class="no-submenu-arrow"></div>
 					{/if}
 
@@ -1006,7 +1012,11 @@
 					color: var(--color-8-uppergray);
 				}
 
-				// The letters a search matched in a result's label
+				&.active .entry-annotation {
+					color: var(--color-5-dullgray);
+				}
+
+				// The letters a search matched in a result's label or keyword
 				.search-match {
 					font-weight: 700;
 				}

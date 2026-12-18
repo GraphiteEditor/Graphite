@@ -26,7 +26,11 @@ pub(crate) fn adjust<T>(item: Item<T>, adjustment: Adjustment) -> Item<T> {
 }
 
 /// Turns each color into the gray of matching brightness, with that brightness measured by the chosen method. Alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeDesaturate"))]
+#[node_macro::node(
+	category("Raster: Adjustment"),
+	keywords("RGB to BW", "Luminance", "Grayscale", "Black & White", "Monochrome", "Remove Color", "Lightness", "Luma"),
+	icon("NodeDesaturate")
+)]
 fn desaturate<T>(
 	_: impl Ctx,
 	/// The content to desaturate.
@@ -39,7 +43,7 @@ fn desaturate<T>(
 }
 
 /// Brightens or darkens the midtones by raising each color channel's linear-light value to a power, keeping pure black and white in place. Alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeGammaCorrection"))]
+#[node_macro::node(category("Raster: Adjustment"), keywords("Linear Light", "Gamma Curve", "Response Curve"), icon("NodeGammaCorrection"))]
 fn gamma_correction<T>(
 	_: impl Ctx,
 	/// The content to gamma-correct.
@@ -64,7 +68,7 @@ fn gamma_correction<T>(
 }
 
 /// Raises the opacity of translucent parts toward fully opaque while keeping their colors, which can reveal the color hidden in fully transparent pixels, often black.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeMakeOpaque"), version(2))]
+#[node_macro::node(category("Raster: Adjustment"), keywords("Set Alpha", "RGBA to RGB", "Remove Alpha"), icon("NodeMakeOpaque"), version(2))]
 fn make_opaque<T>(
 	_: impl Ctx,
 	/// The content to make opaque.
@@ -88,7 +92,7 @@ fn make_opaque<T>(
 // https://geraldbakker.nl/psnumbers/brightness-contrast.html
 //
 // TODO: A Lab-only mode once Graphite supports the CIE Lab color space.
-/// Lightens or darkens colors and widens or narrows the spread between light and dark tones, compatible with Photoshop's Brightness/Contrast. Alpha is left untouched.
+/// Lightens or darkens colors and widens or narrows the spread between light and dark tones. Alpha is left untouched.
 #[node_macro::node(name("Brightness/Contrast"), category("Raster: Adjustment"), icon("NodeBrightnessContrast"), inspector("brightness_contrast_inspector"))]
 fn brightness_contrast<T>(
 	_: impl Ctx,
@@ -105,7 +109,7 @@ fn brightness_contrast<T>(
 	#[range]
 	#[hard(-100..100)]
 	contrast: Item<f64>,
-	/// Whether to use the legacy algorithm of older Photoshop versions, which shifts and stretches every value in a straight line and clips the extremes, instead of curves that keep black and white in place.
+	/// Whether to use the legacy algorithm, which shifts and stretches every value in a straight line and clips the extremes, instead of curves that keep black and white in place.
 	use_classic: Item<bool>,
 	/// The level, on a scale of 0 to 255, that Classic contrast stretches tones away from or squeezes them toward. Has no effect unless Use Classic is on.
 	#[range]
@@ -144,10 +148,10 @@ pub enum AdjustmentChannel {
 //
 // Some further analysis available at:
 // https://geraldbakker.nl/psnumbers/levels.html
-/// Remaps tones by choosing which input levels become black, white, and the middle point, and which output levels those land on, compatible with Photoshop's Levels.
+/// Remaps tones by choosing which input levels become black, white, and the middle point, and which output levels those land on.
 ///
 /// Each color channel's own settings apply first, then the RGB settings shared by all three, while alpha has separate settings of its own.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeLevels"), inspector("levels_inspector"))]
+#[node_macro::node(category("Raster: Adjustment"), keywords("Shadows", "Midtones", "Highlights"), icon("NodeLevels"), inspector("levels_inspector"))]
 fn levels<T>(
 	_: impl Ctx,
 	/// The content to remap the tones of.
@@ -345,10 +349,10 @@ fn levels<T>(
 // Each curve is any number of (x, y) points on 0..1 joined by a natural cubic spline held flat beyond the outermost
 // points, and the per-channel curves apply before the composite one, like Levels. The value between those two stages
 // stays exact rather than rounding through an 8-bit table, which can leave results a level away from 8-bit pipelines.
-/// Remaps tones through freely shaped curves, one shared by the color channels and one for each of red, green, blue, and alpha, compatible with Photoshop's Curves.
+/// Remaps tones through freely shaped curves, one shared by the color channels and one for each of red, green, blue, and alpha.
 ///
 /// Each color channel passes through its own curve first and then the shared one, while alpha passes only through its own.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeCurves"), inspector("transfer_curves_inspector"))]
+#[node_macro::node(category("Raster: Adjustment"), keywords("RGB Curves"), icon("NodeCurves"), inspector("transfer_curves_inspector"))]
 fn curves<T: Send>(
 	_: impl Ctx,
 	/// The content to remap the tones of.
@@ -406,8 +410,14 @@ fn points_to_transfer_curve(
 // Algorithm from:
 // https://stackoverflow.com/a/55233732/775283
 // Works the same for gamma and linear color
-/// Converts colors to grayscale with control over how light each hue turns out, like black and white film shot through a colored lens filter, compatible with Photoshop's Black & White. The gray can also be tinted with a color.
-#[node_macro::node(name("Black & White"), category("Raster: Adjustment"), icon("NodeBlackAndWhite"), inspector("black_and_white_inspector"))]
+/// Converts colors to grayscale with control over how light each hue turns out, like black and white film shot through a colored lens filter. The gray can also be tinted with a color.
+#[node_macro::node(
+	name("Black & White"),
+	category("Raster: Adjustment"),
+	keywords("RGB to BW", "Grayscale", "Monochrome", "Desaturate", "Remove Color", "Sepia", "Cyanotype"),
+	icon("NodeBlackAndWhite"),
+	inspector("black_and_white_inspector")
+)]
 fn black_and_white<T>(
 	_: impl Ctx,
 	/// The content to convert to grayscale.
@@ -489,8 +499,14 @@ pub enum HueSaturationRange {
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=0%20%3D%20Use%20other.-,Hue/Saturation,-Hue/Saturation%20settings
 //
 // TODO: Residuals in 8-bit PSD interop: the byte-hue colorize table, the colorize lightness slider (up to 2.5 levels), and the range edges (a few tenths of a degree)
-/// Turns hues and changes how vivid and light colors are, either for all colors or for chosen ranges of hues, compatible with Photoshop's Hue/Saturation. Colorize instead recolors everything with one hue while keeping its lightness. Alpha is left untouched.
-#[node_macro::node(name("Hue/Saturation"), category("Raster: Adjustment"), icon("NodeHueSaturation"), inspector("hue_saturation_inspector"))]
+/// Turns hues and changes how vivid and light colors are, either for all colors or for chosen ranges of hues. Colorize instead recolors everything with one hue while keeping its lightness. Alpha is left untouched.
+#[node_macro::node(
+	name("Hue/Saturation"),
+	category("Raster: Adjustment"),
+	keywords("Hue Correct", "Hue Shift", "HSL", "Hue/Saturation/Lightness", "Lightness"),
+	icon("NodeHueSaturation"),
+	inspector("hue_saturation_inspector")
+)]
 fn hue_saturation<T>(
 	_: impl Ctx,
 	/// The content to adjust.
@@ -877,8 +893,8 @@ fn hue_saturation<T>(
 
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27%20%3D%20Color%20Lookup-,%27nvrt%27%20%3D%20Invert,-%27post%27%20%3D%20Posterize
-/// Flips every color to its opposite, turning dark into light and each hue into its complement, compatible with Photoshop's Invert. The flip works on gamma-encoded values, so middle gray stays put, and alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeInvert"))]
+/// Flips every color to its opposite, turning dark into light and each hue into its complement. The flip works on gamma-encoded values, so middle gray stays put, and alpha is left untouched.
+#[node_macro::node(category("Raster: Adjustment"), keywords("Invert Color", "Invert RGB", "Negative"), icon("NodeInvert"))]
 fn invert<T>(
 	_: impl Ctx,
 	/// The content to invert.
@@ -890,8 +906,8 @@ fn invert<T>(
 
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=post%27%20%3D%20Posterize-,%27thrs%27%20%3D%20Threshold,-%27grdm%27%20%3D%20Gradient
-/// Turns each color pure white or pure black depending on whether its brightness, measured as Rec. 601 luma, falls within a range, compatible with Photoshop's Threshold. Alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeThreshold"), inspector("threshold_inspector"))]
+/// Turns each color pure white or pure black depending on whether its brightness, measured as Rec. 601 luma, falls within a range. Alpha is left untouched.
+#[node_macro::node(category("Raster: Adjustment"), keywords("Cutoff"), icon("NodeThreshold"), inspector("threshold_inspector"))]
 fn threshold<T>(
 	_: impl Ctx,
 	/// The content to split into black and white.
@@ -932,10 +948,10 @@ fn threshold<T>(
 // TODO: - Linear lerps the interval's stop colors by the fraction of p. Smooth is a cubic Hermite over the stop index with tangent
 // TODO:   `(c[i + 1] - c[i - 1]) / 2`, the end stops repeated past the ends, so two stops give `0.5 p + 1.5 p^2 - p^3`.
 // TODO: - The ramp is `(1 - s) * linear + s * smooth` for smoothness s, clamped per interval to its two stop colors.
-/// Recolors each pixel with the color found at its brightness along a gradient, so the darkest tones take the gradient's start color and the lightest take its end color, compatible with Photoshop's Gradient Map.
+/// Recolors each pixel with the color found at its brightness along a gradient, so the darkest tones take the gradient's start color and the lightest take its end color.
 ///
 /// Alpha is kept, while the gradient's own transparency is ignored.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeGradientMap"))]
+#[node_macro::node(category("Raster: Adjustment"), keywords("Color Ramp", "Duotone"), icon("NodeGradientMap"))]
 fn gradient_map<T: Send>(
 	_: impl Ctx,
 	/// The content to recolor.
@@ -959,8 +975,8 @@ fn gradient_map<T: Send>(
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27-,vibA%27%20%3D%20Vibrance,-%27hue%20%27%20%3D%20Old
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=Vibrance%20(Photoshop%20CS3)
-/// Boosts or mutes color intensity with the most effect on dull colors, sparing already vivid ones and skin tones, compatible with Photoshop's Vibrance. Saturation changes every color evenly instead. Alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeVibrance"), inspector("vibrance_inspector"))]
+/// Boosts or mutes color intensity with the most effect on dull colors, sparing already vivid ones and skin tones. Saturation changes every color evenly instead. Alpha is left untouched.
+#[node_macro::node(category("Raster: Adjustment"), keywords("Saturation", "Desaturate"), icon("NodeVibrance"), inspector("vibrance_inspector"))]
 fn vibrance<T>(
 	_: impl Ctx,
 	/// The content to adjust.
@@ -1013,7 +1029,7 @@ pub enum RedGreenBlueAlpha {
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=Lab%20color%20only-,Channel%20Mixer,-Key%20is%20%27mixr
 //
 // TODO: CMYK source channels once Graphite supports the CMYK color space.
-/// Rebuilds each color channel from a mix of percentages of the red, green, and blue channels, compatible with Photoshop's Channel Mixer. It can swap channels, correct color casts, or make a custom grayscale with Monochrome. Alpha is left untouched.
+/// Rebuilds each color channel from a mix of percentages of the red, green, and blue channels. It can swap channels, correct color casts, or make a custom grayscale with Monochrome. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeChannelMixer"), inspector("channel_mixer_inspector"))]
 fn channel_mixer<T>(
 	_: impl Ctx,
@@ -1184,7 +1200,7 @@ pub enum SelectiveColorChoice {
 //
 // Algorithm based on:
 // https://blog.pkh.me/p/22-understanding-selective-coloring-in-adobe-photoshop.html
-/// Adds or removes cyan, magenta, yellow, and black ink in chosen groups of colors, as if adjusting a print's inks, compatible with Photoshop's Selective Color. Each color is affected by the groups it belongs to, more strongly the better it fits them. Alpha is left untouched.
+/// Adds or removes cyan, magenta, yellow, and black ink in chosen groups of colors, as if adjusting a print's inks. Each color is affected by the groups it belongs to, more strongly the better it fits them. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeSelectiveColor"), inspector("selective_color_inspector"))]
 fn selective_color<T>(
 	_: impl Ctx,
@@ -1446,8 +1462,12 @@ fn selective_color<T>(
 
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=nvrt%27%20%3D%20Invert-,%27post%27%20%3D%20Posterize,-%27thrs%27%20%3D%20Threshold
-/// Reduces each color channel to a few evenly spaced levels, giving flat bands of color like a screen print, compatible with Photoshop's Posterize. Alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodePosterize"))]
+/// Reduces each color channel to a few evenly spaced levels, giving flat bands of color like a screen print. Alpha is left untouched.
+#[node_macro::node(
+	category("Raster: Adjustment"),
+	keywords("Quantize", "Reduce Colors", "Compress Colors", "Color Bands", "Color Banding"),
+	icon("NodePosterize")
+)]
 fn posterize<T>(
 	_: impl Ctx,
 	/// The content to posterize.
@@ -1467,8 +1487,8 @@ fn posterize<T>(
 //
 // The exposure, offset, and gamma operations follow:
 // https://geraldbakker.nl/psnumbers/exposure.html
-/// Brightens or darkens colors in linear light like changing a camera's exposure, then offsets and gamma-corrects the result, compatible with Photoshop's Exposure. Alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeExposure"), inspector("exposure_inspector"))]
+/// Brightens or darkens colors in linear light like changing a camera's exposure, then offsets and gamma-corrects the result. Alpha is left untouched.
+#[node_macro::node(category("Raster: Adjustment"), keywords("Brightness", "Brighten", "Darken"), icon("NodeExposure"), inspector("exposure_inspector"))]
 fn exposure<T>(
 	_: impl Ctx,
 	/// The content to adjust.
@@ -1515,7 +1535,7 @@ pub enum TonalRange {
 //
 // Every channel is a Levels curve whose black point, white point, and two-decimal gamma are derived from
 // the nine sliders, see `color_balance_curve` in the adjustment kernels.
-/// Shifts the color cast of the shadows, midtones, and highlights separately along the cyan-red, magenta-green, and yellow-blue axes, compatible with Photoshop's Color Balance. Alpha is left untouched.
+/// Shifts the color cast of the shadows, midtones, and highlights separately along the cyan-red, magenta-green, and yellow-blue axes. Alpha is left untouched.
 #[node_macro::node(category("Raster: Adjustment"), icon("NodeColorBalance"), inspector("color_balance_inspector"))]
 fn color_balance<T>(
 	_: impl Ctx,
@@ -1605,8 +1625,8 @@ fn color_balance<T>(
 // Aims for interoperable compatibility with:
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=%27phfl%27%20%3D%20Photo%20Filter
 // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#:~:text=of%20the%20file.-,Photo%20Filter,-Key%20is%20%27phfl
-/// Tints colors as if photographed through a colored lens filter, compatible with Photoshop's Photo Filter. The filtering happens in linear light for a natural look, and alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodePhotoFilter"))]
+/// Tints colors as if photographed through a colored lens filter. The filtering happens in linear light for a natural look, and alpha is left untouched.
+#[node_macro::node(category("Raster: Adjustment"), keywords("Tint"), icon("NodePhotoFilter"))]
 fn photo_filter<T>(
 	_: impl Ctx,
 	/// The content to filter.
@@ -1642,7 +1662,7 @@ fn photo_filter<T>(
 // TODO: Support dither, which needs the pixel position that a per-color adjustment never sees.
 // TODO: Verify the tetrahedral interpolation, which is unconfirmed against other implementations.
 /// Remaps colors through a LUT (lookup table) file, such as a color grade exported from a photo or video editor. With no file chosen, the content passes through unchanged. Alpha is left untouched.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodeColorLookup"))]
+#[node_macro::node(category("Raster: Adjustment"), keywords("LUT", "Lookup Table"), icon("NodeColorLookup"))]
 fn color_lookup<T: Send>(
 	_: impl Ctx,
 	/// The image whose colors are remapped by the LUT (lookup table).

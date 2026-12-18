@@ -9,7 +9,7 @@ use std::cmp::{max, min};
 /// Removes atmospheric haze from a photo, restoring contrast and color to washed-out, distant areas, using the dark channel prior method.
 ///
 /// It works on the image's own pixels, so the scale of the areas it judges depends on the image's resolution.
-#[node_macro::node(category("Raster: Filter"), icon("NodeDehaze"), memoize)]
+#[node_macro::node(category("Raster: Filter"), keywords("Remove Haze"), icon("NodeDehaze"), memoize)]
 fn dehaze(
 	_: impl Ctx,
 	/// The hazy photo to clear up. Its transparency is kept.

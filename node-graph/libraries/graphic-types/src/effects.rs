@@ -796,7 +796,7 @@ pub fn outline_extents(weight: f64, align: StrokeAlign) -> (f64, f64) {
 /// What fills an outline: a solid color tinting its coverage, a gradient run across its width, or a graphic the renderers draw over the same pixels.
 pub enum OutlineFill<'a> {
 	Solid(Color),
-	/// A contour gradient, with its position following the distance across the outline's width rather than its placement (PSD's Shape Burst, for interop).
+	/// A contour gradient, with its position following the distance across the outline's width rather than its placement.
 	ContourGradient(GlowFill),
 	Drawn(&'a Graphic),
 }

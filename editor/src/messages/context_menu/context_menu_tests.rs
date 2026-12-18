@@ -1,5 +1,6 @@
 use crate::messages::context_menu::ContextMenuArea;
 use crate::messages::input_mapper::utility_types::pointer::MouseKeys;
+use crate::messages::layout::utility_types::menu_search;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::context_menus::{context_menu_sections, node_catalog_menu};
 use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, ContextMenuInformation};
@@ -297,6 +298,17 @@ fn node_catalog_tags_nodes_by_input_type() {
 		given.sort();
 		assert_eq!(sorted, given, "{} repeats a tag", entry.label);
 	}
+}
+
+#[test]
+fn node_catalog_finds_merge_by_its_keyword() {
+	let catalog = node_catalog_menu(|_| Message::NoOp);
+	let results = menu_search::search_menu_entries(&catalog, "layer");
+
+	let merge = results.iter().find(|result| result.value_path.last().map(String::as_str) == Some("NETWORK:Merge"));
+	let merge = merge.unwrap_or_else(|| panic!("Merge should be found by its keyword: {results:?}"));
+	assert_eq!(merge.keyword.as_deref(), Some("Layer"));
+	assert_eq!(merge.keyword_matches, vec![0, 1, 2, 3, 4]);
 }
 
 #[tokio::test]
