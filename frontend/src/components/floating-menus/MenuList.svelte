@@ -61,6 +61,8 @@
 	export let monospace = false;
 	export let scrollableY = false;
 	export let virtualScrolling = false;
+	// Whether the menu only widens while open, rather than narrowing to fit a search's narrower results, as a virtual scrolling menu always does
+	export let widthOnlyGrows = false;
 	// Whether to measure the menu's width for its spawner to size itself by
 	export let measuresNaturalWidth = false;
 	// Whether the highlight moves to each new active entry given while the menu is open
@@ -81,6 +83,8 @@
 	export let slidesToFit = false;
 	// How far inside the window's edges the menu and its submenus stay
 	export let windowEdgeMargin = 0;
+	// The tallest the menu and its submenus grow before they scroll, where the window leaves more room
+	export let maxHeight: number | undefined = undefined;
 	// The widget whose menu this is, which the backend finds the entries of to search, so a menu without one can't be searched
 	export let layoutTarget: LayoutTarget | undefined = undefined;
 	export let widgetId: bigint | undefined = undefined;
@@ -153,8 +157,8 @@
 		// The top-level menu handles the keys and the pointer for its submenus
 		if (!submenu) listenWhileOpen(open);
 
-		// For virtual scrolling menus, observe width changes so the menu only grows and never shrinks while open
-		if (open && virtualScrolling) {
+		// Observe width changes so the menu only grows while open
+		if (open && (virtualScrolling || widthOnlyGrows)) {
 			startMenuWidthObserver();
 		} else if (resizeObserver) {
 			resizeObserver.disconnect();
@@ -811,6 +815,7 @@
 	scrollableY={scrollableY && virtualScrollingEntryHeight === 0}
 	{strayCloses}
 	{slidesToFit}
+	{maxHeight}
 	bind:this={self}
 >
 	{#if search.length > 0 || initialSearch !== undefined}
@@ -909,6 +914,7 @@
 							{layoutTarget}
 							{widgetId}
 							{windowEdgeMargin}
+							{maxHeight}
 							{minWidth}
 							{drawIcon}
 							{monospace}
