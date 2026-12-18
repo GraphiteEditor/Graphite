@@ -492,10 +492,15 @@ impl App {
 		self.dispatch_queued_runtime = false;
 		self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::Input(message));
 
+		// An idle open slot means this input starts a frame, so release the editor's held back updates right away
+		let starts_frame = self.slot_pacing.as_ref().is_some_and(|pacing| pacing.slot_open && pacing.gather.is_none());
+		if starts_frame {
+			self.dispatch_animation_frame();
+		}
+
 		let (sent_ui, queued_runtime) = (self.dispatch_sent_ui, self.dispatch_queued_runtime);
 		if let Some(pacing) = &mut self.slot_pacing
-			&& pacing.slot_open
-			&& pacing.gather.is_none()
+			&& starts_frame
 			&& (sent_ui || queued_runtime)
 		{
 			pacing.gather = Some(Gather {
@@ -518,8 +523,18 @@ impl App {
 			ui: Awaiting::Slot(slot),
 		});
 
+		// The editor's frame starts with the slot, so the overlays and rulers it held back render in this present
+		self.dispatch_animation_frame();
 		let _ = self.runtime_command_sender.send(RuntimeCommand::Slot(slot));
 		self.ui.send(UiCommand::Presented(slot));
+	}
+
+	fn dispatch_animation_frame(&mut self) {
+		if let Some(pacing) = &mut self.slot_pacing {
+			pacing.last_animation_frame = Instant::now();
+		}
+		let timestamp = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+		self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::AnimationFrame { timestamp });
 	}
 
 	/// Presents once a frame slot is open and the frames being gathered have arrived or their deadline has passed.
@@ -609,6 +624,9 @@ impl App {
 			AppEvent::UiInitialized => {
 				self.ui_initialized = Some(Instant::now());
 				self.ui_frame_received = false;
+				if self.slot_pacing.is_some() {
+					self.ui.send(UiCommand::HostDrivesAnimationFrames);
+				}
 				for message in self.ui_startup_buffer.drain(..) {
 					self.ui.send(UiCommand::Message(message));
 				}
@@ -738,6 +756,7 @@ impl ApplicationHandler for App {
 				slot: 0,
 				gather: None,
 				last_present: Instant::now(),
+				last_animation_frame: Instant::now(),
 			});
 		}
 		self.render_state = Some(render_state);
@@ -902,6 +921,11 @@ impl ApplicationHandler for App {
 		{
 			window.request_redraw();
 		}
+
+		// Frame slots only open after presents, so keep animations ticking while nothing is being presented
+		if self.slot_pacing.as_ref().is_some_and(|pacing| pacing.last_animation_frame.elapsed() > Duration::from_millis(20)) {
+			self.dispatch_animation_frame();
+		}
 	}
 
 	fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -931,6 +955,7 @@ struct SlotPacing {
 	slot: u64,
 	gather: Option<Gather>,
 	last_present: Instant,
+	last_animation_frame: Instant,
 }
 
 /// How long a present waits for the frames it gathers, leaving the rest of a 60 Hz frame for compositing and presenting before the next vblank.

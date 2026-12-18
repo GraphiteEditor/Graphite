@@ -32,6 +32,7 @@ pub(crate) enum UiCommand {
 	ScaleChanged(f64),
 	Refresh,
 	Presented(u64),
+	HostDrivesAnimationFrames,
 	Message(Vec<FrontendMessage>),
 }
 

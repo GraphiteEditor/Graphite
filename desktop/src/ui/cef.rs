@@ -47,7 +47,7 @@ impl UiBackend for Ui {
 			UiCommand::Resized { width, height } => cef::UiCommand::Resized { width, height },
 			UiCommand::ScaleChanged(scale) => cef::UiCommand::ScaleChanged(scale),
 			UiCommand::Refresh => cef::UiCommand::Refresh,
-			UiCommand::Presented(_) => return,
+			UiCommand::Presented(_) | UiCommand::HostDrivesAnimationFrames => return,
 			UiCommand::Message(messages) => {
 				let Some(bytes) = encode_frontend_messages(messages) else {
 					tracing::error!("Failed to serialize frontend messages");

@@ -144,6 +144,7 @@ pub enum UiCommand {
 	Refresh,
 	Message(Vec<FrontendMessage>),
 	Presented(u64),
+	HostDrivesAnimationFrames,
 }
 
 #[derive(Debug)]

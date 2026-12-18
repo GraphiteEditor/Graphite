@@ -22,6 +22,7 @@ impl UiBackend for Ui {
 			UiCommand::ScaleChanged(scale) => egui::UiCommand::ScaleChanged(scale),
 			UiCommand::Refresh => egui::UiCommand::Refresh,
 			UiCommand::Presented(slot) => egui::UiCommand::Presented(slot),
+			UiCommand::HostDrivesAnimationFrames => egui::UiCommand::HostDrivesAnimationFrames,
 			UiCommand::Message(messages) => egui::UiCommand::Message(messages),
 		});
 	}

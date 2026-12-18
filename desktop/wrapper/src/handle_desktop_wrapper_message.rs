@@ -11,6 +11,15 @@ pub(super) fn handle_desktop_wrapper_message(dispatcher: &mut DesktopWrapperMess
 		DesktopWrapperMessage::Wake => {
 			dispatcher.queue_editor_message(EditorMessage::Wake);
 		}
+		DesktopWrapperMessage::AnimationFrame { timestamp } => {
+			dispatcher.queue_editor_message(EditorMessage::Batched {
+				messages: Box::new([
+					InputPreprocessorMessage::CurrentTime { timestamp }.into(),
+					AnimationMessage::IncrementFrameCounter.into(),
+					BroadcastMessage::TriggerEvent(EventMessage::AnimationFrame).into(),
+				]),
+			});
+		}
 		DesktopWrapperMessage::Input(message) => {
 			dispatcher.queue_editor_message(EditorMessage::InputPreprocessor(message));
 		}

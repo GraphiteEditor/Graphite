@@ -77,6 +77,7 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	let mut initialized = false;
 	let start = Instant::now();
 	let mut next_animation_frame = start;
+	let mut host_drives_animation_frames = false;
 	let mut next_auto_save = start + AUTO_SAVE_INTERVAL;
 	let mut latest_cursor = None;
 
@@ -85,7 +86,8 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 	}
 
 	loop {
-		let wake = [ui_repaint_at, pacing.deadline()].into_iter().flatten().fold(next_animation_frame.min(next_auto_save), Instant::min);
+		let next_tick = if host_drives_animation_frames { next_auto_save } else { next_animation_frame.min(next_auto_save) };
+		let wake = [ui_repaint_at, pacing.deadline()].into_iter().flatten().fold(next_tick, Instant::min);
 
 		let first = match commands.recv_timeout(wake.saturating_duration_since(Instant::now())) {
 			Ok(command) => Some(command),
@@ -134,11 +136,12 @@ pub(crate) fn run(device: &wgpu::Device, queue: wgpu_sync::Queue, commands: &Rec
 					ui_repaint = true;
 				}
 				UiCommand::Presented(slot) => pacing.shown(slot),
+				UiCommand::HostDrivesAnimationFrames => host_drives_animation_frames = true,
 			}
 		}
 
 		let now = Instant::now();
-		if now >= next_animation_frame {
+		if !host_drives_animation_frames && now >= next_animation_frame {
 			next_animation_frame = now + ANIMATION_FRAME_INTERVAL;
 			editor.commands.push(
 				EditorCommand::AnimationFrame {
