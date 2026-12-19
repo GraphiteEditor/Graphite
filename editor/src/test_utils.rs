@@ -675,9 +675,7 @@ pub fn capture_logged_errors<T>(operation: impl FnOnce() -> T) -> (T, Vec<String
 struct BlockingSpawner;
 impl Spawn for BlockingSpawner {
 	fn spawn(&self, mut task: Task) {
-		if drive(&mut task, &Arc::new(WakeFlag(AtomicBool::new(true)))).is_pending() {
-			log::debug!("Dropping a test task that waits on something outside it");
-		}
+		let _ = drive(&mut task, &Arc::new(WakeFlag(AtomicBool::new(true))));
 	}
 }
 
