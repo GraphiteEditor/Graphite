@@ -6,6 +6,12 @@ import path from "path";
 
 // Titles become commit subjects, which longer ones overflow in most history views. GitHub's appended PR number isn't counted.
 export const MAX_TITLE_LENGTH = 72;
+// Suggestions may be as long as the current title up to this, so fixing an error doesn't require shortening a long title
+const MAX_SUGGESTION_LENGTH = 100;
+
+export function suggestionLengthLimit(title: string): number {
+	return Math.min(Math.max(title.length, MAX_TITLE_LENGTH), MAX_SUGGESTION_LENGTH);
+}
 
 // Problems the review may find in a title, each shown in the comment exactly as written here, since it can't add wording of its own.
 // Errors break hard rules and fail the check when a suggested title fixes them, while warnings never fail it.
@@ -180,14 +186,15 @@ export function sanitizeIssues(issues: unknown, title: string, suggestions: stri
 	return [...sanitized.values()].filter((issue) => issue.excerpt || !issuesWithExcerpts.some(({ code }) => code === issue.code));
 }
 
-// Keeps up to three suggested titles that each read as one plain headline within the length limit, without links or mentions
+// Keeps up to three suggested titles that each read as one plain headline within the length limit for the current title, without links or mentions
 export function sanitizeSuggestions(suggestions: unknown, currentTitle?: string): string[] {
 	if (!Array.isArray(suggestions)) return [];
 
+	const lengthLimit = currentTitle === undefined ? MAX_SUGGESTION_LENGTH : suggestionLengthLimit(currentTitle);
 	const cleaned = suggestions
 		.filter((suggestion): suggestion is string => typeof suggestion === "string")
 		.map(cleanText)
-		.filter((suggestion) => suggestion.length >= 10 && suggestion.length <= MAX_TITLE_LENGTH)
+		.filter((suggestion) => suggestion.length >= 10 && suggestion.length <= lengthLimit)
 		.filter((suggestion) => /^[\p{Lu}'"]/u.test(suggestion) && !/[.!?]\s+\p{Lu}/u.test(suggestion) && !/:\/\/|www\.|@/i.test(suggestion))
 		.filter((suggestion) => !/^[^\s:]+: /.test(suggestion) || ALLOWED_PREFIX.test(suggestion))
 		.filter((suggestion) => suggestion !== currentTitle?.trim());
