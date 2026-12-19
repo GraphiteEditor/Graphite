@@ -601,16 +601,18 @@ impl NodeGraphExecutor {
 						continue;
 					};
 
-					// Only from the active document's own renders, and before their thumbnails arrive, since the runtime dropped these before rendering them
-					if execution_context.document_id == document_id {
-						document.layers_in_view.forget_thumbnails(&dropped_thumbnails, responses);
+					// A late frame of another document mustn't land on this one
+					if execution_context.document_id != document_id {
+						continue;
 					}
+					// Before their thumbnails arrive, since the runtime dropped these before rendering them
+					document.layers_in_view.forget_thumbnails(&dropped_thumbnails, responses);
 
 					// TODO: Eventually remove this document upgrade code
 					// Gradient-migration measurement runs only read back the fill's evaluated geometry; they never render to the artwork.
 					// Apply only to the active document's in-progress migration, dropping responses left over from a document switch.
 					if let Some(bake_target) = execution_context.measure_fill {
-						if execution_context.document_id == document_id && self.gradient_migration.as_ref().is_some_and(|migration| migration.document_id == document_id) {
+						if self.gradient_migration.as_ref().is_some_and(|migration| migration.document_id == document_id) {
 							let measured = observations.remove(&ObservationKey::FillMeasurement);
 							let inspect_result = matches!(result, ExecutionResult::Value(_) | ExecutionResult::Partial(_) | ExecutionResult::Fallback(..))
 								.then_some(measured)
@@ -727,12 +729,7 @@ impl NodeGraphExecutor {
 					// Thumbnails reach the frontend only for the layers it shows in view
 					for response in existing_responses {
 						match LayersInView::thumbnail_layer(&response) {
-							Some(layer) => {
-								// A render finishing after a switch to another document has thumbnails of the previous one's layers
-								if execution_context.document_id == document_id {
-									document.layers_in_view.receive_thumbnail(layer, response, responses);
-								}
-							}
+							Some(layer) => document.layers_in_view.receive_thumbnail(layer, response, responses),
 							None => responses.add(response),
 						}
 					}
@@ -1495,5 +1492,19 @@ mod test {
 			let node = node_graph_layer.upstream_node_id_from_protonode(Input::NODE_IDENTIFIER)?;
 			self.grab_protonode_input::<Input, Output>(&[node], runtime)
 		}
+	}
+
+	#[tokio::test]
+	async fn a_late_render_of_another_document_leaves_the_active_one_alone() {
+		let mut editor = test_prelude::EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_rect(0., 0., 100., 100.).await;
+
+		editor.render_without_applying().await;
+		let mut responses = editor.dispatch(PortfolioMessage::NewDocumentWithName { name: "Second".into() });
+		responses.extend(editor.dispatch(Message::Wake));
+
+		let status_updates = responses.iter().filter(|message| matches!(message, FrontendMessage::UpdateRenderStatus { .. })).count();
+		assert_eq!(status_updates, 0, "the first document's render reported its status for the second");
 	}
 }

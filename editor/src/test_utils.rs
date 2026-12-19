@@ -168,6 +168,19 @@ impl EditorTestUtils {
 		Ok(instrumented)
 	}
 
+	/// Renders the active document without applying the result, which the next [`Message::Wake`] does.
+	pub async fn render_without_applying(&mut self) {
+		let portfolio = &mut self.portfolio_message_handler_mut();
+		let document_id = portfolio.active_document_id.unwrap();
+		let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
+		let document = documents.get_mut(&document_id).unwrap();
+		executor
+			.submit_current_node_graph_evaluation(document, document_id, UVec2::ONE, 1., Default::default(), DVec2::ZERO, None)
+			.unwrap();
+		self.runtime.update();
+		self.runtime.run().await;
+	}
+
 	fn check_node_graph_errors(&self) {
 		let document = self.active_document();
 		if !document.graph_view_overlay_open {
