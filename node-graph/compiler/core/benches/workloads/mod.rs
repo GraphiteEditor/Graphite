@@ -39,7 +39,7 @@ fn concrete(name: &str) -> TypeHandle {
 	TypeHandle::concrete(name)
 }
 
-fn item(element: &str) -> TypeHandle {
+pub fn item(element: &str) -> TypeHandle {
 	TypeHandle::item(concrete(element))
 }
 
@@ -56,7 +56,7 @@ fn signature(identifier: &str, inputs: Vec<TypeHandle>, output: TypeHandle) -> S
 	}
 }
 
-fn value(ty: TypeHandle, content: u64) -> InputDescription {
+pub fn value(ty: TypeHandle, content: u64) -> InputDescription {
 	InputDescription::Value(ValueDescription {
 		ty,
 		hash: ContentHash([content, 0]),
