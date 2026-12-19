@@ -4,7 +4,7 @@ use crate::consts::{LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP};
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{BLEND_PATH_INPUT_INDEX, DefinitionIdentifier, resolve_proto_node_type};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
-use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, NodeNetworkInterface, OutputConnector};
+use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, LayerPosition, NodeNetworkInterface, OutputConnector};
 use crate::messages::portfolio::document::utility_types::nodes::CollapsedLayers;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::graph_modification_utils::{get_clip_mode, new_background_layer};
@@ -12,10 +12,12 @@ use glam::{DAffine2, DVec2, IVec2};
 use graph_craft::document::value::TaggedValue;
 use graph_craft::document::{NodeId, NodeInput};
 use graph_craft::list;
+use graphene_std::blending_nodes::masks::mask;
 use graphene_std::renderer::convert_usvg_path::convert_usvg_path;
 use graphene_std::text::{Font, TypesettingConfig};
 use graphene_std::vector::style::{Gradient, GradientForm, GradientSettings, GradientSpace, GradientSpread, GradientStop, Stroke, StrokeAlign, StrokeCap, StrokeJoin};
-use graphene_std::{Artboard, Color};
+use graphene_std::{Artboard, Color, MaskMode};
+use kurbo::{Rect, Shape};
 
 #[derive(ExtractField)]
 pub struct GraphOperationMessageContext<'a> {
@@ -548,7 +550,7 @@ impl MessageHandler<GraphOperationMessage, GraphOperationMessageContext<'_>> for
 
 				// Pass identity so each leaf layer receives only its SVG-native transform from `abs_transform`.
 				// The placement offset is then applied once to the root group layer below.
-				import_usvg_node(&mut modify_inputs, &usvg::Node::Group(Box::new(tree.root().clone())), id, parent, insert_index, &gradient_info);
+				import_usvg_root(&mut modify_inputs, tree.root(), id, parent, insert_index, &gradient_info);
 
 				// After import, `layer_node` is set to the root group. Apply the placement transform to it
 				// (skipped automatically when identity, so file-open with content at origin creates no Transform node).
@@ -779,7 +781,7 @@ fn parse_hex_stop_color(hex: &str, opacity: f32) -> Option<Color> {
 /// interact with any existing layers in the parent stack. All descendant layers use a lightweight
 /// O(n) import path that skips collision detection and instead calculates positions directly from
 /// the known tree structure.
-fn import_usvg_node(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, id: NodeId, parent: LayerNodeIdentifier, insert_index: usize, gradient_info: &SvgGradientInfo) {
+fn import_usvg_root(modify_inputs: &mut ModifyInputsContext, group: &usvg::Group, id: NodeId, parent: LayerNodeIdentifier, insert_index: usize, gradient_info: &SvgGradientInfo) {
 	let layer = modify_inputs.create_layer(id);
 
 	modify_inputs.network_interface.move_layer_to_stack(layer, parent, insert_index, &[]);
@@ -788,98 +790,128 @@ fn import_usvg_node(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 		modify_inputs.network_interface.shift_node(&upstream_layer.to_node(), IVec2::new(0, STACK_VERTICAL_GAP), &[]);
 	}
 
-	match node {
-		usvg::Node::Group(group) => {
-			// Collect child extents for O(n) position calculation
-			let mut child_extents_svg_order: Vec<u32> = Vec::new();
-			let mut group_extents_map: HashMap<LayerNodeIdentifier, Vec<u32>> = HashMap::new();
+	// The SVG tree and its mask branches can be wired without per-node cycle checks or layout passes.
+	modify_inputs.import = true;
+	import_usvg_group(modify_inputs, group, layer, gradient_info);
+	modify_inputs.import = false;
+	modify_inputs.layer_node = Some(layer);
+	modify_inputs.network_interface.load_structure();
+	modify_inputs.network_interface.make_room_below(&[layer.to_node()], &[]);
+}
 
-			// Enable import mode: skips expensive is_acyclic checks and per-node cache invalidation
-			// during wiring since we're building a known tree structure where cycles are impossible
-			modify_inputs.import = true;
+/// Imports a group and returns how far its layers extend below it, in graph grid units.
+fn import_usvg_group(modify_inputs: &mut ModifyInputsContext, group: &usvg::Group, layer: LayerNodeIdentifier, gradient_info: &SvgGradientInfo) -> u32 {
+	let mut children = Vec::new();
+	for child in group.children() {
+		let child_layer = modify_inputs.create_layer(NodeId::new());
+		modify_inputs.network_interface.move_layer_to_stack_for_import(child_layer, layer, 0, &[]);
+		let extent = import_usvg_child(modify_inputs, child, child_layer, gradient_info);
+		children.push((child_layer, extent));
+	}
 
-			for child in group.children() {
-				let extent = import_usvg_node_inner(modify_inputs, child, NodeId::new(), layer, 0, gradient_info, &mut group_extents_map);
-				child_extents_svg_order.push(extent);
-			}
+	// The stack is in reverse SVG order. Each sibling needs room for the subtree above it.
+	let gap = STACK_VERTICAL_GAP as u32;
+	let mut extent = 0;
+	let mut previous_extent = None;
+	for (child, child_extent) in children.into_iter().rev() {
+		let position = match previous_extent {
+			Some(above) => LayerPosition::stacked(above + gap),
+			None => LayerPosition::Relative(IVec2::new(-LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP)),
+		};
+		modify_inputs.network_interface.set_layer_position_for_import(&child.to_node(), position, &[]);
+		extent += child_extent + if previous_extent.is_some() { 2 * gap } else { gap };
+		previous_extent = Some(child_extent);
+	}
 
-			modify_inputs.import = false;
-			modify_inputs.layer_node = Some(layer);
+	let opacity = group.opacity().get() as f64;
+	if group.mask().is_some() || opacity != 1. {
+		let into_group = resolve_proto_node_type(graphene_std::graphic::into_group::IDENTIFIER).expect("Into Group node");
+		let into_group_id = NodeId::new();
+		modify_inputs.network_interface.insert_node(into_group_id, into_group.default_node_template(), &[]);
+		modify_inputs.network_interface.move_node_to_chain_start(&into_group_id, layer, &[], true);
+	}
 
-			// Rebuild the layer tree once now that all wiring is complete
-			modify_inputs.network_interface.load_structure();
+	for svg_mask in std::iter::successors(group.mask(), |mask| mask.mask()) {
+		let transform = usvg_transform(group.abs_transform());
+		let source = modify_inputs.create_layer(NodeId::new());
+		modify_inputs.network_interface.set_display_name(&source.to_node(), "SVG Mask".into(), &[]);
 
-			// Set positions for all imported descendants in a single O(n) pass
-			set_import_child_positions(modify_inputs.network_interface, layer, &child_extents_svg_order, &group_extents_map);
-
-			// The layers below the imported group make room for its content, which it was inserted without
-			modify_inputs.network_interface.make_room_below(&[layer.to_node()], &[]);
+		let source_extent = import_usvg_group(modify_inputs, svg_mask.root(), source, gradient_info);
+		if svg_mask.root().children().is_empty() {
+			// A transparent mask hides the artwork. An empty Mask input passes it through.
+			insert_svg_mask_rect(modify_inputs, source, svg_mask.rect(), Color::TRANSPARENT);
 		}
+		// usvg resolves the mask in the masked group's coordinate space.
+		modify_inputs.layer_node = Some(source);
+		modify_inputs.transform_set(transform, TransformIn::Local, true);
+
+		let mode = match svg_mask.kind() {
+			usvg::MaskType::Alpha => MaskMode::Alpha,
+			usvg::MaskType::Luminance => MaskMode::LuminanceSvg,
+		};
+		connect_svg_mask(modify_inputs, layer, source, mode, extent + gap);
+		extent += source_extent + gap;
+
+		let region = svg_mask.rect().to_rect();
+		let drawn = svg_mask.root().layer_bounding_box().to_rect();
+		if region.intersect(&drawn) != Some(drawn) {
+			let boundary = modify_inputs.create_layer(NodeId::new());
+			modify_inputs.network_interface.set_display_name(&boundary.to_node(), "SVG Mask Region".into(), &[]);
+			insert_svg_mask_rect(modify_inputs, boundary, svg_mask.rect(), Color::WHITE);
+			modify_inputs.transform_set(transform, TransformIn::Local, true);
+			connect_svg_mask(modify_inputs, layer, boundary, MaskMode::Alpha, extent + gap);
+			extent += gap;
+		}
+	}
+
+	modify_inputs.layer_node = Some(layer);
+	if opacity != 1. {
+		modify_inputs.opacity_set(opacity);
+	}
+	extent
+}
+
+fn import_usvg_child(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, layer: LayerNodeIdentifier, gradient_info: &SvgGradientInfo) -> u32 {
+	modify_inputs.layer_node = Some(layer);
+	match node {
+		usvg::Node::Group(group) => import_usvg_group(modify_inputs, group, layer, gradient_info),
 		usvg::Node::Path(path) => {
 			import_usvg_path(modify_inputs, node, path, layer, gradient_info);
+			0
 		}
 		usvg::Node::Image(_image) => {
 			warn!("Skip image");
+			0
 		}
 		usvg::Node::Text(text) => {
 			let font = Font::new(graphene_std::consts::DEFAULT_FONT_FAMILY.to_string(), graphene_std::consts::DEFAULT_FONT_STYLE.to_string());
 			modify_inputs.insert_text(text.chunks().iter().map(|chunk| chunk.text()).collect(), font, TypesettingConfig::default(), layer);
 			modify_inputs.fill_color_set(Some(Color::BLACK));
+			0
 		}
 	}
 }
 
-/// Recursively import a usvg node as a descendant of the root import layer.
-/// Uses lightweight wiring (no push/collision) and returns the subtree extent for position calculation.
-///
-/// The subtree extent represents the additional vertical grid units that this node's descendants
-/// occupy below the node's position. This is used to calculate correct y_offsets between siblings.
-fn import_usvg_node_inner(
-	modify_inputs: &mut ModifyInputsContext,
-	node: &usvg::Node,
-	id: NodeId,
-	parent: LayerNodeIdentifier,
-	insert_index: usize,
-	gradient_info: &SvgGradientInfo,
-	group_extents_map: &mut HashMap<LayerNodeIdentifier, Vec<u32>>,
-) -> u32 {
-	let layer = modify_inputs.create_layer(id);
-	modify_inputs.network_interface.move_layer_to_stack_for_import(layer, parent, insert_index, &[]);
+fn connect_svg_mask(modify_inputs: &mut ModifyInputsContext, layer: LayerNodeIdentifier, source: LayerNodeIdentifier, mode: MaskMode, offset: u32) {
+	let node_id = NodeId::new();
+	let node = resolve_proto_node_type(mask::IDENTIFIER)
+		.expect("Mask node")
+		.node_template_input_override([None, None, Some(NodeInput::value(TaggedValue::MaskMode(mode), false))]);
+	modify_inputs.network_interface.insert_node(node_id, node, &[]);
+	modify_inputs.network_interface.move_node_to_chain_start(&node_id, layer, &[], true);
+	modify_inputs
+		.network_interface
+		.set_input_for_import(&InputConnector::node(node_id, mask::MaskInput), NodeInput::node(source.to_node(), 0), &[]);
+	modify_inputs
+		.network_interface
+		.set_layer_position_for_import(&source.to_node(), LayerPosition::Relative(IVec2::new(-LAYER_INDENT_OFFSET, offset as i32)), &[]);
+}
+
+fn insert_svg_mask_rect(modify_inputs: &mut ModifyInputsContext, layer: LayerNodeIdentifier, rect: usvg::NonZeroRect, color: Color) {
+	let path = Rect::new(rect.left() as f64, rect.top() as f64, rect.right() as f64, rect.bottom() as f64).to_path(0.);
 	modify_inputs.layer_node = Some(layer);
-
-	match node {
-		usvg::Node::Group(group) => {
-			let mut child_extents: Vec<u32> = Vec::new();
-			for child in group.children() {
-				let extent = import_usvg_node_inner(modify_inputs, child, NodeId::new(), layer, 0, gradient_info, group_extents_map);
-				child_extents.push(extent);
-			}
-			modify_inputs.layer_node = Some(layer);
-
-			let n = child_extents.len();
-			let total_extent = if n == 0 {
-				0
-			} else {
-				(2 * STACK_VERTICAL_GAP as u32) * n as u32 - STACK_VERTICAL_GAP as u32 + child_extents.iter().sum::<u32>()
-			};
-			group_extents_map.insert(layer, child_extents);
-			total_extent
-		}
-		usvg::Node::Path(path) => {
-			import_usvg_path(modify_inputs, node, path, layer, gradient_info);
-			0
-		}
-		usvg::Node::Image(_image) => {
-			warn!("Skip image");
-			0
-		}
-		usvg::Node::Text(text) => {
-			let font = Font::new(graphene_std::consts::DEFAULT_FONT_FAMILY.to_string(), graphene_std::consts::DEFAULT_FONT_STYLE.to_string());
-			modify_inputs.insert_text(text.chunks().iter().map(|chunk| chunk.text()).collect(), font, TypesettingConfig::default(), layer);
-			modify_inputs.fill_color_set(Some(Color::BLACK));
-			0
-		}
-	}
+	modify_inputs.insert_vector(path, layer, false, true, false);
+	modify_inputs.fill_color_set(Some(color));
 }
 
 fn insert_brush_strokes_chain(network_interface: &mut NodeNetworkInterface, layer: LayerNodeIdentifier, strokes_node_id: NodeId, color: Color, diameter: f64, hardness: f64, flow: f64) {
@@ -917,47 +949,6 @@ fn import_usvg_path(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, 
 	}
 	if let Some(stroke) = path.stroke() {
 		apply_usvg_stroke(stroke, modify_inputs, node_transform);
-	}
-}
-
-/// Set correct positions for all imported layers in a single top-down O(n) pass.
-///
-/// For each group's child stack:
-/// - The top-of-stack child (last SVG child) sits `(-LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP)` from its parent, so it moves with the parent.
-/// - All other children get `LayerPosition::stacked(y_offset)` where `y_offset` accounts for the subtree extent of the sibling above them in the stack, ensuring no overlap.
-fn set_import_child_positions(network_interface: &mut NodeNetworkInterface, group: LayerNodeIdentifier, child_extents_svg_order: &[u32], group_extents_map: &HashMap<LayerNodeIdentifier, Vec<u32>>) {
-	use crate::messages::portfolio::document::utility_types::network_interface::LayerPosition;
-
-	let layer_children: Vec<_> = group.children(network_interface.document_metadata()).collect();
-	let n = child_extents_svg_order.len();
-
-	if n == 0 || layer_children.is_empty() {
-		return;
-	}
-
-	// Children in the layer tree are in stack order (top to bottom), which is the REVERSE of SVG order.
-	// SVG order:   [s_0,     s_1,     ..., s_{n-1}] with extents [e_0, e_1, ..., e_{n-1}]
-	// Stack order: [s_{n-1}, s_{n-2}, ..., s_0    ] (top to bottom)
-	//
-	// For stack child at index i:
-	//   - SVG index = n - 1 - i
-	//   - Previous stack sibling's SVG index = n - i
-	//   - y_offset = extent_of_previous_sibling + STACK_VERTICAL_GAP
-
-	for (i, child_layer) in layer_children.iter().enumerate() {
-		if i == 0 {
-			let below_the_group = IVec2::new(-LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP);
-			network_interface.set_layer_position_for_import(&child_layer.to_node(), LayerPosition::Relative(below_the_group), &[]);
-		} else {
-			let prev_sibling_svg_index = n - i;
-			let y_offset = child_extents_svg_order[prev_sibling_svg_index] + STACK_VERTICAL_GAP as u32;
-			network_interface.set_layer_position_for_import(&child_layer.to_node(), LayerPosition::stacked(y_offset), &[]);
-		}
-
-		// Recurse into group children to set their descendants' positions
-		if let Some(grandchild_extents) = group_extents_map.get(child_layer) {
-			set_import_child_positions(network_interface, *child_layer, grandchild_extents, group_extents_map);
-		}
 	}
 }
 
@@ -1062,6 +1053,65 @@ fn apply_usvg_fill(fill: &usvg::Fill, modify_inputs: &mut ModifyInputsContext, g
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[tokio::test]
+	async fn editable_svg_import_keeps_alpha_and_luminance_masks() {
+		use crate::test_utils::test_prelude::*;
+		use graphene_std::Graphic;
+		use graphene_std::graphic::extend;
+		use graphene_std::list::{Item, List};
+		use graphene_std::renderer::{Render, RenderParams, SvgRender};
+
+		for (mask_type, expected_mode) in [("alpha", MaskMode::Alpha), ("luminance", MaskMode::LuminanceSvg)] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			let svg = format!(
+				r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="160">
+					<defs>
+						<mask id="window" mask-type="{mask_type}" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+							<circle cx="64" cy="64" r="48" fill="white"/>
+						</mask>
+					</defs>
+					<g transform="translate(20 10)" mask="url(#window)">
+						<rect width="128" height="128" fill="#2563eb"/>
+					</g>
+				</svg>"##
+			);
+			editor
+				.handle_message(GraphOperationMessage::NewSvg {
+					id: NodeId::new(),
+					svg,
+					transform: DAffine2::IDENTITY,
+					parent: LayerNodeIdentifier::ROOT_PARENT,
+					insert_index: 0,
+					center: false,
+				})
+				.await;
+			let graph = editor.eval_graph_until_finished().await.expect("the imported graph should evaluate");
+			let mut modes = graph.grab_all_input::<mask::ModeInput, Item<MaskMode>>(&editor.runtime);
+			assert_eq!(modes.next().map(Item::into_element), Some(expected_mode));
+			assert!(modes.next().is_none(), "only the circle should be needed as the mask");
+			let source = graph
+				.grab_all_input::<mask::MaskInput, List<Graphic>>(&editor.runtime)
+				.next()
+				.expect("the mask geometry should be connected");
+			assert!(!source.is_empty());
+			assert!(
+				graph.grab_all_input::<extend::NewInput, Item<Graphic>>(&editor.runtime).any(|content| {
+					let mut render = SvgRender::new();
+					content.element().render_svg(
+						&mut render,
+						&RenderParams {
+							for_export: true,
+							..Default::default()
+						},
+					);
+					render.svg_defs.contains("<mask ")
+				}),
+				"the imported artwork should render with a mask"
+			);
+		}
+	}
 
 	#[tokio::test]
 	async fn stroke_order_set_reorders_the_fill_and_stroke_nodes() {
