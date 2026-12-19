@@ -34,6 +34,7 @@ members = [
 	"node-graph/libraries/graphene-hash",
 	"node-graph/libraries/*",
 	"node-graph/nodes/*",
+	"node-graph/compiler/*",
 	"node-graph/graph-craft",
 	"node-graph/graph-ui",
 	"node-graph/graph-ui/icons",
@@ -120,6 +121,8 @@ graph-craft = { path = "node-graph/graph-craft" }
 graph-ui = { path = "node-graph/graph-ui" }
 graph-ui-icons = { path = "node-graph/graph-ui/icons" }
 graph-ui-types = { path = "node-graph/graph-ui/types" }
+graphene-compiler = { path = "node-graph/compiler/core" }
+graphene-compiler-interface = { path = "node-graph/compiler/interface" }
 document-format = { path = "document/format" }
 document-graph-storage = { path = "document/graph-storage", default-features = false }
 document-container = { path = "document/container" }
@@ -243,6 +246,7 @@ glam = { version = "0.34", default-features = false, features = [
 ] }
 base64 = "0.23"
 blake3 = "1.5"
+siphasher = "1.0"
 mmap-io = { version = "1.0", features = ["hugepages"] }
 image = { version = "0.25", default-features = false, features = [
 	"png",
@@ -319,6 +323,13 @@ node-macro = { opt-level = 2 }
 [profile.release]
 lto = "thin"
 debug = true
+
+# Optimized like release but without LTO, for quick local benchmark builds: `cargo bench --profile fast-bench`
+[profile.fast-bench]
+inherits = "release"
+lto = false
+debug = false
+incremental = true
 
 [patch.crates-io]
 rfd = { git = "https://github.com/timon-schelling/rfd.git", branch = "graphite" } # TODO: Remove this once https://github.com/PolyMeilex/rfd/pull/317 is merged and released
