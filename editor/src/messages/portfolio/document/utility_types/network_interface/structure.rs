@@ -71,74 +71,25 @@ impl NodeNetworkInterface {
 		// Only load structure if there is a root node
 		let Some(root_node) = self.root_node(&[]) else { return };
 
-		let Some(first_root_layer) = self
-			.upstream_flow_back_from_nodes(vec![root_node.node_id], &[], FlowType::PrimaryFlow)
-			.find_map(|node_id| if self.is_layer(&node_id, &[]) { Some(LayerNodeIdentifier::new(node_id, self)) } else { None })
-		else {
-			return;
-		};
-		// Should refer to output node
-		let mut awaiting_horizontal_flow = vec![(first_root_layer.to_node(), first_root_layer)];
-		let mut awaiting_primary_flow = vec![];
-
-		while let Some((horizontal_root_node_id, mut parent_layer_node)) = awaiting_horizontal_flow.pop() {
-			let horizontal_flow_iter = self.upstream_flow_back_from_nodes(vec![horizontal_root_node_id], &[], FlowType::HorizontalFlow);
+		let mut awaiting_stacks = vec![(root_node.node_id, LayerNodeIdentifier::ROOT_PARENT)];
+		while let Some((stack_node_id, parent_layer_node)) = awaiting_stacks.pop() {
 			let mut children = Vec::new();
-
-			// Special handling for the root layer, since it should not be skipped
-			if horizontal_root_node_id == first_root_layer.to_node() {
-				for current_node_id in horizontal_flow_iter {
-					if self.is_layer(&current_node_id, &[]) {
-						let current_layer_node = LayerNodeIdentifier::new(current_node_id, self);
-						if !self.document_metadata.structure.contains_key(&current_layer_node) {
-							if current_node_id == first_root_layer.to_node() {
-								awaiting_primary_flow.push((current_node_id, LayerNodeIdentifier::ROOT_PARENT));
-								children.push((LayerNodeIdentifier::ROOT_PARENT, current_layer_node));
-							} else {
-								awaiting_primary_flow.push((current_node_id, parent_layer_node));
-								children.push((parent_layer_node, current_layer_node));
-							}
-							parent_layer_node = current_layer_node;
-						}
-					}
+			for current_node_id in self.upstream_flow_back_from_nodes(vec![stack_node_id], &[], FlowType::PrimaryFlow) {
+				if !self.is_layer(&current_node_id, &[]) {
+					continue;
 				}
-			} else {
-				// Skip the horizontal_root_node_id node
-				for current_node_id in horizontal_flow_iter.skip(1) {
-					if self.is_layer(&current_node_id, &[]) {
-						let current_layer_node = LayerNodeIdentifier::new(current_node_id, self);
-						if !self.document_metadata.structure.contains_key(&current_layer_node) {
-							awaiting_primary_flow.push((current_node_id, parent_layer_node));
-							children.push((parent_layer_node, current_layer_node));
-							parent_layer_node = current_layer_node;
-						}
-					}
+				let current_layer_node = LayerNodeIdentifier::new(current_node_id, self);
+				if self.document_metadata.structure.contains_key(&current_layer_node) || children.contains(&current_layer_node) {
+					continue;
+				}
+				children.push(current_layer_node);
+				let content = InputConnector::node_at_index(current_node_id, LAYER_SECONDARY_INPUT_INDEX);
+				if let Some(content_node_id) = self.upstream_output_connector(&content, &[]).and_then(|output| output.node_id()) {
+					awaiting_stacks.push((content_node_id, current_layer_node));
 				}
 			}
-
-			for (parent, child) in children {
-				parent.push_child(&mut self.document_metadata, child);
-			}
-
-			while let Some((primary_root_node_id, parent_layer_node)) = awaiting_primary_flow.pop() {
-				let primary_flow_iter = self.upstream_flow_back_from_nodes(vec![primary_root_node_id], &[], FlowType::PrimaryFlow);
-				// Skip the primary_root_node_id node
-				let mut children = Vec::new();
-				for current_node_id in primary_flow_iter.skip(1) {
-					if self.is_layer(&current_node_id, &[]) {
-						// Create a new layer for the top of each stack, and add it as a child to the previous parent
-						let current_layer_node = LayerNodeIdentifier::new(current_node_id, self);
-						if !self.document_metadata.structure.contains_key(&current_layer_node) {
-							children.push(current_layer_node);
-
-							// The layer nodes for the horizontal flow is itself
-							awaiting_horizontal_flow.push((current_node_id, current_layer_node));
-						}
-					}
-				}
-				for child in children {
-					parent_layer_node.push_child(&mut self.document_metadata, child);
-				}
+			for child in children {
+				parent_layer_node.push_child(&mut self.document_metadata, child);
 			}
 		}
 

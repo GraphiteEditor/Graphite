@@ -767,6 +767,53 @@ fn extend<T: Send + Clone>(
 	base
 }
 
+#[node_macro::node(category(""), memoize)]
+fn variadic_extend<T: Send + Clone>(
+	_: impl Ctx,
+	#[implementations(
+		List<String>,
+		List<bool>,
+		List<f64>,
+		List<i64>,
+		List<DVec2>,
+		List<DAffine2>,
+		List<Vector>,
+		List<Graphic>,
+		List<Raster<CPU>>,
+		List<Raster<GPU>>,
+		List<Color>,
+		List<Gradient>,
+		List<Generator>,
+		List<Artboard>,
+		List<Stroke>,
+	)]
+	new: List<T>,
+	#[expose]
+	#[implementations(
+		List<String>,
+		List<bool>,
+		List<f64>,
+		List<i64>,
+		List<DVec2>,
+		List<DAffine2>,
+		List<Vector>,
+		List<Graphic>,
+		List<Raster<CPU>>,
+		List<Raster<GPU>>,
+		List<Color>,
+		List<Gradient>,
+		List<Generator>,
+		List<Artboard>,
+		List<Stroke>,
+	)]
+	base: List<T>,
+) -> List<T> {
+	let mut base = base;
+	base.extend(new);
+
+	base
+}
+
 // TODO: Eventually remove this document upgrade code
 /// Performs an obsolete function as part of a migration from an older document format.
 /// Users are advised to delete this node and replace it with a new one.
@@ -1298,5 +1345,12 @@ mod test {
 		let gradient = colors_to_gradient((), embed_colors(colors));
 		let expected = Gradient::from(vec![Color::WHITE, Color::RED.with_alpha(0.5)]);
 		assert_eq!(gradient.element(), &expected, "the inverted black should become a white stop, and the half-opaque red a half-alpha one");
+	}
+
+	#[test]
+	fn variadic_extend_puts_its_primary_input_after_its_second_input() {
+		let joined = variadic_extend((), list_of([3.]), list_of([1., 2.]));
+
+		assert_eq!(elements(&joined), [1., 2., 3.]);
 	}
 }

@@ -99,7 +99,8 @@ impl Iterator for FlowIter<'_> {
 				} else {
 					0
 				};
-				let take = if self.flow_type == FlowType::UpstreamFlow { u32::MAX as usize } else { 1 };
+				let variadic = matches!(&document_node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::graphic::variadic_extend::IDENTIFIER);
+				let take = if self.flow_type == FlowType::UpstreamFlow || variadic { u32::MAX as usize } else { 1 };
 				let inputs = document_node.inputs.iter().skip(skip).take(take);
 
 				let node_ids = inputs.filter_map(|input| match input {
@@ -108,7 +109,11 @@ impl Iterator for FlowIter<'_> {
 					_ => None,
 				});
 
-				self.stack.extend(node_ids);
+				if variadic {
+					self.stack.extend(node_ids.rev());
+				} else {
+					self.stack.extend(node_ids);
+				}
 
 				return Some(node_id);
 			}

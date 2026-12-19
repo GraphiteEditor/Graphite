@@ -439,7 +439,7 @@ impl NodeNetworkInterface {
 
 	pub(crate) fn layout_graph(&self, network_path: &[NodeId]) -> Option<(LaidOutNodes, Graph)> {
 		let network = self.nested_network(network_path)?;
-		let node_ids: Vec<NodeId> = network.nodes.keys().copied().collect();
+		let node_ids: Vec<NodeId> = network.nodes.keys().copied().filter(|node_id| self.is_drawn(node_id, network_path)).collect();
 		let indices: HashMap<NodeId, NodeIndex> = node_ids.iter().enumerate().map(|(index, node_id)| (*node_id, NodeIndex::from(index as u32))).collect();
 
 		let (nodes, shapes) = node_ids.iter().map(|node_id| self.layout_node(node_id, network_path)).collect::<Option<(Vec<_>, Vec<_>)>>()?;
@@ -448,7 +448,13 @@ impl NodeNetworkInterface {
 			.enumerate()
 			.flat_map(|(target, node_id)| {
 				let indices = &indices;
-				network.nodes[node_id].inputs.iter().enumerate().filter_map(move |(input, node_input)| match node_input {
+				let inputs = network.nodes[node_id].inputs.iter().enumerate().flat_map(move |(input, node_input)| {
+					let hidden = node_input.as_node().filter(|source| !indices.contains_key(source));
+					let wires = hidden.into_iter().flat_map(move |_| self.input_wires(&InputConnector::node_at_index(*node_id, input), network_path));
+					let behind = wires.filter_map(move |wire| Some((input, self.input_from_connector(&wire, network_path)?)));
+					std::iter::once((input, node_input)).chain(behind)
+				});
+				inputs.filter_map(move |(input, node_input)| match node_input {
 					NodeInput::Node { node_id, output_index, .. } => Some(Wire {
 						source: *indices.get(node_id)?,
 						output: *output_index as u32,

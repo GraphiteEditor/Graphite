@@ -1,4 +1,5 @@
 use super::*;
+use graphene_std::graphic::variadic_extend;
 use std::hash::{Hash, Hasher};
 
 /// Index of the Artboard definition's Clip input, which must match the input order authored in document_node_definitions.rs.
@@ -180,6 +181,14 @@ impl NodeNetworkInterface {
 		self.query(network_path, "selected_nodes_in_nested_network", |view| Ok(view.selected_nodes()))
 	}
 
+	pub fn drawn_nodes(&self, network_path: &[NodeId]) -> Vec<NodeId> {
+		self.query(network_path, "drawn_nodes", |view| Ok(view.drawn_nodes())).unwrap_or_default()
+	}
+
+	pub fn is_drawn(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
+		self.query(network_path, "is_drawn", |view| Ok(view.is_drawn(node_id))).unwrap_or_default()
+	}
+
 	/// Runs an encapsulating-node query, staying silent for the document network which has no encapsulating node.
 	fn query_encapsulating<'a, 'p, T>(&'a self, network_path: &'p [NodeId], caller: &str, query: impl FnOnce(NetworkView<'a, 'p>) -> Result<T, NetworkError>) -> Option<T> {
 		self.query(network_path, caller, |view| match query(view) {
@@ -347,7 +356,11 @@ impl NodeNetworkInterface {
 	/// The nodes to copy or duplicate for a selection. A dot is part of a wire and can't exist on its own, so the selected dots are dropped,
 	/// and every dot on a wire between two of the kept nodes is added, selected or not, so the copies stay wired together.
 	pub fn selection_with_bridging_dots(&self, selected: Vec<NodeId>, network_path: &[NodeId]) -> Vec<NodeId> {
-		let mut kept = selected.into_iter().filter(|node_id| !self.is_redirect_dot(node_id, network_path)).collect::<Vec<_>>();
+		let mut kept = selected.into_iter().filter(|node_id| !self.is_wire_part(node_id, network_path)).collect::<Vec<_>>();
+		let inputs_of = |node_id: NodeId| (0..self.number_of_inputs(&node_id, network_path)).map(move |index| InputConnector::node_at_index(node_id, index));
+		let wires = kept.iter().copied().flat_map(inputs_of).flat_map(|input| self.input_wires(&input, network_path));
+		let carried = wires.filter_map(|wire| wire.node_id()).filter(|node_id| !kept.contains(node_id)).collect::<HashSet<_>>();
+		kept.extend(carried);
 		let Some(network) = self.nested_network(network_path) else { return kept };
 		let kept_set = kept.iter().copied().collect::<HashSet<_>>();
 
@@ -399,6 +412,9 @@ impl NodeNetworkInterface {
 	pub fn copy_nodes<'a>(&'a self, new_ids: &'a HashMap<NodeId, NodeId>, network_path: &'a [NodeId]) -> impl Iterator<Item = (NodeId, NodeTemplate)> + 'a {
 		new_ids.iter().filter_map(move |(node_id, &new)| {
 			self.create_node_template(node_id, network_path).and_then(|mut node_template| {
+				if !self.is_drawn(node_id, network_path) {
+					return Some((new, self.map_ids(node_template, node_id, new_ids, network_path)));
+				}
 				let Some(position) = self.position(node_id, network_path) else {
 					log::error!("Could not get position in copy_nodes");
 					return None;
@@ -942,6 +958,14 @@ impl NodeNetworkInterface {
 		self.query(network_path, "is_merge", |view| Ok(view.is_merge(node_id))).unwrap_or_default()
 	}
 
+	pub fn is_variadic_extend(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
+		self.query(network_path, "is_variadic_extend", |view| view.is_variadic_extend(node_id)).unwrap_or_default()
+	}
+
+	pub fn is_wire_part(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
+		self.is_redirect_dot(node_id, network_path) || self.is_variadic_extend(node_id, network_path)
+	}
+
 	/// All artboard layers that participate in the scene, excluding disconnected Artboard nodes.
 	pub fn all_artboards(&self) -> HashSet<LayerNodeIdentifier> {
 		// O(n * (nodes + wires)) since connected_to_output performs a graph walk per artboard candidate
@@ -1160,6 +1184,34 @@ impl NodeNetworkInterface {
 			NodeInput::Import { import_index, .. } => Some(OutputConnector::Import(*import_index)),
 			_ => None,
 		})
+	}
+
+	pub fn input_wires(&self, input_connector: &InputConnector, network_path: &[NodeId]) -> Vec<InputConnector> {
+		let mut wires = Vec::new();
+		let mut last = *input_connector;
+		while let Some(OutputConnector::Node { node_id, .. }) = self.upstream_output_connector(&last, network_path)
+			&& self.is_variadic_extend(&node_id, network_path)
+		{
+			wires.push(InputConnector::node(node_id, variadic_extend::BaseInput));
+			last = InputConnector::node(node_id, variadic_extend::NewInput);
+		}
+		wires.push(last);
+		wires.retain(|wire| self.upstream_output_connector(wire, network_path).is_some());
+		wires
+	}
+
+	pub fn fed_input(&self, wire: &InputConnector, network_path: &[NodeId]) -> InputConnector {
+		let reader = |node_id| self.with_outward_wires(network_path, |outward_wires| outward_wires.get(&OutputConnector::primary_output(node_id))?.first().copied())?;
+		let hidden = wire.node_id().filter(|node_id| self.is_variadic_extend(node_id, network_path));
+		hidden.and_then(reader).map_or(*wire, |reader| self.fed_input(&reader, network_path))
+	}
+
+	pub fn drawn_sources(&self, node_id: NodeId, network_path: &[NodeId]) -> Vec<NodeId> {
+		if self.is_drawn(&node_id, network_path) {
+			return vec![node_id];
+		}
+		let inputs = self.document_node(&node_id, network_path).into_iter().flat_map(|node| &node.inputs);
+		inputs.filter_map(NodeInput::as_node).flat_map(|source| self.drawn_sources(source, network_path)).collect()
 	}
 
 	/// In the network `X -> Y -> Z`, `is_node_upstream_of_another_by_primary_flow(Z, X)` returns true.
