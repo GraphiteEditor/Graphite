@@ -959,7 +959,7 @@ impl NodeNetworkInterface {
 	}
 
 	pub fn is_variadic_extend(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
-		matches!(self.implementation(node_id, network_path), Some(DocumentNodeImplementation::ProtoNode(identifier)) if *identifier == variadic_extend::IDENTIFIER)
+		self.query(network_path, "is_variadic_extend", |view| view.is_variadic_extend(node_id)).unwrap_or_default()
 	}
 
 	pub fn is_wire_part(&self, node_id: &NodeId, network_path: &[NodeId]) -> bool {
