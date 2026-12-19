@@ -20,13 +20,16 @@ pub trait DocumentLocks: Send + Sync {
 	fn claim(&self, document_id: DocumentId) -> LockFuture<bool>;
 	/// Waits until no other window holds `document_id` and takes its lock, returning whether this window holds it.
 	fn claim_when_free(&self, document_id: DocumentId) -> LockFuture<bool>;
+	/// Stops waiting for `document_id`, so the window holding it no longer counts this one as waiting.
+	fn abandon_claim(&self, document_id: DocumentId);
 	/// Lets other windows claim `document_id`.
 	fn release(&self, document_id: DocumentId);
 	/// Marks this window as open until it goes away.
 	fn hold_tab(&self) -> LockFuture<()>;
 	/// Whether another window is open. Locks that cannot tell count one as open.
 	fn other_tabs_open(&self) -> LockFuture<bool>;
-	/// Whether another window waits to take `document_id` over. A query that fails counts one as waiting.
+	/// Whether another window waits to take `document_id` over, asked by the window holding it. A query that fails
+	/// counts one as waiting.
 	fn others_waiting(&self, document_id: DocumentId) -> LockFuture<bool>;
 }
 
@@ -128,6 +131,12 @@ impl DocumentLocks for MemoryLocks {
 		})
 	}
 
+	fn abandon_claim(&self, document_id: DocumentId) {
+		if let Some(queue) = self.manager.lock().waiting.get_mut(&document_id) {
+			queue.retain(|&(waiting, _, _)| waiting != self.window);
+		}
+	}
+
 	fn release(&self, document_id: DocumentId) {
 		let waiting = self.manager.lock().release_where(self.window, |released| released == document_id);
 		waiting.into_iter().for_each(Waker::wake);
@@ -178,15 +187,20 @@ impl Future for WaitingClaim {
 			return Poll::Ready(true);
 		}
 
-		let claim = *self.claim.get_or_insert_with(|| {
-			state.next_claim += 1;
-			state.next_claim
-		});
-		let (window, document_id) = (self.window, self.document_id);
-		let queue = state.waiting.entry(document_id).or_default();
-		match queue.iter_mut().find(|(_, waiting, _)| *waiting == claim) {
-			Some((_, _, waker)) => waker.clone_from(context.waker()),
-			None => queue.push_back((window, claim, context.waker().clone())),
+		match self.claim {
+			// Gone from the line without a grant means abandoned, so it waits for good
+			Some(claim) => {
+				let queued = state.waiting.get_mut(&self.document_id).and_then(|queue| queue.iter_mut().find(|(_, waiting, _)| *waiting == claim));
+				if let Some((_, _, waker)) = queued {
+					waker.clone_from(context.waker());
+				}
+			}
+			None => {
+				state.next_claim += 1;
+				let claim = state.next_claim;
+				state.waiting.entry(self.document_id).or_default().push_back((self.window, claim, context.waker().clone()));
+				self.claim = Some(claim);
+			}
 		}
 		Poll::Pending
 	}
@@ -230,12 +244,13 @@ pub(crate) mod browser {
 	use std::collections::HashMap;
 	use wasm_bindgen::JsCast;
 	use wasm_bindgen::prelude::*;
-	use web_sys::{LockInfo, LockManager, LockManagerSnapshot, LockMode, LockOptions};
+	use web_sys::{AbortController, LockInfo, LockManager, LockManagerSnapshot, LockMode, LockOptions};
 
 	const TAB_LOCK: &str = "graphite-open-tab";
 
 	thread_local! {
 		static HELD: RefCell<HashMap<DocumentId, Function>> = RefCell::default();
+		static WAITING: RefCell<HashMap<DocumentId, AbortController>> = RefCell::default();
 	}
 
 	/// Web Locks, which the browser releases when the tab goes away.
@@ -248,6 +263,12 @@ pub(crate) mod browser {
 
 		fn claim_when_free(&self, document_id: DocumentId) -> LockFuture<bool> {
 			Box::pin(claim(document_id, false))
+		}
+
+		fn abandon_claim(&self, document_id: DocumentId) {
+			if let Some(controller) = WAITING.with_borrow_mut(|waiting| waiting.remove(&document_id)) {
+				controller.abort();
+			}
 		}
 
 		fn release(&self, document_id: DocumentId) {
@@ -306,9 +327,13 @@ pub(crate) mod browser {
 		let Some(locks) = lock_manager() else { return true };
 		let options = LockOptions::new();
 		options.set_if_available(if_available);
-		let Some(release) = request(&locks, &document_lock_name(document_id), &options).await else {
-			return false;
-		};
+		if !if_available && let Ok(controller) = AbortController::new() {
+			options.set_signal(&controller.signal());
+			WAITING.with_borrow_mut(|waiting| waiting.insert(document_id, controller));
+		}
+		let granted = request(&locks, &document_lock_name(document_id), &options).await;
+		WAITING.with_borrow_mut(|waiting| waiting.remove(&document_id));
+		let Some(release) = granted else { return false };
 		HELD.with_borrow_mut(|held| held.insert(document_id, release));
 		true
 	}

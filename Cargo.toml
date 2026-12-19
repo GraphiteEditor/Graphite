@@ -217,6 +217,8 @@ web-sys = { version = "=0.3.106", features = [
 	"LockManagerSnapshot",
 	"LockMode",
 	"LockOptions",
+	"AbortController",
+	"AbortSignal",
 	"BroadcastChannel",
 	"MessageEvent",
 ] }

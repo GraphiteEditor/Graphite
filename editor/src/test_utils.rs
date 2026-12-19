@@ -794,6 +794,10 @@ impl DocumentLocks for SteppedLocks {
 	fn others_waiting(&self, document_id: DocumentId) -> LockFuture<bool> {
 		self.0.others_waiting(document_id)
 	}
+
+	fn abandon_claim(&self, document_id: DocumentId) {
+		self.0.abandon_claim(document_id);
+	}
 }
 
 #[derive(Default)]

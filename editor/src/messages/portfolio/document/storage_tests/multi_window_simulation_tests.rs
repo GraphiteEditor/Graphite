@@ -492,3 +492,22 @@ async fn a_tab_selected_while_joining_stays_selected_when_another_document_loads
 	assert!(portfolio.documents.contains_key(&loaded));
 	assert_eq!(portfolio.active_document_id, Some(held), "the other document's load took the selection");
 }
+
+#[tokio::test]
+async fn a_document_closed_in_every_window_leaves_the_store() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	let document_id = state.documents[0].id;
+
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+
+	windows[1].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
+	settle(&mut windows);
+	windows[0].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
+	settle(&mut windows);
+	assert!(!store.list().await.unwrap().contains(&document_key(document_id)), "a tab closed earlier kept the document stored");
+}

@@ -678,6 +678,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 				if self.documents.contains_key(&document_id) {
+					// Applies what the room delivered so far, and whatever arrives later lands in the stored container
+					responses.add(SyncMessage::Poll);
 					responses.add(open_takeover_container(self.document_store.clone(), document_id));
 					return;
 				}
@@ -708,7 +710,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 				let (Some(container), Some(gdd)) = (container, gdd) else {
-					log::error!("Opening storage to join {document_id:?} failed");
+					Self::storage_error("The document open in another window could not be joined. Select its tab again to retry.".to_string(), responses);
 					return;
 				};
 				let Some(info) = self.loading_documents.get(&document_id).cloned() else { return };
@@ -1535,6 +1537,7 @@ impl PortfolioMessageHandler {
 	/// Removes the stored document unless another window has it open, which then takes it over.
 	fn close_storage(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
 		if self.written_elsewhere.remove(&document_id) {
+			self.document_store.locks().abandon_claim(document_id);
 			return;
 		}
 		let container = self.documents.get(&document_id).and_then(|document| document.container.clone());

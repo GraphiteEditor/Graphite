@@ -1,7 +1,7 @@
 //! A room among the editor windows of one origin, carried by a medium that broadcasts to every endpoint in the room.
 
 use crate::incoming::{ArrivalSource, Incoming};
-use crate::packet::{PacketError, SyncPacket};
+use crate::packet::{MAX_PACKET_BYTES, PacketError, SyncPacket};
 use crate::transport::{Transport, TransportEvent, TransportPeerId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -181,6 +181,10 @@ impl LocalChannel {
 					Recipients::AllBut(excluded) => excluded != Some(me),
 				};
 				if !addressed || !self.peers.contains(&from) {
+					return;
+				}
+				if bytes.len() > MAX_PACKET_BYTES {
+					events.push(TransportEvent::Malformed(from, PacketError::TooLarge(bytes.len())));
 					return;
 				}
 				events.push(match SyncPacket::decode(&bytes) {
