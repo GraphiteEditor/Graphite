@@ -95,15 +95,18 @@ impl EditorTestUtils {
 		editor
 	}
 
-	/// Runs the oldest queued task to completion and dispatches its result. Returns `None` when none was queued.
+	/// Runs the oldest runnable task until it finishes or waits. Returns `None` when none is runnable.
 	pub fn run_queued_task(&mut self, spawner: &QueuedSpawner) -> Option<Vec<FrontendMessage>> {
-		self.run_queued_task_at(spawner, 0)
+		let index = spawner.runnable().first().copied()?;
+		self.run_queued_task_at(spawner, index)
 	}
 
-	/// Runs the queued task at `index` to completion and dispatches its result. Returns `None` when there is no such task.
+	/// Runs the queued task at `index` until it finishes or waits. Returns `None` when there is none.
 	pub fn run_queued_task_at(&mut self, spawner: &QueuedSpawner, index: usize) -> Option<Vec<FrontendMessage>> {
-		let queued = spawner.take(index)?;
-		futures::executor::block_on(queued.task);
+		let mut queued = spawner.take(index)?;
+		if drive(&mut queued.task, &queued.woken).is_pending() {
+			spawner.put_back(index, queued);
+		}
 		Some(self.dispatch(Message::NoOp))
 	}
 
@@ -665,10 +668,25 @@ pub fn capture_logged_errors<T>(operation: impl FnOnce() -> T) -> (T, Vec<String
 	(result, errors)
 }
 
+/// Runs each task as it is spawned, dropping one that waits on something outside it.
 struct BlockingSpawner;
 impl Spawn for BlockingSpawner {
-	fn spawn(&self, task: Task) {
-		futures::executor::block_on(task);
+	fn spawn(&self, mut task: Task) {
+		let _ = drive(&mut task, &Arc::new(WakeFlag(AtomicBool::new(true))));
+	}
+}
+
+/// Polls `task` for as long as it wakes itself.
+fn drive(task: &mut Task, woken: &Arc<WakeFlag>) -> Poll<()> {
+	let waker = Waker::from(woken.clone());
+	loop {
+		woken.0.store(false, Ordering::Relaxed);
+		if task.as_mut().poll(&mut Context::from_waker(&waker)).is_ready() {
+			return Poll::Ready(());
+		}
+		if !woken.0.load(Ordering::Relaxed) {
+			return Poll::Pending;
+		}
 	}
 }
 
