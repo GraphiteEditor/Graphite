@@ -211,6 +211,18 @@ pub(super) fn copy_guest_storage(source: &MemoryBackend, destination: &AnyContai
 	Ok(())
 }
 
+/// Removes a closed document from the store once its queued writes landed, unless another window waits to take it over.
+pub(super) async fn close_stored_document(store: DocumentStoreHandle, document_id: DocumentId, container: Option<AnyContainer>) -> Message {
+	if let Some(container) = container {
+		container.flush().await;
+	}
+	if store.locks().others_waiting(document_id).await {
+		store.locks().release(document_id);
+		return Message::NoOp;
+	}
+	remove_stored_document(store, document_id).await
+}
+
 /// Waits until the window holding `document_id` lets it go, then takes it over. It may have been removed meanwhile.
 pub(super) async fn wait_for_held_document(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
 	let claimed = store.locks().claim_when_free(document_id).await;

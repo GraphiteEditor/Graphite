@@ -451,3 +451,24 @@ async fn a_join_nobody_answers_gives_up() {
 	assert!(!guest.portfolio().documents.contains_key(&document_id), "the window kept waiting for an answer");
 	assert!(guest.portfolio().document_ids().any(|id| id == document_id), "the tab is gone");
 }
+
+#[tokio::test]
+async fn closing_a_shared_document_leaves_it_to_a_window_in_its_session() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	let document_id = state.documents[0].id;
+
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	windows[0].editor.dispatch(SyncMessage::Share);
+	settle(&mut windows);
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	settle(&mut windows);
+	assert!(is_shared(&windows[1], document_id));
+
+	windows[0].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
+	settle(&mut windows);
+	assert!(store.list().await.unwrap().contains(&document_key(document_id)), "closing it in one window removed it from the store");
+	assert!(windows[1].portfolio().writes(document_id), "the window in the session did not take the document over");
+}

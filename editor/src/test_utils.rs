@@ -790,6 +790,10 @@ impl DocumentLocks for SteppedLocks {
 	fn other_tabs_open(&self) -> LockFuture<bool> {
 		self.0.other_tabs_open()
 	}
+
+	fn others_waiting(&self, document_id: DocumentId) -> LockFuture<bool> {
+		self.0.others_waiting(document_id)
+	}
 }
 
 #[derive(Default)]

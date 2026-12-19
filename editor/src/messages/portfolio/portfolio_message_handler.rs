@@ -14,8 +14,8 @@ use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
-	DocumentStoreHandle, attach_container, copy_guest_storage, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file, open_guest_storage,
-	open_takeover_container, remove_stored_document, wait_for_held_document,
+	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file,
+	open_guest_storage, open_takeover_container, remove_stored_document, wait_for_held_document,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -1530,25 +1530,13 @@ impl PortfolioMessageHandler {
 		self.written_elsewhere.contains(&document_id) || has_local_peers()
 	}
 
-	/// Removes the stored document unless another window keeps it open, which then takes it over.
+	/// Removes the stored document unless another window has it open, which then takes it over.
 	fn close_storage(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
 		if self.written_elsewhere.remove(&document_id) {
 			return;
 		}
-		if !self.open_elsewhere(document_id) {
-			responses.add(remove_stored_document(self.document_store.clone(), document_id));
-			return;
-		}
-		// Released once its queued writes landed, since the window taking over replaces the files they write
-		let store = self.document_store.clone();
 		let container = self.documents.get(&document_id).and_then(|document| document.container.clone());
-		responses.add(async move {
-			if let Some(container) = container {
-				container.flush().await;
-			}
-			store.locks().release(document_id);
-			Message::NoOp
-		});
+		responses.add(close_stored_document(self.document_store.clone(), document_id, container));
 	}
 
 	/// The resources of documents that are not loaded yet are unknown, so GC waits for every load and for a successful store listing.
