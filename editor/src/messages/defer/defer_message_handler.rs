@@ -104,7 +104,6 @@ mod tests {
 	async fn actions_deferred_without_a_document_render_nothing() {
 		let mut editor = EditorTestUtils::create();
 
-		// Deferred past the submission that finishes next, so they would stay queued for another render
 		let (_, errors) = capture_logged_errors(|| {
 			editor.dispatch(DeferMessage::SetGraphSubmissionIndex { execution_id: 10 });
 			editor.dispatch(DeferMessage::AfterGraphRun { messages: vec![deferred_dialog()] });
