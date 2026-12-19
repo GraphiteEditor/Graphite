@@ -190,11 +190,15 @@ async fn closing_a_held_tab_keeps_the_document_stored() {
 
 /// Polls every window's sessions and runs what that wakes, until nothing changes anymore.
 fn settle(windows: &mut Vec<Window>) {
-	for _ in 0..8 {
+	settle_with(windows, 0);
+}
+
+fn settle_with(windows: &mut Vec<Window>, seed: u64) {
+	for round in 0..8 {
 		for window in windows.iter_mut() {
 			window.editor.dispatch(SyncMessage::Poll);
 		}
-		run_schedule(windows, 0, None);
+		run_schedule(windows, seed.wrapping_add(round), None);
 	}
 }
 
@@ -345,4 +349,40 @@ async fn a_guest_deleting_layers_deletes_them_for_the_writer() {
 	let after = node_count(&windows[1], document_id);
 	assert!(after < before, "the guest did not delete");
 	assert_eq!(node_count(&windows[0], document_id), after, "the guest's deletion did not reach the writer");
+}
+
+#[tokio::test]
+async fn a_window_rejoining_during_a_takeover_edits_with_it() {
+	for seed in 0..32 {
+		rejoin_during_a_takeover(seed).await;
+	}
+}
+
+async fn rejoin_during_a_takeover(seed: u64) {
+	graphene_std::uuid::seed_thread_uuids(seed);
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 3);
+	let document_id = state.documents[0].id;
+
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, seed, None);
+	windows[0].editor.draw_rect(0., 0., 100., 100.).await;
+	settle_with(&mut windows, seed);
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	settle_with(&mut windows, seed);
+
+	windows.remove(0);
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	settle_with(&mut windows, seed);
+	assert!(windows[0].portfolio().writes(document_id), "seed {seed}: the first guest did not take over");
+	let before = node_count(&windows[0], document_id);
+	assert_eq!(node_count(&windows[1], document_id), before, "seed {seed}: the new guest did not sync");
+
+	windows[1].editor.handle_message(DocumentMessage::SelectAllLayers).await;
+	windows[1].editor.handle_message(DocumentMessage::DeleteSelectedLayers).await;
+	settle_with(&mut windows, seed);
+	let after = node_count(&windows[1], document_id);
+	assert!(after < before, "seed {seed}: the guest did not delete");
+	assert_eq!(node_count(&windows[0], document_id), after, "seed {seed}: the guest's deletion did not reach the writer");
 }
