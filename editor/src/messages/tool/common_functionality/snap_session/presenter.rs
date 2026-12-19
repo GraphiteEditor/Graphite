@@ -19,10 +19,19 @@ impl SnapSession {
 			self.draw_awake(target, to_viewport, overlay_context);
 		}
 
-		let Some(Shown { outcome, features, lead, .. }) = &self.shown else { return };
+		let Some(Shown {
+			outcome,
+			features,
+			lead,
+			marks_points,
+		}) = &self.shown
+		else {
+			return;
+		};
 
 		// Before a press, the point is marked where the press would place it, even with no snap to name
-		if matches!(outcome.snap, Snap::Grid | Snap::Free)
+		if *marks_points
+			&& matches!(outcome.snap, Snap::Grid | Snap::Free)
 			&& self.gesture.is_none()
 			&& let Some(&position) = features.get(*lead)
 		{
@@ -65,7 +74,7 @@ impl SnapSession {
 		// Each feature that snapped is marked, and the relationship is named at the first
 		let mut snapped_features: Vec<DVec2> = engaged.iter().map(|&(_, snapped)| to_viewport.transform_point2(snapped)).collect();
 		snapped_features.dedup_by(|a, b| a.abs_diff_eq(*b, 0.5));
-		for &position in &snapped_features {
+		for &position in snapped_features.iter().filter(|_| *marks_points) {
 			overlay_context.square(position, Some(4.), Some(COLOR_OVERLAY_BLUE), Some(COLOR_OVERLAY_BLUE));
 		}
 
@@ -148,7 +157,7 @@ fn draw_gap(span: [DVec2; 2], gap: f64, to_viewport: DAffine2, overlay_context: 
 
 /// The relationship a snap gives, in a word or two.
 fn label(kinds: &[Kind]) -> String {
-	let follows_geometry = |kind: &Kind| matches!(kind, Kind::OnCurve | Kind::OnBoxEdge | Kind::OnArtboardEdge);
+	let follows_geometry = |kind: &Kind| matches!(kind, Kind::OnCurve | Kind::OnBoxEdge | Kind::OnArtboardEdge | Kind::OnGuide);
 
 	match kinds {
 		[kind] => name(*kind).to_string(),
@@ -175,6 +184,7 @@ fn name(kind: Kind) -> &'static str {
 		Kind::OnCurve => "On Path",
 		Kind::OnBoxEdge => "On Edge",
 		Kind::OnArtboardEdge => "On Artboard Edge",
+		Kind::OnGuide => "On Guide",
 		Kind::Extension => "Extension",
 		Kind::Parallel => "Parallel",
 		Kind::RightAngle => "Right Angle",
@@ -198,6 +208,7 @@ mod tests {
 	fn a_snap_is_named_for_its_relationship() {
 		assert_eq!(label(&[Kind::Anchor]), "Anchor");
 		assert_eq!(label(&[Kind::OnCurve, Kind::OnBoxEdge]), "Intersection");
+		assert_eq!(label(&[Kind::OnGuide, Kind::OnGuide]), "Intersection");
 		assert_eq!(label(&[Kind::Alignment, Kind::Alignment]), "Aligned Both Ways");
 		assert_eq!(label(&[Kind::Extension, Kind::Extension]), "Extension");
 		assert_eq!(label(&[Kind::OnCurve, Kind::Alignment]), "On Path and Aligned");

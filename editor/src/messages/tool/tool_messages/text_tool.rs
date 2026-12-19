@@ -119,6 +119,8 @@ impl ToolEditTarget for TextTool {
 	}
 }
 
+impl ToolGuideGrabbing for TextTool {}
+
 impl ToolContextMenu for TextTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, TextToolFsmState::Ready)

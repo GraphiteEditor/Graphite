@@ -15,6 +15,7 @@ use crate::messages::portfolio::document::utility_types::network_interface::Node
 use crate::messages::portfolio::document::utility_types::network_interface::storage_metadata::{DocumentSettings, StorageMetadataView, build_interface_from_storage};
 use crate::messages::portfolio::document::utility_types::nodes::CollapsedLayers;
 use crate::messages::portfolio::document_storage_io::load_legacy_document;
+use glam::DVec2;
 use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::document::{NetworkLocation, NodeId};
 use graphene_std::vector::style::RenderMode;
@@ -305,6 +306,10 @@ fn document_settings_round_trip() {
 	// Set distinctive, non-default values so the round-trip proves real data moved, not defaults.
 	document.render_mode = RenderMode::Outline;
 	document.rulers_visible = false;
+	document.ruler_origin = DVec2::new(12.5, -40.);
+	document.guides.settings.visible = false;
+	document.guides.settings.locked = true;
+	document.guides.settings.color = "#ff8800".to_string();
 	document.collapsed = CollapsedLayers(vec![vec![NodeId(7)], vec![NodeId(7), NodeId(42)]]);
 
 	let view_settings = DocumentSettings {
@@ -312,6 +317,8 @@ fn document_settings_round_trip() {
 		render_mode: &document.render_mode,
 		overlays_visibility: &document.overlays_visibility_settings,
 		rulers_visible: document.rulers_visible,
+		ruler_origin: document.ruler_origin,
+		guide_settings: &document.guides.settings,
 		snapping_state: &document.snapping_state,
 		collapsed: &document.collapsed,
 	}
@@ -332,4 +339,6 @@ fn document_settings_round_trip() {
 	);
 	assert_eq!(to_value(&restored.snapping_state).unwrap(), to_value(&document.snapping_state).unwrap(), "snapping_state");
 	assert_eq!(to_value(&restored.collapsed).unwrap(), to_value(&document.collapsed).unwrap(), "collapsed");
+	assert_eq!(restored.ruler_origin, document.ruler_origin, "ruler_origin");
+	assert_eq!(restored.guides.settings, document.guides.settings, "guide settings");
 }

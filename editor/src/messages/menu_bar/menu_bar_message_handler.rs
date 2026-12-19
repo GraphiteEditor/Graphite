@@ -10,6 +10,9 @@ pub struct MenuBarMessageHandler {
 	pub canvas_tilted: bool,
 	pub canvas_flipped: bool,
 	pub rulers_visible: bool,
+	pub guides_visible: bool,
+	pub guides_locked: bool,
+	pub has_guides: bool,
 	pub message_logging_verbosity: MessageLoggingVerbosity,
 	pub data_panel_open: bool,
 	pub collaboration_panel_open: bool,
@@ -250,6 +253,26 @@ impl LayoutHolder for MenuBarMessageHandler {
 							.tooltip_shortcut(action_shortcut!(PortfolioMessageDiscriminant::ToggleRulers))
 							.on_commit(|_| PortfolioMessage::ToggleRulers.into())
 							.disabled(no_active_document),
+						MenuListEntry::new("Guides")
+							.label("Guides")
+							.icon(if self.guides_visible { "CheckboxChecked" } else { "CheckboxUnchecked" })
+							.tooltip_description("Shows the guide lines dragged out of the rulers. Drag one back into the ruler running along it to delete it.")
+							.tooltip_shortcut(action_shortcut!(GuideMessageDiscriminant::ToggleVisibility))
+							.on_commit(|_| GuideMessage::ToggleVisibility.into())
+							.disabled(no_active_document),
+						MenuListEntry::new("Lock Guides")
+							.label("Lock Guides")
+							.icon(if self.guides_locked { "CheckboxChecked" } else { "CheckboxUnchecked" })
+							.tooltip_description("Keeps the guides from being moved, so pressing on one works on the artwork beneath it.")
+							.tooltip_shortcut(action_shortcut!(GuideMessageDiscriminant::ToggleLocked))
+							.on_commit(|_| GuideMessage::ToggleLocked.into())
+							.disabled(no_active_document),
+						MenuListEntry::new("Clear Guides")
+							.label("Clear Guides")
+							.icon("Trash")
+							.tooltip_description("Deletes every guide in the document.")
+							.on_commit(|_| GuideMessage::DeleteAll.into())
+							.disabled(no_active_document || !self.has_guides),
 					],
 				])
 				.widget_instance(),

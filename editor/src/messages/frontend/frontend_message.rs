@@ -8,6 +8,7 @@ use crate::messages::layout::utility_types::menu_search::MenuSearchResult;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::graph_ui::GraphNameField;
 use crate::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
+use crate::messages::portfolio::document::rulers::FrontendRuler;
 use crate::messages::portfolio::document::utility_types::nodes::{LayerPanelEntry, LayerStructureEntry};
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction};
 use crate::messages::portfolio::utility_types::WorkspacePanelLayout;
@@ -70,6 +71,9 @@ pub enum FrontendMessage {
 		shortcut: Option<ActionShortcut>,
 	},
 	SendShortcutShiftClick {
+		shortcut: Option<ActionShortcut>,
+	},
+	SendShortcutClick {
 		shortcut: Option<ActionShortcut>,
 	},
 
@@ -229,12 +233,13 @@ pub enum FrontendMessage {
 		layer_structure: Vec<LayerStructureEntry>,
 	},
 	UpdateDocumentRulers {
+		/// The zero coordinate of the rulers, in viewport pixels.
 		origin: (f64, f64),
 		spacing: f64,
 		interval: f64,
 		visible: bool,
-		tilt: f64,
-		flip: bool,
+		/// The top ruler, then the left ruler.
+		rulers: [FrontendRuler; 2],
 		#[serde(rename = "selectionQuad")]
 		selection_quad: Option<[(f64, f64); 4]>,
 	},

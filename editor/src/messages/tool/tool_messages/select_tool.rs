@@ -4,6 +4,8 @@ use super::tool_prelude::*;
 use crate::consts::*;
 use crate::messages::input_mapper::utility_types::pointer::ViewportPosition;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
+use crate::messages::portfolio::document::guides::utility_types::GuideFocus;
+use crate::messages::portfolio::document::overlays::document_view::DocumentView;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document::utility_types::document_metadata::{DocumentMetadata, LayerNodeIdentifier};
 use crate::messages::portfolio::document::utility_types::misc::{AlignAggregate, AlignAxis, FlipAxis, GroupFolderType};
@@ -167,6 +169,17 @@ impl ToolMetadata for SelectTool {
 impl ToolEditTarget for SelectTool {
 	fn edit_target(&self) -> EditTarget {
 		EditTarget::transform()
+	}
+}
+
+impl ToolGuideGrabbing for SelectTool {
+	fn grabs_guides(&self) -> bool {
+		true
+	}
+
+	/// At rest, the cursor shows when the pointer is on the transform cage or the pivot, which a press takes hold of first.
+	fn handle_under_pointer(&self) -> bool {
+		matches!(self.fsm_state, SelectToolFsmState::Ready { .. }) && self.tool_data.cursor != MouseCursorIcon::Default
 	}
 }
 
@@ -1051,17 +1064,42 @@ impl Fsm for SelectToolFsmState {
 				// Only highlight layers if the viewport is not being panned (middle mouse button is pressed)
 				// TODO: Don't use `Key::MouseMiddle` directly, instead take it as a variable from the input mappings list like in all other places; or find a better way than checking the key state
 				if !matches!(self, Self::Drawing { .. }) && !input.keyboard.get(Key::MouseMiddle as usize) {
+					// Measure with Alt held down
+					// TODO: Don't use `Key::Alt` directly, instead take it as a variable from the input mappings list like in all other places
+					let measuring = overlay_context.visibility_settings.quick_measurement() && !matches!(self, Self::ResizingBounds { .. }) && input.keyboard.get(Key::Alt as usize);
+
+					// Compute document-space bounding box (AABB) of all selected visible & unlocked layers
+					let selected_bounds_doc_space = || {
+						document
+							.network_interface
+							.selected_nodes()
+							.selected_visible_and_unlocked_layers(&document.network_interface)
+							// Exclude layers that are artboards from the selection bounding box
+							.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
+							// For each remaining layer, try to get its document-space bounding box and convert it to a Rect
+							.filter_map(|layer| document.metadata().bounding_box_document(layer).map(Rect::from_box))
+							// Combine all individual bounding boxes into one overall bounding box that contains all selected layers
+							.reduce(Rect::combine_bounds)
+					};
+
+					// A guide under the pointer, locked or not, is measured to rather than any layer beneath it
+					let hovered_guide = measuring.then(|| document.guides.guide_at(&DocumentView::of(document, viewport), input.mouse.position)).flatten();
+					if let Some(guide) = hovered_guide
+						&& let Some(selected_bounds) = selected_bounds_doc_space()
+					{
+						let document_to_viewport = document.metadata().document_to_viewport;
+						measure::overlay_to_guide(selected_bounds, guide.direction.across(), guide.position, document_to_viewport, &mut overlay_context);
+					}
+
 					// Get the layer the user is hovering over
 					// Artboards are included since they're needed for quick measurement, but will be filtered out for selection later on
 					let click = document.click_list_with_artboards(input, viewport).last();
 					let not_selected_click = click.filter(|&hovered_layer| !document.network_interface.selected_nodes().selected_layers_contains(hovered_layer, document.metadata()));
 					if let Some(clicked) = not_selected_click {
 						let clicked_artboard = document.network_interface.is_artboard(&clicked.to_node(), &[]);
-						let outlining = overlay_context.visibility_settings.hover_outline() && !clicked_artboard;
-
-						// Measure with Alt held down
-						// TODO: Don't use `Key::Alt` directly, instead take it as a variable from the input mappings list like in all other places
-						let measuring = overlay_context.visibility_settings.quick_measurement() && !matches!(self, Self::ResizingBounds { .. }) && input.keyboard.get(Key::Alt as usize);
+						// A press here would pick up a guide instead, so no layer is outlined
+						let guide_takes_press = matches!(document.guides.focus(), Some(GuideFocus::Hovered(_)));
+						let outlining = overlay_context.visibility_settings.hover_outline() && !clicked_artboard && !guide_takes_press;
 
 						// The layer the hover outline shows, which quick measurement also measures to, found only when either is drawn
 						let layer = (outlining || measuring).then(|| {
@@ -1099,25 +1137,16 @@ impl Fsm for SelectToolFsmState {
 							}
 						}
 
-						if measuring && let Some(layer) = layer {
-							// Compute document-space bounding box (AABB) of all selected visible & unlocked layers
-							let selected_bounds_doc_space = document
-								.network_interface
-								.selected_nodes()
-								.selected_visible_and_unlocked_layers(&document.network_interface)
-								// Exclude layers that are artboards from the selection bounding box
-								.filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]))
-								// For each remaining layer, try to get its document-space bounding box and convert it to a Rect
-								.filter_map(|layer| document.metadata().bounding_box_document(layer).map(Rect::from_box))
-								// Combine all individual bounding boxes into one overall bounding box that contains all selected layers
-								.reduce(Rect::combine_bounds);
-
+						if measuring
+							&& hovered_guide.is_none()
+							&& let Some(layer) = layer
+						{
 							// Compute document-space bounding box (AABB) of the hovered layer, or of the clicked layer within it if it's part of the selection
 							let hovered_selected = document.network_interface.selected_nodes().selected_layers_contains(layer, document.metadata());
 							let hovered_bounds_doc_space = document.metadata().bounding_box_document(if hovered_selected { clicked } else { layer });
 
 							// If both selected and hovered bounds exist, overlay measurement lines
-							if let (Some(selected_bounds), Some(hovered_bounds)) = (selected_bounds_doc_space, hovered_bounds_doc_space.map(Rect::from_box)) {
+							if let (Some(selected_bounds), Some(hovered_bounds)) = (selected_bounds_doc_space(), hovered_bounds_doc_space.map(Rect::from_box)) {
 								let document_to_viewport = document.metadata().document_to_viewport;
 								measure::overlay(selected_bounds, hovered_bounds, document_to_viewport, &mut overlay_context);
 							}

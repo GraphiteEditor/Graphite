@@ -757,15 +757,16 @@ impl OverlayContextInternal {
 		}
 
 		let transform = self.get_transform();
+		let physical_thickness = self.physical_stroke_thickness(1.);
 
 		let mut path = BezPath::new();
 		if let Some(first) = polygon.last() {
-			let p = self.snap_to_physical_pixel_center(*first);
+			let p = self.snap_for_physical_stroke(*first, physical_thickness);
 			path.move_to(kurbo::Point::new(p.x, p.y));
 		}
 
 		for point in polygon {
-			let p = self.snap_to_physical_pixel_center(*point);
+			let p = self.snap_for_physical_stroke(*point, physical_thickness);
 			path.line_to(kurbo::Point::new(p.x, p.y));
 		}
 		path.close_path();
@@ -775,7 +776,7 @@ impl OverlayContextInternal {
 		}
 
 		let stroke_color = stroke_color.unwrap_or(COLOR_OVERLAY_BLUE);
-		let mut stroke = kurbo::Stroke::new(1.);
+		let mut stroke = kurbo::Stroke::new(physical_thickness / self.physical_pixel_scale());
 
 		if let Some(dash_width) = dash_width {
 			let dash_gap = dash_gap_width.unwrap_or(1.);
@@ -791,14 +792,15 @@ impl OverlayContextInternal {
 
 	#[allow(clippy::too_many_arguments)]
 	fn dashed_line(&mut self, start: DVec2, end: DVec2, color: Option<&str>, thickness: Option<f64>, dash_width: Option<f64>, dash_gap_width: Option<f64>, dash_offset: Option<f64>) {
-		let start = self.snap_to_physical_pixel_center(start);
-		let end = self.snap_to_physical_pixel_center(end);
+		let physical_thickness = self.physical_stroke_thickness(thickness.unwrap_or(1.));
+		let start = self.snap_for_physical_stroke(start, physical_thickness);
+		let end = self.snap_for_physical_stroke(end, physical_thickness);
 
 		let mut path = BezPath::new();
 		path.move_to(kurbo::Point::new(start.x, start.y));
 		path.line_to(kurbo::Point::new(end.x, end.y));
 
-		let mut stroke = kurbo::Stroke::new(thickness.unwrap_or(1.));
+		let mut stroke = kurbo::Stroke::new(physical_thickness / self.physical_pixel_scale());
 
 		if let Some(dash_width) = dash_width {
 			let dash_gap = dash_gap_width.unwrap_or(1.);
@@ -1491,25 +1493,35 @@ impl OverlayContextInternal {
 	}
 
 	fn snap_to_physical_pixel(&self, p: DVec2) -> DVec2 {
-		let s = self.viewport.scale();
-		if !s.is_finite() || s <= 0. {
-			return p.round();
-		}
-		(p * s).round() / s
+		let scale = self.physical_pixel_scale();
+		(p * scale).round() / scale
 	}
 
+	/// Places a point that a one-pixel stroke is drawn around, such as a marker's center, by the same rule as the straight lines beside it.
 	fn snap_to_physical_pixel_center(&self, p: DVec2) -> DVec2 {
-		let s = self.viewport.scale();
-		if !s.is_finite() || s <= 0. {
-			return p.round() - DVec2::splat(0.5);
-		}
-		self.snap_to_physical_pixel(p) - DVec2::splat(0.5 / s)
+		self.snap_for_physical_stroke(p, self.physical_stroke_thickness(1.))
+	}
+
+	/// How many physical pixels there are per logical pixel, or 1 if the viewport doesn't say.
+	fn physical_pixel_scale(&self) -> f64 {
+		let scale = self.viewport.scale();
+		if scale.is_finite() && scale > 0. { scale } else { 1. }
+	}
+
+	/// The whole number of physical pixels, at least one, that a stroke of `thickness` logical pixels is drawn with so it stays crisp.
+	fn physical_stroke_thickness(&self, thickness: f64) -> f64 {
+		(thickness * self.physical_pixel_scale()).round().max(1.)
+	}
+
+	/// Places a point of a straight stroke so it covers the whole physical pixels just before the physical pixel boundary nearest the point, as the marks on the rulers do.
+	fn snap_for_physical_stroke(&self, p: DVec2, physical_thickness: f64) -> DVec2 {
+		let scale = self.physical_pixel_scale();
+		((p * scale).round() - DVec2::splat(physical_thickness / 2.)) / scale
 	}
 
 	/// The corner and side of a square about `size` pixels across centered near `position`, with its edges on whole physical pixels.
 	fn physical_pixel_square(&self, position: DVec2, size: f64) -> (DVec2, f64) {
-		let scale = self.viewport.scale();
-		let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+		let scale = self.physical_pixel_scale();
 
 		let physical_size = (size * scale).round().max(1.);
 		let physical_corner = (position * scale - physical_size / 2.).round();

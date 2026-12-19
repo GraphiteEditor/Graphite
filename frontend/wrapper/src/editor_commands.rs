@@ -696,6 +696,17 @@ mod editor_commands {
 		.into()
 	}
 
+	/// A left press landed on a ruler, or on the square where they meet, to drag out a guide or the zero coordinate of the rulers.
+	/// It's sent just ahead of the press itself.
+	fn press_ruler(part: Ts<RulerPart>) -> Message {
+		GuideDragMessage::RulerPressed { part }.into()
+	}
+
+	/// The pointer went over or left the square where the rulers meet, which shows the zero coordinate of the rulers while hovered.
+	fn hover_ruler_corner(hovered: bool) -> Message {
+		GuideDragMessage::RulerCornerHovered { hovered }.into()
+	}
+
 	/// Translates document (in viewport coords)
 	fn pan_canvas_abort_prepare(x_not_y_axis: bool) -> Message {
 		NavigationMessage::CanvasPanAbortPrepare { x_not_y_axis }.into()
@@ -845,5 +856,6 @@ editor_proxy_types! {
 	LayoutTarget = editor::messages::layout::utility_types::layout_widget::LayoutTarget;
 	DockingSplitDirection = editor::messages::portfolio::utility_types::DockingSplitDirection;
 	PanelType = editor::messages::portfolio::utility_types::PanelType;
+	RulerPart = editor::messages::portfolio::document::rulers::RulerPart;
 	SRGBA8 = graphene_std::color::SRGBA8;
 }

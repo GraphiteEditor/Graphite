@@ -14,7 +14,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "graph-ui/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
+wasm = ["graphene-std/wasm", "interpreted-executor/wasm", "graph-ui/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:tsify"]
 
 [dependencies]
 # Local dependencies
@@ -51,7 +51,6 @@ futures = { workspace = true }
 glam = { workspace = true }
 graph-layout = { workspace = true }
 derivative = { workspace = true }
-tsify = { workspace = true }
 dyn-any = { workspace = true }
 num_enum = { workspace = true }
 usvg = { workspace = true }
@@ -70,6 +69,7 @@ frizbee = { workspace = true }
 # Optional workspace dependencies
 wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }
+tsify = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio = { workspace = true }

@@ -14,6 +14,7 @@ type TooltipStoreState = {
 	position: { x: number; y: number };
 	shiftClickShortcut: ActionShortcut | undefined;
 	altClickShortcut: ActionShortcut | undefined;
+	clickShortcut: ActionShortcut | undefined;
 	fullscreenShortcut: ActionShortcut | undefined;
 };
 const initialState: TooltipStoreState = {
@@ -22,6 +23,7 @@ const initialState: TooltipStoreState = {
 	position: { x: 0, y: 0 },
 	shiftClickShortcut: undefined,
 	altClickShortcut: undefined,
+	clickShortcut: undefined,
 	fullscreenShortcut: undefined,
 };
 
@@ -64,6 +66,13 @@ export function createTooltipStore(subscriptions: SubscriptionsRouter) {
 		});
 	});
 
+	subscriptions.subscribeFrontendMessage("SendShortcutClick", async (data) => {
+		update((state) => {
+			state.clickShortcut = data.shortcut;
+			return state;
+		});
+	});
+
 	subscriptions.subscribeFrontendMessage("SendShortcutFullscreen", async (data) => {
 		update((state) => {
 			state.fullscreenShortcut = operatingSystem() === "Mac" ? data.shortcutMac : data.shortcut;
@@ -84,6 +93,7 @@ export function destroyTooltipStore() {
 
 	subscriptions.unsubscribeFrontendMessage("SendShortcutShiftClick");
 	subscriptions.unsubscribeFrontendMessage("SendShortcutAltClick");
+	subscriptions.unsubscribeFrontendMessage("SendShortcutClick");
 	subscriptions.unsubscribeFrontendMessage("SendShortcutFullscreen");
 
 	tooltipEventListeners.forEach(({ eventName, action, capture }) => document.removeEventListener(eventName, action, { capture }));

@@ -30,6 +30,14 @@ pub fn grid(document: &DocumentMessageHandler) -> Option<Grid> {
 	grid_at_level(document, GridLevels::finest)
 }
 
+/// The grid lines that lie square to `across`, a unit direction, as the position of one of them measured along `across` and how far apart they are.
+/// Returns `None` while grid snapping is off or no family of the grid's lines lies square to `across`.
+pub fn grid_lines_along(document: &DocumentMessageHandler, across: DVec2) -> Option<(f64, f64)> {
+	let grid = grid(document)?;
+	let family = grid.families().iter().find(|family| family.direction.dot(across).abs() < 1e-9)?;
+	Some((document.snapping_state.grid.effective_origin(document).dot(across), family.spacing))
+}
+
 /// The grid of only the major lines drawn at the document's present zoom. An isometric grid has just the one level.
 pub fn major_grid(document: &DocumentMessageHandler) -> Option<Grid> {
 	grid_at_level(document, |levels| levels.major)
@@ -64,7 +72,7 @@ fn grid_at_level(document: &DocumentMessageHandler, level: impl Fn(&GridLevels) 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::messages::portfolio::document::utility_types::misc::SNAPPING_OPTION_GROUPS;
+	use crate::messages::portfolio::document::utility_types::misc::{GUIDE_SNAPPING_OPTION, SNAPPING_OPTION_GROUPS};
 
 	/// The names of the engine's kinds of snap that some settings turn on.
 	fn kinds_on(settings: &Settings) -> Vec<&'static str> {
@@ -108,7 +116,7 @@ mod tests {
 
 	#[test]
 	fn each_option_alone_turns_on_its_own_kind_of_snap_and_no_other() {
-		// Spacing and the grid are read by the session rather than told to the engine
+		// Spacing, the grid, and guides are read by the session rather than told to the engine
 		let expected = [
 			("Anchors", Some("anchors")),
 			("Midpoints", Some("midpoints")),
@@ -125,8 +133,9 @@ mod tests {
 			("Even Spacing", None),
 			("Equal Sizes", None),
 			("Snap to Grid", None),
+			("Snap to Guides", None),
 		];
-		let options: Vec<_> = SNAPPING_OPTION_GROUPS.iter().flat_map(|(_, options)| options.iter().copied()).collect();
+		let options: Vec<_> = SNAPPING_OPTION_GROUPS.iter().flat_map(|(_, options)| options.iter().copied()).chain([GUIDE_SNAPPING_OPTION]).collect();
 		assert_eq!(options.len(), expected.len());
 
 		let mut all_off = SnappingState::default();

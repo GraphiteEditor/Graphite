@@ -139,6 +139,8 @@ pub async fn round_trip_through_gdd(document: &DocumentMessageHandler) -> RoundT
 		render_mode: &document.render_mode,
 		overlays_visibility: &document.overlays_visibility_settings,
 		rulers_visible: document.rulers_visible,
+		ruler_origin: document.ruler_origin,
+		guide_settings: &document.guides.settings,
 		snapping_state: &document.snapping_state,
 		collapsed: &document.collapsed,
 	}

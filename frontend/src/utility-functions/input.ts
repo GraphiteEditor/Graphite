@@ -147,7 +147,9 @@ export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStor
 	if (isObserveOnly(e)) return;
 
 	const inFloatingMenu = e.target instanceof Element && e.target.closest("[data-floating-menu-content]");
-	const isTargetingCanvas = !inFloatingMenu && e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]");
+	// A left press on a ruler, or the square where they meet, drags out a guide or the zero coordinate of the rulers
+	const ruler = e.button === BUTTON_LEFT && e.target instanceof Element ? e.target.closest("[data-ruler]") : undefined;
+	const isTargetingCanvas = !inFloatingMenu && e.target instanceof Element && (e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]") || ruler);
 	const inDialog = e.target instanceof Element && e.target.closest("[data-dialog] [data-floating-menu-content]");
 	const inContextMenu = e.target instanceof Element && e.target.closest("[data-context-menu]");
 	const inTextInput = e.target === textToolInteractiveInputElement;
@@ -168,6 +170,10 @@ export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStor
 	}
 
 	if (viewportPointerInteractionOngoing && isTargetingCanvas instanceof Element) {
+		// The editor is told which part of the rulers the press landed on just ahead of the press itself
+		const rulerPart = ruler?.getAttribute("data-ruler");
+		if (rulerPart === "Top" || rulerPart === "Left" || rulerPart === "Corner") editor.pressRuler(rulerPart);
+
 		const modifiers = makeKeyboardModifiersBitfield(e);
 		editor.onMouseDown(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e));
 	}

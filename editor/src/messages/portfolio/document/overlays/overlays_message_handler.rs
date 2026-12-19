@@ -31,6 +31,7 @@ impl MessageHandler<OverlaysMessage, OverlaysMessageContext<'_>> for OverlaysMes
 
 				if visibility_settings.all() {
 					responses.add(DocumentMessage::GridOverlays { context: overlay_context.clone() });
+					responses.add(GuideMessage::Overlays { context: overlay_context.clone() });
 					responses.add(DocumentMessage::LayersPanelHoverOverlays { context: overlay_context.clone() });
 
 					for provider in &self.overlay_providers {

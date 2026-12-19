@@ -5,6 +5,8 @@ use crate::messages::prelude::*;
 pub enum EventMessage {
 	/// Triggered by requestAnimationFrame in JS
 	AnimationFrame,
+	/// The pointer moved or was pressed, or a key went down or up, which can change what a press would land on
+	InputChanged,
 	CanvasTransformed,
 	ToolAbort,
 	SelectionChanged,

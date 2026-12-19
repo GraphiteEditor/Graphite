@@ -10,11 +10,13 @@ pub(crate) mod storage_tests;
 
 pub mod data_panel;
 pub mod graph_operation;
+pub mod guides;
 pub mod inspector;
 pub mod navigation;
 pub mod node_graph;
 pub mod overlays;
 pub mod resource;
+pub mod rulers;
 pub mod utility_types;
 
 pub(crate) use document_history::DocumentHistory;
