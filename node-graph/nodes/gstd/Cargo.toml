@@ -72,7 +72,6 @@ wgpu = { workspace = true }
 bytemuck = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
-resvg = { workspace = true, features = ["raster-images"] }
 
 # Optional local dependencies
 graphene-canvas-utils = { workspace = true, optional = true }
@@ -88,7 +87,15 @@ web-sys = { workspace = true, optional = true, features = [
 	"Gpu",
 	"HtmlCanvasElement",
 	"ImageBitmapRenderingContext",
+	"CanvasRenderingContext2d",
+	"HtmlImageElement",
+	"Blob",
+	"BlobPropertyBag",
+	"Url",
 ] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+resvg = { workspace = true, features = ["raster-images"] }
 
 [dev-dependencies]
 tokio = { workspace = true }

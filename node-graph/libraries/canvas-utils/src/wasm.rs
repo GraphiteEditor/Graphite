@@ -40,6 +40,33 @@ impl CanvasHandle {
 		}
 		self.0.as_ref().unwrap()
 	}
+	#[cfg(feature = "wgpu")]
+	pub fn copy_to_texture(&mut self, executor: &WgpuExecutor) -> Texture {
+		let canvas = self.get().canvas.clone();
+		let size = wgpu::Extent3d {
+			width: canvas.width(),
+			height: canvas.height(),
+			depth_or_array_layers: 1,
+		};
+		let texture = executor.request_texture(glam::UVec2::new(size.width, size.height));
+		executor.context().queue.lock().copy_external_image_to_texture(
+			&wgpu::CopyExternalImageSourceInfo {
+				source: wgpu::ExternalImageSource::HTMLCanvasElement(canvas),
+				origin: wgpu::Origin2d::ZERO,
+				flip_y: false,
+			},
+			wgpu::CopyExternalImageDestInfo {
+				texture: &texture,
+				mip_level: 0,
+				origin: wgpu::Origin3d::ZERO,
+				aspect: wgpu::TextureAspect::All,
+				color_space: wgpu::PredefinedColorSpace::Srgb,
+				premultiplied_alpha: false,
+			},
+			size,
+		);
+		texture
+	}
 }
 impl Canvas for CanvasHandle {
 	fn id(&mut self) -> CanvasId {
