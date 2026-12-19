@@ -7,7 +7,11 @@ pub(crate) enum AppEvent {
 	CursorChange(Cursor),
 	UiInitialized,
 	DesktopWrapperMessage(DesktopWrapperMessage),
-	ViewportTexture(Option<Texture>),
+	ViewportTexture {
+		texture: Option<Texture>,
+		updated: bool,
+	},
+	BeginFrame,
 	ClipboardRead,
 	ClipboardWrite(DataTransfer),
 	Exit,

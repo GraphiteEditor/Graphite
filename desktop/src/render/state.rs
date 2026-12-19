@@ -30,6 +30,7 @@ impl RenderState {
 
 		let surface_caps = surface.get_capabilities(&context.adapter);
 		let surface_format = surface_caps.formats.iter().find(|f| f.is_srgb()).copied().unwrap_or(surface_caps.formats[0]);
+		let present_mode = default_present_mode(&surface_caps.present_modes);
 
 		let config = wgpu::SurfaceConfiguration {
 			usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -37,10 +38,10 @@ impl RenderState {
 			color_space: wgpu::SurfaceColorSpace::Auto,
 			width: size.width,
 			height: size.height,
-			present_mode: surface_caps.present_modes[0],
+			present_mode,
 			alpha_mode: surface_caps.alpha_modes[0],
 			view_formats: vec![],
-			desired_maximum_frame_latency: 1,
+			desired_maximum_frame_latency: frame_latency(present_mode),
 		};
 
 		surface.configure(&context.device, &config);
@@ -178,6 +179,10 @@ impl RenderState {
 		self.surface_outdated = true;
 	}
 
+	pub(crate) fn surface_outdated(&self) -> bool {
+		self.surface_outdated
+	}
+
 	pub(crate) fn bind_viewport_texture(&mut self, viewport_texture: Texture) {
 		self.viewport_texture = Some(viewport_texture);
 		self.update_bindgroup();
@@ -204,7 +209,8 @@ impl RenderState {
 
 	pub(crate) fn set_present_mode(&mut self, present_mode: Option<PresentMode>) {
 		let context = self.executor.context();
-		self.config.present_mode = present_mode.unwrap_or(self.surface.get_capabilities(&context.adapter).present_modes[0]);
+		self.config.present_mode = present_mode.unwrap_or_else(|| default_present_mode(&self.surface.get_capabilities(&context.adapter).present_modes));
+		self.config.desired_maximum_frame_latency = frame_latency(self.config.present_mode);
 		self.surface.configure(&context.device, &self.config);
 		self.surface_outdated = true;
 	}
@@ -351,4 +357,12 @@ struct Immediates {
 	ui_scale: [f32; 2],
 	_pad: [f32; 2],
 	background_color: [f32; 4],
+}
+
+fn default_present_mode(offered: &[PresentMode]) -> PresentMode {
+	if offered.contains(&PresentMode::Mailbox) { PresentMode::Mailbox } else { PresentMode::Fifo }
+}
+
+fn frame_latency(present_mode: PresentMode) -> u32 {
+	if matches!(present_mode, PresentMode::Fifo | PresentMode::FifoRelaxed) { 1 } else { 2 }
 }
