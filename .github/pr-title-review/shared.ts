@@ -4,38 +4,75 @@
 import fs from "fs";
 import path from "path";
 
-// Problems the review may name in a title, each shown in the comment exactly as written here, since it can't add wording of its own
+// Titles become commit subjects, which longer ones overflow in most history views. GitHub's appended PR number isn't counted.
+export const MAX_TITLE_LENGTH = 72;
+// Suggestions may be as long as the current title up to this, so fixing an error doesn't require shortening a long title
+const MAX_SUGGESTION_LENGTH = 100;
+
+export function suggestionLengthLimit(title: string): number {
+	return Math.min(Math.max(title.length, MAX_TITLE_LENGTH), MAX_SUGGESTION_LENGTH);
+}
+
+// Problems the review may find in a title, each shown in the comment exactly as written here, since it can't add wording of its own.
+// Errors break hard rules and fail the check when a suggested title fixes them, while warnings never fail it.
 export const ISSUES = {
-	verb_not_imperative: 'It should begin with an imperative verb like "Add" or "Fix", rather than past tense ("Added"), third person ("Adds"), or a noun phrase.',
-	verb_is_user_action: 'Its opening verb should say what the change does to the software, rather than something a user does (like "Drag").',
-	verb_is_system_behavior: 'Its opening verb should say what the change does to the software, rather than something the software itself does or becomes able to do (like "Render").',
-	fix_without_fix_verb: 'As a bug fix, it should usually begin with "Fix", followed by the broken behavior or by what was broken and how it now behaves.',
-	new_node_form: "As a PR that mainly adds nodes, it should take the form \"New node: 'Name'\", or \"New nodes: 'X', 'Y', and 'Z'\" for several.",
-	node_name_unquoted: "Node names should be in single quotes, like 'Combine Paths'.",
-	too_long: "It's too long to read as one headline. Most titles are 40 to 110 characters.",
-	too_vague: "It's too vague to tell what the change does.",
-	lists_changes: "It strings together too many unrelated changes to read as a headline.",
-	describes_mechanism: "It describes how the change works, rather than what users get from it.",
-	inaccurate: "It claims something the changes in this PR don't do.",
-	capitalization: 'It should be in sentence case, with proper nouns and names capitalized, like "Vello", "WGPU", "the Pen tool", "the Layers panel", or "the Shift key".',
-	formatting: 'It should have no trailing period, and no prefix like "feat:", issue number, emoji, or tag like "[WIP]".',
-	spelling: "It has a misspelling or a non-American English spelling.",
-} as const;
+	typo: { severity: "error", description: "A word is misspelled." },
+	british_spelling: { severity: "error", description: 'A word uses British spelling rather than American, like "behaviour" for "behavior".' },
+	missing_hyphen: { severity: "error", description: 'A compound modifier is missing its hyphen, like "delta based" for "delta-based".' },
+	capitalization: {
+		severity: "error",
+		description: 'A word is capitalized incorrectly. Titles use sentence case, with proper nouns and names capitalized, like "Vello", "WGPU", "the Pen tool", or "the Shift key".',
+	},
+	trailing_period: { severity: "error", description: "The title ends with a period." },
+	commit_prefix: { severity: "error", description: 'The title has a prefix like "feat:". Only "Desktop:" and the new node form are allowed.' },
+	issue_number: { severity: "error", description: "The title contains an issue or PR number. GitHub appends the PR number when merging." },
+	emoji_or_tag: { severity: "error", description: 'The title contains an emoji or a tag like "[WIP]".' },
+	node_name_unquoted: { severity: "error", description: "A node name isn't in single quotes, like 'Combine Paths'." },
+	new_node_form: { severity: "error", description: "This PR mainly adds nodes, so the title should take the form \"New node: 'Name'\", or \"New nodes: 'X', 'Y', and 'Z'\" for several." },
+	verb_not_imperative: {
+		severity: "error",
+		description: 'The title doesn\'t begin with an imperative verb like "Add" or "Fix". It uses past tense ("Added"), third person ("Adds"), or a noun phrase instead.',
+	},
+	inaccurate: { severity: "error", description: "The title claims something the changes in this PR don't do." },
+	too_vague: { severity: "warning", description: "The title is too vague to tell what the change does." },
+	lists_changes: { severity: "warning", description: "The title strings together too many unrelated changes to read as a headline." },
+	describes_mechanism: {
+		severity: "warning",
+		description: "The title describes how the change is implemented. It should say what the change gives users, or developers for an internal change.",
+	},
+	fix_without_fix_verb: {
+		severity: "warning",
+		description: 'This is a bug fix, so the title should usually begin with "Fix", followed by the broken behavior or by what was broken and how it now behaves.',
+	},
+	verb_is_user_action: { severity: "warning", description: 'The opening verb names something a user does (like "Drag"), so the title reads as an instruction to the user.' },
+	too_long: {
+		severity: "warning",
+		description: `The title is longer than ${MAX_TITLE_LENGTH} characters, so it gets cut off in the commit history. Details can go in the PR description.`,
+	},
+	missing_desktop_prefix: { severity: "warning", description: 'Most of this PR\'s changes are in the desktop app, so the title should begin with "Desktop:".' },
+} as const satisfies Record<string, { severity: "error" | "warning"; description: string }>;
 export type IssueCode = keyof typeof ISSUES;
 
+// Issues found by the review's own checks rather than the model
+export const CHECKED_ISSUES: readonly IssueCode[] = ["too_long", "missing_desktop_prefix"];
+
+// One problem the review found, optionally pointing at the part of the title it's about and how a suggested title corrects it
+export type Issue = { code: IssueCode; excerpt?: string; correction?: string };
+
 // The "still_approved" and "unchanged" outcomes keep the verdict of an earlier run for the same title, which passed or failed.
-// An "overridden" outcome passes a title that the review would have rejected, since one of the repository's admins set it.
-export const OUTCOMES = ["approved", "still_approved", "overridden", "rejected", "limited", "error", "unchanged", "superseded", "unavailable"] as const;
+// An "overridden" outcome passes a title that the review would have rejected, since one of the repository's admins set it on someone else's PR.
+// An "advised" outcome passes a title with only warnings, or with errors that none of the suggested titles could fix within the conventions.
+export const OUTCOMES = ["approved", "still_approved", "advised", "overridden", "rejected", "limited", "error", "unchanged", "superseded", "unavailable"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 // Outcomes that say nothing lasting about the title, so the next run for the same title tries again rather than carrying the failure over.
 // An "unavailable" review failed before anything was paid for, unlike an "error".
 export const RETRIED_OUTCOMES: readonly Outcome[] = ["superseded", "unavailable"];
-export const PASSING_OUTCOMES: readonly Outcome[] = ["approved", "still_approved", "overridden"];
+export const PASSING_OUTCOMES: readonly Outcome[] = ["approved", "still_approved", "advised", "overridden"];
 
 export type Decision = {
 	outcome: Outcome;
-	issues: IssueCode[];
+	issues: Issue[];
 	suggestions: string[];
 	// For a limited outcome, when a title edit can be reviewed again (in milliseconds since the Unix epoch), or 0 if unknown
 	retryAfter: number;
@@ -43,7 +80,7 @@ export type Decision = {
 
 // What `gather.ts` hands to `review.ts`: either a decision already made without a review, or the messages to review.
 // The suggestions message, without the PR's changes, compares the title with the previous review's suggestions when there are any.
-export type TitleReview = { title: string; userMessage: string; suggestionsMessage?: string; passesRegardless?: boolean };
+export type TitleReview = { title: string; userMessage: string; suggestionsMessage?: string; passesRegardless?: boolean; mostlyDesktop?: boolean };
 export type ReviewRequest = { decision: Decision } | TitleReview;
 
 export type PullRequestEvent = {
@@ -67,8 +104,9 @@ export type IssueComment = { id: number; body?: string; user: { login: string; t
 
 export const COMMENT_MARKER = "<!-- pr-title-review -->";
 
-// Longer suggestions are dropped, since titles stay under this
-const MAX_SUGGESTION_LENGTH = 140;
+// The only prefixes before a colon that a title may begin with
+const ALLOWED_PREFIX = /^(Desktop|New nodes?): /;
+const EXCERPT_LENGTH_LIMIT = 60;
 
 export function requireEnvironment(name: string): string {
 	const value = process.env[name];
@@ -127,44 +165,71 @@ export async function githubPaginate<T>(path: string, maxPages: number): Promise
 	return items;
 }
 
-export function sanitizeIssues(issues: unknown): IssueCode[] {
+// Keeps each known issue once, with its excerpt only if it's quoted from the title, and its correction only if one of the suggested titles makes it
+export function sanitizeIssues(issues: unknown, title: string, suggestions: string[]): Issue[] {
 	if (!Array.isArray(issues)) return [];
 
-	const known = issues.filter((issue): issue is IssueCode => typeof issue === "string" && Object.hasOwn(ISSUES, issue));
-	return [...new Set(known)];
+	const sanitized = new Map<string, Issue>();
+	for (let i = 0; i < issues.length; i++) {
+		const { code, excerpt, correction } = (issues[i] || {}) as Record<string, unknown>;
+		if (typeof code !== "string" || !Object.hasOwn(ISSUES, code)) continue;
+
+		const quotedExcerpt = quote(excerpt, (text) => title.includes(text));
+		const madeCorrection = quotedExcerpt && quote(correction, (text) => text !== quotedExcerpt && suggestions.some((suggestion) => suggestion.includes(text)));
+
+		const issue: Issue = { code: code as IssueCode, ...(quotedExcerpt && { excerpt: quotedExcerpt }), ...(madeCorrection && { correction: madeCorrection }) };
+		sanitized.set(JSON.stringify(issue), issue);
+	}
+
+	// An issue without an excerpt is dropped when another of the same kind points at the part of the title it's about
+	const issuesWithExcerpts = [...sanitized.values()].filter((issue) => issue.excerpt);
+	return [...sanitized.values()].filter((issue) => issue.excerpt || !issuesWithExcerpts.some(({ code }) => code === issue.code));
 }
 
-// Keeps up to three suggested titles that each read as one plain headline, without links or mentions
+// Keeps up to three suggested titles that each read as one plain headline within the length limit for the current title, without links or mentions
 export function sanitizeSuggestions(suggestions: unknown, currentTitle?: string): string[] {
 	if (!Array.isArray(suggestions)) return [];
 
+	const lengthLimit = currentTitle === undefined ? MAX_SUGGESTION_LENGTH : suggestionLengthLimit(currentTitle);
 	const cleaned = suggestions
 		.filter((suggestion): suggestion is string => typeof suggestion === "string")
-		// Control and invisible formatting characters (like bidirectional overrides) become spaces before whitespace is collapsed
-		.map((suggestion) =>
-			suggestion
-				.replace(/[\p{Cc}\p{Cf}]/gu, " ")
-				.replace(/\s+/g, " ")
-				.trim(),
-		)
-		.filter((suggestion) => suggestion.length >= 10 && suggestion.length <= MAX_SUGGESTION_LENGTH)
+		.map(cleanText)
+		.filter((suggestion) => suggestion.length >= 10 && suggestion.length <= lengthLimit)
 		.filter((suggestion) => /^[\p{Lu}'"]/u.test(suggestion) && !/[.!?]\s+\p{Lu}/u.test(suggestion) && !/:\/\/|www\.|@/i.test(suggestion))
+		.filter((suggestion) => !/^[^\s:]+: /.test(suggestion) || ALLOWED_PREFIX.test(suggestion))
 		.filter((suggestion) => suggestion !== currentTitle?.trim());
 
 	return [...new Set(cleaned)].slice(0, 3);
 }
 
+// A short piece of text from the review's response, kept only if it passes the check
+function quote(text: unknown, check: (text: string) => boolean): string | undefined {
+	if (typeof text !== "string") return undefined;
+
+	const cleaned = cleanText(text);
+	return cleaned.length > 0 && cleaned.length <= EXCERPT_LENGTH_LIMIT && check(cleaned) ? cleaned : undefined;
+}
+
+// Control and invisible formatting characters (like bidirectional overrides) become spaces before whitespace is collapsed
+function cleanText(text: string): string {
+	return text
+		.replace(/[\p{Cc}\p{Cf}]/gu, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
 // Validates a decision read from a file, since its issues and suggestions came from the review's response
-export function parseDecision(value: unknown): Decision | undefined {
+export function parseDecision(value: unknown, title: string): Decision | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
 
 	const { outcome, issues, suggestions, retryAfter } = value as Record<string, unknown>;
 	if (typeof outcome !== "string" || !(OUTCOMES as readonly string[]).includes(outcome)) return undefined;
 
+	const sanitizedSuggestions = sanitizeSuggestions(suggestions);
 	return {
 		outcome: outcome as Outcome,
-		issues: sanitizeIssues(issues),
-		suggestions: sanitizeSuggestions(suggestions),
+		issues: sanitizeIssues(issues, title, sanitizedSuggestions),
+		suggestions: sanitizedSuggestions,
 		retryAfter: typeof retryAfter === "number" && Number.isFinite(retryAfter) ? retryAfter : 0,
 	};
 }
@@ -187,6 +252,15 @@ export function codeBlock(text: string): string {
 	const fence = "`".repeat(Math.max(3, longestRun + 1));
 
 	return `${fence}text\n${text}\n${fence}`;
+}
+
+// Inline code renders no link, mention, image, or HTML, and padding keeps a backtick at either end from joining the fence
+export function inlineCode(text: string): string {
+	const backtickRuns = text.match(/`+/g) || [];
+	const longestRun = Math.max(0, ...backtickRuns.map((run) => run.length));
+	const fence = "`".repeat(longestRun + 1);
+
+	return `${fence} ${text} ${fence}`;
 }
 
 // The suggested titles in a review comment, from the code blocks that `codeBlock` writes
