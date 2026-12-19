@@ -1173,7 +1173,8 @@ mod tests {
 		assert!(source.is_guaranteed_fully_transparent(), "the fallback geometry should hide the artwork");
 
 		let pixel = render_imported_svg(&mut editor).await;
-		assert_eq!(pixel(64, 64), pixel(190, 150), "the skipped image mask should hide the rectangle");
+		let [red, green, blue, _] = pixel(64, 64);
+		assert_eq!([red, green, blue], [red; 3], "the center should show the grayscale checkerboard instead of the blue rectangle");
 	}
 
 	#[tokio::test]
