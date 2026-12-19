@@ -601,11 +601,9 @@ impl NodeGraphExecutor {
 						continue;
 					};
 
-					// A late frame of another document mustn't land on this one
 					if execution_context.document_id != document_id {
 						continue;
 					}
-					// Before their thumbnails arrive, since the runtime dropped these before rendering them
 					document.layers_in_view.forget_thumbnails(&dropped_thumbnails, responses);
 
 					// TODO: Eventually remove this document upgrade code

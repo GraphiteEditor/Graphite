@@ -168,7 +168,6 @@ impl EditorTestUtils {
 		Ok(instrumented)
 	}
 
-	/// Renders the active document without applying the result, which the next [`Message::Wake`] does.
 	pub async fn render_without_applying(&mut self) {
 		let portfolio = &mut self.portfolio_message_handler_mut();
 		let document_id = portfolio.active_document_id.unwrap();
