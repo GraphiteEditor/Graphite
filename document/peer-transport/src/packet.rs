@@ -64,6 +64,10 @@ pub enum SyncPacket {
 	},
 	/// Outside the causal broadcast, since it merges in any order.
 	Metadata(HistoryMetadata),
+	/// The document moved to the session behind `token`, which the receiver joins instead.
+	Redirect {
+		token: String,
+	},
 }
 
 /// The host's answer to a `SyncRequest`. `registry` is sent only when the host recognized none of the requester's

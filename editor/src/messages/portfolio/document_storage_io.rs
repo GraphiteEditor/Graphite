@@ -9,6 +9,7 @@ use super::document::utility_types::network_interface::OutputConnector;
 use super::document::utility_types::network_interface::storage_metadata::{apply_network_view_settings, build_interface_from_storage, network_ids_from_entries};
 use super::document_locks::{DocumentLocks, MemoryLockManager};
 use super::document_migration::*;
+use super::local_rooms::LocalRooms;
 use super::portfolio_message::PortfolioMessage;
 use crate::application::{GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
 use crate::messages::message::Message;
@@ -20,24 +21,30 @@ use document_container::{AnyContainer, AsyncContainer};
 use document_format::{Error as DocumentFormatError, GddV1, GddV1Layout, Layout, ReadError};
 use document_graph_storage::{Declarations, PeerId, UserId};
 use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceStorage};
+use peer_transport::MemoryRooms;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The document store with this window's locks on its documents.
+/// The document store with this window's locks on its documents and the rooms it shares them in with other windows.
 #[derive(Clone)]
 pub struct DocumentStoreHandle {
 	store: Arc<dyn DocumentStore>,
 	locks: Arc<dyn DocumentLocks>,
+	rooms: Arc<dyn LocalRooms>,
 }
 
 impl DocumentStoreHandle {
-	pub fn new(store: Arc<dyn DocumentStore>, locks: Arc<dyn DocumentLocks>) -> Self {
-		Self { store, locks }
+	pub fn new(store: Arc<dyn DocumentStore>, locks: Arc<dyn DocumentLocks>, rooms: Arc<dyn LocalRooms>) -> Self {
+		Self { store, locks, rooms }
 	}
 
 	pub fn locks(&self) -> &dyn DocumentLocks {
 		self.locks.as_ref()
+	}
+
+	pub fn rooms(&self) -> &dyn LocalRooms {
+		self.rooms.as_ref()
 	}
 }
 
@@ -51,7 +58,7 @@ impl std::ops::Deref for DocumentStoreHandle {
 
 impl Default for DocumentStoreHandle {
 	fn default() -> Self {
-		Self::new(Arc::new(MemoryStore::default()), Arc::new(MemoryLockManager::default().window()))
+		Self::new(Arc::new(MemoryStore::default()), Arc::new(MemoryLockManager::default().window()), Arc::new(MemoryRooms::default()))
 	}
 }
 
@@ -144,6 +151,76 @@ pub(super) async fn remove_stored_document(store: DocumentStoreHandle, document_
 	}
 	store.locks().release(document_id);
 	Message::NoOp
+}
+
+/// Opens empty in-memory storage for a document another window writes, which fills it once it joins that window's room.
+pub(super) async fn open_guest_storage(document_id: DocumentId, resources: ResourcesHandle) -> Message {
+	let container = AnyContainer::Memory(MemoryBackend::new());
+	let gdd = open_storage_or_fallback_to_legacy(container.clone(), document_id, &resources).await;
+	PortfolioMessage::GuestStorageOpened {
+		document_id,
+		container: Some(container),
+		gdd: gdd.map(Box::new),
+	}
+	.into()
+}
+
+/// Opens the stored container of a document this window joined as a guest and now writes, listing the files it has.
+pub(super) async fn open_takeover_container(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
+	let opened = async {
+		let container = store.open(document_key(document_id)).await?;
+		let mut stale_files = Vec::new();
+		let mut directories = vec![String::new()];
+		while let Some(directory) = directories.pop() {
+			stale_files.extend(container.list(&directory).await?);
+			directories.extend(container.list_dirs(&directory).await?);
+		}
+		Ok::<_, document_container::ContainerError>((container, stale_files))
+	}
+	.await;
+	let (container, stale_files) = match opened {
+		Ok((container, stale_files)) => (Some(container), stale_files),
+		Err(error) => {
+			log::error!("Opening the stored {document_id:?} to take it over failed: {error}");
+			(None, Vec::new())
+		}
+	};
+	PortfolioMessage::TakeoverContainerOpened { document_id, container, stale_files }.into()
+}
+
+/// Replaces the files of `destination` with those of the in-memory `source` at once, the manifest last.
+pub(super) fn copy_guest_storage(source: &MemoryBackend, destination: &AnyContainer, stale_files: &[String]) -> document_container::Result<()> {
+	use document_container::Container;
+
+	let manifest_path = document_format::io::path_for(GddV1Layout.manifest_basename(), document_format::MANIFEST_CODEC);
+
+	let mut paths = Vec::new();
+	let mut directories = vec![String::new()];
+	while let Some(directory) = directories.pop() {
+		paths.extend(Container::list(source, &directory)?);
+		directories.extend(Container::list_dirs(source, &directory)?);
+	}
+	paths.sort_by_key(|path| *path == manifest_path);
+
+	for stale in stale_files.iter().filter(|stale| !paths.contains(stale)) {
+		destination.remove_non_blocking(stale)?;
+	}
+	for path in paths {
+		destination.write_non_blocking(&path, Container::read(source, &path)?.as_slice())?;
+	}
+	Ok(())
+}
+
+/// Removes a closed document from the store once its queued writes landed, unless another window waits to take it over.
+pub(super) async fn close_stored_document(store: DocumentStoreHandle, document_id: DocumentId, container: Option<AnyContainer>) -> Message {
+	if let Some(container) = container {
+		container.flush().await;
+	}
+	if store.locks().others_waiting(document_id).await {
+		store.locks().release(document_id);
+		return Message::NoOp;
+	}
+	remove_stored_document(store, document_id).await
 }
 
 /// Waits until the window holding `document_id` lets it go, then takes it over. It may have been removed meanwhile.

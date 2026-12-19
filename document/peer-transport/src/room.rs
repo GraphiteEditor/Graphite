@@ -1,3 +1,4 @@
+use crate::incoming::{ArrivalSource, Incoming};
 use crate::packet::{MAX_PACKET_BYTES, PacketError, SyncPacket};
 use crate::transport::{Transport, TransportEvent, TransportPeerId};
 use futures::StreamExt;
@@ -86,21 +87,9 @@ fn lock(inbox: &Mutex<Inbox>) -> std::sync::MutexGuard<'_, Inbox> {
 	inbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A handle onto a room's inbox, so the room can be polled as packets arrive rather than once per frame, which a
-/// hidden browser tab gets only about once a second.
-#[derive(Clone, Debug)]
-pub struct Incoming {
-	inbox: Arc<Mutex<Inbox>>,
-}
-
-impl Incoming {
-	/// Resolves to `true` once a packet is waiting, `false` once the room's loop has ended and nothing more can arrive.
-	pub async fn wait(&self) -> bool {
-		std::future::poll_fn(|cx| self.poll_ready(cx)).await
-	}
-
-	fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<bool> {
-		let mut inbox = lock(&self.inbox);
+impl ArrivalSource for Mutex<Inbox> {
+	fn poll_arrival(&self, cx: &mut Context<'_>) -> Poll<bool> {
+		let mut inbox = lock(self);
 		if !inbox.packets.is_empty() {
 			return Poll::Ready(true);
 		}
@@ -165,7 +154,7 @@ impl Room {
 	}
 
 	pub fn incoming(&self) -> Incoming {
-		Incoming { inbox: Arc::clone(&self.inbox) }
+		Incoming::new(Arc::clone(&self.inbox))
 	}
 
 	fn send_chunks(&mut self, bytes: &[u8], peers: &[TransportPeerId]) {
@@ -255,7 +244,7 @@ mod tests {
 	#[test]
 	fn the_inbox_wakes_on_arrival_and_reports_the_end() {
 		let inbox = Arc::new(Mutex::new(Inbox::default()));
-		let incoming = Incoming { inbox: Arc::clone(&inbox) };
+		let incoming = Incoming::new(Arc::clone(&inbox));
 
 		assert_eq!(incoming.wait().now_or_never(), None, "nothing arrived yet");
 

@@ -19,8 +19,16 @@ pub enum SyncMessage {
 	Poll,
 	/// A packet arrived, so poll now. A stale `generation` is ignored.
 	Wake { document_id: DocumentId, generation: u32 },
-	/// A document's working copy mounted.
-	StorageMounted { document_id: DocumentId },
+	/// A document's working copy mounted. A `local_guest` joins the room of the window writing it.
+	StorageMounted { document_id: DocumentId, local_guest: bool },
+	/// This window took over writing a document it joined as a local guest.
+	TookOver { document_id: DocumentId },
+	/// Waits for another window again once the last one left the document's local room.
+	LeaveEmptyLocalRoom { document_id: DocumentId },
+	/// Another window moved the document this window joined to the session behind `token`.
+	FollowRedirect { document_id: DocumentId, token: String },
+	/// Another window joined or wrote to the local room of a document this window writes.
+	LocalWake { document_id: DocumentId },
 	/// A transport loop ended. A stale `generation` is ignored.
 	Disconnected { document_id: DocumentId, generation: u32 },
 	/// `None` when the byte store lacks the declaration.

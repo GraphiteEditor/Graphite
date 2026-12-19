@@ -15,6 +15,7 @@ pub fn report(event: &Event) {
 		Event::Changed => println!("document changed"),
 		Event::ResourceReceived { hash, bytes } => println!("received resource {hash} ({} bytes)", bytes.len()),
 		Event::ResourceRequested { hash, .. } => println!("peer asked for resource {hash}"),
+		Event::Redirected { token } => println!("peer moved the document to session {token}"),
 	}
 }
 

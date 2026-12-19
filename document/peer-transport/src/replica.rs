@@ -36,6 +36,10 @@ pub enum Event {
 		from: TransportPeerId,
 		hash: ResourceHash,
 	},
+	/// A peer moved the document to the session behind `token`.
+	Redirected {
+		token: String,
+	},
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -347,6 +351,11 @@ impl Replica {
 	pub fn request_move(&mut self, rev: Rev) -> Result<(), PacketError> {
 		let Some((host, _)) = self.current_host() else { return Ok(()) };
 		self.transport.send(host, &SyncPacket::MoveRequest { rev })
+	}
+
+	/// Send every peer to the session behind `token`.
+	pub fn redirect_peers(&mut self, token: &str) -> Result<(), PacketError> {
+		self.transport.broadcast(&SyncPacket::Redirect { token: token.to_string() })
 	}
 
 	/// Host only. Tell the room the head moved, with the steps minted again under it.
@@ -780,6 +789,7 @@ impl Replica {
 					}
 				}
 			}
+			SyncPacket::Redirect { token } => events.push(Event::Redirected { token }),
 			SyncPacket::Profile { name } => {
 				if let Some(remote) = self.peers.get_mut(&from)
 					&& remote.name != name

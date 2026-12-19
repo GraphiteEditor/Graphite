@@ -1,3 +1,5 @@
+mod incoming;
+mod local;
 pub mod mock;
 mod packet;
 mod replica;
@@ -6,9 +8,11 @@ mod target;
 mod token;
 mod transport;
 
+pub use incoming::Incoming;
+pub use local::{LocalChannel, LocalMedium, Mailbox, MemoryRooms};
 pub use packet::{BlobRecord, CursorPosition, CursorSpace, MAX_PACKET_BYTES, PacketError, Role, SyncPacket, SyncPayload};
 pub use replica::{Event, RemotePeer, Replica, ReplicaError};
-pub use room::{Incoming, Room};
+pub use room::Room;
 pub use target::{SyncTarget, TargetError};
 pub use token::{InvalidSessionToken, SessionToken};
 pub use transport::{Transport, TransportEvent, TransportPeerId};

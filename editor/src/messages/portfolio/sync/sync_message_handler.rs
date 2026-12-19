@@ -4,6 +4,7 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::DocumentMessageHandler;
 use crate::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
 use crate::messages::portfolio::document::utility_types::network_interface::TransactionStatus;
+use crate::messages::portfolio::document_storage_io::DocumentStoreHandle;
 use crate::messages::portfolio::ingest::utility_types::TransferData;
 use crate::messages::portfolio::utility_types::PanelType;
 use crate::messages::prelude::*;
@@ -13,7 +14,10 @@ use document_format::GddV1;
 use document_graph_storage::{HistoryMetadata, Subject, UserId, user_attr};
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{LoadResource, ResourceHash};
-use peer_transport::{CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, MessageLoopFuture, RemotePeer, Role, Room, SessionToken, SyncTarget, TransportPeerId};
+use peer_transport::{
+	CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transport, TransportEvent,
+	TransportPeerId,
+};
 use std::collections::HashSet;
 
 /// How long a peer in a hostless room waits before it takes the role.
@@ -22,6 +26,10 @@ const ROLE_GRACE_MS: f64 = 1_500.;
 const RECONNECT_AFTER_MS: f64 = 3_000.;
 /// The wait before retrying remote changes.
 const APPLY_RETRY_MS: f64 = 1_000.;
+/// How long a window joining another window's document waits for an answer.
+const LOCAL_JOIN_TIMEOUT_MS: f64 = if cfg!(test) { 1_000. } else { 10_000. };
+/// Tests reach no signaling server, so their sessions fail at once instead of reaching out.
+const SIGNALING_SERVER: &str = if cfg!(test) { "ws://127.0.0.1:9" } else { DEFAULT_SIGNALING_SERVER };
 
 #[derive(ExtractField)]
 pub struct SyncMessageContext<'a> {
@@ -33,6 +41,16 @@ pub struct SyncMessageContext<'a> {
 	pub ipp: &'a InputPreprocessorMessageHandler,
 	pub viewport: &'a ViewportMessageHandler,
 	pub tools: &'a ToolMessageHandler,
+	pub document_store: &'a DocumentStoreHandle,
+}
+
+#[derive(Default)]
+struct ListeningRooms(HashMap<DocumentId, LocalChannel>);
+
+impl std::fmt::Debug for ListeningRooms {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_set().entries(self.0.keys()).finish()
+	}
 }
 
 /// Drives every document's session. Connects to rooms, polls them and applies remote changes.
@@ -55,6 +73,12 @@ pub struct SyncMessageHandler {
 	/// When each document next retries, since a try can convert the whole registry.
 	retry_at: HashMap<DocumentId, f64>,
 	reconnect_at: HashMap<DocumentId, f64>,
+	/// Rooms of documents this window writes, waiting for another window to join.
+	listening: ListeningRooms,
+	/// Documents this window writes and edits with its other windows.
+	local_hosts: HashSet<DocumentId>,
+	/// Documents another window writes, joined in its room.
+	local_guests: HashSet<DocumentId>,
 }
 
 #[message_handler_data]
@@ -69,12 +93,27 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 			ipp,
 			viewport,
 			tools,
+			document_store,
 		} = context;
 
 		match message {
 			SyncMessage::Share => {
 				let Some(document_id) = active_document_id else { return };
+				if self.local_guests.contains(&document_id) {
+					return;
+				}
 				let Some(document) = documents.get_mut(&document_id) else { return };
+				// The other windows follow the document into its network room
+				if self.local_hosts.contains(&document_id)
+					&& let Some(gdd) = document.storage_mut()
+				{
+					let token = self.session_token(document_id, gdd);
+					if let Err(error) = gdd.redirect_peers(&token.to_string()) {
+						log::error!("Sending the other windows to the session failed: {error}");
+					}
+					gdd.disconnect();
+					self.detach(document_id);
+				}
 				let Some(gdd) = document.storage() else {
 					log::warn!("Cannot share a document before its working copy is mounted");
 					return;
@@ -111,28 +150,99 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 					document_id,
 				});
 			}
-			SyncMessage::StorageMounted { document_id } => {
+			SyncMessage::StorageMounted { document_id, local_guest } => {
 				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
 					return;
 				};
 				// Every document polls, shared or not, since retirement runs on the frame tick
 				self.start_polling(responses);
-				if let Some(token) = self.pending_joins.remove(&document_id) {
-					let (room, driver) = Room::connect(&token.signaling_url(DEFAULT_SIGNALING_SERVER));
-					let incoming = room.incoming();
-					if let Err(error) = gdd.connect(room, UserId(preferences.user_id)) {
-						log::error!("Joining the session failed: {error}");
+				if local_guest {
+					let channel = document_store.rooms().join(document_id);
+					let incoming = channel.incoming();
+					gdd.join_locally(channel, UserId(preferences.user_id));
+					announce_name(gdd, &preferences.user_name);
+					self.local_guests.insert(document_id);
+					self.attach(document_id, incoming, None, responses);
+				} else {
+					if let Some(token) = self.pending_joins.remove(&document_id) {
+						self.join_session(document_id, gdd, token, preferences, responses);
+					} else if gdd.is_shared() && gdd.role().is_none() {
+						self.connect_document(document_id, gdd, preferences, responses);
+					} else {
+						responses.add(SyncMessage::RefreshPanel);
+					}
+					self.listen(document_id, document_store, responses);
+				}
+			}
+			SyncMessage::FollowRedirect { document_id, token } => {
+				if !self.local_guests.contains(&document_id) {
+					return;
+				}
+				let Ok(token) = token.parse::<SessionToken>() else {
+					log::warn!("Ignoring a malformed session from another window");
+					return;
+				};
+				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+					return;
+				};
+				gdd.disconnect();
+				self.detach(document_id);
+				self.join_session(document_id, gdd, token, preferences, responses);
+			}
+			SyncMessage::LocalWake { document_id } => {
+				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+					self.listening.0.remove(&document_id);
+					return;
+				};
+				// Alone, the writer hosts the windows joining it
+				if !gdd.is_shared() {
+					let Some(channel) = self.listening.0.remove(&document_id) else { return };
+					// Already hosting the windows in its room, which leaving empty brings listening back
+					if gdd.role().is_some() {
 						return;
 					}
+					let incoming = channel.incoming();
+					gdd.host_locally(channel, UserId(preferences.user_id));
 					announce_name(gdd, &preferences.user_name);
-					self.joined.insert(document_id, token);
-					self.attach(document_id, incoming, driver, responses);
+					self.local_hosts.insert(document_id);
+					self.attach(document_id, incoming, None, responses);
 					refresh_session_views(responses);
-				} else if gdd.is_shared() && gdd.role().is_none() {
-					self.connect_document(document_id, gdd, preferences, responses);
-				} else {
-					responses.add(SyncMessage::RefreshPanel);
+					return;
 				}
+
+				let token = self.session_token(document_id, gdd).to_string();
+				let Some(channel) = self.listening.0.get_mut(&document_id) else { return };
+				for event in channel.poll() {
+					if let TransportEvent::PeerConnected(peer) = event
+						&& let Err(error) = channel.send(peer, &SyncPacket::Redirect { token: token.clone() })
+					{
+						log::error!("Sending another window to the session failed: {error}");
+					}
+				}
+				self.arm_listening(document_id, responses);
+			}
+			SyncMessage::TookOver { document_id } => {
+				if self.local_guests.remove(&document_id) {
+					self.local_hosts.insert(document_id);
+				}
+				// A document in a local room listens once the room empties
+				if documents.get(&document_id).and_then(|document| document.storage()).is_some_and(|gdd| gdd.is_shared()) {
+					self.listen(document_id, document_store, responses);
+				}
+				responses.add(SyncMessage::LeaveEmptyLocalRoom { document_id });
+				refresh_session_views(responses);
+			}
+			SyncMessage::LeaveEmptyLocalRoom { document_id } => {
+				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
+					return;
+				};
+				if !self.local_hosts.contains(&document_id) || gdd.peers().next().is_some() {
+					return;
+				}
+				gdd.disconnect();
+				self.detach(document_id);
+				self.listen(document_id, document_store, responses);
+				refresh_session_views(responses);
 			}
 			SyncMessage::Leave => {
 				let Some(document_id) = active_document_id else { return };
@@ -173,7 +283,9 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 				refresh_session_views(responses);
 			}
 			SyncMessage::RefreshPanel => {
-				let layout = collaboration_panel_layout(documents, active_document_id, preferences, environment.url);
+				let local_host = active_document_id.is_some_and(|id| self.local_hosts.contains(&id));
+				let local_guest = active_document_id.is_some_and(|id| self.local_guests.contains(&id));
+				let layout = collaboration_panel_layout(documents, active_document_id, preferences, environment.url, local_host, local_guest);
 				responses.add(LayoutMessage::SendLayout {
 					layout,
 					layout_target: LayoutTarget::CollaborationPanel,
@@ -234,8 +346,8 @@ impl SyncMessageHandler {
 	}
 
 	fn connect_document(&mut self, document_id: DocumentId, gdd: &mut GddV1, preferences: &PreferencesMessageHandler, responses: &mut VecDeque<Message>) -> Option<SessionToken> {
-		let token = self.joined.get(&document_id).copied().unwrap_or_else(|| SessionToken::for_document(gdd.manifest().document_id));
-		let (room, driver) = Room::connect(&token.signaling_url(DEFAULT_SIGNALING_SERVER));
+		let token = self.session_token(document_id, gdd);
+		let (room, driver) = Room::connect(&token.signaling_url(SIGNALING_SERVER));
 		let incoming = room.incoming();
 		if let Err(error) = gdd.connect(room, UserId(preferences.user_id)) {
 			log::error!("Connecting to the session failed: {error}");
@@ -244,22 +356,65 @@ impl SyncMessageHandler {
 		announce_name(gdd, &preferences.user_name);
 		self.undecided_since.insert(document_id, now_ms());
 		self.reconnect_at.remove(&document_id);
-		self.attach(document_id, incoming, driver, responses);
+		self.attach(document_id, incoming, Some(driver), responses);
 		refresh_session_views(responses);
 		Some(token)
 	}
 
+	/// The session of a document this window writes, which it is in or would host.
+	fn session_token(&self, document_id: DocumentId, gdd: &GddV1) -> SessionToken {
+		self.joined.get(&document_id).copied().unwrap_or_else(|| SessionToken::for_document(gdd.manifest().document_id))
+	}
+
+	fn join_session(&mut self, document_id: DocumentId, gdd: &mut GddV1, token: SessionToken, preferences: &PreferencesMessageHandler, responses: &mut VecDeque<Message>) {
+		let (room, driver) = Room::connect(&token.signaling_url(SIGNALING_SERVER));
+		let incoming = room.incoming();
+		if let Err(error) = gdd.connect(room, UserId(preferences.user_id)) {
+			log::error!("Joining the session failed: {error}");
+			return;
+		}
+		announce_name(gdd, &preferences.user_name);
+		self.joined.insert(document_id, token);
+		self.attach(document_id, incoming, Some(driver), responses);
+		refresh_session_views(responses);
+	}
+
+	/// Answers the other windows that join a document this window writes. Alone it hosts them, and shared it sends
+	/// them to the session.
+	fn listen(&mut self, document_id: DocumentId, document_store: &DocumentStoreHandle, responses: &mut VecDeque<Message>) {
+		if self.listening.0.contains_key(&document_id) {
+			return;
+		}
+		self.listening.0.insert(document_id, document_store.rooms().join(document_id));
+		self.arm_listening(document_id, responses);
+	}
+
+	fn arm_listening(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		let Some(incoming) = self.listening.0.get(&document_id).map(LocalChannel::incoming) else { return };
+		let future = async move {
+			match incoming.wait().await {
+				true => SyncMessage::LocalWake { document_id }.into(),
+				false => Message::NoOp,
+			}
+		};
+		responses.add(future);
+	}
+
 	/// Runs the transport and polls on each packet, since a hidden browser tab gets about one frame a second.
-	fn attach(&mut self, document_id: DocumentId, incoming: Incoming, driver: MessageLoopFuture, responses: &mut VecDeque<Message>) {
+	fn attach(&mut self, document_id: DocumentId, incoming: Incoming, driver: Option<MessageLoopFuture>, responses: &mut VecDeque<Message>) {
 		self.connections += 1;
 		self.incoming.insert(document_id, (self.connections, incoming));
 		self.arm(document_id, responses);
-		responses.add(driver_future(document_id, self.connections, driver));
+		if let Some(driver) = driver {
+			responses.add(driver_future(document_id, self.connections, driver));
+		}
 		self.start_polling(responses);
 	}
 
 	fn detach(&mut self, document_id: DocumentId) {
 		self.incoming.remove(&document_id);
+		self.local_hosts.remove(&document_id);
+		self.local_guests.remove(&document_id);
 		self.last_cursor.remove(&document_id);
 		self.reconnect_at.remove(&document_id);
 		self.retry_at.remove(&document_id);
@@ -352,10 +507,15 @@ impl SyncMessageHandler {
 			Some(Role::Undecided) => {
 				let since = *self.undecided_since.entry(document_id).or_insert_with(now_ms);
 				// A joiner holds nothing yet, so it waits for a host instead of taking the room
-				let may_host = !self.joined.contains_key(&document_id);
+				let may_host = !self.joined.contains_key(&document_id) && !self.local_guests.contains(&document_id);
 				if may_host && now_ms() - since >= ROLE_GRACE_MS && gdd.decide_role().is_some() {
 					self.undecided_since.remove(&document_id);
 					refresh_session_views(responses);
+				}
+				if self.local_guests.contains(&document_id) && now_ms() - since >= LOCAL_JOIN_TIMEOUT_MS {
+					self.detach(document_id);
+					responses.add(PortfolioMessage::GuestJoinFailed { document_id });
+					return;
 				}
 			}
 			Some(_) => {
@@ -404,6 +564,7 @@ impl SyncMessageHandler {
 					document.cache_declaration_bytes(hash, &bytes);
 					self.dirty.insert(document_id);
 				}
+				Event::Redirected { token } => responses.add(SyncMessage::FollowRedirect { document_id, token }),
 				Event::RoleChanged { role } => {
 					log::debug!("Session role is now {role:?}");
 					refresh_session_views(responses);
@@ -413,7 +574,11 @@ impl SyncMessageHandler {
 					self.last_cursor.remove(&document_id);
 					refresh_session_views(responses);
 				}
-				Event::PeerLeft { .. } | Event::ProfileChanged { .. } => refresh_session_views(responses),
+				Event::PeerLeft { .. } => {
+					responses.add(SyncMessage::LeaveEmptyLocalRoom { document_id });
+					refresh_session_views(responses);
+				}
+				Event::ProfileChanged { .. } => refresh_session_views(responses),
 				Event::MetadataChanged => refresh_session_views(responses),
 				Event::CursorMoved { .. } => {}
 			}
@@ -538,7 +703,14 @@ fn session_link(url: &str, token: SessionToken) -> String {
 	format!("{url}?session={token}")
 }
 
-fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHandler>, active_document_id: Option<DocumentId>, preferences: &PreferencesMessageHandler, url: &str) -> Layout {
+fn collaboration_panel_layout(
+	documents: &HashMap<DocumentId, DocumentMessageHandler>,
+	active_document_id: Option<DocumentId>,
+	preferences: &PreferencesMessageHandler,
+	url: &str,
+	local_host: bool,
+	local_guest: bool,
+) -> Layout {
 	let heading = |text: &str| LayoutGroup::row(vec![TextLabel::new(text).bold(true).widget_instance()]);
 	let note = |text: &str| LayoutGroup::row(vec![TextLabel::new(text).multiline(true).widget_instance()]);
 	let user_name = preferences.user_name.as_str();
@@ -588,6 +760,16 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 		return Layout(vec![name_row(), cursors_row(), note("The document's working copy is still being mounted.")]);
 	};
 
+	if local_guest {
+		return Layout(vec![
+			name_row(),
+			cursors_row(),
+			heading("Open in another window"),
+			note("Edits made here and in the other window appear in both. Share it from the window that opened it first."),
+		]);
+	}
+	let role = gdd.role().filter(|_| !local_host);
+
 	let fork = || {
 		TextButton::new("Fork")
 			.tooltip_label("Fork the session")
@@ -596,7 +778,7 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 			.widget_instance()
 	};
 	let leave_description = "Leaves the session for good, keeping this document as a local copy that won't reconnect when reopened.";
-	let (state, actions, detail) = match gdd.role() {
+	let (state, actions, detail) = match role {
 		None if gdd.is_shared() => (
 			"Disconnected, reconnecting",
 			vec![
@@ -620,7 +802,10 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 				TextButton::new("Share Live Session")
 					.icon("Link")
 					.emphasized(true)
-					.tooltip_description("Hosts this document as a live session and copies its link to the clipboard, ready to send to others.")
+					.tooltip_description(match local_host {
+						true => "Hosts this document as a live session and copies its link to the clipboard. The other windows editing it join the session too.",
+						false => "Hosts this document as a live session and copies its link to the clipboard, ready to send to others.",
+					})
 					.on_commit(|_| SyncMessage::Share.into())
 					.widget_instance(),
 			],
@@ -688,7 +873,7 @@ fn collaboration_panel_layout(documents: &HashMap<DocumentId, DocumentMessageHan
 		}
 	};
 	let mut groups = vec![name_row(), cursors_row(), heading(state), LayoutGroup::row(actions), detail];
-	if gdd.role().is_none() && !gdd.is_shared() {
+	if role.is_none() && !gdd.is_shared() {
 		let join_description = "Opens the shared document in a new tab, following the session behind the link.";
 		groups.push(LayoutGroup::row(vec![
 			TextLabel::new("Join a session")
@@ -791,19 +976,19 @@ fn remote_cursors(document: &DocumentMessageHandler, preferences: &PreferencesMe
 	gdd.peers()
 		.filter_map(|remote| {
 			let cursor = remote.cursor.as_ref().filter(|cursor| cursor.space == shown)?;
-			remote_cursor(remote, cursor, to_viewport, gdd.metadata())
+			remote_cursor(remote, UserId(preferences.user_id), cursor, to_viewport, gdd.metadata())
 		})
 		.collect()
 }
 
 /// A peer's pointer in viewport pixels. `None` if not a finite point.
-fn remote_cursor(remote: &RemotePeer, cursor: &CursorPosition, to_viewport: DAffine2, metadata: &HistoryMetadata) -> Option<FrontendRemoteCursor> {
+fn remote_cursor(remote: &RemotePeer, own_user: UserId, cursor: &CursorPosition, to_viewport: DAffine2, metadata: &HistoryMetadata) -> Option<FrontendRemoteCursor> {
 	let [x, y] = cursor.position;
 	let point = to_viewport.transform_point2(DVec2::new(x, y));
 	point.is_finite().then(|| FrontendRemoteCursor {
 		x: point.x,
 		y: point.y,
-		name: display_name(remote, metadata),
+		name: if remote.user == own_user { "Other window".to_string() } else { display_name(remote, metadata) },
 		anonymous: is_anonymous(remote, metadata),
 		color: user_color(remote.user),
 		tool: cursor.tool.clone(),
@@ -854,6 +1039,7 @@ mod tests {
 				ipp: &ipp,
 				viewport: &viewport,
 				tools: &tools,
+				document_store: &DocumentStoreHandle::default(),
 			};
 			let token = SessionToken([byte; 16]).to_string();
 			sync.process_message(SyncMessage::Join { token }, &mut VecDeque::new(), context);
