@@ -792,21 +792,43 @@ fn import_usvg_root(modify_inputs: &mut ModifyInputsContext, group: &usvg::Group
 
 	// The SVG tree and its mask branches can be wired without per-node cycle checks or layout passes.
 	modify_inputs.import = true;
-	import_usvg_group(modify_inputs, group, layer, gradient_info);
+	import_usvg_group(modify_inputs, group, layer, gradient_info, None);
 	modify_inputs.import = false;
 	modify_inputs.layer_node = Some(layer);
 	modify_inputs.network_interface.load_structure();
 	modify_inputs.network_interface.make_room_below(&[layer.to_node()], &[]);
 }
 
-/// Imports a group and returns how far its layers extend below it, in graph grid units.
-fn import_usvg_group(modify_inputs: &mut ModifyInputsContext, group: &usvg::Group, layer: LayerNodeIdentifier, gradient_info: &SvgGradientInfo) -> u32 {
+struct SvgImportResult {
+	extent: u32,
+	has_content: bool,
+}
+
+/// Imports a group and reports its contents and the vertical space it takes in the node graph.
+fn import_usvg_group(
+	modify_inputs: &mut ModifyInputsContext,
+	group: &usvg::Group,
+	layer: LayerNodeIdentifier,
+	gradient_info: &SvgGradientInfo,
+	empty_mask_region: Option<usvg::NonZeroRect>,
+) -> SvgImportResult {
 	let mut children = Vec::new();
+	let mut has_content = false;
 	for child in group.children() {
 		let child_layer = modify_inputs.create_layer(NodeId::new());
 		modify_inputs.network_interface.move_layer_to_stack_for_import(child_layer, layer, 0, &[]);
-		let extent = import_usvg_child(modify_inputs, child, child_layer, gradient_info);
-		children.push((child_layer, extent));
+		let imported = import_usvg_child(modify_inputs, child, child_layer, gradient_info);
+		children.push((child_layer, imported.extent));
+		has_content |= imported.has_content;
+	}
+
+	if let Some(region) = empty_mask_region.filter(|_| !has_content) {
+		// Graphene passes artwork through an empty Mask input. Supply transparent geometry
+		// when the SVG mask produced nothing, including when all of its children were skipped.
+		let fallback = modify_inputs.create_layer(NodeId::new());
+		modify_inputs.network_interface.move_layer_to_stack_for_import(fallback, layer, 0, &[]);
+		insert_svg_mask_rect(modify_inputs, fallback, region, Color::TRANSPARENT);
+		children.push((fallback, 0));
 	}
 
 	// The stack is in reverse SVG order. Each sibling needs room for the subtree above it.
@@ -836,11 +858,7 @@ fn import_usvg_group(modify_inputs: &mut ModifyInputsContext, group: &usvg::Grou
 		let source = modify_inputs.create_layer(NodeId::new());
 		modify_inputs.network_interface.set_display_name(&source.to_node(), "SVG Mask".into(), &[]);
 
-		let source_extent = import_usvg_group(modify_inputs, svg_mask.root(), source, gradient_info);
-		if svg_mask.root().children().is_empty() {
-			// A transparent mask hides the artwork. An empty Mask input passes it through.
-			insert_svg_mask_rect(modify_inputs, source, svg_mask.rect(), Color::TRANSPARENT);
-		}
+		let imported_mask = import_usvg_group(modify_inputs, svg_mask.root(), source, gradient_info, Some(svg_mask.rect()));
 		// usvg resolves the mask in the masked group's coordinate space.
 		modify_inputs.layer_node = Some(source);
 		modify_inputs.transform_set(transform, TransformIn::Local, true);
@@ -850,7 +868,7 @@ fn import_usvg_group(modify_inputs: &mut ModifyInputsContext, group: &usvg::Grou
 			usvg::MaskType::Luminance => MaskMode::LuminanceSvg,
 		};
 		connect_svg_mask(modify_inputs, layer, source, mode, extent + gap);
-		extent += source_extent + gap;
+		extent += imported_mask.extent + gap;
 
 		let region = svg_mask.rect().to_rect();
 		let drawn = svg_mask.root().layer_bounding_box().to_rect();
@@ -868,28 +886,29 @@ fn import_usvg_group(modify_inputs: &mut ModifyInputsContext, group: &usvg::Grou
 	if opacity != 1. {
 		modify_inputs.opacity_set(opacity);
 	}
-	extent
+	SvgImportResult { extent, has_content }
 }
 
-fn import_usvg_child(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, layer: LayerNodeIdentifier, gradient_info: &SvgGradientInfo) -> u32 {
+fn import_usvg_child(modify_inputs: &mut ModifyInputsContext, node: &usvg::Node, layer: LayerNodeIdentifier, gradient_info: &SvgGradientInfo) -> SvgImportResult {
 	modify_inputs.layer_node = Some(layer);
-	match node {
-		usvg::Node::Group(group) => import_usvg_group(modify_inputs, group, layer, gradient_info),
+	let has_content = match node {
+		usvg::Node::Group(group) => return import_usvg_group(modify_inputs, group, layer, gradient_info, None),
 		usvg::Node::Path(path) => {
 			import_usvg_path(modify_inputs, node, path, layer, gradient_info);
-			0
+			true
 		}
 		usvg::Node::Image(_image) => {
 			warn!("Skip image");
-			0
+			false
 		}
 		usvg::Node::Text(text) => {
 			let font = Font::new(graphene_std::consts::DEFAULT_FONT_FAMILY.to_string(), graphene_std::consts::DEFAULT_FONT_STYLE.to_string());
 			modify_inputs.insert_text(text.chunks().iter().map(|chunk| chunk.text()).collect(), font, TypesettingConfig::default(), layer);
 			modify_inputs.fill_color_set(Some(Color::BLACK));
-			0
+			true
 		}
-	}
+	};
+	SvgImportResult { extent: 0, has_content }
 }
 
 fn connect_svg_mask(modify_inputs: &mut ModifyInputsContext, layer: LayerNodeIdentifier, source: LayerNodeIdentifier, mode: MaskMode, offset: u32) {
@@ -1111,6 +1130,43 @@ mod tests {
 				"the imported artwork should render with a mask"
 			);
 		}
+	}
+
+	#[tokio::test]
+	async fn editable_svg_import_hides_artwork_when_mask_children_are_skipped() {
+		use crate::test_utils::test_prelude::*;
+		use graphene_std::Graphic;
+		use graphene_std::list::List;
+
+		// usvg keeps the embedded PNG, but editable SVG import skips raster images.
+		let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+			<defs>
+				<mask id="image-mask" mask-type="alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+					<g opacity="0.5">
+						<image width="128" height="128" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII="/>
+					</g>
+				</mask>
+			</defs>
+			<rect width="128" height="128" fill="#2563eb" mask="url(#image-mask)"/>
+		</svg>"##;
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor
+			.handle_message(GraphOperationMessage::NewSvg {
+				id: NodeId::new(),
+				svg: svg.into(),
+				transform: DAffine2::IDENTITY,
+				parent: LayerNodeIdentifier::ROOT_PARENT,
+				insert_index: 0,
+				center: false,
+			})
+			.await;
+
+		let graph = editor.eval_graph_until_finished().await.expect("the imported graph should evaluate");
+		let source = graph.grab_all_input::<mask::MaskInput, List<Graphic>>(&editor.runtime).next().expect("the mask should have an input");
+		let source = Graphic::GraphicList(source);
+		assert!(!source.draws_nothing(), "the Mask node should receive geometry so it does not pass the artwork through");
+		assert!(source.is_guaranteed_fully_transparent(), "the fallback geometry should hide the artwork");
 	}
 
 	#[tokio::test]
