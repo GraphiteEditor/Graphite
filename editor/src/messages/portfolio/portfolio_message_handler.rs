@@ -734,20 +734,22 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					self.document_store.locks().release(document_id);
 					return;
 				};
-				let Some(stored) = container else {
+				// A window that can't store the document lets another one try
+				let failed = |responses: &mut VecDeque<Message>| {
+					self.document_store.locks().release(document_id);
 					Self::storage_error(
 						"Another window closed a document open here, but it could not be stored, so it will not be autosaved.".to_string(),
 						responses,
 					);
+				};
+				let Some(stored) = container else {
+					failed(responses);
 					return;
 				};
 				let Some(AnyContainer::Memory(guest_storage)) = document.container.clone() else { return };
 				if let Err(error) = copy_guest_storage(&guest_storage, &stored, &stale_files) {
 					log::error!("Storing {document_id:?} after taking it over failed: {error}");
-					Self::storage_error(
-						"Another window closed a document open here, but it could not be stored, so it will not be autosaved.".to_string(),
-						responses,
-					);
+					failed(responses);
 					return;
 				}
 				if let Some(gdd) = document.storage_mut() {
@@ -1555,7 +1557,7 @@ impl PortfolioMessageHandler {
 
 	/// Selects the restored document once it is loaded, or the first document when it failed or the session named none.
 	fn select_after_load(&mut self, responses: &mut VecDeque<Message>) {
-		let openable = |id: &DocumentId| self.document_ids.contains(id) && (self.documents.contains_key(id) || !self.written_elsewhere.contains(id));
+		let openable = |id: &DocumentId| self.document_ids.contains(id) && (self.documents.contains_key(id) || self.joining.contains(id) || !self.written_elsewhere.contains(id));
 		let listed = |id: &DocumentId| self.document_ids.contains(id);
 		let target = self
 			.restore_select

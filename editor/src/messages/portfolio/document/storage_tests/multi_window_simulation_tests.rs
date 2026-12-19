@@ -1,7 +1,7 @@
 //! Several editor windows over one document store and lock manager, with their async work interleaved by a seeded schedule.
 
 use crate::messages::frontend::utility_types::PersistedState;
-use crate::messages::portfolio::document_locks::MemoryLockManager;
+use crate::messages::portfolio::document_locks::{DocumentLocks, MemoryLockManager};
 use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, QueuedSpawner, SteppedLocks, SteppedStore};
@@ -188,7 +188,7 @@ async fn closing_a_held_tab_keeps_the_document_stored() {
 	assert!(windows[0].portfolio().documents.contains_key(&state.documents[1].id));
 }
 
-/// Polls every window's sessions and runs what that wakes, until nothing changes anymore.
+/// Polls every window's sessions and runs what that wakes, for a fixed number of rounds.
 fn settle(windows: &mut Vec<Window>) {
 	settle_with(windows, 0);
 }
@@ -471,4 +471,24 @@ async fn closing_a_shared_document_leaves_it_to_a_window_in_its_session() {
 	settle(&mut windows);
 	assert!(store.list().await.unwrap().contains(&document_key(document_id)), "closing it in one window removed it from the store");
 	assert!(windows[1].portfolio().writes(document_id), "the window in the session did not take the document over");
+}
+
+#[tokio::test]
+async fn a_tab_selected_while_joining_stays_selected_when_another_document_loads() {
+	let (store, mut state) = previous_session(&["X", "Y"]);
+	let (held, loaded) = (state.documents[0].id, state.documents[1].id);
+	state.current_document = Some(loaded);
+	let locks = MemoryLockManager::default();
+	let holder = locks.window();
+	assert!(futures::executor::block_on(holder.claim(held)));
+
+	let (mut editor, spawner) = EditorTestUtils::create_window(store, Arc::new(locks.window()), Arc::new(MemoryRooms::default()));
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+	editor.run_queued_task(&spawner);
+	editor.dispatch(PortfolioMessage::SelectDocument { document_id: held });
+	while editor.run_queued_task(&spawner).is_some() {}
+
+	let portfolio = &editor.editor.dispatcher.message_handlers.portfolio_message_handler;
+	assert!(portfolio.documents.contains_key(&loaded));
+	assert_eq!(portfolio.active_document_id, Some(held), "the other document's load took the selection");
 }

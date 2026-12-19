@@ -309,9 +309,14 @@ impl LocalMedium for MemoryMedium {
 		}
 		self.left = true;
 		let others = self.others();
-		if let Some(members) = self.rooms.lock().rooms.get_mut(&self.room) {
+		let mut state = self.rooms.lock();
+		if let Some(members) = state.rooms.get_mut(&self.room) {
 			members.retain(|(peer, _)| *peer != self.id);
+			if members.is_empty() {
+				state.rooms.remove(&self.room);
+			}
 		}
+		drop(state);
 		for mailbox in others {
 			mailbox.peer_gone(self.id);
 		}

@@ -26,7 +26,7 @@ pub trait DocumentLocks: Send + Sync {
 	fn hold_tab(&self) -> LockFuture<()>;
 	/// Whether another window is open. Locks that cannot tell count one as open.
 	fn other_tabs_open(&self) -> LockFuture<bool>;
-	/// Whether another window waits to take `document_id` over. Locks that cannot tell count one as waiting.
+	/// Whether another window waits to take `document_id` over. A query that fails counts one as waiting.
 	fn others_waiting(&self, document_id: DocumentId) -> LockFuture<bool>;
 }
 
