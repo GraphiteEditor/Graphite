@@ -197,3 +197,18 @@ async fn restoring_loads_the_selected_document_first_then_the_tab_order() {
 
 	assert_eq!(load_order, vec![ids[2], ids[0], ids[1], ids[3]]);
 }
+
+#[tokio::test]
+async fn closing_an_unsaved_loading_document_asks_first() {
+	let (store, mut state, ids) = previous_session(&["A", "B"], 0);
+	state.documents[1].is_saved = false;
+	let (mut editor, _spawner) = restart_until_listed(store, state);
+
+	let responses = editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: ids[1] });
+
+	assert!(
+		responses.iter().any(|message| matches!(message, FrontendMessage::DisplayDialog { .. })),
+		"closing skipped the unsaved changes prompt"
+	);
+	assert!(portfolio(&editor).document_ids().any(|id| id == ids[1]), "the unsaved document was closed without asking");
+}
