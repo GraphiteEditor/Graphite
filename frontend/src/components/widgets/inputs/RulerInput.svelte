@@ -1,64 +1,50 @@
 <script lang="ts">
 	import { onMount } from "svelte";
+	import type { FrontendRuler, FrontendRulerGuide } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	const SELECTION_ENDPOINT_SIZE = 5;
 	const RULER_THICKNESS = 16;
 	const MAJOR_MARK_THICKNESS = 16;
 	const MINOR_MARK_THICKNESS = 6;
 	const MICRO_MARK_THICKNESS = 3;
-	const TAU = 2 * Math.PI;
+	const MINOR_DIVISIONS = 5;
 
 	type RulerDirection = "Horizontal" | "Vertical";
 
 	export let direction: RulerDirection = "Vertical";
 	export let originX: number;
 	export let originY: number;
-	export let tilt: number;
-	export let flip: boolean = false;
+	// Which document axis the ruler measures, and how its marks are divided, as the editor lays it out
+	export let ruler: FrontendRuler;
 	export let numberInterval: number;
 	export let majorMarkSpacing: number;
-	export let minorDivisions = 5;
-	export let microDivisions = 2;
 	export let cursorPosition: { x: number; y: number } | undefined = undefined;
 	export let selectionQuad: [number, number][] | undefined = undefined;
+	// Whether a press on it drags out a guide, which it does over the canvas but not over the node graph
+	export let pressable = true;
 
 	let rulerInput: HTMLDivElement | undefined;
 	let rulerLength = 0;
 	let svgBounds = { width: "0px", height: "0px" };
+	let pixelRatio = window.devicePixelRatio || 1;
 
-	type Axis = { sign: number; vec: [number, number] };
-
-	$: axes = computeAxes(tilt, flip);
+	// Marks are a whole number of physical pixels thick so they stay crisp, like the editor's overlay lines
+	$: markThickness = Math.max(1, Math.round(pixelRatio)) / pixelRatio;
 	$: isHorizontal = direction === "Horizontal";
-	$: trackedAxis = isHorizontal ? axes.horiz : axes.vert;
-	$: otherAxis = isHorizontal ? axes.vert : axes.horiz;
-	$: crossAxisDirection = otherAxis.vec;
-	$: stretchFactor = 1 / Math.max(Math.abs(isHorizontal ? trackedAxis.vec[0] : trackedAxis.vec[1]), 1e-10);
+	$: crossAxisDirection = ruler.crossDirection;
+	$: stretchFactor = 1 / Math.max(Math.abs(isHorizontal ? ruler.measuredDirection[0] : ruler.measuredDirection[1]), 1e-10);
 	$: stretchedSpacing = majorMarkSpacing * stretchFactor;
 	$: effectiveOrigin = projectOntoRuler(direction, originX, originY, crossAxisDirection);
-	$: svgPath = computeSvgPath(direction, effectiveOrigin, stretchedSpacing, stretchFactor, minorDivisions, microDivisions, rulerLength, crossAxisDirection);
-	$: svgTexts = computeSvgTexts(direction, effectiveOrigin, stretchedSpacing, numberInterval, rulerLength, trackedAxis, crossAxisDirection);
-	$: cursorIndicatorPath = computeCursorIndicator(direction, cursorPosition, crossAxisDirection);
+	$: svgPath = computeSvgPath(direction, effectiveOrigin, stretchedSpacing, ruler.microDivisions, rulerLength, crossAxisDirection, pixelRatio);
+	$: svgTexts = computeSvgTexts(direction, effectiveOrigin, stretchedSpacing, numberInterval, rulerLength, ruler.sign, crossAxisDirection, pixelRatio);
+	$: cursorIndicatorPath = computeCursorIndicator(direction, cursorPosition, crossAxisDirection, pixelRatio);
 	$: selectionExtent = computeSelectionExtent(direction, selectionQuad, crossAxisDirection);
+	$: guideMarkers = computeGuideMarkers(direction, ruler.guides, crossAxisDirection, pixelRatio);
 
-	function computeAxes(tilt: number, flip: boolean): { horiz: Axis; vert: Axis } {
-		// A flipped view lies along the same lines as the unflipped view tilted the other way, but with document X running backwards
-		const angle = flip ? -tilt : tilt;
-		const xSign = flip ? -1 : 1;
-
-		const normTilt = ((angle % TAU) + TAU) % TAU;
-		const octant = Math.floor((normTilt + Math.PI / 4) / (Math.PI / 2)) % 4;
-
-		const [c, s] = [Math.cos(angle), Math.sin(angle)];
-		const posX: Axis = { sign: xSign, vec: [c, s] };
-		const posY: Axis = { sign: 1, vec: [-s, c] };
-		const negX: Axis = { sign: -xSign, vec: [-c, -s] };
-		const negY: Axis = { sign: -1, vec: [s, -c] };
-
-		if (octant === 0) return { horiz: posX, vert: posY };
-		if (octant === 1) return { horiz: negY, vert: posX };
-		if (octant === 2) return { horiz: negX, vert: negY };
-		return { horiz: posY, vert: negX };
+	// Where a mark is centered so it covers the whole physical pixels just before the physical pixel boundary nearest `position`, as the editor places overlay lines
+	function markCenter(position: number, pixelRatio: number): number {
+		const physicalThickness = Math.max(1, Math.round(pixelRatio));
+		return (Math.round(position * pixelRatio) - physicalThickness / 2) / pixelRatio;
 	}
 
 	function projectOntoRuler(direction: RulerDirection, x: number, y: number, vec: [number, number]): number {
@@ -81,15 +67,13 @@
 		direction: RulerDirection,
 		effectiveOrigin: number,
 		stretchedSpacing: number,
-		stretchFactor: number,
-		minorDivisions: number,
 		microDivisions: number,
 		rulerLength: number,
 		crossAxisDirection: [number, number],
+		pixelRatio: number,
 	): string {
-		const adaptive = stretchFactor > 1.3 ? { minor: minorDivisions, micro: 1 } : { minor: minorDivisions, micro: microDivisions };
-		const divisions = stretchedSpacing / adaptive.minor / adaptive.micro;
-		const majorMarksFrequency = adaptive.minor * adaptive.micro;
+		const divisions = stretchedSpacing / MINOR_DIVISIONS / microDivisions;
+		const majorMarksFrequency = MINOR_DIVISIONS * microDivisions;
 		const shiftedOffsetStart = mod(effectiveOrigin, stretchedSpacing) - stretchedSpacing;
 
 		const { dx, dy, sxBase, syBase } = tickMarkGeometry(direction, crossAxisDirection[0], crossAxisDirection[1]);
@@ -99,11 +83,11 @@
 		for (let location = shiftedOffsetStart; location < rulerLength + RULER_THICKNESS; location += divisions) {
 			let length;
 			if (i % majorMarksFrequency === 0) length = MAJOR_MARK_THICKNESS;
-			else if (i % adaptive.micro === 0) length = MINOR_MARK_THICKNESS;
+			else if (i % microDivisions === 0) length = MINOR_MARK_THICKNESS;
 			else length = MICRO_MARK_THICKNESS;
 			i += 1;
 
-			const destination = Math.round(location) + 0.5;
+			const destination = markCenter(location, pixelRatio);
 			const [sx, sy] = direction === "Horizontal" ? [destination, syBase] : [sxBase, destination];
 			path += `M${sx},${sy}l${dx * length},${dy * length} `;
 		}
@@ -117,8 +101,9 @@
 		stretchedSpacing: number,
 		numberInterval: number,
 		rulerLength: number,
-		trackedAxis: Axis,
+		sign: number,
 		crossAxisDirection: [number, number],
+		pixelRatio: number,
 	): { transform: string; text: string }[] {
 		const isVertical = direction === "Vertical";
 
@@ -130,14 +115,15 @@
 
 		const shiftedOffsetStart = mod(effectiveOrigin, stretchedSpacing) - stretchedSpacing;
 		const increments = Math.round((shiftedOffsetStart - effectiveOrigin) / stretchedSpacing);
-		let labelNumber = increments * numberInterval * trackedAxis.sign;
+		let labelNumber = increments * numberInterval * sign;
 
 		const results: { transform: string; text: string }[] = [];
 
 		for (let location = shiftedOffsetStart; location < rulerLength; location += stretchedSpacing) {
-			const destination = Math.round(location);
-			const x = isVertical ? 9 : destination + 2 + tipOffsetX;
-			const y = isVertical ? destination + 1 + tipOffsetY : 9;
+			// Labels sit against the far edge of their mark, which ends at the physical pixel boundary nearest its location
+			const markEdge = Math.round(location * pixelRatio) / pixelRatio;
+			const x = isVertical ? 9 : markEdge + 1 + tipOffsetX;
+			const y = isVertical ? markEdge + tipOffsetY : 9;
 
 			let transform = `translate(${x} ${y})`;
 			if (isVertical) transform += " rotate(270)";
@@ -147,13 +133,13 @@
 
 			results.push({ transform, text });
 
-			labelNumber += numberInterval * trackedAxis.sign;
+			labelNumber += numberInterval * sign;
 		}
 
 		return results;
 	}
 
-	function computeCursorIndicator(direction: RulerDirection, cursor: { x: number; y: number } | undefined, crossAxisDirection: [number, number]): string {
+	function computeCursorIndicator(direction: RulerDirection, cursor: { x: number; y: number } | undefined, crossAxisDirection: [number, number], pixelRatio: number): string {
 		if (cursor === undefined) return "";
 
 		const projected = projectOntoRuler(direction, cursor.x, cursor.y, crossAxisDirection);
@@ -163,7 +149,7 @@
 		const thicknessComponent = Math.abs(direction === "Horizontal" ? dy : dx);
 		const length = thicknessComponent < 1e-10 ? RULER_THICKNESS : RULER_THICKNESS / thicknessComponent;
 
-		const destination = Math.round(projected) + 0.5;
+		const destination = markCenter(projected, pixelRatio);
 		const [sx, sy] = direction === "Horizontal" ? [destination, syBase] : [sxBase, destination];
 		return `M${sx},${sy}l${dx * length},${dy * length}`;
 	}
@@ -176,9 +162,23 @@
 		return { min: Math.min(...projected), max: Math.max(...projected) };
 	}
 
+	function computeGuideMarkers(direction: RulerDirection, guides: FrontendRulerGuide[], crossAxisDirection: [number, number], pixelRatio: number): { line: string; color: string }[] {
+		const { dx, dy, sxBase, syBase } = tickMarkGeometry(direction, crossAxisDirection[0], crossAxisDirection[1]);
+		const thicknessComponent = Math.abs(direction === "Horizontal" ? dy : dx);
+		const length = thicknessComponent < 1e-10 ? RULER_THICKNESS : RULER_THICKNESS / thicknessComponent;
+
+		return guides.map(({ point: [x, y], color }) => {
+			const destination = markCenter(projectOntoRuler(direction, x, y, crossAxisDirection), pixelRatio);
+			const [sx, sy] = direction === "Horizontal" ? [destination, syBase] : [sxBase, destination];
+
+			return { line: `M${sx},${sy}l${dx * length},${dy * length}`, color };
+		});
+	}
+
 	export function resize() {
 		if (!rulerInput) return;
 
+		pixelRatio = window.devicePixelRatio || 1;
 		const isVertical = direction === "Vertical";
 
 		const newLength = isVertical ? rulerInput.clientHeight : rulerInput.clientWidth;
@@ -202,11 +202,19 @@
 </script>
 
 <div class="ruler-input">
-	<div class={`ruler-area ${direction === "Horizontal" ? "horizontal" : "vertical"}`} bind:this={rulerInput}>
-		<svg style:width={svgBounds.width} style:height={svgBounds.height}>
+	<div
+		class={`ruler-area ${direction === "Horizontal" ? "horizontal" : "vertical"}`}
+		on:pointerdown={(e) => e.button === 0 && pressable && rulerInput?.setPointerCapture(e.pointerId)}
+		bind:this={rulerInput}
+		data-ruler={pressable ? (direction === "Horizontal" ? "Top" : "Left") : undefined}
+	>
+		<svg style:width={svgBounds.width} style:height={svgBounds.height} style:stroke-width={`${markThickness}px`}>
 			<path d={svgPath} />
 			{#each svgTexts as svgText}
-				<text transform={svgText.transform}>{svgText.text}</text>
+				<text class:origin-moved={ruler.originMoved} transform={svgText.transform}>{svgText.text}</text>
+			{/each}
+			{#each guideMarkers as marker}
+				<path style:stroke={marker.color} d={marker.line} />
 			{/each}
 			{#if cursorIndicatorPath}
 				<path class="cursor-indicator" d={cursorIndicatorPath} />
@@ -215,8 +223,8 @@
 	</div>
 	{#if selectionExtent}
 		{@const isVertical = direction === "Vertical"}
-		{@const minPos = Math.round(selectionExtent.min)}
-		{@const maxPos = Math.round(selectionExtent.max)}
+		{@const minPos = markCenter(selectionExtent.min, pixelRatio) - 0.5}
+		{@const maxPos = markCenter(selectionExtent.max, pixelRatio) - 0.5}
 		{@const half = Math.floor(SELECTION_ENDPOINT_SIZE / 2)}
 		{@const overlap = Math.ceil(SELECTION_ENDPOINT_SIZE / 2)}
 		<div class="selection-overlay-container" style:width={isVertical ? `${RULER_THICKNESS + overlap}px` : "100%"} style:height={isVertical ? "100%" : `${RULER_THICKNESS + overlap}px`}>
@@ -271,7 +279,6 @@
 				position: absolute;
 
 				path {
-					stroke-width: 1px;
 					stroke: var(--color-5-dullgray);
 
 					&.cursor-indicator {
@@ -282,6 +289,11 @@
 				text {
 					font-size: 12px;
 					fill: var(--color-8-uppergray);
+
+					// While the zero coordinate of the axis this ruler shows is offset from the document's origin
+					&.origin-moved {
+						fill: var(--color-warning-yellow);
+					}
 				}
 			}
 		}
@@ -292,6 +304,8 @@
 			z-index: 1;
 			top: 0;
 			left: 0;
+			// Only shown, so a press on the ruler beneath it still drags out a guide
+			pointer-events: none;
 		}
 
 		.selection-line {

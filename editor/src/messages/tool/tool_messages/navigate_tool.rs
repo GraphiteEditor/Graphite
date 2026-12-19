@@ -42,6 +42,8 @@ impl ToolEditTarget for NavigateTool {
 	}
 }
 
+impl ToolGuideGrabbing for NavigateTool {}
+
 impl ToolContextMenu for NavigateTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, NavigateToolFsmState::Ready)

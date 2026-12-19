@@ -792,6 +792,8 @@ impl ToolEditTarget for ShapeTool {
 	}
 }
 
+impl ToolGuideGrabbing for ShapeTool {}
+
 impl ToolContextMenu for ShapeTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, ShapeToolFsmState::Ready(_))

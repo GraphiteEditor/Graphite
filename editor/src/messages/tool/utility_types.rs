@@ -34,8 +34,14 @@ pub struct ToolActionMessageContext<'a> {
 	pub viewport: &'a ViewportMessageHandler,
 }
 
-pub trait ToolCommon: for<'a, 'b> MessageHandler<ToolMessage, &'b mut ToolActionMessageContext<'a>> + ToolRefreshOptions + ToolTransition + ToolMetadata + ToolEditTarget + ToolContextMenu {}
-impl<T> ToolCommon for T where T: for<'a, 'b> MessageHandler<ToolMessage, &'b mut ToolActionMessageContext<'a>> + ToolRefreshOptions + ToolTransition + ToolMetadata + ToolEditTarget + ToolContextMenu {}
+pub trait ToolCommon:
+	for<'a, 'b> MessageHandler<ToolMessage, &'b mut ToolActionMessageContext<'a>> + ToolRefreshOptions + ToolTransition + ToolMetadata + ToolEditTarget + ToolContextMenu + ToolGuideGrabbing
+{
+}
+impl<T> ToolCommon for T where
+	T: for<'a, 'b> MessageHandler<ToolMessage, &'b mut ToolActionMessageContext<'a>> + ToolRefreshOptions + ToolTransition + ToolMetadata + ToolEditTarget + ToolContextMenu + ToolGuideGrabbing
+{
+}
 
 type Tool = dyn ToolCommon + Send + Sync;
 
@@ -236,6 +242,19 @@ pub trait ToolContextMenu {
 	/// Which of the sections for the selected layers follow the tool's own, since some act on layers in a way that a tool working on something else would contradict.
 	fn context_menu_layer_sections(&self) -> LayerSections {
 		LayerSections::All
+	}
+}
+
+/// How the tool shares presses with the guide lines, which can be picked up whichever tool is active.
+pub trait ToolGuideGrabbing {
+	/// Whether a plain press picks up a guide under the pointer. Other tools need Ctrl or Cmd held for that, so they can start drawing on a guide.
+	fn grabs_guides(&self) -> bool {
+		false
+	}
+
+	/// Whether a press would take hold of one of the tool's own handles under the pointer, which comes ahead of any guide lying there.
+	fn handle_under_pointer(&self) -> bool {
+		false
 	}
 }
 

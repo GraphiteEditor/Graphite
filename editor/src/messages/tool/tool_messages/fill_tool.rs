@@ -57,6 +57,8 @@ impl ToolEditTarget for FillTool {
 	}
 }
 
+impl ToolGuideGrabbing for FillTool {}
+
 impl ToolContextMenu for FillTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, FillToolFsmState::Ready)

@@ -31,7 +31,7 @@ pub enum BooleanOperationError {
 /// Combines the geometric forms of one or more closed paths into a new vector path that results from cutting or joining the paths by the chosen method.
 #[node_macro::node(
 	category("Vector: Path"),
-	keywords("Unite", "Subtract", "Exclude", "Difference", "Pathfinder", "Cut Shapes", "Intersect"),
+	keywords("Unite", "Subtract", "Exclude", "Difference", "Pathfinder", "Cut Shapes", "Intersect", "Union", "Unify", "Join", "Trim"),
 	icon("NodeBooleanOperation"),
 	memoize,
 	footprint_invariant

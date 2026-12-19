@@ -40,34 +40,6 @@ pub enum AlignAggregate {
 	Center,
 }
 
-// #[derive(Default, PartialEq, Eq, Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-// pub enum DocumentMode {
-// 	#[default]
-// 	DesignMode,
-// 	SelectMode,
-// 	GuideMode,
-// }
-
-// impl fmt::Display for DocumentMode {
-// 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-// 		match self {
-// 			DocumentMode::DesignMode => write!(f, "Design Mode"),
-// 			DocumentMode::SelectMode => write!(f, "Select Mode"),
-// 			DocumentMode::GuideMode => write!(f, "Guide Mode"),
-// 		}
-// 	}
-// }
-
-// impl DocumentMode {
-// 	pub fn icon_name(&self) -> String {
-// 		match self {
-// 			DocumentMode::DesignMode => "ViewportDesignMode".to_string(),
-// 			DocumentMode::SelectMode => "ViewportSelectMode".to_string(),
-// 			DocumentMode::GuideMode => "ViewportGuideMode".to_string(),
-// 		}
-// 	}
-// }
-
 /// SnappingState determines the current individual snapping states
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -76,6 +48,8 @@ pub struct SnappingState {
 	pub grid_snapping: bool,
 	pub grid_visible: bool,
 	pub artboards: bool,
+	/// Whether things snap to the guide lines, and guides being dragged snap to things.
+	pub guides: bool,
 	pub bounding_box: BoundingBoxSnapping,
 	pub path: PathSnapping,
 	pub grid: GridSnapping,
@@ -90,6 +64,7 @@ impl Default for SnappingState {
 			grid_snapping: false,
 			grid_visible: false,
 			artboards: true,
+			guides: true,
 			bounding_box: BoundingBoxSnapping::default(),
 			path: PathSnapping::default(),
 			grid: GridSnapping::default(),
@@ -350,7 +325,7 @@ impl GridSnapping {
 type GetSnapState = for<'a> fn(&'a mut SnappingState) -> &'a mut bool;
 
 /// A checkbox of the snapping options popover: its label, the option it turns on and off, and its tooltip.
-type SnappingOptionRow = (&'static str, GetSnapState, &'static str);
+pub type SnappingOptionRow = (&'static str, GetSnapState, &'static str);
 
 /// The checkbox groups of the snapping options popover, each under its heading.
 pub const SNAPPING_OPTION_GROUPS: [(&str, &[SnappingOptionRow]); 5] = [
@@ -419,6 +394,13 @@ pub const SNAPPING_OPTION_GROUPS: [(&str, &[SnappingOptionRow]); 5] = [
 	),
 	("Grid", &[("Snap to Grid", |state| &mut state.grid_snapping, "Snaps to the points where the drawn grid lines cross.")]),
 ];
+
+/// The checkbox of the Guides section of the snapping options popover, which follows the groups above with the guides' own options.
+pub const GUIDE_SNAPPING_OPTION: SnappingOptionRow = (
+	"Snap to Guides",
+	|state| &mut state.guides,
+	"Snaps to the guide lines dragged out of the rulers, and snaps a guide being dragged to what it lines up with.",
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

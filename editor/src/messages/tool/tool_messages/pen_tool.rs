@@ -160,6 +160,8 @@ impl ToolEditTarget for PenTool {
 	}
 }
 
+impl ToolGuideGrabbing for PenTool {}
+
 impl ToolContextMenu for PenTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, PenToolFsmState::Ready)

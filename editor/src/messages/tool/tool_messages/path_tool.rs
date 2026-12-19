@@ -215,6 +215,8 @@ impl ToolEditTarget for PathTool {
 	}
 }
 
+impl ToolGuideGrabbing for PathTool {}
+
 impl ToolContextMenu for PathTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, PathToolFsmState::Ready)

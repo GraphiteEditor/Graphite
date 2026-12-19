@@ -215,6 +215,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				responses.add(FrontendMessage::SendShortcutShiftClick {
 					shortcut: shortcut(&[Key::Shift, Key::MouseLeft]),
 				});
+				responses.add(FrontendMessage::SendShortcutClick {
+					shortcut: shortcut(&[Key::MouseLeft]),
+				});
 
 				if let Some(document_id) = self.active_document_id {
 					responses.add(PortfolioMessage::SelectDocument { document_id });

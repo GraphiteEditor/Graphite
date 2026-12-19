@@ -323,6 +323,9 @@ impl Dispatcher {
 					menu_bar_message_handler.canvas_tilted = active_document.is_some_and(|document| document.document_ptz.tilt() != 0.);
 					menu_bar_message_handler.canvas_flipped = active_document.is_some_and(|document| document.document_ptz.flip);
 					menu_bar_message_handler.rulers_visible = active_document.is_some_and(|document| document.rulers_visible);
+					menu_bar_message_handler.guides_visible = active_document.is_some_and(|document| document.guides.settings.visible);
+					menu_bar_message_handler.guides_locked = active_document.is_some_and(|document| document.guides.settings.locked);
+					menu_bar_message_handler.has_guides = active_document.is_some_and(|document| !document.guides.lines.is_empty());
 
 					menu_bar_message_handler.process_message(message, &mut queue, ());
 				}

@@ -119,11 +119,14 @@ impl Session {
 	}
 
 	/// The ops from the last staged runtime state to `registry`, a fresh conversion of the runtime network.
+	///
+	/// Document attributes are left out, since the runtime holds none and the editor writes each one to storage itself.
 	pub fn runtime_diff(&self, registry: &Registry) -> Vec<RegistryDelta> {
-		match &self.runtime_base {
+		let deltas = match &self.runtime_base {
 			Some(base) => crate::delta::compute_deltas(base, registry),
 			None => crate::delta::compute_deltas(&self.document.working_registry.as_rendered(), registry),
-		}
+		};
+		deltas.into_iter().filter(|delta| !matches!(delta, RegistryDelta::ChangeDocumentAttribute { .. })).collect()
 	}
 
 	/// Stage the [`runtime_diff`](Self::runtime_diff) ops of `registry` and keep `registry` as the last runtime state.

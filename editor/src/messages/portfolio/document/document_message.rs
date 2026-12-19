@@ -29,6 +29,8 @@ pub enum DocumentMessage {
 	#[child]
 	GraphOperation(GraphOperationMessage),
 	#[child]
+	Guide(GuideMessage),
+	#[child]
 	Navigation(NavigationMessage),
 	#[child]
 	NodeGraph(NodeGraphMessage),
@@ -239,6 +241,14 @@ pub enum DocumentMessage {
 	SetRangeSelectionLayer {
 		new_layer: Option<LayerNodeIdentifier>,
 	},
+	/// Sets the zero coordinate of the rulers, in document space.
+	SetRulerOrigin {
+		origin: DVec2,
+	},
+	/// Shows the zero coordinate of the rulers where it's being dragged, or where it's set once given `None`.
+	PreviewRulerOrigin {
+		origin: Option<DVec2>,
+	},
 	SetSnapping {
 		#[serde(skip)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore")]
@@ -269,6 +279,11 @@ pub enum DocumentMessage {
 	StartTransaction,
 	EndTransaction,
 	CommitTransaction,
+	/// Stores changes to the document's own attributes, as one step in the history named `action`.
+	CommitDocumentAttributes {
+		deltas: Vec<document_graph_storage::AttributeDelta>,
+		action: String,
+	},
 	CancelTransaction,
 	AbortTransaction,
 	RepeatedAbortTransaction {

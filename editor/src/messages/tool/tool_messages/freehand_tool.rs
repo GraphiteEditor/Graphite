@@ -96,6 +96,8 @@ impl ToolEditTarget for FreehandTool {
 	}
 }
 
+impl ToolGuideGrabbing for FreehandTool {}
+
 impl ToolContextMenu for FreehandTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, FreehandToolFsmState::Ready)

@@ -11,6 +11,8 @@ pub enum ToolMessage {
 	// Sub-messages
 	#[child]
 	TransformLayer(TransformLayerMessage),
+	#[child]
+	GuideDrag(GuideDragMessage),
 
 	#[child]
 	Select(SelectToolMessage),

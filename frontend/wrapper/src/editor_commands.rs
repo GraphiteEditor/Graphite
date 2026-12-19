@@ -18,6 +18,7 @@ mod editor_commands {
 	use crate::helpers::translate_key;
 	use editor::messages::input_mapper::utility_types::keyboard::ModifierKeys;
 	use editor::messages::input_mapper::utility_types::pointer::{EditorPointerState, ScrollDelta};
+	use editor::messages::portfolio::document::rulers::RulerPart;
 	use editor::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 	use editor::messages::portfolio::document::utility_types::network_interface::NetworkConnectorKey;
 	use editor::messages::portfolio::ingest::utility_types::DataTransferItem;
@@ -694,6 +695,17 @@ mod editor_commands {
 			skip_adding_history_step: false,
 		}
 		.into()
+	}
+
+	/// A left press landed on a ruler, or on the square where they meet, to drag out a guide or the zero coordinate of the rulers.
+	/// It's sent just ahead of the press itself.
+	fn press_ruler(part: Ts<RulerPart>) -> Message {
+		GuideDragMessage::RulerPressed { part }.into()
+	}
+
+	/// The pointer went over or left the square where the rulers meet, which shows the zero coordinate of the rulers while hovered.
+	fn hover_ruler_corner(hovered: bool) -> Message {
+		GuideDragMessage::RulerCornerHovered { hovered }.into()
 	}
 
 	/// Translates document (in viewport coords)

@@ -18,6 +18,8 @@ pub enum Kind {
 	OnCurve,
 	OnBoxEdge,
 	OnArtboardEdge,
+	/// Anywhere along a guide line the user dragged out of a ruler.
+	OnGuide,
 	Extension,
 	TangentLine,
 	PerpendicularLine,

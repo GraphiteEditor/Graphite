@@ -460,6 +460,7 @@ impl SyncMessageHandler {
 				if document.is_in_session() && document.adopt_name_from_storage() {
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				}
+				document.adopt_guides_from_storage(responses);
 				if self.fit_after_sync.remove(&document_id) && Some(document_id) == active_document_id {
 					// The bounds come from the render, so the fit waits for the graph to run
 					responses.add(DeferMessage::AfterGraphRun {

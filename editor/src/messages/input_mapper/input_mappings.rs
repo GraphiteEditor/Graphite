@@ -106,6 +106,15 @@ pub fn input_mappings(zoom_with_scroll: bool, environment: Environment) -> Mappi
 		entry!(KeyDown(Period); action_dispatch=TransformLayerMessage::TypeDecimalPoint),
 		entry!(PointerMove; refresh_keys=[Control, Shift, Alt, KeyQ, KeyW], action_dispatch=TransformLayerMessage::PointerMove { slow_key: Shift, increments_key: Control }),
 		//
+		// GuideDragMessage, after the clicks that finish a transform or a navigation, and ahead of the tools
+		entry!(PointerMove; refresh_keys=[KeyQ, KeyW], action_dispatch=GuideDragMessage::PointerMove),
+		entry!(KeyUp(MouseLeft); action_dispatch=GuideDragMessage::PointerUp),
+		entry!(KeyDown(MouseRight); action_dispatch=GuideDragMessage::Abort),
+		entry!(KeyDown(Escape); action_dispatch=GuideDragMessage::Abort),
+		entry!(KeyDown(Delete); action_dispatch=GuideDragMessage::DeleteDragged),
+		entry!(KeyDown(Backspace); action_dispatch=GuideDragMessage::DeleteDragged),
+		entry!(KeyDown(MouseLeft); action_dispatch=GuideDragMessage::PointerDown),
+		//
 		// ToolMessage (context menu), ahead of each tool's own right-click, which it takes while the tool is at rest
 		entry!(KeyDown(MouseRight); action_dispatch=ToolMessage::OpenContextMenu),
 		//
@@ -465,6 +474,8 @@ pub fn input_mappings(zoom_with_scroll: bool, environment: Environment) -> Mappi
 		entry!(KeyDown(KeyO); modifiers=[Accel], action_dispatch=IngestMessage::Open),
 		entry!(KeyDown(KeyI); modifiers=[Accel], action_dispatch=IngestMessage::Import),
 		entry!(KeyDown(KeyR); modifiers=[Alt], action_dispatch=PortfolioMessage::ToggleRulers),
+		entry!(KeyDown(Semicolon); modifiers=[Accel, Alt], action_dispatch=GuideMessage::ToggleLocked),
+		entry!(KeyDown(Semicolon); modifiers=[Accel], action_dispatch=GuideMessage::ToggleVisibility),
 		entry!(KeyDown(KeyD); modifiers=[Alt], action_dispatch=WorkspaceMessage::ToggleDataPanelOpen),
 		entry!(KeyDown(Enter); modifiers=[Alt], action_dispatch=WorkspaceMessage::ToggleFocusDocument),
 		//
