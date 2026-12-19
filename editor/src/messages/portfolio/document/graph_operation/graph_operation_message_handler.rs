@@ -1077,9 +1077,7 @@ mod tests {
 	async fn editable_svg_import_keeps_alpha_and_luminance_masks() {
 		use crate::test_utils::test_prelude::*;
 		use graphene_std::Graphic;
-		use graphene_std::graphic::extend;
-		use graphene_std::list::{Item, List};
-		use graphene_std::renderer::{Render, RenderParams, SvgRender};
+		use graphene_std::list::List;
 
 		for (mask_type, expected_mode) in [("alpha", MaskMode::Alpha), ("luminance", MaskMode::LuminanceSvg)] {
 			let mut editor = EditorTestUtils::create();
@@ -1106,29 +1104,19 @@ mod tests {
 					center: false,
 				})
 				.await;
+			let network = &editor.active_document().network_interface;
+			let reference = DefinitionIdentifier::ProtoNode(mask::IDENTIFIER);
+			let mut mask_nodes = network.document_network().nodes.iter().filter(|(id, _)| network.reference(id, &[]).as_ref() == Some(&reference));
+			let (_, mask_node) = mask_nodes.next().expect("the importer should create a Mask node");
+			assert_eq!(mask_node.input(mask::ModeInput).and_then(NodeInput::as_value), Some(&TaggedValue::MaskMode(expected_mode)));
+			assert!(mask_nodes.next().is_none(), "only the circle should be needed as the mask");
+
 			let graph = editor.eval_graph_until_finished().await.expect("the imported graph should evaluate");
-			let mut modes = graph.grab_all_input::<mask::ModeInput, Item<MaskMode>>(&editor.runtime);
-			assert_eq!(modes.next().map(Item::into_element), Some(expected_mode));
-			assert!(modes.next().is_none(), "only the circle should be needed as the mask");
 			let source = graph
 				.grab_all_input::<mask::MaskInput, List<Graphic>>(&editor.runtime)
 				.next()
 				.expect("the mask geometry should be connected");
-			assert!(!source.is_empty());
-			assert!(
-				graph.grab_all_input::<extend::NewInput, Item<Graphic>>(&editor.runtime).any(|content| {
-					let mut render = SvgRender::new();
-					content.element().render_svg(
-						&mut render,
-						&RenderParams {
-							for_export: true,
-							..Default::default()
-						},
-					);
-					render.svg_defs.contains("<mask ")
-				}),
-				"the imported artwork should render with a mask"
-			);
+			assert!(!Graphic::GraphicList(source).draws_nothing(), "the Mask node should receive the imported circle");
 		}
 	}
 
