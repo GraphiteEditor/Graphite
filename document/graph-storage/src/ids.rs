@@ -55,9 +55,9 @@ impl LamportClock {
 		Self { counter: 0, peer }
 	}
 
-	/// Mints a fresh local timestamp.
+	/// Mints a fresh local timestamp. A peer can claim any counter, so the last one repeats rather than overflowing.
 	pub fn tick(&mut self) -> TimeStamp {
-		self.counter += 1;
+		self.counter = self.counter.saturating_add(1);
 		TimeStamp {
 			counter: self.counter,
 			peer: self.peer,
@@ -93,4 +93,16 @@ pub(crate) fn compute_rev(parent: Option<Rev>, author: PeerId, timestamp: TimeSt
 	// A 128-bit blake3 truncation is zero with probability 2^-128 (never in practice); map it to 1 so
 	// the non-zero invariant is total rather than relying on a panic that can't realistically fire.
 	Rev::new(u128::from_le_bytes(truncated)).unwrap_or(Rev(std::num::NonZeroU128::MIN))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_clock_observing_the_largest_counter_keeps_ticking() {
+		let mut clock = LamportClock::new(PeerId(1));
+		clock.observe(TimeStamp { counter: u64::MAX, peer: PeerId(2) });
+		assert_eq!(clock.tick().counter, u64::MAX);
+	}
 }

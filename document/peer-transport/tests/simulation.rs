@@ -122,6 +122,14 @@ impl SyncTarget for SimTarget {
 		SyncTarget::known_revs(&self.session)
 	}
 
+	fn clock_counter(&self) -> u64 {
+		SyncTarget::clock_counter(&self.session)
+	}
+
+	fn observe_clock(&mut self, counter: u64) {
+		SyncTarget::observe_clock(&mut self.session, counter);
+	}
+
 	fn contains_rev(&self, rev: Rev) -> bool {
 		SyncTarget::contains_rev(&self.session, rev)
 	}
