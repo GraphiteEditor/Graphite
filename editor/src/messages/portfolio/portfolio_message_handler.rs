@@ -1522,9 +1522,13 @@ impl PortfolioMessageHandler {
 			responses.add(remove_stored_document(self.document_store.clone(), document_id));
 			return;
 		}
-		// Released once the document is gone, so its writes have ended before another window takes over
+		// Released once its queued writes landed, since the window taking over replaces the files they write
 		let store = self.document_store.clone();
+		let container = self.documents.get(&document_id).and_then(|document| document.container.clone());
 		responses.add(async move {
+			if let Some(container) = container {
+				container.flush().await;
+			}
 			store.locks().release(document_id);
 			Message::NoOp
 		});

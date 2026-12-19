@@ -389,6 +389,16 @@ pub enum AnyContainer {
 	Opfs(backends::opfs::OpfsBackend),
 }
 
+impl AnyContainer {
+	/// Waits until every write queued so far has landed.
+	pub async fn flush(&self) {
+		#[cfg(target_family = "wasm")]
+		if let Self::Opfs(backend) = self {
+			backend.flush().await;
+		}
+	}
+}
+
 impl AsyncContainer for AnyContainer {
 	async fn read(&self, path: &str) -> Result<ByteHolder> {
 		match self {

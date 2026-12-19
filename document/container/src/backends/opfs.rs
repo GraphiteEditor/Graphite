@@ -143,7 +143,7 @@ impl OpfsBackend {
 	/// Wait until all queued non-blocking mutations have hit disk, so awaited reads observe them. Plants a
 	/// barrier at the back of the queue and awaits the worker reaching it; by FIFO order, everything ahead is
 	/// then applied. Draining stays the worker's job so it remains the sole mutator.
-	async fn flush(&self) {
+	pub(crate) async fn flush(&self) {
 		let (sender, receiver) = oneshot::channel();
 		{
 			let mut guard = self.inner.lock().unwrap();
