@@ -262,6 +262,7 @@ impl App {
 			let timestamp = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
 			self.dispatch_desktop_wrapper_message(DesktopWrapperMessage::AnimationFrame { timestamp });
 		}
+		self.ui.send(UiCommand::BeginFrame);
 
 		if !self.ui_frame_received
 			&& self.preferences.acceleration != Acceleration::Disabled
