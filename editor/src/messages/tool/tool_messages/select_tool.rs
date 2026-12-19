@@ -2134,6 +2134,11 @@ impl Fsm for SelectToolFsmState {
 
 				self
 			}
+			(SelectToolFsmState::Dragging { .. }, SelectToolMessage::SelectionChanged) => {
+				tool_data.layers_dragging = document.network_interface.selected_nodes().selected_visible_and_unlocked_layers(&document.network_interface).collect();
+				self
+			}
+
 			_ => self,
 		}
 	}
