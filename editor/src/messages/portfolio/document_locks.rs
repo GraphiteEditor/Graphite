@@ -3,7 +3,7 @@
 //! writes, and they release when the window goes away. Other windows wait for the lock to take the document over.
 
 use super::document::utility_types::misc::DocumentId;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -46,12 +46,14 @@ pub struct MemoryLockManager {
 struct MemoryLockState {
 	next_window: u64,
 	holders: HashMap<DocumentId, u64>,
-	waiting: HashMap<DocumentId, Vec<Waker>>,
+	/// Windows waiting for each document, granted it in order like Web Locks.
+	waiting: HashMap<DocumentId, VecDeque<(u64, Waker)>>,
 	open_windows: HashSet<u64>,
 }
 
 impl MemoryLockState {
-	/// Frees the locks `window` holds that `released` selects, returning the wakers of the windows waiting for them.
+	/// Frees the locks `window` holds that `released` selects and grants each to the window waiting longest for it,
+	/// returning the wakers of the windows granted one.
 	fn release_where(&mut self, window: u64, mut released: impl FnMut(DocumentId) -> bool) -> Vec<Waker> {
 		let freed = self
 			.holders
@@ -61,9 +63,11 @@ impl MemoryLockState {
 			.collect::<Vec<_>>();
 		freed
 			.into_iter()
-			.flat_map(|document_id| {
+			.filter_map(|document_id| {
 				self.holders.remove(&document_id);
-				self.waiting.remove(&document_id).unwrap_or_default()
+				let (next, waker) = self.waiting.get_mut(&document_id)?.pop_front()?;
+				self.holders.insert(document_id, next);
+				Some(waker)
 			})
 			.collect()
 	}
@@ -116,7 +120,11 @@ impl DocumentLocks for MemoryLocks {
 			if *state.holders.entry(document_id).or_insert(window) == window {
 				return Poll::Ready(true);
 			}
-			state.waiting.entry(document_id).or_default().push(context.waker().clone());
+			let queue = state.waiting.entry(document_id).or_default();
+			match queue.iter_mut().find(|(waiting, _)| *waiting == window) {
+				Some((_, waker)) => waker.clone_from(context.waker()),
+				None => queue.push_back((window, context.waker().clone())),
+			}
 			Poll::Pending
 		}))
 	}
@@ -144,6 +152,7 @@ impl Drop for MemoryLocks {
 		let waiting = {
 			let mut state = self.manager.lock();
 			state.open_windows.remove(&self.window);
+			state.waiting.values_mut().for_each(|queue| queue.retain(|(waiting, _)| *waiting != self.window));
 			state.release_where(self.window, |_| true)
 		};
 		waiting.into_iter().for_each(Waker::wake);
@@ -291,6 +300,25 @@ mod tests {
 		drop(first);
 		assert_eq!(waiting.as_mut().poll(&mut context), Poll::Ready(true));
 		assert_eq!(manager.holders().get(&document), Some(&second.window_id()));
+	}
+
+	#[test]
+	fn a_released_lock_goes_to_the_window_waiting_longest() {
+		let manager = MemoryLockManager::default();
+		let (holder, first, second) = (manager.window(), manager.window(), manager.window());
+		let document = DocumentId(1);
+		assert!(futures::executor::block_on(holder.claim(document)));
+
+		let mut context = std::task::Context::from_waker(Waker::noop());
+		let mut second_waiting = second.claim_when_free(document);
+		let mut first_waiting = first.claim_when_free(document);
+		assert!(first_waiting.as_mut().poll(&mut context).is_pending());
+		assert!(second_waiting.as_mut().poll(&mut context).is_pending());
+
+		holder.release(document);
+		assert!(!futures::executor::block_on(manager.window().claim(document)), "a claim cut in ahead of the waiting windows");
+		assert_eq!(manager.holders().get(&document), Some(&first.window_id()));
+		assert!(second_waiting.as_mut().poll(&mut context).is_pending());
 	}
 
 	#[test]
