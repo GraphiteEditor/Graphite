@@ -17,6 +17,7 @@ mod cli;
 mod data_transfer;
 mod dirs;
 mod event;
+mod frame_clock;
 mod gpu_context;
 mod input;
 mod persist;

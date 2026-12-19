@@ -77,4 +77,12 @@ windows = { version = "0.62.2", features = [
 objc2 = { version = "0.6.1", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }
 objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+	"std",
+	"CVBase",
+	"CVDisplayLink",
+	"CVReturn",
+	"objc2-core-graphics",
+] }
 muda = { git = "https://github.com/timon-schelling/muda.git", rev = "e5bc28bbd6781b18afbfc237981f9ef47eddf863", default-features = false }

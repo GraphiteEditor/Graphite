@@ -23,6 +23,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData, window};
 
 /// Helper function for calling JS's `requestAnimationFrame` with the given closure
+#[cfg(not(feature = "native"))]
 pub(crate) fn request_animation_frame(f: &Closure<dyn FnMut(f64)>) {
 	web_sys::window()
 		.expect("No global `window` exists")

@@ -8,10 +8,12 @@ use crate::MESSAGE_BUFFER;
 #[cfg(all(feature = "native", target_family = "wasm"))]
 use crate::editor_commands::EditorCommand;
 #[cfg(not(feature = "native"))]
+use crate::helpers::request_animation_frame;
+#[cfg(not(feature = "native"))]
 use crate::helpers::run_node_runtime;
+use crate::helpers::set_timeout;
 #[cfg(any(not(feature = "native"), target_family = "wasm"))]
 use crate::helpers::wrapper;
-use crate::helpers::{request_animation_frame, set_timeout};
 #[cfg(not(feature = "native"))]
 use crate::intercept_frontend_message::intercept_frontend_message;
 use crate::{EDITOR_HAS_CRASHED, FRONTEND_READY};
@@ -196,23 +198,19 @@ impl EditorWrapper {
 		self.init_portfolio();
 
 		// Run the node runtime on `requestAnimationFrame`
+		#[cfg(not(feature = "native"))]
 		{
 			let f = std::rc::Rc::new(RefCell::new(None));
 			let g = f.clone();
 
 			*g.borrow_mut() = Some(Closure::new(move |_timestamp| {
-				#[cfg(not(feature = "native"))]
 				wasm_bindgen_futures::spawn_local(run_node_runtime(true));
 
-				#[cfg(any(not(feature = "native"), target_family = "wasm"))]
 				wrapper(|wrapper| {
 					// On web, flush the messages that queued up while the editor was locked before this frame's tick
-					#[cfg(not(feature = "native"))]
-					{
-						let messages = MESSAGE_BUFFER.take();
-						if !messages.is_empty() {
-							wrapper.dispatch(Message::Batched { messages: messages.into() });
-						}
+					let messages = MESSAGE_BUFFER.take();
+					if !messages.is_empty() {
+						wrapper.dispatch(Message::Batched { messages: messages.into() });
 					}
 					#[cfg(target_family = "wasm")]
 					wrapper.animation_frame(js_sys::Date::now() as u64);
