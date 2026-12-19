@@ -763,10 +763,31 @@ impl DocumentStore for SteppedStore {
 		})
 	}
 
+	fn open_existing(&self, key: DocumentKey) -> StoreFuture<'_, Option<AnyContainer>> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.open_existing(key).await
+		})
+	}
+
+	fn begin_removal(&self, key: DocumentKey) -> StoreFuture<'_, ()> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.begin_removal(key).await
+		})
+	}
+
 	fn remove(&self, key: DocumentKey) -> StoreFuture<'_, ()> {
 		Box::pin(async move {
 			YieldOnce::default().await;
 			self.0.remove(key).await
+		})
+	}
+
+	fn list_removing(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.list_removing().await
 		})
 	}
 }

@@ -80,6 +80,16 @@ pub(crate) fn legacy_path() -> &'static str {
 pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message {
 	let mut held = Vec::new();
 	let claimed = async {
+		for key in store.list_removing().await? {
+			let document_id = DocumentId(key.0);
+			if store.locks().claim(document_id).await {
+				if let Err(error) = store.remove(key).await {
+					log::warn!("Finishing the removal of the stored document {document_id:?} failed: {error}");
+				}
+				store.locks().release(document_id);
+			}
+		}
+
 		let mut claimed = HashSet::new();
 		for key in store.list().await? {
 			let document_id = DocumentId(key.0);
@@ -101,8 +111,9 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 }
 
 pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
-	let (document, gdd) = match store.open(document_key(document_id)).await {
-		Ok(container) => load_from_container(container, document_id, &resources).await,
+	let (document, gdd) = match store.open_existing(document_key(document_id)).await {
+		Ok(Some(container)) => load_from_container(container, document_id, &resources).await,
+		Ok(None) => (None, None),
 		Err(error) => {
 			log::error!("Opening the stored document {document_id:?} failed: {error}");
 			(None, None)
@@ -145,6 +156,13 @@ pub(super) async fn attach_container(store: DocumentStoreHandle, document_id: Do
 	.into()
 }
 
+pub(super) async fn mark_stored_document_removed(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
+	if let Err(error) = store.begin_removal(document_key(document_id)).await {
+		log::error!("Marking the stored document {document_id:?} for removal failed: {error}");
+	}
+	Message::NoOp
+}
+
 pub(super) async fn remove_stored_document(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
 	if let Err(error) = store.remove(document_key(document_id)).await {
 		log::error!("Removing the stored document {document_id:?} failed: {error}");
@@ -168,7 +186,10 @@ pub(super) async fn open_guest_storage(document_id: DocumentId, resources: Resou
 /// Opens the stored container of a document this window joined as a guest and now writes, listing the files it has.
 pub(super) async fn open_takeover_container(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
 	let opened = async {
-		let container = store.open(document_key(document_id)).await?;
+		let container = store
+			.open_existing(document_key(document_id))
+			.await?
+			.ok_or_else(|| document_container::ContainerError::NotFound(format!("{document_id:?}")))?;
 		let mut stale_files = Vec::new();
 		let mut directories = vec![String::new()];
 		while let Some(directory) = directories.pop() {
