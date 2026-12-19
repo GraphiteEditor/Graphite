@@ -165,7 +165,7 @@ async fn searching_a_menu_finds_entries_inside_its_submenus() {
 		})
 		.expect("The search should be answered");
 
-	assert_eq!(results.first().map(|value_path| value_path.join(" › ")).as_deref(), Some("Align › Align Left"), "{results:?}");
+	assert_eq!(results.first().map(|result| result.value_path.join(" › ")).as_deref(), Some("Align › Align Left"), "{results:?}");
 }
 
 #[tokio::test]

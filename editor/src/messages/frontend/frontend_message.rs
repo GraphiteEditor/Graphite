@@ -4,6 +4,7 @@ use crate::messages::app_window::app_window_message_handler::AppWindowPlatform;
 use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter, RasterizedImage};
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
 use crate::messages::layout::utility_types::math_expression::MathExpressionCompletions;
+use crate::messages::layout::utility_types::menu_search::MenuSearchResult;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::graph_ui::GraphNameField;
 use crate::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
@@ -192,14 +193,14 @@ pub enum FrontendMessage {
 		tooltips: Vec<MathExpressionTooltip>,
 		completions: Option<MathExpressionCompletions>,
 	},
-	/// The entries a search of a widget's menu found below the submenu at `value_path`, best match first, as the values leading to each from there.
+	/// The entries a search of a widget's menu found below the submenu at `value_path`, best match first, each with the values leading to it from there.
 	UpdateMenuSearchResults {
 		#[serde(rename = "widgetId")]
 		widget_id: WidgetId,
 		#[serde(rename = "valuePath")]
 		value_path: Vec<String>,
 		search: String,
-		results: Vec<Vec<String>>,
+		results: Vec<MenuSearchResult>,
 	},
 	/// The value of math typed in a math expression widget's number popover, written as a number, or `None` where it isn't a finite real number.
 	UpdateMathExpressionEvaluation {

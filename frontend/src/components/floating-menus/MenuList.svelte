@@ -15,13 +15,15 @@
 	import { menuBarKeyboardLeads, menuOpenedByArrowKeys } from "/src/stores/dropdown-menus";
 	import type { MenuSearchReply, MenuSearchStore } from "/src/stores/menu-search";
 	import { targetIsTextField } from "/src/utility-functions/input";
-	import type { EditorWrapper, LayoutTarget, MenuListEntry, MenuDirection } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { EditorWrapper, LayoutTarget, MenuListEntry, MenuDirection, MenuSearchResult } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	// What a menu tells the menu it's nested in about a key that needs more than this menu to handle
 	type KeyOutcome = "Handled" | "Unhandled" | "CloseSubmenu" | "NextMenu" | "PreviousMenu";
 	type Point = { x: number; y: number };
-	// An entry a search found, with the labels of the submenus it's in and the values leading to it from this menu
-	type MenuSearchResult = { entry: MenuListEntry; breadcrumb: string[]; valuePath: string[] };
+	// A search result with the entry its values lead to and the labels of the submenus it's in
+	type ResolvedSearchResult = MenuSearchResult & { entry: MenuListEntry; breadcrumb: string[] };
+	// A stretch of text that a search either matched, which is shown bold, or didn't
+	type SearchMatchRun = { text: string; matched: boolean };
 
 	const editor = getContext<EditorWrapper>("editor");
 	const menuSearch = getContext<MenuSearchStore>("menuSearch");
@@ -59,6 +61,8 @@
 	export let monospace = false;
 	export let scrollableY = false;
 	export let virtualScrolling = false;
+	// Whether the menu only widens while open, rather than narrowing to fit a search's narrower results, as a virtual scrolling menu always does
+	export let widthOnlyGrows = false;
 	// Whether to measure the menu's width for its spawner to size itself by
 	export let measuresNaturalWidth = false;
 	// Whether the highlight moves to each new active entry given while the menu is open
@@ -79,6 +83,8 @@
 	export let slidesToFit = false;
 	// How far inside the window's edges the menu and its submenus stay
 	export let windowEdgeMargin = 0;
+	// The tallest the menu and its submenus grow before they scroll, where the window leaves more room
+	export let maxHeight: number | undefined = undefined;
 	// The widget whose menu this is, which the backend finds the entries of to search, so a menu without one can't be searched
 	export let layoutTarget: LayoutTarget | undefined = undefined;
 	export let widgetId: bigint | undefined = undefined;
@@ -87,7 +93,7 @@
 	let search = "";
 	// The search whose results the backend last sent, which catches up to what's typed a moment after each keystroke
 	let shownSearch = "";
-	let searchResults: MenuSearchResult[] = [];
+	let searchResults: ResolvedSearchResult[] = [];
 	// The search this menu last asked for, so a reply left over from an earlier menu with the same search is passed over
 	let requestedSearch: string | undefined = undefined;
 	// The search the highlight was last moved to the best match of
@@ -151,8 +157,8 @@
 		// The top-level menu handles the keys and the pointer for its submenus
 		if (!submenu) listenWhileOpen(open);
 
-		// For virtual scrolling menus, observe width changes so the menu only grows and never shrinks while open
-		if (open && virtualScrolling) {
+		// Observe width changes so the menu only grows while open
+		if (open && (virtualScrolling || widthOnlyGrows)) {
 			startMenuWidthObserver();
 		} else if (resizeObserver) {
 			resizeObserver.disconnect();
@@ -290,13 +296,13 @@
 			}
 			return level.get(value);
 		};
-		searchResults = reply.results.flatMap((valuePath) => resolveSearchResult(valuePath, entryAtLevel) || []);
+		searchResults = reply.results.flatMap((result) => resolveSearchResult(result, entryAtLevel) || []);
 	}
 
 	// The entry a search result's values lead to from the top of this menu, with the labels of the submenus on the way
-	function resolveSearchResult(valuePath: string[], entryAtLevel: (sections: MenuListEntry[][], value: string) => MenuListEntry | undefined): MenuSearchResult | undefined {
+	function resolveSearchResult(result: MenuSearchResult, entryAtLevel: (sections: MenuListEntry[][], value: string) => MenuListEntry | undefined): ResolvedSearchResult | undefined {
 		const path: MenuListEntry[] = [];
-		const resolved = valuePath.every((value) => {
+		const resolved = result.valuePath.every((value) => {
 			const sections: MenuListEntry[][] = path.at(-1)?.children || reactiveEntries;
 			const entry = entryAtLevel(sections, value);
 			if (entry) path.push(entry);
@@ -305,7 +311,22 @@
 
 		const entry = path.at(-1);
 		if (!resolved || !entry) return undefined;
-		return { entry, breadcrumb: path.slice(0, -1).map((parent) => parent.label), valuePath };
+		return { ...result, entry, breadcrumb: path.slice(0, -1).map((parent) => parent.label) };
+	}
+
+	// Splits text into runs of matched and unmatched characters, given the matched ones' positions counted in code points
+	function searchMatchRuns(text: string, matches: number[]): SearchMatchRun[] {
+		const matchedPositions = new Set(matches);
+		const runs: SearchMatchRun[] = [];
+
+		Array.from(text).forEach((character, position) => {
+			const matched = matchedPositions.has(position);
+			const previous = runs.at(-1);
+			if (previous?.matched === matched) previous.text += character;
+			else runs.push({ text: character, matched });
+		});
+
+		return runs;
 	}
 
 	function watchRemeasureWidth(_: MenuListEntry[][], __: boolean, ___: FloatingMenu | undefined, measuresNaturalWidth: boolean, search: string) {
@@ -352,7 +373,7 @@
 	}
 
 	// A search result's own value, unique even where entries in different submenus share theirs, from the values leading to it
-	function searchResultValue(result: MenuSearchResult): string {
+	function searchResultValue(result: ResolvedSearchResult): string {
 		return result.valuePath.join("\u001F");
 	}
 
@@ -794,6 +815,7 @@
 	scrollableY={scrollableY && virtualScrollingEntryHeight === 0}
 	{strayCloses}
 	{slidesToFit}
+	{maxHeight}
 	bind:this={self}
 >
 	{#if search.length > 0 || initialSearch !== undefined}
@@ -809,7 +831,8 @@
 				<Separator style="Section" direction="Vertical" />
 			{/if}
 			{#each currentEntries(section, virtualScrollingEntryHeight, virtualScrollingStartIndex, virtualScrollingEndIndex) as entry, entryIndex (entryIndex + startIndex)}
-				{@const breadcrumb = searchResultsByValue.get(entry.value)?.breadcrumb || []}
+				{@const searchResult = searchResultsByValue.get(entry.value)}
+				{@const breadcrumb = searchResult?.breadcrumb || []}
 				<LayoutRow
 					class="row"
 					classes={{
@@ -860,7 +883,11 @@
 						}}
 						styles={entry.font ? { "font-family": `"${entry.value}", "Source Sans Pro"` } : {}}
 					>
-						{entry.label}
+						{#if searchResult}
+							{#each searchMatchRuns(entry.label, searchResult.labelMatches) as run, runIndex (runIndex)}<span class:search-match={run.matched}>{run.text}</span>{/each}
+						{:else}
+							{entry.label}
+						{/if}
 					</TextLabel>
 
 					{#if entry.tooltipShortcut?.shortcut.length}
@@ -887,6 +914,7 @@
 							{layoutTarget}
 							{widgetId}
 							{windowEdgeMargin}
+							{maxHeight}
 							{minWidth}
 							{drawIcon}
 							{monospace}
@@ -976,6 +1004,11 @@
 				.entry-annotation {
 					margin-right: 4px;
 					color: var(--color-8-uppergray);
+				}
+
+				// The letters a search matched in a result's label
+				.search-match {
+					font-weight: 700;
 				}
 
 				.submenu-arrow {
