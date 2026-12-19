@@ -269,6 +269,9 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for PenT
 		// Switching to another tool resets the fill/stroke colors so the next activation starts from the working colors (the swap state persists)
 		if matches!(&message, ToolMessage::Pen(PenToolMessage::SwitchedToAnotherTool)) {
 			reset_colors_on_deactivation(&mut self.options.drawing, context.global_tool_data);
+
+			// The message that the graph has evaluated a new path's layer won't reach the tool while it's inactive
+			self.tool_data.unevaluated_layer_transform = None;
 			return;
 		}
 
@@ -523,7 +526,6 @@ impl PenToolData {
 		self.point_index = 0;
 		self.suppress_lock_angle = false;
 		self.suppress_snap_angle = false;
-		self.unevaluated_layer_transform = None;
 		self.merging_from = None;
 		self.held_input.clear();
 		self.before_press = None;
@@ -838,7 +840,8 @@ impl PenToolData {
 		responses.add(OverlaysMessage::Draw);
 	}
 
-	/// Takes back the drawing's first anchor if the drawing ends before a segment is drawn from it, along with its layer if that anchor is all the layer holds.
+	/// Takes back the drawing's first anchor if the drawing is cancelled before a segment is drawn from it, along with its layer if that anchor is all the layer holds.
+	/// Ending the drawing with Enter instead keeps the anchor, as intended for building point clouds.
 	fn remove_lone_initial_anchor(&self, document: &DocumentMessageHandler, layer: Option<LayerNodeIdentifier>, responses: &mut VecDeque<Message>) {
 		// A drawing begun from an anchor already in the layer leaves that anchor be
 		let begun_from_existing_anchor = self.prior_segment_endpoint.is_some() && self.prior_segment_layer == layer;
@@ -1708,7 +1711,11 @@ impl PenToolData {
 	fn add_point_layer_position(&mut self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>, layer: LayerNodeIdentifier, viewport: DVec2) {
 		// Add the first point
 		let id = PointId::generate();
-		let pos = document.metadata().transform_to_viewport(layer).inverse().transform_point2(viewport);
+		let layer_to_viewport = match self.unevaluated_layer_transform {
+			Some((new_layer, transform)) if new_layer == layer => document.metadata().document_to_viewport * transform,
+			_ => document.metadata().transform_to_viewport(layer),
+		};
+		let pos = layer_to_viewport.inverse().transform_point2(viewport);
 		let modification_type = VectorModificationType::InsertPoint { id, position: pos };
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		self.add_point(LastPoint {
@@ -2507,32 +2514,12 @@ impl Fsm for PenToolFsmState {
 				state
 			}
 			(PenToolFsmState::DraggingHandle(..), PenToolMessage::Confirm) => {
-				// Confirm to end path
-				if let Some((vector, layer)) = layer.and_then(|layer| tool_data.layer_vector(document, layer)).zip(layer) {
-					let single_point_in_layer = vector.anchor_points().count() == 1;
-
-					// A drag that places no segment leaves the drawing as only its initial anchor
-					let lone_initial_anchor = tool_data.latest_point().map(|point| point.id).filter(|_| tool_data.point_index == 0 && tool_data.handle_end.is_none());
+				// Enter ends the path, and by design keeps a lone anchor whether or not its press has been released, as only Escape and right-click take one back
+				if let Some(layer) = layer
+					&& tool_data.layer_vector(document, layer).is_some()
+				{
 					tool_data.finish_placing_handle(snap_session, view, transform, responses);
-
-					if lone_initial_anchor.is_some() && single_point_in_layer {
-						responses.add(NodeGraphMessage::DeleteNodes {
-							node_ids: vec![layer.to_node()],
-							delete_children: true,
-						});
-						responses.add(NodeGraphMessage::RunDocumentGraph);
-					} else if let Some(id) = lone_initial_anchor
-						&& (tool_data.prior_segment_endpoint.is_none() || tool_data.prior_segment_layer != Some(layer))
-					{
-						let vector_modification = VectorModificationType::RemovePoint { id };
-						responses.add(GraphOperationMessage::Vector {
-							layer,
-							modification_type: vector_modification,
-						});
-						responses.add(PenToolMessage::Abort);
-					} else {
-						responses.add(DocumentMessage::EndTransaction);
-					}
+					responses.add(DocumentMessage::EndTransaction);
 				}
 				tool_data.cleanup(snap_session, responses);
 				tool_data.cleanup_target_selections(shape_editor, layer, document, responses);
@@ -2542,8 +2529,9 @@ impl Fsm for PenToolFsmState {
 				PenToolFsmState::Ready
 			}
 			(PenToolFsmState::PlacingAnchor, PenToolMessage::Confirm) => {
+				// By design, Enter keeps a lone anchor, which is how a click and then Shift-clicks, each ended by Enter, build up a point cloud.
+				// Only cancelling with Escape or right-click takes a lone anchor back.
 				responses.add(DocumentMessage::EndTransaction);
-				tool_data.remove_lone_initial_anchor(document, layer, responses);
 				tool_data.cleanup(snap_session, responses);
 				tool_data.cleanup_target_selections(shape_editor, layer, document, responses);
 
@@ -3012,22 +3000,117 @@ mod test_pen_tool {
 		}
 	}
 
-	#[tokio::test]
-	async fn enter_or_esc_after_a_single_click_leaves_no_layer() {
-		for key in [Key::Enter, Key::Escape] {
-			let mut editor = EditorTestUtils::create();
-			editor.new_document().await;
-
-			click_pen(&mut editor, A).await;
-			editor.press(key, ModifierKeys::empty()).await;
-
-			assert!(drawn_path(&editor).is_none(), "{key:?} should take back the lone anchor and its layer");
+	/// Cancels the drawing with Escape, or else with a right-click.
+	async fn cancel(editor: &mut EditorTestUtils, right_click: bool) {
+		if right_click {
+			editor.click_tool(ToolType::Pen, MouseKeys::RIGHT, D, ModifierKeys::empty()).await;
+		} else {
+			editor.press(Key::Escape, ModifierKeys::empty()).await;
 		}
 	}
 
 	#[tokio::test]
-	async fn enter_or_esc_after_a_shift_click_takes_back_its_lone_anchor() {
-		for key in [Key::Enter, Key::Escape] {
+	async fn enter_after_a_single_click_keeps_its_anchor_as_a_single_point_path() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		click_pen(&mut editor, A).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		assert_anchors(&editor, &[A]);
+	}
+
+	/// Presses Enter while the press at a position is still held, then releases it.
+	async fn press_enter_and_then_release(editor: &mut EditorTestUtils, position: DVec2, modifier_keys: ModifierKeys) {
+		editor.move_mouse(position.x, position.y, modifier_keys, MouseKeys::empty()).await;
+		editor.left_mousedown(position.x, position.y, modifier_keys).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		editor.left_mouseup(position.x, position.y, ModifierKeys::empty()).await;
+	}
+
+	#[tokio::test]
+	async fn enter_while_still_pressing_a_new_paths_first_anchor_keeps_it() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.select_tool(ToolType::Pen).await;
+
+		press_enter_and_then_release(&mut editor, A, ModifierKeys::empty()).await;
+
+		assert_anchors(&editor, &[A]);
+	}
+
+	#[tokio::test]
+	async fn enter_while_pressing_an_existing_lone_anchor_to_continue_from_it_keeps_its_layer() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		click_pen(&mut editor, A).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		press_enter_and_then_release(&mut editor, A, ModifierKeys::empty()).await;
+
+		assert_anchors(&editor, &[A]);
+	}
+
+	#[tokio::test]
+	async fn enter_while_still_pressing_a_shift_click_keeps_its_point_in_the_point_cloud() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		click_pen(&mut editor, A).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		press_enter_and_then_release(&mut editor, B, ModifierKeys::SHIFT).await;
+
+		assert_path_shape(&editor, 2, 0);
+		assert_expected_anchors(&editor, &[A, B]);
+	}
+
+	#[tokio::test]
+	async fn esc_or_right_click_after_a_single_click_leaves_no_layer() {
+		for right_click in [false, true] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+
+			click_pen(&mut editor, A).await;
+			cancel(&mut editor, right_click).await;
+
+			assert!(drawn_path(&editor).is_none(), "Cancelling (right-click: {right_click}) should take back the lone anchor and its layer");
+		}
+	}
+
+	#[tokio::test]
+	async fn a_click_and_then_shift_clicks_each_ended_by_enter_build_up_a_point_cloud() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		click_pen(&mut editor, A).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		for position in [B, C] {
+			editor.click_tool(ToolType::Pen, MouseKeys::LEFT, position, ModifierKeys::SHIFT).await;
+			editor.press(Key::Enter, ModifierKeys::empty()).await;
+		}
+
+		assert_path_shape(&editor, 3, 0);
+		assert_expected_anchors(&editor, &[A, B, C]);
+	}
+
+	#[tokio::test]
+	async fn esc_or_right_click_after_a_shift_click_onto_a_point_cloud_takes_back_only_that_false_start() {
+		for right_click in [false, true] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			click_pen(&mut editor, A).await;
+			editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+			editor.click_tool(ToolType::Pen, MouseKeys::LEFT, B, ModifierKeys::SHIFT).await;
+			cancel(&mut editor, right_click).await;
+
+			assert_anchors(&editor, &[A]);
+		}
+	}
+
+	#[tokio::test]
+	async fn esc_or_right_click_after_a_shift_click_takes_back_its_lone_anchor() {
+		for right_click in [false, true] {
 			let mut editor = EditorTestUtils::create();
 			editor.new_document().await;
 			click_pen(&mut editor, A).await;
@@ -3036,7 +3119,7 @@ mod test_pen_tool {
 
 			// Shift adds the click to the selected path as an anchor of its own
 			editor.click_tool(ToolType::Pen, MouseKeys::LEFT, D, ModifierKeys::SHIFT).await;
-			editor.press(key, ModifierKeys::empty()).await;
+			cancel(&mut editor, right_click).await;
 
 			assert_path_shape(&editor, 2, 1);
 		}
@@ -3571,8 +3654,15 @@ mod test_pen_tool {
 		editor.new_document().await;
 		editor.select_tool(ToolType::Pen).await;
 
-		let modifier_keys = ModifierKeys::empty();
+		let mut modifier_keys = ModifierKeys::empty();
 		for &input in inputs {
+			// Shift stays held for the inputs that follow, since each one reports the modifiers held with it
+			match input {
+				DrawingInput::KeyDown(Key::Shift) => modifier_keys.insert(ModifierKeys::SHIFT),
+				DrawingInput::KeyUp(Key::Shift) => modifier_keys.remove(ModifierKeys::SHIFT),
+				_ => {}
+			}
+
 			let message = match input {
 				DrawingInput::Move(position) => InputPreprocessorMessage::PointerMove {
 					editor_mouse_state: pointer_state(position, MouseKeys::empty()),
@@ -3673,16 +3763,31 @@ mod test_pen_tool {
 	}
 
 	#[tokio::test]
-	async fn enter_or_esc_right_after_a_new_paths_first_click_leaves_the_document_as_it_was() {
+	async fn esc_before_a_new_paths_layer_is_evaluated_leaves_the_document_as_it_was() {
 		let node_count = |editor: &EditorTestUtils| editor.active_document().network_interface.document_network().nodes.len();
 		let mut untouched = EditorTestUtils::create();
 		untouched.new_document().await;
 
-		for key in [Key::Enter, Key::Escape] {
-			let editor = draw(&[click(A).as_slice(), &[DrawingInput::KeyDown(key), DrawingInput::KeyUp(key)]].concat(), false).await;
-			assert!(drawn_path(&editor).is_none(), "{key:?} should take back the lone anchor and its layer");
-			assert_eq!(node_count(&editor), node_count(&untouched), "{key:?} should leave no nodes behind");
-		}
+		let editor = draw(&[click(A).as_slice(), &[DrawingInput::KeyDown(Key::Escape), DrawingInput::KeyUp(Key::Escape)]].concat(), false).await;
+		assert!(drawn_path(&editor).is_none(), "Escape should take back the lone anchor and its layer");
+		assert_eq!(node_count(&editor), node_count(&untouched), "Escape should leave no nodes behind");
+	}
+
+	#[tokio::test]
+	async fn enter_before_a_new_paths_layer_is_evaluated_keeps_its_anchor_where_clicked() {
+		let editor = draw(&[click(A).as_slice(), &[DrawingInput::KeyDown(Key::Enter), DrawingInput::KeyUp(Key::Enter)]].concat(), false).await;
+		assert_anchors(&editor, &[A]);
+	}
+
+	#[tokio::test]
+	async fn a_point_cloud_shift_clicked_before_its_layer_is_evaluated_gets_each_point_where_clicked() {
+		use DrawingInput::*;
+		let enter = [KeyDown(Key::Enter), KeyUp(Key::Enter)];
+		let shift_click = [KeyDown(Key::Shift), Move(B), Press(B), Release(B), KeyUp(Key::Shift)];
+		let editor = draw(&[click(A).as_slice(), &enter, &shift_click, &enter].concat(), false).await;
+
+		assert_path_shape(&editor, 2, 0);
+		assert_expected_anchors(&editor, &[A, B]);
 	}
 
 	#[tokio::test]
