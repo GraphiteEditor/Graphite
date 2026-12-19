@@ -828,8 +828,8 @@ impl NodeNetworkInterface {
 			self.set_input(input, NodeInput::node(copy, 0), network_path);
 		}
 		self.set_input(&InputConnector::primary_input(copy), NodeInput::node(*node_id, 0), network_path);
-		for (input_connector, input) in reconnections {
-			self.set_input(&input_connector, input, network_path);
+		for (input_connector, output_connector) in reconnections {
+			self.append_wire(&output_connector, &input_connector, network_path);
 		}
 
 		Some(copy)
@@ -946,8 +946,8 @@ impl NodeNetworkInterface {
 		}
 
 		// Reconnected only once the copies are in the chain, so a wire that would close a cycle through it is refused and leaves the fallback value
-		for (input_connector, input) in reconnections {
-			self.set_input(&input_connector, input, network_path);
+		for (input_connector, output_connector) in reconnections {
+			self.append_wire(&output_connector, &input_connector, network_path);
 		}
 
 		new_ids
@@ -956,7 +956,7 @@ impl NodeNetworkInterface {
 	/// Inserts a copied node with its wired inputs set to their fallback values (as `insert_node` requires). Returns the new node along with the wires to
 	/// restore to its other (non-primary) inputs where their sources exist here, which the caller reconnects once the node is wired in so the bookkeeping
 	/// stays current and a wire that would close a cycle is refused.
-	fn insert_copy(&mut self, copy: ChainNodeCopy, network_path: &[NodeId]) -> Option<(NodeId, Vec<(InputConnector, NodeInput)>)> {
+	fn insert_copy(&mut self, copy: ChainNodeCopy, network_path: &[NodeId]) -> Option<(NodeId, Vec<(InputConnector, OutputConnector)>)> {
 		let ChainNodeCopy { mut template, fallback_values, .. } = copy;
 		let new_id = NodeId::new();
 
@@ -974,9 +974,18 @@ impl NodeNetworkInterface {
 				NodeInput::Import { import_index, .. } => *import_index < self.number_of_imports(network_path),
 				_ => false,
 			};
-			if source_exists && !wired_input.as_node().is_some_and(|source| self.is_variadic_extend(&source, network_path)) {
-				reconnections.push((InputConnector::node_at_index(new_id, index), wired_input));
+			if !source_exists {
+				continue;
 			}
+			let hidden = wired_input.as_node().filter(|source| self.is_variadic_extend(source, network_path));
+			let sources = match hidden {
+				Some(hidden) => {
+					let wires = self.input_wires(&self.fed_input(&InputConnector::primary_input(hidden), network_path), network_path);
+					wires.iter().filter_map(|wire| self.upstream_output_connector(wire, network_path)).collect()
+				}
+				None => Vec::from_iter(OutputConnector::from_input(&wired_input)),
+			};
+			reconnections.extend(sources.into_iter().map(|source| (InputConnector::node_at_index(new_id, index), source)));
 		}
 		if template.inputs.iter().any(|input| matches!(input, NodeInput::Node { .. } | NodeInput::Import { .. })) {
 			log::error!("A copied node is missing the fallback value for a wired input in insert_copy");
