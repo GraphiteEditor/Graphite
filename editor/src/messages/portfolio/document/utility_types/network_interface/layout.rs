@@ -749,8 +749,11 @@ impl NodeNetworkInterface {
 
 			self.set_chain_position(node_id, network_path);
 		}
-		// Chain already has nodes: splice this node between the parent and the chain's existing final downstream node
+		// Something already feeds the layer's content: splice this node between the parent and that existing node
 		else {
+			let feeder = current_input.as_node();
+			let feeder_position = feeder.and_then(|feeder| self.position(&feeder, network_path));
+
 			// Wire: [parent] -> [new node] -> [existing node]
 			if import {
 				self.set_input_for_import(&parent_input, NodeInput::node(*node_id, 0), network_path);
@@ -761,6 +764,15 @@ impl NodeNetworkInterface {
 
 			// Ensure all upstream nodes from here are marked as chain-positioned
 			self.force_set_upstream_to_chain(node_id, network_path);
+
+			// A feeder outside the chain, like a group's top layer, steps one chain width left from where it was drawn to make room for the new node
+			if !import
+				&& let (Some(feeder), Some(feeder_position)) = (feeder, feeder_position)
+				&& self.input_from_connector(&parent_input, network_path).and_then(NodeInput::as_node) == Some(*node_id)
+				&& !self.is_chain(&feeder, network_path)
+			{
+				self.place_at(&feeder, feeder_position - IVec2::new(NODE_CHAIN_WIDTH, 0), network_path);
+			}
 		}
 	}
 
