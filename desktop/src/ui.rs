@@ -20,6 +20,7 @@ pub(crate) trait UiBackend: Sized {
 pub(crate) type UiError = Box<dyn std::error::Error + Send + Sync>;
 
 pub(crate) enum UiCommand {
+	BeginFrame,
 	Input(InputEvent),
 	Resized { width: u32, height: u32 },
 	ScaleChanged(f64),
