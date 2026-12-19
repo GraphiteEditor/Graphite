@@ -8,13 +8,13 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::document_message_handler::navigation_controls;
 use crate::messages::portfolio::document::graph_operation::utility_types::ModifyInputsContext;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, NodeInspectorContext, resolve_document_node_type};
-use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, NodeEvaluationError};
+use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, FrontendGraphDataType, InputTypeConstraint, NodeEvaluationError};
 use crate::messages::portfolio::document::utility_types::document_metadata::LayerNodeIdentifier;
 use crate::messages::portfolio::document::utility_types::layers_in_view::LayersInView;
 use crate::messages::portfolio::document::utility_types::misc::GroupFolderType;
 use crate::messages::portfolio::document::utility_types::network_interface::{
-	self, FlowType, InputConnector, LayerClickTargetTypes, NetworkConnectorKey, NodeNetworkInterface, NodeTemplate, NodeTypePersistentMetadata, OutputConnector, TransactionCheckpoint,
-	TransactionStatus,
+	self, FlowType, InputConnector, LayerClickTargetTypes, NetworkConnectorKey, NodeNetworkInterface, NodeTemplate, NodeTemplateImplementation, NodeTypePersistentMetadata, OutputConnector,
+	TransactionCheckpoint, TransactionStatus,
 };
 use crate::messages::portfolio::document::utility_types::nodes::{CollapsedLayers, LayerPanelChainInsertion, LayerPanelChainNode, LayerPanelEntry};
 use crate::messages::prelude::*;
@@ -406,13 +406,32 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						return;
 					};
 
-					// Ensure connection is to correct input of new node. If it does not have an input then do not connect
-					if let Some((input_index, _)) = node_template.inputs.iter().enumerate().find(|(_, input)| input.is_exposed()) {
+					let output_types = network_interface.potential_output_types(output_connector, selection_network_path);
+					// These constraints already include supported conversions and rank promotions.
+					let constraints = InputTypeConstraint::constraints_for_all_inputs(&node_template, &node_template.display_name);
+					let internal_inputs: Vec<_> = if let NodeTemplateImplementation::ProtoNode(identifier) = &node_template.implementation {
+						graphene_std::registry::NODE_METADATA
+							.lock()
+							.ok()
+							.and_then(|metadata| metadata.get(identifier).map(|metadata| metadata.fields.iter().map(|field| field.internal).collect()))
+							.unwrap_or_default()
+					} else {
+						Vec::new()
+					};
+					let compatible_input = node_template
+						.inputs
+						.iter()
+						.zip(constraints)
+						.enumerate()
+						.filter(|(index, (input, constraint))| {
+							matches!(input, NodeInput::Value { .. }) && !internal_inputs.get(*index).copied().unwrap_or_default() && output_types.iter().any(|ty| constraint.satisfies(ty))
+						})
+						.min_by_key(|(_, (input, _))| !input.is_exposed());
+					if let Some((input_index, _)) = compatible_input {
 						responses.add(NodeGraphMessage::CreateWire {
 							output_connector: *output_connector,
 							input_connector: InputConnector::node_at_index(node_id, input_index),
 						});
-
 						responses.add(NodeGraphMessage::RunDocumentGraph);
 					}
 				}
