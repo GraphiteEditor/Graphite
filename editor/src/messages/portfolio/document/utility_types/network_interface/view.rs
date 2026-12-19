@@ -196,7 +196,15 @@ impl<'a, 'p> NetworkView<'a, 'p> {
 			.back()
 			.cloned()
 			.unwrap_or_default()
-			.filtered_selected_nodes(|node_id| self.metadata.persistent_metadata.node_metadata.contains_key(node_id))
+			.filtered_selected_nodes(|node_id| self.is_drawn(node_id))
+	}
+
+	pub fn drawn_nodes(&self) -> Vec<NodeId> {
+		self.metadata.persistent_metadata.node_metadata.keys().copied().filter(|node_id| self.is_drawn(node_id)).collect()
+	}
+
+	pub fn is_drawn(&self, node_id: &NodeId) -> bool {
+		self.metadata.persistent_metadata.node_metadata.contains_key(node_id) && !self.is_variadic_extend(node_id).unwrap_or_default()
 	}
 
 	pub fn primary_input_connected_to_layer(&self, node_id: &NodeId) -> bool {
@@ -208,6 +216,10 @@ impl<'a, 'p> NetworkView<'a, 'p> {
 
 	fn is_passthrough(&self, node_id: &NodeId) -> Result<bool, NetworkError> {
 		Ok(matches!(self.implementation(node_id)?, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::ops::passthrough::IDENTIFIER))
+	}
+
+	pub fn is_variadic_extend(&self, node_id: &NodeId) -> Result<bool, NetworkError> {
+		Ok(matches!(self.implementation(node_id)?, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::graphic::variadic_extend::IDENTIFIER))
 	}
 
 	/// Whether the node is a redirect dot, which is a Passthrough node that the node graph draws as a small dot bending the wire running through it.

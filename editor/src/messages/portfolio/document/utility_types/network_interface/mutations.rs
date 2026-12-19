@@ -1,4 +1,5 @@
 use super::*;
+use graphene_std::graphic::variadic_extend;
 
 // Public mutable methods
 impl NodeNetworkInterface {
@@ -627,6 +628,11 @@ impl NodeNetworkInterface {
 			.filter(|node_id| self.is_relative(node_id, network_path))
 			.filter_map(|node_id| Some((node_id, self.position(&node_id, network_path)?)))
 			.collect();
+		let hidden = [&previous_input, &new_input]
+			.into_iter()
+			.filter_map(NodeInput::as_node)
+			.filter(|node_id| !self.is_drawn(node_id, network_path));
+		let drawn_behind_hidden = self.positions(hidden.flat_map(|hidden| self.drawn_sources(hidden, network_path)), network_path);
 
 		if let NodeInput::Node { node_id: upstream_node_id, .. } = &previous_input {
 			self.pin_relative_node_losing_its_readers(upstream_node_id, input_connector, network_path);
@@ -651,11 +657,11 @@ impl NodeNetworkInterface {
 		// A dot that lost a wire, whether the one feeding it or one it feeds, is left for `remove_orphaned_dots` to judge once the operation is done
 		let dot_losing_its_feed = input_connector
 			.node_id()
-			.filter(|node_id| matches!(old_input, NodeInput::Node { .. } | NodeInput::Import { .. }) && self.is_redirect_dot(node_id, network_path))
+			.filter(|node_id| matches!(old_input, NodeInput::Node { .. } | NodeInput::Import { .. }) && self.is_wire_part(node_id, network_path))
 			.map(|dot| (dot, DotSide::Incoming));
 		let dot_losing_a_consumer = old_input
 			.as_node()
-			.filter(|upstream_id| self.is_redirect_dot(upstream_id, network_path))
+			.filter(|upstream_id| self.is_wire_part(upstream_id, network_path))
 			.map(|dot| (dot, DotSide::Outgoing));
 		for lost_wire in dot_losing_its_feed.into_iter().chain(dot_losing_a_consumer) {
 			self.dots_that_lost_a_wire.entry(network_path.to_vec()).or_default().insert(lost_wire);
@@ -678,6 +684,7 @@ impl NodeNetworkInterface {
 
 		let still_relative: Vec<(NodeId, IVec2)> = drawn_before.into_iter().filter(|(node_id, _)| self.is_relative(node_id, network_path)).collect();
 		self.place_all_at(&still_relative, network_path);
+		self.place_all_at(&drawn_behind_hidden, network_path);
 
 		match (&old_input, &new_input) {
 			(NodeInput::Value { exposed: old_exposed, .. }, NodeInput::Value { exposed: new_exposed, .. }) => match input_connector {
@@ -861,6 +868,39 @@ impl NodeNetworkInterface {
 		self.insert_dot(NodeId::new(), center, output_connector, input_connectors, network_path);
 	}
 
+	pub fn append_wire(&mut self, output_connector: &OutputConnector, input_connector: &InputConnector, network_path: &[NodeId]) {
+		let wires = self.input_wires(input_connector, network_path);
+		if wires.iter().any(|wire| self.upstream_output_connector(wire, network_path) == Some(*output_connector)) {
+			return;
+		}
+		let last = wires.last().copied();
+		let Some((last, source)) = last.and_then(|last| Some((last, self.input_from_connector(&last, network_path)?.clone()))) else {
+			self.create_wire(output_connector, input_connector, network_path);
+			return;
+		};
+		if let OutputConnector::Node { node_id, output_index } = output_connector
+			&& self.would_create_cycle(&last, &NodeInput::node(*node_id, *output_index), network_path)
+		{
+			return;
+		}
+		let Some(definition) = resolve_proto_node_type(variadic_extend::IDENTIFIER) else {
+			log::error!("Could not resolve the Variadic Extend node to append a wire");
+			return;
+		};
+
+		let node_id = NodeId::new();
+		self.insert_node(node_id, definition.default_node_template(), network_path);
+		self.set_input_for_import(&InputConnector::node(node_id, variadic_extend::BaseInput), source, network_path);
+		self.set_input_for_import(&last, NodeInput::node(node_id, 0), network_path);
+		self.create_wire(output_connector, &InputConnector::node(node_id, variadic_extend::NewInput), network_path);
+	}
+
+	pub fn remove_wire(&mut self, input_connector: &InputConnector, item: usize, network_path: &[NodeId]) {
+		let Some(wire) = self.input_wires(input_connector, network_path).get(item).copied() else { return };
+		self.disconnect_input(&wire, network_path);
+		self.remove_orphaned_dots(network_path);
+	}
+
 	/// Splits the wire feeding the input with a new redirect dot centered on a grid point.
 	pub fn insert_dot_on_wire(&mut self, dot: NodeId, input_connector: &InputConnector, center: IVec2, network_path: &[NodeId]) {
 		let Some(upstream_output) = self.upstream_output_connector(input_connector, network_path) else {
@@ -913,6 +953,13 @@ impl NodeNetworkInterface {
 			self.transaction_modified();
 		}
 		self.unload_outward_wires(network_path);
+
+		let inserted = new_ids.values().filter(|node_id| self.is_variadic_extend(node_id, network_path));
+		let unjudged = inserted.flat_map(|node_id| [(*node_id, DotSide::Incoming), (*node_id, DotSide::Outgoing)]).collect::<Vec<_>>();
+		if !unjudged.is_empty() {
+			self.dots_that_lost_a_wire.entry(network_path.to_vec()).or_default().extend(unjudged);
+			self.remove_orphaned_dots(network_path);
+		}
 	}
 
 	/// Used to insert a node template with no node/network inputs into the network and returns the a NodeTemplate with information from the previous node, if it existed.
@@ -954,6 +1001,9 @@ impl NodeNetworkInterface {
 				return;
 			}
 
+			for orphan in &orphans {
+				self.bypass(orphan, network_path);
+			}
 			self.delete_nodes_leaving_dots(orphans.iter().copied().collect(), false, network_path);
 
 			// A dot that failed to be deleted isn't judged again, so this always comes to an end
@@ -965,16 +1015,27 @@ impl NodeNetworkInterface {
 		}
 	}
 
+	fn bypass(&mut self, node_id: &NodeId, network_path: &[NodeId]) {
+		let wired = |input: &&NodeInput| OutputConnector::from_input(input).is_some();
+		let Some(kept) = self.document_node(node_id, network_path).and_then(|node| node.inputs.iter().find(wired).cloned()) else {
+			return;
+		};
+		for reader in self.downstream_connections(&OutputConnector::primary_output(*node_id), network_path).unwrap_or_default() {
+			self.set_input_for_import(&reader, kept.clone(), network_path);
+			self.reload_structure_if_affected(&reader, network_path);
+		}
+	}
+
 	/// Whether the node is a redirect dot left with no wire on the given side.
 	pub(super) fn is_orphaned_dot(&self, node_id: &NodeId, side: DotSide, network_path: &[NodeId]) -> bool {
 		// A dot deleted by the operation that took its wire, or in a network since deleted, has nothing left to judge
 		let exists = self.document_network().nested_network(network_path).is_some_and(|network| network.nodes.contains_key(node_id));
-		if !exists || !self.is_redirect_dot(node_id, network_path) {
+		if !exists || !self.is_wire_part(node_id, network_path) {
 			return false;
 		}
 
 		match side {
-			DotSide::Incoming => self.upstream_output_connector(&InputConnector::primary_input(*node_id), network_path).is_none(),
+			DotSide::Incoming => (0..self.number_of_inputs(node_id, network_path)).any(|index| self.upstream_output_connector(&InputConnector::node_at_index(*node_id, index), network_path).is_none()),
 			DotSide::Outgoing => {
 				let previewed = self.previewing(network_path).previews(*node_id);
 				let consumed = self
