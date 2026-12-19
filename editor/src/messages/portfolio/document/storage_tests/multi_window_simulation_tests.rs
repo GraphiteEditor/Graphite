@@ -386,3 +386,68 @@ async fn rejoin_during_a_takeover(seed: u64) {
 	assert!(after < before, "seed {seed}: the guest did not delete");
 	assert_eq!(node_count(&windows[0], document_id), after, "seed {seed}: the guest's deletion did not reach the writer");
 }
+
+fn is_shared(window: &Window, document_id: DocumentId) -> bool {
+	window.portfolio().documents[&document_id].storage().is_some_and(|storage| storage.is_shared())
+}
+
+#[tokio::test]
+async fn sharing_takes_the_other_windows_into_the_session() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let document_id = state.documents[0].id;
+
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id });
+	settle(&mut windows);
+
+	windows[0].editor.dispatch(SyncMessage::Share);
+	settle(&mut windows);
+	assert!(is_shared(&windows[0], document_id));
+	assert!(is_shared(&windows[1], document_id), "the other window stayed behind in the local room");
+}
+
+#[tokio::test]
+async fn a_window_joining_a_shared_document_is_sent_to_its_session() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let document_id = state.documents[0].id;
+
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	windows[0].editor.dispatch(SyncMessage::Share);
+	settle(&mut windows);
+
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	settle(&mut windows);
+	assert!(is_shared(&windows[1], document_id), "the joining window waits in the local room nobody hosts");
+}
+
+#[tokio::test]
+async fn a_join_nobody_answers_gives_up() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let document_id = state.documents[0].id;
+
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+
+	// The writer's window is frozen, so none of its tasks run from here on
+	let guest = &mut windows[1];
+	guest.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	while guest.editor.run_queued_task(&guest.spawner).is_some() {}
+	guest.editor.dispatch(SyncMessage::Poll);
+	assert!(guest.portfolio().documents.contains_key(&document_id), "the window did not try to join");
+
+	std::thread::sleep(std::time::Duration::from_millis(1_100));
+	guest.editor.dispatch(SyncMessage::Poll);
+	while guest.editor.run_queued_task(&guest.spawner).is_some() {}
+	assert!(!guest.portfolio().documents.contains_key(&document_id), "the window kept waiting for an answer");
+	assert!(guest.portfolio().document_ids().any(|id| id == document_id), "the tab is gone");
+}

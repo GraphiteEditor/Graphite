@@ -25,6 +25,10 @@ pub enum SyncMessage {
 	TookOver { document_id: DocumentId },
 	/// Waits for another window again once the last one left the document's local room.
 	LeaveEmptyLocalRoom { document_id: DocumentId },
+	/// Another window moved the document this window joined to the session behind `token`.
+	FollowRedirect { document_id: DocumentId, token: String },
+	/// Another window joined or wrote to the local room of a document this window writes.
+	LocalWake { document_id: DocumentId },
 	/// A transport loop ended. A stale `generation` is ignored.
 	Disconnected { document_id: DocumentId, generation: u32 },
 	/// `None` when the byte store lacks the declaration.

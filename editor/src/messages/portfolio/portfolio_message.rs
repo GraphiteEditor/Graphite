@@ -81,6 +81,10 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 		available: bool,
 	},
+	/// The window writing `document_id` never answered its join, so it waits as a tab again.
+	GuestJoinFailed {
+		document_id: DocumentId,
+	},
 	GuestStorageOpened {
 		document_id: DocumentId,
 		#[serde(skip, default)]

@@ -38,6 +38,14 @@ impl<L: Layout> Gdd<L> {
 		self.network = Some(Replica::connect(transport, self.session.peer(), user));
 	}
 
+	/// Send the peers of this device's room to the session behind `token`.
+	pub fn redirect_peers(&mut self, token: &str) -> Result<(), Error> {
+		if let Some(replica) = &mut self.network {
+			replica.redirect_peers(token)?;
+		}
+		Ok(())
+	}
+
 	/// Whether the document is meant to be in its room.
 	pub fn is_shared(&self) -> bool {
 		self.shared

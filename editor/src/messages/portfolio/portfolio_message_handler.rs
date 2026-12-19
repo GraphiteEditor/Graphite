@@ -685,6 +685,23 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.pending_opens += 1;
 				responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
 			}
+			PortfolioMessage::GuestJoinFailed { document_id } => {
+				if !self.written_elsewhere.contains(&document_id) {
+					return;
+				}
+				let Some(info) = self.document_details(document_id) else { return };
+				self.documents.remove(&document_id);
+				self.loading_documents.insert(document_id, info);
+				if self.active_document_id == Some(document_id) {
+					self.restore_select = Some(document_id);
+				}
+
+				responses.add(DialogMessage::DisplayDialogError {
+					title: "The document's other window does not answer".into(),
+					description: "Another window is editing this document but did not respond. Select its tab again to retry, or keep editing it in that window.".into(),
+				});
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+			}
 			PortfolioMessage::GuestStorageOpened { document_id, container, gdd } => {
 				self.joining.remove(&document_id);
 				if !self.written_elsewhere.contains(&document_id) || self.documents.contains_key(&document_id) {
