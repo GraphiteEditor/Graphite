@@ -36,9 +36,18 @@ fn evaluate_curve(
 	/// Keyframes pairing a time on the timeline, in seconds, with a value. Before the first keyframe and after the last, the curve holds that keyframe's value, and a curve with no keyframes gives 0.
 	curve: Item<AnimationCurve>,
 ) -> Item<f64> {
-	let curve = curve.into_element();
+	value_at_animation_time(&ctx, curve)
+}
+
+/// Evaluates an animation curve where a number is expected, inserted by the compiler.
+#[node_macro::node(transient, adapter(conversion))]
+fn curve_value(ctx: impl Ctx + ExtractAnimationTime, curve: Item<AnimationCurve>) -> Item<f64> {
+	value_at_animation_time(&ctx, curve)
+}
+
+fn value_at_animation_time(ctx: &impl ExtractAnimationTime, curve: Item<AnimationCurve>) -> Item<f64> {
 	let time = ctx.try_animation_time().unwrap_or_default();
-	Item::new_from_element(curve.evaluate(time))
+	Item::new_from_element(curve.into_element().evaluate(time))
 }
 
 /// Produces a chosen representation of the current real time and date (in UTC) based on the system clock.
