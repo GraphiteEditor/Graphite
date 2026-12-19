@@ -186,7 +186,7 @@ impl NodeNetworkInterface {
 			length += segment.arclen(DEFAULT_ACCURACY);
 		}
 
-		!self.is_wired_dot_input(wire, network_path) && pressed.1 > length / 2.
+		!self.is_wired_dot_input(&self.fed_input(wire, network_path), network_path) && pressed.1 > length / 2.
 	}
 
 	/// The input connector with its own click target at this point, which is where a wire is picked up from.
