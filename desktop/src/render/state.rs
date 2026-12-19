@@ -325,6 +325,14 @@ impl RenderState {
 
 		self.bind_group = Some(bind_group);
 	}
+
+	pub(crate) fn surface_configuration(&self) -> &wgpu::SurfaceConfiguration {
+		&self.config
+	}
+
+	pub(crate) fn surface_capabilities(&self) -> wgpu::SurfaceCapabilities {
+		self.surface.get_capabilities(&self.executor.context().adapter)
+	}
 }
 
 #[derive(Debug)]

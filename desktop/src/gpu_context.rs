@@ -14,10 +14,5 @@ pub(super) async fn create_wgpu_context() -> WgpuContext {
 	// TODO: add a cli flag to list adapters and exit instead of always printing
 	println!("\nAvailable WGPU adapters:\n{}", wgpu_context_builder.available_adapters_fmt().await);
 
-	let wgpu_context = wgpu_context_builder.build().await.expect("Failed to create WGPU context");
-
-	// TODO: add a cli flag to list adapters and exit instead of always printing
-	println!("Using WGPU adapter: {:?}", wgpu_context.adapter.get_info());
-
-	wgpu_context
+	wgpu_context_builder.build().await.expect("Failed to create WGPU context")
 }
