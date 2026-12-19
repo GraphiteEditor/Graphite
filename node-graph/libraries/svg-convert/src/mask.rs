@@ -20,8 +20,8 @@ fn masker(mask: &usvg::Mask) -> Item<Graphic> {
 }
 
 fn within_region(mask: &usvg::Mask, content: List<Graphic>) -> List<Graphic> {
-	let (region, drawn) = (mask.rect().to_rect(), mask.root().layer_bounding_box().to_rect());
-	if region.intersect(&drawn) == Some(drawn) {
+	let (region, drawn) = (mask.rect().to_rect(), mask.root().layer_bounding_box().map(|drawn| drawn.to_rect()));
+	if drawn.is_none_or(|drawn| region.intersect(&drawn) == Some(drawn)) {
 		return content;
 	}
 

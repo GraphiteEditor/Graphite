@@ -11,7 +11,7 @@ use graphic_types::{IntoGraphicList, Vector};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::{LazyLock, Mutex};
-use svg_convert::Options;
+use svg_convert::{Options, Resolvers};
 
 #[derive(Clone)]
 pub struct Icon {
@@ -43,7 +43,7 @@ fn convert(svg: &str, current: SRGBA8) -> Option<Icon> {
 		style_sheet: Some(style_sheet),
 		..Options::default()
 	};
-	let shapes: List<Vector> = svg_convert::convert(svg, &options).ok()?.into_flattened_list();
+	let shapes: List<Vector> = svg_convert::convert(svg, &options, &Resolvers::default()).ok()?.into_flattened_list();
 
 	let overflows = match shapes.bounding_box(DAffine2::IDENTITY, false) {
 		RenderBoundingBox::Rectangle([min, max]) => min.min_element() < 0. || max.max_element() > ICON_SIZE,

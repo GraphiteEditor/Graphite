@@ -199,9 +199,8 @@ fn create_context(
 		..logical_viewport
 	};
 
-	// Rounded up so no image is sent below its on-screen resolution, with a tolerance for float noise at exact powers of two
 	let canvas_image_scale = match render_output_type {
-		RenderOutputTypeRequest::Svg => (footprint.scale_magnitudes().max_element().log2() - 1e-9).ceil().exp2(),
+		RenderOutputTypeRequest::Svg => canvas_image_scale(&footprint),
 		RenderOutputTypeRequest::Vello => 0.,
 	};
 
@@ -228,4 +227,8 @@ fn create_context(
 
 	result.element_mut().metadata.apply_transform(glam::DAffine2::from_scale(glam::DVec2::splat(1. / render_config.scale)));
 	Ok(result)
+}
+
+pub(crate) fn canvas_image_scale(footprint: &Footprint) -> f64 {
+	(footprint.scale_magnitudes().max_element().log2() - 1e-9).ceil().exp2()
 }

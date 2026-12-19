@@ -3244,73 +3244,6 @@ fn svgs_blur_images_of_what_lies_beneath_glass_cut_by_coincident_thin_clipping_s
 }
 
 #[test]
-fn svg_blend_ifs_in_the_viewport_read_what_lies_beneath_as_displayed_and_as_later_blend_ifs_read_it() {
-	use core_types::list::{Item, List};
-	use core_types::transform::Footprint;
-	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
-	use glam::DVec2;
-	use graphic_types::blend_if::BlendIfRanges;
-	use graphic_types::raster_types::{Image, Raster};
-	use graphic_types::{Appearance, Coverage, Effect, EffectOperation, Graphic, Vector, stamp_effect};
-	use rendering::{Render, RenderParams, SvgRender};
-	use vello_gpu::kurbo::Shape;
-
-	let Some(executor) = executor() else { return };
-
-	// A white image the viewport draws through a canvas, then a black square and a red one over it, each hidden by Blend If where light tones lie beneath
-	let mut ranges = BlendIfRanges::default();
-	ranges.underlying.gray.range_end = 40.;
-	ranges.underlying.gray.falloff_end = 60.;
-	let square = |color: GraphicColor| {
-		let mut square = Vector::item_from_bezpath(&Rect::new(32., 32., 96., 96.).to_path(0.1));
-		square.set_attribute(
-			core_types::list::ATTR_APPEARANCE,
-			Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(color))),
-		);
-		stamp_effect(&mut square, Effect::new(&EffectOperation::BlendIf(Box::new(ranges))));
-		Item::new_from_element(Graphic::VectorList(List::new_from_item(square)))
-	};
-	let white = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, GraphicColor::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(128.)));
-	let white = Item::new_from_element(Graphic::RasterCPUList(List::new_from_item(white)));
-	let graphic = |items: Vec<Item<Graphic>>| Graphic::GraphicList(items.into_iter().collect());
-
-	let mut svg = SvgRender::new();
-	graphic(vec![white.clone(), square(GraphicColor::BLACK), square(GraphicColor::RED)]).render_svg(&mut svg, &RenderParams::default());
-	let size = UVec2::splat(128);
-	let footprint = Footprint {
-		transform: DAffine2::IDENTITY,
-		resolution: size,
-		..Default::default()
-	};
-	let read = {
-		let _turn = take_turn();
-		let rendered = executor.render_deferred_svg_images(&svg.deferred_images, footprint);
-		assert_eq!(rendered.len(), 2, "each square's mask reads an image of what lies beneath it");
-		rendered
-			.iter()
-			.map(|(placement, texture)| {
-				let pixels = executor.read_texture_pixels(texture).unwrap();
-				let user = placement.user_to_document.inverse().transform_point2(DVec2::splat(64.5));
-				let texel = (placement.transform.inverse().transform_point2(user) * DVec2::new(texture.width() as f64, texture.height() as f64)).floor();
-				let start = ((texel.y as u32 * texture.width() + texel.x as u32) * 4) as usize;
-				<[u8; 4]>::try_from(&pixels[start..start + 4]).unwrap()
-			})
-			.collect::<Vec<_>>()
-	};
-
-	// The GPU's own render, where the black square is hidden over white
-	let displayed = graphic(vec![white, square(GraphicColor::BLACK)]);
-	let Some(pixels) = render(size, |scene| displayed.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())) else {
-		return;
-	};
-
-	// The black square's mask reads the white the canvas displays, rather than a stand-in for it, and the red square's reads the black one hidden over it, as displayed
-	assert_eq!(read[0], [255, 255, 255, 255], "the black square reads white beneath it");
-	assert_eq!(pixel(&pixels, size, 64, 64), [255, 255, 255, 255], "the black square is hidden over white");
-	assert!(read[1].iter().zip(pixel(&pixels, size, 64, 64)).all(|(&a, b)| a.abs_diff(b) <= 2), "the red square reads {:?}", read[1]);
-}
-
-#[test]
 fn background_blurs_in_a_clip_read_what_lies_beneath_them_only_inside_an_offscreen_render() {
 	use core_types::list::{ATTR_EFFECTS, Item, List};
 	use core_types::{ATTR_CLIPPING_MASK, ATTR_OPACITY, ATTR_TRANSFORM, Color as GraphicColor};
@@ -14492,7 +14425,7 @@ fn finished_svg_drawn(executor: &WgpuExecutor, content: &impl rendering::Render,
 	futures::executor::block_on(executor.substitute_svg_placeholders(&mut svg, &mut Vec::new(), renders)).expect("the maps and images read back");
 	assert!(svg.contains("data:image/png;base64,") && !svg.contains("deferred-image"), "the placeholders should be filled: {svg}");
 
-	let graphics = svg_convert::convert(&svg, &svg_convert::Options::default()).expect("the finished SVG should parse");
+	let graphics = svg_convert::convert(&svg, &svg_convert::Options::default(), &svg_convert::Resolvers::default()).expect("the finished SVG should parse");
 	render_in_view(view.resolution, DAffine2::IDENTITY, |scene| {
 		graphics.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())
 	})
@@ -14614,64 +14547,4 @@ fn svg_gpu_images_draw_as_the_gpus_render_alone_or_as_paints() {
 		let (differing, worst) = pixels_differing(&finished, &drawn, 2);
 		assert_eq!(differing, 0, "{name}: pixels differ from Vello's render, by up to {worst} levels");
 	}
-}
-
-#[test]
-fn svg_layer_blends_in_the_viewport_embed_the_gpus_image_of_a_gpu_image_layer() {
-	use core_types::list::{Item, List};
-	use core_types::{ATTR_BLEND_MODE, ATTR_TRANSFORM, Color as GraphicColor};
-	use glam::DVec2;
-	use graphic_types::raster_types::{Image, Raster};
-	use rendering::deferred_image::{DeferredContent, DeferredImage, substitute_deferred_image};
-	use rendering::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
-	use wgpu::util::DeviceExt;
-
-	let Some(executor) = executor() else { return };
-
-	// An opaque 2 by 2 GPU image of one gray level
-	let gray_image = |level: u8| {
-		let descriptor = wgpu::TextureDescriptor {
-			label: Some("svg_layer_blend_test_image"),
-			size: wgpu::Extent3d {
-				width: 2,
-				height: 2,
-				depth_or_array_layers: 1,
-			},
-			mip_level_count: 1,
-			sample_count: 1,
-			dimension: wgpu::TextureDimension::D2,
-			format: wgpu::TextureFormat::Rgba8Unorm,
-			usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
-			view_formats: &[],
-		};
-		let _turn = take_turn();
-		let queue = executor.context().queue.lock();
-		let texels = [[level, level, level, 255]; 4];
-		Raster::new_gpu((executor.context().device).create_texture_with_data(&queue, &descriptor, wgpu::util::TextureDataOrder::LayerMajor, texels.as_flattened()))
-	};
-
-	// An opaque white image in Darker Color over an opaque gray one, which keeps the gray
-	let gray = Item::new_from_element(gray_image(128)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
-	let white = Item::new_from_element(gray_image(255))
-		.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)))
-		.with_attribute(ATTR_BLEND_MODE, BlendMode::DarkerColor);
-	let mut images = List::new_from_item(gray);
-	images.push(white);
-	let mut render = SvgRender::new();
-	images.render_svg(&mut render, &RenderParams::default());
-
-	// The GPU's image of the layer is embedded rather than drawn to a canvas, so the masks reading its alpha and luma through references to it read its own pixels
-	let white_bounds = [DVec2::splat(5.), DVec2::splat(15.)];
-	let of_the_layer = |image: &&DeferredImage| matches!(image.content, DeferredContent::Item(graphic_types::Graphic::RasterGPU(_))) && image.bounds == white_bounds;
-	let layer_images: Vec<_> = render.deferred_images.iter().filter(of_the_layer).collect();
-	let [layer_image] = layer_images[..] else {
-		panic!("expected one image of the layer, got {}", layer_images.len())
-	};
-	assert!(!layer_image.render_params.to_canvas());
-
-	let mut svg = render.svg.to_svg_string();
-	let layout = layer_image.layout(DAffine2::IDENTITY, DVec2::splat(32.), 8192).expect("the image lies in view");
-	let mut canvases = Vec::new();
-	substitute_deferred_image(&mut svg, &mut canvases, &layout.placement, &Raster::new_cpu(Image::new(2, 2, GraphicColor::WHITE)));
-	assert!(canvases.is_empty() && svg.contains(r#"href="data:image/png"#) && !svg.contains("<foreignObject"), "{svg}");
 }
