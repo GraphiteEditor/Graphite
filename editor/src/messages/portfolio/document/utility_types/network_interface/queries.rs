@@ -1206,6 +1206,14 @@ impl NodeNetworkInterface {
 		hidden.and_then(reader).map_or(*wire, |reader| self.fed_input(&reader, network_path))
 	}
 
+	pub fn drawn_sources(&self, node_id: NodeId, network_path: &[NodeId]) -> Vec<NodeId> {
+		if self.is_drawn(&node_id, network_path) {
+			return vec![node_id];
+		}
+		let inputs = self.document_node(&node_id, network_path).into_iter().flat_map(|node| &node.inputs);
+		inputs.filter_map(NodeInput::as_node).flat_map(|source| self.drawn_sources(source, network_path)).collect()
+	}
+
 	/// In the network `X -> Y -> Z`, `is_node_upstream_of_another_by_primary_flow(Z, X)` returns true.
 	pub fn is_node_upstream_of_another_by_horizontal_flow(&self, node: NodeId, network_path: &[NodeId], potentially_upstream_node: NodeId) -> bool {
 		self.upstream_flow_back_from_nodes(vec![node], network_path, FlowType::HorizontalFlow)

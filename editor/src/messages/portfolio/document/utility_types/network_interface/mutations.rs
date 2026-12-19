@@ -628,6 +628,11 @@ impl NodeNetworkInterface {
 			.filter(|node_id| self.is_relative(node_id, network_path))
 			.filter_map(|node_id| Some((node_id, self.position(&node_id, network_path)?)))
 			.collect();
+		let hidden = [&previous_input, &new_input]
+			.into_iter()
+			.filter_map(NodeInput::as_node)
+			.filter(|node_id| !self.is_drawn(node_id, network_path));
+		let drawn_behind_hidden = self.positions(hidden.flat_map(|hidden| self.drawn_sources(hidden, network_path)), network_path);
 
 		if let NodeInput::Node { node_id: upstream_node_id, .. } = &previous_input {
 			self.pin_relative_node_losing_its_readers(upstream_node_id, input_connector, network_path);
@@ -679,6 +684,7 @@ impl NodeNetworkInterface {
 
 		let still_relative: Vec<(NodeId, IVec2)> = drawn_before.into_iter().filter(|(node_id, _)| self.is_relative(node_id, network_path)).collect();
 		self.place_all_at(&still_relative, network_path);
+		self.place_all_at(&drawn_behind_hidden, network_path);
 
 		match (&old_input, &new_input) {
 			(NodeInput::Value { exposed: old_exposed, .. }, NodeInput::Value { exposed: new_exposed, .. }) => match input_connector {
