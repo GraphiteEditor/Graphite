@@ -98,13 +98,13 @@ impl EditorTestUtils {
 		editor
 	}
 
-	/// Runs the oldest runnable task until it finishes or waits, and dispatches what it sent. Returns `None` when no task is runnable.
+	/// Runs the oldest runnable task until it finishes or waits. Returns `None` when none is runnable.
 	pub fn run_queued_task(&mut self, spawner: &QueuedSpawner) -> Option<Vec<FrontendMessage>> {
 		let index = spawner.runnable().first().copied()?;
 		self.run_queued_task_at(spawner, index)
 	}
 
-	/// Runs the queued task at `index` until it finishes or waits, and dispatches what it sent. Returns `None` when there is no such task.
+	/// Runs the queued task at `index` until it finishes or waits. Returns `None` when there is none.
 	pub fn run_queued_task_at(&mut self, spawner: &QueuedSpawner, index: usize) -> Option<Vec<FrontendMessage>> {
 		let mut queued = spawner.take(index)?;
 		if drive(&mut queued.task, &queued.woken).is_pending() {

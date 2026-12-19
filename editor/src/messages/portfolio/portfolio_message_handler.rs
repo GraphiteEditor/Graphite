@@ -69,7 +69,7 @@ pub struct PortfolioMessageHandler {
 	/// Files being opened into containers this tab already holds, which the store listing must not restore.
 	opening_files: HashSet<DocumentId>,
 	/// Documents another tab writes. Selecting one joins that tab's room, and it is taken over once that tab lets it go.
-	held_elsewhere: HashSet<DocumentId>,
+	written_elsewhere: HashSet<DocumentId>,
 	joining: HashSet<DocumentId>,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
 	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
@@ -405,7 +405,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Empty the list of internal document data
 				self.documents.clear();
 				self.loading_documents.clear();
-				self.held_elsewhere.clear();
+				self.written_elsewhere.clear();
 				self.document_ids.clear();
 				self.active_document_id = None;
 				self.restore_select = None;
@@ -519,17 +519,17 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 
 				for &document_id in &held {
-					self.held_elsewhere.insert(document_id);
+					self.written_elsewhere.insert(document_id);
 					responses.add(wait_for_held_document(self.document_store.clone(), document_id));
 				}
 
 				// The selected document starts loading first, then the others in tab order
-				let selected = self.restore_select.filter(|id| self.loading_documents.contains_key(id) && !self.held_elsewhere.contains(id));
+				let selected = self.restore_select.filter(|id| self.loading_documents.contains_key(id) && !self.written_elsewhere.contains(id));
 				let others = self
 					.document_ids
 					.iter()
 					.copied()
-					.filter(|id| self.loading_documents.contains_key(id) && !self.held_elsewhere.contains(id) && Some(*id) != selected);
+					.filter(|id| self.loading_documents.contains_key(id) && !self.written_elsewhere.contains(id) && Some(*id) != selected);
 				let loads = selected.into_iter().chain(others).collect::<Vec<_>>();
 				if loads.is_empty() && self.active_document().is_none() {
 					self.select_after_load(responses);
@@ -666,7 +666,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				));
 			}
 			PortfolioMessage::HeldDocumentFreed { document_id, available } => {
-				let closed_meanwhile = !self.held_elsewhere.remove(&document_id);
+				let closed_meanwhile = !self.written_elsewhere.remove(&document_id);
 				if closed_meanwhile {
 					self.document_store.locks().release(document_id);
 					return;
@@ -687,7 +687,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::GuestStorageOpened { document_id, container, gdd } => {
 				self.joining.remove(&document_id);
-				if !self.held_elsewhere.contains(&document_id) || self.documents.contains_key(&document_id) {
+				if !self.written_elsewhere.contains(&document_id) || self.documents.contains_key(&document_id) {
 					return;
 				}
 				let (Some(container), Some(gdd)) = (container, gdd) else {
@@ -1023,7 +1023,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 
 				if self.loading_documents.contains_key(&document_id) {
-					if self.held_elsewhere.contains(&document_id) && self.joining.insert(document_id) {
+					if self.written_elsewhere.contains(&document_id) && self.joining.insert(document_id) {
 						responses.add(open_guest_storage(document_id, resource_storage.resources_mut()));
 					}
 					self.active_document_id = Some(document_id);
@@ -1330,7 +1330,7 @@ impl PortfolioMessageHandler {
 			restore_select: Default::default(),
 			store_unavailable: Default::default(),
 			opening_files: Default::default(),
-			held_elsewhere: Default::default(),
+			written_elsewhere: Default::default(),
 			joining: Default::default(),
 			restoring_documents: Default::default(),
 		}
@@ -1343,7 +1343,7 @@ impl PortfolioMessageHandler {
 
 	#[cfg(test)]
 	pub(crate) fn writes(&self, document_id: DocumentId) -> bool {
-		self.documents.contains_key(&document_id) && !self.held_elsewhere.contains(&document_id)
+		self.documents.contains_key(&document_id) && !self.written_elsewhere.contains(&document_id)
 	}
 
 	#[cfg(test)]
@@ -1476,7 +1476,7 @@ impl PortfolioMessageHandler {
 		preferences: &PreferencesMessageHandler,
 		responses: &mut VecDeque<Message>,
 	) {
-		let local_guest = self.held_elsewhere.contains(&document_id);
+		let local_guest = self.written_elsewhere.contains(&document_id);
 		let Some(document) = self.documents.get_mut(&document_id) else { return };
 		// The person at this device authors the working copy, whoever wrote it last
 		let set_user = |gdd: &mut GddV1| {
@@ -1510,12 +1510,12 @@ impl PortfolioMessageHandler {
 			let storage = self.documents.get(&document_id).and_then(|document| document.storage());
 			storage.is_some_and(|gdd| !gdd.is_shared() && gdd.peers().next().is_some())
 		};
-		self.held_elsewhere.contains(&document_id) || has_local_peers()
+		self.written_elsewhere.contains(&document_id) || has_local_peers()
 	}
 
 	/// Removes the stored document unless another window keeps it open, which then takes it over.
 	fn close_storage(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
-		if self.held_elsewhere.remove(&document_id) {
+		if self.written_elsewhere.remove(&document_id) {
 			return;
 		}
 		if !self.open_elsewhere(document_id) {
@@ -1546,7 +1546,7 @@ impl PortfolioMessageHandler {
 
 	/// Selects the restored document once it is loaded, or the first document when it failed or the session named none.
 	fn select_after_load(&mut self, responses: &mut VecDeque<Message>) {
-		let openable = |id: &DocumentId| self.document_ids.contains(id) && (self.documents.contains_key(id) || !self.held_elsewhere.contains(id));
+		let openable = |id: &DocumentId| self.document_ids.contains(id) && (self.documents.contains_key(id) || !self.written_elsewhere.contains(id));
 		let listed = |id: &DocumentId| self.document_ids.contains(id);
 		let target = self
 			.restore_select
@@ -1561,7 +1561,7 @@ impl PortfolioMessageHandler {
 		// Stays the session's selection until selecting the document clears it
 		self.restore_select = Some(target);
 		// Selecting a document another tab writes joins it there
-		if self.documents.contains_key(&target) || self.held_elsewhere.contains(&target) {
+		if self.documents.contains_key(&target) || self.written_elsewhere.contains(&target) {
 			responses.add(PortfolioMessage::SelectDocument { document_id: target });
 		}
 	}
