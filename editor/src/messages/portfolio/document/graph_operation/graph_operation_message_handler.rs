@@ -1073,6 +1073,17 @@ fn apply_usvg_fill(fill: &usvg::Fill, modify_inputs: &mut ModifyInputsContext, g
 mod tests {
 	use super::*;
 
+	async fn render_imported_svg(editor: &mut crate::test_utils::EditorTestUtils) -> impl Fn(u32, u32) -> [u8; 4] {
+		let size = glam::UVec2::new(200, 160);
+		let (_, frame) = editor.evaluate_viewport(size).await;
+		let frame = frame.expect("the imported SVG should render a frame");
+		let pixels = crate::test_utils::gpu_executor().read_texture_pixels(&frame).expect("the frame should read back");
+		move |x, y| {
+			let index = ((y * size.x + x) * 4) as usize;
+			[pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3]]
+		}
+	}
+
 	#[tokio::test]
 	async fn editable_svg_import_keeps_alpha_and_luminance_masks() {
 		use crate::test_utils::test_prelude::*;
@@ -1117,6 +1128,11 @@ mod tests {
 				.next()
 				.expect("the mask geometry should be connected");
 			assert!(!Graphic::GraphicList(source).draws_nothing(), "the Mask node should receive the imported circle");
+
+			let pixel = render_imported_svg(&mut editor).await;
+			let [red, green, blue, alpha] = pixel(84, 74);
+			assert!(red < 70 && green < 130 && blue > 210 && alpha >= 250, "the blue artwork should show at the translated mask's center");
+			assert_eq!(pixel(23, 13), pixel(190, 150), "the mask should hide the rectangle's corner");
 		}
 	}
 
@@ -1155,6 +1171,9 @@ mod tests {
 		let source = Graphic::GraphicList(source);
 		assert!(!source.draws_nothing(), "the Mask node should receive geometry so it does not pass the artwork through");
 		assert!(source.is_guaranteed_fully_transparent(), "the fallback geometry should hide the artwork");
+
+		let pixel = render_imported_svg(&mut editor).await;
+		assert_eq!(pixel(64, 64), pixel(190, 150), "the skipped image mask should hide the rectangle");
 	}
 
 	#[tokio::test]
