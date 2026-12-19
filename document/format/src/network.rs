@@ -149,6 +149,14 @@ impl<L: Layout> SyncTarget for Gdd<L> {
 		self.session.known_revs()
 	}
 
+	fn clock_counter(&self) -> u64 {
+		self.session.clock_counter()
+	}
+
+	fn observe_clock(&mut self, counter: u64) {
+		self.session.restore_clock_counter(counter);
+	}
+
 	fn contains_rev(&self, rev: Rev) -> bool {
 		self.session.delta(rev).is_some()
 	}
