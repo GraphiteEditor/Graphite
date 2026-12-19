@@ -1,4 +1,4 @@
-use crate::animation::{Glided, Glides};
+use crate::animation::{Animation, Curve, Glided, Glides};
 use crate::card::{Card, Connector, DataType, Selection};
 use crate::dashes::{border, dashed};
 use crate::dot::Dot;
@@ -484,6 +484,14 @@ fn glide(ctx: impl Ctx + ExtractRealTime, drawing: List<Vector>, #[scope(inputs:
 		}
 	}
 	glided
+}
+
+#[node_macro::node(transient, memoize)]
+fn reveal(ctx: impl Ctx + ExtractRealTime, drawing: List<Vector>, #[scope(inputs::REVEAL)] reveal: Item<Option<Animation<f64>>>) -> List<Graphic> {
+	let opacity = reveal.element().map_or(1., |reveal| reveal.at(ctx.try_real_time().unwrap_or_default(), Curve::Ease));
+	let mut revealed = Item::new_from_element(Graphic::VectorList(drawing));
+	revealed.set_attribute(ATTR_OPACITY, opacity);
+	List::new_from_item(revealed)
 }
 
 fn tagged(mut graphic: List<Vector>, row: impl Into<Glided>) -> List<Vector> {

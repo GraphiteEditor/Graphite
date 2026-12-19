@@ -2,7 +2,7 @@ use crate::GraphUiConfig;
 use crate::inputs::{self, TaggedGraphUiValue, Thumbnails};
 use crate::nodes::{
 	draw_backdrop, draw_box_selection, draw_cards, draw_dots, draw_errors, draw_gliding_wires, draw_grid, draw_grows, draw_highlights, draw_layers, draw_loose_wires, draw_moving,
-	draw_network_connectors, draw_raised, draw_reorder_bar, draw_thick_wires, draw_thumbnails, draw_wires, glide, texture_layer,
+	draw_network_connectors, draw_raised, draw_reorder_bar, draw_thick_wires, draw_thumbnails, draw_wires, glide, reveal, texture_layer,
 };
 use crate::scene::GraphUiScene;
 use core_types::registry::{FieldMetadata, NODE_METADATA, RegistryValueSource};
@@ -35,6 +35,7 @@ pub fn network(scene: &GraphUiScene, config: &GraphUiConfig, thumbnails: &Thumbn
 		(inputs::WIRE_STYLE, TaggedGraphUiValue::WireStyle(config.wire_style)),
 		(inputs::HIGHLIGHTS, TaggedGraphUiValue::Highlights(config.highlights.clone())),
 		(inputs::GLIDES, TaggedGraphUiValue::Glides(config.glides.clone())),
+		(inputs::REVEAL, TaggedGraphUiValue::Reveal(config.reveal)),
 	];
 
 	let mut network = NodeNetwork::default();
@@ -81,6 +82,10 @@ pub fn network(scene: &GraphUiScene, config: &GraphUiConfig, thumbnails: &Thumbn
 		Some(box_selection),
 	];
 	let stack = stacked(&mut network, backdrop, above.into_iter().flatten());
+	let stack = match config.reveal {
+		Some(_) => add(&mut network, node(reveal::IDENTIFIER, vec![NodeInput::node(stack, 0), NodeInput::scope(inputs::REVEAL)])),
+		None => stack,
+	};
 	let frame = rendered(&mut network, stack);
 	// INDEX is never read; it forces a nullification and cache pair onto the render's wire, so its memo keys on the footprint and the render params only
 	let compile_metadata = Some(NodeCompileMetadata {

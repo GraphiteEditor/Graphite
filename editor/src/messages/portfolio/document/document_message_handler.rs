@@ -831,6 +831,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				let opened = !self.graph_view_overlay_open && open;
 				self.graph_view_overlay_open = open;
 				self.node_graph_handler.graph_ui.graph_view_toggled(responses);
+				self.node_graph_handler.graph_ui.reveal(open, ipp.time as f64, responses);
 				// The graph's own menu goes with it
 				if !open {
 					self.node_graph_handler.close_context_menu(responses);
