@@ -10,7 +10,7 @@ use graph_craft::document::{NodeId, NodeNetwork};
 use graph_craft::graphene_compiler::CompileError;
 use graph_craft::proto::GraphErrors;
 use graph_craft::runtime_delta::RuntimeDelta;
-use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, HostValues, Wrapping};
+use graph_executor::{DocumentOverlay, GraphExecutor, GraphHandle, GraphRuntimeExecutor, HostValues, LegacyGraphExecutor, Wrapping};
 use graph_ui::scene::{GraphUiScene, GraphUiSceneDelta};
 use graphene_hash::CacheHash;
 use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
@@ -130,6 +130,14 @@ pub enum GraphRuntimeRequest {
 		observation: Option<Observation>,
 	},
 	GraphUi(GraphUiSceneDelta),
+	UseNewCompiler(bool),
+}
+
+fn new_executor(new_compiler: bool) -> Box<dyn GraphExecutor> {
+	match new_compiler {
+		true => Box::new(GraphRuntimeExecutor::default()),
+		false => Box::new(LegacyGraphExecutor::default()),
+	}
 }
 
 #[derive(Debug)]
@@ -179,7 +187,7 @@ pub struct ExportConfig {
 
 impl NodeRuntime {
 	pub fn new(receiver: Receiver<GraphRuntimeRequest>, sender: Sender<NodeGraphUpdate>, editor_wake: Wake) -> Self {
-		let mut executor: Box<dyn GraphExecutor> = Box::new(graph_executor::LegacyGraphExecutor::default());
+		let mut executor = new_executor(false);
 		let viewport = executor.register_graph(Wrapping::Render);
 		let graph_ui = executor.register_graph(Wrapping::Raw);
 
@@ -242,6 +250,17 @@ impl NodeRuntime {
 		}
 	}
 
+	fn replace_executor(&mut self, mut executor: Box<dyn GraphExecutor>) {
+		for (id, _, _) in std::mem::take(&mut self.exports) {
+			self.send_export(id, ExecutionResult::Uncompiled);
+		}
+
+		self.viewport = executor.register_graph(Wrapping::Render);
+		self.graph_ui = executor.register_graph(Wrapping::Raw);
+		self.graph_ui_network_hash = None;
+		self.executor = executor;
+	}
+
 	pub fn update(&mut self) {
 		let mut graph_update = None;
 
@@ -290,6 +309,10 @@ impl NodeRuntime {
 					self.overlays_stale = true;
 				}
 				GraphRuntimeRequest::GraphUi(delta) => self.graph_ui_scene.apply(delta),
+				GraphRuntimeRequest::UseNewCompiler(enabled) => {
+					self.replace_executor(new_executor(enabled));
+					graph_update = None;
+				}
 			}
 		}
 
@@ -1125,17 +1148,16 @@ mod tests {
 		assert!(image_drawn_after(&mut editor, PortfolioMessage::DocumentPassMessage { document_id, message: resolved }).await);
 	}
 
-	#[tokio::test]
-	async fn a_missing_resource_renders_with_an_error_traced_through_its_node() {
+	async fn assert_missing_resource_error(new_compiler: bool, is_expected: impl Fn(&(dyn std::error::Error + Send + Sync + 'static)) -> bool) {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
+		use crate::messages::preferences::PreferencesMessage;
 		use graph_craft::application_io::resource::ResourceId;
-		use graphene_std::platform_application_io::MissingResourceError;
 		use graphene_std::raster_nodes::std_nodes::image;
 
 		let mut editor = editor().await;
+		editor.dispatch(PreferencesMessage::NewCompiler { enabled: new_compiler });
 
-		// The layer shows an 'Image' node holding an image the document has no record of
 		let image_node = NodeId::new();
 		let missing_image = NodeInput::value(TaggedValue::Resource(ResourceId::new()), false);
 		let template = resolve_proto_node_type(image::IDENTIFIER).unwrap().node_template_input_override([None, Some(missing_image)]);
@@ -1152,12 +1174,22 @@ mod tests {
 		assert!(evaluated(&mut editor));
 
 		let errors = editor.portfolio_message_handler_mut().executor.take_evaluation_errors().unwrap();
-		assert!(
-			errors
-				.iter()
-				.any(|(error, trace)| error.is::<MissingResourceError>() && trace.iter().flatten().any(|path| **path == [image_node])),
-			"{errors:?}"
-		);
+		let traced_through_image = errors.iter().any(|(error, trace)| is_expected(error) && trace.iter().flatten().any(|path| **path == [image_node]));
+		assert!(traced_through_image, "{errors:?}");
+	}
+
+	#[tokio::test]
+	async fn a_missing_resource_renders_with_an_error_traced_through_its_node() {
+		use graphene_std::platform_application_io::MissingResourceError;
+
+		assert_missing_resource_error(false, |error| error.is::<MissingResourceError>()).await;
+	}
+
+	#[tokio::test]
+	async fn the_new_compiler_resolves_a_missing_resource_to_an_error_traced_through_its_node() {
+		use graphene_std::platform_application_io::ResolveResourceError;
+
+		assert_missing_resource_error(true, |error| matches!(error.downcast_ref::<ResolveResourceError>(), Some(ResolveResourceError::Missing(_)))).await;
 	}
 
 	#[tokio::test]

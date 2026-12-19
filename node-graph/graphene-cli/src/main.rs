@@ -7,7 +7,7 @@ use document_container::archive::ArchiveFormat;
 use document_live::{DEFAULT_SIGNALING_SERVER, SessionToken};
 use document_loader::open_gdd;
 use fern::colors::{Color, ColoredLevelConfig};
-use graphene_cli::{compile_document, dump, export, open_document};
+use graphene_cli::{GraphCompiler, compile_document, compile_proto_network, dump, export, open_document};
 use std::error::Error;
 use std::path::PathBuf;
 
@@ -112,6 +112,10 @@ struct GlobalOpts {
 	/// Verbosity level (can be specified multiple times)
 	#[clap(long, short, global = true, action = clap::ArgAction::Count)]
 	verbose: u8,
+
+	/// The compiler that turns the document into a runnable graph
+	#[clap(long, global = true, value_enum, default_value_t)]
+	compiler: GraphCompiler,
 }
 
 #[tokio::main]
@@ -123,7 +127,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	let document_path = match &app.command {
 		Command::Host { document, signaling } => return live::host(signaling, document.as_deref()).await,
 		Command::Join { token, signaling } => return live::join(signaling, *token).await,
-		Command::Watch { token, signaling } => return live::watch(signaling, *token).await,
+		Command::Watch { token, signaling } => {
+			if app.global_opts.compiler != GraphCompiler::Legacy {
+				return Err("Watching a session is only supported for the legacy compiler".into());
+			}
+			return live::watch(signaling, *token).await;
+		}
 		Command::Compile { document, .. } | Command::Export { document, .. } | Command::ExtractLegacyDoc { document } => document,
 		Command::ListNodeIdentifiers => {
 			let mut nodes: Vec<_> = graphene_std::registry::NODE_METADATA.lock().unwrap().keys().cloned().collect();
@@ -158,16 +167,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	let mut document = open_document(document_path, print).await?;
 
 	let dump_document = document.names.take().map(|names| dump::document(&document.network, names));
-	let compiled = compile_document(document).await?;
+	if let Command::Compile {
+		format: Some(format),
+		upstream,
+		downstream,
+		depth,
+		..
+	} = &app.command
+	{
+		if app.global_opts.compiler != GraphCompiler::Legacy {
+			return Err("Printing the compiled network is only supported for the legacy compiler".into());
+		}
+		let proto_network = compile_proto_network(document).await?;
+		if let Some(dump_document) = dump_document {
+			dump::print(&proto_network, &dump_document, *format, upstream.as_deref(), downstream.as_deref(), *depth)?;
+		}
+		return Ok(());
+	}
+
+	let compiled = compile_document(document, app.global_opts.compiler).await?;
 
 	match app.command {
-		Command::Compile {
-			format, upstream, downstream, depth, ..
-		} => {
-			if let Some((format, dump_document)) = format.zip(dump_document) {
-				dump::print(&compiled.proto_network, &dump_document, format, upstream.as_deref(), downstream.as_deref(), depth)?;
-			}
-		}
+		Command::Compile { .. } => {}
 		Command::Export {
 			output,
 			scale,
@@ -185,7 +206,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 			}
 
 			let renderer = compiled.into_renderer()?;
-			let (executor, wgpu_executor, runtime, spawner) = (&renderer.executor, renderer.wgpu_executor(), &renderer.runtime, renderer.spawner.as_ref());
+			let (graph, wgpu_executor, runtime, spawner) = (renderer.output(), renderer.wgpu_executor(), &renderer.runtime, renderer.spawner.as_ref());
 
 			// A multi-frame export to a format besides GIF becomes a numbered image sequence
 			let settings = export::ExportSettings {
@@ -198,14 +219,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
 			let settings = renderer.frame(settings).await?;
 			let animation = export::AnimationParams::new(fps, frames, duration);
 			if file_type == export::FileType::Gif {
-				export::export_gif(executor, &renderer.output, wgpu_executor, output, settings, animation, runtime, spawner).await?;
+				export::export_gif(graph, wgpu_executor, output, settings, animation, runtime, spawner).await?;
 			} else if animation.frames > 1 {
 				if file_type == export::FileType::Ico {
 					return Err("ICO can't be exported as an image sequence".into());
 				}
-				export::export_image_sequence(executor, &renderer.output, wgpu_executor, output, settings, animation, runtime, spawner).await?;
+				export::export_image_sequence(graph, wgpu_executor, output, settings, animation, runtime, spawner).await?;
 			} else {
-				export::export_document(executor, &renderer.output, wgpu_executor, output, settings, runtime, spawner).await?;
+				export::export_document(graph, wgpu_executor, output, settings, runtime, spawner).await?;
 			}
 		}
 		Command::ListNodeIdentifiers | Command::ExtractLegacyDoc { .. } | Command::Host { .. } | Command::Join { .. } | Command::Watch { .. } => unreachable!("Handled before compiling"),
