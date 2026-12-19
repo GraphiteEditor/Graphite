@@ -212,7 +212,7 @@ impl Drop for MemoryLocks {
 }
 
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
-mod browser {
+pub(crate) mod browser {
 	use super::{DocumentId, DocumentLocks, LockFuture};
 	use futures::future::Either;
 	use js_sys::Function;
@@ -253,13 +253,13 @@ mod browser {
 		}
 	}
 
-	fn lock_manager() -> Option<LockManager> {
+	pub(crate) fn lock_manager() -> Option<LockManager> {
 		let navigator = web_sys::window()?.navigator();
 		js_sys::Reflect::has(&navigator, &JsValue::from_str("locks")).unwrap_or(false).then(|| navigator.locks())
 	}
 
 	/// Requests a lock, returning the function that releases it once granted.
-	async fn request(locks: &LockManager, name: &str, options: &LockOptions) -> Option<Function> {
+	pub(crate) async fn request(locks: &LockManager, name: &str, options: &LockOptions) -> Option<Function> {
 		let (sender, receiver) = futures::channel::oneshot::channel();
 		let callback = Closure::once_into_js(move |lock: JsValue| {
 			if lock.is_null() {

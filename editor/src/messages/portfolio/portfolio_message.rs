@@ -81,6 +81,22 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 		available: bool,
 	},
+	GuestStorageOpened {
+		document_id: DocumentId,
+		#[serde(skip, default)]
+		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
+		container: Option<AnyContainer>,
+		#[serde(skip, default)]
+		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
+		gdd: Option<Box<document_format::GddV1>>,
+	},
+	TakeoverContainerOpened {
+		document_id: DocumentId,
+		#[serde(skip, default)]
+		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
+		container: Option<AnyContainer>,
+		stale_files: Vec<String>,
+	},
 	CollectResources,
 	StoredDocumentLoaded {
 		document_id: DocumentId,

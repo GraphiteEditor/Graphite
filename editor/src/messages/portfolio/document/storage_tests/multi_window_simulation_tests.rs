@@ -6,6 +6,7 @@ use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, QueuedSpawner, SteppedLocks, SteppedStore};
 use document_container::store::{DocumentStore, MemoryStore};
+use peer_transport::MemoryRooms;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -53,11 +54,12 @@ fn previous_session(names: &[&str]) -> (Arc<MemoryStore>, PersistedState) {
 
 fn open_windows(store: Arc<MemoryStore>, locks: &MemoryLockManager, count: usize) -> Vec<Window> {
 	let stepped = Arc::new(SteppedStore(store));
+	let rooms = Arc::new(MemoryRooms::default());
 	(0..count)
 		.map(|_| {
 			let window_locks = locks.window();
 			let lock_holder = window_locks.window_id();
-			let (editor, spawner) = EditorTestUtils::create_window(stepped.clone(), Arc::new(SteppedLocks(window_locks)));
+			let (editor, spawner) = EditorTestUtils::create_window(stepped.clone(), Arc::new(SteppedLocks(window_locks)), rooms.clone());
 			Window { editor, spawner, lock_holder }
 		})
 		.collect()
@@ -113,8 +115,8 @@ fn assert_documents_shared_out(windows: &[Window], state: &PersistedState, locks
 	let holders = locks.holders();
 	let mut decoded = HashSet::new();
 	for window in windows {
-		for &document_id in window.portfolio().documents.keys() {
-			assert!(decoded.insert(document_id), "seed {seed}: {document_id:?} is decoded in two windows");
+		for &document_id in window.portfolio().documents.keys().filter(|&&id| window.portfolio().writes(id)) {
+			assert!(decoded.insert(document_id), "seed {seed}: {document_id:?} is written by two windows");
 			assert_eq!(holders.get(&document_id), Some(&window.lock_holder), "seed {seed}: {document_id:?} is decoded without its lock");
 		}
 
@@ -184,4 +186,163 @@ async fn closing_a_held_tab_keeps_the_document_stored() {
 	assert!(!windows[0].portfolio().documents.contains_key(&closed), "a tab closed while waiting was opened anyway");
 	assert_eq!(locks.holders().get(&closed), None, "a tab closed while waiting kept the lock");
 	assert!(windows[0].portfolio().documents.contains_key(&state.documents[1].id));
+}
+
+/// Polls every window's sessions and runs what that wakes, until nothing changes anymore.
+fn settle(windows: &mut Vec<Window>) {
+	for _ in 0..8 {
+		for window in windows.iter_mut() {
+			window.editor.dispatch(SyncMessage::Poll);
+		}
+		run_schedule(windows, 0, None);
+	}
+}
+
+fn node_count(window: &Window, document_id: DocumentId) -> usize {
+	window.portfolio().documents[&document_id].network_interface.document_network().nodes.len()
+}
+
+#[tokio::test]
+async fn two_windows_edit_a_document_together() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let document_id = state.documents[0].id;
+
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id });
+	settle(&mut windows);
+	assert!(windows[1].portfolio().documents.contains_key(&document_id), "the second window did not join");
+
+	windows[1].editor.draw_rect(0., 0., 100., 100.).await;
+	settle(&mut windows);
+	let after_guest_edit = node_count(&windows[1], document_id);
+	assert!(after_guest_edit > 0);
+	assert_eq!(node_count(&windows[0], document_id), after_guest_edit, "the guest's edit did not reach the writer");
+
+	windows[0].editor.draw_rect(200., 0., 300., 100.).await;
+	settle(&mut windows);
+	let after_writer_edit = node_count(&windows[0], document_id);
+	assert!(after_writer_edit > after_guest_edit);
+	assert_eq!(node_count(&windows[1], document_id), after_writer_edit, "the writer's edit did not reach the guest");
+}
+
+#[tokio::test]
+async fn a_guest_takes_over_and_stores_what_both_windows_drew() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	let document_id = state.documents[0].id;
+
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id });
+	settle(&mut windows);
+	windows[1].editor.draw_rect(0., 0., 100., 100.).await;
+	windows[0].editor.draw_rect(200., 0., 300., 100.).await;
+	settle(&mut windows);
+
+	windows.remove(0);
+	settle(&mut windows);
+	assert_eq!(locks.holders().get(&document_id), Some(&windows[0].lock_holder), "the guest did not take the document over");
+
+	windows[0].editor.draw_rect(400., 0., 500., 100.).await;
+	settle(&mut windows);
+	let drawn = node_count(&windows[0], document_id);
+	windows[0].editor.dispatch(PortfolioMessage::AutoSaveDocument { document_id });
+
+	windows.remove(0);
+	let mut restarted = open_windows(store, &locks, 1);
+	restarted[0].editor.dispatch(PersistentStateMessage::LoadState { state });
+	run_schedule(&mut restarted, 0, None);
+	assert_eq!(node_count(&restarted[0], document_id), drawn, "the stored document lost edits");
+}
+
+#[tokio::test]
+async fn the_writer_closing_a_document_leaves_it_to_the_guest() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	let document_id = state.documents[0].id;
+
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id });
+	settle(&mut windows);
+	windows[1].editor.draw_rect(0., 0., 100., 100.).await;
+	settle(&mut windows);
+
+	windows[0].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
+	settle(&mut windows);
+	assert!(!windows[0].portfolio().documents.contains_key(&document_id));
+	assert!(store.list().await.unwrap().contains(&document_key(document_id)), "closing it in one window removed it from the store");
+	assert_eq!(locks.holders().get(&document_id), Some(&windows[1].lock_holder), "the guest did not take the document over");
+}
+
+#[tokio::test]
+async fn a_window_joining_one_that_took_over_edits_with_it() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 3);
+	let document_id = state.documents[0].id;
+
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	windows[0].editor.draw_rect(0., 0., 100., 100.).await;
+	windows[0].editor.draw_rect(200., 0., 300., 100.).await;
+	settle(&mut windows);
+
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	settle(&mut windows);
+	windows.remove(0);
+	settle(&mut windows);
+	assert!(windows[0].portfolio().writes(document_id), "the guest did not take over");
+
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	settle(&mut windows);
+	assert_eq!(node_count(&windows[1], document_id), node_count(&windows[0], document_id), "the new guest did not sync");
+	let before = node_count(&windows[0], document_id);
+
+	windows[1].editor.handle_message(DocumentMessage::SelectAllLayers).await;
+	windows[1].editor.handle_message(DocumentMessage::DeleteSelectedLayers).await;
+	settle(&mut windows);
+	let after = node_count(&windows[1], document_id);
+	assert!(after < before, "the guest did not delete");
+	assert_eq!(node_count(&windows[0], document_id), after, "the guest's deletion did not reach the writer");
+}
+
+#[tokio::test]
+async fn a_guest_deleting_layers_deletes_them_for_the_writer() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store, &locks, 2);
+	let document_id = state.documents[0].id;
+
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	windows[0].editor.draw_rect(0., 0., 100., 100.).await;
+	windows[0].editor.draw_rect(200., 0., 300., 100.).await;
+	settle(&mut windows);
+
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	settle(&mut windows);
+	assert_eq!(node_count(&windows[1], document_id), node_count(&windows[0], document_id), "the guest did not sync");
+	let before = node_count(&windows[0], document_id);
+
+	windows[1].editor.handle_message(DocumentMessage::SelectAllLayers).await;
+	windows[1].editor.handle_message(DocumentMessage::DeleteSelectedLayers).await;
+	settle(&mut windows);
+	let after = node_count(&windows[1], document_id);
+	assert!(after < before, "the guest did not delete");
+	assert_eq!(node_count(&windows[0], document_id), after, "the guest's deletion did not reach the writer");
 }

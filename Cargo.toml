@@ -217,6 +217,8 @@ web-sys = { version = "=0.3.106", features = [
 	"LockManagerSnapshot",
 	"LockMode",
 	"LockOptions",
+	"BroadcastChannel",
+	"MessageEvent",
 ] }
 winit = "0.31.0-beta.4"
 keyboard-types = "0.8"

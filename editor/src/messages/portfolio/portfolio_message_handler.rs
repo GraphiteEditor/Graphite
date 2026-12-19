@@ -14,7 +14,8 @@ use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
-	DocumentStoreHandle, attach_container, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file, remove_stored_document, wait_for_held_document,
+	DocumentStoreHandle, attach_container, copy_guest_storage, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file, open_guest_storage,
+	open_takeover_container, remove_stored_document, wait_for_held_document,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -23,7 +24,7 @@ use crate::messages::tool::common_functionality::edit_target::EditTarget;
 use crate::messages::tool::utility_types::{HintData, ToolType};
 use crate::messages::viewport::ToPhysical;
 use crate::node_graph_executor::{ExportConfig, NodeGraphExecutor};
-use document_container::AsyncContainer;
+use document_container::{AnyContainer, AsyncContainer};
 use document_format::GddV1;
 use document_graph_storage::Declarations;
 use glam::{DAffine2, DVec2};
@@ -67,8 +68,9 @@ pub struct PortfolioMessageHandler {
 	store_unavailable: bool,
 	/// Files being opened into containers this tab already holds, which the store listing must not restore.
 	opening_files: HashSet<DocumentId>,
-	/// Restored documents another tab holds. They wait in the tab list until it lets them go.
+	/// Documents another tab writes. Selecting one joins that tab's room, and it is taken over once that tab lets it go.
 	held_elsewhere: HashSet<DocumentId>,
+	joining: HashSet<DocumentId>,
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
 	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
 	restoring_documents: Option<Vec<DocumentInfo>>,
@@ -160,6 +162,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					ipp,
 					viewport,
 					tools,
+					document_store: &self.document_store,
 				};
 				self.sync.process_message(message, responses, context);
 			}
@@ -302,8 +305,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					HintData::clear_layout(responses);
 				}
 
-				for document_id in self.document_ids.iter().copied().filter(|id| !self.held_elsewhere.contains(id)).collect::<Vec<_>>() {
-					responses.add(remove_stored_document(self.document_store.clone(), document_id));
+				for document_id in self.document_ids.iter().copied().collect::<Vec<_>>() {
+					self.close_storage(document_id, responses);
 				}
 
 				responses.add(PortfolioMessage::DestroyAllDocuments);
@@ -328,10 +331,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				// Actually delete the document (delay to delete document is required to let the document and Inspector messages above get processed)
 				responses.add(PortfolioMessage::DeleteDocument { document_id });
-				// The tab holding it keeps it stored
-				if !self.held_elsewhere.remove(&document_id) {
-					responses.add(remove_stored_document(self.document_store.clone(), document_id));
-				}
+				self.close_storage(document_id, responses);
 
 				// Send the new list of document tab names
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
@@ -340,8 +340,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// The details also cover a document that's still loading, so its unsaved changes are asked about too
 				let Some(details) = self.document_details(document_id) else { return };
 
-				// Closing a held tab loses nothing, since the tab holding it keeps it
-				if details.is_saved || self.held_elsewhere.contains(&document_id) {
+				if details.is_saved || self.open_elsewhere(document_id) {
 					responses.add(EventMessage::ToolAbort);
 					responses.add(PortfolioMessage::CloseDocument { document_id });
 				} else {
@@ -531,7 +530,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					.iter()
 					.copied()
 					.filter(|id| self.loading_documents.contains_key(id) && !self.held_elsewhere.contains(id) && Some(*id) != selected);
-				for document_id in selected.into_iter().chain(others).collect::<Vec<_>>() {
+				let loads = selected.into_iter().chain(others).collect::<Vec<_>>();
+				if loads.is_empty() && self.active_document().is_none() {
+					self.select_after_load(responses);
+				}
+				for document_id in loads {
 					self.pending_opens += 1;
 					responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
 				}
@@ -674,9 +677,67 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 					return;
 				}
+				if self.documents.contains_key(&document_id) {
+					responses.add(open_takeover_container(self.document_store.clone(), document_id));
+					return;
+				}
 
 				self.pending_opens += 1;
 				responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
+			}
+			PortfolioMessage::GuestStorageOpened { document_id, container, gdd } => {
+				self.joining.remove(&document_id);
+				if !self.held_elsewhere.contains(&document_id) || self.documents.contains_key(&document_id) {
+					return;
+				}
+				let (Some(container), Some(gdd)) = (container, gdd) else {
+					log::error!("Opening storage to join {document_id:?} failed");
+					return;
+				};
+				let Some(info) = self.loading_documents.get(&document_id).cloned() else { return };
+
+				let mut document = DocumentMessageHandler::default();
+				document.name = if info.name.trim().is_empty() {
+					self.generate_new_document_name(Some(document_id))
+				} else {
+					info.name
+				};
+				document.set_save_state(info.is_saved);
+				document.container = Some(container);
+				self.load_document(document, document_id, resource_storage.resources_mut(), responses);
+				self.attach_storage(document_id, Some(gdd), Default::default(), resource_storage, preferences, responses);
+
+				if self.restore_select == Some(document_id) {
+					self.select_after_load(responses);
+				}
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+			}
+			PortfolioMessage::TakeoverContainerOpened { document_id, container, stale_files } => {
+				let Some(document) = self.documents.get_mut(&document_id) else {
+					self.document_store.locks().release(document_id);
+					return;
+				};
+				let Some(stored) = container else {
+					Self::storage_error(
+						"Another window closed a document open here, but it could not be stored, so it will not be autosaved.".to_string(),
+						responses,
+					);
+					return;
+				};
+				let Some(AnyContainer::Memory(guest_storage)) = document.container.clone() else { return };
+				if let Err(error) = copy_guest_storage(&guest_storage, &stored, &stale_files) {
+					log::error!("Storing {document_id:?} after taking it over failed: {error}");
+					Self::storage_error(
+						"Another window closed a document open here, but it could not be stored, so it will not be autosaved.".to_string(),
+						responses,
+					);
+					return;
+				}
+				if let Some(gdd) = document.storage_mut() {
+					gdd.rebind_working(stored.clone());
+				}
+				document.container = Some(stored);
+				responses.add(SyncMessage::TookOver { document_id });
 			}
 			PortfolioMessage::DocumentFileLoaded {
 				document_id,
@@ -962,6 +1023,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 
 				if self.loading_documents.contains_key(&document_id) {
+					if self.held_elsewhere.contains(&document_id) && self.joining.insert(document_id) {
+						responses.add(open_guest_storage(document_id, resource_storage.resources_mut()));
+					}
 					self.active_document_id = Some(document_id);
 					self.restore_select = Some(document_id);
 					responses.add(MenuBarMessage::SendLayout);
@@ -1267,6 +1331,7 @@ impl PortfolioMessageHandler {
 			store_unavailable: Default::default(),
 			opening_files: Default::default(),
 			held_elsewhere: Default::default(),
+			joining: Default::default(),
 			restoring_documents: Default::default(),
 		}
 	}
@@ -1274,6 +1339,11 @@ impl PortfolioMessageHandler {
 	#[cfg(test)]
 	pub(crate) fn document_store(&self) -> DocumentStoreHandle {
 		self.document_store.clone()
+	}
+
+	#[cfg(test)]
+	pub(crate) fn writes(&self, document_id: DocumentId) -> bool {
+		self.documents.contains_key(&document_id) && !self.held_elsewhere.contains(&document_id)
 	}
 
 	#[cfg(test)]
@@ -1310,7 +1380,7 @@ impl PortfolioMessageHandler {
 	pub fn unsaved_document_names(&self, except: Option<DocumentId>) -> Vec<String> {
 		self.document_ids
 			.iter()
-			.filter(|&&id| Some(id) != except && !self.held_elsewhere.contains(&id))
+			.filter(|&&id| Some(id) != except && !self.open_elsewhere(id))
 			.filter_map(|id| self.document_details(*id))
 			.filter(|details| !details.is_saved)
 			.map(|details| details.name)
@@ -1406,6 +1476,7 @@ impl PortfolioMessageHandler {
 		preferences: &PreferencesMessageHandler,
 		responses: &mut VecDeque<Message>,
 	) {
+		let local_guest = self.held_elsewhere.contains(&document_id);
 		let Some(document) = self.documents.get_mut(&document_id) else { return };
 		// The person at this device authors the working copy, whoever wrote it last
 		let set_user = |gdd: &mut GddV1| {
@@ -1430,7 +1501,33 @@ impl PortfolioMessageHandler {
 				set_user(storage);
 			}
 		}
-		responses.add(SyncMessage::StorageMounted { document_id });
+		responses.add(SyncMessage::StorageMounted { document_id, local_guest });
+	}
+
+	/// Whether another window keeps the document open, so closing it here loses nothing.
+	fn open_elsewhere(&self, document_id: DocumentId) -> bool {
+		let has_local_peers = || {
+			let storage = self.documents.get(&document_id).and_then(|document| document.storage());
+			storage.is_some_and(|gdd| !gdd.is_shared() && gdd.peers().next().is_some())
+		};
+		self.held_elsewhere.contains(&document_id) || has_local_peers()
+	}
+
+	/// Removes the stored document unless another window keeps it open, which then takes it over.
+	fn close_storage(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		if self.held_elsewhere.remove(&document_id) {
+			return;
+		}
+		if !self.open_elsewhere(document_id) {
+			responses.add(remove_stored_document(self.document_store.clone(), document_id));
+			return;
+		}
+		// Released once the document is gone, so its writes have ended before another window takes over
+		let store = self.document_store.clone();
+		responses.add(async move {
+			store.locks().release(document_id);
+			Message::NoOp
+		});
 	}
 
 	/// The resources of documents that are not loaded yet are unknown, so GC waits for every load and for a successful store listing.
@@ -1449,15 +1546,22 @@ impl PortfolioMessageHandler {
 
 	/// Selects the restored document once it is loaded, or the first document when it failed or the session named none.
 	fn select_after_load(&mut self, responses: &mut VecDeque<Message>) {
-		let openable = |id: &DocumentId| self.document_ids.contains(id) && !self.held_elsewhere.contains(id);
-		let target = self.restore_select.filter(openable).or_else(|| self.document_ids.iter().copied().find(openable));
+		let openable = |id: &DocumentId| self.document_ids.contains(id) && (self.documents.contains_key(id) || !self.held_elsewhere.contains(id));
+		let listed = |id: &DocumentId| self.document_ids.contains(id);
+		let target = self
+			.restore_select
+			.filter(openable)
+			.or_else(|| self.document_ids.iter().copied().find(openable))
+			.or_else(|| self.restore_select.filter(listed))
+			.or_else(|| self.document_ids.front().copied());
 		let Some(target) = target else {
 			self.restore_select = None;
 			return;
 		};
 		// Stays the session's selection until selecting the document clears it
 		self.restore_select = Some(target);
-		if self.documents.contains_key(&target) {
+		// Selecting a document another tab writes joins it there
+		if self.documents.contains_key(&target) || self.held_elsewhere.contains(&target) {
 			responses.add(PortfolioMessage::SelectDocument { document_id: target });
 		}
 	}
