@@ -1,6 +1,7 @@
 mod animation;
 mod name_field;
 mod pointer;
+mod reveal;
 
 pub use name_field::{GraphName, GraphNameField, edited_name};
 pub use pointer::{PointerHits, connector_under_pointer, tooltip_target};
@@ -26,6 +27,7 @@ use graph_ui::replicated_map::{Keyed, ReplicatedMap, ReplicatedMapEdit};
 use graph_ui::scene::GraphUiSceneEdit;
 use graph_ui::wire::{InputKey, OutputKey, Wire, WireInProgress, WireKey, WireStyle};
 use pointer::TooltipTarget;
+use reveal::GraphReveal;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,6 +422,7 @@ fn place_wires(wires: Vec<Wire>, scene: &mut GraphUiSceneEdit) {
 pub struct GraphUiState {
 	highlights: Highlights,
 	glides: Glides,
+	reveal: GraphReveal,
 	animating: bool,
 	pub(super) time: f64,
 	tooltip: Option<(Option<TooltipTarget>, String, String)>,
@@ -444,7 +447,8 @@ impl GraphUiState {
 pub fn config(document: &DocumentMessageHandler, wire_style: WireStyle) -> Option<GraphUiConfig> {
 	let node_graph_handler = &document.node_graph_handler;
 	let graph_metadata = document.network_interface.network_metadata(document.breadcrumb_network_path());
-	graph_metadata.filter(|_| document.graph_view_overlay_open).map(|metadata| {
+	let visible = document.graph_view_overlay_open || node_graph_handler.graph_ui.reveal.animation().is_some();
+	graph_metadata.filter(|_| visible).map(|metadata| {
 		let view = metadata.persistent_metadata.navigation_metadata.node_graph_to_viewport;
 		GraphUiConfig {
 			view,
@@ -458,6 +462,7 @@ pub fn config(document: &DocumentMessageHandler, wire_style: WireStyle) -> Optio
 			highlights: node_graph_handler.graph_ui.highlights.clone(),
 			wire_style,
 			glides: node_graph_handler.graph_ui.glides.clone(),
+			reveal: node_graph_handler.graph_ui.reveal.animation(),
 		}
 	})
 }
