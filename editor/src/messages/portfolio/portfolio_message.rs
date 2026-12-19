@@ -76,12 +76,10 @@ pub enum PortfolioMessage {
 		document_ids: Option<Vec<DocumentId>>,
 		held: Vec<DocumentId>,
 	},
-	OpenDocumentCopy {
-		source: DocumentId,
-		document_name: String,
-	},
-	JoinStoredSession {
-		source: DocumentId,
+	/// Another tab let go of `document_id`. It is `available` when this tab took it over and it is still stored.
+	HeldDocumentFreed {
+		document_id: DocumentId,
+		available: bool,
 	},
 	CollectResources,
 	StoredDocumentLoaded {
