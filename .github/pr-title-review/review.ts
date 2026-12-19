@@ -3,7 +3,22 @@
 
 import fs from "fs";
 import path from "path";
-import { type Decision, type ReviewRequest, type TitleReview, DECISION_PATH, ISSUES, REQUEST_PATH, describeError, makeDecision, sanitizeIssues, sanitizeSuggestions } from "./shared.ts";
+import {
+	type Decision,
+	type IssueCode,
+	type ReviewRequest,
+	type TitleReview,
+	CHECKED_ISSUES,
+	DECISION_PATH,
+	ISSUES,
+	MAX_TITLE_LENGTH,
+	PASSING_OUTCOMES,
+	REQUEST_PATH,
+	describeError,
+	makeDecision,
+	sanitizeIssues,
+	sanitizeSuggestions,
+} from "./shared.ts";
 
 // The repository's `PR_TITLE_REVIEW_MODEL` Actions variable switches models without a commit
 const MODEL = process.env.PR_TITLE_REVIEW_MODEL?.trim() || "claude-opus-5-5";
@@ -35,8 +50,9 @@ if ("decision" in request) {
 		decision = makeDecision(error instanceof UnavailableError && !answered ? "unavailable" : "error");
 	}
 
-	// An admin set this title, so it passes, keeping any feedback as suggestions
-	if (request.passesRegardless) decision = decision.outcome === "rejected" ? { ...decision, outcome: "overridden" } : makeDecision("approved");
+	// An admin set this title on someone else's PR, so it passes, keeping any feedback as advice
+	if (request.passesRegardless && decision.outcome === "rejected") decision = { ...decision, outcome: "overridden" };
+	if (request.passesRegardless && !PASSING_OUTCOMES.includes(decision.outcome)) decision = makeDecision("approved");
 }
 
 fs.writeFileSync(DECISION_PATH, JSON.stringify(decision));
@@ -47,20 +63,26 @@ async function review(request: TitleReview): Promise<Decision> {
 	if (!apiKey) throw new UnavailableError("The ANTHROPIC_API_KEY secret isn't available to this workflow");
 
 	const guidelines = fs.readFileSync(path.join(import.meta.dirname, "guidelines.md"), "utf8").trim();
-	const issueCodes = Object.entries(ISSUES)
-		.map(([code, description]) => `- \`${code}\`: ${description}`)
+	const issueCodes = reviewedIssueCodes(false)
+		.map((code) => `- \`${code}\` (${ISSUES[code].severity}): ${ISSUES[code].description}`)
 		.join("\n");
-	const system = `${guidelines}\n\n## Issue codes\n\n${issueCodes}\n`;
+	const system = `${guidelines.replaceAll("{MAX_TITLE_LENGTH}", String(MAX_TITLE_LENGTH))}\n\n## Issue codes\n\n${issueCodes}\n`;
 
 	// A title compared with the previous review's suggestions is reviewed without the PR's changes, unless it says something they don't
 	if (request.suggestionsMessage) {
 		const output = await ask(apiKey, system, request.suggestionsMessage, responseSchema(true));
-		if (output.verdict !== "needs_diff") return toDecision(output, request.title);
+		if (output.verdict !== "needs_diff") return toDecision(output, request);
 
 		console.log("The title says something the previous suggestions don't, so it's reviewed again with the PR's changes");
 	}
 
-	return toDecision(await ask(apiKey, system, request.userMessage, responseSchema(false)), request.title);
+	return toDecision(await ask(apiKey, system, request.userMessage, responseSchema(false)), request);
+}
+
+// Issues the model judges, leaving out those this script checks itself, and accuracy when the PR's changes aren't in the message
+function reviewedIssueCodes(comparesWithSuggestions: boolean): IssueCode[] {
+	const codes = Object.keys(ISSUES) as IssueCode[];
+	return codes.filter((code) => !CHECKED_ISSUES.includes(code) && !(comparesWithSuggestions && code === "inaccurate"));
 }
 
 // Without the PR's changes, accuracy can't be judged, so the response asks for them instead
@@ -69,7 +91,19 @@ function responseSchema(comparesWithSuggestions: boolean) {
 		type: "object",
 		properties: {
 			verdict: { type: "string", enum: comparesWithSuggestions ? ["approve", "revise", "needs_diff"] : ["approve", "revise"] },
-			issues: { type: "array", items: { type: "string", enum: Object.keys(ISSUES).filter((code) => !comparesWithSuggestions || code !== "inaccurate") } },
+			issues: {
+				type: "array",
+				items: {
+					type: "object",
+					properties: {
+						code: { type: "string", enum: reviewedIssueCodes(comparesWithSuggestions) },
+						excerpt: { type: "string" },
+						correction: { type: "string" },
+					},
+					required: ["code", "excerpt", "correction"],
+					additionalProperties: false,
+				},
+			},
 			suggestions: { type: "array", items: { type: "string" } },
 		},
 		required: ["verdict", "issues", "suggestions"],
@@ -99,10 +133,19 @@ async function ask(apiKey: string, system: string, userMessage: string, schema: 
 	return output;
 }
 
-function toDecision(output: Output, title: string): Decision {
-	if (output.verdict === "approve") return makeDecision("approved");
-	if (output.verdict !== "revise") throw new Error("The review's verdict wasn't recognized");
-	return makeDecision("rejected", { issues: sanitizeIssues(output.issues), suggestions: sanitizeSuggestions(output.suggestions, title) });
+// A title is rejected only for errors when a suggested title exists to fix them, and otherwise passes with any issues as advice
+function toDecision(output: Output, { title, mostlyDesktop }: TitleReview): Decision {
+	if (output.verdict !== "approve" && output.verdict !== "revise") throw new Error("The review's verdict wasn't recognized");
+
+	const suggestions = output.verdict === "revise" ? sanitizeSuggestions(output.suggestions, title) : [];
+	const issues = output.verdict === "revise" ? sanitizeIssues(output.issues, title, suggestions) : [];
+	if (title.length > MAX_TITLE_LENGTH) issues.push({ code: "too_long" });
+	if (mostlyDesktop && !title.startsWith("Desktop: ")) issues.push({ code: "missing_desktop_prefix" });
+
+	if (issues.length === 0) return makeDecision("approved");
+
+	const hasErrors = issues.some(({ code }) => ISSUES[code].severity === "error");
+	return makeDecision(hasErrors && suggestions.length > 0 ? "rejected" : "advised", { issues, suggestions });
 }
 
 async function requestMessage(apiKey: string, system: string, userMessage: string, schema: object): Promise<Message> {

@@ -4,6 +4,7 @@
 import fs from "fs";
 import {
 	type Decision,
+	type Issue,
 	COMMENT_MARKER,
 	DECISION_PATH,
 	ISSUES,
@@ -12,6 +13,7 @@ import {
 	codeBlock,
 	describeError,
 	github,
+	inlineCode,
 	listReviewComments,
 	makeDecision,
 	parseDecision,
@@ -22,6 +24,7 @@ import {
 const ANNOTATIONS = {
 	approved: "The PR title is approved",
 	still_approved: "The PR title is approved",
+	advised: "The PR title is approved, with notes in the PR's comments",
 	overridden: "The PR title is accepted as an admin set it, with suggestions in the PR's comments",
 	rejected: "The PR title needs revising, as the PR's comments explain",
 	limited: "The PR title wasn't reviewed because of the daily limit",
@@ -32,7 +35,7 @@ const ANNOTATIONS = {
 };
 
 const repository = requireEnvironment("GITHUB_REPOSITORY");
-const pullRequestNumber = readEvent().pull_request.number;
+const { number: pullRequestNumber, title } = readEvent().pull_request;
 
 const decision = readDecision();
 const retried = RETRIED_OUTCOMES.includes(decision.outcome);
@@ -56,7 +59,7 @@ fs.appendFileSync(requireEnvironment("GITHUB_OUTPUT"), `result=${result}\n`);
 
 function readDecision(): Decision {
 	try {
-		return parseDecision(JSON.parse(fs.readFileSync(DECISION_PATH, "utf8"))) || makeDecision("unavailable");
+		return parseDecision(JSON.parse(fs.readFileSync(DECISION_PATH, "utf8")), title) || makeDecision("unavailable");
 	} catch {
 		return makeDecision("unavailable");
 	}
@@ -82,15 +85,35 @@ function commentBody(decision: Decision): string {
 		return `${COMMENT_MARKER}\n**This PR's title couldn't be reviewed** because of an error. It will be reviewed again when the title is edited, or when a maintainer re-runs this check.`;
 	}
 
-	const issues = decision.issues.length > 0 ? decision.issues.map((code) => `- ${ISSUES[code]}`) : ["- It doesn't follow the project's conventions for titles."];
+	const errors = decision.issues.filter(({ code }) => ISSUES[code].severity === "error");
+	const warnings = decision.issues.filter(({ code }) => ISSUES[code].severity === "warning");
+	const issues = [...(errors.length > 0 ? ["**Errors**", describeIssues(errors)] : []), ...(warnings.length > 0 ? ["**Warnings**", describeIssues(warnings)] : [])];
 	const suggestions = decision.suggestions.length > 0 ? ["Suggested titles:", ...decision.suggestions.map(codeBlock)] : [];
+	const footer = "<sub>Editing the title reviews it again.</sub>";
 
 	// An admin's title stands, so its feedback is only advice
 	if (decision.outcome === "overridden") {
-		return [`${COMMENT_MARKER}\n**This PR's title is accepted** as an admin set it. The review would otherwise have noted:`, issues.join("\n"), ...suggestions].join("\n\n");
+		return [`${COMMENT_MARKER}\n**This PR's title is accepted** as an admin set it. The review would otherwise have noted:`, ...issues, ...suggestions].join("\n\n");
 	}
 
-	return [`${COMMENT_MARKER}\n**This PR's title needs revising** to follow the project's conventions:`, issues.join("\n"), ...suggestions, "<sub>Editing the title reviews it again.</sub>"].join(
-		"\n\n",
-	);
+	if (decision.outcome === "advised") {
+		return [`${COMMENT_MARKER}\n**This PR's title passes this check**, but the review recommends revising it:`, ...issues, ...suggestions, footer].join("\n\n");
+	}
+
+	if (issues.length === 0) issues.push("- The title doesn't follow the project's conventions for titles.");
+	return [`${COMMENT_MARKER}\n**This PR's title needs revising:**`, ...issues, ...suggestions, footer].join("\n\n");
+}
+
+// Each kind of issue once, followed by the parts of the title it's about and how the suggested titles correct them
+function describeIssues(issues: Issue[]): string {
+	const codes = [...new Set(issues.map(({ code }) => code))];
+
+	return codes
+		.map((code) => {
+			const excerpts = issues
+				.filter((issue) => issue.code === code && issue.excerpt)
+				.map(({ excerpt, correction }) => `    - ${inlineCode(excerpt!)}${correction ? ` → ${inlineCode(correction)}` : ""}`);
+			return [`- ${ISSUES[code].description}`, ...excerpts].join("\n");
+		})
+		.join("\n");
 }
