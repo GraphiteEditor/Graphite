@@ -85,7 +85,7 @@ fn parse_headers(headers: &str) -> Result<reqwest::header::HeaderMap, HttpReques
 }
 
 /// Sends an HTTP GET request to a specified URL and optionally waits for the response (unless discarded) which is output as a string.
-#[node_macro::node(category("Data: I/O"), icon("NodeGetRequest"), placeholder = pending_text)]
+#[node_macro::node(category("Data: I/O"), keywords("Fetch", "HTTP", "URL"), icon("NodeGetRequest"), placeholder = pending_text)]
 async fn get_request(
 	_: impl Ctx,
 	_primary: (),
@@ -123,7 +123,7 @@ fn pending_text(_primary: &(), _url: &Item<String>, _discard_result: &Item<bool>
 }
 
 /// Sends an HTTP POST request to a specified URL with the provided binary data and optionally waits for the response (unless discarded) which is output as a string.
-#[node_macro::node(category("Data: I/O"), icon("NodePostRequest"), placeholder = pending_post_text)]
+#[node_macro::node(category("Data: I/O"), keywords("HTTP", "Send Data", "Post Data"), icon("NodePostRequest"), placeholder = pending_post_text)]
 async fn post_request(
 	_: impl Ctx,
 	_primary: (),
@@ -168,7 +168,12 @@ fn pending_post_text(_primary: &(), _url: &Item<String>, _body: &Item<Resource>,
 }
 
 /// Converts a text string to raw binary data. Useful for transmission over HTTP or writing to files.
-#[node_macro::node(category("Data: I/O"), icon("NodeStringToBytes"), name("String to Bytes"))]
+#[node_macro::node(
+	category("Data: I/O"),
+	keywords("Encode Text", "Encode String", "ASCII", "UTF-8", "Unicode"),
+	icon("NodeStringToBytes"),
+	name("String to Bytes")
+)]
 fn string_to_bytes(
 	_: impl Ctx,
 	/// The text to encode, written out as UTF-8 bytes with no trailing null or length prefix.
@@ -178,7 +183,7 @@ fn string_to_bytes(
 }
 
 /// Converts extracted raw RGBA pixel data from an input image. Each pixel becomes 4 sequential bytes. Useful for transmission over HTTP or writing to files.
-#[node_macro::node(category("Data: I/O"), icon("NodeImageToBytes"), name("Image to Bytes"))]
+#[node_macro::node(category("Data: I/O"), keywords("Pixel Data", "Encode Image", "Encode Bitmap"), icon("NodeImageToBytes"), name("Image to Bytes"))]
 fn image_to_bytes(
 	_: impl Ctx,
 	/// The raster image whose pixels are written out row by row from the top left, as 8-bit sRGB values. The width and height aren't included, so whatever reads the bytes needs to know them.
@@ -199,7 +204,12 @@ fn image_to_bytes(
 }
 
 /// Loads binary from URLs and local asset paths.
-#[node_macro::node(category("Data: I/O"), icon("NodeLoadResource"), placeholder = pending_resource)]
+#[node_macro::node(
+	category("Data: I/O"),
+	keywords("Read File", "URL", "File", "URL to Resource", "Load File", "Fetch File", "Fetch Resource", "Request File", "Request Resource"),
+	icon("NodeLoadResource"),
+	placeholder = pending_resource
+)]
 async fn load_resource(
 	_: impl Ctx,
 	_primary: (),
@@ -225,7 +235,7 @@ fn pending_resource(_primary: &(), _url: &Item<String>) -> Item<Resource> {
 /// Converts the raw byte data of an image file to a raster image.
 ///
 /// Supports the formats: PNG, JPG, GIF, WEBP, TIFF, BMP, TGA, ICO, HDR, EXR.
-#[node_macro::node(category("Data: I/O"), icon("NodeBytesToImage"), name("Bytes to Image"))]
+#[node_macro::node(category("Data: I/O"), keywords("Decode Image", "Decode Bitmap"), icon("NodeBytesToImage"), name("Bytes to Image"))]
 fn bytes_to_image(
 	_: impl Ctx,
 	/// The encoded contents of an image file, like those downloaded by **Load Resource**. Empty data gives an empty image, while an unsupported or damaged file gives an error.
@@ -241,7 +251,7 @@ fn bytes_to_image(
 }
 
 /// Converts SVG to graphics.
-#[node_macro::node(category("Graphic"), icon("NodeBytesToImage"), name("SVG to Graphic"))]
+#[node_macro::node(category("Graphic"), keywords("Parse SVG", "Read SVG", "Decode SVG", "SVG String"), icon("NodeBytesToImage"), name("SVG to Graphic"))]
 fn svg_to_graphic(
 	_: impl Ctx,
 	/// SVG markup as text, like the contents of an `.svg` file or the response of a **Get Request**. Empty text gives an empty list, and markup that can't be parsed gives an error.

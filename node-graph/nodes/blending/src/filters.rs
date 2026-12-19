@@ -5,7 +5,7 @@ use graphic_types::{Adjustment, Effect, EffectOperation, Generator, Graphic, Min
 use vector_types::Gradient;
 
 /// Recolors each pixel of the input graphics from the pixels around it, weighted by a kernel of numbers, for sharpening, blurring, edge-finding, and embossing filters of your own design.
-#[node_macro::node(category("Raster: Filter"), version(2))]
+#[node_macro::node(category("Raster: Filter"), keywords("Convolve", "Custom Convolution", "Custom Filter", "Custom Kernel"), version(2))]
 fn convolution_kernel<T>(
 	_: impl Ctx,
 	/// The content to filter.
@@ -81,7 +81,7 @@ fn emboss<T>(
 }
 
 /// Traces the edges of the input graphics in dark lines over white, darker where their colors change more steeply.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Edge Detection", "Sobel"))]
 fn find_edges<T>(
 	_: impl Ctx,
 	/// The content to trace the edges of.
@@ -94,7 +94,7 @@ fn find_edges<T>(
 }
 
 /// Inverts each color channel of the input graphics past its midpoint, so both its darkest and lightest values turn dark, like film exposed to light while developing.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Sabattier"))]
 fn solarize<T>(
 	_: impl Ctx,
 	/// The content to solarize.
@@ -107,7 +107,7 @@ fn solarize<T>(
 }
 
 /// Spreads the darkest or lightest colors of the input graphics, giving each pixel the darkest or lightest color in a square around it, separately for each channel.
-#[node_macro::node(name("Minimum/Maximum"), category("Raster: Filter"))]
+#[node_macro::node(name("Minimum/Maximum"), category("Raster: Filter"), keywords("Erode", "Dilate"))]
 fn minimum_maximum<T>(
 	_: impl Ctx,
 	/// The content to spread the darkest or lightest colors of.
@@ -136,7 +136,7 @@ fn minimum_maximum<T>(
 // TODO: For PSD interop, import the Sharpen and Sharpen More filters as 'Convolution Kernel' nodes with Apply to Alpha and the automatic Scale, since both kernels sum to 4.
 // Sharpen's rows are `0 -1 0`, `-1 8 -1`, `0 -1 0`, and Sharpen More's `-1 -1 -1`, `-1 12 -1`, `-1 -1 -1`. Sharpen Edges is this node at 100% with Edges Only.
 /// Sharpens the input graphics by exaggerating how much each pixel differs from a blur of the pixels around it, deepening the contrast along edges and details.
-#[node_macro::node(category("Raster: Filter"), inspector("sharpen_inspector"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Unsharp Mask", "Sharpen Edges"), inspector("sharpen_inspector"))]
 fn sharpen<T>(
 	_: impl Ctx,
 	/// The content to sharpen.
@@ -197,7 +197,7 @@ fn high_pass<T>(
 }
 
 /// Scatters random offsets across the colors of the input graphics, like film grain, fixed in place on the content.
-#[node_macro::node(category("Raster: Filter"), version(2))]
+#[node_macro::node(category("Raster: Filter"), keywords("Add Noise", "Grain", "White Noise"), version(2))]
 fn speckle<T>(
 	_: impl Ctx,
 	/// The content to speckle.
@@ -232,7 +232,7 @@ fn speckle<T>(
 }
 
 /// Shows a random scattering of the pixels of the input graphics fully opaque and hides the rest, showing more where the content is more opaque, fixed in place on the content.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Opacity"))]
 fn dissolve<T>(
 	_: impl Ctx,
 	/// The content to dissolve.

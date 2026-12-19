@@ -119,6 +119,9 @@ pub struct DocumentNodeDefinition {
 	/// Name of the icon, from the frontend's icon registry, shown for this node in the node graph.
 	pub icon: Option<&'static str>,
 
+	/// Other words the node catalog's search also finds this node by, like its names in other apps.
+	pub keywords: &'static [&'static str],
+
 	/// User-facing description of the node's functionality.
 	pub description: Cow<'static, str>,
 
@@ -143,6 +146,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			version: 1,
 			category: "Graphic",
 			icon: Some("NodeMerge"),
+			keywords: &["Layer"],
 			node_template: NodeTemplate {
 				implementation: NodeTemplateImplementation::Network(NodeNetworkTemplate {
 					exports: vec![NodeInput::node(NodeId(2), 0)],
@@ -193,6 +197,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			version: 1,
 			category: "Graphic",
 			icon: Some("NodeArtboard"),
+			keywords: &["Frame", "Canvas", "Page", "Crop"],
 			node_template: NodeTemplate {
 				implementation: NodeTemplateImplementation::Network(NodeNetworkTemplate {
 					exports: vec![NodeInput::node(NodeId(1), 0)],
@@ -275,6 +280,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			version: 1,
 			category: "Vector: Deform",
 			icon: Some("NodeBlend"),
+			keywords: &["Blend Shapes"],
 			node_template: NodeTemplate {
 				implementation: NodeTemplateImplementation::Network(NodeNetworkTemplate {
 					exports: vec![NodeInput::node(NodeId(16), 0)],
@@ -460,6 +466,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			version: 1,
 			category: "Vector: Path",
 			icon: Some("NodeOriginsToPolyline"),
+			keywords: &["Pivots to Polyline", "Objects to Polyline"],
 			node_template: NodeTemplate {
 				implementation: NodeTemplateImplementation::Network(NodeNetworkTemplate {
 					exports: vec![NodeInput::node(NodeId(7), 0)],
@@ -542,6 +549,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			version: 1,
 			category: "Data: I/O",
 			icon: Some("NodeLoadImage"),
+			keywords: &["Import Image", "File", "URL", "URL to Image", "Load File", "Fetch Image", "Request Image"],
 			node_template: NodeTemplate {
 				implementation: NodeTemplateImplementation::Network(NodeNetworkTemplate {
 					exports: vec![NodeInput::node(NodeId(1), 0)],
@@ -582,6 +590,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			version: 1,
 			category: "String: Regex",
 			icon: Some("NodeRegexFind"),
+			keywords: &["String Find", "Text Find", "Regular Expression Find"],
 			node_template: NodeTemplate {
 				implementation: NodeTemplateImplementation::Network(NodeNetworkTemplate {
 					exports: vec![

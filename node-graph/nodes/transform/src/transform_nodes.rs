@@ -11,7 +11,11 @@ use graphic_types::{Artboard, Generator, Graphic, Vector};
 use vector_types::Gradient;
 
 /// Applies the specified transform to the input content.
-#[node_macro::node(category("Transform"), icon("NodeTransform"))]
+#[node_macro::node(
+	category("Transform"),
+	keywords("Move", "Rotate", "Scale", "Translate", "Resize", "Skew", "Shear", "Free Transform", "Offset", "Xform"),
+	icon("NodeTransform")
+)]
 fn transform<T: Send + 'static>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll + ModifyFootprint,
 	/// The content to transform, on top of any transform it already has. It's generated with this transform in mind, so rasters and other resolution-dependent content render at the right detail.
@@ -99,7 +103,31 @@ fn transform_list<T: Send + 'static>(
 
 /// Resets the desired components of the input transform to their default values. If all components are reset, the output will be set to the identity transform.
 /// Shear is represented jointly by rotation and scale, so resetting both will also remove any shear.
-#[node_macro::node(category("Transform"), icon("NodeResetTransform"))]
+#[node_macro::node(
+	category("Transform"),
+	keywords(
+		"Clear Transform",
+		"Clear Rotation",
+		"Reset Rotation",
+		"Clear Angle",
+		"Reset Angle",
+		"Clear Scale",
+		"Reset Scale",
+		"Clear Translation",
+		"Reset Translation",
+		"Clear Location",
+		"Reset Location",
+		"Clear Position",
+		"Reset Position",
+		"Clear Offset",
+		"Reset Offset",
+		"Reset Size",
+		"Clear Size",
+		"Reset Xform",
+		"Clear Xform"
+	),
+	icon("NodeResetTransform")
+)]
 fn reset_transform<T>(
 	_: impl Ctx,
 	/// The content whose own transform is reset, leaving the geometry inside it untouched.
@@ -148,7 +176,11 @@ fn reset_transform<T>(
 }
 
 /// Overwrites the transform of the input content with the specified transform.
-#[node_macro::node(category("Transform"), icon("NodeReplaceTransform"))]
+#[node_macro::node(
+	category("Transform"),
+	keywords("Set Transform", "Overwrite Transform", "Replace Xform", "Set Xform", "Overwrite Xform"),
+	icon("NodeReplaceTransform")
+)]
 fn replace_transform<T>(
 	_: impl Ctx + InjectFootprint,
 	/// The content whose existing transform is discarded.
@@ -174,7 +206,7 @@ fn replace_transform<T>(
 }
 
 /// Obtains the transform of the input content.
-#[node_macro::node(category("Transform"), icon("NodeExtractTransform"), path(core_types::vector))]
+#[node_macro::node(category("Transform"), keywords("Get Transform", "Get Xform"), icon("NodeExtractTransform"), path(core_types::vector))]
 fn extract_transform<T: Send>(
 	_: impl Ctx,
 	/// The content to read the transform from. Content that has never been transformed gives the identity transform.
@@ -193,7 +225,11 @@ pub enum InvertTransformError {
 }
 
 /// Produces the inverse of the input transform, which is the transform that undoes the effect of the original transform.
-#[node_macro::node(category("Transform"), icon("NodeInvertTransform"))]
+#[node_macro::node(
+	category("Transform"),
+	keywords("Inverse Transform", "Invert Matrix", "Inverse Matrix", "Invert Xform", "Inverse Xform"),
+	icon("NodeInvertTransform")
+)]
 fn invert_transform(
 	_: impl Ctx,
 	/// The transform to undo. One that flattens content onto a line or point, like a zero scale, can't be undone and passes through unchanged with an error.
@@ -212,7 +248,27 @@ fn invert_transform(
 }
 
 /// Extracts the translation component from the input transform.
-#[node_macro::node(category("Transform"), icon("NodeDecomposeTranslation"))]
+#[node_macro::node(
+	category("Transform"),
+	keywords(
+		"Separate Transform",
+		"Extract Transform",
+		"Separate Translation",
+		"Extract Translation",
+		"Decompose Offset",
+		"Separate Offset",
+		"Extract Offset",
+		"Decompose Position",
+		"Separate Position",
+		"Extract Position",
+		"Decompose Location",
+		"Separate Location",
+		"Extract Location",
+		"Separate Xform",
+		"Extract Xform"
+	),
+	icon("NodeDecomposeTranslation")
+)]
 fn decompose_translation(
 	_: impl Ctx,
 	/// The transform to read the position from, which is where it moves the origin to.
@@ -222,7 +278,21 @@ fn decompose_translation(
 }
 
 /// Extracts the rotation component (in degrees) from the input transform.
-#[node_macro::node(category("Transform"), icon("NodeDecomposeRotation"))]
+#[node_macro::node(
+	category("Transform"),
+	keywords(
+		"Separate Transform",
+		"Extract Transform",
+		"Separate Rotation",
+		"Extract Rotation",
+		"Decompose Angle",
+		"Separate Angle",
+		"Extract Angle",
+		"Separate Xform",
+		"Extract Xform"
+	),
+	icon("NodeDecomposeRotation")
+)]
 fn decompose_rotation(
 	_: impl Ctx,
 	/// The transform to read the rotation from, taken as the direction its X axis points, from -180° to 180°.
@@ -234,7 +304,21 @@ fn decompose_rotation(
 /// Extracts the scale component from the input transform.
 /// **Magnitude** returns the visual length of each axis (always positive, includes any skew contribution).
 /// **Pure** returns the isolated scale factors with rotation and skew stripped away (can be negative for flipped axes).
-#[node_macro::node(category("Transform"), icon("NodeDecomposeScale"))]
+#[node_macro::node(
+	category("Transform"),
+	keywords(
+		"Separate Transform",
+		"Extract Transform",
+		"Separate Scale",
+		"Extract Scale",
+		"Decompose Size",
+		"Separate Size",
+		"Extract Size",
+		"Separate Xform",
+		"Extract Xform"
+	),
+	icon("NodeDecomposeScale")
+)]
 fn decompose_scale(
 	_: impl Ctx,
 	/// The transform to measure. When it holds a skew or a flipped axis, the two scale types can give different results.
@@ -254,7 +338,24 @@ fn decompose_scale(
 }
 
 /// Extracts the skew angle (in degrees) from the input transform.
-#[node_macro::node(category("Transform"), icon("NodeDecomposeSkew"))]
+#[node_macro::node(
+	category("Transform"),
+	keywords(
+		"Extract Transform",
+		"Separate Transform",
+		"Separate Skew",
+		"Extract Skew",
+		"Decompose Shear",
+		"Separate Shear",
+		"Extract Shear",
+		"Decompose Slant",
+		"Separate Slant",
+		"Extract Slant",
+		"Extract Xform",
+		"Separate Xform"
+	),
+	icon("NodeDecomposeSkew")
+)]
 fn decompose_skew(
 	_: impl Ctx,
 	/// The transform to read the slant from, measured as the horizontal skew angle left once its rotation and scale are taken out.
@@ -264,7 +365,13 @@ fn decompose_skew(
 }
 
 /// Rotates every item of the content about its origin by its own angle, selected from along a chosen range.
-#[node_macro::node(category("Transform"), icon("NodeVaryRotations"), version(2), footprint_invariant)]
+#[node_macro::node(
+	category("Transform"),
+	keywords("Randomize Transforms", "Assign Rotations", "Randomize Rotations", "Vary Angles", "Assign Angles", "Randomize Angles", "Randomize Xforms"),
+	icon("NodeVaryRotations"),
+	version(2),
+	footprint_invariant
+)]
 fn vary_rotations<T: Send>(
 	_: impl Ctx,
 	/// The content with items to rotate individually.
@@ -318,7 +425,12 @@ fn vary_rotations<T: Send>(
 }
 
 /// Scales every item of the content about its origin by its own factor, selected from along a chosen range.
-#[node_macro::node(category("Transform"), icon("NodeVaryScales"), footprint_invariant)]
+#[node_macro::node(
+	category("Transform"),
+	keywords("Randomize Transforms", "Assign Scales", "Randomize Scales", "Vary Sizes", "Assign Sizes", "Randomize Sizes", "Randomize Xforms"),
+	icon("NodeVaryScales"),
+	footprint_invariant
+)]
 fn vary_scales<T: Send>(
 	_: impl Ctx,
 	/// The content with items to scale individually.

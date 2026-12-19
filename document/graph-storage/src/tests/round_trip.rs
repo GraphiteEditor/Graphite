@@ -667,6 +667,7 @@ fn a_transient_node_is_rejected() {
 		display_name: "Transient",
 		category: "",
 		icon: None,
+		keywords: &[],
 		fields: Vec::new(),
 		description: "",
 		inspector: None,

@@ -1849,7 +1849,7 @@ impl GradientEvaluator {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[widget(Radio)]
 pub enum GradientModel {
-	/// Draws the contours between the two ends the way SVG and other apps do, each a circle interpolated between the two end circles. Where the end circles don't nest, it leaves gaps unpainted.
+	/// Draws the contours between the two ends the way SVG does, each a circle interpolated between the two end circles. Where the end circles don't nest, it leaves gaps unpainted.
 	#[default]
 	Standard,
 	/// Draws the contours between the two ends as a single family of circles that never cross one another, except at points they all share, and together fill the whole plane. SVG exports include it as an image, and PDF exports show an approximation.

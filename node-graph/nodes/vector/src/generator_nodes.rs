@@ -10,7 +10,7 @@ use vector_types::vector::misc::SpiralType;
 use vector_types::vector::misc::{ArcType, BoxCorners, GridTopology, GridType};
 
 /// Generates a circle shape with a chosen radius.
-#[node_macro::node(category("Vector: Geometry"), icon("NodeCircle"))]
+#[node_macro::node(category("Vector: Geometry"), keywords("Circle CNR"), icon("NodeCircle"))]
 fn circle(
 	_: impl Ctx,
 	_primary: (),
@@ -24,7 +24,7 @@ fn circle(
 }
 
 /// Generates an arc shape forming a portion of a circle which may be open, closed, or a pie slice.
-#[node_macro::node(category("Vector: Geometry"), icon("NodeArc"))]
+#[node_macro::node(category("Vector: Geometry"), keywords("Pie Slice", "Semicircle", "Pie Chart"), icon("NodeArc"))]
 fn arc(
 	_: impl Ctx,
 	_primary: (),
@@ -106,7 +106,7 @@ fn spiral(
 }
 
 /// Generates an ellipse shape (an oval or stretched circle) with the chosen radii.
-#[node_macro::node(category("Vector: Geometry"), icon("NodeEllipse"))]
+#[node_macro::node(category("Vector: Geometry"), keywords("Oval"), icon("NodeEllipse"))]
 fn ellipse(
 	_: impl Ctx,
 	_primary: (),
@@ -135,7 +135,7 @@ fn ellipse(
 }
 
 /// Generates a rectangle shape with the chosen width and height. It may also have rounded corners if desired.
-#[node_macro::node(category("Vector: Geometry"), icon("NodeRectangle"), inspector("rectangle_inspector"))]
+#[node_macro::node(category("Vector: Geometry"), keywords("Quadrilateral", "Square"), icon("NodeRectangle"), inspector("rectangle_inspector"))]
 fn rectangle(
 	_: impl Ctx,
 	_primary: (),
@@ -187,7 +187,11 @@ fn rectangle(
 }
 
 /// Builds a set of four corner values, such as a rectangle's corner radii, from a list of one, two, three, or four values.
-#[node_macro::node(category("Vector: Geometry"), icon("NodeBoxCorners"))]
+#[node_macro::node(
+	category("Vector: Geometry"),
+	keywords("Rectangle Corners", "Corner Radii", "Corner Radius", "Box Radius", "Box Radii", "Rectangle Radii", "Border Radius"),
+	icon("NodeBoxCorners")
+)]
 fn box_corners(
 	_: impl Ctx,
 	/// The corner values, filling the four corners clockwise from the top-left. Give one value for all corners, two for opposite pairs, three for top-left, the two sides, then bottom-right, or four for each corner.
@@ -198,7 +202,7 @@ fn box_corners(
 }
 
 /// Generates an regular polygon shape like a triangle, square, pentagon, hexagon, heptagon, octagon, or any higher n-gon.
-#[node_macro::node(category("Vector: Geometry"), icon("NodeRegularPolygon"))]
+#[node_macro::node(category("Vector: Geometry"), keywords("Triangle", "Pentagon", "Hexagon", "Octagon", "Diamond", "N-Gon"), icon("NodeRegularPolygon"))]
 fn regular_polygon(
 	_: impl Ctx,
 	_primary: (),
@@ -435,7 +439,7 @@ pub enum GridError {
 }
 
 /// Generates a rectangular or isometric grid of points with the chosen number of columns and rows, joined into paths by the chosen topology.
-#[node_macro::node(category("Vector: Geometry"), icon("NodeGrid"), inspector("grid_inspector"))]
+#[node_macro::node(category("Vector: Geometry"), keywords("Isometric", "Hexagonal Grid", "Lattice"), icon("NodeGrid"), inspector("grid_inspector"))]
 fn grid<T: GridSpacing>(
 	_: impl Ctx,
 	_primary: (),
@@ -512,7 +516,7 @@ fn grid<T: GridSpacing>(
 /// `{` begins a filled shape, `.` adds an anchor where the turtle stands, and `}` closes it. Outside a shape, `.` places a point on no path instead, for **Vector to Points** and **Transform** to copy shapes onto. Its kind is 1, or a number like `.(2)` gives another, so different shapes can go to different points.
 ///
 /// Each point records its branch depth, distance traveled, heading, width, step length, UV, and kind as attributes. Drawn points have a kind of 0.
-#[node_macro::node(category("String"), icon("NodeTurtlePath"))]
+#[node_macro::node(category("String"), keywords("L-System", "Lindenmayer", "Fractal", "Plant Growth", "Tree Growth"), icon("NodeTurtlePath"))]
 fn turtle_path(
 	_: impl Ctx,
 	/// The commands for the turtle to follow, starting at the origin and facing up. Symbols without a meaning are skipped.

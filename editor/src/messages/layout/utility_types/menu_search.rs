@@ -1,12 +1,18 @@
 //! Fuzzy search shared by every menu with a search box: the menu bar, the context menus and the node catalog, so they all find and rank entries alike.
 
-use super::widgets::input_widgets::MenuListEntrySections;
+use super::widgets::input_widgets::{MenuListEntry, MenuListEntrySections};
 use frizbee::{CaseMatching, Config, Matcher, Pattern, PatternConfig};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 
-/// The label is what's searched for first, so a match there counts for more than one in the breadcrumb or the search tags.
-const LABEL_WEIGHT: u32 = 2;
+/// The label is what's searched for first, so a match there counts for the most.
+const LABEL_WEIGHT: u32 = 4;
+
+/// A search keyword is another name for the entry, so a match there counts for less than one in the label but more than one in the breadcrumb or the search tags.
+const KEYWORD_WEIGHT: u32 = 3;
+
+/// A match in the breadcrumb or the search tags counts for the least, half as much as one in the label.
+const PATH_AND_TAG_WEIGHT: u32 = 2;
 
 /// Each word of a search tolerates one typo (a wrong, missing or extra letter) per this many letters, so short words must be typed as they are.
 const LETTERS_PER_TYPO: usize = 4;
@@ -24,9 +30,14 @@ pub struct MenuSearchResult {
 	/// The values leading to the entry from the menu searched.
 	#[serde(rename = "valuePath")]
 	pub value_path: Vec<String>,
+	/// The search keyword the entry was found by, when that matched better than its label.
+	pub keyword: Option<String>,
 	/// The positions of the label's characters the search matched, counted in Unicode code points.
 	#[serde(rename = "labelMatches")]
 	pub label_matches: Vec<u32>,
+	/// The positions of the keyword's characters the search matched, counted in Unicode code points.
+	#[serde(rename = "keywordMatches")]
+	pub keyword_matches: Vec<u32>,
 }
 
 /// An entry that can be picked, with the text a search may find it by.
@@ -37,24 +48,39 @@ struct Candidate<'a> {
 	searchable_label: Cow<'a, str>,
 	/// The labels of the submenus it's in followed by its own, so a search's words can be split between them, with each `&` spelled out.
 	path: String,
+	keywords: &'a [String],
 	tags: &'a [String],
+	/// The keywords of the submenus it's in, which can complete a search's words but not find it alone.
+	category_keywords: Vec<&'a str>,
 }
 
-/// Where a found entry ranks, lowest first: score, word starts matched, words out of typed order, then the matched text's length.
-type Rank = (Reverse<u32>, Reverse<usize>, bool, usize);
+/// Where a found entry ranks, lowest first: matched separately, score, word starts matched, words out of typed order, then the matched text's length.
+type Rank = (bool, Reverse<u32>, Reverse<usize>, bool, usize);
 
 /// The part of a rank that's how well an entry matched, rather than a tiebreak between equally good matches.
-fn match_quality(rank: &Rank) -> Reverse<u32> {
-	rank.0
+fn match_quality(rank: &Rank) -> (bool, Reverse<u32>) {
+	(rank.0, rank.1)
 }
 
 /// The text holding an entry's best match.
-#[derive(Clone, Copy)]
-enum MatchedText {
+enum MatchedText<'a> {
 	Label,
+	Keyword(&'a str),
 	Path,
 	/// The plain tag at this index among every entry's plain tags.
 	Tag(usize),
+	/// The search's words each matched a different text of the entry, one place per word.
+	Separately(Vec<WordPlace>),
+}
+
+/// The text of an entry one word of a search matched in, when its words matched separately.
+#[derive(Clone, Copy, PartialEq)]
+enum WordPlace {
+	Label,
+	/// The index of the entry's own keyword.
+	Keyword(usize),
+	/// Its breadcrumb, a tag or a category keyword.
+	Other,
 }
 
 /// The submenu reached by following `value_path` from the top of a menu, or the menu itself for an empty path.
@@ -100,8 +126,23 @@ pub fn search_menu_entries(sections: &MenuListEntrySections, search: &str) -> Ve
 		label_scores[found.index as usize] = Some(found.score);
 	}
 
-	// Without a match in its label, an entry may be found by its words split between the submenus' labels and its own, like "filter blur"
-	// for "Raster › Filter › Blur", or by its plain tags, which are other names for it
+	// Each keyword is matched by itself, so a strong one isn't diluted by the others, and an entry's best keyword is the one it's found by
+	let (keyword_owners, keywords): (Vec<(usize, &str)>, Vec<Cow<str>>) = candidates
+		.iter()
+		.enumerate()
+		.flat_map(|(index, candidate)| candidate.keywords.iter().map(move |keyword| ((index, keyword.as_str()), spell_out_ampersands(keyword))))
+		.unzip();
+	let searchable_keywords: Vec<&str> = keywords.iter().map(AsRef::as_ref).collect();
+	let mut best_keywords: Vec<Option<(u16, &str)>> = vec![None; candidates.len()];
+	for found in matcher.match_list(&searchable_keywords) {
+		let (owner, keyword) = keyword_owners[found.index as usize];
+		if best_keywords[owner].is_none_or(|(score, _)| found.score > score) {
+			best_keywords[owner] = Some((found.score, keyword));
+		}
+	}
+
+	// Without a match in its label or a keyword, an entry may be found by its words split between the submenus' labels and its own, like "filter blur"
+	// for "Raster › Filter › Blur", or by its plain tags
 	let paths: Vec<&str> = candidates.iter().map(|candidate| candidate.path.as_str()).collect();
 	let (tag_owners, tags): (Vec<usize>, Vec<Cow<str>>) = candidates
 		.iter()
@@ -109,17 +150,20 @@ pub fn search_menu_entries(sections: &MenuListEntrySections, search: &str) -> Ve
 		.flat_map(|(index, candidate)| candidate.tags.iter().filter(|tag| !is_keyed(tag)).map(move |tag| (index, spell_out_ampersands(tag))))
 		.unzip();
 	let tags: Vec<&str> = tags.iter().map(AsRef::as_ref).collect();
-	let mut other_matches: Vec<Option<(u16, MatchedText)>> = vec![None; candidates.len()];
+	let mut other_matches: Vec<Option<(u16, MatchedText)>> = (0..candidates.len()).map(|_| None).collect();
 	let path_matches = matcher.match_list(&paths).into_iter().map(|found| (found.index as usize, found.score, MatchedText::Path));
 	let tag_matches = matcher
 		.match_list(&tags)
 		.into_iter()
 		.map(|found| (tag_owners[found.index as usize], found.score, MatchedText::Tag(found.index as usize)));
 	for (index, score, matched_text) in path_matches.chain(tag_matches) {
-		if other_matches[index].is_none_or(|(best_score, _)| score > best_score) {
+		if other_matches[index].as_ref().is_none_or(|(best_score, _)| score > *best_score) {
 			other_matches[index] = Some((score, matched_text));
 		}
 	}
+
+	// Failing those, an entry may be found by each word matching a different one of its texts, like "minify json" for "Format JSON" with the keyword "Minify"
+	let mut separately = if words.len() > 1 { match_words_separately(&words, &candidates) } else { Vec::new() };
 
 	// Mirrored names like "Gradient to Colors" and "Colors to Gradient" score alike, so where each word matches tells them apart
 	let mut word_matchers: Vec<Matcher> = if words.len() > 1 {
@@ -128,27 +172,42 @@ pub fn search_menu_entries(sections: &MenuListEntrySections, search: &str) -> Ve
 		Vec::new()
 	};
 
-	// An entry's best match is its label, else its breadcrumb or tags
+	// An entry's best match is its label or a keyword, whichever weighs more, else its breadcrumb or tags, else its texts separately
 	let mut found: Vec<(Rank, Candidate, MatchedText)> = candidates
 		.into_iter()
 		.enumerate()
 		.filter_map(|(index, candidate)| {
-			let (score, matched_text) = match (label_scores[index], other_matches[index]) {
-				(Some(label_score), _) => (u32::from(label_score) * LABEL_WEIGHT, MatchedText::Label),
-				(None, Some((other_score, matched_text))) => (u32::from(other_score), matched_text),
-				(None, None) => return None,
+			let label_score = label_scores[index].map(|score| u32::from(score) * LABEL_WEIGHT);
+			let keyword = best_keywords[index].map(|(score, keyword)| (u32::from(score) * KEYWORD_WEIGHT, keyword));
+			let other_match = other_matches[index].take().map(|(score, matched_text)| (u32::from(score) * PATH_AND_TAG_WEIGHT, matched_text));
+
+			let (score, matched_text) = match (label_score, keyword, other_match) {
+				(Some(label_score), Some((keyword_score, keyword)), _) if keyword_score > label_score => (keyword_score, MatchedText::Keyword(keyword)),
+				(Some(label_score), _, _) => (label_score, MatchedText::Label),
+				(None, Some((keyword_score, keyword)), _) => (keyword_score, MatchedText::Keyword(keyword)),
+				(None, None, Some((other_score, matched_text))) => (other_score, matched_text),
+				(None, None, None) => {
+					let (score, places) = separately.get_mut(index)?.take()?;
+					let label_length = candidate.searchable_label.chars().count();
+					return Some(((true, Reverse(score), Reverse(0), false, label_length), candidate, MatchedText::Separately(places)));
+				}
 			};
 
 			// The tiebreaks look at the text that matched best, so an entry found by a tag isn't ranked by its unrelated breadcrumb
-			let text = match matched_text {
+			let spelled_out_keyword;
+			let text = match &matched_text {
 				MatchedText::Label => candidate.searchable_label.as_ref(),
-				MatchedText::Path => candidate.path.as_str(),
-				MatchedText::Tag(tag_index) => tags[tag_index],
+				MatchedText::Keyword(keyword) => {
+					spelled_out_keyword = spell_out_ampersands(keyword);
+					spelled_out_keyword.as_ref()
+				}
+				MatchedText::Path | MatchedText::Separately(_) => candidate.path.as_str(),
+				MatchedText::Tag(tag_index) => tags[*tag_index],
 			};
 			let word_starts = matched_word_starts(&mut matcher, text);
 			let out_of_typed_order = !words_in_typed_order(&mut word_matchers, text);
 			let text_length = text.chars().count();
-			Some(((Reverse(score), Reverse(word_starts), out_of_typed_order, text_length), candidate, matched_text))
+			Some(((false, Reverse(score), Reverse(word_starts), out_of_typed_order, text_length), candidate, matched_text))
 		})
 		.collect();
 
@@ -159,7 +218,10 @@ pub fn search_menu_entries(sections: &MenuListEntrySections, search: &str) -> Ve
 	found.truncate(kept_result_count(&qualities));
 
 	// Tracing which characters matched is slower than scoring, so it's done only for the entries found
-	found.into_iter().map(|(_, candidate, matched_text)| describe_match(&mut matcher, candidate, matched_text)).collect()
+	found
+		.into_iter()
+		.map(|(_, candidate, matched_text)| describe_match(&mut matcher, &words, candidate, matched_text))
+		.collect()
 }
 
 /// How many of a search's results to keep, given their match qualities sorted best (lowest) first. Past `MAX_SEARCH_RESULTS`, every result matching
@@ -173,25 +235,49 @@ fn kept_result_count<Quality: Ord>(qualities: &[Quality]) -> usize {
 	}
 }
 
-/// The result for an entry a search found, with the characters its best match covers in its label.
-fn describe_match(matcher: &mut Matcher, candidate: Candidate, matched_text: MatchedText) -> MenuSearchResult {
-	let (text, from_byte) = match matched_text {
-		MatchedText::Label => (candidate.searchable_label.as_ref(), 0),
+/// The result for an entry a search found, with the characters its best match covers in its label and in the keyword it was found by.
+fn describe_match(matcher: &mut Matcher, words: &[Cow<str>], candidate: Candidate, matched_text: MatchedText) -> MenuSearchResult {
+	let label = candidate.label;
+	let label_matches_from = |text: &str, from_byte: usize, matcher: &mut Matcher| positions_before_spelling_out(label, matched_characters(matcher, text, from_byte));
+	let keyword_matches_of = |keyword: &str, matcher: &mut Matcher| positions_before_spelling_out(keyword, matched_characters(matcher, &spell_out_ampersands(keyword), 0));
+	let (label_matches, keyword, keyword_matches) = match matched_text {
+		MatchedText::Label => (label_matches_from(&candidate.searchable_label, 0, matcher), None, Vec::new()),
+		MatchedText::Keyword(keyword) => (
+			label_matches_from(&candidate.searchable_label, 0, matcher),
+			Some(keyword.to_string()),
+			keyword_matches_of(keyword, matcher),
+		),
 		// The label ends the path, so the path's matches after the breadcrumb are in the label
-		MatchedText::Path => (candidate.path.as_str(), candidate.path.len() - candidate.searchable_label.len()),
+		MatchedText::Path => (label_matches_from(&candidate.path, candidate.path.len() - candidate.searchable_label.len(), matcher), None, Vec::new()),
 		// A tag isn't shown, so none of the label's characters matched
-		MatchedText::Tag(_) => {
-			return MenuSearchResult {
-				value_path: candidate.value_path,
-				label_matches: Vec::new(),
+		MatchedText::Tag(_) => (Vec::new(), None, Vec::new()),
+		// The label shows the words that matched it, and the keyword holding the most of the other words is shown with those
+		MatchedText::Separately(places) => {
+			let matcher_of = |place: WordPlace| {
+				let patterns: Vec<Pattern> = words.iter().zip(&places).filter(|(_, word_place)| **word_place == place).map(|(word, _)| word_pattern(word)).collect();
+				(!patterns.is_empty()).then(|| Matcher::from_patterns(&patterns, &search_config()))
 			};
+			let label_matches = matcher_of(WordPlace::Label)
+				.map(|mut matcher| label_matches_from(&candidate.searchable_label, 0, &mut matcher))
+				.unwrap_or_default();
+
+			let most_matched_keyword = places
+				.iter()
+				.filter_map(|place| if let WordPlace::Keyword(index) = place { Some(*index) } else { None })
+				.max_by_key(|&index| (places.iter().filter(|place| **place == WordPlace::Keyword(index)).count(), Reverse(index)));
+			let (keyword, keyword_matches) = match most_matched_keyword.and_then(|index| Some((candidate.keywords.get(index)?, matcher_of(WordPlace::Keyword(index))?))) {
+				Some((keyword, mut matcher)) => (Some(keyword.clone()), keyword_matches_of(keyword, &mut matcher)),
+				None => (None, Vec::new()),
+			};
+			(label_matches, keyword, keyword_matches)
 		}
 	};
-	let label_matches = positions_before_spelling_out(candidate.label, matched_characters(matcher, text, from_byte));
 
 	MenuSearchResult {
 		value_path: candidate.value_path,
+		keyword,
 		label_matches,
+		keyword_matches,
 	}
 }
 
@@ -216,6 +302,72 @@ fn matched_characters(matcher: &mut Matcher, text: &str, from_byte: usize) -> Ve
 	positions.sort_unstable();
 	positions.dedup();
 	positions
+}
+
+/// For each entry whose texts each hold some words of a search, all of them between them, the summed weighted scores and where each word matched.
+/// A category keyword can match some words but not all, so it alone doesn't find its category's entries. O(words × texts).
+fn match_words_separately(words: &[Cow<str>], candidates: &[Candidate]) -> Vec<Option<(u32, Vec<WordPlace>)>> {
+	let labels: Vec<&str> = candidates.iter().map(|candidate| candidate.searchable_label.as_ref()).collect();
+	let paths: Vec<&str> = candidates.iter().map(|candidate| candidate.path.as_str()).collect();
+
+	// Every other text with its entry, its weight, where it is, and whether it's the entry's own rather than its category's
+	let mut others: Vec<(usize, u32, WordPlace, bool, Cow<str>)> = Vec::new();
+	for (index, candidate) in candidates.iter().enumerate() {
+		let keywords = candidate
+			.keywords
+			.iter()
+			.enumerate()
+			.map(|(keyword_index, keyword)| (index, KEYWORD_WEIGHT, WordPlace::Keyword(keyword_index), true, spell_out_ampersands(keyword)));
+		let tags = candidate
+			.tags
+			.iter()
+			.filter(|tag| !is_keyed(tag))
+			.map(|tag| (index, PATH_AND_TAG_WEIGHT, WordPlace::Other, true, spell_out_ampersands(tag)));
+		let category_keywords = candidate
+			.category_keywords
+			.iter()
+			.map(|keyword| (index, PATH_AND_TAG_WEIGHT, WordPlace::Other, false, spell_out_ampersands(keyword)));
+		others.extend(keywords.chain(tags).chain(category_keywords));
+	}
+	let other_texts: Vec<&str> = others.iter().map(|(.., text)| text.as_ref()).collect();
+
+	let mut results: Vec<Option<(u32, Vec<WordPlace>)>> = vec![Some((0, Vec::new())); candidates.len()];
+	let mut matched_own_text = vec![false; candidates.len()];
+	for word in words {
+		let mut matcher = Matcher::from_patterns(&[word_pattern(word)], &search_config());
+
+		// Each entry's best weighted match for this word
+		let mut best: Vec<Option<(u32, WordPlace)>> = vec![None; candidates.len()];
+		let mut offer = |index: usize, score: u16, weight: u32, place: WordPlace, own: bool| {
+			let weighted = u32::from(score) * weight;
+			if best[index].is_none_or(|(best_score, _)| weighted > best_score) {
+				best[index] = Some((weighted, place));
+			}
+			matched_own_text[index] |= own;
+		};
+		for found in matcher.match_list(&labels) {
+			offer(found.index as usize, found.score, LABEL_WEIGHT, WordPlace::Label, true);
+		}
+		for found in matcher.match_list(&paths) {
+			offer(found.index as usize, found.score, PATH_AND_TAG_WEIGHT, WordPlace::Other, true);
+		}
+		for found in matcher.match_list(&other_texts) {
+			let (index, weight, place, own, _) = &others[found.index as usize];
+			offer(*index, found.score, *weight, *place, *own);
+		}
+
+		for (result, best) in results.iter_mut().zip(best) {
+			match (result.as_mut(), best) {
+				(Some((total, places)), Some((score, place))) => {
+					*total += score;
+					places.push(place);
+				}
+				_ => *result = None,
+			}
+		}
+	}
+
+	results.into_iter().zip(matched_own_text).map(|(result, own)| result.filter(|_| own)).collect()
 }
 
 /// How many characters a search matches in a text start a word, which begins the text or follows a space or other ASCII punctuation.
@@ -287,21 +439,23 @@ fn positions_before_spelling_out(text: &str, spelled_out_positions: Vec<u32>) ->
 }
 
 /// Gathers every entry of a menu that can be picked, at any depth, in the menu's order.
-fn collect_candidates<'a>(sections: &'a MenuListEntrySections, breadcrumb: &mut Vec<&'a str>, value_path: &mut Vec<String>, candidates: &mut Vec<Candidate<'a>>) {
+fn collect_candidates<'a>(sections: &'a MenuListEntrySections, breadcrumb: &mut Vec<&'a MenuListEntry>, value_path: &mut Vec<String>, candidates: &mut Vec<Candidate<'a>>) {
 	for entry in sections.iter().flatten() {
 		value_path.push(entry.value.clone());
 
 		if entry.children.is_empty() {
-			let path = breadcrumb.iter().copied().chain([entry.label.as_str()]).collect::<Vec<_>>().join(" ");
+			let path = breadcrumb.iter().map(|submenu| submenu.label.as_str()).chain([entry.label.as_str()]).collect::<Vec<_>>().join(" ");
 			candidates.push(Candidate {
 				value_path: value_path.clone(),
 				label: &entry.label,
 				searchable_label: spell_out_ampersands(&entry.label),
 				path: spell_out_ampersands(&path).into_owned(),
+				keywords: &entry.search_keywords,
 				tags: &entry.search_tags,
+				category_keywords: breadcrumb.iter().flat_map(|submenu| submenu.search_keywords.iter().map(String::as_str)).collect(),
 			});
 		} else {
-			breadcrumb.push(&entry.label);
+			breadcrumb.push(entry);
 			collect_candidates(&entry.children, breadcrumb, value_path, candidates);
 			breadcrumb.pop();
 		}
@@ -336,6 +490,10 @@ mod tests {
 
 	fn submenu(label: &str, children: Vec<MenuListEntry>) -> MenuListEntry {
 		entry(label).children(vec![children])
+	}
+
+	fn with_keywords(label: &str, keywords: &[&str]) -> MenuListEntry {
+		entry(label).search_keywords(keywords.iter().map(|keyword| keyword.to_string()).collect::<Vec<_>>())
 	}
 
 	fn found(sections: &MenuListEntrySections, search: &str) -> Vec<String> {
@@ -452,10 +610,11 @@ mod tests {
 
 	#[test]
 	fn an_ampersand_and_the_word_and_find_each_other() {
-		let menu = vec![vec![entry("Black & White"), entry("Blur")]];
+		let menu = vec![vec![entry("Black & White"), with_keywords("Repeat", &["Step and Repeat"]), entry("Blur")]];
 
 		assert_eq!(found(&menu, "black and white"), vec!["Black & White"]);
 		assert_eq!(found(&menu, "black & white"), vec!["Black & White"]);
+		assert_eq!(found(&menu, "step & repeat"), vec!["Repeat"]);
 
 		// The letters matched in place of an "&" are reported as the "&" itself, and the characters after it keep their positions
 		let label_matches = best(&menu, "black and white").label_matches;
@@ -464,10 +623,76 @@ mod tests {
 	}
 
 	#[test]
-	fn an_entry_reports_the_characters_its_label_matched() {
-		// Positions are counted in characters past the 3-byte "…"
-		let import = vec![vec![entry("Import… Image")]];
-		assert_eq!(best(&import, "image").label_matches, vec![8, 9, 10, 11, 12]);
+	fn words_can_each_match_a_different_text_of_an_entry() {
+		let menu = vec![vec![with_keywords("Format JSON", &["Minify"]), entry("Minify JSON Text"), entry("Blur")]];
+
+		// An entry holding every word in one text ranks above one holding them in separate texts
+		let results = search_menu_entries(&menu, "minify json");
+		let paths: Vec<String> = results.iter().map(|result| result.value_path.join(" › ")).collect();
+		assert_eq!(paths, vec!["Minify JSON Text", "Format JSON"]);
+
+		// The label shows the word that matched it, and the keyword the word that matched there
+		assert_eq!(results[1].keyword.as_deref(), Some("Minify"));
+		assert_eq!(results[1].label_matches, vec![7, 8, 9, 10]);
+		assert_eq!(results[1].keyword_matches, vec![0, 1, 2, 3, 4, 5]);
+	}
+
+	#[test]
+	fn category_keywords_complete_a_search_but_find_nothing_alone() {
+		let string = submenu("String", vec![entry("String Split"), entry("String Trim")]).search_keywords(vec!["Text".to_string()]);
+		let menu = vec![vec![string, entry("Text")]];
+
+		assert_eq!(found(&menu, "split text"), vec!["String › String Split"]);
+		assert_eq!(found(&menu, "text"), vec!["Text"]);
+	}
+
+	#[test]
+	fn keywords_find_an_entry_by_another_name() {
+		let menu = vec![vec![with_keywords("Merge", &["Layer"]), entry("Blur")]];
+
+		assert_eq!(found(&menu, "layer"), vec!["Merge"]);
+		assert_eq!(found(&menu, "lyaer"), vec!["Merge"]);
+		assert!(found(&menu, "xyz").is_empty());
+	}
+
+	#[test]
+	fn a_label_match_outranks_an_equally_good_keyword_match() {
+		let menu = vec![vec![with_keywords("Merge", &["Shadow"]), entry("Shadow")]];
+
+		assert_eq!(found(&menu, "shadow"), vec!["Shadow", "Merge"]);
+	}
+
+	#[test]
+	fn a_keyword_match_outranks_a_breadcrumb_or_tag_match() {
+		let menu = vec![vec![
+			submenu("Shadow", vec![entry("Blur")]),
+			entry("Tagged").search_tags(vec!["Shadow".to_string()]),
+			with_keywords("Keyworded", &["Shadow"]),
+		]];
+
+		let results = found(&menu, "shadow");
+		assert_eq!(results.first().map(String::as_str), Some("Keyworded"), "{results:?}");
+		assert_eq!(results.len(), 3, "{results:?}");
+	}
+
+	#[test]
+	fn an_entry_reports_the_keyword_it_was_found_by_and_the_characters_matched() {
+		// The best of an entry's keywords is reported, here the only one matching
+		let merge = vec![vec![with_keywords("Merge", &["Layer", "Drop Shadow"])]];
+		let result = best(&merge, "shadow");
+		assert_eq!(result.keyword.as_deref(), Some("Drop Shadow"));
+		assert_eq!(result.keyword_matches, vec![5, 6, 7, 8, 9, 10]);
+		assert!(result.label_matches.is_empty());
+
+		// Each word's matches are merged
+		assert_eq!(best(&merge, "drop sha").keyword_matches, vec![0, 1, 2, 3, 5, 6, 7]);
+
+		// A label match reports no keyword, with positions counted in characters past the 3-byte "…"
+		let import = vec![vec![with_keywords("Import… Image", &["Picture"])]];
+		let result = best(&import, "image");
+		assert_eq!(result.keyword, None);
+		assert_eq!(result.label_matches, vec![8, 9, 10, 11, 12]);
+		assert!(result.keyword_matches.is_empty());
 
 		// A multibyte character typed in the search counts as one position
 		let cafe = vec![vec![entry("Café Sign")]];

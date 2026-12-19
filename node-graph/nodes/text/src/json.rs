@@ -18,7 +18,7 @@ pub enum JsonError {
 // ===========
 
 /// Reformats a JSON string with control over indentation, line breaking, and spacing. Trailing commas are tolerated, while otherwise-invalid JSON gives an error.
-#[node_macro::node(name("Format JSON"), category("String: JSON"), icon("NodeFormatJson"))]
+#[node_macro::node(name("Format JSON"), category("String: JSON"), keywords("Pretty Print JSON", "Minify JSON"), icon("NodeFormatJson"))]
 fn format_json(
 	_: impl Ctx,
 	/// The JSON string to reformat.
@@ -197,7 +197,7 @@ fn format_value(value: &serde_json::Value, depth: usize, indent: &str, colon: &s
 /// This is useful in conjunction with the nodes:
 /// • **String to Number**: convert numeric query results to numbers.
 /// • **String Value** → **Equals**: convert "true", "false", or "null" query results to bools.
-#[node_macro::node(name("Query JSON"), category("String: JSON"), icon("NodeQueryJson"))]
+#[node_macro::node(name("Query JSON"), category("String: JSON"), keywords("JSON Get", "Parse JSON", "Index JSON"), icon("NodeQueryJson"))]
 fn query_json(
 	_: impl Ctx,
 	/// The JSON string to extract a value from.
@@ -247,7 +247,7 @@ fn query_json(
 /// • **Index Elements**: access the `N`th query result.
 /// • **String to Number**: convert numeric query results to numbers.
 /// • **String Value** → **Equals**: convert "true", "false", or "null" query results to bools.
-#[node_macro::node(name("Query JSON All"), category("String: JSON"), icon("NodeQueryJsonAll"))]
+#[node_macro::node(name("Query JSON All"), category("String: JSON"), keywords("JSON Get All", "Parse JSON All", "Index JSON All"), icon("NodeQueryJsonAll"))]
 fn query_json_all(
 	_: impl Ctx,
 	/// The JSON string to extract values from.

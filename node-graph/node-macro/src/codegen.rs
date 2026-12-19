@@ -853,6 +853,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 
 	let inspector = &attributes.inspector_string.as_ref().map(|value| quote!(Some(#value))).unwrap_or(quote!(None));
 	let icon = &attributes.icon.as_ref().map(|value| quote!(Some(#value))).unwrap_or(quote!(None));
+	let keywords = &attributes.keywords;
 	let NodeFlags {
 		memoize,
 		footprint_invariant,
@@ -1072,6 +1073,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 					display_name: #display_name,
 					category: #category,
 					icon: #icon,
+					keywords: &[#(#keywords),*],
 					description: #description,
 					inspector: #inspector,
 					context_features: vec![#(ContextFeature::#context_features,)*],
