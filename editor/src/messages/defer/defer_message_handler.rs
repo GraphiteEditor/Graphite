@@ -17,7 +17,6 @@ impl MessageHandler<DeferMessage, DeferMessageContext<'_>> for DeferMessageHandl
 	fn process_message(&mut self, message: DeferMessage, responses: &mut VecDeque<Message>, context: DeferMessageContext) {
 		match message {
 			DeferMessage::AfterGraphRun { mut messages } => {
-				// Without a document there is nothing for them to act on
 				let Some(document_id) = context.portfolio.active_document_id else { return };
 				let after_graph_run = self.after_graph_run.entry(document_id).or_default();
 				after_graph_run.extend(messages.drain(..).map(|m| (self.current_graph_submission_id, m)));
@@ -33,7 +32,6 @@ impl MessageHandler<DeferMessage, DeferMessageContext<'_>> for DeferMessageHandl
 				let active_document_id = context.portfolio.active_document_id;
 				self.after_graph_run.retain(|id, _| context.portfolio.documents.contains_key(id) || Some(*id) == active_document_id);
 
-				// They act on the active document, so another document's wait until it renders while active again
 				if Some(document_id) != active_document_id {
 					return;
 				}
