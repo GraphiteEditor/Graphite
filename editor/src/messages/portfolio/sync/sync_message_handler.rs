@@ -989,7 +989,7 @@ fn remote_cursor(remote: &RemotePeer, own_user: UserId, cursor: &CursorPosition,
 	point.is_finite().then(|| FrontendRemoteCursor {
 		x: point.x,
 		y: point.y,
-		name: if remote.user == own_user { "Other window".to_string() } else { display_name(remote, metadata) },
+		name: if remote.user == own_user { "Other Window".to_string() } else { display_name(remote, metadata) },
 		anonymous: is_anonymous(remote, metadata),
 		color: user_color(remote.user),
 		tool: cursor.tool.clone(),
