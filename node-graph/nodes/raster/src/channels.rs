@@ -20,7 +20,7 @@ pub struct Channels {
 /// Separates the input graphic into its red, green, blue, and alpha channels, each as an opaque grayscale graphic.
 ///
 /// Only the alpha channel holds the graphic's transparency, so masking the graphic by one of its color channels counts that transparency once.
-#[node_macro::node(category("Raster"), icon("NodeImageToChannels"), version(2))]
+#[node_macro::node(category("Raster"), keywords("Split Channels", "Extract Channels", "Separate Channels"), icon("NodeImageToChannels"), version(2))]
 fn into_channels(
 	_: impl Ctx,
 	/// The graphic to split, read as it looks with any effects already applied to it.
@@ -44,7 +44,12 @@ fn into_channels(
 /// Combines graphics into the red, green, blue, and alpha channels of one endless image. Each color channel comes from the same channel of its input as it shows over black, so a translucent input gives a dimmer channel, and the alpha comes from the alpha input's red channel in the same way. Grayscale graphics like those from 'Into Channels' recombine exactly.
 ///
 /// The inputs line up where they lie in the document. Unconnected color channels are black, and an unconnected alpha leaves the result opaque.
-#[node_macro::node(category("Raster"), icon("NodeChannelsToImage"), version(2))]
+#[node_macro::node(
+	category("Raster"),
+	keywords("Channels to Image", "Merge Channels", "Combine Channels", "Join Channels"),
+	icon("NodeChannelsToImage"),
+	version(2)
+)]
 fn from_channels(
 	_: impl Ctx,
 	_primary: (),

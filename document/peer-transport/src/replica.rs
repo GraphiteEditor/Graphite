@@ -36,6 +36,10 @@ pub enum Event {
 		from: TransportPeerId,
 		hash: ResourceHash,
 	},
+	/// A peer moved the document to the session behind `token`.
+	Redirected {
+		token: String,
+	},
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -347,6 +351,11 @@ impl Replica {
 	pub fn request_move(&mut self, rev: Rev) -> Result<(), PacketError> {
 		let Some((host, _)) = self.current_host() else { return Ok(()) };
 		self.transport.send(host, &SyncPacket::MoveRequest { rev })
+	}
+
+	/// Send every peer to the session behind `token`.
+	pub fn redirect_peers(&mut self, token: &str) -> Result<(), PacketError> {
+		self.transport.broadcast(&SyncPacket::Redirect { token: token.to_string() })
 	}
 
 	/// Host only. Tell the room the head moved, with the steps minted again under it.
@@ -694,6 +703,7 @@ impl Replica {
 					document_id: target.document_id(),
 					metadata: target.metadata(),
 					blobs: target.blob_records(),
+					clock: target.clock_counter(),
 				};
 				log::debug!("Join handshake: sync answered with {} deltas and {} hot ops", sync.deltas.len(), sync.hot_log.len());
 				self.transport.send(from, &SyncPacket::Sync(Box::new(sync)))?;
@@ -713,6 +723,7 @@ impl Replica {
 					Some(registry) => target.load(registry, sync.deltas, sync.head)?,
 					None => target.merge_remote(sync.deltas, &[], sync.head)?,
 				}
+				target.observe_clock(sync.clock);
 				if let Some(document_id) = sync.document_id
 					&& target.document_id() != Some(document_id)
 				{
@@ -778,6 +789,7 @@ impl Replica {
 					}
 				}
 			}
+			SyncPacket::Redirect { token } => events.push(Event::Redirected { token }),
 			SyncPacket::Profile { name } => {
 				if let Some(remote) = self.peers.get_mut(&from)
 					&& remote.name != name
@@ -1125,6 +1137,25 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(asked, vec![PeerId(2)]);
+	}
+
+	#[test]
+	fn a_synced_guest_continues_the_hosts_clock() {
+		let (mut network, mut host, _, mut host_session) = hosted_room();
+		host_session.restore_clock_counter(1_000);
+
+		let endpoint = network.endpoint();
+		network.connect(endpoint.id());
+		let mut guest = Replica::connect(endpoint, PeerId(2), UserId(2));
+		let mut guest_session = Session::with_peer(PeerId(2));
+		for _ in 0..8 {
+			network.deliver_all();
+			host.poll(&mut host_session);
+			guest.poll(&mut guest_session);
+		}
+
+		assert!(guest.is_synced());
+		assert!(guest_session.clock_counter() >= 1_000, "the guest's next ops would lose to timestamps it already holds");
 	}
 
 	#[test]

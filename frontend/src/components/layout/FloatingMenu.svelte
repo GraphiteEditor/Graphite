@@ -50,6 +50,8 @@
 	export let gap: number | undefined = undefined;
 	// Whether a scrolling menu opening downward slides up to fit above the window's bottom, as a context menu at the pointer does, rather than ending at the bottom and scrolling
 	export let slidesToFit = false;
+	// The tallest a scrolling menu grows before it scrolls, where that's less than the room the window leaves
+	export let maxHeight: number | undefined = undefined;
 
 	const editor = getContext<EditorWrapper>("editor");
 	const menuId = String(Math.random()).substring(2);
@@ -292,7 +294,7 @@
 				// One that slides to fit is raised as it opens until it ends above the window's bottom, then holds that top while its content changes size
 				if (slidesToFit && direction === "Bottom") {
 					if (slidTop === undefined) {
-						floatingMenuContainer.style.setProperty("--content-max-height", `${bottom - windowEdgeMargin}px`);
+						floatingMenuContainer.style.setProperty("--content-max-height", `${heightLimit(bottom - windowEdgeMargin)}px`);
 						const height = floatingMenuContentDiv.getBoundingClientRect().height;
 						slidTop = Math.max(windowEdgeMargin, Math.min(top, bottom - height));
 					}
@@ -300,7 +302,7 @@
 					floatingMenuContainer.style.setProperty("--content-top", `${top}px`);
 				}
 
-				floatingMenuContainer.style.setProperty("--content-max-height", `${Math.max(bottom - top, 0)}px`);
+				floatingMenuContainer.style.setProperty("--content-max-height", `${heightLimit(Math.max(bottom - top, 0))}px`);
 			}
 		}
 
@@ -380,9 +382,16 @@
 		else if (opensLeft) container.style.setProperty("--content-left", `${windowEdgeMargin}px`);
 		else if (!fits) container.style.setProperty("--content-right", `${windowEdgeMargin}px`);
 
-		const top = Math.max(windowEdgeMargin, Math.min(natural.top, windowBounds.height - windowEdgeMargin - natural.height));
+		const scrollingHeight = heightLimit(windowBounds.height - 2 * windowEdgeMargin);
+		const height = scrollableY ? Math.min(natural.height, scrollingHeight) : natural.height;
+		const top = Math.max(windowEdgeMargin, Math.min(natural.top, windowBounds.height - windowEdgeMargin - height));
 		if (top !== natural.top) container.style.setProperty("--content-top", `${top}px`);
-		if (scrollableY) container.style.setProperty("--content-max-height", `${windowBounds.height - 2 * windowEdgeMargin}px`);
+		if (scrollableY) container.style.setProperty("--content-max-height", `${scrollingHeight}px`);
+	}
+
+	// The room the window leaves for a scrolling menu, held to the menu's own maximum height
+	function heightLimit(room: number): number {
+		return maxHeight === undefined ? room : Math.min(room, maxHeight);
 	}
 
 	export function div(): HTMLDivElement | undefined {

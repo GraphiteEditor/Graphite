@@ -372,8 +372,8 @@ impl DocumentHistory {
 		self.interface_from(self.storage.as_ref()?.registry())
 	}
 
-	/// Build an interface showing the document once `rev` was done, as history folds it. `None` when it doesn't convert.
-	pub fn interface_at(&self, rev: document_graph_storage::Rev) -> Option<NodeNetworkInterface> {
+	/// Build an interface showing the document once `rev` was done, as history folds it, along with the registry it was built from. `None` when it doesn't convert.
+	pub fn interface_at(&self, rev: document_graph_storage::Rev) -> Option<(NodeNetworkInterface, document_graph_storage::Registry)> {
 		let registry = self
 			.storage
 			.as_ref()?
@@ -381,7 +381,7 @@ impl DocumentHistory {
 			.registry_at(rev)
 			.inspect_err(|error| log::error!("Folding history at {rev:?} failed: {error}"))
 			.ok()?;
-		self.interface_from(&registry)
+		Some((self.interface_from(&registry)?, registry))
 	}
 
 	fn interface_from(&self, registry: &document_graph_storage::Registry) -> Option<NodeNetworkInterface> {

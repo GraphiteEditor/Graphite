@@ -141,6 +141,8 @@ pub enum NodeInput {
 pub enum DocumentNodeMetadata {
 	DocumentNodePath,
 	SourceId,
+	/// The context features and sources the output of the node reading this input depends on.
+	ContextDependencies,
 }
 
 impl DocumentNodeMetadata {
@@ -148,6 +150,7 @@ impl DocumentNodeMetadata {
 		match self {
 			DocumentNodeMetadata::DocumentNodePath => item!(core_types::list::NodeIdPath),
 			DocumentNodeMetadata::SourceId => item!(core_types::SourceId),
+			DocumentNodeMetadata::ContextDependencies => item!(core_types::ContextModification),
 		}
 	}
 }

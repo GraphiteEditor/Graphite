@@ -15,6 +15,9 @@ pub struct DocumentInfo {
 	/// `None` when not shared.
 	#[serde(default)]
 	pub session: Option<SessionStatus>,
+	/// The session the document is in or joining, so opening its link again selects it.
+	#[serde(default)]
+	pub session_token: Option<String>,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]

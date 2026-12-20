@@ -8,7 +8,7 @@ use graphic_types::effect_layers::EffectLayers;
 use graphic_types::effects::EffectCapture;
 use graphic_types::raster_types::{CPU, Image, Raster, Texture, TextureWeakRef, WeakCPU};
 use graphic_types::{Adjustment, Effects};
-use rendering::vello_scene_builder::{EffectsRenderer, GeneratorTile, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
+use rendering::vello_scene_builder::{CoarseRender, EffectsRenderer, GeneratorTile, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use vello_gpu::kurbo::Affine;
@@ -67,6 +67,10 @@ struct RenderContext<'a> {
 	executor: &'a WgpuExecutor,
 	/// The first failure that left part of the render transparent.
 	failure: Option<String>,
+	/// Whether the scenes being drawn are the content of an effects group, which its effects may sharpen.
+	drawing_effects_content: bool,
+	/// Whether the scenes being drawn are an effects group's coarse content, in which effects groups render once.
+	drawing_coarse_content: bool,
 }
 
 impl VelloRenderer {
@@ -134,11 +138,14 @@ impl VelloRenderer {
 			canvas,
 			executor,
 			failure: None,
+			drawing_effects_content: false,
+			drawing_coarse_content: false,
 		};
 		context.render_area(draw, view, size, target, TargetAlpha::Straight);
 		let failure = context.failure;
 		canvas.images.free_unused();
 		canvas.effect_textures.finish_render();
+		executor.trim_texture_cache();
 
 		Ok(failure)
 	}
@@ -153,6 +160,8 @@ impl VelloRenderer {
 			canvas,
 			executor,
 			failure: None,
+			drawing_effects_content: false,
+			drawing_coarse_content: false,
 		};
 		let (scene, images) = scene.finish();
 		if let Err(error) = context.submit(&scene, images, max_texture_size, target, TargetAlpha::Straight, true) {
@@ -161,6 +170,7 @@ impl VelloRenderer {
 		}
 		canvas.images.free_unused();
 		canvas.effect_textures.finish_render();
+		executor.trim_texture_cache();
 	}
 
 	/// Whether the GPU can render into the formats the effect passes work in, without which content draws without its effects.
@@ -311,9 +321,12 @@ impl RenderContext<'_> {
 		let mut scene = self.canvas.spare_scenes.pop().unwrap_or_else(|| vello_gpu::Scene::new(width, height));
 		scene.reset_and_resize(width, height);
 
+		let (drawing_effects_content, drawing_coarse_content) = (self.drawing_effects_content, self.drawing_coarse_content);
 		let mut builder = VelloSceneBuilder::from_vello(scene, view, max_texture_size)
 			.with_effects_renderer(self)
-			.stopping_for_an_apron_up_to(largest_apron);
+			.stopping_for_an_apron_up_to(largest_apron)
+			.drawing_effects_content(drawing_effects_content)
+			.drawing_coarse_content(drawing_coarse_content);
 		draw(&mut builder);
 		let apron = (!builder.drew_everything()).then(|| builder.backdrop_apron());
 		let (scene, images) = builder.finish();
@@ -418,6 +431,7 @@ impl RenderContext<'_> {
 		// Submitted even after a failure, since it also prepares the textures of the scene's images
 		queue.submit([encoder.finish()]);
 		drop((gpu, queue));
+		self.executor.note_textures_in_use();
 
 		// Once the render that draws them is submitted, its effects results are free to reuse, unless a failed render leaves them still to draw
 		if rendered.is_ok() || release_failed {
@@ -449,11 +463,22 @@ impl EffectsRenderer for RenderContext<'_> {
 		frame: Option<graphic_types::resampling::EffectFrame>,
 		backdrop: Option<(&wgpu::Texture, Affine)>,
 		capture: Option<EffectCapture>,
+		coarse_render: Option<&CoarseRender>,
 		draw_paint: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 		draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 	) -> Vec<(wgpu::Texture, BlendMode)> {
+		let drawing_outer_content = std::mem::replace(&mut self.drawing_effects_content, true);
 		let content_texture = self.canvas.effect_textures.acquire(self.executor, size, self.renderer.precise_format);
 		self.render_area(draw, view, size, &content_texture, TargetAlpha::Premultiplied);
+
+		// The content again, coarser and wider, for the effects reading around each pixel there
+		let coarse_content = coarse_render.map(|coarse_render| {
+			let texture = self.canvas.effect_textures.acquire(self.executor, coarse_render.size, self.renderer.precise_format);
+			let drawing_outer_coarse_content = std::mem::replace(&mut self.drawing_coarse_content, true);
+			self.render_area(draw, coarse_render.view, coarse_render.size, &texture, TargetAlpha::Premultiplied);
+			self.drawing_coarse_content = drawing_outer_coarse_content;
+			texture
+		});
 
 		// The effects' drawn paints, each rendered over the same pixels as the content
 		let paint_count = effects.operations().map(|operation| operation.drawn_paints().count()).sum();
@@ -464,6 +489,7 @@ impl EffectsRenderer for RenderContext<'_> {
 				paint_texture
 			})
 			.collect();
+		self.drawing_effects_content = drawing_outer_content;
 
 		let queue = self.queue().lock();
 		let effect_textures = &mut self.canvas.effect_textures;
@@ -482,8 +508,10 @@ impl EffectsRenderer for RenderContext<'_> {
 			&paint_textures,
 			backdrop,
 			capture,
+			coarse_content.as_ref().zip(coarse_render),
 		);
 		effect_textures.release(content_texture);
+		coarse_content.into_iter().for_each(|coarse_content| effect_textures.release(coarse_content));
 		paint_textures.into_iter().for_each(|paint_texture| effect_textures.release(paint_texture));
 
 		results

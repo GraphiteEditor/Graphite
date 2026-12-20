@@ -121,7 +121,17 @@
 				<a href="/blog" data-nav-button>Blog</a>
 				<a href="/volunteer" data-nav-button>Volunteer</a>
 				<a href="/donate" class="heart" data-nav-button>Donate</a>
-				<a href="https://editor.graphite.art" class="button arrow" data-nav-button>Launch</a>
+				<button type="button" class="button arrow" popovertarget="launch-popover" data-nav-button>Launch</button>
+				<div id="launch-popover" class="launch-popover" popover>
+					<a href="https://dev.graphite.art">
+						<span class="arrow">Next</span>
+						<span>Preview the next update and help by reporting issues and feedback</span>
+					</a>
+					<a href="https://editor.graphite.art">
+						<span class="arrow">Latest</span>
+						<span>Updated July 1 (no longer recommended)</span>
+					</a>
+				</div>
 			</div>
 		</div>
 	</nav>

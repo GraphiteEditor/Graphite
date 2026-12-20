@@ -2,7 +2,7 @@ use super::{
 	ChainInsertionPoint, FlowType, InputConnector, LayerClickTargetTypes, NetworkConnectorKey, NodeLocator, NodeNetworkInterface, NodeNetworkTemplate, NodePersistentMetadata, NodePosition,
 	NodeTemplate, NodeTemplateImplementation, NodeTypePersistentMetadata, OutputConnector, Previewing, RootNode, TransactionStatus,
 };
-use crate::consts::{GRID_SIZE, LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP, WIRE_DRAG_NODE_EXPAND_DELAY_MILLISECONDS};
+use crate::consts::{GRID_SIZE, LAYER_INDENT_OFFSET, NODE_CHAIN_WIDTH, STACK_VERTICAL_GAP, WIRE_DRAG_NODE_EXPAND_DELAY_MILLISECONDS};
 use crate::messages::input_mapper::utility_types::pointer::EditorPointerState;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 use crate::messages::portfolio::document::node_graph::utility_types::{ContextMenuData, Direction};
@@ -4297,5 +4297,47 @@ async fn releasing_a_drag_of_a_layer_in_a_stack_leaves_every_layer_where_the_dra
 		assert_ne!(dragging, before, "dragging by {offset} with {on_contact:?} should move the layers");
 
 		assert_eq!(interface.positions(layers.iter().copied(), &[]), dragging, "dragging by {offset} with {on_contact:?}");
+	}
+}
+
+#[tokio::test]
+async fn adding_nodes_to_a_groups_chain_moves_its_layers_one_chain_width_left_each() {
+	let mut editor = EditorTestUtils::create();
+	editor.new_document().await;
+	editor.handle_message(new_artboard_message(NodeId::new())).await;
+	for x in [0., 50., 100.] {
+		editor.draw_rect(x, 0., x + 40., 40.).await;
+	}
+	let artboard = LayerNodeIdentifier::ROOT_PARENT
+		.children(editor.active_document().metadata())
+		.next()
+		.expect("the artboard should be a layer");
+	let layers = artboard.children(editor.active_document().metadata()).map(LayerNodeIdentifier::to_node).collect();
+	editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: layers }).await;
+	group_selected_layers(&mut editor).await;
+	let group = artboard
+		.children(editor.active_document().metadata())
+		.next()
+		.expect("the group should be the top layer of the artboard");
+
+	// Where each layer of the group is drawn, from the group
+	let offsets = |editor: &EditorTestUtils| {
+		let interface = &editor.active_document().network_interface;
+		let group_position = interface.position(&group.to_node(), &[]).expect("the group is drawn");
+		group
+			.children(editor.active_document().metadata())
+			.map(|layer| interface.position(&layer.to_node(), &[]).expect("every layer is drawn") - group_position)
+			.collect::<Vec<_>>()
+	};
+	let before = offsets(&editor);
+	assert_eq!(before[0], IVec2::new(-LAYER_INDENT_OFFSET, STACK_VERTICAL_GAP), "fixture is wrong");
+
+	for added in 1..=2 {
+		let node_type = DefinitionIdentifier::ProtoNode(graphene_std::vector_nodes::combine_paths::IDENTIFIER);
+		editor.handle_message(NodeGraphMessage::CreateNodeInLayerWithTransaction { node_type, layer: group }).await;
+
+		let shifted: Vec<IVec2> = before.iter().map(|offset| *offset - IVec2::new(NODE_CHAIN_WIDTH * added, 0)).collect();
+		assert_eq!(offsets(&editor), shifted, "after adding {added} nodes to the group's chain");
+		assert_invariants(&editor, &format!("after adding {added} nodes to the group's chain"));
 	}
 }

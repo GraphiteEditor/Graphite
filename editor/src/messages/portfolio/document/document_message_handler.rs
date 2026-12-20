@@ -1,9 +1,12 @@
 use super::DocumentHistory;
+use super::guides::utility_types::Guide;
+use super::guides::{guides_changed, stored_guides};
 use super::node_graph::graph_ui::GraphUiPart;
 use super::node_graph::{context_menus, document_node_definitions, node_inspector};
+use super::rulers::{FrontendRuler, Ruler, ruler_interval};
 use super::utility_types::error::EditorError;
 use super::utility_types::layers_in_view::LayersInView;
-use super::utility_types::misc::{ANGLE_STEP_MAX, ANGLE_STEP_MIN, GroupFolderType, SNAPPING_OPTION_GROUPS, SnappingState};
+use super::utility_types::misc::{ANGLE_STEP_MAX, ANGLE_STEP_MIN, GUIDE_SNAPPING_OPTION, GroupFolderType, SNAPPING_OPTION_GROUPS, SnappingOptionRow, SnappingState};
 use super::utility_types::network_interface::{self, NodeNetworkInterface, TransactionStatus};
 use super::utility_types::nodes::{CollapsedLayers, LayerStructureEntry, SelectedNodes};
 use crate::application::{Environment, GRAPHITE_GIT_COMMIT_HASH, generate_uuid};
@@ -44,6 +47,7 @@ use graph_craft::document::value::{TaggedValue, deserialize_replacing_null_float
 use graph_craft::document::{NodeId, NodeInput, NodeNetwork, OldNodeNetwork};
 use graph_craft::list;
 use graphene_std::Cover;
+use graphene_std::color::SRGBA8;
 use graphene_std::math::quad::Quad;
 use graphene_std::path_bool_nodes::boolean_intersect;
 use graphene_std::raster::{BlendMode, Color};
@@ -51,7 +55,7 @@ use graphene_std::vector::algorithms::bezpath_algorithms::bezpath_is_inside_bezp
 use graphene_std::vector::click_target::{ClickTarget, ClickTargetType};
 use graphene_std::vector::graphic_types;
 use graphene_std::vector::misc::dvec2_to_point;
-use graphene_std::vector::style::{GradientStops, RenderMode};
+use graphene_std::vector::style::{FillChoice, GradientStops, RenderMode};
 use kurbo::{Affine, BezPath, Line, PathSeg, Shape};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -203,6 +207,15 @@ pub struct DocumentMessageHandler {
 	/// The layers in view in the Layers panel or the node graph, the only ones thumbnails are rendered for.
 	#[serde(skip)]
 	pub layers_in_view: LayersInView,
+	/// The guide lines dragged out of the rulers, as last read from the document's storage.
+	#[serde(skip)]
+	pub guides: GuideMessageHandler,
+	/// The zero coordinate of the rulers in document space, as dragged out of the corner where they meet. Kept with the view settings.
+	#[serde(skip)]
+	pub ruler_origin: DVec2,
+	/// Where the zero coordinate of the rulers is shown while it's dragged, ahead of being set there.
+	#[serde(skip)]
+	ruler_origin_preview: Option<DVec2>,
 	/// Whether or not the editor has executed the network to render the document yet. If this is opened as an inactive tab, it won't be loaded initially because the active tab is prioritized.
 	#[serde(skip)]
 	pub is_loaded: bool,
@@ -212,6 +225,7 @@ pub struct DocumentMessageHandler {
 struct HistoryPreview {
 	rev: Rev,
 	current: NodeNetworkInterface,
+	current_guides: Vec<Guide>,
 }
 
 impl Default for DocumentMessageHandler {
@@ -261,6 +275,9 @@ impl Default for DocumentMessageHandler {
 			chain_node_range_selection_reference: None,
 			layers_panel_hovered_layer: None,
 			layers_in_view: LayersInView::default(),
+			guides: GuideMessageHandler::default(),
+			ruler_origin: DVec2::ZERO,
+			ruler_origin_preview: None,
 			is_loaded: false,
 		}
 	}
@@ -287,6 +304,18 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 		match message {
 			// Sub-messages
+			DocumentMessage::Guide(message) => {
+				let context = GuideMessageContext {
+					document_to_viewport: self.navigation_handler.calculate_offset_transform(viewport.center_in_viewport_space().into(), &self.document_ptz),
+					overlays_shown: self.guides_drawn(),
+				};
+
+				let settings_before = self.guides.settings.clone();
+				self.guides.process_message(message, responses, context);
+				if self.guides.settings != settings_before {
+					self.view_settings_changed();
+				}
+			}
 			DocumentMessage::Navigation(message) => {
 				let context = NavigationMessageContext {
 					environment,
@@ -534,7 +563,10 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					if !self.network_interface.is_artboard(&layer.to_node(), &[]) {
 						continue;
 					}
-					let Some(bounds) = self.metadata().bounding_box_document(layer) else { continue };
+					// The as-rendered transform keeps the label on its artboard while the view changes before the next render reports back
+					let Some(bounds) = self.metadata().bounding_box_with_transform(layer, self.metadata().transform_to_document_as_rendered(layer)) else {
+						continue;
+					};
 					let min = bounds[0].min(bounds[1]);
 					let max = bounds[0].max(bounds[1]);
 
@@ -799,6 +831,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				let opened = !self.graph_view_overlay_open && open;
 				self.graph_view_overlay_open = open;
 				self.node_graph_handler.graph_ui.graph_view_toggled(responses);
+				self.node_graph_handler.graph_ui.reveal(open, ipp.time as f64, responses);
 				// The graph's own menu goes with it
 				if !open {
 					self.node_graph_handler.close_context_menu(responses);
@@ -846,6 +879,39 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				if self.snapping_state.grid_visible {
 					grid_overlay(self, &mut overlay_context)
 				}
+			}
+			DocumentMessage::CommitDocumentAttributes { deltas, action } => {
+				// Like any other edit, one made while a step in the history is previewed goes on from that step
+				self.continue_from_history_preview(document_id, viewport, &resource_storage.resources_mut(), responses);
+				self.stage_edits_outside_transaction(&resource_storage.resources_mut());
+
+				// Closed off on both sides so the change is its own step in the history
+				self.end_storage_interaction();
+				let Some(gdd) = self.storage_mut() else {
+					log::error!("Storing \"{action}\" failed, since the document's storage isn't open yet");
+					return;
+				};
+				if let Err(error) = gdd.stage_ops(deltas.into_iter().map(|delta| document_graph_storage::RegistryDelta::ChangeDocumentAttribute { delta })) {
+					log::error!("Storing \"{action}\" failed: {error}");
+					return;
+				}
+				gdd.name_interaction(&action);
+				self.end_storage_interaction();
+				self.history.clear_redo();
+
+				self.adopt_guides_from_storage(responses);
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+			}
+			DocumentMessage::SetRulerOrigin { origin } => {
+				if self.ruler_origin != origin {
+					self.ruler_origin = origin;
+					self.view_settings_changed();
+				}
+				responses.add(DocumentMessage::RenderRulers);
+			}
+			DocumentMessage::PreviewRulerOrigin { origin } => {
+				self.ruler_origin_preview = origin;
+				responses.add(DocumentMessage::RenderRulers);
 			}
 			DocumentMessage::GridVisibility { visible } => {
 				self.snapping_state.grid_visible = visible;
@@ -1187,7 +1253,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::RenameDocument { new_name } => {
 				let new_name = new_name.trim().to_string();
 
-				// No-op when the resolved name is unchangedL committing the rename field without edits (or with
+				// No-op when the resolved name is unchanged, since committing the rename field without edits (or with
 				// only whitespace edits) shouldn't dissociate the document from its file on disk or mark it unsaved.
 				if new_name == self.name {
 					return;
@@ -1220,20 +1286,19 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					self.navigation_handler.snapped_zoom(current_ptz.zoom() * (crate::consts::GRID_SIZE as f64))
 				};
 
-				let ruler_origin = document_to_viewport.transform_point2(DVec2::ZERO);
-				let log = ruler_scale.log2();
-				let mut ruler_interval: f64 = if log < 0. { 100. * 2_f64.powf(-log.ceil()) } else { 100. / 2_f64.powf(log.ceil()) };
+				// The node graph's rulers lie square to it, measure from its own origin, and mark no guides
+				let (ruler_ptz, origin) = match self.graph_view_overlay_open {
+					true => (PTZ::default(), DVec2::ZERO),
+					false => (self.document_ptz, self.ruler_origin_preview.unwrap_or(self.ruler_origin)),
+				};
+				let rulers = [Ruler::Top, Ruler::Left].map(|ruler| {
+					let origin_moved = origin.dot(ruler.measured_axis(&ruler_ptz).axis) != 0.;
+					let guides = self.guides.ruler_marks(ruler, &ruler_ptz, document_to_viewport, self.guides_drawn());
+					FrontendRuler::new(ruler, &ruler_ptz, origin_moved, guides)
+				});
 
-				// When the interval becomes too small, force it to be a whole number, then to powers of 10.
-				// The progression of intervals is:
-				// ..., 100, 50, 25, 12.5, 6 (6.25), 4 (3.125), 2 (1.5625), 1, 0.1, 0.01, ...
-				if ruler_interval < 1. {
-					ruler_interval = 10_f64.powf(ruler_interval.log10().ceil());
-				} else if ruler_interval < 12.5 {
-					// Round to nearest even number
-					ruler_interval = 2. * (ruler_interval / 2.).round();
-				}
-
+				let ruler_origin = document_to_viewport.transform_point2(origin);
+				let mut ruler_interval = ruler_interval(ruler_scale);
 				if self.graph_view_overlay_open {
 					ruler_interval = ruler_interval.max(1.);
 				}
@@ -1262,8 +1327,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					spacing: ruler_spacing,
 					interval: ruler_interval,
 					visible: self.rulers_visible,
-					tilt: if self.graph_view_overlay_open { 0. } else { current_ptz.tilt() },
-					flip: !self.graph_view_overlay_open && current_ptz.flip,
+					rulers,
 					selection_quad,
 				});
 			}
@@ -1294,7 +1358,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::SaveDocument | DocumentMessage::SaveDocumentAs => {
 				self.end_history_preview(viewport, responses);
-				responses.add(PortfolioMessage::AutoSaveActiveDocument);
 
 				let include_history = preferences.save_with_history;
 
@@ -1308,6 +1371,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				};
 				if path.is_some() || environment.is_web() {
 					responses.add(DocumentMessage::MarkAsSaved);
+				} else {
+					responses.add(PortfolioMessage::AutoSaveActiveDocument);
 				}
 				let folder = self.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
 
@@ -1366,7 +1431,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::SavedDocument { path } => {
 				self.path = path;
 
-				responses.add(PortfolioMessage::AutoSaveActiveDocument);
 				responses.add(DocumentMessage::MarkAsSaved);
 
 				// Update the name to match the file stem
@@ -1387,6 +1451,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::MarkAsSaved => {
 				self.set_save_state(true);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				responses.add(PortfolioMessage::AutoSaveActiveDocument);
 			}
 			DocumentMessage::SelectParentLayer => {
 				let selected_nodes = self.network_interface.selected_nodes();
@@ -1416,10 +1481,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::SelectAllLayers => {
 				// In the graph, select every node of the network it shows
 				if self.graph_view_overlay_open {
-					let Some(network_metadata) = self.network_interface.network_metadata(&self.selection_network_path) else {
-						return;
-					};
-					let nodes = network_metadata.persistent_metadata.node_metadata.keys().copied().collect();
+					let nodes = self.network_interface.drawn_nodes(&self.selection_network_path);
 					responses.add(NodeGraphMessage::SelectedNodesSet { nodes });
 					return;
 				}
@@ -1610,7 +1672,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 					None => {
 						visibility_settings.all = visible;
 						responses.add(EventMessage::ToolAbort);
-						responses.add(OverlaysMessage::Draw);
+						// Guides are drawn, marked on the rulers, and picked up only while overlays are shown
+						guides_changed(responses);
 						return;
 					}
 				};
@@ -1661,6 +1724,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 
 				// Snap to Grid has a checkbox in both the snapping and grid popovers, which must agree
 				responses.add(PortfolioMessage::UpdateDocumentWidgets);
+				// A guide or the ruler origin held still mid-drag snaps again under the new options
+				responses.add(GuideDragMessage::Refresh);
 			}
 			DocumentMessage::SetSnappingAngleStep { degrees } => {
 				if !degrees.is_nan() {
@@ -1868,12 +1933,13 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::ToggleOverlaysVisibility => {
 				self.overlays_visibility_settings.all = !self.overlays_visibility_settings.all();
-				responses.add(OverlaysMessage::Draw);
+				guides_changed(responses);
 				responses.add(PortfolioMessage::UpdateDocumentWidgets);
 			}
 			DocumentMessage::ToggleSnapping => {
 				self.snapping_state.snapping_enabled = !self.snapping_state.snapping_enabled;
 				responses.add(PortfolioMessage::UpdateDocumentWidgets);
+				responses.add(GuideDragMessage::Refresh);
 			}
 			DocumentMessage::UpdateUpstreamTransforms {
 				upstream_footprints,
@@ -2069,6 +2135,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 							duplicate: Key::Alt,
 						},
 					});
+					// Likewise what a guide drag holds, or a press would pick up, as the view moves beneath the pointer
+					responses.add(GuideDragMessage::Refresh);
 					responses.add(NodeGraphMessage::RunDocumentGraph);
 				} else {
 					// The artwork behind the graph can be navigated too, so rerender it if its view changed
@@ -2260,6 +2328,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 		// More additional actions
 		common.extend(self.navigation_handler.actions());
 		common.extend(self.node_graph_handler.actions());
+		common.extend(self.guides.actions());
 		common
 	}
 }
@@ -2524,6 +2593,21 @@ impl DocumentMessageHandler {
 	pub fn set_storage(&mut self, mut storage: document_format::GddV1, declarations: Declarations, byte_store: Arc<dyn ResourceStorage>) {
 		storage.set_byte_store(byte_store);
 		self.history.set_storage(storage, declarations);
+		if let Some(storage) = self.history.storage() {
+			self.guides.read_from(storage.registry());
+		}
+	}
+
+	/// Takes up the guides that storage holds, as after an undo or an edit by someone else, unless a step in the history is shown in place of the current state.
+	pub(crate) fn adopt_guides_from_storage(&mut self, responses: &mut VecDeque<Message>) {
+		if self.history_preview.is_some() {
+			return;
+		}
+		let Some(storage) = self.history.storage() else { return };
+
+		if self.guides.read_from(storage.registry()) {
+			guides_changed(responses);
+		}
 	}
 
 	pub(crate) fn end_storage_interaction(&mut self) {
@@ -2575,6 +2659,8 @@ impl DocumentMessageHandler {
 			render_mode: &self.render_mode,
 			overlays_visibility: &self.overlays_visibility_settings,
 			rulers_visible: self.rulers_visible,
+			ruler_origin: self.ruler_origin,
+			guide_settings: &self.guides.settings,
 			snapping_state: &self.snapping_state,
 			collapsed: &self.collapsed,
 		}
@@ -2600,6 +2686,12 @@ impl DocumentMessageHandler {
 		}
 		if let Some(value) = decode(view_settings, doc::RULERS_VISIBLE) {
 			self.rulers_visible = value;
+		}
+		if let Some(value) = decode(view_settings, doc::RULER_ORIGIN) {
+			self.ruler_origin = value;
+		}
+		if let Some(value) = decode(view_settings, doc::GUIDES) {
+			self.guides.settings = value;
 		}
 		if let Some(value) = decode(view_settings, doc::SNAPPING) {
 			self.snapping_state = value;
@@ -3132,22 +3224,31 @@ impl DocumentMessageHandler {
 		if self.history_preview.is_none() {
 			self.stage_edits_outside_transaction(byte_store);
 		}
-		let Some(past) = self.history.interface_at(rev) else { return };
+		let Some((past, past_registry)) = self.history.interface_at(rev) else { return };
 
 		self.node_graph_handler.graph_ui.stop_animations(responses);
 		responses.add(EventMessage::ToolAbort);
 		let replaced = self.install_history_snapshot(past, viewport);
-		let current = self.history_preview.take().map_or(replaced, |preview| preview.current);
-		self.history_preview = Some(HistoryPreview { rev, current });
+		let mut replaced_guides = stored_guides(&past_registry);
+		self.guides.swap_lines(&mut replaced_guides);
+
+		// Previewing another step keeps what the first preview replaced, which is the current state
+		let (current, current_guides) = match self.history_preview.take() {
+			Some(preview) => (preview.current, preview.current_guides),
+			None => (replaced, replaced_guides),
+		};
+		self.history_preview = Some(HistoryPreview { rev, current, current_guides });
 		self.show_installed_interface(responses);
 	}
 
 	/// Returns from a preview to the current state, and gives the step it showed.
 	fn end_history_preview(&mut self, viewport: &ViewportMessageHandler, responses: &mut VecDeque<Message>) -> Option<Rev> {
-		let preview = self.history_preview.take()?;
+		let mut preview = self.history_preview.take()?;
 		self.install_history_snapshot(preview.current, viewport);
+		self.guides.swap_lines(&mut preview.current_guides);
 		self.show_installed_interface(responses);
 		self.apply_remote_changes(responses);
+		self.adopt_guides_from_storage(responses);
 		Some(preview.rev)
 	}
 
@@ -3161,8 +3262,10 @@ impl DocumentMessageHandler {
 		let Some(mut preview) = self.history_preview.take() else { return action(self) };
 
 		std::mem::swap(&mut self.network_interface, &mut preview.current);
+		self.guides.swap_lines(&mut preview.current_guides);
 		let result = action(self);
 		std::mem::swap(&mut self.network_interface, &mut preview.current);
+		self.guides.swap_lines(&mut preview.current_guides);
 
 		self.history_preview = Some(preview);
 		result
@@ -3188,8 +3291,8 @@ impl DocumentMessageHandler {
 		responses.add(NodeGraphMessage::SelectedNodesUpdated);
 		responses.add(NodeGraphMessage::ForceRunDocumentGraph);
 		responses.add(DocumentMessage::DocumentStructureChanged);
-		responses.add(OverlaysMessage::Draw);
 		responses.add(EventMessage::SelectionChanged);
+		guides_changed(responses);
 	}
 
 	fn apply_history_line_change(&mut self, document_id: DocumentId, rev: Rev, change: LineChange, byte_store: &dyn ResourceStorage, responses: &mut VecDeque<Message>) {
@@ -3231,18 +3334,42 @@ impl DocumentMessageHandler {
 		if self.stored_name() != name_before.as_deref() && self.adopt_name_from_storage() {
 			responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 		}
+		self.adopt_guides_from_storage(responses);
 	}
 
 	pub(crate) fn is_in_session(&self) -> bool {
 		self.storage().is_some_and(|gdd| gdd.role().is_some())
 	}
 
+	/// What saving compares to tell whether the document changed since it was saved: its graph and its guides.
 	pub fn current_hash(&self) -> u64 {
-		self.network_interface.document_network().current_hash()
+		let mut hasher = std::hash::DefaultHasher::new();
+		std::hash::Hash::hash(&self.network_interface.document_network().current_hash(), &mut hasher);
+		self.guides.hash_into(&mut hasher);
+		std::hash::Hasher::finish(&hasher)
+	}
+
+	/// Whether guides and the ruler origin are drawn over the canvas, which they aren't over the node graph or with every overlay turned off.
+	fn guides_drawn(&self) -> bool {
+		!self.graph_view_overlay_open && self.overlays_visibility_settings.all()
+	}
+
+	/// Marks the per-person view settings as changed, so the next autosave keeps them.
+	fn view_settings_changed(&mut self) {
+		self.set_auto_save_state(false);
 	}
 
 	pub fn is_auto_saved(&self) -> bool {
 		Some(self.current_hash()) == self.auto_saved_hash
+	}
+
+	pub fn saved_state_hash(&self) -> String {
+		use graphene_std::CacheHash;
+
+		let mut hasher = Blake3Hasher(blake3::Hasher::new());
+		self.network_interface.document_network().cache_hash(&mut hasher);
+		self.guides.hash_into(&mut hasher);
+		hasher.0.finalize().to_hex().to_string()
 	}
 
 	pub fn is_saved(&self) -> bool {
@@ -3839,42 +3966,56 @@ impl DocumentMessageHandler {
 	fn snapping_options(&self) -> Vec<LayoutGroup> {
 		// The accessors for the checkboxes hand out mutable references, so they read from a copy
 		let mut snapping_state = self.snapping_state.clone();
-		let mut sections: Vec<Vec<Vec<WidgetInstance>>> = Vec::new();
+		let mut checkbox_row = |&(name, closure, description): &SnappingOptionRow| {
+			let checkbox_id = CheckboxId::new();
+			vec![
+				CheckboxInput::new(*closure(&mut snapping_state))
+					.on_update(move |input: &CheckboxInput| {
+						DocumentMessage::SetSnapping {
+							closure: Some(closure),
+							snapping_state: input.checked,
+						}
+						.into()
+					})
+					.tooltip_label(name)
+					.tooltip_description(description)
+					.for_label(checkbox_id)
+					.widget_instance(),
+				TextLabel::new(name).tooltip_label(name).tooltip_description(description).for_checkbox(checkbox_id).widget_instance(),
+			]
+		};
 
-		for (heading, options) in SNAPPING_OPTION_GROUPS {
-			let mut section = vec![vec![TextLabel::new(heading).bold(true).widget_instance()]];
+		let mut sections: Vec<Vec<Vec<WidgetInstance>>> = SNAPPING_OPTION_GROUPS
+			.iter()
+			.map(|(heading, options)| {
+				let heading = vec![TextLabel::new(*heading).bold(true).widget_instance()];
+				std::iter::once(heading).chain(options.iter().map(&mut checkbox_row)).collect()
+			})
+			.collect();
 
-			for &(name, closure, description) in options {
-				let checkbox_id = CheckboxId::new();
-				section.push(vec![
-					CheckboxInput::new(*closure(&mut snapping_state))
-						.on_update(move |input: &CheckboxInput| {
-							DocumentMessage::SetSnapping {
-								closure: Some(closure),
-								snapping_state: input.checked,
-							}
-							.into()
-						})
-						.tooltip_label(name)
-						.tooltip_description(description)
-						.for_label(checkbox_id)
-						.widget_instance(),
-					TextLabel::new(name).tooltip_label(name).tooltip_description(description).for_checkbox(checkbox_id).widget_instance(),
-				]);
-			}
-			sections.push(section);
-		}
+		let guide_color = SRGBA8::from_hex_str(&self.guides.settings.color).unwrap_or(SRGBA8::BLACK);
+		let guide_color_description = "The color of guide lines and their marks on the rulers. Each is drawn faded until hovered or dragged.";
+		sections.push(vec![
+			vec![TextLabel::new("Guides").bold(true).widget_instance()],
+			checkbox_row(&GUIDE_SNAPPING_OPTION),
+			vec![
+				TextLabel::new("Color").tooltip_label("Guide Color").tooltip_description(guide_color_description).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				ColorInput::new(FillChoice::Solid(guide_color))
+					.tooltip_label("Guide Color")
+					.tooltip_description(guide_color_description)
+					.allow_none(false)
+					.on_update(|input: &ColorInput| input.value.as_solid().map_or(Message::NoOp, |color| GuideMessage::SetColor { color: color.to_css_hex() }.into()))
+					.widget_instance(),
+			],
+		]);
 
 		let angle_step_description = "Constrained lines, handles, and turns keep to multiples of this angle.";
 		let angles_heading = vec![TextLabel::new("Angles").bold(true).widget_instance()];
 		sections.push(vec![
 			angles_heading,
 			vec![
-				TextLabel::new("Angle Step")
-					.table_align(true)
-					.tooltip_label("Angle Step")
-					.tooltip_description(angle_step_description)
-					.widget_instance(),
+				TextLabel::new("Angle Step").tooltip_label("Angle Step").tooltip_description(angle_step_description).widget_instance(),
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				NumberInput::new(Some(self.snapping_state.angle_step))
 					.unit("°")
@@ -4070,7 +4211,7 @@ impl DocumentMessageHandler {
 			CheckboxInput::new(self.overlays_visibility_settings.all)
 				.icon("Overlays")
 				.tooltip_label("Overlays")
-				.tooltip_description("Shows the guides that tools draw over the canvas, like selection outlines, handles, and measurements.")
+				.tooltip_description("Shows the visual aids drawn over the canvas, like selection outlines, handles, measurements, and guides.")
 				.tooltip_shortcut(action_shortcut!(DocumentMessageDiscriminant::ToggleOverlaysVisibility))
 				.on_update(|optional_input: &CheckboxInput| {
 					DocumentMessage::SetOverlaysVisibility {
@@ -4960,6 +5101,19 @@ fn deserialize_collapsed_layers<'de, D: serde::Deserializer<'de>>(deserializer: 
 	// Buffer the entire value to avoid leaving the deserializer in a bad state on type mismatch
 	let value = serde_json::Value::deserialize(deserializer)?;
 	Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+struct Blake3Hasher(blake3::Hasher);
+
+impl std::hash::Hasher for Blake3Hasher {
+	fn write(&mut self, bytes: &[u8]) {
+		self.0.update(bytes);
+	}
+
+	fn finish(&self) -> u64 {
+		let hash = self.0.finalize();
+		u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default())
+	}
 }
 
 #[cfg(test)]

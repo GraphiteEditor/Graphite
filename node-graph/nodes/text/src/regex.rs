@@ -79,7 +79,7 @@ fn refuse_keep_out_in_lookaround(pattern: &str) -> Result<(), RegexError> {
 }
 
 /// Checks whether the string contains a match for the given regular expression pattern. Optionally restricts the match to only the start and/or end of the string.
-#[node_macro::node(category("String: Regex"), icon("NodeRegexContains"))]
+#[node_macro::node(category("String: Regex"), keywords("String Contains", "Text Contains", "Regular Expression Contains"), icon("NodeRegexContains"))]
 fn regex_contains(
 	_: impl Ctx,
 	/// The string to search within.
@@ -113,7 +113,11 @@ fn regex_contains(
 }
 
 /// Replaces matches of a regular expression pattern in the string. The replacement string can reference captures: `$0` for the whole match and `$1`, `$2`, etc. for capture groups.
-#[node_macro::node(category("String: Regex"), icon("NodeRegexReplace"))]
+#[node_macro::node(
+	category("String: Regex"),
+	keywords("String Replace", "Text Replace", "Regular Expression Replace", "Find and Replace"),
+	icon("NodeRegexReplace")
+)]
 fn regex_replace(
 	_: impl Ctx,
 	/// The text to search through. If the pattern doesn't match anywhere, it's passed through unchanged.
@@ -147,7 +151,7 @@ fn regex_replace(
 
 /// Finds a regex match in the string and returns its components. The result is a list where the first item is the whole match (`$0`) and subsequent items are the capture groups (`$1`, `$2`, etc., if any).
 ///
-/// The match index selects which non-overlapping occurrence to return (0 for the first match). Returns an empty list if no match is found at the given index.
+/// The match index selects which non-overlapping occurrence to return (0 for the first match, or -1 for the last). Returns an empty list if no match is found at the given index.
 ///
 /// Each item carries `start` and `end` byte-offset attributes pointing into the original string, plus a `name` attribute holding
 /// the capture group's name (empty for unnamed groups, and for index 0 which is the whole match).
@@ -214,7 +218,7 @@ fn regex_find(
 /// Finds all non-overlapping matches of a regular expression pattern in the string, returning a list of the matched substrings.
 ///
 /// Each item carries `start` and `end` byte-offset attributes pointing into the original string.
-#[node_macro::node(category("String: Regex"), icon("NodeRegexFindAll"))]
+#[node_macro::node(category("String: Regex"), keywords("String Find All", "Text Find All", "Regular Expression Find All"), icon("NodeRegexFindAll"))]
 fn regex_find_all(
 	_: impl Ctx,
 	/// The string to search within.
@@ -250,7 +254,7 @@ fn regex_find_all(
 /// Splits a string into a list of substrings pulled from between separator characters as matched by a regular expression.
 ///
 /// For example, splitting "Three, two, one... LIFTOFF" with pattern `\W+` (non-word characters) produces `["Three", "two", "one", "LIFTOFF"]`.
-#[node_macro::node(category("String: Regex"), icon("NodeRegexSplit"))]
+#[node_macro::node(category("String: Regex"), keywords("String Split", "Text Split", "Regular Expression Split"), icon("NodeRegexSplit"))]
 fn regex_split(
 	_: impl Ctx,
 	/// The string to split into substrings.

@@ -13,36 +13,12 @@ function createDocumentInfo(id: bigint, name: string, isSaved: boolean): Documen
 	return { id, name, is_saved: isSaved };
 }
 
-// Reorder document entries to match the given ID ordering, appending any unmentioned entries at the end
-function reorderDocuments(documents: DocumentInfo[], orderedIds: bigint[]): DocumentInfo[] {
-	const byId = new Map(documents.map((entry) => [entry.id, entry]));
-	const reordered: DocumentInfo[] = [];
-
-	orderedIds.forEach((id) => {
-		const existing = byId.get(id);
-		if (existing) {
-			reordered.push(existing);
-			byId.delete(id);
-		}
-	});
-
-	// Append any entries not yet present in the portfolio (e.g. documents still loading at startup)
-	byId.forEach((entry) => reordered.push(entry));
-
-	return reordered;
-}
-
 // =======================
 // State-based persistence
 // =======================
 
 // A listed document this tab never wrote is another tab's and stays listed. One it wrote and no longer sends was closed.
 export async function writePersistedState(state: PersistedState, writtenDocuments: Set<bigint>) {
-	// Keep state ordered and normalized before writing.
-	state.documents = reorderDocuments(
-		state.documents,
-		state.documents.map((entry) => entry.id),
-	);
 	state.documents.forEach((entry) => writtenDocuments.add(entry.id));
 
 	const db = await databaseOpen();
@@ -57,6 +33,7 @@ export async function writePersistedState(state: PersistedState, writtenDocument
 		};
 		transaction.oncomplete = () => resolve();
 		transaction.onerror = () => reject(transaction.error);
+		transaction.onabort = () => reject(transaction.error);
 	});
 }
 
@@ -130,6 +107,7 @@ async function markDocumentMigrated(id: string, content: string) {
 		};
 		transaction.oncomplete = () => resolve();
 		transaction.onerror = () => reject(transaction.error);
+		transaction.onabort = () => reject(transaction.error);
 	});
 }
 
@@ -257,6 +235,7 @@ async function databaseGet<T>(key: string): Promise<T | undefined> {
 			resolve(result);
 		};
 		request.onerror = () => reject(request.error);
+		transaction.onabort = () => reject(transaction.error);
 	});
 }
 
@@ -267,6 +246,7 @@ async function databaseSet(key: string, value: unknown): Promise<void> {
 		transaction.objectStore(PERSISTENCE_STORE).put(value, key);
 		transaction.oncomplete = () => resolve();
 		transaction.onerror = () => reject(transaction.error);
+		transaction.onabort = () => reject(transaction.error);
 	});
 }
 
@@ -277,5 +257,6 @@ async function databaseDelete(key: string): Promise<void> {
 		transaction.objectStore(PERSISTENCE_STORE).delete(key);
 		transaction.oncomplete = () => resolve();
 		transaction.onerror = () => reject(transaction.error);
+		transaction.onabort = () => reject(transaction.error);
 	});
 }

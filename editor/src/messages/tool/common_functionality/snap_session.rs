@@ -15,9 +15,10 @@ use scene_mirror::layer_id;
 
 pub use scene_mirror::anchor_positions;
 use snapping::{
-	AnchorId, Awake, Bounds, Candidate, CandidateKey, Context, CrossingCache, Exclusions, Frame, Highlight, Incumbent, LayerId, LayerKind, Outcome, Request, Scene, Settings, Side, Snap, SpacedBox,
-	Tunables, ViewMapping, find_constructions, find_constructions_from, find_equal_sizes, find_spacing,
+	AnchorId, Awake, Bounds, Candidate, CandidateKey, Context, CrossingCache, Exclusions, Frame, Grid, Highlight, Incumbent, LayerId, LayerKind, Outcome, Request, Scene, Settings, Side, Snap,
+	SpacedBox, Tunables, ViewMapping, find_constructions, find_constructions_from, find_equal_sizes, find_spacing,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -122,6 +123,8 @@ pub struct Shown {
 	pub features: Vec<DVec2>,
 	/// The index of the feature the pointer carries.
 	pub lead: usize,
+	/// Whether what snapped are points, which are marked where they land, rather than a line such as a guide.
+	pub marks_points: bool,
 }
 
 /// What a kept set of constructions was found for, which it stays good for.
@@ -294,6 +297,26 @@ impl SnapSession {
 			}
 		}
 
+		// Unlike what awake targets give, guides are always on offer, being few and put there to be snapped to
+		let found = self.constructions.as_ref().map_or(&[][..], |(_, constructions)| constructions.as_slice());
+		let mut constructions = Cow::Borrowed(found);
+		if document.snapping_state.guides && !silenced {
+			let guides = document.guides.snapped_to().filter_map(|guide| {
+				let key = CandidateKey {
+					kind: Kind::OnGuide,
+					feature: 0,
+					identity: [guide.id.0, 0, 0],
+				};
+				Some(Candidate::track(key, guide.locus()?))
+			});
+
+			// The kept constructions are copied only when there are guides to add to them
+			let mut guides = guides.peekable();
+			if guides.peek().is_some() {
+				constructions.to_mut().extend(guides);
+			}
+		}
+
 		let probed: Option<Vec<u32>> = options.snapping.map(|count| (0..count.min(features.len()) as u32).collect());
 
 		let request = Request {
@@ -302,7 +325,7 @@ impl SnapSession {
 			incumbent: self.incumbent,
 			cycle,
 			quiet,
-			constructions: self.constructions.as_ref().map_or(&[], |(_, constructions)| constructions.as_slice()),
+			constructions: &constructions,
 			lead_constructions: &self.constructions_from_previous,
 			crossings: Some(&self.crossings),
 			particular: &particular,
@@ -321,6 +344,7 @@ impl SnapSession {
 			features: features.iter().map(|feature| feature.position(parameters)).collect(),
 			lead,
 			outcome,
+			marks_points: true,
 		});
 
 		// A crossing, or the grid, can hold the box anywhere along the track that evens out its gaps, so they are measured again where it landed
@@ -347,6 +371,67 @@ impl SnapSession {
 	///
 	/// The snap is shown where `position_of` puts the handle, in document space, for the value landed on. Reach is judged by `on_screen_per_unit`, how many viewport pixels the handle moves per unit of the value.
 	pub fn snap_value(&mut self, view: SnapView, position_of: impl Fn(f64) -> DVec2, free: f64, on_screen_per_unit: f64, candidates: &[ValueCandidate]) -> f64 {
+		let particular: Vec<Candidate> = candidates
+			.iter()
+			.map(|candidate| {
+				let key = CandidateKey {
+					kind: candidate.kind,
+					feature: 0,
+					identity: [candidate.identity, 0, 0],
+				};
+				Candidate::spot(key, DVec2::new(candidate.value, 0.))
+			})
+			.collect();
+
+		self.snap_along_line(view, position_of, free, on_screen_per_unit, &particular, None, true)
+	}
+
+	/// Snaps the position of a guide being dragged, measured along `across`, which runs along the document's X or Y axis, and returns where it lands.
+	///
+	/// It lines up with what lies anywhere along the guide within `in_view`, the view's corners in document space, and lands on the grid lines running alongside it.
+	/// The snap is named where `position_of` puts the position landed on, in document space.
+	pub fn snap_guide_position(&mut self, view: SnapView, across: DVec2, free: f64, in_view: [DVec2; 4], position_of: impl Fn(f64) -> DVec2) -> f64 {
+		let document = view.document;
+		let on_screen_per_unit = document.metadata().document_to_viewport.transform_vector2(across).length();
+		if !document.snapping_state.guides || on_screen_per_unit <= 0. {
+			self.forget();
+			return free;
+		}
+		self.bring_up_to_date(document, view.document_id);
+
+		// Only what lies near the guide, all along it across the view, can line up with it
+		let reach = Tunables::default().gathering_distance() / on_screen_per_unit;
+		let in_view = Bounds::from_points(in_view);
+		let strip = if across.x.abs() > across.y.abs() {
+			Bounds::from_points([DVec2::new(free - reach, in_view.min.y), DVec2::new(free + reach, in_view.max.y)])
+		} else {
+			Bounds::from_points([DVec2::new(in_view.min.x, free - reach), DVec2::new(in_view.max.x, free + reach)])
+		};
+
+		let mut levels = Vec::new();
+		snapping::find_levels(&self.scene, &settings::settings(&document.snapping_state), &Exclusions::default(), &strip, across, &mut levels);
+		let particular: Vec<Candidate> = levels
+			.iter()
+			.map(|level| Candidate::spot(level.key, DVec2::new(level.position, 0.)).with_highlight(level.highlight))
+			.collect();
+
+		let grid_lines = settings::grid_lines_along(document, across).and_then(|(zero, spacing)| evenly_spaced(zero, spacing));
+		self.snap_along_line(view, position_of, free, on_screen_per_unit, &particular, grid_lines.as_ref(), false)
+	}
+
+	/// Snaps a position measured along `across`, a unit direction in document space, to marks `spacing` apart with one at `zero`, as a ruler's marks are, and returns where it lands.
+	pub fn snap_to_marks(&mut self, view: SnapView, across: DVec2, free: f64, zero: f64, spacing: f64, position_of: impl Fn(f64) -> DVec2) -> f64 {
+		let on_screen_per_unit = view.document.metadata().document_to_viewport.transform_vector2(across).length();
+		let marks = evenly_spaced(zero, spacing);
+		self.snap_along_line(view, position_of, free, on_screen_per_unit, &[], marks.as_ref(), false)
+	}
+
+	/// Snaps a value solved as a position along a line, with each of the `particular` candidates a spot on it and nothing else in the scene, and returns the value it lands on.
+	///
+	/// The snap is shown where `position_of` puts the value landed on, in document space, and marked there as a point if `marks_points` says so.
+	/// Reach is judged by `on_screen_per_unit`, how many viewport pixels the shown position moves per unit of the value.
+	#[allow(clippy::too_many_arguments)]
+	fn snap_along_line(&mut self, view: SnapView, position_of: impl Fn(f64) -> DVec2, free: f64, on_screen_per_unit: f64, particular: &[Candidate], grid: Option<&Grid>, marks_points: bool) -> f64 {
 		// A value has no features in document space, which an empty list stands for
 		if !self.features.is_empty() {
 			self.features.clear();
@@ -359,19 +444,6 @@ impl SnapSession {
 			self.forget();
 			return free;
 		};
-
-		// The value is solved as a position along a line, with each candidate a spot on it and nothing else in the scene
-		let particular: Vec<Candidate> = candidates
-			.iter()
-			.map(|candidate| {
-				let key = CandidateKey {
-					kind: candidate.kind,
-					feature: 0,
-					identity: [candidate.identity, 0, 0],
-				};
-				Candidate::spot(key, DVec2::new(candidate.value, 0.))
-			})
-			.collect();
 
 		let (scene, frame, tunables, settings, exclusions) = (Scene::new(), Frame::default(), Tunables::default(), Settings::default(), Exclusions::default());
 		let context = Context {
@@ -388,7 +460,8 @@ impl SnapSession {
 			incumbent: self.incumbent,
 			cycle,
 			quiet,
-			particular: &particular,
+			particular,
+			grid,
 			..Default::default()
 		};
 		let outcome = snapping::snap_point(&context, &request, DVec2::new(free, 0.), None);
@@ -399,6 +472,7 @@ impl SnapSession {
 			features: vec![position_of(snapped)],
 			lead: 0,
 			outcome,
+			marks_points,
 		});
 
 		snapped
@@ -673,7 +747,7 @@ impl SnapSession {
 
 		// A midpoint, or a place where paths cross, is a point of its own rather than the curves it was found on
 		let engaged: Vec<&Candidate> = shown.outcome.engaged_candidates().collect();
-		let on_a_path = |candidate: &&Candidate| matches!(candidate.key.kind, Kind::OnCurve | Kind::OnBoxEdge | Kind::OnArtboardEdge);
+		let on_a_path = |candidate: &&Candidate| matches!(candidate.key.kind, Kind::OnCurve | Kind::OnBoxEdge | Kind::OnArtboardEdge | Kind::OnGuide);
 		let point_of_its_own = match engaged.as_slice() {
 			[midpoint] => midpoint.key.kind == Kind::Midpoint,
 			[first, second] => first.key.feature == second.key.feature && on_a_path(first) && on_a_path(second),
@@ -780,6 +854,12 @@ fn nudge_along(document: &DocumentMessageHandler, nudge: DVec2, positions: &[DVe
 
 	let distance = (0..lines_ahead).try_fold(0., |distance, _| Some(distance + grid.distance_to_next_line(leading + direction * distance, direction)?));
 	distance.map_or(translation, |distance| direction * distance)
+}
+
+/// Values `spacing` apart with one at `zero`, for a value solved as a position along the X axis to land on.
+/// A grid needs two families of lines, so horizontal lines one unit apart, among them the X axis, stand in for the second.
+fn evenly_spaced(zero: f64, spacing: f64) -> Option<Grid> {
+	Grid::new(DVec2::new(zero, 0.), [(DVec2::Y, spacing), (DVec2::X, 1.)])
 }
 
 /// The hints for the keys that steer snapping, shown wherever a tool snaps.

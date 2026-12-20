@@ -206,6 +206,9 @@ pub fn node_catalog((x, y): (i32, i32)) -> MenuListEntrySections {
 /// A node catalog category as it's gathered: its name, its own nodes, and its subcategories with their nodes.
 type CatalogCategory = (String, Vec<MenuListEntry>, Vec<(String, Vec<MenuListEntry>)>);
 
+/// Words a whole catalog category answers to, which complete a search naming one of its nodes, like "text" in "split text" for String Split.
+const CATEGORY_KEYWORDS: &[(&str, &[&str])] = &[("String", &["Text"]), ("Raster", &["Image"])];
+
 /// The node catalog as a branched menu, one submenu per category like "Raster", which holds a submenu per subcategory like "Raster: Filter"
 /// above the category's own nodes. Picking a node sends what `on_pick` gives for it.
 pub fn node_catalog_menu(on_pick: impl Fn(&DefinitionIdentifier) -> Message + Clone + Send + Sync + 'static) -> MenuListEntrySections {
@@ -246,7 +249,11 @@ pub fn node_catalog_menu(on_pick: impl Fn(&DefinitionIdentifier) -> Message + Cl
 				.map(|(subcategory, nodes)| MenuListEntry::new(format!("{category}: {subcategory}")).label(subcategory).children(vec![nodes]))
 				.collect();
 			let children = [subcategory_entries, own_nodes].into_iter().filter(|section| !section.is_empty()).collect();
-			MenuListEntry::new(category.clone()).label(category).children(children)
+			let keywords = CATEGORY_KEYWORDS
+				.iter()
+				.filter(|(name, _)| *name == category)
+				.flat_map(|(_, keywords)| keywords.iter().map(|keyword| keyword.to_string()));
+			MenuListEntry::new(category.clone()).search_keywords(keywords.collect::<Vec<_>>()).label(category).children(children)
 		})
 		.collect();
 
@@ -270,18 +277,18 @@ fn node_catalog_entry(
 	}
 	search_tags.sort();
 	search_tags.dedup();
-	// The Merge node is what makes a layer, so a search for "Layer" finds it
-	if name == "Merge" {
-		search_tags.push("Layer".to_string());
-	}
 
 	let node_type = DefinitionIdentifier::from_serialized(identifier);
-	let icon = resolve_document_node_type(&node_type).and_then(|definition| definition.icon).unwrap_or("NodeCustomNode");
+	let definition = resolve_document_node_type(&node_type);
+	let icon = definition.and_then(|definition| definition.icon).unwrap_or("NodeCustomNode");
+	let keywords = definition.map(|definition| definition.keywords).unwrap_or_default();
+
 	MenuListEntry::new(identifier)
 		.label(name)
 		.icon(icon)
 		.tooltip_label(name)
 		.tooltip_description(description.cloned().unwrap_or_default())
 		.search_tags(search_tags)
+		.search_keywords(keywords.iter().map(|keyword| keyword.to_string()).collect::<Vec<_>>())
 		.on_commit(move |_| on_pick(&node_type))
 }

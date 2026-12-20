@@ -1,10 +1,12 @@
 //! Restoring and closing tabs, with async completions interleaved by hand.
 
 use crate::messages::frontend::utility_types::PersistedState;
+use crate::messages::portfolio::document_locks::MemoryLockManager;
 use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, QueuedSpawner};
 use document_container::store::{DocumentStore, MemoryStore};
+use peer_transport::MemoryRooms;
 use std::sync::Arc;
 
 fn portfolio(editor: &EditorTestUtils) -> &PortfolioMessageHandler {
@@ -20,10 +22,16 @@ fn new_document(editor: &mut EditorTestUtils, name: &str) -> DocumentId {
 fn previous_session(names: &[&str], selected: usize) -> (Arc<MemoryStore>, PersistedState, Vec<DocumentId>) {
 	let store = Arc::new(MemoryStore::default());
 	let mut editor = EditorTestUtils::create_with_store(store.clone());
-	let ids = names.iter().map(|name| new_document(&mut editor, name)).collect::<Vec<_>>();
+	let ids = names
+		.iter()
+		.map(|name| {
+			let document_id = new_document(&mut editor, name);
+			editor.dispatch(DocumentMessage::MarkAsSaved);
+			document_id
+		})
+		.collect::<Vec<_>>();
 
 	let mut state = portfolio(&editor).persisted_state_snapshot();
-	state.documents.iter_mut().for_each(|info| info.is_saved = true);
 	state.current_document = Some(ids[selected]);
 
 	(store, state, ids)
@@ -196,4 +204,80 @@ async fn restoring_loads_the_selected_document_first_then_the_tab_order() {
 	}
 
 	assert_eq!(load_order, vec![ids[2], ids[0], ids[1], ids[3]]);
+}
+
+#[tokio::test]
+async fn closing_an_unsaved_loading_document_asks_first() {
+	let (store, mut state, ids) = previous_session(&["A", "B"], 0);
+	state.documents[1].is_saved = false;
+	let (mut editor, _spawner) = restart_until_listed(store, state);
+
+	let responses = editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: ids[1] });
+
+	assert!(
+		responses.iter().any(|message| matches!(message, FrontendMessage::DisplayDialog { .. })),
+		"closing skipped the unsaved changes prompt"
+	);
+	assert!(portfolio(&editor).document_ids().any(|id| id == ids[1]), "the unsaved document was closed without asking");
+}
+
+#[tokio::test]
+async fn a_removal_cut_short_is_finished_instead_of_restored() {
+	let (store, state, ids) = previous_session(&["A", "B"], 0);
+	store.begin_removal(document_key(ids[1])).await.unwrap();
+
+	let (mut editor, spawner) = restart_until_listed(store.clone(), state);
+	run_all(&mut editor, &spawner);
+
+	assert!(!portfolio(&editor).document_ids().any(|id| id == ids[1]));
+	assert!(store.list_removing().await.unwrap().is_empty());
+	assert!(store.open_existing(document_key(ids[1])).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn closing_a_loading_document_keeps_it_held_until_its_load_ends() {
+	let (store, state, ids) = previous_session(&["A", "B"], 0);
+	let locks = MemoryLockManager::default();
+	let (mut editor, spawner) = EditorTestUtils::create_window(store.clone(), Arc::new(locks.window()), Arc::new(MemoryRooms::default()));
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+	editor.run_queued_task(&spawner);
+
+	editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: ids[1] });
+	editor.run_queued_task_at(&spawner, spawner.pending() - 1);
+	assert!(locks.holders().contains_key(&ids[1]), "another window could take the document while its load runs");
+	assert!(!store.list().await.unwrap().contains(&document_key(ids[1])));
+
+	run_all(&mut editor, &spawner);
+	assert!(!locks.holders().contains_key(&ids[1]));
+	assert!(store.open_existing(document_key(ids[1])).await.unwrap().is_none(), "the load brought the folder back");
+}
+
+async fn restored_saved_flag(record: Option<&str>) -> bool {
+	use crate::messages::portfolio::document_storage_io::SAVED_STATE_PATH;
+	use document_container::AsyncContainer;
+
+	let (store, state, ids) = previous_session(&["A"], 0);
+	let container = store.open_existing(document_key(ids[0])).await.unwrap().unwrap();
+	match record {
+		Some(record) => container.write(SAVED_STATE_PATH, record.as_bytes()).await.unwrap(),
+		None => container.remove(SAVED_STATE_PATH).await.unwrap(),
+	}
+
+	let (mut editor, spawner) = restart_until_listed(store, state);
+	run_all(&mut editor, &spawner);
+	portfolio(&editor).documents[&ids[0]].is_saved()
+}
+
+#[tokio::test]
+async fn a_saved_document_restores_as_saved() {
+	let (store, state, ids) = previous_session(&["A"], 0);
+	let (mut editor, spawner) = restart_until_listed(store, state);
+	run_all(&mut editor, &spawner);
+	assert!(portfolio(&editor).documents[&ids[0]].is_saved());
+}
+
+#[tokio::test]
+async fn the_stored_record_overrules_a_tab_list_that_says_saved() {
+	assert!(!restored_saved_flag(Some("unsaved")).await);
+	assert!(!restored_saved_flag(None).await, "a document without a record restored as saved");
 }

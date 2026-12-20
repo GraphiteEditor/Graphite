@@ -60,6 +60,8 @@ impl ToolEditTarget for ArtboardTool {
 	}
 }
 
+impl ToolGuideGrabbing for ArtboardTool {}
+
 impl ToolContextMenu for ArtboardTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, ArtboardToolFsmState::Ready { .. })

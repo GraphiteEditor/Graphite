@@ -99,6 +99,10 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 					responses.add(InputMapperMessage::KeyDownNoRepeat(key));
 				}
 				responses.add(InputMapperMessage::KeyDown(key));
+
+				if !key_repeat {
+					responses.add(EventMessage::InputChanged);
+				}
 			}
 			InputPreprocessorMessage::KeyUp { key, key_repeat, modifier_keys, time } => {
 				let own_modifier_key = modifier_of_key(key);
@@ -127,6 +131,10 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 					}
 				}
 				responses.add(InputMapperMessage::KeyUp(key));
+
+				if !key_repeat {
+					responses.add(EventMessage::InputChanged);
+				}
 			}
 			InputPreprocessorMessage::PointerDown { editor_mouse_state, modifier_keys } => {
 				self.double_tap_state = DoubleTapState::Idle;
@@ -135,6 +143,8 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 				let pointer_state = editor_mouse_state.to_pointer_state(viewport);
 				self.mouse.position = pointer_state.position;
 
+				// Ahead of the press, so what it would land on is found where it lands, even with no move there first
+				responses.add(EventMessage::InputChanged);
 				self.translate_mouse_event(pointer_state, true, responses);
 			}
 			InputPreprocessorMessage::PointerMove { editor_mouse_state, modifier_keys } => {
@@ -144,6 +154,7 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 				self.mouse.position = pointer_state.position;
 
 				responses.add(InputMapperMessage::PointerMove);
+				responses.add(EventMessage::InputChanged);
 
 				// While any pointer button is already down, additional button down events are not reported, but they are sent as `pointermove` events
 				self.translate_mouse_event(pointer_state, false, responses);

@@ -9,8 +9,10 @@ pub mod failed_documents;
 pub mod fonts;
 pub mod history;
 pub mod ingest;
+pub mod local_rooms;
 pub mod persistent_state;
 pub mod sync;
+mod tab_sync;
 pub mod utility_types;
 pub mod workspace;
 

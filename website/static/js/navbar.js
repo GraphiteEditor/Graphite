@@ -102,8 +102,28 @@ function initializeRipples() {
 			requestAnimate();
 		};
 
-		ripple.element.addEventListener("pointerenter", () => updateTimings(true));
-		ripple.element.addEventListener("pointerleave", () => updateTimings(false));
+		// A button stays lifted while the popover it opens is shown
+		let hovered = false;
+		let popoverOpen = false;
+		const updateLift = () => {
+			const lifted = hovered || popoverOpen;
+			if (lifted !== ripple.goingUp) updateTimings(lifted);
+		};
+
+		ripple.element.addEventListener("pointerenter", () => {
+			hovered = true;
+			updateLift();
+		});
+		ripple.element.addEventListener("pointerleave", () => {
+			hovered = false;
+			updateLift();
+		});
+
+		const popover = ripple.element instanceof HTMLButtonElement ? ripple.element.popoverTargetElement : undefined;
+		popover?.addEventListener("toggle", (e) => {
+			popoverOpen = e instanceof ToggleEvent && e.newState === "open";
+			updateLift();
+		});
 	});
 
 	if (activeRippleIndex >= 0) {

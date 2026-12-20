@@ -15,6 +15,22 @@ impl GraphUiState {
 		self.follow_animations(responses);
 	}
 
+	pub fn reveal(&mut self, open: bool, time: f64, responses: &mut VecDeque<Message>) {
+		self.reveal.update(open, time);
+		self.follow_animations(responses);
+	}
+
+	pub fn take_reveal(&mut self, responses: &mut VecDeque<Message>) -> GraphReveal {
+		let reveal = std::mem::take(&mut self.reveal);
+		self.follow_animations(responses);
+		reveal
+	}
+
+	pub fn continue_reveal(&mut self, reveal: GraphReveal, responses: &mut VecDeque<Message>) {
+		self.reveal = reveal;
+		self.follow_animations(responses);
+	}
+
 	pub fn stop_animations(&mut self, responses: &mut VecDeque<Message>) {
 		if !self.glides.rows.is_empty() {
 			self.glides.rows.clear();
@@ -32,12 +48,13 @@ impl GraphUiState {
 			responses.add(animation_frames(false));
 			return;
 		}
-		if !graph_open {
+		if !graph_open && self.reveal.animation().is_none() {
 			self.stop_animations(responses);
 			return;
 		}
 
 		let time = self.time;
+		self.reveal.update(graph_open, time);
 		self.highlights.grows.retain(|_, grow| !ended(grow, time));
 		if !self.glides.rows.is_empty() && self.glides.rows.values().all(|glide| ended(glide, time)) {
 			self.glides.rows.clear();
@@ -66,7 +83,7 @@ impl GraphUiState {
 	}
 
 	pub(super) fn follow_animations(&mut self, responses: &mut VecDeque<Message>) {
-		let animating = !self.glides.rows.is_empty() || !self.highlights.grows.is_empty();
+		let animating = !self.glides.rows.is_empty() || !self.highlights.grows.is_empty() || self.reveal.animation().is_some();
 		if self.animating == animating {
 			return;
 		}

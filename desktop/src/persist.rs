@@ -34,9 +34,18 @@ pub(crate) fn write_state(state: PersistedState) {
 			return;
 		}
 	};
-	if let Err(e) = std::fs::write(state_file_path(), data) {
+	if let Err(e) = write_atomically(&state_file_path(), data.as_bytes()) {
 		tracing::error!("Failed to write persistent data to disk: {e}");
 	}
+}
+
+fn write_atomically(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+	let mut staging = path.as_os_str().to_owned();
+	staging.push(".writing");
+	let staging = std::path::PathBuf::from(staging);
+
+	std::fs::write(&staging, data)?;
+	std::fs::rename(staging, path)
 }
 
 fn state_file_path() -> std::path::PathBuf {

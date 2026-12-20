@@ -1,5 +1,6 @@
 use super::utility_types::{HistoryBranch, HistoryDeltaRow, HistoryPanelState, HistoryProgressRow, HistoryRow, LineChange};
 use crate::messages::portfolio::document::DocumentMessageHandler;
+use crate::messages::portfolio::document::guides::utility_types::GUIDE_ATTRIBUTE_PREFIX;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_proto_node_definition};
 use crate::messages::portfolio::document::utility_types::network_interface::TransactionStatus;
 use crate::messages::portfolio::sync::identity::{anonymous_name, user_color};
@@ -604,6 +605,8 @@ impl Names<'_> {
 				session_attr::doc::RENDER_MODE => "Changed the View Mode".into(),
 				session_attr::doc::OVERLAYS => "Changed the Overlays".into(),
 				session_attr::doc::RULERS_VISIBLE => "Showed or Hid the Rulers".into(),
+				key if key.starts_with(GUIDE_ATTRIBUTE_PREFIX) && delta.value.is_none() => "Deleted a Guide".into(),
+				key if key.starts_with(GUIDE_ATTRIBUTE_PREFIX) => "Added or Moved a Guide".into(),
 				session_attr::doc::SNAPPING => "Changed Snapping".into(),
 				session_attr::doc::COLLAPSED => "Expanded or Collapsed Layers".into(),
 				key => format!("Set Document {key}"),

@@ -1,4 +1,3 @@
-#[cfg(not(feature = "native"))]
 use crate::EDITOR_HAS_CRASHED;
 use crate::EDITOR_WRAPPER;
 use crate::editor_wrapper::EditorWrapper;
@@ -15,7 +14,6 @@ use js_sys::{Object, Reflect};
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashSet;
-#[cfg(not(feature = "native"))]
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use wasm_bindgen::JsCast;
@@ -41,6 +39,10 @@ pub(crate) fn set_timeout(f: &Closure<dyn FnMut()>, delay: Duration) {
 
 /// Provides access to the `EditorWrapper` by calling the given closure with them as arguments.
 pub(crate) fn wrapper(callback: impl FnOnce(&mut EditorWrapper)) {
+	if EDITOR_HAS_CRASHED.load(Ordering::SeqCst) {
+		return;
+	}
+
 	EDITOR_WRAPPER.with(|wrapper| {
 		let mut guard = wrapper.try_lock();
 		let Ok(Some(wrapper)) = guard.as_deref_mut() else {

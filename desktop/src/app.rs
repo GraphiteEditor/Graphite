@@ -26,7 +26,7 @@ use crate::spawner::TokioSpawner;
 use crate::ui::{InputEvent, Ui, UiBackend, UiCommand};
 use crate::window::Window;
 use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, FrontendMessage, IngestAction};
-use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor};
+use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, WgpuFeatures};
 
 pub(crate) struct App {
 	render_state: Option<RenderState>,
@@ -502,6 +502,12 @@ impl App {
 				}
 				if !self.ui_frame_received {
 					self.ui_frame_received = true;
+					if self.ui_initialized.is_some()
+						&& let Some(window) = &self.window
+						&& let Some(render_state) = &self.render_state
+					{
+						print_graphics_info(event_loop, window, render_state, self.wgpu_executor.context());
+					}
 				}
 			}
 			AppEvent::ClipboardRead => {
@@ -729,4 +735,52 @@ enum RuntimeCommand {
 pub(crate) enum ExitReason {
 	Shutdown,
 	Restart,
+}
+
+fn print_graphics_info(event_loop: &dyn ActiveEventLoop, window: &Window, render_state: &RenderState, context: &WgpuContext) {
+	let adapter = context.adapter.get_info();
+	let mut lines = vec![
+		"graphics:".to_string(),
+		format!("  adapter: {}", adapter.name),
+		format!("    backend: {:?}", adapter.backend),
+		format!("    type: {:?}", adapter.device_type),
+	];
+	let driver = [adapter.driver, adapter.driver_info].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>();
+	if !driver.is_empty() {
+		lines.push(format!("    driver: {}", driver.join(", ")));
+	}
+	if adapter.vendor != 0 && adapter.device != 0 {
+		lines.push(format!("    pci: {:04x}:{:04x}", adapter.vendor, adapter.device));
+	}
+	if context.device.features().contains(WgpuFeatures::VULKAN_EXTERNAL_MEMORY_DMA_BUF) {
+		lines.push("    features: DMA-BUF import".to_string());
+	}
+
+	let configuration = render_state.surface_configuration();
+	let offered_present_modes = render_state.surface_capabilities().present_modes.iter().map(|mode| format!("{mode:?}")).collect::<Vec<_>>();
+	lines.extend([
+		format!("  surface: {}x{}", configuration.width, configuration.height),
+		format!("    format: {:?}", configuration.format),
+		format!("    present mode: {:?}", configuration.present_mode),
+		format!("    offered present modes: {}", offered_present_modes.join(", ")),
+		format!("    frame latency: {}", configuration.desired_maximum_frame_latency),
+		"  monitors:".to_string(),
+	]);
+
+	let window_monitor = window.current_monitor();
+	for monitor in event_loop.available_monitors() {
+		let mut details = Vec::new();
+		if let Some(mode) = monitor.current_video_mode() {
+			details.push(format!("{}x{}", mode.size().width, mode.size().height));
+			if let Some(refresh_rate) = mode.refresh_rate_millihertz() {
+				details.push(format!("{:.1} Hz", refresh_rate.get() as f64 / 1000.));
+			}
+		}
+		details.push(format!("scale {}", (monitor.scale_factor() * 100.).round() / 100.));
+		let marker = if window_monitor.as_ref() == Some(&monitor) { " (window)" } else { "" };
+		let name = monitor.name().unwrap_or("unknown".into());
+		lines.push(format!("    {name}: {}{marker}", details.join(", ")));
+	}
+
+	println!("{}", lines.join("\n"));
 }

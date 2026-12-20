@@ -315,12 +315,13 @@ impl NodeNetworkInterface {
 		self.all_input_connectors(network_path)
 			.into_iter()
 			.filter(|input| self.input_from_connector(input, network_path).is_some_and(|input| input.is_exposed()))
+			.filter(|input| input.node_id().is_none_or(|node_id| self.is_drawn(&node_id, network_path)))
 			.collect()
 	}
 
 	/// Returns the wire subpath and whether the wire should be thick, or None if nothing feeds the input.
 	pub fn vector_wire_from_input(&self, input: &InputConnector, wire_style: WireStyle, network_path: &[NodeId]) -> Option<(BezPath, bool)> {
-		let Some(to) = self.input_end(input, network_path) else {
+		let Some(to) = self.input_end(&self.fed_input(input, network_path), network_path) else {
 			log::error!("Could not get dom rect for wire end: {input:?}");
 			return None;
 		};

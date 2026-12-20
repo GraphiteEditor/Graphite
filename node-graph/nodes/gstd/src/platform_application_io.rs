@@ -1,11 +1,12 @@
-use core_types::Ctx;
+use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::color::SRGBA8;
 use core_types::list::{Item, List};
+use core_types::math::bbox::AxisAlignedBbox;
 use core_types::ops::ConvertAsync;
 use core_types::transform::Footprint;
-use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, NodeError};
+use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, Color, Ctx, ExtractFootprint, NodeError};
 use glam::{DAffine2, DVec2, UVec2};
-pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId};
+pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId, ResourceTable};
 pub use graph_craft::application_io::*;
 pub use graph_craft::document::value::RenderOutputType;
 #[cfg(target_family = "wasm")]
@@ -13,6 +14,8 @@ pub use graphene_canvas_utils as canvas_utils;
 use graphic_types::Graphic;
 use graphic_types::raster_types::{CPU, Raster};
 use graphic_types::raster_types::{Image, ImageError};
+use graphic_types::vector_types::Vector;
+use graphic_types::vector_types::gradient::Gradient;
 use rendering::{Render, RenderParams};
 use std::sync::Arc;
 
@@ -85,7 +88,7 @@ fn parse_headers(headers: &str) -> Result<reqwest::header::HeaderMap, HttpReques
 }
 
 /// Sends an HTTP GET request to a specified URL and optionally waits for the response (unless discarded) which is output as a string.
-#[node_macro::node(category("Data: I/O"), icon("NodeGetRequest"), placeholder = pending_text)]
+#[node_macro::node(category("Data: I/O"), keywords("Fetch", "HTTP", "URL"), icon("NodeGetRequest"), placeholder = pending_text)]
 async fn get_request(
 	_: impl Ctx,
 	_primary: (),
@@ -123,7 +126,7 @@ fn pending_text(_primary: &(), _url: &Item<String>, _discard_result: &Item<bool>
 }
 
 /// Sends an HTTP POST request to a specified URL with the provided binary data and optionally waits for the response (unless discarded) which is output as a string.
-#[node_macro::node(category("Data: I/O"), icon("NodePostRequest"), placeholder = pending_post_text)]
+#[node_macro::node(category("Data: I/O"), keywords("HTTP", "Send Data", "Post Data"), icon("NodePostRequest"), placeholder = pending_post_text)]
 async fn post_request(
 	_: impl Ctx,
 	_primary: (),
@@ -168,7 +171,12 @@ fn pending_post_text(_primary: &(), _url: &Item<String>, _body: &Item<Resource>,
 }
 
 /// Converts a text string to raw binary data. Useful for transmission over HTTP or writing to files.
-#[node_macro::node(category("Data: I/O"), icon("NodeStringToBytes"), name("String to Bytes"))]
+#[node_macro::node(
+	category("Data: I/O"),
+	keywords("Encode Text", "Encode String", "ASCII", "UTF-8", "Unicode"),
+	icon("NodeStringToBytes"),
+	name("String to Bytes")
+)]
 fn string_to_bytes(
 	_: impl Ctx,
 	/// The text to encode, written out as UTF-8 bytes with no trailing null or length prefix.
@@ -178,7 +186,7 @@ fn string_to_bytes(
 }
 
 /// Converts extracted raw RGBA pixel data from an input image. Each pixel becomes 4 sequential bytes. Useful for transmission over HTTP or writing to files.
-#[node_macro::node(category("Data: I/O"), icon("NodeImageToBytes"), name("Image to Bytes"))]
+#[node_macro::node(category("Data: I/O"), keywords("Pixel Data", "Encode Image", "Encode Bitmap"), icon("NodeImageToBytes"), name("Image to Bytes"))]
 fn image_to_bytes(
 	_: impl Ctx,
 	/// The raster image whose pixels are written out row by row from the top left, as 8-bit sRGB values. The width and height aren't included, so whatever reads the bytes needs to know them.
@@ -199,7 +207,12 @@ fn image_to_bytes(
 }
 
 /// Loads binary from URLs and local asset paths.
-#[node_macro::node(category("Data: I/O"), icon("NodeLoadResource"), placeholder = pending_resource)]
+#[node_macro::node(
+	category("Data: I/O"),
+	keywords("Read File", "URL", "File", "URL to Resource", "Load File", "Fetch File", "Fetch Resource", "Request File", "Request Resource"),
+	icon("NodeLoadResource"),
+	placeholder = pending_resource
+)]
 async fn load_resource(
 	_: impl Ctx,
 	_primary: (),
@@ -225,7 +238,7 @@ fn pending_resource(_primary: &(), _url: &Item<String>) -> Item<Resource> {
 /// Converts the raw byte data of an image file to a raster image.
 ///
 /// Supports the formats: PNG, JPG, GIF, WEBP, TIFF, BMP, TGA, ICO, HDR, EXR.
-#[node_macro::node(category("Data: I/O"), icon("NodeBytesToImage"), name("Bytes to Image"))]
+#[node_macro::node(category("Data: I/O"), keywords("Decode Image", "Decode Bitmap"), icon("NodeBytesToImage"), name("Bytes to Image"))]
 fn bytes_to_image(
 	_: impl Ctx,
 	/// The encoded contents of an image file, like those downloaded by **Load Resource**. Empty data gives an empty image, while an unsupported or damaged file gives an error.
@@ -241,7 +254,7 @@ fn bytes_to_image(
 }
 
 /// Converts SVG to graphics.
-#[node_macro::node(category("Graphic"), icon("NodeBytesToImage"), name("SVG to Graphic"))]
+#[node_macro::node(category("Graphic"), keywords("Parse SVG", "Read SVG", "Decode SVG", "SVG String"), icon("NodeBytesToImage"), name("SVG to Graphic"))]
 fn svg_to_graphic(
 	_: impl Ctx,
 	/// SVG markup as text, like the contents of an `.svg` file or the response of a **Get Request**. Empty text gives an empty list, and markup that can't be parsed gives an error.
@@ -316,6 +329,49 @@ fn pending_raster(_data: &List<Graphic>, _transform: &Item<DAffine2>, _resolutio
 	List::new()
 }
 
+/// Renders graphical content where it is visible in the context's footprint, at the footprint's resolution, so it can feed an input that expects a raster image.
+#[node_macro::node(transient, adapter(conversion), placeholder = pending_auto_raster)]
+async fn auto_rasterize<T: Into<Graphic> + Send + 'static>(
+	ctx: impl Ctx + ExtractFootprint,
+	#[implementations(List<Graphic>, List<Vector>, List<Color>, List<Gradient>)] content: T,
+	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
+) -> Result<Item<Raster<CPU>>, NodeError> {
+	let content = List::new_from_element(content.into());
+	let Some((transform, resolution)) = visible_area(&content, ctx.footprint()) else {
+		return Ok(empty_raster());
+	};
+
+	let rendered = rasterize_with_vello(content, transform, resolution, executor.into_element()).await?;
+	Ok(rendered.into_iter().next().unwrap_or_else(empty_raster))
+}
+
+fn empty_raster() -> Item<Raster<CPU>> {
+	Item::new_from_element(Raster::new_cpu(Image::default()))
+}
+
+/// The part of the content's bounds visible in the footprint, as the area transform and resolution `rasterize_with_vello` renders, keeping the footprint's pixel density.
+fn visible_area(content: &List<Graphic>, footprint: &Footprint) -> Option<(DAffine2, UVec2)> {
+	let viewport = footprint.viewport_bounds_in_local_space();
+	let visible = match content.bounding_box(DAffine2::IDENTITY, true) {
+		RenderBoundingBox::Rectangle([start, end]) => viewport.intersect(&AxisAlignedBbox { start, end }),
+		RenderBoundingBox::Infinite => viewport,
+		RenderBoundingBox::None => return None,
+	};
+
+	let size = visible.size();
+	if size.cmple(DVec2::ZERO).any() {
+		return None;
+	}
+
+	let transform = DAffine2::from_scale_angle_translation(size, 0., visible.start + size / 2.);
+	let resolution = (size * footprint.scale()).ceil().as_uvec2().max(UVec2::ONE);
+	Some((transform, resolution))
+}
+
+fn pending_auto_raster<T>(_content: &T, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> Item<Raster<CPU>> {
+	empty_raster()
+}
+
 #[node_macro::node(transient, inject_scope)]
 fn editor_api(_: impl Ctx, #[scope("editor-api")] editor_api: Item<Arc<PlatformEditorApi>>) -> Item<Arc<PlatformEditorApi>> {
 	editor_api
@@ -361,6 +417,38 @@ fn missing_resource(_: impl Ctx, id: Item<ResourceId>) -> Result<Item<Resource>,
 	Err((Item::new_from_element(Resource::empty()), MissingResourceError(id.into_element())))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResolveResourceError {
+	#[error("Resource {0} is missing")]
+	Missing(ResourceId),
+	#[error("Resource {0} was not found")]
+	NotFound(ResourceHash),
+}
+
+/// Loads the resource a document refers to by ID, inserted by the compiler where a resource is expected.
+#[node_macro::node(transient, adapter(conversion), placeholder = pending_resolved_resource)]
+async fn resolve_resource(
+	_: impl Ctx,
+	id: Item<ResourceId>,
+	#[scope("resources")] resources: Item<ResourceTable>,
+	#[scope(application_io::IDENTIFIER)] application_io: Item<Arc<PlatformApplicationIo>>,
+) -> Result<Item<Resource>, (Item<Resource>, ResolveResourceError)> {
+	let empty = || Item::new_from_element(Resource::empty());
+	let id = id.into_element();
+	let Some(hash) = resources.element().hash(id) else {
+		return Err((empty(), ResolveResourceError::Missing(id)));
+	};
+
+	match application_io.element().load_resource(hash).await {
+		Some(resource) => Ok(Item::new_from_element(resource)),
+		None => Err((empty(), ResolveResourceError::NotFound(hash))),
+	}
+}
+
+fn pending_resolved_resource(_id: &Item<ResourceId>, _resources: &Item<ResourceTable>, _application_io: &Item<Arc<PlatformApplicationIo>>) -> Item<Resource> {
+	Item::new_from_element(Resource::empty())
+}
+
 #[node_macro::node(transient, inject_scope)]
 fn wgpu_executor(_: impl Ctx, #[scope(application_io::IDENTIFIER)] application_io: Item<Arc<PlatformApplicationIo>>) -> Result<Item<::wgpu_executor::WgpuExecutor>, ::wgpu_executor::NoGpuError> {
 	application_io.element().gpu_executor().cloned().map(Item::new_from_element).ok_or(::wgpu_executor::NoGpuError)
@@ -388,6 +476,41 @@ mod tests {
 				if expected_red { "red" } else { "transparent" }
 			);
 		}
+	}
+
+	fn raster_covering(area_size: DVec2, offset: DVec2) -> List<Graphic> {
+		let raster = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(area_size, 0., offset));
+		List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(raster))))
+	}
+
+	fn half_scale_viewport() -> Footprint {
+		Footprint {
+			transform: DAffine2::from_scale(DVec2::splat(0.5)),
+			resolution: UVec2::splat(400),
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn the_visible_area_is_the_visible_part_of_the_content_at_the_viewport_density() {
+		let content = raster_covering(DVec2::new(500., 1000.), DVec2::ZERO);
+
+		let (transform, resolution) = visible_area(&content, &half_scale_viewport()).expect("the content is partly visible");
+
+		assert_eq!(transform, DAffine2::from_scale_angle_translation(DVec2::new(500., 800.), 0., DVec2::new(250., 400.)));
+		assert_eq!(resolution, UVec2::new(250, 400));
+	}
+
+	#[test]
+	fn content_outside_the_viewport_has_no_visible_area() {
+		let content = raster_covering(DVec2::splat(100.), DVec2::new(2000., 0.));
+
+		assert!(visible_area(&content, &half_scale_viewport()).is_none());
+	}
+
+	#[test]
+	fn empty_content_has_no_visible_area() {
+		assert!(visible_area(&List::new(), &half_scale_viewport()).is_none());
 	}
 
 	#[tokio::test]

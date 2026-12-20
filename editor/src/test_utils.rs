@@ -7,6 +7,7 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 use crate::messages::portfolio::document_locks::{DocumentLocks, LockFuture, MemoryLockManager, MemoryLocks};
 use crate::messages::portfolio::ingest::utility_types::{DataTransfer, IngestAction, TransferData};
+use crate::messages::portfolio::local_rooms::LocalRooms;
 use crate::messages::prelude::*;
 use crate::messages::tool::tool_messages::tool_prelude::Key;
 use crate::messages::tool::utility_types::ToolType;
@@ -21,6 +22,7 @@ use graph_craft::application_io::resource::HashMapResourceStorage;
 use graph_craft::application_io::{ApplicationIo, PlatformApplicationIo};
 use graphene_std::raster::color::Color;
 use graphene_std::uuid::NodeId;
+use peer_transport::MemoryRooms;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,14 +43,14 @@ impl EditorTestUtils {
 
 	/// An editor whose async work waits in the returned spawner until [`Self::run_queued_task`] runs it.
 	pub fn create_with_queued_tasks(document_store: Arc<MemoryStore>) -> (Self, QueuedSpawner) {
-		Self::create_window(document_store, Arc::new(MemoryLockManager::default().window()))
+		Self::create_window(document_store, Arc::new(MemoryLockManager::default().window()), Arc::new(MemoryRooms::default()))
 	}
 
-	/// One of several editor windows sharing `document_store` and the lock manager behind `locks`.
+	/// One of several editor windows sharing `document_store`, the lock manager behind `locks` and `rooms`.
 	/// Its async work waits in the returned spawner until [`Self::run_queued_task`] or [`Self::step_queued_task`] runs it.
-	pub fn create_window(document_store: Arc<dyn DocumentStore>, locks: Arc<dyn DocumentLocks>) -> (Self, QueuedSpawner) {
+	pub fn create_window(document_store: Arc<dyn DocumentStore>, locks: Arc<dyn DocumentLocks>, rooms: Arc<dyn LocalRooms>) -> (Self, QueuedSpawner) {
 		let spawner = QueuedSpawner::default();
-		let mut editor = Self::create_with(spawner.clone(), document_store, locks);
+		let mut editor = Self::create_with(spawner.clone(), document_store, locks, rooms);
 		while editor.run_queued_task(&spawner).is_some() {}
 		(editor, spawner)
 	}
@@ -64,10 +66,10 @@ impl EditorTestUtils {
 	}
 
 	fn create_with_store_and_spawner(document_store: Arc<dyn DocumentStore>, spawner: impl Spawn + Send + Sync + 'static) -> Self {
-		Self::create_with(spawner, document_store, Arc::new(MemoryLockManager::default().window()))
+		Self::create_with(spawner, document_store, Arc::new(MemoryLockManager::default().window()), Arc::new(MemoryRooms::default()))
 	}
 
-	fn create_with(spawner: impl Spawn + Send + Sync + 'static, document_store: Arc<dyn DocumentStore>, document_locks: Arc<dyn DocumentLocks>) -> Self {
+	fn create_with(spawner: impl Spawn + Send + Sync + 'static, document_store: Arc<dyn DocumentStore>, document_locks: Arc<dyn DocumentLocks>, rooms: Arc<dyn LocalRooms>) -> Self {
 		init_test_logger();
 		if !graphene_std::uuid::thread_uuids_seeded() {
 			graphene_std::uuid::seed_thread_uuids(0);
@@ -82,7 +84,8 @@ impl EditorTestUtils {
 					.with_environment(DEFAULT_ENVIRONMENT)
 					.with_resource_storage(Arc::new(HashMapResourceStorage::new()))
 					.with_document_store(document_store)
-					.with_document_locks(document_locks),
+					.with_document_locks(document_locks)
+					.with_local_rooms(rooms),
 			)
 			.with_runtime(RuntimeBuilder::new().with_wake(|| {}).with_application_io(gpu_application_io()))
 			.with_spawner(spawner)
@@ -95,23 +98,29 @@ impl EditorTestUtils {
 		editor
 	}
 
-	/// Runs the oldest queued task to completion and dispatches its result. Returns `None` when none was queued.
+	/// Runs the oldest runnable task until it finishes or waits. Returns `None` when none is runnable.
 	pub fn run_queued_task(&mut self, spawner: &QueuedSpawner) -> Option<Vec<FrontendMessage>> {
-		self.run_queued_task_at(spawner, 0)
+		let index = spawner.runnable().first().copied()?;
+		self.run_queued_task_at(spawner, index)
 	}
 
-	/// Runs the queued task at `index` to completion and dispatches its result. Returns `None` when there is no such task.
+	/// Runs the queued task at `index` until it finishes or waits. Returns `None` when there is none.
 	pub fn run_queued_task_at(&mut self, spawner: &QueuedSpawner, index: usize) -> Option<Vec<FrontendMessage>> {
-		let task = spawner.take(index)?;
-		futures::executor::block_on(task);
+		let mut queued = spawner.take(index)?;
+		if drive(&mut queued.task, &queued.woken).is_pending() {
+			spawner.put_back(index, queued);
+		}
 		Some(self.dispatch(Message::NoOp))
 	}
 
-	/// Polls the queued task at `index` once and dispatches its result if it finished. A task still pending stays queued at `index`.
+	/// Polls the queued task at `index` once and dispatches its result if it finished. A task still pending stays queued at `index`
+	/// and is runnable again once it is woken.
 	pub fn step_queued_task(&mut self, spawner: &QueuedSpawner, index: usize) -> Poll<Vec<FrontendMessage>> {
-		let Some(mut task) = spawner.take(index) else { return Poll::Pending };
-		if task.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
-			spawner.put_back(index, task);
+		let Some(mut queued) = spawner.take(index) else { return Poll::Pending };
+		queued.woken.0.store(false, Ordering::Relaxed);
+		let waker = Waker::from(queued.woken.clone());
+		if queued.task.as_mut().poll(&mut Context::from_waker(&waker)).is_pending() {
+			spawner.put_back(index, queued);
 			return Poll::Pending;
 		}
 		Poll::Ready(self.dispatch(Message::NoOp))
@@ -157,6 +166,18 @@ impl EditorTestUtils {
 		self.check_node_graph_errors();
 
 		Ok(instrumented)
+	}
+
+	pub async fn render_without_applying(&mut self) {
+		let portfolio = &mut self.portfolio_message_handler_mut();
+		let document_id = portfolio.active_document_id.unwrap();
+		let (executor, documents) = (&mut portfolio.executor, &mut portfolio.documents);
+		let document = documents.get_mut(&document_id).unwrap();
+		executor
+			.submit_current_node_graph_evaluation(document, document_id, UVec2::ONE, 1., Default::default(), DVec2::ZERO, None)
+			.unwrap();
+		self.runtime.update();
+		self.runtime.run().await;
 	}
 
 	fn check_node_graph_errors(&self) {
@@ -662,17 +683,46 @@ pub fn capture_logged_errors<T>(operation: impl FnOnce() -> T) -> (T, Vec<String
 	(result, errors)
 }
 
+/// Runs each task as it is spawned, dropping one that waits on something outside it.
 struct BlockingSpawner;
 impl Spawn for BlockingSpawner {
-	fn spawn(&self, task: Task) {
-		futures::executor::block_on(task);
+	fn spawn(&self, mut task: Task) {
+		let _ = drive(&mut task, &Arc::new(WakeFlag(AtomicBool::new(true))));
+	}
+}
+
+/// Polls `task` for as long as it wakes itself.
+fn drive(task: &mut Task, woken: &Arc<WakeFlag>) -> Poll<()> {
+	let waker = Waker::from(woken.clone());
+	loop {
+		woken.0.store(false, Ordering::Relaxed);
+		if task.as_mut().poll(&mut Context::from_waker(&waker)).is_ready() {
+			return Poll::Ready(());
+		}
+		if !woken.0.load(Ordering::Relaxed) {
+			return Poll::Pending;
+		}
 	}
 }
 
 /// Holds spawned tasks until the test runs them, so tests can interleave async completions with other messages.
 #[derive(Clone, Default)]
 pub struct QueuedSpawner {
-	tasks: Arc<std::sync::Mutex<std::collections::VecDeque<Task>>>,
+	tasks: Arc<std::sync::Mutex<std::collections::VecDeque<QueuedTask>>>,
+}
+
+struct QueuedTask {
+	task: Task,
+	woken: Arc<WakeFlag>,
+}
+
+/// Set when a stepped task is woken, so it is polled again only once it can make progress.
+struct WakeFlag(AtomicBool);
+
+impl std::task::Wake for WakeFlag {
+	fn wake(self: Arc<Self>) {
+		self.0.store(true, Ordering::Relaxed);
+	}
 }
 
 impl QueuedSpawner {
@@ -680,12 +730,18 @@ impl QueuedSpawner {
 		self.tasks.lock().unwrap().len()
 	}
 
-	fn take(&self, index: usize) -> Option<Task> {
+	/// The indices of the queued tasks that were woken since they were last polled.
+	pub fn runnable(&self) -> Vec<usize> {
+		let tasks = self.tasks.lock().unwrap();
+		(0..tasks.len()).filter(|&index| tasks[index].woken.0.load(Ordering::Relaxed)).collect()
+	}
+
+	fn take(&self, index: usize) -> Option<QueuedTask> {
 		self.tasks.lock().unwrap().remove(index)
 	}
 
-	fn put_back(&self, index: usize, task: Task) {
-		self.tasks.lock().unwrap().insert(index, task);
+	fn put_back(&self, index: usize, queued: QueuedTask) {
+		self.tasks.lock().unwrap().insert(index, queued);
 	}
 }
 
@@ -707,10 +763,31 @@ impl DocumentStore for SteppedStore {
 		})
 	}
 
+	fn open_existing(&self, key: DocumentKey) -> StoreFuture<'_, Option<AnyContainer>> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.open_existing(key).await
+		})
+	}
+
+	fn begin_removal(&self, key: DocumentKey) -> StoreFuture<'_, ()> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.begin_removal(key).await
+		})
+	}
+
 	fn remove(&self, key: DocumentKey) -> StoreFuture<'_, ()> {
 		Box::pin(async move {
 			YieldOnce::default().await;
 			self.0.remove(key).await
+		})
+	}
+
+	fn list_removing(&self) -> StoreFuture<'_, Vec<DocumentKey>> {
+		Box::pin(async move {
+			YieldOnce::default().await;
+			self.0.list_removing().await
 		})
 	}
 }
@@ -727,6 +804,14 @@ impl DocumentLocks for SteppedLocks {
 		})
 	}
 
+	fn claim_when_free(&self, document_id: DocumentId) -> LockFuture<bool> {
+		let claim = self.0.claim_when_free(document_id);
+		Box::pin(async move {
+			YieldOnce::default().await;
+			claim.await
+		})
+	}
+
 	fn release(&self, document_id: DocumentId) {
 		self.0.release(document_id);
 	}
@@ -737,6 +822,10 @@ impl DocumentLocks for SteppedLocks {
 
 	fn other_tabs_open(&self) -> LockFuture<bool> {
 		self.0.other_tabs_open()
+	}
+
+	fn abandon_claim(&self, document_id: DocumentId) {
+		self.0.abandon_claim(document_id);
 	}
 }
 
@@ -760,7 +849,8 @@ impl Future for YieldOnce {
 
 impl Spawn for QueuedSpawner {
 	fn spawn(&self, task: Task) {
-		self.tasks.lock().unwrap().push_back(task);
+		let woken = Arc::new(WakeFlag(AtomicBool::new(true)));
+		self.tasks.lock().unwrap().push_back(QueuedTask { task, woken });
 	}
 }
 

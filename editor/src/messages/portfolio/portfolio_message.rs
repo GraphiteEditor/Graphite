@@ -76,12 +76,32 @@ pub enum PortfolioMessage {
 		document_ids: Option<Vec<DocumentId>>,
 		held: Vec<DocumentId>,
 	},
-	OpenDocumentCopy {
-		source: DocumentId,
-		document_name: String,
+	/// Another tab let go of `document_id`. It is `available` when this tab took it over and it is still stored.
+	HeldDocumentFreed {
+		document_id: DocumentId,
+		available: bool,
 	},
-	JoinStoredSession {
-		source: DocumentId,
+	/// Another window opened, closed or moved a tab, or joined.
+	TabsArrived,
+	/// The window writing `document_id` never answered its join, so it waits as a tab again.
+	GuestJoinFailed {
+		document_id: DocumentId,
+	},
+	GuestStorageOpened {
+		document_id: DocumentId,
+		#[serde(skip, default)]
+		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
+		container: Option<AnyContainer>,
+		#[serde(skip, default)]
+		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
+		gdd: Option<Box<document_format::GddV1>>,
+	},
+	TakeoverContainerOpened {
+		document_id: DocumentId,
+		#[serde(skip, default)]
+		#[derivative(Debug = "ignore", PartialEq = "ignore", Clone(clone_with = "clone_to_none"))]
+		container: Option<AnyContainer>,
+		stale_files: Vec<String>,
 	},
 	CollectResources,
 	StoredDocumentLoaded {
@@ -95,6 +115,7 @@ pub enum PortfolioMessage {
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore")]
 		declarations: document_graph_storage::Declarations,
+		saved_state: Option<String>,
 	},
 	NewDocumentWithName {
 		name: String,

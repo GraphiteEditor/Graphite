@@ -8,6 +8,7 @@ use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayProvider;
 use crate::messages::prelude::*;
 use crate::messages::tool::common_functionality::edit_target::EditTarget;
+use crate::messages::tool::guide_drag::guide_drag_message_handler::{GUIDE_DRAG_OVERLAY_PROVIDER, GuideDragMessageContext};
 use crate::messages::tool::transform_layer::transform_layer_message_handler::TransformLayerMessageContext;
 use crate::messages::tool::utility_types::{HintData, ToolType};
 use crate::node_graph_executor::NodeGraphExecutor;
@@ -32,6 +33,7 @@ pub struct ToolMessageContext<'a> {
 pub struct ToolMessageHandler {
 	pub tool_state: ToolFsmState,
 	pub transform_layer_handler: TransformLayerMessageHandler,
+	pub guide_drag_handler: GuideDragMessageHandler,
 	pub shape_editor: ShapeState,
 	pub snap_session: SnapSession,
 	/// Whether the snapping session is being sent a tick on every animation frame, which it only asks for while the pointer rests on something it could wake.
@@ -66,6 +68,22 @@ impl ToolMessageHandler {
 					viewport,
 				};
 				self.transform_layer_handler.process_message(message, responses, context);
+
+				self.keep_snapping_ticks_as_wanted(responses);
+			}
+			ToolMessage::GuideDrag(message) => {
+				let active_tool = self.tool_state.tool_data.active_tool();
+				let context = GuideDragMessageContext {
+					document,
+					document_id,
+					input,
+					viewport,
+					tool_at_rest: self.tool_at_rest(),
+					tool_grabs_guides: active_tool.grabs_guides(),
+					tool_handle_under_pointer: active_tool.handle_under_pointer(),
+					snap_session: &mut self.snap_session,
+				};
+				self.guide_drag_handler.process_message(message, responses, context);
 
 				self.keep_snapping_ticks_as_wanted(responses);
 			}
@@ -210,6 +228,10 @@ impl ToolMessageHandler {
 					send: Box::new(TransformLayerMessage::SelectionChanged.into()),
 				});
 
+				// The new tool may pick up guides differently, so what a press would pick up is found again
+				follow_guide_drag(true, responses);
+				responses.add(GuideDragMessage::Refresh);
+
 				// Send the SelectionChanged message to the active tool, this will ensure the selection is updated
 				responses.add(EventMessage::SelectionChanged);
 
@@ -232,6 +254,8 @@ impl ToolMessageHandler {
 
 				responses.add(OverlaysMessage::RemoveProvider { provider: ARTBOARD_OVERLAY_PROVIDER });
 				responses.add(OverlaysMessage::RemoveProvider { provider: SNAPPING_OVERLAY_PROVIDER });
+				responses.add(GuideDragMessage::Abort);
+				follow_guide_drag(false, responses);
 
 				HintData::clear_layout(responses);
 				responses.add(FrontendMessage::UpdateMouseCursor { cursor: Default::default() });
@@ -288,6 +312,7 @@ impl ToolMessageHandler {
 
 				responses.add(OverlaysMessage::AddProvider { provider: ARTBOARD_OVERLAY_PROVIDER });
 				responses.add(OverlaysMessage::AddProvider { provider: SNAPPING_OVERLAY_PROVIDER });
+				follow_guide_drag(true, responses);
 			}
 			ToolMessage::DrawSnappingOverlays { mut context } => self.snap_session.draw_overlays(document, &mut context),
 			ToolMessage::SnappingTick => {
@@ -306,7 +331,7 @@ impl ToolMessageHandler {
 				tool_data.send_layout(responses, LayoutTarget::ToolShelf, preferences.brush_tool);
 			}
 			ToolMessage::OpenContextMenu => {
-				if !self.context_menu_available() {
+				if !self.tool_at_rest() {
 					return;
 				}
 
@@ -432,9 +457,16 @@ impl ToolMessageHandler {
 								responses.add(NodeGraphMessage::UpdateHints);
 							} else if self.transform_layer_handler.is_transforming() {
 								self.transform_layer_handler.hints(responses);
+							} else if self.guide_drag_handler.is_dragging() {
+								self.guide_drag_handler.hints(responses);
 							} else {
 								tool.process_message(ToolMessage::UpdateHints, responses, &mut data)
 							}
+						} else if let ToolMessage::UpdateCursor = tool_message
+							&& let Some(cursor) = self.guide_drag_handler.cursor(data.document, viewport)
+						{
+							// A guide that's hovered or dragged shows its own cursor in place of the tool's
+							responses.add(FrontendMessage::UpdateMouseCursor { cursor });
 						} else {
 							tool.process_message(tool_message, responses, &mut data);
 						}
@@ -446,8 +478,8 @@ impl ToolMessageHandler {
 		}
 	}
 
-	/// Whether a right-click in the viewport opens the active tool's context menu, which waits until the tool and any transform are at rest.
-	fn context_menu_available(&self) -> bool {
+	/// Whether the active tool and any transform are at rest, so a right-click opens the tool's context menu and a press may go to a guide or the rulers.
+	fn tool_at_rest(&self) -> bool {
 		self.tool_is_active && !self.transform_layer_handler.is_transforming() && self.tool_state.tool_data.active_tool().context_menu_available()
 	}
 
@@ -476,6 +508,11 @@ impl MessageHandler<ToolMessage, ToolMessageContext<'_>> for ToolMessageHandler 
 	}
 
 	fn actions(&self) -> ActionList {
+		// A guide drag takes every press and key it uses, so none of them reach the tool or its shortcuts partway through
+		if self.guide_drag_handler.is_dragging() {
+			return self.guide_drag_handler.actions();
+		}
+
 		let mut list = actions!(ToolMessageDiscriminant;
 			ActivateToolSelect,
 			ActivateToolArtboard,
@@ -500,13 +537,33 @@ impl MessageHandler<ToolMessage, ToolMessageContext<'_>> for ToolMessageHandler 
 			ResetColors,
 			SwapColors,
 		);
-		if self.context_menu_available() {
+		if self.tool_at_rest() {
 			list.extend(actions!(ToolMessageDiscriminant; OpenContextMenu));
 		}
 		list.extend(self.tool_state.tool_data.active_tool().actions());
 		list.extend(self.transform_layer_handler.actions());
+		list.extend(self.guide_drag_handler.actions());
 
 		list
+	}
+}
+
+/// Starts or stops the guide drag following the pointer and keys, stopping for anything that aborts the tools, and drawing what it drags.
+fn follow_guide_drag(follow: bool, responses: &mut VecDeque<Message>) {
+	for (on, send) in [(EventMessage::InputChanged, GuideDragMessage::Hover), (EventMessage::ToolAbort, GuideDragMessage::Abort)] {
+		let send = Box::new(send.into());
+		if follow {
+			responses.add(BroadcastMessage::SubscribeEvent { on, send });
+		} else {
+			responses.add(BroadcastMessage::UnsubscribeEvent { on, send });
+		}
+	}
+
+	let provider = GUIDE_DRAG_OVERLAY_PROVIDER;
+	if follow {
+		responses.add(OverlaysMessage::AddProvider { provider });
+	} else {
+		responses.add(OverlaysMessage::RemoveProvider { provider });
 	}
 }
 
@@ -548,7 +605,7 @@ impl ToolMessageHandler {
 	pub fn actions_with_preferences(&self, preferences: &PreferencesMessageHandler) -> ActionList {
 		let mut list = self.actions();
 
-		if preferences.brush_tool {
+		if preferences.brush_tool && !self.guide_drag_handler.is_dragging() {
 			list.extend(actions!(ToolMessageDiscriminant;
 				ActivateToolBrush,
 			));

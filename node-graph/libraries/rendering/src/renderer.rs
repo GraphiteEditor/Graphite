@@ -8694,6 +8694,7 @@ mod tests {
 				_: Option<graphic_types::resampling::EffectFrame>,
 				_: Option<(&wgpu::Texture, kurbo::Affine)>,
 				_: Option<graphic_types::effects::EffectCapture>,
+				_: Option<&crate::vello_scene_builder::CoarseRender>,
 				_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 				_: &mut dyn FnMut(&mut VelloSceneBuilder),
 			) -> Vec<(wgpu::Texture, BlendMode)> {
@@ -8899,6 +8900,7 @@ mod tests {
 			_: Option<graphic_types::resampling::EffectFrame>,
 			_: Option<(&wgpu::Texture, kurbo::Affine)>,
 			_: Option<graphic_types::effects::EffectCapture>,
+			_: Option<&crate::vello_scene_builder::CoarseRender>,
 			_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 			_: &mut dyn FnMut(&mut VelloSceneBuilder),
 		) -> Vec<(wgpu::Texture, BlendMode)> {
@@ -9019,6 +9021,7 @@ mod tests {
 			_: Option<graphic_types::resampling::EffectFrame>,
 			_: Option<(&wgpu::Texture, kurbo::Affine)>,
 			_: Option<graphic_types::effects::EffectCapture>,
+			_: Option<&crate::vello_scene_builder::CoarseRender>,
 			_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 			_: &mut dyn FnMut(&mut VelloSceneBuilder),
 		) -> Vec<(wgpu::Texture, BlendMode)> {
@@ -9128,6 +9131,7 @@ mod tests {
 				frame: Option<graphic_types::resampling::EffectFrame>,
 				_: Option<(&wgpu::Texture, kurbo::Affine)>,
 				_: Option<graphic_types::effects::EffectCapture>,
+				_: Option<&crate::vello_scene_builder::CoarseRender>,
 				_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 				_: &mut dyn FnMut(&mut VelloSceneBuilder),
 			) -> Vec<(wgpu::Texture, BlendMode)> {
@@ -11375,6 +11379,7 @@ mod tests {
 				_: Option<graphic_types::resampling::EffectFrame>,
 				_: Option<(&wgpu::Texture, kurbo::Affine)>,
 				_: Option<graphic_types::effects::EffectCapture>,
+				_: Option<&crate::vello_scene_builder::CoarseRender>,
 				_: &mut dyn FnMut(usize, &mut VelloSceneBuilder),
 				draw: &mut dyn FnMut(&mut VelloSceneBuilder),
 			) -> Vec<(wgpu::Texture, BlendMode)> {

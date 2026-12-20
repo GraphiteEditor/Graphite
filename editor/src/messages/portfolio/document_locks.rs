@@ -1,12 +1,13 @@
-//! Editor windows of one origin share the document store, so a document may be open in only one of them. A second
-//! window would write the same container and rejoin its session as the same peer. A window holds a lock for each
-//! open document, and they release when the window goes away.
+//! Editor windows of one origin share the document store, so only one of them may write a document. A second writer
+//! would write the same container and rejoin its session as the same peer. A window holds a lock for each document it
+//! writes, and they release when the window goes away. Other windows wait for the lock to take the document over.
 
 use super::document::utility_types::misc::DocumentId;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
 #[cfg(not(target_family = "wasm"))]
 pub type LockFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -17,6 +18,10 @@ pub type LockFuture<T> = Pin<Box<dyn Future<Output = T> + 'static>>;
 pub trait DocumentLocks: Send + Sync {
 	/// Takes the lock on `document_id` unless another window holds it, returning whether this window holds it.
 	fn claim(&self, document_id: DocumentId) -> LockFuture<bool>;
+	/// Waits until no other window holds `document_id` and takes its lock, returning whether this window holds it.
+	fn claim_when_free(&self, document_id: DocumentId) -> LockFuture<bool>;
+	/// Stops waiting for `document_id`.
+	fn abandon_claim(&self, document_id: DocumentId);
 	/// Lets other windows claim `document_id`.
 	fn release(&self, document_id: DocumentId);
 	/// Marks this window as open until it goes away.
@@ -43,7 +48,35 @@ pub struct MemoryLockManager {
 struct MemoryLockState {
 	next_window: u64,
 	holders: HashMap<DocumentId, u64>,
+	/// Waiting claims of each document as `(window, claim, waker)`, granted in order like Web Locks.
+	waiting: HashMap<DocumentId, VecDeque<(u64, u64, Waker)>>,
+	/// Waiting claims granted the lock but not polled since.
+	granted: HashSet<u64>,
+	next_claim: u64,
 	open_windows: HashSet<u64>,
+}
+
+impl MemoryLockState {
+	/// Frees the locks `window` holds that `released` selects and grants each to the window waiting longest for it,
+	/// returning the wakers of the windows granted one.
+	fn release_where(&mut self, window: u64, mut released: impl FnMut(DocumentId) -> bool) -> Vec<Waker> {
+		let freed = self
+			.holders
+			.iter()
+			.filter(|&(&document_id, &holder)| holder == window && released(document_id))
+			.map(|(&document_id, _)| document_id)
+			.collect::<Vec<_>>();
+		freed
+			.into_iter()
+			.filter_map(|document_id| {
+				self.holders.remove(&document_id);
+				let (next, claim, waker) = self.waiting.get_mut(&document_id)?.pop_front()?;
+				self.holders.insert(document_id, next);
+				self.granted.insert(claim);
+				Some(waker)
+			})
+			.collect()
+	}
 }
 
 impl MemoryLockManager {
@@ -86,11 +119,24 @@ impl DocumentLocks for MemoryLocks {
 		Box::pin(async move { *manager.lock().holders.entry(document_id).or_insert(window) == window })
 	}
 
-	fn release(&self, document_id: DocumentId) {
-		let mut state = self.manager.lock();
-		if state.holders.get(&document_id) == Some(&self.window) {
-			state.holders.remove(&document_id);
+	fn claim_when_free(&self, document_id: DocumentId) -> LockFuture<bool> {
+		Box::pin(WaitingClaim {
+			manager: self.manager.clone(),
+			window: self.window,
+			document_id,
+			claim: None,
+		})
+	}
+
+	fn abandon_claim(&self, document_id: DocumentId) {
+		if let Some(queue) = self.manager.lock().waiting.get_mut(&document_id) {
+			queue.retain(|&(waiting, _, _)| waiting != self.window);
 		}
+	}
+
+	fn release(&self, document_id: DocumentId) {
+		let waiting = self.manager.lock().release_where(self.window, |released| released == document_id);
+		waiting.into_iter().for_each(Waker::wake);
 	}
 
 	fn hold_tab(&self) -> LockFuture<()> {
@@ -106,16 +152,80 @@ impl DocumentLocks for MemoryLocks {
 	}
 }
 
+/// A claim waiting in line for a lock. Dropping it leaves the line, and gives the lock back if it was granted meanwhile.
+struct WaitingClaim {
+	manager: MemoryLockManager,
+	window: u64,
+	document_id: DocumentId,
+	claim: Option<u64>,
+}
+
+impl Future for WaitingClaim {
+	type Output = bool;
+
+	fn poll(mut self: Pin<&mut Self>, context: &mut std::task::Context<'_>) -> Poll<bool> {
+		let manager = self.manager.clone();
+		let mut state = manager.lock();
+		if let Some(claim) = self.claim
+			&& state.granted.remove(&claim)
+		{
+			self.claim = None;
+			return Poll::Ready(true);
+		}
+		if self.claim.is_none() && *state.holders.entry(self.document_id).or_insert(self.window) == self.window {
+			return Poll::Ready(true);
+		}
+
+		match self.claim {
+			// Gone from the line without a grant means abandoned, so it waits for good
+			Some(claim) => {
+				let queued = state.waiting.get_mut(&self.document_id).and_then(|queue| queue.iter_mut().find(|(_, waiting, _)| *waiting == claim));
+				if let Some((_, _, waker)) = queued {
+					waker.clone_from(context.waker());
+				}
+			}
+			None => {
+				state.next_claim += 1;
+				let claim = state.next_claim;
+				state.waiting.entry(self.document_id).or_default().push_back((self.window, claim, context.waker().clone()));
+				self.claim = Some(claim);
+			}
+		}
+		Poll::Pending
+	}
+}
+
+impl Drop for WaitingClaim {
+	fn drop(&mut self) {
+		let Some(claim) = self.claim else { return };
+		let waiting = {
+			let mut state = self.manager.lock();
+			if let Some(queue) = state.waiting.get_mut(&self.document_id) {
+				queue.retain(|(_, waiting, _)| *waiting != claim);
+			}
+			match state.granted.remove(&claim) {
+				true => state.release_where(self.window, |released| released == self.document_id),
+				false => Vec::new(),
+			}
+		};
+		waiting.into_iter().for_each(Waker::wake);
+	}
+}
+
 impl Drop for MemoryLocks {
 	fn drop(&mut self) {
-		let mut state = self.manager.lock();
-		state.holders.retain(|_, holder| *holder != self.window);
-		state.open_windows.remove(&self.window);
+		let waiting = {
+			let mut state = self.manager.lock();
+			state.open_windows.remove(&self.window);
+			state.waiting.values_mut().for_each(|queue| queue.retain(|(waiting, _, _)| *waiting != self.window));
+			state.release_where(self.window, |_| true)
+		};
+		waiting.into_iter().for_each(Waker::wake);
 	}
 }
 
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
-mod browser {
+pub(crate) mod browser {
 	use super::{DocumentId, DocumentLocks, LockFuture};
 	use futures::future::Either;
 	use js_sys::Function;
@@ -123,12 +233,13 @@ mod browser {
 	use std::collections::HashMap;
 	use wasm_bindgen::JsCast;
 	use wasm_bindgen::prelude::*;
-	use web_sys::{LockInfo, LockManager, LockManagerSnapshot, LockMode, LockOptions};
+	use web_sys::{AbortController, LockInfo, LockManager, LockManagerSnapshot, LockMode, LockOptions};
 
 	const TAB_LOCK: &str = "graphite-open-tab";
 
 	thread_local! {
 		static HELD: RefCell<HashMap<DocumentId, Function>> = RefCell::default();
+		static WAITING: RefCell<HashMap<DocumentId, AbortController>> = RefCell::default();
 	}
 
 	/// Web Locks, which the browser releases when the tab goes away.
@@ -136,7 +247,17 @@ mod browser {
 
 	impl DocumentLocks for BrowserLocks {
 		fn claim(&self, document_id: DocumentId) -> LockFuture<bool> {
-			Box::pin(claim(document_id))
+			Box::pin(claim(document_id, true))
+		}
+
+		fn claim_when_free(&self, document_id: DocumentId) -> LockFuture<bool> {
+			Box::pin(claim(document_id, false))
+		}
+
+		fn abandon_claim(&self, document_id: DocumentId) {
+			if let Some(controller) = WAITING.with_borrow_mut(|waiting| waiting.remove(&document_id)) {
+				controller.abort();
+			}
 		}
 
 		fn release(&self, document_id: DocumentId) {
@@ -152,13 +273,13 @@ mod browser {
 		}
 	}
 
-	fn lock_manager() -> Option<LockManager> {
+	pub(crate) fn lock_manager() -> Option<LockManager> {
 		let navigator = web_sys::window()?.navigator();
 		js_sys::Reflect::has(&navigator, &JsValue::from_str("locks")).unwrap_or(false).then(|| navigator.locks())
 	}
 
 	/// Requests a lock, returning the function that releases it once granted.
-	async fn request(locks: &LockManager, name: &str, options: &LockOptions) -> Option<Function> {
+	pub(crate) async fn request(locks: &LockManager, name: &str, options: &LockOptions) -> Option<Function> {
 		let (sender, receiver) = futures::channel::oneshot::channel();
 		let callback = Closure::once_into_js(move |lock: JsValue| {
 			if lock.is_null() {
@@ -168,7 +289,10 @@ mod browser {
 			// A granted lock is held until the returned promise settles
 			let mut release = None;
 			let held = js_sys::Promise::new(&mut |resolve, _| release = Some(resolve));
-			let _ = sender.send(release);
+			// Nobody waits for a lock granted after its request was dropped, so it goes back at once
+			if let Err(Some(release)) = sender.send(release) {
+				let _ = release.call0(&JsValue::UNDEFINED);
+			}
 			held
 		});
 		let request = wasm_bindgen_futures::JsFuture::from(locks.request_with_options(name, options, callback.unchecked_ref()));
@@ -181,16 +305,20 @@ mod browser {
 	}
 
 	/// A browser without Web Locks cannot tell whether another tab holds the document, so this tab holds it.
-	async fn claim(document_id: DocumentId) -> bool {
+	async fn claim(document_id: DocumentId, if_available: bool) -> bool {
 		if HELD.with_borrow(|held| held.contains_key(&document_id)) {
 			return true;
 		}
 		let Some(locks) = lock_manager() else { return true };
 		let options = LockOptions::new();
-		options.set_if_available(true);
-		let Some(release) = request(&locks, &format!("graphite-document-{:016x}", document_id.0), &options).await else {
-			return false;
-		};
+		options.set_if_available(if_available);
+		if !if_available && let Ok(controller) = AbortController::new() {
+			options.set_signal(&controller.signal());
+			WAITING.with_borrow_mut(|waiting| waiting.insert(document_id, controller));
+		}
+		let granted = request(&locks, &document_lock_name(document_id), &options).await;
+		WAITING.with_borrow_mut(|waiting| waiting.remove(&document_id));
+		let Some(release) = granted else { return false };
 		HELD.with_borrow_mut(|held| held.insert(document_id, release));
 		true
 	}
@@ -215,6 +343,10 @@ mod browser {
 		let Some(held) = snapshot.get_held() else { return true };
 		held.iter().filter(|lock| lock.unchecked_ref::<LockInfo>().get_name().as_deref() == Some(TAB_LOCK)).count() > 1
 	}
+
+	fn document_lock_name(document_id: DocumentId) -> String {
+		format!("graphite-document-{:016x}", document_id.0)
+	}
 }
 
 #[cfg(test)]
@@ -234,6 +366,61 @@ mod tests {
 
 		drop(first);
 		assert!(futures::executor::block_on(second.claim(document)));
+	}
+
+	#[test]
+	fn a_waiting_claim_is_granted_once_the_holder_goes_away() {
+		let manager = MemoryLockManager::default();
+		let first = manager.window();
+		let second = manager.window();
+		let document = DocumentId(1);
+		assert!(futures::executor::block_on(first.claim(document)));
+
+		let mut waiting = second.claim_when_free(document);
+		let mut context = std::task::Context::from_waker(Waker::noop());
+		assert!(waiting.as_mut().poll(&mut context).is_pending());
+
+		drop(first);
+		assert_eq!(waiting.as_mut().poll(&mut context), Poll::Ready(true));
+		assert_eq!(manager.holders().get(&document), Some(&second.window_id()));
+	}
+
+	#[test]
+	fn a_released_lock_goes_to_the_window_waiting_longest() {
+		let manager = MemoryLockManager::default();
+		let (holder, first, second) = (manager.window(), manager.window(), manager.window());
+		let document = DocumentId(1);
+		assert!(futures::executor::block_on(holder.claim(document)));
+
+		let mut context = std::task::Context::from_waker(Waker::noop());
+		let mut second_waiting = second.claim_when_free(document);
+		let mut first_waiting = first.claim_when_free(document);
+		assert!(first_waiting.as_mut().poll(&mut context).is_pending());
+		assert!(second_waiting.as_mut().poll(&mut context).is_pending());
+
+		holder.release(document);
+		assert!(!futures::executor::block_on(manager.window().claim(document)), "a claim cut in ahead of the waiting windows");
+		assert_eq!(manager.holders().get(&document), Some(&first.window_id()));
+		assert!(second_waiting.as_mut().poll(&mut context).is_pending());
+	}
+
+	#[test]
+	fn a_dropped_claim_leaves_the_line_and_gives_back_a_lock_granted_meanwhile() {
+		let manager = MemoryLockManager::default();
+		let (holder, first, second) = (manager.window(), manager.window(), manager.window());
+		let document = DocumentId(1);
+		assert!(futures::executor::block_on(holder.claim(document)));
+
+		let mut context = std::task::Context::from_waker(Waker::noop());
+		let mut first_waiting = first.claim_when_free(document);
+		let mut second_waiting = second.claim_when_free(document);
+		assert!(first_waiting.as_mut().poll(&mut context).is_pending());
+		assert!(second_waiting.as_mut().poll(&mut context).is_pending());
+
+		holder.release(document);
+		drop(first_waiting);
+		assert_eq!(second_waiting.as_mut().poll(&mut context), Poll::Ready(true));
+		assert_eq!(manager.holders().get(&document), Some(&second.window_id()));
 	}
 
 	#[test]

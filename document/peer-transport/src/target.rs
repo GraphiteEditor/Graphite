@@ -33,6 +33,10 @@ pub trait SyncTarget {
 		Ok(false)
 	}
 
+	/// The Lamport counter this peer's next op continues from.
+	fn clock_counter(&self) -> u64;
+	/// Raise the Lamport counter to at least `counter`, so later ops outrank everything it covers.
+	fn observe_clock(&mut self, counter: u64);
 	/// Replace all state with the given retired state.
 	fn load(&mut self, registry: Registry, history: Vec<Delta>, head: Option<Rev>) -> Result<(), TargetError>;
 	/// Must be idempotent on structural ops, since a sync may already reflect a buffered op. Returns the ops whose
@@ -116,6 +120,14 @@ impl SyncTarget for Session {
 
 	fn deltas_unknown_to(&mut self, known: &[Rev]) -> Vec<Delta> {
 		Session::deltas_unknown_to(self, known.iter().copied())
+	}
+
+	fn clock_counter(&self) -> u64 {
+		Session::clock_counter(self)
+	}
+
+	fn observe_clock(&mut self, counter: u64) {
+		self.restore_clock_counter(counter);
 	}
 
 	fn load(&mut self, registry: Registry, history: Vec<Delta>, head: Option<Rev>) -> Result<(), TargetError> {

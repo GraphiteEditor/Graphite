@@ -103,6 +103,8 @@ impl ToolEditTarget for SplineTool {
 	}
 }
 
+impl ToolGuideGrabbing for SplineTool {}
+
 impl ToolContextMenu for SplineTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, SplineToolFsmState::Ready)

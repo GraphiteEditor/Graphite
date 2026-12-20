@@ -110,7 +110,7 @@ body > .page {
 					--button-padding: 24px;
 					--nav-font-size: 28px; // Keep up to date with `NAV_BUTTON_INITIAL_FONT_SIZE` in navbar.js
 
-					a {
+					> :is(a, button) {
 						font-family: "Bona Nova", Palatino, serif;
 						font-feature-settings: "lnum";
 						line-height: 1.25;
@@ -140,6 +140,13 @@ body > .page {
 							width: var(--height);
 							height: var(--height);
 						}
+					}
+
+					> button {
+						margin: 0;
+						background: none;
+						cursor: pointer;
+						anchor-name: --launch-button;
 					}
 
 					&.left img {
@@ -218,6 +225,69 @@ body > .page {
 					@media screen and (max-width: 350px) {
 						gap: 6px;
 						--nav-font-size: 8px;
+					}
+				}
+
+				.launch-popover {
+					box-sizing: border-box;
+					width: 380px;
+					max-width: calc(100vw - 2 * var(--page-edge-padding));
+					padding: 8px;
+					flex-direction: column;
+					gap: 8px;
+					color: var(--color-navy);
+					background-color: white;
+					border: var(--border-thickness) solid var(--color-crimson);
+
+					&:popover-open {
+						display: flex;
+					}
+
+					// Without anchor positioning, it stays centered in the window
+					@supports (position-area: bottom) {
+						position-anchor: --launch-button;
+						position-area: bottom span-left;
+						inset: auto;
+						margin: calc(-1 * var(--border-thickness)) 0 0;
+
+						// Erases the line between the button and the popover so they join as one shape
+						&::before {
+							content: "";
+							position: fixed;
+							top: calc(anchor(--launch-button bottom) - var(--border-thickness));
+							left: calc(anchor(--launch-button left) + var(--border-thickness));
+							right: calc(anchor(--launch-button right) + var(--border-thickness));
+							height: var(--border-thickness);
+							background: white;
+						}
+					}
+
+					a {
+						display: flex;
+						flex-direction: column;
+						padding: 12px 16px;
+						color: inherit;
+						background-color: var(--color-fog);
+						text-decoration: none;
+
+						&:hover {
+							background-color: var(--color-lemon);
+						}
+
+						&:focus-visible {
+							outline: var(--border-thickness) solid var(--color-crimson);
+							outline-offset: var(--border-thickness);
+						}
+
+						span:first-child {
+							font-size: calc(1rem * 4 / 3);
+							font-weight: 700;
+							line-height: 1.25;
+						}
+
+						span:last-child {
+							font-size: calc(1rem * 8 / 9);
+						}
 					}
 				}
 			}

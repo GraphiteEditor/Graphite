@@ -7,7 +7,7 @@ use graphic_types::{DisplaceMode, Effect, EffectOperation, Generator, Graphic, R
 use vector_types::{Gradient, GradientSpread};
 
 /// Smears the input graphics along a line, as if they moved while being captured.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Directional Blur", "Streak Blur"))]
 fn motion_blur<T>(
 	_: impl Ctx,
 	/// The content to smear.
@@ -40,7 +40,7 @@ fn motion_blur<T>(
 }
 
 /// Smears the input graphics along circles around a center, or along lines through it.
-#[node_macro::node(category("Raster: Filter"), version(2))]
+#[node_macro::node(category("Raster: Filter"), keywords("Zoom Blur", "Spin Blur", "Rotational Blur"), version(2))]
 fn radial_blur<T>(
 	_: impl Ctx,
 	/// The content to smear.
@@ -77,7 +77,7 @@ fn radial_blur<T>(
 }
 
 /// Turns the input graphics around the center of a circle, the most at the center and none at its edge.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Swirl", "Twist"))]
 fn twirl<T>(
 	_: impl Ctx,
 	/// The content to turn.
@@ -106,7 +106,7 @@ fn twirl<T>(
 }
 
 /// Squeezes the input graphics toward the center of a circle, or pushes them out from it.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Squeeze"))]
 fn pinch<T>(
 	_: impl Ctx,
 	/// The content to squeeze.
@@ -135,7 +135,7 @@ fn pinch<T>(
 }
 
 /// Bulges the input graphics out from the center of a circle, as if wrapped around a ball or an upright cylinder, or sinks them.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Lens Distortion", "Bulge", "Fisheye", "Cylindrical Wrap", "Spherical Wrap"))]
 fn spherize<T>(
 	_: impl Ctx,
 	/// The content to bulge.
@@ -169,7 +169,7 @@ fn spherize<T>(
 }
 
 /// Wraps the input graphics within a square around its center, or unwraps them, clearing everything outside the square.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Polar to UV", "Tiny Planet", "Polar to Rectangular", "Rectangular to Polar"))]
 fn polar_coordinates<T>(
 	_: impl Ctx,
 	/// The content to wrap.
@@ -242,7 +242,7 @@ fn warp<T>(
 }
 
 /// Moves the input graphics by crossing ripples, like the surface of a pond.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Wave"))]
 fn ripple<T>(
 	_: impl Ctx,
 	/// The content to ripple.
@@ -277,7 +277,7 @@ fn ripple<T>(
 }
 
 /// Moves the input graphics across by undulations down them, and down by undulations across them, summed over generators of random wavelengths, amplitudes, and phases.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Ripple"))]
 #[allow(clippy::too_many_arguments)]
 fn wave<T>(
 	_: impl Ctx,
@@ -355,7 +355,7 @@ fn wave<T>(
 /// Moves each point of the input graphics by how light a map is there. Middle gray (level 128 of 255) moves nothing, and the maps' transparent areas count as middle gray.
 ///
 /// In Angle mode, lighter areas of the Displacement map move the content along the angle, and darker areas move it the opposite way. In X and Y mode, lighter areas of the X Displacement map move it right and those of the Y Displacement map move it down, while darker areas move it left or up. These directions follow the content's own axes, turning with it.
-#[node_macro::node(category("Raster: Filter"), inspector("displace_inspector"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Distort", "Displacement Map", "Liquify"), inspector("displace_inspector"))]
 #[allow(clippy::too_many_arguments)]
 fn displace<T>(
 	_: impl Ctx,
@@ -424,7 +424,7 @@ fn displace<T>(
 }
 
 /// Breaks the input graphics into a grid of square cells, each filled with the average color of the content within it.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Mosaic"))]
 fn pixelate<T>(
 	_: impl Ctx,
 	/// The content to break into cells.
@@ -453,7 +453,7 @@ fn pixelate<T>(
 }
 
 /// Prints each color channel of the input graphics as dots of ink on a white ground, each channel on its own turned screen of dots, larger where the channel is darker.
-#[node_macro::node(category("Raster: Filter"))]
+#[node_macro::node(category("Raster: Filter"), keywords("CMYK Dither", "Comic Book Dither"))]
 #[allow(clippy::too_many_arguments)]
 fn color_halftone<T>(
 	_: impl Ctx,

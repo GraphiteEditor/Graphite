@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use document_graph_storage::attr::session;
 use document_graph_storage::{InputMetadataEntry, NetworkMetadataEntry, NetworkReference, NodeMetadataEntry, NodeMetadataSource, Position, Value, from_value, to_value};
-use glam::IVec2;
+use glam::{DVec2, IVec2};
 use graph_craft::document::{NetworkLocation, NodeId, NodeNetwork};
 use graphene_std::vector::style::RenderMode;
 
@@ -17,19 +17,22 @@ use super::{
 	DocumentNodePersistentMetadata, DocumentNodeTransientMetadata, InputMetadata, InputPersistentMetadata, LayerPersistentMetadata, LayerPosition, NavigationMetadata, NodeNetworkInterface,
 	NodeNetworkMetadata, NodeNetworkPersistentMetadata, NodePersistentMetadata, NodePosition, NodeTypePersistentMetadata, PTZ, Previewing,
 };
+use crate::messages::portfolio::document::guides::utility_types::GuideSettings;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::network_definition_version;
 use crate::messages::portfolio::document::overlays::utility_types::OverlaysVisibilitySettings;
 use crate::messages::portfolio::document::utility_types::misc::SnappingState;
 use crate::messages::portfolio::document::utility_types::nodes::CollapsedLayers;
 
 /// Per-peer view settings persisted in `session.json` under `ui::doc::*` (viewport view, render mode,
-/// overlay/ruler visibility, snapping, collapsed layers). Not part of the registry/CRDT/history; see
+/// overlay/ruler/guide visibility, the origin of the rulers, snapping, collapsed layers). Not part of the registry/CRDT/history; see
 /// [`DocumentSettings::to_view_map`].
 pub struct DocumentSettings<'a> {
 	pub document_ptz: &'a PTZ,
 	pub render_mode: &'a RenderMode,
 	pub overlays_visibility: &'a OverlaysVisibilitySettings,
 	pub rulers_visible: bool,
+	pub ruler_origin: DVec2,
+	pub guide_settings: &'a GuideSettings,
 	pub snapping_state: &'a SnappingState,
 	pub collapsed: &'a CollapsedLayers,
 }
@@ -122,6 +125,8 @@ impl DocumentSettings<'_> {
 			(session::doc::RENDER_MODE, to_value(self.render_mode)),
 			(session::doc::OVERLAYS, to_value(self.overlays_visibility)),
 			(session::doc::RULERS_VISIBLE, to_value(&self.rulers_visible)),
+			(session::doc::RULER_ORIGIN, to_value(&self.ruler_origin)),
+			(session::doc::GUIDES, to_value(self.guide_settings)),
 			(session::doc::SNAPPING, to_value(self.snapping_state)),
 			(session::doc::COLLAPSED, to_value(self.collapsed)),
 		];

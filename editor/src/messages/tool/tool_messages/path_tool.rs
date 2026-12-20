@@ -215,6 +215,8 @@ impl ToolEditTarget for PathTool {
 	}
 }
 
+impl ToolGuideGrabbing for PathTool {}
+
 impl ToolContextMenu for PathTool {
 	fn context_menu_available(&self) -> bool {
 		matches!(self.fsm_state, PathToolFsmState::Ready)
@@ -5350,5 +5352,50 @@ mod test_path_tool {
 
 		editor.pick_context_menu_entry(&["Reverse Path Flow"]).await;
 		assert_flows(&editor, layer, &[&[C, B, A]]);
+	}
+
+	#[tokio::test]
+	async fn breaking_an_ellipse_at_an_anchor_leaves_the_two_new_anchors_independent() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.draw_ellipse(100., 100., 300., 200.).await;
+		let layer = editor.get_selected_layer().await.expect("the drawn ellipse should be selected");
+
+		let right = anchors(&editor, layer).into_iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+		editor.click_tool(ToolType::Path, MouseKeys::LEFT, right, ModifierKeys::empty()).await;
+		editor.handle_message(PathToolMessage::BreakPath).await;
+		assert_eq!(anchors(&editor, layer).len(), 5, "breaking should split the anchor in two");
+
+		// Each handle with its anchor's position and its own, in layer space
+		let handles = |editor: &EditorTestUtils| -> std::collections::HashMap<ManipulatorPointId, (DVec2, DVec2)> {
+			let vector = editor.active_document().network_interface.compute_modified_vector(layer).unwrap();
+			vector
+				.segment_ids()
+				.into_iter()
+				.flat_map(|segment| [ManipulatorPointId::PrimaryHandle(segment), ManipulatorPointId::EndHandle(segment)])
+				.filter_map(|handle| Some((handle, (vector.anchor_position_of(handle)?, vector.position_of(handle)?))))
+				.collect()
+		};
+		let before = handles(&editor);
+
+		let dragged_to = right + DVec2::new(50., 0.);
+		drag(&mut editor, right, dragged_to).await;
+		let after = handles(&editor);
+
+		// The drag moves only one of the two split anchors, so the other one tells whether it took a handle along
+		let anchors_at = |position: DVec2| anchors(&editor, layer).into_iter().filter(|anchor| anchor.distance(position) < 1e-6).count();
+		assert_eq!(anchors_at(dragged_to), 1, "one split anchor should have been dragged");
+		assert_eq!(anchors_at(right), 1, "the other split anchor should have stayed put");
+
+		// Every handle moves exactly as its own anchor does, so the anchor left behind keeps its handle where it was
+		for (handle, (anchor_before, position_before)) in &before {
+			let (anchor_after, position_after) = after[handle];
+			let anchor_moved = anchor_after - *anchor_before;
+			let handle_moved = position_after - *position_before;
+			assert!(
+				(handle_moved - anchor_moved).length() < 1e-6,
+				"{handle:?} moved by {handle_moved} while its anchor moved by {anchor_moved}"
+			);
+		}
 	}
 }

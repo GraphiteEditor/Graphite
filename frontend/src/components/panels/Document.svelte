@@ -12,13 +12,15 @@
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
 	import type { AppWindowStore } from "/src/stores/app-window";
 	import type { DocumentStore } from "/src/stores/document";
+	import type { PortfolioStore } from "/src/stores/portfolio";
+	import type { TooltipStore } from "/src/stores/tooltip";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
 	import type { MessageBody } from "/src/subscriptions-router";
 	import { fillChoiceColor, createSRgba8, sRgba8FromCSS } from "/src/utility-functions/colors";
 	import { cleanupInputField } from "/src/utility-functions/input";
 	import { textInputCleanup } from "/src/utility-functions/keyboard-entry";
 	import { setupViewportResizeObserver, hasFirstArtworkBeenReceived, markFirstArtworkReceived } from "/src/utility-functions/viewports";
-	import type { EditorWrapper, MenuDirection, MouseCursorIcon, SRGBA8 } from "/wrapper/pkg/graphite_wasm_wrapper";
+	import type { EditorWrapper, FrontendRuler, MenuDirection, MouseCursorIcon, SRGBA8 } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 	let rulerHorizontal: RulerInput | undefined;
 	let rulerVertical: RulerInput | undefined;
@@ -29,6 +31,8 @@
 	const editor = getContext<EditorWrapper>("editor");
 	const appWindow = getContext<AppWindowStore>("appWindow");
 	const document = getContext<DocumentStore>("document");
+	const portfolio = getContext<PortfolioStore>("portfolio");
+	const tooltip = getContext<TooltipStore>("tooltip");
 	const remoteCursors = document.remoteCursorsStore;
 
 	// Interactive text editing
@@ -46,11 +50,16 @@
 	let rulerSpacing = 100;
 	let rulerInterval = 100;
 	let rulersVisible = true;
-	let rulerTilt = 0;
-	let rulerFlip = false;
 	let rulerCursorPosition: { x: number; y: number } | undefined;
 	let rulerSelectionQuad: [number, number][] | undefined;
+	// The top ruler, then the left ruler, as the editor lays them out
+	let rulers: [FrontendRuler, FrontendRuler] = [
+		{ measuredDirection: [1, 0], sign: 1, crossDirection: [0, 1], microDivisions: 2, originMoved: false, guides: [] },
+		{ measuredDirection: [0, 1], sign: 1, crossDirection: [1, 0], microDivisions: 2, originMoved: false, guides: [] },
+	];
 	let viewportBounds: DOMRect | undefined;
+	// Over the node graph, the rulers measure the graph, so they drag out neither guides nor their own zero coordinate
+	$: rulersPressable = !$document.graphViewOverlayOpen;
 
 	// Rendered SVG viewport data
 	let artworkSvg = "";
@@ -58,6 +67,7 @@
 	// Web-only "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
 	const isWeb = import.meta.env.MODE !== "native";
 	let firstArtworkReceived = hasFirstArtworkBeenReceived();
+	$: activeDocumentLoading = $portfolio.loadingDocuments.has($portfolio.documents[$portfolio.activeDocumentIndex]?.id);
 
 	// The canvas color around artboards, parsed once from its CSS variable
 	let outsideArtboardsBackground: SRGBA8 | undefined = undefined;
@@ -266,13 +276,19 @@
 		scrollbarMultiplier = { x: multiplier[0], y: multiplier[1] };
 	}
 
-	export function updateDocumentRulers(origin: [number, number], spacing: number, interval: number, visible: boolean, tilt: number, flip: boolean, selectionQuad: [number, number][] | undefined) {
+	export function updateDocumentRulers(
+		origin: [number, number],
+		spacing: number,
+		interval: number,
+		visible: boolean,
+		newRulers: [FrontendRuler, FrontendRuler],
+		selectionQuad: [number, number][] | undefined,
+	) {
 		rulerOrigin = { x: origin[0], y: origin[1] };
 		rulerSpacing = spacing;
 		rulerInterval = interval;
 		rulersVisible = visible;
-		rulerTilt = tilt;
-		rulerFlip = flip;
+		rulers = newRulers;
 		rulerSelectionQuad = selectionQuad;
 	}
 
@@ -475,8 +491,8 @@
 			updateDocumentScrollbars(position, size, multiplier);
 		});
 		subscriptions.subscribeFrontendMessage("UpdateDocumentRulers", (data) => {
-			const { origin, spacing, interval, visible, tilt, flip, selectionQuad } = data;
-			updateDocumentRulers(origin, spacing, interval, visible, tilt, flip, selectionQuad || undefined);
+			const { origin, spacing, interval, visible, rulers, selectionQuad } = data;
+			updateDocumentRulers(origin, spacing, interval, visible, rulers, selectionQuad || undefined);
 		});
 
 		// Update mouse cursor icon
@@ -577,20 +593,32 @@
 				<WidgetLayout class="working-colors-input-area" layout={$document.workingColorsLayout} layoutTarget="WorkingColors" />
 			</LayoutCol>
 		</LayoutCol>
-		<LayoutCol class="viewport-container">
+		<LayoutCol class="viewport-container" styles={{ "--canvas-cursor": canvasCursor }}>
 			{#if rulersVisible}
 				<LayoutRow class="ruler-or-scrollbar top-ruler">
-					<LayoutCol class="ruler-corner"></LayoutCol>
+					<LayoutCol
+						class="ruler-corner"
+						classes={{ "origin-moved": rulers[0].originMoved || rulers[1].originMoved }}
+						tooltipLabel={rulersPressable ? "Ruler Origin Offset" : undefined}
+						tooltipDescription={rulersPressable
+							? "Drag from here to offset the zero coordinate of the rulers from the document's origin. To reset it, perform the shortcut shown."
+							: undefined}
+						tooltipShortcut={rulersPressable ? $tooltip.clickShortcut : undefined}
+						on:pointerdown={(e) => e.button === 0 && rulersPressable && e.currentTarget instanceof Element && e.currentTarget.setPointerCapture(e.pointerId)}
+						on:pointerenter={() => editor.hoverRulerCorner(true)}
+						on:pointerleave={() => editor.hoverRulerCorner(false)}
+						data-ruler={rulersPressable ? "Corner" : undefined}
+					/>
 					<RulerInput
 						originX={rulerOrigin.x}
 						originY={rulerOrigin.y}
-						tilt={rulerTilt}
-						flip={rulerFlip}
+						ruler={rulers[0]}
 						majorMarkSpacing={rulerSpacing}
 						numberInterval={rulerInterval}
 						direction="Horizontal"
 						cursorPosition={rulerCursorPosition}
 						selectionQuad={rulerSelectionQuad}
+						pressable={rulersPressable}
 						bind:this={rulerHorizontal}
 					/>
 				</LayoutRow>
@@ -601,13 +629,13 @@
 						<RulerInput
 							originX={rulerOrigin.x}
 							originY={rulerOrigin.y}
-							tilt={rulerTilt}
-							flip={rulerFlip}
+							ruler={rulers[1]}
 							majorMarkSpacing={rulerSpacing}
 							numberInterval={rulerInterval}
 							direction="Vertical"
 							cursorPosition={rulerCursorPosition}
 							selectionQuad={rulerSelectionQuad}
+							pressable={rulersPressable}
 							bind:this={rulerVertical}
 						/>
 					</LayoutCol>
@@ -672,8 +700,10 @@
 								<div bind:this={textInput} style:transform="matrix({textInputMatrix})" on:scroll={preventTextEditingScroll}></div>
 							{/if}
 						</div>
-						{#if isWeb && !["Error", "Panic"].includes($document.renderStatus)}
-							<TextLabel class="shader-compiling-overlay" italic={true} classes={{ show: !firstArtworkReceived }}>Initializing Renderer…</TextLabel>
+						{#if isWeb && (activeDocumentLoading || !["Error", "Panic"].includes($document.renderStatus))}
+							<TextLabel class="loading-overlay" italic={true} classes={{ show: activeDocumentLoading || !firstArtworkReceived, opaque: activeDocumentLoading }}>
+								{activeDocumentLoading ? "Loading Document…" : firstArtworkReceived ? "" : "Initializing Renderer…"}
+							</TextLabel>
 						{/if}
 						{#if $document.renderStatus === "Partial"}
 							<div class="render-status-outline"></div>
@@ -851,11 +881,15 @@
 					background: var(--color-3-darkgray); // Needed for the viewport hole punch on desktop
 				}
 
+				// Exactly as wide as the left ruler, its 16px of marks and its 1px border, so the top ruler starts where the viewport does
 				.ruler-corner {
 					background: var(--color-2-mildblack);
+					flex: 0 0 auto;
 					width: 16px;
+					padding-right: 1px;
 					position: relative;
 
+					// Joins the borders of the two rulers
 					&::after {
 						content: "";
 						background: var(--color-5-dullgray);
@@ -865,10 +899,26 @@
 						right: 0;
 						bottom: 0;
 					}
+
+					// Fills the square within the borders of the rulers while their origin is moved, like their numbers
+					&.origin-moved::before {
+						content: "";
+						background: var(--color-warning-yellow);
+						position: absolute;
+						width: 16px;
+						height: 16px;
+						left: 0;
+						top: 0;
+					}
 				}
 
 				.top-ruler .ruler-input {
 					margin-right: 16px;
+				}
+
+				// While something pressed in the viewport or on the rulers is dragged over the rulers, they show its cursor
+				&:active :is(.ruler-input, .ruler-corner) {
+					cursor: var(--canvas-cursor);
 				}
 
 				&:has(.top-ruler) .right-scrollbar .scrollbar-input {
@@ -917,7 +967,7 @@
 							unicode-bidi: plaintext;
 						}
 
-						.shader-compiling-overlay {
+						.loading-overlay {
 							position: absolute;
 							inset: 0;
 							display: flex;
@@ -929,10 +979,14 @@
 
 							&.show {
 								opacity: 1;
-								animation: shader-compiling-overlay-fade-in 0.5s ease 0.5s both;
+								animation: loading-overlay-fade-in 0.5s ease 0.5s both;
 							}
 
-							@keyframes shader-compiling-overlay-fade-in {
+							&.opaque {
+								background: var(--color-2-mildblack);
+							}
+
+							@keyframes loading-overlay-fade-in {
 								from {
 									opacity: 0;
 								}

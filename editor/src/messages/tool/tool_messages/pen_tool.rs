@@ -16,7 +16,7 @@ use crate::messages::tool::common_functionality::shape_editor::{HandleSmoothness
 use crate::messages::tool::common_functionality::snap_session::{FeatureMap, Locus, Moving, PointOptions, SnapSession, SnapView, snapping_hints};
 use crate::messages::tool::common_functionality::stroke_options::{StrokeOptionsUpdate, apply_stroke_option, create_stroke_options_popover_widget};
 use crate::messages::tool::common_functionality::tap_or_hold::TapOrHold;
-use crate::messages::tool::common_functionality::utility_functions::{calculate_segment_angle, closest_point, is_almost_smooth, joined_anchor, should_extend};
+use crate::messages::tool::common_functionality::utility_functions::{calculate_segment_angle, closest_point, is_almost_smooth, should_extend};
 use crate::messages::tool::utility_types::DocumentToolData;
 use glam::DMat2;
 use graph_craft::document::NodeId;
@@ -62,8 +62,7 @@ pub enum PenToolMessage {
 	},
 
 	// Tool-specific messages
-
-	// It is necessary to defer this until the transform of the layer can be accurately computed (quite hacky)
+	/// Sent by a press appending to the selected layer, to add the drawing's first anchor to it at a viewport position.
 	AddPointLayerPosition {
 		layer: LayerNodeIdentifier,
 		viewport: DVec2,
@@ -73,6 +72,10 @@ pub enum PenToolMessage {
 		append_to_selected: Key,
 	},
 	DragStop,
+	/// Sent once the graph has evaluated the transform given to a new path's layer, so the drawing goes on in the layer's own transform.
+	LayerTransformEvaluated {
+		layer: LayerNodeIdentifier,
+	},
 	/// Sent by a press to place its anchor, after the graph has re-evaluated if the press merged two layers.
 	PlacePressedAnchor {
 		merged: bool,
@@ -159,6 +162,8 @@ impl ToolEditTarget for PenTool {
 		EditTarget::path()
 	}
 }
+
+impl ToolGuideGrabbing for PenTool {}
 
 impl ToolContextMenu for PenTool {
 	fn context_menu_available(&self) -> bool {
@@ -264,6 +269,9 @@ impl<'a> MessageHandler<ToolMessage, &mut ToolActionMessageContext<'a>> for PenT
 		// Switching to another tool resets the fill/stroke colors so the next activation starts from the working colors (the swap state persists)
 		if matches!(&message, ToolMessage::Pen(PenToolMessage::SwitchedToAnotherTool)) {
 			reset_colors_on_deactivation(&mut self.options.drawing, context.global_tool_data);
+
+			// The message that the graph has evaluated a new path's layer won't reach the tool while it's inactive
+			self.tool_data.unevaluated_layer_transform = None;
 			return;
 		}
 
@@ -378,7 +386,7 @@ struct LastPoint {
 	handle_start: DVec2,
 }
 
-/// The drawing as it stood before a press began placing its next segment, which cancelling that press's drag goes back to.
+/// The drawing as it stood before a press began placing its next segment, which canceling that press's drag goes back to.
 #[derive(Clone, Debug)]
 struct DrawingBeforePress {
 	latest_points: Vec<LastPoint>,
@@ -445,11 +453,13 @@ struct PenToolData {
 	auto_panning: AutoPanning,
 	modifiers: ModifierState,
 
+	/// A new path's layer and the transform to document space it was given, which the drawing is placed in until the graph has evaluated it.
+	unevaluated_layer_transform: Option<(LayerNodeIdentifier, DAffine2)>,
 	/// The layer's transform to document space as it was when a press joined the layer to another, kept while that press waits for the merged path to place its anchor in.
 	merging_from: Option<DAffine2>,
 	/// The release, confirmation, and latest pointer move that arrive during that wait.
 	held_input: Vec<PenToolMessage>,
-	/// Kept from a press after the drawing's first, until its drag ends, so cancelling the drag cancels only its segment.
+	/// Kept from a press after the drawing's first, until its drag ends, so canceling the drag cancels only its segment.
 	before_press: Option<DrawingBeforePress>,
 	/// Before a drawing, the anchor in document space that a press would continue it from, and the view it was found in, since panning or zooming moves it from under the pointer.
 	hovered_continuation: Option<(DVec2, DAffine2)>,
@@ -538,7 +548,7 @@ impl PenToolData {
 		});
 	}
 
-	/// Puts the drawing back as it was before the press that began the cancelled drag, returning false if the drag is the drawing's first.
+	/// Puts the drawing back as it was before the press that began the canceled drag, returning false if the drag is the drawing's first.
 	fn restore_before_press(&mut self) -> bool {
 		let Some(before) = self.before_press.take() else { return false };
 
@@ -557,6 +567,99 @@ impl PenToolData {
 		self.handle_start_offset = None;
 
 		true
+	}
+
+	/// The layer's transform to document space, which for a new path's layer is the one it was given until the graph has evaluated it.
+	fn layer_to_document(&self, document: &DocumentMessageHandler, layer: LayerNodeIdentifier) -> DAffine2 {
+		match self.unevaluated_layer_transform {
+			Some((new_layer, transform)) if new_layer == layer => transform,
+			_ => layer_to_document(document, layer),
+		}
+	}
+
+	/// The layer's vector, which for a new path's layer the graph has yet to evaluate is what has been drawn in it so far.
+	fn layer_vector(&self, document: &DocumentMessageHandler, layer: LayerNodeIdentifier) -> Option<VectorGeometry> {
+		let evaluated = document.network_interface.compute_modified_vector(layer);
+		if evaluated.is_some() || !self.unevaluated_layer_transform.is_some_and(|(new_layer, _)| new_layer == layer) {
+			return evaluated;
+		}
+
+		// Nothing feeds a new path's Path node, so its edits alone make the vector
+		let (_, modification) = document.network_interface.layer_path_node(layer)?;
+		let mut vector = VectorGeometry::default();
+		if let Some(modification) = modification {
+			modification.apply(&mut vector.vector, &mut vector.paths);
+		}
+		Some(vector)
+	}
+
+	/// Like `closest_point` within the snapping tolerance, but finds a new path's own anchors where they are drawn before the graph has evaluated its layer.
+	fn closest_anchor(&self, document: &DocumentMessageHandler, viewport_position: DVec2, layers: impl Iterator<Item = LayerNodeIdentifier>) -> Option<(LayerNodeIdentifier, PointId, DVec2)> {
+		let tolerance = crate::consts::SNAP_POINT_TOLERANCE;
+		let Some((new_layer, _)) = self.unevaluated_layer_transform else {
+			return closest_point(document, viewport_position, tolerance, layers, |_| false);
+		};
+
+		let distance_squared = |&(layer, _, position): &(LayerNodeIdentifier, PointId, DVec2)| {
+			let layer_to_viewport = document.metadata().document_to_viewport * self.layer_to_document(document, layer);
+			layer_to_viewport.transform_point2(position).distance_squared(viewport_position)
+		};
+
+		// The new layer's metadata would place its anchors wrongly, so they're found apart from the other layers'
+		let layers = layers.collect::<Vec<_>>();
+		let elsewhere = closest_point(document, viewport_position, tolerance, layers.iter().copied().filter(|&layer| layer != new_layer), |_| false);
+		let own = layers.contains(&new_layer).then(|| self.layer_vector(document, new_layer)).flatten().and_then(|vector| {
+			vector
+				.anchor_points()
+				.filter_map(|id| Some((new_layer, id, vector.position_from_id(id)?)))
+				.filter(|anchor| distance_squared(anchor) < tolerance.powi(2))
+				.min_by(|a, b| distance_squared(a).total_cmp(&distance_squared(b)))
+		});
+
+		[elsewhere, own].into_iter().flatten().min_by(|a, b| distance_squared(a).total_cmp(&distance_squared(b)))
+	}
+
+	/// Like `joined_anchor`, but finds a new path's own anchors where they are drawn before the graph has evaluated its layer.
+	fn joined_anchor(&self, document: &DocumentMessageHandler, viewport_position: DVec2) -> Option<(LayerNodeIdentifier, PointId, DVec2)> {
+		let paths = document.metadata().all_layers().filter(|layer| !document.network_interface.is_artboard(&layer.to_node(), &[]));
+		self.closest_anchor(document, viewport_position, paths)
+	}
+
+	/// Where a point placed at a viewport position joins what's already drawn, in document space: on an anchor of any path, or else on the nearest point of a selected path's segment, which gains an anchor there.
+	fn joined_point(&self, document: &DocumentMessageHandler, shape_editor: &ShapeState, viewport_position: DVec2) -> Option<DVec2> {
+		if let Some((layer, _, position)) = self.joined_anchor(document, viewport_position) {
+			return Some(self.layer_to_document(document, layer).transform_point2(position));
+		}
+
+		let segment = shape_editor.upper_closest_segment(&document.network_interface, viewport_position, crate::consts::SNAP_POINT_TOLERANCE)?;
+		Some(document.metadata().document_to_viewport.inverse().transform_point2(segment.closest_point_to_viewport()))
+	}
+
+	/// The viewport position of the pointer's `joined_point`, or else of the pointer itself.
+	fn joined_viewport_position(&self, document: &DocumentMessageHandler, shape_editor: &ShapeState, pointer: DVec2) -> DVec2 {
+		self.joined_point(document, shape_editor, pointer)
+			.map_or(pointer, |joined| document.metadata().document_to_viewport.transform_point2(joined))
+	}
+
+	/// The anchor of a selected path, or a path in a selected group, that a press at a viewport position continues drawing from, with its position in its layer's space.
+	fn continued_anchor(&self, document: &DocumentMessageHandler, viewport_position: DVec2) -> Option<(LayerNodeIdentifier, PointId, DVec2)> {
+		let selected_nodes = document.network_interface.selected_nodes();
+		let metadata = document.metadata();
+		let inside_selected_groups = selected_nodes
+			.selected_layers_except_artboards(&document.network_interface)
+			.flat_map(|layer| layer.descendants(metadata));
+		let extendable = selected_nodes.selected_layers(metadata).chain(inside_selected_groups);
+
+		self.closest_anchor(document, viewport_position, extendable)
+	}
+
+	/// Where a press at a viewport position begins drawing, in document space, if it joins what's already drawn: on an anchor it continues from, or else on its `joined_point`.
+	fn joined_start(&self, document: &DocumentMessageHandler, shape_editor: &ShapeState, viewport_position: DVec2) -> Option<DVec2> {
+		if let Some((layer, _, position)) = self.continued_anchor(document, viewport_position) {
+			return Some(self.layer_to_document(document, layer).transform_point2(position));
+		}
+
+		self.joined_point(document, shape_editor, viewport_position)
 	}
 
 	/// Snaps the next stretch of drawing to everything but what follows the pointer, which is the anchor the handles are pulled from once it is in the path.
@@ -737,7 +840,7 @@ impl PenToolData {
 			return;
 		};
 
-		let Some(vector) = layer.and_then(|layer| document.network_interface.compute_modified_vector(layer)) else {
+		let Some(vector) = layer.and_then(|layer| self.layer_vector(document, layer)) else {
 			return;
 		};
 
@@ -749,7 +852,8 @@ impl PenToolData {
 		responses.add(OverlaysMessage::Draw);
 	}
 
-	/// Takes back the drawing's first anchor if the drawing ends before a segment is drawn from it, along with its layer if that anchor is all the layer holds.
+	/// Takes back the drawing's first anchor if the drawing is canceled before a segment is drawn from it, along with its layer if that anchor is all the layer holds.
+	/// Ending the drawing with Enter instead keeps the anchor, as intended for building point clouds.
 	fn remove_lone_initial_anchor(&self, document: &DocumentMessageHandler, layer: Option<LayerNodeIdentifier>, responses: &mut VecDeque<Message>) {
 		// A drawing begun from an anchor already in the layer leaves that anchor be
 		let begun_from_existing_anchor = self.prior_segment_endpoint.is_some() && self.prior_segment_layer == layer;
@@ -759,7 +863,7 @@ impl PenToolData {
 
 		let Some(layer) = layer else { return };
 		let Some(id) = self.latest_point().map(|point| point.id) else { return };
-		let Some(vector) = document.network_interface.compute_modified_vector(layer) else { return };
+		let Some(vector) = self.layer_vector(document, layer) else { return };
 
 		if vector.anchor_points().count() == 1 {
 			responses.add(NodeGraphMessage::DeleteNodes {
@@ -836,7 +940,7 @@ impl PenToolData {
 	fn bend_from_previous_point(&mut self, document: &DocumentMessageHandler, transform: DAffine2, layer: LayerNodeIdentifier, shape_editor: &mut ShapeState, responses: &mut VecDeque<Message>) {
 		self.handles_smooth = true;
 		self.next_handle_start = self.next_point;
-		let Some(vector) = document.network_interface.compute_modified_vector(layer) else { return };
+		let Some(vector) = self.layer_vector(document, layer) else { return };
 		self.update_handle_type(TargetHandle::FuturePreviewOutHandle);
 		self.handle_smoothness = HandleSmoothness::Symmetric;
 
@@ -949,7 +1053,7 @@ impl PenToolData {
 		let selected_nodes = document.network_interface.selected_nodes();
 		let mut selected_layers = selected_nodes.selected_layers(document.metadata());
 		let layer = selected_layers.next().filter(|_| selected_layers.next().is_none()).or(self.current_layer)?;
-		let vector = document.network_interface.compute_modified_vector(layer)?;
+		let vector = self.layer_vector(document, layer)?;
 		let start = self.latest_point()?.id;
 		let transform = document.metadata().document_to_viewport * transform;
 		for id in vector.anchor_points().filter(|&point| point != start) {
@@ -1059,17 +1163,14 @@ impl PenToolData {
 	fn swap_handles(
 		&mut self,
 		layer: Option<LayerNodeIdentifier>,
+		layer_to_viewport: DAffine2,
 		document: &DocumentMessageHandler,
 		shape_editor: &mut ShapeState,
 		input: &InputPreprocessorMessageHandler,
 		responses: &mut VecDeque<Message>,
 	) {
 		// Validate necessary data exists
-		let Some(vector) = layer.and_then(|layer| document.network_interface.compute_modified_vector(layer)) else {
-			return;
-		};
-
-		let Some(viewport) = layer.map(|layer| document.metadata().transform_to_viewport(layer)) else {
+		let Some(vector) = layer.and_then(|layer| self.layer_vector(document, layer)) else {
 			return;
 		};
 
@@ -1091,7 +1192,7 @@ impl PenToolData {
 				self.handle_swapped = false;
 				return;
 			}
-			self.handle_end_offset = Some(viewport.transform_point2(handle_pos) - input.mouse.position);
+			self.handle_end_offset = Some(layer_to_viewport.transform_point2(handle_pos) - input.mouse.position);
 
 			// Update selections if in closed path mode
 			if self.path_closed {
@@ -1103,10 +1204,7 @@ impl PenToolData {
 			self.cleanup_target_selections(shape_editor, layer, document, responses);
 
 			// Calculate offset from mouse position to next handle start
-			if let Some(layer_id) = layer {
-				let transform = document.metadata().transform_to_viewport(layer_id);
-				self.handle_start_offset = Some(transform.transform_point2(self.next_handle_start) - input.mouse.position);
-			}
+			self.handle_start_offset = Some(layer_to_viewport.transform_point2(self.next_handle_start) - input.mouse.position);
 
 			self.update_handle_type(TargetHandle::FuturePreviewOutHandle);
 		}
@@ -1176,7 +1274,7 @@ impl PenToolData {
 		let Some(layer) = layer else {
 			return Some(self.dragging_handle_state());
 		};
-		let vector = document.network_interface.compute_modified_vector(layer)?;
+		let vector = self.layer_vector(document, layer)?;
 		self.update_has_opposite_handle(&vector);
 		let viewport_to_document = document.metadata().document_to_viewport.inverse();
 		let mut mouse_pos = mouse;
@@ -1333,8 +1431,8 @@ impl PenToolData {
 
 		// The anchor lands on one near enough to join, of this path or another, which is best-effort while a vector is momentarily unavailable (e.g. during undo)
 		let layer_to_viewport = document.metadata().document_to_viewport * transform;
-		if let Some((joined_layer, _, position)) = joined_anchor(document, layer_to_viewport.transform_point2(self.next_point)) {
-			self.next_point = transform.inverse().transform_point2(layer_to_document(document, joined_layer).transform_point2(position));
+		if let Some((joined_layer, _, position)) = self.joined_anchor(document, layer_to_viewport.transform_point2(self.next_point)) {
+			self.next_point = transform.inverse().transform_point2(self.layer_to_document(document, joined_layer).transform_point2(position));
 		}
 
 		if let Some(handle_end) = self.handle_end.as_mut() {
@@ -1420,7 +1518,7 @@ impl PenToolData {
 
 		let metadata = document.metadata();
 		let tolerance = crate::consts::SNAP_POINT_TOLERANCE;
-		if let Some((layer, point, position)) = continued_anchor(document, start) {
+		if let Some((layer, point, position)) = self.continued_anchor(document, start) {
 			// A path inside a selected group becomes the selection, so the drawing goes on in it rather than in the group
 			if !selected_nodes.selected_layers(metadata).any(|selected| selected == layer) {
 				responses.add(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] });
@@ -1498,14 +1596,20 @@ impl PenToolData {
 		self.next_point = DVec2::ZERO;
 		self.next_handle_start = DVec2::ZERO;
 		self.handle_end = None;
+		let start_in_document = document.metadata().document_to_viewport.inverse().transform_point2(start);
+		self.unevaluated_layer_transform = Some((layer, DAffine2::from_translation(start_in_document)));
+		responses.add(GraphOperationMessage::Vector {
+			layer,
+			modification_type: VectorModificationType::InsertPoint { id, position: DVec2::ZERO },
+		});
 
-		// Defer the transform setup and point insertion until after the layer is created
+		// Defer the transform setup until the graph has found the parent's transform
 		responses.add(DeferMessage::AfterGraphRun {
 			messages: vec![
 				translation_transform_set(document, layer, start),
-				GraphOperationMessage::Vector {
-					layer,
-					modification_type: VectorModificationType::InsertPoint { id, position: DVec2::ZERO },
+				// The graph run after this one is the first to evaluate the layer's transform
+				DeferMessage::AfterGraphRun {
+					messages: vec![PenToolMessage::LayerTransformEvaluated { layer }.into()],
 				}
 				.into(),
 			],
@@ -1517,7 +1621,7 @@ impl PenToolData {
 
 	/// Perform extension of an existing path
 	fn extend_existing_path(&mut self, document: &DocumentMessageHandler, layer: LayerNodeIdentifier, point: PointId, position: DVec2) {
-		let vector: Option<VectorGeometry> = document.network_interface.compute_modified_vector(layer);
+		let vector = self.layer_vector(document, layer);
 		let (handle_start, in_segment) = if let Some(vector) = &vector
 			&& vector.connected_count(point) <= 1
 		{
@@ -1560,10 +1664,10 @@ impl PenToolData {
 
 		self.next_point = position;
 		self.next_handle_start = handle_start;
-		let vector = document.network_interface.compute_modified_vector(layer).unwrap();
-		let segment = vector.all_connected(point).collect::<Vec<_>>().first().map(|s| s.segment);
 		self.handle_smoothness = HandleSmoothness::Sharp;
+		let Some(vector) = vector else { return };
 
+		let segment = vector.all_connected(point).collect::<Vec<_>>().first().map(|s| s.segment);
 		if self.modifiers.lock_angle {
 			self.set_lock_angle(&vector, point, segment);
 			self.switch_to_sharp_on_ctrl_release = true;
@@ -1572,16 +1676,15 @@ impl PenToolData {
 
 	// Stores the segment and point ID of the endpoint clicked at a viewport position
 	fn store_clicked_endpoint(&mut self, document: &DocumentMessageHandler, clicked: DVec2) {
-		let tolerance = crate::consts::SNAP_POINT_TOLERANCE;
 		self.prior_segment = None;
 		self.prior_segment_endpoint = None;
 		self.prior_segment_layer = None;
 		self.prior_segments = None;
 
-		if let Some((layer, point, _position)) = closest_point(document, clicked, tolerance, document.metadata().all_layers(), |_| false) {
+		if let Some((layer, point, _position)) = self.closest_anchor(document, clicked, document.metadata().all_layers()) {
 			self.prior_segment_endpoint = Some(point);
 			self.prior_segment_layer = Some(layer);
-			let vector = document.network_interface.compute_modified_vector(layer).unwrap();
+			let vector = self.layer_vector(document, layer).unwrap();
 			let segment = vector.all_connected(point).collect::<Vec<_>>().first().map(|s| s.segment);
 			self.prior_segment = segment;
 		}
@@ -1620,7 +1723,11 @@ impl PenToolData {
 	fn add_point_layer_position(&mut self, document: &DocumentMessageHandler, responses: &mut VecDeque<Message>, layer: LayerNodeIdentifier, viewport: DVec2) {
 		// Add the first point
 		let id = PointId::generate();
-		let pos = document.metadata().transform_to_viewport(layer).inverse().transform_point2(viewport);
+		let layer_to_viewport = match self.unevaluated_layer_transform {
+			Some((new_layer, transform)) if new_layer == layer => document.metadata().document_to_viewport * transform,
+			_ => document.metadata().transform_to_viewport(layer),
+		};
+		let pos = layer_to_viewport.inverse().transform_point2(viewport);
 		let modification_type = VectorModificationType::InsertPoint { id, position: pos };
 		responses.add(GraphOperationMessage::Vector { layer, modification_type });
 		self.add_point(LastPoint {
@@ -1663,6 +1770,13 @@ impl Fsm for PenToolFsmState {
 		let layer = selected_layers.next().filter(|_| selected_layers.next().is_none()).or(tool_data.current_layer);
 
 		let mut transform = layer.map(|layer| document.metadata().transform_to_document(layer)).unwrap_or_default();
+
+		// Until the graph evaluates a new path's transform, the drawing goes on in the transform its layer was given
+		if let Some((new_layer, new_layer_transform)) = tool_data.unevaluated_layer_transform
+			&& layer == Some(new_layer)
+		{
+			transform = new_layer_transform;
+		}
 
 		if !transform.inverse().is_finite() {
 			let parent_transform = layer.and_then(|layer| layer.parent(document.metadata())).map(|layer| document.metadata().transform_to_document(layer));
@@ -1707,8 +1821,11 @@ impl Fsm for PenToolFsmState {
 
 				let latest_pos = latest.pos;
 				let latest_handle_start = latest.handle_start;
+				let Some(vector) = tool_data.layer_vector(document, layer) else {
+					return PenToolFsmState::PlacingAnchor;
+				};
 
-				let viewport = document.metadata().transform_to_viewport(layer);
+				let viewport = document.metadata().document_to_viewport * transform;
 				let last_point = viewport.transform_point2(latest.pos);
 				let handle = viewport.transform_point2(latest.handle_start);
 
@@ -1720,7 +1837,6 @@ impl Fsm for PenToolFsmState {
 					responses.add(TransformLayerMessage::BeginScalePen { last_point, handle });
 				}
 
-				let vector = document.network_interface.compute_modified_vector(layer).unwrap();
 				tool_data.previous_handle_start_pos = latest.handle_start;
 				let opposite_handle = tool_data.check_grs_end_handle(&vector);
 				tool_data.previous_handle_end_pos = tool_data.target_handle_position(opposite_handle, &vector);
@@ -1732,14 +1848,14 @@ impl Fsm for PenToolFsmState {
 			}
 			(PenToolFsmState::GRSHandle, PenToolMessage::FinalPosition { final_position }) => {
 				let Some(layer) = layer else { return PenToolFsmState::GRSHandle };
-				let vector = document.network_interface.compute_modified_vector(layer);
+				let vector = tool_data.layer_vector(document, layer);
 				let Some(vector) = vector else { return PenToolFsmState::GRSHandle };
 
 				// Keep the preview segment's endpoint tracking the cursor while the outgoing handle is transformed by the GRS operation
 				tool_data.place_anchor(snap_session, view, transform, input.mouse.position, responses);
 
 				if let Some(latest_pt) = tool_data.latest_point_mut() {
-					let layer_space_to_viewport = document.metadata().transform_to_viewport(layer);
+					let layer_space_to_viewport = document.metadata().document_to_viewport * transform;
 					let final_pos = layer_space_to_viewport.inverse().transform_point2(final_position);
 					latest_pt.handle_start = final_pos;
 				}
@@ -1789,7 +1905,11 @@ impl Fsm for PenToolFsmState {
 				tool_data.next_handle_start = input.mouse.position;
 
 				let Some(layer) = layer else { return PenToolFsmState::GRSHandle };
-				let vector = document.network_interface.compute_modified_vector(layer).unwrap();
+
+				// The undo that canceled the transform may have taken the layer away, and its catch-up then ends the drawing
+				let Some(vector) = tool_data.layer_vector(document, layer) else {
+					return PenToolFsmState::PlacingAnchor;
+				};
 				let opposite_handle = tool_data.check_grs_end_handle(&vector);
 
 				let previous = tool_data.previous_handle_start_pos;
@@ -1955,12 +2075,15 @@ impl Fsm for PenToolFsmState {
 
 				if self == PenToolFsmState::PlacingAnchor {
 					let tolerance = crate::consts::SNAP_POINT_TOLERANCE;
-					let close_to_point = closest_point(document, next_anchor, tolerance, document.metadata().all_layers(), |_| false).is_some();
+					let close_to_point = tool_data.closest_anchor(document, next_anchor, document.metadata().all_layers()).is_some();
 
 					// An anchor the press would close the path onto or connect to is marked, unlike the one it's drawn from, which a press bends from
 					let drawn_from = layer.zip(tool_data.latest_point().map(|point| point.id));
-					if let Some((joined_layer, _, position)) = joined_anchor(document, next_anchor).filter(|&(joined_layer, point, _)| Some((joined_layer, point)) != drawn_from) {
-						let layer_to_viewport = document.metadata().transform_to_viewport_if_feeds(joined_layer, &document.network_interface);
+					if let Some((joined_layer, _, position)) = tool_data
+						.joined_anchor(document, next_anchor)
+						.filter(|&(joined_layer, point, _)| Some((joined_layer, point)) != drawn_from)
+					{
+						let layer_to_viewport = document.metadata().document_to_viewport * tool_data.layer_to_document(document, joined_layer);
 						overlay_context.hover_manipulator_anchor(layer_to_viewport.transform_point2(position), false);
 					} else if !close_to_point && let Some(closest_segment) = shape_editor.upper_closest_segment(&document.network_interface, next_anchor, tolerance) {
 						let pos = closest_segment.closest_point_to_viewport();
@@ -1978,7 +2101,7 @@ impl Fsm for PenToolFsmState {
 					let start = latest_point.id;
 
 					if let Some(layer) = layer
-						&& let Some(mut vector) = document.network_interface.compute_modified_vector(layer)
+						&& let Some(mut vector) = tool_data.layer_vector(document, layer)
 					{
 						let closest_point = vector.anchor_points().filter(|&id| id != start).find(|&id| {
 							vector.position_from_id(id).is_some_and(|pos| {
@@ -2035,7 +2158,7 @@ impl Fsm for PenToolFsmState {
 				tool_data.hovered_continuation = None;
 				let document_to_viewport = document.metadata().document_to_viewport;
 				let pointer = document_to_viewport.inverse().transform_point2(input.mouse.position);
-				let pointer = joined_start(document, shape_editor, input.mouse.position).unwrap_or(pointer);
+				let pointer = tool_data.joined_start(document, shape_editor, input.mouse.position).unwrap_or(pointer);
 				let start = document_to_viewport.transform_point2(snap_session.snap_press(view, pointer));
 
 				tool_data.store_clicked_endpoint(document, start);
@@ -2063,13 +2186,19 @@ impl Fsm for PenToolFsmState {
 				tool_data.recalculate_latest_points_position(document, transform);
 				state
 			}
+			(state, PenToolMessage::LayerTransformEvaluated { layer }) => {
+				if tool_data.unevaluated_layer_transform.is_some_and(|(new_layer, _)| new_layer == layer) {
+					tool_data.unevaluated_layer_transform = None;
+				}
+				state
+			}
 			(PenToolFsmState::PlacingAnchor, PenToolMessage::DragStart { .. }) => {
 				tool_data.remember_before_press();
 				tool_data.smoothness_before_break = None;
 				tool_data.smoothness_tap_or_hold.begin_drag(tool_data.modifiers.smoothness_modifier);
 
 				// The anchor goes where its preview is shown for where the pointer is pressed
-				let pointer = joined_viewport_position(document, shape_editor, input.mouse.position);
+				let pointer = tool_data.joined_viewport_position(document, shape_editor, input.mouse.position);
 				tool_data.place_anchor(snap_session, view, transform, pointer, responses);
 				snap_session.land_press(view, transform.transform_point2(tool_data.next_point));
 				let next_anchor = (document.metadata().document_to_viewport * transform).transform_point2(tool_data.next_point);
@@ -2124,7 +2253,7 @@ impl Fsm for PenToolFsmState {
 					tool_data.place_anchor(snap_session, view, transform, pressed, responses);
 					tool_data.begin_snapping_gesture(snap_session, view, Some(layer));
 
-					if let Some(vector) = document.network_interface.compute_modified_vector(layer) {
+					if let Some(vector) = tool_data.layer_vector(document, layer) {
 						tool_data.update_has_opposite_handle(&vector);
 					}
 				}
@@ -2221,7 +2350,7 @@ impl Fsm for PenToolFsmState {
 				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, smoothness_modifier, lock_angle, move_anchor_with_handles);
 
 				let tapped = tool_data.smoothness_tap_or_hold.update(tool_data.modifiers.smoothness_modifier, input.mouse.position);
-				let vector = layer.and_then(|layer| document.network_interface.compute_modified_vector(layer));
+				let vector = layer.and_then(|layer| tool_data.layer_vector(document, layer));
 				if tapped {
 					tool_data.toggle_handle_smoothness(vector.as_ref());
 				}
@@ -2233,12 +2362,8 @@ impl Fsm for PenToolFsmState {
 					} else {
 						TargetHandle::FuturePreviewOutHandle
 					};
-					let handle_start = layer.map(|layer| {
-						document
-							.metadata()
-							.transform_to_viewport(layer)
-							.transform_point2(tool_data.target_handle_position(reference_handle, &vector).unwrap())
-					});
+					let layer_to_viewport = document.metadata().document_to_viewport * transform;
+					let handle_start = layer.map(|_| layer_to_viewport.transform_point2(tool_data.target_handle_position(reference_handle, &vector).unwrap()));
 					tool_data.handle_start_offset = handle_start.map(|start| start - input.mouse.position);
 					tool_data.space_pressed = true;
 				}
@@ -2293,7 +2418,7 @@ impl Fsm for PenToolFsmState {
 				tool_data.alt_pressed = false;
 				tool_data.modifiers = tool_data.read_modifiers(input, snap_angle, smoothness_modifier, lock_angle, move_anchor_with_handles);
 				// Don't end the path if the anchor can't be resolved this frame
-				let pointer = joined_viewport_position(document, shape_editor, input.mouse.position);
+				let pointer = tool_data.joined_viewport_position(document, shape_editor, input.mouse.position);
 				let state = tool_data.place_anchor(snap_session, view, transform, pointer, responses).unwrap_or(self);
 
 				// Auto-panning
@@ -2326,7 +2451,7 @@ impl Fsm for PenToolFsmState {
 				if !tool_data.handle_swapped {
 					tool_data.handle_swapped = true
 				}
-				tool_data.swap_handles(layer, document, shape_editor, input, responses);
+				tool_data.swap_handles(layer, document.metadata().document_to_viewport * transform, document, shape_editor, input, responses);
 				responses.add(OverlaysMessage::Draw);
 				self
 			}
@@ -2344,16 +2469,17 @@ impl Fsm for PenToolFsmState {
 				// Show where a press would start the path, on whatever it joins
 				let document_to_viewport = document.metadata().document_to_viewport;
 				let free = document_to_viewport.inverse().transform_point2(input.mouse.position);
-				let continued = continued_anchor(document, input.mouse.position);
+				let continued = tool_data.continued_anchor(document, input.mouse.position);
 				let pointer = match continued {
-					Some((layer, _, position)) => layer_to_document(document, layer).transform_point2(position),
-					None => joined_point(document, shape_editor, input.mouse.position).unwrap_or(free),
+					Some((layer, _, position)) => tool_data.layer_to_document(document, layer).transform_point2(position),
+					None => tool_data.joined_point(document, shape_editor, input.mouse.position).unwrap_or(free),
 				};
 				let landed = snap_session.snap_point(view, pointer, PointOptions::default());
 
 				// A press continuing from an anchor is shown by that anchor alone, since no new point is started, including one the pointer was brought onto
-				let continued = continued.or_else(|| (landed != free).then(|| continued_anchor(document, document_to_viewport.transform_point2(landed))).flatten());
-				tool_data.hovered_continuation = continued.map(|(layer, _, position)| (layer_to_document(document, layer).transform_point2(position), document_to_viewport));
+				let continued = continued.or_else(|| (landed != free).then(|| tool_data.continued_anchor(document, document_to_viewport.transform_point2(landed))).flatten());
+				let continued_position = continued.map(|(layer, _, position)| tool_data.layer_to_document(document, layer).transform_point2(position));
+				tool_data.hovered_continuation = continued_position.map(|position| (position, document_to_viewport));
 				if tool_data.hovered_continuation.is_some() {
 					snap_session.forget();
 				}
@@ -2407,32 +2533,12 @@ impl Fsm for PenToolFsmState {
 				state
 			}
 			(PenToolFsmState::DraggingHandle(..), PenToolMessage::Confirm) => {
-				// Confirm to end path
-				if let Some((vector, layer)) = layer.and_then(|layer| document.network_interface.compute_modified_vector(layer)).zip(layer) {
-					let single_point_in_layer = vector.anchor_points().count() == 1;
-
-					// A drag that places no segment leaves the drawing as only its initial anchor
-					let lone_initial_anchor = tool_data.latest_point().map(|point| point.id).filter(|_| tool_data.point_index == 0 && tool_data.handle_end.is_none());
+				// Enter ends the path, and by design keeps a lone anchor whether or not its press has been released, as only Escape and right-click take one back
+				if let Some(layer) = layer
+					&& tool_data.layer_vector(document, layer).is_some()
+				{
 					tool_data.finish_placing_handle(snap_session, view, transform, responses);
-
-					if lone_initial_anchor.is_some() && single_point_in_layer {
-						responses.add(NodeGraphMessage::DeleteNodes {
-							node_ids: vec![layer.to_node()],
-							delete_children: true,
-						});
-						responses.add(NodeGraphMessage::RunDocumentGraph);
-					} else if let Some(id) = lone_initial_anchor
-						&& (tool_data.prior_segment_endpoint.is_none() || tool_data.prior_segment_layer != Some(layer))
-					{
-						let vector_modification = VectorModificationType::RemovePoint { id };
-						responses.add(GraphOperationMessage::Vector {
-							layer,
-							modification_type: vector_modification,
-						});
-						responses.add(PenToolMessage::Abort);
-					} else {
-						responses.add(DocumentMessage::EndTransaction);
-					}
+					responses.add(DocumentMessage::EndTransaction);
 				}
 				tool_data.cleanup(snap_session, responses);
 				tool_data.cleanup_target_selections(shape_editor, layer, document, responses);
@@ -2442,8 +2548,9 @@ impl Fsm for PenToolFsmState {
 				PenToolFsmState::Ready
 			}
 			(PenToolFsmState::PlacingAnchor, PenToolMessage::Confirm) => {
+				// By design, Enter keeps a lone anchor, which is how a click and then Shift-clicks, each ended by Enter, build up a point cloud.
+				// Only canceling with Escape or right-click takes a lone anchor back.
 				responses.add(DocumentMessage::EndTransaction);
-				tool_data.remove_lone_initial_anchor(document, layer, responses);
 				tool_data.cleanup(snap_session, responses);
 				tool_data.cleanup_target_selections(shape_editor, layer, document, responses);
 
@@ -2453,13 +2560,13 @@ impl Fsm for PenToolFsmState {
 				responses.add(DocumentMessage::AbortTransaction);
 				tool_data.cleanup_target_selections(shape_editor, layer, document, responses);
 
-				// Cancelling the drawing's first drag cancels the drawing
+				// Canceling the drawing's first drag cancels the drawing
 				if !tool_data.restore_before_press() {
 					tool_data.cleanup(snap_session, responses);
 					return PenToolFsmState::Ready;
 				}
 
-				// Cancelling a later drag cancels only its segment, so drawing goes on from the previous anchor
+				// Canceling a later drag cancels only its segment, so drawing goes on from the previous anchor
 				tool_data.begin_snapping_gesture(snap_session, view, layer);
 				tool_data.place_anchor(snap_session, view, transform, input.mouse.position, responses).unwrap_or(PenToolFsmState::Ready)
 			}
@@ -2539,42 +2646,6 @@ impl Fsm for PenToolFsmState {
 	fn update_cursor(&self, responses: &mut VecDeque<Message>) {
 		responses.add(FrontendMessage::UpdateMouseCursor { cursor: MouseCursorIcon::Default });
 	}
-}
-
-/// The anchor of a selected path, or a path in a selected group, that a press at a viewport position continues drawing from, with its position in its layer's space.
-fn continued_anchor(document: &DocumentMessageHandler, viewport_position: DVec2) -> Option<(LayerNodeIdentifier, PointId, DVec2)> {
-	let selected_nodes = document.network_interface.selected_nodes();
-	let metadata = document.metadata();
-	let inside_selected_groups = selected_nodes
-		.selected_layers_except_artboards(&document.network_interface)
-		.flat_map(|layer| layer.descendants(metadata));
-	let extendable = selected_nodes.selected_layers(metadata).chain(inside_selected_groups);
-
-	should_extend(document, viewport_position, crate::consts::SNAP_POINT_TOLERANCE, extendable)
-}
-
-/// Where a point placed at a viewport position joins what's already drawn, in document space: on an anchor of any path, or else on the nearest point of a selected path's segment, which gains an anchor there.
-fn joined_point(document: &DocumentMessageHandler, shape_editor: &ShapeState, viewport_position: DVec2) -> Option<DVec2> {
-	if let Some((layer, _, position)) = joined_anchor(document, viewport_position) {
-		return Some(layer_to_document(document, layer).transform_point2(position));
-	}
-
-	let segment = shape_editor.upper_closest_segment(&document.network_interface, viewport_position, crate::consts::SNAP_POINT_TOLERANCE)?;
-	Some(document.metadata().document_to_viewport.inverse().transform_point2(segment.closest_point_to_viewport()))
-}
-
-/// The viewport position of the pointer's `joined_point`, or else of the pointer itself.
-fn joined_viewport_position(document: &DocumentMessageHandler, shape_editor: &ShapeState, pointer: DVec2) -> DVec2 {
-	joined_point(document, shape_editor, pointer).map_or(pointer, |joined| document.metadata().document_to_viewport.transform_point2(joined))
-}
-
-/// Where a press at a viewport position begins drawing, in document space, if it joins what's already drawn: on an anchor it continues from, or else on its `joined_point`.
-fn joined_start(document: &DocumentMessageHandler, shape_editor: &ShapeState, viewport_position: DVec2) -> Option<DVec2> {
-	if let Some((layer, _, position)) = continued_anchor(document, viewport_position) {
-		return Some(layer_to_document(document, layer).transform_point2(position));
-	}
-
-	joined_point(document, shape_editor, viewport_position)
 }
 
 fn layer_to_document(document: &DocumentMessageHandler, layer: LayerNodeIdentifier) -> DAffine2 {
@@ -2936,22 +3007,117 @@ mod test_pen_tool {
 		}
 	}
 
-	#[tokio::test]
-	async fn enter_or_esc_after_a_single_click_leaves_no_layer() {
-		for key in [Key::Enter, Key::Escape] {
-			let mut editor = EditorTestUtils::create();
-			editor.new_document().await;
-
-			click_pen(&mut editor, A).await;
-			editor.press(key, ModifierKeys::empty()).await;
-
-			assert!(drawn_path(&editor).is_none(), "{key:?} should take back the lone anchor and its layer");
+	/// Cancels the drawing with Escape, or else with a right-click.
+	async fn cancel(editor: &mut EditorTestUtils, right_click: bool) {
+		if right_click {
+			editor.click_tool(ToolType::Pen, MouseKeys::RIGHT, D, ModifierKeys::empty()).await;
+		} else {
+			editor.press(Key::Escape, ModifierKeys::empty()).await;
 		}
 	}
 
 	#[tokio::test]
-	async fn enter_or_esc_after_a_shift_click_takes_back_its_lone_anchor() {
-		for key in [Key::Enter, Key::Escape] {
+	async fn enter_after_a_single_click_keeps_its_anchor_as_a_single_point_path() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		click_pen(&mut editor, A).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		assert_anchors(&editor, &[A]);
+	}
+
+	/// Presses Enter while the press at a position is still held, then releases it.
+	async fn press_enter_and_then_release(editor: &mut EditorTestUtils, position: DVec2, modifier_keys: ModifierKeys) {
+		editor.move_mouse(position.x, position.y, modifier_keys, MouseKeys::empty()).await;
+		editor.left_mousedown(position.x, position.y, modifier_keys).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		editor.left_mouseup(position.x, position.y, ModifierKeys::empty()).await;
+	}
+
+	#[tokio::test]
+	async fn enter_while_still_pressing_a_new_paths_first_anchor_keeps_it() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.select_tool(ToolType::Pen).await;
+
+		press_enter_and_then_release(&mut editor, A, ModifierKeys::empty()).await;
+
+		assert_anchors(&editor, &[A]);
+	}
+
+	#[tokio::test]
+	async fn enter_while_pressing_an_existing_lone_anchor_to_continue_from_it_keeps_its_layer() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		click_pen(&mut editor, A).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		press_enter_and_then_release(&mut editor, A, ModifierKeys::empty()).await;
+
+		assert_anchors(&editor, &[A]);
+	}
+
+	#[tokio::test]
+	async fn enter_while_still_pressing_a_shift_click_keeps_its_point_in_the_point_cloud() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		click_pen(&mut editor, A).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+		press_enter_and_then_release(&mut editor, B, ModifierKeys::SHIFT).await;
+
+		assert_path_shape(&editor, 2, 0);
+		assert_expected_anchors(&editor, &[A, B]);
+	}
+
+	#[tokio::test]
+	async fn esc_or_right_click_after_a_single_click_leaves_no_layer() {
+		for right_click in [false, true] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+
+			click_pen(&mut editor, A).await;
+			cancel(&mut editor, right_click).await;
+
+			assert!(drawn_path(&editor).is_none(), "Canceling (right-click: {right_click}) should take back the lone anchor and its layer");
+		}
+	}
+
+	#[tokio::test]
+	async fn a_click_and_then_shift_clicks_each_ended_by_enter_build_up_a_point_cloud() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		click_pen(&mut editor, A).await;
+		editor.press(Key::Enter, ModifierKeys::empty()).await;
+		for position in [B, C] {
+			editor.click_tool(ToolType::Pen, MouseKeys::LEFT, position, ModifierKeys::SHIFT).await;
+			editor.press(Key::Enter, ModifierKeys::empty()).await;
+		}
+
+		assert_path_shape(&editor, 3, 0);
+		assert_expected_anchors(&editor, &[A, B, C]);
+	}
+
+	#[tokio::test]
+	async fn esc_or_right_click_after_a_shift_click_onto_a_point_cloud_takes_back_only_that_false_start() {
+		for right_click in [false, true] {
+			let mut editor = EditorTestUtils::create();
+			editor.new_document().await;
+			click_pen(&mut editor, A).await;
+			editor.press(Key::Enter, ModifierKeys::empty()).await;
+
+			editor.click_tool(ToolType::Pen, MouseKeys::LEFT, B, ModifierKeys::SHIFT).await;
+			cancel(&mut editor, right_click).await;
+
+			assert_anchors(&editor, &[A]);
+		}
+	}
+
+	#[tokio::test]
+	async fn esc_or_right_click_after_a_shift_click_takes_back_its_lone_anchor() {
+		for right_click in [false, true] {
 			let mut editor = EditorTestUtils::create();
 			editor.new_document().await;
 			click_pen(&mut editor, A).await;
@@ -2960,7 +3126,7 @@ mod test_pen_tool {
 
 			// Shift adds the click to the selected path as an anchor of its own
 			editor.click_tool(ToolType::Pen, MouseKeys::LEFT, D, ModifierKeys::SHIFT).await;
-			editor.press(key, ModifierKeys::empty()).await;
+			cancel(&mut editor, right_click).await;
 
 			assert_path_shape(&editor, 2, 1);
 		}
@@ -3120,6 +3286,25 @@ mod test_pen_tool {
 
 		click_pen(&mut editor, D).await;
 		assert_anchors(&editor, &[A, B, D]);
+	}
+
+	#[tokio::test]
+	async fn undo_during_a_transform_of_the_first_anchors_handle_ends_the_drawing() {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+
+		// The first anchor's handle is dragged out, then grabbed
+		let handle = A + DVec2::new(50., 50.);
+		editor.select_tool(ToolType::Pen).await;
+		press_and_drag(&mut editor, A, handle).await;
+		editor.left_mouseup(handle.x, handle.y, ModifierKeys::empty()).await;
+		editor.press(Key::KeyG, ModifierKeys::empty()).await;
+		assert!(transforming(&editor), "Expected the handle transform to be in progress");
+
+		// Undoing the first anchor takes away its layer, which the canceled transform must not expect to find
+		undo(&mut editor).await;
+		assert!(!transforming(&editor), "Expected the undo to cancel the handle transform");
+		assert!(drawn_path(&editor).is_none(), "Expected the undo to take back the drawing");
 	}
 
 	fn transforming(editor: &EditorTestUtils) -> bool {
@@ -3474,6 +3659,223 @@ mod test_pen_tool {
 		assert_anchors(&editor, &[A, B]);
 	}
 
+	/// A pointer or key input to the Pen, which tests give either with the graph keeping up or all before it has evaluated any of them.
+	#[derive(Clone, Copy)]
+	enum DrawingInput {
+		Move(DVec2),
+		Press(DVec2),
+		Drag(DVec2),
+		Release(DVec2),
+		KeyDown(Key),
+		KeyUp(Key),
+	}
+
+	fn click(position: DVec2) -> [DrawingInput; 3] {
+		[DrawingInput::Move(position), DrawingInput::Press(position), DrawingInput::Release(position)]
+	}
+
+	/// Draws with the Pen in a new document, evaluating the graph after each input if `settled`, or else only once they have all been given.
+	async fn draw(inputs: &[DrawingInput], settled: bool) -> EditorTestUtils {
+		let mut editor = EditorTestUtils::create();
+		editor.new_document().await;
+		editor.select_tool(ToolType::Pen).await;
+
+		let mut modifier_keys = ModifierKeys::empty();
+		for &input in inputs {
+			// Shift stays held for the inputs that follow, since each one reports the modifiers held with it
+			match input {
+				DrawingInput::KeyDown(Key::Shift) => modifier_keys.insert(ModifierKeys::SHIFT),
+				DrawingInput::KeyUp(Key::Shift) => modifier_keys.remove(ModifierKeys::SHIFT),
+				_ => {}
+			}
+
+			let message = match input {
+				DrawingInput::Move(position) => InputPreprocessorMessage::PointerMove {
+					editor_mouse_state: pointer_state(position, MouseKeys::empty()),
+					modifier_keys,
+				},
+				DrawingInput::Press(position) => InputPreprocessorMessage::PointerDown {
+					editor_mouse_state: pointer_state(position, MouseKeys::LEFT),
+					modifier_keys,
+				},
+				DrawingInput::Drag(position) => InputPreprocessorMessage::PointerMove {
+					editor_mouse_state: pointer_state(position, MouseKeys::LEFT),
+					modifier_keys,
+				},
+				DrawingInput::Release(position) => InputPreprocessorMessage::PointerUp {
+					editor_mouse_state: pointer_state(position, MouseKeys::empty()),
+					modifier_keys,
+				},
+				DrawingInput::KeyDown(key) => InputPreprocessorMessage::KeyDown {
+					key,
+					modifier_keys,
+					key_repeat: false,
+					time: None,
+				},
+				DrawingInput::KeyUp(key) => InputPreprocessorMessage::KeyUp {
+					key,
+					modifier_keys,
+					key_repeat: false,
+					time: None,
+				},
+			};
+
+			if settled {
+				editor.handle_message(message).await;
+			} else {
+				editor.editor.handle_message(message);
+			}
+		}
+
+		// Input given all at once comes before the graph has evaluated any path it drew
+		if !settled {
+			let document = editor.active_document();
+			let path_identifier = DefinitionIdentifier::ProtoNode(graphene_std::vector::path::IDENTIFIER);
+			let mut paths = document
+				.metadata()
+				.all_layers()
+				.filter(|&layer| is_layer_fed_by_node_of_name(layer, &document.network_interface, &path_identifier));
+			assert!(
+				paths.all(|layer| document.network_interface.compute_modified_vector(layer).is_none()),
+				"The graph evaluated a path before its input ended"
+			);
+		}
+
+		editor.eval_graph_until_finished().await.expect("The graph should evaluate");
+		editor
+	}
+
+	/// Asserts two drawings have their anchors and handles in the same places.
+	fn assert_same_drawing(settled: &EditorTestUtils, hurried: &EditorTestUtils) {
+		let (settled, hurried) = (manipulator_positions(settled), manipulator_positions(hurried));
+		assert_eq!(settled.len(), hurried.len(), "settled {settled:?}, hurried {hurried:?}");
+		assert!(settled.iter().zip(&hurried).all(|(a, b)| a.distance(*b) < 1e-6), "settled {settled:?}, hurried {hurried:?}");
+	}
+
+	#[tokio::test]
+	async fn a_press_before_a_new_paths_layer_is_evaluated_places_its_anchor_where_pressed() {
+		let inputs = [click(A).as_slice(), &[DrawingInput::Move(B), DrawingInput::Press(B)]].concat();
+		let mut settled = draw(&inputs, true).await;
+		let mut hurried = draw(&inputs, false).await;
+
+		// The pressed anchor's handles are dragged out once the graph has caught up
+		for editor in [&mut settled, &mut hurried] {
+			editor.move_mouse(C.x, C.y, ModifierKeys::empty(), MouseKeys::LEFT).await;
+			editor.left_mouseup(C.x, C.y, ModifierKeys::empty()).await;
+		}
+
+		assert_anchors(&hurried, &[A, B]);
+		assert_same_drawing(&settled, &hurried);
+	}
+
+	#[tokio::test]
+	async fn a_click_before_a_new_paths_layer_is_evaluated_places_its_anchor() {
+		let editor = draw(&[click(A), click(B)].concat(), false).await;
+		assert_anchors(&editor, &[A, B]);
+	}
+
+	#[tokio::test]
+	async fn clicking_the_first_anchor_before_a_new_paths_layer_is_evaluated_closes_the_path_on_it() {
+		let editor = draw(&[click(A), click(B), click(C), click(A + DVec2::new(3., -2.))].concat(), false).await;
+		assert_path_shape(&editor, 3, 3);
+
+		// The last segment runs from C back to A rather than to a new anchor beside it
+		let (_, vector) = drawn_path(&editor).expect("Expected a drawn path");
+		let anchors: Vec<_> = vector.anchor_points().collect();
+		let closing = vector.segment_ids()[2];
+		assert_eq!(vector.segment_start_from_id(closing), Some(anchors[2]));
+		assert_eq!(vector.segment_end_from_id(closing), Some(anchors[0]));
+		assert!(anchor_positions(&editor)[0].distance(A) < 1e-6);
+	}
+
+	#[tokio::test]
+	async fn esc_before_a_new_paths_layer_is_evaluated_leaves_the_document_as_it_was() {
+		let node_count = |editor: &EditorTestUtils| editor.active_document().network_interface.document_network().nodes.len();
+		let mut untouched = EditorTestUtils::create();
+		untouched.new_document().await;
+
+		let editor = draw(&[click(A).as_slice(), &[DrawingInput::KeyDown(Key::Escape), DrawingInput::KeyUp(Key::Escape)]].concat(), false).await;
+		assert!(drawn_path(&editor).is_none(), "Escape should take back the lone anchor and its layer");
+		assert_eq!(node_count(&editor), node_count(&untouched), "Escape should leave no nodes behind");
+	}
+
+	#[tokio::test]
+	async fn enter_before_a_new_paths_layer_is_evaluated_keeps_its_anchor_where_clicked() {
+		let editor = draw(&[click(A).as_slice(), &[DrawingInput::KeyDown(Key::Enter), DrawingInput::KeyUp(Key::Enter)]].concat(), false).await;
+		assert_anchors(&editor, &[A]);
+	}
+
+	#[tokio::test]
+	async fn a_point_cloud_shift_clicked_before_its_layer_is_evaluated_gets_each_point_where_clicked() {
+		use DrawingInput::*;
+		let enter = [KeyDown(Key::Enter), KeyUp(Key::Enter)];
+		let shift_click = [KeyDown(Key::Shift), Move(B), Press(B), Release(B), KeyUp(Key::Shift)];
+		let editor = draw(&[click(A).as_slice(), &enter, &shift_click, &enter].concat(), false).await;
+
+		assert_path_shape(&editor, 2, 0);
+		assert_expected_anchors(&editor, &[A, B]);
+	}
+
+	#[tokio::test]
+	async fn clicking_a_new_paths_anchor_before_its_layer_is_evaluated_continues_the_path_from_it() {
+		let enter = [DrawingInput::KeyDown(Key::Enter), DrawingInput::KeyUp(Key::Enter)];
+		let editor = draw(&[click(A).as_slice(), &enter, &click(A), &click(B)].concat(), false).await;
+		assert_anchors(&editor, &[A, B]);
+	}
+
+	#[tokio::test]
+	async fn space_before_a_new_paths_layer_is_evaluated_slides_the_anchor_being_dragged_from() {
+		use DrawingInput::*;
+		let (handle, slid) = (DVec2::new(160., 130.), DVec2::new(190., 170.));
+		let inputs = [Move(A), Press(A), Drag(handle), KeyDown(Key::Space), Drag(handle), Drag(slid), Release(slid), KeyUp(Key::Space)];
+		let mut settled = draw(&inputs, true).await;
+		let mut hurried = draw(&inputs, false).await;
+
+		// The next anchor puts the slid anchor's handle in the path
+		for editor in [&mut settled, &mut hurried] {
+			click_pen(editor, D).await;
+		}
+
+		assert_anchors(&hurried, &[A + slid - handle, D]);
+		assert_same_drawing(&settled, &hurried);
+	}
+
+	#[tokio::test]
+	async fn g_before_a_new_paths_layer_is_evaluated_grabs_the_handle_where_it_is() {
+		use DrawingInput::*;
+		let (handle, grip, travel) = (DVec2::new(160., 130.), DVec2::new(500., 150.), DVec2::new(40., 70.));
+		let grabbed = [Move(grip), KeyDown(Key::KeyG), KeyUp(Key::KeyG), Move(grip + travel), KeyDown(Key::Enter), KeyUp(Key::Enter)];
+		let inputs = [[Move(A), Press(A), Drag(handle), Release(handle)].as_slice(), &grabbed].concat();
+		let mut settled = draw(&inputs, true).await;
+		let mut hurried = draw(&inputs, false).await;
+
+		// The next segment starts with the moved handle
+		for editor in [&mut settled, &mut hurried] {
+			click_pen(editor, D).await;
+		}
+
+		let (layer, vector) = drawn_path(&hurried).expect("Expected a drawn path");
+		let outgoing = vector
+			.position_of(ManipulatorPointId::PrimaryHandle(vector.segment_ids()[0]))
+			.expect("The segment should have an outgoing handle");
+		let outgoing = hurried.active_document().metadata().transform_to_viewport(layer).transform_point2(outgoing);
+		assert!(outgoing.distance(handle + travel) < 1e-6, "the handle is at {outgoing} rather than {}", handle + travel);
+		assert_same_drawing(&settled, &hurried);
+	}
+
+	#[tokio::test]
+	async fn tab_before_a_new_paths_layer_is_evaluated_swaps_to_the_handle_where_it_is() {
+		use DrawingInput::*;
+		let (swapped_from, dragged_to) = (C + DVec2::new(10., 10.), C + DVec2::new(40., -20.));
+		let swapped = [Drag(C), KeyDown(Key::Tab), KeyUp(Key::Tab), Drag(swapped_from), Drag(dragged_to), Release(dragged_to)];
+		let inputs = [click(A).as_slice(), &[Move(B), Press(B)], &swapped].concat();
+		let settled = draw(&inputs, true).await;
+		let hurried = draw(&inputs, false).await;
+
+		assert_anchors(&hurried, &[A, B]);
+		assert_same_drawing(&settled, &hurried);
+	}
+
 	#[tokio::test]
 	async fn a_join_from_a_turned_layer_keeps_the_handle_dragged_out_of_the_previous_anchor() {
 		let mut editor = EditorTestUtils::create();
@@ -3760,7 +4162,7 @@ mod test_pen_tool {
 		editor.left_mouseup(A.x + 20., A.y + 30., ModifierKeys::empty()).await;
 		assert_anchors(&editor, &[A, B, C]);
 
-		// Drawing goes on from C, and undo still rewinds through every anchor placed before the cancelled segment
+		// Drawing goes on from C, and undo still rewinds through every anchor placed before the canceled segment
 		click_pen(&mut editor, D).await;
 		assert_anchors(&editor, &[A, B, C, D]);
 		undo(&mut editor).await;
@@ -3780,7 +4182,7 @@ mod test_pen_tool {
 		editor.press(Key::Escape, ModifierKeys::empty()).await;
 		editor.left_mouseup(B.x + 60., B.y + 40., ModifierKeys::empty()).await;
 
-		// Drawing goes on from B, with its outgoing handle where the cancelled bend left it
+		// Drawing goes on from B, with its outgoing handle where the canceled bend left it
 		click_pen(&mut editor, C).await;
 		assert_anchors(&editor, &[A, B, C]);
 		let (layer, vector) = drawn_path(&editor).expect("Expected a drawn path");

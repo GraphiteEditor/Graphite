@@ -55,7 +55,7 @@ enum Mark {
 	/// A solid line labeled with its length.
 	Measured { from: DVec2, to: DVec2, side: Side },
 	/// A dashed line.
-	Guide { from: DVec2, to: DVec2 },
+	Dashed { from: DVec2, to: DVec2 },
 }
 
 /// Collects the lines of a measurement. With the axes swapped, a routine written for one axis also serves the other.
@@ -86,7 +86,7 @@ impl Marks {
 	}
 
 	fn guide(&mut self, from: [f64; 2], to: [f64; 2]) {
-		let mark = Mark::Guide {
+		let mark = Mark::Dashed {
 			from: self.point(from),
 			to: self.point(to),
 		};
@@ -331,12 +331,31 @@ fn label_pivots(side: Side, document_to_viewport: DAffine2) -> [Pivot; 2] {
 
 /// Draws dashed outlines of the selected and hovered boxes, given in document space, and the lines that measure the distances between them.
 pub fn overlay(selected_bounds: Rect, hovered_bounds: Rect, document_to_viewport: DAffine2, overlay_context: &mut OverlayContext) {
+	let marks = measurement_marks(selected_bounds, hovered_bounds);
+	draw(&[selected_bounds, hovered_bounds], marks, document_to_viewport, overlay_context);
+}
+
+/// Draws a dashed outline of the selected box, given in document space, and the lines that measure the distances from it to a guide.
+/// The guide lies at `position` along `across`, the unit X or Y direction its position is measured along.
+pub fn overlay_to_guide(selected_bounds: Rect, across: DVec2, position: f64, document_to_viewport: DAffine2, overlay_context: &mut OverlayContext) {
+	let marks = measurement_marks(selected_bounds, guide_as_box(selected_bounds, across, position));
+	draw(&[selected_bounds], marks, document_to_viewport, overlay_context);
+}
+
+/// A guide as a box with no thickness that spans the selected box along the guide, so it measures like a box lined up with the selection.
+fn guide_as_box(selected_bounds: Rect, across: DVec2, position: f64) -> Rect {
+	let along = DVec2::ONE - across.abs();
+	Rect::from_box([selected_bounds.min() * along + across * position, selected_bounds.max() * along + across * position])
+}
+
+/// Draws the boxes as dashed outlines, then the lines of the measurement, all given in document space.
+fn draw(outlined: &[Rect], marks: Vec<Mark>, document_to_viewport: DAffine2, overlay_context: &mut OverlayContext) {
 	let dashed_line = |overlay_context: &mut OverlayContext, from: DVec2, to: DVec2| {
 		let [from, to] = [from, to].map(|point| document_to_viewport.transform_point2(point));
 		overlay_context.dashed_line(from, to, None, None, Some(2.), Some(2.), Some(0.5));
 	};
 
-	for bounds in [selected_bounds, hovered_bounds] {
+	for bounds in outlined {
 		let (min, max) = (bounds.min(), bounds.max());
 		let corners = [min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
 		for (index, &corner) in corners.iter().enumerate() {
@@ -344,9 +363,9 @@ pub fn overlay(selected_bounds: Rect, hovered_bounds: Rect, document_to_viewport
 		}
 	}
 
-	for mark in measurement_marks(selected_bounds, hovered_bounds) {
+	for mark in marks {
 		match mark {
-			Mark::Guide { from, to } => dashed_line(overlay_context, from, to),
+			Mark::Dashed { from, to } => dashed_line(overlay_context, from, to),
 			Mark::Measured { from, to, side } => {
 				let [from_viewport, to_viewport] = [from, to].map(|point| document_to_viewport.transform_point2(point));
 				overlay_context.line(from_viewport, to_viewport, None, None);
@@ -379,7 +398,7 @@ mod tests {
 	}
 
 	fn guide(from: [f64; 2], to: [f64; 2]) -> Mark {
-		Mark::Guide {
+		Mark::Dashed {
 			from: DVec2::from(from),
 			to: DVec2::from(to),
 		}
@@ -572,5 +591,28 @@ mod tests {
 		let quarter_turn = DAffine2::from_angle(std::f64::consts::FRAC_PI_2);
 		assert!(matches!(label_pivots(Side::Left, quarter_turn), [Pivot::Middle, Pivot::End]));
 		assert!(matches!(label_pivots(Side::Top, quarter_turn), [Pivot::Start, Pivot::Middle]));
+	}
+
+	#[test]
+	fn a_guide_is_measured_from_the_selection_beside_it_or_to_both_edges_it_crosses() {
+		let selected = rect([0., 0.], [100., 50.]);
+		let lengths = |across: DVec2, position: f64| {
+			let mut lengths: Vec<f64> = measurement_marks(selected, guide_as_box(selected, across, position))
+				.into_iter()
+				.filter_map(|mark| match mark {
+					Mark::Measured { from, to, .. } => Some((to - from).length()),
+					Mark::Dashed { .. } => None,
+				})
+				.collect();
+			lengths.sort_by(f64::total_cmp);
+			lengths
+		};
+
+		// A horizontal guide below the selection, and a vertical one left of it
+		assert_eq!(lengths(DVec2::Y, 80.), [30.]);
+		assert_eq!(lengths(DVec2::X, -40.), [40.]);
+
+		// Crossing the selection, it's measured to both edges
+		assert_eq!(lengths(DVec2::Y, 20.), [20., 30.]);
 	}
 }

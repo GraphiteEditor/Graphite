@@ -64,6 +64,10 @@ pub enum SyncPacket {
 	},
 	/// Outside the causal broadcast, since it merges in any order.
 	Metadata(HistoryMetadata),
+	/// The document moved to the session behind `token`, which the receiver joins instead.
+	Redirect {
+		token: String,
+	},
 }
 
 /// The host's answer to a `SyncRequest`. `registry` is sent only when the host recognized none of the requester's
@@ -85,6 +89,9 @@ pub struct SyncPayload {
 	/// Every blob that the synced state names. A base comes before the blobs that use it.
 	#[serde(default)]
 	pub blobs: Vec<BlobRecord>,
+	/// The host's Lamport counter, past every timestamp in the synced state, which the history alone may not reach.
+	#[serde(default)]
+	pub clock: u64,
 }
 
 /// Causal broadcast envelope. `seq` numbers the sender's broadcasts from 1 within `epoch`. `seen` is the sender's

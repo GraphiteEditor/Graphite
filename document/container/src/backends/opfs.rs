@@ -123,6 +123,28 @@ impl OpfsBackend {
 	/// Open (or create) `directory_name` under the OPFS root.
 	pub async fn open(directory_name: &str) -> Result<Self> {
 		let directory = open_directory(directory_name).await.map_err(js_err)?;
+		Self::with_directory(directory).await
+	}
+
+	pub async fn open_existing(directory_name: &str) -> Result<Option<Self>> {
+		validate_path(directory_name)?;
+		let root = opfs_root().await.map_err(js_err)?;
+		let found = async {
+			let (parent, name) = descend(&root, directory_name, false).await?;
+			let options = FileSystemGetDirectoryOptions::new();
+			options.set_create(false);
+			JsFuture::from(parent.get_directory_handle_with_options(name, &options)).await?.dyn_into::<FileSystemDirectoryHandle>()
+		}
+		.await;
+
+		match found {
+			Ok(directory) => Ok(Some(Self::with_directory(directory).await?)),
+			Err(error) if is_not_found(&error) => Ok(None),
+			Err(error) => Err(js_err(error)),
+		}
+	}
+
+	async fn with_directory(directory: FileSystemDirectoryHandle) -> Result<Self> {
 		let on_disk = enumerate_paths(&directory, "").await.map_err(js_err)?;
 		Ok(Self {
 			inner: Arc::new(Mutex::new(Inner {
@@ -143,7 +165,7 @@ impl OpfsBackend {
 	/// Wait until all queued non-blocking mutations have hit disk, so awaited reads observe them. Plants a
 	/// barrier at the back of the queue and awaits the worker reaching it; by FIFO order, everything ahead is
 	/// then applied. Draining stays the worker's job so it remains the sole mutator.
-	async fn flush(&self) {
+	pub(crate) async fn flush(&self) {
 		let (sender, receiver) = oneshot::channel();
 		{
 			let mut guard = self.inner.lock().unwrap();
@@ -389,6 +411,36 @@ pub async fn remove_directory(directory_path: &str) -> Result<()> {
 		Ok(_) => Ok(()),
 		Err(error) if is_not_found(&error) => Ok(()),
 		Err(error) => Err(js_err(error)),
+	}
+}
+
+pub async fn list_files(directory_path: &str) -> Result<Vec<String>> {
+	crate::validate_prefix(directory_path)?;
+	let root = opfs_root().await.map_err(js_err)?;
+	list_entries(&root, directory_path, EntryKind::File).await.map_err(|error| list_error(directory_path, error))
+}
+
+pub async fn write_file_at(path: &str, bytes: &[u8]) -> Result<()> {
+	validate_path(path)?;
+	let root = opfs_root().await.map_err(js_err)?;
+	write_file(&root, path, bytes).await.map_err(js_err)
+}
+
+pub async fn file_exists_at(path: &str) -> bool {
+	if validate_path(path).is_err() {
+		return false;
+	}
+	let Ok(root) = opfs_root().await else { return false };
+	let Ok((directory, name)) = descend(&root, path, false).await else { return false };
+	JsFuture::from(directory.get_file_handle(name)).await.is_ok()
+}
+
+pub async fn remove_file_at(path: &str) -> Result<()> {
+	validate_path(path)?;
+	let root = opfs_root().await.map_err(js_err)?;
+	match remove_file(&root, path).await {
+		Err(error) if !is_not_found(&error) => Err(js_err(error)),
+		_ => Ok(()),
 	}
 }
 

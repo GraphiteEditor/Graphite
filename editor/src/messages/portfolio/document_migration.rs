@@ -370,8 +370,8 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		node: graphene_std::math_nodes::logical_and::IDENTIFIER,
 		aliases: &[
 			"graphene_core::ops::LogicalAndNode",
-			"graphene_core::ops::LogicNotNode",
-			"graphene_core::logic::LogicNotNode",
+			"graphene_core::ops::LogicAndNode",
+			"graphene_core::logic::LogicAndNode",
 			"graphene_math_nodes::LogicalAndNode",
 		],
 	},
@@ -379,8 +379,8 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		node: graphene_std::math_nodes::logical_not::IDENTIFIER,
 		aliases: &[
 			"graphene_core::ops::LogicalNotNode",
-			"graphene_core::ops::LogicOrNode",
-			"graphene_core::logic::LogicOrNode",
+			"graphene_core::ops::LogicNotNode",
+			"graphene_core::logic::LogicNotNode",
 			"graphene_math_nodes::LogicalNotNode",
 		],
 	},
@@ -388,8 +388,8 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		node: graphene_std::math_nodes::logical_or::IDENTIFIER,
 		aliases: &[
 			"graphene_core::ops::LogicalOrNode",
-			"graphene_core::ops::LogicAndNode",
-			"graphene_core::logic::LogicAndNode",
+			"graphene_core::ops::LogicOrNode",
+			"graphene_core::logic::LogicOrNode",
 			"graphene_math_nodes::LogicalOrNode",
 		],
 	},

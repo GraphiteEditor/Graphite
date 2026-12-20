@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use winit::cursor::{CustomCursor, CustomCursorSource};
 use winit::event_loop::ActiveEventLoop;
-use winit::monitor::Fullscreen;
+use winit::monitor::{Fullscreen, MonitorHandle};
 use winit::window::{Window as WinitWindow, WindowAttributes};
 
 pub(crate) trait NativeWindow {
@@ -198,5 +198,9 @@ impl Window {
 
 	pub(crate) fn update_menu(&self, entries: Vec<MenuItem>) {
 		self.native_handle.update_menu(entries);
+	}
+
+	pub(crate) fn current_monitor(&self) -> Option<MonitorHandle> {
+		self.winit_window.current_monitor()
 	}
 }

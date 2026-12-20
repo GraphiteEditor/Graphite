@@ -1,4 +1,4 @@
-use crate::animation::{Glided, Glides};
+use crate::animation::{Animation, Curve, Glided, Glides};
 use crate::card::{Card, Connector, DataType, Selection};
 use crate::dashes::{border, dashed};
 use crate::dot::Dot;
@@ -486,6 +486,14 @@ fn glide(ctx: impl Ctx + ExtractRealTime, drawing: List<Vector>, #[scope(inputs:
 	glided
 }
 
+#[node_macro::node(transient, memoize)]
+fn reveal(ctx: impl Ctx + ExtractRealTime, drawing: List<Vector>, #[scope(inputs::REVEAL)] reveal: Item<Option<Animation<f64>>>) -> List<Graphic> {
+	let opacity = reveal.element().map_or(1., |reveal| reveal.at(ctx.try_real_time().unwrap_or_default(), Curve::Ease));
+	let mut revealed = Item::new_from_element(Graphic::VectorList(drawing));
+	revealed.set_attribute(ATTR_OPACITY, opacity);
+	List::new_from_item(revealed)
+}
+
 fn tagged(mut graphic: List<Vector>, row: impl Into<Glided>) -> List<Vector> {
 	graphic.set_attribute_values(ATTR_GLIDED, vec![Some(row.into()); graphic.len()]);
 	graphic
@@ -715,4 +723,82 @@ fn draw_box_selection(ctx: impl Ctx + ExtractFootprint + ExtractVarArgs, #[scope
 	let mut selection = List::from_iter([fill, border]);
 	selection.left_apply_transform(&view.inverse());
 	selection
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::geometry::NodeShape;
+	use crate::metrics::CARD_GRID_WIDTH;
+	use crate::replicated_map::Keyed;
+	use glam::{IVec2, UVec2};
+
+	const READER: NodeId = NodeId(3);
+
+	fn map<T: Keyed + PartialEq>(items: impl IntoIterator<Item = T>) -> ReplicatedMap<T> {
+		let mut edit = ReplicatedMap::default().edit();
+		edit.replace_all(items);
+		edit.finish().0
+	}
+
+	fn card(key: NodeId, cell: IVec2) -> Placed<Card> {
+		let shape = NodeShape {
+			size: UVec2::new(CARD_GRID_WIDTH, 2),
+			exposed_inputs: [0].into(),
+			outputs: 1,
+			..Default::default()
+		};
+		let look = Card {
+			key,
+			shape,
+			name: String::new(),
+			renaming: false,
+			icon: "",
+			primary_input: None,
+			primary_output: None,
+			secondary_inputs: Vec::new(),
+			secondary_outputs: Vec::new(),
+			selection: Selection::None,
+			visible: true,
+			previewed: false,
+		};
+		Placed { cell, look }
+	}
+
+	fn wire(from: NodeId, item: usize) -> Wire {
+		let to = InputKey::Node { node: READER, index: 0 };
+		Wire {
+			key: WireKey::Input { input: to, item },
+			from: OutputKey::Node { node: from, index: 0 },
+			to,
+			data_type: DataType::General,
+			list: false,
+			insertion_target: false,
+		}
+	}
+
+	fn two_wires_into_one_input() -> Rows {
+		Rows {
+			cards: map([card(NodeId(1), IVec2::new(0, 0)), card(NodeId(2), IVec2::new(0, 4)), card(READER, IVec2::new(10, 2))]),
+			wires: map([wire(NodeId(1), 0), wire(NodeId(2), 1)]),
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn wires_into_one_input_end_on_its_port() {
+		let rows = two_wires_into_one_input();
+		let port = node_geometry(&[&rows], &READER).and_then(|reader| reader.input_end(0));
+
+		let ends: Vec<Option<WireEnd>> = wires_with_ends(&rows.wires, &[&rows], &ReplicatedMap::default()).map(|(_, [_, to])| Some(to)).collect();
+
+		assert_eq!(ends, [port, port]);
+	}
+
+	#[test]
+	fn wires_into_one_input_are_each_routed() {
+		let rows = two_wires_into_one_input();
+
+		assert_eq!(settled_wires(&rows, WireStyle::Direct, false).len(), 2);
+	}
 }

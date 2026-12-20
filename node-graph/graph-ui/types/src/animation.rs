@@ -2,13 +2,14 @@ use crate::highlights::ConnectorKey;
 use crate::network_connector::NetworkConnectorKey;
 use crate::wire::{InputKey, OutputKey};
 use core_types::uuid::NodeId;
-use dyn_any::DynAny;
+use dyn_any::{DynAny, StaticType, StaticTypeSized};
 use glam::DVec2;
 use graphene_hash::CacheHash;
 use std::collections::BTreeMap;
 use std::ops::{Add, Mul, Sub};
 
 pub const GROW_DURATION: f64 = 100.;
+pub const REVEAL_DURATION: f64 = 200.;
 const GLIDE_TIME_CONSTANT: f64 = 30.;
 const GLIDE_END_DISTANCE: f64 = 0.5;
 const EASE: [f64; 4] = [0.25, 0.1, 0.25, 1.];
@@ -20,6 +21,10 @@ pub struct Animation<T> {
 	pub to: T,
 	pub start: f64,
 	pub end: f64,
+}
+
+unsafe impl<T: StaticTypeSized> StaticType for Animation<T> {
+	type Static = Animation<T::Static>;
 }
 
 #[derive(Clone, Copy, Debug)]

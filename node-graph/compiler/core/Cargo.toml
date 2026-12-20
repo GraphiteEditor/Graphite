@@ -1,0 +1,31 @@
+[package]
+name = "graphene-compiler"
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+graphene-compiler-interface = { workspace = true }
+rustc-hash = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+gungraun = { workspace = true }
+
+[[bench]]
+name = "synthetic"
+harness = false
+
+[[bench]]
+name = "compiler_gungraun"
+harness = false

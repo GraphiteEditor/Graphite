@@ -28,12 +28,13 @@ pub mod session {
 	}
 
 	pub mod doc {
-		// Document-level editor chrome, stored in `Registry.attributes` (document scope). Each setting is
-		// its own key so concurrent edits to one don't clobber another.
+		// Document-level editor chrome, kept with each peer's own view settings rather than shared in the registry
 		pub const PTZ: &str = "ui::ptz";
 		pub const RENDER_MODE: &str = "ui::render_mode";
 		pub const OVERLAYS: &str = "ui::overlays";
 		pub const RULERS_VISIBLE: &str = "ui::rulers_visible";
+		pub const RULER_ORIGIN: &str = "ui::ruler_origin";
+		pub const GUIDES: &str = "ui::guides";
 		pub const SNAPPING: &str = "ui::snapping";
 		pub const COLLAPSED: &str = "ui::collapsed";
 	}

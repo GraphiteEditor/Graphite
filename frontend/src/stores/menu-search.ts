@@ -1,9 +1,10 @@
 import { writable } from "svelte/store";
 import type { Writable } from "svelte/store";
 import type { SubscriptionsRouter } from "/src/subscriptions-router";
+import type { MenuSearchResult } from "/wrapper/pkg/graphite_wasm_wrapper";
 
-// The backend's reply to the search a menu last sent it, as the values leading to each entry found from the menu searched, best match first
-export type MenuSearchReply = { widgetId: bigint; valuePath: string[]; search: string; results: string[][] };
+// The backend's reply to the search a menu last sent it, with each entry found from the menu searched and what it matched, best match first
+export type MenuSearchReply = { widgetId: bigint; valuePath: string[]; search: string; results: MenuSearchResult[] };
 
 let subscriptionsRouter: SubscriptionsRouter | undefined = undefined;
 

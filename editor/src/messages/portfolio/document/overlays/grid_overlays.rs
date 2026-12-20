@@ -1,10 +1,10 @@
 use crate::messages::layout::utility_types::widget_prelude::*;
+use crate::messages::portfolio::document::overlays::document_view::DocumentView;
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
 use crate::messages::portfolio::document::utility_types::misc::{GridLevels, GridSnapping, GridType, SnappingState};
 use crate::messages::prelude::*;
-use glam::{DAffine2, DVec2};
+use glam::DVec2;
 use graphene_std::color::SRGBA8;
-use graphene_std::renderer::Quad;
 use graphene_std::vector::style::FillChoice;
 
 /// How opaque minor grid lines are, as a fraction of the grid color's opacity.
@@ -19,38 +19,18 @@ const MAX_LINES_IN_VIEW: f64 = 10_000.;
 /// The width of the label column in the grid options.
 const LABEL_WIDTH: u32 = 60;
 
-/// How the document is seen in the viewport.
-struct View {
-	document_to_viewport: DAffine2,
-	/// The viewport's corners in document space.
-	corners: Quad,
-	size: DVec2,
-}
+/// The first and last whole steps of `spacing` along `axis` from `origin` within the view, or `None` when there are too many to draw.
+fn steps_in_view(view: &DocumentView, origin: DVec2, axis: DVec2, spacing: f64) -> Option<(f64, f64)> {
+	let steps = view.corners.0.map(|corner| (corner - origin).dot(axis) / spacing);
+	let first = steps.into_iter().fold(f64::INFINITY, f64::min).ceil();
+	let last = steps.into_iter().fold(f64::NEG_INFINITY, f64::max).floor();
 
-impl View {
-	fn new(document: &DocumentMessageHandler, overlay_context: &OverlayContext) -> Self {
-		let document_to_viewport = document
-			.navigation_handler
-			.calculate_offset_transform(overlay_context.viewport.center_in_viewport_space().into(), &document.document_ptz);
-		let size: DVec2 = overlay_context.viewport.size().into();
-		let corners = document_to_viewport.inverse() * Quad::from_box([DVec2::ZERO, size]);
-
-		Self { document_to_viewport, corners, size }
-	}
-
-	/// The first and last whole steps of `spacing` along `axis` from `origin` within the view, or `None` when there are too many to draw.
-	fn steps_in_view(&self, origin: DVec2, axis: DVec2, spacing: f64) -> Option<(f64, f64)> {
-		let steps = self.corners.0.map(|corner| (corner - origin).dot(axis) / spacing);
-		let first = steps.into_iter().fold(f64::INFINITY, f64::min).ceil();
-		let last = steps.into_iter().fold(f64::NEG_INFINITY, f64::max).floor();
-
-		let count = last - first;
-		(count.is_finite() && count <= MAX_LINES_IN_VIEW).then_some((first, last))
-	}
+	let count = last - first;
+	(count.is_finite() && count <= MAX_LINES_IN_VIEW).then_some((first, last))
 }
 
 /// A color given as CSS hex, with its opacity scaled.
-fn faded_color(color: &str, opacity: f64) -> String {
+pub(crate) fn faded_color(color: &str, opacity: f64) -> String {
 	let Some(mut faded) = SRGBA8::from_hex_str(color) else { return color.to_string() };
 	faded.alpha = (faded.alpha as f64 * opacity).round() as u8;
 	faded.to_css_hex()
@@ -58,13 +38,9 @@ fn faded_color(color: &str, opacity: f64) -> String {
 
 /// Draws the lines running along `direction` that lie whole numbers of `spacing` across from `origin`, over the part of the document in view.
 /// Every `skip_every`th line from the origin is left for the major lines to draw.
-fn draw_line_family(overlay_context: &mut OverlayContext, view: &View, origin: DVec2, direction: DVec2, spacing: f64, skip_every: Option<u32>, color: &str) {
+fn draw_line_family(overlay_context: &mut OverlayContext, view: &DocumentView, origin: DVec2, direction: DVec2, spacing: f64, skip_every: Option<u32>, color: &str) {
 	let across = direction.perp();
-	let Some((first, last)) = view.steps_in_view(origin, across, spacing) else { return };
-
-	let along = view.corners.0.map(|corner| (corner - origin).dot(direction));
-	let start = along.into_iter().fold(f64::INFINITY, f64::min);
-	let end = along.into_iter().fold(f64::NEG_INFINITY, f64::max);
+	let Some((first, last)) = steps_in_view(view, origin, across, spacing) else { return };
 
 	// O(lines in view), which the coarsening of the spacing keeps to around the viewport's size over 5 pixels
 	for step in (first as i64)..=(last as i64) {
@@ -72,13 +48,12 @@ fn draw_line_family(overlay_context: &mut OverlayContext, view: &View, origin: D
 			continue;
 		}
 
-		let through = origin + across * (step as f64 * spacing);
-		let [start, end] = [start, end].map(|along| view.document_to_viewport.transform_point2(through + direction * along));
+		let [start, end] = view.line_across_view(origin + across * (step as f64 * spacing), direction);
 		overlay_context.line(start, end, Some(color), None);
 	}
 }
 
-fn grid_overlay_rectangular(overlay_context: &mut OverlayContext, view: &View, origin: DVec2, levels: GridLevels, subdivisions: u32, color: &str) {
+fn grid_overlay_rectangular(overlay_context: &mut OverlayContext, view: &DocumentView, origin: DVec2, levels: GridLevels, subdivisions: u32, color: &str) {
 	// Minor lines go underneath, leaving out the ones the major lines are drawn over
 	if let Some(minor) = levels.minor {
 		let faded = faded_color(color, MINOR_LINE_OPACITY);
@@ -93,11 +68,11 @@ fn grid_overlay_rectangular(overlay_context: &mut OverlayContext, view: &View, o
 }
 
 /// Draws a dot where each pair of the finest lines drawn cross, over the part of the document in view, fainter where they aren't both major lines.
-fn grid_overlay_rectangular_dot(overlay_context: &mut OverlayContext, view: &View, origin: DVec2, levels: GridLevels, subdivisions: u32, color: &str) {
+fn grid_overlay_rectangular_dot(overlay_context: &mut OverlayContext, view: &DocumentView, origin: DVec2, levels: GridLevels, subdivisions: u32, color: &str) {
 	let spacing = levels.finest();
 	let (x_axis, y_axis) = (levels.x_axis, levels.y_axis());
-	let Some((first_x, last_x)) = view.steps_in_view(origin, x_axis, spacing.x) else { return };
-	let Some((first_y, last_y)) = view.steps_in_view(origin, y_axis, spacing.y) else { return };
+	let Some((first_x, last_x)) = steps_in_view(view, origin, x_axis, spacing.x) else { return };
+	let Some((first_y, last_y)) = steps_in_view(view, origin, y_axis, spacing.y) else { return };
 	let major_every = if levels.minor.is_some() { subdivisions.max(1) as i64 } else { 1 };
 
 	// O(dots in view), which the coarsening of the spacing keeps to around the viewport's area over 25 square pixels
@@ -119,7 +94,7 @@ fn grid_overlay_rectangular_dot(overlay_context: &mut OverlayContext, view: &Vie
 	overlay_context.dots(&major, DOT_SIZE, Some(color));
 }
 
-fn grid_overlay_isometric(document: &DocumentMessageHandler, overlay_context: &mut OverlayContext, view: &View, origin: DVec2, y_axis_spacing: f64, angle_a: f64, angle_b: f64) {
+fn grid_overlay_isometric(document: &DocumentMessageHandler, overlay_context: &mut OverlayContext, view: &DocumentView, origin: DVec2, y_axis_spacing: f64, angle_a: f64, angle_b: f64) {
 	let grid_color = document.snapping_state.grid.color.as_str();
 	let tan_a = angle_a.to_radians().tan();
 	let tan_b = angle_b.to_radians().tan();
@@ -139,7 +114,7 @@ fn grid_overlay_isometric(document: &DocumentMessageHandler, overlay_context: &m
 }
 
 /// Draws a dot where the isometric grid's lines cross, over the part of the document in view.
-fn grid_overlay_isometric_dot(document: &DocumentMessageHandler, overlay_context: &mut OverlayContext, view: &View, origin: DVec2, y_axis_spacing: f64, angle_a: f64, angle_b: f64) {
+fn grid_overlay_isometric_dot(document: &DocumentMessageHandler, overlay_context: &mut OverlayContext, view: &DocumentView, origin: DVec2, y_axis_spacing: f64, angle_a: f64, angle_b: f64) {
 	let grid_color = document.snapping_state.grid.color.as_str();
 	let tan_a = angle_a.to_radians().tan();
 	let tan_b = angle_b.to_radians().tan();
@@ -151,11 +126,11 @@ fn grid_overlay_isometric_dot(document: &DocumentMessageHandler, overlay_context
 
 	// The dots stand in columns on the vertical lines, each column starting lower than the last along the slope of the first slanted lines
 	// O(dots in view), which the coarsening of the spacing keeps to around the viewport's area over 100 square pixels
-	let Some((first_x, last_x)) = view.steps_in_view(origin, DVec2::X, spacing.x) else { return };
+	let Some((first_x, last_x)) = steps_in_view(view, origin, DVec2::X, spacing.x) else { return };
 	let mut dots = Vec::new();
 	for x in (first_x as i64)..=(last_x as i64) {
 		let column = origin + DVec2::new(1., -tan_a) * (x as f64 * spacing.x);
-		let Some((first_y, last_y)) = view.steps_in_view(column, DVec2::Y, spacing.y) else { continue };
+		let Some((first_y, last_y)) = steps_in_view(view, column, DVec2::Y, spacing.y) else { continue };
 
 		for y in (first_y as i64)..=(last_y as i64) {
 			let dot = view.document_to_viewport.transform_point2(column + DVec2::Y * (y as f64 * spacing.y));
@@ -170,7 +145,7 @@ fn grid_overlay_isometric_dot(document: &DocumentMessageHandler, overlay_context
 
 pub fn grid_overlay(document: &DocumentMessageHandler, overlay_context: &mut OverlayContext) {
 	let grid = &document.snapping_state.grid;
-	let view = View::new(document, overlay_context);
+	let view = DocumentView::of(document, &overlay_context.viewport);
 	let origin = grid.effective_origin(document);
 	if !origin.is_finite() {
 		return;

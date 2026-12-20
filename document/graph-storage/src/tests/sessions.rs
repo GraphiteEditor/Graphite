@@ -442,6 +442,22 @@ fn a_local_stage_after_a_peers_input_list_change_still_lands() {
 	assert!(edit.is_ok() || later.is_ok(), "a later stage still lands: first {:?}, later {:?}", edit.err(), later.err());
 }
 
+/// The editor writes document attributes to storage itself, so staging the runtime, which holds none, leaves them be.
+#[test]
+fn staging_the_runtime_against_the_working_registry_keeps_document_attributes() {
+	let resources = graphene_resource::ResourceRegistry::new();
+	let mut session = Session::with_peer(PeerId(1));
+	session.stage_from_runtime(&runtime_network([1, 2]), &NoMetadata, &resources).expect("first stage");
+	session.stage_ops([set_attribute("doc::test_attribute", 40)]).unwrap();
+
+	// As when storage is opened, the runtime is taken to be what the working registry holds, attributes included
+	session.mark_runtime_current();
+	session.stage_from_runtime(&runtime_network([1, 5]), &NoMetadata, &resources).expect("restage");
+
+	let attribute = session.registry().attributes.get("doc::test_attribute");
+	assert!(attribute.is_some_and(|attribute| !attribute.deleted), "the attribute is kept");
+}
+
 struct Lcg(u64);
 impl Lcg {
 	fn below(&mut self, bound: u64) -> u64 {

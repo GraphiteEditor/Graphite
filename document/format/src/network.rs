@@ -28,6 +28,24 @@ impl<L: Layout> Gdd<L> {
 		self.persist_session_state()
 	}
 
+	/// Host a room of this device's windows. Unlike [`share`](Self::share), a reopen doesn't reconnect.
+	pub fn host_locally(&mut self, transport: impl Transport + 'static, user: UserId) {
+		self.network = Some(Replica::host(transport, self.session.peer(), user));
+	}
+
+	/// Join a room of this device's windows. Unlike [`connect`](Self::connect), a reopen doesn't reconnect.
+	pub fn join_locally(&mut self, transport: impl Transport + 'static, user: UserId) {
+		self.network = Some(Replica::connect(transport, self.session.peer(), user));
+	}
+
+	/// Send the peers of this device's room to the session behind `token`.
+	pub fn redirect_peers(&mut self, token: &str) -> Result<(), Error> {
+		if let Some(replica) = &mut self.network {
+			replica.redirect_peers(token)?;
+		}
+		Ok(())
+	}
+
 	/// Whether the document is meant to be in its room.
 	pub fn is_shared(&self) -> bool {
 		self.shared
@@ -147,6 +165,14 @@ impl<L: Layout> SyncTarget for Gdd<L> {
 
 	fn known_revs(&self) -> Vec<Rev> {
 		self.session.known_revs()
+	}
+
+	fn clock_counter(&self) -> u64 {
+		self.session.clock_counter()
+	}
+
+	fn observe_clock(&mut self, counter: u64) {
+		self.session.restore_clock_counter(counter);
 	}
 
 	fn contains_rev(&self, rev: Rev) -> bool {

@@ -90,6 +90,8 @@ impl ToolEditTarget for GradientTool {
 	}
 }
 
+impl ToolGuideGrabbing for GradientTool {}
+
 impl ToolContextMenu for GradientTool {
 	fn context_menu_available(&self) -> bool {
 		// With a stop or midpoint selected, a right-click deselects it like Escape does instead
