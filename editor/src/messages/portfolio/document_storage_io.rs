@@ -110,9 +110,22 @@ pub(super) async fn list_stored_documents(store: DocumentStoreHandle) -> Message
 	PortfolioMessage::StoredDocumentsListed { document_ids, held }.into()
 }
 
+pub(super) fn write_document_contents(container: &AnyContainer, document: &DocumentMessageHandler) -> document_container::Result<()> {
+	container.write_non_blocking(legacy_path(), document.serialize_document().as_bytes())?;
+	let saved_state = if document.is_saved() { document.saved_state_hash() } else { UNSAVED.to_string() };
+	container.write_non_blocking(SAVED_STATE_PATH, saved_state.as_bytes())
+}
+
+pub(super) const SAVED_STATE_PATH: &str = "saved-state";
+pub(super) const UNSAVED: &str = "unsaved";
+
 pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
+	let mut saved_state = None;
 	let (document, gdd) = match store.open_existing(document_key(document_id)).await {
-		Ok(Some(container)) => load_from_container(container, document_id, &resources).await,
+		Ok(Some(container)) => {
+			saved_state = container.read(SAVED_STATE_PATH).await.ok().and_then(|bytes| String::from_utf8(bytes.as_slice().to_vec()).ok());
+			load_from_container(container, document_id, &resources).await
+		}
 		Ok(None) => (None, None),
 		Err(error) => {
 			log::error!("Opening the stored document {document_id:?} failed: {error}");
@@ -125,6 +138,7 @@ pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id
 		document: document.map(Box::new),
 		gdd: gdd.map(Box::new),
 		declarations,
+		saved_state,
 	}
 	.into()
 }

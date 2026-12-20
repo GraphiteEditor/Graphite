@@ -113,6 +113,7 @@ pub enum PortfolioMessage {
 		#[serde(skip, default)]
 		#[derivative(Debug = "ignore", PartialEq = "ignore")]
 		declarations: document_graph_storage::Declarations,
+		saved_state: Option<String>,
 	},
 	NewDocumentWithName {
 		name: String,

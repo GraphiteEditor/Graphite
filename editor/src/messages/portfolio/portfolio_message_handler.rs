@@ -14,8 +14,8 @@ use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
-	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, mark_stored_document_removed,
-	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, wait_for_held_document,
+	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, list_stored_documents, load_legacy_document, load_stored_document, mark_stored_document_removed,
+	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, wait_for_held_document, write_document_contents,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -24,7 +24,7 @@ use crate::messages::tool::common_functionality::edit_target::EditTarget;
 use crate::messages::tool::utility_types::{HintData, ToolType};
 use crate::messages::viewport::ToPhysical;
 use crate::node_graph_executor::{ExportConfig, NodeGraphExecutor};
-use document_container::{AnyContainer, AsyncContainer};
+use document_container::AnyContainer;
 use document_format::GddV1;
 use document_graph_storage::Declarations;
 use glam::{DAffine2, DVec2};
@@ -272,7 +272,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				let Some(document) = self.documents.get_mut(&document_id) else { return };
 				let Some(container) = document.container.clone() else { return };
 
-				document.with_current_state(|document| match container.write_non_blocking(legacy_path(), document.serialize_document().as_bytes()) {
+				document.with_current_state(|document| match write_document_contents(&container, document) {
 					Ok(()) => {
 						document.commit_storage_snapshot(&resource_storage.resources_mut());
 						document.set_auto_save_state(true);
@@ -545,6 +545,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				document,
 				gdd,
 				declarations,
+				saved_state,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
 				let Some(info) = self.loading_documents.remove(&document_id) else {
@@ -561,7 +562,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							info.name
 						};
 						document.path = info.path;
-						document.set_save_state(info.is_saved);
+						document.set_save_state(info.is_saved && saved_state.is_some_and(|saved_state| saved_state == document.saved_state_hash()));
 						self.load_document(document, document_id, resource_storage.resources_mut(), responses);
 						self.attach_storage(document_id, gdd, declarations, resource_storage, preferences, responses);
 					}
