@@ -429,6 +429,23 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 					})
 				}
 			}
+			// Pans to the selection when it sits outside the view, without changing zoom
+			NavigationMessage::PanViewportToRevealSelection => {
+				let selection_bounds = if graph_view_overlay_open {
+					network_interface.selected_nodes_bounding_box_viewport(breadcrumb_network_path)
+				} else {
+					network_interface.selected_layers_artwork_bounding_box_viewport()
+				};
+
+				let Some(bounds) = selection_bounds else {
+					return;
+				};
+
+				let delta = pan_delta_to_reveal_bounds(bounds, viewport.size().into_dvec2());
+				if delta.x.abs() > 0.5 || delta.y.abs() > 0.5 {
+					responses.add(NavigationMessage::CanvasPan { delta });
+				}
+			}
 			NavigationMessage::PointerMove { snap } => {
 				if self.graph_middle_click_start.is_some_and(|start| start.distance(ipp.mouse.position) > DOUBLE_CLICK_ALLOWED_TRAVEL) {
 					self.graph_middle_click_start = None;
@@ -613,6 +630,28 @@ impl NavigationMessageHandler {
 	}
 }
 
+/// Viewport-space pan that moves the view to `bounds` without changing zoom.
+/// Already-visible selections produce a zero delta. Otherwise the selection is centered.
+fn pan_delta_to_reveal_bounds(bounds: [DVec2; 2], viewport_size: DVec2) -> DVec2 {
+	if !viewport_size.is_finite() || viewport_size.cmple(DVec2::ZERO).any() {
+		return DVec2::ZERO;
+	}
+
+	let min = bounds[0].min(bounds[1]);
+	let max = bounds[0].max(bounds[1]);
+	if !min.is_finite() || !max.is_finite() {
+		return DVec2::ZERO;
+	}
+
+	let padding = viewport_size * ((1. - VIEWPORT_ZOOM_TO_FIT_PADDING_SCALE_FACTOR) * 0.5);
+	let fully_visible = min.cmpge(padding).all() && max.cmple(viewport_size - padding).all();
+	if fully_visible {
+		return DVec2::ZERO;
+	}
+
+	viewport_size * 0.5 - (min + max) * 0.5
+}
+
 pub fn snapped_zoom(navigation_operation: &NavigationOperation, zoom: f64) -> f64 {
 	if matches!(navigation_operation, NavigationOperation::Zoom { snap: true, .. }) {
 		zoom_levels().min_by(|a, b| (a - zoom).abs().total_cmp(&(b - zoom).abs())).unwrap_or(zoom)
@@ -641,5 +680,28 @@ mod tests {
 		let levels: Vec<f64> = zoom_levels().collect();
 		assert!(levels.windows(2).all(|pair| pair[1] > pair[0] && pair[1] / pair[0] <= 1.6), "{levels:?}");
 		assert_eq!(levels.last(), Some(&VIEWPORT_ZOOM_SCALE_MAX));
+	}
+
+	#[test]
+	fn revealing_an_on_screen_selection_does_not_pan() {
+		let viewport = DVec2::new(800., 600.);
+		let bounds = [DVec2::new(100., 80.), DVec2::new(220., 160.)];
+		assert_eq!(pan_delta_to_reveal_bounds(bounds, viewport), DVec2::ZERO);
+	}
+
+	#[test]
+	fn revealing_an_off_screen_selection_centers_it() {
+		let viewport = DVec2::new(800., 600.);
+		let bounds = [DVec2::new(900., 80.), DVec2::new(1020., 160.)];
+		let delta = pan_delta_to_reveal_bounds(bounds, viewport);
+		assert!((delta - (viewport * 0.5 - DVec2::new(960., 120.))).length() < 1e-9);
+	}
+
+	#[test]
+	fn revealing_a_selection_too_large_for_the_view_centers_it() {
+		let viewport = DVec2::new(800., 600.);
+		let bounds = [DVec2::new(-200., -100.), DVec2::new(1400., 1100.)];
+		let delta = pan_delta_to_reveal_bounds(bounds, viewport);
+		assert!((delta - (viewport * 0.5 - DVec2::new(600., 500.))).length() < 1e-9);
 	}
 }
