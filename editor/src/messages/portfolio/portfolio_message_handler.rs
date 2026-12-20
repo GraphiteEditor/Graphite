@@ -1297,10 +1297,11 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			PortfolioMessage::UpdateOpenDocumentsList => {
 				// Send the list of document tab names
 				let open_documents = self.document_ids.iter().filter_map(|id| self.document_details(*id)).collect::<Vec<_>>();
+				let loading_documents = self.document_ids.iter().copied().filter(|id| self.loading_documents.contains_key(id)).collect();
 
 				let no_open_documents = open_documents.is_empty();
 
-				responses.add(FrontendMessage::UpdateOpenDocumentsList { open_documents });
+				responses.add(FrontendMessage::UpdateOpenDocumentsList { open_documents, loading_documents });
 				responses.add(PersistentStateMessage::WriteState);
 
 				if no_open_documents {
