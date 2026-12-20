@@ -61,6 +61,14 @@ impl DynamicExecutor {
 		self.tree.sources.iter().map(|(_, source)| source)
 	}
 
+	/// Each source with the path of the node that owns it.
+	pub fn source_paths(&self) -> impl Iterator<Item = (SourceId, &[NodeId])> {
+		self.tree.source_map.keys().filter_map(|path| {
+			let source = SourceId::from_path(path);
+			self.tree.sources.iter().any(|(_, live)| *live == source).then_some((source, &**path))
+		})
+	}
+
 	/// Adds the [`ProtoNetwork`] to the existing [`BorrowTree`], reusing nodes where possible.
 	#[cfg_attr(debug_assertions, inline(never))]
 	pub fn insert(&mut self, proto_network: ProtoNetwork) -> Result<OutputHandle, GraphErrors> {
