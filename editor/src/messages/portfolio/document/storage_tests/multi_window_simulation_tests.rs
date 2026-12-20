@@ -403,6 +403,7 @@ async fn sharing_takes_the_other_windows_into_the_session() {
 	}
 	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id });
 	settle(&mut windows);
+	assert!(!is_shared(&windows[0], document_id) && !is_shared(&windows[1], document_id), "a local room counts as shared");
 
 	windows[0].editor.dispatch(SyncMessage::Share);
 	settle(&mut windows);

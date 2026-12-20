@@ -1616,10 +1616,9 @@ impl PortfolioMessageHandler {
 				name: document.name.clone(),
 				path: document.path.clone(),
 				is_saved: document.is_saved(),
-				session: document.storage().and_then(|gdd| match (gdd.role().is_some(), gdd.is_shared()) {
-					(true, _) => Some(SessionStatus::Connected),
-					(false, true) => Some(SessionStatus::Disconnected),
-					(false, false) => None,
+				session: document.storage().filter(|gdd| gdd.is_shared()).map(|gdd| match gdd.role() {
+					Some(_) => SessionStatus::Connected,
+					None => SessionStatus::Disconnected,
 				}),
 			})
 		} else {
