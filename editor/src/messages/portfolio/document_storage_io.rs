@@ -119,7 +119,11 @@ pub(super) fn write_document_contents(container: &AnyContainer, document: &Docum
 pub(super) const SAVED_STATE_PATH: &str = "saved-state";
 pub(super) const UNSAVED: &str = "unsaved";
 
+/// Claims and decodes a stored document, unless another window holds it.
 pub(super) async fn load_stored_document(store: DocumentStoreHandle, document_id: DocumentId, resources: ResourcesHandle) -> Message {
+	if !store.locks().claim(document_id).await {
+		return PortfolioMessage::StoredDocumentHeld { document_id }.into();
+	}
 	let mut saved_state = None;
 	let (document, gdd) = match store.open_existing(document_key(document_id)).await {
 		Ok(Some(container)) => {

@@ -51,7 +51,7 @@ async fn stored_documents_are_discovered_without_session_state() {
 		state.documents[0].name, state.documents[1].name,
 		"names are not stored in the legacy file, so discovered documents get distinct generated ones"
 	);
-	assert_eq!(portfolio(&editor).documents.len(), 2);
+	assert_eq!(portfolio(&editor).documents.len(), 1, "only the selected document is decoded");
 	assert!(portfolio(&editor).active_document().is_some());
 }
 
