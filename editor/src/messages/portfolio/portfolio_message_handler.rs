@@ -80,6 +80,8 @@ pub struct PortfolioMessageHandler {
 	unannounced: HashSet<DocumentId>,
 	/// Closed documents, which a window that has not heard of the close yet may still list.
 	closed: HashSet<DocumentId>,
+	/// The saved flag of each tab as the other windows know it, so only a change is sent to them.
+	shared_saved_flags: HashMap<DocumentId, bool>,
 }
 
 #[message_handler_data]
@@ -956,11 +958,21 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 						TabPacket::Moved { document_id, index } => {
 							self.move_document(document_id, index, responses);
 						}
+						TabPacket::Saved { document_id, is_saved } => {
+							self.shared_saved_flags.insert(document_id, is_saved);
+							if let Some(document) = self.documents.get_mut(&document_id) {
+								document.set_save_state(is_saved);
+							} else if let Some(info) = self.loading_documents.get_mut(&document_id) {
+								info.is_saved = is_saved;
+							}
+						}
 						TabPacket::Renamed { document_id, name } => {
 							if let Some(document) = self.documents.get_mut(&document_id) {
 								document.name = name;
+								document.path = None;
 							} else if let Some(info) = self.loading_documents.get_mut(&document_id) {
 								info.name = name;
+								info.path = None;
 							}
 						}
 					}
@@ -1321,7 +1333,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			PortfolioMessage::UpdateOpenDocumentsList => {
 				// Send the list of document tab names
 				let open_documents = self.document_ids.iter().filter_map(|id| self.document_details(*id)).collect::<Vec<_>>();
-				let loading_documents = self.document_ids.iter().copied().filter(|id| self.loading_documents.contains_key(id)).collect();
+				self.share_saved_flags(&open_documents);
+				let loading = |id: &DocumentId| self.loading_documents.contains_key(id) && (!self.written_elsewhere.contains(id) || self.joining.contains(id));
+				let loading_documents = self.document_ids.iter().copied().filter(loading).collect();
 
 				let no_open_documents = open_documents.is_empty();
 
@@ -1392,6 +1406,7 @@ impl PortfolioMessageHandler {
 			tabs: None,
 			unannounced: Default::default(),
 			closed: Default::default(),
+			shared_saved_flags: Default::default(),
 		}
 	}
 
@@ -1620,6 +1635,19 @@ impl PortfolioMessageHandler {
 		self.loading_documents.insert(document_id, info);
 		self.written_elsewhere.insert(document_id);
 		responses.add(wait_for_held_document(self.document_store.clone(), document_id));
+	}
+
+	fn share_saved_flags(&mut self, open_documents: &[DocumentInfo]) {
+		self.shared_saved_flags.retain(|id, _| self.document_ids.contains(id));
+		for info in open_documents {
+			let previous = self.shared_saved_flags.insert(info.id, info.is_saved);
+			if previous.is_some_and(|previous| previous != info.is_saved) {
+				self.broadcast_tabs(&TabPacket::Saved {
+					document_id: info.id,
+					is_saved: info.is_saved,
+				});
+			}
+		}
 	}
 
 	fn broadcast_tabs(&mut self, packet: &TabPacket) {

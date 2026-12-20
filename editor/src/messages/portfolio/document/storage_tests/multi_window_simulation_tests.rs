@@ -513,8 +513,10 @@ async fn a_document_opened_in_one_window_appears_in_the_others() {
 
 	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: opened });
 	settle(&mut windows);
+	let before = node_count(&windows[0], opened);
 	windows[1].editor.draw_rect(0., 0., 100., 100.).await;
 	settle(&mut windows);
+	assert!(node_count(&windows[1], opened) > before, "the drawing did not land in the new document");
 	assert_eq!(
 		node_count(&windows[0], opened),
 		node_count(&windows[1], opened),
@@ -605,4 +607,38 @@ async fn closing_a_loading_document_closes_it_for_a_waiting_window() {
 	assert!(tabs(&windows[0]).is_empty() && tabs(&windows[1]).is_empty(), "a window kept the closed document");
 	assert!(!store.list().await.unwrap().contains(&document_key(document_id)), "the closed document stayed stored");
 	assert!(!locks.holders().contains_key(&document_id), "a window still holds the closed document");
+}
+
+#[tokio::test]
+async fn saving_or_editing_in_one_window_updates_the_saved_flag_in_every_window() {
+	let (store, state) = previous_session(&["A", "B"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 3);
+	let (edited, other) = (state.documents[0].id, state.documents[1].id);
+	for index in 0..3 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: edited });
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: edited });
+	windows[2].editor.dispatch(PortfolioMessage::SelectDocument { document_id: other });
+	settle(&mut windows);
+	let saved = |windows: &[Window]| {
+		windows
+			.iter()
+			.map(|window| window.portfolio().persisted_state_snapshot().documents.iter().any(|info| info.id == edited && info.is_saved))
+			.collect::<Vec<_>>()
+	};
+
+	windows[0].editor.draw_rect(0., 0., 100., 100.).await;
+	settle(&mut windows);
+	assert_eq!(saved(&windows), [false; 3], "an edit left the document saved in another window");
+
+	windows[0].editor.dispatch(DocumentMessage::MarkAsSaved);
+	settle(&mut windows);
+	assert_eq!(saved(&windows), [true; 3], "a save left the document unsaved in another window");
+
+	windows[1].editor.draw_rect(0., 0., 50., 50.).await;
+	settle(&mut windows);
+	assert_eq!(saved(&windows), [false; 3], "a guest's edit left the document saved in another window");
 }

@@ -222,7 +222,9 @@ impl LocalChannel {
 
 impl Transport for LocalChannel {
 	fn send(&mut self, to: TransportPeerId, packet: &SyncPacket) -> Result<(), PacketError> {
-		self.send_message(to, packet.encode()?.into_vec());
+		if self.peers.contains(&to) {
+			self.send_message(to, packet.encode()?.into_vec());
+		}
 		Ok(())
 	}
 

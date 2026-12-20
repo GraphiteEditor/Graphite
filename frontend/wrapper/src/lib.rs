@@ -95,7 +95,8 @@ pub fn panic_hook(info: &panic::PanicHookInfo) {
 	}
 }
 
-/// Report a Wasm trap caught by the frontend. Returns whether it stopped the editor without a panic, which reports itself.
+/// Report a Wasm trap caught by the frontend. Returns whether the frontend should show the crash dialog, which is not the
+/// case for the trap that ends a panic or once the editor has crashed.
 #[wasm_bindgen(js_name = reportTrap)]
 pub fn report_trap() -> bool {
 	if PANIC_TRAP_PENDING.swap(false, Ordering::SeqCst) {
