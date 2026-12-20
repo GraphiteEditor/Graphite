@@ -511,3 +511,32 @@ async fn a_document_closed_in_every_window_leaves_the_store() {
 	settle(&mut windows);
 	assert!(!store.list().await.unwrap().contains(&document_key(document_id)), "a tab closed earlier kept the document stored");
 }
+
+#[tokio::test]
+async fn closing_a_loading_document_hands_it_to_a_waiting_window() {
+	let (store, state) = previous_session(&["A"]);
+	let document_id = state.documents[0].id;
+	let drawn = {
+		let mut editor = EditorTestUtils::create_with_store(store.clone());
+		editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		editor.draw_rect(0., 0., 100., 100.).await;
+		editor.dispatch(PortfolioMessage::AutoSaveDocument { document_id });
+		editor.active_document().network_interface.document_network().nodes.len()
+	};
+
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	let writer = &mut windows[0];
+	writer.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	writer.editor.run_queued_task(&writer.spawner);
+	let waiting = &mut windows[1];
+	waiting.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	while waiting.editor.run_queued_task(&waiting.spawner).is_some() {}
+
+	windows[0].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
+	settle(&mut windows);
+
+	assert!(store.list().await.unwrap().contains(&document_key(document_id)), "the waiting window's document was removed");
+	assert!(windows[1].portfolio().writes(document_id), "the waiting window did not take the document over");
+	assert_eq!(node_count(&windows[1], document_id), drawn, "the waiting window replaced the document with its empty copy");
+}

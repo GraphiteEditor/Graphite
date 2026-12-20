@@ -230,7 +230,12 @@ impl DocumentStore for OpfsStore {
 	}
 
 	fn begin_removal(&self, key: DocumentKey) -> StoreFuture<'_, ()> {
-		Box::pin(async move { crate::backends::opfs::write_file_at(&self.root_path(removal_marker_name(key)), &[]).await })
+		Box::pin(async move {
+			if crate::backends::opfs::OpfsBackend::open_existing(&self.document_path(key)).await?.is_none() {
+				return Ok(());
+			}
+			crate::backends::opfs::write_file_at(&self.root_path(removal_marker_name(key)), &[]).await
+		})
 	}
 
 	fn remove(&self, key: DocumentKey) -> StoreFuture<'_, ()> {

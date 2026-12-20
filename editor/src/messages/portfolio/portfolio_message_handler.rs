@@ -548,8 +548,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
 				let Some(info) = self.loading_documents.remove(&document_id) else {
-					// Closed while loading.
-					responses.add(remove_stored_document(self.document_store.clone(), document_id));
+					responses.add(close_stored_document(self.document_store.clone(), document_id, None));
 					return;
 				};
 
@@ -677,8 +676,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 					return;
 				}
+				let unsynced = self.documents.get(&document_id).and_then(|document| document.storage()).is_some_and(|gdd| !gdd.is_synced());
+				if unsynced && let Some(info) = self.document_details(document_id) {
+					self.documents.remove(&document_id);
+					self.loading_documents.insert(document_id, info);
+				}
 				if self.documents.contains_key(&document_id) {
-					// Applies what the room delivered so far, and whatever arrives later lands in the stored container
 					responses.add(SyncMessage::Poll);
 					responses.add(open_takeover_container(self.document_store.clone(), document_id));
 					return;
