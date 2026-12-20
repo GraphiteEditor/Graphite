@@ -56,6 +56,7 @@ pub trait GraphExecutor: Send {
 	fn resolve_errors(&self, graph: &GraphHandle, error: &NodeError) -> Vec<(Arc<dyn Error + Send + Sync>, NodeErrorTrace)>;
 
 	fn sources(&self) -> Vec<SourceId>;
+	fn source_paths(&self) -> Vec<(SourceId, Box<[NodeId]>)>;
 	fn take_type_deltas(&mut self) -> Option<ResolvedDocumentNodeTypesDelta>;
 
 	fn node_at(&self, graph: &GraphHandle, path: &[NodeId]) -> Option<NodeKey>;

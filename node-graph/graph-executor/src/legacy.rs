@@ -147,6 +147,10 @@ impl GraphExecutor for LegacyGraphExecutor {
 		self.executor.sources().copied().collect()
 	}
 
+	fn source_paths(&self) -> Vec<(SourceId, Box<[NodeId]>)> {
+		self.executor.source_paths().map(|(source, path)| (source, path.into())).collect()
+	}
+
 	fn take_type_deltas(&mut self) -> Option<ResolvedDocumentNodeTypesDelta> {
 		self.executor.take_type_deltas()
 	}

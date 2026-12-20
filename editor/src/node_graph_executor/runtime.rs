@@ -125,6 +125,8 @@ pub enum GraphRuntimeRequest {
 		document_id: DocumentId,
 	},
 	RenderOverlays(OverlayContext),
+	/// Cancels the work in progress of the sources within the node at this full path from the root network.
+	Cancel(Vec<NodeId>),
 	Observe {
 		key: ObservationKey,
 		observation: Option<Observation>,
@@ -288,6 +290,15 @@ impl NodeRuntime {
 				GraphRuntimeRequest::RenderOverlays(context) => {
 					self.overlays = Some(context);
 					self.overlays_stale = true;
+				}
+				GraphRuntimeRequest::Cancel(node_path) => {
+					let mut canceled = false;
+					for (source, _) in self.executor.source_paths().iter().filter(|(_, path)| path.starts_with(&node_path)) {
+						canceled |= self.async_runtime().cancel(*source);
+					}
+					if canceled {
+						self.dirty.store(true, Ordering::Release);
+					}
 				}
 				GraphRuntimeRequest::GraphUi(delta) => self.graph_ui_scene.apply(delta),
 			}
@@ -598,6 +609,7 @@ impl NodeRuntime {
 			responses: VecDeque::new(),
 			dropped_thumbnails: Vec::new(),
 			observations: HashMap::new(),
+			progress: Vec::new(),
 			#[cfg(all(target_family = "wasm", feature = "wasm"))]
 			viewport_canvas_info: None,
 		};
@@ -635,12 +647,24 @@ impl NodeRuntime {
 			resolution: request.render_config.viewport.resolution.as_dvec2() / request.render_config.scale,
 		});
 
+		let source_paths = self.executor.source_paths();
+		let progress = self
+			.async_runtime()
+			.progress()
+			.into_iter()
+			.filter_map(|(source, progress)| {
+				let (_, path) = source_paths.iter().find(|(candidate, _)| *candidate == source)?;
+				Some((path.to_vec(), progress))
+			})
+			.collect();
+
 		let response = ExecutionResponse {
 			execution_id: request.execution_id,
 			result,
 			responses,
 			dropped_thumbnails,
 			observations,
+			progress,
 			#[cfg(all(target_family = "wasm", feature = "wasm"))]
 			viewport_canvas_info,
 		};
@@ -856,8 +880,8 @@ mod tests {
 		editor.dispatch(Message::Wake).iter().any(|message| matches!(message, FrontendMessage::TriggerSaveFile { .. }))
 	}
 
-	/// Adds a layer tracing an image of noise, which an export has to wait on over several evaluations.
-	async fn add_traced_noise_layer(editor: &mut EditorTestUtils) {
+	/// Adds a layer tracing an image of noise, which an export has to wait on over several evaluations. Returns the Vectorize node.
+	async fn add_traced_noise_layer(editor: &mut EditorTestUtils) -> NodeId {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
 		use graphene_std::raster::Image;
@@ -899,6 +923,7 @@ mod tests {
 			output_connector: OutputConnector::primary_output(vectorize),
 			input_connector: content,
 		});
+		vectorize
 	}
 
 	fn send_request(editor: &mut EditorTestUtils) {
@@ -928,6 +953,7 @@ mod tests {
 			responses: VecDeque::new(),
 			dropped_thumbnails: Vec::new(),
 			observations: HashMap::new(),
+			progress: Vec::new(),
 		};
 		editor.runtime.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(response))).unwrap();
 		editor.dispatch(Message::Wake)
@@ -1563,6 +1589,7 @@ mod tests {
 			responses: VecDeque::new(),
 			dropped_thumbnails: Vec::new(),
 			observations: HashMap::new(),
+			progress: Vec::new(),
 		};
 		editor.runtime.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(failed_frame))).unwrap();
 		let id = *editor.portfolio_message_handler().executor.exports.keys().next().unwrap();
@@ -1727,13 +1754,13 @@ mod tests {
 		assert!(!evaluated(&mut editor), "the requests of the older network updates evaluated again");
 	}
 
-	/// A trace renders partial frames until it is done.
+	/// A trace renders partial frames and shows its progress on its node until it is canceled, which keeps the shapes traced so far.
 	#[tokio::test]
-	async fn a_trace_renders_partial_frames() {
+	async fn a_trace_shows_its_progress_until_it_is_canceled() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		editor.handle_message(DocumentMessage::SetRenderMode { render_mode: RenderMode::SvgPreview }).await;
-		add_traced_noise_layer(&mut editor).await;
+		let vectorize = add_traced_noise_layer(&mut editor).await;
 
 		send_update_at(&mut editor, UVec2::splat(512));
 		editor.runtime.update();
@@ -1742,6 +1769,20 @@ mod tests {
 		assert!(
 			messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Partial }),
 			"the trace's frame isn't partial"
+		);
+		assert!(editor.portfolio_message_handler_mut().executor.node_progress(&[vectorize]).is_some(), "the trace shows no progress");
+
+		editor.dispatch(PortfolioMessage::CancelNodeWork { node_path: vec![vectorize] });
+		editor.runtime.update();
+		editor.runtime.run().await;
+		let messages = editor.dispatch(Message::Wake);
+		assert!(
+			messages.contains(&FrontendMessage::UpdateRenderStatus { status: RenderStatus::Fallback }),
+			"the canceled trace's frame isn't a fallback"
+		);
+		assert!(
+			editor.portfolio_message_handler_mut().executor.node_progress(&[vectorize]).is_none(),
+			"the canceled trace still shows progress"
 		);
 	}
 
