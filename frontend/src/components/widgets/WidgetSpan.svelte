@@ -24,7 +24,6 @@
 	import WorkingColorsInput from "/src/components/widgets/inputs/WorkingColorsInput.svelte";
 	import IconLabel from "/src/components/widgets/labels/IconLabel.svelte";
 	import ImageLabel from "/src/components/widgets/labels/ImageLabel.svelte";
-	import ProgressBar from "/src/components/widgets/labels/ProgressBar.svelte";
 	import Separator from "/src/components/widgets/labels/Separator.svelte";
 	import ShortcutLabel from "/src/components/widgets/labels/ShortcutLabel.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
@@ -304,10 +303,6 @@
 				// Without a popover of its own, a click asks the editor for the menu the button opens instead
 				action: props.popoverLayout.length === 0 ? () => widgetValueUpdate(index, undefined, false) : undefined,
 			}),
-		},
-		ProgressBar: {
-			component: ProgressBar,
-			getProps: (props) => ({ ...props }),
 		},
 		RadioInput: {
 			component: RadioInput,

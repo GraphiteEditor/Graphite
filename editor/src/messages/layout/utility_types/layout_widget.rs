@@ -465,6 +465,8 @@ pub struct NodeSection {
 	/// Whether the content wire also continues up past its turn, to the section above that takes it from the bottom.
 	#[serde(rename = "contentWireContinues")]
 	pub content_wire_continues: bool,
+	/// How far the work in progress of the node has come from 0 to 1, shown in the section header with a button to cancel it (none when it has no work in progress).
+	pub progress: Option<f64>,
 	/// Whether this section is expanded to show its contents, as opposed to being collapsed down to just its header.
 	pub expanded: bool,
 	/// The ID of the node whose Inspector section this is.
@@ -538,6 +540,7 @@ impl LayoutGroup {
 			node_reference: false,
 			content_wire: None,
 			content_wire_continues: false,
+			progress: None,
 			expanded,
 			id,
 			layout,
@@ -565,7 +568,6 @@ impl LayoutGroup {
 				Widget::NumberInput(x) => &mut x.tooltip_description,
 				Widget::ParameterChainToggle(x) => &mut x.tooltip_description,
 				Widget::PopoverButton(x) => &mut x.tooltip_description,
-				Widget::ProgressBar(x) => &mut x.tooltip_description,
 				Widget::TextAreaInput(x) => &mut x.tooltip_description,
 				Widget::TextButton(x) => &mut x.tooltip_description,
 				Widget::TextInput(x) => &mut x.tooltip_description,
@@ -654,6 +656,7 @@ impl Diffable for LayoutGroup {
 					node_reference: current_node_reference,
 					content_wire: current_content_wire,
 					content_wire_continues: current_content_wire_continues,
+					progress: current_progress,
 					expanded: current_expanded,
 					id: current_id,
 					layout: current_layout,
@@ -671,6 +674,7 @@ impl Diffable for LayoutGroup {
 					node_reference: new_node_reference,
 					content_wire: new_content_wire,
 					content_wire_continues: new_content_wire_continues,
+					progress: new_progress,
 					expanded: new_expanded,
 					id: new_id,
 					layout: new_layout,
@@ -691,6 +695,7 @@ impl Diffable for LayoutGroup {
 					|| *current_node_reference != new_node_reference
 					|| *current_content_wire != new_content_wire
 					|| *current_content_wire_continues != new_content_wire_continues
+					|| *current_progress != new_progress
 					|| *current_expanded != new_expanded
 					|| *current_id != new_id
 				{
@@ -707,6 +712,7 @@ impl Diffable for LayoutGroup {
 					*current_node_reference = new_node_reference;
 					*current_content_wire = new_content_wire;
 					*current_content_wire_continues = new_content_wire_continues;
+					*current_progress = new_progress;
 					*current_expanded = new_expanded;
 					*current_id = new_id;
 					current_layout.clone_from(&new_layout);
@@ -725,6 +731,7 @@ impl Diffable for LayoutGroup {
 						node_reference: new_node_reference,
 						content_wire: new_content_wire,
 						content_wire_continues: new_content_wire_continues,
+						progress: new_progress,
 						expanded: new_expanded,
 						id: new_id,
 						layout: new_layout,
@@ -974,7 +981,6 @@ pub enum Widget {
 	ParameterExposeButton(ParameterExposeButton),
 	ReferencePointInput(ReferencePointInput),
 	PopoverButton(PopoverButton),
-	ProgressBar(ProgressBar),
 	RadioInput(RadioInput),
 	Separator(Separator),
 	SliderInput(SliderInput),
@@ -1011,7 +1017,7 @@ impl Widget {
 			Self::TextInput(widget) => &mut widget.disabled,
 			Self::TextLabel(widget) => &mut widget.disabled,
 			Self::VisualColorPickersInput(widget) => &mut widget.disabled,
-			Self::ImageButton(_) | Self::ImageLabel(_) | Self::ProgressBar(_) | Self::ShortcutLabel(_) | Self::ParameterChainToggle(_) | Self::Separator(_) | Self::WorkingColorsInput(_) => {
+			Self::ImageButton(_) | Self::ImageLabel(_) | Self::ShortcutLabel(_) | Self::ParameterChainToggle(_) | Self::Separator(_) | Self::WorkingColorsInput(_) => {
 				return;
 			}
 		};
@@ -1132,7 +1138,6 @@ impl DiffUpdate {
 				Widget::ShortcutLabel(widget) => widget.shortcut.as_mut(),
 				Widget::IconLabel(_)
 				| Widget::ImageLabel(_)
-				| Widget::ProgressBar(_)
 				| Widget::MathExpressionInput(_)
 				| Widget::ReferencePointInput(_)
 				| Widget::RadioInput(_)
