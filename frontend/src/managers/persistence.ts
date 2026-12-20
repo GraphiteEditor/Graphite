@@ -19,8 +19,9 @@ export function createPersistenceManager(subscriptions: SubscriptionsRouter, edi
 	let tail: Promise<void> = Promise.resolve();
 	const enqueue = (operation: () => Promise<void>): Promise<void> => {
 		const next = tail.then(operation);
-		tail = next.catch(() => undefined);
-		return next;
+		// eslint-disable-next-line no-console
+		tail = next.catch((error) => console.error("Browser storage operation failed:", error));
+		return tail;
 	};
 
 	subscriptions.subscribeFrontendMessage("TriggerUpdatePreferences", (data) => enqueue(() => saveEditorPreferences(data.preferences)));
