@@ -201,6 +201,10 @@ impl EditorWrapper {
 			let g = f.clone();
 
 			*g.borrow_mut() = Some(Closure::new(move |_timestamp| {
+				if EDITOR_HAS_CRASHED.load(Ordering::SeqCst) {
+					return;
+				}
+
 				#[cfg(not(feature = "native"))]
 				wasm_bindgen_futures::spawn_local(run_node_runtime(true));
 
@@ -233,6 +237,10 @@ impl EditorWrapper {
 			let g = f.clone();
 
 			*g.borrow_mut() = Some(Closure::new(move || {
+				if EDITOR_HAS_CRASHED.load(Ordering::SeqCst) {
+					return;
+				}
+
 				#[cfg(target_family = "wasm")]
 				wrapper(|wrapper| wrapper.auto_save_all_documents());
 
