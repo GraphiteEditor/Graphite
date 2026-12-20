@@ -55,6 +55,12 @@ impl<'a> ModifyInputsContext<'a> {
 			log::error!("LayerNodeIdentifier::ROOT_PARENT should not be used in ModifyInputsContext::new_with_layer");
 			return None;
 		}
+
+		// A modification deferred until after a graph run finds nothing to modify if its layer was deleted in the meantime
+		if !network_interface.document_network().nodes.contains_key(&layer.to_node()) {
+			return None;
+		}
+
 		let mut document = Self::new(network_interface, responses);
 		document.layer_node = Some(layer);
 		Some(document)
