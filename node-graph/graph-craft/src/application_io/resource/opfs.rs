@@ -19,6 +19,7 @@ struct Inner {
 	directory: FileSystemDirectoryHandle,
 	cache: HashMap<ResourceHash, Resource>,
 	on_disk: HashSet<ResourceHash>,
+	corrupt: HashSet<ResourceHash>,
 	queue: VecDeque<Mutation>,
 	worker_active: bool,
 }
@@ -41,6 +42,7 @@ impl OpfsResourceStorage {
 				directory,
 				cache: HashMap::new(),
 				on_disk,
+				corrupt: HashSet::new(),
 				queue: VecDeque::new(),
 				worker_active: false,
 			})),
@@ -81,7 +83,7 @@ impl ResourceStorage for OpfsResourceStorage {
 			bytes = Some(resource_bytes);
 		}
 
-		if !guard.on_disk.contains(&hash) {
+		if bytes.is_some() || !guard.on_disk.contains(&hash) {
 			let bytes = bytes.unwrap_or_else(|| Arc::<[u8]>::from(data));
 			guard.on_disk.insert(hash);
 			guard.queue.push_back(Mutation::Write { hash, bytes });
@@ -138,8 +140,14 @@ async fn drain_queue(inner: Arc<Mutex<Inner>>) {
 
 		match mutation {
 			Mutation::Write { hash, bytes } => {
-				if let Err(error) = write_file(&directory, &hash, &bytes).await {
+				let replace = inner.lock().unwrap().corrupt.remove(&hash);
+				if let Err(error) = write_file(&directory, &hash, &bytes, replace).await {
 					log::error!("OPFS write for {hash} failed: {error:?}");
+					let mut guard = inner.lock().unwrap();
+					guard.on_disk.remove(&hash);
+					if replace {
+						guard.corrupt.insert(hash);
+					}
 				}
 			}
 			Mutation::Delete { hash } => {
@@ -187,11 +195,21 @@ async fn enumerate_hashes(directory: &FileSystemDirectoryHandle) -> Result<HashS
 	Ok(hashes)
 }
 
-async fn write_file(directory: &FileSystemDirectoryHandle, hash: &ResourceHash, bytes: &[u8]) -> Result<(), JsValue> {
+async fn write_file(directory: &FileSystemDirectoryHandle, hash: &ResourceHash, bytes: &[u8], replace: bool) -> Result<(), JsValue> {
+	let name = file_name(hash);
+	if !replace
+		&& let Ok(handle) = JsFuture::from(directory.get_file_handle(&name)).await
+		&& let Ok(handle) = handle.dyn_into::<FileSystemFileHandle>()
+		&& let Ok(file) = JsFuture::from(handle.get_file()).await
+		&& let Ok(blob) = file.dyn_into::<Blob>()
+		&& blob.size() as usize == bytes.len()
+	{
+		return Ok(());
+	}
+
 	let options = FileSystemGetFileOptions::new();
 	options.set_create(true);
 
-	let name = file_name(hash);
 	let handle: FileSystemFileHandle = JsFuture::from(directory.get_file_handle_with_options(&name, &options)).await?.dyn_into()?;
 	let writable: FileSystemWritableFileStream = JsFuture::from(handle.create_writable()).await?.dyn_into()?;
 	let stream: WritableStream = writable.clone().unchecked_into();
@@ -270,6 +288,9 @@ async fn read_from_opfs(inner: Arc<Mutex<Inner>>, hash: ResourceHash) -> Option<
 	let actual = ResourceHash::from(bytes.as_ref());
 	if actual != hash {
 		log::error!("OPFS content-integrity failure: file {hash} hashes to {actual}");
+		let mut guard = inner.lock().unwrap();
+		guard.on_disk.remove(&hash);
+		guard.corrupt.insert(hash);
 		return None;
 	}
 
