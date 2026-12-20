@@ -6,7 +6,7 @@ use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, QueuedSpawner, SteppedLocks, SteppedStore};
 use document_container::store::{DocumentStore, MemoryStore};
-use peer_transport::MemoryRooms;
+use peer_transport::{MemoryRooms, SessionToken};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -641,4 +641,52 @@ async fn saving_or_editing_in_one_window_updates_the_saved_flag_in_every_window(
 	windows[1].editor.draw_rect(0., 0., 50., 50.).await;
 	settle(&mut windows);
 	assert_eq!(saved(&windows), [false; 3], "a guest's edit left the document saved in another window");
+}
+
+#[tokio::test]
+async fn opening_a_session_link_again_selects_its_tab() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	let link = SessionToken([7; 16]).to_string();
+
+	windows[0].editor.dispatch(SyncMessage::Join { token: link.clone() });
+	settle(&mut windows);
+	let joined = windows[0].portfolio().active_document_id().expect("the joined document is active");
+
+	windows[0].editor.dispatch(SyncMessage::Join { token: link.clone() });
+	windows[1].editor.dispatch(SyncMessage::Join { token: link });
+	settle(&mut windows);
+	assert_eq!(tabs(&windows[0]), [state.documents[0].id, joined], "opening the link again added another tab");
+	assert_eq!(tabs(&windows[1]), tabs(&windows[0]), "the other window added another tab");
+	assert_eq!(windows[1].portfolio().active_document_id(), Some(joined), "the other window did not select the tab");
+}
+
+#[tokio::test]
+async fn opening_the_link_of_a_document_shared_elsewhere_selects_its_tab() {
+	let (store, state) = previous_session(&["A", "B"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	let (shared, other) = (state.documents[0].id, state.documents[1].id);
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: shared });
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: other });
+	settle(&mut windows);
+
+	windows[0].editor.dispatch(SyncMessage::Share);
+	settle(&mut windows);
+	let manifest_id = windows[0].portfolio().documents[&shared].storage().expect("the shared document is stored").manifest().document_id;
+	let link = SessionToken::for_document(manifest_id).to_string();
+
+	windows[1].editor.dispatch(SyncMessage::Join { token: link });
+	settle(&mut windows);
+	assert_eq!(tabs(&windows[1]), [shared, other], "opening the link added another tab");
+	assert_eq!(windows[1].portfolio().active_document_id(), Some(shared), "opening the link did not select the shared tab");
 }

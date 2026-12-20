@@ -12,6 +12,7 @@ pub(super) enum TabPacket {
 	Moved { document_id: DocumentId, index: usize },
 	Renamed { document_id: DocumentId, name: String },
 	Saved { document_id: DocumentId, is_saved: bool },
+	Session { document_id: DocumentId, session_token: Option<String> },
 }
 
 pub(super) struct TabRoom(LocalChannel);

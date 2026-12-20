@@ -243,6 +243,7 @@ mod tests {
 			path: None,
 			is_saved: true,
 			session: None,
+			session_token: None,
 		});
 
 		let names: HashSet<_> = recovery_file_names(infos.iter()).into_iter().map(|(_, name)| name).collect();

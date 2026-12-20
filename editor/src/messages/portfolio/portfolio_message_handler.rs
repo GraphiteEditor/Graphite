@@ -31,6 +31,7 @@ use document_graph_storage::Declarations;
 use glam::{DAffine2, DVec2};
 use graph_craft::document::NodeId;
 use graphene_std::renderer::Quad;
+use peer_transport::SessionToken;
 use std::path::Path;
 use std::vec;
 
@@ -82,6 +83,7 @@ pub struct PortfolioMessageHandler {
 	closed: HashSet<DocumentId>,
 	/// The saved flag of each tab as the other windows know it, so only a change is sent to them.
 	shared_saved_flags: HashMap<DocumentId, bool>,
+	shared_session_tokens: HashMap<DocumentId, Option<String>>,
 }
 
 #[message_handler_data]
@@ -161,6 +163,13 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.history.process_message(message, responses, context);
 			}
 			PortfolioMessage::Sync(message) => {
+				if let SyncMessage::Join { token } = &message
+					&& let Some(document_id) = self.document_in_session(token)
+				{
+					responses.add(PortfolioMessage::SelectDocument { document_id });
+					return;
+				}
+
 				let context = SyncMessageContext {
 					environment,
 					documents: &mut self.documents,
@@ -514,6 +523,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 							path: None,
 							is_saved: false,
 							session: None,
+							session_token: None,
 						},
 					);
 				}
@@ -966,6 +976,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 								info.is_saved = is_saved;
 							}
 						}
+						TabPacket::Session { document_id, session_token } => {
+							if let Some(info) = self.loading_documents.get_mut(&document_id) {
+								self.shared_session_tokens.insert(document_id, session_token.clone());
+								info.session_token = session_token;
+							}
+						}
 						TabPacket::Renamed { document_id, name } => {
 							if let Some(document) = self.documents.get_mut(&document_id) {
 								document.name = name;
@@ -1333,7 +1349,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			PortfolioMessage::UpdateOpenDocumentsList => {
 				// Send the list of document tab names
 				let open_documents = self.document_ids.iter().filter_map(|id| self.document_details(*id)).collect::<Vec<_>>();
-				self.share_saved_flags(&open_documents);
+				self.share_tab_changes(&open_documents);
 				let loading = |id: &DocumentId| self.loading_documents.contains_key(id) && (!self.written_elsewhere.contains(id) || self.joining.contains(id));
 				let loading_documents = self.document_ids.iter().copied().filter(loading).collect();
 
@@ -1407,6 +1423,7 @@ impl PortfolioMessageHandler {
 			unannounced: Default::default(),
 			closed: Default::default(),
 			shared_saved_flags: Default::default(),
+			shared_session_tokens: Default::default(),
 		}
 	}
 
@@ -1637,8 +1654,9 @@ impl PortfolioMessageHandler {
 		responses.add(wait_for_held_document(self.document_store.clone(), document_id));
 	}
 
-	fn share_saved_flags(&mut self, open_documents: &[DocumentInfo]) {
+	fn share_tab_changes(&mut self, open_documents: &[DocumentInfo]) {
 		self.shared_saved_flags.retain(|id, _| self.document_ids.contains(id));
+		self.shared_session_tokens.retain(|id, _| self.document_ids.contains(id));
 		for info in open_documents {
 			let previous = self.shared_saved_flags.insert(info.id, info.is_saved);
 			if previous.is_some_and(|previous| previous != info.is_saved) {
@@ -1647,7 +1665,24 @@ impl PortfolioMessageHandler {
 					is_saved: info.is_saved,
 				});
 			}
+
+			let previous = self.shared_session_tokens.insert(info.id, info.session_token.clone());
+			if previous.is_some_and(|previous| previous != info.session_token) {
+				self.broadcast_tabs(&TabPacket::Session {
+					document_id: info.id,
+					session_token: info.session_token.clone(),
+				});
+			}
 		}
+	}
+
+	/// The tab of a document in the session of the link, in this window or another.
+	fn document_in_session(&self, link: &str) -> Option<DocumentId> {
+		let token = link.trim().parse::<SessionToken>().ok()?.to_string();
+		self.document_ids
+			.iter()
+			.copied()
+			.find(|&document_id| self.document_details(document_id).is_some_and(|info| info.session_token.as_deref() == Some(token.as_str())))
 	}
 
 	fn broadcast_tabs(&mut self, packet: &TabPacket) {
@@ -1732,6 +1767,7 @@ impl PortfolioMessageHandler {
 					Some(_) => SessionStatus::Connected,
 					None => SessionStatus::Disconnected,
 				}),
+				session_token: self.sync.session_of(document_id, document.storage()).map(|token| token.to_string()),
 			})
 		} else {
 			self.loading_documents.get(&document_id).cloned()
