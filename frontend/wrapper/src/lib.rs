@@ -30,6 +30,7 @@ use wasm_bindgen::prelude::*;
 
 // Set up the persistent editor backend state
 pub static EDITOR_HAS_CRASHED: AtomicBool = AtomicBool::new(false);
+static PANIC_TRAP_PENDING: AtomicBool = AtomicBool::new(false);
 pub static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
 pub static LOGGER: WasmLog = WasmLog;
 #[cfg(not(feature = "native"))]
@@ -57,6 +58,7 @@ pub fn init_graphite() {
 
 /// When a panic occurs, notify the user and log the error to the JS console before the backend dies
 pub fn panic_hook(info: &panic::PanicHookInfo) {
+	PANIC_TRAP_PENDING.store(true, Ordering::SeqCst);
 	let info = info.to_string();
 
 	// Node graph panics can only originate here when the node graph runs inside this wasm module
@@ -91,6 +93,15 @@ pub fn panic_hook(info: &panic::PanicHookInfo) {
 	if let Err(info) = send_panic_dialog_via_callback(info) {
 		send_panic_dialog_deferred(info);
 	}
+}
+
+/// Report a Wasm trap caught by the frontend. Returns whether it stopped the editor without a panic, which reports itself.
+#[wasm_bindgen(js_name = reportTrap)]
+pub fn report_trap() -> bool {
+	if PANIC_TRAP_PENDING.swap(false, Ordering::SeqCst) {
+		return false;
+	}
+	!EDITOR_HAS_CRASHED.swap(true, Ordering::SeqCst)
 }
 
 fn send_panic_dialog_via_callback(panic_info: String) -> Result<(), String> {

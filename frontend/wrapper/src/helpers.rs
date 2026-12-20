@@ -41,6 +41,10 @@ pub(crate) fn set_timeout(f: &Closure<dyn FnMut()>, delay: Duration) {
 
 /// Provides access to the `EditorWrapper` by calling the given closure with them as arguments.
 pub(crate) fn wrapper(callback: impl FnOnce(&mut EditorWrapper)) {
+	if EDITOR_HAS_CRASHED.load(Ordering::SeqCst) {
+		return;
+	}
+
 	EDITOR_WRAPPER.with(|wrapper| {
 		let mut guard = wrapper.try_lock();
 		let Ok(Some(wrapper)) = guard.as_deref_mut() else {
