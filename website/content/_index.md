@@ -159,14 +159,20 @@ meta_description = "Open source free software. A vector graphics creativity suit
 
 <div class="block">
 
-## What's new?
+## The December update
 
-The latest major update is out now! See what the team has been cooking up recently:
+Six months in the making, our next major update arrives this Christmas. Here's what's new since July:
 
-<div class="block video-container">
-<div>
-{{ youtube_embed(id="U3E-sWo2H_M", title="May Update - Graphite, the Open Source 2D Graphics Suite") }}
-</div>
+- **Layer effects:** shadows, glows, bevels, outlines, blurs, distortions, halftones, and more, nondestructive on any layer
+- **GPU rendering:** artwork and the rebuilt Brush tool now render on the GPU, using WebGL for better device compatibility
+- **Gradients:** perceptual color blending by default, plus stepped and smooth modes, looping ramps, and new radial shapes
+- **Snapping and guides:** a rewritten top-tier snapping engine, draggable ruler guides, and a more flexible grid
+- **Layers and Inspector panels:** see each layer's node chain as draggable icons, and edit it in the Inspector's new tree view
+- **Procedural nodes:** L-systems, Voronoi cells, math expressions, and many more nodes for generative designs
+- **Lists over loops:** feed any node a list of values instead of one and it makes a result for each, no loops needed
+
+<div class="buttons">
+<a href="https://dev.graphite.art" class="button arrow">Preview it early</a>
 </div>
 
 </div>
