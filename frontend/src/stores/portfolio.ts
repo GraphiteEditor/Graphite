@@ -12,7 +12,9 @@ export type PortfolioStore = ReturnType<typeof createPortfolioStore>;
 type PortfolioStoreState = {
 	unsaved: boolean;
 	documents: DocumentInfo[];
+	loadingDocuments: Set<bigint>;
 	activeDocumentIndex: number;
+	requestedDocumentId: bigint | undefined;
 	panelLayout: WorkspacePanelLayout;
 	layerCache: SvelteMap<string, LayerPanelEntry>;
 	layerStructure: LayerStructureEntry[];
@@ -20,7 +22,9 @@ type PortfolioStoreState = {
 const initialState: PortfolioStoreState = {
 	unsaved: false,
 	documents: [],
+	loadingDocuments: new Set(),
 	activeDocumentIndex: 0,
+	requestedDocumentId: undefined,
 	panelLayout: {},
 	layerCache: new SvelteMap<string, LayerPanelEntry>(),
 	layerStructure: [],
@@ -63,6 +67,7 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 	subscriptions.subscribeFrontendMessage("UpdateOpenDocumentsList", (data) => {
 		update((state) => {
 			state.documents = data.openDocuments;
+			state.loadingDocuments = new Set(data.loadingDocuments);
 			if (state.documents.length === 0) state.activeDocumentIndex = 0;
 			return state;
 		});
@@ -73,6 +78,7 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 			// Assume we receive a correct document id
 			const activeId = state.documents.findIndex((doc) => doc.id === data.documentId);
 			state.activeDocumentIndex = activeId;
+			state.requestedDocumentId = undefined;
 			return state;
 		});
 	});
@@ -167,7 +173,23 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 		});
 	});
 
-	return { subscribe };
+	// The clicked tab highlights first, and only the latest click is selected once the browser has painted it
+	let latestRequestedDocumentId: bigint | undefined;
+	function selectDocument(documentId: bigint) {
+		latestRequestedDocumentId = documentId;
+		update((state) => {
+			state.requestedDocumentId = documentId;
+			return state;
+		});
+
+		requestAnimationFrame(() => {
+			setTimeout(() => {
+				if (latestRequestedDocumentId === documentId) editor.selectDocument(documentId);
+			}, 0);
+		});
+	}
+
+	return { subscribe, selectDocument };
 }
 
 // Keeps only the given layers' details (by ID string), the only ones the backend keeps current, or none if those kept were for another document

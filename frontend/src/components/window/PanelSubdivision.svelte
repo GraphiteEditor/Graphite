@@ -38,6 +38,7 @@
 	}
 	// Reactive array of resolved sizes (merging backend defaults with local overrides)
 	$: resolvedSizes = subdivision && "Split" in subdivision ? subdivision.Split.children.map((child, index) => sizeOverrides[index] ?? child.size) : [];
+	$: requestedTabIndex = $portfolio.documents.findIndex((doc) => doc.id === $portfolio.requestedDocumentId);
 	$: documentTabLabels = $portfolio.documents.map((doc: DocumentInfo) => ({ name: doc.name, unsaved: !doc.is_saved, session: doc.session ?? undefined }));
 
 	onDestroy(() => {
@@ -198,7 +199,7 @@
 			tabMinWidths={true}
 			tabLabels={documentTabLabels}
 			emptySpaceAction={() => editor.newDocumentDialog()}
-			clickAction={(tabIndex) => editor.selectDocument($portfolio.documents[tabIndex].id)}
+			clickAction={(tabIndex) => portfolio.selectDocument($portfolio.documents[tabIndex].id)}
 			closeAction={(tabIndex) => editor.closeDocumentWithConfirmation($portfolio.documents[tabIndex].id)}
 			tabContextMenuArea={(tabIndex) => {
 				const document = $portfolio.documents[tabIndex];
@@ -215,7 +216,7 @@
 				editor.selectDocument($portfolio.documents[tabIndex].id);
 				editor.focusPanel("Collaboration");
 			}}
-			tabActiveIndex={$portfolio.activeDocumentIndex}
+			tabActiveIndex={requestedTabIndex >= 0 ? requestedTabIndex : $portfolio.activeDocumentIndex}
 			groupDropAction={groupDrop}
 			splitDropAction={splitDrop}
 		/>

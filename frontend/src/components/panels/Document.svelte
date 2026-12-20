@@ -12,6 +12,7 @@
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
 	import type { AppWindowStore } from "/src/stores/app-window";
 	import type { DocumentStore } from "/src/stores/document";
+	import type { PortfolioStore } from "/src/stores/portfolio";
 	import type { TooltipStore } from "/src/stores/tooltip";
 	import type { SubscriptionsRouter } from "/src/subscriptions-router";
 	import type { MessageBody } from "/src/subscriptions-router";
@@ -30,6 +31,7 @@
 	const editor = getContext<EditorWrapper>("editor");
 	const appWindow = getContext<AppWindowStore>("appWindow");
 	const document = getContext<DocumentStore>("document");
+	const portfolio = getContext<PortfolioStore>("portfolio");
 	const tooltip = getContext<TooltipStore>("tooltip");
 	const remoteCursors = document.remoteCursorsStore;
 
@@ -65,6 +67,7 @@
 	// Web-only "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
 	const isWeb = import.meta.env.MODE !== "native";
 	let firstArtworkReceived = hasFirstArtworkBeenReceived();
+	$: activeDocumentLoading = $portfolio.loadingDocuments.has($portfolio.documents[$portfolio.activeDocumentIndex]?.id);
 
 	// The canvas color around artboards, parsed once from its CSS variable
 	let outsideArtboardsBackground: SRGBA8 | undefined = undefined;
@@ -697,8 +700,10 @@
 								<div bind:this={textInput} style:transform="matrix({textInputMatrix})" on:scroll={preventTextEditingScroll}></div>
 							{/if}
 						</div>
-						{#if isWeb && !["Error", "Panic"].includes($document.renderStatus)}
-							<TextLabel class="shader-compiling-overlay" italic={true} classes={{ show: !firstArtworkReceived }}>Initializing Renderer…</TextLabel>
+						{#if isWeb && (activeDocumentLoading || !["Error", "Panic"].includes($document.renderStatus))}
+							<TextLabel class="loading-overlay" italic={true} classes={{ show: activeDocumentLoading || !firstArtworkReceived, opaque: activeDocumentLoading }}>
+								{activeDocumentLoading ? "Loading Document…" : "Initializing Renderer…"}
+							</TextLabel>
 						{/if}
 						{#if $document.renderStatus === "Partial"}
 							<div class="render-status-outline"></div>
@@ -962,7 +967,7 @@
 							unicode-bidi: plaintext;
 						}
 
-						.shader-compiling-overlay {
+						.loading-overlay {
 							position: absolute;
 							inset: 0;
 							display: flex;
@@ -974,10 +979,14 @@
 
 							&.show {
 								opacity: 1;
-								animation: shader-compiling-overlay-fade-in 0.5s ease 0.5s both;
+								animation: loading-overlay-fade-in 0.5s ease 0.5s both;
 							}
 
-							@keyframes shader-compiling-overlay-fade-in {
+							&.opaque {
+								background: var(--color-2-mildblack);
+							}
+
+							@keyframes loading-overlay-fade-in {
 								from {
 									opacity: 0;
 								}

@@ -286,6 +286,8 @@ pub enum FrontendMessage {
 	UpdateOpenDocumentsList {
 		#[serde(rename = "openDocuments")]
 		open_documents: Vec<DocumentInfo>,
+		#[serde(rename = "loadingDocuments")]
+		loading_documents: Vec<DocumentId>,
 	},
 	UpdatePlatform {
 		platform: AppWindowPlatform,
