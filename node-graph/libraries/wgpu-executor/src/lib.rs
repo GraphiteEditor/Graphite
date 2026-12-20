@@ -184,6 +184,16 @@ impl WgpuExecutor {
 		self.inner.texture_cache.lock().unwrap().request_texture(self.context(), size, format, mip_level_count)
 	}
 
+	/// Counts the texture cache's textures in use as just requested (see [`TextureCache::note_in_use`]).
+	pub(crate) fn note_textures_in_use(&self) {
+		self.inner.texture_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).note_in_use();
+	}
+
+	/// Frees the texture cache's idle textures past its limit that no render has used recently, as a render finishes (see [`TextureCache::trim_stale`]).
+	pub(crate) fn trim_texture_cache(&self) {
+		self.inner.texture_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).trim_stale();
+	}
+
 	pub fn create_buffer(&self, desc: &wgpu::BufferDescriptor) -> Buffer {
 		self.context().device.create_buffer(desc).into()
 	}

@@ -6,15 +6,18 @@ use bytemuck::{Pod, Zeroable};
 use core_types::Color;
 use core_types::blending::BlendMode;
 use core_types::transfer_curve::TransferCurve;
-use glam::{DAffine2, DVec2, UVec2};
+use glam::{DAffine2, DMat2, DVec2, UVec2};
 use graphic_types::blend_if::{blend_ifs_acting_before, fades_content, underlying_ranges};
 use graphic_types::effect_layers::{EffectLayers, EffectPiece, LayerPart, PiecePlace, is_pixel_filter};
-use graphic_types::effects::{EffectCapture, GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill, OutlineFill, bevel_light, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset};
+use graphic_types::effects::{
+	EffectCapture, GRADIENT_GLOW_FADE, GRADIENT_TABLE_SIZE, GlowFill, OutlineFill, bevel_light, bevel_span, contour_gradient_span, grow_and_tent, outline_extents, shadow_offset,
+};
 use graphic_types::masks::{mask_feather_sigma, masked_radius_blur_levels};
 use graphic_types::resampling::{DisplacementField, EffectFrame, FrameWarp, HalftoneScreen, RadialBlur, WarpTessellation, warp_frame, warp_of};
 use graphic_types::{Adjustment, BevelDirection, BevelStyle, BevelTechnique, EffectOperation, Effects, GlowSource, GlowTechnique};
 use raster_kernels::effect_planning::{BlurKernel, MAX_DIRECT_BOX_RADIUS, MotionBlurShear, NEGLIGIBLE_LENGTH, chamfer_passes};
 use raster_types::Texture;
+use rendering::vello_scene_builder::CoarseRender;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use vello_gpu::kurbo::Affine;
@@ -270,6 +273,7 @@ impl EffectPasses {
 	/// `paints` holds the effects' drawn paints in order, each rendered over the same pixels as the content.
 	/// `backdrop` is what lies beneath, for the effects that read it, with the placement of the content texture's pixels in it.
 	/// With a `capture`, the only result is instead that effect's coverage, as black with it in alpha, or the share [`EffectCapture::THROUGH_MASK`] names.
+	/// With a `coarse_render`, the effects it names read around each pixel from the content rendered into the texture beside it.
 	#[expect(clippy::too_many_arguments)]
 	pub(crate) fn apply(
 		&self,
@@ -286,6 +290,7 @@ impl EffectPasses {
 		paints: &[wgpu::Texture],
 		backdrop: Option<(&wgpu::Texture, Affine)>,
 		capture: Option<EffectCapture>,
+		coarse_render: Option<(&wgpu::Texture, &CoarseRender)>,
 	) -> Vec<(wgpu::Texture, BlendMode)> {
 		let device = &executor.context().device;
 		let mut recorder = PassRecorder {
@@ -341,11 +346,31 @@ impl EffectPasses {
 		let operations: Vec<(usize, EffectOperation)> = (every_operation.iter().cloned().enumerate())
 			.filter(|(index, operation)| captured_blur(*index, operation) || !changes_nothing(operation, length_scale))
 			.collect();
+
+		// What the coarsely carried out operations read around each pixel, made in their own texture's size for the operations below to sample
+		let mut coarse = CoarseTextures::default();
+		if let Some((_, coarse_render)) = coarse_render {
+			coarse.pixels_to_uv = coarse_render.pixels_to_uv;
+			coarse.texel = length_scale / coarse_render.effect_to_pixels.matrix2.determinant().abs().sqrt();
+		}
+
 		let mut paints = paints.iter();
 		// The rows left out still start stretches that Blend Ifs act at the start of
 		let mut rows_reached = 0;
 		for (position, (index, operation)) in operations.iter().enumerate() {
 			let index = *index;
+
+			// An operation reading coarsely gets its planes as it runs, so they aren't all held at once
+			if let Some((coarse_content, coarse_render)) = coarse_render
+				&& coarse_render.indices.contains(&index)
+			{
+				let size = std::mem::replace(&mut recorder.size, UVec2::new(coarse_content.width(), coarse_content.height()));
+				for (plane, texture) in recorder.coarse_planes(coarse_content, operation, coarse_render.effect_to_pixels.matrix2) {
+					coarse.planes.insert((index, plane), texture);
+				}
+				recorder.size = size;
+			}
+
 			let acting_blend_ifs = (rows_reached..=index).flat_map(|row| blend_ifs_acting_before(&every_operation, row));
 			for ranges in acting_blend_ifs.filter(|ranges| !ranges.content.show_everything()) {
 				blend_if_weight = Some(recorder.blend_if_content(&ranges.content, full.as_ref().unwrap_or(content), &mut filled, blend_if_weight.take()));
@@ -463,8 +488,14 @@ impl EffectPasses {
 					..
 				} => {
 					let full_content = full.as_ref().unwrap_or(content);
-					let silhouette = recorder.silhouette(full_content, lengths_to_pixels * shadow_offset(angle, distance), false);
-					let mut strength = recorder.cast(silhouette, size, spread, GlowTechnique::Softer, 100., contour, length_scale);
+					let raw = match recorder.coarse_cast(&mut coarse, index, 0) {
+						Some(raw) => raw,
+						None => {
+							let silhouette = recorder.silhouette(full_content, lengths_to_pixels * shadow_offset(angle, distance), false);
+							recorder.cast_strength(silhouette, size, spread, GlowTechnique::Softer, length_scale)
+						}
+					};
+					let mut strength = recorder.shape(raw, 100., contour);
 					if knockout {
 						strength = recorder.knock_out(strength, full_content, knockout_fill, knockout_weight);
 					}
@@ -486,8 +517,13 @@ impl EffectPasses {
 					let Some(paint) = GlowFill::of(color) else { continue };
 					let grain = styles::GlowGrain::new(&paint, noise, jitter, seed, effect_to_pixels);
 					let full_content = full.as_ref().unwrap_or(content);
-					let silhouette = recorder.silhouette(full_content, DVec2::ZERO, false);
-					let raw = recorder.cast_strength(silhouette, size, spread, technique, length_scale);
+					let raw = match recorder.coarse_strength(&mut coarse, index, technique, size, spread, length_scale) {
+						Some(raw) => raw,
+						None => {
+							let silhouette = recorder.silhouette(full_content, DVec2::ZERO, false);
+							recorder.cast_strength(silhouette, size, spread, technique, length_scale)
+						}
+					};
 					let shaped = recorder.shaped(&raw, range, contour);
 					let strength = shaped.as_ref().unwrap_or(&raw);
 
@@ -518,9 +554,14 @@ impl EffectPasses {
 					size,
 					ref contour,
 				} => {
-					let full_content = full.as_ref().unwrap_or(content);
-					let outside = recorder.silhouette(full_content, lengths_to_pixels * shadow_offset(angle, distance), true);
-					let strength = recorder.cast(outside, size, choke, GlowTechnique::Softer, 100., contour, length_scale);
+					let raw = match recorder.coarse_cast(&mut coarse, index, 0) {
+						Some(raw) => raw,
+						None => {
+							let outside = recorder.silhouette(full.as_ref().unwrap_or(content), lengths_to_pixels * shadow_offset(angle, distance), true);
+							recorder.cast_strength(outside, size, choke, GlowTechnique::Softer, length_scale)
+						}
+					};
+					let strength = recorder.shape(raw, 100., contour);
 					capture_plane(&mut recorder, 0, &strength, false);
 					recorder.place_within(layered.then_some((&mut pieces, piece(0))), content, &mut full, &mut filled, strength, Some(color), blend_mode);
 				}
@@ -539,20 +580,30 @@ impl EffectPasses {
 				} => {
 					let Some(paint) = GlowFill::of(color) else { continue };
 					let mut grain = styles::GlowGrain::new(&paint, noise, jitter, seed, effect_to_pixels);
-					let outside = recorder.silhouette(full.as_ref().unwrap_or(content), DVec2::ZERO, true);
 
 					// For PSD interop, an edge glow's grain reaches a pixel past its size into the content, measured half a pixel farther so rounding can't decide it
-					let distances = match (&mut grain, source) {
+					let grain_reach = (size + 1.) * length_scale + 0.5;
+					let edge_grain = match (&mut grain, source) {
 						(Some(grain), GlowSource::Edge) => {
-							let reach = (size + 1.) * length_scale + 0.5;
-							grain.reach = Some(reach);
-							Some(recorder.distances(&outside, reach + 1., Seeds::Covered))
+							grain.reach = Some(grain_reach);
+							true
 						}
-						_ => None,
+						_ => false,
+					};
+
+					let (mut strength, distances) = match recorder.coarse_strength(&mut coarse, index, technique, size, choke, length_scale) {
+						Some(raw) => (
+							recorder.shape(raw, range, contour),
+							edge_grain.then(|| recorder.coarse_distance(&mut coarse, index, 2, CoarseDistance::ToEdge)).flatten(),
+						),
+						None => {
+							let outside = recorder.silhouette(full.as_ref().unwrap_or(content), DVec2::ZERO, true);
+							let distances = edge_grain.then(|| recorder.distances(&outside, grain_reach + 1., Seeds::Covered));
+							(recorder.cast(outside, size, choke, technique, range, contour, length_scale), distances)
+						}
 					};
 
 					// A glow from the center is strongest where the glow from the edges is weakest
-					let mut strength = recorder.cast(outside, size, choke, technique, range, contour, length_scale);
 					if source == GlowSource::Center {
 						let inverted = recorder.run("invert_coverage", COVERAGE_FORMAT, recorder.size, &strength, None, None, Parameters::default());
 						recorder.replace(&mut strength, inverted);
@@ -591,11 +642,14 @@ impl EffectPasses {
 					// For PSD interop, the difference between the silhouette cast both ways, each softened and reshaped first
 					let offset = lengths_to_pixels * shadow_offset(angle, distance);
 					let full_content = full.as_ref().unwrap_or(content);
-					let cast_toward = |recorder: &mut PassRecorder, offset: DVec2| {
-						let silhouette = recorder.silhouette(full_content, offset, false);
-						recorder.cast(silhouette, size, 0., GlowTechnique::Softer, 100., contour, length_scale)
+					let mut cast_toward = |recorder: &mut PassRecorder, plane: usize, offset: DVec2| match recorder.coarse_cast(&mut coarse, index, plane) {
+						Some(raw) => recorder.shape(raw, 100., contour),
+						None => {
+							let silhouette = recorder.silhouette(full_content, offset, false);
+							recorder.cast(silhouette, size, 0., GlowTechnique::Softer, 100., contour, length_scale)
+						}
 					};
-					let (forward, backward) = (cast_toward(&mut recorder, offset), cast_toward(&mut recorder, -offset));
+					let (forward, backward) = (cast_toward(&mut recorder, 0, offset), cast_toward(&mut recorder, 1, -offset));
 					let parameters = Parameters {
 						amount: if invert { 1. } else { 0. },
 						..Default::default()
@@ -630,7 +684,22 @@ impl EffectPasses {
 					let contour_span = matches!(outline_fill, OutlineFill::ContourGradient(_))
 						.then(|| contour_gradient_span(weight, align))
 						.map(|(start, span)| (start * length_scale, span * length_scale));
-					let bands = recorder.outline_bands(full.as_ref().unwrap_or(content), outside, inside, contour_span);
+					let bands = match (coarse.holds(index), contour_span) {
+						// Cut as they're sampled, which keeps the coarse distances' precision at each band's edge
+						(true, None) => styles::OutlineBands {
+							outside: recorder.coarse_grown(&mut coarse, index, 0, outside),
+							inside: recorder.coarse_grown(&mut coarse, index, 1, inside),
+							positions: None,
+						},
+						(true, Some(_)) => {
+							let distances = [0, 1].map(|plane| recorder.coarse_distance(&mut coarse, index, plane, CoarseDistance::ToEdge));
+							recorder.outline_bands(distances, outside, inside, contour_span)
+						}
+						(false, _) => {
+							let distances = recorder.outline_distances(full.as_ref().unwrap_or(content), outside, inside, contour_span.is_some());
+							recorder.outline_bands(distances, outside, inside, contour_span)
+						}
+					};
 					if let Some(positions) = &bands.positions {
 						capture_plane(&mut recorder, 2, positions, false);
 					}
@@ -697,7 +766,10 @@ impl EffectPasses {
 					}
 
 					// The surface's height, reshaped by the contour and sunk by the texture, lit from the light's direction into its highlights and shadows
-					let (height, rise) = recorder.bevel_height(full.as_ref().unwrap_or(content), style, technique, size);
+					let (height, rise) = match recorder.coarse_bevel_height(&mut coarse, index, style, technique, bevel_span(style, size)) {
+						Some(height) => (height, bevel_span(style, size)),
+						None => recorder.bevel_height(full.as_ref().unwrap_or(content), style, technique, size),
+					};
 					let rise = rise * depth / 100. * if direction == BevelDirection::Down { -1. } else { 1. };
 
 					// Under a gloss contour or texture, the shading beneath the content fades out across the slopes' foot
@@ -1247,7 +1319,8 @@ impl EffectPasses {
 		let textures = [full, content_image, beneath, content_with_fade, layer_fade, blend_if_weight, masks_strength]
 			.into_iter()
 			.flatten()
-			.chain(pieces.into_values());
+			.chain(pieces.into_values())
+			.chain(coarse.planes.into_values());
 		textures.for_each(|texture| recorder.textures.release(texture));
 		queue.submit([recorder.encoder.finish()]);
 		results
@@ -1460,10 +1533,46 @@ enum Seeds {
 	CoveredStraight,
 }
 
+/// The part across the edge that a chisel of the `technique` makes the height of a bevel of the `style` span, `span` pixels wide, from `low` to `high` pixels inward.
+/// It's only the part the style lights.
+fn chisel_extent(style: BevelStyle, technique: BevelTechnique, span: f64) -> (f64, f64) {
+	let near = if technique == BevelTechnique::ChiselSoft { 3. } else { 2. };
+	match style {
+		BevelStyle::InnerBevel => (-near, span + 1.),
+		BevelStyle::OuterBevel => (-span - 1., near),
+		BevelStyle::Emboss | BevelStyle::PillowEmboss => (-span - 1., span + 1.),
+	}
+}
+
 /// A color as the premultiplied, gamma-encoded channels the passes work with.
 fn premultiplied_gamma_channels(color: Color) -> [f32; 4] {
 	let [red, green, blue, alpha] = color.to_gamma_srgb_channels();
 	[red * alpha, green * alpha, blue * alpha, alpha]
+}
+
+/// What operations carried out coarsely read around each pixel, made at a coarser resolution than the content, by their effects' indices and planes (see [`PassRecorder::coarse_planes`]).
+#[derive(Default)]
+struct CoarseTextures {
+	planes: HashMap<(usize, usize), wgpu::Texture>,
+	/// The scale (xy) and offset (zw) carrying the content texture's pixel positions to UV coordinates in the planes.
+	pixels_to_uv: [f32; 4],
+	/// How many of the content texture's pixels span each of the planes' texels.
+	texel: f64,
+}
+
+impl CoarseTextures {
+	fn holds(&self, index: usize) -> bool {
+		self.planes.keys().any(|&(held, _)| held == index)
+	}
+}
+
+/// Which way a plane of distances runs, which sets whether it measures half a texel past its edge or short of it (see `sample_coarse_distance`).
+#[derive(Clone, Copy)]
+enum CoarseDistance {
+	/// Out to an edge, as [`Seeds::Covered`] seeds measure, which run to the far side of its texel.
+	ToEdge,
+	/// In from a grown edge, as [`Seeds::PastGrow`] seeds measure.
+	FromEdge,
 }
 
 /// Records the passes of one effects group, whose images all share one size.
@@ -1574,24 +1683,153 @@ impl PassRecorder<'_> {
 				coverage
 			}
 			GlowTechnique::Precise => {
-				let to_content = self.distances(&silhouette, ((size + 1.) * length_scale).max(grow_pixels + 3.), Seeds::Covered);
-				self.textures.release(silhouette);
-
-				// Within the grown shape, the falloff measures how far it lies in from the grown shape's edge
-				let within_grown = (grow_pixels >= NEGLIGIBLE_LENGTH).then(|| self.distances(&to_content, grow_pixels + 1., Seeds::PastGrow { grow: grow_pixels }));
-				let parameters = Parameters {
-					values: [grow_pixels as f32, size as f32, length_scale as f32, if within_grown.is_some() { 1. } else { 0. }],
-					..Default::default()
-				};
-				let falloff = self.run("precise_falloff", COVERAGE_FORMAT, self.size, &to_content, within_grown.as_ref(), None, parameters);
-
-				self.textures.release(to_content);
-				if let Some(within_grown) = within_grown {
-					self.textures.release(within_grown);
-				}
-				falloff
+				let (to_content, within_grown) = self.precise_distances(silhouette, size, spread, length_scale);
+				self.precise_strength(to_content, within_grown, size, spread, length_scale)
 			}
 		}
+	}
+
+	/// The distances a precise glow cast from a `silhouette`'s coverage falls off by, as [`Self::cast`] describes: each texel's to the content, then where the glow grows, how far in from the grown edge it lies.
+	fn precise_distances(&mut self, silhouette: wgpu::Texture, size: f64, spread: f64, length_scale: f64) -> (wgpu::Texture, Option<wgpu::Texture>) {
+		let grow_pixels = grow_and_tent(size, spread).0 * length_scale;
+		let to_content = self.distances(&silhouette, ((size + 1.) * length_scale).max(grow_pixels + 3.), Seeds::Covered);
+		self.textures.release(silhouette);
+
+		let within_grown = (grow_pixels >= NEGLIGIBLE_LENGTH).then(|| self.distances(&to_content, grow_pixels + 1., Seeds::PastGrow { grow: grow_pixels }));
+		(to_content, within_grown)
+	}
+
+	/// A precise glow's strength before its range and contour, from its [`Self::precise_distances`], in place of them.
+	fn precise_strength(&mut self, to_content: wgpu::Texture, within_grown: Option<wgpu::Texture>, size: f64, spread: f64, length_scale: f64) -> wgpu::Texture {
+		let grow_pixels = grow_and_tent(size, spread).0 * length_scale;
+		let parameters = Parameters {
+			values: [grow_pixels as f32, size as f32, length_scale as f32, if within_grown.is_some() { 1. } else { 0. }],
+			..Default::default()
+		};
+		let falloff = self.run("precise_falloff", COVERAGE_FORMAT, self.size, &to_content, within_grown.as_ref(), None, parameters);
+
+		self.textures.release(to_content);
+		if let Some(within_grown) = within_grown {
+			self.textures.release(within_grown);
+		}
+		falloff
+	}
+
+	/// The strength before its range and contour of the shadow or glow at `index` cast with the `technique`, from its `coarse` planes, or `None` if it isn't cast there.
+	fn coarse_strength(&mut self, coarse: &mut CoarseTextures, index: usize, technique: GlowTechnique, size: f64, spread: f64, length_scale: f64) -> Option<wgpu::Texture> {
+		match technique {
+			GlowTechnique::Softer => self.coarse_cast(coarse, index, 0),
+			GlowTechnique::Precise => {
+				let to_content = self.coarse_distance(coarse, index, 0, CoarseDistance::ToEdge)?;
+				let within_grown = self.coarse_distance(coarse, index, 1, CoarseDistance::FromEdge);
+				Some(self.precise_strength(to_content, within_grown, size, spread, length_scale))
+			}
+		}
+	}
+
+	/// What `operation` reads around each pixel of the `content`, made at this size with `lengths_to_pixels` placing the effect space on its pixels, in the planes `apply` samples by number.
+	fn coarse_planes(&mut self, content: &wgpu::Texture, operation: &EffectOperation, lengths_to_pixels: DMat2) -> Vec<(usize, wgpu::Texture)> {
+		let length_scale = lengths_to_pixels.determinant().abs().sqrt();
+		let numbered = |planes: Vec<Option<wgpu::Texture>>| planes.into_iter().enumerate().filter_map(|(plane, texture)| Some((plane, texture?))).collect();
+
+		// A soft cast's strength, or a precise one's distances, which it falls off by at the content's resolution
+		let cast = |recorder: &mut Self, offset: DVec2, inverse: bool, size: f64, spread: f64, technique: GlowTechnique| {
+			let silhouette = recorder.silhouette(content, lengths_to_pixels * offset, inverse);
+			match technique {
+				GlowTechnique::Softer => vec![Some(recorder.cast_strength(silhouette, size, spread, technique, length_scale)), None],
+				GlowTechnique::Precise => {
+					let (to_content, within_grown) = recorder.precise_distances(silhouette, size, spread, length_scale);
+					vec![Some(to_content), within_grown]
+				}
+			}
+		};
+
+		match *operation {
+			EffectOperation::DropShadow { angle, distance, spread, size, .. } => numbered(cast(self, shadow_offset(angle, distance), false, size, spread, GlowTechnique::Softer)),
+			EffectOperation::InnerShadow { angle, distance, choke, size, .. } => numbered(cast(self, shadow_offset(angle, distance), true, size, choke, GlowTechnique::Softer)),
+			EffectOperation::OuterGlow { technique, spread, size, .. } => numbered(cast(self, DVec2::ZERO, false, size, spread, technique)),
+			EffectOperation::InnerGlow {
+				technique,
+				source,
+				choke,
+				size,
+				noise,
+				jitter,
+				..
+			} => {
+				// An edge glow's grain reaches as far as `apply` measures it
+				let edge_grain = source == GlowSource::Edge && (noise > 0. || jitter > 0.);
+				let grain_distances = edge_grain.then(|| {
+					let outside = self.silhouette(content, DVec2::ZERO, true);
+					let distances = self.distances(&outside, (size + 1.) * length_scale + 1.5, Seeds::Covered);
+					self.textures.release(outside);
+					distances
+				});
+
+				let mut planes = cast(self, DVec2::ZERO, true, size, choke, technique);
+				planes.push(grain_distances);
+				numbered(planes)
+			}
+			EffectOperation::Satin { angle, distance, size, .. } => {
+				let offset = shadow_offset(angle, distance);
+				let [forward, backward] = [offset, -offset].map(|offset| cast(self, offset, false, size, 0., GlowTechnique::Softer).swap_remove(0));
+				numbered(vec![forward, backward])
+			}
+			EffectOperation::Outline { weight, align, contour_gradient, .. } => {
+				let (outside, inside) = outline_extents(weight * length_scale, align);
+				numbered(self.outline_distances(content, outside, inside, contour_gradient).into())
+			}
+			EffectOperation::BevelAndEmboss { style, technique, size, .. } => match technique {
+				BevelTechnique::Smooth => vec![(0, self.bevel_height(content, style, technique, size * length_scale).0)],
+				_ => numbered(self.chisel_distances(content, style, technique, bevel_span(style, size * length_scale)).map(Some).into()),
+			},
+			_ => Vec::new(),
+		}
+	}
+
+	/// The `coarse` plane of the operation at `index`, sampled at each of this size's pixels, or `None` if it isn't made there.
+	fn coarse_cast(&mut self, coarse: &mut CoarseTextures, index: usize, plane: usize) -> Option<wgpu::Texture> {
+		let texture = coarse.planes.remove(&(index, plane))?;
+		let parameters = Parameters {
+			values: coarse.pixels_to_uv,
+			..Default::default()
+		};
+		let sampled = self.run("sample_coarse_cast", COVERAGE_FORMAT, self.size, &texture, None, None, parameters);
+		self.textures.release(texture);
+		Some(sampled)
+	}
+
+	/// Like [`Self::coarse_cast`], for a plane of distances running the way `direction` gives, carried into this size's texels.
+	fn coarse_distance(&mut self, coarse: &mut CoarseTextures, index: usize, plane: usize, direction: CoarseDistance) -> Option<wgpu::Texture> {
+		let texture = coarse.planes.remove(&(index, plane))?;
+		let half_texel = match direction {
+			CoarseDistance::ToEdge => 0.5,
+			CoarseDistance::FromEdge => -0.5,
+		};
+		let parameters = Parameters {
+			values: coarse.pixels_to_uv,
+			step: [coarse.texel as f32, half_texel],
+			..Default::default()
+		};
+		let sampled = self.run("sample_coarse_distance", COVERAGE_FORMAT, self.size, &texture, None, None, parameters);
+		self.textures.release(texture);
+		Some(sampled)
+	}
+
+	/// Like [`Self::grown`] by `width` pixels, from the `coarse` plane of distances out to the edge at `index`, cut as it's sampled.
+	fn coarse_grown(&mut self, coarse: &mut CoarseTextures, index: usize, plane: usize, width: f64) -> Option<wgpu::Texture> {
+		let texture = coarse.planes.remove(&(index, plane))?;
+		let grown = (width >= NEGLIGIBLE_LENGTH).then(|| {
+			let parameters = Parameters {
+				values: coarse.pixels_to_uv,
+				step: [coarse.texel as f32, 0.5],
+				amount: width as f32,
+				..Default::default()
+			};
+			self.run("grow_from_coarse", COVERAGE_FORMAT, self.size, &texture, None, None, parameters)
+		});
+		self.textures.release(texture);
+		grown
 	}
 
 	/// The `silhouette` grown outward by `distance` pixels.
@@ -1865,10 +2103,7 @@ impl PassRecorder<'_> {
 	/// A bevel's height over the `style`'s slopes `size` pixels wide, shaped by the `technique`, from -0.5 at their foot to 0.5 at their top, with how many pixels they rise.
 	/// It's cast from the `content`'s silhouette and centered on the edge, where half floats are finest.
 	fn bevel_height(&mut self, content: &wgpu::Texture, style: BevelStyle, technique: BevelTechnique, size: f64) -> (wgpu::Texture, f64) {
-		let span = match style {
-			BevelStyle::InnerBevel | BevelStyle::OuterBevel => size,
-			BevelStyle::Emboss | BevelStyle::PillowEmboss => size / 2.,
-		};
+		let span = bevel_span(style, size);
 
 		// Slopes too narrow to see leave a flat surface, of the coverage less a half, which only a gloss contour shades
 		if span < NEGLIGIBLE_LENGTH {
@@ -1883,15 +2118,16 @@ impl PassRecorder<'_> {
 			let centered = self.run("cast_silhouette", COVERAGE_FORMAT, self.size, content, None, None, parameters);
 			return (self.blur(centered, BlurKernel::Tent { radius: tent }, false), span);
 		}
-		let silhouette = self.silhouette(content, DVec2::ZERO, false);
 
-		// The height spans only the part across the edge the style lights
-		let near = if technique == BevelTechnique::ChiselSoft { 3. } else { 2. };
-		let (low, high) = match style {
-			BevelStyle::InnerBevel => (-near, span + 1.),
-			BevelStyle::OuterBevel => (-span - 1., near),
-			BevelStyle::Emboss | BevelStyle::PillowEmboss => (-span - 1., span + 1.),
-		};
+		let [inward, outward] = self.chisel_distances(content, style, technique, span);
+		(self.chisel_height(inward, outward, style, technique, span), span)
+	}
+
+	/// The distances from the edge of the `content`'s silhouette inward and outward that a chisel of the `technique` measures its height by,
+	/// for slopes of the `style` `span` pixels wide.
+	fn chisel_distances(&mut self, content: &wgpu::Texture, style: BevelStyle, technique: BevelTechnique, span: f64) -> [wgpu::Texture; 2] {
+		let silhouette = self.silhouette(content, DVec2::ZERO, false);
+		let (low, high) = chisel_extent(style, technique, span);
 
 		let (inward, outward) = match technique {
 			// A soft chisel measures from a slope-limited matte, each pixel's coverage away from half giving its distance across the edge a head start
@@ -1916,14 +2152,35 @@ impl PassRecorder<'_> {
 				(inward, self.distances(&silhouette, -low + 1., Seeds::Covered))
 			}
 		};
+		self.textures.release(silhouette);
+		[inward, outward]
+	}
 
+	/// A chisel's height from its [`Self::chisel_distances`], in place of them.
+	fn chisel_height(&mut self, inward: wgpu::Texture, outward: wgpu::Texture, style: BevelStyle, technique: BevelTechnique, span: f64) -> wgpu::Texture {
+		let (low, high) = chisel_extent(style, technique, span);
 		let parameters = Parameters {
 			values: [low as f32, high as f32, if technique == BevelTechnique::ChiselSoft { 1. } else { 0. }, (span + 1.) as f32],
 			..Default::default()
 		};
 		let height = self.run("chisel_height", COVERAGE_FORMAT, self.size, &inward, Some(&outward), None, parameters);
-		[inward, outward, silhouette].into_iter().for_each(|texture| self.textures.release(texture));
-		(height, span)
+		self.textures.release(inward);
+		self.textures.release(outward);
+		height
+	}
+
+	/// The `coarse` height of the bevel at `index`, from its height or a chisel's distances, or `None` if it isn't made there.
+	fn coarse_bevel_height(&mut self, coarse: &mut CoarseTextures, index: usize, style: BevelStyle, technique: BevelTechnique, span: f64) -> Option<wgpu::Texture> {
+		if technique == BevelTechnique::Smooth {
+			return self.coarse_cast(coarse, index, 0);
+		}
+
+		let inward = self.coarse_distance(coarse, index, 0, CoarseDistance::ToEdge)?;
+		let Some(outward) = self.coarse_distance(coarse, index, 1, CoarseDistance::ToEdge) else {
+			self.textures.release(inward);
+			return None;
+		};
+		Some(self.chisel_height(inward, outward, style, technique, span))
 	}
 
 	/// The image (of any format a shader can load from) with a pass of adjustments carried out on it into a texture of `format`, reading what was `prepared` for the pass,
@@ -2154,7 +2411,7 @@ mod tests {
 		let apply = |textures: &mut EffectTextures, effects: &Effects| {
 			textures.drawn_passes.clear();
 			let layers = EffectLayers::plan(effects, BlendMode::Normal, 1., false);
-			let results = passes.apply(&executor, &queue, textures, &content, effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&executor, &queue, textures, &content, effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None, None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 		};
 		let draw = |textures: &mut EffectTextures| {
@@ -2176,7 +2433,7 @@ mod tests {
 			textures.drawn_passes.clear();
 			let effects = Effects::from_operations(operations);
 			let layers = EffectLayers::plan(&effects, BlendMode::Normal, fill, false);
-			let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, fill, 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, fill, 1., DAffine2::IDENTITY, None, &[], None, None, None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 			textures.drawn_passes.clone()
 		};
@@ -2223,7 +2480,7 @@ mod tests {
 		let mut drawn = |layered: bool| {
 			textures.drawn_passes.clear();
 			let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., layered);
-			let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+			let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None, None);
 			results.into_iter().for_each(|(result, _)| textures.release(result));
 			textures.drawn_passes.clone()
 		};
@@ -2248,7 +2505,7 @@ mod tests {
 		let content = textures.acquire(&executor, UVec2::splat(16), wgpu::TextureFormat::Rgba8Unorm);
 		let queue = context.queue.lock();
 		let layers = EffectLayers::plan(&effects, BlendMode::Normal, 1., false);
-		let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None);
+		let results = passes.apply(&executor, &queue, &mut textures, &content, &effects, &layers, 1., 1., DAffine2::IDENTITY, None, &[], None, None, None);
 		results.into_iter().for_each(|(result, _)| textures.release(result));
 
 		let drawn = |label: &str| textures.drawn_passes.iter().filter(|&&drawn| drawn == label).count();
