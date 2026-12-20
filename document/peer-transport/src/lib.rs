@@ -9,7 +9,7 @@ mod token;
 mod transport;
 
 pub use incoming::Incoming;
-pub use local::{LocalChannel, LocalMedium, Mailbox, MemoryRooms};
+pub use local::{LocalChannel, LocalEvent, LocalMedium, Mailbox, MemoryRooms};
 pub use packet::{BlobRecord, CursorPosition, CursorSpace, MAX_PACKET_BYTES, PacketError, Role, SyncPacket, SyncPayload};
 pub use replica::{Event, RemotePeer, Replica, ReplicaError};
 pub use room::Room;

@@ -8,11 +8,17 @@ use std::sync::Arc;
 pub trait LocalRooms: Send + Sync {
 	/// Joins the room of the stored document `document_id`.
 	fn join(&self, document_id: DocumentId) -> LocalChannel;
+	/// Joins the room in which the windows keep their document tabs the same.
+	fn join_tabs(&self) -> LocalChannel;
 }
 
 impl LocalRooms for MemoryRooms {
 	fn join(&self, document_id: DocumentId) -> LocalChannel {
 		MemoryRooms::join(self, &room_name(document_id))
+	}
+
+	fn join_tabs(&self) -> LocalChannel {
+		MemoryRooms::join(self, TABS_ROOM_NAME)
 	}
 }
 
@@ -24,13 +30,15 @@ pub fn platform_local_rooms() -> Arc<dyn LocalRooms> {
 	Arc::new(MemoryRooms::default())
 }
 
+const TABS_ROOM_NAME: &str = "graphite-tabs";
+
 fn room_name(document_id: DocumentId) -> String {
 	format!("graphite-room-{:016x}", document_id.0)
 }
 
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 mod browser {
-	use super::{LocalRooms, room_name};
+	use super::{LocalRooms, TABS_ROOM_NAME, room_name};
 	use crate::application::generate_uuid;
 	use crate::messages::portfolio::document::utility_types::misc::DocumentId;
 	use crate::messages::portfolio::document_locks::browser::{lock_manager, request};
@@ -46,11 +54,19 @@ mod browser {
 
 	impl LocalRooms for BrowserRooms {
 		fn join(&self, document_id: DocumentId) -> LocalChannel {
-			let id = ((generate_uuid() as u128) << 64) | generate_uuid() as u128;
-			let mailbox = Mailbox::default();
-			let medium = BroadcastMedium::open(&room_name(document_id), id, mailbox.clone());
-			LocalChannel::join(id, medium, mailbox)
+			join_room(&room_name(document_id))
 		}
+
+		fn join_tabs(&self) -> LocalChannel {
+			join_room(TABS_ROOM_NAME)
+		}
+	}
+
+	fn join_room(room: &str) -> LocalChannel {
+		let id = ((generate_uuid() as u128) << 64) | generate_uuid() as u128;
+		let mailbox = Mailbox::default();
+		let medium = BroadcastMedium::open(room, id, mailbox.clone());
+		LocalChannel::join(id, medium, mailbox)
 	}
 
 	fn peer_lock_name(id: u128) -> String {

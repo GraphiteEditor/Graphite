@@ -81,6 +81,8 @@ pub enum PortfolioMessage {
 		document_id: DocumentId,
 		available: bool,
 	},
+	/// Another window opened, closed or moved a tab, or joined.
+	TabsArrived,
 	/// The window writing `document_id` never answered its join, so it waits as a tab again.
 	GuestJoinFailed {
 		document_id: DocumentId,

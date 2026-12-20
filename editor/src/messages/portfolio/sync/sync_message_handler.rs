@@ -362,6 +362,15 @@ impl SyncMessageHandler {
 		Some(token)
 	}
 
+	/// The session a document is in or joining, if it is shared.
+	pub fn session_of(&self, document_id: DocumentId, gdd: Option<&GddV1>) -> Option<SessionToken> {
+		if let Some(token) = self.pending_joins.get(&document_id) {
+			return Some(*token);
+		}
+		let gdd = gdd.filter(|gdd| gdd.is_shared())?;
+		Some(self.session_token(document_id, gdd))
+	}
+
 	/// The session of a document this window writes, which it is in or would host.
 	fn session_token(&self, document_id: DocumentId, gdd: &GddV1) -> SessionToken {
 		self.joined.get(&document_id).copied().unwrap_or_else(|| SessionToken::for_document(gdd.manifest().document_id))

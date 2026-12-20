@@ -6,7 +6,7 @@ use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, QueuedSpawner, SteppedLocks, SteppedStore};
 use document_container::store::{DocumentStore, MemoryStore};
-use peer_transport::MemoryRooms;
+use peer_transport::{MemoryRooms, SessionToken};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -163,8 +163,12 @@ async fn a_seed_replays_the_same_run() {
 	}
 }
 
+fn tabs(window: &Window) -> Vec<DocumentId> {
+	window.portfolio().document_ids().collect()
+}
+
 #[tokio::test]
-async fn closing_a_held_tab_keeps_the_document_stored() {
+async fn closing_a_tab_closes_it_in_every_window() {
 	let (store, state) = previous_session(&["A", "B"]);
 	let locks = MemoryLockManager::default();
 	let mut windows = open_windows(store.clone(), &locks, 2);
@@ -174,17 +178,15 @@ async fn closing_a_held_tab_keeps_the_document_stored() {
 	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
 	run_schedule(&mut windows, 0, None);
 
-	let closed = state.documents[0].id;
+	let (closed, kept) = (state.documents[0].id, state.documents[1].id);
 	windows[1].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: closed });
 	run_schedule(&mut windows, 0, None);
-	assert!(!windows[1].portfolio().document_ids().any(|id| id == closed));
-	assert!(store.list().await.unwrap().contains(&document_key(closed)), "closing a held tab removed the document from the store");
+	assert_eq!(tabs(&windows[0]), [kept], "the writing window kept the closed tab");
+	assert_eq!(tabs(&windows[1]), [kept]);
 
-	windows.remove(0);
-	run_schedule(&mut windows, 0, None);
-	assert!(!windows[0].portfolio().documents.contains_key(&closed), "a tab closed while waiting was opened anyway");
-	assert_eq!(locks.holders().get(&closed), None, "a tab closed while waiting kept the lock");
-	assert!(windows[0].portfolio().documents.contains_key(&state.documents[1].id));
+	let stored = store.list().await.unwrap();
+	assert!(!stored.contains(&document_key(closed)), "the closed document stayed stored");
+	assert!(stored.contains(&document_key(kept)));
 }
 
 /// Polls every window's sessions and runs what that wakes, for a fixed number of rounds.
@@ -267,7 +269,7 @@ async fn a_guest_takes_over_and_stores_what_both_windows_drew() {
 }
 
 #[tokio::test]
-async fn the_writer_closing_a_document_leaves_it_to_the_guest() {
+async fn the_writer_closing_a_document_closes_it_for_the_guest() {
 	let (store, state) = previous_session(&["A"]);
 	let locks = MemoryLockManager::default();
 	let mut windows = open_windows(store.clone(), &locks, 2);
@@ -282,11 +284,11 @@ async fn the_writer_closing_a_document_leaves_it_to_the_guest() {
 	windows[1].editor.draw_rect(0., 0., 100., 100.).await;
 	settle(&mut windows);
 
-	windows[0].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
+	windows[0].editor.dispatch(PortfolioMessage::CloseDocument { document_id });
 	settle(&mut windows);
-	assert!(!windows[0].portfolio().documents.contains_key(&document_id));
-	assert!(store.list().await.unwrap().contains(&document_key(document_id)), "closing it in one window removed it from the store");
-	assert_eq!(locks.holders().get(&document_id), Some(&windows[1].lock_holder), "the guest did not take the document over");
+	assert!(tabs(&windows[1]).is_empty(), "the guest kept the closed document");
+	assert!(!store.list().await.unwrap().contains(&document_key(document_id)), "the closed document stayed stored");
+	assert!(!locks.holders().contains_key(&document_id), "a window still holds the closed document");
 }
 
 #[tokio::test]
@@ -453,7 +455,7 @@ async fn a_join_nobody_answers_gives_up() {
 }
 
 #[tokio::test]
-async fn closing_a_shared_document_leaves_it_to_a_window_in_its_session() {
+async fn closing_a_shared_document_closes_it_in_every_window() {
 	let (store, state) = previous_session(&["A"]);
 	let locks = MemoryLockManager::default();
 	let mut windows = open_windows(store.clone(), &locks, 2);
@@ -469,8 +471,8 @@ async fn closing_a_shared_document_leaves_it_to_a_window_in_its_session() {
 
 	windows[0].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
 	settle(&mut windows);
-	assert!(store.list().await.unwrap().contains(&document_key(document_id)), "closing it in one window removed it from the store");
-	assert!(windows[1].portfolio().writes(document_id), "the window in the session did not take the document over");
+	assert!(tabs(&windows[1]).is_empty(), "the window in the session kept the closed document");
+	assert!(!store.list().await.unwrap().contains(&document_key(document_id)), "the closed document stayed stored");
 }
 
 #[tokio::test]
@@ -494,35 +496,102 @@ async fn a_tab_selected_while_joining_stays_selected_when_another_document_loads
 }
 
 #[tokio::test]
-async fn a_document_closed_in_every_window_leaves_the_store() {
+async fn a_document_opened_in_one_window_appears_in_the_others() {
 	let (store, state) = previous_session(&["A"]);
 	let locks = MemoryLockManager::default();
 	let mut windows = open_windows(store.clone(), &locks, 2);
-	let document_id = state.documents[0].id;
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
 
-	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
-	run_schedule(&mut windows, 0, None);
-	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
-	run_schedule(&mut windows, 0, None);
+	windows[0].editor.dispatch(PortfolioMessage::NewDocumentWithName { name: "B".into() });
+	settle(&mut windows);
+	let opened = windows[0].portfolio().active_document_id().expect("the new document is active");
+	assert_eq!(tabs(&windows[1]), tabs(&windows[0]), "the other window did not get the new tab");
+	assert_eq!(windows[1].portfolio().active_document_id(), Some(state.documents[0].id), "the other window switched to the new tab");
 
-	windows[1].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: opened });
 	settle(&mut windows);
-	windows[0].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
+	let before = node_count(&windows[0], opened);
+	windows[1].editor.draw_rect(0., 0., 100., 100.).await;
 	settle(&mut windows);
-	assert!(!store.list().await.unwrap().contains(&document_key(document_id)), "a tab closed earlier kept the document stored");
+	assert!(node_count(&windows[1], opened) > before, "the drawing did not land in the new document");
+	assert_eq!(
+		node_count(&windows[0], opened),
+		node_count(&windows[1], opened),
+		"the other window does not edit the new document together"
+	);
 }
 
 #[tokio::test]
-async fn closing_a_loading_document_hands_it_to_a_waiting_window() {
+async fn moving_a_tab_moves_it_in_every_window() {
+	let (store, state) = previous_session(&["A", "B", "C"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+
+	windows[1].editor.dispatch(PortfolioMessage::ReorderDocument {
+		document_id: state.documents[2].id,
+		new_index: 0,
+	});
+	settle(&mut windows);
+	let expected = [state.documents[2].id, state.documents[0].id, state.documents[1].id];
+	assert_eq!(tabs(&windows[1]), expected);
+	assert_eq!(tabs(&windows[0]), expected, "the other window kept the old order");
+}
+
+#[tokio::test]
+async fn renaming_a_tab_renames_it_in_every_window() {
+	let (store, state) = previous_session(&["A", "B"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	let renamed = state.documents[0].id;
+	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: renamed });
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: state.documents[1].id });
+	settle(&mut windows);
+
+	windows[0].editor.dispatch(PortfolioMessage::RenameDocument { new_name: "Renamed".into() });
+	settle(&mut windows);
+	let name = |window: &Window| {
+		window
+			.portfolio()
+			.persisted_state_snapshot()
+			.documents
+			.into_iter()
+			.find(|info| info.id == renamed)
+			.map(|info| info.name)
+	};
+	assert_eq!(name(&windows[0]).as_deref(), Some("Renamed"));
+	assert_eq!(name(&windows[1]).as_deref(), Some("Renamed"), "the other window kept the old name");
+}
+
+#[tokio::test]
+async fn a_window_opened_later_gets_the_tabs_opened_before() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	windows[0].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	run_schedule(&mut windows, 0, None);
+	windows[0].editor.dispatch(PortfolioMessage::NewDocumentWithName { name: "B".into() });
+	settle(&mut windows);
+
+	windows[1].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+	settle(&mut windows);
+	assert_eq!(tabs(&windows[1]), tabs(&windows[0]), "the later window misses a tab its stale tab list lacks");
+}
+
+#[tokio::test]
+async fn closing_a_loading_document_closes_it_for_a_waiting_window() {
 	let (store, state) = previous_session(&["A"]);
 	let document_id = state.documents[0].id;
-	let drawn = {
-		let mut editor = EditorTestUtils::create_with_store(store.clone());
-		editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
-		editor.draw_rect(0., 0., 100., 100.).await;
-		editor.dispatch(PortfolioMessage::AutoSaveDocument { document_id });
-		editor.active_document().network_interface.document_network().nodes.len()
-	};
 
 	let locks = MemoryLockManager::default();
 	let mut windows = open_windows(store.clone(), &locks, 2);
@@ -535,8 +604,89 @@ async fn closing_a_loading_document_hands_it_to_a_waiting_window() {
 
 	windows[0].editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id });
 	settle(&mut windows);
+	assert!(tabs(&windows[0]).is_empty() && tabs(&windows[1]).is_empty(), "a window kept the closed document");
+	assert!(!store.list().await.unwrap().contains(&document_key(document_id)), "the closed document stayed stored");
+	assert!(!locks.holders().contains_key(&document_id), "a window still holds the closed document");
+}
 
-	assert!(store.list().await.unwrap().contains(&document_key(document_id)), "the waiting window's document was removed");
-	assert!(windows[1].portfolio().writes(document_id), "the waiting window did not take the document over");
-	assert_eq!(node_count(&windows[1], document_id), drawn, "the waiting window replaced the document with its empty copy");
+#[tokio::test]
+async fn saving_or_editing_in_one_window_updates_the_saved_flag_in_every_window() {
+	let (store, state) = previous_session(&["A", "B"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 3);
+	let (edited, other) = (state.documents[0].id, state.documents[1].id);
+	for index in 0..3 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: edited });
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: edited });
+	windows[2].editor.dispatch(PortfolioMessage::SelectDocument { document_id: other });
+	settle(&mut windows);
+	let saved = |windows: &[Window]| {
+		windows
+			.iter()
+			.map(|window| window.portfolio().persisted_state_snapshot().documents.iter().any(|info| info.id == edited && info.is_saved))
+			.collect::<Vec<_>>()
+	};
+
+	windows[0].editor.draw_rect(0., 0., 100., 100.).await;
+	settle(&mut windows);
+	assert_eq!(saved(&windows), [false; 3], "an edit left the document saved in another window");
+
+	windows[0].editor.dispatch(DocumentMessage::MarkAsSaved);
+	settle(&mut windows);
+	assert_eq!(saved(&windows), [true; 3], "a save left the document unsaved in another window");
+
+	windows[1].editor.draw_rect(0., 0., 50., 50.).await;
+	settle(&mut windows);
+	assert_eq!(saved(&windows), [false; 3], "a guest's edit left the document saved in another window");
+}
+
+#[tokio::test]
+async fn opening_a_session_link_again_selects_its_tab() {
+	let (store, state) = previous_session(&["A"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	let link = SessionToken([7; 16]).to_string();
+
+	windows[0].editor.dispatch(SyncMessage::Join { token: link.clone() });
+	settle(&mut windows);
+	let joined = windows[0].portfolio().active_document_id().expect("the joined document is active");
+
+	windows[0].editor.dispatch(SyncMessage::Join { token: link.clone() });
+	windows[1].editor.dispatch(SyncMessage::Join { token: link });
+	settle(&mut windows);
+	assert_eq!(tabs(&windows[0]), [state.documents[0].id, joined], "opening the link again added another tab");
+	assert_eq!(tabs(&windows[1]), tabs(&windows[0]), "the other window added another tab");
+	assert_eq!(windows[1].portfolio().active_document_id(), Some(joined), "the other window did not select the tab");
+}
+
+#[tokio::test]
+async fn opening_the_link_of_a_document_shared_elsewhere_selects_its_tab() {
+	let (store, state) = previous_session(&["A", "B"]);
+	let locks = MemoryLockManager::default();
+	let mut windows = open_windows(store.clone(), &locks, 2);
+	let (shared, other) = (state.documents[0].id, state.documents[1].id);
+	for index in 0..2 {
+		windows[index].editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
+		run_schedule(&mut windows, 0, None);
+	}
+	windows[0].editor.dispatch(PortfolioMessage::SelectDocument { document_id: shared });
+	windows[1].editor.dispatch(PortfolioMessage::SelectDocument { document_id: other });
+	settle(&mut windows);
+
+	windows[0].editor.dispatch(SyncMessage::Share);
+	settle(&mut windows);
+	let manifest_id = windows[0].portfolio().documents[&shared].storage().expect("the shared document is stored").manifest().document_id;
+	let link = SessionToken::for_document(manifest_id).to_string();
+
+	windows[1].editor.dispatch(SyncMessage::Join { token: link });
+	settle(&mut windows);
+	assert_eq!(tabs(&windows[1]), [shared, other], "opening the link added another tab");
+	assert_eq!(windows[1].portfolio().active_document_id(), Some(shared), "opening the link did not select the shared tab");
 }

@@ -1255,7 +1255,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::RenameDocument { new_name } => {
 				let new_name = new_name.trim().to_string();
 
-				// No-op when the resolved name is unchangedL committing the rename field without edits (or with
+				// No-op when the resolved name is unchanged, since committing the rename field without edits (or with
 				// only whitespace edits) shouldn't dissociate the document from its file on disk or mark it unsaved.
 				if new_name == self.name {
 					return;
