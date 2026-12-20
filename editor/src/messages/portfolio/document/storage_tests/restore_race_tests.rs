@@ -1,10 +1,12 @@
 //! Restoring and closing tabs, with async completions interleaved by hand.
 
 use crate::messages::frontend::utility_types::PersistedState;
+use crate::messages::portfolio::document_locks::MemoryLockManager;
 use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, QueuedSpawner};
 use document_container::store::{DocumentStore, MemoryStore};
+use peer_transport::MemoryRooms;
 use std::sync::Arc;
 
 fn portfolio(editor: &EditorTestUtils) -> &PortfolioMessageHandler {
@@ -211,4 +213,35 @@ async fn closing_an_unsaved_loading_document_asks_first() {
 		"closing skipped the unsaved changes prompt"
 	);
 	assert!(portfolio(&editor).document_ids().any(|id| id == ids[1]), "the unsaved document was closed without asking");
+}
+
+#[tokio::test]
+async fn a_removal_cut_short_is_finished_instead_of_restored() {
+	let (store, state, ids) = previous_session(&["A", "B"], 0);
+	store.begin_removal(document_key(ids[1])).await.unwrap();
+
+	let (mut editor, spawner) = restart_until_listed(store.clone(), state);
+	run_all(&mut editor, &spawner);
+
+	assert!(!portfolio(&editor).document_ids().any(|id| id == ids[1]));
+	assert!(store.list_removing().await.unwrap().is_empty());
+	assert!(store.open_existing(document_key(ids[1])).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn closing_a_loading_document_keeps_it_held_until_its_load_ends() {
+	let (store, state, ids) = previous_session(&["A", "B"], 0);
+	let locks = MemoryLockManager::default();
+	let (mut editor, spawner) = EditorTestUtils::create_window(store.clone(), Arc::new(locks.window()), Arc::new(MemoryRooms::default()));
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+	editor.run_queued_task(&spawner);
+
+	editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: ids[1] });
+	editor.run_queued_task_at(&spawner, spawner.pending() - 1);
+	assert!(locks.holders().contains_key(&ids[1]), "another window could take the document while its load runs");
+	assert!(!store.list().await.unwrap().contains(&document_key(ids[1])));
+
+	run_all(&mut editor, &spawner);
+	assert!(!locks.holders().contains_key(&ids[1]));
+	assert!(store.open_existing(document_key(ids[1])).await.unwrap().is_none(), "the load brought the folder back");
 }

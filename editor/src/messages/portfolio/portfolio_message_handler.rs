@@ -14,8 +14,8 @@ use crate::messages::portfolio::document::DocumentMessageContext;
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
-	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, open_document_file,
-	open_guest_storage, open_takeover_container, remove_stored_document, wait_for_held_document,
+	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, legacy_path, list_stored_documents, load_legacy_document, load_stored_document, mark_stored_document_removed,
+	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, wait_for_held_document,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -548,8 +548,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
 				let Some(info) = self.loading_documents.remove(&document_id) else {
-					// Closed while loading.
-					responses.add(remove_stored_document(self.document_store.clone(), document_id));
+					responses.add(close_stored_document(self.document_store.clone(), document_id, None));
 					return;
 				};
 
@@ -677,8 +676,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 					return;
 				}
+				let unsynced = self.documents.get(&document_id).and_then(|document| document.storage()).is_some_and(|gdd| !gdd.is_synced());
+				if unsynced && let Some(info) = self.document_details(document_id) {
+					self.documents.remove(&document_id);
+					self.loading_documents.insert(document_id, info);
+				}
 				if self.documents.contains_key(&document_id) {
-					// Applies what the room delivered so far, and whatever arrives later lands in the stored container
 					responses.add(SyncMessage::Poll);
 					responses.add(open_takeover_container(self.document_store.clone(), document_id));
 					return;
@@ -1544,6 +1547,10 @@ impl PortfolioMessageHandler {
 	fn close_storage(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
 		if self.written_elsewhere.remove(&document_id) {
 			self.document_store.locks().abandon_claim(document_id);
+			return;
+		}
+		if self.loading_documents.contains_key(&document_id) && !self.documents.contains_key(&document_id) {
+			responses.add(mark_stored_document_removed(self.document_store.clone(), document_id));
 			return;
 		}
 		let container = self.documents.get(&document_id).and_then(|document| document.container.clone());

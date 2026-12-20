@@ -164,6 +164,7 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 					self.local_guests.insert(document_id);
 					self.attach(document_id, incoming, None, responses);
 				} else {
+					self.local_guests.remove(&document_id);
 					if let Some(token) = self.pending_joins.remove(&document_id) {
 						self.join_session(document_id, gdd, token, preferences, responses);
 					} else if gdd.is_shared() && gdd.role().is_none() {
