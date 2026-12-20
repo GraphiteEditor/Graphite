@@ -1453,6 +1453,7 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::MarkAsSaved => {
 				self.set_save_state(true);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				responses.add(PortfolioMessage::AutoSaveActiveDocument);
 			}
 			DocumentMessage::SelectParentLayer => {
 				let selected_nodes = self.network_interface.selected_nodes();
@@ -3364,6 +3365,15 @@ impl DocumentMessageHandler {
 		Some(self.current_hash()) == self.auto_saved_hash
 	}
 
+	pub fn saved_state_hash(&self) -> String {
+		use graphene_std::CacheHash;
+
+		let mut hasher = Blake3Hasher(blake3::Hasher::new());
+		self.network_interface.document_network().cache_hash(&mut hasher);
+		self.guides.hash_into(&mut hasher);
+		hasher.0.finalize().to_hex().to_string()
+	}
+
 	pub fn is_saved(&self) -> bool {
 		Some(self.current_hash()) == self.saved_hash
 	}
@@ -5082,6 +5092,19 @@ fn deserialize_collapsed_layers<'de, D: serde::Deserializer<'de>>(deserializer: 
 	// Buffer the entire value to avoid leaving the deserializer in a bad state on type mismatch
 	let value = serde_json::Value::deserialize(deserializer)?;
 	Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+struct Blake3Hasher(blake3::Hasher);
+
+impl std::hash::Hasher for Blake3Hasher {
+	fn write(&mut self, bytes: &[u8]) {
+		self.0.update(bytes);
+	}
+
+	fn finish(&self) -> u64 {
+		let hash = self.0.finalize();
+		u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default())
+	}
 }
 
 #[cfg(test)]

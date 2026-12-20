@@ -43,11 +43,10 @@ fn previous_session(names: &[&str]) -> (Arc<MemoryStore>, PersistedState) {
 	let mut editor = EditorTestUtils::create_with_store(store.clone());
 	for name in names {
 		editor.dispatch(PortfolioMessage::NewDocumentWithName { name: (*name).into() });
+		editor.dispatch(DocumentMessage::MarkAsSaved);
 	}
 
-	let portfolio = &editor.editor.dispatcher.message_handlers.portfolio_message_handler;
-	let mut state = portfolio.persisted_state_snapshot();
-	state.documents.iter_mut().for_each(|info| info.is_saved = true);
+	let state = editor.editor.dispatcher.message_handlers.portfolio_message_handler.persisted_state_snapshot();
 
 	(store, state)
 }

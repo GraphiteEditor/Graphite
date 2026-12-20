@@ -22,10 +22,16 @@ fn new_document(editor: &mut EditorTestUtils, name: &str) -> DocumentId {
 fn previous_session(names: &[&str], selected: usize) -> (Arc<MemoryStore>, PersistedState, Vec<DocumentId>) {
 	let store = Arc::new(MemoryStore::default());
 	let mut editor = EditorTestUtils::create_with_store(store.clone());
-	let ids = names.iter().map(|name| new_document(&mut editor, name)).collect::<Vec<_>>();
+	let ids = names
+		.iter()
+		.map(|name| {
+			let document_id = new_document(&mut editor, name);
+			editor.dispatch(DocumentMessage::MarkAsSaved);
+			document_id
+		})
+		.collect::<Vec<_>>();
 
 	let mut state = portfolio(&editor).persisted_state_snapshot();
-	state.documents.iter_mut().for_each(|info| info.is_saved = true);
 	state.current_document = Some(ids[selected]);
 
 	(store, state, ids)
@@ -244,4 +250,34 @@ async fn closing_a_loading_document_keeps_it_held_until_its_load_ends() {
 	run_all(&mut editor, &spawner);
 	assert!(!locks.holders().contains_key(&ids[1]));
 	assert!(store.open_existing(document_key(ids[1])).await.unwrap().is_none(), "the load brought the folder back");
+}
+
+async fn restored_saved_flag(record: Option<&str>) -> bool {
+	use crate::messages::portfolio::document_storage_io::SAVED_STATE_PATH;
+	use document_container::AsyncContainer;
+
+	let (store, state, ids) = previous_session(&["A"], 0);
+	let container = store.open_existing(document_key(ids[0])).await.unwrap().unwrap();
+	match record {
+		Some(record) => container.write(SAVED_STATE_PATH, record.as_bytes()).await.unwrap(),
+		None => container.remove(SAVED_STATE_PATH).await.unwrap(),
+	}
+
+	let (mut editor, spawner) = restart_until_listed(store, state);
+	run_all(&mut editor, &spawner);
+	portfolio(&editor).documents[&ids[0]].is_saved()
+}
+
+#[tokio::test]
+async fn a_saved_document_restores_as_saved() {
+	let (store, state, ids) = previous_session(&["A"], 0);
+	let (mut editor, spawner) = restart_until_listed(store, state);
+	run_all(&mut editor, &spawner);
+	assert!(portfolio(&editor).documents[&ids[0]].is_saved());
+}
+
+#[tokio::test]
+async fn the_stored_record_overrules_a_tab_list_that_says_saved() {
+	assert!(!restored_saved_flag(Some("unsaved")).await);
+	assert!(!restored_saved_flag(None).await, "a document without a record restored as saved");
 }
