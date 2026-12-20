@@ -259,6 +259,23 @@ async fn closing_a_document_waiting_to_decode_removes_it() {
 	assert!(store.open_existing(document_key(ids[0])).await.unwrap().is_none(), "the load brought the folder back");
 }
 
+#[tokio::test]
+async fn closing_a_shared_document_waiting_to_decode_releases_and_removes_it() {
+	let (store, mut state, ids) = previous_session(&["A", "B"], 0);
+	state.documents[1].session_token = Some("graphite-shared".into());
+	let locks = MemoryLockManager::default();
+	let (mut editor, spawner) = EditorTestUtils::create_window(store.clone(), Arc::new(locks.window()), Arc::new(MemoryRooms::default()));
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+	editor.run_queued_task(&spawner);
+	assert!(locks.holders().contains_key(&ids[1]), "the shared document lost its claim before decoding");
+
+	editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: ids[1] });
+	run_all(&mut editor, &spawner);
+	assert!(!locks.holders().contains_key(&ids[1]), "the closed document stayed claimed");
+	assert!(store.open_existing(document_key(ids[1])).await.unwrap().is_none(), "the closed document stayed stored");
+	assert!(store.list_removing().await.unwrap().is_empty(), "the removal was left unfinished");
+}
+
 async fn restored_saved_flag(record: Option<&str>) -> bool {
 	use crate::messages::portfolio::document_storage_io::SAVED_STATE_PATH;
 	use document_container::AsyncContainer;

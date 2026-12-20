@@ -608,8 +608,8 @@ async fn closing_a_loading_document_closes_it_for_a_waiting_window() {
 	writer.editor.dispatch(PersistentStateMessage::LoadState { state: state.clone() });
 	writer.editor.run_queued_task(&writer.spawner);
 	// The decode claims the document, then waits on the store
-	for _ in 0..2 {
-		let decode = writer.spawner.runnable()[0];
+	while !locks.holders().contains_key(&document_id) {
+		let decode = *writer.spawner.runnable().first().expect("the decode is queued");
 		let _ = writer.editor.step_queued_task(&writer.spawner, decode);
 	}
 	let waiting = &mut windows[1];

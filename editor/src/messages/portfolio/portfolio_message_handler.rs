@@ -16,7 +16,7 @@ use crate::messages::portfolio::document::graph_operation::utility_types::Transf
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
 	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, list_stored_documents, load_legacy_document, load_stored_document, mark_stored_document_removed,
-	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, wait_for_held_document, write_document_contents,
+	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, remove_undecoded_document, wait_for_held_document, write_document_contents,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -1732,7 +1732,13 @@ impl PortfolioMessageHandler {
 			return;
 		}
 		if self.loading_documents.contains_key(&document_id) && !self.documents.contains_key(&document_id) {
-			responses.add(mark_stored_document_removed(self.document_store.clone(), document_id));
+			// A running decode keeps the claim until it ends, then removes the document
+			if self.decoding == Some(document_id) {
+				responses.add(mark_stored_document_removed(self.document_store.clone(), document_id));
+			} else {
+				self.queued_decodes.retain(|&queued| queued != document_id);
+				responses.add(remove_undecoded_document(self.document_store.clone(), document_id));
+			}
 			return;
 		}
 		let container = self.documents.get(&document_id).and_then(|document| document.container.clone());

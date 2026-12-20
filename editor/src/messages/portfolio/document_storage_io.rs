@@ -189,6 +189,17 @@ pub(super) async fn remove_stored_document(store: DocumentStoreHandle, document_
 	Message::NoOp
 }
 
+/// Removes a document this window has not decoded, unless another window holds it and closes it there.
+pub(super) async fn remove_undecoded_document(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
+	if let Err(error) = store.begin_removal(document_key(document_id)).await {
+		log::error!("Marking the stored document {document_id:?} for removal failed: {error}");
+	}
+	if !store.locks().claim(document_id).await {
+		return Message::NoOp;
+	}
+	remove_stored_document(store, document_id).await
+}
+
 /// Opens empty in-memory storage for a document another window writes, which fills it once it joins that window's room.
 pub(super) async fn open_guest_storage(document_id: DocumentId, resources: ResourcesHandle) -> Message {
 	let container = AnyContainer::Memory(MemoryBackend::new());
