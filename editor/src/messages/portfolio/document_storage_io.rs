@@ -171,9 +171,6 @@ pub(super) async fn attach_container(store: DocumentStoreHandle, document_id: Do
 }
 
 pub(super) async fn mark_stored_document_removed(store: DocumentStoreHandle, document_id: DocumentId) -> Message {
-	if store.locks().others_waiting(document_id).await {
-		return Message::NoOp;
-	}
 	if let Err(error) = store.begin_removal(document_key(document_id)).await {
 		log::error!("Marking the stored document {document_id:?} for removal failed: {error}");
 	}
@@ -253,10 +250,6 @@ pub(super) fn copy_guest_storage(source: &MemoryBackend, destination: &AnyContai
 pub(super) async fn close_stored_document(store: DocumentStoreHandle, document_id: DocumentId, container: Option<AnyContainer>) -> Message {
 	if let Some(container) = container {
 		container.flush().await;
-	}
-	if store.locks().others_waiting(document_id).await {
-		store.locks().release(document_id);
-		return Message::NoOp;
 	}
 	remove_stored_document(store, document_id).await
 }

@@ -1,5 +1,6 @@
 use super::document::utility_types::document_metadata::LayerNodeIdentifier;
 use super::persistent_state::{PersistentStateMessage, PersistentStateMessageContext, PersistentStateMessageHandler};
+use super::tab_sync::{TabPacket, TabRoom};
 use super::utility_types::PanelType;
 use crate::application::{Environment, generate_uuid};
 use crate::consts::DEFAULT_DOCUMENT_NAME;
@@ -74,6 +75,11 @@ pub struct PortfolioMessageHandler {
 	/// The persisted session's documents, kept aside until the store listing tells which of them this tab can open.
 	/// The session isn't written back while this is `Some`, since this tab doesn't know its documents yet.
 	restoring_documents: Option<Vec<DocumentInfo>>,
+	tabs: Option<TabRoom>,
+	/// Documents opened here that the other windows learn about once their storage is attached.
+	unannounced: HashSet<DocumentId>,
+	/// Closed documents, which a window that has not heard of the close yet may still list.
+	closed: HashSet<DocumentId>,
 }
 
 #[message_handler_data]
@@ -306,6 +312,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 
 				for document_id in self.document_ids.iter().copied().collect::<Vec<_>>() {
+					self.broadcast_tabs(&TabPacket::Closed(document_id));
+					self.unannounced.remove(&document_id);
+					self.closed.insert(document_id);
 					self.close_storage(document_id, responses);
 				}
 
@@ -320,27 +329,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::CloseDocument { document_id } => {
-				// Is this the last document?
-				if self.document_ids.len() == 1 && self.document_ids[0] == document_id {
-					// Clear UI layouts that assume the existence of a document
-					responses.add(InspectorMessage::Clear);
-					responses.add(DocumentMessage::ClearLayersPanel);
-					responses.add(DataPanelMessage::ClearLayout);
-					HintData::clear_layout(responses);
-				}
-
-				// Actually delete the document (delay to delete document is required to let the document and Inspector messages above get processed)
-				responses.add(PortfolioMessage::DeleteDocument { document_id });
-				self.close_storage(document_id, responses);
-
-				// Send the new list of document tab names
-				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+				self.broadcast_tabs(&TabPacket::Closed(document_id));
+				self.close_document(document_id, responses);
 			}
 			PortfolioMessage::CloseDocumentWithConfirmation { document_id } => {
 				// The details also cover a document that's still loading, so its unsaved changes are asked about too
 				let Some(details) = self.document_details(document_id) else { return };
 
-				if details.is_saved || self.open_elsewhere(document_id) {
+				if details.is_saved {
 					responses.add(EventMessage::ToolAbort);
 					responses.add(PortfolioMessage::CloseDocument { document_id });
 				} else {
@@ -377,7 +373,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// A context menu still open may act on the document being removed
 				responses.add(ContextMenuMessage::Close);
 
-				let document_index = self.document_index(document_id);
+				let Some(document_index) = self.document_ids.iter().position(|&id| id == document_id) else {
+					return;
+				};
 				self.documents.remove(&document_id);
 				self.loading_documents.remove(&document_id);
 				self.document_ids.remove(document_index);
@@ -539,6 +537,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
 				}
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+
+				if self.tabs.is_none() {
+					let tabs = TabRoom::new(self.document_store.rooms().join_tabs());
+					responses.add(tabs.arrival());
+					self.tabs = Some(tabs);
+				}
 			}
 			PortfolioMessage::StoredDocumentLoaded {
 				document_id,
@@ -932,22 +936,36 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::ReorderDocument { document_id, new_index } => {
-				let new_index = new_index.min(self.document_ids.len().saturating_sub(1));
-				let Some(current_index) = self.document_ids.iter().position(|&id| id == document_id) else {
-					return;
-				};
+				if self.move_document(document_id, new_index, responses) {
+					self.broadcast_tabs(&TabPacket::Moved { document_id, index: new_index });
+				}
+			}
+			PortfolioMessage::TabsArrived => {
+				let Some(tabs) = &mut self.tabs else { return };
+				let packets = tabs.poll();
+				responses.add(tabs.arrival());
 
-				if new_index != current_index {
-					self.document_ids.remove(current_index);
-					self.document_ids.insert(new_index, document_id);
-
-					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
-
-					// Re-send the active document so the frontend recalculates the active tab index after reordering
-					if let Some(active_document_id) = self.active_document_id {
-						responses.add(FrontendMessage::UpdateActiveDocument { document_id: active_document_id });
+				for packet in packets {
+					match packet {
+						TabPacket::Opened(info) => self.add_tab_from_elsewhere(info, responses),
+						TabPacket::Closed(document_id) => {
+							if self.document_ids.contains(&document_id) {
+								self.close_document(document_id, responses);
+							}
+						}
+						TabPacket::Moved { document_id, index } => {
+							self.move_document(document_id, index, responses);
+						}
+						TabPacket::Renamed { document_id, name } => {
+							if let Some(document) = self.documents.get_mut(&document_id) {
+								document.name = name;
+							} else if let Some(info) = self.loading_documents.get_mut(&document_id) {
+								info.name = name;
+							}
+						}
 					}
 				}
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			PortfolioMessage::RequestWelcomeScreenButtonsLayout => {
 				let donate = "https://graphite.art/donate/";
@@ -1107,6 +1125,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 			}
 			PortfolioMessage::RenameDocument { new_name } => {
 				let resolved_name = self.resolve_document_name(new_name, self.active_document_id);
+				if let Some(document_id) = self.active_document_id {
+					self.broadcast_tabs(&TabPacket::Renamed {
+						document_id,
+						name: resolved_name.trim().to_string(),
+					});
+				}
 				responses.add(DocumentMessage::RenameDocument { new_name: resolved_name });
 			}
 			PortfolioMessage::SubmitDocumentExport {
@@ -1365,6 +1389,9 @@ impl PortfolioMessageHandler {
 			written_elsewhere: Default::default(),
 			joining: Default::default(),
 			restoring_documents: Default::default(),
+			tabs: None,
+			unannounced: Default::default(),
+			closed: Default::default(),
 		}
 	}
 
@@ -1412,7 +1439,7 @@ impl PortfolioMessageHandler {
 	pub fn unsaved_document_names(&self, except: Option<DocumentId>) -> Vec<String> {
 		self.document_ids
 			.iter()
-			.filter(|&&id| Some(id) != except && !self.open_elsewhere(id))
+			.filter(|&&id| Some(id) != except)
 			.filter_map(|id| self.document_details(*id))
 			.filter(|details| !details.is_saved)
 			.map(|details| details.name)
@@ -1464,6 +1491,7 @@ impl PortfolioMessageHandler {
 		let is_new_document = !self.document_ids.contains(&document_id);
 		if is_new_document {
 			self.document_ids.push_back(document_id);
+			self.unannounced.insert(document_id);
 		}
 		self.loading_documents.remove(&document_id);
 
@@ -1534,18 +1562,73 @@ impl PortfolioMessageHandler {
 			}
 		}
 		responses.add(SyncMessage::StorageMounted { document_id, local_guest });
+
+		if self.unannounced.remove(&document_id)
+			&& let Some(info) = self.document_details(document_id)
+		{
+			self.broadcast_tabs(&TabPacket::Opened(info));
+		}
 	}
 
-	/// Whether another window keeps the document open, so closing it here loses nothing.
-	fn open_elsewhere(&self, document_id: DocumentId) -> bool {
-		let has_local_peers = || {
-			let storage = self.documents.get(&document_id).and_then(|document| document.storage());
-			storage.is_some_and(|gdd| !gdd.is_shared() && gdd.peers().next().is_some())
+	fn close_document(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
+		if self.document_ids.len() == 1 && self.document_ids[0] == document_id {
+			// Clear UI layouts that assume the existence of a document
+			responses.add(InspectorMessage::Clear);
+			responses.add(DocumentMessage::ClearLayersPanel);
+			responses.add(DataPanelMessage::ClearLayout);
+			HintData::clear_layout(responses);
+		}
+
+		// Deleting the document is delayed so the messages above are processed first
+		responses.add(PortfolioMessage::DeleteDocument { document_id });
+		self.unannounced.remove(&document_id);
+		self.closed.insert(document_id);
+		self.close_storage(document_id, responses);
+
+		responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+	}
+
+	/// Moves the tab of `document_id` to `new_index`, returning whether it moved.
+	fn move_document(&mut self, document_id: DocumentId, new_index: usize, responses: &mut VecDeque<Message>) -> bool {
+		let new_index = new_index.min(self.document_ids.len().saturating_sub(1));
+		let Some(current_index) = self.document_ids.iter().position(|&id| id == document_id) else {
+			return false;
 		};
-		self.written_elsewhere.contains(&document_id) || has_local_peers()
+		if new_index == current_index {
+			return false;
+		}
+
+		self.document_ids.remove(current_index);
+		self.document_ids.insert(new_index, document_id);
+		responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+
+		// Re-send the active document so the frontend recalculates the active tab index after reordering
+		if let Some(active_document_id) = self.active_document_id {
+			responses.add(FrontendMessage::UpdateActiveDocument { document_id: active_document_id });
+		}
+		true
 	}
 
-	/// Removes the stored document unless another window has it open, which then takes it over.
+	/// Adds the tab of a document another window opened, which this window joins once it is selected.
+	fn add_tab_from_elsewhere(&mut self, info: DocumentInfo, responses: &mut VecDeque<Message>) {
+		let document_id = info.id;
+		if self.document_ids.contains(&document_id) || self.closed.contains(&document_id) {
+			return;
+		}
+
+		self.document_ids.push_back(document_id);
+		self.loading_documents.insert(document_id, info);
+		self.written_elsewhere.insert(document_id);
+		responses.add(wait_for_held_document(self.document_store.clone(), document_id));
+	}
+
+	fn broadcast_tabs(&mut self, packet: &TabPacket) {
+		if let Some(tabs) = &mut self.tabs {
+			tabs.broadcast(packet);
+		}
+	}
+
+	/// Removes the stored document, since closing it closes it in every window.
 	fn close_storage(&mut self, document_id: DocumentId, responses: &mut VecDeque<Message>) {
 		if self.written_elsewhere.remove(&document_id) {
 			self.document_store.locks().abandon_claim(document_id);

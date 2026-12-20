@@ -43,6 +43,13 @@ enum Envelope {
 	},
 }
 
+/// What reaches an endpoint of a local room.
+pub enum LocalEvent {
+	PeerConnected(TransportPeerId),
+	PeerDisconnected(TransportPeerId),
+	Message(TransportPeerId, Vec<u8>),
+}
+
 enum Arrival {
 	Envelope(Vec<u8>),
 	Gone(TransportPeerId),
@@ -146,26 +153,50 @@ impl LocalChannel {
 		}
 	}
 
-	fn post_packet(&mut self, to: Recipients, packet: &SyncPacket) -> Result<(), PacketError> {
-		let bytes = packet.encode()?.into_vec();
-		self.post(&Envelope::Packet { from: self.id.0.as_u128(), to, bytes });
-		Ok(())
+	/// Sends `bytes` to `to` if it is in the room.
+	pub fn send_message(&mut self, to: TransportPeerId, bytes: Vec<u8>) {
+		if self.peers.contains(&to) {
+			self.post_message(Recipients::One(to.0.as_u128()), bytes);
+		}
 	}
 
-	fn connect(&mut self, peer: TransportPeerId, events: &mut Vec<TransportEvent>) {
+	/// Sends `bytes` to every other endpoint in the room, except `excluded`.
+	pub fn broadcast_message(&mut self, excluded: Option<TransportPeerId>, bytes: Vec<u8>) {
+		self.post_message(Recipients::AllBut(excluded.map(|peer| peer.0.as_u128())), bytes);
+	}
+
+	pub fn poll_messages(&mut self) -> Vec<LocalEvent> {
+		let mut events = Vec::new();
+		for arrival in self.mailbox.take() {
+			match arrival {
+				Arrival::Envelope(bytes) => match rmp_serde::from_slice(&bytes) {
+					Ok(envelope) => self.receive(envelope, &mut events),
+					Err(error) => log::warn!("Ignoring a malformed local room envelope: {error}"),
+				},
+				Arrival::Gone(peer) => self.disconnect(peer, &mut events),
+			}
+		}
+		events
+	}
+
+	fn post_message(&mut self, to: Recipients, bytes: Vec<u8>) {
+		self.post(&Envelope::Packet { from: self.id.0.as_u128(), to, bytes });
+	}
+
+	fn connect(&mut self, peer: TransportPeerId, events: &mut Vec<LocalEvent>) {
 		if peer != self.id && self.peers.insert(peer) {
 			self.medium.watch(peer);
-			events.push(TransportEvent::PeerConnected(peer));
+			events.push(LocalEvent::PeerConnected(peer));
 		}
 	}
 
-	fn disconnect(&mut self, peer: TransportPeerId, events: &mut Vec<TransportEvent>) {
+	fn disconnect(&mut self, peer: TransportPeerId, events: &mut Vec<LocalEvent>) {
 		if self.peers.remove(&peer) {
-			events.push(TransportEvent::PeerDisconnected(peer));
+			events.push(LocalEvent::PeerDisconnected(peer));
 		}
 	}
 
-	fn receive(&mut self, envelope: Envelope, events: &mut Vec<TransportEvent>) {
+	fn receive(&mut self, envelope: Envelope, events: &mut Vec<LocalEvent>) {
 		let me = self.id.0.as_u128();
 		match envelope {
 			Envelope::Hello { from } => {
@@ -180,17 +211,9 @@ impl LocalChannel {
 					Recipients::One(to) => to == me,
 					Recipients::AllBut(excluded) => excluded != Some(me),
 				};
-				if !addressed || !self.peers.contains(&from) {
-					return;
+				if addressed && self.peers.contains(&from) {
+					events.push(LocalEvent::Message(from, bytes));
 				}
-				if bytes.len() > MAX_PACKET_BYTES {
-					events.push(TransportEvent::Malformed(from, PacketError::TooLarge(bytes.len())));
-					return;
-				}
-				events.push(match SyncPacket::decode(&bytes) {
-					Ok(packet) => TransportEvent::Packet(from, packet),
-					Err(error) => TransportEvent::Malformed(from, error),
-				});
 			}
 			Envelope::Leaving { from } => self.disconnect(peer_id(from), events),
 		}
@@ -199,28 +222,26 @@ impl LocalChannel {
 
 impl Transport for LocalChannel {
 	fn send(&mut self, to: TransportPeerId, packet: &SyncPacket) -> Result<(), PacketError> {
-		if !self.peers.contains(&to) {
-			return Ok(());
-		}
-		self.post_packet(Recipients::One(to.0.as_u128()), packet)
+		self.send_message(to, packet.encode()?.into_vec());
+		Ok(())
 	}
 
 	fn broadcast_except(&mut self, excluded: Option<TransportPeerId>, packet: &SyncPacket) -> Result<(), PacketError> {
-		self.post_packet(Recipients::AllBut(excluded.map(|peer| peer.0.as_u128())), packet)
+		self.broadcast_message(excluded, packet.encode()?.into_vec());
+		Ok(())
 	}
 
 	fn poll(&mut self) -> Vec<TransportEvent> {
-		let mut events = Vec::new();
-		for arrival in self.mailbox.take() {
-			match arrival {
-				Arrival::Envelope(bytes) => match rmp_serde::from_slice(&bytes) {
-					Ok(envelope) => self.receive(envelope, &mut events),
-					Err(error) => log::warn!("Ignoring a malformed local room envelope: {error}"),
-				},
-				Arrival::Gone(peer) => self.disconnect(peer, &mut events),
-			}
-		}
-		events
+		let events = self.poll_messages().into_iter().map(|event| match event {
+			LocalEvent::PeerConnected(peer) => TransportEvent::PeerConnected(peer),
+			LocalEvent::PeerDisconnected(peer) => TransportEvent::PeerDisconnected(peer),
+			LocalEvent::Message(from, bytes) if bytes.len() > MAX_PACKET_BYTES => TransportEvent::Malformed(from, PacketError::TooLarge(bytes.len())),
+			LocalEvent::Message(from, bytes) => match SyncPacket::decode(&bytes) {
+				Ok(packet) => TransportEvent::Packet(from, packet),
+				Err(error) => TransportEvent::Malformed(from, error),
+			},
+		});
+		events.collect()
 	}
 
 	fn close(&mut self) {

@@ -20,7 +20,7 @@ pub trait DocumentLocks: Send + Sync {
 	fn claim(&self, document_id: DocumentId) -> LockFuture<bool>;
 	/// Waits until no other window holds `document_id` and takes its lock, returning whether this window holds it.
 	fn claim_when_free(&self, document_id: DocumentId) -> LockFuture<bool>;
-	/// Stops waiting for `document_id`, so the window holding it no longer counts this one as waiting.
+	/// Stops waiting for `document_id`.
 	fn abandon_claim(&self, document_id: DocumentId);
 	/// Lets other windows claim `document_id`.
 	fn release(&self, document_id: DocumentId);
@@ -28,9 +28,6 @@ pub trait DocumentLocks: Send + Sync {
 	fn hold_tab(&self) -> LockFuture<()>;
 	/// Whether another window is open. Locks that cannot tell count one as open.
 	fn other_tabs_open(&self) -> LockFuture<bool>;
-	/// Whether another window waits to take `document_id` over, asked by the window holding it. A query that fails
-	/// counts one as waiting.
-	fn others_waiting(&self, document_id: DocumentId) -> LockFuture<bool>;
 }
 
 /// The locks of the platform's editor window: Web Locks in a browser, otherwise locks within this process.
@@ -153,14 +150,6 @@ impl DocumentLocks for MemoryLocks {
 		let (manager, window) = (self.manager.clone(), self.window);
 		Box::pin(async move { manager.lock().open_windows.iter().any(|&open| open != window) })
 	}
-
-	fn others_waiting(&self, document_id: DocumentId) -> LockFuture<bool> {
-		let (manager, window) = (self.manager.clone(), self.window);
-		Box::pin(async move {
-			let state = manager.lock();
-			state.waiting.get(&document_id).is_some_and(|queue| queue.iter().any(|&(waiting, _, _)| waiting != window))
-		})
-	}
 }
 
 /// A claim waiting in line for a lock. Dropping it leaves the line, and gives the lock back if it was granted meanwhile.
@@ -282,10 +271,6 @@ pub(crate) mod browser {
 		fn other_tabs_open(&self) -> LockFuture<bool> {
 			Box::pin(other_tabs_open())
 		}
-
-		fn others_waiting(&self, document_id: DocumentId) -> LockFuture<bool> {
-			Box::pin(others_waiting(document_id))
-		}
 	}
 
 	pub(crate) fn lock_manager() -> Option<LockManager> {
@@ -357,16 +342,6 @@ pub(crate) mod browser {
 		let snapshot: LockManagerSnapshot = snapshot.unchecked_into();
 		let Some(held) = snapshot.get_held() else { return true };
 		held.iter().filter(|lock| lock.unchecked_ref::<LockInfo>().get_name().as_deref() == Some(TAB_LOCK)).count() > 1
-	}
-
-	/// A window can't wait for a lock it holds, so every pending request is another window's.
-	async fn others_waiting(document_id: DocumentId) -> bool {
-		let Some(locks) = lock_manager() else { return false };
-		let Ok(snapshot) = wasm_bindgen_futures::JsFuture::from(locks.query()).await else { return true };
-		let snapshot: LockManagerSnapshot = snapshot.unchecked_into();
-		let Some(pending) = snapshot.get_pending() else { return true };
-		let name = document_lock_name(document_id);
-		pending.iter().any(|lock| lock.unchecked_ref::<LockInfo>().get_name().as_deref() == Some(name.as_str()))
 	}
 
 	fn document_lock_name(document_id: DocumentId) -> String {
