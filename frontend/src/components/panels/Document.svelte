@@ -702,7 +702,7 @@
 						</div>
 						{#if isWeb && (activeDocumentLoading || !["Error", "Panic"].includes($document.renderStatus))}
 							<TextLabel class="loading-overlay" italic={true} classes={{ show: activeDocumentLoading || !firstArtworkReceived, opaque: activeDocumentLoading }}>
-								{activeDocumentLoading ? "Loading Document…" : "Initializing Renderer…"}
+								{activeDocumentLoading ? "Loading Document…" : firstArtworkReceived ? "" : "Initializing Renderer…"}
 							</TextLabel>
 						{/if}
 						{#if $document.renderStatus === "Partial"}

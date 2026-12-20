@@ -173,10 +173,8 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 		});
 	});
 
-	// The clicked tab highlights first, and only the latest click is selected once the browser has painted it
-	let latestRequestedDocumentId: bigint | undefined;
+	// The clicked tab highlights first, and is selected once the browser has painted it unless another selection came first
 	function selectDocument(documentId: bigint) {
-		latestRequestedDocumentId = documentId;
 		update((state) => {
 			state.requestedDocumentId = documentId;
 			return state;
@@ -184,7 +182,7 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 
 		requestAnimationFrame(() => {
 			setTimeout(() => {
-				if (latestRequestedDocumentId === documentId) editor.selectDocument(documentId);
+				if (get(store).requestedDocumentId === documentId) editor.selectDocument(documentId);
 			}, 0);
 		});
 	}
