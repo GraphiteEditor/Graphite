@@ -1360,7 +1360,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			}
 			DocumentMessage::SaveDocument | DocumentMessage::SaveDocumentAs => {
 				self.end_history_preview(viewport, responses);
-				responses.add(PortfolioMessage::AutoSaveActiveDocument);
 
 				let include_history = preferences.save_with_history;
 
@@ -1374,6 +1373,8 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 				};
 				if path.is_some() || environment.is_web() {
 					responses.add(DocumentMessage::MarkAsSaved);
+				} else {
+					responses.add(PortfolioMessage::AutoSaveActiveDocument);
 				}
 				let folder = self.path.as_ref().and_then(|path| path.parent()).map(|parent| parent.to_path_buf());
 
@@ -1432,7 +1433,6 @@ impl MessageHandler<DocumentMessage, DocumentMessageContext<'_>> for DocumentMes
 			DocumentMessage::SavedDocument { path } => {
 				self.path = path;
 
-				responses.add(PortfolioMessage::AutoSaveActiveDocument);
 				responses.add(DocumentMessage::MarkAsSaved);
 
 				// Update the name to match the file stem
