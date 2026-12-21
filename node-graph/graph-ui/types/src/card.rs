@@ -40,10 +40,8 @@ pub enum DataType {
 	Number,
 	Artboard,
 	Graphic,
-	Raster,
 	Vector,
-	Color,
-	Gradient,
+	Sampler,
 	Typography,
 	Invalid,
 }

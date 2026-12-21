@@ -842,7 +842,7 @@
 								}
 
 								.color-raster {
-									fill: var(--color-data-raster);
+									fill: var(--color-icon-raster);
 								}
 							}
 						}

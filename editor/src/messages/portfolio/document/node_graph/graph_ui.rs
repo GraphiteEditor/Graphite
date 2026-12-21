@@ -519,10 +519,8 @@ fn data_type(data_type: FrontendGraphDataType) -> DataType {
 		FrontendGraphDataType::Number => DataType::Number,
 		FrontendGraphDataType::Artboard => DataType::Artboard,
 		FrontendGraphDataType::Graphic => DataType::Graphic,
-		FrontendGraphDataType::Raster => DataType::Raster,
 		FrontendGraphDataType::Vector => DataType::Vector,
-		FrontendGraphDataType::Color => DataType::Color,
-		FrontendGraphDataType::Gradient => DataType::Gradient,
+		FrontendGraphDataType::Sampler => DataType::Sampler,
 		FrontendGraphDataType::Typography => DataType::Typography,
 		FrontendGraphDataType::Invalid => DataType::Invalid,
 	}
