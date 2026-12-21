@@ -15,9 +15,9 @@ use graphene_std::graphene_core::poll::FallbackTrigger;
 use graphene_std::list::{AttributeValueDyn, Bundle, Item, List, ListDyn, NodeIdPath};
 #[cfg(feature = "gpu")]
 use graphene_std::raster::GPU;
+use graphene_std::raster::Image;
 use graphene_std::raster::color::Color;
 use graphene_std::raster::*;
-use graphene_std::raster::{CPU, Raster};
 use graphene_std::render_node::RenderIntermediate;
 use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
@@ -58,7 +58,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Artboard>]),
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Graphic>]),
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Vector>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Raster<CPU>>]),
+		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Image>]),
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Color>]),
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Gradient>]),
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => List<Generator>]),
@@ -76,7 +76,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Artboard>]),
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Graphic>]),
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Vector>]),
-		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Raster<CPU>>]),
+		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Image>]),
 		#[cfg(feature = "gpu")]
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Raster<GPU>>]),
 		async_node!(graphene_core::memo::MemoizeNode<_, _>, input: Context, fn_params: [Context => Item<Color>]),
@@ -345,19 +345,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 	// Primary element types (graphical data and scalars) get promotion adapters here; their memoize rows are the
 	// explicit ones near the top of the registry, so they are deliberately absent from the shared value-type list above
 	node_types.extend(rank_adapter_nodes!(
-		Vector,
-		Raster<CPU>,
-		Graphic,
-		Color,
-		Gradient,
-		Generator,
-		String,
-		f64,
-		DVec2,
-		DAffine2,
-		bool,
-		NodeIdPath,
-		Artboard,
+		Vector, Image, Graphic, Color, Gradient, Generator, String, f64, DVec2, DAffine2, bool, NodeIdPath, Artboard,
 	));
 	node_types.extend(ranked_value_types!(rank_adapter_nodes));
 	// The nested-generic `Box<VectorModification>` registers directly rather than through the shared callback, since the
@@ -376,21 +364,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		}};
 	}
 	node_types.push(input_adapter_node!(passthrough: ListDyn, element: ListDyn));
-	node_types.extend(list_dyn_rows!(
-		Artboard,
-		Graphic,
-		Vector,
-		Raster<CPU>,
-		Color,
-		Gradient,
-		Generator,
-		f64,
-		i64,
-		bool,
-		String,
-		DVec2,
-		DAffine2
-	));
+	node_types.extend(list_dyn_rows!(Artboard, Graphic, Vector, Image, Color, Gradient, Generator, f64, i64, bool, String, DVec2, DAffine2));
 	#[cfg(feature = "gpu")]
 	node_types.extend(list_dyn_rows!(Raster<GPU>));
 	// Registers the whole-List bundle adapters for each value type whose entire list may be selected or carried as one opaque cell
@@ -404,23 +378,10 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 			entries
 		}};
 	}
-	node_types.extend(bundle_adapter_nodes!(
-		// Numeric family
-		bool,
-		f64,
-		i64,
-		DVec2,
-		DAffine2,
-		// Graphic family
-		Graphic,
-		Raster<CPU>,
-		Vector,
-		String,
-		Color,
-		Gradient,
-		Generator,
-		Artboard,
-	));
+	// Numeric family
+	node_types.extend(bundle_adapter_nodes!(bool, f64, i64, DVec2, DAffine2));
+	// Graphic family
+	node_types.extend(bundle_adapter_nodes!(Graphic, Image, Vector, String, Color, Gradient, Generator, Artboard));
 	#[cfg(feature = "gpu")]
 	node_types.extend(bundle_adapter_nodes!(Raster<GPU>));
 	// The memoize + context-nullification pair the compiler wraps a ranked connector's broadcast sibling in, for each value type in the shared list above.
@@ -474,7 +435,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 	node_types.extend(embed_adapter_row!(from_element: Generator, element: Graphic));
 	node_types.extend(embed_adapter_row!(from_element: String, element: Graphic));
 	node_types.extend(embed_adapter_row!(from_element: Vector, element: Graphic));
-	node_types.extend(embed_adapter_row!(from_element: Raster<CPU>, element: Graphic));
+	node_types.extend(embed_adapter_row!(from_element: Image, element: Graphic));
 	#[cfg(feature = "gpu")]
 	node_types.extend(embed_adapter_row!(from_element: Raster<GPU>, element: Graphic));
 	// The `Convert`-based counterpart of `input_adapter_row!`, for casts the std `Into` trait cannot express
@@ -514,8 +475,8 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 			)
 		};
 	}
-	node_types.push(bake_node!(graphene_std::bake::BakeNode<_, _, _, _>, wire: Item<Raster<CPU>>));
-	node_types.push(bake_node!(graphene_std::bake::BakeListNode<_, _, _, _>, wire: List<Raster<CPU>>));
+	node_types.push(bake_node!(graphene_std::bake::BakeNode<_, _, _, _>, wire: Item<Image>));
+	node_types.push(bake_node!(graphene_std::bake::BakeListNode<_, _, _, _>, wire: List<Image>));
 	// The sanctioned attribute value conversions: an Item wire's elements box per cell, while a List wire boxes whole as one value
 	macro_rules! attribute_value_node {
 		(Item<$element:ty>) => {
@@ -545,7 +506,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		attribute_value_node!(List<Gradient>),
 		attribute_value_node!(List<Generator>),
 		attribute_value_node!(List<Vector>),
-		attribute_value_node!(List<Raster<CPU>>),
+		attribute_value_node!(List<Image>),
 		attribute_value_node!(List<Graphic>),
 		attribute_value_node!(List<Artboard>),
 	]
@@ -566,7 +527,7 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 		transform_list_node!(element: Graphic),
 		transform_list_node!(element: String),
 		transform_list_node!(element: Vector),
-		transform_list_node!(element: Raster<CPU>),
+		transform_list_node!(element: Image),
 		#[cfg(feature = "gpu")]
 		transform_list_node!(element: Raster<GPU>),
 		transform_list_node!(element: Color),

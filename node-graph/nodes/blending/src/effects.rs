@@ -5,7 +5,7 @@ use core_types::list::{Item, List};
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_TRANSFORM, Color, Ctx};
 use glam::{DAffine2, DVec2};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::{GPU, Image, Raster};
 use graphic_types::{
 	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Generator, GlowSource, GlowTechnique, Graphic, Vector, linked_to_content, paint_with_envelope_effects, stamp_effect,
 };
@@ -20,7 +20,7 @@ use vector_types::vector::style::{StrokeAlign, initial_gradient_transform_for_bo
 fn blur<T>(
 	_: impl Ctx,
 	/// The content to blur.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the blur spreads each point of the content (where the radius mask is white, if there is one).
 	#[unit(" px")]
@@ -58,7 +58,7 @@ fn blur<T>(
 fn drop_shadow<T>(
 	_: impl Ctx,
 	/// The content casting the shadow.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
@@ -117,7 +117,7 @@ fn drop_shadow<T>(
 fn inner_shadow<T>(
 	_: impl Ctx,
 	/// The content the shadow falls inside.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
@@ -175,7 +175,7 @@ pub trait PaintFitBounds: BoundingBox + Sized {
 }
 
 impl PaintFitBounds for Vector {}
-impl PaintFitBounds for Raster<CPU> {}
+impl PaintFitBounds for Image {}
 impl PaintFitBounds for Raster<GPU> {}
 impl PaintFitBounds for Color {}
 impl PaintFitBounds for Gradient {}
@@ -293,7 +293,7 @@ fn glow_paint(paint: Item<Graphic>) -> Graphic {
 fn outer_glow<T>(
 	_: impl Ctx,
 	/// The content to glow around.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The glow's color with its opacity, or a gradient that runs from the content's edge outward across the glow.
 	#[default("#ffffbebf")]
@@ -361,7 +361,7 @@ fn outer_glow<T>(
 fn inner_glow<T>(
 	_: impl Ctx,
 	/// The content to glow within.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The glow's color with its opacity, or a gradient that runs from the content's edges inward (or from its center outward) across the glow.
 	#[default("#ffffbebf")]
@@ -432,7 +432,7 @@ fn inner_glow<T>(
 fn satin<T>(
 	_: impl Ctx,
 	/// The content to shade.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shading's color, with its opacity.
 	#[default("#00000080")]
@@ -485,7 +485,7 @@ fn satin<T>(
 fn outline<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to outline.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The color, gradient, image, or other graphic to paint the outline with.
 	#[default(Color::BLACK)]
@@ -529,7 +529,7 @@ fn outline<T: PaintFitBounds>(
 fn bevel_and_emboss<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to raise.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Where the slope lies: inside the edge, outside it, across it, or across it with the edge pressed in.
 	style: Item<BevelStyle>,
@@ -646,7 +646,7 @@ fn bevel_and_emboss<T: PaintFitBounds>(
 fn paint_overlay<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to paint over.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The color, gradient, image, or other graphic to paint with.
 	#[default(Color::BLACK)]
@@ -688,7 +688,7 @@ mod test {
 	use core_types::list::{ATTR_EFFECTS, Item};
 	use core_types::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE, ATTR_TRANSFORM, Color};
 	use glam::{DAffine2, DVec2};
-	use graphic_types::raster_types::{CPU, PixelGrid, Raster};
+	use graphic_types::raster_types::{Image, PixelGrid};
 	use graphic_types::{Effects, Graphic};
 	use vector_types::{Gradient, GradientForm};
 
@@ -697,7 +697,7 @@ mod test {
 		use core_types::list::{ATTR_EFFECTS, List};
 		use graphic_types::{EffectOperation, Effects};
 
-		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE)));
 		let rows = |radius_mask: List<Graphic>| {
 			let blurred = super::blur((), content.clone(), 4_f64.into(), radius_mask, true.into(), true.into());
 			blurred.attribute::<Effects>(ATTR_EFFECTS).cloned().unwrap_or_default()
@@ -705,7 +705,7 @@ mod test {
 		let stamps_radius_mask = |effects: &Effects| effects.effects().map(|effect| effect.0.attribute::<Graphic>("radius_mask").is_some()).collect::<Vec<_>>();
 
 		// Without a radius mask, or with one drawing nothing, the row leaves it out and the whole content blurs by the radius
-		let no_pixels = Graphic::RasterCPU(Box::new(Item::new_from_element(Raster::new_cpu(PixelGrid::new(0, 0, Color::BLACK)))));
+		let no_pixels = Graphic::Image(Box::new(Item::new_from_element(Image::new(PixelGrid::new(0, 0, Color::BLACK)))));
 		for radius_mask in [List::new(), List::new_from_element(no_pixels)] {
 			let effects = rows(radius_mask);
 			let even = EffectOperation::Blur {
@@ -737,7 +737,7 @@ mod test {
 	}
 
 	/// The single pixel of the raster `item` with its effects carried out on the GPU and read back, or `None` without a GPU.
-	fn rendered_pixel(item: Item<Raster<CPU>>) -> Option<Color> {
+	fn rendered_pixel(item: Item<Image>) -> Option<Color> {
 		let executor = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests())?;
 		let rendered = futures::executor::block_on(executor.read_back(item)).expect("the effects render");
 		Some(rendered.element().data[0])
@@ -750,7 +750,7 @@ mod test {
 
 		let result = super::paint_overlay(
 			(),
-			Item::new_from_element(Raster::new_cpu(image)),
+			Item::new_from_element(Image::new(image)),
 			Item::new_from_element(Graphic::from(Color::GREEN)),
 			BlendMode::Multiply.into(),
 			100_f64.into(),
@@ -771,7 +771,7 @@ mod test {
 		let paint = Graphic::Color(Item::new_from_element(Color::BLACK).with_attribute(ATTR_OPACITY, 0.5_f64));
 		let result = super::paint_overlay(
 			(),
-			Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))),
+			Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE))),
 			Item::new_from_element(paint),
 			BlendMode::Normal.into(),
 			100_f64.into(),
@@ -792,7 +792,7 @@ mod test {
 		let number = |value: f64| Item::new_from_element(value);
 		let shadowed = super::drop_shadow(
 			(),
-			Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))),
+			Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE))),
 			Item::new_from_element(Color::BLACK).with_attribute(ATTR_OPACITY, 0.5_f64),
 			BlendMode::Normal.into(),
 			number(120.),
@@ -873,7 +873,7 @@ mod test {
 	#[test]
 	fn bare_gradient_paints_fit_the_content_in_its_own_space() {
 		let content_transform = DAffine2::from_cols(DVec2::new(80., 20.), DVec2::new(-10., 40.), DVec2::new(30., 50.));
-		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, content_transform);
+		let content = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, content_transform);
 		// Like a fill, the paint lies in the content's own space, where the image is the unit square, so the content's placement doesn't enter the fit
 		let automatic_transform = DAffine2::from_translation(DVec2::new(0., 0.5));
 		let unused_transform = DAffine2::from_translation(DVec2::new(300., 400.));
@@ -920,7 +920,7 @@ mod test {
 
 	#[test]
 	fn bare_gradient_paints_use_the_explicit_transform() {
-		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE)));
 		let transform = DAffine2::from_scale_angle_translation(DVec2::new(50., 20.), 0.4, DVec2::new(30., 40.));
 
 		for (name, painted) in paint_effect_nodes() {
@@ -952,7 +952,7 @@ mod test {
 
 	#[test]
 	fn gradient_paints_keep_existing_transforms() {
-		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE)));
 		let transform = DAffine2::from_translation(DVec2::new(30., 40.));
 		let own_transform = DAffine2::from_scale(DVec2::new(2., 3.));
 		let mixed = Graphic::GradientList(
@@ -979,11 +979,11 @@ mod test {
 
 	#[test]
 	fn image_paints_are_untouched_by_placement() {
-		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE)));
 		let transform = DAffine2::from_scale_angle_translation(DVec2::splat(50.), 0.4, DVec2::new(30., 40.));
-		let bare = Item::new_from_element(Raster::new_cpu(PixelGrid::new(2, 3, Color::GREEN)));
+		let bare = Item::new_from_element(Image::new(PixelGrid::new(2, 3, Color::GREEN)));
 		let placed = bare.clone().with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(2., 3.)));
-		let paints = [Graphic::from(bare.clone()), Graphic::from(placed.clone()), Graphic::RasterCPUList([bare, placed].into_iter().collect())];
+		let paints = [Graphic::from(bare.clone()), Graphic::from(placed.clone()), Graphic::ImageList([bare, placed].into_iter().collect())];
 
 		for (name, painted) in paint_effect_nodes() {
 			for paint in &paints {
@@ -1024,7 +1024,7 @@ mod test {
 
 		let result = super::paint_overlay(
 			(),
-			Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))),
+			Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE))),
 			Item::new_from_element(Graphic::from(paint)),
 			BlendMode::Normal.into(),
 			100_f64.into(),

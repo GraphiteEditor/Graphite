@@ -17,7 +17,7 @@ use core_types::{Interrupt, NodeError};
 use glam::{DAffine2, DMat2, DVec2};
 use graphic_types::Vector;
 use graphic_types::graphic::{bake_transform_into_attributes, is_paint_present};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::{GPU, Image, Raster};
 use graphic_types::{Appearance, Cover, CoverPlacement, Coverage, Graphic, IntoGraphicList, paint_with_envelope_effects, stamp_coverage, stamped_transform};
 use kurbo::simplify::{SimplifyOptions, simplify_bezpath};
 use kurbo::{Affine, BezPath, DEFAULT_ACCURACY, Line, ParamCurve, ParamCurveArclen, PathEl, PathSeg, Shape};
@@ -1259,7 +1259,7 @@ fn pack_strips<T: Send + Clone>(
 	#[implementations(
 		List<Graphic>,
 		List<Vector>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 	)]
 	elements: List<T>,

@@ -12,7 +12,7 @@ use graphene_std::list::{Item, List};
 use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasHandle};
-use graphene_std::raster_types::{CPU, GPU, Raster};
+use graphene_std::raster_types::{GPU, Image, Raster};
 use graphene_std::renderer::Render;
 use graphene_std::transform::Footprint;
 use graphene_std::vector::Vector;
@@ -317,8 +317,8 @@ fn into_graphic(output: graphene_std::registry::Any) -> Option<Graphic> {
 	downcast_into_graphic!(
 		List<Vector>,
 		Item<Vector>,
-		List<Raster<CPU>>,
-		Item<Raster<CPU>>,
+		List<Image>,
+		Item<Image>,
 		List<Raster<GPU>>,
 		Item<Raster<GPU>>,
 		List<Color>,

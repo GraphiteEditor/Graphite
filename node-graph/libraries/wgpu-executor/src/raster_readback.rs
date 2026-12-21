@@ -8,7 +8,7 @@ use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::Graphic;
 use graphic_types::effects::{EffectOperation, Effects};
 use raster_kernels::adjustments::{adjusted_raster, preserves_alpha};
-use raster_types::{CPU, PixelGrid, Raster};
+use raster_types::{Image, PixelGrid, Raster};
 use rendering::{Render, RenderOutputType, RenderParams, leading_raster_adjustments};
 
 /// The most pixels an image may grow to with the margin its effects paint into, beyond which the margin is cut short.
@@ -57,12 +57,12 @@ impl ReadbackLimits {
 impl WgpuExecutor {
 	/// The image's pixels as it's drawn, with its effects and fill carried out at its own pixel grid, grown by whole pixels to hold what they paint past its edges.
 	/// The opacity and blend mode stay for whatever draws the result.
-	pub async fn read_back(&self, item: Item<Raster<CPU>>) -> Result<Item<Raster<CPU>>, BakeError> {
+	pub async fn read_back(&self, item: Item<Image>) -> Result<Item<Image>, BakeError> {
 		self.read_back_within(item, ReadbackLimits::of(self)).await
 	}
 
 	/// Like [`Self::read_back`], within the GPU `limits`.
-	async fn read_back_within(&self, item: Item<Raster<CPU>>, limits: ReadbackLimits) -> Result<Item<Raster<CPU>>, BakeError> {
+	async fn read_back_within(&self, item: Item<Image>, limits: ReadbackLimits) -> Result<Item<Image>, BakeError> {
 		let effects: Effects = item.attribute_cloned_or_default(ATTR_EFFECTS);
 		let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 		let fill = item.attribute_cloned_or::<f64>(ATTR_OPACITY_FILL, 1.);
@@ -106,7 +106,7 @@ impl WgpuExecutor {
 
 	/// Renders the raster `item` placed by `transform` with its `effects`, one pixel of the render per pixel of its image, grown by `margin` pixels along each axis.
 	/// A render larger than the GPU's `limits` allow is drawn in tiles. When the whole image is too large to upload, each is drawn from a crop holding the pixels its effects work from past it.
-	async fn render_at_pixel_grid(&self, item: &Item<Raster<CPU>>, effects: &Effects, transform: DAffine2, margin: DVec2, limits: ReadbackLimits) -> Result<Raster<CPU>, BakeError> {
+	async fn render_at_pixel_grid(&self, item: &Item<Image>, effects: &Effects, transform: DAffine2, margin: DVec2, limits: ReadbackLimits) -> Result<Image, BakeError> {
 		let image = item.element();
 		let size = UVec2::new(image.width, image.height);
 		let grown_size = size + 2 * margin.as_uvec2();
@@ -185,11 +185,11 @@ impl WgpuExecutor {
 			}
 		}
 
-		Ok(Raster::new_cpu(pixels))
+		Ok(Image::new(pixels))
 	}
 
 	/// Renders the `content` into an image of `size` pixels, which `document_to_pixels` places the document in, and reads it back.
-	async fn render_tile(&self, content: &(impl Render + Sync), document_to_pixels: DAffine2, size: UVec2) -> Result<Raster<CPU>, BakeError> {
+	async fn render_tile(&self, content: &(impl Render + Sync), document_to_pixels: DAffine2, size: UVec2) -> Result<Image, BakeError> {
 		let render_params = RenderParams {
 			render_output_type: RenderOutputType::Vello,
 			footprint: Footprint {
@@ -207,7 +207,7 @@ impl WgpuExecutor {
 }
 
 /// The `item` with its image replaced by the `raster` its effects and fill are carried out in, without the attributes holding them.
-fn carried_out(item: Item<Raster<CPU>>, raster: Raster<CPU>) -> Item<Raster<CPU>> {
+fn carried_out(item: Item<Image>, raster: Image) -> Item<Image> {
 	let (_, attributes) = item.into_parts();
 	let mut item = Item::from_parts(raster, attributes);
 	item.remove_attribute::<Effects>(ATTR_EFFECTS);
@@ -217,7 +217,7 @@ fn carried_out(item: Item<Raster<CPU>>, raster: Raster<CPU>) -> Item<Raster<CPU>
 
 /// The image with its `effects` and `fill` carried out on the CPU if those past the adjustments its render carries out on its own pixels change nothing, or `None` if any needs a render.
 /// The CPU keeps the adjustments' full precision, including values past 0 to 1 and colors beneath zero alpha, which an 8-bit download would lose.
-fn adjusted_without_render(item: &Item<Raster<CPU>>, effects: &Effects, fill: f64) -> Option<Raster<CPU>> {
+fn adjusted_without_render(item: &Item<Image>, effects: &Effects, fill: f64) -> Option<Image> {
 	let adjustments = leading_raster_adjustments(item);
 	if !effects.after(adjustments.len()).change_nothing() {
 		return None;
@@ -233,7 +233,7 @@ fn adjusted_without_render(item: &Item<Raster<CPU>>, effects: &Effects, fill: f6
 
 /// The raster `content` drawn from only its image's pixels from `start` up to `end`, at their own resolution where they lie in the whole image.
 /// The crop sits within a group taking the content's placement and effects, so the effects measure and place what they draw as for the whole image.
-fn cropped(content: &Item<Raster<CPU>>, start: UVec2, end: UVec2) -> List<Graphic> {
+fn cropped(content: &Item<Image>, start: UVec2, end: UVec2) -> List<Graphic> {
 	let image = content.element();
 	let (size, crop_size) = (UVec2::new(image.width, image.height), end.saturating_sub(start));
 	if crop_size.cmpeq(UVec2::ZERO).any() {
@@ -252,10 +252,10 @@ fn cropped(content: &Item<Raster<CPU>>, start: UVec2, end: UVec2) -> List<Graphi
 		data,
 	};
 	let placement = DAffine2::from_translation(start.as_dvec2() / size.as_dvec2()) * DAffine2::from_scale(crop_size.as_dvec2() / size.as_dvec2());
-	let crop = Item::new_from_element(Raster::new_cpu(crop)).with_attribute(ATTR_TRANSFORM, placement);
+	let crop = Item::new_from_element(Image::new(crop)).with_attribute(ATTR_TRANSFORM, placement);
 
 	let (_, attributes) = content.clone().into_parts();
-	List::new_from_item(Item::from_parts(Graphic::RasterCPU(Box::new(crop)), attributes))
+	List::new_from_item(Item::from_parts(Graphic::Image(Box::new(crop)), attributes))
 }
 
 /// How far, in whole pixels along each axis of an image of `size` pixels, its `effects` paint and read past each pixel and its edges.
@@ -333,11 +333,11 @@ mod tests {
 	const TALL_PIXEL: DVec2 = DVec2::new(1., 4.);
 
 	/// An image of 20 by 20 pixels, each `pixel_size` in the document, colored by `color` at each pixel's column and row, with its corner at (100, 50).
-	fn image_of_pixels(pixel_size: DVec2, color: impl Fn(u32, u32) -> Color, effects: &[EffectOperation]) -> Item<Raster<CPU>> {
+	fn image_of_pixels(pixel_size: DVec2, color: impl Fn(u32, u32) -> Color, effects: &[EffectOperation]) -> Item<Image> {
 		let data = (0..20 * 20).map(|index| color(index % 20, index / 20)).collect();
 		let transform = DAffine2::from_translation(DVec2::new(100., 50.)) * DAffine2::from_scale(20. * pixel_size);
 
-		let mut item = Item::new_from_element(Raster::new_cpu(PixelGrid { width: 20, height: 20, data })).with_attribute(ATTR_TRANSFORM, transform);
+		let mut item = Item::new_from_element(Image::new(PixelGrid { width: 20, height: 20, data })).with_attribute(ATTR_TRANSFORM, transform);
 		for effect in effects {
 			stamp_effect(&mut item, Effect::new(effect));
 		}
@@ -345,7 +345,7 @@ mod tests {
 	}
 
 	/// The read-back image's color at a `point` in the document, transparent past its edges.
-	fn color_at(image: &Item<Raster<CPU>>, point: DVec2) -> Color {
+	fn color_at(image: &Item<Image>, point: DVec2) -> Color {
 		let raster = image.element();
 		let transform: DAffine2 = image.attribute_cloned_or_default(ATTR_TRANSFORM);
 		let pixel = (transform.inverse().transform_point2(point) * DVec2::new(raster.width as f64, raster.height as f64)).floor();
@@ -645,7 +645,7 @@ mod tests {
 			box_blur: true,
 			gamma: false,
 		};
-		let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid::new(16_384, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(16_384., 64.)));
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(16_384, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(16_384., 64.)));
 		stamp_effect(&mut image, Effect::new(&blur));
 		let small_textures = ReadbackLimits { texture_size: 8192, ..limits };
 
@@ -680,7 +680,7 @@ mod tests {
 			box_blur: false,
 			gamma: false,
 		};
-		let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid::new(64, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.)));
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(64, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.)));
 		stamp_effect(&mut image, Effect::new(&blur));
 		let (effects, transform) = (image.attribute::<Effects>(ATTR_EFFECTS).unwrap().clone(), image.attribute_cloned_or_default(ATTR_TRANSFORM));
 		assert!(crop_overlap(&effects, DVec2::splat(64.)).min_element() > 0.);
@@ -697,7 +697,7 @@ mod tests {
 
 		// A feather paints nothing past the image but finds its edges up to 5 pixels away, so each crop holds that much past its tile.
 		// A 32 pixel texture limit then leaves tiles 22 pixels wide, meeting within the image.
-		let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid::new(64, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.)));
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(64, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.)));
 		stamp_effect(&mut image, Effect::new(&EffectOperation::Feather { distance: 4. }));
 		let small_textures = ReadbackLimits { texture_size: 32, ..limits };
 

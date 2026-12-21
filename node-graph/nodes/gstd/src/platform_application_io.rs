@@ -12,7 +12,7 @@ pub use graph_craft::document::value::RenderOutputType;
 #[cfg(target_family = "wasm")]
 pub use graphene_canvas_utils as canvas_utils;
 use graphic_types::Graphic;
-use graphic_types::raster_types::{CPU, Raster};
+use graphic_types::raster_types::{Image, Raster};
 use graphic_types::raster_types::{ImageError, PixelGrid};
 use graphic_types::vector_types::Vector;
 use graphic_types::vector_types::gradient::Gradient;
@@ -186,12 +186,12 @@ fn string_to_bytes(
 }
 
 /// Converts extracted raw RGBA pixel data from an input image. Each pixel becomes 4 sequential bytes. Useful for transmission over HTTP or writing to files.
-#[node_macro::node(category("Data: I/O"), keywords("Pixel Data", "Encode Image", "Encode Bitmap"), icon("NodeImageToBytes"), name("Image to Bytes"))]
+#[node_macro::node(category("Data: I/O"), keywords("Pixel Data", "Encode Image", "Encode Bitmap"), icon("NodeImageToBytes"), name("Image to Bytes"), version(2))]
 fn image_to_bytes(
 	_: impl Ctx,
 	/// The raster image whose pixels are written out row by row from the top left, as 8-bit sRGB values. The width and height aren't included, so whatever reads the bytes needs to know them.
 	#[baked]
-	image: Item<Raster<CPU>>,
+	image: Item<Image>,
 ) -> Item<Resource> {
 	let bytes: Vec<u8> = image
 		.element()
@@ -238,19 +238,19 @@ fn pending_resource(_primary: &(), _url: &Item<String>) -> Item<Resource> {
 /// Converts the raw byte data of an image file to a raster image.
 ///
 /// Supports the formats: PNG, JPG, GIF, WEBP, TIFF, BMP, TGA, ICO, HDR, EXR.
-#[node_macro::node(category("Data: I/O"), keywords("Decode Image", "Decode Bitmap"), icon("NodeBytesToImage"), name("Bytes to Image"))]
+#[node_macro::node(category("Data: I/O"), keywords("Decode Image", "Decode Bitmap"), icon("NodeBytesToImage"), name("Bytes to Image"), version(2))]
 fn bytes_to_image(
 	_: impl Ctx,
 	/// The encoded contents of an image file, like those downloaded by **Load Resource**. Empty data gives an empty image, while an unsupported or damaged file gives an error.
 	data: Item<Resource>,
-) -> Result<Item<Raster<CPU>>, ImageError> {
+) -> Result<Item<Image>, ImageError> {
 	let data = data.into_element();
 	if data.is_empty() {
 		return Ok(Item::default());
 	}
 	let image = PixelGrid::from_encoded(data.as_ref())?;
 
-	Ok(Item::new_from_element(Raster::new_cpu(image)))
+	Ok(Item::new_from_element(Image::new(image)))
 }
 
 /// Converts SVG to graphics.
@@ -272,7 +272,7 @@ fn svg_to_graphic(
 /// Renders the input graphics within a rectangle into a raster image of a chosen resolution.
 ///
 /// Raster effects work on any graphic without this, so it's only needed to bake graphics into pixels.
-#[node_macro::node(category("Raster"), icon("NodeRasterize"), version(2), placeholder = pending_raster)]
+#[node_macro::node(category("Raster"), icon("NodeRasterize"), version(3), placeholder = pending_raster)]
 async fn rasterize(
 	_: impl Ctx,
 	/// The graphics to render as an image.
@@ -287,12 +287,12 @@ async fn rasterize(
 	#[default(1000., 1000.)]
 	resolution: Item<DVec2>,
 	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
-) -> Result<List<Raster<CPU>>, NodeError> {
+) -> Result<List<Image>, NodeError> {
 	rasterize_with_vello(data, *transform.element(), resolution.element().as_uvec2(), executor.into_element()).await
 }
 
 /// Renders `data` within the rectangle `transform` places, a unit square centered on its origin, as an image of `resolution` pixels.
-async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resolution: UVec2, executor: ::wgpu_executor::WgpuExecutor) -> Result<List<Raster<CPU>>, NodeError> {
+async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resolution: UVec2, executor: ::wgpu_executor::WgpuExecutor) -> Result<List<Image>, NodeError> {
 	if transform.matrix2.determinant() == 0. || resolution.cmpeq(UVec2::ZERO).any() {
 		log::trace!("Invalid area or resolution received for rasterization");
 		return Ok(List::new());
@@ -315,7 +315,7 @@ async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resoluti
 	let texture = executor
 		.render_vello(resolution, view, &mut |scene| data.render_to_vello(scene, DAffine2::IDENTITY, &render_params))
 		.map_err(NodeError::new)?;
-	let raster = ConvertAsync::<Raster<CPU>, _>::convert(Raster::new_gpu(texture), executor).await;
+	let raster = ConvertAsync::<Image, _>::convert(Raster::new_gpu(texture), executor).await;
 
 	// The input's layers stay reachable so the renderer can expose their click targets to the editor's tools
 	Ok(List::new_from_item(
@@ -325,7 +325,7 @@ async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resoluti
 	))
 }
 
-fn pending_raster(_data: &List<Graphic>, _transform: &Item<DAffine2>, _resolution: &Item<DVec2>, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> List<Raster<CPU>> {
+fn pending_raster(_data: &List<Graphic>, _transform: &Item<DAffine2>, _resolution: &Item<DVec2>, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> List<Image> {
 	List::new()
 }
 
@@ -335,7 +335,7 @@ async fn auto_rasterize<T: Into<Graphic> + Send + 'static>(
 	ctx: impl Ctx + ExtractFootprint,
 	#[implementations(List<Graphic>, List<Vector>, List<Color>, List<Gradient>)] content: T,
 	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
-) -> Result<Item<Raster<CPU>>, NodeError> {
+) -> Result<Item<Image>, NodeError> {
 	let content = List::new_from_element(content.into());
 	let Some((transform, resolution)) = visible_area(&content, ctx.footprint()) else {
 		return Ok(empty_raster());
@@ -345,8 +345,8 @@ async fn auto_rasterize<T: Into<Graphic> + Send + 'static>(
 	Ok(rendered.into_iter().next().unwrap_or_else(empty_raster))
 }
 
-fn empty_raster() -> Item<Raster<CPU>> {
-	Item::new_from_element(Raster::new_cpu(PixelGrid::default()))
+fn empty_raster() -> Item<Image> {
+	Item::new_from_element(Image::new(PixelGrid::default()))
 }
 
 /// The part of the content's bounds visible in the footprint, as the area transform and resolution `rasterize_with_vello` renders, keeping the footprint's pixel density.
@@ -368,7 +368,7 @@ fn visible_area(content: &List<Graphic>, footprint: &Footprint) -> Option<(DAffi
 	Some((transform, resolution))
 }
 
-fn pending_auto_raster<T>(_content: &T, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> Item<Raster<CPU>> {
+fn pending_auto_raster<T>(_content: &T, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> Item<Image> {
 	empty_raster()
 }
 
@@ -461,8 +461,8 @@ mod tests {
 
 	/// A red rectangle covering x from 0 to 500 px and y from 0 to 1000 px.
 	fn left_half_red() -> List<Graphic> {
-		let red = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(500., 1000.)));
-		List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(red))))
+		let red = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(500., 1000.)));
+		List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(red))))
 	}
 
 	/// Asserts each pixel of the image's first row is red for the first `red_columns` columns and transparent after.
@@ -479,8 +479,8 @@ mod tests {
 	}
 
 	fn raster_covering(area_size: DVec2, offset: DVec2) -> List<Graphic> {
-		let raster = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(area_size, 0., offset));
-		List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(raster))))
+		let raster = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(area_size, 0., offset));
+		List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(raster))))
 	}
 
 	fn half_scale_viewport() -> Footprint {

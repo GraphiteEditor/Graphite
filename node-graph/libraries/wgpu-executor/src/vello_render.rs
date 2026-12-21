@@ -6,7 +6,7 @@ use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
 use graphic_types::effect_layers::EffectLayers;
 use graphic_types::effects::EffectCapture;
-use graphic_types::raster_types::{CPU, PixelGrid, Raster, Texture, TextureWeakRef, WeakCPU};
+use graphic_types::raster_types::{Image, PixelGrid, Texture, TextureWeakRef, WeakImage};
 use graphic_types::{Adjustment, Effects};
 use rendering::vello_scene_builder::{CoarseRender, EffectsRenderer, GeneratorTile, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
 use std::collections::HashMap;
@@ -551,7 +551,7 @@ fn clear(device: &wgpu::Device, queue: &Queue, target: &wgpu::Texture) {
 	queue.submit([encoder.finish()]);
 }
 
-/// Identifies the pixels behind an image texture: a blob of CPU pixels or a CPU raster.
+/// Identifies the pixels behind an image texture: a blob of CPU pixels or an image.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum ImageKey {
 	Blob(u64),
@@ -562,8 +562,8 @@ enum ImageKey {
 struct ImageTexture {
 	texture: TextureWeakRef,
 	last_used: u64,
-	/// The CPU raster pixels copied into the texture, which is freed once they're gone since they can't be drawn again.
-	raster: Option<WeakCPU>,
+	/// The image's pixels copied into the texture, which is freed once they're gone since they can't be drawn again.
+	raster: Option<WeakImage>,
 	/// Copies with runs of adjustments carried out on them, one for each run the image is drawn with.
 	adjusted: Vec<AdjustedTexture>,
 	/// The raster's straight linear colors in 32-bit floats that adjustments are carried out from, kept while any adjusted copy is.
@@ -672,7 +672,7 @@ impl ImageTextures {
 		executor: &WgpuExecutor,
 		queue: &wgpu::Queue,
 		effects: (&EffectPasses, &mut EffectTextures),
-		raster: &Raster<CPU>,
+		raster: &Image,
 		run: &[Adjustment],
 		max_texture_size: u32,
 		precise_format: wgpu::TextureFormat,
@@ -744,7 +744,7 @@ impl ImageTextures {
 		let kept = |key: &ImageKey, image_texture: &ImageTexture| match key {
 			// CPU pixels get a new blob ID at every render, so a blob this render didn't draw is unlikely to return
 			ImageKey::Blob(_) => image_texture.last_used == render_count,
-			ImageKey::Raster(_) => image_texture.last_used == render_count || image_texture.raster.as_ref().is_some_and(WeakCPU::is_alive),
+			ImageKey::Raster(_) => image_texture.last_used == render_count || image_texture.raster.as_ref().is_some_and(WeakImage::is_alive),
 		};
 
 		self.textures.retain(|key, image_texture| kept(key, image_texture) && image_texture.texture.upgrade().is_some());

@@ -17,7 +17,7 @@ use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
 use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasSurface, CanvasSurfaceHandle};
-use graphene_std::raster_types::Raster;
+use graphene_std::raster_types::{Image, Raster};
 use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::style::RenderMode;
 use graphene_std::{Context, NodeError, Poll};
@@ -671,7 +671,7 @@ impl NodeRuntime {
 		self.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(response))).expect("Failed to send response");
 	}
 
-	async fn read_back(&self, texture: Texture) -> Raster<CPU> {
+	async fn read_back(&self, texture: Texture) -> Image {
 		let application_io = self.editor_api.application_io.as_ref().unwrap();
 		let executor = application_io.gpu_executor().expect("GPU executor should be available when we receive a texture");
 		Raster::new_gpu(texture).convert(executor.clone()).await

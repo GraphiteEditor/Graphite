@@ -3,11 +3,11 @@ use core_types::Color;
 use core_types::color::SRGBA8;
 use core_types::list::{Item, List};
 use core_types::ops::ConvertAsync;
-use raster_types::PixelGrid;
-use raster_types::{CPU, GPU, Raster};
+use raster_types::{GPU, Raster};
+use raster_types::{Image, PixelGrid};
 use wgpu::Extent3d;
 
-/// Converts a Raster<GPU> texture to Raster<CPU> by downloading the underlying texture data.
+/// Converts a Raster<GPU> texture to Image by downloading the underlying texture data.
 ///
 /// Assumptions:
 /// - 2D texture, mip level 0
@@ -84,7 +84,7 @@ impl RasterGpuToRasterCpuConverter {
 		}
 	}
 
-	async fn convert(self, device: &wgpu::Device) -> Result<Raster<CPU>, DownloadError> {
+	async fn convert(self, device: &wgpu::Device) -> Result<Image, DownloadError> {
 		let buffer_slice = self.buffer.slice(..);
 		let (sender, receiver) = futures::channel::oneshot::channel();
 		buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -144,7 +144,7 @@ impl RasterGpuToRasterCpuConverter {
 			height: self.height,
 		};
 
-		Ok(Raster::new_cpu(cpu_image))
+		Ok(Image::new(cpu_image))
 	}
 }
 
@@ -188,9 +188,9 @@ async fn yield_to_event_loop() -> bool {
 	.await
 }
 
-/// Converts a `List<Raster<GPU>>` to `List<Raster<CPU>>` by downloading texture data in one go then asynchronously maps all buffers and processes the results.
-impl ConvertAsync<List<Raster<CPU>>, WgpuExecutor> for List<Raster<GPU>> {
-	async fn convert(self, executor: WgpuExecutor) -> List<Raster<CPU>> {
+/// Converts a `List<Raster<GPU>>` to `List<Image>` by downloading texture data in one go then asynchronously maps all buffers and processes the results.
+impl ConvertAsync<List<Image>, WgpuExecutor> for List<Raster<GPU>> {
+	async fn convert(self, executor: WgpuExecutor) -> List<Image> {
 		let device = &executor.context().device;
 		let queue = &executor.context().queue;
 
@@ -231,8 +231,8 @@ impl ConvertAsync<List<Raster<CPU>>, WgpuExecutor> for List<Raster<GPU>> {
 }
 
 /// Converts single GPU raster to CPU by downloading texture data
-impl ConvertAsync<Raster<CPU>, WgpuExecutor> for Raster<GPU> {
-	async fn convert(self, executor: WgpuExecutor) -> Raster<CPU> {
+impl ConvertAsync<Image, WgpuExecutor> for Raster<GPU> {
+	async fn convert(self, executor: WgpuExecutor) -> Image {
 		let device = &executor.context().device;
 		let queue = &executor.context().queue;
 
@@ -250,7 +250,7 @@ impl ConvertAsync<Raster<CPU>, WgpuExecutor> for Raster<GPU> {
 
 impl WgpuExecutor {
 	/// Downloads the GPU raster's pixels, failing rather than panicking when the GPU can't make or map the buffer they're copied into.
-	pub async fn try_download(&self, raster: Raster<GPU>) -> Result<Raster<CPU>, DownloadError> {
+	pub async fn try_download(&self, raster: Raster<GPU>) -> Result<Image, DownloadError> {
 		let device = &self.context().device;
 		let (width, height) = (raster.data().width(), raster.data().height());
 		let buffer_size = download_row_bytes(width) as u64 * height as u64;

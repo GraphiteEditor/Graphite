@@ -5,8 +5,7 @@ use dyn_any::DynAny;
 use glam::DVec2;
 use graphene_resource::Resource;
 use graphic_types::generator::{Generator, MandelbrotSettings, NoiseSettings};
-use raster_types::{CPU, Raster};
-use raster_types::{ImageError, PixelGrid};
+use raster_types::{Image, ImageError, PixelGrid};
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -25,21 +24,21 @@ impl From<std::io::Error> for Error {
 /// Displays an image from a file.
 ///
 /// Reads PNG, JPG, GIF, WEBP, TIFF, BMP, TGA, ICO, HDR, and EXR files. Light brighter than white, as HDR and EXR files can hold, is clipped to white.
-#[node_macro::node(category("Raster"), icon("NodeImage"), memoize)]
+#[node_macro::node(category("Raster"), icon("NodeImage"), memoize, version(2))]
 fn image(
 	_: impl Ctx,
 	_primary: (),
 	/// The image file to display.
 	#[widget(ParsedWidgetOverride::Custom = "image_file")]
 	resource: Item<Resource>,
-) -> Result<Item<Raster<CPU>>, ImageError> {
+) -> Result<Item<Image>, ImageError> {
 	let resource = resource.into_element();
 	if resource.is_empty() {
 		return Ok(Item::default());
 	}
 	let image = PixelGrid::from_encoded(resource.as_ref())?;
 
-	Ok(Item::new_from_element(Raster::new_cpu(image)))
+	Ok(Item::new_from_element(Image::new(image)))
 }
 
 /// Generates customizable procedural noise patterns.
@@ -188,12 +187,13 @@ fn mandelbrot(
 	generator
 }
 
-/// Type-asserts a value to be raster data.
-#[node_macro::node(category("Data: Type Assertion"))]
-fn as_raster(
+// TODO: Remove this node
+/// Type-asserts a value to be image data.
+#[node_macro::node(category(""), version(2))]
+fn as_image(
 	_: impl Ctx,
-	/// The value to pass through as `Raster`, pinning down the type of a wire that could otherwise carry several kinds of content.
-	value: Item<Raster<CPU>>,
-) -> Item<Raster<CPU>> {
+	/// The value to pass through as `Image`, pinning down the type of a wire that could otherwise carry several kinds of content.
+	value: Item<Image>,
+) -> Item<Image> {
 	value
 }

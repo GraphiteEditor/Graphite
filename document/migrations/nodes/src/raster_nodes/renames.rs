@@ -13,3 +13,11 @@ rename!("raster_nodes::std_nodes::ChannelsToImageNode"@1 => "raster_nodes::chann
 
 // 'Median Filter' became an effect taking any graphic, whose stored image and radius keep their places
 rename!("raster_nodes::filter::MedianFilterNode"@1 => @2);
+
+// Version 2 only renames the `Raster<CPU>` type to `Image`, so stored nodes keep their layout
+rename!("raster_nodes::dehaze::DehazeNode"@1 => @2);
+rename!("raster_nodes::image_color_palette::ImageColorPaletteNode"@1 => @2);
+rename!("raster_nodes::std_nodes::ImageNode"@1 => @2);
+
+// 'As Raster' became 'As Image' with the type it asserts, whose stored value keeps its place
+rename!("raster_nodes::std_nodes::AsRasterNode"@1 => "raster_nodes::std_nodes::AsImageNode"@2);

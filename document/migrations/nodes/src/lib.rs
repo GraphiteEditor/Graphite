@@ -8,3 +8,4 @@ mod graphic_nodes;
 mod math_nodes;
 mod raster_nodes;
 mod vector_nodes;
+mod vectorize_nodes;

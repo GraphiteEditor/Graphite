@@ -25,10 +25,10 @@ use graphene_std::animation::RealTimeMode;
 use graphene_std::color::SRGBA8;
 use graphene_std::graphene_core::poll::FallbackTrigger;
 use graphene_std::raster::{
-	AdjustmentChannel, BlendMode, CellularDistanceFunction, CellularReturnType, Color, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, MandelbrotExterior, MandelbrotFractal,
+	AdjustmentChannel, BlendMode, CellularDistanceFunction, CellularReturnType, Color, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, Image, MandelbrotExterior, MandelbrotFractal,
 	MandelbrotInterior, NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
 };
-use graphene_std::raster_types::{CPU, GPU, PixelGrid, Raster};
+use graphene_std::raster_types::{GPU, PixelGrid, Raster};
 use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
@@ -1364,7 +1364,7 @@ fn type_choice_sections(offered: &[Type]) -> Vec<Vec<Type>> {
 		vec![
 			concrete!(Graphic),
 			concrete!(Vector),
-			concrete!(Raster<CPU>),
+			concrete!(Image),
 			concrete!(Raster<GPU>),
 			concrete!(Color),
 			concrete!(Gradient),

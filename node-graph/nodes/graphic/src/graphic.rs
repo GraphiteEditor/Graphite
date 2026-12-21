@@ -8,7 +8,7 @@ use graphic_types::{Artboard, Effects, Generator, Vector};
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use raster_kernels::value_effects;
-use raster_types::{CPU, GPU, Raster};
+use raster_types::{GPU, Image, Raster};
 use std::any::Any;
 use std::cmp::Ordering;
 use vector_types::{Gradient, ReferencePoint};
@@ -34,7 +34,7 @@ fn remove_at_index<T: graphic_types::graphic::OmitIndex + Clone + Default>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -75,7 +75,7 @@ fn item_at_index<T: Clone + Default + Send + Sync + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -113,7 +113,7 @@ fn filter<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -147,7 +147,7 @@ fn reverse<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -173,7 +173,7 @@ fn shift<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -219,7 +219,7 @@ fn shuffle<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -297,7 +297,7 @@ fn slice<T: Send + Sync + Clone + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -354,7 +354,7 @@ impl ElementOrder for DVec2 {}
 impl ElementOrder for DAffine2 {}
 impl ElementOrder for Vector {}
 impl ElementOrder for Graphic {}
-impl ElementOrder for Raster<CPU> {}
+impl ElementOrder for Image {}
 impl ElementOrder for Raster<GPU> {}
 impl ElementOrder for Color {}
 impl ElementOrder for Gradient {}
@@ -372,9 +372,9 @@ fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send 
 	_: impl Ctx,
 	/// The list of data to reorder.
 	#[implementations(
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
 	)]
 	list: List<T>,
 	/// The optional list of orderable values, corresponding item-to-item with the input list, to sort by instead of the items' own values.
@@ -437,7 +437,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -454,7 +454,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 		Context -> List<DAffine2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
@@ -480,7 +480,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 fn iterate<T: AnyHash + Send + Sync + CacheHash + Clone>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The starting value, which the steps rework each time around.
-	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Color, Gradient, Artboard)]
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Color, Gradient, Artboard)]
 	content: Item<T>,
 	/// The steps applied each time around, reading the result so far with a **Read Item** node.
 	#[expose]
@@ -493,7 +493,7 @@ fn iterate<T: AnyHash + Send + Sync + CacheHash + Clone>(
 		Context -> Item<DAffine2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Artboard>,
@@ -544,7 +544,7 @@ impl HasText for Graphic {
 	}
 }
 impl HasText for Vector {}
-impl HasText for Raster<CPU> {}
+impl HasText for Image {}
 impl HasText for Raster<GPU> {}
 impl HasText for Color {}
 impl HasText for Gradient {}
@@ -557,7 +557,7 @@ fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	#[implementations(
 		Graphic,
 		Vector,
-		Raster<CPU>,
+		Image,
 		Raster<GPU>,
 		Color,
 		Gradient,
@@ -638,7 +638,7 @@ fn path_of_subgraph(_: impl Ctx, node_path: Item<NodeIdPath>) -> Item<NodeIdPath
 #[node_macro::node(category(""))]
 fn write_layer_path<T: 'static + Send>(
 	_: impl Ctx,
-	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Raster<GPU>, Color, Gradient, Generator, Artboard, Stroke)] content: Item<T>,
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Raster<GPU>, Color, Gradient, Generator, Artboard, Stroke)] content: Item<T>,
 	/// How many entries to drop from the end of this node's path, itself included, to reach the layer or else the network holding it.
 	levels_up: Item<i64>,
 	/// The layer's ID if the network holding it was reached, which is empty if the layer itself was.
@@ -678,7 +678,7 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -713,7 +713,7 @@ fn read_attribute<T: Clone + Send + Sync + 'static>(
 	#[constant]
 	name: Item<String>,
 	/// The type of value the attribute holds. Number also reads Integer attributes.
-	#[implementations(f64, i64, bool, String, DVec2, DAffine2, Vector, Graphic, Raster<CPU>, Color, Gradient, Artboard)]
+	#[implementations(f64, i64, bool, String, DVec2, DAffine2, Vector, Graphic, Image, Color, Gradient, Artboard)]
 	#[widget(ParsedWidgetOverride::Custom = "type_choice")]
 	#[name("Output Type")]
 	output_type: Item<T>,
@@ -752,7 +752,7 @@ fn extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -772,7 +772,7 @@ fn extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -800,7 +800,7 @@ fn variadic_extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -819,7 +819,7 @@ fn variadic_extend<T: Send + Clone>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -841,9 +841,9 @@ fn variadic_extend<T: Send + Clone>(
 #[node_macro::node(category(""))]
 fn legacy_layer_extend<T: Send + Clone>(
 	_: impl Ctx,
-	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>)] base: List<T>,
+	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>)] base: List<T>,
 	#[expose]
-	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Raster<CPU>>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>)]
+	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>)]
 	new: List<T>,
 	nested_node_path: Item<NodeIdPath>,
 ) -> List<T> {
@@ -872,7 +872,7 @@ fn into_group<T: Into<Graphic>>(
 	#[implementations(
 		List<Graphic>,
 		List<Vector>,
-		List<Raster<CPU>>,
+		List<Image>,
 		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
@@ -990,12 +990,12 @@ pub fn flatten_vector(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum FlattenRasterError {
+pub enum FlattenImageError {
 	#[error("GPU rasters such as brush strokes can't be flattened yet, so they were left out")]
 	GpuRasters,
 }
 
-/// Whether the content holds GPU rasters, which flattening to CPU rasters leaves out.
+/// Whether the content holds GPU rasters, which flattening to images leaves out.
 fn has_gpu_raster(graphic: &Graphic) -> bool {
 	match graphic {
 		Graphic::RasterGPU(_) => true,
@@ -1006,18 +1006,18 @@ fn has_gpu_raster(graphic: &Graphic) -> bool {
 	}
 }
 
-/// Converts a `Graphic[]` into a `Raster[]` by deeply flattening any raster content it contains, and discarding any non-raster content.
-#[node_macro::node(category("Graphic"), icon("NodeFlattenRaster"))]
-fn flatten_raster(
+/// Converts a `Graphic[]` into an `Image[]` by deeply flattening any image content it contains, and discarding any non-image content.
+#[node_macro::node(category("Graphic"), icon("NodeFlattenRaster"), version(2))]
+fn flatten_image(
 	_: impl Ctx,
-	/// The graphics to search for raster images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Known issue: brush strokes and other GPU rasters are left out with a warning.
+	/// The graphics to search for images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Known issue: brush strokes and other GPU rasters are left out with a warning.
 	content: List<Graphic>,
-) -> Result<List<Raster<CPU>>, (List<Raster<CPU>>, FlattenRasterError)> {
+) -> Result<List<Image>, (List<Image>, FlattenImageError)> {
 	let has_gpu_rasters = content.iter_element_values().any(has_gpu_raster);
 	let rasters = content.into_flattened_list();
 
 	if has_gpu_rasters {
-		return Err((rasters, FlattenRasterError::GpuRasters));
+		return Err((rasters, FlattenImageError::GpuRasters));
 	}
 	Ok(rasters)
 }

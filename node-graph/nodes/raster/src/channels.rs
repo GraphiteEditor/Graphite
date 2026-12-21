@@ -103,7 +103,7 @@ mod tests {
 	use core_types::{ATTR_OPACITY_FILL, ATTR_TRANSFORM};
 	use glam::{DAffine2, DVec2, UVec2};
 	use graphic_types::Effects;
-	use raster_types::{CPU, PixelGrid, Raster};
+	use raster_types::{Image, PixelGrid};
 
 	/// An image of `pixels` in one row, one pixel per document unit, embedded in a graphic as a wire of images embeds it.
 	fn image(pixels: &[Color]) -> Item<Graphic> {
@@ -112,13 +112,13 @@ mod tests {
 			height: 1,
 			data: pixels.to_vec(),
 		};
-		let raster = Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(pixels.len() as f64, 1.)));
+		let raster = Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(pixels.len() as f64, 1.)));
 		Item::new_from_element(Graphic::from(raster))
 	}
 
 	/// The image a graphic holds alone.
-	fn lone_image(graphic: &Item<Graphic>) -> &Item<Raster<CPU>> {
-		let Graphic::RasterCPU(raster) = graphic.element() else { panic!("expected a lone image") };
+	fn lone_image(graphic: &Item<Graphic>) -> &Item<Image> {
+		let Graphic::Image(raster) = graphic.element() else { panic!("expected a lone image") };
 		raster
 	}
 
@@ -235,7 +235,7 @@ mod tests {
 	fn filled(size: u32, color: Color, x: f64) -> Item<Graphic> {
 		let placement = DAffine2::from_scale_angle_translation(DVec2::splat(size as f64), 0., DVec2::new(x, 0.));
 		Item::new_from_element(Graphic::from(
-			Item::new_from_element(Raster::new_cpu(PixelGrid::new(size, size, color))).with_attribute(ATTR_TRANSFORM, placement),
+			Item::new_from_element(Image::new(PixelGrid::new(size, size, color))).with_attribute(ATTR_TRANSFORM, placement),
 		))
 	}
 
@@ -281,7 +281,7 @@ mod tests {
 				Color::from_gamma_srgb_channels(x / 7., y / 7., (x + y) / 14., alpha)
 			})
 			.collect();
-		let raster = Item::new_from_element(Raster::new_cpu(PixelGrid { width: 8, height: 8, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(8.)));
+		let raster = Item::new_from_element(Image::new(PixelGrid { width: 8, height: 8, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(8.)));
 		let image = Item::new_from_element(Graphic::from(raster));
 
 		let Channels { red, green, blue, alpha } = into_channels((), image.clone());

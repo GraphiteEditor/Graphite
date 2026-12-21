@@ -200,7 +200,7 @@ mod tests {
 		use core_types::Color;
 		use core_types::blending::BlendMode;
 		use glam::DAffine2;
-		use graphic_types::raster_types::{PixelGrid, Raster};
+		use graphic_types::raster_types::{Image, PixelGrid};
 
 		let canvas = r#"<foreignObject x="1" y="2" width="3" height="4"><div data-canvas-placeholder="image-7"></div></foreignObject>"#;
 		let stand_in = r#"<!--deferred-image-9--><path d="M0,0" /><!--/deferred-image-9-->"#;
@@ -222,7 +222,7 @@ mod tests {
 			canvas_image_scale: 1.,
 		};
 		let mut svg = format!("{covered}{stand_in}");
-		substitute_deferred_image(&mut svg, &mut Vec::new(), &placement, &Raster::new_cpu(PixelGrid::new(1, 1, Color::BLACK)));
+		substitute_deferred_image(&mut svg, &mut Vec::new(), &placement, &Image::new(PixelGrid::new(1, 1, Color::BLACK)));
 		assert!(svg.contains(r##"<rect width="1" height="1" transform="" fill="#000000" />"##) && !svg.contains("deferred-"), "{svg}");
 	}
 }

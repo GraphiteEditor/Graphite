@@ -1007,10 +1007,10 @@ fn parse_field(pat_ident: PatIdent, ty: Type, attrs: &[Attribute]) -> syn::Resul
 			"Only inputs wired in the graph can be #[baked], not #[data], #[scope], #[source_id], or #[node_path] ones",
 		));
 	}
-	if baked && ty.to_token_stream().to_string().replace(' ', "") != "Item<Raster<CPU>>" {
+	if baked && ty.to_token_stream().to_string().replace(' ', "") != "Item<Image>" {
 		return Err(Error::new_spanned(
 			&pat_ident,
-			"#[baked] applies to `Item<Raster<CPU>>` inputs, the only type with effects to carry out so far",
+			"#[baked] applies to `Item<Image>` inputs, the only type with effects to carry out so far",
 		));
 	}
 
@@ -1885,7 +1885,7 @@ mod tests {
 	fn test_async_node() {
 		let attr = quote!(category("IO"));
 		let input = quote!(
-			async fn load_image(api: &PlatformEditorApi, #[expose] path: String) -> List<Raster<CPU>> {
+			async fn load_image(api: &PlatformEditorApi, #[expose] path: String) -> List<Image> {
 				// Implementation details...
 			}
 		);
@@ -1908,7 +1908,7 @@ mod tests {
 				implementations: Punctuated::new(),
 				context_features: vec![],
 			},
-			output_type: parse_quote!(List<Raster<CPU>>),
+			output_type: parse_quote!(List<Image>),
 			output_element: None,
 			is_async: true,
 			fields: vec![ParsedField {
@@ -2051,7 +2051,7 @@ mod tests {
 	}
 
 	#[test]
-	#[should_panic(expected = "#[baked] applies to `Item<Raster<CPU>>` inputs")]
+	#[should_panic(expected = "#[baked] applies to `Item<Image>` inputs")]
 	fn test_baked_input_without_an_image() {
 		let attr = quote!(category("Invalid"));
 		let input = quote!(
@@ -2108,7 +2108,7 @@ mod tests {
 	fn test_invalid_implementation_syntax() {
 		let attr = quote!(category("Test"));
 		let input = quote!(
-			fn test_node(_: (), #[implementations((Footprint, Color), (Footprint, List<Raster<CPU>>))] input: impl Node<Footprint, Output = T>) -> T {
+			fn test_node(_: (), #[implementations((Footprint, Color), (Footprint, List<Image>))] input: impl Node<Footprint, Output = T>) -> T {
 				// Implementation details...
 			}
 		);
@@ -2134,10 +2134,10 @@ mod tests {
 				#[implementations((), #tuples, Footprint)]
 				footprint: F,
 				#[implementations(
-					() -> List<Raster<CPU>>,
+					() -> List<Image>,
 					() -> List<Color>,
 					() -> List<Gradient>,
-					Footprint -> List<Raster<CPU>>,
+					Footprint -> List<Image>,
 					Footprint -> List<Color>,
 					Footprint -> List<Gradient>,
 				)]

@@ -185,11 +185,23 @@ impl Display for ProtoNodeIdentifier {
 pub struct TypeDescriptor {
 	#[cfg_attr(feature = "serde", serde(skip))]
 	pub id: Option<TypeId>,
+	#[cfg_attr(feature = "serde", serde(deserialize_with = "migrate_type_name"))] // TODO: Eventually remove this document upgrade code
 	pub name: Cow<'static, str>,
 	#[cfg_attr(feature = "serde", serde(skip))]
 	pub size: usize,
 	#[cfg_attr(feature = "serde", serde(skip))]
 	pub align: usize,
+}
+
+/// Gives the types within a stored type name their current names, where documents stored them under names since changed.
+#[cfg(feature = "serde")]
+fn migrate_type_name<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Cow<'static, str>, D::Error> {
+	use serde::Deserialize;
+
+	const RENAMED: [(&str, &str); 1] = [("raster_types::raster_types::Raster<raster_types::raster_types::cpu::CPU>", "raster_types::raster_types::Image")];
+
+	let name = String::deserialize(deserializer)?;
+	Ok(Cow::Owned(RENAMED.iter().fold(name, |name, (old, new)| name.replace(old, new))))
 }
 
 impl std::hash::Hash for TypeDescriptor {
@@ -422,7 +434,6 @@ pub fn simplify_identifier_name(ty: &str) -> String {
 pub fn make_type_user_readable(ty: &str) -> String {
 	let ty = ty
 		.replace("Option<Arc<OwnedContextImpl>>", "Context")
-		.replace("Raster<CPU>", "Raster")
 		.replace("Raster<GPU>", "Raster")
 		.replace("DAffine2", "Transform")
 		.replace("Affine2", "Transform")

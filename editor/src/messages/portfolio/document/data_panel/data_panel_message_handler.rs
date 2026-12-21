@@ -18,10 +18,10 @@ use graphene_std::graphene_core::poll::FallbackTrigger;
 use graphene_std::list::{INTERNAL_ATTRIBUTE_PREFIX, Item, List, NodeIdPath};
 use graphene_std::math::float_noise::round_away_float_noise;
 use graphene_std::raster::{
-	AdjustmentChannel, CellularDistanceFunction, CellularReturnType, ChannelSource, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, MandelbrotExterior, MandelbrotFractal,
+	AdjustmentChannel, CellularDistanceFunction, CellularReturnType, ChannelSource, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, Image, MandelbrotExterior, MandelbrotFractal,
 	MandelbrotInterior, NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
 };
-use graphene_std::raster_types::{CPU, GPU, Raster};
+use graphene_std::raster_types::{GPU, Raster};
 use graphene_std::text::TextAlign;
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
@@ -398,7 +398,7 @@ macro_rules! inspectable_types {
 			List<Artboard>,
 			List<Graphic>,
 			List<Vector>,
-			List<Raster<CPU>>,
+			List<Image>,
 			List<Raster<GPU>>,
 			List<Color>,
 			List<Gradient>,
@@ -459,7 +459,7 @@ macro_rules! inspectable_types {
 			Item<Artboard>,
 			Item<Graphic>,
 			Item<Vector>,
-			Item<Raster<CPU>>,
+			Item<Image>,
 			Item<Raster<GPU>>,
 			Item<Color>,
 			Item<Gradient>,
@@ -912,7 +912,7 @@ impl TableItemLayout for Graphic {
 			Self::None(item) => item.identifier(),
 			Self::Graphic(item) => item.identifier(),
 			Self::Vector(item) => item.identifier(),
-			Self::RasterCPU(item) => item.identifier(),
+			Self::Image(item) => item.identifier(),
 			Self::RasterGPU(item) => item.identifier(),
 			Self::Color(item) => item.identifier(),
 			Self::Gradient(item) => item.identifier(),
@@ -921,7 +921,7 @@ impl TableItemLayout for Graphic {
 			Self::NoneList(list) => list.identifier(),
 			Self::GraphicList(list) => list.identifier(),
 			Self::VectorList(list) => list.identifier(),
-			Self::RasterCPUList(list) => list.identifier(),
+			Self::ImageList(list) => list.identifier(),
 			Self::RasterGPUList(list) => list.identifier(),
 			Self::ColorList(list) => list.identifier(),
 			Self::GradientList(list) => list.identifier(),
@@ -939,7 +939,7 @@ impl TableItemLayout for Graphic {
 			Self::None(item) => item.layout_with_breadcrumb(data),
 			Self::Graphic(item) => item.layout_with_breadcrumb(data),
 			Self::Vector(item) => item.layout_with_breadcrumb(data),
-			Self::RasterCPU(item) => item.layout_with_breadcrumb(data),
+			Self::Image(item) => item.layout_with_breadcrumb(data),
 			Self::RasterGPU(item) => item.layout_with_breadcrumb(data),
 			Self::Color(item) => item.layout_with_breadcrumb(data),
 			Self::Gradient(item) => item.layout_with_breadcrumb(data),
@@ -948,7 +948,7 @@ impl TableItemLayout for Graphic {
 			Self::NoneList(list) => list.layout_with_breadcrumb(data),
 			Self::GraphicList(list) => list.layout_with_breadcrumb(data),
 			Self::VectorList(list) => list.layout_with_breadcrumb(data),
-			Self::RasterCPUList(list) => list.layout_with_breadcrumb(data),
+			Self::ImageList(list) => list.layout_with_breadcrumb(data),
 			Self::RasterGPUList(list) => list.layout_with_breadcrumb(data),
 			Self::ColorList(list) => list.layout_with_breadcrumb(data),
 			Self::GradientList(list) => list.layout_with_breadcrumb(data),
@@ -998,12 +998,12 @@ impl TableItemLayout for BezPath {
 	}
 }
 
-impl TableItemLayout for Raster<CPU> {
+impl TableItemLayout for Image {
 	fn type_name() -> &'static str {
-		"Raster"
+		"Image"
 	}
 	fn identifier(&self) -> String {
-		format!("Raster ({} x {})", self.width, self.height)
+		format!("Image ({} x {})", self.width, self.height)
 	}
 	fn value_page(&self, _data: &mut LayoutData) -> Vec<LayoutGroup> {
 		let raster = self.data();
@@ -1439,7 +1439,7 @@ macro_rules! known_item_types {
 			List<Graphic>,
 			List<Vector>,
 			List<Path>,
-			List<Raster<CPU>>,
+			List<Image>,
 			List<Raster<GPU>>,
 			List<Color>,
 			List<Gradient>,
@@ -1462,7 +1462,7 @@ macro_rules! known_item_types {
 			Vector,
 			Path,
 			BezPath,
-			Raster<CPU>,
+			Image,
 			Raster<GPU>,
 			Graphic,
 			Artboard,
