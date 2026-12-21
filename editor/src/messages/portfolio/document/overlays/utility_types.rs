@@ -456,9 +456,9 @@ impl OverlayContext {
 	}
 
 	/// Fills a square dot about `size` pixels across at each position, all in one fill, with their edges on whole physical pixels so they stay crisp.
-	pub fn dots(&mut self, positions: &[DVec2], size: f64, color: Option<&str>) {
-		let (positions, color) = (positions.to_vec(), owned(color));
-		self.record(move |overlays| overlays.dots(&positions, size, color.as_deref()));
+	pub fn dots(&mut self, positions: &[DVec2], size: f64, color: &str) {
+		let (positions, color) = (positions.to_vec(), color.to_owned());
+		self.record(move |overlays| overlays.dots(&positions, size, &color));
 	}
 
 	pub fn circle(&mut self, position: DVec2, radius: f64, color_fill: Option<&str>, color_stroke: Option<&str>) {
@@ -723,7 +723,6 @@ impl OverlayContextInternal {
 	}
 
 	fn draw_triangle(&mut self, base: DVec2, direction: DVec2, size: f64, color_fill: Option<&str>, color_stroke: Option<&str>) {
-		let color_fill = color_fill.unwrap_or(COLOR_OVERLAY_WHITE);
 		let color_stroke = color_stroke.unwrap_or(COLOR_OVERLAY_BLUE);
 		let normal = direction.perp();
 		let top = base + direction * size;
@@ -738,7 +737,9 @@ impl OverlayContextInternal {
 		path.line_to(kurbo::Point::new(edge2.x, edge2.y));
 		path.close_path();
 
-		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &path);
+		if let Some(color_fill) = color_fill {
+			self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &path);
+		}
 
 		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(color_stroke), None, &path);
 	}
@@ -919,7 +920,7 @@ impl OverlayContextInternal {
 		let mid = edge_end.midpoint(edge_start);
 
 		for edge in [edge_dir, -edge_dir] {
-			self.draw_triangle(mid + edge * (3. + SKEW_TRIANGLE_OFFSET), edge, SKEW_TRIANGLE_SIZE, None, None);
+			self.draw_triangle(mid + edge * (3. + SKEW_TRIANGLE_OFFSET), edge, SKEW_TRIANGLE_SIZE, Some(COLOR_OVERLAY_WHITE), None);
 		}
 	}
 
@@ -949,7 +950,6 @@ impl OverlayContextInternal {
 
 	fn square(&mut self, position: DVec2, size: Option<f64>, color_fill: Option<&str>, color_stroke: Option<&str>) {
 		let size = size.unwrap_or(MANIPULATOR_GROUP_MARKER_SIZE);
-		let color_fill = color_fill.unwrap_or(COLOR_OVERLAY_WHITE);
 		let color_stroke = color_stroke.unwrap_or(COLOR_OVERLAY_BLUE);
 
 		let position = self.snap_to_physical_pixel_center(position);
@@ -958,14 +958,14 @@ impl OverlayContextInternal {
 		let transform = self.get_transform();
 		let rect = kurbo::Rect::new(corner.x, corner.y, corner.x + size, corner.y + size);
 
-		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &rect);
+		if let Some(color_fill) = color_fill {
+			self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &rect);
+		}
 
 		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(color_stroke), None, &rect);
 	}
 
-	fn dots(&mut self, positions: &[DVec2], size: f64, color: Option<&str>) {
-		let color_fill = color.unwrap_or(COLOR_OVERLAY_WHITE);
-
+	fn dots(&mut self, positions: &[DVec2], size: f64, color: &str) {
 		let mut path = BezPath::new();
 		for &position in positions {
 			let (corner, size) = self.physical_pixel_square(position, size);
@@ -974,18 +974,19 @@ impl OverlayContextInternal {
 		}
 
 		let transform = self.get_transform();
-		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &path);
+		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color), None, &path);
 	}
 
 	fn circle(&mut self, position: DVec2, radius: f64, color_fill: Option<&str>, color_stroke: Option<&str>) {
-		let color_fill = color_fill.unwrap_or(COLOR_OVERLAY_WHITE);
 		let color_stroke = color_stroke.unwrap_or(COLOR_OVERLAY_BLUE);
 		let position = self.snap_to_physical_pixel(position);
 
 		let transform = self.get_transform();
 		let circle = kurbo::Circle::new((position.x, position.y), radius);
 
-		self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &circle);
+		if let Some(color_fill) = color_fill {
+			self.scene.fill(peniko::Fill::NonZero, transform, Self::parse_color(color_fill), None, &circle);
+		}
 
 		self.scene.stroke(&kurbo::Stroke::new(1.), transform, Self::parse_color(color_stroke), None, &circle);
 	}
