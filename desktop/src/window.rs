@@ -196,11 +196,6 @@ impl Window {
 		self.winit_window.set_cursor_visible(true);
 	}
 
-	pub(crate) fn has_focus(&self) -> bool {
-		self.winit_window.has_focus()
-	}
-
-	/// Moves the pointer to a position in the window.
 	pub(crate) fn warp_pointer(&self, position: winit::dpi::PhysicalPosition<f64>) -> Result<PointerWarp, winit::error::RequestError> {
 		if self.winit_window.set_cursor_position(position.into()).is_ok() {
 			return Ok(PointerWarp::Moved);
@@ -226,6 +221,5 @@ impl Window {
 
 pub(crate) enum PointerWarp {
 	Moved,
-	/// Moves once `Window::end_pointer_warp` unlocks it, after a presented frame has committed the position.
 	Locked,
 }

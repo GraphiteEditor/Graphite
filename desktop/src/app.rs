@@ -24,7 +24,7 @@ use crate::preferences;
 use crate::render::{RenderError, RenderState};
 use crate::spawner::TokioSpawner;
 use crate::ui::{Acceleration, InputEvent, UiCommand, UiConfig, UiInstance};
-use crate::window::{PointerWarp, Window};
+use crate::window::Window;
 use crate::wrapper::messages::{DataTransfer, DesktopFrontendMessage, DesktopWrapperMessage, IngestAction};
 use crate::wrapper::{DesktopWrapper, FolderStore, MmapResourceStorage, WgpuContext, WgpuExecutor, serialize_frontend_messages};
 
@@ -37,7 +37,6 @@ pub(crate) struct App {
 	window_maximized: bool,
 	window_fullscreen: bool,
 	window_pending_drag: bool,
-	/// The presented frame count at which to unlock a pointer locked for Wayland to move it.
 	pointer_warp_unlock_frame: Option<u64>,
 	transfer_reads: TransferReads,
 	input_state: InputState,
@@ -335,6 +334,9 @@ impl App {
 			}
 			DesktopFrontendMessage::WindowUpdateDirectInput { enabled } => {
 				self.input_state.set_direct_input(enabled);
+				if !enabled {
+					self.release_pointer_warp();
+				}
 			}
 			DesktopFrontendMessage::WakeNodeRuntime => {
 				let _ = self.runtime_command_sender.send(RuntimeCommand::RequestQueued);
@@ -395,15 +397,8 @@ impl App {
 				}
 			}
 			DesktopFrontendMessage::PointerWrap { enabled } => {
-				self.input_state.set_pointer_wrap(enabled);
-
-				// A lock outliving the wrap would leave the pointer stuck
-				if !enabled
-					&& self.pointer_warp_unlock_frame.take().is_some()
-					&& let Some(window) = &self.window
-				{
-					window.end_pointer_warp();
-				}
+				self.release_pointer_warp();
+				self.input_state.pointer_wrap.reset(enabled);
 			}
 			DesktopFrontendMessage::WindowClose => {
 				self.app_event_scheduler.schedule(AppEvent::Exit);
@@ -578,7 +573,35 @@ impl App {
 			}
 		}
 	}
+
+	fn warp_pointer(&mut self, target: winit::dpi::PhysicalPosition<f64>) {
+		use crate::window::PointerWarp;
+
+		let (Some(window), Some(render)) = (&self.window, &self.render_state) else { return };
+		match window.warp_pointer(target) {
+			Ok(PointerWarp::Moved) => {}
+			Ok(PointerWarp::Locked) => {
+				// Wayland commits the hint on present. Allow another frame for off-thread presentation.
+				self.pointer_warp_unlock_frame = Some(render.presented_frames + 2);
+				window.request_redraw();
+			}
+			Err(e) => {
+				tracing::warn!("Failed to wrap the pointer: {e}");
+				self.input_state.pointer_wrap.stop();
+			}
+		}
+	}
+
+	fn release_pointer_warp(&mut self) {
+		if self.pointer_warp_unlock_frame.take().is_some()
+			&& let Some(window) = &self.window
+		{
+			window.end_pointer_warp();
+			self.input_state.pointer_wrap.settle();
+		}
+	}
 }
+
 impl ApplicationHandler for App {
 	fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
 		let window = Window::new(event_loop, self.app_event_scheduler.clone());
@@ -609,8 +632,7 @@ impl ApplicationHandler for App {
 			state: ElementState::Released,
 			button,
 			..
-		} = &event
-			&& button.clone().mouse_button() == Some(MouseButton::Left)
+		} = &event && button.clone().mouse_button() == Some(MouseButton::Left)
 			&& let Some(pointer_lock_position) = self.input_state.unlock_pointer()
 		{
 			if let Some(window) = &self.window {
@@ -621,39 +643,16 @@ impl ApplicationHandler for App {
 			));
 		}
 
-		// Wrap the pointer around the viewport
-		if let WindowEvent::PointerMoved { position, .. } = &event
-			&& let Some(window) = &self.window
-			&& let Some(target) = self.input_state.wrap_pointer(*position, window.has_focus())
-		{
-			match window.warp_pointer(target) {
-				Ok(PointerWarp::Moved) => {}
-				Ok(PointerWarp::Locked) => match &mut self.render_state {
-					Some(render_state) => {
-						// A presented frame commits the position hint, and one more covers drivers that present off-thread
-						self.pointer_warp_unlock_frame = Some(render_state.presented_frames() + 2);
-						render_state.request_present();
-						window.request_redraw();
-					}
-					None => {
-						window.end_pointer_warp();
-						self.input_state.stop_pointer_wrap();
-					}
-				},
-				Err(e) => {
-					tracing::warn!("Failed to wrap the pointer around the viewport: {e}");
-					self.input_state.stop_pointer_wrap();
-				}
-			}
-		}
-
-		self.input_state.process(
+		if let Some(target) = self.input_state.process(
 			&event,
 			|message| self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message))),
 			|input| self.ui.send(UiCommand::Input(input)),
-		);
+		) {
+			self.warp_pointer(target);
+		}
 
 		match event {
+			WindowEvent::Focused(false) | WindowEvent::Occluded(true) => self.release_pointer_warp(),
 			WindowEvent::CloseRequested => {
 				self.app_event_scheduler.schedule(AppEvent::Exit);
 			}
@@ -667,10 +666,11 @@ impl ApplicationHandler for App {
 				let Some(render_state) = &mut self.render_state else { return };
 				if let Some(window) = &self.window {
 					if !window.can_render() {
+						self.release_pointer_warp();
 						return;
 					}
 
-					match render_state.render(window) {
+					match render_state.render(window, self.pointer_warp_unlock_frame.is_some()) {
 						Ok(_) => {}
 						Err(RenderError::OutdatedUITextureError) => {
 							self.ui.send(UiCommand::Refresh);
@@ -683,12 +683,9 @@ impl ApplicationHandler for App {
 					let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
 
 					if let Some(unlock_frame) = self.pointer_warp_unlock_frame {
-						if render_state.presented_frames() >= unlock_frame {
-							window.end_pointer_warp();
-							self.input_state.settle_pointer_wrap();
-							self.pointer_warp_unlock_frame = None;
+						if render_state.presented_frames >= unlock_frame {
+							self.release_pointer_warp();
 						} else {
-							render_state.request_present();
 							window.request_redraw();
 						}
 					}
