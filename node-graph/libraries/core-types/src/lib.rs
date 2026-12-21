@@ -14,6 +14,7 @@ pub mod memo;
 pub mod misc;
 pub mod none;
 pub mod ops;
+pub mod path;
 pub mod poll;
 pub mod registry;
 pub mod runtime;

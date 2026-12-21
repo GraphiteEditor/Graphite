@@ -1,10 +1,11 @@
 use brush_types::Stroke;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::list::{AttributeValueDyn, Item, List, ListDyn, NodeIdPath};
+use core_types::path::{PathSegment, parse_path};
 use core_types::{ATTR_EDITOR_LAYER_PATH, ATTR_EDITOR_MERGED_LAYERS, ATTR_EFFECTS, ATTR_TRANSFORM, AnyHash, CacheHash, CloneVarArgs, Color, Context, Ctx, ExtractAll, Interrupt, OwnedContextImpl};
 use glam::{DAffine2, DVec2};
 use graphic_types::graphic::{Graphic, IntoGraphicList, is_lone_anonymous_leaf};
-use graphic_types::{Artboard, Effects, Generator, Vector};
+use graphic_types::{Appearance, Artboard, Coverage, Effects, Generator, Vector};
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use raster_kernels::value_effects;
@@ -742,39 +743,232 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 	Ok(content)
 }
 
-/// Reads a named attribute from every item of the input list, outputting the values as a new list of the chosen *Output Type*.
-#[node_macro::node(category("Value", "Attribute", 1, 1), keywords("Named Attribute", "Bind", "Get Attribute"), icon("NodeReadAttribute"), version(2))]
+#[derive(Debug, thiserror::Error)]
+pub enum ReadAttributeError {
+	#[error("\"{0}\" isn't a valid attribute path. Write a name like `weight`, or a path like `appearance[0].paint`")]
+	InvalidPath(String),
+}
+
+/// Reads an attribute from every item of the input list, outputting the values as a new list of the chosen *Output Type*. A path reads values nested inside attributes, like a fill's paint.
+#[node_macro::node(category("Value", "Attribute", 1, 1), keywords("Named Attribute", "Bind", "Get Attribute", "Query Attribute"), icon("NodeReadAttribute"), version(2))]
 fn read_attribute<T: Clone + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped, while an item storing a whole list adds all its items.
 	content: ListDyn,
-	/// The attribute name (key) to read.
+	/// The attribute name (key) to read, or a path to a value nested inside it, read from each item.
+	///
+	/// The path syntax is like the **Query JSON** node's: `.name` or `["name"]` reads an attribute, `[0]` (or `[-1]` from the end) steps into one item of the list or other content reached, and `[]` into all of them.
+	///
+	/// Examples:
+	/// `transform` reads each item's transform.
+	/// `appearance[0].paint` reads the paint of each item's first appearance pass, like a vector's fill color.
+	/// `appearance[].paint` reads the paints of all its passes.
 	#[constant]
 	name: Item<String>,
-	/// The type of value the attribute holds. Number also reads Integer attributes.
+	/// The type of value to read. Number also reads Integer attributes, and a value wrapped as a graphic or list reads as what it holds, like a fill paint as a Color.
 	#[implementations(f64, i64, bool, String, DVec2, DAffine2, Vector, Graphic, Image, Color, Gradient, Artboard)]
 	#[widget(ParsedWidgetOverride::Custom = "type_choice")]
 	#[name("Output Type")]
 	output_type: Item<T>,
-) -> List<T> {
+) -> Result<List<T>, ReadAttributeError> {
 	// The output type input is a type witness: its type selects the implementation, and its value is never read
 	let _ = output_type;
 
-	let name = name.into_element();
+	let path = name.into_element();
+	let segments = parse_path(path.trim()).ok_or_else(|| ReadAttributeError::InvalidPath(path.trim().to_string()))?;
+
 	let mut result = List::with_capacity(content.len());
 	for index in 0..content.len() {
-		if let Some(list) = content.attribute::<List<T>>(&name, index) {
-			result.extend(list.clone());
-		} else if let Some(value) = content.attribute::<T>(&name, index) {
-			result.push(Item::new_from_element(value.clone()));
-		} else if let Some(&integer) = content.attribute::<i64>(&name, index)
-			&& let Some(number) = (&(integer as f64) as &dyn Any).downcast_ref::<T>()
-		{
-			// An integer can also be read as a number
-			result.push(Item::new_from_element(number.clone()));
+		let mut places = vec![Place::Row(&content, index)];
+		for segment in &segments {
+			let mut next = Vec::new();
+			for place in places {
+				step(place, segment, &mut next);
+			}
+			places = next;
+		}
+
+		for place in places {
+			match place {
+				Place::Value(value) => collect(value, &mut result),
+				Place::Row(rows, row) => {
+					if let Some(element) = rows.element(row) {
+						collect(element, &mut result);
+					}
+				}
+			}
 		}
 	}
-	result
+	Ok(result)
+}
+
+/// Where an attribute path has reached: one row of some content, or a value read from an attribute.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+	Row(&'a dyn Rows, usize),
+	Value(&'a dyn Any),
+}
+
+/// Content made of rows, each carrying attributes and usually an element: a list, or a lone item as its only row.
+trait Rows {
+	fn len(&self) -> usize;
+	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any>;
+	fn element(&self, row: usize) -> Option<&dyn Any>;
+	/// Whether this is a lone item, whose attributes a path reads without first stepping into its row.
+	fn is_item(&self) -> bool {
+		false
+	}
+}
+
+impl<T: 'static> Rows for List<T> {
+	fn len(&self) -> usize {
+		List::len(self)
+	}
+
+	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any> {
+		self.attribute_any(key, row)
+	}
+
+	fn element(&self, row: usize) -> Option<&dyn Any> {
+		List::element(self, row).map(|element| element as &dyn Any)
+	}
+}
+
+impl<T: 'static> Rows for Item<T> {
+	fn len(&self) -> usize {
+		1
+	}
+
+	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any> {
+		(row == 0).then(|| self.attributes().get_any(key)).flatten()
+	}
+
+	fn element(&self, row: usize) -> Option<&dyn Any> {
+		(row == 0).then_some(Item::element(self) as &dyn Any)
+	}
+
+	fn is_item(&self) -> bool {
+		true
+	}
+}
+
+impl Rows for ListDyn {
+	fn len(&self) -> usize {
+		ListDyn::len(self)
+	}
+
+	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any> {
+		self.attribute_any(key, row)
+	}
+
+	fn element(&self, _: usize) -> Option<&dyn Any> {
+		None
+	}
+}
+
+/// The rows of a value a path can step into: a list or item of a type attributes hold, a graphic's content, or an appearance's passes.
+fn as_rows(value: &dyn Any) -> Option<&dyn Rows> {
+	if let Some(appearance) = value.downcast_ref::<Appearance>() {
+		return Some(&appearance.0);
+	}
+	if let Some(graphic) = value.downcast_ref::<Graphic>() {
+		return Some(graphic_rows(graphic));
+	}
+
+	macro_rules! lists_and_items {
+		($($element:ty),*) => {$(
+			if let Some(list) = value.downcast_ref::<List<$element>>() {
+				return Some(list);
+			}
+			if let Some(item) = value.downcast_ref::<Item<$element>>() {
+				return Some(item);
+			}
+		)*};
+	}
+	lists_and_items!(
+		Graphic, Vector, Image, Brushwork, Color, Gradient, Generator, Artboard, String, f64, i64, bool, DVec2, DAffine2, Coverage
+	);
+
+	None
+}
+
+fn graphic_rows(graphic: &Graphic) -> &dyn Rows {
+	match graphic {
+		Graphic::None(item) => item,
+		Graphic::Graphic(item) => &**item,
+		Graphic::Vector(item) => &**item,
+		Graphic::Image(item) => &**item,
+		Graphic::Brushwork(item) => item,
+		Graphic::Color(item) => item,
+		Graphic::Gradient(item) => item,
+		Graphic::Generator(item) => item,
+		Graphic::Text(item) => item,
+		Graphic::NoneList(list) => list,
+		Graphic::GraphicList(list) => list,
+		Graphic::VectorList(list) => list,
+		Graphic::ImageList(list) => list,
+		Graphic::BrushworkList(list) => list,
+		Graphic::ColorList(list) => list,
+		Graphic::GradientList(list) => list,
+		Graphic::GeneratorList(list) => list,
+		Graphic::TextList(list) => list,
+		Graphic::StrokeList(list) => list,
+	}
+}
+
+/// Follows one path segment from `place`, adding where it leads to `next`.
+fn step<'a>(place: Place<'a>, segment: &PathSegment, next: &mut Vec<Place<'a>>) {
+	if let PathSegment::Key(key) = segment {
+		let (rows, row) = match place {
+			Place::Row(rows, row) => (rows, row),
+			Place::Value(value) => match as_rows(value) {
+				Some(rows) if rows.is_item() => (rows, 0),
+				_ => return,
+			},
+		};
+		next.extend(rows.attribute(key, row).map(Place::Value));
+		return;
+	}
+
+	// Indexing steps into the content of a row's element or of a value
+	let content = match place {
+		Place::Row(rows, row) => rows.element(row),
+		Place::Value(value) => Some(value),
+	};
+	let Some(rows) = content.and_then(as_rows) else { return };
+
+	match *segment {
+		PathSegment::Index(index) => {
+			let len = rows.len() as i64;
+			let index = if index < 0 { len + i64::from(index) } else { i64::from(index) };
+			if (0..len).contains(&index) {
+				next.push(Place::Row(rows, index as usize));
+			}
+		}
+		_ => next.extend((0..rows.len()).map(|row| Place::Row(rows, row))),
+	}
+}
+
+/// Adds `value` to `result` if it is of the output type, or each value it holds that is, keeping a whole list's items with their attributes.
+fn collect<T: Clone + 'static>(value: &dyn Any, result: &mut List<T>) {
+	if let Some(value) = value.downcast_ref::<T>() {
+		result.push(Item::new_from_element(value.clone()));
+	} else if let Some(item) = value.downcast_ref::<Item<T>>() {
+		result.push(item.clone());
+	} else if let Some(list) = value.downcast_ref::<List<T>>() {
+		result.extend(list.clone());
+	} else if let Some(&integer) = value.downcast_ref::<i64>()
+		&& let Some(number) = (&(integer as f64) as &dyn Any).downcast_ref::<T>()
+	{
+		// An integer can also be read as a number
+		result.push(Item::new_from_element(number.clone()));
+	} else if let Some(rows) = as_rows(value) {
+		for row in 0..rows.len() {
+			if let Some(element) = rows.element(row) {
+				collect(element, result);
+			}
+		}
+	}
 }
 
 /// Joins two lists of the same type, extending the base list with the items from the new list.
@@ -1196,7 +1390,7 @@ mod test {
 			.collect();
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("shapes", shapes).into();
 
-		let read = read_attribute((), content.into(), Item::new_from_element("shapes".to_string()), Item::new_from_element(Vector::default()));
+		let read = read_attribute((), content.into(), Item::new_from_element("shapes".to_string()), Item::new_from_element(Vector::default())).unwrap();
 
 		assert_eq!(read.len(), 2);
 		assert_eq!(read.attribute::<DAffine2>(ATTR_TRANSFORM, 0), Some(&placement));
@@ -1206,7 +1400,7 @@ mod test {
 	fn reads_a_lone_gradient_attribute() {
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("ramp", Gradient::default()).into();
 
-		let read = read_attribute((), content.into(), Item::new_from_element("ramp".to_string()), Item::new_from_element(Gradient::default()));
+		let read = read_attribute((), content.into(), Item::new_from_element("ramp".to_string()), Item::new_from_element(Gradient::default())).unwrap();
 
 		assert_eq!(read.len(), 1);
 	}
@@ -1215,18 +1409,35 @@ mod test {
 	fn reads_every_item_of_a_stored_list() {
 		let words = list_of(["a".to_string(), "b".to_string()]);
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("words", words).into();
-		let read = read_attribute((), content.into(), Item::new_from_element("words".to_string()), Item::new_from_element(String::new()));
+		let read = read_attribute((), content.into(), Item::new_from_element("words".to_string()), Item::new_from_element(String::new())).unwrap();
 		assert_eq!(elements(&read), ["a", "b"]);
 
 		let weights = list_of([1., 3.]);
 		let content: List<f64> = Item::new_from_element(0.).with_attribute("weights", weights).into();
-		let read = read_attribute((), content.into(), Item::new_from_element("weights".to_string()), Item::new_from_element(0.));
+		let read = read_attribute((), content.into(), Item::new_from_element("weights".to_string()), Item::new_from_element(0.)).unwrap();
 		assert_eq!(elements(&read), [1., 3.]);
 	}
 
 	#[test]
+	fn reads_a_paint_nested_in_the_appearance_by_path() {
+		let square = vector_types::kurbo::Shape::to_path(&vector_types::kurbo::Rect::new(0., 0., 2., 2.), 0.1);
+		let mut vector = Vector::item_from_bezpath(&square);
+		graphic_types::stamp_coverage(&mut vector, Coverage::new_fill(), Graphic::from(Color::RED), graphic_types::CoverPlacement::Above);
+		let outline = vector_types::vector::style::Stroke::new(1.);
+		graphic_types::stamp_coverage(&mut vector, Coverage::new_stroke(&outline), Graphic::from(Color::BLUE), graphic_types::CoverPlacement::Above);
+		let content: List<Vector> = vector.into();
+
+		let read = |path: &str| read_attribute((), content.clone().into(), Item::new_from_element(path.to_string()), Item::new_from_element(Color::BLACK));
+		assert_eq!(elements(&read("appearance[0].paint").unwrap()), [Color::RED]);
+		assert_eq!(elements(&read(".appearance[-1][\"paint\"]").unwrap()), [Color::BLUE]);
+		assert_eq!(elements(&read("appearance[].paint").unwrap()), [Color::RED, Color::BLUE]);
+		assert!(read("appearance[2].paint").unwrap().is_empty());
+		assert!(read("appearance[0..").is_err());
+	}
+
+	#[test]
 	fn reads_integer_attributes_as_numbers_and_skips_other_types() {
-		let read_number = |weight: Item<f64>| read_attribute((), List::<f64>::from(weight).into(), Item::new_from_element("weight".to_string()), Item::new_from_element(0.));
+		let read_number = |weight: Item<f64>| read_attribute((), List::<f64>::from(weight).into(), Item::new_from_element("weight".to_string()), Item::new_from_element(0.)).unwrap();
 
 		assert_eq!(elements(&read_number(Item::new_from_element(0.).with_attribute("weight", 2_i64))), [2.]);
 		assert!(read_number(Item::new_from_element(0.).with_attribute("weight", true)).is_empty());
