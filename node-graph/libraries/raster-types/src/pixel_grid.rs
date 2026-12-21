@@ -52,7 +52,7 @@ mod base64_serde {
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[derive(Clone, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Image<P: Pixel> {
+pub struct PixelGrid<P: Pixel> {
 	pub width: u32,
 	pub height: u32,
 	#[cfg_attr(feature = "serde", serde(serialize_with = "base64_serde::as_base64", deserialize_with = "base64_serde::from_base64"))]
@@ -61,7 +61,7 @@ pub struct Image<P: Pixel> {
 	// TODO: Currently it is always anchored at the top left corner at (0, 0). The bottom right corner of the new origin field would correspond to (1, 1).
 }
 
-impl<P: Pixel + PartialEq> PartialEq for Image<P> {
+impl<P: Pixel + PartialEq> PartialEq for PixelGrid<P> {
 	fn eq(&self, other: &Self) -> bool {
 		self.width == other.width && self.height == other.height && self.data == other.data
 	}
@@ -78,10 +78,10 @@ impl core_types::CacheHash for TransformImage {
 	}
 }
 
-impl<P: Pixel + std::fmt::Debug> std::fmt::Debug for Image<P> {
+impl<P: Pixel + std::fmt::Debug> std::fmt::Debug for PixelGrid<P> {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		let length = self.data.len();
-		f.debug_struct("Image")
+		f.debug_struct("PixelGrid")
 			.field("width", &self.width)
 			.field("height", &self.height)
 			.field("data", if length < 100 { &self.data } else { &length })
@@ -89,15 +89,15 @@ impl<P: Pixel + std::fmt::Debug> std::fmt::Debug for Image<P> {
 	}
 }
 
-unsafe impl<P> StaticType for Image<P>
+unsafe impl<P> StaticType for PixelGrid<P>
 where
 	P: dyn_any::StaticTypeSized + Pixel,
 	P::Static: Pixel,
 {
-	type Static = Image<P::Static>;
+	type Static = PixelGrid<P::Static>;
 }
 
-impl<P: Copy + Pixel> Bitmap for Image<P> {
+impl<P: Copy + Pixel> Bitmap for PixelGrid<P> {
 	type Pixel = P;
 	#[inline(always)]
 	fn get_pixel(&self, x: u32, y: u32) -> Option<P> {
@@ -113,13 +113,13 @@ impl<P: Copy + Pixel> Bitmap for Image<P> {
 	}
 }
 
-impl<P: Copy + Pixel> BitmapMut for Image<P> {
+impl<P: Copy + Pixel> BitmapMut for PixelGrid<P> {
 	fn get_pixel_mut(&mut self, x: u32, y: u32) -> Option<&mut P> {
 		self.data.get_mut((x + y * self.width) as usize)
 	}
 }
 
-impl<P: core_types::CacheHash + Pixel> core_types::CacheHash for Image<P> {
+impl<P: core_types::CacheHash + Pixel> core_types::CacheHash for PixelGrid<P> {
 	fn cache_hash<H: ::core::hash::Hasher>(&self, state: &mut H) {
 		core_types::CacheHash::cache_hash(&self.width, state);
 		core_types::CacheHash::cache_hash(&self.height, state);
@@ -135,7 +135,7 @@ pub enum ImageError {
 	Undecodable(#[source] ::image::ImageError),
 }
 
-impl<P: Pixel> Image<P> {
+impl<P: Pixel> PixelGrid<P> {
 	pub fn new(width: u32, height: u32, color: P) -> Self {
 		Self {
 			width,
@@ -157,7 +157,7 @@ impl<P: Pixel> Image<P> {
 	}
 }
 
-impl Image<Color> {
+impl PixelGrid<Color> {
 	/// The color at a point in pixel coordinates, interpolating the four nearest pixel centers by their alpha.
 	/// Like the renderer draws images, it's transparent outside the image and takes the edge pixels' colors out to its edges.
 	pub fn sample_bilinear(&self, point: DVec2) -> Color {
@@ -191,7 +191,7 @@ impl Image<Color> {
 		}
 	}
 
-	/// Generate Image from some frontend image data (the canvas pixels as u8s in a flat array)
+	/// Reads frontend image data, the canvas pixels as a flat array of RGBA bytes.
 	pub fn from_image_data(image_data: &[u8], width: u32, height: u32) -> Self {
 		let data = image_data
 			.as_chunks::<4>()
@@ -199,7 +199,7 @@ impl Image<Color> {
 			.iter()
 			.map(|&[red, green, blue, alpha]| SRGBA8::new(red, green, blue, alpha).into())
 			.collect();
-		Image { width, height, data }
+		PixelGrid { width, height, data }
 	}
 
 	/// Decodes an image file of any supported format, or gives the reason it can't be.
@@ -217,7 +217,7 @@ impl Image<Color> {
 				.map(|&[red, green, blue, alpha]| SRGBA8::new(red, green, blue, alpha).into())
 				.collect();
 
-			return Ok(Image {
+			return Ok(PixelGrid {
 				width: image.width(),
 				height: image.height(),
 				data,
@@ -247,14 +247,14 @@ impl Image<Color> {
 			})
 			.collect();
 
-		Ok(Image {
+		Ok(PixelGrid {
 			width: image.width(),
 			height: image.height(),
 			data,
 		})
 	}
 
-	/// The pixel size of an image file, if it decodes in full as [`Image::from_encoded`] needs it to.
+	/// The pixel size of an image file, if it decodes in full as [`Self::from_encoded`] needs it to.
 	pub fn encoded_size(data: &[u8]) -> Option<(u32, u32)> {
 		decode(data).ok().map(|image| (image.width(), image.height()))
 	}
@@ -292,7 +292,7 @@ impl Image<Color> {
 			}
 		}
 
-		Cow::Owned(Image { width, height, data })
+		Cow::Owned(PixelGrid { width, height, data })
 	}
 
 	pub fn to_png(&self) -> Vec<u8> {
@@ -320,14 +320,14 @@ fn decode(data: &[u8]) -> Result<::image::DynamicImage, ImageError> {
 }
 
 use super::*;
-impl<P: Alpha + RGB> Image<P>
+impl<P: Alpha + RGB> PixelGrid<P>
 where
 	P::ColorChannel: Linear,
 	<P as Alpha>::AlphaChannel: Linear,
 {
 	/// Flattens each channel cast to a u8
 	pub fn to_flat_u8(&self) -> (Vec<u8>, u32, u32) {
-		let Image { width, height, data, .. } = self;
+		let PixelGrid { width, height, data, .. } = self;
 		assert_eq!(data.len(), *width as usize * *height as usize);
 
 		// Cache the last sRGB value we computed, speeds up fills.
@@ -373,7 +373,7 @@ where
 	}
 }
 
-impl<P: Pixel> IntoIterator for Image<P> {
+impl<P: Pixel> IntoIterator for PixelGrid<P> {
 	type Item = P;
 	type IntoIter = std::vec::IntoIter<P>;
 	fn into_iter(self) -> Self::IntoIter {
@@ -381,7 +381,7 @@ impl<P: Pixel> IntoIterator for Image<P> {
 	}
 }
 
-impl<P: std::fmt::Debug + Copy + Pixel> Sample for Image<P> {
+impl<P: std::fmt::Debug + Copy + Pixel> Sample for PixelGrid<P> {
 	type Pixel = P;
 
 	// TODO: Improve sampling logic
@@ -395,7 +395,7 @@ impl<P: std::fmt::Debug + Copy + Pixel> Sample for Image<P> {
 	}
 }
 
-impl<P: Copy + Pixel> Image<P> {
+impl<P: Copy + Pixel> PixelGrid<P> {
 	pub fn get_mut(&mut self, x: usize, y: usize) -> &mut P {
 		&mut self.data[y * (self.width as usize) + x]
 	}
@@ -409,8 +409,8 @@ impl<P: Copy + Pixel> Image<P> {
 	}
 }
 
-impl<P: Pixel> AsRef<Image<P>> for Image<P> {
-	fn as_ref(&self) -> &Image<P> {
+impl<P: Pixel> AsRef<PixelGrid<P>> for PixelGrid<P> {
+	fn as_ref(&self) -> &PixelGrid<P> {
 		self
 	}
 }
@@ -421,7 +421,7 @@ mod test {
 	fn test_image_serialization_roundtrip() {
 		use super::*;
 		use crate::Color;
-		let image = Image {
+		let image = PixelGrid {
 			width: 2,
 			height: 2,
 			data: vec![Color::WHITE, Color::BLACK, Color::RED, Color::GREEN],
@@ -429,7 +429,7 @@ mod test {
 
 		let serialized = serde_json::to_string(&image).unwrap();
 		println!("{serialized}");
-		let deserialized: Image<Color> = serde_json::from_str(&serialized).unwrap();
+		let deserialized: PixelGrid<Color> = serde_json::from_str(&serialized).unwrap();
 		println!("{deserialized:?}");
 
 		assert_eq!(image, deserialized);
@@ -440,7 +440,7 @@ mod test {
 		use super::*;
 		let bytes = [255, 0, 0, 128, 0, 255, 0, 1, 255, 255, 255, 41, 10, 20, 30, 255];
 
-		let image = Image::from_image_data(&bytes, 4, 1);
+		let image = PixelGrid::from_image_data(&bytes, 4, 1);
 
 		assert_eq!(image.to_flat_u8().0, bytes);
 	}
@@ -457,19 +457,19 @@ mod test {
 			let mut encoded = Vec::new();
 			pixels.write_to(&mut std::io::Cursor::new(&mut encoded), format).unwrap();
 
-			let image = Image::from_encoded(&encoded).unwrap_or_else(|error| panic!("{format:?} should decode: {error}"));
-			assert_eq!(Image::encoded_size(&encoded), Some((2, 1)), "{format:?}");
+			let image = PixelGrid::from_encoded(&encoded).unwrap_or_else(|error| panic!("{format:?} should decode: {error}"));
+			assert_eq!(PixelGrid::encoded_size(&encoded), Some((2, 1)), "{format:?}");
 			assert_eq!(image.to_flat_u8().0, pixels.as_raw().as_slice(), "{format:?}");
 		}
 
-		assert!(Image::from_encoded(b"not an image").is_err());
+		assert!(PixelGrid::from_encoded(b"not an image").is_err());
 	}
 
 	#[test]
 	fn a_file_that_does_not_decode_gives_its_reason() {
 		use super::*;
 
-		assert!(matches!(Image::from_encoded(b"not an image"), Err(ImageError::Undecodable(_))));
+		assert!(matches!(PixelGrid::from_encoded(b"not an image"), Err(ImageError::Undecodable(_))));
 
 		// A BMP header for a 32-bit image of 30000×30000 pixels, which is far beyond the decoder's memory limit
 		let mut file = b"BM".to_vec();
@@ -478,7 +478,7 @@ mod test {
 		}
 		file.extend([1, 0, 32, 0]);
 		file.extend([0; 24]);
-		let error = Image::from_encoded(&file).unwrap_err();
+		let error = PixelGrid::from_encoded(&file).unwrap_err();
 		assert!(matches!(error, ImageError::TooLarge { width: 30000, height: 30000 }), "{error:?}");
 	}
 
@@ -486,8 +486,8 @@ mod test {
 	fn an_image_too_large_for_its_pixel_indices_is_not_made() {
 		use super::*;
 
-		assert!(matches!(Image::try_new(65536, 65536, Color::BLACK), Err(ImageError::TooLarge { width: 65536, height: 65536 })));
-		assert_eq!(Image::try_new(3, 2, Color::BLACK).unwrap().data, vec![Color::BLACK; 6]);
+		assert!(matches!(PixelGrid::try_new(65536, 65536, Color::BLACK), Err(ImageError::TooLarge { width: 65536, height: 65536 })));
+		assert_eq!(PixelGrid::try_new(3, 2, Color::BLACK).unwrap().data, vec![Color::BLACK; 6]);
 	}
 
 	#[test]
@@ -497,7 +497,7 @@ mod test {
 		// An opaque red and a transparent green beside it average to red at half alpha, with no green showing through
 		let red = Color::from_rgbaf32_unchecked(1., 0., 0., 1.);
 		let clear_green = Color::from_rgbaf32_unchecked(0., 1., 0., 0.);
-		let image = Image {
+		let image = PixelGrid {
 			width: 3,
 			height: 1,
 			data: vec![red, clear_green, red],
@@ -522,7 +522,7 @@ mod test {
 			.write_to(&mut std::io::Cursor::new(&mut encoded), ::image::ImageFormat::Png)
 			.unwrap();
 
-		let image = Image::from_encoded(&encoded).unwrap();
+		let image = PixelGrid::from_encoded(&encoded).unwrap();
 		for (value, color) in image.data.iter().enumerate() {
 			let expected = Color::from_gamma_srgb_channels(value as f32 / 255., value as f32 / 255., value as f32 / 255., (255 - value) as f32 / 255.);
 			assert!((color.r() - expected.r()).abs() < 1e-6 && (color.a() - expected.a()).abs() < 1e-6, "value {value}");
@@ -546,7 +546,7 @@ mod test {
 		file.extend([0, 255, 0, 0]);
 
 		assert!(::image::load_from_memory_with_format(&file, ::image::ImageFormat::Tga).is_ok());
-		assert!(Image::from_encoded(&file).is_err());
+		assert!(PixelGrid::from_encoded(&file).is_err());
 	}
 
 	#[test]
@@ -556,7 +556,7 @@ mod test {
 		let exr = |image: ::image::DynamicImage| {
 			let mut encoded = Vec::new();
 			image.write_to(&mut std::io::Cursor::new(&mut encoded), ::image::ImageFormat::OpenExr).unwrap();
-			Image::from_encoded(&encoded).unwrap().data[0]
+			PixelGrid::from_encoded(&encoded).unwrap().data[0]
 		};
 
 		// Not decoded as gamma, light brighter than white clipped, and a sample that is not a number zeroed

@@ -1,7 +1,7 @@
 use crate::{CompleteRenderError, DownloadError, VelloSceneBuilder, WgpuExecutor};
 use core_types::transform::Footprint;
 use glam::{DAffine2, UVec2};
-use raster_types::{Raster, Texture};
+use raster_types::{Brushwork, Texture};
 use rendering::CanvasImage;
 use rendering::deferred_image::{DeferredImage, DeferredImagePlacement, EffectMap, EffectMapPlacement, MAX_DEFERRED_IMAGE_PIXELS, substitute_deferred_image, substitute_effect_map};
 
@@ -144,7 +144,7 @@ impl WgpuExecutor {
 	async fn resolve_effect_maps(&self, svg: &mut String, maps: Vec<(EffectMapPlacement, Texture)>) -> Result<(), SvgPlaceholderError> {
 		let mut failure = None;
 		for (placement, texture) in maps {
-			match self.try_download(Raster::new_gpu(texture)).await {
+			match self.try_download(Brushwork::new(texture)).await {
 				Ok(map) => substitute_effect_map(svg, &placement, &map),
 				Err(error) => record_failure(&mut failure, SvgPlaceholderError::MapDownload(error)),
 			}
@@ -163,7 +163,7 @@ impl WgpuExecutor {
 	pub async fn resolve_deferred_svg_images(&self, svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, images: Vec<(DeferredImagePlacement, Texture)>) -> Result<(), SvgPlaceholderError> {
 		let mut failure = None;
 		for (placement, texture) in images {
-			match self.try_download(Raster::new_gpu(texture)).await {
+			match self.try_download(Brushwork::new(texture)).await {
 				Ok(image) => substitute_deferred_image(svg, image_data, &placement, &image),
 				Err(error) => record_failure(&mut failure, SvgPlaceholderError::ImageDownload(error)),
 			}

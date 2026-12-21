@@ -34,7 +34,7 @@ use graphic_types::effects::{EffectCapture, GlowFill, effect_space, spans_along_
 use graphic_types::filters::is_random_field_filter;
 use graphic_types::generator::{ChannelsSettings, GeneratorPattern};
 use graphic_types::masks::{MaskMode, masked_radius_blur_levels};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::{Brushwork, Image};
 use graphic_types::resampling::{EffectFrame, frame_of_bounds};
 use graphic_types::vector_types::gradient::{Gradient, GradientForm};
 use graphic_types::vector_types::gradient_apollonian::{AxisCircle, CrossingSelection, GradientApollonian};
@@ -1091,8 +1091,8 @@ fn nested_effects_reach(graphic: &Graphic, transform: DAffine2, counts: fn(&Effe
 		Graphic::None(_) | Graphic::NoneList(_) | Graphic::StrokeList(_) => DVec2::ZERO,
 		Graphic::Graphic(item) => group_reach(item.element(), item.attribute(ATTR_EFFECTS), transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM)),
 		Graphic::Vector(item) => leaf_reach(placed(item)),
-		Graphic::RasterCPU(item) => leaf_reach(placed(item)),
-		Graphic::RasterGPU(item) => leaf_reach(placed(item)),
+		Graphic::Image(item) => leaf_reach(placed(item)),
+		Graphic::Brushwork(item) => leaf_reach(placed(item)),
 		Graphic::Color(item) => leaf_reach(placed(item)),
 		Graphic::Gradient(item) => leaf_reach(placed(item)),
 		Graphic::Generator(item) => leaf_reach(placed(item)),
@@ -1104,8 +1104,8 @@ fn nested_effects_reach(graphic: &Graphic, transform: DAffine2, counts: fn(&Effe
 			})
 			.fold(DVec2::ZERO, DVec2::max),
 		Graphic::VectorList(list) => leaves_reach(list, leaf_reach),
-		Graphic::RasterCPUList(list) => leaves_reach(list, leaf_reach),
-		Graphic::RasterGPUList(list) => leaves_reach(list, leaf_reach),
+		Graphic::ImageList(list) => leaves_reach(list, leaf_reach),
+		Graphic::BrushworkList(list) => leaves_reach(list, leaf_reach),
 		Graphic::ColorList(list) => leaves_reach(list, leaf_reach),
 		Graphic::GradientList(list) => leaves_reach(list, leaf_reach),
 		Graphic::GeneratorList(list) => leaves_reach(list, leaf_reach),
@@ -1204,16 +1204,16 @@ fn nested_effects_read_backdrop(graphic: &Graphic) -> bool {
 		Graphic::None(_) | Graphic::NoneList(_) | Graphic::StrokeList(_) => false,
 		Graphic::Graphic(item) => item_reads(item) || nested_effects_read_backdrop(item.element()),
 		Graphic::Vector(item) => item_reads(item),
-		Graphic::RasterCPU(item) => item_reads(item),
-		Graphic::RasterGPU(item) => item_reads(item),
+		Graphic::Image(item) => item_reads(item),
+		Graphic::Brushwork(item) => item_reads(item),
 		Graphic::Color(item) => item_reads(item),
 		Graphic::Gradient(item) => item_reads(item),
 		Graphic::Generator(item) => item_reads(item),
 		Graphic::Text(item) => item_reads(item),
 		Graphic::GraphicList(list) => list_reads(list, nested_effects_read_backdrop),
 		Graphic::VectorList(list) => list_reads(list, |_| false),
-		Graphic::RasterCPUList(list) => list_reads(list, |_| false),
-		Graphic::RasterGPUList(list) => list_reads(list, |_| false),
+		Graphic::ImageList(list) => list_reads(list, |_| false),
+		Graphic::BrushworkList(list) => list_reads(list, |_| false),
 		Graphic::ColorList(list) => list_reads(list, |_| false),
 		Graphic::GradientList(list) => list_reads(list, |_| false),
 		Graphic::GeneratorList(list) => list_reads(list, |_| false),
@@ -1728,8 +1728,8 @@ fn without_fill(graphic: &mut Graphic) {
 	match graphic {
 		Graphic::Graphic(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Vector(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
-		Graphic::RasterCPU(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
-		Graphic::RasterGPU(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
+		Graphic::Image(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
+		Graphic::Brushwork(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Color(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Gradient(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Generator(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
@@ -3863,16 +3863,16 @@ fn content_image(graphic: &Graphic) -> Option<Graphic> {
 		Graphic::None(_) | Graphic::NoneList(_) | Graphic::StrokeList(_) => None,
 		Graphic::Graphic(item) => reduced_item(item, content_image).map(|item| Graphic::Graphic(Box::new(item))),
 		Graphic::Vector(item) => reduced_item(item, none).map(|item| Graphic::Vector(Box::new(item))),
-		Graphic::RasterCPU(item) => reduced_item(item, none).map(|item| Graphic::RasterCPU(Box::new(item))),
-		Graphic::RasterGPU(item) => reduced_item(item, none).map(Graphic::RasterGPU),
+		Graphic::Image(item) => reduced_item(item, none).map(|item| Graphic::Image(Box::new(item))),
+		Graphic::Brushwork(item) => reduced_item(item, none).map(Graphic::Brushwork),
 		Graphic::Color(item) => reduced_item(item, none).map(Graphic::Color),
 		Graphic::Gradient(item) => reduced_item(item, none).map(Graphic::Gradient),
 		Graphic::Generator(item) => reduced_item(item, none).map(Graphic::Generator),
 		Graphic::Text(item) => reduced_item(item, none).map(Graphic::Text),
 		Graphic::GraphicList(list) => reduced_list(list, content_image).map(Graphic::GraphicList),
 		Graphic::VectorList(list) => reduced_list(list, none).map(Graphic::VectorList),
-		Graphic::RasterCPUList(list) => reduced_list(list, none).map(Graphic::RasterCPUList),
-		Graphic::RasterGPUList(list) => reduced_list(list, none).map(Graphic::RasterGPUList),
+		Graphic::ImageList(list) => reduced_list(list, none).map(Graphic::ImageList),
+		Graphic::BrushworkList(list) => reduced_list(list, none).map(Graphic::BrushworkList),
 		Graphic::ColorList(list) => reduced_list(list, none).map(Graphic::ColorList),
 		Graphic::GradientList(list) => reduced_list(list, none).map(Graphic::GradientList),
 		Graphic::GeneratorList(list) => reduced_list(list, none).map(Graphic::GeneratorList),
@@ -4366,7 +4366,7 @@ impl Render for Graphic {
 		// A lone item is recorded for images of what lies beneath content drawn after it, as a list records its own items
 		let lone_item = matches!(
 			self,
-			Graphic::Graphic(_) | Graphic::Vector(_) | Graphic::RasterCPU(_) | Graphic::RasterGPU(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) | Graphic::Text(_)
+			Graphic::Graphic(_) | Graphic::Vector(_) | Graphic::Image(_) | Graphic::Brushwork(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) | Graphic::Text(_)
 		);
 		let record = if lone_item { render.record_drawn(|| self.clone(), render.transform, render_params) } else { None };
 
@@ -4374,16 +4374,16 @@ impl Render for Graphic {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
 			Graphic::Graphic(item) => render_graphic_item_svg(ItemRef::Item(item), false, &mut None, render, render_params),
 			Graphic::Vector(item) => render_vector_item_svg(ItemRef::Item(item), false, &mut None, render, render_params),
-			Graphic::RasterCPU(item) => render_raster_cpu_item_svg(ItemRef::Item(item), render, render_params),
-			Graphic::RasterGPU(item) => render_raster_gpu_item_svg(ItemRef::Item(item), render, render_params),
+			Graphic::Image(item) => render_image_item_svg(ItemRef::Item(item), render, render_params),
+			Graphic::Brushwork(item) => render_raster_gpu_item_svg(ItemRef::Item(item), render, render_params),
 			Graphic::Color(item) => render_color_item_svg(ItemRef::Item(item), render, render_params),
 			Graphic::Gradient(item) => render_gradient_item_svg(ItemRef::Item(item), render, render_params),
 			Graphic::Generator(item) => render_generator_item_svg(ItemRef::Item(item), render, render_params),
 			Graphic::Text(item) => render_text_item_svg(ItemRef::Item(item), render, render_params),
 			Graphic::GraphicList(list) => list.render_svg(render, render_params),
 			Graphic::VectorList(list) => list.render_svg(render, render_params),
-			Graphic::RasterCPUList(list) => list.render_svg(render, render_params),
-			Graphic::RasterGPUList(list) => list.render_svg(render, render_params),
+			Graphic::ImageList(list) => list.render_svg(render, render_params),
+			Graphic::BrushworkList(list) => list.render_svg(render, render_params),
 			Graphic::ColorList(list) => list.render_svg(render, render_params),
 			Graphic::GradientList(list) => list.render_svg(render, render_params),
 			Graphic::GeneratorList(list) => list.render_svg(render, render_params),
@@ -4406,16 +4406,16 @@ impl Render for Graphic {
 				};
 				render_vector_item_to_vello(ItemRef::Item(item), false, &mut None, scene, transform, render_params, &paint_render_params);
 			}
-			Graphic::RasterCPU(item) => render_raster_cpu_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
-			Graphic::RasterGPU(item) => render_raster_gpu_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
+			Graphic::Image(item) => render_image_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
+			Graphic::Brushwork(item) => render_raster_gpu_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
 			Graphic::Color(item) => render_color_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
 			Graphic::Gradient(item) => render_gradient_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
 			Graphic::Generator(item) => render_generator_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
 			Graphic::Text(item) => render_text_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
 			Graphic::GraphicList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::VectorList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::RasterCPUList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::RasterGPUList(list) => list.render_to_vello(scene, transform, render_params),
+			Graphic::ImageList(list) => list.render_to_vello(scene, transform, render_params),
+			Graphic::BrushworkList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::ColorList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::GradientList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::GeneratorList(list) => list.render_to_vello(scene, transform, render_params),
@@ -4451,13 +4451,13 @@ impl Render for Graphic {
 						metadata.local_transforms.insert(element_id, transform);
 					}
 				}
-				Graphic::RasterCPU(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
-				Graphic::RasterGPU(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
+				Graphic::Image(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
+				Graphic::Brushwork(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
 				Graphic::Color(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
 				Graphic::Gradient(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
 				Graphic::Generator(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
 				Graphic::Text(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
-				Graphic::RasterCPUList(list) => {
+				Graphic::ImageList(list) => {
 					metadata.upstream_footprints.insert(element_id, footprint);
 
 					// TODO: Find a way to handle more than the first item
@@ -4465,7 +4465,7 @@ impl Render for Graphic {
 						metadata.local_transforms.insert(element_id, list.attribute_cloned_or_default(ATTR_TRANSFORM, 0));
 					}
 				}
-				Graphic::RasterGPUList(list) => {
+				Graphic::BrushworkList(list) => {
 					metadata.upstream_footprints.insert(element_id, footprint);
 
 					// TODO: Find a way to handle more than the first item
@@ -4520,16 +4520,16 @@ impl Render for Graphic {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
 			Graphic::Graphic(item) => collect_graphic_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id, inherited_appearance),
 			Graphic::Vector(item) => collect_vector_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id, inherited_appearance),
-			Graphic::RasterCPU(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
-			Graphic::RasterGPU(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
+			Graphic::Image(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
+			Graphic::Brushwork(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => collect_gradient_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, element_id),
 			Graphic::Generator(_) => (),
 			Graphic::Text(item) => collect_text_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, footprint, element_id),
 			Graphic::GraphicList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::VectorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::RasterCPUList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::RasterGPUList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
+			Graphic::ImageList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
+			Graphic::BrushworkList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::ColorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::GradientList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::GeneratorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
@@ -4543,16 +4543,16 @@ impl Render for Graphic {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
 			Graphic::Graphic(item) => add_graphic_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
 			Graphic::Vector(item) => add_vector_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
-			Graphic::RasterCPU(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
-			Graphic::RasterGPU(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
+			Graphic::Image(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
+			Graphic::Brushwork(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_click_targets(ItemRef::Item(item), click_targets),
 			Graphic::Generator(_) => (),
 			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), click_targets),
 			Graphic::GraphicList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::VectorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::RasterCPUList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::RasterGPUList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
+			Graphic::ImageList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
+			Graphic::BrushworkList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::ColorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::GradientList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::GeneratorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
@@ -4566,16 +4566,16 @@ impl Render for Graphic {
 			Graphic::None(_) | Graphic::NoneList(_) => (),
 			Graphic::Graphic(item) => add_graphic_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
 			Graphic::Vector(item) => add_vector_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
-			Graphic::RasterCPU(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
-			Graphic::RasterGPU(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
+			Graphic::Image(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
+			Graphic::Brushwork(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_outline_targets(ItemRef::Item(item), outlines),
 			Graphic::Generator(_) => (),
 			Graphic::Text(item) => add_text_item_click_targets(ItemRef::Item(item), outlines),
 			Graphic::GraphicList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::VectorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::RasterCPUList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::RasterGPUList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
+			Graphic::ImageList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
+			Graphic::BrushworkList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::ColorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::GradientList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::GeneratorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
@@ -5421,13 +5421,13 @@ fn render_vector_item_to_vello(
 			| Graphic::GradientList(_)
 			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
-			| Graphic::RasterCPU(_)
-			| Graphic::RasterGPU(_)
+			| Graphic::Image(_)
+			| Graphic::Brushwork(_)
 			| Graphic::Generator(_)
 			| Graphic::Text(_)
 			| Graphic::VectorList(_)
-			| Graphic::RasterCPUList(_)
-			| Graphic::RasterGPUList(_)
+			| Graphic::ImageList(_)
+			| Graphic::BrushworkList(_)
 			| Graphic::GeneratorList(_)
 			| Graphic::GraphicList(_)
 			| Graphic::TextList(_)
@@ -5519,13 +5519,13 @@ fn render_vector_item_to_vello(
 			| Graphic::GradientList(_)
 			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
-			| Graphic::RasterCPU(_)
-			| Graphic::RasterGPU(_)
+			| Graphic::Image(_)
+			| Graphic::Brushwork(_)
 			| Graphic::Generator(_)
 			| Graphic::Text(_)
 			| Graphic::VectorList(_)
-			| Graphic::RasterCPUList(_)
-			| Graphic::RasterGPUList(_)
+			| Graphic::ImageList(_)
+			| Graphic::BrushworkList(_)
 			| Graphic::GeneratorList(_)
 			| Graphic::GraphicList(_)
 			| Graphic::TextList(_)
@@ -5924,7 +5924,7 @@ const MAX_ADJUSTED_TEXTURE_PIXELS: u64 = 4096 * 4096;
 #[derive(Clone, Debug, PartialEq, CacheHash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CanvasImage {
-	pub raster: Raster<CPU>,
+	pub raster: Image,
 	/// How many times the pixels are halved along each axis for display.
 	pub halvings: u32,
 }
@@ -5934,8 +5934,8 @@ fn canvas_image_id(buffer_id: u64, halvings: u32) -> u64 {
 	(buffer_id << 4) | halvings as u64
 }
 
-/// Emits one item of CPU raster content as SVG, as a canvas placeholder or an embedded base64 image.
-fn render_raster_cpu_item_svg(item: ItemRef<'_, Raster<CPU>>, render: &mut SvgRender, render_params: &RenderParams) {
+/// Emits one image item as SVG, as a canvas placeholder or an embedded base64 image.
+fn render_image_item_svg(item: ItemRef<'_, Image>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };
 
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -5966,7 +5966,7 @@ fn render_raster_cpu_item_svg(item: ItemRef<'_, Raster<CPU>>, render: &mut SvgRe
 	let filters = compositing.svg_filters(render, render_params, bounds, |keeps| {
 		let mut content = effects_content(item, image.clone(), keeps);
 		content.set_attribute(ATTR_EFFECTS, compositing.effects.map(|(effects, _)| effects.clone()).unwrap_or_default());
-		Graphic::RasterCPU(Box::new(content))
+		Graphic::Image(Box::new(content))
 	});
 
 	// A filter's wrapping group takes the opacity and blend mode instead
@@ -5976,17 +5976,17 @@ fn render_raster_cpu_item_svg(item: ItemRef<'_, Raster<CPU>>, render: &mut SvgRe
 	};
 
 	render_svg_through_filters(render, filters, compositing.opacity, |render| {
-		render_raster_cpu_image_svg(image, transform, opacity, blend_mode, render, render_params)
+		render_image_svg(image, transform, opacity, blend_mode, render, render_params)
 	});
 
 	// The GPU carries out the leading adjustments too, on the image as it was
 	finish_deferred_markup(render, deferred, render_params, blend_mode_attr, || {
-		Graphic::RasterCPU(Box::new(without_opacity_and_blend_mode(item, source_image.clone())))
+		Graphic::Image(Box::new(without_opacity_and_blend_mode(item, source_image.clone())))
 	});
 }
 
-/// Emits a CPU raster's image as SVG, either as a placeholder for a canvas or as an embedded PNG.
-pub(crate) fn render_raster_cpu_image_svg(image: &Raster<CPU>, transform: DAffine2, opacity: f32, blend_mode: BlendMode, render: &mut SvgRender, render_params: &RenderParams) {
+/// Emits an image as SVG, either as a placeholder for a canvas or as an embedded PNG.
+pub(crate) fn render_image_svg(image: &Image, transform: DAffine2, opacity: f32, blend_mode: BlendMode, render: &mut SvgRender, render_params: &RenderParams) {
 	if render_params.to_canvas() {
 		// An image drawn smaller than its pixels is sent at a resolution halved enough times to still cover each screen pixel
 		let document_to_screen = DAffine2::from_scale(DVec2::splat(render_params.canvas_image_scale));
@@ -6055,13 +6055,13 @@ pub(crate) fn render_raster_cpu_image_svg(image: &Raster<CPU>, transform: DAffin
 }
 
 /// The adjustments at the start of the image's effects that its render carries out on its own pixels, ahead of the rest.
-pub fn leading_raster_adjustments(item: &Item<Raster<CPU>>) -> Vec<Adjustment> {
+pub fn leading_raster_adjustments(item: &Item<Image>) -> Vec<Adjustment> {
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	ItemRef::Item(item).compositing(&RenderParams::default(), transform).leading_adjustments()
 }
 
-/// Draws one item of CPU raster content into the Vello scene.
-fn render_raster_cpu_item_to_vello(item: ItemRef<'_, Raster<CPU>>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+/// Draws one image item into the Vello scene.
+fn render_image_item_to_vello(item: ItemRef<'_, Image>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 	let Some(image) = item.element() else { return };
 	if image.data.is_empty() {
 		return;
@@ -6172,8 +6172,8 @@ fn render_generator_item_svg(item: ItemRef<'_, Generator>, render: &mut SvgRende
 	finish_deferred_markup(render, deferred, render_params, blend_mode_attr, || Graphic::Generator(without_opacity_and_blend_mode(item, generator)));
 }
 
-/// Emits one item of GPU raster content as SVG, as a placeholder for the GPU's image of it, through its effects as for a CPU raster.
-fn render_raster_gpu_item_svg(item: ItemRef<'_, Raster<GPU>>, render: &mut SvgRender, render_params: &RenderParams) {
+/// Emits one item of GPU raster content as SVG, as a placeholder for the GPU's image of it, through its effects as for an image.
+fn render_raster_gpu_item_svg(item: ItemRef<'_, Brushwork>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(raster) = item.element() else { return };
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
@@ -6190,7 +6190,7 @@ fn render_raster_gpu_item_svg(item: ItemRef<'_, Raster<GPU>>, render: &mut SvgRe
 		|keeps| {
 			let mut content = effects_content(item, raster.clone(), keeps);
 			content.set_attribute(ATTR_EFFECTS, compositing.effects.map(|(effects, _)| effects.clone()).unwrap_or_default());
-			Graphic::RasterGPU(content)
+			Graphic::Brushwork(content)
 		},
 	);
 
@@ -6200,12 +6200,12 @@ fn render_raster_gpu_item_svg(item: ItemRef<'_, Raster<GPU>>, render: &mut SvgRe
 		None => (compositing.opacity_without_effects(), blend_mode_attr),
 	};
 	render_svg_through_filters(render, filters, compositing.opacity, |render| {
-		let bare = || Graphic::RasterGPU(bare_content(item, raster.clone()));
+		let bare = || Graphic::Brushwork(bare_content(item, raster.clone()));
 		render_gpu_placeholder_svg(bare, bounds, reach, (opacity, blend_mode), render, render_params)
 	});
 
 	finish_deferred_markup(render, deferred, render_params, blend_mode_attr, || {
-		Graphic::RasterGPU(without_opacity_and_blend_mode(item, raster.clone()))
+		Graphic::Brushwork(without_opacity_and_blend_mode(item, raster.clone()))
 	});
 }
 
@@ -6360,16 +6360,16 @@ fn add_unit_square_click_target(transform: DAffine2, click_targets: &mut Vec<Cli
 	click_targets.push(ClickTarget::new_with_path(path, 0.));
 }
 
-impl Render for List<Raster<CPU>> {
+impl Render for List<Image> {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		render_list_items_svg(self, render, render_params, |index, render| {
-			render_raster_cpu_item_svg(ItemRef::ListItem(self, index), render, render_params)
+			render_image_item_svg(ItemRef::ListItem(self, index), render, render_params)
 		});
 	}
 
 	fn render_to_vello(&self, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 		for index in 0..self.len() {
-			render_raster_cpu_item_to_vello(ItemRef::ListItem(self, index), scene, transform, render_params);
+			render_image_item_to_vello(ItemRef::ListItem(self, index), scene, transform, render_params);
 		}
 	}
 
@@ -6384,7 +6384,7 @@ impl Render for List<Raster<CPU>> {
 	}
 }
 
-impl Render for List<Raster<GPU>> {
+impl Render for List<Brushwork> {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		render_list_items_svg(self, render, render_params, |index, render| {
 			render_raster_gpu_item_svg(ItemRef::ListItem(self, index), render, render_params)
@@ -6409,7 +6409,7 @@ impl Render for List<Raster<GPU>> {
 }
 
 /// Draws one item of GPU raster content into the Vello scene.
-fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Raster<GPU>>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Brushwork>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 	let Some(raster) = item.element() else { return };
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let transform_attribute: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
@@ -7908,10 +7908,10 @@ mod tests {
 
 	#[test]
 	fn canvas_images_are_halved_to_suit_the_canvas_image_scale() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 
 		// An image placed at one pixel per document unit
-		let image = Raster::new_cpu(Image::new(64, 64, Color::WHITE));
+		let image = Image::new(PixelGrid::new(64, 64, Color::WHITE));
 		let list = List::new_from_item(Item::new_from_element(image).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.))));
 
 		let halvings = |canvas_image_scale| {
@@ -8422,16 +8422,16 @@ mod tests {
 
 	#[test]
 	fn svg_effects_on_content_left_as_stamped_add_no_groups() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, stamp_effect};
 
 		// An image's pixel scale times its inverse rounds away from the identity, which mustn't set up groups or move its map's content
 		let placement = DAffine2::from_scale_angle_translation(DVec2::new(4000., 3000.), 10_f64.to_radians(), DVec2::new(250., 100.));
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
 		stamp_effect(&mut image, Effect::new(&drop_shadow(135., 10., 2.)));
 
 		let mut render = SvgRender::new();
-		List::new_from_element(Graphic::RasterCPU(Box::new(image))).render_svg(&mut render, &RenderParams::default());
+		List::new_from_element(Graphic::Image(Box::new(image))).render_svg(&mut render, &RenderParams::default());
 		let svg = render.svg.to_svg_string();
 		assert!(svg.contains(r#"<g filter="url(#effects-"#), "{svg}");
 		assert_eq!(render.effect_maps.len(), 1);
@@ -8632,12 +8632,12 @@ mod tests {
 	#[test]
 	fn image_adjustments_changing_alpha_are_carried_out_on_the_cpu_for_vello() {
 		use crate::vello_scene_builder::{SceneImage, VelloSceneBuilder};
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
 		// A hidden color under full transparency, which only the CPU's straight colors keep for Make Opaque to reveal
 		let hidden = Color::from_rgbaf32_unchecked(0.8, 0.4, 0.2, 0.);
-		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, hidden)));
+		let mut item = Item::new_from_element(Image::new(PixelGrid::new(2, 2, hidden)));
 		stamp_effect(&mut item, Effect::new(&EffectOperation::Adjustment(Adjustment::MakeOpaque { strength: 100. })));
 		stamp_effect(&mut item, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 
@@ -8756,7 +8756,7 @@ mod tests {
 		assert!(in_viewport.contains("<use") && in_viewport.matches("<path").count() == 1, "{in_viewport}");
 
 		// But an image is a canvas there, which a `<use>` copy leaves out, so its markup is copied into each layer
-		let mut image = Item::new_from_element(Raster::new_cpu(graphic_types::raster_types::Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+		let mut image = Item::new_from_element(Image::new(graphic_types::raster_types::PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
 		graphic_types::stamp_effect(&mut image, graphic_types::Effect::new(&red_shadow));
 		let mut render = SvgRender::new();
 		List::new_from_item(image).render_svg(&mut render, &RenderParams::default());
@@ -8855,12 +8855,12 @@ mod tests {
 
 	#[test]
 	fn svg_masks_of_clipping_content_cover_it_whatever_the_clipped_content_draws() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 
 		// A raster can't reduce to a clip path, so it masks the square above it, which casts a shadow far past its own geometry
-		let raster = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(200.)));
+		let raster = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(200.)));
 		let square = orange_square_item(&[drop_shadow(135., 60., 10.)], 1., 1.).with_attribute(ATTR_CLIPPING_MASK, true);
-		let mut list = List::new_from_element(Graphic::RasterCPU(Box::new(raster)));
+		let mut list = List::new_from_element(Graphic::Image(Box::new(raster)));
 		list.push(Item::new_from_element(Graphic::Vector(Box::new(square))));
 
 		let mut render = SvgRender::new();
@@ -9173,14 +9173,14 @@ mod tests {
 
 	#[test]
 	fn vello_draws_content_flattened_after_its_effects_were_stamped_plainly_under_tilted_canvases() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, stamp_effect};
 
 		// An image with a motion blur turned after the blur was stamped and then flattened onto a line by its parent
 		let stamped = DAffine2::from_scale(DVec2::new(120., 80.));
 		let turned = DAffine2::from_angle(0.1) * stamped;
 		let flattened = DAffine2::from_scale(DVec2::new(1., 0.));
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, stamped);
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, stamped);
 		stamp_effect(
 			&mut image,
 			Effect::new(&EffectOperation::MotionBlur {
@@ -9510,11 +9510,11 @@ mod tests {
 
 	#[test]
 	fn a_channels_generators_thumbnail_frames_its_inputs() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 
 		// A red input over 20 to 30, with the default endless white alpha, which frames nothing
 		let placement = DAffine2::from_scale_angle_translation(DVec2::splat(10.), 0., DVec2::splat(20.));
-		let red = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
+		let red = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
 		let mut generator = Item::new_from_element(Generator::Channels);
 		ChannelsSettings {
 			red: Graphic::from(red),
@@ -9917,12 +9917,12 @@ mod tests {
 
 	#[test]
 	fn svg_images_carry_out_their_adjustments_in_their_pixels() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
 		// Vibrance, which no filter primitive expresses, followed by a blur, which one does
 		let orange = Color::from_gamma_srgb_channels(1., 0.5, 0., 1.);
-		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, orange)));
+		let mut item = Item::new_from_element(Image::new(PixelGrid::new(2, 2, orange)));
 		stamp_effect(&mut item, Effect::new(&EffectOperation::Adjustment(Adjustment::Vibrance { vibrance: 0., saturation: -100. })));
 		stamp_effect(
 			&mut item,
@@ -9954,10 +9954,10 @@ mod tests {
 
 	#[test]
 	fn svg_background_blurs_copy_what_lies_beneath_into_a_blurred_group_cut_to_the_content() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
-		let image = |transform: DAffine2| Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
+		let image = |transform: DAffine2| Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
 		let mut glass = image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)));
 		stamp_effect(
 			&mut glass,
@@ -10060,7 +10060,7 @@ mod tests {
 	#[test]
 	fn svg_endless_random_fields_fade_by_the_blend_ifs_content_ranges_alone() {
 		use graphic_types::blend_if::BlendIfRanges;
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, NoiseDistribution, stamp_effect};
 
 		// A noisy color over an image, with a Blend If reading its own tones and what lies beneath
@@ -10077,7 +10077,7 @@ mod tests {
 		for operation in [EffectOperation::BlendIf(Box::new(ranges)), noise] {
 			stamp_effect(&mut color, Effect::new(&operation));
 		}
-		let image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
+		let image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
 
 		let mut render = SvgRender::new();
 		let render_params = RenderParams {
@@ -10183,11 +10183,11 @@ mod tests {
 
 	#[test]
 	fn svg_masks_between_other_effects_cut_what_background_blurs_blur() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, MaskMode, stamp_effect};
 
 		// A mask between the blur and an adjustment is carried out in the content's filter, and cuts the blurred copy in a mask of its own
-		let image = |transform: DAffine2| Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
+		let image = |transform: DAffine2| Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
 		let mut glass = image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)));
 		let blur = EffectOperation::BackgroundBlur {
 			radius: 2.,
@@ -10273,10 +10273,10 @@ mod tests {
 	#[test]
 	fn svg_blend_ifs_weigh_the_content_in_its_filter_and_mask_every_layer_by_what_lies_beneath() {
 		use graphic_types::blend_if::BlendIfRanges;
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
-		let image = |transform: DAffine2| Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
+		let image = |transform: DAffine2| Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
 		let mut ranges = BlendIfRanges::default();
 		ranges.content.gray.range_start = 40.;
 		ranges.underlying.red.falloff_end = 60.;
@@ -10308,11 +10308,11 @@ mod tests {
 	}
 
 	/// A 2 by 2 white raster placed by `transform` with a Blend If row of `ranges`, and a row of Vibrance after it if `deferred`, which no filter expresses.
-	fn blend_if_image(transform: DAffine2, ranges: graphic_types::blend_if::BlendIfRanges, deferred: bool) -> Item<Raster<CPU>> {
-		use graphic_types::raster_types::Image;
+	fn blend_if_image(transform: DAffine2, ranges: graphic_types::blend_if::BlendIfRanges, deferred: bool) -> Item<Image> {
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
 		stamp_effect(&mut image, Effect::new(&EffectOperation::BlendIf(Box::new(ranges))));
 		if deferred {
 			stamp_effect(&mut image, Effect::new(&EffectOperation::Adjustment(Adjustment::Vibrance { vibrance: 0., saturation: -100. })));
@@ -10355,7 +10355,7 @@ mod tests {
 	}
 
 	/// A 20 unit white image under `count` images, each a unit farther along the diagonal, hidden where light tones lie beneath them by Blend If.
-	fn stacked_blend_ifs(count: usize) -> List<Raster<CPU>> {
+	fn stacked_blend_ifs(count: usize) -> List<Image> {
 		let mut ranges = graphic_types::blend_if::BlendIfRanges::default();
 		ranges.underlying.gray.range_end = 40.;
 		ranges.underlying.gray.falloff_end = 60.;
@@ -10488,10 +10488,10 @@ mod tests {
 
 	#[test]
 	fn svg_blend_ifs_in_the_viewport_over_canvases_mask_by_an_embedded_image_of_what_lies_beneath() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 
 		// A dark photo the viewport draws through a canvas, partly covered by a white panel
-		let photo = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
+		let photo = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
 		let mut panel = orange_square_item(&[], 1., 1.).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(10.)));
 		panel.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
 		let (mask, _, deferred_images) = viewport_blend_if_mask(vec![Graphic::from(photo), Graphic::VectorList(List::new_from_item(panel))]);
@@ -10511,10 +10511,10 @@ mod tests {
 	#[test]
 	fn svg_blend_ifs_in_the_viewport_read_shadows_and_the_gpus_images_beneath_through_an_image_of_them() {
 		use graphic_types::EffectOperation;
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 
 		// A photo, a square casting a shadow, and a square smeared by a Motion Blur, which the GPU renders as an image in place of its markup
-		let photo = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
+		let photo = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
 		let shadowed = orange_square(&[drop_shadow(180., 3., 0.)], 1., 1.);
 		let smear = EffectOperation::MotionBlur {
 			angle: 0.,
@@ -10552,7 +10552,7 @@ mod tests {
 			square
 		};
 		let list: List<Graphic> = [
-			Item::new_from_element(Graphic::RasterCPUList(List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false)))),
+			Item::new_from_element(Graphic::ImageList(List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false)))),
 			Item::new_from_element(Graphic::VectorList(List::new_from_item(square(Color::BLACK)))),
 			Item::new_from_element(Graphic::VectorList(List::new_from_item(square(Color::RED)))),
 		]
@@ -10597,11 +10597,11 @@ mod tests {
 	}
 
 	/// An image of a 2 by 2 white raster placed by `transform`, with a background blur if `glass`.
-	fn white_image(transform: DAffine2, glass: bool) -> Item<Raster<CPU>> {
-		use graphic_types::raster_types::Image;
+	fn white_image(transform: DAffine2, glass: bool) -> Item<Image> {
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, transform);
 		if glass {
 			let blur = EffectOperation::BackgroundBlur {
 				radius: 2.,
@@ -10623,7 +10623,7 @@ mod tests {
 		stamp_effect(&mut feathered, Effect::new(&EffectOperation::Feather { distance: 2. }));
 		feathered.set_attribute(ATTR_TRANSFORM, DAffine2::IDENTITY);
 		let mask = EffectOperation::Mask {
-			mask: Graphic::RasterCPU(Box::new(feathered)),
+			mask: Graphic::Image(Box::new(feathered)),
 			mode: MaskMode::Alpha,
 			density: 100.,
 			feather: 0.,
@@ -10662,7 +10662,7 @@ mod tests {
 
 			// The feather's map, which the GPU renders, is of the mask graphic and stands in the mask fading the copy with the content
 			let [map] = &render.effect_maps[..] else { panic!("{case}: {} maps", render.effect_maps.len()) };
-			let Graphic::RasterCPU(raster) = &map.content else { panic!("{case}: not the mask's map") };
+			let Graphic::Image(raster) = &map.content else { panic!("{case}: not the mask's map") };
 			let feathers = |effects: &Effects| effects.operations().any(|operation| matches!(operation, EffectOperation::Feather { .. }));
 			assert!(raster.attribute::<Effects>(ATTR_EFFECTS).is_some_and(feathers), "{case}");
 
@@ -10702,7 +10702,7 @@ mod tests {
 	fn svg_background_blurs_in_a_clipping_artboard_copy_in_its_own_space_and_clip() {
 		let mut images = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
 		images.push(white_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), true));
-		let mut artboards = List::new_from_element(Artboard::new(List::new_from_element(Graphic::RasterCPUList(images))));
+		let mut artboards = List::new_from_element(Artboard::new(List::new_from_element(Graphic::ImageList(images))));
 		artboards.set_attribute(ATTR_LOCATION, 0, DVec2::new(100., 50.));
 		artboards.set_attribute(ATTR_DIMENSIONS, 0, DVec2::splat(40.));
 		artboards.set_attribute(ATTR_CLIP, 0, true);
@@ -10739,7 +10739,7 @@ mod tests {
 		let mut images = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
 		images.push(glass);
 		let clipped = Item::new_from_element(Graphic::VectorList(List::new_from_item(orange_square_item(&[], 1., 1.).with_attribute(ATTR_CLIPPING_MASK, true))));
-		let list: List<Graphic> = [Item::new_from_element(Graphic::RasterCPUList(images)), clipped].into_iter().collect();
+		let list: List<Graphic> = [Item::new_from_element(Graphic::ImageList(images)), clipped].into_iter().collect();
 
 		let mut render = SvgRender::new();
 		list.render_svg(
@@ -10782,7 +10782,7 @@ mod tests {
 	}
 
 	/// A 20 unit white image under `panes` panes of 10 unit glass, each a unit farther along the diagonal.
-	fn stacked_glass(panes: usize) -> List<Raster<CPU>> {
+	fn stacked_glass(panes: usize) -> List<Image> {
 		let mut images = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
 		for index in 0..panes {
 			images.push(white_image(DAffine2::from_translation(DVec2::splat(index as f64)) * DAffine2::from_scale(DVec2::splat(10.)), true));
@@ -10887,9 +10887,9 @@ mod tests {
 		// A faded group of an image and glass, then glass over the group
 		let mut inside = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(10.)), false));
 		inside.push(white_image(DAffine2::from_translation(DVec2::splat(2.)) * DAffine2::from_scale(DVec2::splat(5.)), true));
-		let group = Item::new_from_element(Graphic::RasterCPUList(inside)).with_attribute(ATTR_OPACITY, 0.5_f64);
+		let group = Item::new_from_element(Graphic::ImageList(inside)).with_attribute(ATTR_OPACITY, 0.5_f64);
 		let glass = white_image(DAffine2::from_translation(DVec2::splat(4.)) * DAffine2::from_scale(DVec2::splat(10.)), true);
-		let list: List<Graphic> = [group, Item::new_from_element(Graphic::RasterCPUList(List::new_from_item(glass)))].into_iter().collect();
+		let list: List<Graphic> = [group, Item::new_from_element(Graphic::ImageList(List::new_from_item(glass)))].into_iter().collect();
 
 		let render = exported(&list);
 		let svg = render.svg.to_svg_string();
@@ -10905,7 +10905,7 @@ mod tests {
 	#[test]
 	fn svg_background_blur_images_in_artboards_hold_their_backgrounds() {
 		for clip in [false, true] {
-			let mut artboards = List::new_from_element(Artboard::new(List::new_from_element(Graphic::RasterCPUList(stacked_glass(2)))));
+			let mut artboards = List::new_from_element(Artboard::new(List::new_from_element(Graphic::ImageList(stacked_glass(2)))));
 			artboards.set_attribute(ATTR_LOCATION, 0, DVec2::new(100., 50.));
 			artboards.set_attribute(ATTR_DIMENSIONS, 0, DVec2::splat(40.));
 			artboards.set_attribute(ATTR_CLIP, 0, clip);
@@ -10941,7 +10941,7 @@ mod tests {
 
 	/// The image of what lies beneath the upper of two panes of glass over an image, in a group the `base` vectors clip.
 	fn image_beneath_clipped_glass(base: List<Vector>) -> DeferredImage {
-		let group = Item::new_from_element(Graphic::RasterCPUList(stacked_glass(2))).with_attribute(ATTR_CLIPPING_MASK, true);
+		let group = Item::new_from_element(Graphic::ImageList(stacked_glass(2))).with_attribute(ATTR_CLIPPING_MASK, true);
 		let list: List<Graphic> = [Item::new_from_element(Graphic::VectorList(base)), Item::new_from_element(Graphic::Graphic(Box::new(group)))]
 			.into_iter()
 			.collect();
@@ -11084,7 +11084,7 @@ mod tests {
 		// An image, then a group with a background blur holding an image and glass of its own
 		let mut inside = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(10.)), false));
 		inside.push(white_image(DAffine2::from_translation(DVec2::splat(2.)) * DAffine2::from_scale(DVec2::splat(5.)), true));
-		let mut group = Item::new_from_element(Graphic::RasterCPUList(inside));
+		let mut group = Item::new_from_element(Graphic::ImageList(inside));
 		let blur = EffectOperation::BackgroundBlur {
 			radius: 2.,
 			box_blur: false,
@@ -11092,7 +11092,7 @@ mod tests {
 		};
 		stamp_effect(&mut group, Effect::new(&blur));
 		let beneath = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
-		let mut list = List::new_from_element(Graphic::RasterCPUList(beneath));
+		let mut list = List::new_from_element(Graphic::ImageList(beneath));
 		list.push(group);
 
 		let mut render = SvgRender::new();
@@ -11158,7 +11158,7 @@ mod tests {
 
 		// Glass with a mask after its background blur, then three masked radius blurs
 		let mask = EffectOperation::Mask {
-			mask: Graphic::RasterCPU(Box::new(white_image(DAffine2::from_scale(DVec2::splat(10.)), false))),
+			mask: Graphic::Image(Box::new(white_image(DAffine2::from_scale(DVec2::splat(10.)), false))),
 			mode: MaskMode::Alpha,
 			density: 100.,
 			feather: 0.,
@@ -11236,7 +11236,7 @@ mod tests {
 
 		// SVG draws that part in the layer after the content's too, from the last filter, which the blurs split off from the background blur
 		let beneath = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
-		let mut list = List::new_from_element(Graphic::RasterCPUList(beneath));
+		let mut list = List::new_from_element(Graphic::ImageList(beneath));
 		list.push(Item::new_from_element(Graphic::VectorList(orange_square(&operations, 0.5, 1.))));
 		let mut render = SvgRender::new();
 		list.render_svg(
@@ -11292,7 +11292,7 @@ mod tests {
 
 		// A translucent color given edges by a leading mask, with a background blur, over an image
 		let mask = EffectOperation::Mask {
-			mask: Graphic::RasterCPU(Box::new(white_image(DAffine2::from_scale(DVec2::splat(10.)), false))),
+			mask: Graphic::Image(Box::new(white_image(DAffine2::from_scale(DVec2::splat(10.)), false))),
 			mode: MaskMode::Alpha,
 			density: 100.,
 			feather: 0.,
@@ -11306,7 +11306,7 @@ mod tests {
 		let mut color = Item::new_from_element(Color::WHITE.with_alpha(0.5));
 		[mask, blur].iter().for_each(|operation| stamp_effect(&mut color, Effect::new(operation)));
 		let beneath = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
-		let mut list = List::new_from_element(Graphic::RasterCPUList(beneath));
+		let mut list = List::new_from_element(Graphic::ImageList(beneath));
 		list.push(Item::new_from_element(Graphic::ColorList(List::new_from_item(color))));
 
 		let mut render = SvgRender::new();
@@ -11419,7 +11419,7 @@ mod tests {
 
 	#[test]
 	fn content_with_effects_svg_cannot_express_defers_to_an_image() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
 		// A shadow, which a filter expresses, followed by Vibrance, which none does
@@ -11433,7 +11433,7 @@ mod tests {
 			contour: Default::default(),
 			knockout: true,
 		};
-		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE)))
+		let mut item = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE)))
 			.with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)))
 			.with_attribute(ATTR_OPACITY, 0.5_f64);
 		stamp_effect(&mut item, Effect::new(&shadow));
@@ -11458,24 +11458,24 @@ mod tests {
 		assert!(svg[start..end].contains("<image"), "{svg}");
 		assert_eq!(deferred.bounds, [DVec2::splat(-4.), DVec2::splat(14.)]);
 		assert_eq!(deferred.opacity, 0.5);
-		assert!(matches!(&deferred.content, DeferredContent::Item(Graphic::RasterCPU(content)) if content.attribute::<f64>(ATTR_OPACITY).is_none()));
+		assert!(matches!(&deferred.content, DeferredContent::Item(Graphic::Image(content)) if content.attribute::<f64>(ATTR_OPACITY).is_none()));
 
 		// In a view of the document's first 100 units, the image spans the part of the reach in it, replacing the markup
 		let layout = deferred.layout(DAffine2::IDENTITY, DVec2::splat(100.), 8192).unwrap();
 		assert_eq!(layout.size, glam::UVec2::splat(14));
-		deferred_image::substitute_deferred_image(&mut svg, &mut Vec::new(), &layout.placement, &Raster::new_cpu(Image::new(14, 14, Color::BLACK)));
+		deferred_image::substitute_deferred_image(&mut svg, &mut Vec::new(), &layout.placement, &Image::new(PixelGrid::new(14, 14, Color::BLACK)));
 		assert!(!svg.contains(&opening) && !svg.contains(&closing), "{svg}");
 		assert!(svg.contains(r#"opacity="0.5""#) && svg.contains("matrix(14,0,0,14,0,0)"), "{svg}");
 	}
 
 	#[test]
 	fn deferred_images_inside_scaled_groups_cover_how_far_effects_relative_to_the_content_reach() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::resampling::{RadialBlur, RadialBlurMethod};
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
 		// A spin about the middle of an image 10 units square inside a group scaled 5 times, so the image spans 50 units of the document
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
 		let center = DAffine2::from_translation(DVec2::splat(5.));
 		let spin = EffectOperation::RadialBlur {
 			method: RadialBlurMethod::Spin,
@@ -11484,7 +11484,7 @@ mod tests {
 			gamma: false,
 		};
 		stamp_effect(&mut image, Effect::new(&spin));
-		let group = Item::new_from_element(Graphic::RasterCPU(Box::new(image))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(5.)));
+		let group = Item::new_from_element(Graphic::Image(Box::new(image))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(5.)));
 
 		let mut render = SvgRender::new();
 		List::new_from_item(group).render_svg(
@@ -11550,7 +11550,7 @@ mod tests {
 
 	#[test]
 	fn deferred_images_of_warped_groups_hold_what_their_children_paint_past_them() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, WarpStyle, stamp_effect};
 
 		// A group bent within a square on the image it holds, which a blur spreads past its edges and the square, where it stays
@@ -11564,9 +11564,9 @@ mod tests {
 		let nested = Effects::from_operations([blur.clone()]).reach_around(DAffine2::IDENTITY, [DVec2::ZERO, size], 0.).max_element();
 		for style in [WarpStyle::Flag, WarpStyle::Arc, WarpStyle::Rise, WarpStyle::Twist] {
 			let warp = warp_effect(style, 50., square_on(DAffine2::from_scale(size)));
-			let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
+			let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
 			stamp_effect(&mut image, Effect::new(&blur));
-			let mut group = Item::new_from_element(Graphic::RasterCPU(Box::new(image)));
+			let mut group = Item::new_from_element(Graphic::Image(Box::new(image)));
 			stamp_effect(&mut group, Effect::new(&warp));
 
 			let [bounds] = deferred_image_bounds(List::new_from_item(group))[..] else {
@@ -11583,7 +11583,7 @@ mod tests {
 
 	#[test]
 	fn deferred_images_of_warped_items_in_turned_groups_hold_their_whole_bend() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, WarpStyle, stamp_effect};
 
 		// An image bent within a square on it inside a group turned by the angle, with its markup drawn upright in the group's space
@@ -11594,9 +11594,9 @@ mod tests {
 		] {
 			for degrees in [0_f64, 30., 45., 90.] {
 				let warp = warp_effect(style, 50., square_on(DAffine2::from_scale(size)));
-				let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
+				let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
 				stamp_effect(&mut image, Effect::new(&warp));
-				let group = Item::new_from_element(Graphic::RasterCPU(Box::new(image))).with_attribute(ATTR_TRANSFORM, DAffine2::from_angle(degrees.to_radians()));
+				let group = Item::new_from_element(Graphic::Image(Box::new(image))).with_attribute(ATTR_TRANSFORM, DAffine2::from_angle(degrees.to_radians()));
 
 				let [bounds] = deferred_image_bounds(List::new_from_item(group))[..] else {
 					panic!("expected one deferred image")
@@ -11612,7 +11612,7 @@ mod tests {
 
 	#[test]
 	fn layers_grow_by_how_far_their_turned_leaves_bend() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, WarpStyle, stamp_effect};
 
 		// A layer holding an image turned by the angle, bent within a square on it, which turns with it in the effect space
@@ -11626,9 +11626,9 @@ mod tests {
 			for degrees in [0_f64, 30., 90., 180.] {
 				let placement = DAffine2::from_angle(degrees.to_radians()) * DAffine2::from_scale(size);
 				let warp = warp_effect(style, 50., square_on(placement));
-				let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
+				let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
 				stamp_effect(&mut image, Effect::new(&warp));
-				let layer = Item::new_from_element(Graphic::RasterCPU(Box::new(image)));
+				let layer = Item::new_from_element(Graphic::Image(Box::new(image)));
 
 				let RenderBoundingBox::Rectangle(bounds) = graphic_list_painted_bounds(&List::new_from_item(layer)) else {
 					panic!("expected bounds")
@@ -11669,16 +11669,16 @@ mod tests {
 
 	#[test]
 	fn layers_grow_by_how_far_their_bent_leaves_stretch() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, WarpStyle, stamp_effect};
 
 		// An image bent within a square on it while square, then stretched four times as wide, as a transform after the warp does
 		let square = DVec2::splat(100.);
 		let warp = warp_effect(WarpStyle::Arc, 50., square_on(DAffine2::from_scale(square)));
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(square));
+		let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(square));
 		stamp_effect(&mut image, Effect::new(&warp));
 		image.set_attribute(ATTR_TRANSFORM, DAffine2::from_scale(square * DVec2::new(4., 1.)));
-		let layer = Item::new_from_element(Graphic::RasterCPU(Box::new(image)));
+		let layer = Item::new_from_element(Graphic::Image(Box::new(image)));
 
 		let RenderBoundingBox::Rectangle(bounds) = graphic_list_painted_bounds(&List::new_from_item(layer)) else {
 			panic!("expected bounds")
@@ -11694,7 +11694,7 @@ mod tests {
 
 	#[test]
 	fn svg_filter_regions_of_groups_in_turned_groups_hold_their_childrens_bend() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, WarpStyle, stamp_effect};
 
 		// A group turned by the angle, holding a blurred group, holding an image bent within a square on it, upright in the turned group's space
@@ -11707,9 +11707,9 @@ mod tests {
 			gamma: false,
 		};
 		for degrees in [0_f64, 30., 45., 90.] {
-			let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
+			let mut image = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(size));
 			stamp_effect(&mut image, Effect::new(&warp));
-			let mut blurred = Item::new_from_element(Graphic::RasterCPU(Box::new(image)));
+			let mut blurred = Item::new_from_element(Graphic::Image(Box::new(image)));
 			stamp_effect(&mut blurred, Effect::new(&blur));
 			let turned = Item::new_from_element(Graphic::Graphic(Box::new(blurred))).with_attribute(ATTR_TRANSFORM, DAffine2::from_angle(degrees.to_radians()));
 
@@ -11740,10 +11740,10 @@ mod tests {
 
 	#[test]
 	fn effects_svg_cannot_express_that_change_nothing_leave_the_content_live() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectKind, EffectOperation, stamp_effect};
 
-		let mut item = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+		let mut item = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
 		stamp_effect(&mut item, Effect::new(&EffectOperation::default_for(EffectKind::DropShadow)));
 		stamp_effect(
 			&mut item,
@@ -11767,17 +11767,17 @@ mod tests {
 	#[test]
 	fn drawn_bounds_of_nested_displaced_groups_descend_into_each_once() {
 		use graphic_types::EffectOperation;
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::vector_types::GradientSpread;
 
 		// A 10 by 10 image inside 26 groups, each a unit right of the one around it with a displacement painting across its frame
-		let image = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+		let image = Item::new_from_element(Image::new(PixelGrid::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
 		let ripple = EffectOperation::Ripple {
 			amount: 100.,
 			size: 16.,
 			edge_mode: GradientSpread::Pad,
 		};
-		let nested = (0..26).fold(Graphic::RasterCPU(Box::new(image)), |inner, _| {
+		let nested = (0..26).fold(Graphic::Image(Box::new(image)), |inner, _| {
 			let group = Item::new_from_element(inner)
 				.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::X))
 				.with_attribute(ATTR_EFFECTS, Effects::from_operations([ripple.clone()]));
@@ -12062,17 +12062,17 @@ mod tests {
 
 	#[test]
 	fn svg_masks_in_the_viewport_embed_their_images_since_canvases_dont_paint_within_a_mask() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{EffectOperation, MaskMode};
 
-		let image = Image {
+		let image = PixelGrid {
 			width: 2,
 			height: 2,
 			data: vec![Color::WHITE; 4],
 		};
 		let mask = EffectOperation::Mask {
-			mask: Graphic::RasterCPU(Box::new(
-				Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.))),
+			mask: Graphic::Image(Box::new(
+				Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.))),
 			)),
 			mode: MaskMode::Luminance,
 			density: 100.,
@@ -12292,7 +12292,7 @@ mod tests {
 
 	#[test]
 	fn svg_masked_radius_blurs_draw_their_radius_mask_as_markup_unless_only_the_gpu_can() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
 		let export = RenderParams {
@@ -12346,7 +12346,7 @@ mod tests {
 		let mut circle = Vector::item_from_bezpath(&kurbo::Circle::new((5., 5.), 4.).to_path(0.1));
 		circle.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::ColorList(List::new_from_element(Color::WHITE))));
 		let gradient = Graphic::from(Gradient::from(vec![Color::BLACK, Color::WHITE]));
-		let image = Graphic::from(Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::WHITE))));
+		let image = Graphic::from(Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::WHITE))));
 
 		// A vector, gradient, or image is embedded as markup, its luminance taken over black like the GPU's codes, with no map
 		for radius_mask in [Graphic::Vector(Box::new(circle.clone())), gradient, image] {
@@ -12964,11 +12964,11 @@ mod tests {
 	}
 
 	/// A 2 by 2 raster of a dark orange placed by `transform`, blending by `blend_mode`.
-	fn blended_image(transform: DAffine2, blend_mode: BlendMode) -> Item<Raster<CPU>> {
-		use graphic_types::raster_types::Image;
+	fn blended_image(transform: DAffine2, blend_mode: BlendMode) -> Item<Image> {
+		use graphic_types::raster_types::PixelGrid;
 
 		let color = Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.);
-		Item::new_from_element(Raster::new_cpu(Image::new(2, 2, color)))
+		Item::new_from_element(Image::new(PixelGrid::new(2, 2, color)))
 			.with_attribute(ATTR_TRANSFORM, transform)
 			.with_attribute(ATTR_BLEND_MODE, blend_mode)
 	}
@@ -13152,12 +13152,12 @@ mod tests {
 
 	#[test]
 	fn svg_color_dodge_layers_blending_natively_fade_by_their_fill_in_their_first_effect_run() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
 		// Opaque 0.4 gray in Color Dodge at half fill, made opaque, then scaled, then casting a normal shadow it doesn't knock out
 		let gray = Color::from_gamma_srgb_channels(0.4, 0.4, 0.4, 1.);
-		let mut content = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, gray)))
+		let mut content = Item::new_from_element(Image::new(PixelGrid::new(2, 2, gray)))
 			.with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(20.)) * DAffine2::from_scale(DVec2::splat(40.)))
 			.with_attribute(ATTR_BLEND_MODE, BlendMode::ColorDodge)
 			.with_attribute(ATTR_OPACITY_FILL, 0.5);
@@ -13195,7 +13195,7 @@ mod tests {
 	}
 
 	/// A 20 unit white image under `count` images, each a unit farther along the diagonal, adding onto what lies beneath them.
-	fn stacked_layer_blends(count: usize) -> List<Raster<CPU>> {
+	fn stacked_layer_blends(count: usize) -> List<Image> {
 		let mut images = List::new_from_item(white_image(DAffine2::from_scale(DVec2::splat(20.)), false));
 		for index in 0..count {
 			images.push(blended_image(
@@ -13295,11 +13295,10 @@ mod tests {
 
 	#[test]
 	fn svg_layer_blends_in_the_viewport_embed_the_layers_images_and_read_an_image_of_the_canvases_beneath() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 
 		// An opaque white image in Darker Color over an opaque gray one, which keeps the gray
-		let gray =
-			Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.)))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
+		let gray = Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.)))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
 		let white = white_image(DAffine2::from_translation(DVec2::splat(5.)) * DAffine2::from_scale(DVec2::splat(10.)), false).with_attribute(ATTR_BLEND_MODE, BlendMode::DarkerColor);
 		let mut images = List::new_from_item(gray);
 		images.push(white);
@@ -13327,20 +13326,20 @@ mod tests {
 
 	#[test]
 	fn svg_layer_blends_in_the_viewport_draw_through_canvases_where_they_blend_onto_nothing() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 
-		let image = |color: Color, scale: f64| Item::new_from_element(Raster::new_cpu(Image::new(2, 2, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(scale)));
+		let image = |color: Color, scale: f64| Item::new_from_element(Image::new(PixelGrid::new(2, 2, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(scale)));
 		let blended = |clipped: bool| {
 			let image = image(Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.), 10.).with_attribute(ATTR_CLIPPING_MASK, clipped);
-			Item::new_from_element(Graphic::RasterCPU(Box::new(image))).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn)
+			Item::new_from_element(Graphic::Image(Box::new(image))).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn)
 		};
 
 		// Alone, alone in a normal group (whose tag draws nothing beneath it), or clipped by the image beneath, which keeps it from blending
 		let alone = List::new_from_item(blended(false));
-		let in_group = List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(
+		let in_group = List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(
 			image(Color::from_gamma_srgb_channels(0.6, 0.3, 0.1, 1.), 10.).with_attribute(ATTR_BLEND_MODE, BlendMode::LinearBurn),
 		))));
-		let mut clipped = List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(image(Color::WHITE, 20.)))));
+		let mut clipped = List::new_from_item(Item::new_from_element(Graphic::Image(Box::new(image(Color::WHITE, 20.)))));
 		clipped.push(blended(true));
 
 		for (case, graphics) in [("alone", alone), ("in a group", in_group), ("clipped", clipped)] {
@@ -13353,7 +13352,7 @@ mod tests {
 
 	#[test]
 	fn svg_layer_blends_wrap_the_image_the_gpu_renders_of_content_no_filter_expresses() {
-		use graphic_types::raster_types::Image;
+		use graphic_types::raster_types::PixelGrid;
 		use graphic_types::{Effect, EffectOperation, stamp_effect};
 
 		// No SVG filter carries out the Vibrance, so the GPU renders the image, in Linear Burn at a fill of half and under Blend If's mask
@@ -13379,7 +13378,7 @@ mod tests {
 				image.blend_mode == BlendMode::Normal && image.opacity == 1. && image.mask.is_none() && !image.render_params.to_canvas(),
 				"{case}"
 			);
-			let DeferredContent::Item(Graphic::RasterCPU(content)) = &image.content else {
+			let DeferredContent::Item(Graphic::Image(content)) = &image.content else {
 				panic!("{case}: the raster's image")
 			};
 			assert!(content.attribute::<f64>(ATTR_OPACITY_FILL).is_none(), "{case}: the blend moves the image by its fill");
@@ -13395,7 +13394,7 @@ mod tests {
 
 			// Once the GPU's image replaces its markers, it's embedded in the layer the masks read
 			let layout = image.layout(DAffine2::IDENTITY, DVec2::splat(100.), 8192).expect("the image lies in view");
-			deferred_image::substitute_deferred_image(&mut svg, &mut Vec::new(), &layout.placement, &Raster::new_cpu(Image::new(2, 2, Color::BLACK)));
+			deferred_image::substitute_deferred_image(&mut svg, &mut Vec::new(), &layout.placement, &Image::new(PixelGrid::new(2, 2, Color::BLACK)));
 			let layer = element_markup(&svg, r#"<g id="layer-blend-layer-"#).unwrap_or_default();
 			assert!(layer.contains(r#"href="data:image/png"#) && !layer.contains("<foreignObject"), "{case}: {layer}");
 		}
@@ -13425,7 +13424,7 @@ mod tests {
 		// The image blends whole at full strength, which leaves the shadow shown, while the GPU fades the content by the fill
 		let items = render.deferred_images.iter().filter(|image| matches!(image.content, DeferredContent::Item(_))).collect::<Vec<_>>();
 		let [image] = items[..] else { panic!("one image of the item, not {}", items.len()) };
-		let DeferredContent::Item(Graphic::RasterCPU(content)) = &image.content else {
+		let DeferredContent::Item(Graphic::Image(content)) = &image.content else {
 			panic!("the raster's image")
 		};
 		assert!(content.attribute::<f64>(ATTR_OPACITY_FILL).is_some_and(|fill| *fill == 0.));

@@ -4,7 +4,7 @@ use core_types::{Ctx, ExtractIndex, ExtractPosition};
 use glam::{DAffine2, DVec2};
 use graphic_types::vector_types::Gradient;
 use graphic_types::{Artboard, Graphic, Vector};
-use raster_types::{CPU, Raster};
+use raster_types::Image;
 use std::any::Any;
 
 #[derive(Debug, thiserror::Error)]
@@ -23,7 +23,7 @@ fn read_item<T: Clone + Send + Sync + 'static>(
 	ctx: impl Ctx + ExtractVarArgs,
 	_primary: (),
 	/// The type of the item being read, which is the type of the loop's items.
-	#[implementations(f64, i64, bool, DVec2, DAffine2, Graphic, Vector, Raster<CPU>, Color, Gradient, Artboard, String)]
+	#[implementations(f64, i64, bool, DVec2, DAffine2, Graphic, Vector, Image, Color, Gradient, Artboard, String)]
 	#[widget(ParsedWidgetOverride::Custom = "type_choice")]
 	#[name("Output Type")]
 	output_type: Item<T>,

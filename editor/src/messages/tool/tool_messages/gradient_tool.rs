@@ -2473,7 +2473,7 @@ mod test_gradient {
 	async fn ignore_raster() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.create_raster_image(Image::new(100, 100, Color::WHITE), Some((0., 0.))).await;
+		editor.create_raster_image(PixelGrid::new(100, 100, Color::WHITE), Some((0., 0.))).await;
 		editor.drag_tool(ToolType::Gradient, 2., 2., 4., 4., ModifierKeys::empty()).await;
 		assert!(get_gradients_from_fill(&mut editor).await.is_empty());
 		assert!(get_gradients_from_chain(&mut editor).await.is_empty());

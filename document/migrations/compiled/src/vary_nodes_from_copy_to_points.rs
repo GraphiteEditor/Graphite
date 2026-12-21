@@ -1,7 +1,7 @@
 use document_graph_storage::attr::node::VISIBLE;
 use document_graph_storage::attr::node::ui::DISPLAY_NAME;
 use graphene_std::Color;
-use graphene_std::raster_types::{CPU, Raster};
+use graphene_std::raster_types::Image;
 use graphene_std::vector::Vector;
 use graphene_std::vector::style::Gradient;
 use migration_core::{Attributes, Compiler, Inputs, MigrationError, NewNode, Node, NodeInput, Target, Upstream, decl, literal, literal_of, migration};
@@ -62,7 +62,7 @@ pub fn vary_nodes_from_copy_to_points(
 	let fallback = decl!("graphic_nodes::graphic::FlattenGraphicNode"@1);
 	let flatten = match &content_type {
 		Some(content) if content.element_is::<Vector>() => decl!("graphic_nodes::graphic::FlattenVectorNode"@1),
-		Some(content) if content.element_is::<Raster<CPU>>() => decl!("graphic_nodes::graphic::FlattenRasterNode"@1),
+		Some(content) if content.element_is::<Image>() => decl!("graphic_nodes::graphic::FlattenRasterNode"@1),
 		Some(content) if content.element_is::<Color>() => decl!("graphic_nodes::graphic::FlattenColorNode"@1),
 		Some(content) if content.element_is::<Gradient>() => decl!("graphic_nodes::graphic::FlattenGradientNode"@1),
 		_ => fallback,

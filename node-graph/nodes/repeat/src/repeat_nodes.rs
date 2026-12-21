@@ -5,7 +5,7 @@ use core_types::{ATTR_TRANSFORM, CloneVarArgs, Color, Ctx, ExtractAll, InjectVar
 use glam::{DAffine2, DVec2};
 use graphic_types::Generator;
 use graphic_types::{Artboard, Graphic, Vector};
-use raster_types::{CPU, GPU, Raster};
+use raster_types::Image;
 use vector_types::Gradient;
 use vector_types::vector::{no_paths, paths_from_list_row_attributes};
 
@@ -23,8 +23,7 @@ fn repeat<T: Send + Clone + 'static>(
 		Context -> List<DAffine2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
@@ -77,8 +76,7 @@ fn repeat_array<T: Send + Clone + 'static>(
 		Context -> List<DAffine2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
@@ -144,8 +142,7 @@ fn repeat_radial<T: Send + Clone + 'static>(
 		Context -> List<DAffine2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
@@ -214,8 +211,7 @@ fn repeat_on_points<T: Send + Clone + 'static>(
 		Context -> List<DAffine2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,

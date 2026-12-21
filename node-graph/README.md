@@ -88,7 +88,7 @@ Instead of manually implementing the `Node` trait with complex generics, one can
 #[node_macro::node(category("Blending"))]
 fn opacity<T>(
 	_: impl Ctx,
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String)]
+	#[implementations(Graphic, Vector, Image, Brushwork, Color, Gradient, String)]
 	content: Item<T>,
 	#[widget(ParsedWidgetOverride::Hidden)]
 	#[default(true)]

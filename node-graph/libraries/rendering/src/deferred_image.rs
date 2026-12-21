@@ -3,7 +3,7 @@
 //! Content with an effect no filter can carry out or a paint SVG only approximates (like a gradient of Apollonian circles), and a backdrop whose copy in markup would nest,
 //! are drawn as images in place of markup. Placeholders stand in for each until it's resolved, leaving an SVG that never is short of those effects.
 
-use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, format_transform_matrix, render_raster_cpu_image_svg};
+use crate::renderer::{CanvasImage, Render, RenderOutputType, RenderParams, RenderSvgSegmentList, SvgRender, format_transform_matrix, render_image_svg};
 use crate::vello_scene_builder::{MAX_EFFECTS_AREA_PER_VIEWPORT_AREA, VelloSceneBuilder};
 use core_types::Color;
 use core_types::blending::BlendMode;
@@ -14,7 +14,7 @@ use core_types::transform::Footprint;
 use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::Graphic;
 use graphic_types::effects::EffectCapture;
-use graphic_types::raster_types::{CPU, Raster};
+use graphic_types::raster_types::Image;
 use kurbo::{Affine, BezPath};
 use std::sync::Arc;
 use vello_gpu::peniko::Fill;
@@ -156,7 +156,7 @@ impl EffectMap {
 }
 
 /// Replaces the placeholder for a map in `svg` with the `map` the GPU rendered, as a filter image of its coverage in alpha.
-pub fn substitute_effect_map(svg: &mut String, placement: &EffectMapPlacement, map: &Raster<CPU>) {
+pub fn substitute_effect_map(svg: &mut String, placement: &EffectMapPlacement, map: &Image) {
 	let (opening, closing) = map_markers(placement.id);
 	let Some(span) = marked_span(svg, &opening, &closing) else { return };
 
@@ -357,7 +357,7 @@ impl DeferredImage {
 
 /// Replaces the markup standing in for an item of deferred content in `svg` with the `image` the GPU rendered of it, adding the image to `image_data` if it's drawn to a canvas.
 /// Markup repeated in each layer of an ancestor's effects stands in for the content once in each.
-pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, placement: &DeferredImagePlacement, image: &Raster<CPU>) {
+pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, CanvasImage)>, placement: &DeferredImagePlacement, image: &Image) {
 	let (opening, closing) = image_markers(placement.id);
 	if marked_span(svg, &opening, &closing).is_none() {
 		return;
@@ -380,11 +380,11 @@ pub fn substitute_deferred_image(svg: &mut String, image_data: &mut Vec<(u64, Ca
 	// A mask goes on a group taking the image's opacity and blend mode, which still blends with what lies beneath
 	let markup = match &placement.mask {
 		Some(mask) => {
-			render_raster_cpu_image_svg(image, placement.transform, 1., BlendMode::Normal, &mut render, &render_params);
+			render_image_svg(image, placement.transform, 1., BlendMode::Normal, &mut render, &render_params);
 			format!(r#"<g mask="{mask}"{opacity}{style}>{}</g>"#, render.svg.to_svg_string())
 		}
 		None => {
-			render_raster_cpu_image_svg(image, placement.transform, placement.opacity, placement.blend_mode, &mut render, &render_params);
+			render_image_svg(image, placement.transform, placement.opacity, placement.blend_mode, &mut render, &render_params);
 			render.svg.to_svg_string()
 		}
 	};

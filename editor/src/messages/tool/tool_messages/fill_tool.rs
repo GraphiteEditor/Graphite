@@ -43,7 +43,7 @@ impl ToolMetadata for FillTool {
 		"Fill Tool".into()
 	}
 	fn tooltip_description(&self) -> String {
-		"Fills the vector layer under the pointer, or a selected blank layer, with the primary working color, or the secondary with Shift. Raster layers are left alone.".into()
+		"Fills the vector layer under the pointer, or a selected blank layer, with the primary working color, or the secondary with Shift. Image layers are left alone.".into()
 	}
 	fn tool_type(&self) -> crate::messages::tool::utility_types::ToolType {
 		ToolType::Fill
@@ -327,7 +327,7 @@ mod test_fill {
 	async fn ignore_raster() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.create_raster_image(Image::new(100, 100, Color::WHITE), Some((0., 0.))).await;
+		editor.create_raster_image(PixelGrid::new(100, 100, Color::WHITE), Some((0., 0.))).await;
 		editor.click_tool(ToolType::Fill, MouseKeys::LEFT, DVec2::new(2., 2.), ModifierKeys::empty()).await;
 		assert!(get_fills(&mut editor,).await.is_empty());
 	}

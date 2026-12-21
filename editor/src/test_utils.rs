@@ -478,7 +478,7 @@ impl EditorTestUtils {
 		self.handle_message(Message::Tool(ToolMessage::SelectWorkingColor { color, primary: false })).await;
 	}
 
-	pub async fn create_raster_image(&mut self, image: graphene_std::raster::Image<Color>, mouse: Option<(f64, f64)>) {
+	pub async fn create_raster_image(&mut self, image: graphene_std::raster::PixelGrid<Color>, mouse: Option<(f64, f64)>) {
 		self.handle_message(IngestMessage::Ingest {
 			content: TransferData::Raster {
 				format: image::ImageFormat::Png,
@@ -871,7 +871,7 @@ pub mod test_prelude {
 	pub use core::f64;
 	pub use glam::{DVec2, IVec2};
 	pub use graph_craft::document::DocumentNode;
-	pub use graphene_std::raster::{Color, Image};
+	pub use graphene_std::raster::{Color, PixelGrid};
 	pub use graphene_std::transform::Footprint;
 
 	#[macro_export]

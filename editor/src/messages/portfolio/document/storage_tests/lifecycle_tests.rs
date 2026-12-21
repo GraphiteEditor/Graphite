@@ -139,7 +139,7 @@ async fn saving_writes_a_zip_archive_with_the_graphite_extension() {
 
 #[tokio::test]
 async fn opening_a_file_moves_its_resources_into_the_resource_storage() {
-	use graphene_std::raster::{Color, Image};
+	use graphene_std::raster::{Color, PixelGrid};
 
 	fn save(editor: &mut EditorTestUtils) -> Vec<u8> {
 		let saved = dispatch(editor, DocumentMessage::SaveDocumentAs);
@@ -159,7 +159,7 @@ async fn opening_a_file_moves_its_resources_into_the_resource_storage() {
 
 	let mut editor = EditorTestUtils::create();
 	let id = new_document(&mut editor, "Saved");
-	editor.create_raster_image(Image::new(2, 2, Color::WHITE), None).await;
+	editor.create_raster_image(PixelGrid::new(2, 2, Color::WHITE), None).await;
 	let content = save(&mut editor);
 	let resources = saved_resources(&content).await;
 	assert!(!resources.is_empty(), "the file carries the document's resources");

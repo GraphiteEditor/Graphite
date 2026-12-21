@@ -2,25 +2,25 @@ use core_types::context::Ctx;
 use core_types::list::Item;
 use image::{DynamicImage, GenericImage, GenericImageView, GrayImage, ImageBuffer, Luma, Rgba, RgbaImage};
 use ndarray::{Array2, ArrayBase, Dim, OwnedRepr};
-use raster_types::Image;
-use raster_types::{CPU, Raster};
+use raster_types::{Image, PixelGrid};
+
 use std::cmp::{max, min};
 
 /// Removes atmospheric haze from a photo, restoring contrast and color to washed-out, distant areas, using the dark channel prior method.
 ///
 /// It works on the image's own pixels, so the scale of the areas it judges depends on the image's resolution.
-#[node_macro::node(category("Raster: Filter"), keywords("Remove Haze"), icon("NodeDehaze"), memoize)]
+#[node_macro::node(category("Raster: Filter"), keywords("Remove Haze"), icon("NodeDehaze"), memoize, version(2))]
 fn dehaze(
 	_: impl Ctx,
 	/// The hazy photo to clear up. Its transparency is kept.
 	#[baked]
-	image_frame: Item<Raster<CPU>>,
+	image_frame: Item<Image>,
 	/// How much of the estimated haze is removed, from none at 0% to all of it at 100%, which can leave distant areas dark and oversaturated.
 	#[unit("%")]
 	#[range]
 	#[hard(0..100)]
 	strength: Item<f64>,
-) -> Item<Raster<CPU>> {
+) -> Item<Image> {
 	let strength = *strength.element();
 
 	let (image, attributes) = image_frame.into_parts();
@@ -37,9 +37,9 @@ fn dehaze(
 	// Prepare the image data for returning
 	let buffer = dehazed_dynamic_image.to_rgba32f().into_raw();
 	let color_vec = bytemuck::cast_vec(buffer);
-	let dehazed_image = Image { width, height, data: color_vec };
+	let dehazed_image = PixelGrid { width, height, data: color_vec };
 
-	Item::from_parts(Raster::new_cpu(dehazed_image), attributes)
+	Item::from_parts(Image::new(dehazed_image), attributes)
 }
 
 // There is no real point in modifying these values because they do not change the final result all that much.

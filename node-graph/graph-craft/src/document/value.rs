@@ -11,7 +11,7 @@ pub use glam::{DAffine2, DVec2, IVec2, UVec2};
 use graphene_animation::AnimationCurve;
 use graphene_application_io::resource::ResourceId;
 use graphene_application_io::resource::{ResourceHash, ResourceTable};
-use graphic_types::raster_types::{CPU, Image, Raster};
+use graphic_types::raster_types::{Image, PixelGrid};
 use graphic_types::vector_types::vector::misc::BoxCorners;
 use graphic_types::vector_types::vector::style::DashPattern;
 use graphic_types::vector_types::vector::style::{Gradient, GradientRamp};
@@ -33,7 +33,7 @@ macro_rules! for_each_item_type_default {
 	($action:ident) => {
 		$action!(Vector);
 		$action!(f64);
-		$action!(Raster<CPU>);
+		$action!(Image);
 		$action!(Graphic);
 		$action!(Color);
 		$action!(Gradient);
@@ -49,7 +49,7 @@ macro_rules! for_each_list_type_default {
 	($action:ident) => {
 		$action!(Graphic);
 		$action!(Artboard);
-		$action!(Raster<CPU>);
+		$action!(Image);
 		$action!(Vector);
 		$action!(String);
 		$action!(Color);
@@ -521,7 +521,7 @@ tagged_value! {
 	Color(Color),
 	Font(Font),
 	VectorModification(Box<VectorModification>),
-	ImageData(Image<Color>),
+	ImageData(PixelGrid<Color>),
 	Resource(ResourceId),
 	AnimationCurve(AnimationCurve),
 	// Legacy
@@ -823,8 +823,8 @@ impl TaggedValue {
 /// - `Graphic` (or alias `GraphicGroup`/`Group`) → `TaggedValue::TypeDefault(list!(Graphic))`
 /// - `Artboard` (or alias `ArtboardGroup`) → `TaggedValue::TypeDefault(list!(Artboard))`
 /// - `Raster` (or alias `ImageFrame`/`RasterData`/`Image`):
-///     - non-empty (the legacy `image` proto's input 1, where the inner `Raster<CPU>` serializes as the embedded `Image<Color>`) → `TaggedValue::ImageData(<inner Image<Color>>)`
-///     - empty → `TaggedValue::TypeDefault(list!(Raster<CPU>))`
+///     - non-empty (the legacy `image` proto's input 1, where the inner `Image` serializes as the embedded `PixelGrid<Color>`) → `TaggedValue::ImageData(<inner PixelGrid<Color>>)`
+///     - empty → `TaggedValue::TypeDefault(list!(Image))`
 /// - `Vector` (or alias `VectorData`):
 ///     - non-empty → `TaggedValue::VectorModification(<built from first element>)` (the document_migration's Path pass disambiguates this between SVG-import legacy and a discardable modern baked value via the input's `exposed` flag)
 ///     - empty → `TaggedValue::TypeDefault(list!(Vector))`
@@ -853,10 +853,10 @@ pub fn deserialize_tagged_value_with_legacy_migration<'de, D: serde::Deserialize
 					.and_then(|e| e.as_array())
 					.and_then(|arr| arr.first());
 				if let Some(image_value) = first_element {
-					let image: Image<Color> = serde_json::from_value(image_value.clone()).map_err(serde::de::Error::custom)?;
+					let image: PixelGrid<Color> = serde_json::from_value(image_value.clone()).map_err(serde::de::Error::custom)?;
 					return Ok(MemoHash::new(TaggedValue::ImageData(image)));
 				}
-				return Ok(MemoHash::new(TaggedValue::TypeDefault(list!(Raster<CPU>))));
+				return Ok(MemoHash::new(TaggedValue::TypeDefault(list!(Image))));
 			}
 			"Vector" | "VectorData" => {
 				let vector = graphic_types::migrations::migrate_to_optional_vector(content.clone()).map_err(serde::de::Error::custom)?;
@@ -1307,5 +1307,47 @@ mod retired_footprint_variant {
 		let loaded: TaggedValue = serde_json::from_value(payload).expect("The footprint payload should deserialize");
 
 		assert_eq!(loaded, TaggedValue::Numbers(vec![1., 0., 0., 1., 0., 0., 64., 32.]));
+	}
+}
+
+// TODO: Eventually remove this document upgrade code
+#[cfg(test)]
+mod renamed_image_type {
+	use super::*;
+	use core_types::{concrete, item, list};
+
+	const STORED_NAME: &str = "raster_types::raster_types::Raster<raster_types::raster_types::cpu::CPU>";
+
+	#[test]
+	fn type_defaults_stored_under_the_raster_name_read_as_images() {
+		let stored = serde_json::json!({ "Concrete": { "name": STORED_NAME } });
+
+		for (rank, expected) in [("Item", item!(Image)), ("List", list!(Image))] {
+			let payload = serde_json::json!({ "TypeDefault": { rank: stored } });
+
+			let loaded: TaggedValue = serde_json::from_value(payload.clone()).expect("The stored type default should deserialize");
+			assert_eq!(loaded, TaggedValue::TypeDefault(expected.clone()));
+
+			let legacy = deserialize_tagged_value_with_legacy_migration(payload).expect("The stored type default should deserialize");
+			assert_eq!(*legacy.into_inner(), TaggedValue::TypeDefault(expected));
+		}
+
+		// Older documents stored the bare type, with any list named around it
+		for (name, expected) in [(STORED_NAME.to_string(), concrete!(Image)), (format!("core_types::list::List<{STORED_NAME}>"), list!(Image))] {
+			let legacy = deserialize_tagged_value_with_legacy_migration(serde_json::json!({ "TypeDefault": { "name": name } })).expect("The bare type should deserialize");
+			assert_eq!(*legacy.into_inner(), TaggedValue::TypeDefault(expected));
+		}
+	}
+
+	#[test]
+	fn import_types_stored_under_the_raster_names_read_as_their_new_types() {
+		use graphic_types::raster_types::Brushwork;
+
+		let stored_gpu_name = "raster_types::raster_types::Raster<raster_types::raster_types::gpu::GPU>";
+		for (name, expected) in [(STORED_NAME, item!(Image)), (stored_gpu_name, item!(Brushwork))] {
+			let input: crate::document::NodeInput = serde_json::from_value(serde_json::json!({ "Import": { "import_type": { "Item": { "Concrete": { "name": name } } }, "import_index": 0 } }))
+				.expect("The stored import should deserialize");
+			assert_eq!(input, crate::document::NodeInput::import(expected, 0));
+		}
 	}
 }

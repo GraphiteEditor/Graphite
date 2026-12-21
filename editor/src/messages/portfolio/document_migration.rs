@@ -16,7 +16,7 @@ use graphene_std::NodeParameter;
 use graphene_std::ParameterRef;
 use graphene_std::ProtoNodeIdentifier;
 use graphene_std::extract_xy::XY;
-use graphene_std::raster::RedGreenBlueAlpha;
+use graphene_std::raster::{Image, RedGreenBlueAlpha};
 use graphene_std::text::{TextAlign, TypesettingConfig};
 use graphene_std::transform::ScaleType;
 use graphene_std::uuid::NodeId;
@@ -72,7 +72,7 @@ fn reset_default_display_name(document: &mut DocumentMessageHandler, node_id: &N
 fn single_type_read_node(identifier: &str) -> Option<(ProtoNodeIdentifier, Type, &'static str)> {
 	use graphene_std::context::read_item;
 	use graphene_std::graphic::read_attribute;
-	use graphene_std::raster_types::{CPU, Raster};
+
 	use graphene_std::vector::style::Gradient;
 	use graphene_std::{Artboard, Graphic, Vector};
 
@@ -80,7 +80,7 @@ fn single_type_read_node(identifier: &str) -> Option<(ProtoNodeIdentifier, Type,
 		"graphene_core::vector::InstanceVectorNode" => (read_item::IDENTIFIER, item!(Vector), "Instance Vector"),
 		"graphene_core::vector::ReadVectorNode" => (read_item::IDENTIFIER, item!(Vector), "Read Vector"),
 		"graphene_core::vector::ReadGraphicNode" => (read_item::IDENTIFIER, item!(Graphic), "Read Graphic"),
-		"graphene_core::vector::ReadRasterNode" => (read_item::IDENTIFIER, item!(Raster<CPU>), "Read Raster"),
+		"graphene_core::vector::ReadRasterNode" => (read_item::IDENTIFIER, item!(Image), "Read Raster"),
 		"graphene_core::vector::ReadColorNode" => (read_item::IDENTIFIER, item!(Color), "Read Color"),
 		"graphene_core::vector::ReadGradientNode" => (read_item::IDENTIFIER, item!(Gradient), "Read Gradient"),
 		"graphene_core::context::ReadNumberNode" => (read_item::IDENTIFIER, item!(f64), "Read Number"),
@@ -93,7 +93,7 @@ fn single_type_read_node(identifier: &str) -> Option<(ProtoNodeIdentifier, Type,
 		"graphic_nodes::graphic::ReadAttributeColorNode" => (read_attribute::IDENTIFIER, item!(Color), "Read Attribute Color"),
 		"graphic_nodes::graphic::ReadAttributeGradientStopsNode" => (read_attribute::IDENTIFIER, item!(Gradient), "Read Attribute Gradient Stops"),
 		"graphic_nodes::graphic::ReadAttributeArtboardNode" => (read_attribute::IDENTIFIER, item!(Artboard), "Read Attribute Artboard"),
-		"graphic_nodes::graphic::ReadAttributeRasterNode" => (read_attribute::IDENTIFIER, item!(Raster<CPU>), "Read Attribute Raster"),
+		"graphic_nodes::graphic::ReadAttributeRasterNode" => (read_attribute::IDENTIFIER, item!(Image), "Read Attribute Raster"),
 		_ => return None,
 	};
 	Some((new_identifier, output_type, old_default_name))
@@ -3253,7 +3253,7 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 4), old_inputs[3].clone(), network_path);
 	}
 
-	// Upgrade `image` nodes that stored image data as `Image<Color>`` to `image` nodes that store a reference to the image data as a resource.
+	// Upgrade `image` nodes that stored image data as `PixelGrid<Color>` to `image` nodes that store a reference to the image data as a resource.
 	// Encodes the image data as PNG and stores it in the document's embedded resources and rewires the node to reference that resource.
 	if reference == DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::image::IDENTIFIER) {
 		let image = node.inputs.iter().find_map(|input| match input.as_value()? {
@@ -4611,9 +4611,9 @@ fn resolved_output_type(document: &DocumentMessageHandler, preprocessor: &prepro
 /// Rebuilds a removed Copy to Points node as a Repeat on Points, then Vary Rotations and Vary Scales, ending at the original node to keep its downstream wires.
 /// The points stay on the primary input so tools still edit them. List content other than a lone layer (or content of an unknown type) is grouped into one item to be repeated, then flattened back out with the node for its type.
 fn migrate_copy_to_points(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], content_type: Option<Type>, document: &mut DocumentMessageHandler) -> Option<()> {
-	use graphene_std::graphic::{flatten_color, flatten_gradient, flatten_graphic, flatten_raster, flatten_vector, into_group};
+	use graphene_std::graphic::{flatten_color, flatten_gradient, flatten_graphic, flatten_image, flatten_vector, into_group};
 	use graphene_std::math_nodes::multiply;
-	use graphene_std::raster_types::{CPU, Raster};
+
 	use graphene_std::repeat::repeat_on_points;
 	use graphene_std::transform_nodes::{vary_rotations, vary_scales};
 	use graphene_std::vector::Vector;
@@ -4640,7 +4640,7 @@ fn migrate_copy_to_points(node_id: &NodeId, node: &DocumentNode, network_path: &
 		_ if lone_layer => None,
 		Some(Type::Item(_)) => None,
 		Some(content_type) if content_type == list!(Vector) => Some(flatten_vector::IDENTIFIER),
-		Some(content_type) if content_type == list!(Raster<CPU>) => Some(flatten_raster::IDENTIFIER),
+		Some(content_type) if content_type == list!(Image) => Some(flatten_image::IDENTIFIER),
 		Some(content_type) if content_type == list!(Color) => Some(flatten_color::IDENTIFIER),
 		Some(content_type) if content_type == list!(Gradient) => Some(flatten_gradient::IDENTIFIER),
 		_ => Some(flatten_graphic::IDENTIFIER),
@@ -5884,12 +5884,12 @@ mod tests {
 
 	#[test]
 	fn every_legacy_image_shape_stores_its_resource_as_secondary_input() {
-		use graphene_std::raster::Image;
+		use graphene_std::raster::PixelGrid;
 
 		let resource_id = ResourceId::new();
 		let upstream_id = NodeId(2);
 		let legacy_inputs = [
-			NodeInput::value(TaggedValue::ImageData(Image::new(2, 2, Color::WHITE)), false),
+			NodeInput::value(TaggedValue::ImageData(PixelGrid::new(2, 2, Color::WHITE)), false),
 			NodeInput::value(TaggedValue::Resource(resource_id), false),
 			NodeInput::node(upstream_id, 0),
 		];

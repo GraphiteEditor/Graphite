@@ -19,7 +19,7 @@ use graphene_std::bounds::RenderBoundingBox;
 use graphene_std::color::SRGBA8;
 use graphene_std::list::{Item, List};
 use graphene_std::math::quad::Quad;
-use graphene_std::raster::{CPU, Raster};
+use graphene_std::raster::Image;
 use graphene_std::renderer::{RenderMetadata, graphic_list_bounding_box};
 use graphene_std::transform::Footprint;
 use graphene_std::vector::{Vector, VectorGeometry, graphic_types, no_paths, path, paths_from_list_row_attributes};
@@ -118,7 +118,7 @@ pub struct CompilationResponse {
 pub enum NodeGraphUpdate {
 	ExecutionResponse(Box<ExecutionResponse>),
 	CompilationResponse(CompilationResponse),
-	EyedropperPreview(Raster<CPU>),
+	EyedropperPreview(Image),
 	Thumbnails {
 		responses: VecDeque<FrontendMessage>,
 		document_id: DocumentId,

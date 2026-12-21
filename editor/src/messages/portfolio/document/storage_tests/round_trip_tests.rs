@@ -486,7 +486,7 @@ async fn live_undo_new_document_draw_rect() {
 
 fn paste_named_image() -> IngestMessage {
 	IngestMessage::Ingest {
-		content: DataTransferItem::from_file("pasted.png".into(), None, Image::new(2, 2, Color::WHITE).to_png()).into(),
+		content: DataTransferItem::from_file("pasted.png".into(), None, PixelGrid::new(2, 2, Color::WHITE).to_png()).into(),
 		action: IngestAction::Paste,
 	}
 }
@@ -529,7 +529,7 @@ async fn image_node_with_no_file_still_evaluates() {
 
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
-	editor.create_raster_image(Image::new(2, 2, Color::WHITE), None).await;
+	editor.create_raster_image(PixelGrid::new(2, 2, Color::WHITE), None).await;
 
 	let image_node_id = editor
 		.active_document()
@@ -735,7 +735,7 @@ async fn image_resource_resolved_after_staging(editor: &mut EditorTestUtils, sou
 	assert_eq!(stored, Some(None), "storage should hold the resource without its hash");
 
 	// The fetch finishes, which caches a font's hash for a later resolve
-	let data: Arc<[u8]> = Image::new(2, 2, Color::BLACK).to_png().into();
+	let data: Arc<[u8]> = PixelGrid::new(2, 2, Color::BLACK).to_png().into();
 	let hash = ResourceHash::from(data.as_ref());
 	let document_id = editor.portfolio_message_handler().active_document_id.expect("a document is open");
 	editor.dispatch(ResourceStorageMessage::Store { data });

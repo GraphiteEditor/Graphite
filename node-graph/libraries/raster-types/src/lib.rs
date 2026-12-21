@@ -1,9 +1,9 @@
-pub mod image;
 pub mod parallel_rows;
+pub mod pixel_grid;
 pub mod raster_types;
 
 // Re-exports for convenience
-pub use image::{Image, ImageError};
+pub use pixel_grid::{ImageError, PixelGrid};
 pub use raster_types::*;
 
 // Re-export color types from core-types

@@ -3,7 +3,7 @@ use graph_craft::document::value::{DAffine2, DVec2, RenderOutputType, TaggedValu
 use graphene_std::application_io::{ExportFormat, RenderConfig, TimingInformation};
 use graphene_std::core_types::ops::ConvertAsync;
 use graphene_std::core_types::transform::Footprint;
-use graphene_std::raster_types::{CPU, GPU, Raster};
+use graphene_std::raster_types::{Brushwork, Image};
 use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::{no_paths, paths_from_item_attributes};
 use graphene_std::{NodeError, Poll};
@@ -192,9 +192,9 @@ pub(crate) async fn render_frame(
 			RenderOutputType::Svg { svg, .. } => Ok(RenderedFrame::Svg(svg)),
 			RenderOutputType::Texture(texture) => {
 				// Convert GPU texture to CPU buffer
-				let gpu_raster = Raster::<GPU>::new_gpu(texture);
-				let cpu_raster: Raster<CPU> = gpu_raster.convert(wgpu_executor.clone()).await;
-				let (data, width, height) = cpu_raster.to_flat_u8();
+				let gpu_raster = Brushwork::new(texture);
+				let image: Image = gpu_raster.convert(wgpu_executor.clone()).await;
+				let (data, width, height) = image.to_flat_u8();
 				Ok(RenderedFrame::Raster { data, width, height })
 			}
 			RenderOutputType::Buffer { data, width, height } => Ok(RenderedFrame::Raster { data, width, height }),

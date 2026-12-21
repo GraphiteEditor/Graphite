@@ -175,7 +175,7 @@ impl From<SRGBA8> for [u8; 4] {
 	}
 }
 
-/// Lets `Image<SRGBA8>` cross the wasm boundary as gamma bytes, since `Color` (linear-light) isn't exposed with Tsify.
+/// Lets `PixelGrid<SRGBA8>` cross the wasm boundary as gamma bytes, since `Color` (linear-light) isn't exposed with Tsify.
 impl Pixel for SRGBA8 {}
 
 impl From<Color> for SRGBA8 {

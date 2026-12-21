@@ -32,7 +32,7 @@ use core_types::uuid::NodeId;
 use core_types::{Color, Ctx, ExtractFootprint, ExtractRealTime, ExtractVarArgs, Poll};
 use glam::{DAffine2, DVec2};
 use graph_craft::document::value::{RenderOutput, RenderOutputType};
-use graphic_types::raster_types::Raster;
+use graphic_types::raster_types::Brushwork;
 use graphic_types::{CoverPlacement, Coverage, Graphic, Vector, stamp_coverage};
 use rendering::RenderParams;
 use std::collections::{BTreeMap, BTreeSet};
@@ -221,7 +221,7 @@ fn texture_layer(ctx: impl Ctx + ExtractFootprint, rendered: Item<RenderOutput>)
 	};
 	let footprint = ctx.footprint();
 	let viewport = footprint.transform.inverse() * DAffine2::from_scale(footprint.resolution.as_dvec2());
-	let texture = Graphic::RasterGPU(Item::new_from_element(Raster::new_gpu(texture)));
+	let texture = Graphic::Brushwork(Item::new_from_element(Brushwork::new(texture)));
 	Poll::Final(List::new_from_item(image(texture, viewport)))
 }
 

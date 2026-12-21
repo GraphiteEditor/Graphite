@@ -1,6 +1,6 @@
 use core_types::list::{Item, List};
 use core_types::{Ctx, NodeError, ProtoNodeIdentifier};
-use graphic_types::raster_types::{CPU, Raster};
+use graphic_types::raster_types::Image;
 
 /// The node the compiler places ahead of each `#[baked]` input, with `bake` and `bake_list` as its rows.
 pub const BAKED_INPUT: ProtoNodeIdentifier = ProtoNodeIdentifier::new("baked_input");
@@ -8,11 +8,7 @@ pub const BAKED_INPUT: ProtoNodeIdentifier = ProtoNodeIdentifier::new("baked_inp
 /// Carries out the effects and fill pending on an image by rendering it on the GPU at its own pixel grid and reading the result back, for a `#[baked]` input.
 /// It stays pending until the download lands, so the node it feeds doesn't run on stand-in pixels.
 #[node_macro::node(transient, skip_impl)]
-async fn bake(
-	_: impl Ctx,
-	image: Item<Raster<CPU>>,
-	#[scope(crate::platform_application_io::wgpu_executor::IDENTIFIER)] executor: Item<wgpu_executor::WgpuExecutor>,
-) -> Result<Item<Raster<CPU>>, NodeError> {
+async fn bake(_: impl Ctx, image: Item<Image>, #[scope(crate::platform_application_io::wgpu_executor::IDENTIFIER)] executor: Item<wgpu_executor::WgpuExecutor>) -> Result<Item<Image>, NodeError> {
 	executor.element().read_back(image).await.map_err(NodeError::new)
 }
 
@@ -20,9 +16,9 @@ async fn bake(
 #[node_macro::node(transient, skip_impl)]
 async fn bake_list(
 	_: impl Ctx,
-	images: List<Raster<CPU>>,
+	images: List<Image>,
 	#[scope(crate::platform_application_io::wgpu_executor::IDENTIFIER)] executor: Item<wgpu_executor::WgpuExecutor>,
-) -> Result<List<Raster<CPU>>, NodeError> {
+) -> Result<List<Image>, NodeError> {
 	let executor = executor.element();
 
 	let mut baked = List::new();

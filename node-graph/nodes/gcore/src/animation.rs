@@ -5,7 +5,7 @@ use graphene_animation::AnimationCurve;
 use graphic_types::Generator;
 use graphic_types::vector_types::Gradient;
 use graphic_types::{Artboard, Graphic, Vector};
-use raster_types::{CPU, GPU, Raster};
+use raster_types::Image;
 
 const DAY: f64 = 1000. * 3600. * 24.;
 
@@ -103,8 +103,7 @@ fn step_real_time<T>(
 		Context -> Item<DVec2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -114,8 +113,7 @@ fn step_real_time<T>(
 		Context -> List<DVec2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,
@@ -155,8 +153,7 @@ fn step_animation_time<T>(
 		Context -> Item<DVec2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -166,8 +163,7 @@ fn step_animation_time<T>(
 		Context -> List<DVec2>,
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,

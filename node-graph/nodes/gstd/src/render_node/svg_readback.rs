@@ -194,7 +194,7 @@ mod tests {
 	use core_types::runtime::{AsyncRuntime, Spawn, Task};
 	use core_types::{ATTR_TRANSFORM, Color};
 	use glam::{DAffine2, DVec2, UVec2};
-	use graphic_types::raster_types::{Image, Raster};
+	use graphic_types::raster_types::{Image, PixelGrid};
 	use graphic_types::{Adjustment, Effect, EffectOperation, stamp_effect};
 	use rendering::{Render, RenderParams, SvgRender};
 
@@ -227,7 +227,7 @@ mod tests {
 			knockout: true,
 		};
 		let mut item =
-			Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::from_gamma_srgb_channels(1., 0.5, 0., 1.)))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
+			Item::new_from_element(Image::new(PixelGrid::new(2, 2, Color::from_gamma_srgb_channels(1., 0.5, 0., 1.)))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(10.)));
 		stamp_effect(&mut item, Effect::new(&shadow));
 		stamp_effect(&mut item, Effect::new(&EffectOperation::Adjustment(Adjustment::Vibrance { vibrance: 0., saturation: -100. })));
 

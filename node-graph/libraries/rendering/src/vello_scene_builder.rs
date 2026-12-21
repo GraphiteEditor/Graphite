@@ -4,7 +4,7 @@ use graphene_hash::CacheHash;
 use graphic_types::effect_layers::{EffectLayers, LayerPart, is_pixel_filter};
 use graphic_types::effects::{BEVEL_SLOPE_TEXELS_PER_STENCIL, EffectCapture, bevel_span, grow_and_tent, outline_extents};
 use graphic_types::generator::GeneratorPattern;
-use graphic_types::raster_types::{CPU, Raster, Texture};
+use graphic_types::raster_types::{self, Texture};
 use graphic_types::resampling::EffectFrame;
 use graphic_types::{Adjustment, BevelTechnique, EffectOperation, Effects, GlowTechnique};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
@@ -175,9 +175,9 @@ impl<'b> From<&'b PencilGradient> for SceneBrush<'b> {
 pub enum SceneImage {
 	/// Straight-alpha RGBA8 pixels in CPU memory, identified by their blob's ID so the renderer uploads them once.
 	Pixels(peniko::ImageData),
-	/// A CPU raster's straight-alpha linear pixels, identified by their buffer's ID so the renderer uploads them once.
+	/// An image's straight-alpha linear pixels, identified by their buffer's ID so the renderer uploads them once.
 	/// The adjustments, if any, are carried out on its pixels before they are sampled.
-	Raster { raster: Raster<CPU>, adjustments: Vec<Adjustment> },
+	Raster { raster: raster_types::Image, adjustments: Vec<Adjustment> },
 	/// Straight-alpha pixels in a GPU texture.
 	Texture(Texture),
 	/// Premultiplied pixels of an effects group's result, rendered for this scene.
@@ -500,8 +500,8 @@ impl<'a> VelloSceneBuilder<'a> {
 		self.draw_image_source(source, image.sampler, transform * texture_to_image, texture_size);
 	}
 
-	/// Draws a CPU raster's rectangle of pixels with `adjustments` carried out on them, from the origin to its width and height, placed by `transform`.
-	pub fn draw_raster(&mut self, raster: Raster<CPU>, adjustments: Vec<Adjustment>, sampler: peniko::ImageSampler, transform: Affine) {
+	/// Draws an image's rectangle of pixels with `adjustments` carried out on them, from the origin to its width and height, placed by `transform`.
+	pub fn draw_raster(&mut self, raster: raster_types::Image, adjustments: Vec<Adjustment>, sampler: peniko::ImageSampler, transform: Affine) {
 		if !self.drawing {
 			return;
 		}

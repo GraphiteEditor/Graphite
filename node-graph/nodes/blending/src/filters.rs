@@ -1,6 +1,6 @@
 use core_types::list::Item;
 use core_types::{Color, Ctx};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::{Adjustment, Effect, EffectOperation, Generator, Graphic, MinimumMaximumMode, NoiseDistribution, Vector, stamp_effect};
 use vector_types::Gradient;
 
@@ -9,7 +9,7 @@ use vector_types::Gradient;
 fn convolution_kernel<T>(
 	_: impl Ctx,
 	/// The content to filter.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The weight of each pixel around the one being recolored, written as one row of the kernel per line, with the numbers in a row separated by spaces or commas. Shorter rows end in zeros, and numbers that can't be read count as zero.
 	///
@@ -45,7 +45,7 @@ fn convolution_kernel<T>(
 fn emboss<T>(
 	_: impl Ctx,
 	/// The content to emboss.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The direction the light comes from, counterclockwise from the right. An edge comes out light where the content is lighter on its side toward the light, so light shapes look pressed in and dark ones raised.
 	#[unit("°")]
@@ -85,7 +85,7 @@ fn emboss<T>(
 fn find_edges<T>(
 	_: impl Ctx,
 	/// The content to trace the edges of.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 ) -> Item<T> {
 	let mut content = content;
@@ -98,7 +98,7 @@ fn find_edges<T>(
 fn solarize<T>(
 	_: impl Ctx,
 	/// The content to solarize.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 ) -> Item<T> {
 	let mut content = content;
@@ -111,7 +111,7 @@ fn solarize<T>(
 fn minimum_maximum<T>(
 	_: impl Ctx,
 	/// The content to spread the darkest or lightest colors of.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Whether the darkest or the lightest colors spread.
 	mode: Item<MinimumMaximumMode>,
@@ -140,7 +140,7 @@ fn minimum_maximum<T>(
 fn sharpen<T>(
 	_: impl Ctx,
 	/// The content to sharpen.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How much each pixel's difference is exaggerated.
 	#[unit("%")]
@@ -181,7 +181,7 @@ fn sharpen<T>(
 fn high_pass<T>(
 	_: impl Ctx,
 	/// The content to keep the details of.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the blur reaches, so details narrower than this are kept.
 	#[unit(" px")]
@@ -201,7 +201,7 @@ fn high_pass<T>(
 fn speckle<T>(
 	_: impl Ctx,
 	/// The content to speckle.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How strong the noise is, as a percentage of full brightness: the most a color shifts for uniform noise, or the standard deviation of its shifts for Gaussian noise.
 	#[unit("%")]
@@ -236,7 +236,7 @@ fn speckle<T>(
 fn dissolve<T>(
 	_: impl Ctx,
 	/// The content to dissolve.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The percentage of pixels shown where the content is fully opaque.
 	#[unit("%")]

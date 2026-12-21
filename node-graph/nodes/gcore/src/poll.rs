@@ -4,7 +4,7 @@ use core_types::{CacheHash, Color, Context, Ctx, OwnedContextImpl, Poll};
 use glam::{DAffine2, DVec2};
 use graphic_types::vector_types::Gradient;
 use graphic_types::{Artboard, Generator, Graphic, Vector};
-use raster_types::{CPU, GPU, Raster};
+use raster_types::Image;
 
 /// The states of the content that the Fallback node uses its fallback in place of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, CacheHash, dyn_any::DynAny, node_macro::ChoiceType)]
@@ -45,8 +45,7 @@ fn fallback<T>(
 		Context -> Item<DAffine2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -59,8 +58,7 @@ fn fallback<T>(
 		Context -> Item<Bundle<DAffine2>>,
 		Context -> Item<Bundle<Vector>>,
 		Context -> Item<Bundle<Graphic>>,
-		Context -> Item<Bundle<Raster<CPU>>>,
-		Context -> Item<Bundle<Raster<GPU>>>,
+		Context -> Item<Bundle<Image>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
 		Context -> Item<Bundle<Generator>>,
@@ -77,8 +75,7 @@ fn fallback<T>(
 		Context -> Item<DAffine2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -91,8 +88,7 @@ fn fallback<T>(
 		Context -> Item<Bundle<DAffine2>>,
 		Context -> Item<Bundle<Vector>>,
 		Context -> Item<Bundle<Graphic>>,
-		Context -> Item<Bundle<Raster<CPU>>>,
-		Context -> Item<Bundle<Raster<GPU>>>,
+		Context -> Item<Bundle<Image>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
 		Context -> Item<Bundle<Generator>>,
@@ -150,8 +146,7 @@ fn suppress_error<T>(
 		Context -> Item<DAffine2>,
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
-		Context -> Item<Raster<CPU>>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Image>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -164,8 +159,7 @@ fn suppress_error<T>(
 		Context -> Item<Bundle<DAffine2>>,
 		Context -> Item<Bundle<Vector>>,
 		Context -> Item<Bundle<Graphic>>,
-		Context -> Item<Bundle<Raster<CPU>>>,
-		Context -> Item<Bundle<Raster<GPU>>>,
+		Context -> Item<Bundle<Image>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
 		Context -> Item<Bundle<Generator>>,
@@ -193,8 +187,7 @@ fn throw_error<T>(
 		Item<DAffine2>,
 		Item<Vector>,
 		Item<Graphic>,
-		Item<Raster<CPU>>,
-		Item<Raster<GPU>>,
+		Item<Image>,
 		Item<Color>,
 		Item<Gradient>,
 		Item<Generator>,
@@ -207,8 +200,7 @@ fn throw_error<T>(
 		Item<Bundle<DAffine2>>,
 		Item<Bundle<Vector>>,
 		Item<Bundle<Graphic>>,
-		Item<Bundle<Raster<CPU>>>,
-		Item<Bundle<Raster<GPU>>>,
+		Item<Bundle<Image>>,
 		Item<Bundle<Color>>,
 		Item<Bundle<Gradient>>,
 		Item<Bundle<Generator>>,

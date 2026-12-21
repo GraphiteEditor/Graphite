@@ -5,7 +5,7 @@ use glam::{DAffine2, DVec2};
 use graphic_types::Generator;
 use graphic_types::graphic::{Graphic, IntoGraphicList};
 use graphic_types::{Artboard, Vector};
-use raster_types::{CPU, GPU, Raster};
+use raster_types::{Brushwork, Image};
 use vector_types::Gradient;
 
 /// Constructs a single-element `Artboard[]` with the given content and metadata stored as row attributes.
@@ -17,8 +17,8 @@ fn create_artboard<T: IntoGraphicList>(
 		Context -> List<Graphic>,
 		Context -> List<Vector>,
 		Context -> List<String>,
-		Context -> List<Raster<CPU>>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Image>,
+		Context -> List<Brushwork>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,

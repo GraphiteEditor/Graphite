@@ -17,7 +17,7 @@ use graphene_std::application_io::{ApplicationIo, ExportFormat, Texture};
 use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasSurface, CanvasSurfaceHandle};
-use graphene_std::raster_types::Raster;
+use graphene_std::raster_types::{Brushwork, Image};
 use graphene_std::runtime::AsyncRuntime;
 use graphene_std::vector::style::RenderMode;
 use graphene_std::{Context, NodeError, Poll};
@@ -671,10 +671,10 @@ impl NodeRuntime {
 		self.sender.send(NodeGraphUpdate::ExecutionResponse(Box::new(response))).expect("Failed to send response");
 	}
 
-	async fn read_back(&self, texture: Texture) -> Raster<CPU> {
+	async fn read_back(&self, texture: Texture) -> Image {
 		let application_io = self.editor_api.application_io.as_ref().unwrap();
 		let executor = application_io.gpu_executor().expect("GPU executor should be available when we receive a texture");
-		Raster::new_gpu(texture).convert(executor.clone()).await
+		Brushwork::new(texture).convert(executor.clone()).await
 	}
 
 	#[cfg(test)]
@@ -884,11 +884,11 @@ mod tests {
 	async fn add_traced_noise_layer(editor: &mut EditorTestUtils) -> NodeId {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
-		use graphene_std::raster::Image;
+		use graphene_std::raster::PixelGrid;
 		use graphene_std::raster::color::Color;
 
 		// Pseudo-random grays from an xorshift sequence, so the trace finds many small regions
-		let mut noise = Image::new(64, 64, Color::BLACK);
+		let mut noise = PixelGrid::new(64, 64, Color::BLACK);
 		let mut state = 0x2545_f491_u32;
 		for pixel in &mut noise.data {
 			state ^= state << 13;
@@ -1101,7 +1101,7 @@ mod tests {
 	async fn a_resource_that_loads_recompiles_the_unchanged_network() {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::resolve_proto_node_type;
 		use crate::messages::portfolio::document::utility_types::network_interface::OutputConnector;
-		use crate::test_utils::test_prelude::{Color, Image};
+		use crate::test_utils::test_prelude::{Color, PixelGrid};
 		use graph_craft::application_io::resource::{DataSource, ResourceHash, ResourceId};
 		use graphene_std::raster_nodes::std_nodes::image;
 
@@ -1144,7 +1144,7 @@ mod tests {
 		let failed = ResourceMessage::ResolveFailed { resource_id }.into();
 		image_drawn_after(&mut editor, PortfolioMessage::DocumentPassMessage { document_id, message: failed }).await;
 
-		let data: Arc<[u8]> = Image::new(2, 2, Color::BLACK).to_png().into();
+		let data: Arc<[u8]> = PixelGrid::new(2, 2, Color::BLACK).to_png().into();
 		let hash = ResourceHash::from(data.as_ref());
 		editor.dispatch(ResourceStorageMessage::Store { data });
 		let resolved = ResourceMessage::Resolved { resource_id, source, hash }.into();
@@ -1188,7 +1188,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn a_raster_export_shows_the_artwork_whatever_the_render_mode() {
-		use crate::test_utils::test_prelude::{Color, Image};
+		use crate::test_utils::test_prelude::{Color, PixelGrid};
 
 		for render_mode in [RenderMode::Normal, RenderMode::Outline, RenderMode::SvgPreview] {
 			let mut editor = EditorTestUtils::create();
@@ -1206,7 +1206,7 @@ mod tests {
 			});
 			let Some(png) = png else { panic!("the export in {render_mode:?} should save a PNG") };
 
-			let image = Image::from_encoded(&png).expect("the export should be a valid PNG");
+			let image = PixelGrid::from_encoded(&png).expect("the export should be a valid PNG");
 			let center = image.data[(image.height / 2 * image.width + image.width / 2) as usize];
 			assert_eq!(center, Color::WHITE, "the export in {render_mode:?} should show the rectangle's fill");
 		}
@@ -1254,14 +1254,14 @@ mod tests {
 	async fn an_svg_export_of_a_generator_settles_once_its_image_is_read_back() {
 		use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 		use crate::messages::portfolio::document::utility_types::network_interface::{InputConnector, OutputConnector};
-		use graphene_std::raster::Image;
+		use graphene_std::raster::PixelGrid;
 		use graphene_std::raster::color::Color;
 
 		// A Mandelbrot layer, made from an image layer by feeding the fractal into its content instead, over a rectangle framing the export
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
 		editor.draw_rect(0., 0., 64., 64.).await;
-		editor.create_raster_image(Image::new(1, 1, Color::BLACK), None).await;
+		editor.create_raster_image(PixelGrid::new(1, 1, Color::BLACK), None).await;
 		let layer = editor.get_selected_layer().await.expect("the pasted image should be selected").to_node();
 		let mandelbrot = NodeId::new();
 		editor.dispatch(NodeGraphMessage::CreateNodeFromContextMenu {

@@ -7,7 +7,7 @@ use core_types::{Color, Context, Ctx, ExtractFootprint, Interrupt, OwnedContextI
 use graph_craft::document::value::{RenderOutput, RenderOutputType};
 use graphene_application_io::{ExportFormat, RenderConfig};
 use graphic_types::Generator;
-use graphic_types::raster_types::{CPU, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::{Artboard, Graphic, Vector};
 use rendering::vello_scene_builder::VelloSceneBuilder;
 use rendering::{Render, RenderMetadata, RenderOutputType as RenderOutputTypeRequest, RenderParams, SvgRender, SvgRenderOutput};
@@ -37,7 +37,7 @@ fn render_intermediate<T: 'static + Render + WasmNotSend + Send + Sync>(
 		Context -> List<Artboard>,
 		Context -> List<Graphic>,
 		Context -> List<Vector>,
-		Context -> List<Raster<CPU>>,
+		Context -> List<Image>,
 		Context -> List<Color>,
 		Context -> List<Gradient>,
 		Context -> List<Generator>,

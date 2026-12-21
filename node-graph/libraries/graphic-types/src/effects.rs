@@ -916,8 +916,8 @@ fn lone_item_attributes(graphic: &mut Graphic) -> Option<&mut ItemAttributeValue
 	Some(match graphic {
 		Graphic::Graphic(item) => item.attributes_mut(),
 		Graphic::Vector(item) => item.attributes_mut(),
-		Graphic::RasterCPU(item) => item.attributes_mut(),
-		Graphic::RasterGPU(item) => item.attributes_mut(),
+		Graphic::Image(item) => item.attributes_mut(),
+		Graphic::Brushwork(item) => item.attributes_mut(),
 		Graphic::Color(item) => item.attributes_mut(),
 		Graphic::Gradient(item) => item.attributes_mut(),
 		Graphic::Generator(item) => item.attributes_mut(),

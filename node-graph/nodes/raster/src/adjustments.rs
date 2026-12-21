@@ -15,7 +15,7 @@ pub use graphic_types::adjustment::{ChannelSource, DesaturateMethod, RelativeAbs
 pub use graphic_types::generator::{CellularDistanceFunction, CellularReturnType, DomainWarpType, FractalType, MandelbrotExterior, MandelbrotFractal, MandelbrotInterior, NoiseType};
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, Vector, stamp_effect};
 use raster_kernels::{evaluate_color_parameter, evaluate_gradient_effects};
-use raster_types::{CPU, GPU, Raster};
+use raster_types::Image;
 use vector_types::Gradient;
 
 /// Stamps the adjustment onto the item's effects, to be carried out wherever its content is rendered or read.
@@ -34,7 +34,7 @@ pub(crate) fn adjust<T>(item: Item<T>, adjustment: Adjustment) -> Item<T> {
 fn desaturate<T>(
 	_: impl Ctx,
 	/// The content to desaturate.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	input: Item<T>,
 	/// How each color's brightness is measured, which decides how light saturated colors like pure blue and pure yellow turn out compared to each other.
 	method: Item<DesaturateMethod>,
@@ -47,7 +47,7 @@ fn desaturate<T>(
 fn gamma_correction<T>(
 	_: impl Ctx,
 	/// The content to gamma-correct.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	input: Item<T>,
 	/// How strongly the midtones are bent, by a power of 1 over this value, so 1 leaves colors unchanged, higher values brighten, and lower values darken. The default of 2.2 brightens about as much as sRGB encoding does.
 	#[default(2.2)]
@@ -72,7 +72,7 @@ fn gamma_correction<T>(
 fn make_opaque<T>(
 	_: impl Ctx,
 	/// The content to make opaque.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	input: Item<T>,
 	/// How far translucent parts move toward full opacity, keeping their colors, from unchanged at 0% to fully opaque at 100%.
 	#[unit("%")]
@@ -97,7 +97,7 @@ fn make_opaque<T>(
 fn brightness_contrast<T>(
 	_: impl Ctx,
 	/// The content to adjust.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	input: Item<T>,
 	/// How much lighter (positive) or darker (negative) the colors become, bending the tones while keeping black and white in place. With Use Classic, it instead shifts every value by this many levels out of 255, up to 100, clipping at black or white.
 	#[unit("%")]
@@ -155,7 +155,7 @@ pub enum AdjustmentChannel {
 fn levels<T>(
 	_: impl Ctx,
 	/// The content to remap the tones of.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 	/// The input level mapped to the output minimum in every color channel, so darker values all clip to it. Applies after each channel's own settings.
 	#[unit("%")]
@@ -356,7 +356,7 @@ fn levels<T>(
 fn curves<T: Send>(
 	_: impl Ctx,
 	/// The content to remap the tones of.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 	/// The curve every color channel passes through after its own, mapping each input level (across) to an output level (up). A **Points to Transfer Curve** node can build one from data.
 	curve: Item<TransferCurve>,
@@ -421,7 +421,7 @@ fn points_to_transfer_curve(
 fn black_and_white<T>(
 	_: impl Ctx,
 	/// The content to convert to grayscale.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 	/// Whether the gray result is tinted with the Tint color, for a toned look like sepia that keeps each gray's brightness.
 	use_tint: Item<bool>,
@@ -510,7 +510,7 @@ pub enum HueSaturationRange {
 fn hue_saturation<T>(
 	_: impl Ctx,
 	/// The content to adjust.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	input: Item<T>,
 	/// How far every color's hue turns around the color wheel, in degrees, where ±180° swaps each hue for its opposite.
 	#[unit("°")]
@@ -898,7 +898,7 @@ fn hue_saturation<T>(
 fn invert<T>(
 	_: impl Ctx,
 	/// The content to invert.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	input: Item<T>,
 ) -> Item<T> {
 	adjust(input, Adjustment::Invert)
@@ -911,7 +911,7 @@ fn invert<T>(
 fn threshold<T>(
 	_: impl Ctx,
 	/// The content to split into black and white.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 	/// The lowest brightness that turns white, so anything darker becomes black.
 	#[unit("%")]
@@ -955,7 +955,7 @@ fn threshold<T>(
 fn gradient_map<T: Send>(
 	_: impl Ctx,
 	/// The content to recolor.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 	/// The colors that tones map to, from the darkest at its start to the lightest at its end.
 	#[default(Color::BLACK, Color::WHITE)]
@@ -980,7 +980,7 @@ fn gradient_map<T: Send>(
 fn vibrance<T>(
 	_: impl Ctx,
 	/// The content to adjust.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 	/// How much more vivid (positive) or muted (negative) colors become, acting most on dull colors and holding back on reds and oranges so skin tones don't oversaturate.
 	#[unit("%")]
@@ -1034,7 +1034,7 @@ pub enum RedGreenBlueAlpha {
 fn channel_mixer<T>(
 	_: impl Ctx,
 	/// The content to remix the channels of.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 
 	/// Whether to make a grayscale image from a single mix of the channels, set by the Red, Green, Blue, and Constant amounts, instead of mixing each output channel by its own amounts.
@@ -1205,7 +1205,7 @@ pub enum SelectiveColorChoice {
 fn selective_color<T>(
 	_: impl Ctx,
 	/// The content to adjust the inks of.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 
 	/// Whether each change scales with how much of that ink the color already has (Relative), which leaves white untouched, or is applied as a fixed amount (Absolute).
@@ -1471,7 +1471,7 @@ fn selective_color<T>(
 fn posterize<T>(
 	_: impl Ctx,
 	/// The content to posterize.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	input: Item<T>,
 	/// How many evenly spaced values, from empty to full, each color channel is reduced to, so 2 leaves 8 colors in total.
 	#[default(4)]
@@ -1492,7 +1492,7 @@ fn posterize<T>(
 fn exposure<T>(
 	_: impl Ctx,
 	/// The content to adjust.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	input: Item<T>,
 	/// How many stops brighter (positive) or darker (negative) the colors become, with each stop doubling or halving the light. Highlights clip at white.
 	#[range]
@@ -1540,7 +1540,7 @@ pub enum TonalRange {
 fn color_balance<T>(
 	_: impl Ctx,
 	/// The content to rebalance.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 
 	/// How far the dark tones shift toward red (positive) or cyan (negative).
@@ -1630,7 +1630,7 @@ fn color_balance<T>(
 fn photo_filter<T>(
 	_: impl Ctx,
 	/// The content to filter.
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 	/// The color the image is filtered through. Its alpha scales the density.
 	#[default("#ec8a00")]
@@ -1666,7 +1666,7 @@ fn photo_filter<T>(
 fn color_lookup<T: Send>(
 	_: impl Ctx,
 	/// The image whose colors are remapped by the LUT (lookup table).
-	#[implementations(Raster<CPU>, Color, Gradient, Graphic, Vector, Raster<GPU>, String, Generator)]
+	#[implementations(Image, Color, Gradient, Graphic, Vector, String, Generator)]
 	image: Item<T>,
 	/// A LUT (lookup table) file in the `.cube`, `.3dl`, `.look`, `.csp`, or `.icc` (*abstract* or *device link* ICC profile) format.
 	#[name("LUT File")]
@@ -1693,7 +1693,7 @@ mod _graphene_hash_impls {
 mod tests {
 	use super::*;
 	use raster_kernels::evaluate_color_effects;
-	use raster_types::Image;
+	use raster_types::PixelGrid;
 
 	/// Matched to within one 8-bit level.
 	fn assert_close(actual: [f32; 3], expected: [f32; 3]) {
@@ -1725,7 +1725,7 @@ mod tests {
 			contour: Default::default(),
 			knockout: true,
 		};
-		let mut square = Item::new_from_element(Raster::new_cpu(Image::new(4, 4, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
+		let mut square = Item::new_from_element(Image::new(PixelGrid::new(4, 4, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
 		stamp_effect(&mut square, Effect::new(&shadow));
 
 		let Some(executor) = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests()) else {
@@ -2418,13 +2418,13 @@ mod tests {
 		};
 
 		// A white square in the middle of a transparent image, placed one pixel per document unit, then blurred
-		let mut image = Image::new(20, 20, Color::TRANSPARENT);
+		let mut image = PixelGrid::new(20, 20, Color::TRANSPARENT);
 		for y in 5..15 {
 			for x in 5..15 {
 				image.data[y * 20 + x] = Color::WHITE;
 			}
 		}
-		let mut item = Item::new_from_element(Raster::new_cpu(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
+		let mut item = Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(20.)));
 		stamp_effect(
 			&mut item,
 			Effect::new(&EffectOperation::Blur {

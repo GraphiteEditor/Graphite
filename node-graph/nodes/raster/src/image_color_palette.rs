@@ -2,7 +2,7 @@ use color::{ColorSpace, Oklab};
 use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::{Item, List};
-use raster_types::{CPU, Raster};
+use raster_types::Image;
 use std::collections::BinaryHeap;
 use std::ops::{AddAssign, SubAssign};
 
@@ -14,12 +14,12 @@ const TABLE_SIDE: usize = CELLS_PER_AXIS + 1;
 const OKLAB_GAMUT_RANGES: [(f32, f32); 3] = [(0., 1.), (-0.24, 0.28), (-0.32, 0.2)];
 
 /// Finds the colors that best represent the distinct color ranges in an image, ignoring transparent areas.
-#[node_macro::node(category("Color"), keywords("Extract Colors", "Dominant Colors"), icon("NodeImageColorPalette"), memoize, footprint_invariant)]
+#[node_macro::node(category("Color"), keywords("Extract Colors", "Dominant Colors"), icon("NodeImageColorPalette"), memoize, footprint_invariant, version(2))]
 fn image_color_palette(
 	_: impl Ctx,
 	/// The image to find colors in.
 	#[baked]
-	image: Item<Raster<CPU>>,
+	image: Item<Image>,
 	/// How many colors to find. Raising it adds a color at the end and may adjust one existing color, leaving the rest as they were.
 	#[default(4)]
 	#[hard(1..)]
@@ -226,11 +226,11 @@ fn table_index(position: [usize; 3]) -> usize {
 #[cfg(test)]
 mod test {
 	use super::*;
-	use raster_types::Image;
+	use raster_types::PixelGrid;
 
 	fn palette(runs: &[(Color, usize)], count: i64) -> Vec<Color> {
 		let data = runs.iter().flat_map(|&(color, length)| std::iter::repeat_n(color, length)).collect::<Vec<_>>();
-		let image = Raster::new_cpu(Image {
+		let image = Image::new(PixelGrid {
 			width: data.len() as u32,
 			height: 1,
 			data,

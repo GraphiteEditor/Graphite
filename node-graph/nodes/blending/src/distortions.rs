@@ -1,7 +1,7 @@
 use core_types::list::Item;
 use core_types::{ATTR_TRANSFORM, Color, Ctx};
 use glam::{DAffine2, DVec2};
-use graphic_types::raster_types::{CPU, GPU, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::resampling::MAX_WAVE_GENERATORS;
 use graphic_types::{DisplaceMode, Effect, EffectOperation, Generator, Graphic, RadialBlurMethod, Vector, WarpStyle, WaveType, linked_to_content, stamp_effect};
 use vector_types::{Gradient, GradientSpread};
@@ -11,7 +11,7 @@ use vector_types::{Gradient, GradientSpread};
 fn motion_blur<T>(
 	_: impl Ctx,
 	/// The content to smear.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The direction of the line each point is smeared along, counterclockwise from the right. Opposite directions smear alike.
 	#[unit("°")]
@@ -44,7 +44,7 @@ fn motion_blur<T>(
 fn radial_blur<T>(
 	_: impl Ctx,
 	/// The content to smear.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Whether the content spins around the center or zooms toward it.
 	method: Item<RadialBlurMethod>,
@@ -81,7 +81,7 @@ fn radial_blur<T>(
 fn twirl<T>(
 	_: impl Ctx,
 	/// The content to turn.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the center turns, clockwise for a positive angle.
 	#[unit("°")]
@@ -110,7 +110,7 @@ fn twirl<T>(
 fn pinch<T>(
 	_: impl Ctx,
 	/// The content to squeeze.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How strongly the content squeezes toward the center, or pushes out from it when negative. Past 100% either way, it grows stronger until the content folds over.
 	#[unit("%")]
@@ -139,7 +139,7 @@ fn pinch<T>(
 fn spherize<T>(
 	_: impl Ctx,
 	/// The content to bulge.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How strongly the content bulges out, or sinks in when negative. Past 100% either way, it grows stronger until the content folds over.
 	#[unit("%")]
@@ -173,7 +173,7 @@ fn spherize<T>(
 fn polar_coordinates<T>(
 	_: impl Ctx,
 	/// The content to wrap.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Unwraps the content from around the square's center. Unchecked, the content wraps around the center, the square's top edge gathering there and its bottom edge running around the circle within it.
 	inverse: Item<bool>,
@@ -199,7 +199,7 @@ fn polar_coordinates<T>(
 fn warp<T>(
 	_: impl Ctx,
 	/// The content to bend.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shape the box bends into.
 	style: Item<WarpStyle>,
@@ -246,7 +246,7 @@ fn warp<T>(
 fn ripple<T>(
 	_: impl Ctx,
 	/// The content to ripple.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the ripples move the content, as a share of the most their size moves it.
 	#[unit("%")]
@@ -282,7 +282,7 @@ fn ripple<T>(
 fn wave<T>(
 	_: impl Ctx,
 	/// The content to undulate.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shape of each undulation.
 	wave_type: Item<WaveType>,
@@ -360,7 +360,7 @@ fn wave<T>(
 fn displace<T>(
 	_: impl Ctx,
 	/// The content to move.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Whether one map moves the content along an angle, or one moves it across and another down.
 	mode: Item<DisplaceMode>,
@@ -428,7 +428,7 @@ fn displace<T>(
 fn pixelate<T>(
 	_: impl Ctx,
 	/// The content to break into cells.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How wide and tall each cell is. The content's edges cut short the cells they cross.
 	#[unit(" px")]
@@ -458,7 +458,7 @@ fn pixelate<T>(
 fn color_halftone<T>(
 	_: impl Ctx,
 	/// The content to print.
-	#[implementations(Graphic, Vector, Raster<CPU>, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The radius of a dot where its channel is black, which fills its cell. Each channel's dots lie this times √2 apart.
 	#[unit(" px")]
