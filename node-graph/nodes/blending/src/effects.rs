@@ -20,7 +20,7 @@ use vector_types::vector::style::{StrokeAlign, initial_gradient_transform_for_bo
 fn blur<T>(
 	_: impl Ctx,
 	/// The content to blur.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the blur spreads each point of the content (where the radius mask is white, if there is one).
 	#[unit(" px")]
@@ -58,7 +58,7 @@ fn blur<T>(
 fn drop_shadow<T>(
 	_: impl Ctx,
 	/// The content casting the shadow.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
@@ -117,7 +117,7 @@ fn drop_shadow<T>(
 fn inner_shadow<T>(
 	_: impl Ctx,
 	/// The content the shadow falls inside.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shadow's color, with its opacity.
 	#[default("#000000bf")]
@@ -293,7 +293,7 @@ fn glow_paint(paint: Item<Graphic>) -> Graphic {
 fn outer_glow<T>(
 	_: impl Ctx,
 	/// The content to glow around.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The glow's color with its opacity, or a gradient that runs from the content's edge outward across the glow.
 	#[default("#ffffbebf")]
@@ -361,7 +361,7 @@ fn outer_glow<T>(
 fn inner_glow<T>(
 	_: impl Ctx,
 	/// The content to glow within.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The glow's color with its opacity, or a gradient that runs from the content's edges inward (or from its center outward) across the glow.
 	#[default("#ffffbebf")]
@@ -432,7 +432,7 @@ fn inner_glow<T>(
 fn satin<T>(
 	_: impl Ctx,
 	/// The content to shade.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The shading's color, with its opacity.
 	#[default("#00000080")]
@@ -485,7 +485,7 @@ fn satin<T>(
 fn outline<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to outline.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The color, gradient, image, or other graphic to paint the outline with.
 	#[default(Color::BLACK)]
@@ -529,7 +529,7 @@ fn outline<T: PaintFitBounds>(
 fn bevel_and_emboss<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to raise.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Where the slope lies: inside the edge, outside it, across it, or across it with the edge pressed in.
 	style: Item<BevelStyle>,
@@ -646,7 +646,7 @@ fn bevel_and_emboss<T: PaintFitBounds>(
 fn paint_overlay<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to paint over.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The color, gradient, image, or other graphic to paint with.
 	#[default(Color::BLACK)]

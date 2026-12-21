@@ -1,7 +1,7 @@
 use core_types::list::{Item, List};
 use core_types::{ATTR_TRANSFORM, Color, Ctx};
 use glam::DAffine2;
-use graphic_types::raster_types::{GPU, Image, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, MaskMode, Vector, linked_to_content, stamp_effect};
 use vector_types::Gradient;
 
@@ -29,7 +29,7 @@ pub(crate) fn single_graphic(graphics: List<Graphic>) -> Option<Graphic> {
 fn mask<T>(
 	_: impl Ctx,
 	/// The content to mask.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// The graphics that show the content by their brightness or opacity, together as one.
 	///
@@ -78,7 +78,7 @@ fn mask<T>(
 fn feather<T>(
 	_: impl Ctx,
 	/// The content to feather.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far in from the edges the fade reaches full strength.
 	#[unit(" px")]

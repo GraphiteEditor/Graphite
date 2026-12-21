@@ -35,7 +35,6 @@ fn remove_at_index<T: graphic_types::graphic::OmitIndex + Clone + Default>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -114,7 +113,6 @@ fn filter<T: Send + Sync + Clone + 'static>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -148,7 +146,6 @@ fn reverse<T: Send + Sync + Clone + 'static>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -174,7 +171,6 @@ fn shift<T: Send + Sync + Clone + 'static>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -220,7 +216,6 @@ fn shuffle<T: Send + Sync + Clone + 'static>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -298,7 +293,6 @@ fn slice<T: Send + Sync + Clone + 'static>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -372,17 +366,17 @@ fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send 
 	_: impl Ctx,
 	/// The list of data to reorder.
 	#[implementations(
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
-		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Color>, List<Gradient>, List<Artboard>,
+		List<String>, List<bool>, List<f64>, List<i64>, List<DVec2>, List<DAffine2>, List<Vector>, List<Graphic>, List<Image>, List<Color>, List<Gradient>, List<Artboard>,
 	)]
 	list: List<T>,
 	/// The optional list of orderable values, corresponding item-to-item with the input list, to sort by instead of the items' own values.
 	#[expose]
 	#[implementations(
-		List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>,
-		List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>,
-		List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>,
+		List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>, List<f64>,
+		List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>, List<String>,
+		List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>, List<bool>,
 	)]
 	sort_order: List<U>,
 	/// Reverses the sorted list order, following descending order instead of ascending (numbers largest-to-smallest, strings Z-to-A, etc.).
@@ -554,15 +548,7 @@ impl HasText for Gradient {}
 fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	_: impl Ctx,
 	/// The content to reflect, such as a group, vector shape, raster, color, gradient, or text.
-	#[implementations(
-		Graphic,
-		Vector,
-		Image,
-		Raster<GPU>,
-		Color,
-		Gradient,
-		String,
-	)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String)]
 	content: Item<T>,
 	/// Which point of the content's bounding box (strokes left out) the mirror line passes through. None mirrors across the origin instead, which text, colors, and gradients need since they have no bounds.
 	#[default(ReferencePoint::Center)]

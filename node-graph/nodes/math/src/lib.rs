@@ -3,7 +3,7 @@ use core_types::list::{Bundle, Item, List};
 use core_types::{Color, Ctx, OwnedContextImpl, num_traits};
 use core_types::{Context, Interrupt};
 use glam::{DAffine2, DMat2, DVec2};
-use graphic_types::raster_types::{GPU, Image, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::{Artboard, Generator, Graphic, Vector};
 use math_parser::ast;
 use math_parser::context::{EvalContext, NothingMap, ValueProvider};
@@ -1771,7 +1771,6 @@ fn switch<T: Send>(
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
 		Context -> Item<Image>,
-		Context -> Item<Raster<GPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -1785,7 +1784,6 @@ fn switch<T: Send>(
 		Context -> Item<Bundle<Vector>>,
 		Context -> Item<Bundle<Graphic>>,
 		Context -> Item<Bundle<Image>>,
-		Context -> Item<Bundle<Raster<GPU>>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
 		Context -> Item<Bundle<Generator>>,
@@ -1804,7 +1802,6 @@ fn switch<T: Send>(
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
 		Context -> Item<Image>,
-		Context -> Item<Raster<GPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -1818,7 +1815,6 @@ fn switch<T: Send>(
 		Context -> Item<Bundle<Vector>>,
 		Context -> Item<Bundle<Graphic>>,
 		Context -> Item<Bundle<Image>>,
-		Context -> Item<Bundle<Raster<GPU>>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
 		Context -> Item<Bundle<Generator>>,

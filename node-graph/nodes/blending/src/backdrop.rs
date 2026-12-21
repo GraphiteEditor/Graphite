@@ -1,6 +1,6 @@
 use core_types::list::Item;
 use core_types::{Color, Ctx};
-use graphic_types::raster_types::{GPU, Image, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, Vector, stamp_effect};
 use vector_types::Gradient;
 
@@ -11,7 +11,7 @@ use vector_types::Gradient;
 fn background_blur<T>(
 	_: impl Ctx,
 	/// The content to see the blurred backdrop through.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the blur spreads each point of what lies beneath.
 	#[unit(" px")]

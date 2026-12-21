@@ -2,7 +2,7 @@ use core_types::color::Color;
 use core_types::context::Ctx;
 use core_types::list::Item;
 use graphic_types::{Effect, EffectOperation, Generator, Graphic, Vector, stamp_effect};
-use raster_types::{GPU, Image, Raster};
+use raster_types::Image;
 use vector_types::Gradient;
 
 /// Applies a median filter to reduce noise while preserving edges, giving each pixel the middle value of each channel among the pixels in a square around it.
@@ -12,7 +12,7 @@ use vector_types::Gradient;
 fn median_filter<T>(
 	_: impl Ctx,
 	/// The content to be filtered.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// How far the square around each pixel reaches, in whole pixels. Larger values remove more noise but may blur fine details.
 	#[unit(" px")]

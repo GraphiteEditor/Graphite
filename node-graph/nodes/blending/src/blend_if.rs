@@ -1,7 +1,7 @@
 use core_types::list::Item;
 use core_types::{Color, Ctx};
 use graphic_types::blend_if::{BlendIfRanges, BlendRange, ChannelRanges};
-use graphic_types::raster_types::{GPU, Image, Raster};
+use graphic_types::raster_types::Image;
 use graphic_types::{BlendIfChannel, Effect, EffectOperation, Generator, Graphic, Vector, stamp_effect};
 use vector_types::Gradient;
 
@@ -11,7 +11,7 @@ use vector_types::Gradient;
 fn blend_if<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, String, Generator)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
 	content: Item<T>,
 	/// Hides the content where its gray level falls below this, fading it in from here to the range start.
 	#[unit("%")]

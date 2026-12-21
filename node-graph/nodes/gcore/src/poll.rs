@@ -4,7 +4,7 @@ use core_types::{CacheHash, Color, Context, Ctx, OwnedContextImpl, Poll};
 use glam::{DAffine2, DVec2};
 use graphic_types::vector_types::Gradient;
 use graphic_types::{Artboard, Generator, Graphic, Vector};
-use raster_types::{GPU, Image, Raster};
+use raster_types::Image;
 
 /// The states of the content that the Fallback node uses its fallback in place of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, CacheHash, dyn_any::DynAny, node_macro::ChoiceType)]
@@ -46,7 +46,6 @@ fn fallback<T>(
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
 		Context -> Item<Image>,
-		Context -> Item<Raster<GPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -60,7 +59,6 @@ fn fallback<T>(
 		Context -> Item<Bundle<Vector>>,
 		Context -> Item<Bundle<Graphic>>,
 		Context -> Item<Bundle<Image>>,
-		Context -> Item<Bundle<Raster<GPU>>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
 		Context -> Item<Bundle<Generator>>,
@@ -78,7 +76,6 @@ fn fallback<T>(
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
 		Context -> Item<Image>,
-		Context -> Item<Raster<GPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -92,7 +89,6 @@ fn fallback<T>(
 		Context -> Item<Bundle<Vector>>,
 		Context -> Item<Bundle<Graphic>>,
 		Context -> Item<Bundle<Image>>,
-		Context -> Item<Bundle<Raster<GPU>>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
 		Context -> Item<Bundle<Generator>>,
@@ -151,7 +147,6 @@ fn suppress_error<T>(
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
 		Context -> Item<Image>,
-		Context -> Item<Raster<GPU>>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,
@@ -165,7 +160,6 @@ fn suppress_error<T>(
 		Context -> Item<Bundle<Vector>>,
 		Context -> Item<Bundle<Graphic>>,
 		Context -> Item<Bundle<Image>>,
-		Context -> Item<Bundle<Raster<GPU>>>,
 		Context -> Item<Bundle<Color>>,
 		Context -> Item<Bundle<Gradient>>,
 		Context -> Item<Bundle<Generator>>,
@@ -194,7 +188,6 @@ fn throw_error<T>(
 		Item<Vector>,
 		Item<Graphic>,
 		Item<Image>,
-		Item<Raster<GPU>>,
 		Item<Color>,
 		Item<Gradient>,
 		Item<Generator>,
@@ -208,7 +201,6 @@ fn throw_error<T>(
 		Item<Bundle<Vector>>,
 		Item<Bundle<Graphic>>,
 		Item<Bundle<Image>>,
-		Item<Bundle<Raster<GPU>>>,
 		Item<Bundle<Color>>,
 		Item<Bundle<Gradient>>,
 		Item<Bundle<Generator>>,

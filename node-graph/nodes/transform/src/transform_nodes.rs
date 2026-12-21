@@ -131,16 +131,7 @@ fn transform_list<T: Send + 'static>(
 fn reset_transform<T>(
 	_: impl Ctx,
 	/// The content whose own transform is reset, leaving the geometry inside it untouched.
-	#[implementations(
-		Graphic,
-		Vector,
-		Image,
-		Raster<GPU>,
-		Color,
-		Gradient,
-		Generator,
-		String,
-	)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, Generator, String)]
 	content: Item<T>,
 	/// Whether to move the content back to the origin, keeping its rotation and scale.
 	#[default(true)]
@@ -184,16 +175,7 @@ fn reset_transform<T>(
 fn replace_transform<T>(
 	_: impl Ctx + InjectFootprint,
 	/// The content whose existing transform is discarded.
-	#[implementations(
-		Graphic,
-		Vector,
-		Image,
-		Raster<GPU>,
-		Color,
-		Gradient,
-		Generator,
-		String,
-	)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, Generator, String)]
 	content: Item<T>,
 	/// The transform to give the content, placing it within its surroundings as though it had never been transformed.
 	transform: Item<DAffine2>,
@@ -210,7 +192,7 @@ fn replace_transform<T>(
 fn extract_transform<T: Send>(
 	_: impl Ctx,
 	/// The content to read the transform from. Content that has never been transformed gives the identity transform.
-	#[implementations(Graphic, Vector, Image, Raster<GPU>, Color, Gradient, Generator, String, Artboard)]
+	#[implementations(Graphic, Vector, Image, Color, Gradient, Generator, String, Artboard)]
 	content: Item<T>,
 ) -> Item<DAffine2> {
 	Item::new_from_element(content.attribute_cloned_or_default(ATTR_TRANSFORM))
@@ -375,7 +357,7 @@ fn decompose_skew(
 fn vary_rotations<T: Send>(
 	_: impl Ctx,
 	/// The content with items to rotate individually.
-	#[implementations(List<Graphic>, List<Vector>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>, List<String>)]
+	#[implementations(List<Graphic>, List<Vector>, List<Image>, List<Color>, List<Gradient>, List<Generator>, List<String>)]
 	content: List<T>,
 	/// The lower end of the range of angles given to the items.
 	#[unit("°")]
@@ -434,7 +416,7 @@ fn vary_rotations<T: Send>(
 fn vary_scales<T: Send>(
 	_: impl Ctx,
 	/// The content with items to scale individually.
-	#[implementations(List<Graphic>, List<Vector>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>, List<String>)]
+	#[implementations(List<Graphic>, List<Vector>, List<Image>, List<Color>, List<Gradient>, List<Generator>, List<String>)]
 	content: List<T>,
 	/// The lower end of the range of scale factors given to the items.
 	#[unit("x")]
