@@ -582,7 +582,7 @@ impl App {
 			Ok(PointerWarp::Moved) => {}
 			Ok(PointerWarp::Locked) => {
 				// Wayland commits the hint on present. Allow another frame for off-thread presentation.
-				self.pointer_warp_unlock_frame = Some(render.presented_frames + 2);
+				self.pointer_warp_unlock_frame = Some(render.presented_frames() + 2);
 				window.request_redraw();
 			}
 			Err(e) => {
@@ -683,7 +683,7 @@ impl ApplicationHandler for App {
 					let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
 
 					if let Some(unlock_frame) = self.pointer_warp_unlock_frame {
-						if render_state.presented_frames >= unlock_frame {
+						if render_state.presented_frames() >= unlock_frame {
 							self.release_pointer_warp();
 						} else {
 							window.request_redraw();

@@ -20,7 +20,7 @@ pub(crate) struct RenderState {
 	ui_texture: Option<wgpu::Texture>,
 	bind_group: Option<wgpu::BindGroup>,
 	surface_outdated: bool,
-	pub(crate) presented_frames: u64,
+	presented_frames: u64,
 }
 
 impl RenderState {
@@ -209,6 +209,10 @@ impl RenderState {
 		self.config.present_mode = present_mode.unwrap_or(self.surface.get_capabilities(&context.adapter).present_modes[0]);
 		self.surface.configure(&context.device, &self.config);
 		self.surface_outdated = true;
+	}
+
+	pub(crate) fn presented_frames(&self) -> u64 {
+		self.presented_frames
 	}
 
 	pub(crate) fn render(&mut self, window: &Window, force_present: bool) -> Result<(), RenderError> {
