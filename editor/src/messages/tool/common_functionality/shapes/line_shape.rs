@@ -1,5 +1,5 @@
 use super::shape_utility::ShapeToolModifierKey;
-use crate::consts::BOUNDS_SELECT_THRESHOLD;
+use crate::consts::{BOUNDS_SELECT_THRESHOLD, COLOR_OVERLAY_WHITE};
 use crate::messages::portfolio::document::graph_operation::utility_types::TransformIn;
 use crate::messages::portfolio::document::node_graph::document_node_definitions::{DefinitionIdentifier, resolve_document_node_type};
 use crate::messages::portfolio::document::overlays::utility_types::OverlayContext;
@@ -110,7 +110,7 @@ impl Line {
 						if is_dragged || (pos - mouse_position).length_squared() < BOUNDS_SELECT_THRESHOLD.powi(2) {
 							overlay_context.hover_manipulator_anchor(pos, is_dragged);
 						} else {
-							overlay_context.square(pos, Some(6.), None, None);
+							overlay_context.square(pos, Some(6.), Some(COLOR_OVERLAY_WHITE), None);
 						}
 					}
 				}
