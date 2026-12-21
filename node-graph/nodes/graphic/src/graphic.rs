@@ -105,17 +105,17 @@ pub enum IndexOfItemError {
 }
 
 // TODO: Return i64 instead of f64 once automatic type conversion is implemented for nodes with generic type inputs, so an integer output doesn't wall this index off from the generic math nodes.
-/// Finds the index of the first item in a list equal to the one searched for, comparing the items themselves and not their attributes. If no item is equal, it gives an error, which a fallback can catch.
+/// Finds the index of the first item in a list equal to the one searched for, or the last with *From End*, comparing the items themselves and not their attributes. If no item is equal, it produces an error which a **Fallback** node can turn into a substitute value.
 #[node_macro::node(
 	category("Data: List"),
-	keywords("Position", "Find", "Search", "Index Of", "Lookup", "Contains"),
+	keywords("Position", "Find", "Find Item", "Search", "Lookup", "Contains"),
 	icon("NodeItemAtIndex"),
 	name("Index of Item"),
 	footprint_invariant
 )]
 fn index_of_item<T: PartialEq + Send + Sync + 'static>(
 	_: impl Ctx,
-	/// The list to search, from its first item to its last.
+	/// The list to search.
 	#[implementations(
 		List<String>,
 		List<bool>,
@@ -125,6 +125,7 @@ fn index_of_item<T: PartialEq + Send + Sync + 'static>(
 		List<DAffine2>,
 		List<Vector>,
 		List<Graphic>,
+		List<Image>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -133,11 +134,19 @@ fn index_of_item<T: PartialEq + Send + Sync + 'static>(
 	list: List<T>,
 	/// The item to find, equal to it exactly, like a color picked from the same list or computed the same way.
 	#[expose]
-	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Color, Gradient, Generator, Artboard)]
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Color, Gradient, Generator, Artboard)]
 	item: Item<T>,
+	/// Whether to search from the last item backwards, finding the last equal item instead of the first. The index still counts from the start of the list.
+	from_end: Item<bool>,
 ) -> Result<Item<f64>, IndexOfItemError> {
 	let item = item.element();
-	let index = list.iter_element_values().position(|candidate| candidate == item).ok_or(IndexOfItemError::NotFound)?;
+	let mut candidates = list.iter_element_values();
+	let index = if from_end.into_element() {
+		candidates.rposition(|candidate| candidate == item)
+	} else {
+		candidates.position(|candidate| candidate == item)
+	};
+	let index = index.ok_or(IndexOfItemError::NotFound)?;
 
 	Ok(Item::new_from_element(index as f64))
 }
@@ -1315,10 +1324,13 @@ mod test {
 	}
 
 	#[test]
-	fn index_of_item_finds_the_first_equal_item_or_fails() {
+	fn index_of_item_finds_the_first_or_last_equal_item_or_fails() {
 		let colors = list_of([Color::RED, Color::GREEN, Color::BLUE, Color::GREEN]);
-		assert_eq!(index_of_item((), colors.clone(), Item::new_from_element(Color::GREEN)).map(Item::into_element).ok(), Some(1.));
-		assert!(index_of_item((), colors, Item::new_from_element(Color::BLACK)).is_err());
+		let find = |color: Color, from_end: bool| index_of_item((), colors.clone(), Item::new_from_element(color), Item::new_from_element(from_end)).map(Item::into_element);
+		assert_eq!(find(Color::GREEN, false).ok(), Some(1.));
+		assert_eq!(find(Color::GREEN, true).ok(), Some(3.));
+		assert!(find(Color::BLACK, false).is_err());
+		assert!(find(Color::BLACK, true).is_err());
 	}
 
 	#[test]
