@@ -5,7 +5,9 @@ use core_types::color::float_to_srgb_u8;
 use core_types::color::*;
 use dyn_any::StaticType;
 use glam::{DAffine2, DVec2};
+use image::Rgb;
 use std::borrow::Cow;
+use std::io::{Cursor, Seek};
 use std::vec::Vec;
 
 mod base64_serde {
@@ -305,8 +307,33 @@ impl PixelGrid<Color> {
 	}
 }
 
-/// A TGA file has no signature to recognize it by, so a file of no recognized format is tried as one.
+/// Try to decode the image file.
+///
+/// Supports image types supported by [`image`] and [`rawkit`].
 fn decode(data: &[u8]) -> Result<::image::DynamicImage, ImageError> {
+	let mut data_cursor = Cursor::new(data);
+	let is_camera_raw = rawkit::is_a_camera_raw(&mut data_cursor);
+	// reset cursor to start.
+	data_cursor.seek(std::io::SeekFrom::Start(0)).unwrap();
+
+	if is_camera_raw {
+		// Try to decode it as a RAW camera file
+		if let Ok(image) = rawkit::RawImage::decode(data_cursor) {
+			let processed = image.process_16bit();
+
+			// If the size overflows an u32, something went wrong
+			let width: u32 = processed.width.try_into().unwrap();
+			let height: u32 = processed.height.try_into().unwrap();
+
+			let buffer = ::image::ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(width, height, processed.data);
+
+			if let Some(b) = buffer {
+				return Ok(::image::DynamicImage::from(b));
+			}
+		}
+	}
+
+	// A TGA file has no signature to recognize it by, so a file of no recognized format is tried as one.
 	let format = ::image::guess_format(data).unwrap_or(::image::ImageFormat::Tga);
 	::image::load_from_memory_with_format(data, format).map_err(|error| {
 		// The memory limit error carries no size, which the header gives
