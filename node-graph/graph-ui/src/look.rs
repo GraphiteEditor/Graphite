@@ -63,14 +63,17 @@ pub(crate) fn data_type_colors(data_type: DataType) -> [SRGBA8; 2] {
 		DataType::General => [0xcfcfcf, 0x8a8a8a],
 		DataType::Number => [0xc9a699, 0x886b60],
 		DataType::Artboard => [0xfbf9eb, 0xb9b9a9],
-		DataType::Graphic => [0x68c587, 0x37754c],
-		DataType::Raster => [0xe4bb72, 0x9a7b43],
+		DataType::Graphic => [0xe4bb72, 0x9a7b43],
 		DataType::Vector => [0x65bbe5, 0x417892],
-		DataType::Color => [0xce6ea7, 0x924071],
-		DataType::Gradient => [0xaf81eb, 0x6c489b],
+		DataType::Sampler => [0xaf81eb, 0x6c489b],
 		DataType::Typography => [0xeea7a7, 0x955252],
 		DataType::Invalid => [0xd6536e, 0xa7324a],
 	};
+	opaque_colors(colors)
+}
+
+/// Bright and dim colors given as `0xRRGGBB`.
+pub(crate) fn opaque_colors(colors: [u32; 2]) -> [SRGBA8; 2] {
 	colors.map(|color| {
 		let [_, red, green, blue] = u32::to_be_bytes(color);
 		SRGBA8::new_opaque(red, green, blue)

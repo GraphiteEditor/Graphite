@@ -10,10 +10,9 @@ pub enum FrontendGraphDataType {
 	Number,
 	Artboard,
 	Graphic,
-	Raster,
 	Vector,
-	Color,
-	Gradient,
+	/// Color, Gradient, and Image: a color sampled over zero, one, or two dimensions.
+	Sampler,
 	Typography,
 	Invalid,
 }
@@ -29,14 +28,12 @@ impl FrontendGraphDataType {
 
 		match element.as_str() {
 			"Vector" => Self::Vector,
-			"Graphic" => Self::Graphic,
+			// A generator is placed content, like any graphic
+			"Graphic" | "Generator" => Self::Graphic,
 			"Artboard" => Self::Artboard,
-			"Color" => Self::Color,
-			"Gradient" => Self::Gradient,
+			"Color" | "Gradient" | "Image" => Self::Sampler,
 			"String" => Self::Typography,
 			"f64" | "i64" | "bool" | "DVec2" | "DAffine2" => Self::Number,
-			// A generator draws pixels like an image, at whatever resolution is needed
-			"Image" | "Generator" => Self::Raster,
 			_ => Self::General,
 		}
 	}
