@@ -198,7 +198,10 @@ pub struct TypeDescriptor {
 fn migrate_type_name<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Cow<'static, str>, D::Error> {
 	use serde::Deserialize;
 
-	const RENAMED: [(&str, &str); 1] = [("raster_types::raster_types::Raster<raster_types::raster_types::cpu::CPU>", "raster_types::raster_types::Image")];
+	const RENAMED: [(&str, &str); 2] = [
+		("raster_types::raster_types::Raster<raster_types::raster_types::cpu::CPU>", "raster_types::raster_types::Image"),
+		("raster_types::raster_types::Raster<raster_types::raster_types::gpu::GPU>", "raster_types::raster_types::gpu::Brushwork"),
+	];
 
 	let name = String::deserialize(deserializer)?;
 	Ok(Cow::Owned(RENAMED.iter().fold(name, |name, (old, new)| name.replace(old, new))))
@@ -434,7 +437,6 @@ pub fn simplify_identifier_name(ty: &str) -> String {
 pub fn make_type_user_readable(ty: &str) -> String {
 	let ty = ty
 		.replace("Option<Arc<OwnedContextImpl>>", "Context")
-		.replace("Raster<GPU>", "Raster")
 		.replace("DAffine2", "Transform")
 		.replace("Affine2", "Transform")
 		.replace("DVec2", "Vec2")

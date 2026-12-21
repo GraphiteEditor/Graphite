@@ -21,7 +21,7 @@ use graphene_std::raster::{
 	AdjustmentChannel, CellularDistanceFunction, CellularReturnType, ChannelSource, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, Image, MandelbrotExterior, MandelbrotFractal,
 	MandelbrotInterior, NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
 };
-use graphene_std::raster_types::{GPU, Raster};
+use graphene_std::raster_types::Brushwork;
 use graphene_std::text::TextAlign;
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
@@ -399,7 +399,7 @@ macro_rules! inspectable_types {
 			List<Graphic>,
 			List<Vector>,
 			List<Image>,
-			List<Raster<GPU>>,
+			List<Brushwork>,
 			List<Color>,
 			List<Gradient>,
 			List<Generator>,
@@ -460,7 +460,7 @@ macro_rules! inspectable_types {
 			Item<Graphic>,
 			Item<Vector>,
 			Item<Image>,
-			Item<Raster<GPU>>,
+			Item<Brushwork>,
 			Item<Color>,
 			Item<Gradient>,
 			Item<Generator>,
@@ -913,7 +913,7 @@ impl TableItemLayout for Graphic {
 			Self::Graphic(item) => item.identifier(),
 			Self::Vector(item) => item.identifier(),
 			Self::Image(item) => item.identifier(),
-			Self::RasterGPU(item) => item.identifier(),
+			Self::Brushwork(item) => item.identifier(),
 			Self::Color(item) => item.identifier(),
 			Self::Gradient(item) => item.identifier(),
 			Self::Generator(item) => item.identifier(),
@@ -922,7 +922,7 @@ impl TableItemLayout for Graphic {
 			Self::GraphicList(list) => list.identifier(),
 			Self::VectorList(list) => list.identifier(),
 			Self::ImageList(list) => list.identifier(),
-			Self::RasterGPUList(list) => list.identifier(),
+			Self::BrushworkList(list) => list.identifier(),
 			Self::ColorList(list) => list.identifier(),
 			Self::GradientList(list) => list.identifier(),
 			Self::GeneratorList(list) => list.identifier(),
@@ -940,7 +940,7 @@ impl TableItemLayout for Graphic {
 			Self::Graphic(item) => item.layout_with_breadcrumb(data),
 			Self::Vector(item) => item.layout_with_breadcrumb(data),
 			Self::Image(item) => item.layout_with_breadcrumb(data),
-			Self::RasterGPU(item) => item.layout_with_breadcrumb(data),
+			Self::Brushwork(item) => item.layout_with_breadcrumb(data),
 			Self::Color(item) => item.layout_with_breadcrumb(data),
 			Self::Gradient(item) => item.layout_with_breadcrumb(data),
 			Self::Generator(item) => item.layout_with_breadcrumb(data),
@@ -949,7 +949,7 @@ impl TableItemLayout for Graphic {
 			Self::GraphicList(list) => list.layout_with_breadcrumb(data),
 			Self::VectorList(list) => list.layout_with_breadcrumb(data),
 			Self::ImageList(list) => list.layout_with_breadcrumb(data),
-			Self::RasterGPUList(list) => list.layout_with_breadcrumb(data),
+			Self::BrushworkList(list) => list.layout_with_breadcrumb(data),
 			Self::ColorList(list) => list.layout_with_breadcrumb(data),
 			Self::GradientList(list) => list.layout_with_breadcrumb(data),
 			Self::GeneratorList(list) => list.layout_with_breadcrumb(data),
@@ -1018,12 +1018,12 @@ impl TableItemLayout for Image {
 	}
 }
 
-impl TableItemLayout for Raster<GPU> {
+impl TableItemLayout for Brushwork {
 	fn type_name() -> &'static str {
-		"Raster"
+		"Brushwork"
 	}
 	fn identifier(&self) -> String {
-		format!("Raster ({} x {})", self.data().width(), self.data().height())
+		format!("Brushwork ({} x {})", self.data().width(), self.data().height())
 	}
 	fn value_page(&self, _data: &mut LayoutData) -> Vec<LayoutGroup> {
 		let widgets = vec![TextLabel::new("This raster data is a texture on the GPU. It currently cannot be displayed here.").widget_instance()];
@@ -1440,7 +1440,7 @@ macro_rules! known_item_types {
 			List<Vector>,
 			List<Path>,
 			List<Image>,
-			List<Raster<GPU>>,
+			List<Brushwork>,
 			List<Color>,
 			List<Gradient>,
 			List<Generator>,
@@ -1463,7 +1463,7 @@ macro_rules! known_item_types {
 			Path,
 			BezPath,
 			Image,
-			Raster<GPU>,
+			Brushwork,
 			Graphic,
 			Artboard,
 			Appearance,

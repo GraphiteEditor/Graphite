@@ -34,7 +34,7 @@ use graphic_types::effects::{EffectCapture, GlowFill, effect_space, spans_along_
 use graphic_types::filters::is_random_field_filter;
 use graphic_types::generator::{ChannelsSettings, GeneratorPattern};
 use graphic_types::masks::{MaskMode, masked_radius_blur_levels};
-use graphic_types::raster_types::{GPU, Image, Raster};
+use graphic_types::raster_types::{Brushwork, Image};
 use graphic_types::resampling::{EffectFrame, frame_of_bounds};
 use graphic_types::vector_types::gradient::{Gradient, GradientForm};
 use graphic_types::vector_types::gradient_apollonian::{AxisCircle, CrossingSelection, GradientApollonian};
@@ -1092,7 +1092,7 @@ fn nested_effects_reach(graphic: &Graphic, transform: DAffine2, counts: fn(&Effe
 		Graphic::Graphic(item) => group_reach(item.element(), item.attribute(ATTR_EFFECTS), transform * item.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM)),
 		Graphic::Vector(item) => leaf_reach(placed(item)),
 		Graphic::Image(item) => leaf_reach(placed(item)),
-		Graphic::RasterGPU(item) => leaf_reach(placed(item)),
+		Graphic::Brushwork(item) => leaf_reach(placed(item)),
 		Graphic::Color(item) => leaf_reach(placed(item)),
 		Graphic::Gradient(item) => leaf_reach(placed(item)),
 		Graphic::Generator(item) => leaf_reach(placed(item)),
@@ -1105,7 +1105,7 @@ fn nested_effects_reach(graphic: &Graphic, transform: DAffine2, counts: fn(&Effe
 			.fold(DVec2::ZERO, DVec2::max),
 		Graphic::VectorList(list) => leaves_reach(list, leaf_reach),
 		Graphic::ImageList(list) => leaves_reach(list, leaf_reach),
-		Graphic::RasterGPUList(list) => leaves_reach(list, leaf_reach),
+		Graphic::BrushworkList(list) => leaves_reach(list, leaf_reach),
 		Graphic::ColorList(list) => leaves_reach(list, leaf_reach),
 		Graphic::GradientList(list) => leaves_reach(list, leaf_reach),
 		Graphic::GeneratorList(list) => leaves_reach(list, leaf_reach),
@@ -1205,7 +1205,7 @@ fn nested_effects_read_backdrop(graphic: &Graphic) -> bool {
 		Graphic::Graphic(item) => item_reads(item) || nested_effects_read_backdrop(item.element()),
 		Graphic::Vector(item) => item_reads(item),
 		Graphic::Image(item) => item_reads(item),
-		Graphic::RasterGPU(item) => item_reads(item),
+		Graphic::Brushwork(item) => item_reads(item),
 		Graphic::Color(item) => item_reads(item),
 		Graphic::Gradient(item) => item_reads(item),
 		Graphic::Generator(item) => item_reads(item),
@@ -1213,7 +1213,7 @@ fn nested_effects_read_backdrop(graphic: &Graphic) -> bool {
 		Graphic::GraphicList(list) => list_reads(list, nested_effects_read_backdrop),
 		Graphic::VectorList(list) => list_reads(list, |_| false),
 		Graphic::ImageList(list) => list_reads(list, |_| false),
-		Graphic::RasterGPUList(list) => list_reads(list, |_| false),
+		Graphic::BrushworkList(list) => list_reads(list, |_| false),
 		Graphic::ColorList(list) => list_reads(list, |_| false),
 		Graphic::GradientList(list) => list_reads(list, |_| false),
 		Graphic::GeneratorList(list) => list_reads(list, |_| false),
@@ -1729,7 +1729,7 @@ fn without_fill(graphic: &mut Graphic) {
 		Graphic::Graphic(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Vector(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Image(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
-		Graphic::RasterGPU(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
+		Graphic::Brushwork(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Color(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Gradient(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
 		Graphic::Generator(item) => _ = item.remove_attribute::<f64>(ATTR_OPACITY_FILL),
@@ -3864,7 +3864,7 @@ fn content_image(graphic: &Graphic) -> Option<Graphic> {
 		Graphic::Graphic(item) => reduced_item(item, content_image).map(|item| Graphic::Graphic(Box::new(item))),
 		Graphic::Vector(item) => reduced_item(item, none).map(|item| Graphic::Vector(Box::new(item))),
 		Graphic::Image(item) => reduced_item(item, none).map(|item| Graphic::Image(Box::new(item))),
-		Graphic::RasterGPU(item) => reduced_item(item, none).map(Graphic::RasterGPU),
+		Graphic::Brushwork(item) => reduced_item(item, none).map(Graphic::Brushwork),
 		Graphic::Color(item) => reduced_item(item, none).map(Graphic::Color),
 		Graphic::Gradient(item) => reduced_item(item, none).map(Graphic::Gradient),
 		Graphic::Generator(item) => reduced_item(item, none).map(Graphic::Generator),
@@ -3872,7 +3872,7 @@ fn content_image(graphic: &Graphic) -> Option<Graphic> {
 		Graphic::GraphicList(list) => reduced_list(list, content_image).map(Graphic::GraphicList),
 		Graphic::VectorList(list) => reduced_list(list, none).map(Graphic::VectorList),
 		Graphic::ImageList(list) => reduced_list(list, none).map(Graphic::ImageList),
-		Graphic::RasterGPUList(list) => reduced_list(list, none).map(Graphic::RasterGPUList),
+		Graphic::BrushworkList(list) => reduced_list(list, none).map(Graphic::BrushworkList),
 		Graphic::ColorList(list) => reduced_list(list, none).map(Graphic::ColorList),
 		Graphic::GradientList(list) => reduced_list(list, none).map(Graphic::GradientList),
 		Graphic::GeneratorList(list) => reduced_list(list, none).map(Graphic::GeneratorList),
@@ -4366,7 +4366,7 @@ impl Render for Graphic {
 		// A lone item is recorded for images of what lies beneath content drawn after it, as a list records its own items
 		let lone_item = matches!(
 			self,
-			Graphic::Graphic(_) | Graphic::Vector(_) | Graphic::Image(_) | Graphic::RasterGPU(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) | Graphic::Text(_)
+			Graphic::Graphic(_) | Graphic::Vector(_) | Graphic::Image(_) | Graphic::Brushwork(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) | Graphic::Text(_)
 		);
 		let record = if lone_item { render.record_drawn(|| self.clone(), render.transform, render_params) } else { None };
 
@@ -4375,7 +4375,7 @@ impl Render for Graphic {
 			Graphic::Graphic(item) => render_graphic_item_svg(ItemRef::Item(item), false, &mut None, render, render_params),
 			Graphic::Vector(item) => render_vector_item_svg(ItemRef::Item(item), false, &mut None, render, render_params),
 			Graphic::Image(item) => render_image_item_svg(ItemRef::Item(item), render, render_params),
-			Graphic::RasterGPU(item) => render_raster_gpu_item_svg(ItemRef::Item(item), render, render_params),
+			Graphic::Brushwork(item) => render_raster_gpu_item_svg(ItemRef::Item(item), render, render_params),
 			Graphic::Color(item) => render_color_item_svg(ItemRef::Item(item), render, render_params),
 			Graphic::Gradient(item) => render_gradient_item_svg(ItemRef::Item(item), render, render_params),
 			Graphic::Generator(item) => render_generator_item_svg(ItemRef::Item(item), render, render_params),
@@ -4383,7 +4383,7 @@ impl Render for Graphic {
 			Graphic::GraphicList(list) => list.render_svg(render, render_params),
 			Graphic::VectorList(list) => list.render_svg(render, render_params),
 			Graphic::ImageList(list) => list.render_svg(render, render_params),
-			Graphic::RasterGPUList(list) => list.render_svg(render, render_params),
+			Graphic::BrushworkList(list) => list.render_svg(render, render_params),
 			Graphic::ColorList(list) => list.render_svg(render, render_params),
 			Graphic::GradientList(list) => list.render_svg(render, render_params),
 			Graphic::GeneratorList(list) => list.render_svg(render, render_params),
@@ -4407,7 +4407,7 @@ impl Render for Graphic {
 				render_vector_item_to_vello(ItemRef::Item(item), false, &mut None, scene, transform, render_params, &paint_render_params);
 			}
 			Graphic::Image(item) => render_image_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
-			Graphic::RasterGPU(item) => render_raster_gpu_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
+			Graphic::Brushwork(item) => render_raster_gpu_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
 			Graphic::Color(item) => render_color_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
 			Graphic::Gradient(item) => render_gradient_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
 			Graphic::Generator(item) => render_generator_item_to_vello(ItemRef::Item(item), scene, transform, render_params),
@@ -4415,7 +4415,7 @@ impl Render for Graphic {
 			Graphic::GraphicList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::VectorList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::ImageList(list) => list.render_to_vello(scene, transform, render_params),
-			Graphic::RasterGPUList(list) => list.render_to_vello(scene, transform, render_params),
+			Graphic::BrushworkList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::ColorList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::GradientList(list) => list.render_to_vello(scene, transform, render_params),
 			Graphic::GeneratorList(list) => list.render_to_vello(scene, transform, render_params),
@@ -4452,7 +4452,7 @@ impl Render for Graphic {
 					}
 				}
 				Graphic::Image(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
-				Graphic::RasterGPU(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
+				Graphic::Brushwork(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
 				Graphic::Color(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
 				Graphic::Gradient(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
 				Graphic::Generator(item) => first_item_inserts(metadata, item.attribute_cloned_or_default(ATTR_TRANSFORM)),
@@ -4465,7 +4465,7 @@ impl Render for Graphic {
 						metadata.local_transforms.insert(element_id, list.attribute_cloned_or_default(ATTR_TRANSFORM, 0));
 					}
 				}
-				Graphic::RasterGPUList(list) => {
+				Graphic::BrushworkList(list) => {
 					metadata.upstream_footprints.insert(element_id, footprint);
 
 					// TODO: Find a way to handle more than the first item
@@ -4521,7 +4521,7 @@ impl Render for Graphic {
 			Graphic::Graphic(item) => collect_graphic_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id, inherited_appearance),
 			Graphic::Vector(item) => collect_vector_items_metadata(std::iter::once(ItemRef::Item(item.as_ref())), metadata, footprint, element_id, inherited_appearance),
 			Graphic::Image(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
-			Graphic::RasterGPU(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
+			Graphic::Brushwork(item) => collect_raster_metadata(Some(ItemRef::Item(item)), metadata, footprint, element_id),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => collect_gradient_items_metadata(std::iter::once(ItemRef::Item(item)), metadata, element_id),
 			Graphic::Generator(_) => (),
@@ -4529,7 +4529,7 @@ impl Render for Graphic {
 			Graphic::GraphicList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::VectorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::ImageList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
-			Graphic::RasterGPUList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
+			Graphic::BrushworkList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::ColorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::GradientList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
 			Graphic::GeneratorList(list) => list.collect_metadata(metadata, footprint, element_id, inherited_appearance),
@@ -4544,7 +4544,7 @@ impl Render for Graphic {
 			Graphic::Graphic(item) => add_graphic_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
 			Graphic::Vector(item) => add_vector_item_click_targets(ItemRef::Item(item), click_targets, inherited_appearance),
 			Graphic::Image(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
-			Graphic::RasterGPU(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
+			Graphic::Brushwork(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), click_targets),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_click_targets(ItemRef::Item(item), click_targets),
 			Graphic::Generator(_) => (),
@@ -4552,7 +4552,7 @@ impl Render for Graphic {
 			Graphic::GraphicList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::VectorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::ImageList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
-			Graphic::RasterGPUList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
+			Graphic::BrushworkList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::ColorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::GradientList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
 			Graphic::GeneratorList(list) => list.add_upstream_click_targets(click_targets, inherited_appearance),
@@ -4567,7 +4567,7 @@ impl Render for Graphic {
 			Graphic::Graphic(item) => add_graphic_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
 			Graphic::Vector(item) => add_vector_item_outline_targets(ItemRef::Item(item), outlines, inherited_appearance),
 			Graphic::Image(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
-			Graphic::RasterGPU(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
+			Graphic::Brushwork(item) => add_unit_square_click_target(item.attribute_cloned_or_default(ATTR_TRANSFORM), outlines),
 			Graphic::Color(_) => (),
 			Graphic::Gradient(item) => add_gradient_item_outline_targets(ItemRef::Item(item), outlines),
 			Graphic::Generator(_) => (),
@@ -4575,7 +4575,7 @@ impl Render for Graphic {
 			Graphic::GraphicList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::VectorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::ImageList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
-			Graphic::RasterGPUList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
+			Graphic::BrushworkList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::ColorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::GradientList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
 			Graphic::GeneratorList(list) => list.add_upstream_outline_targets(outlines, inherited_appearance),
@@ -5422,12 +5422,12 @@ fn render_vector_item_to_vello(
 			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
 			| Graphic::Image(_)
-			| Graphic::RasterGPU(_)
+			| Graphic::Brushwork(_)
 			| Graphic::Generator(_)
 			| Graphic::Text(_)
 			| Graphic::VectorList(_)
 			| Graphic::ImageList(_)
-			| Graphic::RasterGPUList(_)
+			| Graphic::BrushworkList(_)
 			| Graphic::GeneratorList(_)
 			| Graphic::GraphicList(_)
 			| Graphic::TextList(_)
@@ -5520,12 +5520,12 @@ fn render_vector_item_to_vello(
 			| Graphic::Graphic(_)
 			| Graphic::Vector(_)
 			| Graphic::Image(_)
-			| Graphic::RasterGPU(_)
+			| Graphic::Brushwork(_)
 			| Graphic::Generator(_)
 			| Graphic::Text(_)
 			| Graphic::VectorList(_)
 			| Graphic::ImageList(_)
-			| Graphic::RasterGPUList(_)
+			| Graphic::BrushworkList(_)
 			| Graphic::GeneratorList(_)
 			| Graphic::GraphicList(_)
 			| Graphic::TextList(_)
@@ -6173,7 +6173,7 @@ fn render_generator_item_svg(item: ItemRef<'_, Generator>, render: &mut SvgRende
 }
 
 /// Emits one item of GPU raster content as SVG, as a placeholder for the GPU's image of it, through its effects as for an image.
-fn render_raster_gpu_item_svg(item: ItemRef<'_, Raster<GPU>>, render: &mut SvgRender, render_params: &RenderParams) {
+fn render_raster_gpu_item_svg(item: ItemRef<'_, Brushwork>, render: &mut SvgRender, render_params: &RenderParams) {
 	let Some(raster) = item.element() else { return };
 	let transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
@@ -6190,7 +6190,7 @@ fn render_raster_gpu_item_svg(item: ItemRef<'_, Raster<GPU>>, render: &mut SvgRe
 		|keeps| {
 			let mut content = effects_content(item, raster.clone(), keeps);
 			content.set_attribute(ATTR_EFFECTS, compositing.effects.map(|(effects, _)| effects.clone()).unwrap_or_default());
-			Graphic::RasterGPU(content)
+			Graphic::Brushwork(content)
 		},
 	);
 
@@ -6200,12 +6200,12 @@ fn render_raster_gpu_item_svg(item: ItemRef<'_, Raster<GPU>>, render: &mut SvgRe
 		None => (compositing.opacity_without_effects(), blend_mode_attr),
 	};
 	render_svg_through_filters(render, filters, compositing.opacity, |render| {
-		let bare = || Graphic::RasterGPU(bare_content(item, raster.clone()));
+		let bare = || Graphic::Brushwork(bare_content(item, raster.clone()));
 		render_gpu_placeholder_svg(bare, bounds, reach, (opacity, blend_mode), render, render_params)
 	});
 
 	finish_deferred_markup(render, deferred, render_params, blend_mode_attr, || {
-		Graphic::RasterGPU(without_opacity_and_blend_mode(item, raster.clone()))
+		Graphic::Brushwork(without_opacity_and_blend_mode(item, raster.clone()))
 	});
 }
 
@@ -6384,7 +6384,7 @@ impl Render for List<Image> {
 	}
 }
 
-impl Render for List<Raster<GPU>> {
+impl Render for List<Brushwork> {
 	fn render_svg(&self, render: &mut SvgRender, render_params: &RenderParams) {
 		render_list_items_svg(self, render, render_params, |index, render| {
 			render_raster_gpu_item_svg(ItemRef::ListItem(self, index), render, render_params)
@@ -6409,7 +6409,7 @@ impl Render for List<Raster<GPU>> {
 }
 
 /// Draws one item of GPU raster content into the Vello scene.
-fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Raster<GPU>>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
+fn render_raster_gpu_item_to_vello(item: ItemRef<'_, Brushwork>, scene: &mut VelloSceneBuilder, transform: DAffine2, render_params: &RenderParams) {
 	let Some(raster) = item.element() else { return };
 	let blend_mode_attr: BlendMode = item.attribute_cloned_or_default(ATTR_BLEND_MODE);
 	let transform_attribute: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);

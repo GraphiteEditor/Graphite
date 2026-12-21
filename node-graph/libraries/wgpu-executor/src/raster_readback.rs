@@ -8,7 +8,7 @@ use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::Graphic;
 use graphic_types::effects::{EffectOperation, Effects};
 use raster_kernels::adjustments::{adjusted_raster, preserves_alpha};
-use raster_types::{Image, PixelGrid, Raster};
+use raster_types::{Brushwork, Image, PixelGrid};
 use rendering::{Render, RenderOutputType, RenderParams, leading_raster_adjustments};
 
 /// The most pixels an image may grow to with the margin its effects paint into, beyond which the margin is cut short.
@@ -202,7 +202,7 @@ impl WgpuExecutor {
 		};
 		let texture = self.try_render_vello(size, document_to_pixels, &mut |scene| content.render_to_vello(scene, DAffine2::IDENTITY, &render_params))?;
 
-		Ok(self.try_download(Raster::new_gpu(texture)).await?)
+		Ok(self.try_download(Brushwork::new(texture)).await?)
 	}
 }
 

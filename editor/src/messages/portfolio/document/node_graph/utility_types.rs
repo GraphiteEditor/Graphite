@@ -37,7 +37,6 @@ impl FrontendGraphDataType {
 			"f64" | "i64" | "bool" | "DVec2" | "DAffine2" => Self::Number,
 			// A generator draws pixels like an image, at whatever resolution is needed
 			"Image" | "Generator" => Self::Raster,
-			raster if raster.starts_with("Raster") => Self::Raster,
 			_ => Self::General,
 		}
 	}

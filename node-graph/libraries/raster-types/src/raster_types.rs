@@ -5,72 +5,9 @@ use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::math::quad::Quad;
 use dyn_any::DynAny;
 use glam::{DAffine2, DVec2};
-use std::fmt::Debug;
 use std::ops::DerefMut;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
-
-mod __private {
-	pub trait Sealed {}
-}
-
-pub trait Storage: __private::Sealed + Clone + Debug + 'static {
-	fn is_empty(&self) -> bool;
-}
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Raster<T>
-where
-	Raster<T>: Storage,
-{
-	storage: T,
-}
-
-unsafe impl<T> dyn_any::StaticType for Raster<T>
-where
-	Raster<T>: Storage,
-{
-	type Static = Raster<T>;
-}
-
-impl<T> Raster<T>
-where
-	Raster<T>: Storage,
-{
-	pub fn new(t: T) -> Self {
-		Self { storage: t }
-	}
-}
-
-impl<T> Deref for Raster<T>
-where
-	Raster<T>: Storage,
-{
-	type Target = T;
-
-	fn deref(&self) -> &Self::Target {
-		&self.storage
-	}
-}
-
-impl<T> DerefMut for Raster<T>
-where
-	Raster<T>: Storage,
-{
-	fn deref_mut(&mut self) -> &mut Self::Target {
-		&mut self.storage
-	}
-}
-
-impl<T> core_types::CacheHash for Raster<T>
-where
-	Raster<T>: Storage,
-	T: core_types::CacheHash,
-{
-	fn cache_hash<H: ::core::hash::Hasher>(&self, state: &mut H) {
-		core_types::CacheHash::cache_hash(&self.storage, state);
-	}
-}
 
 /// Pixels in CPU memory, shared between clones and identified by an ID that changes whenever they are modified.
 /// So cloning is a reference count increment, and hashing for caches reads the ID rather than every pixel.
@@ -250,14 +187,13 @@ impl serde::Serialize for Image {
 	}
 }
 
-pub use gpu::GPU;
+pub use gpu::Brushwork;
 #[cfg(feature = "wgpu")]
 pub use gpu::{Texture, TextureWeakRef};
 
 #[cfg(feature = "wgpu")]
 mod gpu {
 	use super::*;
-	use crate::raster_types::__private::Sealed;
 	use std::sync::Arc;
 
 	#[derive(Clone, Debug, PartialEq, Eq, Hash, DynAny)]
@@ -322,29 +258,26 @@ mod gpu {
 		}
 	}
 
-	#[derive(Clone, Debug, PartialEq, Hash)]
-	pub struct GPU {
+	/// Pixels in a GPU texture, as only the legacy brush makes.
+	#[derive(Clone, Debug, PartialEq, Hash, DynAny)]
+	pub struct Brushwork {
 		pub texture: Texture,
 	}
 
-	impl core_types::CacheHash for GPU {
+	impl core_types::CacheHash for Brushwork {
 		fn cache_hash<H: ::core::hash::Hasher>(&self, state: &mut H) {
 			use ::core::hash::Hash;
 			self.texture.hash(state);
 		}
 	}
 
-	impl Sealed for Raster<GPU> {}
-
-	impl Storage for Raster<GPU> {
-		fn is_empty(&self) -> bool {
-			self.texture.width() == 0 || self.texture.height() == 0
+	impl Brushwork {
+		pub fn new(texture: impl Into<Texture>) -> Self {
+			Self { texture: texture.into() }
 		}
-	}
 
-	impl Raster<GPU> {
-		pub fn new_gpu(texture: impl Into<Texture>) -> Self {
-			Self::new(GPU { texture: texture.into() })
+		pub fn is_empty(&self) -> bool {
+			self.texture.width() == 0 || self.texture.height() == 0
 		}
 
 		pub fn data(&self) -> &wgpu::Texture {
@@ -356,15 +289,13 @@ mod gpu {
 #[cfg(not(feature = "wgpu"))]
 mod gpu {
 	use super::*;
-	use crate::raster_types::__private::Sealed;
 
-	#[derive(Clone, Debug, PartialEq, Hash, core_types::CacheHash)]
-	pub struct GPU;
+	/// Pixels in a GPU texture, as only the legacy brush makes.
+	#[derive(Clone, Debug, PartialEq, Hash, DynAny, core_types::CacheHash)]
+	pub struct Brushwork;
 
-	impl Sealed for Raster<GPU> {}
-
-	impl Storage for Raster<GPU> {
-		fn is_empty(&self) -> bool {
+	impl Brushwork {
+		pub fn is_empty(&self) -> bool {
 			true
 		}
 	}
@@ -373,7 +304,7 @@ mod gpu {
 mod gpu_common {
 	use super::*;
 
-	impl<'de> serde::Deserialize<'de> for Raster<GPU> {
+	impl<'de> serde::Deserialize<'de> for Brushwork {
 		fn deserialize<D>(_deserializer: D) -> Result<Self, D::Error>
 		where
 			D: serde::Deserializer<'de>,
@@ -382,7 +313,7 @@ mod gpu_common {
 		}
 	}
 
-	impl serde::Serialize for Raster<GPU> {
+	impl serde::Serialize for Brushwork {
 		fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
 		where
 			S: serde::Serializer,
@@ -392,10 +323,7 @@ mod gpu_common {
 	}
 }
 
-impl<T> BoundingBox for Raster<T>
-where
-	Raster<T>: Storage,
-{
+impl BoundingBox for Brushwork {
 	fn bounding_box(&self, transform: DAffine2, _include_stroke: bool) -> RenderBoundingBox {
 		unit_square_bounds(self.is_empty(), transform)
 	}

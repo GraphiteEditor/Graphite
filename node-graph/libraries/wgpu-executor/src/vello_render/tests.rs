@@ -7285,7 +7285,7 @@ fn textures_of_dropped_rasters_are_freed() {
 fn svgs_take_gpu_image_radius_masks_through_the_gpus_maps() {
 	use core_types::list::{Item, List};
 	use core_types::{ATTR_TRANSFORM, Color};
-	use graphic_types::raster_types::{Image, PixelGrid, Raster};
+	use graphic_types::raster_types::{Brushwork, Image, PixelGrid};
 	use graphic_types::{Effect, EffectOperation, Graphic, stamp_effect};
 	use rendering::{Render, RenderParams, SvgRender};
 	use wgpu::util::DeviceExt;
@@ -7315,7 +7315,7 @@ fn svgs_take_gpu_image_radius_masks_through_the_gpus_maps() {
 			.device
 			.create_texture_with_data(&queue, &descriptor, wgpu::util::TextureDataOrder::LayerMajor, &[255; 16])
 	};
-	let image = Graphic::from(Item::new_from_element(Raster::new_gpu(texture)));
+	let image = Graphic::from(Item::new_from_element(Brushwork::new(texture)));
 	let grouped = Graphic::Graphic(Box::new(Item::new_from_element(image.clone())));
 
 	for radius_mask in [image, grouped] {
@@ -10445,7 +10445,7 @@ fn gpu_image_displacement_maps_draw_as_cpu_images_do() {
 	use core_types::{ATTR_TRANSFORM, Color as GraphicColor};
 	use glam::DVec2;
 	use graphic_types::Graphic;
-	use graphic_types::raster_types::{GPU, Image, PixelGrid, Raster};
+	use graphic_types::raster_types::{Brushwork, Image, PixelGrid};
 	use graphic_types::vector_types::GradientSpread;
 	use rendering::{Render, RenderParams};
 	use wgpu::util::DeviceExt;
@@ -10482,7 +10482,7 @@ fn gpu_image_displacement_maps_draw_as_cpu_images_do() {
 	};
 	let context = executor.context();
 	let texture = (context.device).create_texture_with_data(&context.queue.lock(), &descriptor, wgpu::util::TextureDataOrder::LayerMajor, bytemuck::cast_slice(&levels));
-	let gpu_map = Graphic::from(Item::new_from_element(Raster::<GPU>::new_gpu(texture)).with_attribute(ATTR_TRANSFORM, on_content));
+	let gpu_map = Graphic::from(Item::new_from_element(Brushwork::new(texture)).with_attribute(ATTR_TRANSFORM, on_content));
 
 	// A shadow cast past the frame, which both maps leave in place past their edges
 	let shadow = drop_shadow(GraphicColor::from_rgbaf32_unchecked(0.1, 0.2, 0.8, 0.9), DVec2::new(6., 8.), 4., 0.);
@@ -14581,7 +14581,7 @@ fn svg_gpu_images_draw_as_the_gpus_render_alone_or_as_paints() {
 	use core_types::list::{ATTR_APPEARANCE, Item, List};
 	use core_types::transform::Footprint;
 	use glam::DVec2;
-	use graphic_types::raster_types::Raster;
+	use graphic_types::raster_types::Brushwork;
 	use graphic_types::{Appearance, Coverage, Graphic, Vector};
 	use rendering::{Render, RenderParams};
 	use vello_gpu::kurbo::Shape;
@@ -14610,8 +14610,8 @@ fn svg_gpu_images_draw_as_the_gpus_render_alone_or_as_paints() {
 		let queue = executor.context().queue.lock();
 		(executor.context().device).create_texture_with_data(&queue, &descriptor, wgpu::util::TextureDataOrder::LayerMajor, texels.as_flattened())
 	};
-	let image = Item::new_from_element(Raster::new_gpu(texture)).with_attribute(core_types::ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(8.)) * DAffine2::from_scale(DVec2::splat(48.)));
-	let image = Graphic::RasterGPUList(List::new_from_item(image));
+	let image = Item::new_from_element(Brushwork::new(texture)).with_attribute(core_types::ATTR_TRANSFORM, DAffine2::from_translation(DVec2::splat(8.)) * DAffine2::from_scale(DVec2::splat(48.)));
+	let image = Graphic::BrushworkList(List::new_from_item(image));
 
 	// Drawn alone, and as the paint of a disc it's clipped to
 	let mut disc = Vector::item_from_bezpath(&vello_gpu::kurbo::Circle::new((32., 32.), 20.).to_path(0.1));
@@ -14641,7 +14641,7 @@ fn svg_layer_blends_in_the_viewport_embed_the_gpus_image_of_a_gpu_image_layer() 
 	use core_types::list::{Item, List};
 	use core_types::{ATTR_BLEND_MODE, ATTR_TRANSFORM, Color as GraphicColor};
 	use glam::DVec2;
-	use graphic_types::raster_types::{Image, PixelGrid, Raster};
+	use graphic_types::raster_types::{Brushwork, Image, PixelGrid};
 	use rendering::deferred_image::{DeferredContent, DeferredImage, substitute_deferred_image};
 	use rendering::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
 	use wgpu::util::DeviceExt;
@@ -14667,7 +14667,7 @@ fn svg_layer_blends_in_the_viewport_embed_the_gpus_image_of_a_gpu_image_layer() 
 		let _turn = take_turn();
 		let queue = executor.context().queue.lock();
 		let texels = [[level, level, level, 255]; 4];
-		Raster::new_gpu((executor.context().device).create_texture_with_data(&queue, &descriptor, wgpu::util::TextureDataOrder::LayerMajor, texels.as_flattened()))
+		Brushwork::new((executor.context().device).create_texture_with_data(&queue, &descriptor, wgpu::util::TextureDataOrder::LayerMajor, texels.as_flattened()))
 	};
 
 	// An opaque white image in Darker Color over an opaque gray one, which keeps the gray
@@ -14682,7 +14682,7 @@ fn svg_layer_blends_in_the_viewport_embed_the_gpus_image_of_a_gpu_image_layer() 
 
 	// The GPU's image of the layer is embedded rather than drawn to a canvas, so the masks reading its alpha and luma through references to it read its own pixels
 	let white_bounds = [DVec2::splat(5.), DVec2::splat(15.)];
-	let of_the_layer = |image: &&DeferredImage| matches!(image.content, DeferredContent::Item(graphic_types::Graphic::RasterGPU(_))) && image.bounds == white_bounds;
+	let of_the_layer = |image: &&DeferredImage| matches!(image.content, DeferredContent::Item(graphic_types::Graphic::Brushwork(_))) && image.bounds == white_bounds;
 	let layer_images: Vec<_> = render.deferred_images.iter().filter(of_the_layer).collect();
 	let [layer_image] = layer_images[..] else {
 		panic!("expected one image of the layer, got {}", layer_images.len())

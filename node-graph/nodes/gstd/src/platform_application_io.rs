@@ -12,7 +12,7 @@ pub use graph_craft::document::value::RenderOutputType;
 #[cfg(target_family = "wasm")]
 pub use graphene_canvas_utils as canvas_utils;
 use graphic_types::Graphic;
-use graphic_types::raster_types::{Image, Raster};
+use graphic_types::raster_types::{Brushwork, Image};
 use graphic_types::raster_types::{ImageError, PixelGrid};
 use graphic_types::vector_types::Vector;
 use graphic_types::vector_types::gradient::Gradient;
@@ -315,7 +315,7 @@ async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resoluti
 	let texture = executor
 		.render_vello(resolution, view, &mut |scene| data.render_to_vello(scene, DAffine2::IDENTITY, &render_params))
 		.map_err(NodeError::new)?;
-	let raster = ConvertAsync::<Image, _>::convert(Raster::new_gpu(texture), executor).await;
+	let raster = ConvertAsync::<Image, _>::convert(Brushwork::new(texture), executor).await;
 
 	// The input's layers stay reachable so the renderer can expose their click targets to the editor's tools
 	Ok(List::new_from_item(

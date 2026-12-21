@@ -7,7 +7,7 @@ use graphene_animation::AnimationCurve;
 use graphic_types::Generator;
 use graphic_types::vector_types::Gradient;
 use graphic_types::{Artboard, Graphic, Vector};
-use raster_types::{GPU, Image, Raster};
+use raster_types::{Brushwork, Image};
 
 /// Filters out what should be unused components of the context based on the specified requirements.
 /// This node is inserted by the compiler to "zero out" unused context components.
@@ -25,7 +25,7 @@ fn context_modification<T>(
 		Context -> Item<Vector>,
 		Context -> Item<Graphic>,
 		Context -> Item<Image>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Brushwork>,
 		Context -> Item<Color>,
 		Context -> Item<Artboard>,
 		Context -> Item<Gradient>,
@@ -42,7 +42,7 @@ fn context_modification<T>(
 		Context -> List<Vector>,
 		Context -> List<Graphic>,
 		Context -> List<Image>,
-		Context -> List<Raster<GPU>>,
+		Context -> List<Brushwork>,
 		Context -> List<Color>,
 		Context -> List<Artboard>,
 		Context -> List<Gradient>,

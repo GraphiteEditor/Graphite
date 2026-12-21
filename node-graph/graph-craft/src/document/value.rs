@@ -1340,9 +1340,14 @@ mod renamed_image_type {
 	}
 
 	#[test]
-	fn import_types_stored_under_the_raster_name_read_as_images() {
-		let input: crate::document::NodeInput = serde_json::from_value(serde_json::json!({ "Import": { "import_type": { "Item": { "Concrete": { "name": STORED_NAME } } }, "import_index": 0 } }))
-			.expect("The stored import should deserialize");
-		assert_eq!(input, crate::document::NodeInput::import(item!(Image), 0));
+	fn import_types_stored_under_the_raster_names_read_as_their_new_types() {
+		use graphic_types::raster_types::Brushwork;
+
+		let stored_gpu_name = "raster_types::raster_types::Raster<raster_types::raster_types::gpu::GPU>";
+		for (name, expected) in [(STORED_NAME, item!(Image)), (stored_gpu_name, item!(Brushwork))] {
+			let input: crate::document::NodeInput = serde_json::from_value(serde_json::json!({ "Import": { "import_type": { "Item": { "Concrete": { "name": name } } }, "import_index": 0 } }))
+				.expect("The stored import should deserialize");
+			assert_eq!(input, crate::document::NodeInput::import(expected, 0));
+		}
 	}
 }

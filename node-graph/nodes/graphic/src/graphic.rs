@@ -8,7 +8,7 @@ use graphic_types::{Artboard, Effects, Generator, Vector};
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use raster_kernels::value_effects;
-use raster_types::{GPU, Image, Raster};
+use raster_types::{Brushwork, Image};
 use std::any::Any;
 use std::cmp::Ordering;
 use vector_types::{Gradient, ReferencePoint};
@@ -349,7 +349,7 @@ impl ElementOrder for DAffine2 {}
 impl ElementOrder for Vector {}
 impl ElementOrder for Graphic {}
 impl ElementOrder for Image {}
-impl ElementOrder for Raster<GPU> {}
+impl ElementOrder for Brushwork {}
 impl ElementOrder for Color {}
 impl ElementOrder for Gradient {}
 impl ElementOrder for Artboard {}
@@ -539,7 +539,7 @@ impl HasText for Graphic {
 }
 impl HasText for Vector {}
 impl HasText for Image {}
-impl HasText for Raster<GPU> {}
+impl HasText for Brushwork {}
 impl HasText for Color {}
 impl HasText for Gradient {}
 
@@ -624,7 +624,7 @@ fn path_of_subgraph(_: impl Ctx, node_path: Item<NodeIdPath>) -> Item<NodeIdPath
 #[node_macro::node(category(""))]
 fn write_layer_path<T: 'static + Send>(
 	_: impl Ctx,
-	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Raster<GPU>, Color, Gradient, Generator, Artboard, Stroke)] content: Item<T>,
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Brushwork, Color, Gradient, Generator, Artboard, Stroke)] content: Item<T>,
 	/// How many entries to drop from the end of this node's path, itself included, to reach the layer or else the network holding it.
 	levels_up: Item<i64>,
 	/// The layer's ID if the network holding it was reached, which is empty if the layer itself was.
@@ -739,7 +739,7 @@ fn extend<T: Send + Clone>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -759,7 +759,7 @@ fn extend<T: Send + Clone>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -787,7 +787,7 @@ fn variadic_extend<T: Send + Clone>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -806,7 +806,7 @@ fn variadic_extend<T: Send + Clone>(
 		List<Vector>,
 		List<Graphic>,
 		List<Image>,
-		List<Raster<GPU>>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -827,9 +827,9 @@ fn variadic_extend<T: Send + Clone>(
 #[node_macro::node(category(""))]
 fn legacy_layer_extend<T: Send + Clone>(
 	_: impl Ctx,
-	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>)] base: List<T>,
+	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Image>, List<Brushwork>, List<Color>, List<Gradient>, List<Generator>)] base: List<T>,
 	#[expose]
-	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Image>, List<Raster<GPU>>, List<Color>, List<Gradient>, List<Generator>)]
+	#[implementations(List<Artboard>, List<Graphic>, List<Vector>, List<String>, List<Image>, List<Brushwork>, List<Color>, List<Gradient>, List<Generator>)]
 	new: List<T>,
 	nested_node_path: Item<NodeIdPath>,
 ) -> List<T> {
@@ -859,7 +859,7 @@ fn into_group<T: Into<Graphic>>(
 		List<Graphic>,
 		List<Vector>,
 		List<Image>,
-		List<Raster<GPU>>,
+		List<Brushwork>,
 		List<Color>,
 		List<Gradient>,
 		List<Generator>,
@@ -984,8 +984,8 @@ pub enum FlattenImageError {
 /// Whether the content holds GPU rasters, which flattening to images leaves out.
 fn has_gpu_raster(graphic: &Graphic) -> bool {
 	match graphic {
-		Graphic::RasterGPU(_) => true,
-		Graphic::RasterGPUList(list) => !list.is_empty(),
+		Graphic::Brushwork(_) => true,
+		Graphic::BrushworkList(list) => !list.is_empty(),
 		Graphic::Graphic(item) => has_gpu_raster(item.element()),
 		Graphic::GraphicList(list) => list.iter_element_values().any(has_gpu_raster),
 		_ => false,

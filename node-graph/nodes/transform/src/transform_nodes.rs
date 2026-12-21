@@ -6,7 +6,7 @@ use core_types::math::spread::spread_factors;
 use core_types::transform::{ApplyTransform, ScaleType, Transform};
 use core_types::{ATTR_TRANSFORM, CloneVarArgs, Context, Ctx, ExtractAll, InjectFootprint, Interrupt, ModifyFootprint, OwnedContextImpl};
 use glam::{DAffine2, DMat2, DVec2};
-use graphic_types::raster_types::{GPU, Image, Raster};
+use graphic_types::raster_types::{Brushwork, Image};
 use graphic_types::{Artboard, Generator, Graphic, Vector};
 use vector_types::Gradient;
 
@@ -26,7 +26,7 @@ fn transform<T: Send + 'static>(
 		Context -> Item<String>,
 		Context -> Item<Vector>,
 		Context -> Item<Image>,
-		Context -> Item<Raster<GPU>>,
+		Context -> Item<Brushwork>,
 		Context -> Item<Color>,
 		Context -> Item<Gradient>,
 		Context -> Item<Generator>,

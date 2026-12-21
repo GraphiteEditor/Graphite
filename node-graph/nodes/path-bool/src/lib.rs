@@ -291,8 +291,8 @@ fn flatten_vector(graphic_list: &List<Graphic>) -> Result<List<Vector>, BooleanO
 					}
 				}
 				// Rasters, colors, gradients, and generators bound no region, so they contribute no operand
-				Graphic::None(_) | Graphic::NoneList(_) | Graphic::Image(_) | Graphic::RasterGPU(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) => Vec::new(),
-				Graphic::ImageList(_) | Graphic::RasterGPUList(_) | Graphic::ColorList(_) | Graphic::GradientList(_) | Graphic::GeneratorList(_) => Vec::new(),
+				Graphic::None(_) | Graphic::NoneList(_) | Graphic::Image(_) | Graphic::Brushwork(_) | Graphic::Color(_) | Graphic::Gradient(_) | Graphic::Generator(_) => Vec::new(),
+				Graphic::ImageList(_) | Graphic::BrushworkList(_) | Graphic::ColorList(_) | Graphic::GradientList(_) | Graphic::GeneratorList(_) => Vec::new(),
 				// Strokes have no vector outline representation; a brush node renders them to rasters
 				Graphic::StrokeList(_) => Vec::new(),
 				// Normalized to GraphicList above

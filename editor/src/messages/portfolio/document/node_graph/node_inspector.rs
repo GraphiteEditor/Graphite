@@ -28,7 +28,7 @@ use graphene_std::raster::{
 	AdjustmentChannel, BlendMode, CellularDistanceFunction, CellularReturnType, Color, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, Image, MandelbrotExterior, MandelbrotFractal,
 	MandelbrotInterior, NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
 };
-use graphene_std::raster_types::{GPU, PixelGrid, Raster};
+use graphene_std::raster_types::{Brushwork, PixelGrid};
 use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
@@ -1365,7 +1365,7 @@ fn type_choice_sections(offered: &[Type]) -> Vec<Vec<Type>> {
 			concrete!(Graphic),
 			concrete!(Vector),
 			concrete!(Image),
-			concrete!(Raster<GPU>),
+			concrete!(Brushwork),
 			concrete!(Color),
 			concrete!(Gradient),
 			concrete!(String),

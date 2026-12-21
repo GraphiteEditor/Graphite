@@ -12,7 +12,7 @@ use graphene_std::list::{Item, List};
 use graphene_std::ops::ConvertAsync;
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 use graphene_std::platform_application_io::canvas_utils::{Canvas, CanvasHandle};
-use graphene_std::raster_types::{GPU, Image, Raster};
+use graphene_std::raster_types::{Brushwork, Image};
 use graphene_std::renderer::Render;
 use graphene_std::transform::Footprint;
 use graphene_std::vector::Vector;
@@ -185,7 +185,7 @@ impl Thumbnails {
 			let origin = layout.cell_origin(index);
 			(source.origin.x, source.origin.y) = (origin.x, origin.y);
 			encoder.copy_texture_to_texture(source, cell.as_image_copy(), cell.size());
-			Arc::make_mut(&mut self.graphics).insert(layer, Graphic::RasterGPU(Item::new_from_element(Raster::new_gpu(cell))));
+			Arc::make_mut(&mut self.graphics).insert(layer, Graphic::Brushwork(Item::new_from_element(Brushwork::new(cell))));
 		}
 		executor.context().queue.submit([encoder.finish()]);
 	}
@@ -193,7 +193,7 @@ impl Thumbnails {
 	/// Reads the atlas back and draws each shown cell into the canvas the layer's row in the Layers panel shows.
 	#[cfg(all(target_family = "wasm", feature = "wasm"))]
 	async fn show_atlas(&mut self, layout: &ThumbnailAtlasLayout, shown: &[(usize, NodeId)], atlas: Texture, executor: &wgpu_executor::WgpuExecutor, responses: &mut VecDeque<FrontendMessage>) {
-		let raster = Raster::new_gpu(atlas).convert(executor.clone()).await;
+		let raster = Brushwork::new(atlas).convert(executor.clone()).await;
 		let (pixels, _, _) = raster.to_flat_u8();
 
 		for &(index, layer) in shown {
@@ -213,7 +213,7 @@ impl Thumbnails {
 	/// Reads the atlas back for a page that can't show the runtime's canvases, like the desktop app's, and sends each shown layer its cell's pixels.
 	#[cfg(not(all(target_family = "wasm", feature = "wasm")))]
 	async fn show_atlas(&mut self, layout: &ThumbnailAtlasLayout, shown: &[(usize, NodeId)], atlas: Texture, executor: &wgpu_executor::WgpuExecutor, responses: &mut VecDeque<FrontendMessage>) {
-		let raster = Raster::new_gpu(atlas).convert(executor.clone()).await;
+		let raster = Brushwork::new(atlas).convert(executor.clone()).await;
 		let (pixels, _, _) = raster.to_flat_u8();
 
 		for &(index, layer) in shown {
@@ -319,8 +319,8 @@ fn into_graphic(output: graphene_std::registry::Any) -> Option<Graphic> {
 		Item<Vector>,
 		List<Image>,
 		Item<Image>,
-		List<Raster<GPU>>,
-		Item<Raster<GPU>>,
+		List<Brushwork>,
+		Item<Brushwork>,
 		List<Color>,
 		Item<Color>,
 		List<Gradient>,

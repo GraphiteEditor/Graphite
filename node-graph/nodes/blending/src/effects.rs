@@ -5,7 +5,7 @@ use core_types::list::{Item, List};
 use core_types::transfer_curve::TransferCurve;
 use core_types::{ATTR_TRANSFORM, Color, Ctx};
 use glam::{DAffine2, DVec2};
-use graphic_types::raster_types::{GPU, Image, Raster};
+use graphic_types::raster_types::{Brushwork, Image};
 use graphic_types::{
 	BevelDirection, BevelStyle, BevelTechnique, Effect, EffectOperation, Generator, GlowSource, GlowTechnique, Graphic, Vector, linked_to_content, paint_with_envelope_effects, stamp_effect,
 };
@@ -176,7 +176,7 @@ pub trait PaintFitBounds: BoundingBox + Sized {
 
 impl PaintFitBounds for Vector {}
 impl PaintFitBounds for Image {}
-impl PaintFitBounds for Raster<GPU> {}
+impl PaintFitBounds for Brushwork {}
 impl PaintFitBounds for Color {}
 impl PaintFitBounds for Gradient {}
 impl PaintFitBounds for Generator {}
