@@ -901,6 +901,24 @@ impl NodeNetworkInterface {
 		self.remove_orphaned_dots(network_path);
 	}
 
+	// TODO: Eventually remove this document upgrade code
+	// TODO: This un-ships variadic inputs from user documents saved on dev between the feature landing (2026-12-19) and being disabled (2026-12-21)
+	/// Leaves only the last wire into each input fed by several, as if each wire had replaced the one before it.
+	pub fn drop_all_but_last_wires(&mut self) {
+		let variadic_extends = self
+			.document_network()
+			.recursive_nodes()
+			.filter(|(_, node, _)| matches!(&node.implementation, DocumentNodeImplementation::ProtoNode(identifier) if *identifier == variadic_extend::IDENTIFIER))
+			.map(|(node_id, _, network_path)| (*node_id, network_path))
+			.collect::<Vec<_>>();
+
+		// Removing the hidden node left with one wire passes that wire on to the input it fed
+		for (node_id, network_path) in variadic_extends {
+			self.disconnect_input(&InputConnector::node(node_id, variadic_extend::BaseInput), &network_path);
+			self.remove_orphaned_dots(&network_path);
+		}
+	}
+
 	/// Splits the wire feeding the input with a new redirect dot centered on a grid point.
 	pub fn insert_dot_on_wire(&mut self, dot: NodeId, input_connector: &InputConnector, center: IVec2, network_path: &[NodeId]) {
 		let Some(upstream_output) = self.upstream_output_connector(input_connector, network_path) else {

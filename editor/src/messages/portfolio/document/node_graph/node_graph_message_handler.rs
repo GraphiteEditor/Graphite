@@ -1671,10 +1671,15 @@ impl<'a> MessageHandler<NodeGraphMessage, NodeGraphMessageContext<'a>> for NodeG
 						else if let Some(output_connector) = output_connector
 							&& self.disconnecting.map(|wire| network_interface.fed_input(&wire, selection_network_path)) != Some(input_connector)
 						{
-							responses.add(match input_connector {
-								InputConnector::Node { .. } => NodeGraphMessage::AppendWire { output_connector, input_connector },
-								InputConnector::Export(_) => NodeGraphMessage::CreateWire { output_connector, input_connector },
-							});
+							// TODO: Eventually remove this document upgrade code
+							// TODO: This un-ships variadic inputs from user documents saved on dev between the feature landing (2026-12-19) and being disabled (2026-12-21)
+							responses.add(
+								// match input_connector {
+								// 	InputConnector::Node { .. } => NodeGraphMessage::AppendWire { output_connector, input_connector },
+								// 	InputConnector::Export(_) =>
+								NodeGraphMessage::CreateWire { output_connector, input_connector },
+								// }
+							);
 							responses.add(NodeGraphMessage::RunDocumentGraph);
 							responses.add(NodeGraphMessage::SendGraph);
 						}
