@@ -15,7 +15,7 @@ use raster_types::Brushwork;
 use wgpu_executor::{WgpuExecutor, WgpuPipelineCache, WgpuPipelineError};
 
 /// Paints brush strokes, as bundled by **Brush Strokes** nodes, into an image rendered at the resolution of the current view so they stay sharp as you zoom in.
-#[node_macro::node(category("Raster"), icon("NodeBasicBrush"), version(2))]
+#[node_macro::node(category(""), icon("NodeBasicBrush"), version(2))]
 fn basic_brush(
 	ctx: impl Ctx + ExtractFootprint,
 	/// The brush strokes to paint, including those nested in groups, each with its own color, diameter, hardness, and flow. Any other graphics are ignored.

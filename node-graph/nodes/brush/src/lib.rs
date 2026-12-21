@@ -13,7 +13,7 @@ pub(crate) const DEFAULT_FLOW: f64 = 100.;
 pub(crate) const DEFAULT_COLOR: Color = Color::BLACK;
 
 /// Bundles strokes painted with the Brush tool together with the color, size, hardness, and flow to paint them with, ready for a **Basic Brush** node to render.
-#[node_macro::node(category("Raster"), icon("NodeBrushStrokes"))]
+#[node_macro::node(category(""), icon("NodeBrushStrokes"))]
 fn brush_strokes(
 	_: impl Ctx,
 	/// The paths the brush traced, with the pen pressure along them, which scales the brush's diameter.
