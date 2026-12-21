@@ -16,7 +16,7 @@ use crate::messages::portfolio::document::graph_operation::utility_types::Transf
 use crate::messages::portfolio::document::node_graph::graph_ui;
 use crate::messages::portfolio::document_storage_io::{
 	DocumentStoreHandle, attach_container, close_stored_document, copy_guest_storage, list_stored_documents, load_legacy_document, load_stored_document, mark_stored_document_removed,
-	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, wait_for_held_document, write_document_contents,
+	open_document_file, open_guest_storage, open_takeover_container, remove_stored_document, remove_undecoded_document, wait_for_held_document, write_document_contents,
 };
 use crate::messages::preferences::SelectionMode;
 use crate::messages::prelude::*;
@@ -67,6 +67,10 @@ pub struct PortfolioMessageHandler {
 	document_store: DocumentStoreHandle,
 	pending_opens: usize,
 	restore_select: Option<DocumentId>,
+	/// The stored document being decoded. Only one decodes at a time to bound memory.
+	decoding: Option<DocumentId>,
+	/// Documents decoded after the selected one, such as shared ones whose sessions go on.
+	queued_decodes: VecDeque<DocumentId>,
 	store_unavailable: bool,
 	/// Files being opened into containers this tab already holds, which the store listing must not restore.
 	opening_files: HashSet<DocumentId>,
@@ -421,6 +425,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				self.document_ids.clear();
 				self.active_document_id = None;
 				self.restore_select = None;
+				self.queued_decodes.clear();
 				responses.add(MenuBarMessage::SendLayout);
 				responses.add(PersistentStateMessage::WriteState);
 			}
@@ -536,21 +541,17 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(wait_for_held_document(self.document_store.clone(), document_id));
 				}
 
-				// The selected document starts loading first, then the others in tab order
-				let selected = self.restore_select.filter(|id| self.loading_documents.contains_key(id) && !self.written_elsewhere.contains(id));
-				let others = self
-					.document_ids
-					.iter()
-					.copied()
-					.filter(|id| self.loading_documents.contains_key(id) && !self.written_elsewhere.contains(id) && Some(*id) != selected);
-				let loads = selected.into_iter().chain(others).collect::<Vec<_>>();
-				if loads.is_empty() && self.active_document().is_none() {
+				// Only the selected and the shared documents are decoded now, the others once they are selected
+				let is_shared = |id: &DocumentId| self.loading_documents.get(id).is_some_and(|info| info.session_token.is_some());
+				self.queued_decodes = self.document_ids.iter().copied().filter(|id| stored.contains(id) && is_shared(id)).collect();
+				for &document_id in stored.iter().filter(|id| !self.queued_decodes.contains(id)) {
+					self.document_store.locks().release(document_id);
+				}
+
+				if self.active_document().is_none() {
 					self.select_after_load(responses);
 				}
-				for document_id in loads {
-					self.pending_opens += 1;
-					responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
-				}
+				self.decode_next(resource_storage.resources_mut(), responses);
 				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 
 				if self.tabs.is_none() {
@@ -567,8 +568,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				saved_state,
 			} => {
 				self.pending_opens = self.pending_opens.saturating_sub(1);
+				if self.decoding == Some(document_id) {
+					self.decoding = None;
+				}
 				let Some(info) = self.loading_documents.remove(&document_id) else {
 					responses.add(close_stored_document(self.document_store.clone(), document_id, None));
+					self.decode_next(resource_storage.resources_mut(), responses);
 					return;
 				};
 
@@ -598,6 +603,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				if self.restore_select.is_some() || self.active_document().is_none() {
 					self.select_after_load(responses);
 				}
+				self.decode_next(resource_storage.resources_mut(), responses);
 				if self.pending_opens == 0 {
 					responses.add(FailedDocumentsMessage::ShowFailedToLoadDocumentsDialog);
 				}
@@ -696,10 +702,14 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 					return;
 				}
+				let joined = self.documents.contains_key(&document_id);
 				let unsynced = self.documents.get(&document_id).and_then(|document| document.storage()).is_some_and(|gdd| !gdd.is_synced());
 				if unsynced && let Some(info) = self.document_details(document_id) {
 					self.documents.remove(&document_id);
 					self.loading_documents.insert(document_id, info);
+					if self.active_document_id == Some(document_id) {
+						self.restore_select = Some(document_id);
+					}
 				}
 				if self.documents.contains_key(&document_id) {
 					responses.add(SyncMessage::Poll);
@@ -707,8 +717,28 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					return;
 				}
 
-				self.pending_opens += 1;
-				responses.add(load_stored_document(self.document_store.clone(), document_id, resource_storage.resources_mut()));
+				let shared = self.loading_documents.get(&document_id).is_some_and(|info| info.session_token.is_some());
+				if !joined && !shared && self.restore_select != Some(document_id) {
+					self.document_store.locks().release(document_id);
+					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
+					return;
+				}
+				self.queued_decodes.push_back(document_id);
+				self.decode_next(resource_storage.resources_mut(), responses);
+			}
+			PortfolioMessage::StoredDocumentHeld { document_id } => {
+				self.pending_opens = self.pending_opens.saturating_sub(1);
+				if self.decoding == Some(document_id) {
+					self.decoding = None;
+				}
+				if self.loading_documents.contains_key(&document_id) && self.written_elsewhere.insert(document_id) {
+					responses.add(wait_for_held_document(self.document_store.clone(), document_id));
+					if self.active_document_id == Some(document_id) {
+						responses.add(PortfolioMessage::SelectDocument { document_id });
+					}
+				}
+				self.decode_next(resource_storage.resources_mut(), responses);
+				responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 			}
 			PortfolioMessage::GuestJoinFailed { document_id } => {
 				if !self.written_elsewhere.contains(&document_id) {
@@ -1105,6 +1135,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					}
 					self.active_document_id = Some(document_id);
 					self.restore_select = Some(document_id);
+					self.decode_next(resource_storage.resources_mut(), responses);
 					responses.add(MenuBarMessage::SendLayout);
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 					responses.add(FrontendMessage::UpdateActiveDocument { document_id });
@@ -1353,7 +1384,8 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				// Send the list of document tab names
 				let open_documents = self.document_ids.iter().filter_map(|id| self.document_details(*id)).collect::<Vec<_>>();
 				self.share_tab_changes(&open_documents);
-				let loading = |id: &DocumentId| self.loading_documents.contains_key(id) && (!self.written_elsewhere.contains(id) || self.joining.contains(id));
+				let waits_for_decode = |id: &DocumentId| self.decoding == Some(*id) || (self.restore_select == Some(*id) && self.needs_decode(*id));
+				let loading = |id: &DocumentId| self.loading_documents.contains_key(id) && (waits_for_decode(id) || self.joining.contains(id));
 				let loading_documents = self.document_ids.iter().copied().filter(loading).collect();
 
 				let no_open_documents = open_documents.is_empty();
@@ -1417,6 +1449,8 @@ impl PortfolioMessageHandler {
 			document_store,
 			pending_opens: Default::default(),
 			restore_select: Default::default(),
+			decoding: Default::default(),
+			queued_decodes: Default::default(),
 			store_unavailable: Default::default(),
 			opening_files: Default::default(),
 			written_elsewhere: Default::default(),
@@ -1701,7 +1735,13 @@ impl PortfolioMessageHandler {
 			return;
 		}
 		if self.loading_documents.contains_key(&document_id) && !self.documents.contains_key(&document_id) {
-			responses.add(mark_stored_document_removed(self.document_store.clone(), document_id));
+			// A running decode keeps the claim until it ends, then removes the document
+			if self.decoding == Some(document_id) {
+				responses.add(mark_stored_document_removed(self.document_store.clone(), document_id));
+			} else {
+				self.queued_decodes.retain(|&queued| queued != document_id);
+				responses.add(remove_undecoded_document(self.document_store.clone(), document_id));
+			}
 			return;
 		}
 		let container = self.documents.get(&document_id).and_then(|document| document.container.clone());
@@ -1738,10 +1778,30 @@ impl PortfolioMessageHandler {
 		};
 		// Stays the session's selection until selecting the document clears it
 		self.restore_select = Some(target);
-		// Selecting a document another tab writes joins it there
-		if self.documents.contains_key(&target) || self.written_elsewhere.contains(&target) {
-			responses.add(PortfolioMessage::SelectDocument { document_id: target });
+		responses.add(PortfolioMessage::SelectDocument { document_id: target });
+	}
+
+	fn needs_decode(&self, document_id: DocumentId) -> bool {
+		self.loading_documents.contains_key(&document_id) && !self.written_elsewhere.contains(&document_id) && !self.documents.contains_key(&document_id)
+	}
+
+	/// Decodes the selected document if it waits for that, otherwise the next queued one, unless a decode is running.
+	fn decode_next(&mut self, resources: ResourcesHandle, responses: &mut VecDeque<Message>) {
+		if self.decoding.is_some() {
+			return;
 		}
+		let mut next = self.restore_select.filter(|&id| self.needs_decode(id));
+		while next.is_none()
+			&& let Some(document_id) = self.queued_decodes.pop_front()
+		{
+			next = Some(document_id).filter(|&id| self.needs_decode(id));
+		}
+		let Some(document_id) = next else { return };
+
+		self.queued_decodes.retain(|&id| id != document_id);
+		self.decoding = Some(document_id);
+		self.pending_opens += 1;
+		responses.add(load_stored_document(self.document_store.clone(), document_id, resources));
 	}
 
 	fn storage_error(description: String, responses: &mut VecDeque<Message>) {

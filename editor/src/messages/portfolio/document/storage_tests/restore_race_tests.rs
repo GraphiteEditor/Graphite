@@ -48,20 +48,6 @@ fn restart_until_listed(store: Arc<MemoryStore>, state: PersistedState) -> (Edit
 	(editor, spawner)
 }
 
-/// Restarts a previous session and loads only the document at `first_loaded`, as if it finished before the others.
-fn restart_with_first_loaded(names: &[&str], selected: usize, first_loaded: usize) -> (EditorTestUtils, QueuedSpawner, Vec<DocumentId>) {
-	let (store, state, ids) = previous_session(names, selected);
-	let (mut editor, spawner) = restart_until_listed(store, state);
-
-	// Loads are queued with the selected document first, then in tab order
-	let load_order = std::iter::once(selected).chain((0..names.len()).filter(|&index| index != selected)).collect::<Vec<_>>();
-	let queue_index = load_order.iter().position(|&index| index == first_loaded).unwrap();
-	editor.run_queued_task_at(&spawner, queue_index);
-	assert_eq!(portfolio(&editor).documents.keys().collect::<Vec<_>>(), vec![&ids[first_loaded]]);
-
-	(editor, spawner, ids)
-}
-
 fn run_all(editor: &mut EditorTestUtils, spawner: &QueuedSpawner) {
 	while editor.run_queued_task(spawner).is_some() {}
 }
@@ -94,7 +80,8 @@ async fn closing_an_inactive_tab_keeps_the_selection() {
 
 #[tokio::test]
 async fn closing_the_restore_target_while_it_loads_selects_another_tab() {
-	let (mut editor, spawner, ids) = restart_with_first_loaded(&["A", "B"], 1, 0);
+	let (store, state, ids) = previous_session(&["A", "B"], 1);
+	let (mut editor, spawner) = restart_until_listed(store, state);
 
 	editor.dispatch(PortfolioMessage::CloseDocument { document_id: ids[1] });
 	run_all(&mut editor, &spawner);
@@ -102,18 +89,24 @@ async fn closing_the_restore_target_while_it_loads_selects_another_tab() {
 	let portfolio = portfolio(&editor);
 	assert_eq!(portfolio.document_ids().collect::<Vec<_>>(), vec![ids[0]]);
 	assert_eq!(portfolio.active_document_id, Some(ids[0]), "a tab remains but none is active");
+	assert!(portfolio.documents.contains_key(&ids[0]), "the remaining tab was not decoded");
 }
 
 #[tokio::test]
 async fn a_background_restore_leaves_the_active_document_alone() {
-	let (mut editor, spawner, ids) = restart_with_first_loaded(&["A", "B"], 0, 0);
+	let (store, mut state, ids) = previous_session(&["A", "B"], 0);
+	state.documents[1].session_token = Some("graphite-shared".into());
+	let (mut editor, spawner) = restart_until_listed(store, state);
+	editor.run_queued_task(&spawner);
 	assert_eq!(portfolio(&editor).active_document_id, Some(ids[0]));
+	assert!(!portfolio(&editor).documents.contains_key(&ids[1]), "the shared document decoded alongside the selected one");
 	editor.dispatch(DocumentMessage::GraphViewOverlay { open: true });
 
 	run_all(&mut editor, &spawner);
 
 	let portfolio = portfolio(&editor);
 	assert_eq!(portfolio.active_document_id, Some(ids[0]));
+	assert!(portfolio.documents.contains_key(&ids[1]), "the shared document was not restored");
 	assert!(portfolio.documents[&ids[0]].is_graph_overlay_open(), "the late restore closed the active document's node graph");
 }
 
@@ -193,8 +186,9 @@ async fn a_file_opened_during_discovery_is_not_restored_from_its_folder() {
 }
 
 #[tokio::test]
-async fn restoring_loads_the_selected_document_first_then_the_tab_order() {
-	let (store, state, ids) = previous_session(&["A", "B", "C", "D"], 2);
+async fn restoring_decodes_the_selected_document_then_the_shared_ones() {
+	let (store, mut state, ids) = previous_session(&["A", "B", "C", "D"], 2);
+	state.documents[3].session_token = Some("graphite-shared".into());
 	let (mut editor, spawner) = restart_until_listed(store, state);
 
 	let mut load_order = Vec::new();
@@ -203,7 +197,24 @@ async fn restoring_loads_the_selected_document_first_then_the_tab_order() {
 		load_order.extend(loaded);
 	}
 
-	assert_eq!(load_order, vec![ids[2], ids[0], ids[1], ids[3]]);
+	assert_eq!(load_order, vec![ids[2], ids[3]]);
+}
+
+#[tokio::test]
+async fn the_latest_selection_decodes_next_while_another_decodes() {
+	let (store, state, ids) = previous_session(&["A", "B", "C"], 0);
+	let (mut editor, spawner) = restart_until_listed(store, state);
+
+	let queued = spawner.pending();
+	editor.dispatch(PortfolioMessage::SelectDocument { document_id: ids[1] });
+	editor.dispatch(PortfolioMessage::SelectDocument { document_id: ids[2] });
+	assert_eq!(spawner.pending(), queued, "a selection started a second decode");
+	run_all(&mut editor, &spawner);
+
+	let portfolio = portfolio(&editor);
+	assert_eq!(portfolio.active_document_id, Some(ids[2]));
+	assert!(portfolio.documents.contains_key(&ids[2]));
+	assert!(!portfolio.documents.contains_key(&ids[1]), "a superseded selection was decoded");
 }
 
 #[tokio::test]
@@ -235,21 +246,34 @@ async fn a_removal_cut_short_is_finished_instead_of_restored() {
 }
 
 #[tokio::test]
-async fn closing_a_loading_document_keeps_it_held_until_its_load_ends() {
+async fn closing_a_document_waiting_to_decode_removes_it() {
 	let (store, state, ids) = previous_session(&["A", "B"], 0);
 	let locks = MemoryLockManager::default();
 	let (mut editor, spawner) = EditorTestUtils::create_window(store.clone(), Arc::new(locks.window()), Arc::new(MemoryRooms::default()));
 	editor.dispatch(PersistentStateMessage::LoadState { state });
 	editor.run_queued_task(&spawner);
 
-	editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: ids[1] });
-	editor.run_queued_task_at(&spawner, spawner.pending() - 1);
-	assert!(locks.holders().contains_key(&ids[1]), "another window could take the document while its load runs");
-	assert!(!store.list().await.unwrap().contains(&document_key(ids[1])));
-
+	editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: ids[0] });
 	run_all(&mut editor, &spawner);
-	assert!(!locks.holders().contains_key(&ids[1]));
-	assert!(store.open_existing(document_key(ids[1])).await.unwrap().is_none(), "the load brought the folder back");
+	assert!(!locks.holders().contains_key(&ids[0]));
+	assert!(store.open_existing(document_key(ids[0])).await.unwrap().is_none(), "the load brought the folder back");
+}
+
+#[tokio::test]
+async fn closing_a_shared_document_waiting_to_decode_releases_and_removes_it() {
+	let (store, mut state, ids) = previous_session(&["A", "B"], 0);
+	state.documents[1].session_token = Some("graphite-shared".into());
+	let locks = MemoryLockManager::default();
+	let (mut editor, spawner) = EditorTestUtils::create_window(store.clone(), Arc::new(locks.window()), Arc::new(MemoryRooms::default()));
+	editor.dispatch(PersistentStateMessage::LoadState { state });
+	editor.run_queued_task(&spawner);
+	assert!(locks.holders().contains_key(&ids[1]), "the shared document lost its claim before decoding");
+
+	editor.dispatch(PortfolioMessage::CloseDocumentWithConfirmation { document_id: ids[1] });
+	run_all(&mut editor, &spawner);
+	assert!(!locks.holders().contains_key(&ids[1]), "the closed document stayed claimed");
+	assert!(store.open_existing(document_key(ids[1])).await.unwrap().is_none(), "the closed document stayed stored");
+	assert!(store.list_removing().await.unwrap().is_empty(), "the removal was left unfinished");
 }
 
 async fn restored_saved_flag(record: Option<&str>) -> bool {
