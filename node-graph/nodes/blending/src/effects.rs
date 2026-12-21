@@ -688,7 +688,7 @@ mod test {
 	use core_types::list::{ATTR_EFFECTS, Item};
 	use core_types::{ATTR_GRADIENT_END_CURVATURE, ATTR_GRADIENT_START_CURVATURE, ATTR_TRANSFORM, Color};
 	use glam::{DAffine2, DVec2};
-	use graphic_types::raster_types::{CPU, Image, Raster};
+	use graphic_types::raster_types::{CPU, PixelGrid, Raster};
 	use graphic_types::{Effects, Graphic};
 	use vector_types::{Gradient, GradientForm};
 
@@ -697,7 +697,7 @@ mod test {
 		use core_types::list::{ATTR_EFFECTS, List};
 		use graphic_types::{EffectOperation, Effects};
 
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
 		let rows = |radius_mask: List<Graphic>| {
 			let blurred = super::blur((), content.clone(), 4_f64.into(), radius_mask, true.into(), true.into());
 			blurred.attribute::<Effects>(ATTR_EFFECTS).cloned().unwrap_or_default()
@@ -705,7 +705,7 @@ mod test {
 		let stamps_radius_mask = |effects: &Effects| effects.effects().map(|effect| effect.0.attribute::<Graphic>("radius_mask").is_some()).collect::<Vec<_>>();
 
 		// Without a radius mask, or with one drawing nothing, the row leaves it out and the whole content blurs by the radius
-		let no_pixels = Graphic::RasterCPU(Box::new(Item::new_from_element(Raster::new_cpu(Image::new(0, 0, Color::BLACK)))));
+		let no_pixels = Graphic::RasterCPU(Box::new(Item::new_from_element(Raster::new_cpu(PixelGrid::new(0, 0, Color::BLACK)))));
 		for radius_mask in [List::new(), List::new_from_element(no_pixels)] {
 			let effects = rows(radius_mask);
 			let even = EffectOperation::Blur {
@@ -746,7 +746,7 @@ mod test {
 	#[test]
 	fn paint_overlay_multiplies_a_color_into_the_content() {
 		let image_color = Color::from_rgbaf32_unchecked(0.7, 0.6, 0.5, 0.4);
-		let image = Image::new(1, 1, image_color);
+		let image = PixelGrid::new(1, 1, image_color);
 
 		let result = super::paint_overlay(
 			(),
@@ -771,7 +771,7 @@ mod test {
 		let paint = Graphic::Color(Item::new_from_element(Color::BLACK).with_attribute(ATTR_OPACITY, 0.5_f64));
 		let result = super::paint_overlay(
 			(),
-			Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))),
+			Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))),
 			Item::new_from_element(paint),
 			BlendMode::Normal.into(),
 			100_f64.into(),
@@ -792,7 +792,7 @@ mod test {
 		let number = |value: f64| Item::new_from_element(value);
 		let shadowed = super::drop_shadow(
 			(),
-			Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))),
+			Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))),
 			Item::new_from_element(Color::BLACK).with_attribute(ATTR_OPACITY, 0.5_f64),
 			BlendMode::Normal.into(),
 			number(120.),
@@ -873,7 +873,7 @@ mod test {
 	#[test]
 	fn bare_gradient_paints_fit_the_content_in_its_own_space() {
 		let content_transform = DAffine2::from_cols(DVec2::new(80., 20.), DVec2::new(-10., 40.), DVec2::new(30., 50.));
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, content_transform);
+		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, content_transform);
 		// Like a fill, the paint lies in the content's own space, where the image is the unit square, so the content's placement doesn't enter the fit
 		let automatic_transform = DAffine2::from_translation(DVec2::new(0., 0.5));
 		let unused_transform = DAffine2::from_translation(DVec2::new(300., 400.));
@@ -920,7 +920,7 @@ mod test {
 
 	#[test]
 	fn bare_gradient_paints_use_the_explicit_transform() {
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
 		let transform = DAffine2::from_scale_angle_translation(DVec2::new(50., 20.), 0.4, DVec2::new(30., 40.));
 
 		for (name, painted) in paint_effect_nodes() {
@@ -952,7 +952,7 @@ mod test {
 
 	#[test]
 	fn gradient_paints_keep_existing_transforms() {
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
 		let transform = DAffine2::from_translation(DVec2::new(30., 40.));
 		let own_transform = DAffine2::from_scale(DVec2::new(2., 3.));
 		let mixed = Graphic::GradientList(
@@ -979,9 +979,9 @@ mod test {
 
 	#[test]
 	fn image_paints_are_untouched_by_placement() {
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
 		let transform = DAffine2::from_scale_angle_translation(DVec2::splat(50.), 0.4, DVec2::new(30., 40.));
-		let bare = Item::new_from_element(Raster::new_cpu(Image::new(2, 3, Color::GREEN)));
+		let bare = Item::new_from_element(Raster::new_cpu(PixelGrid::new(2, 3, Color::GREEN)));
 		let placed = bare.clone().with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(2., 3.)));
 		let paints = [Graphic::from(bare.clone()), Graphic::from(placed.clone()), Graphic::RasterCPUList([bare, placed].into_iter().collect())];
 
@@ -1024,7 +1024,7 @@ mod test {
 
 		let result = super::paint_overlay(
 			(),
-			Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))),
+			Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))),
 			Item::new_from_element(Graphic::from(paint)),
 			BlendMode::Normal.into(),
 			100_f64.into(),

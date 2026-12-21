@@ -5,7 +5,7 @@ use core_types::{
 };
 use glam::{DAffine2, DVec2};
 use graphic_types::effects::shadow_offset;
-use graphic_types::raster_types::{Image, Raster};
+use graphic_types::raster_types::{PixelGrid, Raster};
 use graphic_types::vector_types::vector::paths_from_list_row_attributes;
 use graphic_types::vector_types::vector::style::{StrokeCap, StrokeJoin};
 use graphic_types::vector_types::{Gradient, GradientForm, GradientSpace, GradientSpread};
@@ -90,7 +90,7 @@ fn a_nested_svg_image_becomes_a_group_of_its_content() -> Result<(), Error> {
 
 #[test]
 fn a_raster_image_becomes_a_raster_scaled_to_its_pixel_size() -> Result<(), Error> {
-	let png = Raster::new_cpu(Image::new(2, 1, Color::RED)).png_data_url();
+	let png = Raster::new_cpu(PixelGrid::new(2, 1, Color::RED)).png_data_url();
 	let content = converted(&format!(r#"<image href="{png}"/>"#))?;
 
 	let rasters = match group(&content, 0).and_then(|image| image.element(0)) {

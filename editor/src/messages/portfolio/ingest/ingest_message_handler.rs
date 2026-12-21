@@ -4,7 +4,7 @@ use crate::messages::prelude::*;
 use glam::IVec2;
 use graph_craft::application_io::resource::ResourceId;
 use graph_craft::document::value::TaggedValue;
-use graphene_std::raster::Image;
+use graphene_std::raster::PixelGrid;
 use graphene_std::raster_nodes::color_lookup_table::{Lut, LutParseError};
 use graphene_std::text::Font;
 
@@ -168,7 +168,7 @@ impl MessageHandler<IngestMessage, IngestMessageContext> for IngestMessageHandle
 						(insert, artboard_canvas)
 					}
 					TransferData::Raster { data, .. } => {
-						let Some(size) = Image::encoded_size(&data) else { return unsupported(responses) };
+						let Some(size) = PixelGrid::encoded_size(&data) else { return unsupported(responses) };
 						let insert = DocumentMessage::InsertImage {
 							name: name.clone(),
 							data: data.into(),
@@ -228,7 +228,7 @@ fn rejection(data: &[u8], data_type: DataType, accepted_types: &[DataType]) -> O
 	}
 
 	match data_type {
-		DataType::Raster(_) => Image::encoded_size(data).is_none().then_some("This file could not be read as an image."),
+		DataType::Raster(_) => PixelGrid::encoded_size(data).is_none().then_some("This file could not be read as an image."),
 		DataType::Lut => Lut::parse(data).err().map(|error| match error {
 			LutParseError::IccProfileClass => {
 				"This ICC profile describes the colors of a device (like a monitor or printer) instead\n\
@@ -355,7 +355,7 @@ mod tests {
 
 	#[test]
 	fn resource_input_rejects_a_file_outside_its_types_before_storing_it() {
-		let png = Image::new(8, 8, Color::WHITE).to_png();
+		let png = PixelGrid::new(8, 8, Color::WHITE).to_png();
 		let raster = TypeFilter::raster().types;
 		assert!(ingest(&png, resource_input(raster.clone()), true).iter().any(|message| stored_resource(message).is_some()));
 
@@ -420,7 +420,7 @@ mod tests {
 
 	#[test]
 	fn resource_input_tells_a_corrupt_image_apart_from_a_wrong_type() {
-		let png = Image::new(8, 8, Color::WHITE).to_png();
+		let png = PixelGrid::new(8, 8, Color::WHITE).to_png();
 		let refusal = |data: &[u8]| {
 			let responses = ingest(data, resource_input(TypeFilter::raster().types), true);
 			assert_eq!(responses.len(), 1, "a refused file should only show a dialog");
@@ -436,7 +436,7 @@ mod tests {
 
 	#[test]
 	fn resource_input_takes_a_lookup_table_only_when_it_parses() {
-		let png = Image::new(8, 8, Color::WHITE).to_png();
+		let png = PixelGrid::new(8, 8, Color::WHITE).to_png();
 		let stores = |data: &[u8], filter: TypeFilter| {
 			let responses = ingest_named(data, Some("grade.cube"), resource_input(filter.types), true);
 			responses.iter().any(|message| stored_resource(message).is_some())
@@ -468,7 +468,7 @@ mod tests {
 
 		// A file cut off after its intact signature, and an image named as a font
 		assert_eq!(stored_font(&font_file[..40]), None);
-		assert_eq!(stored_font(&Image::new(8, 8, Color::WHITE).to_png()), None);
+		assert_eq!(stored_font(&PixelGrid::new(8, 8, Color::WHITE).to_png()), None);
 	}
 
 	#[test]
@@ -480,7 +480,7 @@ mod tests {
 
 	#[test]
 	fn truncated_image_only_shows_a_dialog() {
-		let png = Image::new(8, 8, Color::WHITE).to_png();
+		let png = PixelGrid::new(8, 8, Color::WHITE).to_png();
 		let responses = ingest(&png[..40], IngestAction::Paste, true);
 		assert_eq!(responses.len(), 1);
 		assert!(matches!(responses[0], Message::Dialog(DialogMessage::DisplayDialogError { .. })));
@@ -495,7 +495,7 @@ mod tests {
 
 	#[test]
 	fn image_without_a_document_opens_one() {
-		let png = Image::new(1, 1, Color::WHITE).to_png();
+		let png = PixelGrid::new(1, 1, Color::WHITE).to_png();
 		let responses = ingest(&png, IngestAction::Paste, false);
 		assert!(matches!(responses[0], Message::Portfolio(PortfolioMessage::NewDocumentWithName { .. })));
 		assert!(

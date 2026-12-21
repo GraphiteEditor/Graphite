@@ -51,7 +51,7 @@ async fn clipped_stack(base: Base, effect: ProtoNodeIdentifier) -> List<Graphic>
 	let red = Color::from_rgbaf32_unchecked(1., 0., 0., 1.);
 
 	match base {
-		Base::ImageLayer => editor.create_raster_image(Image::new(80, 80, blue), Some((90., 90.))).await,
+		Base::ImageLayer => editor.create_raster_image(PixelGrid::new(80, 80, blue), Some((90., 90.))).await,
 		Base::VectorLayer | Base::Group => {
 			editor.select_primary_color(blue).await;
 			editor.select_secondary_color(blue).await;

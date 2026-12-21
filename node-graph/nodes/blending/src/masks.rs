@@ -97,7 +97,7 @@ fn feather<T>(
 mod test {
 	use core_types::Color;
 	use core_types::list::{Item, List};
-	use graphic_types::raster_types::{CPU, Image, Raster};
+	use graphic_types::raster_types::{CPU, PixelGrid, Raster};
 	use graphic_types::{Graphic, MaskMode};
 
 	/// The GPU's render of the raster `item` with its effects carried out, read back, or `None` without a GPU.
@@ -109,7 +109,7 @@ mod test {
 
 	#[test]
 	fn a_gray_luminance_mask_shows_the_content_at_its_gray_level() {
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
+		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
 		let gray = Color::from_gamma_srgb_channels(0.5, 0.5, 0.5, 1.);
 
 		let masked = |mode, density: f64, invert: bool| {
@@ -144,8 +144,8 @@ mod test {
 
 	#[test]
 	fn an_empty_mask_leaves_the_content_as_it_is() {
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE)));
-		let no_pixels = Graphic::RasterCPU(Box::new(Item::new_from_element(Raster::new_cpu(Image::new(0, 0, Color::BLACK)))));
+		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE)));
+		let no_pixels = Graphic::RasterCPU(Box::new(Item::new_from_element(Raster::new_cpu(PixelGrid::new(0, 0, Color::BLACK)))));
 
 		for mask in [List::new(), List::new_from_element(no_pixels)] {
 			let result = super::mask((), content.clone(), mask, Item::new_from_element(MaskMode::Luminance), 100_f64.into(), 0_f64.into(), false.into());
@@ -160,9 +160,9 @@ mod test {
 
 		// A 4 by 1 white image, masked by a black image covering its left half
 		let placement = DAffine2::from_scale(DVec2::new(4., 1.));
-		let content = Item::new_from_element(Raster::new_cpu(Image::new(4, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
-		let black = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(2., 1.)));
-		let white = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(4., 1.)));
+		let content = Item::new_from_element(Raster::new_cpu(PixelGrid::new(4, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, placement);
+		let black = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(2., 1.)));
+		let white = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(4., 1.)));
 		let mask = List::new_from_element(Graphic::GraphicList(
 			[white, black].into_iter().map(|image| Item::new_from_element(Graphic::RasterCPU(Box::new(image)))).collect(),
 		));

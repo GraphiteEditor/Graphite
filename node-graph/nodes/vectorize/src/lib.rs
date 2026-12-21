@@ -164,14 +164,14 @@ mod test {
 	use super::*;
 	use core_types::Color;
 	use core_types::runtime::{AsyncRuntime, Spawn, Task};
-	use raster_types::Image;
+	use raster_types::PixelGrid;
 	use std::sync::{Arc, Mutex};
 	use std::task::{Context, Waker};
 
 	/// An image of `width` by `height` pixels colored by `color` at each pixel's column and row.
 	fn raster(width: u32, height: u32, color: impl Fn(u32, u32) -> Color) -> Item<Raster<CPU>> {
 		let data = (0..width * height).map(|index| color(index % width, index / width)).collect();
-		Item::new_from_element(Raster::new_cpu(Image { width, height, data }))
+		Item::new_from_element(Raster::new_cpu(PixelGrid { width, height, data }))
 	}
 
 	/// One slice of `image` traced at default settings by the node holding `slot`.

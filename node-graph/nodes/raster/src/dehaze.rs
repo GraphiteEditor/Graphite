@@ -2,7 +2,7 @@ use core_types::context::Ctx;
 use core_types::list::Item;
 use image::{DynamicImage, GenericImage, GenericImageView, GrayImage, ImageBuffer, Luma, Rgba, RgbaImage};
 use ndarray::{Array2, ArrayBase, Dim, OwnedRepr};
-use raster_types::Image;
+use raster_types::PixelGrid;
 use raster_types::{CPU, Raster};
 use std::cmp::{max, min};
 
@@ -37,7 +37,7 @@ fn dehaze(
 	// Prepare the image data for returning
 	let buffer = dehazed_dynamic_image.to_rgba32f().into_raw();
 	let color_vec = bytemuck::cast_vec(buffer);
-	let dehazed_image = Image { width, height, data: color_vec };
+	let dehazed_image = PixelGrid { width, height, data: color_vec };
 
 	Item::from_parts(Raster::new_cpu(dehazed_image), attributes)
 }

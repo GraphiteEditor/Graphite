@@ -327,7 +327,7 @@ mod test_fill {
 	async fn ignore_raster() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		editor.create_raster_image(Image::new(100, 100, Color::WHITE), Some((0., 0.))).await;
+		editor.create_raster_image(PixelGrid::new(100, 100, Color::WHITE), Some((0., 0.))).await;
 		editor.click_tool(ToolType::Fill, MouseKeys::LEFT, DVec2::new(2., 2.), ModifierKeys::empty()).await;
 		assert!(get_fills(&mut editor,).await.is_empty());
 	}

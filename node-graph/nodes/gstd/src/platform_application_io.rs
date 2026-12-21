@@ -13,7 +13,7 @@ pub use graph_craft::document::value::RenderOutputType;
 pub use graphene_canvas_utils as canvas_utils;
 use graphic_types::Graphic;
 use graphic_types::raster_types::{CPU, Raster};
-use graphic_types::raster_types::{Image, ImageError};
+use graphic_types::raster_types::{ImageError, PixelGrid};
 use graphic_types::vector_types::Vector;
 use graphic_types::vector_types::gradient::Gradient;
 use rendering::{Render, RenderParams};
@@ -248,7 +248,7 @@ fn bytes_to_image(
 	if data.is_empty() {
 		return Ok(Item::default());
 	}
-	let image = Image::from_encoded(data.as_ref())?;
+	let image = PixelGrid::from_encoded(data.as_ref())?;
 
 	Ok(Item::new_from_element(Raster::new_cpu(image)))
 }
@@ -346,7 +346,7 @@ async fn auto_rasterize<T: Into<Graphic> + Send + 'static>(
 }
 
 fn empty_raster() -> Item<Raster<CPU>> {
-	Item::new_from_element(Raster::new_cpu(Image::default()))
+	Item::new_from_element(Raster::new_cpu(PixelGrid::default()))
 }
 
 /// The part of the content's bounds visible in the footprint, as the area transform and resolution `rasterize_with_vello` renders, keeping the footprint's pixel density.
@@ -461,12 +461,12 @@ mod tests {
 
 	/// A red rectangle covering x from 0 to 500 px and y from 0 to 1000 px.
 	fn left_half_red() -> List<Graphic> {
-		let red = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(500., 1000.)));
+		let red = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(500., 1000.)));
 		List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(red))))
 	}
 
 	/// Asserts each pixel of the image's first row is red for the first `red_columns` columns and transparent after.
-	fn assert_first_row_red_up_to(image: &Image<Color>, red_columns: u32) {
+	fn assert_first_row_red_up_to(image: &PixelGrid<Color>, red_columns: u32) {
 		for x in 0..image.width {
 			let expected_red = x < red_columns;
 			assert_eq!(
@@ -479,7 +479,7 @@ mod tests {
 	}
 
 	fn raster_covering(area_size: DVec2, offset: DVec2) -> List<Graphic> {
-		let raster = Item::new_from_element(Raster::new_cpu(Image::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(area_size, 0., offset));
+		let raster = Item::new_from_element(Raster::new_cpu(PixelGrid::new(1, 1, Color::RED))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale_angle_translation(area_size, 0., offset));
 		List::new_from_item(Item::new_from_element(Graphic::RasterCPU(Box::new(raster))))
 	}
 

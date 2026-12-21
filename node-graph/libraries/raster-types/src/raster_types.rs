@@ -1,4 +1,4 @@
-use crate::image::Image;
+use crate::pixel_grid::PixelGrid;
 use core::ops::Deref;
 use core_types::Color;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
@@ -87,7 +87,7 @@ mod cpu {
 	struct Buffer {
 		/// Zero until the ID is first read after the pixels last changed, so a run of modifications takes only one new ID.
 		id: AtomicU64,
-		image: Image<Color>,
+		image: PixelGrid<Color>,
 		/// The pixels encoded as a PNG data URL, made the first time an SVG embeds them.
 		png_data_url: OnceLock<Arc<str>>,
 		/// The pixels most recently derived from these, most recent first, with the keys they were derived for.
@@ -165,15 +165,15 @@ mod cpu {
 	}
 
 	impl Raster<CPU> {
-		pub fn new_cpu(image: Image<Color>) -> Self {
+		pub fn new_cpu(image: PixelGrid<Color>) -> Self {
 			Self::new(CPU(Arc::new(Buffer { image, ..Default::default() })))
 		}
 
-		pub fn data(&self) -> &Image<Color> {
+		pub fn data(&self) -> &PixelGrid<Color> {
 			self
 		}
 
-		pub fn data_mut(&mut self) -> &mut Image<Color> {
+		pub fn data_mut(&mut self) -> &mut PixelGrid<Color> {
 			self
 		}
 
@@ -186,7 +186,7 @@ mod cpu {
 		}
 
 		/// The pixels, copied only if another clone shares them.
-		pub fn into_data(self) -> Image<Color> {
+		pub fn into_data(self) -> PixelGrid<Color> {
 			Arc::try_unwrap(self.storage.0).map_or_else(|shared| shared.image.clone(), |buffer| buffer.image)
 		}
 
@@ -226,7 +226,7 @@ mod cpu {
 	}
 
 	impl Deref for CPU {
-		type Target = Image<Color>;
+		type Target = PixelGrid<Color>;
 
 		fn deref(&self) -> &Self::Target {
 			&self.0.image
@@ -249,7 +249,7 @@ mod cpu {
 		where
 			D: serde::Deserializer<'de>,
 		{
-			Ok(Raster::new_cpu(Image::deserialize(deserializer)?))
+			Ok(Raster::new_cpu(PixelGrid::deserialize(deserializer)?))
 		}
 	}
 
@@ -268,7 +268,7 @@ mod cpu {
 
 		#[test]
 		fn clones_share_pixels_until_one_is_modified() {
-			let original = Raster::new_cpu(Image::new(2, 2, Color::BLACK));
+			let original = Raster::new_cpu(PixelGrid::new(2, 2, Color::BLACK));
 			let mut copy = original.clone();
 			assert_eq!(copy.buffer_id(), original.buffer_id());
 			assert!(Arc::ptr_eq(&copy.storage.0, &original.storage.0));
@@ -282,7 +282,7 @@ mod cpu {
 
 		#[test]
 		fn modifying_unshared_pixels_takes_a_new_id_in_place() {
-			let mut raster = Raster::new_cpu(Image::new(2, 2, Color::BLACK));
+			let mut raster = Raster::new_cpu(PixelGrid::new(2, 2, Color::BLACK));
 			let (id, pixels) = (raster.buffer_id(), raster.data().data.as_ptr());
 
 			raster.data_mut().data[0] = Color::WHITE;
@@ -292,8 +292,8 @@ mod cpu {
 
 		#[test]
 		fn derived_pixels_are_reused_for_the_same_key_until_the_pixels_change() {
-			let mut raster = Raster::new_cpu(Image::new(2, 2, Color::BLACK));
-			let derive = |_: &Raster<CPU>| Raster::new_cpu(Image::new(1, 1, Color::WHITE));
+			let mut raster = Raster::new_cpu(PixelGrid::new(2, 2, Color::BLACK));
+			let derive = |_: &Raster<CPU>| Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE));
 
 			let first = raster.derived(1, derive);
 			let again = raster.clone().derived(1, |_| panic!("the pixels derived for this key are kept"));
@@ -308,8 +308,8 @@ mod cpu {
 
 		#[test]
 		fn derived_pixels_for_a_few_keys_in_turn_are_all_kept() {
-			let raster = Raster::new_cpu(Image::new(2, 2, Color::BLACK));
-			let derive = |_: &Raster<CPU>| Raster::new_cpu(Image::new(1, 1, Color::WHITE));
+			let raster = Raster::new_cpu(PixelGrid::new(2, 2, Color::BLACK));
+			let derive = |_: &Raster<CPU>| Raster::new_cpu(PixelGrid::new(1, 1, Color::WHITE));
 			let keys = 0..MAX_DERIVED as u64;
 
 			// Like the channels of one image, each drawn in every frame
@@ -330,8 +330,8 @@ mod cpu {
 
 		#[test]
 		fn equal_pixels_compare_equal_whatever_their_ids() {
-			let first = Raster::new_cpu(Image::new(2, 2, Color::BLACK));
-			let second = Raster::new_cpu(Image::new(2, 2, Color::BLACK));
+			let first = Raster::new_cpu(PixelGrid::new(2, 2, Color::BLACK));
+			let second = Raster::new_cpu(PixelGrid::new(2, 2, Color::BLACK));
 
 			assert_ne!(first.buffer_id(), second.buffer_id());
 			assert_eq!(first, second);

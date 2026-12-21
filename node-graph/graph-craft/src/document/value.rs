@@ -11,7 +11,7 @@ pub use glam::{DAffine2, DVec2, IVec2, UVec2};
 use graphene_animation::AnimationCurve;
 use graphene_application_io::resource::ResourceId;
 use graphene_application_io::resource::{ResourceHash, ResourceTable};
-use graphic_types::raster_types::{CPU, Image, Raster};
+use graphic_types::raster_types::{CPU, PixelGrid, Raster};
 use graphic_types::vector_types::vector::misc::BoxCorners;
 use graphic_types::vector_types::vector::style::DashPattern;
 use graphic_types::vector_types::vector::style::{Gradient, GradientRamp};
@@ -521,7 +521,7 @@ tagged_value! {
 	Color(Color),
 	Font(Font),
 	VectorModification(Box<VectorModification>),
-	ImageData(Image<Color>),
+	ImageData(PixelGrid<Color>),
 	Resource(ResourceId),
 	AnimationCurve(AnimationCurve),
 	// Legacy
@@ -823,7 +823,7 @@ impl TaggedValue {
 /// - `Graphic` (or alias `GraphicGroup`/`Group`) → `TaggedValue::TypeDefault(list!(Graphic))`
 /// - `Artboard` (or alias `ArtboardGroup`) → `TaggedValue::TypeDefault(list!(Artboard))`
 /// - `Raster` (or alias `ImageFrame`/`RasterData`/`Image`):
-///     - non-empty (the legacy `image` proto's input 1, where the inner `Raster<CPU>` serializes as the embedded `Image<Color>`) → `TaggedValue::ImageData(<inner Image<Color>>)`
+///     - non-empty (the legacy `image` proto's input 1, where the inner `Raster<CPU>` serializes as the embedded `PixelGrid<Color>`) → `TaggedValue::ImageData(<inner PixelGrid<Color>>)`
 ///     - empty → `TaggedValue::TypeDefault(list!(Raster<CPU>))`
 /// - `Vector` (or alias `VectorData`):
 ///     - non-empty → `TaggedValue::VectorModification(<built from first element>)` (the document_migration's Path pass disambiguates this between SVG-import legacy and a discardable modern baked value via the input's `exposed` flag)
@@ -853,7 +853,7 @@ pub fn deserialize_tagged_value_with_legacy_migration<'de, D: serde::Deserialize
 					.and_then(|e| e.as_array())
 					.and_then(|arr| arr.first());
 				if let Some(image_value) = first_element {
-					let image: Image<Color> = serde_json::from_value(image_value.clone()).map_err(serde::de::Error::custom)?;
+					let image: PixelGrid<Color> = serde_json::from_value(image_value.clone()).map_err(serde::de::Error::custom)?;
 					return Ok(MemoHash::new(TaggedValue::ImageData(image)));
 				}
 				return Ok(MemoHash::new(TaggedValue::TypeDefault(list!(Raster<CPU>))));

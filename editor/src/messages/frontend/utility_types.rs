@@ -206,7 +206,7 @@ pub struct FileDialogOptions {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use graphene_std::raster::Image;
+	use graphene_std::raster::PixelGrid;
 
 	#[test]
 	fn every_raster_file_type_encodes_an_image_that_reads_back() {
@@ -215,7 +215,7 @@ mod tests {
 
 		for file_type in [FileType::Png, FileType::Jpg, FileType::Webp, FileType::Tiff, FileType::Bmp, FileType::Tga, FileType::Ico] {
 			let encoded = file_type.encode(2, 1, pixels.clone()).unwrap_or_else(|error| panic!("{file_type:?}: {error}"));
-			let decoded = Image::from_encoded(&encoded).unwrap_or_else(|error| panic!("{file_type:?} should read back: {error}"));
+			let decoded = PixelGrid::from_encoded(&encoded).unwrap_or_else(|error| panic!("{file_type:?} should read back: {error}"));
 			assert_eq!((decoded.width, decoded.height), (2, 1), "{file_type:?}");
 
 			// Only JPG lacks transparency, so it lands on white

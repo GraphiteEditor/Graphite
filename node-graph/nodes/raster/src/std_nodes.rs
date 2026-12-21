@@ -6,7 +6,7 @@ use glam::DVec2;
 use graphene_resource::Resource;
 use graphic_types::generator::{Generator, MandelbrotSettings, NoiseSettings};
 use raster_types::{CPU, Raster};
-use raster_types::{Image, ImageError};
+use raster_types::{ImageError, PixelGrid};
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -37,7 +37,7 @@ fn image(
 	if resource.is_empty() {
 		return Ok(Item::default());
 	}
-	let image = Image::from_encoded(resource.as_ref())?;
+	let image = PixelGrid::from_encoded(resource.as_ref())?;
 
 	Ok(Item::new_from_element(Raster::new_cpu(image)))
 }

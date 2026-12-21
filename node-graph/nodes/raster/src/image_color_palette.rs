@@ -226,11 +226,11 @@ fn table_index(position: [usize; 3]) -> usize {
 #[cfg(test)]
 mod test {
 	use super::*;
-	use raster_types::Image;
+	use raster_types::PixelGrid;
 
 	fn palette(runs: &[(Color, usize)], count: i64) -> Vec<Color> {
 		let data = runs.iter().flat_map(|&(color, length)| std::iter::repeat_n(color, length)).collect::<Vec<_>>();
-		let image = Raster::new_cpu(Image {
+		let image = Raster::new_cpu(PixelGrid {
 			width: data.len() as u32,
 			height: 1,
 			data,

@@ -3253,7 +3253,7 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 4), old_inputs[3].clone(), network_path);
 	}
 
-	// Upgrade `image` nodes that stored image data as `Image<Color>`` to `image` nodes that store a reference to the image data as a resource.
+	// Upgrade `image` nodes that stored image data as `PixelGrid<Color>` to `image` nodes that store a reference to the image data as a resource.
 	// Encodes the image data as PNG and stores it in the document's embedded resources and rewires the node to reference that resource.
 	if reference == DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::std_nodes::image::IDENTIFIER) {
 		let image = node.inputs.iter().find_map(|input| match input.as_value()? {
@@ -5884,12 +5884,12 @@ mod tests {
 
 	#[test]
 	fn every_legacy_image_shape_stores_its_resource_as_secondary_input() {
-		use graphene_std::raster::Image;
+		use graphene_std::raster::PixelGrid;
 
 		let resource_id = ResourceId::new();
 		let upstream_id = NodeId(2);
 		let legacy_inputs = [
-			NodeInput::value(TaggedValue::ImageData(Image::new(2, 2, Color::WHITE)), false),
+			NodeInput::value(TaggedValue::ImageData(PixelGrid::new(2, 2, Color::WHITE)), false),
 			NodeInput::value(TaggedValue::Resource(resource_id), false),
 			NodeInput::node(upstream_id, 0),
 		];

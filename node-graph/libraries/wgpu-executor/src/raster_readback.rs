@@ -8,7 +8,7 @@ use glam::{DAffine2, DVec2, UVec2};
 use graphic_types::Graphic;
 use graphic_types::effects::{EffectOperation, Effects};
 use raster_kernels::adjustments::{adjusted_raster, preserves_alpha};
-use raster_types::{CPU, Image, Raster};
+use raster_types::{CPU, PixelGrid, Raster};
 use rendering::{Render, RenderOutputType, RenderParams, leading_raster_adjustments};
 
 /// The most pixels an image may grow to with the margin its effects paint into, beyond which the margin is cut short.
@@ -160,7 +160,7 @@ impl WgpuExecutor {
 			return self.render_tile(&whole, document_to_pixels, grown_size).await;
 		}
 
-		let mut pixels = Image::try_new(grown_size.x, grown_size.y, Color::TRANSPARENT)?;
+		let mut pixels = PixelGrid::try_new(grown_size.x, grown_size.y, Color::TRANSPARENT)?;
 		for tile_y in (0..grown_size.y).step_by(tile_size.y as usize) {
 			for tile_x in (0..grown_size.x).step_by(tile_size.x as usize) {
 				let origin = UVec2::new(tile_x, tile_y);
@@ -246,7 +246,7 @@ fn cropped(content: &Item<Raster<CPU>>, start: UVec2, end: UVec2) -> List<Graphi
 			image.data[row + start.x as usize..row + end.x as usize].iter().copied()
 		})
 		.collect();
-	let crop = Image {
+	let crop = PixelGrid {
 		width: crop_size.x,
 		height: crop_size.y,
 		data,
@@ -337,7 +337,7 @@ mod tests {
 		let data = (0..20 * 20).map(|index| color(index % 20, index / 20)).collect();
 		let transform = DAffine2::from_translation(DVec2::new(100., 50.)) * DAffine2::from_scale(20. * pixel_size);
 
-		let mut item = Item::new_from_element(Raster::new_cpu(Image { width: 20, height: 20, data })).with_attribute(ATTR_TRANSFORM, transform);
+		let mut item = Item::new_from_element(Raster::new_cpu(PixelGrid { width: 20, height: 20, data })).with_attribute(ATTR_TRANSFORM, transform);
 		for effect in effects {
 			stamp_effect(&mut item, Effect::new(effect));
 		}
@@ -578,7 +578,7 @@ mod tests {
 	const ADJUSTMENT_TOLERANCE: u8 = 1;
 
 	/// Asserts that two images have the same size and 8-bit pixels within `tolerance` levels of each other.
-	fn assert_alike(actual: &Image<Color>, expected: &Image<Color>, tolerance: u8) {
+	fn assert_alike(actual: &PixelGrid<Color>, expected: &PixelGrid<Color>, tolerance: u8) {
 		assert_eq!((actual.width, actual.height), (expected.width, expected.height));
 		for (index, (actual, expected)) in actual.data.iter().zip(&expected.data).enumerate() {
 			let (SRGBA8 { red, green, blue, alpha }, wanted) = (SRGBA8::from(*actual), SRGBA8::from(*expected));
@@ -645,7 +645,7 @@ mod tests {
 			box_blur: true,
 			gamma: false,
 		};
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(16_384, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(16_384., 64.)));
+		let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid::new(16_384, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::new(16_384., 64.)));
 		stamp_effect(&mut image, Effect::new(&blur));
 		let small_textures = ReadbackLimits { texture_size: 8192, ..limits };
 
@@ -680,7 +680,7 @@ mod tests {
 			box_blur: false,
 			gamma: false,
 		};
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(64, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.)));
+		let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid::new(64, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.)));
 		stamp_effect(&mut image, Effect::new(&blur));
 		let (effects, transform) = (image.attribute::<Effects>(ATTR_EFFECTS).unwrap().clone(), image.attribute_cloned_or_default(ATTR_TRANSFORM));
 		assert!(crop_overlap(&effects, DVec2::splat(64.)).min_element() > 0.);
@@ -697,7 +697,7 @@ mod tests {
 
 		// A feather paints nothing past the image but finds its edges up to 5 pixels away, so each crop holds that much past its tile.
 		// A 32 pixel texture limit then leaves tiles 22 pixels wide, meeting within the image.
-		let mut image = Item::new_from_element(Raster::new_cpu(Image::new(64, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.)));
+		let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid::new(64, 64, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(64.)));
 		stamp_effect(&mut image, Effect::new(&EffectOperation::Feather { distance: 4. }));
 		let small_textures = ReadbackLimits { texture_size: 32, ..limits };
 

@@ -3,7 +3,7 @@ use core_types::Color;
 use core_types::color::SRGBA8;
 use core_types::list::{Item, List};
 use core_types::ops::ConvertAsync;
-use raster_types::Image;
+use raster_types::PixelGrid;
 use raster_types::{CPU, GPU, Raster};
 use wgpu::Extent3d;
 
@@ -138,7 +138,7 @@ impl RasterGpuToRasterCpuConverter {
 
 		drop(view);
 		self.buffer.unmap();
-		let cpu_image = Image {
+		let cpu_image = PixelGrid {
 			data: cpu_data,
 			width: self.width,
 			height: self.height,

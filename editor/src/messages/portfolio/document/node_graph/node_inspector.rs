@@ -28,7 +28,7 @@ use graphene_std::raster::{
 	AdjustmentChannel, BlendMode, CellularDistanceFunction, CellularReturnType, Color, DesaturateMethod, DomainWarpType, FractalType, HueSaturationRange, MandelbrotExterior, MandelbrotFractal,
 	MandelbrotInterior, NoiseType, RedGreenBlue, RelativeAbsolute, SelectiveColorChoice, TonalRange,
 };
-use graphene_std::raster_types::{CPU, GPU, Image, Raster};
+use graphene_std::raster_types::{CPU, GPU, PixelGrid, Raster};
 use graphene_std::text::{Font, TextAlign};
 use graphene_std::text_nodes::{StringCapitalization, TextDenomination};
 use graphene_std::transfer_curve::TransferCurve;
@@ -426,7 +426,7 @@ pub(crate) fn inspector_row_from_type(node_id: NodeId, index: usize, ty: &Type, 
 				Some(x) if id_is::<Font>(x) => font_widget(default_info),
 				Some(x) if id_is::<TransferCurve>(x) => transfer_curve_widget(default_info),
 				Some(x) if id_is::<Box<VectorModification>>(x) => vector_modification_widget(default_info).into(),
-				Some(x) if id_is::<Image<Color>>(x) => image_data_widget(default_info).into(),
+				Some(x) if id_is::<PixelGrid<Color>>(x) => image_data_widget(default_info).into(),
 				Some(x) if id_is::<Resource>(x) => resource_widget(default_info, Vec::new()).into(),
 				// ===============================
 				// MANUALLY IMPLEMENTED ENUM TYPES

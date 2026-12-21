@@ -1693,7 +1693,7 @@ mod _graphene_hash_impls {
 mod tests {
 	use super::*;
 	use raster_kernels::evaluate_color_effects;
-	use raster_types::Image;
+	use raster_types::PixelGrid;
 
 	/// Matched to within one 8-bit level.
 	fn assert_close(actual: [f32; 3], expected: [f32; 3]) {
@@ -1725,7 +1725,7 @@ mod tests {
 			contour: Default::default(),
 			knockout: true,
 		};
-		let mut square = Item::new_from_element(Raster::new_cpu(Image::new(4, 4, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
+		let mut square = Item::new_from_element(Raster::new_cpu(PixelGrid::new(4, 4, Color::WHITE))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
 		stamp_effect(&mut square, Effect::new(&shadow));
 
 		let Some(executor) = futures::executor::block_on(wgpu_executor::WgpuExecutor::for_tests()) else {
@@ -2418,7 +2418,7 @@ mod tests {
 		};
 
 		// A white square in the middle of a transparent image, placed one pixel per document unit, then blurred
-		let mut image = Image::new(20, 20, Color::TRANSPARENT);
+		let mut image = PixelGrid::new(20, 20, Color::TRANSPARENT);
 		for y in 5..15 {
 			for x in 5..15 {
 				image.data[y * 20 + x] = Color::WHITE;

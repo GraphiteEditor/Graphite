@@ -6,7 +6,7 @@ use core_types::blending::BlendMode;
 use glam::{DAffine2, UVec2};
 use graphic_types::effect_layers::EffectLayers;
 use graphic_types::effects::EffectCapture;
-use graphic_types::raster_types::{CPU, Image, Raster, Texture, TextureWeakRef, WeakCPU};
+use graphic_types::raster_types::{CPU, PixelGrid, Raster, Texture, TextureWeakRef, WeakCPU};
 use graphic_types::{Adjustment, Effects};
 use rendering::vello_scene_builder::{CoarseRender, EffectsRenderer, GeneratorTile, SceneImage, VelloSceneBuilder, image_downscale_factor, image_texture_size};
 use std::collections::HashMap;
@@ -880,7 +880,7 @@ fn box_downscale<Channel: Copy + Into<f32>>(pixels: &[Channel], width: u32, heig
 
 /// Uploads a raster's straight linear colors as one level of 32-bit floats, the size [`upload_pixels`] makes them, so adjustments read the CPU's exact values.
 /// A raster too large for one texture is averaged down to fit on premultiplied gamma-encoded channels, as [`upload_pixels`] averages them.
-fn upload_adjustment_source(executor: &WgpuExecutor, queue: &wgpu::Queue, image: &Image<core_types::Color>, max_texture_size: u32) -> Option<Texture> {
+fn upload_adjustment_source(executor: &WgpuExecutor, queue: &wgpu::Queue, image: &PixelGrid<core_types::Color>, max_texture_size: u32) -> Option<Texture> {
 	let (width, height) = (image.width, image.height);
 	if width == 0 || height == 0 {
 		return None;

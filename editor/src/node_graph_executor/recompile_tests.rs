@@ -33,7 +33,7 @@ async fn compiled_keys(editor: &mut EditorTestUtils, keep: impl Fn(&[NodeId]) ->
 async fn recompiling_keeps_the_keys_of_an_image_chain() {
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
-	editor.create_raster_image(Image::new(16, 16, Color::BLUE), Some((0., 0.))).await;
+	editor.create_raster_image(PixelGrid::new(16, 16, Color::BLUE), Some((0., 0.))).await;
 	let layer = editor.get_selected_layer().await.expect("the dropped image should be selected").to_node();
 
 	// The nodes feeding the image layer's content, which the resource node feeds

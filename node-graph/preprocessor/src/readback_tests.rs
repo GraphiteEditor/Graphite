@@ -9,7 +9,7 @@ use glam::{DAffine2, DVec2};
 use graph_craft::application_io::{PlatformApplicationIo, PlatformEditorApi};
 use graph_craft::graphene_compiler::Compiler;
 use graphene_std::platform_application_io::Resource;
-use graphene_std::raster::{CPU, Image, Raster};
+use graphene_std::raster::{CPU, PixelGrid, Raster};
 use graphene_std::vector::style::StrokeAlign;
 use graphic_types::{Adjustment, Effect, EffectOperation, Graphic, stamp_effect};
 use interpreted_executor::dynamic_executor::{DynamicExecutor, OutputHandle};
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 /// A 2 by 2 black image, inverted by an effect if `inverted`, which reads back as white.
 fn black_image(inverted: bool) -> Item<Raster<CPU>> {
-	let mut image = Item::new_from_element(Raster::new_cpu(Image::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(2.)));
+	let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid::new(2, 2, Color::BLACK))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(2.)));
 	if inverted {
 		stamp_effect(&mut image, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 	}
@@ -46,7 +46,7 @@ async fn indexed_image(ctx: impl Ctx + ExtractIndex, _primary: ()) -> Item<Raste
 	let gray = index as f32 / 4.;
 	let color = Color::from_rgbaf32_unchecked(gray, gray, gray, 1.);
 
-	let mut image = Item::new_from_element(Raster::new_cpu(Image::new(4, 4, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
+	let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid::new(4, 4, color))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(4.)));
 	stamp_effect(&mut image, Effect::new(&outline()));
 	image
 }
@@ -416,7 +416,7 @@ fn varied_image(inverted: bool) -> Item<Raster<CPU>> {
 		})
 		.collect();
 
-	let mut image = Item::new_from_element(Raster::new_cpu(Image { width: 32, height: 32, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(32.)));
+	let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid { width: 32, height: 32, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(32.)));
 	if inverted {
 		stamp_effect(&mut image, Effect::new(&EffectOperation::Adjustment(Adjustment::Invert)));
 	}
@@ -517,7 +517,7 @@ fn outlined_noise(_: impl Ctx, _primary: ()) -> Item<Raster<CPU>> {
 		})
 		.collect();
 
-	let mut image = Item::new_from_element(Raster::new_cpu(Image { width: 96, height: 96, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(96.)));
+	let mut image = Item::new_from_element(Raster::new_cpu(PixelGrid { width: 96, height: 96, data })).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(96.)));
 	stamp_effect(&mut image, Effect::new(&outline()));
 	image
 }
