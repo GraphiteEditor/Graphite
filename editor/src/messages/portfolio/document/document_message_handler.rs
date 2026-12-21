@@ -2370,6 +2370,9 @@ impl DocumentMessageHandler {
 			self.network_interface.validate_output_names(node_id, node, &path);
 		}
 
+		// Wiring several outputs into one input is disabled, so documents holding such inputs keep one wire in each
+		self.network_interface.drop_all_but_last_wires();
+
 		// Restoring the parallel-array invariant is how the document arrives, not an edit to it, so what the
 		// fix-ups recorded must not ride along in the first real commit. They still have to reach storage,
 		// so the next commit converts the whole document rather than staging the batch that follows them.
