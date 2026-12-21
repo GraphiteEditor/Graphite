@@ -121,6 +121,15 @@ struct ArwIfd {
 	strip_byte_counts: StripByteCounts,
 }
 
+pub fn is_a_camera_raw<R: Read + Seek>(reader: R) -> bool {
+	match TiffRead::new(reader) {
+		Ok(mut file) => Ifd::new_first_ifd(&mut file)
+			.map(|ifd| metadata::identify::identify_camera_model(&ifd, &mut file).is_some())
+			.unwrap_or(false),
+		Err(_) => false,
+	}
+}
+
 impl RawImage {
 	/// Create a [`RawImage`] from an input stream.
 	///
