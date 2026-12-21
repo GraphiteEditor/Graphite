@@ -1828,20 +1828,19 @@ fn switch<T: Send>(
 }
 
 /// Constructs a `Bool` value which may be set to true or false.
-#[node_macro::node(category("Value"), keywords("Boolean"), icon("NodeBoolValue"))]
-fn bool_value(
+#[node_macro::node(category("Value"), keywords("Bool Value", "Boolean"), icon("NodeBoolValue"), version(2))]
+fn bool(
 	_: impl Ctx,
 	_primary: (),
 	/// The checkbox state to output. Wiring it to several inputs lets this one checkbox turn them all on or off together.
-	#[name("Bool")]
-	bool_value: Item<bool>,
+	bool: Item<bool>,
 ) -> Item<bool> {
-	bool_value
+	bool
 }
 
 /// Constructs a number value which may be set to any real number.
-#[node_macro::node(category("Value"), keywords("Float"), icon("NodeNumberValue"))]
-fn number_value(
+#[node_macro::node(category("Value"), keywords("Number Value", "Float"), icon("NodeNumberValue"), version(2))]
+fn number(
 	_: impl Ctx,
 	_primary: (),
 	/// The value to output. The field accepts math expressions like `360 / 7` or `sqrt(2) * pi`, which are calculated once when entered, and it can be dragged left or right to adjust.
@@ -1851,8 +1850,8 @@ fn number_value(
 }
 
 /// Constructs a number value which may be set to any value from 0% to 100% by dragging the slider.
-#[node_macro::node(category("Value"), icon("NodePercentageValue"))]
-fn percentage_value(
+#[node_macro::node(category("Value"), keywords("Percentage Value"), icon("NodePercentageValue"), version(2))]
+fn percentage(
 	_: impl Ctx,
 	_primary: (),
 	/// The value to output, as a number from 0 to 100 rather than a fraction from 0 to 1. Values outside that range are clamped.
@@ -1865,8 +1864,8 @@ fn percentage_value(
 }
 
 /// Constructs a vec2 value, a two-dimensional quantity which may be set to any XY pair.
-#[node_macro::node(category("Value"), keywords("XY", "Coordinate", "Vector2", "Point"), icon("NodeVec2Value"), name("Vec2 Value"))]
-fn vec2_value(
+#[node_macro::node(category("Value"), keywords("Vec2 Value", "XY", "Coordinate", "Vector2", "Point"), icon("NodeVec2Value"), name("Vec2"), version(2))]
+fn vec2(
 	_: impl Ctx,
 	_primary: (),
 	/// The X and Y pair to output, often used as a position, offset, size, or scale. Each field accepts a math expression like `1920 / 2`.
@@ -1877,8 +1876,8 @@ fn vec2_value(
 }
 
 /// Constructs a color value which may be set to any color.
-#[node_macro::node(category("Value"), icon("NodeColorValue"))]
-fn color_value(
+#[node_macro::node(category("Value"), keywords("Color Value"), icon("NodeColorValue"), version(2))]
+fn color(
 	_: impl Ctx,
 	_primary: (),
 	/// The color to output, including its alpha. A hex code can be typed as soon as the color picker opens. Wiring one color into many inputs keeps them matching as it changes.
@@ -2011,8 +2010,8 @@ fn string_to_color(
 }
 
 /// Constructs a gradient value which may be set to any sequence of color stops to represent the transition between colors.
-#[node_macro::node(category("Value"), icon("NodeGradientValue"))]
-fn gradient_value(
+#[node_macro::node(category("Value"), keywords("Gradient Value"), icon("NodeGradientValue"), version(2))]
+fn gradient(
 	_: impl Ctx,
 	_primary: (),
 	/// The ramp of color stops to output, edited in the picker that opens when clicked, where stops can be added, recolored, and dragged into place.

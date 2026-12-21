@@ -358,7 +358,7 @@ impl BorrowTree {
 		self.context_features.get(&id).copied().unwrap_or_default()
 	}
 
-	/// The node feeding an input of the proto node at this path, looking past the nodes wrapping it under the same path such as 'Memoize'.
+	/// The node feeding an input of the proto node at this path, looking past the nodes wrapping it under the same path such as 'Cache'.
 	pub fn input_node(&self, node_path: &[NodeId], input_index: usize) -> Result<NodeId, IntrospectError> {
 		let (mut id, _) = *self.source_map.get(node_path).ok_or_else(|| IntrospectError::PathNotFound(node_path.to_vec()))?;
 

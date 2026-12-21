@@ -29,7 +29,7 @@ pub enum AnimationTimeMode {
 }
 
 /// Evaluate the value of an animation curve
-#[node_macro::node(category("Data: Animation"))]
+#[node_macro::node(category(""))]
 fn evaluate_curve(
 	ctx: impl Ctx + ExtractAnimationTime,
 	_primary: (),
@@ -89,8 +89,8 @@ fn animation_time(
 
 /// Makes everything upstream that reads the real time see it in discrete steps, so it updates at a fixed interval instead of continuously.
 ///
-/// The clock is rounded to the nearest whole multiple of the quantum, which means each change lands halfway between multiples. It affects nodes like **Real Time** feeding into the value, not the system clock itself.
-#[node_macro::node(category("Data: Animation"), keywords("Quantize Real Time", "Retime"), icon("NodeStepRealTime"))]
+/// The clock is rounded to the nearest whole multiple of the interval, which means each change lands halfway between multiples. It affects nodes like **Real Time** feeding into the value, not the system clock itself.
+#[node_macro::node(category("Data: Animation"), keywords("Quantize Real Time", "Retime"), icon("NodeStepRealTime"), version(2))]
 fn step_real_time<T>(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
 	/// The content to compute with the stepped clock. Only time-reading nodes upstream of here are affected.
@@ -120,15 +120,15 @@ fn step_real_time<T>(
 		Context -> List<Artboard>,
 	)]
 	value: impl Node<Context<'static>, Output = T>,
-	/// The interval between steps, in seconds. A quantum of 0 leaves the clock unstepped.
+	/// The interval between steps, in seconds. An interval of 0 leaves the clock unstepped.
 	#[default(1)]
 	#[unit(" sec")]
-	quantum: Item<f64>,
+	interval: Item<f64>,
 ) -> Result<T, Interrupt> {
 	let time = ctx.try_real_time().unwrap_or_default();
 	let time = time / 1000.;
-	let quantum = quantum.into_element();
-	let mut quantized_time = (time * quantum.recip()).round() / quantum.recip();
+	let interval = interval.into_element();
+	let mut quantized_time = (time * interval.recip()).round() / interval.recip();
 	if !quantized_time.is_finite() {
 		quantized_time = time;
 	}
@@ -139,8 +139,8 @@ fn step_real_time<T>(
 
 /// Makes everything upstream that reads the animation time see it in discrete steps, for a choppy, held-frame look like animating "on twos".
 ///
-/// The playback time is rounded to the nearest whole multiple of the quantum, which means each change lands halfway between multiples. It affects nodes like **Animation Time** and **Evaluate Curve** feeding into the value.
-#[node_macro::node(category("Data: Animation"), keywords("Retime", "Quantize Animation Time", "On Twos"), icon("NodeStepAnimationTime"))]
+/// The playback time is rounded to the nearest whole multiple of the interval, which means each change lands halfway between multiples. It affects nodes like **Animation Time** feeding into the value.
+#[node_macro::node(category("Data: Animation"), keywords("Retime", "Quantize Animation Time", "On Twos"), icon("NodeStepAnimationTime"), version(2))]
 fn step_animation_time<T>(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
 	/// The content to compute with the stepped playback time. Only time-reading nodes upstream of here are affected.
@@ -170,14 +170,14 @@ fn step_animation_time<T>(
 		Context -> List<Artboard>,
 	)]
 	value: impl Node<Context<'static>, Output = T>,
-	/// The interval between steps, in seconds of playback time. For example, 1/12 steps at 12 frames per second. A quantum of 0 leaves the time unstepped.
+	/// The interval between steps, in seconds of playback time. For example, 1/12 steps at 12 frames per second. An interval of 0 leaves the time unstepped.
 	#[default(1)]
 	#[unit(" sec")]
-	quantum: Item<f64>,
+	interval: Item<f64>,
 ) -> Result<T, Interrupt> {
 	let time = ctx.try_animation_time().unwrap_or_default();
-	let quantum = quantum.into_element();
-	let mut quantized_time = (time * quantum.recip()).round() / quantum.recip();
+	let interval = interval.into_element();
+	let mut quantized_time = (time * interval.recip()).round() / interval.recip();
 	if !quantized_time.is_finite() {
 		quantized_time = time;
 	}

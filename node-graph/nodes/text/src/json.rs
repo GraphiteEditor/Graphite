@@ -196,7 +196,7 @@ fn format_value(value: &serde_json::Value, depth: usize, indent: &str, colon: &s
 ///
 /// This is useful in conjunction with the nodes:
 /// • **String to Number**: convert numeric query results to numbers.
-/// • **String Value** → **Equals**: convert "true", "false", or "null" query results to bools.
+/// • **String** → **Equals**: convert "true", "false", or "null" query results to bools.
 #[node_macro::node(name("Query JSON"), category("String: JSON"), keywords("JSON Get", "Parse JSON", "Index JSON"), icon("NodeQueryJson"))]
 fn query_json(
 	_: impl Ctx,
@@ -246,7 +246,7 @@ fn query_json(
 /// This is useful in conjunction with the nodes:
 /// • **Index Elements**: access the `N`th query result.
 /// • **String to Number**: convert numeric query results to numbers.
-/// • **String Value** → **Equals**: convert "true", "false", or "null" query results to bools.
+/// • **String** → **Equals**: convert "true", "false", or "null" query results to bools.
 #[node_macro::node(name("Query JSON All"), category("String: JSON"), keywords("JSON Get All", "Parse JSON All", "Index JSON All"), icon("NodeQueryJsonAll"))]
 fn query_json_all(
 	_: impl Ctx,

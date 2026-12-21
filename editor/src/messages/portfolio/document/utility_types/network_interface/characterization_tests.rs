@@ -3783,7 +3783,7 @@ async fn resting_a_wire_on_an_exposed_input_reveals_nothing_that_would_move_it_f
 	editor.set_viewport_size(DVec2::ZERO, DVec2::splat(4000.)).await;
 
 	let number = editor
-		.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER), 0, 10)
+		.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number::IDENTIFIER), 0, 10)
 		.await;
 	let transform = editor
 		.create_node_by_name_at(DefinitionIdentifier::ProtoNode(graphene_std::transform_nodes::transform::IDENTIFIER), 20, 0)
@@ -3814,7 +3814,7 @@ async fn resting_a_wire_on_an_exposed_input_reveals_nothing_that_would_move_it_f
 		node_graph_to_viewport.transform_point2(position.expect("the connector should have a position"))
 	};
 
-	// Drag a wire from Number Value's output and rest it on Rotation, which Translation would be revealed above
+	// Drag a wire from Number's output and rest it on Rotation, which Translation would be revealed above
 	let output = viewport_position(&editor, editor.active_document().network_interface.output_position(&OutputConnector::node(number, 0), &[]));
 	let on_rotation = viewport_position(&editor, editor.active_document().network_interface.input_position(&rotation, &[]));
 	editor.animation_frame(1000).await;

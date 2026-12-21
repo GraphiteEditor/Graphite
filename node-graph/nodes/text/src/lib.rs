@@ -221,8 +221,8 @@ pub enum StringCapitalization {
 }
 
 /// Constructs a string value which may be set to any plain text.
-#[node_macro::node(category("Value"), keywords("Text Value"), icon("NodeStringValue"))]
-fn string_value(
+#[node_macro::node(category("Value"), keywords("String Value", "Text Value"), icon("NodeStringValue"), version(2))]
+fn string(
 	_: impl Ctx,
 	_primary: (),
 	/// The text to output, which may span multiple lines. It's used exactly as typed, so a sequence like `\n` stays as those two characters rather than becoming a line break.

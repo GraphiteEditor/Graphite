@@ -13,6 +13,8 @@ rename!("raster_nodes::std_nodes::ChannelsToImageNode"@1 => "raster_nodes::chann
 
 // 'Median Filter' became an effect taking any graphic, whose stored image and radius keep their places
 rename!("raster_nodes::filter::MedianFilterNode"@1 => @2);
+// 'Median Filter' became 'Median'
+rename!("raster_nodes::filter::MedianFilterNode"@2 => "raster_nodes::filter::MedianNode"@3);
 
 // Version 2 only renames the `Raster<CPU>` type to `Image`, so stored nodes keep their layout
 rename!("raster_nodes::dehaze::DehazeNode"@1 => @2);

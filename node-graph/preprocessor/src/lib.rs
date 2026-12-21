@@ -323,17 +323,17 @@ impl Preprocessor {
 
 			let output_fields = output_fields.as_ref();
 
-			// A multi-output node's outputs share one evaluation through a Memoize node
+			// A multi-output node's outputs share one evaluation through a Cache node
 			let memoize = *memoize || output_fields.is_some();
 			debug_assert!(
 				output_fields.is_none()
-					|| into_node_registry.get(&graphene_core::memo::memoize::IDENTIFIER).is_some_and(|memoize_implementations| {
+					|| into_node_registry.get(&graphene_core::memo::cache::IDENTIFIER).is_some_and(|cache_implementations| {
 						implementations.iter().all(|(_, node_io)| {
 							let struct_type = node_io.return_value.nested_type();
-							memoize_implementations.keys().any(|memoize_io| memoize_io.return_value.nested_type() == struct_type)
+							cache_implementations.keys().any(|cache_io| cache_io.return_value.nested_type() == struct_type)
 						})
 					}),
-				"The multi-output node {} has no Memoize implementation for the struct it returns",
+				"The multi-output node {} has no Cache implementation for the struct it returns",
 				id.as_str()
 			);
 
@@ -352,18 +352,18 @@ impl Preprocessor {
 			let wrapped_node_id = NodeId(input_count as u64);
 			nodes.insert(wrapped_node_id, document_node);
 
-			// If memoize is requested, append a Memoize node after the main node and redirect the export through it
+			// If memoize is requested, append a Cache node after the main node and redirect the export through it
 			let export_node_id = if memoize {
-				let memoize_node_id = NodeId(input_count as u64 + 1);
-				let memoize_node = DocumentNode {
+				let cache_node_id = NodeId(input_count as u64 + 1);
+				let cache_node = DocumentNode {
 					inputs: vec![NodeInput::node(wrapped_node_id, 0)],
-					implementation: DocumentNodeImplementation::ProtoNode(graphene_core::memo::memoize::IDENTIFIER.clone()),
+					implementation: DocumentNodeImplementation::ProtoNode(graphene_core::memo::cache::IDENTIFIER.clone()),
 					visible: true,
 					compile_metadata: forwarding,
 					..Default::default()
 				};
-				nodes.insert(memoize_node_id, memoize_node);
-				memoize_node_id
+				nodes.insert(cache_node_id, cache_node);
+				cache_node_id
 			} else {
 				wrapped_node_id
 			};
@@ -606,15 +606,15 @@ mod destructure_tests {
 		assert!(generated.generated, "The substituted network must be marked as generated so it stays out of node paths");
 		assert_eq!(generated.exports.len(), destructure.number_of_outputs());
 
-		// The struct is computed once and shared through a Memoize node
+		// The struct is computed once and shared through a Cache node
 		let Some(NodeInput::Node { node_id: struct_source_id, .. }) = generated.exports.first() else {
 			panic!("Export 0 should come from a node")
 		};
 		let struct_source = generated.nodes.get(struct_source_id).unwrap();
-		assert_eq!(struct_source.implementation, DocumentNodeImplementation::ProtoNode(graphene_core::memo::memoize::IDENTIFIER));
+		assert_eq!(struct_source.implementation, DocumentNodeImplementation::ProtoNode(graphene_core::memo::cache::IDENTIFIER));
 
 		let Some(NodeInput::Node { node_id: main_node_id, .. }) = struct_source.inputs.first() else {
-			panic!("The Memoize node should pull from the struct-producing node")
+			panic!("The Cache node should pull from the struct-producing node")
 		};
 		let main_node = generated.nodes.get(main_node_id).unwrap();
 		assert_eq!(main_node.implementation, DocumentNodeImplementation::ProtoNode(vec2_to_numbers_identifier));
@@ -894,13 +894,13 @@ mod tests {
 			panic!("The substitution network should export a node");
 		};
 		let export = &substitution.nodes[&export_id];
-		assert_eq!(export.implementation, DocumentNodeImplementation::ProtoNode(graphene_core::memo::memoize::IDENTIFIER));
+		assert_eq!(export.implementation, DocumentNodeImplementation::ProtoNode(graphene_core::memo::cache::IDENTIFIER));
 		let export_compile_metadata = export.compile_metadata.unwrap_or_default();
-		assert!(export_compile_metadata.forwards_input, "The generated memoize node should forward its input");
+		assert!(export_compile_metadata.forwards_input, "The generated Cache node should forward its input");
 		assert_eq!(
 			export_compile_metadata.extract,
 			ContextFeatures::empty(),
-			"The memoize node should not take over the wrapped node's context features"
+			"The Cache node should not take over the wrapped node's context features"
 		);
 	}
 
@@ -920,7 +920,7 @@ mod tests {
 			assert_eq!(info.constant_inputs.count_ones(), 1, "{identifier:?} should only require its name to be constant");
 		}
 
-		for identifier in [graphene_core::memo::memoize::IDENTIFIER, ops::passthrough::IDENTIFIER] {
+		for identifier in [graphene_core::memo::cache::IDENTIFIER, ops::passthrough::IDENTIFIER] {
 			assert!(compile_metadata(&identifier).forwards_input, "{identifier:?} should forward its input");
 		}
 	}
