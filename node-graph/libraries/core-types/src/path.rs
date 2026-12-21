@@ -103,15 +103,19 @@ pub fn parse_path(path: &str) -> Option<Vec<PathSegment>> {
 				}
 				segments.push(PathSegment::Key(key));
 			} else {
-				// Numeric index: [0] or [-1]
+				// Numeric index: [0] or [-1], which must be closed
 				let mut num_str = String::new();
+				let mut closed = false;
 				while let Some(&c) = chars.peek() {
+					chars.next();
 					if c == ']' {
-						chars.next();
+						closed = true;
 						break;
 					}
 					num_str.push(c);
-					chars.next();
+				}
+				if !closed {
+					return None;
 				}
 				if let Ok(index) = num_str.trim().parse::<i32>() {
 					segments.push(PathSegment::Index(index));
@@ -143,4 +147,29 @@ pub fn parse_path(path: &str) -> Option<Vec<PathSegment>> {
 	}
 
 	Some(segments)
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	#[test]
+	fn parses_keys_indices_and_iteration() {
+		let path = parse_path(r#".fonts[0]["my key"][-1][]"#);
+		let expected = [
+			PathSegment::Key("fonts".into()),
+			PathSegment::Index(0),
+			PathSegment::Key("my key".into()),
+			PathSegment::Index(-1),
+			PathSegment::IterateAll,
+		];
+		assert_eq!(path.as_deref(), Some(expected.as_slice()));
+	}
+
+	#[test]
+	fn rejects_unclosed_brackets() {
+		assert_eq!(parse_path("[0"), None);
+		assert_eq!(parse_path("weights[-1"), None);
+		assert_eq!(parse_path(r#"["key""#), None);
+	}
 }

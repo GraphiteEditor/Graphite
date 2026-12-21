@@ -10,7 +10,7 @@ use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use raster_kernels::value_effects;
 use raster_types::{Brushwork, Image};
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cmp::Ordering;
 use vector_types::{Gradient, ReferencePoint};
 
@@ -791,11 +791,7 @@ fn read_attribute<T: Clone + Send + Sync + 'static>(
 		for place in places {
 			match place {
 				Place::Value(value) => collect(value, &mut result),
-				Place::Row(rows, row) => {
-					if let Some(element) = rows.element(row) {
-						collect(element, &mut result);
-					}
-				}
+				Place::Row(rows, row) => collect_row(rows, row, &mut result),
 			}
 		}
 	}
@@ -814,13 +810,15 @@ trait Rows {
 	fn len(&self) -> usize;
 	fn attribute(&self, key: &str, row: usize) -> Option<&dyn Any>;
 	fn element(&self, row: usize) -> Option<&dyn Any>;
+	/// A copy of the item at `row`, its element with its attributes, if the element's type is `element`.
+	fn clone_item_of(&self, row: usize, element: TypeId) -> Option<Box<dyn Any>>;
 	/// Whether this is a lone item, whose attributes a path reads without first stepping into its row.
 	fn is_item(&self) -> bool {
 		false
 	}
 }
 
-impl<T: 'static> Rows for List<T> {
+impl<T: Clone + 'static> Rows for List<T> {
 	fn len(&self) -> usize {
 		List::len(self)
 	}
@@ -832,9 +830,16 @@ impl<T: 'static> Rows for List<T> {
 	fn element(&self, row: usize) -> Option<&dyn Any> {
 		List::element(self, row).map(|element| element as &dyn Any)
 	}
+
+	fn clone_item_of(&self, row: usize, element: TypeId) -> Option<Box<dyn Any>> {
+		if TypeId::of::<T>() != element {
+			return None;
+		}
+		self.clone_item(row).map(|item| Box::new(item) as Box<dyn Any>)
+	}
 }
 
-impl<T: 'static> Rows for Item<T> {
+impl<T: Clone + 'static> Rows for Item<T> {
 	fn len(&self) -> usize {
 		1
 	}
@@ -845,6 +850,10 @@ impl<T: 'static> Rows for Item<T> {
 
 	fn element(&self, row: usize) -> Option<&dyn Any> {
 		(row == 0).then_some(Item::element(self) as &dyn Any)
+	}
+
+	fn clone_item_of(&self, row: usize, element: TypeId) -> Option<Box<dyn Any>> {
+		(row == 0 && TypeId::of::<T>() == element).then(|| Box::new(self.clone()) as Box<dyn Any>)
 	}
 
 	fn is_item(&self) -> bool {
@@ -862,6 +871,10 @@ impl Rows for ListDyn {
 	}
 
 	fn element(&self, _: usize) -> Option<&dyn Any> {
+		None
+	}
+
+	fn clone_item_of(&self, _: usize, _: TypeId) -> Option<Box<dyn Any>> {
 		None
 	}
 }
@@ -964,10 +977,17 @@ fn collect<T: Clone + 'static>(value: &dyn Any, result: &mut List<T>) {
 		result.push(Item::new_from_element(number.clone()));
 	} else if let Some(rows) = as_rows(value) {
 		for row in 0..rows.len() {
-			if let Some(element) = rows.element(row) {
-				collect(element, result);
-			}
+			collect_row(rows, row, result);
 		}
+	}
+}
+
+/// Adds the item at `row` with its attributes to `result` if it is of the output type, or else each value its element holds that is.
+fn collect_row<T: Clone + 'static>(rows: &dyn Rows, row: usize, result: &mut List<T>) {
+	if let Some(item) = rows.clone_item_of(row, TypeId::of::<T>()).and_then(|item| item.downcast::<Item<T>>().ok()) {
+		result.push(*item);
+	} else if let Some(element) = rows.element(row) {
+		collect(element, result);
 	}
 }
 
@@ -1419,6 +1439,23 @@ mod test {
 	}
 
 	#[test]
+	fn unwrapped_values_keep_their_items_attributes() {
+		let labeled = |color: Color| Item::new_from_element(color).with_attribute("label", "skin".to_string());
+		let colors: List<Color> = [labeled(Color::RED), labeled(Color::GREEN)].into_iter().collect();
+		let content: List<f64> = Item::new_from_element(0.)
+			.with_attribute("paint", Graphic::Color(labeled(Color::BLUE)))
+			.with_attribute("colors", colors)
+			.into();
+
+		let read = |path: &str| read_attribute((), content.clone().into(), Item::new_from_element(path.to_string()), Item::new_from_element(Color::BLACK)).unwrap();
+		for (path, color) in [("paint", Color::BLUE), ("colors[-1]", Color::GREEN)] {
+			let read = read(path);
+			assert_eq!(elements(&read), [color]);
+			assert_eq!(read.attribute::<String>("label", 0).map(String::as_str), Some("skin"));
+		}
+	}
+
+	#[test]
 	fn reads_a_paint_nested_in_the_appearance_by_path() {
 		let square = vector_types::kurbo::Shape::to_path(&vector_types::kurbo::Rect::new(0., 0., 2., 2.), 0.1);
 		let mut vector = Vector::item_from_bezpath(&square);
@@ -1433,6 +1470,7 @@ mod test {
 		assert_eq!(elements(&read("appearance[].paint").unwrap()), [Color::RED, Color::BLUE]);
 		assert!(read("appearance[2].paint").unwrap().is_empty());
 		assert!(read("appearance[0..").is_err());
+		assert!(read("appearance[0").is_err());
 	}
 
 	#[test]
