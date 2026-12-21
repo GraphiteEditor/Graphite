@@ -7,7 +7,7 @@ use vector_types::Gradient;
 
 /// Shows the content only where the levels of its own colors, and those of what lies beneath it, fall within ranges, fading it out across each range's falloffs.
 /// The content's own ranges fade it like its fill does, leaving the shadows and glows cast from it, while the ranges beneath fade everything it draws like its opacity does. The gray, red, green, and blue channels' ranges all apply together.
-#[node_macro::node(category("Graphic"), keywords("Luminance Key", "Luma Key"), inspector("blend_if_inspector"))]
+#[node_macro::node(category("Compositing: Blending"), keywords("Luminance Key", "Luma Key"), icon("NodeBlendIf"), inspector("blend_if_inspector"))]
 fn blend_if<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.

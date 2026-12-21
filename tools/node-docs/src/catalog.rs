@@ -23,11 +23,6 @@ pub fn read_categories() -> Vec<Category> {
 			continue;
 		}
 
-		// A Passthrough is placed as a redirect dot on a wire, so the editor doesn't offer it as a node
-		if *identifier == graphene_std::ops::passthrough::IDENTIFIER {
-			continue;
-		}
-
 		nodes_by_category.entry(metadata.category).or_default().push((identifier.clone(), metadata.clone()));
 	}
 

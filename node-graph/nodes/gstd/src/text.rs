@@ -8,7 +8,7 @@ pub use text_nodes::*;
 /// Produces a styled text string carrying all typographic attributes.
 ///
 /// Use the **Text to Vector** node to convert this into vector geometry if desired.
-#[node_macro::node(category("Typography"), keywords("Font"), icon("NodeText"))]
+#[node_macro::node(category("Text: Typography"), keywords("Font"), icon("NodeText"))]
 fn text(
 	_: impl Ctx,
 	_primary: (),
@@ -99,7 +99,7 @@ fn text(
 }
 
 /// Converts a styled text string into a vector compound path.
-#[node_macro::node(category("Typography"), keywords("String to Curves", "Text to Path", "Outline Text"), icon("NodeTextToVector"), name("Text to Vector"))]
+#[node_macro::node(category("Text: Typography"), keywords("String to Curves", "Text to Path", "Outline Text"), icon("NodeTextToVector"), name("Text to Vector"))]
 fn text_to_vector(
 	_: impl Ctx,
 	/// A styled text string produced by the **Text** node (or any other string source).
@@ -110,7 +110,7 @@ fn text_to_vector(
 
 /// Splits a styled text string into a separate vector item for each of its glyphs (letterforms).
 #[node_macro::node(
-	category("Typography"),
+	category("Text: Typography"),
 	keywords("String to Curves", "Outline Glyphs", "Outline Letters", "Outline Characters", "Glyphs to Path", "Characters to Path", "Letters to Path"),
 	icon("NodeTextToVectorGlyphs"),
 	name("Text to Vector Glyphs")

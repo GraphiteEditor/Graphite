@@ -390,7 +390,7 @@ fn curves<T: Send>(
 pub struct NonFinitePointError;
 
 /// Builds a transfer curve from a `Vec2[]` of control points, each mapping the input value at its x to the output value at its y. A smooth spline runs through them, holding the outermost points' values beyond them.
-#[node_macro::node(category("Raster: Adjustment"), icon("NodePointsToTransferCurve"), name("Points to Transfer Curve"))]
+#[node_macro::node(category("Numeric: Constructor"), icon("NodePointsToTransferCurve"), name("Points to Transfer Curve"))]
 fn points_to_transfer_curve(
 	_: impl Ctx,
 	/// The control points, in any order, with both coordinates on the 0 to 1 range.

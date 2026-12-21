@@ -1,7 +1,7 @@
 // TODO(Timon): Replace with generalized icon crate
 
 use crate::card::DataType;
-use crate::look::{data_type_colors, opaque_colors};
+use crate::look::data_type_colors;
 use crate::metrics::ICON_SIZE;
 use core_types::bounds::{BoundingBox, RenderBoundingBox};
 use core_types::color::SRGBA8;
@@ -77,14 +77,11 @@ fn token_color(token: &str) -> Option<SRGBA8> {
 		"general" => data_type_colors(DataType::General),
 		"number" => data_type_colors(DataType::Number),
 		"artboard" => data_type_colors(DataType::Artboard),
+		"graphic" => data_type_colors(DataType::Graphic),
 		"vector" => data_type_colors(DataType::Vector),
+		"sampler" => data_type_colors(DataType::Sampler),
 		"typography" => data_type_colors(DataType::Typography),
 		"invalid" => data_type_colors(DataType::Invalid),
-		// Icon colors that don't follow the data colors, matching the editor's `--color-icon-*`
-		"graphic" => opaque_colors([0x68c587, 0x37754c]),
-		"raster" => opaque_colors([0xe4bb72, 0x9a7b43]),
-		"color" => opaque_colors([0xce6ea7, 0x924071]),
-		"gradient" => opaque_colors([0xaf81eb, 0x6c489b]),
 		_ => return None,
 	};
 	Some(if dim { dimmed } else { bright })

@@ -640,7 +640,7 @@ fn bevel_and_emboss<T: PaintFitBounds>(
 #[node_macro::node(
 	category("Raster: Effect"),
 	keywords("Color Overlay", "Gradient Overlay", "Pattern Overlay", "Recolor"),
-	icon("NodeColorOverlay"),
+	icon("NodePaintOverlay"),
 	version(3)
 )]
 fn paint_overlay<T: PaintFitBounds>(

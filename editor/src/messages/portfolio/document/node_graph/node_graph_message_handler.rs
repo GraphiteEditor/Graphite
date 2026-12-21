@@ -3729,7 +3729,7 @@ impl NodeGraphMessageHandler {
 				let tool_target_insertion = match tool_target {
 					Some(target @ ResolvedEditTarget::Inserted { definition, index }) => Some(LayerPanelChainInsertion {
 						index: *index as u32,
-						icon: resolve_document_node_type(definition).and_then(|definition| definition.icon).unwrap_or("NodeCustomNode").to_string(),
+						icon: resolve_document_node_type(definition).and_then(|definition| definition.icon).unwrap_or("NodeIconFallback").to_string(),
 						name: definition.implementation_name_from_identifier(),
 						description: target.tooltip_description().to_string(),
 					}),

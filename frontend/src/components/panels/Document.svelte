@@ -863,8 +863,8 @@
 									fill: var(--color-data-vector);
 								}
 
-								.color-raster {
-									fill: var(--color-icon-raster);
+								.color-graphic {
+									fill: var(--color-data-graphic);
 								}
 							}
 						}

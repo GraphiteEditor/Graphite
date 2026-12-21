@@ -7,7 +7,7 @@ use vector_types::kurbo::BezPath;
 use vector_types::vector::{GeometryCache, VectorModification, edit_item_geometry, ensure_paths_attribute, shared_paths_from_item_attributes};
 
 /// Holds the edits made with the Pen and Path tools, applying them to the incoming shape.
-#[node_macro::node(category("Vector: Geometry"), keywords("Geometry", "Edit Vector"), icon("NodePath"), memoize, version(2))]
+#[node_macro::node(category("Vector: Shape"), keywords("Geometry", "Edit Vector"), icon("NodePath"), memoize, version(2))]
 fn path(
 	_ctx: impl Ctx,
 	/// The original shape that edits made with the Pen and Path tools are applied to.
