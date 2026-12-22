@@ -1,6 +1,6 @@
 use crate::incoming::{ArrivalSource, Incoming};
 use crate::packet::{MAX_PACKET_BYTES, PacketError, SyncPacket};
-use crate::transport::{Transport, TransportEvent, TransportPeerId};
+use crate::transport::{Transfer, Transport, TransportEvent, TransportPeerId};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
@@ -18,6 +18,8 @@ const CHANNEL: usize = 0;
 const CHUNK_BYTES: usize = 16 * 1024 - 1;
 const FRAME_FINAL: u8 = 1;
 const FRAME_MORE: u8 = 0;
+/// Opens a packet of several frames, followed by its total length so the receiver can report its progress.
+const FRAME_START: u8 = 2;
 /// Packets that fit in one frame are sent as they are, since deflating them saves no frame.
 const DEFLATE_FROM_BYTES: usize = CHUNK_BYTES;
 const PACKET_RAW: u8 = 0;
@@ -51,24 +53,29 @@ fn inflate(bytes: &[u8]) -> Result<Cow<'_, [u8]>, PacketError> {
 	}
 }
 
-/// Split a packet into `[flag][bytes]` chunks, the last carrying [`FRAME_FINAL`] so no length prefix is needed.
+/// Split a packet into `[flag][bytes]` chunks, the last carrying [`FRAME_FINAL`]. A packet of several frames opens
+/// with [`FRAME_START`] and its length.
 fn frames(bytes: &[u8]) -> Vec<Packet> {
-	// Chunking an empty packet would yield no frame at all.
-	let chunks: Vec<&[u8]> = if bytes.is_empty() { vec![&[]] } else { bytes.chunks(CHUNK_BYTES).collect() };
+	if bytes.len() <= CHUNK_BYTES {
+		return vec![std::iter::once(FRAME_FINAL).chain(bytes.iter().copied()).collect()];
+	}
 
-	chunks
-		.iter()
-		.enumerate()
-		.map(|(index, chunk)| {
-			let flag = if index + 1 == chunks.len() { FRAME_FINAL } else { FRAME_MORE };
-			std::iter::once(flag).chain(chunk.iter().copied()).collect()
-		})
-		.collect()
+	let total = (bytes.len() as u32).to_le_bytes();
+	let (first, rest) = bytes.split_at(CHUNK_BYTES - total.len());
+	let chunks: Vec<&[u8]> = rest.chunks(CHUNK_BYTES).collect();
+
+	let start = [&[FRAME_START], total.as_slice(), first].concat().into();
+	let following = chunks.iter().enumerate().map(|(index, chunk)| {
+		let flag = if index + 1 == chunks.len() { FRAME_FINAL } else { FRAME_MORE };
+		std::iter::once(flag).chain(chunk.iter().copied()).collect()
+	});
+	std::iter::once(start).chain(following).collect()
 }
 
 /// Per-peer reassembly of framed packets. The channel is ordered per peer, so a packet ends at its first [`FRAME_FINAL`].
 struct Reassembler {
 	partial: HashMap<TransportPeerId, Vec<u8>>,
+	announced: HashMap<TransportPeerId, usize>,
 	limit: usize,
 }
 
@@ -76,6 +83,7 @@ impl Default for Reassembler {
 	fn default() -> Self {
 		Self {
 			partial: HashMap::new(),
+			announced: HashMap::new(),
 			limit: MAX_PACKET_BYTES,
 		}
 	}
@@ -88,7 +96,13 @@ struct Oversized;
 impl Reassembler {
 	/// The packet's bytes once its final frame lands.
 	fn accept(&mut self, peer: TransportPeerId, frame: &[u8]) -> Result<Option<Vec<u8>>, Oversized> {
-		let Some((&flag, chunk)) = frame.split_first() else { return Ok(None) };
+		let Some((&flag, mut chunk)) = frame.split_first() else { return Ok(None) };
+		if flag == FRAME_START {
+			let Some((total, rest)) = chunk.split_first_chunk() else { return Ok(None) };
+			self.announced.insert(peer, u32::from_le_bytes(*total) as usize);
+			chunk = rest;
+		}
+
 		let buffer = self.partial.entry(peer).or_default();
 		if buffer.len() + chunk.len() > self.limit {
 			self.forget(peer);
@@ -96,11 +110,23 @@ impl Reassembler {
 		}
 		buffer.extend_from_slice(chunk);
 
-		Ok((flag == FRAME_FINAL).then(|| std::mem::take(buffer)))
+		if flag != FRAME_FINAL {
+			return Ok(None);
+		}
+		self.announced.remove(&peer);
+		Ok(Some(std::mem::take(buffer)))
 	}
 
 	fn forget(&mut self, peer: TransportPeerId) {
 		self.partial.remove(&peer);
+		self.announced.remove(&peer);
+	}
+
+	/// The bytes of the announced packets still arriving.
+	fn transfer(&self) -> Option<Transfer> {
+		let received = self.announced.keys().filter_map(|peer| self.partial.get(peer)).map(Vec::len).sum();
+		let total = self.announced.values().sum();
+		(total > 0).then_some(Transfer { received, total })
 	}
 }
 
@@ -267,6 +293,10 @@ impl Transport for Room {
 	fn close(&mut self) {
 		self.socket.close();
 	}
+
+	fn incoming_transfer(&self) -> Option<Transfer> {
+		self.incoming.transfer()
+	}
 }
 
 #[cfg(test)]
@@ -352,13 +382,35 @@ mod tests {
 			let bytes: Vec<u8> = (0..length).map(|index| (index % 251) as u8).collect();
 			let framed = frames(&bytes);
 
-			assert_eq!(framed.len(), length.div_ceil(CHUNK_BYTES), "wrong frame count for {length} bytes");
+			let expected_frames = if length <= CHUNK_BYTES { 1 } else { (length + 4).div_ceil(CHUNK_BYTES) };
+			assert_eq!(framed.len(), expected_frames, "wrong frame count for {length} bytes");
 			assert!(framed.iter().all(|frame| frame.len() <= CHUNK_BYTES + 1), "a frame exceeded the SCTP limit");
-			assert!(framed.iter().rev().skip(1).all(|frame| frame[0] == FRAME_MORE), "only the last frame is final");
+			assert!(framed.iter().skip(1).rev().skip(1).all(|frame| frame[0] == FRAME_MORE), "only the last frame is final");
 			assert_eq!(framed.last().expect("at least one frame")[0], FRAME_FINAL);
 
 			assert_eq!(round_trip(&bytes), vec![bytes], "{length} bytes did not round trip");
 		}
+	}
+
+	#[test]
+	fn a_packet_of_several_frames_reports_its_progress() {
+		let sender = peer(1);
+		let mut incoming = Reassembler::default();
+		let bytes = vec![5; CHUNK_BYTES * 2];
+		let framed = frames(&bytes);
+
+		assert_eq!(framed[0][0], FRAME_START);
+		assert_eq!(incoming.transfer(), None, "nothing announced yet");
+
+		assert_eq!(incoming.accept(sender, &framed[0]), Ok(None));
+		let received = CHUNK_BYTES - 4;
+		assert_eq!(incoming.transfer(), Some(Transfer { received, total: bytes.len() }));
+
+		for frame in &framed[1..framed.len() - 1] {
+			assert_eq!(incoming.accept(sender, frame), Ok(None));
+		}
+		assert_eq!(incoming.accept(sender, framed.last().unwrap()), Ok(Some(bytes)));
+		assert_eq!(incoming.transfer(), None, "a finished packet is no longer in progress");
 	}
 
 	#[test]

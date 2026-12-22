@@ -86,6 +86,11 @@ impl<L: Layout> Gdd<L> {
 		self.network.as_ref().is_none_or(Replica::is_synced)
 	}
 
+	/// See [`Replica::incoming_transfer`].
+	pub fn incoming_transfer(&self) -> Option<peer_transport::Transfer> {
+		self.network.as_ref().and_then(Replica::incoming_transfer)
+	}
+
 	/// Announce this peer's display name to the room. A no-op when it has not changed or nobody is connected.
 	pub fn set_name(&mut self, name: &str) -> Result<(), Error> {
 		if let Some(replica) = &mut self.network {

@@ -9,6 +9,13 @@ pub enum TransportEvent {
 	Malformed(TransportPeerId, PacketError),
 }
 
+/// How many bytes of the packets still arriving are here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transfer {
+	pub received: usize,
+	pub total: usize,
+}
+
 /// Packet delivery between the peers of one session. Delivery must be reliable and ordered per sender, since the
 /// `Replica` neither acknowledges nor retransmits.
 pub trait Transport: Send + Sync {
@@ -16,6 +23,11 @@ pub trait Transport: Send + Sync {
 	fn broadcast_except(&mut self, excluded: Option<TransportPeerId>, packet: &SyncPacket) -> Result<(), PacketError>;
 	fn poll(&mut self) -> Vec<TransportEvent>;
 	fn close(&mut self);
+
+	/// The progress of the packets still arriving, if the transport knows their size.
+	fn incoming_transfer(&self) -> Option<Transfer> {
+		None
+	}
 
 	fn broadcast(&mut self, packet: &SyncPacket) -> Result<(), PacketError> {
 		self.broadcast_except(None, packet)

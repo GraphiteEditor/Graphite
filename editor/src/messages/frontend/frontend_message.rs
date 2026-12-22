@@ -1,5 +1,5 @@
 use super::IconName;
-use super::utility_types::{MouseCursorIcon, PersistedState, RenderStatus};
+use super::utility_types::{JoiningDocument, MouseCursorIcon, PersistedState, RenderStatus};
 use crate::messages::app_window::app_window_message_handler::AppWindowPlatform;
 use crate::messages::frontend::utility_types::{DocumentInfo, EyedropperPreviewImage, FileDialogOptions, FileFilter, RasterizedImage};
 use crate::messages::input_mapper::utility_types::misc::ActionShortcut;
@@ -282,6 +282,10 @@ pub enum FrontendMessage {
 		id: NodeId,
 		#[serde(rename = "canvasId")]
 		canvas_id: u64,
+	},
+	UpdateJoiningDocuments {
+		#[serde(rename = "joiningDocuments")]
+		joining_documents: Vec<JoiningDocument>,
 	},
 	UpdateOpenDocumentsList {
 		#[serde(rename = "openDocuments")]

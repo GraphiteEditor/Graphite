@@ -1,5 +1,6 @@
 use super::identity::{anonymous_name, user_color};
 use crate::application::{Environment, generate_uuid};
+use crate::messages::frontend::utility_types::{JoinStage, JoiningDocument};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::DocumentMessageHandler;
 use crate::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
@@ -15,8 +16,8 @@ use document_graph_storage::{HistoryMetadata, Subject, UserId, user_attr};
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{LoadResource, ResourceHash};
 use peer_transport::{
-	CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transport, TransportEvent,
-	TransportPeerId,
+	CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transfer, Transport,
+	TransportEvent, TransportPeerId,
 };
 use std::collections::HashSet;
 
@@ -65,6 +66,9 @@ pub struct SyncMessageHandler {
 	dirty: HashSet<DocumentId>,
 	/// Documents whose viewport is fitted once the synced content is applied.
 	fit_after_sync: HashSet<DocumentId>,
+	/// Documents that joined a session and are applying and rendering the host's state.
+	building: HashSet<DocumentId>,
+	joining_documents: Vec<JoiningDocument>,
 	undecided_since: HashMap<DocumentId, f64>,
 	blocked_reason: HashMap<DocumentId, String>,
 	decoding: HashSet<(DocumentId, ResourceHash)>,
@@ -271,6 +275,9 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 				}
 				self.host(document_id, gdd, preferences, environment.url, responses);
 			}
+			SyncMessage::JoinRendered { document_id } => {
+				self.building.remove(&document_id);
+			}
 			SyncMessage::Disconnected { document_id, generation } => {
 				if !self.is_current(document_id, generation) {
 					return;
@@ -425,6 +432,7 @@ impl SyncMessageHandler {
 		self.incoming.remove(&document_id);
 		self.local_hosts.remove(&document_id);
 		self.local_guests.remove(&document_id);
+		self.building.remove(&document_id);
 		self.last_cursor.remove(&document_id);
 		self.reconnect_at.remove(&document_id);
 		self.retry_at.remove(&document_id);
@@ -483,6 +491,41 @@ impl SyncMessageHandler {
 		}
 
 		self.apply_dirty(documents, active_document_id, &resources, responses);
+
+		let joining_documents = self.joining_documents(documents);
+		if joining_documents != self.joining_documents {
+			self.joining_documents = joining_documents.clone();
+			responses.add(FrontendMessage::UpdateJoiningDocuments { joining_documents });
+		}
+	}
+
+	fn joining_documents(&self, documents: &HashMap<DocumentId, DocumentMessageHandler>) -> Vec<JoiningDocument> {
+		let stage = |document_id: &DocumentId, document: &DocumentMessageHandler| {
+			if self.building.contains(document_id) {
+				return Some(JoinStage::Building);
+			}
+			if self.pending_joins.contains_key(document_id) {
+				return Some(JoinStage::Connecting);
+			}
+
+			let joining = self.joined.contains_key(document_id) || self.local_guests.contains(document_id);
+			let gdd = document.storage().filter(|gdd| joining && gdd.role().is_some() && !gdd.is_synced())?;
+			Some(match gdd.incoming_transfer() {
+				// Packets stay far below 4 GB, and a `u32` reaches the frontend as a number rather than a BigInt
+				Some(Transfer { received, total }) => JoinStage::Receiving {
+					received: received as u32,
+					total: total as u32,
+				},
+				None => JoinStage::Connecting,
+			})
+		};
+
+		let mut joining: Vec<_> = documents
+			.iter()
+			.filter_map(|(&document_id, document)| stage(&document_id, document).map(|stage| JoiningDocument { document_id, stage }))
+			.collect();
+		joining.sort_by_key(|joining| joining.document_id);
+		joining
 	}
 
 	fn poll_document(
@@ -556,7 +599,9 @@ impl SyncMessageHandler {
 			match event {
 				Event::Synced => {
 					log::debug!("Synced with the host, applying its state");
-					self.joined.remove(&document_id);
+					if self.joined.remove(&document_id).is_some() || self.local_guests.contains(&document_id) {
+						self.building.insert(document_id);
+					}
 					refresh_session_views(responses);
 					self.dirty.insert(document_id);
 					self.fit_after_sync.insert(document_id);
@@ -636,11 +681,22 @@ impl SyncMessageHandler {
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				}
 				document.adopt_guides_from_storage(responses);
-				if self.fit_after_sync.remove(&document_id) && Some(document_id) == active_document_id {
-					// The bounds come from the render, so the fit waits for the graph to run
-					responses.add(DeferMessage::AfterGraphRun {
-						messages: vec![DocumentMessage::ZoomCanvasToFitAll.into()],
-					});
+				let fit = self.fit_after_sync.remove(&document_id);
+				let is_active = Some(document_id) == active_document_id;
+				if !is_active {
+					self.building.remove(&document_id);
+				}
+
+				// The bounds come from the render, so the fit waits for the graph to run
+				let mut after_render = Vec::new();
+				if is_active && fit {
+					after_render.push(DocumentMessage::ZoomCanvasToFitAll.into());
+				}
+				if is_active && self.building.contains(&document_id) {
+					after_render.push(SyncMessage::JoinRendered { document_id }.into());
+				}
+				if !after_render.is_empty() {
+					responses.add(DeferMessage::AfterGraphRun { messages: after_render });
 				}
 			}
 			responses.add(PortfolioMessage::ResolveDocumentResources { document_id });

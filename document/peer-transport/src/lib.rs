@@ -15,7 +15,7 @@ pub use replica::{Event, RemotePeer, Replica, ReplicaError};
 pub use room::Room;
 pub use target::{SyncTarget, TargetError};
 pub use token::{InvalidSessionToken, SessionToken};
-pub use transport::{Transport, TransportEvent, TransportPeerId};
+pub use transport::{Transfer, Transport, TransportEvent, TransportPeerId};
 
 pub use matchbox_socket::MessageLoopFuture;
 

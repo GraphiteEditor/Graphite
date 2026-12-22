@@ -29,6 +29,8 @@ pub enum SyncMessage {
 	FollowRedirect { document_id: DocumentId, token: String },
 	/// Another window joined or wrote to the local room of a document this window writes.
 	LocalWake { document_id: DocumentId },
+	/// A document that joined a session rendered the host's state.
+	JoinRendered { document_id: DocumentId },
 	/// A transport loop ended. A stale `generation` is ignored.
 	Disconnected { document_id: DocumentId, generation: u32 },
 	/// `None` when the byte store lacks the declaration.

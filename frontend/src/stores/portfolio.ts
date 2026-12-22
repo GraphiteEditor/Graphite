@@ -5,7 +5,7 @@ import type { SubscriptionsRouter } from "/src/subscriptions-router";
 import { acceptStringFromFilters, downloadFile, upload } from "/src/utility-functions/files";
 import { createLayout } from "/src/utility-functions/layout-state.svelte";
 import { deepEqual, patchLayout } from "/src/utility-functions/widgets";
-import type { EditorWrapper, DocumentInfo, LayerPanelEntry, LayerStructureEntry, Layout, WorkspacePanelLayout } from "/wrapper/pkg/graphite_wasm_wrapper";
+import type { EditorWrapper, DocumentInfo, JoinStage, LayerPanelEntry, LayerStructureEntry, Layout, WorkspacePanelLayout } from "/wrapper/pkg/graphite_wasm_wrapper";
 
 export type PortfolioStore = ReturnType<typeof createPortfolioStore>;
 
@@ -13,6 +13,7 @@ type PortfolioStoreState = {
 	unsaved: boolean;
 	documents: DocumentInfo[];
 	loadingDocuments: Set<bigint>;
+	joiningDocuments: Map<bigint, JoinStage>;
 	activeDocumentIndex: number;
 	requestedDocumentId: bigint | undefined;
 	panelLayout: WorkspacePanelLayout;
@@ -23,6 +24,7 @@ const initialState: PortfolioStoreState = {
 	unsaved: false,
 	documents: [],
 	loadingDocuments: new Set(),
+	joiningDocuments: new Map(),
 	activeDocumentIndex: 0,
 	requestedDocumentId: undefined,
 	panelLayout: {},
@@ -69,6 +71,13 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 			state.documents = data.openDocuments;
 			state.loadingDocuments = new Set(data.loadingDocuments);
 			if (state.documents.length === 0) state.activeDocumentIndex = 0;
+			return state;
+		});
+	});
+
+	subscriptions.subscribeFrontendMessage("UpdateJoiningDocuments", (data) => {
+		update((state) => {
+			state.joiningDocuments = new Map(data.joiningDocuments.map((joining) => [joining.document_id, joining.stage]));
 			return state;
 		});
 	});

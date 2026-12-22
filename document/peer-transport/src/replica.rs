@@ -1,6 +1,6 @@
 use crate::packet::{BlobRecord, Broadcast, BroadcastBody, CursorPosition, PacketError, PeerSeq, Role, SyncPacket, SyncPayload};
 use crate::target::{SyncTarget, TargetError};
-use crate::transport::{Transport, TransportEvent, TransportPeerId};
+use crate::transport::{Transfer, Transport, TransportEvent, TransportPeerId};
 use document_graph_storage::{Delta, HeadMove, HistoryMetadata, HotOp, HotOpId, PeerId, ResourceHash, Rev, UserId};
 use std::collections::{HashMap, HashSet};
 
@@ -263,6 +263,11 @@ impl Replica {
 
 	pub fn is_synced(&self) -> bool {
 		matches!(self.sync, SyncState::Synced)
+	}
+
+	/// The progress of the packets still arriving, such as the host's state while joining.
+	pub fn incoming_transfer(&self) -> Option<Transfer> {
+		self.transport.incoming_transfer()
 	}
 
 	/// The display name this peer announces with every hello and on change.
