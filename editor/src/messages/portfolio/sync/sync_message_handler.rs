@@ -16,8 +16,8 @@ use document_graph_storage::{HistoryMetadata, Subject, UserId, user_attr};
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{LoadResource, ResourceHash};
 use peer_transport::{
-	BUILD, CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transfer, Transport,
-	TransportEvent, TransportPeerId,
+	BUILD, CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, PeerBuild, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transfer,
+	Transport, TransportEvent, TransportPeerId,
 };
 use std::collections::HashSet;
 
@@ -69,7 +69,9 @@ pub struct SyncMessageHandler {
 	/// Documents that joined a session and are applying and rendering the host's state.
 	building: HashSet<DocumentId>,
 	/// The build of a refused peer in a session being joined, and when it was refused.
-	refused_build: HashMap<DocumentId, (Option<String>, f64)>,
+	refused_build: HashMap<DocumentId, (Option<PeerBuild>, f64)>,
+	/// Reloading to a newer build is offered only once.
+	update_offered: bool,
 	joining_documents: Vec<JoiningDocument>,
 	undecided_since: HashMap<DocumentId, f64>,
 	blocked_reason: HashMap<DocumentId, String>,
@@ -276,6 +278,17 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 					return;
 				}
 				self.host(document_id, gdd, preferences, environment.url, responses);
+			}
+			SyncMessage::ReloadToJoin { document_id } => {
+				let Some(token) = self.joined.remove(&document_id) else { return };
+				if let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) {
+					gdd.leave();
+				}
+				self.detach(document_id);
+				responses.add(PortfolioMessage::CloseDocument { document_id });
+				responses.add(FrontendMessage::TriggerReloadPage {
+					url: Some(session_link(environment.url, token)),
+				});
 			}
 			SyncMessage::JoinRendered { document_id } => {
 				self.building.remove(&document_id);
@@ -511,6 +524,9 @@ impl SyncMessageHandler {
 			if self.pending_joins.contains_key(document_id) {
 				return Some(JoinStage::Connecting);
 			}
+			if self.refused_build.get(document_id).is_some_and(|(build, _)| build.as_ref().is_some_and(PeerBuild::is_older)) {
+				return Some(JoinStage::AwaitingUpdate);
+			}
 
 			let joining = self.joined.contains_key(document_id) || self.local_guests.contains(document_id);
 			let gdd = document.storage().filter(|gdd| joining && gdd.role().is_some() && !gdd.is_synced())?;
@@ -573,8 +589,9 @@ impl SyncMessageHandler {
 					responses.add(PortfolioMessage::GuestJoinFailed { document_id });
 					return;
 				}
-				// A host of this build may still greet if only part of the room runs another
+				// A host of this build may still greet if only part of the room runs another, and an older one may update
 				if let Some((build, refused_at)) = self.refused_build.get(&document_id).cloned()
+					&& !build.as_ref().is_some_and(PeerBuild::is_older)
 					&& now_ms() - refused_at >= ROLE_GRACE_MS
 				{
 					gdd.leave();
@@ -583,7 +600,7 @@ impl SyncMessageHandler {
 					refresh_session_views(responses);
 					responses.add(DialogMessage::DisplayDialogError {
 						title: "The session runs another version of Graphite".into(),
-						description: incompatible_build_description(build.as_deref()),
+						description: incompatible_build_description(build.as_ref()),
 					});
 					return;
 				}
@@ -638,7 +655,15 @@ impl SyncMessageHandler {
 				}
 				Event::Redirected { token } => responses.add(SyncMessage::FollowRedirect { document_id, token }),
 				Event::Incompatible { build } => {
-					if self.joined.contains_key(&document_id) {
+					let joining = self.joined.contains_key(&document_id);
+					if build.as_ref().is_some_and(PeerBuild::is_newer) {
+						if !self.update_offered {
+							self.update_offered = true;
+							responses.add(DialogMessage::RequestUpdateAvailableDialog {
+								joining: joining.then_some(document_id),
+							});
+						}
+					} else if joining {
 						self.refused_build.entry(document_id).or_insert((build, now_ms()));
 					}
 				}
@@ -648,6 +673,7 @@ impl SyncMessageHandler {
 				}
 				// A new peer hasn't seen the pointer yet, even if it stayed put
 				Event::PeerJoined { .. } => {
+					self.refused_build.remove(&document_id);
 					self.last_cursor.remove(&document_id);
 					refresh_session_views(responses);
 				}
@@ -782,11 +808,11 @@ pub(crate) fn now_ms() -> f64 {
 	}
 }
 
-fn incompatible_build_description(build: Option<&str>) -> String {
-	let short = |build: &str| build.get(..8).unwrap_or(build).to_string();
-	let theirs = build.map(|build| format!("build {}", short(build))).unwrap_or_else(|| "an older build".into());
+fn incompatible_build_description(build: Option<&PeerBuild>) -> String {
+	let short = |hash: &str| hash.get(..8).unwrap_or(hash).to_string();
+	let theirs = build.map(|build| format!("build {}", short(&build.hash))).unwrap_or_else(|| "an older build".into());
 	format!(
-		"Everyone in a session needs the same version of Graphite. This window runs build {} and the session runs {theirs}. Reload the page that runs the older version, then join again.",
+		"For now, everyone in a live session needs the exact same version of Graphite. This window runs build {} and the session runs {theirs}. Reload the page that runs the older version, then join again.",
 		short(BUILD)
 	)
 }

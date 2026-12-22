@@ -39,6 +39,8 @@ pub enum JoinStage {
 		total: u32,
 	},
 	Building,
+	/// The session runs an older build and was offered to reload.
+	AwaitingUpdate,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]

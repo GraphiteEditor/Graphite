@@ -1,6 +1,6 @@
 use crate::packet::{BlobRecord, Broadcast, BroadcastBody, CursorPosition, PacketError, PeerSeq, Role, SyncPacket, SyncPayload};
 use crate::target::{SyncTarget, TargetError};
-use crate::transport::{Transfer, Transport, TransportEvent, TransportPeerId};
+use crate::transport::{PeerBuild, Transfer, Transport, TransportEvent, TransportPeerId};
 use document_graph_storage::{Delta, HeadMove, HistoryMetadata, HotOp, HotOpId, PeerId, ResourceHash, Rev, UserId};
 use std::collections::{HashMap, HashSet};
 
@@ -42,7 +42,7 @@ pub enum Event {
 	},
 	/// See [`TransportEvent::Incompatible`].
 	Incompatible {
-		build: Option<String>,
+		build: Option<PeerBuild>,
 	},
 }
 

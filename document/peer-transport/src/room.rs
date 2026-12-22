@@ -1,7 +1,8 @@
-use crate::BUILD;
 use crate::incoming::{ArrivalSource, Incoming};
 use crate::packet::{MAX_PACKET_BYTES, PacketError, SyncPacket};
+use crate::transport::PeerBuild;
 use crate::transport::{Transfer, Transport, TransportEvent, TransportPeerId};
+use crate::{BUILD, BUILD_COMMITTED_AT};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
@@ -21,21 +22,24 @@ const FRAME_FINAL: u8 = 1;
 const FRAME_MORE: u8 = 0;
 /// Opens a packet of several frames, followed by its total length.
 const FRAME_START: u8 = 2;
-/// The first frame on every link, followed by the sender's [`BUILD`]. Its layout must never change.
+/// The first frame on every link, followed by [`BUILD_COMMITTED_AT`] as a little endian `u64` and [`BUILD`]. Its
+/// layout must never change.
 const FRAME_BUILD: u8 = 3;
 const DEFLATE_FROM_BYTES: usize = CHUNK_BYTES;
 const PACKET_RAW: u8 = 0;
 const PACKET_DEFLATED: u8 = 1;
 
 fn build_frame() -> Packet {
-	[&[FRAME_BUILD], BUILD.as_bytes()].concat().into()
+	[&[FRAME_BUILD], BUILD_COMMITTED_AT.to_le_bytes().as_slice(), BUILD.as_bytes()].concat().into()
 }
 
-fn announced_build(frame: &[u8]) -> Option<String> {
-	match frame.split_first() {
-		Some((&FRAME_BUILD, build)) => String::from_utf8(build.to_vec()).ok(),
-		_ => None,
-	}
+fn announced_build(frame: &[u8]) -> Option<PeerBuild> {
+	let (&FRAME_BUILD, build) = frame.split_first()? else { return None };
+	let (committed_at, hash) = build.split_first_chunk()?;
+	Some(PeerBuild {
+		hash: String::from_utf8(hash.to_vec()).ok()?,
+		committed_at: u64::from_le_bytes(*committed_at),
+	})
 }
 
 /// Prefix the packet with its encoding, deflating it if it spans several frames.
@@ -239,7 +243,7 @@ impl Room {
 	/// Accepts the peer if its first frame names this build.
 	fn greet(&mut self, peer: TransportPeerId, frame: &[u8]) -> Option<TransportEvent> {
 		let build = announced_build(frame);
-		if build.as_deref() == Some(BUILD) {
+		if build.as_ref().is_some_and(|build| build.hash == BUILD) {
 			self.compatible.insert(peer);
 			return Some(TransportEvent::PeerConnected(peer));
 		}
@@ -374,8 +378,16 @@ mod tests {
 
 	#[test]
 	fn the_build_frame_names_this_build() {
-		assert_eq!(announced_build(&build_frame()).as_deref(), Some(BUILD));
-		assert_eq!(announced_build(&[FRAME_BUILD, b'a', b'b']).as_deref(), Some("ab"));
+		let this_build = PeerBuild {
+			hash: BUILD.into(),
+			committed_at: BUILD_COMMITTED_AT,
+		};
+		assert_eq!(announced_build(&build_frame()), Some(this_build));
+
+		let frame = [&[FRAME_BUILD], 7_u64.to_le_bytes().as_slice(), b"ab"].concat();
+		let other_build = PeerBuild { hash: "ab".into(), committed_at: 7 };
+		assert_eq!(announced_build(&frame), Some(other_build));
+
 		assert_eq!(announced_build(&frames(b"hello")[0]), None, "a build that never sent a build frame names none");
 	}
 

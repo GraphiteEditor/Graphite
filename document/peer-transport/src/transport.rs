@@ -1,3 +1,4 @@
+use crate::BUILD_COMMITTED_AT;
 use crate::packet::{PacketError, SyncPacket};
 
 pub use matchbox_socket::PeerId as TransportPeerId;
@@ -8,7 +9,25 @@ pub enum TransportEvent {
 	Packet(TransportPeerId, SyncPacket),
 	Malformed(TransportPeerId, PacketError),
 	/// A peer of another build was refused, with its build if it named one.
-	Incompatible(TransportPeerId, Option<String>),
+	Incompatible(TransportPeerId, Option<PeerBuild>),
+}
+
+/// The build another peer named in its handshake.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerBuild {
+	pub hash: String,
+	/// In Unix seconds.
+	pub committed_at: u64,
+}
+
+impl PeerBuild {
+	pub fn is_newer(&self) -> bool {
+		self.committed_at > BUILD_COMMITTED_AT
+	}
+
+	pub fn is_older(&self) -> bool {
+		self.committed_at < BUILD_COMMITTED_AT
+	}
 }
 
 /// How many bytes of the packets still arriving are here.
