@@ -5178,6 +5178,7 @@ dependencies = [
  "core-types",
  "document-graph-storage",
  "env_logger",
+ "flate2",
  "futures",
  "log",
  "matchbox_socket",

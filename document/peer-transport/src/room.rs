@@ -1,10 +1,15 @@
 use crate::incoming::{ArrivalSource, Incoming};
 use crate::packet::{MAX_PACKET_BYTES, PacketError, SyncPacket};
 use crate::transport::{Transport, TransportEvent, TransportPeerId};
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
 use matchbox_socket::{MessageLoopFuture, Packet, PeerState, WebRtcSocket};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -13,6 +18,38 @@ const CHANNEL: usize = 0;
 const CHUNK_BYTES: usize = 16 * 1024 - 1;
 const FRAME_FINAL: u8 = 1;
 const FRAME_MORE: u8 = 0;
+/// Packets that fit in one frame are sent as they are, since deflating them saves no frame.
+const DEFLATE_FROM_BYTES: usize = CHUNK_BYTES;
+const PACKET_RAW: u8 = 0;
+const PACKET_DEFLATED: u8 = 1;
+
+/// Prefix the packet with its encoding, deflating it if it spans several frames.
+fn compress(bytes: &[u8]) -> Result<Vec<u8>, PacketError> {
+	if bytes.len() < DEFLATE_FROM_BYTES {
+		return Ok([&[PACKET_RAW], bytes].concat());
+	}
+
+	let mut encoder = DeflateEncoder::new(vec![PACKET_DEFLATED], Compression::default());
+	encoder.write_all(bytes)?;
+	Ok(encoder.finish()?)
+}
+
+fn inflate(bytes: &[u8]) -> Result<Cow<'_, [u8]>, PacketError> {
+	match bytes.split_first() {
+		Some((&PACKET_RAW, body)) => Ok(Cow::Borrowed(body)),
+		Some((&PACKET_DEFLATED, body)) => {
+			let mut inflated = Vec::new();
+			// One byte past the limit tells an oversized packet apart from one that just fits
+			DeflateDecoder::new(body).take(MAX_PACKET_BYTES as u64 + 1).read_to_end(&mut inflated)?;
+			if inflated.len() > MAX_PACKET_BYTES {
+				return Err(PacketError::TooLarge(inflated.len()));
+			}
+			Ok(Cow::Owned(inflated))
+		}
+		Some((&encoding, _)) => Err(PacketError::UnknownEncoding(encoding)),
+		None => Err(PacketError::Empty),
+	}
+}
 
 /// Split a packet into `[flag][bytes]` chunks, the last carrying [`FRAME_FINAL`] so no length prefix is needed.
 fn frames(bytes: &[u8]) -> Vec<Packet> {
@@ -174,13 +211,13 @@ impl Transport for Room {
 		if self.dropped.contains(&to) {
 			return Ok(());
 		}
-		let bytes = packet.encode()?;
+		let bytes = compress(&packet.encode()?)?;
 		self.send_chunks(&bytes, &[to]);
 		Ok(())
 	}
 
 	fn broadcast_except(&mut self, excluded: Option<TransportPeerId>, packet: &SyncPacket) -> Result<(), PacketError> {
-		let bytes = packet.encode()?;
+		let bytes = compress(&packet.encode()?)?;
 		let peers: Vec<_> = self.socket.connected_peers().filter(|&peer| Some(peer) != excluded && !self.dropped.contains(&peer)).collect();
 		self.send_chunks(&bytes, &peers);
 		Ok(())
@@ -218,7 +255,7 @@ impl Transport for Room {
 				}
 			};
 
-			events.push(match SyncPacket::decode(&bytes) {
+			events.push(match inflate(&bytes).and_then(|bytes| SyncPacket::decode(&bytes)) {
 				Ok(packet) => TransportEvent::Packet(peer, packet),
 				Err(error) => TransportEvent::Malformed(peer, error),
 			});
@@ -263,6 +300,31 @@ mod tests {
 		let mut incoming = Reassembler::default();
 
 		frames(bytes).into_iter().filter_map(|frame| incoming.accept(peer(1), &frame).unwrap()).collect()
+	}
+
+	#[test]
+	fn a_packet_spanning_several_frames_is_deflated() {
+		let bytes: Vec<u8> = (0..CHUNK_BYTES * 8).map(|index| (index % 7) as u8).collect();
+		let compressed = compress(&bytes).unwrap();
+
+		assert_eq!(compressed[0], PACKET_DEFLATED);
+		assert!(frames(&compressed).len() < frames(&bytes).len(), "deflating saved no frame");
+		assert_eq!(inflate(&compressed).unwrap(), bytes.as_slice());
+	}
+
+	#[test]
+	fn a_packet_within_one_frame_is_sent_raw() {
+		let bytes = b"hello".to_vec();
+		let compressed = compress(&bytes).unwrap();
+
+		assert_eq!(compressed[0], PACKET_RAW);
+		assert_eq!(inflate(&compressed).unwrap(), bytes.as_slice());
+	}
+
+	#[test]
+	fn a_packet_with_an_unknown_encoding_is_rejected() {
+		assert!(matches!(inflate(&[7, 1, 2]), Err(PacketError::UnknownEncoding(7))));
+		assert!(matches!(inflate(&[]), Err(PacketError::Empty)));
 	}
 
 	#[test]
