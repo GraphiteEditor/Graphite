@@ -86,7 +86,7 @@ impl ToolMetadata for GradientTool {
 
 impl ToolEditTarget for GradientTool {
 	fn edit_target(&self) -> EditTarget {
-		EditTarget::FirstApplicable(vec![EditTarget::proto_node(graphene_std::math_nodes::gradient_value::IDENTIFIER, Insertion::Never), EditTarget::fill()])
+		EditTarget::FirstApplicable(vec![EditTarget::proto_node(graphene_std::math_nodes::gradient::IDENTIFIER, Insertion::Never), EditTarget::fill()])
 	}
 }
 
@@ -882,7 +882,7 @@ impl SelectedGradient {
 
 	/// What dragging this moves that could be snapped to. A layer drawing only its gradient has the gradient's line or circle as its geometry, which moves with either end.
 	fn moving(&self, document: &DocumentMessageHandler) -> Moving {
-		let gradient_value = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_value::IDENTIFIER);
+		let gradient_value = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient::IDENTIFIER);
 		let moves_an_end = matches!(self.dragging, GradientDragTarget::Start | GradientDragTarget::End | GradientDragTarget::New);
 		let layer = self
 			.layer
@@ -2363,7 +2363,7 @@ mod test_gradient {
 		let document = editor.active_document();
 		let layer = document.metadata().all_layers().next().unwrap();
 
-		let gradient_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_value::IDENTIFIER)).await;
+		let gradient_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient::IDENTIFIER)).await;
 
 		editor
 			.handle_message(NodeGraphMessage::CreateWire {
@@ -2400,7 +2400,7 @@ mod test_gradient {
 	async fn gradient_value_node_defaults_to_black_to_white() {
 		let mut editor = EditorTestUtils::create();
 		editor.new_document().await;
-		let node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_value::IDENTIFIER)).await;
+		let node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient::IDENTIFIER)).await;
 
 		let document = editor.active_document();
 		let stops = document
@@ -2408,7 +2408,7 @@ mod test_gradient {
 			.document_network()
 			.nodes
 			.get(&node_id)
-			.and_then(|node| node.input(graphene_std::math_nodes::gradient_value::GradientInput))
+			.and_then(|node| node.input(graphene_std::math_nodes::gradient::GradientInput))
 			.and_then(|input| input.as_value())
 			.cloned();
 		let Some(TaggedValue::GradientRamp(ramp)) = stops else {
@@ -2427,7 +2427,7 @@ mod test_gradient {
 		let layer = document.metadata().all_layers().next().unwrap();
 		let fill_node_id = get_fill_node_id_with_direct_fill_input(layer, &document.network_interface).expect("Fill node should exist");
 
-		let gradient_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_value::IDENTIFIER)).await;
+		let gradient_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient::IDENTIFIER)).await;
 
 		editor
 			.handle_message(NodeGraphMessage::CreateWire {
@@ -3175,7 +3175,7 @@ mod test_gradient {
 		editor
 			.handle_message(NodeGraphMessage::SetInputValue {
 				node_id: gradient_value_id,
-				input_index: graphene_std::math_nodes::gradient_value::GradientInput::INDEX,
+				input_index: graphene_std::math_nodes::gradient::GradientInput::INDEX,
 				value: TaggedValue::GradientRamp(GradientRamp {
 					gradient_spread: GradientSpread::Repeat,
 					..GradientRamp::from(&gradient.stops)
@@ -3399,8 +3399,8 @@ mod test_gradient {
 				.expect("Fill node should exist")
 		};
 
-		// Feed a 'Gradient Value' node into the Fill node's secondary (fill) input.
-		let gradient_value_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_value::IDENTIFIER)).await;
+		// Feed a 'Gradient' node into the Fill node's secondary (fill) input.
+		let gradient_value_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient::IDENTIFIER)).await;
 		editor
 			.handle_message(NodeGraphMessage::CreateWire {
 				output_connector: OutputConnector::primary_output(gradient_value_id),
@@ -3435,7 +3435,7 @@ mod test_gradient {
 				y: 6,
 			})
 			.await;
-		let feeder_position = editor.active_document_mut().network_interface.position(&gradient_value_id, &[]).expect("Gradient Value position");
+		let feeder_position = editor.active_document_mut().network_interface.position(&gradient_value_id, &[]).expect("Gradient node position");
 
 		// Set the gradient form through the tool, which splices a 'Gradient Curvature' node onto the Fill's fill input wire.
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
@@ -3459,7 +3459,7 @@ mod test_gradient {
 		};
 
 		let form_position = editor.active_document_mut().network_interface.position(&form_node_id, &[]).expect("Gradient Curvature position");
-		let feeder_position_after = editor.active_document_mut().network_interface.position(&gradient_value_id, &[]).expect("Gradient Value position after");
+		let feeder_position_after = editor.active_document_mut().network_interface.position(&gradient_value_id, &[]).expect("Gradient node position after");
 
 		assert_eq!(form_position, feeder_position, "the inserted node should occupy the feeder's former slot, not the graph origin");
 		assert_eq!(
@@ -3486,7 +3486,7 @@ mod test_gradient {
 		let layer = editor.active_document().metadata().all_layers().next().unwrap();
 		editor.handle_message(NodeGraphMessage::SelectedNodesSet { nodes: vec![layer.to_node()] }).await;
 
-		// A gradient dragged across a blank layer paints its whole expanse via a 'Gradient Value' chain
+		// A gradient dragged across a blank layer paints its whole expanse via a 'Gradient' chain
 		editor.drag_tool(ToolType::Gradient, 0., 0., 100., 0., ModifierKeys::empty()).await;
 		assert!(get_upstream_gradient_value_node_id(layer, &editor.active_document().network_interface).is_some());
 
@@ -3541,7 +3541,7 @@ mod test_gradient {
 		// Wire Gradient Positions and Gradient Midpoints nodes into the chain like a user would
 		let gradient_value_id = {
 			let document = editor.active_document();
-			get_upstream_gradient_value_node_id(layer, &document.network_interface).expect("Gradient Value node should exist")
+			get_upstream_gradient_value_node_id(layer, &document.network_interface).expect("Gradient node should exist")
 		};
 		let positions_node_id = editor
 			.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_positions::IDENTIFIER))
@@ -3584,7 +3584,7 @@ mod test_gradient {
 		assert!(!stops.has_position_attribute(), "the empty setter value should clear the attribute");
 
 		// A wired setter input is procedural authorship, which the update must leave untouched rather than bake over
-		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER)).await;
+		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number::IDENTIFIER)).await;
 		editor
 			.handle_message(NodeGraphMessage::CreateWire {
 				output_connector: OutputConnector::primary_output(number_node_id),
@@ -3747,7 +3747,7 @@ mod test_gradient {
 		);
 
 		// A curvature fed by a wire is procedural authorship, which neither a drag nor a form's write may replace with a value
-		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER)).await;
+		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number::IDENTIFIER)).await;
 		editor
 			.handle_message(NodeGraphMessage::CreateWire {
 				output_connector: OutputConnector::primary_output(number_node_id),
@@ -3814,7 +3814,7 @@ mod test_gradient {
 		);
 
 		// A curvature fed by a wire is procedural authorship, which neither a drag nor a form's write may replace with a value
-		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER)).await;
+		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number::IDENTIFIER)).await;
 		editor
 			.handle_message(NodeGraphMessage::CreateWire {
 				output_connector: OutputConnector::primary_output(number_node_id),
@@ -3928,7 +3928,7 @@ mod test_gradient {
 		editor.new_document().await;
 		let (layer, curvature_node_id) = radial_gradient_list_layer(&mut editor).await;
 
-		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number_value::IDENTIFIER)).await;
+		let number_node_id = editor.create_node_by_name(DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::number::IDENTIFIER)).await;
 		editor
 			.handle_message(NodeGraphMessage::CreateWire {
 				output_connector: OutputConnector::primary_output(number_node_id),

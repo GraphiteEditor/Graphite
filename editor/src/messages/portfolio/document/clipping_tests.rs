@@ -9,7 +9,7 @@ use graphene_std::application_io::Texture;
 use graphene_std::blending_nodes::effects::{blur, drop_shadow};
 use graphene_std::graphic::{IntoGraphicList, extend};
 use graphene_std::list::{Item, List};
-use graphene_std::math_nodes::{color_value, gradient_value};
+use graphene_std::math_nodes::{color, gradient};
 use graphene_std::raster_nodes::std_nodes::noise_pattern;
 use graphene_std::renderer::{Render, RenderParams, RenderSvgSegmentList, SvgRender};
 use graphene_std::vector::style::RenderMode;
@@ -167,8 +167,8 @@ async fn add_clipped_endless_layer(editor: &mut EditorTestUtils, endless: Endles
 	editor.handle_message(DocumentMessage::CreateEmptyFolder).await;
 	let layer = editor.get_selected_layer().await.expect("the new layer is selected");
 	let node = match endless {
-		Endless::Color => color_value::IDENTIFIER,
-		Endless::Gradient => gradient_value::IDENTIFIER,
+		Endless::Color => color::IDENTIFIER,
+		Endless::Gradient => gradient::IDENTIFIER,
 		Endless::NoisePattern => noise_pattern::IDENTIFIER,
 	};
 	let node_type = DefinitionIdentifier::ProtoNode(node);

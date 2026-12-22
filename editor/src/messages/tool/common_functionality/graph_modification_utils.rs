@@ -321,9 +321,9 @@ fn get_upstream_paint_value_node_id(layer: LayerNodeIdentifier, network_interfac
 		.find(|node_id| network_interface.reference(node_id, &[]).as_ref() == Some(&reference))
 }
 
-/// Try to find a 'Gradient Value' node that is connected to a 'Fill' node, or to a layer directly.
+/// Try to find a 'Gradient' node that is connected to a 'Fill' node, or to a layer directly.
 pub fn get_upstream_gradient_value_node_id(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<NodeId> {
-	get_upstream_paint_value_node_id(layer, network_interface, graphene_std::math_nodes::gradient_value::IDENTIFIER)
+	get_upstream_paint_value_node_id(layer, network_interface, graphene_std::math_nodes::gradient::IDENTIFIER)
 }
 
 /// A whole-expanse paint to clear off a 'Merge' layer so a paint tool can start its own chain there.
@@ -344,7 +344,7 @@ pub fn replaceable_paint_chain(layer: LayerNodeIdentifier, network_interface: &N
 	}
 
 	// A generator discards its primary input, so the chain ends at whichever one is reached
-	let generators = [graphene_std::math_nodes::color_value::IDENTIFIER, graphene_std::math_nodes::gradient_value::IDENTIFIER];
+	let generators = [graphene_std::math_nodes::color::IDENTIFIER, graphene_std::math_nodes::gradient::IDENTIFIER];
 	let setters = [
 		graphene_std::math_nodes::gradient_curvature::IDENTIFIER,
 		graphene_std::math_nodes::gradient_spread::IDENTIFIER,
@@ -399,9 +399,9 @@ pub fn replaceable_paint_chain(layer: LayerNodeIdentifier, network_interface: &N
 	Some(ReplaceablePaintChain { attachment_input, nodes })
 }
 
-/// Try to find a 'Color Value' node that is connected to a 'Fill' node, or to a layer directly.
+/// Try to find a 'Color' node that is connected to a 'Fill' node, or to a layer directly.
 pub fn get_upstream_color_value_node_id(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<NodeId> {
-	get_upstream_paint_value_node_id(layer, network_interface, graphene_std::math_nodes::color_value::IDENTIFIER)
+	get_upstream_paint_value_node_id(layer, network_interface, graphene_std::math_nodes::color::IDENTIFIER)
 }
 
 /// Get the node connected to Fill's fill input, if any.
@@ -414,16 +414,16 @@ pub fn get_fill_input_node_id(layer: LayerNodeIdentifier, network_interface: &No
 	Some(*node_id)
 }
 
-/// The ramp held by the 'Gradient Value' node feeding a layer's chain, which carries the whole-ramp settings.
+/// The ramp held by the 'Gradient' node feeding a layer's chain, which carries the whole-ramp settings.
 fn get_chain_source_gradient_ramp(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<&GradientRamp> {
 	let gradient_value_node = network_interface.document_network().nodes.get(&get_upstream_gradient_value_node_id(layer, network_interface)?)?;
-	let TaggedValue::GradientRamp(ramp) = gradient_value_node.input(graphene_std::math_nodes::gradient_value::GradientInput)?.as_value()? else {
+	let TaggedValue::GradientRamp(ramp) = gradient_value_node.input(graphene_std::math_nodes::gradient::GradientInput)?.as_value()? else {
 		return None;
 	};
 	Some(ramp)
 }
 
-/// The whole-ramp settings baked into the 'Gradient Value' node feeding a layer's chain.
+/// The whole-ramp settings baked into the 'Gradient' node feeding a layer's chain.
 pub fn get_chain_source_gradient_settings(layer: LayerNodeIdentifier, network_interface: &NodeNetworkInterface) -> Option<GradientSettings> {
 	Some(get_chain_source_gradient_ramp(layer, network_interface)?.into())
 }
@@ -453,7 +453,7 @@ pub fn get_gradient_stops(layer: LayerNodeIdentifier, network_interface: &NodeNe
 	}
 
 	let gradient_value_node = network_interface.document_network().nodes.get(&get_upstream_gradient_value_node_id(layer, network_interface)?)?;
-	let TaggedValue::GradientRamp(ramp) = gradient_value_node.input(graphene_std::math_nodes::gradient_value::GradientInput)?.as_value()? else {
+	let TaggedValue::GradientRamp(ramp) = gradient_value_node.input(graphene_std::math_nodes::gradient::GradientInput)?.as_value()? else {
 		return None;
 	};
 	let mut stops = Gradient::from(ramp);
@@ -502,7 +502,7 @@ pub fn gradient_to_viewport_transform(layer: LayerNodeIdentifier, network_interf
 	use crate::messages::portfolio::document::node_graph::document_node_definitions::DefinitionIdentifier;
 
 	let metadata = network_interface.document_metadata();
-	let is_gradient_list = is_layer_fed_by_node_of_name(layer, network_interface, &DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient_value::IDENTIFIER));
+	let is_gradient_list = is_layer_fed_by_node_of_name(layer, network_interface, &DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::gradient::IDENTIFIER));
 	if is_gradient_list {
 		return metadata
 			.upstream_footprints

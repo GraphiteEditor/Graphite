@@ -4078,8 +4078,8 @@ fn bevel_algorithm(vector: &mut Vector, paths: &mut List<Path>, transform: DAffi
 }
 
 /// Cuts off the corners of vector paths with straight edges, replacing each anchor where two segments meet with a pair of anchors joined by a flat chamfer.
-#[node_macro::node(category("Vector: Path"), keywords("Chamfer", "Cut Corners", "Bevel Corners"), icon("NodeBevel"), path(core_types::vector))]
-fn bevel<V: MapVectorItems + Send + Sync + 'static>(
+#[node_macro::node(category("Vector: Path"), keywords("Chamfer", "Cut Corners"), icon("NodeBevel"), path(core_types::vector), version(2))]
+fn bevel_corners<V: MapVectorItems + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The vector paths whose corners are cut flat.
 	#[implementations(Graphic, Vector)]
@@ -5153,7 +5153,7 @@ mod test {
 	#[test]
 	fn bevel_rect() {
 		let source = Rect::new(0., 0., 100., 100.).to_path(DEFAULT_ACCURACY);
-		let beveled = super::bevel(Footprint::default(), vector_item_from_bezpath(source), Item::new_from_element(2_f64.sqrt() * 10.));
+		let beveled = super::bevel_corners(Footprint::default(), vector_item_from_bezpath(source), Item::new_from_element(2_f64.sqrt() * 10.));
 		let paths = item_paths(&beveled);
 		let beveled = beveled.element();
 
@@ -5182,7 +5182,7 @@ mod test {
 		source.line_to(Point::ZERO);
 		source.push(curve.as_path_el());
 
-		let beveled = super::bevel((), vector_item_from_bezpath(source), Item::new_from_element(2_f64.sqrt() * 10.));
+		let beveled = super::bevel_corners((), vector_item_from_bezpath(source), Item::new_from_element(2_f64.sqrt() * 10.));
 		let paths = item_paths(&beveled);
 		let beveled = beveled.element();
 
@@ -5210,7 +5210,7 @@ mod test {
 		let transform = DAffine2::from_scale_angle_translation(DVec2::splat(10.), 1., DVec2::new(99., 77.));
 		let vector_item = Vector::item_from_bezpath(&source).with_attribute(ATTR_TRANSFORM, transform);
 
-		let beveled = super::bevel((), vector_item, Item::new_from_element(2_f64.sqrt() * 100.));
+		let beveled = super::bevel_corners((), vector_item, Item::new_from_element(2_f64.sqrt() * 100.));
 		let paths = item_paths(&beveled);
 		let beveled = beveled.element();
 
@@ -5234,7 +5234,7 @@ mod test {
 		source.line_to(Point::new(100., 100.));
 		source.line_to(Point::new(0., 100.));
 
-		let beveled = super::bevel(Footprint::default(), vector_item_from_bezpath(source), Item::new_from_element(999.));
+		let beveled = super::bevel_corners(Footprint::default(), vector_item_from_bezpath(source), Item::new_from_element(999.));
 		let paths = item_paths(&beveled);
 		let beveled = beveled.element();
 
@@ -5259,7 +5259,7 @@ mod test {
 
 		let subpath = BezPath::from_path_segments([line, point, curve].into_iter());
 
-		let beveled_item = super::bevel(Footprint::default(), vector_item_from_bezpath(subpath), Item::new_from_element(5.));
+		let beveled_item = super::bevel_corners(Footprint::default(), vector_item_from_bezpath(subpath), Item::new_from_element(5.));
 		let paths = item_paths(&beveled_item);
 		let beveled = beveled_item.element();
 
@@ -5500,7 +5500,7 @@ mod test {
 		assert_eq!(super::offset_path((), collapsed.clone(), item(5.), item(StrokeJoin::Miter), item(4.)).unwrap(), collapsed);
 		assert_eq!(super::simplify((), collapsed.clone(), item(5.)), collapsed);
 		assert_eq!(super::decimate((), collapsed.clone(), item(5.)), collapsed);
-		assert_eq!(super::bevel((), collapsed.clone(), item(10.)), collapsed);
+		assert_eq!(super::bevel_corners((), collapsed.clone(), item(10.)), collapsed);
 	}
 
 	// Kurbo drops a subpath that simplifies down to nothing, so one without length passes through
@@ -5715,7 +5715,7 @@ mod test {
 		push_path(&mut paths, CurveType::Linear, [0, 1, 2, 3, 1], []);
 		push_path(&mut paths, CurveType::Linear, [4, 5, 6], []);
 
-		let beveled = super::bevel((), Item::new_from_element(vector).with_attribute(ATTR_PATHS, paths), item(10.));
+		let beveled = super::bevel_corners((), Item::new_from_element(vector).with_attribute(ATTR_PATHS, paths), item(10.));
 		assert!(beveled.element().segment_iter(item_paths(&beveled)).count() > 6);
 	}
 

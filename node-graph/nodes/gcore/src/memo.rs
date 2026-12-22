@@ -10,8 +10,8 @@ use std::sync::Mutex;
 /// Helps speed up repeated renders in a computationally-heavy part of the node graph.
 ///
 /// Stores the last evaluated data that flowed through this node and immediately returns that data on subsequent renders if the context has not changed.
-#[node_macro::node(category("Routing"), keywords("Cache", "Bake"), icon("NodeMemoize"), path(graphene_core::memo), skip_impl, forwards_input)]
-fn memoize<I: CacheHash + Clone + Send, T: Clone + WasmNotSend>(
+#[node_macro::node(category("Routing"), keywords("Memoize", "Bake"), icon("NodeMemoize"), path(graphene_core::memo), skip_impl, forwards_input, version(2))]
+fn cache<I: CacheHash + Clone + Send, T: Clone + WasmNotSend>(
 	input: I,
 	/// The expensive upstream computation to cache. Only its latest result with a usable value is kept, so it recomputes whenever the context changes, such as each frame of an animation it depends on.
 	content: impl Node<I, Output = T>,
@@ -40,23 +40,23 @@ fn memoize<I: CacheHash + Clone + Send, T: Clone + WasmNotSend>(
 	state
 }
 
-/// Registers the Memoize implementation for `T`, as `#[derive(node_macro::Destructure)]` does for each multi-output node struct.
-pub fn register_memoize<T: Clone + Send + Sync + StaticType<Static: Sized> + 'static>() {
-	let memoize_constructor: NodeConstructor = |mut arguments| {
-		let node = MemoizeNode::new(DowncastBothNode::<Context, T>::new(arguments.pop().expect("Not enough arguments provided to construct node")));
+/// Registers the Cache implementation for `T`, as `#[derive(node_macro::Destructure)]` does for each multi-output node struct.
+pub fn register_cache<T: Clone + Send + Sync + StaticType<Static: Sized> + 'static>() {
+	let cache_constructor: NodeConstructor = |mut arguments| {
+		let node = CacheNode::new(DowncastBothNode::<Context, T>::new(arguments.pop().expect("Not enough arguments provided to construct node")));
 		let any: DynAnyNode<Context, _, _> = DynAnyNode::new(node);
 		Box::new(any) as TypeErasedBox
 	};
 
-	let memoize_types: NodeIOTypes = {
-		let node = MemoizeNode::new(PanicNode::<Context, T>::new());
+	let cache_types: NodeIOTypes = {
+		let node = CacheNode::new(PanicNode::<Context, T>::new());
 		let mut node_io = NodeIO::<Context>::to_node_io(&node, vec![fn_type!(Context, T)]);
 		node_io.call_argument = concrete!(<Context as StaticType>::Static);
 		node_io
 	};
 
 	let mut registry = NODE_REGISTRY.lock().unwrap();
-	registry.entry(memoize::IDENTIFIER).or_default().push((memoize_constructor, memoize_types));
+	registry.entry(cache::IDENTIFIER).or_default().push((cache_constructor, cache_types));
 }
 
 #[cfg(test)]
@@ -76,7 +76,7 @@ mod tests {
 
 	#[test]
 	fn an_error_records_the_index_of_the_memoized_input() {
-		let Poll::Error(error) = MemoizeNode::new(Fail).eval(&()) else { unreachable!() };
+		let Poll::Error(error) = CacheNode::new(Fail).eval(&()) else { unreachable!() };
 		assert_eq!(error.trace(), [0]);
 	}
 
@@ -93,7 +93,7 @@ mod tests {
 	#[test]
 	fn a_fallback_is_memoized_with_its_error() {
 		let evaluations = Arc::new(AtomicU32::new(0));
-		let memo = MemoizeNode::new(StandIn(evaluations.clone()));
+		let memo = CacheNode::new(StandIn(evaluations.clone()));
 
 		let first = memo.eval(&());
 		assert!(matches!(first, Poll::Fallback(_)));
@@ -104,7 +104,7 @@ mod tests {
 	#[test]
 	fn a_reset_evaluates_the_memoized_input_again() {
 		let evaluations = Arc::new(AtomicU32::new(0));
-		let memo = MemoizeNode::new(StandIn(evaluations.clone()));
+		let memo = CacheNode::new(StandIn(evaluations.clone()));
 
 		memo.eval(&());
 		memo.reset();

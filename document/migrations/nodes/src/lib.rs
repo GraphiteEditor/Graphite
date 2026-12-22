@@ -8,5 +8,6 @@ mod graphene_std;
 mod graphic_nodes;
 mod math_nodes;
 mod raster_nodes;
+mod text_nodes;
 mod vector_nodes;
 mod vectorize_nodes;

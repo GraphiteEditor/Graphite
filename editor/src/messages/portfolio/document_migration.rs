@@ -46,6 +46,8 @@ const TEXT_REPLACEMENTS: &[(&str, &str)] = &[
 		"\"implementation\":\"Extract\"",
 		"\"implementation\":{\"ProtoNode\":{\"name\":\"graphene_core::ops::PassthroughNode\"}}",
 	),
+	// Replaced in the text so a saved copy of the Merge network, which holds this node, still matches the shipped one that layers share
+	("graphic_nodes::graphic::IntoGroupNode", "graphic_nodes::graphic::GroupNode"),
 ];
 
 pub struct NodeReplacement<'a> {
@@ -54,10 +56,10 @@ pub struct NodeReplacement<'a> {
 }
 
 /// Every name the Merge layer network's two type-coercion nodes have gone by, which is every alias of the node they both converged on.
-fn into_group_aliases() -> impl Iterator<Item = &'static &'static str> {
+fn group_aliases() -> impl Iterator<Item = &'static &'static str> {
 	NODE_REPLACEMENTS
 		.iter()
-		.filter(|replacement| replacement.node == graphene_std::graphic::into_group::IDENTIFIER)
+		.filter(|replacement| replacement.node == graphene_std::graphic::group::IDENTIFIER)
 		.flat_map(|replacement| replacement.aliases)
 }
 
@@ -155,8 +157,8 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		],
 	},
 	NodeReplacement {
-		node: graphene_std::memo::memoize::IDENTIFIER,
-		aliases: &["graphene_core::memo::MemoNode", "graphene_core::memo::ImpureMemoNode"],
+		node: graphene_std::memo::cache::IDENTIFIER,
+		aliases: &["graphene_core::memo::MemoizeNode", "graphene_core::memo::MemoNode", "graphene_core::memo::ImpureMemoNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::animation::real_time::IDENTIFIER,
@@ -191,8 +193,9 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["graphene_core::graphic::graphic::ExtendNode", "graphene_core::graphic::ExtendNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::graphic::flatten_graphic::IDENTIFIER,
+		node: graphene_std::graphic::ungroup::IDENTIFIER,
 		aliases: &[
+			"graphic_nodes::graphic::FlattenGraphicNode",
 			"graphene_core::graphic::FlattenGraphicNode",
 			"graphene_core::graphic_element::FlattenGroupNode",
 			"graphene_core::graphic_types::FlattenGroupNode",
@@ -238,7 +241,7 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		],
 	},
 	NodeReplacement {
-		node: graphene_std::graphic::into_group::IDENTIFIER,
+		node: graphene_std::graphic::group::IDENTIFIER,
 		aliases: &[
 			// Converted from "To Element", then "Wrap Graphic"
 			"graphene_core::ToGraphicElementNode",
@@ -273,8 +276,8 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["graphene_math_nodes::AddNode", "graphene_core::ops::AddNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::math_nodes::bool_value::IDENTIFIER,
-		aliases: &["graphene_math_nodes::BoolValueNode", "graphene_core::ops::BoolValueNode"],
+		node: graphene_std::math_nodes::bool::IDENTIFIER,
+		aliases: &["math_nodes::BoolValueNode", "graphene_math_nodes::BoolValueNode", "graphene_core::ops::BoolValueNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::math_nodes::ceiling::IDENTIFIER,
@@ -285,8 +288,8 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["graphene_math_nodes::ClampNode", "graphene_core::ops::ClampNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::math_nodes::color_value::IDENTIFIER,
-		aliases: &["graphene_math_nodes::ColorValueNode", "graphene_core::ops::ColorValueNode"],
+		node: graphene_std::math_nodes::color::IDENTIFIER,
+		aliases: &["math_nodes::ColorValueNode", "graphene_math_nodes::ColorValueNode", "graphene_core::ops::ColorValueNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::math_nodes::cosine::IDENTIFIER,
@@ -325,8 +328,9 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["math_nodes::SpreadMethodNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::math_nodes::gradient_value::IDENTIFIER,
+		node: graphene_std::math_nodes::gradient::IDENTIFIER,
 		aliases: &[
+			"math_nodes::GradientValueNode",
 			"graphene_math_nodes::GradientValueNode",
 			"graphene_core::ops::GradientValueNode",
 			"graphene_math_nodes::GradientTableValueNode",
@@ -422,12 +426,12 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["graphene_math_nodes::NotEqualsNode", "graphene_core::ops::NotEqualsNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::math_nodes::number_value::IDENTIFIER,
-		aliases: &["graphene_math_nodes::NumberValueNode", "graphene_core::ops::NumberValueNode"],
+		node: graphene_std::math_nodes::number::IDENTIFIER,
+		aliases: &["math_nodes::NumberValueNode", "graphene_math_nodes::NumberValueNode", "graphene_core::ops::NumberValueNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::math_nodes::percentage_value::IDENTIFIER,
-		aliases: &["graphene_math_nodes::PercentageValueNode", "graphene_core::ops::PercentageValueNode"],
+		node: graphene_std::math_nodes::percentage::IDENTIFIER,
+		aliases: &["math_nodes::PercentageValueNode", "graphene_math_nodes::PercentageValueNode", "graphene_core::ops::PercentageValueNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::math_nodes::random::IDENTIFIER,
@@ -486,11 +490,12 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 			"math_nodes::AsU64Node",
 		],
 	},
-	// The old 'Vec2 Value' node took separate X and Y inputs, a role now filled by 'Numbers to Vec2', while the new 'Vec2 Value' node takes a single vec2 input.
-	// Old references (including these older aliases) are remapped here to `vec_2_value::IDENTIFIER` so the per-node migration in `migrate_node` can detect the leftover 3-input shape and convert it into a 'Numbers to Vec2' node.
+	// The old 'Vec2 Value' node took separate X and Y inputs, a role now filled by 'Numbers to Vec2', while the 'Vec2' node takes a single vec2 input.
+	// Old references (including these older aliases) are remapped here to `vec_2::IDENTIFIER` so the per-node migration in `migrate_node` can detect the leftover 3-input shape and convert it into a 'Numbers to Vec2' node.
 	NodeReplacement {
-		node: graphene_std::math_nodes::vec_2_value::IDENTIFIER,
+		node: graphene_std::math_nodes::vec_2::IDENTIFIER,
 		aliases: &[
+			"math_nodes::Vec2ValueNode",
 			"graphene_math_nodes::Vec2ValueNode",
 			"graphene_core::ops::ConstructVector2",
 			"graphene_core::ops::Vector2ValueNode",
@@ -566,6 +571,10 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 			"graphene_raster_nodes::blending_nodes::ColorOverlayNode",
 			"raster_nodes::blending_nodes::ColorOverlayNode",
 		],
+	},
+	NodeReplacement {
+		node: graphene_std::raster_nodes::filter::median::IDENTIFIER,
+		aliases: &["raster_nodes::filter::MedianFilterNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::raster_nodes::channels::into_channels::IDENTIFIER,
@@ -718,8 +727,13 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["graphene_core::text::text::TextNode", "graphene_core::text::TextGeneratorNode", "graphene_core::text::TextNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::text_nodes::string_value::IDENTIFIER,
-		aliases: &["graphene_math_nodes::StringValueNode", "graphene_core::ops::StringValueNode", "math_nodes::StringValueNode"],
+		node: graphene_std::text_nodes::string::IDENTIFIER,
+		aliases: &[
+			"text_nodes::StringValueNode",
+			"graphene_math_nodes::StringValueNode",
+			"graphene_core::ops::StringValueNode",
+			"math_nodes::StringValueNode",
+		],
 	},
 	NodeReplacement {
 		node: graphene_std::text_nodes::string_concatenate::IDENTIFIER,
@@ -820,8 +834,8 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		],
 	},
 	NodeReplacement {
-		node: graphene_std::vector::bevel::IDENTIFIER,
-		aliases: &["graphene_core::vector::BevelNode"],
+		node: graphene_std::vector::bevel_corners::IDENTIFIER,
+		aliases: &["core_types::vector::BevelNode", "graphene_core::vector::BevelNode"],
 	},
 	NodeReplacement {
 		node: graphene_std::vector::bounding_box::IDENTIFIER,
@@ -1099,9 +1113,9 @@ pub fn document_migration_reset_node_definition(document_serialized_content: &st
 		return true;
 	}
 
-	// Every Merge layer network is built from the two nodes that became "As Graphic" and "Into Group", so their definitions
+	// Every Merge layer network is built from the two nodes that became "As Graphic" and "Group", so their definitions
 	// are reset to pick up the current plumbing instead of the alias migration meant for standalone copies of those nodes.
-	if into_group_aliases().any(|alias| document_serialized_content.contains(alias)) {
+	if group_aliases().any(|alias| document_serialized_content.contains(alias)) {
 		return true;
 	}
 
@@ -2991,7 +3005,7 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		let conversions: &[(ParameterRef, Color)] = &[
 			(graphene_std::vector::fill::BackupColorInput.into(), Color::BLACK),
 			(graphene_std::artboard::create_artboard::BackgroundInput.into(), Color::WHITE),
-			(graphene_std::math_nodes::color_value::ColorInput.into(), Color::TRANSPARENT),
+			(graphene_std::math_nodes::color::ColorInput.into(), Color::TRANSPARENT),
 			(graphene_std::raster_nodes::adjustments::black_and_white::TintInput.into(), Color::BLACK),
 		];
 		for (parameter, fallback) in conversions {
@@ -3202,8 +3216,8 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 	}
 
 	// Convert the old 'Vec2 Value' node, identified by its leftover 3-input shape with separate X and Y inputs,
-	// into the 'Numbers to Vec2' node which now fills that role (the new 'Vec2 Value' node instead takes a single vec2 input)
-	if reference == DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::vec_2_value::IDENTIFIER) && inputs_count == 3 {
+	// into the 'Numbers to Vec2' node which now fills that role (the 'Vec2' node instead takes a single vec2 input)
+	if reference == DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::vec_2::IDENTIFIER) && inputs_count == 3 {
 		let numbers_to_vec2_reference = DefinitionIdentifier::ProtoNode(graphene_std::math_nodes::numbers_to_vec_2::IDENTIFIER);
 		let mut node_template = resolve_document_node_type(&numbers_to_vec2_reference)?.default_node_template();
 		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
@@ -3588,6 +3602,18 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		(graphene_std::graphic::indices::IDENTIFIER, "List Indices"),
 		(graphene_std::vector::count::IDENTIFIER, "List Length"),
 		(graphene_std::graphic::slice::IDENTIFIER, "List Slice"),
+		(graphene_std::memo::cache::IDENTIFIER, "Memoize"),
+		(graphene_std::graphic::group::IDENTIFIER, "Into Group"),
+		(graphene_std::graphic::ungroup::IDENTIFIER, "Flatten Graphic"),
+		(graphene_std::vector::bevel_corners::IDENTIFIER, "Bevel"),
+		(graphene_std::raster_nodes::filter::median::IDENTIFIER, "Median Filter"),
+		(graphene_std::math_nodes::bool::IDENTIFIER, "Bool Value"),
+		(graphene_std::math_nodes::number::IDENTIFIER, "Number Value"),
+		(graphene_std::math_nodes::percentage::IDENTIFIER, "Percentage Value"),
+		(graphene_std::math_nodes::vec_2::IDENTIFIER, "Vec2 Value"),
+		(graphene_std::math_nodes::color::IDENTIFIER, "Color Value"),
+		(graphene_std::math_nodes::gradient::IDENTIFIER, "Gradient Value"),
+		(graphene_std::text_nodes::string::IDENTIFIER, "String Value"),
 	];
 	if let Some((_, old_default_name)) = renamed.iter().find(|(identifier, _)| reference == DefinitionIdentifier::ProtoNode(identifier.clone())) {
 		reset_default_display_name(document, node_id, network_path, old_default_name);
@@ -4301,7 +4327,7 @@ fn migrate_removed_catalog_definitions(node_id: &NodeId, node: &DocumentNode, ne
 	// The oldest documents lose their stored reference on load, so the wrapper is recognized by the nodes it encloses.
 	let wrapper_inputs = match document.network_interface.document_network().implementation_network(&node.implementation) {
 		Some(inner) => {
-			let helpers = [graphene_std::ops::passthrough::IDENTIFIER, graphene_std::memo::memoize::IDENTIFIER];
+			let helpers = [graphene_std::ops::passthrough::IDENTIFIER, graphene_std::memo::cache::IDENTIFIER];
 			let mut sample_nodes = 0;
 			let only_helpers = inner.nodes.values().all(|inner_node| match &inner_node.implementation {
 				DocumentNodeImplementation::ProtoNode(identifier) if *identifier == graphene_std::vector::sample_polyline::IDENTIFIER => {
@@ -4333,7 +4359,7 @@ fn migrate_removed_catalog_definitions(node_id: &NodeId, node: &DocumentNode, ne
 	}
 
 	// Collapse the legacy "Scatter Points" wrapper network into the standalone `scatter_points` proto node.
-	// The wrapper's trailing `Memoize` node is now produced automatically by the `memoize` attribute on the
+	// The wrapper's trailing `Cache` node is now produced automatically by the `memoize` attribute on the
 	// proto node, so the wrapper itself is redundant. The 3 user-facing inputs are positionally identical
 	// between the old wrapper and the new proto node.
 	if let Some(DefinitionIdentifier::Network(name)) = document.network_interface.reference(node_id, network_path)
@@ -4349,7 +4375,7 @@ fn migrate_removed_catalog_definitions(node_id: &NodeId, node: &DocumentNode, ne
 	}
 
 	// Collapse the legacy "Boolean Operation" wrapper network into the standalone `boolean_operation` proto node.
-	// The wrapper's trailing `Memoize` node is now produced automatically by the `memoize` attribute on the
+	// The wrapper's trailing `Cache` node is now produced automatically by the `memoize` attribute on the
 	// proto node, so the wrapper itself is redundant. The 2 user-facing inputs are positionally identical
 	// between the old wrapper and the new proto node.
 	if let Some(DefinitionIdentifier::Network(name)) = document.network_interface.reference(node_id, network_path)
@@ -4611,7 +4637,7 @@ fn resolved_output_type(document: &DocumentMessageHandler, preprocessor: &prepro
 /// Rebuilds a removed Copy to Points node as a Repeat on Points, then Vary Rotations and Vary Scales, ending at the original node to keep its downstream wires.
 /// The points stay on the primary input so tools still edit them. List content other than a lone layer (or content of an unknown type) is grouped into one item to be repeated, then flattened back out with the node for its type.
 fn migrate_copy_to_points(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], content_type: Option<Type>, document: &mut DocumentMessageHandler) -> Option<()> {
-	use graphene_std::graphic::{flatten_color, flatten_gradient, flatten_graphic, flatten_image, flatten_vector, into_group};
+	use graphene_std::graphic::{flatten_color, flatten_gradient, flatten_image, flatten_vector, group, ungroup};
 	use graphene_std::math_nodes::multiply;
 
 	use graphene_std::repeat::repeat_on_points;
@@ -4643,7 +4669,7 @@ fn migrate_copy_to_points(node_id: &NodeId, node: &DocumentNode, network_path: &
 		Some(content_type) if content_type == list!(Image) => Some(flatten_image::IDENTIFIER),
 		Some(content_type) if content_type == list!(Color) => Some(flatten_color::IDENTIFIER),
 		Some(content_type) if content_type == list!(Gradient) => Some(flatten_gradient::IDENTIFIER),
-		_ => Some(flatten_graphic::IDENTIFIER),
+		_ => Some(ungroup::IDENTIFIER),
 	};
 
 	// The vary nodes are left out where they would leave every copy unchanged
@@ -4730,8 +4756,8 @@ fn migrate_copy_to_points(node_id: &NodeId, node: &DocumentNode, network_path: &
 	// Repeat the content at each point, grouped if it's flattened back out at the end
 	let repeated_content = match flatten {
 		Some(_) => {
-			let group_id = insert(document, into_group::IDENTIFIER, offset_from_stage(document, &stage_ids[0], IVec2::new(-7, 3)))?;
-			document.network_interface.set_input(&InputConnector::node(group_id, into_group::ContentInput), content, network_path);
+			let group_id = insert(document, group::IDENTIFIER, offset_from_stage(document, &stage_ids[0], IVec2::new(-7, 3)))?;
+			document.network_interface.set_input(&InputConnector::node(group_id, group::ContentInput), content, network_path);
 			NodeInput::node(group_id, 0)
 		}
 		None => content,
@@ -5078,7 +5104,7 @@ mod tests {
 		let mut opened = DocumentMessageHandler::deserialize_document(&serialized).expect("the document should deserialize");
 		opened.network_interface.lift_nested_networks();
 
-		// Reset every node definition, as opening a document with layers from before the 'As Graphic' and 'Into Group' nodes does
+		// Reset every node definition, as opening a document with layers from before the 'As Graphic' and 'Group' nodes does
 		let ((), errors) = capture_logged_errors(|| document_migration_upgrades(&mut opened, true));
 		assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
 	}
@@ -5345,8 +5371,8 @@ mod tests {
 
 	// Migrating a Merge network's coercion nodes by alias would leave a reducer in the primary slot, so every alias must reset instead
 	#[test]
-	fn every_into_group_alias_resets_the_merge_definition() {
-		let aliases = into_group_aliases().collect::<Vec<_>>();
+	fn every_group_alias_resets_the_merge_definition() {
+		let aliases = group_aliases().collect::<Vec<_>>();
 		assert!(!aliases.is_empty(), "the reset is driven by these aliases, so losing them all would disable it unnoticed");
 
 		for alias in aliases {
@@ -6536,6 +6562,23 @@ mod tests {
 			(graphene_std::graphic::slice::IDENTIFIER, "graphic_nodes::graphic::ListSliceNode", "List Slice", "Slice"),
 			(graphene_std::graphic::map::IDENTIFIER, "text_nodes::MapStringNode", "Map String", "Map"),
 			(graphene_std::graphic::map::IDENTIFIER, "text_nodes::StringMapNode", "String Map", "Map"),
+			(graphene_std::memo::cache::IDENTIFIER, "graphene_core::memo::MemoizeNode", "Memoize", "Cache"),
+			(graphene_std::graphic::group::IDENTIFIER, "graphic_nodes::graphic::IntoGroupNode", "Into Group", "Group"),
+			(graphene_std::graphic::ungroup::IDENTIFIER, "graphic_nodes::graphic::FlattenGraphicNode", "Flatten Graphic", "Ungroup"),
+			(graphene_std::vector::bevel_corners::IDENTIFIER, "core_types::vector::BevelNode", "Bevel", "Bevel Corners"),
+			(
+				graphene_std::raster_nodes::filter::median::IDENTIFIER,
+				"raster_nodes::filter::MedianFilterNode",
+				"Median Filter",
+				"Median",
+			),
+			(graphene_std::math_nodes::bool::IDENTIFIER, "math_nodes::BoolValueNode", "Bool Value", "Bool"),
+			(graphene_std::math_nodes::number::IDENTIFIER, "math_nodes::NumberValueNode", "Number Value", "Number"),
+			(graphene_std::math_nodes::percentage::IDENTIFIER, "math_nodes::PercentageValueNode", "Percentage Value", "Percentage"),
+			(graphene_std::math_nodes::vec_2::IDENTIFIER, "math_nodes::Vec2ValueNode", "Vec2 Value", "Vec2"),
+			(graphene_std::math_nodes::color::IDENTIFIER, "math_nodes::ColorValueNode", "Color Value", "Color"),
+			(graphene_std::math_nodes::gradient::IDENTIFIER, "math_nodes::GradientValueNode", "Gradient Value", "Gradient"),
+			(graphene_std::text_nodes::string::IDENTIFIER, "text_nodes::StringValueNode", "String Value", "String"),
 		];
 
 		// Each node under its old identifier, storing its old default title
@@ -6563,6 +6606,28 @@ mod tests {
 			assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(identifier.clone()), "{title}");
 			assert_eq!(opened.network_interface.display_name(&node_id, &[]), *title);
 		}
+	}
+
+	// Every layer shares the shipped Merge network, which holds a node that was once named 'Into Group'
+	#[test]
+	fn layers_saved_before_the_group_rename_still_share_the_shipped_network() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use crate::test_utils::capture_logged_errors;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+
+		let merge = resolve_document_node_type(&DefinitionIdentifier::Network("Merge".into())).expect("the Merge definition should exist");
+		let mut document = DocumentMessageHandler::default();
+		document.network_interface.insert_node(NodeId(1), merge.default_node_template(), &[]);
+
+		let current = document.serialize_document();
+		let saved = current.replace(graphene_std::graphic::group::IDENTIFIER.as_str(), "graphic_nodes::graphic::IntoGroupNode");
+		assert_ne!(saved, current, "the Merge network should hold a Group node");
+		assert!(!document_migration_reset_node_definition(&saved), "a plain rename shouldn't replace the document's edited subgraphs");
+
+		let (opened, errors) = capture_logged_errors(|| load_legacy_document(saved, &HashMapResourceStorage::new()));
+		let opened = opened.expect("the document should open");
+		assert!(errors.is_empty(), "opening the document logged errors: {errors:?}");
+		assert_eq!(opened.network_interface.document_network(), document.network_interface.document_network());
 	}
 
 	#[test]
@@ -6751,7 +6816,7 @@ mod tests {
 
 		let mut document = DocumentMessageHandler::default();
 		let interface = &mut document.network_interface;
-		interface.insert_node(number, default_template(graphene_std::math_nodes::number_value::IDENTIFIER), &[]);
+		interface.insert_node(number, default_template(graphene_std::math_nodes::number::IDENTIFIER), &[]);
 		interface.insert_node(image, default_template(graphene_std::raster_nodes::std_nodes::image::IDENTIFIER), &[]);
 		interface.insert_node(
 			serialize_stored_number,
@@ -6822,7 +6887,7 @@ mod tests {
 		use crate::messages::portfolio::ingest::utility_types::{DataTransferItem, IngestAction};
 		use crate::test_utils::test_prelude::*;
 		use graphene_std::NodeParameter;
-		use graphene_std::graphic::{flatten_graphic, flatten_vector, into_group};
+		use graphene_std::graphic::{flatten_vector, group, ungroup};
 		use graphene_std::math_nodes::multiply;
 		use graphene_std::repeat::repeat_on_points;
 		use graphene_std::transform_nodes::{vary_rotations, vary_scales};
@@ -6870,7 +6935,7 @@ mod tests {
 		interface.insert_node(stored, copy_to_points([0.5, 2., -10.], 7, 90., 3), &[]);
 		interface.insert_node(points, default_template(rectangle::IDENTIFIER), &[]);
 		interface.insert_node(content, default_template(circle::IDENTIFIER), &[]);
-		interface.insert_node(rotation, default_template(graphene_std::math_nodes::number_value::IDENTIFIER), &[]);
+		interface.insert_node(rotation, default_template(graphene_std::math_nodes::number::IDENTIFIER), &[]);
 		let merge = resolve_document_node_type(&DefinitionIdentifier::Network("Merge".into())).expect("the Merge definition should exist");
 		for layer_id in [layer, lone_layer, layer_below] {
 			interface.insert_node(layer_id, merge.default_node_template(), &[]);
@@ -6910,7 +6975,7 @@ mod tests {
 
 			let repeated_content = upstream(repeat_id, repeat_on_points::ContentInput::INDEX);
 			if grouped {
-				assert_eq!(node(repeated_content).implementation, proto(into_group::IDENTIFIER));
+				assert_eq!(node(repeated_content).implementation, proto(group::IDENTIFIER));
 				assert_eq!(upstream(repeated_content, 0), content_source);
 			} else {
 				assert_eq!(repeated_content, content_source);
@@ -6954,7 +7019,7 @@ mod tests {
 		assert_repeats_on_points(single, lone_layer, false);
 
 		// A stack of layers is flattened back out as graphics, with only the Repeat on Points between since the settings change nothing
-		assert_eq!(node(unchanged).implementation, proto(flatten_graphic::IDENTIFIER));
+		assert_eq!(node(unchanged).implementation, proto(ungroup::IDENTIFIER));
 		assert_repeats_on_points(upstream(unchanged, 0), layer, true);
 
 		// Its stages are hidden with it, so the row still passes the points through

@@ -243,8 +243,8 @@ impl<'a> ModifyInputsContext<'a> {
 	}
 
 	pub fn insert_color_value(&mut self, color: Color, layer: LayerNodeIdentifier, attachment_input: InputConnector) -> NodeId {
-		let color_value = resolve_proto_node_type(graphene_std::math_nodes::color_value::IDENTIFIER)
-			.expect("Color Value node does not exist")
+		let color_value = resolve_proto_node_type(graphene_std::math_nodes::color::IDENTIFIER)
+			.expect("Color node does not exist")
 			.node_template_input_override([Some(NodeInput::value(TaggedValue::None, false)), Some(NodeInput::value(TaggedValue::Color(color), false))]);
 
 		let color_value_id = NodeId::new();
@@ -584,18 +584,18 @@ impl<'a> ModifyInputsContext<'a> {
 		);
 	}
 
-	/// Update the chain's 'Color Value' node, or start a chain with one on an empty layer, painting the layer's whole expanse.
+	/// Update the chain's 'Color' node, or start a chain with one on an empty layer, painting the layer's whole expanse.
 	pub fn color_value_set(&mut self, color: Color) {
 		let Some(output_layer) = self.get_output_layer() else { return };
 
 		let target_input = gradient_chain_target_input(output_layer, self.network_interface);
-		if let Some(node_id) = self.existing_proto_node_id_at(&target_input, graphene_std::math_nodes::color_value::IDENTIFIER, false) {
-			let input_connector = InputConnector::node(node_id, graphene_std::math_nodes::color_value::ColorInput);
+		if let Some(node_id) = self.existing_proto_node_id_at(&target_input, graphene_std::math_nodes::color::IDENTIFIER, false) {
+			let input_connector = InputConnector::node(node_id, graphene_std::math_nodes::color::ColorInput);
 			self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::Color(color), false), false);
 			return;
 		}
 
-		// The 'Color Value' node discards its primary input, so only a blank 'Merge' layer may start a chain with one,
+		// The 'Color' node discards its primary input, so only a blank 'Merge' layer may start a chain with one,
 		// which any whole-expanse paint the other tool left behind is cleared off to become
 		let Some(paint_chain) = replaceable_paint_chain(output_layer, self.network_interface) else {
 			return;
@@ -603,11 +603,11 @@ impl<'a> ModifyInputsContext<'a> {
 		self.clear_paint_chain(&paint_chain);
 
 		let color_value_id = self.insert_color_value(color, output_layer, paint_chain.attachment_input);
-		let input_connector = InputConnector::node(color_value_id, graphene_std::math_nodes::color_value::ColorInput);
+		let input_connector = InputConnector::node(color_value_id, graphene_std::math_nodes::color::ColorInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::Color(color), false), false);
 	}
 
-	/// Write the gradient stops to the 'Gradient Value' node feeding the layer.
+	/// Write the gradient stops to the 'Gradient' node feeding the layer.
 	pub fn gradient_stops_set(&mut self, stops: Gradient) {
 		let Some(output_layer) = self.get_output_layer() else { return };
 
@@ -617,7 +617,7 @@ impl<'a> ModifyInputsContext<'a> {
 				let target = gradient_chain_target_input(output_layer, self.network_interface);
 				let starts_layer_chain = target == InputConnector::layer_secondary_input(output_layer.to_node());
 
-				// The 'Gradient Value' node discards its primary input, so only a blank 'Merge' layer may start a chain
+				// The 'Gradient' node discards its primary input, so only a blank 'Merge' layer may start a chain
 				// with one, which any whole-expanse paint the other tool left behind is cleared off to become
 				let paint_chain = if starts_layer_chain {
 					let Some(paint_chain) = replaceable_paint_chain(output_layer, self.network_interface) else {
@@ -631,7 +631,7 @@ impl<'a> ModifyInputsContext<'a> {
 					None
 				};
 
-				let Some(node_definition) = resolve_proto_node_type(graphene_std::math_nodes::gradient_value::IDENTIFIER) else {
+				let Some(node_definition) = resolve_proto_node_type(graphene_std::math_nodes::gradient::IDENTIFIER) else {
 					return;
 				};
 				let node_id = NodeId::new();
@@ -662,7 +662,7 @@ impl<'a> ModifyInputsContext<'a> {
 			..self.gradient_value_ramp(gradient_value_id).unwrap_or_default()
 		};
 
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -812,14 +812,14 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = GradientRamp { gradient_spread, ..ramp };
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
-	/// The ramp currently held by a 'Gradient Value' node.
+	/// The ramp currently held by a 'Gradient' node.
 	fn gradient_value_ramp(&self, gradient_value_id: NodeId) -> Option<GradientRamp> {
 		let node = self.network_interface.document_network().nodes.get(&gradient_value_id)?;
-		let TaggedValue::GradientRamp(ramp) = node.input(graphene_std::math_nodes::gradient_value::GradientInput)?.as_value()? else {
+		let TaggedValue::GradientRamp(ramp) = node.input(graphene_std::math_nodes::gradient::GradientInput)?.as_value()? else {
 			return None;
 		};
 		Some(ramp.clone())
@@ -835,7 +835,7 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = GradientRamp { gradient_space, ..ramp };
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -850,7 +850,7 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = ramp.with_cyclic(gradient_cyclic);
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -863,7 +863,7 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = GradientRamp { gradient_interpolation, ..ramp };
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 
@@ -876,7 +876,7 @@ impl<'a> ModifyInputsContext<'a> {
 		let Some(ramp) = self.gradient_value_ramp(gradient_value_id) else { return };
 
 		let ramp = GradientRamp { gradient_hue_direction, ..ramp };
-		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient_value::GradientInput);
+		let input_connector = InputConnector::node(gradient_value_id, graphene_std::math_nodes::gradient::GradientInput);
 		self.set_input_with_refresh(input_connector, NodeInput::value(TaggedValue::GradientRamp(ramp), false), false);
 	}
 

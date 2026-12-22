@@ -903,9 +903,9 @@ fn legacy_layer_extend<T: Send + Clone>(
 }
 
 /// Nests the input graphical content in a wrapper graphic, collecting it all into a single group.
-/// The inverse of this node is 'Flatten Graphic'.
-#[node_macro::node(category("Graphic"), keywords("Pack", "Wrap Graphic"), icon("NodeGroup"))]
-fn into_group<T: Into<Graphic>>(
+/// The inverse of this node is **Ungroup**.
+#[node_macro::node(category("Graphic"), keywords("Into Group", "Pack", "Wrap Graphic"), icon("NodeGroup"), version(2))]
+fn group<T: Into<Graphic>>(
 	_: impl Ctx,
 	/// The list of content to wrap, of any graphical type. The whole list becomes the group's contents, each item keeping its own transform inside it.
 	#[implementations(
@@ -927,7 +927,7 @@ fn into_group<T: Into<Graphic>>(
 }
 
 /// Type-asserts a value to be graphical content, converting each item of other content types into its matching form.
-/// Use the 'Into Group' node instead to collect the content into a single group.
+/// Use the **Group** node instead to collect the content into a single group.
 #[node_macro::node(
 	category("Data: Type Assertion"),
 	keywords("To Graphic", "Cast to Graphic", "Convert to Graphic", "As Group", "Cast to Group", "Convert to Group", "To Group"),
@@ -942,8 +942,8 @@ fn as_graphic(
 }
 
 /// Removes a level of nesting from a `Graphic[]`, or all nesting if "Fully Flatten" is enabled.
-#[node_macro::node(category("Graphic"), keywords("Ungroup", "Unpack"), icon("NodeUngroup"))]
-fn flatten_graphic(
+#[node_macro::node(category("Graphic"), keywords("Flatten Graphic", "Unpack"), icon("NodeUngroup"), version(2))]
+fn ungroup(
 	_: impl Ctx,
 	/// The nested graphics to flatten. Items lifted out of a group take on its transform so they stay in place, but the group's other attributes, like opacity and blend mode, are dropped.
 	content: List<Graphic>,

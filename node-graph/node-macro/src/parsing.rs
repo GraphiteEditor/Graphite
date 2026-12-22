@@ -43,7 +43,7 @@ pub(crate) struct ParsedNodeFn {
 /// Boolean node attributes. The registry-facing subset is emitted as `core_types::registry::NodeFlags`, which this proc-macro crate cannot depend on.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct NodeFlags {
-	/// Whether the preprocessor should add a Memoize node after this node in the generated subnetwork.
+	/// Whether the preprocessor should add a Cache node after this node in the generated subnetwork.
 	pub(crate) memoize: bool,
 	pub(crate) footprint_invariant: bool,
 	pub(crate) forwards_input: bool,
@@ -489,7 +489,7 @@ impl Parse for NodeFnAttributes {
 					if display_name.is_some() {
 						return Err(Error::new_spanned(meta, "Multiple 'name' attributes are not allowed"));
 					}
-					let parsed_name: LitStr = meta.parse_args().map_err(|_| Error::new_spanned(meta, "Expected a string for 'name', e.g., name(\"Memoize\")"))?;
+					let parsed_name: LitStr = meta.parse_args().map_err(|_| Error::new_spanned(meta, "Expected a string for 'name', e.g., name(\"Cache\")"))?;
 					display_name = Some(parsed_name);
 				}
 				// Name of the icon, from the frontend's icon registry, shown for this node in the node graph.
@@ -534,7 +534,7 @@ impl Parse for NodeFnAttributes {
 					}
 					let parsed_path: Path = meta
 						.parse_args()
-						.map_err(|_| Error::new_spanned(meta, "Expected a valid path for 'path', e.g., path(crate::MemoizeNode)"))?;
+						.map_err(|_| Error::new_spanned(meta, "Expected a valid path for 'path', e.g., path(crate::CacheNode)"))?;
 					path = Some(parsed_path);
 				}
 				// Indicator that the node should allow generic type arguments but skip the automatic generation of concrete type implementations.
@@ -572,7 +572,7 @@ impl Parse for NodeFnAttributes {
 					let meta = meta.require_list()?;
 					cfg = Some(meta.tokens.clone());
 				}
-				// Instructs the preprocessor to insert a Memoize node after this node in the generated subnetwork,
+				// Instructs the preprocessor to insert a Cache node after this node in the generated subnetwork,
 				// caching its output across evaluations with identical inputs.
 				//
 				// Example usage:

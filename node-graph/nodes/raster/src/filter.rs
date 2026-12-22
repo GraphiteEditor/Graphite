@@ -8,8 +8,8 @@ use vector_types::Gradient;
 /// Applies a median filter to reduce noise while preserving edges, giving each pixel the middle value of each channel among the pixels in a square around it.
 ///
 /// It works on an image's own pixels, or the document's pixels for other graphics, so it looks the same at any zoom.
-#[node_macro::node(category("Raster: Filter"), keywords("Despeckle", "Median"), icon("NodeMedianFilter"), version(2))]
-fn median_filter<T>(
+#[node_macro::node(category("Raster: Filter"), keywords("Median Filter", "Despeckle"), icon("NodeMedianFilter"), version(3))]
+fn median<T>(
 	_: impl Ctx,
 	/// The content to be filtered.
 	#[implementations(Graphic, Vector, Image, Color, Gradient, String, Generator)]
