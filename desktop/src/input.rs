@@ -1,3 +1,6 @@
+mod pointer_wrap;
+
+use pointer_wrap::PointerWrap;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
@@ -26,6 +29,7 @@ pub(crate) struct InputState {
 	modifiers: ModifiersState,
 	pointer_position: PhysicalPosition<f64>,
 	pointer_state: PointerState,
+	pub(crate) pointer_wrap: PointerWrap,
 	click_tracker: ClickTracker,
 	shake_tracker: ShakeTracker,
 }
@@ -39,6 +43,7 @@ impl InputState {
 			modifiers: ModifiersState::default(),
 			pointer_position: PhysicalPosition::default(),
 			pointer_state: PointerState::Hover { route: Route::Ui },
+			pointer_wrap: PointerWrap::default(),
 			click_tracker: ClickTracker::default(),
 			shake_tracker: ShakeTracker::default(),
 		}
@@ -92,9 +97,13 @@ impl InputState {
 		self.modifiers
 	}
 
-	pub(crate) fn process(&mut self, event: &WindowEvent, mut editor_callback: impl FnMut(InputMessage), mut ui_callback: impl FnMut(InputEvent)) {
+	pub(crate) fn process(&mut self, event: &WindowEvent, mut editor_callback: impl FnMut(InputMessage), mut ui_callback: impl FnMut(InputEvent)) -> Option<PhysicalPosition<f64>> {
 		match event {
+			WindowEvent::Focused(focused) => self.pointer_wrap.focus(*focused, self.pointer_position),
 			WindowEvent::PointerMoved { position, source, .. } => {
+				if self.pointer_wrap.paused() {
+					return None;
+				}
 				self.pointer_position = *position;
 
 				let route = match self.pointer_state {
@@ -112,6 +121,11 @@ impl InputState {
 				match route {
 					Route::Ui => ui_callback(InputEvent::pointer().position(*position).moved().modifiers(self.modifiers).build()),
 					Route::Editor => {
+						let target = if self.direct_input && matches!(source, PointerSource::Mouse) && !self.pointer_locked() {
+							self.pointer_wrap.update(*position, self.viewport_info.as_ref())
+						} else {
+							None
+						};
 						if !self.pointer_locked() {
 							ui_callback(InputEvent::pointer().position(*position).moved().modifiers(self.modifiers).observe_only().build());
 						}
@@ -120,10 +134,11 @@ impl InputState {
 							_ => self.pointer_state(),
 						};
 						let modifier_keys = self.modifier_keys();
-						if self.shake_tracker.detect(*position, self.start.elapsed()) {
+						if self.shake_tracker.detect(self.pointer_wrap.editor_position(*position), self.start.elapsed()) {
 							editor_callback(InputMessage::PointerShake { editor_mouse_state, modifier_keys });
 						}
 						editor_callback(InputMessage::PointerMove { editor_mouse_state, modifier_keys });
+						return target;
 					}
 				}
 			}
@@ -190,9 +205,12 @@ impl InputState {
 				.modifiers(self.modifiers);
 				if self.pointer_locked() || keys.is_empty() || !(back_or_forward || route == Route::Editor) {
 					ui_callback(input.build());
-					return;
+					return None;
 				}
 				if route == Route::Editor {
+					if matches!(button, ButtonSource::Mouse(_)) {
+						self.pointer_wrap.update(*position, None);
+					}
 					ui_callback(input.observe_only().build());
 				}
 
@@ -221,16 +239,16 @@ impl InputState {
 					let input = match delta {
 						MouseScrollDelta::LineDelta(x, y) => InputEvent::pointer().scrolled_lines(f64::from(*x), f64::from(*y)),
 						MouseScrollDelta::PixelDelta(position) => InputEvent::pointer().scrolled_pixels(position.x, position.y),
-						_ => return,
+						_ => return None,
 					};
 					ui_callback(input.modifiers(self.modifiers).build());
-					return;
+					return None;
 				}
 
 				let (x, y) = match delta {
 					MouseScrollDelta::LineDelta(x, y) => (f64::from(*x) * SCROLL_LINE_WIDTH, f64::from(*y) * SCROLL_LINE_HEIGHT),
 					MouseScrollDelta::PixelDelta(position) => (position.x, position.y),
-					_ => return,
+					_ => return None,
 				};
 
 				let scroll_delta = ScrollDelta::new(-x * SCROLL_SPEED_X, -y * SCROLL_SPEED_Y, 0.);
@@ -243,7 +261,7 @@ impl InputState {
 			WindowEvent::PinchGesture { delta, .. } => {
 				if self.pointer_locked() || self.ui_captures(self.pointer_position) || !delta.is_normal() {
 					ui_callback(InputEvent::pointer().zoomed(*delta).modifiers(self.modifiers).build());
-					return;
+					return None;
 				}
 
 				// TODO: This is a temporary solution to handle pinch gestures, we should handle pinch gestures editor-side instead.
@@ -259,6 +277,7 @@ impl InputState {
 			WindowEvent::KeyboardInput { event, .. } => ui_callback(InputEvent::key(event).modifiers(self.modifiers).build()),
 			_ => {}
 		}
+		None
 	}
 
 	fn scale(&self) -> f64 {
@@ -270,6 +289,10 @@ impl InputState {
 	}
 
 	fn route(&self, position: PhysicalPosition<f64>) -> Route {
+		if self.direct_input && self.pointer_wrap.active() {
+			return Route::Editor;
+		}
+
 		if self.ui_captures(position) { Route::Ui } else { Route::Editor }
 	}
 
@@ -281,8 +304,9 @@ impl InputState {
 	}
 
 	fn pointer_state(&self) -> EditorPointerState {
+		let position = self.pointer_wrap.editor_position(self.pointer_position);
 		EditorPointerState {
-			editor_position: (self.pointer_position.x / self.scale(), self.pointer_position.y / self.scale()).into(),
+			editor_position: (position.x / self.scale(), position.y / self.scale()).into(),
 			mouse_keys: self.pointer_keys(),
 			time: Some(self.start.elapsed().as_secs_f64() * 1000.),
 			..Default::default()

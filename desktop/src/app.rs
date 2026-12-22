@@ -37,6 +37,7 @@ pub(crate) struct App {
 	window_maximized: bool,
 	window_fullscreen: bool,
 	window_pending_drag: bool,
+	pointer_warp_unlock_frame: Option<u64>,
 	transfer_reads: TransferReads,
 	input_state: InputState,
 	app_event_receiver: Receiver<AppEvent>,
@@ -155,6 +156,7 @@ impl App {
 			window_maximized: false,
 			window_fullscreen: false,
 			window_pending_drag: false,
+			pointer_warp_unlock_frame: None,
 			transfer_reads: TransferReads::default(),
 			input_state: InputState::new(),
 			app_event_receiver,
@@ -333,6 +335,9 @@ impl App {
 			}
 			DesktopFrontendMessage::WindowUpdateDirectInput { enabled } => {
 				self.input_state.set_direct_input(enabled);
+				if !enabled {
+					self.release_pointer_warp();
+				}
 			}
 			DesktopFrontendMessage::WakeNodeRuntime => {
 				let _ = self.runtime_command_sender.send(RuntimeCommand::RequestQueued);
@@ -391,6 +396,10 @@ impl App {
 				if let Some(window) = &self.window {
 					window.start_pointer_lock();
 				}
+			}
+			DesktopFrontendMessage::PointerWrap { enabled } => {
+				self.release_pointer_warp();
+				self.input_state.pointer_wrap.reset(enabled);
 			}
 			DesktopFrontendMessage::WindowClose => {
 				self.app_event_scheduler.schedule(AppEvent::Exit);
@@ -571,7 +580,35 @@ impl App {
 			}
 		}
 	}
+
+	fn warp_pointer(&mut self, target: winit::dpi::PhysicalPosition<f64>) {
+		use crate::window::PointerWarp;
+
+		let (Some(window), Some(render)) = (&self.window, &self.render_state) else { return };
+		match window.warp_pointer(target) {
+			Ok(PointerWarp::Moved) => {}
+			Ok(PointerWarp::Locked) => {
+				// Wayland commits the hint on present. Allow another frame for off-thread presentation.
+				self.pointer_warp_unlock_frame = Some(render.presented_frames() + 2);
+				window.request_redraw();
+			}
+			Err(e) => {
+				tracing::warn!("Failed to wrap the pointer: {e}");
+				self.input_state.pointer_wrap.stop();
+			}
+		}
+	}
+
+	fn release_pointer_warp(&mut self) {
+		if self.pointer_warp_unlock_frame.take().is_some()
+			&& let Some(window) = &self.window
+		{
+			window.end_pointer_warp();
+			self.input_state.pointer_wrap.settle();
+		}
+	}
 }
+
 impl ApplicationHandler for App {
 	fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
 		let window = Window::new(event_loop, self.app_event_scheduler.clone());
@@ -602,8 +639,7 @@ impl ApplicationHandler for App {
 			state: ElementState::Released,
 			button,
 			..
-		} = &event
-			&& button.clone().mouse_button() == Some(MouseButton::Left)
+		} = &event && button.clone().mouse_button() == Some(MouseButton::Left)
 			&& let Some(pointer_lock_position) = self.input_state.unlock_pointer()
 		{
 			if let Some(window) = &self.window {
@@ -614,13 +650,16 @@ impl ApplicationHandler for App {
 			));
 		}
 
-		self.input_state.process(
+		if let Some(target) = self.input_state.process(
 			&event,
 			|message| self.app_event_scheduler.schedule(AppEvent::DesktopWrapperMessage(DesktopWrapperMessage::Input(message))),
 			|input| self.ui.send(UiCommand::Input(input)),
-		);
+		) {
+			self.warp_pointer(target);
+		}
 
 		match event {
+			WindowEvent::Focused(false) | WindowEvent::Occluded(true) => self.release_pointer_warp(),
 			WindowEvent::CloseRequested => {
 				self.app_event_scheduler.schedule(AppEvent::Exit);
 			}
@@ -634,10 +673,11 @@ impl ApplicationHandler for App {
 				let Some(render_state) = &mut self.render_state else { return };
 				if let Some(window) = &self.window {
 					if !window.can_render() {
+						self.release_pointer_warp();
 						return;
 					}
 
-					match render_state.render(window) {
+					match render_state.render(window, self.pointer_warp_unlock_frame.is_some()) {
 						Ok(_) => {}
 						Err(RenderError::OutdatedUITextureError) => {
 							self.ui.send(UiCommand::Refresh);
@@ -648,6 +688,14 @@ impl ApplicationHandler for App {
 						Err(other) => tracing::error!("Render error: {:?}", other),
 					}
 					let _ = self.runtime_command_sender.send(RuntimeCommand::Update);
+
+					if let Some(unlock_frame) = self.pointer_warp_unlock_frame {
+						if render_state.presented_frames() >= unlock_frame {
+							self.release_pointer_warp();
+						} else {
+							window.request_redraw();
+						}
+					}
 				}
 
 				if !self.ui_frame_received

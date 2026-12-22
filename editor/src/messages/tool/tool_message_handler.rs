@@ -67,7 +67,13 @@ impl ToolMessageHandler {
 					snap_session: &mut self.snap_session,
 					viewport,
 				};
+				let was_transforming = self.transform_layer_handler.is_transforming();
 				self.transform_layer_handler.process_message(message, responses, context);
+
+				let transforming = self.transform_layer_handler.is_transforming();
+				if transforming != was_transforming {
+					responses.add(AppWindowMessage::PointerWrap { enabled: transforming });
+				}
 
 				self.keep_snapping_ticks_as_wanted(responses);
 			}
