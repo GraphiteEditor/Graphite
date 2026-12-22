@@ -750,7 +750,12 @@ pub enum ReadAttributeError {
 }
 
 /// Reads an attribute from every item of the input list, outputting the values as a new list of the chosen *Output Type*. A path reads values nested inside attributes, like a fill's paint.
-#[node_macro::node(category("Value", "Attribute", 1, 1), keywords("Named Attribute", "Bind", "Get Attribute", "Query Attribute"), icon("NodeReadAttribute"), version(2))]
+#[node_macro::node(
+	category("Value", "Attribute", 1, 1),
+	keywords("Named Attribute", "Bind", "Get Attribute", "Query Attribute"),
+	icon("NodeReadAttribute"),
+	version(3)
+)]
 fn read_attribute<T: Clone + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped, while an item storing a whole list adds all its items.
