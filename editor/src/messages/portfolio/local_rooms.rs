@@ -30,7 +30,7 @@ pub fn platform_local_rooms() -> Arc<dyn LocalRooms> {
 	Arc::new(MemoryRooms::default())
 }
 
-// Named after the build, so a window left open from an earlier version never meets the newer ones
+// Windows of different builds never meet
 fn tabs_room_name() -> String {
 	format!("graphite-tabs-{BUILD}")
 }

@@ -7,7 +7,7 @@ pub enum TransportEvent {
 	PeerDisconnected(TransportPeerId),
 	Packet(TransportPeerId, SyncPacket),
 	Malformed(TransportPeerId, PacketError),
-	/// The peer runs another build, named if it said so, and was refused.
+	/// A peer of another build was refused, with its build if it named one.
 	Incompatible(TransportPeerId, Option<String>),
 }
 

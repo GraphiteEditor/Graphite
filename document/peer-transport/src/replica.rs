@@ -40,7 +40,7 @@ pub enum Event {
 	Redirected {
 		token: String,
 	},
-	/// A peer runs another build, named if it said so, and was refused.
+	/// See [`TransportEvent::Incompatible`].
 	Incompatible {
 		build: Option<String>,
 	},
@@ -269,7 +269,7 @@ impl Replica {
 		matches!(self.sync, SyncState::Synced)
 	}
 
-	/// The progress of the packets still arriving, such as the host's state while joining.
+	/// The progress of the packets still arriving.
 	pub fn incoming_transfer(&self) -> Option<Transfer> {
 		self.transport.incoming_transfer()
 	}

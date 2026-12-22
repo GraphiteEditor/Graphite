@@ -19,7 +19,7 @@ pub use transport::{Transfer, Transport, TransportEvent, TransportPeerId};
 
 pub use matchbox_socket::MessageLoopFuture;
 
-/// The commit this crate was built from. Peers of other builds are refused, see [`TransportEvent::Incompatible`].
+/// The commit this crate was built from.
 pub const BUILD: &str = env!("GRAPHITE_GIT_COMMIT_HASH");
 
 /// Matchbox signaling server for sessions, behind TLS so browsers on HTTPS pages can reach it.

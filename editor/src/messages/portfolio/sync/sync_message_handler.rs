@@ -515,7 +515,6 @@ impl SyncMessageHandler {
 			let joining = self.joined.contains_key(document_id) || self.local_guests.contains(document_id);
 			let gdd = document.storage().filter(|gdd| joining && gdd.role().is_some() && !gdd.is_synced())?;
 			Some(match gdd.incoming_transfer() {
-				// Packets stay far below 4 GB, and a `u32` reaches the frontend as a number rather than a BigInt
 				Some(Transfer { received, total }) => JoinStage::Receiving {
 					received: received as u32,
 					total: total as u32,
@@ -574,7 +573,7 @@ impl SyncMessageHandler {
 					responses.add(PortfolioMessage::GuestJoinFailed { document_id });
 					return;
 				}
-				// A host of this build may still greet, if only some of the room runs another one
+				// A host of this build may still greet if only part of the room runs another
 				if let Some((build, refused_at)) = self.refused_build.get(&document_id).cloned()
 					&& now_ms() - refused_at >= ROLE_GRACE_MS
 				{

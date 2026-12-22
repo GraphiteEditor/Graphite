@@ -1,6 +1,6 @@
 use std::process::Command;
 
-/// Names the build in the handshake, so only peers compiled from the same commit share a session.
+/// Compiles in the commit hash that peers compare in their handshake.
 fn main() {
 	println!("cargo:rerun-if-env-changed=GRAPHITE_GIT_COMMIT_HASH");
 

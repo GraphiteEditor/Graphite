@@ -19,12 +19,10 @@ const CHANNEL: usize = 0;
 const CHUNK_BYTES: usize = 16 * 1024 - 1;
 const FRAME_FINAL: u8 = 1;
 const FRAME_MORE: u8 = 0;
-/// Opens a packet of several frames, followed by its total length so the receiver can report its progress.
+/// Opens a packet of several frames, followed by its total length.
 const FRAME_START: u8 = 2;
-/// The first frame on every link, followed by the sender's [`BUILD`]. Its layout must never change, so that every
-/// build can tell another one apart.
+/// The first frame on every link, followed by the sender's [`BUILD`]. Its layout must never change.
 const FRAME_BUILD: u8 = 3;
-/// Packets that fit in one frame are sent as they are, since deflating them saves no frame.
 const DEFLATE_FROM_BYTES: usize = CHUNK_BYTES;
 const PACKET_RAW: u8 = 0;
 const PACKET_DEFLATED: u8 = 1;
@@ -33,7 +31,6 @@ fn build_frame() -> Packet {
 	[&[FRAME_BUILD], BUILD.as_bytes()].concat().into()
 }
 
-/// The build a peer named in its first frame, if that frame is a build frame.
 fn announced_build(frame: &[u8]) -> Option<String> {
 	match frame.split_first() {
 		Some((&FRAME_BUILD, build)) => String::from_utf8(build.to_vec()).ok(),
@@ -57,7 +54,7 @@ fn inflate(bytes: &[u8]) -> Result<Cow<'_, [u8]>, PacketError> {
 		Some((&PACKET_RAW, body)) => Ok(Cow::Borrowed(body)),
 		Some((&PACKET_DEFLATED, body)) => {
 			let mut inflated = Vec::new();
-			// One byte past the limit tells an oversized packet apart from one that just fits
+			// One byte more reveals an oversized packet
 			DeflateDecoder::new(body).take(MAX_PACKET_BYTES as u64 + 1).read_to_end(&mut inflated)?;
 			if inflated.len() > MAX_PACKET_BYTES {
 				return Err(PacketError::TooLarge(inflated.len()));
@@ -188,8 +185,7 @@ pub struct Room {
 	incoming: Reassembler,
 	/// Peers whose build matches, the only ones reported and sent to.
 	compatible: HashSet<TransportPeerId>,
-	/// Peers refused for another build or reported gone for an oversized packet, ignored until the socket sees them
-	/// leave.
+	/// Peers refused or dropped for an oversized packet, ignored until they leave.
 	dropped: HashSet<TransportPeerId>,
 }
 

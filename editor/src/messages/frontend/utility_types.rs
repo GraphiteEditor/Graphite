@@ -33,7 +33,7 @@ pub enum SessionStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum JoinStage {
 	Connecting,
-	/// The host's state is arriving, `received` of `total` bytes.
+	/// The host's state is arriving. Larger integers than `u32` reach the frontend as BigInts.
 	Receiving {
 		received: u32,
 		total: u32,
