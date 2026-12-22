@@ -3,8 +3,8 @@ use crate::messages::prelude::*;
 
 /// Offers to reload after a peer of a newer build was refused, so this window updates to it.
 pub struct UpdateAvailableDialog {
-	/// The document still joining the session, which is joined again after the reload.
-	pub joining: Option<DocumentId>,
+	/// The session is still being joined, which resumes after the reload.
+	pub joining: bool,
 }
 
 impl DialogLayoutHolder for UpdateAvailableDialog {
@@ -12,17 +12,15 @@ impl DialogLayoutHolder for UpdateAvailableDialog {
 	const TITLE: &'static str = "Update Available";
 
 	fn layout_buttons(&self) -> Layout {
-		let joining = self.joining;
-		let reload = move || -> Message {
-			match joining {
-				Some(document_id) => SyncMessage::ReloadToJoin { document_id }.into(),
-				None => FrontendMessage::TriggerReloadPage { url: None }.into(),
-			}
-		};
 		let widgets = vec![
 			TextButton::new("Reload")
 				.emphasized(true)
-				.on_update(move |_| DialogMessage::CloseAndThen { followups: vec![reload()] }.into())
+				.on_update(|_| {
+					DialogMessage::CloseAndThen {
+						followups: vec![FrontendMessage::TriggerReloadPage.into()],
+					}
+					.into()
+				})
 				.widget_instance(),
 			TextButton::new("Later").on_update(|_| DialogMessage::Close.into()).widget_instance(),
 		];
@@ -33,15 +31,16 @@ impl DialogLayoutHolder for UpdateAvailableDialog {
 
 impl LayoutHolder for UpdateAvailableDialog {
 	fn layout(&self) -> Layout {
-		let (header, description) = match self.joining {
-			Some(_) => (
+		let (header, description) = if self.joining {
+			(
 				"This session runs a newer version of Graphite",
 				"For now, everyone in a live session needs the exact\n\
 				same version of Graphite.\n\
 				\n\
 				Reload to update, and the session opens again.",
-			),
-			None => (
+			)
+		} else {
+			(
 				"A newer version of Graphite joined this session",
 				"For now, everyone in a live session needs the exact\n\
 				same version of Graphite, so whoever joined waits\n\
@@ -49,7 +48,7 @@ impl LayoutHolder for UpdateAvailableDialog {
 				\n\
 				Reload to update. Open documents are restored\n\
 				after the reload.",
-			),
+			)
 		};
 
 		Layout(vec![

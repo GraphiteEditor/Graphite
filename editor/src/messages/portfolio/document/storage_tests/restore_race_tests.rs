@@ -6,7 +6,7 @@ use crate::messages::portfolio::document_storage_io::document_key;
 use crate::messages::prelude::*;
 use crate::test_utils::{EditorTestUtils, QueuedSpawner};
 use document_container::store::{DocumentStore, MemoryStore};
-use peer_transport::MemoryRooms;
+use peer_transport::{MemoryRooms, SessionToken};
 use std::sync::Arc;
 
 fn portfolio(editor: &EditorTestUtils) -> &PortfolioMessageHandler {
@@ -304,4 +304,20 @@ async fn a_saved_document_restores_as_saved() {
 async fn the_stored_record_overrules_a_tab_list_that_says_saved() {
 	assert!(!restored_saved_flag(Some("unsaved")).await);
 	assert!(!restored_saved_flag(None).await, "a document without a record restored as saved");
+}
+
+#[tokio::test]
+async fn a_document_still_joining_rejoins_its_session_after_a_restart() {
+	let store = Arc::new(MemoryStore::default());
+	let mut editor = EditorTestUtils::create_with_store(store.clone());
+	let token = SessionToken([7; 16]).to_string();
+	editor.dispatch(SyncMessage::Join { token: token.clone() });
+	let state = portfolio(&editor).persisted_state_snapshot();
+	assert_eq!(state.documents[0].session_token.as_deref(), Some(token.as_str()));
+
+	let (mut editor, spawner) = restart_until_listed(store, state);
+	run_all(&mut editor, &spawner);
+
+	let restored = portfolio(&editor).persisted_state_snapshot();
+	assert_eq!(restored.documents[0].session_token.as_deref(), Some(token.as_str()), "the restored document joined a room of its own");
 }

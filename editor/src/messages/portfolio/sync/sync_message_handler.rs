@@ -70,8 +70,8 @@ pub struct SyncMessageHandler {
 	building: HashSet<DocumentId>,
 	/// The build of a refused peer in a session being joined, and when it was refused.
 	refused_build: HashMap<DocumentId, (Option<PeerBuild>, f64)>,
-	/// Reloading to a newer build is offered only once.
-	update_offered: bool,
+	/// Documents for which reloading to a newer build was offered, once each.
+	update_offered: HashSet<DocumentId>,
 	joining_documents: Vec<JoiningDocument>,
 	undecided_since: HashMap<DocumentId, f64>,
 	blocked_reason: HashMap<DocumentId, String>,
@@ -157,6 +157,16 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 					name: "Shared session".into(),
 					document_id,
 				});
+			}
+			SyncMessage::ResumeJoin { document_id, token } => {
+				let Ok(token) = token.parse::<SessionToken>() else { return };
+				let Some(gdd) = documents.get(&document_id).and_then(|document| document.storage()) else { return };
+
+				// Until the host's state arrives, the document's own id names another room
+				let still_joining = token != SessionToken::for_document(gdd.manifest().document_id);
+				if gdd.is_shared() && still_joining {
+					self.pending_joins.insert(document_id, token);
+				}
 			}
 			SyncMessage::StorageMounted { document_id, local_guest } => {
 				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
@@ -278,17 +288,6 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 					return;
 				}
 				self.host(document_id, gdd, preferences, environment.url, responses);
-			}
-			SyncMessage::ReloadToJoin { document_id } => {
-				let Some(token) = self.joined.remove(&document_id) else { return };
-				if let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) {
-					gdd.leave();
-				}
-				self.detach(document_id);
-				responses.add(PortfolioMessage::CloseDocument { document_id });
-				responses.add(FrontendMessage::TriggerReloadPage {
-					url: Some(session_link(environment.url, token)),
-				});
 			}
 			SyncMessage::JoinRendered { document_id } => {
 				self.building.remove(&document_id);
@@ -636,6 +635,7 @@ impl SyncMessageHandler {
 					if self.joined.remove(&document_id).is_some() || self.local_guests.contains(&document_id) {
 						self.building.insert(document_id);
 					}
+					self.refused_build.remove(&document_id);
 					refresh_session_views(responses);
 					self.dirty.insert(document_id);
 					self.fit_after_sync.insert(document_id);
@@ -657,11 +657,8 @@ impl SyncMessageHandler {
 				Event::Incompatible { build } => {
 					let joining = self.joined.contains_key(&document_id);
 					if build.as_ref().is_some_and(PeerBuild::is_newer) {
-						if !self.update_offered {
-							self.update_offered = true;
-							responses.add(DialogMessage::RequestUpdateAvailableDialog {
-								joining: joining.then_some(document_id),
-							});
+						if self.update_offered.insert(document_id) {
+							responses.add(DialogMessage::RequestUpdateAvailableDialog { joining });
 						}
 					} else if joining {
 						self.refused_build.entry(document_id).or_insert((build, now_ms()));

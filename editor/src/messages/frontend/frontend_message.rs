@@ -119,10 +119,8 @@ pub enum FrontendMessage {
 	TriggerVisitLink {
 		url: String,
 	},
-	/// Reloads the page, at `url` if given, once the queued browser storage writes are done.
-	TriggerReloadPage {
-		url: Option<String>,
-	},
+	/// Reloads the page once the queued browser storage writes are done.
+	TriggerReloadPage,
 	TriggerClipboardRead,
 	TriggerClipboardWrite {
 		#[cfg_attr(feature = "wasm", tsify(type = "unknown"))]

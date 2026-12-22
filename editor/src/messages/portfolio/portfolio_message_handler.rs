@@ -579,6 +579,12 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 
 				match document.map(|boxed| *boxed) {
 					Some(mut document) => {
+						if let Some(token) = info.session_token.clone()
+							&& !self.written_elsewhere.contains(&document_id)
+						{
+							responses.add(SyncMessage::ResumeJoin { document_id, token });
+						}
+
 						// The legacy file carries no name, so a document the session does not know gets a fresh one.
 						document.name = if info.name.trim().is_empty() {
 							self.generate_new_document_name(Some(document_id))

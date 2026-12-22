@@ -50,6 +50,6 @@ pub enum DialogMessage {
 		preferences_requiring_restart: Vec<String>,
 	},
 	RequestUpdateAvailableDialog {
-		joining: Option<DocumentId>,
+		joining: bool,
 	},
 }
