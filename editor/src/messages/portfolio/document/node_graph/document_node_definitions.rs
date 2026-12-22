@@ -1691,12 +1691,12 @@ mod test {
 		use graphene_std::platform_application_io::rasterize;
 
 		let definition = super::resolve_proto_node_definition(&rasterize::IDENTIFIER).expect("Rasterize should have a definition");
-		let transform = definition.node_template.input(rasterize::TransformInput).and_then(|input| input.as_value());
+		let extent = definition.node_template.input(rasterize::ExtentInput).and_then(|input| input.as_value());
 		let resolution = definition.node_template.input(rasterize::ResolutionInput).and_then(|input| input.as_value());
 
 		// The square from (0, 0) to (1000, 1000)
-		let expected_transform = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), 0., DVec2::splat(500.));
-		assert_eq!(transform, Some(&TaggedValue::DAffine2(expected_transform)));
+		let expected_extent = DAffine2::from_scale_angle_translation(DVec2::splat(1000.), 0., DVec2::splat(500.));
+		assert_eq!(extent, Some(&TaggedValue::DAffine2(expected_extent)));
 		assert_eq!(resolution, Some(&TaggedValue::DVec2(DVec2::splat(1000.))));
 	}
 
