@@ -60,6 +60,7 @@ pub struct RemotePeer {
 	pub peer: PeerId,
 	pub user: UserId,
 	pub role: Role,
+	pub may_host: bool,
 	/// Empty until its profile arrives.
 	pub name: String,
 	pub cursor: Option<CursorPosition>,
@@ -84,6 +85,7 @@ enum SyncState {
 pub struct Replica {
 	transport: Box<dyn Transport>,
 	role: Role,
+	may_host: bool,
 	peer: PeerId,
 	user: UserId,
 	name: String,
@@ -121,10 +123,20 @@ impl Replica {
 		Self::new(Box::new(transport), Role::Undecided, peer, user, SyncState::AwaitingSync { pending: Vec::new() })
 	}
 
+	/// Connect undecided to wait for a host, as a peer joining by link holds nothing to host with. Others elect a host
+	/// without it.
+	pub fn join(transport: impl Transport + 'static, peer: PeerId, user: UserId) -> Self {
+		Self {
+			may_host: false,
+			..Self::connect(transport, peer, user)
+		}
+	}
+
 	/// A peer still undecided after the grace period becomes the host unless an undecided peer with a lower id will.
 	/// A room with a host or guests is never seized. Returns the role taken.
 	pub fn decide_role(&mut self) -> Option<Role> {
-		if self.role != Role::Undecided || self.peers.values().any(|remote| remote.role != Role::Undecided || remote.peer < self.peer) {
+		let other_takes_it = |remote: &RemotePeer| remote.role != Role::Undecided || (remote.may_host && remote.peer < self.peer);
+		if !self.may_host || self.role != Role::Undecided || self.peers.values().any(other_takes_it) {
 			return None;
 		}
 		log::debug!("Join handshake: no host greeted, becoming the host");
@@ -242,6 +254,7 @@ impl Replica {
 		Self {
 			transport,
 			role,
+			may_host: true,
 			peer,
 			user,
 			name: String::new(),
@@ -602,6 +615,7 @@ impl Replica {
 			peer: self.peer,
 			user: self.user,
 			role: self.role,
+			may_host: self.may_host,
 			epoch: self.epoch,
 			seq: self.seq,
 		};
@@ -616,7 +630,14 @@ impl Replica {
 
 	fn handle_packet(&mut self, from: TransportPeerId, packet: SyncPacket, target: &mut dyn SyncTarget, events: &mut Vec<Event>) -> Result<(), ReplicaError> {
 		match packet {
-			SyncPacket::Hello { peer, user, role, epoch, seq } => {
+			SyncPacket::Hello {
+				peer,
+				user,
+				role,
+				may_host,
+				epoch,
+				seq,
+			} => {
 				if peer == self.peer {
 					log::warn!("Ignoring link {from}, whose hello claims this peer's own id");
 					return Ok(());
@@ -631,6 +652,7 @@ impl Replica {
 						peer,
 						user,
 						role,
+						may_host,
 						name: presence.as_ref().map(|remote| remote.name.clone()).unwrap_or_default(),
 						cursor: presence.and_then(|remote| remote.cursor),
 					},
@@ -1022,6 +1044,7 @@ mod tests {
 			peer,
 			user: UserId(peer.0),
 			role,
+			may_host: true,
 			epoch: 1,
 			seq,
 		}

@@ -401,7 +401,7 @@ impl SyncMessageHandler {
 	fn join_session(&mut self, document_id: DocumentId, gdd: &mut GddV1, token: SessionToken, preferences: &PreferencesMessageHandler, responses: &mut VecDeque<Message>) {
 		let (room, driver) = Room::connect(&token.signaling_url(SIGNALING_SERVER));
 		let incoming = room.incoming();
-		if let Err(error) = gdd.connect(room, UserId(preferences.user_id)) {
+		if let Err(error) = gdd.join(room, UserId(preferences.user_id)) {
 			log::error!("Joining the session failed: {error}");
 			return;
 		}
@@ -577,9 +577,7 @@ impl SyncMessageHandler {
 			None => return,
 			Some(Role::Undecided) => {
 				let since = *self.undecided_since.entry(document_id).or_insert_with(now_ms);
-				// A joiner holds nothing yet, so it waits for a host instead of taking the room
-				let may_host = !self.joined.contains_key(&document_id) && !self.local_guests.contains(&document_id);
-				if may_host && now_ms() - since >= ROLE_GRACE_MS && gdd.decide_role().is_some() {
+				if now_ms() - since >= ROLE_GRACE_MS && gdd.decide_role().is_some() {
 					self.undecided_since.remove(&document_id);
 					refresh_session_views(responses);
 				}

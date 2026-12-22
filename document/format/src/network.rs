@@ -28,6 +28,13 @@ impl<L: Layout> Gdd<L> {
 		self.persist_session_state()
 	}
 
+	/// Join this document's room by link, waiting for a host, and remember it is shared so a reopen reconnects.
+	pub fn join(&mut self, transport: impl Transport + 'static, user: UserId) -> Result<(), Error> {
+		self.network = Some(Replica::join(transport, self.session.peer(), user));
+		self.shared = true;
+		self.persist_session_state()
+	}
+
 	/// Host a room of this device's windows. Unlike [`share`](Self::share), a reopen doesn't reconnect.
 	pub fn host_locally(&mut self, transport: impl Transport + 'static, user: UserId) {
 		self.network = Some(Replica::host(transport, self.session.peer(), user));
@@ -35,7 +42,7 @@ impl<L: Layout> Gdd<L> {
 
 	/// Join a room of this device's windows. Unlike [`connect`](Self::connect), a reopen doesn't reconnect.
 	pub fn join_locally(&mut self, transport: impl Transport + 'static, user: UserId) {
-		self.network = Some(Replica::connect(transport, self.session.peer(), user));
+		self.network = Some(Replica::join(transport, self.session.peer(), user));
 	}
 
 	/// Send the peers of this device's room to the session behind `token`.

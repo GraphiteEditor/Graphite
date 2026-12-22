@@ -366,6 +366,7 @@ mod tests {
 			peer: document_graph_storage::PeerId(1),
 			user: document_graph_storage::UserId(1),
 			role,
+			may_host: true,
 			epoch: 0,
 			seq: 0,
 		}

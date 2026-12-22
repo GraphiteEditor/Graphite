@@ -28,6 +28,8 @@ pub enum SyncPacket {
 		peer: PeerId,
 		user: UserId,
 		role: Role,
+		/// See [`Replica::join`](crate::Replica::join).
+		may_host: bool,
 		epoch: u64,
 		seq: u64,
 	},
