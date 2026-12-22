@@ -38,7 +38,8 @@ let
         cargoLockList = [
           "${info.src}/Cargo.lock"
         ];
-        # FastNoise Lite's WGSL port sits outside its crate folder, so place it beside Cargo.toml like its publish workflow does
+
+        # TODO(Timon): Remove once fastnoise-lite is no longer pulled in via git
         overrideVendorGitCheckout =
           packages: checkout:
           if lib.any (package: package.name == "fastnoise-lite") packages then
