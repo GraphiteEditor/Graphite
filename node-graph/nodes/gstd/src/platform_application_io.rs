@@ -5,7 +5,7 @@ use core_types::math::bbox::AxisAlignedBbox;
 use core_types::ops::ConvertAsync;
 use core_types::transform::Footprint;
 use core_types::{ATTR_EDITOR_MERGED_LAYERS, ATTR_TRANSFORM, Color, Ctx, ExtractFootprint, NodeError};
-use glam::{DAffine2, DVec2, UVec2};
+use glam::{DAffine2, DMat2, DVec2, UVec2};
 pub use graph_craft::application_io::resource::{Resource, ResourceHash, ResourceId, ResourceTable};
 pub use graph_craft::application_io::*;
 pub use graph_craft::document::value::RenderOutputType;
@@ -16,7 +16,7 @@ use graphic_types::raster_types::{Brushwork, Image};
 use graphic_types::raster_types::{ImageError, PixelGrid};
 use graphic_types::vector_types::Vector;
 use graphic_types::vector_types::gradient::Gradient;
-use rendering::{Render, RenderParams};
+use rendering::{Render, RenderParams, SvgRender, SvgRenderOutput};
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
@@ -253,7 +253,7 @@ fn bytes_to_image(
 	Ok(Item::new_from_element(Image::new(image)))
 }
 
-/// Converts SVG to graphics.
+/// Converts SVG markup to graphics. The **Graphic to SVG** node does the reverse.
 #[node_macro::node(category("Graphic"), keywords("Parse SVG", "Read SVG", "Decode SVG", "SVG String"), icon("NodeBytesToImage"), name("SVG to Graphic"))]
 fn svg_to_graphic(
 	_: impl Ctx,
@@ -267,6 +267,73 @@ fn svg_to_graphic(
 	}
 
 	svg_convert::convert(&svg, &svg_convert::Options::default())
+}
+
+/// Converts the graphics within a rectangle to SVG markup, giving the text an `.svg` file would contain.
+///
+/// Effects and images are kept, embedding as pixels whatever SVG can't describe. The **SVG to Graphic** node converts markup back to graphics.
+#[node_macro::node(category("Graphic"), keywords("Export SVG", "Write SVG", "Encode SVG", "SVG String"), icon("NodeImageToBytes"), name("Graphic to SVG"), placeholder = pending_svg)]
+async fn graphic_to_svg(
+	_: impl Ctx,
+	/// The graphics to convert.
+	content: List<Graphic>,
+	/// Places the rectangle the SVG covers, measured from the origin of the content's local coordinate space. The SVG is the size of the rectangle and has its origin at the top left corner. By default, it's a square 1000 px across centered at (500, 500).
+	#[unit(" px")]
+	#[default(500., 500., 1000., 1000.)]
+	extent: Item<DAffine2>,
+	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
+) -> Result<Item<String>, NodeError> {
+	svg_of_extent(content, *extent.element(), executor.into_element()).await.map(Item::new_from_element)
+}
+
+/// The markup of an SVG covering the rectangle `extent` places, a unit square centered on its origin, or empty text if the rectangle is flat.
+async fn svg_of_extent(content: List<Graphic>, extent: DAffine2, executor: ::wgpu_executor::WgpuExecutor) -> Result<String, NodeError> {
+	if extent.matrix2.determinant() == 0. || !extent.is_finite() {
+		log::trace!("Invalid extent received for SVG conversion");
+		return Ok(String::new());
+	}
+
+	// The SVG's axes run along the rectangle's edges, so a turned or slanted rectangle is a turned or slanted view of the content
+	let DMat2 { x_axis, y_axis } = extent.matrix2;
+	let size = DVec2::new(x_axis.length(), y_axis.length());
+	let corner = extent.transform_point2(DVec2::splat(-0.5));
+	let view_to_content = DAffine2::from_mat2_translation(DMat2::from_cols(x_axis / size.x, y_axis / size.y), corner);
+
+	let view = Footprint {
+		transform: view_to_content.inverse(),
+		// A generator draws nothing in a view one pixel across
+		resolution: size.ceil().as_uvec2().max(UVec2::splat(2)),
+		..Default::default()
+	};
+	let render_params = RenderParams {
+		view: Some(view),
+		canvas_image_scale: 1.,
+		render_output_type: rendering::RenderOutputType::Svg,
+		for_export: true,
+		..Default::default()
+	};
+
+	let mut render = SvgRender::new();
+	content.render_svg(&mut render, &render_params);
+	render.wrap_with_transform(view.transform, Some(size));
+	let SvgRenderOutput {
+		mut svg,
+		image_data,
+		effect_maps,
+		deferred_images,
+		..
+	} = render.into();
+
+	// What SVG can't describe is rendered by the GPU, then embedded in place of the placeholders standing in for it
+	let renders = executor.render_svg_placeholders(&effect_maps, &deferred_images, view);
+	let mut image_data = image_data.into_iter().collect();
+	executor.substitute_svg_placeholders(&mut svg, &mut image_data, renders).await.map_err(NodeError::new)?;
+
+	Ok(svg)
+}
+
+fn pending_svg(_content: &List<Graphic>, _extent: &Item<DAffine2>, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> Item<String> {
+	Item::new_from_element(String::new())
 }
 
 /// Renders the input graphics within a rectangle into a raster image of a chosen resolution.
@@ -458,6 +525,10 @@ fn wgpu_executor(_: impl Ctx, #[scope(application_io::IDENTIFIER)] application_i
 mod tests {
 	use super::*;
 	use core_types::Color;
+	use core_types::list::ATTR_APPEARANCE;
+	use graphic_types::generator::Generator;
+	use graphic_types::vector_types::kurbo::{self, Shape};
+	use graphic_types::{Appearance, Coverage, Effect, EffectOperation, stamp_effect};
 
 	/// A red rectangle covering x from 0 to 500 px and y from 0 to 1000 px.
 	fn left_half_red() -> List<Graphic> {
@@ -511,6 +582,85 @@ mod tests {
 	#[test]
 	fn empty_content_has_no_visible_area() {
 		assert!(visible_area(&List::new(), &half_scale_viewport()).is_none());
+	}
+
+	/// A 100 by 50 px rectangle filled with red, its top left corner at (20, 30).
+	fn red_rectangle() -> Item<Graphic> {
+		let mut rectangle = Vector::item_from_bezpath(&kurbo::Rect::new(20., 30., 120., 80.).to_path(0.1));
+		rectangle.set_attribute(ATTR_APPEARANCE, Appearance::new_single(Coverage::new_fill(), Graphic::Color(Item::new_from_element(Color::RED))));
+		Item::new_from_element(Graphic::Vector(Box::new(rectangle)))
+	}
+
+	/// An upright rectangle of `size` with its top left corner at `corner`.
+	fn upright_extent(corner: DVec2, size: DVec2) -> DAffine2 {
+		DAffine2::from_scale_angle_translation(size, 0., corner + size / 2.)
+	}
+
+	async fn svg_of(content: List<Graphic>, extent: DAffine2) -> Option<String> {
+		let executor = ::wgpu_executor::WgpuExecutor::for_tests().await?;
+		Some(svg_of_extent(content, extent, executor).await.expect("the content should convert"))
+	}
+
+	/// The bounds of what the markup draws, measured from the SVG's origin.
+	fn converted_back_bounds(svg: String) -> [DVec2; 2] {
+		let converted = svg_to_graphic((), Item::new_from_element(svg)).expect("the markup should parse");
+		let RenderBoundingBox::Rectangle(bounds) = converted.bounding_box(DAffine2::IDENTITY, false) else {
+			panic!("the markup should draw something with a size")
+		};
+		bounds
+	}
+
+	#[tokio::test]
+	async fn an_svg_covers_its_extent_from_the_top_left_corner() {
+		let extent = upright_extent(DVec2::new(10., 25.), DVec2::new(200.5, 100.));
+		let Some(svg) = svg_of(List::new_from_item(red_rectangle()), extent).await else { return };
+
+		assert!(svg.contains(r#"width="200.5" height="100""#), "{svg}");
+		assert_eq!(converted_back_bounds(svg), [DVec2::new(10., 5.), DVec2::new(110., 55.)]);
+	}
+
+	#[tokio::test]
+	async fn an_svg_turns_its_view_of_the_content_with_its_extent() {
+		// Turned a quarter turn, the SVG's x axis runs down the document and its y axis runs left, from the corner at (130, 30)
+		let extent = DAffine2::from_scale_angle_translation(DVec2::new(80., 200.), std::f64::consts::FRAC_PI_2, DVec2::new(30., 70.));
+		let Some(svg) = svg_of(List::new_from_item(red_rectangle()), extent).await else { return };
+
+		assert!(svg.contains(r#"width="80" height="200""#), "{svg}");
+		let [min, max] = converted_back_bounds(svg);
+		assert!(min.distance(DVec2::new(0., 10.)) < 1e-3 && max.distance(DVec2::new(50., 110.)) < 1e-3, "{min} to {max}");
+	}
+
+	#[tokio::test]
+	async fn an_svg_is_the_size_of_its_extent_whatever_its_content() {
+		let color = List::new_from_element(Graphic::Color(Item::new_from_element(Color::RED)));
+		let gradient = List::new_from_element(Graphic::Gradient(Item::new_from_element(Gradient::default())));
+
+		for content in [List::new(), color.clone(), gradient] {
+			let Some(svg) = svg_of(content, upright_extent(DVec2::ZERO, DVec2::new(100., 50.))).await else {
+				return;
+			};
+			assert!(svg.contains(r#"width="100" height="50""#), "{svg}");
+		}
+
+		let Some(flat) = svg_of(color, upright_extent(DVec2::ZERO, DVec2::new(100., 0.))).await else {
+			return;
+		};
+		assert_eq!(flat, "");
+	}
+
+	#[tokio::test]
+	async fn an_svg_embeds_what_only_the_gpu_draws() {
+		let mut filtered = red_rectangle();
+		stamp_effect(&mut filtered, Effect::new(&EffectOperation::Median { radius: 5. }));
+		let fractal = Item::new_from_element(Graphic::Generator(Item::new_from_element(Generator::Mandelbrot))).with_attribute(ATTR_TRANSFORM, DAffine2::from_scale(DVec2::splat(50.)));
+
+		for content in [filtered, fractal] {
+			let Some(svg) = svg_of(List::new_from_item(content), upright_extent(DVec2::ZERO, DVec2::splat(150.))).await else {
+				return;
+			};
+			assert!(svg.contains("data:image/png;base64,"), "{svg}");
+			assert!(!svg.contains("<!--"), "a placeholder is left unfilled: {svg}");
+		}
 	}
 
 	#[tokio::test]
