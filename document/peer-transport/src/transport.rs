@@ -7,6 +7,8 @@ pub enum TransportEvent {
 	PeerDisconnected(TransportPeerId),
 	Packet(TransportPeerId, SyncPacket),
 	Malformed(TransportPeerId, PacketError),
+	/// The peer runs another build, named if it said so, and was refused.
+	Incompatible(TransportPeerId, Option<String>),
 }
 
 /// How many bytes of the packets still arriving are here.

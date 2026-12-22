@@ -2,7 +2,7 @@
 //! document's lock hosts its room and writes its container, and the others join as guests over an in-memory container.
 
 use super::document::utility_types::misc::DocumentId;
-use peer_transport::{LocalChannel, MemoryRooms};
+use peer_transport::{BUILD, LocalChannel, MemoryRooms};
 use std::sync::Arc;
 
 pub trait LocalRooms: Send + Sync {
@@ -18,7 +18,7 @@ impl LocalRooms for MemoryRooms {
 	}
 
 	fn join_tabs(&self) -> LocalChannel {
-		MemoryRooms::join(self, TABS_ROOM_NAME)
+		MemoryRooms::join(self, &tabs_room_name())
 	}
 }
 
@@ -30,15 +30,18 @@ pub fn platform_local_rooms() -> Arc<dyn LocalRooms> {
 	Arc::new(MemoryRooms::default())
 }
 
-const TABS_ROOM_NAME: &str = "graphite-tabs";
+// Named after the build, so a window left open from an earlier version never meets the newer ones
+fn tabs_room_name() -> String {
+	format!("graphite-tabs-{BUILD}")
+}
 
 fn room_name(document_id: DocumentId) -> String {
-	format!("graphite-room-{:016x}", document_id.0)
+	format!("graphite-room-{:016x}-{BUILD}", document_id.0)
 }
 
 #[cfg(all(target_family = "wasm", feature = "wasm"))]
 mod browser {
-	use super::{LocalRooms, TABS_ROOM_NAME, room_name};
+	use super::{LocalRooms, room_name, tabs_room_name};
 	use crate::application::generate_uuid;
 	use crate::messages::portfolio::document::utility_types::misc::DocumentId;
 	use crate::messages::portfolio::document_locks::browser::{lock_manager, request};
@@ -58,7 +61,7 @@ mod browser {
 		}
 
 		fn join_tabs(&self) -> LocalChannel {
-			join_room(TABS_ROOM_NAME)
+			join_room(&tabs_room_name())
 		}
 	}
 

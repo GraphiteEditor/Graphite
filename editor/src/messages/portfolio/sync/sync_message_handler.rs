@@ -16,7 +16,7 @@ use document_graph_storage::{HistoryMetadata, Subject, UserId, user_attr};
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{LoadResource, ResourceHash};
 use peer_transport::{
-	CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transfer, Transport,
+	BUILD, CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transfer, Transport,
 	TransportEvent, TransportPeerId,
 };
 use std::collections::HashSet;
@@ -68,6 +68,8 @@ pub struct SyncMessageHandler {
 	fit_after_sync: HashSet<DocumentId>,
 	/// Documents that joined a session and are applying and rendering the host's state.
 	building: HashSet<DocumentId>,
+	/// The build of a refused peer in a session being joined, and when it was refused.
+	refused_build: HashMap<DocumentId, (Option<String>, f64)>,
 	joining_documents: Vec<JoiningDocument>,
 	undecided_since: HashMap<DocumentId, f64>,
 	blocked_reason: HashMap<DocumentId, String>,
@@ -434,6 +436,7 @@ impl SyncMessageHandler {
 		self.local_hosts.remove(&document_id);
 		self.local_guests.remove(&document_id);
 		self.building.remove(&document_id);
+		self.refused_build.remove(&document_id);
 		self.last_cursor.remove(&document_id);
 		self.reconnect_at.remove(&document_id);
 		self.retry_at.remove(&document_id);
@@ -571,6 +574,20 @@ impl SyncMessageHandler {
 					responses.add(PortfolioMessage::GuestJoinFailed { document_id });
 					return;
 				}
+				// A host of this build may still greet, if only some of the room runs another one
+				if let Some((build, refused_at)) = self.refused_build.get(&document_id).cloned()
+					&& now_ms() - refused_at >= ROLE_GRACE_MS
+				{
+					gdd.leave();
+					self.detach(document_id);
+					self.joined.remove(&document_id);
+					refresh_session_views(responses);
+					responses.add(DialogMessage::DisplayDialogError {
+						title: "The session runs another version of Graphite".into(),
+						description: incompatible_build_description(build.as_deref()),
+					});
+					return;
+				}
 			}
 			Some(_) => {
 				self.undecided_since.remove(&document_id);
@@ -621,6 +638,11 @@ impl SyncMessageHandler {
 					self.dirty.insert(document_id);
 				}
 				Event::Redirected { token } => responses.add(SyncMessage::FollowRedirect { document_id, token }),
+				Event::Incompatible { build } => {
+					if self.joined.contains_key(&document_id) {
+						self.refused_build.entry(document_id).or_insert((build, now_ms()));
+					}
+				}
 				Event::RoleChanged { role } => {
 					log::debug!("Session role is now {role:?}");
 					refresh_session_views(responses);
@@ -759,6 +781,15 @@ pub(crate) fn now_ms() -> f64 {
 			.map(|elapsed| elapsed.as_secs_f64() * 1000.)
 			.unwrap_or(0.)
 	}
+}
+
+fn incompatible_build_description(build: Option<&str>) -> String {
+	let short = |build: &str| build.get(..8).unwrap_or(build).to_string();
+	let theirs = build.map(|build| format!("build {}", short(build))).unwrap_or_else(|| "an older build".into());
+	format!(
+		"Everyone in a session needs the same version of Graphite. This window runs build {} and the session runs {theirs}. Reload the page that runs the older version, then join again.",
+		short(BUILD)
+	)
 }
 
 fn refresh_session_views(responses: &mut VecDeque<Message>) {

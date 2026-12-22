@@ -40,6 +40,10 @@ pub enum Event {
 	Redirected {
 		token: String,
 	},
+	/// A peer runs another build, named if it said so, and was refused.
+	Incompatible {
+		build: Option<String>,
+	},
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -454,6 +458,10 @@ impl Replica {
 				TransportEvent::Packet(transport_peer, packet) => self.handle_packet(transport_peer, packet, target, &mut events),
 				TransportEvent::Malformed(transport_peer, error) => {
 					log::warn!("Dropping malformed packet from {transport_peer}: {error}");
+					Ok(())
+				}
+				TransportEvent::Incompatible(_, build) => {
+					events.push(Event::Incompatible { build });
 					Ok(())
 				}
 			};

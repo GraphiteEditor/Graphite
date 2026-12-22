@@ -1,3 +1,4 @@
+use crate::BUILD;
 use crate::incoming::{ArrivalSource, Incoming};
 use crate::packet::{MAX_PACKET_BYTES, PacketError, SyncPacket};
 use crate::transport::{Transfer, Transport, TransportEvent, TransportPeerId};
@@ -20,10 +21,25 @@ const FRAME_FINAL: u8 = 1;
 const FRAME_MORE: u8 = 0;
 /// Opens a packet of several frames, followed by its total length so the receiver can report its progress.
 const FRAME_START: u8 = 2;
+/// The first frame on every link, followed by the sender's [`BUILD`]. Its layout must never change, so that every
+/// build can tell another one apart.
+const FRAME_BUILD: u8 = 3;
 /// Packets that fit in one frame are sent as they are, since deflating them saves no frame.
 const DEFLATE_FROM_BYTES: usize = CHUNK_BYTES;
 const PACKET_RAW: u8 = 0;
 const PACKET_DEFLATED: u8 = 1;
+
+fn build_frame() -> Packet {
+	[&[FRAME_BUILD], BUILD.as_bytes()].concat().into()
+}
+
+/// The build a peer named in its first frame, if that frame is a build frame.
+fn announced_build(frame: &[u8]) -> Option<String> {
+	match frame.split_first() {
+		Some((&FRAME_BUILD, build)) => String::from_utf8(build.to_vec()).ok(),
+		_ => None,
+	}
+}
 
 /// Prefix the packet with its encoding, deflating it if it spans several frames.
 fn compress(bytes: &[u8]) -> Result<Vec<u8>, PacketError> {
@@ -170,7 +186,10 @@ pub struct Room {
 	outgoing: UnboundedSender<(TransportPeerId, Packet)>,
 	inbox: Arc<Mutex<Inbox>>,
 	incoming: Reassembler,
-	/// Peers reported gone for sending an oversized packet, ignored until the socket sees them leave.
+	/// Peers whose build matches, the only ones reported and sent to.
+	compatible: HashSet<TransportPeerId>,
+	/// Peers refused for another build or reported gone for an oversized packet, ignored until the socket sees them
+	/// leave.
 	dropped: HashSet<TransportPeerId>,
 }
 
@@ -210,6 +229,7 @@ impl Room {
 				outgoing,
 				inbox,
 				incoming: Reassembler::default(),
+				compatible: HashSet::new(),
 				dropped: HashSet::new(),
 			},
 			driver,
@@ -218,6 +238,19 @@ impl Room {
 
 	pub fn incoming(&self) -> Incoming {
 		Incoming::new(Arc::clone(&self.inbox))
+	}
+
+	/// Accepts the peer if its first frame names this build.
+	fn greet(&mut self, peer: TransportPeerId, frame: &[u8]) -> Option<TransportEvent> {
+		let build = announced_build(frame);
+		if build.as_deref() == Some(BUILD) {
+			self.compatible.insert(peer);
+			return Some(TransportEvent::PeerConnected(peer));
+		}
+
+		log::warn!("Refusing link {peer}, which runs build {build:?} instead of {BUILD}");
+		self.dropped.insert(peer);
+		Some(TransportEvent::Incompatible(peer, build))
 	}
 
 	fn send_chunks(&mut self, bytes: &[u8], peers: &[TransportPeerId]) {
@@ -234,7 +267,7 @@ impl Room {
 
 impl Transport for Room {
 	fn send(&mut self, to: TransportPeerId, packet: &SyncPacket) -> Result<(), PacketError> {
-		if self.dropped.contains(&to) {
+		if !self.compatible.contains(&to) {
 			return Ok(());
 		}
 		let bytes = compress(&packet.encode()?)?;
@@ -244,7 +277,7 @@ impl Transport for Room {
 
 	fn broadcast_except(&mut self, excluded: Option<TransportPeerId>, packet: &SyncPacket) -> Result<(), PacketError> {
 		let bytes = compress(&packet.encode()?)?;
-		let peers: Vec<_> = self.socket.connected_peers().filter(|&peer| Some(peer) != excluded && !self.dropped.contains(&peer)).collect();
+		let peers: Vec<_> = self.compatible.iter().copied().filter(|&peer| Some(peer) != excluded).collect();
 		self.send_chunks(&bytes, &peers);
 		Ok(())
 	}
@@ -255,10 +288,16 @@ impl Transport for Room {
 		// Errs only once the socket loop ended, which its future reports, after handing over the changes before that.
 		for (peer, state) in self.socket.try_update_peers().unwrap_or_default() {
 			match state {
-				PeerState::Connected => events.push(TransportEvent::PeerConnected(peer)),
+				// Reported once its build frame arrives
+				PeerState::Connected => {
+					if self.outgoing.unbounded_send((peer, build_frame())).is_err() {
+						log::error!("Greeting link {peer} failed, as the socket loop ended");
+					}
+				}
 				PeerState::Disconnected => {
 					self.incoming.forget(peer);
-					if !self.dropped.remove(&peer) {
+					self.dropped.remove(&peer);
+					if self.compatible.remove(&peer) {
 						events.push(TransportEvent::PeerDisconnected(peer));
 					}
 				}
@@ -270,11 +309,16 @@ impl Transport for Room {
 			if self.dropped.contains(&peer) {
 				continue;
 			}
+			if !self.compatible.contains(&peer) {
+				events.extend(self.greet(peer, &frame));
+				continue;
+			}
 			let bytes = match self.incoming.accept(peer, &frame) {
 				Ok(Some(bytes)) => bytes,
 				Ok(None) => continue,
 				Err(Oversized) => {
 					log::warn!("Dropping link {peer}, whose packet grew past {MAX_PACKET_BYTES} bytes");
+					self.compatible.remove(&peer);
 					self.dropped.insert(peer);
 					events.push(TransportEvent::PeerDisconnected(peer));
 					continue;
@@ -330,6 +374,13 @@ mod tests {
 		let mut incoming = Reassembler::default();
 
 		frames(bytes).into_iter().filter_map(|frame| incoming.accept(peer(1), &frame).unwrap()).collect()
+	}
+
+	#[test]
+	fn the_build_frame_names_this_build() {
+		assert_eq!(announced_build(&build_frame()).as_deref(), Some(BUILD));
+		assert_eq!(announced_build(&[FRAME_BUILD, b'a', b'b']).as_deref(), Some("ab"));
+		assert_eq!(announced_build(&frames(b"hello")[0]), None, "a build that never sent a build frame names none");
 	}
 
 	#[test]
