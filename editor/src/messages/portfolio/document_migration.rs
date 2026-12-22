@@ -193,9 +193,8 @@ const NODE_REPLACEMENTS: &[NodeReplacement<'static>] = &[
 		aliases: &["graphene_core::graphic::graphic::ExtendNode", "graphene_core::graphic::ExtendNode"],
 	},
 	NodeReplacement {
-		node: graphene_std::graphic::ungroup::IDENTIFIER,
+		node: graphene_std::graphic::flatten_graphic::IDENTIFIER,
 		aliases: &[
-			"graphic_nodes::graphic::FlattenGraphicNode",
 			"graphene_core::graphic::FlattenGraphicNode",
 			"graphene_core::graphic_element::FlattenGroupNode",
 			"graphene_core::graphic_types::FlattenGroupNode",
@@ -3351,6 +3350,23 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		inputs_count = 3;
 	}
 
+	// The node named Flatten Graphic, then Ungroup, split by its Fully Flatten option, whose default of off a wired one takes
+	let split_by_fully_flatten = [graphene_std::graphic::flatten_graphic::IDENTIFIER, graphene_std::graphic::ungroup::IDENTIFIER];
+	if split_by_fully_flatten.iter().any(|identifier| reference == DefinitionIdentifier::ProtoNode(identifier.clone())) && inputs_count == 2 {
+		let [flatten_graphic, ungroup] = split_by_fully_flatten;
+		let fully_flatten = matches!(node.inputs[1].as_value(), Some(TaggedValue::Bool(true)));
+
+		let mut node_template = resolve_proto_node_type(if fully_flatten { flatten_graphic } else { ungroup })?.default_node_template();
+		document.network_interface.replace_implementation(node_id, network_path, &mut node_template);
+		let old_inputs = document.network_interface.replace_inputs(node_id, network_path, &mut node_template)?;
+		document.network_interface.set_input(&InputConnector::node_at_index(*node_id, 0), old_inputs[0].clone(), network_path);
+		inputs_count = 1;
+
+		for old_default_name in ["Flatten Graphic", "Ungroup"] {
+			reset_default_display_name(document, node_id, network_path, old_default_name);
+		}
+	}
+
 	// Make Opaque gained a Strength input, set to 100% to keep making the content fully opaque
 	if reference == DefinitionIdentifier::ProtoNode(graphene_std::raster_nodes::adjustments::make_opaque::IDENTIFIER) && inputs_count == 1 {
 		let mut node_template = resolve_document_node_type(&reference)?.default_node_template();
@@ -3604,7 +3620,6 @@ fn migrate_node(node_id: &NodeId, node: &DocumentNode, network_path: &[NodeId], 
 		(graphene_std::graphic::slice::IDENTIFIER, "List Slice"),
 		(graphene_std::memo::cache::IDENTIFIER, "Memoize"),
 		(graphene_std::graphic::group::IDENTIFIER, "Into Group"),
-		(graphene_std::graphic::ungroup::IDENTIFIER, "Flatten Graphic"),
 		(graphene_std::vector::bevel_corners::IDENTIFIER, "Bevel"),
 		(graphene_std::raster_nodes::filter::median::IDENTIFIER, "Median Filter"),
 		(graphene_std::math_nodes::bool::IDENTIFIER, "Bool Value"),
@@ -6564,7 +6579,6 @@ mod tests {
 			(graphene_std::graphic::map::IDENTIFIER, "text_nodes::StringMapNode", "String Map", "Map"),
 			(graphene_std::memo::cache::IDENTIFIER, "graphene_core::memo::MemoizeNode", "Memoize", "Cache"),
 			(graphene_std::graphic::group::IDENTIFIER, "graphic_nodes::graphic::IntoGroupNode", "Into Group", "Group"),
-			(graphene_std::graphic::ungroup::IDENTIFIER, "graphic_nodes::graphic::FlattenGraphicNode", "Flatten Graphic", "Ungroup"),
 			(graphene_std::vector::bevel_corners::IDENTIFIER, "core_types::vector::BevelNode", "Bevel", "Bevel Corners"),
 			(
 				graphene_std::raster_nodes::filter::median::IDENTIFIER,
@@ -6605,6 +6619,39 @@ mod tests {
 			let node = opened.network_interface.document_node(&node_id, &[]).expect("the node should still exist");
 			assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(identifier.clone()), "{title}");
 			assert_eq!(opened.network_interface.display_name(&node_id, &[]), *title);
+		}
+	}
+
+	#[test]
+	fn flatten_graphic_and_ungroup_open_as_the_node_their_option_picked() {
+		use crate::messages::portfolio::document_storage_io::load_legacy_document;
+		use graph_craft::application_io::resource::HashMapResourceStorage;
+		use graphene_std::graphic::{flatten_graphic, ungroup};
+
+		// Saved under the node's name before and after it was first renamed, with its option off or on
+		let mut document = DocumentMessageHandler::default();
+		let saved = [("Flatten Graphic", flatten_graphic::IDENTIFIER), ("Ungroup", ungroup::IDENTIFIER)]
+			.into_iter()
+			.flat_map(|(title, identifier)| [false, true].map(|option| (title, identifier.clone(), option)));
+		for (index, (title, identifier, fully_flatten)) in saved.enumerate() {
+			let node_template = NodeTemplate {
+				implementation: NodeTemplateImplementation::ProtoNode(identifier),
+				inputs: vec![NodeInput::value(TaggedValue::None, true), NodeInput::value(TaggedValue::Bool(fully_flatten), false)],
+				display_name: title.to_string(),
+				..Default::default()
+			};
+			document.network_interface.insert_node(NodeId(index as u64), node_template, &[]);
+		}
+
+		let opened = load_legacy_document(document.serialize_document(), &HashMapResourceStorage::new()).expect("the document should open");
+
+		let (ungroup, flatten_graphic) = ((ungroup::IDENTIFIER, "Ungroup"), (flatten_graphic::IDENTIFIER, "Flatten Graphic"));
+		for (index, (identifier, title)) in [&ungroup, &flatten_graphic, &ungroup, &flatten_graphic].into_iter().enumerate() {
+			let node_id = NodeId(index as u64);
+			let node = opened.network_interface.document_node(&node_id, &[]).expect("the node should still exist");
+			assert_eq!(node.implementation, DocumentNodeImplementation::ProtoNode(identifier.clone()), "node {node_id}");
+			assert_eq!(node.inputs.len(), 1, "node {node_id}");
+			assert_eq!(opened.network_interface.display_name(&node_id, &[]), *title, "node {node_id}");
 		}
 	}
 
