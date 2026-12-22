@@ -6,3 +6,6 @@ use migration_core::rename;
 rename!("graphene_std::platform_application_io::ImageToBytesNode"@1 => @2);
 rename!("graphene_std::platform_application_io::BytesToImageNode"@1 => @2);
 rename!("graphene_std::platform_application_io::RasterizeNode"@2 => @3);
+
+// Version 4 only renames the Transform input to Extent
+rename!("graphene_std::platform_application_io::RasterizeNode"@3 => @4);

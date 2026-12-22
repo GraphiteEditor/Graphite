@@ -339,7 +339,7 @@ fn pending_svg(_content: &List<Graphic>, _extent: &Item<DAffine2>, _executor: &I
 /// Renders the input graphics within a rectangle into a raster image of a chosen resolution.
 ///
 /// Raster effects work on any graphic without this, so it's only needed to bake graphics into pixels.
-#[node_macro::node(category("Raster"), icon("NodeRasterize"), version(3), placeholder = pending_raster)]
+#[node_macro::node(category("Raster"), icon("NodeRasterize"), version(4), placeholder = pending_raster)]
 async fn rasterize(
 	_: impl Ctx,
 	/// The graphics to render as an image.
@@ -347,7 +347,7 @@ async fn rasterize(
 	/// Places the rectangle the image covers, measured from the origin of the content's local coordinate space. By default, it's a square 1000 px across centered at (500, 500).
 	#[unit(" px")]
 	#[default(500., 500., 1000., 1000.)]
-	transform: Item<DAffine2>,
+	extent: Item<DAffine2>,
 	/// The number of pixels across and down the image, spread over the rectangle whatever its size. By default, it's 1000 by 1000, one pixel per px of the default rectangle.
 	#[unit(" px")]
 	#[hard(1..)]
@@ -355,18 +355,18 @@ async fn rasterize(
 	resolution: Item<DVec2>,
 	#[scope(wgpu_executor::IDENTIFIER)] executor: Item<::wgpu_executor::WgpuExecutor>,
 ) -> Result<List<Image>, NodeError> {
-	rasterize_with_vello(data, *transform.element(), resolution.element().as_uvec2(), executor.into_element()).await
+	rasterize_with_vello(data, *extent.element(), resolution.element().as_uvec2(), executor.into_element()).await
 }
 
-/// Renders `data` within the rectangle `transform` places, a unit square centered on its origin, as an image of `resolution` pixels.
-async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resolution: UVec2, executor: ::wgpu_executor::WgpuExecutor) -> Result<List<Image>, NodeError> {
-	if transform.matrix2.determinant() == 0. || resolution.cmpeq(UVec2::ZERO).any() {
-		log::trace!("Invalid area or resolution received for rasterization");
+/// Renders `data` within the rectangle `extent` places, a unit square centered on its origin, as an image of `resolution` pixels.
+async fn rasterize_with_vello(data: List<Graphic>, extent: DAffine2, resolution: UVec2, executor: ::wgpu_executor::WgpuExecutor) -> Result<List<Image>, NodeError> {
+	if extent.matrix2.determinant() == 0. || resolution.cmpeq(UVec2::ZERO).any() {
+		log::trace!("Invalid extent or resolution received for rasterization");
 		return Ok(List::new());
 	}
 
 	// An image fills the unit square from its corner rather than its center
-	let image_transform = transform * DAffine2::from_translation(DVec2::splat(-0.5));
+	let image_transform = extent * DAffine2::from_translation(DVec2::splat(-0.5));
 
 	// The pixels run along the rectangle's edges, so a turned or slanted rectangle is a turned or slanted view of the content
 	let view = DAffine2::from_scale(resolution.as_dvec2()) * image_transform.inverse();
@@ -392,7 +392,7 @@ async fn rasterize_with_vello(data: List<Graphic>, transform: DAffine2, resoluti
 	))
 }
 
-fn pending_raster(_data: &List<Graphic>, _transform: &Item<DAffine2>, _resolution: &Item<DVec2>, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> List<Image> {
+fn pending_raster(_data: &List<Graphic>, _extent: &Item<DAffine2>, _resolution: &Item<DVec2>, _executor: &Item<::wgpu_executor::WgpuExecutor>) -> List<Image> {
 	List::new()
 }
 
