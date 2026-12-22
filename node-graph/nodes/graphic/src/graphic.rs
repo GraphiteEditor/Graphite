@@ -98,6 +98,59 @@ fn item_at_index<T: Clone + Default + Send + Sync + 'static>(
 	list.clone_item(resolved).unwrap_or_default()
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum IndexOfItemError {
+	#[error("The item isn't in the list")]
+	NotFound,
+}
+
+// TODO: Return i64 instead of f64 once automatic type conversion is implemented for nodes with generic type inputs, so an integer output doesn't wall this index off from the generic math nodes.
+/// Finds the index of the first item in a list equal to the one searched for, or the last with *From End*, comparing the items themselves and not their attributes. If no item is equal, it produces an error which a **Fallback** node can turn into a substitute value.
+#[node_macro::node(
+	category("Data: List"),
+	keywords("Position", "Find", "Find Item", "Search", "Lookup", "Contains"),
+	icon("NodeItemAtIndex"),
+	name("Index of Item"),
+	footprint_invariant
+)]
+fn index_of_item<T: PartialEq + Send + Sync + 'static>(
+	_: impl Ctx,
+	/// The list to search.
+	#[implementations(
+		List<String>,
+		List<bool>,
+		List<f64>,
+		List<i64>,
+		List<DVec2>,
+		List<DAffine2>,
+		List<Vector>,
+		List<Graphic>,
+		List<Image>,
+		List<Color>,
+		List<Gradient>,
+		List<Generator>,
+		List<Artboard>,
+	)]
+	list: List<T>,
+	/// The item to find, equal to it exactly, like a color picked from the same list or computed the same way.
+	#[expose]
+	#[implementations(String, bool, f64, i64, DVec2, DAffine2, Vector, Graphic, Image, Color, Gradient, Generator, Artboard)]
+	item: Item<T>,
+	/// Whether to search from the last item backwards, finding the last equal item instead of the first. The index still counts from the start of the list.
+	from_end: Item<bool>,
+) -> Result<Item<f64>, IndexOfItemError> {
+	let item = item.element();
+	let mut candidates = list.iter_element_values();
+	let index = if from_end.into_element() {
+		candidates.rposition(|candidate| candidate == item)
+	} else {
+		candidates.position(|candidate| candidate == item)
+	};
+	let index = index.ok_or(IndexOfItemError::NotFound)?;
+
+	Ok(Item::new_from_element(index as f64))
+}
+
 /// Keeps chosen items from a list (those corresponding to `true` values) and discards the others (those corresponding to `false` values) based on the *Keep Pattern* `Bool` list. A short pattern is repeated over the remainder of the filtered list, allowing a pattern like `[true, false]` to keep every other item starting from the first. An empty pattern keeps all items.
 #[node_macro::node(category("Data: List"), keywords("Cull Pattern", "Dispatch", "Cull"), icon("NodeFilter"), footprint_invariant)]
 fn filter<T: Send + Sync + Clone + 'static>(
@@ -1268,6 +1321,16 @@ mod test {
 	fn number_sequence_generates_evenly_spaced_numbers() {
 		let sequence = number_sequence((), (), Item::new_from_element(0.), Item::new_from_element(2.), Item::new_from_element(4_i64));
 		assert_eq!(elements(&sequence), [0., 2., 4., 6.]);
+	}
+
+	#[test]
+	fn index_of_item_finds_the_first_or_last_equal_item_or_fails() {
+		let colors = list_of([Color::RED, Color::GREEN, Color::BLUE, Color::GREEN]);
+		let find = |color: Color, from_end: bool| index_of_item((), colors.clone(), Item::new_from_element(color), Item::new_from_element(from_end)).map(Item::into_element);
+		assert_eq!(find(Color::GREEN, false).ok(), Some(1.));
+		assert_eq!(find(Color::GREEN, true).ok(), Some(3.));
+		assert!(find(Color::BLACK, false).is_err());
+		assert!(find(Color::BLACK, true).is_err());
 	}
 
 	#[test]
