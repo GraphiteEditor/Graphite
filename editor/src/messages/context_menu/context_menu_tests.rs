@@ -175,7 +175,7 @@ async fn a_popover_button_without_a_popover_opens_its_menu_as_the_context_menu()
 	let mut editor = EditorTestUtils::create();
 	editor.new_document().await;
 
-	// A popover button opening a menu, as the Layers panel's Add Node button opens the node catalog, in a layout nothing else writes to here
+	// A popover button opening a menu, as the Layers panel's Add Operation button opens the node catalog, in a layout nothing else writes to here
 	let layout_target = LayoutTarget::DialogButtons;
 	let button = PopoverButton::new()
 		.icon("Node")

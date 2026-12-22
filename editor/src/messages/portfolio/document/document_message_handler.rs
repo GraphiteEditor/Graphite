@@ -4776,7 +4776,7 @@ impl DocumentMessageHandler {
 			PopoverButton::new()
 				.icon("Node")
 				.menu_direction(Some(MenuDirection::Top))
-				.tooltip_label("Add Node")
+				.tooltip_label("Add Operation")
 				.tooltip_description("Add an operation to the end of this layer's chain of nodes.")
 				.disabled(!has_selection || has_multiple_selection)
 				.on_update(move |_| {

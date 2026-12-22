@@ -1122,7 +1122,7 @@ fn legacy_layer_extend<T: Send + Clone>(
 }
 
 /// Nests the input graphical content in a wrapper graphic, collecting it all into a single group.
-/// The inverse of this node is **Ungroup**.
+/// The inverse of this node is **Ungroup** for a `Graphic[]`, such as a stack of layers. For a list of a single type, such as the `Vector[]` made by **Repeat Radial**, use that type's flatten node instead, such as **Flatten Vector** or **Flatten Image**.
 #[node_macro::node(category("Compositing", 2, 1), keywords("Into Group", "Pack", "Wrap Graphic"), icon("NodeGroup"), version(2))]
 fn group<T: Into<Graphic>>(
 	_: impl Ctx,
@@ -1161,6 +1161,8 @@ fn as_graphic(
 }
 
 /// Removes one level of nesting from a `Graphic[]`, lifting the contents out of each group while any groups within them stay as they are. The **Flatten Graphic** node removes every level instead.
+///
+/// A group holding a list of a single type, such as the `Vector[]` made by **Repeat Radial**, stays as one item. Use that type's flatten node to open it, such as **Flatten Vector** or **Flatten Image**.
 #[node_macro::node(category("Compositing", 2, 2), keywords("Unpack"), icon("NodeUngroup"), version(3))]
 fn ungroup(
 	_: impl Ctx,
@@ -1173,6 +1175,8 @@ fn ungroup(
 }
 
 /// Converts a nested `Graphic[]` into a flat one by deeply flattening every group it contains, keeping content of every type. The **Ungroup** node removes only the outermost level of nesting instead.
+///
+/// A group holding a list of a single type, such as the `Vector[]` made by **Repeat Radial**, stays as one item. Use that type's flatten node to open it, such as **Flatten Vector** or **Flatten Image**.
 #[node_macro::node(category("Value", "Type Flatten", 1, 1), keywords("Flatten Group"), icon("NodeFlattenGraphic"), version(2))]
 fn flatten_graphic(
 	_: impl Ctx,
