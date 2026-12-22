@@ -16,17 +16,21 @@ pub enum TransportEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerBuild {
 	pub hash: String,
-	/// In Unix seconds.
+	/// In Unix seconds, or 0 if unknown.
 	pub committed_at: u64,
 }
 
 impl PeerBuild {
 	pub fn is_newer(&self) -> bool {
-		self.committed_at > BUILD_COMMITTED_AT
+		self.both_dated() && self.committed_at > BUILD_COMMITTED_AT
 	}
 
 	pub fn is_older(&self) -> bool {
-		self.committed_at < BUILD_COMMITTED_AT
+		self.both_dated() && self.committed_at < BUILD_COMMITTED_AT
+	}
+
+	fn both_dated(&self) -> bool {
+		self.committed_at != 0 && BUILD_COMMITTED_AT != 0
 	}
 }
 

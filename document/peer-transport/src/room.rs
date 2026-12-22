@@ -44,13 +44,15 @@ fn announced_build(frame: &[u8]) -> Option<PeerBuild> {
 
 /// Prefix the packet with its encoding, deflating it if it spans several frames.
 fn compress(bytes: &[u8]) -> Result<Vec<u8>, PacketError> {
+	let raw = || [&[PACKET_RAW], bytes].concat();
 	if bytes.len() < DEFLATE_FROM_BYTES {
-		return Ok([&[PACKET_RAW], bytes].concat());
+		return Ok(raw());
 	}
 
 	let mut encoder = DeflateEncoder::new(vec![PACKET_DEFLATED], Compression::default());
 	encoder.write_all(bytes)?;
-	Ok(encoder.finish()?)
+	let deflated = encoder.finish()?;
+	Ok(if deflated.len() <= bytes.len() { deflated } else { raw() })
 }
 
 fn inflate(bytes: &[u8]) -> Result<Cow<'_, [u8]>, PacketError> {
@@ -101,7 +103,8 @@ impl Default for Reassembler {
 		Self {
 			partial: HashMap::new(),
 			announced: HashMap::new(),
-			limit: MAX_PACKET_BYTES,
+			// The encoding tag comes on top of the packet
+			limit: MAX_PACKET_BYTES + 1,
 		}
 	}
 }
@@ -253,6 +256,13 @@ impl Room {
 		Some(TransportEvent::Incompatible(peer, build))
 	}
 
+	fn drop_oversized(&mut self, peer: TransportPeerId, events: &mut Vec<TransportEvent>) {
+		log::warn!("Dropping link {peer}, whose packet grew past {MAX_PACKET_BYTES} bytes");
+		self.compatible.remove(&peer);
+		self.dropped.insert(peer);
+		events.push(TransportEvent::PeerDisconnected(peer));
+	}
+
 	fn send_chunks(&mut self, bytes: &[u8], peers: &[TransportPeerId]) {
 		for frame in frames(bytes) {
 			for &peer in peers {
@@ -317,15 +327,19 @@ impl Transport for Room {
 				Ok(Some(bytes)) => bytes,
 				Ok(None) => continue,
 				Err(Oversized) => {
-					log::warn!("Dropping link {peer}, whose packet grew past {MAX_PACKET_BYTES} bytes");
-					self.compatible.remove(&peer);
-					self.dropped.insert(peer);
-					events.push(TransportEvent::PeerDisconnected(peer));
+					self.drop_oversized(peer, &mut events);
 					continue;
 				}
 			};
 
-			events.push(match inflate(&bytes).and_then(|bytes| SyncPacket::decode(&bytes)) {
+			let inflated = match inflate(&bytes) {
+				Err(PacketError::TooLarge(_)) => {
+					self.drop_oversized(peer, &mut events);
+					continue;
+				}
+				inflated => inflated,
+			};
+			events.push(match inflated.and_then(|bytes| SyncPacket::decode(&bytes)) {
 				Ok(packet) => TransportEvent::Packet(peer, packet),
 				Err(error) => TransportEvent::Malformed(peer, error),
 			});
@@ -399,6 +413,21 @@ mod tests {
 		assert_eq!(compressed[0], PACKET_DEFLATED);
 		assert!(frames(&compressed).len() < frames(&bytes).len(), "deflating saved no frame");
 		assert_eq!(inflate(&compressed).unwrap(), bytes.as_slice());
+	}
+
+	#[test]
+	fn a_packet_that_does_not_shrink_is_sent_raw() {
+		let mut state = 1_u32;
+		let noise: Vec<u8> = (0..CHUNK_BYTES * 4)
+			.map(|_| {
+				state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+				(state >> 24) as u8
+			})
+			.collect();
+		let compressed = compress(&noise).unwrap();
+
+		assert_eq!(compressed[0], PACKET_RAW);
+		assert_eq!(inflate(&compressed).unwrap(), noise.as_slice());
 	}
 
 	#[test]

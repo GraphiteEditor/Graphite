@@ -66,6 +66,9 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 
 	subscriptionsRouter = subscriptions;
 
+	// A store kept across a hot reload gains the fields added since
+	update((state) => ({ ...initialState, ...state }));
+
 	subscriptions.subscribeFrontendMessage("UpdateOpenDocumentsList", (data) => {
 		update((state) => {
 			state.documents = data.openDocuments;
@@ -215,6 +218,7 @@ export function destroyPortfolioStore() {
 	if (!subscriptions) return;
 
 	subscriptions.unsubscribeFrontendMessage("UpdateOpenDocumentsList");
+	subscriptions.unsubscribeFrontendMessage("UpdateJoiningDocuments");
 	subscriptions.unsubscribeFrontendMessage("UpdateActiveDocument");
 	subscriptions.unsubscribeFrontendMessage("TriggerFetchAndOpenDocument");
 	subscriptions.unsubscribeFrontendMessage("TriggerBrowse");
