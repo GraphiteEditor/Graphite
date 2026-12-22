@@ -293,7 +293,8 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 			SyncMessage::RefreshPanel => {
 				let local_host = active_document_id.is_some_and(|id| self.local_hosts.contains(&id));
 				let local_guest = active_document_id.is_some_and(|id| self.local_guests.contains(&id));
-				let layout = collaboration_panel_layout(documents, active_document_id, preferences, environment.url, local_host, local_guest);
+				let joining = active_document_id.is_some_and(|id| self.joined.contains_key(&id));
+				let layout = collaboration_panel_layout(documents, active_document_id, preferences, environment.url, local_host, local_guest, joining);
 				responses.add(LayoutMessage::SendLayout {
 					layout,
 					layout_target: LayoutTarget::CollaborationPanel,
@@ -776,6 +777,7 @@ fn collaboration_panel_layout(
 	url: &str,
 	local_host: bool,
 	local_guest: bool,
+	joining: bool,
 ) -> Layout {
 	let heading = |text: &str| LayoutGroup::row(vec![TextLabel::new(text).bold(true).widget_instance()]);
 	let note = |text: &str| LayoutGroup::row(vec![TextLabel::new(text).multiline(true).widget_instance()]);
@@ -881,8 +883,8 @@ fn collaboration_panel_layout(
 					.widget_instance(),
 			]),
 		),
-		// A connecting guest holds its own id, not the room's, so a link from it would lead elsewhere
-		Some(role) if !(role == Role::Host || (role == Role::Guest && gdd.is_synced())) => (
+		// A joining guest holds its own id until the host's state arrives, so a link from it would lead elsewhere
+		Some(_) if joining => (
 			"Connecting",
 			vec![
 				TextButton::new("Disconnect")
