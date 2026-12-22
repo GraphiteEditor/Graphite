@@ -122,44 +122,45 @@ import NodeAsNumber from "/../branding/assets/16x16-nodes/node-as-number.svg";
 import NodeAsString from "/../branding/assets/16x16-nodes/node-as-string.svg";
 import NodeAsVector from "/../branding/assets/16x16-nodes/node-as-vector.svg";
 import NodeAverage from "/../branding/assets/16x16-nodes/node-average.svg";
+import NodeBackgroundBlur from "/../branding/assets/16x16-nodes/node-background-blur.svg";
 import NodeBakeTransform from "/../branding/assets/16x16-nodes/node-bake-transform.svg";
 import NodeBasicBrush from "/../branding/assets/16x16-nodes/node-basic-brush.svg";
 import NodeBevelAndEmboss from "/../branding/assets/16x16-nodes/node-bevel-and-emboss.svg";
-import NodeBevel from "/../branding/assets/16x16-nodes/node-bevel.svg";
+import NodeBevelCorners from "/../branding/assets/16x16-nodes/node-bevel-corners.svg";
 import NodeBlackAndWhite from "/../branding/assets/16x16-nodes/node-black-and-white.svg";
+import NodeBlendIf from "/../branding/assets/16x16-nodes/node-blend-if.svg";
 import NodeBlendMode from "/../branding/assets/16x16-nodes/node-blend-mode.svg";
 import NodeBlend from "/../branding/assets/16x16-nodes/node-blend.svg";
 import NodeBlur from "/../branding/assets/16x16-nodes/node-blur.svg";
-import NodeBoolValue from "/../branding/assets/16x16-nodes/node-bool-value.svg";
+import NodeBool from "/../branding/assets/16x16-nodes/node-bool.svg";
 import NodeBooleanOperation from "/../branding/assets/16x16-nodes/node-boolean-operation.svg";
 import NodeBoundingBox from "/../branding/assets/16x16-nodes/node-bounding-box.svg";
 import NodeBoxCorners from "/../branding/assets/16x16-nodes/node-box-corners.svg";
 import NodeBoxWarp from "/../branding/assets/16x16-nodes/node-box-warp.svg";
 import NodeBrightnessContrast from "/../branding/assets/16x16-nodes/node-brightness-contrast.svg";
-import NodeBrushStrokes from "/../branding/assets/16x16-nodes/node-brush-strokes.svg";
 import NodeBytesToImage from "/../branding/assets/16x16-nodes/node-bytes-to-image.svg";
+import NodeCache from "/../branding/assets/16x16-nodes/node-cache.svg";
 import NodeCeiling from "/../branding/assets/16x16-nodes/node-ceiling.svg";
 import NodeCentroid from "/../branding/assets/16x16-nodes/node-centroid.svg";
 import NodeChannelMixer from "/../branding/assets/16x16-nodes/node-channel-mixer.svg";
-import NodeChannelsToImage from "/../branding/assets/16x16-nodes/node-channels-to-image.svg";
 import NodeCircle from "/../branding/assets/16x16-nodes/node-circle.svg";
 import NodeClamp from "/../branding/assets/16x16-nodes/node-clamp.svg";
 import NodeClippingMask from "/../branding/assets/16x16-nodes/node-clipping-mask.svg";
 import NodeClosePaths from "/../branding/assets/16x16-nodes/node-close-paths.svg";
 import NodeColorBalance from "/../branding/assets/16x16-nodes/node-color-balance.svg";
+import NodeColorHalftone from "/../branding/assets/16x16-nodes/node-color-halftone.svg";
 import NodeColorLookup from "/../branding/assets/16x16-nodes/node-color-lookup.svg";
-import NodeColorOverlay from "/../branding/assets/16x16-nodes/node-color-overlay.svg";
-import NodeColorValue from "/../branding/assets/16x16-nodes/node-color-value.svg";
+import NodeColor from "/../branding/assets/16x16-nodes/node-color.svg";
 import NodeColorsToGradient from "/../branding/assets/16x16-nodes/node-colors-to-gradient.svg";
 import NodeCombinePaths from "/../branding/assets/16x16-nodes/node-combine-paths.svg";
 import NodeConvexHull from "/../branding/assets/16x16-nodes/node-convex-hull.svg";
+import NodeConvolutionKernel from "/../branding/assets/16x16-nodes/node-convolution-kernel.svg";
 import NodeCosineInverse from "/../branding/assets/16x16-nodes/node-cosine-inverse.svg";
 import NodeCosine from "/../branding/assets/16x16-nodes/node-cosine.svg";
 import NodeCountPoints from "/../branding/assets/16x16-nodes/node-count-points.svg";
 import NodeCount from "/../branding/assets/16x16-nodes/node-count.svg";
 import NodeCrossProduct from "/../branding/assets/16x16-nodes/node-cross-product.svg";
 import NodeCurves from "/../branding/assets/16x16-nodes/node-curves.svg";
-import NodeCustomNode from "/../branding/assets/16x16-nodes/node-custom-node.svg";
 import NodeCutPath from "/../branding/assets/16x16-nodes/node-cut-path.svg";
 import NodeDashPattern from "/../branding/assets/16x16-nodes/node-dash-pattern.svg";
 import NodeDebugLog from "/../branding/assets/16x16-nodes/node-debug-log.svg";
@@ -171,11 +172,14 @@ import NodeDecomposeTranslation from "/../branding/assets/16x16-nodes/node-decom
 import NodeDehaze from "/../branding/assets/16x16-nodes/node-dehaze.svg";
 import NodeDesaturate from "/../branding/assets/16x16-nodes/node-desaturate.svg";
 import NodeDimensions from "/../branding/assets/16x16-nodes/node-dimensions.svg";
+import NodeDisplace from "/../branding/assets/16x16-nodes/node-displace.svg";
+import NodeDissolve from "/../branding/assets/16x16-nodes/node-dissolve.svg";
 import NodeDistance from "/../branding/assets/16x16-nodes/node-distance.svg";
 import NodeDivide from "/../branding/assets/16x16-nodes/node-divide.svg";
 import NodeDotProduct from "/../branding/assets/16x16-nodes/node-dot-product.svg";
 import NodeDropShadow from "/../branding/assets/16x16-nodes/node-drop-shadow.svg";
 import NodeEllipse from "/../branding/assets/16x16-nodes/node-ellipse.svg";
+import NodeEmboss from "/../branding/assets/16x16-nodes/node-emboss.svg";
 import NodeEquals from "/../branding/assets/16x16-nodes/node-equals.svg";
 import NodeEvaluateGradient from "/../branding/assets/16x16-nodes/node-evaluate-gradient.svg";
 import NodeEvaluatePath from "/../branding/assets/16x16-nodes/node-evaluate-path.svg";
@@ -185,23 +189,28 @@ import NodeExtend from "/../branding/assets/16x16-nodes/node-extend.svg";
 import NodeExtractTransform from "/../branding/assets/16x16-nodes/node-extract-transform.svg";
 import NodeExtrude from "/../branding/assets/16x16-nodes/node-extrude.svg";
 import NodeFallback from "/../branding/assets/16x16-nodes/node-fallback.svg";
+import NodeFeather from "/../branding/assets/16x16-nodes/node-feather.svg";
 import NodeFill from "/../branding/assets/16x16-nodes/node-fill.svg";
 import NodeFilter from "/../branding/assets/16x16-nodes/node-filter.svg";
+import NodeFindEdges from "/../branding/assets/16x16-nodes/node-find-edges.svg";
 import NodeFlattenColor from "/../branding/assets/16x16-nodes/node-flatten-color.svg";
 import NodeFlattenGradient from "/../branding/assets/16x16-nodes/node-flatten-gradient.svg";
-import NodeFlattenRaster from "/../branding/assets/16x16-nodes/node-flatten-raster.svg";
+import NodeFlattenGraphic from "/../branding/assets/16x16-nodes/node-flatten-graphic.svg";
+import NodeFlattenImage from "/../branding/assets/16x16-nodes/node-flatten-image.svg";
 import NodeFlattenVector from "/../branding/assets/16x16-nodes/node-flatten-vector.svg";
 import NodeFloor from "/../branding/assets/16x16-nodes/node-floor.svg";
 import NodeFormatJson from "/../branding/assets/16x16-nodes/node-format-json.svg";
 import NodeFormatNumber from "/../branding/assets/16x16-nodes/node-format-number.svg";
+import NodeFromChannels from "/../branding/assets/16x16-nodes/node-from-channels.svg";
 import NodeGammaCorrection from "/../branding/assets/16x16-nodes/node-gamma-correction.svg";
 import NodeGetRequest from "/../branding/assets/16x16-nodes/node-get-request.svg";
+import NodeGradientCurvature from "/../branding/assets/16x16-nodes/node-gradient-curvature.svg";
 import NodeGradientCyclic from "/../branding/assets/16x16-nodes/node-gradient-cyclic.svg";
-import NodeGradientForm from "/../branding/assets/16x16-nodes/node-gradient-form.svg";
 import NodeGradientHueDirection from "/../branding/assets/16x16-nodes/node-gradient-hue-direction.svg";
 import NodeGradientInterpolation from "/../branding/assets/16x16-nodes/node-gradient-interpolation.svg";
 import NodeGradientMap from "/../branding/assets/16x16-nodes/node-gradient-map.svg";
 import NodeGradientMidpoints from "/../branding/assets/16x16-nodes/node-gradient-midpoints.svg";
+import NodeGradientModel from "/../branding/assets/16x16-nodes/node-gradient-model.svg";
 import NodeGradientPositions from "/../branding/assets/16x16-nodes/node-gradient-positions.svg";
 import NodeGradientReverse from "/../branding/assets/16x16-nodes/node-gradient-reverse.svg";
 import NodeGradientShift from "/../branding/assets/16x16-nodes/node-gradient-shift.svg";
@@ -209,29 +218,34 @@ import NodeGradientSpace from "/../branding/assets/16x16-nodes/node-gradient-spa
 import NodeGradientSpread from "/../branding/assets/16x16-nodes/node-gradient-spread.svg";
 import NodeGradientStretch from "/../branding/assets/16x16-nodes/node-gradient-stretch.svg";
 import NodeGradientToColors from "/../branding/assets/16x16-nodes/node-gradient-to-colors.svg";
-import NodeGradientValue from "/../branding/assets/16x16-nodes/node-gradient-value.svg";
+import NodeGradient from "/../branding/assets/16x16-nodes/node-gradient.svg";
+import NodeGraphicToSvg from "/../branding/assets/16x16-nodes/node-graphic-to-svg.svg";
 import NodeGreaterThan from "/../branding/assets/16x16-nodes/node-greater-than.svg";
 import NodeGreatestCommonDivisor from "/../branding/assets/16x16-nodes/node-greatest-common-divisor.svg";
 import NodeGrid from "/../branding/assets/16x16-nodes/node-grid.svg";
 import NodeGroup from "/../branding/assets/16x16-nodes/node-group.svg";
 import NodeHeart from "/../branding/assets/16x16-nodes/node-heart.svg";
+import NodeHighPass from "/../branding/assets/16x16-nodes/node-high-pass.svg";
 import NodeHslaToColor from "/../branding/assets/16x16-nodes/node-hsla-to-color.svg";
 import NodeHsvaToColor from "/../branding/assets/16x16-nodes/node-hsva-to-color.svg";
 import NodeHueSaturation from "/../branding/assets/16x16-nodes/node-hue-saturation.svg";
+import NodeIconFallback from "/../branding/assets/16x16-nodes/node-icon-fallback.svg";
 import NodeImageColorPalette from "/../branding/assets/16x16-nodes/node-image-color-palette.svg";
 import NodeImageToBytes from "/../branding/assets/16x16-nodes/node-image-to-bytes.svg";
-import NodeImageToChannels from "/../branding/assets/16x16-nodes/node-image-to-channels.svg";
 import NodeImage from "/../branding/assets/16x16-nodes/node-image.svg";
+import NodeIndexOfItem from "/../branding/assets/16x16-nodes/node-index-of-item.svg";
 import NodeIndexPoints from "/../branding/assets/16x16-nodes/node-index-points.svg";
 import NodeIndices from "/../branding/assets/16x16-nodes/node-indices.svg";
 import NodeInnerGlow from "/../branding/assets/16x16-nodes/node-inner-glow.svg";
 import NodeInnerShadow from "/../branding/assets/16x16-nodes/node-inner-shadow.svg";
+import NodeIntoChannels from "/../branding/assets/16x16-nodes/node-into-channels.svg";
 import NodeInvertTransform from "/../branding/assets/16x16-nodes/node-invert-transform.svg";
 import NodeInvert from "/../branding/assets/16x16-nodes/node-invert.svg";
 import NodeIsNonzero from "/../branding/assets/16x16-nodes/node-is-nonzero.svg";
 import NodeItemAtIndex from "/../branding/assets/16x16-nodes/node-item-at-index.svg";
 import NodeIterate from "/../branding/assets/16x16-nodes/node-iterate.svg";
 import NodeJitterPoints from "/../branding/assets/16x16-nodes/node-jitter-points.svg";
+import NodeKuwahara from "/../branding/assets/16x16-nodes/node-kuwahara.svg";
 import NodeLSystem from "/../branding/assets/16x16-nodes/node-l-system.svg";
 import NodeLeastCommonMultiple from "/../branding/assets/16x16-nodes/node-least-common-multiple.svg";
 import NodeLerp from "/../branding/assets/16x16-nodes/node-lerp.svg";
@@ -257,21 +271,22 @@ import NodeMathFunction from "/../branding/assets/16x16-nodes/node-math-function
 import NodeMathRunning from "/../branding/assets/16x16-nodes/node-math-running.svg";
 import NodeMax from "/../branding/assets/16x16-nodes/node-max.svg";
 import NodeMaximum from "/../branding/assets/16x16-nodes/node-maximum.svg";
-import NodeMedianFilter from "/../branding/assets/16x16-nodes/node-median-filter.svg";
-import NodeMemoize from "/../branding/assets/16x16-nodes/node-memoize.svg";
+import NodeMedian from "/../branding/assets/16x16-nodes/node-median.svg";
 import NodeMerge from "/../branding/assets/16x16-nodes/node-merge.svg";
 import NodeMin from "/../branding/assets/16x16-nodes/node-min.svg";
+import NodeMinimumMaximum from "/../branding/assets/16x16-nodes/node-minimum-maximum.svg";
 import NodeMinimum from "/../branding/assets/16x16-nodes/node-minimum.svg";
 import NodeMirror from "/../branding/assets/16x16-nodes/node-mirror.svg";
 import NodeMixColors from "/../branding/assets/16x16-nodes/node-mix-colors.svg";
 import NodeModulo from "/../branding/assets/16x16-nodes/node-modulo.svg";
 import NodeMorph from "/../branding/assets/16x16-nodes/node-morph.svg";
+import NodeMotionBlur from "/../branding/assets/16x16-nodes/node-motion-blur.svg";
 import NodeMultiply from "/../branding/assets/16x16-nodes/node-multiply.svg";
 import NodeNoisePattern from "/../branding/assets/16x16-nodes/node-noise-pattern.svg";
 import NodeNormalize from "/../branding/assets/16x16-nodes/node-normalize.svg";
 import NodeNotEquals from "/../branding/assets/16x16-nodes/node-not-equals.svg";
 import NodeNumberSequence from "/../branding/assets/16x16-nodes/node-number-sequence.svg";
-import NodeNumberValue from "/../branding/assets/16x16-nodes/node-number-value.svg";
+import NodeNumber from "/../branding/assets/16x16-nodes/node-number.svg";
 import NodeNumbersToVec2 from "/../branding/assets/16x16-nodes/node-numbers-to-vec2.svg";
 import NodeOffsetPath from "/../branding/assets/16x16-nodes/node-offset-path.svg";
 import NodeOffsetPoints from "/../branding/assets/16x16-nodes/node-offset-points.svg";
@@ -281,27 +296,31 @@ import NodeOriginsToPolyline from "/../branding/assets/16x16-nodes/node-origins-
 import NodeOuterGlow from "/../branding/assets/16x16-nodes/node-outer-glow.svg";
 import NodeOutline from "/../branding/assets/16x16-nodes/node-outline.svg";
 import NodePackStrips from "/../branding/assets/16x16-nodes/node-pack-strips.svg";
-import NodePassthrough from "/../branding/assets/16x16-nodes/node-passthrough.svg";
+import NodePaintOverlay from "/../branding/assets/16x16-nodes/node-paint-overlay.svg";
 import NodePathIsClosed from "/../branding/assets/16x16-nodes/node-path-is-closed.svg";
 import NodePathLength from "/../branding/assets/16x16-nodes/node-path-length.svg";
 import NodePath from "/../branding/assets/16x16-nodes/node-path.svg";
-import NodePercentageValue from "/../branding/assets/16x16-nodes/node-percentage-value.svg";
+import NodePercentage from "/../branding/assets/16x16-nodes/node-percentage.svg";
 import NodePhotoFilter from "/../branding/assets/16x16-nodes/node-photo-filter.svg";
+import NodePinch from "/../branding/assets/16x16-nodes/node-pinch.svg";
+import NodePixelate from "/../branding/assets/16x16-nodes/node-pixelate.svg";
 import NodePointInside from "/../branding/assets/16x16-nodes/node-point-inside.svg";
 import NodePointerPosition from "/../branding/assets/16x16-nodes/node-pointer-position.svg";
 import NodePointsToPolyline from "/../branding/assets/16x16-nodes/node-points-to-polyline.svg";
 import NodePointsToTransferCurve from "/../branding/assets/16x16-nodes/node-points-to-transfer-curve.svg";
 import NodePointsToVector from "/../branding/assets/16x16-nodes/node-points-to-vector.svg";
+import NodePolarCoordinates from "/../branding/assets/16x16-nodes/node-polar-coordinates.svg";
 import NodePostRequest from "/../branding/assets/16x16-nodes/node-post-request.svg";
 import NodePosterize from "/../branding/assets/16x16-nodes/node-posterize.svg";
 import NodeQrCode from "/../branding/assets/16x16-nodes/node-qr-code.svg";
 import NodeQueryJsonAll from "/../branding/assets/16x16-nodes/node-query-json-all.svg";
 import NodeQueryJson from "/../branding/assets/16x16-nodes/node-query-json.svg";
+import NodeRadialBlur from "/../branding/assets/16x16-nodes/node-radial-blur.svg";
 import NodeRandom from "/../branding/assets/16x16-nodes/node-random.svg";
 import NodeRasterize from "/../branding/assets/16x16-nodes/node-rasterize.svg";
 import NodeReadAttribute from "/../branding/assets/16x16-nodes/node-read-attribute.svg";
-import NodeReadContext from "/../branding/assets/16x16-nodes/node-read-context.svg";
 import NodeReadIndex from "/../branding/assets/16x16-nodes/node-read-index.svg";
+import NodeReadItem from "/../branding/assets/16x16-nodes/node-read-item.svg";
 import NodeReadPosition from "/../branding/assets/16x16-nodes/node-read-position.svg";
 import NodeRealTime from "/../branding/assets/16x16-nodes/node-real-time.svg";
 import NodeReciprocal from "/../branding/assets/16x16-nodes/node-reciprocal.svg";
@@ -324,6 +343,7 @@ import NodeResetTransform from "/../branding/assets/16x16-nodes/node-reset-trans
 import NodeReversePaths from "/../branding/assets/16x16-nodes/node-reverse-paths.svg";
 import NodeReverse from "/../branding/assets/16x16-nodes/node-reverse.svg";
 import NodeRgbaToColor from "/../branding/assets/16x16-nodes/node-rgba-to-color.svg";
+import NodeRipple from "/../branding/assets/16x16-nodes/node-ripple.svg";
 import NodeRoot from "/../branding/assets/16x16-nodes/node-root.svg";
 import NodeRoundCorners from "/../branding/assets/16x16-nodes/node-round-corners.svg";
 import NodeRound from "/../branding/assets/16x16-nodes/node-round.svg";
@@ -332,6 +352,7 @@ import NodeSatin from "/../branding/assets/16x16-nodes/node-satin.svg";
 import NodeScatterPoints from "/../branding/assets/16x16-nodes/node-scatter-points.svg";
 import NodeSelectiveColor from "/../branding/assets/16x16-nodes/node-selective-color.svg";
 import NodeSeparatePaths from "/../branding/assets/16x16-nodes/node-separate-paths.svg";
+import NodeSharpen from "/../branding/assets/16x16-nodes/node-sharpen.svg";
 import NodeShift from "/../branding/assets/16x16-nodes/node-shift.svg";
 import NodeShuffle from "/../branding/assets/16x16-nodes/node-shuffle.svg";
 import NodeSign from "/../branding/assets/16x16-nodes/node-sign.svg";
@@ -340,8 +361,11 @@ import NodeSineInverse from "/../branding/assets/16x16-nodes/node-sine-inverse.s
 import NodeSine from "/../branding/assets/16x16-nodes/node-sine.svg";
 import NodeSlice from "/../branding/assets/16x16-nodes/node-slice.svg";
 import NodeSmoothAnchors from "/../branding/assets/16x16-nodes/node-smooth-anchors.svg";
+import NodeSolarize from "/../branding/assets/16x16-nodes/node-solarize.svg";
 import NodeSolidifyStroke from "/../branding/assets/16x16-nodes/node-solidify-stroke.svg";
 import NodeSort from "/../branding/assets/16x16-nodes/node-sort.svg";
+import NodeSpeckle from "/../branding/assets/16x16-nodes/node-speckle.svg";
+import NodeSpherize from "/../branding/assets/16x16-nodes/node-spherize.svg";
 import NodeSpiral from "/../branding/assets/16x16-nodes/node-spiral.svg";
 import NodeSpline from "/../branding/assets/16x16-nodes/node-spline.svg";
 import NodeStar from "/../branding/assets/16x16-nodes/node-star.svg";
@@ -367,11 +391,12 @@ import NodeStringToNumber from "/../branding/assets/16x16-nodes/node-string-to-n
 import NodeStringToVec2 from "/../branding/assets/16x16-nodes/node-string-to-vec2.svg";
 import NodeStringTrim from "/../branding/assets/16x16-nodes/node-string-trim.svg";
 import NodeStringTruncate from "/../branding/assets/16x16-nodes/node-string-truncate.svg";
-import NodeStringValue from "/../branding/assets/16x16-nodes/node-string-value.svg";
+import NodeString from "/../branding/assets/16x16-nodes/node-string.svg";
 import NodeStroke from "/../branding/assets/16x16-nodes/node-stroke.svg";
 import NodeSubtract from "/../branding/assets/16x16-nodes/node-subtract.svg";
 import NodeSum from "/../branding/assets/16x16-nodes/node-sum.svg";
 import NodeSuppressError from "/../branding/assets/16x16-nodes/node-suppress-error.svg";
+import NodeSvgToGraphic from "/../branding/assets/16x16-nodes/node-svg-to-graphic.svg";
 import NodeSwitch from "/../branding/assets/16x16-nodes/node-switch.svg";
 import NodeTangentInverse from "/../branding/assets/16x16-nodes/node-tangent-inverse.svg";
 import NodeTangent from "/../branding/assets/16x16-nodes/node-tangent.svg";
@@ -383,6 +408,7 @@ import NodeThrowError from "/../branding/assets/16x16-nodes/node-throw-error.svg
 import NodeTransform from "/../branding/assets/16x16-nodes/node-transform.svg";
 import NodeTriangulate from "/../branding/assets/16x16-nodes/node-triangulate.svg";
 import NodeTurtlePath from "/../branding/assets/16x16-nodes/node-turtle-path.svg";
+import NodeTwirl from "/../branding/assets/16x16-nodes/node-twirl.svg";
 import NodeUngroup from "/../branding/assets/16x16-nodes/node-ungroup.svg";
 import NodeUnweld from "/../branding/assets/16x16-nodes/node-unweld.svg";
 import NodeVaryFillColors from "/../branding/assets/16x16-nodes/node-vary-fill-colors.svg";
@@ -390,11 +416,13 @@ import NodeVaryRotations from "/../branding/assets/16x16-nodes/node-vary-rotatio
 import NodeVaryScales from "/../branding/assets/16x16-nodes/node-vary-scales.svg";
 import NodeVaryStrokeColors from "/../branding/assets/16x16-nodes/node-vary-stroke-colors.svg";
 import NodeVec2ToNumbers from "/../branding/assets/16x16-nodes/node-vec2-to-numbers.svg";
-import NodeVec2Value from "/../branding/assets/16x16-nodes/node-vec2-value.svg";
+import NodeVec2 from "/../branding/assets/16x16-nodes/node-vec2.svg";
 import NodeVectorToPoints from "/../branding/assets/16x16-nodes/node-vector-to-points.svg";
 import NodeVectorize from "/../branding/assets/16x16-nodes/node-vectorize.svg";
 import NodeVibrance from "/../branding/assets/16x16-nodes/node-vibrance.svg";
 import NodeVoronoiCells from "/../branding/assets/16x16-nodes/node-voronoi-cells.svg";
+import NodeWarp from "/../branding/assets/16x16-nodes/node-warp.svg";
+import NodeWave from "/../branding/assets/16x16-nodes/node-wave.svg";
 import NodeWeld from "/../branding/assets/16x16-nodes/node-weld.svg";
 import NodeWriteAttribute from "/../branding/assets/16x16-nodes/node-write-attribute.svg";
 
@@ -417,44 +445,45 @@ export const ICON_16X16_NODES = {
 	NodeAsString: { svg: NodeAsString, size: 16 },
 	NodeAsVector: { svg: NodeAsVector, size: 16 },
 	NodeAverage: { svg: NodeAverage, size: 16 },
+	NodeBackgroundBlur: { svg: NodeBackgroundBlur, size: 16 },
 	NodeBakeTransform: { svg: NodeBakeTransform, size: 16 },
 	NodeBasicBrush: { svg: NodeBasicBrush, size: 16 },
-	NodeBevel: { svg: NodeBevel, size: 16 },
 	NodeBevelAndEmboss: { svg: NodeBevelAndEmboss, size: 16 },
+	NodeBevelCorners: { svg: NodeBevelCorners, size: 16 },
 	NodeBlackAndWhite: { svg: NodeBlackAndWhite, size: 16 },
 	NodeBlend: { svg: NodeBlend, size: 16 },
+	NodeBlendIf: { svg: NodeBlendIf, size: 16 },
 	NodeBlendMode: { svg: NodeBlendMode, size: 16 },
 	NodeBlur: { svg: NodeBlur, size: 16 },
+	NodeBool: { svg: NodeBool, size: 16 },
 	NodeBooleanOperation: { svg: NodeBooleanOperation, size: 16 },
-	NodeBoolValue: { svg: NodeBoolValue, size: 16 },
 	NodeBoundingBox: { svg: NodeBoundingBox, size: 16 },
 	NodeBoxCorners: { svg: NodeBoxCorners, size: 16 },
 	NodeBoxWarp: { svg: NodeBoxWarp, size: 16 },
 	NodeBrightnessContrast: { svg: NodeBrightnessContrast, size: 16 },
-	NodeBrushStrokes: { svg: NodeBrushStrokes, size: 16 },
 	NodeBytesToImage: { svg: NodeBytesToImage, size: 16 },
+	NodeCache: { svg: NodeCache, size: 16 },
 	NodeCeiling: { svg: NodeCeiling, size: 16 },
 	NodeCentroid: { svg: NodeCentroid, size: 16 },
 	NodeChannelMixer: { svg: NodeChannelMixer, size: 16 },
-	NodeChannelsToImage: { svg: NodeChannelsToImage, size: 16 },
 	NodeCircle: { svg: NodeCircle, size: 16 },
 	NodeClamp: { svg: NodeClamp, size: 16 },
 	NodeClippingMask: { svg: NodeClippingMask, size: 16 },
 	NodeClosePaths: { svg: NodeClosePaths, size: 16 },
+	NodeColor: { svg: NodeColor, size: 16 },
 	NodeColorBalance: { svg: NodeColorBalance, size: 16 },
+	NodeColorHalftone: { svg: NodeColorHalftone, size: 16 },
 	NodeColorLookup: { svg: NodeColorLookup, size: 16 },
-	NodeColorOverlay: { svg: NodeColorOverlay, size: 16 },
 	NodeColorsToGradient: { svg: NodeColorsToGradient, size: 16 },
-	NodeColorValue: { svg: NodeColorValue, size: 16 },
 	NodeCombinePaths: { svg: NodeCombinePaths, size: 16 },
 	NodeConvexHull: { svg: NodeConvexHull, size: 16 },
+	NodeConvolutionKernel: { svg: NodeConvolutionKernel, size: 16 },
 	NodeCosine: { svg: NodeCosine, size: 16 },
 	NodeCosineInverse: { svg: NodeCosineInverse, size: 16 },
 	NodeCount: { svg: NodeCount, size: 16 },
 	NodeCountPoints: { svg: NodeCountPoints, size: 16 },
 	NodeCrossProduct: { svg: NodeCrossProduct, size: 16 },
 	NodeCurves: { svg: NodeCurves, size: 16 },
-	NodeCustomNode: { svg: NodeCustomNode, size: 16 },
 	NodeCutPath: { svg: NodeCutPath, size: 16 },
 	NodeDashPattern: { svg: NodeDashPattern, size: 16 },
 	NodeDebugLog: { svg: NodeDebugLog, size: 16 },
@@ -466,11 +495,14 @@ export const ICON_16X16_NODES = {
 	NodeDehaze: { svg: NodeDehaze, size: 16 },
 	NodeDesaturate: { svg: NodeDesaturate, size: 16 },
 	NodeDimensions: { svg: NodeDimensions, size: 16 },
+	NodeDisplace: { svg: NodeDisplace, size: 16 },
+	NodeDissolve: { svg: NodeDissolve, size: 16 },
 	NodeDistance: { svg: NodeDistance, size: 16 },
 	NodeDivide: { svg: NodeDivide, size: 16 },
 	NodeDotProduct: { svg: NodeDotProduct, size: 16 },
 	NodeDropShadow: { svg: NodeDropShadow, size: 16 },
 	NodeEllipse: { svg: NodeEllipse, size: 16 },
+	NodeEmboss: { svg: NodeEmboss, size: 16 },
 	NodeEquals: { svg: NodeEquals, size: 16 },
 	NodeEvaluateGradient: { svg: NodeEvaluateGradient, size: 16 },
 	NodeEvaluatePath: { svg: NodeEvaluatePath, size: 16 },
@@ -480,23 +512,29 @@ export const ICON_16X16_NODES = {
 	NodeExtractTransform: { svg: NodeExtractTransform, size: 16 },
 	NodeExtrude: { svg: NodeExtrude, size: 16 },
 	NodeFallback: { svg: NodeFallback, size: 16 },
+	NodeFeather: { svg: NodeFeather, size: 16 },
 	NodeFill: { svg: NodeFill, size: 16 },
 	NodeFilter: { svg: NodeFilter, size: 16 },
+	NodeFindEdges: { svg: NodeFindEdges, size: 16 },
 	NodeFlattenColor: { svg: NodeFlattenColor, size: 16 },
 	NodeFlattenGradient: { svg: NodeFlattenGradient, size: 16 },
-	NodeFlattenRaster: { svg: NodeFlattenRaster, size: 16 },
+	NodeFlattenGraphic: { svg: NodeFlattenGraphic, size: 16 },
+	NodeFlattenImage: { svg: NodeFlattenImage, size: 16 },
 	NodeFlattenVector: { svg: NodeFlattenVector, size: 16 },
 	NodeFloor: { svg: NodeFloor, size: 16 },
 	NodeFormatJson: { svg: NodeFormatJson, size: 16 },
 	NodeFormatNumber: { svg: NodeFormatNumber, size: 16 },
+	NodeFromChannels: { svg: NodeFromChannels, size: 16 },
 	NodeGammaCorrection: { svg: NodeGammaCorrection, size: 16 },
 	NodeGetRequest: { svg: NodeGetRequest, size: 16 },
+	NodeGradient: { svg: NodeGradient, size: 16 },
+	NodeGradientCurvature: { svg: NodeGradientCurvature, size: 16 },
 	NodeGradientCyclic: { svg: NodeGradientCyclic, size: 16 },
-	NodeGradientForm: { svg: NodeGradientForm, size: 16 },
 	NodeGradientHueDirection: { svg: NodeGradientHueDirection, size: 16 },
 	NodeGradientInterpolation: { svg: NodeGradientInterpolation, size: 16 },
 	NodeGradientMap: { svg: NodeGradientMap, size: 16 },
 	NodeGradientMidpoints: { svg: NodeGradientMidpoints, size: 16 },
+	NodeGradientModel: { svg: NodeGradientModel, size: 16 },
 	NodeGradientPositions: { svg: NodeGradientPositions, size: 16 },
 	NodeGradientReverse: { svg: NodeGradientReverse, size: 16 },
 	NodeGradientShift: { svg: NodeGradientShift, size: 16 },
@@ -504,29 +542,33 @@ export const ICON_16X16_NODES = {
 	NodeGradientSpread: { svg: NodeGradientSpread, size: 16 },
 	NodeGradientStretch: { svg: NodeGradientStretch, size: 16 },
 	NodeGradientToColors: { svg: NodeGradientToColors, size: 16 },
-	NodeGradientValue: { svg: NodeGradientValue, size: 16 },
+	NodeGraphicToSvg: { svg: NodeGraphicToSvg, size: 16 },
 	NodeGreaterThan: { svg: NodeGreaterThan, size: 16 },
 	NodeGreatestCommonDivisor: { svg: NodeGreatestCommonDivisor, size: 16 },
 	NodeGrid: { svg: NodeGrid, size: 16 },
 	NodeGroup: { svg: NodeGroup, size: 16 },
 	NodeHeart: { svg: NodeHeart, size: 16 },
+	NodeHighPass: { svg: NodeHighPass, size: 16 },
 	NodeHslaToColor: { svg: NodeHslaToColor, size: 16 },
 	NodeHsvaToColor: { svg: NodeHsvaToColor, size: 16 },
 	NodeHueSaturation: { svg: NodeHueSaturation, size: 16 },
+	NodeIconFallback: { svg: NodeIconFallback, size: 16 },
 	NodeImage: { svg: NodeImage, size: 16 },
 	NodeImageColorPalette: { svg: NodeImageColorPalette, size: 16 },
 	NodeImageToBytes: { svg: NodeImageToBytes, size: 16 },
-	NodeImageToChannels: { svg: NodeImageToChannels, size: 16 },
+	NodeIndexOfItem: { svg: NodeIndexOfItem, size: 16 },
 	NodeIndexPoints: { svg: NodeIndexPoints, size: 16 },
 	NodeIndices: { svg: NodeIndices, size: 16 },
 	NodeInnerGlow: { svg: NodeInnerGlow, size: 16 },
 	NodeInnerShadow: { svg: NodeInnerShadow, size: 16 },
+	NodeIntoChannels: { svg: NodeIntoChannels, size: 16 },
 	NodeInvert: { svg: NodeInvert, size: 16 },
 	NodeInvertTransform: { svg: NodeInvertTransform, size: 16 },
 	NodeIsNonzero: { svg: NodeIsNonzero, size: 16 },
 	NodeItemAtIndex: { svg: NodeItemAtIndex, size: 16 },
 	NodeIterate: { svg: NodeIterate, size: 16 },
 	NodeJitterPoints: { svg: NodeJitterPoints, size: 16 },
+	NodeKuwahara: { svg: NodeKuwahara, size: 16 },
 	NodeLeastCommonMultiple: { svg: NodeLeastCommonMultiple, size: 16 },
 	NodeLerp: { svg: NodeLerp, size: 16 },
 	NodeLessThan: { svg: NodeLessThan, size: 16 },
@@ -552,22 +594,23 @@ export const ICON_16X16_NODES = {
 	NodeMathRunning: { svg: NodeMathRunning, size: 16 },
 	NodeMax: { svg: NodeMax, size: 16 },
 	NodeMaximum: { svg: NodeMaximum, size: 16 },
-	NodeMedianFilter: { svg: NodeMedianFilter, size: 16 },
-	NodeMemoize: { svg: NodeMemoize, size: 16 },
+	NodeMedian: { svg: NodeMedian, size: 16 },
 	NodeMerge: { svg: NodeMerge, size: 16 },
 	NodeMin: { svg: NodeMin, size: 16 },
 	NodeMinimum: { svg: NodeMinimum, size: 16 },
+	NodeMinimumMaximum: { svg: NodeMinimumMaximum, size: 16 },
 	NodeMirror: { svg: NodeMirror, size: 16 },
 	NodeMixColors: { svg: NodeMixColors, size: 16 },
 	NodeModulo: { svg: NodeModulo, size: 16 },
 	NodeMorph: { svg: NodeMorph, size: 16 },
+	NodeMotionBlur: { svg: NodeMotionBlur, size: 16 },
 	NodeMultiply: { svg: NodeMultiply, size: 16 },
 	NodeNoisePattern: { svg: NodeNoisePattern, size: 16 },
 	NodeNormalize: { svg: NodeNormalize, size: 16 },
 	NodeNotEquals: { svg: NodeNotEquals, size: 16 },
+	NodeNumber: { svg: NodeNumber, size: 16 },
 	NodeNumberSequence: { svg: NodeNumberSequence, size: 16 },
 	NodeNumbersToVec2: { svg: NodeNumbersToVec2, size: 16 },
-	NodeNumberValue: { svg: NodeNumberValue, size: 16 },
 	NodeOffsetPath: { svg: NodeOffsetPath, size: 16 },
 	NodeOffsetPoints: { svg: NodeOffsetPoints, size: 16 },
 	NodeOpacity: { svg: NodeOpacity, size: 16 },
@@ -576,27 +619,31 @@ export const ICON_16X16_NODES = {
 	NodeOuterGlow: { svg: NodeOuterGlow, size: 16 },
 	NodeOutline: { svg: NodeOutline, size: 16 },
 	NodePackStrips: { svg: NodePackStrips, size: 16 },
-	NodePassthrough: { svg: NodePassthrough, size: 16 },
+	NodePaintOverlay: { svg: NodePaintOverlay, size: 16 },
 	NodePath: { svg: NodePath, size: 16 },
 	NodePathIsClosed: { svg: NodePathIsClosed, size: 16 },
 	NodePathLength: { svg: NodePathLength, size: 16 },
-	NodePercentageValue: { svg: NodePercentageValue, size: 16 },
+	NodePercentage: { svg: NodePercentage, size: 16 },
 	NodePhotoFilter: { svg: NodePhotoFilter, size: 16 },
+	NodePinch: { svg: NodePinch, size: 16 },
+	NodePixelate: { svg: NodePixelate, size: 16 },
 	NodePointerPosition: { svg: NodePointerPosition, size: 16 },
 	NodePointInside: { svg: NodePointInside, size: 16 },
 	NodePointsToPolyline: { svg: NodePointsToPolyline, size: 16 },
 	NodePointsToTransferCurve: { svg: NodePointsToTransferCurve, size: 16 },
 	NodePointsToVector: { svg: NodePointsToVector, size: 16 },
+	NodePolarCoordinates: { svg: NodePolarCoordinates, size: 16 },
 	NodePosterize: { svg: NodePosterize, size: 16 },
 	NodePostRequest: { svg: NodePostRequest, size: 16 },
 	NodeQrCode: { svg: NodeQrCode, size: 16 },
 	NodeQueryJson: { svg: NodeQueryJson, size: 16 },
 	NodeQueryJsonAll: { svg: NodeQueryJsonAll, size: 16 },
+	NodeRadialBlur: { svg: NodeRadialBlur, size: 16 },
 	NodeRandom: { svg: NodeRandom, size: 16 },
 	NodeRasterize: { svg: NodeRasterize, size: 16 },
 	NodeReadAttribute: { svg: NodeReadAttribute, size: 16 },
-	NodeReadContext: { svg: NodeReadContext, size: 16 },
 	NodeReadIndex: { svg: NodeReadIndex, size: 16 },
+	NodeReadItem: { svg: NodeReadItem, size: 16 },
 	NodeReadPosition: { svg: NodeReadPosition, size: 16 },
 	NodeRealTime: { svg: NodeRealTime, size: 16 },
 	NodeReciprocal: { svg: NodeReciprocal, size: 16 },
@@ -619,6 +666,7 @@ export const ICON_16X16_NODES = {
 	NodeReverse: { svg: NodeReverse, size: 16 },
 	NodeReversePaths: { svg: NodeReversePaths, size: 16 },
 	NodeRgbaToColor: { svg: NodeRgbaToColor, size: 16 },
+	NodeRipple: { svg: NodeRipple, size: 16 },
 	NodeRoot: { svg: NodeRoot, size: 16 },
 	NodeRound: { svg: NodeRound, size: 16 },
 	NodeRoundCorners: { svg: NodeRoundCorners, size: 16 },
@@ -627,6 +675,7 @@ export const ICON_16X16_NODES = {
 	NodeScatterPoints: { svg: NodeScatterPoints, size: 16 },
 	NodeSelectiveColor: { svg: NodeSelectiveColor, size: 16 },
 	NodeSeparatePaths: { svg: NodeSeparatePaths, size: 16 },
+	NodeSharpen: { svg: NodeSharpen, size: 16 },
 	NodeShift: { svg: NodeShift, size: 16 },
 	NodeShuffle: { svg: NodeShuffle, size: 16 },
 	NodeSign: { svg: NodeSign, size: 16 },
@@ -635,13 +684,17 @@ export const ICON_16X16_NODES = {
 	NodeSineInverse: { svg: NodeSineInverse, size: 16 },
 	NodeSlice: { svg: NodeSlice, size: 16 },
 	NodeSmoothAnchors: { svg: NodeSmoothAnchors, size: 16 },
+	NodeSolarize: { svg: NodeSolarize, size: 16 },
 	NodeSolidifyStroke: { svg: NodeSolidifyStroke, size: 16 },
 	NodeSort: { svg: NodeSort, size: 16 },
+	NodeSpeckle: { svg: NodeSpeckle, size: 16 },
+	NodeSpherize: { svg: NodeSpherize, size: 16 },
 	NodeSpiral: { svg: NodeSpiral, size: 16 },
 	NodeSpline: { svg: NodeSpline, size: 16 },
 	NodeStar: { svg: NodeStar, size: 16 },
 	NodeStepAnimationTime: { svg: NodeStepAnimationTime, size: 16 },
 	NodeStepRealTime: { svg: NodeStepRealTime, size: 16 },
+	NodeString: { svg: NodeString, size: 16 },
 	NodeStringCapitalization: { svg: NodeStringCapitalization, size: 16 },
 	NodeStringConcatenate: { svg: NodeStringConcatenate, size: 16 },
 	NodeStringContains: { svg: NodeStringContains, size: 16 },
@@ -662,11 +715,11 @@ export const ICON_16X16_NODES = {
 	NodeStringToVec2: { svg: NodeStringToVec2, size: 16 },
 	NodeStringTrim: { svg: NodeStringTrim, size: 16 },
 	NodeStringTruncate: { svg: NodeStringTruncate, size: 16 },
-	NodeStringValue: { svg: NodeStringValue, size: 16 },
 	NodeStroke: { svg: NodeStroke, size: 16 },
 	NodeSubtract: { svg: NodeSubtract, size: 16 },
 	NodeSum: { svg: NodeSum, size: 16 },
 	NodeSuppressError: { svg: NodeSuppressError, size: 16 },
+	NodeSvgToGraphic: { svg: NodeSvgToGraphic, size: 16 },
 	NodeSwitch: { svg: NodeSwitch, size: 16 },
 	NodeTangent: { svg: NodeTangent, size: 16 },
 	NodeTangentInverse: { svg: NodeTangentInverse, size: 16 },
@@ -678,18 +731,21 @@ export const ICON_16X16_NODES = {
 	NodeTransform: { svg: NodeTransform, size: 16 },
 	NodeTriangulate: { svg: NodeTriangulate, size: 16 },
 	NodeTurtlePath: { svg: NodeTurtlePath, size: 16 },
+	NodeTwirl: { svg: NodeTwirl, size: 16 },
 	NodeUngroup: { svg: NodeUngroup, size: 16 },
 	NodeUnweld: { svg: NodeUnweld, size: 16 },
 	NodeVaryFillColors: { svg: NodeVaryFillColors, size: 16 },
 	NodeVaryRotations: { svg: NodeVaryRotations, size: 16 },
 	NodeVaryScales: { svg: NodeVaryScales, size: 16 },
 	NodeVaryStrokeColors: { svg: NodeVaryStrokeColors, size: 16 },
+	NodeVec2: { svg: NodeVec2, size: 16 },
 	NodeVec2ToNumbers: { svg: NodeVec2ToNumbers, size: 16 },
-	NodeVec2Value: { svg: NodeVec2Value, size: 16 },
 	NodeVectorToPoints: { svg: NodeVectorToPoints, size: 16 },
 	NodeVectorize: { svg: NodeVectorize, size: 16 },
 	NodeVibrance: { svg: NodeVibrance, size: 16 },
 	NodeVoronoiCells: { svg: NodeVoronoiCells, size: 16 },
+	NodeWarp: { svg: NodeWarp, size: 16 },
+	NodeWave: { svg: NodeWave, size: 16 },
 	NodeWeld: { svg: NodeWeld, size: 16 },
 	NodeWriteAttribute: { svg: NodeWriteAttribute, size: 16 },
 } as const;

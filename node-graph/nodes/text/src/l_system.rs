@@ -32,7 +32,12 @@ pub enum LSystemError {
 /// Grows a string by rewriting all of its symbols at once with the rules, once per generation, for drawing with the **Turtle Path** node.
 ///
 /// Since every symbol with a rule is replaced in each generation, patterns repeat inside themselves at ever finer scales, like the branching of plants or the folds of fractal curves.
-#[node_macro::node(name("L-System"), category("String"), keywords("Lindenmayer", "Fractal", "Plant Growth", "Tree Growth", "Turtle Path"), icon("NodeLSystem"))]
+#[node_macro::node(
+	name("L-System"),
+	category("Text: L-System"),
+	keywords("Lindenmayer", "Fractal", "Plant Growth", "Tree Growth", "Turtle Path"),
+	icon("NodeLSystem")
+)]
 fn l_system(
 	_: impl Ctx,
 	/// The string to start growing from.

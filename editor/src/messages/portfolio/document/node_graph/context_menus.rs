@@ -206,8 +206,8 @@ pub fn node_catalog((x, y): (i32, i32)) -> MenuListEntrySections {
 /// A node catalog category as it's gathered: its name, its own nodes, and its subcategories with their nodes.
 type CatalogCategory = (String, Vec<MenuListEntry>, Vec<(String, Vec<MenuListEntry>)>);
 
-/// Words a whole catalog category answers to, which complete a search naming one of its nodes, like "text" in "split text" for String Split.
-const CATEGORY_KEYWORDS: &[(&str, &[&str])] = &[("String", &["Text"]), ("Raster", &["Image"])];
+/// Words a whole catalog category answers to, which complete a search naming one of its nodes, like "string" in "string json" for Query JSON.
+const CATEGORY_KEYWORDS: &[(&str, &[&str])] = &[("Text", &["String"]), ("Numeric", &["Math"]), ("Raster", &["Image"])];
 
 /// The node catalog as a branched menu, one submenu per category like "Raster", which holds a submenu per subcategory like "Raster: Filter"
 /// above the category's own nodes. Picking a node sends what `on_pick` gives for it.
@@ -280,7 +280,7 @@ fn node_catalog_entry(
 
 	let node_type = DefinitionIdentifier::from_serialized(identifier);
 	let definition = resolve_document_node_type(&node_type);
-	let icon = definition.and_then(|definition| definition.icon).unwrap_or("NodeCustomNode");
+	let icon = definition.and_then(|definition| definition.icon).unwrap_or("NodeIconFallback");
 	let keywords = definition.map(|definition| definition.keywords).unwrap_or_default();
 
 	MenuListEntry::new(identifier)

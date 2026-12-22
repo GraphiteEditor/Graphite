@@ -283,7 +283,7 @@ pub enum VaryColorsError {
 
 /// Uniquely recolors the fill of every vector element to individual colors sampled along a chosen gradient.
 #[node_macro::node(
-	category("Vector: Style"),
+	category("Vector: Appearance"),
 	keywords("Assign Colors", "Randomize Colors"),
 	icon("NodeVaryFillColors"),
 	path(graphene_core::vector),
@@ -321,7 +321,7 @@ where
 
 /// Uniquely recolors the stroke of every vector element to individual colors sampled along a chosen gradient.
 #[node_macro::node(
-	category("Vector: Style"),
+	category("Vector: Appearance"),
 	keywords("Assign Colors", "Randomize Colors"),
 	icon("NodeVaryStrokeColors"),
 	path(graphene_core::vector),
@@ -421,7 +421,7 @@ fn vary_cover_colors<T: VectorListIterMut>(
 }
 
 /// Applies a fill style to the vector content, giving an appearance to the area within the interior of the geometry.
-#[node_macro::node(category("Vector: Style"), icon("NodeFill"), path(graphene_core::vector), inspector("fill_inspector"), version(2))]
+#[node_macro::node(category("Vector: Appearance"), icon("NodeFill"), path(graphene_core::vector), inspector("fill_inspector"), version(2))]
 fn fill<V>(
 	_: impl Ctx,
 	/// The content with vector paths to apply the fill style to.
@@ -523,7 +523,7 @@ where
 
 /// Applies a stroke style to the vector content, giving an appearance to the area within the outline of the geometry.
 #[node_macro::node(
-	category("Vector: Style"),
+	category("Vector: Appearance"),
 	keywords("Border", "Outline", "Edge"),
 	icon("NodeStroke"),
 	path(graphene_core::vector),
@@ -591,7 +591,12 @@ where
 }
 
 /// Builds a stroke dash pattern from a list of lengths that alternate between dash and gap, starting with a dash.
-#[node_macro::node(category("Vector: Style"), keywords("Model Linetype", "Dashed Line", "Dotted Line"), icon("NodeDashPattern"), path(graphene_core::vector))]
+#[node_macro::node(
+	category("Numeric: Constructor"),
+	keywords("Model Linetype", "Dashed Line", "Dotted Line"),
+	icon("NodeDashPattern"),
+	path(graphene_core::vector)
+)]
 fn dash_pattern(
 	_: impl Ctx,
 	/// The dash and gap lengths, alternating and starting with a dash.
@@ -1565,7 +1570,7 @@ fn push_contour(vector: &mut Vector, paths: &mut List<Path>, anchors: &[u32], ma
 }
 
 /// Replaces each vector shape with a rectangle matching the extent of its geometry, keeping its style and transform. The box is measured in the shape's own space, so a rotated shape gets a box rotated along with it, and strokes aren't included.
-#[node_macro::node(category("Vector: Geometry"), keywords("Bounding Rectangle"), icon("NodeBoundingBox"), path(core_types::vector), footprint_invariant)]
+#[node_macro::node(category("Vector: Shape"), keywords("Bounding Rectangle"), icon("NodeBoundingBox"), path(core_types::vector), footprint_invariant)]
 fn bounding_box<V: MapVectorItems + Send>(
 	_: impl Ctx,
 	/// The vector content to box. Each shape, including each one inside a group, gets its own box.
@@ -1612,7 +1617,7 @@ fn dimensions(
 
 /// Type-asserts a value to be vector data.
 #[node_macro::node(
-	category("Data: Type Assertion"),
+	category("Value: Type Assertion"),
 	keywords("Vec2 to Point", "Coordinate to Point", "Cast to Vector", "Convert to Vector", "To Vector"),
 	icon("NodeAsVector"),
 	path(core_types::vector)
@@ -4078,7 +4083,7 @@ fn bevel_algorithm(vector: &mut Vector, paths: &mut List<Path>, transform: DAffi
 }
 
 /// Cuts off the corners of vector paths with straight edges, replacing each anchor where two segments meet with a pair of anchors joined by a flat chamfer.
-#[node_macro::node(category("Vector: Path"), keywords("Chamfer", "Cut Corners"), icon("NodeBevel"), path(core_types::vector), version(2))]
+#[node_macro::node(category("Vector: Path"), keywords("Chamfer", "Cut Corners"), icon("NodeBevelCorners"), path(core_types::vector), version(2))]
 fn bevel_corners<V: MapVectorItems + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The vector paths whose corners are cut flat.
@@ -4159,13 +4164,7 @@ fn point_inside(
 // TODO: Return i64 instead of f64 once automatic type conversion is implemented for nodes with generic type inputs, so an integer output doesn't wall this count off from the generic math nodes.
 // TODO: (Currently automatic type conversion only works for concrete types, via the Graphene preprocessor and not the full Graphene type system.)
 /// Counts the items in a list of any type. A group or a vector item counts once however much it holds, so use **Count Points** to count a shape's anchors instead.
-#[node_macro::node(
-	category("Data: List"),
-	keywords("Count Elements", "List Length", "Length"),
-	icon("NodeCount"),
-	path(graphene_core::vector),
-	footprint_invariant
-)]
+#[node_macro::node(category("List"), keywords("Count Elements", "List Length", "Length"), icon("NodeCount"), path(graphene_core::vector), footprint_invariant)]
 fn count(
 	_: impl Ctx,
 	/// The list to count, of any type, such as strings, numbers, or graphics.

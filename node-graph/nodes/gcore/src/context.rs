@@ -18,7 +18,7 @@ pub enum ReadContextError {
 /// Reads the current item from within a loop, like a **Map** node's, or the result so far inside an **Iterate** node. Outside such a loop it gives an error.
 ///
 /// The *Output Type* must match the type of the items being looped over, except that integers can also be read as numbers.
-#[node_macro::node(category("Data: Context"), keywords("Instance Vector", "Read Context", "Context Item"), icon("NodeReadContext"), version(2))]
+#[node_macro::node(category("Value: Context"), keywords("Instance Vector", "Read Context", "Context Item"), icon("NodeReadItem"), version(2))]
 fn read_item<T: Clone + Send + Sync + 'static>(
 	ctx: impl Ctx + ExtractVarArgs,
 	_primary: (),
@@ -48,7 +48,7 @@ fn read_item<T: Clone + Send + Sync + 'static>(
 /// Nested loops can be read from outer levels with the *Loop Level* parameter.
 ///
 /// Outside of any loop over points, the position is (0, 0).
-#[node_macro::node(category("Data: Context"), keywords("Instance Position", "Context Position"), icon("NodeReadPosition"), path(core_types::vector))]
+#[node_macro::node(category("Value: Context"), keywords("Instance Position", "Context Position"), icon("NodeReadPosition"), path(core_types::vector))]
 fn read_position(
 	ctx: impl Ctx + ExtractPosition,
 	_primary: (),
@@ -71,7 +71,7 @@ fn read_position(
 ///
 /// Outside of any loop, the index is 0.
 #[node_macro::node(
-	category("Data: Context"),
+	category("Value: Context"),
 	keywords("Instance Index", "Loop Index", "Iteration", "Context Index"),
 	icon("NodeReadIndex"),
 	path(core_types::vector)

@@ -144,7 +144,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 		DocumentNodeDefinition {
 			identifier: "Merge",
 			version: 1,
-			category: "Graphic",
+			category: "Compositing",
 			icon: Some("NodeMerge"),
 			keywords: &["Layer"],
 			node_template: NodeTemplate {
@@ -195,7 +195,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 		DocumentNodeDefinition {
 			identifier: "Artboard",
 			version: 1,
-			category: "Graphic",
+			category: "Compositing",
 			icon: Some("NodeArtboard"),
 			keywords: &["Frame", "Canvas", "Page", "Crop"],
 			node_template: NodeTemplate {
@@ -547,7 +547,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 		DocumentNodeDefinition {
 			identifier: "Load Image",
 			version: 1,
-			category: "Data: I/O",
+			category: "Image",
 			icon: Some("NodeLoadImage"),
 			keywords: &["Import Image", "File", "URL", "URL to Image", "Load File", "Fetch Image", "Request Image"],
 			node_template: NodeTemplate {
@@ -588,7 +588,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 		DocumentNodeDefinition {
 			identifier: "Regex Find",
 			version: 1,
-			category: "String: Regex",
+			category: "Text: Regex",
 			icon: Some("NodeRegexFind"),
 			keywords: &["String Find", "Text Find", "Regular Expression Find"],
 			node_template: NodeTemplate {
@@ -1611,8 +1611,7 @@ impl InputTypeConstraint {
 pub fn collect_node_types() -> Vec<FrontendNodeType> {
 	let mut node_types: Vec<FrontendNodeType> = DOCUMENT_NODE_TYPES
 		.iter()
-		// A Passthrough is placed as a redirect dot on a wire, so it isn't offered as a node
-		.filter(|(identifier, definition)| !registry::is_hidden_category(definition.category) && **identifier != DefinitionIdentifier::ProtoNode(graphene_std::ops::passthrough::IDENTIFIER))
+		.filter(|(_, definition)| !registry::is_hidden_category(definition.category))
 		.filter(|(_, definition)| cfg!(debug_assertions) || !registry::is_development_category(definition.category))
 		.map(|(identifier, definition)| {
 			let mut name = definition.node_template.display_name.clone();

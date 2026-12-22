@@ -8,7 +8,7 @@ use vector_types::Gradient;
 /// Applies a median filter to reduce noise while preserving edges, giving each pixel the middle value of each channel among the pixels in a square around it.
 ///
 /// It works on an image's own pixels, or the document's pixels for other graphics, so it looks the same at any zoom.
-#[node_macro::node(category("Raster: Filter"), keywords("Median Filter", "Despeckle"), icon("NodeMedianFilter"), version(3))]
+#[node_macro::node(category("Raster: Filter"), keywords("Median Filter", "Despeckle"), icon("NodeMedian"), version(3))]
 fn median<T>(
 	_: impl Ctx,
 	/// The content to be filtered.
@@ -29,7 +29,7 @@ fn median<T>(
 /// Simplifies the input graphics into flat strokes of color which follow their edges, like an oil painting, smoothing away texture while keeping edges sharp.
 ///
 /// It works on an image's own pixels, or the document's pixels for other graphics, so it looks the same at any zoom.
-#[node_macro::node(category("Raster: Filter"), keywords("Oil Paint", "Painterly", "Edge-Preserving Smoothing"))]
+#[node_macro::node(category("Raster: Filter"), keywords("Oil Paint", "Painterly", "Edge-Preserving Smoothing"), icon("NodeKuwahara"))]
 fn kuwahara<T>(
 	_: impl Ctx,
 	/// The content to be filtered.

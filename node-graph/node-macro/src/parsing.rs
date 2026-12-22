@@ -468,7 +468,7 @@ impl Parse for NodeFnAttributes {
 				// User-facing category in the node catalog. An empty category, or one starting with `_` for generated nodes, hides the node from the catalog.
 				//
 				// Example usage:
-				// #[node_macro::node(..., category("Math: Arithmetic"), ...)]
+				// #[node_macro::node(..., category("Numeric: Arithmetic"), ...)]
 				"category" => {
 					let meta = meta.require_list()?;
 					if category.is_some() {
