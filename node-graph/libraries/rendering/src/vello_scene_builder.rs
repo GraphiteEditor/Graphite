@@ -656,6 +656,13 @@ impl<'a> VelloSceneBuilder<'a> {
 		let effect_to_frame = device_to_frame * effect_to_device;
 		let effect_frame = effect_frame.and_then(|frame| EffectFrame::new(effect_space.inverse() * frame, effect_to_frame));
 
+		// A Kuwahara, which runs alone, takes the frame as where the content ends, which it isn't without bounds or painted past by earlier effects
+		let ends_at_frame = bounds.is_some() && overhang <= 0.;
+		let runs_kuwahara = effects
+			.operations()
+			.any(|operation| matches!(operation, EffectOperation::Kuwahara { .. }) && !operation.changes_nothing());
+		let effect_frame = effect_frame.filter(|_| ends_at_frame || !runs_kuwahara);
+
 		// The content and what its effects read past it, reaching into the viewport and rounded out to whole pixels of the frame, and its effect frame where effects paint anywhere in it.
 		// Past the view, what they read without painting or reading around each pixel (like a mask's feather) is kept as far as it fits without lowering the resolution.
 		let viewport = Rect::new(0., 0., self.width() as f64, self.height() as f64);

@@ -5485,6 +5485,349 @@ fn medians_read_within_an_images_rectangle() {
 	assert_eq!(pixel(&pixels, size, 9, 4)[3], 0);
 }
 
+/// A Kuwahara of `radius` pixels with `sharpness` and `stretch` percentages.
+fn kuwahara(radius: f64, sharpness: f64, stretch: f64, gamma: bool) -> graphic_types::EffectOperation {
+	graphic_types::EffectOperation::Kuwahara { radius, sharpness, stretch, gamma }
+}
+
+/// The result of a Kuwahara worked out one sector at a time from its definition, on opaque or translucent premultiplied `texels` (`width` across) with nothing past their edges. O(texels × radius²).
+fn kuwahara_reference(texels: &[[f32; 4]], width: usize, radius: f64, sharpness: f64, stretch: f64, gamma: bool) -> Vec<[f32; 4]> {
+	use glam::DVec2;
+	use raster_kernels::effect_planning::BlurKernel;
+	use std::f64::consts::{FRAC_PI_4, FRAC_PI_8};
+
+	let height = texels.len() / width;
+	let at = |values: &[[f64; 4]], x: isize, y: isize| values[y.clamp(0, height as isize - 1) as usize * width + x.clamp(0, width as isize - 1) as usize];
+	let each_texel = |value: &dyn Fn(isize, isize) -> [f64; 4]| -> Vec<[f64; 4]> { (0..texels.len()).map(|index| value((index % width) as isize, (index / width) as isize)).collect() };
+
+	// Straight colors decode and encode, whatever the alpha
+	let convert = |[red, green, blue, alpha]: [f64; 4], transfer: &dyn Fn(f64) -> f64| match alpha > 0. {
+		true => [transfer(red / alpha) * alpha, transfer(green / alpha) * alpha, transfer(blue / alpha) * alpha, alpha],
+		false => [0.; 4],
+	};
+	let decode = |value: f64| if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
+	let encode = |value: f64| if value <= 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1. / 2.4) - 0.055 };
+	let encoded: Vec<[f64; 4]> = texels.iter().map(|texel| texel.map(|channel| channel as f64)).collect();
+	let averaged: Vec<[f64; 4]> = if gamma { encoded.clone() } else { encoded.iter().map(|&texel| convert(texel, &decode)).collect() };
+
+	// The products of the Sobel gradients, blurred along both axes
+	let mut changes = each_texel(&|x, y| {
+		let gradient = |across: bool| {
+			let mut sum = [0.; 4];
+			for (side, along) in [-1, 1].into_iter().flat_map(|side| [-1, 0, 1].map(|along| (side, along))) {
+				let (shift_x, shift_y) = if across { (side, along) } else { (along, side) };
+				let weight = side as f64 * if along == 0 { 2. } else { 1. } / 4.;
+				(sum.iter_mut().zip(at(&encoded, x + shift_x, y + shift_y))).for_each(|(sum, value)| *sum += value * weight);
+			}
+			sum
+		};
+		let dot = |first: [f64; 4], second: [f64; 4]| first.iter().zip(second).map(|(first, second)| first * second).sum::<f64>();
+		let (across, down) = (gradient(true), gradient(false));
+		[dot(across, across), dot(across, down), dot(down, down), 0.]
+	});
+	let weights = BlurKernel::Gaussian { sigma: (radius / 3.).max(1.) }.weights(0);
+	for (step_x, step_y) in [(1, 0), (0, 1)] {
+		changes = each_texel(&|x, y| {
+			let mut sum = [0.; 4];
+			for distance in 1 - weights.len() as isize..weights.len() as isize {
+				let value = at(&changes, x + step_x * distance, y + step_y * distance);
+				(sum.iter_mut().zip(value)).for_each(|(sum, value)| *sum += value * weights[distance.unsigned_abs()]);
+			}
+			sum
+		});
+	}
+
+	let filtered = each_texel(&|x, y| {
+		let [across, both, down, _] = at(&changes, x, y);
+		let difference = ((across - down).powi(2) + 4. * both * both).sqrt();
+		let lengthening = 1. + stretch / 100. * difference / (across + down + 1e-5);
+		let along_edge = DVec2::from_angle(0.5 * (2. * both).atan2(across - down)).perp();
+
+		let mut sums = [([0.; 4], [0.; 4], 0., 0.); 8];
+		let reach = (2. * radius).ceil() as isize;
+		for (shift_x, shift_y) in (-reach..=reach).flat_map(|shift_y| (-reach..=reach).map(move |shift_x| (shift_x, shift_y))) {
+			let shift = DVec2::new(shift_x as f64, shift_y as f64);
+			let place = DVec2::new(shift.dot(along_edge) / lengthening, shift.dot(along_edge.perp()) * lengthening) / radius;
+			if place.length_squared() > 1. {
+				continue;
+			}
+
+			let (read_x, read_y) = (x + shift_x, y + shift_y);
+			let within = (0..width as isize).contains(&read_x) && (0..height as isize).contains(&read_y);
+			let [color, look] = [&averaged, &encoded].map(|values| if within { at(values, read_x, read_y) } else { [0.; 4] });
+
+			let bend = (0.33 + FRAC_PI_8.cos()) / FRAC_PI_8.sin().powi(2);
+			let depths: [f64; 8] = std::array::from_fn(|sector| {
+				let turned = DVec2::from_angle(-FRAC_PI_4 * sector as f64).rotate(place);
+				(turned.x + 0.33 - bend * turned.y * turned.y).max(0.).powi(2)
+			});
+			let total = depths.iter().sum::<f64>().max(1e-6);
+			for ((colors, looks, squares, weights), depth) in sums.iter_mut().zip(depths) {
+				let weight = depth / total * (1. - place.length_squared()).powi(2);
+				for channel in 0..4 {
+					colors[channel] += weight * color[channel];
+					looks[channel] += weight * look[channel];
+					*squares += weight * look[channel] * look[channel];
+				}
+				*weights += weight;
+			}
+		}
+
+		let deviations = sums.map(|(_, looks, squares, weight)| {
+			let mean_squares: f64 = looks.iter().map(|look| (look / weight).powi(2)).sum();
+			(squares / weight - mean_squares).max(0.).sqrt() + 1. / 255.
+		});
+		let favors = deviations.map(|deviation| (deviations.iter().copied().fold(f64::MAX, f64::min) / deviation).powf(16. * sharpness / 100.));
+		let total: f64 = favors.iter().zip(&sums).map(|(favor, (_, _, _, weight))| favor * weight).sum();
+		let color = std::array::from_fn(|channel| favors.iter().zip(&sums).map(|(favor, (colors, ..))| favor * colors[channel]).sum::<f64>() / total);
+		if gamma { color } else { convert(color, &encode) }
+	});
+	filtered.into_iter().map(|texel| texel.map(|channel| channel as f32)).collect()
+}
+
+#[test]
+fn gpu_kuwaharas_match_their_definition() {
+	use graphic_types::Effects;
+	use half::f16;
+
+	// A colored disc and slanted stripes over a gradient, with faint grain, opaque but for a translucent band and a transparent one
+	let (width, height) = (45, 31);
+	let texels: Vec<[f16; 4]> = (0..width * height)
+		.map(|index| {
+			let (x, y) = ((index % width) as f32, (index / width) as f32);
+			let grain = ((index as u32).wrapping_mul(2_654_435_761) >> 24) as f32 / 255. * 0.08;
+			let straight = match (x, y) {
+				_ if (x - 13.).hypot(y - 14.) < 8. => [0.8, 0.25, 0.1],
+				_ if x > 26. && (x + 2. * y) % 14. < 6. => [0.1, 0.3, 0.7],
+				_ => [0.3 + x / 90., 0.6, 0.8 - y / 60.],
+			};
+			let alpha = match y {
+				24.0..26. => 0.5,
+				26.0..28. => 0.,
+				_ => 1.,
+			};
+			let [red, green, blue] = straight.map(|channel| (channel + grain) * alpha);
+			[red, green, blue, alpha].map(f16::from_f32)
+		})
+		.collect();
+	let unrounded: Vec<[f32; 4]> = texels.iter().map(|texel| texel.map(f16::to_f32)).collect();
+
+	let mut strays = Vec::new();
+	for (radius, sharpness, stretch, gamma) in [(1., 50., 100., false), (3.5, 50., 0., false), (4., 50., 100., false), (6., 0., 60., true), (7., 100., 100., true)] {
+		let effects = Effects::from_operations([kuwahara(radius, sharpness, stretch, gamma)]);
+		let Some(gpu) = gpu_effect_texels(&effects, &texels, width, &[]) else { return };
+		let reference = kuwahara_reference(&unrounded, width, radius, sharpness, stretch, gamma);
+
+		// Compared by their greatest difference below, which passes over any that isn't a number
+		assert_eq!(gpu.len(), reference.len());
+		assert!(gpu.as_flattened().iter().all(|channel| channel.is_finite()), "a radius of {radius} leaves colors that aren't finite");
+
+		// In 8-bit levels, allowing for the half floats between passes and the coarse steps some GPUs interpolate the blurred directions in, which sway the few texels torn between two sectors
+		let differences: Vec<f32> = (gpu.iter().zip(&reference))
+			.flat_map(|(gpu, reference)| (0..4).map(|channel| (gpu[channel] - reference[channel]).abs() * 255.))
+			.collect();
+		let most = differences.iter().copied().fold(0_f32, f32::max);
+		let average = differences.iter().sum::<f32>() / differences.len() as f32;
+		if most > 4. || average > 0.1 {
+			strays.push(format!(
+				"a radius of {radius}, sharpness of {sharpness}, and stretch of {stretch} strays by {most} levels at most and {average} on average"
+			));
+		}
+	}
+	assert!(strays.is_empty(), "{}", strays.join("\n"));
+}
+
+#[test]
+fn kuwaharas_smooth_grain_and_keep_edges_sharp() {
+	use graphic_types::Effects;
+	use half::f16;
+
+	// Two grays meeting along a column, each with grain
+	let (width, height, edge) = (48, 48, 24);
+	let texels: Vec<[f16; 4]> = (0..width * height)
+		.map(|index| {
+			let grain = ((index as u32).wrapping_mul(2_654_435_761) >> 24) as f32 / 255. - 0.5;
+			let gray = if index % width < edge { 0.3 } else { 0.7 };
+			let gray = f16::from_f32(gray + 0.1 * grain);
+			[gray, gray, gray, f16::ONE]
+		})
+		.collect();
+	let Some(filtered) = gpu_effect_texels(&Effects::from_operations([kuwahara(5., 50., 100., false)]), &texels, width, &[]) else {
+		return;
+	};
+
+	// Away from the image's borders, each texel up to the edge lies near its own side's gray, within a third of the grain's reach
+	for (x, y) in (12..height - 12).flat_map(|y| (12..width - 12).map(move |x| (x, y))) {
+		let gray = if x < edge { 0.3 } else { 0.7 };
+		let found = filtered[y * width + x][0];
+		assert!((found - gray).abs() < 0.05 / 3., "{found} at ({x}, {y}) should be near {gray}");
+	}
+}
+
+#[test]
+fn kuwaharas_work_on_an_images_own_pixels_within_its_rectangle_at_any_zoom() {
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::{Item, List};
+	use glam::DVec2;
+	use graphic_types::raster_types::{Image, PixelGrid};
+	use graphic_types::{Effect, stamp_effect};
+	use rendering::{Render, RenderParams};
+
+	// An opaque image of a white square on black, a pixel in from the render's corner
+	let mut image = PixelGrid::new(16, 16, core_types::Color::BLACK);
+	for (x, y) in (5..11).flat_map(|y| (5..11).map(move |x| (x, y))) {
+		image.data[y * 16 + x] = core_types::Color::WHITE;
+	}
+	let placement = DAffine2::from_scale_angle_translation(DVec2::splat(16.), 0., DVec2::ONE);
+	let mut item = Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, placement);
+	stamp_effect(&mut item, Effect::new(&kuwahara(3., 50., 100., false)));
+	let list = List::new_from_item(item);
+
+	let render_at = |zoom: u32| {
+		let size = UVec2::splat(18 * zoom);
+		let view = DAffine2::from_scale(DVec2::splat(zoom as f64));
+		render_in_view(size, view, |scene| list.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default())).map(|pixels| (pixels, size))
+	};
+	let (Some((once, size)), Some((zoomed, zoomed_size))) = (render_at(1), render_at(5)) else {
+		return;
+	};
+
+	for (x, y) in (0..18).flat_map(|y| (0..18).map(move |x| (x, y))) {
+		let found = pixel(&once, size, x, y);
+		let found_zoomed = pixel(&zoomed, zoomed_size, 5 * x + 2, 5 * y + 2);
+		assert!(
+			found.iter().zip(found_zoomed).all(|(&first, second)| first.abs_diff(second) <= 2),
+			"{found:?} and {found_zoomed:?} at ({x}, {y})"
+		);
+
+		// Nothing spreads past the image's rectangle, which stays opaque out to its corners
+		let within = (1..17).contains(&x) && (1..17).contains(&y);
+		assert_eq!(found[3], if within { 255 } else { 0 }, "at ({x}, {y})");
+	}
+}
+
+/// An opaque image of the `gray` gamma-encoded levels, of `size` pixels as large as `placement` scales them, with `operations` stamped on it as placed.
+fn gray_image_with_effects(size: UVec2, placement: DAffine2, gray: impl Fn(u32, u32) -> f32, operations: &[graphic_types::EffectOperation]) -> graphic_types::Graphic {
+	use core_types::ATTR_TRANSFORM;
+	use core_types::list::Item;
+	use graphic_types::raster_types::{Image, PixelGrid};
+	use graphic_types::{Effect, Graphic, stamp_effect};
+
+	let mut image = PixelGrid::new(size.x, size.y, core_types::Color::BLACK);
+	for (x, y) in (0..size.y).flat_map(|y| (0..size.x).map(move |x| (x, y))) {
+		let level = gray(x, y);
+		image.data[(y * size.x + x) as usize] = core_types::Color::from_gamma_srgb_channels(level, level, level, 1.);
+	}
+
+	let mut item = Item::new_from_element(Image::new(image)).with_attribute(ATTR_TRANSFORM, placement * DAffine2::from_scale(size.as_dvec2()));
+	operations.iter().for_each(|operation| stamp_effect(&mut item, Effect::new(operation)));
+	Graphic::Image(Box::new(item))
+}
+
+/// Renders the `graphic` as it's placed, from the document's origin.
+fn render_graphic(size: UVec2, graphic: &graphic_types::Graphic) -> Option<Vec<[u8; 4]>> {
+	use rendering::{Render, RenderParams};
+	render(size, |scene| graphic.render_to_vello(scene, DAffine2::IDENTITY, &RenderParams::default()))
+}
+
+/// Gray levels from 0 to 1 scattered evenly among the `seed`s.
+fn scattered_level(seed: u32) -> f32 {
+	let mixed = seed.wrapping_add(1).wrapping_mul(747_796_405);
+	let mixed = (mixed ^ (mixed >> 15)).wrapping_mul(2_891_336_453);
+	(mixed ^ (mixed >> 16)) as f32 / u32::MAX as f32
+}
+
+#[test]
+fn kuwaharas_smooth_grain_as_well_along_an_images_borders_as_inside() {
+	// Strong grain all over an image that fills its render
+	let size = UVec2::splat(128);
+	let grain = |x: u32, y: u32| 0.25 + 0.5 * scattered_level(y * size.x + x);
+	let image = gray_image_with_effects(size, DAffine2::IDENTITY, grain, &[kuwahara(6., 50., 100., false)]);
+	let Some(pixels) = render_graphic(size, &image) else { return };
+
+	// How far the grays stray from the middle one, by how many pixels in from the nearest border they lie
+	let deviation = |within: std::ops::Range<u32>| {
+		let from_border = |x: u32, y: u32| x.min(y).min(size.x - 1 - x).min(size.y - 1 - y);
+		let places = (0..size.y).flat_map(|y| (0..size.x).map(move |x| (x, y))).filter(|&(x, y)| within.contains(&from_border(x, y)));
+		let squares: Vec<f64> = places.map(|(x, y)| (pixel(&pixels, size, x, y)[0] as f64 - 127.5).powi(2)).collect();
+		(squares.iter().sum::<f64>() / squares.len() as f64).sqrt()
+	};
+	let inside = deviation(12..64);
+	assert!((1.0..15.).contains(&inside), "the grain left inside strays by {inside} levels");
+	for ring in 0..4 {
+		let along_border = deviation(ring..ring + 1);
+		assert!(
+			along_border < 1.5 * inside,
+			"{ring} pixels in from the border, the grain left strays by {along_border} levels, against {inside} inside"
+		);
+	}
+}
+
+#[test]
+fn kuwaharas_after_a_blur_leave_no_seam_along_the_contents_frame() {
+	let blur = graphic_types::EffectOperation::Blur {
+		radius_mask: Default::default(),
+		radius: 5.,
+		box_blur: false,
+		gamma: false,
+	};
+	let size = UVec2::splat(200);
+	let placement = DAffine2::from_translation(glam::DVec2::splat(60.));
+	let square = gray_image_with_effects(UVec2::splat(80), placement, |_, _| 0.5, &[blur, kuwahara(16., 0., 100., false)]);
+	let Some(pixels) = render_graphic(size, &square) else { return };
+
+	// The alpha climbs steadily across the frame's left side at x = 60
+	let alphas: Vec<i32> = (50..70).map(|x| pixel(&pixels, size, x, 100)[3] as i32).collect();
+	assert!(alphas.windows(2).all(|pair| (1..24).contains(&(pair[1] - pair[0]))), "{alphas:?}");
+}
+
+#[test]
+fn kuwaharas_on_endless_gradients_read_past_the_view() {
+	use graphic_types::{Effect, Graphic, stamp_effect};
+
+	let mut gradient = hard_edged_gradient();
+	stamp_effect(&mut gradient, Effect::new(&kuwahara(6., 0., 0., true)));
+	let gradient = Graphic::Gradient(gradient);
+
+	// The hard edge halfway across, in the middle of one view and along the side of another
+	let (whole_size, strip_size) = (UVec2::new(140, 20), UVec2::new(70, 20));
+	let (Some(whole), Some(strip)) = (render_graphic(whole_size, &gradient), render_graphic(strip_size, &gradient)) else {
+		return;
+	};
+	assert!((90..120).contains(&pixel(&whole, whole_size, 69, 10)[0]), "the edge softens: {:?}", pixel(&whole, whole_size, 69, 10));
+	for x in 0..strip_size.x {
+		let (in_strip, in_whole) = (pixel(&strip, strip_size, x, 10), pixel(&whole, whole_size, x, 10));
+		assert!(in_strip[0].abs_diff(in_whole[0]) <= 2, "{in_strip:?} in the strip but {in_whole:?} in the whole at {x}");
+	}
+}
+
+#[test]
+fn kuwaharas_leave_an_images_antialiased_edges_as_they_are() {
+	// Rows of scattered grays in an image 16 pixels wide, or a quarter of a pixel wider to cover part of the column past them
+	let size = UVec2::splat(24);
+	let render_scaled_across = |width: f64, operations: &[graphic_types::EffectOperation]| {
+		let placement = DAffine2::from_scale(glam::DVec2::new(width / 16., 1.));
+		render_graphic(size, &gray_image_with_effects(UVec2::splat(16), placement, |_, y| 0.4 + 0.2 * scattered_level(y), operations))
+	};
+	let Some(unfiltered) = render_scaled_across(16.25, &[]) else { return };
+
+	for sharpness in [0., 50.] {
+		let operations = [kuwahara(6., sharpness, 100., false)];
+		let (Some(whole), Some(fractional)) = (render_scaled_across(16., &operations), render_scaled_across(16.25, &operations)) else {
+			return;
+		};
+		for (x, y) in (0..16).flat_map(|y| (0..size.x).map(move |x| (x, y))) {
+			// The column partly covered keeps its pixels, spreading neither its coverage past it nor its edge's direction into the pixels before it
+			let expected = if x < 16 { pixel(&whole, size, x, y) } else { pixel(&unfiltered, size, x, y) };
+			let found = pixel(&fractional, size, x, y);
+			assert!(
+				found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+				"{found:?} rather than {expected:?} at ({x}, {y}) with a sharpness of {sharpness}%"
+			);
+		}
+	}
+}
+
 /// Colors across the RGB cube, among them black, white, grays, and saturated and near-black colors, each opaque, with some also translucent or fully transparent.
 fn adjustment_test_colors() -> Vec<core_types::Color> {
 	const LEVELS: [f32; 12] = [0., 1. / 255., 4. / 255., 0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95, 254. / 255., 1.];
