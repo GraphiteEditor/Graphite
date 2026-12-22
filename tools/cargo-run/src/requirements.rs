@@ -31,7 +31,7 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 			check: Check::Matches(&|out| std::path::Path::new(out.trim()).is_dir()),
 			name: "Rust - Wasm Target",
 			install: "rustup target add wasm32-unknown-unknown".into(),
-			skip: Some(&|task| matches!(task.target, Target::Cli)),
+			skip: Some(&|task| matches!(task.target, Target::Cli | Target::DesktopNext)),
 			..Default::default()
 		},
 		Requirement {
@@ -41,7 +41,7 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 			version: Some(">=130"),
 			install: wasm_opt::install_action(),
 			skip: Some(&|task| {
-				matches!(task.target, Target::Cli)
+				matches!(task.target, Target::Cli | Target::DesktopNext)
 					|| match task.profile {
 						Profile::Debug => true,
 						Profile::Release => false,
@@ -57,7 +57,7 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 			// NOTICE: keep in sync with the `wasm-bindgen` crate in `Cargo.toml` and the `wasm-bindgen-cli` version pinned in `.github/workflows/build.yml`, `.devcontainer/devcontainer.json`, and `.nix/pkgs/graphite.nix`
 			version: Some("=0.2.129"),
 			install: "cargo install -f wasm-bindgen-cli@0.2.129".into(),
-			skip: Some(&|task| matches!(task.target, Target::Cli)),
+			skip: Some(&|task| matches!(task.target, Target::Cli | Target::DesktopNext)),
 			..Default::default()
 		},
 		Requirement {
@@ -74,7 +74,7 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 			command: "node",
 			args: &["--version"],
 			name: "Node.js",
-			skip: Some(&|task| matches!(task.target, Target::Cli)),
+			skip: Some(&|task| matches!(task.target, Target::Cli | Target::DesktopNext)),
 			..Default::default()
 		},
 		Requirement {
@@ -100,7 +100,34 @@ fn requirements(task: &Task) -> Vec<Requirement> {
 	.collect()
 }
 
+struct Setup {
+	run: fn() -> Result<(), Error>,
+	skip: fn(&Task) -> bool,
+}
+
+fn setups() -> [Setup; 3] {
+	[
+		Setup {
+			run: branding::setup,
+			skip: |task| matches!(task.target, Target::Cli),
+		},
+		Setup {
+			run: frontend::setup,
+			skip: |task| matches!(task.target, Target::Cli | Target::DesktopNext),
+		},
+		Setup {
+			run: assets::setup,
+			skip: |task| !matches!(task.target, Target::DesktopNext),
+		},
+	]
+}
+
 pub fn check(task: &Task) -> Result<(), Error> {
+	check_tools(task)?;
+	setups().iter().filter(|setup| !(setup.skip)(task)).try_for_each(|setup| (setup.run)())
+}
+
+fn check_tools(task: &Task) -> Result<(), Error> {
 	eprintln!();
 	eprintln!("Checking Requirements:");
 

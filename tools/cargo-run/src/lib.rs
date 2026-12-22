@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+pub mod archives;
+pub mod assets;
 pub mod branding;
 pub mod cmd;
 pub mod frontend;
@@ -17,6 +19,7 @@ pub enum Action {
 pub enum Target {
 	Web,
 	Desktop,
+	DesktopNext,
 	Cli,
 }
 
@@ -79,6 +82,7 @@ impl Task {
 
 		let (target, args) = match args.first() {
 			Some(&"desktop") => (Target::Desktop, &args[1..]),
+			Some(&"desktop-next") => (Target::DesktopNext, &args[1..]),
 			Some(&"web") => (Target::Web, &args[1..]),
 			Some(&"cli") => (Target::Cli, &args[1..]),
 			_ => (Target::Web, args),

@@ -24,6 +24,7 @@ fn usage() {
 	println!("<target>:");
 	println!("  [web]        Web app (default)");
 	println!("  desktop      Desktop app");
+	println!("  desktop-next Desktop app with the egui frontend");
 	println!("  cli          Graphene CLI");
 	println!("<profile>:");
 	println!("  [debug]      Optimizations disabled (default for run)");
@@ -32,6 +33,7 @@ fn usage() {
 	println!("MORE EXAMPLES:");
 	println!("  cargo run build desktop");
 	println!("  cargo run desktop release");
+	println!("  cargo run desktop-next");
 	println!("  cargo run cli -- --help");
 	println!()
 }
@@ -85,8 +87,7 @@ fn drive(task: &Task) -> ExitCode {
 	// Serving builds the editor's Wasm first, as `cargo run` does
 	let asking_for_help = task.args.iter().any(|argument| argument == "--help" || argument == "-h");
 	if task.args.first().map(String::as_str) == Some("serve") && !asking_for_help {
-		let prepared = requirements::check(task).and_then(|()| branding::setup()).and_then(|()| frontend::setup());
-		if let Err(e) = prepared {
+		if let Err(e) = requirements::check(task) {
 			eprintln!("Error: {e}");
 			return ExitCode::FAILURE;
 		}
@@ -141,21 +142,15 @@ fn run_task(task: &Task) -> Result<(), Error> {
 
 	requirements::check(task)?;
 
-	if !matches!(task.target, Target::Cli) {
-		branding::setup()?;
-	}
-
 	match (&task.action, &task.target, &task.profile) {
 		(Action::Run, Target::Web, Profile::Debug | Profile::Default) => frontend::watch(false)?,
 		(Action::Run, Target::Web, Profile::Release) => frontend::watch(true)?,
 
 		(Action::Build, Target::Web, Profile::Debug) => {
-			frontend::setup()?;
 			frontend::build_wasm(false, false)?;
 			frontend::vite().args(["build", "--mode", "dev"]).run()?;
 		}
 		(Action::Build, Target::Web, Profile::Release | Profile::Default) => {
-			frontend::setup()?;
 			frontend::build_wasm(true, false)?;
 			frontend::vite().args(["build"]).run()?;
 		}
@@ -170,7 +165,6 @@ fn run_task(task: &Task) -> Result<(), Error> {
 			}
 
 			// Build the editor's Wasm module with the `native` feature, then bundle the frontend with Vite
-			frontend::setup()?;
 			frontend::build_wasm(matches!(profile, Profile::Release), true)?;
 			frontend::vite().args(["build", "--mode", "native"]).run()?;
 
@@ -183,6 +177,21 @@ fn run_task(task: &Task) -> Result<(), Error> {
 			};
 			cmd!("cargo", "run", "--profile", cargo_profile, "-p", "graphite-desktop-bundle")
 				.args_if(matches!(action, Action::Run), ["--", "open"].into_iter().chain(task.args.iter().map(String::as_str)))
+				.run()?;
+		}
+
+		(action, Target::DesktopNext, profile) => {
+			cmd!("cargo", "run", "-p", "third-party-licenses", "--no-default-features", "--features", "desktop-next").run()?;
+
+			let run = matches!(action, Action::Run);
+			let release = match profile {
+				Profile::Debug => false,
+				Profile::Release => true,
+				Profile::Default => !run,
+			};
+			cmd!("cargo", if run { "run" } else { "build" }, "-p", "graphite-desktop", "--no-default-features", "--features", "ui_next")
+				.arg_if(release, "--release")
+				.args_if(run, std::iter::once("--").chain(task.args.iter().map(String::as_str)))
 				.run()?;
 		}
 
