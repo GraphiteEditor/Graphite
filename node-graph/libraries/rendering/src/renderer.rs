@@ -2510,6 +2510,7 @@ fn write_svg_effects_filter_on_lattice(
 			| EffectOperation::FindEdges
 			| EffectOperation::MinimumMaximum { .. }
 			| EffectOperation::Median { .. }
+			| EffectOperation::Kuwahara { .. }
 			| EffectOperation::Sharpen { .. }
 			| EffectOperation::HighPass { .. }
 			| EffectOperation::Speckle { .. }
@@ -2520,8 +2521,10 @@ fn write_svg_effects_filter_on_lattice(
 				primitives.merge_beneath(&mut full, &mut filled, beneath.take());
 
 				// Those keeping the content's coverage leave alone all a layer cutting its pieces within the content reads
-				let changes_coverage = matches!(operation, EffectOperation::MinimumMaximum { .. } | EffectOperation::Median { .. } | EffectOperation::Dissolve { .. })
-					|| graphic_types::filters::sharpens_coverage(&operation);
+				let changes_coverage = matches!(
+					operation,
+					EffectOperation::MinimumMaximum { .. } | EffectOperation::Median { .. } | EffectOperation::Kuwahara { .. } | EffectOperation::Dissolve { .. }
+				) || graphic_types::filters::sharpens_coverage(&operation);
 				if !shows_content && !changes_coverage {
 					continue;
 				}
@@ -11794,7 +11797,7 @@ mod tests {
 	}
 
 	#[test]
-	fn drawn_bounds_grow_to_a_turned_frame_for_pixelate_but_not_a_halftone() {
+	fn drawn_bounds_grow_to_a_turned_frame_for_pixelate_and_a_kuwahara_but_not_a_halftone() {
 		use graphic_types::EffectOperation;
 
 		// A circle 10 across turned an eighth, with its frame's corners reaching √2 times as far as the circle does
@@ -11809,8 +11812,14 @@ mod tests {
 			}
 		};
 
-		// Pixelate's cells fill the frame's corners, while a halftone keeps each pixel's alpha, painting nothing there
+		// Pixelate's cells fill the frame's corners and a Kuwahara averages coverage into them, while a halftone keeps each pixel's alpha, painting nothing there
 		let pixelated = bounds_with(EffectOperation::Pixelate { cell_size: 3., offset: DVec2::ZERO });
+		let averaged = bounds_with(EffectOperation::Kuwahara {
+			radius: 3.,
+			sharpness: 0.,
+			stretch: 0.,
+			gamma: false,
+		});
 		let halftone = bounds_with(EffectOperation::ColorHalftone {
 			radius: 3.,
 			red_angle: 108.,
@@ -11820,6 +11829,7 @@ mod tests {
 			phase: 0.,
 		});
 		assert!((pixelated - 5. * std::f64::consts::SQRT_2).abs() < 0.01, "Pixelate draws to {pixelated}");
+		assert!((averaged - 5. * std::f64::consts::SQRT_2).abs() < 0.01, "the Kuwahara draws to {averaged}");
 		assert!((halftone - 5.).abs() < 0.01, "the halftone draws to {halftone}");
 	}
 

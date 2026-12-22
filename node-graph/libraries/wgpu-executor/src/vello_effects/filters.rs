@@ -2,7 +2,7 @@
 
 use super::{PARAMETER_TAPS, Parameters, PassRecorder, SUMS_FORMAT, WORKING_FORMAT};
 use glam::{DAffine2, DMat2, DVec2, UVec2};
-use graphic_types::effects::{MAX_MEDIAN_GRID_RADIUS, spans_along_axes};
+use graphic_types::effects::{MAX_KUWAHARA_GRID_RADIUS, MAX_MEDIAN_GRID_RADIUS, kuwahara_direction_sigma, spans_along_axes};
 use graphic_types::filters::{
 	Convolution, FieldSampling, NoiseDistribution, RandomField, SHARPEN_NEIGHBORS, SOBEL_TAPS, Surroundings, UnsharpBlur, VISIBLE_ALPHA, neighborhood_radii, noise_extent, sharpens_coverage, unsharp,
 };
@@ -17,6 +17,9 @@ const MAX_FIRST_NEIGHBORHOOD_PASS_RADIUS: u32 = 8;
 const MEDIAN_KEY_BITS: u32 = 18;
 /// How many bits of each median's key a median pass decides, by three thresholds for each channel.
 const MEDIAN_BITS_PER_PASS: u32 = 2;
+
+/// How strongly a Kuwahara at full sharpness favors the more even parts of a neighborhood, as the power their weights fall off by with their standard deviations.
+const SHARPEST_KUWAHARA_EXPONENT: f64 = 16.;
 
 /// The `convolution`'s shifts mapped onto texels by `lengths_to_pixels`, with their weights divided by its divisor.
 fn convolution_taps(convolution: &Convolution, lengths_to_pixels: DMat2) -> Vec<[f32; 4]> {
@@ -49,6 +52,20 @@ pub(super) fn field_parameters(sampling: &FieldSampling, first_seed: u32, second
 	let ([x_low, x_high], [y_low, y_high]) = (halves(sampling.origin_cell.x as u32), halves(sampling.origin_cell.y as u32));
 	taps[4] = [x_low, x_high, y_low, y_high];
 	Parameters { taps, ..Default::default() }
+}
+
+/// The parameters placing the content's `frame` on the texels, matching the shader's `in_content_frame`, with `values.w` 1 if there's one.
+fn frame_parameters(frame: Option<&EffectFrame>) -> Parameters {
+	let Some(frame) = frame else { return Parameters::default() };
+
+	let pixels_to_frame = frame.to_pixels.inverse();
+	let [x_axis, y_axis] = [pixels_to_frame.matrix2.x_axis, pixels_to_frame.matrix2.y_axis].map(|axis| axis.as_vec2());
+	Parameters {
+		offset: pixels_to_frame.translation.as_vec2().to_array(),
+		color: [x_axis.x, x_axis.y, y_axis.x, y_axis.y],
+		values: [0., 0., 0., 1.],
+		..Default::default()
+	}
 }
 
 /// The passes of a random field filter, rendering its map for an SVG and carrying it out, with their parameters, or `None` for any other operation.
@@ -473,12 +490,7 @@ impl PassRecorder<'_> {
 
 		let prepared = self.run("median_prepare", WORKING_FORMAT, self.size, image, None, None, Parameters::default());
 
-		// The frame's unit square, which a texel center within the frame lies in, placed on the texels
-		let (pixels_to_frame, clips) = match frame {
-			Some(frame) => (frame.to_pixels.inverse(), 1.),
-			None => (DAffine2::IDENTITY, 0.),
-		};
-		let [x_axis, y_axis] = [pixels_to_frame.matrix2.x_axis, pixels_to_frame.matrix2.y_axis].map(|axis| axis.as_vec2());
+		let framed = frame_parameters(frame);
 
 		// Each pass decides more bits of every channel's median, carried between passes as whole numbers in 32-bit floats
 		let passes = MEDIAN_KEY_BITS / MEDIAN_BITS_PER_PASS;
@@ -489,10 +501,8 @@ impl PassRecorder<'_> {
 			let flag = |on: bool| if on { 1. } else { 0. };
 			let parameters = Parameters {
 				step: radii.as_vec2().to_array(),
-				offset: pixels_to_frame.translation.as_vec2().to_array(),
-				color: [x_axis.x, x_axis.y, y_axis.x, y_axis.y],
-				values: [lowest_bit as f32, flag(decided.is_some()), flag(last), clips],
-				..Default::default()
+				values: [lowest_bit as f32, flag(decided.is_some()), flag(last), framed.values[3]],
+				..framed
 			};
 			let format = if last { WORKING_FORMAT } else { SUMS_FORMAT };
 			let next = self.run("median_bisect", format, self.size, &prepared, None, decided.as_ref(), parameters);
@@ -501,6 +511,45 @@ impl PassRecorder<'_> {
 
 		self.textures.release(prepared);
 		decided.unwrap_or_else(|| self.scale(image, 1.))
+	}
+
+	/// The image with each texel the average of the more even parts of the ellipse around it, which has the area of a circle of `radius` texels and is stretched along the edges there by the `stretch` percentage.
+	/// The `sharpness` percentage sets how strongly the more even parts are favored, and colors are averaged in linear light if `linear`. With a `frame`, the content ends at it, so texels outside stay as they are, unread by those inside.
+	/// O(width × height × radius²), with the radius in texels at most [`MAX_KUWAHARA_GRID_RADIUS`], past which the content's grid coarsens instead.
+	pub(super) fn kuwahara(&mut self, image: &wgpu::Texture, radius: f64, sharpness: f64, stretch: f64, linear: bool, frame: Option<&EffectFrame>) -> wgpu::Texture {
+		let radius = radius.min(MAX_KUWAHARA_GRID_RADIUS);
+		if radius <= 0. {
+			return self.scale(image, 1.);
+		}
+		let framed = frame_parameters(frame);
+
+		// How the colors change around each texel, averaged over its surroundings
+		let mut taps = [[0.; 4]; PARAMETER_TAPS];
+		let gradient_taps = sobel_taps(DMat2::IDENTITY);
+		taps[..gradient_taps.len()].copy_from_slice(&gradient_taps);
+		let parameters = Parameters {
+			tap_count: gradient_taps.len() as u32,
+			taps,
+			..framed
+		};
+		let changes = self.run("kuwahara_changes", WORKING_FORMAT, self.size, image, None, None, parameters);
+		let sigma = kuwahara_direction_sigma(radius);
+		let changes = self.blur(changes, BlurKernel::Gaussian { sigma }, false);
+
+		let parameters = Parameters {
+			step: [radius as f32, (stretch / 100.).clamp(0., 1.) as f32],
+			values: [(SHARPEST_KUWAHARA_EXPONENT * (sharpness / 100.).clamp(0., 1.)) as f32, 0., 0., framed.values[3]],
+			..framed
+		};
+		let decoded = linear.then(|| self.run("decode_to_linear", WORKING_FORMAT, self.size, image, None, None, Parameters::default()));
+		let mut filtered = self.run("kuwahara", WORKING_FORMAT, self.size, decoded.as_ref().unwrap_or(image), Some(image), Some(&changes), parameters);
+		if linear {
+			let encoded = self.run("encode_to_gamma", WORKING_FORMAT, self.size, &filtered, None, None, Parameters::default());
+			self.replace(&mut filtered, encoded);
+		}
+
+		[Some(changes), decoded].into_iter().flatten().for_each(|texture| self.textures.release(texture));
+		filtered
 	}
 }
 

@@ -491,6 +491,7 @@ fn pieces(index: usize, operation: &EffectOperation) -> Vec<(EffectPiece, BlendM
 		| EffectOperation::FindEdges
 		| EffectOperation::MinimumMaximum { .. }
 		| EffectOperation::Median { .. }
+		| EffectOperation::Kuwahara { .. }
 		| EffectOperation::Sharpen { .. }
 		| EffectOperation::HighPass { .. }
 		| EffectOperation::Speckle { .. }

@@ -509,7 +509,7 @@ fn median_keys(values: vec4<f32>) -> vec4<u32> {
 }
 
 // Whether a texel's center lies within the content's frame, whose unit square the linear part `color` (by columns) and `offset` place texels in
-fn median_in_frame(texel: vec2<i32>) -> bool {
+fn in_content_frame(texel: vec2<i32>) -> bool {
 	let unit = mat2x2<f32>(parameters.color.xy, parameters.color.zw) * (vec2<f32>(texel) + 0.5) + parameters.offset;
 	return all(unit >= vec2<f32>(0.)) && all(unit < vec2<f32>(1.));
 }
@@ -533,9 +533,9 @@ fn median_bisect(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
 	let third_threshold = decided + 3u * width;
 
 	// Only a window crossing the frame's edge has its texels tested, since the frame is convex
-	var clips = parameters.values.w > 0.5 && median_in_frame(pixel);
+	var clips = parameters.values.w > 0.5 && in_content_frame(pixel);
 	if clips {
-		let corners_within = median_in_frame(pixel - radii) && median_in_frame(pixel + radii) && median_in_frame(pixel + vec2<i32>(radii.x, -radii.y)) && median_in_frame(pixel + vec2<i32>(-radii.x, radii.y));
+		let corners_within = in_content_frame(pixel - radii) && in_content_frame(pixel + radii) && in_content_frame(pixel + vec2<i32>(radii.x, -radii.y)) && in_content_frame(pixel + vec2<i32>(-radii.x, radii.y));
 		clips = !corners_within;
 	}
 
@@ -547,7 +547,7 @@ fn median_bisect(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
 	for (var y = -radii.y; y <= radii.y; y++) {
 		for (var x = -radii.x; x <= radii.x; x++) {
 			let texel = pixel + vec2<i32>(x, y);
-			if clips && !median_in_frame(texel) {
+			if clips && !in_content_frame(texel) {
 				continue;
 			}
 			counted += 1u;
@@ -579,4 +579,157 @@ fn median_bisect(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
 		return vec4<f32>(0.);
 	}
 	return vec4<f32>(medians.rgb * medians.a, medians.a);
+}
+
+// Whether a Kuwahara filters and reads a texel: with `values.w` 1, the content ends at its frame, past which lie only its antialiased edges, left as they are
+fn kuwahara_reads(texel: vec2<i32>) -> bool {
+	return parameters.values.w < 0.5 || in_content_frame(texel);
+}
+
+// How the premultiplied colors change across and down, from the Sobel taps `taps[i].xy` texels away weighing `taps[i].z` across and `taps[i].w` down.
+// Holds the sums over the channels of the change across squared (x), across times down (y), and down squared (z), which average without opposite sides of a line canceling out.
+@fragment
+fn kuwahara_changes(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	let pixel = vec2<i32>(position.xy);
+	if !kuwahara_reads(pixel) {
+		return vec4<f32>(0.);
+	}
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+	let own = textureLoad(source, pixel, 0);
+
+	var across = vec4<f32>(0.);
+	var down = vec4<f32>(0.);
+	for (var i = 0u; i < parameters.tap_count; i++) {
+		let tap = parameters.taps[i];
+		let texel = clamp(pixel + vec2<i32>(tap.xy), vec2<i32>(0), last);
+		let color = select(own, textureLoad(source, texel, 0), kuwahara_reads(texel));
+		across += color * tap.z;
+		down += color * tap.w;
+	}
+
+	// Scaled to stay within a half float's range for the brightest colors
+	let changes = vec3<f32>(dot(across, across), dot(across, down), dot(down, down)) / 16.;
+	return vec4<f32>(changes * min(1., 65504. / max(changes.x + changes.z, 1.)), 1.);
+}
+
+// The least standard deviation a Kuwahara tells apart from an even color, a level of 8 bits
+const KUWAHARA_EVEN: f32 = 1. / 255.;
+// How far each of a Kuwahara's eight sectors reaches back past its point at the center, as a fraction of the ellipse, so that they overlap there
+const KUWAHARA_SECTOR_OVERLAP: f32 = 0.33;
+// How sharply the parabola bounding each sector bends for its sides to cross the ellipse's edge halfway to its neighbors' centers: (overlap + cos(π / 8)) / sin(π / 8)²
+const KUWAHARA_SECTOR_BEND: f32 = 8.562;
+
+// The standard deviation of the colors in four sectors given their `weights` and weighted sums of the `colors` (a channel to a column) and of their `squares`
+fn kuwahara_deviations(weights: vec4<f32>, colors: mat4x4<f32>, squares: vec4<f32>) -> vec4<f32> {
+	let mean_squares = (colors[0] * colors[0] + colors[1] * colors[1] + colors[2] * colors[2] + colors[3] * colors[3]) / (weights * weights);
+	return sqrt(max(squares / weights - mean_squares, vec4<f32>(0.))) + KUWAHARA_EVEN;
+}
+
+// The average of the more even among eight overlapping sectors of the ellipse around each texel, which has the area of a circle of `step.x` texels
+// and is stretched along the edges found in `content` (from `kuwahara_changes`) by up to a factor of 1 + `step.y`. Each sector weighs less by the power `values.x` of its standard deviation.
+// The averages are of `source`, and the deviations are of the same colors gamma-encoded (`secondary`), which are closer to how different they look.
+@fragment
+fn kuwahara(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	let pixel = vec2<i32>(position.xy);
+	if !kuwahara_reads(pixel) {
+		return textureLoad(source, pixel, 0);
+	}
+	let last = vec2<i32>(textureDimensions(source)) - 1;
+
+	// The direction the colors change the most in, which edges run across, and how much more they change in it than along the edges, from 0 to 1
+	let changes = textureLoad(content, pixel, 0).xyz;
+	let tilt = vec2<f32>(changes.x - changes.z, 2. * changes.y);
+	let tilt_length = length(tilt);
+	let doubled = select(vec2<f32>(1., 0.), tilt / max(tilt_length, 1e-12), tilt_length > 1e-12);
+	let half_cosine = sqrt(max(0.5 + 0.5 * doubled.x, 0.));
+	let half_sine = sqrt(max(0.5 - 0.5 * doubled.x, 0.));
+	let across_edge = vec2<f32>(half_cosine, select(half_sine, -half_sine, doubled.y < 0.));
+	let along_edge = vec2<f32>(-across_edge.y, across_edge.x);
+	let lengthening = 1. + parameters.step.y * tilt_length / (changes.x + changes.z + 1e-5);
+
+	let half_axes = parameters.step.x * vec2<f32>(lengthening, 1. / lengthening);
+	let extents = vec2<i32>(sqrt(along_edge * along_edge * half_axes.x * half_axes.x + across_edge * across_edge * half_axes.y * half_axes.y));
+
+	// Only a neighborhood crossing the frame's edge has its texels tested, since the frame is convex
+	let clips = !(kuwahara_reads(pixel - extents) && kuwahara_reads(pixel + extents) && kuwahara_reads(pixel + vec2<i32>(extents.x, -extents.y)) && kuwahara_reads(pixel + vec2<i32>(-extents.x, extents.y)));
+
+	// The sectors along the ellipse's axes, and those halfway between them, with what they'd weigh if the frame cut none of them short
+	var axis_weights = vec4<f32>(0.);
+	var axis_uncut_weights = vec4<f32>(0.);
+	var axis_colors = mat4x4<f32>(vec4<f32>(0.), vec4<f32>(0.), vec4<f32>(0.), vec4<f32>(0.));
+	var axis_encoded = axis_colors;
+	var axis_squares = vec4<f32>(0.);
+	var diagonal_weights = vec4<f32>(0.);
+	var diagonal_uncut_weights = vec4<f32>(0.);
+	var diagonal_colors = axis_colors;
+	var diagonal_encoded = axis_colors;
+	var diagonal_squares = vec4<f32>(0.);
+
+	for (var y = -extents.y; y <= extents.y; y++) {
+		for (var x = -extents.x; x <= extents.x; x++) {
+			// Where the texel lies in the ellipse as a unit circle
+			let shift = vec2<f32>(f32(x), f32(y));
+			let place = vec2<f32>(dot(shift, along_edge), dot(shift, across_edge)) / half_axes;
+			let distance_squared = dot(place, place);
+			if distance_squared > 1. {
+				continue;
+			}
+
+			let turned = vec2<f32>(place.x - place.y, place.x + place.y) * sqrt(0.5);
+			let axis_depths = max(vec4<f32>(place.xy, -place.xy) + KUWAHARA_SECTOR_OVERLAP - KUWAHARA_SECTOR_BEND * (place * place).yxyx, vec4<f32>(0.));
+			let diagonal_depths = max(vec4<f32>(turned.xy, -turned.xy) + KUWAHARA_SECTOR_OVERLAP - KUWAHARA_SECTOR_BEND * (turned * turned).yxyx, vec4<f32>(0.));
+			let depths_total = dot(axis_depths, axis_depths) + dot(diagonal_depths, diagonal_depths);
+			// Fading to nothing at the ellipse's edge, so no texel pops in or out as the ellipse changes
+			let nearness = 1. - distance_squared;
+			let falloff = nearness * nearness / max(depths_total, 1e-6);
+			let axis_shares = axis_depths * axis_depths * falloff;
+			let diagonal_shares = diagonal_depths * diagonal_depths * falloff;
+
+			let texel = pixel + vec2<i32>(x, y);
+			if clips {
+				axis_uncut_weights += axis_shares;
+				diagonal_uncut_weights += diagonal_shares;
+				if !kuwahara_reads(texel) {
+					continue;
+				}
+			}
+
+			// Past the texture's edges lies nothing
+			let present = all(texel >= vec2<i32>(0)) && all(texel <= last);
+			let read = clamp(texel, vec2<i32>(0), last);
+			let color = select(vec4<f32>(0.), textureLoad(source, read, 0), present);
+			let encoded = select(vec4<f32>(0.), textureLoad(secondary, read, 0), present);
+			let square = dot(encoded, encoded);
+
+			axis_weights += axis_shares;
+			axis_colors += mat4x4<f32>(axis_shares * color.r, axis_shares * color.g, axis_shares * color.b, axis_shares * color.a);
+			axis_encoded += mat4x4<f32>(axis_shares * encoded.r, axis_shares * encoded.g, axis_shares * encoded.b, axis_shares * encoded.a);
+			axis_squares += axis_shares * square;
+			diagonal_weights += diagonal_shares;
+			diagonal_colors += mat4x4<f32>(diagonal_shares * color.r, diagonal_shares * color.g, diagonal_shares * color.b, diagonal_shares * color.a);
+			diagonal_encoded += mat4x4<f32>(diagonal_shares * encoded.r, diagonal_shares * encoded.g, diagonal_shares * encoded.b, diagonal_shares * encoded.a);
+			diagonal_squares += diagonal_shares * square;
+		}
+	}
+
+	// Every sector holds the texel itself, so none is empty
+	let axis_deviations = kuwahara_deviations(axis_weights, axis_encoded, axis_squares);
+	let diagonal_deviations = kuwahara_deviations(diagonal_weights, diagonal_encoded, diagonal_squares);
+	let least_of_pairs = min(min(axis_deviations.xy, axis_deviations.zw), min(diagonal_deviations.xy, diagonal_deviations.zw));
+	let least = min(least_of_pairs.x, least_of_pairs.y);
+	var axis_favor = pow(least / axis_deviations, vec4<f32>(parameters.values.x));
+	var diagonal_favor = pow(least / diagonal_deviations, vec4<f32>(parameters.values.x));
+
+	// A sector the frame leaves few texels in looks even by chance, so its favor fades with how full it is next to the fullest, to nothing at half
+	if clips {
+		let axis_fullness = axis_weights / axis_uncut_weights;
+		let diagonal_fullness = diagonal_weights / diagonal_uncut_weights;
+		let fullest_of_pairs = max(max(axis_fullness.xy, axis_fullness.zw), max(diagonal_fullness.xy, diagonal_fullness.zw));
+		let fullest = max(fullest_of_pairs.x, fullest_of_pairs.y);
+		axis_favor *= max(2. * axis_fullness / fullest - 1., vec4<f32>(0.));
+		diagonal_favor *= max(2. * diagonal_fullness / fullest - 1., vec4<f32>(0.));
+	}
+
+	let color = axis_favor * axis_colors + diagonal_favor * diagonal_colors;
+	return color / (dot(axis_favor, axis_weights) + dot(diagonal_favor, diagonal_weights));
 }
