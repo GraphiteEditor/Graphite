@@ -1,6 +1,6 @@
 use super::simple_dialogs::{self, AboutGraphiteDialog, DemoArtworkDialog, LicensesDialog};
 use crate::application::GRAPHITE_GIT_COMMIT_DATE;
-use crate::messages::dialog::simple_dialogs::{ConfirmRestartDialog, LicensesThirdPartyDialog};
+use crate::messages::dialog::simple_dialogs::{ConfirmRestartDialog, LicensesThirdPartyDialog, UpdateAvailableDialog};
 use crate::messages::frontend::utility_types::ExportBounds;
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::prelude::*;
@@ -165,6 +165,11 @@ impl MessageHandler<DialogMessage, DialogMessageContext<'_>> for DialogMessageHa
 			DialogMessage::RequestConfirmRestartDialog { preferences_requiring_restart } => {
 				self.on_dismiss = Some(DialogMessage::Close.into());
 				let dialog = ConfirmRestartDialog { preferences_requiring_restart };
+				dialog.send_dialog_to_frontend(responses);
+			}
+			DialogMessage::RequestUpdateAvailableDialog { joining } => {
+				self.on_dismiss = Some(DialogMessage::Close.into());
+				let dialog = UpdateAvailableDialog { joining };
 				dialog.send_dialog_to_frontend(responses);
 			}
 		}

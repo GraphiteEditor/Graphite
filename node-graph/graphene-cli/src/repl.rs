@@ -16,6 +16,10 @@ pub fn report(event: &Event) {
 		Event::ResourceReceived { hash, bytes } => println!("received resource {hash} ({} bytes)", bytes.len()),
 		Event::ResourceRequested { hash, .. } => println!("peer asked for resource {hash}"),
 		Event::Redirected { token } => println!("peer moved the document to session {token}"),
+		Event::Incompatible { build } => match build {
+			Some(build) => println!("refused a peer running build {}", build.hash),
+			None => println!("refused a peer running an older build"),
+		},
 	}
 }
 

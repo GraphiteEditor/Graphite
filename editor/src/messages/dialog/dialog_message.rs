@@ -49,4 +49,7 @@ pub enum DialogMessage {
 	RequestConfirmRestartDialog {
 		preferences_requiring_restart: Vec<String>,
 	},
+	RequestUpdateAvailableDialog {
+		joining: bool,
+	},
 }

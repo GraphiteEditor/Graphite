@@ -28,6 +28,13 @@ impl<L: Layout> Gdd<L> {
 		self.persist_session_state()
 	}
 
+	/// Join this document's room by link, waiting for a host, and remember it is shared so a reopen reconnects.
+	pub fn join(&mut self, transport: impl Transport + 'static, user: UserId) -> Result<(), Error> {
+		self.network = Some(Replica::join(transport, self.session.peer(), user));
+		self.shared = true;
+		self.persist_session_state()
+	}
+
 	/// Host a room of this device's windows. Unlike [`share`](Self::share), a reopen doesn't reconnect.
 	pub fn host_locally(&mut self, transport: impl Transport + 'static, user: UserId) {
 		self.network = Some(Replica::host(transport, self.session.peer(), user));
@@ -35,7 +42,7 @@ impl<L: Layout> Gdd<L> {
 
 	/// Join a room of this device's windows. Unlike [`connect`](Self::connect), a reopen doesn't reconnect.
 	pub fn join_locally(&mut self, transport: impl Transport + 'static, user: UserId) {
-		self.network = Some(Replica::connect(transport, self.session.peer(), user));
+		self.network = Some(Replica::join(transport, self.session.peer(), user));
 	}
 
 	/// Send the peers of this device's room to the session behind `token`.
@@ -84,6 +91,11 @@ impl<L: Layout> Gdd<L> {
 
 	pub fn is_synced(&self) -> bool {
 		self.network.as_ref().is_none_or(Replica::is_synced)
+	}
+
+	/// See [`Replica::incoming_transfer`].
+	pub fn incoming_transfer(&self) -> Option<peer_transport::Transfer> {
+		self.network.as_ref().and_then(Replica::incoming_transfer)
 	}
 
 	/// Announce this peer's display name to the room. A no-op when it has not changed or nobody is connected.

@@ -308,6 +308,7 @@ scraper = "0.29"
 linesweeper = "0.5"
 smallvec = "1.13.2"
 zip = { version = "9", default-features = false }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 
 [workspace.lints]
 

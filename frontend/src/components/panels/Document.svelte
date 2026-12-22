@@ -8,6 +8,7 @@
 	import RemoteCursor from "/src/components/views/RemoteCursor.svelte";
 	import RulerInput from "/src/components/widgets/inputs/RulerInput.svelte";
 	import ScrollbarInput from "/src/components/widgets/inputs/ScrollbarInput.svelte";
+	import ProgressBar from "/src/components/widgets/labels/ProgressBar.svelte";
 	import TextLabel from "/src/components/widgets/labels/TextLabel.svelte";
 	import WidgetLayout from "/src/components/widgets/WidgetLayout.svelte";
 	import type { AppWindowStore } from "/src/stores/app-window";
@@ -67,7 +68,22 @@
 	// Web-only "Initializing Renderer…" overlay shown until the first Vello-rendered artwork arrives
 	const isWeb = import.meta.env.MODE !== "native";
 	let firstArtworkReceived = hasFirstArtworkBeenReceived();
-	$: activeDocumentLoading = $portfolio.loadingDocuments.has($portfolio.documents[$portfolio.activeDocumentIndex]?.id);
+	$: activeDocumentId = $portfolio.documents[$portfolio.activeDocumentIndex]?.id;
+	$: activeDocumentLoading = $portfolio.loadingDocuments.has(activeDocumentId);
+	$: activeJoinStage = $portfolio.joiningDocuments.get(activeDocumentId);
+	$: overlayOpaque = activeDocumentLoading || activeJoinStage !== undefined;
+	$: overlayText = (() => {
+		if (activeDocumentLoading) return "Loading Document…";
+		if (activeJoinStage === "Connecting") return "Connecting to Session…";
+		if (activeJoinStage === "Building") return "Building Document…";
+		if (activeJoinStage === "AwaitingUpdate") return "Waiting for the Session to Update…";
+		if (activeJoinStage) return "Receiving Document…";
+		return firstArtworkReceived ? "" : "Initializing Renderer…";
+	})();
+	$: receiving = typeof activeJoinStage === "object" ? activeJoinStage.Receiving : undefined;
+	$: overlayDetail =
+		activeJoinStage === "AwaitingUpdate" ? "For now, everyone in a live session needs the exact same version of Graphite. The session runs an older one and was asked to reload." : "";
+	const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
 	// The canvas color around artboards, parsed once from its CSS variable
 	let outsideArtboardsBackground: SRGBA8 | undefined = undefined;
@@ -700,10 +716,16 @@
 								<div bind:this={textInput} style:transform="matrix({textInputMatrix})" on:scroll={preventTextEditingScroll}></div>
 							{/if}
 						</div>
-						{#if isWeb && (activeDocumentLoading || !["Error", "Panic"].includes($document.renderStatus))}
-							<TextLabel class="loading-overlay" italic={true} classes={{ show: activeDocumentLoading || !firstArtworkReceived, opaque: activeDocumentLoading }}>
-								{activeDocumentLoading ? "Loading Document…" : firstArtworkReceived ? "" : "Initializing Renderer…"}
-							</TextLabel>
+						{#if isWeb && (overlayOpaque || !["Error", "Panic"].includes($document.renderStatus))}
+							<div class="loading-overlay" class:show={overlayOpaque || !firstArtworkReceived} class:opaque={overlayOpaque}>
+								<TextLabel italic={true}>{overlayText}</TextLabel>
+								{#if overlayDetail}
+									<TextLabel class="overlay-detail" multiline={true}>{overlayDetail}</TextLabel>
+								{/if}
+								{#if receiving}
+									<ProgressBar fraction={receiving.received / receiving.total} label={`${megabytes(receiving.received)} / ${megabytes(receiving.total)} MB`} />
+								{/if}
+							</div>
 						{/if}
 						{#if $document.renderStatus === "Partial"}
 							<div class="render-status-outline"></div>
@@ -971,11 +993,23 @@
 							position: absolute;
 							inset: 0;
 							display: flex;
+							flex-direction: column;
+							gap: 8px;
 							align-items: center;
 							justify-content: center;
 							pointer-events: none;
 							opacity: 0;
 							transition: opacity 0.5s ease;
+
+							.progress-bar {
+								flex: 0 0 auto;
+								width: 240px;
+							}
+
+							.overlay-detail {
+								max-width: 320px;
+								text-align: center;
+							}
 
 							&.show {
 								opacity: 1;

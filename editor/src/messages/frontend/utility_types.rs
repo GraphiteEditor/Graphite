@@ -28,6 +28,28 @@ pub enum SessionStatus {
 	Disconnected,
 }
 
+/// How far a document joining a session got, shown over its canvas until the host's state is rendered.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum JoinStage {
+	Connecting,
+	/// The host's state is arriving. Larger integers than `u32` reach the frontend as BigInts.
+	Receiving {
+		received: u32,
+		total: u32,
+	},
+	Building,
+	/// The session runs an older build and was offered to reload.
+	AwaitingUpdate,
+}
+
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct JoiningDocument {
+	pub document_id: DocumentId,
+	pub stage: JoinStage,
+}
+
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(large_number_types_as_bigints))]
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PersistedState {

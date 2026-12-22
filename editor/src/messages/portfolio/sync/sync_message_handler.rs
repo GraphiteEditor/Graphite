@@ -1,5 +1,6 @@
 use super::identity::{anonymous_name, user_color};
 use crate::application::{Environment, generate_uuid};
+use crate::messages::frontend::utility_types::{JoinStage, JoiningDocument};
 use crate::messages::layout::utility_types::widget_prelude::*;
 use crate::messages::portfolio::document::DocumentMessageHandler;
 use crate::messages::portfolio::document::node_graph::utility_types::FrontendRemoteCursor;
@@ -15,8 +16,8 @@ use document_graph_storage::{HistoryMetadata, Subject, UserId, user_attr};
 use glam::{DAffine2, DVec2};
 use graph_craft::application_io::resource::{LoadResource, ResourceHash};
 use peer_transport::{
-	CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transport, TransportEvent,
-	TransportPeerId,
+	BUILD, CursorPosition, CursorSpace, DEFAULT_SIGNALING_SERVER, Event, Incoming, LocalChannel, MessageLoopFuture, PeerBuild, RemotePeer, Role, Room, SessionToken, SyncPacket, SyncTarget, Transfer,
+	Transport, TransportEvent, TransportPeerId,
 };
 use std::collections::HashSet;
 
@@ -65,6 +66,13 @@ pub struct SyncMessageHandler {
 	dirty: HashSet<DocumentId>,
 	/// Documents whose viewport is fitted once the synced content is applied.
 	fit_after_sync: HashSet<DocumentId>,
+	/// Documents that joined a session and are applying and rendering the host's state.
+	building: HashSet<DocumentId>,
+	/// The build of a refused peer in a session being joined, and when it was refused.
+	refused_build: HashMap<DocumentId, (Option<PeerBuild>, f64)>,
+	/// Documents for which reloading to a newer build was offered, once each.
+	update_offered: HashSet<DocumentId>,
+	joining_documents: Vec<JoiningDocument>,
 	undecided_since: HashMap<DocumentId, f64>,
 	blocked_reason: HashMap<DocumentId, String>,
 	decoding: HashSet<(DocumentId, ResourceHash)>,
@@ -149,6 +157,16 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 					name: "Shared session".into(),
 					document_id,
 				});
+			}
+			SyncMessage::ResumeJoin { document_id, token } => {
+				let Ok(token) = token.parse::<SessionToken>() else { return };
+				let Some(gdd) = documents.get(&document_id).and_then(|document| document.storage()) else { return };
+
+				// Until the host's state arrives, the document's own id names another room
+				let still_joining = token != SessionToken::for_document(gdd.manifest().document_id);
+				if gdd.is_shared() && still_joining {
+					self.pending_joins.insert(document_id, token);
+				}
 			}
 			SyncMessage::StorageMounted { document_id, local_guest } => {
 				let Some(gdd) = documents.get_mut(&document_id).and_then(|document| document.storage_mut()) else {
@@ -271,6 +289,9 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 				}
 				self.host(document_id, gdd, preferences, environment.url, responses);
 			}
+			SyncMessage::JoinRendered { document_id } => {
+				self.building.remove(&document_id);
+			}
 			SyncMessage::Disconnected { document_id, generation } => {
 				if !self.is_current(document_id, generation) {
 					return;
@@ -286,7 +307,8 @@ impl MessageHandler<SyncMessage, SyncMessageContext<'_>> for SyncMessageHandler 
 			SyncMessage::RefreshPanel => {
 				let local_host = active_document_id.is_some_and(|id| self.local_hosts.contains(&id));
 				let local_guest = active_document_id.is_some_and(|id| self.local_guests.contains(&id));
-				let layout = collaboration_panel_layout(documents, active_document_id, preferences, environment.url, local_host, local_guest);
+				let joining = active_document_id.is_some_and(|id| self.joined.contains_key(&id));
+				let layout = collaboration_panel_layout(documents, active_document_id, preferences, environment.url, local_host, local_guest, joining);
 				responses.add(LayoutMessage::SendLayout {
 					layout,
 					layout_target: LayoutTarget::CollaborationPanel,
@@ -379,7 +401,7 @@ impl SyncMessageHandler {
 	fn join_session(&mut self, document_id: DocumentId, gdd: &mut GddV1, token: SessionToken, preferences: &PreferencesMessageHandler, responses: &mut VecDeque<Message>) {
 		let (room, driver) = Room::connect(&token.signaling_url(SIGNALING_SERVER));
 		let incoming = room.incoming();
-		if let Err(error) = gdd.connect(room, UserId(preferences.user_id)) {
+		if let Err(error) = gdd.join(room, UserId(preferences.user_id)) {
 			log::error!("Joining the session failed: {error}");
 			return;
 		}
@@ -425,6 +447,8 @@ impl SyncMessageHandler {
 		self.incoming.remove(&document_id);
 		self.local_hosts.remove(&document_id);
 		self.local_guests.remove(&document_id);
+		self.building.remove(&document_id);
+		self.refused_build.remove(&document_id);
 		self.last_cursor.remove(&document_id);
 		self.reconnect_at.remove(&document_id);
 		self.retry_at.remove(&document_id);
@@ -483,6 +507,43 @@ impl SyncMessageHandler {
 		}
 
 		self.apply_dirty(documents, active_document_id, &resources, responses);
+
+		let joining_documents = self.joining_documents(documents);
+		if joining_documents != self.joining_documents {
+			self.joining_documents = joining_documents.clone();
+			responses.add(FrontendMessage::UpdateJoiningDocuments { joining_documents });
+		}
+	}
+
+	fn joining_documents(&self, documents: &HashMap<DocumentId, DocumentMessageHandler>) -> Vec<JoiningDocument> {
+		let stage = |document_id: &DocumentId, document: &DocumentMessageHandler| {
+			if self.building.contains(document_id) {
+				return Some(JoinStage::Building);
+			}
+			if self.pending_joins.contains_key(document_id) {
+				return Some(JoinStage::Connecting);
+			}
+			if self.refused_build.get(document_id).is_some_and(|(build, _)| build.as_ref().is_some_and(PeerBuild::is_older)) {
+				return Some(JoinStage::AwaitingUpdate);
+			}
+
+			let joining = self.joined.contains_key(document_id) || self.local_guests.contains(document_id);
+			let gdd = document.storage().filter(|gdd| joining && gdd.role().is_some() && !gdd.is_synced())?;
+			Some(match gdd.incoming_transfer() {
+				Some(Transfer { received, total }) => JoinStage::Receiving {
+					received: received as u32,
+					total: total as u32,
+				},
+				None => JoinStage::Connecting,
+			})
+		};
+
+		let mut joining: Vec<_> = documents
+			.iter()
+			.filter_map(|(&document_id, document)| stage(&document_id, document).map(|stage| JoiningDocument { document_id, stage }))
+			.collect();
+		joining.sort_by_key(|joining| joining.document_id);
+		joining
 	}
 
 	fn poll_document(
@@ -516,15 +577,28 @@ impl SyncMessageHandler {
 			None => return,
 			Some(Role::Undecided) => {
 				let since = *self.undecided_since.entry(document_id).or_insert_with(now_ms);
-				// A joiner holds nothing yet, so it waits for a host instead of taking the room
-				let may_host = !self.joined.contains_key(&document_id) && !self.local_guests.contains(&document_id);
-				if may_host && now_ms() - since >= ROLE_GRACE_MS && gdd.decide_role().is_some() {
+				if now_ms() - since >= ROLE_GRACE_MS && gdd.decide_role().is_some() {
 					self.undecided_since.remove(&document_id);
 					refresh_session_views(responses);
 				}
 				if self.local_guests.contains(&document_id) && now_ms() - since >= LOCAL_JOIN_TIMEOUT_MS {
 					self.detach(document_id);
 					responses.add(PortfolioMessage::GuestJoinFailed { document_id });
+					return;
+				}
+				// A host of this build may still greet if only part of the room runs another, and an older one may update
+				if let Some((build, refused_at)) = self.refused_build.get(&document_id).cloned()
+					&& !build.as_ref().is_some_and(PeerBuild::is_older)
+					&& now_ms() - refused_at >= ROLE_GRACE_MS
+				{
+					gdd.leave();
+					self.detach(document_id);
+					self.joined.remove(&document_id);
+					refresh_session_views(responses);
+					responses.add(DialogMessage::DisplayDialogError {
+						title: "The session runs another version of Graphite".into(),
+						description: incompatible_build_description(build.as_ref()),
+					});
 					return;
 				}
 			}
@@ -556,7 +630,10 @@ impl SyncMessageHandler {
 			match event {
 				Event::Synced => {
 					log::debug!("Synced with the host, applying its state");
-					self.joined.remove(&document_id);
+					if self.joined.remove(&document_id).is_some() || self.local_guests.contains(&document_id) {
+						self.building.insert(document_id);
+					}
+					self.refused_build.remove(&document_id);
 					refresh_session_views(responses);
 					self.dirty.insert(document_id);
 					self.fit_after_sync.insert(document_id);
@@ -575,12 +652,23 @@ impl SyncMessageHandler {
 					self.dirty.insert(document_id);
 				}
 				Event::Redirected { token } => responses.add(SyncMessage::FollowRedirect { document_id, token }),
+				Event::Incompatible { build } => {
+					let joining = self.joined.contains_key(&document_id);
+					if build.as_ref().is_some_and(PeerBuild::is_newer) {
+						if self.update_offered.insert(document_id) {
+							responses.add(DialogMessage::RequestUpdateAvailableDialog { joining });
+						}
+					} else if joining {
+						self.refused_build.entry(document_id).or_insert((build, now_ms()));
+					}
+				}
 				Event::RoleChanged { role } => {
 					log::debug!("Session role is now {role:?}");
 					refresh_session_views(responses);
 				}
 				// A new peer hasn't seen the pointer yet, even if it stayed put
 				Event::PeerJoined { .. } => {
+					self.refused_build.remove(&document_id);
 					self.last_cursor.remove(&document_id);
 					refresh_session_views(responses);
 				}
@@ -636,11 +724,22 @@ impl SyncMessageHandler {
 					responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 				}
 				document.adopt_guides_from_storage(responses);
-				if self.fit_after_sync.remove(&document_id) && Some(document_id) == active_document_id {
-					// The bounds come from the render, so the fit waits for the graph to run
-					responses.add(DeferMessage::AfterGraphRun {
-						messages: vec![DocumentMessage::ZoomCanvasToFitAll.into()],
-					});
+				let fit = self.fit_after_sync.remove(&document_id);
+				let is_active = Some(document_id) == active_document_id;
+				if !is_active {
+					self.building.remove(&document_id);
+				}
+
+				// The bounds come from the render, so the fit waits for the graph to run
+				let mut after_render = Vec::new();
+				if is_active && fit {
+					after_render.push(DocumentMessage::ZoomCanvasToFitAll.into());
+				}
+				if is_active && self.building.contains(&document_id) {
+					after_render.push(SyncMessage::JoinRendered { document_id }.into());
+				}
+				if !after_render.is_empty() {
+					responses.add(DeferMessage::AfterGraphRun { messages: after_render });
 				}
 			}
 			responses.add(PortfolioMessage::ResolveDocumentResources { document_id });
@@ -704,6 +803,15 @@ pub(crate) fn now_ms() -> f64 {
 	}
 }
 
+fn incompatible_build_description(build: Option<&PeerBuild>) -> String {
+	let short = |hash: &str| hash.get(..8).unwrap_or(hash).to_string();
+	let theirs = build.map(|build| format!("build {}", short(&build.hash))).unwrap_or_else(|| "an older build".into());
+	format!(
+		"For now, everyone in a live session needs the exact same version of Graphite. This window runs build {} and the session runs {theirs}. Reload the page that runs the older version, then join again.",
+		short(BUILD)
+	)
+}
+
 fn refresh_session_views(responses: &mut VecDeque<Message>) {
 	responses.add(PortfolioMessage::UpdateOpenDocumentsList);
 	responses.add(SyncMessage::RefreshPanel);
@@ -720,6 +828,7 @@ fn collaboration_panel_layout(
 	url: &str,
 	local_host: bool,
 	local_guest: bool,
+	joining: bool,
 ) -> Layout {
 	let heading = |text: &str| LayoutGroup::row(vec![TextLabel::new(text).bold(true).widget_instance()]);
 	let note = |text: &str| LayoutGroup::row(vec![TextLabel::new(text).multiline(true).widget_instance()]);
@@ -825,8 +934,8 @@ fn collaboration_panel_layout(
 					.widget_instance(),
 			]),
 		),
-		// A connecting guest holds its own id, not the room's, so a link from it would lead elsewhere
-		Some(role) if !(role == Role::Host || (role == Role::Guest && gdd.is_synced())) => (
+		// A joining guest holds its own id until the host's state arrives, so a link from it would lead elsewhere
+		Some(_) if joining => (
 			"Connecting",
 			vec![
 				TextButton::new("Disconnect")
