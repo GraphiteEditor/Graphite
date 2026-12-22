@@ -941,55 +941,56 @@ fn as_graphic(
 	value
 }
 
-/// Removes a level of nesting from a `Graphic[]`, or all nesting if "Fully Flatten" is enabled.
-#[node_macro::node(category("Graphic"), keywords("Flatten Graphic", "Unpack"), icon("NodeUngroup"), version(2))]
+/// Removes one level of nesting from a `Graphic[]`, lifting the contents out of each group while any groups within them stay as they are. The **Flatten Graphic** node removes every level instead.
+#[node_macro::node(category("Graphic"), keywords("Unpack"), icon("NodeUngroup"), version(3))]
 fn ungroup(
 	_: impl Ctx,
-	/// The nested graphics to flatten. Items lifted out of a group take on its transform so they stay in place, but the group's other attributes, like opacity and blend mode, are dropped.
+	/// The graphics to lift out of their groups. Each one takes on its group's transform so it stays in place, but the group's other attributes, like opacity and blend mode, are dropped.
 	content: List<Graphic>,
-	/// Whether to unwrap groups at every depth, leaving no groups at all, instead of removing only the outermost level of nesting.
-	fully_flatten: Item<bool>,
 ) -> List<Graphic> {
-	let fully_flatten = fully_flatten.into_element();
+	let mut output = List::new();
+	lift_out_of_groups(content, false, &mut output);
+	output
+}
 
-	// TODO: Avoid mutable reference, instead return a new List<Graphic>?
-	fn flatten_list(output_graphic_list: &mut List<Graphic>, current_graphic_list: List<Graphic>, fully_flatten: bool, recursion_depth: usize) {
-		for index in 0..current_graphic_list.len() {
-			let Some(current_element) = current_graphic_list.element(index) else { continue };
-			let current_element = current_element.clone();
-			let current_transform: DAffine2 = current_graphic_list.attribute_cloned_or_default(ATTR_TRANSFORM, index);
+/// Converts a nested `Graphic[]` into a flat one by deeply flattening every group it contains, keeping content of every type. The **Ungroup** node removes only the outermost level of nesting instead.
+#[node_macro::node(category("Graphic"), keywords("Flatten Group"), icon("NodeUngroup"), version(2))]
+fn flatten_graphic(
+	_: impl Ctx,
+	/// The graphics to lift out of their groups at every depth of nesting. Each one takes on its groups' transforms so it stays in place, but the groups' other attributes, like opacity and blend mode, are dropped.
+	content: List<Graphic>,
+) -> List<Graphic> {
+	let mut output = List::new();
+	lift_out_of_groups(content, true, &mut output);
+	output
+}
 
-			let recurse = fully_flatten || recursion_depth == 0;
+/// Adds the `content` to the `output` with each group replaced by its contents, placed by its transform. With `every_depth`, the groups within them are replaced too.
+fn lift_out_of_groups(content: List<Graphic>, every_depth: bool, output: &mut List<Graphic>) {
+	for item in content.into_iter() {
+		let group_transform: DAffine2 = item.attribute_cloned_or_default(ATTR_TRANSFORM);
 
-			// A boxed single graphic is the rank-0 spelling of the same nesting, so it flattens through the list path
-			let current_element = match current_element {
-				Graphic::Graphic(item) if recurse => Graphic::GraphicList(List::new_from_item(*item)),
-				element => element,
-			};
-
-			match current_element {
-				// If we're allowed to recurse, flatten any graphics we encounter
-				Graphic::GraphicList(mut current_element) if recurse => {
-					// Apply the parent graphic's transform to all child elements
-					for graphic_transform in current_element.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
-						*graphic_transform = current_transform * *graphic_transform;
-					}
-
-					flatten_list(output_graphic_list, current_element, fully_flatten, recursion_depth + 1);
-				}
-				// Push any leaf element: a group beyond the recursion depth, or any non-group variant
-				_ => {
-					let attributes = current_graphic_list.clone_item_attributes(index);
-					output_graphic_list.push(Item::from_parts(current_element, attributes));
-				}
+		// A boxed single graphic is the rank-0 spelling of the same nesting
+		let (element, attributes) = item.into_parts();
+		let mut contents = match element {
+			Graphic::Graphic(item) => List::new_from_item(*item),
+			Graphic::GraphicList(list) => list,
+			leaf => {
+				output.push(Item::from_parts(leaf, attributes));
+				continue;
 			}
+		};
+
+		for transform in contents.iter_attribute_values_mut_or_default::<DAffine2>(ATTR_TRANSFORM) {
+			*transform = group_transform * *transform;
+		}
+
+		if every_depth {
+			lift_out_of_groups(contents, every_depth, output);
+		} else {
+			output.extend(contents);
 		}
 	}
-
-	let mut output = List::new();
-	flatten_list(&mut output, content, fully_flatten, 0);
-
-	output
 }
 
 /// Converts a `Graphic[]` into a `Vector[]` by deeply flattening any vector content it contains, and discarding any non-vector content.
@@ -1157,6 +1158,28 @@ mod test {
 
 	fn elements<T: Clone>(list: &List<T>) -> Vec<T> {
 		list.iter_element_values().cloned().collect()
+	}
+
+	#[test]
+	fn ungroup_lifts_out_one_level_and_flatten_graphic_lifts_out_every_level() {
+		let moved = |graphic: Graphic, x: f64| Item::new_from_element(graphic).with_attribute(ATTR_TRANSFORM, DAffine2::from_translation(DVec2::new(x, 0.)));
+		let color = || Graphic::Color(Item::new_from_element(Color::RED));
+
+		// A color beside a group holding another color and a boxed color, each moved over by its own amount
+		let inner = Graphic::Graphic(Box::new(moved(color(), 1.)));
+		let group = Graphic::GraphicList([moved(color(), 10.), moved(inner, 20.)].into_iter().collect());
+		let content: List<Graphic> = [moved(color(), 100.), moved(group, 200.)].into_iter().collect();
+
+		let shape = |list: List<Graphic>| -> Vec<(bool, f64)> {
+			(0..list.len())
+				.map(|index| {
+					let is_group = matches!(list.element(index), Some(Graphic::Graphic(_) | Graphic::GraphicList(_)));
+					(is_group, list.attribute_cloned_or_default::<DAffine2>(ATTR_TRANSFORM, index).translation.x)
+				})
+				.collect()
+		};
+		assert_eq!(shape(ungroup((), content.clone())), [(false, 100.), (false, 210.), (true, 220.)]);
+		assert_eq!(shape(flatten_graphic((), content)), [(false, 100.), (false, 210.), (false, 221.)]);
 	}
 
 	#[test]

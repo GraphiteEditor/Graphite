@@ -59,14 +59,13 @@ pub fn vary_nodes_from_copy_to_points(
 
 	let content_type = compiler.and_then(|compiler| compiler.input_type(node, CONTENT));
 
-	// Declarations as they stand after their renames, which then run first and leave the compiler only identifiers it knows
-	let fallback = decl!("graphic_nodes::graphic::UngroupNode"@2);
+	// Declarations as they stand after their own migrations, which then run first and leave the compiler only identifiers it knows
 	let flatten = match &content_type {
 		Some(content) if content.element_is::<Vector>() => decl!("graphic_nodes::graphic::FlattenVectorNode"@1),
 		Some(content) if content.element_is::<Image>() => decl!("graphic_nodes::graphic::FlattenImageNode"@2),
 		Some(content) if content.element_is::<Color>() => decl!("graphic_nodes::graphic::FlattenColorNode"@1),
 		Some(content) if content.element_is::<Gradient>() => decl!("graphic_nodes::graphic::FlattenGradientNode"@1),
-		_ => fallback,
+		_ => decl!("graphic_nodes::graphic::UngroupNode"@3),
 	};
 
 	// Text has no group to go in, so its rows are repeated as they are
@@ -131,8 +130,7 @@ pub fn vary_nodes_from_copy_to_points(
 	}
 
 	if groups {
-		let fully_flatten = (flatten == fallback).then(unset);
-		stages.push((flatten, std::iter::once(unset()).chain(fully_flatten).collect()));
+		stages.push((flatten, vec![unset()]));
 	}
 
 	// Each stage reads the one before it, up to the last, which is the anchor
@@ -192,7 +190,7 @@ mod tests {
 	const COPY_TO_POINTS: Declaration = decl!("core_types::vector::CopyToPointsNode"@1);
 	const STAR: Declaration = decl!("vector_nodes::generator_nodes::StarNode"@1);
 	const FLATTEN_VECTOR: Declaration = decl!("graphic_nodes::graphic::FlattenVectorNode"@1);
-	const UNGROUP: Declaration = decl!("graphic_nodes::graphic::UngroupNode"@2);
+	const UNGROUP: Declaration = decl!("graphic_nodes::graphic::UngroupNode"@3);
 	const VARY_ROTATIONS: Declaration = decl!("transform_nodes::transform_nodes::VaryRotationsNode"@2);
 
 	fn host() -> CompilerHost {
@@ -247,7 +245,7 @@ mod tests {
 		let migrated = fixture.migrate_with(&VaryNodesFromCopyToPoints, Some(&host())).unwrap();
 
 		assert_eq!(fixture.declaration_of(&migrated, copies), Some(UNGROUP));
-		assert_eq!(fixture.inputs(&migrated, copies).len(), 2);
+		assert_eq!(fixture.inputs(&migrated, copies).len(), 1);
 	}
 
 	#[test]
