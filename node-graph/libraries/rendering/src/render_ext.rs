@@ -274,9 +274,6 @@ impl RenderExt for Stroke {
 		if let Some(stroke_join_miter_limit) = stroke_join_miter_limit {
 			let _ = write!(&mut attributes, r#" stroke-miterlimit="{stroke_join_miter_limit}""#);
 		}
-		if render_params.stroke_below {
-			let _ = write!(&mut attributes, r#" style="paint-order: stroke;" "#);
-		}
 		attributes
 	}
 }
