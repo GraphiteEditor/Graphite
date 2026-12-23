@@ -168,7 +168,7 @@ fn chain_node_menu(node_id: NodeId, document: &mut DocumentMessageHandler) -> Me
 		layers_clipboard_section(&availability),
 		duplicate_delete_section(&availability),
 		vec![hide_show_entry(&availability)],
-		node_arrangement_section(node_id, can_be_layer, true, None),
+		node_arrangement_section(node_id, can_be_layer, true),
 	]
 }
 
@@ -198,6 +198,12 @@ fn document_tab_menu(portfolio: &PortfolioMessageHandler, document_id: DocumentI
 				.label("Export…")
 				.icon("FileExport")
 				.on_commit(move |_| in_document(DialogMessage::RequestExportDialog.into())),
+		],
+		vec![
+			MenuListEntry::new("Rename")
+				.label("Rename")
+				.icon("Edit")
+				.on_commit(move |_| FrontendMessage::TriggerDocumentTabRename { document_id }.into()),
 		],
 		vec![
 			MenuListEntry::new("Close")

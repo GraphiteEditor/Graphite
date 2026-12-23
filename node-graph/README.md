@@ -85,7 +85,7 @@ The `graphene_core::value::ClonedNode` is a node that, when evaluated, clones `1
 Instead of manually implementing the `Node` trait with complex generics, one can use the `node` macro, which is applied to a function like `opacity`. This generates the struct, its `Node` implementation, the node registry entries, the document node definition, and the Inspector entries. The first parameter is the evaluation context and the second is the primary input, and each parameter rides its wire as an `Item<T>` (one value with its attributes) or a `List<T>` (a whole list). Doc comments on the function and its parameters become the tooltips shown in the editor (omitted here). This is the Opacity node as it exists in `node-graph/nodes/blending/src/lib.rs`:
 
 ```rs
-#[node_macro::node(category("Blending"))]
+#[node_macro::node(category("Compositing", "Blending", 1, 1))]
 fn opacity<T>(
 	_: impl Ctx,
 	#[implementations(Graphic, Vector, Image, Brushwork, Color, Gradient, String)]

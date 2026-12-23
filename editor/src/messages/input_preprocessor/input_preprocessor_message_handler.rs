@@ -174,6 +174,13 @@ impl<'a> MessageHandler<InputPreprocessorMessage, InputPreprocessorMessageContex
 					PointerState { time, ..state }
 				}));
 			}
+			InputPreprocessorMessage::PointerHeld { editor_mouse_state, modifier_keys } => {
+				self.double_tap_state = DoubleTapState::Idle;
+				self.update_states_of_modifier_keys_from_pointer(editor_mouse_state.time, modifier_keys, environment, responses);
+
+				// Nothing in the canvas was pressed or released, so nothing is told of it
+				self.translate_mouse_event(editor_mouse_state.to_pointer_state(viewport), true, &mut VecDeque::new());
+			}
 			InputPreprocessorMessage::PointerUp { editor_mouse_state, modifier_keys } => {
 				self.double_tap_state = DoubleTapState::Idle;
 				self.update_states_of_modifier_keys_from_pointer(editor_mouse_state.time, modifier_keys, environment, responses);

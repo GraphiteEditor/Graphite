@@ -50,9 +50,7 @@ export function fullscreenModeChanged() {
 export async function enterFullscreen() {
 	await document.documentElement.requestFullscreen();
 
-	const keyboardLockApiSupported = navigator.keyboard !== undefined && "lock" in navigator.keyboard;
-
-	if (keyboardLockApiSupported && navigator.keyboard) {
+	if (navigator.keyboard && "lock" in navigator.keyboard) {
 		await navigator.keyboard.lock(["ControlLeft", "ControlRight"]);
 
 		update((state) => {

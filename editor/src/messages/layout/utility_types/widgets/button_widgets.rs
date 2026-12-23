@@ -36,6 +36,9 @@ pub struct IconButton {
 	// Drag and drop
 	#[serde(rename = "dragDropKinds")]
 	pub drag_drop_kinds: DragDropKinds,
+	/// Whether dragging out of the button also runs its `on_update`, for making something to drop where the drag ends.
+	#[serde(rename = "dragsOut")]
+	pub drags_out: bool,
 
 	// Callbacks
 	#[serde(skip)]
@@ -93,6 +96,36 @@ pub struct PopoverButton {
 	#[serde(skip)]
 	#[derivative(Debug = "ignore", PartialEq = "ignore")]
 	pub on_update: WidgetCallback<()>,
+}
+
+/// A button opening a ribbon, a popover of labeled panels holding entries as small buttons with icons, for picking from more than a menu shows at once.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Default, Derivative, serde::Serialize, serde::Deserialize, WidgetBuilder)]
+#[derivative(Debug, PartialEq)]
+pub struct RibbonButton {
+	// Content
+	#[widget_builder(constructor)]
+	#[widget_builder(string)]
+	pub icon: IconName,
+	/// The ribbon's title.
+	#[widget_builder(constructor)]
+	pub label: String,
+	pub disabled: bool,
+
+	// Children
+	pub panels: Vec<RibbonPanel>,
+
+	// Tooltips
+	#[serde(rename = "tooltipLabel")]
+	pub tooltip_label: String,
+}
+
+/// A labeled box within a ribbon. Dividers separate its sections of entries, which run their `on_commit` when picked.
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RibbonPanel {
+	pub label: String,
+	pub entries: MenuListEntrySections,
 }
 
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -200,6 +233,11 @@ pub struct TextButton {
 	pub tooltip_description: String,
 	#[serde(rename = "tooltipShortcut")]
 	pub tooltip_shortcut: Option<ActionShortcut>,
+
+	// Drag and drop
+	/// Whether dragging out of the button also runs its `on_update`, for making something to drop where the drag ends.
+	#[serde(rename = "dragsOut")]
+	pub drags_out: bool,
 
 	// Callbacks
 	#[serde(skip)]

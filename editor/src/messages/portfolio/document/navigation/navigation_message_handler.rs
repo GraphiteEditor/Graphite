@@ -229,9 +229,12 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 
 				let new_scale = zoom_levels().take_while(|&scale| scale < ptz.zoom()).last().unwrap_or(ptz.zoom());
 				let new_scale = (new_scale * Self::clamp_zoom(new_scale, document_bounds, old_zoom, viewport)).clamp(VIEWPORT_ZOOM_SCALE_MIN, VIEWPORT_ZOOM_SCALE_MAX);
-				if center_on_mouse {
-					responses.add(self.center_zoom(viewport.size().into(), new_scale / ptz.zoom(), ipp.mouse.position));
-				}
+				let zoom_center = if center_on_mouse {
+					ipp.mouse.position
+				} else {
+					viewport.visible_center_in_viewport_space().into()
+				};
+				responses.add(self.center_zoom(viewport.center_in_viewport_space().into(), new_scale / ptz.zoom(), zoom_center));
 				responses.add(NavigationMessage::CanvasZoomSet { zoom_factor: new_scale });
 			}
 			NavigationMessage::CanvasZoomIncrease { center_on_mouse } => {
@@ -247,9 +250,12 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 
 				let new_scale = zoom_levels().find(|&scale| scale > ptz.zoom()).unwrap_or(ptz.zoom());
 				let new_scale = (new_scale * Self::clamp_zoom(new_scale, document_bounds, old_zoom, viewport)).clamp(VIEWPORT_ZOOM_SCALE_MIN, VIEWPORT_ZOOM_SCALE_MAX);
-				if center_on_mouse {
-					responses.add(self.center_zoom(viewport.size().into(), new_scale / ptz.zoom(), ipp.mouse.position));
-				}
+				let zoom_center = if center_on_mouse {
+					ipp.mouse.position
+				} else {
+					viewport.visible_center_in_viewport_space().into()
+				};
+				responses.add(self.center_zoom(viewport.center_in_viewport_space().into(), new_scale / ptz.zoom(), zoom_center));
 				responses.add(NavigationMessage::CanvasZoomSet { zoom_factor: new_scale });
 			}
 			NavigationMessage::CanvasZoomMouseWheel { .. } => {
@@ -272,7 +278,7 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 
 				// Held to the zoom range before panning toward the pointer, so wheeling against a limit leaves the view in place
 				let zoom = (ptz.zoom() * zoom_factor).clamp(VIEWPORT_ZOOM_SCALE_MIN, VIEWPORT_ZOOM_SCALE_MAX);
-				responses.add(self.center_zoom(viewport.size().into(), zoom / ptz.zoom(), ipp.mouse.position));
+				responses.add(self.center_zoom(viewport.center_in_viewport_space().into(), zoom / ptz.zoom(), ipp.mouse.position));
 				responses.add(NavigationMessage::CanvasZoomSet { zoom_factor: zoom });
 			}
 			// Sets exactly the zoom asked for, since the steps and gestures that keep the content from shrinking out of sight do so before sending it
@@ -379,19 +385,10 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 				};
 				let document_to_viewport = self.calculate_offset_transform(viewport.center_in_viewport_space().into_dvec2(), ptz);
 
-				let v1 = document_to_viewport.inverse().transform_point2(DVec2::ZERO);
-				let v2 = document_to_viewport.inverse().transform_point2(viewport.size().into_dvec2());
-
-				let center = ((v2 + v1) - (pos2 + pos1)) / 2.;
-				let size = (v2 - v1) / diagonal;
-				let new_scale = size.min_element();
-
-				let viewport_change = document_to_viewport.transform_vector2(center);
-
-				// Only change the pan if the change will be visible in the viewport
-				if viewport_change.x.abs() > 0.5 || viewport_change.y.abs() > 0.5 {
-					ptz.pan += center;
-				}
+				// The size the bounds take up in the viewport, however the view is turned or flipped
+				let [x_axis, y_axis] = [document_to_viewport.matrix2.x_axis.abs(), document_to_viewport.matrix2.y_axis.abs()];
+				let bounds_size = x_axis * diagonal.x + y_axis * diagonal.y;
+				let new_scale = (viewport.size().into_dvec2() / bounds_size).min_element();
 
 				ptz.set_zoom(ptz.zoom() * new_scale * VIEWPORT_ZOOM_TO_FIT_PADDING_SCALE_FACTOR);
 
@@ -399,6 +396,15 @@ impl MessageHandler<NavigationMessage, NavigationMessageContext<'_>> for Navigat
 				// And if the zoom is close to the full viewport bounds, we ignore the padding because 100% is preferrable if it still fits.
 				if prevent_zoom_past_100 && ptz.zoom() > VIEWPORT_ZOOM_TO_FIT_PADDING_SCALE_FACTOR {
 					ptz.set_zoom(1.);
+				}
+
+				// Pan at the new zoom to bring the bounds to the middle of the viewport, only if the change will be visible
+				let (viewport_center, visible_center) = (viewport.center_in_viewport_space().into_dvec2(), viewport.visible_center_in_viewport_space().into_dvec2());
+				let document_to_viewport = self.calculate_offset_transform(viewport_center, ptz);
+				let bounds_center = (pos1 + pos2) / 2.;
+				let viewport_change = visible_center - document_to_viewport.transform_point2(bounds_center);
+				if viewport_change.x.abs() > 0.5 || viewport_change.y.abs() > 0.5 {
+					ptz.pan = document_to_viewport.inverse().transform_vector2(visible_center - viewport_center) - bounds_center;
 				}
 
 				if graph_view_overlay_open {
@@ -582,8 +588,8 @@ impl NavigationMessageHandler {
 		let scale_vec = if ptz.flip { DVec2::new(-scale, scale) } else { DVec2::splat(scale) };
 		let scaled_center = viewport_center / scale_vec;
 
-		// Try to avoid fractional coordinates to reduce anti aliasing.
-		let rounded_pan = ((pan + scaled_center) * scale).round() / scale - scaled_center;
+		// Try to avoid fractional coordinates to reduce anti aliasing. Halves always round up, so moving the center by whole pixels moves everything by as many.
+		let rounded_pan = ((pan + scaled_center) * scale + 0.5).floor() / scale - scaled_center;
 
 		// TODO: replace with DAffine2::from_scale_angle_translation and fix the errors
 		let offset_transform = DAffine2::from_translation(scaled_center);
@@ -593,11 +599,9 @@ impl NavigationMessageHandler {
 		scale_transform * offset_transform * angle_transform * translation_transform
 	}
 
-	pub fn center_zoom(&self, viewport_bounds: DVec2, zoom_factor: f64, mouse: DVec2) -> Message {
-		let new_viewport_bounds = viewport_bounds / zoom_factor;
-		let delta_size = viewport_bounds - new_viewport_bounds;
-		let mouse_fraction = mouse / viewport_bounds;
-		let delta = delta_size * (DVec2::splat(0.5) - mouse_fraction);
+	/// Pans so that a zoom, which is about the viewport's center, instead comes out as one about another point.
+	pub fn center_zoom(&self, viewport_center: DVec2, zoom_factor: f64, zoom_center: DVec2) -> Message {
+		let delta = (viewport_center - zoom_center) * (1. - 1. / zoom_factor);
 		NavigationMessage::CanvasPan { delta }.into()
 	}
 

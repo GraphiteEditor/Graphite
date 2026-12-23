@@ -116,7 +116,7 @@ export async function onKeyUp(e: KeyboardEvent, editor: EditorWrapper, dialogSto
 // Pointer events
 
 // On desktop, num lock marks events as observe-only, do not redirect them to the editor.
-function isObserveOnly(e: MouseEvent): boolean {
+export function isObserveOnly(e: MouseEvent): boolean {
 	return import.meta.env.MODE === "native" && e.getModifierState("NumLock");
 }
 
@@ -140,6 +140,12 @@ export function onPointerMove(e: PointerEvent, editor: EditorWrapper) {
 	const coalesced = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
 	const earlierSamples = new Float64Array(coalesced.flatMap(pointerSample));
 	editor.onMouseMove(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e), earlierSamples);
+}
+
+/// Heard before anything pressed gets to act on the press, or to keep it from being heard.
+export function onPointerDownCapture(e: PointerEvent, editor: EditorWrapper) {
+	const onCanvas = e.target instanceof Element && e.target.closest("[data-viewport], [data-viewport-container], [data-node-graph]") && !e.target.closest("[data-floating-menu-content]");
+	if (!onCanvas && !isObserveOnly(e)) editor.leaveCanvas();
 }
 
 export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStore: DialogStore) {
@@ -178,6 +184,19 @@ export function onPointerDown(e: PointerEvent, editor: EditorWrapper, dialogStor
 		const modifiers = makeKeyboardModifiersBitfield(e);
 		editor.onMouseDown(e.clientX, e.clientY, e.buttons, modifiers, ...pointerAttributes(e));
 	}
+}
+
+/// Has the editor follow a press made on a button outside the canvas, as something is dragged out of that button, until the release.
+export function continuePressInCanvas(press: PointerEvent, editor: EditorWrapper) {
+	viewportPointerInteractionOngoing = true;
+	editor.onMouseHeld(press.clientX, press.clientY, press.buttons, makeKeyboardModifiersBitfield(press), ...pointerAttributes(press));
+}
+
+/// Has the editor drop a press it was following that was lost, rather than taking it as released.
+export function abandonPressInCanvas(e: PointerEvent, editor: EditorWrapper) {
+	viewportPointerInteractionOngoing = false;
+	editor.leaveCanvas();
+	editor.onMouseHeld(e.clientX, e.clientY, 0, makeKeyboardModifiersBitfield(e), ...pointerAttributes(e));
 }
 
 export function onPointerUp(e: PointerEvent, editor: EditorWrapper) {

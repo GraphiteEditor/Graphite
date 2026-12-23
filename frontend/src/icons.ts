@@ -103,6 +103,33 @@ const ICON_12X12_UI_GENERAL = {
 	WorkingColors: { svg: WorkingColors, size: 12 },
 } as const;
 
+// 16x16 node categories
+import NodeCategoryColor from "/../branding/assets/16x16-node-categories/node-category-color.svg";
+import NodeCategoryCompositing from "/../branding/assets/16x16-node-categories/node-category-compositing.svg";
+import NodeCategoryGradient from "/../branding/assets/16x16-node-categories/node-category-gradient.svg";
+import NodeCategoryImage from "/../branding/assets/16x16-node-categories/node-category-image.svg";
+import NodeCategoryList from "/../branding/assets/16x16-node-categories/node-category-list.svg";
+import NodeCategoryNumeric from "/../branding/assets/16x16-node-categories/node-category-numeric.svg";
+import NodeCategoryRaster from "/../branding/assets/16x16-node-categories/node-category-raster.svg";
+import NodeCategoryText from "/../branding/assets/16x16-node-categories/node-category-text.svg";
+import NodeCategoryTransform from "/../branding/assets/16x16-node-categories/node-category-transform.svg";
+import NodeCategoryValue from "/../branding/assets/16x16-node-categories/node-category-value.svg";
+import NodeCategoryVector from "/../branding/assets/16x16-node-categories/node-category-vector.svg";
+
+export const ICON_16X16_NODE_CATEGORIES = {
+	NodeCategoryColor: { svg: NodeCategoryColor, size: 16 },
+	NodeCategoryCompositing: { svg: NodeCategoryCompositing, size: 16 },
+	NodeCategoryGradient: { svg: NodeCategoryGradient, size: 16 },
+	NodeCategoryImage: { svg: NodeCategoryImage, size: 16 },
+	NodeCategoryList: { svg: NodeCategoryList, size: 16 },
+	NodeCategoryNumeric: { svg: NodeCategoryNumeric, size: 16 },
+	NodeCategoryRaster: { svg: NodeCategoryRaster, size: 16 },
+	NodeCategoryText: { svg: NodeCategoryText, size: 16 },
+	NodeCategoryTransform: { svg: NodeCategoryTransform, size: 16 },
+	NodeCategoryValue: { svg: NodeCategoryValue, size: 16 },
+	NodeCategoryVector: { svg: NodeCategoryVector, size: 16 },
+} as const;
+
 // 16x16 nodes
 import NodeAbsoluteValue from "/../branding/assets/16x16-nodes/node-absolute-value.svg";
 import NodeAdd from "/../branding/assets/16x16-nodes/node-add.svg";
@@ -163,7 +190,6 @@ import NodeCrossProduct from "/../branding/assets/16x16-nodes/node-cross-product
 import NodeCurves from "/../branding/assets/16x16-nodes/node-curves.svg";
 import NodeCutPath from "/../branding/assets/16x16-nodes/node-cut-path.svg";
 import NodeDashPattern from "/../branding/assets/16x16-nodes/node-dash-pattern.svg";
-import NodeDebugLog from "/../branding/assets/16x16-nodes/node-debug-log.svg";
 import NodeDecimate from "/../branding/assets/16x16-nodes/node-decimate.svg";
 import NodeDecomposeRotation from "/../branding/assets/16x16-nodes/node-decompose-rotation.svg";
 import NodeDecomposeScale from "/../branding/assets/16x16-nodes/node-decompose-scale.svg";
@@ -312,6 +338,7 @@ import NodePointsToVector from "/../branding/assets/16x16-nodes/node-points-to-v
 import NodePolarCoordinates from "/../branding/assets/16x16-nodes/node-polar-coordinates.svg";
 import NodePostRequest from "/../branding/assets/16x16-nodes/node-post-request.svg";
 import NodePosterize from "/../branding/assets/16x16-nodes/node-posterize.svg";
+import NodeProduct from "/../branding/assets/16x16-nodes/node-product.svg";
 import NodeQrCode from "/../branding/assets/16x16-nodes/node-qr-code.svg";
 import NodeQueryJsonAll from "/../branding/assets/16x16-nodes/node-query-json-all.svg";
 import NodeQueryJson from "/../branding/assets/16x16-nodes/node-query-json.svg";
@@ -486,7 +513,6 @@ export const ICON_16X16_NODES = {
 	NodeCurves: { svg: NodeCurves, size: 16 },
 	NodeCutPath: { svg: NodeCutPath, size: 16 },
 	NodeDashPattern: { svg: NodeDashPattern, size: 16 },
-	NodeDebugLog: { svg: NodeDebugLog, size: 16 },
 	NodeDecimate: { svg: NodeDecimate, size: 16 },
 	NodeDecomposeRotation: { svg: NodeDecomposeRotation, size: 16 },
 	NodeDecomposeScale: { svg: NodeDecomposeScale, size: 16 },
@@ -635,6 +661,7 @@ export const ICON_16X16_NODES = {
 	NodePolarCoordinates: { svg: NodePolarCoordinates, size: 16 },
 	NodePosterize: { svg: NodePosterize, size: 16 },
 	NodePostRequest: { svg: NodePostRequest, size: 16 },
+	NodeProduct: { svg: NodeProduct, size: 16 },
 	NodeQrCode: { svg: NodeQrCode, size: 16 },
 	NodeQueryJson: { svg: NodeQueryJson, size: 16 },
 	NodeQueryJsonAll: { svg: NodeQueryJsonAll, size: 16 },
@@ -1052,6 +1079,33 @@ const ICON_16X16_UI_INPUT_DEVICES = {
 	MouseHintScrollUp: { svg: MouseHintScrollUp, size: 16 },
 } as const;
 
+// 24x24 node categories
+import NodeCategoryColor24px from "/../branding/assets/24x24-node-categories/node-category-color.svg";
+import NodeCategoryCompositing24px from "/../branding/assets/24x24-node-categories/node-category-compositing.svg";
+import NodeCategoryGradient24px from "/../branding/assets/24x24-node-categories/node-category-gradient.svg";
+import NodeCategoryImage24px from "/../branding/assets/24x24-node-categories/node-category-image.svg";
+import NodeCategoryList24px from "/../branding/assets/24x24-node-categories/node-category-list.svg";
+import NodeCategoryNumeric24px from "/../branding/assets/24x24-node-categories/node-category-numeric.svg";
+import NodeCategoryRaster24px from "/../branding/assets/24x24-node-categories/node-category-raster.svg";
+import NodeCategoryText24px from "/../branding/assets/24x24-node-categories/node-category-text.svg";
+import NodeCategoryTransform24px from "/../branding/assets/24x24-node-categories/node-category-transform.svg";
+import NodeCategoryValue24px from "/../branding/assets/24x24-node-categories/node-category-value.svg";
+import NodeCategoryVector24px from "/../branding/assets/24x24-node-categories/node-category-vector.svg";
+
+export const ICON_24X24_NODE_CATEGORIES = {
+	NodeCategoryColor24px: { svg: NodeCategoryColor24px, size: 24 },
+	NodeCategoryCompositing24px: { svg: NodeCategoryCompositing24px, size: 24 },
+	NodeCategoryGradient24px: { svg: NodeCategoryGradient24px, size: 24 },
+	NodeCategoryImage24px: { svg: NodeCategoryImage24px, size: 24 },
+	NodeCategoryList24px: { svg: NodeCategoryList24px, size: 24 },
+	NodeCategoryNumeric24px: { svg: NodeCategoryNumeric24px, size: 24 },
+	NodeCategoryRaster24px: { svg: NodeCategoryRaster24px, size: 24 },
+	NodeCategoryText24px: { svg: NodeCategoryText24px, size: 24 },
+	NodeCategoryTransform24px: { svg: NodeCategoryTransform24px, size: 24 },
+	NodeCategoryValue24px: { svg: NodeCategoryValue24px, size: 24 },
+	NodeCategoryVector24px: { svg: NodeCategoryVector24px, size: 24 },
+} as const;
+
 // 24x24 tools
 import GeneralArtboardTool from "/../branding/assets/24x24-tools/general-artboard-tool.svg";
 import GeneralEyedropperTool from "/../branding/assets/24x24-tools/general-eyedropper-tool.svg";
@@ -1105,9 +1159,11 @@ import GraphiteLogotype from "/../branding/assets/graphite-logotype.svg";
 // All icons
 const ICON_LIST = {
 	...ICON_12X12_UI_GENERAL,
+	...ICON_16X16_NODE_CATEGORIES,
 	...ICON_16X16_NODES,
 	...ICON_16X16_UI_GENERAL,
 	...ICON_16X16_UI_INPUT_DEVICES,
+	...ICON_24X24_NODE_CATEGORIES,
 	...ICON_24X24_TOOLS,
 	GraphiteLogotype: { svg: GraphiteLogotype, size: undefined },
 } as const;

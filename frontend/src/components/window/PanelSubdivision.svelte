@@ -19,6 +19,8 @@
 	export let depth: number;
 	export let splitPath: number[] = [];
 
+	let documentPanel: Panel | undefined;
+
 	// Local size overrides for gutter resizing (keyed by child index)
 	let sizeOverrides: Record<number, number> = {};
 	// Gutter resize state
@@ -41,9 +43,17 @@
 	$: requestedTabIndex = $portfolio.documents.findIndex((doc) => doc.id === $portfolio.requestedDocumentId);
 	$: documentTabLabels = $portfolio.documents.map((doc: DocumentInfo) => ({ name: doc.name, unsaved: !doc.is_saved, session: doc.session ?? undefined }));
 
+	$: if (documentPanel && $portfolio.documentToRename !== undefined) renameRequestedTab(documentPanel);
+
 	onDestroy(() => {
 		activeResizeCleanup?.();
 	});
+
+	function renameRequestedTab(panel: Panel) {
+		const documentId = portfolio.takeDocumentToRename();
+		const tabIndex = $portfolio.documents.findIndex((doc) => doc.id === documentId);
+		if (tabIndex !== -1) panel.beginRename(tabIndex);
+	}
 
 	function resizePanel(e: PointerEvent, prevIndex: number, nextIndex: number) {
 		if (!(subdivision && "Split" in subdivision)) return;
@@ -193,6 +203,7 @@
 	{#if isDocumentGroup(group.state)}
 		<Panel
 			class="document-panel"
+			bind:this={documentPanel}
 			panelId={String(group.id)}
 			panelTypes={$portfolio.documents.length > 0 ? $portfolio.documents.map(() => "Document") : ["Welcome"]}
 			tabCloseButtons={true}

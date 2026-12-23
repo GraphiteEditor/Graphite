@@ -1147,6 +1147,7 @@ mod tests {
 			width: 100.,
 			height: 100.,
 			scale: 1.,
+			inset: (0., 0.),
 		});
 
 		// The layer shows an 'Image' node whose image is known only by where to load it from

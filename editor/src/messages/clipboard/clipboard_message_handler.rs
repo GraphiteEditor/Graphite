@@ -152,6 +152,10 @@ impl MessageHandler<ClipboardMessage, ClipboardMessageContext<'_>> for Clipboard
 			}
 			ClipboardMessage::CutLayers => {
 				let Some(active_document) = portfolio.active_document() else { return };
+				// Like the other commands on the selection, this waits while a new node follows the pointer
+				if active_document.node_graph_handler.placing_node.is_some() {
+					return;
+				}
 
 				let SelectionParts { layers, chain_nodes, other_nodes } = active_document.partition_selection();
 				responses.add(ClipboardMessage::CopyLayers);

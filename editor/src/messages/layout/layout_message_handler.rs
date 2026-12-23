@@ -509,6 +509,18 @@ impl LayoutMessageHandler {
 				responses.add(callback_message);
 			}
 			Widget::PopoverButton(_) => {}
+			Widget::RibbonButton(ribbon_button) => {
+				// Picking an entry gives its value
+				let WidgetValueAction::Update = action else { return };
+				let Some(entry_value) = value.as_str() else {
+					error!("RibbonButton update was not of type: string");
+					return;
+				};
+				let Some(entry) = ribbon_button.panels.iter().flat_map(|panel| panel.entries.iter().flatten()).find(|entry| entry.value == entry_value) else {
+					return;
+				};
+				responses.add((entry.on_commit.callback)(&()));
+			}
 			Widget::RadioInput(radio_input) => {
 				let Some(update_value) = value.as_u64() else {
 					error!("RadioInput update was not of type: u64");

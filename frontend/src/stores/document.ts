@@ -11,6 +11,7 @@ type DocumentStoreState = {
 	toolOptionsLayout: Layout;
 	documentBarLayout: Layout;
 	toolShelfLayout: Layout;
+	nodeShelfLayout: Layout;
 	workingColorsLayout: Layout;
 	nodeGraphControlBarLayout: Layout;
 	graphViewOverlayOpen: boolean;
@@ -20,6 +21,7 @@ const initialState: DocumentStoreState = {
 	toolOptionsLayout: createLayout(),
 	documentBarLayout: createLayout(),
 	toolShelfLayout: createLayout(),
+	nodeShelfLayout: createLayout(),
 	workingColorsLayout: createLayout(),
 	nodeGraphControlBarLayout: createLayout(),
 	graphViewOverlayOpen: false,
@@ -50,10 +52,17 @@ export function createDocumentStore(subscriptions: SubscriptionsRouter) {
 		patchLayout(get(store).documentBarLayout, data);
 	});
 
-	// Notifies subscribers too, since the Document panel counts the shelf's tools from the store
+	// The shelves notify subscribers too, since the Document panel counts their buttons from the store
 	subscriptions.subscribeLayoutUpdate("ToolShelf", (data) => {
 		update((state) => {
 			patchLayout(state.toolShelfLayout, data);
+			return state;
+		});
+	});
+
+	subscriptions.subscribeLayoutUpdate("NodeShelf", (data) => {
+		update((state) => {
+			patchLayout(state.nodeShelfLayout, data);
 			return state;
 		});
 	});
@@ -96,6 +105,7 @@ export function destroyDocumentStore() {
 	subscriptions.unsubscribeLayoutUpdate("ToolOptions");
 	subscriptions.unsubscribeLayoutUpdate("DocumentBar");
 	subscriptions.unsubscribeLayoutUpdate("ToolShelf");
+	subscriptions.unsubscribeLayoutUpdate("NodeShelf");
 	subscriptions.unsubscribeLayoutUpdate("WorkingColors");
 	subscriptions.unsubscribeLayoutUpdate("NodeGraphControlBar");
 }

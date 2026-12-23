@@ -1,6 +1,6 @@
 <script lang="ts">
 	import LayoutRow from "/src/components/layout/LayoutRow.svelte";
-	import { ICONS, ICON_SVG_STRINGS, ICON_16X16_NODES } from "/src/icons";
+	import { ICONS, ICON_SVG_STRINGS, ICON_16X16_NODES, ICON_16X16_NODE_CATEGORIES, ICON_24X24_NODE_CATEGORIES } from "/src/icons";
 	import type { IconName } from "/src/icons";
 	import type { ActionShortcut } from "/wrapper/pkg/graphite_wasm_wrapper";
 
@@ -28,7 +28,7 @@
 		if (iconData.size === undefined) return "";
 		return `size-${iconSizeOverride || iconData.size}`;
 	})(icon);
-	$: nodeIconClass = icon in ICON_16X16_NODES ? "node-icon" : "";
+	$: nodeIconClass = icon in ICON_16X16_NODES || icon in ICON_16X16_NODE_CATEGORIES || icon in ICON_24X24_NODE_CATEGORIES ? "node-icon" : "";
 	$: extraClasses = Object.entries(classes)
 		.flatMap(([className, stateName]) => (stateName ? [className] : []))
 		.join(" ");

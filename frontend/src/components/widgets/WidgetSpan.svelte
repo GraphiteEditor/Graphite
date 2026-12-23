@@ -6,6 +6,7 @@
 	import ParameterChainToggle from "/src/components/widgets/buttons/ParameterChainToggle.svelte";
 	import ParameterExposeButton from "/src/components/widgets/buttons/ParameterExposeButton.svelte";
 	import PopoverButton from "/src/components/widgets/buttons/PopoverButton.svelte";
+	import RibbonButton from "/src/components/widgets/buttons/RibbonButton.svelte";
 	import TextButton from "/src/components/widgets/buttons/TextButton.svelte";
 	import CheckboxInput from "/src/components/widgets/inputs/CheckboxInput.svelte";
 	import ColorComparisonInput from "/src/components/widgets/inputs/ColorComparisonInput.svelte";
@@ -309,6 +310,13 @@
 			getProps: (props, index) => ({
 				...props,
 				$$events: { selectedIndex: (e: CustomEvent) => widgetValueCommitAndUpdate(index, e.detail, true) },
+			}),
+		},
+		RibbonButton: {
+			component: RibbonButton,
+			getProps: (props, index) => ({
+				...props,
+				$$events: { pick: (e: CustomEvent<string>) => widgetValueUpdate(index, e.detail, false) },
 			}),
 		},
 		Separator: {

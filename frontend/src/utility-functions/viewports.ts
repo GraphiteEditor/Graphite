@@ -1,5 +1,8 @@
 import type { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
 
+// Keep this the same as `--tool-width` in `Document.svelte`
+const SHELF_COLUMN_WIDTH = 32;
+
 // Tracks whether any document has produced its first frame of rendered artwork yet during this app session.
 // Used to show the one-time "Initializing Renderer…" overlay only on the very first document open.
 let firstArtworkEverReceived = false;
@@ -50,7 +53,11 @@ export function setupViewportResizeObserver(editor: EditorWrapper): () => void {
 				continue;
 			}
 
-			editor.updateViewport(bounds.x, bounds.y, logicalWidth, logicalHeight, scale);
+			// The rulers and any shelf columns past the first come and go beside the viewport, so it's measured from the area they all share
+			const area = entry.target.closest("[data-shelf-and-viewport]")?.getBoundingClientRect();
+			const insetX = area ? bounds.x - area.x - SHELF_COLUMN_WIDTH : 0;
+			const insetY = area ? bounds.y - area.y : 0;
+			editor.updateViewport(bounds.x, bounds.y, logicalWidth, logicalHeight, scale, insetX, insetY);
 		}
 	});
 

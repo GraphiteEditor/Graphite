@@ -21,7 +21,7 @@ pub struct Channels {
 ///
 /// Only the alpha channel holds the graphic's transparency, so masking the graphic by one of its color channels counts that transparency once.
 #[node_macro::node(
-	category("Compositing: Channels"),
+	category("Compositing", "Channels", 1, 1),
 	keywords("Image to Channels", "Split Channels", "Extract Channels", "Separate Channels"),
 	icon("NodeIntoChannels"),
 	version(2)
@@ -50,7 +50,7 @@ fn into_channels(
 ///
 /// The inputs line up where they lie in the document. Unconnected color channels are black, and an unconnected alpha leaves the result opaque.
 #[node_macro::node(
-	category("Compositing: Channels"),
+	category("Compositing", "Channels", 1, 2),
 	keywords("Channels to Image", "Merge Channels", "Combine Channels", "Join Channels"),
 	icon("NodeFromChannels"),
 	version(2)

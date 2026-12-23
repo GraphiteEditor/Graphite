@@ -34,7 +34,7 @@ pub enum LSystemError {
 /// Since every symbol with a rule is replaced in each generation, patterns repeat inside themselves at ever finer scales, like the branching of plants or the folds of fractal curves.
 #[node_macro::node(
 	name("L-System"),
-	category("Text: L-System"),
+	category("Text", "L-System", 1, 1),
 	keywords("Lindenmayer", "Fractal", "Plant Growth", "Tree Growth", "Turtle Path"),
 	icon("NodeLSystem")
 )]

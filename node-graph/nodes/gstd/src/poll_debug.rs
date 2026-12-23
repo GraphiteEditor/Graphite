@@ -3,7 +3,7 @@ use core_types::list::Item;
 use graphic_types::{Graphic, Vector};
 
 /// Waits before passing the value through unchanged, imitating a slow node for testing how the editor handles content that takes time to finish.
-#[node_macro::node(category("Debug"))]
+#[node_macro::node(category("Debug", 1, 2))]
 async fn delay<T: Clone + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The number, string, vector, or graphic to hold back and then pass through.
@@ -19,7 +19,7 @@ async fn delay<T: Clone + Send + Sync + 'static>(
 }
 
 /// Deliberately crashes graph execution with a Rust panic, for testing how the editor recovers. While not set to fail, it passes the value through unchanged.
-#[node_macro::node(category("Debug"), name("Panic"))]
+#[node_macro::node(category("Debug", 1, 3), name("Panic"))]
 fn unwind<T>(
 	_: impl Ctx,
 	/// The number, string, vector, or graphic passed through while the node isn't set to fail.

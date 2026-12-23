@@ -30,6 +30,10 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 	let core_types = crate_ident.gcore()?;
 
 	let category = attributes.category.as_ref().map(syn::LitStr::value).unwrap_or_default();
+	let catalog_position = match attributes.catalog_position {
+		Some((group, position)) => quote!(Some((#group, #position))),
+		None => quote!(None),
+	};
 	let mod_name = format_ident!("_{}_mod", mod_name);
 
 	let display_name = match &attributes.display_name.as_ref() {
@@ -1076,6 +1080,7 @@ pub(crate) fn generate_node_code(crate_ident: &CrateIdent, parsed: &ParsedNodeFn
 					function_name: #function_name,
 					display_name: #display_name,
 					category: #category,
+					catalog_position: #catalog_position,
 					icon: #icon,
 					keywords: &[#(#keywords),*],
 					description: #description,

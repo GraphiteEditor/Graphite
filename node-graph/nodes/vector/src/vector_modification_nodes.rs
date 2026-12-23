@@ -7,7 +7,7 @@ use vector_types::kurbo::BezPath;
 use vector_types::vector::{GeometryCache, VectorModification, edit_item_geometry, ensure_paths_attribute, shared_paths_from_item_attributes};
 
 /// Holds the edits made with the Pen and Path tools, applying them to the incoming shape.
-#[node_macro::node(category("Vector: Shape"), keywords("Geometry", "Edit Vector"), icon("NodePath"), memoize, version(2))]
+#[node_macro::node(category("Vector", "Shape", 2, 1), keywords("Geometry", "Edit Vector"), icon("NodePath"), memoize, version(2))]
 fn path(
 	_ctx: impl Ctx,
 	/// The original shape that edits made with the Pen and Path tools are applied to.
@@ -56,7 +56,7 @@ fn path(
 }
 
 /// Bakes the content's transform attribute into its underlying value, removing the attribute.
-#[node_macro::node(category("Transform"), keywords("Apply Transform", "Apply Xform"), icon("NodeBakeTransform"))]
+#[node_macro::node(category("Transform", 1, 3), keywords("Apply Transform", "Apply Xform"), icon("NodeBakeTransform"))]
 fn bake_transform<T: BakeTransform + Send + 'static>(
 	_ctx: impl Ctx,
 	/// The vector shape, transform, or position to bake. It looks the same afterward, but its coordinates now hold the placed positions and it carries no transform of its own.

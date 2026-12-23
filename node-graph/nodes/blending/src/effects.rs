@@ -16,7 +16,7 @@ use vector_types::vector::style::{StrokeAlign, initial_gradient_transform_for_bo
 /// Blurs the input graphics, whether vector shapes, images, or text.
 ///
 /// A radius mask varies the blur across the content, such as along a gradient fading from sharp to blurry.
-#[node_macro::node(category("Raster: Filter"), keywords("Gaussian Blur", "Box Blur", "Low Pass"), icon("NodeBlur"), version(3))]
+#[node_macro::node(category("Raster", "Filter", 1, 1), keywords("Gaussian Blur", "Box Blur", "Low Pass"), icon("NodeBlur"), version(3))]
 fn blur<T>(
 	_: impl Ctx,
 	/// The content to blur.
@@ -54,7 +54,7 @@ fn blur<T>(
 }
 
 /// Casts a soft shadow of the input graphics' silhouette beneath them.
-#[node_macro::node(category("Raster: Effect"), keywords("Box Shadow", "Outer Shadow"), icon("NodeDropShadow"), version(2))]
+#[node_macro::node(category("Raster", "Effect", 1, 1), keywords("Box Shadow", "Outer Shadow"), icon("NodeDropShadow"), version(2))]
 fn drop_shadow<T>(
 	_: impl Ctx,
 	/// The content casting the shadow.
@@ -113,7 +113,7 @@ fn drop_shadow<T>(
 }
 
 /// Casts a soft shadow inward from the edges of the input graphics, as if they were cut out of the surface.
-#[node_macro::node(category("Raster: Effect"), keywords("Drop Shadow"), icon("NodeInnerShadow"), version(2))]
+#[node_macro::node(category("Raster", "Effect", 1, 2), keywords("Drop Shadow"), icon("NodeInnerShadow"), version(2))]
 fn inner_shadow<T>(
 	_: impl Ctx,
 	/// The content the shadow falls inside.
@@ -289,7 +289,7 @@ fn glow_paint(paint: Item<Graphic>) -> Graphic {
 }
 
 /// Surrounds the input graphics with a soft glow of their silhouette.
-#[node_macro::node(category("Raster: Effect"), keywords("Inner Glow"), icon("NodeOuterGlow"), version(3))]
+#[node_macro::node(category("Raster", "Effect", 2, 1), keywords("Inner Glow"), icon("NodeOuterGlow"), version(3))]
 fn outer_glow<T>(
 	_: impl Ctx,
 	/// The content to glow around.
@@ -357,7 +357,7 @@ fn outer_glow<T>(
 }
 
 /// Glows inward from the edges of the input graphics, or outward from their center.
-#[node_macro::node(category("Raster: Effect"), keywords("Outer Glow"), icon("NodeInnerGlow"), version(3))]
+#[node_macro::node(category("Raster", "Effect", 2, 2), keywords("Outer Glow"), icon("NodeInnerGlow"), version(3))]
 fn inner_glow<T>(
 	_: impl Ctx,
 	/// The content to glow within.
@@ -428,7 +428,7 @@ fn inner_glow<T>(
 }
 
 /// Shades the inside of the input graphics with soft, glossy bands that follow their shape.
-#[node_macro::node(category("Raster: Effect"), keywords("Gloss"), icon("NodeSatin"), version(2))]
+#[node_macro::node(category("Raster", "Effect", 3, 3), keywords("Gloss"), icon("NodeSatin"), version(2))]
 fn satin<T>(
 	_: impl Ctx,
 	/// The content to shade.
@@ -481,7 +481,7 @@ fn satin<T>(
 }
 
 /// Paints a band along the edge of the input graphics, outside, inside, or centered on it.
-#[node_macro::node(category("Raster: Effect"), keywords("Border", "Stroke", "Contour Gradient", "Shape Burst"), icon("NodeOutline"), version(4))]
+#[node_macro::node(category("Raster", "Effect", 3, 1), keywords("Border", "Stroke", "Contour Gradient", "Shape Burst"), icon("NodeOutline"), version(4))]
 fn outline<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to outline.
@@ -525,7 +525,7 @@ fn outline<T: PaintFitBounds>(
 }
 
 /// Raises the input graphics into a lit relief, with highlights on the slopes facing the light and shadows on those facing away.
-#[node_macro::node(name("Bevel & Emboss"), category("Raster: Effect"), keywords("Chisel"), icon("NodeBevelAndEmboss"), version(3))]
+#[node_macro::node(name("Bevel & Emboss"), category("Raster", "Effect", 3, 2), keywords("Chisel"), icon("NodeBevelAndEmboss"), version(3))]
 fn bevel_and_emboss<T: PaintFitBounds>(
 	_: impl Ctx,
 	/// The content to raise.
@@ -638,7 +638,7 @@ fn bevel_and_emboss<T: PaintFitBounds>(
 
 /// Paints over the input graphics within their shape, mixing the paint with their colors by a blend mode.
 #[node_macro::node(
-	category("Raster: Effect"),
+	category("Raster", "Effect", 3, 4),
 	keywords("Color Overlay", "Gradient Overlay", "Pattern Overlay", "Recolor"),
 	icon("NodePaintOverlay"),
 	version(3)
