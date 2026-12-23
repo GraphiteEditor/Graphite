@@ -1013,7 +1013,11 @@
 
 							&.show {
 								opacity: 1;
-								animation: loading-overlay-fade-in 0.5s ease 0.5s both;
+								transition: none;
+
+								> * {
+									animation: loading-overlay-fade-in 0.5s ease 0.5s both;
+								}
 							}
 
 							&.opaque {
