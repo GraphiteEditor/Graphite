@@ -134,4 +134,3 @@ The **Help menu** lists actions related to information about Graphite:
 | **Donate to Graphite** | <p>Opens the Graphite [development fund](/donate) page where you can contribute financially to support ongoing development of the project.</p> |
 | **Report a Bug** | <p>Opens a page to file a [new GitHub issue](https://github.com/GraphiteEditor/Graphite/issues/new).</p> |
 | **Visit on GitHub** | <p>Opens the [Graphite GitHub repository](https://github.com/GraphiteEditor/Graphite).</p> |
-| **Developer Debug** | <p>A section with developer-only actions. Users should ignore these.</p> |

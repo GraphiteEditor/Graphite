@@ -16,6 +16,8 @@ type PortfolioStoreState = {
 	joiningDocuments: Map<bigint, JoinStage>;
 	activeDocumentIndex: number;
 	requestedDocumentId: bigint | undefined;
+	// The document whose tab should start being renamed, until its panel does so
+	documentToRename: bigint | undefined;
 	panelLayout: WorkspacePanelLayout;
 	layerCache: SvelteMap<string, LayerPanelEntry>;
 	layerStructure: LayerStructureEntry[];
@@ -27,6 +29,7 @@ const initialState: PortfolioStoreState = {
 	joiningDocuments: new Map(),
 	activeDocumentIndex: 0,
 	requestedDocumentId: undefined,
+	documentToRename: undefined,
 	panelLayout: {},
 	layerCache: new SvelteMap<string, LayerPanelEntry>(),
 	layerStructure: [],
@@ -95,6 +98,13 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 			const activeId = state.documents.findIndex((doc) => doc.id === data.documentId);
 			state.activeDocumentIndex = activeId;
 			state.requestedDocumentId = undefined;
+			return state;
+		});
+	});
+
+	subscriptions.subscribeFrontendMessage("TriggerDocumentTabRename", (data) => {
+		update((state) => {
+			state.documentToRename = data.documentId;
 			return state;
 		});
 	});
@@ -203,7 +213,19 @@ export function createPortfolioStore(subscriptions: SubscriptionsRouter, editor:
 		});
 	}
 
-	return { subscribe, selectDocument };
+	/// Gives the document whose tab should start being renamed, only once per request.
+	function takeDocumentToRename(): bigint | undefined {
+		const documentId = get(store).documentToRename;
+		if (documentId !== undefined) {
+			update((state) => {
+				state.documentToRename = undefined;
+				return state;
+			});
+		}
+		return documentId;
+	}
+
+	return { subscribe, selectDocument, takeDocumentToRename };
 }
 
 // Keeps only the given layers' details (by ID string), the only ones the backend keeps current, or none if those kept were for another document
@@ -224,6 +246,7 @@ export function destroyPortfolioStore() {
 	subscriptions.unsubscribeFrontendMessage("UpdateOpenDocumentsList");
 	subscriptions.unsubscribeFrontendMessage("UpdateJoiningDocuments");
 	subscriptions.unsubscribeFrontendMessage("UpdateActiveDocument");
+	subscriptions.unsubscribeFrontendMessage("TriggerDocumentTabRename");
 	subscriptions.unsubscribeFrontendMessage("TriggerFetchAndOpenDocument");
 	subscriptions.unsubscribeFrontendMessage("TriggerBrowse");
 	subscriptions.unsubscribeFrontendMessage("TriggerSaveDocument");

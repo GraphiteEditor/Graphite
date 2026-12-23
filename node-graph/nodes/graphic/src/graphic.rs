@@ -16,7 +16,7 @@ use vector_types::{Gradient, ReferencePoint};
 /// Returns the list with the item at the specified index removed. Negative indices count from the end of the list, where -1 is the last.
 /// If no value exists at that index, the list is returned unchanged.
 #[node_macro::node(
-	category("List"),
+	category("List", 2, 6),
 	keywords("Cull Index", "Omit Element", "Delete Item", "Delete from List", "Remove from List", "Remove Item"),
 	icon("NodeRemoveAtIndex"),
 	name("Remove at Index"),
@@ -56,7 +56,7 @@ fn remove_at_index<T: graphic_types::graphic::OmitIndex + Clone + Default>(
 /// Returns the item at the specified index in a list, keeping its attributes. Negative indices count from the end of the list, where -1 is the last.
 /// If no value exists at that index, the element type's default is returned.
 #[node_macro::node(
-	category("List"),
+	category("List", 2, 5),
 	keywords("Sample Index", "Extract Element", "Index Elements", "Get Item", "Get at Index", "Get Nth", "First", "Last", "Nth Item"),
 	icon("NodeItemAtIndex"),
 	name("Item at Index"),
@@ -107,7 +107,7 @@ pub enum IndexOfItemError {
 // TODO: Return i64 instead of f64 once automatic type conversion is implemented for nodes with generic type inputs, so an integer output doesn't wall this index off from the generic math nodes.
 /// Finds the index of the first item in a list equal to the one searched for, or the last with *From End*, comparing the items themselves and not their attributes. If no item is equal, it produces an error which a **Fallback** node can turn into a substitute value.
 #[node_macro::node(
-	category("List"),
+	category("List", 2, 4),
 	keywords("Position", "Find", "Find Item", "Search", "Lookup", "Contains"),
 	icon("NodeIndexOfItem"),
 	name("Index of Item"),
@@ -152,7 +152,7 @@ fn index_of_item<T: PartialEq + Send + Sync + 'static>(
 }
 
 /// Keeps chosen items from a list (those corresponding to `true` values) and discards the others (those corresponding to `false` values) based on the *Keep Pattern* `Bool` list. A short pattern is repeated over the remainder of the filtered list, allowing a pattern like `[true, false]` to keep every other item starting from the first. An empty pattern keeps all items.
-#[node_macro::node(category("List"), keywords("Cull Pattern", "Dispatch", "Cull"), icon("NodeFilter"), footprint_invariant)]
+#[node_macro::node(category("List", 2, 2), keywords("Cull Pattern", "Dispatch", "Cull"), icon("NodeFilter"), footprint_invariant)]
 fn filter<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list of data to filter.
@@ -185,7 +185,7 @@ fn filter<T: Send + Sync + Clone + 'static>(
 }
 
 /// Reverses the order of the items in a list, so the last item comes first and the first comes last.
-#[node_macro::node(category("List"), keywords("Reverse Order"), icon("NodeReverse"))]
+#[node_macro::node(category("List", 1, 2), keywords("Reverse Order"), icon("NodeReverse"))]
 fn reverse<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list of data to reverse.
@@ -210,7 +210,7 @@ fn reverse<T: Send + Sync + Clone + 'static>(
 }
 
 /// Shifts the items in a list by a number of positions. With wrapping, items pushed off one end reappear at the other. Otherwise they are dropped, shortening the list.
-#[node_macro::node(category("List"), keywords("Offset List", "Wrap List"), icon("NodeShift"), footprint_invariant)]
+#[node_macro::node(category("List", 1, 5), keywords("Offset List", "Wrap List"), icon("NodeShift"), footprint_invariant)]
 fn shift<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list of data to shift.
@@ -255,7 +255,7 @@ fn shift<T: Send + Sync + Clone + 'static>(
 }
 
 /// Randomly reorders the items in a list. The same seed always produces the same ordering.
-#[node_macro::node(category("List"), keywords("Jitter", "Random Order", "Randomize List"), icon("NodeShuffle"), footprint_invariant)]
+#[node_macro::node(category("List", 1, 4), keywords("Jitter", "Random Order", "Randomize List"), icon("NodeShuffle"), footprint_invariant)]
 fn shuffle<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list to have its items randomly reordered.
@@ -290,7 +290,7 @@ fn shuffle<T: Send + Sync + Clone + 'static>(
 
 /// Generates a list of evenly spaced numbers, starting at a value and progressing by a step (which may be positive, negative, or zero) for a given count.
 #[node_macro::node(
-	category("List"),
+	category("List", 3, 3),
 	keywords("Series", "Counter", "Integers", "Sequential Numbers", "Number List"),
 	icon("NodeNumberSequence"),
 	name("Number Sequence")
@@ -316,7 +316,7 @@ fn number_sequence(
 // TODO: Return i64 instead of f64 once automatic type conversion is implemented for nodes with generic type inputs, so an integer output doesn't wall these indices off from the generic math nodes.
 // TODO: (Currently automatic type conversion only works for concrete types, via the Graphene preprocessor and not the full Graphene type system.)
 /// Counts out the index of each item in a list (0, 1, 2, and so on), producing a list of numbers with one for each item.
-#[node_macro::node(category("List"), keywords("Enumerate", "Element Numbers"), icon("NodeIndices"), footprint_invariant)]
+#[node_macro::node(category("List", 3, 2), keywords("Enumerate", "Element Numbers"), icon("NodeIndices"), footprint_invariant)]
 fn indices(
 	_: impl Ctx,
 	/// The list whose items are counted.
@@ -332,7 +332,7 @@ fn indices(
 /// Extracts a portion of a list, starting at "Start" and ending before "End".
 ///
 /// Negative indices count from the end of the list. If the index of "Start" equals or exceeds "End", the result is an empty list.
-#[node_macro::node(category("List"), keywords("Sub List", "Split List"), icon("NodeSlice"), footprint_invariant)]
+#[node_macro::node(category("List", 2, 3), keywords("Sub List", "Split List"), icon("NodeSlice"), footprint_invariant)]
 fn slice<T: Send + Sync + Clone + 'static>(
 	_: impl Ctx,
 	/// The list of data to take a portion of.
@@ -414,7 +414,7 @@ pub enum SortError {
 }
 
 /// Reorders a list's items from smallest to largest, either by each item's own value or by a parallel list of sortable values in the *Sort Order* input. The sort is stable, so items with the same sort order retain their relative positions.
-#[node_macro::node(category("List"), keywords("Sort Elements"), icon("NodeSort"), footprint_invariant)]
+#[node_macro::node(category("List", 1, 3), keywords("Sort Elements"), icon("NodeSort"), footprint_invariant)]
 fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The list of data to reorder.
@@ -471,7 +471,7 @@ fn sort<T: ElementOrder + Clone + Send + Sync + 'static, U: ElementOrder + Send 
 /// Runs the *Mapped* steps once for each item in the list and joins all their results into one list. Inside the steps, a **Read Item** node reads the current item, and **Read Index** reads its position in the list.
 ///
 /// Since the steps return a list for each item, one item can become none, one, or several items in the output.
-#[node_macro::node(category("List"), keywords("Map Vector", "Loop", "String Map"), icon("NodeMap"), footprint_invariant, version(2))]
+#[node_macro::node(category("List", 1, 1), keywords("Map Vector", "Loop", "String Map"), icon("NodeMap"), footprint_invariant, version(2))]
 fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The list whose items are each fed through the steps, in order.
@@ -523,7 +523,7 @@ fn map<Item: AnyHash + Send + Sync + CacheHash + Clone>(
 }
 
 /// Feeds the content through the same steps over and over, each time starting from the previous result. Inside the steps, a **Read Item** node reads the result so far, and **Read Index** reads how many times around it has been.
-#[node_macro::node(category("Routing"), keywords("Recursion", "Repeater", "For Loop", "Loop"), icon("NodeIterate"))]
+#[node_macro::node(category("Value", "Routing", 1, 2), keywords("Recursion", "Repeater", "For Loop", "Loop"), icon("NodeIterate"))]
 fn iterate<T: AnyHash + Send + Sync + CacheHash + Clone>(
 	ctx: impl Ctx + CloneVarArgs + ExtractAll,
 	/// The starting value, which the steps rework each time around.
@@ -597,7 +597,7 @@ impl HasText for Color {}
 impl HasText for Gradient {}
 
 /// Reflects the content across a mirror line, outputting a list of the original (if kept) followed by its mirror image. The line passes through a chosen point on the content's bounding box, and its angle and offset place the reflection beside or across the original.
-#[node_macro::node(category("List: Repeat"), keywords("Flip", "Reflect", "Symmetry"), icon("NodeMirror"), footprint_invariant)]
+#[node_macro::node(category("Transform", "Repeat", 1, 5), keywords("Flip", "Reflect", "Symmetry"), icon("NodeMirror"), footprint_invariant)]
 fn mirror<T: BoundingBox + HasText + Send + Clone>(
 	_: impl Ctx,
 	/// The content to reflect, such as a group, vector shape, raster, color, gradient, or text.
@@ -701,7 +701,7 @@ fn write_layer_path<T: 'static + Send>(
 /// The value is type-erased into an `Item<AttributeValueDyn>` by the auto-inserted input adapter, so this node only
 /// monomorphizes over `T` instead of the cartesian product `(T, U)`.
 #[node_macro::node(
-	category("Value: Attribute"),
+	category("Value", "Attribute", 1, 2),
 	keywords("Store Named Attribute", "Capture Attribute", "Attribute Create", "Set Attribute", "Add Attribute"),
 	icon("NodeWriteAttribute")
 )]
@@ -743,7 +743,7 @@ fn write_attribute<T: AnyHash + Clone + Send + Sync + CacheHash>(
 }
 
 /// Reads a named attribute from every item of the input list, outputting the values as a new list of the chosen *Output Type*.
-#[node_macro::node(category("Value: Attribute"), keywords("Named Attribute", "Bind", "Get Attribute"), icon("NodeReadAttribute"), version(2))]
+#[node_macro::node(category("Value", "Attribute", 1, 1), keywords("Named Attribute", "Bind", "Get Attribute"), icon("NodeReadAttribute"), version(2))]
 fn read_attribute<T: Clone + Send + Sync + 'static>(
 	_: impl Ctx,
 	/// The list to read the attribute from, of any type. Items lacking the attribute or storing a different type are skipped, while an item storing a whole list adds all its items.
@@ -778,7 +778,7 @@ fn read_attribute<T: Clone + Send + Sync + 'static>(
 }
 
 /// Joins two lists of the same type, extending the base list with the items from the new list.
-#[node_macro::node(category("List"), keywords("Merge", "Append", "Concatenate", "Push"), icon("NodeExtend"), memoize)]
+#[node_macro::node(category("List", 2, 1), keywords("Merge", "Append", "Concatenate", "Push"), icon("NodeExtend"), memoize)]
 fn extend<T: Send + Clone>(
 	_: impl Ctx,
 	/// The list whose items will appear at the start of the extended list.
@@ -904,7 +904,7 @@ fn legacy_layer_extend<T: Send + Clone>(
 
 /// Nests the input graphical content in a wrapper graphic, collecting it all into a single group.
 /// The inverse of this node is **Ungroup**.
-#[node_macro::node(category("Compositing"), keywords("Into Group", "Pack", "Wrap Graphic"), icon("NodeGroup"), version(2))]
+#[node_macro::node(category("Compositing", 2, 1), keywords("Into Group", "Pack", "Wrap Graphic"), icon("NodeGroup"), version(2))]
 fn group<T: Into<Graphic>>(
 	_: impl Ctx,
 	/// The list of content to wrap, of any graphical type. The whole list becomes the group's contents, each item keeping its own transform inside it.
@@ -929,7 +929,7 @@ fn group<T: Into<Graphic>>(
 /// Type-asserts a value to be graphical content, converting each item of other content types into its matching form.
 /// Use the **Group** node instead to collect the content into a single group.
 #[node_macro::node(
-	category("Value: Type Assertion"),
+	category("Value", "Type Assertion", 2, 1),
 	keywords("To Graphic", "Cast to Graphic", "Convert to Graphic", "As Group", "Cast to Group", "Convert to Group", "To Group"),
 	icon("NodeAsGraphic")
 )]
@@ -942,7 +942,7 @@ fn as_graphic(
 }
 
 /// Removes one level of nesting from a `Graphic[]`, lifting the contents out of each group while any groups within them stay as they are. The **Flatten Graphic** node removes every level instead.
-#[node_macro::node(category("Compositing"), keywords("Unpack"), icon("NodeUngroup"), version(3))]
+#[node_macro::node(category("Compositing", 2, 2), keywords("Unpack"), icon("NodeUngroup"), version(3))]
 fn ungroup(
 	_: impl Ctx,
 	/// The graphics to lift out of their groups. Each one takes on its group's transform so it stays in place, but the group's other attributes, like opacity and blend mode, are dropped.
@@ -954,7 +954,7 @@ fn ungroup(
 }
 
 /// Converts a nested `Graphic[]` into a flat one by deeply flattening every group it contains, keeping content of every type. The **Ungroup** node removes only the outermost level of nesting instead.
-#[node_macro::node(category("Value: Type Flatten"), keywords("Flatten Group"), icon("NodeFlattenGraphic"), version(2))]
+#[node_macro::node(category("Value", "Type Flatten", 1, 1), keywords("Flatten Group"), icon("NodeFlattenGraphic"), version(2))]
 fn flatten_graphic(
 	_: impl Ctx,
 	/// The graphics to lift out of their groups at every depth of nesting. Each one takes on its groups' transforms so it stays in place, but the groups' other attributes, like opacity and blend mode, are dropped.
@@ -994,7 +994,7 @@ fn lift_out_of_groups(content: List<Graphic>, every_depth: bool, output: &mut Li
 }
 
 /// Converts a `Graphic[]` into a `Vector[]` by deeply flattening any vector content it contains, and discarding any non-vector content.
-#[node_macro::node(category("Value: Type Flatten"), icon("NodeFlattenVector"))]
+#[node_macro::node(category("Value", "Type Flatten", 1, 2), icon("NodeFlattenVector"))]
 pub fn flatten_vector(
 	_: impl Ctx,
 	/// The graphics to search for vector shapes at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
@@ -1047,7 +1047,7 @@ fn has_gpu_raster(graphic: &Graphic) -> bool {
 }
 
 /// Converts a `Graphic[]` into an `Image[]` by deeply flattening any image content it contains, and discarding any non-image content.
-#[node_macro::node(category("Value: Type Flatten"), icon("NodeFlattenImage"), version(2))]
+#[node_macro::node(category("Value", "Type Flatten", 2, 1), icon("NodeFlattenImage"), version(2))]
 fn flatten_image(
 	_: impl Ctx,
 	/// The graphics to search for images at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out. Known issue: brush strokes and other GPU rasters are left out with a warning.
@@ -1063,7 +1063,7 @@ fn flatten_image(
 }
 
 /// Converts a `Graphic[]` into a `Color[]` by deeply flattening any color content it contains, and discarding any non-color content.
-#[node_macro::node(category("Value: Type Flatten"), icon("NodeFlattenColor"))]
+#[node_macro::node(category("Value", "Type Flatten", 2, 2), icon("NodeFlattenColor"))]
 fn flatten_color(
 	_: impl Ctx,
 	/// The graphics to search for colors at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
@@ -1073,7 +1073,7 @@ fn flatten_color(
 }
 
 /// Converts a `Graphic[]` into a `Gradient[]` by deeply flattening any gradient content it contains, and discarding any non-gradient content.
-#[node_macro::node(category("Value: Type Flatten"), icon("NodeFlattenGradient"))]
+#[node_macro::node(category("Value", "Type Flatten", 2, 3), icon("NodeFlattenGradient"))]
 fn flatten_gradient(
 	_: impl Ctx,
 	/// The graphics to search for gradients at every depth of nesting. Each one is lifted out with its groups' transforms and opacity applied, and all other content is left out.
@@ -1083,7 +1083,7 @@ fn flatten_gradient(
 }
 
 /// Constructs a gradient from a `Color[]`, where each color becomes a gradient stop. A `position` attribute on the colors places their stops along the ramp and a `midpoint` attribute skews each transition, while colors carrying neither are distributed evenly across the 0 to 1 range.
-#[node_macro::node(category("Gradient"), keywords("Construct Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
+#[node_macro::node(category("Gradient", 2, 1), keywords("Construct Gradient"), icon("NodeColorsToGradient"), name("Colors to Gradient"))]
 fn colors_to_gradient(
 	_: impl Ctx,
 	/// The colors to turn into stops, in order from the gradient's start to its end. Each color's own effects and opacity are applied first, and any content other than colors is ignored.
@@ -1095,7 +1095,12 @@ fn colors_to_gradient(
 }
 
 /// Unwraps a gradient into a `Color[]` of its stops, keeping any `position` and `midpoint` attributes that place them along the ramp. Attributes belonging to the gradient as a whole (like spread and interpolation), rather than its individual color stops, are not preserved.
-#[node_macro::node(category("Gradient"), keywords("Gradient Stop Colors", "Deconstruct Gradient"), icon("NodeGradientToColors"), name("Gradient to Colors"))]
+#[node_macro::node(
+	category("Gradient", 2, 2),
+	keywords("Gradient Stop Colors", "Deconstruct Gradient"),
+	icon("NodeGradientToColors"),
+	name("Gradient to Colors")
+)]
 fn gradient_to_colors(
 	_: impl Ctx,
 	/// The gradient whose stops become colors. Any adjustments or other effects applied to the gradient are baked into each stop's color.

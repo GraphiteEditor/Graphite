@@ -24,7 +24,7 @@ impl From<std::io::Error> for Error {
 /// Displays an image from a file.
 ///
 /// Reads PNG, JPG, GIF, WEBP, TIFF, BMP, TGA, ICO, HDR, and EXR files. Light brighter than white, as HDR and EXR files can hold, is clipped to white.
-#[node_macro::node(category("Value"), icon("NodeImage"), memoize, version(2))]
+#[node_macro::node(category("Value", 3, 3), icon("NodeImage"), memoize, version(2))]
 fn image(
 	_: impl Ctx,
 	_primary: (),
@@ -43,7 +43,7 @@ fn image(
 
 /// Generates customizable procedural noise patterns.
 #[node_macro::node(
-	category("Raster: Generator"),
+	category("Raster", "Generator", 1, 2),
 	keywords("Fractal Noise", "Cellular Noise", "Worley Noise", "Clouds", "Voronoi Noise", "Coherent Noise", "Perlin Noise", "Simplex Noise"),
 	icon("NodeNoisePattern"),
 	version(3)
@@ -126,7 +126,7 @@ fn noise_pattern(
 }
 
 /// Generates a Mandelbrot-style fractal filling the plane, as brightness for a 'Gradient Map' node to color. The origin is the complex plane's, where the Mandelbrot set's main body lies just left of it.
-#[node_macro::node(category("Raster: Generator"), keywords("Fractal", "Julia Set"), icon("NodeMandelbrot"), version(3))]
+#[node_macro::node(category("Raster", "Generator", 1, 1), keywords("Fractal", "Julia Set"), icon("NodeMandelbrot"), version(3))]
 #[allow(clippy::too_many_arguments)]
 fn mandelbrot(
 	_: impl Ctx,

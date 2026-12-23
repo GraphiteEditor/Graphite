@@ -10,7 +10,7 @@ use vector_types::Gradient;
 use vector_types::vector::{no_paths, paths_from_list_row_attributes};
 
 /// Generates the content several times over and joins all the copies into one list. Every copy is identical unless the content uses **Read Index** to vary it, for example by feeding the index into a **Transform** node.
-#[node_macro::node(category("List: Repeat"), keywords("Duplicate", "Clone", "Instance", "Copy"), icon("NodeRepeat"))]
+#[node_macro::node(category("Transform", "Repeat", 1, 1), keywords("Duplicate", "Clone", "Instance", "Copy"), icon("NodeRepeat"))]
 fn repeat<T: Send + Clone + 'static>(
 	ctx: impl ExtractAll + CloneVarArgs + Ctx,
 	/// The content to generate for each copy, evaluated once per copy with that copy's number available to **Read Index**.
@@ -60,7 +60,7 @@ fn repeat<T: Send + Clone + 'static>(
 
 /// Lays out copies of the content in a line, evenly spaced from its original position to an end offset. An angle turns each successive copy a little further, which also curves the line.
 #[node_macro::node(
-	category("List: Repeat"),
+	category("Transform", "Repeat", 1, 2),
 	keywords("Linear Array", "Copy and Transform", "Linear Repeat", "Repeat on Line", "Copy to Grid", "Grid Repeat"),
 	icon("NodeRepeatArray")
 )]
@@ -129,7 +129,7 @@ fn repeat_array<T: Send + Clone + 'static>(
 }
 
 /// Arranges copies of the content evenly around a circle centered on its original position, turning each copy so it keeps the same orientation toward the center, like the petals of a flower.
-#[node_macro::node(category("List: Repeat"), keywords("Polar Array", "Circular Repeat", "Radial Symmetry"), icon("NodeRepeatRadial"))]
+#[node_macro::node(category("Transform", "Repeat", 1, 3), keywords("Polar Array", "Circular Repeat", "Radial Symmetry"), icon("NodeRepeatRadial"))]
 fn repeat_radial<T: Send + Clone + 'static>(
 	ctx: impl ExtractAll + CloneVarArgs + Ctx,
 	/// The content to copy around the circle, evaluated once per copy so **Read Index** can vary each one.
@@ -192,7 +192,7 @@ fn repeat_radial<T: Send + Clone + 'static>(
 
 /// Places a copy of the content at every anchor point of the given vector, moving each copy's origin onto its point. Inside the content, **Read Position** gives the point being placed at and **Read Index** its number, counting from 0 within each vector item.
 #[node_macro::node(
-	category("List: Repeat"),
+	category("Transform", "Repeat", 1, 4),
 	keywords("Instance on Points", "Copy to Points", "Repeat at Positions", "Instance at Positions", "Copy at Positions"),
 	icon("NodeRepeatOnPoints"),
 	name("Repeat on Points")

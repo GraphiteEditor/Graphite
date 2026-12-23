@@ -112,6 +112,11 @@
 		addDragListeners();
 	}
 
+	export function beginRename(tabIndex: number) {
+		const name = tabLabels[tabIndex]?.name;
+		if (renameAction && name !== undefined) setEditingTabName(tabIndex, name);
+	}
+
 	export async function scrollTabIntoView(newIndex: number) {
 		await tick();
 		tabElements[newIndex]?.div?.()?.scrollIntoView();

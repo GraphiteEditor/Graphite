@@ -68,7 +68,10 @@ pub(crate) enum AdapterKind {
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct NodeFnAttributes {
+	/// The category's full name, such as `Raster: Filter`.
 	pub(crate) category: Option<LitStr>,
+	/// The node's group within its category and its position within that group, counting from 1. Only hidden nodes go without it.
+	pub(crate) catalog_position: Option<(u32, u32)>,
 	pub(crate) display_name: Option<LitStr>,
 	pub(crate) icon: Option<LitStr>,
 	pub(crate) keywords: Vec<LitStr>,
@@ -447,6 +450,7 @@ impl Parse for Implementation {
 impl Parse for NodeFnAttributes {
 	fn parse(input: ParseStream) -> syn::Result<Self> {
 		let mut category = None;
+		let mut catalog_position = None;
 		let mut display_name = None;
 		let mut icon = None;
 		let mut keywords = Vec::new();
@@ -465,19 +469,22 @@ impl Parse for NodeFnAttributes {
 		for meta in nested.iter() {
 			let name = meta.path().get_ident().ok_or_else(|| Error::new_spanned(meta.path(), "Node macro expects a known Ident, not a path"))?;
 			match name.to_string().as_str() {
-				// User-facing category in the node catalog. An empty category, or one starting with `_` for generated nodes, hides the node from the catalog.
+				// User-facing category in the node catalog, with its subcategory if it has them, then the node's group within it and position within that group.
+				// Dividers separate the groups. Both numbers count from 1, and no two nodes of a category can share the same pair.
+				// An empty category, or one starting with `_` for generated nodes, hides the node from the catalog and takes no numbers.
 				//
 				// Example usage:
-				// #[node_macro::node(..., category("Numeric: Arithmetic"), ...)]
+				// #[node_macro::node(..., category("Numeric", "Arithmetic", 1, 2), ...)]
+				// #[node_macro::node(..., category("Transform", 1, 2), ...)]
+				// #[node_macro::node(..., category(""), ...)]
 				"category" => {
 					let meta = meta.require_list()?;
 					if category.is_some() {
 						return Err(Error::new_spanned(meta, "Multiple 'category' attributes are not allowed"));
 					}
-					let lit: LitStr = meta
-						.parse_args()
-						.map_err(|_| Error::new_spanned(meta, "Expected a string literal for 'category', e.g., category(\"Value\")"))?;
-					category = Some(lit);
+					let (name, position) = parse_category(meta)?;
+					category = Some(name);
+					catalog_position = position;
 				}
 				// Override for the display name in the node catalog in place of the auto-generated name taken from the function name with inferred Title Case formatting.
 				// Use this if capitalization or formatting needs to be overridden.
@@ -681,7 +688,7 @@ impl Parse for NodeFnAttributes {
 						r#"
 						One of the attributes 'category' or 'transient' is required.
 						Example usage:
-						#[node_macro::node(..., category("Value"), ...)]
+						#[node_macro::node(..., category("Raster", "Filter", 1, 2), ...)]
 						"#,
 					),
 				));
@@ -696,6 +703,7 @@ impl Parse for NodeFnAttributes {
 
 		Ok(NodeFnAttributes {
 			category,
+			catalog_position,
 			display_name,
 			icon,
 			keywords,
@@ -706,6 +714,37 @@ impl Parse for NodeFnAttributes {
 			placeholder,
 			version,
 		})
+	}
+}
+
+/// Parses `category("Raster", "Filter", 1, 2)` into the category's full name and the node's group and position in it.
+fn parse_category(meta: &syn::MetaList) -> syn::Result<(LitStr, Option<(u32, u32)>)> {
+	const USAGE: &str = "Expected a category, its subcategory if it has them, then the node's group and its position in that group, e.g., category(\"Raster\", \"Filter\", 1, 2), or category(\"\") to hide the node from the catalog";
+	let usage_error = || Error::new_spanned(meta, USAGE);
+
+	let arguments: Vec<Lit> = meta.parse_args_with(Punctuated::<Lit, Comma>::parse_terminated).map_err(|_| usage_error())?.into_iter().collect();
+	let names: Vec<&LitStr> = arguments.iter().map_while(|argument| if let Lit::Str(name) = argument { Some(name) } else { None }).collect();
+	let numbers: Vec<u32> = arguments[names.len()..]
+		.iter()
+		.map(|argument| if let Lit::Int(number) = argument { number.base10_parse() } else { Err(usage_error()) })
+		.collect::<syn::Result<_>>()?;
+
+	if let Some(name) = names.iter().find(|name| name.value().contains(':')) {
+		return Err(Error::new_spanned(name, "Give the subcategory as its own string, e.g., category(\"Raster\", \"Filter\", 1, 2)"));
+	}
+
+	let hidden = names.first().is_some_and(|name| name.value().is_empty() || name.value().starts_with('_'));
+	match (names.as_slice(), numbers.as_slice()) {
+		([name], []) if hidden => Ok(((*name).clone(), None)),
+		([_] | [_, _], [group, position]) if !hidden => {
+			if *group == 0 || *position == 0 {
+				return Err(Error::new_spanned(meta, "The node's group and its position in that group count from 1"));
+			}
+
+			let full_name = names.iter().map(|name| name.value()).collect::<Vec<_>>().join(": ");
+			Ok((LitStr::new(&full_name, names[0].span()), Some((*group, *position))))
+		}
+		_ => Err(usage_error()),
 	}
 }
 
@@ -1443,7 +1482,7 @@ mod tests {
 
 	#[test]
 	fn test_basic_node() {
-		let attr = quote!(category("Math: Arithmetic"), path(core_types::TestNode), skip_impl);
+		let attr = quote!(category("Math", "Arithmetic", 1, 1), path(core_types::TestNode), skip_impl);
 		let input = quote!(
 			/// Multi
 			/// Line
@@ -1512,7 +1551,7 @@ mod tests {
 
 	#[test]
 	fn test_node_with_impl_node() {
-		let attr = quote!(category("General"));
+		let attr = quote!(category("General", 1, 1));
 		let input = quote!(
 			/**
 				Hello
@@ -1601,7 +1640,7 @@ mod tests {
 
 	#[test]
 	fn test_node_with_default_values() {
-		let attr = quote!(category("Vector: Shape"));
+		let attr = quote!(category("Vector", "Shape", 1, 1));
 		let input = quote!(
 			/// Test
 			fn circle(_: impl Ctx + ExtractFootprint, #[default(50.)] radius: f64) -> Vector {
@@ -1664,7 +1703,7 @@ mod tests {
 
 	#[test]
 	fn test_node_with_implementations() {
-		let attr = quote!(category("Raster: Adjustment"));
+		let attr = quote!(category("Raster", "Adjustment", 1, 1));
 		let input = quote!(
 			fn levels<P: Pixel>(image: List<Raster<P>>, #[implementations(f32, f64)] shadows: f64) -> List<Raster<P>> {
 				// Implementation details...
@@ -1731,7 +1770,7 @@ mod tests {
 
 	#[test]
 	fn test_number_min_max_range_mode() {
-		let attr = quote!(category("Math: Arithmetic"), path(core_types::TestNode));
+		let attr = quote!(category("Math", "Arithmetic", 1, 1), path(core_types::TestNode));
 		let input = quote!(
 			fn add(
 				a: f64,
@@ -1801,7 +1840,7 @@ mod tests {
 
 	#[test]
 	fn test_empty_bounds_range() {
-		let attr = quote!(category("Math: Arithmetic"));
+		let attr = quote!(category("Math", "Arithmetic", 1, 1));
 		let input = quote!(
 			fn add(a: f64, #[soft()] b: f64) -> f64 {
 				a + b
@@ -1822,13 +1861,13 @@ mod tests {
 			}
 		);
 
-		let unversioned = parse_node_fn(quote!(category("Math: Arithmetic")), input.clone()).unwrap();
+		let unversioned = parse_node_fn(quote!(category("Math", "Arithmetic", 1, 1)), input.clone()).unwrap();
 		assert_eq!(unversioned.attributes.version, None);
 
-		let versioned = parse_node_fn(quote!(category("Math: Arithmetic"), version(3)), input.clone()).unwrap();
+		let versioned = parse_node_fn(quote!(category("Math", "Arithmetic", 1, 1), version(3)), input.clone()).unwrap();
 		assert_eq!(versioned.attributes.version, Some(3));
 
-		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), version(0)), input).unwrap_err().to_string();
+		let error_message = parse_node_fn(quote!(category("Math", "Arithmetic", 1, 1), version(0)), input).unwrap_err().to_string();
 		assert!(error_message.contains("Versions start at 1"));
 	}
 
@@ -1840,22 +1879,22 @@ mod tests {
 			}
 		);
 
-		let without_keywords = parse_node_fn(quote!(category("Math: Arithmetic")), input.clone()).unwrap();
+		let without_keywords = parse_node_fn(quote!(category("Math", "Arithmetic", 1, 1)), input.clone()).unwrap();
 		assert!(without_keywords.attributes.keywords.is_empty());
 
-		let with_keywords = parse_node_fn(quote!(category("Math: Arithmetic"), keywords("Sum", "Plus Sign")), input.clone()).unwrap();
+		let with_keywords = parse_node_fn(quote!(category("Math", "Arithmetic", 1, 1), keywords("Sum", "Plus Sign")), input.clone()).unwrap();
 		let keywords: Vec<String> = with_keywords.attributes.keywords.iter().map(LitStr::value).collect();
 		assert_eq!(keywords, ["Sum", "Plus Sign"]);
 
-		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), keywords()), input.clone()).unwrap_err().to_string();
+		let error_message = parse_node_fn(quote!(category("Math", "Arithmetic", 1, 1), keywords()), input.clone()).unwrap_err().to_string();
 		assert!(error_message.contains("Expected at least one string for 'keywords'"));
 
-		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), keywords("Sum"), keywords("Plus")), input.clone())
+		let error_message = parse_node_fn(quote!(category("Math", "Arithmetic", 1, 1), keywords("Sum"), keywords("Plus")), input.clone())
 			.unwrap_err()
 			.to_string();
 		assert!(error_message.contains("Multiple 'keywords' attributes are not allowed"));
 
-		let error_message = parse_node_fn(quote!(category("Math: Arithmetic"), keywords(Sum)), input).unwrap_err().to_string();
+		let error_message = parse_node_fn(quote!(category("Math", "Arithmetic", 1, 1), keywords(Sum)), input).unwrap_err().to_string();
 		assert!(error_message.contains("Expected strings for 'keywords'"));
 	}
 
@@ -1871,7 +1910,7 @@ mod tests {
 		assert!(transient.attributes.flags.transient);
 		assert_eq!(transient.attributes.category, None);
 
-		let error_message = parse_node_fn(quote!(transient, category("Math: Arithmetic")), input.clone()).unwrap_err().to_string();
+		let error_message = parse_node_fn(quote!(transient, category("Math", "Arithmetic", 1, 1)), input.clone()).unwrap_err().to_string();
 		assert!(error_message.contains("'transient' and 'category' cannot be combined"));
 
 		let error_message = parse_node_fn(quote!(transient, version(2)), input.clone()).unwrap_err().to_string();
@@ -1883,7 +1922,7 @@ mod tests {
 
 	#[test]
 	fn test_async_node() {
-		let attr = quote!(category("IO"));
+		let attr = quote!(category("IO", 1, 1));
 		let input = quote!(
 			async fn load_image(api: &PlatformEditorApi, #[expose] path: String) -> List<Image> {
 				// Implementation details...
@@ -1945,7 +1984,7 @@ mod tests {
 
 	#[test]
 	fn test_node_with_custom_name() {
-		let attr = quote!(category("Custom"), name("CustomNode2"));
+		let attr = quote!(category("Custom", 1, 1), name("CustomNode2"));
 		let input = quote!(
 			fn custom_node(input: i32) -> i32 {
 				input * 2
@@ -1983,9 +2022,31 @@ mod tests {
 	}
 
 	#[test]
+	fn categories_place_visible_nodes_and_only_those() {
+		let input = quote!(
+			fn add(_: impl Ctx, a: Item<f64>) -> Item<f64> {
+				a
+			}
+		);
+		let parse = |attr: TokenStream2| parse_node_fn(attr, input.clone()).map(|parsed| (parsed.attributes.category.unwrap().value(), parsed.attributes.catalog_position));
+		let error = |attr: TokenStream2| parse(attr).unwrap_err().to_string();
+
+		assert_eq!(parse(quote!(category("Raster", "Filter", 3, 2))).unwrap(), ("Raster: Filter".to_string(), Some((3, 2))));
+		assert_eq!(parse(quote!(category("Transform", 1, 4))).unwrap(), ("Transform".to_string(), Some((1, 4))));
+		assert_eq!(parse(quote!(category(""))).unwrap(), (String::new(), None));
+		assert_eq!(parse(quote!(category("_Generated"))).unwrap(), ("_Generated".to_string(), None));
+
+		assert!(error(quote!(category("Raster", "Filter"))).contains("its position in that group"));
+		assert!(error(quote!(category("Raster", "Filter", 3))).contains("its position in that group"));
+		assert!(error(quote!(category("", 1, 1))).contains("its position in that group"));
+		assert!(error(quote!(category("Raster", "Filter", 0, 1))).contains("count from 1"));
+		assert!(error(quote!(category("Raster: Filter", 1, 1))).contains("as its own string"));
+	}
+
+	#[test]
 	#[should_panic(expected = "Multiple 'category' attributes are not allowed")]
 	fn test_multiple_categories() {
-		let attr = quote!(category("Math: Arithmetic"), category("General"));
+		let attr = quote!(category("Math", "Arithmetic", 1, 1), category("General", 1, 1));
 		let input = quote!(
 			fn add(a: i32, b: i32) -> i32 {
 				a + b
@@ -1997,7 +2058,7 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "Call argument cannot be given a default value")]
 	fn test_default_value_for_first_arg() {
-		let attr = quote!(category("Invalid"));
+		let attr = quote!(category("Invalid", 1, 1));
 		let input = quote!(
 			fn invalid_node(#[default(())] node: impl Node<(), Output = i32>) -> i32 {
 				node.eval(())
@@ -2009,7 +2070,7 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "No default values for `impl Node` allowed")]
 	fn test_default_value_for_impl_node() {
-		let attr = quote!(category("Invalid"));
+		let attr = quote!(category("Invalid", 1, 1));
 		let input = quote!(
 			fn invalid_node(_: (), #[default(())] node: impl Node<(), Output = i32>) -> i32 {
 				node.eval(())
@@ -2035,7 +2096,7 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "Data fields (#[data]) cannot be #[constant]")]
 	fn test_constant_data_field() {
-		let attr = quote!(category("Invalid"));
+		let attr = quote!(category("Invalid", 1, 1));
 		let input = quote!(
 			fn invalid_node(
 				_: impl Ctx,
@@ -2053,7 +2114,7 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "#[baked] applies to `Item<Image>` inputs")]
 	fn test_baked_input_without_an_image() {
-		let attr = quote!(category("Invalid"));
+		let attr = quote!(category("Invalid", 1, 1));
 		let input = quote!(
 			fn invalid_node(_: impl Ctx, #[baked] input: Item<f64>) -> Item<f64> {
 				input
@@ -2065,7 +2126,7 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "Call argument cannot be #[baked]")]
 	fn test_baked_call_argument() {
-		let attr = quote!(category("Invalid"));
+		let attr = quote!(category("Invalid", 1, 1));
 		let input = quote!(
 			fn invalid_node(#[baked] _: impl Ctx, input: Item<f64>) -> Item<f64> {
 				input
@@ -2077,7 +2138,7 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "Inputs the compiler fills in (#[source_id] or #[node_path]) cannot be exposed (#[expose])")]
 	fn test_exposed_node_path() {
-		let attr = quote!(category("Invalid"));
+		let attr = quote!(category("Invalid", 1, 1));
 		let input = quote!(
 			fn invalid_node(
 				_: impl Ctx,
@@ -2106,7 +2167,7 @@ mod tests {
 
 	#[test]
 	fn test_invalid_implementation_syntax() {
-		let attr = quote!(category("Test"));
+		let attr = quote!(category("Test", 1, 1));
 		let input = quote!(
 			fn test_node(_: (), #[implementations((Footprint, Color), (Footprint, List<Image>))] input: impl Node<Footprint, Output = T>) -> T {
 				// Implementation details...
@@ -2124,7 +2185,7 @@ mod tests {
 
 	#[test]
 	fn test_implementation_on_first_arg() {
-		let attr = quote!(category("Test"));
+		let attr = quote!(category("Test", 1, 1));
 
 		// Use quote_spanned! to attach a specific span to the problematic part
 		let problem_span = Span::call_site(); // You could create a custom span here if needed

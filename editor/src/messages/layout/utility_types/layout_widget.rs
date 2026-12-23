@@ -75,8 +75,10 @@ define_layout_target!(
 	LayersPanelControlLeftBar,
 	/// The dropdown menu at the very top of the application: File, Edit, etc.
 	MenuBar,
-	/// Bar at the top of the node graph containing the location and the "Preview" and "Hide" buttons.
+	/// Bar at the top of the node graph containing the location and the buttons for adding nodes and acting on the selected ones.
 	NodeGraphControlBar,
+	/// The vertical buttons for the node catalog's categories, in the tool shelf's place while the node graph is open.
+	NodeShelf,
 	/// The body of the Inspector containing many collapsable sections.
 	Inspector,
 	CollaborationPanel,
@@ -575,6 +577,7 @@ impl LayoutGroup {
 				Widget::BreadcrumbTrailButtons(x) => &mut x.tooltip_description,
 				Widget::ReferencePointInput(_)
 				| Widget::RadioInput(_)
+				| Widget::RibbonButton(_)
 				| Widget::Separator(_)
 				| Widget::ShortcutLabel(_)
 				| Widget::WorkingColorsInput(_)
@@ -982,6 +985,7 @@ pub enum Widget {
 	ReferencePointInput(ReferencePointInput),
 	PopoverButton(PopoverButton),
 	RadioInput(RadioInput),
+	RibbonButton(RibbonButton),
 	Separator(Separator),
 	SliderInput(SliderInput),
 	TextAreaInput(TextAreaInput),
@@ -1011,6 +1015,7 @@ impl Widget {
 			Self::ReferencePointInput(widget) => &mut widget.disabled,
 			Self::PopoverButton(widget) => &mut widget.disabled,
 			Self::RadioInput(widget) => &mut widget.disabled,
+			Self::RibbonButton(widget) => &mut widget.disabled,
 			Self::SliderInput(widget) => &mut widget.disabled,
 			Self::TextAreaInput(widget) => &mut widget.disabled,
 			Self::TextButton(widget) => &mut widget.disabled,
@@ -1141,6 +1146,7 @@ impl DiffUpdate {
 				| Widget::MathExpressionInput(_)
 				| Widget::ReferencePointInput(_)
 				| Widget::RadioInput(_)
+				| Widget::RibbonButton(_)
 				| Widget::Separator(_)
 				| Widget::TextAreaInput(_)
 				| Widget::TextInput(_)

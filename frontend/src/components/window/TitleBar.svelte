@@ -12,7 +12,7 @@
 	import { patchLayout } from "/src/utility-functions/widgets";
 	import type { EditorWrapper } from "/wrapper/pkg/graphite_wasm_wrapper";
 
-	const keyboardLockApiSupported = navigator.keyboard !== undefined && "lock" in navigator.keyboard;
+	const keyboardLockApiSupported = navigator.keyboard && "lock" in navigator.keyboard;
 
 	const editor = getContext<EditorWrapper>("editor");
 	const subscriptions = getContext<SubscriptionsRouter>("subscriptions");

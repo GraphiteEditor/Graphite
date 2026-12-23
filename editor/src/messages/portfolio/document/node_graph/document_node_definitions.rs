@@ -116,6 +116,9 @@ pub struct DocumentNodeDefinition {
 	/// Definition specific data. In order for the editor to access this data, the reference will be used.
 	pub category: &'static str,
 
+	/// The node's group within its category and its position within that group, counting from 1. Proto-node definitions take theirs from the node macro.
+	pub catalog_position: Option<(u32, u32)>,
+
 	/// Name of the icon, from the frontend's icon registry, shown for this node in the node graph.
 	pub icon: Option<&'static str>,
 
@@ -145,6 +148,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			identifier: "Merge",
 			version: 1,
 			category: "Compositing",
+			catalog_position: Some((1, 1)),
 			icon: Some("NodeMerge"),
 			keywords: &["Layer"],
 			node_template: NodeTemplate {
@@ -196,6 +200,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			identifier: "Artboard",
 			version: 1,
 			category: "Compositing",
+			catalog_position: Some((1, 2)),
 			icon: Some("NodeArtboard"),
 			keywords: &["Frame", "Canvas", "Page", "Crop"],
 			node_template: NodeTemplate {
@@ -279,6 +284,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			identifier: "Blend",
 			version: 1,
 			category: "Vector: Deform",
+			catalog_position: Some((1, 2)),
 			icon: Some("NodeBlend"),
 			keywords: &["Blend Shapes"],
 			node_template: NodeTemplate {
@@ -465,6 +471,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			identifier: "Origins to Polyline",
 			version: 1,
 			category: "Vector: Path",
+			catalog_position: Some((3, 2)),
 			icon: Some("NodeOriginsToPolyline"),
 			keywords: &["Pivots to Polyline", "Objects to Polyline"],
 			node_template: NodeTemplate {
@@ -548,6 +555,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			identifier: "Load Image",
 			version: 1,
 			category: "Image",
+			catalog_position: Some((3, 1)),
 			icon: Some("NodeLoadImage"),
 			keywords: &["Import Image", "File", "URL", "URL to Image", "Load File", "Fetch Image", "Request Image"],
 			node_template: NodeTemplate {
@@ -589,6 +597,7 @@ fn document_node_definitions() -> HashMap<DefinitionIdentifier, DocumentNodeDefi
 			identifier: "Regex Find",
 			version: 1,
 			category: "Text: Regex",
+			catalog_position: Some((3, 2)),
 			icon: Some("NodeRegexFind"),
 			keywords: &["String Find", "Text Find", "Regular Expression Find"],
 			node_template: NodeTemplate {
@@ -1607,7 +1616,7 @@ impl InputTypeConstraint {
 	}
 }
 
-/// The node catalog's entries, ordered by category and then by name.
+/// The node catalog's entries, ordered by category and then by their positions within it.
 pub fn collect_node_types() -> Vec<FrontendNodeType> {
 	let mut node_types: Vec<FrontendNodeType> = DOCUMENT_NODE_TYPES
 		.iter()
@@ -1623,6 +1632,7 @@ pub fn collect_node_types() -> Vec<FrontendNodeType> {
 				input_types: InputTypeConstraint::constraints_for_all_inputs(&definition.node_template, &name),
 				name,
 				category: definition.category.to_string(),
+				catalog_position: definition.catalog_position.unwrap_or_default(),
 			}
 		})
 		.collect();
@@ -1630,7 +1640,7 @@ pub fn collect_node_types() -> Vec<FrontendNodeType> {
 	node_types.sort_by(|a, b| {
 		registry::category_sort_key(&a.category)
 			.cmp(&registry::category_sort_key(&b.category))
-			.then_with(|| a.name.cmp(&b.name))
+			.then_with(|| a.catalog_position.cmp(&b.catalog_position))
 	});
 	node_types
 }
@@ -1785,6 +1795,26 @@ mod test {
 
 		let empty: Vec<_> = CATEGORY_ORDER.iter().filter(|category| !categories.contains(*category)).collect();
 		assert!(empty.is_empty(), "`CATEGORY_ORDER` lists categories with no nodes: {empty:?}");
+	}
+
+	#[test]
+	fn catalog_positions_are_unique_and_without_gaps() {
+		use std::collections::BTreeMap;
+
+		let mut categories: BTreeMap<String, Vec<((u32, u32), String)>> = BTreeMap::new();
+		for node_type in super::collect_node_types() {
+			categories.entry(node_type.category).or_default().push((node_type.catalog_position, node_type.name));
+		}
+
+		for (category, nodes) in categories {
+			let mut previous = (0, 0);
+			for ((group, position), name) in nodes {
+				let continues_group = (group, position) == (previous.0, previous.1 + 1) && previous.0 > 0;
+				let starts_group = (group, position) == (previous.0 + 1, 1);
+				assert!(continues_group || starts_group, "'{name}' is at {group}, {position} in '{category}', which can't follow {previous:?}");
+				previous = (group, position);
+			}
+		}
 	}
 
 	#[test]

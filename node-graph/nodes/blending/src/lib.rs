@@ -13,7 +13,7 @@ use graphic_types::{Generator, Graphic};
 use vector_types::Gradient;
 
 /// Applies the blend mode to the input graphics. Setting this allows for customizing how overlapping content is composited together.
-#[node_macro::node(category("Compositing: Blending"), icon("NodeBlendMode"))]
+#[node_macro::node(category("Compositing", "Blending", 2, 1), icon("NodeBlendMode"))]
 fn blend_mode<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.
@@ -32,7 +32,7 @@ fn blend_mode<T>(
 /// Modifies the opacity and/or fill of the input graphics by multiplying the existing values by these percentages.
 /// Opacity affects the transparency of the content (together with anything above which is clipped to it).
 /// Fill affects the transparency of the content itself, independent of any content clipped to it.
-#[node_macro::node(category("Compositing: Blending"), keywords("Transparency", "Alpha", "Fade", "Translucency"), icon("NodeOpacity"))]
+#[node_macro::node(category("Compositing", "Blending", 1, 1), keywords("Transparency", "Alpha", "Fade", "Translucency"), icon("NodeOpacity"))]
 fn opacity<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.
@@ -79,7 +79,7 @@ fn opacity<T>(
 }
 
 /// Sets whether the input graphics inherit the alpha of the content beneath them, "clipping" them to that content.
-#[node_macro::node(category("Compositing: Blending"), keywords("Inherit Alpha"), icon("NodeClippingMask"))]
+#[node_macro::node(category("Compositing", "Blending", 3, 2), keywords("Inherit Alpha"), icon("NodeClippingMask"))]
 fn clipping_mask<T>(
 	_: impl Ctx,
 	/// The content that will be composited when rendering.

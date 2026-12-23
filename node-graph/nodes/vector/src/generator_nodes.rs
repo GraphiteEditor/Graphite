@@ -10,7 +10,7 @@ use vector_types::vector::misc::SpiralType;
 use vector_types::vector::misc::{ArcType, BoxCorners, GridTopology, GridType};
 
 /// Generates a circle shape with a chosen radius.
-#[node_macro::node(category("Vector: Shape"), keywords("Circle CNR"), icon("NodeCircle"))]
+#[node_macro::node(category("Vector", "Shape", 1, 1), keywords("Circle CNR"), icon("NodeCircle"))]
 fn circle(
 	_: impl Ctx,
 	_primary: (),
@@ -24,7 +24,7 @@ fn circle(
 }
 
 /// Generates an arc shape forming a portion of a circle which may be open, closed, or a pie slice.
-#[node_macro::node(category("Vector: Shape"), keywords("Pie Slice", "Semicircle", "Pie Chart"), icon("NodeArc"))]
+#[node_macro::node(category("Vector", "Shape", 1, 8), keywords("Pie Slice", "Semicircle", "Pie Chart"), icon("NodeArc"))]
 fn arc(
 	_: impl Ctx,
 	_primary: (),
@@ -56,7 +56,7 @@ fn arc(
 }
 
 /// Generates a spiral shape that winds from an inner to an outer radius.
-#[node_macro::node(category("Vector: Shape"), icon("NodeSpiral"), inspector("spiral_inspector"))]
+#[node_macro::node(category("Vector", "Shape", 1, 9), icon("NodeSpiral"), inspector("spiral_inspector"))]
 fn spiral(
 	_: impl Ctx,
 	_primary: (),
@@ -106,7 +106,7 @@ fn spiral(
 }
 
 /// Generates an ellipse shape (an oval or stretched circle) with the chosen radii.
-#[node_macro::node(category("Vector: Shape"), keywords("Oval"), icon("NodeEllipse"))]
+#[node_macro::node(category("Vector", "Shape", 1, 2), keywords("Oval"), icon("NodeEllipse"))]
 fn ellipse(
 	_: impl Ctx,
 	_primary: (),
@@ -135,7 +135,7 @@ fn ellipse(
 }
 
 /// Generates a rectangle shape with the chosen width and height. It may also have rounded corners if desired.
-#[node_macro::node(category("Vector: Shape"), keywords("Quadrilateral", "Square"), icon("NodeRectangle"), inspector("rectangle_inspector"))]
+#[node_macro::node(category("Vector", "Shape", 1, 3), keywords("Quadrilateral", "Square"), icon("NodeRectangle"), inspector("rectangle_inspector"))]
 fn rectangle(
 	_: impl Ctx,
 	_primary: (),
@@ -188,7 +188,7 @@ fn rectangle(
 
 /// Builds a set of four corner values, such as a rectangle's corner radii, from a list of one, two, three, or four values.
 #[node_macro::node(
-	category("Numeric: Constructor"),
+	category("Numeric", "Constructor", 1, 2),
 	keywords("Rectangle Corners", "Corner Radii", "Corner Radius", "Box Radius", "Box Radii", "Rectangle Radii", "Border Radius"),
 	icon("NodeBoxCorners")
 )]
@@ -202,7 +202,7 @@ fn box_corners(
 }
 
 /// Generates an regular polygon shape like a triangle, square, pentagon, hexagon, heptagon, octagon, or any higher n-gon.
-#[node_macro::node(category("Vector: Shape"), keywords("Triangle", "Pentagon", "Hexagon", "Octagon", "Diamond", "N-Gon"), icon("NodeRegularPolygon"))]
+#[node_macro::node(category("Vector", "Shape", 1, 5), keywords("Triangle", "Pentagon", "Hexagon", "Octagon", "Diamond", "N-Gon"), icon("NodeRegularPolygon"))]
 fn regular_polygon(
 	_: impl Ctx,
 	_primary: (),
@@ -220,7 +220,7 @@ fn regular_polygon(
 }
 
 /// Generates an n-pointed star shape with inner and outer points at chosen radii from the center.
-#[node_macro::node(category("Vector: Shape"), icon("NodeStar"))]
+#[node_macro::node(category("Vector", "Shape", 1, 6), icon("NodeStar"))]
 fn star(
 	_: impl Ctx,
 	_primary: (),
@@ -242,7 +242,7 @@ fn star(
 }
 
 /// Generates a heart shape with adjustable lobes, cleft, sides, and point.
-#[node_macro::node(category("Vector: Shape"), icon("NodeHeart"))]
+#[node_macro::node(category("Vector", "Shape", 1, 7), icon("NodeHeart"))]
 fn heart(
 	_: impl Ctx,
 	_primary: (),
@@ -321,7 +321,7 @@ pub enum QrCodeError {
 }
 
 /// Generates a QR code from the input text.
-#[node_macro::node(category("Vector: Shape"), icon("NodeQrCode"), name("QR Code"))]
+#[node_macro::node(category("Vector", "Shape", 3, 2), icon("NodeQrCode"), name("QR Code"))]
 fn qr_code(
 	_: impl Ctx,
 	_primary: (),
@@ -377,7 +377,7 @@ fn qr_code(
 }
 
 /// Generates an arrow from the origin to the chosen coordinate.
-#[node_macro::node(category("Vector: Shape"), icon("NodeArrow"))]
+#[node_macro::node(category("Vector", "Shape", 1, 10), icon("NodeArrow"))]
 fn arrow(
 	_: impl Ctx,
 	_primary: (),
@@ -406,7 +406,7 @@ fn arrow(
 }
 
 /// Generates a straight line from the origin to a chosen point. As an open path, it only shows up once it's given a stroke.
-#[node_macro::node(category("Vector: Shape"), icon("NodeLine"))]
+#[node_macro::node(category("Vector", "Shape", 1, 4), icon("NodeLine"))]
 fn line(
 	_: impl Ctx,
 	_primary: (),
@@ -439,7 +439,7 @@ pub enum GridError {
 }
 
 /// Generates a rectangular or isometric grid of points with the chosen number of columns and rows, joined into paths by the chosen topology.
-#[node_macro::node(category("Vector: Shape"), keywords("Isometric", "Hexagonal Grid", "Lattice"), icon("NodeGrid"), inspector("grid_inspector"))]
+#[node_macro::node(category("Vector", "Shape", 3, 1), keywords("Isometric", "Hexagonal Grid", "Lattice"), icon("NodeGrid"), inspector("grid_inspector"))]
 fn grid<T: GridSpacing>(
 	_: impl Ctx,
 	_primary: (),
@@ -516,7 +516,7 @@ fn grid<T: GridSpacing>(
 /// `{` begins a filled shape, `.` adds an anchor where the turtle stands, and `}` closes it. Outside a shape, `.` places a point on no path instead, for **Vector to Points** and **Transform** to copy shapes onto. Its kind is 1, or a number like `.(2)` gives another, so different shapes can go to different points.
 ///
 /// Each point records its branch depth, distance traveled, heading, width, step length, UV, and kind as attributes. Drawn points have a kind of 0.
-#[node_macro::node(category("Text: L-System"), keywords("L-System", "Lindenmayer", "Fractal", "Plant Growth", "Tree Growth"), icon("NodeTurtlePath"))]
+#[node_macro::node(category("Text", "L-System", 1, 2), keywords("L-System", "Lindenmayer", "Fractal", "Plant Growth", "Tree Growth"), icon("NodeTurtlePath"))]
 fn turtle_path(
 	_: impl Ctx,
 	/// The commands for the turtle to follow, starting at the origin and facing up. Symbols without a meaning are skipped.

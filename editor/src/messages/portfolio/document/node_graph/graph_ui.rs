@@ -60,6 +60,7 @@ pub enum GraphUiPart {
 	NetworkConnectors,
 	Errors,
 	InsertionTarget,
+	PlacingNode,
 	Moved { nodes: Vec<NodeId> },
 }
 
@@ -93,9 +94,10 @@ impl<'a> GraphUiSceneBuilder<'a> {
 			GraphUiPart::All => {
 				let dragging = self.network_interface.dragging(self.network_path);
 				let glides = &self.node_graph_handler.graph_ui.glides;
-				replace_rows(self.cards(), dragging, glides, &mut scene.settled.cards, &mut scene.moving.cards);
-				replace_rows(self.layers(), dragging, glides, &mut scene.settled.layers, &mut scene.moving.layers);
-				replace_rows(self.dots(), dragging, glides, &mut scene.settled.dots, &mut scene.moving.dots);
+				let (placing_card, placing_layer) = self.placing_node();
+				replace_rows(self.cards(), placing_card, dragging, glides, &mut scene.settled.cards, &mut scene.moving.cards);
+				replace_rows(self.layers(), placing_layer, dragging, glides, &mut scene.settled.layers, &mut scene.moving.layers);
+				replace_rows(self.dots(), None, dragging, glides, &mut scene.settled.dots, &mut scene.moving.dots);
 				place_wires(self.wires(), scene);
 				scene.network_connectors.replace_all(self.network_connectors());
 				scene.errors.replace_all(self.errors());
@@ -103,6 +105,11 @@ impl<'a> GraphUiSceneBuilder<'a> {
 			GraphUiPart::NetworkConnectors => scene.network_connectors.replace_all(self.network_connectors()),
 			GraphUiPart::Errors => scene.errors.replace_all(self.errors()),
 			GraphUiPart::InsertionTarget => self.update_insertion_target(scene),
+			GraphUiPart::PlacingNode => {
+				let (card, layer) = self.placing_node();
+				card.into_iter().for_each(|card| scene.moving.cards.put(card));
+				layer.into_iter().for_each(|layer| scene.moving.layers.put(layer));
+			}
 			GraphUiPart::Moved { nodes } => self.update_moved(scene, nodes),
 		}
 	}
@@ -113,6 +120,31 @@ impl<'a> GraphUiSceneBuilder<'a> {
 
 	fn selection(&self, key: NodeId) -> Selection {
 		if self.selected_nodes.contains(&key) { self.selected } else { Selection::None }
+	}
+
+	/// The node being placed, as a card or a layer, which is drawn from its own network since it isn't in the document yet.
+	fn placing_node(&self) -> (Option<Placed<Card>>, Option<Placed<Layer>>) {
+		let placing_node = self.node_graph_handler.placing_node.as_ref();
+		let Some(placing_node) = placing_node.filter(|placing_node| placing_node.network_path == self.network_path) else {
+			return (None, None);
+		};
+
+		let preview = GraphUiSceneBuilder {
+			network_interface: &placing_node.preview,
+			network_path: &[],
+			node_graph_handler: self.node_graph_handler,
+			selected_nodes: vec![placing_node.node_id],
+			selected: Selection::Active,
+		};
+		let card = preview.card(placing_node.node_id).map(|Placed { cell, look }| Placed {
+			cell: cell + placing_node.cell,
+			look: Card { placing: true, ..look },
+		});
+		let layer = preview.layer(placing_node.node_id).map(|Placed { cell, look }| Placed {
+			cell: cell + placing_node.cell,
+			look: Layer { placing: true, ..look },
+		});
+		(card, layer)
 	}
 
 	fn cards(&self) -> Vec<Placed<Card>> {
@@ -139,6 +171,7 @@ impl<'a> GraphUiSceneBuilder<'a> {
 			selection: self.selection(key),
 			visible: network_interface.is_visible(&key, network_path),
 			previewed: network_interface.previewing(network_path).previews(key),
+			placing: false,
 		};
 		Some(Placed { cell, look })
 	}
@@ -173,6 +206,7 @@ impl<'a> GraphUiSceneBuilder<'a> {
 			read_only: network_interface.is_read_only(network_path),
 			selection: self.selection(key),
 			previewed: network_interface.previewing(network_path).previews(key),
+			placing: false,
 		};
 		Some(Placed { cell, look })
 	}
@@ -378,10 +412,18 @@ fn stays<T: Keyed<Key = NodeId> + PartialEq>(row: &Placed<T>, dragging: bool, gl
 	!glides.rows.contains_key(&Glided::Node(row.key())) && (!dragging || settled.get(&row.key()).is_some_and(|settled_row| settled_row.cell == row.cell))
 }
 
-fn replace_rows<T: Keyed<Key = NodeId> + PartialEq>(rows: Vec<Placed<T>>, dragging: bool, glides: &Glides, settled: &mut ReplicatedMapEdit<Placed<T>>, moving: &mut ReplicatedMapEdit<Placed<T>>) {
+/// Replaces all rows, with `placing` being one that's always drawn over the settled rows.
+fn replace_rows<T: Keyed<Key = NodeId> + PartialEq>(
+	rows: Vec<Placed<T>>,
+	placing: Option<Placed<T>>,
+	dragging: bool,
+	glides: &Glides,
+	settled: &mut ReplicatedMapEdit<Placed<T>>,
+	moving: &mut ReplicatedMapEdit<Placed<T>>,
+) {
 	let (still, moved): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| stays(row, dragging, glides, settled));
 	settled.replace_all(still);
-	moving.replace_all(moved);
+	moving.replace_all(moved.into_iter().chain(placing));
 }
 
 fn place_row<T: Keyed<Key = NodeId> + PartialEq>(row: Placed<T>, dragging: bool, glides: &Glides, settled: &mut ReplicatedMapEdit<Placed<T>>, moving: &mut ReplicatedMapEdit<Placed<T>>) {
@@ -433,7 +475,7 @@ pub struct GraphUiState {
 	animating: bool,
 	pub(super) time: f64,
 	tooltip: Option<(Option<TooltipTarget>, String, String)>,
-	editing_name: Option<GraphName>,
+	pub(super) editing_name: Option<GraphName>,
 	name_field: Option<(GraphName, GraphNameField)>,
 	error_text_sizes: HashMap<String, DVec2>,
 }

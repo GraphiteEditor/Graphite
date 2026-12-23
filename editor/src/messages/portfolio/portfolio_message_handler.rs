@@ -391,7 +391,9 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				let Some(document_index) = self.document_ids.iter().position(|&id| id == document_id) else {
 					return;
 				};
-				self.documents.remove(&document_id);
+				if let Some(mut document) = self.documents.remove(&document_id) {
+					document.node_graph_handler.cancel_placing_node(responses);
+				}
 				self.loading_documents.remove(&document_id);
 				self.document_ids.remove(document_index);
 				if self.restore_select == Some(document_id) {
@@ -415,6 +417,10 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				}
 			}
 			PortfolioMessage::DestroyAllDocuments => {
+				if let Some(document) = self.active_document_mut() {
+					document.node_graph_handler.cancel_placing_node(responses);
+				}
+
 				// Empty the list of internal document data
 				self.documents.clear();
 				self.loading_documents.clear();
@@ -1103,6 +1109,7 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 					&& let Some(document) = self.active_document_mut()
 				{
 					document.node_graph_handler.graph_ui.stop_animations(responses);
+					document.node_graph_handler.cancel_placing_node(responses);
 					let wire_ended = document.end_node_graph_wire_in_progress(responses);
 					if wire_ended {
 						responses.add(DocumentMessage::AbortTransaction);
@@ -1419,10 +1426,13 @@ impl MessageHandler<PortfolioMessage, PortfolioMessageContext<'_>> for Portfolio
 				CloseActiveDocumentWithConfirmation,
 				CloseAllDocuments,
 				CloseAllDocumentsWithConfirmation,
-				ToggleRulers,
 				NextDocument,
 				PrevDocument,
 			));
+			// The rulers measure the artwork, so the node graph has none
+			if !document.graph_view_overlay_open {
+				common.extend(actions!(PortfolioMessageDiscriminant; ToggleRulers));
+			}
 			common.extend(actions!(IngestMessageDiscriminant; Import));
 		}
 

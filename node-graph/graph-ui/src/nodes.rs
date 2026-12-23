@@ -9,9 +9,9 @@ use crate::inputs::{self, Thumbnails};
 use crate::layer::{Layer, LayerButton};
 use crate::look::{
 	BACKDROP, BORDER, BOX_SELECTION, BOX_SELECTION_FILL_OPACITY, CARD_OPACITY, CIRCLE_TOLERANCE, CONNECTOR_OUTLINE, DISABLED_ICON, ERROR_OPACITY, ERROR_RED, ERROR_TEXT, GRID_DOT_OPACITY, HIDDEN_CARD,
-	HIDDEN_TEXT, HOVERED_BUTTON, LAYER_IN_ACTIVE_SELECTION, LAYER_IN_INACTIVE_SELECTION, PREVIEWED_BORDER, SELECTED_DOT_RING_OPACITY, SEPARATOR, STACK_INPUT_OUTLINE, STACK_INPUT_WIRE_END,
-	STACK_OUTPUT_OUTLINE, STACK_OUTPUT_WIRE_END, TEXT, THUMBNAIL_BACKGROUND, WIRE_SPLIT, checkerboard, connector, data_type_colors, drawn_connector, icon, image, outlined, painted, rounded_rect,
-	text,
+	HIDDEN_TEXT, HOVERED_BUTTON, LAYER_IN_ACTIVE_SELECTION, LAYER_IN_INACTIVE_SELECTION, PLACING_OPACITY, PREVIEWED_BORDER, SELECTED_DOT_RING_OPACITY, SEPARATOR, STACK_INPUT_OUTLINE,
+	STACK_INPUT_WIRE_END, STACK_OUTPUT_OUTLINE, STACK_OUTPUT_WIRE_END, TEXT, THUMBNAIL_BACKGROUND, WIRE_SPLIT, checkerboard, connector, data_type_colors, drawn_connector, icon, image, outlined,
+	painted, rounded_rect, text,
 };
 use crate::metrics::{
 	BORDER_WIDTH, CARD_ICON_LEFT, CARD_RADIUS, CARD_ROW_PADDING, CONNECTOR_GAP, CONNECTOR_SIZE, DOT_HOVERED_RING, DOT_OUTPUT_ARROW, DOT_PREVIEWED_RING_OFFSET, DOT_RADIUS, DOT_SELECTED_RING,
@@ -182,7 +182,15 @@ fn draw_layer(layer: &Placed<Layer>, labels: &mut Labels) -> Result<List<Vector>
 	let border = Vector::item_from_bezpath(&border(min, max, LAYER_RADIUS, &gaps, layer.look.previewed));
 	let border_color = if layer.look.previewed { PREVIEWED_BORDER } else { BORDER };
 	graphic.push(painted(border, Coverage::new_stroke(&Stroke::new(BORDER_WIDTH)), border_color.into()));
-	Ok(graphic)
+	Ok(faded_if(layer.look.placing, graphic))
+}
+
+/// Fades a new node that hasn't been placed yet.
+fn faded_if(placing: bool, mut graphic: List<Vector>) -> List<Vector> {
+	if placing {
+		graphic.set_attribute_values(ATTR_OPACITY, vec![PLACING_OPACITY; graphic.len()]);
+	}
+	graphic
 }
 
 fn stack_output(layer: &Placed<Layer>, output: &Connector, highlight: Highlight, grown: f64) -> List<Vector> {
@@ -244,7 +252,7 @@ fn draw_raised_parts_of_layer(layer: &Placed<Layer>) -> List<Vector> {
 	for (_, place, icons) in layer_buttons(layer) {
 		graphic.extend(layer_button(layer, place, icons, false, false));
 	}
-	graphic
+	faded_if(layer.look.placing, graphic)
 }
 
 fn grip(layer: &Placed<Layer>, hovered: bool) -> List<Vector> {
@@ -281,10 +289,9 @@ fn layer_button(layer: &Placed<Layer>, [min, max]: [DVec2; 2], [resting, hover]:
 }
 
 fn draw_connectors_of_card(card: &Placed<Card>) -> List<Vector> {
-	card.inputs()
-		.chain(card.outputs())
-		.flat_map(|(top_left, input_or_output)| connector(&CONNECTOR_OUTLINE, top_left, input_or_output, Highlight::None, 0.))
-		.collect()
+	let connectors = card.inputs().chain(card.outputs());
+	let graphic = connectors.flat_map(|(top_left, input_or_output)| connector(&CONNECTOR_OUTLINE, top_left, input_or_output, Highlight::None, 0.));
+	faded_if(card.look.placing, graphic.collect())
 }
 
 #[node_macro::node(transient, memoize)]
@@ -436,7 +443,7 @@ fn draw_card(card: &Placed<Card>, labels: &mut Labels) -> Result<List<Vector>, T
 	let gaps: Vec<[DVec2; 2]> = card.inputs().map(|input| gap(min.x, input)).chain(card.outputs().map(|output| gap(max.x, output))).collect();
 	let border = Vector::item_from_bezpath(&border(min, max, CARD_RADIUS, &gaps, card.look.previewed));
 	graphic.push(painted(border, Coverage::new_stroke(&Stroke::new(BORDER_WIDTH)), border_color.into()));
-	Ok(graphic)
+	Ok(faded_if(card.look.placing, graphic))
 }
 
 #[node_macro::node(transient, memoize)]
@@ -761,6 +768,7 @@ mod tests {
 			selection: Selection::None,
 			visible: true,
 			previewed: false,
+			placing: false,
 		};
 		Placed { cell, look }
 	}

@@ -9,6 +9,8 @@ pub struct ViewportMessageHandler {
 	bounds: Bounds,
 	// Ratio of logical pixels to physical pixels
 	scale: f64,
+	/// The room taken to the left of the viewport and above it by the rulers and any extra shelf columns, which come and go.
+	inset: Point,
 }
 impl Default for ViewportMessageHandler {
 	fn default() -> Self {
@@ -18,6 +20,7 @@ impl Default for ViewportMessageHandler {
 				size: Point { x: 0., y: 0. },
 			},
 			scale: 1.,
+			inset: Point { x: 0., y: 0. },
 		}
 	}
 }
@@ -26,9 +29,10 @@ impl Default for ViewportMessageHandler {
 impl MessageHandler<ViewportMessage, ()> for ViewportMessageHandler {
 	fn process_message(&mut self, message: ViewportMessage, responses: &mut VecDeque<Message>, _: ()) {
 		match message {
-			ViewportMessage::Update { x, y, width, height, scale } => {
+			ViewportMessage::Update { x, y, width, height, scale, inset } => {
 				assert!(scale > 0., "Viewport scale must be greater than zero");
 				self.scale = scale;
+				self.inset = Point { x: inset.0, y: inset.1 };
 
 				self.bounds = Bounds {
 					offset: Point { x, y },
@@ -94,22 +98,24 @@ impl ViewportMessageHandler {
 		point.into().convert_to_physical(self.scale)
 	}
 
+	/// The point that views are laid out, zoomed, and turned around: the center of the whole area the viewport shares with what comes and goes beside it.
+	/// Unlike the viewport's own center, it stays in place in the window meanwhile.
 	pub fn center_in_viewport_space(&self) -> LogicalPoint {
 		let size = self.size();
 		LogicalPoint {
-			inner: Point { x: size.x() / 2., y: size.y() / 2. },
+			inner: Point {
+				x: (size.x() - self.inset.x) / 2.,
+				y: (size.y() - self.inset.y) / 2.,
+			},
 			scale: size.scale,
 		}
 	}
 
-	pub fn center_in_window_space(&self) -> LogicalPoint {
+	/// The center of what's visible in the viewport, not counting what's beside it.
+	pub fn visible_center_in_viewport_space(&self) -> LogicalPoint {
 		let size = self.size();
-		let offset = self.offset();
 		LogicalPoint {
-			inner: Point {
-				x: (size.x() / 2.) + offset.x(),
-				y: (size.y() / 2.) + offset.y(),
-			},
+			inner: Point { x: size.x() / 2., y: size.y() / 2. },
 			scale: size.scale,
 		}
 	}

@@ -144,6 +144,7 @@ fn node_metadata(fields: Vec<FieldMetadata>, flags: NodeFlags, context_features:
 		function_name: "test",
 		keywords: &[],
 		category: "",
+		catalog_position: None,
 		icon: None,
 		fields,
 		description: "",

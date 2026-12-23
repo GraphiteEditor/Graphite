@@ -51,7 +51,7 @@ fn value_at_animation_time(ctx: &impl ExtractAnimationTime, curve: Item<Animatio
 }
 
 /// Produces a chosen representation of the current real time and date (in UTC) based on the system clock.
-#[node_macro::node(category("Value: Animation"), keywords("Clock", "Date", "Now", "Temporal", "UTC"), icon("NodeRealTime"))]
+#[node_macro::node(category("Value", "Animation", 1, 2), keywords("Clock", "Date", "Now", "Temporal", "UTC"), icon("NodeRealTime"))]
 fn real_time(
 	ctx: impl Ctx + ExtractRealTime,
 	_primary: (),
@@ -75,7 +75,7 @@ fn real_time(
 }
 
 /// Produces the time, in seconds on the timeline, since the beginning of animation playback.
-#[node_macro::node(category("Value: Animation"), keywords("Scene Time", "Seconds", "Frame Time"), icon("NodeAnimationTime"))]
+#[node_macro::node(category("Value", "Animation", 1, 1), keywords("Scene Time", "Seconds", "Frame Time"), icon("NodeAnimationTime"))]
 fn animation_time(
 	ctx: impl Ctx + ExtractAnimationTime,
 	_primary: (),
@@ -90,7 +90,7 @@ fn animation_time(
 /// Makes everything upstream that reads the real time see it in discrete steps, so it updates at a fixed interval instead of continuously.
 ///
 /// The clock is rounded to the nearest whole multiple of the interval, which means each change lands halfway between multiples. It affects nodes like **Real Time** feeding into the value, not the system clock itself.
-#[node_macro::node(category("Value: Animation"), keywords("Quantize Real Time", "Retime"), icon("NodeStepRealTime"), version(2))]
+#[node_macro::node(category("Value", "Animation", 2, 2), keywords("Quantize Real Time", "Retime"), icon("NodeStepRealTime"), version(2))]
 fn step_real_time<T>(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
 	/// The content to compute with the stepped clock. Only time-reading nodes upstream of here are affected.
@@ -140,7 +140,7 @@ fn step_real_time<T>(
 /// Makes everything upstream that reads the animation time see it in discrete steps, for a choppy, held-frame look like animating "on twos".
 ///
 /// The playback time is rounded to the nearest whole multiple of the interval, which means each change lands halfway between multiples. It affects nodes like **Animation Time** feeding into the value.
-#[node_macro::node(category("Value: Animation"), keywords("Retime", "Quantize Animation Time", "On Twos"), icon("NodeStepAnimationTime"), version(2))]
+#[node_macro::node(category("Value", "Animation", 2, 1), keywords("Retime", "Quantize Animation Time", "On Twos"), icon("NodeStepAnimationTime"), version(2))]
 fn step_animation_time<T>(
 	ctx: impl Ctx + ExtractAll + CloneVarArgs,
 	/// The content to compute with the stepped playback time. Only time-reading nodes upstream of here are affected.
@@ -186,7 +186,7 @@ fn step_animation_time<T>(
 }
 
 /// Produces the current position of the user's pointer within the document canvas.
-#[node_macro::node(category("Value: Animation"), keywords("Mouse", "Cursor"), icon("NodePointerPosition"))]
+#[node_macro::node(category("Value", "Animation", 1, 3), keywords("Mouse", "Cursor"), icon("NodePointerPosition"))]
 fn pointer_position(ctx: impl Ctx + ExtractPointerPosition) -> Item<DVec2> {
 	Item::new_from_element(ctx.try_pointer_position().unwrap_or_default())
 }

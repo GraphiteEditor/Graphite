@@ -33,6 +33,12 @@ pub enum InputPreprocessorMessage {
 		modifier_keys: ModifierKeys,
 		earlier: Vec<EditorPointerState>,
 	},
+	/// A button pressed on the UI outside the canvas is being dragged from there, for its moves and release to be followed like those of a press in the canvas.
+	/// Sent with no buttons, it's for a press that was lost, which isn't followed any longer.
+	PointerHeld {
+		editor_mouse_state: EditorPointerState,
+		modifier_keys: ModifierKeys,
+	},
 	PointerUp {
 		editor_mouse_state: EditorPointerState,
 		modifier_keys: ModifierKeys,

@@ -25,7 +25,7 @@ pub(crate) fn single_graphic(graphics: List<Graphic>) -> Option<Graphic> {
 /// Hides the input graphics where the mask graphic is dark or transparent, showing them where it is white or opaque.
 ///
 /// A mask applied before shadows and glows shapes them, and one applied after them hides them as well.
-#[node_macro::node(category("Compositing: Blending"), keywords("Set Alpha", "Track Matte"), icon("NodeMask"), version(2))]
+#[node_macro::node(category("Compositing", "Blending", 3, 1), keywords("Set Alpha", "Track Matte"), icon("NodeMask"), version(2))]
 fn mask<T>(
 	_: impl Ctx,
 	/// The content to mask.
@@ -74,7 +74,7 @@ fn mask<T>(
 /// Softens the edges of the input graphics inward, fading them out to nothing at their outlines.
 ///
 /// The fade follows the outlines around curves and corners, and parts thinner than the distance fade away entirely.
-#[node_macro::node(category("Raster: Filter"), keywords("Soften Edges"), icon("NodeFeather"))]
+#[node_macro::node(category("Raster", "Filter", 1, 4), keywords("Soften Edges"), icon("NodeFeather"))]
 fn feather<T>(
 	_: impl Ctx,
 	/// The content to feather.

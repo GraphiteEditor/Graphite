@@ -71,6 +71,8 @@ pub struct FrontendNodeType {
 	pub identifier: String,
 	pub name: String,
 	pub category: String,
+	/// The node's group within its category and its position within that group.
+	pub catalog_position: (u32, u32),
 	pub input_types: Vec<InputTypeConstraint>,
 }
 
@@ -88,6 +90,9 @@ pub struct DragStart {
 pub enum ContextMenuData {
 	ModifyNode {
 		node_id: NodeId,
+		previewed: bool,
+		/// Whether it can be previewed, which would change nothing for the node already feeding the graph's output, or can stop being previewed.
+		can_toggle_preview: bool,
 		can_be_layer: bool,
 		currently_is_node: bool,
 		has_selected_layers: bool,

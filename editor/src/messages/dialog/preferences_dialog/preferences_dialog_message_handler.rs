@@ -233,45 +233,68 @@ impl PreferencesDialogMessageHandler {
 			rows.extend_from_slice(&[header, scale_label, scale]);
 		}
 
+		// =========
+		// DOCUMENTS
+		// =========
+		{
+			let header = vec![TextLabel::new("Documents").italic(true).widget_instance()];
+
+			let save_with_history_description = "
+				Include the document's edit history in saved files.\n\
+				\n\
+				*Default: Off.*
+				"
+			.trim();
+			let save_with_history_checkbox_id = CheckboxId::new();
+			let save_with_history = vec![
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
+				CheckboxInput::new(preferences.save_with_history)
+					.tooltip_label("Save with History")
+					.tooltip_description(save_with_history_description)
+					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::SaveWithHistory { enabled: checkbox_input.checked }.into())
+					.for_label(save_with_history_checkbox_id)
+					.widget_instance(),
+				TextLabel::new("Save with History")
+					.tooltip_label("Save with History")
+					.tooltip_description(save_with_history_description)
+					.for_checkbox(save_with_history_checkbox_id)
+					.widget_instance(),
+			];
+
+			rows.extend_from_slice(&[header, save_with_history]);
+		}
+
 		// ============
 		// EXPERIMENTAL
 		// ============
 		{
 			let header = vec![TextLabel::new("Experimental").italic(true).widget_instance()];
 
-			let node_graph_section_description = "
-				Configure the appearance of the wires running between node connections in the graph.\n\
+			let checkbox_id = CheckboxId::new();
+			let grid_aligned_wires_description = "
+				Run the node graph's wires in straight lines along the grid, instead of at an angle directly between nodes.\n\
 				\n\
-				*Default: Direct.*
+				*Default: Off.*
 				"
 			.trim();
-			let node_graph_wires_label = vec![
+			let grid_aligned_wires = vec![
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
 				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				TextLabel::new("Node Graph Wires")
-					.tooltip_label("Node Graph Wires")
-					.tooltip_description(node_graph_section_description)
+				CheckboxInput::new(preferences.graph_wire_style == WireStyle::GridAligned)
+					.tooltip_label("Grid-Aligned Wires")
+					.tooltip_description(grid_aligned_wires_description)
+					.on_update(|checkbox_input: &CheckboxInput| {
+						let style = if checkbox_input.checked { WireStyle::GridAligned } else { WireStyle::Direct };
+						PreferencesMessage::GraphWireStyle { style }.into()
+					})
+					.for_label(checkbox_id)
 					.widget_instance(),
-			];
-			let graph_wire_style = RadioInput::new(vec![
-				RadioEntryData::new("Direct")
-					.label("Direct")
-					.tooltip_label("Direct")
-					.tooltip_description("Wires bend to run at an angle directly between nodes.")
-					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: WireStyle::Direct }.into()),
-				RadioEntryData::new("Grid-Aligned")
-					.label("Grid-Aligned")
-					.tooltip_label("Grid-Aligned")
-					.tooltip_description("Wires follow the grid, running in straight lines between nodes.")
-					.on_update(move |_| PreferencesMessage::GraphWireStyle { style: WireStyle::GridAligned }.into()),
-			])
-			.selected_index(Some(preferences.graph_wire_style as u32))
-			.sizing(WidgetSizing::default().shrink(false))
-			.widget_instance();
-			let graph_wire_style = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				graph_wire_style,
+				TextLabel::new("Grid-Aligned Wires")
+					.tooltip_label("Grid-Aligned Wires")
+					.tooltip_description(grid_aligned_wires_description)
+					.for_checkbox(checkbox_id)
+					.widget_instance(),
 			];
 
 			let checkbox_id = CheckboxId::new();
@@ -320,39 +343,7 @@ impl PreferencesDialogMessageHandler {
 					.widget_instance(),
 			];
 
-			rows.extend_from_slice(&[header, node_graph_wires_label, graph_wire_style, brush_tool, new_compiler]);
-		}
-
-		// =========
-		// DOCUMENTS
-		// =========
-		{
-			let header = vec![TextLabel::new("Documents").italic(true).widget_instance()];
-
-			let save_with_history_description = "
-				Include the document's edit history in saved files.\n\
-				\n\
-				*Default: Off.*
-				"
-			.trim();
-			let save_with_history_checkbox_id = CheckboxId::new();
-			let save_with_history = vec![
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				Separator::new(SeparatorStyle::Unrelated).widget_instance(),
-				CheckboxInput::new(preferences.save_with_history)
-					.tooltip_label("Save with History")
-					.tooltip_description(save_with_history_description)
-					.on_update(|checkbox_input: &CheckboxInput| PreferencesMessage::SaveWithHistory { enabled: checkbox_input.checked }.into())
-					.for_label(save_with_history_checkbox_id)
-					.widget_instance(),
-				TextLabel::new("Save with History")
-					.tooltip_label("Save with History")
-					.tooltip_description(save_with_history_description)
-					.for_checkbox(save_with_history_checkbox_id)
-					.widget_instance(),
-			];
-
-			rows.extend_from_slice(&[header, save_with_history]);
+			rows.extend_from_slice(&[header, grid_aligned_wires, brush_tool, new_compiler]);
 		}
 
 		// =============

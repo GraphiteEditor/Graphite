@@ -17,6 +17,8 @@ pub struct Card {
 	pub selection: Selection,
 	pub visible: bool,
 	pub previewed: bool,
+	/// Whether it's a new node following the pointer until it's placed.
+	pub placing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, CacheHash)]

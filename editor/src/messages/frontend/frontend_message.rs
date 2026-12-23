@@ -101,6 +101,11 @@ pub enum FrontendMessage {
 		filters: Vec<FileFilter>,
 		content: serde_bytes::ByteBuf,
 	},
+	/// Turns the name on a document's tab into a text field, as double-clicking it does.
+	TriggerDocumentTabRename {
+		#[serde(rename = "documentId")]
+		document_id: DocumentId,
+	},
 	TriggerFetchAndOpenDocument {
 		name: String,
 		filename: String,
