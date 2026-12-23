@@ -481,6 +481,34 @@ fn node_registry() -> HashMap<ProtoNodeIdentifier, HashMap<NodeIOTypes, NodeCons
 	node_types.extend(unset_adapter_nodes!(
 		Vector, Image, Graphic, Color, Gradient, Generator, String, f64, i64, DVec2, DAffine2, bool, Artboard
 	));
+	node_types.extend(unset_adapter_nodes!(
+		Bundle<Vector>,
+		Bundle<Image>,
+		Bundle<Graphic>,
+		Bundle<Color>,
+		Bundle<Gradient>,
+		Bundle<Generator>,
+		Bundle<String>,
+		Bundle<f64>,
+		Bundle<i64>,
+		Bundle<DVec2>,
+		Bundle<DAffine2>,
+		Bundle<bool>,
+		Bundle<Artboard>,
+	));
+	// These element types have no `Default`, so a disconnected input of theirs can only become an empty list
+	macro_rules! unset_list_adapter_nodes {
+		($($element:ty),* $(,)?) => {{
+			let entries: Vec<(ProtoNodeIdentifier, NodeConstructor, NodeIOTypes)> = [
+				$(also_under_own_identifier!(unset_to_list, input_adapter_row!(node: UnsetToListNode, from: (), to: List<$element>, element: $element)),)*
+			]
+			.concat();
+			entries
+		}};
+	}
+	node_types.extend(unset_list_adapter_nodes!(Stroke));
+	#[cfg(feature = "gpu")]
+	node_types.extend(unset_list_adapter_nodes!(Brushwork));
 	// An image wire feeds a `#[baked]` input through the node carrying out its effects on the GPU, an async node taking the executor, runtime, and source ID after the wire
 	macro_rules! bake_node {
 		($node:ty, wire: $wire:ty) => {
