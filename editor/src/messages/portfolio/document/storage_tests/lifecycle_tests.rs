@@ -181,6 +181,30 @@ async fn opening_a_file_moves_its_resources_into_the_resource_storage() {
 }
 
 #[tokio::test]
+async fn an_opened_demo_reloads_before_its_first_edit() {
+	let content = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../demo-artwork/procedural-string-lights.graphite")).unwrap();
+	let mut editor = EditorTestUtils::create();
+	editor
+		.handle_message(PortfolioMessage::OpenDocumentFile {
+			document_name: Some("Lights".into()),
+			document_path: None,
+			content,
+			fresh_identity: true,
+		})
+		.await;
+
+	// Upgrades made on opening aren't in history yet, so a reload has to make them again
+	let nodes = |editor: &EditorTestUtils| editor.active_document().network_interface.document_network().recursive_nodes().count();
+	let opened = nodes(&editor);
+	for _ in 0..2 {
+		let state = portfolio(&editor).persisted_state_snapshot();
+		restart(&mut editor, state);
+		editor.eval_graph_until_finished().await.expect("the reloaded document renders");
+		assert_eq!(nodes(&editor), opened);
+	}
+}
+
+#[tokio::test]
 async fn storage_only_container_recovers_and_writes_legacy() {
 	let mut editor = EditorTestUtils::create();
 	let id = new_document(&mut editor, "Storage");

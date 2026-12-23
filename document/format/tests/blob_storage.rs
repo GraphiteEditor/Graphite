@@ -109,6 +109,86 @@ fn reopening_after_a_crash_drops_the_unretired_drag() {
 }
 
 #[test]
+fn reopening_after_a_crash_keeps_no_wire_to_a_node_that_was_not_stored() {
+	const UPSTREAM: NodeId = NodeId(2);
+	const DOWNSTREAM: NodeId = NodeId(3);
+	let node = |input: NodeInput| {
+		let mut node = Node::new(ROOT_NETWORK, Implementation::ProtoNode(ResourceId::from(1)), 1);
+		node.inputs_mut()[0].input = input;
+		node
+	};
+	let downstream = node(NodeInput::Node { id: UPSTREAM, index: 0 });
+	let upstream = node(NodeInput::Value { value: value(1), exposed: false });
+
+	// The upstream node is stored with its value left unwritten, or not at all as when an earlier reopen dropped only that node
+	for stored_upstream in [true, false] {
+		let (mut gdd, files) = document(1);
+		add_node(&mut gdd);
+		let mut ops = vec![RegistryDelta::AddNode {
+			id: DOWNSTREAM,
+			node: downstream.clone(),
+		}];
+		if stored_upstream {
+			ops.push(RegistryDelta::AddNode { id: UPSTREAM, node: upstream.clone() });
+		}
+		gdd.stage_ops(ops).expect("add");
+		drop(gdd);
+
+		let reopened = reopen(&files);
+		let nodes: Vec<_> = reopened.registry().node_instances.keys().copied().collect();
+		assert_eq!(nodes, [NODE], "the upstream node was stored: {stored_upstream}");
+		assert!(reopened.session().hot_log().is_empty());
+	}
+}
+
+#[test]
+fn reopening_after_a_crash_keeps_the_finished_interactions_before_an_incomplete_one() {
+	let small = |text: &str| Value::Str(text.into());
+	let change = |value: Value| RegistryDelta::ChangeNodeInput {
+		id: NODE,
+		index: 0,
+		new_input: NodeInput::Value { value, exposed: false },
+	};
+
+	// One finished, then one begun with a small value and left with a large one that was never written
+	let (mut gdd, files) = document(1);
+	add_node(&mut gdd);
+	gdd.stage_ops([change(small("finished"))]).expect("change");
+	gdd.end_interaction().expect("end");
+	gdd.stage_ops([change(small("begun"))]).expect("change");
+	gdd.stage_ops([change(value(1))]).expect("change");
+	drop(gdd);
+
+	let reopened = reopen(&files);
+	let NodeInput::Value { value, .. } = &reopened.registry().node_instances[&NODE].inputs()[0].input else {
+		panic!("the input should hold a small value")
+	};
+	assert_eq!(*value, small("finished"));
+}
+
+#[test]
+fn reopening_keeps_an_unretired_node_removal_that_leaves_a_wire() {
+	const REMOVED: NodeId = NodeId(2);
+	let (mut gdd, files) = document(1);
+	add_node(&mut gdd);
+	let removed = Node::new(ROOT_NETWORK, Implementation::ProtoNode(ResourceId::from(1)), 1);
+	let wire = RegistryDelta::ChangeNodeInput {
+		id: NODE,
+		index: 0,
+		new_input: NodeInput::Node { id: REMOVED, index: 0 },
+	};
+	gdd.stage_ops([RegistryDelta::AddNode { id: REMOVED, node: removed.clone() }]).expect("add");
+	gdd.stage_ops([wire]).expect("wire");
+	gdd.retire_pending_interaction().expect("retire");
+	gdd.stage_ops([RegistryDelta::RemoveNode { id: REMOVED, snapshot: removed }]).expect("remove");
+	drop(gdd);
+
+	let reopened = reopen(&files);
+	assert!(!reopened.registry().node_instances.contains_key(&REMOVED));
+	assert!(!reopened.session().hot_log().is_empty());
+}
+
+#[test]
 fn opening_removes_the_blob_files_nothing_names() {
 	let (mut gdd, files) = document(1);
 	add_node(&mut gdd);
