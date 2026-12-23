@@ -29,6 +29,10 @@ use std::sync::Arc;
 use vector_types::gradient::GradientSpread;
 use vello_gpu::peniko::{self, Fill};
 
+mod ramp;
+
+use ramp::Ramp;
+
 /// The resolution, in pixels per inch, of the images the GPU renders of content the PDF can't draw itself, at an export scale of 1.
 pub const DEFERRED_IMAGE_DPI: f64 = 300.;
 
@@ -280,6 +284,14 @@ impl PdfBackend<'_, '_, '_> {
 		}
 	}
 
+	/// The area of the page that a shape with `bounds` in the space of `transform` covers, in the document's space.
+	fn covered_area(&self, bounds: Rect, transform: DAffine2) -> Quad {
+		let corners = Quad::from_box([DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)]);
+		let [min, max] = (transform * corners).bounding_box();
+		let page = self.page_bounds();
+		Quad::from_box([min.max(DVec2::new(page.x0, page.y0)), max.min(DVec2::new(page.x1, page.y1))])
+	}
+
 	/// Draws the image the GPU renders of a shape painted by a paint PDF can't describe, which `draw` draws, covering the shape's `bounds` in the space of `transform`.
 	fn draw_image_of_shape(&mut self, bounds: Rect, transform: DAffine2, draw: &mut dyn FnMut(&mut dyn RenderBackend)) {
 		let corners = Quad::from_box([DVec2::new(bounds.x0, bounds.y0), DVec2::new(bounds.x1, bounds.y1)]);
@@ -308,8 +320,9 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn fill(&mut self, path: &BezPath, transform: DAffine2, paint: &Paint) {
-		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform) else {
-			return self.draw_image_of_shape(path.bounding_box(), transform, &mut |backend| backend.fill(path, transform, paint));
+		let bounds = path.bounding_box();
+		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform, self.covered_area(bounds, transform)) else {
+			return self.draw_image_of_shape(bounds, transform, &mut |backend| backend.fill(path, transform, paint));
 		};
 		self.surface.set_stroke(None);
 		self.surface.set_fill(Some(krilla::paint::Fill {
@@ -321,7 +334,10 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 	}
 
 	fn stroke(&mut self, path: &StrokedPath, stroke: &Stroke, transform: DAffine2, paint: &Paint) {
-		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform) else {
+		// Generously covers the stroke's joins and caps
+		let reach = stroke.width / 2. * stroke.miter_limit.max(std::f64::consts::SQRT_2);
+		let bounds = path.path().bounding_box().inflate(reach, reach);
+		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform, self.covered_area(bounds, transform)) else {
 			let outline = path.outline(stroke, self.stroke_tolerance(transform));
 			return self.draw_image_of_shape(outline.bounding_box(), transform, &mut |backend| backend.fill(&outline, transform, paint));
 		};
@@ -369,12 +385,13 @@ impl RenderBackend for PdfBackend<'_, '_, '_> {
 			})
 			.collect();
 
-		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform * glyph_space) else {
-			// Padded by the font size around the glyphs' origins, since glyphs reach past them
-			let origins = run.glyphs.iter().map(|glyph| DVec2::new(glyph.x as f64, glyph.y as f64));
-			let (min, max) = origins.fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(min, max), origin| (min.min(origin), max.max(origin)));
-			let padding = font_size as f64;
-			let bounds = Rect::new(min.x - padding, min.y - padding, max.x + padding, max.y + padding);
+		// Padded by the font size around the glyphs' origins, since glyphs reach past them
+		let origins = run.glyphs.iter().map(|glyph| DVec2::new(glyph.x as f64, glyph.y as f64));
+		let (min, max) = origins.fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(min, max), origin| (min.min(origin), max.max(origin)));
+		let padding = font_size as f64;
+		let bounds = Rect::new(min.x - padding, min.y - padding, max.x + padding, max.y + padding);
+
+		let Some((krilla_paint, opacity)) = to_krilla_paint(paint, transform * glyph_space, self.covered_area(bounds, transform)) else {
 			return self.draw_image_of_shape(bounds, transform, &mut |backend| backend.glyphs(run, mode, transform, paint));
 		};
 		match mode {
@@ -556,9 +573,9 @@ fn to_krilla_color(color: Color) -> rgb::Color {
 	rgb::Color::new(red, green, blue)
 }
 
-/// The krilla paint for a paint drawn in the space `user_to_outer` maps into that of the paint's placement, and the opacity it draws with.
-/// `None` for a gradient shape PDF has no shading for, like curved contours.
-fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2) -> Option<(krilla::paint::Paint, NormalizedF32)> {
+/// The krilla paint for a paint drawn across the `covered` area, in the space `user_to_outer` maps into that of the paint's placement and the area, and the opacity it draws with.
+/// `None` for a gradient shape PDF has no shading for, like curved contours, or one repeating too often to write out.
+fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2, covered: Quad) -> Option<(krilla::paint::Paint, NormalizedF32)> {
 	let gradient = match paint {
 		Paint::Solid(color) => return Some((to_krilla_color(*color).into(), normalized(color.a()))),
 		Paint::Gradient(gradient) => gradient,
@@ -570,15 +587,20 @@ fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2) -> Option<(krilla::pa
 		return Some((to_krilla_color(Color::BLACK).into(), NormalizedF32::ONE));
 	}
 
-	let stops: Vec<Stop> = (gradient.samples.iter())
-		.map(|(position, color, _)| Stop {
-			offset: normalized(*position as f32),
-			color: to_krilla_color(*color).into(),
-			opacity: normalized(color.a()),
+	let placement = gradient_placement(gradient.transform, gradient.shape);
+	let ramp = Ramp::new(gradient, placement, covered)?;
+	let stops: Vec<Stop> = (ramp.stops.iter())
+		.map(|&(offset, [red, green, blue, alpha])| {
+			let [red, green, blue] = [red, green, blue].map(|channel| (channel.clamp(0., 1.) * 255.).round() as u8);
+			Stop {
+				offset: normalized(offset as f32),
+				color: rgb::Color::new(red, green, blue).into(),
+				opacity: normalized(alpha),
+			}
 		})
 		.collect();
 	let outer_to_user = if transform_is_invertible(user_to_outer) { user_to_outer.inverse() } else { DAffine2::IDENTITY };
-	let transform = to_krilla_transform(outer_to_user * gradient_placement(gradient.transform, gradient.shape));
+	let transform = to_krilla_transform(outer_to_user * placement);
 	let spread_method = match gradient.spread {
 		GradientSpread::Reflect => SpreadMethod::Reflect,
 		GradientSpread::Repeat => SpreadMethod::Repeat,
@@ -588,9 +610,9 @@ fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2) -> Option<(krilla::pa
 
 	let paint = match gradient.shape {
 		GradientShape::Linear => LinearGradient {
-			x1: 0.,
+			x1: ramp.start as f32,
 			y1: 0.,
-			x2: 1.,
+			x2: ramp.end as f32,
 			y2: 0.,
 			transform,
 			spread_method,
@@ -604,7 +626,7 @@ fn to_krilla_paint(paint: &Paint, user_to_outer: DAffine2) -> Option<(krilla::pa
 			fr: 0.,
 			cx: 0.,
 			cy: 0.,
-			cr: 1.,
+			cr: ramp.end as f32,
 			transform,
 			spread_method,
 			stops,
