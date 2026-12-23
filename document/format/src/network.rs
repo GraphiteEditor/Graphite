@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 
-use document_container::AsyncContainer;
 use document_graph_storage::blob::{BlobBytes, NewBlobs};
 use document_graph_storage::{BlobHash, Delta, HeadMove, HistoryMetadata, HotOp, HotOpId, PeerId, Registry, RegistryDelta, ResourceHash, RetiredMarks, Rev, Session, UserId};
 use peer_transport::{BlobRecord, Event, Replica, Role, SyncTarget, TargetError, Transport};
@@ -368,6 +367,7 @@ impl<L: Layout> SyncTarget for Gdd<L> {
 		}
 		if self.pending_persist.hot_log {
 			self.rewrite_hot_log()?;
+			self.forget_unnamed_blobs();
 			self.pending_persist.hot_log = false;
 		}
 		if self.pending_persist.snapshot {
@@ -392,7 +392,8 @@ impl<L: Layout> SyncTarget for Gdd<L> {
 		let blob = BlobHash(hash);
 		if self.session.names_blob(blob) {
 			let bytes = BlobBytes::from([(blob, bytes.to_vec())]);
-			self.keep_blobs(NewBlobs { bytes, ..Default::default() })?;
+			self.keep_blobs(NewBlobs { bytes, ..Default::default() });
+			self.write_retired_blobs_among([blob])?;
 			return Ok(());
 		}
 		self.hold_resource(bytes)?;
@@ -405,13 +406,7 @@ impl<L: Layout> SyncTarget for Gdd<L> {
 
 	fn absorb_blob_records(&mut self, records: Vec<BlobRecord>) -> Result<(), TargetError> {
 		let held = self.blobs.absorb(records.into_iter().map(|BlobRecord { hash, record }| (hash, record)).collect());
-		for (index, (hash, record)) in held.iter().enumerate() {
-			if let Err(error) = self.working.write_non_blocking(&self.layout.blob_path(hash), record) {
-				// Forget the unwritten blobs so that they are asked for again
-				held[index..].iter().for_each(|(hash, _)| self.blobs.forget(hash));
-				return Err(error.into());
-			}
-		}
+		self.write_retired_blobs_among(held.into_iter().map(|(hash, _)| hash))?;
 		Ok(())
 	}
 }
