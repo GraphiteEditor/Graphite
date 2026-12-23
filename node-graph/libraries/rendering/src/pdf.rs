@@ -33,6 +33,8 @@ use vello_gpu::peniko::{self, Fill};
 pub const DEFERRED_IMAGE_DPI: f64 = 300.;
 
 const POINTS_PER_INCH: f64 = 72.;
+/// How many of the document's pixels span an inch of paper, as in CSS.
+const PIXELS_PER_INCH: f64 = 96.;
 
 /// How the content of a PDF goes onto its page.
 #[derive(Clone, Copy, Debug)]
@@ -46,11 +48,12 @@ pub struct PdfPage {
 }
 
 impl PdfPage {
-	/// A page of `size` points with `transform` placing the document on it, whose images of content the PDF can't draw itself have [`DEFERRED_IMAGE_DPI`] times `export_scale` pixels per inch.
+	/// A page of `size` document pixels with `transform` placing the document on them, whose images of content the PDF can't draw itself have [`DEFERRED_IMAGE_DPI`] times `export_scale` pixels per inch.
 	pub fn new(size: DVec2, transform: DAffine2, export_scale: f64) -> Self {
+		let points_per_pixel = POINTS_PER_INCH / PIXELS_PER_INCH;
 		Self {
-			size,
-			transform,
+			size: size * points_per_pixel,
+			transform: DAffine2::from_scale(DVec2::splat(points_per_pixel)) * transform,
 			raster_scale: export_scale * DEFERRED_IMAGE_DPI / POINTS_PER_INCH,
 		}
 	}
@@ -88,9 +91,8 @@ pub fn render_pdf_document(content: &(impl Render + ?Sized), page: &PdfPage, ren
 				// An artboard of negative dimensions spans back from its location, as it's drawn
 				let corner = location.min(location + dimensions);
 				let artboard_page = PdfPage {
-					size: dimensions.abs(),
-					transform: DAffine2::from_translation(-corner),
 					raster_scale: page.raster_scale,
+					..PdfPage::new(dimensions.abs(), DAffine2::from_translation(-corner), 1.)
 				};
 				(artboard_page, Some(index))
 			})
@@ -761,6 +763,13 @@ mod tests {
 	}
 
 	#[test]
+	fn pages_are_sized_in_points_by_96_pixels_per_inch() {
+		let pdf = render(&clipped_square(), DVec2::new(816., 1056.), &RenderParams::default());
+
+		assert_eq!(count(&pdf, b"/MediaBox[0 0 612 792]"), 1, "US Letter in the document's pixels is US Letter on paper");
+	}
+
+	#[test]
 	fn text_stays_embedded_glyphs_unless_the_export_asks_for_outlines() {
 		let text = text_and_shape(Some(VectorStroke { weight: 1., ..Default::default() }));
 		let pdf = render(&text, DVec2::new(200., 100.), &keeping_text());
@@ -871,7 +880,7 @@ mod tests {
 		let pdf = render_pdf_document(&List::new_from_item(vector_graphic(square)), &page, &RenderParams::default(), &mut images).expect("the PDF is written");
 
 		assert_eq!(images.0.len(), 1, "the square with its shadow is one image");
-		assert!(images.0[0].x > 10 * 300 / 72, "the image has the resolution of 300 DPI: {:?}", images.0[0]);
+		assert!(images.0[0].x > 10 * 300 / 96, "the image has the resolution of 300 DPI: {:?}", images.0[0]);
 		assert!(count(&pdf, b"/Subtype/Image") > 0, "the image is embedded");
 	}
 }
